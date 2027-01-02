@@ -19,12 +19,13 @@ pub fn list_key(r : sfbase::ChatRef) -> String {
 }
 
 ///|
-/// What waits to be decided in the chat (the core's `asks`, their posts' seqs): none in one archived or not made yet.
+/// What waits on the viewer to decide in the chat (the core's `asks` that are theirs, their posts' seqs): none in one
+/// archived or not made yet.
 fn asks_of(v : sfbase::ChatView) -> Array[Double] {
   if v.archived || v.thread is Option::None {
     []
   } else {
-    v.asks
+    v.mine_asks
   }
 }
 

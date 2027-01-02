@@ -776,7 +776,12 @@ fn ClientCore::put_next(self : ClientCore, station : String, key : String) -> Un
   }
   self.puts.busy.set(key, ask.seq)
   let epoch = self.account_epoch
-  self.choose_perform_k(ask.op, ask.params, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  let put_body = if ask.op == "connect.put" { base_codec::json_get(ask.params, "input") } else { Some(ask.params) }
+  self.choose_perform_k(ask.op, ask.params, fn(raw_r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    let r = match raw_r {
+      Err(e) => Err(plugin_cred_scrub_error(self.lang, ask.op, put_body, e))
+      _ => raw_r
+    }
     if self.account_epoch != epoch {
       self.reply_later(protocol::CoreEvent::Err(ask.id, match r { Err(e) => e; Ok(_) => self.gate_err() }))
       return

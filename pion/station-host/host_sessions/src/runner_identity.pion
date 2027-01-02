@@ -123,6 +123,7 @@ fn write_who(runners : String, id : String, runner : Int, spec : station_drivers
   ]
   if spec.runtime is Claude {
     fields.push(("claudeArtifacts", base_codec::json_bool(spec.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") != Some("1"))))
+    fields.push(("claudeDisableSubagents", base_codec::json_bool(station_drivers::claude_spec_disables_subagents(spec))))
     fields.push(("takeover", base_codec::json_bool(spec.opening_meta_json is None)))
   }
   let doc = base_codec::json_obj(fields)
@@ -313,6 +314,13 @@ fn runs_as(runners : String, id : String, spec : station_drivers::DriverLaunchSp
         if !exact && !shifted { return false }
       }
       None => return false
+    }
+  }
+  if spec.runtime is Claude {
+    let want_no_subagents = station_drivers::claude_spec_disables_subagents(spec)
+    match left_agent_argv(runners, id) {
+      Some(argv) => if station_drivers::claude_args_disables_subagents(argv) != want_no_subagents { return false }
+      None => if want_no_subagents { return false }
     }
   }
   let (pid, env) = match left_agent_env(runners,id) { Some(found) => found; None => return false }

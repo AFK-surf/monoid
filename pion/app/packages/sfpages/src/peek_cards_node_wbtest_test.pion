@@ -68,7 +68,7 @@ fn peek_cases() -> Array[(String, (String, Option[codec::Json]) -> Option[codec:
     }
   }), ("with screens", fn(topic, v) {
     if topic == "screens" {
-      Some(codec::Json::Object(collections::ordered_map_from_array([("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("desktop")), ("title", codec::Json::String("Willow 的屏幕")), ("kind", codec::Json::String("desktop"))]))]))])))
+      Some(codec::Json::Object(collections::ordered_map_from_array([("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("desktop")), ("title", codec::Json::String("Willow 的屏幕")), ("kind", codec::Json::String("desktop")), ("width", codec::Json::Number(0.0, Option::None)), ("height", codec::Json::Number(0.0, Option::None)), ("line", codec::Json::String("")), ("link", codec::Json::String(""))]))])), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)])))
     } else {
       v
     }
@@ -244,7 +244,7 @@ test "a station's card as nodes, its 屏幕 rested on: its menu beside it, with 
     "with screens and its browser",
     fn(topic : String, v : Option[codec::Json]) -> Option[codec::Json] {
       if topic == "screens" {
-        Some(codec::Json::Object(collections::ordered_map_from_array([("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("desktop")), ("title", codec::Json::String("Willow 的屏幕")), ("kind", codec::Json::String("desktop"))]))])), ("browser", codec::Json::True), ("control", codec::Json::True)])))
+        Some(codec::Json::Object(collections::ordered_map_from_array([("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("desktop")), ("title", codec::Json::String("Willow 的屏幕")), ("kind", codec::Json::String("desktop")), ("width", codec::Json::Number(0.0, Option::None)), ("height", codec::Json::Number(0.0, Option::None)), ("line", codec::Json::String("")), ("link", codec::Json::String(""))]))])), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)])))
       } else {
         v
       }

@@ -22,7 +22,7 @@ test "chat_ask_shown handles multi-asks, duplicate seqs, state_ask takeover, mul
   ])))
 
   // 1. Multiple asks with duplicate seqs [3.0, 5.0, 3.0, 11.0, 5.0]
-  let cv_multi = sfbase::ChatView::{ ..base_cv, asks: [3.0, 5.0, 3.0, 11.0, 5.0] }
+  let cv_multi = sfbase::ChatView::{ ..base_cv, asks: [3.0, 5.0, 3.0, 11.0, 5.0], mine_asks: [3.0, 5.0, 3.0, 11.0, 5.0] }
   let made_multi = chat_body_rows(
     ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() },
     cv_multi,
@@ -53,7 +53,7 @@ test "chat_ask_shown handles multi-asks, duplicate seqs, state_ask takeover, mul
   // 2. state_ask takeover: ask seq 5.0 is owned by State row, not Said(m:t5)
   let cv_state = sfbase::ChatView::{
     ..base_cv,
-    asks: [3.0, 5.0],
+    asks: [3.0, 5.0], mine_asks: [3.0, 5.0],
     state: Some(("need_human", "waiting", "")),
     state_ask: Some(5.0),
   }

@@ -399,7 +399,7 @@ fn build_overview_fields(
     // (how a session whose prompt cache is over goes on, whether its log goes to the cloud, the mesh's congestion
     // control: config.json, as routes/context.ts, routes/diagnostics.ts and mesh/settings.ts read it)
     ("context", base_codec::json_obj([
-      ("afreshWhenCold", base_codec::json_bool(prop(cfg, "afreshWhenCold") is Bool(true))),
+      ("afreshWhenCold", base_codec::json_bool(afresh_when_cold(cfg))),
       ("afreshAbove", match prop(cfg, "afreshAbove") { Num(n, _) if n >= 0.0 => base_codec::json_num(n); _ => base_codec::json_int(1) }),
       ("agyColdAfterHour", base_codec::json_bool(prop(cfg, "agyColdAfterHour") is Bool(true))),
       ("resumeAfterCrash", base_codec::json_bool(resumes_after_crash(cfg))),
@@ -501,6 +501,9 @@ fn overview_batch(
     texts: Map::new(),
     models: Map::new(),
     written: Map::new(),
+    all_ws: None,
+    team_limits: None,
+    active_spent: None,
     runtime_plugins: Map::new(),
   }
 }
@@ -518,10 +521,14 @@ fn publish_overview(
   machine_logins : Option[host_upkeep::MachineLogins] = None,
   elevation : Option[host_upkeep::ElevationDoor] = None,
   phase~ : (Int) -> Unit = fn(_ : Int) -> Unit { () },
+  has_pending_status~ : () -> Bool = fn() -> Bool { false },
+  now_mono~ : Option[() -> Int64] = None,
 ) -> Unit {
+  if let Some(me) = member_events { me.overviews.resume_cache.invalidate() }
   if is_rig_station(w, data) { return }
   let began = clock_monotonic_us()
   let publish_overview_once = fn() -> Bool {
+    if let Some(me) = member_events { me.overviews.resume_cache.invalidate() }
     let (from, cpu_from) = (clock_monotonic_us() / 1000L, sql_db::thread_cpu_ns() / 1000000L)
     let spent = match member_events { Some(me) => me.overviews.segments; None => OverviewSegments::new() }
     spent.begin()
@@ -543,6 +550,10 @@ fn publish_overview(
     phase(PHASE_PUBLISH_STORE)
     owner.borrow.drain_placed_statuses(w, db, owner=Some(owner))
     spent.mark("placed")
+    let seed_seq0 = sql_db::file_stamp_commit_seq()
+    let seed_changes0 = db.total_changes()
+    let seed_stamp0 = resume_overview_stamp(data)
+    let seed_mono = match now_mono { Some(f) => f(); None => owner.mono_ms() }
     let batch = overview_batch(w, db, data, cfg, machine_logins, Map::new(), emails=Some(emails), phase~)
     spent.mark("shared")
     phase(PHASE_PUBLISH_BUILD)
@@ -577,6 +588,9 @@ fn publish_overview(
           view
         }, now=Some(owner.wall_ms(w)))
         spent.mark("told")
+        if !has_pending_status() && sql_db::file_stamp_commit_seq() == seed_seq0 && db.total_changes() == seed_changes0 && seed_stamp0.is_some() && resume_overview_stamp(data) == seed_stamp0 {
+          me.overviews.resume_cache.seed_batch(batch, seed_mono, seed_seq0, seed_changes0, data=data, stamp=seed_stamp0)
+        }
         let now = clock_monotonic_us() / 1000L
         match me.overviews.sources.told((me.overviews.source)(), now, now - from, sql_db::thread_cpu_ns() / 1000000L - cpu_from) {
           Some(fields) => {

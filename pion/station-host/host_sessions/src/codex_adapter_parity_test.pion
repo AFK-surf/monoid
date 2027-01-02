@@ -642,14 +642,12 @@ test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, tur
   }
 
   let reqs = rdl_drain_requests(sessions)
-  let mut saw_fresh_notice = false
   let mut saw_fresh_ok = false
   let mut saw_cancel_stopped = false
   let mut saw_eof_stopped = false
   let mut saw_renew_stopped = false
   for r in reqs {
     match r {
-      Request::CodedNotice(k, t, word) if k == "k-rec" && t == "r-3" && word == "station.notice.afreshRefused" => saw_fresh_notice = true
       Request::Ended(k, t, None, _) if k == "k-rec" && t == "r-3" => saw_fresh_ok = true
       Request::Ended(k, t, Some(why), _) if k == "k-rec" && t == "r-4" && why == "agent stopped" => saw_cancel_stopped = true
       Request::Ended(k, t, Some(why), _) if k == "k-rec" && t == "r-5" && why == "Codex app-server disconnected" => saw_eof_stopped = true
@@ -657,8 +655,7 @@ test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, tur
       _ => ()
     }
   }
-  debug_assert(saw_fresh_notice, "2nd bare Bad Request strike emitted fresh-context Notice")
-  debug_assert(saw_fresh_ok, "fresh thread turn r-3 completed cleanly")
+  debug_assert(saw_fresh_ok, "fresh thread turn r-3 completed cleanly after the 2nd bare Bad Request")
   debug_assert(saw_cancel_stopped, "cancelled turn r-4 ended with agent stopped")
   debug_assert(saw_eof_stopped, "EOF preserved the disconnect reason for r-5")
   debug_assert(saw_renew_stopped, "EOF failed pending renewal with Codex app-server stopped")

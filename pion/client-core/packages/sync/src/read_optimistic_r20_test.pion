@@ -19,13 +19,47 @@ test "optimistic read persist r20 P1-1: legacy row with session IS NULL resolves
   let _ = db.flush_soon()
   // Alias ambiguity protection MUST remain intact when two rows share a real session.
   rop_must(resolve_target_chat_row_id_db(db, st, 2001L, ReadRowTarget::UniqueSession("dup_s")) is sql::SqlResult::Ok(None), "ambiguous session stays unresolved")
+  // P1-1 regression on an isolated thread (no NULL-session sibling): non-empty `session` column disagreeing
+  // with `json.session` MUST still match (single hit) and block ambiguity (two rows).
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 2099, 1, 3, 0, 1, 1000, 1000, 'ember', 'drift1', '{\"id\":2099,\"surface\":\"ember\",\"last\":3,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')", params=[base_codec::json_str(st)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'drift1', 300, 'old', 2099, 1, 1, 'done', '{\"id\":\"drift1\",\"session\":\"drift_s\",\"thread\":2099,\"mine\":true,\"last\":{\"text\":\"drift-null-seq\"}}')", params=[base_codec::json_str(st)])
+  let _ = db.flush_soon()
+  rop_must(match resolve_target_chat_row_id_db(db, st, 2099L, ReadRowTarget::UniqueSession("drift_s")) { sql::SqlResult::Ok(Some("drift1")) => true; _ => false }, "session='old' with json.session='drift_s' still resolves drift1")
   let core = rop_make_core(rt, db, st, 1L)
   core.start()
+  rop_must(core.session_is_unread_null_seq_fast(st, 2099L, Some("drift_s")), "fast probe detects drifted unread NULL-seq row")
+  // P2: with `chat_thread` index present and a single all-read (`unread=0`) drifted row, fast probe runs EXACTLY 1 SQL.
+  let _ = db.run("UPDATE chat SET unread = 0 WHERE station = ? AND thread = 2099", params=[base_codec::json_str(st)])
+  let _ = db.flush_soon()
+  let mut fast_sql_n = 0
+  let fast_all_read = [true]
+  let _ = db.with_read_trace(fn(_q : String) -> Unit { fast_sql_n += 1 }, fn() -> Unit {
+    fast_all_read[0] = core.session_is_unread_null_seq_fast(st, 2099L, Some("drift_s"))
+  })
+  rop_must(!fast_all_read[0] && fast_sql_n == 1, "fast probe short-circuits all-read drifted row in 1 SQL (got " + fast_sql_n.to_string() + ")")
+  // Restore unread=1 on drift1 for the ambiguity and no-index checks below.
+  let _ = db.run("UPDATE chat SET unread = 1 WHERE station = ? AND id = 'drift1'", params=[base_codec::json_str(st)])
+  let _ = db.flush_soon()
+  // Ambiguity across `session='old'/json.session='drift_s'` and `session='drift_s'`.
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'drift2', 301, 'drift_s', 2099, 1, 1, 'done', '{\"id\":\"drift2\",\"session\":\"drift_s\",\"thread\":2099,\"mine\":true,\"last\":{\"text\":\"drift-2\"}}')", params=[base_codec::json_str(st)])
+  let _ = db.flush_soon()
+  rop_must(resolve_target_chat_row_id_db(db, st, 2099L, ReadRowTarget::UniqueSession("drift_s")) is sql::SqlResult::Ok(None), "drifted two-row ambiguity stays unresolved")
+  rop_must(!core.session_is_unread_null_seq_fast(st, 2099L, Some("drift_s")), "fast probe respects drifted two-row ambiguity")
+  // Missing `chat_thread` index fallback MUST succeed with zero errors.
+  let _ = db.run("DROP INDEX IF EXISTS chat_thread")
+  let _ = db.flush_soon()
+  rop_must(match resolve_target_chat_row_id_db(db, st, 2001L, ReadRowTarget::UniqueSession("b2001")) { sql::SqlResult::Ok(Some("b2001")) => true; _ => false }, "fallback without chat_thread resolves legacy b2001")
+  rop_must(resolve_target_chat_row_id_db(db, st, 2099L, ReadRowTarget::UniqueSession("drift_s")) is sql::SqlResult::Ok(None), "fallback without chat_thread preserves drifted ambiguity")
+  rop_must(core.session_is_unread_null_seq_fast(st, 2001L, Some("b2001")), "fast probe falls back cleanly without chat_thread")
   core.set_online(false)
   let _ = core.handle_wire("{\"id\":1,\"call\":\"chat.read\",\"params\":{\"station\":\"ws/st\",\"thread\":2001,\"seq\":0,\"session\":\"b2001\"}}")
   rhr_pump(rt, 20)
   rop_must(rop_count(db, "SELECT unread FROM chat WHERE id='b2001'") == 0, "legacy NULL-session row b2001 cleared offline via session param")
   rop_must(rop_count(db, "SELECT unread FROM chat WHERE id='c2001'") == 1, "unrelated row c2001 untouched")
+  // All rows read (unread=0) short-circuits cleanly even without chat_thread.
+  let _ = db.run("UPDATE chat SET unread = 0 WHERE station = ? AND thread = 2099", params=[base_codec::json_str(st)])
+  let _ = db.flush_soon()
+  rop_must(!core.session_is_unread_null_seq_fast(st, 2099L, Some("drift_s")), "fast probe returns false when all rows unread=0")
   core.stop()
   sq.dispose()
 }
@@ -118,6 +152,66 @@ test "optimistic read persist r20 P1-5: focus_session_cache invalidates on threa
   rop_must(c2 == Some(4294967297L), "focus_session_cache invalidated on thread update and returned 4294967297")
   core.stop()
   sq.dispose()
+}
+
+test "w40 R4 P1-1: moved chat front_chats loop advances destination B/105 on seen-only focus with only B or both A/B slots open" {
+  for mode in 0..<2 {
+    let both_open = mode == 1
+    let tag = if both_open { "both" } else { "b-only" }
+    let rt = effect::Runtime::new()
+    let st1 = "ws/st1"
+    let st2 = "ws/st2"
+    let (sq, db) = rop_open_real_sqlite(rt, "w40r4-p1-1-" + tag)
+    rop_seed_chat_and_thread(db, st1, "mv2006", 2006, 5, 1, false)
+    rop_seed_chat_and_thread(db, st2, "mv2006", 105, 5, 1, false)
+    let _ = db.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, 2006, 5, '{\"n\":5,\"thread\":2006,\"ts\":\"1700.mv2006.5\",\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"mv2006\",\"authorName\":\"Agent\",\"text\":\"m5\",\"at\":5}')", params=[base_codec::json_str(st1)])
+    let _ = db.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, 105, 5, '{\"n\":5,\"thread\":105,\"ts\":\"1700.mv2006.5\",\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"mv2006\",\"authorName\":\"Agent\",\"text\":\"m5\",\"at\":5}')", params=[base_codec::json_str(st2)])
+    let _ = store::put_moved_i64(db, st1, "mv2006", Some(store::MovedToI64::{ station: st2, thread: Some(2006L), there: Some(105L), at: Some(1000L), came: false }))
+    let _ = db.flush_soon()
+    let st1_puts : Array[String] = []
+    let st2_puts : Array[String] = []
+    let tr1 = StationTransport::{
+      request_k: fn(m, p, _h, b, k) -> Unit {
+        if m == "PUT" { st1_puts.push(p + ":" + b.to_string()) }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"n\":5}".to_bytes() }))
+      },
+      stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+    }
+    let tr2 = StationTransport::{
+      request_k: fn(m, p, _h, b, k) -> Unit {
+        if m == "PUT" { st2_puts.push(p + ":" + b.to_string()) }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"n\":5}".to_bytes() }))
+      },
+      stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+    }
+    let core = rop_make_core(rt, db, st1, 1L)
+    core.attach_station_transport(st1, tr1, workspace="ws")
+    core.attach_station_transport(st2, tr2, workspace="ws")
+    core.start()
+    if both_open {
+      let slot_a = core.chat_open_slot_for_i64(st1, 2006L)
+      slot_a.view_rendered = true
+      slot_a.view_shown_newest = 5L
+      slot_a.view_tail = 5L
+    }
+    let slot_b = core.chat_open_slot_for_i64(st2, 105L)
+    slot_b.view_rendered = true
+    slot_b.view_shown_newest = 5L
+    slot_b.view_tail = 5L
+    // Foreground window still reports origin A/2006 with end=false and seen=0 -> no PUT yet.
+    let _ = core.handle_wire("{\"id\":1,\"call\":\"client.focus\",\"params\":{\"window\":0,\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"ws/st1\",\"thread\":2006,\"session\":\"mv2006\",\"end\":false,\"endSeq\":5,\"seen\":0}}}")
+    rhr_pump(rt, 10)
+    rop_must(core.focus_showing_chat_i64(st1, 2006L, Some("mv2006")) == (false, false), tag + ": origin A/2006 rejected")
+    rop_must(st1_puts.length() == 0 && st2_puts.length() == 0, tag + ": seen=0 sends 0 PUTs")
+    // Advance ONLY seen: 0 -> 5 (end remains false).
+    let _ = core.handle_wire("{\"id\":2,\"call\":\"client.focus\",\"params\":{\"window\":0,\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"ws/st1\",\"thread\":2006,\"session\":\"mv2006\",\"end\":false,\"endSeq\":5,\"seen\":5}}}")
+    rhr_pump(rt, 20)
+    rop_must(st1_puts.length() == 0, tag + ": origin A sent 0 PUTs, got " + st1_puts.join(","))
+    rop_must(st2_puts.length() == 1 && st2_puts[0].starts_with("/threads/105/read:") && st2_puts[0].contains("5"), tag + ": dest B/105 sent 1 PUT(5), got " + st2_puts.join(","))
+    rop_must(core.focus_showing_chat_i64(st1, 2006L, Some("mv2006")) == (false, false), tag + ": origin A/2006 still rejected after seen=5")
+    core.stop()
+    sq.dispose()
+  }
 }
 
 test "optimistic read persist r20 P1-6: chat-moved during 503 backoff cancels old station retries and forwards to destination thread" {

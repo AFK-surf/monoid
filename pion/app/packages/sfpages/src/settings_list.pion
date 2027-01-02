@@ -74,7 +74,7 @@ fn settings_row(route : settings::Route, key : String, icon : String, title : St
 /// they open read. `bars`: whether the window has the bottom bar; `kept`: what 本机缓存's row says (@settings.kept_said,
 /// or kept_told: as last read, nothing asked of the core for it, what reads it asking: kept_ask).
 fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, kept~ : String, projects_on? : Bool) -> Array[SettingsRow] {
-  let w = settings::workspace_view(core, here).value
+  let w = settings::workspace_typed_of(core, here)
   let stations = settings::stations_rows_of(core, here)
   let connects = sfbase::connects_view_of((core.topic)("connects", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(here.workspace)), ("mine", codec::Json::False)]; collections::ordered_map_from_array(pairs) })).get().value)
   let lock = settings::lock_view_of(core, here.workspace)
@@ -83,9 +83,14 @@ fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, 
   let rows : Array[SettingsRow] = []
   // who is signed in, the workspace in view
   let me = if here.person != "" { here.person } else { here.email }
-  let role = settings::text(w, "role")
-  let members = settings::items(w, "members").length()
-  let waiting = settings::items(w, "added").length() + settings::items(w, "invitations").length()
+  let role = settings::ws_role(w)
+  let members = match w { Some(v) => match v.members { Some(ms) => ms.items.length(); None => 0 }; None => 0 }
+  let waiting = match w {
+    Some(v) =>
+    (match v.added { Some(a) => a.items.length(); None => 0 }) +
+    (match v.invitations { Some(i) => i.items.length(); None => 0 })
+    None => 0
+  }
   let people = if (role == "owner" || role == "admin") && waiting > 0 {
     sf::t("android-settings.members.waiting", args=[("n", members.to_string()), ("waiting", waiting.to_string())])
   } else {
@@ -104,8 +109,8 @@ fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, 
   }, SettingsRow::{
     route: .Workspace,
     key: "workspace",
-    lead: .Space(settings::text(w, "emoji"), settings::text(w, "icon")),
-    title: if w is Some(_) { settings::text(w, "name") } else { here.name },
+    lead: .Space(match w { Some(wv) => wv.emoji.unwrap_or(""), None => "" }, match w { Some(wv) => wv.icon.unwrap_or(""), None => "" }),
+    title: match w { Some(wv) => wv.name, None => here.name },
     // (its line held before the workspace is read, a space: the row as tall as it will be, nothing under it moved
     // when it is said; its tile no taller than its words then, the ladder's inset over and under it)
     line: if w is Some(_) { sf::t("android-settings.workspace.role", args=[("role", settings::role_label(role))]) } else { "\u{00A0}" },
@@ -221,7 +226,7 @@ fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, 
     }
   }
   if has_projects {
-    work_rows.push(settings_row(.Tags, "tags", "ticket", sf::t("web-pages.projects.tab_tags"), words=sf::t("web-pages.projects.tab_tags") + " tags"))
+    work_rows.push(settings_row(.Tags, "tags", "ticket", sf::t("web-pages.settings.nav.chatTags"), words=sf::t("web-pages.settings.nav.chatTags") + " " + sf::t("web-pages.projects.tab_tags") + " tags"))
   }
   work_rows.push(settings_row(.Presets, "presets", "bot", sf::t("web-pages.presets.title"), words=sf::t("web-pages.presets.title") + " 预设 模板 新对话 目录 指令 preset template new chat folder instructions"))
   work_rows.push(settings_row(.Memories, "memory", "brain", sf::t("web-pages.memory.titleWithSkills"), words=settings_words_memory))
@@ -664,7 +669,11 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     "workspace" => {
       // non-ui: settings search keywords
       let a : Array[(String, String, settings::Route, String)] = [("name", sf::t("android-settings.workspace.name"), .Workspace, "工作区名称 重命名 图标 emoji rename icon"), ("wsPlugins", sf::t("web-pages.experimental.plugins.title"), .Workspace, "插件 外掛 全员功能 plugins extensions"), ("wsTelegram", sf::t("web-pages.experimental.telegram.title"), .Workspace, "Telegram 电报 机器人 连接 全员功能 telegram bot connect"), ("git", sf::t("web-pages.workspace.gitIdentity"), .Workspace, "Git 提交署名 作者 邮箱 姓名 commit identity author user.name user.email"), ("relays", sf::t("android-settings.ways.title"), .Workspace, "中继 转发 网络 节点 relay iroh mesh")]
-      if settings::text(settings::field(settings::workspace_view(core, here).value, "garden"), "tenant_slug") != "" {
+      let garden_slug = match settings::workspace_typed_of(core, here) {
+        Some(w) => match w.garden { Some(g) => core_bus::bus_obj_str(g, "tenant_slug"); None => "" }
+        None => ""
+      }
+      if garden_slug != "" {
         // non-ui: settings search keywords
         a.push(("replySuggest", sf::t("web-pages.settings.garden.replySuggest.title"), .Workspace, "回复建议 推荐回复 下一步 建议 reply suggest suggestion garden"))
       }
@@ -676,7 +685,7 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       let lock = settings::lock_view_of(core, here.workspace)
       if lock is Some(l) && l.locked {
         [("my-devices", sf::t("web-pages.security.myDevices"), .Security, "受信任设备 我的设备 本机 续期 移除 trusted my device"), ("other-members", sf::t("web-pages.security.otherMembers"), .Security, "其他成员 成员设备 member device"), ("turn-off", sf::t("web-pages.security.turnOff"), .Security, "关闭安全模式 停用 turn off disable")]
-      } else if security_org_name(settings::workspace_view(core, here).value, here.workspace) != "" {
+      } else if security_org_name(settings::workspace_typed_of(core, here), here.workspace) != "" {
         // non-ui: settings search keywords
         [("signing", sf::t("web-pages.security.trustedDevices"), .Security, "受信任设备 签名设备 trusted signing device")]
       } else {

@@ -67,9 +67,10 @@ test "plugins view: single plugin lists up to 8 chat_list views while sidebar_ap
     states,
     quarantines: Map::new(),
     api_issues: Map::new(),
+    connect_api_issues: Map::new(),
   }
   let viewer = PluginsViewer::{ locked: false, can_write: true, can_sign: false }
-  let page_val = plugins_value("st1", read, viewer, 0L)
+  let page_val = plp_eval_plugins_page("st1", read, viewer, 0L)
   let row = page_val.plugins.items[0]
   let cl_len = match row.chat_list_views { Some(xs) => xs.items.length(); None => 0 }
   let mp_len = match row.main_pages { Some(xs) => xs.items.length(); None => 0 }

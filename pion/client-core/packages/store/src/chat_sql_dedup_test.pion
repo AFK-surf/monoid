@@ -1,0 +1,53 @@
+// Byte-identity regression tests for deduplicated `chat_tag` / `chat_agent` SQL builders.
+
+fn csd_eq(label : String, got : String, want : String) -> Unit {
+  if got != want {
+    panic("chat_sql_dedup_test: " + label + " mismatch:\n  got:  " + got + "\n  want: " + want)
+  }
+}
+
+test "chat_tag derived, tag names, agent keys, agents insert, and refill SQL stay byte-identical" {
+  csd_eq(
+    "chat_agent_keys_of",
+    chat_agent_keys_of("new"),
+    "SELECT json_extract(a.value, '$.key')\n" +
+    "        FROM json_each(CASE json_type(new.json, '$.agents') WHEN 'array' THEN new.json ELSE '{\"agents\":[]}' END, '$.agents') AS a\n" +
+    "        WHERE json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'",
+  )
+  csd_eq(
+    "chat_agents_of",
+    chat_agents_of("new"),
+    "INSERT INTO chat_agent (station, session, archived, id)\n" +
+    "        SELECT DISTINCT new.station, json_extract(a.value, '$.key'), new.archived, new.id\n" +
+    "        FROM json_each(CASE json_type(new.json, '$.agents') WHEN 'array' THEN new.json ELSE '{\"agents\":[]}' END, '$.agents') AS a\n" +
+    "        WHERE json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'\n" +
+    "          AND NOT EXISTS (SELECT 1 FROM chat_agent WHERE station = new.station AND session = json_extract(a.value, '$.key') AND archived = new.archived AND id = new.id);",
+  )
+  csd_eq(
+    "sql_chat_agent_refill",
+    sql_chat_agent_refill(),
+    "INSERT OR IGNORE INTO chat_agent (station, session, archived, id)\n" +
+    "        SELECT c.station, json_extract(a.value, '$.key'), c.archived, c.id\n" +
+    "        FROM chat AS c, json_each(CASE json_type(c.json, '$.agents') WHEN 'array' THEN c.json ELSE '{\"agents\":[]}' END, '$.agents') AS a\n" +
+    "        WHERE json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'",
+  )
+  csd_eq(
+    "chat_tags_derived",
+    chat_tags_derived("new"),
+    "INSERT INTO chat_tag (tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark)\n" +
+    "        SELECT DISTINCT t.value, new.pinned_at, new.last_active, new.station, new.ord, new.id, new.archived, new.mine,\n" +
+    "          (json_type(new.json, '$.hidden') IS 'true'), (json_type(new.json, '$.opener.led') IS 'true'), coalesce(new.watched, 0),\n" +
+    "          new.thread, new.session, (CASE json_type(new.json, '$.project') WHEN 'text' THEN json_extract(new.json, '$.project') END), new.state, new.tone, coalesce(new.asks, 0), new.unread,\n" +
+    "          (CASE WHEN json_type(new.json, '$.archived') IS NOT 'object' THEN NULL\n" +
+    "    WHEN coalesce(json_type(new.json, '$.archived.at'), 'null') = 'null' THEN (CASE WHEN json_type(new.json, '$.lastActiveAt') IN ('integer', 'real') THEN json_extract(new.json, '$.lastActiveAt') END)\n" +
+    "    WHEN json_type(new.json, '$.archived.at') IN ('integer', 'real') THEN json_extract(new.json, '$.archived.at') END), (json_type(new.json, '$.archived') IS 'object')\n" +
+    "        FROM json_each(CASE json_type(new.json, '$.tags') WHEN 'array' THEN new.json ELSE '{\"tags\":[]}' END, '$.tags') AS t\n" +
+    "        WHERE t.type = 'text' AND t.value <> '';",
+  )
+  csd_eq(
+    "chat_tag_names",
+    chat_tag_names("new"),
+    "SELECT t.value FROM json_each(CASE json_type(new.json, '$.tags') WHEN 'array' THEN new.json ELSE '{\"tags\":[]}' END, '$.tags') AS t\n" +
+    "          WHERE t.type = 'text' AND t.value <> ''",
+  )
+}

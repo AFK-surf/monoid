@@ -1826,7 +1826,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         }
       }
     }
-  } else if stmt_id == queries.q_select_c_id_c_last_active_c_json {
+  } else if stmt_id == queries.q_select_c_id_c_last_active_c_json || stmt_id == queries.q_marks_dirty {
     // (`marks_rows.pion` `MarksMemo::of_station`: the dirty rows of one station, `?2`, by id)
     let ids = match base_codec::json_parse(p_str(p, 0)) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
@@ -1989,7 +1989,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
   } else if stmt_id == queries.q_insert_into_list_station_list_confirmed_rev_values || stmt_id == queries.q_insert_into_list_station_list_confirmed_rev_values_2 {
     self.lists.set(p_str(p, 0), true)
     changed = 1
-  } else if stmt_id == queries.q_sql_log_put_letter || stmt.starts_with("INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES ") {
+  } else if stmt_id == queries.q_sql_log_put_letter || stmt.starts_with("INSERT INTO letter (station, thread, n, json) VALUES ") {
     for row in 0..<(p.length() / 4) {
       let at = row * 4
       self.letter_rows.set(p_str(p, at) + " " + p_int(p, at + 1).to_string() + " " + p_int(p, at + 2).to_string(), p_str(p, at + 3))
@@ -2683,6 +2683,22 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     if let Some(c) = self.chats.get(key) {
       rows.push(base_codec::json_arr([base_codec::json_str(c.json)]))
     }
+  } else if stmt_id == queries.q_thread_any_unread_indexed || stmt_id == queries.q_thread_any_unread_plain {
+    let st = p_str(p, 0)
+    let th = p_int(p, 1)
+    let pref = st + ":0:"
+    for ck in self.chats.keys() {
+      if !ck.starts_with(pref) { continue }
+      if let Some(c) = self.chats.get(ck) {
+        if c.station == st && c.archived == 0 && c.thread == Some(th) {
+          let unread_null = match self.chat_columns.get(ck) { Some(cols) => cols.unread_null; None => false }
+          if c.unread != 0 || unread_null {
+            rows.push(base_codec::json_arr([base_codec::json_int(1)]))
+            break
+          }
+        }
+      }
+    }
   } else if stmt_id == queries.q_resolve_chat_id_exact {
     let st = p_str(p, 0)
     let th = p_int(p, 1)
@@ -2693,7 +2709,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         rows.push(base_codec::json_arr([base_codec::json_str(c.id)]))
       }
     }
-  } else if stmt_id == queries.q_resolve_chat_id_merged {
+  } else if stmt_id == queries.q_resolve_chat_id_merged || stmt_id == queries.q_resolve_chat_id_merged_indexed {
     let st = p_str(p, 0)
     let th = p_int(p, 1)
     let rid = p_str(p, 2)
@@ -3344,6 +3360,33 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       _ => ()
     }
+  } else if stmt.contains("EXISTS(SELECT 1 FROM moved n") {
+    let single = stmt.contains("m.station = ?1")
+    let parsed = base_codec::json_parse(p_str(p, if single { 1 } else { 0 }))
+    if parsed is base_codec::JsonParseResult::Ok(base_codec::Json::Arr(pairs)) {
+      for key in pairs {
+        let pair = if single { base_codec::json_arr([base_codec::json_str(p_str(p, 0)), key]) } else { key }
+        if pair is base_codec::Json::Arr(el) && el.length() >= 2 {
+          let origin = match el[0] {
+            base_codec::Json::Str(s) => s
+            _ => ""
+          }
+          let sess = match el[1] {
+            base_codec::Json::Str(s) => s
+            _ => ""
+          }
+          if self.moved_rows.get(origin + ":" + sess) is Some((_, _, dest, _, _, _, _)) {
+            let more = if self.moved_rows.contains(dest + ":" + sess) { 1 } else { 0 }
+            rows.push(base_codec::json_arr([
+              base_codec::json_str(origin),
+              base_codec::json_str(sess),
+              base_codec::json_str(dest),
+              base_codec::json_int(more),
+            ]))
+          }
+        }
+      }
+    }
   } else if stmt_id == queries.q_select_archived_id_thread_session_from_chat_where {
     let st = p_str(p, 0)
     for i in 0..<self.chat_order.length() {
@@ -3476,6 +3519,72 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         }
       }
     }
+  } else if stmt.starts_with("WITH s(st) AS (VALUES ") {
+    let target_sts : Map[String, Bool] = Map::new()
+    for pi in 0..<p.length() { target_sts.set(p_str(p, pi), true) }
+    let push_tag = fn(tag : String) -> Unit {
+      if stmt.contains("SELECT '" + tag + "'") {
+        rows.push(base_codec::json_arr([base_codec::json_str(tag)]))
+      }
+    }
+    let has_prefixed_key = fn(ks : Array[String], sep : String) -> Bool {
+      for k in ks {
+        let at = k.index_of(sep)
+        if at > 0 && target_sts.contains(k.slice(0, at)) { return true }
+      }
+      false
+    }
+    let mut has_st = false
+    for k in self.station_docs.keys() {
+      if self.station_docs.get(k) is Some(d) && target_sts.contains(d.0) { has_st = true; break }
+    }
+    if has_st { push_tag("station") }
+    let mut has_ra = false
+    let mut has_rm = false
+    for k in self.meta.keys() {
+      if k.starts_with("read-asked:") { has_ra = true }
+      if k.starts_with("rm:") { has_rm = true }
+    }
+    if has_ra { push_tag("meta_ra") }
+    if has_rm { push_tag("meta_rm") }
+    if self.meta.contains("read-asked") { push_tag("meta_ra_legacy") }
+    let mut has_chat = false
+    for k in self.chats.keys() {
+      if self.chats.get(k) is Some(c) && target_sts.contains(c.station) { has_chat = true; break }
+    }
+    if has_chat { push_tag("t:chat") }
+    let mut has_list = false
+    for st in self.lists.keys() { if target_sts.contains(st) { has_list = true; break } }
+    if has_list { push_tag("t:list") }
+    let mut has_first = false
+    for k in self.first_rows.keys() {
+      if self.first_rows.get(k) is Some(r) && target_sts.contains(r.0) { has_first = true; break }
+    }
+    if has_first { push_tag("t:first") }
+    if has_prefixed_key(self.threads.keys(), ":") { push_tag("t:thread") }
+    if has_prefixed_key(self.sessions.keys(), ":") { push_tag("t:session") }
+    if has_prefixed_key(self.jobs.keys(), ":") { push_tag("t:job") }
+    if has_prefixed_key(self.outbox_rows.keys(), ":") { push_tag("t:outbox") }
+    if has_prefixed_key(self.pending_rows.keys(), ":") { push_tag("t:pending") }
+    if has_prefixed_key(self.changing_rows.keys(), ":") { push_tag("t:changing") }
+    if has_prefixed_key(self.drafts.keys(), ":") { push_tag("t:draft") }
+    if has_prefixed_key(self.entries.keys(), " ") { push_tag("t:entry") }
+    let mut has_said = false
+    for row in self.said { if target_sts.contains(row.0) { has_said = true; break } }
+    if has_said { push_tag("t:said") }
+    let mut has_tr = false
+    for row in self.transcripts { if target_sts.contains(row.0) { has_tr = true; break } }
+    if has_tr { push_tag("t:transcript") }
+    let mut has_md = false
+    for k in self.md.keys() {
+      let at = k.index_of(" ")
+      if at > 0 && target_sts.contains(k.slice(0, at)) { has_md = true; break }
+    }
+    if has_md { push_tag("o:md_kept") }
+    if has_prefixed_key(self.shared_marks.keys(), ":") { push_tag("o:shared_mark") }
+    let mut has_pp = false
+    for k in self.profile_pace_rows.keys() { if target_sts.contains(k) { has_pp = true; break } }
+    if has_pp { push_tag("profile_pace") }
   } else if stmt_id == queries.q_station_inventory_sql || stmt.starts_with("WITH RECURSIVE station_inventory_") {
     let prefix = p_str(p, 0)
     let full = stmt_id == queries.q_station_inventory_sql
@@ -3825,6 +3934,19 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         changed += 1
       }
     }
+  } else if stmt.starts_with("DELETE FROM shared_mark WHERE station IN (") {
+    let prefs : Array[String] = []
+    for pi in 0..<p.length() { prefs.push(p_str(p, pi) + ":") }
+    let ks = self.shared_marks.keys()
+    for i in 0..<ks.length() {
+      for pref in prefs {
+        if ks[i].starts_with(pref) {
+          self.shared_marks.remove(ks[i])
+          changed += 1
+          break
+        }
+      }
+    }
   } else if stmt_id == queries.q_delete_from_shared_mark_where_station_and_kind {
     self.shared_marks.remove(p_str(p, 0) + ":" + p_str(p, 1) + ":" + p_str(p, 2))
     changed = 1
@@ -4088,6 +4210,20 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         if let Some(v) = self.meta.get(k) { rows.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(v)])) }
       }
     }
+  } else if stmt.starts_with("DELETE FROM meta WHERE (key >= ? AND key < ?)") {
+    let ks = self.meta.keys()
+    let mut pi = 0
+    while pi + 1 < p.length() {
+      let lo = p_str(p, pi)
+      let hi = p_str(p, pi + 1)
+      for k in ks {
+        if k >= lo && k < hi {
+          self.meta.remove(k)
+          changed += 1
+        }
+      }
+      pi += 2
+    }
   } else if stmt_id == queries.q_meta_range_del {
     let lo = p_str(p, 0)
     let hi = p_str(p, 1)
@@ -4122,6 +4258,12 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       } else if stmt.contains("substr(") {
         let pref = p_str(p, 0)
         pref.length() > 0 && actual_st.starts_with(pref)
+      } else if stmt.contains(" IN (") {
+        let mut hit = false
+        for pi in 0..<p.length() {
+          if actual_st == p_str(p, pi) { hit = true; break }
+        }
+        hit
       } else {
         actual_st == p_str(p, 0)
       }
@@ -5271,7 +5413,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     if self.threads.contains(tk) {
       rows.push(base_codec::json_arr([base_codec::json_int(1)]))
     }
-  } else if stmt == "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND ((?3 != '' AND json_extract(json, '$.ts') = ?3) OR (?4 != '' AND (json_extract(json, '$.clientKey') = ?4 OR json_extract(json, '$.idem') = ?4))) LIMIT 32" {
+  } else if stmt == "SELECT n, json FROM entry WHERE station = ?1 AND thread = ?2 AND json_valid(json) AND ((?3 != '' AND json_extract(json, '$.ts') = ?3) OR (?4 != '' AND (json_extract(json, '$.clientKey') = ?4 OR json_extract(json, '$.idem') = ?4))) LIMIT 33" {
     let all = self.entries.get(p_str(p, 0) + " " + p_int64(p, 1).to_string()).unwrap_or([])
     let want_ts = p_str(p, 2)
     let want_ck = p_str(p, 3)
@@ -5282,7 +5424,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         let hit_ck = want_ck.length() > 0 && (j_str(j, "clientKey") == want_ck || j_str(j, "idem") == want_ck)
         if hit_ts || hit_ck {
           rows.push(base_codec::json_arr([base_codec::json_int64(en.to_int64()), base_codec::json_str(ej)]))
-          if rows.length() >= 32 { break }
+          if rows.length() >= 33 { break }
         }
       }
     }
@@ -8784,6 +8926,7 @@ struct SimAnswerQueries {
   q_select_id_last_active_json_unread_from_chat_2 : Int
   q_select_c_station_c_id_c_last_active : Int
   q_select_c_id_c_last_active_c_json : Int
+  q_marks_dirty : Int
   q_select_1_from_chat_tag_where_station_1 : Int
   q_select_count_from_chat_where_station_and_archived : Int
   q_select_station_from_list_where_station_in_select : Int
@@ -8884,6 +9027,9 @@ struct SimAnswerQueries {
   q_select_chat_json_ord_active_by_id : Int
   q_resolve_chat_id_exact : Int
   q_resolve_chat_id_merged : Int
+  q_resolve_chat_id_merged_indexed : Int
+  q_thread_any_unread_indexed : Int
+  q_thread_any_unread_plain : Int
   q_has_unread_null_col : Int
   q_has_null_unread : Int
   q_thread_unread_null_seq : Int
@@ -9149,6 +9295,7 @@ fn sim_answer_queries() -> SimAnswerQueries {
       q_select_id_last_active_json_unread_from_chat_2: add("SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND (tone IS NOT NULL OR asks = 1)"),
       q_select_c_station_c_id_c_last_active: add("SELECT c.station, c.id, c.last_active, c.json, c.unread FROM json_each(?) AS s CROSS JOIN chat c ON c.station = s.value WHERE c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"),
       q_select_c_id_c_last_active_c_json: add("SELECT c.id, c.last_active, c.json, c.unread FROM json_each(?) j CROSS JOIN chat c ON c.id = j.value WHERE c.station = ? AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"),
+      q_marks_dirty: add(views::MARKS_DIRTY),
       q_select_1_from_chat_tag_where_station_1: add("SELECT 1 FROM chat_tag WHERE station = ?1 AND tag = ?2 LIMIT 1"),
       q_select_count_from_chat_where_station_and_archived: add("SELECT count(*) FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1"),
       q_select_station_from_list_where_station_in_select: add("SELECT station FROM list WHERE station IN (SELECT value FROM json_each(?1)) AND list = ?2"),
@@ -9249,6 +9396,9 @@ fn sim_answer_queries() -> SimAnswerQueries {
       q_select_chat_json_ord_active_by_id: add("SELECT json, CAST(ord AS INTEGER) FROM chat WHERE station = ? AND archived = 0 AND id = ?"),
       q_resolve_chat_id_exact: add(RESOLVE_CHAT_ID_EXACT_SQL),
       q_resolve_chat_id_merged: add(RESOLVE_CHAT_ID_MERGED_SQL),
+      q_resolve_chat_id_merged_indexed: add(RESOLVE_CHAT_ID_MERGED_INDEXED_SQL),
+      q_thread_any_unread_indexed: add(THREAD_ANY_UNREAD_INDEXED_SQL),
+      q_thread_any_unread_plain: add(THREAD_ANY_UNREAD_PLAIN_SQL),
       q_has_unread_null_col: add(THREAD_HAS_UNREAD_NULL_COL_SQL),
       q_has_null_unread: add(HAS_NULL_UNREAD_SQL),
       q_thread_unread_null_seq: add(THREAD_UNREAD_NULL_SEQ_SQL),

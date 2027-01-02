@@ -7,7 +7,7 @@ import { decodeProtectedHeader, importJWK, jwtVerify } from "jose";
 import { MEMBERSHIP_TOKEN_TYPE, MEMBERSHIP_TTL_SEC, wholeWorkspacesOf } from "../src/grants.ts";
 import { giveMembership, membershipDue } from "../src/membership.ts";
 import { signer } from "./lock-signer.ts";
-import type { Env } from "../src/env.ts";
+import type { EnvBase } from "../src/env.ts";
 import { harness } from "./harness.ts";
 
 type Harness = Awaited<ReturnType<typeof harness>>;
@@ -103,7 +103,7 @@ test("a station's membership token names its whole workspaces for its origin, gi
 });
 
 test("a membership token goes by the state as it is now: a late signing never sends an older list, a failed one is given again", async () => {
-  const env = { PUBLIC_ORIGIN: "https://cloud.example.test" } as unknown as Env;
+  const env = { PUBLIC_ORIGIN: "https://cloud.example.test" } as unknown as EnvBase;
   const station = "a".repeat(64);
   const frame = (...ws: string[]) => JSON.stringify({ type: "state", workspace: ws[0], origin: env.PUBLIC_ORIGIN, workspaces: ws.slice(1).map((w) => ({ workspace: w })) });
   // A socket as the runtime keeps one: its attachment, what it was sent.
@@ -112,7 +112,7 @@ test("a membership token goes by the state as it is now: a late signing never se
     const sent: string[] = [];
     return { sent, att: () => att, ws: { readyState: WebSocket.OPEN, deserializeAttachment: () => att, serializeAttachment: (v: unknown) => (att = structuredClone(v)), send: (f: string) => void sent.push(f) } as unknown as WebSocket };
   };
-  const sign = async (_e: Env, _aud: string, _st: string, ws: string[]) => JSON.stringify({ type: "membership", ws });
+  const sign = async (_e: EnvBase, _aud: string, _st: string, ws: string[]) => JSON.stringify({ type: "membership", ws });
   const at = 1_000_000_000_000;
   assert.deepEqual(wholeWorkspacesOf(JSON.stringify({ type: "state", workspace: "b", membership_excluded: true, workspaces: [{ workspace: "a" }, { workspace: "r", rig: { owner: "x" } }, { workspace: "c", membership_excluded: true }] })), ["a"], "never a rig's nor one its lock keeps it out of");
 

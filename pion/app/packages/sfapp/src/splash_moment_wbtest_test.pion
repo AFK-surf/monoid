@@ -680,3 +680,421 @@ test "Android system splash hold defers 170ms timer until Splash(false) arrives 
     panic("hot-DB direct-to-Home must still skip splash even when Splash(true) arrived before frame 0")
   }
 }
+
+///|
+fn rejoin_test_auth(conn : Int, key : String, epoch : Int, rid : String) -> String {
+  "{\"id\":0,\"auth\":{\"conn\":" + conn.to_string() + ",\"global\":1,\"aggregate\":1,\"vaultGlobal\":1,\"scopes\":{\"ws1\":1},\"vaults\":{\"ws1\":1},\"accountKey\":\"" + key + "\",\"authEpoch\":" + epoch.to_string() + ",\"rejoinId\":\"" + rid + "\"}}"
+}
+
+///|
+fn rejoin_signed_in_app(timers : Array[() -> Unit]) -> (core::Client, sfbase::Source, ui::Tester, () -> Unit, core::Sub) {
+  new_run()
+  let client = core::Client::new(fn(_) { })
+  client.set_restart_auth_scheduler(Some(fn(ms, run) {
+    if ms != 5000 { panic("wrong restart auth deadline") }
+    timers.push(run)
+  }))
+  let src = signal_client_source(client)
+  let unwire = wire_core_client(client, src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/splash_moment_wbtest_test.pion:700@stillfail")
+  let _ = client.receive(rejoin_test_auth(7, "u1|u1", 10, ""))
+  let acc = "{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"name\":\"Lin\"}"
+  let acc_id = collections::opt_unwrap(client.peek_topic("accounts")).id
+  let _ = client.receive("{\"id\":" + acc_id.to_string() + ",\"value\":[" + acc + "],\"conn\":7,\"authGen\":1}")
+  let ws_id = collections::opt_unwrap(client.peek_topic("workspaces")).id
+  let _ = client.receive("{\"id\":" + ws_id.to_string() + ",\"value\":[{\"account\":" + acc + ",\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Acme\",\"stations\":1,\"members\":1,\"role\":\"owner\"}],\"invitations\":[],\"loaded\":true}],\"conn\":7,\"authGen\":1}")
+  let prefs_id = collections::opt_unwrap(client.peek_topic("prefs")).id
+  let _ = client.receive("{\"id\":" + prefs_id.to_string() + ",\"value\":{\"workspace\":\"ws1\",\"language\":\"zh\",\"christmasRecapSeen\":true},\"conn\":7,\"authGen\":1}")
+  let vaults = client.subscribe("vaults")
+  let _ = client.receive("{\"id\":" + vaults.id.to_string() + ",\"value\":{\"items\":[{\"id\":\"v1\"}]},\"conn\":7,\"authGen\":1,\"vaultGen\":1}")
+  t.frame()
+  t.frame()
+  if !(app_is(src) == SignedIn) { panic("expected SignedIn before rejoin") }
+  if !(sfbase::workspace_in_view(src).0 is Some(_)) { panic("expected workspace in view before rejoin") }
+  if collections::opt_unwrap(client.peek_topic("accounts")).value is Option::None { panic("expected accounts populated") }
+  if vaults.value is Option::None { panic("expected vaults populated") }
+  (client, src, t, unwire, vaults)
+}
+
+///|
+test "rejoin retains signed-in page tree while clearing sensitive topics and survives same-account handshake gap" {
+  let timers : Array[() -> Unit] = []
+  let (client, src, t, unwire, vaults) = rejoin_signed_in_app(timers)
+  let tr = collections::opt_unwrap(ui::view_tree())
+  let let_go_before = tr.work().let_go
+  let made_before = tr.work().made
+  let serial_before = sfbase::app.nav.top_stay().0
+
+  client.restarted(rejoin_id="r1")
+  t.frame()
+  if collections::opt_unwrap(client.peek_topic("accounts")).value is Some(_) { panic("accounts must stay cleared during restart_retained") }
+  if vaults.value is Some(_) { panic("sensitive vaults topic must stay cleared during restart_retained") }
+  if !(app_is(src) == SignedIn) { panic("expected SignedIn retained during same-account rejoin window") }
+  if tr.work().let_go != let_go_before || tr.work().made != made_before { panic("signed-in tree nodes must not be torn down during restart_retained") }
+  if sfbase::app.nav.top_stay().0 != serial_before { panic("signed-in nav serial must stay intact during restart_retained") }
+
+  // Same-account handshake clears restart_retained before re-asked accounts arrives: tree must still stay mounted.
+  let _ = client.receive(rejoin_test_auth(7, "u1|u1", 10, "r1"))
+  t.frame()
+  if !(app_is(src) == SignedIn) { panic("expected SignedIn retained while awaiting re-asked accounts after same-account auth") }
+  if tr.work().let_go != let_go_before || tr.work().made != made_before { panic("signed-in tree nodes must not be torn down between same-account auth and fresh accounts") }
+
+  // Fresh accounts arrives atomically before clearing the retained signal; stale 5s timer firing afterward must be a no-op.
+  let acc_id = collections::opt_unwrap(client.peek_topic("accounts")).id
+  let _ = client.receive("{\"id\":" + acc_id.to_string() + ",\"value\":[{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"name\":\"Lin\"}],\"conn\":7,\"authGen\":1}")
+  t.frame()
+  (timers[0])()
+  t.frame()
+  if !(app_is(src) == SignedIn) { panic("expected SignedIn after fresh same-account confirmation") }
+  if tr.work().let_go != let_go_before || tr.work().made != made_before { panic("signed-in tree nodes must stay intact after fresh accounts and stale timer") }
+  if sfbase::app.nav.top_stay().0 != serial_before { panic("signed-in nav serial must stay intact after fresh accounts") }
+  unwire()
+}
+
+///|
+test "rejoin tears down signed-in tree immediately on changed account or empty accounts" {
+  // 1. Different accountKey
+  let timers1 : Array[() -> Unit] = []
+  let (client1, src1, t1, unwire1, _) = rejoin_signed_in_app(timers1)
+  let tr1 = collections::opt_unwrap(ui::view_tree())
+  let let_go1 = tr1.work().let_go
+  client1.restarted(rejoin_id="r2")
+  t1.frame()
+  if !(app_is(src1) == SignedIn) { panic("expected SignedIn retained before changed-account handshake") }
+  let _ = client1.receive(rejoin_test_auth(8, "u2|u2", 10, "r2"))
+  t1.frame()
+  if !(app_is(src1) == Starting) { panic("expected Starting immediately on changed accountKey") }
+  if !(tr1.work().let_go > let_go1) { panic("expected signed-in tree torn down on changed accountKey") }
+  unwire1()
+
+  // 2. Different authEpoch
+  let timers2 : Array[() -> Unit] = []
+  let (client2, src2, t2, unwire2, _) = rejoin_signed_in_app(timers2)
+  let tr2 = collections::opt_unwrap(ui::view_tree())
+  let let_go2 = tr2.work().let_go
+  client2.restarted(rejoin_id="r3")
+  t2.frame()
+  if !(app_is(src2) == SignedIn) { panic("expected SignedIn retained before changed-epoch handshake") }
+  let _ = client2.receive(rejoin_test_auth(8, "u1|u1", 11, "r3"))
+  t2.frame()
+  if !(app_is(src2) == Starting) { panic("expected Starting immediately on changed authEpoch") }
+  if !(tr2.work().let_go > let_go2) { panic("expected signed-in tree torn down on changed authEpoch") }
+  unwire2()
+
+  // 3. Same-account handshake followed by empty accounts (logged out)
+  let timers3 : Array[() -> Unit] = []
+  let (client3, src3, t3, unwire3, _) = rejoin_signed_in_app(timers3)
+  let tr3 = collections::opt_unwrap(ui::view_tree())
+  let let_go3 = tr3.work().let_go
+  client3.restarted(rejoin_id="r4")
+  t3.frame()
+  if !(app_is(src3) == SignedIn) { panic("expected SignedIn retained before empty accounts response") }
+  let _ = client3.receive(rejoin_test_auth(7, "u1|u1", 10, "r4"))
+  let acc_id3 = collections::opt_unwrap(client3.peek_topic("accounts")).id
+  let _ = client3.receive("{\"id\":" + acc_id3.to_string() + ",\"value\":[],\"conn\":7,\"authGen\":1}")
+  t3.frame()
+  if !(app_is(src3) == SignedOut) { panic("expected SignedOut immediately on empty accounts") }
+  if !(tr3.work().let_go > let_go3) { panic("expected signed-in tree torn down on empty accounts") }
+  unwire3()
+}
+
+///|
+test "rejoin tears down signed-in tree when 5s restart auth confirmation timer expires" {
+  let timers : Array[() -> Unit] = []
+  let (client, src, t, unwire, _) = rejoin_signed_in_app(timers)
+  let tr = collections::opt_unwrap(ui::view_tree())
+  let let_go_before = tr.work().let_go
+  client.restarted(rejoin_id="r5")
+  t.frame()
+  if !(app_is(src) == SignedIn) { panic("expected SignedIn retained before 5s timeout") }
+  if tr.work().let_go != let_go_before { panic("tree must stay intact before 5s timeout") }
+  (timers[0])()
+  t.frame()
+  if !(app_is(src) == Starting) { panic("expected Starting immediately when 5s timer expires") }
+  if !(tr.work().let_go > let_go_before) { panic("expected signed-in tree torn down when 5s timer expires") }
+  unwire()
+}
+
+///|
+fn rejoin_headless_setup(timers : Array[() -> Unit]) -> (core::Client, sfbase::Source, () -> Unit) {
+  new_run()
+  let c = core::Client::new(fn(_) { })
+  c.set_restart_auth_scheduler(Some(fn(_, cb) { timers.push(cb) }))
+  let src = signal_client_source(c)
+  let off = wire_core_client(c, src)
+  let _ = c.receive(rejoin_test_auth(7, "u1|u1", 10, ""))
+  let a = c.subscribe("accounts")
+  let _ = c.receive("{\"id\":" + a.id.to_string() + ",\"value\":[{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"name\":\"Lin\"}],\"conn\":7,\"authGen\":1}")
+  c.restarted(rejoin_id="x")
+  if !c.restart_accounts_retained() { panic("expected retained after restart") }
+  (c, src, off)
+}
+
+///|
+test "rejoin binds retention to the original accounts sub and enforces 5s post-auth deadline" {
+  // 1. Post-auth unsubscribe drops the original accounts sub and clears retention before timer or resubscribe.
+  let timers1 : Array[() -> Unit] = []
+  let (c1, src1, off1) = rejoin_headless_setup(timers1)
+  let _ = c1.receive(rejoin_test_auth(7, "u1|u1", 10, "x"))
+  if !c1.restart_accounts_retained() { panic("expected retained in post-auth gap") }
+  c1.unsubscribe_topic("accounts")
+  if c1.peek_topic("accounts") is Some(_) { panic("expected accounts sub dropped") }
+  if c1.restart_accounts_retained() || app_is(src1) == SignedIn { panic("unsubscribe must drop retention immediately") }
+  (timers1[0])()
+  let _ = c1.subscribe("accounts")
+  if c1.restart_accounts_retained() || app_is(src1) == SignedIn { panic("resubscribed accounts must not inherit old retention") }
+  off1()
+
+  // 2. Pre-auth unsubscribe prevents new accounts sub from inheriting retention on auth.
+  let (c2, src2, off2) = rejoin_headless_setup([])
+  c2.unsubscribe_topic("accounts")
+  if c2.peek_topic("accounts") is Some(_) { panic("expected accounts sub dropped pre-auth") }
+  let _ = c2.subscribe("accounts")
+  let _ = c2.receive(rejoin_test_auth(7, "u1|u1", 10, "x"))
+  if c2.restart_accounts_retained() || app_is(src2) == SignedIn { panic("pre-auth unsubscribe must break retention") }
+  off2()
+
+  // 3. Post-auth refresh_topic rebinds retention to the new wire id and clears on fresh response.
+  let timers3 : Array[() -> Unit] = []
+  let (c3, src3, _, off3, _) = rejoin_signed_in_app(timers3)
+  c3.restarted(rejoin_id="u3")
+  let _ = c3.receive(rejoin_test_auth(7, "u1|u1", 10, "u3"))
+  c3.refresh_topic("accounts")
+  if !c3.restart_accounts_retained() || !(app_is(src3) == SignedIn) { panic("refresh_topic must preserve retention") }
+  let refreshed_id = collections::opt_unwrap(c3.peek_topic("accounts")).id
+  let _ = c3.receive("{\"id\":" + refreshed_id.to_string() + ",\"value\":[{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"name\":\"Lin\"}],\"conn\":7,\"authGen\":1}")
+  if c3.restart_accounts_retained() || !(app_is(src3) == SignedIn) { panic("fresh refreshed accounts must settle retention") }
+  off3()
+
+  // 4. Post-auth gap with no accounts delivery still expires at 5s.
+  let timers4 : Array[() -> Unit] = []
+  let (c4, src4, _, off4, _) = rejoin_signed_in_app(timers4)
+  c4.restarted(rejoin_id="u4")
+  let _ = c4.receive(rejoin_test_auth(7, "u1|u1", 10, "u4"))
+  (timers4[0])()
+  if c4.restart_accounts_retained() || app_is(src4) == SignedIn { panic("post-auth gap must expire after 5s") }
+  off4()
+}
+
+///|
+test "rejoin revokes post-auth retention on identity or epoch change without global bump" {
+  for k in [0, 1] {
+    let timers : Array[() -> Unit] = []
+    let (c, src, _, off, _) = rejoin_signed_in_app(timers)
+    c.restarted(rejoin_id="i1")
+    let _ = c.receive(rejoin_test_auth(7, "u1|u1", 10, "i1"))
+    if !c.restart_accounts_retained() { panic("expected retained before second auth") }
+    let _ = c.receive(if k == 0 { rejoin_test_auth(8, "u2|u2", 10, "") } else { rejoin_test_auth(8, "u1|u1", 11, "") })
+    if c.restart_accounts_retained() || app_is(src) == SignedIn { panic("changed identity/epoch without global bump must revoke retention") }
+    off()
+  }
+}
+
+///|
+test "rejoin consecutive restarts stay batched and retention stays scoped per Source and unwire order" {
+  // 1. Consecutive unbatched restarted() emits no transient non-SignedIn and tears down zero nodes.
+  let timers : Array[() -> Unit] = []
+  let (c, src, t, off, _) = rejoin_signed_in_app(timers)
+  c.restarted(rejoin_id="c1")
+  t.frame()
+  let tr = collections::opt_unwrap(ui::view_tree())
+  let let_go_before = tr.work().let_go
+  let made_before = tr.work().made
+  let observed : Array[Bool] = []
+  let stop = signals::effect(fn() { observed.push(app_is(src) == SignedIn) })
+  c.restarted(rejoin_id="c2")
+  (timers[0])()
+  t.frame()
+  stop()
+  for ok in observed { if !ok { panic("consecutive restarted() must not emit transient non-SignedIn") } }
+  if !c.restart_accounts_retained() { panic("stale first timer must not cancel second restart retention") }
+  if tr.work().let_go != let_go_before || tr.work().made != made_before { panic("consecutive restarted() must not tear down nodes") }
+
+  // 2. Unrelated Source never inherits retention; out-of-order unwire does not resurrect old reader; reset clears it.
+  let b = core::Client::new(fn(_) { })
+  let other = signal_client_source(b)
+  if app_is(other) == SignedIn { panic("independent Source must not inherit retention") }
+  let off2 = wire_core_client(b, other)
+  off()
+  if app_is(src) == SignedIn { panic("unwire must drop retention for its own Source") }
+  off2()
+  if app_is(other) == SignedIn { panic("out-of-order unwire must not resurrect old retention reader") }
+  let off3 = wire_core_client(c, src)
+  if !(app_is(src) == SignedIn) { panic("rewire must restore active client's retention reader") }
+  reset()
+  if app_is(src) == SignedIn { panic("reset must clear all retention readers") }
+  off3()
+}
+
+///|
+test "restart_retained observer reacts immediately on unwire, rewire, and reset" {
+  let (c, src, off) = rejoin_headless_setup([])
+  let seen : Array[Bool] = []
+  let stop = signals::effect(fn() { seen.push(app_is(src) == SignedIn) })
+  off()
+  let off2 = wire_core_client(c, src)
+  reset()
+  stop()
+  off2()
+  if seen != [true, false, true, false] {
+    panic("expected immediate [true, false, true, false], got len=\{seen.length()}")
+  }
+}
+
+///|
+test "app pick loc tags distinguish app_is and shell_is in hang summary" {
+  new_run()
+  let got : signals::Ref[Option[ui::HangSummary]] = signals::ref_new(Option::None)
+  let work_ms : signals::Ref[Double] = signals::ref_new(0.0)
+  let arm : signals::Ref[Bool] = signals::ref_new(false)
+  let bump = fn() {
+    if arm.v {
+      arm.v = false
+      work_ms.v = work_ms.v + 50.0
+    }
+  }
+  let c = core::Client::new(fn(_) { })
+  let base = signal_client_source(c)
+  let src = sfbase::Source::{
+    ..base,
+    signing_in: fn() {
+      bump()
+      (base.signing_in)()
+    },
+    sign_in_step: fn() {
+      bump()
+      (base.sign_in_step)()
+    },
+    topic_read: fn(n, p) {
+      if n != "accounts" && n != "workspaces" && n != "prefs" && n != "christmasRecap" { bump() }
+      (base.topic_read)(n, p)
+    },
+  }
+  let off = wire_core_client(c, src)
+  ui::set_work_clock(Option::None)
+  let saved = hostapi::host()
+  let prev_now = saved.now
+  let t = ui::Tester::new(fn(ctx) { view(ctx, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=2, begun=fn() {
+    let h = hostapi::host()
+    let base_now = h.now
+    h.now = fn() { base_now() + work_ms.v }
+    hostapi::set_host(h)
+    ui::hang_summary_told(Some(fn(s) { got.v = Some(s) }))
+  }, loc="src/sfapp/splash_moment_wbtest_test.pion:960@stillfail")
+  let _ = c.receive(rejoin_test_auth(7, "u1|u1", 10, ""))
+  let acc = "{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"name\":\"Lin\"}"
+  let ws = "{\"id\":\"ws1\",\"name\":\"Acme\",\"stations\":1,\"members\":1,\"role\":\"owner\"}"
+  let aid = collections::opt_unwrap(c.peek_topic("accounts")).id
+  let _ = c.receive("{\"id\":" + aid.to_string() + ",\"value\":[" + acc + "],\"conn\":7,\"authGen\":1}")
+  let wid = collections::opt_unwrap(c.peek_topic("workspaces")).id
+  let ws_val = "[{\"account\":" + acc + ",\"workspaces\":[" + ws + "],\"invitations\":[],\"loaded\":true}]"
+  let _ = c.receive("{\"id\":" + wid.to_string() + ",\"value\":" + ws_val + ",\"conn\":7,\"authGen\":1}")
+  let pid = collections::opt_unwrap(c.peek_topic("prefs")).id
+  let prefs = "{\"workspace\":\"ws1\",\"language\":\"zh\",\"christmasRecapSeen\":true}"
+  let _ = c.receive("{\"id\":" + pid.to_string() + ",\"value\":" + prefs + ",\"conn\":7,\"authGen\":1}")
+  t.frame()
+  t.frame()
+  let site_of = fn() {
+    match got.v {
+      Some(s) => match s.tree_structures_worst() {
+        Some(w) => w.site
+        None => ""
+      }
+      None => ""
+    }
+  }
+  t.app_state(true, true)
+  arm.v = true
+  t.resize(390.0, 844.0)
+  t.frame()
+  t.app_state(false, false)
+  let s1 = site_of()
+  got.v = Option::None
+  t.app_state(true, true)
+  arm.v = true
+  let _ = c.receive("{\"id\":" + aid.to_string() + ",\"value\":[],\"conn\":7,\"authGen\":1}")
+  t.frame()
+  t.app_state(false, false)
+  let s2 = site_of()
+  ui::hang_summary_told(Option::None)
+  saved.now = prev_now
+  hostapi::set_host(saved)
+  off()
+  if s1 != "pick src/sfapp/app.pion@stillfail-shell_is" || s2 != "pick src/sfapp/app.pion@stillfail-app_is" {
+    panic("got s1='\{s1}' s2='\{s2}'")
+  }
+}
+
+///|
+test "production wire_core_client keeps sensitive chatListPluginData 32+ hostRows out of global keyed_ats" {
+  let obj = fn(pairs : Array[(String, codec::Json)]) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array(pairs))
+  }
+  let c = core::Client::new(fn(_) { })
+  c.reset()
+  let src = signal_client_source(c)
+  let off = wire_core_client(c, src)
+  let plugin_sub = c.subscribe("chatListPluginData")
+  let rows = collections::arr_makei(36, fn(i) {
+    obj([
+      ("station", codec::Json::String("st-\{i % 4}")),
+      ("id", codec::Json::String("chat-\{i}")),
+      ("title", codec::Json::String("Row \{i}")),
+    ])
+  })
+  c.receive_json(obj([
+    ("id", codec::Json::Number(plugin_sub.id.to_double(), Option::None)),
+    ("value", obj([("hostRows", codec::Json::Array(rows))])),
+  ]))
+  let _ = plugin_sub.keyed("hostRows", ["station", "id"])
+  let key_fields : Array[codec::Json] = [codec::Json::String("station"), codec::Json::String("id")]
+  let key_json = codec::Json::Array(key_fields)
+  c.receive_json(obj([
+    ("id", codec::Json::Number(plugin_sub.id.to_double(), Option::None)),
+    ("delta", codec::Json::Array([
+      obj([
+        ("path", codec::Json::Array([codec::Json::String("hostRows")])),
+        ("key", key_json),
+        ("patch", codec::Json::Array([codec::Json::String("st-1"), codec::Json::String("chat-33")])),
+        ("ops", codec::Json::Array([
+          obj([("path", codec::Json::Array([codec::Json::String("title")])), ("set", codec::Json::String("Patched 33"))]),
+        ])),
+      ]),
+    ])),
+  ]))
+  guard plugin_sub.value is Some(codec::Json::Object(vm)) &&
+  collections::ordered_map_get_mapkey(vm, "hostRows") is Some(codec::Json::Array(r_arr)) &&
+  r_arr[33] is codec::Json::Object(r33) &&
+  collections::ordered_map_get_mapkey(r33, "title") == Some(codec::Json::String("Patched 33")) else {
+    panic("chatListPluginData hostRows patch did not apply")
+  }
+  if core::keyed_at_has(r_arr, key_fields) { panic("chatListPluginData hostRows leaked into global keyed_ats") }
+  if core::keyed_ats_len() != 0 { panic("global keyed_ats must remain empty after sensitive chatListPluginData delta") }
+  // Seed non-sensitive chats delta, then verify unsubscribing sensitive chatListPluginData clears keyed_ats.
+  let chats_sub = c.subscribe("chats")
+  let c_items = collections::arr_makei(36, fn(i) {
+    obj([("id", codec::Json::String("c-\{i}")), ("n", codec::Json::Number(i.to_double(), Option::None))])
+  })
+  c.receive_json(obj([
+    ("id", codec::Json::Number(chats_sub.id.to_double(), Option::None)),
+    ("value", obj([("items", codec::Json::Array(c_items))])),
+  ]))
+  c.receive_json(obj([
+    ("id", codec::Json::Number(chats_sub.id.to_double(), Option::None)),
+    ("delta", codec::Json::Array([
+      obj([
+        ("path", codec::Json::Array([codec::Json::String("items")])),
+        ("key", codec::Json::Array([codec::Json::String("id")])),
+        ("patch", codec::Json::String("c-5")),
+        ("ops", codec::Json::Array([
+          obj([("path", codec::Json::Array([codec::Json::String("n")])), ("set", codec::Json::Number(99.0, Option::None))]),
+        ])),
+      ]),
+    ])),
+  ]))
+  if core::keyed_ats_len() == 0 { panic("expected non-sensitive chats delta to populate keyed_ats") }
+  c.unsubscribe(plugin_sub)
+  if core::keyed_ats_len() != 0 { panic("unsubscribing sensitive chatListPluginData must clear keyed_ats") }
+  off()
+  c.reset()
+}

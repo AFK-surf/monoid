@@ -1,0 +1,406 @@
+// Deterministic regression tests for PR23C R3 (P1-1..P1-5):
+// - P1-1/P1-2: `walk_files` with `file_search_dedup_roots` keeps Windows drive root `"C:/"` intact
+//   (never `"C:"`, no double slash) and traverses a separate-mount explicit root `"/mnt/u"` once.
+// - P1-3: `watch_cap_gen` invalidates pre-cap empty cache and walk-fallback empty cache on uncap.
+// - P1-4: tombstone preserves `req_seq` so an older in-flight A cannot resurrect 5 hits over B's drop.
+// - P1-5: `source_incomplete` is captured at query time (overflow cleared before rank; meta `capped=1`).
+
+import "builders_search"
+import "fs"
+import "host_runtime"
+import "station_sys"
+
+test "file_sidecar PR23C R3 P1-1/P1-2 walk_files preserves drive roots and separate mounts" (w : World) {
+  station_sys::set_world(w)
+  let stop = host_runtime::CancelToken::new()
+  let now = fn() -> Int64 { 1000L }
+
+  // Windows drive root: `C:/Users/u` + `C:/` + `C:\` -> exact dedup `["C:/Users/u", "C:/"]`,
+  // never stripping `"C:/"` to `"C:"`, and joining children without double slashes.
+  let win_tops = file_search_dedup_roots("C:/Users/u", ["C:/", "C:\\"])
+  debug_assert(win_tops == ["C:/Users/u", "C:/"], "exact dedup keeps C:/Users/u and C:/")
+  let seen_resolve : Array[String] = []
+  let seen_dirs : Array[String] = []
+  let win_res = walk_files(
+    win_tops,
+    ["foo"],
+    [],
+    10,
+    5000L,
+    now,
+    stop,
+    resolve=fn(p : String) -> Option[String] {
+      seen_resolve.push(p)
+      Some(p)
+    },
+    stat_of=Some(fn(p : String) -> Stat {
+      if p == "C:/" || p == "C:/Users" || p == "C:/Users/u" {
+        Stat::{ kind: 1, dev: 1L, mtime: 100L }
+      } else {
+        Stat::{ kind: 2, dev: 1L, mtime: 100L }
+      }
+    }),
+    read_dir_of=Some(fn(dir : String) -> Option[Array[(String, Int)]] {
+      seen_dirs.push(dir)
+      if dir == "C:/" {
+        Some([("foo", 2), ("Users", 1)])
+      } else if dir == "C:/Users" {
+        Some([("u", 1)])
+      } else if dir == "C:/Users/u" {
+        Some([("foo_u", 2)])
+      } else {
+        Some([])
+      }
+    }),
+  )
+  debug_assert(seen_resolve.contains("C:/") && seen_resolve.contains("C:/Users/u"), "resolve received C:/ and C:/Users/u")
+  debug_assert(!seen_resolve.contains("C:") && !seen_dirs.contains("C:"), "never stripped C:/ to relative C:")
+  debug_assert(win_res.paths.contains("C:/foo") && win_res.paths.contains("C:/Users/u/foo_u"), "found hits under both C:/ and C:/Users/u")
+  for p in win_res.paths {
+    debug_assert(!p.contains("//"), "no double slash in walked path: " + p)
+  }
+
+  // Separate mount: `home="/mnt/u"` (dev=20) with `pinned=["/mnt"]` (dev=10) finds both files
+  // and walks `"/mnt/u"` exactly once.
+  let mnt_tops = file_search_dedup_roots("/mnt/u", ["/mnt"])
+  debug_assert(mnt_tops == ["/mnt/u", "/mnt"], "exact dedup preserves separate-mount /mnt/u and /mnt")
+  let mut mnt_u_reads = 0
+  let mnt_res = walk_files(
+    mnt_tops,
+    ["needle"],
+    [],
+    10,
+    5000L,
+    now,
+    stop,
+    resolve=fn(p : String) -> Option[String] { Some(p) },
+    stat_of=Some(fn(p : String) -> Stat {
+      if p == "/mnt/u" {
+        Stat::{ kind: 1, dev: 20L, mtime: 100L }
+      } else if p == "/mnt" {
+        Stat::{ kind: 1, dev: 10L, mtime: 100L }
+      } else if p.starts_with("/mnt/u/") {
+        Stat::{ kind: 2, dev: 20L, mtime: 100L }
+      } else {
+        Stat::{ kind: 2, dev: 10L, mtime: 100L }
+      }
+    }),
+    read_dir_of=Some(fn(dir : String) -> Option[Array[(String, Int)]] {
+      if dir == "/mnt/u" {
+        mnt_u_reads = mnt_u_reads + 1
+        Some([("u_needle.txt", 2)])
+      } else if dir == "/mnt" {
+        Some([("u", 1), ("root_needle.txt", 2)])
+      } else {
+        Some([])
+      }
+    }),
+  )
+  debug_assert(mnt_u_reads == 1, "/mnt/u walked exactly once, got " + mnt_u_reads.to_string())
+  debug_assert(mnt_res.paths.contains("/mnt/u/u_needle.txt") && mnt_res.paths.contains("/mnt/root_needle.txt"), "separate mount finds both hits")
+
+  // POSIX path with colon and backslash is NOT treated as a Windows drive root.
+  debug_assert(file_search_clean_root("a:b\\c") == "a:b\\c", "is_win_absolute guard keeps POSIX colon+backslash untouched")
+
+  // P1-B: `flush_candidates` under root `"/"` joins children with `file_search_join_child` (no `"//"`).
+  let r4_root = fst_mkdir_root(w, "pr23cr4flush")
+  let _ = station_sys::write_file_atomic(r4_root + "/flush_hit.txt", "r4flushneedle\n".to_bytes())
+  let flush_res = walk_files(
+    ["/"],
+    ["r4flushneedle"],
+    [],
+    10,
+    5000L,
+    now,
+    stop,
+    resolve=fn(p : String) -> Option[String] { if p == "/" { Some(r4_root) } else { Some(p) } },
+    stat_of=Some(fn(p : String) -> Stat {
+      if p == r4_root { Stat::{ kind: 1, dev: 1L, mtime: 100L } } else { Stat::{ kind: 2, dev: 1L, mtime: 100L } }
+    }),
+    read_dir_of=Some(fn(dir : String) -> Option[Array[(String, Int)]] {
+      if dir == r4_root { Some([("flush_hit.txt", 2)]) } else { Some([]) }
+    }),
+  )
+  debug_assert(flush_res.paths == ["/flush_hit.txt"], "flush_candidates under / emits /flush_hit.txt with no double slash")
+
+  // P1-C (1): writer=false deduplicates duplicate/slash-variant pinned roots.
+  let dup_tops = file_search_dedup_roots("", ["/srv/share", "/srv/share/"])
+  debug_assert(dup_tops == ["/srv/share"], "writer=false dedup keeps single /srv/share")
+  let mut dup_reads = 0
+  let dup_res = walk_files(
+    dup_tops,
+    ["dupneedle"],
+    [],
+    10,
+    5000L,
+    now,
+    stop,
+    resolve=fn(p : String) -> Option[String] { Some(p) },
+    stat_of=Some(fn(p : String) -> Stat {
+      if p == "/srv/share" { Stat::{ kind: 1, dev: 1L, mtime: 100L } } else { Stat::{ kind: 2, dev: 1L, mtime: 100L } }
+    }),
+    read_dir_of=Some(fn(dir : String) -> Option[Array[(String, Int)]] {
+      if dir == "/srv/share" {
+        dup_reads = dup_reads + 1
+        Some([("dupneedle.txt", 2)])
+      } else {
+        Some([])
+      }
+    }),
+  )
+  debug_assert(dup_reads == 1 && dup_res.paths == ["/srv/share/dupneedle.txt"], "writer=false duplicate pinned walked once")
+  let dup_dir = r4_root + "/dup_share"
+  let _ = station_sys::mkdir_p(dup_dir)
+  let _ = station_sys::write_file_atomic(dup_dir + "/dupfb.txt", "x\n".to_bytes())
+  let fb_mode = SpotModeDecision::{
+    use_spot: false,
+    darwin_spot_fallback: false,
+    aborted: false,
+    hit_deadline: false,
+    privacy_home: "",
+    resolved_privacy_home: "",
+    privacy_home_base_segs: [],
+    privacy_home_alias_links: [],
+    privacy_home_id: None,
+    safe_open_pinned: [],
+  }
+  let fb_out = file_search_walk_fallback(r4_root, [], [dup_dir, dup_dir + "/"], ["dupfb"], 5, false, fn(_p : String) -> Bool { true }, fn() -> Int64 { 5000L }, now, stop, fb_mode, None)
+  debug_assert(fb_out.paths == [dup_dir + "/dupfb.txt"], "file_search_walk_fallback writer=false returns single hit for slash-variant pinned")
+
+  // P1-C (2): home and symlink alias resolving to the same target enqueue and traverse once.
+  let mut alias_reads = 0
+  let alias_res = walk_files(
+    ["/mock/home", "/mock/alias"],
+    ["aliasneedle"],
+    [],
+    10,
+    5000L,
+    now,
+    stop,
+    resolve=fn(p : String) -> Option[String] {
+      if p == "/mock/home" || p == "/mock/alias" { Some("/real/home") } else { Some(p) }
+    },
+    stat_of=Some(fn(p : String) -> Stat {
+      if p == "/real/home" || p == "/mock/home" || p == "/mock/alias" {
+        Stat::{ kind: 1, dev: 1L, mtime: 100L }
+      } else {
+        Stat::{ kind: 2, dev: 1L, mtime: 100L }
+      }
+    }),
+    read_dir_of=Some(fn(dir : String) -> Option[Array[(String, Int)]] {
+      alias_reads = alias_reads + 1
+      if dir == "/real/home" { Some([("aliasneedle.txt", 2)]) } else { Some([]) }
+    }),
+  )
+  debug_assert(alias_reads == 1 && alias_res.paths == ["/mock/home/aliasneedle.txt"], "symlink alias root walked once without duplicate hit")
+
+  fst_rm_tree(w, r4_root)
+}
+
+test "file_sidecar PR23C R3 P1-3 uncap invalidates pre-cap and walk-fallback empty caches" (w : World) {
+  if station_sys::os_name() != "linux" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "pr23cr3p13")
+  let data = root + "/data"
+  let home = root + "/home"
+  let d_w = home + "/d_w"
+  let unw = d_w + "/deep"
+  let _ = station_sys::mkdir_p(data)
+  let _ = station_sys::mkdir_p(home + "/d_a")
+  let _ = station_sys::mkdir_p(unw)
+  let _ = station_sys::write_file_atomic(home + "/seed.txt", "p13seed\n".to_bytes())
+  let _ = station_sys::write_file_atomic(home + "/d_a/a.txt", "da\n".to_bytes())
+  let _ = station_sys::write_file_atomic(d_w + "/w.txt", "dw\n".to_bytes())
+  let _ = station_sys::write_file_atomic(unw + "/keep.txt", "unwkeep\n".to_bytes())
+  fst_write_cfg(data, [home])
+
+  let gen1 = builders_search::file_sidecar_gen_path(data, 1L)
+  let stop_prep = host_runtime::CancelToken::new()
+  let _ = file_sidecar_build_once(w, gen1, [home], [data], stop_prep, fn() { false }, yield_on_slice=false, check_disk=false)
+  let _ = station_sys::write_file_atomic(builders_search::file_sidecar_current_pointer(data), (builders_search::file_sidecar_gen_name(1L) + "\n").to_bytes())
+
+  let cfg_text = match station_sys::read_file_strict(data + "/config.json") { Ok(b) => Some(b.to_string()); Err(_) => None }
+  let viewer = fst_viewer(home)
+  let s_state = FileSearchState::new()
+  let stop = host_runtime::CancelToken::new()
+  let dl = fn() -> Int64 { clock_monotonic_us() / 1000L + 10000L }
+
+  // (1) Pre-cap empty cache written while watch_capped=false.
+  GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=false)
+  let (r0, s0) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["p13pretok"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+    Ok(x) => x; Err(e) => panic(e)
+  }
+  debug_assert(s0.complete && file_search_group_hit_count(r0) == 0, "pre-cap empty result cached")
+
+  let clk : Mutex[FstInjectCell] = Mutex::new(FstInjectCell::{ calls: 0, now_ms: 1000L, fail: false })
+  let pass_ch : Channel[String] = Channel::new(16)
+  let done : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_file_sidecar_worker(
+        w, data, stop, active_search=fn() { false }, home_override=Some(home),
+        max_watches_override=4,
+        now_ms_fn=fn() { clk.with_lock(fn(c) { c.now_ms }) },
+        on_pass_done=Some(fn(kind : String, chg : Bool, ts_ms : Int64) -> Unit {
+          let _ = pass_ch.send(kind + ":" + (if chg { "1" } else { "0" }) + "@" + ts_ms.to_string())
+        }),
+      )
+      let _ = done.send(true)
+    })
+    let capped = fst_wait_until(stop, 120, 40L, fn() {
+      let (_, ov, rdy) = GLOBAL_FILE_SIDECAR_LIVE.unwatched_snapshot()
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 && GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().1 && rdy && !ov
+    })
+    debug_assert(capped, "worker entered watch_capped=true")
+
+    // (2) Directed unwatched scan returns empty during watch_capped=true -> must write tombstone, not empty cache.
+    let (rw0, sw0) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["p13walktok"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(sw0.sidecar_used && !sw0.cut && file_search_group_hit_count(rw0) == 0, "directed unwatched scan during cap returned empty")
+    let walk_tomb = s_state.found.with_lock(fn(f_map) {
+      let mut saw = false
+      for k in f_map.keys() {
+        if k.contains("p13walktok") && f_map[k].tombstone { saw = true }
+      }
+      saw
+    })
+    debug_assert(walk_tomb, "empty walk fallback during cap writes tombstone")
+
+    // Create both files in unwatched dir, delete `d_a` to free slot, advance clock and reconcile to uncap.
+    let f_pre = unw + "/p13pre.txt"
+    let f_walk = unw + "/p13walk.txt"
+    let _ = station_sys::write_file_atomic(f_pre, "p13pretok\n".to_bytes())
+    let _ = station_sys::write_file_atomic(f_walk, "p13walktok\n".to_bytes())
+    let _ = station_sys::unlink(home + "/d_a/a.txt")
+    let _ = fs::remove_dir(w, home + "/d_a")
+    let _ = fst_wait_until(stop, 80, 25L, fn() {
+      !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 && station_sys::lstat_raw_err(home + "/d_a").is_err()
+    })
+    clk.with_lock(fn(c) { c.now_ms = 35000L })
+    GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
+    let uncapped = fst_wait_until(stop, 120, 40L, fn() {
+      !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().1 && match builders_search::query_file_sidecar(gen1, ["p13pretok"], [home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
+        builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(f_pre)
+        _ => false
+      }
+    })
+    debug_assert(uncapped, "worker reconciled and cleared watch_capped=false")
+
+    // Directly re-query with again=true: neither pre-cap nor walk-fallback empty cache may mask new hits.
+    let (rp_ag, sp_ag) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["p13pretok"], 5, stop, dl(), s_state, again=true, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(!sp_ag.from_cache && fst_search_has(rp_ag, f_pre), "P1-3 (1) again=true after uncap ignores pre-cap empty cache")
+    let (rw_ag, sw_ag) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["p13walktok"], 5, stop, dl(), s_state, again=true, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(!sw_ag.from_cache && fst_search_has(rw_ag, f_walk), "P1-3 (2) again=true after uncap ignores walk-fallback empty")
+
+    host_runtime::cancel(stop)
+    let _ = done.recv()
+  })
+  fst_rm_tree(w, root)
+}
+
+test "file_sidecar PR23C R3 P1-4 tombstone seq guard and P1-5 source_incomplete snapshot" (w : World) {
+  if station_sys::os_name() != "linux" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "pr23cr3p145")
+  let data = root + "/data"
+  let home = root + "/home"
+  let _ = station_sys::mkdir_p(data)
+  let _ = station_sys::mkdir_p(home)
+  for i in 0..<5 {
+    let _ = station_sys::write_file_atomic(home + "/p14hit_" + i.to_string() + ".txt", "body\n".to_bytes())
+    let _ = station_sys::write_file_atomic(home + "/p15ov_" + i.to_string() + ".txt", "body\n".to_bytes())
+    let _ = station_sys::write_file_atomic(home + "/p15mc_" + i.to_string() + ".txt", "body\n".to_bytes())
+  }
+  fst_write_cfg(data, [home])
+  let cfg_text = match station_sys::read_file_strict(data + "/config.json") { Ok(b) => Some(b.to_string()); Err(_) => None }
+  let viewer = fst_viewer(home)
+  let stop = host_runtime::CancelToken::new()
+  let dl = fn() -> Int64 { clock_monotonic_us() / 1000L + 10000L }
+
+  let db_uncap = builders_search::file_sidecar_gen_path(data, 1L)
+  let _ = file_sidecar_build_once(w, db_uncap, [home], [data], stop, fn() { false }, yield_on_slice=false, check_disk=false)
+  let db_mcap = builders_search::file_sidecar_gen_path(data, 2L)
+  let _ = file_sidecar_build_once(w, db_mcap, [home], [data], stop, fn() { false }, yield_on_slice=false, check_disk=false)
+  let wdb = match builders_search::open_file_sidecar_writer(db_mcap) { Ok(d) => d; Err(e) => panic(e) }
+  let _ = wdb.exec("UPDATE meta SET value = '1' WHERE key = 'capped'")
+  wdb.close()
+
+  // P1-4: A preflight (seq=10, 5 hits) -> delete 1 -> B full run (seq=11, 4 hits, tombstone) -> A attempts writeback of 5.
+  let s_state = FileSearchState::new()
+  GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=true)
+  let gate_a : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let pre_a = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["p14hit"]), 5, stop, dl(), None, false, gate_a, s_state, home_override=Some(home), use_spot_override=Some(false), file_sidecar_db=Some(db_uncap), file_sidecar_live_ready=None)
+  debug_assert(pre_a.sidecar_used && pre_a.raw_paths.length() == 5, "P1-4 A preflight saw 5 indexed hits")
+  let _ = fs::remove_file(w, home + "/p14hit_0.txt")
+  let gate_b : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let pre_b = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["p14hit"]), 5, stop, dl(), None, false, gate_b, s_state, home_override=Some(home), use_spot_override=Some(false), file_sidecar_db=Some(db_uncap), file_sidecar_live_ready=None)
+  debug_assert(pre_b.req_seq > pre_a.req_seq, "P1-4 B has strictly newer req_seq than A")
+  let (rb, _, sb) = file_search_finish_preflight(pre_b, [], false, stop, dl(), fn() { clock_monotonic_us() / 1000L }, s_state)
+  debug_assert(sb.sidecar_used && file_search_group_hit_count(rb) == 4, "P1-4 B finished with 4 hits")
+  let stale_5 = "{\"hits\":[{\"path\":\"a\"},{\"path\":\"b\"},{\"path\":\"c\"},{\"path\":\"d\"},{\"path\":\"e\"}]}"
+  file_search_store_cache(s_state, pre_a.key, pre_a.t_now, Some(stale_5), false, req_seq=pre_a.req_seq, full_page=true, cap_gen=pre_a.cap_gen_start)
+  let kept_tomb = s_state.found.with_lock(fn(f_map) {
+    match f_map.get(pre_b.key) {
+      Some(e) => e.tombstone && e.seq == pre_b.req_seq
+      None => false
+    }
+  })
+  debug_assert(kept_tomb, "P1-4 tombstone seq blocked stale A full-page writeback")
+  let (_, _, hit_ag) = file_search_lookup_cache(s_state, pre_b.key, pre_b.t_now, FileSearchAsker::{ workspace: "", home: true, scopes: ["write"], typist: None, again: true }, [], [], watch_capped=true, cap_gen=GLOBAL_FILE_SIDECAR_LIVE.watch_cap_gen())
+  debug_assert(!hit_ag, "P1-4 again=true does not resurrect stale A 5 hits")
+
+  // P1-5 (1): watch_capped + watch_overflow captured at query time; clearing overflow before rank still yields cut=true.
+  GLOBAL_FILE_SIDECAR_LIVE.set(true, true, watch_capped=true)
+  let gate_ov : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let pre_ov = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["p15ov"]), 5, stop, dl(), None, false, gate_ov, s_state, home_override=Some(home), use_spot_override=Some(false), file_sidecar_db=Some(db_uncap), file_sidecar_live_ready=None)
+  debug_assert(pre_ov.sidecar_used && pre_ov.sidecar_source_incomplete && pre_ov.raw_paths.length() == 5, "P1-5 (1) preflight captured source_incomplete=true")
+  GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=true)
+  let _ = fs::remove_file(w, home + "/p15ov_0.txt")
+  let (rov, _, sov) = file_search_finish_preflight(pre_ov, [], false, stop, dl(), fn() { clock_monotonic_us() / 1000L }, s_state)
+  debug_assert(file_search_group_hit_count(rov) == 4 && sov.cut && !sov.complete, "P1-5 (1) 5->4 after overflow cleared still sets cut=true, complete=false")
+  let ov_tomb = s_state.found.with_lock(fn(f_map) {
+    match f_map.get(pre_ov.key) { Some(e) => e.tombstone; None => false }
+  })
+  debug_assert(ov_tomb, "P1-5 (1) 5->4 cache entry is tombstone")
+
+  // P1-5 (2): metadata capped=1 only (no live watch_overflow / watch_capped), 5->4 yields cut=true, complete=false.
+  GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=false)
+  let gate_mc : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let pre_mc = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["p15mc"]), 5, stop, dl(), None, false, gate_mc, s_state, home_override=Some(home), use_spot_override=Some(false), file_sidecar_db=Some(db_mcap), file_sidecar_live_ready=None)
+  debug_assert(pre_mc.sidecar_used && pre_mc.sidecar_source_incomplete && pre_mc.raw_paths.length() == 5, "P1-5 (2) preflight captured meta capped=1 source_incomplete")
+  let _ = fs::remove_file(w, home + "/p15mc_0.txt")
+  let (rmc, _, smc) = file_search_finish_preflight(pre_mc, [], false, stop, dl(), fn() { clock_monotonic_us() / 1000L }, s_state)
+  debug_assert(file_search_group_hit_count(rmc) == 4 && smc.cut && !smc.complete, "P1-5 (2) parallel meta capped=1 5->4 sets cut=true, complete=false")
+  let (rmc_s, smc_s) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["p15mc"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(db_mcap), file_sidecar_live_ready=None) {
+    Ok(x) => x; Err(e) => panic(e)
+  }
+  debug_assert(file_search_group_hit_count(rmc_s) == 4 && smc_s.cut && !smc_s.complete, "P1-5 (2) single meta capped=1 5->4 sets cut=true, complete=false")
+
+  // P1-A: live_override=true isolates preflight/finish_preflight from global watch_capped & watch_cap_gen.
+  let _ = station_sys::write_file_atomic(home + "/p1a_one.txt", "body\n".to_bytes())
+  let db_p1a = builders_search::file_sidecar_gen_path(data, 3L)
+  let _ = file_sidecar_build_once(w, db_p1a, [home], [data], stop, fn() { false }, yield_on_slice=false, check_disk=false)
+  GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=true)
+  debug_assert(GLOBAL_FILE_SIDECAR_LIVE.watch_cap_gen() >= 1, "P1-A global watch_cap_gen bumped >= 1")
+  let gate_p1a : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let s_p1a = FileSearchState::new()
+  let pre_p1a = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["p1a_one"]), 5, stop, dl(), None, false, gate_p1a, s_p1a, home_override=Some(home), use_spot_override=Some(false), file_sidecar_db=Some(db_p1a), file_sidecar_live_ready=Some(true))
+  debug_assert(pre_p1a.live_override && pre_p1a.sidecar_used, "P1-A preflight propagated live_override=true")
+  let (rp1a, _, sp1a) = file_search_finish_preflight(pre_p1a, [], false, stop, dl(), fn() { clock_monotonic_us() / 1000L }, s_p1a)
+  debug_assert(file_search_group_hit_count(rp1a) == 1 && sp1a.complete, "P1-A finish_preflight returned 1/5 complete hit")
+  let p1a_cached_ok = s_p1a.found.with_lock(fn(f_map) {
+    match f_map.get(pre_p1a.key) {
+      Some(e) => !e.tombstone && e.result.is_some() && !e.incomplete
+      None => false
+    }
+  })
+  debug_assert(p1a_cached_ok, "P1-A live_override=true stored readable cache entry instead of tombstone")
+
+  GLOBAL_FILE_SIDECAR_LIVE.set(false, false, watch_capped=false)
+  fst_rm_tree(w, root)
+}

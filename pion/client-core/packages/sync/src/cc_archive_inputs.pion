@@ -80,7 +80,7 @@ fn ClientCore::archive_inputs(self : ClientCore, topic : protocol::Topic) -> Arc
     archive_said_bool(out, self.archive_rows_confirmed(st))
     let slot = self.archives.get(st)
     archive_said_opt(out, match slot { Some(s) => s.failure; None => None })
-    if sought { archive_said_bool(out, match slot { Some(s) => s.reading; None => false }) }
+    if sought { archive_said_bool(out, match slot { Some(s) => s.shown_reading(); None => false }) }
     let (threads, sessions) = self.local_outbox.restoring_keys(st)
     for th in threads { archive_said(out, th.to_string()) }
     out.write_string(";")

@@ -103,6 +103,8 @@ pub struct ReadRecoveryState {
   soon_read : SoonConfirmedSigsBox
   /// Generation-guarded cache for session-only focus lookups across all 5 participating tables (`chat`, `thread`, `chat_agent`, `session`, `session_detail`).
   mut focus_session_cache : Option[(store::DbGuard, Map[String, Option[Int64]])]
+  focus_moved_cache : store::DbKeyedCache[Option[store::ChatLocationI64]]
+  mut focus_moved_db : Option[sql::Sql]
   /// R21 P1-7: per-thread preserved `row_target`, `auto`, and `keep` for `chat-moved` migration.
   pending_row_target : Map[String, ReadRowTarget]
   pending_auto : Map[String, Bool]
@@ -176,6 +178,8 @@ pub fn ReadRecoveryState::new() -> ReadRecoveryState {
     confirmed_reads_checked_absent,
     soon_read,
     focus_session_cache: None,
+    focus_moved_cache: store::DbKeyedCache::new(["moved"], max_entries=256, require_trusted=false),
+    focus_moved_db: None,
     pending_row_target: Map::new(),
     pending_auto: Map::new(),
     pending_keep: Map::new(),
@@ -252,6 +256,8 @@ pub fn ReadRecoveryState::clear(self : ReadRecoveryState) -> Unit {
   self.confirmed_reads_checked_absent.clear()
   self.soon_read.clear()
   self.focus_session_cache = None
+  self.focus_moved_cache.clear()
+  self.focus_moved_db = None
   self.pending_local_only_persist.clear()
   self.pending_row_target.clear()
   self.pending_auto.clear()
@@ -350,6 +356,8 @@ pub fn ReadRecoveryState::drop_stations(self : ReadRecoveryState, stations : Arr
     self.soon_read.drop_station(st)
     self.clear_station_rm_state(st)
     self.focus_session_cache = None
+    self.focus_moved_cache.clear()
+    self.focus_moved_db = None
     drop_pref(self.pending_local_only_persist, rk_pref)
     drop_pref(self.local_only_reads, rk_pref)
     for key in self.asked.keys() {
@@ -632,7 +640,6 @@ pub fn ClientCore::effective_read_position_i64_seq(
     }
   }
   let mk = rr_mark_key_i64(station, thread)
-  let rk = rr_thread_key_i64(station, thread)
   let conf_opt = self.read_recovery.get_confirmed_i64(mk)
   let has_confirmed = conf_opt.is_some()
   // (whether it is shared asked only where it decides: its marks loaded and no read of it confirmed)
@@ -644,10 +651,6 @@ pub fn ClientCore::effective_read_position_i64_seq(
     }
     _ => store::get_chat_id_by_thread_i64(self.db, station, thread) is sql::SqlResult::Ok(Some(_))
   }
-  let opt_target = self.optimistic_read_target(rk)
-  let _ = opt_target
-  let mk_unused = mk
-  let _ = mk_unused
   match self.trusted_read_cursor(station, thread.to_int64(), db_read, has_shared=Some(has_shared)) {
     Some(v) => Some(v.to_int64())
     None => None
@@ -936,7 +939,8 @@ pub fn ClientCore::read_thread_reconciled_i64_seq(
                 fg.is_current_at(self.db, 1) &&
                 fg.is_current_at(self.db, 2) &&
                 fg.is_current_at(self.db, 3) &&
-                fg.is_current_at(self.db, 4) {
+                fg.is_current_at(self.db, 4) &&
+                fg.is_current_at(self.db, 5) {
                   let _ = fg.settle(self.db)
                 } else {
                   self.read_recovery.focus_session_cache = None
@@ -950,11 +954,13 @@ pub fn ClientCore::read_thread_reconciled_i64_seq(
       if self.account_epoch != epoch0 || self.auth.workspace_auth_gen(ws) != auth_gen0 || !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
         notify_settled(Err(protocol::CoreError::{ code: "auth_stale", message: "auth_stale" }), false); return sql::SqlResult::Ok(())
       }
-      let need_null = match self.thread_has_unread_null_seq_row(st, thread, require_last_obj=(pos == 0L && db_read.unwrap_or(0L) <= 0L), null_scope=null_scope) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(v) => v }
+      let (need_null, all_null_clear) = match self.resolve_short_circuit_null_state(st, thread, pos == 0L && db_read.unwrap_or(0L) <= 0L, null_scope, probed && conf_heal_seq >= read_seq) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(p) => p
+      }
       if probed && conf_heal_seq >= read_seq && !need_null {
-        let any_null_left = match null_scope {
-          NullRowScope::AllThread => false
-          _ => match self.thread_has_unread_null_seq_row(st, thread) { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(_) => true }
+        let any_null_left = if all_null_clear { false } else {
+          match self.thread_has_unread_null_seq_row(st, thread) { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(_) => true }
         }
         if !any_null_left {
           let _ = has_stale_rows

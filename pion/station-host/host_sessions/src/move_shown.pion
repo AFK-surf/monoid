@@ -129,6 +129,10 @@ fn MovingOut::set_replay_shows(self : MovingOut, xs : ImmArray[MissedShow]) -> U
 
 fn MovingOut::clear_replay_shows(self : MovingOut) -> Unit { self.set_replay_shows([]) }
 
+fn MovingOut::has_missed(self : MovingOut) -> Bool {
+  self.show_state.with_lock(fn(st) { st.missed.length() > 0 || st.replay.length() > 0 })
+}
+
 fn MovingOut::begin_publish(self : MovingOut) -> Unit {
   self.show_state.with_lock(fn(st) { st.in_publish = true })
 }

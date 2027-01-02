@@ -123,6 +123,7 @@ fn pace_bare_model(model : String) -> String {
 }
 
 fn pace_spend_scopes(runtime : String, model : String) -> Array[String] {
+  if runtime == "grok" && station_drivers::is_grok_third_party_model(model) { return ["grok-3p"] }
   let bare = pace_bare_model(model)
   if runtime == "claude" && (bare.contains("fable") || bare.contains("mythos")) {
     return ["Fable", ""]
@@ -679,6 +680,8 @@ fn driver_profile_of_json(entry : base_codec::Json) -> station_drivers::Profile 
     disabled_runtimes: string_items(prop(p, "disabledRuntimes")),
     runtime_order: string_items(prop(p, "runtimeOrder")),
     allowed_models: station_drivers::profile_allowed_models(p),
+    third_party_models: prop(p, "thirdPartyModels") is Bool(true),
+    claude_disable_subagents: prop(p, "claudeDisableSubagents") is Bool(true),
     models_off_here: station_drivers::profile_models_off_here(p),
     borrowed: is_borrowed(p),
     access_kind: station_drivers::access_kind_from_str(kind),
@@ -856,6 +859,27 @@ fn unnamed_profile_label(words : host_upkeep::Words, runtime : String, kind : St
   }
 }
 
+// Wait for the probe to release its files before taking the global config lock.
+fn settle_trial_home(trial_home : String, trial_id : String) -> Result[String, String] {
+  let ready_home = trial_home + ".ready"
+  match station_sys::rename_dir_waiting_err(trial_home, ready_home) {
+    Ok(_) => Ok(ready_home)
+    Err(e) => {
+      let _ = (station_jobs::sys_fs().remove_dir_all)(trial_home)
+      Err("cannot place profile directory homes/" + trial_id + ": " + e)
+    }
+  }
+}
+
+// Under the config lock use the shorter wait. The caller removes failed homes after unlock.
+fn place_profile_home(ready_home : String, data : String, home : String) -> Result[String, String] {
+  let final_home = data + "/" + home
+  match station_sys::rename_waiting_err(ready_home, final_home) {
+    Ok(_) => Ok(final_home)
+    Err(e) => Err("cannot place profile directory " + home + ": " + e)
+  }
+}
+
 fn ProfileCreateJob::run(
   self : ProfileCreateJob,
   w : World,
@@ -936,23 +960,32 @@ fn ProfileCreateJob::run(
       return
     }
   }
+  if host_runtime::cancelled(self.stop) {
+    let _ = (station_jobs::sys_fs().remove_dir_all)(trial_home)
+    release_profile_slot(self.box, self.ask, self.reserved)
+    self.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    return
+  }
+  let ready_home = match settle_trial_home(trial_home, trial_id) {
+    Ok(ready) => ready
+    Err(e) => {
+      release_profile_slot(self.box, self.ask, self.reserved)
+      self.ask.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+      return
+    }
+  }
   let slug = slugify_profile_id(self.label, 40)
   let base_id = if self.runtime == "acp" { "acp-env" } else if slug == "" { self.runtime } else { slug }
   let mut assigned_id = ""
   let mut moved_home = ""
-  // P1-3 & P1-5: Reserve unique ID (avoiding config + disk homes/), rename trial -> final without swallowing errors, rollback on config failure.
+  // Choose the ID and move the ready home in the same config transaction.
   match host_upkeep::update_config(w, self.data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     let list : Array[base_codec::Json] = []
     match base_codec::json_get(base_codec::json_obj(fs), "profiles") { Some(Arr(ps)) => { for p in ps { list.push(p) } }; _ => () }
     if in_use(list) { return Err(duplicate) }
     let id = unique_id_in_profiles(self.data, list, base_id)
     let home = "homes/" + id
-    let final_home = self.data + "/" + home
-    if !station_sys::rename(trial_home, final_home) {
-      let _ = (station_jobs::sys_fs().remove_dir_all)(trial_home)
-      return Err("cannot place profile directory " + home)
-    }
-    moved_home = final_home
+    moved_home = place_profile_home(ready_home, self.data, home)?
     let fields : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(id)),
       ("name", base_codec::json_str(label)),
@@ -984,11 +1017,7 @@ fn ProfileCreateJob::run(
       }
     }
     Err(e) => {
-      if moved_home != "" {
-        let _ = (station_jobs::sys_fs().remove_dir_all)(moved_home)
-      } else {
-        let _ = (station_jobs::sys_fs().remove_dir_all)(trial_home)
-      }
+      let _ = (station_jobs::sys_fs().remove_dir_all)(if moved_home != "" { moved_home } else { ready_home })
       release_profile_slot(self.box, self.ask, self.reserved)
       self.ask.answer(if duplicate != "" && e == duplicate { 409 } else { 500 }, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
     }

@@ -219,6 +219,7 @@ export const PARAMS: Record<string, string> = {
   "org.sso.start": "account?:string workspace?:string org:string redirect_uri?:string",
   "org.sso.finish": "account?:string workspace?:string org:string code:string state:string iss?:string",
   "workspace.create": "name?:string invite_code?:string",
+  "workspace.redeem": "workspace:string code:string",
   "workspace.deviceCheck": "workspace:string",
   "workspace.rename": "workspace:string name?:string emoji?:string icon?:string",
   "workspace.connectL4es": "workspace:string",

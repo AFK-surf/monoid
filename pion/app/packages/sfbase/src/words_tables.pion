@@ -13,8 +13,6 @@ let words_keys : String =
 "android-chat.agent.history.none\u{1e}" +
 "android-chat.agent.jobs\u{1e}" +
 "android-chat.agent.jobs.idle\u{1e}" +
-"android-chat.agent.screen\u{1e}" +
-"android-chat.agent.station\u{1e}" +
 "android-chat.agent.stop\u{1e}" +
 "android-chat.agent.turns\u{1e}" +
 "android-chat.agent.usage\u{1e}" +
@@ -1101,6 +1099,8 @@ let words_keys : String =
 "web-main.chatMark.done\u{1e}" +
 "web-main.chatMark.mentioned\u{1e}" +
 "web-main.chatMark.other\u{1e}" +
+"web-main.chatMark.router\u{1e}" +
+"web-main.chatMark.routerTip\u{1e}" +
 "web-main.chatMark.settled\u{1e}" +
 "web-main.chatMark.wait\u{1e}" +
 "web-main.chatRef.memberTitle\u{1e}" +
@@ -1179,6 +1179,8 @@ let words_keys : String =
 "web-main.decisions.shutOffline\u{1e}" +
 "web-main.decisions.shutUpdating\u{1e}" +
 "web-main.decisions.skipped\u{1e}" +
+"web-main.decisions.unsupportedNote\u{1e}" +
+"web-main.decisions.unsupportedTitle\u{1e}" +
 "web-main.decisions.yours\u{1e}" +
 "web-main.doing.failed\u{1e}" +
 "web-main.draft.notSent\u{1e}" +
@@ -1719,6 +1721,67 @@ let words_keys : String =
 "web-main.onboarding.connectSlack\u{1e}" +
 "web-main.onboarding.customBotAction\u{1e}" +
 "web-main.onboarding.customBotQuiet\u{1e}" +
+"web-main.onboarding.debrief.asks.act\u{1e}" +
+"web-main.onboarding.debrief.asks.label\u{1e}" +
+"web-main.onboarding.debrief.asks.next\u{1e}" +
+"web-main.onboarding.debrief.away.lead\u{1e}" +
+"web-main.onboarding.debrief.away.title\u{1e}" +
+"web-main.onboarding.debrief.card.canvas\u{1e}" +
+"web-main.onboarding.debrief.card.choose\u{1e}" +
+"web-main.onboarding.debrief.card.direct\u{1e}" +
+"web-main.onboarding.debrief.card.empty\u{1e}" +
+"web-main.onboarding.debrief.card.toDirect\u{1e}" +
+"web-main.onboarding.debrief.card.toNew\u{1e}" +
+"web-main.onboarding.debrief.card.toOld\u{1e}" +
+"web-main.onboarding.debrief.change\u{1e}" +
+"web-main.onboarding.debrief.choosing.act\u{1e}" +
+"web-main.onboarding.debrief.choosing.lead\u{1e}" +
+"web-main.onboarding.debrief.choosing.otherLead\u{1e}" +
+"web-main.onboarding.debrief.choosing.otherTitle\u{1e}" +
+"web-main.onboarding.debrief.choosing.title\u{1e}" +
+"web-main.onboarding.debrief.found.none\u{1e}" +
+"web-main.onboarding.debrief.found.title\u{1e}" +
+"web-main.onboarding.debrief.loading.lead\u{1e}" +
+"web-main.onboarding.debrief.loading.title\u{1e}" +
+"web-main.onboarding.debrief.place.direct\u{1e}" +
+"web-main.onboarding.debrief.pulse.title\u{1e}" +
+"web-main.onboarding.debrief.read.at\u{1e}" +
+"web-main.onboarding.debrief.read.channels\u{1e}" +
+"web-main.onboarding.debrief.read.docs\u{1e}" +
+"web-main.onboarding.debrief.read.later\u{1e}" +
+"web-main.onboarding.debrief.read.messages\u{1e}" +
+"web-main.onboarding.debrief.read.next\u{1e}" +
+"web-main.onboarding.debrief.read.now\u{1e}" +
+"web-main.onboarding.debrief.read.pinned\u{1e}" +
+"web-main.onboarding.debrief.read.replies\u{1e}" +
+"web-main.onboarding.debrief.read.threads\u{1e}" +
+"web-main.onboarding.debrief.read.title\u{1e}" +
+"web-main.onboarding.debrief.reading.lead\u{1e}" +
+"web-main.onboarding.debrief.reading.title\u{1e}" +
+"web-main.onboarding.debrief.ready.look\u{1e}" +
+"web-main.onboarding.debrief.ready.title\u{1e}" +
+"web-main.onboarding.debrief.report.by\u{1e}" +
+"web-main.onboarding.debrief.silent.act\u{1e}" +
+"web-main.onboarding.debrief.silent.ask\u{1e}" +
+"web-main.onboarding.debrief.silent.lead\u{1e}" +
+"web-main.onboarding.debrief.silent.title\u{1e}" +
+"web-main.onboarding.debrief.starting.lead\u{1e}" +
+"web-main.onboarding.debrief.starting.title\u{1e}" +
+"web-main.onboarding.debrief.step.canvas\u{1e}" +
+"web-main.onboarding.debrief.step.doc\u{1e}" +
+"web-main.onboarding.debrief.step.history\u{1e}" +
+"web-main.onboarding.debrief.step.pins\u{1e}" +
+"web-main.onboarding.debrief.step.private\u{1e}" +
+"web-main.onboarding.debrief.step.thread\u{1e}" +
+"web-main.onboarding.debrief.step.times\u{1e}" +
+"web-main.onboarding.debrief.step.title\u{1e}" +
+"web-main.onboarding.debrief.unread.act\u{1e}" +
+"web-main.onboarding.debrief.unread.lead\u{1e}" +
+"web-main.onboarding.debrief.unread.title\u{1e}" +
+"web-main.onboarding.debrief.untaken.ask\u{1e}" +
+"web-main.onboarding.debrief.untaken.lead\u{1e}" +
+"web-main.onboarding.debrief.untaken.title\u{1e}" +
+"web-main.onboarding.debrief.why.title\u{1e}" +
 "web-main.onboarding.defaultName\u{1e}" +
 "web-main.onboarding.demo.answer\u{1e}" +
 "web-main.onboarding.demo.answerCalled\u{1e}" +
@@ -1746,13 +1809,24 @@ let words_keys : String =
 "web-main.onboarding.demo.state3\u{1e}" +
 "web-main.onboarding.demo.station\u{1e}" +
 "web-main.onboarding.entry\u{1e}" +
+"web-main.onboarding.inviteAdmin\u{1e}" +
+"web-main.onboarding.inviteCopy\u{1e}" +
+"web-main.onboarding.inviteDone\u{1e}" +
+"web-main.onboarding.inviteExpired\u{1e}" +
+"web-main.onboarding.inviteHint\u{1e}" +
+"web-main.onboarding.inviteInvalid\u{1e}" +
+"web-main.onboarding.inviteLater\u{1e}" +
+"web-main.onboarding.inviteLead\u{1e}" +
+"web-main.onboarding.inviteNetwork\u{1e}" +
+"web-main.onboarding.inviteSubmit\u{1e}" +
+"web-main.onboarding.inviteTitle\u{1e}" +
+"web-main.onboarding.inviteUsed\u{1e}" +
+"web-main.onboarding.inviteWorking\u{1e}" +
 "web-main.onboarding.joinAndStart\u{1e}" +
 "web-main.onboarding.joining\u{1e}" +
 "web-main.onboarding.later\u{1e}" +
 "web-main.onboarding.lead\u{1e}" +
 "web-main.onboarding.leadAgain\u{1e}" +
-"web-main.onboarding.makeAndStart\u{1e}" +
-"web-main.onboarding.making\u{1e}" +
 "web-main.onboarding.nameLabel\u{1e}" +
 "web-main.onboarding.needAdminBody\u{1e}" +
 "web-main.onboarding.needAdminTitle\u{1e}" +
@@ -1768,22 +1842,6 @@ let words_keys : String =
 "web-main.onboarding.pickFirst\u{1e}" +
 "web-main.onboarding.ready\u{1e}" +
 "web-main.onboarding.reopen\u{1e}" +
-"web-main.onboarding.report.barred\u{1e}" +
-"web-main.onboarding.report.choose\u{1e}" +
-"web-main.onboarding.report.closed\u{1e}" +
-"web-main.onboarding.report.existing\u{1e}" +
-"web-main.onboarding.report.hint\u{1e}" +
-"web-main.onboarding.report.invite\u{1e}" +
-"web-main.onboarding.report.label\u{1e}" +
-"web-main.onboarding.report.me\u{1e}" +
-"web-main.onboarding.report.meChoose\u{1e}" +
-"web-main.onboarding.report.meFirst\u{1e}" +
-"web-main.onboarding.report.new\u{1e}" +
-"web-main.onboarding.report.people\u{1e}" +
-"web-main.onboarding.report.pickFirst\u{1e}" +
-"web-main.onboarding.report.taken\u{1e}" +
-"web-main.onboarding.report.unfit\u{1e}" +
-"web-main.onboarding.report.unread\u{1e}" +
 "web-main.onboarding.search\u{1e}" +
 "web-main.onboarding.searchNone\u{1e}" +
 "web-main.onboarding.skip\u{1e}" +
@@ -2719,6 +2777,7 @@ let words_keys : String =
 "web-main.switcher.broadenArchived\u{1e}" +
 "web-main.switcher.broadenClearFilters\u{1e}" +
 "web-main.switcher.broadenEverywhere\u{1e}" +
+"web-main.switcher.broadenSubchats\u{1e}" +
 "web-main.switcher.chats\u{1e}" +
 "web-main.switcher.clearRecent\u{1e}" +
 "web-main.switcher.filterSummary\u{1e}" +
@@ -2727,6 +2786,7 @@ let words_keys : String =
 "web-main.switcher.group.settings\u{1e}" +
 "web-main.switcher.group.workspace\u{1e}" +
 "web-main.switcher.hideArchived\u{1e}" +
+"web-main.switcher.hideSubchats\u{1e}" +
 "web-main.switcher.hintClear\u{1e}" +
 "web-main.switcher.hintMove\u{1e}" +
 "web-main.switcher.hintOpen\u{1e}" +
@@ -2994,7 +3054,6 @@ let words_keys : String =
 "web-pages.chat.clearConfirm\u{1e}" +
 "web-pages.chat.close\u{1e}" +
 "web-pages.chat.closeAllTabs\u{1e}" +
-"web-pages.chat.closeFiles\u{1e}" +
 "web-pages.chat.closeJobs\u{1e}" +
 "web-pages.chat.closeOtherTabs\u{1e}" +
 "web-pages.chat.closePanel\u{1e}" +
@@ -3116,6 +3175,7 @@ let words_keys : String =
 "web-pages.connect.added\u{1e}" +
 "web-pages.connect.added.comma\u{1e}" +
 "web-pages.connect.added.group\u{1e}" +
+"web-pages.connect.added.plugin\u{1e}" +
 "web-pages.connect.added.telegram\u{1e}" +
 "web-pages.connect.added.weixin\u{1e}" +
 "web-pages.connect.afterChange\u{1e}" +
@@ -3152,12 +3212,14 @@ let words_keys : String =
 "web-pages.connect.deleteBody.comma\u{1e}" +
 "web-pages.connect.deleteBody.feishu\u{1e}" +
 "web-pages.connect.deleteBody.group\u{1e}" +
+"web-pages.connect.deleteBody.plugin\u{1e}" +
 "web-pages.connect.deleteBody.telegram\u{1e}" +
 "web-pages.connect.deleteBody.weixin\u{1e}" +
 "web-pages.connect.deleteBodySessions\u{1e}" +
 "web-pages.connect.deleteBodySessions.comma\u{1e}" +
 "web-pages.connect.deleteBodySessions.feishu\u{1e}" +
 "web-pages.connect.deleteBodySessions.group\u{1e}" +
+"web-pages.connect.deleteBodySessions.plugin\u{1e}" +
 "web-pages.connect.deleteBodySessions.telegram\u{1e}" +
 "web-pages.connect.deleteBodySessions.weixin\u{1e}" +
 "web-pages.connect.deleteConfirm\u{1e}" +
@@ -3166,6 +3228,7 @@ let words_keys : String =
 "web-pages.connect.disabled.comma\u{1e}" +
 "web-pages.connect.disabled.feishu\u{1e}" +
 "web-pages.connect.disabled.group\u{1e}" +
+"web-pages.connect.disabled.plugin\u{1e}" +
 "web-pages.connect.disabled.telegram\u{1e}" +
 "web-pages.connect.disabled.weixin\u{1e}" +
 "web-pages.connect.disabling\u{1e}" +
@@ -3286,6 +3349,7 @@ let words_keys : String =
 "web-pages.connect.made.oauth\u{1e}" +
 "web-pages.connect.made.openOauth\u{1e}" +
 "web-pages.connect.made.openSocket\u{1e}" +
+"web-pages.connect.mainSession\u{1e}" +
 "web-pages.connect.manualApp\u{1e}" +
 "web-pages.connect.manualShort\u{1e}" +
 "web-pages.connect.mentionOff\u{1e}" +
@@ -3321,12 +3385,31 @@ let words_keys : String =
 "web-pages.connect.ownerLabel\u{1e}" +
 "web-pages.connect.ownerLead\u{1e}" +
 "web-pages.connect.person\u{1e}" +
+"web-pages.connect.plugin.bot\u{1e}" +
+"web-pages.connect.plugin.botMismatch\u{1e}" +
+"web-pages.connect.plugin.credentials\u{1e}" +
+"web-pages.connect.plugin.credentialsMissing\u{1e}" +
+"web-pages.connect.plugin.credentialsSet\u{1e}" +
+"web-pages.connect.plugin.noSecrets\u{1e}" +
+"web-pages.connect.plugin.note\u{1e}" +
+"web-pages.connect.plugin.platform\u{1e}" +
+"web-pages.connect.plugin.replace\u{1e}" +
+"web-pages.connect.plugin.replaceLead\u{1e}" +
+"web-pages.connect.plugin.saved\u{1e}" +
+"web-pages.connect.plugin.section\u{1e}" +
+"web-pages.connect.plugin.verified\u{1e}" +
+"web-pages.connect.plugin.verifiedOk\u{1e}" +
+"web-pages.connect.plugin.verifiedTeam\u{1e}" +
+"web-pages.connect.plugin.verify\u{1e}" +
+"web-pages.connect.plugin.verifyFailed\u{1e}" +
+"web-pages.connect.plugin.verifySave\u{1e}" +
 "web-pages.connect.previous\u{1e}" +
 "web-pages.connect.recent\u{1e}" +
 "web-pages.connect.recentNone\u{1e}" +
 "web-pages.connect.recentNone.comma\u{1e}" +
 "web-pages.connect.recentNone.feishu\u{1e}" +
 "web-pages.connect.recentNone.group\u{1e}" +
+"web-pages.connect.recentNone.plugin\u{1e}" +
 "web-pages.connect.recentNone.telegram\u{1e}" +
 "web-pages.connect.recentNone.weixin\u{1e}" +
 "web-pages.connect.reconnect\u{1e}" +
@@ -3336,13 +3419,12 @@ let words_keys : String =
 "web-pages.connect.replaceTitle\u{1e}" +
 "web-pages.connect.replaceToken\u{1e}" +
 "web-pages.connect.report.anyone\u{1e}" +
-"web-pages.connect.report.brief\u{1e}" +
 "web-pages.connect.report.called\u{1e}" +
 "web-pages.connect.report.channel\u{1e}" +
 "web-pages.connect.report.channels\u{1e}" +
-"web-pages.connect.report.chat\u{1e}" +
 "web-pages.connect.report.direct\u{1e}" +
 "web-pages.connect.report.directNote\u{1e}" +
+"web-pages.connect.report.duty\u{1e}" +
 "web-pages.connect.report.hears\u{1e}" +
 "web-pages.connect.report.invited\u{1e}" +
 "web-pages.connect.report.nobody\u{1e}" +
@@ -3354,16 +3436,8 @@ let words_keys : String =
 "web-pages.connect.report.patrolOnDirect\u{1e}" +
 "web-pages.connect.report.patrolOnNote\u{1e}" +
 "web-pages.connect.report.patrolUntold\u{1e}" +
-"web-pages.connect.report.post\u{1e}" +
-"web-pages.connect.report.posted\u{1e}" +
-"web-pages.connect.report.postedDirect\u{1e}" +
-"web-pages.connect.report.postedNote\u{1e}" +
-"web-pages.connect.report.preparing\u{1e}" +
-"web-pages.connect.report.preparingNote\u{1e}" +
 "web-pages.connect.report.title\u{1e}" +
-"web-pages.connect.report.untaken\u{1e}" +
-"web-pages.connect.report.untakenAsk\u{1e}" +
-"web-pages.connect.report.untakenNote\u{1e}" +
+"web-pages.connect.report.unchosen\u{1e}" +
 "web-pages.connect.retrying\u{1e}" +
 "web-pages.connect.run\u{1e}" +
 "web-pages.connect.runtimeChanges\u{1e}" +
@@ -3738,23 +3812,39 @@ let words_keys : String =
 "web-pages.jobs.title\u{1e}" +
 "web-pages.labels.add\u{1e}" +
 "web-pages.labels.addOption\u{1e}" +
+"web-pages.labels.addTag\u{1e}" +
 "web-pages.labels.apply\u{1e}" +
 "web-pages.labels.applyPlain\u{1e}" +
-"web-pages.labels.clear\u{1e}" +
+"web-pages.labels.batchDone\u{1e}" +
+"web-pages.labels.batchDrifted\u{1e}" +
+"web-pages.labels.batchPartial\u{1e}" +
+"web-pages.labels.batchUnchanged\u{1e}" +
+"web-pages.labels.consoleOnly\u{1e}" +
 "web-pages.labels.create\u{1e}" +
+"web-pages.labels.edit\u{1e}" +
+"web-pages.labels.editAction\u{1e}" +
 "web-pages.labels.empty\u{1e}" +
-"web-pages.labels.invalid\u{1e}" +
-"web-pages.labels.key\u{1e}" +
+"web-pages.labels.filterAll\u{1e}" +
+"web-pages.labels.impactAdd\u{1e}" +
+"web-pages.labels.impactMore\u{1e}" +
+"web-pages.labels.impactRemove\u{1e}" +
 "web-pages.labels.limit\u{1e}" +
 "web-pages.labels.local\u{1e}" +
 "web-pages.labels.newGroup\u{1e}" +
 "web-pages.labels.note\u{1e}" +
+"web-pages.labels.offline\u{1e}" +
+"web-pages.labels.reason.failed\u{1e}" +
+"web-pages.labels.reason.limit\u{1e}" +
+"web-pages.labels.reason.local\u{1e}" +
+"web-pages.labels.reason.upgrade\u{1e}" +
+"web-pages.labels.rigUnsupported\u{1e}" +
 "web-pages.labels.search\u{1e}" +
+"web-pages.labels.selectedHidden\u{1e}" +
+"web-pages.labels.selectedStations\u{1e}" +
 "web-pages.labels.showMore\u{1e}" +
 "web-pages.labels.title\u{1e}" +
 "web-pages.labels.undo\u{1e}" +
 "web-pages.labels.upgrade\u{1e}" +
-"web-pages.labels.value\u{1e}" +
 "web-pages.localStation.disk\u{1e}" +
 "web-pages.localStation.installExit\u{1e}" +
 "web-pages.localStation.network\u{1e}" +
@@ -3876,6 +3966,8 @@ let words_keys : String =
 "web-pages.plugins.state.locked\u{1e}" +
 "web-pages.plugins.state.off\u{1e}" +
 "web-pages.plugins.state.unlocked\u{1e}" +
+"web-pages.plugins.teamViews.name\u{1e}" +
+"web-pages.plugins.teamViews.summary\u{1e}" +
 "web-pages.plugins.title\u{1e}" +
 "web-pages.plugins.view.apiAlphaDisabled\u{1e}" +
 "web-pages.plugins.view.apiHostTooOld\u{1e}" +
@@ -4452,6 +4544,9 @@ let words_keys : String =
 "web-pages.profiles.step2Address\u{1e}" +
 "web-pages.profiles.step2Devin\u{1e}" +
 "web-pages.profiles.subscriptionSignIn\u{1e}" +
+"web-pages.profiles.thirdPartyModels\u{1e}" +
+"web-pages.profiles.thirdPartyModelsOff\u{1e}" +
+"web-pages.profiles.thirdPartyModelsOn\u{1e}" +
 "web-pages.profiles.tokenIntro\u{1e}" +
 "web-pages.profiles.tokenNote\u{1e}" +
 "web-pages.profiles.tokenPlaceholder\u{1e}" +
@@ -5014,6 +5109,7 @@ let words_keys : String =
 "web-pages.settings.nav.backToChats\u{1e}" +
 "web-pages.settings.nav.backToInbox\u{1e}" +
 "web-pages.settings.nav.changelog\u{1e}" +
+"web-pages.settings.nav.chatTags\u{1e}" +
 "web-pages.settings.nav.connects\u{1e}" +
 "web-pages.settings.nav.general\u{1e}" +
 "web-pages.settings.nav.network\u{1e}" +
@@ -5948,15 +6044,28 @@ let words_keys : String =
 "web-pages.vault.workspaceVault\u{1e}" +
 "web-pages.vault.wsLead\u{1e}" +
 "web-pages.viz.buttonLabel\u{1e}" +
+"web-pages.viz.chatArchive\u{1e}" +
+"web-pages.viz.chatMoreActions\u{1e}" +
+"web-pages.viz.chatOpen\u{1e}" +
+"web-pages.viz.chatPin\u{1e}" +
+"web-pages.viz.chatSearchClear\u{1e}" +
+"web-pages.viz.chatSearchPlaceholder\u{1e}" +
+"web-pages.viz.chatTags\u{1e}" +
+"web-pages.viz.chatUnarchive\u{1e}" +
+"web-pages.viz.chatUnpin\u{1e}" +
 "web-pages.viz.detailsTitle\u{1e}" +
 "web-pages.viz.diffAdded\u{1e}" +
 "web-pages.viz.diffRemoved\u{1e}" +
 "web-pages.viz.moreParts\u{1e}" +
+"web-pages.viz.needsCount\u{1e}" +
 "web-pages.viz.notAll\u{1e}" +
+"web-pages.viz.parallelCount\u{1e}" +
 "web-pages.viz.patchMore\u{1e}" +
 "web-pages.viz.rangeOverlap\u{1e}" +
 "web-pages.viz.stepperDecrease\u{1e}" +
 "web-pages.viz.stepperIncrease\u{1e}" +
+"web-pages.viz.timelineNow\u{1e}" +
+"web-pages.viz.timelineTopic\u{1e}" +
 "web-pages.viz.wasmDetails\u{1e}" +
 "web-pages.viz.wasmDetailsHide\u{1e}" +
 "web-pages.viz.wasmReload\u{1e}" +
@@ -6049,8 +6158,6 @@ let zh_packed : String =
 "尚未运行\u{1e}" +
 "后台\u{1e}" +
 "当前没有运行中的\u{1e}" +
-"屏幕\u{1e}" +
-"Station\u{1e}" +
 "停止\u{1e}" +
 "轮次\u{1e}" +
 "用量\u{1e}" +
@@ -7137,6 +7244,8 @@ let zh_packed : String =
 "已完成，有新消息\u{1e}" +
 "提到我\u{1e}" +
 "等待他人\u{1e}" +
+"Router\u{1e}" +
+"各频道的消息都汇到这个对话\u{1e}" +
 "推荐归档\u{1e}" +
 "等待你处理\u{1e}" +
 "成员\u{1e}" +
@@ -7199,7 +7308,7 @@ let zh_packed : String =
 "不再提醒\u{1e}" +
 "已忽略\u{1e}" +
 "可多选\u{1e}" +
-"可多选 · 可跳过\u{1e}" +
+"可多选，可跳过\u{1e}" +
 "补充说明（可选）\u{1e}" +
 "可跳过\u{1e}" +
 "代为回答\u{1e}" +
@@ -7215,6 +7324,8 @@ let zh_packed : String =
 "Station 离线，恢复连接后可回复\u{1e}" +
 "Station 更新中，恢复后可回复\u{1e}" +
 "已跳过\u{1e}" +
+"当前版本暂不支持此卡片类型，你可以直接发消息回复，或更新应用后查看。\u{1e}" +
+"需要更新应用\u{1e}" +
 "待你决策\u{1e}" +
 "失败\u{1e}" +
 "发送失败：{error}\u{1e}" +
@@ -7747,7 +7858,7 @@ let zh_packed : String =
 "直接用它\u{1e}" +
 "频道较多，只列出了前 {n} 个。\u{1e}" +
 "还没有能选的公开频道，在 Slack 里建一个再来。\u{1e}" +
-"最多选 {n} 个，拿不准就先选一个。\u{1e}" +
+"最多选 {n} 个。加入后，它会在 Slack 私信里问你首份简报发到哪。\u{1e}" +
 "最多选 {n} 个，取消一个再换。\u{1e}" +
 "正在读取 Slack 频道…\u{1e}" +
 "重新读取频道\u{1e}" +
@@ -7755,6 +7866,67 @@ let zh_packed : String =
 "连接 Slack\u{1e}" +
 "用配置码连接\u{1e}" +
 "用配置码建专属机器人\u{1e}" +
+"去 Slack 回复\u{1e}" +
+"{name} 想问你\u{1e}" +
+"下一步先推进哪件事，选项在 Slack 里。\u{1e}" +
+"{name} 的进展存在那台站点上，上线后会自动出现在这里。现在可以先去 Slack 看。\u{1e}" +
+"站点离线了，\n报告晚点到。\u{1e}" +
+"完整报告\u{1e}" +
+"我进频道了。首份简报发到哪里？\u{1e}" +
+"{name} 的私信\u{1e}" +
+"报告会出现在这里。\u{1e}" +
+"直接私信我\u{1e}" +
+"新建公开频道\u{1e}" +
+"选已有的频道\u{1e}" +
+"重新选频道\u{1e}" +
+"打开 Slack 去选\u{1e}" +
+"{name} 已经进了频道，刚在 Slack 私信里问你首份简报发到哪。选好后它就开始读消息。\u{1e}" +
+"{name} 已经进了频道，正在 Slack 私信里问接入它的同事。选好后它就开始读消息，报告会出现在这里。\u{1e}" +
+"等接入它的同事\n选简报发到哪。\u{1e}" +
+"去 Slack 私信里，\n选简报发到哪。\u{1e}" +
+"所选频道近期没有待处理事项，{name} 先保持旁听。\u{1e}" +
+"发现与下一步\u{1e}" +
+"报告存在你们自己的站点上，连上就能看到。\u{1e}" +
+"正在取回述职报告\u{1e}" +
+"Slack 私信\u{1e}" +
+"记住的团队分工与习惯\u{1e}" +
+"正在读\u{1e}" +
+"频道\u{1e}" +
+"文档\u{1e}" +
+"待读\u{1e}" +
+"消息\u{1e}" +
+"准备查阅\u{1e}" +
+"正在查阅\u{1e}" +
+"看过置顶内容\u{1e}" +
+"翻看了 {n} 个讨论\u{1e}" +
+"讨论\u{1e}" +
+"查阅了哪些资料\u{1e}" +
+"{name} 这一轮只读不发言，通常一两分钟写完。写好会直接出现在这里，也会发到 {place}。\u{1e}" +
+"正在逐个频道读，边读边写述职报告\u{1e}" +
+"在 Slack 里查看\u{1e}" +
+"第一份述职报告写好了\u{1e}" +
+"{name} 的入职述职\u{1e}" +
+"让它重新开始\u{1e}" +
+"可以去 Slack 看看 {name} 做到哪了，或者请管理员让它重新开始。\u{1e}" +
+"可以去 Slack 看看 {name} 做到哪了，或者让它重新开始。\u{1e}" +
+"等了一阵，\n还没见到报告。\u{1e}" +
+"{name} 的第一条消息会发到 {place}，然后开始读频道。\u{1e}" +
+"它正在就位，马上开始读\u{1e}" +
+"整理成完整报告\u{1e}" +
+"读群内文档\u{1e}" +
+"翻看 {channel} 的消息\u{1e}" +
+"核对 {channel} 的置顶\u{1e}" +
+"一个私密频道\u{1e}" +
+"读 {channel} 里的讨论\u{1e}" +
+"{n} 次\u{1e}" +
+"阅读记录\u{1e}" +
+"重新获取\u{1e}" +
+"这次没从站点读到报告。可以重新获取，或先去 Slack 看。\u{1e}" +
+"还没取回\n述职报告。\u{1e}" +
+"站点当时没接住这份工作，请管理员打开这个页面再试一次。\u{1e}" +
+"站点当时没接住这份工作。频道都还在，再试一次就行。\u{1e}" +
+"它还没能\n开始工作。\u{1e}" +
+"为什么要做这些决定\u{1e}" +
 "团队 AI 同事\u{1e}" +
 "十分钟没人接，我先看了：昨晚改过重试间隔，超时是从那时开始的。要我改回来吗？\u{1e}" +
 "看了：昨晚改过重试间隔，超时是从那时开始的。要我改回来吗？\u{1e}" +
@@ -7782,13 +7954,24 @@ let zh_packed : String =
 "12 条\u{1e}" +
 "用你们现成的站点，不用另配机器\u{1e}" +
 "接入 Slack 团队同事\u{1e}" +
+"请工作区的管理员打开这个页面，用邀请码解锁后接入 Slack。连上后你直接在 Slack 里喊它就行。\u{1e}" +
+"复制页面链接\u{1e}" +
+"已解锁\u{1e}" +
+"这个邀请码过期了。请向给你邀请码的人再要一个。\u{1e}" +
+"没有邀请码？向邀请你使用 {app} 的人要一个。\u{1e}" +
+"没有这个邀请码，检查一下有没有输错。\u{1e}" +
+"以后再说\u{1e}" +
+"它会在后台一直值班、跟进团队频道，开销不小，所以先凭邀请码解锁。解锁后接着连接 Slack。\u{1e}" +
+"没能连上，再试一次。\u{1e}" +
+"解锁并继续\u{1e}" +
+"先用邀请码\n解锁 AI 同事。\u{1e}" +
+"这个邀请码已经用过了，每个只能用一次。请向给你邀请码的人再要一个。\u{1e}" +
+"正在解锁…\u{1e}" +
 "进频道并开始工作\u{1e}" +
 "正在进频道…\u{1e}" +
 "先不等，继续\u{1e}" +
 "起个名字，连上就能开工。\u{1e}" +
 "再连同一个 Slack，会沿用原来那位并更新名字、应答方式和模型。想多一位请用配置码。\u{1e}" +
-"建频道并开始工作\u{1e}" +
-"正在建频道…\u{1e}" +
 "AI 同事名字\u{1e}" +
 "请工作区的管理员打开「连接」来接入 Slack，连上后你直接在 Slack 里喊它就行。\u{1e}" +
 "接入 Slack\n要管理员来做。\u{1e}" +
@@ -7804,22 +7987,6 @@ let zh_packed : String =
 "先选一个频道\u{1e}" +
 "Slack 已连上，挑个频道就能开工。\u{1e}" +
 "重新打开网页\u{1e}" +
-"你们的 Slack 不让它新建频道，选一个已有的公开频道就行。\u{1e}" +
-"选一个公开频道\u{1e}" +
-"这个频道不是公开的，换一个公开频道。\u{1e}" +
-"选已有\u{1e}" +
-"跨频道的简报和汇总都发在这里，团队都能看到。\u{1e}" +
-"拉人\u{1e}" +
-"公开汇报频道\u{1e}" +
-"你在 Slack 里是哪位？\u{1e}" +
-"选你自己\u{1e}" +
-"先选你是哪位\u{1e}" +
-"新建\u{1e}" +
-"先拉进来的人\u{1e}" +
-"先选一个汇报频道\u{1e}" +
-"{name} 已经有频道在用了，换一个名字。\u{1e}" +
-"频道名只能用文字、数字、- 和 _，换一个试试。\u{1e}" +
-"暂时读不到成员，建好后在 Slack 里拉人也行。\u{1e}" +
 "搜索公开频道\u{1e}" +
 "没有叫这个名字的公开频道\u{1e}" +
 "跳过\u{1e}" +
@@ -8755,6 +8922,7 @@ let zh_packed : String =
 "包含已归档对话\u{1e}" +
 "清除全部筛选条件\u{1e}" +
 "包含其他工作区\u{1e}" +
+"包含子会话\u{1e}" +
 "对话\u{1e}" +
 "清除最近搜索\u{1e}" +
 "筛选：{named}\u{1e}" +
@@ -8763,6 +8931,7 @@ let zh_packed : String =
 "设置\u{1e}" +
 "切换工作区\u{1e}" +
 "不含已归档\u{1e}" +
+"不含子会话\u{1e}" +
 "清空\u{1e}" +
 "移动\u{1e}" +
 "打开\u{1e}" +
@@ -9030,7 +9199,6 @@ let zh_packed : String =
 "清空此 agent 的上下文？\u{1e}" +
 "关闭 {name}\u{1e}" +
 "关闭全部标签页\u{1e}" +
-"关闭文件\u{1e}" +
 "关闭任务\u{1e}" +
 "关闭其他标签页\u{1e}" +
 "收起侧栏\u{1e}" +
@@ -9152,6 +9320,7 @@ let zh_packed : String =
 "已添加连接，正在连接 Slack\u{1e}" +
 "已添加连接，正在连接 Comma\u{1e}" +
 "已添加连接，正在加入 Group 服务器\u{1e}" +
+"已添加连接，正在启动插件\u{1e}" +
 "已添加连接，正在连接 Telegram\u{1e}" +
 "已添加连接，正在连接微信\u{1e}" +
 "更改后\u{1e}" +
@@ -9188,12 +9357,14 @@ let zh_packed : String =
 "断开 Comma 连接；如需移除设备，请在 Comma 的 still.fail 页面操作。\u{1e}" +
 "连接将断开。开放平台中的应用需要你手动删除。\u{1e}" +
 "断开 Group 连接；服务器上的成员与设备需由管理员移除。\u{1e}" +
+"断开此连接并停止插件接收消息。\u{1e}" +
 "断开 Telegram 连接并停止读取机器人的消息。\u{1e}" +
 "断开微信连接并停止拉取消息。\u{1e}" +
 "断开 Slack 连接，{n} 个会话记录保留但不再收消息；Slack 应用需手动删除。\u{1e}" +
 "断开 Comma 连接，{n} 个会话记录保留但不再收消息；如需移除设备，请在 Comma 页面操作。\u{1e}" +
 "断开连接，{n} 个会话记录保留但不再收消息；开放平台应用需手动删除。\u{1e}" +
 "断开 Group 连接，{n} 个会话记录保留但不再收消息；服务器上的成员需管理员移除。\u{1e}" +
+"断开此连接，{n} 个会话记录保留但不再接收新消息。\u{1e}" +
 "断开 Telegram 连接，{n} 个会话记录保留但不再接收新消息。\u{1e}" +
 "断开微信连接，{n} 个会话记录保留但不再接收新消息。\u{1e}" +
 "删除连接\u{1e}" +
@@ -9202,6 +9373,7 @@ let zh_packed : String =
 "已停用，Comma 连接已断开\u{1e}" +
 "已停用，连接已断开\u{1e}" +
 "已停用，Group 连接已断开\u{1e}" +
+"已停用，连接已断开\u{1e}" +
 "已停用，Telegram 连接已断开\u{1e}" +
 "已停用，微信连接已断开\u{1e}" +
 "正在停用\u{1e}" +
@@ -9322,6 +9494,7 @@ let zh_packed : String =
 "app 已创建。将其安装到工作区：在 Slack 中点击「允许」，bot token 会自动发送给 station。\u{1e}" +
 "打开 OAuth 页\u{1e}" +
 "打开 Socket Mode\u{1e}" +
+"{name}的主会话\u{1e}" +
 "在 Slack 中自行创建 app 并粘贴 token\u{1e}" +
 "不使用配置 token，手动创建 app\u{1e}" +
 "频道中它可见的每条消息都会进入会话。\u{1e}" +
@@ -9357,12 +9530,31 @@ let zh_packed : String =
 "所属用户\u{1e}" +
 "连接的所属用户决定它出现在谁的「我的」列表中。仅 owner、管理员和当前所属用户可以更改。\u{1e}" +
 "{name}（{email}）\u{1e}" +
+"机器人\u{1e}" +
+"这些凭据属于另一个机器人，请使用当前连接的机器人凭据。\u{1e}" +
+"凭据\u{1e}" +
+"未配置\u{1e}" +
+"已配置\u{1e}" +
+"此插件无需额外凭据，点击验证即可继续。\u{1e}" +
+"通过工作站上的插件连接\u{1e}" +
+"平台\u{1e}" +
+"更换凭据\u{1e}" +
+"输入新凭据后会先验证，通过后保存并重新连接。\u{1e}" +
+"凭据已更新，正在重新连接\u{1e}" +
+"插件连接\u{1e}" +
+"已验证：{bot}\u{1e}" +
+"凭据验证通过\u{1e}" +
+"已验证：{bot}（{team}）\u{1e}" +
+"验证\u{1e}" +
+"凭据验证未通过，请检查后重试。\u{1e}" +
+"验证并保存\u{1e}" +
 "上一步\u{1e}" +
 "最近会话\u{1e}" +
 "暂无会话。在 Slack 中 @{name} 即可开始。\u{1e}" +
 "暂无会话。Comma 交给它的每个 Task 各开启一个会话。\u{1e}" +
 "暂无会话，在群里 @{name} 或私聊它即可开始\u{1e}" +
 "暂无会话，在群里 @{name} 或私聊它即可开始\u{1e}" +
+"暂无会话，@ 或私聊 {name} 即可开始\u{1e}" +
 "暂无会话，在 Telegram 中给 {name} 发消息即可开始\u{1e}" +
 "暂无会话，在微信中给 {name} 发消息即可开始\u{1e}" +
 "重新连接\u{1e}" +
@@ -9372,13 +9564,12 @@ let zh_packed : String =
 "更换 Slack token\u{1e}" +
 "更换 token\u{1e}" +
 "公开频道，同事可以自己加入\u{1e}" +
-"首轮简报\u{1e}" +
 "被 @ 时才回复\u{1e}" +
-"汇报频道\u{1e}" +
+"汇报去向\u{1e}" +
 "常驻频道\u{1e}" +
-"打开主会话\u{1e}" +
 "私信\u{1e}" +
 "只有发起人能看到\u{1e}" +
+"值守安排\u{1e}" +
 "不用 @ 也会跟进，有人已经回了就跳过\u{1e}" +
 "已邀请 {n} 位同事\u{1e}" +
 "没能自动邀请，打开频道就能加入\u{1e}" +
@@ -9390,16 +9581,8 @@ let zh_packed : String =
 "没人接的在原消息下回复\u{1e}" +
 "没人接的在原消息下回复，跨频道汇总发到 {channel}\u{1e}" +
 "已保存，但站点还没收到。过一会儿再切一次。\u{1e}" +
-"查看首帖\u{1e}" +
-"首帖已发到 {channel}\u{1e}" +
-"首帖已发到私信\u{1e}" +
-"简报接在这条帖子的回复里\u{1e}" +
-"正在准备首帖\u{1e}" +
-"发出后会出现在 {channel}\u{1e}" +
 "入职述职\u{1e}" +
-"还没送达\u{1e}" +
-"站点当时没接住，请管理员再试一次\u{1e}" +
-"站点当时没接住，过一会儿再试一次\u{1e}" +
+"待选择\u{1e}" +
 "正在重新连接：{error}\u{1e}" +
 "运行方式\u{1e}" +
 "运行于 {runtime}。新会话用新设置，单会话的当前会话下一条起切换。\u{1e}" +
@@ -9774,23 +9957,39 @@ let zh_packed : String =
 "后台任务\u{1e}" +
 "添加标签\u{1e}" +
 "新选项\u{1e}" +
+"标签\u{1e}" +
 "应用 ({n})\u{1e}" +
 "应用\u{1e}" +
-"清空\u{1e}" +
+"已更新 {n} 台 station 的标签\u{1e}" +
+"部分 station 的标签已变化，请确认后再次应用：{names}\u{1e}" +
+"已更新 {ok} 台，{failed} 台失败：{names}\u{1e}" +
+"标签未变化\u{1e}" +
+"此 station 由 Monoid Console 管理，暂不支持在此修改标签。\u{1e}" +
 "新建标签 \"{label}\"\u{1e}" +
+"标签…\u{1e}" +
+"编辑标签\u{1e}" +
 "没有匹配的标签\u{1e}" +
-"标签名不能为空或重复。\u{1e}" +
-"标签名\u{1e}" +
+"全部\u{1e}" +
+"将新增同步 {n} 个共享账号：{names}\u{1e}" +
+"{names}，另有 {more} 个\u{1e}" +
+"将移除 {n} 个共享账号：{names}\u{1e}" +
 "最多添加 64 个标签。\u{1e}" +
 "仅所有者和管理员可编辑。\u{1e}" +
 "新建分组 \"{label}\"\u{1e}" +
 "批量添加或移除账号标签\u{1e}" +
+"「{name}」离线，等它上线后才能修改标签\u{1e}" +
+"调用失败\u{1e}" +
+"超 64 个\u{1e}" +
+"无权限\u{1e}" +
+"需更新\u{1e}" +
+"暂不支持给纯任务节点打标签。\u{1e}" +
 "搜索或新建\u{1e}" +
+"另 {n} 台已筛选隐藏\u{1e}" +
+"已选 {n} 台\u{1e}" +
 "查看剩余 {n} 项更改\u{1e}" +
 "标签\u{1e}" +
 "撤销\u{1e}" +
 "更新此 station 后即可编辑标签。\u{1e}" +
-"值（可选）\u{1e}" +
 "磁盘空间不够，station 没能装好。腾出空间后重试。\u{1e}" +
 "安装没有完成（安装程序退出码 {code}）。可以打开日志查看原因，再重试。\u{1e}" +
 "下载 station 时网络出错：{said}。检查网络或代理设置后重试。\u{1e}" +
@@ -9912,6 +10111,8 @@ let zh_packed : String =
 "已锁定\u{1e}" +
 "未启用\u{1e}" +
 "已解锁（{n} 条）\u{1e}" +
+"团队视图\u{1e}" +
+"按话题、成员、状态或站点以看板、列表和时间线查看对话，支持并行提示与筛选\u{1e}" +
 "插件\u{1e}" +
 "这个视图还在实验阶段，管理员在 Workspace 页的「全员功能」里开启「工作区插件」后才能显示。\u{1e}" +
 "这个视图需要更新版本的应用才能显示，请更新应用。\u{1e}" +
@@ -10124,7 +10325,7 @@ let zh_packed : String =
 "不支持分享\u{1e}" +
 "所在 station 不支持分享\u{1e}" +
 "追加\u{1e}" +
-"在现有基础上增减\u{1e}" +
+"按现有增减\u{1e}" +
 "只对有自定义名单的账号生效\u{1e}" +
 "应用到 {n} 个账号\u{1e}" +
 "{n} 个账号\u{1e}" +
@@ -10440,7 +10641,7 @@ let zh_packed : String =
 "条件，如 env in prod,dev 或 !gpu\u{1e}" +
 "条件\u{1e}" +
 "标签写成 键=值，键和值里不能有空格\u{1e}" +
-"添加标签，如 gpu=a100\u{1e}" +
+"自定义标签条件，如 gpu=a100\u{1e}" +
 "匹配 {n} 台 station：{stations}\u{1f}匹配 1 台 station：{stations}\u{1e}" +
 "更多条件\u{1e}" +
 "当前没有 station 匹配这些标签\u{1e}" +
@@ -10488,6 +10689,9 @@ let zh_packed : String =
 "同意后浏览器会跳到一个以 http://127.0.0.1 开头的地址（页面可能打不开），把地址栏里的完整网址粘贴到此处：\u{1e}" +
 "登录后页面会显示授权码，将其复制到此处：\u{1e}" +
 "{provider} 订阅登录\u{1e}" +
+"允许第三方模型\u{1e}" +
+"仅使用 Grok 和 Composer，避免意外产生按量费用\u{1e}" +
+"也可使用 Grok 托管的第三方模型，按用量付费\u{1e}" +
 "也可以不走浏览器：在任意一台已登录这个 Claude 账号的电脑上运行 claude setup-token，把得到的令牌粘贴到这里。\u{1e}" +
 "令牌约一年有效，到期后再运行一次命令，粘贴新的令牌。用令牌登录的账号可以查看 5 小时和每周额度，但不能重置额度，也看不到按模型分开的额度。需要这些功能时，在账号页右上角 ⋯ 里点「重新登录」，改用浏览器登录。\u{1e}" +
 "sk-ant-oat01-xxxx\u{1e}" +
@@ -11050,6 +11254,7 @@ let zh_packed : String =
 "返回会话\u{1e}" +
 "返回收件箱\u{1e}" +
 "更新日志\u{1e}" +
+"对话标签\u{1e}" +
 "连接\u{1e}" +
 "通用\u{1e}" +
 "网络与同步\u{1e}" +
@@ -11984,15 +12189,28 @@ let zh_packed : String =
 "Workspace 密钥库\u{1e}" +
 "本 Workspace 的团队共享密钥与生效授权\u{1e}" +
 "操作\u{1e}" +
+"归档\u{1e}" +
+"更多操作\u{1e}" +
+"打开对话\u{1e}" +
+"置顶\u{1e}" +
+"清除搜索\u{1e}" +
+"搜索标题、摘要、站点、成员\u{1e}" +
+"标签\u{1e}" +
+"取消归档\u{1e}" +
+"取消置顶\u{1e}" +
 "详情\u{1e}" +
 "新增\u{1e}" +
 "删除\u{1e}" +
 "还有 {n} 项\u{1e}" +
+"待处理 {n}\u{1e}" +
 "内容太多，后面的没有显示\u{1e}" +
+"{n} 人并行\u{1e}" +
 "再显示 {n} 行\u{1e}" +
 "重叠区间\u{1e}" +
 "减少\u{1e}" +
 "增加\u{1e}" +
+"今天\u{1e}" +
+"话题\u{1e}" +
 "查看详情\u{1e}" +
 "收起详情\u{1e}" +
 "重新加载\u{1e}" +
@@ -12085,8 +12303,6 @@ let zh_tw_packed : String =
 "尚未執行\u{1e}" +
 "背景\u{1e}" +
 "目前沒有執行中的\u{1e}" +
-"螢幕\u{1e}" +
-"Station\u{1e}" +
 "停止\u{1e}" +
 "輪次\u{1e}" +
 "用量\u{1e}" +
@@ -13173,6 +13389,8 @@ let zh_tw_packed : String =
 "已完成，有新訊息\u{1e}" +
 "提到我\u{1e}" +
 "等待他人\u{1e}" +
+"Router\u{1e}" +
+"各頻道的訊息都匯到這個對話\u{1e}" +
 "建議封存\u{1e}" +
 "等待你處理\u{1e}" +
 "成員\u{1e}" +
@@ -13235,7 +13453,7 @@ let zh_tw_packed : String =
 "不再提醒\u{1e}" +
 "已忽略\u{1e}" +
 "可多選\u{1e}" +
-"可多選 · 可略過\u{1e}" +
+"可多選，可略過\u{1e}" +
 "補充說明（可選）\u{1e}" +
 "可略過\u{1e}" +
 "代為回答\u{1e}" +
@@ -13251,6 +13469,8 @@ let zh_tw_packed : String =
 "Station 離線，恢復連線後可回覆\u{1e}" +
 "Station 更新中，恢復後可回覆\u{1e}" +
 "已略過\u{1e}" +
+"目前版本暫不支援此卡片類型，你可以直接傳送訊息回覆，或更新應用後查看。\u{1e}" +
+"需要更新應用\u{1e}" +
 "待你決策\u{1e}" +
 "失敗\u{1e}" +
 "傳送失敗：{error}\u{1e}" +
@@ -13783,7 +14003,7 @@ let zh_tw_packed : String =
 "直接用它\u{1e}" +
 "頻道較多，只列出了前 {n} 個。\u{1e}" +
 "還沒有能選的公開頻道，在 Slack 裡建一個再來。\u{1e}" +
-"最多選 {n} 個，拿不準就先選一個。\u{1e}" +
+"最多選 {n} 個。加入後，它會在 Slack 私訊裡問你第一份簡報要發到哪裡。\u{1e}" +
 "最多選 {n} 個，取消一個再換。\u{1e}" +
 "正在讀取 Slack 頻道…\u{1e}" +
 "重新讀取頻道\u{1e}" +
@@ -13791,6 +14011,67 @@ let zh_tw_packed : String =
 "連接 Slack\u{1e}" +
 "用設定碼連接\u{1e}" +
 "用設定碼建專屬機器人\u{1e}" +
+"去 Slack 回覆\u{1e}" +
+"{name} 想問你\u{1e}" +
+"下一步先推進哪件事，選項在 Slack 裡。\u{1e}" +
+"{name} 的進展存在那台站點上，上線後會自動出現在這裡。現在可以先去 Slack 看。\u{1e}" +
+"站點離線了，\n報告晚點到。\u{1e}" +
+"完整報告\u{1e}" +
+"我進頻道了。第一份簡報要發到哪裡？\u{1e}" +
+"{name} 的私訊\u{1e}" +
+"報告會出現在這裡。\u{1e}" +
+"直接私訊我\u{1e}" +
+"新建公開頻道\u{1e}" +
+"選現有的頻道\u{1e}" +
+"重新選頻道\u{1e}" +
+"開啟 Slack 去選\u{1e}" +
+"{name} 已經進了頻道，剛在 Slack 私訊裡問你第一份簡報要發到哪裡。選好後它就開始讀訊息。\u{1e}" +
+"{name} 已經進了頻道，正在 Slack 私訊裡問接入它的同事。選好後它就開始讀訊息，報告會出現在這裡。\u{1e}" +
+"等接入它的同事\n選簡報發到哪。\u{1e}" +
+"去 Slack 私訊裡，\n選簡報發到哪。\u{1e}" +
+"所選頻道近期沒有待處理事項，{name} 先保持旁聽。\u{1e}" +
+"發現與下一步\u{1e}" +
+"報告存在你們自己的站點上，連上就能看到。\u{1e}" +
+"正在取回述職報告\u{1e}" +
+"Slack 私訊\u{1e}" +
+"記住的團隊分工與習慣\u{1e}" +
+"正在讀\u{1e}" +
+"頻道\u{1e}" +
+"文件\u{1e}" +
+"待讀\u{1e}" +
+"訊息\u{1e}" +
+"準備查閱\u{1e}" +
+"正在查閱\u{1e}" +
+"看過置頂內容\u{1e}" +
+"翻看了 {n} 個討論\u{1e}" +
+"討論\u{1e}" +
+"查閱了哪些資料\u{1e}" +
+"{name} 這一輪只讀不發言，通常一兩分鐘寫完。寫好會直接出現在這裡，也會發到 {place}。\u{1e}" +
+"正在逐個頻道讀，邊讀邊寫述職報告\u{1e}" +
+"在 Slack 裡查看\u{1e}" +
+"第一份述職報告寫好了\u{1e}" +
+"{name} 的入職述職\u{1e}" +
+"讓它重新開始\u{1e}" +
+"可以去 Slack 看看 {name} 做到哪了，或者請管理員讓它重新開始。\u{1e}" +
+"可以去 Slack 看看 {name} 做到哪了，或者讓它重新開始。\u{1e}" +
+"等了一陣，\n還沒見到報告。\u{1e}" +
+"{name} 的第一則訊息會發到 {place}，然後開始讀頻道。\u{1e}" +
+"它正在就位，馬上開始讀\u{1e}" +
+"整理成完整報告\u{1e}" +
+"讀群內文件\u{1e}" +
+"翻看 {channel} 的訊息\u{1e}" +
+"核對 {channel} 的置頂\u{1e}" +
+"一個私密頻道\u{1e}" +
+"讀 {channel} 裡的討論\u{1e}" +
+"{n} 次\u{1e}" +
+"閱讀記錄\u{1e}" +
+"重新取得\u{1e}" +
+"這次沒從站點讀到報告。可以重新取得，或先去 Slack 看。\u{1e}" +
+"還沒取回\n述職報告。\u{1e}" +
+"站點當時沒接住這份工作，請管理員打開這個頁面再試一次。\u{1e}" +
+"站點當時沒接住這份工作。頻道都還在，再試一次就行。\u{1e}" +
+"它還沒能\n開始工作。\u{1e}" +
+"為什麼要做這些決定\u{1e}" +
 "團隊 AI 同事\u{1e}" +
 "十分鐘沒人接，我先看了：昨晚改過重試間隔，逾時是從那時開始的。要我改回來嗎？\u{1e}" +
 "看了：昨晚改過重試間隔，逾時是從那時開始的。要我改回來嗎？\u{1e}" +
@@ -13818,13 +14099,24 @@ let zh_tw_packed : String =
 "12 則\u{1e}" +
 "用你們現成的站點，不用另配機器\u{1e}" +
 "接入 Slack 團隊同事\u{1e}" +
+"請工作區管理員開啟這個頁面，用邀請碼解鎖後連接 Slack。連上後直接在 Slack 裡呼叫它就行。\u{1e}" +
+"複製頁面連結\u{1e}" +
+"已解鎖\u{1e}" +
+"這個邀請碼過期了。請向給你邀請碼的人再要一個。\u{1e}" +
+"沒有邀請碼？向邀請你使用 {app} 的人要一個。\u{1e}" +
+"找不到這個邀請碼，請檢查是否輸入錯誤。\u{1e}" +
+"稍後再說\u{1e}" +
+"它會在背景持續值班、跟進團隊頻道，開銷不小，所以先憑邀請碼解鎖。解鎖後接著連接 Slack。\u{1e}" +
+"連線失敗，請再試一次。\u{1e}" +
+"解鎖並繼續\u{1e}" +
+"先用邀請碼\n解鎖 AI 同事。\u{1e}" +
+"這個邀請碼已經用過了，每個只能用一次。請向給你邀請碼的人再要一個。\u{1e}" +
+"正在解鎖…\u{1e}" +
 "進頻道並開始工作\u{1e}" +
 "正在進頻道…\u{1e}" +
 "先不等，繼續\u{1e}" +
 "取個名字，連上就能開工。\u{1e}" +
 "再連同一個 Slack，會沿用原來那位並更新名稱、應答方式和模型。想多一位請用設定碼。\u{1e}" +
-"建頻道並開始工作\u{1e}" +
-"正在建頻道…\u{1e}" +
 "AI 同事名稱\u{1e}" +
 "請工作區的管理員開啟「連線」來接入 Slack，連上後你直接在 Slack 裡喊它就行。\u{1e}" +
 "接入 Slack\n要管理員來做。\u{1e}" +
@@ -13840,22 +14132,6 @@ let zh_tw_packed : String =
 "先選一個頻道\u{1e}" +
 "Slack 已連上，挑個頻道就能開工。\u{1e}" +
 "重新開啟網頁\u{1e}" +
-"你們的 Slack 不讓它建立頻道，選一個現有的公開頻道就行。\u{1e}" +
-"選一個公開頻道\u{1e}" +
-"這個頻道不是公開的，換一個公開頻道。\u{1e}" +
-"選現有\u{1e}" +
-"跨頻道的簡報和彙整都發在這裡，團隊都能看到。\u{1e}" +
-"拉人\u{1e}" +
-"公開匯報頻道\u{1e}" +
-"你在 Slack 裡是哪位？\u{1e}" +
-"選你自己\u{1e}" +
-"先選你是哪位\u{1e}" +
-"新建\u{1e}" +
-"先拉進來的人\u{1e}" +
-"先選一個匯報頻道\u{1e}" +
-"{name} 已經有頻道在用了，換一個名稱。\u{1e}" +
-"頻道名稱只能用文字、數字、- 和 _，換一個試試。\u{1e}" +
-"暫時讀不到成員，建好後在 Slack 裡拉人也行。\u{1e}" +
 "搜尋公開頻道\u{1e}" +
 "沒有叫這個名字的公開頻道\u{1e}" +
 "略過\u{1e}" +
@@ -14791,6 +15067,7 @@ let zh_tw_packed : String =
 "包含已封存對話\u{1e}" +
 "清除全部篩選條件\u{1e}" +
 "包含其他工作區\u{1e}" +
+"包含子對話\u{1e}" +
 "對話\u{1e}" +
 "清除最近搜尋\u{1e}" +
 "篩選：{named}\u{1e}" +
@@ -14799,6 +15076,7 @@ let zh_tw_packed : String =
 "設定\u{1e}" +
 "切換工作區\u{1e}" +
 "不含已封存\u{1e}" +
+"不含子對話\u{1e}" +
 "清空\u{1e}" +
 "移動\u{1e}" +
 "開啟\u{1e}" +
@@ -15066,7 +15344,6 @@ let zh_tw_packed : String =
 "清空此 agent 的上下文？\u{1e}" +
 "關閉 {name}\u{1e}" +
 "關閉全部分頁\u{1e}" +
-"關閉檔案\u{1e}" +
 "關閉任務\u{1e}" +
 "關閉其他分頁\u{1e}" +
 "收起側欄\u{1e}" +
@@ -15188,6 +15465,7 @@ let zh_tw_packed : String =
 "已新增連線，正在連線至 Slack\u{1e}" +
 "已新增連線，正在連線至 Comma\u{1e}" +
 "已新增連線，正在加入 Group 伺服器\u{1e}" +
+"已新增連線，正在啟動外掛\u{1e}" +
 "已新增連線，正在連線 Telegram\u{1e}" +
 "已新增連線，正在連線微信\u{1e}" +
 "變更後\u{1e}" +
@@ -15224,12 +15502,14 @@ let zh_tw_packed : String =
 "中斷 Comma 連線；如需移除裝置，請在 Comma 的 still.fail 頁面操作。\u{1e}" +
 "連線將中斷。開放平台中的應用程式需要你手動刪除。\u{1e}" +
 "中斷 Group 連線；伺服器上的成員與裝置需由管理員移除。\u{1e}" +
+"中斷此連線並停止外掛接收訊息。\u{1e}" +
 "中斷 Telegram 連線並停止讀取機器人的訊息。\u{1e}" +
 "中斷微信連線並停止拉取訊息。\u{1e}" +
 "中斷 Slack 連線，{n} 個會話紀錄會保留但不再接收訊息；Slack 應用程式需手動刪除。\u{1e}" +
 "中斷 Comma 連線，{n} 個會話紀錄會保留但不再接收訊息；如需移除裝置，請在 Comma 頁面操作。\u{1e}" +
 "中斷連線，{n} 個會話紀錄會保留但不再接收訊息；開放平台應用程式需手動刪除。\u{1e}" +
 "中斷 Group 連線，{n} 個會話紀錄保留但不再收訊息；伺服器上的成員需由管理員移除。\u{1e}" +
+"中斷此連線，{n} 個會話紀錄保留但不再接收新訊息。\u{1e}" +
 "中斷 Telegram 連線，{n} 個會話紀錄保留但不再接收新訊息。\u{1e}" +
 "中斷微信連線，{n} 個會話紀錄保留但不再接收新訊息。\u{1e}" +
 "刪除連線\u{1e}" +
@@ -15238,6 +15518,7 @@ let zh_tw_packed : String =
 "已停用，Comma 連線已中斷\u{1e}" +
 "已停用，連線已中斷\u{1e}" +
 "已停用，Group 連線已中斷\u{1e}" +
+"已停用，連線已中斷\u{1e}" +
 "已停用，Telegram 連線已中斷\u{1e}" +
 "已停用，微信連線已中斷\u{1e}" +
 "正在停用\u{1e}" +
@@ -15358,6 +15639,7 @@ let zh_tw_packed : String =
 "app 已建立。將其安裝至工作區：在 Slack 中點擊「允許」，bot token 會自動傳送給 station。\u{1e}" +
 "開啟 OAuth 頁面\u{1e}" +
 "開啟 Socket Mode\u{1e}" +
+"{name}的主會話\u{1e}" +
 "在 Slack 中自行建立 app 並貼上 token\u{1e}" +
 "不使用設定 token，手動建立 app\u{1e}" +
 "頻道中它可見的每則訊息都會進入會話。\u{1e}" +
@@ -15393,12 +15675,31 @@ let zh_tw_packed : String =
 "所屬使用者\u{1e}" +
 "連線的所屬使用者決定它出現在誰的「我的」清單中。僅 owner、管理員與目前所屬使用者可以變更。\u{1e}" +
 "{name}（{email}）\u{1e}" +
+"機器人\u{1e}" +
+"這些憑據屬於另一個機器人，請使用目前連線的機器人憑據。\u{1e}" +
+"憑據\u{1e}" +
+"未設定\u{1e}" +
+"已設定\u{1e}" +
+"此外掛無需額外憑據，點擊驗證即可繼續。\u{1e}" +
+"透過工作站外掛連線\u{1e}" +
+"平台\u{1e}" +
+"更換憑據\u{1e}" +
+"輸入新憑據後會先驗證，通過後儲存並重新連線。\u{1e}" +
+"憑據已更新，正在重新連線\u{1e}" +
+"外掛連線\u{1e}" +
+"已驗證：{bot}\u{1e}" +
+"憑據驗證通過\u{1e}" +
+"已驗證：{bot}（{team}）\u{1e}" +
+"驗證\u{1e}" +
+"憑據驗證未通過，請檢查後重試。\u{1e}" +
+"驗證並儲存\u{1e}" +
 "上一步\u{1e}" +
 "最近會話\u{1e}" +
 "尚無會話。在 Slack 中 @{name} 即可開始。\u{1e}" +
 "尚無會話。Comma 交給它的每個 Task 各開啟一個會話。\u{1e}" +
 "尚無會話，在群組裡 @{name} 或傳私訊給它即可開始\u{1e}" +
 "暫無會話，在群組裡 @{name} 或私訊它即可開始\u{1e}" +
+"尚無會話，@ 或私訊 {name} 即可開始\u{1e}" +
 "尚無會話，在 Telegram 中傳訊息給 {name} 即可開始\u{1e}" +
 "尚無會話，在微信中傳訊息給 {name} 即可開始\u{1e}" +
 "重新連線\u{1e}" +
@@ -15408,13 +15709,12 @@ let zh_tw_packed : String =
 "更換 Slack token\u{1e}" +
 "更換 token\u{1e}" +
 "公開頻道，同事可以自己加入\u{1e}" +
-"首輪簡報\u{1e}" +
 "被 @ 時才回覆\u{1e}" +
-"匯報頻道\u{1e}" +
+"匯報去向\u{1e}" +
 "常駐頻道\u{1e}" +
-"開啟主會話\u{1e}" +
 "私訊\u{1e}" +
 "只有發起人看得到\u{1e}" +
+"值守安排\u{1e}" +
 "不用 @ 也會跟進，有人已經回了就略過\u{1e}" +
 "已邀請 {n} 位同事\u{1e}" +
 "沒能自動邀請，開啟頻道就能加入\u{1e}" +
@@ -15426,16 +15726,8 @@ let zh_tw_packed : String =
 "沒人接的在原訊息下回覆\u{1e}" +
 "沒人接的在原訊息下回覆，跨頻道彙整發到 {channel}\u{1e}" +
 "已儲存，但站點還沒收到。過一會兒再切換一次。\u{1e}" +
-"查看首則訊息\u{1e}" +
-"首則訊息已發到 {channel}\u{1e}" +
-"首則訊息已發到私訊\u{1e}" +
-"簡報接在這則訊息的回覆裡\u{1e}" +
-"正在準備首則訊息\u{1e}" +
-"發出後會出現在 {channel}\u{1e}" +
 "入職述職\u{1e}" +
-"還沒送達\u{1e}" +
-"站點當時沒接住，請管理員再試一次\u{1e}" +
-"站點當時沒接住，過一會兒再試一次\u{1e}" +
+"待選擇\u{1e}" +
 "正在重新連線：{error}\u{1e}" +
 "執行方式\u{1e}" +
 "執行於 {runtime}。新會話使用新設定，單會話的目前會話自下一則訊息起切換。\u{1e}" +
@@ -15810,23 +16102,39 @@ let zh_tw_packed : String =
 "背景任務\u{1e}" +
 "新增標籤\u{1e}" +
 "新選項\u{1e}" +
+"標籤\u{1e}" +
 "套用 ({n})\u{1e}" +
 "套用\u{1e}" +
-"清空\u{1e}" +
+"已更新 {n} 台 station 的標籤\u{1e}" +
+"部分 station 的標籤已變更，請確認後再次套用：{names}\u{1e}" +
+"已更新 {ok} 台，{failed} 台失敗：{names}\u{1e}" +
+"標籤未變更\u{1e}" +
+"此 station 由 Monoid Console 管理，暫不支援在此修改標籤。\u{1e}" +
 "新增標籤 \"{label}\"\u{1e}" +
+"標籤…\u{1e}" +
+"編輯標籤\u{1e}" +
 "沒有符合的標籤\u{1e}" +
-"標籤名不能為空或重複。\u{1e}" +
-"標籤名\u{1e}" +
+"全部\u{1e}" +
+"將新增同步 {n} 個共用帳號：{names}\u{1e}" +
+"{names}，另有 {more} 個\u{1e}" +
+"將移除 {n} 個共用帳號：{names}\u{1e}" +
 "最多新增 64 個標籤。\u{1e}" +
 "僅擁有者和管理員可編輯。\u{1e}" +
 "新增群組 \"{label}\"\u{1e}" +
 "批次新增或移除帳號標籤\u{1e}" +
+"「{name}」離線，等它上線後才能修改標籤\u{1e}" +
+"呼叫失敗\u{1e}" +
+"超 64 個\u{1e}" +
+"無權限\u{1e}" +
+"需更新\u{1e}" +
+"暫不支援為純任務節點加上標籤。\u{1e}" +
 "搜尋或新增\u{1e}" +
+"另 {n} 台已篩選隱藏\u{1e}" +
+"已選 {n} 台\u{1e}" +
 "查看剩餘 {n} 項變更\u{1e}" +
 "標籤\u{1e}" +
 "復原\u{1e}" +
 "更新此 station 後即可編輯標籤。\u{1e}" +
-"值（可選）\u{1e}" +
 "磁碟空間不足，station 沒能裝好。騰出空間後重試。\u{1e}" +
 "安裝沒有完成（安裝程式結束碼 {code}）。可以開啟日誌查看原因，再重試。\u{1e}" +
 "下載 station 時網路出錯：{said}。檢查網路或代理設定後重試。\u{1e}" +
@@ -15948,6 +16256,8 @@ let zh_tw_packed : String =
 "已鎖定\u{1e}" +
 "未啟用\u{1e}" +
 "已解鎖（{n} 筆）\u{1e}" +
+"團隊檢視\u{1e}" +
+"依話題、成員、狀態或站點以看板、列表和時間線檢視對話，支援並行提示與篩選\u{1e}" +
 "外掛\u{1e}" +
 "這個視圖仍在實驗階段，管理員在 Workspace 頁的「全員功能」裡開啟「工作區外掛」後才能顯示。\u{1e}" +
 "這個視圖需要更新版本的應用程式才能顯示，請更新應用程式。\u{1e}" +
@@ -16524,6 +16834,9 @@ let zh_tw_packed : String =
 "同意後瀏覽器會跳到一個以 http://127.0.0.1 開頭的地址（頁面可能打不開），把網址列裡的完整網址貼到此處：\u{1e}" +
 "登入後頁面會顯示授權碼，將其複製到此處：\u{1e}" +
 "{provider} 訂閱登入\u{1e}" +
+"允許第三方模型\u{1e}" +
+"僅使用 Grok 和 Composer，避免意外產生用量費用\u{1e}" +
+"也可使用 Grok 託管的第三方模型，依用量計費\u{1e}" +
 "也可以不透過瀏覽器：在任一台已登入此 Claude 帳號的電腦上執行 claude setup-token，將得到的權杖貼到這裡。\u{1e}" +
 "權杖約一年有效，到期後再執行一次指令並貼上新權杖。用權杖登入的帳號可以查看 5 小時和每週額度，但不能重設額度，也看不到按模型區分的額度。需要這些功能時，在帳號頁右上角 ⋯ 裡點「重新登入」，改用瀏覽器登入。\u{1e}" +
 "sk-ant-oat01-xxxx\u{1e}" +
@@ -17086,6 +17399,7 @@ let zh_tw_packed : String =
 "返回對話\u{1e}" +
 "返回收件匣\u{1e}" +
 "更新日誌\u{1e}" +
+"對話標籤\u{1e}" +
 "連線\u{1e}" +
 "一般\u{1e}" +
 "網路與同步\u{1e}" +
@@ -18020,15 +18334,28 @@ let zh_tw_packed : String =
 "Workspace 金鑰庫\u{1e}" +
 "本 Workspace 的團隊共用金鑰與生效授權\u{1e}" +
 "操作\u{1e}" +
+"封存\u{1e}" +
+"更多操作\u{1e}" +
+"開啟對話\u{1e}" +
+"置頂\u{1e}" +
+"清除搜尋\u{1e}" +
+"搜尋標題、摘要、站點、成員\u{1e}" +
+"標籤\u{1e}" +
+"取消封存\u{1e}" +
+"取消置頂\u{1e}" +
 "詳情\u{1e}" +
 "新增\u{1e}" +
 "刪除\u{1e}" +
 "還有 {n} 項\u{1e}" +
+"待處理 {n}\u{1e}" +
 "內容太多，後面的沒有顯示\u{1e}" +
+"{n} 人並行\u{1e}" +
 "再顯示 {n} 行\u{1e}" +
 "重疊區間\u{1e}" +
 "減少\u{1e}" +
 "增加\u{1e}" +
+"今天\u{1e}" +
+"話題\u{1e}" +
 "查看詳情\u{1e}" +
 "收起詳情\u{1e}" +
 "重新載入\u{1e}" +
@@ -18121,8 +18448,6 @@ let en_packed : String =
 "No turns yet\u{1e}" +
 "Jobs\u{1e}" +
 "Nothing running\u{1e}" +
-"Screen\u{1e}" +
-"Station\u{1e}" +
 "Stop\u{1e}" +
 "Turns\u{1e}" +
 "Usage\u{1e}" +
@@ -19209,6 +19534,8 @@ let en_packed : String =
 "Done, unread\u{1e}" +
 "Mentioned\u{1e}" +
 "Waiting on others\u{1e}" +
+"Router\u{1e}" +
+"Messages from every channel come to this chat\u{1e}" +
 "Ready to archive\u{1e}" +
 "Your turn\u{1e}" +
 "Members\u{1e}" +
@@ -19271,7 +19598,7 @@ let en_packed : String =
 "dismiss it\u{1e}" +
 "Dismissed\u{1e}" +
 "Multiple\u{1e}" +
-"Multiple · Optional\u{1e}" +
+"Multiple, optional\u{1e}" +
 "Add a note (optional)\u{1e}" +
 "Optional\u{1e}" +
 "Answer anyway\u{1e}" +
@@ -19287,6 +19614,8 @@ let en_packed : String =
 "Station offline. You can answer once it reconnects\u{1e}" +
 "Station updating. You can answer once it is back\u{1e}" +
 "Skipped\u{1e}" +
+"This version does not support this card type yet. Reply with a message, or update the app to view it.\u{1e}" +
+"Update the app to view this card\u{1e}" +
 "Your call\u{1e}" +
 "Failed\u{1e}" +
 "Couldn't send: {error}\u{1e}" +
@@ -19819,7 +20148,7 @@ let en_packed : String =
 "Use this one\u{1e}" +
 "There are many channels. These are the first {n}.\u{1e}" +
 "No public channels yet. Create one in Slack, then read again.\u{1e}" +
-"Up to {n}. Not sure? Start with one.\u{1e}" +
+"Choose up to {n}. After joining, it asks you in a Slack DM where to send the first brief.\u{1e}" +
 "Up to {n}. Clear one to switch.\u{1e}" +
 "Reading Slack channels…\u{1e}" +
 "Read channels again\u{1e}" +
@@ -19827,6 +20156,67 @@ let en_packed : String =
 "Connect Slack\u{1e}" +
 "Use a config token\u{1e}" +
 "Use a config token instead\u{1e}" +
+"Answer in Slack\u{1e}" +
+"{name} asks\u{1e}" +
+"What to take on next. The options are in Slack.\u{1e}" +
+"The work of {name} is kept there and shows here when the station is back. You can look in Slack now.\u{1e}" +
+"The station\nis offline.\u{1e}" +
+"Full report\u{1e}" +
+"I have joined the channels. Where should the first brief go?\u{1e}" +
+"DM from {name}\u{1e}" +
+"The report will appear here.\u{1e}" +
+"Send it here\u{1e}" +
+"New public channel\u{1e}" +
+"Existing channel\u{1e}" +
+"Change channels\u{1e}" +
+"Open Slack to choose\u{1e}" +
+"{name} has joined the channels and asked you in a Slack DM. It starts to read once you choose.\u{1e}" +
+"{name} asked the teammate who set it up in a Slack DM. It starts to read once they choose, and the report appears here.\u{1e}" +
+"Waiting for\na choice in Slack.\u{1e}" +
+"Choose where\nthe brief goes.\u{1e}" +
+"Nothing in the chosen channels needs action for now. {name} keeps listening.\u{1e}" +
+"Findings and next steps\u{1e}" +
+"It is kept on your own station and shows once the station answers.\u{1e}" +
+"Getting the report\u{1e}" +
+"a Slack DM\u{1e}" +
+"Who does what, and how\u{1e}" +
+"Reading\u{1e}" +
+"Channels\u{1e}" +
+"Docs\u{1e}" +
+"Next\u{1e}" +
+"Messages\u{1e}" +
+"To read\u{1e}" +
+"Reading now\u{1e}" +
+"Pinned items checked\u{1e}" +
+"{n} threads opened\u{1f}{n} thread opened\u{1e}" +
+"Threads\u{1e}" +
+"What it read\u{1e}" +
+"{name} only reads for now. The brief usually takes a minute or two. It appears here and in {place}.\u{1e}" +
+"Reading channel by channel and writing the report\u{1e}" +
+"View in Slack\u{1e}" +
+"The first report is ready\u{1e}" +
+"First report by {name}\u{1e}" +
+"Start again\u{1e}" +
+"See in Slack how far {name} got, or ask an admin to start it again.\u{1e}" +
+"See in Slack how far {name} got, or have it start again.\u{1e}" +
+"No report\nhas come yet.\u{1e}" +
+"{name} posts its first message in {place}, then reads the channels.\u{1e}" +
+"Getting started in Slack\u{1e}" +
+"Writing the full report\u{1e}" +
+"Reading a shared document\u{1e}" +
+"Reading messages in {channel}\u{1e}" +
+"Checking pinned items in {channel}\u{1e}" +
+"a private channel\u{1e}" +
+"Following threads in {channel}\u{1e}" +
+"{n} times\u{1e}" +
+"Reading log\u{1e}" +
+"Get it again\u{1e}" +
+"It did not come from your station. Get it again, or look in Slack.\u{1e}" +
+"The report\ndid not load.\u{1e}" +
+"The station did not take the work. Ask an admin to open this page and try again.\u{1e}" +
+"The station did not take the work. The channels are kept, so try again.\u{1e}" +
+"It has not\nstarted yet.\u{1e}" +
+"Why it decided this\u{1e}" +
 "Team AI\u{1e}" +
 "No one picked this up for ten minutes, so I looked. The retry interval changed last night and the timeouts began then. Shall I change it back?\u{1e}" +
 "I looked. The retry interval changed last night and the timeouts began then. Shall I change it back?\u{1e}" +
@@ -19854,13 +20244,24 @@ let en_packed : String =
 "12 notes\u{1e}" +
 "Runs on the stations you already have\u{1e}" +
 "Bring AI into Slack\u{1e}" +
+"Ask a workspace admin to open this page, unlock it with an invite code, and connect Slack. After that, just call it in Slack.\u{1e}" +
+"Copy page link\u{1e}" +
+"Unlocked\u{1e}" +
+"This invite code has expired. Ask whoever gave it to you for a new one.\u{1e}" +
+"No invite code? Ask the person who invited you to {app}.\u{1e}" +
+"No such invite code. Check it for typos.\u{1e}" +
+"Not now\u{1e}" +
+"It works in the background all day and follows your team's channels. That is costly to run, so an invite code unlocks it. Next, you connect Slack.\u{1e}" +
+"Could not reach the server. Try again.\u{1e}" +
+"Unlock and continue\u{1e}" +
+"An invite code\nunlocks your AI.\u{1e}" +
+"This invite code was already used, and each works once. Ask whoever gave it to you for a new one.\u{1e}" +
+"Unlocking…\u{1e}" +
 "Join and start working\u{1e}" +
 "Joining…\u{1e}" +
 "Continue for now\u{1e}" +
 "Name it, connect, and go.\u{1e}" +
 "Connecting the same Slack again keeps the AI already there and updates its name, replies and model. To add one, use a config token.\u{1e}" +
-"Create channel and start\u{1e}" +
-"Creating the channel…\u{1e}" +
 "AI colleague name\u{1e}" +
 "Ask a workspace admin to connect Slack under Connects. After that, just call it in Slack.\u{1e}" +
 "An admin has to\nconnect Slack.\u{1e}" +
@@ -19876,22 +20277,6 @@ let en_packed : String =
 "Pick a channel first\u{1e}" +
 "Slack is connected. Pick a channel to get started.\u{1e}" +
 "Open the page again\u{1e}" +
-"Your Slack does not let it create channels. Pick an existing public channel.\u{1e}" +
-"Pick a public channel\u{1e}" +
-"This channel is not public. Pick a public one.\u{1e}" +
-"Existing\u{1e}" +
-"Its briefs go here, for the whole team to read.\u{1e}" +
-"Add people\u{1e}" +
-"Public report channel\u{1e}" +
-"Who are you in Slack?\u{1e}" +
-"Pick yourself\u{1e}" +
-"Say who you are first\u{1e}" +
-"New\u{1e}" +
-"People added at the start\u{1e}" +
-"Pick a report channel first\u{1e}" +
-"{name} is already in use. Try another name.\u{1e}" +
-"Use only letters, numbers, - and _. Try another name.\u{1e}" +
-"Members cannot be read right now. You can add them in Slack later.\u{1e}" +
 "Search public channels\u{1e}" +
 "No public channel by that name\u{1e}" +
 "Skip\u{1e}" +
@@ -20827,6 +21212,7 @@ let en_packed : String =
 "Include archived chats\u{1e}" +
 "Clear all filters\u{1e}" +
 "Include other workspaces\u{1e}" +
+"Include sub-chats\u{1e}" +
 "Chats\u{1e}" +
 "Clear recent searches\u{1e}" +
 "Filters: {named}\u{1e}" +
@@ -20835,6 +21221,7 @@ let en_packed : String =
 "Settings\u{1e}" +
 "Switch workspace\u{1e}" +
 "Hide archived\u{1e}" +
+"Hide sub-chats\u{1e}" +
 "Clear\u{1e}" +
 "Move\u{1e}" +
 "Open\u{1e}" +
@@ -21102,7 +21489,6 @@ let en_packed : String =
 "Clear this agent's context?\u{1e}" +
 "Close {name}\u{1e}" +
 "Close all tabs\u{1e}" +
-"Close files\u{1e}" +
 "Close jobs\u{1e}" +
 "Close other tabs\u{1e}" +
 "Hide panel\u{1e}" +
@@ -21224,6 +21610,7 @@ let en_packed : String =
 "Connect added, connecting\u{1e}" +
 "Connect added, connecting to Comma\u{1e}" +
 "Connect added, joining the Group server\u{1e}" +
+"Connect added, starting plugin\u{1e}" +
 "Connect added, connecting to Telegram\u{1e}" +
 "Connect added, connecting to WeChat\u{1e}" +
 "What changes\u{1e}" +
@@ -21260,12 +21647,14 @@ let en_packed : String =
 "Disconnects from Comma. Remove this device on Comma's still.fail page if needed.\u{1e}" +
 "It disconnects. You need to delete the app in the developer console yourself.\u{1e}" +
 "Disconnects from Group. Server admin must remove the member and device if needed.\u{1e}" +
+"Disconnects and stops the plugin from receiving messages.\u{1e}" +
 "Disconnects from Telegram and stops reading the bot's messages.\u{1e}" +
 "Disconnects from WeChat and stops polling iLink.\u{1e}" +
 "Disconnects from Slack; {n} chats keep history without new messages. Delete the Slack app yourself.\u{1f}Disconnects from Slack; 1 chat keeps history without new messages. Delete the Slack app yourself.\u{1e}" +
 "Disconnects from Comma; {n} chats keep history without new messages. Remove the device in Comma if needed.\u{1f}Disconnects from Comma; 1 chat keeps history without new messages. Remove the device in Comma if needed.\u{1e}" +
 "Disconnects; {n} chats keep history without new messages. Delete the app in the console yourself.\u{1f}Disconnects; 1 chat keeps history without new messages. Delete the app in the console yourself.\u{1e}" +
 "Disconnects from Group; {n} chats keep history without new messages. Server admin removes the member if needed.\u{1f}Disconnects from Group; 1 chat keeps history without new messages. Server admin removes the member if needed.\u{1e}" +
+"Disconnects this plugin connect; {n} chats keep history without new messages.\u{1f}Disconnects this plugin connect; 1 chat keeps history without new messages.\u{1e}" +
 "Disconnects from Telegram; {n} chats keep history without new messages.\u{1f}Disconnects from Telegram; 1 chat keeps history without new messages.\u{1e}" +
 "Disconnects from WeChat; {n} chats keep history without new messages.\u{1f}Disconnects from WeChat; 1 chat keeps history without new messages.\u{1e}" +
 "Delete connection\u{1e}" +
@@ -21274,6 +21663,7 @@ let en_packed : String =
 "Disabled, Comma disconnected\u{1e}" +
 "Disabled and disconnected\u{1e}" +
 "Disabled, Group disconnected\u{1e}" +
+"Disabled and disconnected\u{1e}" +
 "Disabled, Telegram disconnected\u{1e}" +
 "Disabled, WeChat disconnected\u{1e}" +
 "Disabling\u{1e}" +
@@ -21394,6 +21784,7 @@ let en_packed : String =
 "App created. Install it to the workspace and click “Allow” in Slack; the bot token goes to the station automatically.\u{1e}" +
 "Open OAuth page\u{1e}" +
 "Open Socket Mode\u{1e}" +
+"{name}'s main session\u{1e}" +
 "Create the app in Slack and paste tokens\u{1e}" +
 "Create the app yourself\u{1e}" +
 "Every message it sees in channels goes into the session.\u{1e}" +
@@ -21429,12 +21820,31 @@ let en_packed : String =
 "Owner\u{1e}" +
 "The owner decides whose “Created by me” list it appears in. Workspace owners, admins and the current owner can change it.\u{1e}" +
 "{name} ({email})\u{1e}" +
+"Bot\u{1e}" +
+"These credentials belong to a different bot. Use the credentials for the connected bot.\u{1e}" +
+"Credentials\u{1e}" +
+"Not set\u{1e}" +
+"Configured\u{1e}" +
+"This plugin needs no extra credentials. Select Verify to continue.\u{1e}" +
+"Connected via station plugin\u{1e}" +
+"Platform\u{1e}" +
+"Replace credentials\u{1e}" +
+"New credentials are verified before saving and reconnecting.\u{1e}" +
+"Credentials updated, reconnecting\u{1e}" +
+"Plugin connection\u{1e}" +
+"Verified: {bot}\u{1e}" +
+"Credentials verified\u{1e}" +
+"Verified: {bot} ({team})\u{1e}" +
+"Verify\u{1e}" +
+"Could not verify credentials. Check them and try again.\u{1e}" +
+"Verify and save\u{1e}" +
 "Back\u{1e}" +
 "Recent sessions\u{1e}" +
 "No sessions yet. @{name} in Slack to start one.\u{1e}" +
 "No sessions yet. Each Task Comma gives it starts a session of its own.\u{1e}" +
 "No sessions yet. @-mention {name} in a group or message it directly to start\u{1e}" +
 "No sessions yet. @{name} in a group or message it to start\u{1e}" +
+"No sessions yet. Mention @{name} or message it to start\u{1e}" +
 "No sessions yet. Message {name} in Telegram to start\u{1e}" +
 "No sessions yet. Message {name} in WeChat to start\u{1e}" +
 "Reconnect\u{1e}" +
@@ -21444,13 +21854,12 @@ let en_packed : String =
 "Replace Slack tokens\u{1e}" +
 "Replace tokens\u{1e}" +
 "Public, so teammates can join on their own\u{1e}" +
-"First brief\u{1e}" +
 "Replies only when someone @mentions it\u{1e}" +
-"Report channel\u{1e}" +
+"Reports go to\u{1e}" +
 "Channels\u{1e}" +
-"Open main session\u{1e}" +
 "Direct messages\u{1e}" +
 "Only the person who set it up can read them\u{1e}" +
+"Day to day\u{1e}" +
 "Follows up without an @mention, and skips what someone has answered\u{1e}" +
 "{n} teammates invited\u{1f}{n} teammate invited\u{1e}" +
 "No one was added. Open the channel to join\u{1e}" +
@@ -21462,16 +21871,8 @@ let en_packed : String =
 "Replies under what no one has answered. Nothing new, nothing sent\u{1e}" +
 "Replies under what no one has answered, and sums up in {channel}. Nothing new, nothing sent\u{1e}" +
 "Saved, but the station has not heard yet. Switch it again in a moment.\u{1e}" +
-"View post\u{1e}" +
-"First post is in {channel}\u{1e}" +
-"First post is in direct messages\u{1e}" +
-"The brief comes in the replies to it\u{1e}" +
-"Preparing first post\u{1e}" +
-"It will appear in {channel}\u{1e}" +
 "Onboarding report\u{1e}" +
-"Not delivered yet\u{1e}" +
-"The station did not take it. Ask an admin to try again\u{1e}" +
-"The station did not take it. Try again in a moment\u{1e}" +
+"Not chosen yet\u{1e}" +
 "Reconnecting: {error}\u{1e}" +
 "Runtime settings\u{1e}" +
 "Runs on {runtime}. New chats use the new settings; a single session switches from its next message.\u{1e}" +
@@ -21846,23 +22247,39 @@ let en_packed : String =
 "Background jobs\u{1e}" +
 "Add label\u{1e}" +
 "New option\u{1e}" +
+"Label\u{1e}" +
 "Apply ({n})\u{1e}" +
 "Apply\u{1e}" +
-"Clear all\u{1e}" +
+"Updated labels on {n} station(s)\u{1e}" +
+"Labels changed on {names}. Review and apply again.\u{1e}" +
+"Updated {ok}, {failed} failed: {names}\u{1e}" +
+"No label changes\u{1e}" +
+"Labels on Monoid Console-managed stations cannot be edited here.\u{1e}" +
 "Create \"{label}\"\u{1e}" +
+"Labels…\u{1e}" +
+"Edit labels\u{1e}" +
 "No matching labels\u{1e}" +
-"Enter a unique label name.\u{1e}" +
-"Label\u{1e}" +
+"All\u{1e}" +
+"Will start syncing {n} shared account(s): {names}\u{1e}" +
+"{names} and {more} more\u{1e}" +
+"Will remove {n} shared account(s): {names}\u{1e}" +
 "Use up to 64 labels.\u{1e}" +
 "Only owners and admins can edit labels.\u{1e}" +
 "New group \"{label}\"\u{1e}" +
 "Add or remove labels across selected accounts\u{1e}" +
+"{name} is offline: its labels can be changed once it is back online\u{1e}" +
+"request failed\u{1e}" +
+"over 64 labels\u{1e}" +
+"no permission\u{1e}" +
+"update needed\u{1e}" +
+"Labels are not supported on task-only stations yet.\u{1e}" +
 "Search or add label\u{1e}" +
+"{n} hidden by filter\u{1e}" +
+"{n} selected\u{1e}" +
 "Show remaining changes ({n})\u{1e}" +
 "Labels\u{1e}" +
 "Undo\u{1e}" +
 "Update this station to edit labels.\u{1e}" +
-"Value (optional)\u{1e}" +
 "There is not enough disk space to install the station. Free up some space, then try again.\u{1e}" +
 "The install did not finish (the installer exited with {code}). Open the log to see why, then try again.\u{1e}" +
 "The network failed while downloading the station: {said}. Check your network or proxy settings, then try again.\u{1e}" +
@@ -21984,6 +22401,8 @@ let en_packed : String =
 "Locked\u{1e}" +
 "Off\u{1e}" +
 "Unlocked ({n})\u{1e}" +
+"Team Views\u{1e}" +
+"Board, list, and interactive timeline views over workspace chats\u{1e}" +
 "Plugins\u{1e}" +
 "This view is experimental. It shows once a manager turns on Workspace plugins under Features for everyone on the Workspace page.\u{1e}" +
 "This view needs a newer version of the app. Update the app to show it.\u{1e}" +
@@ -22196,7 +22615,7 @@ let en_packed : String =
 "Can't be shared\u{1e}" +
 "Its station can't share\u{1e}" +
 "Add\u{1e}" +
-"Add to or remove from current lists\u{1e}" +
+"Adjust\u{1e}" +
 "Only applies to accounts with a custom list\u{1e}" +
 "Apply to {n}\u{1e}" +
 "{n} accounts\u{1e}" +
@@ -22486,7 +22905,7 @@ let en_packed : String =
 "This station\u{1e}" +
 "Let chats on this station use this shared account\u{1e}" +
 "Disabled on its host station. Re-enable it on {station}.\u{1e}" +
-"Not in Safe Mode · cannot share to protected stations\u{1e}" +
+"Not in Safe Mode, cannot share to protected stations\u{1e}" +
 "It runs on this station's machine. People in the workspace can use it by choosing this station for a new chat\u{1e}" +
 "Upgrade older Stations or rotate the API key for offline copies.\u{1e}" +
 "Only the stations you pick\u{1e}" +
@@ -22512,14 +22931,14 @@ let en_packed : String =
 "Condition, e.g. env in prod,dev or !gpu\u{1e}" +
 "Conditions\u{1e}" +
 "Write a label as key=value, without spaces\u{1e}" +
-"Add a label, e.g. gpu=a100\u{1e}" +
+"Custom label rule, e.g. gpu=a100\u{1e}" +
 "Matches {n} stations: {stations}\u{1f}Matches 1 station: {stations}\u{1e}" +
 "More conditions\u{1e}" +
 "No station matches these labels yet\u{1e}" +
 "Update this station to share by labels\u{1e}" +
-"Protected · cannot receive shares from unprotected host\u{1e}" +
-"Unprotected · cannot receive shares\u{1e}" +
-"Outdated & unprotected · update first\u{1e}" +
+"Protected, cannot receive shares from an unprotected station\u{1e}" +
+"Unprotected, cannot receive shares\u{1e}" +
+"Outdated and unprotected. Update it first.\u{1e}" +
 "{stations} protected · cannot receive shares from this unprotected station\u{1e}" +
 "Choose which stations can use this account\u{1e}" +
 "{stations} unprotected · cannot receive shares\u{1e}" +
@@ -22560,6 +22979,9 @@ let en_packed : String =
 "After you allow it, the browser goes to an address starting with http://127.0.0.1 (the page may not load). Paste that whole address here:\u{1e}" +
 "After signing in, the page shows a code. Paste it here:\u{1e}" +
 "{provider} sign-in\u{1e}" +
+"Allow third-party models\u{1e}" +
+"Only Grok and Composer can run, to avoid unexpected usage charges\u{1e}" +
+"Grok can also run hosted third-party models. You pay for what you use\u{1e}" +
 "Or skip the browser: on any computer signed in to this Claude account, run claude setup-token and paste the token it prints here.\u{1e}" +
 "A token lasts about a year; then run the command again and paste a new one. This login shows its 5-hour and weekly limits, but cannot reset them or show per-model limits. For those, choose Sign in again in the account's ⋯ menu at the top right to sign in with a browser.\u{1e}" +
 "sk-ant-oat01-xxxx\u{1e}" +
@@ -23122,6 +23544,7 @@ let en_packed : String =
 "Chats\u{1e}" +
 "Inbox\u{1e}" +
 "Changelog\u{1e}" +
+"Chat tags\u{1e}" +
 "Connects\u{1e}" +
 "General\u{1e}" +
 "Network and sync\u{1e}" +
@@ -24056,15 +24479,28 @@ let en_packed : String =
 "Workspace vault\u{1e}" +
 "Shared secrets and active grants for this workspace\u{1e}" +
 "Action\u{1e}" +
+"Archive\u{1e}" +
+"More actions\u{1e}" +
+"Open chat\u{1e}" +
+"Pin\u{1e}" +
+"Clear search\u{1e}" +
+"Search title, summary, station, member\u{1e}" +
+"Tags\u{1e}" +
+"Unarchive\u{1e}" +
+"Unpin\u{1e}" +
 "Details\u{1e}" +
 "Added\u{1e}" +
 "Removed\u{1e}" +
 "{n} more\u{1e}" +
+"Needs {n}\u{1e}" +
 "Too much to show: the rest is left out\u{1e}" +
+"{n} parallel\u{1e}" +
 "Show {n} more lines\u{1e}" +
 "Overlap\u{1e}" +
 "Decrease\u{1e}" +
 "Increase\u{1e}" +
+"Now\u{1e}" +
+"Topic\u{1e}" +
 "Show details\u{1e}" +
 "Hide details\u{1e}" +
 "Reload\u{1e}" +
@@ -24157,8 +24593,6 @@ let ja_packed : String =
 "まだ実行されていません\u{1e}" +
 "ジョブ\u{1e}" +
 "実行中のものはありません\u{1e}" +
-"画面\u{1e}" +
-"Station\u{1e}" +
 "停止\u{1e}" +
 "ターン数\u{1e}" +
 "使用量\u{1e}" +
@@ -25245,6 +25679,8 @@ let ja_packed : String =
 "完了・未読あり\u{1e}" +
 "メンション\u{1e}" +
 "他のメンバー待ち\u{1e}" +
+"Router\u{1e}" +
+"すべてのチャンネルのメッセージがこのチャットに届きます\u{1e}" +
 "アーカイブ推奨\u{1e}" +
 "あなたの対応待ち\u{1e}" +
 "メンバー\u{1e}" +
@@ -25307,7 +25743,7 @@ let ja_packed : String =
 "非表示にする\u{1e}" +
 "非表示にしました\u{1e}" +
 "複数選択可\u{1e}" +
-"複数選択可 · 任意\u{1e}" +
+"複数選択可、任意\u{1e}" +
 "補足メモ（任意）\u{1e}" +
 "任意\u{1e}" +
 "代わりに回答\u{1e}" +
@@ -25323,6 +25759,8 @@ let ja_packed : String =
 "Station がオフラインです。再接続後に回答できます\u{1e}" +
 "Station を更新中です。復帰後に回答できます\u{1e}" +
 "スキップ\u{1e}" +
+"現在のバージョンはこのカード形式に対応していません。メッセージで直接返信するか、アプリを更新して確認してください。\u{1e}" +
+"アプリの更新が必要です\u{1e}" +
 "あなたの判断待ち\u{1e}" +
 "失敗\u{1e}" +
 "送信できませんでした：{error}\u{1e}" +
@@ -25855,7 +26293,7 @@ let ja_packed : String =
 "これを使う\u{1e}" +
 "チャンネルが多いため、最初の {n} 件だけ表示しています。\u{1e}" +
 "公開チャンネルがありません。Slack で作ってから再読み込みしてください。\u{1e}" +
-"{n} つまで。迷ったら 1 つから。\u{1e}" +
+"最大 {n} 件。参加後、最初のレポートの送り先を Slack の DM でお聞きします。\u{1e}" +
 "{n} つまでです。1 つ外してから選んでください。\u{1e}" +
 "Slack チャンネルを読み込み中…\u{1e}" +
 "チャンネルを再読み込み\u{1e}" +
@@ -25863,6 +26301,67 @@ let ja_packed : String =
 "Slack をつなぐ\u{1e}" +
 "設定トークンでつなぐ\u{1e}" +
 "設定トークンで専用ボットを作る\u{1e}" +
+"Slack で答える\u{1e}" +
+"{name} からの質問\u{1e}" +
+"次に何を進めるか、選択肢は Slack にあります。\u{1e}" +
+"{name} の記録はそのステーションにあり、復帰するとここに表示されます。今は Slack で確認できます。\u{1e}" +
+"ステーションが\nオフラインです\u{1e}" +
+"報告の全文\u{1e}" +
+"参加しました。最初のレポートはどこに送りますか？\u{1e}" +
+"{name} からの DM\u{1e}" +
+"レポートはここに表示されます。\u{1e}" +
+"この DM\u{1e}" +
+"新しい公開チャンネル\u{1e}" +
+"既存のチャンネル\u{1e}" +
+"チャンネルを選び直す\u{1e}" +
+"Slack を開いて選ぶ\u{1e}" +
+"{name} がチャンネルに参加し、Slack の DM で送り先を聞いています。選ぶと読み始めます。\u{1e}" +
+"{name} が、招いた人に Slack の DM で送り先を聞いています。選ばれると読み始め、レポートはここに表示されます。\u{1e}" +
+"送り先の選択を\n待っています\u{1e}" +
+"レポートの送り先を\nSlack で選ぶ\u{1e}" +
+"選んだチャンネルに、いま対応が必要なことはありません。{name} は引き続き見守ります。\u{1e}" +
+"分かったことと次の一手\u{1e}" +
+"レポートは自分たちのステーションにあり、つながると表示されます。\u{1e}" +
+"報告を取得しています\u{1e}" +
+"Slack の DM\u{1e}" +
+"チームの分担と習慣\u{1e}" +
+"確認中\u{1e}" +
+"チャンネル\u{1e}" +
+"文書\u{1e}" +
+"これから\u{1e}" +
+"メッセージ\u{1e}" +
+"これから読む資料\u{1e}" +
+"確認中の資料\u{1e}" +
+"ピン留めを確認\u{1e}" +
+"{n} 件のスレッドを確認\u{1e}" +
+"スレッド\u{1e}" +
+"確認した資料\u{1e}" +
+"{name} は今は読むだけです。通常 1、2 分で書き終え、ここと {place} に表示されます。\u{1e}" +
+"チャンネルを順に読みながら、報告を書いています\u{1e}" +
+"Slack で見る\u{1e}" +
+"最初の報告ができました\u{1e}" +
+"{name} の着任報告\u{1e}" +
+"もう一度始める\u{1e}" +
+"Slack で {name} の進み具合を確認するか、管理者に再開を頼んでください。\u{1e}" +
+"Slack で {name} の進み具合を確認するか、もう一度始められます。\u{1e}" +
+"レポートが\nまだ届いていません\u{1e}" +
+"{name} は {place} に最初の投稿をしてから、チャンネルを読みます。\u{1e}" +
+"まもなく読み始めます\u{1e}" +
+"報告にまとめる\u{1e}" +
+"共有された文書を確認\u{1e}" +
+"{channel} のメッセージを確認\u{1e}" +
+"{channel} のピン留めを確認\u{1e}" +
+"非公開チャンネル\u{1e}" +
+"{channel} のスレッドを確認\u{1e}" +
+"{n} 回\u{1e}" +
+"閲覧の記録\u{1e}" +
+"もう一度取得\u{1e}" +
+"ステーションから届きませんでした。もう一度取得するか、Slack で確認できます。\u{1e}" +
+"レポートを\n取得できません\u{1e}" +
+"ステーションが受け取れませんでした。管理者にこのページを開いて、もう一度試してもらってください。\u{1e}" +
+"ステーションが受け取れませんでした。チャンネルはそのままなので、もう一度お試しください。\u{1e}" +
+"まだ始まって\nいません\u{1e}" +
+"この判断の理由\u{1e}" +
 "チームの AI\u{1e}" +
 "10 分間返信がなかったので見ておきました。昨夜リトライ間隔が変わり、そこからタイムアウトが出ています。元に戻しましょうか？\u{1e}" +
 "見ました。昨夜リトライ間隔が変わり、そこからタイムアウトが出ています。元に戻しましょうか？\u{1e}" +
@@ -25890,13 +26389,24 @@ let ja_packed : String =
 "12 件\u{1e}" +
 "いまあるステーションで動きます\u{1e}" +
 "AI の同僚を Slack に招く\u{1e}" +
+"ワークスペースの管理者にこのページを開き、招待コードでロックを解除して Slack に接続するよう頼んでください。あとは Slack で話しかけるだけです。\u{1e}" +
+"ページのリンクをコピー\u{1e}" +
+"解除しました\u{1e}" +
+"招待コードの有効期限が切れています。招待した人に新しいコードをもらってください。\u{1e}" +
+"招待コードがありませんか？{app} に招待した人に聞いてください。\u{1e}" +
+"招待コードが見つかりません。入力内容を確認してください。\u{1e}" +
+"あとで\u{1e}" +
+"バックグラウンドで常に待機し、チームのチャンネルを見守ります。運用に費用がかかるため、まず招待コードでロックを解除し、次に Slack に接続します。\u{1e}" +
+"接続できませんでした。もう一度お試しください。\u{1e}" +
+"解除して続ける\u{1e}" +
+"招待コードで\nAI 同僚を迎える。\u{1e}" +
+"この招待コードは使用済みです。使えるのは一度だけなので、招待した人に新しいコードをもらってください。\u{1e}" +
+"解除中…\u{1e}" +
 "参加して始める\u{1e}" +
 "参加しています…\u{1e}" +
 "待たずに続ける\u{1e}" +
 "名前をつけて、つなぐだけ。\u{1e}" +
 "同じ Slack に再接続すると、今の同僚のまま名前、応答方法、モデルが更新されます。増やすには設定トークンを使います。\u{1e}" +
-"チャンネルを作って始める\u{1e}" +
-"チャンネルを作成中…\u{1e}" +
 "AI 同僚の名前\u{1e}" +
 "ワークスペースの管理者に「接続」から Slack をつないでもらってください。つながれば Slack で呼ぶだけです。\u{1e}" +
 "Slack の接続は\n管理者が行います\u{1e}" +
@@ -25912,22 +26422,6 @@ let ja_packed : String =
 "チャンネルを選択\u{1e}" +
 "Slack につながりました。チャンネルを選べば始められます。\u{1e}" +
 "ページをもう一度開く\u{1e}" +
-"この Slack ではチャンネルを作れません。既存の公開チャンネルを選んでください。\u{1e}" +
-"公開チャンネルを選ぶ\u{1e}" +
-"このチャンネルは公開ではありません。公開チャンネルを選んでください。\u{1e}" +
-"既存\u{1e}" +
-"チャンネルをまたぐ報告とまとめはここに届き、チーム全員が読めます。\u{1e}" +
-"招待\u{1e}" +
-"公開の報告チャンネル\u{1e}" +
-"Slack ではどなたですか？\u{1e}" +
-"自分を選ぶ\u{1e}" +
-"自分を選択\u{1e}" +
-"新規\u{1e}" +
-"最初に招待する人\u{1e}" +
-"報告チャンネルを選択\u{1e}" +
-"{name} はすでに使われています。別の名前にしてください。\u{1e}" +
-"使えるのは文字、数字、-、_ だけです。別の名前にしてください。\u{1e}" +
-"いまメンバーを読み込めません。作成後に Slack で招待できます。\u{1e}" +
 "公開チャンネルを検索\u{1e}" +
 "その名前の公開チャンネルはありません\u{1e}" +
 "スキップ\u{1e}" +
@@ -26863,6 +27357,7 @@ let ja_packed : String =
 "アーカイブ済みを含める\u{1e}" +
 "すべてのフィルターを解除\u{1e}" +
 "他のワークスペースを含める\u{1e}" +
+"サブチャットを含める\u{1e}" +
 "チャット\u{1e}" +
 "最近の検索をクリア\u{1e}" +
 "絞り込み：{named}\u{1e}" +
@@ -26871,6 +27366,7 @@ let ja_packed : String =
 "設定\u{1e}" +
 "ワークスペースを切り替え\u{1e}" +
 "アーカイブを除く\u{1e}" +
+"サブチャットを除く\u{1e}" +
 "クリア\u{1e}" +
 "移動\u{1e}" +
 "開く\u{1e}" +
@@ -27138,7 +27634,6 @@ let ja_packed : String =
 "この agent のコンテキストを消去しますか？\u{1e}" +
 "{name} を閉じる\u{1e}" +
 "すべてのタブを閉じる\u{1e}" +
-"ファイルを閉じる\u{1e}" +
 "ジョブを閉じる\u{1e}" +
 "他のタブを閉じる\u{1e}" +
 "パネルを閉じる\u{1e}" +
@@ -27260,6 +27755,7 @@ let ja_packed : String =
 "接続を追加しました。Slack に接続中\u{1e}" +
 "接続を追加しました。Comma に接続中\u{1e}" +
 "接続を追加しました。Group サーバーに参加しています\u{1e}" +
+"コネクトを追加しました。プラグインを起動中\u{1e}" +
 "コネクトを追加しました。Telegram に接続中\u{1e}" +
 "コネクトを追加しました。WeChat に接続中\u{1e}" +
 "変更後の動作\u{1e}" +
@@ -27296,12 +27792,14 @@ let ja_packed : String =
 "Comma との接続を切断します。デバイスを削除する場合は Comma の still.fail ページで操作してください。\u{1e}" +
 "接続を切断します。開発者コンソール上のアプリは手動で削除する必要があります。\u{1e}" +
 "Group との接続を切断します。サーバー上のメンバーとデバイスは管理者が削除する必要があります。\u{1e}" +
+"このコネクトを切断し、プラグインのメッセージ受信を停止します。\u{1e}" +
 "Telegram との接続を切断し、ボットのメッセージの取得を停止します。\u{1e}" +
 "WeChat との接続を切断し、メッセージ取得を停止します。\u{1e}" +
 "Slack との接続を切断します。{n} 件のセッション履歴は保持されますが、新しいメッセージは受信しなくなります。Slack アプリは手動で削除してください。\u{1e}" +
 "Comma との接続を切断します。{n} 件のセッション履歴は保持されますが、新しいメッセージは受信しなくなります。デバイスを削除する場合は Comma 側で操作してください。\u{1e}" +
 "接続を切断します。{n} 件のセッション履歴は保持されますが、新しいメッセージは受信しなくなります。開発者コンソール上のアプリは手動で削除してください。\u{1e}" +
 "Group との接続を切断します。{n} 件のチャット履歴は残りますが、新しいメッセージは受信されません。サーバー上のメンバーは管理者が削除する必要があります。\u{1e}" +
+"このコネクトを切断します。{n} 件のチャット履歴は残りますが、新しいメッセージは受信されません。\u{1e}" +
 "Telegram との接続を切断します。{n} 件のチャット履歴は残りますが、新しいメッセージは受信されません。\u{1e}" +
 "WeChat との接続を切断します。{n} 件のチャット履歴は残りますが、新しいメッセージは受信されません。\u{1e}" +
 "接続を削除\u{1e}" +
@@ -27310,6 +27808,7 @@ let ja_packed : String =
 "無効化し、Comma との接続を切断しました\u{1e}" +
 "無効化し、接続を切断しました\u{1e}" +
 "無効化され、Group との接続が切断されました\u{1e}" +
+"無効化して切断しました\u{1e}" +
 "無効化し、Telegram との接続を切断しました\u{1e}" +
 "無効化しました。WeChat との接続を切断しました\u{1e}" +
 "無効化中\u{1e}" +
@@ -27430,6 +27929,7 @@ let ja_packed : String =
 "アプリを作成しました。ワークスペースにインストールして Slack で「許可する」をクリックすると、ボットトークンが自動的に station へ送られます。\u{1e}" +
 "OAuth ページを開く\u{1e}" +
 "Socket Mode を開く\u{1e}" +
+"{name} のメインセッション\u{1e}" +
 "Slack でアプリを手動作成してトークンを貼り付ける\u{1e}" +
 "設定トークンを使わず手動でアプリを作成\u{1e}" +
 "チャンネル内の閲覧可能なすべてのメッセージがセッションに入ります。\u{1e}" +
@@ -27465,12 +27965,31 @@ let ja_packed : String =
 "所有者\u{1e}" +
 "接続の所有者によって、誰の「自分が作成」リストに表示されるかが決まります。ワークスペースのオーナー、管理者、および現在の所有者のみ変更できます。\u{1e}" +
 "{name}（{email}）\u{1e}" +
+"ボット\u{1e}" +
+"この認証情報は別のボットのものです。現在接続しているボットの認証情報を使用してください。\u{1e}" +
+"認証情報\u{1e}" +
+"未設定\u{1e}" +
+"設定済み\u{1e}" +
+"このプラグインは追加の認証情報が不要です。検証を押して続行してください。\u{1e}" +
+"ステーションのプラグイン経由で接続\u{1e}" +
+"プラットフォーム\u{1e}" +
+"認証情報を変更\u{1e}" +
+"新しい認証情報は保存と再接続の前に検証されます。\u{1e}" +
+"認証情報を更新しました。再接続中\u{1e}" +
+"プラグイン接続\u{1e}" +
+"検証済み: {bot}\u{1e}" +
+"認証情報を検証しました\u{1e}" +
+"検証済み: {bot}（{team}）\u{1e}" +
+"検証\u{1e}" +
+"認証情報を検証できませんでした。確認してもう一度お試しください。\u{1e}" +
+"検証して保存\u{1e}" +
 "戻る\u{1e}" +
 "最近のセッション\u{1e}" +
 "セッションはまだありません。Slack で @{name} にメンションすると開始できます。\u{1e}" +
 "セッションはまだありません。Comma から割り当てられる Task ごとに個別のセッションが開始されます。\u{1e}" +
 "セッションはまだありません。グループで @{name} にメンションするか、直接メッセージを送ると開始できます\u{1e}" +
 "セッションはまだありません。グループ内で @{name} とメンションするか、ダイレクトメッセージを送ると開始できます\u{1e}" +
+"まだセッションがありません。@{name} にメンションするかメッセージを送ると開始できます\u{1e}" +
 "まだセッションがありません。Telegram で {name} にメッセージを送って開始してください\u{1e}" +
 "まだセッションがありません。WeChat で {name} にメッセージを送って開始してください\u{1e}" +
 "再接続\u{1e}" +
@@ -27480,13 +27999,12 @@ let ja_packed : String =
 "Slack トークンを更新\u{1e}" +
 "トークンを更新\u{1e}" +
 "公開チャンネルなので、誰でも参加できます\u{1e}" +
-"最初の報告\u{1e}" +
 "@ で呼ばれたときだけ返信します\u{1e}" +
-"報告チャンネル\u{1e}" +
+"報告先\u{1e}" +
 "常駐チャンネル\u{1e}" +
-"メインセッションを開く\u{1e}" +
 "ダイレクトメッセージ\u{1e}" +
 "設定した本人だけが読めます\u{1e}" +
+"日々の対応\u{1e}" +
 "@ なしでも対応し、返信済みのものは飛ばします\u{1e}" +
 "{n} 人を招待しました\u{1e}" +
 "自動で招待できませんでした。開けば参加できます\u{1e}" +
@@ -27498,16 +28016,8 @@ let ja_packed : String =
 "返事のないものにはその場で返信します\u{1e}" +
 "返事のないものにはその場で返信し、まとめは {channel} へ\u{1e}" +
 "保存しましたが、ステーションにまだ届いていません。少し待ってもう一度切り替えてください。\u{1e}" +
-"投稿を見る\u{1e}" +
-"最初の投稿は {channel} にあります\u{1e}" +
-"最初の投稿は DM にあります\u{1e}" +
-"報告はこの投稿への返信に届きます\u{1e}" +
-"最初の投稿を準備中\u{1e}" +
-"{channel} に届きます\u{1e}" +
 "着任報告\u{1e}" +
-"まだ届いていません\u{1e}" +
-"ステーションが受け取れませんでした。管理者に再試行を頼んでください\u{1e}" +
-"ステーションが受け取れませんでした。少し待ってもう一度お試しください\u{1e}" +
+"未選択\u{1e}" +
 "再接続中：{error}\u{1e}" +
 "実行設定\u{1e}" +
 "{runtime} で実行されます。新しいセッションには新しい設定が適用され、単一セッションの現在進行中のセッションは次のメッセージから切り替わります。\u{1e}" +
@@ -27882,23 +28392,39 @@ let ja_packed : String =
 "バックグラウンドジョブ\u{1e}" +
 "ラベルを追加\u{1e}" +
 "新しい値\u{1e}" +
+"ラベル\u{1e}" +
 "適用 ({n})\u{1e}" +
 "適用\u{1e}" +
-"すべて削除\u{1e}" +
+"{n} 台の station のラベルを更新しました\u{1e}" +
+"{names} のラベルが変更されました。確認してもう一度適用してください\u{1e}" +
+"{ok} 台更新、{failed} 台失敗：{names}\u{1e}" +
+"ラベルの変更はありません\u{1e}" +
+"Monoid Console 管理の station のラベルはここでは編集できません。\u{1e}" +
 "「{label}」を作成\u{1e}" +
+"ラベル…\u{1e}" +
+"ラベルを編集\u{1e}" +
 "一致するラベルはありません\u{1e}" +
-"ラベル名は空または重複できません。\u{1e}" +
-"ラベル名\u{1e}" +
+"すべて\u{1e}" +
+"{n} 個の共有アカウントを新規同期：{names}\u{1e}" +
+"{names} 他 {more} 件\u{1e}" +
+"{n} 個の共有アカウントを解除：{names}\u{1e}" +
 "ラベルは 64 個までです。\u{1e}" +
 "オーナーと管理者のみ編集できます。\u{1e}" +
 "グループ「{label}」を作成\u{1e}" +
 "選択したアカウントのラベルを一括で追加・削除\u{1e}" +
+"「{name}」はオフラインです。オンラインに戻るとラベルを変更できます\u{1e}" +
+"呼び出し失敗\u{1e}" +
+"64 個超過\u{1e}" +
+"権限なし\u{1e}" +
+"要更新\u{1e}" +
+"タスク専用ノードのラベルにはまだ対応していません。\u{1e}" +
 "検索または追加\u{1e}" +
+"他 {n} 台はフィルターで非表示\u{1e}" +
+"{n} 台選択中\u{1e}" +
 "残りの変更を表示（{n} 件）\u{1e}" +
 "ラベル\u{1e}" +
 "元に戻す\u{1e}" +
 "ラベルを編集するには station を更新してください。\u{1e}" +
-"値（任意）\u{1e}" +
 "ディスク容量が足りず、station をインストールできませんでした。空き容量を確保してから再試行してください。\u{1e}" +
 "インストールが完了しませんでした（インストーラーの終了コード {code}）。ログで原因を確認してから再試行してください。\u{1e}" +
 "station のダウンロード中にネットワークエラーが発生しました：{said}。ネットワークまたはプロキシの設定を確認してから再試行してください。\u{1e}" +
@@ -28020,6 +28546,8 @@ let ja_packed : String =
 "ロック中\u{1e}" +
 "オフ\u{1e}" +
 "ロック解除済み（{n} 件）\u{1e}" +
+"チームビュー\u{1e}" +
+"トピック・メンバー・状態・ステーション別のボード、リスト、タイムライン表示\u{1e}" +
 "プラグイン\u{1e}" +
 "このビューは実験的なものです。管理者が Workspace ページの「全員向けの機能」で「ワークスペースのプラグイン」をオンにすると表示されます。\u{1e}" +
 "このビューを表示するには、新しいバージョンのアプリが必要です。アプリを更新してください。\u{1e}" +
@@ -28596,6 +29124,9 @@ let ja_packed : String =
 "許可するとブラウザが http://127.0.0.1 で始まるアドレスに移動します（ページは表示されない場合があります）。アドレスバーの URL 全体をここに貼り付けてください：\u{1e}" +
 "サインイン後に認証コードが表示されます。ここに貼り付けてください：\u{1e}" +
 "{provider} サブスクリプションでサインイン\u{1e}" +
+"サードパーティ製モデルを許可\u{1e}" +
+"予期しない従量課金を避けるため、Grok と Composer のみを使用します\u{1e}" +
+"Grok が提供するサードパーティ製モデルも使用できます。利用量に応じて課金されます\u{1e}" +
 "ブラウザを使わない方法：この Claude アカウントにサインイン済みの任意のコンピュータで claude setup-token を実行し、表示されたトークンをここに貼り付けてください。\u{1e}" +
 "トークンの有効期間は約 1 年です。期限が切れたらコマンドを再実行して新しいトークンを貼り付けてください。このログインでは 5 時間と週間のクォータを確認できますが、クォータのリセットやモデル別のクォータの表示はできません。これらを使うには、アカウントページ右上の ⋯ から「再度サインイン」を選び、ブラウザでサインインしてください。\u{1e}" +
 "sk-ant-oat01-xxxx\u{1e}" +
@@ -29158,6 +29689,7 @@ let ja_packed : String =
 "チャットに戻る\u{1e}" +
 "受信トレイに戻る\u{1e}" +
 "更新履歴\u{1e}" +
+"チャットタグ\u{1e}" +
 "接続\u{1e}" +
 "一般\u{1e}" +
 "ネットワークと同期\u{1e}" +
@@ -30092,15 +30624,28 @@ let ja_packed : String =
 "ワークスペースのキー保管庫\u{1e}" +
 "このワークスペースの共有シークレットと有効な許可\u{1e}" +
 "操作\u{1e}" +
+"アーカイブ\u{1e}" +
+"その他の操作\u{1e}" +
+"チャットを開く\u{1e}" +
+"ピン留め\u{1e}" +
+"検索をクリア\u{1e}" +
+"タイトル・概要・ステーション・メンバーを検索\u{1e}" +
+"タグ\u{1e}" +
+"アーカイブ解除\u{1e}" +
+"ピン留め解除\u{1e}" +
 "詳細\u{1e}" +
 "追加\u{1e}" +
 "削除\u{1e}" +
 "ほか {n} 件\u{1e}" +
+"要対応 {n}\u{1e}" +
 "内容が多いため、この先は表示していません\u{1e}" +
+"{n} 人並行\u{1e}" +
 "さらに {n} 行を表示\u{1e}" +
 "重複区間\u{1e}" +
 "減らす\u{1e}" +
 "増やす\u{1e}" +
+"今日\u{1e}" +
+"トピック\u{1e}" +
 "詳細を表示\u{1e}" +
 "詳細を隠す\u{1e}" +
 "再読み込み\u{1e}" +
@@ -30193,8 +30738,6 @@ let ko_packed : String =
 "아직 실행 기록 없음\u{1e}" +
 "작업\u{1e}" +
 "실행 중인 작업 없음\u{1e}" +
-"화면\u{1e}" +
-"Station\u{1e}" +
 "중지\u{1e}" +
 "턴\u{1e}" +
 "사용량\u{1e}" +
@@ -31281,6 +31824,8 @@ let ko_packed : String =
 "완료됨, 읽지 않음\u{1e}" +
 "멘션됨\u{1e}" +
 "다른 사람 대기 중\u{1e}" +
+"Router\u{1e}" +
+"모든 채널의 메시지가 이 채팅으로 모입니다\u{1e}" +
 "보관 권장\u{1e}" +
 "내 응답 대기 중\u{1e}" +
 "멤버\u{1e}" +
@@ -31343,7 +31888,7 @@ let ko_packed : String =
 "알림 해제\u{1e}" +
 "무시됨\u{1e}" +
 "복수 선택\u{1e}" +
-"복수 선택 · 선택\u{1e}" +
+"복수 선택, 선택 사항\u{1e}" +
 "추가 메모 (선택)\u{1e}" +
 "선택\u{1e}" +
 "대신 답하기\u{1e}" +
@@ -31359,6 +31904,8 @@ let ko_packed : String =
 "Station이 오프라인입니다. 다시 연결되면 답할 수 있습니다\u{1e}" +
 "Station 업데이트 중입니다. 돌아오면 답할 수 있습니다\u{1e}" +
 "건너뜀\u{1e}" +
+"현재 버전에서는 이 카드 유형을 지원하지 않습니다. 메시지로 바로 답장하거나 앱을 업데이트해 확인하세요.\u{1e}" +
+"앱 업데이트가 필요합니다\u{1e}" +
 "내 결정 대기\u{1e}" +
 "실패\u{1e}" +
 "전송할 수 없습니다: {error}\u{1e}" +
@@ -31891,7 +32438,7 @@ let ko_packed : String =
 "이 봇 쓰기\u{1e}" +
 "채널이 많아 처음 {n}개만 표시합니다.\u{1e}" +
 "공개 채널이 없습니다. Slack에서 만든 뒤 다시 읽어 주세요.\u{1e}" +
-"최대 {n}개. 고민되면 하나부터 시작하세요.\u{1e}" +
+"최대 {n}개까지 선택하세요. 참여 후 Slack DM으로 첫 보고서를 어디에 보낼지 물어봐요.\u{1e}" +
 "최대 {n}개입니다. 하나를 해제하고 고르세요.\u{1e}" +
 "Slack 채널을 읽는 중…\u{1e}" +
 "채널 다시 읽기\u{1e}" +
@@ -31899,6 +32446,67 @@ let ko_packed : String =
 "Slack 연결\u{1e}" +
 "설정 토큰으로 연결\u{1e}" +
 "설정 토큰으로 전용 봇 만들기\u{1e}" +
+"Slack에서 답하기\u{1e}" +
+"{name} 님의 질문\u{1e}" +
+"다음에 무엇을 할지, 선택지는 Slack에 있어요.\u{1e}" +
+"{name} 님의 기록은 그 스테이션에 있어요. 다시 연결되면 여기에 표시돼요. 지금은 Slack에서 볼 수 있어요.\u{1e}" +
+"스테이션이\n오프라인이에요\u{1e}" +
+"전체 보고서\u{1e}" +
+"참여했어요. 첫 보고서를 어디로 보낼까요?\u{1e}" +
+"{name} 님의 DM\u{1e}" +
+"보고서가 여기에 표시돼요.\u{1e}" +
+"이 DM\u{1e}" +
+"새 공개 채널\u{1e}" +
+"기존 채널\u{1e}" +
+"채널 다시 선택\u{1e}" +
+"Slack에서 선택하기\u{1e}" +
+"{name} 님이 채널에 참여해 Slack DM으로 보낼 곳을 물었어요. 선택하면 메시지를 읽기 시작해요.\u{1e}" +
+"{name} 님이 연결한 동료에게 Slack DM으로 물었어요. 선택하면 읽기 시작하고 보고서가 여기에 표시돼요.\u{1e}" +
+"보고서 받을 곳\n선택을 기다려요\u{1e}" +
+"보고서 받을 곳을\nSlack에서 선택\u{1e}" +
+"선택한 채널에 지금 처리할 일이 없어요. {name} 님은 계속 지켜봐요.\u{1e}" +
+"발견한 점과 다음 할 일\u{1e}" +
+"보고서는 팀 스테이션에 있어요. 연결되면 바로 표시돼요.\u{1e}" +
+"보고서를 불러오는 중이에요\u{1e}" +
+"Slack DM\u{1e}" +
+"팀의 역할과 습관\u{1e}" +
+"읽는 중\u{1e}" +
+"채널\u{1e}" +
+"문서\u{1e}" +
+"대기\u{1e}" +
+"메시지\u{1e}" +
+"살펴볼 자료\u{1e}" +
+"살펴보는 중\u{1e}" +
+"고정 항목 확인\u{1e}" +
+"스레드 {n}개 확인\u{1e}" +
+"스레드\u{1e}" +
+"살펴본 자료\u{1e}" +
+"{name} 님은 지금 읽기만 해요. 보통 1~2분이면 여기와 {place}에 보고서가 올라와요.\u{1e}" +
+"채널을 하나씩 읽으며 보고서를 쓰고 있어요\u{1e}" +
+"Slack에서 보기\u{1e}" +
+"첫 보고서가 준비됐어요\u{1e}" +
+"{name} 님의 첫 보고\u{1e}" +
+"다시 시작\u{1e}" +
+"Slack에서 {name} 님의 진행 상황을 보거나 관리자에게 다시 시작해 달라고 하세요.\u{1e}" +
+"Slack에서 {name} 님의 진행 상황을 보거나 다시 시작할 수 있어요.\u{1e}" +
+"아직 보고서가\n오지 않았어요\u{1e}" +
+"{name} 님이 {place}에 첫 메시지를 올린 뒤 채널을 읽어요.\u{1e}" +
+"준비 중이에요, 곧 읽기 시작해요\u{1e}" +
+"보고서로 정리\u{1e}" +
+"공유 문서 읽기\u{1e}" +
+"{channel} 메시지 읽기\u{1e}" +
+"{channel} 고정 항목 확인\u{1e}" +
+"비공개 채널\u{1e}" +
+"{channel} 스레드 읽기\u{1e}" +
+"{n}회\u{1e}" +
+"읽은 기록\u{1e}" +
+"다시 불러오기\u{1e}" +
+"스테이션에서 받지 못했어요. 다시 불러오거나 Slack에서 볼 수 있어요.\u{1e}" +
+"보고서를\n불러오지 못했어요\u{1e}" +
+"스테이션이 작업을 받지 못했어요. 관리자에게 이 페이지에서 다시 시도해 달라고 하세요.\u{1e}" +
+"스테이션이 작업을 받지 못했어요. 채널은 그대로이니 다시 시도하세요.\u{1e}" +
+"아직 시작하지\n못했어요\u{1e}" +
+"이렇게 판단한 이유\u{1e}" +
 "팀 AI 동료\u{1e}" +
 "10분 동안 답이 없어 먼저 봤어요. 어젯밤 재시도 간격을 바꾼 뒤부터 시간 초과가 시작됐습니다. 되돌릴까요?\u{1e}" +
 "봤습니다. 어젯밤 재시도 간격을 바꾼 뒤부터 시간 초과가 시작됐어요. 되돌릴까요?\u{1e}" +
@@ -31926,13 +32534,24 @@ let ko_packed : String =
 "12건\u{1e}" +
 "이미 있는 스테이션에서 일합니다\u{1e}" +
 "AI 동료를 Slack에 초대\u{1e}" +
+"워크스페이스 관리자에게 이 페이지에서 초대 코드로 잠금을 해제하고 Slack을 연결해 달라고 요청하세요. 연결한 후에는 Slack에서 바로 불러 주세요.\u{1e}" +
+"페이지 링크 복사\u{1e}" +
+"잠금 해제됨\u{1e}" +
+"초대 코드가 만료되었습니다. 코드를 보내 준 분에게 새 코드를 요청하세요.\u{1e}" +
+"초대 코드가 없나요? {app}에 초대한 분에게 요청하세요.\u{1e}" +
+"초대 코드를 찾을 수 없습니다. 잘못 입력한 곳이 있는지 확인하세요.\u{1e}" +
+"나중에\u{1e}" +
+"백그라운드에서 항상 대기하며 팀 채널을 살펴보는 데 비용이 많이 들어요. 먼저 초대 코드로 잠금을 해제한 뒤 Slack을 연결하세요.\u{1e}" +
+"연결하지 못했습니다. 다시 시도하세요.\u{1e}" +
+"잠금 해제 후 계속\u{1e}" +
+"초대 코드로\nAI 동료를 만나세요.\u{1e}" +
+"이미 사용한 초대 코드입니다. 한 번만 쓸 수 있으니 코드를 보내 준 분에게 새 코드를 요청하세요.\u{1e}" +
+"잠금 해제 중…\u{1e}" +
 "참여하고 시작\u{1e}" +
 "참여하는 중…\u{1e}" +
 "기다리지 않고 계속\u{1e}" +
 "이름만 짓고 연결하세요.\u{1e}" +
 "같은 Slack을 다시 연결하면 기존 동료를 그대로 쓰고 이름, 응답 방식, 모델을 업데이트합니다. 한 명 더 두려면 설정 토큰을 쓰세요.\u{1e}" +
-"채널 만들고 시작\u{1e}" +
-"채널을 만드는 중…\u{1e}" +
 "AI 동료 이름\u{1e}" +
 "워크스페이스 관리자에게 ‘연결’에서 Slack을 연결해 달라고 하세요. 연결되면 Slack에서 부르기만 하면 됩니다.\u{1e}" +
 "Slack 연결은\n관리자가 합니다\u{1e}" +
@@ -31948,22 +32567,6 @@ let ko_packed : String =
 "채널을 먼저 선택\u{1e}" +
 "Slack이 연결됐어요. 채널을 고르면 시작할 수 있어요.\u{1e}" +
 "페이지 다시 열기\u{1e}" +
-"이 Slack에서는 채널을 만들 수 없습니다. 기존 공개 채널을 고르세요.\u{1e}" +
-"공개 채널 선택\u{1e}" +
-"공개 채널이 아닙니다. 공개 채널을 고르세요.\u{1e}" +
-"기존\u{1e}" +
-"여러 채널의 보고와 요약이 여기에 올라오고, 팀 모두가 볼 수 있습니다.\u{1e}" +
-"초대\u{1e}" +
-"공개 보고 채널\u{1e}" +
-"Slack에서 누구신가요?\u{1e}" +
-"본인 선택\u{1e}" +
-"본인을 먼저 선택\u{1e}" +
-"신규\u{1e}" +
-"처음 초대할 사람\u{1e}" +
-"보고 채널을 먼저 선택\u{1e}" +
-"{name}은(는) 이미 사용 중입니다. 다른 이름을 써 주세요.\u{1e}" +
-"문자, 숫자, -, _만 쓸 수 있습니다. 다른 이름을 써 주세요.\u{1e}" +
-"지금은 멤버를 읽을 수 없습니다. 만든 뒤 Slack에서 초대하세요.\u{1e}" +
 "공개 채널 검색\u{1e}" +
 "그런 이름의 공개 채널이 없습니다\u{1e}" +
 "건너뛰기\u{1e}" +
@@ -32899,6 +33502,7 @@ let ko_packed : String =
 "보관된 대화 포함\u{1e}" +
 "모든 필터 지우기\u{1e}" +
 "다른 워크스페이스 포함\u{1e}" +
+"하위 채팅 포함\u{1e}" +
 "대화\u{1e}" +
 "최근 검색 지우기\u{1e}" +
 "필터: {named}\u{1e}" +
@@ -32907,6 +33511,7 @@ let ko_packed : String =
 "설정\u{1e}" +
 "워크스페이스 전환\u{1e}" +
 "보관 제외\u{1e}" +
+"하위 채팅 제외\u{1e}" +
 "지우기\u{1e}" +
 "이동\u{1e}" +
 "열기\u{1e}" +
@@ -33174,7 +33779,6 @@ let ko_packed : String =
 "이 agent의 컨텍스트를 비울까요?\u{1e}" +
 "{name} 닫기\u{1e}" +
 "모든 탭 닫기\u{1e}" +
-"파일 닫기\u{1e}" +
 "작업 닫기\u{1e}" +
 "다른 탭 닫기\u{1e}" +
 "패널 숨기기\u{1e}" +
@@ -33296,6 +33900,7 @@ let ko_packed : String =
 "연결 추가됨, Slack에 연결하는 중\u{1e}" +
 "연결 추가됨, Comma에 연결하는 중\u{1e}" +
 "연결이 추가됨, Group 서버에 합류하는 중\u{1e}" +
+"커넥트가 추가되었습니다. 플러그인 시작 중\u{1e}" +
 "커넥트가 추가되었습니다. Telegram에 연결 중\u{1e}" +
 "커넥트가 추가되었습니다. WeChat에 연결 중\u{1e}" +
 "변경 후 영향\u{1e}" +
@@ -33332,12 +33937,14 @@ let ko_packed : String =
 "Comma 연결이 해제됩니다. 기기를 제거하려면 Comma의 still.fail 페이지에서 처리하세요.\u{1e}" +
 "연결이 해제됩니다. 개발자 콘솔의 앱은 직접 삭제해야 합니다.\u{1e}" +
 "Group 연결을 해제합니다. 서버의 멤버와 기기는 관리자가 직접 제거해야 합니다.\u{1e}" +
+"이 연결을 끊고 플러그인의 메시지 수신을 중지합니다.\u{1e}" +
 "Telegram 연결을 해제하고 봇 메시지 읽기를 중단합니다.\u{1e}" +
 "WeChat 연결을 해제하고 메시지 폴링을 중단합니다.\u{1e}" +
 "Slack 연결이 해제되며, {n}개 세션의 기록은 유지되지만 새 메시지는 받지 않습니다. Slack 앱은 직접 삭제해야 합니다.\u{1e}" +
 "Comma 연결이 해제되며, {n}개 세션의 기록은 유지되지만 새 메시지는 받지 않습니다. 기기를 제거하려면 Comma 페이지에서 처리하세요.\u{1e}" +
 "연결이 해제되며, {n}개 세션의 기록은 유지되지만 새 메시지는 받지 않습니다. 개발자 콘솔의 앱은 직접 삭제해야 합니다.\u{1e}" +
 "Group 연결을 해제합니다. {n}개 대화 기록은 유지되지만 새 메시지는 받지 않으며, 서버의 멤버는 관리자가 직접 제거해야 합니다.\u{1e}" +
+"이 연결을 끊습니다. {n}개 대화 기록은 유지되지만 새 메시지는 받지 않습니다.\u{1e}" +
 "Telegram 연결을 해제합니다. {n}개 대화 기록은 유지되지만 새 메시지는 받지 않습니다.\u{1e}" +
 "WeChat 연결을 해제합니다. {n}개 대화 기록은 유지되지만 새 메시지는 받지 않습니다.\u{1e}" +
 "연결 삭제\u{1e}" +
@@ -33346,6 +33953,7 @@ let ko_packed : String =
 "비활성화됨, Comma 연결 해제됨\u{1e}" +
 "비활성화됨, 연결 해제됨\u{1e}" +
 "비활성화됨, Group 연결이 해제되었습니다\u{1e}" +
+"비활성화되고 연결이 해제됨\u{1e}" +
 "비활성화되었고 Telegram 연결이 끊어졌습니다\u{1e}" +
 "비활성화됨, WeChat 연결 해제됨\u{1e}" +
 "비활성화하는 중\u{1e}" +
@@ -33466,6 +34074,7 @@ let ko_packed : String =
 "앱이 생성되었습니다. 워크스페이스에 설치하고 Slack에서 ‘허용’을 클릭하면 봇 토큰이 station으로 자동 전달됩니다.\u{1e}" +
 "OAuth 페이지 열기\u{1e}" +
 "Socket Mode 열기\u{1e}" +
+"{name}의 기본 세션\u{1e}" +
 "Slack에서 직접 앱을 생성하고 토큰 붙여넣기\u{1e}" +
 "구성 토큰 없이 직접 앱 생성\u{1e}" +
 "채널에서 볼 수 있는 모든 메시지가 세션으로 전달됩니다.\u{1e}" +
@@ -33501,12 +34110,31 @@ let ko_packed : String =
 "소유자\u{1e}" +
 "연결의 소유자에 따라 누구의 ‘내가 만든 항목’ 목록에 표시될지 결정됩니다. 워크스페이스 소유자, 관리자 및 현재 소유자만 변경할 수 있습니다.\u{1e}" +
 "{name} ({email})\u{1e}" +
+"봇\u{1e}" +
+"이 자격 증명은 다른 봇의 것입니다. 현재 연결된 봇의 자격 증명을 사용하세요.\u{1e}" +
+"자격 증명\u{1e}" +
+"미설정\u{1e}" +
+"구성됨\u{1e}" +
+"이 플러그인은 추가 자격 증명이 필요하지 않습니다. 확인을 눌러 계속하세요.\u{1e}" +
+"스테이션 플러그인으로 연결\u{1e}" +
+"플랫폼\u{1e}" +
+"자격 증명 교체\u{1e}" +
+"새 자격 증명은 저장 및 재연결 전에 먼저 확인됩니다.\u{1e}" +
+"자격 증명이 업데이트되었습니다. 다시 연결 중\u{1e}" +
+"플러그인 연결\u{1e}" +
+"확인됨: {bot}\u{1e}" +
+"자격 증명 확인 완료\u{1e}" +
+"확인됨: {bot} ({team})\u{1e}" +
+"확인\u{1e}" +
+"자격 증명을 확인하지 못했습니다. 다시 확인해 주세요.\u{1e}" +
+"확인 후 저장\u{1e}" +
 "이전\u{1e}" +
 "최근 세션\u{1e}" +
 "아직 세션이 없습니다. Slack에서 @{name} 멘션으로 시작하세요.\u{1e}" +
 "아직 세션이 없습니다. Comma가 전달하는 각 Task마다 개별 세션이 시작됩니다.\u{1e}" +
 "아직 세션이 없습니다. 그룹에서 @{name} 멘션하거나 1:1 메시지를 보내 시작하세요\u{1e}" +
 "아직 세션이 없습니다. 그룹에서 @{name} 멘션하거나 개인 메시지를 보내 시작하세요\u{1e}" +
+"아직 세션이 없습니다. @{name} 멘션하거나 메시지를 보내 시작하세요\u{1e}" +
 "아직 세션이 없습니다. Telegram에서 {name}에게 메시지를 보내 시작하세요\u{1e}" +
 "아직 세션이 없습니다. WeChat에서 {name}에게 메시지를 보내 시작하세요\u{1e}" +
 "다시 연결\u{1e}" +
@@ -33516,13 +34144,12 @@ let ko_packed : String =
 "Slack 토큰 교체\u{1e}" +
 "토큰 교체\u{1e}" +
 "공개 채널이라 누구나 참여할 수 있습니다\u{1e}" +
-"첫 보고\u{1e}" +
 "@로 부를 때만 답합니다\u{1e}" +
-"보고 채널\u{1e}" +
+"보고 위치\u{1e}" +
 "상주 채널\u{1e}" +
-"메인 세션 열기\u{1e}" +
 "다이렉트 메시지\u{1e}" +
 "설정한 사람만 볼 수 있습니다\u{1e}" +
+"일상 업무\u{1e}" +
 "@ 없이도 챙기고, 이미 답이 있으면 넘어갑니다\u{1e}" +
 "동료 {n}명을 초대했습니다\u{1e}" +
 "자동으로 초대하지 못했습니다. 채널을 열면 참여할 수 있습니다\u{1e}" +
@@ -33534,16 +34161,8 @@ let ko_packed : String =
 "답이 없는 글 아래에 답합니다\u{1e}" +
 "답이 없는 글 아래에 답하고, 요약은 {channel}에 올립니다\u{1e}" +
 "저장했지만 스테이션에 아직 전달되지 않았습니다. 잠시 후 다시 바꿔 주세요.\u{1e}" +
-"글 보기\u{1e}" +
-"첫 글이 {channel}에 있습니다\u{1e}" +
-"첫 글이 다이렉트 메시지에 있습니다\u{1e}" +
-"보고는 이 글의 답글로 올라옵니다\u{1e}" +
-"첫 글을 준비하는 중\u{1e}" +
-"{channel}에 올라옵니다\u{1e}" +
 "온보딩 보고\u{1e}" +
-"아직 전달되지 않음\u{1e}" +
-"스테이션이 받지 못했습니다. 관리자에게 재시도를 부탁하세요\u{1e}" +
-"스테이션이 받지 못했습니다. 잠시 후 다시 시도하세요\u{1e}" +
+"선택 대기 중\u{1e}" +
 "다시 연결하는 중: {error}\u{1e}" +
 "실행 설정\u{1e}" +
 "{runtime}에서 실행됩니다. 새 세션은 새 설정을 사용하며, 단일 세션의 현재 세션은 다음 메시지부터 전환됩니다.\u{1e}" +
@@ -33918,23 +34537,39 @@ let ko_packed : String =
 "백그라운드 작업\u{1e}" +
 "라벨 추가\u{1e}" +
 "새 항목\u{1e}" +
+"라벨\u{1e}" +
 "적용 ({n})\u{1e}" +
 "적용\u{1e}" +
-"모두 지우기\u{1e}" +
+"station {n}대의 라벨을 업데이트했습니다\u{1e}" +
+"{names}의 라벨이 변경되었습니다. 확인 후 다시 적용하세요\u{1e}" +
+"{ok}대 업데이트, {failed}대 실패: {names}\u{1e}" +
+"라벨 변경 사항이 없습니다\u{1e}" +
+"Monoid Console에서 관리하는 station의 라벨은 여기에서 편집할 수 없습니다.\u{1e}" +
 "\"{label}\" 만들기\u{1e}" +
+"라벨…\u{1e}" +
+"라벨 편집\u{1e}" +
 "일치하는 라벨 없음\u{1e}" +
-"라벨 이름은 비어 있거나 중복될 수 없습니다.\u{1e}" +
-"라벨 이름\u{1e}" +
+"전체\u{1e}" +
+"공유 계정 {n}개 새로 동기화: {names}\u{1e}" +
+"{names} 외 {more}개\u{1e}" +
+"공유 계정 {n}개 제거: {names}\u{1e}" +
 "라벨은 최대 64개까지 추가할 수 있습니다.\u{1e}" +
 "소유자와 관리자만 편집할 수 있습니다.\u{1e}" +
 "\"{label}\" 그룹 만들기\u{1e}" +
 "선택한 계정의 라벨을 일괄 추가하거나 제거\u{1e}" +
+"‘{name}’ 오프라인 상태입니다. 다시 온라인이 되면 라벨을 변경할 수 있습니다\u{1e}" +
+"요청 실패\u{1e}" +
+"64개 초과\u{1e}" +
+"권한 없음\u{1e}" +
+"업데이트 필요\u{1e}" +
+"작업 전용 노드의 라벨은 아직 지원하지 않습니다.\u{1e}" +
 "검색 또는 추가\u{1e}" +
+"필터로 숨겨진 {n}대\u{1e}" +
+"{n}대 선택됨\u{1e}" +
 "남은 변경 사항 {n}개 보기\u{1e}" +
 "라벨\u{1e}" +
 "되돌리기\u{1e}" +
 "라벨을 편집하려면 station을 업데이트하세요.\u{1e}" +
-"값(선택)\u{1e}" +
 "디스크 공간이 부족해 station을 설치하지 못했습니다. 공간을 확보한 뒤 다시 시도하세요.\u{1e}" +
 "설치가 완료되지 않았습니다(설치 프로그램 종료 코드 {code}). 로그를 열어 원인을 확인한 뒤 다시 시도하세요.\u{1e}" +
 "station을 다운로드하는 중 네트워크 오류가 발생했습니다: {said}. 네트워크 또는 프록시 설정을 확인한 뒤 다시 시도하세요.\u{1e}" +
@@ -34056,6 +34691,8 @@ let ko_packed : String =
 "잠김\u{1e}" +
 "꺼짐\u{1e}" +
 "잠금 해제됨 ({n}개)\u{1e}" +
+"팀 보기\u{1e}" +
+"주제, 멤버, 상태, 스테이션별 보드, 목록, 타임라인 보기\u{1e}" +
 "플러그인\u{1e}" +
 "이 보기는 실험적 기능입니다. 관리자가 Workspace 페이지의 「모두를 위한 기능」에서 「워크스페이스 플러그인」을 켜면 표시됩니다.\u{1e}" +
 "이 보기를 표시하려면 새 버전의 앱이 필요합니다. 앱을 업데이트하세요.\u{1e}" +
@@ -34632,6 +35269,9 @@ let ko_packed : String =
 "승인하면 브라우저가 http://127.0.0.1로 시작하는 주소로 이동합니다(페이지가 열리지 않을 수 있음). 주소창의 전체 URL을 여기에 붙여넣으세요:\u{1e}" +
 "로그인 후 페이지에 표시되는 인증 코드를 여기에 붙여넣으세요:\u{1e}" +
 "{provider} 로그인\u{1e}" +
+"타사 모델 허용\u{1e}" +
+"예상치 못한 사용료가 발생하지 않도록 Grok과 Composer만 사용합니다\u{1e}" +
+"Grok이 호스팅하는 타사 모델도 사용할 수 있습니다. 사용량에 따라 요금이 부과됩니다\u{1e}" +
 "브라우저 없이 로그인: 이 Claude 계정에 로그인된 컴퓨터에서 claude setup-token을 실행하고 출력된 토큰을 여기에 붙여넣으세요.\u{1e}" +
 "토큰은 약 1년간 유효합니다. 만료되면 명령을 다시 실행해 새 토큰을 붙여넣으세요. 이 로그인은 5시간 및 주간 할당량을 표시하지만, 할당량을 초기화하거나 모델별 할당량을 표시할 수는 없습니다. 이 기능이 필요하면 계정 페이지 오른쪽 위 ⋯ 에서 '다시 로그인'을 눌러 브라우저로 로그인하세요.\u{1e}" +
 "sk-ant-oat01-xxxx\u{1e}" +
@@ -35194,6 +35834,7 @@ let ko_packed : String =
 "대화 목록으로\u{1e}" +
 "받은편지함으로\u{1e}" +
 "변경 로그\u{1e}" +
+"대화 태그\u{1e}" +
 "연결\u{1e}" +
 "일반\u{1e}" +
 "네트워크 및 동기화\u{1e}" +
@@ -36128,15 +36769,28 @@ let ko_packed : String =
 "워크스페이스 키 보관함\u{1e}" +
 "이 워크스페이스의 공유 시크릿과 활성 권한\u{1e}" +
 "작업\u{1e}" +
+"보관\u{1e}" +
+"더 보기\u{1e}" +
+"대화 열기\u{1e}" +
+"고정\u{1e}" +
+"검색 지우기\u{1e}" +
+"제목, 요약, 스테이션, 멤버 검색\u{1e}" +
+"태그\u{1e}" +
+"보관 해제\u{1e}" +
+"고정 해제\u{1e}" +
 "상세 정보\u{1e}" +
 "추가\u{1e}" +
 "삭제\u{1e}" +
 "{n}개 더 있음\u{1e}" +
+"처리 필요 {n}\u{1e}" +
 "내용이 많아 나머지는 표시하지 않았어요\u{1e}" +
+"{n}명 병렬\u{1e}" +
 "{n}줄 더 보기\u{1e}" +
 "겹치는 구간\u{1e}" +
 "감소\u{1e}" +
 "증가\u{1e}" +
+"오늘\u{1e}" +
+"주제\u{1e}" +
 "자세히 보기\u{1e}" +
 "자세히 숨기기\u{1e}" +
 "다시 불러오기\u{1e}" +

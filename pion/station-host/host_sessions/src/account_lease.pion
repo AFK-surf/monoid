@@ -462,7 +462,7 @@ fn lease_health_for(
     now_ms,
     host_unreachable=false,
     account_key=acc_key,
-    agy=entry_runs_agy(entry),
+    group=spent_scope(entry_runs_agy(entry), snap.status(prof.id).quota, eff_model, grok=grok_subscription(entry)),
     model=eff_model,
   )
   let eff_quota = station_drivers::quota_for_model(h.quota, eff_model)
@@ -479,7 +479,8 @@ fn lease_retry_after_from(snap : ProfileStatusSnapshot, owner : TurnOwner, entri
       Some(m) if m != "" => Some(m)
       _ => prof.model
     }
-    let h = snap.health_at(prof.id, Some(owner), now_ms, account_key=acc_key)
+    let group = spent_scope(entry_runs_agy(pair.0), snap.status(prof.id).quota, eff_model, grok=grok_subscription(pair.0))
+    let h = snap.health_at(prof.id, Some(owner), now_ms, account_key=acc_key, group~, model=eff_model)
     let eff_q = station_drivers::quota_for_model(h.quota, eff_model)
     match eff_q {
       Some(q) => {
@@ -678,11 +679,11 @@ fn handle_account_lease_release(
           let has_ok_quota = match h.quota { Some(q) => q.state == "ok"; None => false }
           let eff_model = match lease.model {
             Some(m) if m != "" => Some(m)
-            _ => optional(field(entry, "model"))
+            _ => effective_profile_default_model(entry)
           }
-          let group = spent_scope(entry_runs_agy(entry), h.quota, eff_model)
+          let group = spent_scope(entry_runs_agy(entry), h.quota, eff_model, grok=grok_subscription(entry))
           let msg = if detail != "" { detail } else { "rate limit reached" }
-          owner.failover.mark_spent_for_limit(db, acc_key, false, has_ok_quota, msg, now_ms, group=group)
+          owner.failover.mark_spent_for_limit(db, acc_key, false, has_ok_quota && group != "grok-3p", msg, now_ms, group=group)
           cooldown_applied = true
           if is_b {
             match owner.borrow.share {

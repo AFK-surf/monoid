@@ -531,3 +531,273 @@ test "b2(F-18): GET /status enrolled requires non-empty workspace and absent rem
   db.close()
   lw_rm(data)
 }
+
+test "P1-3: admin_put_connect rejects duplicate plugin bot with 409 and allows pure disable" (w : World) {
+  station_sys::set_world(w)
+  let data = lw_temp_dir(w, "p1-3-admin-dup")
+  let db = b2_setup_db(data)
+  b2_write_json(
+    data + "/config.json",
+    "{\"workspace\":\"w1\",\"connects\":[" +
+    "{\"id\":\"p1\",\"kind\":\"plugin\",\"workspace\":\"w1\",\"enabled\":true,\"mode\":\"multi-session\",\"plugin\":{\"pluginId\":\"acme.bot\",\"botId\":\"b-same\",\"secretRef\":\"sec-1\"}}," +
+    "{\"id\":\"p2\",\"kind\":\"plugin\",\"workspace\":\"w1\",\"enabled\":true,\"mode\":\"multi-session\",\"plugin\":{\"pluginId\":\"acme.bot\",\"botId\":\"b-other\",\"secretRef\":\"sec-2\"}}" +
+    "]}",
+  )
+  let owner = wt_test_owner(data)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let admin_box = match admin_res { Ok(b) => b; Err(e) => panic(e) }
+  let events_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let events_box = match events_res { Ok(b) => b; Err(e) => panic(e) }
+
+  // 1) Admin edit colliding on (workspace, pluginId, botId) returns HTTP 409 (not 400).
+  let dup_rep = admin_put_connect(
+    w, db, data, "p2", "{\"plugin\":{\"botId\":\"b-same\",\"secretRef\":\"sec-9\"}}", None, owner, admin_box, events_box,
+  )
+  debug_assert(dup_rep.status == 409 && dup_rep.body.contains("b-same"), "expected 409 on admin dup edit, got " + dup_rep.status.to_string() + " " + dup_rep.body)
+
+  // 2) Even with enabled:false, changing identity to collide with p1 is rejected with 409.
+  let dup_dis_rep = admin_put_connect(
+    w, db, data, "p2", "{\"enabled\":false,\"plugin\":{\"botId\":\"b-same\"}}", None, owner, admin_box, events_box,
+  )
+  debug_assert(dup_dis_rep.status == 409, "expected 409 when changing identity while disabling, got " + dup_dis_rep.status.to_string())
+
+  // 3) Pre-existing historical duplicate: pure disable without identity change MUST return 200.
+  b2_write_json(
+    data + "/config.json",
+    "{\"workspace\":\"w1\",\"connects\":[" +
+    "{\"id\":\"p1\",\"kind\":\"plugin\",\"workspace\":\"w1\",\"enabled\":true,\"mode\":\"multi-session\",\"plugin\":{\"pluginId\":\"acme.bot\",\"botId\":\"b-same\",\"secretRef\":\"sec-1\"}}," +
+    "{\"id\":\"p2\",\"kind\":\"plugin\",\"workspace\":\"w1\",\"enabled\":true,\"mode\":\"multi-session\",\"plugin\":{\"pluginId\":\"acme.bot\",\"botId\":\"b-same\",\"secretRef\":\"sec-2\"}}" +
+    "]}",
+  )
+  let dis_rep = admin_put_connect(
+    w, db, data, "p2", "{\"enabled\":false}", None, owner, admin_box, events_box,
+  )
+  debug_assert(dis_rep.status == 200, "pure disable of historical duplicate must return 200, got " + dis_rep.status.to_string() + " " + dis_rep.body)
+
+  // 4) P1-2: clearing `workspace` to "" on a w2 connect falls back to home workspace `w1` and MUST return 409 when w1 already holds the same (pluginId, botId).
+  b2_write_json(
+    data + "/config.json",
+    "{\"workspace\":\"w1\",\"connects\":[" +
+    "{\"id\":\"p-w1\",\"kind\":\"plugin\",\"workspace\":\"w1\",\"enabled\":true,\"mode\":\"multi-session\",\"plugin\":{\"pluginId\":\"acme.bot\",\"botId\":\"b-same\",\"secretRef\":\"sec-1\"}}," +
+    "{\"id\":\"p-w2\",\"kind\":\"plugin\",\"workspace\":\"w2\",\"enabled\":true,\"mode\":\"multi-session\",\"plugin\":{\"pluginId\":\"acme.bot\",\"botId\":\"b-same\",\"secretRef\":\"sec-2\"}}" +
+    "]}",
+  )
+  let clear_ws_rep = admin_put_connect(
+    w, db, data, "p-w2", "{\"workspace\":\"\"}", None, owner, admin_box, events_box,
+  )
+  debug_assert(clear_ws_rep.status == 409 && clear_ws_rep.body.contains("b-same"), "clearing workspace to empty falling back to home w1 must return 409, got " + clear_ws_rep.status.to_string() + " " + clear_ws_rep.body)
+
+  // 5) R5 P1-2: whitespace-padded `kind: " plugin "` with cleared `workspace: ""` must still trim `kind` and return 409.
+  let pad_kind_rep = admin_put_connect(
+    w, db, data, "p-w2", "{\"workspace\":\"\",\"kind\":\" plugin \"}", None, owner, admin_box, events_box,
+  )
+  debug_assert(pad_kind_rep.status == 409 && pad_kind_rep.body.contains("b-same"), "padded kind plugin with cleared workspace must return 409, got " + pad_kind_rep.status.to_string() + " " + pad_kind_rep.body)
+
+  // 6) R6: whitespace-only `kind: "   "` with cleared `workspace: ""` must fall back to existing `old_kind` ("plugin") and return 409.
+  let ws_kind_rep = admin_put_connect(
+    w, db, data, "p-w2", "{\"workspace\":\"\",\"kind\":\"   \"}", None, owner, admin_box, events_box,
+  )
+  debug_assert(ws_kind_rep.status == 409 && ws_kind_rep.body.contains("b-same"), "whitespace-only kind with cleared workspace must return 409, got " + ws_kind_rep.status.to_string() + " " + ws_kind_rep.body)
+
+  db.close()
+  lw_rm(data)
+}
+
+test "P1-4 + P2-1: actor PutConnect routes slack->plugin dedup and local admin edits non-home ws connect" (w : World) {
+  station_sys::set_world(w)
+  let data = lw_temp_dir(w, "p1-4-p2-1-actor")
+  let db = b2_setup_db(data)
+  db.close()
+  debug_assert(station_sys::mkdir_p(data + "/mesh"), "mkdir mesh")
+  b2_write_json(
+    data + "/mesh/cloud.json",
+    "{\"origin\":\"https://cloud.example\",\"station\":\"st-a\",\"workspace\":\"w1\",\"workspace_name\":\"Home\"}",
+  )
+  let cfg : Array[(String, base_codec::Json)] = [
+    ("workspace", base_codec::json_str("w1")),
+    ("connects", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("p-existing")),
+        ("kind", base_codec::json_str("plugin")),
+        ("workspace", base_codec::json_str("w1")),
+        ("enabled", base_codec::json_bool(true)),
+        ("mode", base_codec::json_str("multi-session")),
+        ("plugin", base_codec::json_obj([("pluginId", base_codec::json_str("acme.bot")), ("botId", base_codec::json_str("b-dup")), ("secretRef", base_codec::json_str("s1"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("s-convert")),
+        ("kind", base_codec::json_str("slack")),
+        ("workspace", base_codec::json_str("w1")),
+        ("enabled", base_codec::json_bool(true)),
+        ("mode", base_codec::json_str("multi-session")),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("p-ws2")),
+        ("kind", base_codec::json_str("plugin")),
+        ("workspace", base_codec::json_str("w2")),
+        ("enabled", base_codec::json_bool(true)),
+        ("mode", base_codec::json_str("multi-session")),
+        ("plugin", base_codec::json_obj([("pluginId", base_codec::json_str("acme.other")), ("botId", base_codec::json_str("b-ws2"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("p-ws2-off")),
+        ("kind", base_codec::json_str("plugin")),
+        ("workspace", base_codec::json_str("w2")),
+        ("enabled", base_codec::json_bool(false)),
+        ("mode", base_codec::json_str("multi-session")),
+        ("plugin", base_codec::json_obj([("pluginId", base_codec::json_str("acme.bot")), ("botId", base_codec::json_str("b-peer"))])),
+      ]),
+    ])),
+  ]
+  b2_write_json(data + "/config.json", base_codec::json_stringify(base_codec::json_obj(cfg)))
+
+  // Non-local member of w1 still gets 404 for w2 connect.
+  let member_viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "m1", email: "m1@example.com", name: "M1", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let member_asker = Asker::{ viewer: member_viewer, home: "w1", words: words_in(w, data, "en"), decision_models: [], profile_checks: Map::new() }
+  match member_asker.mine(connects_of(base_codec::json_obj(cfg)), "p-ws2") {
+    Err(r) => debug_assert(r.status == 404, "member of w1 must get 404 for w2 connect")
+    Ok(_) => panic("member of w1 must not see w2 connect")
+  }
+
+  let a_admin = match host_runtime::Mailbox::new(8) { Ok(b) => b; Err(e) => panic(e) }
+  let a_events = match host_runtime::Mailbox::new(8) { Ok(b) => b; Err(e) => panic(e) }
+  let a_box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(16) { Ok(b) => b; Err(e) => panic(e) }
+  let a_ready : Channel[Bool] = Channel::new(1)
+  let a_stop = host_runtime::CancelToken::new()
+  let plane = host_mesh::PlaneInbox::new()
+  let fp_peer = host_upkeep::connect_entry_fingerprint(base_codec::json_obj([
+    ("id", base_codec::json_str("s-convert")),
+    ("kind", base_codec::json_str("plugin")),
+    ("plugin", base_codec::json_obj([("pluginId", base_codec::json_str("acme.bot")), ("botId", base_codec::json_str("b-peer"))])),
+  ]))
+  let fp_ws2 = host_upkeep::connect_entry_fingerprint(base_codec::json_obj([
+    ("id", base_codec::json_str("p-ws2")),
+    ("kind", base_codec::json_str("plugin")),
+    ("plugin", base_codec::json_obj([("pluginId", base_codec::json_str("acme.other")), ("botId", base_codec::json_str("b-ws2"))])),
+  ]))
+  let asked_ws2 = AtomicInt::new(0)
+  let asked_peer_dup = AtomicInt::new(0)
+  let asked_total = AtomicInt::new(0)
+  let done_plane = AtomicInt::new(0)
+  let member_q_ch : Channel[host_mesh::MemberQueue] = Channel::new(1)
+  let member_reply : Channel[(Int, String)] = Channel::new(4)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while done_plane.load() == 0 {
+        match plane.recv_next(5L) {
+          Ok(Some(host_mesh::PlaneMessage::Members(q, _))) => {
+            let _ = member_q_ch.try_send(q)
+          }
+          Ok(Some(host_mesh::PlaneMessage::Told(tok, st, _, bd))) => {
+            if tok == 77L { let _ = member_reply.try_send((st, bd)) }
+          }
+          Ok(Some(host_mesh::PlaneMessage::Rosters(reply))) => {
+            let j = base_codec::json_obj([("station", base_codec::json_str("st-a")), ("home", base_codec::json_str("w1"))])
+            reply.tell(Ok(host_mesh::PeerAnswer::of(j, None)))
+          }
+          Ok(Some(host_mesh::PlaneMessage::Roster(_, reply))) => {
+            let j = base_codec::json_obj([("stations", base_codec::json_arr([
+              base_codec::json_obj([("id", base_codec::json_str("st-a")), ("name", base_codec::json_str("Here"))]),
+              base_codec::json_obj([("id", base_codec::json_str("st-b")), ("name", base_codec::json_str("PeerB"))]),
+            ]))])
+            reply.tell(Ok(host_mesh::PeerAnswer::of(j, None)))
+          }
+          Ok(Some(host_mesh::PlaneMessage::Ask(ws, _, req_raw, _, _, reply))) => {
+            asked_total.fetch_add(1)
+            let req = match base_codec::json_parse(req_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+            let fp = field(req, "fingerprint")
+            if ws == Some("w2") && fp == fp_ws2 {
+              asked_ws2.fetch_add(1)
+              reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("has", base_codec::json_bool(false))]), None)))
+            } else if ws == Some("w1") && fp == fp_peer {
+              asked_peer_dup.fetch_add(1)
+              reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("has", base_codec::json_bool(true))]), None)))
+            } else {
+              reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("has", base_codec::json_bool(false))]), None)))
+            }
+          }
+          Ok(Some(host_mesh::PlaneMessage::List(_, _, reply))) => reply.tell(Err("offline"))
+          _ => ()
+        }
+      }
+    })
+    spawn(s, fn() -> Unit {
+      let _ = run(w, data, "", 0, a_admin, a_events, a_box, a_ready, a_stop, plane=Some(plane))
+    })
+    debug_assert(a_ready.recv() == Some(true), "actor ready")
+    let mq = match member_q_ch.recv_timeout(5000L) {
+      Ok(Some(q)) => q
+      _ => panic("actor did not register member queue on plane")
+    }
+
+    // 1) P1-4 (member route via actor.pion -> connects_door.route): slack->plugin with bot held ONLY on peer st-b MUST query peer and return 409.
+    let body_peer_dup = "{\"kind\":\"plugin\",\"plugin\":{\"pluginId\":\"acme.bot\",\"botId\":\"b-peer\"}}"
+    let m_ask = host_mesh::MemberAsk::new(member_viewer, "PUT", "/connects/s-convert", "{}", body_peer_dup, 77L, plane)
+    debug_assert(mq.put(host_mesh::MemberNote::Asked(m_ask)), "enqueue member slack->plugin ask")
+    let _ = a_box.try_send(Request::Serving)
+    wake()
+    match member_reply.recv_timeout(10000L) {
+      Ok(Some((st, bd))) => debug_assert(st == 409 && asked_peer_dup.load() > 0, "member slack->plugin must query peer and return 409, got " + st.to_string() + " asked_peer=" + asked_peer_dup.load().to_string() + " asked_total=" + asked_total.load().to_string() + " body=" + bd)
+      _ => panic("timed out waiting for member slack->plugin peer dup reply")
+    }
+
+    // 1b) P1-4 (local admin route via actor.pion PutConnect): slack->plugin MUST NOT succeed silently (409).
+    let ch1 : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(a_box.try_send(Request::Http(Command::PutConnect("s-convert", body_peer_dup), host_http::Pending::waiting(ch1))), "send local slack->plugin peer dup")
+    wake()
+    match ch1.recv_timeout(10000L) {
+      Ok(Some(rep)) => debug_assert(rep.status == 409, "local slack->plugin must be refused with 409, got " + rep.status.to_string() + " body=" + rep.body)
+      _ => panic("timed out waiting for local slack->plugin peer dup reply")
+    }
+
+    // 2) P1-4: slack->plugin colliding with local config bot MUST return 409.
+    let ch2 : Channel[host_http::Reply] = Channel::new(1)
+    let body_local_dup = "{\"kind\":\"plugin\",\"plugin\":{\"pluginId\":\"acme.bot\",\"botId\":\"b-dup\"}}"
+    debug_assert(a_box.try_send(Request::Http(Command::PutConnect("s-convert", body_local_dup), host_http::Pending::waiting(ch2))), "send slack->plugin local dup")
+    wake()
+    match ch2.recv_timeout(10000L) {
+      Ok(Some(rep)) => debug_assert(rep.status == 409, "slack->plugin local dup must return 409, got " + rep.status.to_string() + " " + rep.body)
+      _ => panic("timed out waiting for slack->plugin local dup reply")
+    }
+
+    // 3) P2-1: local station owner (home w1) editing enabled connect p-ws2 in w2 routes through actor -> route_local -> check_connect_enable(ws="w2") and returns 200 (not 404).
+    let ch3 : Channel[host_http::Reply] = Channel::new(1)
+    let body_ws2 = "{\"enabled\":true,\"plugin\":{\"botName\":\"Renamed\"}}"
+    debug_assert(a_box.try_send(Request::Http(Command::PutConnect("p-ws2", body_ws2), host_http::Pending::waiting(ch3))), "send local owner w2 edit")
+    wake()
+    match ch3.recv_timeout(10000L) {
+      Ok(Some(rep)) => {
+        debug_assert(rep.status == 200, "local owner editing enabled w2 plugin must return 200, got " + rep.status.to_string() + " " + rep.body)
+        debug_assert(asked_ws2.load() > 0, "w2 edit must query peer station with workspace=w2")
+      }
+      _ => panic("timed out waiting for local owner w2 edit reply")
+    }
+
+    // 4) R5 P2-1: clearing `workspace` to "" while keeping `enabled: false` on a w2 plugin MUST still route through hub_enable_route with home `w1` and query peer -> 409.
+    let before_peer_dup = asked_peer_dup.load()
+    let ch4 : Channel[host_http::Reply] = Channel::new(1)
+    debug_assert(a_box.try_send(Request::Http(Command::PutConnect("p-ws2-off", "{\"workspace\":\"\",\"enabled\":false}"), host_http::Pending::waiting(ch4))), "send disabled w2 clear workspace")
+    wake()
+    match ch4.recv_timeout(10000L) {
+      Ok(Some(rep)) => {
+        debug_assert(rep.status == 409 && asked_peer_dup.load() > before_peer_dup, "clearing workspace on disabled w2 plugin must check peer in home w1 and return 409, got " + rep.status.to_string() + " body=" + rep.body)
+      }
+      _ => panic("timed out waiting for disabled w2 clear workspace reply")
+    }
+
+    host_runtime::cancel(a_stop)
+    wake()
+    done_plane.store(1)
+    plane.input.close()
+  })
+  let saved = read_config_obj(w, data)
+  let saved_ws2 = hub_move_entry(connects_of(base_codec::json_obj(saved)), "p-ws2").unwrap_or(base_codec::json_null())
+  debug_assert(field(prop(saved_ws2, "plugin"), "botName") == "Renamed", "w2 plugin botName persisted")
+  debug_assert(!host_runtime::cancelled(PLUGIN_CONNECTS_STOP), "actor without plugins must not cancel PLUGIN_CONNECTS_STOP")
+  let claim_due_open = match PLUGIN_CLAIM_DUE_STOP.recv_timeout(0L) { Ok(None) => false; _ => true }
+  debug_assert(claim_due_open, "actor without plugins must not close PLUGIN_CLAIM_DUE_STOP")
+  a_admin.release(w)
+  a_events.release(w)
+  a_box.release(w)
+  lw_rm(data)
+}

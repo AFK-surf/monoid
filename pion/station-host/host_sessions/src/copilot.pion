@@ -657,7 +657,7 @@ pub fn preserve_prior_models(prev_check : Option[base_codec::Json], next_check :
         out.push(pair)
       }
       base_codec::json_obj_set(out, "models", ms)
-      for k in ["modelEfforts", "modelEffortDefaults", "modelEffortErrors", "codexUltrafastModels", "fusion"] {
+      for k in ["modelEfforts", "modelEffortDefaults", "modelEffortErrors", "codexUltrafastModels", "grokFastModels", "fusion"] {
         if k == "modelEffortErrors" && !(prop(next_check, "modelEfforts") is Null) { continue }
         if prop(next_check, k) is Null {
           match base_codec::json_get(prev, k) {
@@ -665,6 +665,15 @@ pub fn preserve_prior_models(prev_check : Option[base_codec::Json], next_check :
             _ => ()
           }
         }
+      }
+      // Codex reads its own catalog and can answer while the provider's list fails. Keep each runtime's last levels.
+      match (prop(prev, "modelEfforts"), prop(next_check, "modelEfforts")) {
+        (Obj(before), Obj(fresh)) => {
+          let levels = before.copy()
+          for kv in fresh { base_codec::json_obj_set(levels, kv.0, kv.1) }
+          base_codec::json_obj_set(out, "modelEfforts", base_codec::json_obj(levels))
+        }
+        _ => ()
       }
       base_codec::json_obj(out)
     }

@@ -3,21 +3,34 @@
 
 import "base_codec"
 
+// The OS start value is stable for a process. Linux supplies ticks since boot,
+// so checking it needs neither a wall clock conversion nor a read of /proc/stat.
+fn pressure_start_id(pid : Int) -> Option[Int64] {
+  let start = unsafe { hu_proc_start(pid) }
+  if start == 0UL { None } else { Some(start.to_int64()) }
+}
+
+struct PressureProcess {
+  pid : Int
+  command : String
+  start : Int64
+}
+
 struct PressurePendingKill {
   due : Int64
   unit_key : String
-  pids : Array[Int]
+  targets : Array[PressureProcess]
 }
 
 struct MemoryPressureWatch {
   mut looks : Int
   since : Map[String, Int]
-  paused : Map[String, Array[Int]]
-  paused_commands : Map[String, Map[Int, String]]
+  start_id : (Int) -> Option[Int64]
+  paused : Map[String, Array[PressureProcess]]
   stopping : Map[String, Bool]
   pending_kills : Array[PressurePendingKill]
   non_orphan : Map[Int, String]
-  remembered : Map[Int, (Option[String], String, String)]
+  remembered : Map[Int, (Option[String], PressureProcess)]
   mut pressed_level : Option[String]
   mut eased : Int
   mut last_stop : Option[Int64]
@@ -30,12 +43,12 @@ struct MemoryPressureWatch {
   mut closed : Bool
 }
 
-fn MemoryPressureWatch::new() -> MemoryPressureWatch {
+fn MemoryPressureWatch::new(start_id : (Int) -> Option[Int64] = pressure_start_id) -> MemoryPressureWatch {
   MemoryPressureWatch::{
     looks: 0,
     since: Map::new(),
     paused: Map::new(),
-    paused_commands: Map::new(),
+    start_id: start_id,
     stopping: Map::new(),
     pending_kills: [],
     non_orphan: Map::new(),
@@ -74,8 +87,11 @@ fn MemoryPressureWatch::all_paused_pids(self : MemoryPressureWatch) -> Array[Int
   for k in self.paused.keys() {
     match self.paused.get(k) {
       Some(ps) => {
-        for pid in ps {
-          if !seen.contains(pid) { seen.set(pid, true); out.push(pid) }
+        for p in ps {
+          if !seen.contains(p.pid) && (self.start_id)(p.pid) == Some(p.start) {
+            seen.set(p.pid, true)
+            out.push(p.pid)
+          }
         }
       }
       None => ()
@@ -103,7 +119,9 @@ fn MemoryPressureWatch::flush_due_kills(self : MemoryPressureWatch, now : Int64,
   self.pending_kills.clear()
   for k in keep { self.pending_kills.push(k) }
   for d in due {
-    for pid in d.pids { signal(pid, SIGKILL_NUM) }
+    for p in d.targets {
+      if (self.start_id)(p.pid) == Some(p.start) { signal(p.pid, SIGKILL_NUM) }
+    }
     let _ = self.stopping.remove(d.unit_key)
   }
 }
@@ -116,7 +134,10 @@ fn MemoryPressureWatch::close(
 ) -> Unit {
   self.closed = true
   let pids = self.all_paused_pids()
-  if pids.length() == 0 { return }
+  if pids.length() == 0 {
+    if self.paused.length() > 0 { self.paused.clear(); save_paused([]) }
+    return
+  }
   let resumed_ok = match pause {
     Some(pfn) => pfn(pids, false)
     None => {
@@ -126,7 +147,6 @@ fn MemoryPressureWatch::close(
   }
   if resumed_ok {
     self.paused.clear()
-    self.paused_commands.clear()
     save_paused([])
   } else {
     // Keep failed-to-resume PIDs persisted on disk so the next station startup resumes them.
@@ -181,23 +201,44 @@ fn MemoryPressureWatch::step(
     for pid in dead { let _ = self.non_orphan.remove(pid) }
   }
 
-  let raw_units = pressure_units_of(table, jobs, agents, self_pid, self.remembered)
+  let start = sampled_starts(self.start_id)
+  let same_live_pid = fn(p : PressureProcess) -> Bool {
+    match by_pid.get(p.pid) {
+      Some(now) => now.command == p.command && start(p.pid) == Some(p.start)
+      None => false
+    }
+  }
+  let raw_units = pressure_units_of(table, jobs, agents, self_pid, self.remembered, start)
+  // Take the identity before a cwd lookup or notification can block.
+  for u in raw_units { if u.job.is_none() { for pid in u.pids { let _ = start(pid) } } }
   if orphan_roots.length() > 0 {
     let claimed : Map[Int, Bool] = Map::new()
     for u in raw_units { for pid in u.pids { claimed.set(pid, true) } }
     let dc = detached_orphan_candidates(table, agents, self_pid, claimed, self.non_orphan)
     if dc.candidates.length() > 0 {
+      for pid in dc.members { let _ = start(pid) }
       match cwds_fn(dc.candidates) {
         Some(cwds) => {
           let detached = detached_orphan_units(table, dc.protected_pids, cwds, orphan_roots, session_at)
           let detached_pids : Map[Int, Bool] = Map::new()
-          for u in detached { for pid in u.pids { detached_pids.set(pid, true) } }
+          for u in detached {
+            // Recheck the whole tree across the cwd lookup. An uncertain tree
+            // stays eligible for another look without entering the negative cache.
+            let mut same = true
+            for pid in u.pids {
+              detached_pids.set(pid, true)
+              match start(pid) {
+                Some(at) if (self.start_id)(pid) == Some(at) => ()
+                _ => same = false
+              }
+            }
+            if same { raw_units.push(u) }
+          }
           for pid in dc.candidates {
             if !detached_pids.contains(pid) {
               match by_pid.get(pid) { Some(pr) => self.non_orphan.set(pid, pr.command); None => () }
             }
           }
-          for u in detached { raw_units.push(u) }
         }
         None => ()
       }
@@ -222,16 +263,6 @@ fn MemoryPressureWatch::step(
   for k in drop_since { let _ = self.since.remove(k) }
   for u in units { if !self.since.contains(u.key) { self.since.set(u.key, self.looks) } }
 
-  let same_live_pid = fn(pid : Int, expected_cmd : Option[String]) -> Bool {
-    match by_pid.get(pid) {
-      None => false
-      Some(proc) => match expected_cmd {
-        None => true
-        Some(cmd) => cmd == "" || cmd == proc.command
-      }
-    }
-  }
-
   let do_pause = fn(pids : Array[Int], stop_flag : Bool) -> Bool {
     match pause {
       Some(pfn) => pfn(pids, stop_flag)
@@ -244,34 +275,25 @@ fn MemoryPressureWatch::step(
   }
 
   let drop_paused : Array[String] = []
-  let dropped_pids : Array[(Int, Option[String])] = []
+  let dropped_pids : Array[PressureProcess] = []
   for k in self.paused.keys() {
     if !present.contains(k) {
       drop_paused.push(k)
-      let cmds = self.paused_commands.get(k)
       match self.paused.get(k) {
-        Some(ps) => {
-          for pid in ps {
-            let expected = match cmds { Some(m) => m.get(pid); None => None }
-            dropped_pids.push((pid, expected))
-          }
-        }
+        Some(ps) => { for p in ps { dropped_pids.push(p) } }
         None => ()
       }
     }
   }
   if drop_paused.length() > 0 {
-    for k in drop_paused {
-      let _ = self.paused.remove(k)
-      let _ = self.paused_commands.remove(k)
-    }
+    for k in drop_paused { let _ = self.paused.remove(k) }
     let still_paused : Map[Int, Bool] = Map::new()
     for pid in self.all_paused_pids() { still_paused.set(pid, true) }
     let to_resume : Array[Int] = []
     let seen_resume : Map[Int, Bool] = Map::new()
     for item in dropped_pids {
-      let pid = item.0
-      if !still_paused.contains(pid) && !seen_resume.contains(pid) && same_live_pid(pid, item.1) {
+      let pid = item.pid
+      if !still_paused.contains(pid) && !seen_resume.contains(pid) && same_live_pid(item) {
         seen_resume.set(pid, true)
         to_resume.push(pid)
       }
@@ -316,34 +338,30 @@ fn MemoryPressureWatch::step(
     }
   }
 
-  // Remember non-job units across looks.
-  let dead_rem : Array[Int] = []
-  for pid in self.remembered.keys() { if !by_pid.contains(pid) { dead_rem.push(pid) } }
-  for pid in dead_rem { let _ = self.remembered.remove(pid) }
+  // Keep only processes we can identify again on a later look.
   for u in units {
     if u.job.is_some() { continue }
     for pid in u.pids {
-      let cmd = match by_pid.get(pid) { Some(p) => p.command; None => "" }
-      let prev_sess = match self.remembered.get(pid) { Some((s, _, _)) => s; None => None }
+      let at = match start(pid) { Some(t) => t; None => continue }
+      let cmd = match by_pid.get(pid) { Some(p) => p.command; None => continue }
+      let prev_sess = match self.remembered.get(pid) { Some((s, _)) => s; None => None }
       let eff_sess = match u.session { Some(s) => Some(s); None => prev_sess }
-      self.remembered.set(pid, (eff_sess, cmd, u.label))
+      self.remembered.set(pid, (eff_sess, PressureProcess::{ pid: pid, command: cmd, start: at }))
     }
   }
 
   let stop_unit = fn(u : PressureUnit, msg : String) -> Unit {
     self.stopping.set(u.key, true)
-    tell(u, msg)
     match u.job {
       Some(jid) => {
+        tell(u, msg)
         stop_job(jid)
         let _ = self.stopping.remove(u.key)
       }
       None => {
         let was_paused = self.paused.get(u.key)
-        let was_cmds = self.paused_commands.get(u.key)
         if was_paused.is_some() {
           let _ = self.paused.remove(u.key)
-          let _ = self.paused_commands.remove(u.key)
         }
         let pids : Array[Int] = []
         let seen_stop : Map[Int, Bool] = Map::new()
@@ -354,22 +372,39 @@ fn MemoryPressureWatch::step(
           Some(old_pids) => {
             let still_paused : Map[Int, Bool] = Map::new()
             for pid in self.all_paused_pids() { still_paused.set(pid, true) }
-            for pid in old_pids {
-              let expected = match was_cmds { Some(m) => m.get(pid); None => None }
-              if !seen_stop.contains(pid) && !still_paused.contains(pid) && same_live_pid(pid, expected) {
-                seen_stop.set(pid, true)
-                pids.push(pid)
+            for p in old_pids {
+              if !seen_stop.contains(p.pid) && !still_paused.contains(p.pid) && same_live_pid(p) {
+                seen_stop.set(p.pid, true)
+                pids.push(p.pid)
               }
             }
           }
           None => ()
         }
-        for pid in pids { signal(pid, SIGTERM_NUM) }
+        // Capture the identity before TERM can free the PID. A later signal needs
+        // positive evidence that this is still the same process.
+        let targets : Array[PressureProcess] = []
+        for pid in pids {
+          if let Some((_, p)) = self.remembered.get(pid) {
+            if (self.start_id)(pid) != Some(p.start) { continue }
+            targets.push(p)
+            signal(pid, SIGTERM_NUM)
+          }
+        }
         if was_paused.is_some() {
-          if pause.is_none() { let _ = do_pause(pids, false) }
+          if pause.is_none() {
+            for p in targets {
+              if (self.start_id)(p.pid) == Some(p.start) { signal(p.pid, SIGCONT_NUM) }
+            }
+          }
           save_paused(self.all_paused_pids())
         }
-        self.pending_kills.push(PressurePendingKill::{ due: now + STOP_GRACE_MS, unit_key: u.key, pids: pids })
+        if targets.length() == 0 {
+          let _ = self.stopping.remove(u.key)
+        } else {
+          tell(u, msg)
+          self.pending_kills.push(PressurePendingKill::{ due: now + STOP_GRACE_MS, unit_key: u.key, targets: targets })
+        }
       }
     }
   }
@@ -398,10 +433,9 @@ fn MemoryPressureWatch::step(
           Some(u) => {
             let old_pids = self.paused.get(u.key).unwrap_or([])
             let _ = self.paused.remove(u.key)
-            let _ = self.paused_commands.remove(u.key)
             let merged : Array[Int] = []
             let seen : Map[Int, Bool] = Map::new()
-            for pid in old_pids { if !seen.contains(pid) { seen.set(pid, true); merged.push(pid) } }
+            for p in old_pids { if !seen.contains(p.pid) && same_live_pid(p) { seen.set(p.pid, true); merged.push(p.pid) } }
             for pid in u.pids { if !seen.contains(pid) { seen.set(pid, true); merged.push(pid) } }
             let _ = do_pause(merged, false)
             tell(u, "Your " + u.label + ", paused while this station's memory was under pressure, goes on now (SIGCONT).")
@@ -574,16 +608,18 @@ fn MemoryPressureWatch::step(
       let mut paused_any = false
       for u in waiting_big {
         if self.closed { break }
-        self.paused.set(u.key, u.pids)
-        let cmds : Map[Int, String] = Map::new()
+        let targets : Array[PressureProcess] = []
+        let pids : Array[Int] = []
         for pid in u.pids {
-          match by_pid.get(pid) {
-            Some(p) if p.command != "" => cmds.set(pid, p.command)
-            _ => ()
+          if let Some((_, p)) = self.remembered.get(pid) {
+            if (self.start_id)(pid) != Some(p.start) { continue }
+            targets.push(p)
+            pids.push(pid)
           }
         }
-        self.paused_commands.set(u.key, cmds)
-        let _ = do_pause(u.pids, true)
+        if pids.length() == 0 { continue }
+        self.paused.set(u.key, targets)
+        let _ = do_pause(pids, true)
         paused_any = true
         tell(
           u,

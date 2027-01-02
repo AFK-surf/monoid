@@ -305,6 +305,11 @@ fn apart_scan_store(
   }
 }
 
+fn chat_counts_where(all : Bool) -> String {
+  let tail = if all { " AND (?3 = 2 OR coalesce(b.hidden, 0) = ?3) AND (?4 = 0 OR b.watched = 1) AND (?7 = 0 OR b.unread = 1) AND (?5 = 0 OR (?5 = 1 AND coalesce(b.project, '') = '') OR (?5 = 2 AND b.project_null = 0 AND b.project = ?6))" } else { " AND b.hidden = 0" }
+  "FROM chat_counts AS b WHERE b.station IN (SELECT value FROM json_each(?1)) AND (?2 = 0 OR b.mine = 1)" + tail
+}
+
 /// `CHAT_COUNTS_GROUPS` variant that also projects `sum(b.run) AS st_run` (element 9 of each
 /// group array) so `read_chat_group_sums_by_station` supplies exact `list.count` totals and
 /// `list.count` skips its duplicate `CHAT_COUNTS_LIST` scan of `chat_counts`.
@@ -315,10 +320,15 @@ pub fn sql_chat_counts_groups_with_run() -> String {
   "    AND (?4 = 0 OR l.watched = 1) AND (?7 = 0 OR l.unread = 1)\n" +
   "    ORDER BY l.last_active DESC LIMIT 1), b.alert, b.active, b.st_run)) FROM (\n" +
   "    SELECT b.station, b.project, b.project_null, sum(b.n) AS n, sum(b.group_run) AS run, sum(b.run) AS st_run,\n" +
-  "      sum(b.asks) AS asks, sum(b.done) AS done, sum(b.alert) AS alert, sum(CASE WHEN b.mine = 1 AND b.unread = 1 THEN b.n ELSE b.active END) AS active FROM chat_counts AS b WHERE b.station IN (SELECT value FROM json_each(?1)) AND (?2 = 0 OR b.mine = 1) AND (?3 = 2 OR coalesce(b.hidden, 0) = ?3)\n" +
-  "    AND (?4 = 0 OR b.watched = 1) AND (?7 = 0 OR b.unread = 1)\n" +
-  "    AND (?5 = 0 OR (?5 = 1 AND coalesce(b.project, '') = '') OR (?5 = 2 AND b.project_null = 0 AND b.project = ?6)) GROUP BY b.station, b.project, b.project_null\n" +
+  "      sum(b.asks) AS asks, sum(b.done) AS done, sum(b.alert) AS alert, sum(CASE WHEN b.mine = 1 AND b.unread = 1 THEN b.n ELSE b.active END) AS active " +
+  chat_counts_where(true) + " GROUP BY b.station, b.project, b.project_null\n" +
   "  ) AS b"
+}
+
+fn sql_chat_counts_collapsed(mine : Bool) -> String {
+  let lv = fn(m : String) { "coalesce((SELECT c.last_active FROM chat AS c INDEXED BY chat_visible WHERE c.station = b.station AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND coalesce(c.hidden, 0) = 0 AND (c.mine = 1) = " + m + " AND c.pinned_at IS NULL AND (?3 = '' OR instr(?3, ',' || c.rowid || ',') = 0) ORDER BY c.last_active DESC LIMIT 1), 0)" }
+  "SELECT b.station, sum(b.n), sum(b.group_run), sum(b.asks), sum(b.done), sum(b.alert), " + (if mine { lv("1") } else { "max(" + lv("1") + ", " + lv("0") + ")" }) +
+  ", sum(CASE WHEN b.mine = 1 AND b.unread = 1 THEN b.n ELSE b.active END), sum(b.run) " + chat_counts_where(false) + " GROUP BY b.station"
 }
 
 fn resolve_bucket_latest(

@@ -5,6 +5,7 @@
 // DB path/handle in tests. Never creates files for virtual `MemFs` unit-test roots,
 // and never degrades to fallback or turns stat/DB errors into `Ok(false)` when active/required.
 
+import "base_codec"
 import "host_runtime"
 import "sql_db"
 import "station_store"
@@ -21,6 +22,8 @@ struct HubInboxStore {
   mut halt_reason : String
   // When it was last asked for its connection (monotonic ms), -1 once that was let rest (`rest_if_idle`).
   mut used_at : Int64
+  // Monotonic counter bumped whenever the backing DB/state is swapped, closed, halted, or toggled.
+  mut generation : Int64
 }
 
 fn HubInboxStore::new(data : String, required : Bool = false) -> HubInboxStore {
@@ -35,11 +38,15 @@ fn HubInboxStore::new(data : String, required : Bool = false) -> HubInboxStore {
     halted: false,
     halt_reason: "",
     used_at: -1L,
+    generation: 0L,
   }
 }
 
 fn HubInboxStore::set_required(self : HubInboxStore, required : Bool) -> Unit {
-  self.required = required
+  if self.required != required {
+    self.required = required
+    self.generation += 1L
+  }
 }
 
 fn HubInboxStore::set_path(self : HubInboxStore, path : String, create_if_missing : Bool = true) -> Unit {
@@ -51,6 +58,7 @@ fn HubInboxStore::set_path(self : HubInboxStore, path : String, create_if_missin
   self.ensured = false
   self.halted = false
   self.halt_reason = ""
+  self.generation += 1L
 }
 
 fn HubInboxStore::attach(self : HubInboxStore, db : sql_db::Db) -> Result[Unit, String] {
@@ -63,6 +71,7 @@ fn HubInboxStore::attach(self : HubInboxStore, db : sql_db::Db) -> Result[Unit, 
       self.required = true
       self.halted = false
       self.halt_reason = ""
+      self.generation += 1L
       Ok(())
     }
     Err(e) => Err(e.message)
@@ -76,6 +85,7 @@ fn HubInboxStore::close(self : HubInboxStore) -> Unit {
   }
   self.db = None
   self.ensured = false
+  self.generation += 1L
 }
 
 /// Its connection let rest once nothing asked for it for IDLE_TRIM_WAIT_MS: looked at as the plane's own waits end.
@@ -88,6 +98,7 @@ fn HubInboxStore::rest_if_idle(self : HubInboxStore, now : Int64) -> Unit {
 fn HubInboxStore::halt(self : HubInboxStore, reason : String) -> Unit {
   self.halted = true
   self.halt_reason = reason
+  self.generation += 1L
 }
 
 fn HubInboxStore::clear_halt(self : HubInboxStore) -> Unit {
@@ -101,6 +112,116 @@ fn HubInboxStore::is_halted(self : HubInboxStore) -> Bool {
 
 fn HubInboxStore::is_active(self : HubInboxStore) -> Bool {
   self.required || self.explicit || self.db.is_some()
+}
+
+/// Returns the already-open connection when `self.db_path == path`, refreshing idle-trim time.
+/// Borrowed only: callers must never close the returned handle.
+fn HubInboxStore::borrowed_db_for(self : HubInboxStore, path : String) -> Option[sql_db::Db] {
+  if path == "" || self.db_path != path { return None }
+  match self.db {
+    Some(db) => {
+      self.used_at = host_runtime::trim_clock_ms()
+      Some(db)
+    }
+    None => None
+  }
+}
+
+/// Checks strictly read-only whether all 7 `hub_inbox_ensure` schema objects and
+/// `hub_inbox_pending.first_failed_at` already exist.
+fn hub_inbox_schema_ready_ro(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  let has = db.has_schemas([
+    ("table", "hub_inbox_receipts"),
+    ("table", "hub_inbox_pending"),
+    ("table", "hub_inbox_cursor"),
+    ("table", "hub_relay_dedup"),
+    ("table", "hub_inbox_actions"),
+    ("table", "hub_handover_peers"),
+    ("index", "hub_inbox_receipts_seq"),
+  ])?
+  if !(has[0] && has[1] && has[2] && has[3] && has[4] && has[5] && has[6]) {
+    return Ok(false)
+  }
+  db.has_column("hub_inbox_pending", "first_failed_at")
+}
+
+/// Attaches an existing DB without creating it and verifies schema readiness without DDL.
+/// Returns `Ok(None)` when inactive, missing, or schema-incomplete (closing only a handle opened here).
+fn HubInboxStore::open_existing_ro(self : HubInboxStore) -> Result[Option[sql_db::Db], String] {
+  self.used_at = host_runtime::trim_clock_ms()
+  match self.db {
+    Some(db) => {
+      if self.ensured { return Ok(Some(db)) }
+      match hub_inbox_schema_ready_ro(db) {
+        Ok(true) => {
+          self.ensured = true
+          return Ok(Some(db))
+        }
+        // Leave already-mounted handles (e.g. `self.explicit` in tests) open for the caller.
+        Ok(false) => return Ok(None)
+        Err(e) => return Err(e.message)
+      }
+    }
+    None => ()
+  }
+  if !self.is_active() || self.db_path == "" {
+    return Ok(None)
+  }
+  if station_sys::stat_raw(self.db_path).is_none() {
+    return Ok(None)
+  }
+  let db = match sql_db::Db::attach(self.db_path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  match hub_inbox_schema_ready_ro(db) {
+    Ok(true) => {
+      self.ensured = true
+      self.db = Some(db)
+      Ok(Some(db))
+    }
+    Ok(false) => {
+      db.close()
+      Ok(None)
+    }
+    Err(e) => {
+      db.close()
+      Err(e.message)
+    }
+  }
+}
+
+/// Strictly read-only pre-gate load of durable cursor and pending entries.
+/// Returns `Ok(None)` without writing when the DB/schema is not ready or stale pending rows exist
+/// (leaving the connection open when schema-ready so `DeviceBuilds` and post-gate code can reuse it).
+fn HubInboxStore::preload_cursor_and_pending_ro(
+  self : HubInboxStore,
+  hub_id : String,
+  station_id : String,
+) -> Result[Option[((Int64, Int64), Array[(Int64, String, String)])], String] {
+  match self.open_existing_ro()? {
+    None => Ok(None)
+    Some(db) => {
+      let cursor = match station_store::hub_inbox_cursor_load(db, hub_id, station_id) {
+        Ok(v) => v
+        Err(e) => return Err(e.message)
+      }
+      let has_stale = match db.first(
+        "SELECT 1 FROM hub_inbox_pending WHERE " + station_store::HUB_INBOX_STALE_PENDING_WHERE_SQL + " LIMIT 1",
+        [base_codec::json_str(hub_id), base_codec::json_str(station_id)],
+      ) {
+        Ok(r) => r.is_some()
+        Err(e) => return Err(e.message)
+      }
+      if has_stale {
+        return Ok(None)
+      }
+      match station_store::hub_inbox_load_pending_ws_entries(db, hub_id, station_id) {
+        Ok(entries) => Ok(Some((cursor, entries)))
+        Err(e) => Err(e.message)
+      }
+    }
+  }
 }
 
 fn HubInboxStore::open(self : HubInboxStore) -> Result[Option[sql_db::Db], String] {

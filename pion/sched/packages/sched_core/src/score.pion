@@ -239,6 +239,9 @@ fn Ctx::scorer_value(self : Ctx, name : String, t : Target, a : Option[Account])
   if name == "avoid_recent_station" {
     return if self.req.avoid_station != "" && t.id == self.req.avoid_station { 0.0 } else { 1.0 }
   }
+  if name == "affinity_hrw" {
+    return if self.req.affinity_key != "" { hrw_weight(self.req.affinity_key, t.id) } else { 0.0 }
+  }
   0.0
 }
 

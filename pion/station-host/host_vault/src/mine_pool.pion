@@ -93,7 +93,7 @@ fn device_on_lock(ls : lock::LockState) -> (Lease) -> Bool {
 // station keeps one of its own too, carrying its approval's end; one that lasts longer than the good one there takes
 // its place. The caller holds `self.held`.
 fn VaultActor::pool_share(self : VaultActor, db : sql_db::Db, ws : String, id : String, g : Lease, until : Int64, now : Int64, device_on : Option[(Lease) -> Bool]) -> Unit {
-  if !g.mine || g.reused != "" || g.cross_ws != "" || g.run_on != "" || g.signer == "" { return }
+  if g.droppass.is_some() || !g.mine || g.reused != "" || g.cross_ws != "" || g.run_on != "" || g.signer == "" { return }
   let shared = Pooled::{ ws, id, lease: Lease::{ ..g, mine_end: g.at + MINE_LASTS }, until }
   let key = pooled_key(shared)
   self.handover.pool.with_lock(fn(pool) {

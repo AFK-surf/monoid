@@ -323,7 +323,7 @@ test "sse_burst_open_waiting [6]: stale authGen on overview-patch slice still di
   let (ev, db) = sbw_make_ev(rt, "sbw-6", fn() -> Bool { false }, notes, ov_writes, on_chunk_box, on_done_box, tracker=Some(tracker), paths=paths)
   ev.set_hooks(
     fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) },
-    fn(_b, _c, _ck) { sql::SqlResult::Ok(()) },
+    fn(_b, _c, _ck, _s, _t) { sql::SqlResult::Ok(()) },
     fn() {},
     fn(_p) { lock_seen[0] += 1 },
   )
@@ -368,7 +368,7 @@ test "sse_burst_open_waiting [7]: authGen bump during open_waiting pre-deferral 
   let (ev, db) = sbw_make_ev(rt, "sbw-7", fn() -> Bool { waiting[0] }, notes, ov_writes, on_chunk_box, on_done_box, tracker=Some(tracker), entry_writes=entry_writes, paths=paths)
   ev.set_hooks(
     fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) },
-    fn(_b, _c, _ck) { sql::SqlResult::Ok(()) },
+    fn(_b, _c, _ck, _s, _t) { sql::SqlResult::Ok(()) },
     fn() {},
     fn(_p) { lock_seen[0] += 1 },
   )
@@ -417,7 +417,7 @@ test "sse_burst_open_waiting [8]: revoked admission, link swap, and SQL error ne
     let (ev, _db) = sbw_make_ev(rt, name, fn() -> Bool { waiting[0] }, [], [0], on_chunk_box, on_done_box, tracker=Some(tracker), entry_writes=entry_writes)
     ev.set_admitted_gate(fn() -> Bool { admitted[0] })
     ev.set_serving_link_getter(Some(fn() -> (Int, Int64) { (uid[0], 1L) }))
-    ev.set_hooks(fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) }, fn(_b, _c, _ck) { sql::SqlResult::Ok(()) }, fn() {}, fn(_p) { lock_seen[0] += 1 })
+    ev.set_hooks(fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) }, fn(_b, _c, _ck, _s, _t) { sql::SqlResult::Ok(()) }, fn() {}, fn(_p) { lock_seen[0] += 1 })
     ev.start(rt)
     let _ = rt.run_ready()
     sbw_chunk(on_chunk_box)("id: abcdef.7\nevent: thread\ndata: {\"id\":7,\"entries\":[{\"n\":7,\"kind\":\"msg\",\"text\":\"seed\"}]}\n\n".to_bytes())
@@ -459,7 +459,7 @@ test "sse_burst_open_waiting [8]: revoked admission, link swap, and SQL error ne
   let chunk_c : Array[Option[(Bytes) -> Unit]] = [None]
   let done_c : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
   let (ev_c, _db_c) = sbw_make_ev(rt_c, "sbw-8c", fn() -> Bool { true }, [], [0], chunk_c, done_c, tracker=Some(tracker_c), fail_sql=fail_sql, sql_fail_hits=sql_fail_hits)
-  ev_c.set_hooks(fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) }, fn(_b, _c, _ck) { sql::SqlResult::Ok(()) }, fn() {}, fn(_p) { lock_c[0] += 1 })
+  ev_c.set_hooks(fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) }, fn(_b, _c, _ck, _s, _t) { sql::SqlResult::Ok(()) }, fn() {}, fn(_p) { lock_c[0] += 1 })
   ev_c.start(rt_c)
   let _ = rt_c.run_ready()
   sbw_chunk(chunk_c)(mixed)
@@ -485,7 +485,7 @@ test "sse_burst_open_waiting [9]: stale authGen tail scan slices across ticks in
   let on_done_box : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
   let (ev, db) = sbw_make_ev(rt, "sbw-9", fn() -> Bool { false }, [], ov_writes, on_chunk_box, on_done_box, tracker=Some(tracker), entry_writes=entry_writes, paths=paths)
   ev.set_burst_slice(2, fn(_t, _h) {})
-  ev.set_hooks(fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) }, fn(_b, _c, _ck) { sql::SqlResult::Ok(()) }, fn() {}, fn(p) { lock_heads.push(j_str(p, "head")) })
+  ev.set_hooks(fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) }, fn(_b, _c, _ck, _s, _t) { sql::SqlResult::Ok(()) }, fn() {}, fn(p) { lock_heads.push(j_str(p, "head")) })
   ev.start(rt)
   let _ = rt.run_ready()
   sbw_chunk(on_chunk_box)("id: abcdef.7\nevent: overview\ndata: {\"counts\":{\"sessions\":1,\"running\":0}}\n\n".to_bytes())
@@ -531,7 +531,7 @@ test "sse_burst_open_waiting [9]: stale authGen tail scan slices across ticks in
   let (ev_b, _db_b) = sbw_make_ev(rt_b, "sbw-9b", fn() -> Bool { false }, [], [0], chunk_b, done_b, tracker=Some(tracker_b))
   ev_b.set_burst_slice(2, fn(_t, _h) {})
   ev_b.set_admitted_gate(fn() -> Bool { admitted_b[0] })
-  ev_b.set_hooks(fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) }, fn(_b, _c, _ck) { sql::SqlResult::Ok(()) }, fn() {}, fn(p) { lock_heads_b.push(j_str(p, "head")) })
+  ev_b.set_hooks(fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) }, fn(_b, _c, _ck, _s, _t) { sql::SqlResult::Ok(()) }, fn() {}, fn(p) { lock_heads_b.push(j_str(p, "head")) })
   ev_b.start(rt_b)
   let _ = rt_b.run_ready()
   sbw_chunk(chunk_b)("id: abcdef.7\nevent: overview\ndata: {\"counts\":{\"sessions\":1,\"running\":0}}\n\n".to_bytes())
@@ -651,7 +651,7 @@ test "sse_burst_open_waiting [11]: in-slice lock callback invalidation or stop s
     ev.set_serving_link_getter(Some(fn() -> (Int, Int64) { (uid[0], 1L) }))
     ev.set_hooks(
       fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) },
-      fn(_b, _c, _ck) { sql::SqlResult::Ok(()) },
+      fn(_b, _c, _ck, _s, _t) { sql::SqlResult::Ok(()) },
       fn() {},
       fn(_p) {
         lock_seen[0] += 1
@@ -688,7 +688,7 @@ test "sse_burst_open_waiting [11]: in-slice lock callback invalidation or stop s
   let (ev_b, _db_b) = sbw_make_ev(rt_b, "sbw-11b", fn() -> Bool { waiting_b[0] }, [], [0], chunk_b, done_b, entry_writes=entry_writes_b)
   ev_b.set_hooks(
     fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) },
-    fn(_b, _c, _ck) { sql::SqlResult::Ok(()) },
+    fn(_b, _c, _ck, _s, _t) { sql::SqlResult::Ok(()) },
     fn() {},
     fn(_p) {
       lock_seen_b[0] += 1
@@ -728,7 +728,7 @@ test "sse_burst_open_waiting [12]: tail lock reset_state keeps paused_for_admiss
   ev_a.woke.is_page_waiting = Some(fn() -> Bool { false })
   ev_a.set_hooks(
     fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) },
-    fn(_b, _c, _ck) { sql::SqlResult::Ok(()) },
+    fn(_b, _c, _ck, _s, _t) { sql::SqlResult::Ok(()) },
     fn() {},
     fn(_p) {
       lock_seen_a[0] += 1
@@ -766,7 +766,7 @@ test "sse_burst_open_waiting [12]: tail lock reset_state keeps paused_for_admiss
   ev_b.set_admitted_gate(fn() -> Bool { admitted_b[0] })
   ev_b.set_hooks(
     fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) },
-    fn(_b, _c, _ck) { sql::SqlResult::Ok(()) },
+    fn(_b, _c, _ck, _s, _t) { sql::SqlResult::Ok(()) },
     fn() {},
     fn(_p) {
       lock_seen_b[0] += 1
@@ -802,7 +802,7 @@ test "sse_burst_open_waiting [13]: pre-slice !can_go() after page_wait reset_sta
   ev.set_admitted_gate(fn() -> Bool { admitted[0] })
   ev.set_hooks(
     fn(_b, _t, _n, _ck) { sql::SqlResult::Ok(()) },
-    fn(_b, _c, _ck) { sql::SqlResult::Ok(()) },
+    fn(_b, _c, _ck, _s, _t) { sql::SqlResult::Ok(()) },
     fn() {},
     fn(_p) { lock_seen[0] += 1 },
   )

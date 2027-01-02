@@ -13,27 +13,29 @@ case "${1-}" in
   *) echo "host-sessions-made-with.sh: unknown tests: $1" >&2; exit 1 ;;
 esac
 files() {
-  find \
-    station/test/golden-corpus \
-    station/test/golden-corpus-gates.test.ts \
-    station/side/pion-scale-gate.test.ts \
-    station/test/fixtures/agy-kept.json \
-    station/test/fixtures/claude-left-by-pion.json \
-    station/test/fixtures/mention-vectors.json \
-    station/test/fixtures/notice-reader-page.json \
-    station/test/fixtures/thumbs \
-    station/test/fake/generic-acp.mjs \
-    station/test/fake/fx.mjs \
-    station/assets/skills \
-    station/assets/agents/dsh-bridge.mjs \
-    pion/sched/packages/sched_cli/testdata/station_shadow_samples.ndjson \
-    pion/sched/packages/sched_plugin/testdata \
-    pion/station-host/host_plugins/testdata \
-    pion/plugin_sdk/examples/sched_model_router/manifest.json \
-    pion/plugin_sdk/examples/sched_vn_affinity/manifest.json \
-    pion/plugin_sdk/examples/hook_audit/manifest.json \
-    pion/plugin_sdk/examples/connect_echo_demo/manifest.json \
-    -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256
+  {
+    find \
+      station/test/golden-corpus \
+      station/test/golden-corpus-gates.test.ts \
+      station/side/pion-scale-gate.test.ts \
+      station/test/fixtures/account-marks.json \
+      station/test/fixtures/agy-kept.json \
+      station/test/fixtures/claude-left-by-pion.json \
+      station/test/fixtures/mention-vectors.json \
+      station/test/fixtures/notice-reader-page.json \
+      station/test/fixtures/thumbs \
+      station/test/fake/generic-acp.mjs \
+      station/test/fake/fx.mjs \
+      station/assets/agents/dsh-bridge.mjs \
+      pion/sched/packages/sched_cli/testdata/station_shadow_samples.ndjson \
+      pion/sched/packages/sched_plugin/testdata \
+      pion/station-host/host_plugins/testdata \
+      -type f -print0 &&
+      # domain_move_drive_replica_part1_test.pion reads top-level *.md skills only.
+      find station/assets/skills -maxdepth 1 -type f -name '*.md' -print0 &&
+      # host_sessions reads only manifest.json files from pion/plugin_sdk.
+      find pion/plugin_sdk -type f -name manifest.json -print0
+  } | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256
 }
 mac_system() {
   uname -m &&

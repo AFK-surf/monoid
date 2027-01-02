@@ -269,9 +269,26 @@ fn member_revocations(store : station_cloud::CloudStore, ws : String, now_secs :
 }
 
 // When member `sub` was last taken out of `ws`, by what this station knows now; -1 for never.
-fn member_revoked_at(w : World, data : String, ws : String, sub : String, now_ms : Int64) -> Int64 {
+fn member_revoked_at(
+  w : World,
+  data : String,
+  ws : String,
+  sub : String,
+  now_ms : Int64,
+  plane~ : Option[host_mesh::PlaneInbox] = None,
+) -> Int64 {
+  match plane {
+    Some(p) => match p.member_revoked_at(ws, sub) {
+      Some(at) => return at
+      None => ()
+    }
+    None => ()
+  }
   let store = station_cloud::CloudStore::open(data, host_native::cloud_files(w))
-  member_revocations(store, ws, (now_ms / 1000L).to_double()).unwrap_or(Map::new()).get(sub).unwrap_or(-1L)
+  match member_revocations(store, ws, (now_ms / 1000L).to_double()) {
+    Some(m) => m.get(sub).unwrap_or(-1L)
+    None => -1L
+  }
 }
 
 // Current valid member emails of workspace `ws` on this station, keyed by lower-cased email with
@@ -826,25 +843,6 @@ fn collect_historical_platform_users(
     }
   }
   out
-}
-
-fn backfill_platform_identities(
-  w : World,
-  db : sql_db::Db,
-  data : String,
-  owner : TurnOwner,
-  events : MemberEvents,
-  now_ms : Int64,
-  publish : () -> Unit,
-  filter_ws~ : Option[String] = None,
-  extra_live_emails~ : Array[String] = [],
-) -> Int {
-  let home_ws = home_workspace(w, data).unwrap_or("")
-  let skip = Some(fn(connect : String, user : String) -> Bool {
-    historical_user_actionable_skip(w, db, data, now_ms, connect, user)
-  })
-  let candidates = collect_historical_platform_users(w, db, data, home_ws, filter_ws=filter_ws, skip_user=skip)
-  bind_platform_users(w, db, data, owner, events, now_ms, publish, candidates.to_imm(), extra_live_emails~)
 }
 
 fn bind_platform_users(

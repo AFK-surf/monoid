@@ -35,6 +35,7 @@ fn HeldTurns::focus_anew(self : HeldTurns) -> Unit {
     self.focus_buckets[i] = 0
   }
   self.focus_by_kind.clear()
+  self.focus_over16_by_kind.clear()
   self.focus_over100_by_kind.clear()
   self.focus_max_us = 0L
   self.focus_max_kind = ""
@@ -140,7 +141,10 @@ fn focus_record(
   let b = fg_bucket(us)
   h.focus_buckets[b] = h.focus_buckets[b] + 1
   fg_count_add(h.focus_by_kind, k)
-  if us >= FG_OVER_US { h.focus_over_16 += 1 }
+  if us >= FG_OVER_US {
+    h.focus_over_16 += 1
+    fg_count_add(h.focus_over16_by_kind, k)
+  }
   if us >= HELD_MS * 1000L {
     h.focus_over_100 += 1
     fg_count_add(h.focus_over100_by_kind, k)
@@ -206,6 +210,9 @@ fn focus_record(
     ("stillfail.focus_max_steps", base_codec::json_str(base_codec::json_stringify(h.focus_max_steps))),
   ]
   if window_ms is Some(w) { attrs.push(("stillfail.window_ms", base_codec::json_int64(w))) }
+  if h.focus_over_16 > 0 {
+    attrs.push(("stillfail.focus_over16_by_kind", base_codec::json_str(focus_kinds_json(h.focus_over16_by_kind))))
+  }
   if h.focus_over_100 > 0 {
     attrs.push(("stillfail.focus_over100_by_kind", base_codec::json_str(focus_kinds_json(h.focus_over100_by_kind))))
   }

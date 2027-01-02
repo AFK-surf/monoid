@@ -586,7 +586,7 @@ fn side_tab_body_node(q : view::View, src : sfbase::Source, q_src : sfbase::Sour
   } else if side_station_tab(agent) is Some(station) {
     side_station_node(q, src, station, tips, fn() { whole(q) }, false)
   } else if side_terminal_tab(agent) {
-    side_terminal_node(q, src, r, agent, height)
+    side_terminal_node(q, src, r, agent, whole, height)
   } else if web_tab(agent) is Some(_) {
     side_web_node(q, src, r, agent)
   } else if sfpages::side_tab(agent) {
@@ -703,7 +703,7 @@ fn side_adb_node(q : view::View, src : sfbase::Source, station : String) -> Unit
 
 ///|
 /// A station terminal tab in chat `r`'s side panel, rendered as a pure node (`sfpages.terminal_node`).
-fn side_terminal_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab : String, height : () -> Double) -> Unit {
+fn side_terminal_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab : String, whole : (view::View) -> Double, height : () -> Double) -> Unit {
   let th_r = match signals::untracked(fn() { sfbase::chat_view_now(src, r) }) {
     Some(cv) => sfbase::chat_remote_ref(r, cv)
     Option::None => r
@@ -719,7 +719,7 @@ fn side_terminal_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef,
     s.box(fn(t) {
       t.grow(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
       // (made as it is, what it reads as it is made read once: the tab body is made again as the look is told)
-      signals::untracked(fn() { sfpages::terminal_pane_node(t, src, at, back=fn() { sf::t("common.back") }, on_back=fn() { side_change(src, r, "close", Some(cur_tab.v)) }, top=fn() { 0.0 }, width=fn() { side_whole(src, s) }, height=height, in_tab=true, keep_open=fn() {
+      signals::untracked(fn() { sfpages::terminal_pane_node(t, src, at, back=fn() { sf::t("common.back") }, on_back=fn() { side_change(src, r, "close", Some(cur_tab.v)) }, top=fn() { 0.0 }, width=fn() { sf::dmax(0.0, whole(s) - 1.0) }, height=height, in_tab=true, keep_open=fn() {
         let open_tabs = signals::untracked(fn() { side_now(src, r).0 })
         open_tabs.contains(cur_tab.v) ||
         (!at.terminal.starts_with("new") &&
@@ -771,9 +771,8 @@ fn side_screen_page_node(q : view::View, src : sfbase::Source, r : sfbase::ChatR
     s.owns(fn() {
       match sfbase::app.nav.top() {
         sfbase::Page::Screen(top) if top.station == at.station && top.screen == at.screen => ()
-        // (a tab of 远程's workspace shows it still; 实验性功能's remoteWorkspace off, its workbench)
-        _ if signals::untracked(fn() { sfbase::remote_workspace_on(src) }) && sfbase::remote_space_has_screen(at.station, at.screen) => ()
-        sfbase::Page::Place("remote") if !signals::untracked(fn() { sfbase::remote_workspace_on(src) }) && sfpages::remote_has_screen(src, at.station, at.screen) => ()
+        // (a tab of 远程's workspace shows it still)
+        _ if sfbase::remote_space_has_screen(at.station, at.screen) => ()
         _ => sfpages::screen_left_key(src, screen_id, at.station, at.screen)
       }
     })
@@ -878,7 +877,7 @@ fn side_own_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab 
 }
 
 ///|
-/// Where `front` is 文件 (the workspace's stations', "": the chat's station first) or a station's 文件 tab (that
+/// Where `front` is 文件 (the workspace's stations', "": what the chat's agents work in first) or a station's 文件 tab (that
 /// station's alone), which station: the tab made as nodes (drive_tab_node.mbt).
 fn side_files_tab(front : String) -> Option[String] {
   if front == "files" {
@@ -892,9 +891,9 @@ fn side_files_tab(front : String) -> Option[String] {
 
 ///|
 /// 文件 (`station` "") or station `station`'s 文件 in chat `r`'s panel, in node `q` (as large as the panel under its
-/// bar): the tab made as nodes (files_tab_node) in the workspace in view, what it adds going into the chat's draft, a
-/// station's kept where it is by its own scope (station_files_scope); 添加 at its foot as `foot` lays it; what is said
-/// of what the pointer rests on in `tips`.
+/// bar): the tab made as nodes (files_tab_node) in the workspace in view, what it adds going into the chat's draft, 文件
+/// starting in what the chat's agents work in and kept where it is by the chat, a station's by its own scope
+/// (station_files_scope); 添加 at its foot as `foot` lays it; what is said of what the pointer rests on in `tips`.
 fn side_files_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, station : String, foot : () -> ui::Style, tips : sf::TipLayer, action_src? : sfbase::Source) -> Unit {
   q.box(fn(s) {
     s.grow(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail").clips(.Is(true), loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
@@ -906,7 +905,7 @@ fn side_files_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, st
         p.lies_along(.Is(.Middle), loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
         sf::empty_state_node(p, "folder", fn() { sf::t("web-pages.deviceAccess.filesTitle") }, note=fn() { sf::t("web-pages.deviceAccess.filesLead") }, loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
       } else if station == "" {
-        files_tab_node(p, src, ws, tabs_key(r), sfbase::chat_live_station(src, r), foot, tips, action_src?=action_src)
+        files_tab_node(p, src, ws, tabs_key(r), sfbase::chat_live_station(src, r), foot, tips, scope_=tabs_key(r), work=fn() { sfpages::chat_work(src, r) }, action_src?=action_src)
       } else {
         files_tab_node(p, src, ws, tabs_key(r), station, foot, tips, only_station=true, scope_=station_files_scope(r, station), action_src?=action_src)
       }

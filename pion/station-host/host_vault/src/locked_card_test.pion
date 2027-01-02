@@ -53,7 +53,7 @@ test "locked vault save queues the current card and appends one edit after resta
 fn record_locked_card(db : sql_db::Db, n : Int, id : String, card : String) -> Unit {
   let ts = text("card-" + n.to_string())
   let _ = deep_ok(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(1,?,?,'message','agent','s1','ask',?,1)", [base_codec::json_int(n), ts, text(card)]), "post")
-  debug_assert(deep_ok(db.run("UPDATE vault_requests SET thread=1,card_ts=? WHERE ws='w1' AND id=?", [ts, text(id)]), "link") == 1, "linked")
+  if !(deep_ok(db.run("UPDATE vault_requests SET thread=1,card_ts=? WHERE ws='w1' AND id=?", [ts, text(id)]), "link") == 1) { panic("linked") }
 }
 
 fn deliver_locked_cards(db : sql_db::Db, expected : Int, status : String) -> Unit {

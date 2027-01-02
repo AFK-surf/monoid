@@ -54,6 +54,7 @@ pub enum Command {
   Settings(String,String,String)
   JobNotify(String,String)
   JobReport(String,String)
+  JobActivity(String,String)
   // A job's `stillfail-job screen`: its authorization header and body.
   JobScreen(String,String)
   // `GET /admin-api/sessions/:key/files` or `/parts`: its key, which and its query.
@@ -108,7 +109,7 @@ pub enum Request {
   CrossStationHandoffDone(CrossStationHandoffOutcome)
   NativeChatHandoffStage(Int64, String, HandoffStage)
   NativeChatHandoffPrepared(NativeChatHandoffOutcome)
-  HandoffChatActivateDone(String, String, String, String, Int64, Int64, String, Bool, Option[HandoffWaiter], Int64)
+  HandoffChatActivateDone(String, String, String, String, Int64, Int64, String, Bool, Option[HandoffWaiter], Int64, String)
   CancelHandoff(String)
   CrossStationHandoffRecovered(ImmArray[(String, String)], ImmArray[(String, String)], ImmArray[(String, String)], ImmArray[(String, String, Bool)], Int)
   HandoffLocalRouteCas(String, String, String, String, String, Channel[Result[Unit, String]])
@@ -169,8 +170,6 @@ pub enum Request {
   Usage(String,String,String,String)
   // What a turn said as its result (runner.pion), the words forwarded if it and its nudges end without a state.
   Answer(String,String,String)
-  // One of the station's own words in a turn's chat, by its key (`station.notice.…`, none of its places filled): (key, turn, word).
-  CodedNotice(String,String,String)
   // One-time deduplicated notice that the upstream model is overloaded and retrying (FB-192): (key, turn).
   OverloadNotice(String,String)
   ModelDowngraded(String,String,String,String)
@@ -345,7 +344,7 @@ pub enum Request {
   KeptWrite(host_mesh::WriteReceipt,KeptWriteStep)
   // These connects stopped taking what their platforms say, keyed by caller-supplied `op_id`,
   // told true once they did and what they took before is in the store.
-  ConnectsPause(String,ImmArray[String],Channel[Bool])
+  ConnectsPause(String,ImmArray[String],host_runtime::WaitChan[Bool])
   // Release exactly the pause registered under `op_id`.
   ConnectsResume(String)
   // The connect directory exchanged as the station starts (connect_claims.pion `fence`): its connects start now.
@@ -383,6 +382,7 @@ pub enum Request {
   SiteSigninRechecked(SiteSigninRechecked)
   SiteSigninPostFailed(String)
   ReplaySiteSignins
+  ScreensChanged
   SiteSigninFilled(SiteSigninFilled)
   // A chat's title a model made, to keep and answer with (member_infer.pion).
   Titled(TitleDone)
@@ -628,6 +628,11 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
   routes.add("POST","/jobs/report",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobReport(auth,text), done) })
+  }))
+  routes.add("GET","/jobs/activity",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let auth = req.head.header("authorization").unwrap_or("")
+    let query = req.query
+    host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobActivity(auth,query), done) })
   }))
   routes.add("POST","/jobs/screen",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")

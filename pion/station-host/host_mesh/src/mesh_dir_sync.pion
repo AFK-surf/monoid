@@ -401,7 +401,11 @@ fn MeshDir::push_leaf_scope(self : MeshDir, sid : String) -> Unit {
     ("stations", base_codec::json_arr(stations)),
     ("ready", base_codec::json_bool(self.applied.contains(sid))),
   ])
-  let _ = self.plane.leaf_scope_update(s.workspace, Some(base_codec::json_stringify(snap)))
+  let raw = base_codec::json_stringify(snap)
+  if self.last_leaf_snapshot.get(s.workspace) == Some(raw) { return }
+  if self.plane.leaf_scope_update(s.workspace, Some(raw)) {
+    self.last_leaf_snapshot.set(s.workspace, raw)
+  }
 }
 
 /// scope-sync.ts `#takeRegistrations`: relay records of `sid` checked whole against this station and its roster's

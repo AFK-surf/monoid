@@ -577,7 +577,7 @@ test "people added, answered with a change of the lock no station took yet: its 
   })
   let core = sfbase::settings_core(collections::opt_unwrap(made.v), rig_workspace)
   let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
-  settings::open_add_people(core, here, Some(codec::Json::Object(collections::ordered_map_from_array([("role", codec::Json::String("owner")), ("members", codec::Json::Array([])), ("added", codec::Json::Array([]))]))))
+  settings::open_add_people(core, here, settings::workspace_typed(Some(codec::Json::Object(collections::ordered_map_from_array([("role", codec::Json::String("owner")), ("members", codec::Json::Array([])), ("added", codec::Json::Array([]))])))))
   t.run_for(ui::move_most_ms)
   let (x, y) = collections::opt_unwrap(t.find("name@example.com，可粘贴多个"))
   t.tap(x + 4.0, y + 4.0)
@@ -631,7 +631,7 @@ fn add_people_typing(w : Double, platform : Int, typed : String, asked : Array[A
   t.run_for(ui::move_most_ms)
   let core = sfbase::settings_core(collections::opt_unwrap(made.v), rig_workspace)
   let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
-  settings::open_add_people(core, here, Some(codec::Json::Object(collections::ordered_map_from_array([("role", codec::Json::String("owner")), ("members", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("ana@example.com")), ("role", codec::Json::String("member"))]))])), ("added", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("he@example.com")), ("role", codec::Json::String("member"))]))]))]))))
+  settings::open_add_people(core, here, settings::workspace_typed(Some(codec::Json::Object(collections::ordered_map_from_array([("role", codec::Json::String("owner")), ("members", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("ana@example.com")), ("role", codec::Json::String("member"))]))])), ("added", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String("he@example.com")), ("role", codec::Json::String("member"))]))]))])))))
   t.run_for(ui::move_most_ms)
   let (x, y) = collections::opt_unwrap(t.find(if lang == Some("en") { "name@example.com (you can paste several)" } else { "name@example.com，可粘贴多个" }))
   t.tap(x + 4.0, y + 4.0)
@@ -2268,7 +2268,7 @@ test "trusted devices: native typed rigs frame reports pending and offline on re
     let want = if reachable { "Pending" } else { "Offline" }
     guard core_bus::view_read("rigs", v.stringify()) is Some(view) else { panic("view_read") }
     let kind = core_bus::CoreFrameKind::Typed(sub.id.to_int64(), view)
-    let mark = core_bus::send(core_bus::active_gen(), core_bus::CoreBusFrame::{ kind, conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+    let mark = core_bus::send(core_bus::active_gen(), core_bus::CoreBusFrame::{ kind, conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 0L })
     guard core::receive_said(mark, Option::None) && sub.value is Some(head) else { panic("no frame") }
     guard sfbase::rigs_view_of(Some(head)) is Some(vv) else { panic("lookup") }
     guard vv.rigs.items[0].requests.items[0].id == r.request && vv.rigs.items[0].reached == Some(reachable) else { panic("wrong typed row") }

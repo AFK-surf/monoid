@@ -320,7 +320,7 @@ fn remote_space_close_shell(dying? : Bool) -> Unit {
 
 ///|
 /// Every tab of every shell closed, every workspace's, what each held let go of, each shell's strip and 一键整理's plan
-/// put away too (the new 远程 turned off: remote_workspace_off_reset).
+/// put away too.
 pub fn remote_space_close_all() -> Unit {
   // (in every shell: each window's own tabs, strip and plan)
   any_live_shell(fn() {
@@ -587,6 +587,17 @@ pub fn screen_id_fallback_title(screen : String) -> Option[String] {
     Some(sf::t("core-views.screen.kind.simulator"))
   } else {
     Option::None
+  }
+}
+
+///|
+/// Returns `title` when it is an explicit screen title, or `""` when empty or equal to the current language's
+/// synthesized fallback for `screen`.
+pub fn screen_explicit_title(screen : String, title : String) -> String {
+  if title == "" || screen_id_fallback_title(screen) == Some(title) {
+    ""
+  } else {
+    title
   }
 }
 

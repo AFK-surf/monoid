@@ -118,15 +118,26 @@ fn Plane::hub_commit_marks(
   pending : Map[String, base_codec::Json],
   ws : String,
   admitted_peers~ : Option[Option[Map[String, Bool]]] = None,
+  defer_disk~ : Bool = false,
 ) -> Bool {
   if pending.length() == 0 { return false }
   let h = self.hub
+  if defer_disk && self.disk_writer.is_some() {
+    for id in pending.keys() { h.marks.set(id, pending[id]) }
+    h.sync_marks_dirty = true
+    self.mark_marks_sync_dirty()
+    self.hub_tell_marks(ws, admitted_peers=admitted_peers)
+    return true
+  }
   let change : Array[(String, base_codec::Json)] = []
   for id in pending.keys() { change.push((id, pending[id])) }
   for other in h.marks.keys() { if !pending.contains(other) { change.push((other, h.marks[other])) } }
   let body = base_codec::json_stringify(base_codec::json_obj(change))
   match self.disk_writer {
-    Some(dw) => dw.submit_station_marks(h.data + "/mesh/station-marks.json", body + "\n")
+    Some(dw) => {
+      dw.submit_station_marks(h.data + "/mesh/station-marks.json", body + "\n")
+      h.sync_marks_dirty = false
+    }
     None => if (h.fs.write_private_text)(h.data + "/mesh/station-marks.json", body + "\n").is_err() { return false }
   }
   for id in pending.keys() { h.marks.set(id, pending[id]) }

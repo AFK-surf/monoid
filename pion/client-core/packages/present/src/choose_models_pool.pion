@@ -79,6 +79,14 @@ fn empty_auto_source_caps() -> AutoSourceCaps {
   AutoSourceCaps::{ fast_keys: Map::new(), plan_mask: Map::new(), uf_models: Map::new(), uf_default_models: Map::new() }
 }
 
+/// Per-model accumulator collapsing gather lists, dedup index, and capability bits into one map lookup.
+struct PoolEntry {
+  gather : ModelGather[ModelAccount]
+  mut last_pi : Int
+  cap_bits : Array[Int]
+  mut uf_bits : Int
+}
+
 fn station_models_build(
   overview : base_codec::Json,
   now : Int64,
@@ -116,10 +124,10 @@ fn station_models_build(
   let caps_out = if cap_index.is_some() { Some(empty_auto_source_caps()) } else { None }
 
   let keys : Array[String] = []
-  let on : Map[String, ModelGather[ModelAccount]] = Map::new()
+  let on : Map[String, PoolEntry] = Map::new()
   let acp_defaults : Array[base_codec::Json] = []
   let keys_of : Map[String, String] = Map::new()
-  let words : Map[String, Array[String]] = Map::new()
+  let scope_models : Map[String, Map[String, Bool]] = Map::new()
   let profiles : Array[ModelAccount] = []
   let fallback_efforts : Map[String, base_codec::Json] = Map::new()
   for p in available_profiles_of(overview) {
@@ -156,86 +164,135 @@ fn station_models_build(
     profiles.push(model_account(p, rts, ms, lang, keys_of, default_efforts=def_eff, ui_fields=include_accounts))
   }
   // Every bucket is a subsequence of this stable order. Empty ACP options keep their input order above.
-  let seen_at : Map[String, Int] = Map::new()
+  let empty_json_arr = base_codec::json_arr([])
   let sorted_profiles = ps_stable_sort(profiles, model_account_order)
+  let has_caps = cap_index.is_some()
   for pi in 0..<sorted_profiles.length() {
     let account = sorted_profiles[pi]
     let rts = account.rts
     let ms = account.models
-    let (cap_id, cap_has_codex, cap_uf_keys, cap_uf_def) = match cap_index {
+    let is_acp_only = rts.length() == 1 && rts[0] == "acp"
+    let rt_cap_bits : Array[Int] = []
+    let mut cap_uf_keys : Option[Map[String, Bool]] = None
+    let mut cap_uf_def = false
+    match cap_index {
       Some(ci) => {
-        let id = cj_string(account.profile, "id").unwrap_or("")
-        let has_codex = ch_has(rts, "codex")
-        let uf_keys = if has_codex && id.length() > 0 { ci.uf_listed.get(id) } else { None }
-        let uf_def = has_codex && id.length() > 0 && ci.uf_default.contains(id)
-        (id, has_codex, uf_keys, uf_def)
+        let id = account.id
+        let has_id = id.length() > 0
+        let fast_said = has_id && ci.fast_said.contains(id)
+        let mar_fast_ok = has_id && ci.mar_fast.contains(id)
+        let fast_on = has_id && ci.fast_on.contains(id)
+        let mut has_codex = false
+        for r in 0..<rts.length() {
+          let rt = rts[r]
+          if rt == "codex" { has_codex = true }
+          let takes = if rt == "mar" { mar_fast_ok } else { fast_said }
+          let mut b = if takes && fast_on { 1 } else { 2 }
+          if takes { b = b | 4 }
+          rt_cap_bits.push(b)
+        }
+        if has_codex && has_id {
+          cap_uf_keys = ci.uf_listed.get(id)
+          cap_uf_def = ci.uf_default.contains(id)
+        }
       }
-      None => ("", false, None, false)
+      None => ()
     }
-    let _ = cap_has_codex
     for j in 0..<ms.length() {
       let m = ms[j]
-      let k = if rts.length() == 1 && rts[0] == "acp" { "acp\u{0}" + m } else { catalog_key(keys_of, m) }
-      let entry = match on.get(k) {
+      let k = if is_acp_only { "acp\u{0}" + m } else { catalog_key(keys_of, m) }
+      let pe = match on.get(k) {
         Some(e) => e
         None => {
-          let e : ModelGather[ModelAccount] = ModelGather::{ runtimes: [], backs: [], ids: [], by_runtime: [] }
+          let e = PoolEntry::{
+            gather: ModelGather::{ runtimes: [], backs: [], ids: [], by_runtime: [] },
+            last_pi: -1,
+            cap_bits: [],
+            uf_bits: 0,
+          }
           on.set(k, e)
           keys.push(k)
           e
         }
       }
-      for r in 0..<rts.length() {
-        if !ch_has(entry.runtimes, rts[r]) {
-          entry.runtimes.push(rts[r])
+      let entry = pe.gather
+      let first_for_pi = pe.last_pi != pi
+      if rts.length() == 1 && entry.runtimes.length() == 1 && entry.runtimes[0] == rts[0] {
+        if has_caps && first_for_pi { pe.cap_bits[0] = pe.cap_bits[0] | rt_cap_bits[0] }
+      } else {
+        for r in 0..<rts.length() {
+          let rt = rts[r]
+          let mut rt_idx = -1
+          for q in 0..<entry.runtimes.length() {
+            if entry.runtimes[q] == rt { rt_idx = q; break }
+          }
+          if rt_idx < 0 {
+            rt_idx = entry.runtimes.length()
+            entry.runtimes.push(rt)
+            if has_caps { pe.cap_bits.push(0) }
+          }
+          if has_caps && first_for_pi {
+            pe.cap_bits[rt_idx] = pe.cap_bits[rt_idx] | rt_cap_bits[r]
+          }
         }
       }
-      if !ch_has(entry.ids, m) {
+      if !(entry.ids.length() == 1 && entry.ids[0] == m) && !ch_has(entry.ids, m) {
         entry.ids.push(m)
       }
-      if seen_at.get(k) != Some(pi) {
-        seen_at.set(k, pi)
-        match (cap_index, caps_out) {
-          (Some(ci), Some(caps)) => {
-            for r in 0..<rts.length() {
-              let rt = rts[r]
-              let ck = k + "\u{1}" + rt
-              let takes = cap_id.length() > 0 && (if rt == "mar" { ci.mar_fast.contains(cap_id) } else { ci.fast_said.contains(cap_id) })
-              if takes { caps.fast_keys.set(ck, true) }
-              let bit = if takes && ci.fast_on.contains(cap_id) { 1 } else { 2 }
-              caps.plan_mask.set(ck, caps.plan_mask.get(ck).unwrap_or(0) | bit)
-            }
-            if cap_uf_def { caps.uf_default_models.set(k, true) }
-            match cap_uf_keys {
-              Some(ks) if ks.contains(k) => caps.uf_models.set(k, true)
-              _ => ()
-            }
+      if first_for_pi {
+        pe.last_pi = pi
+        if has_caps {
+          if cap_uf_def { pe.uf_bits = pe.uf_bits | 1 }
+          match cap_uf_keys {
+            Some(ks) if ks.contains(k) => pe.uf_bits = pe.uf_bits | 2
+            _ => ()
           }
-          _ => ()
         }
         if !(entry.backs.length() > 0 && entry.backs[0].is_none()) {
-          let back = account.allowance(m, keys_of, words, now, lang, false).0
+          let back = account.allowance(m, scope_models, now, lang, false).0
           if back.is_none() {
             if entry.backs.length() == 0 { entry.backs.push(None) } else { entry.backs[0] = None }
           } else {
             entry.backs.push(back)
           }
         }
-        for r in 0..<rts.length() {
-          let mut found = false
-          for q in 0..<entry.by_runtime.length() {
-            if entry.by_runtime[q].0 == rts[r] {
-              entry.by_runtime[q].1.push(account)
-              found = true
-              break
+        if rts.length() == 1 && entry.by_runtime.length() == 1 && entry.by_runtime[0].0 == rts[0] {
+          entry.by_runtime[0].1.push(account)
+        } else {
+          for r in 0..<rts.length() {
+            let mut found = false
+            for q in 0..<entry.by_runtime.length() {
+              if entry.by_runtime[q].0 == rts[r] {
+                entry.by_runtime[q].1.push(account)
+                found = true
+                break
+              }
             }
-          }
-          if !found {
-            entry.by_runtime.push((rts[r], [account]))
+            if !found {
+              entry.by_runtime.push((rts[r], [account]))
+            }
           }
         }
       }
     }
+  }
+  match caps_out {
+    Some(caps) => {
+      for i in 0..<keys.length() {
+        let k = keys[i]
+        let pe = match on.get(k) { Some(e) => e; None => continue }
+        let g = pe.gather
+        for r in 0..<g.runtimes.length() {
+          let ck = k + "\u{1}" + g.runtimes[r]
+          let b = pe.cap_bits[r]
+          if (b & 4) != 0 { caps.fast_keys.set(ck, true) }
+          caps.plan_mask.set(ck, b & 3)
+        }
+        if (pe.uf_bits & 1) != 0 { caps.uf_default_models.set(k, true) }
+        if (pe.uf_bits & 2) != 0 { caps.uf_models.set(k, true) }
+      }
+    }
+    None => ()
   }
   let uninstalled = uninstalled_runtimes(overview)
   let makers = model_metadata(cj_at(overview, "modelMakers"))
@@ -262,7 +319,7 @@ fn station_models_build(
   for i in 0..<ordered.length() {
     let key = ordered[i]
     let g = match on.get(key) {
-      Some(e) => e
+      Some(e) => e.gather
       None => continue
     }
     let (m, spelled) = if g.ids.length() == 1 { (g.ids[0], g.ids) } else { spellings(key, g.ids) }
@@ -322,7 +379,7 @@ fn station_models_build(
           None => ()
         }
         if include_accounts {
-          let line = account.allowance(m, keys_of, words, now, lang, true).1
+          let line = account.allowance(m, scope_models, now, lang, true).1
           match rep {
             Some(xs) => lines.push(cj_with(line, "efforts", ch_str_arr(xs)))
             None =>
@@ -350,7 +407,7 @@ fn station_models_build(
         cs.push(cj_opt_num(Some(steps[s])))
       }
       contexts.push((r, base_codec::json_arr(cs)))
-      accounts.push((r, base_codec::json_arr(lines)))
+      accounts.push((r, if include_accounts { base_codec::json_arr(lines) } else { empty_json_arr }))
     }
     let is_acp_only = rts.length() == 1 && rts[0] == "acp"
     // On a canonical id without a context suffix the name lookup also
@@ -508,12 +565,12 @@ pub fn station_option_accounts(
     (matched0, m)
   }
   if matched.is_empty() { return [] }
-  let words : Map[String, Array[String]] = Map::new()
+  let scope_models : Map[String, Map[String, Bool]] = Map::new()
   let sorted_matched = ps_stable_sort(matched, model_account_order)
   let lines : Array[base_codec::Json] = []
   for account in sorted_matched {
     let rep = profile_levels(account.profile, rt, Some(m_eff), account.catalog, index=Some(account.efforts))
-    let line = account.allowance(m_eff, keys_of, words, now, lang, true).1
+    let line = account.allowance(m_eff, scope_models, now, lang, true).1
     match rep {
       Some(xs) => lines.push(cj_with(line, "efforts", ch_str_arr(xs)))
       None =>

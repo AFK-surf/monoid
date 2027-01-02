@@ -374,7 +374,7 @@ fn hub_connect_node(b : view::View, src : sfbase::Source, core : settings::Core,
     }, loc="src/sfpages/hub_connect.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/hub_connect.pion@stillfail")
-  hub_report_node(b, core, here, item)
+  hub_report_node(b, src, core, here, item)
   sf::section_node(b, fn() { sf::t("web-pages.connect.run") }, fn(sec) {
     let can_auto = fn() { admin() && has_rev() && cd_view_flag(item(), fn(v) { v.auto is Some(_) }) }
     let auto_run_on = fn() { cd_auto_run_of(item(), false) is Some(_) }

@@ -78,7 +78,14 @@ fn ensure_push_station_attached(sess : RuntimeSession, address : String) -> Unit
 /// Link every station the cloud lists that is not linked yet (again where its ways changed), and let go of
 /// those this linked that it no longer lists. Returns how many it dialled. `frame_alone`: inside a message whose drain
 /// says its frame alone (`client.focus`), what the links set going left to the wake after it (`drain_frame_alone`).
-fn reconcile_station_autodial(sess : RuntimeSession, frame_alone : Bool = false) -> Int {
+/// `prune_connected`: skip full start/heard/memberships and unrelated marks preloads for connected unchanged stations
+/// while keeping normal `drain_and_emit` semantics when dialing new or changed stations.
+fn reconcile_station_autodial(
+  sess : RuntimeSession,
+  frame_alone : Bool = false,
+  prune_connected : Bool = false,
+) -> Int {
+  let prune_preload = frame_alone || prune_connected
   if sess.core.push_only || sess.core.handover_sync_blocked { return 0 }
   if sess.core.attend_shown_now() { sess.autodial_paused_hidden = false }
   sess.autodial_runs += 1
@@ -102,7 +109,7 @@ fn reconcile_station_autodial(sess : RuntimeSession, frame_alone : Bool = false)
     // re-validating every byte on the hot focus loop unless the address is missing or prefixed differently.
     let ws_len = t.workspace.length()
     let has_ws_prefix = ws_len > 0 && t.address.length() > ws_len && t.address.code_unit_at(ws_len) == 47 && t.address.starts_with(t.workspace)
-    let connected_opt = if frame_alone && has_ws_prefix { sess.mesh_transports.get(t.address) } else { None }
+    let connected_opt = if prune_preload && has_ws_prefix { sess.mesh_transports.get(t.address) } else { None }
     let canon = if connected_opt.is_some() {
       t.address
     } else {
@@ -119,16 +126,16 @@ fn reconcile_station_autodial(sess : RuntimeSession, frame_alone : Bool = false)
         Err(_) => continue
       }
     }
-    if frame_alone && sess.desired_mesh_stations.get(canon).is_some() {
+    if prune_preload && sess.desired_mesh_stations.get(canon).is_some() {
       if !by_workspace.contains(t.workspace) {
         by_workspace.set(t.workspace, ["ways"])
       }
       continue
     }
-    // On `frame_alone` (`client.focus` hot path), connected stations whose peer and relays still match only read
-    // `workspace_ways` (`"ways"`). Non-focus paths retain full start/heard/memberships preload to preserve existing
-    // startup/refresh contracts (`runtime_integration_test.pion`).
-    let needs_dial = if !frame_alone {
+    // On `frame_alone` (`client.focus`) or `prune_connected` (single-workspace cloud refresh), connected stations
+    // whose peer and relays still match only read `workspace_ways` (`"ways"`). Other non-focus callers retain full
+    // start/heard/memberships preload to preserve startup/refresh contracts (`runtime_integration_test.pion`).
+    let needs_dial = if !prune_preload {
       true
     } else {
       let mesh_opt = if connected_opt.is_some() { connected_opt } else { sess.mesh_transports.get(canon) }
@@ -173,8 +180,8 @@ fn reconcile_station_autodial(sess : RuntimeSession, frame_alone : Bool = false)
     keys.push(store::heard_pref_key(canon))
     keys.push("memberships:" + canon)
   }
-  // Workspace marks also read preferences for workspaces without a station (non-focus paths).
-  if !frame_alone {
+  // Workspace marks also read preferences for workspaces without a station (full preload paths).
+  if !prune_preload {
     for ws in sess.core.membership.known_workspaces() {
       if !by_workspace.contains(ws) && sess.core.can_read_workspace(ws) {
         by_workspace.set(ws, sync::workspace_marks_start_keys())

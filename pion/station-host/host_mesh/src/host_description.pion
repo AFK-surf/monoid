@@ -87,7 +87,9 @@ pub fn PlaneInbox::set_host_task_slots(self : PlaneInbox, busy : Int, queued : I
   said
 }
 
-let HOST_SCHEDULING_COUNTED : ImmArray[String] = ["accountSummary","activeSessions","queuedSessions","busyCpuSlots","freeCpuSlots","queuedTasks","activeInWorkspace","activeByRequesterHash"]
+let HOST_SCHEDULING_COUNTED : ImmArray[String] = ["accountSummary","activeSessions","queuedSessions","busyCpuSlots","freeCpuSlots","queuedTasks","activeInWorkspace","activeByRequesterHash","capabilities"]
+
+let HOST_SCHEDULING_CAPABILITIES : ImmArray[String] = ["affinity_hrw"]
 
 // `scheduling` as `describe` says it in `workspace`: config.json's (labels, taints, the egress group, slots, caps and
 // screen) with, where it gives task CPU slots and the sessions actor read its queue, those held and free now
@@ -127,7 +129,12 @@ pub fn PlaneInbox::host_scheduling_in(self : PlaneInbox, workspace : String) -> 
     // (that workspace's turns here for its fair share, whose by key alone: host_sessions scheduling_fair_share.pion)
     match base_codec::json_get(base_codec::json_get(said,"fairShare").unwrap_or(base_codec::json_null()),workspace) { Some(Obj(f)) => { for kv in f { fields.push(kv) } }; _ => () }
   }
-  if any { base_codec::json_obj(fields) } else { base_codec::json_null() }
+  if any {
+    let caps : Array[base_codec::Json] = []
+    for c in HOST_SCHEDULING_CAPABILITIES { caps.push(base_codec::json_str(c)) }
+    fields.push(("capabilities",base_codec::json_arr(caps)))
+    base_codec::json_obj(fields)
+  } else { base_codec::json_null() }
 }
 
 // Sorted, deduplicated runtimes enabled for `workspace` as published by `account_summaries_text`,
@@ -154,6 +161,7 @@ fn Plane::hub_described(self : Plane, workspace : String) -> base_codec::Json {
     match value {
       Obj(fields) => {
         base_codec::json_obj_set(fields, "connectors", base_codec::json_bool(true))
+        base_codec::json_obj_set(fields, "ambientTriage", base_codec::json_bool(true))
         for key in ["models", "namedModels"] {
           base_codec::json_obj_set(fields, key, base_codec::json_get(catalog, key).unwrap_or(base_codec::json_arr([])))
         }

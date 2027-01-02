@@ -73,9 +73,10 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   the effective manifest before a module is read): one of another is refused for that surface alone, never a trap (a
   connect of another is not listed to run, so this station never claims it from one that runs it), and `GET /plugins`
   says why (`apiIssues`, with each point this build does not know); an agent's package none of
-  whose surfaces runs here is not asked, before its module is audited. The experimental points (`connect`,
-  `chat`, `provider.*`) run only with `STILLFAIL_PLUGIN_ALPHA=1` (`station_alpha_enabled`, off by default), else are refused
-  as `api_alpha_disabled` alike. Each op beginning a surface's work tells the plugin `hostApi` and `capabilities`.
+  whose surfaces runs here is not asked, before its module is audited. `connect` `v1.0` is GA (no `STILLFAIL_PLUGIN_ALPHA`);
+  station-side experiments (`connect` `v1alpha1`/`v1alpha2`, `chat`, `provider.*`) need `STILLFAIL_PLUGIN_ALPHA=1`
+  (`station_alpha_enabled`, off by default), else `api_alpha_disabled` (`views.*`/device STT use client/workspace toggles).
+  Each op beginning a surface's work tells the plugin `hostApi` and `capabilities`.
 - A hook is dispatched as a tool is called (one reckoning, `load_entry`, its own instance, `Run` of class `Hook`),
   within one deadline for the whole dispatch, and is given no secret: no session's lease stands behind an event. It is
   told the least that names what happened, never a message or an error's detail, and a chat's title only under
@@ -105,7 +106,7 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
 - `GET /plugins/module` serves members a pending ask's module, and an installed one only while a plugin naming it is
   `Reckoning::usable` (judged first), each piece cut from bytes hashed whole for that answer.
 - `plugin_install` stays off (`STILLFAIL_PLUGIN_INSTALL_TOOL=1` enables it) until apps show its card outside experimental `plugins`.
-- A connect plugin runs on `connect_driver.pion` (`v1alpha1`: fresh instance/op, host-kept `wsConns` and timers; `v1alpha2`: resident instance in `connect_v2.pion`, binary WS frames, `OP_CONNECT_WS_CLOSED`, per-`instanceId` KV, `OP_CONNECT_VERIFY`, non-blocking `ConnectHttp` via `AsyncHttpJob`). It dials out only (`ws_link.pion`: the request's checks, a WebSocket's head and frames), never listens; a socket
+- A connect plugin runs on `connect_driver.pion` (`v1alpha1`: fresh instance/op, host-kept `wsConns` and timers; `v1alpha2`/`v1.0`: GA resident instance in `connect_v2.pion`, bounded inbound queue, binary WS frames, `OP_CONNECT_WS_CLOSED`, per-`instanceId` KV, `OP_CONNECT_VERIFY`, non-blocking `ConnectHttp` via `AsyncHttpJob`). It dials out only (`ws_link.pion`: the request's checks, a WebSocket's head and frames), never listens; a socket
   is read on a thread of its own that holds nothing but its handle and writes only its pongs. A driver waits on its
   inbox until its earliest deadline, never a timer, and redials only as the host starts it again after a backoff. What a plugin posts is named by the host (`connect_author`, `connect_thread`), never by the plugin.
   A connect has no session behind it, so no lease or person's item backs its secret: it is a `credentials` provider's of

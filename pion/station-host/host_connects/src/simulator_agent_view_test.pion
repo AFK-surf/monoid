@@ -1,0 +1,265 @@
+import "host_runtime"
+
+// `SimulatorAgentView` over a socket pair standing for the Helper's view: what a kept view answers, and when it is
+// not to be taken again. The peer's messages are written before the view reads them (no thread, no wait).
+
+fn sav_write(fd : Int, data : Bytes) -> Unit {
+  let n = data.length()
+  let p = unsafe { ptr_alloc(n.to_int64()) }
+  for i in 0..<n { unsafe { ptr_write_u8(p, i.to_int64(), data[i].to_int() & 255) } }
+  let ok = unsafe { hc_unix_write_all(fd, -1, 5000, p, n) } == 0
+  unsafe { ptr_free(p) }
+  debug_assert(ok, "the fake Helper writes its message")
+}
+
+fn sav_record(kind : Int, body : Bytes) -> Bytes {
+  let out = Bytes::new(5 + body.length())
+  out[0] = kind.to_byte()
+  let n = body.length()
+  out[1] = ((n >> 24) & 255).to_byte()
+  out[2] = ((n >> 16) & 255).to_byte()
+  out[3] = ((n >> 8) & 255).to_byte()
+  out[4] = (n & 255).to_byte()
+  body.blit_to(out, 0, 5, n)
+  out
+}
+
+/// The view's info and its pads' state, in one write as the Helper sends them (ScreenView.swift `opened`).
+fn sav_info(fd : Int) -> Unit {
+  let info = sav_record(1, "{\"ok\":true,\"codec\":\"jpeg\",\"encoder\":\"JPEG, quality 0.8\",\"fence\":true,\"freshKeyframe\":true}".to_bytes())
+  let pads = sav_record(4, "{\"pads\":[]}".to_bytes())
+  let both = Bytes::new(info.length() + pads.length())
+  info.blit_to(both, 0, 0, info.length())
+  pads.blit_to(both, 0, info.length(), pads.length())
+  sav_write(fd, both)
+}
+
+fn sav_config(fd : Int) -> Unit {
+  let cfg = Bytes::new(8)
+  cfg[3] = 16.to_byte()
+  cfg[7] = 32.to_byte()
+  sav_write(fd, sav_record(2, cfg))
+}
+
+/// A picture record whose JPEG carries `tag` right after its start marker.
+fn sav_picture(fd : Int, tag : Int) -> Unit {
+  let jpg = Bytes::new(14)
+  jpg[0] = 1.to_byte()
+  jpg[9] = 255.to_byte()
+  jpg[10] = 216.to_byte()
+  jpg[11] = tag.to_byte()
+  jpg[12] = 255.to_byte()
+  jpg[13] = 217.to_byte()
+  sav_write(fd, sav_record(3, jpg))
+}
+
+/// What the peer reads until the view's end closes it: the bytes read, and whether it saw the end (not a timeout).
+fn sav_drain_to_end(fd : Int) -> (Int, Bool) {
+  let p = unsafe { ptr_alloc(4096L) }
+  let mut got = 0
+  let mut ended = false
+  while true {
+    let n = unsafe { hc_unix_read_wait(fd, -1, 2000, p, 4096) }
+    if n == 0 { ended = true; break }
+    if n < 0 { break }
+    got += n
+  }
+  unsafe { ptr_free(p) }
+  (got, ended)
+}
+
+fn sav_pair() -> (Int, Int) {
+  match host_runtime::socketpair(nonblock=true) { Ok(pair) => pair; Err(e) => panic(e) }
+}
+
+test "a kept simulator view answers only the picture its own ask brought, and one sent unasked retires it" (w : World) {
+  let (mine, helper) = sav_pair()
+  let stop = host_runtime::CancelToken::new()
+  sav_info(helper)
+  let view = match SimulatorAgentView::on_socket(w, stop, mine) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(view.reusable(), "an opened view that was asked nothing may be taken")
+  debug_assert(view.settle(w), "nothing came since: the view is taken")
+  // The Helper answers the call's ask (its size first, as it sends it before the first picture).
+  sav_config(helper)
+  sav_picture(helper, 1)
+  let first = view.with_frames(w, fn(frames : DesktopFrames) { frames.picture() })
+  debug_assert(match first { Ok(p) => p.jpeg[2].to_int() == 1 && p.width == 16 && p.height == 32; Err(_) => false }, "the call gets the picture its ask brought")
+  debug_assert(view.reusable(), "a call whose ask was answered leaves the view to the next")
+  debug_assert(view.settle(w), "a view owed nothing and sent nothing is taken again")
+  sav_picture(helper, 2)
+  let second = view.with_frames(w, fn(frames : DesktopFrames) { frames.picture() })
+  debug_assert(match second { Ok(p) => p.jpeg[2].to_int() == 2 && p.width == 16; Err(_) => false }, "the next call keeps the size and gets its own picture")
+  // A picture nobody asked for (what a call before left, or anything else): never handed to the next call.
+  sav_picture(helper, 3)
+  debug_assert(!view.settle(w), "a picture sent unasked refuses the view")
+  debug_assert(!view.reusable(), "and it is not taken again")
+  view.close()
+  view.close()
+  let (asked, ended) = sav_drain_to_end(helper)
+  debug_assert(ended, "closing the view ends the Helper's side (its view let go)")
+  debug_assert(asked == 20, "the two calls asked a key frame and a picture each, nothing more: " + asked.to_string())
+  debug_assert(!view.alive(), "a closed view is not alive")
+  unsafe { hc_unix_close(helper) }
+}
+
+test "a simulator view a call left asked, half read or ended is not kept" (w : World) {
+  let stop = host_runtime::CancelToken::new()
+  // Asked and not answered: its answer would come to the next call.
+  let (mine, helper) = sav_pair()
+  sav_info(helper)
+  let view = match SimulatorAgentView::on_socket(w, stop, mine) { Ok(v) => v; Err(e) => panic(e) }
+  let asked = view.with_frames(w, fn(frames : DesktopFrames) -> Result[Unit, String] {
+    (frames.write)(screen_packet(1, ""))?
+    frames.asked = true
+    Ok(())
+  })
+  debug_assert(asked is Ok(_) && !view.reusable() && !view.settle(w), "a view with a picture owed is not taken again")
+  view.close()
+  unsafe { hc_unix_close(helper) }
+  // Half a record read: what follows is not a record's start.
+  let (mine2, helper2) = sav_pair()
+  sav_info(helper2)
+  let view2 = match SimulatorAgentView::on_socket(w, stop, mine2) { Ok(v) => v; Err(e) => panic(e) }
+  let half = sav_record(3, Bytes::new(20))
+  sav_write(helper2, half.slice(0, 9))
+  debug_assert(!view2.settle(w), "half a record refuses the view")
+  view2.close()
+  unsafe { hc_unix_close(helper2) }
+  // The Helper ended the view.
+  let (mine3, helper3) = sav_pair()
+  sav_info(helper3)
+  let view3 = match SimulatorAgentView::on_socket(w, stop, mine3) { Ok(v) => v; Err(e) => panic(e) }
+  unsafe { hc_unix_close(helper3) }
+  debug_assert(!view3.settle(w), "a view the Helper ended is refused")
+  view3.close()
+}
+
+test "a simulator view the Helper refuses as it opens is its error, its socket closed" (w : World) {
+  let (mine, helper) = sav_pair()
+  let stop = host_runtime::CancelToken::new()
+  sav_write(helper, sav_record(1, "{\"error\":\"no simulator named\",\"code\":\"simulator\"}".to_bytes()))
+  let opened = SimulatorAgentView::on_socket(w, stop, mine)
+  debug_assert(match opened { Err(e) => e == "no simulator named"; Ok(_) => false }, "the refusal is the view's error")
+  let (_, ended) = sav_drain_to_end(helper)
+  debug_assert(ended, "the refused view's socket is closed")
+  unsafe { hc_unix_close(helper) }
+}
+
+test "an aborted simulator view does no more I/O and is freed by its owner alone" (w : World) {
+  let (mine, helper) = sav_pair()
+  let stop = host_runtime::CancelToken::new()
+  sav_info(helper)
+  let view = match SimulatorAgentView::on_socket(w, stop, mine) { Ok(v) => v; Err(e) => panic(e) }
+  view.abort()
+  debug_assert(!view.alive() && !view.reusable(), "an aborted view is not alive")
+  debug_assert(view.with_frames(w, fn(frames : DesktopFrames) { frames.picture() }) is Err(_), "its I/O fails at once")
+  view.close()
+  let (_, ended) = sav_drain_to_end(helper)
+  debug_assert(ended, "its owner's close frees the socket")
+  unsafe { hc_unix_close(helper) }
+  // The station stopping stops a kept view the same way.
+  let (mine2, helper2) = sav_pair()
+  let stop2 = host_runtime::CancelToken::new()
+  sav_info(helper2)
+  let view2 = match SimulatorAgentView::on_socket(w, stop2, mine2) { Ok(v) => v; Err(e) => panic(e) }
+  host_runtime::cancel(stop2)
+  debug_assert(!view2.alive() && !view2.settle(w), "a view of a stopping station is not taken")
+  view2.close()
+  unsafe { hc_unix_close(helper2) }
+}
+
+fn sav_fenced(fd : Int, id : String) -> Unit {
+  sav_write(fd, sav_record(4, ("{\"fenced\":\"" + id + "\"}").to_bytes()))
+}
+
+test "a kept simulator view's fences go on counting across calls, and one said back late retires it" (w : World) {
+  let (mine, helper) = sav_pair()
+  let stop = host_runtime::CancelToken::new()
+  sav_info(helper)
+  let view = match SimulatorAgentView::on_socket(w, stop, mine) { Ok(v) => v; Err(e) => panic(e) }
+  sav_fenced(helper, "fence-1")
+  let first = view.with_frames(w, fn(frames : DesktopFrames) { frames.settle() })
+  debug_assert(first == Ok(Some(true)), "the Helper's fence is said back in the first call")
+  debug_assert(view.settle(w), "a view whose fence was said back is taken again")
+  // The next call's fence is a new one: an answer to the first (were it late) is never taken for it.
+  sav_fenced(helper, "fence-1")
+  sav_fenced(helper, "fence-2")
+  let second = view.with_frames(w, fn(frames : DesktopFrames) { frames.settle() })
+  debug_assert(second == Ok(Some(true)), "the second call waits for its own fence")
+  // A fence said back after its call gave up on it: that call's input was not known done, so the view goes.
+  sav_fenced(helper, "fence-3")
+  debug_assert(!view.settle(w), "a fence said back late refuses the view")
+  view.close()
+  let (asked, ended) = sav_drain_to_end(helper)
+  debug_assert(ended && asked > 0, "the view's end closes its socket")
+  unsafe { hc_unix_close(helper) }
+}
+
+test "a simulator view whose pads came with its info, whole or in two writes, is kept and answers its picture" (w : World) {
+  let stop = host_runtime::CancelToken::new()
+  // Whole, in the same write as the info.
+  let (mine, helper) = sav_pair()
+  sav_info(helper)
+  let view = match SimulatorAgentView::on_socket(w, stop, mine) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(view.reusable() && view.settle(w), "the pads after the info are read as the next call's, not left half read")
+  sav_config(helper)
+  sav_picture(helper, 7)
+  debug_assert(match view.with_frames(w, fn(frames : DesktopFrames) { frames.picture() }) { Ok(p) => p.jpeg[2].to_int() == 7; Err(_) => false }, "its first picture")
+  debug_assert(view.reusable() && view.settle(w), "and it is taken again")
+  view.close()
+  unsafe { hc_unix_close(helper) }
+  // The pads' record cut in two: its first part with the info, the rest before the next call.
+  let (mine2, helper2) = sav_pair()
+  let info = sav_record(1, "{\"ok\":true,\"codec\":\"jpeg\",\"fence\":true,\"freshKeyframe\":true}".to_bytes())
+  let pads = sav_record(4, "{\"pads\":[]}".to_bytes())
+  let first = Bytes::new(info.length() + 7)
+  info.blit_to(first, 0, 0, info.length())
+  pads.blit_to(first, 0, info.length(), 7)
+  sav_write(helper2, first)
+  let view2 = match SimulatorAgentView::on_socket(w, stop, mine2) { Ok(v) => v; Err(e) => panic(e) }
+  sav_write(helper2, pads.slice(7, pads.length()))
+  debug_assert(view2.settle(w), "the rest of the pads' record is read from where the open left off")
+  sav_config(helper2)
+  sav_picture(helper2, 8)
+  debug_assert(match view2.with_frames(w, fn(frames : DesktopFrames) { frames.picture() }) { Ok(p) => p.jpeg[2].to_int() == 8; Err(_) => false }, "its picture, in step with the records")
+  debug_assert(view2.reusable(), "kept")
+  view2.close()
+  unsafe { hc_unix_close(helper2) }
+}
+
+test "a simulator view of a Helper from before fences is never kept" (w : World) {
+  let (mine, helper) = sav_pair()
+  let stop = host_runtime::CancelToken::new()
+  sav_write(helper, sav_record(1, "{\"ok\":true,\"codec\":\"jpeg\"}".to_bytes()))
+  let view = match SimulatorAgentView::on_socket(w, stop, mine) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(view.alive() && !view.reusable(), "open, used once, not kept")
+  view.close()
+  let (_, ended) = sav_drain_to_end(helper)
+  debug_assert(ended, "closed")
+  unsafe { hc_unix_close(helper) }
+}
+
+test "a simulator view of a Helper that says fences but does not sample each picture as asked is never kept" (w : World) {
+  let (mine, helper) = sav_pair()
+  let stop = host_runtime::CancelToken::new()
+  sav_write(helper, sav_record(1, "{\"ok\":true,\"codec\":\"jpeg\",\"fence\":true}".to_bytes()))
+  let view = match SimulatorAgentView::on_socket(w, stop, mine) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(view.alive() && !view.reusable(), "open, used once, not kept: a later picture may be one captured before")
+  view.close()
+  let (_, ended) = sav_drain_to_end(helper)
+  debug_assert(ended, "closed")
+  unsafe { hc_unix_close(helper) }
+}
+
+test "a kept simulator view's resync is a fence said back, and a fence not said back retires it" (w : World) {
+  let (mine, helper) = sav_pair()
+  let stop = host_runtime::CancelToken::new()
+  sav_info(helper)
+  let view = match SimulatorAgentView::on_socket(w, stop, mine) { Ok(v) => v; Err(e) => panic(e) }
+  sav_fenced(helper, "fence-1")
+  debug_assert(view.resync(w), "a fence said back starts a new batch")
+  sav_write(helper, sav_record(4, "{\"fenced\":\"fence-2\",\"error\":\"the simulator was taken from another view\"}".to_bytes()))
+  debug_assert(!view.resync(w) && !view.reusable(), "a fence said back with an error retires the view")
+  view.close()
+  unsafe { hc_unix_close(helper) }
+}

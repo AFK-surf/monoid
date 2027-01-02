@@ -5,16 +5,18 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "sfpages"
 import "ui"
 import "utf16"
 
 // The open chat's bar on 大屏 (sfdesk's chat_page.mbt): its title while a new one goes (chat_title), its info's
-// popover (chat_info: its pull requests, what else was said in it), its services' popover (chat_jobs_pop).
+// popover (chat_info: its pull requests, what else was said in it), its services' popover (chat_jobs_pop); and its
+// info's sheet on a phone (sheets.mbt chat_info_node): a pull request opened, the folder its agents work in.
 
 ///|
-/// The fixture's chat (`mode`) on 大屏 with a Mac's keys, its calls kept in `calls` and answered with nothing; each
-/// topic as `over` makes it.
-fn bar_chat(calls : Array[Made], mode? : String, over? : (String, sfbase::Topic) -> sfbase::Topic) -> ui::Tester {
+/// The fixture's chat (`mode`) on 大屏 with a Mac's keys (`phone`: on an Android phone), its calls kept in `calls` and
+/// answered with nothing; each topic as `over` makes it.
+fn bar_chat(calls : Array[Made], mode? : String, over? : (String, sfbase::Topic) -> sfbase::Topic, phone? : Bool) -> ui::Tester {
   let mode = match mode { Some(v) => v, None => "chat" }
   let over = match over { Some(v) => v, None => fn(_, t) { t } }
 
@@ -25,7 +27,8 @@ fn bar_chat(calls : Array[Made], mode? : String, over? : (String, sfbase::Topic)
     done(Ok(codec::Json::Object(collections::ordered_map_new())))
   }, topic_read: fn(name, params) { over(name, base.topic(name, params).get().snapshot()) } }
   open_fixture_over(mode, src)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/chat_info_wbtest.mbt:19:11-19:101@stillfail")
+  let (w, h, platform) = if phone == Some(true) { (390.0, 844.0, 2) } else { (1280.0, 800.0, 0) }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/chat_info_wbtest.mbt:19:11-19:101@stillfail")
   t.run_for(ui::move_most_ms)
   t
 }
@@ -41,6 +44,22 @@ fn renaming(title : String, stage? : String, error? : String) -> (String, sfbase
     let d : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("chat.rename")), ("stage", codec::Json::String(stage)), ("error", codec::Json::String(error)), ("params", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c1")), ("title", codec::Json::String(title))])))]))
     sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([d]))]))) }
   }
+}
+
+///|
+/// The fixture's chat with a second agent in it, at work in a folder of its own (/work/review).
+fn works_in_two(name : String, tp : sfbase::Topic) -> sfbase::Topic {
+  guard name == "chat" && tp.value is Some(codec::Json::Object(chat)) else { return tp }
+  guard settings::items(tp.value, "agents")[0] is codec::Json::Object(first) && first.get("session") is Some(codec::Json::Object(session)) else { return tp }
+  let other = session.copy()
+  for f in [("key", "s-c2"), ("model", "gpt-6.3-astra"), ("modelName", "GPT-6.3 Astra"), ("effort", "xhigh"), ("workspace", "/work/review")] {
+    other.set(f.0, settings::str(f.1))
+  }
+  let second = first.copy()
+  second.set("session", codec::Json::Object(other))
+  let two = chat.copy()
+  two.set("agents", codec::Json::Array([codec::Json::Object(first), codec::Json::Object(second)]))
+  sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(two)) }
 }
 
 ///|
@@ -120,6 +139,34 @@ test "iOS: a PR in chat info opens its GitHub URL through the system" {
   t.click(.Link, label="列表里的图片按需解码")
   t.run_for(ui::move_most_ms)
   if !(t.opened() == ["https://github.com/acme/shop/pull/131"]) { panic("assert_eq failed at chat_info_wbtest.mbt:115") }
+}
+
+///|
+test "a phone: 工作目录 in the chat's info opens the folder its agent works in at once; of two agents, whose is asked first, by their names" {
+  // (the agent's sheet the fixture opens with closed, the chat's info opened, 工作目录 pressed in it)
+  let pressed = fn(over : (String, sfbase::Topic) -> sfbase::Topic) -> ui::Tester {
+    let t = bar_chat([], mode="chat-agent-first", phone=true, over=over)
+    t.key(ui::key_escape)
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label=sf::t("android-chat.info.title"))
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label=sf::t("web-main.skillMenu.source.session"))
+    t.run_for(ui::move_most_ms)
+    t
+  }
+  let folder_open = fn() -> Option[String] {
+    match sfbase::app.nav.top() {
+      sfbase::Page::Drive(at) if at.station == "ws1/st1" && at.path == "" && !sf::presenter_visible() => at.root
+      _ => Option::None
+    }
+  }
+  let t = pressed(fn(_, tp) { tp })
+  if folder_open() != Some(sffixture::fix_work) || t.find("output.txt") is None { panic("the folder its agent works in is not open") }
+  let t = pressed(works_in_two)
+  if sfbase::app.nav.top() is sfbase::Page::Drive(_) { panic("two agents: a folder opened unasked") }
+  t.click(.Button, label="GPT-6.3 Astra · " + sfpages::effort_text("xhigh"))
+  t.run_for(ui::move_most_ms)
+  if folder_open() != Some("/work/review") { panic("two agents: the one chosen is not open") }
 }
 
 ///|

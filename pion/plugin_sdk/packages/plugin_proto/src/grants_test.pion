@@ -147,3 +147,42 @@ test "grants: provider.runtime is stripped when provider is not granted" {
   let kept = effective_manifest(m, ok_keys)
   ck(kept.contributes.provider == Some("runtime") && kept.contributes.runtime.is_some(), "kept when granted")
 }
+
+test "grants: secret.inject keeps frozen 3-tuple params for header and json_body while text_zh shows path and jsonField" {
+  let hdr_m = mixed_of(TOOLS_MANIFEST)
+  let hdr_g = full_grants(hdr_m)
+  let mut hdr_params : Array[String] = []
+  let mut hdr_text = ""
+  for p in permissions(hdr_m) {
+    if p.key == "secret.inject" {
+      hdr_params = p.params
+      hdr_text = p.text_zh
+    }
+  }
+  ck(hdr_params == ["api_token", "Key", "api.example.com"], "pure header stays 3-item backward compatible")
+  ck(!hdr_text.contains("路径 ") && !hdr_text.contains("字段 "), "pure header text_zh stays unchanged: " + hdr_text)
+  let legacy_hdr_grant = "[{\"key\":\"secret.inject\",\"params\":[\"api_token\",\"Key\",\"api.example.com\"]}]"
+  ck(grants_within(hdr_m, legacy_hdr_grant) is Ok(_), "legacy 3-item header grant accepted")
+
+  let jb_text = "{\"schema\":1,\"id\":\"acme.jb\",\"version\":\"1.0.0\",\"name\":\"JB\",\"abi\":\"monoid-plugin-v1\"," +
+  "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}," +
+  "\"contributes\":{\"tools\":[{\"name\":\"ping\",\"description\":\"d\"}]}," +
+  "\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+  "\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\",\"path\":\"/auth/token\",\"jsonField\":\"app_secret\"}}]}}"
+  let jb_m = mixed_of(jb_text)
+  let mut jb_params : Array[String] = []
+  let mut jb_text_zh = ""
+  for p in permissions(jb_m) {
+    if p.key == "secret.inject" {
+      jb_params = p.params
+      jb_text_zh = p.text_zh
+    }
+  }
+  // Frozen 3-tuple kept for mixed-version `granted_caps` compatibility; `manifest_sha256` binds path/jsonField.
+  ck(jb_params == ["app_secret", "App Secret", "api.example.com"], "json_body keeps frozen 3-tuple params")
+  ck(jb_text_zh.contains("路径 /auth/token") && jb_text_zh.contains("字段 app_secret"), "json_body text_zh shows path and jsonField: " + jb_text_zh)
+  let jb_grant = "[{\"key\":\"secret.inject\",\"params\":[\"app_secret\",\"App Secret\",\"api.example.com\"]}]"
+  ck(grants_within(jb_m, jb_grant) is Ok(_), "matching 3-tuple json_body grant accepted")
+  ck(grants_within(jb_m, full_grants(jb_m)) is Ok(_), "full_grants round-trips")
+  ck(grants_within(hdr_m, hdr_g) is Ok(_), "header full_grants round-trips")
+}

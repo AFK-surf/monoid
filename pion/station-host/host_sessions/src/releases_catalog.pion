@@ -939,13 +939,14 @@ fn run_catalog_and_feed_watcher(
   }
   let mut pending_back : Array[String] = []
   let mut pending_left : Array[String] = []
+  let mut pending_desk_alert = false
   let gardens = GardenTell::new(parse_cloud_state_opt(init_cloud))
   while !host_runtime::cancelled(stop) {
     let batch = match plane_said {
       Some(latch) => latch.wait_timeout(150L)
       None => {
         sleep_watch_ms(w, stop, 150)
-        host_mesh::PlaneSaidBatch::{ release: false, models: None }
+        host_mesh::PlaneSaidBatch::{ release: false, models: None, desk_alert: false }
       }
     }
     if host_runtime::cancelled(stop) { break }
@@ -959,6 +960,7 @@ fn run_catalog_and_feed_watcher(
       Some(etag_opt) => { last_etag = fetch_model_catalog_once(w, data, last_etag, stop, want_etag=etag_opt, on_new_models=Some(notify_new_models), on_repriced=Some(notify_repriced)) }
       None => ()
     }
+    if batch.desk_alert || pending_desk_alert { pending_desk_alert = flush_desk_alert_notices(box, data) }
     let now_ms = clock_monotonic_us() / 1000L
     if feedback_startup_due_ms >= 0L && now_ms >= feedback_startup_due_ms {
       feedback_startup_due_ms = -1L

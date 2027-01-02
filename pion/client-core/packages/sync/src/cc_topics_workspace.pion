@@ -132,7 +132,7 @@ fn ClientCore::evaluate_workspace_topic(self : ClientCore, id : Int64, topic : p
     sql::SqlResult::Ok(Some(j)) => {
       // (its times as client/core-ts/src/output.ts says each: a held topic goes out so)
       let value = present::present_times(self.ws_renamed(ws, self.station_marks_view(ws, j)), self.station_clock())
-      return Some(protocol::CoreEvent::Value(id, value, None))
+      return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Workspace(views::workspace_view_typed(value))))
     }
     sql::SqlResult::Ok(None) => return Some(protocol::CoreEvent::Waiting(id))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -808,7 +808,7 @@ fn ClientCore::profile_rows_cached(
     }
     _ => ()
   }
-  if gives_way { self.profiles_making(stamp(false), going.is_some()) }
+  if gives_way { self.profiles_making(stamp(false), going.is_some() || self.profile_parts.cursor_live(ws, self.db)) }
   // (the stations' parts the other list of the workspace was made of where it stands as this one would: the same
   // generations, language, origin, authorization and stations, so the page showing both reads them once)
   let other = if physical_equal(cache, self.profile_rows_memo) { self.profiles_overview_rows_memo } else { self.profile_rows_memo }
@@ -823,7 +823,7 @@ fn ClientCore::profile_rows_cached(
       Ok(ps) => ps
       Err(e) => {
         // (its stations' rows made so far are held by `profile_parts`, written beside them: nothing more of it here)
-        if self.profiles_yielded { self.profiles_gave_way(stamp(true), false) }
+        if self.profiles_yielded { self.profiles_gave_way(stamp(true), self.profile_parts.cursor_live(ws, self.db)) }
         return Err(e)
       }
     }

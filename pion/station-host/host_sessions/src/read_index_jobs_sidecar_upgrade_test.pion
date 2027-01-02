@@ -1,0 +1,547 @@
+// Deterministic zero-sleep upgrade and token-tamper tests for `jobs_sidecar` v2 -> v3:
+// - Real legacy v2 `jobs-v1-1.db` + `jobs-current` (no `subchunk_max_at`, no bit-24 `name` grams,
+//   no `UPDATE OF started_at` trigger, no marker table) preserves `epoch` on first install.
+// - During background v3 build on gen 2, legacy v2 stays `hit` with byte parity and 0 pruning.
+// - After completion, `jobs-current` switches atomically to gen 2 (v3) and prunes losslessly.
+// - Spoofed trigger, deleted marker row + dropped trigger, and dropped marker table + trigger
+//   all rotate the 64-bit random token and invalidate stale v3 sidecars.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+let RIJU_CRC32_NIBBLE : Array[Int64] = [
+  0x00000000L, 0x1DB71064L, 0x3B6E20C8L, 0x26D930ACL,
+  0x76DC4190L, 0x6B6B51F4L, 0x4DB26158L, 0x5005713CL,
+  0xEDB88320L, 0xF00F9344L, 0xD6D6A3E8L, 0xCB61B38CL,
+  0x9B64C2B0L, 0x86D3D2D4L, 0xA00AE278L, 0xBDBDF21CL,
+]
+
+let RIJU_V2_META_KEYS : Array[String] = [
+  "format_version", "ready", "main_file_id", "main_epoch",
+  "main_schema_version", "main_schema_sig", "has_last_rowid",
+  "first_rowid", "last_rowid", "last_id", "unindexed_count",
+  "unindexed_xor", "postings_count", "postings_xor",
+  "sealed_max_chunk", "active_postings_count", "active_postings_xor",
+]
+
+fn riju_crc32_byte(crc : Int64, b : Int64) -> Int64 {
+  let c1 = crc ^ (b & 0xFFL)
+  let c2 = ((c1 >> 4) & 0x0FFFFFFFL) ^ RIJU_CRC32_NIBBLE[(c1 & 0x0FL).to_int()]
+  ((c2 >> 4) & 0x0FFFFFFFL) ^ RIJU_CRC32_NIBBLE[(c2 & 0x0FL).to_int()]
+}
+
+fn riju_crc32_u32_le(crc : Int64, v : Int64) -> Int64 {
+  let mut c = crc
+  c = riju_crc32_byte(c, v & 0xFFL)
+  c = riju_crc32_byte(c, (v >> 8) & 0xFFL)
+  c = riju_crc32_byte(c, (v >> 16) & 0xFFL)
+  riju_crc32_byte(c, (v >> 24) & 0xFFL)
+}
+
+fn riju_crc32_len_str(crc : Int64, s : String) -> Int64 {
+  let bytes = s.to_bytes()
+  let mut c = riju_crc32_u32_le(crc, bytes.length().to_int64())
+  for i in 0..<bytes.length() {
+    c = riju_crc32_byte(c, (bytes[i].to_int() & 0xFF).to_int64())
+  }
+  c
+}
+
+fn riju_read_u32_le(buf : Bytes, off : Int) -> Int64 {
+  let b0 = (buf[off].to_int() & 0xFF).to_int64()
+  let b1 = (buf[off + 1].to_int() & 0xFF).to_int64()
+  let b2 = (buf[off + 2].to_int() & 0xFF).to_int64()
+  let b3 = (buf[off + 3].to_int() & 0xFF).to_int64()
+  b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn riju_u64_shr(x : Int64, n : Int) -> Int64 {
+  (x >> n) & ((1L << (64 - n)) - 1L)
+}
+
+fn riju_mix64(v : Int64) -> Int64 {
+  let mut x = v
+  x = (x ^ riju_u64_shr(x, 30)) * 0x5851F42D4C957F2DL
+  x = (x ^ riju_u64_shr(x, 27)) * 0x2545F4914F6CDD1DL
+  x ^ riju_u64_shr(x, 31)
+}
+
+fn riju_posting_hash64(gram : Int, chunk : Int64, crc32 : Int64) -> Int64 {
+  let h1 = riju_mix64(gram.to_int64() + 0x123456789ABCDEF1L)
+  let h2 = riju_mix64(chunk ^ 0x3C6EF372FE94F82BL)
+  let h3 = riju_mix64(crc32 + 0x517CC1B727220A95L)
+  riju_mix64(h1 ^ (h2 * 31L) ^ (h3 * 1315423911L))
+}
+
+fn riju_meta_get(m : Map[String, String], k : String) -> String {
+  match m.get(k) { Some(v) => v; None => panic("missing meta: " + k) }
+}
+
+fn riju_build_legacy_v2_from_v3(
+  v3_path : String,
+  v2_path : String,
+  main_db : sql_db::Db,
+  main_path : String,
+) -> Unit {
+  let src = match sql_db::Db::attach_isolated(v3_path, 250) { Ok(d) => d; Err(e) => panic("attach v3: " + e.message) }
+  let dst = match sql_db::Db::create_isolated(v2_path, 250) { Ok(d) => d; Err(e) => panic("create v2: " + e.message) }
+  debug_assert(dst.set_journal_wal().is_ok(), "v2 wal")
+  debug_assert(dst.set_synchronous_normal().is_ok(), "v2 sync")
+  debug_assert(
+    dst.exec(
+      "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;" +
+      "CREATE TABLE unindexed_jobs (rowid INTEGER PRIMARY KEY) WITHOUT ROWID;" +
+      "CREATE TABLE postings (gram INTEGER NOT NULL, chunk INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (gram, chunk)) WITHOUT ROWID;" +
+      "CREATE TABLE active_postings (gram INTEGER NOT NULL, chunk INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (gram, chunk)) WITHOUT ROWID;",
+    ).is_ok(),
+    "v2 schema",
+  )
+  let m : Map[String, String] = Map::new()
+  debug_assert(
+    src.each_row_args("SELECT key, value FROM meta", [], fn(cur : sql_db::RowCursor) -> Unit {
+      m.set(cur.str(0), cur.str(1))
+    }).is_ok(),
+    "read v3 meta",
+  )
+  let name_flag = builders_search::JOBS_NAME_GRAM_FLAG.to_int64()
+  let mut p_cnt = 0L
+  let mut p_xor = 0L
+  let mut a_cnt = 0L
+  let mut a_xor = 0L
+  debug_assert(
+    dst.tx_err(
+      fn(tx : sql_db::Db) -> Result[Unit, String] {
+        match src.each_row_args("SELECT rowid FROM unindexed_jobs", [], fn(cur : sql_db::RowCursor) -> Unit {
+          debug_assert(
+            tx.run_args("INSERT INTO unindexed_jobs(rowid) VALUES(?1)", [sql_db::SqlArg::I64(cur.raw_i64(0))]).is_ok(),
+            "copy unidx",
+          )
+        }) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        match src.each_row_args("SELECT gram, chunk, data FROM postings", [], fn(cur : sql_db::RowCursor) -> Unit {
+          let g = cur.raw_i64(0)
+          if g >= name_flag { return }
+          let ch = cur.raw_i64(1)
+          let blob = cur.blob(2)
+          p_cnt = p_cnt + 1L
+          p_xor = p_xor ^ riju_posting_hash64(g.to_int(), ch, riju_read_u32_le(blob, blob.length() - 4))
+          debug_assert(
+            tx.run_args(
+              "INSERT INTO postings(gram, chunk, data) VALUES(?1, ?2, ?3)",
+              [sql_db::SqlArg::I64(g), sql_db::SqlArg::I64(ch), sql_db::SqlArg::Blob(blob)],
+            ).is_ok(),
+            "copy posting",
+          )
+        }) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        match src.each_row_args("SELECT gram, chunk, data FROM active_postings", [], fn(cur : sql_db::RowCursor) -> Unit {
+          let g = cur.raw_i64(0)
+          if g >= name_flag { return }
+          let ch = cur.raw_i64(1)
+          let blob = cur.blob(2)
+          a_cnt = a_cnt + 1L
+          a_xor = a_xor ^ riju_posting_hash64(g.to_int(), ch, riju_read_u32_le(blob, blob.length() - 4))
+          debug_assert(
+            tx.run_args(
+              "INSERT INTO active_postings(gram, chunk, data) VALUES(?1, ?2, ?3)",
+              [sql_db::SqlArg::I64(g), sql_db::SqlArg::I64(ch), sql_db::SqlArg::Blob(blob)],
+            ).is_ok(),
+            "copy active posting",
+          )
+        }) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        let sig_v2 = builders_search::compute_jobs_main_schema_sig_v2(main_db)?
+        let fid = sql_db::file_id_of(main_path).unwrap_or("")
+        let ep = builders_search::read_jobs_sidecar_epoch(main_db)?.to_string()
+        let sv = match main_db.schema_version_i64() {
+          Ok(v) => v.to_string()
+          Err(e) => return Err(e.message)
+        }
+        m.set("format_version", "2")
+        m.set("main_file_id", fid)
+        m.set("main_epoch", ep)
+        m.set("main_schema_version", sv)
+        m.set("main_schema_sig", sig_v2)
+        m.set("postings_count", p_cnt.to_string())
+        m.set("postings_xor", p_xor.to_string())
+        m.set("active_postings_count", a_cnt.to_string())
+        m.set("active_postings_xor", a_xor.to_string())
+        let mut c = 0xFFFFFFFFL
+        c = riju_crc32_u32_le(c, 0x4A4D4554L)
+        for k in RIJU_V2_META_KEYS {
+          let v = riju_meta_get(m, k)
+          c = riju_crc32_len_str(c, v)
+          match tx.run_args(
+            "INSERT INTO meta(key, value) VALUES(?1, ?2)",
+            [sql_db::SqlArg::Str(k), sql_db::SqlArg::Str(v)],
+          ) {
+            Ok(_) => ()
+            Err(e) => return Err(e.message)
+          }
+        }
+        let crc = ((c ^ 0xFFFFFFFFL) & 0xFFFFFFFFL).to_string()
+        match tx.run_args(
+          "INSERT INTO meta(key, value) VALUES('meta_crc', ?1)",
+          [sql_db::SqlArg::Str(crc)],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+        Ok(())
+      },
+      fn(e) { e.message },
+    ).is_ok(),
+    "write legacy v2 db",
+  )
+  src.close()
+  let _ = dst.wal_checkpoint_truncate()
+  let v2_fid = dst.opened_file_id().unwrap_or("")
+  let mut v2_crc = ""
+  debug_assert(
+    dst.each_row_args("SELECT value FROM meta WHERE key='meta_crc'", [], fn(cur : sql_db::RowCursor) -> Unit {
+      v2_crc = cur.str(0)
+    }).is_ok(),
+    "read v2 crc",
+  )
+  dst.close()
+  debug_assert(sql_db::fsync_file(v2_path), "fsync v2")
+  debug_assert(builders_search::write_sidecar_seal(v2_path, v2_fid, v2_crc).is_ok(), "write v2 seal")
+}
+
+fn riju_run_stepper(
+  db : sql_db::Db,
+  dir : String,
+  query : String,
+  limit : Int,
+  sc : Option[sql_db::Db],
+  fid : Option[String],
+  prefilter : Bool,
+) -> (String, (String, Int, Int, Bool, Bool), Int) {
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: ["write"] }
+  let client = builders_core::ShellClient::new()
+  let st = builders_search::ReadingStepper::new(
+    dir,
+    "/",
+    Some(["job"]),
+    asker,
+    false,
+    builders_search::terms(query),
+    limit,
+    0,
+    prefilter=prefilter,
+    until_ms=Some(9999999999999L),
+    now_ms=fn() -> Int64 { 1000L },
+    jobs_sidecar_db=sc,
+    expected_main_file_id=fid,
+  )
+  for _ in 0..<2000 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Finished => {
+        return (st.result_raw().join("|"), st.jobs_sidecar_telemetry(), st.jobs_pruned_rows)
+      }
+      builders_search::ReadStepResult::Failed(e) => panic("stepper failed: " + e)
+    }
+  }
+  panic("stepper did not finish")
+}
+
+test "read_index_jobs_sidecar: zero-downtime v2 to v3 upgrade preserves epoch and defends token" (w : World) {
+  station_sys::set_world(w)
+  let dir = rijl_tmp("v2-to-v3")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.set_journal_wal().is_ok(), "wal")
+  debug_assert(db.set_synchronous_normal().is_ok(), "sync")
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','thread','claude','cc','/w','tok',1,1,'mine')",
+      [],
+    ).is_ok(),
+    "insert session",
+  )
+  debug_assert(
+    db.tx_err(
+      fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        // Span multiple subchunks (80 rows > 64 batch size) so v3 prunes cleanly on Stage C.
+        for k in 0..<80 {
+          let rid = 10 + k * 300
+          let name = if k < 5 { "zdtoksvc" } else { "worker" }
+          let _ = t.run(
+            "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1',?3,'run zdtoksvc item','/w',NULL,?4,'exited',?5,'')",
+            [
+              base_codec::json_int(rid),
+              base_codec::json_str("jz-" + k.to_string()),
+              base_codec::json_str(name),
+              base_codec::json_str("tz-" + k.to_string()),
+              base_codec::json_int(100 + k * 10),
+            ],
+          )?
+        }
+        Ok(())
+      },
+      fn(e) { e },
+    ).is_ok(),
+    "seed jobs",
+  )
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(db).is_ok(), "install v3 epoch")
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  debug_assert(station_sys::mkdir_p(sc_dir), "mkdir sc_dir")
+  let seed_path = sc_dir + "/tmp-seed-v3.db"
+  let seed_w = match builders_search::open_jobs_sidecar_writer(seed_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let seed_b = builders_search::JobsSidecarIndexBuilder::new()
+  debug_assert(seed_b.step(db, seed_w, 128, builders_search::read_jobs_sidecar_epoch) is builders_search::SidecarStepResult::Done(_, _), "seed v3 done")
+  let _ = seed_w.wal_checkpoint_truncate()
+  seed_w.close()
+
+  // Downgrade main_db to healthy legacy v2 epoch (no started_at trigger, no marker table, epoch=5).
+  debug_assert(
+    db.exec(
+      "DROP TRIGGER IF EXISTS search_jobs_sidecar_epoch_jobs_update_started_at;" +
+      "DROP TABLE IF EXISTS search_jobs_sidecar_started_at_installed;" +
+      "UPDATE search_jobs_sidecar_epoch SET epoch = 5 WHERE id = 1;",
+    ).is_ok(),
+    "restore legacy v2 epoch",
+  )
+  let gen1_path = builders_search::jobs_sidecar_gen_path(sc_dir, 1L)
+  riju_build_legacy_v2_from_v3(seed_path, gen1_path, db, db_path)
+  let _ = station_sys::unlink(seed_path)
+  let _ = station_sys::unlink(seed_path + "-wal")
+  let _ = station_sys::unlink(seed_path + "-shm")
+  debug_assert(
+    station_sys::write_file_atomic(
+      builders_search::jobs_sidecar_current_path(sc_dir),
+      builders_search::jobs_sidecar_gen_filename(1L).to_bytes(),
+      mode=420,
+      sync=true,
+    ),
+    "point jobs-current at legacy v2",
+  )
+
+  // First install of UPDATE OF started_at trigger + marker table preserves epoch=5!
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(db).is_ok(), "upgrade epoch to v3")
+  debug_assert(builders_search::read_jobs_sidecar_epoch(db) is Ok(5L), "first-time install must preserve epoch=5")
+  let fid = sql_db::file_id_of(db_path)
+  let (full_raw, _, _) = riju_run_stepper(db, dir, "zdtoksvc", 2, None, fid, false)
+
+  // Stage A: legacy v2 opens cleanly and serves `hit` with 0 pruning.
+  let v2_r = match builders_search::open_jobs_sidecar_reader(gen1_path, verify=true) { Ok(d) => d; Err(e) => panic("open legacy v2: " + e) }
+  let (a_raw, a_telem, a_pruned) = riju_run_stepper(db, dir, "zdtoksvc", 2, Some(v2_r), fid, true)
+  debug_assert(a_telem.0 == "hit" && a_pruned == 0 && a_raw == full_raw, "stage A v2 hit parity, got " + a_telem.0)
+
+  // Stage B: background worker detects readable v2, schedules gen 2 without suspect/backoff/corrupt_sidecar;
+  // legacy v2 continues serving `hit` while gen 2 builds.
+  let logs : Array[String] = []
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st = JobsSidecarWorkerState::new()
+  let r1 = b.step_jobs_search_sidecar(db, st, log_fn=Some(fn(line : String) -> Unit { logs.push(line) }))
+  debug_assert(r1 is Ok(false), "step 1 schedules v3 rebuild")
+  debug_assert(st.backoff_until_ms == 0L && st.consecutive_rebuilds == 0, "no backoff on v2->v3 upgrade")
+  debug_assert(read_jobs_sidecar_current_gen(sc_dir) == Some(1L), "jobs-current remains gen 1 during v3 build")
+  let mut saw_fv = false
+  let mut saw_corrupt = false
+  for line in logs {
+    if line.contains("outcome=rebuild") && line.contains("reason=format_version_changed") { saw_fv = true }
+    if line.contains("corrupt_sidecar") { saw_corrupt = true }
+  }
+  debug_assert(saw_fv && !saw_corrupt, "expected format_version_changed rebuild without corrupt_sidecar")
+  let (b_raw, b_telem, b_pruned) = riju_run_stepper(db, dir, "zdtoksvc", 2, Some(v2_r), fid, true)
+  debug_assert(b_telem.0 == "hit" && b_pruned == 0 && b_raw == full_raw, "stage B v2 remains live during v3 build")
+  v2_r.close()
+
+  // Stage C: complete gen 2 v3 build, switch jobs-current atomically, verify v3 integrity and pruning.
+  let mut done = false
+  for _ in 0..<20 {
+    if b.step_jobs_search_sidecar(db, st, log_fn=Some(fn(line : String) -> Unit { logs.push(line) })) is Ok(true) {
+      done = true
+      break
+    }
+  }
+  debug_assert(done, "gen 2 v3 upgrade completed")
+  debug_assert(read_jobs_sidecar_current_gen(sc_dir) == Some(2L), "jobs-current switched to gen 2")
+  debug_assert(sql_db::file_stat_of(gen1_path).is_none(), "old v2 gen cleaned up")
+  let gen2_path = builders_search::jobs_sidecar_gen_path(sc_dir, 2L)
+  let v3_r = match builders_search::open_jobs_sidecar_reader(gen2_path, verify=true) { Ok(d) => d; Err(e) => panic("open v3: " + e) }
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(v3_r) is Ok(true), "gen 2 v3 integrity")
+  let (c_raw, c_telem, c_pruned) = riju_run_stepper(db, dir, "zdtoksvc", 2, Some(v3_r), fid, true)
+  debug_assert(c_telem.0 == "hit" && c_pruned > 0 && c_raw == full_raw, "stage C v3 active and pruning, pruned=" + c_pruned.to_string())
+
+  // Tamper defense 1: spoofed same-name trigger rejected, repaired, bumps epoch, rotates token.
+  let tok0 = match builders_search::read_jobs_started_at_installed_token(db) { Ok(Some(t)) => t; _ => panic("tok0") }
+  let ep0 = match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(db.exec("DROP TRIGGER " + builders_search::JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER).is_ok(), "drop real trig")
+  debug_assert(
+    db.exec("CREATE TRIGGER " + builders_search::JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER + " AFTER UPDATE OF started_at ON jobs BEGIN SELECT 1; END").is_ok(),
+    "spoof trig",
+  )
+  debug_assert(builders_search::compute_jobs_main_schema_sig_v3(db) is Err("at_trigger_missing"), "spoof rejected")
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(db).is_ok(), "repair spoof")
+  let tok1 = match builders_search::read_jobs_started_at_installed_token(db) { Ok(Some(t)) => t; _ => panic("tok1") }
+  let ep1 = match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(tok1 != tok0 && ep1 == ep0 + 1L, "spoof repair rotates token and bumps epoch")
+  v3_r.close()
+
+  // Tamper defense 2: dropping BOTH marker table and trigger + raising started_at rotates token and invalidates stale v3.
+  let gen3_path = builders_search::jobs_sidecar_gen_path(sc_dir, 3L)
+  let w3 = match builders_search::open_jobs_sidecar_writer(gen3_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b3 = builders_search::JobsSidecarIndexBuilder::new()
+  debug_assert(b3.step(db, w3, 128, builders_search::read_jobs_sidecar_epoch) is builders_search::SidecarStepResult::Done(_, _), "build gen 3")
+  let _ = w3.wal_checkpoint_truncate()
+  w3.close()
+  let r3 = match builders_search::open_jobs_sidecar_reader(gen3_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(db.exec("DROP TABLE search_jobs_sidecar_started_at_installed").is_ok(), "drop marker table")
+  debug_assert(db.exec("DROP TRIGGER " + builders_search::JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER).is_ok(), "drop trig")
+  debug_assert(db.exec("UPDATE jobs SET started_at = 99999 WHERE id = 'jz-0'").is_ok(), "raise jz-0 started_at")
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(db).is_ok(), "reinstall after full drop")
+  let tok2 = match builders_search::read_jobs_started_at_installed_token(db) { Ok(Some(t)) => t; _ => panic("tok2") }
+  debug_assert(tok2 != tok1, "full table+trigger drop rotates token")
+  let (d_raw, d_telem, _) = riju_run_stepper(db, dir, "zdtoksvc", 1, Some(r3), fid, true)
+  debug_assert(d_telem.0 == "fallback:schema_changed", "expected fallback:schema_changed, got " + d_telem.0)
+  debug_assert(d_raw.contains("\"key\":\"j:jz-0\""), "fallback K=1 returns promoted jz-0: " + d_raw)
+  r3.close()
+
+  // Also verify deleted marker row + dropped trigger rotates token and invalidates stale v3.
+  debug_assert(db.exec("UPDATE jobs SET started_at = 100 WHERE id = 'jz-0'").is_ok(), "reset jz-0")
+  let gen4_path = builders_search::jobs_sidecar_gen_path(sc_dir, 4L)
+  let w4 = match builders_search::open_jobs_sidecar_writer(gen4_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b4 = builders_search::JobsSidecarIndexBuilder::new()
+  debug_assert(b4.step(db, w4, 128, builders_search::read_jobs_sidecar_epoch) is builders_search::SidecarStepResult::Done(_, _), "build gen 4")
+  let _ = w4.wal_checkpoint_truncate()
+  w4.close()
+  let r4 = match builders_search::open_jobs_sidecar_reader(gen4_path, verify=true) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(db.exec("DELETE FROM search_jobs_sidecar_started_at_installed WHERE id = 1").is_ok(), "delete marker row")
+  debug_assert(db.exec("DROP TRIGGER " + builders_search::JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER).is_ok(), "drop trig 4")
+  debug_assert(db.exec("UPDATE jobs SET started_at = 88888 WHERE id = 'jz-0'").is_ok(), "raise jz-0 again")
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(db).is_ok(), "reinstall after row+trig drop")
+  let tok3 = match builders_search::read_jobs_started_at_installed_token(db) { Ok(Some(t)) => t; _ => panic("tok3") }
+  debug_assert(tok3 != tok2, "row+trigger drop rotates token")
+  let (e_raw, e_telem, _) = riju_run_stepper(db, dir, "zdtoksvc", 1, Some(r4), fid, true)
+  debug_assert(e_telem.0 == "fallback:schema_changed" && e_raw.contains("\"key\":\"j:jz-0\""), "row+trig drop fallback returns jz-0, got " + e_telem.0)
+  r4.close()
+
+  b.stop()
+  db.close()
+  rijl_cleanup(dir)
+}
+
+test "read_index_jobs_sidecar: recovers truncated v2 seal on cold start and checks marker token in fast path" (w : World) {
+  station_sys::set_world(w)
+  let dir = rijl_tmp("v2-bad-seal-tok")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.set_journal_wal().is_ok(), "wal")
+  debug_assert(db.set_synchronous_normal().is_ok(), "sync")
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','thread','claude','cc','/w','tok',1,1,'mine')",
+      [],
+    ).is_ok(),
+    "insert session",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(1,'js-1','s1','sealtok','run sealtok','/w',NULL,'ts-1','exited',100,'')",
+      [],
+    ).is_ok(),
+    "insert job",
+  )
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(db).is_ok(), "install v3 epoch")
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  debug_assert(station_sys::mkdir_p(sc_dir), "mkdir sc_dir")
+  let seed_path = sc_dir + "/tmp-seed-v2seal.db"
+  let seed_w = match builders_search::open_jobs_sidecar_writer(seed_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let seed_b = builders_search::JobsSidecarIndexBuilder::new()
+  debug_assert(seed_b.step(db, seed_w, 64, builders_search::read_jobs_sidecar_epoch) is builders_search::SidecarStepResult::Done(_, _), "seed done")
+  let _ = seed_w.wal_checkpoint_truncate()
+  seed_w.close()
+  debug_assert(
+    db.exec(
+      "DROP TRIGGER IF EXISTS search_jobs_sidecar_epoch_jobs_update_started_at;" +
+      "DROP TABLE IF EXISTS search_jobs_sidecar_started_at_installed;" +
+      "UPDATE search_jobs_sidecar_epoch SET epoch = 7 WHERE id = 1;",
+    ).is_ok(),
+    "legacy v2 epoch",
+  )
+  let gen1_path = builders_search::jobs_sidecar_gen_path(sc_dir, 1L)
+  riju_build_legacy_v2_from_v3(seed_path, gen1_path, db, db_path)
+  let _ = station_sys::unlink(seed_path)
+  let _ = station_sys::unlink(seed_path + "-wal")
+  let _ = station_sys::unlink(seed_path + "-shm")
+  debug_assert(
+    station_sys::write_file_atomic(
+      builders_search::jobs_sidecar_current_path(sc_dir),
+      builders_search::jobs_sidecar_gen_filename(1L).to_bytes(),
+      mode=420,
+      sync=true,
+    ),
+    "point current at v2",
+  )
+  // Truncate existing v2 seal's `meta_crc` and mark suspect (simulating cold read rejection) before cold start.
+  let gen1_seal = builders_search::sidecar_seal_path_for_db(gen1_path)
+  let gen1_fid = sql_db::file_id_of(gen1_path).unwrap_or("")
+  let (g1_sz, g1_mt) = match sql_db::file_stat_of(gen1_path) {
+    Some((_, s, m)) => (s, m)
+    None => panic("stat gen1")
+  }
+  let bad_crc_seal = "v=1\nfile_id=" + gen1_fid + "\nfile_size=" + g1_sz.to_string() + "\nmtime_ns=" + g1_mt.to_string() + "\nmeta_crc=0\n"
+  debug_assert(station_sys::write_file_atomic(gen1_seal, bad_crc_seal.to_bytes(), mode=420, sync=true), "write truncated-crc seal")
+  builders_search::mark_sidecar_suspect(gen1_path, gen1_fid)
+  debug_assert(builders_search::try_verify_jobs_sidecar_seal_res(gen1_path, gen1_fid) is Ok(false), "suspect bad-crc seal rejected")
+
+  // Step 1 goes through real cold-start acquisition, repairs v2 seal read-only, clears suspect, and schedules gen 2.
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st = JobsSidecarWorkerState::new()
+  debug_assert(b.step_jobs_search_sidecar(db, st) is Ok(false), "step 1 repairs seal and schedules gen 2")
+  debug_assert(!builders_search::is_sidecar_suspect(gen1_path, gen1_fid), "cold start cleared suspect for repaired v2")
+  builders_search::unmark_sidecar_verified(gen1_path)
+  debug_assert(builders_search::try_verify_jobs_sidecar_seal_res(gen1_path, gen1_fid) is Ok(true), "cold start repaired bad-crc v2 seal immediately readable")
+
+  // Complete gen 2 and warm Layer B fast path.
+  let mut done = false
+  for _ in 0..<20 {
+    if b.step_jobs_search_sidecar(db, st) is Ok(true) {
+      done = true
+      break
+    }
+  }
+  debug_assert(done, "gen 2 completed")
+  let hits0 = st.fast_path_hit_count
+  debug_assert(b.step_jobs_search_sidecar(db, st) is Ok(true), "no-op step")
+  debug_assert(st.fast_path_hit_count == hits0 + 1, "Layer B fast path hit")
+
+  // Truncate v3 seal to `v=1\n`: Layer B must exit fast path and repair seal.
+  let gen2_path = builders_search::jobs_sidecar_gen_path(sc_dir, 2L)
+  let gen2_seal = builders_search::sidecar_seal_path_for_db(gen2_path)
+  let gen2_fid = sql_db::file_id_of(gen2_path).unwrap_or("")
+  debug_assert(station_sys::write_file_atomic(gen2_seal, "v=1\n".to_bytes(), mode=420, sync=true), "truncate v3 seal")
+  debug_assert(b.step_jobs_search_sidecar(db, st) is Ok(true), "repair truncated v3 seal")
+  debug_assert(st.fast_path_hit_count == hits0 + 1, "Layer B must exit fast path on truncated v3 seal")
+  builders_search::unmark_sidecar_verified(gen2_path)
+  debug_assert(builders_search::try_verify_jobs_sidecar_seal_res(gen2_path, gen2_fid) is Ok(true), "repaired v3 seal valid")
+
+  // Delete marker row without changing epoch, schema_version, MAX(rowid), or anchor.
+  let tok_before = match builders_search::read_jobs_started_at_installed_token(db) { Ok(Some(t)) => t; _ => panic("tok_before") }
+  debug_assert(db.exec("DELETE FROM search_jobs_sidecar_started_at_installed WHERE id = 1").is_ok(), "delete marker row")
+  let _ = b.step_jobs_search_sidecar(db, st)
+  debug_assert(st.fast_path_hit_count == hits0 + 1, "Layer B fast path must NOT hit after marker deletion")
+  let tok_after = match builders_search::read_jobs_started_at_installed_token(db) { Ok(Some(t)) => t; _ => panic("tok_after") }
+  debug_assert(tok_after != tok_before, "missing marker row triggers ensure and rotates token")
+
+  b.stop()
+  db.close()
+  rijl_cleanup(dir)
+}

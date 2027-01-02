@@ -66,3 +66,12 @@ fn moving_icon_way(of : invar_icons::Icon) -> Option[(Double, Double, Double)] {
 fn moving_icon_at(k : Double, turns : Double) -> Double {
   if turns >= 1.0 { k } else if k < turns { k / turns } else { (1.0 - k) / (1.0 - turns) }
 }
+
+///|
+/// Invar's own vector glyph `icon` drawn at `size` with `IconStyle::Invar` and `tint`.
+pub fn invar_glyph_node(parent : view::View, icon : invar_icons::Icon, size : Double, tint : () -> Int64, loc~ : String = "") -> view::View {
+  let glyph = desktop_ui::AnimatedGlyph(parent, name=icon, size~, ink_by=tint, progress=fn() { 0.0 }, style=desktop_tokens::IconStyle::Invar)
+  glyph
+  .width(.Is(Some(size)), loc~)
+  .height(.Is(Some(size)), loc~)
+}

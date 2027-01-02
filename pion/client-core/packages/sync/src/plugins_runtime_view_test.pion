@@ -37,7 +37,7 @@ fn prv_read_with(id : String, manifest : String, granted : String, state~ : Stri
   }
   let states : Map[String, (String, String)] = Map::new()
   states.set(e.id, (state, ""))
-  PluginsRead::{ registry, head_ok: true, states, quarantines: Map::new(), api_issues }
+  PluginsRead::{ registry, head_ok: true, states, quarantines: Map::new(), api_issues, connect_api_issues: Map::new() }
 }
 
 fn prv_manifest(provider_fields : String, kind~ : String = "runtime") -> String {
@@ -83,7 +83,7 @@ test "plugin_runtime_of matches proto::parse_manifest for all 3 repo runtime man
     prv_must(got.capabilities.items.to_array() == want.capabilities, tc.0 + " capabilities mismatch")
 
     let read = prv_read_with(parsed.id, tc.1, PRV_GRANTED)
-    let lv = plugins_value("st-example", read, PRV_VIEWER, 0L)
+    let lv = plp_eval_plugins_page("st-example", read, PRV_VIEWER, 0L)
     let iv = match plugin_value("st-example", read, PRV_VIEWER, parsed.id) {
       Some(v) => v
       None => panic(tc.0 + " plugin_value returned None")
@@ -179,7 +179,7 @@ test "plugins_read_of extracts first provider apiIssue code onto PluginRuntime" 
     None => panic("expected PluginsRead")
   }
   prv_must(read.api_issues.get(e.id) == Some("api_alpha_disabled"), "first provider apiIssue picked")
-  let list_v = plugins_value("st-example", read, PRV_VIEWER, 0L)
+  let list_v = plp_eval_plugins_page("st-example", read, PRV_VIEWER, 0L)
   let item_v = match plugin_value("st-example", read, PRV_VIEWER, e.id) {
     Some(v) => v
     None => panic("expected PluginView")
@@ -190,4 +190,145 @@ test "plugins_read_of extracts first provider apiIssue code onto PluginRuntime" 
   prv_must(present::conforms_shape("PluginView", iv_j), "PluginView conforms with apiIssue")
   let api_issue = match item_v.runtime { Some(r) => r.api_issue; None => None }
   prv_must(api_issue == Some("api_alpha_disabled"), "PluginView runtime.apiIssue set")
+}
+
+let PRV_REAL_DISCORD_CONNECT : String =
+"{\"schema\":1,\"id\":\"monoid.connect.discord\",\"version\":\"0.2.0\",\"name\":\"Discord connect\",\"summary\":\"Bridges chats to Discord channels over Gateway WebSocket v10 and REST API v10.\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"connect\":\"v1.0\"},\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"02e47b8e5850b007a54d3c6d718c0b27b84709dd9cffbd5add850f699c32b966\",\"profile\":\"core1+bulk+signext\"},\"contributes\":{\"connect\":{\"kind\":\"discord\",\"identityMode\":\"claimed\",\"label\":\"Discord\",\"transports\":[\"ws\"],\"capabilities\":[\"threads\",\"reply_to\",\"cards.options\",\"cards.close\",\"edit\",\"delete\",\"typing\",\"verify\"]}},\"capabilities\":{\"http\":{\"outbound\":[\"https://discord.com/api/v10/channels/*\",\"https://discord.com/api/v10/interactions/*\",\"https://discord.com/api/v10/users/@me\"],\"allowPrivateIp\":false},\"ws\":{\"outbound\":[\"wss://gateway.discord.gg/\"],\"allowPrivateIp\":false},\"identityClaim\":true,\"secrets\":[{\"key\":\"bot_token\",\"label\":\"Discord bot token\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"discord.com\",\"gateway.discord.gg\"],\"header\":\"Authorization\",\"prefix\":\"Bot \"}}]},\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":32000000,\"maxAsyncSteps\":12,\"maxConcurrentOps\":4}}"
+
+let PRV_CONNECT_CLAIMED_GRANT : String =
+"[{\"key\":\"connect.identity_claim\",\"params\":[\"discord\"]},{\"key\":\"net.http\",\"params\":[\"https://discord.com/api/v10/channels/*\",\"https://discord.com/api/v10/interactions/*\",\"https://discord.com/api/v10/users/@me\"]},{\"key\":\"net.ws\",\"params\":[\"wss://gateway.discord.gg/\"]},{\"key\":\"secret.inject\",\"params\":[\"bot_token\",\"Discord bot token\",\"discord.com,gateway.discord.gg\"]}]"
+
+test "plugin_connect_of matches connect_discord manifest, enforces identityMode grants, and omits secret values" {
+  let c = match plugin_connect_of(PRV_REAL_DISCORD_CONNECT, PRV_CONNECT_CLAIMED_GRANT) {
+    Some(x) => x
+    None => panic("expected Some(TypedPluginConnect)")
+  }
+  prv_must(c.kind == "discord", "kind discord")
+  prv_must(c.label == Some("Discord"), "label Discord")
+  prv_must(c.identity_mode == "claimed", "identityMode claimed")
+  prv_must(c.transports.items.to_array() == ["ws"], "transports ws")
+  prv_must(c.supports_verify == Some(true), "v1.0 + verify sets supports_verify=true")
+  prv_must(c.secrets.items.length() == 1 && c.secrets.items[0].key == "bot_token" && c.secrets.items[0].label == "Discord bot token", "secret key+label only")
+  // Missing verify capability or v1alpha1 must report supports_verify=false.
+  let no_verify_manifest = "{\"schema\":1,\"id\":\"monoid.connect.discord\",\"version\":\"0.2.0\",\"name\":\"Discord connect\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"connect\":\"v1.0\"},\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"02e47b8e5850b007a54d3c6d718c0b27b84709dd9cffbd5add850f699c32b966\"},\"contributes\":{\"connect\":{\"kind\":\"discord\",\"identityMode\":\"claimed\",\"label\":\"Discord\",\"transports\":[\"ws\"],\"capabilities\":[\"threads\"]}},\"capabilities\":{\"ws\":{\"outbound\":[\"wss://gateway.discord.gg/\"]},\"identityClaim\":true}}"
+  match plugin_connect_of(no_verify_manifest, PRV_CONNECT_CLAIMED_GRANT) {
+    Some(nv) => prv_must(nv.supports_verify == Some(false), "missing verify capability sets supports_verify=false")
+    None => panic("expected Some for v1.0 without verify")
+  }
+  let v1_manifest = "{\"schema\":1,\"id\":\"monoid.connect.discord\",\"version\":\"0.2.0\",\"name\":\"Discord connect\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"connect\":\"v1alpha1\"},\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"02e47b8e5850b007a54d3c6d718c0b27b84709dd9cffbd5add850f699c32b966\"},\"contributes\":{\"connect\":{\"kind\":\"discord\",\"identityMode\":\"claimed\",\"label\":\"Discord\",\"transports\":[\"ws\"],\"capabilities\":[\"verify\"]}},\"capabilities\":{\"ws\":{\"outbound\":[\"wss://gateway.discord.gg/\"]},\"identityClaim\":true}}"
+  match plugin_connect_of(v1_manifest, PRV_CONNECT_CLAIMED_GRANT) {
+    Some(v1) => prv_must(v1.supports_verify == Some(false), "v1alpha1 even with verify sets supports_verify=false")
+    None => panic("expected Some for v1alpha1")
+  }
+  // Ungranted or wrong identityMode grant must return None.
+  prv_must(plugin_connect_of(PRV_REAL_DISCORD_CONNECT, "[]").is_none(), "ungranted connect rejected")
+  prv_must(plugin_connect_of(PRV_REAL_DISCORD_CONNECT, "[{\"key\":\"connect\",\"params\":[]}]").is_none(), "wrong connect grant rejected")
+
+  // apiIssue with path containing "connect" is extracted onto connect.apiIssue and conforms to PluginView / PluginsView.
+  let e = reg::InstalledPlugin::{
+    id: "monoid.connect.discord",
+    version: "0.2.0",
+    manifest_json: PRV_REAL_DISCORD_CONNECT,
+    manifest_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+    wasm_sha256: "02e47b8e5850b007a54d3c6d718c0b27b84709dd9cffbd5add850f699c32b966",
+    wasm_size: 128L,
+    tier: proto::Tier::Tier3Privileged,
+    granted_caps: PRV_CONNECT_CLAIMED_GRANT,
+    enabled: true,
+    installed_by: "sub-lin",
+    installed_epoch: 1L,
+    approval_sig: None,
+  }
+  let registry = reg::PluginRegistry::{ schema: 1L, workspace: "ws-example", epoch: 1L, entries: [e], head_sig: None }
+  let answer = base_codec::json_obj([
+    ("registry", base_codec::json_str(reg::canonical_json(registry))),
+    ("headOk", base_codec::json_bool(true)),
+    ("plugins", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str(e.id)),
+        ("state", base_codec::json_str("ready")),
+        ("why", base_codec::json_str("")),
+        ("apiIssues", base_codec::json_arr([
+          base_codec::json_obj([("path", base_codec::json_str("apiVersions.connect")), ("code", base_codec::json_str("api_alpha_disabled")), ("message", base_codec::json_str("off"))]),
+        ])),
+      ]),
+    ])),
+  ])
+  let read = match plugins_read_of(answer, "ws-example") {
+    Some(r) => r
+    None => panic("expected PluginsRead for discord")
+  }
+  prv_must(read.connect_api_issues.get(e.id) == Some("api_alpha_disabled"), "connect apiIssue extracted")
+  let list_v = plp_eval_plugins_page("st-example", read, PRV_VIEWER, 0L)
+  let item_v = match plugin_value("st-example", read, PRV_VIEWER, e.id) { Some(v) => v; None => panic("expected PluginView") }
+  let lv_j = match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Plugins(list_v)).1) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad list json") }
+  let iv_j = match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Plugin(item_v)).1) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad item json") }
+  prv_must(present::conforms_shape("PluginsView", lv_j), "PluginsView conforms with connect")
+  prv_must(present::conforms_shape("PluginView", iv_j), "PluginView conforms with connect")
+  let c_issue = match item_v.connect { Some(cc) => cc.api_issue; None => None }
+  prv_must(c_issue == Some("api_alpha_disabled"), "PluginView connect.apiIssue set")
+}
+
+test "plugin_value appends json_body path and jsonField to secret.inject permission while keeping header/url_path 3-tuple" {
+  let jb_manifest = "{\"schema\":1,\"id\":\"dev.example.jb\",\"version\":\"0.1.0\",\"name\":\"JB\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"connect\":\"v1.0\"},\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"02e47b8e5850b007a54d3c6d718c0b27b84709dd9cffbd5add850f699c32b966\",\"profile\":\"core1+bulk+signext\"},\"contributes\":{\"connect\":{\"kind\":\"custom\",\"identityMode\":\"external\",\"label\":\"Custom\",\"transports\":[\"http_poll\"],\"capabilities\":[\"verify\"]}},\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"],\"allowPrivateIp\":false},\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\",\"path\":\"/auth/token\",\"jsonField\":\"app_secret\"}},{\"key\":\"hdr_token\",\"label\":\"Header Token\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"api.example.com\"],\"header\":\"Authorization\",\"prefix\":\"Bearer \"}},{\"key\":\"path_token\",\"label\":\"Path Token\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"url_path\"}}]},\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":32000000,\"maxAsyncSteps\":12,\"maxConcurrentOps\":4}}"
+  let jb_grants = "[{\"key\":\"connect\",\"params\":[\"custom\"]},{\"key\":\"net.http\",\"params\":[\"https://api.example.com/*\"]},{\"key\":\"secret.inject\",\"params\":[\"app_secret\",\"App Secret\",\"api.example.com\"]},{\"key\":\"secret.inject\",\"params\":[\"hdr_token\",\"Header Token\",\"api.example.com\"]},{\"key\":\"secret.inject\",\"params\":[\"path_token\",\"Path Token\",\"api.example.com\"]}]"
+  let e = reg::InstalledPlugin::{
+    id: "dev.example.jb",
+    version: "0.1.0",
+    manifest_json: jb_manifest,
+    manifest_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+    wasm_sha256: "02e47b8e5850b007a54d3c6d718c0b27b84709dd9cffbd5add850f699c32b966",
+    wasm_size: 128L,
+    tier: proto::Tier::Tier2Networked,
+    granted_caps: jb_grants,
+    enabled: true,
+    installed_by: "sub-lin",
+    installed_epoch: 1L,
+    approval_sig: None,
+  }
+  let registry = reg::PluginRegistry::{ schema: 1L, workspace: "ws-example", epoch: 1L, entries: [e], head_sig: None }
+  let answer = base_codec::json_obj([
+    ("registry", base_codec::json_str(reg::canonical_json(registry))),
+    ("headOk", base_codec::json_bool(true)),
+    ("plugins", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str(e.id)),
+        ("state", base_codec::json_str("ready")),
+        ("why", base_codec::json_str("")),
+      ]),
+    ])),
+  ])
+  let read = match plugins_read_of(answer, "ws-example") {
+    Some(r) => r
+    None => panic("expected PluginsRead for jb")
+  }
+  let item_v = match plugin_value("st-example", read, PRV_VIEWER, e.id) {
+    Some(v) => v
+    None => panic("expected PluginView for jb")
+  }
+  let iv_j = match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Plugin(item_v)).1) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad jb item json")
+  }
+  prv_must(present::conforms_shape("PluginView", iv_j), "PluginView conforms with json_body secret.inject params")
+  let mut saw_jb = false
+  let mut saw_hdr = false
+  let mut saw_path = false
+  for perm in item_v.permissions.items {
+    if perm.key == "secret.inject" {
+      let ps = perm.params.items.to_array()
+      if ps.length() > 0 && ps[0] == "app_secret" {
+        saw_jb = true
+        prv_must(ps == ["app_secret", "App Secret", "api.example.com", "/auth/token", "app_secret"], "json_body secret.inject appends path and jsonField")
+      } else if ps.length() > 0 && ps[0] == "hdr_token" {
+        saw_hdr = true
+        prv_must(ps == ["hdr_token", "Header Token", "api.example.com"], "header secret.inject keeps 3-tuple")
+      } else if ps.length() > 0 && ps[0] == "path_token" {
+        saw_path = true
+        prv_must(ps == ["path_token", "Path Token", "api.example.com"], "url_path secret.inject keeps 3-tuple")
+      }
+    }
+  }
+  prv_must(saw_jb && saw_hdr && saw_path, "saw all three secret.inject permissions")
+  prv_must(e.granted_caps == jb_grants, "granted_caps remains frozen 3-tuple")
 }

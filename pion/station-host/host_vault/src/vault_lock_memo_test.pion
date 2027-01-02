@@ -1,0 +1,155 @@
+// Deterministic unit tests for per-handover `memoize_lock_for` caching in `host_vault/src/handover.pion`.
+import "base_codec"
+import "lock"
+import "sql_db"
+
+fn vlm_must(ok : Bool, msg : String) -> Unit { if !ok { panic(msg) } }
+
+fn vlm_lock_state(ws : String) -> lock::LockState {
+  station_cloud::personal_vault_lock(ws, station_cloud::PersonalLockSources::empty())
+}
+
+fn vlm_held_json(ws : String, id : String, session : String, now : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("request", base_codec::json_obj([
+      ("ws", base_codec::json_str(ws)),
+      ("id", base_codec::json_str(id)),
+      ("vault", base_codec::json_str("v1")),
+      ("item", base_codec::json_str("item1")),
+      ("session", base_codec::json_str(session)),
+      ("mode", base_codec::json_str("env")),
+    ])),
+    ("grant", base_codec::json_obj([
+      ("at", base_codec::json_int64(now - 10L)),
+      ("exp", base_codec::json_int64(now + 600L)),
+    ])),
+    ("secret", base_codec::json_obj([
+      ("kind", base_codec::json_str("token")),
+      ("fields", base_codec::json_obj([("value", base_codec::json_str("sk-test"))])),
+    ])),
+    ("until", base_codec::json_int64(now + 600L)),
+    ("uses", base_codec::json_int(0)),
+    ("signer", base_codec::json_obj([
+      ("sub", base_codec::json_str("u1")),
+      ("device", base_codec::json_str("d1")),
+      ("signKey", base_codec::json_str("k1")),
+    ])),
+  ])
+}
+
+test "vault handover: memoize_lock_for caches Some and None per workspace" {
+  let calls : Map[String, Int] = Map::new()
+  let cached = memoize_lock_for(fn(ws : String) -> Option[lock::LockState] {
+    calls.set(ws, calls.get(ws).unwrap_or(0) + 1)
+    if ws == "ws_missing" { None } else { Some(vlm_lock_state(ws)) }
+  })
+
+  vlm_must(cached("ws_a") is Some(l) && l.ws == "ws_a", "first ws_a fetched")
+  vlm_must(cached("ws_a") is Some(l) && l.ws == "ws_a", "second ws_a hit cache")
+  vlm_must(cached("ws_missing") is None, "first ws_missing fetched")
+  vlm_must(cached("ws_missing") is None, "second ws_missing hit negative cache")
+  vlm_must(cached("ws_b") is Some(l) && l.ws == "ws_b", "ws_b fetched independently")
+  vlm_must(calls.get("ws_a") == Some(1), "ws_a called once: " + calls.get("ws_a").unwrap_or(0).to_string())
+  vlm_must(calls.get("ws_missing") == Some(1), "ws_missing called once: " + calls.get("ws_missing").unwrap_or(0).to_string())
+  vlm_must(calls.get("ws_b") == Some(1), "ws_b called once: " + calls.get("ws_b").unwrap_or(0).to_string())
+}
+
+test "vault handover: carry_json and reconcile_carried_saves_with_retry call vault_lock once per workspace" (w : World) {
+  let (dir, db_path) = p3_wal_dir("vlm")
+  let db = match sql_db::Db::create(db_path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  vlm_must(db.exec(schema()).is_ok(), "vault schema")
+  vlm_must(db.exec("CREATE TABLE sessions(key TEXT PRIMARY KEY,ws TEXT,token TEXT,created_by TEXT,archived_at INTEGER)").is_ok(), "sessions table")
+  vlm_must(db.exec("INSERT INTO sessions VALUES('s1','ws1','tok1','alice@example.test',NULL), ('s2','ws2','tok2','alice@example.test',NULL)").is_ok(), "sessions rows")
+  let req_body = base_codec::json_stringify(base_codec::json_obj([
+    ("owner", base_codec::json_str("alice@example.test")),
+    ("save", base_codec::json_obj([("item", base_codec::json_str("tok"))])),
+  ]))
+  vlm_must(db.run("INSERT INTO vault_requests(ws,id,session,status,body) VALUES('ws1','r1','s1','pending',?), ('ws1','r2','s1','pending',?), ('ws2','r3','s2','pending',?)", [text(req_body), text(req_body), text(req_body)]).is_ok(), "pending saves")
+
+  let opened : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(4)
+  let reads = match opened { Ok(m) => m; Err(e) => panic(e) }
+  let actor = VaultActor::{
+    reads,
+    path: db_path,
+    stop: host_runtime::CancelToken::new(),
+    held: Mutex::new(HeldLeases::new()),
+    unsaved: Mutex::new(Map::new()),
+    browser_changes: Mutex::new(Map::new()),
+    request_changes: Mutex::new(Map::new()),
+    card_outbox_dirty: AtomicInt::new(0),
+    handover: VaultHandover::new(previous_gone=false, settled=false),
+  }
+
+  let now = clock_now_ms(w) / 1000L
+  let carried = base_codec::json_obj([
+    ("keeper", base_codec::json_obj([
+      ("boxes", base_codec::json_arr([])),
+      ("held", base_codec::json_arr([
+        vlm_held_json("ws1", "g1", "s1", now),
+        vlm_held_json("ws1", "g2", "s1", now),
+        vlm_held_json("ws1", "g3", "s2", now),
+        vlm_held_json("ws2", "g4", "s2", now),
+      ])),
+    ])),
+    ("unsaved", base_codec::json_arr([
+      base_codec::json_arr([base_codec::json_str("r1"), base_codec::json_obj([("value", base_codec::json_str("a"))]), base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str("ws1")), ("owner", base_codec::json_str("alice@example.test"))])])]),
+      base_codec::json_arr([base_codec::json_str("r2"), base_codec::json_obj([("value", base_codec::json_str("b"))]), base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str("ws1")), ("owner", base_codec::json_str("alice@example.test"))])])]),
+      base_codec::json_arr([base_codec::json_str("r3"), base_codec::json_obj([("value", base_codec::json_str("c"))]), base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str("ws2")), ("owner", base_codec::json_str("alice@example.test"))])])]),
+    ])),
+  ])
+
+  let raw_carry_calls : Map[String, Int] = Map::new()
+  let raw_carry_lock = fn(ws : String) -> Option[lock::LockState] {
+    raw_carry_calls.set(ws, raw_carry_calls.get(ws).unwrap_or(0) + 1)
+    Some(vlm_lock_state(ws))
+  }
+  actor.carry_json(carried, raw_carry_lock, now)
+  vlm_must(raw_carry_calls.get("ws1") == Some(3), "unmemoized carry_json ws1 called 3 times: " + raw_carry_calls.get("ws1").unwrap_or(0).to_string())
+
+  let carry_calls : Map[String, Int] = Map::new()
+  let carry_lock = memoize_lock_for(fn(ws : String) -> Option[lock::LockState] {
+    carry_calls.set(ws, carry_calls.get(ws).unwrap_or(0) + 1)
+    Some(vlm_lock_state(ws))
+  })
+  actor.carry_json(carried, carry_lock, now)
+  vlm_must(carry_calls.get("ws1") == Some(1), "carry_json ws1 called once: " + carry_calls.get("ws1").unwrap_or(0).to_string())
+  vlm_must(carry_calls.get("ws2") == Some(1), "carry_json ws2 called once: " + carry_calls.get("ws2").unwrap_or(0).to_string())
+
+  actor.mark_previous_gone()
+  let raw_rec_calls : Map[String, Int] = Map::new()
+  let raw_rec_lock = fn(ws : String) -> Option[lock::LockState] {
+    raw_rec_calls.set(ws, raw_rec_calls.get(ws).unwrap_or(0) + 1)
+    Some(vlm_lock_state(ws))
+  }
+  let _ = actor.reconcile_carried_saves_with_retry(db, raw_rec_lock, fn(_) {})
+  vlm_must(raw_rec_calls.get("ws1") == Some(2), "unmemoized reconcile ws1 called 2 times: " + raw_rec_calls.get("ws1").unwrap_or(0).to_string())
+
+  let opened2 : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(4)
+  let reads2 = match opened2 { Ok(m) => m; Err(e) => panic(e) }
+  let actor2 = VaultActor::{
+    reads: reads2,
+    path: db_path,
+    stop: host_runtime::CancelToken::new(),
+    held: Mutex::new(HeldLeases::new()),
+    unsaved: Mutex::new(Map::new()),
+    browser_changes: Mutex::new(Map::new()),
+    request_changes: Mutex::new(Map::new()),
+    card_outbox_dirty: AtomicInt::new(0),
+    handover: VaultHandover::new(previous_gone=false, settled=false),
+  }
+  let rec_calls : Map[String, Int] = Map::new()
+  let rec_lock = memoize_lock_for(fn(ws : String) -> Option[lock::LockState] {
+    rec_calls.set(ws, rec_calls.get(ws).unwrap_or(0) + 1)
+    Some(vlm_lock_state(ws))
+  })
+  actor2.carry_json(carried, memoize_lock_for(fn(ws : String) -> Option[lock::LockState] { Some(vlm_lock_state(ws)) }), now)
+  actor2.mark_previous_gone()
+  let _ = actor2.reconcile_carried_saves_with_retry(db, rec_lock, fn(_) {})
+  vlm_must(rec_calls.get("ws1") == Some(1), "reconcile ws1 called once: " + rec_calls.get("ws1").unwrap_or(0).to_string())
+  vlm_must(rec_calls.get("ws2") == Some(1), "reconcile ws2 called once: " + rec_calls.get("ws2").unwrap_or(0).to_string())
+
+  reads.release(w)
+  reads2.release(w)
+  db.close()
+  p3_wal_cleanup(dir, db_path)
+}

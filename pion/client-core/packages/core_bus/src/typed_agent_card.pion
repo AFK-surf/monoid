@@ -61,6 +61,7 @@ pub struct TypedAgentCardView {
   pub cache : Option[TypedCardMeter]
   pub context : Option[TypedCardMeter]
   pub jobs : Option[String]
+  pub now : Option[TypedActivityNow]
   #json(default = Rows::of([]))
   pub latest : Rows[TypedCardLine]
   #json(default = Rows::of([]))
@@ -78,7 +79,7 @@ pub struct TypedAgentCardView {
 
 pub fn TypedAgentCardView::empty() -> TypedAgentCardView {
   TypedAgentCardView::{
-    work: None, cost: None, tokens: None, cache: None, context: None, jobs: None,
+    work: None, cost: None, tokens: None, cache: None, context: None, jobs: None, now: None,
     latest: Rows::of([]), attention: Rows::of([]), tasks: Rows::of([]), plan: Rows::of([]),
     plan_text: None, work_line: None, work_mark: None, work_mark_short: None, work_mark_count: None,
   }

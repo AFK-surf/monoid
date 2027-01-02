@@ -53,7 +53,7 @@ fn colab_reap_patrol(data : String, error : (String) -> Unit) -> host_upkeep::Co
   }
 }
 
-fn with_actors(w : World, data : String, app : String, assets : String, id : String, stop : host_runtime::CancelToken, handover : AtomicInt, use : (Actors) -> Unit, previous_gone : Bool = true, vault_settled : Bool = true) -> Result[Unit,String] {
+fn with_actors(w : World, data : String, app : String, assets : String, id : String, stop : host_runtime::CancelToken, handover : AtomicInt, use : (Actors) -> Unit, previous_gone : Bool = true, vault_settled : Bool = true, defer_recovery~ : Bool = false) -> Result[Unit,String] {
   let path = data + "/stillfail.db"
   let home_ws = home_workspace_id(w, data)
   let farview = env_get(w, "STILLFAIL_FARVIEW_BIN").unwrap_or("")
@@ -100,7 +100,7 @@ fn with_actors(w : World, data : String, app : String, assets : String, id : Str
               served = host_connects::with_connects(w,data,farview,fn(connects : host_connects::ConnectsHandle) -> Unit {
                 use(Actors::{vault:v,upkeep:h,devices:devices,connects:connects,node_lock:node_lock})
               },stop=stop,app=app,vault=Some(vault),handover=handover,ensure_node_ch=Some(ensure_node_ch))
-            },previous_gone=previous_gone,settled=vault_settled)
+            },previous_gone=previous_gone,settled=vault_settled,defer_recovery=defer_recovery)
             ensure_node_ch.close()
             devices.stop()
             h.stop()
@@ -118,7 +118,7 @@ fn with_actors(w : World, data : String, app : String, assets : String, id : Str
 // `with_actors` for a body that starts threads in the caller's `loose` scope (which a closure passed into `with_actors`
 // cannot capture): the actors run on a thread of their own scope while `use` runs here with `loose`, and stop once `use`
 // returns.
-fn with_actors_in(w : World, loose : Scope, data : String, app : String, assets : String, id : String, stop : host_runtime::CancelToken, handover : AtomicInt, use : (Scope, Actors) -> Unit, previous_gone : Bool = true, vault_settled : Bool = true) -> Result[Unit,String] {
+fn with_actors_in(w : World, loose : Scope, data : String, app : String, assets : String, id : String, stop : host_runtime::CancelToken, handover : AtomicInt, use : (Scope, Actors) -> Unit, previous_gone : Bool = true, vault_settled : Bool = true, defer_recovery~ : Bool = false) -> Result[Unit,String] {
   let opened : Channel[Actors] = Channel::new(1)
   let over : Channel[Unit] = Channel::new(1)
   let ended : Channel[Result[Unit,String]] = Channel::new(1)
@@ -127,7 +127,7 @@ fn with_actors_in(w : World, loose : Scope, data : String, app : String, assets 
       let ran = with_actors(w, data, app, assets, id, stop, handover, fn(actors : Actors) -> Unit {
         let _ = opened.send(move actors)
         let _ = over.recv()
-      }, previous_gone=previous_gone, vault_settled=vault_settled)
+      }, previous_gone=previous_gone, vault_settled=vault_settled, defer_recovery=defer_recovery)
       opened.close()
       let _ = ended.send(ran)
     })

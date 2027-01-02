@@ -62,6 +62,11 @@ pub struct DesktopFrames {
   nonblock_read : Bool
   made : ScreenMade
   lasting : Option[DesktopLasting]
+  /// Keys a simulator write cut short pressed and could not let go (their lifts failed too), in the order pressed.
+  unreleased : Array[Int]
+  /// A simulator view whose Helper says back fences (its info's `fence`), and how many were sent (simulator_fence.pion).
+  mut fence_ok : Bool
+  mut fences : Int
 }
 
 pub fn DesktopFrames::release_target(self : DesktopFrames) -> ScreenReleaseTarget {
@@ -214,6 +219,7 @@ fn DesktopFrames::metadata(self : DesktopFrames, bytes : Bytes) -> Result[Unit,S
   }
   self.made.heard(doc,self.codec)
   if let Some(regions) = station_common::json_bool_field(doc,"regions") { self.viewport.regions = regions }
+  if let Some(fence) = station_common::json_bool_field(doc,"fence") { self.fence_ok = fence }
   if self.wire is Helper { self.viewport.update_windows(doc) }
   match self.wire {
     LinuxPortal if kind == "ready" && !self.started => {
@@ -427,27 +433,98 @@ fn linux_portal_events(held : Map[Int,Bool], portal : base_codec::Json) -> Array
 }
 
 pub fn DesktopFrames::input(self : DesktopFrames, mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json) -> Result[Unit,String] {
+  match self.input_count(mac,linux,portal) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e)
+  }
+}
+
+/// A held input's release: as `input`, but a touch screen's converter that never saw its press still lifts the finger,
+/// and a release that writes nothing is an error, never a release done (screen_views.pion `drain_input_gate_locked`
+/// counts a hold let go by what this answers).
+pub fn DesktopFrames::release_input(self : DesktopFrames, mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json) -> Result[Unit,String] {
+  match self.input_count(mac,linux,portal,release=true) {
+    Ok(0) if tab_string(portal,"t") == "pointer" && self.wire is Simulator(_) => Err("the simulator took no release for a held touch, so it was not sent")
+    Ok(_) => Ok(())
+    Err(e) => Err(e)
+  }
+}
+
+/// The releases (mac, linux, portal) of the keys a cut-short simulator write left down, taken once: the screen's held
+/// inputs keep them until a view lets them go (`SimulatorInput::convert` lifts a release's `usage` as it is).
+pub fn DesktopFrames::take_unreleased(self : DesktopFrames) -> Array[(String,String,String)] {
+  let out : Array[(String,String,String)] = []
+  for u in self.unreleased {
+    out.push(("null","null",base_codec::json_stringify(base_codec::json_obj([input_word("t","key"),input_word("kind","up"),input_int("usage",u)]))))
+  }
+  self.unreleased.clear()
+  out
+}
+
+/// `input`, answering how many packets were written: none where the wire takes nothing for it (a touch screen's
+/// pointer moving with no finger down). An error is a write begun: what it sent of itself is not known.
+pub fn DesktopFrames::input_count(self : DesktopFrames, mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json, release~ : Bool = false) -> Result[Int,String] {
   match self.wire {
-    Helper => self.write(screen_packet(3,base_codec::json_stringify(mac)))
-    Simulator(input) => {
-      for op in input.convert(portal) { self.write(screen_packet(3,base_codec::json_stringify(op)))? }
-      Ok(())
+    Helper => {
+      self.write(screen_packet(3,base_codec::json_stringify(mac)))?
+      Ok(1)
     }
+    Simulator(input) => simulator_write(self.write,input.convert(portal,release=release),stuck=Some(self.unreleased))
     LinuxNative => {
-      for op in linux_native_ops(self.linux_keys,linux,portal) { self.write(screen_packet(3,base_codec::json_stringify(op)))? }
-      Ok(())
+      let ops = linux_native_ops(self.linux_keys,linux,portal)
+      for op in ops { self.write(screen_packet(3,base_codec::json_stringify(op)))? }
+      Ok(ops.length())
     }
     WinNative(win) => {
-      for op in win.convert(portal,mac) { self.write(screen_packet(3,base_codec::json_stringify(op)))? }
-      Ok(())
+      let ops = win.convert(portal,mac)
+      for op in ops { self.write(screen_packet(3,base_codec::json_stringify(op)))? }
+      Ok(ops.length())
     }
     LinuxPortal => {
-      for ev in linux_portal_events(self.linux_keys,portal) {
+      let events = linux_portal_events(self.linux_keys,portal)
+      for ev in events {
         self.write(base_codec::json_stringify(base_codec::json_obj([("op",base_codec::json_str("input")),("event",ev)]))+"\n")?
       }
-      Ok(())
+      Ok(events.length())
     }
   }
+}
+
+/// Writes a simulator's ops in order. A write that fails lets go, as far as the wire still takes it, of every key this
+/// batch pressed and had not let go (a typed capital's shift, a key round its modifiers), so a batch cut short leaves no
+/// key held on the device that nothing here knows of; one whose lift fails too goes in `stuck`, for the screen's held
+/// inputs to let go through the next view (`take_unreleased`).
+fn simulator_write(write : (String) -> Result[Unit,String], ops : Array[base_codec::Json], stuck~ : Option[Array[Int]] = None) -> Result[Int,String] {
+  let down : Array[Int] = []
+  for op in ops {
+    let is_key = tab_string(op,"op") == "key"
+    let usage = station_common::json_int_field(op,"usage").unwrap_or(0)
+    match write(screen_packet(3,base_codec::json_stringify(op))) {
+      Ok(_) => ()
+      Err(e) => {
+        // (the failed one itself may have gone out: a press is let go too)
+        if is_key && tab_string(op,"type") == "down" && !down.contains(usage) { down.push(usage) }
+        let failed : Array[Int] = []
+        while down.pop() is Some(held) {
+          if write(screen_packet(3,base_codec::json_stringify(simulator_key(false,held)))).is_err() { failed.push(held) }
+        }
+        if let Some(keep) = stuck {
+          while failed.pop() is Some(u) { if !keep.contains(u) { keep.push(u) } }
+        }
+        return Err(e)
+      }
+    }
+    if is_key {
+      if tab_string(op,"type") == "down" { if !down.contains(usage) { down.push(usage) } }
+      else {
+        let kept : Array[Int] = []
+        for u in down { if u != usage { kept.push(u) } }
+        down.clear()
+        for u in kept { down.push(u) }
+      }
+    }
+  }
+  Ok(ops.length())
 }
 
 fn desktop_pipe(stop : host_runtime::CancelToken, wire : DesktopWire, options : DesktopVideoOptions, codec : String, read : (Int) -> Result[Option[Bytes],String], write : (String) -> Result[Unit,String], lang : station_ops::Lang = station_ops::Lang::En, made~ : Option[ScreenMade] = None) -> DesktopFrames {
@@ -457,12 +534,20 @@ fn desktop_pipe(stop : host_runtime::CancelToken, wire : DesktopWire, options : 
   let cursor = DesktopCursor::new(options.binary_cursor,options.custom_cursor)
   let mic = if native_helper && !options.peek { Some(DesktopMic::new()) } else { None }
   let pads = if native_helper && !options.peek { Some(DesktopPads::new()) } else { None }
-  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,released:false,last_jpeg:Bytes::new(0),last_ts:0L,lang,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads,linux_keys:Map::new(),x11_releaser:None,on_close:None,source_fd:-1,nonblock_read:false,made:match made { Some(m) => m; None => desktop_made(wire) },lasting:None}
+  DesktopFrames::{wire,read,write,stop,options,header:Bytes::new(5),buffer:Bytes::new(0),at:0,pending:None,filled:0,codec,config:"",width:0,height:0,started:false,asked:false,closed:false,released:false,last_jpeg:Bytes::new(0),last_ts:0L,lang,audio,clipboard,cursor,mic,linux_mic:None,pointer_lock:false,viewport:DesktopViewport::new(),pads,linux_keys:Map::new(),x11_releaser:None,on_close:None,source_fd:-1,nonblock_read:false,made:match made { Some(m) => m; None => desktop_made(wire) },lasting:None,unreleased:[],fence_ok:false,fences:0}
+}
+
+/// The longest side of an agent's screenshot (`computer`), whichever screen it is of: a desktop's and a simulator's alike,
+/// so a picture's pixels, and what the agent is charged to read them, do not depend on the screen.
+let AGENT_PICTURE_MAX : Int = 1280
+
+/// What an agent's screenshots are asked for: one JPEG picture at most `AGENT_PICTURE_MAX` a side.
+fn agent_picture_options() -> DesktopVideoOptions {
+  desktop_video_options(base_codec::json_obj([("codecs",base_codec::json_arr([base_codec::json_str("jpeg")])),input_int("maxWidth",AGENT_PICTURE_MAX),input_int("maxHeight",AGENT_PICTURE_MAX)]))
 }
 
 pub fn[T] with_desktop_frames(w : World, stop : host_runtime::CancelToken, helper : Option[DesktopHelper], data : String, assets : String, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
-  let options = desktop_video_options(base_codec::json_obj([("codecs",base_codec::json_arr([base_codec::json_str("jpeg")])),input_int("maxWidth",1280),input_int("maxHeight",1280)]))
-  with_desktop_video(w,stop,helper,data,assets,options,use,agent_view=true)
+  with_desktop_video(w,stop,helper,data,assets,agent_picture_options(),use,agent_view=true)
 }
 
 pub fn[T] with_desktop_video(w : World, stop : host_runtime::CancelToken, helper : Option[DesktopHelper], data : String, assets : String, options : DesktopVideoOptions, use : (DesktopFrames) -> Result[T,String], agent_view : Bool = false, words : Option[host_upkeep::Words] = None) -> Result[T,String] {
@@ -493,19 +578,20 @@ fn[T] with_mac_frames(w : World, stop : host_runtime::CancelToken, helper : Desk
   with_mac_helper_frames(w,stop,helper,options,codec,fields,Helper,use)
 }
 
-fn simulator_view_fields(options : DesktopVideoOptions, codec : String, token : String, udid : String) -> Array[(String,base_codec::Json)] {
+fn simulator_view_fields(options : DesktopVideoOptions, codec : String, token : String, udid : String, agent~ : Bool = false) -> Array[(String,base_codec::Json)] {
   let fields = options.fields(codec)
   fields.push(input_word("token",token))
   fields.push(input_word("op","simulator.view"))
   fields.push(input_word("udid",udid))
   fields.push(input_word("buttonEpoch",sim_button_epoch()))
+  if agent { fields.push(("fences",base_codec::json_bool(true))) }
   fields
 }
 
-fn[T] with_simulator_frames(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, device : SimulatorScreen, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
+fn[T] with_simulator_frames(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, options : DesktopVideoOptions, device : SimulatorScreen, use : (DesktopFrames) -> Result[T,String], agent~ : Bool = false) -> Result[T,String] {
   helper.ensure(w,stop)?
   let codec = options.choose(["h265","h264","jpeg"])?
-  let fields = simulator_view_fields(options,codec,helper.token()?,device.udid)
+  let fields = simulator_view_fields(options,codec,helper.token()?,device.udid,agent=agent)
   helper.asked_again(w,stop,0L,fn() -> Result[T,String] {
     let input = SimulatorInput::{edge:-1,held:0,temporary:Map::new()}
     with_mac_helper_frames(w,stop,helper,options,codec,fields,Simulator(input),use)
@@ -514,8 +600,7 @@ fn[T] with_simulator_frames(w : World, stop : host_runtime::CancelToken, helper 
 
 pub fn[T] with_simulator_pictures(w : World, stop : host_runtime::CancelToken, helper : Option[DesktopHelper], device : SimulatorScreen, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
   let helper = match helper { Some(helper) => helper; None => return Err("still.fail Helper is not installed on this Mac") }
-  let options = desktop_video_options(base_codec::json_obj([("codecs",base_codec::json_arr([base_codec::json_str("jpeg")])),input_int("maxWidth",4096),input_int("maxHeight",4096)]))
-  with_simulator_frames(w,stop,helper,options,device,use)
+  with_simulator_frames(w,stop,helper,agent_picture_options(),device,use,agent=true)
 }
 
 /// Shared socket-backed helper frame constructor (used by macOS Helper/Simulator and deterministic E2E tests).

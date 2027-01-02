@@ -48,7 +48,7 @@ fn KdDisk::renamed(self : KdDisk, path : String) -> String {
 fn KdDisk::run(self : KdDisk, op : String, args : base_codec::Json, bytes : Option[Bytes]) -> Result[base_codec::Json, String] {
   let no_zstd = station_fs_ops::Codec::{
     compress: fn(_input) { Err("no zstd") }, unpack: fn(_input) { Err("no zstd") }, open: fn() { Err("no zstd") },
-    push: fn(_id, _input) { Err("no zstd") }, close: fn(_id) { () }, alive: fn() { true },
+    push: fn(_id, _input, _max_out) { Err("no zstd") }, close: fn(_id) { () }, alive: fn() { true },
   }
   station_fs_ops::run(self.w, no_zstd, op, args, bytes)
 }

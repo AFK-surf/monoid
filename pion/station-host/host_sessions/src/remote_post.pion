@@ -52,12 +52,14 @@ struct RemotePost {
   asked : RemotePostAsk
   // Its station is one from before `beginPost`: its `begin` takes words alone and leaves the thread begun unrouted.
   before : Bool
+  // True when posting to an unjoined Slack thread that should be routed here and adopted on success.
+  adopt_thread : Bool
   // The conversation begun there, once it is, while its thread is routed here.
   begun : Option[RemotePostOut]
 }
 
 /// The first step, or None where `local` is no connect of another station. Refuses before sending any RPC if workspace mismatches.
-fn remote_connect_post_open(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "", reply_to : Option[String] = None, held_by : String = "", title : String = "", want_kind~ : String = "", home_ws~ : String = "", idempotency_key~ : String = "") -> Option[RemotePostStep] {
+fn remote_connect_post_open(stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox], data : String, want_ws : String, local : String, channel : String, thread_ts : String, text : String, card_raw : Option[String], files : Array[String], edit_ts : Option[String] = None, session : String = "", reply_to : Option[String] = None, held_by : String = "", title : String = "", want_kind~ : String = "", home_ws~ : String = "", idempotency_key~ : String = "", adopt_thread~ : Bool = false) -> Option[RemotePostStep] {
   // (`held_by`: a connect plugin's holder, as the directory says)
   let (station, d) = if held_by != "" {
     (held_by, base_codec::json_obj([("workspace", base_codec::json_str(want_ws))]))
@@ -85,6 +87,9 @@ fn remote_connect_post_open(stop : host_runtime::CancelToken, plane : Option[hos
   }
   let thread_fields : Array[(String, base_codec::Json)] = [("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))]
   match reply_to { Some(rt) if rt != "" => thread_fields.push(("replyTo", base_codec::json_str(rt))); _ => () }
+  if adopt_thread && thread_ts != "" && !is_single_session_connect(data, local) {
+    thread_fields.push(("adopt", base_codec::json_bool(true)))
+  }
   let card = match card_raw { Some(c) => match base_codec::json_parse(c) { Ok(v) => v; Err(_) => base_codec::json_null() }; None => base_codec::json_null() }
   let post = RemotePost::{
     stop, plane: p, data, home_ws, ws: route_ws, station, local,
@@ -96,7 +101,7 @@ fn remote_connect_post_open(stop : host_runtime::CancelToken, plane : Option[hos
     text, title, edit_ts: edit_ts.unwrap_or(""), session, idempotency_key,
     root_dir: "", files: ImmArray::new(), staged: ImmArray::new(), asked: AskedPost,
     // Plugin posts always go directly to `connect.call` `op="post"`, never `begin` (P1-01).
-    before: !is_plugin && station != station_mesh::HUB_PEER && !(prop(d, "beginPost") is Bool(true)), begun: None,
+    before: !is_plugin && station != station_mesh::HUB_PEER && !(prop(d, "beginPost") is Bool(true)), adopt_thread, begun: None,
   }
   if post.edit_ts != "" {
     if station == station_mesh::HUB_PEER { return Some(RemotePosted(post.hub_edit(remote_hub_wire_id(data, local)))) }
@@ -247,7 +252,21 @@ fn RemotePost::next(self : RemotePost, got : Result[host_mesh::PeerAnswer, Strin
     AskedPost => RemotePosted(match decode_remote_post_ts(answer.json()) {
       Ok(ts) => {
         let (open_thread_id, message_position) = decode_remote_links(answer.json())
-        Ok(RemotePostOut::{ ts, begun: None, open_thread_id, message_position, thread_id: field(answer.json(), "threadId") })
+        let canon_tts = {
+          let from_top = field(answer.json(), "threadTs").trim()
+          if from_top != "" { from_top } else { self.thread_ts }
+        }
+        let begun = if self.adopt_thread && canon_tts != "" {
+          let joined = if self.kind == "slack" && !is_single_session_connect(self.data, self.local) {
+            prop(answer.json(), "adopted") is Bool(true)
+          } else {
+            true
+          }
+          Some(BegunThread::{ channel: self.channel, thread_ts: canon_tts, joined })
+        } else {
+          None
+        }
+        Ok(RemotePostOut::{ ts, begun, open_thread_id, message_position, thread_id: field(answer.json(), "threadId") })
       }
       Err(e) => Err(e)
     })
@@ -276,5 +295,5 @@ fn RemotePost::hub_edit(self : RemotePost, connect : String) -> Result[RemotePos
 
 fn RemotePost::hub_post(self : RemotePost, kind : String, idempotency_key : String) -> Result[RemotePostOut, String] {
   let reply_to = field(self.thread_json(), "replyTo").trim()
-  hub_connect_post(self.stop, self.plane, self.data, self.ws, self.local, self.channel, self.thread_ts, self.text, tool_json(self.card), self.root_dir, self.files.to_array(), kind, title=self.title, session=self.session, idempotency_key~, reply_to~)
+  hub_connect_post(self.stop, self.plane, self.data, self.ws, self.local, self.channel, self.thread_ts, self.text, tool_json(self.card), self.root_dir, self.files.to_array(), kind, title=self.title, session=self.session, idempotency_key~, reply_to~, adopt_thread=self.adopt_thread)
 }

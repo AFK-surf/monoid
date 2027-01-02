@@ -175,7 +175,8 @@ fn apply_handoff_target(original : base_codec::Json,change : Option[base_codec::
   for k in ["model","effort","speed","context"] {
     match base_codec::json_get(c,k) {
       Some(v) => next = with_key(next,k,v)
-      None if (moved && k == "speed") || ((moved || remodel) && k == "context") || (k == "speed" && (drop_uf || kept_fast || base_codec::json_get(c,"fast").is_some())) => next = with_key(next,k,base_codec::json_null())
+      // (a level is said of its model on its runtime: configure.pion `effort`)
+      None if (moved && k == "speed") || ((moved || remodel) && (k == "context" || k == "effort")) || (k == "speed" && (drop_uf || kept_fast || base_codec::json_get(c,"fast").is_some())) => next = with_key(next,k,base_codec::json_null())
       None => ()
     }
   }
@@ -494,7 +495,7 @@ fn model_change_request(db : sql_db::Db, row : Map[String,base_codec::Json], key
     }
   }
   let cid = if handoff_is_native_surface(field(thread,"surface")) { text_column(row,"connect") } else { optional(field(thread,"connect")).unwrap_or(text_column(row,"connect")) }
-  Ok(handoff_request(key,here,"model_change",field(target,"runtime"),field(target,"model"),text_column(row,"profile"),cid,field(thread,"surface"),field(thread,"channel"),field(thread,"thread_ts"),speed=field(target,"speed")))
+  Ok(handoff_request(key,here,"model_change",field(target,"runtime"),field(target,"model"),text_column(row,"profile"),cid,field(thread,"surface"),field(thread,"channel"),field(thread,"thread_ts"),speed=field(target,"speed"),requester=text_column(row,"created_by")))
 }
 
 // Concurrency alone can wait locally. Use the same strict health checks as target admission.
@@ -530,7 +531,7 @@ fn settings_submit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
   if base_codec::json_get(args,"runtime").is_none() && base_codec::json_get(args,"model").is_none() { return local(s) }
   let c = match parse_peer_change(args) { Ok(Some(v)) => v; Ok(None) => return local(s); Err(e) => return Some(settings_refused(e.message,args)) }
   if field(c,"runtime") == "acp" || field(c,"profile") != "" || values(prop(c,"profiles")).length() > 0 { return local(s) }
-  let row = match db.first("SELECT ws,connect,runtime,model,profile,profiles,profile_pinned,speed,fast,tui,agy_file_input,context FROM sessions WHERE key=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return local(s) }
+  let row = match db.first("SELECT ws,connect,runtime,model,profile,profiles,profile_pinned,speed,fast,tui,agy_file_input,context,created_by FROM sessions WHERE key=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return local(s) }
   if text_column(row,"runtime") == "acp" || int_column(row,"profile_pinned") != 0L || parse_session_profiles(row).length() > 0 { return local(s) }
   let home = failover_home_ws(Some(w),owner.data).unwrap_or("")
   let ws = optional(text_column(row,"ws")).unwrap_or(home)

@@ -116,7 +116,7 @@ for (const scenario of ["public", "runner-arm64", "launcher-arm64", "api", "api-
   assert.equal(packed.status, 0, packed.stderr);
   const argv = ["fetch", runner ? "runner" : launcher ? "launcher" : "shell-apple", runner || launcher ? "win32-arm64" : "darwin-arm64"];
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, NATIVE_TEST_ARCHIVE: archive,
-    STILLFAIL_NATIVE_CACHE: cache, STILLFAIL_NATIVE: "", STILLFAIL_NATIVE_INBOX: scenario === "public-404-ci-inbox" ? inbox : "", STILLFAIL_DIRECT_DNS: "",
+    STILLFAIL_NATIVE_CACHE: cache, STILLFAIL_NATIVE: "", STILLFAIL_NATIVE_INBOX: scenario === "public-404-ci-inbox" ? inbox : "", STILLFAIL_DIRECT_DNS: "", CI: "",
     STILLFAIL_NATIVE_STORE: "https://app.still.fail/releases/natives", STILLFAIL_NATIVE_REPO: "AFK-surf/monoid", STILLFAIL_NATIVE_RETRY_MS: "0",
     STILLFAIL_NATIVE_RELEASE: "native-artifacts", STILLFAIL_NATIVE_CACHE_MAX_BYTES: "0",
     GH_TOKEN: scenario === "api-anonymous" ? "" : "native-test-token", GITHUB_TOKEN: "" };
@@ -256,7 +256,7 @@ for (const releaseOk of [false, true] as const) test(`a stalled store download $
     throw new Error(`unexpected native request: ${at}`);
   };
   const run = await runNativeInProcess(["fetch", "shell-apple", "darwin-arm64"], {
-    ...process.env, PATH: `${bin}:${process.env.PATH}`, NATIVE_TEST_ARCHIVE: archive,
+    ...process.env, PATH: `${bin}:${process.env.PATH}`, NATIVE_TEST_ARCHIVE: archive, CI: "",
     STILLFAIL_NATIVE_CACHE: cache, STILLFAIL_NATIVE: "", STILLFAIL_NATIVE_INBOX: "", STILLFAIL_DIRECT_DNS: "",
     STILLFAIL_NATIVE_STORE: "https://app.still.fail/releases/natives", STILLFAIL_NATIVE_REPO: "AFK-surf/monoid",
     STILLFAIL_NATIVE_RETRY_MS: "0", STILLFAIL_NATIVE_STALLED_MS: "40",
@@ -306,7 +306,7 @@ for (const burst of [false, true] as const) test(`a ${burst ? "burst-then-trickl
     };
   `);
   const run = spawnSync(process.execPath, ["--import", preload, join(root, "scripts/native.ts"), "fetch", "shell-apple", "darwin-arm64"], {
-    cwd: root, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, NATIVE_TEST_ARCHIVE: archive,
+    cwd: root, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, NATIVE_TEST_ARCHIVE: archive, CI: "",
       STILLFAIL_NATIVE_CACHE: cache, STILLFAIL_NATIVE: "", STILLFAIL_NATIVE_INBOX: "", STILLFAIL_DIRECT_DNS: "",
       STILLFAIL_NATIVE_STORE: "https://app.still.fail/releases/natives", STILLFAIL_NATIVE_REPO: "AFK-surf/monoid",
       STILLFAIL_NATIVE_RETRY_MS: "0", STILLFAIL_NATIVE_STALLED_MS: "2000",
@@ -372,7 +372,7 @@ test("a slow store-only download still completes on retryStalled when the releas
     };
   `);
   const run = spawnSync(process.execPath, ["--import", preload, join(root, "scripts/native.ts"), "fetch", "shell-apple", "darwin-arm64"], {
-    cwd: root, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, NATIVE_TEST_ARCHIVE: archive,
+    cwd: root, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, NATIVE_TEST_ARCHIVE: archive, CI: "",
       STILLFAIL_NATIVE_CACHE: cache, STILLFAIL_NATIVE: "", STILLFAIL_NATIVE_INBOX: "", STILLFAIL_DIRECT_DNS: "",
       STILLFAIL_NATIVE_STORE: "https://app.still.fail/releases/natives", STILLFAIL_NATIVE_REPO: "AFK-surf/monoid",
       STILLFAIL_NATIVE_RETRY_MS: "0", STILLFAIL_NATIVE_STALLED_MS: "2000",

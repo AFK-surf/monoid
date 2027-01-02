@@ -193,6 +193,10 @@ pub fn ClientCore::with_station_contact(
       (transport.request_k)(method, path, headers, body, fn(answer : effect::Exit[HttpReply]) -> Unit {
         match answer {
           effect::Exit::Succeeded(reply) => {
+            let nbytes = reply.body.length().to_int64()
+            if nbytes > 0L {
+              self.note_history_round_bytes(st, path, nbytes)
+            }
             if contact.active && inline_outbox.station_epoch(st) == req_station_epoch && inline_outbox.inline_agy_epoch == req_inline_epoch && inline_outbox.transport_gen(st) == req_tr_gen {
               note_inline_agy_headers(inline_outbox.inline_agy_stations, st, reply.headers)
             }

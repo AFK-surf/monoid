@@ -17,13 +17,13 @@ fn switch_session_profile(db : sql_db::Db, key : String, row : Map[String, base_
 }
 
 // Session `key` (its row `row`) on account `profile` of runtime `runtime` (accounts.ts:1129-1138): the runtime session
-// it ran in recorded with the account it ran on first, its model kept, its effort where the runtime offers it for that
+// it ran in recorded with the account it ran on first, its model kept, its effort where that account offers it for that
 // model, its Fast where the account runs it and context cap where the runtime has one, kept to no set of accounts, its
 // context noted before let go of. Only while still on `from` where one is given. Rows changed.
 fn switch_session_runtime(db : sql_db::Db, cfg : base_codec::Json, key : String, row : Map[String, base_codec::Json], runtime : String, profile : String, at : Int64, profiles~ : Option[Option[Array[String]]] = Some(None), from~ : Option[String] = None, allow_pinned~ : Bool = false, retire_turn~ : Option[(String, String)] = None, retire_held_marks~ : Array[(Bool, base_codec::Json, base_codec::Json)] = []) -> Result[Int, sql_db::SqlError] {
   let model = optional(text_column(row, "model"))
   let effort = match optional(text_column(row, "effort")) {
-    Some(e) if model_efforts_for_connect(cfg, profile_checks_from_db(db), runtime, model, None).contains(e) => Some(e)
+    Some(e) if model_efforts_for_connect(cfg, check_of(db, profile), runtime, model, Some([profile])).contains(e) => Some(e)
     _ => None
   }
   let rsid = text_column(row, "runtime_session_id")

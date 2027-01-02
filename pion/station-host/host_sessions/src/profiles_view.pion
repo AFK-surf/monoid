@@ -5,6 +5,7 @@ import "host_upkeep"
 import "sql_db"
 import "station_common"
 import "station_drivers"
+import "station_sessions"
 import "station_tools"
 import "station_ops"
 import "station_sys"
@@ -56,6 +57,9 @@ struct OverviewBatch {
   models : Map[Int, (Array[base_codec::Json], Array[base_codec::Json], String)]
   // Those of the view made last by name, the accounts not among them where a sign-in under way is shown in them.
   written : Map[String, String]
+  mut all_ws : Option[Array[String]]
+  mut team_limits : Option[Map[String, Array[(String, Int64)]]]
+  mut active_spent : Option[Map[String, Array[(String, Int64, Int64)]]]
   // Usable `provider.runtime` plugin summaries cached per workspace within one publish.
   runtime_plugins : Map[String, Option[Array[base_codec::Json]]]
 }
@@ -107,7 +111,7 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   if !mar_available { off.push("mar") }
   // (the station's workspaces, its home one first, and whether the viewer may see each one withheld: a manager, or the
   // station's own door, every one; a member their own alone)
-  let all_ws = station_workspaces_of(data)
+  let all_ws = batch_all_ws(data, batch)
   let manages = match viewer { Some(v) => v.manages(); None => true }
   let viewer_ws = match viewer { Some(v) => Some(v.workspace); None => home }
   let cloud = match batch { Some(b) => b.cloud; None => cloud_of(data) }
@@ -120,9 +124,9 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   // All profiles in this view use the same configuration. Resolving the
   // language per profile would parse both config.json and cloud.json each time.
   let lang = lang_code_of(station_ops::lang_of(Some(field(cfg, "language"))))
-  let limits = team_limits_kept(db)
+  let limits = batch_team_limits(db, batch)
   let view_now = match now_ms { Some(t) => t; None => clock_now_ms(w) }
-  let spent_map = active_spent_kept(db, view_now)
+  let spent_map = batch_active_spent(db, view_now, batch)
   let read_auth_text = fn(path : String) -> Option[String] {
     match read(path) { Ok(j) => Some(base_codec::json_stringify(j)); Err(_) => None }
   }
@@ -239,12 +243,16 @@ fn connects_used_by(p : base_codec::Json, models : Array[base_codec::Json], conn
 
 fn str_or_null(s : String) -> base_codec::Json { if s == "" { base_codec::json_null() } else { base_codec::json_str(s) } }
 
-// One profile as the overview says it (accounts/index.ts `profilesView`).
-pub fn profile_view(w : World, data : String, p : base_codec::Json, check : base_codec::Json, quota : base_codec::Json, share : base_codec::Json, connects : Array[base_codec::Json], joined : Option[String], home : Option[String], disabled_runtimes~ : Array[String] = [], all_ws~ : Array[String] = [], manages~ : Bool = true, viewer_ws~ : Option[String] = None, lang~ : String = "") -> base_codec::Json {
-  let eff_ws = match viewer_ws {
+fn profile_view_workspace(viewer_ws : Option[String], joined : Option[String], home : Option[String]) -> String {
+  match viewer_ws {
     Some(v) if v != "" => v
     _ => match joined { Some(v) if v != "" => v; _ => home.unwrap_or("") }
   }
+}
+
+// One profile as the overview says it (accounts/index.ts `profilesView`).
+pub fn profile_view(w : World, data : String, p : base_codec::Json, check : base_codec::Json, quota : base_codec::Json, share : base_codec::Json, connects : Array[base_codec::Json], joined : Option[String], home : Option[String], disabled_runtimes~ : Array[String] = [], all_ws~ : Array[String] = [], manages~ : Bool = true, viewer_ws~ : Option[String] = None, lang~ : String = "") -> base_codec::Json {
+  let eff_ws = profile_view_workspace(viewer_ws, joined, home)
   let org_no_claude_artifacts = ws_no_claude_artifacts(cloud_of(data), eff_ws)
   profile_view_with(
     data, p, check, quota, share, connects, joined, home,
@@ -347,9 +355,13 @@ fn profile_view_with(
   let subscription = kind == "subscription"
   let used_by = if enabled { connects_used_by(p,models,connects,home) } else { [] }
   let login_command = if !subscription { "" } else { profile_login_command(runtime, kind, field(access,"plan"), dir, machine) }
-  // (Fast: a Codex subscription, or a Claude Code Anthropic key, OpenRouter key or subscription, whose Fast needs its
-  // usage credits on: agents/profiles.ts `takesFast`, `fastNeedsCredits`)
-  let takes_fast = if runtime == "codex" { subscription } else if runtime == "claude" { kind == "anthropic-api" || subscription || (kind == "api-provider" && field(access,"provider") == "openrouter") } else { false }
+  // Old Grok subscriptions do not advertise Fast. Claude subscriptions also need usage credits.
+  let takes_fast = match runtime {
+    "grok" => subscription && string_items(prop(check,"grokFastModels")).length() > 0
+    "codex" => subscription
+    "claude" => kind == "anthropic-api" || subscription || (kind == "api-provider" && field(access,"provider") == "openrouter")
+    _ => false
+  }
   let fast = if takes_fast && (!(runtime == "claude" && subscription) || prop(quota,"extraUsage") is Bool(true)) { base_codec::json_bool(prop(p,"fast") is Bool(true)) } else { base_codec::json_null() }
   let svc = { let s = field(access,"service").trim(); if s != "" { s } else { field(p,"service").trim() } }
   // (a subscription's address: a copy's as its host told it, else its login's, each file in Node's order, the next
@@ -393,6 +405,12 @@ fn profile_view_with(
       Str(mark) if mark != "" => out.push(("account",base_codec::json_str(mark)))
       _ => ()
     }
+  } else if kimi_signed_in_profile(p) {
+    let workspace = profile_view_workspace(viewer_ws, joined, home)
+    match read_kimi_account(emails, dir + "/" + KIMI_FILE, field(access, "provider"), workspace, read_json_fn) {
+      Str(mark) => out.push(("account", base_codec::json_str(mark)))
+      _ => ()
+    }
   }
   for kv in [
     ("access",base_codec::json_obj([
@@ -404,6 +422,7 @@ fn profile_view_with(
     ("models",base_codec::json_arr(models)),("named",base_codec::json_arr(named)),
   ] { out.push(kv) }
   if prop(prop(p,"share"),"policyUpgrade") is Bool(true) { out.push(("sharePolicyUpgrade",base_codec::json_bool(true))) }
+  let hide_hosted = subscription && runtime == "grok" && !(prop(p,"thirdPartyModels") is Bool(true))
   if field(p,"modelPolicy") == "allowlist" {
     out.push(("modelPolicy",base_codec::json_str("allowlist")))
     let excluded = allowlist_view_models(p, check, resolved_profile_runtimes(p)).disabled_models
@@ -413,6 +432,9 @@ fn profile_view_with(
     // (those turned off here alone: what the pool turned off is not told)
     let off = pool_shown_models(entry, values(strs_json(allowlist_view_models(p, check, resolved_profile_runtimes(p)).disabled_models)))
     if off.length() > 0 { out.push(("disabledModels",base_codec::json_arr(off))) }
+  } else if hide_hosted {
+    let disabled = station_sessions::grok_visible_models(string_items(prop(p,"disabledModels")))
+    if disabled.length() > 0 { out.push(("disabledModels",strs_json(disabled))) }
   } else {
     match prop(p,"disabledModels") { Arr(ms) if ms.length() > 0 => out.push(("disabledModels",base_codec::json_arr(ms))); _ => () }
   }
@@ -434,6 +456,9 @@ fn profile_view_with(
   if has_name(string_items(runtimes),"claude") {
     out.push(("claudeArtifacts",base_codec::json_bool(!org_no_claude_artifacts && claude_artifacts_enabled(p))))
   }
+  if subscription && runtime == "grok" {
+    out.push(("thirdPartyModels",base_codec::json_bool(prop(p,"thirdPartyModels") is Bool(true))))
+  }
   if subscription && runtime == "agy" {
     out.push(("directQuota",base_codec::json_bool(prop(p,"directQuota") is Bool(true))))
   }
@@ -454,7 +479,10 @@ fn profile_view_with(
     let runs_mar_fast = mar_fast && subscription && config_runs_fast(base_codec::json_obj([("profiles",base_codec::json_arr([p]))]),"mar",id)
     out.push(("marFast",base_codec::json_bool(runs_mar_fast)))
   }
-  out.push(("check",check))
+  let shown_check = if hide_hosted && (prop(check,"models") is Arr(_)) {
+    with_key(check, "models", strs_json(station_sessions::grok_visible_models(string_items(prop(check, "models")))))
+  } else { check }
+  out.push(("check",shown_check))
   out.push(("login",base_codec::json_null()))
   out.push(("quota",quota))
   out.push(("share",share))
@@ -615,10 +643,7 @@ fn subscription_home_email_with(
     first(read_profile_said(emails, token, token, read_json_fn, fn(doc : base_codec::Json) -> String { field(doc, "id_token_email") }), fn() -> base_codec::Json { said(dir + "/agy/account.json") })
   } else if runtime == "grok" {
     let auth = dir + "/grok/auth.json"
-    read_profile_said(emails, auth, auth, read_json_fn, fn(doc : base_codec::Json) -> String {
-      match doc { Obj(entries) => { for kv in entries { let e = field(kv.1, "email"); if e != "" { return e } } }; _ => () }
-      ""
-    })
+    read_profile_said(emails, auth, auth, read_json_fn, host_upkeep::grok_auth_email)
   } else if runtime == "cursor" {
     said(dir + "/cursor/auth.json")
   } else if runtime == "devin" || runtime == "kiro" {

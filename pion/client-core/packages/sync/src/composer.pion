@@ -611,6 +611,168 @@ pub fn ComposerManager::try_read_draft(self : ComposerManager, station : String,
   Some(d)
 }
 
+/// Result of reading a chat's draft as a typed `DraftView`.
+pub enum DraftTypedRead {
+  Ready(core_bus::TypedDraftView)
+  Invalid
+  ReadErr
+}
+
+/// Strictly read an exact `I54` integer from `j[k]`: `(ok, value)`. Missing/null returns `(true, None)`.
+fn cm_exact_opt_i54(j : base_codec::Json, k : String) -> (Bool, Option[Int64]) {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => (true, None)
+    Some(base_codec::Json::Num(n, repr)) => {
+      if repr.length() > 0 {
+        match base_codec::parse_int64_str(repr) {
+          Some(v) => if v >= -9007199254740991L && v <= 9007199254740991L { (true, Some(v)) } else { (false, None) }
+          None => (false, None)
+        }
+      } else if n.is_finite() && n == n.floor() && n >= -9007199254740991.0 && n <= 9007199254740991.0 {
+        (true, Some(n.to_int64()))
+      } else {
+        (false, None)
+      }
+    }
+    _ => (false, None)
+  }
+}
+
+/// Typed `DraftView` projection for the `draft` topic (`shared/shapes/composer.ts`).
+/// Distinguishes SQLite read failures (`ReadErr` -> wait) from invalid attachment shapes (`Invalid` -> `null`).
+pub fn ComposerManager::try_read_draft_typed(self : ComposerManager, station : String, chat : String, allow_uncommitted : Bool = false) -> DraftTypedRead {
+  let key = draft_key_for(station, chat)
+  let (keys, resolved) = self.alias_keys_resolved(key)
+  let canon = keys[0]
+  let s = match self.try_state_for_keys(keys, resolved, allow_uncommitted=allow_uncommitted) {
+    Some(s) => s
+    None => {
+      self.unseen_read_err.set(canon, true)
+      return DraftTypedRead::ReadErr
+    }
+  }
+  if self.unseen_read_err.contains(canon) {
+    let _ = self.unseen_read_err.remove(canon)
+    if !self.telling {
+      self.telling = true
+      (self.on_tell)(keys)
+      self.telling = false
+    }
+  }
+  let id = self.ensure_id(s)
+  let mut has_waiting = false
+  for f in s.files {
+    if f.waits {
+      has_waiting = true
+      break
+    }
+  }
+  if trim_ws_cm(s.text).length() == 0 && s.quotes.length() == 0 && s.files.length() == 0 && !has_waiting && s.recall.length() == 0 {
+    return DraftTypedRead::Ready(core_bus::TypedDraftView::{
+      text: "",
+      quotes: core_bus::Rows::of([]),
+      files: core_bus::Rows::of([]),
+      links: core_bus::Rows::of([]),
+      id: Some(id),
+      encoding: None,
+    })
+  }
+  let quotes : Array[core_bus::TypedQuote] = []
+  for q in s.quotes {
+    let mut file_name : Option[String] = None
+    for f in s.files {
+      if f.quote == Some(q.id) {
+        file_name = Some(cf_done_name(f))
+        break
+      }
+    }
+    quotes.push(core_bus::TypedQuote::{ author: q.author, text: q.text, comment: q.comment, ts: q.ts, role: q.role, file: file_name })
+  }
+  let files : Array[core_bus::TypedChatAttachment] = []
+  let seen : Map[String, Bool] = Map::new()
+  let links : Array[core_bus::TypedComposerLink] = []
+  for f in s.files {
+    let is_path = f.ref_ is Some(r) && r.mode == "path"
+    if !is_path {
+      let (dedup_key, att) = match f.done {
+        Some(d) => {
+          if d.path.length() == 0 {
+            return DraftTypedRead::Invalid
+          }
+          (d.path, core_bus::TypedChatAttachment::{ ..d, pv: None })
+        }
+        None => match f.done_raw {
+          Some(raw) => {
+            let path = match cm_nonempty_str(raw, "path") {
+              Some(p) => p
+              None => return DraftTypedRead::Invalid
+            }
+            let (sz_ok, sz_opt) = cm_exact_opt_i54(raw, "size")
+            let size = match (sz_ok, sz_opt) {
+              (true, Some(v)) => v
+              _ => return DraftTypedRead::Invalid
+            }
+            let (w_ok, width) = cm_exact_opt_i54(raw, "width")
+            let (h_ok, height) = cm_exact_opt_i54(raw, "height")
+            let (du_ok, duration) = cm_exact_opt_i54(raw, "duration")
+            let (fr_ok, frames) = cm_exact_opt_i54(raw, "frames")
+            if !w_ok || !h_ok || !du_ok || !fr_ok {
+              return DraftTypedRead::Invalid
+            }
+            (
+              path,
+              core_bus::TypedChatAttachment::{
+                name: cm_nonempty_str(raw, "name").unwrap_or(f.name),
+                path,
+                size,
+                width,
+                height,
+                thumbhash: cm_opt_str(raw, "thumbhash"),
+                duration,
+                frames,
+                owner: cm_opt_str(raw, "owner"),
+                upload: cm_opt_str(raw, "upload"),
+                sub: cm_opt_str(raw, "sub"),
+                unsigned: None,
+                join: None,
+                old_station: None,
+                held: None,
+                pv: None,
+              },
+            )
+          }
+          None => ("", core_bus::TypedChatAttachment::{
+            name: "", path: "", size: 0L, width: None, height: None, thumbhash: None,
+            duration: None, frames: None, owner: None, upload: None, sub: None,
+            unsigned: None, join: None, old_station: None, held: None, pv: None,
+          })
+        }
+      }
+      if dedup_key.length() > 0 && seen.get(dedup_key).is_none() {
+        seen.set(dedup_key, true)
+        files.push(att)
+      }
+    }
+    if f.link is Some(l) {
+      links.push(core_bus::TypedComposerLink::{ url: l.url, title: l.title, site: l.site })
+    }
+  }
+  let text = if trim_ws_cm(s.text).length() == 0 && s.quotes.length() == 0 && up_once_files(s.files).length() == 0 && !has_waiting {
+    ""
+  } else {
+    s.text
+  }
+  let view = core_bus::TypedDraftView::{
+    text,
+    quotes: core_bus::Rows::of(quotes),
+    files: core_bus::Rows::of(files),
+    links: core_bus::Rows::of(links),
+    id: Some(id),
+    encoding: if s.encoding >= DRAFT_ENCODING_SERIALIZED { Some(s.encoding.to_int64()) } else { None },
+  }
+  if core_bus::typed_draft_valid(view) { DraftTypedRead::Ready(view) } else { DraftTypedRead::Invalid }
+}
+
 /// `draft.put` (`composer.ts putDraft`)
 pub fn ComposerManager::put_draft(
   self : ComposerManager,

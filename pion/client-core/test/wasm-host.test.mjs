@@ -361,7 +361,7 @@ for (const file of ["core.wasm", "core.opt.wasm"]) {
       fakeStep = 1;
     }
     assert.equal(out.preempted.by, "steps");
-    assert.equal(out.preempted.steps, 4000);
+    assert.equal(out.preempted.steps, 3050);
     assert.ok(out.preempted.fp);
     assert.deepEqual(ask("sql.inTransaction", db), {value:false});
     assert.deepEqual(ask("sql.run", insert), out);
@@ -414,7 +414,7 @@ for (const file of ["core.wasm", "core.opt.wasm"]) {
     assert.deepEqual(begin({steps:100000}), ok);
     assert.equal(ask("sql.all", {...db, sql:heavyRead}).value[0][0], 12502500);
     const cumulative = ask("sql.all", {...db, sql:heavyRead});
-    assert.equal(cumulative.preempted.steps, 101000);
+    assert.equal(cumulative.preempted.steps, 100050);
     assert.deepEqual(end(false), {value:cumulative});
     assert.deepEqual(begin(), ok);
     t.diagnostic(JSON.stringify({steps, out, total, measured, cumulative}));

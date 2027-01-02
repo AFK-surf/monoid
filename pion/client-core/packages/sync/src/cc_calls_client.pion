@@ -74,12 +74,15 @@ struct ClientReports {
   mut on_fg_step_clock : Option[() -> Int64]
   /// Random process-run identifier attached to OTLP resource, `chat.open`, and startup/open UI metrics.
   mut app_run : String
+  /// Active `search.query` traces indexed by canonical remote query, plus in-flight `(key, serial)` owners.
+  search_traces : Map[String, SearchQueryTrace]
+  search_target_traces : Map[String, Array[String]]
   /// When this core took its first step (`inner.startedAt`): a first page says how long after it it was shown.
   started_at : Int64
 }
 
 fn ClientReports::new(clock : effect::Runtime, sh : shell::Shell) -> ClientReports {
-  let r = ClientReports::{ on: None, device: ReportsConsent::new(), settled_off: false, settled_offs: 0, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", timer_who: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), span_asks: Map::new(), span_ways: Map::new(), relay_numbers: Map::new(), station_traces: Map::new(), slot_bytes: None, enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), late_sends: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), downs: StationDowns::new(), station_builds: Map::new(), first_rounds: Map::new(), prev_round_at: Map::new(), on_fg_step: None, on_fg_step_clock: None, app_run: "", started_at: clock.now() }
+  let r = ClientReports::{ on: None, device: ReportsConsent::new(), settled_off: false, settled_offs: 0, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", timer_who: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), span_asks: Map::new(), span_ways: Map::new(), relay_numbers: Map::new(), station_traces: Map::new(), slot_bytes: None, enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), late_sends: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), downs: StationDowns::new(), station_builds: Map::new(), first_rounds: Map::new(), prev_round_at: Map::new(), on_fg_step: None, on_fg_step_clock: None, app_run: "", search_traces: Map::new(), search_target_traces: Map::new(), started_at: clock.now() }
   r.app_run = r.trace_random_hex(8)
   r
 }
@@ -172,6 +175,10 @@ fn is_profiles_metric_page(page : String) -> Bool {
   page == "Setting ProfilesManage" || page == "Setting Profile" || page == "Setting ProfileAccount"
 }
 
+fn is_chat_back_metric_page(page : String) -> Bool {
+  page == "Place attention" || page == "Home" || page == "Place chats"
+}
+
 fn filter_metric_attrs_for_kind(kind : String, attrs : base_codec::Json) -> base_codec::Json {
   let str_of = fn(k : String) -> String {
     match base_codec::json_get(attrs, k) {
@@ -186,11 +193,14 @@ fn filter_metric_attrs_for_kind(kind : String, attrs : base_codec::Json) -> base
     }
   }
   let page = str_of("page")
+  let via = str_of("via")
   let cancelled = bool_of("cancelled")
   let cut = bool_of("cut")
   let allow_cache = kind == "profiles_cache" && page == "Setting ProfilesOverview"
-  let allow_warm = allow_cache || (kind == "interaction" && is_profiles_metric_page(page))
-  let allow_ff = allow_warm && !cancelled && !cut
+  let allow_chat_back = kind == "interaction" && via == "back" && is_chat_back_metric_page(page)
+  let allow_chat_older = kind == "interaction" && page == "Chat" && via == "older"
+  let allow_warm = allow_cache || (kind == "interaction" && is_profiles_metric_page(page)) || allow_chat_back
+  let allow_ff = (allow_warm || allow_chat_older || kind == "chat_open") && !cancelled && !cut
   match attrs {
     base_codec::Json::Obj(fs) => {
       let out : Array[(String, base_codec::Json)] = []
@@ -268,7 +278,7 @@ fn ClientCore::call_client_metric(self : ClientCore, id : Int64, params : base_c
       self.client_span("bar.switch", with_attrs([("stillfail.duration_ms", rounded)]))
     }
   } else if kind == "interaction" {
-    // (each wait-based interaction, plus Profiles warm opens and wide sidebar entries with first-frame timing)
+    // (each wait-based interaction, plus Profiles warm opens, Chat back-return list pages, and Chat older loads with first-frame timing)
     self.client_span("ui.interaction", with_attrs([("stillfail.duration_ms", rounded)]))
   } else if kind == "profiles_cache" {
     // (each overview visit's modelCache readiness to first drawn frame, kept separate from `ui.interaction`)

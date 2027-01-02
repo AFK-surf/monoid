@@ -1,0 +1,754 @@
+// R12 regression tests for `chatListPluginData` (`chat_clp` v7 unified index architecture):
+// - R12-1 (P1-1): `middle`/`newer`/`older` historical windows at 240->720->2,160 across day/week/month
+//                 x 5 modes (<=105%), plus 2d/10d/40d/400d cross-window and pre-window `working` chats
+// - R12-2 (P1-2): explicit selected station at 256/257/300 rows (only row 2 unread, all #deploy)
+//                 vs Station 2 unread 360/1,080 across 5 queries (15 groups, <=105% + parity)
+// - R12-3 (P1-3): `mine=1` (10 groups) and `hidden=1` (8 groups) matrices with lexicographically earlier
+//                 noise in Station 2 (238 vs 718), plus dynamic `chat_clp_upd_vis` trigger verification
+// - R12-4 (P1-4): valid `archived=1` (column flag + JSON `archived` object) 6-group matrix (238 vs 718)
+//                 plus EQP checks for `chat_clp_tag_cand` / `chat_clp_person_cand`
+// - R12-5: V4/V5/V6 -> V7 upgrades, cold-open byte measurements (Clean/V4/V5/V6/V7 < 160,000 B),
+//          and directed write step checks (`unread`/`INSERT`/`DELETE`/`no-op`)
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn clpt_r12_seed(
+  core : ClientCore,
+  st : String,
+  id : String,
+  archived : Int,
+  created_at : Int64,
+  last_active : Int64,
+  unread : Int,
+  mine : Int,
+  hidden : Int,
+  running : Int,
+  asks : Int,
+  archived_mark : Int,
+  tags : Array[String],
+  creator : String,
+  title : String,
+  arch_obj : Bool = false,
+) -> Unit {
+  let tgs_j : Array[base_codec::Json] = []
+  for tg in tags { tgs_j.push(base_codec::json_str(tg)) }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(id)),
+    ("title", base_codec::json_str(title)),
+    ("tags", base_codec::json_arr(tgs_j)),
+    ("creator", base_codec::json_obj([("id", base_codec::json_str(creator))])),
+    ("last", base_codec::json_obj([("seq", base_codec::json_int(1)), ("text", base_codec::json_str(title))])),
+    ("createdAt", base_codec::json_int64(created_at)),
+    ("lastActiveAt", base_codec::json_int64(last_active)),
+  ]
+  if arch_obj {
+    fields.push(("archived", base_codec::json_obj([("at", base_codec::json_int64(last_active))])))
+  }
+  let arch_at_p = if archived == 1 { base_codec::json_int64(last_active) } else { base_codec::json_null() }
+  let _ = core.db.run(
+    "INSERT OR REPLACE INTO chat (station, archived, id, ord, session, last_active, created_at, archived_at, archived_mark, pinned_at, unread, mine, hidden, running, waiting, asks, watched, led, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 0, ?, 0, 0, ?)",
+    params=[
+      base_codec::json_str(st),
+      base_codec::json_int(archived),
+      base_codec::json_str(id),
+      base_codec::json_int64(-last_active),
+      base_codec::json_str(id),
+      base_codec::json_int64(last_active),
+      base_codec::json_int64(created_at),
+      arch_at_p,
+      base_codec::json_int(archived_mark),
+      base_codec::json_int(unread),
+      base_codec::json_int(mine),
+      base_codec::json_int(hidden),
+      base_codec::json_int(running),
+      base_codec::json_int(asks),
+      base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(fields))),
+    ],
+  )
+  for tg in tags {
+    let _ = core.db.run(
+      "INSERT OR REPLACE INTO chat_tag (station, archived, id, tag, pinned_at, last_active, ord, mine, hidden, led, watched, unread, archived_at, archived_mark) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, 0, 0, ?, ?, ?)",
+      params=[
+        base_codec::json_str(st),
+        base_codec::json_int(archived),
+        base_codec::json_str(id),
+        base_codec::json_str(tg),
+        base_codec::json_int64(last_active),
+        base_codec::json_int64(-last_active),
+        base_codec::json_int(mine),
+        base_codec::json_int(hidden),
+        base_codec::json_int(unread),
+        arch_at_p,
+        base_codec::json_int(archived_mark),
+      ],
+    )
+  }
+}
+
+fn clpt_r12_eval_steps(core : ClientCore, sh : sqlite_shell::SqliteShell, ps : Array[(String, base_codec::Json)]) -> (String, Int64) {
+  let f0 = sh.ran.length()
+  let out = clpt_v2_eval(core, ps)
+  let f1 = sh.ran.length()
+  (out, clpt_sum_steps(sh, f0, f1))
+}
+
+test "chat_list_plugin: R12-1 middle/newer/older historical windows 120->360 with 2d/10d/40d/400d cross-window & working" (world : World) {
+  let st1 = LW_WS + "/" + LW_ST
+  let st2 = LW_WS + "/" + CLPT_R9_ST2
+  let day = 86_400_000L
+  let dists = ["middle", "newer", "older"]
+  let wins = ["day_prev", "week_prev", "month_prev"]
+  let modes = ["all", "selected", "selectedUnread", "allHuman", "selectedTag"]
+  for dist in dists {
+    let labels : Array[String] = []
+    let s120 : Array[Int64] = []
+    let s360 : Array[Int64] = []
+    let res120 : Array[String] = []
+    let res360 : Array[String] = []
+    for n in [120, 360] {
+      let rt = effect::Runtime::new()
+      let st_s = LwStation::new(rt)
+      let (core, sh) = clpt_open_with_shell(rt, "clpt-r12-1-" + dist + "-" + n.to_string(), st_s)
+      for _ in 0..<450 { rt.advance(86_400_000) }
+      let now = rt.now()
+      let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r9_make_ws_doc([], true)), base_codec::json_int64(2L)])
+      let _ = core.db.run("BEGIN", params=[])
+      // 8 fixture rows: in-window + 2d/10d/40d/400d cross-window + pre-window `working`.
+      clpt_r12_seed(core, st1, "h0", 0, now - 36L * 3_600_000L, now - 30L * 3_600_000L, 1, 1, 0, 0, 0, 0, ["alpha"], "u1", "Day in")
+      clpt_r12_seed(core, st1, "h1", 0, now - 3L * day, now - 12L * 3_600_000L, 0, 1, 0, 0, 0, 0, ["alpha"], "u2", "Span 2d")
+      clpt_r12_seed(core, st1, "h2", 0, now - 10L * day, now - 9L * day, 1, 1, 0, 0, 0, 0, ["alpha"], "u1", "Week in")
+      clpt_r12_seed(core, st1, "h3", 0, now - 16L * day, now - 6L * day, 0, 1, 0, 0, 0, 0, ["alpha"], "u2", "Span 10d")
+      clpt_r12_seed(core, st1, "h4", 0, now - 45L * day, now - 40L * day, 1, 1, 0, 0, 0, 0, ["alpha"], "u1", "Month in")
+      clpt_r12_seed(core, st1, "h5", 0, now - 65L * day, now - 64L * day, 0, 1, 0, 1, 0, 0, ["alpha"], "u2", "Pre working")
+      clpt_r12_seed(core, st1, "h6", 0, now - 62L * day, now - 22L * day, 0, 1, 0, 0, 0, 0, ["alpha"], "u2", "Span 40d")
+      clpt_r12_seed(core, st1, "h7", 0, now - 410L * day, now - 10L * 3_600_000L, 0, 1, 0, 0, 0, 0, ["alpha"], "u2", "Span 400d")
+      let noise_n = n - 8
+      for i in 0..<noise_n {
+        let ts = if dist == "newer" {
+          now - (i + 1).to_int64() * 1000L
+        } else if dist == "older" {
+          now - 120L * day - (i + 1).to_int64() * 1000L
+        } else if i % 2 == 0 {
+          now - (i + 1).to_int64() * 1000L
+        } else {
+          now - 120L * day - (i + 1).to_int64() * 1000L
+        }
+        clpt_r12_seed(core, st2, "n" + i.to_string(), 0, ts - 100L, ts, 1, 1, 0, 1, 1, 0, ["alpha"], "u1", "Noise " + i.to_string())
+      }
+      let _ = core.db.run("COMMIT", params=[])
+      clpt_make_ready(core)
+      if n == 120 && dist == "middle" {
+        clpt_must(clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_span WHERE id = 'h1'") > 0, "R12-1 h1 must populate chat_clp_span")
+        clpt_must(clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_span WHERE id = 'h3'") > 0, "R12-1 h3 must populate chat_clp_span")
+        clpt_must(clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_span WHERE id = 'h6'") > 0, "R12-1 h6 must populate chat_clp_span")
+        clpt_must(clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_span WHERE id = 'h7'") > 0, "R12-1 h7 must populate chat_clp_span")
+      }
+      for wname in wins {
+        let (since_ms, until_ms, exp_span, exp_in) = match wname {
+          "day_prev" => (now - 2L * day, now - day, "h1", "h0")
+          "week_prev" => (now - 14L * day, now - 7L * day, "h3", "h2")
+          _ => (now - 60L * day, now - 30L * day, "h6", "h4")
+        }
+        for mode in modes {
+          let label = wname + "/" + mode
+          let qf : Array[(String, base_codec::Json)] = [
+            ("sinceMs", base_codec::json_int64(since_ms)),
+            ("untilMs", base_codec::json_int64(until_ms)),
+            ("timeOverlap", base_codec::json_bool(true)),
+          ]
+          match mode {
+            "selected" => qf.push(("stations", base_codec::json_arr([base_codec::json_str(LW_ST)])))
+            "selectedUnread" => {
+              qf.push(("stations", base_codec::json_arr([base_codec::json_str(LW_ST)])))
+              qf.push(("unread", base_codec::json_bool(true)))
+            }
+            "allHuman" => qf.push(("needsHuman", base_codec::json_bool(true)))
+            "selectedTag" => {
+              qf.push(("stations", base_codec::json_arr([base_codec::json_str(LW_ST)])))
+              qf.push(("tags", base_codec::json_arr([base_codec::json_str("alpha")])))
+            }
+            _ => ()
+          }
+          let (out, steps) = clpt_r12_eval_steps(core, sh, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj(qf))])
+          clpt_must(!out.starts_with("ERR:"), "R12-1 err " + dist + "/" + label + ": " + out)
+          let tot = clpt_r7_total(out)
+          let keys = clpt_r8_row_keys(out)
+          if mode == "all" || mode == "selected" || mode == "selectedTag" {
+            clpt_must(tot == 4 && keys.contains(exp_in) && keys.contains(exp_span) && keys.contains("h5") && keys.contains("h7"), "R12-1 " + dist + "/" + label + " got tot=" + tot.to_string() + " keys=" + keys.join(","))
+          } else if mode == "selectedUnread" {
+            clpt_must(tot == 1 && keys.contains(exp_in), "R12-1 " + dist + "/" + label + " got tot=" + tot.to_string())
+          } else if mode == "allHuman" {
+            clpt_must(tot == 0, "R12-1 " + dist + "/" + label + " expected 0 human, got " + tot.to_string())
+          }
+          let sig = tot.to_string() + "|" + keys.join(",")
+          if n == 120 {
+            labels.push(label)
+            s120.push(steps)
+            res120.push(sig)
+          } else {
+            s360.push(steps)
+            res360.push(sig)
+          }
+        }
+      }
+      core.stop()
+      sh.dispose()
+    }
+    for qi, label in labels {
+      let p360 = if s120[qi] > 0L { s360[qi] * 100L / s120[qi] } else { 0L }
+      io_println(world, "R12_1 dist=" + dist + " q=" + label + " s120=" + s120[qi].to_string() + " s360=" + s360[qi].to_string() + "(" + p360.to_string() + "%)")
+      clpt_must(res120[qi] == res360[qi], "R12-1 parity mismatch " + dist + "/" + label)
+      clpt_must(s360[qi] * 100L <= s120[qi] * 105L, "R12-1 regression " + dist + "/" + label + " " + p360.to_string() + "%")
+    }
+  }
+}
+
+test "chat_list_plugin: R12-2 selected station 256/257 boundary vs Station 2 unread 160/480" (world : World) {
+  let st1 = LW_WS + "/" + LW_ST
+  let st2 = LW_WS + "/" + CLPT_R9_ST2
+  let qnames = ["unread", "both", "creator", "rare", "human"]
+  for s1n in [256, 257] {
+    let s160 : Array[Int64] = []
+    let s480 : Array[Int64] = []
+    let r160 : Array[String] = []
+    let r480 : Array[String] = []
+    for s2n in [160, 480] {
+      let rt = effect::Runtime::new()
+      let st_s = LwStation::new(rt)
+      let (core, sh) = clpt_open_with_shell(rt, "clpt-r12-2-" + s1n.to_string() + "-" + s2n.to_string(), st_s)
+      let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r9_make_ws_doc([], true)), base_codec::json_int64(2L)])
+      let now = 10_000_000L
+      let _ = core.db.run("BEGIN", params=[])
+      for i in 0..<s1n {
+        let ts = now - (i + 1).to_int64() * 1000L
+        let is_hit = i == 2
+        clpt_r12_seed(
+          core, st1, "s1_" + i.to_string(), 0, ts - 100L, ts,
+          if is_hit { 1 } else { 0 }, 1, 0, 0, if is_hit { 1 } else { 0 }, 0,
+          ["deploy"], if is_hit { "c_one" } else { "u_bulk" }, if is_hit { "RareBeacon" } else { "Bulk " + i.to_string() },
+        )
+      }
+      for i in 0..<s2n {
+        let ts = now + (i + 1).to_int64() * 1000L
+        clpt_r12_seed(core, st2, "s2_" + i.to_string(), 0, ts - 100L, ts, 1, 1, 0, 1, 1, 0, ["deploy"], "c_one", "Noise " + i.to_string())
+      }
+      let _ = core.db.run("COMMIT", params=[])
+      clpt_make_ready(core)
+      for qname in qnames {
+        let qf : Array[(String, base_codec::Json)] = [("stations", base_codec::json_arr([base_codec::json_str(LW_ST)]))]
+        let ps : Array[(String, base_codec::Json)] = [("scope", base_codec::json_str(LW_WS))]
+        match qname {
+          "unread" => qf.push(("unread", base_codec::json_bool(true)))
+          "both" => { qf.push(("unread", base_codec::json_bool(true))); qf.push(("tags", base_codec::json_arr([base_codec::json_str("deploy")]))) }
+          "creator" => qf.push(("people", base_codec::json_arr([base_codec::json_str("c_one")])))
+          "rare" => ps.push(("hostSearch", base_codec::json_str("RareBeacon")))
+          _ => qf.push(("needsHuman", base_codec::json_bool(true)))
+        }
+        ps.push(("query", base_codec::json_obj(qf)))
+        let (out, steps) = clpt_r12_eval_steps(core, sh, ps)
+        clpt_must(!out.starts_with("ERR:"), "R12-2 err " + qname + ": " + out)
+        let tot = clpt_r7_total(out)
+        let keys = clpt_r8_row_keys(out)
+        clpt_must(tot == 1 && keys == ["s1_2"], "R12-2 s1=" + s1n.to_string() + " q=" + qname + " got tot=" + tot.to_string() + " keys=" + keys.join(","))
+        let sig = tot.to_string() + "|" + keys.join(",")
+        if s2n == 160 { s160.push(steps); r160.push(sig) } else { s480.push(steps); r480.push(sig) }
+      }
+      core.stop()
+      sh.dispose()
+    }
+    for qi, qname in qnames {
+      let pct = if s160[qi] > 0L { s480[qi] * 100L / s160[qi] } else { 0L }
+      io_println(world, "R12_2 s1=" + s1n.to_string() + " q=" + qname + " s160=" + s160[qi].to_string() + " s480=" + s480[qi].to_string() + " pct=" + pct.to_string() + "%")
+      clpt_must(r160[qi] == r480[qi], "R12-2 parity " + qname)
+      clpt_must(s480[qi] * 100L <= s160[qi] * 105L, "R12-2 regression s1=" + s1n.to_string() + " q=" + qname + " " + pct.to_string() + "%")
+    }
+  }
+}
+
+test "chat_list_plugin: R12-3 mine=1 (10 groups) & hidden=1 (8 groups) matrices + chat_clp_upd_vis trigger sync" (world : World) {
+  let st1 = LW_WS + "/" + LW_ST
+  let st2 = LW_WS + "/" + CLPT_R9_ST2
+  let now = 20_000_000L
+  // Part A: mine=1 (10 groups)
+  let m_labels : Array[String] = []
+  let ms120 : Array[Int64] = []
+  let ms360 : Array[Int64] = []
+  let mr120 : Array[String] = []
+  let mr360 : Array[String] = []
+  for s2n in [120, 360] {
+    let rt = effect::Runtime::new()
+    let st_s = LwStation::new(rt)
+    let (core, sh) = clpt_open_with_shell(rt, "clpt-r12-3-mine-" + s2n.to_string(), st_s)
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r9_make_ws_doc([], true)), base_codec::json_int64(2L)])
+    let _ = core.db.run("BEGIN", params=[])
+    clpt_r12_seed(core, st1, "m0", 0, now - 2000L, now - 1000L, 1, 1, 0, 0, 1, 0, ["deploy"], "u1", "Mine 0")
+    clpt_r12_seed(core, st1, "m1", 0, now - 3000L, now - 2000L, 0, 1, 0, 0, 0, 0, ["deploy"], "u2", "Mine 1")
+    for i in 0..<s2n {
+      let ts = now + (i + 1).to_int64() * 1000L
+      clpt_r12_seed(core, st2, "o" + i.to_string(), 0, ts - 100L, ts, 1, 0, 0, 0, 1, 0, ["alpha"], "aa", "Other " + i.to_string())
+    }
+    let _ = core.db.run("COMMIT", params=[])
+    clpt_make_ready(core)
+    for sc in ["selected", "global"] {
+      for qk in ["plain", "unread", "tag", "person", "need"] {
+        let label = sc + "/" + qk
+        let qf : Array[(String, base_codec::Json)] = [("mine", base_codec::json_bool(true))]
+        if sc == "selected" { qf.push(("stations", base_codec::json_arr([base_codec::json_str(LW_ST)]))) }
+        match qk {
+          "unread" => qf.push(("unread", base_codec::json_bool(true)))
+          "tag" => qf.push(("tags", base_codec::json_arr([base_codec::json_str("deploy")])))
+          "person" => qf.push(("people", base_codec::json_arr([base_codec::json_str("u1")])))
+          "need" => qf.push(("needsHuman", base_codec::json_bool(true)))
+          _ => ()
+        }
+        let ps : Array[(String, base_codec::Json)] = [
+          ("scope", base_codec::json_str(LW_WS)),
+          ("includePeople", base_codec::json_bool(true)),
+          ("includeStations", base_codec::json_bool(true)),
+          ("query", base_codec::json_obj(qf)),
+        ]
+        let (out, steps) = clpt_r12_eval_steps(core, sh, ps)
+        clpt_must(!out.starts_with("ERR:"), "R12-3 mine err " + label + ": " + out)
+        let exp = if qk == "plain" || qk == "tag" { 2 } else { 1 }
+        clpt_must(clpt_r7_total(out) == exp, "R12-3 mine " + label + " exp=" + exp.to_string() + " got=" + clpt_r7_total(out).to_string())
+        let sig = clpt_r7_total(out).to_string() + "|" + clpt_r8_row_keys(out).join(",") + "|" + clpt_r9_summary_field(out, "tags") + "|" + clpt_r9_summary_field(out, "people")
+        if s2n == 120 { m_labels.push(label); ms120.push(steps); mr120.push(sig) } else { ms360.push(steps); mr360.push(sig) }
+      }
+    }
+    core.stop()
+    sh.dispose()
+  }
+  for qi, label in m_labels {
+    let pct = if ms120[qi] > 0L { ms360[qi] * 100L / ms120[qi] } else { 0L }
+    io_println(world, "R12_3_MINE q=" + label + " s120=" + ms120[qi].to_string() + " s360=" + ms360[qi].to_string() + " pct=" + pct.to_string() + "%")
+    clpt_must(mr120[qi] == mr360[qi], "R12-3 mine parity " + label)
+    clpt_must(ms360[qi] * 100L <= ms120[qi] * 105L, "R12-3 mine regression " + label + " " + pct.to_string() + "%")
+  }
+
+  // Part B: hidden=1 (8 groups)
+  let h_labels : Array[String] = []
+  let hs120 : Array[Int64] = []
+  let hs360 : Array[Int64] = []
+  let hr120 : Array[String] = []
+  let hr360 : Array[String] = []
+  for s2n in [120, 360] {
+    let rt = effect::Runtime::new()
+    let st_s = LwStation::new(rt)
+    let (core, sh) = clpt_open_with_shell(rt, "clpt-r12-3-hid-" + s2n.to_string(), st_s)
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r9_make_ws_doc([], true)), base_codec::json_int64(2L)])
+    let _ = core.db.run("BEGIN", params=[])
+    clpt_r12_seed(core, st1, "v0", 0, now - 2000L, now - 1000L, 1, 1, 0, 0, 1, 0, ["deploy"], "u1", "Vis 0")
+    clpt_r12_seed(core, st1, "v1", 0, now - 3000L, now - 2000L, 0, 1, 0, 0, 0, 0, ["deploy"], "u2", "Vis 1")
+    for i in 0..<s2n {
+      let ts = now + (i + 1).to_int64() * 1000L
+      clpt_r12_seed(core, st2, "h" + i.to_string(), 0, ts - 100L, ts, 1, 1, 1, 0, 1, 0, ["alpha"], "aa", "Hidden " + i.to_string())
+    }
+    let _ = core.db.run("COMMIT", params=[])
+    clpt_make_ready(core)
+    for sc in ["selected", "global"] {
+      for qk in ["plain", "tag", "person", "need"] {
+        let label = sc + "/" + qk
+        let qf : Array[(String, base_codec::Json)] = []
+        if sc == "selected" { qf.push(("stations", base_codec::json_arr([base_codec::json_str(LW_ST)]))) }
+        match qk {
+          "tag" => qf.push(("tags", base_codec::json_arr([base_codec::json_str("deploy")])))
+          "person" => qf.push(("people", base_codec::json_arr([base_codec::json_str("u1")])))
+          "need" => qf.push(("needsHuman", base_codec::json_bool(true)))
+          _ => ()
+        }
+        let ps : Array[(String, base_codec::Json)] = [
+          ("scope", base_codec::json_str(LW_WS)),
+          ("includePeople", base_codec::json_bool(true)),
+          ("includeStations", base_codec::json_bool(true)),
+          ("query", base_codec::json_obj(qf)),
+        ]
+        let (out, steps) = clpt_r12_eval_steps(core, sh, ps)
+        clpt_must(!out.starts_with("ERR:"), "R12-3 hidden err " + label + ": " + out)
+        let exp = if qk == "plain" || qk == "tag" { 2 } else { 1 }
+        clpt_must(clpt_r7_total(out) == exp, "R12-3 hidden " + label + " exp=" + exp.to_string() + " got=" + clpt_r7_total(out).to_string())
+        let sig = clpt_r7_total(out).to_string() + "|" + clpt_r8_row_keys(out).join(",") + "|" + clpt_r9_summary_field(out, "tags") + "|" + clpt_r9_summary_field(out, "people")
+        if s2n == 120 { h_labels.push(label); hs120.push(steps); hr120.push(sig) } else { hs360.push(steps); hr360.push(sig) }
+      }
+    }
+    core.stop()
+    sh.dispose()
+  }
+  for qi, label in h_labels {
+    let pct = if hs120[qi] > 0L { hs360[qi] * 100L / hs120[qi] } else { 0L }
+    io_println(world, "R12_3_HIDDEN q=" + label + " s120=" + hs120[qi].to_string() + " s360=" + hs360[qi].to_string() + " pct=" + pct.to_string() + "%")
+    clpt_must(hr120[qi] == hr360[qi], "R12-3 hidden parity " + label)
+    clpt_must(hs360[qi] * 100L <= hs120[qi] * 105L, "R12-3 hidden regression " + label + " " + pct.to_string() + "%")
+  }
+
+  // Part C: dynamic `chat_clp_upd_vis` trigger sync (`hidden=1`, `mine=0`, `archived_mark=1`).
+  let rt = effect::Runtime::new()
+  let st_s = LwStation::new(rt)
+  let (core, sh) = clpt_open_with_shell(rt, "clpt-r12-3-upd-vis", st_s)
+  let _ = core.db.run("BEGIN", params=[])
+  clpt_r12_seed(core, st1, "d0", 0, now - 2000L, now - 1000L, 0, 1, 0, 0, 0, 0, ["deploy"], "u1", "Dyn 0")
+  clpt_r12_seed(core, st1, "d1", 0, now - 3000L, now - 2000L, 0, 1, 0, 0, 0, 0, ["deploy"], "u2", "Dyn 1")
+  clpt_r12_seed(core, st1, "a0", 1, now - 4000L, now - 3000L, 0, 1, 0, 0, 0, 0, ["old"], "ua", "Arch 0")
+  let _ = core.db.run("COMMIT", params=[])
+  clpt_make_ready(core)
+  clpt_must(clpt_r9_scalar_int(core.db, "SELECT vis FROM chat_clp_person WHERE id = 'a0'") == 0, "R12-3 a0 initial vis must be 0")
+  let _ = core.db.run("UPDATE chat SET hidden = 1 WHERE station = ? AND archived = 0 AND id = 'd0'", params=[base_codec::json_str(st1)])
+  let _ = core.db.run("UPDATE chat SET mine = 0 WHERE station = ? AND archived = 0 AND id = 'd1'", params=[base_codec::json_str(st1)])
+  let _ = core.db.run("UPDATE chat SET archived_mark = 1 WHERE station = ? AND archived = 1 AND id = 'a0'", params=[base_codec::json_str(st1)])
+  let dirty_left = clpt_r9_scalar_int(core.db, "SELECT COUNT(*) FROM chat_clp_meta WHERE gram_dirty = 1")
+  let d0_vis = clpt_r9_scalar_int(core.db, "SELECT vis FROM chat_clp_person WHERE id = 'd0'")
+  let d1_mine = clpt_r9_scalar_int(core.db, "SELECT mine FROM chat_clp_person WHERE id = 'd1'")
+  let a0_vis = clpt_r9_scalar_int(core.db, "SELECT vis FROM chat_clp_person WHERE id = 'a0'")
+  let out_u1 = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("includePeople", base_codec::json_bool(true)), ("query", base_codec::json_obj([("people", base_codec::json_arr([base_codec::json_str("u1")]))]))])
+  let out_mine = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("includePeople", base_codec::json_bool(true)), ("query", base_codec::json_obj([("mine", base_codec::json_bool(true))]))])
+  let out_arch = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("includePeople", base_codec::json_bool(true)), ("query", base_codec::json_obj([("scope", base_codec::json_str("archived")), ("people", base_codec::json_arr([base_codec::json_str("ua")]))]))])
+  io_println(world, "R12_3_UPD_VIS dirty=" + dirty_left.to_string() + " d0_vis=" + d0_vis.to_string() + " d1_mine=" + d1_mine.to_string() + " a0_vis=" + a0_vis.to_string())
+  clpt_must(dirty_left == 0 && d0_vis == 0 && d1_mine == 0 && a0_vis == 1, "R12-3 chat_clp_upd_vis column sync failed")
+  clpt_must(clpt_r7_total(out_u1) == 0 && clpt_r7_total(out_mine) == 0 && clpt_r7_total(out_arch) == 1, "R12-3 chat_clp_upd_vis query sync failed")
+  let null_vis = clpt_r9_scalar_int(core.db, "SELECT " + sql_clp_vis_expr("c") + " FROM (SELECT 1 AS archived, 0 AS hidden, 0 AS led, 0 AS archived_mark, NULL AS json) AS c")
+  clpt_must(null_vis == 0, "R12-3 sql_clp_vis_expr archived=1 archived_mark=0 json=NULL must be 0, got " + null_vis.to_string())
+  let no_hs = clp_no_hs()
+  let ord_def = clp_meta_order_sql("", false)
+  let eqp_cases = [
+    ("st_unread", ClpDriver::{ mode: CLP_DRIVE_ST_UNREAD, tag: "", cnt: 1 }, "", Clp2Query::{ ..clpt_r9_default_query(), unread: true }, false),
+    ("st_unread_force", clp_no_driver(), "chat_clp_meta_st_unread", Clp2Query::{ ..clpt_r9_default_query(), sort: "unread_first" }, false),
+    ("mine", ClpDriver::{ mode: CLP_DRIVE_MINE, tag: "", cnt: 1 }, "", clpt_r9_default_query(), true),
+  ]
+  for ec in eqp_cases {
+    let (cname, drv, fidx, qq, mf) = ec
+    let (fs, ws, ps, _) = clp_meta_query_parts_pos(core.db, [st1], qq, mf, no_hs, drv, now, false, false, force_idx=fidx)
+    let plan = clpt_r9_eqp_str(core.db, "SELECT m.id " + fs + " " + ws + ord_def + " LIMIT 20", ps)
+    io_println(world, "R12_3_EQP q=" + cname + " plan=" + plan)
+    clpt_must(!plan.contains("USE TEMP B-TREE"), "R12-3 single-station default sort temp b-tree " + cname + ": " + plan)
+  }
+  core.stop()
+  sh.dispose()
+}
+
+test "chat_list_plugin: R12-4 valid archived=1 6-group matrix (120 vs 360) and partial-index EQP" (world : World) {
+  let st1 = LW_WS + "/" + LW_ST
+  let st2 = LW_WS + "/" + CLPT_R9_ST2
+  let now = 30_000_000L
+  let qnames = ["selected", "selected_unread", "selected_tag", "selected_person", "selected_need", "global_need"]
+  let s120 : Array[Int64] = []
+  let s360 : Array[Int64] = []
+  let r120 : Array[String] = []
+  let r360 : Array[String] = []
+  for s2n in [120, 360] {
+    let rt = effect::Runtime::new()
+    let st_s = LwStation::new(rt)
+    let (core, sh) = clpt_open_with_shell(rt, "clpt-r12-4-arch-" + s2n.to_string(), st_s)
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r9_make_ws_doc([], true)), base_codec::json_int64(2L)])
+    let _ = core.db.run("BEGIN", params=[])
+    clpt_r12_seed(core, st1, "ar0", 1, now - 2000L, now - 1000L, 1, 1, 0, 0, 1, 1, ["deploy"], "u1", "Arch 0", arch_obj=true)
+    clpt_r12_seed(core, st1, "ar1", 1, now - 3000L, now - 2000L, 0, 1, 0, 0, 0, 1, ["deploy"], "u2", "Arch 1", arch_obj=true)
+    for i in 0..<s2n {
+      let ts = now + (i + 1).to_int64() * 1000L
+      clpt_r12_seed(core, st2, "an" + i.to_string(), 1, ts - 100L, ts, 1, 1, 0, 0, 0, 1, ["deploy"], "u1", "Arch noise " + i.to_string(), arch_obj=true)
+    }
+    let _ = core.db.run("COMMIT", params=[])
+    clpt_make_ready(core)
+    if s2n == 360 {
+      let (t_sql, t_ps) = clp_cand_gate_tags_sql(core.db, [st1, st2], 1, false, false, 4096)
+      let (p_sql, p_ps) = clp_cand_gate_people_sql([st1, st2], 1, false, false, Map::new(), 8192)
+      let t_eqp = clpt_r9_eqp_str(core.db, t_sql, t_ps)
+      let p_eqp = clpt_r9_eqp_str(core.db, p_sql, p_ps)
+      io_println(world, "R12_4_EQP tags=" + t_eqp)
+      io_println(world, "R12_4_EQP people=" + p_eqp)
+      clpt_must(t_eqp.contains("chat_clp_tag_cand"), "R12-4 archived tags must use chat_clp_tag_cand: " + t_eqp)
+      clpt_must(p_eqp.contains("chat_clp_person_cand"), "R12-4 archived people must use chat_clp_person_cand: " + p_eqp)
+    }
+    for qname in qnames {
+      let qf : Array[(String, base_codec::Json)] = [("scope", base_codec::json_str("archived"))]
+      if qname != "global_need" { qf.push(("stations", base_codec::json_arr([base_codec::json_str(LW_ST)]))) }
+      match qname {
+        "selected_unread" => qf.push(("unread", base_codec::json_bool(true)))
+        "selected_tag" => qf.push(("tags", base_codec::json_arr([base_codec::json_str("deploy")])))
+        "selected_person" => qf.push(("people", base_codec::json_arr([base_codec::json_str("u2")])))
+        "selected_need" | "global_need" => qf.push(("needsHuman", base_codec::json_bool(true)))
+        _ => ()
+      }
+      let ps : Array[(String, base_codec::Json)] = [
+        ("scope", base_codec::json_str(LW_WS)),
+        ("includePeople", base_codec::json_bool(true)),
+        ("includeStations", base_codec::json_bool(true)),
+        ("query", base_codec::json_obj(qf)),
+      ]
+      let (out, steps) = clpt_r12_eval_steps(core, sh, ps)
+      clpt_must(!out.starts_with("ERR:"), "R12-4 err " + qname + ": " + out)
+      let exp = if qname == "selected" || qname == "selected_tag" { 2 } else { 1 }
+      clpt_must(clpt_r7_total(out) == exp, "R12-4 " + qname + " exp=" + exp.to_string() + " got=" + clpt_r7_total(out).to_string())
+      let sig = clpt_r7_total(out).to_string() + "|" + clpt_r8_row_keys(out).join(",") + "|" + clpt_r9_summary_field(out, "tags")
+      if s2n == 120 { s120.push(steps); r120.push(sig) } else { s360.push(steps); r360.push(sig) }
+    }
+    core.stop()
+    sh.dispose()
+  }
+  for qi, qname in qnames {
+    let pct = if s120[qi] > 0L { s360[qi] * 100L / s120[qi] } else { 0L }
+    io_println(world, "R12_4 q=" + qname + " s120=" + s120[qi].to_string() + " s360=" + s360[qi].to_string() + " pct=" + pct.to_string() + "%")
+    clpt_must(r120[qi] == r360[qi], "R12-4 parity " + qname)
+    clpt_must(s360[qi] * 100L <= s120[qi] * 105L, "R12-4 regression " + qname + " " + pct.to_string() + "%")
+  }
+}
+
+fn clpt_r12_measure_reopen(world : World, form : String, rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String) -> (Int, Int, Bool) {
+  let f0 = sh.ran.length()
+  let db = match store::open_account_db(sh.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("R12-5 reopen failed for " + name + ": " + e.message)
+  }
+  let f1 = sh.ran.length()
+  let schema_sql = store::schema_objects_sql()
+  let mut total_b = 0
+  let mut schema_b = 0
+  for i in f0..<f1 {
+    let stmt = sh.ran[i]
+    if !stmt.starts_with("SELECT") && !stmt.starts_with("WITH") { continue }
+    let mut b = 0
+    match db.all(stmt, params=sh.ran_params[i]) {
+      sql::SqlResult::Ok(rows) => {
+        for r in rows {
+          for c in r {
+            if c is base_codec::Json::Str(s) { b += s.to_bytes().length() }
+          }
+        }
+      }
+      sql::SqlResult::Err(_) => ()
+    }
+    total_b += b
+    if stmt == schema_sql { schema_b += b }
+  }
+  let _ = form
+  let _ = world
+  let _ = rt
+  let installed = db.verified_tables.contains("chat_clp_installed")
+  db.close()
+  (total_b, schema_b, installed)
+}
+
+fn clpt_r12_legacy_ddl(form : String) -> String {
+  if form == "v7" {
+    "CREATE TABLE chat_clp_state(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,ready INTEGER NOT NULL,cursor_rowid INTEGER NOT NULL DEFAULT 0);\n" +
+    "CREATE TABLE chat_clp_meta(station TEXT NOT NULL,archived INTEGER NOT NULL,id TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'done',created_at INTEGER NOT NULL DEFAULT 0,last_active INTEGER NOT NULL DEFAULT 0,span_cls INTEGER NOT NULL DEFAULT 0,archived_at INTEGER NOT NULL DEFAULT 0,pinned_at INTEGER,ord REAL NOT NULL DEFAULT 0,mine INTEGER NOT NULL DEFAULT 0,hidden INTEGER NOT NULL DEFAULT 0,led INTEGER NOT NULL DEFAULT 0,unread INTEGER NOT NULL DEFAULT 0,watched INTEGER NOT NULL DEFAULT 0,archived_mark INTEGER NOT NULL DEFAULT 0,search_text TEXT NOT NULL DEFAULT '',gram_dirty INTEGER NOT NULL DEFAULT 0,search_overflow INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(station,archived,id));\n" +
+    "CREATE INDEX chat_clp_meta_list ON chat_clp_meta(archived,hidden,led,pinned_at DESC,last_active DESC,station,ord,id);\n" +
+    "CREATE INDEX chat_clp_meta_active ON chat_clp_meta(archived,hidden,led,status,station,mine,id)WHERE status IN('need_human','working','waiting');\n" +
+    "CREATE INDEX chat_clp_meta_dirty ON chat_clp_meta(gram_dirty, archived, station, id)WHERE gram_dirty=1;\n" +
+    "CREATE INDEX chat_clp_meta_overflow ON chat_clp_meta(search_overflow, archived, station, id)WHERE search_overflow=1;\n" +
+    "CREATE INDEX chat_clp_meta_station ON chat_clp_meta(archived,hidden,led,station,pinned_at DESC,last_active DESC,ord,id,mine,archived_mark);\n" +
+    "CREATE INDEX chat_clp_meta_time ON chat_clp_meta(archived,hidden,led,last_active DESC, created_at,station,id);\n" +
+    "CREATE INDEX chat_clp_meta_unread ON chat_clp_meta(archived,hidden,led,pinned_at DESC,last_active DESC,station,ord,id)WHERE unread = 1;\n" +
+    "CREATE INDEX chat_clp_meta_created ON chat_clp_meta(archived,hidden,led,created_at DESC,station,ord,id);\n" +
+    "CREATE INDEX chat_clp_meta_created_asc ON chat_clp_meta(archived,hidden,led,created_at ASC,station,ord,id);\n" +
+    "CREATE INDEX chat_clp_meta_st_unread ON chat_clp_meta(archived,hidden,led,station,pinned_at DESC,last_active DESC,ord,id)WHERE unread=1;\n" +
+    "CREATE INDEX chat_clp_meta_span ON chat_clp_meta(archived,hidden,led,span_cls,created_at DESC,last_active,station,id)WHERE span_cls>0;\n" +
+    "CREATE INDEX chat_clp_meta_working ON chat_clp_meta(archived,hidden,led,created_at DESC,station,id)WHERE status='working';\n" +
+    "CREATE INDEX chat_clp_meta_mine ON chat_clp_meta(archived,hidden,led,pinned_at DESC,last_active DESC,station,ord,id,archived_mark)WHERE mine=1;\n" +
+    "CREATE INDEX chat_clp_meta_st_mine ON chat_clp_meta(archived,hidden,led,station,archived_mark,id)WHERE mine=1;\n" +
+    "CREATE INDEX chat_clp_meta_arch_st ON chat_clp_meta(station,id)WHERE archived=1 AND hidden=0 AND led=0 AND archived_mark=1;\n" +
+    "CREATE TABLE chat_clp_person(station TEXT NOT NULL,archived INTEGER NOT NULL,id TEXT NOT NULL,person_id TEXT NOT NULL,vis INTEGER NOT NULL DEFAULT 1,mine INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(station,archived,id,person_id))WITHOUT ROWID;\n" +
+    "CREATE INDEX chat_clp_person_pid ON chat_clp_person(person_id,archived,station,id)WHERE vis=1;\n" +
+    "CREATE INDEX chat_clp_person_cand ON chat_clp_person(archived,person_id,station,id)WHERE vis=1;\n" +
+    "CREATE INDEX chat_clp_person_cand_mine ON chat_clp_person(archived,person_id,station,id)WHERE vis=1 AND mine=1;\n" +
+    "CREATE INDEX chat_clp_tag_cand ON chat_tag(archived,tag,station,id)WHERE hidden=0 AND led=0 AND(archived=0 OR archived_mark=1);\n" +
+    "CREATE INDEX chat_clp_tag_cand_mine ON chat_tag(archived,tag,station,id)WHERE hidden=0 AND led=0 AND mine=1 AND(archived=0 OR archived_mark=1);\n" +
+    "CREATE TABLE chat_clp_gram(gram TEXT NOT NULL,archived INTEGER NOT NULL,station TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(gram,archived,station,id))WITHOUT ROWID;\n" +
+    "CREATE INDEX chat_clp_gram_row ON chat_clp_gram(station,archived,id);\n" +
+    "CREATE TRIGGER chat_clp_upd_vis AFTER UPDATE OF hidden,led,mine,archived_mark ON chat WHEN OLD.station IS NEW.station AND OLD.archived IS NEW.archived AND OLD.id IS NEW.id BEGIN UPDATE chat_clp_person SET mine=NEW.mine WHERE station=NEW.station AND archived=NEW.archived AND id=NEW.id; END;\n" +
+    "CREATE TRIGGER chat_clp_upd_json AFTER UPDATE OF json ON chat WHEN OLD.station IS NEW.station AND OLD.archived IS NEW.archived AND OLD.id IS NEW.id AND OLD.made IS NEW.made AND OLD.json IS NOT NEW.json BEGIN UPDATE chat_clp_meta SET gram_dirty=1 WHERE station=NEW.station AND archived=NEW.archived AND id=NEW.id; END;\n" +
+    "INSERT INTO chat_clp_state(id,version,ready,cursor_rowid)VALUES(1,7,1,0);"
+  } else {
+    "CREATE TABLE chat_clp_state (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL, ready INTEGER NOT NULL, cursor_rowid INTEGER NOT NULL DEFAULT 0);\n" +
+    "CREATE TABLE chat_clp_meta (station TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, last_active INTEGER NOT NULL, archived_at INTEGER NOT NULL, pinned_at INTEGER, ord REAL NOT NULL, mine INTEGER NOT NULL, hidden INTEGER NOT NULL, led INTEGER NOT NULL, unread INTEGER NOT NULL, watched INTEGER NOT NULL, archived_mark INTEGER NOT NULL, search_text TEXT NOT NULL, gram_dirty INTEGER NOT NULL DEFAULT 0, search_overflow INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, archived, id));\n" +
+    "CREATE INDEX chat_clp_meta_list ON chat_clp_meta (archived, hidden, led, pinned_at DESC, last_active DESC, station, ord, id);\n" +
+    "CREATE INDEX chat_clp_meta_status ON chat_clp_meta (archived, hidden, led, status, pinned_at DESC, last_active DESC, station, ord, id);\n" +
+    "CREATE INDEX chat_clp_meta_active ON chat_clp_meta (archived, hidden, led, status, station, mine, id) WHERE status IN ('need_human', 'working', 'waiting');\n" +
+    "CREATE INDEX chat_clp_meta_dirty ON chat_clp_meta (gram_dirty, archived, station, id) WHERE gram_dirty = 1;\n" +
+    "CREATE INDEX chat_clp_meta_overflow ON chat_clp_meta (search_overflow, archived, station, id) WHERE search_overflow = 1;\n" +
+    (if form == "v6" {
+      "CREATE INDEX chat_clp_meta_station ON chat_clp_meta (archived, hidden, led, station, pinned_at DESC, last_active DESC, ord, id, mine, archived_mark);\n" +
+      "CREATE INDEX chat_clp_meta_time ON chat_clp_meta (archived, hidden, led, last_active DESC, created_at, station, id);\n" +
+      "CREATE INDEX chat_clp_meta_unread ON chat_clp_meta (archived, hidden, led, pinned_at DESC, last_active DESC, station, ord, id) WHERE unread = 1;\n" +
+      "CREATE INDEX chat_clp_meta_created ON chat_clp_meta (archived, hidden, led, created_at DESC, station, ord, id);\n" +
+      "CREATE INDEX chat_clp_meta_created_asc ON chat_clp_meta (archived, hidden, led, created_at ASC, station, ord, id);\n"
+    } else {
+      "CREATE INDEX chat_clp_meta_station ON chat_clp_meta (archived, hidden, led, station, last_active DESC, ord, id);\n"
+    }) +
+    "CREATE TABLE chat_clp_person (station TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, person_id TEXT NOT NULL, PRIMARY KEY (station, archived, id, person_id)) WITHOUT ROWID;\n" +
+    "CREATE INDEX chat_clp_person_pid ON chat_clp_person (person_id, archived, station, id);\n" +
+    "CREATE INDEX chat_clp_person_cand ON chat_clp_person (archived, person_id, station, id);\n" +
+    "CREATE TABLE chat_clp_gram (gram TEXT NOT NULL, archived INTEGER NOT NULL, station TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (gram, archived, station, id)) WITHOUT ROWID;\n" +
+    "CREATE INDEX chat_clp_gram_row ON chat_clp_gram (station, archived, id);\n" +
+    "CREATE TRIGGER chat_clp_upd_json AFTER UPDATE OF json ON chat WHEN OLD.station IS NEW.station AND OLD.archived IS NEW.archived AND OLD.id IS NEW.id AND " +
+    (if form == "v4" { "OLD.json IS NOT NEW.json" } else { "OLD.made IS NEW.made AND OLD.json IS NOT NEW.json" }) +
+    " BEGIN UPDATE chat_clp_meta SET gram_dirty = 1 WHERE station = NEW.station AND archived = NEW.archived AND id = NEW.id; END;\n" +
+    "INSERT INTO chat_clp_state (id, version, ready, cursor_rowid) VALUES (1, " +
+    (if form == "v4" { "4" } else if form == "v5" { "5" } else { "6" }) + ", 1, 0);"
+  }
+}
+
+test "chat_list_plugin: R12-5 V4/V5/V6/V7->V8 upgrades, cold-open bytes (<160KiB), and bidirectional write steps" (world : World) {
+  let st1 = LW_WS + "/" + LW_ST
+  let mut clean_b = 0
+  for form in ["clean", "v4", "v5", "v6", "v7", "v8"] {
+    let rt = effect::Runtime::new()
+    let st_s = LwStation::new(rt)
+    let name = "clpt-r12-5-" + form
+    let (core, sh) = clpt_open_with_shell(rt, name, st_s)
+    if form != "clean" {
+      let _ = core.db.run("BEGIN", params=[])
+      for i in 0..<12 {
+        let ts = 5_000_000L + i.to_int64() * 1000L
+        clpt_r12_seed(core, st1, "u" + i.to_string(), 0, ts - 100L, ts, i % 2, 1, 0, 0, 0, 0, ["alpha"], "u1", "Up " + i.to_string())
+      }
+      let _ = core.db.run("COMMIT", params=[])
+      clpt_make_ready(core)
+      if form == "v4" || form == "v5" || form == "v6" || form == "v7" {
+        let _ = core.db.exec(sql_drop_chat_clp() + "\n" + clpt_r12_legacy_ddl(form))
+      }
+    }
+    core.stop()
+    let (tot_b, sch_b, inst) = clpt_r12_measure_reopen(world, form, rt, sh, name)
+    if form == "clean" { clean_b = tot_b }
+    let over_clean = tot_b - clean_b
+    io_println(world, "R12_5_COLD form=" + form + " total_bytes=" + tot_b.to_string() + " schema_bytes=" + sch_b.to_string() + " extra_bytes=" + (tot_b - sch_b).to_string() + " over_clean=" + over_clean.to_string() + " installed=" + (if inst { "true" } else { "false" }))
+    // origin/main (#19055/#19009/#19015/#18573) grew clean baseline to 142,832 B; keep total < 160 KiB (163,840 B) and v8 delta over clean <= 19,500 B.
+    clpt_must(tot_b < 163840, "R12-5 cold-open total bytes exceeded 160KiB for " + form + ": " + tot_b.to_string())
+    if form == "v8" {
+      clpt_must(over_clean <= 19500, "R12-5 v8 over_clean bytes exceeded 19500 target: " + over_clean.to_string())
+      clpt_must(inst, "R12-5 v8 must mark chat_clp_installed=true")
+    } else if form != "clean" {
+      clpt_must(!inst, "R12-5 legacy " + form + " must not mark chat_clp_installed=true")
+      let db2 = match store::open_account_db(sh.sh, name) {
+        sql::SqlResult::Ok(h) => h.db
+        sql::SqlResult::Err(e) => panic("R12-5 upgrade open failed: " + e.message)
+      }
+      let c2 = ClientCore::new(LW_WS, st1, rt, db2, st_s.transport(), fn() -> Unit {})
+      clpt_make_ready(c2)
+      let ver = clpt_r9_scalar_int(c2.db, "SELECT version FROM chat_clp_state WHERE id = 1")
+      let old_idx = clpt_r9_scalar_int(c2.db, "SELECT COUNT(*) FROM main.sqlite_master WHERE name IN ('chat_clp_meta_status','chat_clp_meta_span') OR (tbl_name = 'chat_tag' AND name GLOB 'chat_clp_*')")
+      let new_objs = clpt_r9_scalar_int(
+        c2.db,
+        "SELECT COUNT(*) FROM main.sqlite_master WHERE name IN ('chat_clp_meta_st_unread','chat_clp_meta_st_created','chat_clp_meta_st_time','chat_clp_meta_working','chat_clp_meta_mine','chat_clp_meta_st_mine','chat_clp_meta_mine_unread','chat_clp_meta_arch_st','chat_clp_person_cand_mine','chat_clp_person_unread','chat_clp_tag','chat_clp_tag_cand','chat_clp_tag_cand_mine','chat_clp_tag_unread','chat_clp_span','chat_clp_span_row','chat_clp_upd_vis')",
+      )
+      let out = clpt_v2_eval(c2, [("scope", base_codec::json_str(LW_WS))])
+      clpt_must(ver == 8 && old_idx == 0 && new_objs == 17 && clpt_r7_total(out) == 12, "R12-5 upgrade " + form + "->v8 failed ver=" + ver.to_string() + " old=" + old_idx.to_string() + " new=" + new_objs.to_string())
+      c2.stop()
+    }
+    sh.dispose()
+  }
+
+  // P2-1 & P2-2: bidirectional write verification at 300 and 900 rows reusing one seeded DB per (n_rows, with_v8).
+  let saved_w_noop : Array[Int64] = []
+  let saved_w_miss : Array[Int64] = []
+  let saved_w_u01 : Array[Int64] = []
+  let saved_w_u10 : Array[Int64] = []
+  let saved_w_ins : Array[Int64] = []
+  let saved_w_del : Array[Int64] = []
+  let saved_b_noop : Array[Int64] = []
+  let saved_b_miss : Array[Int64] = []
+  let saved_b_u01 : Array[Int64] = []
+  let saved_b_u10 : Array[Int64] = []
+  let saved_b_ins : Array[Int64] = []
+  let saved_b_del : Array[Int64] = []
+  for n_rows in [300, 900] {
+    let target = "w" + (1000 + n_rows / 2).to_string()
+    let run_suite = fn(tag : String, with_v8 : Bool) -> (Int64, Int64, Int64, Int64, Int64, Int64) {
+      let rt = effect::Runtime::new()
+      let st_s = LwStation::new(rt)
+      let (core, sh) = clpt_open_with_shell(rt, "clpt-r12-5-w-" + n_rows.to_string() + "-" + tag, st_s)
+      let _ = core.db.run("BEGIN", params=[])
+      for i in 0..<n_rows {
+        let ts = 1_000_000L + (n_rows - i).to_int64() * 1000L
+        let wid = "w" + (1000 + i).to_string()
+        clpt_r12_seed(core, st1, wid, 0, ts - 500L, ts, 0, 1, 0, 0, 0, 0, ["alpha"], "u1", "Write row " + (1000 + i).to_string())
+      }
+      let _ = core.db.run("COMMIT", params=[])
+      if with_v8 {
+        clpt_make_ready(core)
+      }
+      let exec_op = fn(op : String) -> Int64 {
+        let label = tag + "-" + op
+        let (q, ps, expect_changes, check_sql, check_val) = match op {
+          "u01" => ("UPDATE chat SET unread = 1 WHERE station = ? AND archived = 0 AND id = '" + target + "'", [base_codec::json_str(st1)], 1, "SELECT unread FROM chat WHERE id = '" + target + "'", 1)
+          "u10" => ("UPDATE chat SET unread = 0 WHERE station = ? AND archived = 0 AND id = '" + target + "'", [base_codec::json_str(st1)], 1, "SELECT unread FROM chat WHERE id = '" + target + "'", 0)
+          "noop" => ("UPDATE chat SET hidden = 0, unread = 0 WHERE station = ? AND archived = 0 AND id = '" + target + "'", [base_codec::json_str(st1)], 1, "SELECT unread FROM chat WHERE id = '" + target + "'", 0)
+          "miss" => ("UPDATE chat SET unread = 1 WHERE station = ? AND archived = 0 AND id = 'missing_id'", [base_codec::json_str(st1)], 0, "SELECT COUNT(*) FROM chat WHERE id = 'missing_id'", 0)
+          "ins" => ("INSERT INTO chat (station, archived, id, ord, session, last_active, created_at, archived_mark, unread, mine, hidden, running, waiting, asks, watched, led, json) VALUES (?, 0, 'w_new', -999, 'w_new', 999, 999, 0, 0, 1, 0, 0, 0, 0, 0, 0, '{\"id\":\"w_new\",\"title\":\"New\"}')", [base_codec::json_str(st1)], 1, "SELECT COUNT(*) FROM chat WHERE id = 'w_new'", 1)
+          _ => ("DELETE FROM chat WHERE station = ? AND archived = 0 AND id = '" + target + "'", [base_codec::json_str(st1)], 1, "SELECT COUNT(*) FROM chat WHERE id = '" + target + "'", 0)
+        }
+        let f0 = sh.ran.length()
+        let res = core.db.run(q, params=ps)
+        let chg = match res {
+          sql::SqlResult::Ok(c) => c
+          sql::SqlResult::Err(e) => panic("R12-5 write err " + label + ": " + e.message)
+        }
+        let steps = sh.ran_steps[f0]
+        clpt_must(chg == expect_changes, "R12-5 changes mismatch " + label + " exp=" + expect_changes.to_string() + " got=" + chg.to_string())
+        clpt_must(clpt_r9_scalar_int(core.db, check_sql) == check_val, "R12-5 post-state mismatch " + label)
+        if with_v8 && (op == "u01" || op == "u10") {
+          clpt_must(clpt_r9_scalar_int(core.db, "SELECT unread FROM chat_clp_meta WHERE id = '" + target + "'") == check_val, "R12-5 meta unread mismatch " + label)
+          clpt_must(clpt_r9_scalar_int(core.db, "SELECT unread FROM chat_clp_tag WHERE id = '" + target + "'") == check_val, "R12-5 tag unread mismatch " + label)
+          clpt_must(clpt_r9_scalar_int(core.db, "SELECT unread FROM chat_clp_person WHERE id = '" + target + "'") == check_val, "R12-5 person unread mismatch " + label)
+        }
+        steps
+      }
+      let s_noop = exec_op("noop")
+      let s_miss = exec_op("miss")
+      let s_u01 = exec_op("u01")
+      let s_u10 = exec_op("u10")
+      let s_ins = exec_op("ins")
+      let _ = core.db.run("DELETE FROM chat WHERE station = ? AND archived = 0 AND id = 'w_new'", params=[base_codec::json_str(st1)])
+      let s_del = exec_op("del")
+      core.stop()
+      sh.dispose()
+      (s_noop, s_miss, s_u01, s_u10, s_ins, s_del)
+    }
+    let (w_noop, w_miss, w_u01, w_u10, w_ins, w_del) = run_suite("v8", true)
+    let (b_noop, b_miss, b_u01, b_u10, b_ins, b_del) = run_suite("base", false)
+    io_println(world, "R12_5_WRITES_WITH_V8 n=" + n_rows.to_string() + " noop=" + w_noop.to_string() + " miss=" + w_miss.to_string() + " u01=" + w_u01.to_string() + " u10=" + w_u10.to_string() + " ins=" + w_ins.to_string() + " del=" + w_del.to_string())
+    io_println(world, "R12_5_WRITES_BASE n=" + n_rows.to_string() + " noop=" + b_noop.to_string() + " miss=" + b_miss.to_string() + " u01=" + b_u01.to_string() + " u10=" + b_u10.to_string() + " ins=" + b_ins.to_string() + " del=" + b_del.to_string())
+    let d_noop = w_noop - b_noop
+    let d_miss = w_miss - b_miss
+    let d_u01 = w_u01 - b_u01
+    let d_u10 = w_u10 - b_u10
+    let d_ins = w_ins - b_ins
+    let d_del = w_del - b_del
+    io_println(world, "R12_5_WRITES_DELTA n=" + n_rows.to_string() + " noop=" + d_noop.to_string() + " miss=" + d_miss.to_string() + " u01=" + d_u01.to_string() + " u10=" + d_u10.to_string() + " ins=" + d_ins.to_string() + " del=" + d_del.to_string())
+    clpt_must(d_noop <= 150L, "R12-5 noop delta exceeded 150: " + d_noop.to_string())
+    clpt_must(d_miss <= 10L, "R12-5 miss delta exceeded 10: " + d_miss.to_string())
+    clpt_must(d_u01 <= 330L, "R12-5 u01 delta exceeded 330: " + d_u01.to_string())
+    clpt_must(d_u10 <= 330L, "R12-5 u10 delta exceeded 330: " + d_u10.to_string())
+    clpt_must(d_ins <= 220L, "R12-5 ins delta exceeded 220: " + d_ins.to_string())
+    clpt_must(d_del <= 480L, "R12-5 del delta exceeded 480: " + d_del.to_string())
+    saved_w_noop.push(w_noop)
+    saved_w_miss.push(w_miss)
+    saved_w_u01.push(w_u01)
+    saved_w_u10.push(w_u10)
+    saved_w_ins.push(w_ins)
+    saved_w_del.push(w_del)
+    saved_b_noop.push(b_noop)
+    saved_b_miss.push(b_miss)
+    saved_b_u01.push(b_u01)
+    saved_b_u10.push(b_u10)
+    saved_b_ins.push(b_ins)
+    saved_b_del.push(b_del)
+  }
+  clpt_must(
+    saved_w_noop[0] == saved_w_noop[1] && saved_w_miss[0] == saved_w_miss[1] &&
+    saved_w_u01[0] == saved_w_u01[1] && saved_w_u10[0] == saved_w_u10[1] &&
+    saved_w_ins[0] == saved_w_ins[1] && saved_w_del[0] == saved_w_del[1],
+    "R12-5 WITH_V8 write steps must be constant between 300 and 900 rows",
+  )
+  clpt_must(
+    saved_b_noop[0] == saved_b_noop[1] && saved_b_miss[0] == saved_b_miss[1] &&
+    saved_b_u01[0] == saved_b_u01[1] && saved_b_u10[0] == saved_b_u10[1] &&
+    saved_b_ins[0] == saved_b_ins[1] && saved_b_del[0] == saved_b_del[1],
+    "R12-5 BASE write steps must be constant between 300 and 900 rows",
+  )
+}

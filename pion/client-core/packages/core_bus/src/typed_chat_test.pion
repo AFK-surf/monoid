@@ -217,7 +217,7 @@ test "chat_msg helpers match notice folding, in-place cards, and login cards" {
   tch_must(with_notice(action), "an action of no account is none")
   tch_must(!chat_msg_notice_foldable(TypedChatMessage::{ ..plain, profile: Some("p1"), notice: Some(action) }), "an account's action keeps it whole")
   let empty_card = TypedMessageCard::{
-    assignee: None, assignee_text: None, card_type: "login", options: None, multiple: None, questions: None, placeholder: None,
+    assignee: None, assignee_text: None, assignee_other: None, card_type: "login", options: None, multiple: None, questions: None, placeholder: None,
     vault: None, phone_ask: None, plugin_ask: None, rig_ask: None, enroll_ask: None, folder_organize_ask: None,
     vault_ask: None, password_ask: None, signin_ask: None, login: Some("l1"), station: Some("st2"),
     title: None, context: None, context_md: None, quote: None,
@@ -246,7 +246,7 @@ test "chat_msg helpers match notice folding, in-place cards, and login cards" {
 test "a typed chat view goes on the bus and is let go of on the core's thread" {
   let gen = enable(typed=true)
   let snap = tch_sample_chat([tch_sample_msg(1L, "a")])
-  let mark = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Typed(9L, TypedView::Chat(snap)), conn: None, auth_gen: None, vault_gen: None })
+  let mark = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Typed(9L, TypedView::Chat(snap)), conn: None, auth_gen: None, vault_gen: None, page_seq: 0L })
   match parse_marker(mark) {
     Some((_, seq, id, tag)) => {
       tch_must(id == 9L && tag == 116, "marker")

@@ -88,6 +88,9 @@ pub struct ManagedMcp {
   view_marks : Mutex[Option[host_runtime::BoundedChan[Bool]]]
   // Serializes `<data>/mcp-catalog.json` snapshot builds and atomic writes across threads.
   persist_lock : Mutex[Int]
+  // Outermost guard ensuring `<data>/mcp-catalog.json` is loaded once before any catalog read, write, or persist.
+  catalog_loaded : AtomicInt
+  catalog_load_lock : Mutex[Bool]
   calls : AtomicInt
 }
 
@@ -155,7 +158,7 @@ fn sorted_names(m : Map[String, Slot]) -> Array[String] {
   names
 }
 
-// Its threads started; cached local and peer catalogs are loaded from `<data>/mcp-catalog.json` before serving.
+// Its threads started; cached local and peer catalogs load lazily from `<data>/mcp-catalog.json` on `managed_mcp` or first catalog access.
 pub fn ManagedMcp::start(w : World, s : Scope, data : String, plane : Option[host_mesh::PlaneInbox], spawner~ : Option[(host_runtime::LazySpawner, Int)] = None) -> ManagedMcp {
   let base = ManagedMcp::{
     // The actor inbox carries lifecycle events and buffered retry wakes. Peer refreshes go straight to the bounded pool.
@@ -164,9 +167,9 @@ pub fn ManagedMcp::start(w : World, s : Scope, data : String, plane : Option[hos
     local_snapshots: Mutex::new(Map::new()), dynamic_snapshots: Mutex::new(Map::new()), peer_catalog: Mutex::new(Map::new()),
     peer_synced: Mutex::new(Map::new()), refresh: None, versions: peer_versions(), peer_last_attempt: Mutex::new(Map::new()),
     last_broadcast: Mutex::new(Map::new()), view_marks: Mutex::new(None), persist_lock: Mutex::new(0),
+    catalog_loaded: AtomicInt::new(0), catalog_load_lock: Mutex::new(false),
     calls: AtomicInt::new(0),
   }
-  base.load_catalog()
   // Workers get the shared catalogs and stop token, never a reference back to their pool.
   let refresh = match (plane, spawner) {
     (None, _) => None
@@ -237,6 +240,7 @@ pub fn ManagedMcp::set_dynamic(self : ManagedMcp, source_key : String, name : St
 // A connect that says it has no MCP clears its server even when it has not registered since this station started: its
 // snapshot, kept with its `source`, is declared until then (managed-mcp.ts `clearDynamicServer`).
 pub fn ManagedMcp::clear_dynamic(self : ManagedMcp, source_key : String) -> Unit {
+  self.ensure_catalog_loaded()
   // (taken out of the map, so nothing under the lock keeps it)
   let mut removed : Option[DynamicMcpEntry] = None
   self.dynamic.with_lock(fn(dyn_map) {
@@ -299,6 +303,7 @@ pub fn ManagedMcp::reload(self : ManagedMcp, w : World, name : String) -> Unit {
 }
 
 fn ManagedMcp::run(self : ManagedMcp, w : World, workers : Scope) -> Unit {
+  if self.running.load() != 0 { self.ensure_catalog_loaded() }
   let mut seen = ""
   while self.running.load() != 0 {
     let wait = self.next_retry(clock_now_ms(w))
@@ -573,6 +578,7 @@ fn ManagedMcp::reconcile_with(
   on_connect : (Slot) -> Slot,
   on_close : (Array[HttpMcp]) -> Unit,
 ) -> Unit {
+  self.ensure_catalog_loaded()
   let (static_cfg, config_ok) = match raw_res {
     Ok(raw) => {
       let _ = self.prune_unconfigured_snapshots(raw)
@@ -1100,6 +1106,7 @@ pub fn ManagedMcp::shared_call(self : ManagedMcp, w : World, request : base_code
 }
 
 fn ManagedMcp::serve_peers(self : ManagedMcp, w : World, callers : Scope) -> Unit {
+  if self.running.load() != 0 { self.ensure_catalog_loaded() }
   while true {
     let req = match self.peers.recv() { Some(r) => r; None => break }
     if req.is_cancelled() { req.discard_spool(); continue }

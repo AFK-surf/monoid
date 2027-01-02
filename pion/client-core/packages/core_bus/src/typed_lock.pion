@@ -15,7 +15,7 @@ pub struct TypedLockApprover {
   pub last_seen : Option[Int64]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedLockDevice {
   pub id : String
@@ -39,14 +39,14 @@ pub struct TypedLockDevice {
   pub left_text : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedLockGroup {
   pub app_text : String
   pub devices : Rows[TypedLockDevice]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedLockOwnDevice {
   pub id : String
@@ -122,7 +122,7 @@ pub struct TypedLockMe {
   pub rebound_text : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedLockPending {
   pub id : String
@@ -133,7 +133,7 @@ pub struct TypedLockPending {
   pub dismiss_text : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedLockPerson {
   pub sub : String
@@ -148,7 +148,7 @@ pub struct TypedLockPerson {
   pub devices_text : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedLockStation {
   pub id : String
   pub name : String
@@ -194,7 +194,7 @@ pub struct TypedLockUpgrade {
   pub waited_count : Option[Int64]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedLockWaitingPerson {
   pub base : String

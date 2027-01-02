@@ -145,6 +145,26 @@ test "parity(account_rules): 2. model-scoped windows vs global windows" {
   let st_3p_reset = profile_usable(arp_station_health(agy_reset_j, Some("claude-sonnet-4-6"), "ok", false), now)
   let ar_3p_reset = !account_rules::quota_exhausted(agy_reset_j, "claude-sonnet-4-6", now_d)
   arp_must(st_3p_reset && ar_3p_reset, "reset 3p window usable on both sides")
+
+  // Grok third-party bonus window (`scope: "grok-3p"`): blocks 3P models only, keeps first-party Grok & unscoped usable,
+  // and stays non-recurring past expiresAtMs on both sides.
+  let grok_3p_j = arp_parse("{\"state\":\"ok\",\"windows\":[" +
+    "{\"label\":\"每周\",\"kind\":\"weekly\",\"usedPercent\":5,\"resetsAt\":" + future + ",\"minutes\":10080}," +
+    "{\"label\":\"赠送 · 第三方\",\"kind\":\"bonus\",\"scope\":\"grok-3p\",\"usedPercent\":100,\"resetsAt\":" + past + "}" +
+    "]}")
+  for entry in [
+    (None, "", true),
+    (Some("grok-4.7"), "grok-4.7", true),
+    (Some("xai/grok-4.7[fast=true]"), "xai/grok-4.7[fast=true]", true),
+    (Some("composer-2.5"), "composer-2.5", true),
+    (Some("claude-fable-5-2"), "claude-fable-5-2", false),
+    (Some("gpt-5.4"), "gpt-5.4", false),
+  ] {
+    let (st_m, ar_m, want_usable) = entry
+    let st_ok = profile_usable(arp_station_health(grok_3p_j, st_m, "ok", false), now)
+    let ar_ok = !account_rules::quota_exhausted(grok_3p_j, ar_m, now_d)
+    arp_must(st_ok == want_usable && ar_ok == want_usable, "grok-3p parity " + ar_m)
+  }
 }
 
 test "parity(account_rules): 3. overage credit balance edge cases" {

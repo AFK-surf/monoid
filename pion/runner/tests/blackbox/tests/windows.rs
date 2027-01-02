@@ -436,6 +436,14 @@ use std::process::{Command, Stdio};
 #[link(name = "kernel32")]
 extern "system" {
     fn VirtualAlloc(address: *mut u8, size: usize, kind: u32, protect: u32) -> *mut u8;
+    fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+    fn WriteFile(
+        handle: *mut std::ffi::c_void,
+        buffer: *const u8,
+        len: u32,
+        written: *mut u32,
+        overlapped: *mut std::ffi::c_void,
+    ) -> i32;
 }
 
 fn main() {
@@ -453,6 +461,36 @@ fn main() {
             if mode == "grandchild-wait" {
                 let _ = child.wait();
             }
+        }
+        "hold-stdio" => {
+            std::thread::sleep(std::time::Duration::from_secs(600));
+        }
+        "grandchild-hold" => {
+            // Leave stdout and stderr inherited by the detached grandchild so both pipe write ends stay open.
+            let child = Command::new(std::env::current_exe().unwrap())
+                .arg("hold-stdio")
+                .stdin(Stdio::null())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .spawn().unwrap();
+            println!("leader-done {}", child.id());
+            std::io::stdout().flush().unwrap();
+            std::process::exit(3);
+        }
+        "zero-then-bulk" => {
+            let out = unsafe { GetStdHandle((-11i32) as u32) };
+            let mut wrote = 0u32;
+            let ok1 = unsafe { WriteFile(out, b"x".as_ptr(), 0, &mut wrote, std::ptr::null_mut()) };
+            assert_ne!(ok1, 0);
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(b"ZERO_FIRST\n").unwrap();
+            stdout.flush().unwrap();
+            let ok2 = unsafe { WriteFile(out, b"x".as_ptr(), 0, &mut wrote, std::ptr::null_mut()) };
+            assert_ne!(ok2, 0);
+            let bulk = vec![b'x'; 128 * 1024];
+            stdout.write_all(&bulk).unwrap();
+            stdout.write_all(b"\nZERO_AFTER_BULK\n").unwrap();
+            stdout.flush().unwrap();
         }
         "calls" => {
             let mut to = std::net::TcpStream::connect(std::env::args().nth(2).unwrap()).unwrap();
@@ -1145,4 +1183,175 @@ fn suspend_holds_every_thread_and_resume_lets_them_go() {
     assert_eq!(status("--suspend", &["0".to_string()]), Some(1));
     assert_eq!(status("--suspend", &["x".to_string()]), Some(2));
     assert_eq!(status("--suspend", &[]), Some(2));
+}
+
+fn open_append_log(path: &Path) -> File {
+    const FILE_APPEND_DATA: u32 = 0x0004;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const SHARE_ALL: u32 = 0x0001 | 0x0002 | 0x0004;
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .access_mode(FILE_APPEND_DATA | SYNCHRONIZE)
+        .share_mode(SHARE_ALL)
+        .open(path)
+        .unwrap()
+}
+
+/// `--job-log`: relays child stdout/stderr over a pipe into the caller's pure `FILE_APPEND_DATA`
+/// stdout handle so MSYS2/Git Bash works, zero-byte pipe writes are not treated as EOF, in-place
+/// truncation leaves zero NUL holes, non-zero exit codes propagate, and a detached grandchild
+/// holding the write ends does not stall leader exit.
+#[test]
+fn job_log_relays_output_across_truncation_and_git_bash() {
+    let dir = tmpdir("job-log");
+    fs::create_dir_all(&dir).unwrap();
+
+    // 1. Missing child program fails closed with 127 and writes its error to stderr.
+    let bad = runner_command()
+        .args(["--job-log", "--", "definitely-no-such-program-sfr"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(127));
+    assert!(!bad.stderr.is_empty(), "expected runner error on stderr");
+
+    // 2. Zero-byte WriteFile calls on a pipe must not be treated as EOF (otherwise >=128 KiB hangs or drops).
+    let zero_log = dir.join("zero.log");
+    let zero_out = open_append_log(&zero_log);
+    let zero_err = zero_out.try_clone().unwrap();
+    let zero_status = runner_command()
+        .args(["--job-log", "--"])
+        .arg(helper_exe())
+        .arg("zero-then-bulk")
+        .stdout(Stdio::from(zero_out))
+        .stderr(Stdio::from(zero_err))
+        .status()
+        .unwrap();
+    assert_eq!(zero_status.code(), Some(0));
+    let zero_text = fs::read_to_string(&zero_log).unwrap();
+    assert!(zero_text.contains("ZERO_FIRST"), "missing ZERO_FIRST in zero.log ({} bytes)", zero_text.len());
+    assert!(zero_text.contains("ZERO_AFTER_BULK"), "missing ZERO_AFTER_BULK in zero.log ({} bytes)", zero_text.len());
+
+    // 3. Native child writes before and after in-place truncation (File::set_len(0)) with zero NUL bytes
+    //    and exit code 7. Flushing >1 MiB overflows the 64 KiB pipe buffer before `ready` is created, so
+    //    waiting on `ready` guarantees `before-trunc` is already logged with zero metadata polling.
+    let log = dir.join("job.log");
+    fs::write(dir.join("pad.txt"), vec![b'p'; 1024 * 1024]).unwrap();
+    let ready = dir.join("ready");
+    let wdir: Vec<u16> = dir.display().to_string().encode_utf16().chain(Some(0)).collect();
+    let watch = unsafe {
+        windows_sys::Win32::Storage::FileSystem::FindFirstChangeNotificationW(
+            wdir.as_ptr(),
+            0,
+            windows_sys::Win32::Storage::FileSystem::FILE_NOTIFY_CHANGE_FILE_NAME,
+        )
+    };
+    assert_ne!(watch, windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE);
+    let log_out = open_append_log(&log);
+    let log_err = log_out.try_clone().unwrap();
+    let mut child = runner_command()
+        .current_dir(&dir)
+        .args([
+            "--job-log",
+            "--",
+            "cmd",
+            "/d",
+            "/c",
+            "echo before-trunc & type pad.txt & type nul > ready & set /p _= & echo after-trunc & exit /b 7",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::from(log_out))
+        .stderr(Stdio::from(log_err))
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !ready.exists() {
+        assert!(Instant::now() < deadline, "timed out waiting for ready marker");
+        unsafe {
+            if WaitForSingleObject(watch, 250) == windows_sys::Win32::Foundation::WAIT_OBJECT_0 {
+                windows_sys::Win32::Storage::FileSystem::FindNextChangeNotification(watch);
+            }
+        }
+    }
+    unsafe { windows_sys::Win32::Storage::FileSystem::FindCloseChangeNotification(watch) };
+    let before_text = fs::read_to_string(&log).unwrap();
+    assert!(before_text.contains("before-trunc"), "missing before-trunc before truncate ({} bytes)", before_text.len());
+    OpenOptions::new().write(true).open(&log).unwrap().set_len(0).unwrap();
+    writeln!(stdin).unwrap();
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(7));
+    let after = fs::read(&log).unwrap();
+    assert!(!after.contains(&0), "post-truncate log must have zero NUL bytes: {after:?}");
+    let after_text = String::from_utf8_lossy(&after);
+    assert!(after_text.contains("after-trunc"), "missing after-trunc in {after_text:?}");
+    assert!(!after_text.contains("before-trunc"), "stale before-trunc remained in {after_text:?}");
+
+    // 4. Detached grandchild inheriting both stdout and stderr pipe write ends must not block leader exit.
+    let gc_log = dir.join("grandchild.log");
+    let gc_out = open_append_log(&gc_log);
+    let gc_err = gc_out.try_clone().unwrap();
+    let started = Instant::now();
+    let gc = runner_command()
+        .args(["--job-log", "--"])
+        .arg(helper_exe())
+        .arg("grandchild-hold")
+        .stdout(Stdio::from(gc_out))
+        .stderr(Stdio::from(gc_err))
+        .status()
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(gc.code(), Some(3));
+    assert!(elapsed < Duration::from_secs(5), "grandchild stalled --job-log for {elapsed:?}");
+    let gc_text = fs::read_to_string(&gc_log).unwrap();
+    let hold_pid: i64 = gc_text
+        .trim()
+        .strip_prefix("leader-done ")
+        .unwrap_or_else(|| panic!("missing leader-done pid in {gc_text:?}"))
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(alive(hold_pid), "grandchild {hold_pid} must still be alive when --job-log exits");
+    kill(hold_pid);
+    ends(hold_pid);
+
+    // 5. Git Bash / MSYS2 stdout, stderr, and external utility work with non-zero exit code 9.
+    let mut candidates = Vec::new();
+    if let Ok(p) = std::env::var("CLAUDE_CODE_GIT_BASH_PATH") {
+        candidates.push(PathBuf::from(p));
+    }
+    candidates.push(PathBuf::from(r"C:\Program Files\Git\bin\sh.exe"));
+    candidates.push(PathBuf::from(r"C:\Program Files\Git\usr\bin\sh.exe"));
+    let sh = candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .expect("Git Bash sh.exe must be available on Windows runners");
+    let sh_log = dir.join("sh.log");
+    let sh_out = open_append_log(&sh_log);
+    let sh_err = sh_out.try_clone().unwrap();
+    let sh_status = runner_command()
+        .args([
+            "--job-log",
+            "--",
+            sh.to_str().unwrap(),
+            "-c",
+            "echo MSYS_OUT_OK; echo MSYS_ERR_OK >&2; uname -s; exit 9",
+        ])
+        .stdout(Stdio::from(sh_out))
+        .stderr(Stdio::from(sh_err))
+        .status()
+        .unwrap();
+    assert_eq!(sh_status.code(), Some(9));
+    let sh_text = fs::read_to_string(&sh_log).unwrap();
+    assert!(sh_text.contains("MSYS_OUT_OK"), "missing stdout in {sh_text:?}");
+    assert!(sh_text.contains("MSYS_ERR_OK"), "missing stderr in {sh_text:?}");
+    assert!(
+        sh_text.contains("MINGW") || sh_text.contains("MSYS") || sh_text.contains("CYGWIN"),
+        "missing uname output in {sh_text:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }

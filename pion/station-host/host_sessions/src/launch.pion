@@ -120,6 +120,7 @@ pub struct DeferredRunnerLaunch {
   mcp_mounts : Array[String]
   org_artifacts_overridden : Bool
   org_artifacts_prior_env : Option[String]
+  org_subagents_overridden : Bool
 }
 
 /// Initializes `RUNNER_COPIES_SLOT` on Windows startup and warms/prunes copies completely off the sessions actor.
@@ -313,7 +314,7 @@ fn parse_profile_entry(entry : base_codec::Json, data : String, id : String, run
   let cap = match prop(j,"maxConcurrentSessions") { Num(n,_) if n>=0.0 => Some(n.to_int()); _ => None }
   let share = prop(j,"share")
   if let Some(problem) = station_drivers::acp_profile_problem(j) { return Err(problem) }
-  Ok(station_drivers::Profile::{..base,acp:station_drivers::acp_spec(prop(j,"acp")),models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),disabled_runtimes:prof_off,runtime_order:string_items(prop(j,"runtimeOrder")),allowed_models:station_drivers::profile_allowed_models(j),models_off_here:station_drivers::profile_models_off_here(j),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,fast:prop(j,"fast") is Bool(true),access_login:prop(access,"login") is Bool(true),claude_artifacts:if runtime == "claude" { claude_artifacts_enabled(j) } else { !(prop(j,"claudeArtifacts") is Bool(false)) },access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),access_plan:optional(field(access,"plan")),model:optional(field(j,"model")),env:env})
+  Ok(station_drivers::Profile::{..base,acp:station_drivers::acp_spec(prop(j,"acp")),models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),disabled_runtimes:prof_off,runtime_order:string_items(prop(j,"runtimeOrder")),allowed_models:station_drivers::profile_allowed_models(j),models_off_here:station_drivers::profile_models_off_here(j),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,fast:prop(j,"fast") is Bool(true),third_party_models:prop(j,"thirdPartyModels") is Bool(true),access_login:prop(access,"login") is Bool(true),claude_artifacts:if runtime == "claude" { claude_artifacts_enabled(j) } else { !(prop(j,"claudeArtifacts") is Bool(false)) },claude_disable_subagents:prop(j,"claudeDisableSubagents") is Bool(true),access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),access_plan:optional(field(access,"plan")),model:effective_profile_default_model(j),env:env})
 }
 
 fn claude_token(w : World, profile : station_drivers::Profile) -> Result[Option[String],String] {
@@ -508,10 +509,10 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let runtime = text_column(row,"runtime")
   let profile_id = text_column(row,"profile")
   let raw_profile = profile_config(w,data,profile_id,runtime)?
-  let check = candidate_health(db, profile_id).check
+  let status = ProfileStatusSnapshot::load_one(db, profile_id).status(profile_id)
   let row_pinned = match sql_db::row_val(row, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
-  let live_profile = live_catalog(db, raw_profile)
-  match agy_live_catalog_launch_refusal(live_profile, runtime, check, optional(text_column(row, "model")), row_pinned) {
+  let live_profile = live_catalog_of(raw_profile, status.json)
+  match agy_live_catalog_launch_refusal(live_profile, runtime, status.check, optional(text_column(row, "model")), row_pinned) {
     Some(why) => return Err(why)
     None => ()
   }
@@ -520,7 +521,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let denied = if live_profile.allowed_models is Some(_) {
     station_drivers::allowlist_spelling(live_profile, row_model.unwrap_or(live_profile.model.unwrap_or(""))) is None
   } else {
-    row_pinned && station_drivers::profile_refuses_model(live_profile, row_model)
+    station_drivers::profile_blocks_grok_model(live_profile, runtime, row_model.unwrap_or("")) || (row_pinned && station_drivers::profile_refuses_model(live_profile, row_model))
   }
   if denied {
     let name = if field(profile_entry_json(w,data,profile_id),"name") != "" { field(profile_entry_json(w,data,profile_id),"name") } else { profile_id }
@@ -559,6 +560,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let row_ws = optional(text_column(row, "ws"))
   let profile = effective_launch_profile_artifacts(profile, cloud, runtime, row_ws, home)
   let force_disable_claude_artifacts = runtime == "claude" && ws_no_claude_artifacts_for(cloud, row_ws, home)
+  let force_disable_claude_subagents = runtime == "claude" && ws_no_claude_subagents_for(cloud, row_ws, home)
   let cwd = resolve_session_cwd(db,data,row,home)?
   let skey = text_column(row,"key")
   // (an external user's chat through a plugin's connect runs with no shell or file tool, on Claude Code alone, and is
@@ -570,13 +572,14 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   if runtime == "acp" && no_local { return Err(host_upkeep::config_lang(w,data).tr("station.profile.acpRestrictedRefused",[])) }
   // (actor.ts `openOptions`: launch_open.pion)
   let open = session_open_fields(row, runtime, profile, prop(raw_profile, "contextDefault"), cwd, station_sys::geteuid(), data~, sep=path_sep(station_sys::os_name()))
+  let levels = launch_efforts(runtime, open.model, profile, status.json, text_column(row, "effort"), words)?
   match open.tmp_dir { Some(dir) => { let _ = station_sys::mkdir_p(dir) }; None => () }
   let keychain = keychain_fields(station_sys::os_name(), fn() -> Option[String] { no_keychain_dir(data) })
   let host_home = {
     let h = station_sys::env_homedir()
     if h != "" { h } else { station_sys::homedir() }
   }
-  let opts = station_drivers::OpenOptions::{ ..station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),host_home,fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) }), no_local_tools: no_local, is_root: open.is_root, tmp_dir: open.tmp_dir, route: open.route, model: open.model, context: open.context, has_keychain: keychain.0, stub_dir: keychain.1.unwrap_or(""), sep: path_sep(station_sys::os_name()), mcp_servers: if no_local { [] } else { mcp_servers }, plugin_tools: !no_local && plugin_tools, force_disable_claude_artifacts: force_disable_claude_artifacts }
+  let opts = station_drivers::OpenOptions::{ ..station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),host_home,fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) }), no_local_tools: no_local, is_root: open.is_root, tmp_dir: open.tmp_dir, route: open.route, model: open.model, context: open.context, has_keychain: keychain.0, stub_dir: keychain.1.unwrap_or(""), sep: path_sep(station_sys::os_name()), mcp_servers: if no_local { [] } else { mcp_servers }, plugin_tools: !no_local && plugin_tools, force_disable_claude_artifacts: force_disable_claude_artifacts, force_disable_claude_subagents: force_disable_claude_subagents }
   let fast = match row.get("fast") { Some(Num(n,_)) => Some(n != 0.0); _ => None }
   // Reconcile preset and workspace skills before rendering instructions so preset prompts reflect
   // the exact managed links for this runtime (none for a session opened in a folder of its own,
@@ -645,6 +648,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     station_drivers::OpenOptions::{
       ..opts,
       runner_bin: runner_bin_opt.unwrap_or(opts.runner_bin),
+      model_efforts: levels,
     },
     data,
     profile,

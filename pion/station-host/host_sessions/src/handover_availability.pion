@@ -1,0 +1,107 @@
+// Tracks true handover `actor_serving_ms` alongside `presence.pion`'s early network-readiness
+// `station.handover` span without delaying startup.
+// All fields are `Send` (pure scalars, `String`, `ImmArray[String]`), with zero top-level `let`.
+import "host_mesh"
+
+struct HandoverAvailabilityState {
+  mut handover : Bool
+  mut fresh_schema : Bool
+  mut counts_ready : Bool
+  mut serving_recorded : Bool
+  mut actor_serving_ms : Int64
+  mut pending : ImmArray[String]
+}
+
+pub struct HandoverAvailability {
+  start_wall_ms : Int64
+  start_mono_ms : Int64
+  state : Mutex[HandoverAvailabilityState]
+}
+
+pub fn HandoverAvailability::new(
+  start_wall_ms : Int64,
+  start_mono_ms : Int64,
+  handover~ : Bool = false,
+  fresh_schema~ : Bool = false,
+  counts_ready~ : Bool = false,
+) -> HandoverAvailability {
+  HandoverAvailability::{
+    start_wall_ms: start_wall_ms,
+    start_mono_ms: start_mono_ms,
+    state: Mutex::new(HandoverAvailabilityState::{
+      handover: handover,
+      fresh_schema: fresh_schema,
+      counts_ready: counts_ready,
+      serving_recorded: false,
+      actor_serving_ms: -1L,
+      pending: [],
+    }),
+  }
+}
+
+fn nonneg_delta_ms(end_ms : Int64, start_ms : Int64) -> Int64 {
+  if start_ms > 0L && end_ms > start_ms { end_ms - start_ms } else { 0L }
+}
+
+pub fn HandoverAvailability::set_flags(
+  self : HandoverAvailability,
+  handover : Bool,
+  fresh_schema : Bool,
+  counts_ready : Bool,
+) -> Unit {
+  self.state.with_lock(fn(st : HandoverAvailabilityState) -> Unit {
+    st.handover = handover
+    st.fresh_schema = fresh_schema
+    st.counts_ready = counts_ready
+  })
+}
+
+pub fn HandoverAvailability::emit_payload(self : HandoverAvailability, payload : String) -> Unit {
+  self.state.with_lock(fn(st : HandoverAvailabilityState) -> Unit {
+    if st.pending.length() >= 4 { return }
+    let next : Array[String] = []
+    for p in st.pending { next.push(p) }
+    next.push(payload)
+    st.pending = next.to_imm()
+  })
+}
+
+pub fn HandoverAvailability::drain_pending(self : HandoverAvailability) -> ImmArray[String] {
+  self.state.with_lock(fn(st : HandoverAvailabilityState) -> ImmArray[String] {
+    if st.pending.length() == 0 { return [] }
+    let out = st.pending
+    st.pending = []
+    out
+  })
+}
+
+/// Records when the sessions actor main loop actually enters `Serving` (`Request::Serving`), once.
+pub fn HandoverAvailability::mark_serving(
+  self : HandoverAvailability,
+  now_mono_ms : Int64,
+  start_steps~ : Option[host_mesh::HandoverStartSteps] = None,
+) -> Option[String] {
+  if self.start_mono_ms <= 0L { return None }
+  self.state.with_lock(fn(st : HandoverAvailabilityState) -> Option[String] {
+    if st.serving_recorded { return None }
+    let elapsed = nonneg_delta_ms(now_mono_ms, self.start_mono_ms)
+    st.serving_recorded = true
+    st.actor_serving_ms = elapsed
+    Some(host_mesh::build_handover_availability_payload(
+      self.start_wall_ms,
+      st.handover,
+      st.fresh_schema,
+      st.counts_ready,
+      "actor_serving",
+      elapsed,
+      actor_serving_ms=elapsed,
+      start_steps=start_steps,
+    ))
+  })
+}
+
+pub fn HandoverAvailability::snapshot(self : HandoverAvailability) -> Int64 {
+  self.state.with_lock(fn(st : HandoverAvailabilityState) -> Int64 {
+    st.actor_serving_ms
+  })
+}

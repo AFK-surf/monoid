@@ -26,6 +26,7 @@ pub struct ChatReads {
   pub agy_wanted : (String, Option[String]) -> Unit
   pub sent_message : (base_codec::Json, String) -> Option[(String, base_codec::Json, Bool)]
   pub person_by : (base_codec::Json) -> Option[base_codec::Json]
+  pub members : () -> Members
   pub elsewhere : (Array[ShownChatAgent], Array[session_state::RawSession], Option[String], Array[core_bus::TypedChatMessage], Bool, Bool) -> Array[core_bus::TypedChatSentElsewhere]
   pub is_viewer : (String) -> Bool
   pub viewer_id : String
@@ -59,6 +60,7 @@ pub fn ChatReads::none() -> ChatReads {
     agy_wanted: fn(_ : String, _ : Option[String]) -> Unit { () },
     sent_message: fn(_, _) { None },
     person_by: fn(_) { None },
+    members: fn() -> Members { Members::none() },
     elsewhere: no_elsewhere,
     is_viewer: fn(_ : String) -> Bool { false },
     viewer_id: "",
@@ -199,7 +201,8 @@ pub fn reasoning_fallback(runtime : String) -> Array[String] {
   match runtime {
     "codex" => ["minimal", "low", "medium", "high", "xhigh"]
     "dsh" => ["low", "medium", "high", "max"]
-    "grok" | "pi" => ["low", "medium", "high", "xhigh", "max"]
+    "grok" => ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+    "pi" => ["low", "medium", "high", "xhigh", "max"]
     "mar" => ["low", "medium", "high"]
     "cursor" | "hermes" | "agy" | "kiro" | "fx" | "vibe" | "acp" => []
     _ => ["low", "medium", "high", "xhigh", "max"]
@@ -479,7 +482,8 @@ pub fn session_shown(session : session_state::RawSession, connect : Option[Strin
   let m = tv_str(raw, "model")
   let title = match title_text(raw, "title") {
     Some(t) => t
-    None => chat_title_or_new(match tv_str(raw, "firstText") { Some(f) => Some(clean_text(f)); None => None }, lang)
+    // Only a connect's session may begin with the Hub's activation directive.
+    None => chat_title_or_new(match tv_str(raw, "firstText") { Some(f) if !(connect.is_some() && slack_activation(f)) => Some(clean_text(f)); _ => None }, lang)
   }
   let mark = session_state::badge_of_status(session_state::shown_status(session))
   let effort = tv_str(raw, "effort")
@@ -528,6 +532,7 @@ pub fn session_shown(session : session_state::RawSession, connect : Option[Strin
     afresh: tv_bool(raw, "afresh"),
     context: tv_u32(raw, "context"),
     workspace: tv_str(raw, "workspace"),
+    cwd: match tv_str(raw, "cwd") { Some(p) if p != "" => Some(p); _ => None },
     running: tv_bool(raw, "running"),
     created_at: tv_i64(raw, "createdAt"),
     last_active_at: tv_i64(raw, "lastActiveAt"),

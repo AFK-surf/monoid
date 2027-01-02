@@ -7,7 +7,7 @@
 // newer want was written is dropped, so one that finished late never sends an older list of workspaces over a newer
 // one, and one that failed leaves the want to be given again by the next heartbeat, read again from the state.
 import { MEMBERSHIP_TTL_SEC, membershipFrame, wholeWorkspacesOf } from "./grants";
-import type { Env } from "./env";
+import type { EnvBase } from "./env";
 import { isSocketOpen, sendIfOpen } from "./ws-send";
 
 /** The membership token a presence socket was last given: when, for which workspaces and origin. */
@@ -34,7 +34,7 @@ export function membershipDue(att: MemberAttachment, now: number): boolean {
  * origin are not those it was last given or half its life has gone at `now` (ms). `sign`: the frame to send (tests make
  * it fail or late).
  */
-export async function giveMembership(env: Env, ws: WebSocket, frame: string | null, now: number, sign = membershipFrame): Promise<void> {
+export async function giveMembership(env: EnvBase, ws: WebSocket, frame: string | null, now: number, sign = membershipFrame): Promise<void> {
   if (frame === null || !isSocketOpen(ws)) return;
   const workspaces = wholeWorkspacesOf(frame);
   if (workspaces === null) return;

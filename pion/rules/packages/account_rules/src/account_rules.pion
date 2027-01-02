@@ -552,6 +552,28 @@ pub fn scope_owned_by_model(sc : String, model : String) -> Bool {
   true
 }
 
+/// Whether `model` is a first-party Grok/Composer model (aligned with `station_sessions::grok_first_party_base`).
+fn ar_grok_first_party(model : String) -> Bool {
+  let raw = model.trim()
+  let mut cut = raw.length()
+  for i in 0..<raw.length() {
+    if raw.code_unit_at(i) == 91 {
+      cut = i
+      break
+    }
+  }
+  let m0 = base_codec::mn_lower(raw.slice(0, cut).trim())
+  let m = if m0.starts_with("xai/") {
+    m0.slice(4, m0.length())
+  } else if m0.starts_with("x-ai/") {
+    m0.slice(5, m0.length())
+  } else {
+    m0
+  }
+  m == "" || m == "default" || m == "grok" || m.starts_with("grok-") || m.starts_with("grok_") ||
+  m == "composer" || m.starts_with("composer-") || m.starts_with("composer_")
+}
+
 /// Whether a quota window with optional `win_scope` applies to `model`.
 pub fn window_applies_to_model(win_scope : Option[String], model : String, has_group_scope : Bool) -> Bool {
   let sc = match win_scope {
@@ -562,6 +584,9 @@ pub fn window_applies_to_model(win_scope : Option[String], model : String, has_g
     return true
   }
   let mkey = base_codec::mn_lower(model.trim())
+  if sc == "grok-3p" {
+    return mkey != "" && !ar_grok_first_party(model)
+  }
   if has_group_scope && (sc == "gemini" || sc == "3p") {
     if mkey == "" {
       return true
@@ -615,7 +640,7 @@ pub fn quota_exhausted(quota : base_codec::Json, model : String, now_ms : Double
   // PR 2 live limit-hit projection (`limitHitAt` + optional `limitScope`):
   // - If `limitScope` is set (e.g. Agy `"gemini"` vs `"3p"`), only treat models covered by that scope as exhausted,
   //   preserving healthy sibling model groups.
-  // - Otherwise, when `state == "unavailable"` with `limitHitAt`, the whole account is exhausted.
+  // - Otherwise, when `state == "limited"` (or legacy `"unavailable"`) with `limitHitAt`, the whole account is exhausted.
   match ar_num(quota, "limitHitAt") {
     Some(hit_at) if hit_at > 0.0 => match ar_str(quota, "limitScope") {
       Some(sc) if sc.trim() != "" => {
@@ -625,7 +650,8 @@ pub fn quota_exhausted(quota : base_codec::Json, model : String, now_ms : Double
           return true
         }
       }
-      _ => if ar_str(quota, "state") == Some("unavailable") {
+      // - Otherwise, when `state == "limited"` (or legacy `"unavailable"`) with `limitHitAt`, the whole account is exhausted.
+      _ => if ar_str(quota, "state") == Some("limited") || ar_str(quota, "state") == Some("unavailable") {
         return true
       }
     }

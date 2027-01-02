@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import type { DirectoryHost } from "../src/directory/db.ts";
-import { DirectoryIndexes, LATE_INDEXES } from "../src/directory/indexes.ts";
+import { DirectoryIndexes, LATE_INDEXES, indexesLeft, type LateIndex } from "../src/directory/indexes.ts";
 import { initSchema } from "../src/directory/schema.ts";
 import { directoryDb } from "./_directory-db.ts";
 import { FROM_BEFORE_LATE, LATE_NAMES } from "./late-indexes-fixture.ts";
@@ -357,4 +357,38 @@ test("no statement names one of them, as INDEXED BY fails until it is there, and
   });
   assert.deepEqual(naming, []);
   assert.deepEqual(keptByNew().filter((r) => LATE_NAMES.includes(r.name as string) && /\bUNIQUE\b/i.test(r.sql as string)), []);
+});
+
+test("a Directory's own indexes after LATE_INDEXES are made as those are, and none is begun while it holds them", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  t.mock.method(console, "log", () => {});
+  const sqlite = new DatabaseSync(":memory:");
+  t.after(() => sqlite.close());
+  fromBefore(sqlite);
+  sqlite.exec("CREATE TABLE extra (a INTEGER); INSERT INTO extra VALUES (1)");
+  const db = directoryDb(sqlite);
+  (db.ctx.storage as unknown as { sync(): Promise<void> }).sync = async () => {};
+  const own: LateIndex = ["extra_by_a", "extra", "(a)"];
+  const left = indexesLeft(db, [...LATE_INDEXES, own]);
+  assert.deepEqual(left.map(([name]) => name), [...LATE_NAMES, "extra_by_a"]);
+  const there = () => new Set(sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all().map((r) => r.name as string));
+  let held = true;
+  let alarm: number | null = null;
+  const object = new DirectoryIndexes(db, { async scheduleAlarm(at) { alarm = at; }, holdIndexes: () => held }, left);
+  await object.arm();
+  const ring = async () => {
+    t.mock.timers.setTime(Math.max(alarm!, Date.now()));
+    alarm = null;
+    await object.alarm();
+  };
+  for (let n = 0; n < 3; n++) await ring();
+  assert.equal([...LATE_NAMES, "extra_by_a"].some((name) => there().has(name)), false);
+  assert.notEqual(alarm, null);
+  held = false;
+  for (let n = 0; alarm !== null; n++) {
+    assert.ok(n < 2 * (LATE_NAMES.length + 1), "alarms without end");
+    await ring();
+  }
+  for (const name of [...LATE_NAMES, "extra_by_a"]) assert.ok(there().has(name), name);
+  assert.deepEqual(indexesLeft(db, [...LATE_INDEXES, own]), []);
 });

@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_mesh"
 import "host_upkeep"
 import "sql_db"
 
@@ -7,13 +8,18 @@ import "sql_db"
 // it waited on is known by this alone.
 struct StartSteps {
   watch : ActorWatch
+  start_pre_ms : Int64
   // The part it is on and since when (the monotonic clock, in milliseconds); 0: none yet.
   mut sub : Int
   mut since : Int64
   took : Array[(String, Int64)]
+  // Sub-step breakdowns (excluded from `fields()` total so `workers` is not double-counted).
+  extra : Array[(String, Int64)]
 }
 
-fn StartSteps::new(watch : ActorWatch) -> StartSteps { StartSteps::{ watch, sub: 0, since: 0L, took: [] } }
+fn StartSteps::new(watch : ActorWatch, start_pre_ms~ : Int64 = -1L) -> StartSteps {
+  StartSteps::{ watch, start_pre_ms, sub: 0, since: 0L, took: [], extra: [] }
+}
 
 // The start goes on to part `sub` (`SUB_START_*`; 0: past the last) at `now`.
 fn StartSteps::next(self : StartSteps, sub : Int, now : Int64) -> Unit {
@@ -24,6 +30,30 @@ fn StartSteps::next(self : StartSteps, sub : Int, now : Int64) -> Unit {
 }
 
 fn StartSteps::to(self : StartSteps, sub : Int) -> Unit { self.next(sub, clock_monotonic_us() / 1000L) }
+fn StartSteps::part(self : StartSteps, name : String, start_ms : Int64, end_ms : Int64) -> Unit { self.extra.push((name, if end_ms >= start_ms { end_ms - start_ms } else { 0L })) }
+
+fn lookup_step_ms(items : Array[(String, Int64)], want : String) -> Int64 {
+  for p in items { if p.0 == want { return if p.1 < 0L { 0L } else { p.1 } } }
+  -1L
+}
+
+fn StartSteps::to_handover_steps(self : StartSteps) -> host_mesh::HandoverStartSteps {
+  let (t, x) = (self.took, self.extra)
+  host_mesh::HandoverStartSteps::{
+    start_pre_ms: self.start_pre_ms,
+    pre_attach_ms: lookup_step_ms(x, "pre_attach"),
+    pre_notices_ms: lookup_step_ms(x, "pre_notices"),
+    pre_jobs_ms: lookup_step_ms(x, "pre_jobs"), pre_remoting_ms: lookup_step_ms(x, "pre_remoting"),
+    pre_schemas_ms: lookup_step_ms(x, "pre_schemas"),
+    start_open_ms: lookup_step_ms(t, "open"), start_recover_ms: lookup_step_ms(t, "recover"),
+    start_runners_ms: lookup_step_ms(t, "runners"), start_transcripts_ms: lookup_step_ms(t, "transcripts"),
+    start_accounts_ms: lookup_step_ms(t, "accounts"), start_turns_ms: lookup_step_ms(t, "turns"),
+    start_waits_ms: lookup_step_ms(t, "waits"), start_workers_ms: lookup_step_ms(t, "workers"),
+    wrk_perms_ms: lookup_step_ms(x, "wrk_perms"), wrk_read_lane_ms: lookup_step_ms(x, "wrk_read_lane"),
+    wrk_handoff_ms: lookup_step_ms(x, "wrk_handoff"), wrk_connects_ms: lookup_step_ms(x, "wrk_connects"),
+    attach_shell_ms: lookup_step_ms(x, "attach_shell"), attach_db_ms: lookup_step_ms(x, "attach_db"),
+  }
+}
 
 fn StartSteps::fields(self : StartSteps) -> Array[(String, base_codec::Json)] {
   let mut total = 0L

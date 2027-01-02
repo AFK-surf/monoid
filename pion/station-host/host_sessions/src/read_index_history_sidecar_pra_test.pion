@@ -1,0 +1,370 @@
+// End-to-end real-SQLite + real-`.zst` regression tests for PR #A:
+// 1. A3: prefix-bounded `.zst` frame decompression matches full-frame hits byte-for-byte,
+//    decompresses strictly fewer bytes when targeting an early block, handles cross-frame
+//    blocks and same-frame multi-block cache reuse,
+//    verifies DCtx reuse safety (prefix decode followed by full-frame decode), and fails
+//    closed on truncated frames (note: prefix mode detects truncation, not frame-tail
+//    checksum bit flips).
+// 2. A1+: lossless block/line raw-byte prefilter (with `\uXXXX` masking, escape guards,
+//    and Kelvin/dotted-I/slash guards) preserves exact hits vs full parse (`timeline_of`) and
+//    records `blocks_raw_skipped > 0` on multi-line blocks missing distinct query words.
+
+import "builders_core"
+import "builders_search"
+import "fs"
+import "host_native"
+import "host_shim"
+import "js_json"
+import "sql_db"
+import "station_sys"
+
+fn pra_unpack(raw : Bytes, max_bytes : Int64) -> Result[Bytes, String] {
+  match host_shim::zstd_unpack_local(raw, max_bytes) {
+    Some(r) => r
+    None => Err("zstd_unpack_unavailable")
+  }
+}
+
+fn pra_unpack_prefix(raw : Bytes, max_bytes : Int64, need_bytes : Int64) -> Result[Bytes, String] {
+  match host_shim::zstd_unpack_prefix_local(raw, max_bytes, need_bytes) {
+    Some(r) => r
+    None => Err("zstd_unpack_unavailable")
+  }
+}
+
+fn pra_no_fb(
+  _p : String,
+  _rt : String,
+  _base : Int,
+  _want : Int,
+  _is_last : Bool,
+) -> Result[(Int64, Array[builders_search::HistStep]), String] {
+  Err("unexpected_fallback")
+}
+
+fn pra_hits_eq(a : Array[builders_search::HistStep], b : Array[builders_search::HistStep]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i].index != b[i].index || a[i].entry != b[i].entry || a[i].tool != b[i].tool || a[i].at != b[i].at {
+      return false
+    }
+    if a[i].text_units.length() != b[i].text_units.length() { return false }
+    for k in 0..<a[i].text_units.length() {
+      if a[i].text_units[k] != b[i].text_units[k] { return false }
+    }
+  }
+  true
+}
+
+test "history_sidecar_pra: real zst prefix/cross-frame/DCtx reuse, truncation fail-closed, and A1+ raw block skip" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("rhspra")
+  let _ = fs::create_dir_all(w, dir + "/search-index")
+  rhs_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let main_p = dir + "/stillfail.db"
+  let main_db = match sql_db::Db::create(main_p) { Ok(d) => d; Err(e) => panic(e.message) }
+  main_db.close()
+
+  let client = builders_core::ShellClient::new()
+
+  // ── Part 1a: A3 large single-frame prefix parity, DCtx reuse, and truncation fail-closed ──
+  let plain_z = dir + "/big.jsonl"
+  let zst_p = plain_z + ".zst"
+  let sb_z = StringBuilder::new()
+  for i in 0..<2400 {
+    let tag = if i == 2 {
+      " earlyprefixneedle"
+    } else if i == 2200 {
+      " latefullneedle"
+    } else {
+      " fillerword paddingalpha paddingbeta paddinggamma paddingdelta paddingepsilon"
+    }
+    sb_z.write_string("{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"row ")
+    sb_z.write_string(i.to_string())
+    sb_z.write_string(tag)
+    sb_z.write_string(" 0123456789abcdef0123456789abcdef0123456789abcdef\"}]}}\n")
+  }
+  pr13b_write(w, plain_z, sb_z.to_string().to_bytes())
+  let (_nf, _zsz, _tcrc) = pr13b_pack_seekable_zst(client, plain_z, zst_p, 1048576, true)
+
+  let raw_zst = match fs::read_file(w, zst_p) { Ok(b) => b; Err(e) => panic(e.message) }
+  match host_shim::zstd_unpack_prefix_local(raw_zst.view(0, if raw_zst.length() > 32 { 32 } else { raw_zst.length() }).to_bytes(), 1048576L, 4096L) {
+    Some(Err(_)) => ()
+    _ => panic("truncated zstd input must fail prefix unpack")
+  }
+
+  let hp_z = builders_search::history_sidecar_db_path(dir, 1L)
+  let wall_z = rhs_stable_wall(w, [zst_p])
+  let wr_z = match builders_search::HistorySidecarWriter::open(hp_z, main_p) { Ok(x) => x; Err(e) => panic(e) }
+  match wr_z.index_file(plain_z, "claude", zstd_unpack=Some(pra_unpack), world=Some(w), wall_ms=wall_z) {
+    Ok(_) => ()
+    Err(e) => panic("index zst failed: " + e)
+  }
+  wr_z.close()
+
+  let rd_z = match builders_search::HistorySidecarReader::open(hp_z) { Ok(x) => x; Err(e) => panic(e) }
+  let (hits_full, bytes_full) = match rd_z.collect_session_with_fallback(
+    w, [(plain_z, "claude")], ["earlyprefixneedle"], 10, pra_no_fb,
+    zstd_unpack=Some(pra_unpack),
+    wall_ms=wall_z,
+  ) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => (hs, st.zst_decompressed_bytes)
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("full collect fallback: " + r)
+  }
+  let (hits_pref, bytes_pref) = match rd_z.collect_session_with_fallback(
+    w, [(plain_z, "claude")], ["earlyprefixneedle"], 10, pra_no_fb,
+    zstd_unpack=Some(pra_unpack),
+    zstd_unpack_prefix=Some(pra_unpack_prefix),
+    wall_ms=wall_z,
+  ) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => (hs, st.zst_decompressed_bytes)
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("prefix collect fallback: " + r)
+  }
+  rhs_assert(hits_full.length() == 1 && hits_full[0].index == 2, "expected single early hit at index 2")
+  rhs_assert(pra_hits_eq(hits_full, hits_pref), "prefix hits must match full-frame hits identically")
+  rhs_assert(bytes_pref > 0L && bytes_pref < bytes_full, "prefix decode must decompress fewer bytes than full frame")
+
+  // P2-7: full-frame decode immediately after prefix decode on the same pooled DCtx must succeed identically.
+  match rd_z.collect_session_with_fallback(
+    w, [(plain_z, "claude")], ["latefullneedle"], 10, pra_no_fb,
+    zstd_unpack=Some(pra_unpack),
+    wall_ms=wall_z,
+  ) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, _) => rhs_assert(hs.length() == 1 && hs[0].index == 2200, "full-frame after prefix on pooled DCtx must hit index 2200")
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("dctx reuse fallback: " + r)
+  }
+
+  let bad_pref = fn(_r : Bytes, _m : Int64, _n : Int64) -> Result[Bytes, String] { Err("truncated zstd frame") }
+  match rd_z.collect_session_with_fallback(
+    w, [(plain_z, "claude")], ["earlyprefixneedle"], 10, pra_no_fb,
+    zstd_unpack=Some(pra_unpack),
+    zstd_unpack_prefix=Some(bad_pref),
+    wall_ms=wall_z,
+  ) {
+    builders_search::HistorySidecarCollectResult::Fallback(r) => rhs_assert(r == "zst_frame_decode_failed", "unexpected fallback reason: " + r)
+    builders_search::HistorySidecarCollectResult::Collected(_, _) => panic("bad prefix unpack must fail closed")
+  }
+  rd_z.close()
+
+  // ── Part 1b: P1-3 small-frame (32 KiB) cross-frame boundary + same-frame multi-block cache reuse ──
+  let small_plain = dir + "/multi_frame.jsonl"
+  let small_zst = small_plain + ".zst"
+  let sb_m = StringBuilder::new()
+  // ~210 KiB => ~7 frames of 32 KiB; last hit sits early in its frame followed by ~45 KiB filler so prefix < full.
+  for i in 0..<840 {
+    let extra = if i < 600 && i % 32 == 5 { " multiframetoken" } else { " fillalpha fillbeta fillgamma" }
+    sb_m.write_string("{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"mf ")
+    sb_m.write_string(i.to_string())
+    sb_m.write_string(extra)
+    sb_m.write_string(" 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}]}}\n")
+  }
+  pr13b_write(w, small_plain, sb_m.to_string().to_bytes())
+  let (n_small_frames, _ssz, _scrc) = pr13b_pack_seekable_zst(client, small_plain, small_zst, 32768, true)
+  rhs_assert(n_small_frames >= 5, "expected at least 5 small frames, got " + n_small_frames.to_string())
+
+  let hp_m = builders_search::history_sidecar_db_path(dir, 2L)
+  let wall_m = rhs_stable_wall(w, [small_zst])
+  let wr_m = match builders_search::HistorySidecarWriter::open(hp_m, main_p) { Ok(x) => x; Err(e) => panic(e) }
+  match wr_m.index_file(small_plain, "claude", zstd_unpack=Some(pra_unpack), world=Some(w), wall_ms=wall_m) {
+    Ok(_) => ()
+    Err(e) => panic("index small_zst failed: " + e)
+  }
+  wr_m.close()
+
+  // Confirm at least one indexed block genuinely crosses a 32 KiB frame boundary.
+  let cross_db = match sql_db::Db::attach_isolated(hp_m, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  let cross_cnt = [0]
+  let _ = cross_db.each_row_args(
+    "SELECT byte_off, byte_len FROM blocks",
+    [],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      let off = cur.raw_i64(0)
+      let len = cur.raw_i64(1)
+      if len > 0L && (off / 32768L) != ((off + len - 1L) / 32768L) {
+        cross_cnt[0] = cross_cnt[0] + 1
+      }
+    },
+  )
+  cross_db.close()
+  rhs_assert(cross_cnt[0] > 0, "expected at least one block crossing a 32 KiB frame boundary")
+
+  let rd_m = match builders_search::HistorySidecarReader::open(hp_m) { Ok(x) => x; Err(e) => panic(e) }
+  let (mf_full, mf_full_frames, mf_full_bytes) = match rd_m.collect_session_with_fallback(
+    w, [(small_plain, "claude")], ["multiframetoken"], 50, pra_no_fb,
+    zstd_unpack=Some(pra_unpack),
+    wall_ms=wall_m,
+  ) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => (hs, st.zst_frames_decoded, st.zst_decompressed_bytes)
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("mf full fallback: " + r)
+  }
+  let full_calls = [0]
+  let counting_unpack = fn(raw : Bytes, max_bytes : Int64) -> Result[Bytes, String] {
+    full_calls[0] = full_calls[0] + 1
+    pra_unpack(raw, max_bytes)
+  }
+  let (mf_pref, mf_pref_frames, mf_pref_bytes) = match rd_m.collect_session_with_fallback(
+    w, [(small_plain, "claude")], ["multiframetoken"], 50, pra_no_fb,
+    zstd_unpack=Some(counting_unpack),
+    zstd_unpack_prefix=Some(pra_unpack_prefix),
+    wall_ms=wall_m,
+  ) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => (hs, st.zst_frames_decoded, st.zst_decompressed_bytes)
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("mf pref fallback: " + r)
+  }
+  rhs_assert(full_calls[0] > 0, "no candidate block crossed a frame boundary")
+  rhs_assert(mf_full.length() == 19, "expected 19 hits across small frames, got " + mf_full.length().to_string())
+  rhs_assert(pra_hits_eq(mf_full, mf_pref), "multi-frame prefix hits must match full-frame hits identically")
+  rhs_assert(mf_pref_frames == mf_full_frames && mf_pref_frames <= n_small_frames, "same-frame multi-block cache reuse must not re-decode frames: pref=" + mf_pref_frames.to_string() + " full=" + mf_full_frames.to_string())
+  rhs_assert(mf_pref_bytes > 0L && mf_pref_bytes < mf_full_bytes, "prefix decode bytes must be strictly less than full decode bytes: pref=" + mf_pref_bytes.to_string() + " full=" + mf_full_bytes.to_string())
+  rd_m.close()
+
+  // ── Part 2: A1+ escape parity and P1-2 multi-block raw-byte skip counter ──
+  let esc_p = dir + "/escapes.jsonl"
+  let sb_e = StringBuilder::new()
+  sb_e.write_string("{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"only alpha \\u0058\"}]}}\n")
+  sb_e.write_string("{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"only zebra \\\\u0058\"}]}}\n")
+  sb_e.write_string("{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"\\u0061lpha zebra\"}]}}\n")
+  sb_e.write_string("{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"s\u{212A}ip and sk\u{0130}p\"}]}}\n")
+  sb_e.write_string("{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"path a\\/b here\"}]}}\n")
+  // Block 1 (entries 32..63): entry 36 holds both words; other lines split alpha and zebra.
+  for i in 5..<64 {
+    let txt = if i == 36 { "both alpha zebra line" } else if (i & 1) == 0 { "only alpha line" } else { "only zebra line" }
+    sb_e.write_string("{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"")
+    sb_e.write_string(txt)
+    sb_e.write_string("\"}]}}\n")
+  }
+  // Separate file: block 0 (entries 0..31) splits alpha and zebra across lines (raw-skipped); block 1 holds entry 40 hit.
+  let esc_p2 = dir + "/rawskip.jsonl"
+  let sb_r = StringBuilder::new()
+  for i in 0..<64 {
+    let txt = if i == 40 {
+      "true hit alpha zebra"
+    } else if (i & 1) == 0 {
+      "split alpha line"
+    } else {
+      "split zebra line"
+    }
+    sb_r.write_string("{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"")
+    sb_r.write_string(txt)
+    sb_r.write_string("\"}]}}\n")
+  }
+  pr13b_write(w, esc_p, sb_e.to_string().to_bytes())
+  pr13b_write(w, esc_p2, sb_r.to_string().to_bytes())
+  let hp_e = builders_search::history_sidecar_db_path(dir, 3L)
+  let wall_e = rhs_stable_wall(w, [esc_p, esc_p2])
+  let wr_e = match builders_search::HistorySidecarWriter::open(hp_e, main_p) { Ok(x) => x; Err(e) => panic(e) }
+  match wr_e.index_file(esc_p, "claude", world=Some(w), wall_ms=wall_e) { Ok(_) => (); Err(e) => panic(e) }
+  match wr_e.index_file(esc_p2, "claude", world=Some(w), wall_ms=wall_e) { Ok(_) => (); Err(e) => panic(e) }
+  wr_e.close()
+  let rd_e = match builders_search::HistorySidecarReader::open(hp_e) { Ok(x) => x; Err(e) => panic(e) }
+  let check_esc = fn(ws : Array[String], want_idxs : Array[Int], label : String) -> Unit {
+    match rd_e.collect_session_with_fallback(w, [(esc_p, "claude")], ws, 20, pra_no_fb, wall_ms=wall_e) {
+      builders_search::HistorySidecarCollectResult::Collected(hs, _) => {
+        rhs_assert(hs.length() == want_idxs.length(), label + ": got " + hs.length().to_string())
+        for i in 0..<want_idxs.length() {
+          rhs_assert(hs[i].index == want_idxs[i], label + ": idx mismatch at " + i.to_string())
+        }
+      }
+      builders_search::HistorySidecarCollectResult::Fallback(r) => panic(label + " fallback: " + r)
+    }
+  }
+  check_esc(["alpha", "zebra"], [36, 2], "escaped \\u0061lpha zebra")
+  check_esc(["skip"], [3], "kelvin sign s(U+212A)ip")
+  check_esc(["ski"], [3], "dotted-I sk(U+0130)p")
+  check_esc(["a/b"], [4], "escaped slash a\\/b")
+
+  match rd_e.collect_session_with_fallback(w, [(esc_p2, "claude")], ["alpha", "zebra"], 20, pra_no_fb, wall_ms=wall_e) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      rhs_assert(hs.length() == 1 && hs[0].index == 40, "rawskip expected single hit at index 40")
+      rhs_assert(st.blocks_raw_skipped > 0, "expected blocks_raw_skipped > 0 on split-line block, got " + st.blocks_raw_skipped.to_string())
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("rawskip fallback: " + r)
+  }
+  rd_e.close()
+
+  // ── Part 3: P1-1 end-to-end full-parse oracle for P0 counterexamples & all 15+1 runtimes ──
+  let oracle_line = fn(rt : String, line : String, words : Array[String], want_exact : Int, label : String) -> Unit {
+    let rec = match js_json::parse(line) { Ok(r) => r; Err(e) => panic(label + ": parse: " + e) }
+    let out : Array[builders_search::Entry] = []
+    match builders_search::timeline_of(rt, rec, builders_search::ReadState::new(), out) {
+      Ok(()) => ()
+      Err(e) => panic(label + ": timeline_of: " + e)
+    }
+    let mut want = 0
+    for e in out {
+      let ht_opt = if e.kind == "assistant" || e.kind == "thinking" {
+        Some(e.text)
+      } else if e.kind == "tool_call" {
+        let raw_tool = e.tool.unwrap_or("")
+        let tool = if raw_tool.starts_with("mcp__stillfail__") {
+          host_shim::str_slice_bytes(raw_tool, 16, raw_tool.to_bytes().length())
+        } else if raw_tool.starts_with("mcp__ember__") {
+          host_shim::str_slice_bytes(raw_tool, 12, raw_tool.to_bytes().length())
+        } else {
+          raw_tool
+        }
+        if tool == "chat_post" || tool == "chat_state" { None } else { Some(tool + "\n" + e.text) }
+      } else if e.kind == "tool_result" {
+        if e.text.trim() == "" { None } else { Some(e.text) }
+      } else {
+        None
+      }
+      match ht_opt {
+        Some(ht) => if builders_search::has(ht, words) { want = want + 1 }
+        None => ()
+      }
+    }
+    rhs_assert(want == want_exact, label + ": oracle want=" + want.to_string() + " != expected " + want_exact.to_string())
+    let op = dir + "/oracle_" + rt + ".jsonl"
+    let hp_o = builders_search::history_sidecar_db_path(dir, 4L)
+    let _ = fs::remove_file(w, hp_o)
+    let _ = fs::remove_file(w, hp_o + "-wal")
+    let _ = fs::remove_file(w, hp_o + "-shm")
+    pr13b_write(w, op, (line + "\n").to_bytes())
+    let wall_o = rhs_stable_wall(w, [op])
+    let wr_o = match builders_search::HistorySidecarWriter::open(hp_o, main_p) { Ok(x) => x; Err(e) => panic(e) }
+    match wr_o.index_file(op, rt, world=Some(w), wall_ms=wall_o) { Ok(_) => (); Err(e) => panic(label + " index: " + e) }
+    wr_o.close()
+    let rd_o = match builders_search::HistorySidecarReader::open(hp_o) { Ok(x) => x; Err(e) => panic(e) }
+    match rd_o.collect_session_with_fallback(w, [(op, rt)], words, 10, pra_no_fb, wall_ms=wall_o) {
+      builders_search::HistorySidecarCollectResult::Collected(hs, _) => rhs_assert(hs.length() == want, label + ": got " + hs.length().to_string() + " want " + want.to_string())
+      builders_search::HistorySidecarCollectResult::Fallback(r) => panic(label + " fallback: " + r)
+    }
+    rd_o.close()
+  }
+  // 5 P0 counterexamples (every one MUST genuinely produce want == 1 under timeline_of + history_text).
+  oracle_line("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"input\":\"await tools.exec_command({cmd:'don\\\\'t'})\"}}", ["don't"], 1, "P0-1 codex exec don\\'t")
+  oracle_line("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"input\":\"await tools.exec_command({cmd:'history\\\\.sidecar'})\"}}", ["history.sidecar"], 1, "P0-1 codex exec history\\.sidecar")
+  oracle_line("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"input\":\"await tools.exec_command({cmd:'path=\\\\${HOME}/bin'})\"}}", ["path=${home}/bin"], 1, "P0-1 codex exec \\${HOME}/bin")
+  oracle_line("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"sh\",\"arguments\":\"{\\\"cmd\\\":\\\"\\u005cu0061lpha\\\"}\"}}", ["alpha"], 1, "P0-2 codex fc \\u005cu0061lpha")
+  oracle_line("hermes", "{\"type\":\"tool\",\"time\":1766527800123,\"name\":\"mcp\",\"args\":{\"providerIdentifier\":\"gh\",\"toolName\":\"create_issue\",\"args\":{}},\"result\":\"ok\"}", ["_create_issue"], 1, "P0-3 hermes mcp _create_issue")
+  // All 15 known runtimes + 1 unknown runtime using each runtime's real schema (want == 1 on hit, 0 on miss).
+  let rt_samples : Array[(String, String)] = [
+    ("claude", "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"\\u0061lpha \\u0058\"}]}}"),
+    ("mar", "{\"event\":{\"type\":\"StepCompleted\",\"purpose\":\"Conversation\",\"assistant_text\":\"\\u0061lpha \\u0058\",\"invocations\":[]}}"),
+    ("dsh", "{\"type\":\"assistant/message\",\"time\":1766527800123,\"data\":{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"\\u0061lpha \\u0058\"}]}}}"),
+    ("grok", "{\"type\":\"tool_result\",\"content\":\"\\u0061lpha \\u0058\"}"),
+    ("pi", "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"\\u0061lpha \\u0058\"}]}}"),
+    ("cursor", "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"\\u0061lpha \\u0058\"}"),
+    ("devin", "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"\\u0061lpha \\u0058\"}"),
+    ("hermes", "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"\\u0061lpha \\u0058\"}"),
+    ("agy", "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"\\u0061lpha \\u0058\"}"),
+    ("copilot", "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"\\u0061lpha \\u0058\"}"),
+    ("kiro", "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"\\u0061lpha \\u0058\"}"),
+    ("fx", "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"\\u0061lpha \\u0058\"}"),
+    ("vibe", "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"\\u0061lpha \\u0058\"}"),
+    ("acp", "{\"type\":\"assistant\",\"time\":1766527800123,\"text\":\"\\u0061lpha \\u0058\"}"),
+    ("codex", "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"\\u0061lpha \\u0058\"}]}}"),
+    ("unknown_rt", "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"\\u0061lpha \\u0058\"}]}}"),
+  ]
+  for pair in rt_samples {
+    let (rt, sample) = pair
+    oracle_line(rt, sample, ["alpha"], 1, "oracle hit " + rt)
+    oracle_line(rt, sample, ["moon"], 0, "oracle miss " + rt)
+  }
+
+  host_native::release_shell()
+  rhs_cleanup(dir)
+  builders_search::clear_verified_sidecars_for_test()
+}

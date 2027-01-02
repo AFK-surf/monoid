@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "sf"
 import "sfbase"
@@ -21,14 +22,29 @@ import "utf16"
 // moved to 00_init_order_test.pion: rs_real_latin_bold
 
 ///|
-fn rs_test_use(cpu : String, mem : String, net : String, disk : String) -> codec::Json {
-  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("cpu", codec::Json::Number(10.0, Option::None)), ("memory", codec::Json::Number(100.0, Option::None)), ("net", codec::Json::Number(10.0, Option::None)), ("disk", codec::Json::Number(10.0, Option::None)), ("cpuText", codec::Json::String(cpu)), ("memoryText", codec::Json::String(mem)), ("netText", codec::Json::String(net)), ("diskText", codec::Json::String(disk))]; collections::ordered_map_from_array(pairs) }))
+fn rs_test_use(cpu : String, mem : String, net : String, disk : String) -> core_bus::TypedResourceUse {
+  core_bus::TypedResourceUse::{
+    cpu: 10.0, memory: 100.0, net_in: 0.0, net_out: 0.0, disk_read: 0.0, disk_write: 0.0,
+    net: 10.0, disk: 10.0, cpu_text: cpu, memory_text: mem, net_text: net, disk_text: disk,
+  }
 }
 
 ///|
-fn rs_test_group(cpu : String, mem : String, net : String, disk : String) -> codec::Json {
+fn rs_test_group(cpu : String, mem : String, net : String, disk : String) -> core_bus::TypedResourceGroup {
   let u = rs_test_use(cpu, mem, net, disk)
-  codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String("st/chat1")), ("kind", codec::Json::String("chats")), ("title", codec::Json::String("Build runner")), ("kindText", codec::Json::String("对话")), ("use", u), ("processes", codec::Json::Array([codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("key", codec::Json::String("st/101")), ("pid", codec::Json::Number(101.0, Option::None)), ("name", codec::Json::String("node")), ("endable", codec::Json::False), ("use", u)]; collections::ordered_map_from_array(entries) }))]))]; collections::ordered_map_from_array(pairs) }))
+  core_bus::TypedResourceGroup::{
+    key: "st/chat1",
+    kind: "chats",
+    title: "Build runner",
+    kind_text: "对话",
+    chat: None,
+    station: "",
+    session: None,
+    use_: u,
+    processes: core_bus::Rows::of([core_bus::TypedResourceProcess::{
+      key: "st/101", pid: 101.0, name: "node", endable: false, use_: u,
+    }]),
+  }
 }
 
 ///|
@@ -196,8 +212,8 @@ test "station_uses_node keeps metric positions steady and avoids wrapping onto a
   ] {
     let (en, w, platform, scale, ticks, single_line) = each
     rs_set_test_words(en)
-    let make_uv = fn(cpu : String, mem : String, net : String) -> codec::Json {
-      codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("net", codec::Json::True), ("use", rs_test_use(cpu, mem, net, "0 B/s"))]; collections::ordered_map_from_array(pairs) }))
+    let make_uv = fn(cpu : String, mem : String, net : String) -> core_bus::TypedResourceStation {
+      core_bus::TypedResourceStation::{ station: "st", net: true, use_: rs_test_use(cpu, mem, net, "0 B/s") }
     }
     let live = signals::signal(make_uv(ticks[0].0, ticks[0].1, ticks[0].2))
     let t = ui::Tester::new(fn(_c) { }, w=600.0, h=200.0, platform=platform, loc="src/sfpages/resources_width_wbtest.mbt:287:13-287:70@stillfail")

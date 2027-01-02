@@ -2,27 +2,25 @@ import { stationCaps } from "./station-caps";
 // The account-facing API: workspaces, members, invitations, stations and
 // grants, each device's event socket and push registration; plus what
 // stations do with their own key (enroll, hold their presence socket, send
-// traces and notices). `api` returns null for paths it does not own. The
-// admin's console has its own, `adminApi`, which only the console's host
-// routes to (index.ts).
+// notices). `api` returns null for paths it does not own.
 import { revokeAppleToken, unsealAppleToken } from "./apple";
-import { bearerToken, clock, denied, digest, isSupportToken, limited, minuteLeft, readJson, readJsonSized, readText, reply, validSecret, verifyToken, nowSeconds, type Claims } from "./auth";
+import { bearerToken, clock, denied, digest, limited, minuteLeft, readJson, readJsonSized, reply, validSecret, verifyToken, type Claims } from "./auth";
 import { checkApiKeyRate, recordApiKeyFailure } from "./login";
-import { betaOrigin, header, onceMore, publicOrigins, shownVersion, signedMessages } from "./compat";
-import { guestOf, guests } from "./guests";
+import { betaOrigin, header, onceMore, publicOrigins, signedMessages } from "./compat";
+import { guestOf } from "./guests";
 import { productOf } from "../../client/i18n/brand.ts";
 import type { Live } from "./account";
 import { DirectoryError, EVENTS_PROTOCOLS, ROLES, sockets, type AddedMail, type Directory, type Role } from "./directory";
 import { PROVISION_KEY_PREFIX } from "./directory/stations";
 import { openPairing, pairingMachine, validSlot } from "./pairing";
 import { cleanEmoji, cleanName, fail } from "./directory/types";
-import type { Env } from "./env";
+import type { DirectoryCalls, Env, EnvBase } from "./env";
 import { isLang, requestLang, tr, type Lang } from "./i18n.ts";
 import { mailConfigured, sendAdded } from "./mail";
 import { IDENTITY_TOKEN_TYPE, grantKeys, lookupIdentityAudience, signCredential, signIdentityToken, signRelayToken, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
 import { serveChangelog } from "./changelog";
 import { serveModels } from "./models";
-import { lockRequestPush, pushKey, registration, stationNotify } from "./push";
+import { lockRequestPush, pushKey, registration, stationNotify, type DeliverCalls } from "./push";
 import { relays } from "./relays";
 import { unavailable, Unavailable } from "./releases";
 import { receiveIncidents, receiveReleased, serveStatus } from "./status";
@@ -62,7 +60,7 @@ const DOCKER_IMAGE = "ghcr.io/afk-surf/stillfail-station";
  * Chinese, said by none), as curl and PowerShell send no Accept-Language of their own. The station joins PUBLIC_ORIGIN
  * either way, by the command its product's installer puts on the PATH (monoid's `monoid`, install.sh and install.ps1).
  */
-export function withCommands<T extends { token: string }>(env: Env, made: T, ofBeta: boolean, lang: Lang): T & { install: string; installWindows: string; installDocker: string; command: string } {
+export function withCommands<T extends { token: string }>(env: EnvBase, made: T, ofBeta: boolean, lang: Lang): T & { install: string; installWindows: string; installDocker: string; command: string } {
   const beta = betaOrigin(env);
   const asked = new URLSearchParams([...(ofBeta && !beta ? [["channel", "beta"]] : []), ...(lang !== "zh" ? [["lang", lang]] : [])]).toString();
   const installer = (file: string) => `${ofBeta && beta ? beta : env.PUBLIC_ORIGIN}/${file}${asked ? `?${asked}` : ""}`;
@@ -79,7 +77,7 @@ export function withCommands<T extends { token: string }>(env: Env, made: T, ofB
  * (monoid's `monoid`), so both products' containers on one machine keep their own homes; inside, the image's home and its
  * STILLFAIL_* stay as they are.
  */
-function dockerCommand(env: Env, ofBeta: boolean, lang: Lang, given: string, host?: string): string {
+function dockerCommand(env: EnvBase, ofBeta: boolean, lang: Lang, given: string, host?: string): string {
   const told = [`-e STILLFAIL_ORIGIN=${env.PUBLIC_ORIGIN}`, ...(ofBeta ? ["-e STILLFAIL_CHANNEL=beta"] : []), ...(lang !== "zh" ? [`-e STILLFAIL_LANG=${lang}`] : [])];
   return ["docker run -d --restart unless-stopped", ...(host ? [`-h ${host}`] : []), `-v ${productOf(env.PUBLIC_ORIGIN).id}:/home/stillfail`, ...told, DOCKER_IMAGE, given].join(" ");
 }
@@ -89,7 +87,7 @@ function dockerCommand(env: Env, ofBeta: boolean, lang: Lang, given: string, hos
  * short as can be typed safely: the site's host where the cloud has one in front (SHORT_ORIGINS),
  * https said (without it curl and PowerShell begin over http), the language in the path (a `?` would need quotes).
  */
-export function pairCommands(env: Env, ofBeta: boolean, lang: Lang) {
+export function pairCommands(env: EnvBase, ofBeta: boolean, lang: Lang) {
   const beta = betaOrigin(env);
   const origin = ofBeta && beta ? beta : env.PUBLIC_ORIGIN;
   const at = (file: string) => {
@@ -115,7 +113,7 @@ export function enrollLang(input: { lang?: unknown } | null | undefined, request
  * receiver's is not known): the emails that could not be sent, which the app says and the Directory keeps waiting so
  * adding them again tries again. Nothing is sent by a cloud with no mail (a local one): none is said unsent then.
  */
-export async function mailAdded(env: Env, lang: Lang, workspace: string, mail: AddedMail): Promise<string[]> {
+export async function mailAdded(env: EnvBase & { DIRECTORY: DirectoryCalls<"mailFailed"> }, lang: Lang, workspace: string, mail: AddedMail): Promise<string[]> {
   if (!mailConfigured(env) || mail.to.length === 0) return [];
   const sent = await Promise.allSettled(mail.to.map((m) => sendAdded(env, lang, m.email, m.joined, mail.inviter, mail.workspace)));
   const failed = mail.to.filter((_, i) => sent[i]!.status === "rejected").map((m) => m.email);
@@ -138,8 +136,8 @@ export async function mailAdded(env: Env, lang: Lang, workspace: string, mail: A
  * Wraps `env` for `lockRequestPush` so post-delivery Directory cleanup (`dropPush` / `pushApps`) cannot erase the
  * actual delivered push count (`sent` / `notified`).
  */
-function lockPushEnv(env: Env): Env {
-  const cleanupDir = {
+export function lockPushEnv<E extends { DIRECTORY: DirectoryCalls<DeliverCalls> }>(env: E): Omit<E, "DIRECTORY"> & { DIRECTORY: DirectoryCalls<DeliverCalls> } {
+  const cleanupDir: DirectoryCalls<DeliverCalls> = {
     getByName(id: string) {
       return {
         dropPush: async (gone: Parameters<Directory["dropPush"]>[0]) => {
@@ -175,9 +173,6 @@ const isDirectoryRefusal = (error: unknown): boolean =>
 /** One idempotent call to the Directory, asked once more on a fresh stub when the object moved or restarted. */
 export const readDirectory = <T>(env: Env, call: (dir: DurableObjectStub<Directory>) => Promise<T> | T): Promise<T> =>
   onceMore(async () => call(env.DIRECTORY.getByName("primary")), isDirectoryRefusal);
-
-const readDirectoryUnion = <T>(env: Env, call: (dir: DurableObjectStub<Directory>) => unknown): Promise<T> =>
-  onceMore(async () => (await call(env.DIRECTORY.getByName("primary"))) as T, isDirectoryRefusal);
 
 function errorStatus(code: string): number | undefined {
   return Object.hasOwn(STATUS, code) ? STATUS[code] : undefined;
@@ -215,7 +210,7 @@ const LOCK_ROUTE = /^\/v1\/(me\/personal-lock|workspaces\/[^/]+\/(lock(\/.*)?|de
  * of its own (account.ts `charge`, 360), not to use up the account system's requests, as `LOCK_ROUTE`.
  */
 const CREDENTIAL_ROUTE = /^\/v1\/workspaces\/[^/]+\/credential$/;
-export function liveOf(request: Request, env: Env, claims: Claims): Promise<Live> {
+export function liveOf(request: Request, env: Pick<EnvBase, "ACCOUNTS">, claims: Claims): Promise<Live> {
   let live = said.get(request);
   if (!live) {
     const pathname = new URL(request.url).pathname;
@@ -231,13 +226,29 @@ export function liveOf(request: Request, env: Env, claims: Claims): Promise<Live
  * not let in answers 403 not_beta, which the page takes for "go to the stable one" and an app for "this account cannot
  * use the test build" (index.ts).
  */
-export const notBetaReply = (env: Env, request: Request) => reply({ error: "not_beta", message: tr(requestLang(request), "cloud.beta.notLetIn"), stable: env.PUBLIC_ORIGIN }, 403);
+export const notBetaReply = (env: Pick<EnvBase, "PUBLIC_ORIGIN">, request: Request) => reply({ error: "not_beta", message: tr(requestLang(request), "cloud.beta.notLetIn"), stable: env.PUBLIC_ORIGIN }, 403);
+
+/**
+ * Whether a call of the test channel comes from an account not let in: one with a valid token, not beta, as its
+ * account's object says with whether the token's session is live (asked once: `liveOf`). A device's events socket is
+ * its account's object's to refuse. The test channel is the web app on BETA_ORIGIN, with the API on its paths as on
+ * PUBLIC_ORIGIN, and the beta apps, whose core says `x-stillfail-channel: beta` on every call; signing in works for
+ * anyone (on the test channel's host it starts on PUBLIC_ORIGIN and comes back to its /auth/callback).
+ */
+export async function notBeta(request: Request, env: EnvBase): Promise<boolean> {
+  onTestChannel.add(request);
+  const token = bearerToken(request);
+  const claims = token ? await verifyToken(env, token, "access") : null;
+  // No token, or not a valid one: the call answers as it would anywhere (401 for an account's call).
+  if (!claims || new URL(request.url).pathname === "/v1/events") return false;
+  return (await liveOf(request, env, claims)) === "not_beta";
+}
 
 /**
  * The account a token signs in, or the answer to give: signed out (401), or over its requests a minute (429, tried
  * again later; it was answered as signed out before, and the apps said 登录已失效 to someone signed in).
  */
-export async function account(token: string | null, env: Env, request: Request): Promise<Claims | Response> {
+export async function account(token: string | null, env: EnvBase, request: Request): Promise<Claims | Response> {
   const claims = token ? await verifyToken(env, token, "access") : null;
   if (!claims) return denied();
   const live = await liveOf(request, env, claims);
@@ -246,11 +257,8 @@ export async function account(token: string | null, env: Env, request: Request):
 
 const isUpgrade = (request: Request) => request.headers.get("upgrade")?.toLowerCase() === "websocket";
 
-/** Why an events socket whose token verified was refused otherwise than for the test channel (403), by its status. */
-const EVENTS_REFUSED: Record<number, string> = { 401: "session_denied", 429: "rate_limited" };
-
 /** An events socket on the Directory (`DIRECTORY_SOCKETS=primary`): its session checked here, as any call's. */
-async function primaryEvents(request: Request, env: Env, claims: Claims, protocol: string): Promise<Response> {
+export async function primaryEvents(request: Request, env: EnvBase & { DIRECTORY: DirectoryCalls<"fetch"> }, claims: Claims, protocol: string): Promise<Response> {
   const live = await liveOf(request, env, claims);
   if (live !== true) return live === "limited" ? limited(minuteLeft()) : live === "not_beta" ? notBetaReply(env, request) : denied();
   return onceMore(() => env.DIRECTORY.getByName("primary").fetch(new Request("https://directory/events", { headers: { upgrade: "websocket", "x-stillfail-sub": claims.sub, "x-stillfail-sid": claims.sid, "x-stillfail-protocol": protocol } })));
@@ -276,13 +284,13 @@ export async function body(request: Request, maximum?: number): Promise<Record<s
 }
 
 /** `body` with the bytes it came as, as received. */
-async function bodySized(request: Request, maximum?: number): Promise<{ data: Record<string, unknown>; bytes: number }> {
+export async function bodySized(request: Request, maximum?: number): Promise<{ data: Record<string, unknown>; bytes: number }> {
   // Bodiless calls (GET, DELETE, a bare accept or decline) carry no JSON.
   if (request.method === "GET" || request.method === "DELETE" || !request.headers.get("content-type")) return { data: {}, bytes: 0 };
   return readJsonSized(request, maximum);
 }
 
-async function jsonBody(request: Request, maximum?: number): Promise<Record<string, unknown> | Response> {
+export async function jsonBody(request: Request, maximum?: number): Promise<Record<string, unknown> | Response> {
   try {
     return await body(request, maximum);
   } catch (error) {
@@ -301,34 +309,6 @@ const LOCK_BODY = 256 * 1024;
  * never in parts: personal-lock.ts `tryReconcile`), within what the Account DO keeps under one key. */
 const PERSONAL_LOCK_BODY = 2 * 1024 * 1024;
 const LOCK_WRITE_ROUTE = /^\/v1\/(me\/personal-lock|workspaces\/[^/]+\/lock)$/;
-
-async function readWebhookBody(request: Request, maxBytes: number): Promise<Uint8Array | Response> {
-  const declared = Number(request.headers.get("content-length") ?? "0");
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    return reply({ error: "body_too_large" }, 413);
-  }
-  if (!request.body) return new Uint8Array(0);
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => {});
-      return reply({ error: "body_too_large" }, 413);
-    }
-    chunks.push(value);
-  }
-  const combined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return combined;
-}
 
 export async function api(request: Request, env: Env, url: URL, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response | null> {
   const path = url.pathname;
@@ -405,8 +385,6 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     );
   }
 
-  // Spans from a signed-in client, or from a station signing them with its key (tracing.ts).
-  // (their own budget by sender, tracing.ts: not the account's, which the account system's requests need)
   if (path === "/v1/changelog" && method === "GET") return serveChangelog(request, env, ctx);
   // What models can do and cost, for stations (models.ts): models.dev's, as still.fail reads it. No secret.
   if (path === "/v1/models" && method === "GET") return serveModels(request);
@@ -416,9 +394,9 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   // A release is out (status.ts): every device and station is told.
   if (path === "/v1/releases/out" && method === "POST") return receiveReleased(request, env);
 
-  // Notices of a station's chats, signed with its key like its spans, pushed to the people they are for (push.ts).
+  // Notices of a station's chats, signed with its key, pushed to the people they are for (push.ts).
   if (path === "/v1/stations/notify" && method === "POST") return stationNotify(request, env, ctx);
-  // Post-quantum ML-DSA-87 `monoid-hub+jwt` for an enrolled station, signed with the Directory's dynamic seed.
+  // The VAPID public key a browser subscribes to pushes with (push.ts).
   if (path === "/v1/push/key" && method === "GET") return pushKey(env);
   // A desktop or web app in front or not (account.ts `presence`): straight to its account's object, never the
   // Directory, on a minute's budget of its own (an app says it each minute while in front), so pushes to the person's
@@ -512,9 +490,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   // ── accounts ────────────────────────────────────────────────────────────
   const isAccountRoute = path === "/v1/auth/identity-token" || path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/classic" || path === "/v1/me/experimental" || path === "/v1/me/picture" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
   if (!isAccountRoute) return null;
-  const presentedToken = bearerToken(request);
-  if (path === "/v1/auth/identity-token" && isSupportToken(presentedToken)) return denied();
-  const claims = await account(presentedToken, env, request);
+  const claims = await account(bearerToken(request), env, request);
   if (claims instanceof Response) return claims;
   let input: Record<string, unknown>;
   let received = 0;
@@ -561,10 +537,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     });
   }
   if (path === "/v1/me" && method === "GET") {
-    // (`operator`: whether `/v1/admin/me` would answer this same request (on the console's host, index.ts), so that a device reads the operator's lists only
-    // where it is one: every device of everyone asked it at every open of its events socket, the locks' end to end,
-    // 2026-11-15). `console`: asked on the console's host, which serves no workspace's calls (index.ts CONSOLE_CALLS).
-    // An operator is noted, to be told when the console's lists change (directory.ts `noteOperator`).
+    // `operator` stays false: this cloud serves no operator console.
     return directory(async () => {
       const [me, invitations, classic, experimental] = await Promise.all([
         readDirectory(env, (d) => d.me(sub)),
@@ -585,7 +558,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       };
     });
   }
-  // Post-quantum ML-DSA-87 `monoid-hub+jwt` bound to the client's ML-DSA-87 public key (`pk_sha256`).
+  // The account's own lock (personal-lock.ts): read it, or append to it by linear CAS, waking its workspaces' stations.
   if (path === "/v1/me/personal-lock") {
     if (method === "GET") {
       const root = url.searchParams.get("root") ?? undefined;
@@ -642,7 +615,6 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (method === "PUT") return directory(async () => dir.setOwnPicture(sub, typeof input.picture === "string" && input.picture.startsWith("data:") ? await keptIcon(env, input.picture) : input.picture));
     if (method === "DELETE") return directory(() => dir.setOwnPicture(sub, null));
   }
-  // The account's referral code, its link, and what its referrals came to; claiming someone's (directory/referrals.ts).
   if (path === "/v1/me" && method === "DELETE") {
     return directory(async () => {
       const accountInstanceId = await env.ACCOUNTS.getByName(sub).instanceIdForSession(claims.sid);
@@ -705,7 +677,6 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       await dir.deleteWorkspace(sub, ws);
     });
   }
-  // The workspace's L4ES compute (l4es.ts): its binding, connected by OAuth and disconnected, and its serverless stations.
   if (kind === "invitations" && !target && method === "POST") {
     const email = text("email").trim().toLowerCase() || null;
     const origin = (onTestChannel.has(request) || header(request, "channel") === "beta" ? betaOrigin(env) : null) ?? env.PUBLIC_ORIGIN;
@@ -873,22 +844,6 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   return reply({ error: "not_found" }, 404);
 }
 
-/** What any path nobody serves answers; the console's paths answer it to everyone but the admin. */
-const notFound = () => new Response("Not found", { status: 404 });
-
-const inviteUrl = (env: Env, code: string) => `${env.PUBLIC_ORIGIN}/?invite=${code}`;
-
-/**
- * A code's sign-up link, and where this cloud answers as another product too (GUESTS), each product's (`links`): the
- * code is good on all of them, and whoever it is for signs up in the app they know.
- */
-function inviteLinks(env: Env, code: string): { url: string; links?: { product: string; url: string }[] } {
-  const url = inviteUrl(env, code);
-  const others = guests(env);
-  if (others.length === 0) return { url };
-  return { url, links: [{ product: productOf(env.PUBLIC_ORIGIN).name, url }, ...others.map((g) => ({ product: productOf(g.origin).name, url: `${g.origin}/?invite=${code}` }))] };
-}
-
 /**
  * Basic relay registry mutations run with `ADMIN_TOKEN` (index.ts).
  */
@@ -896,13 +851,11 @@ export async function relayAdmin(env: Env, by: string, path: string, method: str
   if (method !== "POST" || !path.startsWith("/v1/admin/relays/")) return null;
   const dir = env.DIRECTORY.getByName("primary");
   const call = path.slice("/v1/admin/relays/".length);
-  const said = (v: unknown) => (typeof v === "string" ? v : "");
   if (call === "list") return directory(async () => {
     const [relays, mesh] = await Promise.all([dir.relayList(), dir.meshRelays()]);
     return { ...relays, mesh };
   });
   if (call === "put") {
-    const moveToDetail = input.move_to === undefined ? "" : ` move_to=${input.move_to === null ? "null" : Array.isArray(input.move_to) ? input.move_to.join(",") : said(input.move_to)}`;
     return directory(() => dir.relayPut(by, input));
   }
   if (call === "remove") return directory(async () => (await dir.relayRemove(input.url), { removed: true }));

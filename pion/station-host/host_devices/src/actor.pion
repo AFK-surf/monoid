@@ -131,6 +131,7 @@ enum DeviceCommand {
   ActiveRigTunnelCount(Channel[Int])
   HandleRigPeerRpc(String, String, String, Bool, Channel[Result[String, String]])
   CheckRigSessionAccess(String, String, String, String, Bool, Int64, Bool, Channel[Result[Unit, String]])
+  CheckRigSessionReconcile(String, String, String, String, Bool, Channel[Result[RigSessionDecision, String]])
   CheckRigStation(String, String, Channel[Result[Unit, String]])
   RecordRigCommand(String, String, String, String, String, String, Bool)
   SetRigHostBridge(Channel[RigHostOp])
@@ -606,6 +607,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::ActiveRigTunnelCount(reply) => { let _ = reply.send(0) }
     DeviceCommand::HandleRigPeerRpc(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::CheckRigSessionAccess(_, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::CheckRigSessionReconcile(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::CheckRigStation(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RecordRigCommand(_, _, _, _, _, _, _) => ()
     DeviceCommand::SetRigHostBridge(_) => ()

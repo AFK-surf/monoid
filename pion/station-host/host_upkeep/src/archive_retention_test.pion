@@ -60,7 +60,7 @@ test "archive retention: a pack cut short by a stop is taken up by the next proc
   let _ = rig.add_archived("s3", 4L, now - 1000L, "rt-3")
   let asked : Array[String] = []
   let stop = host_runtime::CancelToken::new()
-  let wake : Channel[Bool] = Channel::new(4)
+  let wake : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(4)
   CLOUD_BACK_WAKE.with_lock(fn(ws) { ws.clear(); ws.push(wake) })
   CLOUD_ARCHIVE_KICKS.with_lock(fn(ks) { ks.clear() })
   let first = ArchiveCadence::new(0L).run_archive_upkeep_if_due(w, stop, rig.db, rig.root, now, Some(CLOUD_DAY_MS), arw_owner(asked, true),
@@ -122,7 +122,7 @@ test "archive retention: with no policy the idle, segment and cloud work of a ro
   debug_assert(rig.db.run(
     "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('idle','chat','idle','claude','cc',?1,'t',1,?2,'ws1')",
     [base_codec::json_str(idle), base_codec::json_int64(now - 2L * CLOUD_DAY_MS)]).is_ok(), "idle chat")
-  let wake : Channel[Bool] = Channel::new(8)
+  let wake : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(8)
   CLOUD_BACK_WAKE.with_lock(fn(ws) { ws.clear(); ws.push(wake) })
   CLOUD_ARCHIVE_KICKS.with_lock(fn(ks) { ks.clear() })
   let asked : Array[String] = []

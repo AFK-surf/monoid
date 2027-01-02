@@ -1,0 +1,902 @@
+// The agents' memory of a station (`memory`, `shared/shapes/presets.ts` `StationMemory`, `MemoryFile`,
+// `MemorySection`, `SkillDoc`, `SkillFile`, `SkillConflict`, `MemoryPage`, `SkillShare`, `SkillShareMissing`).
+// Uses explicit `WriteJson`/`FromJson` so explicit `null` (`share: null`, `allow: null`, `at: null`), empty arrays
+// (`conflicts: []`), omitted optional arrays (`users`, `missing`), and unknown extension fields are preserved verbatim
+// without `strip_null_fields`.
+
+import "json"
+
+fn mem_sep(sb : StringBuilder, first : Bool) -> Bool {
+  if !first { sb.write_char(',') }
+  false
+}
+
+fn mem_w_str(sb : StringBuilder, first : Bool, k : String, v : String) -> Bool {
+  let f = mem_sep(sb, first)
+  sb.write_char('"')
+  sb.write_string(k)
+  sb.write_string("\":")
+  json::write_json_string(sb, v)
+  f
+}
+
+fn mem_w_opt_str(sb : StringBuilder, first : Bool, k : String, v : Option[String]) -> Bool {
+  match v {
+    Some(s) => mem_w_str(sb, first, k, s)
+    None => first
+  }
+}
+
+fn mem_w_bool(sb : StringBuilder, first : Bool, k : String, v : Bool) -> Bool {
+  let f = mem_sep(sb, first)
+  sb.write_char('"')
+  sb.write_string(k)
+  sb.write_string(if v { "\":true" } else { "\":false" })
+  f
+}
+
+fn mem_w_opt_i64(sb : StringBuilder, first : Bool, k : String, v : Option[Int64], is_null : Bool) -> Bool {
+  match v {
+    Some(n) => {
+      let f = mem_sep(sb, first)
+      sb.write_char('"')
+      sb.write_string(k)
+      sb.write_string("\":")
+      sb.write_string(n.to_string())
+      f
+    }
+    None => if is_null {
+      let f = mem_sep(sb, first)
+      sb.write_char('"')
+      sb.write_string(k)
+      sb.write_string("\":null")
+      f
+    } else {
+      first
+    }
+  }
+}
+
+fn mem_w_diff(sb : StringBuilder, first : Bool, k : String, v : Rows[StringList]) -> Bool {
+  let f = mem_sep(sb, first)
+  sb.write_char('"')
+  sb.write_string(k)
+  sb.write_string("\":")
+  v.write_json(sb)
+  f
+}
+
+fn mem_w_opt_diff(sb : StringBuilder, first : Bool, k : String, v : Option[Rows[StringList]]) -> Bool {
+  match v {
+    Some(d) => mem_w_diff(sb, first, k, d)
+    None => first
+  }
+}
+
+fn mem_w_extra(sb : StringBuilder, first : Bool, extra : Rows[TypedBusField]) -> Bool {
+  let mut f = first
+  for e in extra.items {
+    f = mem_sep(sb, f)
+    json::write_json_string(sb, e.key)
+    sb.write_char(':')
+    e.value.write_json(sb)
+  }
+  f
+}
+
+pub fn mem_mark_null(null_keys : Array[String], k : String) -> Unit {
+  if !null_keys.contains(k) {
+    null_keys.push(k)
+  }
+}
+
+pub fn mem_clear_null(null_keys : Array[String], k : String) -> Unit {
+  let mut i = 0
+  while i < null_keys.length() {
+    if null_keys[i] == k {
+      let _ = null_keys.remove(i)
+    } else {
+      i += 1
+    }
+  }
+}
+
+fn mem_has_null(null_keys : Rows[String], k : String) -> Bool {
+  for x in null_keys.items {
+    if x == k { return true }
+  }
+  false
+}
+
+fn mem_w_opt_str_nk(sb : StringBuilder, first : Bool, k : String, v : Option[String], null_keys : Rows[String]) -> Bool {
+  mem_w_opt_str_n(sb, first, k, v, mem_has_null(null_keys, k))
+}
+
+fn mem_w_opt_diff_nk(sb : StringBuilder, first : Bool, k : String, v : Option[Rows[StringList]], null_keys : Rows[String]) -> Bool {
+  mem_w_opt_diff_n(sb, first, k, v, mem_has_null(null_keys, k))
+}
+
+#derive(Eq)
+pub struct TypedMemorySection {
+  pub title : String
+  pub text : String
+  pub note : String
+  pub when_changed : Option[String]
+  pub diff : Option[Rows[StringList]]
+  pub null_keys : Rows[String]
+  pub extra : Rows[TypedBusField]
+}
+
+pub impl json::WriteJson for TypedMemorySection {
+  fn write_json(self : TypedMemorySection, sb : StringBuilder) -> Unit {
+    sb.write_char('{')
+    let mut f = true
+    f = mem_w_str(sb, f, "title", self.title)
+    f = mem_w_str(sb, f, "text", self.text)
+    f = mem_w_str(sb, f, "note", self.note)
+    f = mem_w_opt_str_nk(sb, f, "whenChanged", self.when_changed, self.null_keys)
+    f = mem_w_opt_diff_nk(sb, f, "diff", self.diff, self.null_keys)
+    let _ = mem_w_extra(sb, f, self.extra)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedMemorySection {
+  fn read_json(r : json::Reader) -> Result[TypedMemorySection, json::DecodeError] {
+    r.begin_object()?
+    let mut title : Option[String] = None
+    let mut text : Option[String] = None
+    let mut note : Option[String] = None
+    let mut when_changed : Option[String] = None
+    let mut diff : Option[Rows[StringList]] = None
+    let null_keys : Array[String] = []
+    let extra : Array[TypedBusField] = []
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "title" => title = Some(json::at_key(r.read_string(), "title")?)
+        "text" => text = Some(json::at_key(r.read_string(), "text")?)
+        "note" => note = Some(json::at_key(r.read_string(), "note")?)
+        "whenChanged" => if r.take_null() { when_changed = None; mem_mark_null(null_keys, "whenChanged") } else { when_changed = Some(json::at_key(r.read_string(), "whenChanged")?); mem_clear_null(null_keys, "whenChanged") }
+        "diff" => if r.take_null() { diff = None; mem_mark_null(null_keys, "diff") } else { diff = Some(json::at_key(Rows::read_json(r), "diff")?); mem_clear_null(null_keys, "diff") }
+        _ => extra.push(TypedBusField::{ key: k, value: json::at_key(BusJson::read_json(r), k)? })
+      }
+    }
+    Ok(TypedMemorySection::{
+      title: match title { Some(v) => v; None => return Err(r.missing_key("title")) },
+      text: match text { Some(v) => v; None => return Err(r.missing_key("text")) },
+      note: match note { Some(v) => v; None => return Err(r.missing_key("note")) },
+      when_changed,
+      diff,
+      null_keys: Rows::of(null_keys),
+      extra: Rows::of(extra),
+    })
+  }
+}
+
+fn mem_w_opt_str_n(sb : StringBuilder, first : Bool, k : String, v : Option[String], is_null : Bool) -> Bool {
+  match v {
+    Some(s) => mem_w_str(sb, first, k, s)
+    None => if is_null {
+      let f = mem_sep(sb, first)
+      sb.write_char('"')
+      sb.write_string(k)
+      sb.write_string("\":null")
+      f
+    } else {
+      first
+    }
+  }
+}
+
+fn mem_w_opt_diff_n(sb : StringBuilder, first : Bool, k : String, v : Option[Rows[StringList]], is_null : Bool) -> Bool {
+  match v {
+    Some(d) => mem_w_diff(sb, first, k, d)
+    None => if is_null {
+      let f = mem_sep(sb, first)
+      sb.write_char('"')
+      sb.write_string(k)
+      sb.write_string("\":null")
+      f
+    } else {
+      first
+    }
+  }
+}
+
+#derive(Eq)
+pub struct TypedMemoryFile {
+  pub path : Option[String]
+  pub path_null : Bool
+  pub text : String
+  pub hash : Option[String]
+  pub hash_null : Bool
+  pub at : Option[Int64]
+  pub at_null : Bool
+  pub by : Option[String]
+  pub by_null : Bool
+  pub prev : Option[String]
+  pub prev_null : Bool
+  pub when_changed : Option[String]
+  pub when_changed_null : Bool
+  pub diff : Option[Rows[StringList]]
+  pub diff_null : Bool
+  pub sections : Rows[TypedMemorySection]
+  pub has_sections : Bool
+  pub size : Option[String]
+  pub size_null : Bool
+  pub extra : Rows[TypedBusField]
+}
+
+pub impl json::WriteJson for TypedMemoryFile {
+  fn write_json(self : TypedMemoryFile, sb : StringBuilder) -> Unit {
+    sb.write_char('{')
+    let mut f = true
+    f = mem_w_opt_str_n(sb, f, "path", self.path, self.path_null)
+    f = mem_w_str(sb, f, "text", self.text)
+    f = mem_w_opt_str_n(sb, f, "hash", self.hash, self.hash_null)
+    f = mem_w_opt_i64(sb, f, "at", self.at, self.at_null)
+    f = mem_w_opt_str_n(sb, f, "by", self.by, self.by_null)
+    f = mem_w_opt_str_n(sb, f, "prev", self.prev, self.prev_null)
+    f = mem_w_opt_str_n(sb, f, "whenChanged", self.when_changed, self.when_changed_null)
+    f = mem_w_opt_diff_n(sb, f, "diff", self.diff, self.diff_null)
+    if self.has_sections || self.sections.items.length() > 0 {
+      f = mem_sep(sb, f)
+      sb.write_string("\"sections\":")
+      self.sections.write_json(sb)
+    }
+    f = mem_w_opt_str_n(sb, f, "size", self.size, self.size_null)
+    let _ = mem_w_extra(sb, f, self.extra)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedMemoryFile {
+  fn read_json(r : json::Reader) -> Result[TypedMemoryFile, json::DecodeError] {
+    r.begin_object()?
+    let mut path : Option[String] = None
+    let mut path_null = false
+    let mut text : Option[String] = None
+    let mut hash : Option[String] = None
+    let mut hash_null = false
+    let mut at : Option[Int64] = None
+    let mut at_null = false
+    let mut by : Option[String] = None
+    let mut by_null = false
+    let mut prev : Option[String] = None
+    let mut prev_null = false
+    let mut when_changed : Option[String] = None
+    let mut when_changed_null = false
+    let mut diff : Option[Rows[StringList]] = None
+    let mut diff_null = false
+    let mut sections : Rows[TypedMemorySection] = Rows::of([])
+    let mut has_sections = false
+    let mut size : Option[String] = None
+    let mut size_null = false
+    let extra : Array[TypedBusField] = []
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "path" => if r.take_null() { path = None; path_null = true } else { path = Some(json::at_key(r.read_string(), "path")?); path_null = false }
+        "text" => text = Some(json::at_key(r.read_string(), "text")?)
+        "hash" => if r.take_null() { hash = None; hash_null = true } else { hash = Some(json::at_key(r.read_string(), "hash")?); hash_null = false }
+        "at" => if r.take_null() { at = None; at_null = true } else { at = Some(read_exact_i64_key(r, "at")?); at_null = false }
+        "by" => if r.take_null() { by = None; by_null = true } else { by = Some(json::at_key(r.read_string(), "by")?); by_null = false }
+        "prev" => if r.take_null() { prev = None; prev_null = true } else { prev = Some(json::at_key(r.read_string(), "prev")?); prev_null = false }
+        "whenChanged" => if r.take_null() { when_changed = None; when_changed_null = true } else { when_changed = Some(json::at_key(r.read_string(), "whenChanged")?); when_changed_null = false }
+        "diff" => if r.take_null() { diff = None; diff_null = true } else { diff = Some(json::at_key(Rows::read_json(r), "diff")?); diff_null = false }
+        "sections" => { sections = json::at_key(Rows::read_json(r), "sections")?; has_sections = true }
+        "size" => if r.take_null() { size = None; size_null = true } else { size = Some(json::at_key(r.read_string(), "size")?); size_null = false }
+        _ => extra.push(TypedBusField::{ key: k, value: json::at_key(BusJson::read_json(r), k)? })
+      }
+    }
+    Ok(TypedMemoryFile::{
+      path,
+      path_null,
+      text: match text { Some(v) => v; None => return Err(r.missing_key("text")) },
+      hash,
+      hash_null,
+      at,
+      at_null,
+      by,
+      by_null,
+      prev,
+      prev_null,
+      when_changed,
+      when_changed_null,
+      diff,
+      diff_null,
+      sections,
+      has_sections,
+      size,
+      size_null,
+      extra: Rows::of(extra),
+    })
+  }
+}
+
+#derive(Eq)
+pub struct TypedSkillDoc {
+  pub name : String
+  pub text : String
+  pub label : Option[String]
+  pub size : Option[String]
+  pub null_keys : Rows[String]
+  pub extra : Rows[TypedBusField]
+}
+
+pub impl json::WriteJson for TypedSkillDoc {
+  fn write_json(self : TypedSkillDoc, sb : StringBuilder) -> Unit {
+    sb.write_char('{')
+    let mut f = true
+    f = mem_w_str(sb, f, "name", self.name)
+    f = mem_w_str(sb, f, "text", self.text)
+    f = mem_w_opt_str_nk(sb, f, "label", self.label, self.null_keys)
+    f = mem_w_opt_str_nk(sb, f, "size", self.size, self.null_keys)
+    let _ = mem_w_extra(sb, f, self.extra)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedSkillDoc {
+  fn read_json(r : json::Reader) -> Result[TypedSkillDoc, json::DecodeError] {
+    r.begin_object()?
+    let mut name : Option[String] = None
+    let mut text : Option[String] = None
+    let mut label : Option[String] = None
+    let mut size : Option[String] = None
+    let null_keys : Array[String] = []
+    let extra : Array[TypedBusField] = []
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "name" => name = Some(json::at_key(r.read_string(), "name")?)
+        "text" => text = Some(json::at_key(r.read_string(), "text")?)
+        "label" => if r.take_null() { label = None; mem_mark_null(null_keys, "label") } else { label = Some(json::at_key(r.read_string(), "label")?); mem_clear_null(null_keys, "label") }
+        "size" => if r.take_null() { size = None; mem_mark_null(null_keys, "size") } else { size = Some(json::at_key(r.read_string(), "size")?); mem_clear_null(null_keys, "size") }
+        _ => extra.push(TypedBusField::{ key: k, value: json::at_key(BusJson::read_json(r), k)? })
+      }
+    }
+    Ok(TypedSkillDoc::{
+      name: match name { Some(v) => v; None => return Err(r.missing_key("name")) },
+      text: match text { Some(v) => v; None => return Err(r.missing_key("text")) },
+      label,
+      size,
+      null_keys: Rows::of(null_keys),
+      extra: Rows::of(extra),
+    })
+  }
+}
+
+#derive(Eq)
+pub struct TypedSkillConflict {
+  pub name : String
+  pub text : String
+  pub source : String
+  pub has_source : Bool
+  pub size : String
+  pub has_size : Bool
+  pub diff : Rows[StringList]
+  pub has_diff : Bool
+  pub body : String
+  pub has_body : Bool
+  pub extra : Rows[TypedBusField]
+}
+
+pub impl json::WriteJson for TypedSkillConflict {
+  fn write_json(self : TypedSkillConflict, sb : StringBuilder) -> Unit {
+    sb.write_char('{')
+    let mut f = true
+    f = mem_w_str(sb, f, "name", self.name)
+    f = mem_w_str(sb, f, "text", self.text)
+    if self.has_source || self.source.length() > 0 { f = mem_w_str(sb, f, "source", self.source) }
+    if self.has_size || self.size.length() > 0 { f = mem_w_str(sb, f, "size", self.size) }
+    if self.has_diff || self.diff.items.length() > 0 { f = mem_w_diff(sb, f, "diff", self.diff) }
+    if self.has_body || self.body.length() > 0 { f = mem_w_str(sb, f, "body", self.body) }
+    let _ = mem_w_extra(sb, f, self.extra)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedSkillConflict {
+  fn read_json(r : json::Reader) -> Result[TypedSkillConflict, json::DecodeError] {
+    r.begin_object()?
+    let mut name : Option[String] = None
+    let mut text : Option[String] = None
+    let mut source = ""
+    let mut has_source = false
+    let mut size = ""
+    let mut has_size = false
+    let mut diff : Rows[StringList] = Rows::of([])
+    let mut has_diff = false
+    let mut body = ""
+    let mut has_body = false
+    let extra : Array[TypedBusField] = []
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "name" => name = Some(json::at_key(r.read_string(), "name")?)
+        "text" => text = Some(json::at_key(r.read_string(), "text")?)
+        "source" => { source = json::at_key(r.read_string(), "source")?; has_source = true }
+        "size" => { size = json::at_key(r.read_string(), "size")?; has_size = true }
+        "diff" => { diff = json::at_key(Rows::read_json(r), "diff")?; has_diff = true }
+        "body" => { body = json::at_key(r.read_string(), "body")?; has_body = true }
+        _ => extra.push(TypedBusField::{ key: k, value: json::at_key(BusJson::read_json(r), k)? })
+      }
+    }
+    Ok(TypedSkillConflict::{
+      name: match name { Some(v) => v; None => return Err(r.missing_key("name")) },
+      text: match text { Some(v) => v; None => return Err(r.missing_key("text")) },
+      source,
+      has_source,
+      size,
+      has_size,
+      diff,
+      has_diff,
+      body,
+      has_body,
+      extra: Rows::of(extra),
+    })
+  }
+}
+
+#derive(Eq)
+pub struct TypedMemoryPage {
+  pub key : String
+  pub label : String
+  pub size : Option[String]
+  pub text : String
+  pub null_keys : Rows[String]
+  pub extra : Rows[TypedBusField]
+}
+
+pub impl json::WriteJson for TypedMemoryPage {
+  fn write_json(self : TypedMemoryPage, sb : StringBuilder) -> Unit {
+    sb.write_char('{')
+    let mut f = true
+    f = mem_w_str(sb, f, "key", self.key)
+    f = mem_w_str(sb, f, "label", self.label)
+    f = mem_w_opt_str_nk(sb, f, "size", self.size, self.null_keys)
+    f = mem_w_str(sb, f, "text", self.text)
+    let _ = mem_w_extra(sb, f, self.extra)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedMemoryPage {
+  fn read_json(r : json::Reader) -> Result[TypedMemoryPage, json::DecodeError] {
+    r.begin_object()?
+    let mut key : Option[String] = None
+    let mut label : Option[String] = None
+    let mut size : Option[String] = None
+    let mut text : Option[String] = None
+    let null_keys : Array[String] = []
+    let extra : Array[TypedBusField] = []
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "key" => key = Some(json::at_key(r.read_string(), "key")?)
+        "label" => label = Some(json::at_key(r.read_string(), "label")?)
+        "size" => if r.take_null() { size = None; mem_mark_null(null_keys, "size") } else { size = Some(json::at_key(r.read_string(), "size")?); mem_clear_null(null_keys, "size") }
+        "text" => text = Some(json::at_key(r.read_string(), "text")?)
+        _ => extra.push(TypedBusField::{ key: k, value: json::at_key(BusJson::read_json(r), k)? })
+      }
+    }
+    Ok(TypedMemoryPage::{
+      key: match key { Some(v) => v; None => return Err(r.missing_key("key")) },
+      label: match label { Some(v) => v; None => return Err(r.missing_key("label")) },
+      size,
+      text: match text { Some(v) => v; None => return Err(r.missing_key("text")) },
+      null_keys: Rows::of(null_keys),
+      extra: Rows::of(extra),
+    })
+  }
+}
+
+#derive(Eq)
+pub struct TypedSkillShareMissing {
+  pub station : Option[String]
+  pub why : String
+  pub why_text : String
+  pub has_why_text : Bool
+  pub null_keys : Rows[String]
+  pub extra : Rows[TypedBusField]
+}
+
+pub impl json::WriteJson for TypedSkillShareMissing {
+  fn write_json(self : TypedSkillShareMissing, sb : StringBuilder) -> Unit {
+    sb.write_char('{')
+    let mut f = true
+    f = mem_w_opt_str_nk(sb, f, "station", self.station, self.null_keys)
+    f = mem_w_str(sb, f, "why", self.why)
+    if self.has_why_text || self.why_text.length() > 0 { f = mem_w_str(sb, f, "whyText", self.why_text) }
+    let _ = mem_w_extra(sb, f, self.extra)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedSkillShareMissing {
+  fn read_json(r : json::Reader) -> Result[TypedSkillShareMissing, json::DecodeError] {
+    r.begin_object()?
+    let mut station : Option[String] = None
+    let mut why : Option[String] = None
+    let mut why_text = ""
+    let mut has_why_text = false
+    let null_keys : Array[String] = []
+    let extra : Array[TypedBusField] = []
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "station" => if r.take_null() { station = None; mem_mark_null(null_keys, "station") } else { station = Some(json::at_key(r.read_string(), "station")?); mem_clear_null(null_keys, "station") }
+        "why" => why = Some(json::at_key(r.read_string(), "why")?)
+        "whyText" => { why_text = json::at_key(r.read_string(), "whyText")?; has_why_text = true }
+        _ => extra.push(TypedBusField::{ key: k, value: json::at_key(BusJson::read_json(r), k)? })
+      }
+    }
+    Ok(TypedSkillShareMissing::{
+      station,
+      why: match why { Some(v) => v; None => return Err(r.missing_key("why")) },
+      why_text,
+      has_why_text,
+      null_keys: Rows::of(null_keys),
+      extra: Rows::of(extra),
+    })
+  }
+}
+
+#derive(Eq)
+pub struct TypedSkillShare {
+  pub id : Option[String]
+  pub role : Option[String]
+  pub host : Option[String]
+  pub allow : Option[Rows[String]]
+  pub allow_null : Bool
+  pub conflicts : Rows[String]
+  pub has_conflicts : Bool
+  pub users : Rows[String]
+  pub has_users : Bool
+  pub missing : Rows[TypedSkillShareMissing]
+  pub has_missing : Bool
+  pub unread : Option[String]
+  pub unread_text : Option[String]
+  pub null_keys : Rows[String]
+  pub extra : Rows[TypedBusField]
+}
+
+pub impl json::WriteJson for TypedSkillShare {
+  fn write_json(self : TypedSkillShare, sb : StringBuilder) -> Unit {
+    sb.write_char('{')
+    let mut f = true
+    f = mem_w_opt_str_nk(sb, f, "id", self.id, self.null_keys)
+    f = mem_w_opt_str_nk(sb, f, "role", self.role, self.null_keys)
+    f = mem_w_opt_str_nk(sb, f, "host", self.host, self.null_keys)
+    match self.allow {
+      Some(xs) => {
+        f = mem_sep(sb, f)
+        sb.write_string("\"allow\":")
+        xs.write_json(sb)
+      }
+      None => if self.allow_null {
+        f = mem_sep(sb, f)
+        sb.write_string("\"allow\":null")
+      }
+    }
+    if self.has_conflicts || self.conflicts.items.length() > 0 {
+      f = mem_sep(sb, f)
+      sb.write_string("\"conflicts\":")
+      self.conflicts.write_json(sb)
+    }
+    if self.has_users || self.users.items.length() > 0 {
+      f = mem_sep(sb, f)
+      sb.write_string("\"users\":")
+      self.users.write_json(sb)
+    }
+    if self.has_missing || self.missing.items.length() > 0 {
+      f = mem_sep(sb, f)
+      sb.write_string("\"missing\":")
+      self.missing.write_json(sb)
+    }
+    f = mem_w_opt_str_nk(sb, f, "unread", self.unread, self.null_keys)
+    f = mem_w_opt_str_nk(sb, f, "unreadText", self.unread_text, self.null_keys)
+    let _ = mem_w_extra(sb, f, self.extra)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedSkillShare {
+  fn read_json(r : json::Reader) -> Result[TypedSkillShare, json::DecodeError] {
+    r.begin_object()?
+    let mut id : Option[String] = None
+    let mut role : Option[String] = None
+    let mut host : Option[String] = None
+    let mut allow : Option[Rows[String]] = None
+    let mut allow_null = false
+    let mut conflicts : Rows[String] = Rows::of([])
+    let mut has_conflicts = false
+    let mut users : Rows[String] = Rows::of([])
+    let mut has_users = false
+    let mut missing : Rows[TypedSkillShareMissing] = Rows::of([])
+    let mut has_missing = false
+    let mut unread : Option[String] = None
+    let mut unread_text : Option[String] = None
+    let null_keys : Array[String] = []
+    let extra : Array[TypedBusField] = []
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "id" => if r.take_null() { id = None; mem_mark_null(null_keys, "id") } else { id = Some(json::at_key(r.read_string(), "id")?); mem_clear_null(null_keys, "id") }
+        "role" => if r.take_null() { role = None; mem_mark_null(null_keys, "role") } else { role = Some(json::at_key(r.read_string(), "role")?); mem_clear_null(null_keys, "role") }
+        "host" => if r.take_null() { host = None; mem_mark_null(null_keys, "host") } else { host = Some(json::at_key(r.read_string(), "host")?); mem_clear_null(null_keys, "host") }
+        "allow" => if r.take_null() { allow = None; allow_null = true } else { allow = Some(json::at_key(Rows::read_json(r), "allow")?); allow_null = false }
+        "conflicts" => { conflicts = json::at_key(Rows::read_json(r), "conflicts")?; has_conflicts = true }
+        "users" => { users = json::at_key(Rows::read_json(r), "users")?; has_users = true }
+        "missing" => { missing = json::at_key(Rows::read_json(r), "missing")?; has_missing = true }
+        "unread" => if r.take_null() { unread = None; mem_mark_null(null_keys, "unread") } else { unread = Some(json::at_key(r.read_string(), "unread")?); mem_clear_null(null_keys, "unread") }
+        "unreadText" => if r.take_null() { unread_text = None; mem_mark_null(null_keys, "unreadText") } else { unread_text = Some(json::at_key(r.read_string(), "unreadText")?); mem_clear_null(null_keys, "unreadText") }
+        _ => extra.push(TypedBusField::{ key: k, value: json::at_key(BusJson::read_json(r), k)? })
+      }
+    }
+    Ok(TypedSkillShare::{
+      id,
+      role,
+      host,
+      allow,
+      allow_null,
+      conflicts,
+      has_conflicts,
+      users,
+      has_users,
+      missing,
+      has_missing,
+      unread,
+      unread_text,
+      null_keys: Rows::of(null_keys),
+      extra: Rows::of(extra),
+    })
+  }
+}
+
+#derive(Eq)
+pub struct TypedSkillFile {
+  pub name : String
+  pub description : String
+  pub project : Bool
+  pub builtin : Bool
+  pub text : String
+  pub hash : Option[String]
+  pub at : Option[Int64]
+  pub at_null : Bool
+  pub by : Option[String]
+  pub prev : Option[String]
+  pub when_changed : Option[String]
+  pub diff : Option[Rows[StringList]]
+  pub body : Option[String]
+  pub about : Option[String]
+  pub brief : Option[String]
+  pub size : Option[String]
+  pub files : Rows[TypedSkillDoc]
+  pub has_files : Bool
+  pub share : Option[TypedSkillShare]
+  pub share_null : Bool
+  pub kind_text : String
+  pub group : String
+  pub when_text : String
+  pub line : String
+  pub pages : Rows[TypedMemoryPage]
+  pub conflicts : Option[Rows[TypedSkillConflict]]
+  pub conflicts_null : Bool
+  pub null_keys : Rows[String]
+  pub extra : Rows[TypedBusField]
+}
+
+pub impl json::WriteJson for TypedSkillFile {
+  fn write_json(self : TypedSkillFile, sb : StringBuilder) -> Unit {
+    sb.write_char('{')
+    let mut f = true
+    f = mem_w_str(sb, f, "name", self.name)
+    f = mem_w_str(sb, f, "description", self.description)
+    f = mem_w_bool(sb, f, "project", self.project)
+    f = mem_w_bool(sb, f, "builtin", self.builtin)
+    f = mem_w_str(sb, f, "text", self.text)
+    f = mem_w_opt_str_nk(sb, f, "hash", self.hash, self.null_keys)
+    f = mem_w_opt_i64(sb, f, "at", self.at, self.at_null)
+    f = mem_w_opt_str_nk(sb, f, "by", self.by, self.null_keys)
+    f = mem_w_opt_str_nk(sb, f, "prev", self.prev, self.null_keys)
+    f = mem_w_opt_str_nk(sb, f, "whenChanged", self.when_changed, self.null_keys)
+    f = mem_w_opt_diff_nk(sb, f, "diff", self.diff, self.null_keys)
+    f = mem_w_opt_str_nk(sb, f, "body", self.body, self.null_keys)
+    f = mem_w_opt_str_nk(sb, f, "about", self.about, self.null_keys)
+    f = mem_w_opt_str_nk(sb, f, "brief", self.brief, self.null_keys)
+    f = mem_w_opt_str_nk(sb, f, "size", self.size, self.null_keys)
+    if self.has_files || self.files.items.length() > 0 {
+      f = mem_sep(sb, f)
+      sb.write_string("\"files\":")
+      self.files.write_json(sb)
+    }
+    match self.share {
+      Some(sh) => {
+        f = mem_sep(sb, f)
+        sb.write_string("\"share\":")
+        sh.write_json(sb)
+      }
+      None => if self.share_null {
+        f = mem_sep(sb, f)
+        sb.write_string("\"share\":null")
+      }
+    }
+    f = mem_w_str(sb, f, "kindText", self.kind_text)
+    f = mem_w_str(sb, f, "group", self.group)
+    f = mem_w_str(sb, f, "whenText", self.when_text)
+    f = mem_w_str(sb, f, "line", self.line)
+    f = mem_sep(sb, f)
+    sb.write_string("\"pages\":")
+    self.pages.write_json(sb)
+    match self.conflicts {
+      Some(cs) => {
+        f = mem_sep(sb, f)
+        sb.write_string("\"conflicts\":")
+        cs.write_json(sb)
+      }
+      None => if self.conflicts_null {
+        f = mem_sep(sb, f)
+        sb.write_string("\"conflicts\":null")
+      }
+    }
+    let _ = mem_w_extra(sb, f, self.extra)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedSkillFile {
+  fn read_json(r : json::Reader) -> Result[TypedSkillFile, json::DecodeError] {
+    r.begin_object()?
+    let mut name : Option[String] = None
+    let mut description = ""
+    let mut project = false
+    let mut builtin = false
+    let mut text = ""
+    let mut hash : Option[String] = None
+    let mut at : Option[Int64] = None
+    let mut at_null = false
+    let mut by : Option[String] = None
+    let mut prev : Option[String] = None
+    let mut when_changed : Option[String] = None
+    let mut diff : Option[Rows[StringList]] = None
+    let mut body : Option[String] = None
+    let mut about : Option[String] = None
+    let mut brief : Option[String] = None
+    let mut size : Option[String] = None
+    let mut files : Rows[TypedSkillDoc] = Rows::of([])
+    let mut has_files = false
+    let mut share : Option[TypedSkillShare] = None
+    let mut share_null = false
+    let mut kind_text = ""
+    let mut group = ""
+    let mut when_text = ""
+    let mut line = ""
+    let mut pages : Rows[TypedMemoryPage] = Rows::of([])
+    let mut conflicts : Option[Rows[TypedSkillConflict]] = None
+    let mut conflicts_null = false
+    let null_keys : Array[String] = []
+    let extra : Array[TypedBusField] = []
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "name" => name = Some(json::at_key(r.read_string(), "name")?)
+        "description" => description = json::at_key(r.read_string(), "description")?
+        "project" => project = json::at_key(r.read_bool(), "project")?
+        "builtin" => builtin = json::at_key(r.read_bool(), "builtin")?
+        "text" => text = json::at_key(r.read_string(), "text")?
+        "hash" => if r.take_null() { hash = None; mem_mark_null(null_keys, "hash") } else { hash = Some(json::at_key(r.read_string(), "hash")?); mem_clear_null(null_keys, "hash") }
+        "at" => if r.take_null() { at = None; at_null = true } else { at = Some(read_exact_i64_key(r, "at")?); at_null = false }
+        "by" => if r.take_null() { by = None; mem_mark_null(null_keys, "by") } else { by = Some(json::at_key(r.read_string(), "by")?); mem_clear_null(null_keys, "by") }
+        "prev" => if r.take_null() { prev = None; mem_mark_null(null_keys, "prev") } else { prev = Some(json::at_key(r.read_string(), "prev")?); mem_clear_null(null_keys, "prev") }
+        "whenChanged" => if r.take_null() { when_changed = None; mem_mark_null(null_keys, "whenChanged") } else { when_changed = Some(json::at_key(r.read_string(), "whenChanged")?); mem_clear_null(null_keys, "whenChanged") }
+        "diff" => if r.take_null() { diff = None; mem_mark_null(null_keys, "diff") } else { diff = Some(json::at_key(Rows::read_json(r), "diff")?); mem_clear_null(null_keys, "diff") }
+        "body" => if r.take_null() { body = None; mem_mark_null(null_keys, "body") } else { body = Some(json::at_key(r.read_string(), "body")?); mem_clear_null(null_keys, "body") }
+        "about" => if r.take_null() { about = None; mem_mark_null(null_keys, "about") } else { about = Some(json::at_key(r.read_string(), "about")?); mem_clear_null(null_keys, "about") }
+        "brief" => if r.take_null() { brief = None; mem_mark_null(null_keys, "brief") } else { brief = Some(json::at_key(r.read_string(), "brief")?); mem_clear_null(null_keys, "brief") }
+        "size" => if r.take_null() { size = None; mem_mark_null(null_keys, "size") } else { size = Some(json::at_key(r.read_string(), "size")?); mem_clear_null(null_keys, "size") }
+        "files" => { files = json::at_key(Rows::read_json(r), "files")?; has_files = true }
+        "share" => if r.take_null() { share = None; share_null = true } else { share = Some(json::at_key(TypedSkillShare::read_json(r), "share")?); share_null = false }
+        "kindText" => kind_text = json::at_key(r.read_string(), "kindText")?
+        "group" => group = json::at_key(r.read_string(), "group")?
+        "whenText" => when_text = json::at_key(r.read_string(), "whenText")?
+        "line" => line = json::at_key(r.read_string(), "line")?
+        "pages" => pages = json::at_key(Rows::read_json(r), "pages")?
+        "conflicts" => if r.take_null() { conflicts = None; conflicts_null = true } else { conflicts = Some(json::at_key(Rows::read_json(r), "conflicts")?); conflicts_null = false }
+        _ => extra.push(TypedBusField::{ key: k, value: json::at_key(BusJson::read_json(r), k)? })
+      }
+    }
+    Ok(TypedSkillFile::{
+      name: match name { Some(v) => v; None => return Err(r.missing_key("name")) },
+      description,
+      project,
+      builtin,
+      text,
+      hash,
+      at,
+      at_null,
+      by,
+      prev,
+      when_changed,
+      diff,
+      body,
+      about,
+      brief,
+      size,
+      files,
+      has_files,
+      share,
+      share_null,
+      kind_text,
+      group,
+      when_text,
+      line,
+      pages,
+      conflicts,
+      conflicts_null,
+      null_keys: Rows::of(null_keys),
+      extra: Rows::of(extra),
+    })
+  }
+}
+
+#derive(Eq)
+pub struct TypedStationMemory {
+  pub global : Option[TypedMemoryFile]
+  pub skills : Rows[TypedSkillFile]
+  pub extra : Rows[TypedBusField]
+}
+
+pub impl json::WriteJson for TypedStationMemory {
+  fn write_json(self : TypedStationMemory, sb : StringBuilder) -> Unit {
+    sb.write_char('{')
+    let mut f = true
+    if self.global is Some(g) {
+      f = mem_sep(sb, f)
+      sb.write_string("\"global\":")
+      g.write_json(sb)
+    }
+    f = mem_sep(sb, f)
+    sb.write_string("\"skills\":")
+    self.skills.write_json(sb)
+    let _ = mem_w_extra(sb, f, self.extra)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedStationMemory {
+  fn read_json(r : json::Reader) -> Result[TypedStationMemory, json::DecodeError] {
+    r.begin_object()?
+    let mut global : Option[TypedMemoryFile] = None
+    let mut skills : Rows[TypedSkillFile] = Rows::of([])
+    let extra : Array[TypedBusField] = []
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "global" => global = if r.take_null() { None } else { Some(json::at_key(TypedMemoryFile::read_json(r), "global")?) }
+        "skills" => skills = json::at_key(Rows::read_json(r), "skills")?
+        _ => extra.push(TypedBusField::{ key: k, value: json::at_key(BusJson::read_json(r), k)? })
+      }
+    }
+    Ok(TypedStationMemory::{ global, skills, extra: Rows::of(extra) })
+  }
+}
+
+pub fn typed_memory_valid(v : TypedStationMemory) -> Bool {
+  if v.global is Some(g) && !cb_opt_i54(g.at) {
+    return false
+  }
+  for s in v.skills.items {
+    if !cb_opt_i54(s.at) {
+      return false
+    }
+  }
+  true
+}
+
+/// Wire JSON for `memory`: explicit `WriteJson` preserves `null` vs omitted vs `[]` and unknown extra keys.
+pub fn memory_view_to_json(v : TypedStationMemory) -> String {
+  json::to_string(v)
+}

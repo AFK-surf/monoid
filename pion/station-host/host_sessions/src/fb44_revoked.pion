@@ -492,15 +492,15 @@ fn try_switch_missing_profile_locally(
   let home = failover_home_ws(w_opt, owner.data)
   let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home, console_only=is_console_only_mode(owner.borrow.share))
   let speed = kept_speed(row)
-  let sub_first = allow_cross_station && !skip_preturn && handoff_auto_eligible(db, owner, row, key, false, now_ms) && !handoff_profile_is_billed_api(w_opt, cfg, owner.data, prof_id, rt)
+  let sub_first = allow_cross_station && !skip_preturn && !handoff_pool_start_blocked(owner) && handoff_auto_eligible(db, owner, row, key, false, now_ms) && !handoff_profile_is_billed_api(w_opt, cfg, owner.data, prof_id, rt)
   // Prefer a healthy local subscription (free headroom first, then `uncapped=true` so callers queue
   // cleanly on `cap_queue` instead of spending a billed key or surfacing `noProfile`). When
   // `sub_first` is true, return `None` if no local subscription exists so the caller tries
   // cross-station handoff for a free subscription before falling back to a local billed-per-use key.
   let pick_pass = fn(only_paid : Bool) -> Result[(String, station_drivers::Profile), String] {
-    match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, eff_tried, strict, only_paid~, exclude_key=key, moving=false, speed~) {
+    match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, eff_tried, strict, only_paid~, exclude_key=key, moving=false, speed~, effort=text_column(row, "effort")) {
       Ok(v) => Ok(v)
-      Err(_) => select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, eff_tried, strict, only_paid~, exclude_key=key, moving=false, uncapped=true, speed~)
+      Err(_) => select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, eff_tried, strict, only_paid~, exclude_key=key, moving=false, uncapped=true, speed~, effort=text_column(row, "effort"))
     }
   }
   let picked = if sub_first {
@@ -513,29 +513,18 @@ fn try_switch_missing_profile_locally(
   }
   match picked {
     Ok((next_rt, next_p)) if next_rt != rt || next_p.id != prof_id => {
-      let switched = if next_rt != rt {
+      if next_rt != rt {
         match switch_session_runtime(db, cfg, key, row, next_rt, next_p.id, now_ms, from=Some(prof_id)) {
           Ok(1) => {
             row_switched(db, key, row, next_rt, next_p.id)
             told_session(owner, key)
+            told_billed_switch(w_opt, db, cfg, owner, key, row, prof_id, now_ms)
             Some(row)
           }
           _ => None
         }
       } else {
-        match commit_account_switch_tx(db, owner, key, prof_id, next_p.id, now_ms) {
-          Some((updated, _)) => Some(updated)
-          None => None
-        }
-      }
-      match switched {
-        Some(updated) => {
-          if station_drivers::billed_per_use(next_p) {
-            cloud_notify_billed_fallback_for(w_opt, db, cfg, owner, key, ws, rt, prof_id, next_rt, next_p, now_ms)
-          }
-          Some(updated)
-        }
-        None => None
+        commit_account_switch_tx(db, owner, key, prof_id, next_p.id, now_ms)
       }
     }
     _ => None
@@ -566,9 +555,8 @@ fn handle_open_failure_failover(
   on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
   prior_tried~ : Array[String] = [],
   fail_kind~ : TurnFailKind = TurnFailKind::Other,
-  unsupported_from~ : Option[String] = None,
 ) -> Bool {
-  !(handle_open_failure_failover_outcome(w_opt, s_opt, engine, db, owner, row, key, turn, prompt, err, pending, tid_live, trigger_ts, now_ms, on_start~, prior_tried~, fail_kind~, unsupported_from~) is OpenFailoverOutcome::NotHandled)
+  !(handle_open_failure_failover_outcome(w_opt, s_opt, engine, db, owner, row, key, turn, prompt, err, pending, tid_live, trigger_ts, now_ms, on_start~, prior_tried~, fail_kind~) is OpenFailoverOutcome::NotHandled)
 }
 
 fn handle_open_failure_failover_outcome(
@@ -589,7 +577,6 @@ fn handle_open_failure_failover_outcome(
   on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
   prior_tried~ : Array[String] = [],
   fail_kind~ : TurnFailKind = TurnFailKind::Other,
-  unsupported_from~ : Option[String] = None,
 ) -> OpenFailoverOutcome {
   if fail_kind is TurnFailKind::RuntimeMissing(_) { return OpenFailoverOutcome::NotHandled }
   let prof_id = text_column(row, "profile")
@@ -621,7 +608,7 @@ fn handle_open_failure_failover_outcome(
           } else {
             updated
           }
-          let launch = PendingFailover::{ row: launch_row, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported_from }
+          let launch = PendingFailover::{ row: launch_row, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start }
           if begin_failover(w_opt, s_opt, engine, db, owner, key, launch, now_ms) { OpenFailoverOutcome::Launched } else { OpenFailoverOutcome::NotHandled }
         }
         None => {
@@ -632,6 +619,7 @@ fn handle_open_failure_failover_outcome(
         }
       }
     }
+    let pool_blocked_before = handoff_pool_start_blocked(owner)
     match try_switch_missing_profile_locally(w_opt, db, owner, row, key, now_ms, tried~, allow_cross_station=true, skip_preturn=skip_mark == "skip") {
       Some(updated) => return finish_local_switch(s_opt, updated)
       None => ()
@@ -640,7 +628,11 @@ fn handle_open_failure_failover_outcome(
     if pinned || tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return OpenFailoverOutcome::NotHandled }
     let mut handoff_submit_failed = false
     if skip_mark != "skip" {
-      if handoff_auto_eligible(db, owner, row, key, false, now_ms) {
+      if handoff_pool_start_blocked(owner) {
+        if !pool_blocked_before {
+          handoff_submit_failed = true
+        }
+      } else if handoff_auto_eligible(db, owner, row, key, false, now_ms) {
         match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, turn, err, fail_kind, None, subscription_only=true) {
           Ok(_) => {
             owner.release_slot(key)
@@ -648,7 +640,9 @@ fn handle_open_failure_failover_outcome(
             return OpenFailoverOutcome::DeferredWithoutPrompt
           }
           Err(e) => {
-            log_handoff_refusal(w_opt, key, "pre_turn_profile_unavailable", e)
+            if e != HANDOFF_POOL_FULL_ERR {
+              log_handoff_refusal(w_opt, key, "pre_turn_profile_unavailable", e)
+            }
             handoff_submit_failed = true
           }
         }
@@ -666,7 +660,7 @@ fn handle_open_failure_failover_outcome(
   }
   if is_share_not_lent_error(err) {
     let updated = match switch_unlent_profile(w_opt, db, owner, row, key, err, tried, now_ms) { Some(r) => r; None => return OpenFailoverOutcome::NotHandled }
-    let launch = PendingFailover::{ row: updated, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start, unsupported_from }
+    let launch = PendingFailover::{ row: updated, turn, prompt, tried, pending, thread_id: tid_live, trigger_ts, on_start }
     return if begin_failover(w_opt, s_opt, engine, db, owner, key, launch, now_ms) { OpenFailoverOutcome::Launched } else { OpenFailoverOutcome::NotHandled }
   }
   if is_open_auth_error(err) {
@@ -692,7 +686,7 @@ fn handle_open_failure_failover_outcome(
       direct_ack: 0,
       compact: false,
     }
-    let ok = handle_auth_failure_ended(w_opt, s_opt, engine, db, owner, key, synth_run, err, now_ms, on_start, TurnFailKind::Auth, unsupported_from~)
+    let ok = handle_auth_failure_ended(w_opt, s_opt, engine, db, owner, key, synth_run, err, now_ms, on_start, TurnFailKind::Auth)
     if !has_auth_recheck_waiter(owner, key) {
       dummy_box.stop()
       match w_opt { Some(w) => dummy_box.release(w); None => () }
@@ -733,13 +727,9 @@ fn switch_unlent_profile(
   let model = optional(text_column(row, "model"))
   let ws = optional(text_column(row, "ws"))
   let listed = parse_session_profiles(row)
-  let next = match select_profile_at(w_opt, db, owner, rt, model, ws, listed, tried, true, now_ms, speed=kept_speed(row), refused=refused_for(owner, key, now_ms)) {
+  let next = match select_profile_at(w_opt, db, owner, rt, model, ws, listed, tried, true, now_ms, speed=kept_speed(row), effort=text_column(row, "effort"), refused=refused_for(owner, key, now_ms)) {
     Ok(p) => p
     Err(_) => return None
   }
-  let (updated, _) = match commit_account_switch_tx(db, owner, key, prof_id, next.id, now_ms) {
-    Some(pair) => pair
-    None => return None
-  }
-  Some(updated)
+  commit_account_switch_tx(db, owner, key, prof_id, next.id, now_ms)
 }

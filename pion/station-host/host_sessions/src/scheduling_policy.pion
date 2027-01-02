@@ -57,6 +57,13 @@ fn SchedPolicy::enforced(self : SchedPolicy) -> Option[base_codec::Json] {
   if field(policy,"mode") == "enforce" { Some(policy) } else { None }
 }
 
+// The kept policy where it is in shadow (`mode` "shadow"): observed beside the legacy pick, never changing it.
+fn SchedPolicy::shadowed(self : SchedPolicy) -> Option[base_codec::Json] {
+  if self.epoch < 1L { return None }
+  let policy = self.policy()
+  if field(policy,"mode") == "shadow" { Some(policy) } else { None }
+}
+
 // Which of two kept policies stands, as pion/sched says it (`policy_wire_is_newer`: the higher epoch, then the larger
 // hash, bytewise); the same one either way. Commutative and associative, with no clock: every station settles on one
 // whatever the order it hears them in.

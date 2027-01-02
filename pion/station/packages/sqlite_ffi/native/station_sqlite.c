@@ -1250,6 +1250,10 @@ extern int sqlite3_busy_timeout(sqlite3 *db, int ms);
 extern int sqlite3_exec(sqlite3 *db, const char *sql, void *callback, void *arg, char **errmsg);
 extern const char *sqlite3_errmsg(sqlite3 *db);
 extern int sqlite3_errcode(sqlite3 *db);
+#ifndef STQ_USE_SF_SQLITE3
+extern int sqlite3_extended_errcode(sqlite3 *db);
+extern int sqlite3_txn_state(sqlite3 *db, const char *zSchema);
+#endif
 extern const char *sqlite3_errstr(int rc);
 extern int sqlite3_changes(sqlite3 *db);
 extern int64_t sqlite3_total_changes64(sqlite3 *db);
@@ -2677,7 +2681,7 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
         if (g_derived_dbs_used >= (int64_t)STQ_MAX_DERIVED_DBS ||
             g_dbs_used >= (int64_t)(STQ_MAX_DBS - STQ_RESERVED_PRIMARY_DBS)) {
             stq_unlock(&g_table_lock);
-            return -(int64_t)STQ_SQLITE_NOMEM;
+            return -(int64_t)STQ_ERR_DERIVED_POOL_LIMIT;
         }
         if (++g_derived_dbs_used > g_derived_dbs_peak) {
             g_derived_dbs_peak = g_derived_dbs_used;
@@ -2793,7 +2797,7 @@ int64_t stq_open(const char *path, int32_t flags, int32_t busy_timeout_ms) {
         goto release_derived;
     }
 #endif
-    int64_t handle = -(int64_t)STQ_SQLITE_NOMEM;
+    int64_t handle = is_derived ? -(int64_t)STQ_ERR_DERIVED_POOL_LIMIT : -(int64_t)STQ_SQLITE_NOMEM;
     stq_lock(&g_table_lock);
     if (!is_derived ||
         g_dbs_used < (int64_t)(STQ_MAX_DBS - STQ_RESERVED_PRIMARY_DBS)) {
@@ -3188,6 +3192,9 @@ void *stq_errmsg(int64_t db_h, int64_t *out_len) {
 }
 
 void *stq_errstr(int32_t rc, int64_t *out_len) {
+    if (rc == STQ_ERR_DERIVED_POOL_LIMIT) {
+        return copy_cstr("derived_pool_limit", out_len);
+    }
     return copy_cstr(sqlite3_errstr((int)rc), out_len);
 }
 
@@ -3343,6 +3350,30 @@ int32_t stq_autocommit(int64_t db_h) {
         return 1;
     }
     return (int32_t)sqlite3_get_autocommit(db);
+}
+
+int32_t stq_extended_errcode(int64_t db_h) {
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) {
+        return 0;
+    }
+#ifndef STQ_USE_SF_SQLITE3
+    return (int32_t)sqlite3_extended_errcode(db);
+#else
+    return (int32_t)sqlite3_errcode(db);
+#endif
+}
+
+int32_t stq_main_write_txn(int64_t db_h) {
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) {
+        return 0;
+    }
+#ifndef STQ_USE_SF_SQLITE3
+    return sqlite3_txn_state(db, "main") == 2 ? 1 : 0;
+#else
+    return 0;
+#endif
 }
 
 int32_t stq_backup(int64_t dst_h, int64_t src_h) {

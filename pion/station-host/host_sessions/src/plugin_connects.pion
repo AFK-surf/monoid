@@ -33,7 +33,9 @@ pub fn plugin_inbound_event(msg : host_plugins::ConnectMessage, trusted~ : Bool 
 }
 
 /// Runs the connects on this thread until the station stops (`drain_plugin_connects`).
-fn serve_plugin_connects(w : World, data : String, tools : host_plugins::PluginTools, plane : host_mesh::PlaneInbox, inbound : Channel[host_connects::ConnectInboundEvent], box : host_runtime::Mailbox[Request], vault : Option[host_vault::VaultDoor] = None, moves : Option[MoveHandle] = None, connects : Option[host_connects::ConnectsHandle] = None, on_change : Option[host_runtime::BoundedChan[Bool]] = None) -> Unit {
+fn serve_plugin_connects(w : World, data : String, tools : host_plugins::PluginTools, plane : host_mesh::PlaneInbox, inbound : Channel[host_connects::ConnectInboundEvent], box : host_runtime::Mailbox[Request], vault : Option[host_vault::VaultDoor] = None, moves : Option[MoveHandle] = None, connects : Option[host_connects::ConnectsHandle] = None, on_change : Option[host_runtime::BoundedChan[Bool]] = None, plugin_handled_kinds : ImmArray[String] = [].to_imm()) -> Unit {
+  let tg_owned = plugin_handled_kinds.contains("telegram")
+  let wx_owned = plugin_handled_kinds.contains("weixin")
   plugin_status_notify_register(Some(box))
   scope(w, fn(s : Scope) -> Unit {
     host_plugins::settle_all_gates(w, data, tools.signals)
@@ -54,8 +56,8 @@ fn serve_plugin_connects(w : World, data : String, tools : host_plugins::PluginT
     }) })
     let waits : Map[String, PluginClaimWait] = Map::new()
     while !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
-      settle_builtin_telegram_connects(w, s, data, tools, connects, on_change, inbound)
-      settle_builtin_weixin_connects(w, s, data, tools, connects, on_change, inbound)
+      settle_builtin_telegram_connects(w, s, data, tools, connects, on_change, inbound, plugin_owned=tg_owned)
+      settle_builtin_weixin_connects(w, s, data, tools, connects, on_change, inbound, plugin_owned=wx_owned)
       settle_builtin_slack_connects(w, s, data, tools, connects, on_change, inbound)
       settle_builtin_feishu_connects(w, s, data, tools, connects, on_change, inbound)
       settle_plugin_connects(w, s, data, tools, plane, inbound, vault, moves, box, waits)
@@ -82,12 +84,13 @@ fn plugin_secrets_digest(m : Map[String, String]) -> String {
 }
 
 /// Plans singleton (`found`) and explicit instance (`explicit_targets`) connect plugins for one workspace.
-/// Suppresses a workspace singleton whenever a local config entry OR a cross-station directory claim exists.
+/// `connect v1alpha2`/`v1.0` plugins (`requires_explicit == true`, non-`signals`) never plan a workspace singleton;
+/// legacy `v1alpha1` singletons are suppressed whenever a local config entry OR a cross-station directory claim exists.
 fn plan_plugin_connects(
   data : String,
   ws : String,
   home : String,
-  plugins : Array[(String, String, Bool)],
+  plugins : Array[host_plugins::ConnectPluginEntry],
   cfg_connects : Array[host_connects::LiveConnectConfig],
   explicit_plugins : Map[String, Bool],
 ) -> (Array[(String, String, String, Bool)], Array[PluginConnectTarget]) {
@@ -95,10 +98,9 @@ fn plan_plugin_connects(
   let explicit_targets : Array[PluginConnectTarget] = []
   let runnable : Map[String, (String, Bool)] = Map::new()
   for f in plugins {
-    let (id, sha, signals) = f
-    runnable.set(id, (sha, signals))
-    if signals || (!explicit_plugins.contains(ws + "\n" + id) && !host_upkeep::plugin_has_explicit_instance(data, ws, id)) {
-      found.push((ws, id, sha, signals))
+    runnable.set(f.id, (f.run_sha, f.signals_alone))
+    if f.signals_alone || (!f.requires_explicit && !explicit_plugins.contains(ws + "\n" + f.id) && !host_upkeep::plugin_has_explicit_instance(data, ws, f.id)) {
+      found.push((ws, f.id, f.run_sha, f.signals_alone))
     }
   }
   for c in cfg_connects {
@@ -352,6 +354,28 @@ let PLUGIN_EVENT_ACK_WAIT_MS : Int64 = 30000L
 let PLUGIN_CARD_SYNC_ACK_WAIT_MS : Int64 = 2500L
 let PLUGIN_EVENT_ACK_SLICE_MS : Int64 = 100L
 
+/// Whether `serve_plugin_connects` will start given `plane` and `plugins` availability.
+fn plugin_connects_will_start(has_plane : Bool, has_plugins : Bool) -> Bool {
+  has_plane && has_plugins
+}
+
+/// Built-in platform kinds whose native workers should be suppressed because the plugin runtime started and handles them.
+fn active_plugin_handled_kinds(
+  plugin_connects_started : Bool,
+  telegram_on : Bool,
+  weixin_on : Bool,
+  slack_on : Bool,
+  feishu_on : Bool,
+) -> ImmArray[String] {
+  if !plugin_connects_started { return [].to_imm() }
+  let out : Array[String] = []
+  if telegram_on { out.push("telegram") }
+  if weixin_on { out.push("weixin") }
+  if slack_on { out.push("slack") }
+  if feishu_on { out.push("feishu") }
+  out.to_imm()
+}
+
 /// Telegram calls `answerCallbackQuery` immediately before/alongside emitting `card.answered`,
 /// so its card clicks can enter the disk spool without blocking `getUpdates`.
 /// Discord and other plugins needing a synchronous callback confirmation stay on `inbound_wait`
@@ -383,6 +407,9 @@ fn plugin_v2_deliver_event(
   spool~ : Option[PluginInboundSpool] = None,
   spool_err~ : Option[String] = None,
 ) -> Result[Unit, (String, String)] {
+  if ev.event_type == "reaction" {
+    return Err(("unsupported_event", "reaction events are not supported by this host"))
+  }
   match plugin_event_to_inbound(ev, trusted~, media_dir~, connect_id~, now_ms~, status_serial~) {
     Some(iev) => {
       let use_spool = ev.event_type == "message" || ev.event_type == "message.edited" || (ev.event_type == "card.answered" && plugin_card_uses_spool(connect_kind, ev.plugin))
@@ -401,12 +428,41 @@ fn plugin_v2_deliver_event(
       } else {
         ack_wait_ms
       }
-      let ack : Channel[host_connects::InboundAck] = Channel::new(1)
-      let asked = host_connects::ConnectInboundEvent::{ ..iev, ack: Some(ack), card_choices: iev.card_choices }
-      if !inbound.send(move asked) {
-        return Err(("delivery_failed", "sessions inbound queue closed"))
-      }
+      // Start the synchronous delivery deadline BEFORE enqueueing so a full 64-item queue
+      // cannot push `card.answered` past Discord's 3s interaction callback window.
       let until = plugin_claim_now() + eff_wait_ms
+      let ack : Channel[host_connects::InboundAck] = Channel::new(1)
+      let mut asked_opt : Option[host_connects::ConnectInboundEvent] = Some(host_connects::ConnectInboundEvent::{ ..iev, ack: Some(ack), card_choices: iev.card_choices })
+      let retry_ch : Channel[Bool] = Channel::new(1)
+      let mut enqueued = false
+      while !enqueued {
+        if host_runtime::cancelled(stop) || host_runtime::cancelled(global_stop) {
+          return Err(("delivery_failed", "plugin connect stopping"))
+        }
+        let left = until - plugin_claim_now()
+        if left <= 0L {
+          return Err(("delivery_failed", "timed out waiting for session persistence"))
+        }
+        let asked = match asked_opt { Some(a) => a; None => break }
+        match inbound.try_send(move asked) {
+          Ok(true) => {
+            asked_opt = None
+            enqueued = true
+          }
+          // In Pion stdlib, `try_send` returns `Ok(false)` when closed and `Err(())` when full.
+          Ok(false) => return Err(("delivery_failed", "sessions inbound queue closed"))
+          Err(_) => {
+            let rem = until - plugin_claim_now()
+            if rem <= 0L {
+              return Err(("delivery_failed", "timed out waiting for session persistence"))
+            }
+            asked_opt = Some(host_connects::ConnectInboundEvent::{ ..iev, ack: Some(ack), card_choices: iev.card_choices })
+            let wait = if rem > 10L { 10L } else { rem }
+            // timer: bounded retry sleep while waiting for room in a full inbound channel within `until`
+            let _ = retry_ch.recv_timeout(wait)
+          }
+        }
+      }
       while !host_runtime::cancelled(stop) && !host_runtime::cancelled(global_stop) {
         let left = until - plugin_claim_now()
         if left <= 0L {
@@ -415,7 +471,10 @@ fn plugin_v2_deliver_event(
         let wait = if left > PLUGIN_EVENT_ACK_SLICE_MS { PLUGIN_EVENT_ACK_SLICE_MS } else { left }
         match ack.recv_timeout(wait) {
           Ok(Some(host_connects::InboundAck::Taken)) => return Ok(())
-          Ok(Some(host_connects::InboundAck::Dropped)) => return Err(("delivery_dropped", "target station unavailable"))
+          Ok(Some(host_connects::InboundAck::Dropped)) => {
+            let why = if ev.event_type == "card.answered" { "card unavailable, closed, or target station unreachable" } else { "target station unavailable" }
+            return Err(("delivery_dropped", why))
+          }
           Ok(Some(host_connects::InboundAck::Refused)) => return Err(("delivery_failed", "session persistence refused event"))
           Ok(None) => return Err(("delivery_failed", "session persistence ack closed"))
           Err(_) => ()
@@ -469,6 +528,11 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
     }
   }
   let is_v2 = proto::connect_v2(m)
+  if is_v2 && instance_id == "" {
+    io_eprintln(w, "plugins: the connect of " + id + " requires an explicit connection; skipping singleton")
+    plugin_connect_ended(key, r)
+    return
+  }
   let caps : Array[String] = match m.contributes.connect {
     Some(cc) => cc.capabilities.copy()
     None => []
@@ -482,7 +546,24 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
   let trusted = m.contributes.connect is Some(cc) && cc.identity_mode == "workspace"
   let cfg_proto = match proto::parse_json_limited(if live_config_json != "" { live_config_json } else { "{}" }, proto::JSON_MAX_NODES) {
     Ok(j) => j
-    Err(_) => proto::obj([])
+    Err(e) => {
+      let is_singleton = instance_id == ""
+      let inst_key = if is_singleton { id } else { instance_id }
+      io_eprintln(w, "plugins: invalid config for " + connect_id + ": " + e)
+      plugin_connect_status_set_gen(ws, inst_key, r.serial, PluginConnectStatus::{
+        state: "error",
+        bot_id: "",
+        bot_name: "",
+        detail: "invalid config: " + e,
+        updated_at: clock_now_ms(w),
+      }, is_singleton~)
+      // Close inbox so outbound callers fail promptly instead of waiting 35s while parked.
+      r.inbox.close()
+      // Hold this generation until cancelled so reconcile does not spin and the error stays visible.
+      let _ = host_runtime::wait_for_done(w, r.stop, PLUGIN_CONNECTS_STOP)
+      plugin_connect_ended(key, r)
+      return
+    }
   }
   let connect_kind = match m.contributes.connect {
     Some(cc) => cc.kind

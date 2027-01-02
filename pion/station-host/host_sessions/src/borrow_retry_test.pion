@@ -85,7 +85,7 @@ test "borrow retry: turn end preserves input or schedules a continuation" (w : W
     if run.opening { run.pending = Some(br_pending()) }
     if mode == "deferred" {
       owner.borrow.lent.set(lend_key("copy", "ws1"), Err(br_outage()))
-      let launch = PendingFailover::{ row: ma_row(db, "SELECT * FROM sessions WHERE key='s'"), turn: "t", prompt: "hello", tried: ["copy"], pending: run.pending, thread_id: 1L, trigger_ts: "", on_start: Some(fn(_, _, _, _) { Err(br_outage()) }), unsupported_from: None }
+      let launch = PendingFailover::{ row: ma_row(db, "SELECT * FROM sessions WHERE key='s'"), turn: "t", prompt: "hello", tried: ["copy"], pending: run.pending, thread_id: 1L, trigger_ts: "", on_start: Some(fn(_, _, _, _) { Err(br_outage()) }) }
       resume_deferred_failover(None, None, engine, db, owner, "s", launch, 100L)
     } else {
       debug_assert(handle_turn_ended_failover_with(None, None, engine, db, owner, "s", run, br_outage(), 100L, 50L))

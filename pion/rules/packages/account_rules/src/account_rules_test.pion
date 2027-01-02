@@ -270,6 +270,8 @@ test "fb293_pr3: profile_is_billed_per_use and local_switch_candidates enforce b
   // whole-account unavailable limitHitAt is exhausted; single-group Agy limitScope only exhausts that group.
   let q_hit_all = ar_parse("{\"state\":\"unavailable\",\"limitHitAt\":9500,\"windows\":[]}")
   account_rules_must(quota_exhausted(q_hit_all, "claude-sonnet-4-6", 10000.0), "whole-account limitHitAt+unavailable is exhausted")
+  let q_hit_limited = ar_parse("{\"state\":\"limited\",\"limitHitAt\":9500,\"windows\":[]}")
+  account_rules_must(quota_exhausted(q_hit_limited, "claude-sonnet-4-6", 10000.0), "whole-account limitHitAt+limited is exhausted")
   let q_hit_gemini = ar_parse("{\"state\":\"ok\",\"limitHitAt\":9500,\"limitScope\":\"gemini\",\"windows\":[{\"scope\":\"3p\",\"usedPercent\":25,\"resetsAt\":50000}]}")
   account_rules_must(quota_exhausted(q_hit_gemini, "gemini-2.5-pro", 10000.0), "Agy gemini limitScope exhausts gemini model")
   account_rules_must(!quota_exhausted(q_hit_gemini, "claude-sonnet-4-6", 10000.0), "Agy gemini limitScope keeps 3p model available")
@@ -310,6 +312,16 @@ test "poolExpiries step cached usage, respect partial expiry, and keep non-recur
   // Overage credits keep account usable past poolExpiries.
   let q_overage = ar_parse("{\"state\":\"ok\",\"poolExpiries\":[{\"at\":2000,\"usedPercent\":100}],\"windows\":[{\"kind\":\"monthly\",\"usedPercent\":67,\"resetsAt\":5000,\"minutes\":43200}],\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"overage\":true,\"balance\":\"500 / 1500\"}}")
   account_rules_must(!quota_exhausted(q_overage, "claude-opus-5-5", 2000.0), "overage credits stay usable past poolExpiries")
+
+  // Grok third-party bonus window (`scope: "grok-3p"`) applies only to third-party models, never first-party Grok or empty model.
+  let q_grok_3p = ar_parse("{\"state\":\"ok\",\"windows\":[{\"kind\":\"weekly\",\"usedPercent\":5,\"resetsAt\":5000,\"minutes\":10080},{\"kind\":\"bonus\",\"scope\":\"grok-3p\",\"usedPercent\":100,\"resetsAt\":6000}]}")
+  account_rules_must(!quota_exhausted(q_grok_3p, "", 1500.0), "empty model ignores spent grok-3p bonus")
+  account_rules_must(!quota_exhausted(q_grok_3p, "grok-4.7", 1500.0), "first-party grok ignores spent grok-3p bonus")
+  account_rules_must(!quota_exhausted(q_grok_3p, "xai/grok-4.7[fast=true]", 1500.0), "prefixed first-party grok ignores spent grok-3p bonus")
+  account_rules_must(!quota_exhausted(q_grok_3p, "composer-2.5", 1500.0), "composer ignores spent grok-3p bonus")
+  account_rules_must(quota_exhausted(q_grok_3p, "claude-fable-5-2", 1500.0), "third-party model exhausted by grok-3p bonus")
+  account_rules_must(quota_exhausted(q_grok_3p, "claude-fable-5-2", 6500.0), "non-recurring grok-3p bonus stays exhausted past expiry")
+  account_rules_must(quota_refill_at(q_grok_3p, "claude-fable-5-2", 1500.0) is None, "grok-3p bonus expiry is not a refill time")
 
   // Shared transition/epoch/projection helpers: track both poolExpiries and recurring resetsAt, keep post-reset epoch distinct,
   // and preserve intermediate exhaustion/recovery transitions (95% -> 100% -> 94% -> 100%).

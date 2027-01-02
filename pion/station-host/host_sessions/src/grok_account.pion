@@ -1,0 +1,229 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_common"
+
+let GROK_BUILD_LOGIN : String = "https://cursor.com/api/auth/login?"
+let GROK_CREDIT_GRANTS_ORIGIN : String = "https://api2.cursor.sh"
+let GROK_CREDIT_GRANTS_PATH : String = "/aiserver.v1.DashboardService/GetClientVisibleCreditGrants"
+let GROK_CREDIT_GRANTS_BODY : String = "{\"includeAllProducts\":true,\"includePersonalTeam\":true,\"excludePersonalGrants\":false}"
+
+fn grok_menu(s : String) -> Bool {
+  s.contains("Choose a sign-in method") && s.contains("Sign in with Grok Build")
+}
+
+// Output accumulates across PTY reads. Press Enter on the first complete menu only.
+fn grok_login_output(p : ProfileLogin, clean : String, send : (String) -> Unit) -> Bool {
+  match find_device_url(clean, GROK_BUILD_LOGIN) {
+    Some(url) => {
+      p.url = Some(url)
+      p.user_code = None
+      p.state = "needs_approval"
+      return true
+    }
+    None => ()
+  }
+  if p.state == "starting" && grok_menu(clean) && !grok_menu(p.output) { send("\r") }
+  false
+}
+
+fn grok_sign_in(w : World, words : host_upkeep::Words, auth_file : String, run : (Array[String]) -> Option[(Int, String, String)]) -> base_codec::Json {
+  let signed_out = fn() -> base_codec::Json { check_result(w, "login", words.tr("station.profile.signedOut", []), None, None) }
+  let signed_in = fn(address : String, models : Option[Array[String]]) -> base_codec::Json {
+    let email = if address != "" { address } else { host_upkeep::grok_auth_email(disk_json(w, auth_file).unwrap_or(base_codec::json_null())) }
+    let detail = words.tr("station.profile.signedIn", []) + (if email != "" { words.tr("station.list.comma", []) + email } else { "" })
+    check_result(w, "ok", detail, models, None)
+  }
+  match run(["grok", "whoami", "--format", "json"]) {
+    Some((_, out, _)) => match base_codec::json_parse(out) {
+      Ok(j) => {
+        if field(j, "status") == "unauthenticated" || prop(j, "isAuthenticated") is Bool(false) { return signed_out() }
+        if prop(j, "isAuthenticated") is Bool(true) { return signed_in(field(prop(j, "userInfo"), "email").trim(), None) }
+      }
+      _ => ()
+    }
+    None => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", "grok whoami")]), None, None)
+  }
+  match run(["grok", "models"]) {
+    Some((code, out, err)) => {
+      // Even a signed-out CLI can exit zero and list a synthetic default.
+      if status_signed_out("grok", out, err) { return signed_out() }
+      if code == 0 {
+        let models = grok_models_in(out + err)
+        return signed_in("", if models.length() > 0 { Some(models) } else { None })
+      }
+    }
+    _ => ()
+  }
+  check_result(w, "failed", words.tr("station.profile.checkError", [("error", "grok models")]), None, None)
+}
+
+// A missing percentage cannot clear a spent mark, even with a known billing period.
+fn grok_no_windows(plan : String, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+  let fs = make_quota("unavailable", [], Some(words.tr("station.quota.grokNoWindows", [])), now)
+  if plan != "" { fs.push(("plan", base_codec::json_str(plan))) }
+  base_codec::json_obj(fs)
+}
+
+pub fn grok_usage_quota_of(said : base_codec::Json, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+  let status = field(said, "status")
+  if status == "unauthenticated" { return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.signInExpired", [])), now)) }
+  let plan = field(said, "plan").trim()
+  let used = prop(said, "usedPercent")
+  if status != "ok" || !(used is Num(_, _)) { return grok_no_windows(plan, words, now) }
+  let kind = station_common::ascii_lower(field(said, "period").trim())
+  let mins = match kind { "weekly" => Some(WEEK_MINUTES); "monthly" => Some(MONTH_MINUTES); _ => None }
+  let win = make_window_said(quota_window_label(mins, kind), kind, quota_percent(used), quota_at(prop(said, "resetsAt")), mins)
+  let fs = make_quota("ok", [win], optional(plan), now)
+  if plan != "" { fs.push(("plan", base_codec::json_str(plan))) }
+  let mode = station_common::ascii_lower(field(prop(said, "payAsYouGo"), "mode").trim())
+  if !["", "off", "none", "disabled"].contains(mode) {
+    // usedCents is a charge, not a remaining balance.
+    fs.push(("credits", base_codec::json_obj([
+      ("hasCredits", base_codec::json_bool(true)), ("unlimited", base_codec::json_bool(mode == "unlimited")),
+      ("balance", base_codec::json_null()), ("overage", base_codec::json_bool(true)),
+    ])))
+  }
+  base_codec::json_obj(fs)
+}
+
+fn grok_opt_double(v : base_codec::Json) -> Option[Double] {
+  let x = match v {
+    Num(n, _) => Some(n)
+    Str(s) if s.trim() != "" => parse_double_str(s)
+    _ => None
+  }
+  match x {
+    Some(n) if n == n && n - n == 0.0 => Some(n)
+    _ => None
+  }
+}
+
+fn grok_epoch_ms(v : base_codec::Json) -> Option[Int64] {
+  match grok_opt_double(v) {
+    Some(n) if n > 0.0 => Some(if n > 1000000000000.0 { n.to_int64() } else { (n * 1000.0).to_int64() })
+    _ => quota_at(v)
+  }
+}
+
+fn grok_credit_grants_origin_ok(origin : String) -> Bool {
+  origin.starts_with("https://") || origin.starts_with("http://127.0.0.1") || origin.starts_with("http://localhost") || origin.starts_with("http://[::1]")
+}
+
+pub fn grok_credit_grants_url(auth : base_codec::Json) -> Option[(String, String)] {
+  let sess = prop(auth, "cursor::session")
+  if !(sess is Obj(_)) { return None }
+  let tok = field(sess, "key").trim()
+  if tok == "" { return None }
+  let raw_origin = field(sess, "api_origin").trim()
+  let mut origin = if raw_origin != "" { raw_origin } else { GROK_CREDIT_GRANTS_ORIGIN }
+  while origin.ends_with("/") { origin = origin.slice(0, origin.length() - 1) }
+  if !grok_credit_grants_origin_ok(origin) { return None }
+  Some((origin + GROK_CREDIT_GRANTS_PATH, tok))
+}
+
+fn grok_credit_grant_used(g : base_codec::Json) -> Option[Int] {
+  let pct = match grok_opt_double(prop(g, "percentUsed")) {
+    Some(n) => Some(n)
+    None => grok_opt_double(prop(g, "percent_used"))
+  }
+  match pct {
+    Some(n) => {
+      let r = quota_round_half_away(n)
+      return Some(if r < 0 { 0 } else if r > 100 { 100 } else { r })
+    }
+    None => ()
+  }
+  let total = match grok_opt_double(prop(g, "totalCents")) {
+    Some(n) => Some(n)
+    None => grok_opt_double(prop(g, "total_cents"))
+  }
+  let rem = match grok_opt_double(prop(g, "remainingCents")) {
+    Some(n) => Some(n)
+    None => grok_opt_double(prop(g, "remaining_cents"))
+  }
+  match (total, rem) {
+    (Some(t), Some(r)) if t > 0.0 => {
+      let u = quota_round_half_away(((t - r) / t) * 100.0)
+      Some(if u < 0 { 0 } else if u > 100 { 100 } else { u })
+    }
+    _ => None
+  }
+}
+
+pub fn grok_credit_grant_windows(body : base_codec::Json, now : Int64) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let grants = match prop(body, "grants") { Arr(xs) => xs; _ => return out }
+  for g in grants {
+    if !(g is Obj(_)) { continue }
+    let expires_at = match grok_epoch_ms(prop(g, "expiresAtMs")) {
+      Some(t) => Some(t)
+      None => grok_epoch_ms(prop(g, "expires_at_ms"))
+    }
+    match expires_at { Some(t) if t <= now => continue; _ => () }
+    let used = match grok_credit_grant_used(g) { Some(u) => u; None => continue }
+    let raw_name = field(g, "displayName").trim()
+    let name = if raw_name != "" { raw_name } else { field(g, "display_name").trim() }
+    let lower = station_common::ascii_lower(name)
+    if lower.contains("third-party") || lower.contains("third party") || lower.contains("3p") {
+      out.push(make_window("Third-Party Bonus", "bonus", "", used, expires_at, None, "grok-3p"))
+    } else {
+      let label = if name != "" { "Bonus: " + name } else { "Bonus" }
+      out.push(make_window(label, "bonus", name, used, expires_at, None, ""))
+    }
+  }
+  out
+}
+
+pub fn grok_with_credit_grants(quota : base_codec::Json, grants_body : base_codec::Json, now : Int64) -> base_codec::Json {
+  if field(quota, "state") != "ok" { return quota }
+  let extra = grok_credit_grant_windows(grants_body, now)
+  if extra.length() == 0 { return quota }
+  let wins = match prop(quota, "windows") { Arr(xs) => xs.copy(); _ => [] }
+  for w in extra { wins.push(w) }
+  match quota {
+    Obj(fs) => {
+      let next : Array[(String, base_codec::Json)] = []
+      let mut put = false
+      for pair in fs {
+        if pair.0 == "windows" {
+          next.push(("windows", base_codec::json_arr(wins)))
+          put = true
+        } else {
+          next.push(pair)
+        }
+      }
+      if !put { next.push(("windows", base_codec::json_arr(wins))) }
+      base_codec::json_obj(next)
+    }
+    _ => quota
+  }
+}
+
+// Fail-open optional enrichment: appends active client-visible credit grants (e.g. Third-Party Model Credits)
+// without ever failing or delaying the primary Grok usage probe when grants are absent or unreachable.
+fn grok_credit_grants_fetch(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  auth_file : String,
+  profile_id : String,
+  quota : base_codec::Json,
+  now : Int64,
+) -> base_codec::Json {
+  if field(quota, "state") != "ok" || host_runtime::cancelled(stop) { return quota }
+  let auth = match disk_json(w, auth_file) { Ok(j) => j; Err(_) => return quota }
+  let (url, tok) = match grok_credit_grants_url(auth) { Some(pair) => pair; None => return quota }
+  let headers = [
+    ("Authorization", "Bearer " + tok),
+    ("Content-Type", "application/json"),
+    ("Connect-Protocol-Version", "1"),
+  ]
+  match profile_http_request(w, stop, data, "POST", url, headers, GROK_CREDIT_GRANTS_BODY, 10000, profile_id=profile_id) {
+    Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(j) => grok_with_credit_grants(quota, j, now)
+      Err(_) => quota
+    }
+    _ => quota
+  }
+}

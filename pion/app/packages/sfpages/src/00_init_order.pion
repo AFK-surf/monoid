@@ -316,11 +316,6 @@ fn agent_card_head_round() -> ui::Style {
   style_kept("agent_card_head_round", fn() { ui::style(radius=sf::menu_item_radius()) })
 }
 
-// origin: agent_card_node.mbt:339:1:41:41
-fn agent_card_words_room() -> ui::Style {
-  css_kept("w=Full")
-}
-
 // origin: agent_mark.mbt:7:1:30:30
 let agent_logo_of : Double = 0.62
 
@@ -390,7 +385,7 @@ fn work_plan() -> ui::Style {
 
 // origin: agent_work.mbt:187:1:35:35
 fn work_line_inset() -> ui::Style {
-  css_kept("row w=Full pl=S3_5 gap=S1 align=ACenter")
+  style_kept("work_line_inset", fn() { ui::css("row w=Full gap=S1 align=ACenter").then(ui::style(pl=sf::room_of(agent_card_words_in))) })
 }
 
 // origin: agent_work.mbt:191:1:39:39
@@ -1222,6 +1217,9 @@ fn mark_slot() -> ui::Style {
 
 // origin: chat_row.mbt:206:1:33:33
 let title_dim : ui::TextStyle = ui::text_style(color=.Muted)
+
+// (a Router's title: cut short on its line before the word after it goes)
+let row_title_cut : ui::TextStyle = ui::text_style(w=.Cut)
 
 // origin: chat_row.mbt:211:1:29:29
 fn state_box() -> ui::Style {
@@ -4378,36 +4376,13 @@ let agent_card_name : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, c
 // origin: hover.mbt:154:1:40:40
 let agent_card_label : ui::TextStyle = agent_card_name.then(ui::text_style(leading=.L7))
 
-// origin: hover.mbt:169:1:37:37
-fn agent_card_stands() -> ui::Style {
-  css_kept("row w=Full gap=S2 align=AStart")
-}
+// What it does, on the lines of its head: its dots under the middle of its mark, its words and its work's line where its
+// name starts; the first line's middle the stop's.
+let agent_card_dots : Double = agent_card_mark + 2.0 * (agent_card_head_pad - agent_card_head_out)
 
-// origin: hover.mbt:175:1:37:37
-fn agent_card_status() -> ui::Style {
-  style_kept("agent_card_status", fn() { ui::style(row=true, w=sf::grow, gap=.S1_5, align=.AStart, pl=.S0_5, pt=.S0_5) })
-}
+let agent_card_words_in : Double = agent_card_head_pad - agent_card_head_out + agent_card_mark + ui::Space::S2_5.px()
 
-// origin: hover.mbt:179:1:39:39
-fn agent_card_dot_room() -> ui::Style {
-  css_kept("pt=S1_5")
-}
-
-// origin: hover.mbt:183:1:34:34
-fn agent_card_dot() -> ui::Style {
-  css_kept("w=S1_5 h=S1_5 radius=Full")
-}
-
-// origin: hover.mbt:187:1:40:40
-let agent_card_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, w=ui::Len::Full, max_lines=3)
-
-// origin: hover.mbt:196:1:40:40
-let agent_card_lines_gap : ui::Space = .S0_5
-
-// origin: hover.mbt:192:1:36:36
-fn agent_card_lines() -> ui::Style {
-  style_kept("agent_card_lines", fn() { ui::style(w=ui::Len::Full, pl=.S3_5, gap=agent_card_lines_gap, clip=true) })
-}
+let agent_card_stop_over : Double = 2.0
 
 // origin: hover.mbt:201:1:39:39
 fn agent_card_line_box() -> ui::Style {
@@ -4416,9 +4391,6 @@ fn agent_card_line_box() -> ui::Style {
 
 // origin: hover.mbt:205:1:39:39
 let agent_card_line : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false)
-
-// origin: hover.mbt:209:1:38:38
-let agent_card_now : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, wrap=false)
 
 // origin: hover.mbt:227:1:40:40
 fn agent_card_tiles_row() -> ui::Style {
@@ -5374,6 +5346,16 @@ let standing_title_was : ui::TextStyle = standing_title.then(ui::text_style(colo
 /// How large a row's icon is in its ring, where it wears no agent's picture.
 let standing_mark : Double = 14.0
 
+/// What a chat needs of the viewer, in its card (need_said_card_node): a step heavier, on its own lines, as far apart as a
+/// message's.
+let need_said_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=true)
+
+/// How far under what it needs 忽略 stands, on a line of its own.
+let need_said_under : Double = 8.0
+
+/// How far a `·` between two parts of a model's name stands from the one before it.
+let model_dot_gap : Double = 4.0
+
 let standing_after : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5)
 
 let standing_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=true)
@@ -5808,9 +5790,6 @@ let signin_cancel_off : Double = paint::capsule_in(sf::card_corner, signin_cance
 
 // origin: message_signin_node.mbt:629:1:32:32
 let signin_head_top : Double = 18.0
-
-// origin: message_signin_node.mbt:632:1:35:35
-let signin_head_bottom : Double = 12.0
 
 // origin: message_signin_node.mbt:635:1:34:34
 let signin_cancel_top : Double = paint::capsule_in(sf::card_corner, signin_cancel_side) - signin_head_top
@@ -7852,8 +7831,6 @@ let init_remote_node : Unit = {
     remote_agent_station.clear()
     remote_agent_last.clear()
   })
-  // (the new 远程 turned off: its panel closed, 一键整理's plan and a carry put away)
-  sfbase::remote_workspace_off_hook.v = remote_workspace_transient_reset
 }
 
 // origin: remote_node.mbt:1343:1:32:32
@@ -7865,21 +7842,6 @@ let arc_note_gives_first : Double = 1000000.0
 
 // origin: remote_node.mbt:1348:1:27:27
 let remote_dot : Double = 8.0
-
-// origin: remote_node.mbt:1353:1:34:34
-let remote_add_finger : Double = 32.0
-
-// origin: remote_node.mbt:1357:1:39:39
-let remote_add_finger_icon : Double = 18.0
-
-// origin: remote_node.mbt:1362:1:31:31
-let remote_add_gap : Double = 8.0
-
-// origin: remote_node.mbt:1368:1:40:40
-let remote_whole_heading_in : Double = 20.0
-
-// origin: remote_node.mbt:1372:1:37:37
-let remote_whole_row_end : Double = 16.0
 
 // origin: resources.mbt:19:1:44:44
 let rs_columns : Array[(String, String)] = [("cpu", "cpuText"), ("memory", "memoryText"), ("net", "netText"), ("disk", "diskText")]

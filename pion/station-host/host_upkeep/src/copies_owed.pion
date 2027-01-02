@@ -92,6 +92,7 @@ fn Copies::owed_ask_on(self : Copies, now : Int64, ask : (String, String, base_c
     match deletion_signed(seed, ws, self.here, key, created) { Ok(d) => { signed.set(name, d); Ok(d) }; Err(why) => Err(sql_db::sql_error(1, why)) }
   }
   let asks = self.owed_store(fn(db : sql_db::Db) -> Result[Array[(OwedAsk, base_codec::Json)], sql_db::SqlError] {
+    station_store::copy_deletions_ensure_indexes(db)?
     station_store::copy_deletions_spread(db, self.here, rosters)?
     let asks : Array[(OwedAsk, base_codec::Json)] = []
     self.owed.owed.clear()

@@ -432,6 +432,59 @@ test "the chat's need with a finger's native bars, the list narrow: 忽略 under
 }
 
 ///|
+test "the chat's need in Comma's look: its bell on the first line of what is needed; 忽略 at the end of that line where the card has the room for both on one, else under what is needed, which goes across the card, at the card's end" {
+  let src = dec_src(signals::signal(Option::None), [])
+  let many = utf16::str_repeat("把新列表滑到底看一眼间距", 4)
+  for w in [390.0, 760.0] {
+    for scale in [1.0, 1.3] {
+      let view = signals::signal(dec_view(state=Some(sffixture::need_state), ask=Some(12.0)))
+      let t = dec_new_state(w, src, fn() { view.get() }, comma=true)
+      t.set_font_scale(scale)
+      // (`need` said: whether 忽略 is beside it)
+      let beside = fn(need : String) -> Bool {
+        view.set(dec_view(state=Some(("要你帮忙：" + need, "need", need)), ask=Some(12.0)))
+        t.run_for(ui::move_most_ms)
+        let at = "\{w} wide, words at \{scale}, \{need}"
+        let (wx, wy, ww, wh) = collections::opt_unwrap(t.rect_of(need))
+        let (dx, dy, dw, dh) = collections::opt_unwrap(t.rect_of("忽略"))
+        let lines = t.lines_of(need).length()
+        let first = wy + wh / lines.to_double() / 2.0
+        let bells = collections::arr_filter(t.shape_boxes(), fn(b) { b.3 > 0.0 && b.1 + b.3 <= wx && b.1 >= wx - 40.0 })
+        if bells.length() != 1 { panic("\{at}: \{bells.length()} bells") }
+        let bell = bells[0].2 + bells[0].4 / 2.0
+        if (bell - first).abs() > 1.0 { panic("\{at}: its bell at \{bell}, its first line at \{first}") }
+        if (dy + dh / 2.0 - first).abs() <= 1.0 {
+          if lines != 1 { panic("\{at}: on \{lines} lines beside 忽略") }
+          if dx < wx + ww { panic("\{at}: 忽略 from \{dx}, its words to \{wx + ww}") }
+          true
+        } else {
+          if dy < wy + wh { panic("\{at}: 忽略 at \{dy}, its words down to \{wy + wh}") }
+          if (wx + ww - dx - dw).abs() > 1.0 { panic("\{at}: its words across to \{wx + ww}, 忽略 to \{dx + dw}") }
+          false
+        }
+      }
+      let about = fn(what : String) { "\{w} wide, words at \{scale}: \{what}" }
+      if !beside(sffixture::need_state.2) { panic(about("忽略 not beside a few words")) }
+      (match dec_audit(t, about("beside")) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+      // (a letter more at a time till the two part: a Chinese one, then from the last of those the narrowest)
+      let mut n = 8
+      while n < 47 && beside(utf16::substr(many, end=n + 1)) { n += 1 }
+      if n == 47 { panic(about("忽略 beside any words")) }
+      let mut thin = utf16::substr(many, end=n)
+      while beside(thin + "i") { thin = thin + "i" }
+      (match dec_audit(t, about("under")) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+      if beside(sffixture::need_state_long.2) || t.lines_of(sffixture::need_state_long.2).length() < 2 { panic(about("words of several lines")) }
+      (match dec_audit(t, about("several lines")) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+      // (on lines of their own, however short)
+      if beside("请确认\n再回复") || t.lines_of("请确认\n再回复").length() != 2 { panic(about("words on two lines of their own")) }
+      (match dec_audit(t, about("two lines of their own")) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+      t.dispose()
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
 test "under a mouse: an option's row lit, 忽略 underlined in the text's ink, the need's 忽略 on its ground, the result's chevron in the ink" {
   let rows : Array[(String, sfbase::Message, String)] = [("an option", dec_msg("asked"), "先不换"), ("忽略 under options", dec_msg("asked"), "忽略"), ("the result", dec_msg("answered"), "你 选择了「一起换」")]
   for r in rows {
@@ -624,6 +677,7 @@ fn dec_multi_msg(state : String, asked? : Bool, assignee? : String, multiple? : 
   }
   if assignee != "" {
     card_pairs.push(("assignee", codec::Json::String(assignee)))
+    card_pairs.push(("assigneeOther", codec::Json::True))
   }
   let card = codec::Json::Object(collections::ordered_map_from_array(card_pairs))
   let decision : codec::Json = match state {
@@ -1271,6 +1325,40 @@ test "decision multi-select: the button counts what is ticked, 回复 then 回�
 }
 
 ///|
+test "an answer in another member's place is asked about first, whether the card names them or the chat is theirs; any other goes at once, in a chat begun from a platform by somebody no member is known by too" {
+  let asked = dec_msg("asked")
+  let card = collections::opt_unwrap(asked.card)
+  let cases : Array[(String, sfbase::Card, Bool)] = [
+    ("a card that names them", sfbase::Card::{ ..card, assignee: "wu@example.com", assignee_text: Some("待 Wu 决策"), assignee_other: true }, true),
+    ("a card that names nobody, in their chat", sfbase::Card::{ ..card, assignee_text: Some("待 Wu 决策"), assignee_other: true }, true),
+    ("the viewer's own", sfbase::Card::{ ..card, assignee: "lin@example.com", assignee_text: Some("待你决策") }, false),
+    ("one that names nobody, in a chat begun from a platform", sfbase::Card::{ ..card, assignee_text: Some("待 Lin T 决策") }, false),
+    ("one the leading chat decides", sfbase::Card::{ ..card, assignee: "wu@example.com", assignee_text: Some("待主对话决策") }, false),
+  ]
+  for c in cases {
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let m = sfbase::Message::{ ..asked, asked: false, card: Some(c.1) }
+    let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), calls), fn() { m }, platform=2, comma=true)
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="先不换")
+    t.run_for(ui::move_most_ms)
+    if sf::presenting() != c.2 || calls.is_empty() != c.2 { panic(c.0 + ": " + (if c.2 { "answered before it was asked about" } else { "not answered at once" })) }
+    if c.2 {
+      t.click(.Button, label=sf::t("web-main.decisions.otherGo"))
+      t.run_for(ui::move_most_ms)
+      if calls.length() != 1 { panic(c.0 + ": not answered once it was said") }
+    }
+  }
+  sf::presenters_reset()
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
 fn dec_questions_msg(state : String, asked? : Bool, assignee? : String) -> sfbase::Message {
   let asked = match asked { Some(v) => v, None => state == "asked" }
   let q1 = codec::Json::Object(collections::ordered_map_from_array([
@@ -1296,6 +1384,7 @@ fn dec_questions_msg(state : String, asked? : Bool, assignee? : String) -> sfbas
   if assignee is Some(who) {
     card.set("assignee", codec::Json::String(who))
     card.set("assigneeText", codec::Json::String("待 " + who + " 决策"))
+    card.set("assigneeOther", codec::Json::True)
   }
   let raw : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
     ("seq", codec::Json::Number(19.0, Option::None)),
@@ -1484,5 +1573,137 @@ test "multi-question card: 4 viewports x 2 looks (Comma & Glass) have zero corne
   rows_reset()
   if !faults.is_empty() {
     panic(faults.join("\n"))
+  }
+}
+
+///|
+fn dec_unknown_msg(state : String, with_header : Bool) -> sfbase::Message {
+  let card_pairs : Array[(String, codec::Json)] = [
+    ("type", codec::Json::String("matrix")),
+    ("assigneeText", codec::Json::String("待你决策")),
+  ]
+  if with_header {
+    card_pairs.push(("title", codec::Json::String("选择部署区域与规格")))
+    card_pairs.push(("context", codec::Json::String("请确认本次灰度的区域与实例规格。")))
+  }
+  let decision : codec::Json = match state {
+    "answered" => codec::Json::Object(collections::ordered_map_from_array([
+      ("resolved", codec::Json::True),
+      ("text", codec::Json::String("你 已回复")),
+    ]))
+    "dismissed" => codec::Json::Object(collections::ordered_map_from_array([
+      ("resolved", codec::Json::False),
+      ("dismissed", codec::Json::True),
+      ("text", codec::Json::String("已忽略")),
+    ]))
+    _ => codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))
+  }
+  sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(91.0, Option::None)),
+    ("thread", codec::Json::Number(7.0, Option::None)),
+    ("ts", codec::Json::String("ts91")),
+    ("authorKind", codec::Json::String("agent")),
+    ("author", codec::Json::String("s-c1")),
+    ("text", codec::Json::String("请确认以下发布参数矩阵后继续。")),
+    ("attachments", codec::Json::Array([])),
+    ("quotes", codec::Json::Array([])),
+    ("createdAt", codec::Json::Number(91.0, Option::None)),
+    ("mine", codec::Json::False),
+    ("system", codec::Json::False),
+    ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Claude")), ("agent", codec::Json::String("s-c1")), ("maker", codec::Json::String("anthropic")), ("runtime", codec::Json::String("claude"))]))),
+    ("card", codec::Json::Object(collections::ordered_map_from_array(card_pairs))),
+    ("decision", decision),
+    ("asked", if state == "asked" { codec::Json::True } else { codec::Json::False }),
+  ])))
+}
+
+///|
+test "unknown card.type falls back to Asks::Unknown with header, update notice, dismiss, and settled state; cleared login is not Unknown" {
+  // 1. decision_asks classifies unknown non-system card.type as Asks::Unknown, while cleared login (login == "") is not Unknown.
+  let unknown_with_hdr = dec_unknown_msg("asked", true)
+  let unknown_no_hdr = dec_unknown_msg("asked", false)
+  if !(decision_asks(unknown_with_hdr) is Asks::Unknown) { panic("unknown card with header must be Asks::Unknown") }
+  if !(decision_asks(unknown_no_hdr) is Asks::Unknown) { panic("unknown card without header must be Asks::Unknown") }
+  let cleared_login = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(92.0, Option::None)),
+    ("thread", codec::Json::Number(7.0, Option::None)),
+    ("ts", codec::Json::String("ts92")),
+    ("authorKind", codec::Json::String("agent")),
+    ("author", codec::Json::String("s-c1")),
+    ("text", codec::Json::String("请完成登录")),
+    ("attachments", codec::Json::Array([])),
+    ("quotes", codec::Json::Array([])),
+    ("createdAt", codec::Json::Number(92.0, Option::None)),
+    ("mine", codec::Json::False),
+    ("system", codec::Json::False),
+    ("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("login"))]))),
+    ("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))),
+    ("asked", codec::Json::False),
+  ])))
+  if decision_asks(cleared_login) is Asks::Unknown { panic("cleared login card (login == \"\") must NOT be classified as Asks::Unknown") }
+
+  // 2. Live render in both Glass and Comma looks shows update notice, header when present, and 忽略.
+  for comma in [false, true] {
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let cur = signals::signal(dec_unknown_msg("asked", true))
+    let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), []), fn() { cur.get() }, platform=2, h=844.0, comma=comma)
+    t.run_for(ui::move_most_ms)
+    if t.find("选择部署区域与规格") is Option::None { panic("unknown card header title missing (comma=\{comma})") }
+    if t.find(sf::t("web-main.decisions.unsupportedTitle")) is Option::None { panic("unsupportedTitle missing (comma=\{comma})") }
+    if t.find(sf::t("web-main.decisions.unsupportedNote")) is Option::None { panic("unsupportedNote missing (comma=\{comma})") }
+    if t.find("忽略") is Option::None { panic("dismiss button missing (comma=\{comma})") }
+    // Transition to settled state: card disappears and outcome line is shown.
+    cur.set(dec_unknown_msg("answered", true))
+    t.run_for(ui::move_most_ms)
+    if t.find(sf::t("web-main.decisions.unsupportedTitle")) is Some(_) { panic("settled unknown card must replace fallback card") }
+    if t.find("你 已回复") is Option::None { panic("settled outcome missing") }
+    t.dispose()
+  }
+
+  // 3. Unknown card without header renders fallback card cleanly and settles to non-clickable plain outcome line.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let cur2 = signals::signal(dec_unknown_msg("asked", false))
+  let t2 = dec_new_row(390.0, dec_src(signals::signal(Option::None), []), fn() { cur2.get() }, platform=2, h=844.0, comma=false)
+  t2.run_for(ui::move_most_ms)
+  if t2.find(sf::t("web-main.decisions.unsupportedTitle")) is Option::None { panic("headerless unknown card unsupportedTitle missing") }
+  cur2.set(dec_unknown_msg("dismissed", false))
+  t2.run_for(ui::move_most_ms)
+  if t2.find("已忽略") is Option::None { panic("headerless unknown card dismissed outcome missing") }
+  t2.dispose()
+
+  sf::set_comma_look(false)
+  sf::presenters_reset()
+  decision_reply_reset()
+  rows_reset()
+}
+
+test "question_heading_without_index strips redundant matching leading question number" {
+  let cases = [
+    ("4. 定案后下一步希望我立刻做什么？", 4, "定案后下一步希望我立刻做什么？"),
+    ("4.下一步？", 4, "下一步？"),
+    ("4、定案后下一步希望我立刻做什么？", 4, "定案后下一步希望我立刻做什么？"),
+    ("4) Next step?", 4, "Next step?"),
+    ("4）下一步？", 4, "下一步？"),
+    ("4．下一步？", 4, "下一步？"),
+    ("  1. 复刻路线", 1, "复刻路线"),
+    ("1.5x scaling or 2x?", 1, "1.5x scaling or 2x?"),
+    ("2.0 migration plan?", 2, "2.0 migration plan?"),
+    ("3.14 vs 3.15?", 3, "3.14 vs 3.15?"),
+    ("1.foo bar", 1, "1.foo bar"),
+    ("1..bar", 1, "1..bar"),
+    ("2. Other question", 4, "2. Other question"),
+    ("2027. Roadmap", 2, "2027. Roadmap"),
+    ("4. ", 4, "4. "),
+    ("Plain question", 1, "Plain question"),
+  ]
+  for c in cases {
+    let got = question_heading_without_index(c.0, c.1)
+    if got != c.2 {
+      panic("question_heading_without_index(\{c.0}, \{c.1}) = \{got}, want \{c.2}")
+    }
   }
 }

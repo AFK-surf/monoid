@@ -52,6 +52,34 @@ fn in_place_of(m : sfbase::Message) -> InPlace {
 }
 
 ///|
+/// Whether post `m`'s request (in_place_of) is over: a line saying how it went in its card's place.
+fn request_over(m : sfbase::Message) -> Bool {
+  guard m.card is Some(c) else { return false }
+  let status = match in_place_of(m) {
+    InPlace::SignIn => return c.signin is Some(a) && signin_over(a)
+    InPlace::Vault => collections::opt_bind(c.ask, fn(a) { a.status })
+    InPlace::Phone => collections::opt_bind(c.phone, fn(a) { a.status })
+    .Rig => collections::opt_bind(c.rig, fn(a) { a.status })
+    .Password => collections::opt_bind(c.password, fn(a) { a.status })
+    .Plugin => collections::opt_bind(c.plugin, fn(a) { a.status })
+    .Enroll => collections::opt_bind(c.enroll, fn(a) { a.status })
+    .FolderOrganize => collections::opt_bind(c.folder_organize, fn(a) { a.status })
+    InPlace::Words => Option::None
+  }
+  status.unwrap_or("") != ""
+}
+
+///|
+/// Whether post `m`'s request's card says itself whom it waits on with no core to answer it with (a chat on its way to
+/// another station); the others say what is asked alone.
+fn request_names_whom(m : sfbase::Message) -> Bool {
+  match in_place_of(m) {
+    .Rig | .Phone | .SignIn => true
+    _ => false
+  }
+}
+
+///|
 /// Post `m`'s request as its card in place of its words (prose_with_files' cards, as nodes) in `v`, of the chat `here`
 /// is, answered with `core` (None where nothing is answered); nothing where it has none.
 // the chat's page as nodes: held by its tests, not used by the app yet
@@ -76,11 +104,13 @@ fn message_card_node(v : view::View, here : MessageNodeHere, core : Option[setti
 }
 
 ///|
-/// Whether what is asked of `assignee` is the viewer's to answer in the chat `here` is (mine_to's, as the view says it
-/// now): anyone's where it names no one.
-fn mine_to_node(here : MessageNodeHere, assignee : String) -> Bool {
-  let me = (here.view)().me
-  assignee == "" || me == "" || utf16::to_lower(assignee) == utf16::to_lower(me)
+/// Whether what a request's `card` asks is the viewer's to answer, as the core says whom it waits on: anyone's where it
+/// names no one.
+fn mine_to_node(card : Option[sfbase::Card]) -> Bool {
+  match card {
+    Some(c) => c.assignee == "" || !c.assignee_other
+    Option::None => true
+  }
 }
 
 ///|
@@ -122,13 +152,14 @@ fn card_history_from(from : sf::Anchor, padded? : Bool, body : (view::View) -> U
 
 ///|
 /// A request in place of a post's words in `v` (rig_ask_node's, phone_ask_node's, vault_ask_node's, signin_ask_node's):
-/// its card while it waits, then a line saying how it went (`line`, made in its place); decided (`decided`), the line in
-/// the card's place. Decided, the card fades where it stands as its room gives way to how it ended
+/// its card while it waits, then a line saying how it went (`line`, made in its place); decided (request_over of `m`), the
+/// line in the card's place. Decided, the card fades where it stands as its room gives way to how it ended
 /// (decision_rooms_node's way): one place, one thing in it at a time, the card leaving as it was at the press, never
 /// gone in the press's frame; one decided as it is made never goes back, none of that made for it. The card (`card`,
 /// made in its room, `room` its look) reads what it asks as it was while it waited (`now`, held so as it leaves: not
 /// read again once it is decided), lined up at the column's start, as wide as what it says, not across it.
-fn ask_in_place_node[T](v : view::View, decided : () -> Bool, now : () -> T, room : (() -> T) -> ui::Style, card : (view::View, () -> T) -> Unit, line : (view::View) -> Unit) -> Unit {
+fn ask_in_place_node[T](v : view::View, m : () -> sfbase::Message, now : () -> T, room : (() -> T) -> ui::Style, card : (view::View, () -> T) -> Unit, line : (view::View) -> Unit) -> Unit {
+  let decided = fn() { request_over(m()) }
   let leave = if signals::untracked(decided) { 0.0 } else { msg_part_leave_ms }
   // (decided while it shows, by a press here or the core's answer: a live cause, ends_on_way)
   ends_on_way(v, decided)
@@ -181,9 +212,8 @@ fn rig_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::
     }
   }
   let ask = fn() { ask_of(m()) }
-  ask_in_place_node(v, fn() { ask().status.unwrap_or("") != "" }, m, ask_room_under, fn(r, open_m) {
+  ask_in_place_node(v, m, m, ask_room_under, fn(r, open_m) {
     let ask = fn() { ask_of(open_m()) }
-    let assignee = fn() { collections::opt_map(open_m().card, fn(c) { c.assignee }).unwrap_or("") }
     let who = fn() { collections::opt_bind(open_m().card, fn(c) { c.assignee_text }) }
     let card = signals::computed(fn(_) -> settings::RigCard {
       let a = ask()
@@ -195,7 +225,7 @@ fn rig_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::
         reason: a.reason,
         timeout: (a.timeout_kind, a.timeout_seconds.to_int()),
         ask: codec::Json::Object(collections::ordered_map_from_array([("rig", codec::Json::String(a.rig)), ("name", codec::Json::String(a.name)), ("session", codec::Json::String(a.session)), ("chat", codec::Json::String(a.chat)), ("title", codec::Json::String(a.title)), ("by", codec::Json::String(a.by)), ("device", codec::Json::String(a.device.unwrap_or(""))), ("deviceName", codec::Json::String(device_name)), ("station", codec::Json::String(a.station.unwrap_or("")))])),
-        mine: mine_to_node(here, assignee()),
+        mine: mine_to_node(open_m().card),
         who: who(),
         device: device_name,
         ended: if status != "" {
@@ -250,10 +280,8 @@ fn phone_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
     }
   }
   let ask = fn() { ask_of(m()) }
-  let assignee = fn() { collections::opt_map(m().card, fn(c) { c.assignee }).unwrap_or("") }
-  ask_in_place_node(v, fn() { ask().status.unwrap_or("") != "" }, m, ask_room_under, fn(r, open_m) {
+  ask_in_place_node(v, m, m, ask_room_under, fn(r, open_m) {
     let ask = fn() { ask_of(open_m()) }
-    let assignee = fn() { collections::opt_map(open_m().card, fn(c) { c.assignee }).unwrap_or("") }
     let who = fn() { collections::opt_bind(open_m().card, fn(c) { c.assignee_text }) }
     let card = signals::computed(fn(_) -> settings::PhoneCard {
       let a = ask()
@@ -262,7 +290,7 @@ fn phone_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
         request: a.request,
         reason: a.reason,
         lasts: a.lasts.unwrap_or(""),
-        mine: mine_to_node(here, assignee()),
+        mine: mine_to_node(open_m().card),
         who: who(),
         ended: if status != "" { Some((status, a.grant_scope.unwrap_or(""), a.why.unwrap_or(""))) } else { Option::None },
       }
@@ -277,7 +305,7 @@ fn phone_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
   }, fn(p) {
     let th_st = fn() { match (here.view)().thread_station { Some(s) if s != "" => s; _ => here.station } }
     // (on the phone, granted to the viewer: what is left to do on it, as its host and the core say it now)
-    let mine_granted = fn() { core is Some(_) && ask().status.unwrap_or("") == "granted" && mine_to_node(here, assignee()) }
+    let mine_granted = fn() { core is Some(_) && ask().status.unwrap_or("") == "granted" && mine_to_node(m().card) }
     let step = fn() -> Option[settings::AdbStep] {
       match core {
         Some(core) if mine_granted() => settings::adb_step_of(core, th_st(), settings::adb_phone_now())
@@ -407,7 +435,7 @@ fn vault_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
   let ask = fn() { asking.get() }
   let asked_now = signals::computed(fn(_) { vault_asked_of(ask()) }, loc="src/sfpages/message_cards_node.pion@stillfail")
   let asked = fn() { asked_now.get() }
-  ask_in_place_node(v, fn() { ask().status.unwrap_or("") != "" }, m, fn(open_m) {
+  ask_in_place_node(v, m, m, fn(open_m) {
     let a = ask_of(open_m())
     let typed_file = match a.save {
       Some(sv) => sv.typed.unwrap_or(false) && sv.kind == "file"
@@ -435,7 +463,7 @@ fn vault_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
       settings::vault_card_node(r, core, fn() { settings::workspace_of(here.station) }, fn() { collections::opt_map(card(), fn(c) { c.vault }).unwrap_or("") }, asked, fn() {
         let c = card()
         let a = ask()
-        settings::card_answer(a.answer.unwrap_or(""), a.lasts.unwrap_or(""), mine_to_node(here, collections::opt_map(c, fn(c) { c.assignee }).unwrap_or("")), who=collections::opt_bind(c, fn(c) { c.assignee_text }))
+        settings::card_answer(a.answer.unwrap_or(""), a.lasts.unwrap_or(""), mine_to_node(c), who=collections::opt_bind(c, fn(c) { c.assignee_text }))
       }, fn() {
         let a = ask()
         match a.status {
@@ -487,6 +515,15 @@ fn password_ask_none() -> core_bus::TypedPasswordAsk {
 }
 
 ///|
+/// What a password's ask `a` is for, by name: the item found for it, else what was looked for, else where it goes.
+fn password_asked_name(a : core_bus::TypedPasswordAsk) -> String {
+  match a.matched_item {
+    Some(mi) if mi.name != "" => mi.name
+    _ => if a.matched_name.unwrap_or("") != "" { a.matched_name.unwrap_or("") } else if a.query.unwrap_or("") != "" { a.query.unwrap_or("") } else { a.uri.unwrap_or("") }
+  }
+}
+
+///|
 fn password_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::Core], m : () -> sfbase::Message) -> Unit {
   let ask_of = fn(m : sfbase::Message) {
     match m.card {
@@ -496,7 +533,7 @@ fn password_ask_node(v : view::View, here : MessageNodeHere, core : Option[setti
   }
   let asking = signals::computed(fn(_) { ask_of(m()) }, loc="src/sfpages/message_cards_node.pion@stillfail")
   let ask = fn() { asking.get() }
-  ask_in_place_node(v, fn() { ask().status.unwrap_or("") != "" }, m, fn(_open_m) { ask_card_wide(sf::ask_card_room_compact).then(ask_card_under_head()) }, fn(r, open_m) {
+  ask_in_place_node(v, m, m, fn(_open_m) { ask_card_wide(sf::ask_card_room_compact).then(ask_card_under_head()) }, fn(r, open_m) {
     let open_asking = signals::computed(fn(_) { ask_of(open_m()) }, loc="src/sfpages/message_cards_node.pion@stillfail")
     let ask = fn() { open_asking.get() }
     let matched_name = fn() {
@@ -535,7 +572,7 @@ fn password_ask_node(v : view::View, here : MessageNodeHere, core : Option[setti
           let a = ask()
           (a.grant_scope.unwrap_or(""), a.approved_timeout_kind.unwrap_or(""), a.approved_timeout_seconds.unwrap_or(0L).to_int())
         },
-        mine=fn() { mine_to_node(here, collections::opt_map(open_m().card, fn(c) { c.assignee }).unwrap_or("")) },
+        mine=fn() { mine_to_node(open_m().card) },
         who=fn() {
           // (whose it is in the core's words, else as it names them: never an empty tray)
           match open_m().card {
@@ -546,22 +583,15 @@ fn password_ask_node(v : view::View, here : MessageNodeHere, core : Option[setti
             Option::None => Option::None
           }
       })
-      Option::None => ()
+      Option::None => settings::password_ask_words_node(r, fn() { password_asked_name(ask()) }, fn() { ask().reason }, fn() { ask().how_text.unwrap_or("") }, fn() { ask().command.unwrap_or("") })
     }
   }, fn(p) {
     // (decided: what was asked read again from its line, as a vault item's is)
-    let asked_name = fn() {
-      let a = ask()
-      match a.matched_item {
-        Some(mi) if mi.name != "" => mi.name
-        _ => if a.matched_name.unwrap_or("") != "" { a.matched_name.unwrap_or("") } else if a.query.unwrap_or("") != "" { a.query.unwrap_or("") } else { a.uri.unwrap_or("") }
-      }
-    }
     settings::password_outcome_node(p, fn() { ask().status.unwrap_or("") }, fn() { ask().matched_name.unwrap_or("") }, fn() { ask().provider.unwrap_or("") }, fn() {
       let a = ask()
       (a.grant_scope.unwrap_or(""), a.approved_timeout_kind.unwrap_or(""), a.approved_timeout_seconds.unwrap_or(0L).to_int())
     }, fn() { message_inline(here) }, history=card_history_in(here, fn(from) {
-      card_history_node(from, fn(b) { settings::password_ask_details_node(b, asked_name, fn() { ask().reason }, fn() { ask().how_text.unwrap_or("") }, fn() { ask().command.unwrap_or("") }) })
+      card_history_node(from, fn(b) { settings::password_ask_details_node(b, fn() { password_asked_name(ask()) }, fn() { ask().reason }, fn() { ask().how_text.unwrap_or("") }, fn() { ask().command.unwrap_or("") }) })
     }))
   })
 }
@@ -589,7 +619,7 @@ fn plugin_ask_node(v : view::View, here : MessageNodeHere, core : Option[setting
   let asking = signals::computed(fn(_) { ask_of(m()) }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
   let ask = fn() { asking.get() }
   let name = fn() { if ask().name != "" { ask().name } else { ask().plugin_id } }
-  ask_in_place_node(v, fn() { ask().status != "" }, m, ask_room_under, fn(r, open_m) {
+  ask_in_place_node(v, m, m, ask_room_under, fn(r, open_m) {
     let open_asking = signals::computed(fn(_) { ask_of(open_m()) }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
     settings::plugin_card_node(r, core, fn() { open_asking.get() })
   }, fn(p) {
@@ -608,7 +638,6 @@ fn enroll_ask_node(v : view::View, here : MessageNodeHere, core : Option[setting
       Option::Some(c) => c.enroll
       Option::None => Option::None
     }
-    let assignee = collections::opt_map(m.card, fn(c) { c.assignee }).unwrap_or("")
     let who = collections::opt_bind(m.card, fn(c) { c.assignee_text })
     match a {
       Some(a) => settings::EnrollCard::{
@@ -617,7 +646,7 @@ fn enroll_ask_node(v : view::View, here : MessageNodeHere, core : Option[setting
         name: a.name,
         mode: if a.mode == "tasks" { "tasks" } else { "full" },
         reason: a.reason,
-        mine: mine_to_node(here, assignee),
+        mine: mine_to_node(m.card),
         who,
         status: a.status.unwrap_or(""),
         by: a.by.unwrap_or(""),
@@ -639,7 +668,7 @@ fn enroll_ask_node(v : view::View, here : MessageNodeHere, core : Option[setting
   }
   let asking = signals::computed(fn(_) { ask_of(m()) }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
   let ask = fn() { asking.get() }
-  ask_in_place_node(v, fn() { ask().status != "" }, m, ask_room_under, fn(r, open_m) {
+  ask_in_place_node(v, m, m, ask_room_under, fn(r, open_m) {
     let open_asking = signals::computed(fn(_) { ask_of(open_m()) }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
     let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
     settings::enroll_card_node(r, core, th_st, fn() { open_asking.get() }, lock=fn() {
@@ -664,7 +693,6 @@ fn folder_organize_ask_node(v : view::View, here : MessageNodeHere, core : Optio
       Option::Some(c) => c.folder_organize
       Option::None => Option::None
     }
-    let assignee = collections::opt_map(m.card, fn(c) { c.assignee }).unwrap_or("")
     let who = collections::opt_bind(m.card, fn(c) { c.assignee_text })
     match a {
       Some(a) => settings::FolderOrganizeCard::{
@@ -679,7 +707,7 @@ fn folder_organize_ask_node(v : view::View, here : MessageNodeHere, core : Optio
         updates: a.updates.to_array(),
         deletes: a.deletes.to_array(),
         moves: a.moves.to_array(),
-        mine: mine_to_node(here, assignee),
+        mine: mine_to_node(m.card),
         who,
         status: a.status.unwrap_or(""),
         by: a.by.unwrap_or(""),
@@ -707,7 +735,7 @@ fn folder_organize_ask_node(v : view::View, here : MessageNodeHere, core : Optio
   }
   let asking = signals::computed(fn(_) { ask_of(m()) }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
   let ask = fn() { asking.get() }
-  ask_in_place_node(v, fn() { ask().status != "" }, m, ask_room_under, fn(r, open_m) {
+  ask_in_place_node(v, m, m, ask_room_under, fn(r, open_m) {
     let open_asking = signals::computed(fn(_) { ask_of(open_m()) }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
     let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
     settings::folder_organize_card_node(r, core, th_st, fn() { open_asking.get() })

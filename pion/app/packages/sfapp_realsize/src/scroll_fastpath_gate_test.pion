@@ -29,6 +29,10 @@ struct FpGate {
   off_b : Int
   mpx_other : Double
   mpx_glass : Double
+  mpx_hollow : Double
+  mpx_shadow : Double
+  mpx_clear : Double
+  mpx_real : Double
   k5 : Int
   k6 : Int
   shifts : Int
@@ -52,12 +56,8 @@ fn fp_r2(v : Double) -> Double {
 }
 
 ///|
-/// What instance `a` paints in a window `w` by `h` at 3×, in MP, cut to its clip and the window: glass's (kinds 5-7)
-/// first, the rest's (rects, images, glyphs, frames, shapes: 0-4, 10, 11, a gradient 16, a texture in perspective 17,
-/// a GPU quad 18) second; neither what cuts a hole (9, destination-out) nor a layer's or group's marks (8, 12-15),
-/// which cover nothing of their own.
-fn fp_mpx(a : Array[Double], w : Double, h : Double) -> (Double, Double) {
-  let k = a[5].to_int()
+/// Clipped area of instance `a` in a window `w` by `h` at 3×, in MP.
+fn fp_inst_mpx(a : Array[Double], w : Double, h : Double) -> Double {
   // (a clip of all 0 taken as none: the window's)
   let clipped = !(a[16] == 0.0 && a[17] == 0.0 && a[18] == 0.0 && a[19] == 0.0)
   let cx0 = if clipped && a[16] > 0.0 { a[16] } else { 0.0 }
@@ -68,13 +68,44 @@ fn fp_mpx(a : Array[Double], w : Double, h : Double) -> (Double, Double) {
   let iy0 = if a[1] > cy0 { a[1] } else { cy0 }
   let ix1 = if a[0] + a[2] < cx1 { a[0] + a[2] } else { cx1 }
   let iy1 = if a[1] + a[3] < cy1 { a[1] + a[3] } else { cy1 }
-  let mpx = if ix1 > ix0 && iy1 > iy0 { (ix1 - ix0) * (iy1 - iy0) * 9.0 / 1000000.0 } else { 0.0 }
+  if ix1 > ix0 && iy1 > iy0 { (ix1 - ix0) * (iy1 - iy0) * 9.0 / 1000000.0 } else { 0.0 }
+}
+
+///|
+/// What instance `a` paints in a window `w` by `h` at 3×, in MP, cut to its clip and the window: glass's (kinds 5-7)
+/// first, the rest's (rects, images, glyphs, frames, shapes: 0-4, 10, 11, a gradient 16, a texture in perspective 17,
+/// a GPU quad 18) second; neither what cuts a hole (9, destination-out) nor a layer's or group's marks (8, 12-15),
+/// which cover nothing of their own.
+fn fp_mpx(a : Array[Double], w : Double, h : Double) -> (Double, Double) {
+  let k = a[5].to_int()
+  let mpx = fp_inst_mpx(a, w, h)
   if k == 5 || k == 6 || k == 7 {
     (mpx, 0.0)
   } else if k <= 4 || k == 10 || k == 11 || k == 16 || k == 17 || k == 18 {
     (0.0, mpx)
   } else {
     (0.0, 0.0)
+  }
+}
+
+///|
+/// Overdraw breakdown for instance `idx` (`a`) in a window `w` by `h` at 3×, in MP: `(hollow, shadow, clear)`.
+/// - `hollow`: `k == 0` with fill alpha `a[11] == 0.0` and visible border (`a[6] > 0.0 && a[15] > 0.0`);
+/// - `shadow`: `k == 2` shadow quad;
+/// - `clear`: `idx == 0` full-window opaque root clear rect (`k == 0 && a[11] >= 1.0`, covers `[0,0..w,h]`).
+fn fp_mpx_breakdown(idx : Int, a : Array[Double], w : Double, h : Double) -> (Double, Double, Double) {
+  let k = a[5].to_int()
+  let mpx = fp_inst_mpx(a, w, h)
+  let clipped = !(a[16] == 0.0 && a[17] == 0.0 && a[18] == 0.0 && a[19] == 0.0)
+  let clip_covers = !clipped || (a[16] <= 0.0 && a[17] <= 0.0 && a[18] >= w && a[19] >= h)
+  if k == 0 && a[11] == 0.0 && a[6] > 0.0 && a[15] > 0.0 {
+    (mpx, 0.0, 0.0)
+  } else if k == 2 {
+    (0.0, mpx, 0.0)
+  } else if idx == 0 && k == 0 && a[11] >= 1.0 && a[0] <= 0.0 && a[1] <= 0.0 && a[0] + a[2] >= w && a[1] + a[3] >= h && clip_covers {
+    (0.0, 0.0, mpx)
+  } else {
+    (0.0, 0.0, 0.0)
   }
 }
 
@@ -204,7 +235,10 @@ fn fp_run(comma : Bool, w : Double, h : Double, mode : String) -> FpGate {
   let mut k6 = 0
   let mut mpx_o = 0.0
   let mut mpx_g = 0.0
-  for a in insts {
+  let mut mpx_h = 0.0
+  let mut mpx_s = 0.0
+  let mut mpx_c = 0.0
+  for idx, a in insts {
     let k = a[5].to_int()
     if a[0] + a[2] <= 0.0 {
       off_l += 1
@@ -218,6 +252,10 @@ fn fp_run(comma : Bool, w : Double, h : Double, mode : String) -> FpGate {
     let (g_mpx, o_mpx) = fp_mpx(a, w, h)
     mpx_g = mpx_g + g_mpx
     mpx_o = mpx_o + o_mpx
+    let (h_mpx, s_mpx, c_mpx) = fp_mpx_breakdown(idx, a, w, h)
+    mpx_h = mpx_h + h_mpx
+    mpx_s = mpx_s + s_mpx
+    mpx_c = mpx_c + c_mpx
     if k == 5 {
       k5 += 1
     }
@@ -296,6 +334,10 @@ fn fp_run(comma : Bool, w : Double, h : Double, mode : String) -> FpGate {
     off_b,
     mpx_other: fp_r2(mpx_o),
     mpx_glass: fp_r2(mpx_g),
+    mpx_hollow: fp_r2(mpx_h),
+    mpx_shadow: fp_r2(mpx_s),
+    mpx_clear: fp_r2(mpx_c),
+    mpx_real: fp_r2(mpx_o - mpx_c),
     k5,
     k6,
     shifts,
@@ -316,7 +358,7 @@ fn fp_run(comma : Bool, w : Double, h : Double, mode : String) -> FpGate {
 
 ///|
 fn fp_said(tag : String, g : FpGate) -> String {
-  "\{tag}: rest_tot=\{g.rest_tot} offL=\{g.off_l} offR=\{g.off_r} offT=\{g.off_t} offB=\{g.off_b} mpx_other=\{g.mpx_other} mpx_glass=\{g.mpx_glass} k5=\{g.k5} k6=\{g.k6} | shifts=\{g.shifts} frames=\{g.frames} whole=\{g.whole_dirty} avg_insts=\{g.avg_insts} max_drag_off=\{g.max_drag_off} dmg diff=\{g.dmg_diff} list=\{g.dmg_list} rebind=\{g.dmg_rebind} cap=\{g.dmg_capture} blocks=[\{g.blocks.join(" ; ")}] comma=\{g.look} titles_shown=\{g.titles_shown} moving_frames=\{g.moving_frames}"
+  "\{tag}: rest_tot=\{g.rest_tot} offL=\{g.off_l} offR=\{g.off_r} offT=\{g.off_t} offB=\{g.off_b} mpx_other=\{g.mpx_other} mpx_hollow=\{g.mpx_hollow} mpx_shadow=\{g.mpx_shadow} mpx_clear=\{g.mpx_clear} mpx_real=\{g.mpx_real} mpx_glass=\{g.mpx_glass} k5=\{g.k5} k6=\{g.k6} | shifts=\{g.shifts} frames=\{g.frames} whole=\{g.whole_dirty} avg_insts=\{g.avg_insts} max_drag_off=\{g.max_drag_off} dmg diff=\{g.dmg_diff} list=\{g.dmg_list} rebind=\{g.dmg_rebind} cap=\{g.dmg_capture} blocks=[\{g.blocks.join(" ; ")}] comma=\{g.look} titles_shown=\{g.titles_shown} moving_frames=\{g.moving_frames}"
 }
 
 ///|
@@ -418,9 +460,9 @@ let fp_lens : String = "flattened at list_ride_end: it holds a backdrop or conte
 let fp_clip_off : String = "painted anew as it scrolls: its clip empty or off the window"
 
 ///|
-// (measured 2026-12-18: rest 508 drawn, 4 below the window, 4.12 MP other, no glass; 60 frames: 24 shifted, 31
-// whole, whole for diff 8, list 24, rebind 0, capture 0; flattened for its cycle mark alone. Then the changelog's card
-// gone from Home's top: rest 474 drawn, 25 below the window, the rows it held up now past the window's foot)
+// (measured 2027-01-01 at invar a954d8ab: rest 480 drawn, 25 below the window, 3.71 MP other (hollow 0.33,
+// shadow 0.25, clear 2.54, real 1.17), no glass; 60 frames: 58 shifted, 0 whole, whole for diff 0, list 0, rebind 0,
+// capture 0; blocks=[])
 test "scroll fastpath gate: 351×805 Home in Comma's look, edge blurs on" {
   let g = fp_run(true, 351.0, 805.0, "home")
   let over : Array[String] = []
@@ -432,15 +474,15 @@ test "scroll fastpath gate: 351×805 Home in Comma's look, edge blurs on" {
   fp_at_most(over, "rest drawn", g.rest_tot, 530)
   fp_at_most(over, "rest off the window's left, right or top", g.off_l + g.off_r + g.off_t, 0)
   fp_at_most(over, "rest below the window", g.off_b, 25)
-  fp_at_most_d(over, "rest MP painted (not glass)", g.mpx_other, 4.3)
+  fp_at_most_d(over, "rest MP painted (not glass)", g.mpx_other, 3.95)
   fp_at_most_d(over, "rest MP of glass", g.mpx_glass, 0.05)
   fp_at_most(over, "rest glass blurs (k5)", g.k5, 0)
   fp_at_most(over, "rest glass (k6)", g.k6, 0)
-  fp_at_least(over, "columns the scroll's fast path shifted", g.shifts, 22)
-  fp_at_most(over, "frames painted whole", g.whole_dirty, 33)
-  fp_at_most(over, "whole for diff", g.dmg_diff, 9)
+  fp_at_least(over, "columns the scroll's fast path shifted", g.shifts, 52)
+  fp_at_most(over, "frames painted whole", g.whole_dirty, 2)
+  fp_at_most(over, "whole for diff", g.dmg_diff, 1)
   // (the cycle mark's flattening)
-  fp_at_most(over, "whole for the list", g.dmg_list, 25)
+  fp_at_most(over, "whole for the list", g.dmg_list, 1)
   fp_at_most(over, "whole for rebind", g.dmg_rebind, 0)
   fp_at_most(over, "whole for capture", g.dmg_capture, 0)
   fp_blocks_known(over, g, [fp_cycle_mark])
@@ -448,12 +490,14 @@ test "scroll fastpath gate: 351×805 Home in Comma's look, edge blurs on" {
 }
 
 ///|
-// (measured 2026-12-18 at invar 8be56038: rest 518 drawn, 144 off the window, 6.01 MP other, 0.20 glass; dragged and
-// flung 528 avg insts/frame, at most 212 off it; 60 frames: 51 shifted, 7 whole, whole for diff 2, list 5, rebind 0,
-// capture 0; flattened for its cycle mark alone)
+// (measured 2027-01-01 at invar a954d8ab: rest 516 drawn, 144 off the window, 6.06 MP other (hollow 0.76, shadow
+// 0.79, clear 2.54, real 3.51), 0.20 glass (k5=1, k6=0); dragged and flung 532 avg insts/frame, at most 242 off it;
+// 60 frames: 56 shifted, 2 whole, whole for diff 2, list 0, rebind 0, capture 0; blocks=[])
 // (most off the window 230 -> 250, 2026-12-31: how much of a frame is off it goes by where its rows' edges stand to the
 // window's as the ride begins. Begun at 16 places, each 3 further down, it was at most 242 both before and after the cards'
 // new look, which only made another of them this run's)
+// (MP painted 6.2 -> 6.4, 2027-01-01: a request's last line stands in its card, no longer under it, so the card, its edge
+// and its shadow are each 28 taller: 6.27)
 test "scroll fastpath gate: 351×805 chat in Comma's look, edge blurs on" {
   let g = fp_run(true, 351.0, 805.0, "chat")
   let over : Array[String] = []
@@ -467,12 +511,12 @@ test "scroll fastpath gate: 351×805 chat in Comma's look, edge blurs on" {
   fp_at_most(over, "rest off the window", g.off_l + g.off_r + g.off_t + g.off_b, 150)
   fp_at_most(over, "drawn a frame dragged", g.avg_insts, 550)
   fp_at_most(over, "most off the window dragged or flung", g.max_drag_off, 250)
-  fp_at_most_d(over, "rest MP painted (not glass)", g.mpx_other, 6.2)
+  fp_at_most_d(over, "rest MP painted (not glass)", g.mpx_other, 6.4)
   fp_at_most_d(over, "rest MP of glass", g.mpx_glass, 0.25)
-  fp_at_least(over, "columns the scroll's fast path shifted", g.shifts, 48)
-  fp_at_most(over, "frames painted whole", g.whole_dirty, 8)
-  fp_at_most(over, "whole for diff", g.dmg_diff, 4)
-  fp_at_most(over, "whole for the list", g.dmg_list, 6)
+  fp_at_least(over, "columns the scroll's fast path shifted", g.shifts, 52)
+  fp_at_most(over, "frames painted whole", g.whole_dirty, 3)
+  fp_at_most(over, "whole for diff", g.dmg_diff, 3)
+  fp_at_most(over, "whole for the list", g.dmg_list, 1)
   fp_at_most(over, "whole for rebind", g.dmg_rebind, 0)
   fp_at_most(over, "whole for capture", g.dmg_capture, 0)
   fp_blocks_known(over, g, [fp_cycle_mark])
@@ -480,9 +524,9 @@ test "scroll fastpath gate: 351×805 chat in Comma's look, edge blurs on" {
 }
 
 ///|
-// (measured 2026-12-18 at invar 8be56038: rest 356 drawn, 0 off the window, 4.43 MP other, 0.93 glass; dragged and
-// flung 480 avg insts/frame, at most 242 off it; 60 frames: 44 shifted, 16 whole, whole for diff 9, list 4, rebind 0,
-// capture 3; flattened under its lens alone)
+// (measured 2027-01-01 at invar a954d8ab: rest 355 drawn, 0 off the window, 4.43 MP other (hollow 0.00, shadow 0.72,
+// clear 2.54, real 1.89), 0.93 glass (k5=1, k6=6); dragged and flung 480 avg insts/frame, at most 242 off it;
+// 60 frames: 54 shifted, 4 whole, whole for diff 2, list 0, rebind 0, capture 2; flattened under its lens alone)
 test "scroll fastpath gate: 351×805 chat in Liquid Glass" {
   let g = fp_run(false, 351.0, 805.0, "chat")
   let over : Array[String] = []
@@ -495,10 +539,10 @@ test "scroll fastpath gate: 351×805 chat in Liquid Glass" {
   fp_at_most(over, "most off the window dragged or flung", g.max_drag_off, 265)
   fp_at_most_d(over, "rest MP painted (not glass)", g.mpx_other, 4.6)
   fp_at_most_d(over, "rest MP of glass", g.mpx_glass, 1.0)
-  fp_at_least(over, "columns the scroll's fast path shifted", g.shifts, 42)
-  fp_at_most(over, "frames painted whole", g.whole_dirty, 18)
-  fp_at_most(over, "whole for diff", g.dmg_diff, 10)
-  fp_at_most(over, "whole for the list", g.dmg_list, 5)
+  fp_at_least(over, "columns the scroll's fast path shifted", g.shifts, 50)
+  fp_at_most(over, "frames painted whole", g.whole_dirty, 6)
+  fp_at_most(over, "whole for diff", g.dmg_diff, 3)
+  fp_at_most(over, "whole for the list", g.dmg_list, 1)
   fp_at_most(over, "whole for rebind", g.dmg_rebind, 0)
   // (the glass captured again as the ride ends)
   fp_at_most(over, "whole for capture", g.dmg_capture, 3)
@@ -507,10 +551,11 @@ test "scroll fastpath gate: 351×805 chat in Liquid Glass" {
 }
 
 ///|
-// (measured 2026-12-18 at invar 8be56038: the chat's page at rest 755 drawn, 55 right of the window, dragged 60 frames
-// 935 drawn a frame, 29 whole, capture 2, painted anew a column off the window and flattened its lens's; the side by
-// side at rest 638 drawn, 10 right of the window, 4 glass, dragged 732 drawn a frame, falling back for those two and a
-// cycle mark)
+// (measured 2027-01-01 at invar a954d8ab: the chat's page at rest 750 drawn, 55 right of the window, 16.81 MP other
+// (hollow 4.58, shadow 1.25, clear 4.75, real 12.05), 1.30 glass (k5=1, k6=5); dragged 60 frames 933 avg insts/frame,
+// 41 shifted, 17 whole, diff 15, list 0, rebind 0, capture 2, clip_off and lens; the side by side at rest 645 drawn,
+// 10 right of the window, 18.33 MP other (hollow 4.66, shadow 2.76, clear 4.75, real 13.58), 1.05 glass (k5=1, k6=4);
+// dragged 738 avg insts/frame, 22 shifted, 36 whole, diff 0, list 0, rebind 0, capture 36, lens and clip_off)
 test "scroll fastpath gate: 692×763 chat's page and side by side in Liquid Glass" {
   let page = fp_run(false, 692.0, 763.0, "page")
   let page_over : Array[String] = []
@@ -523,7 +568,7 @@ test "scroll fastpath gate: 692×763 chat's page and side by side in Liquid Glas
   fp_at_most(page_over, "rest right of the window", page.off_r, 65)
   fp_at_most(page_over, "whole for capture", page.dmg_capture, 2)
   fp_at_most(page_over, "drawn a frame dragged", page.avg_insts, 980)
-  fp_at_most(page_over, "frames painted whole", page.whole_dirty, 32)
+  fp_at_most(page_over, "frames painted whole", page.whole_dirty, 20)
   fp_blocks_known(page_over, page, [fp_clip_off, fp_lens])
   fp_held("692×763 chat's page", page, page_over)
   let side = fp_run(false, 692.0, 763.0, "side")
@@ -542,12 +587,15 @@ test "scroll fastpath gate: 692×763 chat's page and side by side in Liquid Glas
 }
 
 ///|
-// (measured 2026-12-21 with progressive scroll-edge blur on wide chat bar: the chat's page at rest 899 drawn,
-// 123 left, 36 right, 141 top, 0 below, 19.61 MP other, 0.29 MP glass (k5=1, k6=0); dragged 60 frames 935 avg
-// insts/frame, at most 406 off, 50 shifted, 8 whole, diff 4, list 3, rebind 0, capture 1, clip_off alone; the side
-// by side at rest 752 drawn, 0 left, 3 right, 114 top, 0 below, 20.00 MP other, 0.20 MP glass (k5=1, k6=0); dragged
-// 60 frames 844 avg insts/frame, at most 245 off, 53 shifted, 1 whole, diff 1, list 0, rebind 0, capture 0, clip_off
-// alone)
+// (measured 2027-01-01 at invar a954d8ab: the chat's page at rest 893 drawn, 123 left, 36 right, 143 top, 3 below,
+// 19.69 MP other (hollow 5.79, shadow 1.63, clear 4.75, real 14.93), 0.31 MP glass (k5=1, k6=0); dragged 60 frames
+// 924 avg insts/frame, at most 409 off, 56 shifted, 2 whole, diff 2, list 0, rebind 0, capture 0, clip_off alone;
+// the side by side at rest 756 drawn, 0 left, 1 right, 116 top, 16 below, 20.07 MP other (hollow 5.49, shadow 2.82,
+// clear 4.75, real 15.32), 0.21 MP glass (k5=1, k6=0); dragged 60 frames 855 avg insts/frame, at most 238 off,
+// 56 shifted, 0 whole, diff 0, list 0, rebind 0, capture 0, clip_off alone)
+// (the chat's page, 2027-01-01: hollow 5.9 -> 6.0 and shadows 1.75 -> 1.85, a request's card 28 taller as on the phone's:
+// 5.91 and 1.75. Whole for capture 0 -> 1: whether the ride's end captures the glass anew goes by where its rows stand.
+// Begun at 12 places, each 3 further up, it did at 6 of them before that card grew and at 7 after, this run's now one)
 test "scroll fastpath gate: 692×763 chat's page and side by side in Comma's look, edge blurs on" {
   let page = fp_run(true, 692.0, 763.0, "page")
   let page_over : Array[String] = []
@@ -561,15 +609,17 @@ test "scroll fastpath gate: 692×763 chat's page and side by side in Comma's loo
   fp_at_most(page_over, "rest above the window", page.off_t, 155)
   fp_at_most(page_over, "rest below the window", page.off_b, 5)
   fp_at_most_d(page_over, "rest MP painted (not glass)", page.mpx_other, 20.5)
+  fp_at_most_d(page_over, "rest MP of hollow borders", page.mpx_hollow, 6.0)
+  fp_at_most_d(page_over, "rest MP of shadows", page.mpx_shadow, 1.85)
   fp_at_most_d(page_over, "rest MP of glass", page.mpx_glass, 0.35)
   fp_at_most(page_over, "rest glass blurs (k5)", page.k5, 1)
   fp_at_most(page_over, "rest glass (k6)", page.k6, 0)
-  fp_at_least(page_over, "columns the scroll's fast path shifted", page.shifts, 46)
-  fp_at_most(page_over, "frames painted whole", page.whole_dirty, 9)
+  fp_at_least(page_over, "columns the scroll's fast path shifted", page.shifts, 52)
+  fp_at_most(page_over, "frames painted whole", page.whole_dirty, 3)
   fp_at_most(page_over, "drawn a frame dragged", page.avg_insts, 980)
   fp_at_most(page_over, "most off the window dragged or flung", page.max_drag_off, 430)
-  fp_at_most(page_over, "whole for diff", page.dmg_diff, 6)
-  fp_at_most(page_over, "whole for the list", page.dmg_list, 5)
+  fp_at_most(page_over, "whole for diff", page.dmg_diff, 3)
+  fp_at_most(page_over, "whole for the list", page.dmg_list, 1)
   fp_at_most(page_over, "whole for rebind", page.dmg_rebind, 0)
   fp_at_most(page_over, "whole for capture", page.dmg_capture, 1)
   fp_blocks_known(page_over, page, [fp_clip_off, fp_cycle_mark])
@@ -588,14 +638,16 @@ test "scroll fastpath gate: 692×763 chat's page and side by side in Comma's loo
   // Medium Comma tape concentric top bar (+6.5pt top inset on sidebar band): off_b 9->16 (7 more clipped glyphs past y=763, rest_tot=756, shifts=53, 0 visible px).
   fp_at_most(over, "rest below the window", side.off_b, 20)
   fp_at_most_d(over, "rest MP painted (not glass)", side.mpx_other, 20.8)
+  fp_at_most_d(over, "rest MP of hollow borders", side.mpx_hollow, 5.6)
+  fp_at_most_d(over, "rest MP of shadows", side.mpx_shadow, 2.95)
   fp_at_most_d(over, "rest MP of glass", side.mpx_glass, 0.25)
   fp_at_most(over, "rest glass blurs (k5)", side.k5, 1)
   fp_at_most(over, "rest glass (k6)", side.k6, 0)
-  fp_at_least(over, "columns the scroll's fast path shifted", side.shifts, 48)
-  fp_at_most(over, "frames painted whole", side.whole_dirty, 3)
+  fp_at_least(over, "columns the scroll's fast path shifted", side.shifts, 52)
+  fp_at_most(over, "frames painted whole", side.whole_dirty, 1)
   fp_at_most(over, "drawn a frame dragged", side.avg_insts, 890)
   fp_at_most(over, "most off the window dragged or flung", side.max_drag_off, 265)
-  fp_at_most(over, "whole for diff", side.dmg_diff, 3)
+  fp_at_most(over, "whole for diff", side.dmg_diff, 1)
   fp_at_most(over, "whole for the list", side.dmg_list, 0)
   fp_at_most(over, "whole for rebind", side.dmg_rebind, 0)
   fp_at_most(over, "whole for capture", side.dmg_capture, 0)
@@ -677,5 +729,87 @@ test "scroll fastpath gate: what the gate counts" {
   }
   if fp_block_is("column 47 " + fp_lens, [fp_cycle_mark]) {
     panic("lens accepted when only cycle mark is known")
+  }
+  // (overdraw breakdown: hollow border, shadow, root clear rect boundaries)
+  let hollow = inst(0.0)
+  hollow[6] = 1.0
+  hollow[11] = 0.0
+  hollow[15] = 1.0
+  let (hb0, hs0, hc0) = fp_mpx_breakdown(0, hollow, 351.0, 805.0)
+  let (hb1, hs1, hc1) = fp_mpx_breakdown(1, hollow, 351.0, 805.0)
+  if !((hb0 - whole).abs() < 1.0e-9 && hs0 == 0.0 && hc0 == 0.0) {
+    panic("hollow border at idx=0 counted (\{hb0}, \{hs0}, \{hc0})")
+  }
+  if !((hb1 - whole).abs() < 1.0e-9 && hs1 == 0.0 && hc1 == 0.0) {
+    panic("hollow border at idx=1 counted (\{hb1}, \{hs1}, \{hc1})")
+  }
+  let invisible_no_bw = inst(0.0)
+  invisible_no_bw[6] = 0.0
+  invisible_no_bw[11] = 0.0
+  invisible_no_bw[15] = 1.0
+  let (ib0, is0, ic0) = fp_mpx_breakdown(1, invisible_no_bw, 351.0, 805.0)
+  if !(ib0 == 0.0 && is0 == 0.0 && ic0 == 0.0) {
+    panic("borderless transparent rect (bw=0) counted (\{ib0}, \{is0}, \{ic0})")
+  }
+  let invisible_no_ba = inst(0.0)
+  invisible_no_ba[6] = 1.0
+  invisible_no_ba[11] = 0.0
+  invisible_no_ba[15] = 0.0
+  let (ib1, is1, ic1) = fp_mpx_breakdown(1, invisible_no_ba, 351.0, 805.0)
+  if !(ib1 == 0.0 && is1 == 0.0 && ic1 == 0.0) {
+    panic("borderless transparent rect (ba=0) counted (\{ib1}, \{is1}, \{ic1})")
+  }
+  let solid = inst(0.0)
+  solid[11] = 1.0
+  let (sb0, ss0, sc0) = fp_mpx_breakdown(0, solid, 351.0, 805.0)
+  let (sb1, ss1, sc1) = fp_mpx_breakdown(1, solid, 351.0, 805.0)
+  if !(sb0 == 0.0 && ss0 == 0.0 && (sc0 - whole).abs() < 1.0e-9) {
+    panic("solid full-window rect at idx=0 counted (\{sb0}, \{ss0}, \{sc0})")
+  }
+  if !(sb1 == 0.0 && ss1 == 0.0 && sc1 == 0.0) {
+    panic("solid full-window rect at idx=1 counted (\{sb1}, \{ss1}, \{sc1})")
+  }
+  let partial = inst(0.0)
+  partial[2] = 350.0
+  partial[11] = 1.0
+  let (pb, ps, pc) = fp_mpx_breakdown(0, partial, 351.0, 805.0)
+  if !(pb == 0.0 && ps == 0.0 && pc == 0.0) {
+    panic("partial solid rect at idx=0 counted (\{pb}, \{ps}, \{pc})")
+  }
+  let translucent = inst(0.0)
+  translucent[11] = 0.5
+  let (tb, ts, tc) = fp_mpx_breakdown(0, translucent, 351.0, 805.0)
+  if !(tb == 0.0 && ts == 0.0 && tc == 0.0) {
+    panic("translucent rect at idx=0 counted (\{tb}, \{ts}, \{tc})")
+  }
+  let clipped_clear = inst(0.0)
+  clipped_clear[11] = 1.0
+  clipped_clear[16] = 0.0
+  clipped_clear[17] = 0.0
+  clipped_clear[18] = 351.0
+  clipped_clear[19] = 402.5
+  let (cb, cs, cc) = fp_mpx_breakdown(0, clipped_clear, 351.0, 805.0)
+  if !(cb == 0.0 && cs == 0.0 && cc == 0.0) {
+    panic("clipped solid rect at idx=0 counted (\{cb}, \{cs}, \{cc})")
+  }
+  let zclip_clear = inst(0.0)
+  zclip_clear[11] = 1.0
+  zclip_clear[16] = 0.0
+  zclip_clear[17] = 0.0
+  zclip_clear[18] = 0.0
+  zclip_clear[19] = 0.0
+  let (zb, zs, zc) = fp_mpx_breakdown(0, zclip_clear, 351.0, 805.0)
+  if !(zb == 0.0 && zs == 0.0 && (zc - whole).abs() < 1.0e-9) {
+    panic("unclipped (zero-clip) solid rect at idx=0 counted (\{zb}, \{zs}, \{zc})")
+  }
+  let shadow = inst(2.0)
+  shadow[11] = 0.2
+  let (shb0, shs0, shc0) = fp_mpx_breakdown(0, shadow, 351.0, 805.0)
+  let (shb1, shs1, shc1) = fp_mpx_breakdown(1, shadow, 351.0, 805.0)
+  if !(shb0 == 0.0 && (shs0 - whole).abs() < 1.0e-9 && shc0 == 0.0) {
+    panic("shadow at idx=0 counted (\{shb0}, \{shs0}, \{shc0})")
+  }
+  if !(shb1 == 0.0 && (shs1 - whole).abs() < 1.0e-9 && shc1 == 0.0) {
+    panic("shadow at idx=1 counted (\{shb1}, \{shs1}, \{shc1})")
   }
 }

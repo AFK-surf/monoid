@@ -51,6 +51,61 @@ test "chat card mend: an open page can answer a multi-select card without anothe
   sh.dispose()
 }
 
+test "chat card mend: an open page mends an unknown non-system card without another event" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, remote, db)
+  ac_put(core, card_mend_old(9))
+  let unk_said = "{\"n\":10,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k1\",\"ts\":\"9.10\",\"text\":\"Review matrix\",\"card\":{\"type\":\"matrix\",\"title\":\"Deploy Matrix\",\"context\":\"Pick region\",\"assignee\":\"lin@example.com\"},\"at\":1010}"
+  ac_thread(core, "chat", 10, [oe_said(9, "claude", "ok"), unk_said])
+  ch_must(ac_card(core, 1, 10).starts_with("true/"), "unknown card alone cannot authorize until shared row arrives")
+  ac_settle(core)
+  let _ = ac_card(core, 2, 10)
+  ac_settle(core)
+  ch_must(remote.count("GET", CARD_READ) == 1, "one scoped read for the missing unknown-card row")
+  let unk_row = card_mend_row().replace("\"type\":\"options\",\"multiple\":true,\"options\":[{\"label\":\"Yes\"},{\"label\":\"Hold\"}]", "\"type\":\"matrix\",\"title\":\"Deploy Matrix\",\"context\":\"Pick region\",\"assignee\":\"lin@example.com\"")
+  card_mend_reply(remote, unk_row)
+  let _ = rt.run_ready()
+  let tally = overlay_test_take(core, core.drain_frame())
+  ch_must(tally.chat && tally.commit && tally.threads.contains(chat_thread_key(ch_st("st1"), 7)), "the original page is notified for unknown card")
+  let shown = ac_card(core, 3, 10)
+  ch_must(shown == "false/absent asks=10", "unknown card enters pending state after scoped mend: " + shown)
+  core.stop()
+  sh.dispose()
+}
+
+test "card compat: legacy client receives station-degraded text shared row + entry and decision.reply posts" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, remote, db)
+  let t_card = "{\"type\":\"text\",\"assignee\":\"lin@example.com\",\"placeholder\":\"Reply with answers\"}"
+  let degraded_entry = "{\"n\":10,\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k1\",\"ts\":\"9.10\",\"text\":\"Confirm\\n\\n**Deploy**\\n\\n1. Proceed? (single choice)\\n   - Yes\\n   - No\",\"card\":" + t_card + ",\"at\":1010}"
+  let degraded_row = card_mend_row()
+  .replace("\"text\":\"Merge it?\"", "\"text\":\"Confirm\\n\\n**Deploy**\\n\\n1. Proceed? (single choice)\\n   - Yes\\n   - No\"")
+  .replace(
+    "\"type\":\"options\",\"multiple\":true,\"options\":[{\"label\":\"Yes\"},{\"label\":\"Hold\"}]",
+    "\"type\":\"text\",\"assignee\":\"lin@example.com\",\"placeholder\":\"Reply with answers\"",
+  )
+
+  // Legacy client receives degraded shared row + degraded entry from station.
+  ac_put(core, degraded_row)
+  ac_thread(core, "chat", 10, [oe_said(9, "claude", "ok"), degraded_entry])
+  let _ = ac_card(core, 1, 10)
+  ac_settle(core)
+
+  // decision.reply succeeds via row_asked_card and sends POST /threads/7/messages (no reply_in_chat refusal).
+  let _ = ch_ok(core, 2, "decision.reply", "{\"station\":\"" + ch_st("st1") + "\",\"thread\":7,\"seq\":10,\"text\":\"1. Yes\"}")
+  ac_settle(core)
+  ch_must(remote.count("POST", "/threads/7/messages") == 1, "decision.reply must post message after station-degraded shared row + entry")
+  remote.answer("POST", "/threads/7/messages", 200, "{\"n\":11}")
+  ac_settle(core)
+
+  core.stop()
+  sh.dispose()
+}
+
 test "chat card mend: a closed page, a new link or a newer row rejects a late card" {
   for change in ["close", "link", "withdraw", "replace", "new message card", "answer"] {
     let rt = effect::Runtime::new()

@@ -222,9 +222,8 @@ fn opened_from_windows() -> Array[(String, Bool, (MenuDesk) -> Unit, (MenuDesk, 
     ("a page asked there over the one in view", true, as_it_is, fn(d, _, chat) { d.t.in_window(chat, fn() { sfbase::open_page_over(.Chat(asked)) }) }, of_asked),
     ("a chat brought back from its own window", true, as_it_is, fn(d, _, chat) { d.t.in_window(chat, fn() { sfbase::chat_window_take_back(d.src, alone) |> ignore }) }, fn(_) { chat_on_top("s-c3") }),
     ("a tab beside the chat on top asked in another chat's window", false, as_it_is, fn(d, _, chat) { d.t.in_window(chat, fn() { sfdesk::side_tab_open(d.src, cw_chat, "jobs") }) }, fn(d) { tab_asked(d, "jobs") }),
-    ("a machine's screen asked in a chat's own window, the new 远程 on", true, fn(d) { remote_workspace_set(d.t, d.src, true) }, screen, fn(_) { remote_on_top(of_machine.0) }),
+    ("a machine's screen asked in a chat's own window", true, as_it_is, screen, fn(_) { remote_on_top(of_machine.0) }),
     ("a machine's screen asked so, beside that chat on top", false, fn(d) {
-      remote_workspace_set(d.t, d.src, true)
       d.t.in_window(0, fn() { sfbase::open_page(.Chat(alone)) })
       d.t.run_for(ui::move_most_ms)
     }, screen, fn(d) { tab_asked(d, "screen:") }),
@@ -390,7 +389,6 @@ fn taken_back() -> Array[(String, (MenuDesk) -> Int, (MenuDesk) -> Unit, (MenuDe
     }, card, fn(d) { !wsw_has(d.t, 0, sf::t("web-pages.window.takeBack")) && sfbase::workspace_window_of(d.workspace(0)) is None }),
     ("a chat, by the card in its place", fn(d) { d.window(cw_chat) }, card, fn(d) { chat_on_top("s-c1") && !cw_held_here(d.t) }),
     ("a terminal, by its row in 远程's list", fn(d) {
-      remote_workspace_set(d.t, d.src, true)
       if !sfbase::open_window(of_machine.1) { panic("a terminal: no window of its own") }
       d.t.run_for(ui::move_most_ms)
       d.t.in_window(0, fn() { sfbase::go_place("remote", kept=true) |> ignore })
@@ -474,8 +472,7 @@ fn brought_back() -> Array[(String, (MenuDesk, Int) -> Unit, String, (MenuDesk) 
       d.t.run_for(ui::move_most_ms)
       d.t.in_window(home, fn() { if !sfdesk::tab_window_open(d.src, cw_chat, web_tab_in_front(cw_chat)) { panic("a page of the web beside a chat, [\{web_tab_in_front(cw_chat)}] in front in window \{home}: no window of its own") } })
     }, "web-main.preview.moveBeside", fn(_) { web_tab_in_front(cw_chat) != "" }),
-    ("a terminal of the new 远程's", fn(d, home) {
-      remote_workspace_set(d.t, d.src, true)
+    ("a terminal of 远程's", fn(d, home) {
       d.t.in_window(home, fn() {
         sfbase::go_place("remote", kept=true) |> ignore
         sfbase::remote_space_open("ws1", of_machine.1) |> ignore
@@ -850,23 +847,20 @@ test "a login's link pressed in a chat's own window while the app's window asks 
 }
 
 ///|
-test "a machine's screen asked in a chat's own window is beside that chat where the app's window has it on top, never beside another there: with the new 远程 on a tab of 远程's then, else a page; that window to the front" {
-  for on in [true, false] {
-    for own in [true, false] {
-      let at = "the new 远程 \{on}, the chat on top \{own}"
-      let d = menu_desk()
-      let chat = d.window(if own { cw_chat } else { sfbase::chat_ref("ws1/st1", "s-c2") })
-      if on { remote_workspace_set(d.t, d.src, true) }
-      d.fronted.clear()
-      d.t.in_window(chat, fn() { sfbase::open_page(of_machine.0) })
-      d.t.run_for(ui::move_most_ms)
-      // (each tab opened in a chat's panel, that chat's first)
-      let beside = collections::arr_map(named(d.calls, "chat.tabs.open"), fn(c) { "\{settings::text(Some(c.params), "chat")} \{settings::text(Some(c.params), "tab")}" }).join("; ")
-      let want = if own { "\{sfdesk::tabs_key(cw_chat)} screen:[\"ws1/st1\",\"desktop\"]" } else { "" }
-      if beside != want { panic("\{at}: beside a chat [\{beside}], not [\{want}]") }
-      if chat_on_top("s-c1") != own || remote_on_top(of_machine.0) == own || (arc_id(of_machine.0) != "") != (on && !own) { panic("\{at}: the first at [\{d.stands(0)}], a tab of 远程's [\{arc_id(of_machine.0)}]") }
-      if d.fronted != [0] { panic("\{at}: to the front \{d.came()}") }
-    }
+test "a machine's screen asked in a chat's own window is beside that chat where the app's window has it on top, never beside another there: a tab of 远程's then; that window to the front" {
+  for own in [true, false] {
+    let at = "the chat on top \{own}"
+    let d = menu_desk()
+    let chat = d.window(if own { cw_chat } else { sfbase::chat_ref("ws1/st1", "s-c2") })
+    d.fronted.clear()
+    d.t.in_window(chat, fn() { sfbase::open_page(of_machine.0) })
+    d.t.run_for(ui::move_most_ms)
+    // (each tab opened in a chat's panel, that chat's first)
+    let beside = collections::arr_map(named(d.calls, "chat.tabs.open"), fn(c) { "\{settings::text(Some(c.params), "chat")} \{settings::text(Some(c.params), "tab")}" }).join("; ")
+    let want = if own { "\{sfdesk::tabs_key(cw_chat)} screen:[\"ws1/st1\",\"desktop\"]" } else { "" }
+    if beside != want { panic("\{at}: beside a chat [\{beside}], not [\{want}]") }
+    if chat_on_top("s-c1") != own || remote_on_top(of_machine.0) == own || (arc_id(of_machine.0) != "") != !own { panic("\{at}: the first at [\{d.stands(0)}], a tab of 远程's [\{arc_id(of_machine.0)}]") }
+    if d.fronted != [0] { panic("\{at}: to the front \{d.came()}") }
   }
 }
 
@@ -963,13 +957,11 @@ fn workspace_comes() -> Array[(String, Bool, (MenuDesk) -> Unit, (MenuDesk) -> U
       d.window(chat) |> ignore
       away(d)
     }, fn(d) { there(d, .Chat(chat), fn() { sfbase::chat_window_take_back(d.src, chat) |> ignore }) }),
-    ("a machine's screen of another asked in a chat's own window, the new 远程 on", false, fn(d) {
-      remote_workspace_set(d.t, d.src, true)
+    ("a machine's screen of another asked in a chat's own window", false, fn(d) {
       d.window(chat) |> ignore
       away(d)
     }, fn(d) { there(d, .Chat(chat), fn() { sfbase::open_page(of_machine.0) }) }),
-    ("a terminal of another brought back, the new 远程 on", false, fn(d) {
-      remote_workspace_set(d.t, d.src, true)
+    ("a terminal of another brought back", false, fn(d) {
       if !sfbase::open_window(of_machine.1) { panic("a terminal: no window of its own") }
       d.t.run_for(ui::move_most_ms)
       away(d)

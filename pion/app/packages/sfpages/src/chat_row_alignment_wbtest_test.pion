@@ -715,3 +715,203 @@ test "folders: archiving takes the last model slot without moving a long title o
     t.dispose()
   }
 }
+
+///|
+test "a Router's row says so after its title on the title's baseline, and its title is cut short before the word goes" {
+  for platform in [0, 2] {
+    for scale in [1.0, 1.3] {
+      sfbase::reset()
+      reset()
+      sf::set_words(sfbase::fill)
+      // (a thread of the same Slack workspace: its connect's mark at its end, nothing after its title)
+      let thread : sfbase::ChatItem = sfbase::ChatItem::{ ..sample_chat(0), title: "Amu", station_name: "Station", connect: true, origin_kind: "slack", origin_text: "Slack" }
+      let item = signals::signal(thread)
+      let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=200.0, platform=platform, loc="src/sfpages/chat_row_alignment_wbtest.mbt:900:17-900:95@stillfail")
+      t.set_font_scale(scale)
+      ui::set_view_app(fn(root) {
+        ui::set_tree_theme(sf::ui_theme_now)
+        let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_alignment_wbtest.mbt:904:40-904:56@stillfail") |> ignore }, loc="src/sfpages/chat_row_alignment_wbtest.mbt:904:23-904:69@stillfail")
+        let tips = sf::TipLayer::new(fn() { Some(popup) })
+        chat_row_node(root, sfbase::sample_source, tips, fn() { item.get() }, "agents", fn() { false }, sf::ListAt::Side, fn() { 0 }) |> ignore
+      })
+      t.draw()
+      let word = sf::t("web-main.chatMark.router")
+      let context = "platform \{platform}, scale \{dmath::format_double_shortest(scale)}"
+      let drawn = fn(text : String) { collections::arr_filter(t.words(), fn(v) { v.0 == text && v.5 > 0.5 }) }
+      if word != "Router" { panic("\{context}: the word is \{word}") }
+      if drawn(word).length() != 0 { panic("\{context}: a Slack thread says Router") }
+      let plain = drawn("Amu")
+      if plain.length() != 1 { panic("\{context}: the thread's title drawn \{plain.length()} times") }
+      // Its one chat every channel's messages come to: the same title where it stood, the word after it.
+      item.set(sfbase::ChatItem::{ ..thread, router: true })
+      t.run_for(ui::move_most_ms)
+      let titles = drawn("Amu")
+      let tags = drawn(word)
+      if titles.length() != 1 || tags.length() != 1 { panic("\{context}: title \{titles.length()}, word \{tags.length()}") }
+      let (title, tag) = (titles[0], tags[0])
+      if !((title.1 - plain[0].1).abs() < 0.5) { panic("\{context}: the title moved from \{dmath::format_double_shortest(plain[0].1)} to \{dmath::format_double_shortest(title.1)}") }
+      let gap = tag.1 - (title.1 + title.3)
+      if !(gap > 7.5 && gap < 8.5) { panic("\{context}: the word is \{dmath::format_double_shortest(gap)} after the title") }
+      let runs = t.text_runs()
+      let title_run = collections::arr_filter(runs, fn(r) { r.text == "Amu" })[0]
+      let tag_run = collections::arr_filter(runs, fn(r) { r.text == word })[0]
+      if !((title_run.base - tag_run.base).abs() < 0.05) { panic("\{context}: baselines \{dmath::format_double_shortest(title_run.base)} and \{dmath::format_double_shortest(tag_run.base)}") }
+      // A long title gives way first: the word stays whole, clear of the connect's mark at the row's end.
+      let long = "Amu 的全频道值守、周报汇总与待办跟进，以及每天早上的同步"
+      item.set(sfbase::ChatItem::{ ..thread, router: true, title: long })
+      t.run_for(ui::move_most_ms)
+      let kept = drawn(word)
+      if kept.length() != 1 { panic("\{context}: the word left a long title's line") }
+      let (mx, _, _, _) = t.get(.Image, label="Slack").rect
+      if !((kept[0].3 - tag.3).abs() < 0.5) { panic("\{context}: the word cut to \{dmath::format_double_shortest(kept[0].3)} of \{dmath::format_double_shortest(tag.3)}") }
+      if !(kept[0].1 + kept[0].3 <= mx + 0.5) { panic("\{context}: the word ends at \{dmath::format_double_shortest(kept[0].1 + kept[0].3)}, under the mark at \{dmath::format_double_shortest(mx)}") }
+    }
+  }
+}
+
+///|
+test "narrow 248px chat_row_node keeps icon-row text shrinking clear of trailing hover time after switching from decision" {
+  let was_comma = sf::comma_look_now()
+  let long_rest = "very-long-second-line-status-summary-that-must-shrink-and-ellipsize"
+  for comma in [false, true] {
+    sfbase::reset()
+    reset()
+    sf::set_words(sfbase::fill)
+    let base = sfbase::ChatItem::{
+      ..sample_chat(0),
+      title: "Narrow row",
+      ago: "5 minutes ago",
+      full: "5 minutes ago",
+      last: Option::None,
+    }
+    let decision = sfbase::ChatItem::{
+      ..base,
+      tone: "wait",
+      state_text: Some("待处理 · " + long_rest),
+      state_lead: "decision",
+      state_lead_text: "待处理",
+      state_rest: " · " + long_rest,
+    }
+    let icon_state = fn(lead : String, tone : String) {
+      sfbase::ChatItem::{
+        ..base,
+        tone: tone,
+        state_text: Some(long_rest),
+        state_lead: lead,
+        state_lead_text: "",
+        state_rest: long_rest,
+      }
+    }
+    let cur = signals::signal(decision)
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=248.0, h=200.0, platform=0, pointing=.Mouse, loc="src/sfpages/chat_row_alignment_wbtest_test.pion:806:13-806:134@stillfail")
+    sf::set_comma_look(comma)
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_alignment_wbtest_test.pion:810:36-810:52@stillfail") |> ignore }, loc="src/sfpages/chat_row_alignment_wbtest_test.pion:810:19-810:65@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      chat_row_node(root, sfbase::sample_source, tips, fn() { cur.get() }, "agents", fn() { false }, .Side, fn() { 0 }) |> ignore
+    })
+    t.draw()
+    if sf::comma_look_now() != comma {
+      sf::set_comma_look(was_comma)
+      panic("expected comma_look=\{comma}, got \{sf::comma_look_now()}")
+    }
+    // Hover to reveal trailing timestamp.
+    let (rx, ry, rw, rh) = t.get(.Link, label="Narrow row").rect
+    t.move_to(rx + rw / 2.0, ry + rh / 2.0)
+    t.run_for(sf::dur_ms)
+    let cases : Array[(String, sfbase::ChatItem)] = if comma {
+      [("need", icon_state("need", "alert")), ("archive", icon_state("archive", "")), ("wait", icon_state("wait", "busy")), ("watch", icon_state("watch", "busy"))]
+    } else {
+      [("need", icon_state("need", "alert")), ("archive", icon_state("archive", ""))]
+    }
+    for pair in cases {
+      let (name, item) = pair
+      cur.set(item)
+      t.frame()
+      let time_hit = collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "5 minutes ago" && w.5 > 0.5 })
+      if time_hit is Option::None {
+        sf::set_comma_look(was_comma)
+        panic("comma=\{comma} \{name}: trailing time not visible on hover")
+      }
+      let time_x = collections::opt_unwrap(time_hit).1
+      let text_hit = collections::arr_iter(t.text_runs()).find_first(fn(r) { r.text.starts_with("very-long-") })
+      if text_hit is Option::None {
+        sf::set_comma_look(was_comma)
+        panic("comma=\{comma} \{name}: icon-row text collapsed or missing")
+      }
+      let run = collections::opt_unwrap(text_hit)
+      let width = run.x1 - run.x0
+      if width <= 0.5 {
+        sf::set_comma_look(was_comma)
+        panic("comma=\{comma} \{name}: icon-row text collapsed to width \{dmath::format_double_shortest(width)}")
+      }
+      if run.x1 > time_x + 0.5 {
+        sf::set_comma_look(was_comma)
+        panic("comma=\{comma} \{name}: icon-row text right edge \{dmath::format_double_shortest(run.x1)} crosses trailing time at \{dmath::format_double_shortest(time_x)}")
+      }
+    }
+    t.dispose()
+  }
+  sf::set_comma_look(was_comma)
+}
+
+///|
+test "Comma chat_row_node hidden tone slot stays subscribed from initial empty tone and keeps title x exact on busy" {
+  let was_comma = sf::comma_look_now()
+  let measure_title_x = fn(start : sfbase::ChatItem, after : Option[sfbase::ChatItem], in_folder : Bool, top_pin : Bool) -> Double {
+    sfbase::reset()
+    reset()
+    sf::set_words(sfbase::fill)
+    let cur = signals::signal(start)
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=120.0, platform=2, loc="src/sfpages/chat_row_alignment_wbtest_test.pion:867:13-867:118@stillfail")
+    sf::set_comma_look(true)
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_alignment_wbtest_test.pion:871:36-871:52@stillfail") |> ignore }, loc="src/sfpages/chat_row_alignment_wbtest_test.pion:871:19-871:65@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      chat_row_node(root, sfbase::sample_source, tips, fn() { cur.get() }, "agents", fn() { false }, .Whole, fn() { 0 }, in_folder=fn() { in_folder }, top_pin=fn() { top_pin }) |> ignore
+    })
+    t.draw()
+    if !sf::comma_look_now() {
+      t.dispose()
+      sf::set_comma_look(was_comma)
+      panic("Comma look was not active")
+    }
+    let expected_title = match after {
+      Some(next) => {
+        cur.set(next)
+        t.frame()
+        next.title
+      }
+      Option::None => start.title
+    }
+    let hit = collections::arr_iter(t.words()).find_first(fn(w) { w.0 == expected_title && w.5 > 0.5 })
+    if hit is Option::None {
+      t.dispose()
+      sf::set_comma_look(was_comma)
+      panic("missing title '\{expected_title}'")
+    }
+    let x = collections::opt_unwrap(hit).1
+    t.dispose()
+    x
+  }
+  let mk = fn(sid : String, title : String, tone : String) {
+    sfbase::ChatItem::{ ..sample_chat(0), id: sid, session: sid, title: title, tone: tone, state_text: Option::None, decision_text: Option::None, last: Some("Preview") }
+  }
+  for cfg in [("pin", false, true), ("folder", true, false)] {
+    let (label, in_folder, top_pin) = cfg
+    let direct_x = measure_title_x(mk("c-busy", "Target", "busy"), Option::None, in_folder, top_pin)
+    let same_key_x = measure_title_x(mk("c-same", "Target", ""), Some(mk("c-same", "Target", "busy")), in_folder, top_pin)
+    let cross_key_x = measure_title_x(mk("c-empty", "Idle", ""), Some(mk("c-other", "Target", "busy")), in_folder, top_pin)
+    if (same_key_x - direct_x).abs() > 0.01 {
+      sf::set_comma_look(was_comma)
+      panic("\{label} same-key empty->busy title x=\{dmath::format_double_shortest(same_key_x)}, expected \{dmath::format_double_shortest(direct_x)}")
+    }
+    if (cross_key_x - direct_x).abs() > 0.01 {
+      sf::set_comma_look(was_comma)
+      panic("\{label} cross-key empty->busy title x=\{dmath::format_double_shortest(cross_key_x)}, expected \{dmath::format_double_shortest(direct_x)}")
+    }
+  }
+  sf::set_comma_look(was_comma)
+}

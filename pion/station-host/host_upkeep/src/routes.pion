@@ -294,9 +294,13 @@ fn UpkeepRoutes::dispatch(
       Ok(retire_preview(db,t,data,v.workspace,v.home,inv.accounts,inv.connects,inv.jobs)?.to_json())
     }
     Search(v,ask) => {
-      let until_ms = match base_codec::json_parse(ask) {
-        Ok(raw) => match search_budget_ms(raw) { Some(b) => Some(host_shim::now_ms()+b); None => None }
-        Err(_) => None
+      let (until_ms, exclude_subchats) = match base_codec::json_parse(ask) {
+        Ok(raw) => {
+          let budget = match search_budget_ms(raw) { Some(b) => Some(host_shim::now_ms()+b); None => None }
+          let ex = match base_codec::json_get(raw, "subchats") { Some(Bool(false)) => true; _ => false }
+          (budget, ex)
+        }
+        Err(_) => (None, false)
       }
       let parsed_ask = upkeep_routes_wire::SearchQuery::from_json(ask)?
       let asked = parsed_ask.kinds.unwrap_or([])
@@ -307,6 +311,8 @@ fn UpkeepRoutes::dispatch(
       let want_hist = asked.length() == 0 || asked.contains("history")
       let mut sidecar_db : Option[sql_db::Db] = None
       let mut jobs_sidecar_db : Option[sql_db::Db] = None
+      let mut acq_jobs_dv : Option[Int64] = None
+      let mut acq_jobs_crc = ""
       let mut history_sidecar_reader : Option[builders_search::HistorySegmentReader] = None
       let mut expected_main_file_id : Option[String] = None
       let mut acq_needs_build = false
@@ -328,6 +334,8 @@ fn UpkeepRoutes::dispatch(
             }
             if want_job {
               jobs_sidecar_db = rc.acquire_jobs_sidecar(data)
+              acq_jobs_dv = rc.jobs_sidecar_expected_dv()
+              acq_jobs_crc = rc.jobs_sidecar_seal_crc()
               acq_jobs_needs_build = rc.jobs_sidecar_needs_build()
             }
             if want_hist {
@@ -346,8 +354,11 @@ fn UpkeepRoutes::dispatch(
         parsed_ask,
         self.search,
         until_ms=until_ms,
+        exclude_subchats~,
         sidecar_db=sidecar_db,
         jobs_sidecar_db=jobs_sidecar_db,
+        jobs_sidecar_expected_dv=acq_jobs_dv,
+        jobs_sidecar_expected_meta_crc=acq_jobs_crc,
         history_sidecar_reader=history_sidecar_reader,
         world=Some(w),
         expected_main_file_id=expected_main_file_id,
@@ -359,10 +370,11 @@ fn UpkeepRoutes::dispatch(
           None => ()
         }
       }
-      let (_, _, _, jobs_t_needs_build, jobs_t_invalidate) = q_obs.jobs_sidecar_telem
+      let (jobs_t_idx_status, _, _, jobs_t_needs_build, jobs_t_invalidate) = q_obs.jobs_sidecar_telem
       if jobs_t_invalidate {
+        let evict = jobs_t_idx_status == "fallback:corrupt_sidecar"
         match read_conn {
-          Some(rc) => rc.invalidate_jobs_sidecar(evict_verified=true)
+          Some(rc) => rc.invalidate_jobs_sidecar(evict_verified=evict)
           None => ()
         }
       }

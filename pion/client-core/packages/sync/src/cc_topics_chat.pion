@@ -276,18 +276,13 @@ fn ClientCore::answer_chat_topic_made(
   self.attention_asked = Map::new()
   // (timed by its parts as `views.ts` times it, `chat.make` whole: a chat's opening says them, `stillfail.ms.*`)
   let make_from = self.spent_begin()
-  if for_sub && !page_read && self.chat_page_reads.deps.reading.is_none() {
-    if let Some(ev) = self.try_chat_older_incremental(id, topic, host) {
-      self.spent_end("chat.make", make_from)
-      return Some(ev)
-    }
-  }
-  let projection = ChatProjection::{ for_sub, page: None, raw_jobs: Map::new(), thread_times: (None, None) }
+  let older_fg_from = if for_sub && !page_read && self.chat_page_reads.deps.reading.is_none() { self.fg_step_from() } else { -1L }
+  let projection = ChatProjection::{ for_sub, page: None, raw_jobs: Map::new(), thread_times: (None, None), older_outcomes: [] }
   let made = self.answer_chat_view(id, topic, host, projection=projection, attend_session=attend_session, read_parent=read_parent, page_read=page_read)
   self.spent_end("chat.make", make_from)
   let asked = self.attention_asked
   self.attention_asked = Map::new()
-  match made {
+  let out = match made {
     Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(v0))) => {
       let tabs_from = self.spent_begin()
       let tabbed = if page_read {
@@ -309,11 +304,15 @@ fn ClientCore::answer_chat_topic_made(
         thread_times=projection.thread_times,
       )
       self.spent_end("chat.shape", shape_from)
-      if let Some((pg, _, _)) = projection.page { self.save_older_prepend_frame(pg, topic, host, shaped) }
       Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(shaped)))
     }
     other => other
   }
+  for outcome in projection.older_outcomes {
+    self.spent_add(older_spent_key(outcome), 1L)
+    if older_fg_from >= 0L { self.fg_step_end("older", outcome, older_fg_from) }
+  }
+  out
 }
 
 // with_chat_tabs needs real job IDs for open tabs and for canReopen.
@@ -337,7 +336,7 @@ fn ClientCore::answer_chat_view(
   id : Int64,
   topic : protocol::Topic,
   host : TopicHost,
-  projection : ChatProjection = ChatProjection::{ for_sub: true, page: None, raw_jobs: Map::new(), thread_times: (None, None) },
+  projection : ChatProjection = ChatProjection::{ for_sub: true, page: None, raw_jobs: Map::new(), thread_times: (None, None), older_outcomes: [] },
   attend_session : Option[String] = None,
   read_parent : Option[ChatOpenReadParent] = None,
   page_read : Bool = false,
@@ -355,67 +354,27 @@ fn ClientCore::answer_chat_view(
   let sess_opt = match topic.param_str("session") { Some(s) if s.length() > 0 => Some(s); _ => topic.param_nonempty_str("key") }
   let chat_id_opt = topic.param_nonempty_str("chatId")
   if th_i64_opt.is_none() && sess_opt.is_none() && chat_id_opt.is_none() { return self.chat_wait_event(id, "no_selector") }
-  // R23b P1-2 + R24 P1-3: verify explicit chatId against chat(station, id) before session fallback; rebind moved chats.
-  let (th_i64_opt, explicit_id_verified, st, chat_id_opt) = match self.resolve_explicit_chat_id_thread(st, chat_id_opt, th_i64_opt, sess_opt) {
-    ExplicitChatIdCheck::Verified(rth) => (Some(rth), true, st, chat_id_opt)
-    ExplicitChatIdCheck::Moved(dst, dth, next_cid) => (dth, false, dst, next_cid)
-    ExplicitChatIdCheck::Mismatch(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "chat_selector_mismatch", message: msg }))
-    ExplicitChatIdCheck::Missing if th_i64_opt.is_none() => return self.chat_wait_event(id, if !self.can_read_station(st) { "station_unreadable" } else { "chat_id_missing" })
-    _ => (th_i64_opt, false, st, chat_id_opt)
+  let raw_cache_allowed = projection.for_sub && !page_read && self.chat_page_reads.deps.reading.is_none()
+  let prev_raw : Option[OlderRawCache] = if !raw_cache_allowed { None } else { self.lookup_older_raw_cache(id, orig_st, th_i64_opt) }
+  let orig_th_i64_opt = th_i64_opt
+  let orig_chat_id_opt = chat_id_opt
+  let orig_ws = self.membership.station_workspace(orig_st, fallback_ws=self.workspace)
+  let orig_auth_gen = self.auth.workspace_auth_gen(orig_ws)
+  let tgt = match self.resolve_older_raw_target(id, topic, orig_st, orig_th_i64_opt, sess_opt, orig_chat_id_opt, prev_raw, orig_auth_gen, host, projection) {
+    OlderRawTargetStep::Return(ev) => return ev
+    OlderRawTargetStep::Ready(t) => t
   }
-  if let Some(th64) = th_i64_opt {
-    if th64 > 2147483647L || th64 < -2147483648L {
-      if !explicit_id_verified { if let Some(sk) = sess_opt { if self.lookup_thread_for_session_i64(st, sk) is Some(bth) && bth != th64 { return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "chat_selector_mismatch", message: "session belongs to a different thread" })) } } }
-      if !self.can_read_station(st) { return self.chat_wait_event(id, "station_unreadable") }
-      let (dst, dth) = self.resolve_wide_moved_target_i64(st, th64, sess_opt)
-      if dth <= 0L { return self.chat_wait_event(id, "dest_thread_missing") }
-      if !self.page_station_open(dst, None) { return self.chat_wait_event(id, "dest_station_unreadable") }
-      self.page_read_target_i64(dst, Some(dth), sess_opt)
-      self.note_chat_sub_target_i64(id, dst, Some(dth))
-      if !self.page_chat_confirmed_i64(dst, Some(dth)) { return self.chat_wait_event(id, "chat_unconfirmed") }
-      let wrows = { let w = self.requested_chat_rows(dst, None, sess_opt); if w > 0 { w } else { CHAT_PAGE } }
-      return self.project_i64_chat_in_view(id, orig_st, dst, dth, sess_opt, host, projection, wrows, None, true, chat_id=chat_id_opt)
-    }
-  }
-  let th_opt = match th_i64_opt { Some(n) => Some(n.to_int()); None => None }
-  match (th_opt, sess_opt) {
-    (None, Some(key)) if key.starts_with("new:") => return self.answer_pending_chat_topic(id, topic, st, key, host, projection)
-    _ => ()
-  }
-  let (moved_db, moved_guard, moved_ok) = self.moved_read_guard()
-  let misses : Array[Bool] = []
-  let (final_st, final_th, final_sess) = if explicit_id_verified {
-    let (dst, dth, ds) = self.resolve_moved_chat_target_with_miss(st, th_opt, None, Some(misses))
-    (dst, dth, if dst == st { sess_opt } else { ds })
-  } else {
-    match self.resolve_consistent_chat_target_with_miss(st, th_opt, sess_opt, Some(misses)) {
-      Ok(t) => t
-      Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "chat_selector_mismatch", message: msg }))
-    }
-  }
-  self.page_read_target(final_st, final_th, final_sess)
-  if !self.can_read_station(st) { return self.chat_wait_event(id, "station_unreadable") }
-  if !self.page_station_open(final_st, final_th) { return self.chat_wait_event(id, "dest_station_unreadable") }
-  let eff_th = match final_th {
-    Some(t) => Some(t)
-    None => match final_sess {
-      Some(sk) => match self.lookup_thread_for_session_i64(final_st, sk) {
-        Some(th64) if th64 > 2147483647L || th64 < -2147483648L => {
-          self.page_read_target_i64(final_st, Some(th64), final_sess)
-          self.note_chat_sub_target_i64(id, final_st, Some(th64))
-          if !self.page_chat_confirmed_i64(final_st, Some(th64)) { return self.chat_wait_event(id, "chat_unconfirmed") }
-          let wrows = { let w = self.requested_chat_rows(final_st, None, final_sess); if w > 0 { w } else { CHAT_PAGE } }
-          return self.project_i64_chat_in_view(id, orig_st, final_st, th64, final_sess, host, projection, wrows, None, true, chat_id=chat_id_opt)
-        }
-        Some(th64) => Some(th64.to_int())
-        None => None
-      }
-      None => None
-    }
-  }
-  self.page_read_target(final_st, eff_th, final_sess)
-  self.note_chat_sub_target(id, final_st, eff_th)
-  if !self.page_chat_confirmed(final_st, eff_th) { return self.chat_wait_event(id, "chat_unconfirmed") }
+  let target_hit = tgt.target_hit
+  let target_guard = tgt.target_guard
+  let target_guard_ok = tgt.target_guard_ok
+  let explicit_id_verified = tgt.explicit_id_verified
+  let st = tgt.st
+  let final_st = tgt.final_st
+  let final_sess = tgt.final_sess
+  let eff_th = tgt.eff_th
+  let chat_id_opt = tgt.chat_id_opt
+  let moved_proved_none = tgt.moved_proved_none
+  let th_opt = match orig_th_i64_opt { Some(n) => Some(n.to_int()); None => None }
   match (eff_th, final_sess) {
     (None, Some(key)) => {
       match self.transcripts.detail_refused.get(tk(final_st, key)) {
@@ -435,6 +394,7 @@ fn ClientCore::answer_chat_view(
   let online = self.chat_online(host, final_st)
   let usable = self.station_link_usable(final_st, host_link_up(host, final_st))
   if self.uncached_session_chat_waits(final_st, eff_th, final_sess, online, usable, projection.for_sub) {
+    if raw_cache_allowed { if let Some(th) = eff_th { if let Some(pg) = self.chat_pages.get(chat_page_key(final_st, th)) { self.resolve_older_outcomes(pg, projection.older_outcomes, "miss_early") } } }
     return self.chat_wait_event(id, "session_uncached")
   }
   let window = self.chat_sub_window(id, final_st, eff_th, final_sess)
@@ -442,12 +402,22 @@ fn ClientCore::answer_chat_view(
   let sync_from = self.spent_begin()
   // (what its steps read once and hand on: its thread's record and chat row, `cc_chat_open_held.pion`)
   let held = ChatOpenHeld::new()
+  if target_hit {
+    if let Some(c) = prev_raw {
+      if let Some(tr) = c.held_thread { held.thread.push(tr) }
+      if let Some(tc) = c.held_chat { held.chat.push(tc) }
+      if let Some(ac) = c.held_active { held.active.push(ac) }
+    }
+  }
   let waits = match eff_th {
     Some(th) => self.prepare_chat_open_sync(id, final_st, th, usable, window.weighted, projection.for_sub, read_parent=read_parent, held=Some(held), window_rows=window.rows, shown_online=online)
     None => None
   }
   self.spent_end("chat.sync", sync_from)
-  if waits is Some(wait_ev) { return Some(wait_ev) }
+  if waits is Some(wait_ev) {
+    if raw_cache_allowed { if let Some(th) = eff_th { if let Some(pg) = self.chat_pages.get(chat_page_key(final_st, th)) { self.resolve_older_outcomes(pg, projection.older_outcomes, "miss_early") } } }
+    return Some(wait_ev)
+  }
   let page = match eff_th {
     Some(th) => self.open_chat_page(final_st, th, window.weighted, held=Some(held), window_rows=window.rows)
     None => ChatPage::new(window.weighted)
@@ -467,6 +437,7 @@ fn ClientCore::answer_chat_view(
         let mut has_wide_n = false
         for q in raw64 { if q.0 > 2147483647L || q.0 < -2147483648L { has_wide_n = true; break } }
         if has_wide_n {
+          if raw_cache_allowed { self.resolve_older_outcomes(page, projection.older_outcomes, "miss_early") }
           return self.project_i64_chat_in_view(id, orig_st, final_st, th.to_int64(), final_sess, host, projection, window.rows, Some(raw64), false, chat_id=chat_id_opt)
         }
       }
@@ -479,12 +450,26 @@ fn ClientCore::answer_chat_view(
   }
   let entries = match read {
     Some(sql::SqlResult::Ok(raw)) => Some(raw)
-    Some(sql::SqlResult::Err(e)) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    Some(sql::SqlResult::Err(e)) => {
+      if raw_cache_allowed { self.resolve_older_outcomes(page, projection.older_outcomes, "miss_early") }
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
     None => None
   }
   let edits_past = self.page_edits_past(page, final_st, eff_th, entries)
+  let (refused_held, refusal_freed) = self.chat_refusals(final_st, eff_th)
   let overview_from = self.spent_begin()
-  let part = self.chat_overview(final_st)
+  let raw_inputs = match self.load_older_raw_inputs(raw_cache_allowed, prev_raw, final_st, eff_th, outbox_force_fresh=refusal_freed || refused_held.is_some()) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => {
+      self.resolve_older_outcomes(page, projection.older_outcomes, "miss_project_err")
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
+  }
+  let part = match raw_inputs.raw_overview {
+    Some(v) => self.puts_overview_shown(final_st, v, whole=true, connects=false)
+    None => base_codec::Json::Null
+  }
   if self.chat_page_reads.deps.reading.is_some() {
     self.page_overview_read(final_st, part, ["slackUsers", "connects", "features", "move"])
   }
@@ -519,16 +504,13 @@ fn ClientCore::answer_chat_view(
   }
   let station_name = if online { "" } else { self.chat_station_name(final_st) }
   self.spent_end("chat.project.reads", reads_from)
-  let (refused_held, refusal_freed) = self.chat_refusals(final_st, eff_th)
-  // A dual selector must have missed both lookups. None alone also describes
-  // a cycle, an access check stopping the walk or an ignored SQL error.
-  let moved_proved_none = misses.length() == (if th_opt.is_some() && sess_opt.is_some() { 2 } else { 1 }) &&
-  st == final_st && th_opt == eff_th && sess_opt == final_sess && moved_ok && physical_equal(moved_db, self.db) && moved_guard.is_current(self.db)
   let compact = topic.param_bool("compact") == Some(true)
   let compact_view = compact && !self.chat_tabs_has_service(st + ":" + match topic.param_num("thread") {
     Some(n) => views::pk_num_text(n)
     None => sess_opt.unwrap_or("")
   })
+  let chat_meta_state : Array[(Option[base_codec::Json], Bool, Bool)] = []
+  let cached_meta = if target_hit { prev_raw } else { None }
   let projected = views::project_chat_by_params(
     self.db,
     final_st,
@@ -544,7 +526,10 @@ fn ClientCore::answer_chat_view(
     page_entries=entries,
     edits_past~,
     message_memo=Some(page.messages),
-    settle=Some(fn(st : String, th : Int, result : views::SettledOutbox) -> sql::SqlResult[Unit] { settlements.push((st, th, result)); sql::SqlResult::Ok(()) }),
+    settle=Some(fn(st : String, th : Int, result : views::SettledOutbox) -> sql::SqlResult[Unit] {
+      if st == final_st && eff_th == Some(th) { settlements.push((st, th, result)) }
+      sql::SqlResult::Ok(())
+    }),
     refused_keys=refused_held,
     newer=page.last.is_some() || page.has_gap,
     at=page.at,
@@ -553,10 +538,11 @@ fn ClientCore::answer_chat_view(
     lang=host.lang,
     online=online,
     station_name=station_name,
+    chat_meta=match cached_meta { Some(c) => c.chat_meta; None => None },
     notices=Some(notices),
     reads=reads,
     out_chat_row=Some(shown_row),
-    out_listed=if st == final_st && th_opt == eff_th && sess_opt.is_none() { Some(listed_rows) } else { None },
+    out_listed=if !target_hit && st == final_st && th_opt == eff_th && sess_opt.is_none() { Some(listed_rows) } else { None },
     out_thread_read=Some(thread_read_cell),
     held_thread=held.last_thread(),
     out_thread=Some(held.thread),
@@ -566,6 +552,11 @@ fn ClientCore::answer_chat_view(
     out_handoff=Some(handoff_cell),
     out_quota_superseded=Some(quota_superseded_cell),
     chat_id=chat_id_opt,
+    archived_row=match cached_meta { Some(c) => c.archived_row; None => false },
+    suppress_chat_id=match cached_meta { Some(c) => c.suppress_chat_id; None => false },
+    out_chat_meta_state=if target_hit { None } else { Some(chat_meta_state) },
+    outbox_override=raw_inputs.outbox_override,
+    changing_override=raw_inputs.changing_override,
   )
   self.spent_end("chat.project", project_from)
   // (the Markdown it read itself, apart from what its parts read: each told once, `ms.chat.project_rest` without both)
@@ -585,9 +576,14 @@ fn ClientCore::answer_chat_view(
         if usable && row is Some(r) { self.chat_card_mend(final_st, th, page, j0, r) }
       }
       // (what its agents said elsewhere put under the messages they followed, the viewer's close together: `drawn`)
+      if target_hit {
+        if let Some(c) = prev_raw { for lr in c.listed_rows { listed_rows.push(lr) } }
+      }
       let listed = if listed_rows.length() == 1 { Some(listed_rows[0]) } else { None }
       let first_items : Array[base_codec::Json] = []
-      for f in self.first_sends_for_chat(final_st, eff_th, final_sess, listed~, held=Some(held)) {
+      let cached_first_keys = match (target_hit, prev_raw) { (true, Some(c)) => c.first_keys; _ => None }
+      let out_fkeys : Array[FirstKeysCache] = []
+      for f in self.first_sends_for_chat(final_st, eff_th, final_sess, listed~, held=Some(held), cached_first_keys~, out_first_keys=if target_hit { None } else { Some(out_fkeys) }) {
         for m in f.queue { first_items.push(m) }
       }
       let with_first = if first_items.length() == 0 { j0 } else {
@@ -659,8 +655,10 @@ fn ClientCore::answer_chat_view(
         _ => station_styled
       }
       for pending in settlements {
-        // A failed write leaves the FIFO and its disk row for the next draw.
-        let _ = self.settle_chat_outbox(pending.0, pending.1, pending.2, memo=Some(page.messages))
+        if pending.0 == final_st && eff_th == Some(pending.1) {
+          // A failed write leaves the FIFO and its disk row for the next draw.
+          let _ = self.settle_chat_outbox(pending.0, pending.1, pending.2, memo=Some(page.messages))
+        }
       }
       if refusal_freed && eff_th is Some(th) { self.local_outbox.pump_thread(self.rt, final_st, th) }
       self.spent_end("chat.attend", attend_from)
@@ -674,13 +672,16 @@ fn ClientCore::answer_chat_view(
       if projection.for_sub && eff_th is Some(th) {
         self.set_chat_answer_flags(page, final_st, row, shown, match held.last_thread() { Some(tr) => tr.rec; None => None }, compact)
         projection.page = Some((page, final_st, th))
-        if !page_read && self.chat_page_reads.deps.reading.is_none() && entries is Some(raw) && orig_st == final_st && th_opt == Some(th) && sess_opt.is_none() {
-          page.pending_frame_meta = Some(self.make_chat_frame_meta(page, final_st, th, online, compact, raw, edits_past, held.last_thread(), row, part, known_read, j0.elsewhere.items.length() > 0, first_items.length() > 0))
+        if raw_cache_allowed {
+          self.save_older_raw_cache(page, projection.older_outcomes, prev_raw, orig_st, final_st, orig_th_i64_opt, th, sess_opt, final_sess, orig_chat_id_opt, chat_id_opt, explicit_id_verified, moved_proved_none, orig_auth_gen, target_hit, target_guard, target_guard_ok, held, listed_rows, chat_meta_state, cached_first_keys, out_fkeys, first_items.length(), raw_inputs)
         }
       }
       return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Chat(shown)))
     }
-    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    sql::SqlResult::Err(e) => {
+      if raw_cache_allowed { self.resolve_older_outcomes(page, projection.older_outcomes, "miss_project_err") }
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+    }
   }
 }
 
@@ -861,6 +862,7 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
         }
       }
     },
+    members,
     elsewhere: views::no_elsewhere,
     viewer_id: "",
     failure_dismissed: None,
@@ -1087,7 +1089,7 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
     filters_cache=Some(self.rows_memo.archive_filters), mine_only=made_of.mine_only, own=self.archive_shown.kept, query=q, limit=lim, window_topic=protocol::topic_key(topic),
     offset_at=fn(at : Int64) -> Int { match self.utc_offset_at { Some(f) => f(at); None => self.utc_offset_min } },
     lang=self.lang, errors=errors,
-    archive_reading=fn(st : String) -> Bool { match self.archives.get(st) { Some(slot) => slot.reading; None => false } },
+    archive_reading=fn(st : String) -> Bool { match self.archives.get(st) { Some(slot) => slot.shown_reading(); None => false } },
     may_read=fn(st) { self.archive_rows_confirmed(st) && self.archive_listed(st) },
     hits_of=fn(st) { match hits.get(st) { Some(h) => h; None => Some(Map::new()) } },
     excerpt_of=archive_excerpt,

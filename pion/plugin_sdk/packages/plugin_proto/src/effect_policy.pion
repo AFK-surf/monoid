@@ -729,13 +729,13 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
     }
     Effect::EmitConnectEvent(_, ev) => {
       if c != OpClass::Connect || !connect_v2(m) {
-        return Err(policy_err("effect_forbidden", "connect_event requires a `v1alpha2` connect plugin"))
+        return Err(policy_err("effect_forbidden", "connect_event requires a `v1alpha2` or `v1.0` connect plugin"))
       }
       check_connect_event(m, ev)
     }
     Effect::ConnectHttp(_, req) => {
       if c != OpClass::Connect || !connect_v2(m) {
-        return Err(policy_err("effect_forbidden", "connect_http requires a `v1alpha2` connect plugin"))
+        return Err(policy_err("effect_forbidden", "connect_http requires a `v1alpha2` or `v1.0` connect plugin"))
       }
       if req.timeout_ms < 0L || req.timeout_ms > MAX_CONNECT_HTTP_TIMEOUT_MS {
         return Err(policy_err("http_timeout", "connect_http timeoutMs must be 0.." + MAX_CONNECT_HTTP_TIMEOUT_MS.to_string()))
@@ -831,6 +831,11 @@ fn has_chat_list_view(m : Manifest) -> Bool {
     }
   }
   false
+}
+
+fn chat_list_v1alpha2(m : Manifest) -> Bool {
+  has_chat_list_view(m) &&
+  api_version_cmp(api_version_of(m, "views.chat_list"), SurfaceApiVersion::{ major: 1L, minor: 0L, stage: ApiStage::Alpha, pre: 2L }) >= 0
 }
 
 /// Whether `action` mutates workspace or chat state (every action except read-only `chat.open`).
@@ -929,10 +934,71 @@ fn check_ui_query(m : Manifest, query : Json) -> Result[Unit, PolicyError] {
         }
         _ => return Err(policy_err("ui_query", "ui_query `untilMs` must be a non-negative integer"))
       }
+    } else if k == "timeOverlap" && chat_list_v1alpha2(m) {
+      match fv {
+        Json::Bool(_) => ()
+        _ => return Err(policy_err("ui_query", "ui_query `timeOverlap` must be a boolean"))
+      }
+    } else if k == "mine" && chat_list_v1alpha2(m) {
+      match fv {
+        Json::Bool(_) => ()
+        _ => return Err(policy_err("ui_query", "ui_query `mine` must be a boolean"))
+      }
+    } else if k == "needsHuman" && chat_list_v1alpha2(m) {
+      match fv {
+        Json::Bool(_) => ()
+        _ => return Err(policy_err("ui_query", "ui_query `needsHuman` must be a boolean"))
+      }
+    } else if k == "activeOnly" && chat_list_v1alpha2(m) {
+      match fv {
+        Json::Bool(_) => ()
+        _ => return Err(policy_err("ui_query", "ui_query `activeOnly` must be a boolean"))
+      }
+    } else if k == "decider" && chat_list_v1alpha2(m) {
+      match fv {
+        Json::Str(s) if s == "me" || s == "others" => ()
+        _ => return Err(policy_err("ui_query", "ui_query `decider` must be me|others"))
+      }
+    } else if k == "people" && chat_list_v1alpha2(m) {
+      match fv {
+        Json::Arr(xs) if xs.length() > 0 && xs.length() <= 16 => {
+          for x in xs {
+            match x {
+              Json::Str(p) if p.length() > 0 => ()
+              _ => return Err(policy_err("ui_query", "ui_query `people` entries must be non-empty strings"))
+            }
+          }
+        }
+        _ => return Err(policy_err("ui_query", "ui_query `people` must be a non-empty array of at most 16 strings"))
+      }
+    } else if k == "states" && chat_list_v1alpha2(m) {
+      match fv {
+        Json::Arr(xs) if xs.length() > 0 && xs.length() <= 8 => {
+          for x in xs {
+            match x {
+              Json::Str(s) if s == "need_human" || s == "working" || s == "waiting" || s == "watching" || s == "done" => ()
+              _ => return Err(policy_err("ui_query", "ui_query `states` entries must be need_human|working|waiting|watching|done"))
+            }
+          }
+        }
+        _ => return Err(policy_err("ui_query", "ui_query `states` must be a non-empty array of at most 8 strings"))
+      }
+    } else if k == "stations" && chat_list_v1alpha2(m) {
+      match fv {
+        Json::Arr(xs) if xs.length() > 0 && xs.length() <= 16 => {
+          for x in xs {
+            match x {
+              Json::Str(s) if s.length() > 0 => ()
+              _ => return Err(policy_err("ui_query", "ui_query `stations` entries must be non-empty strings"))
+            }
+          }
+        }
+        _ => return Err(policy_err("ui_query", "ui_query `stations` must be a non-empty array of at most 16 strings"))
+      }
     } else if k == "sort" {
       match fv {
-        Json::Str(s) if s == "active" || s == "created" => ()
-        _ => return Err(policy_err("ui_query", "ui_query `sort` must be active|created"))
+        Json::Str(s) if s == "active" || s == "created" || ((s == "created_asc" || s == "active_asc") && chat_list_v1alpha2(m)) => ()
+        _ => return Err(policy_err("ui_query", "ui_query `sort` must be active|created" + (if chat_list_v1alpha2(m) { "|created_asc|active_asc" } else { "" })))
       }
     } else if k == "limit" {
       match fv {

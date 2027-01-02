@@ -145,6 +145,10 @@ fn android_frames_with_drain(w : World, video : SocketStream, control : SocketSt
     access: None,
     made: Some(ScreenMade::new("scrcpy")),
     next,input:fn(_mac : base_codec::Json,_linux : base_codec::Json,doc : base_codec::Json) -> Result[Unit,String] {
+      // (a finger's lift needs the picture's size: one held from before it cannot be sent yet, and is kept, not lost)
+      if screen_input_is_release(doc) && tab_string(doc,"t") == "pointer" && (decoder.width <= 0 || decoder.height <= 0) {
+        return Err("the Android screen has shown no picture yet, so a held touch's release was not sent")
+      }
       match send(doc) {
         Ok(_) => Ok(())
         Err(e) => Err(fail(e))

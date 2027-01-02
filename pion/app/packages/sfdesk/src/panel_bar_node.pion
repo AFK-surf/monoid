@@ -5,6 +5,7 @@ import "paint"
 import "settings"
 import "sf"
 import "sfbase"
+import "sfpages"
 import "signals"
 import "ui"
 import "view"
@@ -39,12 +40,14 @@ fn side_mark_of(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
       "screen" => {
         let card = src.topic("screenCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("screen", codec::Json::String(screen))]; collections::ordered_map_from_array(pairs) })).get().value
         let (sk, st) = match sfbase::screen_card_view_of(card) { Some(c) => (c.kind, c.title); Option::None => ("", "") }
-        if sk == "browser" || screen.starts_with("browser:") {
-          "color:chrome"
-        } else if sk == "simulator" || sfbase::screen_is_mobile_id(screen) {
-          sfbase::remote_color_icon(screen, title=st)
-        } else {
-          "color:monitor"
+        match station_screen_kind(sk, screen) {
+          ScreenTabKind::Browser => "color:chrome"
+          ScreenTabKind::Android => sfbase::remote_color_icon(screen, title=st)
+          ScreenTabKind::Simulator => {
+            let icon = sfbase::remote_color_icon(screen, title=st)
+            if icon == "color:monitor" || icon == "color:chrome" { "color:smartphone-island" } else { icon }
+          }
+          ScreenTabKind::Desktop => "color:monitor"
         }
       }
       _ => "color:monitor"
@@ -565,6 +568,8 @@ fn side_mode_menu_open(src : sfbase::Source, r : sfbase::ChatRef, view : () -> O
     let add_tab = fn(label : String, icon : String, tab : String) {
       let is_open = open_tabs.contains(tab)
       out.push((Some(sf::menu_item_of(label, icon=icon, fn() {
+        // (the files' left in another folder: back in what the chat's agents work in)
+        if tab == "files" { files_to_work(src, r) |> ignore }
         if is_open {
           side_front_pressed(src, r, tab)
         } else {
@@ -576,7 +581,7 @@ fn side_mode_menu_open(src : sfbase::Source, r : sfbase::ChatRef, view : () -> O
     out.push((Some(sf::menu_item_of(sf::t("web-main.switcher.group.chat"), heading=true, fn() { })), ""))
     // (none where this device only reads the workspace: sfbase's workspace_view_only)
     if !signals::untracked(fn() { sfbase::view_only_at(r.station) }) {
-      add_tab(sf::t("web-pages.chat.files"), "folder", "files")
+      add_tab(signals::untracked(fn() { sfpages::chat_files_said(src, r) }), "folder", "files")
     }
     if sfbase::jobs_allowed_at(r.station) {
       add_tab(sf::t("web-pages.chat.jobs"), "boxes", "jobs")
@@ -621,7 +626,7 @@ fn side_mode_menu_open(src : sfbase::Source, r : sfbase::ChatRef, view : () -> O
             let stab = station_tab_key("screen", th_st, screen=sid)
             let is_open = open_tabs.contains(stab)
             out.push((Some(sf::menu_item_of(sfbase::chat_screen_label(s), icon=sfbase::chat_screen_icon(s), fn() {
-              station_page_beside(src, r, sfbase::Page::Screen(sfbase::ScreenAt::{ station: th_st, screen: sid, title: title, until_gone: false }))
+              station_page_beside(src, r, sfbase::Page::Screen(sfbase::ScreenAt::{ station: th_st, screen: sid, title: sfbase::screen_explicit_title(sid, title), until_gone: false }))
               |> ignore
             }),), if is_open { open_hint } else { "" }))
           }

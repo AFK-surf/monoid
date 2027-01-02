@@ -58,7 +58,8 @@ pub struct LoginStep {
 /// is the room, 560 at most), `marked` (the one a link pointed to: its ground the accent, faint), its title and, where
 /// it may be cancelled here (`cancel`: whether it is being cancelled, and what cancels it), 取消 as the × in its corner
 /// beside it; then `body` (what it shows now) in the card. Under an agent's message in Comma's look it is a card that
-/// waits, as wide as the others there, what cancels it said in words at its foot's end (login_foot_node).
+/// waits, as wide as the others there, what cancels it said in words at its foot's end (login_foot_node), what is lent to
+/// such a card (sf::ask_foot_lent) under that.
 
 pub fn login_step_card_node(parent : view::View, title : () -> String, body : (view::View) -> Unit, in_sheet? : Bool, glass? : Bool, marked? : Bool, cancel? : (() -> Bool, () -> Unit), loc~ : String = "") -> Unit {
   let in_sheet = match in_sheet { Some(v) => v, None => false }
@@ -117,6 +118,7 @@ pub fn login_step_card_node(parent : view::View, title : () -> String, body : (v
         card.lends(lc_way_out_lent, cancel) |> ignore
       }
       body(card)
+      if waits && card.lent(sf::ask_foot_lent) is Some(foot) { foot(card, lc_waits_in.px()) }
     }, loc="src/sfbase/login_step_card_node.pion@stillfail")
     |> ignore
   }, loc="src/sfbase/login_step_card_node.pion@stillfail")
@@ -447,9 +449,10 @@ pub fn login_paste_node(x : view::View, said : () -> Array[LoginSaid], step : ()
 ///|
 /// A step left of something under an agent's message, as a login's card looks (its ground, its title, a line under it
 /// where there is one), as each says it now: the whole card the way to it (`go`) with a › in its corner where a login's
-/// × is; none to go by, the card alone, taking no press. Quiet as the cards beside it are, no button of its own.
+/// × is; none to go by, the card alone, taking no press. Quiet as the cards beside it are, no button of its own. Comma's
+/// look: laid out as a login's card that waits. `foot`: what it says and offers last (sf::ask_foot_lent's).
 
-pub fn step_card_node(v : view::View, title : () -> String, line : () -> String, go : () -> Option[() -> Unit], loc~ : String = "") -> Unit {
+pub fn step_card_node(v : view::View, title : () -> String, line : () -> String, go : () -> Option[() -> Unit], foot? : (view::View, Double) -> Unit, loc~ : String = "") -> Unit {
   v.box(made_for=loc, fn(room) {
     sf::style_node(room, fn() { login_room }, loc="src/sfbase/login_step_card_node.pion@stillfail")
     let goes = fn() { go() is Some(_) }
@@ -460,17 +463,28 @@ pub fn step_card_node(v : view::View, title : () -> String, line : () -> String,
         Option::None => ()
       }
     }, across=.Start, fn(card, _) {
-      sf::style_node(card, fn() { if goes() && sf::lit_node(card) { lc_card_step_glass_lit() } else { login_card_glass() } }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+      let comma = sf::comma_look_now()
+      sf::style_node(card, fn() {
+        match (comma, goes() && sf::lit_node(card)) {
+          (true, true) => lc_waits_lit
+          (true, false) => lc_waits
+          (false, true) => lc_card_step_glass_lit()
+          (false, false) => login_card_glass()
+        }
+      }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+      if comma {
+        card.min_width(.Is(Some(lc_card_least)), within=true, loc="src/sfbase/login_step_card_node.pion@stillfail").max_width(.Is(Some(ask_card_most)), within=true, loc="src/sfbase/login_step_card_node.pion@stillfail").lends(lc_way_out_lent, Option::None) |> ignore
+      }
       sf::ask_glass_surface_decorate(card) |> ignore
       card.box(fn(h) {
         sf::style_node(h, fn() { login_head }, loc="src/sfbase/login_step_card_node.pion@stillfail")
         h.box(fn(t) {
-          sf::style_node(t, fn() { if line() == "" { login_title_alone } else { login_title_room } }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
+          sf::style_node(t, fn() { if line() != "" { login_title_room } else if comma { lc_waits_title_alone } else { login_title_alone } }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
           sf::words_node(t, title, fn() { login_title }, loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
         }, loc="src/sfbase/login_step_card_node.pion@stillfail")
         |> ignore
         h.show(goes, fn(b) {
-          sf::style_node(b, fn() { login_cancel() }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
+          sf::style_node(b, fn() { if comma { lc_waits_way } else { login_cancel() } }, in_row=true, loc="src/sfbase/login_step_card_node.pion@stillfail")
           sf::icon_node(b, "chevron-right", login_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
         }, loc="src/sfbase/login_step_card_node.pion@stillfail")
       }, loc="src/sfbase/login_step_card_node.pion@stillfail")
@@ -478,6 +492,7 @@ pub fn step_card_node(v : view::View, title : () -> String, line : () -> String,
       card.show(fn() { line() != "" }, fn(s) {
         login_said_node(s, fn() { LoginSaid::{ words: line(), red: false, busy: false, last: true } }, loc="src/sfbase/login_step_card_node.pion@stillfail")
       }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+      if foot is Some(foot) { foot(card, if comma { lc_waits_in.px() } else { sf::corner_inset }) }
     })
     |> ignore
   }, loc="src/sfbase/login_step_card_node.pion@stillfail")

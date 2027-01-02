@@ -32,9 +32,14 @@ struct ModelStatuses {
   parsed : Map[String, (Option[base_codec::Json], Option[base_codec::Json])]
 }
 
-fn ModelStatuses::load(db : sql_db::Db) -> ModelStatuses {
+fn ModelStatuses::load_texts(db : sql_db::Db) -> ModelStatuses {
   let all = ModelStatuses::{ texts: Map::new(), checked_at: Map::new(), parsed: Map::new() }
   for row in profile_status_load_rows(db).unwrap_or([]) { all.texts.set(row.0, (row.1, row.2)) }
+  all
+}
+
+fn ModelStatuses::load(db : sql_db::Db) -> ModelStatuses {
+  let all = ModelStatuses::load_texts(db)
   for row in db.all("SELECT profile, checked_at FROM profile_status WHERE checked_at IS NOT NULL", []).unwrap_or([]) {
     match row.get("checked_at") { Some(Num(n, _)) => all.checked_at.set(text_column(row, "profile"), n.to_int64()); _ => () }
   }
@@ -126,14 +131,14 @@ fn ProfileDoor::refresh_models_if_due(self : ProfileDoor, w_opt : Option[World],
 
 // The allowance round's share of the hour's model reads (once a `QUOTA_EVERY_MS`, followed or not; timer: providers
 // push no new models): the oldest due first, at most what spreads every account read here over `MODELS_EVERY_MS`.
-fn ProfileDoor::refresh_due_models(self : ProfileDoor, db : sql_db::Db, ps : Array[base_codec::Json], now : Int64) -> Bool {
+fn ProfileDoor::refresh_due_models(self : ProfileDoor, db : sql_db::Db, ps : Array[base_codec::Json], now : Int64, statuses~ : Option[ModelStatuses] = None) -> Bool {
   if self.tokens.next_models_round == 0L {
     self.tokens.next_models_round = now + QUOTA_EVERY_MS
     return false
   }
   if now < self.tokens.next_models_round { return false }
   self.tokens.next_models_round = now + QUOTA_EVERY_MS
-  let statuses = Some(ModelStatuses::load(db))
+  let statuses = match statuses { Some(s) => Some(s); None => Some(ModelStatuses::load(db)) }
   let mut own = 0L
   let due : Array[(Int64, base_codec::Json)] = []
   for p in ps {

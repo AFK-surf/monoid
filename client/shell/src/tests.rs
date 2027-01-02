@@ -4041,6 +4041,52 @@ fn ws_binary_mode_round_trips_text_and_binary_frames_in_order() {
 }
 
 #[test]
+fn ws_next_text_bytes_opt_in_and_legacy_default() {
+    use futures::StreamExt;
+
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let samples = [
+            r#"{"type":"state.sync.ok","nested":"{\"q\":\"\\\"a\\\\b\\nc\"}"}"#,
+            "中文 🚀 line1\nline2\t\"quoted\"\\slash",
+            "",
+            "legacy-default-text",
+        ];
+        let expected = samples;
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            for s in expected {
+                socket.send(Message::text(s)).await.unwrap();
+            }
+            socket.close(None).await.unwrap();
+        });
+
+        let opened = inner.run("ws.open", json!({ "url": format!("ws://{addr}/") }), None).await.unwrap();
+        let id = &opened.json["id"];
+        for s in &samples[..3] {
+            let got = inner.run("ws.next", json!({ "id": id, "textBytes": true }), None).await.unwrap();
+            assert_eq!(got.json, json!({ "textBytes": true }));
+            assert_eq!(got.bytes.as_deref(), Some(s.as_bytes()));
+        }
+        // Default (no textBytes) preserves legacy JSON {"text": ...} with bytes: None.
+        let legacy = inner.run("ws.next", json!({ "id": id }), None).await.unwrap();
+        assert_eq!(legacy.json, json!({ "text": samples[3] }));
+        assert!(legacy.bytes.is_none());
+
+        let ended = inner.run("ws.next", json!({ "id": id, "textBytes": true }), None).await.unwrap();
+        assert_eq!(ended.json, json!({ "end": true }));
+        assert!(ended.bytes.is_none());
+        inner.run("ws.close", json!({ "id": id }), None).await.unwrap();
+        server.await.unwrap();
+    });
+}
+
+#[test]
 fn ws_bounded_outgoing_backpressure_and_incoming_full_close_no_deadlock() {
     use futures::StreamExt;
     use tokio::net::TcpListener;

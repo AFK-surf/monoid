@@ -61,7 +61,10 @@ fn listed_chat_origin(raw : base_codec::Json, lang : String) -> (Option[String],
     _ if kept_kind.is_some() || kept_text.is_some() => return (kept_kind, kept_text)
     _ => base_codec::json_null()
   }
-  let surface = j_opt_str(origin, "surface").unwrap_or("slack")
+  let surface = match j_opt_str(raw, "routerKind") {
+    Some(kind) => kind + ":"
+    None => j_opt_str(origin, "surface").unwrap_or("slack")
+  }
   let channel = j_opt_str(origin, "channel").unwrap_or("")
   let channel_name = j_opt_str(origin, "channelName").unwrap_or("")
   let (kind, label) = if surface.starts_with("comma:") {

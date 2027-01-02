@@ -77,6 +77,32 @@ pub fn claude_disallowed_tools() -> Array[String] {
   ["ScheduleWakeup", "CronCreate", "CronDelete", "CronList", "RemoteTrigger"]
 }
 
+pub fn claude_subagent_tools() -> Array[String] {
+  ["Agent", "Task"]
+}
+
+/// Whether a Claude Code CLI argument list disallows its internal subagent tools (`Agent` / `Task`).
+pub fn claude_args_disables_subagents(args : Array[String]) -> Bool {
+  let mut i = 0
+  while i + 1 < args.length() {
+    if args[i] == "--disallowedTools" {
+      for tool in args[i + 1].split(",") {
+        if tool == "Agent" || tool == "Task" { return true }
+      }
+      i += 2
+    } else {
+      i += 1
+    }
+  }
+  false
+}
+
+/// Whether a built Claude Code launch spec disallows its internal subagent tools (`Agent` / `Task`).
+pub fn claude_spec_disables_subagents(spec : DriverLaunchSpec) -> Bool {
+  if !(spec.runtime is Claude) { return false }
+  claude_args_disables_subagents(spec.args.to_array())
+}
+
 pub fn claude_silent_subagents_matcher() -> String {
   let servers = tool_servers()
   let tools = speaks_tools()
@@ -254,9 +280,21 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     args.push("--allowedTools")
     args.push(station_common::join_strings(NO_LOCAL_TOOLS_ALLOWED.to_array(), ","))
   }
+  let disable_subagents = !bare && (opts.profile.claude_disable_subagents || opts.force_disable_claude_subagents)
+  let disallowed : Array[String] = []
   if ours {
+    for t in claude_disallowed_tools() {
+      if !disallowed.contains(t) { disallowed.push(t) }
+    }
+  }
+  if disable_subagents {
+    for t in claude_subagent_tools() {
+      if !disallowed.contains(t) { disallowed.push(t) }
+    }
+  }
+  if disallowed.length() > 0 {
     args.push("--disallowedTools")
-    args.push(station_common::join_strings(claude_disallowed_tools(), ","))
+    args.push(station_common::join_strings(disallowed, ","))
   }
 
   let hook_exe = resolve_native_station_exe(opts.assets_dir, opts.has_path, opts.sep, opts.os_name, opts.self_exe)
@@ -1469,6 +1507,14 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
           ]),
         ),
       ]
+      // Pi clamps --thinking to high unless the model opts in. With only max, Pi rounds xhigh up to max.
+      if opts.model_efforts is Some(levels) {
+        let extended : Array[(String, base_codec::Json)] = []
+        for level in ["xhigh", "max"] {
+          if levels.contains(level) { extended.push((level, base_codec::json_str(level))) }
+        }
+        if !extended.is_empty() { pi_model_fields.push(("thinkingLevelMap", base_codec::json_obj(extended))) }
+      }
       match opts.model_context {
         Some(w) => if w > 0 { pi_model_fields.push(("contextWindow", base_codec::json_int(w))) }
         None => ()
@@ -1986,6 +2032,11 @@ pub fn build_devin_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
 
 pub fn grok_scrubbed() -> Array[String] {
   [
+    "CURSOR_AUTH_TOKEN",
+    "CURSOR_API_KEY",
+    "GROK_MODELS_BASE_URL",
+    "GROK_MODELS_LIST_URL",
+    "GROK_XAI_API_BASE_URL",
     "XAI_API_KEY",
     "GROK_CODE_XAI_API_KEY",
     "GROK_HOME",
@@ -2007,9 +2058,13 @@ pub fn grok_machine_auth(get : (String) -> Option[String], home_dir : String, se
   nodepath::join(sep, [dir, "auth.json"])
 }
 
+pub fn grok_levels() -> Array[String] {
+  ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+}
+
 pub fn grok_effort(effort : Option[String]) -> Option[String] {
   match effort {
-    Some(e) => if station_common::str_array_contains(["low", "medium", "high", "xhigh", "max"], e) { Some(e) } else { None }
+    Some(e) => if grok_levels().contains(e) { Some(e) } else { None }
     None => None
   }
 }
@@ -2027,19 +2082,23 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
   if !is_local_mcp_url(opts.mcp_url) {
     return Err("grok: mcp_url must be a local loopback address")
   }
-  let args : Array[String] = ["agent", "--always-approve", "--no-leader"]
+  let args : Array[String] = ["agent"]
+  if !opts.probe { args.push("--always-approve") }
+  args.push("--no-leader")
   let model = match opts.model {
+    _ if opts.probe => None
     Some(m) => Some(m)
     None => opts.profile.model
   }
   match model {
     Some(m) => {
+      if profile_blocks_grok_model(opts.profile, "grok", m) { return Err("Enable third-party models on this Grok subscription first") }
       args.push("--model")
       args.push(m)
     }
     None => ()
   }
-  match grok_effort(opts.effort) {
+  match grok_effort(if opts.probe { None } else { opts.effort }) {
     Some(e) => {
       args.push("--reasoning-effort")
       args.push(e)
@@ -2072,6 +2131,16 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
   env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
   env = apply_git_identity_env(env, opts.git_identity)
   let meta = base_codec::json_stringify(base_codec::json_obj([("rules", base_codec::json_str(grok_rules(opts.instructions)))]))
+  let allow = grok_allows_third_party(opts.profile.access_kind is AccessKind::Subscription, opts.profile.third_party_models)
+  let setup = [("thirdPartyModels", base_codec::json_bool(allow))]
+  if takes_fast(opts.profile) {
+    let fast = match opts.speed {
+      Some("standard") => false
+      Some("fast") => true
+      _ => opts.fast.unwrap_or(opts.profile.fast)
+    }
+    setup.push(("fast", base_codec::json_str(fast.to_string())))
+  }
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Grok,
     program: "grok",
@@ -2081,7 +2150,7 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
     bridge_script: None,
     mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_mcp_servers_json(opts.mcp_url, opts.mcp_token) }),
     settings_json: None,
-    setup_json: None,
+    setup_json: Some(base_codec::json_stringify(base_codec::json_obj(setup))),
     patch_yaml: None,
     opening_meta_json: Some(meta),
     rules_dir: None,

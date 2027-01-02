@@ -690,3 +690,26 @@ test "push_last_stable_ids emits only non-empty ts and never emits client versio
   assert(base_codec::json_eq(readops_core::json_val_or_null(o2, "ts"), base_codec::json_str("1700000000.000100")))
   assert(base_codec::json_get(o2, "clientKey").is_none())
 }
+
+test "a Router's mark is for a row of its connect's effective workspace alone" {
+  let by_session : Map[String, readops_core::RouterConnect] = Map::new()
+  by_session.set("chat:home", readops_core::RouterConnect::{ id: "h", kind: "slack", name: "Amu", workspace: "A" })
+  by_session.set("chat:sub", readops_core::RouterConnect::{ id: "x", kind: "slack", name: "Bot", workspace: "B" })
+  let routers = SidebarRouters::{ home: "A", by_session }
+  // The home's connect: a row with no workspace of its own is the home's, and one saying the home too.
+  assert(routers.marks("chat:home", base_codec::json_null()) is Some(_))
+  assert(routers.marks("chat:home", base_codec::json_str("A")) is Some(_))
+  assert(routers.marks("chat:home", base_codec::json_str("B")) is None)
+  // Another workspace's connect never marks the home's row: a `NULL` `ws` is the home, never any workspace.
+  assert(routers.marks("chat:sub", base_codec::json_str("B")) is Some(_))
+  assert(routers.marks("chat:sub", base_codec::json_null()) is None)
+  assert(routers.marks("chat:sub", base_codec::json_str("")) is None)
+  assert(routers.marks("chat:sub", base_codec::json_str("A")) is None)
+  assert(routers.marks("chat:other", base_codec::json_str("B")) is None)
+  // A store that keeps no home yet: a connect saying no workspace marks only rows saying none.
+  let unknown : Map[String, readops_core::RouterConnect] = Map::new()
+  unknown.set("chat:home", readops_core::RouterConnect::{ id: "h", kind: "slack", name: "Amu", workspace: "" })
+  let none_kept = SidebarRouters::{ home: "", by_session: unknown }
+  assert(none_kept.marks("chat:home", base_codec::json_null()) is Some(_))
+  assert(none_kept.marks("chat:home", base_codec::json_str("B")) is None)
+}

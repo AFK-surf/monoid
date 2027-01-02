@@ -224,6 +224,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "plugin.chat.bind" | "plugin.chat.unbind" | "plugin.chat.again" | "plugin.chat.ask" => return self.call_plugin_chat(id, call_name, params)
     "plugin.stt.start" | "plugin.stt.audio" | "plugin.stt.end" => return self.call_plugin_stt(id, call_name, params)
     "plugin.stt.device.start" | "plugin.stt.device.audio" | "plugin.stt.device.end" | "plugin.stt.device.secretStatus" | "plugin.stt.device.setSecret" | "plugin.stt.device.clearSecret" => return self.call_plugin_stt_device(id, call_name, params)
+    "voice.start" | "voice.audio" | "voice.text" | "voice.delegationResult" | "voice.mute" | "voice.stop" | "voice.secretStatus" | "voice.setSecret" | "voice.clearSecret" => return self.call_voice(id, call_name, params)
     "plugin.view.http" | "plugin.view.signin.status" | "plugin.view.signin.begin" | "plugin.view.signin.wait" | "plugin.view.signin.cancel" | "plugin.view.signin.out" => return self.call_plugin_view_net(id, call_name, params)
     "password.state" => return self.call_passwords(id, call_name, params)
     "password.setEnabled" => return self.call_passwords(id, call_name, params)
@@ -489,17 +490,6 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
     match self.archive_local_chat(id, with_lang) {
       Some(answer) => return Some(answer)
       None => ()
-    }
-    // (taken out again before its archive was asked of its station, held for it: taken back here alone, nothing sent:
-    // local_outbox_held.pion)
-    if !j_bool(with_lang, "archived") {
-      match self.call_station_param(with_lang) {
-        Ok(st) =>
-        if self.local_outbox.unhold_archive(st, proto_str(with_lang, "session").unwrap_or(""), proto_int(with_lang, "thread")) {
-          return Some(Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None)))
-        }
-        Err(_) => ()
-      }
     }
   }
   let with_lang = if call_name == "chat.pin" && j_has(with_lang,"folder") && !j_has(with_lang,"pinned") {

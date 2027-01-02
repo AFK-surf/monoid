@@ -143,6 +143,8 @@ pub fn files_beside_quotes(quotes : Array[core_bus::TypedQuote], files : Array[A
 pub struct Card {
   pub kind : String
   pub assignee_text : Option[String]
+  /// `assignee_text` names a person other than the viewer: an answer in their place is asked about first.
+  pub assignee_other : Bool
   pub assignee : String
   pub options : Option[core_bus::Rows[core_bus::TypedDecisionOption]]
   pub questions : Option[core_bus::Rows[core_bus::TypedDecisionQuestion]]
@@ -177,6 +179,14 @@ pub fn card_has_context(c : Card) -> Bool {
     }
   }
   false
+}
+
+///|
+/// Whether words sent to the chat answer post `m`: its card waits still, and asks a question. A request (a sign-in, a vault's item, a
+/// phone, …) is answered on its card alone, as the core has it (views' is_shown_system_card).
+fn card_takes_words(m : Message) -> Bool {
+  guard m.card is Some(c) && m.decision is Some(d) && !d.resolved else { return false }
+  !(c.kind == "login" || c.vault != "" || c.ask is Some(_) || c.password is Some(_) || c.signin is Some(_) || c.phone is Some(_) || c.rig is Some(_) || c.plugin is Some(_) || c.enroll is Some(_) || c.folder_organize is Some(_))
 }
 
 ///|
@@ -726,8 +736,8 @@ pub struct ChatView {
   pub key : String
   pub chat_id : Option[String]
   pub asks : Array[Double]
-  /// Those of `asks` the viewer is the one to decide (ChatAsk `mine`), the oldest first: where the chat opens
-  /// (sfpages' chat_open_place).
+  /// Those of `asks` the viewer is the one to decide (ChatAsk `mine`), the oldest first: what the bell goes to, and where
+  /// the chat opens (sfpages' chat_open_place).
   pub mine_asks : Array[Double]
   pub station_update : Option[core_bus::TypedStationUpdateNotice]
   pub me : String
@@ -996,7 +1006,7 @@ pub fn chat_opens(r : ChatRef, ask : (String, collections::OrderedMap[String, co
           if !l.waiting {
             all = false
           }
-        } else if settings::flag(l.value, "active") {
+        } else if (match machine_login_view_of(l.value) { Some(lv) => lv.active; None => false }) {
           let (name, params) = machine_logins_ask(station)
           let s = ask(name, params)
           all = (opens_answered(s) || s.waiting) && all

@@ -286,6 +286,7 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, in
     let hot_w = motion::NodeWay::new(if signals::untracked(hot) { 1.0 } else { 0.0 })
     f.reacts(hot, at_start=false, fn(h) { hot_w.go_ms(f, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/field_node.pion@ui") })
     f.edge(.By(fn() {
+      if invalid is Some(bad) && bad() { return (1.0, ui::tree_theme().color(.Danger)) }
       let p = hot_w.shown(f)
       if p <= 0.0 {
         field_edge(hot=false, solid=solid)

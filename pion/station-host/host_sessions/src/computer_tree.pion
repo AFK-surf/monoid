@@ -26,11 +26,11 @@ fn Remoting::computer_tree(self : Remoting, pool : WaitPool, owner : TurnOwner, 
   let action = field(args,"action").trim()
   if action != "tree" && action != "set" && field(args,"ref").trim() == "" &&
   !(action == "key" && field(args,"app").trim() != "") { return None }
-  let screen = field(args,"screen").trim()
-  if screen == "" {
-    return Some(Some(text_result("screen is required: the id of one of this station's screens (desktop); the `screen` tool lists them.",true)))
+  let screen = canonical_computer_screen_id(field(args,"screen").trim())
+  if let Some(refused) = computer_screen_refusal(screen) { return Some(Some(text_result(refused,true))) }
+  if screen != "desktop" {
+    return Some(Some(text_result("The screen "+screen+" has no accessibility trees: use screenshots and coordinates there (trees are the desktop's).",true)))
   }
-  if screen != "desktop" { return Some(Some(text_result("no screen "+screen+" on this station (it has: desktop)",true))) }
   let helper = match self.desktop_helper {
     Some(h) => h
     None => return Some(Some(text_result("The screen desktop has no accessibility trees: use screenshots and coordinates there (trees are the desktop's).",true)))

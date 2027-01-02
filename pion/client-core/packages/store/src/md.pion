@@ -128,20 +128,21 @@ pub fn utf16_len(text : String) -> Int {
 /// The first start bytes are ASCII. As in utf16_code_units, only the lead and remaining
 /// byte count determine the width, even for malformed input.
 fn utf16_len_from(text : String, start : Int, n : Int) -> Int {
-  let mut units = start
+  let mut units = n
   let mut i = start
   while i < n {
     let b0 = text.code_unit_at(i)
-    units += 1
     if b0 < 0x80 {
       i += 1
     } else if (b0 & 0xE0) == 0xC0 && i + 1 < n {
+      units -= 1
       i += 2
     } else if (b0 & 0xF0) == 0xE0 && i + 2 < n {
+      units -= 2
       i += 3
     } else if (b0 & 0xF8) == 0xF0 && i + 3 < n {
+      units -= 2
       i += 4
-      units += 1
     } else {
       i += 1
     }
@@ -155,34 +156,33 @@ fn utf16_len_from(text : String, start : Int, n : Int) -> Int {
 /// count its length, which seeds `b`); a text with any other is read again, its units counted first.
 pub fn md_key(text : String) -> String {
   let n = text.length()
-  let mask = u32_mask_md()
-  let a0 : Int64 = (0x811C.to_int64() << 16) | 0x9DC5.to_int64()
-  let pa = 0x01000193.to_int64()
-  let pb = 0x0100019D.to_int64()
-  let mut a = a0
-  let mut b : Int64 = (0x01000193.to_int64() ^ n.to_int64()) & mask
+  let mut a : Int64 = 0x811C9DC5L
+  let pa : Int64 = 0x01000193L
+  let pb : Int64 = 0x0100019DL
+  let mut b : Int64 = 0x01000193L ^ n.to_int64()
   let mut i = 0
   while i < n {
     let b0 = text.code_unit_at(i)
     if b0 >= 0x80 { break }
     let c = b0.to_int64()
-    a = ((a ^ c) * pa) & mask
-    b = ((b ^ c) * pb) & mask
+    // Low 32 bits depend only on low 32 bits in two's-complement mod 2^64; write_u32_base36 masks at the end.
+    a = (a ^ c) * pa
+    b = (b ^ c) * pb
     i += 1
   }
   if i == n {
     return format_md_key(n, a, b)
   }
-  md_key_units(text, n, i, mask, a, pa, pb)
+  md_key_units(text, n, i, a, pa, pb)
 }
 
 /// `md_key` of a text that is not ASCII alone: its units counted, then read again.
-fn md_key_units(text : String, n : Int, start : Int, mask : Int64, a0 : Int64, pa : Int64, pb : Int64) -> String {
+fn md_key_units(text : String, n : Int, start : Int, a0 : Int64, pa : Int64, pb : Int64) -> String {
   let ulen = utf16_len_from(text, start, n)
   let mut a = a0
-  let mut b : Int64 = (0x01000193.to_int64() ^ ulen.to_int64()) & mask
+  let mut b : Int64 = 0x01000193L ^ ulen.to_int64()
   // Only b depends on the final length. Keep a from the ASCII pass.
-  for j in 0..<start { b = ((b ^ text.code_unit_at(j).to_int64()) * pb) & mask }
+  for k in 0..<start { b = (b ^ text.code_unit_at(k).to_int64()) * pb }
   let mut i = start
   while i < n {
     let b0 = text.code_unit_at(i)
@@ -200,15 +200,15 @@ fn md_key_units(text : String, n : Int, start : Int, mask : Int64, a0 : Int64, p
       i += 3
       let adj = cp4 - 0x10000
       let hi = (0xD800 + (adj >> 10)).to_int64()
-      a = ((a ^ hi) * pa) & mask
-      b = ((b ^ hi) * pb) & mask
+      a = (a ^ hi) * pa
+      b = (b ^ hi) * pb
       0xDC00 + (adj & 0x3FF)
     } else {
       0xFFFD
     }
     let c = cp.to_int64()
-    a = ((a ^ c) * pa) & mask
-    b = ((b ^ c) * pb) & mask
+    a = (a ^ c) * pa
+    b = (b ^ c) * pb
   }
   format_md_key(ulen, a, b)
 }
@@ -492,11 +492,14 @@ pub struct MdStore {
   pub mut db : sql::Sql
   pub mut station : String
   read : Map[String, Option[Kept]]
+  read_guard : DbGuard
   puts : Map[String, MdPut]
   mut put_order : Array[String]
+  mut any_pending_replaces : Bool
   touches : Map[String, Int64]
   mut touch_order : Array[String]
   opened_at : Map[String, Int64]
+  opened_saved : Map[String, (Int64, Int64)]
   uses : Map[String, LogUsePending]
   mut use_order : Array[String]
   mut kept_there : Bool
@@ -540,7 +543,7 @@ pub fn MdStore::take_key_for(self : MdStore, text : String) -> String {
 pub fn MdStore::key_preloaded(self : MdStore, text : String, older : Bool) -> Bool {
   guard self.key_memo.get(text) is Some(k) else { return false }
   if self.puts.contains(k) { return true }
-  if self.losses != self.db.soon_rollback_count() || self.budget.evicted.contains(self.station) { return false }
+  if !self.read_guard.is_current(self.db) || self.budget.evicted.contains(self.station) { return false }
   match self.read.get(k) {
     Some(row) => row.is_some() || !older
     None => false
@@ -583,11 +586,14 @@ pub fn MdStore::new(
     db: db,
     station: station,
     read: Map::new(),
+    read_guard: DbGuard::new(["md_kept"], require_trusted=false, allow_read_only=true),
     puts: Map::new(),
     put_order: [],
+    any_pending_replaces: false,
     touches: Map::new(),
     touch_order: [],
     opened_at: Map::new(),
+    opened_saved: Map::new(),
     uses: Map::new(),
     use_order: [],
     kept_there: true,
@@ -698,7 +704,7 @@ pub fn MdStores::flush_stations_with_budget(
       return sql::SqlResult::Ok(false)
     }
   }
-  let gen_before = self.db.table_generation("md_kept")
+  let gen_before = md_kept_gen(self.db)
   if pending_stores.length() == 1 {
     let res = pending_stores[0].flush_turn_with_budget(page_limit, byte_limit, allow_evict=allow_evict, in_soon~)
     match res {
@@ -715,11 +721,12 @@ pub fn MdStores::flush_stations_with_budget(
     kept_before.push(pending_stores[i].kept_there)
   }
   let burst = sql::Burst::new(self.db)
+  let saved_uses : Array[(MdStore, String, Int64)] = []
   let last_idx = pending_stores.length() - 1
   let write = fn(b : sql::Burst) -> sql::SqlResult[Bool] {
     let mut wrote = false
     for i in 0..<pending_stores.length() {
-      match pending_stores[i].flush_owned(b, true, page_limit, byte_limit, allow_evict=allow_evict && i == last_idx) {
+      match pending_stores[i].flush_owned(b, true, page_limit, byte_limit, allow_evict=allow_evict && i == last_idx, already_drained=true, saved_uses=Some(saved_uses)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(w) => if w { wrote = true }
       }
@@ -739,7 +746,7 @@ pub fn MdStores::flush_stations_with_budget(
         pending_stores[i].read.clear()
       }
     }
-    sql::SqlResult::Ok(_) => self.own_flush_known_all(gen_before)
+    sql::SqlResult::Ok(_) => { record_opened_saved(self.db, saved_uses); self.own_flush_known_all(gen_before) }
   }
   res
 }
@@ -864,10 +871,10 @@ pub fn MdStore::evicting(self : MdStore) -> Bool {
 
 /// Apply any cross-station LRU evictions recorded for `self.station` on the shared `MdBudget`.
 fn MdStore::drain_evicted(self : MdStore) -> Unit {
+  let _ = self.sync_read_guard()
   let losses = self.db.soon_rollback_count()
   if self.losses != losses {
     self.losses = losses
-    self.read.clear()
     self.older_readings = None
     self.budget.size = None
     self.budget.evicting = false
@@ -882,25 +889,6 @@ fn MdStore::drain_evicted(self : MdStore) -> Unit {
     }
     None => ()
   }
-}
-
-/// Clear all in-memory read caches and pending write queues (`drop_workspace` / DB switch).
-pub fn MdStore::clear(self : MdStore) -> Unit {
-  self.read.clear()
-  self.puts.clear()
-  self.put_order.clear()
-  self.touches.clear()
-  self.touch_order.clear()
-  self.opened_at.clear()
-  self.uses.clear()
-  self.use_order.clear()
-  self.key_memo.clear()
-  self.older_readings = None
-  self.older_readings_gen = -1L
-  self.budget.size = None
-  self.budget.evicting = false
-  self.budget.evicted.remove(self.station)
-  self.asked_later = false
 }
 
 /// Switch backing SQLite handle atomically, discarding any caches from the previous database.
@@ -939,31 +927,20 @@ fn MdStore::kept_one(self : MdStore, key : String) -> Option[Kept] {
 }
 
 fn MdStore::kept_many(self : MdStore, keys : Array[String]) -> Map[String, Kept] {
-  let out : Map[String, Kept] = Map::new()
-  if !self.kept_there || keys.length() == 0 {
-    return out
-  }
+  let out = Map::new()
+  let n = keys.length()
+  if !self.kept_there || n == 0 { return out }
   let from = md_now_us()
-  let seen : Map[String, Bool] = Map::new()
-  let unique : Array[String] = []
-  for k in keys {
-    if seen.get(k).is_none() {
-      seen.set(k, true)
-      unique.push(k)
-    }
-  }
   let mut count = 0
   let mut bytes = 0
   let mut max_tree = 0
   let mut i = 0
-  while i < unique.length() {
-    let end = if i + MD_MANY < unique.length() { i + MD_MANY } else { unique.length() }
+  while i < n {
+    let end = if i + MD_MANY < n { i + MD_MANY } else { n }
     let some : Array[base_codec::Json] = []
-    for j in i..<end {
-      some.push(base_codec::json_str(unique[j]))
-    }
+    for j in i..<end { some.push(base_codec::json_str(keys[j])) }
     let list = base_codec::json_stringify(base_codec::json_arr(some))
-    match self.db.query_each(sql_md_many(), [sql::SqlParam::Text(list), sql::SqlParam::Text(self.station)], fn(r : sql::SqlRow) -> Bool {
+    if self.db.query_each(sql_md_many(), [sql::SqlParam::Text(list), sql::SqlParam::Text(self.station)], fn(r : sql::SqlRow) -> Bool {
       let k = r.col_text(0)
       let used = r.col_int64(1)
       let json = r.col_text(2)
@@ -973,13 +950,10 @@ fn MdStore::kept_many(self : MdStore, keys : Array[String]) -> Map[String, Kept]
       bytes += len
       if len > max_tree { max_tree = len }
       true
-    }) {
-      sql::SqlResult::Err(_) => {
-        self.kept_there = false
-        out.clear()
-        return out
-      }
-      sql::SqlResult::Ok(_) => ()
+    }) is sql::SqlResult::Err(_) {
+      self.kept_there = false
+      out.clear()
+      return out
     }
     i = end
   }
@@ -991,15 +965,33 @@ fn MdStore::kept_many(self : MdStore, keys : Array[String]) -> Map[String, Kept]
 /// Preload trees for `keys` in a single chunked statement (and one more for older readings if any miss).
 pub fn MdStore::preload(self : MdStore, keys : Array[String], older : Bool = true) -> Unit {
   self.drain_evicted()
+  let replacing = self.pending_replaces_set()
   let rest : Array[String] = []
   let missed : Array[String] = []
+  let mut seen : Option[Map[String, Bool]] = None
   for k in keys {
     if self.puts.contains(k) { continue }
-    match self.read.get(k) {
-      None => rest.push(k)
-      Some(None) => if older { missed.push(k) }
-      _ => ()
+    let load = if replacing is Some(rs) && rs.contains(k) {
+      if !older { continue }
+      false
+    } else {
+      match self.read.get(k) {
+        None => true
+        Some(None) => if older { false } else { continue }
+        _ => continue
+      }
     }
+    let m = match seen {
+      Some(s) => s
+      None => {
+        let s = Map::new()
+        seen = Some(s)
+        s
+      }
+    }
+    if m.contains(k) { continue }
+    m.set(k, true)
+    if load { rest.push(k) } else { missed.push(k) }
   }
   if rest.length() > 0 {
     let found = self.kept_many(rest)
@@ -1011,28 +1003,27 @@ pub fn MdStore::preload(self : MdStore, keys : Array[String], older : Bool = tru
   }
   if missed.length() == 0 { return }
   let readings = self.older_readings_present()
-  match readings {
-    Some(rs) => if rs.length() == 0 { return }
-    None => ()
-  }
+  if readings is Some(rs) && rs.length() == 0 { return }
   let olders : Array[String] = []
+  let m = match seen {
+    Some(s) => s
+    None => return
+  }
   for k in missed {
     let cand = match readings {
       Some(rs) => older_md_keys_for(k, rs)
       None => older_md_keys(k)
     }
     for o in cand {
-      if !self.puts.contains(o) && !self.read.contains(o) { olders.push(o) }
+      if self.puts.contains(o) || self.read.contains(o) || m.contains(o) { continue }
+      if replacing is Some(rs) && rs.contains(o) { continue }
+      m.set(o, true)
+      olders.push(o)
     }
   }
-  if olders.length() == 0 {
-    return
-  }
+  if olders.length() == 0 { return }
   let old = self.kept_many(olders)
-  for i in 0..<olders.length() {
-    let k = olders[i]
-    self.read.set(k, old.get(k))
-  }
+  for k in olders { self.read.set(k, old.get(k)) }
 }
 
 pub fn MdStore::has(self : MdStore, key : String) -> Bool {
@@ -1043,6 +1034,9 @@ pub fn MdStore::has(self : MdStore, key : String) -> Bool {
   match self.read.get(key) {
     Some(found) => found.is_some()
     None => {
+      if self.is_pending_replace(key) {
+        return false
+      }
       let found = self.kept_one(key)
       self.read.set(key, found)
       found.is_some()
@@ -1056,11 +1050,14 @@ pub fn MdStore::has(self : MdStore, key : String) -> Bool {
 /// none here again (`#mdKept = false`).
 pub fn MdStore::has_many(self : MdStore, keys : Array[String]) -> Map[String, Bool] {
   self.drain_evicted()
+  let replacing = self.pending_replaces_set()
   let out : Map[String, Bool] = Map::new()
   let rest : Array[String] = []
   for k in keys {
     if self.puts.get(k).is_some() {
       out.set(k, true)
+    } else if replacing is Some(rs) && rs.contains(k) {
+      ()
     } else {
       match self.read.get(k) {
         Some(found) => if found.is_some() { out.set(k, true) }
@@ -1110,42 +1107,37 @@ pub fn MdStore::has_many(self : MdStore, keys : Array[String]) -> Map[String, Bo
 /// of `md_kept`'s key (`sql_md_reading_prefixes`, two seeks where none is kept) and the keys put and not written yet,
 /// read again only as `md_kept` is written by another than this store's own puts (its table generation). Known only of
 /// a real `md_kept` whose key is `(station, key)` (`verified_tables`); a failed or cut-short scan says `None`.
+fn md_kept_gen(db : sql::Sql) -> Int64 {
+  let g = DbGuard::new(["md_kept"], require_trusted=false, allow_read_only=true)
+  if g.settle(db) is DbSettle::Unusable { return -1L }
+  g.gens[0]
+}
+
 pub fn MdStore::older_readings_present(self : MdStore) -> Option[Array[Int]] {
   self.drain_evicted()
-  let verified = match self.db.verified_tables.get("md_kept") {
-    Some(v) => v
-    None => false
-  }
-  if !verified || !self.kept_there || self.db.is_closed() {
-    return None
-  }
-  let gen = self.db.table_generation("md_kept")
-  match self.older_readings {
-    Some(rs) => if self.older_readings_gen == gen { return Some(rs) }
-    None => ()
-  }
+  let db = self.db
+  let st = self.station
+  if db.verified_tables.get("md_kept") != Some(true) || !self.kept_there { return None }
+  let g = DbGuard::new(["md_kept"], require_trusted=false, allow_read_only=true)
+  if !(g.settle(db) is DbSettle::Reset) { return None }
+  let gen = g.gens[0]
+  if self.older_readings is Some(rs) && self.older_readings_gen == gen && self.losses == g.losses { return Some(rs) }
   let out : Array[Int] = []
   let mut walked = 0
-  match self.db.query_each(sql_md_reading_prefixes(), [sql::SqlParam::Text(self.station)], fn(r : sql::SqlRow) -> Bool {
+  match db.query_each(sql_md_reading_prefixes(), [sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
     walked += 1
-    match parse_md_reading_prefix(r.col_text(0)) {
-      Some(v) => md_reading_noted(out, v)
-      None => ()
-    }
+    if parse_md_reading_prefix(r.col_text(0)) is Some(v) { md_reading_noted(out, v) }
     true
   }) {
     sql::SqlResult::Err(_) => return None
     sql::SqlResult::Ok(_) => ()
   }
-  if walked >= MD_READINGS_MOST {
+  if walked >= MD_READINGS_MOST || !physical_equal(self.db, db) || self.station != st || !g.is_current(db) {
     return None
   }
   for k in self.put_order {
     if self.puts.get(k).is_some() && !k.starts_with(MD_READING_DOT) {
-      match parse_md_reading_prefix(k) {
-        Some(v) => md_reading_noted(out, v)
-        None => ()
-      }
+      if parse_md_reading_prefix(k) is Some(v) { md_reading_noted(out, v) }
     }
   }
   self.older_readings = Some(out)
@@ -1156,9 +1148,13 @@ pub fn MdStore::older_readings_present(self : MdStore) -> Option[Array[Int]] {
 /// What this store's own flush wrote leaves the older readings known (`older_readings_present`): its puts were noted
 /// as they were put, and what it let go of leaves none unknown.
 fn MdStore::own_flush_known(self : MdStore, gen_before : Int64) -> Unit {
+  if gen_before < 0L { return }
+  let gen_after = md_kept_gen(self.db)
+  if gen_after < 0L { return }
   if self.older_readings.is_some() && self.older_readings_gen == gen_before {
-    self.older_readings_gen = self.db.table_generation("md_kept")
+    self.older_readings_gen = gen_after
   }
+  let _ = self.read_guard.carry(self.db, 0, gen_before, gen_after)
 }
 
 pub fn MdStore::older_kept(self : MdStore, key : String) -> Option[String] {
@@ -1196,6 +1192,9 @@ fn MdStore::get_raw(self : MdStore, key : String, now : Int64) -> Option[String]
   let found = match self.read.get(key) {
     Some(f) => f
     None => {
+      if self.is_pending_replace(key) {
+        return None
+      }
       let f = self.kept_one(key)
       self.read.set(key, f)
       f
@@ -1226,6 +1225,11 @@ pub fn MdStore::note_opened(self : MdStore, kind : String, id : String, at : Int
   let k = log_use_key(kind, id)
   self.opened_at.set(k, at)
   if self.uses.get(k).is_none() {
+    match self.opened_saved.get(k) {
+      Some((prev, losses)) => if losses == self.db.soon_rollback_count() && within_note_opened_window(prev, at) { return }
+      None => ()
+    }
+    self.opened_saved.remove(k)
     self.use_order.push(k)
   }
   self.uses.set(k, LogUsePending::{ kind: kind, id: id, at: at })
@@ -1275,8 +1279,10 @@ fn MdStore::flush_owned(
   page_limit : Int,
   byte_limit : Int,
   allow_evict : Bool = true,
+  already_drained : Bool = false,
+  saved_uses : Option[Array[(MdStore, String, Int64)]] = None,
 ) -> sql::SqlResult[Bool] {
-  self.drain_evicted()
+  if !already_drained { self.drain_evicted() }
   self.asked_later = false
   let do_evict = allow_evict && self.budget.evicting
   if !self.pending() && !do_evict {
@@ -1285,9 +1291,9 @@ fn MdStore::flush_owned(
   let station = sql::SqlParam::Text(self.station)
 
   let uses : Array[LogUsePending] = []
-  for i in 0..<self.use_order.length() {
-    match self.uses.get(self.use_order[i]) {
-      Some(u) => uses.push(u)
+  for uk in self.use_order {
+    match self.uses.get(uk) {
+      Some(u) => { uses.push(u); if saved_uses is Some(out) { out.push((self, uk, u.at)) } }
       None => ()
     }
   }
@@ -1326,9 +1332,15 @@ fn MdStore::flush_owned(
   for i in 0..<self.put_order.length() {
     self.puts.remove(self.put_order[i])
   }
+  for pv in puts {
+    if pv.replaces is Some(r) && !put_keys.contains(r) {
+      self.read.remove(r)
+    }
+  }
   self.use_order = []
   self.touch_order = []
   self.put_order = []
+  if self.puts.length() == 0 { self.any_pending_replaces = false }
 
   for i in 0..<uses.length() {
     let u = uses[i]
@@ -1447,13 +1459,14 @@ fn MdStore::flush_turn_with_budget(
     return sql::SqlResult::Ok(false)
   }
   let kept_before = self.kept_there
-  let gen_before = self.db.table_generation("md_kept")
+  let gen_before = md_kept_gen(self.db)
   let b_inst = match burst {
     Some(b) => b
     None => sql::Burst::new(self.db)
   }
+  let saved_uses : Array[(MdStore, String, Int64)] = []
   let write = fn(b : sql::Burst) -> sql::SqlResult[Bool] {
-    self.flush_owned(b, true, page_limit, byte_limit, allow_evict=allow_evict)
+    self.flush_owned(b, true, page_limit, byte_limit, allow_evict=allow_evict, saved_uses=if burst.is_none() { Some(saved_uses) } else { None })
   }
   let res = match in_soon {
     Some(defer_write) if burst.is_none() && kept_before => defer_write(write)
@@ -1466,7 +1479,7 @@ fn MdStore::flush_turn_with_budget(
       self.budget.size = None
       self.budget.evicting = false
     }
-    sql::SqlResult::Ok(_) => self.own_flush_known(gen_before)
+    sql::SqlResult::Ok(_) => { record_opened_saved(self.db, saved_uses); self.own_flush_known(gen_before) }
   }
   res
 }

@@ -1,0 +1,457 @@
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn roe_viewer(
+  sub : String,
+  email : String,
+  name : String,
+  role : String,
+  ws : String,
+  home : Bool,
+  device : String,
+  managed_by_org~ : Bool = false,
+  org_mode~ : String = "",
+  no_download~ : Bool = false,
+) -> host_mesh::Viewer {
+  host_mesh::Viewer::{
+    managed_by_org,
+    org_mode,
+    no_download,
+    sub,
+    email,
+    name,
+    role,
+    workspace: ws,
+    device,
+    home,
+    lock_base: None,
+    lock_proof: None,
+  }
+}
+
+fn roe_storm_viewers() -> Array[host_mesh::Viewer] {
+  let out : Array[host_mesh::Viewer] = []
+  let roles = ["owner", "admin", "member", "viewer"]
+  for i in 0..<35 {
+    // Mix of same-person multi-device (5 repeated projection identities across multiple devices)
+    // and multiple distinct people in two workspaces (`w1` and `w2`).
+    let bucket = i % 10
+    if bucket < 5 {
+      let ws = if bucket % 2 == 0 { "w1" } else { "w2" }
+      let home = ws == "w1"
+      let role = roles[bucket % roles.length()]
+      out.push(roe_viewer("shared-" + bucket.to_string(), "shared" + bucket.to_string() + "@example.com", "Shared " + bucket.to_string(), role, ws, home, "dev-" + i.to_string()))
+    } else {
+      let ws = if i % 3 == 0 { "w2" } else { "w1" }
+      let home = ws == "w1"
+      let role = roles[i % roles.length()]
+      let managed = i % 7 == 0
+      let org_mode = if managed { "strict" } else { "" }
+      let no_dl = i % 11 == 0
+      out.push(roe_viewer("user-" + i.to_string(), "user" + i.to_string() + "@example.com", "User " + i.to_string(), role, ws, home, "dev-" + i.to_string(), managed_by_org=managed, org_mode=org_mode, no_download=no_dl))
+    }
+  }
+  out
+}
+
+test "pr20a: 35-client reconnect storm shares one OverviewBatch, matches bytes, and prints offline ms" (w : World) {
+  station_sys::set_world(w)
+  let (data, db, owner, cfg) = ob_setup_fixture(w, "pr20a-storm-35")
+  let viewers = roe_storm_viewers()
+  debug_assert(viewers.length() == 35, "35 clients")
+  let ran = host_connects::with_connects(w, data, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
+    let cache = ResumeOverviewCache::new()
+    let pending = [false]
+    let shows_login = [false]
+    let build_calls = [0]
+    let return_none = [false]
+    let mut now_mono = 10000L
+    let get_doc = fn(v : host_mesh::Viewer) -> Option[OverviewDoc] {
+      cache.get_or_build_doc(
+        db,
+        v,
+        now_mono,
+        fn() -> Bool { pending[0] },
+        shows_login[0],
+        fn() -> Unit { () },
+        fn() -> OverviewBatch {
+          let fresh_cfg = base_codec::json_obj(read_config_obj(w, data))
+          overview_batch(w, db, data, fresh_cfg, None, Map::new())
+        },
+        fn(batch : OverviewBatch, x : host_mesh::Viewer) -> Option[OverviewDoc] {
+          build_calls[0] = build_calls[0] + 1
+          if return_none[0] { return None }
+          match build_overview_json(w, db, data, Some(x.workspace), Some(connects), owner, viewer=Some(x), batch=Some(batch)) {
+            Ready(ov) => Some(overview_doc(ov, batch.written))
+            NotReady | Err(_) => None
+          }
+        },
+      )
+    }
+
+    // Before: uncached per-client overview_batch + build_overview_json + json_stringify + OverviewDoc::read.
+    let before_texts : Array[String] = []
+    let t0_before = clock_monotonic_us()
+    for v in viewers {
+      let fresh_cfg = base_codec::json_obj(read_config_obj(w, data))
+      let b = overview_batch(w, db, data, fresh_cfg, None, Map::new())
+      let raw = match build_overview_json(w, db, data, Some(v.workspace), Some(connects), owner, viewer=Some(v), batch=Some(b)) {
+        Ready(ov) => base_codec::json_stringify(ov)
+        _ => panic("uncached overview failed")
+      }
+      let doc = OverviewDoc::read(raw)
+      before_texts.push(doc.text())
+    }
+    let before_us = clock_monotonic_us() - t0_before
+
+    // After: ResumeOverviewCache + OverviewDoc fast path.
+    let after_texts : Array[String] = []
+    let t0_after = clock_monotonic_us()
+    for v in viewers {
+      let doc = match get_doc(v) { Some(d) => d; None => panic("cached overview failed") }
+      after_texts.push(doc.text())
+    }
+    let after_us = clock_monotonic_us() - t0_after
+
+    debug_assert(cache.batch_builds == 1, "expected 1 OverviewBatch build for 35 clients, got " + cache.batch_builds.to_string())
+    debug_assert(cache.doc_hits > 0, "expected same-person multi-device doc cache hits")
+    debug_assert(build_calls[0] == cache.doc_builds, "build_calls must match doc_builds")
+    debug_assert(cache.doc_builds + cache.doc_hits == 35, "builds + hits == 35")
+    for i in 0..<35 {
+      debug_assert(
+        ob_normalize_disk_free(after_texts[i]) == ob_normalize_disk_free(before_texts[i]),
+        "byte mismatch at client " + i.to_string(),
+      )
+    }
+    let before_ms = before_us.to_double() / 1000.0
+    let after_ms = after_us.to_double() / 1000.0
+    io_eprintln(
+      w,
+      "PR20A 35-client reconnect storm: before=" + before_ms.to_string() + "ms (" + before_us.to_string() + "us) after=" + after_ms.to_string() + "ms (" + after_us.to_string() + "us) batch_builds=" + cache.batch_builds.to_string() + " doc_builds=" + cache.doc_builds.to_string() + " doc_hits=" + cache.doc_hits.to_string(),
+    )
+
+    // Still hot at +9999ms.
+    now_mono = 19999L
+    let _ = get_doc(viewers[0])
+    debug_assert(cache.batch_builds == 1, "still valid at 9999ms")
+
+    // TTL expiry at +10000ms rebuilds.
+    now_mono = 20000L
+    let _ = get_doc(viewers[0])
+    debug_assert(cache.batch_builds == 2, "rebuilds at 10000ms TTL")
+
+    // publish_overview invalidates the stale entry and seeds the freshly built batch.
+    let ev = open_member_events("", db, None)
+    ev.overviews.resume_cache.entry = cache.entry
+    let admin_box : host_runtime::Mailbox[host_http::Publication] = match host_runtime::Mailbox::new(4) { Ok(b) => b; Err(e) => panic(e) }
+    let events_box : host_runtime::Mailbox[host_http::Publication] = match host_runtime::Mailbox::new(4) { Ok(b) => b; Err(e) => panic(e) }
+    publish_overview(w, db, data, Some(connects), owner, admin_box, events_box, member_events=Some(ev))
+    let seeded_at = match ev.overviews.resume_cache.entry {
+      Some(e) => e.created_mono_ms
+      None => panic("clean publish_overview must seed resume_cache")
+    }
+    debug_assert(seeded_at != 20000L, "publish_overview must replace the stale entry")
+    cache.invalidate()
+    let _ = get_doc(viewers[0])
+    debug_assert(cache.batch_builds == 3, "rebuilds after invalidate")
+
+    // Backward monotonic clock invalidates.
+    now_mono = 19999L
+    let _ = get_doc(viewers[0])
+    debug_assert(cache.batch_builds == 4, "rebuilds on clock rewind")
+
+    // DB write (total_changes bump) invalidates immediately.
+    ob_insert_session(db, "pr20a-new", "s-w1-multi", Some("w1"), "tok-pr20a", 999L)
+    let _ = get_doc(viewers[0])
+    debug_assert(cache.batch_builds == 5, "rebuilds after DB write")
+
+    // Pending status writes bypass and do not populate cache.
+    pending[0] = true
+    let _ = get_doc(viewers[0])
+    debug_assert(cache.batch_builds == 6 && cache.entry.is_none(), "pending status bypasses cache")
+    pending[0] = false
+    let _ = get_doc(viewers[0])
+    debug_assert(cache.batch_builds == 7 && cache.entry.is_some(), "recovers after pending clears")
+
+    // shows_profile_login bypasses entry.docs reuse and never pollutes cached docs.
+    let hits_before_login = cache.doc_hits
+    let builds_before_login = cache.doc_builds
+    shows_login[0] = true
+    let _ = get_doc(viewers[0])
+    debug_assert(cache.doc_hits == hits_before_login && cache.doc_builds == builds_before_login + 1, "shows_login bypasses doc cache")
+    shows_login[0] = false
+    let _ = get_doc(viewers[0])
+    debug_assert(cache.doc_hits == hits_before_login + 1, "non-login viewer still hits cached doc")
+
+    // build_doc returning None invalidates cache.
+    cache.invalidate()
+    return_none[0] = true
+    debug_assert(get_doc(viewers[0]).is_none(), "returns None when build_doc returns None")
+    debug_assert(cache.entry.is_none(), "invalidates on None")
+    let _ = cfg
+  })
+  debug_assert(ran.is_ok(), "with_connects failed")
+  db.close()
+}
+
+test "pr20a: resume_overview_doc_key separates every projection field and ignores device" {
+  let base = roe_viewer("u1", "lin@example.com", "Lin", "member", "w1", true, "d1")
+  let same_diff_device = host_mesh::Viewer::{ ..base, device: "d2" }
+  debug_assert(resume_overview_doc_key(base) == resume_overview_doc_key(same_diff_device), "device must not split cache key")
+  let diffs = [
+    host_mesh::Viewer::{ ..base, workspace: "w2" },
+    host_mesh::Viewer::{ ..base, sub: "u2" },
+    host_mesh::Viewer::{ ..base, email: "mei@example.com" },
+    host_mesh::Viewer::{ ..base, name: "Mei" },
+    host_mesh::Viewer::{ ..base, role: "admin" },
+    host_mesh::Viewer::{ ..base, home: false },
+    host_mesh::Viewer::{ ..base, managed_by_org: true },
+    host_mesh::Viewer::{ ..base, org_mode: "strict" },
+    host_mesh::Viewer::{ ..base, no_download: true },
+  ]
+  let bk = resume_overview_doc_key(base)
+  for d in diffs {
+    debug_assert(resume_overview_doc_key(d) != bk, "projection field change must produce distinct key")
+  }
+}
+
+test "pr20a: overview_on_resume_doc matches overview_on_resume byte-for-byte" (w : World) {
+  station_sys::set_world(w)
+  let reset = 4102444800000L
+  let drift = reset + 20000L
+  let viewer = roe_viewer("u1", "lin@example.com", "Lin", "owner", "w1", true, "d1")
+  let path = "/events?noping=1&overviewPatch=1&profilePatch=1&overviewResumePatch=1"
+  let make_ev = fn() -> (sql_db::Db, MemberEvents, host_mesh::PlaneInbox) {
+    let db = ae_db()
+    let ev = open_member_events("", db, None)
+    ev.shared.told = Some(Map::new())
+    let inbox = host_mesh::PlaneInbox::new()
+    (db, ev, inbox)
+  }
+  let (db1, ev1, inbox1) = make_ev()
+  let (db2, ev2, inbox2) = make_ev()
+  ev1.open(host_mesh::MemberAsk::new(viewer, "GET", path, "{}", "", 1L, inbox1), fn(_v : host_mesh::Viewer) -> Option[String] { None })
+  ev2.open_doc(host_mesh::MemberAsk::new(viewer, "GET", path, "{}", "", 1L, inbox2), fn(_v : host_mesh::Viewer) -> Option[OverviewDoc] { None })
+  let base_ov = orz_overview(reset, 0)
+  ev1.tell_member_texts(fn(_v : host_mesh::Viewer) -> Option[String] { Some(base_ov) }, now=Some(1000L))
+  ev2.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[OverviewDoc] { Some(OverviewDoc::read(base_ov)) }, now=Some(1000L))
+  let h1 = ev1.log.at()
+  let h2 = ev2.log.at()
+  let next_ov = orz_overview(drift, 1)
+  let f1 = ev1.overview_on_resume(viewer, "en", h1, fn(_v : host_mesh::Viewer) -> Option[String] { Some(next_ov) }, profile_patch=true, overview_resume_patch=true)
+  let f2 = ev2.overview_on_resume_doc(viewer, "en", h2, fn(_v : host_mesh::Viewer) -> Option[OverviewDoc] { Some(OverviewDoc::read(next_ov)) }, profile_patch=true, overview_resume_patch=true)
+  let n1 = match f1 { Some(s) => Some(s.replace(ev1.log.run, "RUN")); None => None }
+  let n2 = match f2 { Some(s) => Some(s.replace(ev2.log.run, "RUN")); None => None }
+  debug_assert(n1.is_some() && n1 == n2, "overview_on_resume_doc patch parity mismatch:\n1=" + n1.unwrap_or("<none>") + "\n2=" + n2.unwrap_or("<none>"))
+  // Equal hit (same doc, no missed events) returns None on both paths.
+  let e1 = ev1.overview_on_resume(viewer, "en", ev1.log.at(), fn(_v : host_mesh::Viewer) -> Option[String] { Some(next_ov) }, profile_patch=true, overview_resume_patch=true)
+  let e2 = ev2.overview_on_resume_doc(viewer, "en", ev2.log.at(), fn(_v : host_mesh::Viewer) -> Option[OverviewDoc] { Some(OverviewDoc::read(next_ov)) }, profile_patch=true, overview_resume_patch=true)
+  debug_assert(e1.is_none() && e2.is_none(), "equal resume returns None on both paths")
+  // Full overview frame fallback parity (overview_resume_patch=false).
+  let next_ov2 = orz_overview(drift, 2)
+  let full1 = ev1.overview_on_resume(viewer, "en", h1, fn(_v : host_mesh::Viewer) -> Option[String] { Some(next_ov2) }, profile_patch=true, overview_resume_patch=false)
+  let full2 = ev2.overview_on_resume_doc(viewer, "en", h2, fn(_v : host_mesh::Viewer) -> Option[OverviewDoc] { Some(OverviewDoc::read(next_ov2)) }, profile_patch=true, overview_resume_patch=false)
+  let nf1 = match full1 { Some(s) => Some(s.replace(ev1.log.run, "RUN")); None => None }
+  let nf2 = match full2 { Some(s) => Some(s.replace(ev2.log.run, "RUN")); None => None }
+  debug_assert(nf1.is_some() && nf1 == nf2, "overview_on_resume_doc full fallback parity mismatch:\n1=" + nf1.unwrap_or("<none>") + "\n2=" + nf2.unwrap_or("<none>"))
+  // Tag hit parity on fresh baseline.
+  let tag_ov = orz_overview(drift, 3)
+  let (t1, r1) = ev1.first_told_ready(viewer, "en", None, true, fn(_v : host_mesh::Viewer) -> Option[String] { Some(tag_ov) }, overview_resume_patch=true)
+  let (t2, r2) = ev2.first_told_ready_doc(viewer, "en", None, true, fn(_v : host_mesh::Viewer) -> Option[OverviewDoc] { Some(OverviewDoc::read(tag_ov)) }, overview_resume_patch=true)
+  debug_assert(r1 == r2 && t1.replace(ev1.log.run, "RUN") == t2.replace(ev2.log.run, "RUN"), "first_told_ready_doc parity mismatch")
+  db1.close()
+  db2.close()
+}
+
+test "pr20a: file-backed DB commit bumps file_stamp_commit_seq and invalidates ResumeOverviewCache" (w : World) {
+  station_sys::set_world(w)
+  let dir = lw_temp_dir(w, "pr20a-file-db")
+  let db_path = dir + "/station.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let db2 = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let cache = ResumeOverviewCache::new()
+  let v = roe_viewer("u1", "lin@example.com", "Lin", "owner", "w1", true, "d1")
+  let stub_batch = fn() -> OverviewBatch {
+    overview_batch(w, db, dir, base_codec::json_obj([]), None, Map::new())
+  }
+  let _ = cache.get_or_build_doc(db, v, 1000L, fn() { false }, false, fn() {}, stub_batch, fn(_b, _x) { Some(OverviewDoc::read("{\"ok\":1}")) })
+  debug_assert(cache.batch_builds == 1, "initial build")
+  // Write via a separate connection (`db2`) — `db.total_changes()` stays unchanged, `file_stamp_commit_seq()` catches it!
+  let _ = db2.exec("INSERT INTO account_emails(ws,sub,email,first_at,last_at,cred_iat,settled,shown) VALUES('w1','u1','lin@example.com',1,1,0,0,'')")
+  let _ = cache.get_or_build_doc(db, v, 1100L, fn() { false }, false, fn() {}, stub_batch, fn(_b, _x) { Some(OverviewDoc::read("{\"ok\":2}")) })
+  debug_assert(cache.batch_builds == 2, "cross-connection commit must invalidate via file_stamp_commit_seq")
+  db2.close()
+  db.close()
+}
+
+test "pr20a: take_seen skips write tx when rows covered, writes only when dirty" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("pr20a_take_seen")
+  let _ = station_sys::mkdir_mode(dir + "/mesh", mode=448)
+  let file = dir + "/mesh/seen-devices.json"
+  let db = ae_db()
+  let rows = "[{\"workspace\":\"w1\",\"sub\":\"acct-lin\",\"email\":\"lin.new@example.com\",\"device\":\"d1\",\"last_seen\":20,\"emails_before\":[\"Lin@example.com\"]},{\"workspace\":\"w1\",\"sub\":\"acct-lin\",\"email\":\"lin.new@example.com\",\"device\":\"d2\",\"last_seen\":9}]"
+  debug_assert(station_sys::write_file_atomic(file, rows.to_bytes(), mode=384), "file")
+  // Seed exact covered state (lin.new has first_at=9000, last_at=15000 < 20000 which is still a no-op since live=false; lin has 0,0).
+  debug_assert(db.exec("INSERT INTO account_emails(ws,sub,email,first_at,last_at,cred_iat,settled,shown) VALUES('w1','acct-lin','lin.new@example.com',9000,15000,0,1,'')").is_ok(), "seed 1")
+  debug_assert(db.exec("INSERT INTO account_emails(ws,sub,email,first_at,last_at,cred_iat,settled,shown) VALUES('w1','acct-lin','lin@example.com',0,0,0,0,'')").is_ok(), "seed 2")
+  debug_assert(db.exec("PRAGMA query_only = ON").is_ok(), "query_only")
+  let changes_before = db.total_changes()
+  let e = AccountEmails::new()
+  e.take_seen(db, dir, now=25000L)
+  debug_assert(e.taken && e.seeded, "taken and seeded under query_only")
+  debug_assert(db.total_changes() == changes_before, "zero writes when seen-devices already covered")
+
+  // Dirty case 1: smaller non-zero first_at must trigger write.
+  debug_assert(db.exec("PRAGMA query_only = OFF").is_ok(), "query_only off")
+  debug_assert(db.exec("UPDATE account_emails SET first_at=12000 WHERE email='lin.new@example.com'").is_ok(), "bump first_at")
+  let c1 = db.total_changes()
+  AccountEmails::new().take_seen(db, dir, now=25000L)
+  debug_assert(db.total_changes() > c1, "smaller first_at must write")
+  debug_assert(ae_rows(db).contains("lin.new@example.com 9000 15000"), ae_rows(db))
+
+  // Dirty case 2: last_at=0 with at>0 must trigger write.
+  debug_assert(db.exec("UPDATE account_emails SET last_at=0 WHERE email='lin.new@example.com'").is_ok(), "zero last_at")
+  let c2 = db.total_changes()
+  AccountEmails::new().take_seen(db, dir, now=25000L)
+  debug_assert(db.total_changes() > c2, "last_at=0 with at>0 must write")
+  debug_assert(ae_rows(db).contains("lin.new@example.com 9000 20000"), ae_rows(db))
+
+  // Dirty case 3: cred_iat < 0 must trigger write.
+  debug_assert(db.exec("UPDATE account_emails SET cred_iat=-5 WHERE email='lin.new@example.com'").is_ok(), "neg cred_iat")
+  let c3 = db.total_changes()
+  AccountEmails::new().take_seen(db, dir, now=25000L)
+  debug_assert(db.total_changes() > c3, "cred_iat<0 must write")
+  db.close()
+}
+
+test "pr20a: AccountEmails warmup skips write tx within 1h and still settles dirty cases" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("pr20a_ae_warm")
+  let _ = station_sys::mkdir_mode(dir + "/mesh", mode=448)
+  let db = ae_db()
+  let now = 10L * AE_HOUR
+  // Settled & fresh (within 1h, cred_iat=100).
+  debug_assert(db.exec("INSERT INTO account_emails(ws,sub,email,first_at,last_at,cred_iat,settled,shown) VALUES('w1','acct-lin','lin@example.com',32400000,35000000,100,1,'Lin@Example.com')").is_ok(), "seed lin")
+  // Unsettled & fresh.
+  debug_assert(db.exec("INSERT INTO account_emails(ws,sub,email,first_at,last_at,cred_iat,settled,shown) VALUES('w1','acct-mei','mei@example.com',35000000,35000000,100,0,'mei@example.com')").is_ok(), "seed mei")
+  // Settled & expired (last_at == now - AE_HOUR).
+  debug_assert(db.exec("INSERT INTO account_emails(ws,sub,email,first_at,last_at,cred_iat,settled,shown) VALUES('w1','acct-old','old@example.com',30000000,32400000,100,1,'old@example.com')").is_ok(), "seed old")
+
+  let e = AccountEmails::new()
+  e.take_seen(db, dir, now=now)
+  debug_assert(e.seeded, "seeded from db")
+  let before = db.total_changes()
+
+  // Same iat, older iat, and different device within 1h => ZERO writes.
+  let _ = e.came(db, dir, ae_lin(), now, iat=100L)
+  let _ = e.came(db, dir, ae_lin(), now + 1000L, iat=50L)
+  let _ = e.came(db, dir, host_mesh::Viewer::{ ..ae_lin(), device: "d2" }, now + 2000L, iat=100L)
+  debug_assert(db.total_changes() == before, "warmed settled user within 1h must skip write tx")
+
+  // Higher iat (101 > 100) => triggers write and updates cred_iat.
+  let _ = e.came(db, dir, ae_lin(), now + 3000L, iat=101L)
+  debug_assert(db.total_changes() > before, "higher iat must settle")
+  let c_after_iat = db.total_changes()
+
+  // settled=0 => triggers write.
+  let mei = host_mesh::Viewer::{ ..ae_lin(), sub: "acct-mei", email: "mei@example.com" }
+  let _ = e.came(db, dir, mei, now, iat=100L)
+  debug_assert(db.total_changes() > c_after_iat, "settled=0 must settle")
+  let c_after_unsettled = db.total_changes()
+
+  // Expired (>1h) => triggers write.
+  let old_v = host_mesh::Viewer::{ ..ae_lin(), sub: "acct-old", email: "old@example.com" }
+  let _ = e.came(db, dir, old_v, now, iat=100L)
+  debug_assert(db.total_changes() > c_after_unsettled, "expired row must settle")
+  let c_after_old = db.total_changes()
+
+  // New email for existing user => triggers write.
+  let _ = e.came(db, dir, host_mesh::Viewer::{ ..ae_lin(), email: "lin.alt@example.com" }, now, iat=100L)
+  debug_assert(db.total_changes() > c_after_old, "new email must settle")
+  let c_after_new_email = db.total_changes()
+
+  // New user => triggers write.
+  let _ = e.came(db, dir, host_mesh::Viewer::{ ..ae_lin(), sub: "acct-new", email: "new@example.com" }, now, iat=100L)
+  debug_assert(db.total_changes() > c_after_new_email, "new user must settle")
+
+  // Direct `came` on fresh instance when seen-devices.json is unreadable still warms `next` while keeping `taken=false`.
+  let bad_dir = scratch("pr20a_ae_unreadable")
+  let _ = station_sys::mkdir_mode(bad_dir + "/mesh", mode=448)
+  let _ = station_sys::mkdir_mode(bad_dir + "/mesh/seen-devices.json", mode=448)
+  let e2 = AccountEmails::new()
+  let c_before_e2 = db.total_changes()
+  let _ = e2.came(db, bad_dir, ae_lin(), now + 4000L, iat=101L)
+  debug_assert(!e2.taken && e2.seeded, "unreadable seen-devices keeps taken=false while warming seeded=true")
+  debug_assert(db.total_changes() == c_before_e2, "direct came warms next and skips write tx")
+  db.close()
+}
+
+fn roe_settled_of(db : sql_db::Db, ws : String, sub : String, email : String) -> Int64 {
+  match db.first("SELECT settled FROM account_emails WHERE ws=?1 AND sub=?2 AND email=?3", [base_codec::json_str(ws), base_codec::json_str(sub), base_codec::json_str(email)]) {
+    Ok(Some(r)) => ae_row_i64(r, "settled")
+    Ok(None) => -1L
+    Err(e) => panic(e.message)
+  }
+}
+
+test "pr20a: take_seen new alias clears account warmup so came settles immediately" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("pr20a_ae_alias_p1")
+  let _ = station_sys::mkdir_mode(dir + "/mesh", mode=448)
+  let file = dir + "/mesh/seen-devices.json"
+  let db = ae_db()
+  let now = 10L * AE_HOUR
+  // Case 1: DB has settled fresh current email only; seen-devices brings new unsettled alias lin.old@example.com.
+  debug_assert(db.exec("INSERT INTO account_emails(ws,sub,email,first_at,last_at,cred_iat,settled,shown) VALUES('w1','acct-lin','lin.cur@example.com',35000000,35000000,100,1,'Lin.Cur@Example.com')").is_ok(), "seed cur")
+  let seen = "[{\"workspace\":\"w1\",\"sub\":\"acct-lin\",\"email\":\"lin.cur@example.com\",\"device\":\"d1\",\"last_seen\":35000,\"emails_before\":[\"lin.old@example.com\"]}]"
+  debug_assert(station_sys::write_file_atomic(file, seen.to_bytes(), mode=384), "write seen")
+
+  let e = AccountEmails::new()
+  e.take_seen(db, dir, now=now)
+  debug_assert(e.taken && e.seeded, "taken and seeded")
+  debug_assert(roe_settled_of(db, "w1", "acct-lin", "lin.old@example.com") == 0L, "new alias inserted unsettled by take_seen")
+
+  let cur_viewer = host_mesh::Viewer::{ ..ae_lin(), email: "lin.cur@example.com" }
+  let before_came = db.total_changes()
+  let _ = e.came(db, dir, cur_viewer, now + 1000L, iat=100L)
+  debug_assert(db.total_changes() > before_came, "came must settle immediately when take_seen added a dirty alias")
+  debug_assert(roe_settled_of(db, "w1", "acct-lin", "lin.old@example.com") == 1L, "lin.old must be settled=1 after first came")
+
+  // Case 2: DB already has another unsettled sibling row for (w1, acct-mei) => settled row must NOT be warmed.
+  debug_assert(db.exec("INSERT INTO account_emails(ws,sub,email,first_at,last_at,cred_iat,settled,shown) VALUES('w1','acct-mei','mei.cur@example.com',35000000,35000000,100,1,'mei.cur@example.com')").is_ok(), "seed mei cur")
+  debug_assert(db.exec("INSERT INTO account_emails(ws,sub,email,first_at,last_at,cred_iat,settled,shown) VALUES('w1','acct-mei','mei.old@example.com',0,0,0,0,'')").is_ok(), "seed mei old")
+  let e2 = AccountEmails::new()
+  e2.take_seen(db, dir, now=now)
+  let mei_cur = host_mesh::Viewer::{ ..ae_lin(), sub: "acct-mei", email: "mei.cur@example.com" }
+  let before_mei = db.total_changes()
+  let _ = e2.came(db, dir, mei_cur, now + 1000L, iat=100L)
+  debug_assert(db.total_changes() > before_mei, "existing unsettled sibling must block warmup for account")
+  debug_assert(roe_settled_of(db, "w1", "acct-mei", "mei.old@example.com") == 1L, "mei.old must be settled=1 after first came")
+
+  // Case 3: Prior unreadable seen-devices warmed account, then seen-devices appears with new alias => evicted immediately.
+  let dir3 = scratch("pr20a_ae_alias_p1_evict")
+  let _ = station_sys::mkdir_mode(dir3 + "/mesh", mode=448)
+  let file3 = dir3 + "/mesh/seen-devices.json"
+  let _ = station_sys::mkdir_mode(file3, mode=448)
+  debug_assert(db.exec("INSERT INTO account_emails(ws,sub,email,first_at,last_at,cred_iat,settled,shown) VALUES('w1','acct-zoe','zoe.cur@example.com',35000000,35000000,100,1,'zoe.cur@example.com')").is_ok(), "seed zoe cur")
+  let e3 = AccountEmails::new()
+  e3.take_seen(db, dir3, now=now)
+  debug_assert(!e3.taken && e3.seeded, "unreadable seen-devices warms settled account")
+  debug_assert(station_sys::rmdir(file3), "remove dir placeholder")
+  let seen3 = "[{\"workspace\":\"w1\",\"sub\":\"acct-zoe\",\"email\":\"zoe.cur@example.com\",\"device\":\"d1\",\"last_seen\":35000,\"emails_before\":[\"zoe.old@example.com\"]}]"
+  debug_assert(station_sys::write_file_atomic(file3, seen3.to_bytes(), mode=384), "write seen3")
+  e3.take_seen(db, dir3, now=now + 500L)
+  debug_assert(e3.taken, "second take_seen succeeds")
+  let zoe_cur = host_mesh::Viewer::{ ..ae_lin(), sub: "acct-zoe", email: "zoe.cur@example.com" }
+  let before_zoe = db.total_changes()
+  let _ = e3.came(db, dir3, zoe_cur, now + 1000L, iat=100L)
+  debug_assert(db.total_changes() > before_zoe, "evicted account warmup must settle new alias immediately")
+  debug_assert(roe_settled_of(db, "w1", "acct-zoe", "zoe.old@example.com") == 1L, "zoe.old must be settled=1 after came")
+  db.close()
+}

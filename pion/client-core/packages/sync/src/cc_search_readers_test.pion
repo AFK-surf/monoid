@@ -105,7 +105,7 @@ test "search window: keep indexed rows but never recover an unmatched opened cha
 
 test "search window: exclude archived parents, filter before grouping and use half-open dates" {
   let query = words::parse_search_query("from:me in:fb -draft after:1970-01-02 before:1970-01-03")
-  let filters = SearchFilters::{ query, exclude_archived: true, me: "lin@example.com", sub: "" }
+  let filters = SearchFilters::{ query, exclude_archived: true, exclude_subchats: false, me: "lin@example.com", sub: "" }
   let hit = search_decode("{\"chatTitle\":\"发布\",\"text\":\"done\",\"at\":86400000}")
   let accepts = fn(row : base_codec::Json) { filters.accepts(row,"message",remote=true,author="lin@example.com") }
   ch_must(accepts(hit),"inclusive lower bound")

@@ -1,0 +1,52 @@
+// Log formatting helpers for `S3StepStats` plan sub-phase breakdowns and stepped tails.
+// Split from `copies_s3_chunk_diag.pion` to keep both files under 800 lines.
+
+fn s3_step_plan_detail(ss : S3StepStats) -> String {
+  " plan_open_ms=" + s3_clamp_ms(ss.plan_open_ms).to_string() +
+  " plan_heads_ms=" + s3_clamp_ms(ss.plan_heads_ms).to_string() +
+  " plan_leaf_ms=" + s3_clamp_ms(ss.plan_leaf_ms).to_string() +
+  " plan_list_ms=" + s3_clamp_ms(ss.plan_list_ms).to_string() +
+  " plan_pack_ms=" + s3_clamp_ms(ss.plan_pack_ms).to_string() +
+  " pack_hits=" + ss.plan_pack_hits.to_string() +
+  " pack_misses=" + ss.plan_pack_misses.to_string()
+}
+
+fn s3_step_tail(ss : S3StepStats, final_exit : Bool) -> String {
+  " sync=" + ss.sync_seq.to_string() +
+  (if final_exit { " final=1" } else { "" }) +
+  " uploaded_chunks=" + ss.uploaded_chunks.to_string() +
+  " uploaded_logs=" + ss.uploaded_logs.to_string() +
+  " uploaded_bytes=" + ss.uploaded_bytes.to_string() +
+  (if ss.remaining_known {
+    " remaining_chunks=" + ss.remaining_chunks.to_string() +
+    " remaining_bytes=" + ss.remaining_bytes.to_string()
+  } else { "" }) +
+  (if ss.hard_evicts > 0 { " hard_evicts=" + ss.hard_evicts.to_string() } else { "" }) +
+  (if ss.snapshot_hard_evicts > 0 { " snapshot_hard_evicts=" + ss.snapshot_hard_evicts.to_string() } else { "" }) +
+  (if ss.gen_short != "" { " gen=" + ss.gen_short } else { "" }) +
+  " rem_scope=" + (if !ss.remaining_known { "uncomputed" } else if ss.rem_scope != "" { ss.rem_scope } else { "all" }) +
+  " plan_ms=" + s3_clamp_ms(ss.plan_ms).to_string() +
+  " upload_ms=" + s3_clamp_ms(ss.upload_ms).to_string() +
+  " commit_ms=" + s3_clamp_ms(ss.commit_ms).to_string() +
+  (if ss.first_commit_since_boot_ms >= 0L { " first_commit_ms=" + s3_clamp_ms(ss.first_commit_since_boot_ms).to_string() } else { "" }) +
+  (if ss.commit_count > 0 { " commits=" + ss.commit_count.to_string() } else { "" }) +
+  (if ss.commit_retries > 0 { " retries=" + ss.commit_retries.to_string() } else { "" }) +
+  (if ss.commit_count > 0 || ss.pw_dirty_pages > 0 || ss.pw_leaves_ms > 0L || ss.lock_commit_ms > 0L {
+    " pw_adopt_ms=" + s3_clamp_ms(ss.pw_adopt_ms).to_string() +
+    " pw_head_ms=" + s3_clamp_ms(ss.pw_head_ms).to_string() +
+    " pw_leaves_ms=" + s3_clamp_ms(ss.pw_leaves_ms).to_string() +
+    " pw_dirty_pages=" + ss.pw_dirty_pages.to_string() +
+    " pw_leaf_gets=" + ss.pw_leaf_gets.to_string() +
+    " pw_leaf_puts=" + ss.pw_leaf_puts.to_string() +
+    " lock_commit_ms=" + s3_clamp_ms(ss.lock_commit_ms).to_string()
+  } else { "" }) +
+  (if ss.vp_clear_reason != "" { " vp_clear=" + ss.vp_clear_reason } else { "" }) +
+  (if ss.step_reuse != "" {
+    " step_reuse=" + ss.step_reuse +
+    (if ss.step_reuse == "hit" || ss.step_reuse == "hit:partial" {
+      " step_reused=" + ss.step_reused.to_string() +
+      " step_reread=" + ss.step_reread.to_string()
+    } else { "" })
+  } else { "" }) +
+  s3_step_plan_detail(ss)
+}

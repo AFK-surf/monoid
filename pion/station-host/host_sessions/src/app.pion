@@ -33,7 +33,7 @@ struct SessionEngine {
 // run directly on this connection without a busy retry loop; match Node `store.ts` (5000 ms) so
 // brief background SQLite writers (`counter_schema`, `ReadIndexBuilder`, `usage_maintenance`) do
 // not surface as HTTP 500 "database is locked". Non-blocking ticks (`actor_card_tick`) explicitly
-// use `station_store::try_now_db` (`PRAGMA busy_timeout = 0`).
+// use `station_store::try_now_db`, which waits for no one.
 let HOST_DB_BUSY_TIMEOUT_MS : Int = station_store::WRITER_WAIT_MS
 
 // The connection of a short write off the actor (`station_store::attach_writer`), counted in the heartbeat's window.
@@ -57,8 +57,30 @@ fn attach_primary_host_db(path : String) -> Result[sql_db::Db, sql_db::SqlError]
   }
 }
 
-fn attach(data : String, admin : host_runtime::Mailbox[host_http::Publication], dedup : Option[sessions_remote::DedupWorker] = None) -> Result[SessionEngine,String] {
-  if !host_native::acquire_shell(data + "/shell") { return Err("cannot start the sessions shell") }
+struct AttachTimings {
+  mut attach_shell_ms : Int64
+  mut attach_db_ms : Int64
+}
+
+fn AttachTimings::new() -> AttachTimings {
+  AttachTimings::{ attach_shell_ms: -1L, attach_db_ms: -1L }
+}
+
+fn attach_elapsed_ms(t0 : Int64) -> Int64 {
+  let dt = (clock_monotonic_us() / 1000L) - t0
+  if dt < 0L { 0L } else { dt }
+}
+
+fn attach(
+  data : String,
+  admin : host_runtime::Mailbox[host_http::Publication],
+  dedup : Option[sessions_remote::DedupWorker] = None,
+  timings~ : Option[AttachTimings] = None,
+) -> Result[SessionEngine,String] {
+  let t_shell_0 = clock_monotonic_us() / 1000L
+  let shell_ok = host_native::acquire_shell(data + "/shell")
+  if let Some(tm) = timings { tm.attach_shell_ms = attach_elapsed_ms(t_shell_0) }
+  if !shell_ok { return Err("cannot start the sessions shell") }
   let transport = sessions_core::HostTransport::live()
   let live = match dedup { Some(worker) => worker.transport(transport); None => transport }
   let base = sessions_core::HostTransport::{
@@ -74,8 +96,10 @@ fn attach(data : String, admin : host_runtime::Mailbox[host_http::Publication], 
   })
   tr.start()
   let app = tr.app
+  let t_db_0 = clock_monotonic_us() / 1000L
   app.heard_json(base_codec::json_obj([("db",base_codec::json_str(data + "/stillfail.db"))]))
   tr.drain()
+  if let Some(tm) = timings { tm.attach_db_ms = attach_elapsed_ms(t_db_0) }
   let engine = SessionEngine::{app:app,tr:tr,hooks:HookFeed::new(),owed:OwedEnds::new(),owns_shell:true}
   if app.gen().resources.db.is_none() {
     engine.close()

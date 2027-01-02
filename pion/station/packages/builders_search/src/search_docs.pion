@@ -29,6 +29,7 @@ struct ThreadMsgState {
   sessions : Array[ThreadMember]
   ws : Option[String]
   archived : Bool
+  led : Bool
   surface : String
   title : String
   requested_messages : Bool
@@ -151,6 +152,10 @@ enum SidecarPin {
 
 struct JobsSidecarActiveState {
   rowids : Array[Int64]
+  may_be_titled : Array[Bool]
+  max_at_state : Array[Int]
+  max_at : Array[Int64]
+  reordered : Bool
   truncated_below : Option[Int64]
   mut idx : Int
   mut snap_dv : Int64
@@ -165,15 +170,19 @@ pub struct ReadingStepper {
   kinds : Option[Array[String]]
   asker : Asker
   archived : Bool
+  exclude_subchats : Bool
   words : Array[String]
   pub pages : Pages
   prefilter : Bool
   sidecar_db : Option[sql_db::Db]
   jobs_sidecar_db : Option[sql_db::Db]
+  jobs_sidecar_expected_dv : Option[Int64]
+  jobs_sidecar_expected_meta_crc : String
   jobs_candidate_cap : Int
   expected_main_file_id : Option[String]
   mut sidecar_state : Option[SidecarActiveState]
   mut jobs_sidecar_state : Option[JobsSidecarActiveState]
+  mut jobs_fallback_rev : Option[(Int64, Int64)]
   mut win_used_sidecar : Bool
   mut cand_direct : Bool
   mut cand_includes_chat : Bool
@@ -186,8 +195,14 @@ pub struct ReadingStepper {
   mut cand_dirty_page : Bool
   mut cand_need_reval : Bool
   mut cand_drifted_tail : Bool
+  mut cand_reordered : Bool
+  mut cand_prunable_start : Int
+  mut cand_page_base : Int
+  cand_chat_tids : Map[Int64, Bool]
+  pub mut cand_pruned_threads : Int
   mut win_stale_meta : Bool
   mut scope_checked_dv : Int64
+  mut scope_checked_tc : Int64
   cand_skip_full : Map[Int64, Bool]
   mut idx_status : String
   mut idx_cand_threads : Int
@@ -200,6 +215,7 @@ pub struct ReadingStepper {
   mut jobs_idx_delta_rows : Int
   mut jobs_idx_needs_build : Bool
   mut jobs_idx_invalidate_reader : Bool
+  pub mut jobs_pruned_rows : Int
   first_jobs : SearchFilter
   next_jobs : SearchFilter
   mut window_revision : Option[(Int64, Int64)]
@@ -217,6 +233,7 @@ pub struct ReadingStepper {
   mut legacy : Bool
   mut has_runtime_sessions_ordered : Option[Bool]
   mut has_handed_over_table : Option[Bool]
+  mut has_opened_chats_table : Option[Bool]
   mut phase : ReadingPhase
   pub mut scope_pending : Bool
   pub mut session_list_pending : Bool
@@ -310,11 +327,14 @@ pub fn ReadingStepper::new(
   words : Array[String],
   limit : Int,
   offset : Int,
+  exclude_subchats~ : Bool = false,
   prefilter~ : Bool = true,
   until_ms~ : Option[Int64] = None,
   now_ms~ : () -> Int64 = host_shim::now_ms,
   sidecar_db~ : Option[sql_db::Db] = None,
   jobs_sidecar_db~ : Option[sql_db::Db] = None,
+  jobs_sidecar_expected_dv~ : Option[Int64] = None,
+  jobs_sidecar_expected_meta_crc~ : String = "",
   jobs_candidate_cap~ : Int = JOBS_SIDECAR_CANDIDATE_CAP,
   expected_main_file_id~ : Option[String] = None,
 ) -> ReadingStepper {
@@ -327,16 +347,20 @@ pub fn ReadingStepper::new(
     kinds: kinds,
     asker: asker,
     archived: archived,
+    exclude_subchats: exclude_subchats,
     words: words,
     pages: Pages::new(words, asker, limit, offset),
     legacy: false,
     prefilter: prefilter,
     sidecar_db: sidecar_db,
     jobs_sidecar_db: jobs_sidecar_db,
+    jobs_sidecar_expected_dv: jobs_sidecar_expected_dv,
+    jobs_sidecar_expected_meta_crc: jobs_sidecar_expected_meta_crc,
     jobs_candidate_cap: jobs_candidate_cap,
     expected_main_file_id: expected_main_file_id,
     sidecar_state: None,
     jobs_sidecar_state: None,
+    jobs_fallback_rev: None,
     win_used_sidecar: false,
     cand_direct: false,
     cand_includes_chat: false,
@@ -349,8 +373,14 @@ pub fn ReadingStepper::new(
     cand_dirty_page: false,
     cand_need_reval: false,
     cand_drifted_tail: false,
+    cand_reordered: false,
+    cand_prunable_start: 0,
+    cand_page_base: 0,
+    cand_chat_tids: Map::new(),
+    cand_pruned_threads: 0,
     win_stale_meta: false,
     scope_checked_dv: -1L,
+    scope_checked_tc: -1L,
     cand_skip_full: Map::new(),
     idx_status: "disabled",
     idx_cand_threads: 0,
@@ -363,6 +393,7 @@ pub fn ReadingStepper::new(
     jobs_idx_delta_rows: 0,
     jobs_idx_needs_build: false,
     jobs_idx_invalidate_reader: false,
+    jobs_pruned_rows: 0,
     first_jobs: job_scan(job_words, true),
     next_jobs: job_scan(job_words, false),
     window_revision: None,
@@ -373,6 +404,7 @@ pub fn ReadingStepper::new(
     edits_index: false,
     has_runtime_sessions_ordered: None,
     has_handed_over_table: None,
+    has_opened_chats_table: None,
     phase: ReadingPhase::Init,
     scope_pending: false,
     session_list_pending: false,
@@ -760,6 +792,33 @@ fn match_message(c : sql_db::RowCursor, words : Array[String], matched : Array[M
 
 let NOTICE_GONE_AT : String = "SELECT 1 FROM entries WHERE thread=?1 AND n=?2 AND " + builders_core::NOTICE_GONE_SQL
 
+fn tie_atom_of(v : base_codec::Json) -> TieAtom {
+  match v {
+    base_codec::Json::Null => TieAtom::Null
+    base_codec::Json::Num(d, _) => TieAtom::Num(exact_key(v), d)
+    base_codec::Json::Str(s) => TieAtom::Text(s)
+    base_codec::Json::Arr(xs) => {
+      let bs : Array[Int] = []
+      let mut all_byte = true
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Num(d, _) if d.floor() == d && d >= 0.0 && d <= 255.0 => bs.push(d.to_int())
+          _ => {
+            all_byte = false
+            break
+          }
+        }
+      }
+      if all_byte {
+        TieAtom::Blob(bs)
+      } else {
+        TieAtom::Other(sql_db::stringify_json(v))
+      }
+    }
+    other => TieAtom::Other(sql_db::stringify_json(other))
+  }
+}
+
 fn ReadingStepper::add_messages(self : ReadingStepper, db : sql_db::Db, st : ThreadMsgState, matched : Array[MatchedMessage]) -> Result[Unit, String] {
   for i in 0..<matched.length() {
     let m = matched[i]
@@ -768,9 +827,10 @@ fn ReadingStepper::add_messages(self : ReadingStepper, db : sql_db::Db, st : Thr
     if own && db.first(NOTICE_GONE_AT, [st.id, m.n]) is Ok(Some(_)) { continue }
     let at = json_num_of(m.created)
     // Bounded (newest first), ties fall by thread and seq as an unbounded read adds them.
-    let tie = match (self.bounded, st.id, m.n) {
-      (true, base_codec::Json::Num(t, _), base_codec::Json::Num(n, _)) => Some(RankTie::Message(t, n))
-      _ => None
+    let tie = if self.bounded {
+      Some(RankTie::Message(tie_atom_of(st.id), tie_atom_of(m.n)))
+    } else {
+      None
     }
     self.pages.add_matched_message(st.ws, at, fn() -> Result[Doc, String] {
       self.message_doc(db, st, m, at)
@@ -852,6 +912,9 @@ fn ReadingStepper::message_doc(self : ReadingStepper, db : sql_db::Db, st : Thre
     ("authorKind", author_kind),
     ("author", author),
   ]
+  if st.led {
+    message_refs.push(("led", base_codec::json_bool(true)))
+  }
   match st.ws {
     Some(w) if sql_db::is_handed_ws(w) => message_refs.push(("handedOver", base_codec::json_bool(true)))
     _ => ()
@@ -1037,14 +1100,22 @@ fn ReadingStepper::take_pin(self : ReadingStepper, prev_dv : Int64, pin : Sideca
             Some(st) => exact_key(st.id)
             None => None
           }
-          let eff_cursor = match cur_tid {
-            Some(ct) => Some(ct)
-            None => self.cand_cursor
-          }
           let add : Array[Int64] = []
-          for t in touched {
-            if t <= self.cand_end && self.cand_after(t, eff_cursor) {
-              add.push(t)
+          if self.cand_reordered {
+            for t in touched {
+              if t <= self.cand_end && !self.cand_skip_full.contains(t) && cur_tid != Some(t) {
+                add.push(t)
+              }
+            }
+          } else {
+            let eff_cursor = match cur_tid {
+              Some(ct) => Some(ct)
+              None => self.cand_cursor
+            }
+            for t in touched {
+              if t <= self.cand_end && self.cand_after(t, eff_cursor) {
+                add.push(t)
+              }
             }
           }
           if add.length() > 0 {
@@ -1155,6 +1226,14 @@ fn ReadingStepper::sidecar_hold(self : ReadingStepper, db : sql_db::Db, cur : Op
   self.sidecar_fresh(db) || self.refresh_sidecar(db, cur)
 }
 
+/// Clears the per-step `data_version` cache before checking/refreshing the sidecar.
+/// Used before every candidate-pruning early stop so a same-`step()` cross-connection write
+/// cannot be missed behind a cached `step_dv`.
+fn ReadingStepper::sidecar_hold_fresh(self : ReadingStepper, db : sql_db::Db) -> Bool {
+  self.step_dv = None
+  self.sidecar_hold(db, None)
+}
+
 fn ReadingStepper::sidecar_fresh(self : ReadingStepper, db : sql_db::Db) -> Bool {
   if self.sidecar_state.is_none() { return false }
   self.sidecar_fresh_with(db, self.step_data_version(db), db.total_changes())
@@ -1259,6 +1338,129 @@ fn ReadingStepper::cand_advance_cursor(self : ReadingStepper, id : base_codec::J
   }
 }
 
+fn ReadingStepper::cand_mark_done(self : ReadingStepper, id : base_codec::Json) -> Unit {
+  if self.cand_reordered {
+    match exact_key(id) {
+      Some(tid) => self.cand_skip_full.set(tid, true)
+      None => ()
+    }
+  } else {
+    self.cand_advance_cursor(id)
+  }
+}
+
+fn ReadingStepper::cand_prunable_cutoff_hit(self : ReadingStepper, global_pos : Int, tid : Int64) -> Bool {
+  if !self.cand_reordered || global_pos < self.cand_prunable_start {
+    return false
+  }
+  let cut_at = match self.pages.message_prunable_cutoff() {
+    Some(v) => v
+    None => return false
+  }
+  let sc = match self.sidecar_state {
+    Some(s) => s
+    None => return false
+  }
+  if self.cand_chat_tids.contains(tid) {
+    return false
+  }
+  match sc.candidates.threads.get(tid) {
+    Some(ThreadCandidate::Blocks(_)) => match sc.candidates.max_at_of(tid) {
+      Some(ma) => ma.to_double() < cut_at
+      None => false
+    }
+    _ => false
+  }
+}
+
+fn ReadingStepper::clear_cand_direct_state(self : ReadingStepper) -> Unit {
+  self.cand_direct = false
+  self.cand_includes_chat = false
+  self.cand_chat_drifted = false
+  self.cand_page_direct = false
+  self.cand_need_reval = false
+  self.cand_dirty_page = false
+  self.cand_reordered = false
+  self.cand_prunable_start = 0
+  self.cand_page_base = 0
+  self.cand_chat_tids.clear()
+  self.cand_queue = []
+  self.cand_queue_pos = 0
+}
+
+fn ReadingStepper::check_cand_scope_tail(self : ReadingStepper, db : sql_db::Db) -> Unit {
+  let dv_after = match self.sidecar_state {
+    Some(sc) => sc.snap_dv
+    None => self.scope_checked_dv
+  }
+  let tc_after = db.total_changes()
+  if dv_after != self.scope_checked_dv || tc_after != self.scope_checked_tc {
+    self.scope_checked_dv = dv_after
+    self.scope_checked_tc = tc_after
+    if !self.scope_pending {
+      match check_scope_ready(db) {
+        Ok(true) => ()
+        _ => self.scope_pending = true
+      }
+    }
+  }
+}
+
+fn ReadingStepper::finish_cand_direct_pruned(self : ReadingStepper, db : sql_db::Db, pruned_count : Int) -> Unit {
+  self.check_cand_scope_tail(db)
+  if pruned_count > 0 {
+    self.cand_pruned_threads = self.cand_pruned_threads + pruned_count
+  }
+  self.clear_cand_direct_state()
+  self.thread_win = Map::new()
+  self.win_page = -1
+  self.phase = ReadingPhase::JobsStart
+}
+
+fn ReadingStepper::partition_cand_queue(self : ReadingStepper, dedup : Array[Int64]) -> Unit {
+  let front : Array[Int64] = []
+  let back : Array[(Int64, Int64)] = []
+  let sc_opt = self.sidecar_state
+  for tid in dedup {
+    let mut prunable = false
+    if !self.cand_chat_tids.contains(tid) {
+      match sc_opt {
+        Some(sc) => match sc.candidates.threads.get(tid) {
+          Some(ThreadCandidate::Blocks(_)) => match sc.candidates.max_at_of(tid) {
+            Some(ma) => {
+              back.push((ma, tid))
+              prunable = true
+            }
+            None => ()
+          }
+          _ => ()
+        }
+        None => ()
+      }
+    }
+    if !prunable {
+      front.push(tid)
+    }
+  }
+  let out : Array[Int64] = []
+  let mut fi = front.length() - 1
+  while fi >= 0 {
+    out.push(front[fi])
+    fi = fi - 1
+  }
+  self.cand_prunable_start = out.length()
+  sort_by(back, fn(a : (Int64, Int64), b : (Int64, Int64)) -> Int {
+    let (ma, ta) = a
+    let (mb, tb) = b
+    if ma > mb { -1 } else if ma < mb { 1 } else if ta > tb { -1 } else if ta < tb { 1 } else { 0 }
+  })
+  for pair in back {
+    let (_, tid) = pair
+    out.push(tid)
+  }
+  self.cand_queue = out
+}
+
 fn ReadingStepper::merge_cand_queue(self : ReadingStepper, extra : Array[Int64]) -> Unit {
   let combined : Array[Int64] = []
   for i in self.cand_queue_pos..<self.cand_queue.length() {
@@ -1268,11 +1470,14 @@ fn ReadingStepper::merge_cand_queue(self : ReadingStepper, extra : Array[Int64])
   self.cand_queue_pos = 0
   if combined.length() == 0 {
     self.cand_queue = []
+    self.cand_prunable_start = 0
     return
   }
   sort_i64s(combined)
   let dedup = dedupe_sorted_i64s(combined)
-  if self.bounded {
+  if self.cand_reordered {
+    self.partition_cand_queue(dedup)
+  } else if self.bounded {
     let desc : Array[Int64] = []
     let mut i = dedup.length() - 1
     while i >= 0 {
@@ -1280,8 +1485,10 @@ fn ReadingStepper::merge_cand_queue(self : ReadingStepper, extra : Array[Int64])
       i = i - 1
     }
     self.cand_queue = desc
+    self.cand_prunable_start = desc.length()
   } else {
     self.cand_queue = dedup
+    self.cand_prunable_start = dedup.length()
   }
 }
 
@@ -1297,7 +1504,13 @@ fn ReadingStepper::init_cand_threads_mode(self : ReadingStepper, db : sql_db::Db
   self.cand_dirty_page = false
   self.cand_need_reval = false
   self.cand_drifted_tail = false
+  self.cand_reordered = false
+  self.cand_prunable_start = 0
+  self.cand_page_base = 0
+  self.cand_chat_tids.clear()
+  self.cand_pruned_threads = 0
   self.scope_checked_dv = -1L
+  self.scope_checked_tc = -1L
   self.cand_skip_full.clear()
   if !self.wants("message") {
     return
@@ -1317,6 +1530,7 @@ fn ReadingStepper::init_cand_threads_mode(self : ReadingStepper, db : sql_db::Db
       Err(_) => self.scope_pending = true
     }
     self.scope_checked_dv = sc.snap_dv
+    self.scope_checked_tc = sc.snap_tc
     let qs : Array[Int64] = []
     for tid in sc.candidates.thread_keys {
       if tid <= end_i64 {
@@ -1324,6 +1538,7 @@ fn ReadingStepper::init_cand_threads_mode(self : ReadingStepper, db : sql_db::Db
       }
     }
     self.cand_direct = true
+    self.cand_reordered = self.bounded
     self.cand_end = end_i64
     self.cand_queue = []
     self.merge_cand_queue(qs)
@@ -1449,10 +1664,12 @@ fn ReadingStepper::init_cand_threads_mode(self : ReadingStepper, db : sql_db::Db
     self.scope_pending = true
   }
   self.scope_checked_dv = sc.snap_dv
+  self.scope_checked_tc = sc.snap_tc
   let qs : Array[Int64] = []
   for tid in chat_tids {
     if tid <= end_i64 {
       qs.push(tid)
+      self.cand_chat_tids.set(tid, true)
     }
   }
   for tid in sc.candidates.thread_keys {
@@ -1463,21 +1680,15 @@ fn ReadingStepper::init_cand_threads_mode(self : ReadingStepper, db : sql_db::Db
   self.cand_direct = true
   self.cand_includes_chat = true
   self.cand_chat_drifted = false
+  self.cand_reordered = self.bounded
   self.cand_end = end_i64
   self.cand_queue = []
   self.merge_cand_queue(qs)
 }
 
 fn ReadingStepper::abort_cand_direct_to_full(self : ReadingStepper, end : base_codec::Json) -> Unit {
-  self.cand_direct = false
-  self.cand_includes_chat = false
-  self.cand_chat_drifted = false
-  self.cand_page_direct = false
-  self.cand_dirty_page = false
-  self.cand_need_reval = false
+  self.clear_cand_direct_state()
   self.cand_drifted_tail = true
-  self.cand_queue = []
-  self.cand_queue_pos = 0
   self.win_page = -1
   self.thread_win = Map::new()
   self.phase = ReadingPhase::ThreadsNextPage(end, self.cand_cursor_json())
@@ -1581,6 +1792,7 @@ fn ReadingStepper::init_jobs_sidecar_candidates(self : ReadingStepper, db : sql_
   let was_auto = db.autocommit()
   let g0 = sql_db::search_jobs_write_gen()
   let g0_clean = !sql_db::search_jobs_committing()
+  let allow_reorder = self.bounded && self.pages.limit > 0 && self.pages.want > 0
   with_jobs_sidecar_candidates(
     db,
     sdb,
@@ -1606,6 +1818,10 @@ fn ReadingStepper::init_jobs_sidecar_candidates(self : ReadingStepper, db : sql_
               }
               self.jobs_sidecar_state = Some(JobsSidecarActiveState::{
                 rowids: cands.rowids,
+                may_be_titled: cands.may_be_titled,
+                max_at_state: cands.max_at_state,
+                max_at: cands.max_at,
+                reordered: cands.reordered,
                 truncated_below: cands.truncated_below,
                 idx: 0,
                 snap_dv: dv,
@@ -1630,7 +1846,10 @@ fn ReadingStepper::init_jobs_sidecar_candidates(self : ReadingStepper, db : sql_
       }
     },
     expected_main_file_id=self.expected_main_file_id,
+    expected_sidecar_dv=self.jobs_sidecar_expected_dv,
+    expected_sidecar_meta_crc=self.jobs_sidecar_expected_meta_crc,
     candidate_cap=self.jobs_candidate_cap,
+    enable_reorder=allow_reorder,
   )
 }
 
@@ -2304,12 +2523,34 @@ fn ReadingStepper::step_one(
               return None
             }
           }
-          self.cand_direct = false
-          self.cand_includes_chat = false
-          self.cand_chat_drifted = false
-          self.cand_page_direct = false
-          self.cand_need_reval = false
+          self.clear_cand_direct_state()
           self.phase = ReadingPhase::JobsStart
+          return None
+        }
+        if self.cand_reordered && self.cand_prunable_cutoff_hit(self.cand_queue_pos, self.cand_queue[self.cand_queue_pos]) {
+          if !self.sidecar_hold_fresh(db) {
+            self.drop_sidecar_on_drift()
+            self.abort_cand_direct_to_full(end)
+            return None
+          }
+          if self.cand_must_abort() {
+            self.abort_cand_direct_to_full(end)
+            return None
+          }
+          if self.cand_dirty_page {
+            self.cand_dirty_page = false
+            return None
+          }
+          if !self.cand_queue_has_more() {
+            self.check_cand_scope_tail(db)
+            self.clear_cand_direct_state()
+            self.phase = ReadingPhase::JobsStart
+            return None
+          }
+          if !self.cand_prunable_cutoff_hit(self.cand_queue_pos, self.cand_queue[self.cand_queue_pos]) {
+            return None
+          }
+          self.finish_cand_direct_pruned(db, self.cand_queue.length() - self.cand_queue_pos)
           return None
         }
         if self.threads_expired() {
@@ -2319,6 +2560,7 @@ fn ReadingStepper::step_one(
         let take_n = if avail < SEARCH_BATCH { avail } else { SEARCH_BATCH }
         let ids : Array[base_codec::Json] = []
         let start = self.cand_queue_pos
+        self.cand_page_base = start
         for i in 0..<take_n {
           ids.push(sql_db::int64_to_json(self.cand_queue[start + i]))
         }
@@ -2422,6 +2664,32 @@ fn ReadingStepper::step_one(
           _ => ()
         }
       }
+      if self.cand_page_direct && self.cand_reordered {
+        match exact_key(ids[idx]) {
+          Some(tid) if self.cand_prunable_cutoff_hit(self.cand_page_base + idx, tid) => {
+            if !self.sidecar_hold_fresh(db) {
+              self.drop_sidecar_on_drift()
+              self.abort_cand_direct_to_full(end)
+              return None
+            }
+            if self.cand_must_abort() {
+              self.abort_cand_direct_to_full(end)
+              return None
+            }
+            if self.cand_dirty_page {
+              self.requeue_cand_page(end, ids, idx)
+              return None
+            }
+            if self.cand_prunable_cutoff_hit(self.cand_page_base + idx, tid) {
+              let pruned = (ids.length() - idx) + (self.cand_queue.length() - self.cand_queue_pos)
+              self.finish_cand_direct_pruned(db, pruned)
+              return None
+            }
+            checked_reval = true
+          }
+          _ => ()
+        }
+      }
       if self.threads_expired() {
         self.stop_threads()
         return None
@@ -2468,7 +2736,7 @@ fn ReadingStepper::step_one(
                 self.abort_cand_direct_to_full(end)
                 return None
               }
-              if self.cand_page_direct { self.cand_advance_cursor(ids[idx]) }
+              if self.cand_page_direct { self.cand_mark_done(ids[idx]) }
               // Thread finished without yielding; check P2 mid-page pause
               let next_idx = idx + 1
               self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
@@ -2492,7 +2760,7 @@ fn ReadingStepper::step_one(
                 self.abort_cand_direct_to_full(end)
                 return None
               }
-              if self.cand_page_direct { self.cand_advance_cursor(ids[idx]) }
+              if self.cand_page_direct { self.cand_mark_done(ids[idx]) }
               let next_idx = idx + 1
               self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
               if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
@@ -2512,7 +2780,7 @@ fn ReadingStepper::step_one(
             self.requeue_cand_page(end, ids, idx)
             return None
           }
-          if self.cand_page_direct { self.cand_advance_cursor(ids[idx]) }
+          if self.cand_page_direct { self.cand_mark_done(ids[idx]) }
           let next_idx = idx + 1
           self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
           if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
@@ -2529,7 +2797,7 @@ fn ReadingStepper::step_one(
             self.abort_cand_direct_to_full(end)
             return None
           }
-          if self.cand_page_direct { self.cand_advance_cursor(ids[idx]) }
+          if self.cand_page_direct { self.cand_mark_done(ids[idx]) }
           let next_idx = idx + 1
           self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
           if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
@@ -2599,7 +2867,7 @@ fn ReadingStepper::step_one(
           self.abort_cand_direct_to_full(end)
           return None
         }
-        if self.cand_page_direct { self.cand_advance_cursor(ids[idx]) }
+        if self.cand_page_direct { self.cand_mark_done(ids[idx]) }
         let next_idx = idx + 1
         self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
         if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
@@ -2624,7 +2892,7 @@ fn ReadingStepper::step_one(
               self.abort_cand_direct_to_full(end)
               return None
             }
-            if self.cand_page_direct { self.cand_advance_cursor(ids[idx]) }
+            if self.cand_page_direct { self.cand_mark_done(ids[idx]) }
             let next_idx = idx + 1
             self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
             if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
@@ -2647,7 +2915,7 @@ fn ReadingStepper::step_one(
               self.abort_cand_direct_to_full(end)
               return None
             }
-            if self.cand_page_direct { self.cand_advance_cursor(ids[idx]) }
+            if self.cand_page_direct { self.cand_mark_done(ids[idx]) }
             let next_idx = idx + 1
             self.phase = ReadingPhase::ThreadsWalkIds(end, after, ids, is_scoped, next_idx)
             if (next_idx % self.win_size()) == 0 && next_idx < ids.length() {
@@ -2667,26 +2935,28 @@ fn ReadingStepper::step_one(
         } else if !self.ensure_cand_reval(db) {
           self.abort_cand_direct_to_full(end)
         } else {
-          let dv_after = match self.sidecar_state {
-            Some(sc) => sc.snap_dv
-            None => self.scope_checked_dv
-          }
-          if dv_after != self.scope_checked_dv {
-            self.scope_checked_dv = dv_after
-            if !self.scope_pending {
-              match check_scope_ready(db) {
-                Ok(true) => ()
-                _ => self.scope_pending = true
-              }
-            }
-          }
+          self.check_cand_scope_tail(db)
           if !self.cand_queue_has_more() {
-            self.cand_direct = false
-            self.cand_includes_chat = false
-            self.cand_chat_drifted = false
-            self.cand_page_direct = false
-            self.cand_need_reval = false
+            self.clear_cand_direct_state()
             self.phase = ReadingPhase::JobsStart
+          } else if self.cand_reordered && self.cand_prunable_cutoff_hit(self.cand_queue_pos, self.cand_queue[self.cand_queue_pos]) {
+            if !self.sidecar_hold_fresh(db) {
+              self.drop_sidecar_on_drift()
+              self.abort_cand_direct_to_full(end)
+            } else if self.cand_must_abort() {
+              self.abort_cand_direct_to_full(end)
+            } else if !self.cand_queue_has_more() {
+              self.check_cand_scope_tail(db)
+              self.clear_cand_direct_state()
+              self.phase = ReadingPhase::JobsStart
+            } else if !self.cand_dirty_page && self.cand_prunable_cutoff_hit(self.cand_queue_pos, self.cand_queue[self.cand_queue_pos]) {
+              self.finish_cand_direct_pruned(db, self.cand_queue.length() - self.cand_queue_pos)
+            } else if self.threads_expired() {
+              self.stop_threads()
+            } else {
+              self.cand_dirty_page = false
+              self.phase = ReadingPhase::ThreadsNextPage(end, self.cand_cursor_json())
+            }
           } else if self.threads_expired() {
             self.stop_threads()
           } else {
@@ -2876,7 +3146,7 @@ fn ReadingStepper::step_one(
       // One turn, one snapshot: the sessions found before looked at again where the store changed, and (in time)
       // the next page read, a session moved or gone meanwhile failing the search as P4 does.
       let expired = self.expired_at(self.until)
-      match self.step_bounded_jobs_turn(db, match below { Some(b) => b; None => end }, below.is_none(), expired) {
+      match self.step_bounded_jobs_turn(db, end, match below { Some(b) => b; None => end }, below.is_none(), expired) {
         Ok(Some(last)) => {
           self.phase = ReadingPhase::JobsBoundedWalk(end, Some(last))
           self.emit_pending(client)

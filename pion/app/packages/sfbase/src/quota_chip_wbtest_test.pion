@@ -390,3 +390,123 @@ test "nav_quota_room_node matches nav_quota_line_node and per-chip widths" {
     if !(widths == expect_widths) { panic("assert_eq failed at quota_chip_wbtest.mbt:483") }
   }
 }
+
+///|
+/// An allowance's chips on a line of their own (quota_lines_node) in a box `w` wide, of windows `of` (each its label, its
+/// mark, its model pool and what is left in it), the model it is for named beside it or not, `lead` before the first.
+fn quota_lines_tester(of : Array[(String, String, String, Double)], w : Double, model_said : Bool, lead : String) -> ui::Tester {
+  let windows = codec::Json::Array(collections::arr_map(of, fn(x) {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("label", codec::Json::String(x.0)), ("mark", codec::Json::String(x.1)), ("scope", codec::Json::String(x.2)),
+      ("left", codec::Json::Number(x.3, Option::None)), ("level", codec::Json::String("ok")),
+    ]))
+  }))
+  let q = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", windows)]))
+  quota_boxed_tester(w, fn(b) { quota_lines_node(b, fn() { profile_quota_of(Some(q)) }, model_said=fn() { model_said }, lead=quota_lead(lead), loc="src/sfbase/quota_chip_wbtest.pion@stillfail") })
+}
+
+///|
+/// What stands before an allowance's first chip: `said`, muted, as what its account is on is.
+fn quota_lead(said : String) -> (view::View) -> Unit {
+  fn(r) { sf::words_node(r, fn() { said }, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=false) }, loc="src/sfbase/quota_chip_wbtest.pion@stillfail") |> ignore }
+}
+
+///|
+/// What `made` puts in a box `w` wide, drawn once. The Tester.
+fn quota_boxed_tester(w : Double, made : (view::View) -> Unit) -> ui::Tester {
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=640.0, h=200.0, platform=0, loc="src/sfbase/quota_chip_wbtest.pion:400@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(b) {
+      b.width(.Is(Some(w)), loc="src/sfbase/quota_chip_wbtest.pion@stillfail") |> ignore
+      made(b)
+    }, loc="src/sfbase/quota_chip_wbtest.pion@stillfail")
+    |> ignore
+  })
+  t.draw()
+  t
+}
+
+///|
+test "an allowance's line: beside the model it is for, the one pool its windows are of is not named again; what leads it stands before the first chip, on that chip's line, where they all go on one and where they go on several" {
+  let gemini = [("5 小时 · Gemini", "Gemini 5H", "gemini", 100.0), ("每周 · Gemini", "Gemini W", "gemini", 79.0)]
+  let others = [("5 小时 · Claude / GPT", "Claude / GPT 5H", "3p", 64.0), ("每周 · Claude / GPT", "Claude / GPT W", "3p", 41.0)]
+  let own = [("5 小时", "5H", "", 62.0), ("每周", "W", "", 18.0)]
+  let cases = [
+    (gemini, true, ["5h", "W"]), (gemini, false, ["Gemini 5h", "Gemini W"]), (own, true, ["5h", "W"]),
+    // (one model's windows: told to no other model where the core says whose they are, to all of them where only the
+    // label does)
+    ([("5 小时 · Opus", "Opus 5H", "Opus", 85.0), ("每周 · Opus", "Opus W", "Opus", 68.0)], true, ["5h", "W"]),
+    ([("每周 · Opus", "Opus W", "", 68.0)], true, ["Opus W"]),
+    // (two pools, or the account's own beside one: whose each is, still said)
+    (collections::arr_concat(gemini, others), true, ["Gemini 5h", "Gemini W", "Claude / GPT 5h", "Claude / GPT W"]),
+    (collections::arr_concat(own, gemini), true, ["5h", "W", "Gemini 5h", "Gemini W"]),
+    // (three pools: a line each where they do not go on one)
+    (collections::arr_concat(collections::arr_concat(gemini, others), [("每周 · Argon", "Argon W", "argon", 95.0)]), true, ["Gemini 5h", "Gemini W", "Claude / GPT 5h", "Claude / GPT W", "Argon W"]),
+  ]
+  for c in cases {
+    let (of, model_said, marks) = c
+    for w in [620.0, 260.0] {
+      let t = quota_lines_tester(of, w, model_said, "Ultra 20x")
+      let shown = collections::arr_filter(t.words(), fn(x) { x.5 > 0.5 && x.3 > 0.0 })
+      let all = collections::arr_map(shown, fn(x) { x.0 })
+      let at = "\{w} wide, the model \{if model_said { "named" } else { "not named" }}: \{all.join(" | ")}"
+      let wanted = ["Ultra 20x"]
+      for i in 0..<of.length() {
+        wanted.push(marks[i])
+        wanted.push("\{dmath::format_double_shortest(of[i].3)}%")
+      }
+      if all != wanted { panic(at) }
+      let (lead, first) = (shown[0], shown[1])
+      if (lead.2 + lead.4 / 2.0 - first.2 - first.4 / 2.0).abs() > 1.0 || first.1 < lead.1 + lead.3 { panic("\{at}: Ultra 20x at \{lead.1}, \{lead.2}, its first chip at \{first.1}, \{first.2}") }
+      if t.squeeze_faults() != [] { panic("\{at}: \{t.squeeze_faults().join("; ")}") }
+      t.dispose()
+    }
+  }
+}
+
+///|
+test "an allowance's line where nothing read of it is left to show: of an account at its limit that it is, after what leads it, on that one's line or under it where they do not go on one; nothing of one that only cannot be read" {
+  sf::set_words(fill)
+  sf::set_language(Some("zh"))
+  let hit = ("limitHitAt", codec::Json::Number(1700000720000.0, Option::None))
+  for c in [
+    ("limited", [hit], "已触及限额"),
+    // (what one model of it is told where its group hit the limit and only others' windows were read)
+    ("ok", [hit, ("limitScope", codec::Json::String("gemini"))], "已触及限额"),
+    ("ok", [], ""), ("unavailable", [], ""),
+  ] {
+    let (state, more, limit) = c
+    let q = profile_quota_of(Some(codec::Json::Object(collections::ordered_map_from_array(collections::arr_concat([("state", codec::Json::String(state)), ("windows", codec::Json::Array([]))], more)))))
+    if quota_chips_said(q) != limit { panic("read out \{quota_chips_said(q)}, not \{limit}") }
+    let shown = fn(w : Double, made : (view::View) -> Unit) {
+      let t = quota_boxed_tester(w, made)
+      let words = collections::arr_filter(t.words(), fn(x) { x.5 > 0.5 && x.3 > 0.0 })
+      let faults = t.squeeze_faults()
+      t.dispose()
+      if faults != [] { panic("\{w} wide: \{faults.join("; ")}") }
+      words
+    }
+    for w in [620.0, 100.0] {
+      let words = shown(w, fn(b) { quota_lines_node(b, fn() { q }, lead=quota_lead("Ultra 20x"), loc="src/sfbase/quota_chip_wbtest.pion@stillfail") })
+      let all = collections::arr_map(words, fn(x) { x.0 })
+      if all != (if limit == "" { [] } else { ["Ultra 20x", limit] }) { panic("\{w} wide: \{all.join(" | ")}") }
+      if limit != "" {
+        let (lead, after) = (words[0], words[1])
+        let on_one = (lead.2 + lead.4 / 2.0 - after.2 - after.4 / 2.0).abs() <= 1.0 && after.1 >= lead.1 + lead.3
+        let under = (after.1 - lead.1).abs() <= 0.6 && after.2 >= lead.2 + lead.4 - 1.0
+        if !(if w > 600.0 { on_one } else { under }) { panic("\{w} wide: Ultra 20x at \{lead.1}, \{lead.2}, \{limit} at \{after.1}, \{after.2}") }
+      }
+    }
+    // (with nothing before them, and as a row's chips)
+    for made in [
+      fn(b : view::View) { quota_lines_node(b, fn() { q }, loc="src/sfbase/quota_chip_wbtest.pion@stillfail") },
+      fn(b : view::View) { quota_chips_node(b, fn() { q }) },
+      fn(b : view::View) { quota_chips_node(b, fn() { q }, lines=true) },
+    ] {
+      let all = collections::arr_map(shown(300.0, made), fn(x) { x.0 })
+      if all != (if limit == "" { [] } else { [limit] }) { panic("alone: \{all.join(" | ")}") }
+    }
+  }
+  sf::set_language(Option::None)
+}

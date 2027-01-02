@@ -78,6 +78,19 @@ pub fn is_window_switching_away(v : view::View, ws : String) -> Bool {
 }
 
 ///|
+/// Tracked variant of `is_window_switching_away` so reactive observers re-run when a switch starts or ends.
+pub fn window_switching_away(v : view::View, ws : String) -> Bool {
+  let asked = switch_asked.v.get().0
+  ws != "" &&
+  asked != "" &&
+  switch_leaving_ws.v == ws &&
+  (match switch_shell.v {
+    Some((sv, _, _, _)) => physical_equal(sv.tree, v.tree)
+    Option::None => false
+  })
+}
+
+///|
 /// What the switch waiting holds: the source it holds with, under what name, and what its screen opens on (the shell's
 /// `opens`).
 struct SwitchWait {

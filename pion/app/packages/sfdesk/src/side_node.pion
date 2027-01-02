@@ -242,14 +242,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
     }
   }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
   let paused_fn = fn() { paused_c.get_detached() }
-  let same_chats_view = fn(a : Option[sfbase::ChatsView], b : Option[sfbase::ChatsView]) -> Bool {
-    match (a, b) {
-      (Some(x), Some(y)) => physical_equal(x, y)
-      (Option::None, Option::None) => true
-      _ => false
-    }
-  }
-  let band_view_c = signals::computed_by(fn(was : Option[Option[sfbase::ChatsView]]) {
+  let band_has_stations_c = signals::computed_by(fn(was : Option[Bool]) {
     if paused_fn() {
       if was is Some(prev) {
         match workspace() {
@@ -260,11 +253,18 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
       }
     }
     match workspace() {
-      Some(w) => sfbase::chats_of(src, w.id, "all").0
-      Option::None => Option::None
+      Some(w) => collections::opt_map(sfbase::chats_of(src, w.id, "all").0, fn(v) { v.stations > 0 }).unwrap_or(false)
+      Option::None => false
     }
-  }, same=same_chats_view, loc="src/sfdesk/side_node.pion@stillfail")
-  let foot_view_c = signals::computed_by(fn(was : Option[Option[sfbase::ChatsView]]) {
+  }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
+  let same_restart_items = fn(a : Array[(String, Int)], b : Array[(String, Int)]) -> Bool {
+    if a.length() != b.length() { return false }
+    for i in 0..<a.length() {
+      if a[i].0 != b[i].0 || a[i].1 != b[i].1 { return false }
+    }
+    true
+  }
+  let foot_restart_raw_c = signals::computed_by(fn(was : Option[Array[(String, Int)]]) {
     if paused_fn() {
       if was is Some(prev) {
         match workspace() {
@@ -275,10 +275,24 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
       }
     }
     match workspace() {
-      Some(w) => sfbase::chats_of(src, w.id, sfbase::filter_of(src, w.id)).0
-      Option::None => Option::None
+      Some(w) =>
+      match sfbase::chats_of(src, w.id, sfbase::filter_of(src, w.id)).0 {
+        Some(v) => collections::arr_map(v.interrupted, fn(item) { (item.station, item.count) })
+        Option::None => []
+      }
+      Option::None => []
     }
-  }, same=same_chats_view, loc="src/sfdesk/side_node.pion@stillfail")
+  }, same=same_restart_items, loc="src/sfdesk/side_node.pion@stillfail")
+  let foot_restart_items_c = signals::computed(fn(_) {
+    collections::arr_filter(foot_restart_raw_c.get(), fn(item) { !sfbase::restart_interrupted_gone.contains(item.0) })
+  }, same=same_restart_items, loc="src/sfdesk/side_node.pion@stillfail")
+  let foot_restart_count_c = signals::computed(fn(_) {
+    let mut n = 0
+    for item in foot_restart_items_c.get() {
+      n += item.1
+    }
+    n
+  }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
   let foot_trouble_on_c = signals::computed(fn(_) {
     match workspace() {
       Some(w) => (sfbase::inbox_on(src) || !rail_items(src, w.id).contains("attention")) && sfbase::workspace_feature_allowed(w.id, "stations")
@@ -308,14 +322,17 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
   s.owns(fn() {
     watched_c.dispose()
     paused_c.dispose()
-    band_view_c.dispose()
-    foot_view_c.dispose()
+    band_has_stations_c.dispose()
+    foot_restart_raw_c.dispose()
+    foot_restart_items_c.dispose()
+    foot_restart_count_c.dispose()
     foot_trouble_on_c.dispose()
     foot_trouble_c.dispose()
     sync_words_c.dispose()
   }) |> ignore
-  let band_view = fn() { band_view_c.get_detached() }
-  let foot_view = fn() { foot_view_c.get_detached() }
+  let band_has_stations = fn() { band_has_stations_c.get_detached() }
+  let foot_restart_items = fn() { foot_restart_items_c.get_detached() }
+  let foot_restart_count = fn() { foot_restart_count_c.get_detached() }
   let foot_trouble = fn() { foot_trouble_c.get_detached() }
   let sync_words = fn() { sync_words_c.get_detached() }
   // Memoized clip/fade geometry for the peeking glass drawer using the HELD band height (`full_top(true, ...)`):
@@ -327,7 +344,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
       (0.0, 0.0, 0.0, 0.0)
     } else {
       let th = full_top(true, lists_in_archive())
-      let fh = lists_foot_h(src, workspace, chats_view_of?=Some(foot_view), trouble_of?=Some(foot_trouble))
+      let fh = lists_foot_h(src, workspace, restart_count_of?=Some(foot_restart_count), trouble_of?=Some(foot_trouble))
       let held_band = band_at(true)
       let raw_under = if held_band.tape { side_new_under } else { band_pane_under(at=held_band) }
       let filter_on = match workspace() {
@@ -349,7 +366,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
   // (each held as its readers read it, so a section window solved outside them as it is painted reads them as held,
   // not worked out again for each section: `get_detached`)
   let lists_top_c = signals::computed(fn(_) { full_top(true, lists_in_archive()) }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
-  let foot_c = signals::computed(fn(_) { lists_foot_h(src, workspace, chats_view_of?=Some(foot_view), trouble_of?=Some(foot_trouble)) + side_foot_inset(at().bar) }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
+  let foot_c = signals::computed(fn(_) { lists_foot_h(src, workspace, restart_count_of?=Some(foot_restart_count), trouble_of?=Some(foot_trouble)) + side_foot_inset(at().bar) }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
   s.owns(fn() {
     lists_top_c.dispose()
     foot_c.dispose()
@@ -460,8 +477,8 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
   // pointer is over and a press takes there)
   s.box(fn(o) {
     o.over(.Is(true), loc="src/sfdesk/side_node.pion@stillfail").lies_along(.Is(.Between), loc="src/sfdesk/side_node.pion@stillfail").alpha(.By(fn() { 1.0 - away() }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
-    lists_band_node(o, src, tips, workspace, at, scrim_active, ground?=ground, view_of?=Some(band_view), paused?=Some(paused_fn), syncing_of?=Some(sync_words))
-    lists_foot_node(o, src, workspace, at, scrim_active, tips, ground?=ground, chats_view_of?=Some(foot_view), trouble_of?=Some(foot_trouble))
+    lists_band_node(o, src, tips, workspace, at, scrim_active, ground?=ground, has_stations_of?=Some(band_has_stations), paused?=Some(paused_fn), syncing_of?=Some(sync_words))
+    lists_foot_node(o, src, workspace, at, scrim_active, tips, ground?=ground, restart_count_of?=Some(foot_restart_count), restart_items_of?=Some(foot_restart_items), trouble_of?=Some(foot_trouble))
   }, loc="src/sfdesk/side_node.pion@stillfail")
   |> ignore
   s.show(sfpages::search_on_lists, fn(k) {
@@ -473,15 +490,15 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
 /// The band over the chats' lists (lists_band's) in `o`, where `at` says the block has it: on the sidebar's own ground
 /// (the closed bar's as it closes), its top row, then 新建对话, what is catching up (its old view), the update where one
 /// is offered and the filter (with stations to narrow) on one line; 待处理 under them where the rail has no bell.
-fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, workspace : () -> Option[sfbase::Workspace], at : () -> SideAt, scrim_active : () -> Bool, ground? : () -> Int64, view_of? : () -> Option[sfbase::ChatsView], paused? : () -> Bool, syncing_of? : () -> Option[String]) -> Unit {
+fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, workspace : () -> Option[sfbase::Workspace], at : () -> SideAt, scrim_active : () -> Bool, ground? : () -> Int64, has_stations_of? : () -> Bool, paused? : () -> Bool, syncing_of? : () -> Option[String]) -> Unit {
   let list_at = side_list_at(signals::untracked(at))
   let band_at = fn() { side_band_at(at(), false) }
-  let view = match view_of {
+  let has_stations = match has_stations_of {
     Some(f) => f
     Option::None => fn() {
       match workspace() {
-        Some(w) => sfbase::chats_of(src, w.id, "all").0
-        Option::None => Option::None
+        Some(w) => collections::opt_map(sfbase::chats_of(src, w.id, "all").0, fn(v) { v.stations > 0 }).unwrap_or(false)
+        Option::None => false
       }
     }
   }
@@ -611,7 +628,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
       line.show(at_once=true, sf::native_on, fn(k) {
         sidebar_glass_node(k, "sidebar/search", fn() { sf::t("android-chat.search.field") }, "search", fn() { [] })
       }, loc="src/sfdesk/side_node.pion@stillfail")
-      line.show(at_once=true, fn() { sf::native_on() && collections::opt_map(view(), fn(v) { v.stations > 0 }).unwrap_or(false) }, fn(k) {
+      line.show(at_once=true, fn() { sf::native_on() && has_stations() }, fn(k) {
         let shown = fn() {
           match workspace() {
             Some(w) => list_place(list_mode(src, w))
@@ -666,7 +683,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
       }
       // the filter: its menu (sfpages' filter_menu), a filter its list, 已归档 the archive's list; coming and going
       // along the row (a workspace switched to one with no stations: 新建对话 widening over its room, not at once)
-      line.show(along_row=true, fn() { !sf::native_on() && collections::opt_map(view(), fn(v) { v.stations > 0 }).unwrap_or(false) }, fn(k) {
+      line.show(along_row=true, fn() { !sf::native_on() && has_stations() }, fn(k) {
         let shown_sig = signals::computed(fn(_) {
           match workspace() {
             Some(w) => list_place(list_mode(src, w))
@@ -945,17 +962,12 @@ fn remote_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, a
     // (under the band as the chats' lists are under theirs (lists_band_node's 新建对话): its 新建 row's room over them,
     // held all the way on the block's way)
     let arc_top = fn() { remote_arc_band_h(side_band_at(at(), true)) }
-    // (the new 远程's tabs where 实验性功能's remoteWorkspace is on, else each station under its heading, its rows opening
-    // tabs of the workbench beside it, as it was)
-    list.pick(at_once=true, fn() { sfbase::remote_workspace_on(src) }, fn(b, on) {
+    list.box(fn(b) {
       // (over all of the list's room as the list is, so what changes in it is laid out within it alone)
       b.over(.Is(true), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
-      if on {
-        sfpages::remote_arc_list_node(b, src, ws, list_at, tips, top=arc_top, foot=fn() { side_foot_inset(at().bar) }, on_pick=show_page)
-      } else {
-        sfpages::remote_list_node(b, src, ws, list_at, tips, top=remote_top, foot=fn() { side_foot_inset(at().bar) }, on_pick=show_page)
-      }
+      sfpages::remote_arc_list_node(b, src, ws, list_at, tips, top=arc_top, foot=fn() { side_foot_inset(at().bar) }, on_pick=show_page)
     }, loc="src/sfdesk/side_node.pion@stillfail")
+    |> ignore
   }, loc="src/sfdesk/side_node.pion@stillfail")
   |> ignore
   s.box(fn(o) {
@@ -975,20 +987,24 @@ fn remote_band_h(at : BandAt) -> Double {
 }
 
 ///|
-/// The room 远程's list (实验性功能's remoteWorkspace on) leaves over it, as the chats' lists leave under their band
+/// The room 远程's list leaves over it, as the chats' lists leave under their band
 /// (band_h, with no 待处理 nor filter bar): the top row, 新建's row and its room over and under it.
 fn remote_arc_band_h(at : BandAt) -> Double {
-  at.brand + sf::band_row_h() + (if at.tape { band_new_top + side_new_under + band_new_tape_over(at=at) } else { band_pane_top(at=at) + band_pane_under(at=at) })
+  let pad = if at.tape {
+    let top = if sf::native_on() { sf::dmax(0.0, remote_native_tape_in(at) - at.brand) } else { band_new_top + band_new_tape_over(at=at) }
+    top + side_new_under
+  } else {
+    band_pane_top(at=at) + band_pane_under(at=at)
+  }
+  at.brand + sf::band_row_h() + pad
 }
 
 ///|
 /// What covers the remote list's top (lists_band_node's ground) in `o`, where `at` says the block has it: on the
-/// sidebar's own ground, its top row (the window's buttons' row, dragging it); where 实验性功能's remoteWorkspace is
-/// on, 新建 and 与我有关 / 全部 under it as 新建对话 and the filter stand over the chats' lists (lists_band_node), fixed
-/// over the list, which goes under them.
+/// sidebar's own ground, its top row (the window's buttons' row, dragging it), 新建 and 与我有关 / 全部 under it as
+/// 新建对话 and the filter stand over the chats' lists (lists_band_node), fixed over the list, which goes under them.
 fn remote_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, ws : () -> String, at : () -> SideAt, ground? : () -> Int64) -> Unit {
   let list_at = side_list_at(signals::untracked(at))
-  let arc = fn() { sfbase::remote_workspace_on(src) }
   o.box(fn(band) {
     let band_bg = fn() {
       let a = at()
@@ -1004,12 +1020,8 @@ fn remote_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, w
     // Keep the scrim opaque across the full 32pt control row so scrolled content fades strictly below the buttons.
     band.fades(.By(fn() {
       let a = side_band_at(at(), false)
-      if !arc() {
-        (0.0, 0.0, 0.0, 14.0)
-      } else {
-        let under = if a.tape { side_new_under } else { band_pane_under(at=a) }
-        (0.0, 0.0, 0.0, sf::dmin(14.0, under))
-      }
+      let under = if a.tape { side_new_under } else { band_pane_under(at=a) }
+      (0.0, 0.0, 0.0, sf::dmin(14.0, under))
     }), smooth=true, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
     band.box(fn(scrim) {
       scrim
@@ -1018,22 +1030,20 @@ fn remote_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, w
       .height_share(.Is(1.0), loc="src/sfdesk/side_node.pion@stillfail")
       |> ignore
       signals::untracked(fn() { scrim.pointed() }) |> ignore
-      scrim.ground(.By(fn() {
-        let a = at()
-        if side_glass_scrim_active(a, scrim) || arc() || remote_band_h(side_band_at(a, false)) > 0.5 { band_bg() } else { 0L }
-      }), loc="src/sfdesk/side_node.pion@stillfail")
+      scrim.ground(.By(fn() { band_bg() }), loc="src/sfdesk/side_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/side_node.pion@stillfail")
     |> ignore
     side_top_node(band, fn() { at().brand })
-    band.show(at_once=true, arc, fn(line) {
+    band.box(fn(line) {
       line.drawn_clear_of(band) |> ignore
       sf::style_node(line, fn() {
         let a = side_band_at(at(), false)
-        if a.tape { band_new_tape(at=a) } else { band_new_pane(at=a) }
+        if a.tape { band_new_tape(at=a, glass=false) } else { band_new_pane(at=a) }
       }, loc="src/sfdesk/side_node.pion@stillfail")
       sfpages::remote_band_new_node(line, src, ws, list_at, tips, on_pick=show_page)
     }, loc="src/sfdesk/side_node.pion@stillfail")
+    |> ignore
   }, loc="src/sfdesk/side_node.pion@stillfail")
   |> ignore
 }

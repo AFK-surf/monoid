@@ -1,0 +1,222 @@
+import "builders_legacy"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+test "process ownership never starts a command tree at init or its group" {
+  let table = [
+    mp_proc(1, 0, 1, 0L, "init"),
+    mp_proc(40, 1, 1, 70L, "game"),
+  ]
+  let bad = [RunnerSeen::{ runner: 30, pid: 1, session: None }]
+  debug_assert(pressure_units_of(table, [], bad, 10, Map::new(), mp_start).length() == 0, "init has unrelated children")
+  debug_assert(pressure_units_of(table, [("j", "s", 1, "job")], [], 10, Map::new(), mp_start).length() == 0, "init does not lead a job")
+}
+
+test "the watch checks the runner executable and the recorded child before claiming a tree" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = cp3_tmp_dir("watch-runner")
+  let dir = data + "/run/runners"
+  debug_assert(station_sys::mkdir_p(dir), "runner directory")
+  let save = fn(text : String) -> Unit {
+    debug_assert(station_sys::write_file_atomic(dir + "/term-a.json", text.to_bytes()), "runner record")
+  }
+  // The test process is alive but fails the Windows image or Unix runner arguments check.
+  let me = unsafe { getpid() }
+  debug_assert(pressure_start_id(me).is_some(), "read our own process start without ps")
+  let other = if me == 700 { 701 } else { 700 }
+  save("{\"runner\":" + me.to_string() + ",\"pid\":" + other.to_string() + ",\"id\":\"term-a\"}")
+  let child = [mp_proc(other, me, other, 5L, "sh")]
+  debug_assert(read_live_runners(w, data, child, fn(_) { None }).length() == 0, "an unrelated live PID is no runner")
+
+  let alive = fn(d : String, id : String, pid : Int) -> Bool {
+    debug_assert(d == dir && id == "term-a" && pid == 100, "probe the recorded identity")
+    false
+  }
+  let read = fn(ppid : Int, runner_at : Option[Int64], child_at : Option[Int64]) -> Array[LiveRunner] {
+    let table = [
+      mp_proc(100, 1, 100, 1L, "stillfail-runner"),
+      mp_proc(101, ppid, 101, 1L, "sh"),
+      mp_proc(102, 101, 101, 30L, "game"),
+    ]
+    read_live_runners(w, data, table, fn(pid) { if pid == 100 { runner_at } else { child_at } }, alive, windows=true)
+  }
+  save("{\"runner\":100,\"pid\":1,\"id\":\"term-a\"}")
+  debug_assert(read_live_runners(w, data, [mp_proc(1, 100, 1, 0L, "init")], fn(_) { None }, alive).length() == 0, "reject PID 1")
+  save("{\"runner\":100,\"pid\":101,\"id\":\"term-a\",\"pty\":true}")
+  debug_assert(read(100, None, None).length() == 1, "old terminal record, unreadable start times")
+  debug_assert(read(88, None, None).length() == 0, "recycled child has another parent")
+  debug_assert(read(100, Some(200000L), Some(190000L)).length() == 0, "child predates its runner even without startedAt")
+  debug_assert(read(100, Some(200000L), Some(199000L)).length() == 1, "allow one second of clock slack")
+  debug_assert(read(100, Some(200000L), Some(198999L)).length() == 0, "reject an older creator relationship")
+  save("{\"runner\":100,\"pid\":101,\"id\":\"term-a\",\"pty\":true,\"startedAt\":200000}")
+  debug_assert(read(100, Some(140000L), Some(260000L)).length() == 1, "terminal within launch delay")
+  debug_assert(read(100, Some(201000L), Some(201000L)).length() == 1, "clock resolution")
+  debug_assert(read(100, Some(201001L), None).length() == 0, "another runner has the PID")
+  debug_assert(read(100, Some(139999L), None).length() == 1, "an older runner may wait for disk before writing startedAt")
+  debug_assert(read(100, None, Some(260001L)).length() == 0, "new process at the child's PID")
+  debug_assert(read(100, None, Some(198999L)).length() == 0, "child too old for the record")
+  debug_assert(read(100, None, Some(200000L)).length() == 1, "a missing parent time alone is inconclusive")
+  debug_assert(read(100, Some(200000L), None).length() == 1, "a missing child time alone is inconclusive")
+  save("{\"runner\":100,\"pid\":101,\"id\":\"term-a\",\"args\":[\"launch-socket\"]}")
+  let socket = read(100, None, None)
+  debug_assert(socket.length() == 1 && socket[0].is_launch_socket, "the direct launch-socket client stays eligible")
+  debug_assert(read(88, None, None).length() == 0, "a reused client PID cannot identify a service runtime")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "Linux wall clock changes do not turn a live runner or its agent into a detached command" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = cp3_tmp_dir("watch-clock")
+  let dir = data + "/run/runners"
+  debug_assert(station_sys::mkdir_p(dir), "runner directory")
+  let record = "{\"runner\":100,\"pid\":101,\"id\":\"r\",\"startedAt\":200000}"
+  debug_assert(station_sys::write_file_atomic(dir + "/r.json", record.to_bytes()), "runner record")
+  let table = [mp_proc(100, 1, 100, 1L, "stillfail-runner"), mp_proc(101, 100, 101, 30L, "agent")]
+  for at in [195000L, 205000L] {
+    let live = read_live_runners(w, data, table, fn(_) { Some(at) }, fn(_, _, _) { false }, windows=false)
+    debug_assert(live.length() == 1, "argv and parentage still identify both processes")
+    let agents = [RunnerSeen::{ runner: live[0].runner, pid: live[0].pid, session: Some("s") }]
+    let dc = detached_orphan_candidates(table, agents, 10, Map::new(), Map::new())
+    debug_assert(dc.candidates.length() == 0 && dc.protected_pids.contains(101), "no detached candidate")
+    let cwds : Map[Int, String] = Map::new()
+    cwds.set(101, "/data/sessions/s")
+    debug_assert(detached_orphan_units(table, dc.protected_pids, cwds, ["/data/sessions"], fn(_) { Some("s") }).length() == 0, "no orphan")
+  }
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "v13 jobs without ran_at still check started_at on both read paths" {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec(
+    "CREATE TABLE jobs(id TEXT PRIMARY KEY, token TEXT UNIQUE, session_key TEXT, name TEXT, port INTEGER, state TEXT, pgid INTEGER, started_at INTEGER);" +
+    "CREATE INDEX jobs_state ON jobs(state);" +
+    "CREATE TABLE processes(pgid INTEGER PRIMARY KEY, started_at INTEGER, runtime TEXT);" +
+    "INSERT INTO jobs VALUES ('j1','a','s','current',NULL,'running',20,100000),('j2','b','s','reused',NULL,'running',30,100000);",
+  ).is_ok(), "legacy jobs")
+  let check = fn() -> Unit {
+    debug_assert(db.exec("PRAGMA query_only=ON").is_ok(), "watch reader")
+    let (groups, info) = match load_running_jobs_with(db, fn() { () }, fn(pid) { if pid == 20 { Some(100000L) } else { Some(105000L) } }) {
+      Ok(x) => x
+      Err(e) => panic(e.message)
+    }
+    debug_assert(groups == [("s", 20)] && info.length() == 1 && info.contains(20), "only the matching job")
+    debug_assert(db.exec("PRAGMA query_only=OFF").is_ok(), "allow index setup")
+  }
+  check()
+  debug_assert(builders_legacy::process_jobs_install(db).is_ok(), "install index")
+  debug_assert(builders_legacy::process_jobs_step(db, limit=32).unwrap_or(false), "finish index")
+  check()
+  db.close()
+}
+
+test "running jobs check the current run and the group leader with or without the process index" {
+  let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  let insert = "INSERT INTO jobs(id,session_key,name,command,cwd,token,log,state,pgid,started_at,ran_at) VALUES "
+  debug_assert(db.run(
+    insert +
+    "('gone','s','a','','','a','','running',20,1000,100000)," +
+    "('restart','s','b','','','b','','running',30,1000,100000)," +
+    "('legacy','s','c','','','c','','running',40,100000,NULL)," +
+    "('reused','s','d','','','d','','running',50,100000,NULL)," +
+    "('other','s','e','','','e','','running',60,100000,NULL)," +
+    "('stale','s','f','','','f','','running',70,100000,NULL)," +
+    "('init','s','g','','','g','','running',1,100000,NULL)",
+    [],
+  ).is_ok(), "seed jobs")
+  debug_assert(db.run(
+    "INSERT INTO processes(pgid,started_at,runtime,label) VALUES (30,100100,'job','b'),(60,100000,'agent','e'),(70,200000,'job','f')",
+    [],
+  ).is_ok(), "process rows")
+  let check = fn() -> Unit {
+    let (groups, info) = match load_running_jobs_with(db, fn() { () }, fn(pid) {
+      match pid {
+        20 => None
+        30 => Some(105099L)
+        40 => Some(95001L)
+        50 => Some(95000L)
+        _ => panic("not a candidate group")
+      }
+    }) { Ok(x) => x; Err(e) => panic(e.message) }
+    debug_assert(groups.length() == 3 && info.length() == 3, "both views agree")
+    debug_assert(info.contains(20) && info.contains(30) && info.contains(40), "surviving group, restarted service and legacy row")
+  }
+  check()
+  debug_assert(builders_legacy::process_jobs_install(db).is_ok(), "install process index")
+  debug_assert(builders_legacy::process_jobs_step(db, limit=32).unwrap_or(false), "finish process index")
+  check()
+  db.close()
+}
+
+test "Windows stops at a runner or job with an unreadable start time" {
+  let table = [
+    mp_proc(100, 1, 100, 1L, "stillfail-runner.exe"),
+    mp_proc(101, 100, 101, 1L, "agent.exe"),
+    mp_proc(102, 101, 102, 30L, "game.exe"),
+    mp_proc(300, 1, 300, 1L, "job.exe"),
+    mp_proc(301, 300, 301, 20L, "desktop.exe"),
+  ]
+  let live = [wrapped_runner("r", 100, 101, "agent")]
+  check_windows_parents(table, live, [("s", 300)], fn(pid) {
+    debug_assert(pid == 100 || pid == 300, "skip the descendants")
+    None
+  })
+  let agents = [RunnerSeen::{ runner: 100, pid: 101, session: Some("s") }]
+  let owners = whose_seed(table, [("s", 300)], agents, [10]).out
+  debug_assert(owners.contains(101) && !owners.contains(102) && !owners.contains(301), "keep the agent and exclude the other trees")
+  let units = pressure_units_of(table, [("j", "s", 300, "job")], agents, 10, Map::new(), mp_start)
+  debug_assert(units.length() == 1 && units[0].pids == [300], "no borrowed child")
+}
+
+test "Windows leaves older children of reused parent IDs out of agent and job trees" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = cp3_tmp_dir("watch-creator")
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  debug_assert(st.db.run(
+    "INSERT INTO jobs(id,session_key,name,command,cwd,token,log,state,pgid,started_at) VALUES " +
+    "('current','s','build','','','a','','running',300,200000),('gone','s','old','','','b','','running',400,100000)",
+    [],
+  ).is_ok(), "seed jobs")
+  st.db.close()
+  let table = [
+    mp_proc(101, 100, 101, 1L, "node.exe"),
+    // The stale runtime comes first. It must not take the new wrapper's place.
+    mp_proc(110, 101, 110, 20L, "codex.exe"),
+    mp_proc(102, 101, 102, 1L, "codex.exe"),
+    mp_proc(103, 102, 103, 1L, "sh.exe"),
+    mp_proc(104, 103, 104, 2L, "build.exe"),
+    mp_proc(105, 104, 105, 20L, "renderer.exe"),
+    mp_proc(112, 111, 112, 20L, "game.exe"),
+    mp_proc(111, 103, 111, 1L, "launcher.exe"),
+    mp_proc(100, 1, 100, 1L, "stillfail-runner.exe"),
+    mp_proc(300, 10, 300, 1L, "job.exe"),
+    mp_proc(301, 300, 301, 2L, "build.exe"),
+    mp_proc(310, 300, 310, 50L, "desktop.exe"),
+    mp_proc(400, 1, 400, 20L, "game.exe"),
+    mp_proc(401, 400, 401, 30L, "helper.exe"),
+    mp_proc(500, 1, 500, 1L, "unrelated.exe"),
+  ]
+  let probed : Map[Int, Bool] = Map::new()
+  let starts = sampled_starts(fn(pid) {
+    debug_assert(!probed.contains(pid), "sample each PID once")
+    probed.set(pid, true)
+    match pid {
+      110 | 111 | 310 => Some(198999L)
+      301 => Some(199000L)
+      104 => None
+      _ => Some(200000L)
+    }
+  })
+  let lr = wrapped_runner("codex-sh-test", 100, 101, "codex")
+  let seen = seen_of(w, data, table, [lr], fn() { Map::new() }, starts, self_pid=10, windows=true)
+  let _ = remove_tree_under_root(parent, data)
+  let units = pressure_units_of(seen.table, seen.jobs, seen.runners, 10, Map::new(), mp_start)
+  debug_assert(seen.runners.length() == 2 && seen.own.contains(102), "only the current runtime joins the wrapper")
+  debug_assert(units.length() == 2 && units[0].pids == [300, 301] && units[1].pids == [103, 104], "only the real job and agent commands")
+  debug_assert(pwd_key(seen.whose, 301) == "chat:s" && pwd_key(seen.whose, 104) == "agents", "known owners")
+  for pid in [105, 110, 111, 112, 310, 400, 401, 500] {
+    debug_assert(!seen.whose.contains(pid), "no owner for " + pid.to_string())
+  }
+  for pid in [105, 112, 401, 500] { debug_assert(!probed.contains(pid), "skip unrelated trees") }
+}

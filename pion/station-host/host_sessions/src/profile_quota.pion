@@ -640,17 +640,9 @@ pub fn grok_quota_of(said : base_codec::Json, words : host_upkeep::Words, now : 
   let cfg = prop(said, "config")
   let period = prop(cfg, "currentPeriod")
   let plan = field(said, "subscription_tier").trim()
-  let used = match prop(cfg, "creditUsagePercent") {
-    Num(n, _) => Some(n)
-    _ => match period { Obj(_) => Some(0.0); _ => None }
-  }
-  let u = match used {
-    Some(x) => x
-    None => {
-      let fs = make_quota("unavailable", [], Some(words.tr("station.quota.grokNoWindows", [])), now)
-      if plan != "" { fs.push(("plan", base_codec::json_str(plan))) }
-      return base_codec::json_obj(fs)
-    }
+  let u = match prop(cfg, "creditUsagePercent") {
+    Num(n, _) => n
+    _ => return grok_no_windows(plan, words, now)
   }
   let start = match quota_at(prop(period, "start")) { Some(t) => Some(t); None => quota_at(prop(cfg, "billingPeriodStart")) }
   let end = match quota_at(prop(period, "end")) { Some(t) => Some(t); None => quota_at(prop(cfg, "billingPeriodEnd")) }
@@ -797,6 +789,12 @@ fn check_quota_read(w : World, stop : host_runtime::CancelToken, data : String, 
           Ok((st, body, _)) => Ok((st, body))
           Err(e) => Err(e)
         }
+      })
+    }
+    if provider == "fireworks" {
+      let base = fireworks_api_base(env_get(w, "STILLFAIL_FIREWORKS_API"))
+      return check_fireworks_quota_core(now, raw_key, base, words, fn(m : String, u : String, h : Array[(String, String)], b : String, t : Int) -> Result[(Int, String, String), String] {
+        profile_http_request_head(w, stop, data, m, u, h, b, t, profile_id=pid)
       })
     }
     if provider == "mistral" && vibe_key_profile(profile) { return vibe_quota_probe(w, stop, data, home, profile, words, now) }
@@ -1027,6 +1025,17 @@ fn grok_quota_answer(answer : Result[base_codec::Json, String], words : host_upk
   }
 }
 
+// Only a completed command without a status can indicate a legacy CLI that needs ACP billing.
+fn grok_usage_answer(reply : Option[(Int, String, String)], words : host_upkeep::Words, now : Int64) -> Option[base_codec::Json] {
+  match reply {
+    Some((_, out, _)) => match base_codec::json_parse(out) {
+      Ok(said) if field(said, "status") != "" => Some(grok_usage_quota_of(said, words, now))
+      _ => None
+    }
+    None => Some(quota_unreachable(words, now))
+  }
+}
+
 fn grok_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, home : String, profile : base_codec::Json, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
   let grok_home = home + "/grok"
   let is_machine = prop(profile, "machine") is Bool(true)
@@ -1045,11 +1054,17 @@ fn grok_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, 
     Ok(_) => ()
     Err(why) => return quota_unanswered(why, now)
   }
+  let reply = run_status_cmd(w, stop, ["grok", "usage", "--json"], env_map, unset, home)
+  match grok_usage_answer(reply, words, now) {
+    Some(q) => return grok_credit_grants_fetch(w, stop, data, auth_file, field(profile, "id"), q, now)
+    None => ()
+  }
+  if host_runtime::cancelled(stop) { return quota_unreachable(words, now) }
   // (its input kept open: Grok Build ends at its input's end and drops a billing request still asking grok.com;
   // 30 s as quota.ts `grokBilling` waits)
   match run_status_cmd(w, stop, ["grok", "agent", "--no-leader", "stdio"], env_map, unset, home, stdin_str=reqs, stop_when=Some(fn(out : String, _err : String) -> Bool { grok_billing_answer_in(out).is_some() }), deadline_ms=30000L, keep_stdin=true) {
     Some((_, out, _)) => match grok_billing_answer_in(out) {
-      Some(answer) => grok_quota_answer(answer, words, now)
+      Some(answer) => grok_credit_grants_fetch(w, stop, data, auth_file, field(profile, "id"), grok_quota_answer(answer, words, now), now)
       None => quota_unanswered(words.tr("station.quota.planUnavailable", []), now)
     }
     None => quota_unreachable(words, now)

@@ -70,6 +70,10 @@ fn ProfileDoor::status_writes_delay(self : ProfileDoor, now_mono : Int64) -> Int
   self.tokens.status_writes.delay(now_mono)
 }
 
+fn ProfileDoor::has_pending_status_writes(self : ProfileDoor) -> Bool {
+  self.tokens.status_writes.rows.length() > 0
+}
+
 fn PendingStatusWrites::delay(self : PendingStatusWrites, now_mono : Int64) -> Int64 {
   if self.due_at < 0L || self.rows.length() == 0 { return -1L }
   if now_mono >= self.due_at { 0L } else { self.due_at - now_mono }

@@ -4,8 +4,8 @@ fn sm_entry(pid : Int, ppid : Int, pgid : Int, bytes : Int64, command : String) 
   MemProcEntry::{ pid, ppid, pgid, bytes, command }
 }
 
-fn sm_usage(rss : Int64, heap_used : Int64, footprint : Int64 = 0L) -> SelfMemUsage {
-  SelfMemUsage::{ rss, footprint, heap_used, external: 0L, array_buffers: 0L }
+fn sm_usage(rss : Int64, footprint : Int64 = 0L) -> SelfMemUsage {
+  SelfMemUsage::{ rss, footprint }
 }
 
 test "parity(self-memory): programs_in, limits, and front_in match Node exactly" {
@@ -60,7 +60,6 @@ test "parity(self-memory): 4 GiB front protection and dynamic hot-plugged total_
     started_at: 0L,
     soft_bytes: None,
     hard_rss_bytes: None,
-    hard_heap_bytes: None,
     hard_front_bytes: Some(3L * SELF_MEM_GIB),
     sustained: 3,
     startup_ms: 0L,
@@ -75,9 +74,9 @@ test "parity(self-memory): 4 GiB front protection and dynamic hot-plugged total_
     sm_entry(4, 1, 4, 4L * SELF_MEM_GIB, "/opt/stillfail/station/stillfail-pion"),
   ]
   let f1 = front_in(Some(t1), Some(1), 2, None)
-  debug_assert(gov.sample(0L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB, 100L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, f1, "normal", fn() -> Int { 0 }, None, Some(restart_cb)).front is None, "front sample 1")
-  debug_assert(gov.sample(0L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB, 100L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, f1, "normal", fn() -> Int { 0 }, None, Some(restart_cb)).front is None, "front sample 2")
-  debug_assert(gov.sample(0L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB, 100L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, f1, "normal", fn() -> Int { 0 }, None, Some(restart_cb)).front == Some("asked"), "front sample 3 asks restart")
+  debug_assert(gov.sample(0L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, f1, "normal", fn() -> Int { 0 }, None, Some(restart_cb)).front is None, "front sample 1")
+  debug_assert(gov.sample(0L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, f1, "normal", fn() -> Int { 0 }, None, Some(restart_cb)).front is None, "front sample 2")
+  debug_assert(gov.sample(0L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, f1, "normal", fn() -> Int { 0 }, None, Some(restart_cb)).front == Some("asked"), "front sample 3 asks restart")
   debug_assert(restarts == 1, "restarts == 1")
 
   let t2 = [
@@ -86,17 +85,17 @@ test "parity(self-memory): 4 GiB front protection and dynamic hot-plugged total_
     sm_entry(9, 1, 9, 4L * SELF_MEM_GIB, "/custom/pion-override"),
   ]
   let f2 = front_in(Some(t2), Some(1), 2, Some(9))
-  debug_assert(gov.sample(0L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB, 100L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, f2, "normal", fn() -> Int { 0 }, None, Some(restart_cb)).front is None, "custom front sample 1")
-  debug_assert(gov.sample(0L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB, 100L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, f2, "normal", fn() -> Int { 0 }, None, Some(restart_cb)).front is None, "custom front sample 2")
-  debug_assert(gov.sample(0L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB, 100L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, f2, "normal", fn() -> Int { 0 }, None, Some(restart_cb)).front == Some("asked"), "custom front sample 3 asks restart")
+  debug_assert(gov.sample(0L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, f2, "normal", fn() -> Int { 0 }, None, Some(restart_cb)).front is None, "custom front sample 1")
+  debug_assert(gov.sample(0L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, f2, "normal", fn() -> Int { 0 }, None, Some(restart_cb)).front is None, "custom front sample 2")
+  debug_assert(gov.sample(0L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, f2, "normal", fn() -> Int { 0 }, None, Some(restart_cb)).front == Some("asked"), "custom front sample 3 asks restart")
   debug_assert(restarts == 2, "restarts == 2")
 
   // Dynamic hot-plugged machine memory: 8 GiB -> 16 GiB raises soft limit from 2 GiB to 3.2 GiB.
   let gov_dyn = SelfMemoryGovernor::new(SelfMemoryConfig::defaults(0L), 8L * SELF_MEM_GIB)
   let mut trims = 0
-  let v_small = gov_dyn.sample(0L, 8L * SELF_MEM_GIB, sm_usage(1L * SELF_MEM_GIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 1536L * SELF_MEM_MIB, count: 12 }, None, "normal", fn() -> Int { trims += 1; 4 })
+  let v_small = gov_dyn.sample(0L, 8L * SELF_MEM_GIB, sm_usage(1L * SELF_MEM_GIB), ProgramsMemory::{ bytes: 1536L * SELF_MEM_MIB, count: 12 }, None, "normal", fn() -> Int { trims += 1; 4 })
   debug_assert(v_small.trimmed == Some(4), "2.5 GiB exceeds 2 GiB soft limit of 8 GiB VM")
-  let v_grown = gov_dyn.sample(60000L, 16L * SELF_MEM_GIB, sm_usage(1L * SELF_MEM_GIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 1536L * SELF_MEM_MIB, count: 12 }, None, "normal", fn() -> Int { trims += 1; 4 })
+  let v_grown = gov_dyn.sample(60000L, 16L * SELF_MEM_GIB, sm_usage(1L * SELF_MEM_GIB), ProgramsMemory::{ bytes: 1536L * SELF_MEM_MIB, count: 12 }, None, "normal", fn() -> Int { trims += 1; 4 })
   debug_assert(v_grown.trimmed is None && trims == 1, "2.5 GiB is under 3.2 GiB soft limit after hot-plug to 16 GiB")
 }
 
@@ -105,7 +104,6 @@ fn sm_rig_cfg() -> SelfMemoryConfig {
     started_at: 0L,
     soft_bytes: Some(4L * SELF_MEM_GIB),
     hard_rss_bytes: Some(6L * SELF_MEM_GIB),
-    hard_heap_bytes: Some(2560L * SELF_MEM_MIB),
     hard_front_bytes: Some(2L * SELF_MEM_GIB),
     sustained: 3,
     startup_ms: SELF_MEM_STARTUP_MS,
@@ -119,7 +117,7 @@ test "parity(self-memory): soft relief, pressure evictWarm, transient spike, gra
   let g1 = SelfMemoryGovernor::new(sm_rig_cfg(), 32L * SELF_MEM_GIB)
   let mut trims1 = 0
   for _ in 0..<5 {
-    let v = g1.sample(0L, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { trims1 += 1; 2 })
+    let v = g1.sample(0L, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { trims1 += 1; 2 })
     debug_assert(v.trimmed is None && v.evicted_warm is None && v.handover is None && v.front is None, "within limits does nothing")
   }
   debug_assert(trims1 == 0, "no trim within limits")
@@ -128,17 +126,17 @@ test "parity(self-memory): soft relief, pressure evictWarm, transient spike, gra
   let g2 = SelfMemoryGovernor::new(sm_rig_cfg(), 32L * SELF_MEM_GIB)
   let mut t2 = 0
   let mut e2 = 0
-  let v2a = g2.sample(0L, 32L * SELF_MEM_GIB, sm_usage(3L * SELF_MEM_GIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 1536L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { t2 += 1; 2 }, Some(fn() -> Int { e2 += 1; 3 }))
+  let v2a = g2.sample(0L, 32L * SELF_MEM_GIB, sm_usage(3L * SELF_MEM_GIB), ProgramsMemory::{ bytes: 1536L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { t2 += 1; 2 }, Some(fn() -> Int { e2 += 1; 3 }))
   debug_assert(v2a.trimmed == Some(2) && v2a.evicted_warm is None && v2a.handover is None, "soft limit trims idle, leaves warm")
-  let v2b = g2.sample(30000L, 32L * SELF_MEM_GIB, sm_usage(3L * SELF_MEM_GIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 1536L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { t2 += 1; 2 }, Some(fn() -> Int { e2 += 1; 3 }))
+  let v2b = g2.sample(30000L, 32L * SELF_MEM_GIB, sm_usage(3L * SELF_MEM_GIB), ProgramsMemory::{ bytes: 1536L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { t2 += 1; 2 }, Some(fn() -> Int { e2 += 1; 3 }))
   debug_assert(v2b.trimmed is None, "not again within the minute")
-  let v2c = g2.sample(60000L, 32L * SELF_MEM_GIB, sm_usage(3L * SELF_MEM_GIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 1536L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { t2 += 1; 2 }, Some(fn() -> Int { e2 += 1; 3 }))
+  let v2c = g2.sample(60000L, 32L * SELF_MEM_GIB, sm_usage(3L * SELF_MEM_GIB), ProgramsMemory::{ bytes: 1536L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { t2 += 1; 2 }, Some(fn() -> Int { e2 += 1; 3 }))
   debug_assert(v2c.trimmed == Some(2) && e2 == 0, "again after 60s, still no evictWarm")
-  let v2d = g2.sample(120000L, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, None, "high", fn() -> Int { t2 += 1; 2 }, Some(fn() -> Int { e2 += 1; 3 }))
+  let v2d = g2.sample(120000L, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, None, "high", fn() -> Int { t2 += 1; 2 }, Some(fn() -> Int { e2 += 1; 3 }))
   debug_assert(v2d.trimmed == Some(2) && v2d.evicted_warm == Some(3), "high pressure trims idle AND evicts warm")
-  let v2e = g2.sample(150000L, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, None, "critical", fn() -> Int { t2 += 1; 2 }, Some(fn() -> Int { e2 += 1; 3 }))
+  let v2e = g2.sample(150000L, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, None, "critical", fn() -> Int { t2 += 1; 2 }, Some(fn() -> Int { e2 += 1; 3 }))
   debug_assert(v2e.trimmed is None && v2e.evicted_warm is None, "critical pressure still rate-limited within 60s")
-  let v2f = g2.sample(180000L, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, None, "critical", fn() -> Int { t2 += 1; 2 }, Some(fn() -> Int { e2 += 1; 3 }))
+  let v2f = g2.sample(180000L, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, None, "critical", fn() -> Int { t2 += 1; 2 }, Some(fn() -> Int { e2 += 1; 3 }))
   debug_assert(v2f.trimmed == Some(2) && v2f.evicted_warm == Some(3) && t2 == 4 && e2 == 2, "critical pressure after 60s")
 
   // 3. Transient spikes over hard limit never hand over.
@@ -147,27 +145,27 @@ test "parity(self-memory): soft relief, pressure evictWarm, transient spike, gra
   let mut now3 = 1200000L
   for i in 0..<6 {
     let rss = if i % 2 == 0 { 7L * SELF_MEM_GIB } else { 1L * SELF_MEM_GIB }
-    let v = g3.sample(now3, 32L * SELF_MEM_GIB, sm_usage(rss, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { 2 }, None, None, fn() -> Option[Result[Unit, String]] { ho3 += 1; Some(Ok(())) })
+    let v = g3.sample(now3, 32L * SELF_MEM_GIB, sm_usage(rss), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { 2 }, None, None, fn() -> Option[Result[Unit, String]] { ho3 += 1; Some(Ok(())) })
     debug_assert(v.handover is None, "transient spike never hands over")
     now3 += 30000L
   }
   debug_assert(ho3 == 0, "zero handovers on alternating spikes")
 
-  // 4. Held over hard heap limit: ignored during startup grace, handed over once after grace.
+  // 4. Held over hard RSS limit: ignored during startup grace, handed over once after grace.
   let g4 = SelfMemoryGovernor::new(sm_rig_cfg(), 32L * SELF_MEM_GIB)
   let mut ho4 = 0
   let mut now4 = 0L
   for _ in 0..<4 {
-    let v = g4.sample(now4, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB, 3L * SELF_MEM_GIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { 2 }, None, None, fn() -> Option[Result[Unit, String]] { ho4 += 1; Some(Ok(())) })
+    let v = g4.sample(now4, 32L * SELF_MEM_GIB, sm_usage(7L * SELF_MEM_GIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { 2 }, None, None, fn() -> Option[Result[Unit, String]] { ho4 += 1; Some(Ok(())) })
     debug_assert(v.handover is None, "no handover during startup grace")
     now4 += 30000L
   }
   now4 += 600000L
-  let v4_ask = g4.sample(now4, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB, 3L * SELF_MEM_GIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { 2 }, None, None, fn() -> Option[Result[Unit, String]] { ho4 += 1; Some(Ok(())) })
+  let v4_ask = g4.sample(now4, 32L * SELF_MEM_GIB, sm_usage(7L * SELF_MEM_GIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { 2 }, None, None, fn() -> Option[Result[Unit, String]] { ho4 += 1; Some(Ok(())) })
   debug_assert(v4_ask.handover == Some("asked") && ho4 == 1, "hands over once past grace")
   for _ in 0..<6 {
     now4 += 30000L
-    let v = g4.sample(now4, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB, 3L * SELF_MEM_GIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { 2 }, None, None, fn() -> Option[Result[Unit, String]] { ho4 += 1; Some(Ok(())) })
+    let v = g4.sample(now4, 32L * SELF_MEM_GIB, sm_usage(7L * SELF_MEM_GIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { 2 }, None, None, fn() -> Option[Result[Unit, String]] { ho4 += 1; Some(Ok(())) })
     debug_assert(v.handover is None, "asked once only")
   }
   debug_assert(ho4 == 1, "still 1 handover")
@@ -175,30 +173,30 @@ test "parity(self-memory): soft relief, pressure evictWarm, transient spike, gra
   // 5. No launcher: trims idle and returns handover = Some("none").
   let g5 = SelfMemoryGovernor::new(sm_rig_cfg(), 32L * SELF_MEM_GIB)
   let mut now5 = 660000L
-  debug_assert(g5.sample(now5, 32L * SELF_MEM_GIB, sm_usage(7L * SELF_MEM_GIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { 2 }).handover is None, "no-launcher sample 1")
+  debug_assert(g5.sample(now5, 32L * SELF_MEM_GIB, sm_usage(7L * SELF_MEM_GIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { 2 }).handover is None, "no-launcher sample 1")
   now5 += 30000L
-  debug_assert(g5.sample(now5, 32L * SELF_MEM_GIB, sm_usage(7L * SELF_MEM_GIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { 2 }).handover is None, "no-launcher sample 2")
+  debug_assert(g5.sample(now5, 32L * SELF_MEM_GIB, sm_usage(7L * SELF_MEM_GIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { 2 }).handover is None, "no-launcher sample 2")
   now5 += 30000L
-  let v5 = g5.sample(now5, 32L * SELF_MEM_GIB, sm_usage(7L * SELF_MEM_GIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { 2 })
+  let v5 = g5.sample(now5, 32L * SELF_MEM_GIB, sm_usage(7L * SELF_MEM_GIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, None, "normal", fn() -> Int { 2 })
   debug_assert(v5.handover == Some("none") && v5.trimmed == Some(2), "no launcher trims idle and returns none")
 
   // 6. Host small, children held past hard limit -> trims first, then hands over; if trimmed drops under, no handover.
   let g6 = SelfMemoryGovernor::new(sm_rig_cfg(), 32L * SELF_MEM_GIB)
   let mut ho6 = 0
-  let v6a = g6.sample(1200000L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 7L * SELF_MEM_GIB, count: 4 }, None, "normal", fn() -> Int { 2 }, None, None, fn() -> Option[Result[Unit, String]] { ho6 += 1; Some(Ok(())) })
+  let v6a = g6.sample(1200000L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 7L * SELF_MEM_GIB, count: 4 }, None, "normal", fn() -> Int { 2 }, None, None, fn() -> Option[Result[Unit, String]] { ho6 += 1; Some(Ok(())) })
   debug_assert(v6a.trimmed == Some(2) && v6a.handover is None, "children sample 1 trims")
-  let v6b = g6.sample(1230000L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 7L * SELF_MEM_GIB, count: 4 }, None, "normal", fn() -> Int { 2 }, None, None, fn() -> Option[Result[Unit, String]] { ho6 += 1; Some(Ok(())) })
+  let v6b = g6.sample(1230000L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 7L * SELF_MEM_GIB, count: 4 }, None, "normal", fn() -> Int { 2 }, None, None, fn() -> Option[Result[Unit, String]] { ho6 += 1; Some(Ok(())) })
   debug_assert(v6b.trimmed is None && v6b.handover is None, "children sample 2 held")
-  let v6c = g6.sample(1260000L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 7L * SELF_MEM_GIB, count: 4 }, None, "normal", fn() -> Int { 2 }, None, None, fn() -> Option[Result[Unit, String]] { ho6 += 1; Some(Ok(())) })
+  let v6c = g6.sample(1260000L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 7L * SELF_MEM_GIB, count: 4 }, None, "normal", fn() -> Int { 2 }, None, None, fn() -> Option[Result[Unit, String]] { ho6 += 1; Some(Ok(())) })
   debug_assert(v6c.trimmed == Some(2) && v6c.handover == Some("asked") && ho6 == 1, "children sample 3 hands over")
 
   let g6_recover = SelfMemoryGovernor::new(sm_rig_cfg(), 32L * SELF_MEM_GIB)
   let mut ho6r = 0
-  debug_assert(g6_recover.sample(1200000L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 7L * SELF_MEM_GIB, count: 4 }, None, "normal", fn() -> Int { 2 }, None, None, fn() -> Option[Result[Unit, String]] { ho6r += 1; Some(Ok(())) }).trimmed == Some(2), "idle children trimmed")
+  debug_assert(g6_recover.sample(1200000L, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 7L * SELF_MEM_GIB, count: 4 }, None, "normal", fn() -> Int { 2 }, None, None, fn() -> Option[Result[Unit, String]] { ho6r += 1; Some(Ok(())) }).trimmed == Some(2), "idle children trimmed")
   let mut now6r = 1230000L
   for i in 0..<6 {
     let ch = if i == 3 { 7L * SELF_MEM_GIB } else { 1L * SELF_MEM_GIB }
-    let v = g6_recover.sample(now6r, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: ch, count: 4 }, None, "normal", fn() -> Int { 2 }, None, None, fn() -> Option[Result[Unit, String]] { ho6r += 1; Some(Ok(())) })
+    let v = g6_recover.sample(now6r, 32L * SELF_MEM_GIB, sm_usage(200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: ch, count: 4 }, None, "normal", fn() -> Int { 2 }, None, None, fn() -> Option[Result[Unit, String]] { ho6r += 1; Some(Ok(())) })
     debug_assert(v.handover is None, "recovered children never hand over")
     now6r += 30000L
   }
@@ -210,26 +208,26 @@ test "parity(self-memory): soft relief, pressure evictWarm, transient spike, gra
   let mut ho7 = 0
   let mut now7 = 0L
   for _ in 0..<4 {
-    debug_assert(g7.sample(now7, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, Some(3L * SELF_MEM_GIB), "normal", fn() -> Int { 2 }, None, Some(fn() -> Result[Unit, String] { fronts7 += 1; Ok(()) }), fn() -> Option[Result[Unit, String]] { ho7 += 1; Some(Ok(())) }).front is None, "front grace")
+    debug_assert(g7.sample(now7, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, Some(3L * SELF_MEM_GIB), "normal", fn() -> Int { 2 }, None, Some(fn() -> Result[Unit, String] { fronts7 += 1; Ok(()) }), fn() -> Option[Result[Unit, String]] { ho7 += 1; Some(Ok(())) }).front is None, "front grace")
     now7 += 30000L
   }
   now7 += 600000L
-  let v7 = g7.sample(now7, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, Some(3L * SELF_MEM_GIB), "normal", fn() -> Int { 2 }, None, Some(fn() -> Result[Unit, String] { fronts7 += 1; Ok(()) }), fn() -> Option[Result[Unit, String]] { ho7 += 1; Some(Ok(())) })
+  let v7 = g7.sample(now7, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, Some(3L * SELF_MEM_GIB), "normal", fn() -> Int { 2 }, None, Some(fn() -> Result[Unit, String] { fronts7 += 1; Ok(()) }), fn() -> Option[Result[Unit, String]] { ho7 += 1; Some(Ok(())) })
   debug_assert(v7.front == Some("asked") && v7.handover is None && fronts7 == 1, "front asked once past grace")
   for _ in 0..<9 {
     now7 += 30000L
-    let vn = g7.sample(now7, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, Some(3L * SELF_MEM_GIB), "normal", fn() -> Int { 2 }, None, Some(fn() -> Result[Unit, String] { fronts7 += 1; Ok(()) }), fn() -> Option[Result[Unit, String]] { ho7 += 1; Some(Ok(())) })
+    let vn = g7.sample(now7, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, Some(3L * SELF_MEM_GIB), "normal", fn() -> Int { 2 }, None, Some(fn() -> Result[Unit, String] { fronts7 += 1; Ok(()) }), fn() -> Option[Result[Unit, String]] { ho7 += 1; Some(Ok(())) })
     debug_assert(vn.handover is None, "host never handed over for front")
   }
   debug_assert(fronts7 == 4 && ho7 == 0, "front asked every 3 samples, zero host handovers")
 
   let g8 = SelfMemoryGovernor::new(sm_rig_cfg(), 32L * SELF_MEM_GIB)
-  let v8a = g8.sample(1200000L, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, Some(3584L * SELF_MEM_MIB), "normal", fn() -> Int { 2 })
+  let v8a = g8.sample(1200000L, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, Some(3584L * SELF_MEM_MIB), "normal", fn() -> Int { 2 })
   debug_assert(v8a.trimmed == Some(2) && v8a.front is None, "front counts toward soft limit")
-  let _ = g8.sample(1230000L, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, Some(3584L * SELF_MEM_MIB), "normal", fn() -> Int { 2 })
-  let v8c = g8.sample(1260000L, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, Some(3584L * SELF_MEM_MIB), "normal", fn() -> Int { 2 })
+  let _ = g8.sample(1230000L, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, Some(3584L * SELF_MEM_MIB), "normal", fn() -> Int { 2 })
+  let v8c = g8.sample(1260000L, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, Some(3584L * SELF_MEM_MIB), "normal", fn() -> Int { 2 })
   debug_assert(v8c.trimmed == Some(2) && v8c.front == Some("said") && v8c.handover is None, "without restartFront says said")
-  let v8d = g8.sample(1290000L, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, Some(500L * SELF_MEM_MIB), "normal", fn() -> Int { 2 })
+  let v8d = g8.sample(1290000L, 32L * SELF_MEM_GIB, sm_usage(500L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 300L * SELF_MEM_MIB, count: 4 }, Some(500L * SELF_MEM_MIB), "normal", fn() -> Int { 2 })
   debug_assert(v8d.front is None, "below limit resets front counter")
 
   // 8. launcher_pid_in, read_front_pid, and E2E KiB->bytes MemoryWatch -> SelfMemoryGovernor regression.
@@ -253,18 +251,18 @@ test "parity(self-memory): soft relief, pressure evictWarm, transient spike, gra
     let gov32 = SelfMemoryGovernor::new(SelfMemoryConfig::defaults(0L), probed_total)
     // With 32 GiB total: soft=6 GiB, hard_rss=8 GiB, hard_front=3 GiB.
     // 3 GiB RSS + 2 GiB front = 5 GiB (< 6 GiB soft, < 3 GiB front): must NOT trigger trim or front restart.
-    let v_ok = gov32.sample(700000L, probed_total, sm_usage(3L * SELF_MEM_GIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, Some(2L * SELF_MEM_GIB), mw.pressure(), fn() -> Int { 1 })
+    let v_ok = gov32.sample(700000L, probed_total, sm_usage(3L * SELF_MEM_GIB), ProgramsMemory::{ bytes: 0L, count: 0 }, Some(2L * SELF_MEM_GIB), mw.pressure(), fn() -> Int { 1 })
     debug_assert(v_ok.trimmed is None && v_ok.front is None && v_ok.handover is None, "3 GiB RSS + 2 GiB front stays within 32 GiB limits")
     // 7 GiB RSS (> 6 GiB soft, < 8 GiB hard): triggers trim, NOT handover even after 3 samples.
     let mut ho32 = 0
     for i in 0..<3 {
-      let vt = gov32.sample(800000L + i.to_int64() * 60000L, probed_total, sm_usage(7L * SELF_MEM_GIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, None, mw.pressure(), fn() -> Int { 1 }, None, None, fn() -> Option[Result[Unit, String]] { ho32 += 1; Some(Ok(())) })
+      let vt = gov32.sample(800000L + i.to_int64() * 60000L, probed_total, sm_usage(7L * SELF_MEM_GIB), ProgramsMemory::{ bytes: 0L, count: 0 }, None, mw.pressure(), fn() -> Int { 1 }, None, None, fn() -> Option[Result[Unit, String]] { ho32 += 1; Some(Ok(())) })
       debug_assert(vt.trimmed == Some(1) && vt.handover is None, "7 GiB triggers soft trim only, not 8 GiB hard handover")
     }
     debug_assert(ho32 == 0, "no premature handover at 7 GiB on 32 GiB host")
     // 9 GiB RSS (> 8 GiB hard): triggers handover on 3rd consecutive sample.
     for i in 0..<3 {
-      let vh = gov32.sample(1100000L + i.to_int64() * 30000L, probed_total, sm_usage(9L * SELF_MEM_GIB, 200L * SELF_MEM_MIB), ProgramsMemory::{ bytes: 0L, count: 0 }, None, mw.pressure(), fn() -> Int { 1 }, None, None, fn() -> Option[Result[Unit, String]] { ho32 += 1; Some(Ok(())) })
+      let vh = gov32.sample(1100000L + i.to_int64() * 30000L, probed_total, sm_usage(9L * SELF_MEM_GIB), ProgramsMemory::{ bytes: 0L, count: 0 }, None, mw.pressure(), fn() -> Int { 1 }, None, None, fn() -> Option[Result[Unit, String]] { ho32 += 1; Some(Ok(())) })
       if i < 2 { debug_assert(vh.handover is None, "needs 3 sustained samples") } else { debug_assert(vh.handover == Some("asked"), "9 GiB triggers handover on 3rd sample") }
     }
     debug_assert(ho32 == 1, "handover fired once at 9 GiB")
@@ -314,9 +312,9 @@ test "self-memory: effective_host_bytes and OS footprint governor regression" {
   let g_soft = SelfMemoryGovernor::new(SelfMemoryConfig::defaults(0L), total)
   let mut ho_soft = 0
   let ask_soft = fn() -> Option[Result[Unit, String]] { ho_soft += 1; Some(Ok(())) }
-  let v_soft1 = g_soft.sample(600000L, total, sm_usage(1L * gib, 0L, footprint=2560L * mib), no_children, None, "normal", trim_ok, None, None, ask_soft)
-  let v_soft2 = g_soft.sample(630000L, total, sm_usage(1L * gib, 0L, footprint=2560L * mib), no_children, None, "normal", trim_ok, None, None, ask_soft)
-  let v_soft3 = g_soft.sample(660000L, total, sm_usage(1L * gib, 0L, footprint=2560L * mib), no_children, None, "normal", trim_ok, None, None, ask_soft)
+  let v_soft1 = g_soft.sample(600000L, total, sm_usage(1L * gib, footprint=2560L * mib), no_children, None, "normal", trim_ok, None, None, ask_soft)
+  let v_soft2 = g_soft.sample(630000L, total, sm_usage(1L * gib, footprint=2560L * mib), no_children, None, "normal", trim_ok, None, None, ask_soft)
+  let v_soft3 = g_soft.sample(660000L, total, sm_usage(1L * gib, footprint=2560L * mib), no_children, None, "normal", trim_ok, None, None, ask_soft)
   debug_assert(v_soft1.trimmed == Some(2) && v_soft1.handover is None, "footprint 2.5 GiB trims on sample 1")
   debug_assert(v_soft2.trimmed is None && v_soft2.handover is None, "footprint 2.5 GiB rate-limits trim on sample 2")
   debug_assert(v_soft3.trimmed == Some(2) && v_soft3.handover is None && ho_soft == 0, "footprint 2.5 GiB never hands over")
@@ -327,7 +325,7 @@ test "self-memory: effective_host_bytes and OS footprint governor regression" {
   let mut ho_grace = 0
   let ask_grace = fn() -> Option[Result[Unit, String]] { ho_grace += 1; Some(Ok(())) }
   for i in 0..<3 {
-    let vg = g_grace.sample(i.to_int64() * 30000L, total, sm_usage(1L * gib, 0L, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_grace)
+    let vg = g_grace.sample(i.to_int64() * 30000L, total, sm_usage(1L * gib, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_grace)
     debug_assert(vg.handover is None, "footprint 3.5 GiB ignored during startup grace")
   }
   debug_assert(ho_grace == 0, "no handover asked during startup grace")
@@ -338,19 +336,19 @@ test "self-memory: effective_host_bytes and OS footprint governor regression" {
     ho_asks += 1
     if ho_asks == 1 { Some(Err("launcher handover signal failed")) } else { Some(Ok(())) }
   }
-  let vh1 = g_hard.sample(600000L, total, sm_usage(1L * gib, 0L, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
-  let vh2 = g_hard.sample(630000L, total, sm_usage(1L * gib, 0L, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
-  let vh3 = g_hard.sample(660000L, total, sm_usage(1L * gib, 0L, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
+  let vh1 = g_hard.sample(600000L, total, sm_usage(1L * gib, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
+  let vh2 = g_hard.sample(630000L, total, sm_usage(1L * gib, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
+  let vh3 = g_hard.sample(660000L, total, sm_usage(1L * gib, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
   debug_assert(vh1.handover is None && vh2.handover is None, "needs 3 sustained samples past grace")
   debug_assert(vh3.handover == Some("asked") && ho_asks == 1, "footprint 3.5 GiB asks handover on sample 3")
   // First ask failed: next 3 consecutive samples retry and succeed; further samples do not ask again.
-  let vr1 = g_hard.sample(690000L, total, sm_usage(1L * gib, 0L, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
-  let vr2 = g_hard.sample(720000L, total, sm_usage(1L * gib, 0L, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
+  let vr1 = g_hard.sample(690000L, total, sm_usage(1L * gib, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
+  let vr2 = g_hard.sample(720000L, total, sm_usage(1L * gib, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
   debug_assert(vr1.handover is None && vr2.handover is None && ho_asks == 1, "retry needs 3 sustained samples")
-  let vr3 = g_hard.sample(750000L, total, sm_usage(1L * gib, 0L, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
+  let vr3 = g_hard.sample(750000L, total, sm_usage(1L * gib, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
   debug_assert(vr3.handover == Some("asked") && ho_asks == 2, "failed handover ask allows retry after 3 samples")
   for i in 0..<3 {
-    let va = g_hard.sample(780000L + i.to_int64() * 30000L, total, sm_usage(1L * gib, 0L, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
+    let va = g_hard.sample(780000L + i.to_int64() * 30000L, total, sm_usage(1L * gib, footprint=3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_fail_once)
     debug_assert(va.handover is None, "succeeded handover is not asked again")
   }
   debug_assert(ho_asks == 2, "still 2 handover asks total")
@@ -360,12 +358,111 @@ test "self-memory: effective_host_bytes and OS footprint governor regression" {
   let mut ho_linux = 0
   let ask_linux = fn() -> Option[Result[Unit, String]] { ho_linux += 1; Some(Ok(())) }
   for i in 0..<3 {
-    let vl = g_linux.sample(600000L + i.to_int64() * 30000L, total, sm_usage(1L * gib, 0L), no_children, None, "normal", trim_ok, None, None, ask_linux)
+    let vl = g_linux.sample(600000L + i.to_int64() * 30000L, total, sm_usage(1L * gib), no_children, None, "normal", trim_ok, None, None, ask_linux)
     debug_assert(vl.trimmed is None && vl.handover is None, "Linux footprint=0L with 1 GiB RSS stays quiet")
   }
   debug_assert(ho_linux == 0, "Linux 1 GiB RSS never hands over")
-  let vl1 = g_linux.sample(690000L, total, sm_usage(3584L * mib, 0L), no_children, None, "normal", trim_ok, None, None, ask_linux)
-  let vl2 = g_linux.sample(720000L, total, sm_usage(3584L * mib, 0L), no_children, None, "normal", trim_ok, None, None, ask_linux)
-  let vl3 = g_linux.sample(750000L, total, sm_usage(3584L * mib, 0L), no_children, None, "normal", trim_ok, None, None, ask_linux)
+  let vl1 = g_linux.sample(690000L, total, sm_usage(3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_linux)
+  let vl2 = g_linux.sample(720000L, total, sm_usage(3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_linux)
+  let vl3 = g_linux.sample(750000L, total, sm_usage(3584L * mib), no_children, None, "normal", trim_ok, None, None, ask_linux)
   debug_assert(vl1.handover is None && vl2.handover is None && vl3.handover == Some("asked") && ho_linux == 1, "Linux 3.5 GiB RSS hands over on sample 3")
+}
+
+test "self-memory: programs_in skips missing roots, enforces parent_pid, and validates Windows instances strictly" {
+  let mib = SELF_MEM_MIB
+  let gib = SELF_MEM_GIB
+
+  // 1. Missing root PID never follows stale orphan children claiming ppid == missing root.
+  let orphan_table = [
+    sm_entry(1, 0, 1, 200L * mib, "station"),
+    sm_entry(100, 99, 100, 9L * gib, "orphan"),
+  ]
+  let missing = programs_in(Some(orphan_table), [99])
+  debug_assert(missing.bytes == 0L && missing.count == 1, "missing root must not traverse orphan children")
+
+  // 2. When parent_pid > 0, roots belonging to another parent are excluded with their subtrees.
+  let foreign_table = [
+    sm_entry(1, 0, 1, 200L * mib, "station"),
+    sm_entry(20, 99, 20, 9L * gib, "unrelated-helper"),
+    sm_entry(21, 20, 20, 1L * gib, "unrelated-child"),
+  ]
+  let foreign = programs_in(Some(foreign_table), [20], parent_pid=1)
+  debug_assert(foreign.bytes == 0L && foreign.count == 1, "wrong parent_pid excluded")
+
+  // 3. Zero-tolerance Windows instance checks:
+  //    - stale orphan 21 predating helper 20 by 500 ms or 1000 ms (plus its grandchild 23) is rejected;
+  //    - replacement 25 created after sampled_at_ms (7000L > 6000L) is rejected;
+  //    - unreadable child 24 is rejected;
+  //    - valid helper 20 (40 MiB) + true child 22 (15 MiB) yield exact 55 MiB.
+  let win_table = [
+    sm_entry(1, 0, 1, 200L * mib, "station"),
+    sm_entry(20, 1, 20, 40L * mib, "memory"),
+    sm_entry(21, 20, 21, 9L * gib, "stale-orphan"),
+    sm_entry(23, 21, 21, 1L * gib, "stale-grandchild"),
+    sm_entry(22, 20, 20, 15L * mib, "mem-kid"),
+    sm_entry(24, 20, 20, 500L * mib, "unreadable-kid"),
+    sm_entry(25, 20, 20, 700L * mib, "post-sample-kid"),
+  ]
+  for orphan_start in [4500L, 4000L] {
+    let inst = fn(pid : Int) -> Option[(Int64, Int64)] {
+      match pid {
+        1 => Some((1000L, 200L * mib))
+        20 => Some((5000L, 40L * mib))
+        21 => Some((orphan_start, 9L * gib))
+        23 => Some((6000L, 1L * gib))
+        22 => Some((5500L, 15L * mib))
+        25 => Some((7000L, 700L * mib))
+        _ => None
+      }
+    }
+    let got = programs_in(Some(win_table), [20], parent_pid=1, sampled_at_ms=6000L, win_instance=Some(inst))
+    debug_assert(got.bytes == 55L * mib && got.count == 1, "orphan_start=" + orphan_start.to_string() + " got=" + got.bytes.to_string())
+  }
+
+  // 4. Child created strictly before sampled_at_ms uses single-handle bytes (5 MiB), never stale table bytes (9 GiB).
+  let replaced_inst = fn(pid : Int) -> Option[(Int64, Int64)] {
+    match pid {
+      1 => Some((1000L, 200L * mib))
+      20 => Some((5000L, 40L * mib))
+      21 => Some((5200L, 5L * mib))
+      23 => Some((5400L, 1L * mib))
+      22 => Some((5500L, 15L * mib))
+      _ => None
+    }
+  }
+  let replaced = programs_in(Some(win_table), [20], parent_pid=1, sampled_at_ms=6000L, win_instance=Some(replaced_inst))
+  debug_assert(replaced.bytes == 61L * mib && replaced.count == 1, "must sum handle bytes (40+5+1+15=61 MiB), got " + replaced.bytes.to_string())
+
+  // 4b. Child reused at the same millisecond as or after sampled_at_ms is rejected along with its subtree.
+  for repl_start in [6000L, 6001L] {
+    let at_or_after = fn(pid : Int) -> Option[(Int64, Int64)] {
+      match pid {
+        1 => Some((1000L, 200L * mib))
+        20 => Some((5000L, 40L * mib))
+        21 => Some((repl_start, 9L * gib))
+        23 => Some((repl_start + 1L, 1L * gib))
+        22 => Some((5500L, 15L * mib))
+        _ => None
+      }
+    }
+    let rejected = programs_in(Some(win_table), [20], parent_pid=1, sampled_at_ms=6000L, win_instance=Some(at_or_after))
+    debug_assert(rejected.bytes == 55L * mib && rejected.count == 1, "repl_start=" + repl_start.to_string() + " got=" + rejected.bytes.to_string())
+  }
+
+  // 5. Unreadable parent or root instance fails closed when win_instance is enabled.
+  let base_inst = fn(pid : Int) -> Option[(Int64, Int64)] {
+    match pid {
+      1 => Some((1000L, 200L * mib))
+      20 => Some((5000L, 40L * mib))
+      _ => None
+    }
+  }
+  let no_parent = programs_in(Some(win_table), [20], parent_pid=1, sampled_at_ms=6000L, win_instance=Some(fn(pid : Int) -> Option[(Int64, Int64)] {
+    if pid == 1 { None } else { base_inst(pid) }
+  }))
+  debug_assert(no_parent.bytes == 0L, "unreadable parent instance excludes root")
+  let no_root = programs_in(Some(win_table), [20], parent_pid=1, sampled_at_ms=6000L, win_instance=Some(fn(pid : Int) -> Option[(Int64, Int64)] {
+    if pid == 20 { None } else { base_inst(pid) }
+  }))
+  debug_assert(no_root.bytes == 0L, "unreadable root instance excludes root")
 }

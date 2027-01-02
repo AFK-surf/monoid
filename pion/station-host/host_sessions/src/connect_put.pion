@@ -44,8 +44,9 @@ fn Asker::name(self : Asker) -> String { if self.viewer.name == "" { self.viewer
 fn Asker::tr(self : Asker, key : String, args : Array[(String,String)]) -> String { self.words.tr(key,args) }
 
 // A connect is of the workspace it was added in (none said: the home one); only that workspace's people see it.
+// The local station's owner admin door (`/admin-api/...`) manages connects across all workspaces held here.
 fn Asker::sees(self : Asker, c : base_codec::Json) -> Bool {
-  if self.home == "" { return true }
+  if self.home == "" || (self.viewer.sub == "local" && self.viewer.device == "local" && self.viewer.role == "owner") { return true }
   let ws = host_connects::connect_workspace(c)
   (if ws == "" { self.home } else { ws }) == self.viewer.workspace
 }
@@ -417,6 +418,18 @@ fn plugin_entry(given : base_codec::Json, had : base_codec::Json) -> Result[Opti
   Ok(Some(base_codec::json_obj(out)))
 }
 
+fn validate_plugin_config(own : base_codec::Json) -> Result[Unit, Refusal] {
+  let cfg_val = match base_codec::json_get(own, "config") {
+    Some(v) => v
+    None => base_codec::json_obj([])
+  }
+  let sref = field(own, "secretRef").trim()
+  match codec_to_proto_json(merge_plugin_secret_ref_obj(cfg_val, sref)) {
+    Ok(_) => Ok(())
+    Err(e) => Err(refusal(400, "invalid plugin.config: " + e))
+  }
+}
+
 // A kind's part, as `deps.entry` makes it (None: a kind this station does not know, kept as it was).
 fn kind_entry(words : host_upkeep::Words, kind : String, given : base_codec::Json, had : base_codec::Json) -> Result[Option[base_codec::Json],Refusal] {
   match kind {
@@ -547,16 +560,22 @@ fn connect_serving_profiles(cfg : base_codec::Json, profile_checks : Map[String,
   matched
 }
 
+/// The levels account `p` of config.json reported for `model` (none: its own default model, as a turn on it runs), as
+/// `reported_efforts_for_model` says them.
+fn account_efforts(p : base_codec::Json, checks : Map[String,base_codec::Json], runtime : String, model : Option[String]) -> Option[Array[String]] {
+  let eff_model = match model {
+    Some(m) if m != "" => Some(m)
+    _ => connect_profile(p, runtime, checks).model
+  }
+  reported_efforts_for_model(runtime, eff_model, Some(prop(checks.get(field(p, "id")).unwrap_or(base_codec::json_null()), "modelEfforts")))
+}
+
 fn connect_efforts(matched : Array[base_codec::Json], profile_checks : Map[String,base_codec::Json], runtime : String, model : Option[String]) -> Array[String] {
   let said : Array[Array[String]] = []
   for p in matched {
-    let eff_model = match model {
-      Some(m) if m != "" => Some(m)
-      _ => connect_profile(p, runtime, profile_checks).model
-    }
-    let catalog = match profile_checks.get(field(p, "id")) { Some(c) if is_obj(prop(c, "modelEfforts")) => Some(prop(c, "modelEfforts")); _ => None }
-    match reported_efforts_for_model(runtime, eff_model, catalog) {
+    match account_efforts(p, profile_checks, runtime, model) {
       Some(levels) => said.push(levels)
+      None if runtime == "mar" => said.push(cmft_fallback_efforts(runtime))
       None => ()
     }
   }
@@ -661,7 +680,7 @@ fn bind_of(cfg : base_codec::Json, words : host_upkeep::Words, bind : base_codec
       if !allow_remote || serving.length() > 0 {
         let allowed = connect_efforts(serving,profile_checks,runtime,model)
         if !allowed.contains(eff) {
-          return Err(bad(words.tr("station.profile.efforts",[("runtime",runtime),("efforts",allowed.join(words.tr("station.list.separator",[])))])))
+          return Err(bad(words.tr("station.profile.efforts",[("runtime",runtime),("efforts",effort_names(words.lang,allowed))])))
         }
       }
     }
@@ -777,6 +796,28 @@ fn remote_connect_binding(single : Bool, auto : Bool, stations : Array[String], 
   enforced || auto || stations.length() > 1 || (stations.length() == 1 && here != "" && stations[0] != here)
 }
 
+// Rejects adding/editing a `kind: "plugin"` connect whose `(pluginId, botId)` already exists in the
+// same workspace under another connect id, even when `secretRef` differs (matches native bot dedup).
+fn check_duplicate_plugin_bot(connects : Array[base_codec::Json], ws : String, home : String, self_id : String, kind : String, own : base_codec::Json) -> Result[Unit, Refusal] {
+  if kind != "plugin" { return Ok(()) }
+  let pid = field(own, "pluginId").trim()
+  let bid = field(own, "botId").trim()
+  if pid == "" || bid == "" { return Ok(()) }
+  for c in connects {
+    if field(c, "id") == self_id || field(c, "kind") != "plugin" { continue }
+    let c_ws = {
+      let w = host_connects::connect_workspace(c)
+      if w != "" { w } else { home }
+    }
+    if c_ws != ws { continue }
+    let c_own = prop(c, "plugin")
+    if field(c_own, "pluginId").trim() == pid && field(c_own, "botId").trim() == bid {
+      return Err(refusal(409, "plugin bot " + bid + " for " + pid + " is already connected as " + field(c, "id")))
+    }
+  }
+  Ok(())
+}
+
 // Connect `id` added (none of that id there yet) as `input` asks: its entry written into `cfg` (config.json's fields).
 // What the routes give here is always a new connect, its kind's part made of what is given alone.
 fn put_new_connect(cfg : Array[(String,base_codec::Json)], asker : Asker, id : String, input : base_codec::Json, here~ : String = "", enforced~ : Bool = false) -> Result[Unit,Refusal] {
@@ -785,7 +826,8 @@ fn put_new_connect(cfg : Array[(String,base_codec::Json)], asker : Asker, id : S
   for c in connects { if field(c,"id") == id { return Err(refusal(409,"connect " + id + " is there already")) } }
   let owner = owner_of(asker,base_codec::json_null(),base_codec::json_get(input,"owner"))?
   let next : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id))]
-  next.push(("enabled",base_codec::json_bool(match prop(input,"enabled") { Bool(b) => b; _ => true })))
+  let enabled = match prop(input,"enabled") { Bool(b) => b; _ => true }
+  next.push(("enabled",base_codec::json_bool(enabled)))
   let kind = match prop(input,"kind") { Str(k) => k; _ => "slack" }
   if kind == "plugin" && id.starts_with("plugin:") { return Err(refusal(400, "plugin connect id must not start with 'plugin:'")) }
   next.push(("kind",base_codec::json_str(kind)))
@@ -801,9 +843,14 @@ fn put_new_connect(cfg : Array[(String,base_codec::Json)], asker : Asker, id : S
   let own_opt = kind_entry(asker.words,kind,prop(input,kind),base_codec::json_null())?
   match own_opt {
     Some(own) => {
+      if kind == "plugin" && enabled {
+        validate_plugin_config(own)?
+      }
       if kind == "feishu" && feishu_shared_of(own) && !asker.viewer.manages() {
         return Err(refusal(403,"Only workspace owners and admins can mark a Feishu connect as shared"))
       }
+      let ws = if asker.viewer.workspace != "" { asker.viewer.workspace } else { asker.home }
+      check_duplicate_plugin_bot(connects, ws, asker.home, id, kind, own)?
       next.push((kind,own))
     }
     None => ()
@@ -932,7 +979,28 @@ fn put_connect_entry(cfg : Array[(String,base_codec::Json)], asker : Asker, id :
   if old_shared != next_shared && !asker.viewer.manages() {
     return Err(refusal(403,"Only workspace owners and admins can change feishu.shared"))
   }
-  match own_opt { Some(own) => next.push((kind,own)); None => () }
+  match own_opt {
+    Some(own) => {
+      if kind == "plugin" && enabled {
+        validate_plugin_config(own)?
+      }
+      let ws = {
+        let ew = host_connects::connect_workspace(existing)
+        if ew != "" { ew } else if asker.viewer.workspace != "" { asker.viewer.workspace } else { asker.home }
+      }
+      let skip_dup = if old_kind == "plugin" && kind == "plugin" {
+        let (_, _, _, next_enabled, identity_changed) = plugin_edit_identity_and_enabled(existing, asker.home, input)
+        !next_enabled && !identity_changed
+      } else {
+        false
+      }
+      if !skip_dup {
+        check_duplicate_plugin_bot(connects, ws, asker.home, id, kind, own)?
+      }
+      next.push((kind,own))
+    }
+    None => ()
+  }
   next.push(("createdBy",owner))
   match base_codec::json_get(input,"autoStation") { Some(Null) | Some(Bool(_)) | None => (); Some(_) => return Err(refusal(400,"autoStation must be a boolean or null")) }
   match base_codec::json_get(input,"stations") {
@@ -1010,9 +1078,80 @@ fn check_connect_edit(cfg : Array[(String,base_codec::Json)], id : String, expec
   Ok(())
 }
 
+fn effective_connect_kind(j : base_codec::Json, fallback : String) -> String {
+  let k = field(j, "kind").trim()
+  if k != "" { k } else { fallback }
+}
+
+fn plugin_edit_identity_and_enabled(c : base_codec::Json, home : String, input : base_codec::Json) -> (String, String, String, Bool, Bool) {
+  let cur_p = prop(c, "plugin")
+  let patch_p = prop(input, "plugin")
+  let old_pid = field(cur_p, "pluginId").trim()
+  let old_bid = field(cur_p, "botId").trim()
+  let old_ws = {
+    let w = host_connects::connect_workspace(c)
+    if w != "" { w } else { home }
+  }
+  let next_pid = {
+    let p = field(patch_p, "pluginId").trim()
+    if p != "" { p } else { old_pid }
+  }
+  let next_bid = match base_codec::json_get(patch_p, "botId") {
+    Some(Str(s)) => s.trim()
+    Some(Null) => ""
+    _ => old_bid
+  }
+  let next_ws = match base_codec::json_get(input, "workspace") {
+    Some(Str(s)) => {
+      let t = s.trim()
+      if t != "" {
+        t
+      } else {
+        let fallback = field(c, "ws").trim()
+        if fallback != "" { fallback } else { home }
+      }
+    }
+    _ => old_ws
+  }
+  let old_enabled = match base_codec::json_get(c, "enabled") {
+    Some(Bool(b)) => b
+    _ => true
+  }
+  let next_enabled = match base_codec::json_get(input, "enabled") {
+    Some(Bool(b)) => b
+    _ => old_enabled
+  }
+  let old_kind = effective_connect_kind(c, "slack")
+  let next_kind = effective_connect_kind(input, old_kind)
+  let identity_changed = next_kind != old_kind || next_ws != old_ws || next_pid != old_pid || next_bid != old_bid
+  (next_ws, next_pid, next_bid, next_enabled, identity_changed)
+}
+
+// Validates the final `(workspace, pluginId, botId)` written by a plugin connect edit (including
+// edits converting another kind such as `slack` into `plugin`) against local config duplicates.
+// Allows disabling a pre-existing historical duplicate without changing kind or identity.
+fn check_plugin_edit_duplicate(cfg : Array[(String, base_codec::Json)], home : String, id : String, input : base_codec::Json) -> Result[Unit, Refusal] {
+  let connects = connects_of(base_codec::json_obj(cfg))
+  for c in connects {
+    if field(c, "id") != id { continue }
+    let old_kind = effective_connect_kind(c, "slack")
+    let next_kind = effective_connect_kind(input, old_kind)
+    if next_kind != "plugin" { continue }
+    let (next_ws, next_pid, next_bid, next_enabled, identity_changed) = plugin_edit_identity_and_enabled(c, home, input)
+    if !next_enabled && !identity_changed { continue }
+    let cand = base_codec::json_obj([
+      ("pluginId", base_codec::json_str(next_pid)),
+      ("botId", base_codec::json_str(next_bid)),
+    ])
+    check_duplicate_plugin_bot(connects, next_ws, home, id, "plugin", cand)?
+  }
+  Ok(())
+}
+
 fn patch_connect(cfg : Array[(String,base_codec::Json)], asker : Asker, id : String, input : base_codec::Json, local : Bool, here~ : String = "", enforced~ : Bool = false) -> Result[Unit,Refusal] {
   if !local { return put_connect_entry(cfg,asker,id,input,here~,enforced~) }
   match telegram_edit_refused(cfg,id,input) { Some(why) => return Err(refusal(400,why)); None => () }
+  check_plugin_edit_duplicate(cfg, asker.home, id, input)?
   match host_connects::apply_connect_config_patch(cfg,id,input) {
     Ok(_) => Ok(())
     Err(why) => Err(refusal(409,why))

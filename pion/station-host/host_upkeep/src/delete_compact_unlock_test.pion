@@ -31,6 +31,7 @@ fn dcu_seed_split_fixture(
   rig : CaRig,
   with_dirty_bundle : Bool,
   with_sweep_orphan : Bool,
+  split : Bool = true,
 ) -> (station_replica::NormalizedS3Target, String, String, String, String, String, Array[String]) {
   let (tr1, small1, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let shared_small = "dcu-shared-small-live-item".to_bytes()
@@ -155,7 +156,11 @@ fn dcu_seed_split_fixture(
     live_ok(d_cat.commit([], rig.now_ref[0]))
   }
 
-  let split_cat = esu_split_catalog(seed_cloud, rig, t)
+  let split_cat = if split {
+    esu_split_catalog(seed_cloud, rig, t)
+  } else {
+    live_ok(seed_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  }
   let root_id = match split_cat.state { Some(s) => s.root.unwrap_or(""); None => "" }
   ca_round_must(root_id != "", "non-empty split root")
   (t, root_id, shared_sha, orphan_sha, old_pack_path, orphan_obj_path, b_hashes)
@@ -650,6 +655,18 @@ test "wave6b-r2: uncertain fence.commit keeps adopted prepack bundle and deletes
   let mut in_side = false
   let mut failed_fence_put = false
   let base_send = rig.bucket.send("kept")
+  let probe_puts = AtomicInt::new(0)
+  let probe_cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) { let _ = probe_puts.fetch_add(1) }
+    base_send(method, url, headers, body)
+  }, fn() {})
+  let probe_warm = live_ok(dcu_warm_compact(probe_cloud, rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], true, Map::new(), catalog_mod_seq(t, "ws", CA_ORIGIN)))
+  let target_put = probe_puts.load()
+  if let Some(wc) = probe_warm.cat { wc.release_caches() }
+  if let Some(sp) = probe_warm.snap { sp.release_caches() }
+  dcu_delete_paths_best_effort(probe_cloud, rig.db, t, "ws", CA_ORIGIN, probe_warm.cat, probe_warm.all_uploaded)
+  let mut idx_puts = 0
   let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
     // Simulate an uncertain fence.commit failure after adopted uploads are published in the catalog commit.
@@ -657,21 +674,24 @@ test "wave6b-r2: uncertain fence.commit keeps adopted prepack bundle and deletes
       failed_fence_put = true
       return Err("offline")
     }
-    // Inject after warm-up returns (before locked fence.enc GET) so prewrite_aborted stays false and
-    // compact opens the updated fence, adopts Pack A, drops Pack B, then hits uncertain fence.commit.
-    if !injected && !in_side && staged_puts.length() == 2 && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
-      injected = true
-      in_side = true
-      let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
-      let c = live_ok(Catalog::open(side_cloud.client_of(t), "ws", CA_ORIGIN, Some(acc)))
-      live_ok(c.set("f:" + b_victim_sha, None))
-      live_ok(c.release_cas(b_victim_sha))
-      live_ok(c.commit([], rig.now_ref[0] + 1000L))
-      in_side = false
-    }
     let resp = base_send(method, url, headers, body)
     if !in_side && catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/bundle/") {
       staged_puts.push((key, body.slice(0, body.length())))
+    }
+    // Inject right after warm-up returns (final prewritten C1 root PUT, prewrite_aborted=false) so
+    // locked fallback opens the updated fence, adopts Pack A, drops Pack B, then hits uncertain fence.commit.
+    if !injected && !in_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      idx_puts += 1
+      if staged_puts.length() == 2 && idx_puts == target_put {
+        injected = true
+        in_side = true
+        let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+        let c = live_ok(Catalog::open(side_cloud.client_of(t), "ws", CA_ORIGIN, Some(acc)))
+        live_ok(c.set("f:" + b_victim_sha, None))
+        live_ok(c.release_cas(b_victim_sha))
+        live_ok(c.commit([], rig.now_ref[0] + 1000L))
+        in_side = false
+      }
     }
     resp
   }, fn() {})

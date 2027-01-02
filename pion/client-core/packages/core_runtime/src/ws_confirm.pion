@@ -343,7 +343,7 @@ fn trigger_workspace_confirm_fetch(sess : RuntimeSession, ws_id : String, done :
                       // (the same commit as a view read after `/v1/me`: its name, role and stations merged into the
                       // account's list too, so the list and every page of its stations are said again with its own)
                       cloud_committed_told(sess, [ws_id])
-                      let _ = reconcile_station_autodial(sess)
+                      let _ = reconcile_station_autodial(sess, prune_connected=true)
                     }
                     Ok(false) => {
                       if (needs_workspace_cloud_confirm(sess, ws_id) ||

@@ -145,6 +145,7 @@ fn ClientCore::forms_flow_view(self : ClientCore, station : String, form : Strin
     None => return Err(present::fm_invalid(i18n::tr(self.lang, "core-misc.connect.closed")))
   }
   let picked = self.forms_pick(station, form)?
+  d.plugin_can_manage = self.forms_manages(station)
   Ok(present::fm_flow_view(d, self.forms_overview(station), picked, fn(url : String) -> Option[core_bus::TypedQrCode] { self.forms_qr(url) }, self.lang))
 }
 

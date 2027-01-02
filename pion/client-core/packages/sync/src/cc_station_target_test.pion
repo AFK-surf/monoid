@@ -887,3 +887,162 @@ test "station target: confirmed workspace with unreadable doc refuses restricted
   let _ = ch_refused(core, 10, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:unr-m\"}")
   ch_must(core.local_outbox.queued_pending.length() == 0 && st1.count("POST", "/sessions") == 0 && st2.count("POST", "/sessions") == 0 && st1.count("POST", "/scheduling/place") == 0 && st2.count("POST", "/scheduling/place") == 0, "unreadable workspace doc produces 0 pending ops and 0 RPCs")
 }
+
+test "station target: tasks-only enforcing station does not flip unset default to All across online_override and reopen" {
+  let (core, _dbs) = pool_open(2)
+  let st1 = pcs_address(1)
+  let st2 = pcs_address(2)
+  pool_roster(core, [
+    base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("Alpha"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st2")), ("name", base_codec::json_str("TasksB")), ("mode", base_codec::json_str("tasks"))]),
+  ])
+  let ov = fn(enforcing : Bool) -> String {
+    "{\"viewer\":{\"via\":\"m\"},\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"autoChats\":{\"enabled\":false},\"schedulingEnforced\":" +
+    (if enforcing { "true" } else { "false" }) +
+    ",\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}"
+  }
+  ce_send(core, st1, "overview", ov(false))
+  ce_send(core, st2, "overview", ov(true))
+  core.db.invalidate_caches()
+  core.station_searches.workspace_docs.clear()
+  core.overview_cache.stations_answers.clear()
+  let up = match core.choose_online(OPS_WS) { Ok((rows, _)) => rows; Err(_) => panic("choose_online") }
+  let with_ov = core.choose_unset_default_target(OPS_WS, online_override=Some(up))
+  let without_ov = core.choose_unset_default_target(OPS_WS)
+  ch_must(with_ov is present::StationTarget::Stations(ids) && ids.length() == 1 && ids[0] == "", "online_override skips tasks-only enforcing station")
+  ch_must(without_ov is present::StationTarget::Stations(ids2) && ids2.length() == 1 && ids2[0] == "", "lightweight path skips tasks-only enforcing station")
+  let sub1 = ch_wire(core, "{\"id\":201,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + OPS_WS + "\"}}")
+  let v1 = match sub1 { Some(j) => present::cj_at(j, "value"); None => panic("newChat sub1") }
+  ch_must(!present::cj_true(v1, "autoStation") && ch_s(v1, "kept") == "", "newChat stays single-station default: " + base_codec::json_stringify(v1))
+  let _ = ch_wire(core, "{\"id\":201,\"unsubscribe\":true}")
+  let sub2 = ch_wire(core, "{\"id\":202,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + OPS_WS + "\"}}")
+  let v2 = match sub2 { Some(j) => present::cj_at(j, "value"); None => panic("newChat sub2") }
+  ch_must(base_codec::json_stringify(v1) == base_codec::json_stringify(v2), "reopen matches initial newChat value")
+  let _ = ch_wire(core, "{\"id\":202,\"unsubscribe\":true}")
+  _dbs.dispose()
+}
+
+test "station target: opening newChat does not preload or read large choice:liked" {
+  let (core, dbs) = pool_open(2)
+  let db = core.db
+  let st1 = pcs_address(1)
+  let st2 = pcs_address(2)
+  let ov = "{\"viewer\":{\"via\":\"m\"},\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"autoChats\":{\"enabled\":true},\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]}"
+  ce_send(core, st1, "overview", ov)
+  ce_send(core, st2, "overview", ov)
+  let mut pad = ""
+  for _ in 0..<256 { pad += "0123456789abcdef" }
+  let big_liked = "{\"combo:claude-opus-5-5|claude||||\":{\"on\":true,\"rev\":1,\"at\":1,\"note\":\"" + pad + "\"}}"
+  ch_must(store::put_workspace_pref(db, OPS_WS, "choice:liked", big_liked) is sql::SqlResult::Ok(_), "seed big choice:liked")
+  ch_must(store::put_workspace_pref(db, OPS_WS, "choice:last", "\"st1\"") is sql::SqlResult::Ok(_), "seed choice:last")
+  let _ = db.flush_soon()
+  ch_must(store::row_cache_trusted(db), "row cache must be trusted")
+  db.invalidate_caches()
+  let _ = ch_wire(core, "{\"id\":301,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + OPS_WS + "\"}}")
+  let s_last = dbs.ran.length()
+  ch_must(store::get_workspace_pref(db, OPS_WS, "choice:last") is sql::SqlResult::Ok(Some("\"st1\"")), "choice:last present")
+  ch_must(pcs_asked(dbs, s_last, dbs.ran.length(), "SELECT") == 0, "choice:last must already be warm from 7-key preload")
+  let s_liked = dbs.ran.length()
+  ch_must(store::get_workspace_pref(db, OPS_WS, "choice:liked") is sql::SqlResult::Ok(Some(v)) && v == big_liked, "choice:liked intact")
+  ch_must(pcs_asked(dbs, s_liked, dbs.ran.length(), "SELECT") == 1, "newChat must NOT preload or read choice:liked")
+  let _ = ch_wire(core, "{\"id\":301,\"unsubscribe\":true}")
+  dbs.dispose()
+}
+
+fn st_valid_overview_json(scheduling_enforced : Bool, auto_enabled : Bool, profiles_n : Int) -> String {
+  let profs : Array[base_codec::Json] = []
+  for j in 0..<profiles_n {
+    profs.push(base_codec::json_obj([
+      ("id", base_codec::json_str("p" + j.to_string())),
+      ("name", base_codec::json_str("Account " + j.to_string())),
+      ("runtimes", base_codec::json_arr([base_codec::json_str("claude")])),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+      ("home", base_codec::json_str("/h/p" + j.to_string())),
+      ("homeExists", base_codec::json_bool(true)),
+      ("models", base_codec::json_arr([base_codec::json_str("claude-opus-5-5")])),
+      ("env", base_codec::json_arr([])),
+      ("usedBy", base_codec::json_arr([])),
+      ("loginCommand", base_codec::json_str("")),
+    ]))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("viewer", base_codec::json_obj([("via", base_codec::json_str("mesh"))])),
+    ("autoChats", base_codec::json_obj([("enabled", base_codec::json_bool(auto_enabled)), ("canEdit", base_codec::json_bool(true))])),
+    ("schedulingEnforced", base_codec::json_bool(scheduling_enforced)),
+    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(0)), ("running", base_codec::json_int(0)), ("warm", base_codec::json_int(0))])),
+    ("profiles", base_codec::json_arr(profs)),
+    ("connects", base_codec::json_arr([])),
+    ("processes", base_codec::json_arr([])),
+    ("logins", base_codec::json_arr([])),
+    ("slackUsers", base_codec::json_arr([])),
+    ("slackTeams", base_codec::json_arr([])),
+  ]))
+}
+
+test "station target: tasks-only station listed first with empty profiles never wins single-station default" {
+  let (core, _dbs) = pool_open(2)
+  let st_tasks = pcs_address(1)
+  let st_normal = pcs_address(2)
+  pool_roster(core, [
+    base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("TasksFirst")), ("mode", base_codec::json_str("tasks"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st2")), ("name", base_codec::json_str("NormalA"))]),
+  ])
+  ce_send(core, st_tasks, "overview", st_valid_overview_json(true, false, 0))
+  ce_send(core, st_normal, "overview", st_valid_overview_json(false, false, 1))
+  core.db.invalidate_caches()
+  core.station_searches.workspace_docs.clear()
+  core.overview_cache.stations_answers.clear()
+  let sub1 = ch_wire(core, "{\"id\":211,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + OPS_WS + "\"}}")
+  let v1 = match sub1 { Some(j) => present::cj_at(j, "value"); None => panic("newChat sub1") }
+  let sel1 = ch_s(present::cj_at(v1, "station"), "station")
+  let model1 = ch_s(present::cj_at(v1, "model"), "model")
+  ch_must(!present::cj_true(v1, "autoStation") && !present::cj_true(v1, "waiting") && sel1 == st_normal && model1 == "claude-opus-5-5", "initial open must pick normal station A, got: " + base_codec::json_stringify(v1))
+  let _ = ch_wire(core, "{\"id\":211,\"unsubscribe\":true}")
+  let sub2 = ch_wire(core, "{\"id\":212,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + OPS_WS + "\"}}")
+  let v2 = match sub2 { Some(j) => present::cj_at(j, "value"); None => panic("newChat sub2") }
+  let sel2 = ch_s(present::cj_at(v2, "station"), "station")
+  ch_must(!present::cj_true(v2, "autoStation") && !present::cj_true(v2, "waiting") && sel2 == st_normal && base_codec::json_stringify(v1) == base_codec::json_stringify(v2), "reopen must also pick normal station A and match initial value")
+  let _ = ch_wire(core, "{\"id\":212,\"unsubscribe\":true}")
+  // Omitting `station` in newChat.pick must target normal station st2 via choose_shown, never tasks-only st1.
+  let _ = ch_ok(core, 213, "newChat.pick", "{\"scope\":\"" + OPS_WS + "\",\"model\":\"claude-opus-5-5\"}")
+  ch_must(core.choose_record("ws:" + OPS_WS + ":station:st1").is_none(), "newChat.pick without station must not write tasks-only st1")
+  ch_must(core.choose_record("ws:" + OPS_WS + ":station:st2").is_some(), "newChat.pick without station must write normal station st2")
+  _dbs.dispose()
+}
+
+test "station target: pool presence validates station_profile bounds under trigger asymmetry and missing slots" {
+  // Case 0: UPDATE station SET json = json (same made) drops station_profile while station_model_head keeps profiles_n=1.
+  // Case 1: Direct DELETE FROM station_profile WHERE ord = 0 while station_model_head keeps profiles_n=1.
+  // Case 2: N=3 direct DELETE FROM station_profile WHERE ord = 1 (middle slot missing; ends 0 and 2 remain).
+  for case_id in [0, 1, 2] {
+    let (core, _dbs) = pool_open(2)
+    let st_a = pcs_address(1)
+    let st_b = pcs_address(2)
+    let n = if case_id == 2 { 3 } else { 1 }
+    let ov = st_valid_overview_json(true, true, n)
+    ce_send(core, st_a, "overview", ov)
+    ce_send(core, st_b, "overview", ov)
+    core.flush_all_md_stores()
+    let _ = core.db.flush_soon()
+    ch_must(pcs_int(core, "SELECT count(*) FROM station_fit WHERE readable = 1") == 2, "both stations readable")
+    ch_must(pcs_int(core, "SELECT count(*) FROM station_model_head WHERE profiles_n = " + n.to_string()) == 2, "both stations settled in station_model_head")
+    if case_id == 0 {
+      mt_run(core.db, "UPDATE station SET json = json WHERE kind = 'overview' AND address = ?", params=[base_codec::json_str(st_a)])
+    } else if case_id == 1 {
+      mt_run(core.db, "DELETE FROM station_profile WHERE address = ? AND ord = 0", params=[base_codec::json_str(st_a)])
+    } else {
+      mt_run(core.db, "DELETE FROM station_profile WHERE address = ? AND ord = 1", params=[base_codec::json_str(st_a)])
+    }
+    let want_left = if case_id == 2 { 2 } else { 0 }
+    ch_must(pcs_int(core, "SELECT count(*) FROM station_profile WHERE address = '" + st_a + "'") == want_left, "station A slots updated (case " + case_id.to_string() + ")")
+    ch_must(pcs_int(core, "SELECT profiles_n FROM station_model_head WHERE address = '" + st_a + "'") == n, "station A head still says profiles_n=" + n.to_string())
+    core.db.invalidate_caches()
+    core.overview_cache.reset_borrow("")
+    let up = match core.choose_online(OPS_WS) { Ok((rows, _)) => rows; Err(_) => panic("choose_online") }
+    let pool = core.choose_auto_pool(up, [])
+    ch_must(!core.overview_cache.pool_profiles.contains(st_a), "corrupt/missing-slot station A must NOT be cached by HEAD_PROFILES_N or weak fallback (case " + case_id.to_string() + ")")
+    ch_must(core.overview_cache.pool_profiles.get(st_b) == Some(true), "consistent station B must stay cached as true (case " + case_id.to_string() + ")")
+    ch_must(pool.length() == 1 && ch_s(pool[0], "station") == st_b, "auto pool must contain only station B (case " + case_id.to_string() + "), got " + pool.length().to_string())
+    _dbs.dispose()
+  }
+}

@@ -25,7 +25,7 @@ on:
         default: both
         required: true
       enterprise_ref:
-        description: "Enterprise main or a commit on main from 0900c7a31c onward. Earlier versions need the pre-migration public checkout."
+        description: "Enterprise main, or to roll back the full 40-hex SHA of a commit on main from 0900c7a31c onward, assembled with the public commit it pins. Earlier versions need the pre-migration public checkout."
         type: string
         default: main
         required: false

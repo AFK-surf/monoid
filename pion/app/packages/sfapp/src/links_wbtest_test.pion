@@ -584,10 +584,10 @@ test "a login's page on this device: the notice that holds the app up says which
   let base = sffixture::fixture("chat")
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     match name {
-      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("canLogin", codec::Json::True), ("canRelay", codec::Json::True)]))), error: Option::None, version: 1 }
+      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("supported", codec::Json::True), ("loaded", codec::Json::True), ("canLogin", codec::Json::True), ("canRelay", codec::Json::True), ("logins", codec::Json::Array([])), ("tools", codec::Json::Array([]))]))), error: Option::None, version: 1 }
       "machineLogin" =>
       sfbase::Topic::{
-        value: Some(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("login-1")), ("title", codec::Json::String("在 Willow 上登录 gcloud")), ("state", codec::Json::String("browser")), ("step", codec::Json::String("loopback")), ("active", codec::Json::True), ("statusText", codec::Json::String("等你在浏览器里登录"))]))),
+        value: Some(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("login-1")), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")), ("name", codec::Json::String("gcloud")), ("title", codec::Json::String("在 Willow 上登录 gcloud")), ("command", codec::Json::String("gcloud auth login")), ("state", codec::Json::String("browser")), ("step", codec::Json::String("loopback")), ("active", codec::Json::True), ("waiting", codec::Json::False), ("listening", codec::Json::False), ("statusText", codec::Json::String("等你在浏览器里登录")), ("whenText", codec::Json::String("刚刚")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None))]))),
         error: Option::None,
         version: 1,
       }

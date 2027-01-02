@@ -115,5 +115,3 @@ pub fn station_part_copies_of(v : Option[codec::Json]) -> Option[core_bus::Typed
     _ => Option::None
   }
 }
-
-pub fn software_version_from_json(row : codec::Json) -> Option[core_bus::TypedSoftwareVersion] { core_bus::software_version_read(row.stringify()) }

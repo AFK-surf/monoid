@@ -116,6 +116,53 @@ test("the workflow uses the checked-out suites and keeps all non-blackbox shards
   }
 });
 
+test("station-host-engines fetches previous stable Pion only when the checked-out manifest lists engines:prev-pion", t => {
+  const startBlock = jobs.match(/(          helper=pion\/station-host\/tests\/ci-tap-suites\.mjs\n          need_prev_pion=0[\s\S]*?          fi\n          fi)/)?.[1];
+  const waitBlock = jobs.match(/(          if \[ "\$need_prev_pion" -eq 1 \]; then\n            wait "\$p_prev_pion"[\s\S]*?          fi)/)?.[1];
+  const exportBlock = jobs.match(/(          if \[ "\$need_prev_pion" -eq 1 \]; then\n            STILLFAIL_PREV_PION_RELEASE=[\s\S]*?          fi)/)?.[1];
+  assert.ok(startBlock && waitBlock && exportBlock, "expected conditional prev-pion fetch/wait/export blocks");
+  const runCase = (opts: { withHelper: boolean; manifest?: Record<string, unknown>; withScript: boolean }) => {
+    const dir = scratch(t);
+    if (opts.withHelper) {
+      mkdirSync(join(dir, dirname(helper)), { recursive: true });
+      writeFileSync(join(dir, helper), readFileSync(helper));
+      if (opts.manifest !== undefined) writeFileSync(join(dir, dirname(helper), "ci-tap-suites.json"), JSON.stringify(opts.manifest));
+    }
+    if (opts.withScript) {
+      mkdirSync(join(dir, "scripts"), { recursive: true });
+      writeFileSync(join(dir, "scripts", "last-pion-release.sh"), "#!/usr/bin/env bash\necho \"$1/ready\"\n", { mode: 0o755 });
+    }
+    return runShell(dir, dir, `
+      unset STILLFAIL_PREV_PION_RELEASE
+      at() { echo "$1"; }
+      p_prev_pion=""
+      ${startBlock}
+      ${waitBlock}
+      ${exportBlock}
+      printf 'need=%s env=%s\\n' "$need_prev_pion" "\${STILLFAIL_PREV_PION_RELEASE-}"
+    `);
+  };
+  const noHelper = runCase({ withHelper: false, withScript: false });
+  assert.equal(noHelper.status, 0, noHelper.stderr);
+  assert.match(noHelper.stdout, /need=0 env=$/m);
+
+  const oldManifest = runCase({ withHelper: true, manifest: { "engines:hops": { files: ["a.test.ts"], pass: 1 } }, withScript: false });
+  assert.equal(oldManifest.status, 0, oldManifest.stderr);
+  assert.match(oldManifest.stdout, /need=0 env=$/m);
+
+  const missingScript = runCase({ withHelper: true, manifest: { "engines:prev-pion": { files: ["a.test.ts"], pass: 2, skipped: 0 } }, withScript: false });
+  assert.notEqual(missingScript.status, 0);
+  assert.match(missingScript.stdout + missingScript.stderr, /last-pion-release\.sh/);
+
+  const brokenManifest = runCase({ withHelper: true, withScript: true });
+  assert.notEqual(brokenManifest.status, 0);
+
+  const present = runCase({ withHelper: true, manifest: { "engines:prev-pion": { files: ["a.test.ts"], pass: 2, skipped: 0 } }, withScript: true });
+  assert.equal(present.status, 0, present.stderr);
+  assert.match(present.stdout, /previous stable Pion release ready/);
+  assert.match(present.stdout, new RegExp(`need=1 env=.*prev-pion/ready$`, "m"));
+});
+
 test("the CLI and Bash preserve each file and filter as one argument", t => {
   const dir = scratch(t);
   const cli = (...args: string[]) => execFileSync(process.execPath, [helper, ...args], { encoding: "utf8" });

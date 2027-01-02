@@ -189,6 +189,7 @@ pub struct AgentLimits {
   pub own_chats : Bool
   pub own_feishu : Bool
   pub no_claude_artifacts : Bool
+  pub no_claude_subagents : Bool
   pub rev : Int64
 }
 
@@ -198,6 +199,7 @@ pub fn parse_agent_limits(raw : Option[base_codec::Json]) -> Option[AgentLimits]
       let own_chats = station_common::json_bool_field(v, "own_chats").unwrap_or(false)
       let own_feishu = station_common::json_bool_field(v, "own_feishu").unwrap_or(false)
       let no_claude_artifacts = station_common::json_bool_field(v, "no_claude_artifacts").unwrap_or(false)
+      let no_claude_subagents = station_common::json_bool_field(v, "no_claude_subagents").unwrap_or(false)
       let rev = match base_codec::json_get(v, "rev") {
         None => 0L
         Some(rv) => match json_int64_opt(Some(rv)) {
@@ -205,7 +207,7 @@ pub fn parse_agent_limits(raw : Option[base_codec::Json]) -> Option[AgentLimits]
           _ => return None
         }
       }
-      Some(AgentLimits::{ own_chats, own_feishu, no_claude_artifacts, rev })
+      Some(AgentLimits::{ own_chats, own_feishu, no_claude_artifacts, no_claude_subagents, rev })
     }
     _ => None
   }
@@ -234,6 +236,7 @@ fn agent_limits_to_json(l : AgentLimits) -> base_codec::Json {
     ("own_chats", base_codec::json_bool(l.own_chats)),
     ("own_feishu", base_codec::json_bool(l.own_feishu)),
     ("no_claude_artifacts", base_codec::json_bool(l.no_claude_artifacts)),
+    ("no_claude_subagents", base_codec::json_bool(l.no_claude_subagents)),
     ("rev", base_codec::json_int64(l.rev)),
   ])
 }
@@ -291,6 +294,50 @@ pub struct InboundController {
   pub name : String
   pub workspace : String
   pub workspace_name : String
+}
+
+pub struct DeskWorkspaceAccess {
+  pub workspace : String
+  pub workspace_name : String
+  pub station : String
+  pub station_name : String
+  pub access : String
+  pub scopes : Array[String]
+}
+
+pub fn desk_all_operate_scopes() -> Array[String] {
+  ["sessions", "kb", "memory", "prefilter", "integrations"]
+}
+
+fn normalize_desk_scope_list(raw_items : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for sc in desk_all_operate_scopes() {
+    if raw_items.contains(sc) {
+      out.push(sc)
+    }
+  }
+  out
+}
+
+pub fn desk_effective_scopes(dw : DeskWorkspaceAccess) -> Array[String] {
+  if dw.access != "operate" { return [] }
+  if dw.scopes.length() == 0 { return desk_all_operate_scopes() }
+  normalize_desk_scope_list(dw.scopes)
+}
+
+pub fn authorized_desk_workspaces(state : CloudState) -> Array[DeskWorkspaceAccess] {
+  let out : Array[DeskWorkspaceAccess] = []
+  if state.removed_at.is_some() || state.workspace == "" { return out }
+  match state.org {
+    Some(o) if o.managed && o.mode == "agent" => ()
+    _ => return out
+  }
+  for dw in state.desk_workspaces {
+    if dw.workspace == "" || dw.station == "" { continue }
+    if dw.access != "read" && dw.access != "operate" { continue }
+    out.push(dw)
+  }
+  out
 }
 
 pub fn CloudStore::controlled_workspaces(self : CloudStore) -> Array[ControlledWorkspace] {
@@ -362,6 +409,7 @@ pub struct CloudState {
   pub mut home_move : Option[HomeMove]
   pub mut controlled_workspaces : Array[ControlledWorkspace]
   pub mut inbound_controllers : Array[InboundController]
+  pub mut desk_workspaces : Array[DeskWorkspaceAccess]
   pub mut agent_limits : Option[AgentLimits]
   pub mut managed : Option[CloudManaged]
 }
@@ -1144,6 +1192,7 @@ pub fn parse_cloud_state(text : String) -> Result[CloudState, String] {
     home_move: parse_home_move(base_codec::json_obj_get(fields, "home_move")),
     controlled_workspaces: parse_controlled_workspaces(base_codec::json_obj_get(fields, "controlled_workspaces")),
     inbound_controllers: parse_inbound_controllers(base_codec::json_obj_get(fields, "inbound_controllers")),
+    desk_workspaces: parse_desk_workspaces(base_codec::json_obj_get(fields, "desk_workspaces")),
     agent_limits: parse_agent_limits(base_codec::json_obj_get(fields, "agent_limits")),
     managed: parse_cloud_managed(base_codec::json_obj_get(fields, "managed")),
   })
@@ -1218,6 +1267,78 @@ fn parse_inbound_controllers(raw : Option[base_codec::Json]) -> Array[InboundCon
     _ => ()
   }
   out
+}
+
+fn parse_desk_workspaces(raw : Option[base_codec::Json]) -> Array[DeskWorkspaceAccess] {
+  let out : Array[DeskWorkspaceAccess] = []
+  match raw {
+    Some(base_codec::Json::Arr(items)) => {
+      for item in items {
+        let ws = json_str_or(base_codec::json_get(item, "workspace"), "")
+        let station = json_str_or(base_codec::json_get(item, "station"), "")
+        let mut access = json_str_or(base_codec::json_get(item, "access"), "")
+        if ws == "" || station == "" { continue }
+        if access != "read" && access != "operate" { continue }
+        let mut scopes : Array[String] = []
+        if access == "operate" {
+          match base_codec::json_get(item, "scopes") {
+            None | Some(base_codec::Json::Null) => {
+              scopes = desk_all_operate_scopes()
+            }
+            Some(base_codec::Json::Arr(sitems)) if sitems.length() == 0 => {
+              scopes = desk_all_operate_scopes()
+            }
+            Some(base_codec::Json::Arr(sitems)) => {
+              let parsed : Array[String] = []
+              for si in sitems {
+                match si {
+                  base_codec::Json::Str(s) => parsed.push(s)
+                  _ => ()
+                }
+              }
+              scopes = normalize_desk_scope_list(parsed)
+              // Fail closed: non-empty scopes containing no recognized module downgrade to read-only.
+              if scopes.length() == 0 {
+                access = "read"
+              }
+            }
+            Some(_) => {
+              // Fail closed: malformed non-array scopes downgrade to read-only.
+              access = "read"
+            }
+          }
+        }
+        out.push(DeskWorkspaceAccess::{
+          workspace: ws,
+          workspace_name: json_str_or(base_codec::json_get(item, "workspace_name"), ""),
+          station: station,
+          station_name: json_str_or(base_codec::json_get(item, "station_name"), ""),
+          access: access,
+          scopes: scopes,
+        })
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn desk_workspaces_to_json(xs : Array[DeskWorkspaceAccess]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for dw in xs {
+    let fields : Array[(String, base_codec::Json)] = [
+      ("workspace", base_codec::json_str(dw.workspace)),
+      ("workspace_name", base_codec::json_str(dw.workspace_name)),
+      ("station", base_codec::json_str(dw.station)),
+      ("station_name", base_codec::json_str(dw.station_name)),
+      ("access", base_codec::json_str(dw.access)),
+    ]
+    if dw.scopes.length() > 0 {
+      fields.push(("scopes", str_arr_to_json(dw.scopes)))
+    }
+    out.push(base_codec::json_obj(fields))
+  }
+  base_codec::json_arr(out)
 }
 
 fn controlled_workspaces_to_json(xs : Array[ControlledWorkspace]) -> base_codec::Json {
@@ -1535,6 +1656,9 @@ pub fn serialize_cloud_state(s : CloudState) -> String {
   if s.inbound_controllers.length() > 0 {
     fields.push(("inbound_controllers", inbound_controllers_to_json(s.inbound_controllers)))
   }
+  if s.desk_workspaces.length() > 0 {
+    fields.push(("desk_workspaces", desk_workspaces_to_json(s.desk_workspaces)))
+  }
   match s.agent_limits {
     Some(l) => fields.push(("agent_limits", agent_limits_to_json(l)))
     None => ()
@@ -1579,7 +1703,7 @@ fn with_cloud_write_lock(
   res
 }
 
-fn cloud_lock_path(data : String, sep : String = "/") -> String {
+pub fn cloud_lock_path(data : String, sep : String = "/") -> String {
   nodepath::join(sep, [data, "mesh", "cloud.lock"])
 }
 
@@ -2064,6 +2188,7 @@ pub struct CloudStore {
   pub mut skipped_rig_ws : Array[String]
   pub mut skipped_rig_frame : Option[base_codec::Json]
   mut last_cloud_raw : Option[String]
+  mut last_cloud_ws : String
   mut seen_home_gen : Int64
   mut cached_lock_raw : LockFileState
   mut last_lock_raw : LockFileState
@@ -2072,7 +2197,18 @@ pub struct CloudStore {
   // What host_mesh found of a rig's add under a lock (`rig_holds_cached`): its key names everything the answer reads
   // (the lock's word, its person's chain head and the add's text), its value the times it holds between.
   pub rig_hold_cache : station_common::BoundedFifoMap[(Double, Double, Bool)]
+  // Cached `station_rules_bridge::person_fold` results `(retired, device_keys)` keyed by owner and
+  // SHA-256 of the full serialized chain (avoids repeated Ed25519 folds in rig add recovery/verify).
+  pub person_fold_cache : station_common::BoundedFifoMap[(Bool, Array[String])]
+  // Positive-only signature verification cache keyed by `(alg, key, sha256(msg), sha256(sig))`.
+  // Never caches `false`/failed results.
+  pub sig_verify_cache : station_common::BoundedFifoMap[Bool]
+  // Scoped read-only memoization active only during `with_read_pass`.
+  mut read_pass : Option[CloudReadPass]
   pub mut on_person_chains_saved : Option[() -> Unit]
+  pub mut on_cloud_state_sync_saved : Option[(String) -> Unit]
+  pub mut on_cloud_state_reloaded : Option[(Option[String]) -> Unit]
+  pub mut has_pending_cloud_state : Option[() -> Bool]
   // A moved return not taken yet (an owner's latest log or a body lacking), by workspace id: tried again as a log is
   // saved or a body taken (`retry_moved_returns`), never on a timer (1:1 with `Cloud.pendingMovedReturns`).
   mut pending_moved_returns : Map[String, PendingMovedReturn]
@@ -2080,6 +2216,36 @@ pub struct CloudStore {
   pub mut wall_secs : Option[() -> Double]
   // A moved chain went back to a linear one since the plane last looked (`accept_moved_return`): its members told then.
   pub mut lock_returned : Bool
+  // Coalesce `save_state()` disk writes during a presence WS burst; flushed on burst end, barrier, or removal.
+  pub mut defer_save_state : Bool
+  pub mut pending_save_state : Bool
+  // Coalesce `save_person_chains()` and `refilter()` during a presence WS burst; flushed on burst end, barrier, or disconnect.
+  pub mut defer_person_chains_save : Bool
+  pub mut pending_person_chains_save : Bool
+  pub mut pending_person_chains_refilter : Bool
+  mut person_chains_rollback : Option[(Array[(String, Array[form::Json])], Option[form::Json], Option[form::Json])]
+  // Memoized `read_pending_lock` results keyed by `ws.unwrap_or("")`; cleared on reload/lock mutations.
+  mut pending_lock_cache : Map[String, Option[String]]
+}
+
+struct CloudReadPass {
+  secs : Double
+  mut memberships : Option[Array[Membership]]
+  disk_matches : Map[String, Bool]
+  off_checked : Map[String, Result[Option[Kept], String]]
+  exists : Map[String, Bool]
+  texts : Map[String, Result[Option[String], String]]
+}
+
+fn CloudReadPass::new(secs : Double) -> CloudReadPass {
+  CloudReadPass::{
+    secs: secs,
+    memberships: None,
+    disk_matches: Map::new(),
+    off_checked: Map::new(),
+    exists: Map::new(),
+    texts: Map::new(),
+  }
 }
 
 struct PendingMovedReturn {
@@ -2185,16 +2351,30 @@ pub fn CloudStore::open(
     skipped_rig_ws: [],
     skipped_rig_frame: None,
     last_cloud_raw: initial_cloud_raw,
+    last_cloud_ws: match state { Some(s) => s.workspace; None => "" },
     seen_home_gen: match state { Some(s) => s.home_gen; None => 0L },
     cached_lock_raw: initial_lock_raw,
     last_lock_raw: initial_lock_raw,
     joined_cached_raw: Map::new(),
     joined_lock_raw: initial_joined_lock_raw,
     rig_hold_cache: station_common::BoundedFifoMap::new(512),
+    person_fold_cache: station_common::BoundedFifoMap::new(256),
+    sig_verify_cache: station_common::BoundedFifoMap::new(4096),
+    read_pass: None,
     on_person_chains_saved: None,
+    on_cloud_state_sync_saved: None,
+    on_cloud_state_reloaded: None,
+    has_pending_cloud_state: None,
     pending_moved_returns: Map::new(),
     wall_secs: None,
     lock_returned: false,
+    defer_save_state: false,
+    pending_save_state: false,
+    defer_person_chains_save: false,
+    pending_person_chains_save: false,
+    pending_person_chains_refilter: false,
+    person_chains_rollback: None,
+    pending_lock_cache: Map::new(),
   }
   let _ = note_in_mem_home_ws(
     data,
@@ -2210,9 +2390,98 @@ pub fn CloudStore::cloud_raw_text(self : CloudStore) -> Option[String] {
   self.last_cloud_raw
 }
 
+/// Wrap `self.verify_fn` (or pure-Pion `raw_verify_sig`) with a bounded positive-only FIFO cache.
+/// Never caches `false`/failed results.
+pub fn CloudStore::cached_verify_fn(self : CloudStore) -> (String, Bytes, Bytes, Bytes) -> Bool {
+  fn(alg : String, key : Bytes, signature : Bytes, message : Bytes) -> Bool {
+    let cache_key = alg + "\u{0}" + crypto::bytes_to_hex(key) + "\u{0}" + crypto::sha256_hex(message) + "\u{0}" + crypto::sha256_hex(signature)
+    match self.sig_verify_cache.get(cache_key) {
+      Some(true) => return true
+      _ => ()
+    }
+    let ok = match self.verify_fn {
+      Some(vf) => vf(alg, key, signature, message)
+      None => station_rules_bridge::raw_verify_sig(alg, key, signature, message)
+    }
+    if ok {
+      let _ = self.sig_verify_cache.put(cache_key, true)
+    }
+    ok
+  }
+}
+
+/// Scope a read-only pass cache for `memberships`, `disk_lock_matches_loaded`, `lock_off_checked`,
+/// and `file_exists` so multi-door / multi-peer checks stay O(workspaces) without external cache plumbing.
+pub fn CloudStore::with_read_pass(self : CloudStore, now_secs : Double, f : () -> Unit) -> Unit {
+  match self.read_pass {
+    Some(rp) if rp.secs == now_secs => { f(); return }
+    _ => ()
+  }
+  let prev = self.read_pass
+  self.read_pass = Some(CloudReadPass::new(now_secs))
+  f()
+  self.read_pass = prev
+}
+
+/// Immutable snapshot describing a pending same-workspace `cloud.json` write for `PlaneDiskWriter`.
+pub struct CloudStateWriteSpec {
+  pub path : String
+  pub lock_path : String
+  pub base_raw : String
+  pub body : String
+  pub workspace : String
+  pub home_gen : Int64
+}
+
+fn ws_pass_key(ws : Option[String]) -> String {
+  match ws { None => "\u{0}home"; Some(w) => "w:" + w }
+}
+
+fn memo_map[V](m : Map[String, V], key : String, f : () -> V) -> V {
+  match m.get(key) { Some(v) => v; None => { let v = f(); m.set(key, v); v } }
+}
+
+/// Check file existence, memoized inside an active `with_read_pass`.
+pub fn CloudStore::file_exists(self : CloudStore, path : String) -> Bool {
+  match self.read_pass { Some(rp) => memo_map(rp.exists, path, fn() { (self.fs.exists)(path) }); None => (self.fs.exists)(path) }
+}
+
+/// Read file text, memoized inside an active `with_read_pass`.
+pub fn CloudStore::read_text_cached(self : CloudStore, path : String) -> Result[Option[String], String] {
+  match self.read_pass { Some(rp) => memo_map(rp.texts, path, fn() { (self.fs.read_text)(path) }); None => (self.fs.read_text)(path) }
+}
+
+/// Fold a personal lock chain for `owner`, caching verified `Ok` results `(retired, device_keys)` in a
+/// bounded FIFO map keyed by `owner` and the SHA-256 digest of the entire serialized chain.
+pub fn CloudStore::person_fold_cached(
+  self : CloudStore,
+  chain : Array[form::Json],
+  owner : String,
+) -> Option[(Bool, Array[String])] {
+  let key = owner + "\u{0000}" + sha256_hex(form::json_stringify(form::Json::Arr(chain)))
+  match self.person_fold_cache.get(key) {
+    Some(hit) => return Some(hit)
+    None => ()
+  }
+  match station_rules_bridge::person_fold(chain, owner, verify_fn=self.verify_fn) {
+    Ok(pf) => {
+      let entry = (pf.retired, pf.devices.keys())
+      ignore(self.person_fold_cache.put(key, entry))
+      Some(entry)
+    }
+    Err(_) => None
+  }
+}
+
 /// Reload ONLY `cloud.json` from disk if its raw content changed since the last load or `save_state`.
 /// Returns `false` when unchanged (avoids redundant parsing and never re-verifies `lock.json`).
 pub fn CloudStore::reload_state_if_changed(self : CloudStore) -> Bool {
+  if self.pending_save_state {
+    if self.flush_deferred_save_state().is_err() {
+      return false
+    }
+  }
+  self.read_pass = None
   let sp = state_path(self.data, sep=self.sep)
   let raw_opt = match (self.fs.read_text)(sp) {
     Ok(v) => v
@@ -2233,6 +2502,10 @@ pub fn CloudStore::reload_state_if_changed(self : CloudStore) -> Bool {
     }
   }
   self.last_cloud_raw = raw_opt
+  match self.on_cloud_state_reloaded {
+    Some(f) => f(self.last_cloud_raw)
+    None => ()
+  }
   let next_ws : Option[String] = match next_state {
     Some(s) => if s.workspace.length() > 0 { Some(s.workspace) } else { None }
     None => None
@@ -2243,6 +2516,7 @@ pub fn CloudStore::reload_state_if_changed(self : CloudStore) -> Bool {
   }
   let gen_changed = next_gen != self.seen_home_gen
   self.seen_home_gen = next_gen
+  self.last_cloud_ws = next_ws.unwrap_or("")
   self.state = next_state
   let _ = note_in_mem_home_ws(self.data, next_ws.unwrap_or(""), next_gen)
   sync_station_brand(next_state)
@@ -2260,6 +2534,7 @@ pub fn CloudStore::reload_state_if_changed(self : CloudStore) -> Bool {
   if removed {
     self.peers_current = false
   }
+  self.invalidate_pending_lock_cache()
   true
 }
 
@@ -2269,6 +2544,7 @@ pub fn CloudStore::reload_state_if_changed(self : CloudStore) -> Bool {
 /// Parsing happens from the same single read (zero TOCTOU) only when `cache_changed`, so steady-state
 /// healthy, sustained EIO, and persistent corrupt JSON all do zero repeat parses and return `false`.
 pub fn CloudStore::reload_lock_if_changed(self : CloudStore, now_secs : Double) -> Bool {
+  self.invalidate_pending_lock_cache()
   let lp = lock_path(self.data, sep=self.sep)
   let home_state = read_lock_file_state(lp, self.fs)
   let home_cache_changed = !lock_file_state_eq(home_state, self.cached_lock_raw)
@@ -2368,13 +2644,32 @@ pub fn CloudStore::reload_lock_if_changed(self : CloudStore, now_secs : Double) 
 /// Reload `cloud.json` and pinned lock caches from disk after an external or join update
 /// (1:1 with Node `Cloud.reload(true)`).
 pub fn CloudStore::reload(self : CloudStore) -> Bool {
+  if self.pending_save_state {
+    if self.flush_deferred_save_state().is_err() {
+      return false
+    }
+  }
+  self.read_pass = None
   let prev_ws : Option[String] = match self.state {
     Some(s) => if s.workspace.length() > 0 { Some(s.workspace) } else { None }
     None => None
   }
-  let next_state = match read_state(self.data, self.fs, sep=self.sep) {
-    Ok(s) => s
+  let sp = state_path(self.data, sep=self.sep)
+  let raw_opt = match (self.fs.read_text)(sp) {
+    Ok(v) => v
     Err(_) => return false
+  }
+  let next_state = match raw_opt {
+    None => None
+    Some(text) => match parse_cloud_state(text) {
+      Ok(s) => Some(s)
+      Err(_) => return false
+    }
+  }
+  self.last_cloud_raw = raw_opt
+  match self.on_cloud_state_reloaded {
+    Some(f) => f(self.last_cloud_raw)
+    None => ()
   }
   let next_ws : Option[String] = match next_state {
     Some(s) => if s.workspace.length() > 0 { Some(s.workspace) } else { None }
@@ -2385,6 +2680,7 @@ pub fn CloudStore::reload(self : CloudStore) -> Bool {
     None => 0L
   }
   self.seen_home_gen = next_gen
+  self.last_cloud_ws = next_ws.unwrap_or("")
   self.state = next_state
   let _ = note_in_mem_home_ws(self.data, next_ws.unwrap_or(""), next_gen)
   sync_station_brand(next_state)
@@ -2422,6 +2718,7 @@ pub fn CloudStore::reload(self : CloudStore) -> Bool {
   if removed {
     self.peers_current = false
   }
+  self.invalidate_pending_lock_cache()
   true
 }
 
@@ -2507,6 +2804,13 @@ pub fn CloudStore::lock_of(self : CloudStore, ws : Option[String]) -> Option[Kep
 /// its `.off` alone, so a text unchanged since the store read it is answered by the `.off` without folding or
 /// verifying the chain again; a text that changed is read and folded as `read_lock` does.
 pub fn CloudStore::disk_lock_matches_loaded(self : CloudStore, ws : Option[String] = None) -> Bool {
+  match self.read_pass {
+    Some(rp) => memo_map(rp.disk_matches, ws_pass_key(ws), fn() { self.disk_lock_matches_loaded_uncached(ws=ws) })
+    None => self.disk_lock_matches_loaded_uncached(ws=ws)
+  }
+}
+
+fn CloudStore::disk_lock_matches_loaded_uncached(self : CloudStore, ws : Option[String] = None) -> Bool {
   let loaded = self.lock_of(ws)
   let loaded_head = match loaded {
     Some(l) => match l.state { Some(st) => Some(st.head); None => return false }
@@ -2555,6 +2859,13 @@ pub fn CloudStore::chain(self : CloudStore, ws : Option[String] = None) -> Optio
 /// The most recent turned-off workspace lock log kept on disk (`<lock>.off`), when no active lock is pinned for `ws`
 /// (1:1 with `Cloud.lockOff` in `station/src/cloud/state.ts`): `Err` while `.off` cannot be read or is broken.
 pub fn CloudStore::lock_off_checked(self : CloudStore, ws : Option[String] = None) -> Result[Option[Kept], String] {
+  match self.read_pass {
+    Some(rp) => memo_map(rp.off_checked, ws_pass_key(ws), fn() { self.lock_off_checked_uncached(ws=ws) })
+    None => self.lock_off_checked_uncached(ws=ws)
+  }
+}
+
+fn CloudStore::lock_off_checked_uncached(self : CloudStore, ws : Option[String] = None) -> Result[Option[Kept], String] {
   let pinned = self.chain(ws=ws)
   let path = self.lock_file(ws)
   if pinned is Some(_) {
@@ -3009,6 +3320,16 @@ fn compute_web_window(
 pub fn CloudStore::save_person_chains(self : CloudStore) -> Result[Unit, String] {
   // (a store opened without them never writes over the chains kept on disk)
   if !self.person_chains_loaded { return Err("person chains not loaded") }
+  self.read_pass = None
+  if self.defer_person_chains_save {
+    self.pending_person_chains_save = true
+    return Ok(())
+  }
+  self.write_person_chains_now()
+}
+
+fn CloudStore::write_person_chains_now(self : CloudStore) -> Result[Unit, String] {
+  self.read_pass = None
   let res = write_person_chains_doc(
     self.data,
     PersonChainsDoc::{
@@ -3032,6 +3353,50 @@ pub fn CloudStore::save_person_chains(self : CloudStore) -> Result[Unit, String]
     Err(_) => ()
   }
   res
+}
+
+/// Flush any deferred `person-chains.json` write and `refilter()` accumulated during a presence burst.
+/// If a burst update recorded a rollback snapshot and disk write fails, restores the pre-burst snapshot
+/// atomically so memory never diverges from disk.
+pub fn CloudStore::flush_deferred_person_chains_save(self : CloudStore, now_secs : Double) -> Result[Unit, String] {
+  self.defer_person_chains_save = false
+  if !self.pending_person_chains_save {
+    let need_refilter = self.pending_person_chains_refilter
+    self.pending_person_chains_refilter = false
+    self.person_chains_rollback = None
+    if need_refilter {
+      self.refilter(now_secs)
+    }
+    return Ok(())
+  }
+  self.pending_person_chains_save = false
+  let need_refilter = self.pending_person_chains_refilter
+  match self.write_person_chains_now() {
+    Ok(_) => {
+      self.pending_person_chains_refilter = false
+      self.person_chains_rollback = None
+      if need_refilter {
+        self.refilter(now_secs)
+      }
+      Ok(())
+    }
+    Err(e) => {
+      match self.person_chains_rollback {
+        Some((pc, ph, pa)) => {
+          self.person_chains = pc
+          self.person_chains_heard = ph
+          self.person_chains_aside = pa
+          self.person_chains_rollback = None
+          self.pending_person_chains_refilter = false
+          self.refilter(now_secs)
+        }
+        None => {
+          self.pending_person_chains_save = true
+        }
+      }
+      Err(e)
+    }
+  }
 }
 
 pub fn CloudStore::bodies(self : CloudStore, ws : Option[String] = None) -> LockBodies {
@@ -3497,8 +3862,23 @@ pub fn CloudStore::roster_of(
   }
 }
 
+pub fn CloudStore::invalidate_pending_lock_cache(self : CloudStore, ws : Option[String] = None) -> Unit {
+  match ws {
+    None => self.pending_lock_cache.clear()
+    Some(w) => { let _ = self.pending_lock_cache.remove(w) }
+  }
+}
+
 pub fn CloudStore::pending_lock(self : CloudStore, ws : Option[String] = None) -> Option[String] {
-  read_pending_lock(self.data, self.fs, ws=ws, sep=self.sep)
+  let key = ws.unwrap_or("")
+  match self.pending_lock_cache.get(key) {
+    Some(cached) => cached
+    None => {
+      let hash = read_pending_lock(self.data, self.fs, ws=ws, sep=self.sep)
+      self.pending_lock_cache.set(key, hash)
+      hash
+    }
+  }
 }
 
 pub fn CloudStore::lock_after(self : CloudStore, seq : Int64, ws : Option[String] = None) -> Array[form::Json] {
@@ -3776,6 +4156,28 @@ pub fn CloudStore::rigs_named(self : CloudStore, ws : Option[String] = None) -> 
   out
 }
 
+fn CloudStore::left_out_with(
+  self : CloudStore,
+  j : Joined,
+  is_locked : Bool,
+  any_other_locked : Bool,
+) -> Option[String] {
+  if is_locked {
+    return None
+  }
+  match self.pending_lock(ws=Some(j.workspace)) {
+    Some(_) => return Some("pending")
+    None => ()
+  }
+  if j.locked {
+    match self.chain(ws=Some(j.workspace)) {
+      None => return Some("unpinned")
+      Some(_) => ()
+    }
+  }
+  if any_other_locked { Some("home") } else { None }
+}
+
 pub fn CloudStore::left_out(self : CloudStore, ws : String, now_secs : Double) -> Option[String] {
   let s = self.state?
   if s.workspace == "" || self.removed() || ws == s.workspace {
@@ -3791,41 +4193,23 @@ pub fn CloudStore::left_out(self : CloudStore, ws : String, now_secs : Double) -
     i = i + 1
   }
   let j = found?
-  match self.locked(now_secs, ws=Some(ws)) {
-    Some(_) => return None
-    None => ()
+  let is_locked = self.locked(now_secs, ws=Some(ws)).is_some()
+  if is_locked {
+    return None
   }
-  match self.pending_lock(ws=Some(ws)) {
-    Some(_) => return Some("pending")
-    None => ()
-  }
-  if j.locked {
-    match self.chain(ws=Some(ws)) {
-      None => return Some("unpinned")
-      Some(_) => ()
-    }
-  }
-  let mut any_locked = match self.locked(now_secs, ws=None) {
-    Some(_) => true
-    None => false
-  }
+  let mut any_locked = self.locked(now_secs, ws=None).is_some()
   if !any_locked {
     i = 0
     while i < s.joined.length() {
       let other = s.joined[i].workspace
-      if other != ws {
-        match self.locked(now_secs, ws=Some(other)) {
-          Some(_) => {
-            any_locked = true
-            break
-          }
-          None => ()
-        }
+      if other != ws && self.locked(now_secs, ws=Some(other)).is_some() {
+        any_locked = true
+        break
       }
       i = i + 1
     }
   }
-  if any_locked { Some("home") } else { None }
+  self.left_out_with(j, false, any_locked)
 }
 
 /// Re-filter home `state.peers` and `state.gateway_keys` in place against the active home lock
@@ -3873,11 +4257,16 @@ fn CloudStore::joined_membership(
   j : Joined,
   home_ws : String,
   now_secs : Double,
+  known_locked : Option[(Bool, Bool)] = None,
 ) -> Option[Membership] {
   if j.workspace == home_ws {
     return None
   }
-  match self.left_out(j.workspace, now_secs) {
+  let left = match known_locked {
+    Some((is_locked, any_other_locked)) => self.left_out_with(j, is_locked, any_other_locked)
+    None => self.left_out(j.workspace, now_secs)
+  }
+  match left {
     Some(_) => return None
     None => ()
   }
@@ -3919,6 +4308,20 @@ fn CloudStore::joined_membership(
 }
 
 pub fn CloudStore::memberships(self : CloudStore, now_secs : Double) -> Array[Membership] {
+  match self.read_pass {
+    Some(rp) if rp.secs == now_secs => match rp.memberships {
+      Some(ms) => return ms
+      None => {
+        let ms = self.memberships_uncached(now_secs)
+        rp.memberships = Some(ms)
+        return ms
+      }
+    }
+    _ => self.memberships_uncached(now_secs)
+  }
+}
+
+fn CloudStore::memberships_uncached(self : CloudStore, now_secs : Double) -> Array[Membership] {
   let s = match self.state {
     Some(v) => v
     None => return []
@@ -3930,9 +4333,24 @@ pub fn CloudStore::memberships(self : CloudStore, now_secs : Double) -> Array[Me
   let out : Array[Membership] = []
   let home = home_membership(s, home_peers)
   if org_admits(s.org, home.access, home.rig.is_some(), true) { out.push(home) }
+  let home_locked = self.locked(now_secs, ws=None).is_some()
+  let locked_ws : Map[String, Bool] = Map::new()
   let mut i = 0
   while i < s.joined.length() {
-    match self.joined_membership(s.joined[i], s.workspace, now_secs) {
+    let jw = s.joined[i].workspace
+    if jw != s.workspace && !locked_ws.contains(jw) {
+      if self.locked(now_secs, ws=Some(jw)).is_some() {
+        locked_ws.set(jw, true)
+      }
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < s.joined.length() {
+    let j = s.joined[i]
+    let is_l = locked_ws.contains(j.workspace)
+    let any_other_locked = home_locked || locked_ws.length() > (if is_l { 1 } else { 0 })
+    match self.joined_membership(j, s.workspace, now_secs, known_locked=Some((is_l, any_other_locked))) {
       Some(m) => if org_admits(s.org, m.access, m.rig.is_some(), false) { out.push(m) }
       None => ()
     }
@@ -4044,6 +4462,7 @@ pub fn CloudStore::grant_keys(
 
 pub fn CloudStore::left_joined(self : CloudStore, ws : String) -> Unit {
   self.plane_lock_seqs.remove(ws)
+  self.invalidate_pending_lock_cache(ws=Some(ws))
   // Intentionally stricter than Node: drop any pending moved-lock offer on workspace leave so stale
   // offers cannot linger across leave/rejoin; `plane_lock_seqs` is cleared above, so rejoining re-delivers it.
   let _ = self.moved_offered.remove(ws)
@@ -4102,10 +4521,92 @@ pub fn CloudStore::switch_to_monoid_origin(
   }
 }
 
-pub fn CloudStore::save_state(self : CloudStore) -> Result[Unit, String] {
+/// Take a pending `cloud.json` snapshot for asynchronous writing by `PlaneDiskWriter` when `workspace`
+/// is unchanged (`last_cloud_ws == s.workspace`). Does NOT update `last_cloud_raw` until `PlaneDiskWriter`
+/// confirms disk persistence via `note_cloud_state_written`. Returns `None` if nothing needs writing OR
+/// if a first write / workspace switch requires synchronous locked `save_state()`.
+pub fn CloudStore::take_deferred_save_state_snapshot(self : CloudStore) -> Option[CloudStateWriteSpec] {
+  self.defer_save_state = false
+  self.read_pass = None
+  if !self.pending_save_state {
+    return None
+  }
   match self.state {
     Some(s) => {
-      if self.last_cloud_raw == Some(serialize_cloud_state(s)) { return Ok(()) }
+      let base_raw = match self.last_cloud_raw {
+        Some(r) => r
+        None => return None
+      }
+      if self.last_cloud_ws != s.workspace {
+        return None
+      }
+      let body = serialize_cloud_state(s)
+      self.pending_save_state = false
+      let async_pending = match self.has_pending_cloud_state {
+        Some(f) => f()
+        None => false
+      }
+      if !async_pending && base_raw == body {
+        return None
+      }
+      Some(CloudStateWriteSpec::{
+        path: state_path(self.data, sep=self.sep),
+        lock_path: cloud_lock_path(self.data, sep=self.sep),
+        base_raw: base_raw,
+        body: body,
+        workspace: s.workspace,
+        home_gen: s.home_gen,
+      })
+    }
+    None => {
+      self.pending_save_state = false
+      None
+    }
+  }
+}
+
+/// Record a `cloud.json` snapshot confirmed written to disk by `PlaneDiskWriter`.
+pub fn CloudStore::note_cloud_state_written(self : CloudStore, body : String, workspace : String, home_gen : Int64) -> Unit {
+  self.read_pass = None
+  self.last_cloud_raw = Some(body)
+  self.last_cloud_ws = workspace
+  self.seen_home_gen = home_gen
+  let _ = note_in_mem_home_ws(self.data, workspace, home_gen)
+  match self.state {
+    Some(s) if s.workspace == workspace => sync_station_brand(Some(s))
+    _ => ()
+  }
+}
+
+pub fn CloudStore::flush_deferred_save_state(self : CloudStore) -> Result[Unit, String] {
+  self.defer_save_state = false
+  self.read_pass = None
+  if !self.pending_save_state {
+    return Ok(())
+  }
+  self.pending_save_state = false
+  match self.save_state() {
+    Ok(_) => Ok(())
+    Err(e) => {
+      self.pending_save_state = true
+      Err(e)
+    }
+  }
+}
+
+pub fn CloudStore::save_state(self : CloudStore) -> Result[Unit, String] {
+  self.read_pass = None
+  match self.state {
+    Some(s) => {
+      if self.defer_save_state {
+        self.pending_save_state = true
+        return Ok(())
+      }
+      let async_pending = match self.has_pending_cloud_state {
+        Some(f) => f()
+        None => false
+      }
+      if !async_pending && self.last_cloud_raw == Some(serialize_cloud_state(s)) { return Ok(()) }
       with_cloud_write_lock(self.fs, self.data, self.sep, fn() -> Result[Unit, String] {
         let prev_opt = read_state(self.data, self.fs, sep=self.sep)?
         let prev_gen = match prev_opt {
@@ -4140,9 +4641,14 @@ pub fn CloudStore::save_state(self : CloudStore) -> Result[Unit, String] {
         match (self.fs.write_private_text)(state_path(self.data, sep=self.sep), body) {
           Ok(_) => {
             self.last_cloud_raw = Some(body)
+            self.last_cloud_ws = s.workspace
             self.seen_home_gen = next_gen
             let _ = note_in_mem_home_ws(self.data, s.workspace, next_gen)
             sync_station_brand(Some(s))
+            match self.on_cloud_state_sync_saved {
+              Some(f) => f(body)
+              None => ()
+            }
             Ok(())
           }
           Err(e) => Err(e)
@@ -4957,6 +5463,7 @@ pub fn CloudStore::succeed(self : CloudStore, ws : String, demote_old_home : Boo
     self.joined_lock_raw.remove(old_home)
   }
   self.plane_lock_seqs.remove(ws)
+  self.invalidate_pending_lock_cache()
   Ok(true)
 }
 

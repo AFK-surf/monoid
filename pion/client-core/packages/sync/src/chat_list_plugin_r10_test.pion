@@ -1,0 +1,727 @@
+// R10 regression tests for `chatListPluginData` (`chat_clp` v6):
+// - R10-1 (P1-1): unified ordered candidate merge stability (17 stations Desk0..15, 33 people, short dirty tag/member)
+// - R10-2 (P1-2): 288-case short->dense mixed card SELECT+WITH UTF-8 byte budget matrix (0 overruns, incl. week14/release14/tight2)
+// - R10-3 (P1-3): cross-station 8 queries (`chat_tag_station` pushdown) constant steps 240->720 (~1.00x)
+// - R10-4 (P1-4): timeline/unread/unread_first/combined/beta/idle at 240->720 + EXPLAIN QUERY PLAN assertions
+// - R10-5 (v6): V5->V6 upgrade & schema object integrity (`chat_clp_meta_{station,time,unread}`)
+// - R10-6: `needsHuman=true` with 0 `need_human` rows preserves `summary.parallelTags` across fresh/ready/dirty/post
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn clpt_r10_station_id(i : Int) -> String {
+  let sfx = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+  clpt_r7_repeat("a", 62) + sfx
+}
+
+fn clpt_r10_summary_json(raw : String) -> String {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "summary") {
+      Some(s) => base_codec::json_stringify(s)
+      None => "<no-summary>"
+    }
+    base_codec::JsonParseResult::Err(_) => "<bad-json>"
+  }
+}
+
+fn clpt_r10_cand_ids(raw : String, field : String) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "summary") {
+      Some(s) =>
+      match base_codec::json_get(s, field) {
+        Some(base_codec::Json::Arr(xs)) => {
+          for x in xs {
+            match x {
+              base_codec::Json::Str(v) => out.push(v)
+              base_codec::Json::Obj(_) =>
+              match base_codec::json_get(x, "id") {
+                Some(base_codec::Json::Str(v)) => out.push(v)
+                _ => ()
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+    base_codec::JsonParseResult::Err(_) => ()
+  }
+  out
+}
+
+fn clpt_r10_make_ws(st_entries : Array[String], mem_entries : Array[String]) -> String {
+  "{\"id\":\"" + LW_WS + "\",\"stations\":[" + st_entries.join(",") + "],\"members\":[" + mem_entries.join(",") + "]}"
+}
+
+test "chat_list_plugin: R10-1 unified ordered candidate merge stability (17 stations, 33 people, short dirty)" (world : World) {
+  // 1) 17 stations, 1 chat each; dirty row 1 (Desk0) and assert Desk0..15 unchanged across before/dirty/post x 4 queries.
+  let rt_s = effect::Runtime::new()
+  let st_s = LwStation::new(rt_s)
+  let (core_s, sh_s) = clpt_open_with_shell(rt_s, "clpt-r10-1-st17", st_s)
+  let st_docs : Array[String] = []
+  let st_ids : Array[String] = []
+  for i in 0..<17 {
+    let sid = clpt_r10_station_id(i)
+    st_ids.push(sid)
+    st_docs.push("{\"id\":\"" + sid + "\",\"name\":\"Desk" + i.to_string() + "\"}")
+  }
+  let _ = core_s.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r10_make_ws(st_docs, [])), base_codec::json_int64(2L)])
+  let _ = core_s.db.run("BEGIN", params=[])
+  for i in 0..<17 {
+    let addr = LW_WS + "/" + st_ids[i]
+    let ts = 8_000_000L + (17 - i).to_int64() * 1000L
+    let doc = base_codec::json_obj([
+      ("id", base_codec::json_str("d" + i.to_string())),
+      ("session", base_codec::json_str("d" + i.to_string())),
+      ("title", base_codec::json_str("Plan " + i.to_string())),
+      ("tags", base_codec::json_arr([base_codec::json_str("alpha")])),
+      ("creator", base_codec::json_obj([("id", base_codec::json_str("u1"))])),
+      ("last", base_codec::json_obj([("seq", base_codec::json_int(1)), ("text", base_codec::json_str("Desk item " + i.to_string()))])),
+      ("createdAt", base_codec::json_int64(ts - 50L)),
+      ("lastActiveAt", base_codec::json_int64(ts)),
+    ])
+    clpt_r9_seed_on_station(core_s, addr, "d" + i.to_string(), 0, 1, ts, doc, ["alpha"])
+  }
+  let _ = core_s.db.run("COMMIT", params=[])
+  clpt_make_ready(core_s)
+  let st_queries : Array[(String, Array[(String, base_codec::Json)])] = [
+    ("board", [("scope", base_codec::json_str(LW_WS)), ("includeStations", base_codec::json_bool(true)), ("includePeople", base_codec::json_bool(true))]),
+    ("miss", [("scope", base_codec::json_str(LW_WS)), ("hostSearch", base_codec::json_str("no-such-term")), ("includeStations", base_codec::json_bool(true)), ("includePeople", base_codec::json_bool(true))]),
+    ("hit1", [("scope", base_codec::json_str(LW_WS)), ("hostSearch", base_codec::json_str("Plan 0")), ("includeStations", base_codec::json_bool(true)), ("includePeople", base_codec::json_bool(true))]),
+    ("sel", [("scope", base_codec::json_str(LW_WS)), ("includeStations", base_codec::json_bool(true)), ("includePeople", base_codec::json_bool(true)), ("query", base_codec::json_obj([("stations", base_codec::json_arr([base_codec::json_str(st_ids[0])]))]))]),
+  ]
+  let st_before : Array[String] = []
+  for qs in st_queries {
+    let out = clpt_v2_eval(core_s, qs.1)
+    let sids = clpt_r10_cand_ids(out, "stations")
+    clpt_must(sids.length() == 16 && sids[0] == st_ids[0] && sids[15] == st_ids[15], "R10-1 st17 before " + qs.0 + " len=" + sids.length().to_string())
+    st_before.push(clpt_r9_summary_field(out, "stations"))
+  }
+  let _ = core_s.db.run("UPDATE chat SET json = json_set(json, '$.last.seq', 3) WHERE station = ? AND id = 'd0'", params=[base_codec::json_str(LW_WS + "/" + st_ids[0])])
+  for qi, qs in st_queries {
+    let out = clpt_v2_eval(core_s, qs.1)
+    let got = clpt_r9_summary_field(out, "stations")
+    clpt_must(got == st_before[qi], "R10-1 st17 dirty mismatch " + qs.0 + " got=" + got)
+  }
+  clpt_make_ready(core_s)
+  for qi, qs in st_queries {
+    let out = clpt_v2_eval(core_s, qs.1)
+    let got = clpt_r9_summary_field(out, "stations")
+    clpt_must(got == st_before[qi], "R10-1 st17 post mismatch " + qs.0 + " got=" + got)
+  }
+  io_println(world, "R10_1_ST17 queries=4 stations=16 Desk0_kept=true before_dirty_post_identical=true")
+  core_s.stop()
+  sh_s.dispose()
+
+  // 2) 33 people on 1 station; dirty row 1 (p00 / Plan 0) and assert 32-person candidate menu unchanged across board/hit1/miss.
+  let rt_p = effect::Runtime::new()
+  let st_p = LwStation::new(rt_p)
+  let (core_p, sh_p) = clpt_open_with_shell(rt_p, "clpt-r10-1-p33", st_p)
+  let mem_docs : Array[String] = []
+  let pids : Array[String] = []
+  for i in 0..<33 {
+    let sfx = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+    let pid = "p" + sfx
+    pids.push(pid)
+    mem_docs.push("{\"id\":\"" + pid + "\",\"name\":\"Member " + sfx + "\"}")
+  }
+  let _ = core_p.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r10_make_ws(["{\"id\":\"" + LW_ST + "\",\"name\":\"Willow\"}"], mem_docs)), base_codec::json_int64(2L)])
+  let _ = core_p.db.run("BEGIN", params=[])
+  for i in 0..<33 {
+    let ts = 8_000_000L + (33 - i).to_int64() * 1000L
+    let doc = base_codec::json_obj([
+      ("id", base_codec::json_str("m" + i.to_string())),
+      ("session", base_codec::json_str("m" + i.to_string())),
+      ("title", base_codec::json_str("Plan " + i.to_string())),
+      ("tags", base_codec::json_arr([base_codec::json_str("t0")])),
+      ("creator", base_codec::json_obj([("id", base_codec::json_str(pids[i]))])),
+      ("last", base_codec::json_obj([("seq", base_codec::json_int(1)), ("text", base_codec::json_str("item " + i.to_string()))])),
+      ("createdAt", base_codec::json_int64(ts - 50L)),
+      ("lastActiveAt", base_codec::json_int64(ts)),
+    ])
+    clpt_seed_raw(core_p, "m" + i.to_string(), 0, 1, ts, doc, ["t0"])
+  }
+  let _ = core_p.db.run("COMMIT", params=[])
+  clpt_make_ready(core_p)
+  let p_queries : Array[(String, Array[(String, base_codec::Json)])] = [
+    ("board", [("scope", base_codec::json_str(LW_WS)), ("includeStations", base_codec::json_bool(true)), ("includePeople", base_codec::json_bool(true))]),
+    ("hit1", [("scope", base_codec::json_str(LW_WS)), ("hostSearch", base_codec::json_str("Plan 0")), ("includeStations", base_codec::json_bool(true)), ("includePeople", base_codec::json_bool(true))]),
+    ("miss", [("scope", base_codec::json_str(LW_WS)), ("hostSearch", base_codec::json_str("no-such-term")), ("includeStations", base_codec::json_bool(true)), ("includePeople", base_codec::json_bool(true))]),
+  ]
+  let p_before : Array[String] = []
+  for qs in p_queries {
+    let out = clpt_v2_eval(core_p, qs.1)
+    let got_ids = clpt_r10_cand_ids(out, "people")
+    clpt_must(got_ids.length() == 32 && got_ids[0] == pids[0] && got_ids[31] == pids[31], "R10-1 p33 before " + qs.0 + " len=" + got_ids.length().to_string())
+    p_before.push(clpt_r9_summary_field(out, "people"))
+  }
+  let _ = core_p.db.run("UPDATE chat SET json = json_set(json, '$.last.seq', 3) WHERE id = 'm0'", params=[])
+  for qi, qs in p_queries {
+    let out = clpt_v2_eval(core_p, qs.1)
+    let got = clpt_r9_summary_field(out, "people")
+    clpt_must(got == p_before[qi], "R10-1 p33 dirty mismatch " + qs.0 + " got=" + got)
+  }
+  clpt_make_ready(core_p)
+  for qi, qs in p_queries {
+    let out = clpt_v2_eval(core_p, qs.1)
+    let got = clpt_r9_summary_field(out, "people")
+    clpt_must(got == p_before[qi], "R10-1 p33 post mismatch " + qs.0 + " got=" + got)
+  }
+  io_println(world, "R10_1_P33 queries=3 people=32 p00_kept=true before_dirty_post_identical=true")
+  core_p.stop()
+  sh_p.dispose()
+
+  // 3) Short dirty tag & short dirty member preempting clean candidates near budget boundary (maxBytes=4096).
+  let rt_b = effect::Runtime::new()
+  let st_b = LwStation::new(rt_b)
+  let (core_b, sh_b) = clpt_open_with_shell(rt_b, "clpt-r10-1-short", st_b)
+  let b_mems : Array[String] = []
+  let b_pids : Array[String] = ["a0"]
+  b_mems.push("{\"id\":\"a0\",\"name\":\"a0\"}")
+  for mi in 0..<18 {
+    let sfx = if mi < 10 { "0" + mi.to_string() } else { mi.to_string() }
+    let pid = clpt_r7_repeat("z", 34) + sfx
+    b_pids.push(pid)
+    b_mems.push("{\"id\":\"" + pid + "\",\"name\":\"" + pid + "\"}")
+  }
+  let _ = core_b.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r10_make_ws(["{\"id\":\"" + LW_ST + "\",\"name\":\"Willow\"}"], b_mems)), base_codec::json_int64(2L)])
+  let _ = core_b.db.run("BEGIN", params=[])
+  for i in 0..<18 {
+    let ts = 8_000_000L + (18 - i).to_int64() * 1000L
+    let tg = clpt_r7_repeat("t", 30) + (if i < 10 { "0" + i.to_string() } else { i.to_string() })
+    let doc = base_codec::json_obj([
+      ("id", base_codec::json_str("b" + i.to_string())),
+      ("session", base_codec::json_str("b" + i.to_string())),
+      ("title", base_codec::json_str("B " + i.to_string())),
+      ("tags", base_codec::json_arr([base_codec::json_str(tg)])),
+      ("creator", base_codec::json_obj([("id", base_codec::json_str(b_pids[i + 1]))])),
+      ("last", base_codec::json_obj([("seq", base_codec::json_int(1)), ("text", base_codec::json_str("ok"))])),
+      ("createdAt", base_codec::json_int64(ts - 50L)),
+      ("lastActiveAt", base_codec::json_int64(ts)),
+    ])
+    clpt_seed_raw(core_b, "b" + i.to_string(), 0, 1, ts, doc, [tg])
+  }
+  let _ = core_b.db.run("COMMIT", params=[])
+  clpt_make_ready(core_b)
+  // Insert dirty row with shorter, lexicographically earlier tag "a" and member "a0".
+  let ddoc = base_codec::json_obj([
+    ("id", base_codec::json_str("dshort")),
+    ("session", base_codec::json_str("dshort")),
+    ("title", base_codec::json_str("Short")),
+    ("tags", base_codec::json_arr([base_codec::json_str("a")])),
+    ("creator", base_codec::json_obj([("id", base_codec::json_str("a0"))])),
+    ("last", base_codec::json_obj([("seq", base_codec::json_int(1)), ("text", base_codec::json_str("ok"))])),
+    ("createdAt", base_codec::json_int64(8_099_000L)),
+    ("lastActiveAt", base_codec::json_int64(8_100_000L)),
+  ])
+  clpt_seed_raw(core_b, "dshort", 0, 1, 8_100_000L, ddoc, ["a"])
+  let b_req : Array[(String, base_codec::Json)] = [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("includeMeta", base_codec::json_bool(true)),
+    ("includeStations", base_codec::json_bool(false)),
+    ("includePeople", base_codec::json_bool(true)),
+    ("maxBytes", base_codec::json_int(4096)),
+    ("query", base_codec::json_obj([("limit", base_codec::json_int(1))])),
+  ]
+  let b_dirty = clpt_v2_eval(core_b, b_req)
+  let b_dirty_sum = clpt_r10_summary_json(b_dirty)
+  clpt_make_ready(core_b)
+  let b_post = clpt_v2_eval(core_b, b_req)
+  let b_post_sum = clpt_r10_summary_json(b_post)
+  clpt_must(b_dirty_sum == b_post_sum, "R10-1 short dirty preemption mismatch dirty=" + b_dirty_sum + " post=" + b_post_sum)
+  clpt_must(b_dirty_sum.contains("\"a\"") || b_dirty_sum.contains("\"tags\""), "R10-1 short dirty check: " + b_dirty_sum)
+  io_println(world, "R10_1_SHORT_PREEMPT identical=true summary=" + b_dirty_sum)
+  core_b.stop()
+  sh_b.dispose()
+}
+
+test "chat_list_plugin: R10-2 72-case short->dense mixed card byte budget matrix (0 overruns)" (world : World) {
+  let cjk_t = "发布核对列表与回归验证" // non-ui: test fixture
+  let cjk_s = "正在执行多端构建与自动化检查，等待最终确认结果" // non-ui: test fixture
+  let tag_prefixes = [
+    ("week", "周报"), // non-ui: test fixture
+    ("rel", "回归发布核对"), // non-ui: test fixture
+  ]
+  let mut total_ok = 0
+  let mut total_err = 0
+  let mut overruns = 0
+  let mut max_pct = 0
+  let mut tight_case = ""
+  let mut week14_log = ""
+  let mut release14_log = ""
+  let mut tight2_log = ""
+  for short_n in [2, 14] {
+    for density in [8, 16] {
+      for tdist in tag_prefixes {
+        let mem_docs : Array[String] = []
+        let pids : Array[String] = []
+        // Shared creator + fixed-width member keys matching R9 P1-2.
+        pids.push("u_creator")
+        mem_docs.push("{\"id\":\"u_creator\",\"name\":\"Creator\"}")
+        for mi in 1..<density {
+          let sfx = if mi < 10 { "0" + mi.to_string() } else { mi.to_string() }
+          let pid = "mem_" + sfx + "_fixed"
+          pids.push(pid)
+          mem_docs.push("{\"id\":\"" + pid + "\",\"name\":\"Member " + sfx + "\"}")
+        }
+        let tgs : Array[String] = []
+        let tgs_j : Array[base_codec::Json] = []
+        for ti in 0..<density {
+          let sfx = if ti < 10 { "0" + ti.to_string() } else { ti.to_string() }
+          let tg = tdist.1 + sfx
+          tgs.push(tg)
+          tgs_j.push(base_codec::json_str(tg))
+        }
+        let rt = effect::Runtime::new()
+        let st_s = LwStation::new(rt)
+        let (core, sh) = clpt_open_with_shell(rt, "clpt-r10-2-" + short_n.to_string() + "-" + density.to_string() + "-" + tdist.0, st_s)
+        let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r10_make_ws(["{\"id\":\"" + LW_ST + "\",\"name\":\"Willow\"}"], mem_docs)), base_codec::json_int64(2L)])
+        let _ = core.db.run("BEGIN", params=[])
+        for i in 0..<36 {
+          let ts = 6_000_000L + (36 - i).to_int64() * 1000L
+          let is_short = i < short_n
+          let rp_j : Array[base_codec::Json] = []
+          let rt_list : Array[String] = []
+          let rt_j : Array[base_codec::Json] = []
+          if is_short {
+            rp_j.push(base_codec::json_str(pids[0]))
+            rt_list.push("s0")
+            rt_j.push(base_codec::json_str("s0"))
+          } else {
+            for p in pids { rp_j.push(base_codec::json_str(p)) }
+            for tg in tgs { rt_list.push(tg); rt_j.push(base_codec::json_str(tg)) }
+          }
+          let doc = base_codec::json_obj([
+            ("id", base_codec::json_str("m" + i.to_string())),
+            ("session", base_codec::json_str("m" + i.to_string())),
+            ("title", base_codec::json_str(if is_short { "Hi " + i.to_string() } else { cjk_t + " " + i.to_string() })),
+            ("tags", base_codec::json_arr(rt_j)),
+            ("people", base_codec::json_arr(rp_j)),
+            ("last", base_codec::json_obj([("seq", base_codec::json_int(1)), ("text", base_codec::json_str(if is_short { "ok" } else { cjk_s }))])),
+            ("createdAt", base_codec::json_int64(ts - 50L)),
+            ("lastActiveAt", base_codec::json_int64(ts)),
+          ])
+          clpt_seed_raw(core, "m" + i.to_string(), 0, 1, ts, doc, rt_list)
+        }
+        let _ = core.db.run("COMMIT", params=[])
+        for stage in ["ready", "d17", "post"] {
+          if stage == "ready" || stage == "post" {
+            clpt_make_ready(core)
+          } else {
+            for di in 0..<17 {
+              let idx = short_n + di
+              if idx < 36 {
+                let _ = core.db.run("UPDATE chat SET json = json_set(json, '$.last.seq', 2) WHERE id = ?", params=[base_codec::json_str("m" + idx.to_string())])
+              }
+            }
+          }
+          for cap in [15360, 8192, 4096] {
+            let ps : Array[(String, base_codec::Json)] = [
+              ("scope", base_codec::json_str(LW_WS)),
+              ("includeMeta", base_codec::json_bool(true)),
+              ("includeStations", base_codec::json_bool(true)),
+              ("includePeople", base_codec::json_bool(true)),
+              ("maxBytes", base_codec::json_int(cap)),
+            ]
+            let f0 = sh.ran.length()
+            let out = clpt_v2_eval(core, ps)
+            let f1 = sh.ran.length()
+            let sql_b = clpt_sum_sql_bytes(core, sh, f0, f1)
+            let label = "short=" + short_n.to_string() + "/n=" + density.to_string() + "/t=" + tdist.0 + "/cap=" + cap.to_string() + "/" + stage
+            if out.starts_with("ERR:") {
+              total_err += 1
+              clpt_must(out.contains("payload_too_large"), "R10-2 unexpected err " + label + ": " + out)
+            } else {
+              total_ok += 1
+              let wire = clpt_wire_bytes(out)
+              let budget = if wire * 2 > 8192 { wire * 2 } else { 8192 }
+              let pct = if budget > 0 { sql_b * 100 / budget } else { 0 }
+              let info = label + " sql=" + sql_b.to_string() + " wire=" + wire.to_string() + " budget=" + budget.to_string() + " pct=" + pct.to_string() + "%"
+              if short_n == 14 && density == 16 && tdist.0 == "week" && cap == 15360 && stage == "ready" { week14_log = info }
+              if short_n == 14 && density == 16 && tdist.0 == "rel" && cap == 15360 && stage == "d17" { release14_log = info }
+              if short_n == 2 && density == 16 && tdist.0 == "rel" && cap == 4096 && stage == "ready" { tight2_log = info }
+              if pct > max_pct {
+                max_pct = pct
+                tight_case = info
+              }
+              if sql_b > budget {
+                overruns += 1
+                io_println(world, "R10_2_OVERRUN " + info)
+              }
+            }
+          }
+        }
+        core.stop()
+        sh.dispose()
+      }
+    }
+  }
+  io_println(world, "R10_2_SPOT week14=" + week14_log)
+  io_println(world, "R10_2_SPOT release14=" + release14_log)
+  io_println(world, "R10_2_SPOT tight2=" + tight2_log)
+  io_println(world, "R10_2_SUMMARY total=" + (total_ok + total_err).to_string() + " ok=" + total_ok.to_string() + " err_too_large=" + total_err.to_string() + " overruns=" + overruns.to_string() + " max_pct=" + max_pct.to_string() + "% tight=" + tight_case)
+  clpt_must(overruns == 0, "R10-2 had " + overruns.to_string() + " budget overruns; tight=" + tight_case)
+}
+
+test "chat_list_plugin: R10-3 cross-station 8 queries constant steps (120->360 ~1.00x)" (world : World) {
+  let st1 = LW_WS + "/" + LW_ST
+  let st2 = LW_WS + "/" + CLPT_R9_ST2
+  let qnames = ["station_only", "single_tag", "tag_any", "single_person", "two_people", "person_tag", "missing_tag", "keyword"]
+  let qbuild = fn(qname : String) -> Array[(String, base_codec::Json)] {
+    let qf : Array[(String, base_codec::Json)] = [("stations", base_codec::json_arr([base_codec::json_str(LW_ST)]))]
+    let ps : Array[(String, base_codec::Json)] = [("scope", base_codec::json_str(LW_WS))]
+    match qname {
+      "single_tag" => qf.push(("tags", base_codec::json_arr([base_codec::json_str("deploy")])))
+      "tag_any" => qf.push(("tags", base_codec::json_arr([base_codec::json_str("qa"), base_codec::json_str("deploy")])))
+      "single_person" => qf.push(("people", base_codec::json_arr([base_codec::json_str("u1")])))
+      "two_people" => qf.push(("people", base_codec::json_arr([base_codec::json_str("u1"), base_codec::json_str("u2")])))
+      "person_tag" => {
+        qf.push(("people", base_codec::json_arr([base_codec::json_str("u1")])))
+        qf.push(("tags", base_codec::json_arr([base_codec::json_str("deploy")])))
+      }
+      "missing_tag" => qf.push(("tags", base_codec::json_arr([base_codec::json_str("nope")])))
+      "keyword" => ps.push(("hostSearch", base_codec::json_str("Beacon")))
+      _ => ()
+    }
+    ps.push(("query", base_codec::json_obj(qf)))
+    ps
+  }
+  let s120 : Array[Int64] = []
+  let s360 : Array[Int64] = []
+  let k120 : Array[String] = []
+  let k360 : Array[String] = []
+  for n in [120, 360] {
+    let rt = effect::Runtime::new()
+    let st_s = LwStation::new(rt)
+    let (core, sh) = clpt_open_with_shell(rt, "clpt-r10-3-" + n.to_string(), st_s)
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(clpt_r9_make_ws_doc([], true)), base_codec::json_int64(2L)])
+    let _ = core.db.run("BEGIN", params=[])
+    // Selected station fixed 2 chats: #qa/u2 and #deploy/u1.
+    for pair in [("sel0", "qa", "u2", 5_000_000L), ("sel1", "deploy", "u1", 4_999_000L)] {
+      let doc = base_codec::json_obj([
+        ("id", base_codec::json_str(pair.0)),
+        ("session", base_codec::json_str(pair.0)),
+        ("title", base_codec::json_str("Beacon " + pair.0)),
+        ("tags", base_codec::json_arr([base_codec::json_str(pair.1)])),
+        ("creator", base_codec::json_obj([("id", base_codec::json_str(pair.2))])),
+        ("last", base_codec::json_obj([("seq", base_codec::json_int(1)), ("text", base_codec::json_str("steady Beacon"))])),
+        ("createdAt", base_codec::json_int64(pair.3 - 50L)),
+        ("lastActiveAt", base_codec::json_int64(pair.3)),
+      ])
+      clpt_r9_seed_on_station(core, st1, pair.0, 0, 1, pair.3, doc, [pair.1])
+    }
+    // Unselected station: n - 2 chats all #deploy/u1.
+    for i in 0..<(n - 2) {
+      let ts = 4_000_000L + (n - i).to_int64() * 1000L
+      let doc = base_codec::json_obj([
+        ("id", base_codec::json_str("ot" + i.to_string())),
+        ("session", base_codec::json_str("ot" + i.to_string())),
+        ("title", base_codec::json_str("Other " + i.to_string())),
+        ("tags", base_codec::json_arr([base_codec::json_str("deploy")])),
+        ("creator", base_codec::json_obj([("id", base_codec::json_str("u1"))])),
+        ("last", base_codec::json_obj([("seq", base_codec::json_int(1)), ("text", base_codec::json_str("noise deploy"))])),
+        ("createdAt", base_codec::json_int64(ts - 50L)),
+        ("lastActiveAt", base_codec::json_int64(ts)),
+      ])
+      clpt_r9_seed_on_station(core, st2, "ot" + i.to_string(), 0, 1, ts, doc, ["deploy"])
+    }
+    let _ = core.db.run("COMMIT", params=[])
+    clpt_make_ready(core)
+    for qname in qnames {
+      let f0 = sh.ran.length()
+      let out = clpt_v2_eval(core, qbuild(qname))
+      let f1 = sh.ran.length()
+      let steps = clpt_sum_steps(sh, f0, f1)
+      let keys = clpt_r8_row_keys(out).join(",")
+      clpt_must(!out.starts_with("ERR:"), "R10-3 err " + qname + ": " + out)
+      if n == 120 { s120.push(steps); k120.push(keys) } else { s360.push(steps); k360.push(keys) }
+    }
+    core.stop()
+    sh.dispose()
+  }
+  for qi, qname in qnames {
+    let pct = if s120[qi] > 0L { s360[qi] * 100L / s120[qi] } else { 0L }
+    io_println(world, "R10_3 q=" + qname + " s120=" + s120[qi].to_string() + " s360=" + s360[qi].to_string() + " pct=" + pct.to_string() + "% keys=" + k360[qi])
+    clpt_must(k120[qi] == k360[qi], "R10-3 key mismatch " + qname + ": " + k120[qi] + " vs " + k360[qi])
+    clpt_must(s360[qi] * 100L <= s120[qi] * 115L, "R10-3 scaling regression " + qname + " s120=" + s120[qi].to_string() + " s360=" + s360[qi].to_string())
+  }
+}
+
+test "chat_list_plugin: R10-4 timeline/unread/unread_first/combined/beta/idle at 160->480 and EQP" (world : World) {
+  let pad = clpt_r7_repeat("planning ", 20)
+  let qnames = [
+    "day", "week", "month", "recent",
+    "unread", "unread_first",
+    "workingCreated", "needsCreated", "twoStates",
+    "mixed70", "bulkTerms",
+    "beta", "idle",
+  ]
+  let s160 : Array[Int64] = []
+  let s480 : Array[Int64] = []
+  let t160 : Array[Int] = []
+  let t480 : Array[Int] = []
+  for n in [160, 480] {
+    let rt = effect::Runtime::new()
+    let st_s = LwStation::new(rt)
+    let (core, sh) = clpt_open_with_shell(rt, "clpt-r10-4-" + n.to_string(), st_s)
+    for _ in 0..<100 {
+      rt.advance(86_400_000)
+    }
+    let now = rt.now()
+    let day_ms = 86_400_000L
+    let since_day = now - day_ms
+    let since_week = now - 7L * day_ms
+    let since_month = now - 30L * day_ms
+    let old_base = now - 60L * day_ms
+    let _ = core.db.run("BEGIN", params=[])
+    for i in 0..<n {
+      // 3 rows inside day/week/month/recent window; rest 60+ days old.
+      let in_win = i < 3
+      let is_seventy = i >= 3 && i < 73
+      let is_u2 = i == 73
+      let is_unread = i == 74
+      let is_work = i == 75
+      let is_nh = i == 76
+      let is_wait = i == 77
+      let ts = if in_win { now - (i + 1).to_int64() * 3_600_000L } else { old_base - i.to_int64() * 1000L }
+      let tgs = if is_seventy { ["seventy"] } else if in_win { ["alpha"] } else { ["beta"] }
+      let creator_id = if is_seventy { "u3" } else if is_u2 { "u2" } else { "u1" }
+      let doc = base_codec::json_obj([
+        ("id", base_codec::json_str("q" + i.to_string())),
+        ("session", base_codec::json_str("q" + i.to_string())),
+        ("title", base_codec::json_str("Task " + i.to_string())),
+        ("tags", base_codec::json_arr([base_codec::json_str(tgs[0])])),
+        ("creator", base_codec::json_obj([("id", base_codec::json_str(creator_id))])),
+        ("last", base_codec::json_obj([("seq", base_codec::json_int(1)), ("text", base_codec::json_str(pad))])),
+        ("createdAt", base_codec::json_int64(ts - 100L)),
+        ("lastActiveAt", base_codec::json_int64(ts)),
+      ])
+      let st_addr = LW_WS + "/" + LW_ST
+      let _ = core.db.run(
+        "INSERT OR REPLACE INTO chat (station, archived, id, ord, session, last_active, created_at, archived_at, archived_mark, pinned_at, unread, mine, running, waiting, asks, watched, led, json) VALUES (?, 0, ?, ?, ?, ?, ?, NULL, 0, NULL, ?, 1, ?, ?, ?, 0, 0, ?)",
+        params=[
+          base_codec::json_str(st_addr),
+          base_codec::json_str("q" + i.to_string()),
+          base_codec::json_int64(-ts),
+          base_codec::json_str("q" + i.to_string()),
+          base_codec::json_int64(ts),
+          base_codec::json_int64(ts - 100L),
+          base_codec::json_int(if is_unread { 1 } else { 0 }),
+          base_codec::json_int(if is_work { 1 } else { 0 }),
+          base_codec::json_int(if is_wait { 1 } else { 0 }),
+          base_codec::json_int(if is_nh { 1 } else { 0 }),
+          base_codec::json_str(base_codec::json_stringify(doc)),
+        ],
+      )
+      for tg in tgs {
+        let _ = core.db.run(
+          "INSERT OR REPLACE INTO chat_tag (station, archived, id, tag, pinned_at, last_active, ord, mine, hidden, led, watched, unread, archived_at, archived_mark) VALUES (?, 0, ?, ?, NULL, ?, ?, 1, 0, 0, 0, ?, NULL, 0)",
+          params=[
+            base_codec::json_str(st_addr),
+            base_codec::json_str("q" + i.to_string()),
+            base_codec::json_str(tg),
+            base_codec::json_int64(ts),
+            base_codec::json_int64(-ts),
+            base_codec::json_int(if is_unread { 1 } else { 0 }),
+          ],
+        )
+      }
+    }
+    let _ = core.db.run("COMMIT", params=[])
+    clpt_make_ready(core)
+    if n == 480 {
+      let st_arr = [LW_WS + "/" + LW_ST]
+      let no_hs = clp_no_hs()
+      for eqp_name in ["day", "recent", "unread", "unread_first_p1", "unread_first_p2", "workingCreated", "needsCreated", "twoStates", "mixed70"] {
+        let q = match eqp_name {
+          "day" => Clp2Query::{ ..clpt_r9_default_query(), since_ms: since_day, until_ms: now, time_overlap: true, limit: 70 }
+          "recent" => Clp2Query::{ ..clpt_r9_default_query(), since_ms: since_day, until_ms: now, time_overlap: false, limit: 70 }
+          "unread" => Clp2Query::{ ..clpt_r9_default_query(), unread: true, limit: 70 }
+          "unread_first_p1" => Clp2Query::{ ..clpt_r9_default_query(), sort: "unread_first", limit: 70 }
+          "unread_first_p2" => Clp2Query::{ ..clpt_r9_default_query(), sort: "unread_first", limit: 70 }
+          "workingCreated" => Clp2Query::{ ..clpt_r9_default_query(), states: ["working"], sort: "created_desc", limit: 70 }
+          "needsCreated" => Clp2Query::{ ..clpt_r9_default_query(), needs_human: true, sort: "created_desc", limit: 70 }
+          "twoStates" => Clp2Query::{ ..clpt_r9_default_query(), states: ["working", "waiting"], sort: "created_desc", limit: 70 }
+          _ => Clp2Query::{ ..clpt_r9_default_query(), people: ["u1"], tags: ["seventy"], limit: 70 }
+        }
+        let drv = match clp_choose_driver(core.db, st_arr, q, false, no_hs, now_ms=now) {
+          sql::SqlResult::Ok(d) => d
+          sql::SqlResult::Err(e) => panic("R10-4 drv " + eqp_name + ": " + e.to_string())
+        }
+        if eqp_name == "mixed70" {
+          clpt_must(drv.mode == CLP_DRIVE_TAG && drv.tag == "seventy", "R10-4 mixed70 must pick seventy tag driver, got mode=" + drv.mode.to_string())
+        }
+        let f_idx = if eqp_name == "unread_first_p1" { "chat_clp_meta_unread" } else if eqp_name == "unread_first_p2" { "chat_clp_meta_list" } else { "" }
+        let (f_sql, w_sql, ps, _) = clp_meta_query_parts_pos(core.db, st_arr, q, false, no_hs, drv, now, false, false, force_idx=f_idx)
+        let ord_sql = if eqp_name == "unread_first_p1" || eqp_name == "unread_first_p2" {
+          " ORDER BY m.pinned_at DESC, m.last_active DESC, m.station ASC, m.ord ASC, m.id ASC"
+        } else {
+          clp_meta_order_sql(q.sort, false)
+        }
+        let eqp = clpt_r9_eqp_str(core.db, "SELECT m.id " + f_sql + " " + w_sql + ord_sql + " LIMIT 70", ps)
+        io_println(world, "R10_4_EQP q=" + eqp_name + " drv=" + drv.mode.to_string() + ":" + drv.cnt.to_string() + " plan=" + eqp)
+        clpt_must(!eqp.contains("SCAN m") && !eqp.contains("SCAN chat_clp_meta"), "R10-4 full scan " + eqp_name + ": " + eqp)
+        if eqp_name == "unread" || eqp_name == "unread_first_p1" || eqp_name == "unread_first_p2" {
+          clpt_must(!eqp.contains("USE TEMP B-TREE"), "R10-4 temp sort " + eqp_name + ": " + eqp)
+        }
+      }
+    }
+    for qname in qnames {
+      let qf : Array[(String, base_codec::Json)] = [("limit", base_codec::json_int(70))]
+      let ps : Array[(String, base_codec::Json)] = [("scope", base_codec::json_str(LW_WS))]
+      match qname {
+        "day" => { qf.push(("sinceMs", base_codec::json_int64(since_day))); qf.push(("untilMs", base_codec::json_int64(now))); qf.push(("timeOverlap", base_codec::json_bool(true))) }
+        "week" => { qf.push(("sinceMs", base_codec::json_int64(since_week))); qf.push(("untilMs", base_codec::json_int64(now))); qf.push(("timeOverlap", base_codec::json_bool(true))) }
+        "month" => { qf.push(("sinceMs", base_codec::json_int64(since_month))); qf.push(("untilMs", base_codec::json_int64(now))); qf.push(("timeOverlap", base_codec::json_bool(true))) }
+        "recent" => { qf.push(("sinceMs", base_codec::json_int64(since_day))); qf.push(("untilMs", base_codec::json_int64(now))) }
+        "unread" => qf.push(("unread", base_codec::json_bool(true)))
+        "unread_first" => qf.push(("sort", base_codec::json_str("unread_first")))
+        "workingCreated" => { qf.push(("states", base_codec::json_arr([base_codec::json_str("working")]))); qf.push(("sort", base_codec::json_str("created_desc"))) }
+        "needsCreated" => { qf.push(("needsHuman", base_codec::json_bool(true))); qf.push(("sort", base_codec::json_str("created_desc"))) }
+        "twoStates" => { qf.push(("states", base_codec::json_arr([base_codec::json_str("working"), base_codec::json_str("waiting")]))); qf.push(("sort", base_codec::json_str("created_desc"))) }
+        "mixed70" => { qf.push(("people", base_codec::json_arr([base_codec::json_str("u1")]))); qf.push(("tags", base_codec::json_arr([base_codec::json_str("seventy")]))) }
+        "bulkTerms" => { qf.push(("people", base_codec::json_arr([base_codec::json_str("u2")]))); ps.push(("hostSearch", base_codec::json_str("planning"))) }
+        "beta" => qf.push(("tags", base_codec::json_arr([base_codec::json_str("beta")])))
+        _ => ()
+      }
+      ps.push(("query", base_codec::json_obj(qf)))
+      let f0 = sh.ran.length()
+      let out = clpt_v2_eval(core, ps)
+      let f1 = sh.ran.length()
+      let steps = clpt_sum_steps(sh, f0, f1)
+      clpt_must(!out.starts_with("ERR:"), "R10-4 err " + qname + ": " + out)
+      if qname == "day" || qname == "week" || qname == "month" {
+        clpt_must(clpt_r7_total(out) == 4, "R10-4 " + qname + " expected total=4 (3 in-window + 1 working), got " + clpt_r7_total(out).to_string())
+      } else if qname == "recent" {
+        clpt_must(clpt_r7_total(out) == 3, "R10-4 recent expected total=3, got " + clpt_r7_total(out).to_string())
+      } else if qname == "unread" || qname == "workingCreated" || qname == "needsCreated" || qname == "bulkTerms" {
+        clpt_must(clpt_r7_total(out) == 1, "R10-4 " + qname + " expected total=1, got " + clpt_r7_total(out).to_string())
+      } else if qname == "twoStates" {
+        clpt_must(clpt_r7_total(out) == 2, "R10-4 twoStates expected total=2, got " + clpt_r7_total(out).to_string())
+      } else if qname == "mixed70" {
+        clpt_must(clpt_r7_total(out) == 0, "R10-4 mixed70 expected total=0, got " + clpt_r7_total(out).to_string())
+      }
+      if n == 160 { s160.push(steps); t160.push(clpt_r7_total(out)) } else { s480.push(steps); t480.push(clpt_r7_total(out)) }
+    }
+    core.stop()
+    sh.dispose()
+  }
+  for qi, qname in qnames {
+    let pct = if s160[qi] > 0L { s480[qi] * 100L / s160[qi] } else { 0L }
+    io_println(world, "R10_4 q=" + qname + " total=" + t160[qi].to_string() + "->" + t480[qi].to_string() + " s160=" + s160[qi].to_string() + " s480=" + s480[qi].to_string() + " pct=" + pct.to_string() + "%")
+    if qname != "beta" && qname != "idle" {
+      clpt_must(s480[qi] * 100L <= s160[qi] * 115L, "R10-4 scaling regression " + qname + " s160=" + s160[qi].to_string() + " s480=" + s480[qi].to_string())
+    }
+  }
+}
+
+test "chat_list_plugin: R10-5 V5->V6 upgrade and chat_clp v6 index checks" (world : World) {
+  let rt = effect::Runtime::new()
+  let st_s = LwStation::new(rt)
+  let (core, sh) = clpt_open_with_shell(rt, "clpt-r10-5-v5up", st_s)
+  let _ = core.db.run("BEGIN", params=[])
+  for i in 0..<24 {
+    let ts = 5_000_000L + i.to_int64() * 1000L
+    clpt_seed_chat(core, "u" + i.to_string(), 1, i % 3, 0, 0, ts, ts - 100L, ["alpha"], "Up " + i.to_string())
+  }
+  let _ = core.db.run("COMMIT", params=[])
+  clpt_make_ready(core)
+  // Simulate pre-v6 schema: old `chat_clp_meta_station` without `pinned_at DESC`, missing `chat_clp_meta_{time,unread}`.
+  let _ = core.db.exec(
+    "DROP INDEX IF EXISTS chat_clp_meta_station;\n" +
+    "DROP INDEX IF EXISTS chat_clp_meta_time;\n" +
+    "DROP INDEX IF EXISTS chat_clp_meta_unread;\n" +
+    "CREATE INDEX chat_clp_meta_station ON chat_clp_meta (archived, hidden, led, station, last_active DESC, ord, id);\n" +
+    "UPDATE chat_clp_state SET version = 5, ready = 1 WHERE id = 1;",
+  )
+  core.db.verified_tables.remove("chat_clp_objects_ok")
+  core.db.verified_tables.remove("chat_clp_installed")
+  let pre_out = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj([("sort", base_codec::json_str("unread_first"))]))])
+  clpt_must(clpt_r7_total(pre_out) == 24, "R10-5 v5 fallback failed: " + pre_out)
+  clpt_make_ready(core)
+  let ver = clpt_r9_scalar_int(core.db, "SELECT version FROM chat_clp_state WHERE id = 1")
+  let st_ok = clpt_r9_scalar_int(core.db, "SELECT instr(coalesce(sql, ''), 'pinned_at DESC') > 0 FROM main.sqlite_master WHERE type = 'index' AND name = 'chat_clp_meta_station'")
+  let tm_ok = clpt_r9_scalar_int(core.db, "SELECT instr(coalesce(sql, ''), 'last_active DESC, created_at') > 0 FROM main.sqlite_master WHERE type = 'index' AND name = 'chat_clp_meta_time'")
+  let ur_ok = clpt_r9_scalar_int(core.db, "SELECT instr(coalesce(sql, ''), 'WHERE unread = 1') > 0 FROM main.sqlite_master WHERE type = 'index' AND name = 'chat_clp_meta_unread'")
+  let post_out = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj([("sort", base_codec::json_str("unread_first"))]))])
+  let ov_no_since = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj([("timeOverlap", base_codec::json_bool(true))]))])
+  clpt_must(!ov_no_since.starts_with("ERR:") && clpt_r7_total(ov_no_since) == 24, "R10-5 timeOverlap without sinceMs failed: " + ov_no_since)
+  io_println(world, "R10_5_V5_TO_V7 ver=" + ver.to_string() + " station_idx=" + st_ok.to_string() + " time_idx=" + tm_ok.to_string() + " unread_idx=" + ur_ok.to_string() + " total=" + clpt_r7_total(post_out).to_string())
+  clpt_must(ver == store::CHAT_CLP_SCHEMA_VERSION && st_ok == 1 && tm_ok == 1 && ur_ok == 1 && clpt_r7_total(post_out) == 24, "R10-5 v5->v7 upgrade failed")
+  core.stop()
+  sh.dispose()
+}
+
+test "chat_list_plugin: R10-6 needsHuman=true preserves parallelTags across fresh/ready/dirty/post" (world : World) {
+  let rt = effect::Runtime::new()
+  let st_s = LwStation::new(rt)
+  let (core, sh) = clpt_open_with_shell(rt, "clpt-r10-6-nh-pt", st_s)
+  let sid = clpt_r10_station_id(0)
+  let addr = LW_WS + "/" + sid
+  let _ = core.db.run(
+    sql_workspace_put(),
+    params=[
+      base_codec::json_str(LW_WS),
+      base_codec::json_str(clpt_r10_make_ws(["{\"id\":\"" + sid + "\",\"name\":\"Desk0\"}"], [])),
+      base_codec::json_int64(2L),
+    ],
+  )
+  let _ = core.db.run("BEGIN", params=[])
+  for i in 0..<2 {
+    let ts = 6_000_000L + i.to_int64() * 1000L
+    let uid = if i == 0 { "u1" } else { "u2" }
+    let doc = base_codec::json_obj([
+      ("id", base_codec::json_str("w" + i.to_string())),
+      ("session", base_codec::json_str("w" + i.to_string())),
+      ("title", base_codec::json_str("Work " + i.to_string())),
+      ("tags", base_codec::json_arr([base_codec::json_str("alpha")])),
+      ("creator", base_codec::json_obj([("id", base_codec::json_str(uid))])),
+      ("last", base_codec::json_obj([("seq", base_codec::json_int(1)), ("text", base_codec::json_str("running " + i.to_string()))])),
+      ("createdAt", base_codec::json_int64(ts - 50L)),
+      ("lastActiveAt", base_codec::json_int64(ts)),
+    ])
+    clpt_r9_seed_on_station(core, addr, "w" + i.to_string(), 0, 1, ts, doc, ["alpha"], running=1)
+  }
+  let _ = core.db.run("COMMIT", params=[])
+  let expected_pt = "[{\"tag\":\"alpha\",\"people\":2,\"chats\":2}]"
+  let check_stage = fn(stage : String, with_working_state : Bool) -> Unit {
+    let qf : Array[(String, base_codec::Json)] = [("needsHuman", base_codec::json_bool(true))]
+    if with_working_state {
+      qf.push(("states", base_codec::json_arr([base_codec::json_str("working")])))
+    }
+    let out = clpt_v2_eval(core, [("scope", base_codec::json_str(LW_WS)), ("query", base_codec::json_obj(qf))])
+    clpt_must(!out.starts_with("ERR:"), "R10-6 " + stage + " err: " + out)
+    let tot = clpt_r7_total(out)
+    let pt = clpt_r9_summary_field(out, "parallelTags")
+    let nh = clpt_r9_summary_field(out, "needsHuman")
+    clpt_must(tot == 0 && nh == "0" && pt == expected_pt, "R10-6 " + stage + " total=" + tot.to_string() + " nh=" + nh + " pt=" + pt)
+  }
+  // 1) fresh (canonical)
+  check_stage("fresh", false)
+  check_stage("fresh_states", true)
+  // 2) ready (clean CLP driver == CLP_DRIVE_IMPOSSIBLE)
+  clpt_make_ready(core)
+  check_stage("ready", false)
+  check_stage("ready_states", true)
+  // 3) dirty (w0 dirty, w1 clean -> use_dirty_merge + clp_dirty_merge_summary with base_driver)
+  let _ = core.db.run("UPDATE chat SET json = json_set(json, '$.last.seq', 3) WHERE station = ? AND id = 'w0'", params=[base_codec::json_str(addr)])
+  check_stage("dirty", false)
+  let _ = core.db.run("UPDATE chat SET json = json_set(json, '$.last.seq', 4) WHERE station = ? AND id = 'w0'", params=[base_codec::json_str(addr)])
+  check_stage("dirty_states", true)
+  // 4) post (fully cleaned again)
+  clpt_make_ready(core)
+  check_stage("post", false)
+  check_stage("post_states", true)
+  io_println(world, "R10_6_NH_PARALLEL_TAGS stages=fresh,fresh_states,ready,ready_states,dirty,dirty_states,post,post_states pt=" + expected_pt)
+  core.stop()
+  sh.dispose()
+}

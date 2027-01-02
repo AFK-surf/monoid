@@ -1184,7 +1184,7 @@ fn ClientCore::transcripts_hidden(self : ClientCore, topic : protocol::Topic) ->
   if topic.name == "chat" {
     self.chat_reads_hidden(topic)
   }
-  if topic.name == "chatWatch" && !self.topic_held_now(protocol::topic_key(topic)) {
+  if (topic.name == "chatWatch" || topic.name == "connect") && !self.topic_held_now(protocol::topic_key(topic)) {
     self.set_chat_watch_sources(topic, "", [])
   }
   if topic.name == "live" || topic.name == "history" || topic.name == "agentCard" {

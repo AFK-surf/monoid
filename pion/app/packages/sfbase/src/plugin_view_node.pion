@@ -40,6 +40,57 @@ pub fn plugin_place_of(place : String) -> Option[(String, String)] {
 }
 
 ///|
+/// The plugin and view a built-in rail place names (`plugin:builtin/<id>/<view>`); none where it names none.
+pub fn plugin_builtin_place_of(place : String) -> Option[(String, String)] {
+  let prefix = "plugin:" + speech_builtin_station + "/"
+  guard place.starts_with(prefix) else { return Option::None }
+  let rest = utf16::substr(place, start=utf16::len(prefix), end=utf16::len(place))
+  match utf16::find(rest, "/") {
+    Some(k) if k > 0 && k + 1 < utf16::len(rest) => Some((utf16::substr(rest, start=0, end=k), utf16::substr(rest, start=k + 1, end=utf16::len(rest))))
+    _ => Option::None
+  }
+}
+
+///|
+/// Whether built-in views are offered in workspace `ws` (shared by the rail and Settings > Plugins > Built-in).
+pub fn builtin_views_available(ws : String) -> Bool {
+  ui::platform() != 4 && ws != "" && plugins_on(ws) && workspace_feature_allowed(ws, "plugins")
+}
+
+///|
+/// Built-in `views.chat_list` place metadata: `(plugin_id, view_id, icon, title_i18n_key)`.
+pub fn builtin_chat_list_place(place : String) -> Option[(String, String, String, String)] {
+  match plugin_builtin_place_of(place) {
+    Some(("monoid.team-views", "team_board")) => Some(("monoid.team-views", "team_board", "users", "web-pages.plugins.teamViews.name"))
+    _ => Option::None
+  }
+}
+
+///|
+/// Display title for a plugin place (`plugin:<id>/<view>` or `plugin:builtin/<id>/<view>`).
+pub fn plugin_place_title(src : Source, ws : String, place : String) -> String {
+  match builtin_chat_list_place(place) {
+    Some((_, _, _, title_key)) => return sf::t(title_key)
+    Option::None => ()
+  }
+  if ws != "" {
+    let applets = plugin_rail_places(src, ws)
+    match collections::arr_search_by(applets, fn(p) { p.0 == place }) {
+      Some(i) => return applets[i].1
+      Option::None => ()
+    }
+  }
+  match plugin_builtin_place_of(place) {
+    Some((_, view)) => view
+    Option::None =>
+    match plugin_place_of(place) {
+      Some((_, view)) => view
+      Option::None => place
+    }
+  }
+}
+
+///|
 /// Five-way host status for a workspace plugin place (`plugin:<id>/<view>`), distinguishing cold-start loading,
 /// offline station with no cached plugins list, missing capable station, topic error, disabled, and ready.
 #derive(Eq)
@@ -217,8 +268,12 @@ pub fn plugin_place_is_main_page(src : Source, ws : String, place : String) -> B
 }
 
 ///|
-/// The rail icon for `place` (`plugin:<id>/<view>`) in workspace `ws`, defaulting to `"boxes"`.
+/// The rail icon for `place` (`plugin:<id>/<view>` or `plugin:builtin/<id>/<view>`) in workspace `ws`, defaulting to `"boxes"`.
 pub fn plugin_place_icon(src : Source, ws : String, place : String) -> String {
+  match builtin_chat_list_place(place) {
+    Some((_, _, icon, _)) => return icon
+    Option::None => ()
+  }
   match plugin_ready_row(src, ws, place) {
     Some((row, vid)) =>
     match plugin_slot_icon(row.main_pages, vid) {
@@ -237,6 +292,9 @@ pub fn plugin_rail_places(src : Source, ws : String) -> Array[(String, String)] 
   let out : Array[(String, String)] = []
   // (none where the workspace's org hid its plugins from the person)
   guard plugins_on(ws) && workspace_feature_allowed(ws, "plugins") else { return out }
+  if builtin_views_available(ws) {
+    out.push(("plugin:" + speech_builtin_station + "/monoid.team-views/team_board", sf::t("web-pages.plugins.teamViews.name")))
+  }
   let station = plugin_views_station(src, ws)
   guard station != "" else { return out }
   let (name, params) = plugins_ask(ws, station, 0)
@@ -488,7 +546,23 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
       Some(f) => v.on_lane_notify = Some(f)
       Option::None => ()
     }
+    let sel_sig = v.selected_chat
+    let on_clear = on_split_clear
     let bind_page_callbacks = fn() {
+      plugin_view_bind_chat_slot(v)
+      plugin_view_bind_event_cb(v)
+      v.store.chat_ui.kb_close_split = Some(fn() -> Bool {
+        if sel_sig.untracked() != "" {
+          sel_sig.set("")
+          match on_clear {
+            Some(f) => f()
+            Option::None => ()
+          }
+          true
+        } else {
+          false
+        }
+      })
       match on_chat_open {
         Some(f) => v.on_chat_open = Some(f)
         Option::None => ()
@@ -589,6 +663,10 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
         let active = confirmed && (st_now is PluginViewState::Live || (st_now is PluginViewState::Failed(_) && v.data_topic_failed))
         if slot_now == "chat_list" && active {
           let qv = v.data_query_ver.get()
+          let search_q = v.store.chat_ui.search_text.get().trim()
+          let search_changed = search_q != v.last_host_search
+          let q_for_ask = if search_changed { pv_strip_cursor_from_query(v.data_query) } else { v.data_query }
+          let hs_offset = if search_q != "" && !search_changed { pv_parse_hs_offset(pv_query_cursor_str(v.data_query)) } else { 0 }
           let hw = v.host_layout_w.get()
           let hh = v.host_layout_h.get()
           let ww = if hw > 0 { hw } else { root.window_w().to_int() }
@@ -596,9 +674,9 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
           let eff_w = if ww > 0 { ww } else { 1280 }
           let eff_h = if wh > 0 { wh } else { 800 }
           match plugin_chat_list_data_budget(v, eff_w, eff_h, eff_w < 720) {
-            Err(bmsg) => (Option::None, Some(bmsg), eff_w, eff_h, qv, lg)
+            Err(bmsg) => (Option::None, Some(bmsg), eff_w, eff_h, qv, lg, search_q, search_changed, hs_offset, 0, "", collections::ordered_map_new())
             Ok(budget) => {
-              let (dname, dparams) = plugin_chat_list_data_asked(v, max_bytes=budget)
+              let (dname, dparams) = plugin_chat_list_data_asked(v, max_bytes=budget, host_search=search_q, query_override=Some(q_for_ask))
               let ds = src.topic(dname, dparams).get()
               let err_msg = match ds.error {
                 Some(e) => {
@@ -607,11 +685,11 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
                 }
                 Option::None => Option::None
               }
-              (ds.value, err_msg, eff_w, eff_h, qv, lg)
+              (ds.value, err_msg, eff_w, eff_h, qv, lg, search_q, search_changed, hs_offset, budget, dname, dparams)
             }
           }
         } else {
-          (Option::None, Option::None, 0, 0, 0, lg)
+          (Option::None, Option::None, 0, 0, 0, lg, "", false, 0, 0, "", collections::ordered_map_new())
         }
       }, fn(snap) {
         if v.slot != "chat_list" || !v.detail_confirmed.untracked() {
@@ -620,6 +698,18 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
         // Ignore stale callbacks belonging to a previous instance generation.
         if snap.5 != v.load_gen.untracked() {
           return
+        }
+        if snap.7 {
+          v.last_host_search = snap.6
+          v.data_query = pv_strip_cursor_from_query(v.data_query)
+          match collections::ordered_map_get_mapkey(v.store.signals, "cursor") {
+            Some(cs) if cs.untracked() != codec::Json::String("") => cs.set(codec::Json::String(""))
+            _ => ()
+          }
+          match collections::ordered_map_get_mapkey(v.store.signals, "sliceOffset") {
+            Some(so) if so.untracked() != codec::Json::Number(0.0, Option::None) => so.set(codec::Json::Number(0.0, Option::None))
+            _ => ()
+          }
         }
         match snap.1 {
           Some(emsg) => {
@@ -643,7 +733,33 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
               if v.last_init_locale != "" && signals::untracked(fn() { sf::language() }) != v.last_init_locale {
                 return
               }
-              match plugin_view_push_data(v, dval, snap.2, snap.3, snap.2 < 720) {
+              let eff_dval = if snap.6 == "" {
+                v.store.chat_ui.host_search_applied_for.set("")
+                dval
+              } else {
+                let (hs_applied, _, _) = pv_clp_page_info(dval)
+                if hs_applied {
+                  v.store.chat_ui.host_search_applied_for.set(snap.6)
+                  dval
+                } else {
+                  if pv_chat_list_is_v1alpha2(v) {
+                    match pv_host_search_fallback(src, snap.10, snap.11, snap.9, snap.6, snap.8) {
+                      Some(synth) => {
+                        v.store.chat_ui.host_search_applied_for.set(snap.6)
+                        synth
+                      }
+                      Option::None => {
+                        v.store.chat_ui.host_search_applied_for.set("")
+                        dval
+                      }
+                    }
+                  } else {
+                    v.store.chat_ui.host_search_applied_for.set("")
+                    dval
+                  }
+                }
+              }
+              match plugin_view_push_data(v, eff_dval, snap.2, snap.3, snap.2 < 720) {
                 Ok(_) => ()
                 Err(msg) => plugin_view_fail_data(v, msg)
               }
@@ -653,6 +769,14 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
         }
       })
       sf::style_node(root, fn() { viz_root_col() }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+      root.on_key(fn(k) {
+        if v.slot == "chat_list" {
+          viz_chat_handle_key(root, v.store, viz_plugin_hears(), k)
+        } else {
+          false
+        }
+      })
+      |> ignore
       if embed is Some(_) {
         root.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
       }
@@ -734,6 +858,7 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
           }
         }
       }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+      viz_render_chat_overlays(root, v.store, viz_plugin_hears(), Option::None)
     }, loc="src/sfbase/plugin_view_node.pion@stillfail")
     |> ignore
   }, loc="src/sfbase/plugin_view_node.pion@stillfail")
@@ -766,12 +891,22 @@ fn plugin_page_node(parent : view::View, v : PluginView, over : Bool, back : Opt
     }, loc="src/sfbase/plugin_view_node.pion@stillfail")
     |> ignore
   }
+  if !over {
+    viz_render_host_search_bar(parent, v.store)
+  }
   parent.pick(fn() { if over { v.pages.over_said.get() } else { v.pages.base_said.get() } }, fn(b, _) {
     let pg = if over { v.pages.over } else { v.pages.base }
+    if !over {
+      v.store.chat_ui.popovers.clear()
+      v.store.chat_ui.kb_can_new = false
+    }
     sf::style_node(b, fn() { if pg.list { viz_root_col().then(ui::style(max_w=.Fixed(sf::desk_column_most))) } else { viz_root_col() } }, loc="src/sfbase/plugin_view_node.pion@stillfail")
     viz_render_node(b, v.store, viz_plugin_hears(), pg.root, v.key + (if over { "/over" } else { "" }), 0)
     if pg.cut {
       viz_not_all(b)
+    }
+    if !over {
+      v.store.chat_ui.popover_ver.set(v.store.chat_ui.popover_ver.untracked() + 1)
     }
   }, loc="src/sfbase/plugin_view_node.pion@stillfail")
 }

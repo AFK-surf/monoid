@@ -487,6 +487,13 @@ pub fn apply_connect_config_patch(
       continue
     }
     if base_codec::json_get(item,"hubTransfer").is_some() { return Err("Finish or cancel this connector's Hub move first") }
+    match base_codec::json_get(patch, "kind") {
+      Some(Str(k)) if k.trim() != "" => {
+        let old_k = { let s = j_str(item, "kind").trim(); if s == "" { "slack" } else { s } }
+        if k.trim() != old_k { return Err("kind cannot be changed on an existing connect") }
+      }
+      _ => ()
+    }
     found = true
     let fs = match item { Obj(pairs) => pairs; _ => [] }
     match base_codec::json_get(patch, "enabled") {
@@ -1050,7 +1057,8 @@ pub fn build_connects_overview(
       ("enabled", base_codec::json_bool(cfg.enabled)),
       ("kind", base_codec::json_str(cfg.kind)),
       // (as api/overview.ts says it: a connect that names no way is multi-session, whatever its socket runs as here,
-      // and waits for an @ there; every connect has Slack's tokens for the pages, masked, empty for another kind's)
+      // and waits for an @ there; every connect keeps Slack's masked tokens object, empty for other kinds,
+      // because shared/shapes/connect.ts `Connect.slack` still requires the field across client versions)
       ("mode", base_codec::json_str(shown_mode)),
       ("requireMention", base_codec::json_bool(shown_mode == "multi-session" || cfg.require_mention)),
       ("bind", cfg.bind_json),
@@ -1476,7 +1484,7 @@ pub fn normalize_group_code(raw : String) -> Option[String] {
 }
 
 // Refresh Slack bot identity (team, botName, botImage) in config.json on connect/reconnect, as Node's slack/index.ts `seen`.
-fn sync_slack_identity(w : World, stop : host_runtime::CancelToken, data : String, id : String, base : String, bot_token : String, team_id : String, team_name : String, bot_uid : String, auth_user : String, on_change : host_runtime::BoundedChan[Bool]) -> Unit {
+pub fn sync_slack_identity(w : World, stop : host_runtime::CancelToken, data : String, id : String, base : String, bot_token : String, team_id : String, team_name : String, bot_uid : String, auth_user : String, on_change : host_runtime::BoundedChan[Bool]) -> Unit {
   if team_id == "" { return }
   let mut shown = ""
   let mut image = ""

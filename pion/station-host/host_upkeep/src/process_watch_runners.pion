@@ -5,6 +5,7 @@ import "station_sys"
 // A runner records the child it started. For launch-socket this is the client of the spawn service.
 struct LiveRunner {
   runner : Int
+  started_at : Int64
   pid : Int
   id : String
   program : String
@@ -12,27 +13,91 @@ struct LiveRunner {
 }
 
 fn live_runner_of(j : base_codec::Json) -> LiveRunner {
+  let (runner, started_at) = runner_identity(j).unwrap_or((0, 0L))
   let launch = match base_codec::json_get(j, "args") {
     Some(Arr(args)) if args.length() > 0 => args[0] is Str("launch-socket")
     _ => false
   }
   LiveRunner::{
-    runner: station_common::json_int_field(j, "runner").unwrap_or(0),
-    pid: station_common::json_int_field(j, "pid").unwrap_or(0),
+    runner: runner,
+    started_at: started_at,
+    pid: match station_common::json_strict_int64_field(j, "pid") {
+      Some(pid) if pid > 1L && pid <= 2147483647L => pid.to_int()
+      _ => 0
+    },
     id: station_common::json_str_field(j, "id").unwrap_or(""),
     program: station_common::json_str_field(j, "program").unwrap_or(""),
     is_launch_socket: launch,
   }
 }
 
-fn read_live_runners(w : World, data : String) -> Array[LiveRunner] {
+// The runner records startedAt between its own start and the child's. Allow for the clock
+// resolution and launch delay as in hu_runner_stop and hu_orphan_end (runner_proc.c).
+let RUNNER_CLOCK_SLACK_MS : Int64 = 1000L
+
+// Cache a PID only for one sample. Signals after a grace period must read it again.
+fn sampled_starts(read : (Int) -> Option[Int64]) -> (Int) -> Option[Int64] {
+  let starts : Map[Int, Option[Int64]] = Map::new()
+  fn(pid : Int) -> Option[Int64] {
+    match starts.get(pid) {
+      Some(at) => at
+      None => {
+        let at = read(pid)
+        starts.set(pid, at)
+        at
+      }
+    }
+  }
+}
+
+// For live Windows trees keep the same one-second allowance as the runner record.
+// A smaller difference alone cannot rule out a clock adjustment during launch.
+fn child_predates_parent(parent : Option[Int64], child : Option[Int64]) -> Bool {
+  match (parent, child) {
+    (Some(p), Some(c)) => p - c > RUNNER_CLOCK_SLACK_MS
+    _ => false
+  }
+}
+
+fn runner_times_match(lr : LiveRunner, start_ms : (Int) -> Option[Int64]) -> Bool {
+  let parent = start_ms(lr.runner)
+  let child = start_ms(lr.pid)
+  if lr.started_at > 0L {
+    if let Some(at) = parent {
+      // The runner may have waited before it started this child.
+      if at - lr.started_at > RUNNER_CLOCK_SLACK_MS { return false }
+    }
+    if let Some(at) = child {
+      if lr.started_at - at > RUNNER_CLOCK_SLACK_MS || at - lr.started_at > RUNNER_STARTED_SLACK_MS { return false }
+    }
+  }
+  !child_predates_parent(parent, child)
+}
+
+fn read_live_runners(
+  w : World,
+  data : String,
+  table : Array[WatchedProc],
+  start_ms : (Int) -> Option[Int64],
+  over : (String, String, Int) -> Bool = fn(dir : String, id : String, pid : Int) -> Bool {
+    station_sys::proc_kill(pid, station_sys::SIG_PROBE, false) != 0 || runner_pid_over(dir, id, pid)
+  },
+  windows : Bool = station_sys::os_name() == "win32",
+) -> Array[LiveRunner] {
   let out : Array[LiveRunner] = []
   let dir = data + "/run/runners"
+  let parents : Map[Int, Int] = Map::new()
+  for p in table { parents.set(p.pid, p.ppid) }
   for name in station_sys::read_dir(dir).unwrap_or([]) {
     if !name.ends_with(".json") { continue }
     let text = match fs_read(w, dir + "/" + name) { Ok(t) => t; Err(_) => continue }
     let lr = match base_codec::json_parse(text) { Ok(j) => live_runner_of(j); Err(_) => continue }
-    if lr.runner <= 0 || station_sys::proc_kill(lr.runner, 0, false) != 0 || process_over(lr.runner) { continue }
+    // For launch-socket this check applies to the direct client. The pipe identifies the
+    // agent in the service's tree separately. A PTY or wrapper is also a direct child.
+    if lr.runner <= 1 || lr.pid <= 1 || lr.pid == lr.runner || parents.get(lr.pid) != Some(lr.runner) { continue }
+    // Unix checks the runner arguments and the live parent. Linux reconstructs
+    // wall time from boot time, which can shift after the runner wrote startedAt.
+    if over(dir, lr.id, lr.runner) || (windows && !runner_times_match(lr, start_ms)) { continue }
     out.push(lr)
   }
   out

@@ -4,6 +4,7 @@
 // written, told or asked in between, and nothing may be left open or marked in the database.
 
 import "base_codec"
+import "core_bus"
 import "prop"
 import "protocol"
 import "sql"
@@ -19,9 +20,9 @@ fn FcSide::wait_word(self : FcSide, on : Bool) -> Unit {
 fn FcSide::list(self : FcSide, keys : Option[Array[(String, String)]]) -> String {
   let params = [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))]
   match self.core.answer_chats_topic(0L, protocol::Topic::{ name: "chats", params }, self.core.own_topic_host(), window=Some(self.window), changed_keys=keys) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
     Some(protocol::CoreEvent::Err(_, e)) => "error: " + e.message
-    _ => "no list"
+    _ => panic("chats give way: no list")
   }
 }
 
@@ -195,13 +196,17 @@ test "chats give way: over random steps, the list is the one never stopped (seed
 
 /// Every place a making of the list after `then` stops at, one after another, each on a core as it was before it: what is
 /// made after is the list never stopped. How many places there were.
-fn cgw_every(name : String, before : Array[FcCmd], then : FcCmd, in_sql : Bool, cold : Bool) -> Int {
+fn cgw_every(name : String, before : Array[FcCmd], then : FcCmd, in_sql : Bool, cold : Bool, dirty_overlay~ : Option[String] = None) -> Int {
   let ready = fn() -> FcSide {
     let s = fc_side(false)
     for c in before { s.step(c) }
     let _ = s.list(None)
     let _ = s.drained()
     s.step(then)
+    match dirty_overlay {
+      Some(st) => s.core.rows_memo.invalidate_overlay(st)
+      None => ()
+    }
     if cold { s.core.rows_memo = views::RowsMemo::new(); s.core.chats_windows.forget_made() }
     s
   }
@@ -230,8 +235,13 @@ test "chats give way: stopped at each place it looks, a row told" {
 }
 
 test "chats give way: stopped at each place it looks, a pin that reads its counts again" {
-  let nplaces = cgw_every("a pin", [FcCmd::Window(8), FcCmd::Fold(8)], FcCmd::Act(1, 6, 1), false, false)
+  let nplaces = cgw_every("a pin", [FcCmd::Window(8), FcCmd::Fold(8)], FcCmd::Act(1, 6, 1), false, false, dirty_overlay=Some(pa_station(1)))
   cgw_must(nplaces > 10, "places: " + nplaces.to_string())
+}
+
+test "chats give way: stopped at each place it looks, a warm pin hit" {
+  let nplaces = cgw_every("a warm pin", [FcCmd::Window(8), FcCmd::Fold(8)], FcCmd::Act(1, 6, 1), false, false)
+  cgw_must(nplaces > 0, "warm pin places: " + nplaces.to_string())
 }
 
 test "chats give way: stopped at each place it looks, nothing held" {

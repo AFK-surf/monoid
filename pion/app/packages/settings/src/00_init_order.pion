@@ -267,6 +267,7 @@ let fx : SettingsFixture = SettingsFixture::{
   ours_off: false,
   summary: false,
   many_profiles: false,
+  plugin_made: false,
 }
 
 // origin: fixture.mbt:569:1:34:34
@@ -350,6 +351,9 @@ let fx_long_name : signals::Ref[Bool] = signals::ref_new(false)
 
 /// Accounts turned off in each way, beside those in use (settings-profiles-states).
 let fx_profile_states : signals::Ref[Bool] = signals::ref_new(false)
+
+/// All four account status tiers side by side in the Accounts place (place-profiles-tiers).
+let fx_profile_tiers : signals::Ref[Bool] = signals::ref_new(false)
 
 /// A single-workspace station's machine login withheld from `ws1` (`settings-profile-machine-off`).
 let fx_profile_machine_off : signals::Ref[Bool] = signals::ref_new(false)
@@ -1792,14 +1796,12 @@ let vault_hero_body_room : (Double, Double, Double, Double) = (0.0, 6.0, 0.0, 0.
 let vault_hero_note_room : (Double, Double, Double, Double) = (0.0, 4.0, 0.0, 0.0)
 
 ///|
-/// In Comma's look, a field's words as far in its frame as the card's words are past its foot (16 for the head's
-/// padding, less the tray's 8): the placeholder on the words' rail.
+/// In Comma's look, how far a field's words are in from its frame, which begins and ends where the card's words do.
 let vault_comma_field_in : Double = 8.0
 
 ///|
 /// In Comma's look, how far apart a card's field and its answer are, along their line and from one line to the next:
-/// as far as the tray is in from the card's foot (sf::corner_inset), so the field, the answer and the card's foot keep
-/// one measure and read as one group.
+/// less than the card's own margin, so the two read as one group.
 let vault_comma_zone_gap : Double = 8.0
 
 ///|
@@ -1921,6 +1923,21 @@ pub let workspaces_view_read : signals::Ref[(Option[codec::Json]) -> Option[core
 
 /// A workspace's station rows (`stations`), read typed from native bus or JSON wire/fixture.
 pub let stations_view_read : signals::Ref[(Option[codec::Json]) -> Option[ImmArray[core_bus::TypedStationRow]]] = signals::ref_new(fn(_) { Option::None })
+
+/// A station's screens (`screens`), read typed from native bus or JSON wire/fixture.
+pub let screens_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedScreensView]] = signals::ref_new(fn(_) { Option::None })
+
+/// Existing typed `screens` view without JSON parsing (native `view_mark` or `last_said` only).
+pub let screens_typed_only : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedScreensView]] = signals::ref_new(fn(_) { Option::None })
+
+/// A station's logins (`machineLogins`), read typed from native bus or JSON wire/fixture.
+pub let machine_logins_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedMachineLoginsView]] = signals::ref_new(fn(_) { Option::None })
+
+/// A station's agents' memory (`memory`), read typed from native bus or JSON wire/fixture.
+pub let memory_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedStationMemory]] = signals::ref_new(fn(_) { Option::None })
+
+/// One workspace's detail view (`workspace`), read typed from native bus or JSON wire/fixture.
+pub let workspace_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedWorkspaceView]] = signals::ref_new(fn(_) { Option::None })
 
 /// Stations that could be added to a workspace (`joinable`), read so too (sensitive).
 pub let joinable_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedJoinableView]] = signals::ref_new(fn(_) { Option::None })

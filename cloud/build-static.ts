@@ -46,6 +46,9 @@ if (pack) {
   const release = process.env.STILLFAIL_WEB_SPLIT_BETA !== undefined;
   if (release || existsSync(join(dir, "mbui"))) {
     const { betaSplit, checkWebWasm } = await import("../web/build-assets.ts");
-    checkWebWasm(dir, release ? betaSplit() : undefined, release ? process.env.GITHUB_SHA : undefined);
+    checkWebWasm(dir, release ? betaSplit() : undefined, release ? process.env.GITHUB_SHA : undefined, (budget) => {
+      for (const line of budget.lines) console.log(line);
+      for (const warning of budget.warnings) console.log(`::warning::${warning}`);
+    });
   }
 }

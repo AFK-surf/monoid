@@ -24,6 +24,7 @@ extern "C" {
 #define STQ_RESERVED_PRIMARY_DBS 64u
 #define STQ_MAX_DERIVED_DBS      64u
 #define STQ_OPEN_DERIVED         0x40000000
+#define STQ_ERR_DERIVED_POOL_LIMIT 1007
 
 int32_t stq_file_id(const char *path, int64_t *out_dev, int64_t *out_ino);
 int32_t stq_file_stamp(const char *path, int64_t *out_w0, int64_t *out_w1, int64_t *out_w2, int64_t *out_w3);
@@ -47,6 +48,8 @@ int32_t stq_exec(int64_t db, const char *sql);
 int32_t stq_changes(int64_t db);
 int64_t stq_total_changes(int64_t db);
 int32_t stq_autocommit(int64_t db);
+int32_t stq_extended_errcode(int64_t db);
+int32_t stq_main_write_txn(int64_t db);
 // Every page of `src`'s main database copied over `dst`'s in one step (`sqlite3_backup_*`, step -1): 0 once whole, else
 // SQLite's code (`dst`'s errmsg says why; nothing of `dst` changed). Neither may have a transaction open, and no other
 // thread may use either meanwhile (the single-owner contract, for both handles).

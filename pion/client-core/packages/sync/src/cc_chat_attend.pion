@@ -227,7 +227,7 @@ fn ClientCore::focus_session_thread_map(self : ClientCore) -> Map[String, Option
   match self.read_recovery.focus_session_cache {
     Some((g, m)) if g.is_current(self.db) => m
     _ => {
-      let g = store::DbGuard::new(["chat", "thread", "chat_agent", "session", "session_detail"], require_trusted=false)
+      let g = store::DbGuard::new(["chat", "thread", "chat_agent", "session", "session_detail", "thread_member"], require_trusted=false)
       let _ = g.settle(self.db)
       let m : Map[String, Option[Int64]] = Map::new()
       self.read_recovery.focus_session_cache = Some((g, m))
@@ -248,56 +248,35 @@ fn ClientCore::focus_window_matches_chat(
   match f.chat {
     Some(c) => {
       let c_canon_raw = self.membership.canonicalize(c.station, fallback_ws=self.workspace)
-      let (c_canon, c_thread_norm, c_sess_norm) = match c.session {
-        Some(cs) if cs.starts_with("new:") => match self.resolve_pending_station(c_canon_raw, cs) { Some(s) => (s, c.thread, c.session); None => return false }
-        _ => {
-          let same_st = c.station == station || c_canon_raw == canon
-          match c.thread {
-            Some(ct) if same_st && ct != thread => return false
-            Some(ct) if same_st && ct == thread && (session.is_none() || c.session == session) => (c_canon_raw, c.thread, c.session)
-            _ => {
-              let (rs, rth, rse) = self.resolve_moved_chat_target_i64(c_canon_raw, c.thread, c.session)
-              (self.membership.canonicalize(rs, fallback_ws=self.workspace), rth, rse)
-            }
-          }
+      let st_map = match session_threads {
+        Some(cache) => cache
+        None => self.focus_session_thread_map()
+      }
+      let is_new = match c.session {
+        Some(cs) if cs.starts_with("new:") => true
+        _ => false
+      }
+      let rw = ResolvedFocusWindow::{
+        win: f,
+        chat: c,
+        c_canon_raw,
+        is_new,
+        skip: false,
+        moved_done: false,
+        eff_canon: c_canon_raw,
+        eff_thread: c.thread,
+        eff_sess: c.session,
+        sess_th_done: false,
+        sess_th: None,
+      }
+      if is_new {
+        let cs = c.session.unwrap_or("")
+        match self.resolve_pending_station(c_canon_raw, cs) {
+          Some(s) => { rw.moved_done = true; rw.eff_canon = s }
+          None => return false
         }
       }
-      let eff_canon = c_canon
-      if c.station == station || eff_canon == canon {
-        // R18b P1-2 / R21 P1-3: when normalized `thread` is explicitly present, compare exact Int64 and never fall back to session equality.
-        if let Some(ct) = c_thread_norm {
-          return ct == thread
-        }
-        match c_sess_norm {
-          Some(cs) if cs.starts_with("new:") => {
-            if present::attend_is(c, c.station, Some(thread), session) || (eff_canon == canon && c.session == session && c.session.is_some()) {
-              return true
-            }
-            match self.local_outbox.pending_of(cs) {
-              Some(op) => match op.made {
-                Some((_, mth)) => mth.to_int64() == thread && self.membership.canonicalize(op.station, fallback_ws=self.workspace) == eff_canon
-                None => false
-              }
-              None => match self.resolve_made_pending_session(eff_canon, cs) {
-                Some((_, mth)) => mth.to_int64() == thread
-                None => false
-              }
-            }
-          }
-          // R19 P1-6: for session-only focus (`c.thread == None`), resolve `cs` losslessly as `Int64` FIRST
-          // and never fall back to `c.session == session` across threads.
-          Some(cs) if cs.length() > 0 => {
-            let resolved = match session_threads {
-              Some(cache) => self.lookup_thread_for_session_cached(cache, c_canon, cs)
-              None => self.lookup_thread_for_session_cached(self.focus_session_thread_map(), c_canon, cs)
-            }
-            resolved == Some(thread)
-          }
-          _ => present::attend_is(c, c.station, Some(thread), session)
-        }
-      } else {
-        false
-      }
+      self.focus_resolved_window_matches_chat(rw, station, canon, thread, session, st_map)
     }
     None => false
   }
@@ -471,15 +450,41 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
       None => ()
     }
   }
+  if self.chat_open_sync.slots.length() == 0 && !(explicit_focused_true && self.read_recovery.attend_failed.length() > 0) {
+    return
+  }
+  let ks = self.chat_open_sync.slots.keys()
+  let open_slot_stations : Map[String, Bool] = Map::new()
+  let slot_canons : Array[String] = []
+  for i in 0..<ks.length() {
+    match self.chat_open_sync.slots.get(ks[i]) {
+      Some(slot) => {
+        let sc = self.membership.canonicalize(slot.station, fallback_ws=self.workspace)
+        open_slot_stations.set(sc, true)
+        slot_canons.push(sc)
+      }
+      None => slot_canons.push("")
+    }
+  }
+  let resolved_wins = self.resolve_focus_windows(session_threads, open_slot_stations=Some(open_slot_stations))
   let one_window = self.notices.windows.length() == 1 &&
   self.device_pages.focus_chats.length() == 0 && !j_bool(params, "closed")
   let single = prev_shown && self.attend_shown() && one_window
   let cleared : Array[(String, Option[Int], Option[String])] = []
-  let ks = self.chat_open_sync.slots.keys()
   for i in 0..<ks.length() {
     match self.chat_open_sync.slots.get(ks[i]) {
       Some(slot) => {
-        let (showing, visible) = self.focus_showing_chat_i64(slot.station, slot.thread, None, session_threads=Some(session_threads))
+        let slot_canon = slot_canons[i]
+        let mut showing = false
+        let mut visible = false
+        for rw in resolved_wins {
+          if self.focus_resolved_window_matches_chat(rw, slot.station, slot_canon, slot.thread, None, session_threads) {
+            showing = true
+            if rw.win.visible {
+              visible = true
+            }
+          }
+        }
         // Capture this before clearing the old visit. Only the runtime can check what it last sent.
         let prev_visit_top = slot.visit_top
         let patch_base = slot.view_rendered && !slot.view_had_future_unread && slot.live_seqs.length() == 0
@@ -581,34 +586,76 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
   }
   // Re-check due auto-read strictly against the rendered `ChatView` (`slot.view_shown_newest` & `slot.view_short`),
   // NEVER against unrendered DB `chat_latest` (`P1-3`).
-  let front_chats = self.focus_front_chats()
-  for i in 0..<front_chats.length() {
-    let ac = front_chats[i]
-    let raw_st_c = self.membership.canonicalize(ac.station, fallback_ws=self.workspace)
-    let st_c = match ac.session {
-      Some(sk) if sk.starts_with("new:") => match self.resolve_pending_station(raw_st_c, sk) { Some(s) => s; None => continue }
-      _ => raw_st_c
+  for rw in resolved_wins {
+    if !rw.win.visible || !rw.win.focused {
+      continue
     }
-    let resolved_th : Option[Int64] = match ac.thread {
-      Some(th_i64) => Some(th_i64)
-      None => match ac.session {
-        Some(sk) if sk.starts_with("new:") => match self.local_outbox.pending_of(sk) {
-          Some(op) if self.membership.canonicalize(op.station, fallback_ws=self.workspace) == st_c => match op.made { Some((_, mth)) => Some(mth.to_int64()); None => None }
-          None => match self.resolve_made_pending_session(st_c, sk) { Some((_, mth)) => Some(mth.to_int64()); None => None }
+    let ac = rw.chat
+    let orig_st_c = if rw.is_new {
+      if rw.skip { continue } else { rw.eff_canon }
+    } else {
+      rw.c_canon_raw
+    }
+    let (eff_st, eff_th, eff_sess) : (String, Option[Int64], Option[String]) = if rw.is_new {
+      if !open_slot_stations.contains(orig_st_c) && !(explicit_focused_true && self.read_recovery.attend_failed.length() > 0) {
+        continue
+      }
+      let th_new = match ac.thread {
+        Some(th_i64) => Some(th_i64)
+        None => match ac.session {
+          Some(sk) if sk.starts_with("new:") => match self.local_outbox.pending_of(sk) {
+            Some(op) if self.membership.canonicalize(op.station, fallback_ws=self.workspace) == orig_st_c => match op.made { Some((_, mth)) => Some(mth.to_int64()); None => None }
+            None => match self.resolve_made_pending_session(orig_st_c, sk) { Some((_, mth)) => Some(mth.to_int64()); None => None }
+            _ => None
+          }
           _ => None
         }
-        Some(sk) if sk.length() > 0 => self.lookup_thread_for_session_cached(session_threads, st_c, sk)
-        _ => None
       }
+      (orig_st_c, th_new, ac.session)
+    } else {
+      let (rs, rth, rse) = if rw.moved_done {
+        (rw.eff_canon, rw.eff_thread, rw.eff_sess)
+      } else {
+        let (raw_rs, raw_rth, raw_rse) = self.resolve_moved_chat_target_i64(orig_st_c, ac.thread, ac.session, session_threads=Some(session_threads))
+        let ec = self.membership.canonicalize(raw_rs, fallback_ws=self.workspace)
+        rw.moved_done = true
+        rw.eff_canon = ec
+        rw.eff_thread = raw_rth
+        rw.eff_sess = raw_rse
+        (ec, raw_rth, raw_rse)
+      }
+      if !open_slot_stations.contains(rs) && !(explicit_focused_true && self.read_recovery.attend_failed.length() > 0) {
+        continue
+      }
+      let th_final : Option[Int64] = match rth {
+        Some(t) => Some(t)
+        None => match rse {
+          Some(sk) if sk.length() > 0 => if rw.sess_th_done {
+            rw.sess_th
+          } else {
+            let found = self.lookup_thread_for_session_cached(session_threads, rs, sk)
+            rw.sess_th_done = true
+            rw.sess_th = found
+            found
+          }
+          _ => None
+        }
+      }
+      (rs, th_final, rse)
     }
-    match resolved_th {
+    match eff_th {
       Some(th) => {
         if explicit_focused_true {
-          self.clear_attend_failed_thread_i64(st_c, th)
+          self.clear_attend_failed_thread_i64(eff_st, th)
+          if eff_st != orig_st_c {
+            if let Some(old_th) = ac.thread {
+              self.clear_attend_failed_thread_i64(orig_st_c, old_th)
+            }
+          }
         }
-        match self.chat_open_sync.slots.get(cos_slot_key_i64(st_c, th)) {
+        match self.chat_open_sync.slots.get(cos_slot_key_i64(eff_st, th)) {
           Some(slot) if slot.view_rendered => {
-            self.attend_check_due_read_i64(st_c, th, ac.session, slot.view_shown_newest, slot.view_short, slot.view_tail, defer_marks_push=defer_marks_push, session_threads=Some(session_threads))
+            self.attend_check_due_read_i64(eff_st, th, eff_sess, slot.view_shown_newest, slot.view_short, slot.view_tail, defer_marks_push=defer_marks_push, session_threads=Some(session_threads))
           }
           _ => ()
         }
@@ -927,14 +974,27 @@ fn ClientCore::project_i64_chat_in_view(
   let raw_read_c : Array[Option[Int64]] = []
   let mut suppress_chat_id_w = false
   let explicit_meta_w : Option[base_codec::Json] = match chat_id {
-    Some(cid) if cid.length() > 0 => match store::rows_typed(
-      self.db,
-      "SELECT json FROM chat WHERE station = ?1 AND id = ?2 AND thread = ?3 LIMIT 1",
-      [sql::SqlParam::Text(dst), sql::SqlParam::Text(cid), sql::SqlParam::Int64(dth)],
-      fn(r : sql::SqlRow) -> String { r.col_text(0) },
-    ) {
-      sql::SqlResult::Ok(rs) if rs.length() == 1 => match base_codec::json_parse(rs[0]) { base_codec::JsonParseResult::Ok(j) => Some(j); _ => None }
-      _ => None
+    Some(cid) if cid.length() > 0 => {
+      let hit_0 = store::row_typed(
+        self.db,
+        "SELECT json FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 AND thread = ?3 LIMIT 1",
+        [sql::SqlParam::Text(dst), sql::SqlParam::Text(cid), sql::SqlParam::Int64(dth)],
+        fn(r : sql::SqlRow) -> String { r.col_text(0) },
+      )
+      let hit = match hit_0 {
+        sql::SqlResult::Ok(Some(s)) => sql::SqlResult::Ok(Some(s))
+        sql::SqlResult::Ok(None) => store::row_typed(
+          self.db,
+          "SELECT json FROM chat WHERE station = ?1 AND archived = 1 AND id = ?2 AND thread = ?3 LIMIT 1",
+          [sql::SqlParam::Text(dst), sql::SqlParam::Text(cid), sql::SqlParam::Int64(dth)],
+          fn(r : sql::SqlRow) -> String { r.col_text(0) },
+        )
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      }
+      match hit {
+        sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) { base_codec::JsonParseResult::Ok(j) => Some(j); _ => None }
+        _ => None
+      }
     }
     _ => None
   }

@@ -420,7 +420,18 @@ fn ClientCore::call_git_identity(self : ClientCore, id : Int64, call_name : Stri
     }
     _ =>
     match self.gi_refused(ws, false) {
-      Ok(_) => Ok(self.gi_retry(ws))
+      Ok(_) => {
+        let mut dirty = false
+        let reached : Array[String] = []
+        for id in self.gi_station_ids(ws) {
+          let address = ws + "/" + id
+          if self.gi_error(address, "") { dirty = true }
+          if self.gi_reached(address) { reached.push(address) }
+        }
+        if dirty { self.gi_touch() }
+        for address in reached { self.gi_enqueue(address) }
+        Ok(self.git_identity.seq)
+      }
       Err(e) => Err(e)
     }
   }
@@ -447,28 +458,6 @@ fn ClientCore::gi_begin(self : ClientCore, ws : String, sub : String, kind : Str
     if self.gi_reached(address) {
       self.gi_enqueue(address)
     }
-  }
-  self.git_identity.seq
-}
-
-/// `retry`: every station of the workspace reached carried again, those from before too, their errors let go of.
-fn ClientCore::gi_retry(self : ClientCore, ws : String) -> Int {
-  let mut dirty = false
-  let reached : Array[String] = []
-  for id in self.gi_station_ids(ws) {
-    let address = ws + "/" + id
-    if self.gi_error(address, "") {
-      dirty = true
-    }
-    if self.gi_reached(address) {
-      reached.push(address)
-    }
-  }
-  if dirty {
-    self.gi_touch()
-  }
-  for address in reached {
-    self.gi_enqueue(address)
   }
   self.git_identity.seq
 }

@@ -61,7 +61,7 @@ fn new_handoff_move_reserve_token() -> Int64 {
     let v = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { 0 }
     acc = (acc * 16L) + v.to_int64()
   }
-  if acc <= 0L { acc = (clock_monotonic_us() & 0x00ff_ffff_ffff_ffffL) + 1L }
+  if acc <= 1L { acc = (clock_monotonic_us() & 0x00ff_ffff_ffff_ffffL) + 2L }
   -acc
 }
 
@@ -317,7 +317,7 @@ fn handle_member_handoff_move(
 
 /// Actor-thread atomic readiness check + reservation using caller-chosen `tok` BEFORE stopping any job.
 fn check_handoff_move_ready_reply(w : World, db : sql_db::Db, owner : TurnOwner, key : String, expected_ws : String, tok : Int64, expected_active_jobs~ : Option[ExpectedActiveJobs] = None, jobs~ : Option[station_jobs::JobManager] = None) -> host_http::Reply {
-  if tok == 0L { return unmoved_refused("invalid reservation token") }
+  if tok > -2L { return unmoved_refused("invalid reservation token") }
   if owner.active.contains(key) || owner.failover.handoff_in_flight.contains(key) || owner.rooms.is_exclusive(key) || owner.rooms.held(key) || owner.rooms.writing(key) {
     return unmoved_refused("session is busy or already moving")
   }
@@ -437,7 +437,7 @@ fn run_handoff_move_post_and_jobs(
     if acked && persisted {
       match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
         Ok(db) => {
-          let _ = db.run("UPDATE left_job_notices SET acked_at = ?1 WHERE id = ?2 AND acked_at IS NULL", [sql_db::int64_to_json(clock_now_ms(w)), base_codec::json_str(full_id)])
+          match db.run("UPDATE left_job_notices SET acked_at = ?1 WHERE id = ?2 AND acked_at IS NULL", [sql_db::int64_to_json(clock_now_ms(w)), base_codec::json_str(full_id)]) { Ok(n) if n > 0 => note_left_job_store_changed(); _ => () }
           db.close()
         }
         Err(_) => ()

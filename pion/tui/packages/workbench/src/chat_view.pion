@@ -188,7 +188,16 @@ fn Workbench::rebuild_transcript(self : Workbench, width : Int) -> Unit {
     } else if !resolved && message_kind == "text" {
       self.push_line("!  " + tui_words::tr("tui.ui.chat.inputCardHint"), widgets::style(theme.warning_amber, -1, 0), i)
       self.push_card_header(message, muted, i, width)
-    } else if !resolved && message_kind != "" { self.push_line(if message_kind == "login" { "↗  " + tui_words::tr("tui.ui.chat.loginCardHint") } else { "!  " + tui_words::tr("tui.ui.chat.inputCardHint") }, widgets::style(theme.warning_amber, -1, 0), i) }
+    } else if !resolved && message_kind != "" {
+      if message_kind == "login" {
+        self.push_line("↗  " + tui_words::tr("tui.ui.chat.loginCardHint"), widgets::style(theme.warning_amber, -1, 0), i)
+      } else if special_card(field(message, "card")) != "" {
+        self.push_line("!  " + tui_words::tr("tui.ui.chat.inputCardHint"), widgets::style(theme.warning_amber, -1, 0), i)
+      } else {
+        self.push_line("!  " + tui_words::tr("tui.ui.chat.unsupportedCardHint"), widgets::style(theme.warning_amber, -1, 0), i)
+        self.push_card_header(message, muted, i, width)
+      }
+    }
     self.push_line("", text_ink, i)
   }
   let outbox = list(self.chat, "outbox")

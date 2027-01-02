@@ -1,0 +1,401 @@
+// Native device runner for full-duplex voice calls (`sync::VoiceHost`).
+//
+// Manages at most one active call at a time (starting a new call cleanly stops any previous one and notifies its owner
+// with `on_ended("superseded")`), tracks pending `open_k` requests by `(account, workspace, seq)` so cancelled/stale
+// opens never stop an unrelated active call, buffers synchronous startup WS frames/drops before `start` returns,
+// reads Gemini API keys with automatic fallback to `monoid.stt.gemini`, and accepts a pluggable `VoiceWebrtcPort`.
+
+import "base_codec"
+import "shell"
+import "sync"
+
+struct VoiceDeviceRun {
+  session_id : String
+  engine : VoiceEngine
+  cancel : () -> Unit
+  on_ended : (String) -> Unit
+}
+
+struct VoiceDevicePending {
+  seq : Int64
+  account : String
+  ws : String
+  cancel : () -> Unit
+}
+
+enum VoiceEarlyEvent {
+  Frame(Int64, String, Bool)
+  Dropped(Int64)
+}
+
+struct VoiceDeviceEarly {
+  ready : Array[Bool]
+  events : Array[VoiceEarlyEvent]
+}
+
+struct VoiceDevice {
+  sh : shell::Shell
+  store : SttSecretStore
+  mut webrtc : Option[sync::VoiceWebrtcPort]
+  mut active : Option[VoiceDeviceRun]
+  pending : Map[Int64, VoiceDevicePending]
+  mut op_seq : Int64
+}
+
+fn voice_secret_name(account : String, provider : String, key : String) -> String {
+  stt_device_secret_name(account, sync::stt_builtin_station, "monoid.voice." + provider, key)
+}
+
+fn voice_gemini_stt_fallback_name(account : String) -> String {
+  stt_device_secret_name(account, sync::stt_builtin_station, "monoid.stt.gemini", "api_key")
+}
+
+fn voice_device_id(sh : shell::Shell) -> String {
+  "voice-" + base_codec::hex_encode(sh.random(12))
+}
+
+fn voice_device_stop_active(d : VoiceDevice, reason : String) -> Unit {
+  match d.active {
+    Some(r) => {
+      d.active = None
+      (r.cancel)()
+      (r.engine.stop)()
+      if reason.length() > 0 {
+        (r.on_ended)(reason)
+      }
+    }
+    None => ()
+  }
+}
+
+fn voice_device_cancel_pending(d : VoiceDevice, account : String, ws : String) -> Unit {
+  let drop_seqs : Array[Int64] = []
+  for seq in d.pending.keys() {
+    match d.pending.get(seq) {
+      Some(p) if p.account == account && (ws == "" || p.ws == ws) => drop_seqs.push(seq)
+      _ => ()
+    }
+  }
+  for seq in drop_seqs {
+    match d.pending.get(seq) {
+      Some(p) => {
+        d.pending.remove(seq)
+        (p.cancel)()
+      }
+      None => ()
+    }
+  }
+}
+
+fn voice_wrap_events(
+  d : VoiceDevice,
+  session_id : String,
+  cancel : () -> Unit,
+  startup_ready : Array[Bool],
+  startup_buf : Array[() -> Unit],
+  ev : sync::VoiceHostEvents,
+) -> sync::VoiceHostEvents {
+  let is_current = fn() -> Bool {
+    match d.active {
+      Some(r) => r.session_id == session_id
+      None => false
+    }
+  }
+  let emit = fn(go : () -> Unit) -> Unit {
+    if startup_ready[0] {
+      go()
+    } else {
+      startup_buf.push(go)
+    }
+  }
+  sync::VoiceHostEvents::{
+    on_phase: fn(p) { emit(fn() { if is_current() { (ev.on_phase)(p) } }) },
+    on_user_transcript: fn(t, fin) { emit(fn() { if is_current() { (ev.on_user_transcript)(t, fin) } }) },
+    on_assistant_transcript: fn(t, fin) { emit(fn() { if is_current() { (ev.on_assistant_transcript)(t, fin) } }) },
+    on_audio_out: fn(pcm) { emit(fn() { if is_current() { (ev.on_audio_out)(pcm) } }) },
+    on_barge_in: fn() { emit(fn() { if is_current() { (ev.on_barge_in)() } }) },
+    on_delegation: fn(did, prompt) { emit(fn() { if is_current() { (ev.on_delegation)(did, prompt) } }) },
+    on_delegation_cancelled: fn(did) { emit(fn() { if is_current() { (ev.on_delegation_cancelled)(did) } }) },
+    on_stop_agent: fn() { emit(fn() { if is_current() { (ev.on_stop_agent)() } }) },
+    on_error: fn(code, _msg) {
+      emit(fn() {
+        if is_current() {
+          d.active = None
+          cancel()
+          (ev.on_error)(code, "")
+        }
+      })
+    },
+    on_ended: fn(reason) {
+      emit(fn() {
+        if is_current() {
+          d.active = None
+          cancel()
+          (ev.on_ended)(reason)
+        }
+      })
+    },
+  }
+}
+
+fn voice_drain_startup(startup_ready : Array[Bool], startup_buf : Array[() -> Unit]) -> Unit {
+  while startup_buf.length() > 0 {
+    let batch : Array[() -> Unit] = []
+    for go in startup_buf {
+      batch.push(go)
+    }
+    startup_buf.clear()
+    for go in batch {
+      go()
+    }
+  }
+  startup_ready[0] = true
+}
+
+fn voice_device_launch(
+  d : VoiceDevice,
+  my_seq : Int64,
+  sid_box : Array[String],
+  cancel : () -> Unit,
+  early : VoiceDeviceEarly,
+  ev : sync::VoiceHostEvents,
+  start : (String, sync::VoiceHostEvents) -> VoiceEngine,
+  k : (Result[String, (String, String)]) -> Unit,
+) -> Unit {
+  if !d.pending.contains(my_seq) || d.op_seq != my_seq {
+    cancel()
+    return k(Err(("voice_superseded", "")))
+  }
+  voice_device_stop_active(d, "superseded")
+  // Re-verify after `on_ended("superseded")` re-entrancy in case this pending request was cancelled or replaced.
+  if !d.pending.contains(my_seq) || d.op_seq != my_seq {
+    cancel()
+    return k(Err(("voice_superseded", "")))
+  }
+  d.pending.remove(my_seq)
+  let session_id = voice_device_id(d.sh)
+  sid_box[0] = session_id
+  let startup_ready : Array[Bool] = [false]
+  let startup_buf : Array[() -> Unit] = []
+  let wrapped = voice_wrap_events(d, session_id, cancel, startup_ready, startup_buf, ev)
+  let engine = start(session_id, wrapped)
+  d.active = Some(VoiceDeviceRun::{ session_id, engine, cancel, on_ended: ev.on_ended })
+  early.ready[0] = true
+  // Replay any synchronous WS frames/drops emitted before `start(...)` returned in exact arrival order.
+  for item in early.events {
+    match d.active {
+      Some(r) if r.session_id == session_id =>
+      match item {
+        VoiceEarlyEvent::Frame(cid, frame, binary) => (r.engine.on_ws_frame)(cid, frame, binary)
+        VoiceEarlyEvent::Dropped(cid) => (r.engine.on_ws_dropped)(cid)
+      }
+      _ => ()
+    }
+  }
+  early.events.clear()
+  k(Ok(session_id))
+  voice_drain_startup(startup_ready, startup_buf)
+}
+
+fn voice_device_open_with(
+  d : VoiceDevice,
+  my_seq : Int64,
+  sid_box : Array[String],
+  cancel : () -> Unit,
+  early : VoiceDeviceEarly,
+  net : VoiceNet,
+  ask : sync::VoiceStartAsk,
+  ev : sync::VoiceHostEvents,
+  k : (Result[String, (String, String)]) -> Unit,
+) -> Unit {
+  if ask.provider == "codex" {
+    let webrtc = match d.webrtc {
+      Some(w) => w
+      None => {
+        d.pending.remove(my_seq)
+        cancel()
+        return k(Err(("webrtc_unsupported", "")))
+      }
+    }
+    voice_device_launch(d, my_seq, sid_box, cancel, early, ev, fn(session_id, wrapped) {
+      voice_codex_start(session_id, ask, net, webrtc, wrapped)
+    }, k)
+    return
+  }
+  if ask.provider != "gemini" {
+    d.pending.remove(my_seq)
+    cancel()
+    return k(Err(("unsupported_provider", "")))
+  }
+  let own_name = voice_secret_name(ask.account, "gemini", "api_key")
+  let fallback_name = voice_gemini_stt_fallback_name(ask.account)
+  (d.store.get_many)([own_name, fallback_name], fn(r) {
+    if !d.pending.contains(my_seq) || d.op_seq != my_seq {
+      d.pending.remove(my_seq)
+      cancel()
+      return k(Err(("voice_superseded", "")))
+    }
+    let vals = match r {
+      Ok(vs) => vs
+      Err(_) => {
+        d.pending.remove(my_seq)
+        cancel()
+        return k(Err(("secret_unavailable", "")))
+      }
+    }
+    let key_bytes = match if vals.length() > 0 { vals[0] } else { None } {
+      Some(b) if b.length() > 0 => Some(b)
+      _ => if vals.length() > 1 { vals[1] } else { None }
+    }
+    let api_key = match key_bytes {
+      Some(b) if b.length() > 0 => b.to_string()
+      _ => {
+        d.pending.remove(my_seq)
+        cancel()
+        return k(Err(("secret_unset", "")))
+      }
+    }
+    voice_device_launch(d, my_seq, sid_box, cancel, early, ev, fn(_session_id, wrapped) {
+      voice_gemini_start(ask, api_key, net, wrapped)
+    }, k)
+  })
+}
+
+fn voice_device_host_with(
+  sh : shell::Shell,
+  store : SttSecretStore,
+  webrtc : Option[sync::VoiceWebrtcPort],
+  make_net : Option[((Int64, String, Bool) -> Unit, (Int64) -> Unit) -> VoiceNet],
+) -> sync::VoiceHost {
+  let d = VoiceDevice::{ sh, store, webrtc, active: None, pending: Map::new(), op_seq: 0L }
+  let build_net = fn(
+    frame : (Int64, String, Bool) -> Unit,
+    dropped : (Int64) -> Unit,
+    alive : () -> Bool,
+  ) -> VoiceNet {
+    match make_net {
+      Some(f) => f(frame, dropped)
+      None => voice_net_of_shell(sh, frame, dropped, alive~)
+    }
+  }
+  sync::VoiceHost::{
+    open_k: fn(ask, ev, k) {
+      d.op_seq += 1L
+      let my_seq = d.op_seq
+      let sid_box : Array[String] = [""]
+      let cancelled : Array[Bool] = [false]
+      let cancel = fn() { cancelled[0] = true }
+      let early = VoiceDeviceEarly::{ ready: [false], events: [] }
+      d.pending.set(my_seq, VoiceDevicePending::{ seq: my_seq, account: ask.account, ws: ask.ws, cancel })
+      let net = build_net(fn(cid, frame, binary) {
+        if cancelled[0] { return }
+        if !early.ready[0] {
+          early.events.push(VoiceEarlyEvent::Frame(cid, frame, binary))
+          return
+        }
+        match d.active {
+          Some(r) if r.session_id == sid_box[0] => (r.engine.on_ws_frame)(cid, frame, binary)
+          _ => ()
+        }
+      }, fn(cid) {
+        if cancelled[0] { return }
+        if !early.ready[0] {
+          early.events.push(VoiceEarlyEvent::Dropped(cid))
+          return
+        }
+        match d.active {
+          Some(r) if r.session_id == sid_box[0] => (r.engine.on_ws_dropped)(cid)
+          _ => ()
+        }
+      }, fn() { !cancelled[0] })
+      voice_device_open_with(d, my_seq, sid_box, cancel, early, net, ask, ev, k)
+    },
+    cancel_pending: fn(account, ws) { voice_device_cancel_pending(d, account, ws) },
+    audio: fn(session_id, bytes, ms) {
+      match d.active {
+        Some(r) if r.session_id == session_id => (r.engine.send_audio)(bytes, ms)
+        _ => false
+      }
+    },
+    text: fn(session_id, text) {
+      match d.active {
+        Some(r) if r.session_id == session_id => (r.engine.send_text)(text)
+        _ => false
+      }
+    },
+    delegation_result: fn(session_id, did, output) {
+      match d.active {
+        Some(r) if r.session_id == session_id => (r.engine.send_delegation_result)(did, output)
+        _ => false
+      }
+    },
+    mute: fn(session_id, muted) {
+      match d.active {
+        Some(r) if r.session_id == session_id => {
+          (r.engine.mute)(muted)
+          true
+        }
+        _ => false
+      }
+    },
+    stop: fn(session_id) {
+      match d.active {
+        Some(r) if r.session_id == session_id => {
+          d.active = None
+          (r.cancel)()
+          (r.engine.stop)()
+          true
+        }
+        _ => false
+      }
+    },
+    secret_status: fn(account, provider, k) {
+      if provider != "gemini" {
+        return k(Err("unsupported"))
+      }
+      let names = [voice_secret_name(account, provider, "api_key"), voice_gemini_stt_fallback_name(account)]
+      (d.store.get_many)(names, fn(r) {
+        match r {
+          Ok(vals) => {
+            let mut found = false
+            for v in vals {
+              match v {
+                Some(b) if b.length() > 0 => found = true
+                _ => ()
+              }
+            }
+            k(Ok(found))
+          }
+          Err(_) => k(Err("secret_unavailable"))
+        }
+      })
+    },
+    set_secret: fn(account, provider, value, k) {
+      if provider != "gemini" {
+        return k(Err("unsupported"))
+      }
+      (d.store.set)(voice_secret_name(account, provider, "api_key"), value, fn(r) {
+        match r {
+          Ok(_) => k(Ok(()))
+          Err(_) => k(Err("secret_unavailable"))
+        }
+      })
+    },
+    clear_secret: fn(account, provider, k) {
+      if provider != "gemini" {
+        return k(Err("unsupported"))
+      }
+      // Only clears the voice-specific secret; never deletes the user's shared `monoid.stt.gemini` key.
+      (d.store.delete)(voice_secret_name(account, provider, "api_key"), fn(r) {
+        match r {
+          Ok(_) => k(Ok(()))
+          Err(_) => k(Err("secret_unavailable"))
+        }
+      })
+    },
+  }
+}
+
+fn voice_device_host_of(sh : shell::Shell, webrtc~ : Option[sync::VoiceWebrtcPort] = None) -> sync::VoiceHost {
+  voice_device_host_with(sh, stt_secret_store_secure(), webrtc, None)
+}

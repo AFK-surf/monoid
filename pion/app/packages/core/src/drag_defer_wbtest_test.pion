@@ -1,5 +1,7 @@
+import "base_codec"
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "signals"
 
@@ -66,7 +68,6 @@ fn dd_setup() -> (signals::Ref[Double], Array[(Int, () -> Unit)]) {
   decode_clock_override.v = Some(fn() { now.v })
   decode_fg_check.v = Option::None
   wire_moving_at.v = -1.0
-  scroll_gliding_reader.v = Option::None
   tracer.v = Option::None
   let timers : Array[(Int, () -> Unit)] = []
   set_drag_flush_scheduler(Some(fn(ms, run) { timers.push((ms, run)) }))
@@ -81,7 +82,6 @@ fn dd_teardown() -> Unit {
   decode_clock_override.v = Option::None
   decode_fg_check.v = Option::None
   wire_moving_at.v = -1.0
-  scroll_gliding_reader.v = Option::None
   tracer.v = Option::None
   receive_hook.v = Option::None
   parsed_left.v = Option::None
@@ -1125,120 +1125,452 @@ test "drag defer: live batch reads 4-slot minor faults and clears slot 3 sentine
 }
 
 ///|
-test "drag defer: finger lift while fling glides does not flush at 0ms, flushes once glide stops" {
+test "drag defer: clear_wire_moving immediately schedules 0ms flush without glide delay" {
   let (now, timers) = dd_setup()
-  let gliding = signals::ref_new(true)
-  set_scroll_gliding_reader(Some(fn() { gliding.v }))
   let s = dd_sub("chat")
   set_wire_moving()
   if !dd_deliver(dd_delta(s.id, 1)) { panic("expected message deferred during drag") }
-  // Finger lifts into a 120Hz fling: clear_wire_moving clears wire_moving_at but must NOT replace the timer with 0ms.
-  let before_timers = timers.length()
-  clear_wire_moving()
-  if wire_moving_at.v != -1.0 { panic("expected wire_moving_at cleared on lift") }
-  if timers.length() != before_timers || timers[timers.length() - 1].0 == 0 {
-    panic("expected no 0ms flush timer while gliding, got \{timers.length()} timers")
-  }
-  // Advance past wire_moving_ms while still gliding: 0 flushes across multiple glide poll ticks.
-  for _ in 0..<5 {
-    now.v = now.v + 110.0
-    dd_run(timers)
-    if s.version != 1 || !has_drag_deferred() {
-      panic("flushed prematurely while fling was gliding at t=\{now.v}")
-    }
-    if timers.length() != 1 || timers[0].0 != drag_glide_poll_ms {
-      panic("expected rescheduled poll timer of \{drag_glide_poll_ms}ms while gliding, got \{timers.length()}")
-    }
-  }
-  // New message arriving mid-fling stays deferred in order.
-  if !dd_deliver(dd_delta(s.id, 2)) { panic("expected mid-fling message deferred") }
-  if s.version != 1 { panic("mid-fling message bypassed deferral") }
-  // Fling stops: next tick flushes both deltas in order in one batch.
-  gliding.v = false
-  now.v = now.v + drag_glide_poll_ms.to_double()
-  dd_run(timers)
-  if s.version != 3 || has_drag_deferred() {
-    panic("expected flush once glide stopped, version=\{s.version}")
-  }
-  if !dd_value(s).contains("\"n\":2") {
-    panic("expected value with n=2, got " + dd_value(s))
-  }
-  dd_teardown()
-}
-
-///|
-test "drag defer: stuck gliding reader still drains fail-open at drag_defer_cap_ms" {
-  let (now, timers) = dd_setup()
-  set_scroll_gliding_reader(Some(fn() { true }))
-  let s = dd_sub("chats")
-  set_wire_moving()
-  if !dd_deliver(dd_delta(s.id, 1)) { panic("expected message deferred") }
-  clear_wire_moving()
-  // Step until cap is reached: must never starve past drag_defer_cap_ms.
-  let mut steps = 0
-  while has_drag_deferred() && steps < 250 {
-    if timers.length() == 0 { panic("missing rescheduled timer while deferred") }
-    let wait = timers[0].0
-    now.v = now.v + wait.to_double()
-    dd_run(timers)
-    steps += 1
-  }
-  if has_drag_deferred() || s.version != 2 {
-    panic("expected fail-open drain at cap, deferred=\{has_drag_deferred()} version=\{s.version}")
-  }
-  if now.v - 1000.0 > drag_defer_cap_ms + 1.0 {
-    panic("exceeded drag_defer_cap_ms: elapsed=\{now.v - 1000.0}")
-  }
-  dd_teardown()
-}
-
-///|
-test "drag defer: desktop release without gliding still schedules 0ms flush" {
-  let (now, timers) = dd_setup()
-  set_scroll_gliding_reader(Some(fn() { false }))
-  let s = dd_sub("chat")
-  set_wire_moving()
-  if !dd_deliver(dd_delta(s.id, 1)) { panic("expected message deferred") }
+  // Even immediately after finger/mouse release, clear_wire_moving must schedule 0ms flush (no 32ms glide defer).
   timers.clear()
   clear_wire_moving()
+  if wire_moving_at.v != -1.0 { panic("expected wire_moving_at cleared on release") }
   if timers.length() != 1 || timers[0].0 != 0 {
-    panic("expected immediate 0ms flush when not gliding, got \{timers.length()} timers")
+    panic("expected immediate 0ms flush on clear_wire_moving, got \{timers.length()} timers")
   }
   let _ = now
   dd_run(timers)
   if s.version != 2 || has_drag_deferred() {
-    panic("expected flushed after 0ms turn")
+    panic("expected flushed after 0ms turn, version=\{s.version}")
+  }
+  // A new message arriving after release is taken and applied immediately without scheduling a fling timer.
+  if !dd_deliver(dd_delta(s.id, 2)) { panic("expected post-release message taken by receive_said") }
+  if timers.length() != 0 || s.version != 3 || has_drag_deferred() {
+    panic("expected immediate apply after release, timers=\{timers.length()} version=\{s.version}")
   }
   dd_teardown()
 }
 
 ///|
-test "drag defer: gliding pauses remaining subscriptions during slice drain until cap" {
+fn dd_ps_setup() -> (signals::Ref[Double], Array[(Int, () -> Unit)]) {
   let (now, timers) = dd_setup()
-  let gliding = signals::ref_new(false)
-  set_scroll_gliding_reader(Some(fn() { gliding.v }))
-  let s1 = dd_sub("chat")
-  let s2 = dd_sub("chats")
+  typed_views_on.v = true
+  bus_on()
+  (now, timers)
+}
+
+///|
+fn dd_ps_teardown() -> Unit {
+  bus_off()
+  typed_views_on.v = false
+  dd_teardown()
+}
+
+///|
+fn dd_ps_chats(id : Int, tag : String, page_seq : Int64, conn~ : Int64 = 7L, auth_gen~ : Int = 2) -> String {
+  let j = "{\"days\":[{\"daysAgo\":0,\"label\":\"Today\",\"items\":[{\"id\":\"c0\",\"session\":\"c0\",\"station\":\"ws/st1\",\"stationName\":\"Mac\",\"title\":\"\{tag}\",\"unread\":false,\"agents\":[]}]}],\"stations\":[{\"station\":\"ws/st1\"}],\"more\":10}"
+  guard core_bus::view_read("chats", j) is Some(core_bus::TypedView::Chats(snap)) else { panic("bad chats fixture") }
+  core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(id.to_int64(), core_bus::TypedView::Chats(snap)), conn: Some(conn), auth_gen: Some(auth_gen), vault_gen: None, page_seq })
+}
+
+///|
+fn dd_ps_chat(id : Int, first_entry : Int, last_entry : Int, page_seq : Int64) -> String {
+  let j = "{\"title\":\"Chat\",\"me\":{},\"thread\":{\"id\":7,\"surface\":\"chat\",\"unread\":0},\"people\":[],\"agents\":[],\"messages\":[],\"more\":true,\"newer\":false,\"firstEntry\":\{first_entry},\"lastEntry\":\{last_entry},\"outbox\":[],\"link\":{\"state\":\"live\"},\"offline\":false,\"opened\":[]}"
+  guard core_bus::view_read("chat", j) is Some(core_bus::TypedView::Chat(snap)) else { panic("bad chat fixture") }
+  core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(id.to_int64(), core_bus::TypedView::Chat(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq })
+}
+
+///|
+fn dd_ps_title(s : Sub) -> String {
+  match s.value {
+    Some(h) => match typed_of(h) {
+      Some(core_bus::TypedView::Chats(v)) => v.days.items[0].items.items[0].title
+      _ => "-"
+    }
+    Option::None => "-"
+  }
+}
+
+///|
+test "drag defer page_seq: unchanged page_seq stays deferred while moving" {
+  let (_, _) = dd_ps_setup()
   set_wire_moving()
-  if !dd_deliver(dd_delta(s1.id, 1)) { panic("s1 deferred") }
-  if !dd_deliver(dd_delta(s2.id, 2)) { panic("s2 deferred") }
-  // Start gliding during the first subscription's drain; the second must wait.
-  receive_hook.v = Some(fn() {
-    now.v = now.v + 5.0
-    gliding.v = true
-  })
+  let chats = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  let chat = client.subscribe("chat", params=collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s1"))]))
+  dd_deliver(dd_ps_chats(chats.id, "a", 0L)) |> ignore
+  dd_deliver(dd_ps_chat(chat.id, 101, 150, 0L)) |> ignore
+  dd_deliver(dd_ps_chats(chats.id, "b", 0L)) |> ignore
+  dd_deliver(dd_ps_chat(chat.id, 102, 151, 0L)) |> ignore
+  if chats.version != 1 || !client.drag_deferred_of(chats.id) { panic("chats page_seq=0 must defer") }
+  if chat.version != 1 || !client.drag_deferred_of(chat.id) { panic("chat page_seq=0 must defer") }
+  dd_ps_teardown()
+}
+
+///|
+test "drag defer page_seq: incremented page_seq bypasses immediately, discards own backlog, keeps others deferred" {
+  let (_, _) = dd_ps_setup()
+  set_wire_moving()
+  let chats = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  let chat = client.subscribe("chat", params=collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s1"))]))
+  dd_deliver(dd_ps_chats(chats.id, "a", 0L)) |> ignore
+  dd_deliver(dd_ps_chat(chat.id, 101, 150, 0L)) |> ignore
+  // Backlog on both.
+  dd_deliver(dd_ps_chats(chats.id, "bg", 0L)) |> ignore
+  dd_deliver(dd_ps_chat(chat.id, 101, 150, 0L)) |> ignore
+  // Paged chats (page_seq=1) bypasses, drops chats backlog, leaves chat deferred.
+  dd_deliver(dd_ps_chats(chats.id, "p1", 1L)) |> ignore
+  if chats.version != 2 || chats.page_seq != 1L || client.drag_deferred_of(chats.id) || dd_ps_title(chats) != "p1" {
+    panic("chats page_seq=1 must bypass in 1 step")
+  }
+  if chat.version != 1 || !client.drag_deferred_of(chat.id) { panic("unrelated chat must stay deferred") }
+  // Consecutive page_seq=2 with identical bounds (chat.latest/around/Failed->Ready) also bypasses.
+  dd_deliver(dd_ps_chats(chats.id, "p2", 2L)) |> ignore
+  if chats.version != 3 || chats.page_seq != 2L || dd_ps_title(chats) != "p2" {
+    panic("chats page_seq=2 must bypass")
+  }
+  dd_deliver(dd_ps_chat(chat.id, 101, 150, 3L)) |> ignore
+  if chat.version != 2 || chat.page_seq != 3L || client.drag_deferred_of(chat.id) {
+    panic("same-bounds chat page_seq=3 must bypass")
+  }
+  dd_ps_teardown()
+}
+
+///|
+test "drag defer page_seq: resting applied page_seq=1 defers subsequent page_seq=1 while moving" {
+  let (_, _) = dd_ps_setup()
+  let chats = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  dd_deliver(dd_ps_chats(chats.id, "p1", 1L)) |> ignore
+  if chats.version != 1 || chats.page_seq != 1L { panic("resting frame must advance s.page_seq to 1") }
+  set_wire_moving()
+  dd_deliver(dd_ps_chats(chats.id, "bg", 1L)) |> ignore
+  if chats.version != 1 || !client.drag_deferred_of(chats.id) {
+    panic("moving frame with same page_seq=1 must stay deferred")
+  }
+  dd_ps_teardown()
+}
+
+///|
+test "drag defer page_seq: pure drag_quiet defers even higher page_seq and updates s.page_seq on flush" {
+  let (now, timers) = dd_ps_setup()
+  let chats = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  dd_deliver(dd_ps_chats(chats.id, "a", 0L)) |> ignore
+  // Pure quiet window (no drag_moving).
+  defer_wire_for(350.0)
+  dd_deliver(dd_ps_chats(chats.id, "q1", 2L)) |> ignore
+  if chats.version != 1 || chats.page_seq != 0L || !client.drag_deferred_of(chats.id) {
+    panic("pure drag_quiet must defer even page_seq=2 without advancing s.page_seq")
+  }
+  // Quiet expires -> flush advances s.page_seq to 2.
+  now.v = now.v + 360.0
+  dd_run(timers)
+  if chats.version != 2 || chats.page_seq != 2L || dd_ps_title(chats) != "q1" {
+    panic("flush after drag_quiet must advance s.page_seq to 2")
+  }
+  // Now moving with same page_seq=2 stays deferred.
+  set_wire_moving()
+  dd_deliver(dd_ps_chats(chats.id, "bg", 2L)) |> ignore
+  if chats.version != 2 || !client.drag_deferred_of(chats.id) {
+    panic("page_seq=2 after flush must defer while moving")
+  }
+  dd_ps_teardown()
+}
+
+///|
+test "drag defer page_seq: stale frame with higher page_seq drops without poisoning s.page_seq or backlog" {
+  let (_, timers) = dd_ps_setup()
+  set_wire_moving()
+  let chats = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  dd_deliver(dd_ps_chats(chats.id, "a", 1L)) |> ignore
+  dd_deliver(dd_ps_chats(chats.id, "fresh", 1L)) |> ignore
+  // Stale conn=6 with huge page_seq=99 must drop without touching s.page_seq or fresh backlog.
+  dd_deliver(dd_ps_chats(chats.id, "stale", 99L, conn=6L)) |> ignore
+  if chats.version != 1 || chats.page_seq != 1L || !client.drag_deferred_of(chats.id) {
+    panic("stale frame must not bypass, update s.page_seq, or drop fresh backlog")
+  }
   clear_wire_moving()
   dd_run(timers)
-  receive_hook.v = Option::None
-  if s1.version != 2 || s2.version != 1 || !has_drag_deferred() {
-    panic("expected s1 applied and s2 paused while gliding, s1=\{s1.version} s2=\{s2.version}")
+  if chats.version != 2 || chats.page_seq != 1L || dd_ps_title(chats) != "fresh" {
+    panic("fresh backlog lost after stale frame")
   }
-  // Once glide ends, s2 flushes.
-  gliding.v = false
-  now.v = now.v + drag_glide_poll_ms.to_double()
+  dd_ps_teardown()
+}
+
+///|
+test "drag defer page_seq: receive_said/receive bypass cleanly and invalidate_scope/restarted reset s.page_seq" {
+  let (_, _) = dd_ps_setup()
+  set_wire_moving()
+  let chats = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  if !receive_said(dd_ps_chats(chats.id, "a", 0L), Option::None) || chats.version != 1 { panic("first") }
+  if !receive_said(dd_ps_chats(chats.id, "p1", 1L), Option::None) || chats.version != 2 || chats.page_seq != 1L || parsed_left.v is Some(_) {
+    panic("receive_said bypass failed")
+  }
+  receive(dd_ps_chats(chats.id, "p2", 2L), Option::None)
+  if chats.version != 3 || chats.page_seq != 2L || dd_ps_title(chats) != "p2" {
+    panic("receive bypass failed")
+  }
+  // Workspace scope invalidation resets s.page_seq to 0.
+  client.invalidate_scope(AuthScope::Workspace("ws1"))
+  if chats.page_seq != 0L { panic("invalidate_scope must reset s.page_seq to 0") }
+  // After restart + new connection auth, page_seq=1 on the new core bypasses cleanly.
+  client.restarted()
+  if chats.page_seq != 0L { panic("restarted must reset s.page_seq to 0") }
+  dd_deliver("{\"auth\":{\"conn\":8,\"global\":3,\"aggregate\":3,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}") |> ignore
+  dd_deliver(dd_ps_chats(chats.id, "new_first", 0L, conn=8L, auth_gen=3)) |> ignore
+  dd_deliver(dd_ps_chats(chats.id, "new_p1", 1L, conn=8L, auth_gen=3)) |> ignore
+  if chats.version != 2 || chats.page_seq != 1L || dd_ps_title(chats) != "new_p1" {
+    panic("new connection page_seq=1 must bypass after reset")
+  }
+  dd_ps_teardown()
+}
+
+///|
+test "drag defer page_seq: warm restart retaining subscription value resets s.page_seq" {
+  let (_, _) = dd_ps_setup()
+  client.set_restart_auth_scheduler(Some(fn(_, _) {}))
+  dd_deliver("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"accountKey\":\"acct1\",\"authEpoch\":10,\"scopes\":{},\"vaults\":{}}}") |> ignore
+  let chats = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  dd_deliver(dd_ps_chats(chats.id, "p2", 2L, conn=7L, auth_gen=2)) |> ignore
+  if chats.page_seq != 2L || chats.value.is_none() { panic("precondition: warm chats page_seq=2") }
+  // Warm restart retains s.value and must still reset s.page_seq so new core's page_seq=1 bypasses.
+  client.restarted()
+  if chats.value.is_none() { panic("expected warm restart to retain chats.value") }
+  if chats.page_seq != 0L { panic("warm restart must reset s.page_seq to 0") }
+  set_wire_moving()
+  dd_deliver("{\"auth\":{\"conn\":8,\"global\":3,\"aggregate\":3,\"vaultGlobal\":1,\"accountKey\":\"acct1\",\"authEpoch\":10,\"scopes\":{},\"vaults\":{}}}") |> ignore
+  dd_deliver(dd_ps_chats(chats.id, "new_p1", 1L, conn=8L, auth_gen=3)) |> ignore
+  if chats.page_seq != 1L || dd_ps_title(chats) != "new_p1" || client.drag_deferred_of(chats.id) {
+    panic("new core page_seq=1 must bypass while moving after warm restart")
+  }
+  client.set_restart_auth_scheduler(Option::None)
+  dd_ps_teardown()
+}
+
+///|
+test "drag defer page_seq: delta bypass flushes prior backlog in order, Same advances, Err ignores, parsed_left preserves" {
+  let (_, _) = dd_ps_setup()
+  // 1) !whole delta bypass flushes prior backlog before applying new delta.
+  let s = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  dd_deliver(dd_first(s.id)) |> ignore
+  set_wire_moving()
+  dd_deliver(dd_delta(s.id, 1)) |> ignore
+  if s.version != 1 || !client.drag_deferred_of(s.id) { panic("delta page_seq=0 must defer") }
+  let ops_json = "[{\"path\":[\"items\"],\"key\":[\"k\"],\"patch\":1,\"ops\":[{\"path\":[\"t\"],\"set\":\"z\"}]}]"
+  guard base_codec::json_parse(ops_json) is base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ops_arr)) else { panic("bad ops") }
+  let delta_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Delta(s.id.to_int64(), core_bus::from_base_all(ops_arr), Option::None, false), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 1L })
+  dd_deliver(delta_mark) |> ignore
+  if s.page_seq != 1L || client.drag_deferred_of(s.id) || !dd_value(s).contains("\"n\":1") || !dd_value(s).contains("\"t\":\"z\"") {
+    panic("!whole delta bypass must flush backlog n=1 before applying t=z, got " + dd_value(s))
+  }
+  // 2) kept Same advances s.page_seq to 2L so next gliding frame at 2L defers.
+  client.keep(fn(name, _) { if name == "chats" { 16 } else { 0 } })
+  client.show_kept(fn(name) { name == "chats" })
+  client.unsubscribe(s)
+  dd_deliver(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Unsubscribed(s.id.to_int64(), Some("k:1")), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 0L })) |> ignore
+  let s2 = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  let same_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Same(s2.id.to_int64()), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 2L })
+  dd_deliver(same_mark) |> ignore
+  if s2.page_seq != 2L { panic("kept Same must advance s.page_seq to 2, got " + s2.page_seq.to_string()) }
+  dd_deliver(dd_ps_chats(s2.id, "bg2", 2L)) |> ignore
+  if !client.drag_deferred_of(s2.id) { panic("frame at page_seq=2 after kept Same must defer") }
+  client.keep(fn(_, _) { 0 })
+  client.show_kept(fn(_) { false })
+  // 3) Err with higher page_seq=5 does NOT advance s.page_seq; recovering Value(page_seq=1) bypasses cleanly.
+  let s3 = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws2"))]))
+  dd_deliver(dd_ps_chats(s3.id, "v0", 0L)) |> ignore
+  let err_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Err(s3.id.to_int64(), core_bus::from_base(base_codec::json_obj([("code", base_codec::json_str("x")), ("message", base_codec::json_str("boom"))]))), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 5L })
+  dd_deliver(err_mark) |> ignore
+  if s3.page_seq != 0L || s3.error.is_none() { panic("Err must not advance s.page_seq") }
+  dd_deliver(dd_ps_chats(s3.id, "rec", 1L)) |> ignore
+  if s3.page_seq != 1L || s3.error.is_some() || dd_ps_title(s3) != "rec" {
+    panic("recovering Value page_seq=1 must bypass after Err")
+  }
+  // 4) Fallback -> Proceed -> receive_said_msg -> parsed_left -> receive handoff preserves non-zero page_seq=3L
+  //    (echo_wait makes topic_said false; direct .Bypass while moving is covered by the standalone moving test above).
+  let s4 = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws3"))]))
+  dd_deliver(dd_ps_chats(s4.id, "w0", 0L)) |> ignore
+  if s4.page_seq != 0L { panic("precondition: s4.page_seq must be 0 before parsed_left handoff") }
+  client.echo_wait_set(s4.id, s4.id, false, false)
+  let handoff_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s4.id.to_int64(), match core_bus::view_read("chats", "{\"days\":[{\"daysAgo\":0,\"label\":\"Today\",\"items\":[{\"id\":\"c0\",\"session\":\"c0\",\"station\":\"ws/st1\",\"stationName\":\"Mac\",\"title\":\"p3\",\"unread\":false,\"agents\":[]}]}],\"stations\":[{\"station\":\"ws/st1\"}],\"more\":10}") { Some(core_bus::TypedView::Chats(v)) => core_bus::TypedView::Chats(v); _ => panic("bad") }), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 3L })
+  if receive_said(handoff_mark, Option::None) { panic("expected receive_said=false while echo_wait active") }
+  if parsed_left.v.is_none() || parsed_left_page_seq.v != 3L { panic("parsed_left must preserve page_seq=3") }
+  client.echo_wait_remove(s4.id)
+  receive(handoff_mark, Option::None)
+  if s4.page_seq != 3L || dd_ps_title(s4) != "p3" { panic("receive from parsed_left must apply page_seq=3") }
+  dd_ps_teardown()
+}
+
+///|
+test "drag defer: slice gap whole for deferred sub replaces in place without double flush" {
+  let (now, timers) = dd_setup()
+  let a = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(1.0, Option::None))]))
+  let b = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(2.0, Option::None))]))
+  let hits = signals::ref_new(0)
+  let seen = signals::ref_new("")
+  let wa = signals::watch(fn() {
+    hits.v = hits.v + 1
+    seen.v = dd_value(a)
+  })
+  wa.read(fn() { a.changes.get() }) |> ignore
+  defer_wire_for(350.0)
+  dd_deliver(dd_whole(a.id)) |> ignore
+  dd_deliver(dd_whole(b.id)) |> ignore
+  now.v = 1351.0
+  // Simulate a slice gap where a newer whole value for deferred `a` arrives before the next slice runs.
+  let fresh = "{\"id\":\{a.id},\"value\":{\"n\":42,\"items\":[{\"k\":9,\"t\":\"new\"}]}" + dd_tail
+  if !dd_deliver(fresh) { panic("gap whole for deferred sub must fold into existing queue") }
+  if hits.v != 0 || a.version != 1 || b.version != 1 { panic("gap whole must not synchronously flush") }
+  if drag_defer_since.v != 1000.0 { panic("gap whole must not reset drag_defer_since deadline") }
+  if !client.drag_deferred_of(a.id) || !client.drag_deferred_of(b.id) { panic("both subs must stay queued") }
+  if take_drag_fx_worst() is Some(_) { panic("gap whole must not trigger BarrierSub") }
+  // Stale message in the gap must drop without flushing.
+  let stale = "{\"id\":\{a.id},\"value\":{\"n\":99,\"items\":[]},\"conn\":6,\"authGen\":2}"
+  if !dd_deliver(stale) { panic("gap stale message must drop without barrier") }
+  if hits.v != 0 || a.version != 1 || !client.drag_deferred_of(a.id) { panic("stale message flushed queue") }
+  // Clearing the scheduled flag and delivering another whole must reschedule immediately at 0ms.
+  timers.clear()
+  drag_flush_scheduled.v = false
+  let fresher = "{\"id\":\{a.id},\"value\":{\"n\":77,\"items\":[{\"k\":10,\"t\":\"last\"}]}" + dd_tail
+  if !dd_deliver(fresher) { panic("gap whole without timer must defer") }
+  if timers.length() != 1 || timers[0].0 != 0 { panic("gap whole must schedule 0ms slice flush") }
   dd_run(timers)
-  if s2.version != 2 || has_drag_deferred() {
-    panic("expected s2 flushed after glide ended, s2=\{s2.version}")
+  if hits.v != 1 || a.version != 2 || !seen.v.contains("\"n\":77") || seen.v.contains("\"n\":9") || seen.v.contains("\"n\":42") {
+    panic("expected single slice delivery of latest value, hits=\{hits.v} v=\{a.version} seen=\{seen.v}")
+  }
+  if b.version != 2 || has_drag_deferred() || drag_defer_since.v != -1.0 { panic("backlog did not drain cleanly") }
+  wa.stop()
+  dd_teardown()
+}
+
+///|
+test "drag defer: slice gap delta for deferred sub appends in order and commits in one slice batch" {
+  let (now, timers) = dd_setup()
+  let a = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(1.0, Option::None))]))
+  let b = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(2.0, Option::None))]))
+  let hits = signals::ref_new(0)
+  let seen = signals::ref_new("")
+  let wa = signals::watch(fn() {
+    hits.v = hits.v + 1
+    seen.v = dd_value(a)
+  })
+  wa.read(fn() { a.changes.get() }) |> ignore
+  defer_wire_for(350.0)
+  dd_deliver(dd_whole(a.id)) |> ignore
+  dd_deliver(dd_whole(b.id)) |> ignore
+  now.v = 1351.0
+  // Charge 5ms when `a` updates so the slice stops right after `a` and leaves `b` for the next slice.
+  let cost_w = signals::watch(fn() { now.v = now.v + 5.0 })
+  cost_w.read(fn() { a.changes.get() }) |> ignore
+  if !dd_deliver(dd_delta(a.id, 11)) { panic("gap delta 1 must defer") }
+  let delta_k2 = "{\"id\":\{a.id},\"delta\":[{\"path\":[\"items\"],\"key\":[\"k\"],\"patch\":2,\"ops\":[{\"path\":[\"t\"],\"set\":\"z\"}]}]" + dd_tail
+  if !dd_deliver(delta_k2) { panic("gap delta 2 must defer") }
+  if hits.v != 0 || a.version != 1 || b.version != 1 || drag_defer_since.v != 1000.0 {
+    panic("gap deltas must not flush or extend cap")
+  }
+  dd_run(timers)
+  if hits.v != 1 || !seen.v.contains("\"n\":11") || !seen.v.contains("\"t\":\"z\"") || !seen.v.contains("\"k\":3") {
+    panic("expected one ordered batch for a, hits=\{hits.v} seen=\{seen.v}")
+  }
+  if b.version != 1 || !client.drag_deferred_of(b.id) || timers.length() != 1 || timers[0].0 != 8 {
+    panic("expected slice budget pause before b")
+  }
+  dd_run(timers)
+  if b.version != 2 || has_drag_deferred() || drag_defer_since.v != -1.0 { panic("tail did not drain") }
+  cost_w.stop()
+  wa.stop()
+  dd_teardown()
+}
+
+///|
+test "drag defer: slice gap bytes, fallback, and cap preserve order and fail-open drain" {
+  // 1) Non-empty bytes beside a message for a deferred sub falls back to BarrierSub and applies synchronously.
+  let (now, timers) = dd_setup()
+  let a = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(1.0, Option::None))]))
+  let b = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(2.0, Option::None))]))
+  defer_wire_for(350.0)
+  dd_deliver(dd_whole(a.id)) |> ignore
+  dd_deliver(dd_whole(b.id)) |> ignore
+  now.v = 1351.0
+  let with_bytes = "{\"id\":\{a.id},\"value\":{\"n\":55,\"items\":[]}" + dd_tail
+  let side = "ab".to_bytes()
+  if !receive_said(with_bytes, Some(side)) { panic("bytes message should be applied immediately") }
+  if a.version != 3 || !dd_value(a).contains("\"n\":55") || client.drag_deferred_of(a.id) || b.version != 1 || !client.drag_deferred_of(b.id) {
+    panic("bytes message must flush only a before applying n=55 and leave b queued, v=\{a.version} val=\{dd_value(a)}")
+  }
+  dd_run(timers)
+  if b.version != 2 || has_drag_deferred() { panic("b did not drain") }
+  dd_teardown()
+
+  // 2) drag_later_at returning .Fallback (non-voidable sub) falls back to drag_barrier and leaves unrelated b queued.
+  let (now, timers) = dd_setup()
+  let a = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(1.0, Option::None))]))
+  let b = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(2.0, Option::None))]))
+  defer_wire_for(350.0)
+  dd_deliver(dd_whole(a.id)) |> ignore
+  dd_deliver(dd_whole(b.id)) |> ignore
+  client.sub_set_value(a, Option::None)
+  now.v = 1351.0
+  let fb = "{\"id\":\{a.id},\"value\":{\"n\":66,\"items\":[]}" + dd_tail
+  if !dd_deliver(fb) { panic("fallback must proceed through barrier and apply") }
+  if a.version != 3 || !dd_value(a).contains("\"n\":66") || client.drag_deferred_of(a.id) || b.version != 1 || !client.drag_deferred_of(b.id) {
+    panic("fallback must drain a before new value and keep b queued, v=\{a.version} val=\{dd_value(a)}")
+  }
+  dd_run(timers)
+  if b.version != 2 || has_drag_deferred() { panic("b did not drain after fallback") }
+  dd_teardown()
+
+  // 3) Cap hit drains everything before proceeding even when arrivals continue in the gap.
+  let (now, _timers) = dd_setup()
+  let a = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(1.0, Option::None))]))
+  let b = dd_sub("chats", params=collections::ordered_map_from_array([("limit", codec::Json::Number(2.0, Option::None))]))
+  defer_wire_for(350.0)
+  dd_deliver(dd_whole(a.id)) |> ignore
+  dd_deliver(dd_whole(b.id)) |> ignore
+  now.v = 1000.0 + drag_defer_cap_ms
+  let cap_msg = "{\"id\":\{a.id},\"value\":{\"n\":88,\"items\":[]}" + dd_tail
+  if !dd_deliver(cap_msg) { panic("cap hit must drain and apply") }
+  if a.version != 3 || !dd_value(a).contains("\"n\":88") || b.version != 2 || has_drag_deferred() || drag_defer_since.v != -1.0 {
+    panic("cap hit must drain both a and b synchronously before applying new value")
   }
   dd_teardown()
+}
+
+///|
+test "drag defer: slice gap handles real core_bus whole replacement and delta queueing without dropping frames" {
+  let (now, timers) = dd_ps_setup()
+  let bus_val = fn(id : Int, n : Int, page_seq : Int64, keep : String) -> String {
+    guard base_codec::json_parse("{\"n\":\{n},\"keep\":\"\{keep}\",\"items\":[{\"k\":2,\"t\":\"b\"},{\"k\":3,\"t\":\"c\"}]}") is base_codec::JsonParseResult::Ok(j) else { panic("bad value") }
+    core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Value(id.to_int64(), core_bus::from_base(j)), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq })
+  }
+  let a = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  let b = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws2"))]))
+  dd_deliver(bus_val(a.id, 0, 0L, "v0")) |> ignore
+  dd_deliver(dd_ps_chats(b.id, "b0", 0L)) |> ignore
+  let hits = signals::ref_new(0)
+  let seen = signals::ref_new("")
+  let wa = signals::watch(fn() {
+    hits.v = hits.v + 1
+    seen.v = dd_value(a)
+  })
+  wa.read(fn() { a.changes.get() }) |> ignore
+  defer_wire_for(350.0)
+  // Queue initial whole frames for both subs while quiet.
+  dd_deliver(bus_val(a.id, 9, 0L, "v9")) |> ignore
+  dd_deliver(dd_ps_chats(b.id, "b1", 0L)) |> ignore
+  now.v = 1351.0
+  // Slice gap: real core_bus whole frame replaces n=9 with n=42 (keep=v42) without double flush or taking frame twice.
+  if !dd_deliver(bus_val(a.id, 42, 1L, "v42")) { panic("bus whole in gap must defer") }
+  if hits.v != 0 || a.version != 1 || b.version != 1 || drag_defer_since.v != 1000.0 {
+    panic("bus whole in gap must not flush synchronously or reset deadline")
+  }
+  // Slice gap: real core_bus delta frame queues after n=42 in order.
+  guard base_codec::json_parse("[{\"path\":[\"n\"],\"set\":99}]") is base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ops_arr)) else { panic("bad ops") }
+  let delta_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Delta(a.id.to_int64(), core_bus::from_base_all(ops_arr), Option::None, false), conn: Some(7L), auth_gen: Some(2), vault_gen: None, page_seq: 2L })
+  if !dd_deliver(delta_mark) { panic("bus delta in gap must defer") }
+  if hits.v != 0 || a.version != 1 || b.version != 1 { panic("bus delta in gap must not flush synchronously") }
+  dd_run(timers)
+  if hits.v != 1 || !seen.v.contains("\"n\":99") || !seen.v.contains("\"keep\":\"v42\"") || seen.v.contains("\"keep\":\"v9\"") || !seen.v.contains("\"k\":3") || a.page_seq != 2L {
+    panic("expected single bus slice batch with n=99, keep=v42, and page_seq=2, hits=\{hits.v} seen=\{seen.v} seq=\{a.page_seq}")
+  }
+  if b.version != 2 || has_drag_deferred() || drag_defer_since.v != -1.0 { panic("bus backlog did not drain cleanly") }
+  wa.stop()
+  dd_ps_teardown()
 }

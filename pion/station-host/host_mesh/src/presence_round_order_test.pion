@@ -1,0 +1,85 @@
+// Zero-sleep deterministic regression test for `run_plane_round_ticks` ordering
+// (`hub_tick` runs strictly before `mesh_tick`) and non-overlapping stage timings.
+
+test "pr28c: run_plane_round_ticks runs hub_tick before mesh_tick with exact non-overlapping timings" {
+  let order : Array[String] = []
+  let now = [100L]
+  let clock = fn() -> Int64 { now[0] }
+  let (hub_stat, hub_ms, mesh_ms, mesh_t1) = run_plane_round_ticks(
+    now[0],
+    fn() -> SlowItemStat {
+      order.push("hub")
+      let st = SlowItemStat::new()
+      st.record("ws_open", 12L)
+      now[0] = now[0] + 15L
+      st
+    },
+    fn() -> Unit {
+      order.push("mesh")
+      now[0] = now[0] + 40L
+    },
+    clock,
+  )
+  debug_assert(order == ["hub", "mesh"], "hub_tick must execute before mesh_tick")
+  debug_assert(hub_ms == 15L, "hub_ms exact, got " + hub_ms.to_string())
+  debug_assert(mesh_ms == 40L, "mesh_ms exact, got " + mesh_ms.to_string())
+  debug_assert(mesh_t1 == 155L, "mesh_t1 exact, got " + mesh_t1.to_string())
+  // Rescue duration folds into hub_tick_ms without overlapping mesh_tick_ms or publish_ms.
+  let rescue_ms = 5L
+  hub_stat.record("rescue_tick", rescue_ms)
+  let total_hub_ms = hub_ms + rescue_ms
+  debug_assert(total_hub_ms == 20L, "hub_tick_ms includes rescue_tick")
+  debug_assert(total_hub_ms + mesh_ms == 60L, "sum of hub and mesh timings matches work")
+  debug_assert(hub_stat.count == 2 && hub_stat.top == "ws_open", "hub_stat tracks both stages")
+}
+
+test "pr30a: drain_pre_tick_ctrl applies local control before mesh_tick, keeps FIFO deferred, and enforces cap" {
+  let inbox = PlaneInbox::new()
+  let mq : MemberQueue = MemberQueue::new()
+  let pq : PeerQueue = PeerQueue::new()
+  let dq : DuplexQueue[MemberDuplexOpen] = DuplexQueue::new(4, 4)
+  // Interleave non-control messages (incl. Serve, which may run spool_clear) with local control messages.
+  debug_assert(inbox.input.try_send(PlaneMessage::ReachSaid), "enqueue ReachSaid")
+  debug_assert(inbox.input.try_send(PlaneMessage::Serve("ping", "{}", pq, 0L, "", "", None)), "enqueue Serve")
+  debug_assert(inbox.input.try_send(PlaneMessage::NetworkChanged), "enqueue NetworkChanged")
+  debug_assert(inbox.input.try_send(PlaneMessage::Members(mq, 0L)), "enqueue Members")
+  debug_assert(inbox.input.try_send(PlaneMessage::MemberDuplex(dq)), "enqueue MemberDuplex")
+  debug_assert(inbox.input.try_send(PlaneMessage::MarkServing), "enqueue MarkServing")
+  debug_assert(inbox.input.try_send(PlaneMessage::Own("9001")), "enqueue Own")
+  let order : Array[String] = []
+  let deferred : station_common::FifoQueue[PlaneMessage] = station_common::FifoQueue::new()
+  let end = drain_pre_tick_ctrl(
+    fn() { inbox.input.try_recv() },
+    deferred,
+    fn(_sc : Option[Scope], msg : PlaneMessage) -> Unit { order.push(plane_message_name(msg)) },
+  )
+  order.push("mesh_tick")
+  debug_assert(end is BurstEnd::Drained, "drain ended normally")
+  debug_assert(order == ["Members", "MemberDuplex", "MarkServing", "Own", "mesh_tick"], "control messages applied before mesh_tick")
+  debug_assert(deferred.length() == 3, "3 non-control messages preserved")
+  let d0 = match deferred.pop() { Some(m) => plane_message_name(m); None => "" }
+  let d1 = match deferred.pop() { Some(m) => plane_message_name(m); None => "" }
+  let d2 = match deferred.pop() { Some(m) => plane_message_name(m); None => "" }
+  debug_assert(d0 == "ReachSaid" && d1 == "Serve" && d2 == "NetworkChanged", "deferred FIFO order preserved")
+
+  // Bounded cap prevents starving hub_tick/mesh_tick.
+  let inbox2 = PlaneInbox::new()
+  for _ in 0..<5 { debug_assert(inbox2.input.try_send(PlaneMessage::Own("1")), "enqueue Own") }
+  let seen2 = [0]
+  let def2 : station_common::FifoQueue[PlaneMessage] = station_common::FifoQueue::new()
+  let end2 = drain_pre_tick_ctrl(fn() { inbox2.input.try_recv() }, def2, fn(_sc : Option[Scope], _m) -> Unit { seen2[0] += 1 }, max_items=3)
+  debug_assert(end2 is BurstEnd::Drained && seen2[0] == 3, "bounded to max_items=3")
+  debug_assert(inbox2.input.try_recv() is Ok(Some(Own(_))), "remaining message stays queued")
+
+  // Stop stops draining immediately after earlier control messages.
+  let inbox3 = PlaneInbox::new()
+  let done_ch : Channel[Bool] = Channel::new(1)
+  debug_assert(inbox3.input.try_send(PlaneMessage::MarkServing), "enqueue MarkServing before Stop")
+  debug_assert(inbox3.input.try_send(PlaneMessage::Stop(done_ch)), "enqueue Stop")
+  debug_assert(inbox3.input.try_send(PlaneMessage::Own("2")), "enqueue Own after Stop")
+  let seen3 : Array[String] = []
+  let def3 : station_common::FifoQueue[PlaneMessage] = station_common::FifoQueue::new()
+  let end3 = drain_pre_tick_ctrl(fn() { inbox3.input.try_recv() }, def3, fn(_sc : Option[Scope], m) -> Unit { seen3.push(plane_message_name(m)) })
+  debug_assert(end3 is BurstEnd::BurstStopped(_), "Stop returns BurstStopped")
+  debug_assert(seen3 == ["MarkServing"], "MarkServing applied before Stop, Own after Stop untouched")
+}

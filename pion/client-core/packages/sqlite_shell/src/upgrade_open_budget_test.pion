@@ -1,0 +1,1231 @@
+// Permanent 4 KiB WAL upgrade-budget regression gate covering #19065 (`entry_media` trigger-text drift) and
+// #19085 (legacy `WITHOUT ROWID` `chat_opened_named` / `chat_opened_pack` upgrade on open).
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "store"
+
+extern "C" fn uob_puts(line : Ptr) -> Int = "puts"
+extern "C" fn uob_fopen(path : Ptr, mode : Ptr) -> Ptr = "fopen"
+extern "C" fn uob_fseek(fp : Ptr, off : Int64, whence : Int) -> Int = "fseek"
+extern "C" fn uob_ftell(fp : Ptr) -> Int64 = "ftell"
+extern "C" fn uob_fclose(fp : Ptr) -> Int = "fclose"
+
+fn uob_ok[T](res : sql::SqlResult[T], what : String) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("upgrade_open_budget: " + what + ": " + e.message)
+  }
+}
+
+fn uob_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("upgrade_open_budget: " + what) }
+}
+
+fn uob_int(db : sql::Sql, q : String) -> Int {
+  sql::col_int(uob_ok(db.all(q), q)[0], 0)
+}
+
+fn uob_text(db : sql::Sql, q : String) -> String {
+  sql::col_text(uob_ok(db.all(q), q)[0], 0)
+}
+
+fn uob_count_if_exists(db : sql::Sql, table : String) -> Int {
+  if !oru_has_obj(db, "table", table) { return -1 }
+  uob_int(db, "SELECT count(*) FROM " + table)
+}
+
+fn uob_meta(db : sql::Sql, key : String) -> String {
+  let rows = uob_ok(db.all("SELECT value FROM meta WHERE key = ?", params=[base_codec::json_str(key)]), "meta " + key)
+  if rows.length() == 0 { "" } else { sql::col_text(rows[0], 0) }
+}
+
+fn uob_log(msg : String) -> Unit {
+  let s = msg + "\u{0}"
+  let _ = unsafe { uob_puts(str_data_ptr(s)) }
+}
+
+fn uob_file_bytes(path : String, must_exist : Bool) -> Int64 {
+  let p = path + "\u{0}"
+  let m = "rb\u{0}"
+  let fp = unsafe { uob_fopen(str_data_ptr(p), str_data_ptr(m)) }
+  if ptr_is_null(fp) {
+    if must_exist { panic("upgrade_open_budget: cannot open WAL file: " + path) }
+    return 0L
+  }
+  let seek_rc = unsafe { uob_fseek(fp, 0L, 2) }
+  let sz = unsafe { uob_ftell(fp) }
+  let _ = unsafe { uob_fclose(fp) }
+  if seek_rc != 0 || sz < 0L {
+    panic("upgrade_open_budget: failed to measure WAL file size: " + path)
+  }
+  sz
+}
+
+/// Applies the production connection-scoped PRAGMAs on `sql.open` (not persisted in the DB header),
+/// and guards every write statement's SQL and bound JSON params against touching `entry_media_fill`.
+fn uob_prod_shell(s : SqliteShell, guard_fill_writes : Bool) -> shell::Shell {
+  shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if guard_fill_writes && (op == "sql.exec" || op == "sql.batch" || op == "sql.run") {
+        let raw = base_codec::json_stringify(args)
+        let is_write = op == "sql.run" || raw.contains("INSERT") || raw.contains("UPDATE") || raw.contains("DELETE") || raw.contains("REPLACE")
+        if is_write && raw.contains("entry_media_fill") {
+          panic("upgrade_open_budget: forbidden write referencing entry_media_fill (op=" + op + "): " + raw)
+        }
+      }
+      let res = s.answer(op, args)
+      if op == "sql.open" && res is shell::AskResult::Ok(info) {
+        guard id_arg(info) is Some(id) else { panic("upgrade_open_budget: missing connection id") }
+        guard s.db_of(id) is Some(conn) else { panic("upgrade_open_budget: missing connection") }
+        for pragma in [
+          "PRAGMA synchronous = NORMAL",
+          "PRAGMA cache_size = -16384",
+          "PRAGMA mmap_size = 0",
+          "PRAGMA temp_store = MEMORY",
+        ] {
+          if conn.exec(pragma) is Err(e) { panic("upgrade_open_budget: " + pragma + ": " + e.message) }
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+}
+
+fn uob_configure_wal(db : sql::Sql) -> Unit {
+  if uob_int(db, "PRAGMA auto_vacuum") != 2 {
+    uob_ok(db.exec("PRAGMA auto_vacuum = INCREMENTAL"), "set auto_vacuum")
+    uob_ok(db.exec("VACUUM"), "vacuum for auto_vacuum")
+  }
+  uob_must(uob_int(db, "PRAGMA page_size") == 4096, "page_size must be 4096")
+  uob_must(uob_text(db, "PRAGMA journal_mode") == "wal", "journal_mode must be wal")
+  uob_must(uob_int(db, "PRAGMA auto_vacuum") == 2, "auto_vacuum must be INCREMENTAL (2)")
+  uob_must(uob_int(db, "PRAGMA synchronous") == 1, "synchronous must be NORMAL (1)")
+  uob_must(uob_int(db, "PRAGMA cache_size") == -16384, "cache_size must be -16384")
+}
+
+test "upgrade budget gate: 4 KiB WAL open avoids entry_media backfill and chat_opened_named/pack DROP TABLE storms" {
+  let pre_put = "CREATE TRIGGER entry_media_put AFTER INSERT ON entry BEGIN DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n) SELECT new.station, new.thread, new.n WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(new.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(new.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.text') = 'text'); END"
+  let pre_set = "CREATE TRIGGER entry_media_set AFTER UPDATE OF station, thread, n, json ON entry BEGIN DELETE FROM entry_media WHERE station = old.station AND thread = old.thread AND n = old.n; DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n) SELECT new.station, new.thread, new.n WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(new.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(new.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.text') = 'text'); END"
+  let dir = clb_mk_wal_dir("uob-wal")
+  let path = dir + "/account.db"
+  let wal_path = path + "-wal"
+  let s_seed = SqliteShell::new(effect::Runtime::new())
+  seed_empty_account_file(path)
+  s_seed.keep_wal_file("uob-seed", path)
+  let seed = uob_ok(store::open_account_db(uob_prod_shell(s_seed, false), "uob-seed"), "seed open").db
+  uob_configure_wal(seed)
+
+  // Downgrade chat_opened_named and chat_opened_pack back to legacy WITHOUT ROWID tables with triggers.
+  uob_ok(seed.exec("DROP TABLE IF EXISTS chat_opened_named"), "drop named")
+  uob_ok(seed.exec(ORU_LEGACY_NAMED_DDL), "create legacy named")
+  uob_ok(seed.exec(store::sql_create_chat_opened_pack_edge_triggers()), "restore edge trigs")
+  uob_ok(seed.exec("DROP TABLE IF EXISTS chat_opened_pack"), "drop pack")
+  uob_ok(seed.exec(ORU_LEGACY_PACK_DDL), "create legacy pack")
+
+  // Seed realistic wide legacy state: 1,000 named (~2.5 KB), 64 pack (~20 KB), 1,000 edge, 10,000 entry (400 media).
+  uob_ok(seed.exec("BEGIN IMMEDIATE"), "begin seed")
+  uob_ok(seed.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 1000) " +
+    "INSERT INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) " +
+    "SELECT 'ws/s' || (i % 4), printf('sub-%05d', i), 1, 0, printf('sub-%05d', i), 'Title ' || i, i, 0, 1, " +
+    "'{\"~slim\":1,\"id\":\"' || printf('sub-%05d', i) || '\",\"pad\":\"' || printf('%02400d', i) || '\"}' FROM r"
+  ), "seed named")
+  uob_ok(seed.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 64) " +
+    "INSERT INTO chat_opened_pack (parent_station, parent_id, lang, brand, moved_ver, ws_sig, raw_prefix_json, asked_json, targets_json, items_json, ranks_json, updated_at) " +
+    "SELECT 'ws/s' || (i % 4), printf('parent-%04d', i), 'zh', 'monoid', 0, 'sig-' || i, '[]', '[]', '[]', " +
+    "'[\"' || printf('%019900d', i) || '\"]', '[]', i FROM r"
+  ), "seed pack")
+  uob_ok(seed.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 1000) " +
+    "INSERT INTO chat_opened_edge (sub_station, sub_req_id, parent_station, parent_id, dirty) " +
+    "SELECT 'ws/s' || (i % 4), printf('sub-%05d', i), 'ws/s' || (((i - 1) % 64 + 1) % 4), printf('parent-%04d', (i - 1) % 64 + 1), 0 FROM r"
+  ), "seed edge")
+  uob_ok(seed.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 10000) " +
+    "INSERT INTO entry (station, thread, n, json) " +
+    "SELECT 's', 1, i, CASE WHEN i % 25 = 0 THEN '{\"kind\":\"message\",\"attachments\":[{\"name\":\"a.png\"}]}' ELSE '{\"kind\":\"message\",\"text\":\"plain\"}' END FROM r"
+  ), "seed entry")
+  uob_ok(seed.exec("COMMIT"), "commit seed")
+  uob_must(uob_int(seed, "SELECT count(*) FROM entry_media") == 400, "seeded 400 entry_media rows")
+
+  // Simulate exact pre-#19065 trigger-text drift (whitelisted compatible legacy definitions).
+  uob_ok(seed.exec("DROP TRIGGER entry_media_put"), "drop media_put")
+  uob_ok(seed.exec(pre_put), "seed pre-19065 media_put")
+  uob_ok(seed.exec("DROP TRIGGER entry_media_set"), "drop media_set")
+  uob_ok(seed.exec(pre_set), "seed pre-19065 media_set")
+  let _ = uob_ok(seed.all("PRAGMA wal_checkpoint(TRUNCATE)"), "checkpoint seed")
+  seed.close()
+  s_seed.dispose()
+
+  let wal_before = uob_file_bytes(wal_path, false)
+
+  // Cold open on the real 4 KiB WAL file with production connection PRAGMAs and params guard.
+  let s_open = SqliteShell::new(effect::Runtime::new())
+  s_open.keep_wal_file("uob-open", path)
+  let t0 = clock_monotonic_us()
+  let db = uob_ok(store::open_account_db(uob_prod_shell(s_open, true), "uob-open"), "cold upgrade open").db
+  let open_us = clock_monotonic_us() - t0
+  let open_ms = open_us / 1000L
+  uob_test_count_stmts()
+  let open_sql_count = s_open.ran.length()
+  let mut open_top_stmts = 0
+  for i in 0..<s_open.ran.length() {
+    open_top_stmts += uob_count_stmts(s_open.ran[i])
+  }
+  let open_changes = uob_int(db, "SELECT total_changes()")
+  let wal_open_bytes = uob_file_bytes(wal_path, true) - wal_before
+  let freelist_after_open = uob_int(db, "PRAGMA freelist_count")
+
+  // Deterministic structural assertions: zero synchronous DROP TABLE of live caches, zero DML row writes on open.
+  uob_must(open_changes == 0, "cold upgrade open performed 0 DML row changes, got " + open_changes.to_string())
+  uob_must(wal_open_bytes <= 262144L, "cold upgrade open WAL growth exceeded 256 KB: " + wal_open_bytes.to_string() + " B")
+  for i in 0..<s_open.ran.length() {
+    let q = s_open.ran[i]
+    for tbl in ["chat_opened_named", "chat_opened_pack", "chat_opened_edge", "entry_media"] {
+      if q.contains("DROP TABLE IF EXISTS " + tbl) || q.contains("DROP TABLE " + tbl) {
+        panic("upgrade_open_budget: forbidden DROP TABLE on open for " + tbl + ": " + q)
+      }
+    }
+    let is_write = q.contains("INSERT") || q.contains("UPDATE") || q.contains("DELETE") || q.contains("REPLACE")
+    if is_write && q.contains("entry_media_fill") {
+      panic("upgrade_open_budget: forbidden entry_media_fill write on trigger-text drift: " + q)
+    }
+  }
+  uob_must(uob_int(db, "SELECT count(*) FROM entry_media") == 400, "entry_media rows preserved on open")
+  uob_must(db.verified_tables.contains(store::ENTRY_MEDIA_READY) && !store::maint_entry_media_pending(db), "entry_media ready without backfill")
+  uob_must(uob_meta(db, store::ENTRY_MEDIA_FILL_KEY) == "", "entry_media_fill empty")
+  uob_must(oru_has_obj(db, "table", "chat_opened_named_was"), "named_was parked")
+  uob_must(oru_has_obj(db, "table", "chat_opened_pack_was"), "pack_was parked")
+  uob_must(oru_has_obj(db, "table", "chat_opened_edge_was"), "edge_was parked")
+  uob_must(uob_int(db, "PRAGMA legacy_alter_table") == 0, "legacy_alter_table reset to 0 after park")
+  uob_must(uob_int(db, "SELECT count(*) FROM chat_opened_named_was") == 1000, "named_was 1000 rows")
+  uob_must(uob_int(db, "SELECT count(*) FROM chat_opened_pack_was") == 64, "pack_was 64 rows")
+  uob_must(uob_int(db, "SELECT count(*) FROM chat_opened_edge_was") == 1000, "edge_was 1000 rows")
+  uob_must(uob_int(db, "SELECT count(*) FROM chat_opened_named") == 0, "live named empty")
+  uob_must(uob_int(db, "SELECT count(*) FROM chat_opened_pack") == 0, "live pack empty")
+  uob_must(db.tasks_later.contains("opened.layout"), "opened.layout queued")
+  oru_check_all_objects(db, "budget gate open")
+  // Deterministic page-churn gate: old synchronous DROP freed ~1,498 pages (5.85 MB); park-and-rename frees ~0-12 pages.
+  uob_must(freelist_after_open < 100, "freelist after open stayed bounded: " + freelist_after_open.to_string())
+  // Deterministic SQL-call and real top-level statement gates avoid shared-runner wall-clock flake.
+  uob_must(open_sql_count <= 32, "cold upgrade open ran too many sql.exec calls: " + open_sql_count.to_string())
+  // Exact irreducible cold-upgrade SQL budget (16 exec/query calls, 44 top-level statements):
+  // 1 PRAGMA user_version + 1 SCHEMA_OBJECTS_SQL + 6 entry_media trigger compat tx
+  // + 31 park tx (BEGIN/COMMIT + 29 statements: 9 DROP TRIGGER, 3 ALTER RENAME,
+  //   3 CREATE TABLE, 4 CREATE INDEX, 1 DROP TRIGGER inside sql_ensure_chat_opened_named_idx,
+  //   9 CREATE TRIGGER for named/edge/moved) + 5 post-park probes.
+  uob_must(open_top_stmts <= 44, "cold upgrade open ran too many top-level SQL statements: " + open_top_stmts.to_string())
+
+  // Incremental background drain via maint_opened_layout uses range-prefix deletes and obeys per-step caps.
+  let drain_from = s_open.ran.length()
+  let mut steps = 0
+  let mut max_step_us = 0L
+  let mut max_named_delta = 0
+  let mut max_pack_delta = 0
+  let mut max_edge_delta = 0
+  let drain_t0 = clock_monotonic_us()
+  while steps < 100 {
+    steps += 1
+    let n_before = uob_count_if_exists(db, "chat_opened_named_was")
+    let p_before = uob_count_if_exists(db, "chat_opened_pack_was")
+    let e_before = uob_count_if_exists(db, "chat_opened_edge_was")
+    let st0 = clock_monotonic_us()
+    let more = match store::maint_opened_layout(db, None, 64) {
+      store::MaintStepped::More(m) => m
+      store::MaintStepped::Failed(msg) => panic("upgrade_open_budget: drain failed: " + msg)
+      store::MaintStepped::Out => panic("upgrade_open_budget: drain out")
+      store::MaintStepped::Refused(msg) => panic("upgrade_open_budget: drain refused: " + msg)
+    }
+    let dt = clock_monotonic_us() - st0
+    if dt > max_step_us { max_step_us = dt }
+    let n_after = uob_count_if_exists(db, "chat_opened_named_was")
+    let p_after = uob_count_if_exists(db, "chat_opened_pack_was")
+    let e_after = uob_count_if_exists(db, "chat_opened_edge_was")
+    if n_before >= 0 {
+      let nd = if n_after < 0 { n_before } else { n_before - n_after }
+      uob_must(nd <= 64, "named_was step delta exceeded 64: " + nd.to_string())
+      if n_after < 0 { uob_must(n_before < 64, "named_was dropped with >= 64 rows: " + n_before.to_string()) }
+      if nd > max_named_delta { max_named_delta = nd }
+    }
+    if p_before >= 0 {
+      let pd = if p_after < 0 { p_before } else { p_before - p_after }
+      uob_must(pd <= 4, "pack_was step delta exceeded 4: " + pd.to_string())
+      if p_after < 0 { uob_must(p_before < 4, "pack_was dropped with >= 4 rows: " + p_before.to_string()) }
+      if pd > max_pack_delta { max_pack_delta = pd }
+    }
+    if e_before >= 0 {
+      let ed = if e_after < 0 { e_before } else { e_before - e_after }
+      uob_must(ed <= 256, "edge_was step delta exceeded 256: " + ed.to_string())
+      if e_after < 0 { uob_must(e_before < 256, "edge_was dropped with >= 256 rows: " + e_before.to_string()) }
+      if ed > max_edge_delta { max_edge_delta = ed }
+    }
+    if !more { break }
+  }
+  let drain_ms = (clock_monotonic_us() - drain_t0) / 1000L
+  for i in drain_from..<s_open.ran.length() {
+    let q = s_open.ran[i]
+    if (q.contains("chat_opened_named_was") || q.contains("chat_opened_pack_was") || q.contains("chat_opened_edge_was")) && q.contains(") IN (SELECT ") {
+      panic("upgrade_open_budget: drain used IN (SELECT): " + q)
+    }
+  }
+  uob_must(!oru_has_obj(db, "table", "chat_opened_named_was"), "named_was dropped after drain")
+  uob_must(!oru_has_obj(db, "table", "chat_opened_pack_was"), "pack_was dropped after drain")
+  uob_must(!oru_has_obj(db, "table", "chat_opened_edge_was"), "edge_was dropped after drain")
+  uob_must(!db.tasks_later.contains("opened.layout"), "opened.layout cleared after drain")
+  uob_must(steps <= 80, "drain took too many steps: " + steps.to_string())
+  let freelist_after_drain = uob_int(db, "PRAGMA freelist_count")
+  let sv1 = uob_int(db, "PRAGMA schema_version")
+  let _ = uob_ok(db.all("PRAGMA wal_checkpoint(TRUNCATE)"), "checkpoint after drain")
+  db.close()
+  s_open.dispose()
+
+  // Second cold open does zero DDL and zero row writes.
+  let s_two = SqliteShell::new(effect::Runtime::new())
+  s_two.keep_wal_file("uob-two", path)
+  let t2 = clock_monotonic_us()
+  let db2 = uob_ok(store::open_account_db(uob_prod_shell(s_two, true), "uob-two"), "second cold open").db
+  let open2_ms = (clock_monotonic_us() - t2) / 1000L
+  uob_must(uob_int(db2, "PRAGMA schema_version") == sv1, "second open schema_version unchanged")
+  uob_must(uob_int(db2, "SELECT total_changes()") == 0, "second open 0 row writes")
+  uob_must(!db2.tasks_later.contains("opened.layout"), "second open no opened.layout queued")
+  uob_must(db2.verified_tables.contains(store::ENTRY_MEDIA_READY), "second open media ready")
+  uob_must(uob_int(db2, "SELECT count(*) FROM entry_media") == 400, "second open 400 media rows")
+  db2.close()
+  s_two.dispose()
+  clb_rm_wal(dir, path)
+  uob_log("UPGRADE_OPEN_BUDGET open_ms=" + open_ms.to_string() + " open_sqls=" + open_sql_count.to_string() + " open_top_stmts=" + open_top_stmts.to_string() + " open_changes=" + open_changes.to_string() + " wal_open_kb=" + (wal_open_bytes / 1024L).to_string() + " open2_ms=" + open2_ms.to_string() + " freelist_open=" + freelist_after_open.to_string() + " drain_steps=" + steps.to_string() + " drain_ms=" + drain_ms.to_string() + " max_step_ms=" + (max_step_us / 1000L).to_string() + " max_delta=" + max_named_delta.to_string() + "/" + max_pack_delta.to_string() + "/" + max_edge_delta.to_string() + " freelist_drain=" + freelist_after_drain.to_string())
+}
+
+fn uob_seed_legacy_wal(path : String, named_n : Int, pack_n : Int, edge_n : Int, include_ext_refs : Bool) -> Unit {
+  let s_seed = SqliteShell::new(effect::Runtime::new())
+  seed_empty_account_file(path)
+  s_seed.keep_wal_file("uob-scale-seed", path)
+  let seed = uob_ok(store::open_account_db(uob_prod_shell(s_seed, false), "uob-scale-seed"), "seed open").db
+  uob_configure_wal(seed)
+  uob_ok(seed.exec("DROP TABLE IF EXISTS chat_opened_named"), "drop named")
+  uob_ok(seed.exec(ORU_LEGACY_NAMED_DDL), "create legacy named")
+  uob_ok(seed.exec(store::sql_create_chat_opened_pack_edge_triggers()), "restore edge trigs")
+  uob_ok(seed.exec("DROP TABLE IF EXISTS chat_opened_pack"), "drop pack")
+  uob_ok(seed.exec(ORU_LEGACY_PACK_DDL), "create legacy pack")
+  if include_ext_refs {
+    uob_ok(seed.exec("CREATE VIEW v_ext_named_ref AS SELECT station, req_id, id FROM chat_opened_named"), "create ext view")
+  }
+  uob_ok(seed.exec("BEGIN IMMEDIATE"), "begin seed")
+  if named_n > 0 {
+    uob_ok(seed.exec(
+      "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < " + named_n.to_string() + ") " +
+      "INSERT INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) " +
+      "SELECT 'ws/s' || (i % 4), printf('sub-%06d', i), 1, 0, printf('sub-%06d', i), 'T' || i, i, 0, 1, " +
+      "'{\"~slim\":1,\"id\":\"' || printf('sub-%06d', i) || '\"}' FROM r"
+    ), "seed named")
+  }
+  if pack_n > 0 {
+    uob_ok(seed.exec(
+      "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < " + pack_n.to_string() + ") " +
+      "INSERT INTO chat_opened_pack (parent_station, parent_id, lang, brand, moved_ver, ws_sig, raw_prefix_json, asked_json, targets_json, items_json, ranks_json, updated_at) " +
+      "SELECT 'ws/s' || (i % 4), printf('parent-%05d', i), 'zh', 'monoid', 0, 's' || i, '[]', '[]', '[]', '[]', '[]', i FROM r"
+    ), "seed pack")
+  }
+  if edge_n > 0 {
+    let p_mod = if pack_n > 0 { pack_n } else { 1 }
+    uob_ok(seed.exec(
+      "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < " + edge_n.to_string() + ") " +
+      "INSERT INTO chat_opened_edge (sub_station, sub_req_id, parent_station, parent_id, dirty) " +
+      "SELECT 'ws/s' || (i % 4), printf('sub-%06d', i), 'ws/s' || (((i - 1) % " + p_mod.to_string() + " + 1) % 4), printf('parent-%05d', (i - 1) % " + p_mod.to_string() + " + 1), 0 FROM r"
+    ), "seed edge")
+  }
+  uob_ok(seed.exec("COMMIT"), "commit seed")
+  let _ = uob_ok(seed.all("PRAGMA wal_checkpoint(TRUNCATE)"), "checkpoint seed")
+  seed.close()
+  s_seed.dispose()
+}
+
+fn uob_sum_steps(s : SqliteShell) -> Int64 {
+  let mut total = 0L
+  for i in 0..<s.ran_steps.length() {
+    total += s.ran_steps[i]
+  }
+  total
+}
+
+fn uob_count_top_stmts(s : SqliteShell) -> Int {
+  let mut total = 0
+  for i in 0..<s.ran.length() {
+    total += uob_count_stmts(s.ran[i])
+  }
+  total
+}
+
+fn uob_run_park_scale(label : String, named_n : Int, pack_n : Int, edge_n : Int, drain_all : Bool) -> (Int64, Int, Int, Int64, Int64, Int64) {
+  let dir = clb_mk_wal_dir("uob-scale-" + label)
+  let path = dir + "/account.db"
+  let wal_path = path + "-wal"
+  uob_seed_legacy_wal(path, named_n, pack_n, edge_n, true)
+  let wal_before = uob_file_bytes(wal_path, false)
+
+  let s_open = SqliteShell::new(effect::Runtime::new())
+  s_open.keep_wal_file("uob-" + label, path)
+  let mut exec_steps = 0L
+  let mut meter_exec = true
+  let mut open_cid = -1
+  let scale_sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.exec" && meter_exec && open_cid >= 0 {
+        match s_open.db_of(open_cid) {
+          Some(conn) => {
+            let _ = conn.budget_arm(10_000_000L, -1L, false)
+            let res = s_open.answer(op, args)
+            exec_steps += conn.budget_steps()
+            let _ = conn.budget_disarm()
+            return res
+          }
+          None => ()
+        }
+      }
+      let res = s_open.answer(op, args)
+      if op == "sql.open" && res is shell::AskResult::Ok(info) {
+        guard id_arg(info) is Some(id) else { panic("upgrade_open_budget: missing connection id") }
+        open_cid = id
+        guard s_open.db_of(id) is Some(conn) else { panic("upgrade_open_budget: missing connection") }
+        for pragma in [
+          "PRAGMA synchronous = NORMAL",
+          "PRAGMA cache_size = -16384",
+          "PRAGMA mmap_size = 0",
+          "PRAGMA temp_store = MEMORY",
+        ] {
+          if conn.exec(pragma) is Err(e) { panic("upgrade_open_budget: " + pragma + ": " + e.message) }
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let t0 = clock_monotonic_us()
+  let db = uob_ok(store::open_account_db(scale_sh, "uob-" + label), "open " + label).db
+  meter_exec = false
+  let open_us = clock_monotonic_us() - t0
+  let open_ms = open_us / 1000L
+  let open_sql_count = s_open.ran.length()
+  let open_top_stmts = uob_count_top_stmts(s_open)
+  let open_steps = uob_sum_steps(s_open) + exec_steps
+  let open_changes = uob_int(db, "SELECT total_changes()")
+  let wal_open_bytes = uob_file_bytes(wal_path, true) - wal_before
+  let freelist = uob_int(db, "PRAGMA freelist_count")
+
+  let mut saw_legacy_on = false
+  let mut saw_legacy_off = false
+  let mut saw_main_rename = 0
+  for i in 0..<s_open.ran.length() {
+    let q = s_open.ran[i]
+    if q.contains("PRAGMA legacy_alter_table = ON") { saw_legacy_on = true }
+    if q.contains("PRAGMA legacy_alter_table = OFF") { saw_legacy_off = true }
+    for tbl in ["chat_opened_named", "chat_opened_pack", "chat_opened_edge"] {
+      if q.contains("ALTER TABLE main." + tbl + " RENAME TO " + tbl + "_was;") { saw_main_rename += 1 }
+    }
+  }
+  uob_must(exec_steps > 0L, label + ": expected sql.exec DDL batch VM steps > 0")
+  uob_must(saw_main_rename == 3, label + ": expected 3 main-qualified RENAME statements, got " + saw_main_rename.to_string())
+  uob_must(saw_legacy_on && saw_legacy_off, label + ": expected PRAGMA legacy_alter_table ON/OFF around RENAME")
+  uob_must(uob_int(db, "PRAGMA legacy_alter_table") == 0, label + ": legacy_alter_table must be 0 after open")
+  uob_must(open_changes == 0, label + ": open performed DML changes: " + open_changes.to_string())
+  uob_must(wal_open_bytes <= 262144L, label + ": WAL growth exceeded 256 KB: " + wal_open_bytes.to_string())
+  uob_must(freelist < 100, label + ": freelist too high: " + freelist.to_string())
+  uob_must(open_sql_count <= 32, label + ": too many sql calls: " + open_sql_count.to_string())
+  uob_must(open_top_stmts <= 44, label + ": too many top stmts: " + open_top_stmts.to_string())
+  // External view must still target live `chat_opened_named`, never `chat_opened_named_was`.
+  let view_sql = uob_text(db, "SELECT sql FROM sqlite_master WHERE type = 'view' AND name = 'v_ext_named_ref'")
+  uob_must(!view_sql.contains("_was"), label + ": legacy_alter_table=ON must not rewrite external view: " + view_sql)
+  uob_must(uob_int(db, "SELECT count(*) FROM v_ext_named_ref") == 0, label + ": view reads live empty table")
+  // Zero data loss across all three parked tables.
+  uob_must(uob_int(db, "SELECT count(*) FROM chat_opened_named_was") == named_n, label + ": named_was row count mismatch")
+  uob_must(uob_int(db, "SELECT count(*) FROM chat_opened_pack_was") == pack_n, label + ": pack_was row count mismatch")
+  uob_must(uob_int(db, "SELECT count(*) FROM chat_opened_edge_was") == edge_n, label + ": edge_was row count mismatch")
+  uob_must(db.tasks_later.contains("opened.layout"), label + ": opened.layout queued")
+  oru_check_all_objects(db, "scale " + label)
+
+  let mut drain_steps = 0
+  if drain_all {
+    while drain_steps < 3000 {
+      drain_steps += 1
+      match store::maint_opened_layout(db, None, 64) {
+        store::MaintStepped::More(true) => ()
+        store::MaintStepped::More(false) => break
+        store::MaintStepped::Failed(m) => panic("upgrade_open_budget: " + label + " drain failed: " + m)
+        store::MaintStepped::Out => panic("upgrade_open_budget: " + label + " drain out")
+        store::MaintStepped::Refused(m) => panic("upgrade_open_budget: " + label + " drain refused: " + m)
+      }
+    }
+    uob_must(!oru_has_obj(db, "table", "chat_opened_named_was"), label + ": named_was drained")
+    uob_must(!oru_has_obj(db, "table", "chat_opened_pack_was"), label + ": pack_was drained")
+    uob_must(!oru_has_obj(db, "table", "chat_opened_edge_was"), label + ": edge_was drained")
+    uob_must(!db.tasks_later.contains("opened.layout"), label + ": opened.layout cleared")
+  }
+  db.close()
+  s_open.dispose()
+  clb_rm_wal(dir, path)
+  uob_log("UPGRADE_OPEN_SCALE label=" + label + " rows=" + (named_n + pack_n + edge_n).to_string() + " open_ms=" + open_ms.to_string() + " open_sqls=" + open_sql_count.to_string() + " open_top_stmts=" + open_top_stmts.to_string() + " open_steps=" + open_steps.to_string() + " exec_steps=" + exec_steps.to_string() + " wal_kb=" + (wal_open_bytes / 1024L).to_string() + " freelist=" + freelist.to_string() + " drain_steps=" + drain_steps.to_string())
+  (open_ms, open_sql_count, open_top_stmts, open_steps, exec_steps, wal_open_bytes)
+}
+
+test "upgrade budget gate: empty legacy WITHOUT ROWID tables drop directly without *_was or legacy_alter_table" {
+  let dir = clb_mk_wal_dir("uob-empty")
+  let path = dir + "/account.db"
+  let wal_path = path + "-wal"
+  uob_seed_legacy_wal(path, 0, 0, 0, true)
+  let wal_before = uob_file_bytes(wal_path, false)
+
+  let s_open = SqliteShell::new(effect::Runtime::new())
+  s_open.keep_wal_file("uob-empty", path)
+  let mut empty_lat_before = -1
+  let mut empty_ran_from = 0
+  let empty_sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = s_open.answer(op, args)
+      if op == "sql.open" && res is shell::AskResult::Ok(info) {
+        guard id_arg(info) is Some(id) else { panic("upgrade_open_budget: missing connection id") }
+        empty_lat_before = uob_conn_legacy_flag(s_open, id)
+        empty_ran_from = s_open.ran.length()
+        guard s_open.db_of(id) is Some(conn) else { panic("upgrade_open_budget: missing connection") }
+        for pragma in [
+          "PRAGMA synchronous = NORMAL",
+          "PRAGMA cache_size = -16384",
+          "PRAGMA mmap_size = 0",
+          "PRAGMA temp_store = MEMORY",
+        ] {
+          if conn.exec(pragma) is Err(e) { panic("upgrade_open_budget: " + pragma + ": " + e.message) }
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let t0 = clock_monotonic_us()
+  let db = uob_ok(store::open_account_db(empty_sh, "uob-empty"), "empty open").db
+  let open_ms = (clock_monotonic_us() - t0) / 1000L
+  let open_sql_count = s_open.ran.length() - empty_ran_from
+  let mut open_top_stmts = 0
+  let mut open_steps = 0L
+  for i in empty_ran_from..<s_open.ran.length() {
+    open_top_stmts += uob_count_stmts(s_open.ran[i])
+  }
+  for i in empty_ran_from..<s_open.ran_steps.length() {
+    open_steps += s_open.ran_steps[i]
+  }
+  let wal_open_bytes = uob_file_bytes(wal_path, true) - wal_before
+  let freelist = uob_int(db, "PRAGMA freelist_count")
+
+  let mut saw_drop = 0
+  for i in empty_ran_from..<s_open.ran.length() {
+    let q = s_open.ran[i]
+    if q.contains("ALTER TABLE") || q.contains("RENAME TO") {
+      panic("upgrade_open_budget: empty legacy table must not ALTER/RENAME: " + q)
+    }
+    if q.contains("legacy_alter_table") {
+      panic("upgrade_open_budget: empty legacy table must not touch legacy_alter_table: " + q)
+    }
+    for tbl in ["chat_opened_named", "chat_opened_pack", "chat_opened_edge"] {
+      if q.contains("DROP TABLE IF EXISTS main." + tbl) { saw_drop += 1 }
+    }
+  }
+  uob_must(saw_drop == 3, "expected 3 direct DROP TABLE statements, got " + saw_drop.to_string())
+  uob_must(!oru_has_obj(db, "table", "chat_opened_named_was"), "no named_was")
+  uob_must(!oru_has_obj(db, "table", "chat_opened_pack_was"), "no pack_was")
+  uob_must(!oru_has_obj(db, "table", "chat_opened_edge_was"), "no edge_was")
+  uob_must(!db.tasks_later.contains("opened.layout"), "no opened.layout queued for empty drop")
+  // Empty-table direct DROP never touches PRAGMA legacy_alter_table, so the connection default is preserved
+  // (0 on SQLite 3.54.1+; 1 on macOS system SQLite 3.54.0 which defaults SQLITE_LEGACY_ALTER_TABLE=1).
+  let empty_lat_after = uob_int(db, "PRAGMA legacy_alter_table")
+  uob_must(empty_lat_before >= 0 && empty_lat_after == empty_lat_before, "empty drop changed legacy_alter_table: " + empty_lat_before.to_string() + " -> " + empty_lat_after.to_string())
+  uob_must(uob_int(db, "SELECT total_changes()") == 0, "0 DML row changes")
+  uob_must(freelist < 100, "bounded freelist: " + freelist.to_string())
+  uob_must(open_sql_count <= 32, "sql calls bounded: " + open_sql_count.to_string())
+  uob_must(open_top_stmts <= 44, "top stmts bounded: " + open_top_stmts.to_string())
+  oru_check_all_objects(db, "empty direct drop")
+  db.close()
+  s_open.dispose()
+  clb_rm_wal(dir, path)
+  uob_log("UPGRADE_OPEN_EMPTY open_ms=" + open_ms.to_string() + " open_sqls=" + open_sql_count.to_string() + " open_top_stmts=" + open_top_stmts.to_string() + " open_steps=" + open_steps.to_string() + " wal_kb=" + (wal_open_bytes / 1024L).to_string() + " freelist=" + freelist.to_string())
+}
+
+test "upgrade budget gate: 10k vs 100k non-empty 4 KiB WAL park stays O(1) and drains cleanly" {
+  let r10k = uob_run_park_scale("10k", 4900, 200, 4900, true)
+  let r100k = uob_run_park_scale("100k", 49000, 2000, 49000, true)
+  // Deterministic O(1) parity across 10x row growth (wall-clock open_ms is logged diagnostically only).
+  uob_must(r100k.1 == r10k.1, "sql count must stay O(1): 10k=" + r10k.1.to_string() + " 100k=" + r100k.1.to_string())
+  uob_must(r100k.2 == r10k.2, "top stmts must stay O(1): 10k=" + r10k.2.to_string() + " 100k=" + r100k.2.to_string())
+  uob_must(r100k.3 == r10k.3, "total VDBE steps must stay O(1): 10k=" + r10k.3.to_string() + " 100k=" + r100k.3.to_string())
+  uob_must(r100k.4 > 0L && r100k.4 == r10k.4, "DDL exec VDBE steps must be > 0 and O(1): 10k=" + r10k.4.to_string() + " 100k=" + r100k.4.to_string())
+}
+
+fn uob_conn_legacy_flag(s : SqliteShell, conn_id : Int) -> Int {
+  match s.answer("sql.all", base_codec::json_obj([("id", base_codec::json_int(conn_id)), ("sql", base_codec::json_str("PRAGMA legacy_alter_table"))])) {
+    shell::AskResult::Ok(base_codec::Json::Arr(rows)) if rows.length() > 0 =>
+    match rows[0] {
+      base_codec::Json::Arr(cols) => sql::col_int(cols, 0)
+      _ => -1
+    }
+    _ => -1
+  }
+}
+
+test "upgrade budget gate: mid-rename ROLLBACK unconditionally resets PRAGMA legacy_alter_table to 0" {
+  let dir = clb_mk_wal_dir("uob-rollback")
+  let path = dir + "/account.db"
+  uob_seed_legacy_wal(path, 5, 2, 5, true)
+
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.keep_wal_file("uob-rb", path)
+  let mut fired = false
+  let mut conn_id = -1
+  let mut legacy_initial = -1
+  let mut legacy_after_rollback = -1
+  let mut legacy_at_close = -1
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.close" && conn_id >= 0 {
+        legacy_at_close = uob_conn_legacy_flag(s, conn_id)
+      }
+      if op == "sql.exec" && fired && legacy_after_rollback == -1 {
+        match str_arg(args, "sql") {
+          Some("ROLLBACK") => {
+            let res = s.answer(op, args)
+            if conn_id >= 0 {
+              legacy_after_rollback = uob_conn_legacy_flag(s, conn_id)
+            }
+            return res
+          }
+          _ => ()
+        }
+      }
+      if op == "sql.exec" && !fired {
+        match str_arg(args, "sql") {
+          Some(q) if q.contains("RENAME TO chat_opened_named_was;") => {
+            fired = true
+            let bad_q = q.replace(
+              "RENAME TO chat_opened_named_was;",
+              "RENAME TO chat_opened_named_was;\nINSERT INTO nonexistent_rollback_probe VALUES (1);",
+            )
+            let fields : Array[(String, base_codec::Json)] = []
+            match args {
+              base_codec::Json::Obj(pairs) => {
+                for p in pairs {
+                  if p.0 == "sql" { fields.push(("sql", base_codec::json_str(bad_q))) } else { fields.push(p) }
+                }
+              }
+              _ => ()
+            }
+            return s.answer(op, base_codec::json_obj(fields))
+          }
+          _ => ()
+        }
+      }
+      let res = s.answer(op, args)
+      if op == "sql.open" && res is shell::AskResult::Ok(info) {
+        match id_arg(info) {
+          Some(id) => {
+            conn_id = id
+            // Start from 0 (SQLite 3.54.1+ default) even on macOS system SQLite 3.54.0 so the test genuinely
+            // proves `ON` was set mid-script, NOT reverted by `ROLLBACK`, and then reset to `0` by cleanup.
+            match s.db_of(id) {
+              Some(conn) => {
+                if conn.exec("PRAGMA legacy_alter_table = OFF") is Err(e) {
+                  panic("upgrade_open_budget: reset initial legacy_alter_table: " + e.message)
+                }
+              }
+              None => ()
+            }
+            legacy_initial = uob_conn_legacy_flag(s, id)
+          }
+          None => ()
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  match store::open_account_db(sh, "uob-rb") {
+    sql::SqlResult::Ok(_) => panic("upgrade_open_budget: expected mid-rename failure to propagate")
+    sql::SqlResult::Err(e) => uob_must(e.message.contains("nonexistent_rollback_probe"), "unexpected err: " + e.message)
+  }
+  uob_must(fired, "fault injection did not fire")
+  uob_must(conn_id >= 0, "connection id not captured")
+  uob_must(legacy_initial == 0, "expected initial legacy_alter_table=0, got " + legacy_initial.to_string())
+  uob_must(legacy_after_rollback == 1, "expected ROLLBACK to leave legacy_alter_table=1, got " + legacy_after_rollback.to_string())
+  uob_must(legacy_at_close == 0, "open_account_db MUST reset legacy_alter_table=0 before close on rollback, got " + legacy_at_close.to_string())
+  s.dispose()
+
+  // Read-only open emits zero writes and zero PRAGMA legacy_alter_table.
+  let s_ro = SqliteShell::new(effect::Runtime::new())
+  s_ro.keep_wal_file("uob-ro", path)
+  let ro = uob_ok(store::open_account_db(oru_query_only_shell(s_ro), "uob-ro"), "read-only open").db
+  for i in 0..<s_ro.ran.length() {
+    let q = s_ro.ran[i]
+    if q.contains("legacy_alter_table") || q.contains("ALTER TABLE") || q.contains("DROP TABLE") {
+      panic("upgrade_open_budget: read-only open ran DDL/PRAGMA: " + q)
+    }
+  }
+  uob_must(uob_int(ro, "SELECT count(*) FROM chat_opened_named") == 5, "legacy rows intact after rollback")
+  uob_must(!oru_has_obj(ro, "table", "chat_opened_named_was"), "no named_was after rollback")
+  ro.close()
+  s_ro.dispose()
+  clb_rm_wal(dir, path)
+}
+
+test "upgrade budget gate: double transient lock on RENAME and legacy_alter_table reset fails closed" {
+  let dir = clb_mk_wal_dir("uob-double-fault")
+  let path = dir + "/account.db"
+  uob_seed_legacy_wal(path, 3, 1, 3, false)
+
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.keep_wal_file("uob-df", path)
+  let mut rename_failed = false
+  let mut reset_failed = false
+  let mut closed = false
+  let mut conn_id = -1
+  let mut legacy_initial = -1
+  let mut legacy_after_rb = -1
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.close" { closed = true }
+      if op == "sql.exec" && rename_failed && legacy_after_rb == -1 && str_arg(args, "sql") == Some("ROLLBACK") {
+        let res = s.answer(op, args)
+        if conn_id >= 0 { legacy_after_rb = uob_conn_legacy_flag(s, conn_id) }
+        return res
+      }
+      if op == "sql.exec" {
+        match str_arg(args, "sql") {
+          Some(q) if q.contains("RENAME TO chat_opened_named_was;") => {
+            rename_failed = true
+            // Actually run PRAGMA legacy_alter_table = ON and the first RENAME so legacy_alter_table is truly 1
+            // before returning the transient lock error and triggering ROLLBACK.
+            match s.db_of(conn_id) {
+              Some(conn) => {
+                if conn.exec("PRAGMA legacy_alter_table = ON;\nALTER TABLE main.chat_opened_named RENAME TO chat_opened_named_was;") is Err(e) {
+                  panic("upgrade_open_budget: pre-fault rename failed: " + e.message)
+                }
+              }
+              None => panic("upgrade_open_budget: missing conn for pre-fault rename")
+            }
+            return shell::AskResult::Err(shell::ShellError::{ message: "database is locked" })
+          }
+          Some(q) if q == "PRAGMA legacy_alter_table = OFF" => {
+            reset_failed = true
+            return shell::AskResult::Err(shell::ShellError::{ message: "database is locked" })
+          }
+          _ => ()
+        }
+      }
+      let res = s.answer(op, args)
+      if op == "sql.open" && res is shell::AskResult::Ok(info) {
+        match id_arg(info) {
+          Some(id) => {
+            conn_id = id
+            match s.db_of(id) {
+              Some(conn) => { let _ = conn.exec("PRAGMA legacy_alter_table = OFF") }
+              None => ()
+            }
+            legacy_initial = uob_conn_legacy_flag(s, id)
+          }
+          None => ()
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  match store::open_account_db(sh, "uob-df") {
+    sql::SqlResult::Ok(_) => panic("upgrade_open_budget: double lock fault must NOT return Ok poisoned connection")
+    sql::SqlResult::Err(e) => uob_must(e.message.contains("legacy_alter_table reset failed"), "expected hard reset error, got: " + e.message)
+  }
+  uob_must(legacy_initial == 0, "expected initial legacy_alter_table=0, got " + legacy_initial.to_string())
+  uob_must(legacy_after_rb == 1, "expected ROLLBACK to leave real legacy_alter_table=1, got " + legacy_after_rb.to_string())
+  uob_must(rename_failed && reset_failed, "both RENAME and reset faults must fire")
+  uob_must(closed, "poisoned connection must be closed on hard reset error")
+  s.dispose()
+  clb_rm_wal(dir, path)
+}
+
+test "upgrade budget gate: mixed empty and non-empty legacy tables drop empty and park only non-empty" {
+  let dir = clb_mk_wal_dir("uob-mixed")
+  let path = dir + "/account.db"
+  uob_seed_legacy_wal(path, 5, 0, 0, true)
+
+  let s_open = SqliteShell::new(effect::Runtime::new())
+  s_open.keep_wal_file("uob-mixed", path)
+  let db = uob_ok(store::open_account_db(uob_prod_shell(s_open, true), "uob-mixed"), "mixed open").db
+  uob_must(oru_has_obj(db, "table", "chat_opened_named_was"), "named_was parked")
+  uob_must(uob_int(db, "SELECT count(*) FROM chat_opened_named_was") == 5, "named_was 5 rows")
+  uob_must(!oru_has_obj(db, "table", "chat_opened_pack_was"), "empty pack dropped, no pack_was")
+  uob_must(!oru_has_obj(db, "table", "chat_opened_edge_was"), "empty edge dropped, no edge_was")
+  uob_must(db.tasks_later.contains("opened.layout"), "opened.layout queued for named_was")
+  uob_must(uob_int(db, "PRAGMA legacy_alter_table") == 0, "legacy_alter_table reset to 0")
+  let _ = oru_drain_all(db, 16)
+  uob_must(!oru_has_obj(db, "table", "chat_opened_named_was"), "named_was drained")
+  uob_must(!db.tasks_later.contains("opened.layout"), "opened.layout cleared")
+  db.close()
+  s_open.dispose()
+  clb_rm_wal(dir, path)
+}
+
+test "upgrade budget gate: concurrent upgrade with old drop_upd trigger never fails or drops new live rows" {
+  let dir = clb_mk_wal_dir("uob-conc")
+  let path = dir + "/account.db"
+  uob_seed_legacy_wal(path, 0, 0, 0, false)
+  // Install legacy `chat_opened_named_drop_upd` trigger name before concurrent upgrade.
+  let s_prep = SqliteShell::new(effect::Runtime::new())
+  s_prep.keep_wal_file("uob-conc-prep", path)
+  let prep = uob_ok(store::open_account_db(s_prep.sh, "uob-conc-prep"), "prep").db
+  uob_ok(prep.exec(
+    "DROP TRIGGER IF EXISTS chat_opened_named_drop_upd_v2;" +
+    "CREATE TRIGGER chat_opened_named_drop_upd AFTER UPDATE OF json ON chat BEGIN DELETE FROM chat_opened_named WHERE station = OLD.station AND req_id = OLD.id; END;" +
+    "DROP TABLE chat_opened_named;" +
+    ORU_LEGACY_NAMED_DDL +
+    store::sql_create_chat_opened_pack_edge_triggers(),
+  ), "seed legacy upd trigger")
+  prep.close()
+  s_prep.dispose()
+
+  let s_a = SqliteShell::new(effect::Runtime::new())
+  s_a.keep_wal_file("uob-conc-a", path)
+  let mut b_ran = false
+  let sh_a = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.exec" && !b_ran && str_arg(args, "sql") == Some("BEGIN IMMEDIATE") {
+        b_ran = true
+        // Connection B finishes full upgrade (drops old drop_upd, installs ROWID named + drop_upd_v2) and writes a live row.
+        let s_b = SqliteShell::new(effect::Runtime::new())
+        s_b.keep_wal_file("uob-conc-b", path)
+        let db_b = uob_ok(store::open_account_db(uob_prod_shell(s_b, true), "uob-conc-b"), "conn B upgrade").db
+        uob_ok(db_b.exec("INSERT INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) VALUES ('ws/b', 'live-1', 1, 0, 'c-b', 'B', 1, 0, 1, '{}')"), "seed B live row")
+        db_b.close()
+        s_b.dispose()
+      }
+      s_a.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db_a = uob_ok(store::open_account_db(sh_a, "uob-conc-a"), "conn A open after B upgrade").db
+  uob_must(b_ran, "connection B ran between A snapshot and BEGIN IMMEDIATE")
+  uob_must(uob_int(db_a, "SELECT count(*) FROM chat_opened_named WHERE req_id = 'live-1'") == 1, "A must NOT drop B's newly created live table")
+  uob_must(oru_has_obj(db_a, "trigger", "chat_opened_named_drop_upd_v2"), "upd_v2 trigger intact")
+  db_a.close()
+  s_a.dispose()
+  clb_rm_wal(dir, path)
+}
+
+test "upgrade budget gate: tampered moved trigger is rebuilt canonically and bumps meta.moved_ver" {
+  let dir = clb_mk_wal_dir("uob-moved-tamper")
+  let path = dir + "/account.db"
+  uob_seed_legacy_wal(path, 0, 0, 0, false)
+  let s_prep = SqliteShell::new(effect::Runtime::new())
+  s_prep.keep_wal_file("uob-mt-prep", path)
+  let prep = uob_ok(store::open_account_db(s_prep.sh, "uob-mt-prep"), "prep").db
+  uob_ok(prep.exec(
+    "DROP TRIGGER IF EXISTS chat_opened_pack_edge_del;" +
+    "DROP TRIGGER IF EXISTS chat_opened_pack_moved_ins;" +
+    "CREATE TRIGGER chat_opened_pack_moved_ins AFTER INSERT ON moved BEGIN SELECT 1; END;" +
+    "DELETE FROM meta WHERE key = 'moved_ver';",
+  ), "tamper moved_ins and drop edge_del")
+  prep.close()
+  s_prep.dispose()
+
+  let s_open = SqliteShell::new(effect::Runtime::new())
+  s_open.keep_wal_file("uob-mt-open", path)
+  let db = uob_ok(store::open_account_db(uob_prod_shell(s_open, true), "uob-mt-open"), "reopen tampered moved").db
+  uob_must(oru_has_obj(db, "trigger", "chat_opened_pack_edge_del"), "edge_del restored")
+  let trig_sql = uob_text(db, "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'chat_opened_pack_moved_ins'")
+  uob_must(trig_sql.contains("moved_ver"), "moved_ins rebuilt canonically: " + trig_sql)
+  uob_ok(db.exec("INSERT INTO chat_opened_pack (parent_station, parent_id, lang, brand, moved_ver, ws_sig, raw_prefix_json, asked_json, targets_json, items_json, ranks_json, updated_at) VALUES ('ws/s0', 'p-1', 'zh', 'monoid', 0, 's', '[]', '[]', '[]', '[]', '[]', 1)"), "seed pack row at moved_ver=0")
+  uob_ok(db.exec("INSERT INTO moved (station, session, there_station, thread, there, at, came) VALUES ('ws/s0', 's-1', 'ws/s0', 1, 2, 1, 0)"), "insert moved row")
+  uob_must(uob_meta(db, "moved_ver") == "1", "meta.moved_ver bumped to 1 after insert")
+  uob_must(store::opened_pack_read(db, [base_codec::json_str("ws/s0"), base_codec::json_str("p-1"), base_codec::json_str("zh"), base_codec::json_str("monoid")]).is_none(), "stale pack cache invalidated after moved_ver bump")
+  db.close()
+  s_open.dispose()
+  clb_rm_wal(dir, path)
+}
+
+test "upgrade budget gate: uppercase tampered CHAT_OPENED_PACK_MOVED_INS is caught and rebuilt" {
+  let dir = clb_mk_wal_dir("uob-moved-upper")
+  let path = dir + "/account.db"
+  uob_seed_legacy_wal(path, 0, 0, 0, false)
+  let s_prep = SqliteShell::new(effect::Runtime::new())
+  s_prep.keep_wal_file("uob-mu-prep", path)
+  let prep = uob_ok(store::open_account_db(s_prep.sh, "uob-mu-prep"), "prep").db
+  uob_ok(prep.exec(
+    "DROP TRIGGER IF EXISTS chat_opened_pack_moved_ins;" +
+    "CREATE TRIGGER CHAT_OPENED_PACK_MOVED_INS AFTER INSERT ON moved BEGIN SELECT 1; END;" +
+    "DELETE FROM meta WHERE key = 'moved_ver';",
+  ), "tamper uppercase moved_ins")
+  prep.close()
+  s_prep.dispose()
+
+  let s_open = SqliteShell::new(effect::Runtime::new())
+  s_open.keep_wal_file("uob-mu-open", path)
+  let db = uob_ok(store::open_account_db(uob_prod_shell(s_open, true), "uob-mu-open"), "reopen upper tampered moved").db
+  let trig_sql = uob_text(db, "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name COLLATE NOCASE = 'chat_opened_pack_moved_ins'")
+  uob_must(trig_sql.contains("moved_ver"), "uppercase tampered trigger rebuilt canonically: " + trig_sql)
+  uob_ok(db.exec("INSERT INTO chat_opened_pack (parent_station, parent_id, lang, brand, moved_ver, ws_sig, raw_prefix_json, asked_json, targets_json, items_json, ranks_json, updated_at) VALUES ('ws/s0', 'p-u', 'zh', 'monoid', 0, 's', '[]', '[]', '[]', '[]', '[]', 1)"), "seed pack row")
+  uob_ok(db.exec("INSERT INTO moved (station, session, there_station, thread, there, at, came) VALUES ('ws/s0', 's-u', 'ws/s0', 1, 2, 1, 0)"), "insert moved row")
+  uob_must(uob_meta(db, "moved_ver") == "1", "meta.moved_ver bumped to 1")
+  uob_must(store::opened_pack_read(db, [base_codec::json_str("ws/s0"), base_codec::json_str("p-u"), base_codec::json_str("zh"), base_codec::json_str("monoid")]).is_none(), "stale pack cache invalidated")
+  db.close()
+  s_open.dispose()
+  clb_rm_wal(dir, path)
+}
+
+test "upgrade budget gate: concurrent repair before drop_bad keeps live edge triggers intact" {
+  let dir = clb_mk_wal_dir("uob-drop-bad-conc")
+  let path = dir + "/account.db"
+  uob_seed_legacy_wal(path, 0, 0, 0, false)
+  let s_prep = SqliteShell::new(effect::Runtime::new())
+  s_prep.keep_wal_file("uob-dbc-prep", path)
+  let prep = uob_ok(store::open_account_db(s_prep.sh, "uob-dbc-prep"), "prep").db
+  oru_downgrade_table(prep, false, false, true)
+  uob_ok(prep.exec(
+    "INSERT INTO chat_opened_pack (parent_station, parent_id, lang, brand, moved_ver, ws_sig, raw_prefix_json, asked_json, targets_json, items_json, ranks_json, updated_at) VALUES ('ws/s0', 'p-dbc', 'zh', 'monoid', 0, 's', '[]', '[]', '[]', '[]', '[]', 1);" +
+    "DROP TABLE chat_opened_edge;",
+  ), "seed non-empty legacy pack and drop edge leaving orphan edge triggers")
+  prep.close()
+  s_prep.dispose()
+
+  let s_a = SqliteShell::new(effect::Runtime::new())
+  s_a.keep_wal_file("uob-dbc-a", path)
+  let mut b_ran = false
+  let mut a_dropped_trig = false
+  let sh_a = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.exec" {
+        if !b_ran && str_arg(args, "sql") == Some("BEGIN IMMEDIATE") {
+          b_ran = true
+          let s_b = SqliteShell::new(effect::Runtime::new())
+          s_b.keep_wal_file("uob-dbc-b", path)
+          let db_b = uob_ok(store::open_account_db(uob_prod_shell(s_b, true), "uob-dbc-b"), "conn B repair").db
+          db_b.close()
+          s_b.dispose()
+        } else if str_arg(args, "sql").unwrap_or("").contains("DROP TRIGGER") {
+          a_dropped_trig = true
+        }
+      }
+      s_a.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db_a = uob_ok(store::open_account_db(sh_a, "uob-dbc-a"), "conn A open after B repair").db
+  uob_must(b_ran, "conn B repaired before A took lock")
+  uob_must(!a_dropped_trig, "conn A must NOT drop B's live edge triggers")
+  uob_must(db_a.tasks_later.contains("opened.layout"), "opened.layout queued for pack_was")
+  uob_must(uob_int(db_a, "SELECT count(*) FROM chat_opened_pack_was") == 1, "B's pack_was row intact")
+  uob_ok(db_a.exec("INSERT INTO chat (station, id, archived, ord, title, json) VALUES ('ws/s0', 'sub-1', 0, 1, 'Sub 1', '{}')"), "seed chat row")
+  oru_check_edge_trigger_live(db_a)
+  db_a.close()
+  s_a.dispose()
+  clb_rm_wal(dir, path)
+}
+
+test "upgrade budget gate: concurrent repair of missing chat_opened_pack never parks edge alone" {
+  let dir = clb_mk_wal_dir("uob-missing-pack-conc")
+  let path = dir + "/account.db"
+  uob_seed_legacy_wal(path, 0, 0, 0, false)
+  let s_prep = SqliteShell::new(effect::Runtime::new())
+  s_prep.keep_wal_file("uob-mpc-prep", path)
+  let prep = uob_ok(store::open_account_db(s_prep.sh, "uob-mpc-prep"), "prep").db
+  uob_ok(prep.exec("DROP TABLE chat_opened_pack;"), "drop pack leaving empty edge and full triggers")
+  prep.close()
+  s_prep.dispose()
+
+  let s_a = SqliteShell::new(effect::Runtime::new())
+  s_a.keep_wal_file("uob-mpc-a", path)
+  let mut b_ran = false
+  let sh_a = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.exec" && !b_ran && str_arg(args, "sql") == Some("BEGIN IMMEDIATE") {
+        b_ran = true
+        let s_b = SqliteShell::new(effect::Runtime::new())
+        s_b.keep_wal_file("uob-mpc-b", path)
+        let db_b = uob_ok(store::open_account_db(uob_prod_shell(s_b, true), "uob-mpc-b"), "conn B repair").db
+        oru_seed_state(db_b)
+        db_b.close()
+        s_b.dispose()
+      }
+      s_a.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db_a = uob_ok(store::open_account_db(sh_a, "uob-mpc-a"), "conn A after B rebuilt pack").db
+  uob_must(b_ran, "conn B ran before A took lock")
+  uob_must(uob_int(db_a, "SELECT count(*) FROM chat_opened_pack") >= 1, "B's pack rows intact")
+  uob_must(uob_int(db_a, "SELECT count(*) FROM chat_opened_edge") >= 1, "B's edge rows intact")
+  uob_must(!oru_has_obj(db_a, "table", "chat_opened_edge_was"), "edge must NOT be parked alone")
+  db_a.close()
+  s_a.dispose()
+  clb_rm_wal(dir, path)
+}
+
+test "upgrade budget gate: concurrent repair of missing drop_key trigger keeps B live rows" {
+  let dir = clb_mk_wal_dir("uob-drop-key-conc")
+  let path = dir + "/account.db"
+  uob_seed_legacy_wal(path, 0, 0, 0, false)
+  let s_prep = SqliteShell::new(effect::Runtime::new())
+  s_prep.keep_wal_file("uob-dkc-prep", path)
+  let prep = uob_ok(store::open_account_db(s_prep.sh, "uob-dkc-prep"), "prep").db
+  uob_ok(prep.exec("DROP TRIGGER chat_opened_named_drop_key;"), "drop drop_key trigger")
+  prep.close()
+  s_prep.dispose()
+
+  let s_a = SqliteShell::new(effect::Runtime::new())
+  s_a.keep_wal_file("uob-dkc-a", path)
+  let mut b_ran = false
+  let sh_a = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.exec" && !b_ran && str_arg(args, "sql") == Some("BEGIN IMMEDIATE") {
+        b_ran = true
+        let s_b = SqliteShell::new(effect::Runtime::new())
+        s_b.keep_wal_file("uob-dkc-b", path)
+        let db_b = uob_ok(store::open_account_db(uob_prod_shell(s_b, true), "uob-dkc-b"), "conn B repair").db
+        uob_ok(db_b.exec("INSERT INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) VALUES ('ws/b', 'live-1', 1, 0, 'c-b', 'B', 1, 0, 1, '{}')"), "seed B live-1")
+        db_b.close()
+        s_b.dispose()
+      }
+      s_a.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db_a = uob_ok(store::open_account_db(sh_a, "uob-dkc-a"), "conn A after B restored drop_key").db
+  uob_must(b_ran, "conn B ran before A took lock")
+  uob_must(uob_int(db_a, "SELECT count(*) FROM chat_opened_named WHERE req_id = 'live-1'") == 1, "B's live-1 must stay in chat_opened_named")
+  uob_must(!oru_has_obj(db_a, "table", "chat_opened_named_was"), "must NOT create named_was")
+  db_a.close()
+  s_a.dispose()
+  clb_rm_wal(dir, path)
+}
+
+test "upgrade budget gate: uppercase view named CHAT_OPENED_NAMED_WAS blocks park without failing open" {
+  let dir = clb_mk_wal_dir("uob-was-view")
+  let path = dir + "/account.db"
+  uob_seed_legacy_wal(path, 3, 0, 0, false)
+  let s_prep = SqliteShell::new(effect::Runtime::new())
+  s_prep.keep_wal_file("uob-wv-prep", path)
+  let prep = s_prep.open_beside("uob-wv-prep")
+  let p_db = match prep {
+    Ok(d) => d
+    Err(m) => panic("open_beside: " + m)
+  }
+  if p_db.exec("CREATE VIEW CHAT_OPENED_NAMED_WAS AS SELECT 1 AS v;") is Err(e) {
+    panic("create view: " + e.message)
+  }
+  let _ = p_db.close()
+  s_prep.dispose()
+
+  let s_open = SqliteShell::new(effect::Runtime::new())
+  s_open.keep_wal_file("uob-wv-open", path)
+  let db = uob_ok(store::open_account_db(uob_prod_shell(s_open, true), "uob-wv-open"), "open with uppercase *_was view").db
+  uob_must(oru_has_obj(db, "view", "CHAT_OPENED_NAMED_WAS"), "view untouched")
+  uob_must(uob_int(db, "SELECT count(*) FROM chat_opened_named") == 3, "legacy rows untouched")
+  uob_must(!db.tasks_later.contains("opened.layout"), "must NOT queue opened.layout for non-table *_was")
+  db.close()
+  s_open.dispose()
+  clb_rm_wal(dir, path)
+}
+
+test "upgrade budget gate: concurrent replacement with external WITHOUT ROWID table is never parked or dropped" {
+  let dir = clb_mk_wal_dir("uob-ext-replace")
+  let path = dir + "/account.db"
+  uob_seed_legacy_wal(path, 0, 0, 0, false)
+  let s_a = SqliteShell::new(effect::Runtime::new())
+  s_a.keep_wal_file("uob-er-a", path)
+  let mut b_ran = false
+  let sh_a = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.exec" && !b_ran && str_arg(args, "sql") == Some("BEGIN IMMEDIATE") {
+        b_ran = true
+        let s_b = SqliteShell::new(effect::Runtime::new())
+        s_b.keep_wal_file("uob-er-b", path)
+        let db_b = uob_ok(store::open_account_db(s_b.sh, "uob-er-b"), "conn B").db
+        uob_ok(db_b.exec(
+          "DROP TABLE chat_opened_named;" +
+          "CREATE TABLE chat_opened_named (ext_key TEXT PRIMARY KEY, ext_val TEXT) WITHOUT ROWID;" +
+          "INSERT INTO chat_opened_named VALUES ('k-ext', 'v-ext');",
+        ), "replace with external WITHOUT ROWID table")
+        db_b.close()
+        s_b.dispose()
+      }
+      s_a.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  // First prepare legacy named so A enters exec_retire_opened_tables.
+  let s_prep = SqliteShell::new(effect::Runtime::new())
+  s_prep.keep_wal_file("uob-er-prep", path)
+  let prep = uob_ok(store::open_account_db(s_prep.sh, "uob-er-prep"), "prep").db
+  oru_downgrade_table(prep, false, true, false)
+  prep.close()
+  s_prep.dispose()
+
+  let db_a = uob_ok(store::open_account_db(sh_a, "uob-er-a"), "conn A after external replace").db
+  uob_must(b_ran, "conn B replaced named before A took lock")
+  uob_must(!oru_has_obj(db_a, "table", "chat_opened_named_was"), "external table must NOT be renamed to *_was")
+  uob_must(uob_text(db_a, "SELECT ext_val FROM chat_opened_named WHERE ext_key = 'k-ext'") == "v-ext", "external WITHOUT ROWID rows intact")
+  db_a.close()
+  s_a.dispose()
+  clb_rm_wal(dir, path)
+}
+
+fn uob_ascii_upper(s : String) -> String {
+  let out = Bytes::new(s.length())
+  for i in 0..<s.length() {
+    let b = s.code_unit_at(i)
+    out[i] = (if b >= 97 && b <= 122 { b - 32 } else { b }).to_byte()
+  }
+  out.to_string()
+}
+
+fn uob_is_ident_char(u : Int) -> Bool {
+  (u >= 65 && u <= 90) || (u >= 97 && u <= 122) || (u >= 48 && u <= 57) || u == 95
+}
+
+/// Counts top-level SQL statements in a potentially multi-statement SQLite script.
+/// Handles `'...'` (`''`), `"..."` (`""`), `` `...` `` (`` `` ``), `--` line comments, `/* ... */` block comments,
+/// and `CREATE [TEMP|TEMPORARY] TRIGGER ... BEGIN ... [CASE ... END] ... END;` nesting.
+fn uob_count_stmts(sql : String) -> Int {
+  let n = sql.length()
+  let mut i = 0
+  let mut count = 0
+  let mut has_token = false
+  let mut is_create = false
+  let mut in_trigger = false
+  let mut trigger_body = false
+  let mut case_depth = 0
+  while i < n {
+    let c = sql.code_unit_at(i)
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      i += 1
+      continue
+    }
+    // Line comment: -- ... \n
+    if c == 45 && i + 1 < n && sql.code_unit_at(i + 1) == 45 {
+      i += 2
+      while i < n && sql.code_unit_at(i) != 10 { i += 1 }
+      continue
+    }
+    // Block comment: /* ... */
+    if c == 47 && i + 1 < n && sql.code_unit_at(i + 1) == 42 {
+      i += 2
+      while i + 1 < n && !(sql.code_unit_at(i) == 42 && sql.code_unit_at(i + 1) == 47) { i += 1 }
+      i = if i + 1 < n { i + 2 } else { n }
+      continue
+    }
+    // Bracketed identifier: [...]
+    if c == 91 {
+      has_token = true
+      i += 1
+      while i < n && sql.code_unit_at(i) != 93 { i += 1 }
+      if i < n { i += 1 }
+      continue
+    }
+    // Quoted literal or identifier: '...', "...", `...`
+    if c == 39 || c == 34 || c == 96 {
+      has_token = true
+      let q = c
+      i += 1
+      while i < n {
+        if sql.code_unit_at(i) == q {
+          if i + 1 < n && sql.code_unit_at(i + 1) == q {
+            i += 2
+          } else {
+            i += 1
+            break
+          }
+        } else {
+          i += 1
+        }
+      }
+      continue
+    }
+    // Semicolon
+    if c == 59 {
+      if !trigger_body {
+        if has_token { count += 1 }
+        has_token = false
+        is_create = false
+        in_trigger = false
+        case_depth = 0
+      }
+      i += 1
+      continue
+    }
+    if uob_is_ident_char(c) {
+      let start = i
+      while i < n && uob_is_ident_char(sql.code_unit_at(i)) { i += 1 }
+      let w = uob_ascii_upper(sql.slice(start, i))
+      if !has_token {
+        has_token = true
+        if w == "CREATE" { is_create = true }
+      } else if is_create && !in_trigger && w == "TRIGGER" {
+        in_trigger = true
+      } else if in_trigger && !trigger_body && w == "BEGIN" {
+        trigger_body = true
+        case_depth = 0
+      } else if trigger_body {
+        if w == "CASE" {
+          case_depth += 1
+        } else if w == "END" {
+          if case_depth > 0 {
+            case_depth -= 1
+          } else {
+            trigger_body = false
+            in_trigger = false
+            is_create = false
+          }
+        }
+      }
+      continue
+    }
+    has_token = true
+    i += 1
+  }
+  if has_token { count += 1 }
+  count
+}
+
+fn uob_test_count_stmts() -> Unit {
+  uob_must(uob_count_stmts("") == 0, "empty script")
+  uob_must(uob_count_stmts("  -- hi;\n/* a;b */ ; ; ") == 0, "comments and empty semis")
+  uob_must(uob_count_stmts("SELECT 1; SELECT 'a;b''c'; SELECT 2") == 3, "multi stmt with quoted semi")
+  uob_must(
+    uob_count_stmts("CREATE TRIGGER t AFTER INSERT ON x BEGIN DELETE FROM y WHERE z = ';'; INSERT INTO y SELECT CASE WHEN 1=1 THEN 1 ELSE 2 END; END; SELECT 9;") == 2,
+    "trigger with nested CASE END and trailing stmt",
+  )
+  uob_must(
+    uob_count_stmts("CREATE TEMP TRIGGER t2 BEFORE UPDATE ON x BEGIN UPDATE y SET a = \"p;q\"; END") == 1,
+    "temp trigger without trailing semi",
+  )
+  uob_must(
+    uob_count_stmts("SELECT 1 AS [--]; SELECT 2;") == 2,
+    "bracket ident containing comment chars",
+  )
+}

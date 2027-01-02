@@ -181,9 +181,10 @@ fn table_runs_look(code_scale? : Double, cjk? : Option[view::CjkOverride], code_
 /// The table `text` says (the core's reading of it: table_of; `tree`, its reading as told where that says one: a
 /// made-up one's, nothing asked of the core), in `parent`: as Md::table draws it narrow, `bleed` past its room either
 /// side where it scrolls across. Its columns' widths from the room it is given as it is laid out (View::by_room), at
-/// the system's size of words.
+/// the system's size of words. `readable`: how many letters wide a column of long words is kept before the table scrolls
+/// (14), fewer where all its columns are to be seen in little room.
 
-pub fn table_node(parent : view::View, text : () -> String, bleed? : Double, bleed_end? : Double, tree? : () -> Option[codec::Json], copy? : Bool, on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], loc~ : String = "") -> Unit {
+pub fn table_node(parent : view::View, text : () -> String, bleed? : Double, bleed_end? : Double, tree? : () -> Option[codec::Json], copy? : Bool, on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], readable? : Double, loc~ : String = "") -> Unit {
   let bleed = match bleed { Some(x) => x, None => 0.0 }
   let tree = match tree { Some(x) => x, None => fn() { Option::None } }
   let copy = match copy { Some(x) => x, None => true }
@@ -208,7 +209,7 @@ pub fn table_node(parent : view::View, text : () -> String, bleed? : Double, ble
       reading.v = ""
     })
     |> ignore
-    md_table_body_node(outer, table, .Is(bleed), copy, on_link, on_link_hold, bleed_end=.Is(bleed_end.unwrap_or(bleed)), loc="src/controls/table_node.pion@ui")
+    md_table_body_node(outer, table, .Is(bleed), copy, on_link, on_link_hold, bleed_end=.Is(bleed_end.unwrap_or(bleed)), readable?=readable, loc="src/controls/table_node.pion@ui")
   }, loc="src/controls/table_node.pion@ui")
   |> ignore
 }
@@ -322,13 +323,13 @@ fn table_env_eq(a : TableCellEnv, b : TableCellEnv) -> Bool {
   a.with_screens == b.with_screens
 }
 
-fn table_widths_extents(extents : Array[Array[view::TrackExtent]], avail : Double, fit : Bool, sp : (Double) -> Double) -> (Array[Double], Double) {
+fn table_widths_extents(extents : Array[Array[view::TrackExtent]], avail : Double, fit : Bool, sp : (Double) -> Double, readable? : Double) -> (Array[Double], Double) {
   let cols = if extents.length() > 0 { extents[0].length() } else { 0 }
   if cols == 0 {
     return ([], 0.0)
   }
   let least = 4.0 * 13.0 + 24.0
-  let readable = (if fit { 4.0 } else { 14.0 }) * sp(13.0)
+  let readable = (if fit { 4.0 } else { readable.unwrap_or(14.0) }) * sp(13.0)
   let mins = Array::make(cols, least)
   let maxs = Array::make(cols, least)
   for row in extents {
@@ -375,7 +376,7 @@ fn table_widths_extents(extents : Array[Array[view::TrackExtent]], avail : Doubl
   (widths, total)
 }
 
-fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed : view::Live[Double], copy : Bool, on_link : (String) -> Unit, on_link_hold : Option[(String, (Double, Double, Double, Double)) -> Unit], bleed_end? : view::Live[Double], fit? : Bool, cell_images? : (Array[MdInline]) -> Option[Array[(Double, (view::View, () -> Double) -> Unit)]], rows? : Option[(Int, Int)], rows_by? : () -> Option[(Int, Int)], across? : view::Scroll, tracks_kept? : view::TracksKept, cell_runs? : (Array[MdInline], Bool) -> Array[text::Run], cell_env? : () -> (Bool, Array[String], Option[Int], Option[Int], Bool), cell_with_screens? : Bool, cell_marks? : (Int, Int, Array[text::Run]) -> Array[view::RunsMark], line_share? : () -> Double, typography? : Option[() -> MdTypography], link_cards? : Option[(TipLayer, (LinkOf) -> Option[LinkCard])], on_link_shown? : Option[(view::View, Array[(String, String, Int)]) -> Unit], loc~ : String = "") -> Unit {
+fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed : view::Live[Double], copy : Bool, on_link : (String) -> Unit, on_link_hold : Option[(String, (Double, Double, Double, Double)) -> Unit], bleed_end? : view::Live[Double], fit? : Bool, cell_images? : (Array[MdInline]) -> Option[Array[(Double, (view::View, () -> Double) -> Unit)]], rows? : Option[(Int, Int)], rows_by? : () -> Option[(Int, Int)], across? : view::Scroll, tracks_kept? : view::TracksKept, cell_runs? : (Array[MdInline], Bool) -> Array[text::Run], cell_env? : () -> (Bool, Array[String], Option[Int], Option[Int], Bool), cell_with_screens? : Bool, cell_marks? : (Int, Int, Array[text::Run]) -> Array[view::RunsMark], line_share? : () -> Double, typography? : Option[() -> MdTypography], link_cards? : Option[(TipLayer, (LinkOf) -> Option[LinkCard])], on_link_shown? : Option[(view::View, Array[(String, String, Int)]) -> Unit], readable? : Double, loc~ : String = "") -> Unit {
   let fit = match fit { Some(v2) => v2, None => false }
   let rows = match rows { Some(v2) => v2, None => Option::None }
   let across = match across { Some(v2) => v2, None => view::Scroll::across() }
@@ -613,7 +614,7 @@ fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed :
       table_widths_worked.v += 1
       table_widths_extents(extents, avail, fit, fn(x) {
         node_sp(outer, x)
-      })
+      }, readable?=readable)
     }, kept?=tracks_kept)
     let widths = tracks.widths
     let widths_for = fn(t : MdTable) { (tracks.of)(cells_of(t)) }

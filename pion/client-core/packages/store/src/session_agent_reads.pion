@@ -71,7 +71,9 @@ pub fn session_agent_rows_many(db : sql::Sql, st : String, keys : Array[String])
 }
 
 fn session_detail_gens(db : sql::Sql) -> (Int64, Int64) {
-  (db.table_generation("session"), db.table_generation("session_detail"))
+  let g = DbGuard::new(["session", "session_detail"])
+  if g.settle(db) is DbSettle::Unusable { return (-1L, -1L) }
+  (g.gens[0], g.gens[1])
 }
 
 /// `session_detail(db, st, key).is_some()`: a detail kept that is a JSON object, from a cached projection or SQLite (no text read

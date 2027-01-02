@@ -108,7 +108,7 @@ fn hsa_counted_plane(
     mesh_ops: MeshOps::new(),
     mesh_watch: None,
     rescue: RescueSide::new(),
-    membership_token: None, disk_writer: None,
+    membership_token: None, disk_writer: None, in_burst: false, presence_frame_dirty: false, presence_frame_dirty_secs: 0L,
     net: PeerTransport::new(),
     front: None,
     forwards: Forwards::new(),
@@ -424,7 +424,7 @@ test "hub_sync_admit: members_changed builds memberships and reads pending once 
   hsa_reset_counts(counts)
   p.members_changed(100L)
   debug_assert(counts.pending_reads.load() == 1, "members_changed reads w1 lock-pending.json once: " + counts.pending_reads.load().to_string())
-  debug_assert(counts.w2_pending_reads.load() == 3, "members_changed reads w2 pending once in memberships + once in pending_cache + once in look_lock_events: " + counts.w2_pending_reads.load().to_string())
+  debug_assert(counts.w2_pending_reads.load() == 1, "members_changed reads w2 pending once via pending_lock_cache across memberships, pending_cache, and look_lock_events: " + counts.w2_pending_reads.load().to_string())
   debug_assert(!p.members.doors.contains(1L), "revoked sub door closed")
   debug_assert(!p.members.doors.contains(2L), "revoked sid door closed")
   debug_assert(!p.members.doors.contains(3L), "expired door closed")
@@ -458,7 +458,7 @@ test "hub_sync_admit: members_changed builds memberships and reads pending once 
 
   debug_assert(ca.w2_pending_reads.load() == cb.w2_pending_reads.load(), "w2 pending reads equal for 3 vs 30 doors: " + ca.w2_pending_reads.load().to_string() + " vs " + cb.w2_pending_reads.load().to_string())
   debug_assert(ca.w2_pending_exists.load() == cb.w2_pending_exists.load(), "w2 pending exists equal for 3 vs 30 doors: " + ca.w2_pending_exists.load().to_string() + " vs " + cb.w2_pending_exists.load().to_string())
-  debug_assert(ca.w2_pending_reads.load() == 3 && pb.members.doors.length() == 30, "all 30 w2 doors stay open with 3 O(1) w2 pending reads")
+  debug_assert(ca.w2_pending_reads.load() == 1 && pb.members.doors.length() == 30, "all 30 w2 doors stay open with 1 cached O(1) w2 pending read")
 
   // Verify store.removed() (removed_at set, workspace kept) still closes open doors.
   let (p2, c2) = hsa_counted_plane(FaultFs::new(), ["peer-0"], [], true)

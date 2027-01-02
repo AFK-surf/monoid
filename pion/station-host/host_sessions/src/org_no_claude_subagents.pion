@@ -1,0 +1,247 @@
+// Org workspace-level `agent_limits.no_claude_subagents` enforcement:
+// - Workspace policy query (`ws_no_claude_subagents`, `ws_no_claude_subagents_for`)
+// - Bidirectional deferred Windows launch re-verification (`enforce_deferred_claude_subagents*`)
+// - Left-only background runner alignment on policy lift (`align_left_only_claude_subagents*`)
+
+import "base_codec"
+import "station_common"
+import "station_drivers"
+
+fn ws_no_claude_subagents(cloud : base_codec::Json, ws : String) -> Bool {
+  match workspace_agent_limits_json(cloud, ws) {
+    Some(l) => l.no_claude_subagents
+    None => false
+  }
+}
+
+fn ws_no_claude_subagents_for(cloud : base_codec::Json, ws : Option[String], home : Option[String]) -> Bool {
+  let eff_ws = match ws {
+    Some(v) if v != "" => v
+    _ => home.unwrap_or("")
+  }
+  ws_no_claude_subagents(cloud, eff_ws)
+}
+
+fn profile_disables_claude_subagents_in(cfg : base_codec::Json, profile_id : String) -> Bool {
+  if profile_id == "" { return false }
+  for p in values(prop(cfg, "profiles")) {
+    if field(p, "id") == profile_id {
+      return prop(p, "claudeDisableSubagents") is Bool(true)
+    }
+  }
+  false
+}
+
+fn claude_args_is_bare(args : Array[String]) -> Bool {
+  let mut i = 0
+  while i + 1 < args.length() {
+    if args[i] == "--tools" && args[i + 1] == "" { return true }
+    i = i + 1
+  }
+  false
+}
+
+/// Pure helper: ensure non-bare Claude `DriverLaunchSpec` includes `Agent` and `Task` in `--disallowedTools`.
+fn force_spec_claude_subagents_disabled(spec : station_drivers::DriverLaunchSpec) -> station_drivers::DriverLaunchSpec {
+  if !(spec.runtime is Claude) { return spec }
+  let old_args = spec.args.to_array()
+  if claude_args_is_bare(old_args) { return spec }
+  let subagent_tools = station_drivers::claude_subagent_tools()
+  let next_args : Array[String] = []
+  let mut handled = false
+  let mut changed = false
+  let mut i = 0
+  while i < old_args.length() {
+    let a = old_args[i]
+    if a == "--disallowedTools" && i + 1 < old_args.length() && !handled {
+      handled = true
+      let tools : Array[String] = []
+      for raw in old_args[i + 1].split(",") {
+        if raw != "" && !tools.contains(raw) { tools.push(raw) }
+      }
+      for t in subagent_tools {
+        if !tools.contains(t) {
+          tools.push(t)
+          changed = true
+        }
+      }
+      next_args.push("--disallowedTools")
+      next_args.push(station_common::join_strings(tools, ","))
+      i = i + 2
+    } else {
+      next_args.push(a)
+      i = i + 1
+    }
+  }
+  if !handled {
+    next_args.push("--disallowedTools")
+    next_args.push(station_common::join_strings(subagent_tools, ","))
+    changed = true
+  }
+  if !changed { return spec }
+  station_drivers::DriverLaunchSpec::{ ..spec, args: ImmArray::from_array(next_args) }
+}
+
+/// Pure helper: strip `Agent` and `Task` from `--disallowedTools` (removing the flag if empty).
+fn restore_spec_claude_subagents_enabled(spec : station_drivers::DriverLaunchSpec) -> station_drivers::DriverLaunchSpec {
+  if !(spec.runtime is Claude) || !station_drivers::claude_spec_disables_subagents(spec) { return spec }
+  let old_args = spec.args.to_array()
+  let subagent_tools = station_drivers::claude_subagent_tools()
+  let next_args : Array[String] = []
+  let mut changed = false
+  let mut i = 0
+  while i < old_args.length() {
+    let a = old_args[i]
+    if a == "--disallowedTools" && i + 1 < old_args.length() {
+      let kept : Array[String] = []
+      for raw in old_args[i + 1].split(",") {
+        if raw == "" { continue }
+        if subagent_tools.contains(raw) {
+          changed = true
+        } else if !kept.contains(raw) {
+          kept.push(raw)
+        }
+      }
+      if kept.length() > 0 {
+        next_args.push("--disallowedTools")
+        next_args.push(station_common::join_strings(kept, ","))
+      }
+      i = i + 2
+    } else {
+      next_args.push(a)
+      i = i + 1
+    }
+  }
+  if !changed { return spec }
+  station_drivers::DriverLaunchSpec::{ ..spec, args: ImmArray::from_array(next_args) }
+}
+
+/// True iff org `agent_limits.no_claude_subagents` caused this non-bare Claude launch to disable subagents
+/// (profile itself does not set `claudeDisableSubagents: true`).
+fn launch_org_subagents_override_with(
+  cloud : base_codec::Json,
+  ws : Option[String],
+  home : Option[String],
+  cfg : base_codec::Json,
+  profile_id : String,
+  spec : station_drivers::DriverLaunchSpec,
+) -> Bool {
+  if !(spec.runtime is Claude) || claude_args_is_bare(spec.args.to_array()) { return false }
+  if !ws_no_claude_subagents_for(cloud, ws, home) { return false }
+  !profile_disables_claude_subagents_in(cfg, profile_id)
+}
+
+fn launch_org_subagents_override(
+  w : World,
+  data : String,
+  row : Map[String, base_codec::Json],
+  profile_id : String,
+  spec : station_drivers::DriverLaunchSpec,
+) -> Bool {
+  if !(spec.runtime is Claude) || data == "" { return false }
+  launch_org_subagents_override_with(
+    cloud_of(data),
+    optional(text_column(row, "ws")),
+    home_workspace(w, data),
+    read_config_json_full(data),
+    profile_id,
+    spec,
+  )
+}
+
+/// Bidirectional re-verification of `agent_limits.no_claude_subagents` right before a deferred Windows
+/// runner launch (`handle_runner_ready`):
+/// - `false -> true`: ensure `--disallowedTools` includes `Agent,Task` on non-bare Claude launches.
+/// - `true -> false`: ONLY when `org_subagents_overridden == true` (never touching profiles with
+///   `claudeDisableSubagents: true`), strip `Agent,Task` from `--disallowedTools`.
+fn enforce_deferred_claude_subagents_with(
+  spec : station_drivers::DriverLaunchSpec,
+  cloud : base_codec::Json,
+  ws : Option[String],
+  home : Option[String],
+  org_subagents_overridden~ : Bool = false,
+) -> station_drivers::DriverLaunchSpec {
+  if !(spec.runtime is Claude) { return spec }
+  if ws_no_claude_subagents_for(cloud, ws, home) {
+    return force_spec_claude_subagents_disabled(spec)
+  }
+  if !org_subagents_overridden { return spec }
+  restore_spec_claude_subagents_enabled(spec)
+}
+
+fn enforce_deferred_claude_subagents(
+  w : World,
+  data : String,
+  row : Map[String, base_codec::Json],
+  org_subagents_overridden : Bool,
+  spec : station_drivers::DriverLaunchSpec,
+) -> station_drivers::DriverLaunchSpec {
+  if !(spec.runtime is Claude) || data == "" { return spec }
+  enforce_deferred_claude_subagents_with(
+    spec,
+    cloud_of(data),
+    optional(text_column(row, "ws")),
+    home_workspace(w, data),
+    org_subagents_overridden~,
+  )
+}
+
+/// Prefer persisted `.who` `claudeDisableSubagents`, falling back to recorded argv for legacy runners.
+/// Defaults to `false` (subagents assumed enabled) when unreadable so org enforcement fails closed.
+fn left_claude_disables_subagents(runners : String, id : String) -> Bool {
+  match who_bool(runners, id, "claudeDisableSubagents") {
+    Some(b) => b
+    None => match left_agent_argv(runners, id) {
+      Some(argv) => station_drivers::claude_args_disables_subagents(argv)
+      None => false
+    }
+  }
+}
+
+fn left_claude_is_bare(runners : String, id : String) -> Bool {
+  match left_agent_argv(runners, id) {
+    Some(argv) => claude_args_is_bare(argv)
+    None => false
+  }
+}
+
+/// For `warm_now(..., left_only=true)` (re-adopting a leftover background-holding Claude runner):
+/// when the workspace policy was lifted (`ws_no_claude_subagents == false`) but the leftover runner started with
+/// `claudeDisableSubagents == true`, preserve disabled subagents in the adoption spec so `runs_as` succeeds and
+/// background work finishes uninterrupted; the next normal turn restarts with subagents enabled via `warm_signature`.
+/// Never relaxes when `ws_no_claude_subagents == true`.
+fn align_left_only_claude_subagents_with(
+  runners : String,
+  id : String,
+  cloud : base_codec::Json,
+  ws : Option[String],
+  home : Option[String],
+  spec : station_drivers::DriverLaunchSpec,
+) -> station_drivers::DriverLaunchSpec {
+  if !(spec.runtime is Claude) { return spec }
+  if ws_no_claude_subagents_for(cloud, ws, home) { return spec }
+  if left_claude_disables_subagents(runners, id) {
+    force_spec_claude_subagents_disabled(spec)
+  } else {
+    spec
+  }
+}
+
+fn align_left_only_claude_subagents(
+  w : World,
+  data : String,
+  key : String,
+  row : Map[String, base_codec::Json],
+  spec : station_drivers::DriverLaunchSpec,
+) -> station_drivers::DriverLaunchSpec {
+  if !(spec.runtime is Claude) || data == "" { return spec }
+  let id = station_drivers::runner_id(spec.runtime, key)
+  align_left_only_claude_subagents_with(
+    station_drivers::runners_dir(data, "/"),
+    id,
+    cloud_of(data),
+    optional(text_column(row, "ws")),
+    home_workspace(w, data),
+    spec,
+  )
+}

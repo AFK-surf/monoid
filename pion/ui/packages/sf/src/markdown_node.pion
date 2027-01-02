@@ -2253,17 +2253,16 @@ fn md_found_in_count(words : Array[String], b : MdBlock) -> Int {
 /// (`row_corner` outer card, `corner_inset` header padding, `small_corner` inner pills; `segmented_h` on pointer,
 /// `segmented_narrow_h` on touch). Each entry in `tabs` is `(id, label, prompt, command, note)`: switching tabs
 /// resets the copy confirmation immediately, and `note` (when non-empty) renders as a compact footer strip.
+/// Set `header_copy=true` on compact tab bars (e.g. 3 tabs) to keep an icon-only Copy button in the header on narrow screens.
 pub fn command_tabs_node(
   parent : view::View,
   tabs : () -> Array[(String, String, String, String, String)],
   chosen : () -> Int,
   pick : (String) -> Unit,
-  typed? : () -> Bool,
+  header_copy? : Bool,
   loc~ : String = "",
 ) -> Unit {
-  // (one to be read off and typed on another machine: large)
-  let typed_card = typed is Some(_)
-  let typed = match typed { Some(f) => f, None => fn() { false } }
+  let header_copy = header_copy.unwrap_or(false)
   let l = if loc != "" { loc } else { "src/controls/markdown_node.pion@ui" }
   let over = native_input() is .Mouse
   let key_h = if over { segmented_h } else { segmented_narrow_h }
@@ -2307,7 +2306,7 @@ pub fn command_tabs_node(
     // (a point; in Comma's look a surface's half point)
     .edge(.By(fn() { if comma_look() { comma_ui::surface_hairline(edge_w=comma_surface_edge_w, color=fn() { theme().p.line }) } else { (1.0, theme().p.line) } }), loc=l)
     |> ignore
-    let mark_alone = typed_card && look_node(parent) is .Narrow
+    let mark_alone = header_copy && look_node(parent) is .Narrow
     let copy_button = fn(v : view::View) {
       action_box_node(v, fn() { md_copy_words(copied.get()) }, fn(_) {
         // (said copied only where the system took it and the tab copied is shown still; refused, said so)
@@ -2384,7 +2383,7 @@ pub fn command_tabs_node(
             |> ignore
           }, loc=l)
         }, loc=l)
-        hdr.show(fn() { wide || typed_card }, fn(rhs) {
+        hdr.show(fn() { wide || header_copy }, fn(rhs) {
           rhs.row(.Is(true), loc=l).grow(.Is(1.0), loc=l).lies_along(.Is(view::Lies::End), loc=l).lines_up(.Is(Some(.Middle)), loc=l) |> ignore
           copy_button(rhs)
         }, loc=l)
@@ -2396,7 +2395,7 @@ pub fn command_tabs_node(
     card.box(fn(body) {
       body
       .row(.Is(true), loc=l)
-      .padding(.Is(if wide || typed_card { (14.0, 12.0, 14.0, 14.0) } else { (14.0, 12.0, 14.0, 6.0) }), loc=l)
+      .padding(.Is(if wide || header_copy { (14.0, 12.0, 14.0, 14.0) } else { (14.0, 12.0, 14.0, 6.0) }), loc=l)
       .gap(.Is(8.0), loc=l)
       .lines_up(.Is(Some(.Start)), loc=l)
       |> ignore
@@ -2427,9 +2426,9 @@ pub fn command_tabs_node(
         .words_runs(.By(fn() { [text::span(current_cmd(), mono=true)] }), loc=l)
         .words_look(.By(fn() {
           view::WordsLook::{
-            size: if typed() { 16.0 } else { theme().t.caption },
+            size: theme().t.caption,
             weight: 400,
-            line: if typed() { 24.0 } else { cmd_line },
+            line: cmd_line,
             wrap: true,
             tracking: view::letters_own,
             balance: false,
@@ -2444,7 +2443,7 @@ pub fn command_tabs_node(
     }, loc=l)
     |> ignore
     // On narrow screens, place the Copy action cleanly at the bottom-right of the body so the 4-tab header stays one row.
-    card.show(fn() { !wide && !typed_card }, fn(act) {
+    card.show(fn() { !wide && !header_copy }, fn(act) {
       act
       .row(.Is(true), loc=l)
       .padding(.Is((corner_inset, 0.0, corner_inset, corner_inset)), loc=l)

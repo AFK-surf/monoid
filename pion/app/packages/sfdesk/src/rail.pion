@@ -146,14 +146,10 @@ fn rail_label(src : sfbase::Source, place : String) -> String {
   if place == "attention" && sfbase::inbox_on(src) {
     return sf::t("web-main.attention.inboxTitle")
   }
-  // (a plugin's sidebar applet: the plugin's name)
+  // (a plugin's sidebar applet or built-in view: its display title)
   if place.starts_with("plugin:") {
     let ws = collections::opt_map_or(sfbase::workspace_in_view(src).0, "", fn(w) { w.id })
-    let applets = sfbase::plugin_rail_places(src, ws)
-    return match collections::arr_search_by(applets, fn(p) { p.0 == place }) {
-      Some(i) => applets[i].1
-      None => place
-    }
+    return sfbase::plugin_place_title(src, ws, place)
   }
   match collections::arr_search_by(settings::items(rail_view(src), "places"), fn(p) { settings::text(Some(p), "id") == place }) {
     Some(i) => settings::text(Some(settings::items(rail_view(src), "places")[i]), "label")

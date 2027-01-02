@@ -55,6 +55,19 @@ pub struct TypedTelegramConnect {
 }
 
 #derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedPluginConnectInfo {
+  pub plugin_id : String
+  pub label : Option[String]
+  pub bot_name : Option[String]
+  pub bot_id : Option[String]
+  pub secret_ref : Option[String]
+  pub has_config : Option[Bool]
+  pub has_secrets : Option[Bool]
+  pub secret_keys : Option[Rows[String]]
+}
+
+#derive(Eq, Json)
 pub struct TypedGroupConnect {
   pub server : String
   pub relays : Rows[String]
@@ -126,6 +139,7 @@ pub struct TypedConnect {
   pub weixin : Option[TypedWeixinConnect]
   pub telegram : Option[TypedTelegramConnect]
   pub group : Option[TypedGroupConnect]
+  pub plugin : Option[TypedPluginConnectInfo]
   pub connection : Option[TypedConnectState]
   pub created_by : Option[TypedConnectOwner]
   #json(default = 0L)
@@ -153,7 +167,7 @@ pub struct TypedConnect {
 pub fn TypedConnect::none() -> TypedConnect {
   TypedConnect::{
     id: "", name: "", team: None, bot_image: None, enabled: true, kind: "", mode: "multi-session", require_mention: true,
-    bind: None, worker_bind_on: None, slack: None, feishu: None, weixin: None, telegram: None, group: None,
+    bind: None, worker_bind_on: None, slack: None, feishu: None, weixin: None, telegram: None, group: None, plugin: None,
     connection: None, created_by: None, sessions: 0L, session: None, starts_on: None, starts_on_stations: None,
     starts_on_auto: None, moves: None, hub_transfer_pending: None, status_text: "", presence: "", mode_text: "",
     mode_short: "", runtime_text: "", run_text: "", model_name: None, mode_words: None, mode_label: "",
@@ -245,14 +259,118 @@ pub struct TypedOnboardingChannel {
   pub name : String
 }
 
+#derive(Eq, Json)
+pub struct TypedOnboardingAsk {
+  pub title : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedOnboardingBrief {
+  pub state : String
+  pub ts : Option[String]
+  pub time : Option[String]
+  pub text : Option[String]
+  pub md : Option[TypedMd]
+  pub canvas_url : Option[String]
+  pub asks : Option[TypedOnboardingAsk]
+  #json(omit_default)
+  pub report : Option[TypedOnboardingReport]
+  #json(omit_default)
+  pub report_reading : Option[Bool]
+  #json(omit_default)
+  pub trail : Option[TypedOnboardingTrail]
+}
+
+/// What the colleague wrote of its first look around (`colleague/onboarding-brief.json` of its session's directory).
+#derive(Eq, Json)
+pub struct TypedOnboardingReport {
+  pub headline : String
+  pub stats : TypedOnboardingStats
+  pub sources : Rows[TypedOnboardingSource]
+  pub decisions : Rows[TypedOnboardingDecision]
+  pub pulse : Rows[TypedOnboardingPulse]
+}
+
+#derive(Eq, Json)
+pub struct TypedOnboardingStats {
+  pub channels : Int64
+  pub messages : Int64
+  pub threads : Int64
+  pub docs : Int64
+}
+
+/// `kind`: `channel` or `doc`. `url` "" where it says none that opens.
+#derive(Eq, Json)
+pub struct TypedOnboardingSource {
+  pub kind : String
+  pub label : String
+  pub detail : String
+  pub note : String
+  pub url : String
+}
+
+#derive(Eq, Json)
+pub struct TypedOnboardingDecision {
+  pub title : String
+  pub badge : String
+  pub why : String
+  pub action : String
+  pub citations : Rows[TypedOnboardingCitation]
+}
+
+#derive(Eq, Json)
+pub struct TypedOnboardingCitation {
+  pub label : String
+  pub url : String
+}
+
+#derive(Eq, Json)
+pub struct TypedOnboardingPulse {
+  pub label : String
+  pub detail : String
+}
+
+/// What its session looked at in Slack since it was put to work, as its transcript says.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedOnboardingTrail {
+  pub channels : Rows[TypedOnboardingLook]
+  pub steps : Rows[TypedOnboardingStep]
+  pub docs : Int64
+  /// The Canvas it wrote: its blocks, of `canvas_text`.
+  pub canvas : Option[TypedMd]
+  pub canvas_text : Option[String]
+}
+
+/// A channel looked at: `name` "" where it is not a public one, `threads` how many of its threads, `pins` whether its
+/// pinned things were.
+#derive(Eq, Json)
+pub struct TypedOnboardingLook {
+  pub id : String
+  pub name : String
+  pub threads : Int64
+  pub pins : Bool
+}
+
+/// Looks alike in a row. `kind`: `history`, `thread`, `pins`, `doc` or `canvas`.
+#derive(Eq, Json)
+pub struct TypedOnboardingStep {
+  pub kind : String
+  pub name : String
+  pub count : Int64
+}
+
 /// The work a Slack connect of the Hub's was last put to as a colleague (`connect.hubAdmin`'s `joinChannels` with
-/// `startOnboarding`), as the Hub keeps it. `status`: `pending`, `delivered` (a station took it, its first post
-/// stands) or `retryable`. `mode`: `public_channel`, or `dm` where it reports to one person. `report_thread_ts` ""
+/// `startOnboarding`), as the Hub keeps it. `status`: `choosing`, `applying`, `pending`, `delivered` (a station took it, its first post
+/// stands) or `retryable`. `mode`: `ask_dm`, `public_channel`, or `dm` where it reports to one person. `report_thread_ts` ""
 /// where no post stands yet. `invited_count` counts colleagues invited besides the initiator (0 none, < 0 failed). `signal_channels` names public channels alone,
 /// `restricted_channel_count` how many others it follows.
 #derive(Eq, Json)
 #json(rename_all = "camelCase")
 pub struct TypedConnectOnboarding {
+  #json(omit_default)
+  pub brief : Option[TypedOnboardingBrief]
   pub report_id : String
   pub status : String
   pub triggered_at : Int64

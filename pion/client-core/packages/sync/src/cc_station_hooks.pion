@@ -77,6 +77,8 @@ fn ClientCore::wire_station_hooks(
         p.tail_changed = true
         p.has_wide_tail = true
         p.edits_past = None
+        p.older_raw = None
+        p.mark_older_pending_miss("miss_db_guard")
       }
       self.outbox.tell(CoreEvent::OverlayApplied(station, "thread:" + th.to_string(), "chat_window"))
       self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" && self.chat_topic_at(t, station) })
@@ -175,8 +177,8 @@ fn ClientCore::wire_station_hooks(
       }
       local_outbox.reconcile_entry_in_burst(b, th, n, ck, station=Some(station))
     },
-    fn(b : sql::Burst, cid : String, ck : String) -> sql::SqlResult[Unit] {
-      local_outbox.reconcile_pending_chat_in_burst(b, cid, ck, station=Some(station))
+    fn(b : sql::Burst, cid : String, ck : String, sess : String, th : Int64) -> sql::SqlResult[Unit] {
+      local_outbox.reconcile_pending_chat_in_burst(b, cid, ck, station=Some(station), session=sess, thread=th)
     },
     fn() -> Unit {
       self.on_station_connected(station, target_ws, sync, events)
@@ -234,6 +236,9 @@ fn ClientCore::wire_station_hooks(
   events.handoff.on_link_recovered = fn() -> Unit {
     self.recover_station_link(station, target_ws, sync, events)
   }
+  events.handoff.on_stream_ended = fn() -> Unit {
+    self.clear_deferred_threads(station)
+  }
   events.set_chat_peek_invalidate_hook(fn(
     sessions : Array[String],
     threads : Array[Int],
@@ -252,8 +257,10 @@ fn ClientCore::wire_station_hooks(
       for th in threads {
         self.history_caught_up(station, th, true)
         let key = chat_page_key(station, th)
-        if self.chat_pages.get(key).is_some() {
+        if let Some(pg) = self.chat_pages.get(key) {
+          self.flush_older_pending(pg, "miss_unsub")
           self.chat_pages.remove(key)
+          self.chats_windows.chat_page_seq.remove(key)
           self.outbox.tell(CoreEvent::OverlayApplied(station, th.to_string(), "chat_window"))
         }
       }
@@ -261,6 +268,10 @@ fn ClientCore::wire_station_hooks(
     self.handle_chat_peek_sse_invalidate(station, sessions, threads, is_removal)
     if is_removal { self.linked_meta_asks.note_dropped(station) }
     if is_removal && threads.length() > 0 { self.refresh_removed_chat_pages(station, threads) }
+    if is_removal && (sessions.length() > 0 || threads.length() > 0) && !events.woke.archive_changed_in_batch && (match self.archives.get(station) { Some(slot) => slot.reading; None => false }) {
+      events.woke.archive_changed_in_batch = true
+      self.archive_changed(station)
+    }
   })
   events.set_marks_applied_hook(fn(
     payload : base_codec::Json,
@@ -270,6 +281,7 @@ fn ClientCore::wire_station_hooks(
     scoped_threads : Array[Int64],
   ) -> Unit {
     self.sync_viewer_marks_from_payload(station, payload, is_whole, affected, scoped_sessions, scoped_threads, from_db=true)
+    self.notify_read_off(station)
   })
   events.set_marks_dirty_hook(fn(ev_name : String, payload : base_codec::Json) -> Unit {
     if ev_name == "pin" {
@@ -388,6 +400,7 @@ fn ClientCore::wire_station_hooks(
     self.mark_thread_rows_dirty_i64(station, th)
     let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
     self.push_read_affected_subs_i64(station, ws, thread=th)
+    self.notify_read_off(station, thread=Some(th))
   }
   // (read to its middle on another device: its summary read again, as a read here to its middle is: `putRead`)
   events.set_read_partial_hook(fn(th : Int) -> Unit {
@@ -504,6 +517,10 @@ fn ClientCore::wire_station_hooks(
     }
     if archived.touched { self.rows_memo.forget_fleet_archive(st) }
     self.opened_chats_committed(st, rows, before_gen, after_gen, archived, span, opened_named=events.committed_opened_named, marks_noop=events.woke.committed_marks_noop, find_last_active_moved=events.woke.committed_find_last_active_moved)
+    if archived.touched && (match self.archives.get(st) { Some(slot) => slot.reading; None => false }) {
+      events.woke.archive_changed_in_batch = true
+      self.archive_changed(st)
+    }
   }
   events.on_rows_untracked = fn(st : String, span : Option[(Int64, Int64)], unread : Option[UnreadTold], observed : Option[(Int64, Int64)]) -> Unit {
     told.unsure = true; if events.woke.committed_find_last_active_moved { self.chat_find_last_active_moved() }
@@ -520,6 +537,10 @@ fn ClientCore::wire_station_hooks(
         self.advance_untracked_chat_memos(st, named, db_span, events.untracked_opened, observed, unread~, kept_told=events.untracked_kept_told, archived_keys=events.untracked_archived_keys, archived=events.untracked_archived)
       }
       None => self.archive_look()
+    }
+    if events.untracked_archived && (match self.archives.get(st) { Some(slot) => slot.reading; None => false }) {
+      events.woke.archive_changed_in_batch = true
+      self.archive_changed(st)
     }
   }
   events.on_rows_archived = fn(st : String, projects_changed : Bool, tags_changed : Bool) -> Unit {
@@ -673,10 +694,13 @@ fn ClientCore::wire_station_hooks(
     self.moves_asked_confirmed(st, seq)
   })
   events.set_on_overview_written(fn(st : String, changed : Array[String], batch_updates : Array[base_codec::Json]) -> Unit {
-    if self.folder_scopes.contains(choose_scope_of(st)) && !self.folder_lanes.contains(st) && self.sidebar_lanes.contains(st) && self.folders_enabled(st) { self.folders_opened(st) }
     let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
     let delta = self.station_overview_delta(st)
     self.invalidate_overview_cache(st, bump_row=overview_changes_station_row(changed, delta=delta), delta=delta, stale_gpus=changed.contains("profiles"))
+    if self.folder_scopes.contains(choose_scope_of(st)) && self.sidebar_lanes.contains(st) {
+      if !self.folders_enabled(st) { self.folder_lanes.remove(st) }
+      else if !self.folder_lanes.contains(st) { self.folders_opened(st) }
+    }
     for p in events.burst_rows_writes {
       self.rows_account_step(st, p.0, p.1, delta=delta)
     }
@@ -936,6 +960,30 @@ fn ClientCore::event_chat_scope(self : ClientCore, ev : CoreEvent, st : String, 
   sc
 }
 
+fn ClientCore::waiting_chat_id_matches_scope(
+  self : ClientCore,
+  t : protocol::Topic,
+  eff_tst : String,
+  sc : ChatsChangedScope,
+) -> Bool {
+  let cid = match t.param_nonempty_str("chatId") {
+    Some(c) => c
+    None => return false
+  }
+  let in_row_ids = match sc.row_ids { Some(m) => m.get(cid).is_some(); None => false }
+  if !sc.all_dirty && !in_row_ids && sc.batch_sessions.get(cid).is_none() {
+    return false
+  }
+  let sk = {
+    let s0 = topic_text(t, "session")
+    if s0.length() > 0 { s0 } else { topic_text(t, "key") }
+  }
+  let sess_opt = if sk.length() > 0 { Some(sk) } else { None }
+  self.explicit_chat_id_moved_to(eff_tst, cid, sess_opt, fn(dst : String) -> Bool {
+    self.membership.canonicalize(dst, fallback_ws=self.workspace) == sc.canon_st
+  })
+}
+
 pub fn ClientCore::chat_sub_matches_changed_scope(
   self : ClientCore,
   sid : Int64,
@@ -959,16 +1007,24 @@ pub fn ClientCore::chat_sub_matches_changed_scope(
       if sc.has_unfound_ids {
         match store::get_chat_id_by_thread(self.db, res_st, res_th) {
           sql::SqlResult::Ok(Some(id)) => return sc.batch_sessions.get(id).is_some()
-          _ => ()
+          _ => if let Some(cid) = t.param_nonempty_str("chatId") {
+            let in_row_ids = match sc.row_ids { Some(m) => m.get(cid).is_some(); None => false }
+            if in_row_ids || sc.batch_sessions.get(cid).is_some() { return true }
+          }
         }
       }
       false
     }
     Some((res_st, None)) => if self.membership.canonicalize(res_st, fallback_ws=self.workspace) != sc.canon_st {
-      false
+      self.waiting_chat_id_matches_scope(t, eff_tst, sc)
     } else if sc.all_dirty {
       true
     } else {
+      let cid = t.param_nonempty_str("chatId")
+      if let Some(c) = cid {
+        let in_row_ids = match sc.row_ids { Some(m) => m.get(c).is_some(); None => false }
+        if in_row_ids || sc.batch_sessions.get(c).is_some() { return true }
+      }
       let sk = {
         let s0 = topic_text(t, "session")
         if s0.length() > 0 { s0 } else { topic_text(t, "key") }
@@ -987,7 +1043,7 @@ pub fn ClientCore::chat_sub_matches_changed_scope(
         false
       }
     }
-    None => eff_tst == sc.canon_st
+    None => eff_tst == sc.canon_st || self.waiting_chat_id_matches_scope(t, eff_tst, sc)
   }
 }
 
@@ -1338,5 +1394,7 @@ fn ClientCore::marks_priority(self : ClientCore, station : String) -> Int {
 }
 
 fn chat_agent_gen(db : sql::Sql) -> Int64 {
-  db.table_generation("chat_agent")
+  let g = store::DbGuard::new(["chat_agent"], require_trusted=false, allow_read_only=true)
+  if g.settle(db) is store::DbSettle::Unusable { return -1L }
+  g.gens[0]
 }

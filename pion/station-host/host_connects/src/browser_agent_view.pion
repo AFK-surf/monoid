@@ -463,6 +463,7 @@ pub fn BrowserAgentSession::input(
   release_portal : Option[base_codec::Json] = None,
   expected_gen : Int = -1,
   expected_view_id : String = "",
+  entered : Option[AtomicInt] = None,
 ) -> Result[Unit, String] {
   if !self.alive() { return Err("the browser screen has ended") }
   let screen_id = "browser:" + self.target
@@ -475,7 +476,11 @@ pub fn BrowserAgentSession::input(
     screen_id,
     hold_tag,
     release_tag,
-    fn() -> Result[Unit, String] { self.send_portal(w, portal) },
+    fn() -> Result[Unit, String] {
+      // (`entered`: an event past every refusal, on its way to the page, whether or not it gets there)
+      if let Some(n) = entered { let _ = n.fetch_add(1) }
+      self.send_portal(w, portal)
+    },
     hold_release,
     fn(_rm : String, _rl : String, rp : String) -> Result[Unit, String] {
       match base_codec::json_parse(rp) { Ok(doc) => self.send_portal(w, doc); Err(_) => Ok(()) }

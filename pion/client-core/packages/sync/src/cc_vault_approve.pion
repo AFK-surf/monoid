@@ -619,11 +619,18 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
         }
       }
       // The item as granted: its renewal written (skipped on read-only prior fallback), then the grant sealed and sent.
+      // When a DropPass hook is installed and `vault_renewed_k` plans a browser-cookie writeback, the hook gates
+      // BEFORE `vault_put_item_k` (with the renewed plaintext) so `409 already_decided`/`Rejected` leaves no stale
+      // renewal writeback. `mine: true` still runs `push_target` first because the station keeper refuses a `mine`
+      // grant unless its own copy of the item already carries `listing.mine = true`.
       let renew_and_grant = fn(item : base_codec::Json) -> Unit {
-        let finish_grant = fn(bytes : Bytes, granted_item : base_codec::Json) -> Unit {
+        let finish_grant = fn(bytes : Bytes, granted_item : base_codec::Json, hook_decided : Bool) -> Unit {
           vault_core::zero_bytes(priv_key)
           if !ok() {
             vault_core::zero_bytes(bytes)
+            if hook_decided {
+              self.vault_droppass_commit(ws, vj_text(r, "id"), false)
+            }
             k(Err(self.vault_stale()))
             return
           }
@@ -632,29 +639,28 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
             Some(_) => vj_strings(base_codec::json_get(r, "hosts"))
             None => match base_codec::json_get(granted_item, "listing") { Some(l) => vj_strings(base_codec::json_get(l, "hosts")); None => [] }
           }
-          let make = fn(box_key : String) -> Result[base_codec::Json, protocol::CoreError] {
+          let make = fn(box_key : String, payload : Bytes) -> Result[base_codec::Json, protocol::CoreError] {
             match self.vault_check_item_current(ws, vid, iid, granted_item, mine) {
               Err(e) => Err(e)
-              Ok(_) => self.vault_grant(ws, r, vid, iid, mode, hosts, grant_scope, timeout, None, mine, bytes, box_key)
+              Ok(_) => self.vault_grant(ws, r, vid, iid, mode, hosts, grant_scope, timeout, None, mine, payload, box_key)
             }
           }
-          self.vault_send_grant_k(ws, r, station, make, ok, fn(g : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-            vault_core::zero_bytes(bytes)
-            match g {
-              Err(e) => k(Err(e))
-              Ok(grant) => {
-                if ok() {
-                  self.vault_settled(ws, vj_text(r, "id"), vault_outcome_of("granted", Some(grant_scope), timeout))
-                }
-                k(Ok(base_codec::json_obj([("request", base_codec::json_str(vj_text(r, "id"))), ("scope", base_codec::json_str(grant_scope)), ("exp", base_codec::json_int64(vj_num(grant, "exp")))])))
-              }
-            }
-          })
+          if hook_decided {
+            self.vault_droppass_send_grant_k(ws, r, station, grant_scope, timeout, bytes, make, ok, k)
+          } else {
+            self.vault_droppass_grant_k(ws, r, station, grant_scope, timeout, bytes, make, ok, k, mine=mine)
+          }
         }
         if is_ro {
-          finish_grant(bytes, item)
+          finish_grant(bytes, item, false)
         } else {
-          self.vault_renewed_k(ws, r, v, item, key, priv_key, bytes, device, cap, current, finish_grant)
+          self.vault_renewed_k(
+            ws, r, v, item, key, priv_key, bytes, device, cap, current, grant_scope, timeout, ok, finish_grant,
+            fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+              vault_core::zero_bytes(priv_key)
+              k(res)
+            },
+          )
         }
       }
       // Shared with its owner's chats only where the item's own listing, as this device verified it, says so (never on
@@ -878,16 +884,20 @@ fn ClientCore::vault_renewed_k(
   device : String,
   cap : VaultCapability,
   current : Bool,
-  k : (Bytes, base_codec::Json) -> Unit,
+  grant_scope : String,
+  timeout : Option[base_codec::Json],
+  ok : () -> Bool,
+  k : (Bytes, base_codec::Json, Bool) -> Unit,
+  abort_k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
 ) -> Unit {
   if !current || vj_text(r, "mode") != "browser" {
-    k(bytes, item)
+    k(bytes, item, false)
     return
   }
   let renewal = match base_codec::json_get(r, "renewal") {
     Some(x) => x
     None => {
-      k(bytes, item)
+      k(bytes, item, false)
       return
     }
   }
@@ -900,21 +910,21 @@ fn ClientCore::vault_renewed_k(
   let secret = match sealed {
     Some(x) => x
     None => {
-      k(bytes, item)
+      k(bytes, item, false)
       return
     }
   }
   let was = match base_codec::json_parse(vault_core::utf8_text(bytes)) {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => {
-      k(bytes, item)
+      k(bytes, item, false)
       return
     }
   }
   let opened = match vault_core::open_seal(priv_key, secret, vault_core::save_context(ws, vj_text(renewal, "id")), kem=self.vault_kem()) {
     Ok(b) => b
     Err(_) => {
-      k(bytes, item)
+      k(bytes, item, false)
       return
     }
   }
@@ -925,7 +935,7 @@ fn ClientCore::vault_renewed_k(
   vault_core::zero_bytes(opened)
   let cookies = vj_text(fields, "cookies")
   if vj_text(was, "kind") != "browser" || cookies.length() == 0 {
-    k(bytes, item)
+    k(bytes, item, false)
     return
   }
   let wf = vj_fields(base_codec::json_get(was, "fields")).copy()
@@ -933,34 +943,72 @@ fn ClientCore::vault_renewed_k(
   let plain = match vault_core::plain_of(self.lang, vault_merge(was, [("fields", base_codec::json_obj(wf))])) {
     Ok(p) => p
     Err(_) => {
-      k(bytes, item)
+      k(bytes, item, false)
       return
     }
   }
   let text = base_codec::json_stringify(plain).to_bytes()
   if !self.vault_key_current_ok(ws, v, key) {
     vault_core::zero_bytes(text)
-    k(bytes, item)
+    k(bytes, item, false)
     return
   }
   match self.vault_item_signed(ws, vj_text(v, "id"), vj_text(item, "id"), vj_num(item, "version") + 1L, vj_num(v, "epoch"), key, text, base_codec::json_get(item, "listing")) {
     Err(_) => {
       vault_core::zero_bytes(text)
-      k(bytes, item)
+      k(bytes, item, false)
     }
-    Ok(next) =>
-    self.vault_put_item_k(ws, next, v, cap, false, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-      match p {
-        Ok(_) => {
-          vault_core::zero_bytes(bytes)
-          k(text, next)
-        }
-        Err(_) => {
-          vault_core::zero_bytes(text)
-          k(bytes, item)
-        }
+    Ok(next) => {
+      let rid = vj_text(r, "id")
+      let do_put = fn(hook_decided : Bool) -> Unit {
+        self.vault_put_item_k(ws, next, v, cap, false, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+          match p {
+            Ok(_) => {
+              vault_core::zero_bytes(bytes)
+              k(text, next, hook_decided)
+            }
+            Err(_) => {
+              vault_core::zero_bytes(text)
+              k(bytes, item, hook_decided)
+            }
+          }
+        })
       }
-    })
+      if self.vault.droppass_hook.is_none() {
+        do_put(false)
+        return
+      }
+      self.vault_droppass_decide_k(
+        ws, rid, DroppassDecisionKind::Approve, Some(grant_scope), timeout, text,
+        fn(verdict : DroppassDecisionVerdict) -> Unit {
+          match verdict {
+            DroppassDecisionVerdict::ProceedWithPayload(lease) => {
+              vault_core::zero_bytes(text)
+              vault_core::zero_bytes(bytes)
+              abort_k(Err(self.reject_lease(ws, rid, lease)))
+            }
+            DroppassDecisionVerdict::AlreadyDecided(outcome) => {
+              vault_core::zero_bytes(text)
+              vault_core::zero_bytes(bytes)
+              if ok() {
+                self.vault_settled(ws, rid, outcome)
+              }
+              abort_k(Ok(base_codec::json_obj([
+                ("request", base_codec::json_str(rid)),
+                ("alreadyDecided", base_codec::json_bool(true)),
+                ("outcome", outcome),
+              ])))
+            }
+            DroppassDecisionVerdict::Rejected(err) => {
+              vault_core::zero_bytes(text)
+              vault_core::zero_bytes(bytes)
+              abort_k(Err(err))
+            }
+            DroppassDecisionVerdict::Proceed | DroppassDecisionVerdict::OfflineFallback => do_put(true)
+          }
+        },
+      )
+    }
   }
 }
 
@@ -1429,21 +1477,10 @@ fn ClientCore::vault_approve_cross_k(self : ClientCore, ws : String, r : base_co
         Some(_) => vj_strings(base_codec::json_get(r, "hosts"))
         None => vj_strings(base_codec::json_get(listing, "hosts"))
       }
-      let make = fn(box_key : String) -> Result[base_codec::Json, protocol::CoreError] {
-        self.vault_grant(ws, r, vid, iid, vj_text(r, "mode"), hosts, grant_scope, timeout, Some(src), false, bytes, box_key)
+      let make = fn(box_key : String, payload : Bytes) -> Result[base_codec::Json, protocol::CoreError] {
+        self.vault_grant(ws, r, vid, iid, vj_text(r, "mode"), hosts, grant_scope, timeout, Some(src), false, payload, box_key)
       }
-      self.vault_send_grant_k(ws, r, station, make, ok, fn(g : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-        vault_core::zero_bytes(bytes)
-        match g {
-          Err(e) => k(Err(e))
-          Ok(grant) => {
-            if ok() {
-              self.vault_settled(ws, vj_text(r, "id"), vault_outcome_of("granted", Some(grant_scope), timeout))
-            }
-            k(Ok(base_codec::json_obj([("request", base_codec::json_str(vj_text(r, "id"))), ("scope", base_codec::json_str(grant_scope)), ("exp", base_codec::json_int64(vj_num(grant, "exp")))])))
-          }
-        }
-      })
+      self.vault_droppass_grant_k(ws, r, station, grant_scope, timeout, bytes, make, ok, k, cross_ws=true)
     })
   }
   // (the source workspace's lock read from the device first, as this one's)

@@ -12,8 +12,8 @@ fn tl_test_live(log : TimelineLog) -> base_codec::Json {
 fn tl_test_activity(log : TimelineLog, stations : Array[(String, String)], lang : String) -> Bool {
   let live = tl_test_live(log)
   let (base, selected) = log.activity(stations, lang)
-  let fresh = history_activity_timeline(log.snapshot(), stations, lang)
-  if base.call != fresh.call || base.replying != fresh.replying || base.last_at != fresh.last_at ||
+  let fresh = history_activity_timeline(log.snapshot(), stations, lang, from=log.segment.from)
+  if base.call != fresh.call || base.entry != fresh.entry || base.replying != fresh.replying || base.last_at != fresh.last_at ||
   !base_codec::json_eq(history_activity_with(live, base, lang), history_activity(live, stations, lang)) {
     panic("incremental activity differs at " + log.entries.length().to_string())
   }
@@ -150,6 +150,7 @@ fn tl_replay(steps : Array[(Int, Int)]) -> Option[prop::PropFailure] {
   let stations = [("s", "Maple")]
   let empty = base_codec::json_obj([])
   let no_agent = CardAgent::{ status: "", session: session_state::raw_session(empty), turns: [], jobs: [], attention: core_bus::Rows::of([]) }
+  let at_work = CardAgent::{ ..no_agent, status: "running" }
   let mut lang = "en"
   for i in 0..<steps.length() {
     let (choice, replace) = steps[i]
@@ -168,12 +169,23 @@ fn tl_replay(steps : Array[(Int, Int)]) -> Option[prop::PropFailure] {
     let first = if i % 2 == 0 { Some(log.card(no_agent, empty, stations, lang)) } else { None }
     let got = log.activity(stations, lang, calls=view.calls).0
     let want = history_activity_timeline(model, stations, lang, from=17, calls=view.calls)
-    if got.call != want.call || got.replying != want.replying || got.reply_since != want.reply_since || got.last_at != want.last_at {
+    if got.call != want.call || got.entry != want.entry || got.replying != want.replying || got.reply_since != want.reply_since || got.last_at != want.last_at {
       return Some(prop::failure("activity", "differs from full pairing", step_index=i))
     }
     let card = match first { Some(c) => c; None => log.card(no_agent, empty, stations, lang) }
     if card.latest.items.to_array() != recent_of(live, stations, lang) {
       return Some(prop::failure("recent", "differs from a full card read", step_index=i))
+    }
+    let end = 17 + model.length()
+    let working = log.card(at_work, empty, stations, lang, step=Some(live_step_now(end, view, got, lang)))
+    if working != agent_card(at_work, live, stations, lang, 0.0, step=Some(live_step_now(end, view, want, lang))) {
+      return Some(prop::failure("step", "differs from a full card read", step_index=i))
+    }
+    let mut marked = 0
+    for l in working.latest.items { if l.now == Some(true) { marked += 1 } }
+    let last = working.latest.items[working.latest.length() - 1]
+    if marked != 1 || last.now != Some(true) || last.key != (match want.entry { Some(n) => n.to_string(); None => "now" }) {
+      return Some(prop::failure("step", "is not its last line alone", step_index=i))
     }
   }
   None

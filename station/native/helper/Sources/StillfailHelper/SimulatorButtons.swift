@@ -404,20 +404,47 @@ actor SimulatorButtonCoordinator {
 
 /// Runs a simulator view's ops sequentially while keeping release (`hid`, `down: false`) draining
 /// separate from cancellable non-release ops (e.g. a stalled `paste`) during teardown.
+/// A `{op: "fence", id}` is said back through `fenced` as the queue reaches it, every op before it done (`beforeFence`
+/// waits for what goes on behind its op: a wheel's burst), with the first failure an op said since the last fence
+/// (`fail`); never once the queue has stopped, when what was before it may not have been. `dropsAfterFailure` (a view
+/// whose client fences its input): after a failure, the ops that are not releases are dropped until the next fence, so
+/// what was cut short is not finished in part.
 final class SimulatorOpQueue: @unchecked Sendable {
+  /// The longest fence id said back: a client names its fences, and nothing longer is needed for that.
+  static let fenceIDMax = 128
   private let lock = NSLock()
   private var stopped = false
   private var continuation: AsyncStream<[String: Any]>.Continuation?
   private var consumerTask: Task<Void, Never>?
   private var activeOp: Task<Void, Never>?
+  private var fenced: @Sendable (String, String?) -> Void = { _, _ in }
+  private var beforeFence: @Sendable () async -> Void = {}
+  private var failure: String?
+  private var drops = false
 
-  func start(perform: @escaping @Sendable ([String: Any]) async -> Void) {
+  var dropsAfterFailure: Bool {
+    get { lock.withLock { drops } }
+    set { lock.withLock { drops = newValue } }
+  }
+
+  /// An op failed (not cancelled): said with the next fence.
+  func fail(_ reason: String) {
+    lock.withLock { if failure == nil { failure = reason } }
+  }
+
+  func start(
+    perform: @escaping @Sendable ([String: Any]) async -> Void,
+    fenced: @escaping @Sendable (String, String?) -> Void = { _, _ in },
+    beforeFence: @escaping @Sendable () async -> Void = {}
+  ) {
     let (stream, cont) = AsyncStream<[String: Any]>.makeStream()
     let accepted: Bool = {
       lock.lock()
       defer { lock.unlock() }
       if stopped { return false }
       continuation = cont
+      self.fenced = fenced
+      self.beforeFence = beforeFence
       consumerTask = Task {
         for await op in stream {
           await self.run(op, perform: perform)
@@ -476,7 +503,7 @@ final class SimulatorOpQueue: @unchecked Sendable {
     await releaseHub()
   }
 
-  private static func isReleaseOp(_ op: [String: Any]) -> Bool {
+  static func isReleaseOp(_ op: [String: Any]) -> Bool {
     switch op["op"] as? String {
     case "hid":
       return (op["down"] as? Bool) == false
@@ -508,7 +535,31 @@ final class SimulatorOpQueue: @unchecked Sendable {
     }
   }
 
+  /// The id a fence op is said back by; nil for a fence whose id is missing, empty or too long (dropped unsaid).
+  static func fenceID(_ op: [String: Any]) -> String? {
+    guard let id = op["id"] as? String, !id.isEmpty, id.utf8.count <= fenceIDMax else { return nil }
+    return id
+  }
+
   private func run(_ op: [String: Any], perform: @escaping @Sendable ([String: Any]) async -> Void) async {
+    if op["op"] as? String == "fence" {
+      // (one with no id it can be said back by is dropped, the failure kept for the next)
+      guard let id = Self.fenceID(op) else { return }
+      let wait = lock.withLock { stopped ? nil : beforeFence }
+      guard let wait else { return }
+      await wait()
+      let said: (@Sendable (String, String?) -> Void, String?)? = {
+        lock.lock()
+        defer { lock.unlock() }
+        if stopped { return nil }
+        let failed = failure
+        failure = nil
+        return (fenced, failed)
+      }()
+      if let said { said.0(id, said.1) }
+      return
+    }
+    if !Self.isReleaseOp(op), lock.withLock({ drops && failure != nil }) { return }
     if Self.isReleaseOp(op) {
       await perform(op)
       return

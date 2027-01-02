@@ -51,20 +51,100 @@ fn PresenceReadyGate::pair(self : PresenceReadyGate) -> (AtomicInt, host_runtime
   (self.ready, self.done)
 }
 
-/// Bridges `run_presence`'s single `on_ready` notification to `wal_ckpt_start` and all
-/// `PresenceReadyGate` consumers. Always terminates once `on_ready` receives or closes.
+let SERVING_BG_HANDOVER_GRACE_MS : Int64 = 10000L
+
+/// Bridges `run_presence`'s single `on_ready` notification to `wal_ckpt_start` (unless deferred
+/// for handover) and all `PresenceReadyGate` consumers. Always terminates once `on_ready` receives or closes.
 fn run_presence_ready_fanout(
   on_ready : Channel[Bool],
   token : host_runtime::CancelToken,
   wal_ckpt_start : Channel[Bool],
   gate : PresenceReadyGate,
+  on_settle : () -> Unit = fn() -> Unit { () },
+  defer_wal_ckpt : () -> Bool = fn() -> Bool { false },
+  wal_ckpt_once : Option[AtomicInt] = None,
 ) -> Unit {
   let ok = on_ready.recv() == Some(true) && !host_runtime::cancelled(token)
-  if ok {
-    let _ = wal_ckpt_start.send(true)
-    gate.settle(true)
-  } else {
-    wal_ckpt_start.close()
-    gate.settle(false)
+  let claim_wal = fn() -> Bool {
+    match wal_ckpt_once {
+      Some(once) => once.fetch_add(1) == 0
+      None => true
+    }
   }
+  if ok {
+    if !defer_wal_ckpt() && claim_wal() {
+      let _ = wal_ckpt_start.send(true)
+    }
+    gate.settle(true)
+    on_settle()
+  } else {
+    if claim_wal() {
+      wal_ckpt_start.close()
+    }
+    gate.settle(false)
+    if !host_runtime::cancelled(token) {
+      on_settle()
+    }
+  }
+}
+
+/// Waits for both `presence_gate` and `on_serving` (both interruptible by `token`), optionally
+/// applies a cancellable handover grace window, then releases deferred background SQLite writers
+/// (and deferred `wal_ckpt_start`).
+fn run_serving_bg_fanout(
+  presence_gate : PresenceReadyGate,
+  on_serving : host_runtime::WaitChan[Bool],
+  token : host_runtime::CancelToken,
+  serving_bg_gate : PresenceReadyGate,
+  wal_ckpt_start : Option[Channel[Bool]] = None,
+  wal_ckpt_once : Option[AtomicInt] = None,
+  grace_ms : () -> Int64 = fn() -> Int64 { 0L },
+  on_settle : () -> Unit = fn() -> Unit { () },
+) -> Unit {
+  let close_wal = fn() -> Unit {
+    match wal_ckpt_start {
+      Some(ch) => {
+        let send_ok = match wal_ckpt_once { Some(once) => once.fetch_add(1) == 0; None => true }
+        if send_ok { ch.close() }
+      }
+      None => ()
+    }
+  }
+  let abort_gate = fn() -> Unit {
+    close_wal()
+    serving_bg_gate.settle(false)
+    if !host_runtime::cancelled(token) {
+      on_settle()
+    }
+  }
+  if !presence_gate.wait(token) {
+    abort_gate()
+    return
+  }
+  let ok_serv = match on_serving.recv_unless(token) {
+    host_runtime::Waited::Got(true) => !host_runtime::cancelled(token)
+    _ => false
+  }
+  if !ok_serv {
+    abort_gate()
+    return
+  }
+  let wait_ms = grace_ms()
+  if wait_ms > 0L {
+    let never : host_runtime::WaitChan[Unit] = host_runtime::WaitChan::new(1)
+    let _ = never.recv_until(token, wait_ms)
+  }
+  if host_runtime::cancelled(token) {
+    abort_gate()
+    return
+  }
+  match wal_ckpt_start {
+    Some(ch) => {
+      let send_ok = match wal_ckpt_once { Some(once) => once.fetch_add(1) == 0; None => true }
+      if send_ok { let _ = ch.send(true) }
+    }
+    None => ()
+  }
+  serving_bg_gate.settle(true)
+  on_settle()
 }

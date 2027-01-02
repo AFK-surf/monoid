@@ -18,6 +18,12 @@ fn drop_test_db(s : sqlite_shell::SqliteShell) -> sql::Sql {
   prb_exec(db, store::STATION_HEARD_DDL)
   prb_exec(db, store::NOTICE_ITEM_DDL)
   prb_exec(db, "CREATE TABLE chat_opened_was " + store::OPENED_COLUMNS)
+  prb_exec(db, "CREATE TABLE chat_opened_named_was (station TEXT NOT NULL, req_id TEXT NOT NULL, found INTEGER NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, title TEXT, thread INTEGER, archived_mark INTEGER NOT NULL, mine INTEGER NOT NULL, json TEXT, PRIMARY KEY (station, req_id)) WITHOUT ROWID")
+  prb_exec(db, "CREATE INDEX chat_opened_named_was_id ON chat_opened_named_was (station, id)")
+  prb_exec(db, "CREATE TABLE chat_opened_pack_was (parent_station TEXT NOT NULL, parent_id TEXT NOT NULL, lang TEXT NOT NULL, brand TEXT NOT NULL, moved_ver INTEGER NOT NULL, ws_sig TEXT NOT NULL, raw_prefix_json TEXT NOT NULL, asked_json TEXT NOT NULL, targets_json TEXT NOT NULL, items_json TEXT NOT NULL, ranks_json TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (parent_station, parent_id)) WITHOUT ROWID")
+  prb_exec(db, "CREATE INDEX chat_opened_pack_was_at ON chat_opened_pack_was (updated_at)")
+  prb_exec(db, "CREATE TABLE chat_opened_edge_was (sub_station TEXT NOT NULL, sub_req_id TEXT NOT NULL, parent_station TEXT NOT NULL, parent_id TEXT NOT NULL, dirty INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (sub_station, sub_req_id, parent_station, parent_id)) WITHOUT ROWID")
+  prb_exec(db, "CREATE INDEX chat_opened_edge_was_parent ON chat_opened_edge_was (parent_station, parent_id)")
   prb_exec(db, "CREATE TABLE letter_was " + store::LETTER_COLUMNS)
   db
 }
@@ -50,6 +56,12 @@ fn drop_seed_station(db : sql::Sql, st : String) -> Unit {
     "moved(station,session,there_station) VALUES(?,'s','ws/st2')",
     "chat_opened VALUES(?,'c',0,'[]')",
     "chat_opened_was VALUES(?,'c',0,'[]')",
+    "chat_opened_named VALUES(?,'r',1,0,'i','t',1,0,1,'{}')",
+    "chat_opened_pack VALUES(?,'p','zh','monoid',0,'[]','[]','[]','[]','[]','[]',1)",
+    "chat_opened_edge VALUES(?1,'r',?1,'p',0)",
+    "chat_opened_named_was VALUES(?,'r',1,0,'i','t',1,0,1,'{}')",
+    "chat_opened_pack_was VALUES(?,'p','zh','monoid',0,'[]','[]','[]','[]','[]','[]',1)",
+    "chat_opened_edge_was VALUES(?1,'r',?1,'p',0)",
     "shared_sidecar(station,id,digest) VALUES(?,'c','d')",
     "thread_digest VALUES(?,1,'d')",
     "shared_meta(station,me,selves,lang) VALUES(?,'me','[]','en')",
@@ -89,7 +101,13 @@ test "workspace drop uses indexed deletes and preserves other workspaces on SQLi
     let (stmt, params) = item
     let rows = mt_rows_p(db, "EXPLAIN QUERY PLAN " + stmt, params)
     // log_use has no station-leading index. Its key is (kind, station, id).
-    if stmt.starts_with("DELETE FROM log_use ") { continue }
+    // R5 cache invalidation (JSON ws_sig match, conservative clear when edge is absent) is bounded.
+    if stmt.starts_with("DELETE FROM log_use ") ||
+    stmt.contains("json_valid(ws_sig)") ||
+    stmt == "DELETE FROM chat_opened_pack" ||
+    stmt == "DELETE FROM chat_opened_pack_was" {
+      continue
+    }
     let mut search = false
     for row in rows {
       let detail = sql::col_text(row, 3)
@@ -105,11 +123,27 @@ test "workspace drop uses indexed deletes and preserves other workspaces on SQLi
   for tbl in drop_workspace_optional_tables() {
     if !store::WS_RECORD_TABLES_OF_WS.contains(tbl) && tbl != store::WS_CHAT_REF_TABLE && tbl != store::INBOX_ITEM_TABLE && tbl != store::STATION_HEARD_TABLE && tbl != store::NOTICE_ITEM_TABLE { tables.push(tbl) }
   }
-  // Nine workspace deletes (including indexed `read-asked:<ws>/..0`, `rm:<ws>/..0`, and `rm:`..`rm;` ranges), one range and one legacy ID per table (plus `read-asked:`, `rm:` prefix, and `rm:`..`rm;` deletes for the deduplicated legacy station), plus workspace-scoped record, chat-ref, inbox, position and notice tables.
-  membership_must(plan.length() == 9 + 2 * tables.length() + 3 + store::WS_RECORD_TABLES_OF_WS.length() + 4, "redundant station deletes")
+  // Nine workspace deletes (including indexed `read-asked:<ws>/..0`, `rm:<ws>/..0`, and `rm:`..`rm;` ranges),
+  // one range and one legacy ID per table, plus scoped ws_sig-edge/edge-cascade/ws_sig deletes for `chat_opened_pack`/`chat_opened_pack_was` (6 extra each range+legacy),
+  // plus scoped sibling-edge/parent_station deletes for `chat_opened_edge`/`chat_opened_edge_was` (4 extra each range+legacy),
+  // plus `read-asked:`, `rm:` prefix, and `rm:`..`rm;` deletes for the deduplicated legacy station,
+  // plus workspace-scoped record, chat-ref, inbox, position and notice tables.
+  membership_must(plan.length() == 9 + 2 * tables.length() + 12 + 4 + 3 + store::WS_RECORD_TABLES_OF_WS.length() + 4, "redundant station deletes: got " + plan.length().to_string())
   let _ = pcb_ok(exec_drop_workspace_sql(db, "ws", stations))
   for tbl in tables {
-    let col = if tbl == "station" || tbl == "profile_pace" { "address" } else { "station" }
+    if tbl == "chat_opened_edge" || tbl == "chat_opened_edge_was" {
+      for col in ["sub_station", "parent_station"] {
+        let rows = mt_rows(db, "SELECT " + col + " FROM " + tbl)
+        membership_must(rows.length() == keep.length(), tbl + "." + col)
+        for st in keep {
+          let mut found = false
+          for row in rows { if sql::col_text(row, 0) == st { found = true } }
+          membership_must(found, tbl + "." + col + " lost " + st)
+        }
+      }
+      continue
+    }
+    let col = if tbl == "station" || tbl == "profile_pace" { "address" } else if tbl == "chat_opened_pack" || tbl == "chat_opened_pack_was" { "parent_station" } else { "station" }
     let filter = if tbl == "draft" { " WHERE chat <> 'new'" } else { "" }
     let rows = mt_rows(db, "SELECT " + col + " FROM " + tbl + filter)
     membership_must(rows.length() == keep.length(), tbl)
@@ -156,4 +190,359 @@ test "workspace drop takes constant SQLite steps as unrelated logs grow" {
     }
   }
   db.close()
+}
+
+test "workspace drop removes cross-workspace chat_opened_edge_was rows on both sub_station and parent_station" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = drop_test_db(s)
+  prb_exec(db, "INSERT INTO chat_opened_edge_was VALUES ('ws/st1', 'r1', 'ws0/st1', 'p1', 0)")
+  prb_exec(db, "INSERT INTO chat_opened_edge_was VALUES ('ws0/st1', 'r2', 'ws/st1', 'p2', 0)")
+  prb_exec(db, "INSERT INTO chat_opened_edge_was VALUES ('legacy_st', 'r3', 'ws0/st1', 'p3', 0)")
+  prb_exec(db, "INSERT INTO chat_opened_edge_was VALUES ('ws0/st1', 'r4', 'legacy_st', 'p4', 0)")
+  prb_exec(db, "INSERT INTO chat_opened_pack_was VALUES ('ws0/st1', 'p5', 'zh', 'monoid', 0, '[[\"ws0/st1\",true,true,true]]', '[]', '[]', '[]', '[]', '[]', 1)")
+  prb_exec(db, "INSERT INTO chat_opened_edge_was VALUES ('ws0/st1', 'r5', 'ws0/st1', 'p5', 0)")
+  let _ = pcb_ok(exec_drop_workspace_sql(db, "ws", ["ws/st1", "legacy_st"]))
+  let rows = mt_rows(db, "SELECT sub_station, sub_req_id, parent_station, parent_id FROM chat_opened_edge_was")
+  membership_must(rows.length() == 1, "only ws0->ws0 edge survives, got " + rows.length().to_string())
+  membership_must(sql::col_text(rows[0], 0) == "ws0/st1" && sql::col_text(rows[0], 1) == "r5" && sql::col_text(rows[0], 2) == "ws0/st1" && sql::col_text(rows[0], 3) == "p5", "surviving edge identity")
+  db.close()
+}
+
+test "workspace drop and forget_stations cascade-delete cross-workspace parent chat_opened_pack and *_was rows" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = drop_test_db(s)
+  // Seed live and parked cross-workspace parent pack rows owned by ws0/st1 that are referenced by ws/st1 and legacy_st.
+  // Also seed an unreferenced pack row on ws0/st1 that must remain untouched.
+  for stmt in [
+    "INSERT INTO chat_opened_pack VALUES ('ws0/st1','p-live-ws','zh','monoid',0,'[]','[]','[]','[]','[]','[]',1)",
+    "INSERT INTO chat_opened_pack VALUES ('ws0/st1','p-live-leg','zh','monoid',0,'[]','[]','[]','[]','[]','[]',1)",
+    "INSERT INTO chat_opened_pack VALUES ('ws0/st1','p-live-keep','zh','monoid',0,'[]','[]','[]','[]','[]','[]',1)",
+    "INSERT INTO chat_opened_edge VALUES ('ws/st1','r1','ws0/st1','p-live-ws',0)",
+    "INSERT INTO chat_opened_edge VALUES ('legacy_st','r2','ws0/st1','p-live-leg',0)",
+    "INSERT INTO chat_opened_pack_was VALUES ('ws0/st1','p-was-ws','zh','monoid',0,'[]','[]','[]','[]','[]','[]',1)",
+    "INSERT INTO chat_opened_pack_was VALUES ('ws0/st1','p-was-leg','zh','monoid',0,'[]','[]','[]','[]','[]','[]',1)",
+    "INSERT INTO chat_opened_pack_was VALUES ('ws0/st1','p-was-keep','zh','monoid',0,'[]','[]','[]','[]','[]','[]',1)",
+    "INSERT INTO chat_opened_edge_was VALUES ('ws/st1','r1','ws0/st1','p-was-ws',0)",
+    "INSERT INTO chat_opened_edge_was VALUES ('legacy_st','r2','ws0/st1','p-was-leg',0)",
+    "INSERT INTO chat_opened_named VALUES ('ws/st1','r1',1,0,'c1','t',1,0,1,'{}')",
+    "INSERT INTO chat_opened_named VALUES ('ws0/st1','r-keep',1,0,'c2','t',1,0,1,'{}')",
+  ] {
+    prb_exec(db, stmt)
+  }
+  // Drop workspace ws (with legacy_st) directly through membership_drop (no verified_tables required).
+  let _ = pcb_ok(exec_drop_workspace_sql(db, "ws", ["legacy_st"]))
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id IN ('p-live-ws','p-live-leg')") == 0, "live cross-ws parents deleted")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id = 'p-live-keep'") == 1, "unrelated live parent kept")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack_was WHERE parent_id IN ('p-was-ws','p-was-leg')") == 0, "parked cross-ws parents deleted")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack_was WHERE parent_id = 'p-was-keep'") == 1, "unrelated parked parent kept")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_edge") == 0, "live edges deleted")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_edge_was") == 0, "parked edges deleted")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_named WHERE station = 'ws/st1'") == 0, "live named deleted")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_named WHERE station = 'ws0/st1'") == 1, "unrelated live named kept")
+
+  // Verify forget_stations_in_burst also cascade-deletes cross-workspace parents in both live and *_was tables.
+  for stmt in [
+    "INSERT INTO chat_opened_pack VALUES ('ws0/st1','p-live-fg','zh','monoid',0,'[]','[]','[]','[]','[]','[]',1)",
+    "INSERT INTO chat_opened_edge VALUES ('ws/st9','r9','ws0/st1','p-live-fg',0)",
+    "INSERT INTO chat_opened_pack_was VALUES ('ws0/st1','p-was-fg','zh','monoid',0,'[]','[]','[]','[]','[]','[]',1)",
+    "INSERT INTO chat_opened_edge_was VALUES ('ws/st9','r9','ws0/st1','p-was-fg',0)",
+  ] {
+    prb_exec(db, stmt)
+  }
+  let opt = drop_workspace_optional_tables()
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, ["ws/st9"], opt)
+  }))
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id = 'p-live-fg'") == 0, "forget live cross-ws parent deleted")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack_was WHERE parent_id = 'p-was-fg'") == 0, "forget parked cross-ws parent deleted")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id = 'p-live-keep'") == 1, "forget kept unrelated live parent")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack_was WHERE parent_id = 'p-was-keep'") == 1, "forget kept unrelated parked parent")
+  db.close()
+  s.dispose()
+}
+
+test "workspace drop R4: missing edge or edge_was clears cross-workspace pack and pack_was" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = drop_test_db(s)
+  for stmt in [
+    "INSERT INTO chat_opened_pack VALUES ('ws0/st1','p-live','zh','monoid',0,'[[\"ws0/st1\",true,true,true]]','[]','[]','[]','[]','[]',1)",
+    "INSERT INTO chat_opened_pack_was VALUES ('ws0/st1','p-was','zh','monoid',0,'[[\"ws0/st1\",true,true,true]]','[]','[]','[]','[]','[]',1)",
+    "DROP TRIGGER IF EXISTS chat_opened_pack_edge_del",
+    "DROP TRIGGER IF EXISTS chat_opened_pack_edge_ins",
+    "DROP TRIGGER IF EXISTS chat_opened_pack_edge_upd",
+    "DROP TABLE chat_opened_edge",
+    "DROP TABLE chat_opened_edge_was",
+  ] {
+    prb_exec(db, stmt)
+  }
+  let _ = pcb_ok(exec_drop_workspace_sql(db, "ws", ["ws/st1"]))
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack") == 0, "missing edge clears cross-ws live pack")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack_was") == 0, "missing edge_was clears cross-ws pack_was")
+
+  // Also verify forget_stations_in_burst clears live pack when edge is absent.
+  prb_exec(db, "INSERT INTO chat_opened_pack VALUES ('ws0/st1','p-fg','zh','monoid',0,'[[\"ws0/st1\",true,true,true]]','[]','[]','[]','[]','[]',1)")
+  let opt = pcb_ok(detect_existing_optional_tables(db))
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, ["ws/st1"], opt)
+  }))
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack") == 0, "forget without edge clears live pack")
+  db.close()
+  s.dispose()
+}
+
+test "workspace drop R4: forget_stations_in_burst clears parent whose ws_sig references migrated station ws/a" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = drop_test_db(s)
+  for stmt in [
+    "INSERT INTO chat_opened_pack VALUES ('ws/c','p-mig','zh','monoid',0,'[[\"ws/a\",true,true,true],[\"ws/b\",true,true,true]]','[]','[]','[]','[]','[]',1)",
+    "INSERT INTO chat_opened_edge VALUES ('ws/b','rb','ws/c','p-mig',0)",
+    "INSERT INTO chat_opened_pack VALUES ('ws0/st2','p-keep','zh','monoid',0,'[[\"ws0/st2\",true,true,true]]','[]','[]','[]','[]','[]',1)",
+    "INSERT INTO chat_opened_edge VALUES ('ws0/st2','rk','ws0/st2','p-keep',0)",
+    "INSERT INTO chat_opened_pack_was VALUES ('ws/c','p-mig-was','zh','monoid',0,'[[\"ws/a\",true,true,true],[\"ws/b\",true,true,true]]','[]','[]','[]','[]','[]',1)",
+    "INSERT INTO chat_opened_edge_was VALUES ('ws/b','rb','ws/c','p-mig-was',0)",
+  ] {
+    prb_exec(db, stmt)
+  }
+  let opt = drop_workspace_optional_tables()
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, ["ws/a"], opt)
+  }))
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id = 'p-mig'") == 0, "live parent with ws/a in ws_sig deleted")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_edge WHERE parent_id = 'p-mig'") == 0, "orphan edge for ws_sig-deleted parent removed")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack_was WHERE parent_id = 'p-mig-was'") == 0, "pack_was parent with ws/a in ws_sig deleted")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_edge_was WHERE parent_id = 'p-mig-was'") == 0, "orphan edge_was for ws_sig-deleted parent removed")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id = 'p-keep'") == 1, "unrelated parent kept")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_edge WHERE parent_id = 'p-keep'") == 1, "unrelated edge kept")
+  db.close()
+  s.dispose()
+}
+
+test "workspace drop R4: deleting ws cleans sibling ws0/st2 orphan edges for deleted parents" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = drop_test_db(s)
+  for stmt in [
+    "INSERT INTO chat_opened_pack VALUES ('ws0/st1','p-shared','zh','monoid',0,'[[\"ws0/st1\",true,true,true]]','[]','[]','[]','[]','[]',1)",
+    "INSERT INTO chat_opened_edge VALUES ('ws/st1','r1','ws0/st1','p-shared',0)",
+    "INSERT INTO chat_opened_edge VALUES ('ws0/st2','r2','ws0/st1','p-shared',0)",
+    "INSERT INTO chat_opened_pack_was VALUES ('ws0/st1','p-shared-was','zh','monoid',0,'[[\"ws0/st1\",true,true,true]]','[]','[]','[]','[]','[]',1)",
+    "INSERT INTO chat_opened_edge_was VALUES ('ws/st1','r1','ws0/st1','p-shared-was',0)",
+    "INSERT INTO chat_opened_edge_was VALUES ('ws0/st2','r2','ws0/st1','p-shared-was',0)",
+    "INSERT INTO chat_opened_pack VALUES ('ws0/st1','p-other','zh','monoid',0,'[[\"ws0/st1\",true,true,true]]','[]','[]','[]','[]','[]',1)",
+    "INSERT INTO chat_opened_edge VALUES ('ws0/st2','r3','ws0/st1','p-other',0)",
+  ] {
+    prb_exec(db, stmt)
+  }
+  let _ = pcb_ok(exec_drop_workspace_sql(db, "ws", ["ws/st1"]))
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id = 'p-shared'") == 0, "shared live parent deleted")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_edge WHERE parent_id = 'p-shared'") == 0, "sibling ws0/st2 orphan live edge cleaned")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack_was WHERE parent_id = 'p-shared-was'") == 0, "shared pack_was parent deleted")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_edge_was WHERE parent_id = 'p-shared-was'") == 0, "sibling ws0/st2 orphan edge_was cleaned")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id = 'p-other'") == 1, "other parent kept")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_edge WHERE parent_id = 'p-other' AND sub_station = 'ws0/st2'") == 1, "other edge kept")
+  db.close()
+  s.dispose()
+}
+
+test "workspace drop R5: ws_sig JSON decoding matches escaped quote station without hitting ws/ab" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = drop_test_db(s)
+  for stmt in [
+    "INSERT INTO chat_opened_pack VALUES ('ws/z','p-quote','zh','monoid',0,'[[\"ws/a\\\"b\",true,true,true],[\"ws/b\",true,true,true]]','[]','[]','[]','[]','[]',1)",
+    "INSERT INTO chat_opened_edge VALUES ('ws/b','rq','ws/z','p-quote',0)",
+    "INSERT INTO chat_opened_pack VALUES ('ws/z','p-prefix','zh','monoid',0,'[[\"ws/ab\",true,true,true]]','[]','[]','[]','[]','[]',1)",
+    "INSERT INTO chat_opened_edge VALUES ('ws/ab','rp','ws/z','p-prefix',0)",
+    "INSERT INTO chat_opened_pack VALUES ('ws/z','p-bad','zh','monoid',0,'not-json','[]','[]','[]','[]','[]',1)",
+    "INSERT INTO chat_opened_edge VALUES ('ws/keep','rk','ws/z','p-bad',0)",
+  ] {
+    prb_exec(db, stmt)
+  }
+  let opt = drop_workspace_optional_tables()
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, ["ws/a"], opt)
+  }))
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id = 'p-prefix'") == 1, "ws/ab must NOT be deleted when forgetting ws/a")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_edge WHERE parent_id = 'p-prefix'") == 1, "ws/ab edge kept")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id = 'p-quote'") == 1, "ws/a\"b kept when forgetting ws/a")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id = 'p-bad'") == 0, "invalid ws_sig cleared conservatively")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_edge WHERE parent_id = 'p-bad'") == 0, "invalid ws_sig edge cleared")
+
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, ["ws/a\"b"], opt)
+  }))
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id = 'p-quote'") == 0, "escaped-quote ws/a\"b matched via json_each")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_edge WHERE parent_id = 'p-quote'") == 0, "escaped-quote edge cleared")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id = 'p-prefix'") == 1, "ws/ab still kept")
+  db.close()
+  s.dispose()
+}
+
+test "workspace drop R5: empty pack_was keeps 1000 unrelated edge_was rows on unrelated station removal" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = drop_test_db(s)
+  prb_exec(
+    db,
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 1000) " +
+    "INSERT INTO chat_opened_edge_was SELECT 'other/st' || (i % 5), 'r' || i, 'other/p', 'p' || i, 0 FROM r",
+  )
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack_was") == 0, "pack_was starts empty")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_edge_was") == 1000, "1000 unrelated edge_was rows seeded")
+  let opt = drop_workspace_optional_tables()
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, ["gone/st1"], opt)
+  }))
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_edge_was") == 1000, "all 1000 unrelated edge_was rows preserved")
+  let _ = pcb_ok(exec_drop_workspace_sql(db, "gone", ["gone/st2"]))
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_edge_was") == 1000, "all 1000 unrelated edge_was rows preserved after workspace drop")
+  db.close()
+  s.dispose()
+}
+
+fn md_steps_sum(s : sqlite_shell::SqliteShell, from : Int) -> Int64 {
+  let mut total = 0L
+  for i in from..<s.ran_steps.length() { total += s.ran_steps[i] }
+  total
+}
+
+fn md_seed_sparse_station(db : sql::Sql, st : String) -> Unit {
+  for row in [
+    "station(address,kind,json) VALUES(?,'overview','{}')",
+    "chat(station,id,archived,ord,json) VALUES(?,'c',0,0,'{}')",
+    "thread(station,id,json) VALUES(?,1,'{}')",
+    "entry VALUES(?,1,1,'{}')",
+  ] {
+    let _ = pcb_ok(db.run("INSERT INTO " + row, params=[base_codec::json_str(st)]))
+  }
+}
+
+test "forget_stations_in_burst SQL gate: sparse, dense, moved, and bulk chunking on 4KiB WAL" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let path = wci_tmpdir() + "/drop-sql-gate-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  s.keep_wal_file("drop-test", path)
+  let db = pcb_ok(store::open_account_db(s.sh, "drop-test")).db
+  prb_exec(db, FILE_KEPT_DDL)
+  let _ = pcb_ok(store::ensure_md_kept(db))
+  let _ = pcb_ok(store::ensure_slack_said(db))
+  let _ = pcb_ok(store::ensure_slack_who(db))
+  for ddl in store::WS_RECORDS_TABLES { prb_exec(db, ddl) }
+  prb_exec(db, store::WS_CHAT_REF_DDL)
+  prb_exec(db, store::INBOX_ITEM_DDL)
+  prb_exec(db, store::STATION_HEARD_DDL)
+  prb_exec(db, store::NOTICE_ITEM_DDL)
+  prb_exec(db, "CREATE TABLE chat_opened_was " + store::OPENED_COLUMNS)
+  prb_exec(db, "CREATE TABLE chat_opened_named_was (station TEXT NOT NULL, req_id TEXT NOT NULL, found INTEGER NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, title TEXT, thread INTEGER, archived_mark INTEGER NOT NULL, mine INTEGER NOT NULL, json TEXT, PRIMARY KEY (station, req_id)) WITHOUT ROWID")
+  prb_exec(db, "CREATE INDEX chat_opened_named_was_id ON chat_opened_named_was (station, id)")
+  prb_exec(db, "CREATE TABLE chat_opened_pack_was (parent_station TEXT NOT NULL, parent_id TEXT NOT NULL, lang TEXT NOT NULL, brand TEXT NOT NULL, moved_ver INTEGER NOT NULL, ws_sig TEXT NOT NULL, raw_prefix_json TEXT NOT NULL, asked_json TEXT NOT NULL, targets_json TEXT NOT NULL, items_json TEXT NOT NULL, ranks_json TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (parent_station, parent_id)) WITHOUT ROWID")
+  prb_exec(db, "CREATE INDEX chat_opened_pack_was_at ON chat_opened_pack_was (updated_at)")
+  prb_exec(db, "CREATE TABLE chat_opened_edge_was (sub_station TEXT NOT NULL, sub_req_id TEXT NOT NULL, parent_station TEXT NOT NULL, parent_id TEXT NOT NULL, dirty INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (sub_station, sub_req_id, parent_station, parent_id)) WITHOUT ROWID")
+  prb_exec(db, "CREATE INDEX chat_opened_edge_was_parent ON chat_opened_edge_was (parent_station, parent_id)")
+  prb_exec(db, "CREATE TABLE letter_was " + store::LETTER_COLUMNS)
+  membership_must(sql::col_int(pcb_ok(db.all("PRAGMA page_size"))[0], 0) == 4096, "4KiB page_size")
+  membership_must(sql::col_text(pcb_ok(db.all("PRAGMA journal_mode"))[0], 0) == "wal", "WAL mode")
+  let opt = pcb_ok(detect_existing_optional_tables(db))
+
+  // 1) Keep unrelated station intact across all runs.
+  drop_seed_station(db, "ws/keep")
+  // 2) Single station leaving (sparse: 4 tables + optional md_kept/file_kept/letter, moved preserved).
+  md_seed_sparse_station(db, "ws/s1")
+  prb_exec(db, "INSERT INTO md_kept VALUES('ws/s1','k','o',1,1,'{}')")
+  prb_exec(db, "INSERT INTO file_kept VALUES('ws/s1','s','n','k','t',1,1,'x')")
+  prb_exec(db, "INSERT INTO letter VALUES('ws/s1',1,1,'{}')")
+  prb_exec(db, "INSERT INTO moved(station,session,there_station) VALUES('ws/s1','sess-s1','ws/keep')")
+  let a0 = s.ran.length()
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, ["ws/s1"], opt)
+  }))
+  let a1 = s.ran.length()
+  membership_must(a1 - a0 <= 18, "1-sparse sql <= 18, got " + (a1 - a0).to_string())
+  membership_must(prb_count(db, "SELECT count(*) FROM chat WHERE station = 'ws/s1'") == 0, "s1 chat gone")
+  membership_must(prb_count(db, "SELECT count(*) FROM station WHERE address = 'ws/s1'") == 0, "s1 station gone")
+  membership_must(prb_count(db, "SELECT count(*) FROM md_kept WHERE station = 'ws/s1'") == 0, "s1 md_kept gone")
+  membership_must(prb_count(db, "SELECT count(*) FROM file_kept WHERE station = 'ws/s1'") == 0, "s1 file_kept gone")
+  membership_must(prb_count(db, "SELECT count(*) FROM letter WHERE station = 'ws/s1'") == 0, "s1 letter gone")
+  membership_must(prb_count(db, "SELECT count(*) FROM moved WHERE station = 'ws/s1'") == 1, "s1 moved preserved")
+
+  // 3) Three stations leaving (sparse: 4 tables populated + optional md_kept on one, moved preserved).
+  for st in ["ws/d1", "ws/d2", "ws/d3"] { md_seed_sparse_station(db, st) }
+  prb_exec(db, "INSERT INTO md_kept VALUES('ws/d2','k','o',1,1,'{}')")
+  prb_exec(db, "INSERT INTO moved(station,session,there_station) VALUES('ws/d2','sess-m','ws/keep')")
+  let b0 = s.ran.length()
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, ["ws/d1", "ws/d2", "ws/d3"], opt)
+  }))
+  let b1 = s.ran.length()
+  membership_must(b1 - b0 <= 20, "3-sparse sql <= 20, got " + (b1 - b0).to_string())
+  for st in ["ws/d1", "ws/d2", "ws/d3"] {
+    membership_must(prb_count(db, "SELECT count(*) FROM chat WHERE station = '" + st + "'") == 0, st + " chat gone")
+    membership_must(prb_count(db, "SELECT count(*) FROM entry WHERE station = '" + st + "'") == 0, st + " entry gone")
+  }
+  membership_must(prb_count(db, "SELECT count(*) FROM md_kept WHERE station = 'ws/d2'") == 0, "d2 md_kept gone")
+  membership_must(prb_count(db, "SELECT count(*) FROM moved WHERE station = 'ws/d2'") == 1, "moved row preserved")
+
+  // 4) Three stations leaving (all tables populated + moved preserved + cross-ws pack/edge).
+  for st in ["ws/f1", "ws/f2", "ws/f3"] { drop_seed_station(db, st) }
+  prb_exec(db, "INSERT INTO chat_opened_pack VALUES('ws/keep','p-f2','zh','monoid',0,'[[\"ws/f2\",true,true,true]]','[]','[]','[]','[]','[]',1)")
+  prb_exec(db, "INSERT INTO chat_opened_edge VALUES('ws/keep','rf2','ws/keep','p-f2',0)")
+  let _ = pcb_ok(db.run("INSERT INTO meta VALUES(?, '{}')", params=[base_codec::json_str("read-asked:ws/f1\u{01}1")]))
+  let _ = pcb_ok(db.run("INSERT INTO meta VALUES(?, '{\"ss\":\"ws/f3\"}')", params=[base_codec::json_str("rm:ws/f3\u{00}1")]))
+  let _ = pcb_ok(db.run("INSERT INTO meta VALUES(?, '{\"ss\":\"ws/keep\",\"ds\":\"ws/f2\"}')", params=[base_codec::json_str("rm:ws/keep\u{00}9")]))
+  let _ = pcb_ok(db.run("INSERT INTO meta VALUES('read-asked', ?)", params=[base_codec::json_str("[[\"ws/f1\",1],[\"ws/keep\",2]]")]))
+  let c0 = s.ran.length()
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, ["ws/f1", "ws/f2", "ws/f3"], opt)
+  }))
+  let c1 = s.ran.length()
+  membership_must(c1 - c0 <= 55, "3-dense sql <= 55, got " + (c1 - c0).to_string())
+  for tbl in ["station", "profile_pace"] {
+    membership_must(prb_count(db, "SELECT count(*) FROM " + tbl + " WHERE address IN ('ws/f1','ws/f2','ws/f3')") == 0, tbl + " cleared")
+  }
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_id = 'p-f2'") == 0, "ws_sig pack cleared")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_edge WHERE parent_id = 'p-f2'") == 0, "ws_sig edge cleared")
+  membership_must(sql::col_int(pcb_ok(db.all("SELECT count(*) FROM meta WHERE key = ?", params=[base_codec::json_str("read-asked:ws/f1\u{01}1")]))[0], 0) == 0, "read-asked prefix cleared")
+  membership_must(sql::col_int(pcb_ok(db.all("SELECT count(*) FROM meta WHERE key = ?", params=[base_codec::json_str("rm:ws/f3\u{00}1")]))[0], 0) == 0, "rm prefix cleared")
+  membership_must(sql::col_int(pcb_ok(db.all("SELECT count(*) FROM meta WHERE key = ?", params=[base_codec::json_str("rm:ws/keep\u{00}9")]))[0], 0) == 0, "rm ds json cleared")
+  membership_must(prb_count(db, "SELECT count(*) FROM moved WHERE station IN ('ws/f1','ws/f2','ws/f3')") == 3, "dense moved rows preserved")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat WHERE station = 'ws/keep'") == 1, "keep chat intact")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat_opened_pack WHERE parent_station = 'ws/keep' AND parent_id = 'p'") == 1, "keep pack intact")
+  membership_must(prb_count(db, "SELECT count(*) FROM meta WHERE key = 'read-asked' AND value = '[[\"ws/keep\",2]]'") == 1, "legacy read-asked kept ws/keep")
+
+  // 5) Bulk 250 stations leaving (exceeds single chunk; verifies SQLite bind-parameter safety).
+  let bulk : Array[String] = []
+  for i in 0..<250 {
+    let st = "ws/b" + i.to_string()
+    bulk.push(st)
+    if i % 25 == 0 { md_seed_sparse_station(db, st) }
+  }
+  let d0 = s.ran.length()
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, bulk, opt)
+  }))
+  let d1 = s.ran.length()
+  membership_must(d1 - d0 <= 50, "250-bulk sql <= 50, got " + (d1 - d0).to_string())
+  membership_must(prb_count(db, "SELECT count(*) FROM chat WHERE station LIKE 'ws/b%'") == 0, "bulk chats gone")
+  membership_must(prb_count(db, "SELECT count(*) FROM chat WHERE station = 'ws/keep'") == 1, "ws/keep survives bulk")
+
+  // 6) P1 regression: empty `said` with `entry` message + edit must not leave rows inserted by `said_drop`.
+  let _ = pcb_ok(db.run("INSERT INTO entry VALUES('ws/said-trig', 1, 1, '{\"kind\":\"message\",\"text\":\"original\"}')"))
+  let _ = pcb_ok(db.run("INSERT INTO entry VALUES('ws/said-trig', 1, 2, '{\"kind\":\"edit\",\"target\":1.0,\"text\":\"edited\"}')"))
+  let _ = pcb_ok(db.run("DELETE FROM said WHERE station = 'ws/said-trig'"))
+  membership_must(prb_count(db, "SELECT count(*) FROM entry WHERE station = 'ws/said-trig'") == 2, "precondition: 2 entry rows")
+  membership_must(prb_count(db, "SELECT count(*) FROM said WHERE station = 'ws/said-trig'") == 0, "precondition: empty said")
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, ["ws/said-trig"], opt)
+  }))
+  membership_must(prb_count(db, "SELECT count(*) FROM entry WHERE station = 'ws/said-trig'") == 0, "said-trig entry cleared")
+  membership_must(prb_count(db, "SELECT count(*) FROM said WHERE station = 'ws/said-trig'") == 0, "said_drop edit row cleared")
+
+  // 7) P2-1 regression: forgetting empty station "" cleans station='' and legacy read-asked entry.
+  let _ = pcb_ok(db.run("INSERT INTO station(address,kind,json) VALUES('','overview','{}')"))
+  let _ = pcb_ok(db.run("INSERT OR REPLACE INTO meta VALUES('read-asked', ?)", params=[base_codec::json_str("[[\"\",1],[\"ws/keep\",2]]")]))
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    forget_stations_in_burst(b, [""], opt)
+  }))
+  membership_must(prb_count(db, "SELECT count(*) FROM station WHERE address = ''") == 0, "empty station cleared")
+  membership_must(prb_count(db, "SELECT count(*) FROM meta WHERE key = 'read-asked' AND value = '[[\"ws/keep\",2]]'") == 1, "legacy read-asked cleared empty station")
+
+  db.close()
+  irt_wal_end(s, path)
 }

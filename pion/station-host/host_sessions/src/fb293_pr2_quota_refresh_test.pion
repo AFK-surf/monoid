@@ -433,7 +433,7 @@ test "fb293 pr2: profiles_view projects honest limit card without mutating SQLit
   door.tokens.register_active_quota_req(101L, "cc1", "lin@example.com", door.tokens.login_generation_of("cc1"), t_spent)
   let rows_ref = profiles_view(w, db, dir, None, None, tokens=Some(door.tokens), now_ms=Some(now))
   let cc_ref = prop(rows_ref[0], "quota")
-  debug_assert(field(cc_ref, "state") == "unavailable", "whole-account limit projects unavailable")
+  debug_assert(field(cc_ref, "state") == "limited", "whole-account limit projects limited")
   debug_assert(match prop(cc_ref, "windows") { Arr(ws) => ws.length() == 0; _ => false }, "projected windows empty (no fake 0%)")
   debug_assert(quota_num(cc_ref, "limitHitAt") == Some(t_spent), "limitHitAt matches spent_at")
   debug_assert(field(cc_ref, "limitRefreshState") == "refreshing", "refreshing state")
@@ -457,7 +457,7 @@ test "fb293 pr2: profiles_view projects honest limit card without mutating SQLit
   owner.failover.mark_spent_for_limit(db, "kai@example.com", false, true, "rate limit exceeded", t_spent + 100L, group="3p")
   let rows_dual = profiles_view(w, db, dir, None, None, tokens=Some(door.tokens), now_ms=Some(now))
   let agy_dual = prop(rows_dual[1], "quota")
-  debug_assert(field(agy_dual, "state") == "unavailable", "dual-group limit degrades to whole-card unavailable")
+  debug_assert(field(agy_dual, "state") == "limited", "dual-group limit degrades to whole-card limited")
   debug_assert(match prop(agy_dual, "windows") { Arr(ws) => ws.length() == 0; _ => false }, "dual-group live windows empty")
   debug_assert(quota_num(agy_dual, "limitHitAt") == Some(t_spent + 100L), "dual-group limitHitAt uses max spent_at")
 
@@ -578,7 +578,7 @@ test "fb293 pr2: p1/p2 review regressions (single-flight Codex, stale/outdated/d
   for row in rows_ws {
     if field(row, "id") == "cx-ws1" {
       let q = prop(row, "quota")
-      ws1_hit = field(q, "state") == "unavailable" && quota_num(q, "limitHitAt") == Some(t_spent)
+      ws1_hit = field(q, "state") == "limited" && quota_num(q, "limitHitAt") == Some(t_spent)
     }
     if field(row, "id") == "cx-ws2" {
       let q = prop(row, "quota")
@@ -1113,7 +1113,7 @@ test "fb293 pr2 v6: unconfirmed spend/view isolation, borrowed check-only accoun
   for row in rows_u {
     if field(row, "id") == "cx-u" {
       let q = prop(row, "quota")
-      cx_u_own_spent = field(q, "state") == "unavailable" && quota_num(q, "limitHitAt") == Some(t_spent)
+      cx_u_own_spent = field(q, "state") == "limited" && quota_num(q, "limitHitAt") == Some(t_spent)
     }
   }
   debug_assert(cx_u_own_spent, "v7 P1-1: unconfirmed cx-u isolates spent to its own profile card")
@@ -1320,7 +1320,7 @@ test "fb293 pr2 v7: single-source account identity, borrowed account switch gen-
     let rid = field(row, "id")
     let q = prop(row, "quota")
     if rid == "cx-sib-x" { sib_x_ok = field(q, "state") == "ok" && quota_num(q, "limitHitAt").is_none() }
-    if rid == "cx-y" { cx_y_limited = field(q, "state") == "unavailable" && quota_num(q, "limitHitAt") == Some(t_spent) }
+    if rid == "cx-y" { cx_y_limited = field(q, "state") == "limited" && quota_num(q, "limitHitAt") == Some(t_spent) }
   }
   debug_assert(sib_x_ok, "v7 P1-1a: sibling X card stays healthy ok")
   debug_assert(cx_y_limited, "v7 P1-1a: cx-y card shows limitHitAt")
@@ -1593,7 +1593,7 @@ test "fb293 pr2 v8: unified account switch helper (unconfirmed Checked keeps spe
   for row in rows_v8_1 {
     if field(row, "id") == "cx-y" {
       let q = prop(row, "quota")
-      y_still_limited = field(q, "state") == "unavailable" && quota_num(q, "limitHitAt") == Some(t_spent)
+      y_still_limited = field(q, "state") == "limited" && quota_num(q, "limitHitAt") == Some(t_spent)
     }
   }
   debug_assert(y_still_limited, "v8 P1-1: card still shows limitHitAt after Checked confirms Y")
@@ -2063,6 +2063,44 @@ test "fb293 pr2 v10: HostSaid empty-account snapshot preserves cold-start key; a
   debug_assert(!door.tokens.account_unconfirmed.contains("b-atom"), "v10 P2-4: account_unconfirmed cleared after successful retry")
 
   unwire_failover_profile_hooks(owner, door)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293 pr2: project_quota_with_spent preserves live ok quota with active exhausted window and reset countdown" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb293-preserve-exhausted")
+  let db = fb293_open_db(dir)
+  let (door, _) = br_make_door(dir)
+  let owner = wt_test_owner(dir)
+  let t_read = 1700000000000L
+  let t_spent = t_read + 60000L
+  let now = t_spent + 30000L
+  let cfg = base_codec::json_obj([
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("cc-ex")),
+          ("name", base_codec::json_str("Claude Weekly 0%")),
+          ("runtime", base_codec::json_str("claude")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ]),
+      ]),
+    ),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write cfg")
+  keep_checked_at(db, "cc-ex", base_codec::json_obj([("state", base_codec::json_str("ok")), ("account", base_codec::json_str("lin@example.com")), ("checkedAt", sql_db::int64_to_json(t_read))]), "", false, t_read)
+  // Weekly window is already 100% used with a future resetsAt -> live refill countdown MUST be preserved!
+  keep_quota_at(db, "cc-ex", fb293_ok_quota_json(t_read, 40, 100), t_read)
+  owner.failover.mark_spent_for_limit(db, "lin@example.com", false, true, "weekly limit reached", t_spent)
+
+  let rows = profiles_view(w, db, dir, None, None, tokens=Some(door.tokens), now_ms=Some(now))
+  let q = prop(rows[0], "quota")
+  debug_assert(field(q, "state") == "ok", "live exhausted window must keep state=ok instead of wiping to limited")
+  debug_assert(match prop(q, "windows") { Arr(ws) => ws.length() == 2; _ => false }, "live windows + resetsAt countdown preserved")
+  debug_assert(quota_num(q, "limitHitAt").is_none(), "no redundant limitHitAt overlay when live window is already exhausted")
+
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

@@ -322,6 +322,9 @@ fn handle_command(
     DeviceCommand::CheckRigSessionAccess(workspace, rig_id, station, session, touch, peer_rev_seq, for_running, reply) => {
       handle_check_rig_session_access(w, cfg, store, rigs, rig_mod, rig_reqs.cloud_revokes, now_ms, now_secs, workspace, rig_id, station, session, touch, peer_rev_seq, for_running, reply)
     }
+    DeviceCommand::CheckRigSessionReconcile(workspace, rig_id, station, session, touch, reply) => {
+      handle_check_rig_session_reconcile(cfg, store, rigs, rig_mod, rig_reqs.cloud_revokes, now_ms, now_secs, workspace, rig_id, station, session, touch, reply)
+    }
     DeviceCommand::CheckRigStation(workspace, peer, reply) => {
       handle_check_rig_station(cfg, store, rigs, rig_mod, rig_reqs.cloud_revokes, now_ms, now_secs, workspace, peer, reply)
     }

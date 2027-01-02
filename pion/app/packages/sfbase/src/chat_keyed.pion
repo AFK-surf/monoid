@@ -695,10 +695,7 @@ pub fn chat_messages_typed_of(list : signals::KeyedList[String, codec::Json], ty
 /// asking nothing of the viewer) at once.
 pub fn chat_sent_here(r : ChatRef, head : ChatView, ms : ChatMessages) -> (ChatView, Option[(String, Message)]) {
   match chat_sent_card(r, ms) {
-    Some((k, m)) => {
-      let asks = collections::arr_filter(head.asks, fn(seq) { seq != m.seq })
-      (ChatView::{ ..head, asks: asks, ask_clear: head.ask_clear && !asks.is_empty(), state: Option::None, state_ask: Option::None, ask_back: Option::None }, Some((k, chat_card_answered(m))))
-    }
+    Some((k, m)) => (chat_answered(head, m.seq), Some((k, chat_card_answered(m))))
     Option::None =>
     // (new words sent from here end the turn before's line of where it stands (done, nothing asked of the viewer) at
     // once, never leaving it under the words flying in till the core says it gone)
@@ -718,28 +715,19 @@ pub fn chat_sent_card(r : ChatRef, ms : ChatMessages) -> Option[(String, Message
   let sending = sending_now(r.station + "\u{1}" + r.session)
   guard !sending.is_empty() else { return Option::None }
   let keys = ms.keys()
-  let mut i = keys.length() - 1
-  let mut card : Option[(String, Message)] = Option::None
   // (looked for by what the list reads of each message, the one with a card alone read whole)
-  while i >= 0 {
-    match ms.said(keys[i]) {
-      Option::Some(s) if s.has_card => {
-        match ms.get(keys[i]) {
-          Option::Some(m) => card = Some((keys[i], m))
-          Option::None => ()
-        }
-        break
-      }
-      // (a person's words after the last card: the core's word stands)
-      Option::Some(s) if s.author_kind == "person" => return Option::None
-      _ => ()
-    }
-    i = i - 1
-  }
-  guard card is Some((_, m)) else { return Option::None }
-  guard m.decision is Some(d) && !d.resolved else { return Option::None }
+  guard last_card_at(keys.length(), fn(i) { ms.said(keys[i]) }) is Some(at) && ms.get(keys[at]) is Some(m) && card_takes_words(m) else { return Option::None }
   guard collections::arr_iter(sending).any(fn(l) { m.seq <= l.newest }) else { return Option::None }
-  card
+  Some((keys[at], m))
+}
+
+///|
+/// Chat view `v` once words sent from here answer what post `seq` asks: that no more among its asks, where it stands gone
+/// as its agent has words to take.
+fn chat_answered(v : ChatView, seq : Double) -> ChatView {
+  let others = fn(asks : Array[Double]) { collections::arr_filter(asks, fn(s) { s != seq }) }
+  let asks = others(v.asks)
+  ChatView::{ ..v, asks: asks, mine_asks: others(v.mine_asks), ask_clear: v.ask_clear && !asks.is_empty(), state: Option::None, state_ask: Option::None, ask_back: Option::None }
 }
 
 ///|

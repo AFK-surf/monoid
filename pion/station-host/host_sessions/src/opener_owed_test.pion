@@ -8,6 +8,7 @@ import "station_sys"
 let OO_WS : String = "ws-1"
 
 struct OoStation {
+  w : World
   name : String
   data : String
   db : sql_db::Db
@@ -23,9 +24,21 @@ fn oo_open(w : World, name : String, data : String, db : sql_db::Db) -> OoStatio
   owner.failover.owed = engine.owed
   engine.owed.notices = Some(owner.notices)
   let plane = host_mesh::PlaneInbox::new()
-  let remote = open_remoting(w, engine, data, data, 0, db, waiting_jobs(data), owner.notices, Some(plane), owner.box, publication_slot(), None)
+  let remote = open_remoting(w, engine, data, data, 0, db, waiting_jobs(data), owner.notices, Some(plane), owner.box, owner.events, None)
   owner.opener = Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remote.tell_opener(turn, child, state, words) })
-  OoStation::{ name, data, db, owner, engine, plane, remote }
+  OoStation::{ w, name, data, db, owner, engine, plane, remote }
+}
+
+fn release_test_owner(w : World, owner : TurnOwner) -> Unit {
+  for k in owner.active.keys() { owner.active[k].input.release(w) }
+  for k in owner.warm.keys() { owner.warm[k].box.release(w) }
+  for k in owner.failover.handoff_rate_limit_runs.keys() { owner.failover.handoff_rate_limit_runs[k].run.input.release(w) }
+  owner.events.release(w)
+  owner.box.release(w)
+}
+
+fn OoStation::release_owner(self : OoStation) -> Unit {
+  release_test_owner(self.w, self.owner)
 }
 
 fn oo_station(w : World, name : String) -> OoStation {
@@ -37,6 +50,7 @@ fn oo_station(w : World, name : String) -> OoStation {
 // The same station's next process: what the one before kept in memory is gone.
 fn OoStation::again(self : OoStation, w : World) -> OoStation {
   self.engine.close()
+  self.release_owner()
   let next = oo_open(w, self.name, self.data, self.db)
   next.remote.tell_owed()
   next
@@ -44,6 +58,7 @@ fn OoStation::again(self : OoStation, w : World) -> OoStation {
 
 fn OoStation::close(self : OoStation) -> Unit {
   self.engine.close()
+  self.release_owner()
   self.db.close()
 }
 
@@ -66,10 +81,13 @@ fn OoStation::opened(self : OoStation, child_station : String, child : String, p
 fn OoStation::ends(self : OoStation, key : String, turn : String, told~ : Bool = true, at~ : Int64 = remote_now()) -> Unit {
   r2_seed_turn(self.db, key, turn, "cc", "input", 1000L)
   jno_must_run(self.db, "UPDATE turns SET declared='all_done',need=?2 WHERE id=?1", [base_codec::json_str(turn), base_codec::json_str("words of " + turn)])
-  self.owner.active.set(key, r2_make_run("cc", turn, ["cc"]))
+  if self.owner.active.get(key) is Some(prev) { prev.input.release(self.w) }
+  let end_run = r2_make_run("cc", turn, ["cc"])
+  self.owner.active.set(key, end_run)
   let tell = self.owner.opener
   if !told { self.owner.opener = Some(fn(_ : String, _ : String, _ : String, _ : String) -> Unit { () }) }
   let _ = actor_handle_ended_with(None, None, self.engine, self.db, self.owner, key, turn, None, self.data, at, 10000L)
+  end_run.input.release(self.w)
   self.owner.opener = tell
 }
 
@@ -173,8 +191,11 @@ test "opener_owed: a turn whose end met a locked store owes its leader as it is 
   owe_locked(a.db, fn() -> Unit { () })
   r2_seed_turn(a.db, "c", "t1", "cc", "input", 1000L)
   jno_must_run(a.db, "UPDATE turns SET declared='all_done' WHERE id='t1'", [])
-  a.owner.active.set("c", r2_make_run("cc", "t1", ["cc"]))
+  if a.owner.active.get("c") is Some(prev) { prev.input.release(w) }
+  let run = r2_make_run("cc", "t1", ["cc"])
+  a.owner.active.set("c", run)
   owe_locked(a.db, fn() -> Unit { let _ = actor_handle_ended_with(None, None, a.engine, a.db, a.owner, "c", "t1", None, a.data, 61000L, 10000L) })
+  if (match a.owner.active.get("c") { Some(cur) => cur.turn != "t1"; None => true }) { run.input.release(w) }
   debug_assert(a.owes() == "", "nothing written yet")
   let handed = a.engine.owed.hand_on()
   let b = a.again(w)

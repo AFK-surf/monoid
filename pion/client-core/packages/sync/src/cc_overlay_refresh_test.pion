@@ -188,3 +188,28 @@ test "offline chat.archive apply_op writes changing once with held:true and fire
   tch_must(held.length() == 1 && held[0].held && held[0].raw_json.contains("\"held\":true"), "held archive carries held:true")
   core.stop()
 }
+
+test "overlay scope: pending_queue refreshes chats list only for new: keys" {
+  let (core, _, a) = page_test_seed(effect::Runtime::new(), "over-pq-chats")
+  let t_new = ChatTally::new()
+  let s_new = StationTally::new()
+  let ev_new = CoreEvent::OverlayApplied(a, "new:k", "pending_queue")
+  if !core.tally_chat_event(t_new, ev_new) { let _ = core.tally_station_event(s_new, t_new, ev_new) }
+  let plan = core.station_tally_refresh(s_new, t_new, [])
+  tch_must(t_new.outbox_chats && !t_new.chats && t_new.all_dirty, "new: pending_queue must set outbox_chats without full chats fanout")
+  let mut saw_chats = false
+  for r in plan {
+    match r {
+      ChatRefresh::Chats(None) => saw_chats = true
+      ChatRefresh::All(n) | ChatRefresh::Topic(n, _) =>
+      if n == "chatSubchats" || n == "projects" || n == "tags" || n == "chatSearch" || n == "search" || n == "chatListPluginData" {
+        panic("new: pending_queue must not refresh unrelated topic: " + n)
+      }
+      _ => ()
+    }
+  }
+  tch_must(saw_chats, "new: pending_queue must emit ChatRefresh::Chats(None)")
+  let t_old = overlay_test_take(core, [CoreEvent::OverlayApplied(a, "k", "pending_queue")])
+  tch_must(!t_old.outbox_chats && !t_old.chats && !t_old.all_dirty, "non-new: pending_queue must not refresh chats list")
+  core.stop()
+}

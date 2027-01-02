@@ -15,14 +15,17 @@ struct HccRig {
   core : ClientCore
 }
 
-/// `hub_pick_rig` on real SQLite: a chat is found by the order kept of it there.
+/// `hub_pick_rig` on real SQLite: a chat is found by the order kept of it there. `mode` "": as a Hub from before saying it
+/// tells a member who is no admin of its connect, by its settings alone.
 fn hcc_rig(name : String, mode : String, settings : String = "") -> HccRig {
   let h = FakeHub::new(workspace=CH_WS)
   let s = sqlite_shell::SqliteShell::new(h.rt)
   s.seed_empty_account(name)
   let station = ChStation::new()
   let core = css_real_core(h.rt, css_real_db(s, name), station)
-  hub_rig_connects(h, core, "{\"connectId\":\"bot\",\"kind\":\"slack\",\"revision\":1,\"autoStation\":true,\"mode\":\"" + mode + "\",\"bind\":{\"runtime\":\"claude\"},\"settings\":{\"botName\":\"Amu\"" + settings + "}}", [0])
+  if mode == "" { core.membership.set_role(CH_WS, "member") }
+  let more = if mode == "" { "" } else { ",\"revision\":1,\"autoStation\":true,\"mode\":\"" + mode + "\",\"bind\":{\"runtime\":\"claude\"}" }
+  hub_rig_connects(h, core, "{\"connectId\":\"bot\",\"kind\":\"slack\"" + more + ",\"settings\":{\"botName\":\"Amu\"" + settings + "}}", [0])
   HccRig::{ h, s, station, core }
 }
 

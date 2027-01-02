@@ -408,7 +408,7 @@ fn about_station_node(g : view::View, core : settings::Core, managed : Bool, hos
   // (its workspace's owners and admins: theirs to turn its 自动更新, as on its page)
   let manager = fn(address : String) {
     guard here(address) is Some(h) else { return false }
-    let role = settings::text(settings::workspace_view(core, h).value, "role")
+    let role = settings::ws_role(settings::workspace_typed_of(core, h))
     role == "owner" || role == "admin"
   }
   g.pick(fn() {

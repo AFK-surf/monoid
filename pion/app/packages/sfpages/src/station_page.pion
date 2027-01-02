@@ -241,7 +241,7 @@ fn station_remove_ask(core : settings::Core, here : settings::Here, s : Option[c
 ///|
 /// The viewer's role in the workspace in view.
 fn role_of(core : settings::Core, here : settings::Here) -> String {
-  settings::text(settings::workspace_view(core, here).value, "role")
+  settings::ws_role(settings::workspace_typed_of(core, here))
 }
 
 ///|
@@ -259,7 +259,7 @@ fn station_sample() -> core_bus::TypedStationView {
       disabled_models: core_bus::Rows::of([]), models_saving: Option::None, env: core_bus::Rows::of([]), used_by: core_bus::Rows::of([]),
       login_command: "", machine: false, background_on_message: Option::None, claude_artifacts: Option::None,
       max_concurrent_sessions: Option::None, context_default: Option::None, new_account_protection: Option::None,
-      priority: Option::None, direct_quota: Option::None, enabled: Option::None, fast: Option::None, check: Option::None,
+      priority: Option::None, direct_quota: Option::None, third_party_models: Option::None, enabled: Option::None, fast: Option::None, check: Option::None,
       login: Option::None, quota: Option::None, team_limit: Option::None, check_text: "", check_tone: "", trouble: Option::None,
       makers: core_bus::Fields::of([]), names: core_bus::Fields::of([]), series: core_bus::Rows::of([]), models_text: w(12),
       available: core_bus::Rows::of([]), added: core_bus::Rows::of([]), models_reading: false, uses: core_bus::Rows::of([]),

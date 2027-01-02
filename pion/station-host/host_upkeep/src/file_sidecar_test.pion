@@ -10,6 +10,7 @@ import "sql_db"
 import "station_sys"
 
 extern "C" fn chmod(path : Ptr, mode : Int) -> Int
+extern "C" fn rename(oldp : Ptr, newp : Ptr) -> Int
 extern "C" fn symlink(target : Ptr, linkpath : Ptr) -> Int
 
 fn fst_write_inplace(path : String, text : String) -> Bool {
@@ -265,14 +266,14 @@ test "file_sidecar P0-C/P1-J mid-build write, dir recreate, deleted dir on start
   debug_assert(!post_fatal && !post_cfg && !post_ov && post_dirty.contains(home), "mid-build write to home seen by ws.drain()")
   let _ = file_sidecar_refresh_dirs(w, db1, [home, alias], [data], stop, fn() { false }, only_paths=Some(post_dirty), ws=Some(ws))
   let db_r = match builders_search::open_file_sidecar_reader(db1) { Ok(d) => d; Err(e) => panic(e) }
-  let dirs_after = builders_search::file_sidecar_load_dirs(db_r)
+  let dirs_after = builders_search::file_sidecar_load_dirs_page(db_r, 1000)
   db_r.close()
   let dir_paths : Array[String] = []
   match dirs_after { Ok(rs) => { for r in rs { dir_paths.push(r.path) } }; Err(e) => panic(e) }
   // Test 6a: symlink alias dual roots both remain indexed!
   debug_assert(dir_paths.contains(home) && dir_paths.contains(alias), "both canonical and symlink alias roots indexed")
   let hits_mid = builders_search::query_file_sidecar(db1, ["midbuildmagicword"], [home], true, fn() { false }, file_sidecar_verify_content, limit=10)
-  debug_assert(match hits_mid { builders_search::FileSidecarLookup::Hits(ps, _, _) => ps.contains(injected_path); _ => false }, "mid-build write captured via only_paths=post_dirty")
+  debug_assert(match hits_mid { builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(injected_path); _ => false }, "mid-build write captured via only_paths=post_dirty")
 
   // Test 4 (P0-1): directory deleted & recreated, then new file written -> single `only_paths` refresh
   // (NO check_file_meta=true!) removes old child, indexes new file, and re-registers watch.
@@ -282,7 +283,7 @@ test "file_sidecar P0-C/P1-J mid-build write, dir recreate, deleted dir on start
   let _ = file_sidecar_refresh_dirs(w, db1, [home, alias], [data], stop, fn() { false }, only_paths=Some([home]), ws=Some(ws))
   debug_assert(ws.is_watching(gone_dir), "recreate watched before removal")
   let hits_old = builders_search::query_file_sidecar(db1, ["oldrecreateword"], [home], true, fn() { false }, file_sidecar_verify_content, limit=10)
-  debug_assert(match hits_old { builders_search::FileSidecarLookup::Hits(ps, _, _) => ps.contains(gone_dir + "/old.txt"); _ => false }, "old child indexed before recreate")
+  debug_assert(match hits_old { builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(gone_dir + "/old.txt"); _ => false }, "old child indexed before recreate")
   let _ = station_sys::unlink(gone_dir + "/old.txt")
   let _ = fs::remove_dir(w, gone_dir)
   let _ = station_sys::mkdir_p(gone_dir)
@@ -292,9 +293,9 @@ test "file_sidecar P0-C/P1-J mid-build write, dir recreate, deleted dir on start
   let _ = file_sidecar_refresh_dirs(w, db1, [home, alias], [data], stop, fn() { false }, only_paths=Some([home]), ws=Some(ws))
   debug_assert(ws.is_watching(gone_dir), "recreated dir watch re-registered without full reconcile")
   let hits_rec = builders_search::query_file_sidecar(db1, ["recreatednewword"], [home], true, fn() { false }, file_sidecar_verify_content, limit=10)
-  debug_assert(match hits_rec { builders_search::FileSidecarLookup::Hits(ps, _, _) => ps.contains(gone_dir + "/after.txt") && !ps.contains(gone_dir + "/old.txt"); _ => false }, "recreated dir file indexed cleanly")
+  debug_assert(match hits_rec { builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(gone_dir + "/after.txt") && !ps.contains(gone_dir + "/old.txt"); _ => false }, "recreated dir file indexed cleanly")
   let hits_old_gone = builders_search::query_file_sidecar(db1, ["oldrecreateword"], [home], true, fn() { false }, file_sidecar_verify_content, limit=10)
-  debug_assert(match hits_old_gone { builders_search::FileSidecarLookup::Hits(ps, _, _) => !ps.contains(gone_dir + "/old.txt"); _ => true }, "old file gone after recreate")
+  debug_assert(match hits_old_gone { builders_search::FileSidecarLookup::Hits(ps, _, _, _) => !ps.contains(gone_dir + "/old.txt"); _ => true }, "old file gone after recreate")
 
   // Test 5: stale deleted directory in DB passed through real `file_sidecar_sync_watches_from_db` does not set `ws.capped`.
   let stale_dir = home + "/ghost_deleted"
@@ -332,7 +333,7 @@ test "file_sidecar P0-C/P1-J mid-build write, dir recreate, deleted dir on start
   // Direct rescan of `rdir` itself must delete the replaced dir prefix (P1-2).
   let _ = file_sidecar_refresh_dirs(w, db2, [home], [data], stop, fn() { false }, only_paths=Some([rdir]))
   let hits_rep = builders_search::query_file_sidecar(db2, ["childwordgone"], [home], true, fn() { false }, file_sidecar_verify_content, limit=10)
-  debug_assert(match hits_rep { builders_search::FileSidecarLookup::Hits(ps, _, _) => !ps.contains(rdir + "/child.txt"); _ => true }, "old subdir child removed when replaced by file")
+  debug_assert(match hits_rep { builders_search::FileSidecarLookup::Hits(ps, _, _, _) => !ps.contains(rdir + "/child.txt"); _ => true }, "old subdir child removed when replaced by file")
 
   // Protected dir already present in DB is pruned on rescan (P1-2).
   let prot_dir = home + "/now_protected"
@@ -342,7 +343,7 @@ test "file_sidecar P0-C/P1-J mid-build write, dir recreate, deleted dir on start
   let _ = file_sidecar_build_once(w, db2p, [home], [data], stop, fn() { false }, yield_on_slice=false, check_disk=false)
   let _ = file_sidecar_refresh_dirs(w, db2p, [home], [data, prot_dir], stop, fn() { false }, only_paths=Some([prot_dir]))
   let hits_prot = builders_search::query_file_sidecar(db2p, ["secretprotword"], [home], true, fn() { false }, file_sidecar_verify_content, limit=10)
-  debug_assert(match hits_prot { builders_search::FileSidecarLookup::Hits(ps, _, _) => !ps.contains(prot_dir + "/secret.txt"); _ => true }, "newly protected dir pruned on rescan")
+  debug_assert(match hits_prot { builders_search::FileSidecarLookup::Hits(ps, _, _, _) => !ps.contains(prot_dir + "/secret.txt"); _ => true }, "newly protected dir pruned on rescan")
 
   // P0-2: capped watch set (`max_watches_override=2`) serves watched writes via fast path and
   // catches unwatched in-place overwrites via `check_unwatched_meta=true` without rescanning clean watched dirs.
@@ -368,7 +369,7 @@ test "file_sidecar P0-C/P1-J mid-build write, dir recreate, deleted dir on start
   }
   debug_assert(rf_cap.dirs_rescanned <= 2, "capped fallback skips clean watched dirs")
   let hits_cap = builders_search::query_file_sidecar(db_cap, ["capfunwatchednew"], [c_home], true, fn() { false }, file_sidecar_verify_content, limit=10)
-  debug_assert(match hits_cap { builders_search::FileSidecarLookup::Hits(ps, _, _) => ps.contains(unw_file); _ => false }, "capped fallback catches unwatched inplace edit")
+  debug_assert(match hits_cap { builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(unw_file); _ => false }, "capped fallback catches unwatched inplace edit")
   ws_cap.close()
 
   // Deterministic SQLITE_NOMEM injection leaves healthy DB intact.
@@ -378,11 +379,15 @@ test "file_sidecar P0-C/P1-J mid-build write, dir recreate, deleted dir on start
   let nm = file_sidecar_build_once(w, builders_search::file_sidecar_gen_path(data, 3L), [home], [data], stop, fn() { false }, open_db=Some(nomem_open), check_disk=false)
   debug_assert(match nm { Err(e) => builders_search::file_sidecar_is_nomem(e); Ok(_) => false }, "NOMEM returns error without corrupting healthy DB")
 
-  // Darwin os_override is a no-op and creates no DB.
+  // Non-linux/non-darwin os_override is a no-op; cancelled darwin override creates no DB.
   let d_data = root + "/darwin_data"
   let _ = station_sys::mkdir_p(d_data)
-  run_file_sidecar_worker(w, d_data, stop, os_override=Some("darwin"), home_override=Some(home))
-  debug_assert(builders_search::file_sidecar_active_path(d_data).is_none(), "darwin override creates no DB")
+  run_file_sidecar_worker(w, d_data, stop, os_override=Some("freebsd"), home_override=Some(home))
+  debug_assert(builders_search::file_sidecar_active_path(d_data).is_none(), "unsupported os override creates no DB")
+  let ctok_d = host_runtime::CancelToken::new()
+  host_runtime::cancel(ctok_d)
+  run_file_sidecar_worker(w, d_data, ctok_d, os_override=Some("darwin"), home_override=Some(home))
+  debug_assert(builders_search::file_sidecar_active_path(d_data).is_none(), "cancelled darwin override creates no DB")
 
   // CancelToken aborts build cleanly.
   let ctok = host_runtime::CancelToken::new()
@@ -419,7 +424,7 @@ test "file_sidecar live worker serves startup and inotify updates" (w : World) {
     let found = fst_wait_until(stop, 100, 50L, fn() {
       match builders_search::file_sidecar_active_path(data) {
         Some(p) => match builders_search::query_file_sidecar(p, ["inotifyliveneedle"], [home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
-          builders_search::FileSidecarLookup::Hits(ps, _, _) => ps.contains(home + "/added_live.txt")
+          builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(home + "/added_live.txt")
           _ => false
         }
         None => false
@@ -431,7 +436,7 @@ test "file_sidecar live worker serves startup and inotify updates" (w : World) {
     let found_ow = fst_wait_until(stop, 100, 50L, fn() {
       match builders_search::file_sidecar_active_path(data) {
         Some(p) => match builders_search::query_file_sidecar(p, ["liveinplaceupdated"], [home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
-          builders_search::FileSidecarLookup::Hits(ps, _, _) => ps.contains(home + "/added_live.txt")
+          builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(home + "/added_live.txt")
           _ => false
         }
         None => false
@@ -448,12 +453,12 @@ test "file_sidecar live worker serves startup and inotify updates" (w : World) {
     let try_corrupt = file_search_try_sidecar(active_before, home, [], ["liveworkerseed"], 10, true, fn(_) { true }, fn() { 5000L }, fn() { 0L }, stop)
     debug_assert(match try_corrupt { FileSidecarTry::FellBack("corrupt_posting") => true; _ => false }, "corrupt posting detected on live DB")
     let rebuilt = fst_wait_until(stop, 100, 50L, fn() {
-      file_sidecar_active_gen(data) > gen_before && GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+      file_sidecar_active_gen(data) > gen_before && GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0
     })
     debug_assert(rebuilt, "eventfd woke blocked worker and rebuilt higher gen without fs writes")
     let recovered = match builders_search::file_sidecar_active_path(data) {
       Some(p) => match builders_search::query_file_sidecar(p, ["liveworkerseed"], [home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
-        builders_search::FileSidecarLookup::Hits(ps, _, _) => ps.contains(home + "/seed.txt")
+        builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(home + "/seed.txt")
         _ => false
       }
       None => false
@@ -462,7 +467,7 @@ test "file_sidecar live worker serves startup and inotify updates" (w : World) {
     host_runtime::cancel(stop)
     let _ = done.recv()
     // P0-4: worker exit clears live ready and watch_overflow flags.
-    debug_assert(!GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow(), "worker exit clears live state")
+    debug_assert(!GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0, "worker exit clears live state")
   })
   fst_rm_tree(w, root)
 }
@@ -511,9 +516,9 @@ test "file_sidecar R3 P0-2 dir replace (mv+cp-a, mv+mv), P2-6 symlink replace, P
   debug_assert(!f1 && d1.contains(proj) && d1.contains(proj + "/inner"), "ws.drain sees proj and inner after mtime-preserving replace")
   let _ = file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some([proj, proj + "/inner"]), ws=Some(ws))
   let h1 = builders_search::query_file_sidecar(db_path, ["aftercpaword"], [home], true, fn() { false }, file_sidecar_verify_content, limit=10)
-  debug_assert(match h1 { builders_search::FileSidecarLookup::Hits(ps, _, _) => ps.contains(proj + "/after_cpa.txt"); _ => false }, "new file in replaced proj indexed")
+  debug_assert(match h1 { builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(proj + "/after_cpa.txt"); _ => false }, "new file in replaced proj indexed")
   let h1_in = builders_search::query_file_sidecar(db_path, ["afterinnerword"], [home], true, fn() { false }, file_sidecar_verify_content, limit=10)
-  debug_assert(match h1_in { builders_search::FileSidecarLookup::Hits(ps, _, _) => ps.contains(proj + "/inner/after_inner.txt"); _ => false }, "new file in replaced proj/inner indexed")
+  debug_assert(match h1_in { builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(proj + "/inner/after_inner.txt"); _ => false }, "new file in replaced proj/inner indexed")
   // P0-2 scenario B: `mv proj proj.old && mv proj.new proj`
   let _ = station_sys::mkdir_p(proj_new)
   let _ = station_sys::write_file_atomic(proj_new + "/b.txt", "projnewseed\n".to_bytes())
@@ -527,7 +532,7 @@ test "file_sidecar R3 P0-2 dir replace (mv+cp-a, mv+mv), P2-6 symlink replace, P
   debug_assert(!f2 && d2.contains(proj), "ws.drain sees proj after double mv replace")
   let _ = file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some([proj]), ws=Some(ws))
   let h2 = builders_search::query_file_sidecar(db_path, ["aftermvword"], [home], true, fn() { false }, file_sidecar_verify_content, limit=10)
-  debug_assert(match h2 { builders_search::FileSidecarLookup::Hits(ps, _, _) => ps.contains(proj + "/after_mv.txt"); _ => false }, "new file in double-mv replaced proj indexed")
+  debug_assert(match h2 { builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(proj + "/after_mv.txt"); _ => false }, "new file in double-mv replaced proj indexed")
   // Sync `home`'s child row for `proj` after `after_mv.txt`, then rescan clean `home` again:
   // P2-4 ensures unchanged skipped `node_modules` causes zero updates.
   let _ = file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some([home]), ws=Some(ws))
@@ -541,7 +546,7 @@ test "file_sidecar R3 P0-2 dir replace (mv+cp-a, mv+mv), P2-6 symlink replace, P
   let _ = unsafe { symlink(target.as_cstr(), reg_to_link.as_cstr()) }
   let _ = file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some([home]), ws=Some(ws))
   let h_link = builders_search::query_file_sidecar(db_path, ["turn_link"], [home], true, fn() { false }, fn(_p, _lw) { false }, limit=10)
-  debug_assert(match h_link { builders_search::FileSidecarLookup::Hits(ps, _, _) => !ps.contains(reg_to_link); _ => true }, "file replaced by symlink removed from DB (by filename)")
+  debug_assert(match h_link { builders_search::FileSidecarLookup::Hits(ps, _, _, _) => !ps.contains(reg_to_link); _ => true }, "file replaced by symlink removed from DB (by filename)")
   ws.close()
   fst_rm_tree(w, root)
 }
@@ -653,16 +658,16 @@ test "file_sidecar R3 P0-1 build backoff, P1-1 refresh err overflow, P0-3 >256Ki
   db_check.close()
   debug_assert(ov_cnt == 0L, "P0-3 >256KiB files never marked has_content=2")
   let try_big = file_search_try_sidecar(db_big, big_home, [], ["uniquebigfilematch"], 10, true, fn(_) { true }, fn() { 5000L }, fn() { 0L }, stop, live_ready_override=Some(true))
-  debug_assert(match try_big { FileSidecarTry::Used(ps, _, cut) => !cut && ps.contains(needle_big); _ => false }, "P0-3 201 large files keep sidecar_used=true and cut=false")
+  debug_assert(match try_big { FileSidecarTry::Used(ps, _, cut, _) => !cut && ps.contains(needle_big); _ => false }, "P0-3 201 large files keep sidecar_used=true and cut=false")
 
   // P1-2: nonexistent shared folder + valid home -> writer query succeeds (no roots_uncovered).
   let missing_share = root + "/unmounted_share"
   let try_share = file_search_try_sidecar(db_big, big_home, [missing_share], ["uniquebigfilematch"], 10, true, fn(_) { true }, fn() { 5000L }, fn() { 0L }, stop, live_ready_override=Some(true))
-  debug_assert(match try_share { FileSidecarTry::Used(ps, _, _) => ps.contains(needle_big); _ => false }, "P1-2 unmounted share does not trigger roots_uncovered")
+  debug_assert(match try_share { FileSidecarTry::Used(ps, _, _, _) => ps.contains(needle_big); _ => false }, "P1-2 unmounted share does not trigger roots_uncovered")
 
   // P1-3: watch_capped=true with healthy DB sets left=true and cut=false.
   match builders_search::query_file_sidecar(db_big, ["uniquebigfilematch"], [big_home], true, fn() { false }, file_sidecar_verify_content, limit=10, watch_capped=true) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut) => debug_assert(ps.contains(needle_big) && left && !cut, "P1-3 watch_capped sets left=true and cut=false")
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, src_inc) => debug_assert(ps.contains(needle_big) && left && !cut && !src_inc, "P1-3 watch_capped sets left=true, cut=false, source_incomplete=false")
     builders_search::FileSidecarLookup::Fallback(r) => panic("P1-3 unexpected fallback: " + r)
   }
 
@@ -692,11 +697,11 @@ test "file_sidecar R3 P0-1 build backoff, P1-1 refresh err overflow, P0-3 >256Ki
       )
       let _ = done_e.send(true)
     })
-    let ready_e = fst_wait_until(stop_e, 100, 50L, fn() { GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() })
+    let ready_e = fst_wait_until(stop_e, 100, 50L, fn() { GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 })
     debug_assert(ready_e, "P1-1 worker starts healthy")
     st_e.with_lock(fn(c) { c.fail = true })
     let _ = station_sys::write_file_atomic(e_home + "/during_err.txt", "duringerrword\n".to_bytes())
-    let ov_set = fst_wait_until(stop_e, 60, 50L, fn() { GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() })
+    let ov_set = fst_wait_until(stop_e, 60, 50L, fn() { GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 })
     debug_assert(ov_set, "P1-1 refresh error sets watch_overflow=true")
     // P2-G: trigger recovery from a DIFFERENT dir (`e_home/other`) so only full reconcile recovers `e_home/during_err.txt`.
     st_e.with_lock(fn(c) { c.fail = false; c.now_ms = 20000L })
@@ -704,7 +709,7 @@ test "file_sidecar R3 P0-1 build backoff, P1-1 refresh err overflow, P0-3 >256Ki
     let recovered_e = fst_wait_until(stop_e, 100, 50L, fn() {
       match builders_search::file_sidecar_active_path(e_data) {
         Some(p) => match builders_search::query_file_sidecar(p, ["duringerrword"], [e_home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
-          builders_search::FileSidecarLookup::Hits(ps, _, _) => ps.contains(e_home + "/during_err.txt")
+          builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(e_home + "/during_err.txt")
           _ => false
         }
         None => false
@@ -767,10 +772,25 @@ test "file_sidecar R3 P0-1 build backoff, P1-1 refresh err overflow, P0-3 >256Ki
     let g2_calls = l_gen2.with_lock(fn(c) { c.calls })
     debug_assert(g2_calls == 1, "R3b gen2 rebuild stayed in backoff (got " + g2_calls.to_string() + ")")
     debug_assert(g1_calls <= 6, "R3b no reconcile busy loop during rebuild backoff (gen1 calls=" + g1_calls.to_string() + ")")
-    debug_assert(!GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow(), "R4 P2-D compaction-only rebuild keeps watch_overflow=false")
+    debug_assert(!GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0, "R4 P2-D compaction-only rebuild keeps watch_overflow=false")
     host_runtime::cancel(stop_l)
     let _ = done_l.recv()
   })
 
+  fst_rm_tree(w, root)
+}
+test "file_sidecar stop right after cold build keeps old pointer and unlinks new db family" (w : World) {
+  let os = station_sys::os_name(); if os != "linux" && os != "darwin" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "stoppost"); let home = root + "/home"; let data = root + "/data"; let _ = station_sys::mkdir_p(home); let _ = station_sys::mkdir_p(data)
+  if file_sidecar_low_disk(data) { fst_rm_tree(w, root); return }
+  let _ = station_sys::write_file_atomic(home + "/a.txt", "stoppostneedle\n".to_bytes()); fst_write_cfg(data, [home]); let g1 = builders_search::file_sidecar_gen_path(data, 1L); let g2 = builders_search::file_sidecar_gen_path(data, 2L)
+  let _ = file_sidecar_build_once(w, g1, [home], [data], host_runtime::CancelToken::new(), fn() { false }, yield_on_slice=false, check_disk=false); let _ = station_sys::write_file_atomic(builders_search::file_sidecar_current_pointer(data), "files-v1-1.db\n".to_bytes())
+  let st = Mutex::new(FstInjectCell::{ calls: 0, now_ms: 1000L, fail: false }); let stop = host_runtime::CancelToken::new(); let done : Channel[Bool] = Channel::new(1)
+  let open_cb = fn(p : String, wf : Int, cf : Bool) -> Result[sql_db::Db, sql_db::SqlError] { if cf && p.ends_with("files-v1-2.db") { st.with_lock(fn(c) { c.calls = 1 }) }; if cf { sql_db::Db::create_isolated(p, wf) } else { sql_db::Db::attach_isolated(p, wf) } }
+  let now_cb = fn() -> Int64 { let mut rdy = false; if st.with_lock(fn(c) { c.calls == 1 }) && sql_db::file_stat_of(g2).is_some() { match builders_search::open_file_sidecar_reader(g2) { Ok(rdb) => { rdy = builders_search::file_sidecar_read_meta(rdb).unwrap_or(Map::new()).get("ready") == Some("1"); rdb.close() }; Err(_) => () } }; if rdy { st.with_lock(fn(c) { c.calls = 2 }); host_runtime::cancel(stop) }; st.with_lock(fn(c) { c.now_ms }) }
+  GLOBAL_FILE_SIDECAR_LIVE.request_rebuild()
+  scope(w, fn(s : Scope) -> Unit { spawn(s, fn() -> Unit { run_file_sidecar_worker(w, data, stop, active_search=fn() { false }, home_override=Some(home), now_ms_fn=now_cb, open_db=Some(open_cb), spot_probe_override=Some(fn(_ms : Int) -> Result[String, String] { Ok("/:\n\tIndexing disabled.\n") }), apps_override=Some([])); let _ = done.send(true) }); match done.recv_timeout(10000L) { Ok(Some(true)) => (); _ => { host_runtime::cancel(stop); let _ = done.recv(); panic("post-build cancel worker timed out") } } })
+  debug_assert(st.with_lock(fn(c) { c.calls == 2 }) && builders_search::file_sidecar_active_path(data) == Some(g1) && sql_db::file_stat_of(g2).is_none() && sql_db::file_stat_of(g2 + "-wal").is_none() && sql_db::file_stat_of(g2 + "-shm").is_none(), "post-build cancel keeps gen1 pointer and deletes gen2 db/wal/shm")
   fst_rm_tree(w, root)
 }

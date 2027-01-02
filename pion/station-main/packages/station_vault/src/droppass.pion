@@ -1,0 +1,82 @@
+import "station_common"
+import "base64"
+import "crypto"
+import "base_codec"
+
+fn lease_bytes(j : base_codec::Json,k : String) -> Result[Bytes,String] {
+  let s = station_common::json_str_field(j,k).unwrap_or("")
+  if let Ok(b) = base64::url_decode_no_pad(s) {
+    if base64::url_encode_no_pad(b) == s { return Ok(b) }
+    zero_bytes(b)
+  }
+  Err("lease_unavailable")
+}
+
+fn lease_bytes_len(j : base_codec::Json,k : String) -> Result[Int,String] {
+  let decoded = lease_bytes(j,k)?
+  let n = decoded.length()
+  zero_bytes(decoded)
+  Ok(n)
+}
+
+fn lease_url(j : base_codec::Json) -> Result[String,String] {
+  let origin = station_common::json_str_field(j,"origin").unwrap_or("")
+  let v = station_common::json_str_field(j,"vault").unwrap_or("")
+  let id = station_common::json_str_field(j,"id").unwrap_or("")
+  if !origin.starts_with("https://") || !is_lower_hex_exact(v,32) || !is_lower_hex_exact(id,32) { return Err("lease_unavailable") }
+  let end = if origin.ends_with("/") && origin.length() > 8 { origin.length() - 1 } else { origin.length() }
+  let a = origin.slice(8,end)
+  let has_port = if a.starts_with("[") { a.contains("]:") } else { a.contains(":") }
+  if let Err(_) = parse_authority(if has_port { a } else { a + ":443" }) { return Err("lease_unavailable") }
+  if a.trim() != a || a.ends_with(":") || lease_bytes_len(j,"local_half")? != 32 || lease_bytes_len(j,"token")? != 32 || lease_bytes_len(j,"nonce")? != 12 || lease_bytes_len(j,"ciphertext")? < 16 { return Err("lease_unavailable") }
+  Ok("https://" + a + "/v4/vaults/" + v + "/leases/" + id + "/claim")
+}
+
+pub fn claim_value(j : base_codec::Json,post : (String,Bytes) -> Result[(Int,Bytes),String],now : () -> Int64) -> Result[String,String] {
+  let url = lease_url(j)?
+  let bad = "lease_unavailable"
+  let body = ("{\"claim_token\":\"" + station_common::json_str_field(j,"token").unwrap_or("") + "\"}").to_bytes()
+  let response = post(url,body)
+  zero_bytes(body)
+  let (status,raw) = match response { Ok(r) => r; _ => return Err(bad) }
+  if !station_common::is_valid_utf8(raw) { zero_bytes(raw); return Err(bad) }
+  let parsed = base_codec::json_parse_strict(raw.to_string())
+  zero_bytes(raw)
+  let r = match parsed { Ok(x) => x; _ => return Err(bad) }
+  if status == 410 && station_common::json_str_field(r,"error").unwrap_or("") == "lease_expired" { return Err("lease_expired") }
+  if status != 200 { return Err(bad) }
+  match base_codec::json_get(r,"expires") {
+    Some(Null) => ()
+    Some(Num(n,repr)) => {
+      if repr != "" || n < 0.0 || n > 9007199254740991.0 { return Err(bad) }
+      if n.to_int64() <= now() { return Err("lease_expired") }
+    }
+    _ => return Err(bad)
+  }
+  let v = station_common::json_str_field(j,"vault").unwrap_or("")
+  let id = station_common::json_str_field(j,"id").unwrap_or("")
+  let prefix = "droppass/v4-lease/v1:"
+  let nonce = lease_bytes(j,"nonce")?
+  let ct = lease_bytes(j,"ciphertext")?
+  let local = lease_bytes(j,"local_half")?
+  let share = match lease_bytes(r,"share") {
+    Ok(b) => b
+    Err(e) => { zero_bytes(local); return Err(e) }
+  }
+  if share.length() != 32 { zero_bytes(local); zero_bytes(share); return Err(bad) }
+  let ikm = Bytes::new(64)
+  for i in 0..<32 { ikm[i] = local[i]; ikm[i+32] = share[i] }
+  zero_bytes(share)
+  zero_bytes(local)
+  let derived = crypto::hkdf_sha256(v.to_bytes(),ikm,(prefix+id).to_bytes(),32)
+  zero_bytes(ikm)
+  let key = match derived { Ok(k) => k; _ => return Err(bad) }
+  let opened = crypto::aes256_gcm_open(key,nonce,(prefix+v+":"+id).to_bytes(),ct)
+  zero_bytes(key)
+  let plain = match opened { Ok(b) => b; _ => return Err(bad) }
+  if !station_common::is_valid_utf8(plain) { zero_bytes(plain); return Err(bad) }
+  let s = plain.to_string()
+  let valid = s != "" && !s.contains("\x00")
+  zero_bytes(plain)
+  if valid { Ok(s) } else { Err(bad) }
+}

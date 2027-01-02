@@ -140,9 +140,12 @@ pub fn tg_join_strs(xs : Array[String], sep : String) -> String {
 }
 
 pub fn tg_is_js_space(c : Int) -> Bool {
-  (c >= 9 && c <= 13) || c == 32 || c == 0xA0 || c == 0x1680 ||
-  (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 ||
-  c == 0x202F || c == 0x205F || c == 0x3000 || c == 0xFEFF
+  if c == 32 || (c >= 9 && c <= 13) { return true }
+  if c < 0xA0 { return false }
+  if c == 0xA0 || c == 0x1680 || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 || c == 0xFEFF {
+    return true
+  }
+  c >= 0x2000 && c <= 0x200A
 }
 
 pub fn tg_trim(s : String) -> String {
@@ -150,10 +153,15 @@ pub fn tg_trim(s : String) -> String {
 }
 
 fn tg_word_point(c : Int) -> Bool {
-  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
-  (c >= 0xC0 && c <= 0x24F && c != 0xD7 && c != 0xF7) ||
-  (c >= 0x3040 && c <= 0x30FF) || (c >= 0x3400 && c <= 0x4DBF) ||
-  (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7AF)
+  if c < 128 {
+    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+  }
+  if c >= 0xC0 && c <= 0x24F { return c != 0xD7 && c != 0xF7 }
+  if c < 0x3040 { return false }
+  if c <= 0x30FF { return true }
+  if c >= 0x3400 && c <= 0x4DBF { return true }
+  if c >= 0x4E00 && c <= 0x9FFF { return true }
+  c >= 0xAC00 && c <= 0xD7AF
 }
 
 fn tg_at(s : Array[Int], i : Int) -> Int {
@@ -319,9 +327,16 @@ pub enum TgPlace {
   Url
 }
 
+fn tg_in_ascii(c : Int, set : String) -> Bool {
+  if c < 0 || c > 127 { return false }
+  for i in 0..<set.length() {
+    if (set.code_unit_at(i) & 0xFF) == c { return true }
+  }
+  false
+}
+
 fn tg_text_special(c : Int) -> Bool {
-  c == 95 || c == 42 || c == 91 || c == 93 || c == 40 || c == 41 || c == 126 || c == 96 || c == 62 || c == 35 ||
-  c == 43 || c == 45 || c == 61 || c == 124 || c == 123 || c == 125 || c == 46 || c == 33 || c == 92
+  tg_in_ascii(c, "_*[]()~`>#+-=|{}.!\\")
 }
 
 fn tg_push_escaped(out : Array[Int], c : Int, place : TgPlace) -> Unit {
@@ -348,21 +363,27 @@ fn tg_punct(c : Int) -> Bool {
 
 fn tg_closing(s : Array[Int], from : Int, d0 : Int, d1 : Int) -> Int {
   let mut i = from
-  while i < s.length() {
-    if s[i] == 92 {
+  let n = s.length()
+  while i < n {
+    let c = s[i]
+    if c == 92 {
       i = i + 2
       continue
     }
-    if s[i] == d0 && (d1 == 0 || tg_at(s, i + 1) == d1) && !tg_space(tg_at(s, i - 1)) && i > from {
-      if d1 == 0 && d0 == 42 && (tg_at(s, i + 1) == 42 || tg_at(s, i - 1) == 42) {
-        i = i + 1
-        continue
+    if i > from && c == d0 {
+      let prev = tg_at(s, i - 1)
+      let next = tg_at(s, i + 1)
+      if (d1 == 0 || next == d1) && !tg_space(prev) {
+        if d1 == 0 && d0 == 42 && (next == 42 || prev == 42) {
+          i = i + 1
+          continue
+        }
+        if d1 == 0 && d0 == 95 && (tg_word(next) || next == 95 || prev == 95) {
+          i = i + 1
+          continue
+        }
+        return i
       }
-      if d1 == 0 && d0 == 95 && (tg_word(tg_at(s, i + 1)) || tg_at(s, i + 1) == 95 || tg_at(s, i - 1) == 95) {
-        i = i + 1
-        continue
-      }
-      return i
     }
     i = i + 1
   }
@@ -454,8 +475,12 @@ fn tg_push_fence(out : Array[Int]) -> Unit {
   out.push(96)
 }
 
+fn tg_push_range_escaped(out : Array[Int], u : Array[Int], from : Int, to : Int, place : TgPlace) -> Unit {
+  for k in from..<to { tg_push_escaped(out, u[k], place) }
+}
+
 fn tg_push_u_escaped(out : Array[Int], u : Array[Int], place : TgPlace) -> Unit {
-  for k in 0..<u.length() { tg_push_escaped(out, u[k], place) }
+  tg_push_range_escaped(out, u, 0, u.length(), place)
 }
 
 fn tg_said(out : Array[Int], text : Array[Int], url : Array[Int], flags : TgFlags) -> Unit {
@@ -492,6 +517,15 @@ fn tg_emit_link(out : Array[Int], text : Array[Int], url : Array[Int], flags : T
   out.push(41)
 }
 
+fn tg_try_wrap(s : Array[Int], i : Int, step : Int, d0 : Int, d1 : Int, mark : Int, inner_flags : TgFlags, out : Array[Int]) -> Int {
+  let end = tg_closing(s, i + step, d0, d1)
+  if end > 0 { tg_wrap(s, i, end, step, mark, inner_flags, out) } else { -1 }
+}
+
+fn tg_is_allowed_url(url : Array[Int], is_img : Bool) -> Bool {
+  tg_starts_ci_ascii(url, "http://") || tg_starts_ci_ascii(url, "https://") || (!is_img && tg_starts_ci_ascii(url, "tg://"))
+}
+
 fn tg_inline(s : Array[Int], flags : TgFlags, out : Array[Int]) -> Unit {
   let mut i = 0
   while i < s.length() {
@@ -505,7 +539,7 @@ fn tg_inline(s : Array[Int], flags : TgFlags, out : Array[Int]) -> Unit {
       let (n, end) = tg_code_span(s, i)
       if end >= 0 {
         out.push(96)
-        for k in (i + n)..<end { tg_push_escaped(out, s[k], TgPlace::Code) }
+        tg_push_range_escaped(out, s, i + n, end, TgPlace::Code)
         out.push(96)
         i = end + n
         continue
@@ -518,7 +552,7 @@ fn tg_inline(s : Array[Int], flags : TgFlags, out : Array[Int]) -> Unit {
       let is_img = c == 33
       match tg_bracketed(s, if is_img { i + 1 } else { i }, is_img) {
         Some(lk) => {
-          if tg_starts_ci_ascii(lk.url, "http://") || tg_starts_ci_ascii(lk.url, "https://") || (!is_img && tg_starts_ci_ascii(lk.url, "tg://")) {
+          if tg_is_allowed_url(lk.url, is_img) {
             tg_emit_link(out, lk.text, lk.url, flags)
           } else if is_img && tg_starts_ci_ascii(lk.url, "data:") {
             tg_inline(lk.text, TgFlags::{ bold: flags.bold, links: false }, out)
@@ -531,18 +565,15 @@ fn tg_inline(s : Array[Int], flags : TgFlags, out : Array[Int]) -> Unit {
         None => ()
       }
     }
-    if c == 42 && tg_at(s, i + 1) == 42 && !tg_space(tg_at(s, i + 2)) && !flags.bold {
-      let end = tg_closing(s, i + 2, 42, 42)
-      if end > 0 { i = tg_wrap(s, i, end, 2, 42, TgFlags::{ bold: true, links: flags.links }, out); continue }
+    let next = tg_at(s, i + 1)
+    let bold_flags = TgFlags::{ bold: true, links: flags.links }
+    let mut wrapped = -1
+    if (c == 42 || c == 126) && next == c && !tg_space(tg_at(s, i + 2)) && (c == 126 || !flags.bold) {
+      wrapped = tg_try_wrap(s, i, 2, c, c, c, if c == 42 { bold_flags } else { flags }, out)
+    } else if (c == 42 || c == 95) && !flags.bold && next != c && !tg_space(next) && !(c == 95 && tg_word(tg_at(s, i - 1))) {
+      wrapped = tg_try_wrap(s, i, 1, c, 0, 95, bold_flags, out)
     }
-    if c == 126 && tg_at(s, i + 1) == 126 && !tg_space(tg_at(s, i + 2)) {
-      let end = tg_closing(s, i + 2, 126, 126)
-      if end > 0 { i = tg_wrap(s, i, end, 2, 126, flags, out); continue }
-    }
-    if (c == 42 || c == 95) && !flags.bold && tg_at(s, i + 1) != c && !tg_space(tg_at(s, i + 1)) && !(c == 95 && tg_word(tg_at(s, i - 1))) {
-      let end = tg_closing(s, i + 1, c, 0)
-      if end > 0 { i = tg_wrap(s, i, end, 1, 95, TgFlags::{ bold: true, links: flags.links }, out); continue }
-    }
+    if wrapped >= 0 { i = wrapped; continue }
     tg_push_escaped(out, c, TgPlace::Text)
     i = i + 1
   }
@@ -592,6 +623,12 @@ fn tg_skip_sp(s : Array[Int], from : Int, want_sp : Bool) -> Int {
   p
 }
 
+fn tg_trim_sp_end(line : Array[Int], from : Int, end0 : Int) -> Int {
+  let mut e = end0
+  while e > from && tg_is_js_space(line[e - 1]) { e = e - 1 }
+  e
+}
+
 fn tg_heading(line : Array[Int]) -> Option[Array[Int]] {
   let n = line.length()
   let p = tg_indent(line)
@@ -602,10 +639,9 @@ fn tg_heading(line : Array[Int]) -> Option[Array[Int]] {
   let q = p + h
   let m = tg_skip_sp(line, q, true)
   if m == q { return None }
-  let mut e = n
-  while e > m && tg_is_js_space(line[e - 1]) { e = e - 1 }
+  let mut e = tg_trim_sp_end(line, m, n)
   while e > m && line[e - 1] == 35 { e = e - 1 }
-  while e > m && tg_is_js_space(line[e - 1]) { e = e - 1 }
+  e = tg_trim_sp_end(line, m, e)
   if !tg_no_term(line, m, e) { return None }
   Some(tg_slice(line, m, e))
 }
@@ -663,7 +699,7 @@ pub fn tg_to_markdown_v2(md : String) -> String {
         tg_push_fence(out)
         tg_append(out, lang)
         out.push(10)
-        for j in 0..<body.length() { tg_push_escaped(out, body[j], TgPlace::Code) }
+        tg_push_u_escaped(out, body, TgPlace::Code)
         out.push(10)
         tg_push_fence(out)
       }
@@ -777,15 +813,21 @@ fn tg_trim_end_newlines(text : String) -> String {
 
 pub fn tg_fallback_chunks(chunks : Array[TgChunk], options : Array[TgOptionLine], limit : Int, hint~ : String = "") -> Array[TgChunk] {
   let tail = if chunks.length() > 0 { chunks[chunks.length() - 1].md } else { "" }
-  let printed_lines : Array[String] = []
+  let printed_sb = StringBuilder::new()
+  let mut has_printed = false
   for o in options {
-    if o.printed { printed_lines.push(o.line) }
+    if o.printed {
+      if has_printed { printed_sb.write_string("\n") }
+      has_printed = true
+      printed_sb.write_string(o.line)
+    }
   }
-  let printed = tg_join_strs(printed_lines, "\n")
+  let printed = printed_sb.to_string()
   let whole = printed == "" || tail.ends_with(printed)
-  let mut head = tail
-  if whole && printed != "" {
-    head = tg_trim_end_newlines(tail.slice(0, tail.length() - printed.length()))
+  let head = if whole && printed != "" {
+    tg_trim_end_newlines(tail.slice(0, tail.length() - printed.length()))
+  } else {
+    tail
   }
   let lines : Array[String] = []
   for o in options {

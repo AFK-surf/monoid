@@ -96,7 +96,7 @@ fn ps_raw_profile_has_trouble(p : base_codec::Json) -> Bool {
     return false
   }
   let q_state = cj_string(cj_at(p, "quota"), "state")
-  if q_state == Some("blocked") || q_state == Some("unavailable") {
+  if q_state == Some("blocked") {
     return true
   }
   if cj_string(cj_at(p, "serving"), "state") == Some("failed") {

@@ -39,7 +39,39 @@ fn rss_pr8b_crc32_len_str(crc : Int64, s : String) -> Int64 {
   c
 }
 
+fn rss_v2_u64_shr(x : Int64, n : Int) -> Int64 {
+  (x >> n) & ((1L << (64 - n)) - 1L)
+}
+
+fn rss_v2_mix64(v : Int64) -> Int64 {
+  let mut x = v
+  x = (x ^ rss_v2_u64_shr(x, 30)) * 0x5851F42D4C957F2DL
+  x = (x ^ rss_v2_u64_shr(x, 27)) * 0x2545F4914F6CDD1DL
+  x ^ rss_v2_u64_shr(x, 31)
+}
+
+fn rss_v2_block_row_hash64(thread : Int64, block : Int64, bid : Int64, unindexed : Int64, gram_count : Int64) -> Int64 {
+  let mut h = rss_v2_mix64(thread ^ 0x517CC1B727220A95L)
+  h = rss_v2_mix64(h ^ block ^ 0x6A09E667F3BCC908L)
+  h = rss_v2_mix64(h ^ bid ^ 0x3C6EF372FE94F82BL)
+  h = rss_v2_mix64(h ^ ((unindexed << 32) ^ gram_count) ^ 0x1F83D9ABFB41BD6BL)
+  h
+}
+
 fn rss_pr8b_resign_meta_crc(db : sql_db::Db, fv : String) -> String {
+  let mut blk_xor = 0L
+  debug_assert(
+    db.each_row_args(
+      "SELECT thread, block, bid, unindexed, gram_count FROM blocks",
+      [],
+      fn(cur : sql_db::RowCursor) -> Unit {
+        blk_xor = blk_xor ^ rss_v2_block_row_hash64(
+          cur.raw_i64(0), cur.raw_i64(1), cur.raw_i64(2), cur.raw_i64(3), cur.raw_i64(4),
+        )
+      },
+    ).is_ok(),
+    "recompute v2/v3 blocks_xor",
+  )
   let m : Map[String, String] = Map::new()
   debug_assert(
     db.each_row_args("SELECT key, value FROM meta", [], fn(cur : sql_db::RowCursor) -> Unit {
@@ -48,6 +80,7 @@ fn rss_pr8b_resign_meta_crc(db : sql_db::Db, fv : String) -> String {
     "read meta",
   )
   m.set("format_version", fv)
+  m.set("blocks_xor", blk_xor.to_string())
   let get = fn(k : String) -> String { match m.get(k) { Some(v) => v; None => "" } }
   let mut c = 0xFFFFFFFFL
   c = rss_pr8b_crc32_u32(c, 0x4D455441L)
@@ -62,6 +95,7 @@ fn rss_pr8b_resign_meta_crc(db : sql_db::Db, fv : String) -> String {
   }
   let crc = ((c ^ 0xFFFFFFFFL) & 0xFFFFFFFFL).to_string()
   debug_assert(db.run("UPDATE meta SET value = ?1 WHERE key = 'format_version'", [base_codec::json_str(fv)]).is_ok(), "set fv")
+  debug_assert(db.run("UPDATE meta SET value = ?1 WHERE key = 'blocks_xor'", [base_codec::json_str(blk_xor.to_string())]).is_ok(), "set blocks_xor")
   debug_assert(db.run("UPDATE meta SET value = ?1 WHERE key = 'meta_crc'", [base_codec::json_str(crc)]).is_ok(), "set crc")
   crc
 }
@@ -190,10 +224,10 @@ test "sidecar builder pr8b: fv=2 stays readable via SearchReadConn during v1-2 P
   }
   debug_assert(saw_fv_rebuild, "logged format_version_changed rebuild")
 
-  // Verify v1-2.db is fv=3, indexes thread 2's 20k-gram block (unindexed=0), clears schema_sv_stale.
+  // Verify v1-2.db is fv=4, indexes thread 2's 20k-gram block (unindexed=0), clears schema_sv_stale.
   let v2_path = dir + "/search-index/v1-2.db"
-  let v2_r = match builders_search::open_sidecar_reader(v2_path, verify=true) { Ok(d) => d; Err(e) => panic("fv=3 open: " + e) }
-  debug_assert(rss_meta_str(v2_r, "format_version") == "3", "v1-2.db is fv=3")
+  let v2_r = match builders_search::open_sidecar_reader(v2_path, verify=true) { Ok(d) => d; Err(e) => panic("fv=4 open: " + e) }
+  debug_assert(rss_meta_str(v2_r, "format_version") == "4", "v1-2.db is fv=4")
   let mut unidx = -1L
   let mut gc = -1L
   debug_assert(
@@ -203,12 +237,12 @@ test "sidecar builder pr8b: fv=2 stays readable via SearchReadConn during v1-2 P
     }).is_ok(),
     "read block 0",
   )
-  debug_assert(unidx == 0L && gc > 16384L && gc <= 32768L, "20k-gram block indexed under fv=3: unidx=" + unidx.to_string() + " gc=" + gc.to_string())
+  debug_assert(unidx == 0L && gc > 16384L && gc <= 32768L, "20k-gram block indexed under fv=4: unidx=" + unidx.to_string() + " gc=" + gc.to_string())
   match builders_search::query_sidecar_candidates(db, v2_r, ["v2v3rich"], builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
     builders_search::SidecarLookup::Candidates(c) => {
-      debug_assert(c.cand_threads >= 1 && !c.schema_sv_stale, "fv=3 hit clears schema_sv_stale")
+      debug_assert(c.cand_threads >= 1 && !c.schema_sv_stale, "fv=4 hit clears schema_sv_stale")
     }
-    builders_search::SidecarLookup::Fallback(r) => panic("expected fv=3 hit: " + r)
+    builders_search::SidecarLookup::Fallback(r) => panic("expected fv=4 hit: " + r)
   }
   v2_r.close()
 

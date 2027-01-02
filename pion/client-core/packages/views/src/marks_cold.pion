@@ -9,6 +9,30 @@ let MARKS_FILTER : String = "c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.to
 pub let MARKS_MANY : String = "SELECT c.station, c.id, m.last_active, m.json, m.unread FROM json_each(?) AS s CROSS JOIN " + MARKS_JOIN + " WHERE c.station = s.value AND " + MARKS_FILTER
 pub let MARKS_ONE : String = "SELECT c.id, m.last_active, m.json, m.unread FROM " + MARKS_JOIN + " WHERE c.station = ? AND " + MARKS_FILTER
 pub let MARKS_MISSES : String = "SELECT j.key, c.last_active, c.json, c.unread FROM json_each(?) AS j CROSS JOIN chat AS c ON c.station = json_extract(j.value, '$[0]') AND c.archived = 0 AND c.id = json_extract(j.value, '$[1]')"
+let MARKS_DIRTY_HEAD : String = "SELECT c.id, c.last_active, c.json, c.unread FROM json_each(?) j CROSS JOIN "
+let MARKS_DIRTY_TAIL : String = " ON c.id = j.value WHERE c.station = ? AND " + MARKS_FILTER
+pub let MARKS_DIRTY : String = MARKS_DIRTY_HEAD + "chat AS c INDEXED BY chat_marks" + MARKS_DIRTY_TAIL
+let MARKS_DIRTY_PLAIN : String = MARKS_DIRTY_HEAD + "chat c" + MARKS_DIRTY_TAIL
+
+fn marks_index_evict(db : sql::Sql, msg : String) -> Bool {
+  let miss = msg.contains("no such index") || msg.contains("cannot use index") || msg.contains("no query solution")
+  if miss { db.verified_tables.remove("chat_marks") }
+  miss
+}
+
+fn read_dirty_mark_rows(db : sql::Sql, station : String, dirty : Array[String]) -> sql::SqlResult[Array[ColdMarkRow]] {
+  let ids : Array[base_codec::Json] = []
+  for key in dirty { ids.push(base_codec::json_str(key)) }
+  let params = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids))), sql::SqlParam::Text(station)]
+  let of = fn(r : sql::SqlRow) -> ColdMarkRow { warm_mark_row(station, r) }
+  if db.verified_tables.contains("chat_marks") && !db.indexes_later.contains("chat_marks") {
+    match store::rows_typed(db, MARKS_DIRTY, params, of) {
+      sql::SqlResult::Ok(rows) => return sql::SqlResult::Ok(rows)
+      sql::SqlResult::Err(e) => if !marks_index_evict(db, e.message) { return sql::SqlResult::Err(e) }
+    }
+  }
+  store::rows_typed(db, MARKS_DIRTY_PLAIN, params, of)
+}
 
 /// A marked chat as 待处理 reads it cold: its record's text, or where `chat_marks_row` missed it, the record as
 /// `store::chat_marks_slim_parsed` read it (`parsed`, `text` then ""), so it is never written out and read back.
@@ -116,7 +140,7 @@ pub fn MarksMemo::advance_over_chat_writes(self : MarksMemo, db : sql::Sql, stat
   gen_before : Int64, gen_after : Int64, drop_station_all : Bool = false, archived_only : Bool = false, extra_stations : Array[String] = [],
   marks_noop : Bool = false) -> Unit {
   self.marks_pending.advance_over_chat_writes(db, station, touched_keys, gen_before, gen_after, drop_station_all~, archived_only~, extra_stations~, marks_noop~)
-  if (station.length() == 0 && extra_stations.length() == 0) || gen_before < 0L || gen_after <= gen_before || self.db_id != db.id { return }
+  if (station.length() == 0 && extra_stations.length() == 0) || gen_before < 0L || gen_after <= gen_before || !self.same_db(db) { return }
   let losses = db.soon_rollback_count()
   let station_noop = station.length() > 0 && marks_noop && !drop_station_all && !extra_stations.contains(station)
   for addr in self.stations.keys() {
@@ -132,7 +156,7 @@ pub fn MarksMemo::advance_over_chat_writes(self : MarksMemo, db : sql::Sql, stat
             }
             if hit { continue }
           }
-          if snap.chat_gen == gen_before && snap.losses == losses { snap.chat_gen = gen_after }
+          if physical_equal(db, snap.db) && snap.chat_guard.same_db(db) && snap.losses == losses { let _ = snap.chat_guard.expect_span(gen_before, gen_after) }
         }
         None => ()
       }
@@ -190,16 +214,14 @@ fn MarksMemo::cold_rows(self : MarksMemo, db : sql::Sql, arg : String, many : Bo
     true
   }) {
     sql::SqlResult::Err(e) => {
-      if e.message.contains("no such index") || e.message.contains("cannot use index") || e.message.contains("no query solution") {
-        db.verified_tables.remove("chat_marks")
-      }
+      let _ = marks_index_evict(db, e.message)
       return None
     }
     _ => ()
   }
   if slots.length() == 0 { return Some(rows) }
-  let gen = db.table_generation("chat")
-  let losses = db.soon_rollback_count()
+  let g = store::DbGuard::new(["chat"], require_trusted=false, allow_read_only=true)
+  let guarded = g.settle(db) is store::DbSettle::Reset
   let params = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(missing)))]
   let found = [0]
   match db.query_each(MARKS_MISSES, params, fn(r : sql::SqlRow) -> Bool {
@@ -216,7 +238,7 @@ fn MarksMemo::cold_rows(self : MarksMemo, db : sql::Sql, arg : String, many : Bo
     sql::SqlResult::Err(_) => return None
     _ => ()
   }
-  if found[0] != slots.length() || gen != db.table_generation("chat") || losses != db.soon_rollback_count() { return None }
+  if found[0] != slots.length() || (if guarded { !g.is_current(db) } else { !db.is_read_only() }) { return None }
   if !db.is_read_only() {
     for slot in slots {
       let row = rows[slot]
@@ -338,7 +360,8 @@ struct MarksSumWant {
 /// the entries and threads its waiting rows were settled against (none where it names none waiting), the chats read by
 /// key (found or not), and whether its counts hold all that alerts.
 struct MarksSumSnapshot {
-  mut chat_gen : Int64
+  db : sql::Sql
+  chat_guard : store::DbGuard
   losses : Int64
   waits_gens : Array[(Int, Int64, Int64)]
   ids : Map[String, Bool]
@@ -350,7 +373,7 @@ struct MarksSumSnapshot {
 /// was read with it (non-wait rows skipped when `zero_nonwait`: `sum_want` rules out local overlays, so none can alert,
 /// wait, count unread or list in `summary_inbox_items`).
 fn MarksSumSnapshot::holds(self : MarksSumSnapshot, db : sql::Sql, station : String, want : MarksSumWant) -> Bool {
-  if self.chat_gen != db.table_generation("chat") || self.losses != db.soon_rollback_count() { return false }
+  if !physical_equal(db, self.db) || !self.chat_guard.is_current(db) { return false }
   for g in self.waits_gens {
     if !answer_stands(db, station, g.0, self.losses, g.1, g.2) { return false }
   }
@@ -388,7 +411,8 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
     sql::SqlResult::Err(_) => return
     _ => ()
   }
-  let gen = db.table_generation("chat")
+  let chat_guard = store::DbGuard::new(["chat"], require_trusted=false)
+  let guarded = chat_guard.settle(db) is store::DbSettle::Reset
   let losses = db.soon_rollback_count()
   let waits_gens : Array[Array[(Int, Int64, Int64)]] = []
   let ok : Array[Bool] = []
@@ -469,9 +493,7 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
         true
       }) {
         sql::SqlResult::Err(e) => {
-          if e.message.contains("no such index") || e.message.contains("cannot use index") || e.message.contains("no query solution") {
-            db.verified_tables.remove("chat_marks")
-          }
+          let _ = marks_index_evict(db, e.message)
           return
         }
         _ => ()
@@ -497,15 +519,25 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
       true
     }) {
       sql::SqlResult::Err(e) => {
-        if e.message.contains("no such index") || e.message.contains("cannot use index") || e.message.contains("no query solution") {
-          db.verified_tables.remove("chat_marks")
-        }
+        let _ = marks_index_evict(db, e.message)
         return
       }
       _ => ()
     }
   }
-  if (wait_keys.length() > 0 || other_keys.length() > 0) && (gen != db.table_generation("chat") || losses != db.soon_rollback_count()) { return }
+  if (wait_keys.length() > 0 || other_keys.length() > 0) && (if guarded { !chat_guard.is_current(db) } else { !db.is_read_only() }) { return }
+  // Queue backfill for every row read from `chat` (`missed == true`) regardless of per-station
+  // summary validation (`ok[p.hit]`), so a single stale/mismatched wait never drops the whole station's cache fill.
+  if !db.is_read_only() {
+    for entry in read {
+      if let Some((r, true)) = entry {
+        match r.parsed {
+          Some(slim) => self.marks_pending.hold_parsed(db, r.station, r.id, r.last_active, r.unread, slim)
+          None => self.marks_pending.hold(db, r.station, r.id, r.last_active, r.unread, r.text)
+        }
+      }
+    }
+  }
   let rows : Array[(MarksSumPoint, MarkedRow, ColdMarkRow, Bool)] = []
   let asked : Array[(String, Int, Int)] = []
   // Points are grouped by hit. Only conversational asks depend on the thread.
@@ -558,7 +590,8 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
     if !ok[i] { continue }
     let (_, base, _) = hit
     let kept = MarksSumSnapshot::{
-      chat_gen: gen,
+      db,
+      chat_guard: chat_guard.copy(),
       losses,
       waits_gens: waits_gens[i],
       ids: ids.get(i).unwrap_or(Map::new()),
@@ -569,7 +602,7 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
   }
   let batch_said : Map[String, Array[MarkedRow]] = Map::new()
   for entry in rows {
-    let (p, row, r, missed) = entry
+    let (p, row, r, _missed) = entry
     let st = match made.get(p.hit) {
       Some(st) => st
       None => continue
@@ -594,13 +627,6 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
       }
       st.put_row(row)
       let _ = row_contrib(st.base, row, false, false, false, false, -1)
-    }
-    // (one read of its record is kept as `cold_rows` keeps one missed, in the flush after)
-    if missed && !db.is_read_only() {
-      match r.parsed {
-        Some(slim) => self.marks_pending.hold_parsed(db, r.station, r.id, r.last_active, r.unread, slim)
-        None => self.marks_pending.hold(db, r.station, r.id, r.last_active, r.unread, r.text)
-      }
     }
   }
   let selves : Array[String] = match self.viewer_marks { Some(vm) => vm.selves; None => [] }

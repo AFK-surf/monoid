@@ -65,7 +65,7 @@ fn ss_make_plane(
     mesh_ops: MeshOps::new(),
     mesh_watch: None,
     rescue: RescueSide::new(),
-    membership_token: None, disk_writer: None,
+    membership_token: None, disk_writer: None, in_burst: false, presence_frame_dirty: false, presence_frame_dirty_secs: 0L,
     net: PeerTransport::new(),
     front: front_opt,
     forwards: Forwards::new(),
@@ -302,7 +302,7 @@ test "standalone sleep: every busy signal individually blocks at idle_ms thresho
   })
   ss_assert_busy_blocks_at_threshold(w, "pool_waiting_close", fn(p) {
     let pc = ss_dummy_pool_conn(0)
-    pc.waiting_close.push(WaitingClose::{ exchange: ss_dummy_exchange(1L), err: "closed", deadline: 99999L, pre_write: true })
+    pc.waiting_close.push(WaitingClose::{ exchange: ss_dummy_exchange(1L), err: "closed", deadline: 99999L, pre_write: true, closed_err: false })
     p.net.pool.conns.set("k1", pc)
   }, fn(p) {
     let _ = p.net.pool.conns.remove("k1")

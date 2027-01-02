@@ -12,6 +12,504 @@ import "sql"
 
 let SJ_LEFT : String = " "
 
+// Bounded read cache for `job` rows (`job_row_read`), guarded by `DbGuard(["job"])`.
+// Sentinel key `""` tracks total encoded bytes (key + value) so memory stays strictly bounded.
+let CACHE_JOB_ROW : String = "job_row_held"
+let JOB_ROW_CACHE_MAX_ENTRIES : Int = 128
+let JOB_ROW_CACHE_MAX_BYTES : Int = 524288
+let JOB_ROW_CACHE_MAX_ENTRY_BYTES : Int = 65536
+
+// Bounded read cache for `session_job` slot metadata (`edit_slot`), guarded by
+// `DbGuard(["session", "session_detail", "session_detail_jobs", "session_job", "session_job_meta"])`
+// (or 4 tables without meta). Sentinel key `""` stores `(Some(g1), gs:gd:g2:meta_flag:total_bytes)`.
+let CACHE_JOB_SLOT : String = "job_slot_held"
+let SLOT_CACHE_MAX_ENTRIES : Int = 256
+let SLOT_CACHE_MAX_BYTES : Int = 262144
+let SLOT_CACHE_MAX_ENTRY_BYTES : Int = 4096
+
+/// Precomputed per-call inputs shared between `apply_split_jobs` and `edit_slot` so cache misses never re-run
+/// `json_stringify`, `session_job_cols`, `has_session_job_meta`, or `known_open_opt`.
+struct SlotEditPre {
+  text : String
+  left : Bool
+  with_meta : Bool
+  cols : (Int, String, Int64)
+  known_open : Option[Option[String]]
+}
+
+fn job_row_cache_key(station : String, jid : String) -> String {
+  station.length().to_string() + ":" + station + "\u{0}" + jid
+}
+
+fn slot_cache_key(st : String, key : String, want : String) -> String {
+  st.length().to_string() + ":" + st + "\u{0}" + key.length().to_string() + ":" + key + "\u{0}" + want
+}
+
+fn job_row_cache_gen(db : sql::Sql) -> Option[Int64] {
+  let g = DbGuard::new(["job"])
+  if g.settle(db) is DbSettle::Unusable { return None }
+  Some(g.gen_at(0))
+}
+
+fn job_row_opt_enc(v : Option[String]) -> String {
+  match v {
+    Some(s) => s.length().to_string() + ":" + s
+    None => "-:"
+  }
+}
+
+fn job_row_opt_dec(s : String, pos : Int) -> Option[(Option[String], Int)] {
+  let colon = s.slice(pos, s.length()).index_of(":")
+  if colon < 0 { return None }
+  let head = s.slice(pos, pos + colon)
+  let after = pos + colon + 1
+  if head == "-" { return Some((None, after)) }
+  let n = match base_codec::parse_int64_str(head) {
+    Some(v) if v >= 0L && v <= 2147483647L => v.to_int()
+    _ => return None
+  }
+  if after + n > s.length() { return None }
+  Some((Some(s.slice(after, after + n)), after + n))
+}
+
+fn job_row_enc(h : JobRowHeld) -> String {
+  (if h.open { "1" } else { "0" }) +
+  h.ord.to_bits().to_string() + ";" +
+  job_row_opt_enc(h.session) +
+  job_row_opt_enc(h.chat) +
+  h.json
+}
+
+fn job_row_dec(s : String) -> Option[JobRowHeld] {
+  if s.length() < 4 { return None }
+  let open = if s.starts_with("1") { true } else if s.starts_with("0") { false } else { return None }
+  let semi = s.slice(1, s.length()).index_of(";")
+  if semi < 0 { return None }
+  let ord_bits = match base_codec::parse_int64_str(s.slice(1, 1 + semi)) {
+    Some(v) => v
+    None => return None
+  }
+  let (sess, p1) = match job_row_opt_dec(s, 2 + semi) {
+    Some(v) => v
+    None => return None
+  }
+  let (chat, p2) = match job_row_opt_dec(s, p1) {
+    Some(v) => v
+    None => return None
+  }
+  Some(JobRowHeld::{ session: sess, open, ord: Double::from_bits(ord_bits), chat, json: s.slice(p2, s.length()) })
+}
+
+fn job_row_map_bytes(map : Map[String, (Option[Int64], String)]) -> Int {
+  match map.get("") {
+    Some((Some(b), _)) if b >= 0L && b <= 2147483647L => b.to_int()
+    _ => 0
+  }
+}
+
+fn job_row_entry_bytes(map : Map[String, (Option[Int64], String)], key : String) -> Int {
+  match map.get(key) {
+    Some((Some(_), v)) => key.length() + v.length()
+    Some((None, _)) => key.length()
+    None => 0
+  }
+}
+
+fn job_row_map_set(map : Map[String, (Option[Int64], String)], key : String, row : Option[JobRowHeld]) -> Unit {
+  let old_b = job_row_entry_bytes(map, key)
+  let mut total = job_row_map_bytes(map) - old_b
+  if total < 0 { total = 0 }
+  match row {
+    None => {
+      let new_b = key.length()
+      if new_b > JOB_ROW_CACHE_MAX_ENTRY_BYTES {
+        map.remove(key)
+        map.set("", (Some(total.to_int64()), ""))
+        return
+      }
+      let real_n = map.length() - (if map.contains("") { 1 } else { 0 })
+      if (!map.contains(key) && real_n >= JOB_ROW_CACHE_MAX_ENTRIES) || total + new_b > JOB_ROW_CACHE_MAX_BYTES {
+        map.clear()
+        total = 0
+      }
+      map.set(key, (None, ""))
+      map.set("", (Some((total + new_b).to_int64()), ""))
+    }
+    Some(h) => {
+      let enc = job_row_enc(h)
+      let new_b = key.length() + enc.length()
+      if new_b > JOB_ROW_CACHE_MAX_ENTRY_BYTES {
+        map.remove(key)
+        map.set("", (Some(total.to_int64()), ""))
+        return
+      }
+      let real_n = map.length() - (if map.contains("") { 1 } else { 0 })
+      if (!map.contains(key) && real_n >= JOB_ROW_CACHE_MAX_ENTRIES) || total + new_b > JOB_ROW_CACHE_MAX_BYTES {
+        map.clear()
+        total = 0
+      }
+      map.set(key, (Some(0L), enc))
+      map.set("", (Some((total + new_b).to_int64()), ""))
+    }
+  }
+}
+
+fn job_row_map_drop(map : Map[String, (Option[Int64], String)], key : String) -> Unit {
+  let old_b = job_row_entry_bytes(map, key)
+  if map.contains(key) {
+    map.remove(key)
+    let mut total = job_row_map_bytes(map) - old_b
+    if total < 0 { total = 0 }
+    map.set("", (Some(total.to_int64()), ""))
+  }
+}
+
+fn job_row_cache_watch_sp(db : sql::Sql, min_gen : Int64, entry : String) -> Unit {
+  if !db.in_savepoint() { return }
+  db.on_savepoint_rollback(fn() -> Unit {
+    match db.row_caches.get(CACHE_JOB_ROW) {
+      Some((g, m)) if g >= min_gen => job_row_map_drop(m, entry)
+      _ => ()
+    }
+  })
+}
+
+/// Read `(station, id)` from `job`, backed by `CACHE_JOB_ROW` (`DbGuard(["job"])`).
+pub fn job_row_read(db : sql::Sql, station : String, id : String) -> sql::SqlResult[Option[JobRowHeld]] {
+  let entry = job_row_cache_key(station, id)
+  let gen_before = job_row_cache_gen(db)
+  match gen_before {
+    Some(gen) =>
+    match db.row_caches.get(CACHE_JOB_ROW) {
+      Some((cached_gen, map)) if cached_gen == gen =>
+      match map.get(entry) {
+        Some((None, _)) => return sql::SqlResult::Ok(None)
+        Some((Some(_), enc)) =>
+        match job_row_dec(enc) {
+          Some(h) => return sql::SqlResult::Ok(Some(h))
+          None => ()
+        }
+        None => ()
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  let res = row_typed(
+    db,
+    "SELECT ord, json, chat, open, session FROM job WHERE station = ? AND id = ?",
+    [sql::SqlParam::Text(station), sql::SqlParam::Text(id)],
+    fn(r : sql::SqlRow) -> JobRowHeld {
+      JobRowHeld::{ ord: r.col_double(0), json: r.col_text(1), chat: r.col_opt_text(2), open: r.col_double(3) == 1.0, session: r.col_opt_text(4) }
+    },
+  )
+  match (res, gen_before, job_row_cache_gen(db)) {
+    (sql::SqlResult::Ok(found), Some(gb), Some(ga)) if gb == ga => {
+      let map = match db.row_caches.get(CACHE_JOB_ROW) {
+        Some((cached_gen, m)) if cached_gen == ga => m
+        _ => Map::new()
+      }
+      job_row_map_set(map, entry, found)
+      db.row_caches.set(CACHE_JOB_ROW, (ga, map))
+      job_row_cache_watch_sp(db, ga, entry)
+    }
+    _ => ()
+  }
+  res
+}
+
+fn job_row_cache_after_write(
+  db : sql::Sql,
+  before_gen : Option[Int64],
+  station : String,
+  id : String,
+  row : Option[JobRowHeld],
+  put_row : Bool,
+) -> Unit {
+  let (gb, ga) = match (before_gen, job_row_cache_gen(db)) {
+    (Some(b), Some(a)) if a == b + 1L => (b, a)
+    _ => return
+  }
+  let entry = job_row_cache_key(station, id)
+  let map = match db.row_caches.get(CACHE_JOB_ROW) {
+    Some((cached_gen, m)) if cached_gen == gb => m
+    _ => Map::new()
+  }
+  if put_row {
+    job_row_map_set(map, entry, row)
+  } else {
+    job_row_map_drop(map, entry)
+  }
+  db.row_caches.set(CACHE_JOB_ROW, (ga, map))
+  job_row_cache_watch_sp(db, ga, entry)
+}
+
+struct SlotCacheGens {
+  gs : Int64
+  gd : Int64
+  g0 : Int64
+  g1 : Int64
+  g2 : Int64
+  with_meta : Bool
+}
+
+fn slot_cache_gens(db : sql::Sql) -> Option[SlotCacheGens] {
+  let with_meta = has_session_job_meta(db)
+  let g = if with_meta {
+    DbGuard::new(["session", "session_detail", "session_detail_jobs", "session_job", "session_job_meta"])
+  } else {
+    DbGuard::new(["session", "session_detail", "session_detail_jobs", "session_job"])
+  }
+  if g.settle(db) is DbSettle::Unusable { return None }
+  Some(SlotCacheGens::{
+    gs: g.gen_at(0),
+    gd: g.gen_at(1),
+    g0: g.gen_at(2),
+    g1: g.gen_at(3),
+    g2: if with_meta { g.gen_at(4) } else { -1L },
+    with_meta,
+  })
+}
+
+fn slot_cache_sentinel_parse(s : String) -> Option[(Int64, Int64, Int64, String, Int)] {
+  let c0 = s.index_of(":")
+  if c0 < 0 { return None }
+  let gs = match base_codec::parse_int64_str(s.slice(0, c0)) {
+    Some(v) => v
+    None => return None
+  }
+  let r0 = s.slice(c0 + 1, s.length())
+  let c1 = r0.index_of(":")
+  if c1 < 0 { return None }
+  let gd = match base_codec::parse_int64_str(r0.slice(0, c1)) {
+    Some(v) => v
+    None => return None
+  }
+  let r1 = r0.slice(c1 + 1, r0.length())
+  let c2 = r1.index_of(":")
+  if c2 < 0 { return None }
+  let g2 = match base_codec::parse_int64_str(r1.slice(0, c2)) {
+    Some(v) => v
+    None => return None
+  }
+  let r2 = r1.slice(c2 + 1, r1.length())
+  let c3 = r2.index_of(":")
+  if c3 < 0 { return None }
+  let mf = r2.slice(0, c3)
+  let bytes = match base_codec::parse_int64_str(r2.slice(c3 + 1, r2.length())) {
+    Some(v) if v >= 0L && v <= 2147483647L => v.to_int()
+    _ => return None
+  }
+  Some((gs, gd, g2, mf, bytes))
+}
+
+fn slot_cache_sentinel(g : SlotCacheGens, total_bytes : Int) -> (Option[Int64], String) {
+  (Some(g.g1), g.gs.to_string() + ":" + g.gd.to_string() + ":" + g.g2.to_string() + ":" + (if g.with_meta { "1" } else { "0" }) + ":" + total_bytes.to_string())
+}
+
+fn slot_cache_map_matching(db : sql::Sql, g : SlotCacheGens) -> Option[(Map[String, (Option[Int64], String)], Int)] {
+  let want_mf = if g.with_meta { "1" } else { "0" }
+  match db.row_caches.get(CACHE_JOB_SLOT) {
+    Some((cg0, m)) if cg0 == g.g0 =>
+    match m.get("") {
+      Some((Some(cg1), meta_s)) if cg1 == g.g1 =>
+      match slot_cache_sentinel_parse(meta_s) {
+        Some((cgs, cgd, cg2, mf, bytes)) if cgs == g.gs && cgd == g.gd && cg2 == g.g2 && mf == want_mf => Some((m, bytes))
+        _ => None
+      }
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn slot_cols_enc(cols : (Int, String, Int64)) -> String {
+  cols.0.to_string() + ":" + cols.2.to_string() + ":" + cols.1.length().to_string() + ":" + cols.1
+}
+
+fn slot_entry_enc(left : Bool, cols : (Int, String, Int64), text : String) -> String {
+  (if left { "L" } else { "W" }) + slot_cols_enc(cols) + (if left { "" } else { text })
+}
+
+fn slot_entry_dec(s : String) -> Option[(Bool, (Int, String, Int64), String)] {
+  if s.length() < 5 { return None }
+  let left = if s.starts_with("L") { true } else if s.starts_with("W") { false } else { return None }
+  let r0 = s.slice(1, s.length())
+  let c1 = r0.index_of(":")
+  if c1 < 0 { return None }
+  let is_svc = match base_codec::parse_int64_str(r0.slice(0, c1)) {
+    Some(v) if v >= -2147483648L && v <= 2147483647L => v.to_int()
+    _ => return None
+  }
+  let r1 = r0.slice(c1 + 1, r0.length())
+  let c2 = r1.index_of(":")
+  if c2 < 0 { return None }
+  let ended = match base_codec::parse_int64_str(r1.slice(0, c2)) {
+    Some(v) => v
+    None => return None
+  }
+  let r2 = r1.slice(c2 + 1, r1.length())
+  let c3 = r2.index_of(":")
+  if c3 < 0 { return None }
+  let tlen = match base_codec::parse_int64_str(r2.slice(0, c3)) {
+    Some(v) if v >= 0L && v <= 2147483647L => v.to_int()
+    _ => return None
+  }
+  let r3 = r2.slice(c3 + 1, r2.length())
+  if tlen > r3.length() { return None }
+  let tone = r3.slice(0, tlen)
+  let text = r3.slice(tlen, r3.length())
+  Some((left, (is_svc, tone, ended), text))
+}
+
+fn slot_cache_watch_sp(db : sql::Sql, min_g : SlotCacheGens, entry : String) -> Unit {
+  if !db.in_savepoint() { return }
+  db.on_savepoint_rollback(fn() -> Unit {
+    match db.row_caches.get(CACHE_JOB_SLOT) {
+      Some((cg0, m)) if cg0 >= min_g.g0 =>
+      match m.get("") {
+        Some((Some(cg1), meta_s)) if cg1 >= min_g.g1 =>
+        if let Some((cgs, cgd, cg2, mf, bytes)) = slot_cache_sentinel_parse(meta_s) {
+          let old_b = match m.get(entry) { Some((Some(_), v)) => entry.length() + v.length(); _ => 0 }
+          if m.contains(entry) {
+            m.remove(entry)
+            let next_b = if bytes > old_b { bytes - old_b } else { 0 }
+            m.set("", (Some(cg1), cgs.to_string() + ":" + cgd.to_string() + ":" + cg2.to_string() + ":" + mf + ":" + next_b.to_string()))
+          }
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  })
+}
+
+fn slot_cache_hit(
+  db : sql::Sql,
+  st : String,
+  key : String,
+  want : String,
+  left : Bool,
+  text : String,
+  known_open_opt : Option[Option[String]],
+  with_meta : Bool,
+  cols : (Int, String, Int64),
+) -> Option[Bool] {
+  let g = match slot_cache_gens(db) {
+    Some(v) if v.with_meta == with_meta => v
+    _ => return None
+  }
+  let (map, _) = match slot_cache_map_matching(db, g) {
+    Some(v) => v
+    None => return None
+  }
+  let enc = match map.get(slot_cache_key(st, key, want)) {
+    Some((Some(_), s)) => s
+    _ => return None
+  }
+  let (c_left, c_cols, c_text) = match slot_entry_dec(enc) {
+    Some(v) => v
+    None => return None
+  }
+  let cols_same = !with_meta || (c_cols == cols && c_cols.0 != -1)
+  if c_left && left && cols_same {
+    if let Some(Some(oj_json)) = known_open_opt {
+      return Some(oj_json != text)
+    }
+  }
+  if !c_left && !left && cols_same && c_text == text {
+    return Some(false)
+  }
+  None
+}
+
+fn slot_cache_store(
+  db : sql::Sql,
+  g : SlotCacheGens,
+  map : Map[String, (Option[Int64], String)],
+  bytes_in : Int,
+  st : String,
+  key : String,
+  want : String,
+  ord : Int64,
+  left : Bool,
+  cols : (Int, String, Int64),
+  text : String,
+) -> Unit {
+  let entry = slot_cache_key(st, key, want)
+  let old_b = match map.get(entry) {
+    Some((Some(_), v)) => entry.length() + v.length()
+    _ => 0
+  }
+  let mut total = bytes_in - old_b
+  if total < 0 { total = 0 }
+  let enc = slot_entry_enc(left, cols, text)
+  let new_b = entry.length() + enc.length()
+  if new_b > SLOT_CACHE_MAX_ENTRY_BYTES {
+    map.remove(entry)
+    map.set("", slot_cache_sentinel(g, total))
+    db.row_caches.set(CACHE_JOB_SLOT, (g.g0, map))
+    return
+  }
+  let real_n = map.length() - (if map.contains("") { 1 } else { 0 })
+  if (!map.contains(entry) && real_n >= SLOT_CACHE_MAX_ENTRIES) || total + new_b > SLOT_CACHE_MAX_BYTES {
+    map.clear()
+    total = 0
+  }
+  map.set(entry, (Some(ord), enc))
+  map.set("", slot_cache_sentinel(g, total + new_b))
+  db.row_caches.set(CACHE_JOB_SLOT, (g.g0, map))
+  slot_cache_watch_sp(db, g, entry)
+}
+
+fn slot_cache_put(
+  db : sql::Sql,
+  st : String,
+  key : String,
+  want : String,
+  ord : Int64,
+  left : Bool,
+  with_meta : Bool,
+  cols : (Int, String, Int64),
+  text : String,
+) -> Unit {
+  if with_meta && cols.0 == -1 { return }
+  let g = match slot_cache_gens(db) {
+    Some(v) if v.with_meta == with_meta => v
+    _ => return
+  }
+  let (map, bytes) = match slot_cache_map_matching(db, g) {
+    Some(v) => v
+    None => (Map::new(), 0)
+  }
+  slot_cache_store(db, g, map, bytes, st, key, want, ord, left, cols, text)
+}
+
+fn slot_cache_after_write(
+  db : sql::Sql,
+  before : Option[SlotCacheGens],
+  st : String,
+  key : String,
+  want : String,
+  ord : Int64,
+  left : Bool,
+  with_meta : Bool,
+  cols : (Int, String, Int64),
+  text : String,
+) -> Unit {
+  if with_meta && cols.0 == -1 { return }
+  let (bg, ag) = match (before, slot_cache_gens(db)) {
+    (Some(b), Some(a)) if b.with_meta == with_meta && a.with_meta == with_meta &&
+    a.gs == b.gs && a.gd == b.gd && a.g0 == b.g0 && a.g1 == b.g1 + 1L && a.g2 == b.g2 + (if with_meta { 1L } else { 0L }) => (b, a)
+    _ => return
+  }
+  let (map, bytes) = match slot_cache_map_matching(db, bg) {
+    Some(v) => v
+    None => (Map::new(), 0)
+  }
+  slot_cache_store(db, ag, map, bytes, st, key, want, ord, left, cols, text)
+}
+
 /// The text of the job of slot `a` (an alias of `session_job`): its open row's where the slot leaves it there.
 fn sj_text(a : String) -> String {
   "CASE WHEN substr(" + a + ".json,-1)=' ' THEN coalesce((SELECT oj.json FROM job oj WHERE oj.station=" + a + ".station AND oj.id=substr(" + a + ".jid,2,length(" + a + ".jid)-2) AND oj.open=1 AND oj.session=" + a + ".key), rtrim(" + a + ".json)) ELSE " + a + ".json END"
@@ -142,18 +640,23 @@ pub fn sql_job_upsert() -> String {
 }
 
 /// An open job said anew: its text alone, in place, so no index of `job` moves.
+/// Guards `open = 1`, `session`, `ord`, and `chat` so a stale `held` never overwrites a closed/moved/changed row
+/// or populates `CACHE_JOB_ROW` with stale metadata.
 pub fn sql_job_open_text() -> String {
-  "UPDATE job SET json = ?3 WHERE station = ?1 AND id = ?2 AND json IS NOT ?3"
+  "UPDATE job SET json = ?3 WHERE station = ?1 AND id = ?2 AND open = 1 AND session IS ?4 AND ord IS ?5 AND chat IS ?6 AND json IS NOT ?3"
 }
 
 /// An open job said anew in another place or chat.
+/// Guards `open = 1` and `session` so a stale `held` never overwrites a closed or reassigned row.
 pub fn sql_job_open_put() -> String {
-  "UPDATE job SET json = ?3, ord = ?4, chat = ?5 WHERE station = ?1 AND id = ?2"
+  "UPDATE job SET json = ?3, ord = ?4, chat = ?5 WHERE station = ?1 AND id = ?2 AND open = 1 AND session IS ?6"
 }
 
 /// Job `id` of `station` as its station says it, over its row `held`. One open and staying open in its session is
 /// written in place; one going over (or another session's now) anew, the latest of those kept (`jobs_kept.pion` lets
 /// go by `rowid`), the slot that left its text to the row written whole first.
+/// When `held = Some(h)` takes the guarded in-place path and the underlying row no longer matches `h`, 0 rows are
+/// affected, the cache entry is dropped, and `Ok(())` is returned; pass `held = None` for an unconditional upsert.
 pub fn job_put_in_burst(
   b : sql::Burst,
   station : String,
@@ -178,19 +681,25 @@ pub fn job_put_in_burst(
     _ => None
   }
   let g = JobGens::of(b.db)
+  let before_job_gen = job_row_cache_gen(b.db)
+  let mut kept_ord = ord
   let put = match in_place {
     Some(h) => {
       if h.ord == ord && h.chat == chat {
         if h.json == text { return sql::SqlResult::Ok(()) }
+        kept_ord = h.ord
+        let h_ord = if h.ord == 0.0 { 0.0 } else { h.ord }
         table_watch_step(b.db, "job", JOB_PRUNE_WATCH_KEY, fn() -> sql::SqlResult[Int] {
           b.run_typed(sql_job_open_text(), params=[
             sql::SqlParam::Text(station), sql::SqlParam::Text(id), sql::SqlParam::Text(text),
+            opt_text(h.session), sql::SqlParam::Double(h_ord), opt_text(h.chat),
           ])
         })
       } else {
         table_watch_step(b.db, "job", JOB_PRUNE_WATCH_KEY, fn() -> sql::SqlResult[Int] {
           b.run_typed(sql_job_open_put(), params=[
-            sql::SqlParam::Text(station), sql::SqlParam::Text(id), sql::SqlParam::Text(text), sql::SqlParam::Double(ord), opt_text(chat),
+            sql::SqlParam::Text(station), sql::SqlParam::Text(id), sql::SqlParam::Text(text),
+            sql::SqlParam::Double(ord), opt_text(chat), opt_text(h.session),
           ])
         })
       }
@@ -204,8 +713,19 @@ pub fn job_put_in_burst(
   }
   match put {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
+    sql::SqlResult::Ok(n) => {
       g.wrote(b.db, station, session.unwrap_or(""), 1L)
+      let ord_finite = kept_ord == kept_ord && kept_ord - kept_ord == 0.0
+      let put_row = n > 0 && ord_finite
+      let cached_ord = if kept_ord == 0.0 { 0.0 } else { kept_ord }
+      job_row_cache_after_write(
+        b.db,
+        before_job_gen,
+        station,
+        id,
+        if put_row { Some(JobRowHeld::{ session, open, ord: cached_ord, chat, json: text }) } else { None },
+        put_row,
+      )
       sql::SqlResult::Ok(())
     }
   }

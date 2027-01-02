@@ -43,6 +43,7 @@ fn search_page[T](rows : Array[T], skip : Int, limit : Int) -> Array[T] {
 struct SearchFilters {
   query : words::ParsedQuery
   exclude_archived : Bool
+  exclude_subchats : Bool
   me : String
   sub : String
 }
@@ -109,10 +110,16 @@ fn SearchFilters::accepts(
 // record before shaping it, including for a peer workspace.
 fn search_chat_predicate(filters : Option[SearchFilters], lang : String) -> Option[(store::SearchChatHit, base_codec::Json) -> Bool] {
   guard filters is Some(filter) else { return None }
-  if !filter.query.has_operators && !filter.exclude_archived { return None }
+  if !filter.query.has_operators && !filter.exclude_archived && !filter.exclude_subchats { return None }
   Some(fn(hit : store::SearchChatHit, doc : base_codec::Json) {
-    if filter.exclude_archived && hit.archived != 0 { return false }
-    if !filter.query.has_operators { return !present::cj_true(doc,"archived") }
+    if filter.exclude_archived && (hit.archived != 0 || present::cj_true(doc, "archived")) { return false }
+    if filter.exclude_subchats {
+      match base_codec::json_get(doc, "opener") {
+        Some(op) if present::cj_true(op, "led") => return false
+        _ => ()
+      }
+    }
+    if !filter.query.has_operators { return true }
     let row = search_fields(doc,[
       ("title",base_codec::json_str(views::chat_row_title_opt(doc,lang).unwrap_or(""))),
       ("lastActiveAt",base_codec::json_int64(hit.last_active)),

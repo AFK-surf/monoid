@@ -331,7 +331,7 @@ fn card_has(t : ui::Tester, words : String) -> Bool {
 fn card_login(active : Bool, state : String, more? : collections::OrderedMap[String, codec::Json]) -> codec::Json {
   let more = match more { Some(x) => x, None => collections::ordered_map_new() }
 
-  let l : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("login-1")), ("title", codec::Json::String("在 Willow 上登录 gh")), ("state", codec::Json::String(state)), ("active", (if active { codec::Json::True } else { codec::Json::False })), ("statusText", codec::Json::String("等你在浏览器里登录")), ("domain", codec::Json::String("github.com"))])
+  let l : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("login-1")), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")), ("name", codec::Json::String("gh")), ("title", codec::Json::String("在 Willow 上登录 gh")), ("command", codec::Json::String("gh auth login")), ("state", codec::Json::String(state)), ("active", (if active { codec::Json::True } else { codec::Json::False })), ("waiting", codec::Json::False), ("listening", codec::Json::False), ("statusText", codec::Json::String("等你在浏览器里登录")), ("domain", codec::Json::String("github.com")), ("whenText", codec::Json::String("刚刚")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None))])
   { let it = collections::ordered_map_iter_lazy(more); while true { match (it.next)() { Some((k, v)) => {
     l.set(k, v)
   }, None => break } } }
@@ -349,7 +349,7 @@ fn card_login_src(login : Option[codec::Json], can? : Bool, calls? : Array[(Stri
   sfbase::Source::{ ..base, topic_read: fn(name, params) {
     match name {
       "machineLogin" => sfbase::Topic::{ value: Some(login.unwrap_or(codec::Json::Null)), error: Option::None, version: 1 }
-      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("canLogin", (if can { codec::Json::True } else { codec::Json::False })), ("canRelay", codec::Json::True)]))), error: Option::None, version: 1 }
+      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("supported", codec::Json::True), ("loaded", codec::Json::True), ("canLogin", (if can { codec::Json::True } else { codec::Json::False })), ("canRelay", codec::Json::True), ("logins", codec::Json::Array([])), ("tools", codec::Json::Array([]))]))), error: Option::None, version: 1 }
       _ => (base.topic_read)(name, params)
     }
   }, call: fn(name, params, _) { calls.push((name, params)) } }
@@ -434,7 +434,7 @@ test "a login's card ended while it shows: the card and who is to finish it go, 
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     match name {
       "machineLogin" => sfbase::Topic::{ value: Some(login.get()), error: Option::None, version: 1 }
-      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("canLogin", codec::Json::True), ("canRelay", codec::Json::True)]))), error: Option::None, version: 1 }
+      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("supported", codec::Json::True), ("loaded", codec::Json::True), ("canLogin", codec::Json::True), ("canRelay", codec::Json::True), ("logins", codec::Json::Array([])), ("tools", codec::Json::Array([]))]))), error: Option::None, version: 1 }
       _ => (base.topic_read)(name, params)
     }
   } }
@@ -489,6 +489,41 @@ test "a login's card under its post: its × cancels it on the card's station (an
 }
 
 ///|
+test "a login's card under its post, in Comma's look: 取消登录 alone puts away one finished here; any other has 待你决策 and 忽略 on its last line, 16 in, and one ended them under its line; a colleague's, whom it waits for alone; one that names the viewer another way is theirs" {
+  let more = fn(pairs : Array[(String, codec::Json)]) { collections::ordered_map_from_array(pairs) }
+  let here = card_login(true, "browser")
+  let again = card_login(false, "failed", more=more([("canAgain", codec::Json::True), ("statusText", codec::Json::String("超时了，没等到浏览器回来"))]))
+  let over = card_login(false, "done", more=more([("endedText", codec::Json::String("已在 Willow 上登录 gh"))]))
+  let mine = card_login_post(who="待你决策", asked=true)
+  let theirs = card_login_post(who="待 周明 决策")
+  let theirs = sfbase::Message::{ ..theirs, card: collections::opt_map(theirs.card, fn(c) { sfbase::Card::{ ..c, assignee_other: true } }) }
+  // (named by another id or address of the viewer's: whose it is is the core's to say)
+  let named = sfbase::Message::{ ..mine, card: collections::opt_map(mine.card, fn(c) { sfbase::Card::{ ..c, assignee: "u_lin" } }) }
+  for c in [("finished here", here, true, mine), ("named another way", here, true, named), ("not here", here, false, mine), ("again", again, true, mine), ("over", over, true, mine), ("a colleague's", here, true, theirs)] {
+    let (name, login, can, m) = c
+    rows_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let src = card_login_src(Some(login), can=can, calls=calls)
+    let t = card_new(390.0, src, fn() { m }, body=Some(fn(b, here, core) { message_decision_node(b, src, here, fn() { m }, core=core) }), begun=fn() { sf::set_comma_look(true) })
+    t.run_for(ui::move_most_ms)
+    if card_has(t, "取消登录") != (can && name != "again" && name != "over") { panic(name + ": 取消登录, or none") }
+    let wrong = match name {
+      "finished here" | "named another way" => if lgu_says(t) { "two ways to put it away" } else { "" }
+      "over" => if t.find("待你决策") is Some(_) && lgu_offers(t, "忽略") { "" } else { "nothing puts it away" }
+      "a colleague's" => if t.find("待 周明 决策") is Some(_) && !lgu_says(t) { "" } else { "not whom it waits for alone" }
+      _ => lgu_last_line(t, "待你决策", "忽略")
+    }
+    if wrong != "" { panic(name + ": " + wrong) }
+    if name == "not here" {
+      t.click(.Button, label="忽略")
+      if lgu_calls(calls).length() != 1 { panic(name + ": 忽略 lets nothing go") }
+    }
+  }
+  sf::set_comma_look(false)
+  rows_reset()
+}
+
+///|
 /// chat-phone's post asking for the viewer's phone, decided as `state` says ("": waiting; granted, denied, ended), its
 /// station holding it as `link` says once granted; `lasts`: the longest its owner lets it be granted for; `theirs`:
 /// another's to answer (陈's).
@@ -508,6 +543,7 @@ fn card_phone(state : String, link? : String, lasts? : String, theirs? : Bool) -
       Some(codec::Json::Object(card)) => {
         if theirs {
           card.set("assignee", codec::Json::String("chen@example.com"))
+          card.set("assigneeOther", codec::Json::True)
           card.set("assigneeText", codec::Json::String("等 陈 决定"))
         }
         match collections::ordered_map_get_mapkey(card, "phoneAsk") {
@@ -624,6 +660,23 @@ test "a phone's request in place of its post's words, made once as nodes: waitin
     let (_, t) = card_phone_run(c.1, c.2, 390.0, scale=1.3)
     (match card_audit(t, at, 0) { Ok(v) => v, Err(e) => panic((e).to_string()) })
   }
+}
+
+///|
+test "a request is the viewer's to answer as the core says whom it waits on, in this device's own space too, where the page names no viewer" {
+  let alone = sfbase::ChatView::{ ..card_view(), me: "" }
+  let another = card_phone("", theirs=true)
+  // (one that names no one is anyone's here, in a chat a colleague began too)
+  let unnamed = sfbase::Message::{ ..another, card: collections::opt_map(another.card, fn(c) { sfbase::Card::{ ..c, assignee: "" } }) }
+  for c in [("theirs", card_phone(""), true), ("a colleague's", another, false), ("one that names no one", unnamed, true)] {
+    let (name, m, offered) = c
+    rows_reset()
+    let t = card_new(760.0, card_phone_src("chat-phone"), fn() { m }, body=Some(fn(b, here, core) { message_card_node(b, MessageNodeHere::{ ..here, view: fn() { alone } }, core, fn() { m }) }))
+    t.run_for(ui::move_most_ms)
+    if card_has(t, "允许") != offered || (t.query(.Button, label="拒绝") is Some(_)) != offered { panic(name + ": 允许 and 拒绝, or neither") }
+    if card_has(t, "等 陈 决定") == offered { panic(name + ": whom it waits on, where that is another") }
+  }
+  rows_reset()
 }
 
 ///|

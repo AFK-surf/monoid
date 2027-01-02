@@ -26,6 +26,7 @@ let ORG_RPC_PROFILE_VIEW_KEYS : ImmArray[String] = [
   "backgroundOnMessage",
   "claudeArtifacts",
   "directQuota",
+  "thirdPartyModels",
   "maxConcurrentSessions",
   "newAccountProtection",
   "priority",
@@ -56,6 +57,7 @@ let ORG_RPC_UPDATE_KEYS : ImmArray[String] = [
   "backgroundOnMessage",
   "contextDefault",
   "directQuota",
+  "thirdPartyModels",
 ]
 
 enum OrgRpcPlan {
@@ -274,7 +276,7 @@ fn org_rpc_is_read_only_method(method : String) -> Bool {
 
 enum OrgRpcDispatch {
   Accounts(String, String, String, String)
-  Desk(DeskEndpoint, String, String, String, String)
+  Desk(DeskEndpoint, String, String, String, String, Bool)
 }
 
 fn Plane::handle_org_rpc_async(self : Plane, call_id : String, frame_j : base_codec::Json, proc_scope : Option[Scope] = None) -> Option[(Int, base_codec::Json)] {
@@ -311,7 +313,7 @@ fn Plane::handle_org_rpc_async(self : Plane, call_id : String, frame_j : base_co
           base_codec::Json::Null => ""
           _ => base_codec::json_stringify(body_j)
         }
-        OrgRpcDispatch::Desk(ep, bearer_key, hm, target, body_s)
+        OrgRpcDispatch::Desk(ep, bearer_key, hm, target, body_s, method == "desk.metrics")
       }
     }
   } else {
@@ -343,8 +345,8 @@ fn Plane::handle_org_rpc_async(self : Plane, call_id : String, frame_j : base_co
   let stop_token = self.tools.stop_token
   spawn(sc, fn() -> Unit {
     let (status, resp_json) = match dispatch {
-      Desk(ep, bearer_key, http_method, target, body_s) => {
-        desk_forward_http(ep, bearer_key, http_method, target, body_s, stop=stop_token)
+      Desk(ep, bearer_key, http_method, target, body_s, wrap_metrics) => {
+        desk_forward_http(ep, bearer_key, http_method, target, body_s, stop=stop_token, prometheus_metrics=wrap_metrics)
       }
       Accounts(http_method, path, body_s, project_kind) => {
         let reply : Channel[(Int, String)] = Channel::new(1)

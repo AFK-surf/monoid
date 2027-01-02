@@ -31,6 +31,10 @@
   reads the schema again (tens of ms).
 - Every statement is measured into `sqlite_ffi`'s meter by its fingerprint (literals and parameters made `?`): never
   put a value it was given in what the meter says.
+- Write-lock diagnostics (`timing.pion`): any new statement path must call `snapshot_lock_failure` immediately on failure
+  (before observer, meter abort/done, reset, or schema updates), call `note_holding_write_sql` before stepping a
+  non-read statement, and call `sync_write_lock` afterward (reusing `kept.print.text` / `print_for`; never re-run
+  `print_of` per statement on success paths).
 - Ask what `sqlite_master` holds through `Db::has_schema`/`sqlite_master_sql` (`schema.pion`): kept by the connection
   across reads while `PRAGMA schema_version` stays, no other station package scanning it itself (the reads there were
   only fall: `station/test/pion-static-guards.test.ts`), columns through `Db::has_column`, several at once through
@@ -59,7 +63,8 @@
   while their process-wide write generation stays unchanged. Past 15 seconds, those caches may verify external writers via `Db::external_write_token` / `Db::external_unchanged` (`file_stamp.pion` over `stq_file_stamp`) without running `PRAGMA data_version` or invalidating on unrelated in-process `sql_db` commits, falling back to `Db::data_version` whenever the token is `None`. Audit triggers before excluding tables because a statement tracks
   only its named target.
 - Local `again=true` search reuse checks `search_threads_write_gen` / `search_threads_committing` (`entries`, `threads`,
-  `letters`, `thread_sessions`, `sessions`, `handed_over`, `closed_cards`) and `search_jobs_write_gen` /
+  `letters`, `thread_sessions`, `sessions`, `handed_over`, `closed_cards`, plus `opened_chats` `INSERT`/`DELETE` and
+  `UPDATE` touching `child_station`/`child`/`led`) and `search_jobs_write_gen` /
   `search_jobs_committing` (`jobs`, `sessions`, `thread_sessions`, `threads`, `handed_over`), plus unknown/multi-statement/DDL
   writes, together with `external_unchanged` (or same-connection `conn_token`, `data_version` and `total_changes` when no
   external token is available). `Db::conn_token` identifies a `Db` without exposing `raw.handle` or setting
@@ -114,7 +119,7 @@
   told by none (the reader checks the file stamp before patching).
 - Isolated opens (`Db::attach_isolated`, `Db::attach_readonly_isolated`, `Db::attach_readonly_immutable_isolated`,
   `Db::create_isolated`) default to counting against the process-wide derived SQLite slot cap (`STQ_MAX_DERIVED_DBS = 64`,
-  leaving `STQ_RESERVED_PRIMARY_DBS = 64` of `STQ_MAX_DBS = 256` for primary reads/writes, returning `SQLITE_NOMEM` when
+  leaving `STQ_RESERVED_PRIMARY_DBS = 64` of `STQ_MAX_DBS = 256` for primary reads/writes, returning `STQ_ERR_DERIVED_POOL_LIMIT` (`"derived_pool_limit"`) when
   saturated; in-memory paths without `%` or NUL are exempt). Pass `derived=false` only for authoritative primary stores
   that must not share the derived cap.
 - Set a connection's own settings (`PRAGMA cache_size`, `busy_timeout`, `query_only`, `journal_mode`, `synchronous`,

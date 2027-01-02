@@ -11,24 +11,28 @@ struct ChatNeedState {
   state_text : Option[String]
   state_rest : Option[String]
   state_ask : Option[Int64]
-  /// The post of what is said, asked still (`state_ask`) or let go of.
+  /// The post of what the viewer is asked in words alone, asked still or let go of, said here or not.
   asked : Option[Int64]
 }
 
+/// What an agent needs, said at the end of its chat, but under its post while another is at work and this page has that:
+/// asked of the viewer (`need`), let go of by them (`dismissed`), or what the chat waits on another for (`wait`). What a
+/// card asks the viewer is said with the card, and what was sent since an agent's last turn answers it.
 fn chat_need_state(
   row : base_codec::Json,
+  me : base_codec::Json,
+  members : () -> Members,
   agents : Array[session_state::RawSession],
   shown_agents : Array[ShownChatAgent],
   messages : Array[core_bus::TypedChatMessage],
   outbox : Array[core_bus::TypedOutgoing],
+  answered : (Int) -> Bool,
   lang : String,
   archived : Bool,
   outbox_raw : Array[base_codec::Json] = [],
 ) -> ChatNeedState {
   let none_state = ChatNeedState::{ state_lead: None, state_text: None, state_rest: None, state_ask: None, asked: None }
-  if archived || card_of_row(row).is_some() {
-    return none_state
-  }
+  if archived { return none_state }
   let need = match asked_of_row(row) {
     Some(value) => value
     None => return none_state
@@ -37,9 +41,9 @@ fn chat_need_state(
     Some(n) => n
     None => return none_state
   }
-  let let_go = is_dismissed_card(need)
-  let mut waiting_words = ""
-  let mut busy = false
+  let mine = asks_viewer(row, me, members)
+  if mine && card_of_row(row).is_some() { return none_state }
+  let mut blocked = false
   let mut latest_turn = 0L
   for agent in agents {
     let turn = base_codec::json_get(agent.as_json(), "lastTurn").unwrap_or(base_codec::Json::Null)
@@ -47,41 +51,65 @@ fn chat_need_state(
     let end = j_opt_int64(turn, "endedAt").unwrap_or(0L)
     if start > latest_turn { latest_turn = start }
     if end > latest_turn { latest_turn = end }
-    if session_state::shown_status(agent) == "block" && waiting_words.length() == 0 {
-      waiting_words = j_str(turn, "need").trim()
-    }
-  }
-  for agent in shown_agents {
-    if agent.at_work() {
-      busy = true
-    }
+    if session_state::shown_status(agent) == "block" { blocked = true }
   }
   let need_ts = j_str(base_codec::json_get(need, "message").unwrap_or(base_codec::Json::Null), "ts")
   for i, message in outbox {
-    if message.state != "failed" && (i >= outbox_raw.length() || outbox_answers_i64(outbox_raw[i], seq, need_ts)) { busy = true }
+    if message.state != "failed" && (i >= outbox_raw.length() || outbox_answers_i64(outbox_raw[i], seq, need_ts)) { return none_state }
   }
   for message in messages {
-    if message.outgoing.is_some() && message.created_at > latest_turn {
-      busy = true
+    if message.outgoing.is_some() && message.created_at > latest_turn { return none_state }
+  }
+  let let_go = is_dismissed_card(need)
+  let quiet = ChatNeedState::{ ..none_state, asked: if mine && (let_go || !answered(seq.to_int())) { Some(seq) } else { None } }
+  if !blocked { return quiet }
+  // (a post whose card is over says how that went and no more)
+  let said_there = !mine || (post_at(messages, seq) is Some(i) && messages[i].card is None)
+  for agent in shown_agents {
+    if said_there && agent.at_work() { return quiet }
+  }
+  let words = lr_ask_text(row, need, lang)
+  if !mine {
+    return match waits_on_other(row, me, members, words, lang) {
+      Some(text) => ChatNeedState::{ ..none_state, state_lead: Some("wait"), state_text: Some(text), state_rest: Some(text) }
+      None => none_state
     }
   }
-  if busy || waiting_words.length() == 0 { return none_state }
   let text = if let_go {
-    i18n::tr(lang, "core-logic.decisions.dismissedNeed", [("text", waiting_words)])
+    i18n::tr(lang, "core-logic.decisions.dismissedNeed", [("text", words)])
   } else {
-    i18n::tr(lang, "core-views.present.need_help", [("need", waiting_words)])
+    i18n::tr(lang, "core-views.present.need_help", [("need", words)])
   }
   ChatNeedState::{
     state_lead: Some(if let_go { "dismissed" } else { "need" }),
     state_text: Some(text),
-    state_rest: Some(waiting_words),
-    state_ask: if !let_go { Some(seq.to_int64()) } else { None },
-    asked: Some(seq.to_int64()),
+    state_rest: Some(words),
+    state_ask: if let_go { None } else { Some(seq) },
+    asked: Some(seq),
   }
 }
 
-fn finish_chat_asks(need : ChatNeedState, asks : Array[core_bus::TypedChatAsk], messages : Array[core_bus::TypedChatMessage], queued : Bool, newer : Bool) -> Option[Bool] {
-  if asks.length() == 0 { return None }
+/// Where in `messages` the post `seq` is.
+fn post_at(messages : Array[core_bus::TypedChatMessage], seq : Int64) -> Option[Int] {
+  for i in 0..<messages.length() {
+    if messages[i].seq == seq { return Some(i) }
+  }
+  None
+}
+
+/// Marks on the posts in `messages` what each asks of the viewer that the chat's end does not say: asked still (`asked`), or
+/// let go of in words and to be taken back there (`decision`, as a card's own says it; `back`: the post that can be). Whether
+/// the bell leads to one of them.
+fn finish_chat_asks(
+  need : ChatNeedState,
+  asks : Array[core_bus::TypedChatAsk],
+  back : Option[Int64],
+  messages : Array[core_bus::TypedChatMessage],
+  queued : Bool,
+  newer : Bool,
+  lang : String,
+) -> Option[Bool] {
+  if asks.length() == 0 && back is None { return None }
   let state_ask = need.state_ask
   let last_seq = if messages.length() == 0 { None } else {
     let last = messages[messages.length() - 1]
@@ -91,19 +119,21 @@ fn finish_chat_asks(need : ChatNeedState, asks : Array[core_bus::TypedChatAsk], 
     }
   }
   let mut clear = false
+  let mut asked_back = false
   for ask in asks {
+    // (what another decides is not the viewer's to let go of, and no bell leads to it)
+    if !ask.mine { continue }
     let seq = ask.seq
+    if back == Some(seq) { asked_back = true }
     if ask.card || Some(seq) != state_ask {
-      for i in 0..<messages.length() {
-        if messages[i].seq == seq {
-          messages[i] = core_bus::TypedChatMessage::{ ..messages[i], asked: Some(true) }
-          break
-        }
-      }
+      if post_at(messages, seq) is Some(i) { messages[i] = core_bus::TypedChatMessage::{ ..messages[i], asked: Some(true) } }
     }
     if newer || (Some(seq) != state_ask && (Some(seq) != last_seq || queued || need.state_text.is_some())) {
       clear = true
     }
+  }
+  if back is Some(seq) && !asked_back && need.state_lead.is_none() && post_at(messages, seq) is Some(i) && messages[i].card.is_none() {
+    messages[i] = core_bus::TypedChatMessage::{ ..messages[i], decision: Some(dismissed_decision(lang)) }
   }
   if clear { Some(true) } else { None }
 }

@@ -29,6 +29,9 @@ export const stationBinary = mbStationBinary();
 /// The release an upgrade starts from (0.1.17960, the last that ran on Node), as it was unpacked.
 export const oldRelease = process.env.STILLFAIL_LAST_NODE_RELEASE ?? "";
 const oldPart = (...at: string[]) => join(oldRelease, ...at);
+/// The previous stable pure-Pion release, as it was unpacked (scripts/last-pion-release.sh).
+export const prevPionRelease = process.env.STILLFAIL_PREV_PION_RELEASE ?? "";
+const prevPionPart = (...at: string[]) => join(prevPionRelease, ...at);
 export const launcher = process.env.STILLFAIL_LAUNCHER ?? "";
 export const runner = process.env.STILLFAIL_RUNNER ?? "";
 export const meshNative = process.env.STILLFAIL_MESH_NATIVE ?? "";
@@ -48,9 +51,11 @@ export const skip = stationBinary === null ? "the Pion station host is not given
   : false;
 /// Why a test that starts with the release before is skipped here.
 export const skipOld = skip || (oldRelease === "" && "the last release on Node is not given here (STILLFAIL_LAST_NODE_RELEASE, scripts/last-node-release.sh)");
+/// Why a test that starts with the previous stable Pion release is skipped here.
+export const skipPrevPion = skip || (prevPionRelease === "" && "the previous stable Pion release is not given here (STILLFAIL_PREV_PION_RELEASE, scripts/last-pion-release.sh)");
 
-/// What runs a station here: this host, or the release before.
-export type Engine = "old" | "pion";
+/// What runs a station here: the last release on Node, the previous stable Pion release, or this host.
+export type Engine = "old" | "prev-pion" | "pion";
 let nodeCache: string | undefined;
 let localStageDir: string | undefined;
 let pionReader: string | undefined;
@@ -329,6 +334,7 @@ export class Station {
   conn!: Connection;
   said = "";
   ended!: Promise<number | null>;
+  private checks = new Set<() => void>();
   readonly kind: Engine;
   /// What the test calls it (its peers by this name).
   readonly name: string;
@@ -358,6 +364,9 @@ export class Station {
   memberDoorServing = () => [...this.logs().matchAll(/mesh member door serving/g)].length;
   /// Why the launcher is no more, once it is not.
   exited = () => (this.child && (this.child.exitCode !== null || this.child.signalCode !== null) ? `launcher exited (code=${this.child.exitCode}, signal=${this.child.signalCode})` : "");
+
+  look = () => { for (const check of [...this.checks]) check(); };
+  onLook = (fn: () => void) => (this.checks.add(fn), () => { this.checks.delete(fn); });
 
   /// A member's request on the mesh: a body given as JSON, or bytes as they are.
   async ask(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
@@ -451,7 +460,8 @@ export class Twins {
       rmSync(next, { force: true });
     };
     // (each release's own: an upgrade's next turn runs under the new one, what runs goes on under the one before)
-    put("stillfail-runner", (at) => linkOrStage(kind === "old" ? oldPart("station", "stillfail-runner") : runner, at, "runner"));
+    const runnerSrc = kind === "old" ? oldPart("station", "stillfail-runner") : kind === "prev-pion" ? prevPionPart("station", "stillfail-runner") : runner;
+    put("stillfail-runner", (at) => linkOrStage(runnerSrc, at, kind === "old" ? "old-runner" : kind === "prev-pion" ? "prev-pion-runner" : "runner"));
     writeFileSync(join(app, "BUILD"), "9700\n");
     // (Node's reader given to Node alone, as main.js runs: the launcher takes STILLFAIL_PION_READER for a mesh front's
     // program, and these stations bind their mesh each of their own)
@@ -465,9 +475,11 @@ await import(${JSON.stringify(pathToFileURL(oldPart("station", "main.js")).href)
 `);
       installEngine(app, nodeEngine);
     } else {
-      if (without.length === 0) put("stillfail-station-pion", (at) => linkOrStage(stationBinary!, at, "pion"));
+      const bin = kind === "prev-pion" ? prevPionPart("station", "stillfail-station-pion") : stationBinary!;
+      const tag = kind === "prev-pion" ? "prev-pion" : "pion";
+      if (without.length === 0) put("stillfail-station-pion", (at) => linkOrStage(bin, at, tag));
       else {
-        put("stillfail-station-pion-host", (at) => linkOrStage(stationBinary!, at, "pion"));
+        put("stillfail-station-pion-host", (at) => linkOrStage(bin, at, tag));
         put("stillfail-station-pion", (at) => writeFileSync(at, `#!/bin/sh\nunset ${without.join(" ")}\nexec "\${0%/*}/stillfail-station-pion-host" "$@"\n`, { mode: 0o755 }));
       }
       rmSync(join(app, "station", "main.js"), { force: true });
@@ -547,7 +559,7 @@ await import(${JSON.stringify(pathToFileURL(oldPart("station", "main.js")).href)
   async launch(s: Station, extraEnv: Record<string, string> = {}, iat?: number) {
     // (a station that starts on the release before has its launcher and mesh front too, as one that upgrades has)
     const old = s.kind === "old";
-    const reader = old ? oldPart("station", "stillfail-pion") : asReader();
+    const reader = old ? oldPart("station", "stillfail-pion") : s.kind === "prev-pion" ? prevPionPart("station", "stillfail-pion") : asReader();
     const env: Record<string, string> = {
       PATH: s.bin, HOME: s.data, TMPDIR: tmpdir(), FAKE_OUT: s.out, FAKE_SCRIPTS: this.scripts,
       STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_MESH_BIND_ADDR: s.bind, FAKE_STATION: s.name,
@@ -565,13 +577,13 @@ await import(${JSON.stringify(pathToFileURL(oldPart("station", "main.js")).href)
     s.said = "";
     s.child = spawn(old ? oldPart("mesh", "target", "release", "stillfail-station") : launcher, ["run", "--app", s.app, "--data", s.data], { stdio: ["ignore", "pipe", "pipe"], env });
     children.push(s.child);
-    s.child.stdout!.on("data", (d) => (s.said += d));
-    s.child.stderr!.on("data", (d) => (s.said += d));
-    s.ended = new Promise((resolve) => s.child.on("exit", (code) => resolve(code)));
+    s.child.stdout!.on("data", (d) => { s.said += d; s.look(); });
+    s.child.stderr!.on("data", (d) => { s.said += d; s.look(); });
+    s.ended = new Promise((resolve) => s.child.on("exit", (code) => { resolve(code); s.look(); }));
     await until(`${s.name}: taken over`, () => s.takenOver()[0], s.tail, 60_000, s.exited);
     // (its mesh bound where the system put it: dialled only once it listens there)
     await until(`${s.name}: mesh listening`, () => s.meshPorts()[0], s.tail, 30_000, s.exited);
-    if (s.kind === "pion") await until(`${s.name}: member door serving`, () => s.memberDoorServing() > 0, s.tail, 30_000, s.exited);
+    if (s.kind === "pion" || s.kind === "prev-pion") await until(`${s.name}: member door serving`, () => s.memberDoorServing() > 0, s.tail, 30_000, s.exited);
     await this.connect(s, "owner", "w1", undefined, iat);
   }
 
@@ -692,27 +704,31 @@ export async function events(s: Station, since?: string) {
     const head = await reader.line();
     return { stream, reader, head };
   })(), 15_000, `${s.name}: the event stream's head`);
-  const heard: string[] = [reader.carry.toString()];
+  const chunks: Buffer[] = [Buffer.from(reader.carry)];
   let open = true;
+  let closed = false;
   const waiting = new Set<() => void>();
   const woke = () => {
     for (const look of [...waiting]) look();
+    if (!closed) s.look();
   };
   void (async () => {
     try {
       for (let more = await stream.read(); more; more = await stream.read()) {
-        heard.push(Buffer.from(more).toString());
+        chunks.push(Buffer.from(more));
         woke();
       }
     } catch {}
     open = false;
     woke();
   })();
-  const text = () => heard.join("");
+  const text = () => Buffer.concat(chunks).toString("utf8");
   return {
     head,
     text,
     open: () => open,
+    onChange: (fn: () => void) => (waiting.add(fn), () => { waiting.delete(fn); }),
+    close: () => { if (!closed) { closed = true; void stream.reset(0).catch(() => undefined); } },
     /// The ids it was told, in order (`<run>.<n>`).
     ids: () => [...text().matchAll(/^id: (\S+)$/gm)].map((m) => m[1]!),
     names: () => [...text().matchAll(/^event: (\S+)$/gm)].map((m) => m[1]!),

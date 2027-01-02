@@ -1,0 +1,40 @@
+// Legacy protocol topic `letters` (superseded by `chatLetters`; no live evaluator).
+// Open JSON object preserving exact numeric tokens (`read_exact_num_raw`), explicit `null` vs omitted keys,
+// and canonical sorted key order so reordered inputs/nulls compare equal under `same_view`.
+
+import "json"
+
+#derive(Eq)
+pub struct TypedLettersView {
+  pub fields : Rows[TypedBusField]
+}
+
+pub impl json::WriteJson for TypedLettersView {
+  fn write_json(self : TypedLettersView, sb : StringBuilder) -> Unit {
+    sb.write_char('{')
+    let _ = cb_write_extra_fields(sb, true, self.fields)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedLettersView {
+  fn read_json(r : json::Reader) -> Result[TypedLettersView, json::DecodeError] {
+    r.begin_object()?
+    let fields : Array[TypedBusField] = []
+    while r.next_key()? {
+      let k = r.key()
+      cb_upsert_field_sorted(fields, k, json::at_key(BusJson::read_json(r), k)?)
+    }
+    Ok(TypedLettersView::{ fields: Rows::of(fields) })
+  }
+}
+
+/// Check that all nested numbers inside `TypedLettersView` are finite.
+pub fn typed_letters_valid(v : TypedLettersView) -> Bool {
+  for f in v.fields.items {
+    if !cb_bus_json_finite(f.value) {
+      return false
+    }
+  }
+  true
+}

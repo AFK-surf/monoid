@@ -48,8 +48,8 @@ fn Sharing::load_slots(self : Sharing, now : Int64) -> Unit {
   let kept = match read_json_disk(slots_kept_path(self.data)) { Some(j) => j; None => return }
   let at = kept_ms(kept, "at")
   if at > now || now - at >= SLOT_LEASE_MS { return }
-  let accounts : Map[String, String] = Map::new()
-  for p in config_profiles_disk(self.data) { accounts.set(jstr(p, "id"), self.slots.account_key(self.data, p)) }
+  let valid_slots : Array[(String, String, String, String, String, Int64)] = []
+  let needed_slot_pids : Map[String, Bool] = Map::new()
   match jget(kept, "slots") {
     Arr(items) => {
       for item in items {
@@ -58,29 +58,60 @@ fn Sharing::load_slots(self : Sharing, now : Int64) -> Unit {
         let profile = jstr(item, "profile")
         let until = kept_ms(item, "expiresAt")
         if peer == "" || session == "" || until <= now || until > now + SLOT_LEASE_MS { continue }
-        match accounts.get(profile) {
-          Some(account) => self.slots.hosted.set(peer + "\x00" + session, HostedSlot::{
-            peer: peer,
-            session: session,
-            as_ws: jstr(item, "as"),
-            share_id: jstr(item, "share"),
-            profile_id: profile,
-            account_key: account,
-            expires_at: until,
-          })
-          None => ()
-        }
+        needed_slot_pids.set(profile, true)
+        valid_slots.push((peer, session, jstr(item, "as"), jstr(item, "share"), profile, until))
       }
     }
     _ => ()
   }
+  let kept_local = obj_fields(jget(kept, "local"))
+  if valid_slots.length() == 0 && kept_local.length() == 0 { return }
+  let profiles = config_profiles_disk(self.data)
+  let known_profiles : Map[String, Bool] = Map::new()
+  let accounts : Map[String, String] = Map::new()
+  for p in profiles {
+    let pid = jstr(p, "id")
+    known_profiles.set(pid, true)
+    if needed_slot_pids.contains(pid) { accounts.set(pid, self.slots.account_key(self.data, p)) }
+  }
+  for item in valid_slots {
+    let (peer, session, as_ws, share_id, profile, until) = item
+    match accounts.get(profile) {
+      Some(account) => self.slots.hosted.set(peer + "\x00" + session, HostedSlot::{
+        peer: peer,
+        session: session,
+        as_ws: as_ws,
+        share_id: share_id,
+        profile_id: profile,
+        account_key: account,
+        expires_at: until,
+      })
+      None => ()
+    }
+  }
   self.local_active.with_lock(fn(counts) {
-    for kv in obj_fields(jget(kept, "local")) {
-      match kv.1 { Num(n, _) if n.to_int() > 0 && accounts.contains(kv.0) => counts.set(kv.0, n.to_int()); _ => () }
+    for kv in kept_local {
+      match kv.1 { Num(n, _) if n.to_int() > 0 && known_profiles.contains(kv.0) => counts.set(kv.0, n.to_int()); _ => () }
     }
   })
   // This station's own chats are let in by the same count, read of the view.
-  let idx = self.build_slot_index()
+  if self.slots.hosted.length() == 0 { return }
+  let leases = self.pool_leases()
+  let needed_ak_pids : Map[String, Bool] = Map::new()
+  for pid in needed_slot_pids.keys() { needed_ak_pids.set(pid, true) }
+  for l in leases {
+    let pid = jstr(l, "profile_id")
+    if pid != "" { needed_ak_pids.set(pid, true) }
+  }
+  for p in profiles {
+    let share = jget(p, "share")
+    let sid = jstr(share, "id")
+    let inline_capped = jstr(share, "email") != "" && jget(pool_run_profile(p), "maxConcurrentSessions") is Num(_, _)
+    if (sid != "" && (!jtrue(share, "borrowed") || self.slots.borrowed_host_cap.contains(sid))) || inline_capped {
+      needed_ak_pids.set(jstr(p, "id"), true)
+    }
+  }
+  let idx = self.build_slot_index_from(profiles, leases=Some(leases), only_pids=Some(needed_ak_pids), known_ak=Some(accounts))
   idx.count_remote(self.slots, now)
   for account in idx.shares_by_ak.keys() {
     let n = idx.remote.get(account).unwrap_or(0)

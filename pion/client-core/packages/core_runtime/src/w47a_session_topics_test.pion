@@ -1,0 +1,125 @@
+// Wave 47 Lane A runtime integration tests for `session` and `sessions` (real `RuntimeSession`
+// subscribe + refresh on-bus `CoreFrameKind::Typed` and off-bus JSON `value`/`delta` with
+// `core_bus::disable()` and `active_gen() == 0`), plus historical `jobs`/`link`/`thread` `Waiting`.
+
+import "base_codec"
+import "core_bus"
+import "store"
+
+fn w47a_rt_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("invalid json: " + e)
+  }
+}
+
+fn w47a_rt_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w47a core_runtime test failed: " + msg)
+  }
+}
+
+fn w47a_rt_session_json(key : String, ctx : Int, title : String) -> String {
+  "{\"key\":\"" + key + "\",\"runtime\":\"claude\",\"context\":" + ctx.to_string() + ",\"createdAt\":1700000000000,\"lastActiveAt\":1700000001000,\"process\":\"running\",\"pending\":0,\"title\":\"" + title + "\"}"
+}
+
+test "w47a runtime: session and sessions emit Typed on native bus, Value/Delta when disabled, and jobs/link/thread stay Waiting" {
+  let sess = refresh_scene(true)
+  let core = sess.core
+  let st = IT_WS1 + "/" + IT_ST1
+
+  // Seed valid `session` detail and `sessions` list.
+  let s1_a = w47a_rt_session_json("s-1", 1024, "Alpha")
+  let s1_b = w47a_rt_session_json("s-1", 2048, "Alpha v2")
+  let s2_a = w47a_rt_session_json("s-2", 512, "Beta")
+  let d_a = "{\"session\":" + s1_a + ",\"threads\":[],\"turns\":[{\"id\":\"t1\",\"kind\":\"user\",\"startedAt\":1700000000000}]}"
+  let d_b = "{\"session\":" + s1_b + ",\"threads\":[],\"turns\":[{\"id\":\"t1\",\"kind\":\"user\",\"startedAt\":1700000000000,\"endedAt\":1700000005000}]}"
+  w47a_rt_must(store::session_detail_put(core.db, st, "s-1", w47a_rt_parse(d_a)), "seed session detail")
+  core.transcripts.sessions_listed.set(st, true)
+  store::sessions_put(core.db, st, [w47a_rt_parse(s1_a), w47a_rt_parse(s2_a)])
+
+  // 1. Native typed bus ON: subscribe + refresh emit CoreFrameKind::Typed(Session / Sessions).
+  let _ = core_bus::enable(typed=true)
+  unsafe { pion_rt_test_emitted_clear() }
+  pf_send("{\"id\":471,\"subscribe\":{\"topic\":\"session\",\"station\":\"" + st + "\",\"key\":\"s-1\"}}")
+  pf_send("{\"id\":472,\"subscribe\":{\"topic\":\"sessions\",\"station\":\"" + st + "\"}}")
+  let _ = drain_and_emit(sess)
+  let mut got_session_1 = ""
+  let mut got_sessions_1 = 0
+  for f in rtc_frames() {
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(471L, core_bus::TypedView::Session(v)) =>
+      got_session_1 = v.session.title_text
+      core_bus::CoreFrameKind::Typed(472L, core_bus::TypedView::Sessions(v)) =>
+      got_sessions_1 = v.items.length()
+      _ => ()
+    }
+  }
+  w47a_rt_must(got_session_1 == "Alpha", "typed session subscribe title=" + got_session_1)
+  w47a_rt_must(got_sessions_1 == 2, "typed sessions subscribe count=" + got_sessions_1.to_string())
+
+  // Refresh after data update must also emit CoreFrameKind::Typed.
+  unsafe { pion_rt_test_emitted_clear() }
+  w47a_rt_must(store::session_detail_put(core.db, st, "s-1", w47a_rt_parse(d_b)), "update session detail")
+  store::sessions_put(core.db, st, [w47a_rt_parse(s2_a), w47a_rt_parse(s1_b)])
+  emit_topic_refresh(sess, "session")
+  emit_topic_refresh(sess, "sessions")
+  let _ = drain_and_emit(sess)
+  let mut got_session_2 = ""
+  let mut got_sessions_2 = ""
+  for f in rtc_frames() {
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(471L, core_bus::TypedView::Session(v)) =>
+      got_session_2 = v.session.title_text
+      core_bus::CoreFrameKind::Typed(472L, core_bus::TypedView::Sessions(v)) =>
+      if v.items.length() == 2 {
+        got_sessions_2 = v.items.items[1].title_text
+      }
+      _ => ()
+    }
+  }
+  w47a_rt_must(got_session_2 == "Alpha v2", "typed session refresh title=" + got_session_2)
+  w47a_rt_must(got_sessions_2 == "Alpha v2", "typed sessions refresh title=" + got_sessions_2)
+
+  // 2. Native bus OFF (`core_bus::disable()`, `active_gen() == 0`):
+  //    `sessions` keyed: true emits JSON value then delta with `"key"` op;
+  //    `session` emits JSON value then delta.
+  core_bus::disable()
+  w47a_rt_must(core_bus::active_gen() == 0, "bus must be disabled (active_gen == 0)")
+  w47a_rt_must(store::session_detail_put(core.db, st, "s-1", w47a_rt_parse(d_a)), "reset session detail")
+  store::sessions_put(core.db, st, [w47a_rt_parse(s1_a), w47a_rt_parse(s2_a)])
+
+  unsafe { pion_rt_test_emitted_clear() }
+  pf_send("{\"id\":473,\"subscribe\":{\"topic\":\"session\",\"station\":\"" + st + "\",\"key\":\"s-1\"}}")
+  pf_send("{\"id\":474,\"subscribe\":{\"topic\":\"sessions\",\"station\":\"" + st + "\"},\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  w47a_rt_must(rtc_frames().length() == 0, "no typed bus markers when disabled (subscribe)")
+  w47a_rt_must(emitted("{\"id\":473,\"value\":{") >= 1 && emitted("\"titleText\":\"Alpha\"") >= 1, "off-bus session subscribe value: " + emitted_text())
+  w47a_rt_must(emitted("{\"id\":474,\"value\":[") >= 1, "off-bus sessions subscribe value: " + emitted_text())
+
+  unsafe { pion_rt_test_emitted_clear() }
+  w47a_rt_must(store::session_detail_put(core.db, st, "s-1", w47a_rt_parse(d_b)), "update session detail off-bus")
+  store::sessions_put(core.db, st, [w47a_rt_parse(s2_a), w47a_rt_parse(s1_b)])
+  emit_topic_refresh(sess, "session")
+  emit_topic_refresh(sess, "sessions")
+  let _ = drain_and_emit(sess)
+  w47a_rt_must(rtc_frames().length() == 0, "no typed bus markers when disabled (refresh)")
+  let off_text = emitted_text()
+  w47a_rt_must(emitted("{\"id\":473,\"delta\":[") >= 1 && emitted("\"Alpha v2\"") >= 1, "off-bus session refresh delta: " + off_text)
+  w47a_rt_must(emitted("{\"id\":474,\"delta\":[") >= 1 && emitted("\"key\":[\"key\"]") >= 1 && emitted("\"patch\":\"s-1\"") >= 1 && emitted("\"move\":\"s-2\"") >= 1, "off-bus keyed sessions refresh delta must contain key op: " + off_text)
+
+  // 3. Historical protocol topics `jobs` / `link` / `thread` stay `Waiting` on real RuntimeSession.
+  unsafe { pion_rt_test_emitted_clear() }
+  pf_send("{\"id\":475,\"subscribe\":{\"topic\":\"jobs\",\"station\":\"" + st + "\"}}")
+  pf_send("{\"id\":476,\"subscribe\":{\"topic\":\"link\",\"station\":\"" + st + "\"}}")
+  pf_send("{\"id\":477,\"subscribe\":{\"topic\":\"thread\",\"station\":\"" + st + "\",\"thread\":42}}")
+  let _ = drain_and_emit(sess)
+  w47a_rt_must(emitted("{\"id\":475,\"waiting\":true") >= 1, "jobs must stay waiting: " + emitted_text())
+  w47a_rt_must(emitted("{\"id\":476,\"waiting\":true") >= 1, "link must stay waiting: " + emitted_text())
+  w47a_rt_must(emitted("{\"id\":477,\"waiting\":true") >= 1, "thread must stay waiting: " + emitted_text())
+
+  core_bus::disable()
+  w47a_rt_must(core_bus::active_gen() == 0, "bus must remain disabled at test end")
+  set_current_session(None)
+  w47a_rt_must(current_session().is_none(), "current_session must be cleared at test end")
+}

@@ -149,23 +149,24 @@ fn flush_temp(w : World, f : fs::File, data : Bytes, mode : Int, sync : Bool) ->
   fs::close(w, f).is_ok() && ok
 }
 
-// Match station_ops::rename_retrying. ResourceBusy also covers unrelated
-// device and pipe errors, so only retry sharing and lock violations.
+// fs::rename can keep the Windows code but classify a directory conflict as
+// permanent. Only sharing and lock violations count among ResourceBusy errors.
+fn windows_rename_lock(e : ioerr::IoError) -> Bool {
+  e.kind == ioerr::ErrorKind::PermissionDenied || (e.kind == ioerr::ErrorKind::ResourceBusy && (e.code == 32 || e.code == 33))
+}
+
 fn rename_retrying(
   windows : Bool,
   op : () -> Result[Unit, ioerr::IoError],
   wait : (Int) -> Unit,
+  delays : Array[Int] = [20, 40, 80, 160],
 ) -> Result[Unit, ioerr::IoError] {
   let mut result = op()
   if !windows || result.is_ok() { return result }
-  for ms in [20, 40, 80, 160] {
+  for ms in delays {
     match result {
       Ok(_) => return result
-      Err(e) => {
-        if e.kind != ioerr::ErrorKind::PermissionDenied && e.code != 32 && e.code != 33 {
-          return result
-        }
-      }
+      Err(e) => if !windows_rename_lock(e) { return result }
     }
     wait(ms)
     result = op()
@@ -173,9 +174,43 @@ fn rename_retrying(
   result
 }
 
+fn rename_dir_retrying(
+  windows : Bool,
+  op : () -> Result[Unit, ioerr::IoError],
+  wait : (Int) -> Unit,
+) -> Result[Unit, ioerr::IoError] {
+  rename_retrying(windows, op, wait, [20, 40, 80, 160, 320, 500])
+}
+
+fn format_io_error(e : ioerr::IoError) -> String {
+  let message = if e.message == "" { ioerr::kind_name(e.kind) } else { e.message }
+  if e.code == 0 { return message }
+  let code = "(os error " + e.code.to_string() + ")"
+  if message.contains(code) { message } else { message + " " + code }
+}
+
+fn rename_result(result : Result[Unit, ioerr::IoError]) -> Result[Unit, String] {
+  match result {
+    Ok(_) => Ok(())
+    Err(e) => Err(format_io_error(e))
+  }
+}
+
 fn replace_waiting(w : World, from : String, to : String) -> Result[Unit, ioerr::IoError] {
   // timer: wait only for transient Windows rename locks.
   rename_retrying(fs::is_windows(), fn() { fs::rename(w, from, to) }, fn(ms) { sleep_ms(w, ms) })
+}
+
+/// Synchronous callers use the same 300 ms backoff budget as atomic file writes.
+pub fn rename_waiting_err(from : String, to : String) -> Result[Unit, String] {
+  rename_result(replace_waiting(require_world(), from, to))
+}
+
+/// Workers can wait longer for a Windows child process to release its directory.
+pub fn rename_dir_waiting_err(from : String, to : String) -> Result[Unit, String] {
+  let w = require_world()
+  // timer: wait only for transient Windows directory locks.
+  rename_result(rename_dir_retrying(fs::is_windows(), fn() { fs::rename(w, from, to) }, fn(ms) { sleep_ms(w, ms) }))
 }
 
 fn finish_temp(w : World, tmp : String, published : Bool) -> Bool {

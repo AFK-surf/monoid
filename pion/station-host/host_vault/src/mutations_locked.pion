@@ -93,7 +93,7 @@ pub fn VaultActor::settle_locked_save(
                 let sign_key = field(base_codec::json_get(g, "sig").unwrap_or(base_codec::json_null()), "key")
                 match member_signer_of(lock, members, sign_key, viewer=Some(viewer_sub), device=caller_device) {
                   Some((signer, device)) => {
-                    let lease = Lease::{
+                    let lease = Lease::{ droppass: checked.droppass,
                       signer: signer,
                       device: device,
                       sign_key: sign_key,

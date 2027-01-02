@@ -1,0 +1,124 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "sfbase"
+
+// What an agent's trail says (agent_trail_node): the step it is at, which of its card's lines is that step, so where it is
+// in its history, and what it did before it.
+
+///|
+/// A card's line: its key (its entry in its history, "now" where it is in none yet), its words; `at`: marked as the step
+/// the card says.
+fn trail_line(key : String, text : String, at? : Bool) -> core_bus::TypedCardLine {
+  core_bus::TypedCardLine::{ key: key, text: text, now: if at == Some(true) { Some(true) } else { Option::None } }
+}
+
+///|
+/// A card that says the step `now`, its latest lines `latest`, the oldest first.
+fn trail_card(now : Option[core_bus::TypedActivityNow], latest : Array[core_bus::TypedCardLine]) -> core_bus::TypedAgentCardView {
+  core_bus::TypedAgentCardView::{ ..core_bus::TypedAgentCardView::empty(), now: now, latest: core_bus::Rows::of(latest) }
+}
+
+///|
+/// A step of an agent, its key and its words.
+fn trail_at(key : String, text : String) -> core_bus::TypedActivityNow {
+  core_bus::TypedActivityNow::{ key: key, text: text, mono: Option::None, important: Option::None, since: Option::None, last_progress_at: Option::None, last_progress_clock: Option::None }
+}
+
+///|
+/// What `t` says: its step's words, its entry, the entries of what was before it.
+fn trail_repr(t : TrailSaid) -> String {
+  let step = match t.step { Some(n) => n.text; Option::None => "no step" }
+  let entry = match t.entry { Some(e) => "\{e}"; Option::None => "?" }
+  "\{step} \{entry} after \{collections::arr_map(t.before, fn(l) { l.key }).join(", ")}"
+}
+
+///|
+test "an agent's trail: the line its card marks is its step, at that line's place in its history, whatever reads the same beside it; where the card is of another step, that one is over and no place is said" {
+  let (read, test_, other) = ("读取 output.txt", "运行 pionc test --release", "编辑 src/ui/list.mbt")
+  let (think, a, b, c, d) = (trail_at("think", "思考中"), trail_at("a", test_), trail_at("b", test_), trail_at("c", other), trail_at("d", test_))
+  for it in [
+    ("at its latest line", Some(b), trail_card(Some(b), [trail_line("1", read), trail_line("2", other), trail_line("4", test_, at=true)]), "运行 pionc test --release 4 after 2, 1"),
+    ("at no call", Some(think), trail_card(Some(think), [trail_line("1", read), trail_line("2", test_), trail_line("now", "思考中", at=true)]), "思考中 ? after 2, 1"),
+    ("at a call in no history yet", Some(c), trail_card(Some(c), [trail_line("1", read), trail_line("2", test_), trail_line("now", other, at=true)]), "编辑 src/ui/list.mbt ? after 2, 1"),
+    ("calls that read the same made at once, the later ones over first", Some(a), trail_card(Some(a), [trail_line("3", test_), trail_line("4", test_), trail_line("2", test_, at=true)]), "运行 pionc test --release 2 after 4, 3"),
+    ("the same command run again", Some(d), trail_card(Some(d), [trail_line("2", test_), trail_line("3", test_, at=true)]), "运行 pionc test --release 3 after 2"),
+    ("a card kept from the step before", Some(d), trail_card(Some(c), [trail_line("1", read), trail_line("2", other, at=true)]), "运行 pionc test --release ? after 2, 1"),
+    ("a card kept from a step that read the same", Some(d), trail_card(Some(b), [trail_line("1", read), trail_line("2", test_, at=true)]), "运行 pionc test --release ? after 2, 1"),
+    ("a card kept from when it was at no call", Some(d), trail_card(Some(think), [trail_line("1", read), trail_line("2", other), trail_line("now", "思考中", at=true)]), "运行 pionc test --release ? after 2, 1"),
+    ("a card kept from its rest, its last line the step itself by now", Some(b), trail_card(Option::None, [trail_line("1", read), trail_line("2", other), trail_line("3", test_)]), "运行 pionc test --release ? after 2, 1"),
+    ("a card kept from its rest, none of its lines the step", Some(c), trail_card(Option::None, [trail_line("1", read), trail_line("2", read), trail_line("3", test_)]), "编辑 src/ui/list.mbt ? after 3, 2"),
+    ("at rest", Option::None, trail_card(Option::None, [trail_line("1", read), trail_line("2", other), trail_line("3", test_)]), "no step ? after 3, 2, 1"),
+    ("it waits, its card at the call it waits on", Option::None, trail_card(Some(b), [trail_line("1", read), trail_line("2", test_, at=true)]), "no step ? after 2, 1"),
+    ("it waits, its card at no call", Option::None, trail_card(Some(think), [trail_line("1", read), trail_line("2", test_), trail_line("now", "思考中", at=true)]), "no step ? after 2, 1"),
+    ("nothing told", Option::None, trail_card(Option::None, []), "no step ? after "),
+  ] {
+    let (what, step, card, wanted) = it
+    let said = trail_repr(trail_said(step, card))
+    if said != wanted { panic("\{what}: \{said}, not \{wanted}") }
+  }
+}
+
+///|
+test "an agent's step is its card's, of one moment with the lines; its chat's line's (`live`) while the card has none to say or is not the core's answer; none where it waits, watches, is at rest or its station is down" {
+  let (its, told) = (trail_at("b", "运行 pionc test --release"), trail_at("a", "读取 output.txt"))
+  let agent = fn(status : String, lead : String, more : Array[(String, codec::Json)]) {
+    let session = settings::obj([("key", settings::str("k")), ("statusLead", settings::str(lead))])
+    sfbase::chat_agent_raw_from_topic(Some(settings::obj([("agents", codec::Json::Array([settings::obj(collections::arr_concat([("status", settings::str(status)), ("session", session)], more))]))])), "k")
+  }
+  let waits = settings::obj([("since", codec::Json::Number(1000.0, Option::None))])
+  let works = fn() { agent("running", "", []) }
+  // (what its card says: the topic as it stands; the version below 0 where it is kept from when it was last shown)
+  let card = fn(now : Option[core_bus::TypedActivityNow], version : Int) {
+    let said = match now { Some(n) => [("now", settings::obj([("key", settings::str(n.key)), ("text", settings::str(n.text))]))]; Option::None => [] }
+    sfbase::TopicState::{ value: Some(settings::obj(said)), error: Option::None, version: version, waiting: false }
+  }
+  let unread = sfbase::TopicState::{ value: Option::None, error: Option::None, version: 0, waiting: true }
+  for it in [
+    ("both told", works(), false, Some(told), card(Some(its), 1), Some(its)),
+    ("its card alone told", works(), false, Option::None, card(Some(its), 1), Some(its)),
+    ("its card not read yet", works(), false, Some(told), unread, Some(told)),
+    ("its card kept from when it was last shown", works(), false, Some(told), card(Some(its), -3), Some(told)),
+    ("its card at none yet", works(), false, Some(told), card(Option::None, 1), Some(told)),
+    ("its card's step with no words", works(), false, Some(told), card(Some(trail_at("b", "")), 1), Some(told)),
+    ("nothing told yet", works(), false, Option::None, unread, Option::None),
+    ("a kept card alone", works(), false, Option::None, card(Some(its), -3), Option::None),
+    ("its station down", works(), true, Some(told), card(Some(its), 1), Option::None),
+    ("waiting on a person", agent("running", "", [("wait", waits)]), false, Some(told), card(Some(its), 1), Option::None),
+    ("queued at its account's cap", agent("running", "wait", []), false, Some(told), card(Some(its), 1), Option::None),
+    ("keeping watch", agent("running", "watch", []), false, Some(told), card(Some(its), 1), Option::None),
+    ("at rest", agent("final", "", []), false, Some(told), card(Some(its), 1), Option::None),
+    ("no agent told yet", Option::None, false, Some(told), card(Some(its), 1), Option::None),
+  ] {
+    let (what, a, offline, live, said, wanted) = it
+    let got = trail_step(a, offline, fn() { collections::opt_map(live, fn(n) { core_bus::TypedLiveView::{ activity: Some(core_bus::TypedActivity::{ now: n }) } }) }, fn() { said })
+    if got != wanted { panic("\{what}: at \{match got { Some(n) => n.text; Option::None => "no step" }}") }
+  }
+}
+
+///|
+test "an agent's trail as its steps go on: while a step has its turn still, all that is said is that step's, as it was; the next one's whole at its own turn, none of them lost" {
+  let (a, b, c) = (trail_at("a", "读取 output.txt"), trail_at("b", "运行 pionc test --release"), trail_at("c", "编辑 src/ui/list.mbt"))
+  // (its card at a step: what was before it, then the step itself, marked; at rest, all of them over)
+  let card = fn(now : Option[core_bus::TypedActivityNow], entries : Array[(String, core_bus::TypedActivityNow)]) {
+    trail_card(now, collections::arr_mapi(entries, fn(i, e) { trail_line(e.0, e.1.text, at=now is Some(_) && i == entries.length() - 1) }))
+  }
+  let said = fn(all : Array[TrailSaid]) { collections::arr_map(all, trail_repr).join(" | ") }
+  let mut turns : Array[TrailSaid] = []
+  for it in [
+    // (the step said, its card, whose turn it is, what is left to show)
+    (Some(a), card(Some(a), [("1", a)]), "a", "读取 output.txt 1 after "),
+    (Some(b), card(Some(b), [("1", a), ("2", b)]), "a", "读取 output.txt 1 after  | 运行 pionc test --release 2 after 1"),
+    (Some(c), card(Some(c), [("1", a), ("2", b), ("3", c)]), "a", "读取 output.txt 1 after  | 运行 pionc test --release 2 after 1 | 编辑 src/ui/list.mbt 3 after 2, 1"),
+    (Some(c), card(Some(c), [("1", a), ("2", b), ("3", c)]), "b", "运行 pionc test --release 2 after 1 | 编辑 src/ui/list.mbt 3 after 2, 1"),
+    (Some(c), card(Some(c), [("1", a), ("2", b), ("3", c)]), "c", "编辑 src/ui/list.mbt 3 after 2, 1"),
+    // (at rest at once, whoever's turn it is; at work again, from there)
+    (Option::None, card(Option::None, [("1", a), ("2", b), ("3", c)]), "c", "no step ? after 3, 2, 1"),
+    (Some(a), card(Some(a), [("2", b), ("3", c), ("4", a)]), "c", "读取 output.txt 4 after 3, 2"),
+  ] {
+    let (now, its, turn, wanted) = it
+    turns = trail_turns(turns, trail_said(now, its), turn)
+    if said(turns) != wanted { panic("\{said(turns)}, not \{wanted}") }
+  }
+}

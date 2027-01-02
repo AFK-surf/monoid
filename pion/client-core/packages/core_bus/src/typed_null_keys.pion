@@ -1,0 +1,218 @@
+// Shared helpers for `core_bus` typed views that distinguish omitted keys from explicit `null`
+// via canonically sorted `null_keys`, resolve duplicate keys last-wins, and preserve exact numbers.
+
+import "json"
+
+/// Insert `k` into `null_keys` keeping lexicographical ascending order and no duplicates.
+pub fn cb_mark_null_sorted(null_keys : Array[String], k : String) -> Unit {
+  let mut i = 0
+  while i < null_keys.length() {
+    let cur = null_keys[i]
+    if cur == k {
+      return
+    }
+    if cur > k {
+      null_keys.insert(i, k)
+      return
+    }
+    i += 1
+  }
+  null_keys.push(k)
+}
+
+/// Remove `k` from `null_keys` if present (used when a duplicate non-null key overrides an earlier `null`).
+pub fn cb_clear_null(null_keys : Array[String], k : String) -> Unit {
+  let mut i = 0
+  while i < null_keys.length() {
+    if null_keys[i] == k {
+      let _ = null_keys.remove(i)
+    } else {
+      i += 1
+    }
+  }
+}
+
+/// Return true if `k` is marked as explicitly `null` in `null_keys`.
+pub fn cb_has_null(null_keys : Rows[String], k : String) -> Bool {
+  for x in null_keys.items {
+    if x == k {
+      return true
+    }
+  }
+  false
+}
+
+/// Insert or replace `k` in `fields` keeping lexicographical ascending key order (last-wins on duplicates).
+pub fn cb_upsert_field_sorted(fields : Array[TypedBusField], k : String, v : BusJson) -> Unit {
+  let mut i = 0
+  while i < fields.length() {
+    let cur = fields[i].key
+    if cur == k {
+      fields[i] = TypedBusField::{ key: k, value: v }
+      return
+    }
+    if cur > k {
+      fields.insert(i, TypedBusField::{ key: k, value: v })
+      return
+    }
+    i += 1
+  }
+  fields.push(TypedBusField::{ key: k, value: v })
+}
+
+/// Return `b` with canonical number token text filled in when `repr` is empty (so native producers match `FromJson`).
+pub fn cb_norm_bus_json(b : BusJson) -> BusJson {
+  match b {
+    BusJson::Num(d, repr) => if repr.length() > 0 { b } else { BusJson::Num(d, sr_num_repr(d, repr)) }
+    BusJson::Arr(xs) => {
+      let mut changed = false
+      let out : Array[BusJson] = Array::with_capacity(xs.length())
+      for x in xs {
+        let nx = cb_norm_bus_json(x)
+        if !physical_equal(nx, x) {
+          changed = true
+        }
+        out.push(nx)
+      }
+      if changed { BusJson::Arr(out.take_imm()) } else { b }
+    }
+    BusJson::Obj(fs) => {
+      let mut changed = false
+      let out : Array[(String, BusJson)] = Array::with_capacity(fs.length())
+      for f in fs {
+        let nv = cb_norm_bus_json(f.1)
+        if !physical_equal(nv, f.1) {
+          changed = true
+        }
+        out.push((f.0, nv))
+      }
+      if changed { BusJson::Obj(out.take_imm()) } else { b }
+    }
+    _ => b
+  }
+}
+
+/// Recursively check that all `BusJson::Num` values inside `b` are finite.
+pub fn cb_bus_json_finite(b : BusJson) -> Bool {
+  match b {
+    BusJson::Num(d, _) => d.is_finite()
+    BusJson::Arr(xs) => {
+      for x in xs {
+        if !cb_bus_json_finite(x) {
+          return false
+        }
+      }
+      true
+    }
+    BusJson::Obj(fs) => {
+      for f in fs {
+        if !cb_bus_json_finite(f.1) {
+          return false
+        }
+      }
+      true
+    }
+    _ => true
+  }
+}
+
+fn cb_nk_sep(sb : StringBuilder, first : Bool) -> Bool {
+  if !first {
+    sb.write_char(',')
+  }
+  false
+}
+
+fn cb_nk_null(sb : StringBuilder, first : Bool, k : String) -> Bool {
+  let f = cb_nk_sep(sb, first)
+  sb.write_char('"')
+  sb.write_string(k)
+  sb.write_string("\":null")
+  f
+}
+
+fn cb_write_opt_str_nk(sb : StringBuilder, first : Bool, k : String, v : Option[String], null_keys : Rows[String]) -> Bool {
+  match v {
+    Some(s) => {
+      let f = cb_nk_sep(sb, first)
+      sb.write_char('"')
+      sb.write_string(k)
+      sb.write_string("\":")
+      json::write_json_string(sb, s)
+      f
+    }
+    None => if cb_has_null(null_keys, k) { cb_nk_null(sb, first, k) } else { first }
+  }
+}
+
+fn cb_write_opt_bool_nk(sb : StringBuilder, first : Bool, k : String, v : Option[Bool], null_keys : Rows[String]) -> Bool {
+  match v {
+    Some(b) => {
+      let f = cb_nk_sep(sb, first)
+      sb.write_char('"')
+      sb.write_string(k)
+      sb.write_string(if b { "\":true" } else { "\":false" })
+      f
+    }
+    None => if cb_has_null(null_keys, k) { cb_nk_null(sb, first, k) } else { first }
+  }
+}
+
+fn cb_write_opt_i64_nk(sb : StringBuilder, first : Bool, k : String, v : Option[Int64], null_keys : Rows[String]) -> Bool {
+  match v {
+    Some(n) => {
+      let f = cb_nk_sep(sb, first)
+      sb.write_char('"')
+      sb.write_string(k)
+      sb.write_string("\":")
+      sb.write_string(n.to_string())
+      f
+    }
+    None => if cb_has_null(null_keys, k) { cb_nk_null(sb, first, k) } else { first }
+  }
+}
+
+fn cb_write_opt_rows_bj_nk(sb : StringBuilder, first : Bool, k : String, v : Option[Rows[BusJson]], null_keys : Rows[String]) -> Bool {
+  match v {
+    Some(rs) => {
+      let f = cb_nk_sep(sb, first)
+      sb.write_char('"')
+      sb.write_string(k)
+      sb.write_string("\":[")
+      for i in 0..<rs.items.length() {
+        if i > 0 {
+          sb.write_char(',')
+        }
+        rs.items[i].write_json(sb)
+      }
+      sb.write_char(']')
+      f
+    }
+    None => if cb_has_null(null_keys, k) { cb_nk_null(sb, first, k) } else { first }
+  }
+}
+
+fn cb_write_opt_bj_nk(sb : StringBuilder, first : Bool, k : String, v : Option[BusJson], null_keys : Rows[String]) -> Bool {
+  match v {
+    Some(b) => {
+      let f = cb_nk_sep(sb, first)
+      sb.write_char('"')
+      sb.write_string(k)
+      sb.write_string("\":")
+      b.write_json(sb)
+      f
+    }
+    None => if cb_has_null(null_keys, k) { cb_nk_null(sb, first, k) } else { first }
+  }
+}
+
+fn cb_write_extra_fields(sb : StringBuilder, first : Bool, fs : Rows[TypedBusField]) -> Bool {
+  let mut f = first
+  for x in fs.items {
+    f = cb_nk_sep(sb, f)
+    json::write_json_string(sb, x.key)
+    sb.write_char(':')
+    x.value.write_json(sb)
+  }
+  f
+}

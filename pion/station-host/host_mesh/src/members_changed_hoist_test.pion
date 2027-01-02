@@ -158,7 +158,7 @@ fn mch_plane(
     mesh_ops: MeshOps::new(),
     mesh_watch: None,
     rescue: RescueSide::new(),
-    membership_token: None, disk_writer: None,
+    membership_token: None, disk_writer: None, in_burst: false, presence_frame_dirty: false, presence_frame_dirty_secs: 0L,
     net: PeerTransport::new(),
     front: None,
     forwards: Forwards::new(),
@@ -405,7 +405,7 @@ test "members_changed hoist: lock.json reads stay constant O(workspaces) from N=
   }
 }
 
-test "members_changed hoist: personal_role caches person_chain and fold_person per distinct (pin, sub)" {
+test "members_changed hoist: personal_role caches signature verifies via CloudStore across doors and rejects invalid proofs" {
   let now = 1700004100L
   let owner_s = lp_seed(4501)
   let owner_pk = lp_pub_hex(owner_s)
@@ -436,36 +436,64 @@ test "members_changed hoist: personal_role caches person_chain and fold_person p
   let (h1, bind_a) = mch_bind_person_entry("w1", 1L, g_h, "alice", alice_pin, owner_s)
   let (h2, bind_b) = mch_bind_person_entry("w1", 2L, h1, "bob", bob_pin, bob_ws_s)
   let (_, bind_c) = mch_bind_person_entry("w1", 3L, h2, "carol", carol_pin, carol_ws_s)
-  let store = station_cloud::CloudStore::open("/p", FaultFs::new().as_fs())
+  let vf_calls = AtomicInt::new(0)
+  let counting_vf = fn(alg : String, key : Bytes, sig : Bytes, msg : Bytes) -> Bool {
+    let _ = vf_calls.fetch_add(1)
+    station_rules_bridge::raw_verify_sig(alg, key, sig, msg)
+  }
+  let store = station_cloud::CloudStore::open("/p", FaultFs::new().as_fs(), verify_fn=Some(counting_vf))
   match store.take_lock([g, bind_a, bind_b, bind_c], Some(now.to_double())) { Ok(_) => (); Err(e) => panic(e) }
   store.set_person_chains([(alice_pin, alice_chain), (bob_pin, bob_chain), (carol_pin, carol_chain)])
   let st = match store.locked(now.to_double()) { Some(l) => match l.state { Some(s) => s; None => panic("no state") }; None => panic("no lock") }
 
-  // 10 doors sharing 1 pin -> 1 person_chain + 1 fold_person (vs 10 + 10 uncached).
-  let rc1 = RecheckCache::new(store, mch_peer_id(1), now)
-  for i in 0..<10 {
+  // 10 doors sharing 1 pin -> 1st door verifies chain once + endpoint proof once (2 calls);
+  // next 9 doors with distinct endpoints verify only their own unique endpoint proof (+9 = 11 total, 0 chain re-verifies);
+  // re-checking the exact same 10 doors does 0 crypto verifications.
+  vf_calls.store(0)
+  let bob_doors : Array[Door] = []
+  let d0 = mch_person_door(10L, "bob", "w1", true, "owner", bob_s, bob_base, now + 1000L)
+  bob_doors.push(d0)
+  let v0 = match d0.viewer { Some(x) => x; None => panic("viewer") }
+  let kept0 = person_kept(Map::new())
+  match personal_role(store, st, v0, "owner", None, kept0, now) {
+    Ok(role) => debug_assert(role == "admin" && kept0.lock_id == Some(bob_base), "bob door 0 admitted and downgraded")
+    Err((why, _)) => panic("bob door 0 refused: " + why)
+  }
+  let after_first = vf_calls.load()
+  debug_assert(after_first == 2, "first door verifies chain + endpoint proof once, got " + after_first.to_string())
+  for i in 1..<10 {
     let d = mch_person_door((10 + i).to_int64(), "bob", "w1", true, "owner", bob_s, bob_base, now + 1000L)
+    bob_doors.push(d)
     let v = match d.viewer { Some(x) => x; None => panic("viewer") }
     let kept = person_kept(Map::new())
-    match personal_role(store, st, v, "owner", None, kept, now, cache=Some(rc1)) {
+    match personal_role(store, st, v, "owner", None, kept, now) {
       Ok(role) => debug_assert(role == "admin" && kept.lock_id == Some(bob_base), "bob door admitted and downgraded")
       Err((why, _)) => panic("bob door refused: " + why)
     }
   }
-  debug_assert(rc1.person_chain_calls == 1 && rc1.person_fold_calls == 1, "10 doors same pin: 1 chain + 1 fold, got " + rc1.person_chain_calls.to_string() + "/" + rc1.person_fold_calls.to_string())
+  debug_assert(vf_calls.load() == after_first + 9, "9 new distinct endpoints verify only their proof (0 chain re-verifies), got " + after_first.to_string() + " -> " + vf_calls.load().to_string())
+  let before_repeat = vf_calls.load()
+  for d in bob_doors {
+    let v = match d.viewer { Some(x) => x; None => panic("viewer") }
+    match personal_role(store, st, v, "owner", None, person_kept(Map::new()), now) {
+      Ok(role) => debug_assert(role == "admin", "repeat door admitted")
+      Err((why, _)) => panic("repeat door refused: " + why)
+    }
+  }
+  debug_assert(vf_calls.load() == before_repeat, "repeat pass on same 10 doors does 0 crypto verifies")
 
-  // 10 doors across 2 distinct pins -> 2 person_chain + 2 fold_person.
-  let rc2 = RecheckCache::new(store, mch_peer_id(1), now)
+  // 10 doors across 2 distinct pins -> carol verifies chain once + 5 unique proofs, bob does 0 verifies (warm cache).
+  let before_two = vf_calls.load()
   for i in 0..<10 {
     let is_b = i < 5
     let d = if is_b {
-      mch_person_door((30 + i).to_int64(), "bob", "w1", true, "owner", bob_s, bob_base, now + 1000L)
+      bob_doors[i]
     } else {
       mch_person_door((30 + i).to_int64(), "carol", "w1", true, "admin", carol_s, carol_base, now + 1000L)
     }
     let v = match d.viewer { Some(x) => x; None => panic("viewer") }
     let kept = person_kept(Map::new())
-    match personal_role(store, st, v, d.named, None, kept, now, cache=Some(rc2)) {
+    match personal_role(store, st, v, d.named, None, kept, now) {
       Ok(role) => {
         let want_role = if is_b { "admin" } else { "member" }
         let want_id = if is_b { bob_base } else { carol_base }
@@ -474,13 +502,14 @@ test "members_changed hoist: personal_role caches person_chain and fold_person p
       Err((why, _)) => panic("door refused: " + why)
     }
   }
-  debug_assert(rc2.person_chain_calls == 2 && rc2.person_fold_calls == 2, "10 doors 2 pins: 2 chain + 2 fold, got " + rc2.person_chain_calls.to_string() + "/" + rc2.person_fold_calls.to_string())
+  let after_two = vf_calls.load()
+  debug_assert(after_two - before_two == 6, "bob hit warm cache (0) and carol verified 1 chain + 5 proofs, got delta=" + (after_two - before_two).to_string())
 
   // Forged proof, wrong base, or missing membership in another workspace still rejected even with warm cache.
   let bad_proof_d = mch_person_door(99L, "bob", "w1", true, "owner", bob_s, bob_base, now + 1000L, valid_proof=false)
   let bad_v = match bad_proof_d.viewer { Some(x) => x; None => panic("viewer") }
-  debug_assert(personal_role(store, st, bad_v, "owner", None, person_kept(Map::new()), now, cache=Some(rc1)).is_err(), "forged proof refused with warm cache")
-  debug_assert(personal_role(store, st, Viewer::{ ..bad_v, lock_base: Some(alice_base), lock_proof: Some(mch_proof("w1", alice_s, bad_v.device)) }, "owner", None, person_kept(Map::new()), now, cache=Some(rc1)).is_err(), "wrong device base refused with warm cache")
+  debug_assert(personal_role(store, st, bad_v, "owner", None, person_kept(Map::new()), now).is_err(), "forged proof refused with warm cache")
+  debug_assert(personal_role(store, st, Viewer::{ ..bad_v, lock_base: Some(alice_base), lock_proof: Some(mch_proof("w1", alice_s, bad_v.device)) }, "owner", None, person_kept(Map::new()), now).is_err(), "wrong device base refused with warm cache")
 
   let g_other = lmh_genesis_with_keys(
     "w2",
@@ -493,10 +522,10 @@ test "members_changed hoist: personal_role caches person_chain and fold_person p
   let st_other = match lock::fold([g_other], None, mesh_lock_crypto()) { Ok(s) => s; Err(e) => panic(lock::error_msg(e)) }
   let bob_ok_d = mch_person_door(100L, "bob", "w1", true, "owner", bob_s, bob_base, now + 1000L)
   let bob_ok_v = match bob_ok_d.viewer { Some(x) => x; None => panic("viewer") }
-  debug_assert(admit_person_cached(st_other, Viewer::{ ..bob_ok_v, workspace: "w2" }, bob_chain, bob_pin, mesh_lock_crypto(), rc1).is_err(), "non-member refused even when (pin, sub) cached")
+  debug_assert(personal_role(store, st_other, Viewer::{ ..bob_ok_v, workspace: "w2" }, "owner", None, person_kept(Map::new()), now).is_err(), "non-member refused even when sig cache warm")
 
-  // Cross-workspace proof replay MUST be rejected even when (bob_pin, "bob") is warm in rc1;
-  // a fresh proof signed for w2 passes on the same warm cache without extra chain/fold calls.
+  // Cross-workspace proof replay MUST be rejected even with warm sig cache;
+  // a fresh proof signed for w2 passes and only verifies the new w2 proof once.
   let g_w2_bound = lmh_genesis_with_keys(
     "w2",
     [lrp_member_j("alice", "owner"), lrp_member_j("bob", "admin")],
@@ -509,23 +538,25 @@ test "members_changed hoist: personal_role caches person_chain and fold_person p
   let (_, bind_w2_b) = mch_bind_person_entry("w2", 1L, g_w2_h, "bob", bob_pin, bob_ws_s)
   let st_w2 = match lock::fold([g_w2_bound, bind_w2_b], None, mesh_lock_crypto()) { Ok(s) => s; Err(e) => panic(lock::error_msg(e)) }
   let replayed_w2_v = Viewer::{ ..bob_ok_v, workspace: "w2", home: false }
-  debug_assert(personal_role(store, st_w2, replayed_w2_v, "owner", None, person_kept(Map::new()), now, cache=Some(rc1)).is_err(), "w1 proof replayed on bound w2 must be refused even with warm cache")
+  debug_assert(personal_role(store, st_w2, replayed_w2_v, "owner", None, person_kept(Map::new()), now).is_err(), "w1 proof replayed on bound w2 must be refused even with warm cache")
+  let before_w2 = vf_calls.load()
   let valid_w2_v = Viewer::{ ..replayed_w2_v, lock_proof: Some(mch_proof("w2", bob_s, replayed_w2_v.device)) }
-  debug_assert(personal_role(store, st_w2, valid_w2_v, "owner", None, person_kept(Map::new()), now, cache=Some(rc1)) is Ok("admin"), "valid w2 proof accepted on warm cache")
-  debug_assert(rc1.person_chain_calls == 1 && rc1.person_fold_calls == 1, "cross-workspace proof checks reused warm cache: " + rc1.person_chain_calls.to_string() + "/" + rc1.person_fold_calls.to_string())
+  debug_assert(personal_role(store, st_w2, valid_w2_v, "owner", None, person_kept(Map::new()), now) is Ok("admin"), "valid w2 proof accepted on warm cache")
+  debug_assert(vf_calls.load() - before_w2 == 1, "only new w2 endpoint proof verified: delta=" + (vf_calls.load() - before_w2).to_string())
 
-  // Quarantine MUST reject even while store still holds valid bob_chain and rc1 is warm (fails if held.is_none() guard is removed).
+  // Quarantine MUST reject even while store still holds valid bob_chain and cache is warm.
   let q_warm : Map[String, Array[form::Json]] = Map::new()
   q_warm.set(bob_pin, bob_chain)
-  debug_assert(personal_role(store, st, bob_ok_v, "owner", None, person_kept(q_warm), now, cache=Some(rc1)).is_err(), "quarantined pin refused even with valid chain and warm cache")
+  debug_assert(personal_role(store, st, bob_ok_v, "owner", None, person_kept(q_warm), now).is_err(), "quarantined pin refused even with valid chain and warm cache")
 
-  // Retired personal lock MUST be refused and reuse cached chain/fold across doors.
+  // Retired personal lock MUST be refused and reuse cached sig verifications across doors.
   let (_, e_ret) = mch_sign_form("person:bob", 1L, Some(bob_pin), "chain.retire", "{\"by\":\"device\"}", bob_s)
   store.set_person_chains([(bob_pin, [bob_chain[0], e_ret])])
-  let rc_ret = RecheckCache::new(store, mch_peer_id(1), now)
-  debug_assert(personal_role(store, st, bob_ok_v, "owner", None, person_kept(Map::new()), now, cache=Some(rc_ret)).is_err(), "retired personal lock refused (door 1)")
-  debug_assert(personal_role(store, st, bob_ok_v, "owner", None, person_kept(Map::new()), now, cache=Some(rc_ret)).is_err(), "retired personal lock refused (door 2)")
-  debug_assert(rc_ret.person_chain_calls == 1 && rc_ret.person_fold_calls == 1, "retired personal lock cached 1/1")
+  vf_calls.store(0)
+  debug_assert(personal_role(store, st, bob_ok_v, "owner", None, person_kept(Map::new()), now).is_err(), "retired personal lock refused (door 1)")
+  let ret_first = vf_calls.load()
+  debug_assert(personal_role(store, st, bob_ok_v, "owner", None, person_kept(Map::new()), now).is_err(), "retired personal lock refused (door 2)")
+  debug_assert(vf_calls.load() == ret_first, "retired personal lock cached with 0 repeat verifies")
 
   // device.remove and missing chain close personal-lock doors immediately.
   let (bob_key, _) = device_of(bob_s)
@@ -533,12 +564,10 @@ test "members_changed hoist: personal_role caches person_chain and fold_person p
   let (h_add, e_add) = mch_sign_form("person:bob", 1L, Some(bob_pin), "device", "{\"key\":\"" + k2 + "\",\"id\":\"" + b2 + "\",\"label\":\"Backup\"}", bob_s)
   let (_, e_rm) = mch_sign_form("person:bob", 2L, Some(h_add), "device.remove", "{\"key\":\"" + bob_key + "\"}", alice_s)
   store.set_person_chains([(bob_pin, [bob_chain[0], e_add, e_rm])])
-  let rc_rm = RecheckCache::new(store, mch_peer_id(1), now)
-  debug_assert(personal_role(store, st, bob_ok_v, "owner", None, person_kept(Map::new()), now, cache=Some(rc_rm)).is_err(), "removed device refused")
+  debug_assert(personal_role(store, st, bob_ok_v, "owner", None, person_kept(Map::new()), now).is_err(), "removed device refused")
 
   store.set_person_chains([])
-  let rc_miss = RecheckCache::new(store, mch_peer_id(1), now)
-  debug_assert(personal_role(store, st, bob_ok_v, "owner", None, person_kept(Map::new()), now, cache=Some(rc_miss)).is_err(), "missing personal chain refused")
+  debug_assert(personal_role(store, st, bob_ok_v, "owner", None, person_kept(Map::new()), now).is_err(), "missing personal chain refused")
   let _ = alice_pin
 }
 
@@ -555,14 +584,10 @@ test "members_changed hoist: eviction on roster removal, pending lock, removed_a
   let ctrls = [base_codec::json_obj([("id", base_codec::json_str(ctrl_id)), ("name", base_codec::json_str("ctrl")), ("workspace", base_codec::json_str("ws-ctrl"))])]
   let cws = [base_codec::json_obj([("workspace", base_codec::json_str("ws-c")), ("name", base_codec::json_str("C")), ("peers", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str(target_id)), ("name", base_codec::json_str("tgt"))])]))])]
   let (pe, _) = mch_plane(fs, mch_peer_id(1), [w1_peers[0]], w2_peers, rigs=rigs, inbound_ctrls=ctrls, controlled_ws=cws, locked=false, org_agent=true)
-  let rc_edge = RecheckCache::new(pe.client.store, mch_peer_id(1), now)
-  for cand in [w1_peers[0], rig_id, ctrl_id, target_id, outsider, removed_peer] {
-    let base = peer_known_in(pe.client.store, mch_peer_id(1), cand, now)
-    let cached = peer_known_in(pe.client.store, mch_peer_id(1), cand, now, cache=Some(rc_edge))
-    debug_assert(base == cached, "peer_known parity mismatch for " + cand)
-  }
-  debug_assert(rc_edge.peer_known(w1_peers[0]) && rc_edge.peer_known(rig_id) && rc_edge.peer_known(ctrl_id) && rc_edge.peer_known(target_id), "valid edge peers known")
-  debug_assert(!rc_edge.peer_known(outsider) && !rc_edge.peer_known(removed_peer), "outsider and removed peer not known")
+  pe.client.store.with_read_pass(now.to_double(), fn() -> Unit {
+    debug_assert(peer_known_in(pe.client.store, mch_peer_id(1), w1_peers[0], now) && peer_known_in(pe.client.store, mch_peer_id(1), rig_id, now) && peer_known_in(pe.client.store, mch_peer_id(1), ctrl_id, now) && peer_known_in(pe.client.store, mch_peer_id(1), target_id, now), "valid edge peers known")
+    debug_assert(!peer_known_in(pe.client.store, mch_peer_id(1), outsider, now) && !peer_known_in(pe.client.store, mch_peer_id(1), removed_peer, now), "outsider and removed peer not known")
+  })
 
   // Drop w1_peers[1] from home roster -> outbound pool conn, duplex, forward conn & call evicted.
   p.client.store.commit_home_roster(Some("w1"), Some(mch_peer_objs([w1_peers[0]])), None, (now + 1L).to_double())
@@ -634,40 +659,39 @@ test "members_changed hoist: short-circuit invariants and constant .off reads ac
   debug_assert(counts.w1_lock_reads.load() == 0 && counts.w2_lock_reads.load() == 0 && counts.w1_pending_exists.load() == 0 && counts.w2_pending_exists.load() == 0, "eligible_peer_http unknown-ws zero lock/pending reads")
   debug_assert(!p.client.store.joined_locks.contains("unknown-ws"), "unknown-ws not cached in joined_locks")
 
-  // P1-2: rigs_info_of on a restricted/rig workspace skips waiting_for_lock with cache=None.
+  // P1-2: rigs_info_of on a restricted/rig workspace skips waiting_for_lock.
   let (rig_p, rig_c) = mch_plane(FaultFs::new(), mch_peer_id(1), [w1_peers[0]], [], locked=false, is_rig=true)
   mch_reset(rig_c)
   let (radm, rwait) = rigs_info_of(rig_p.client.store, "w1", now)
   debug_assert(radm.length() == 0 && rwait.length() == 0, "rig workspace returns no child rigs")
   debug_assert(rig_c.w1_lock_reads.load() == 0 && rig_c.w1_pending_exists.load() == 0, "rigs_info_of short-circuits restricted ws before waiting_for_lock")
 
-  // P2-1a: rig_self_rigs_info on a non-rig full workspace skips ws_admitted and does not pollute caches.
-  let rc_nr = RecheckCache::new(p.client.store, mch_peer_id(1), now)
+  // P2-1a: rig_self_rigs_info on a non-rig full workspace skips workspace_admitted.
   let m_w1 = match p.client.store.membership("w1", now.to_double()) { Some(m) => m; None => panic("w1 membership") }
   mch_reset(counts)
-  let (sa, sw) = rig_self_rigs_info(p.client.store, m_w1, mch_peer_id(1), now, cache=Some(rc_nr))
+  let (sa, sw) = rig_self_rigs_info(p.client.store, m_w1, mch_peer_id(1), now)
   debug_assert(sa.length() == 0 && sw.length() == 0, "non-rig ws returns empty sibling rigs")
-  debug_assert(counts.w1_lock_reads.load() == 0 && !rc_nr.ws_waiting.contains("w1") && !rc_nr.rig_self_rigs.contains("w1"), "non-rig ws skips ws_admitted and cache write")
+  debug_assert(counts.w1_lock_reads.load() == 0, "non-rig ws skips workspace_admitted")
 
-  // P2-1b: outside_still with q.answer.is_some() and unreachable peer skips store.membership with cache=None.
+  // P2-1b: outside_still with q.answer.is_some() and unreachable peer skips store.membership.
   let q_out = exchange_for(mch_peer_id(888), "w2", Bytes::new(0), None, None, Some(Reply::{ queue: ReplyQueue::new(1), token: 1L, wake: 0L }), -1L, Read, 1000L)
   mch_reset(counts)
   debug_assert(!outside_still(p.client.store, Reaches::new(), q_out, now), "unreachable outside exchange rejected")
   debug_assert(counts.w2_pending_reads.load() == 0 && counts.w2_lock_reads.load() == 0, "outside_still short-circuits store.membership when !ok")
 
-  // P2-2: .off reads stay constant O(workspaces) from N=2 to N=12 with exact peer_known parity.
+  // P2-2: .off reads stay constant O(workspaces) from N=2 to N=12 under with_read_pass.
   let (po2, co2, peers2, now2) = mch_off_plane(2)
-  let rc_o2 = RecheckCache::new(po2.client.store, mch_peer_id(1), now2)
   mch_reset(co2)
-  for pid in peers2 { debug_assert(rc_o2.peer_known(pid), "off peer known (N=2)") }
-  debug_assert(!rc_o2.peer_known(mch_peer_id(999)), "non-off peer unknown (N=2)")
+  po2.client.store.with_read_pass(now2.to_double(), fn() -> Unit {
+    for pid in peers2 { debug_assert(peer_known_in(po2.client.store, mch_peer_id(1), pid, now2), "off peer known (N=2)") }
+    debug_assert(!peer_known_in(po2.client.store, mch_peer_id(1), mch_peer_id(999), now2), "non-off peer unknown (N=2)")
+  })
 
   let (po12, co12, peers12, now12) = mch_off_plane(12)
-  let rc_o12 = RecheckCache::new(po12.client.store, mch_peer_id(1), now12)
   mch_reset(co12)
-  for pid in peers12 { debug_assert(rc_o12.peer_known(pid), "off peer known (N=12)") }
-  debug_assert(!rc_o12.peer_known(mch_peer_id(999)), "non-off peer unknown (N=12)")
+  po12.client.store.with_read_pass(now12.to_double(), fn() -> Unit {
+    for pid in peers12 { debug_assert(peer_known_in(po12.client.store, mch_peer_id(1), pid, now12), "off peer known (N=12)") }
+    debug_assert(!peer_known_in(po12.client.store, mch_peer_id(1), mch_peer_id(999), now12), "non-off peer unknown (N=12)")
+  })
   debug_assert(co2.off_reads.load() == co12.off_reads.load() && co12.off_reads.load() == 2, "off_reads constant O(workspaces)=2 for N=2 vs N=12, got " + co2.off_reads.load().to_string() + "/" + co12.off_reads.load().to_string())
-  debug_assert(peer_known_in(po12.client.store, mch_peer_id(1), peers12[0], now12) == rc_o12.peer_known(peers12[0]), "off peer_known parity (present)")
-  debug_assert(peer_known_in(po12.client.store, mch_peer_id(1), mch_peer_id(999), now12) == rc_o12.peer_known(mch_peer_id(999)), "off peer_known parity (absent)")
 }

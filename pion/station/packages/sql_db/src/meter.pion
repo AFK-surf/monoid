@@ -63,6 +63,7 @@ fn Db::print_for(self : Db, sql : String) -> (sqlite_ffi::Print, Int) {
 
 /// A statement that never stepped (its prepare failed): the test's ceiling it armed let go of.
 fn Db::meter_abort(self : Db, began : Int64) -> Unit {
+  self.last_budget_preempted = false
   if began >= 0L && (began & 1L) == 1L {
     self.strict_armed = false
     let _ = self.raw.budget_disarm()
@@ -72,6 +73,7 @@ fn Db::meter_abort(self : Db, began : Int64) -> Unit {
 /// Before a statement steps: when it began (µs, twice it, plus 1 where it armed the test's ceiling: no struct made a
 /// statement), the test's ceiling armed where nothing else is; -1 with the meter off.
 fn Db::meter_start(self : Db) -> Int64 {
+  self.last_budget_preempted = false
   if sqlite_ffi::meter_off() {
     return -1L
   }
@@ -106,6 +108,7 @@ fn Db::meter_done(self : Db, kept : KeptStmt, began : Int64, rc : Int) -> Int {
   let ended = clock_monotonic_us()
   self.ended_us = ended
   let out = budget_stopped(rc, by)
+  self.last_budget_preempted = out
   if out && self.armed {
     self.sticky = true
   }
@@ -246,6 +249,9 @@ pub struct MeterTopSnapshot {
   pub top_by_steps : Array[String]
   pub top_by_steps_misses : Array[Int64]
   pub top_by_ms : Array[String]
+  pub total_us : Int64
+  pub total_steps : Int64
+  pub total_calls : Int64
 }
 
 struct MeterEntry {
@@ -307,21 +313,27 @@ fn meter_by_ms_before(a : MeterEntry, b : MeterEntry) -> Bool {
 /// and ranks all entries by `us` descending (tie-break: `steps` descending, `fp` ascending) for `top_by_ms`.
 pub fn meter_snapshot_from_json(json : String, most : Int = 8) -> MeterTopSnapshot {
   if most <= 0 {
-    return MeterTopSnapshot::{ top_by_steps: [], top_by_steps_misses: [], top_by_ms: [] }
+    return MeterTopSnapshot::{ top_by_steps: [], top_by_steps_misses: [], top_by_ms: [], total_us: 0L, total_steps: 0L, total_calls: 0L }
   }
-  let list = match base_codec::json_parse(json) {
-    base_codec::JsonParseResult::Ok(j) =>
-    match base_codec::json_get(j, "entries") {
-      Some(base_codec::Json::Arr(a)) => a
-      _ => []
+  let (list, o_us, o_st, o_ca) = match base_codec::json_parse(json) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let a = match base_codec::json_get(j, "entries") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+      let (u, s, c) = match base_codec::json_get(j, "other") { Some(o) => (meter_json_i64(o, "us"), meter_json_i64(o, "steps"), meter_json_i64(o, "calls")); None => (0L, 0L, 0L) }
+      (a, u, s, c)
     }
-    base_codec::JsonParseResult::Err(_) => []
+    base_codec::JsonParseResult::Err(_) => ([], 0L, 0L, 0L)
   }
   let top_by_steps : Array[String] = []
   let top_by_steps_misses : Array[Int64] = []
   let ms_entries : Array[MeterEntry] = []
+  let mut total_us = if o_us > 0L { o_us } else { 0L }
+  let mut total_steps = if o_st > 0L { o_st } else { 0L }
+  let mut total_calls = if o_ca > 0L { o_ca } else { 0L }
   for raw in list {
     let e = meter_entry_of_json(raw)
+    if e.us > 0L { total_us += e.us }
+    if e.steps > 0L { total_steps += e.steps }
+    if e.calls > 0L { total_calls += e.calls }
     if top_by_steps.length() < most {
       top_by_steps.push(format_meter_line(e))
       top_by_steps_misses.push(e.misses)
@@ -345,7 +357,7 @@ pub fn meter_snapshot_from_json(json : String, most : Int = 8) -> MeterTopSnapsh
   for e in ms_entries {
     top_by_ms.push(format_meter_ms_line(e))
   }
-  MeterTopSnapshot::{ top_by_steps, top_by_steps_misses, top_by_ms }
+  MeterTopSnapshot::{ top_by_steps, top_by_steps_misses, top_by_ms, total_us, total_steps, total_calls }
 }
 
 /// Drains `sqlite_ffi::take_meter_json()` once and returns both step-ranked and latency-ranked top entries with misses.

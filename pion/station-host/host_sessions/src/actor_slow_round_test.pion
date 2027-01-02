@@ -1,0 +1,152 @@
+// Zero-sleep deterministic unit tests for `ActorSlowRoundTimer`, `StartSteps::to_handover_steps`,
+// `wait_usage_cache_start_ready`, and `actor_card_tick` vault-repair deferral.
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn asr_attr_int(span : base_codec::Json, key : String) -> Option[Int64] {
+  let attrs = match base_codec::json_get(span, "attributes") { Some(Arr(xs)) => xs; _ => return None }
+  for a in attrs {
+    if base_codec::json_get(a, "key") is Some(Str(k)) && k == key {
+      match base_codec::json_get(a, "value") {
+        Some(v) => match base_codec::json_get(v, "intValue") {
+          Some(Str(s)) => return base_codec::parse_int64_str(s)
+          _ => ()
+        }
+        None => ()
+      }
+    }
+  }
+  None
+}
+
+fn asr_attr_str(span : base_codec::Json, key : String) -> Option[String] {
+  let attrs = match base_codec::json_get(span, "attributes") { Some(Arr(xs)) => xs; _ => return None }
+  for a in attrs {
+    if base_codec::json_get(a, "key") is Some(Str(k)) && k == key {
+      match base_codec::json_get(a, "value") {
+        Some(v) => match base_codec::json_get(v, "stringValue") {
+          Some(Str(s)) => return Some(s)
+          _ => ()
+        }
+        None => ()
+      }
+    }
+  }
+  None
+}
+
+test "actor_slow_round: silent below 1000ms, emits with top_sub and cooldown suppressed count" (w : World) {
+  station_sys::set_world(w)
+  let tr = host_mesh::Traces::new(true, tail_only=true, slow_ms=1000)
+  let timer = ActorSlowRoundTimer::new()
+
+  // Below threshold: stays silent and does not consume cooldown.
+  timer.begin_step(STEP_ROUND, 1000L)
+  timer.mark_sub(SUB_ARCHIVE, 1100L)
+  debug_assert(!timer.finish_and_emit(Some(tr), 1999L, 50000L, 1999L, true, true, false), "999ms silent")
+  debug_assert(tr.spans.length() == 0, "no span emitted below 1000ms")
+
+  // First slow round emits immediately with slowest sub-step and member counts.
+  timer.begin_step(STEP_MESH, 2000L)
+  timer.mark_sub(SUB_REMOTING_DRAIN, 2000L)
+  timer.mark_sub(SUB_MEMBERS_IN, 2050L)
+  timer.note_members(12, 4)
+  debug_assert(timer.finish_and_emit(Some(tr), 3200L, 51200L, 3200L, true, true, false), "1200ms emits")
+  debug_assert(tr.spans.length() == 1, "one span emitted")
+  debug_assert(asr_attr_str(tr.spans[0], "stillfail.step") == Some("mesh"), "step=mesh")
+  debug_assert(asr_attr_str(tr.spans[0], "stillfail.top_sub") == Some("members_in"), "top_sub=members_in")
+  debug_assert(asr_attr_int(tr.spans[0], "stillfail.top_sub_ms") == Some(1150L), "top_sub_ms=1150")
+  debug_assert(asr_attr_int(tr.spans[0], "stillfail.members_taken") == Some(12L), "members_taken=12")
+  debug_assert(asr_attr_int(tr.spans[0], "stillfail.members_rem") == Some(4L), "members_rem=4")
+  debug_assert(asr_attr_int(tr.spans[0], "stillfail.suppressed") == Some(0L), "suppressed=0")
+
+  // Two slow rounds inside 5s cooldown are suppressed.
+  timer.begin_step(STEP_REQUEST, 4000L)
+  timer.mark_request("PublishOverview", 4000L)
+  debug_assert(!timer.finish_and_emit(Some(tr), 5100L, 53100L, 5100L, true, true, false), "suppressed #1")
+  timer.begin_step(STEP_REQUEST, 6000L)
+  timer.mark_request("SecretCustomPII", 6000L)
+  debug_assert(!timer.finish_and_emit(Some(tr), 7200L, 55200L, 7200L, true, true, true), "suppressed #2")
+  debug_assert(tr.spans.length() == 1, "still 1 span during cooldown")
+
+  // After 5s cooldown (3200 + 5000 = 8200), emits with suppressed=2 and closed request enum.
+  timer.begin_step(STEP_REQUEST, 7200L)
+  timer.mark_request("UnlistedVariant:chat@secret", 7200L)
+  debug_assert(timer.finish_and_emit(Some(tr), 8200L, 56200L, 65000L, false, true, true), "emits after cooldown")
+  debug_assert(tr.spans.length() == 2, "two spans emitted")
+  debug_assert(asr_attr_int(tr.spans[1], "stillfail.suppressed") == Some(2L), "suppressed=2")
+  debug_assert(asr_attr_str(tr.spans[1], "stillfail.top_sub") == Some("Other"), "unknown request collapsed to Other")
+  let raw = base_codec::json_stringify(tr.spans[1])
+  debug_assert(!raw.contains("UnlistedVariant") && !raw.contains("chat@secret"), "no raw request string leaked")
+  tr.close()
+}
+
+test "start_steps: to_handover_steps exports start_pre_ms, recorded steps, and sub-step breakdowns" (w : World) {
+  station_sys::set_world(w)
+  let ss = StartSteps::new(ActorWatch::new(), start_pre_ms=15L)
+  ss.part("pre_attach", 0L, 3L); ss.part("attach_shell", 0L, 1L); ss.part("attach_db", 1L, 3L)
+  ss.part("pre_notices", 3L, 7L); ss.part("pre_jobs", 7L, 9L); ss.part("pre_remoting", 9L, 10L); ss.part("pre_schemas", 10L, 15L)
+  ss.next(SUB_START_OPEN, 100L); ss.next(SUB_START_RECOVER, 120L); ss.next(SUB_START_RUNNERS, 150L)
+  ss.next(SUB_START_TRANSCRIPTS, 190L); ss.next(SUB_START_ACCOUNTS, 200L); ss.next(SUB_START_TURNS, 260L)
+  ss.next(SUB_START_WAITS, 310L); ss.next(SUB_START_WORKERS, 330L)
+  ss.part("wrk_perms", 330L, 341L); ss.part("wrk_read_lane", 341L, 353L); ss.part("wrk_handoff", 353L, 370L); ss.part("wrk_connects", 370L, 400L)
+  ss.next(0, 400L)
+  let hs = ss.to_handover_steps()
+  debug_assert(hs.start_pre_ms == 15L && hs.pre_attach_ms == 3L && hs.attach_shell_ms == 1L && hs.attach_db_ms == 2L && hs.start_open_ms == 20L && hs.start_recover_ms == 30L && hs.start_runners_ms == 40L && hs.start_transcripts_ms == 10L && hs.start_accounts_ms == 60L && hs.start_turns_ms == 50L && hs.start_waits_ms == 20L && hs.start_workers_ms == 70L, "steps")
+  let tr = host_mesh::Traces::new(true, tail_only=true, slow_ms=1000)
+  let raw = host_mesh::build_handover_availability_payload(1700000000000L, true, false, false, "actor_serving", 1200L, actor_serving_ms=1200L, start_steps=Some(hs))
+  host_mesh::record_trace_payload(Some(tr), match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => panic("json") })
+  let sp = tr.spans[0]
+  for item in [("stillfail.pre_attach_ms", 3L), ("stillfail.attach_shell_ms", 1L), ("stillfail.attach_db_ms", 2L), ("stillfail.pre_notices_ms", 4L), ("stillfail.pre_jobs_ms", 2L), ("stillfail.pre_remoting_ms", 1L), ("stillfail.pre_schemas_ms", 5L), ("stillfail.wrk_perms_ms", 11L), ("stillfail.wrk_read_lane_ms", 12L), ("stillfail.wrk_handoff_ms", 17L), ("stillfail.wrk_connects_ms", 30L)] {
+    let (k, want) = item
+    debug_assert(asr_attr_int(sp, k) == Some(want), k)
+  }
+  tr.close()
+}
+
+test "usage_cache_gate: wait_usage_cache_start_ready respects None, ready, abort, and cancel" (w : World) {
+  let stop = host_runtime::CancelToken::new()
+  debug_assert(wait_usage_cache_start_ready(stop, None), "None proceeds")
+  let r1 = AtomicInt::new(1)
+  let d1 = host_runtime::CancelToken::new()
+  debug_assert(wait_usage_cache_start_ready(stop, Some((r1, d1))), "ready=1 proceeds")
+  let r2 = AtomicInt::new(2)
+  let d2 = host_runtime::CancelToken::new()
+  host_runtime::cancel(d2)
+  debug_assert(!wait_usage_cache_start_ready(stop, Some((r2, d2))), "ready=2 aborts")
+
+  let r3 = AtomicInt::new(0)
+  let d3 = host_runtime::CancelToken::new()
+  let out : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = out.send(wait_usage_cache_start_ready(stop, Some((r3, d3))))
+    })
+    r3.store(1)
+    host_runtime::cancel(d3)
+    debug_assert(match out.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "unblocks with true on ready=1")
+  })
+}
+
+test "actor_card_tick: allow_vault_repair=false defers vault repair while enabling card worker" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/sf-pr29-card-defer-" + clock_monotonic_us().to_string() + ".db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let worker = CardOutcomeWorker::new()
+  let stop = host_runtime::CancelToken::new()
+  let box = cbp_new_box()
+  worker.vault_repair_at = 1000L
+  let (ready_1, wait_1) = actor_card_tick(None, db, path, 5000L, true, true, worker, stop, box, allow_vault_repair=false)
+  debug_assert(ready_1 && worker.ready, "card worker enabled for live decisions")
+  debug_assert(worker.vault_repair_at == 1000L, "vault repair deferred while allow_vault_repair=false")
+  debug_assert(wait_1 > 0L, "wait_1 does not spin on deferred vault_repair_at")
+  let (_ready_2, _wait_2) = actor_card_tick(None, db, path, 5000L, true, true, worker, stop, box, allow_vault_repair=true)
+  debug_assert(worker.vault_repair_at == -1L, "vault repair runs once allow_vault_repair=true")
+  db.close()
+  let _ = station_sys::unlink(path)
+}

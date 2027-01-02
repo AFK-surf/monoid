@@ -50,6 +50,7 @@ fn XMesh::add_node(self : XMesh, name : String, station_id : String, home : Stri
   let x = XShares::{
     w: None, data: dir, plane: plane, box: box, answers: host_mesh::ReplyQueue::new(128), db: db, state: XState::new(), world: world,
     asks: Map::new(), trusts: Map::new(), next: 0L, round: false, outstanding: 0, again: false, pending: false, retry_at: -1L, retry_ms: XSHARE_RETRY_MS,
+    busy_pending: false, busy_retry_at: -1L, busy_retry_ms: XSHARE_BUSY_RETRY_MS,
     listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: host_shim::wall_ms(), lapse_at: -1L, sending: Map::new(), before: Map::new(), listed_now: Mutex::new(Map::new()), dirty: false,
     reach_dirty: true, reach_synced_shares_gen: -1, reach_synced_shares_ext: None, reach_synced_ws_gen: -1, prepared_shares_gen: -1, prepared_shares_ext: None, cached_shares: None, jobs: Channel::new(64),
   }
@@ -562,5 +563,112 @@ test "xshare deep parity: dual-workspace host routes session.read/session.file t
     Ok(_) => panic("cross-workspace session_history must fail")
   }
   let _ = host
+  m.close_all()
+}
+
+test "xshare: PEER_TRANSPORT_BUSY uses short bounded backoff (1s->15s), resets on recovery, and preserves 60s for non-busy errors" (w : World) {
+  station_sys::set_world(w)
+  let m = XMesh::new()
+  let a = m.add_node("a", "st-a", "w1", [("w1", "One", [("st-a", "A")])])
+  let b = m.add_node("b", "st-b", "w2", [("w2", "Two", [("st-b", "B")])])
+  let busy_reply = fn(unreached : Bool, stopped : Bool, stopping : Bool) -> host_mesh::PeerReply {
+    host_mesh::PeerReply::{ token: 1L, result: Err(host_mesh::PEER_TRANSPORT_BUSY), refused: false, unreached: unreached, stopped: stopped, stopping: stopping, no_bytes: false }
+  }
+  let net_err_reply = fn(unreached : Bool) -> host_mesh::PeerReply {
+    host_mesh::PeerReply::{ token: 2L, result: Err("connection timed out"), refused: false, unreached: unreached, stopped: false, stopping: false, no_bytes: false }
+  }
+  let ok_reply = host_mesh::PeerReply::{ token: 3L, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
+
+  // Helper to clear retry flags before each case.
+  let reset_retry = fn(x : XShares) -> Unit {
+    x.round = false
+    x.outstanding = 0
+    x.again = false
+    x.pending = false
+    x.retry_at = -1L
+    x.retry_ms = XSHARE_RETRY_MS
+    x.busy_pending = false
+    x.busy_retry_at = -1L
+    x.busy_retry_ms = XSHARE_BUSY_RETRY_MS
+  }
+
+  // 1. XTell busy sets busy_pending (not pending) and schedules 1s retry even when unreached=false.
+  let h = Hosted::{ version: 1L, hash: "h", told: Kept::new(), from: "w1", stale_from: Kept::new(), guests: Kept::new() }
+  h.told.set("w2/st-b", 1L)
+  a.x.state.hosted.set("c1", h)
+  reset_retry(a.x)
+  a.x.round = true
+  a.x.outstanding = 1
+  let t0 = a.x.now()
+  a.x.answered(XAsk::XTell("c1", "w2/st-b", None, ""), busy_reply(false, false, false))
+  debug_assert(a.x.busy_pending && !a.x.pending, "XTell busy sets busy_pending only")
+  debug_assert(a.x.retry_at < 0L && a.x.busy_retry_at >= t0 + 1000L && a.x.busy_retry_at < t0 + 5000L, "XTell busy schedules ~1s retry, not 60s")
+  debug_assert(a.x.busy_retry_ms == 2000L && a.x.retry_ms == XSHARE_RETRY_MS, "XTell busy doubles busy_retry_ms only")
+
+  // 2. XList busy with unreached=false retries instead of clearing borrowed chats.
+  let b_prev_world = b.x.world
+  b.x.world = XWorld::{ ..b_prev_world, current: false }
+  b.x.state.put_borrowed("w2", Borrowed::{ workspace: "w1", workspace_name: "One", station: "st-a", chat: "c1", title: "C1", link: "https://still.fail/o/w1/st-a/c1", write: false, version: 1L, as_ws: "w2" }, "w2")
+  reset_retry(b.x)
+  b.x.round = true
+  b.x.outstanding = 1
+  let t1 = b.x.now()
+  b.x.answered(XAsk::XList("w2/st-a/w1", 0), busy_reply(false, false, false))
+  debug_assert(b.x.busy_pending && !b.x.pending, "XList busy sets busy_pending only")
+  debug_assert(b.x.busy_retry_at >= t1 + 1000L && b.x.busy_retry_at < t1 + 5000L, "XList busy schedules ~1s retry")
+  debug_assert(b.x.state.borrowed_matches("st-a", "c1", "w2", Some("w1"), "w2").length() == 1, "XList busy must not drop borrowed chat")
+  b.x.world = b_prev_world
+
+  // 3. XRoster busy with unreached=false sets busy_pending (not pending) and schedules 1s retry.
+  reset_retry(b.x)
+  b.x.round = true
+  b.x.outstanding = 1
+  let t2 = b.x.now()
+  b.x.answered(XAsk::XRoster("w2/st-a/w1", "hash1"), busy_reply(false, false, false))
+  debug_assert(b.x.busy_pending && !b.x.pending, "XRoster busy sets busy_pending only")
+  debug_assert(b.x.busy_retry_at >= t2 + 1000L && b.x.busy_retry_at < t2 + 5000L, "XRoster busy schedules ~1s retry")
+
+  // 4. XTrusts busy sets busy_pending (not pending) and schedules 1s retry.
+  reset_retry(b.x)
+  b.x.round = true
+  b.x.outstanding = 1
+  b.x.trusts.set(77L, XTrust::{ as_ws: "w2", station: "st-a", from: "w1", left: 1, host: None, unavailable: false, busy: false, then: XThen::XListAfter("w2/st-a/w1", "w2", "st-a", "w1") })
+  let t3 = b.x.now()
+  b.x.answered(XAsk::XTrusts(77L), busy_reply(true, false, false))
+  debug_assert(b.x.busy_pending && !b.x.pending, "XTrusts busy sets busy_pending only")
+  debug_assert(b.x.busy_retry_at >= t3 + 1000L && b.x.busy_retry_at < t3 + 5000L, "XTrusts busy schedules ~1s retry")
+
+  // 5. Exponential backoff caps at 15s (1s -> 2s -> 4s -> 8s -> 15s -> 15s) and resets to 1s after recovery.
+  reset_retry(a.x)
+  let expected = [2000L, 4000L, 8000L, 15000L, 15000L, 15000L]
+  for i in 0..<expected.length() {
+    a.x.busy_pending = false
+    a.x.busy_retry_at = -1L
+    a.x.round = true
+    a.x.outstanding = 1
+    a.x.answered(XAsk::XTell("c1", "w2/st-b", None, ""), busy_reply(true, false, false))
+    debug_assert(a.x.busy_retry_ms == expected[i], "busy backoff step mismatch")
+  }
+  a.x.busy_pending = false
+  a.x.round = true
+  a.x.outstanding = 1
+  a.x.answered(XAsk::XTell("c1", "w2/st-b", Some(1L), ""), ok_reply)
+  debug_assert(!a.x.busy_pending && a.x.busy_retry_at < 0L && a.x.busy_retry_ms == XSHARE_BUSY_RETRY_MS, "busy backoff resets on recovery")
+
+  // 6. Non-busy failure still uses 60s XSHARE_RETRY_MS; stopped/stopping busy reply is treated as non-busy.
+  reset_retry(a.x)
+  a.x.round = true
+  a.x.outstanding = 1
+  let t4 = a.x.now()
+  a.x.answered(XAsk::XTell("c1", "w2/st-b", None, ""), net_err_reply(true))
+  debug_assert(a.x.pending && !a.x.busy_pending && a.x.retry_at >= t4 + 60000L && a.x.busy_retry_at < 0L, "non-busy failure keeps 60s retry")
+
+  reset_retry(a.x)
+  a.x.round = true
+  a.x.outstanding = 1
+  let t5 = a.x.now()
+  a.x.answered(XAsk::XTell("c1", "w2/st-b", None, ""), busy_reply(true, true, false))
+  debug_assert(a.x.pending && !a.x.busy_pending && a.x.retry_at >= t5 + 60000L && a.x.busy_retry_at < 0L, "stopped busy reply treated as non-busy")
+
   m.close_all()
 }

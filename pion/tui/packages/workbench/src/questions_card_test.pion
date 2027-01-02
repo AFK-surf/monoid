@@ -535,3 +535,25 @@ test "Step 3 P1: top-level card.quote and wrapped long card.context in chat_view
     }
   }
 }
+
+test "tui transcript renders unsupportedCardHint and card header for unknown card.type without inputCardHint" {
+  tui_words::set_lang(tui_words::Lang::En)
+  let ui = Workbench::new("cli")
+  ui.mode = Mode::Ready
+  ui.viewer = "lin@example.com"
+  ui.target = Some(ChatTarget::{ station: "team/maple", thread: 55L, session: "s-unk" })
+  let unk_raw =
+  "{\"seq\":55,\"thread\":55,\"authorKind\":\"agent\",\"author\":\"s-unk\",\"text\":\"Please review the matrix.\",\"card\":{\"type\":\"matrix\",\"title\":\"Deploy Matrix\",\"context\":\"Check region tiers.\"},\"decision\":{\"resolved\":false}}"
+  ui.chat = qct_json("{\"thread\":{\"id\":55},\"title\":\"Matrix Chat\",\"messages\":[" + unk_raw + "]}")
+  ui.rebuild_transcript(80)
+  let lines = StringBuilder::new()
+  for row in ui.transcript {
+    for sp in row.line.spans { lines.write_string(sp.text) }
+    lines.write_string("\n")
+  }
+  let rendered = lines.to_string()
+  qct_need(rendered.contains(tui_words::tr("tui.ui.chat.unsupportedCardHint")), "missing unsupportedCardHint: " + rendered)
+  qct_need(rendered.contains("Deploy Matrix"), "missing unknown card title: " + rendered)
+  qct_need(rendered.contains("Check region tiers."), "missing unknown card context: " + rendered)
+  qct_need(!rendered.contains(tui_words::tr("tui.ui.chat.inputCardHint")), "must not show inputCardHint for unknown card: " + rendered)
+}

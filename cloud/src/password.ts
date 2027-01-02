@@ -2,8 +2,7 @@
 // review signs in with, which cannot go through Google. Nobody signs up this way; any other email is refused.
 import { ulid } from "ulid";
 import { digest, readJson, reply, type Identity } from "./auth";
-import { consumeLoginRate } from "./login";
-import type { Env } from "./env";
+import type { EnvBase } from "./env";
 import { cloudProduct } from "./i18n.ts";
 
 type PasswordAccount = { email: string; password: string; name?: string };
@@ -11,7 +10,7 @@ type PasswordAccount = { email: string; password: string; name?: string };
 const refused = () => reply({ error: "invalid_credentials" }, 401);
 
 /** REVIEW_ACCOUNTS, a JSON list of {email, password, name?}; a malformed one lets nobody in. */
-export function passwordAccounts(env: Env): PasswordAccount[] {
+export function passwordAccounts(env: Pick<EnvBase, "REVIEW_ACCOUNTS">): PasswordAccount[] {
   try {
     const list: unknown = JSON.parse(env.REVIEW_ACCOUNTS ?? "[]");
     if (!Array.isArray(list)) return [];
@@ -30,8 +29,11 @@ export async function passwordIdentity(account: PasswordAccount): Promise<Identi
   return { sub: `pw-${(await digest(email)).slice(0, 32)}`, email, name: account.name ?? "", picture: "" };
 }
 
-/** POST /v1/auth/password {email, password, name}: the same tokens a Google sign-in's /v1/auth/token answers. */
-export async function passwordSignIn(env: Env, request: Request): Promise<Response> {
+/**
+ * POST /v1/auth/password {email, password, name}: the same tokens a Google sign-in's /v1/auth/token answers.
+ * `consumeRate` takes one try of the caller's sign-in budget (login-limiter.ts `consumeLoginRate`): false, refused as too many.
+ */
+export async function passwordSignIn(env: Pick<EnvBase, "REVIEW_ACCOUNTS" | "ACCOUNTS">, request: Request, consumeRate: (request: Request) => Promise<boolean>): Promise<Response> {
   let body: Record<string, unknown>;
   try {
     body = await readJson(request);
@@ -40,7 +42,7 @@ export async function passwordSignIn(env: Env, request: Request): Promise<Respon
   }
   if (typeof body.email !== "string" || typeof body.password !== "string" || body.password.length > 256 || (body.name !== undefined && (typeof body.name !== "string" || body.name.length > 80)))
     return reply({ error: "invalid_request" }, 400);
-  if (!(await consumeLoginRate(env, request))) return reply({ error: "rate_limited" }, 429, { "retry-after": "60" });
+  if (!(await consumeRate(request))) return reply({ error: "rate_limited" }, 429, { "retry-after": "60" });
   const email = body.email.trim().toLowerCase();
   const account = passwordAccounts(env).find((a) => a.email.trim().toLowerCase() === email);
   // Digests compared, as the admin token is: the time it takes says nothing of how much of the password was right.

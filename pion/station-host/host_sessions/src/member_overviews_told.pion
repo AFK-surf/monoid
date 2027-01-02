@@ -40,12 +40,13 @@ struct OverviewsTold {
   mut source : () -> String
   sources : OverviewSources
   segments : OverviewSegments
+  resume_cache : ResumeOverviewCache
 }
 
 // The clock the overviews are paced by: the wall's can be set back, and a deadline kept on it then waits for hours.
 fn overview_now() -> Int64 { clock_monotonic_us() / 1000L }
 
-fn OverviewsTold::new() -> OverviewsTold { OverviewsTold::{ gone_at: Map::new(), patch_rings: Map::new(), emails: Map::new(), seqs: Map::new(), oversized_told: Map::new(), told_at: 0L, due: -1L, rest_until: 0L, told_bytes: 0, cost: OverviewMade::new(AtomicInt::new(0)), source: fn() -> String { "" }, sources: OverviewSources::new(), segments: OverviewSegments::new() } }
+fn OverviewsTold::new() -> OverviewsTold { OverviewsTold::{ gone_at: Map::new(), patch_rings: Map::new(), emails: Map::new(), seqs: Map::new(), oversized_told: Map::new(), told_at: 0L, due: -1L, rest_until: 0L, told_bytes: 0, cost: OverviewMade::new(AtomicInt::new(0)), source: fn() -> String { "" }, sources: OverviewSources::new(), segments: OverviewSegments::new(), resume_cache: ResumeOverviewCache::new() } }
 
 // What a device was told of its overview kept, its bytes counted once (what it was told before taken off first).
 fn MemberEvents::set_told_overview(self : MemberEvents, key : String, payload : OverviewDoc) -> Unit {
@@ -81,11 +82,13 @@ fn MemberEvents::clear_told_overviews(self : MemberEvents) -> Unit {
 // A background change the overview shows (events.ts `overviewSoon`): told at once when quiet, a burst once after
 // `OVERVIEW_SOON_MS`.
 fn MemberEvents::overview_soon(self : MemberEvents) -> Unit {
+  self.overviews.resume_cache.invalidate()
   if self.clients.length() == 0 { return }
   self.overviews.soon(overview_now())
 }
 
 fn OverviewsTold::soon(self : OverviewsTold, now : Int64) -> Unit {
+  self.resume_cache.invalidate()
   let paced = if self.told_at > 0L { self.told_at + OVERVIEW_SOON_MS } else { 0L }
   let rested = self.rest_end(now)
   let at = if paced > rested { paced } else { rested }
@@ -100,10 +103,11 @@ let OVERVIEW_REST_TIMES : Int64 = 9L
 // When the rest is over: now where it is.
 fn OverviewsTold::rest_end(self : OverviewsTold, now : Int64) -> Int64 { if self.rest_until <= now { now } else { self.rest_until } }
 
-// Something the overview shows changed (`Request::PublishOverview`, a round's status writes): what no person did asks
-// here and never publishes itself, since making the overviews holds the actor. Told at once when quiet;
-// what is asked while the last one's rest runs is told once, as it ends. Asking again never puts it off.
+// Something the overview shows changed (`Request::PublishOverview`): what no person did asks here and never publishes
+// itself, since making the overviews holds the actor. Background round writes use `accounts_changed_background`.
+// Told at once when quiet; what is asked while the last one's rest runs is told once, as it ends. Asking again never puts it off.
 fn OverviewsTold::asked(self : OverviewsTold, now : Int64) -> Unit {
+  self.resume_cache.invalidate()
   let at = self.rest_end(now)
   if self.due < 0L || at < self.due { self.due = at }
 }
@@ -111,6 +115,7 @@ fn OverviewsTold::asked(self : OverviewsTold, now : Int64) -> Unit {
 // What a person did changed it (`Request::PersonChangedOverview`): told at once when quiet, and never held by the rest
 // longer than a burst of such changes is put together for. The rest is counted anew after it (`made`).
 fn OverviewsTold::person_asked(self : OverviewsTold, now : Int64) -> Unit {
+  self.resume_cache.invalidate()
   let rested = self.rest_end(now)
   let at = if rested - now > OVERVIEW_PERSON_MS { now + OVERVIEW_PERSON_MS } else { rested }
   if self.due < 0L || at < self.due { self.due = at }
@@ -125,6 +130,7 @@ fn OverviewsTold::made(self : OverviewsTold, now : Int64, took_ms : Int64) -> Un
 // A round can finish dozens of account checks together. Each answer goes back at once,
 // but all streams (including local ones) share one publication deadline. Never postpone it.
 fn OverviewsTold::accounts_changed(self : OverviewsTold, now : Int64) -> Unit {
+  self.resume_cache.invalidate()
   let at = now + OVERVIEW_PERSON_MS
   if self.due < 0L || at < self.due { self.due = at }
 }
@@ -133,6 +139,7 @@ fn OverviewsTold::accounts_changed(self : OverviewsTold, now : Int64) -> Unit {
 let OVERVIEW_ACCOUNTS_BG_MS : Int64 = 5000L
 
 fn OverviewsTold::accounts_changed_background(self : OverviewsTold, now : Int64) -> Unit {
+  self.resume_cache.invalidate()
   let soonest = now + OVERVIEW_ACCOUNTS_BG_MS
   let rested = self.rest_end(now)
   let min_at = if rested > soonest { rested } else { soonest }
@@ -239,18 +246,18 @@ fn MemberEvents::prune_stale_overviews(self : MemberEvents, now : Int64) -> Unit
   }
 }
 
-fn MemberEvents::seed_overview(self : MemberEvents, key : String, payload : String) -> Bool {
+fn MemberEvents::seed_overview_doc(self : MemberEvents, key : String, doc : OverviewDoc) -> Bool {
   for token in self.clients.keys() {
     let c = self.clients[token]
     if overview_key(c.ask.viewer, c.lang) == key {
       return match self.told_overviews.get(key) {
-        Some(before) => OverviewCompare::new(Some(events_now())).compare(before, OverviewDoc::read(payload)).equal
+        Some(before) => OverviewCompare::new(Some(events_now())).compare(before, doc).equal
         None => false
       }
     }
   }
   let n = self.log.seq_of(self.log.at()).unwrap_or(0L)
-  self.set_told_overview(key, OverviewDoc::read(payload))
+  self.set_told_overview(key, doc)
   self.overviews.seqs.set(key, n)
   self.reset_overview_patch_ring(key, n)
   true
@@ -318,9 +325,19 @@ fn MemberEvents::resume_patch(self : MemberEvents, key : String, since_n : Int64
 }
 
 // Full fallback preserves untouched profile timestamps, including on a legacy stream.
-fn MemberEvents::overview_on_resume(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : String, overview_of : (host_mesh::Viewer) -> Option[String], profile_patch~ : Bool = false, overview_resume_patch~ : Bool = false, overview_tag~ : Option[String] = None, headers~ : String = "{}", max_bytes~ : Option[Int] = None, overflow~ : Array[Bool] = []) -> Option[String] {
-  let payload = match overview_of(viewer) { Some(p) => p; None => return None }
-  let fresh = OverviewDoc::read(payload)
+fn MemberEvents::overview_on_resume_doc(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : String, overview_doc_of : (host_mesh::Viewer) -> Option[OverviewDoc], profile_patch~ : Bool = false, overview_resume_patch~ : Bool = false, overview_tag~ : Option[String] = None, headers~ : String = "{}", max_bytes~ : Option[Int] = None, overflow~ : Array[Bool] = []) -> Option[String] {
+  let fresh = match overview_doc_of(viewer) { Some(d) => d; None => return None }
+  let mut cached_payload : Option[String] = None
+  let fresh_text = fn() -> String {
+    match cached_payload {
+      Some(t) => t
+      None => {
+        let t = fresh.text()
+        cached_payload = Some(t)
+        t
+      }
+    }
+  }
   let key = overview_key(viewer, lang)
   let since_n = self.log.seq_of(since).unwrap_or(0L)
   let told_seq = self.overviews.seqs.get(key).unwrap_or(since_n)
@@ -330,9 +347,9 @@ fn MemberEvents::overview_on_resume(self : MemberEvents, viewer : host_mesh::Vie
     Some(before) => {
       if before.same(fresh) && !missed { return None }
       let diff = OverviewCompare::new(now).compare(before, fresh)
-      if diff.equal && (!missed || (overview_resume_patch && overview_tag_hit(viewer, headers, payload, overview_tag))) { return None }
+      if diff.equal && (!missed || (overview_resume_patch && overview_tag_hit(viewer, headers, fresh_text(), overview_tag))) { return None }
       if overview_resume_patch {
-        let (frame, too_large) = self.resume_patch(key, since_n, told_seq, diff, payload, profile_patch, max_bytes=max_bytes)
+        let (frame, too_large) = self.resume_patch(key, since_n, told_seq, diff, fresh_text(), profile_patch, max_bytes=max_bytes)
         if too_large { overflow.push(true); return None }
         if let Some(f) = frame { return Some(f) }
       }
@@ -340,14 +357,18 @@ fn MemberEvents::overview_on_resume(self : MemberEvents, viewer : host_mesh::Vie
     }
     None => (true, fresh)
   }
-  let est_bytes = ("id: " + self.log.at() + "0\nevent: overview\ndata: " + told.text() + "\n\n").to_bytes().length()
+  let told_text = match cached_payload {
+    Some(t) if told.same(fresh) => t
+    _ => told.text()
+  }
+  let est_bytes = ("id: " + self.log.at() + "0\nevent: overview\ndata: " + told_text + "\n\n").to_bytes().length()
   if exceeds_frame_budget(est_bytes, max_bytes) {
     overflow.push(true)
     return None
   }
   let n = self.log.next_seq()
   let id = self.log.run + "." + n.to_string()
-  let frame = "id: " + id + "\nevent: overview\ndata: " + told.text() + "\n\n"
+  let frame = "id: " + id + "\nevent: overview\ndata: " + told_text + "\n\n"
   self.set_told_overview(key, told)
   self.overviews.seqs.set(key, n)
   self.reset_overview_patch_ring(key, n)

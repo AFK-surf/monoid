@@ -23,10 +23,13 @@ let notice_show_for_ms : Int64 = 30000L
 /// (aligned with `PACE_KEEP_MS` = 60s; flushed immediately on app hide and `ClientCore::stop()`).
 pub let NOTICES_SAVE_COALESCE_MS : Int = 60000
 
-/// A notice `noticed` chose to show (`attend.ts` `#show`): it, and when.
+/// A notice `noticed` chose to show (`attend.ts` `#show`): it, and when; and what says that it is over once a page took it:
+/// the message its chat stands stopped by (`notify_about`), or how far that is read (`notify_took`), 0 for none.
 pub struct NotifyShown {
   pub notice : views::NoticeItemInput
   pub at : Int64
+  about : Int64
+  until : Int64
 }
 
 /// What the core holds of notices: what each workspace heard (`notices.ts`), what is shown now (`#show`), and where
@@ -34,6 +37,9 @@ pub struct NotifyShown {
 pub struct NoticesRun {
   heard : present::NoticesHeard
   pub show : Array[NotifyShown]
+  /// What a page of this desktop took to show under each tag, till it is taken off. (None elsewhere: a phone's or a browser's
+  /// pushes put what is newer under the same tag.)
+  given : Map[String, NotifyShown]
   windows : Map[Int64, FocusWindow]
   hydrated : Map[String, Bool]
   mut hydrated_all : Bool
@@ -55,6 +61,7 @@ pub fn NoticesRun::new() -> NoticesRun {
   NoticesRun::{
     heard: present::NoticesHeard::new(),
     show: [],
+    given: Map::new(),
     windows: Map::new(),
     hydrated: Map::new(),
     hydrated_all: false,
@@ -391,6 +398,9 @@ pub fn ClientCore::notices_drop_workspace(self : ClientCore, ws : String) -> Uni
   if self.notices.dirty_ws.length() == 0 {
     self.notices_timer_let_go()
   }
+  for tag in self.notices.given.keys() {
+    if tag.starts_with(prefix) { self.notices.given.remove(tag) }
+  }
   let kept : Array[NotifyShown] = []
   for s in self.notices.show {
     if s.notice.workspace != ws {
@@ -407,6 +417,7 @@ pub fn ClientCore::notices_drop_workspace(self : ClientCore, ws : String) -> Uni
 pub fn ClientCore::notices_clear_account(self : ClientCore) -> Unit {
   self.notices.heard.clear()
   self.notices.show.clear()
+  self.notices.given.clear()
   self.notices.hydrated.clear()
   self.notices.hydrated_all = false
   self.notices.backup_stopped_clean.clear()
@@ -415,6 +426,23 @@ pub fn ClientCore::notices_clear_account(self : ClientCore) -> Unit {
   self.notices.rows_held.clear()
   self.notices.account_gen += 1L
   self.notices.ws_gen.clear()
+  for win in self.notices.windows.keys() {
+    match self.notices.windows.get(win) {
+      Some(f) => {
+        f.chat = None
+        f.chat_id = None
+        f.chat_end = false
+        f.chat_end_seq = None
+        f.chat_seen = None
+        f.chat_ws = None
+        f.thread = None
+        f.open_ws = None
+        f.open_seq = 0L
+        f.open_epoch = -1L
+      }
+      None => ()
+    }
+  }
   self.notices_timer_let_go()
 }
 
@@ -439,15 +467,10 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
   let changes : Array[present::NoticeRow] = []
   for r in rows {
     changes.push(present::NoticeRow::{ id: r.id, before: r.before, after: r.after })
-    // (`notices.ts` `changed`: a chat read or archived, its notifications taken off by its base tag)
-    if !first && notice_row_withdrawn(r.before, r.after) {
-      match r.after {
-        Some(a) => match base_codec::json_get(a, "id") {
-          Some(base_codec::Json::Str(sess)) => self.notify_withdrew(station + "/" + sess)
-          _ => ()
-        }
-        None => ()
-      }
+    // (`notices.ts` `changed`: a chat read or archived, its notifications taken off. One archived, of a desktop alone: a phone's or
+    // a browser's push may have put what is newer under the same tag by the time its page takes it off)
+    if !first && notice_row_withdrawn(r.before, r.after) && (r.after is Some(_) || self.device_app == "desktop") {
+      self.notify_withdrew(station + "/" + r.id, read=r.after is Some(_))
     }
   }
   let slack_users : Array[String] = []
@@ -458,12 +481,15 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
     }
   }
   let look = present::NoticesLook::{
-    email: if self.viewer_marks.me.length() > 0 { Some(self.viewer_marks.me) } else { None },
+    me: self.viewer_marks.me_json(),
     members: self.live_members_index(ws),
     slack_users,
     now: self.choose_now(),
     lang: self.lang,
     new_id: fn() -> String { self.notice_id_made() },
+  }
+  if self.notices.given.length() > 0 {
+    for r in rows { self.notify_row_settled(station, r.after, look) }
   }
   let (normal, mention_only) = self.notices.heard.changed_split(station, changes, first, look)
   if normal.length() == 0 && mention_only.length() == 0 {
@@ -544,7 +570,7 @@ fn ClientCore::notice_noticed(self : ClientCore, added : Array[views::NoticeItem
   let before = fresh.length()
   let shown = present::attend_noticed_in(added, true, true, self.notify_muted, self.notify_kinds, self.focus_in_front(), self.focus_front_chats())
   for n in shown {
-    fresh.push(NotifyShown::{ notice: n, at: now })
+    if !self.notify_failure_gone(n) { fresh.push(NotifyShown::{ notice: n, at: now, about: self.notify_about(n), until: 0L }) }
   }
   self.notices.show.clear()
   for s in fresh {
@@ -576,6 +602,8 @@ pub fn ClientCore::notice_claim(self : ClientCore, id : String) -> Bool {
   for s in self.notices.show {
     if s.notice.id != id {
       kept.push(s)
+    } else {
+      self.notify_took(s)
     }
   }
   if kept.length() == self.notices.show.length() {
@@ -590,7 +618,7 @@ pub fn ClientCore::notice_claim(self : ClientCore, id : String) -> Bool {
 
 /// A notice shown now as a page would have it from `noticed` (tests, and a notice made elsewhere: `billed-fallback`).
 pub fn ClientCore::notify_show_now(self : ClientCore, n : views::NoticeItemInput) -> Unit {
-  self.notices.show.push(NotifyShown::{ notice: n, at: self.choose_now() })
+  self.notices.show.push(NotifyShown::{ notice: n, at: self.choose_now(), about: 0L, until: 0L })
 }
 
 /// The `notify` topic's `show` (`attend.ts` `value`): what was shown within `SHOW_FOR_MS`, each titled as a page

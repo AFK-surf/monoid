@@ -178,8 +178,11 @@ test "wide: with no bell in the rail the sidebar's foot says what is wrong with 
     }
   }
   match dot {
-    // (under its chat's head, its left edge where the head's title starts)
-    Some(d) => if !((d.x - hx).abs() <= 0.5) { panic("the dot at \{dmath::format_double_shortest(d.x)}, its chat's title at \{dmath::format_double_shortest(hx)}") }
+    // (under its chat's head: its center shares the head icon's mark column, and the job's name starts where the chat's title starts)
+    Some(d) => {
+      if !((nx - hx).abs() <= 0.5) { panic("the job's name at \{dmath::format_double_shortest(nx)}, its chat's title at \{dmath::format_double_shortest(hx)}") }
+      if !(d.x + d.w < hx) { panic("the dot at \{dmath::format_double_shortest(d.x)}..+\{dmath::format_double_shortest(d.w)}, not left of its chat's title at \{dmath::format_double_shortest(hx)}") }
+    }
     _ => panic("no 6-wide dot on the name's line")
   }
   // pointed at: its stop where its time was, on its name's line's middle
@@ -325,7 +328,7 @@ fn foot_long(mine : Bool) -> codec::Json {
 ///|
 /// The wide frame with no bell in its rail (home-foot), what is left up long `long`, 收件箱 on where `inbox`, and the
 /// stations' trouble (Maple 离线) on the sidebar's foot where `trouble`.
-fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : Bool, locale? : String, asked? : Array[String], every? : codec::Json, held? : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], long_now? : signals::Signal[codec::Json], doing_now? : signals::Signal[Option[codec::Json]], every_now? : signals::Signal[Option[codec::Json]], trouble_now? : signals::Signal[Option[codec::Json]]) -> ui::Tester {
+fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : Bool, locale? : String, asked? : Array[String], every? : codec::Json, held? : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)], long_now? : signals::Signal[codec::Json], doing_now? : signals::Signal[Option[codec::Json]], every_now? : signals::Signal[Option[codec::Json]], trouble_now? : signals::Signal[Option[codec::Json]], pointing? : ui::Pointing, native? : ui::Pointing) -> ui::Tester {
   let comma = comma.unwrap_or(false)
   let locale = locale.unwrap_or("")
   new_run()
@@ -402,7 +405,9 @@ fn foot_jobs_tester(long : codec::Json, inbox : Bool, trouble : Bool, comma? : B
   if locale != "" {
     env.push(("STILLFAIL_LOCALE", locale))
   }
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=env, loc="src/sfapp/side_foot_wbtest_test.pion@stillfail")
+  let n = native.unwrap_or(pointing.unwrap_or(.Mouse))
+  let p = pointing.unwrap_or(n)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=p, native=n, env=env, loc="src/sfapp/side_foot_wbtest_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
   t
 }
@@ -778,9 +783,10 @@ test "wide, many of the viewer's own beside the others': the list alone is their
     let (nx, ny, nw, nh) = rect("97")
     if !((ny + nh / 2.0 - (fy + fh / 2.0)).abs() <= 1.0 && nx > fx + fw) { panic(at + ": 97 not at the foot's end") }
     if !(ry > hy + hh && (wy + wh / 2.0 - (hy + hh / 2.0)).abs() <= 0.5) { panic(at + ": the head not over its first job") }
-    // (the marks on a line's middle in the list: what is `across` wide and high there)
+    // (the marks on a line's middle in the list: what is `across` wide and high there, taking the topmost painted
+    // match so occluded sidebar icons behind the popover never shadow it)
     let mark = fn(across : Double, line_mid : Double) -> ui::Laid {
-      match collections::arr_iter(t.boxes_held()).find_first(fn(b) { b.kind != "text" && b.x >= pop.x && b.x + b.w <= pop.x + pop.w && (b.w - across).abs() < 0.01 && (b.h - across).abs() < 0.01 && (b.y + b.h / 2.0 - line_mid).abs() <= 1.0 }) {
+      match collections::arr_iter(t.boxes_held()).filter(fn(b) { b.kind != "text" && b.x >= pop.x && b.x + b.w <= pop.x + pop.w && (b.w - across).abs() < 0.01 && (b.h - across).abs() < 0.01 && (b.y + b.h / 2.0 - line_mid).abs() <= 1.0 }).last() {
         Some(b) => b
         _ => panic(at + ": no mark \{dmath::format_double_shortest(across)} across on the line at \{dmath::format_double_shortest(line_mid)}")
       }
@@ -790,25 +796,47 @@ test "wide, many of the viewer's own beside the others': the list alone is their
     let foot_icon = mark(15.0, fy + fh / 2.0)
     let chevron = mark(14.0, fy + fh / 2.0)
     let mid = fn(b : ui::Laid) { b.x + b.w / 2.0 }
-    // (one column of marks: a head's icon and the foot's about one middle)
-    if !((mid(head_icon) - mid(foot_icon)).abs() <= 0.5) { panic(at + ": marks' middles " + collections::arr_map([mid(head_icon), mid(foot_icon)], dmath::format_double_shortest).join(" / ")) }
-    // (one line of words: a head's title, the foot's, and its jobs' dots on it; a job's name and its lines under it on
-    // another, past its dot)
-    if !((hx - fx).abs() <= 0.5 && (dot.x - hx).abs() <= 0.5) { panic(at + ": words' starts " + collections::arr_map([hx, fx, dot.x], dmath::format_double_shortest).join(" / ")) }
+    // (one column of marks: a head's icon, a job's dot and the foot's icon all share one middle)
+    if !((mid(head_icon) - mid(foot_icon)).abs() <= 0.5 && (mid(dot) - mid(head_icon)).abs() <= 0.5) { panic(at + ": marks' middles " + collections::arr_map([mid(head_icon), mid(dot), mid(foot_icon)], dmath::format_double_shortest).join(" / ")) }
+    // (one line of words: a head's title, a job's name, its lines under it and the foot's all start on one vertical line)
     let (sx, _, _, _) = rect("已通过 142/160 用例")
-    if !(rx > dot.x + dot.w && (sx - rx).abs() <= 0.5) { panic(at + ": a job's lines start at " + collections::arr_map([rx, sx], dmath::format_double_shortest).join(" / ")) }
+    if !((hx - fx).abs() <= 0.5 && (rx - hx).abs() <= 0.5 && (sx - hx).abs() <= 0.5) { panic(at + ": words' starts " + collections::arr_map([hx, rx, sx, fx], dmath::format_double_shortest).join(" / ")) }
     // (one line of ends: a head's state, a row's time, the foot's chevron's stroke, 3 in from its box's)
     if !((wx + ww - (ax + aw)).abs() <= 0.5 && (chevron.x + chevron.w - sfdesk::open_jobs_chevron_in - (ax + aw)).abs() <= 0.5) { panic(at + ": ends " + collections::arr_map([wx + ww, ax + aw, chevron.x + chevron.w], dmath::format_double_shortest).join(" / ")) }
     if !((ay + ah / 2.0 - (ry + rh / 2.0)).abs() <= 0.5) { panic(at + ": a row's time off its name's line") }
-    // (the states' chips out to the panel's own padding, at its top corners)
-    let chips = collections::arr_filter(t.semantics(), fn(c) { !c.hidden && c.rect.1 < hy && c.rect.0 >= pop.x && c.rect.0 + c.rect.2 <= pop.x + pop.w + 0.5 && (c.label.starts_with("全部") || c.label.starts_with("独立运行 3")) })
+    // (top hairline to first chat head row top == sf::panel_pad (6pt), symmetric with left/right popover insets)
+    let head_row = match collections::arr_iter(t.boxes_held()).find_first(fn(b) { b.kind != "text" && b.x >= pop.x && b.x + b.w <= pop.x + pop.w + 0.5 && (b.w - (pop.w - 2.0 * sf::panel_pad)).abs() <= 0.5 && b.y <= hy && b.y + b.h >= hy + hh && b.h <= 44.0 }) {
+      Some(b) => b
+      _ => panic(at + ": no first chat head row box")
+    }
+    let top_rule = match collections::arr_iter(t.boxes_held()).find_first(fn(b) { b.kind != "text" && b.h > 0.0 && b.h <= 1.5 && b.w >= pop.w - 1.0 && b.y > pop.y && b.y < head_row.y }) {
+      Some(b) => b
+      _ => panic(at + ": no top rule above first chat head")
+    }
+    let gap_top = head_row.y - (top_rule.y + top_rule.h)
+    let gap_left = head_row.x - pop.x
+    let gap_right = pop.x + pop.w - (head_row.x + head_row.w)
+    if !((gap_top - sf::panel_pad).abs() <= 0.5 && (gap_left - sf::panel_pad).abs() <= 0.5 && (gap_right - sf::panel_pad).abs() <= 0.5) {
+      panic(at + ": first head gaps top=\{dmath::format_double_shortest(gap_top)} left=\{dmath::format_double_shortest(gap_left)} right=\{dmath::format_double_shortest(gap_right)} want \{dmath::format_double_shortest(sf::panel_pad)}")
+    }
+    if comma && !((head_row.h - 32.0).abs() <= 0.5) {
+      panic(at + ": comma head row height \{dmath::format_double_shortest(head_row.h)} want 32")
+    }
+    // (the states' tabs: borderless, compact height, starting at the panel's own padding)
+    let chips = collections::arr_filter(t.semantics(), fn(c) { !c.hidden && c.rect.1 < hy && c.rect.0 >= pop.x && c.rect.0 + c.rect.2 <= pop.x + pop.w + 0.5 && (c.label.starts_with("全部") || c.label.starts_with("进行中") || c.label.starts_with("已归档") || c.label.starts_with("独立运行")) })
     let first = collections::arr_iter(chips).find_first(fn(c) { c.label.starts_with("全部") })
-    let last = collections::arr_iter(chips).find_first(fn(c) { c.label.starts_with("独立运行 3") })
-    match (first, last) {
-      (Some(a), Some(b)) => {
-        if !(a.rect.0 - pop.x <= 6.5 && a.rect.1 - pop.y <= 6.5 && pop.x + pop.w - (b.rect.0 + b.rect.2) <= 6.5) { panic(at + ": the chips \{dmath::format_double_shortest(a.rect.0 - pop.x)}, \{dmath::format_double_shortest(a.rect.1 - pop.y)} in, \{dmath::format_double_shortest(pop.x + pop.w - (b.rect.0 + b.rect.2))} from the end") }
+    match first {
+      Some(a) => {
+        if !(a.rect.0 - pop.x <= 6.5 && a.rect.1 - pop.y <= 6.5) { panic(at + ": the tabs \{dmath::format_double_shortest(a.rect.0 - pop.x)}, \{dmath::format_double_shortest(a.rect.1 - pop.y)} in") }
       }
-      _ => panic(at + ": no chips: " + collections::arr_map(collections::arr_filter(t.semantics(), fn(c) { c.rect.1 < hy && c.rect.1 > pop.y - 2.0 }), fn(c) { c.label }).join("|"))
+      _ => panic(at + ": no tabs: " + collections::arr_map(collections::arr_filter(t.semantics(), fn(c) { c.rect.1 < hy && c.rect.1 > pop.y - 2.0 }), fn(c) { c.label }).join("|"))
+    }
+    for c in chips {
+      let max_h = if comma { 30.0 } else { 38.0 }
+      if c.rect.3 > max_h { panic(at + ": tab " + c.label + " height \{dmath::format_double_shortest(c.rect.3)} > \{dmath::format_double_shortest(max_h)}") }
+      if collections::arr_iter(t.drawn()).any(fn(d) { d.edge.0 > 0.0 && (d.x - c.rect.0).abs() <= 1.0 && (d.y - c.rect.1).abs() <= 1.0 && (d.w - c.rect.2).abs() <= 1.0 && (d.h - c.rect.3).abs() <= 1.0 }) {
+        panic(at + ": tab " + c.label + " has a border")
+      }
     }
     // (the others' never folded under it, nothing folded at all, no middle dot, a chat's title once: its head's alone)
     let seen_heads : Array[(String, Double)] = []
@@ -870,11 +898,11 @@ test "wide, many of the viewer's own beside the others': the list alone is their
     if collections::arr_iter(t.words()).any(fn(w) { w.0.starts_with(":") || w.0.contains(":5173") || w.0.starts_with("pnpm ") || w.0.starts_with("node ") }) { panic(at + ": a port or a command in a row") }
     // (nothing of what a job uses of its machine: its CPU or memory)
     if collections::arr_iter(t.words()).any(fn(w) { w.0.starts_with("CPU") || w.0.ends_with(" MB") || w.0.ends_with(" GB") }) { panic(at + ": a job's CPU or memory said") }
-    // (a chip a state over the list: one pressed, the chats in it alone; 全部 all again)
-    for x in ["全部", "进行中 2", "已归档 2", "独立运行 3"] {
+    // (a tab a state over the list, counting jobs uniformly: one pressed, the chats in it alone; 全部 all again)
+    for x in ["全部", "进行中 5", "已归档 5", "独立运行 3"] {
       if t.find(x) is Option::None { panic(at + ": no chip " + x) }
     }
-    t.tap_text("已归档 2")
+    t.tap_text("已归档 5")
     t.run_for(ui::move_most_ms)
     if !(foot_pop_rect(t, pop, "整理发布清单") is Option::None) || foot_pop_rect(t, pop, "安卓测试版回归") is Option::None || foot_pop_rect(t, pop, "用量日报") is Option::None { panic(at + ": 已归档 picked, not its chats alone") }
     t.tap_text("独立运行 3")
@@ -987,12 +1015,26 @@ test "wide, in English at 1.3 times the words' size: the list alone's chips, cha
     }
     t.tap(chip.0 + chip.2 / 2.0, chip.1 + chip.3 / 2.0)
     t.run_for(ui::move_most_ms)
-    for x in ["Active", "Archived 2", "Standalone 3", "View all background jobs", "97", "Willow"] {
+    let (pop_x, pop_w) = match collections::arr_iter(t.semantics()).find_first(fn(s) { s.role == view::Role::RadioGroup && !s.hidden }) {
+      Some(g) => (g.rect.0 - sf::panel_pad, g.rect.2 + 2.0 * sf::panel_pad)
+      _ => (0.0, 360.0)
+    }
+    for label in ["All", "Active 5", "Archived 5", "Standalone 3"] {
+      match t.query(.Radio, label=label) {
+        Some(r) => {
+          if r.rect.0 < pop_x - 0.5 || r.rect.0 + r.rect.2 > pop_x + pop_w + 0.5 {
+            panic(at + ": radio tab " + label + " overflows popover")
+          }
+        }
+        _ => panic(at + ": missing .Radio tab " + label + ": " + collections::arr_map(t.semantics(), fn(s) { s.label }).join("|"))
+      }
+    }
+    for x in ["View all background jobs", "97", "Willow"] {
       if t.find(x) is Option::None { panic(at + ": no whole " + x + ": " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
     }
     // (what is cut is a job's or a chat's name alone: never a chip, a chat's state, a count, a time or the foot)
     for w in t.words() {
-      if w.0.contains("…") && (w.0.starts_with("Active") || w.0.starts_with("Archived") || w.0.starts_with("Standalone") || w.0.starts_with("View") || w.0.contains("分钟") || w.0.contains("小时") || w.0.contains("天")) {
+      if w.0.contains("…") && (w.0.starts_with("All") || w.0.starts_with("Active") || w.0.starts_with("Archived") || w.0.starts_with("Standalone") || w.0.starts_with("View") || w.0.contains("分钟") || w.0.contains("小时") || w.0.contains("天")) {
         panic(at + ": cut: " + w.0)
       }
     }
@@ -1392,7 +1434,8 @@ test "unified schedule: the foot swaps cadence for keys in place and keeps them 
   t.move_to(x + 4.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
   let (sx, sy, sw, sh) = collections::opt_unwrap(foot_pop_rect(t, pop, "停止"))
-  if (sx + sw - ax - aw).abs() > 0.5 || (sy + sh / 2.0 - y - h / 2.0).abs() > 2.0 { panic("stop moved") }
+  let r_now = row()
+  if (sx + sw - ax - aw).abs() > 0.5 || (sy + sh / 2.0 - r_now.1 - r_now.3 / 2.0).abs() > 2.0 { panic("stop moved") }
   let pause_r = collections::opt_unwrap(button("暂停")).rect
   let stop_r = collections::opt_unwrap(button(stop)).rect
   if stop_r.0 - (pause_r.0 + pause_r.2) < 7.5 { panic("schedule keys touch stop") }
@@ -1417,4 +1460,312 @@ test "unified schedule: the foot swaps cadence for keys in place and keeps them 
     t.run_for(ui::move_most_ms)
   }
   if !t.corner_faults().is_empty() { panic("corners") }
+}
+
+///|
+test "wide: full-row hit areas, full-row semantics, passive host/state/age taps, overlay action isolation, and full-width second line under hover" {
+  let asked : Array[String] = []
+  let t = foot_jobs_tester(sffixture::long_dense_view(false), true, false, comma=true, asked~)
+  let (_, pop) = foot_jobs_opened(t)
+  let full_w = pop.w - 2.0 * sf::panel_pad
+  // 1. Chat head link spans full row width, and left 12pt padding navigates to the chat.
+  let head_sem = collections::opt_unwrap(t.query(.Link, label="整理发布清单"))
+  if (head_sem.rect.2 - full_w).abs() > 0.5 {
+    panic("chat head link width \{dmath::format_double_shortest(head_sem.rect.2)} != full \{dmath::format_double_shortest(full_w)}")
+  }
+  t.tap(head_sem.rect.0 + 4.0, head_sem.rect.1 + head_sem.rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if sfdesk::wide.jobs_open.get() { panic("left 12pt padding of chat head did not open chat") }
+  match sfbase::app.nav.top() {
+    .Chat(r) => if r.session != "s-release" { panic("head left pad opened wrong chat " + r.session) }
+    _ => panic("head left pad did not open a chat")
+  }
+  // 2. Two-line job row link spans full row width; top and bottom edge paddings open the job.
+  foot_jobs_opened(t) |> ignore
+  let sub_before = collections::opt_unwrap(foot_pop_rect(t, pop, "已通过 142/160 用例"))
+  let two_line_box = collections::opt_unwrap(side_row_at(t, "全量回归测试", pop.x + pop.w))
+  if (two_line_box.2 - full_w).abs() > 0.5 {
+    panic("two-line job row width \{dmath::format_double_shortest(two_line_box.2)} != full \{dmath::format_double_shortest(full_w)}")
+  }
+  // At rest (.Age), the subtitle container spans full width across `words`; on hover (.Stop), the right action column
+  // reserves space beside `words` so the subtitle box stays strictly left of 停止 without overlap.
+  let words_box_in = fn(tt : ui::Tester, sx : Double, row_r : (Double, Double, Double, Double)) {
+    collections::opt_unwrap(collections::arr_iter(tt.boxes_held()).filter(fn(b) { b.kind != "text" && (b.x - sx).abs() <= 0.5 && b.y >= row_r.1 && b.y + b.h <= row_r.1 + row_r.3 && b.w > 100.0 }).head())
+  }
+  let words_rest = words_box_in(t, sub_before.0, two_line_box)
+  if words_rest.x + words_rest.w < pop.x + pop.w - sf::panel_pad - 12.5 {
+    panic("rest second line container not full width: right=\{dmath::format_double_shortest(words_rest.x + words_rest.w)} want>=\{dmath::format_double_shortest(pop.x + pop.w - sf::panel_pad - 12.5)}")
+  }
+  t.move_to(two_line_box.0 + 24.0, two_line_box.1 + 12.0)
+  t.run_for(ui::move_most_ms)
+  let sub_after = collections::opt_unwrap(foot_pop_rect(t, pop, "已通过 142/160 用例"))
+  let words_hover = words_box_in(t, sub_after.0, two_line_box)
+  let stop_btn = collections::opt_unwrap(t.query(.Button, label="停止「全量回归测试」"))
+  if words_hover.x + words_hover.w > stop_btn.rect.0 - 7.5 {
+    panic("hovered subtitle container reaches action button: words_right=\{dmath::format_double_shortest(words_hover.x + words_hover.w)} stop_left=\{dmath::format_double_shortest(stop_btn.rect.0)}")
+  }
+  // Clicking the top edge of the row below (打包 Android 测试版) must NOT trigger 全量回归测试's stop button.
+  let next_row = collections::opt_unwrap(side_row_at(t, "打包 Android 测试版", pop.x + pop.w))
+  t.tap(next_row.0 + next_row.2 - 16.0, next_row.1 + 2.0)
+  t.run_for(ui::move_most_ms)
+  if collections::arr_iter(asked).any(fn(a) { a.starts_with("job.stop ") }) {
+    panic("tapping top edge of adjacent row triggered upper row stop: " + asked.join("|"))
+  }
+  // Reopen if navigation closed it; verify top and bottom padding clicks on two-line row trigger navigation.
+  if !sfdesk::wide.jobs_open.get() {
+    foot_jobs_opened(t) |> ignore
+  }
+  let tl = collections::opt_unwrap(side_row_at(t, "全量回归测试", pop.x + pop.w))
+  t.tap(tl.0 + 40.0, tl.1 + 2.0)
+  t.run_for(ui::move_most_ms)
+  if sfdesk::wide.jobs_open.get() { panic("top padding of two-line job row did not navigate") }
+  foot_jobs_opened(t) |> ignore
+  let tl2 = collections::opt_unwrap(side_row_at(t, "全量回归测试", pop.x + pop.w))
+  t.tap(tl2.0 + 40.0, tl2.1 + tl2.3 - 2.0)
+  t.run_for(ui::move_most_ms)
+  if sfdesk::wide.jobs_open.get() { panic("bottom padding of two-line job row did not navigate") }
+  // 3. Clicking 停止 stops only and keeps the popover open.
+  foot_jobs_opened(t) |> ignore
+  let (rx, ry, _, rh) = collections::opt_unwrap(foot_pop_rect(t, pop, "发布清单预览"))
+  t.move_to(rx + 8.0, ry + rh / 2.0)
+  t.run_for(ui::move_most_ms)
+  let sb = collections::opt_unwrap(t.query(.Button, label="停止「发布清单预览」")).rect
+  t.tap(sb.0 + sb.2 / 2.0, sb.1 + sb.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !sfdesk::wide.jobs_open.get() { panic("clicking 停止 closed the popover") }
+  if !collections::arr_iter(asked).any(fn(a) { a.starts_with("job.stop ") }) { panic("clicking 停止 did not call job.stop") }
+  // 4. Single-job chat head: tapping passive host/state text opens the chat (no 全部停止 shown).
+  let one = foot_jobs_tester(foot_long(true), true, false, comma=true)
+  foot_jobs_opened(one) |> ignore
+  let one_head = collections::opt_unwrap(one.query(.Link, label="整理发布清单"))
+  one.tap(one_head.rect.0 + one_head.rect.2 - 20.0, one_head.rect.1 + one_head.rect.3 / 2.0)
+  one.run_for(ui::move_most_ms)
+  if sfdesk::wide.jobs_open.get() { panic("tapping passive host/state on single-job chat head did not open chat") }
+  // 5. Touch pointing: tapping passive age area of a job row opens the job (Both mode shows age + Stop side by side).
+  ui::set_pointing(Some(.Finger))
+  let touch = foot_jobs_tester(sffixture::long_dense_view(false), true, false, comma=true)
+  let (_, tpop) = foot_jobs_opened(touch)
+  let (ax, ay, aw, ah) = collections::opt_unwrap(foot_pop_rect(touch, tpop, "3 分钟"))
+  touch.tap(ax + aw / 2.0, ay + ah / 2.0)
+  touch.run_for(ui::move_most_ms)
+  ui::set_pointing(Option::None)
+  if sfdesk::wide.jobs_open.get() { panic("tapping passive age area in touch mode did not open job") }
+  sf::set_comma_look(false)
+}
+
+///|
+test "wide: 1.3x font scale with a very long chat title keeps title, state, and 全部停止 separate under hover and touch" {
+  let part = "超长会话标题用于验证在 1.3 倍字体下不会挤压全部停止占位或与状态文字重叠"
+  let long_title = part + part + part + part
+  let titled = fn(id : String) {
+    match foot_chat_job(id, "ws1/st1", "WillowStationName", "c-long", true) {
+      codec::Json::Object(m) => {
+        let o = m.copy()
+        o.set("chat", codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("c-long")),
+          ("station", codec::Json::String("ws1/st1")),
+          ("title", codec::Json::String(long_title)),
+          ("archived", codec::Json::True),
+        ])))
+        codec::Json::Object(o)
+      }
+      j => j
+    }
+  }
+  let view_json = foot_long_of([titled("job-1"), titled("job-2")], [])
+  let t = foot_jobs_tester(view_json, true, false, comma=true, every_now=signals::signal(Some(view_json)))
+  t.set_font_scale(1.3)
+  let (_, pop) = foot_jobs_opened(t)
+  let head_sem = collections::opt_unwrap(t.query(.Link, label=long_title))
+  let overlap = fn(a : (Double, Double, Double, Double), b : (Double, Double, Double, Double)) {
+    a.0 < b.0 + b.2 - 0.5 && b.0 < a.0 + a.2 - 0.5 && a.1 < b.1 + b.3 - 0.5 && b.1 < a.1 + a.3 - 0.5
+  }
+  let title_rect_in = fn(tt : ui::Tester, row_r : (Double, Double, Double, Double)) {
+    match collections::arr_iter(tt.words()).find_first(fn(w) { w.0.starts_with("超长会话标题") && w.2 >= row_r.1 && w.2 < row_r.1 + row_r.3 }) {
+      Some(w) => (w.1, w.2, w.3, w.4)
+      _ => panic("missing long chat title word")
+    }
+  }
+  // Mouse hover (.StopAll): title never overlaps 全部停止 button.
+  t.move_to(head_sem.rect.0 + 24.0, head_sem.rect.1 + head_sem.rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  let tr_hover = title_rect_in(t, head_sem.rect)
+  let stop_btn = collections::opt_unwrap(t.query(.Button, label="停止「" + long_title + "」的全部运行项"))
+  if overlap(tr_hover, stop_btn.rect) {
+    panic("1.3x hover long title overlaps 全部停止: title=\{dmath::format_double_shortest(tr_hover.0 + tr_hover.2)} stop=\{dmath::format_double_shortest(stop_btn.rect.0)}")
+  }
+  // Touch mode (.Both): title, state label, and 全部停止 stay pairwise disjoint.
+  ui::set_pointing(Some(.Finger))
+  t.run_for(ui::move_most_ms)
+  let head_touch = collections::opt_unwrap(t.query(.Link, label=long_title))
+  let tr_touch = title_rect_in(t, head_touch.rect)
+  let state_r = collections::opt_unwrap(foot_pop_rect(t, pop, "已归档"))
+  let stop_touch = collections::opt_unwrap(t.query(.Button, label="停止「" + long_title + "」的全部运行项"))
+  if overlap(tr_touch, state_r) || overlap(state_r, stop_touch.rect) || overlap(tr_touch, stop_touch.rect) {
+    panic("1.3x touch long title/state/全部停止 overlap: title=\{dmath::format_double_shortest(tr_touch.0)}..\{dmath::format_double_shortest(tr_touch.0 + tr_touch.2)} state=\{dmath::format_double_shortest(state_r.0)}..\{dmath::format_double_shortest(state_r.0 + state_r.2)} stop=\{dmath::format_double_shortest(stop_touch.rect.0)}..\{dmath::format_double_shortest(stop_touch.rect.0 + stop_touch.rect.2)}")
+  }
+  ui::set_pointing(Option::None)
+  t.set_font_scale(1.0)
+  sf::set_comma_look(false)
+}
+
+///|
+test "wide: two-line job row subtitle stays left of stop and schedule actions with zero room faults under mouse and touch" {
+  let no_action = fn(asked : Array[String], label : String) {
+    for a in asked {
+      if a.starts_with("job.stop ") || a.starts_with("job.pause ") || a.starts_with("job.resume ") || a.starts_with("job.trigger ") {
+        panic(label + " triggered action: " + asked.join("|"))
+      }
+    }
+  }
+  let sub_right_word_in = fn(tt : ui::Tester, row_r : (Double, Double, Double, Double), label : String) {
+    let ws = collections::arr_filter(tt.words(), fn(w) { w.1 >= row_r.0 && w.1 < row_r.0 + row_r.2 && w.2 >= row_r.1 + 20.0 && w.2 < row_r.1 + row_r.3 })
+    if ws.is_empty() {
+      panic(label + ": missing second-line subtitle in row height=\{dmath::format_double_shortest(row_r.3)}")
+    }
+    let mut best = ws[0]
+    for w in ws {
+      if w.1 + w.3 > best.1 + best.3 {
+        best = w
+      }
+    }
+    (best.1, best.2, best.3, best.4)
+  }
+  let check_no_room_faults = fn(tt : ui::Tester, label : String) {
+    let rf = collections::arr_filter(tt.tree_room_faults(), fn(f) { f.contains("open_jobs.pion") || f.contains("job_schedule_keys.pion") })
+    if !rf.is_empty() {
+      panic("tree_room_faults[" + label + "]: " + rf.join(" | "))
+    }
+  }
+  // 1. Regular two-line job row (全量回归测试) under mouse hover and native touch (.Finger).
+  for finger in [false, true] {
+    let mode = if finger { "touch" } else { "mouse" }
+    let asked : Array[String] = []
+    let t = foot_jobs_tester(sffixture::long_dense_view(false), true, false, comma=true, asked~, native=if finger { .Finger } else { .Mouse })
+    let (_, pop) = foot_jobs_opened(t)
+    let row = collections::opt_unwrap(side_row_at(t, "全量回归测试", pop.x + pop.w))
+    if !finger {
+      t.move_to(row.0 + 24.0, row.1 + 12.0)
+      t.run_for(ui::move_most_ms)
+    }
+    let stop_r = collections::opt_unwrap(t.query(.Button, label="停止「全量回归测试」")).rect
+    check_no_room_faults(t, mode + " two-line job")
+    let sub_r = sub_right_word_in(t, row, mode + " 全量回归测试")
+    if sub_r.0 + sub_r.2 > stop_r.0 - 7.5 {
+      panic(mode + ": subtitle overlaps 停止: sub_right=\{dmath::format_double_shortest(sub_r.0 + sub_r.2)} stop_left=\{dmath::format_double_shortest(stop_r.0)}")
+    }
+    t.tap(sub_r.0 + sub_r.2 - 1.0, sub_r.1 + sub_r.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    no_action(asked, mode + " two-line subtitle right edge")
+    if sfdesk::wide.jobs_open.get() { panic(mode + ": tapping subtitle right edge did not navigate") }
+  }
+  // 2. Two-line schedule job row (检查构建 with next_text line) under mouse hover and native touch (.Finger).
+  for finger in [false, true] {
+    let mode = if finger { "touch" } else { "mouse" }
+    let asked : Array[String] = []
+    let every : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let t = foot_jobs_tester(sffixture::long_dense_view(false), true, false, comma=true, asked~, every_now=every, native=if finger { .Finger } else { .Mouse })
+    every.set(Some(sffixture::unified_jobs(true)))
+    t.run_for(ui::move_most_ms)
+    let (_, pop) = foot_jobs_opened(t)
+    let row = collections::opt_unwrap(side_row_at(t, "检查构建", pop.x + pop.w))
+    if row.3 <= 38.0 {
+      panic(mode + ": expected two-line schedule row 检查构建, got height=" + dmath::format_double_shortest(row.3))
+    }
+    if !finger {
+      t.move_to(row.0 + 24.0, row.1 + 12.0)
+      t.run_for(ui::move_most_ms)
+    }
+    let pause_r = collections::opt_unwrap(t.query(.Button, label="暂停")).rect
+    let run_r = collections::opt_unwrap(t.query(.Button, label="立即运行")).rect
+    let stop_r = collections::opt_unwrap(t.query(.Button, label="停止「检查构建」")).rect
+    check_no_room_faults(t, mode + " two-line schedule")
+    let act_left = sf::dmin(run_r.0, sf::dmin(pause_r.0, stop_r.0))
+    let sub_r = sub_right_word_in(t, row, mode + " 检查构建")
+    if sub_r.0 + sub_r.2 > act_left - 7.5 {
+      panic(mode + ": schedule subtitle overlaps actions: sub_right=\{dmath::format_double_shortest(sub_r.0 + sub_r.2)} act_left=\{dmath::format_double_shortest(act_left)}")
+    }
+    t.tap(sub_r.0 + sub_r.2 - 1.0, sub_r.1 + sub_r.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    no_action(asked, mode + " schedule subtitle right edge")
+    if sfdesk::wide.jobs_open.get() { panic(mode + ": tapping schedule subtitle right edge did not navigate") }
+  }
+  // 3. Hybrid input (touch tablet with attached mouse: native=.Finger, pointing=.Mouse) with a full-width schedule subtitle.
+  let long_next = "下次 16:05 正在执行超长回归构建检查并收集完整覆盖率报告用于发布前确认"
+  let patch_sched_next = fn(raw : codec::Json) -> codec::Json {
+    match raw {
+      codec::Json::Object(root) => {
+        let out = root.copy()
+        match root.get("groups") {
+          Some(codec::Json::Array(groups)) => {
+            let next_groups : Array[codec::Json] = []
+            for g in groups {
+              match g {
+                codec::Json::Object(go) => {
+                  let gm = go.copy()
+                  match go.get("jobs") {
+                    Some(codec::Json::Array(jobs)) => {
+                      let next_jobs : Array[codec::Json] = []
+                      for j in jobs {
+                        match j {
+                          codec::Json::Object(jo) if settings::text(Some(j), "id") == "j-sched" => {
+                            let jm = jo.copy()
+                            match jo.get("scheduleView") {
+                              Some(codec::Json::Object(svo)) => {
+                                let svm = svo.copy()
+                                svm.set("nextText", codec::Json::String(long_next))
+                                jm.set("scheduleView", codec::Json::Object(svm))
+                              }
+                              _ => ()
+                            }
+                            next_jobs.push(codec::Json::Object(jm))
+                          }
+                          _ => next_jobs.push(j)
+                        }
+                      }
+                      gm.set("jobs", codec::Json::Array(next_jobs))
+                    }
+                    _ => ()
+                  }
+                  next_groups.push(codec::Json::Object(gm))
+                }
+                _ => next_groups.push(g)
+              }
+            }
+            out.set("groups", codec::Json::Array(next_groups))
+          }
+          _ => ()
+        }
+        codec::Json::Object(out)
+      }
+      _ => raw
+    }
+  }
+  let asked : Array[String] = []
+  let every : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let t = foot_jobs_tester(sffixture::long_dense_view(false), true, false, comma=true, asked~, every_now=every, pointing=.Mouse, native=.Finger)
+  every.set(Some(patch_sched_next(sffixture::unified_jobs(true))))
+  t.run_for(ui::move_most_ms)
+  let (_, pop) = foot_jobs_opened(t)
+  let row = collections::opt_unwrap(side_row_at(t, "检查构建", pop.x + pop.w))
+  if row.3 <= 38.0 {
+    panic("hybrid: expected two-line schedule row 检查构建, got height=" + dmath::format_double_shortest(row.3))
+  }
+  t.move_to(row.0 + 24.0, row.1 + 12.0)
+  t.run_for(ui::move_most_ms)
+  let pause_r = collections::opt_unwrap(t.query(.Button, label="暂停")).rect
+  let run_r = collections::opt_unwrap(t.query(.Button, label="立即运行")).rect
+  let stop_r = collections::opt_unwrap(t.query(.Button, label="停止「检查构建」")).rect
+  check_no_room_faults(t, "hybrid two-line schedule")
+  let act_left = sf::dmin(run_r.0, sf::dmin(pause_r.0, stop_r.0))
+  let sub_r = sub_right_word_in(t, row, "hybrid 检查构建")
+  if sub_r.0 + sub_r.2 > act_left - 11.5 {
+    panic("hybrid: schedule subtitle too close to actions for native .Finger reach: sub_right=\{dmath::format_double_shortest(sub_r.0 + sub_r.2)} act_left=\{dmath::format_double_shortest(act_left)}")
+  }
+  t.tap(sub_r.0 + sub_r.2 - 1.0, sub_r.1 + sub_r.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  no_action(asked, "hybrid schedule subtitle right edge")
+  if sfdesk::wide.jobs_open.get() { panic("hybrid: tapping schedule subtitle right edge did not navigate") }
+  ui::set_pointing(Option::None)
+  sf::set_comma_look(false)
 }

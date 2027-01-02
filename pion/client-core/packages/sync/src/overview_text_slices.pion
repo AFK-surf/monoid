@@ -239,7 +239,7 @@ fn ots_read_profiles(t : String, pos : Int, texts : Array[store::OverviewProfile
 
 fn StationEvents::ots_read(self : StationEvents, t : String) -> Option[base_codec::Json] {
   match (self.rd.kept, self.overview_json_kept(self.db)) {
-    (Some((id, gen, prev)), Some(k)) if id == k.db_id && gen == k.gen => ots_read_fields(t, prev, k)
+    (Some((id, gen, prev)), Some(k)) if id == k.db_id && gen == k.gen && self.rd.kept_matches(self.db) => ots_read_fields(t, prev, k)
     _ => None
   }
 }

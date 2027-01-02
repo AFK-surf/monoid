@@ -494,21 +494,58 @@ test("uses PION_TOKEN via GIT_CONFIG_COUNT extraheader with HTTPS timeouts and n
   assert.deepEqual(readdirSync(f.runnerTemp), []);
 });
 
-test("allows main and historical main commits and rejects non-main refs before checkout", (t) => {
-  const f = setupFixture({ withCloudModules: true, useRealGit: true });
-  t.after(f.cleanup);
-  const entOrigin = join(f.base, "ent-origin");
-  mkdirSync(entOrigin, { recursive: true });
-  const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
-  const gr = (...args: string[]) => execFileSync("git", args, { cwd: entOrigin, env: cleanEnv, encoding: "utf8" }).trim();
+const cleanGitEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
+
+/** A real git repository at `dir` (created if missing), its commits signed by a test identity. */
+function gitRepo(dir: string) {
+  mkdirSync(dir, { recursive: true });
+  const env = cleanGitEnv();
+  const gr = (...args: string[]) => execFileSync("git", args, { cwd: dir, env, encoding: "utf8" }).trim();
   gr("init", "-q", "-b", "main");
   gr("config", "user.name", "Test");
   gr("config", "user.email", "test@example.com");
   gr("config", "uploadpack.allowAnySHA1InWant", "true");
+  const commit = (message: string, files: Record<string, string | null>) => {
+    for (const [path, body] of Object.entries(files)) {
+      if (body === null) gr("rm", "-q", path);
+      else {
+        mkdirSync(join(dir, path, ".."), { recursive: true });
+        writeFileSync(join(dir, path), body);
+        gr("add", path);
+      }
+    }
+    gr("commit", "--no-gpg-sign", "-qm", message);
+    return gr("rev-parse", "HEAD");
+  };
+  return { gr, commit };
+}
+
+/** The public checkout as a real repository: the fixture's files, committed as its first commit. */
+function coreRepo(f: ReturnType<typeof setupFixture>) {
+  const core = gitRepo(f.repo);
+  core.gr("add", "package.json", ".dotfile");
+  const first = core.commit("k1", { "cloud/src/kept.ts": "kept\n" });
+  return { ...core, first };
+}
+
+/** An enterprise commit that pins `pinned` as its `monoid` submodule. */
+function entCommit(ent: ReturnType<typeof gitRepo>, message: string, pinned: string, files: Record<string, string> = {}) {
+  ent.gr("update-index", "--add", "--cacheinfo", `160000,${pinned},monoid`);
+  return ent.commit(message, files);
+}
+
+test("allows main and historical main commits and rejects non-main refs before checkout", (t) => {
+  const f = setupFixture({ withCloudModules: true, useRealGit: true });
+  t.after(f.cleanup);
+  const core = coreRepo(f);
+  const entOrigin = join(f.base, "ent-origin");
+  const ent = gitRepo(entOrigin);
+  const gr = ent.gr;
   writeFileSync(join(entOrigin, "f.txt"), "v1\n");
   mkdirSync(join(entOrigin, "scripts"), { recursive: true });
   writeFileSync(join(entOrigin, "scripts", "pre-deploy-check.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o644 });
   gr("add", "f.txt", "scripts/pre-deploy-check.sh");
+  gr("update-index", "--add", "--cacheinfo", `160000,${core.first},monoid`);
   gr("commit", "--no-gpg-sign", "-qm", "c1");
   const c1 = gr("rev-parse", "HEAD");
   writeFileSync(join(entOrigin, "f.txt"), "v2\n");
@@ -525,9 +562,12 @@ test("allows main and historical main commits and rejects non-main refs before c
   assert.equal(rMain.status, 0, rMain.stderr);
   assert.match(rMain.stdout, new RegExp(`^enterprise-deploy: enterprise_commit=${c2}$`, "m"));
 
+  assert.doesNotMatch(rMain.stdout, /rollback_core_commit/);
+
   const rHist = f.run(["--dry-run", "--ref", c1, "api"], { ENTERPRISE_REPO_URL: entOrigin });
   assert.equal(rHist.status, 0, rHist.stderr);
   assert.match(rHist.stdout, new RegExp(`^enterprise-deploy: enterprise_commit=${c1}$`, "m"));
+  assert.match(rHist.stdout, new RegExp(`^enterprise-deploy: rollback_core_commit=${core.first}$`, "m"));
 
   const pyCountBefore = f.readTrace().filter((c) => c.tool === "python3").length;
   const rSide = f.run(["--dry-run", "--ref", "side", "api"], { ENTERPRISE_REPO_URL: entOrigin });
@@ -601,6 +641,122 @@ test("strips production secrets from pnpm install and unsets GitHub job command 
   }
 });
 
+test("main is assembled with this checkout and a rollback with the public commit its enterprise commit pins", (t) => {
+  const f = setupFixture({ withCloudModules: true, useRealGit: true });
+  t.after(f.cleanup);
+  const core = coreRepo(f);
+  // The public commit an older enterprise version pinned still has the export it imports; this checkout dropped it.
+  const old = core.commit("k2", { "cloud/src/old.ts": "export const gone = 1;\n" });
+  const current = core.commit("k3", { "cloud/src/old.ts": null, "cloud/src/new.ts": "export const kept = 1;\n" });
+  writeFileSync(join(f.repo, "cloud", "src", "uncommitted.ts"), "in this checkout only\n");
+  core.gr("checkout", "-q", "-b", "side", old);
+  const side = core.commit("ks", { "cloud/src/side.ts": "never on main\n" });
+  core.gr("checkout", "-q", "main");
+
+  const ent = gitRepo(join(f.base, "ent-origin"));
+  const check = { "scripts/pre-deploy-check.sh": PRECHECK_SCRIPT };
+  const onSide = entCommit(ent, "e1", side, check);
+  const rolled = entCommit(ent, "e2", old, { "f.txt": "v2\n" });
+  entCommit(ent, "e3", current, { "f.txt": "v3\n" });
+  const entOrigin = join(f.base, "ent-origin");
+
+  const assembled = (args: string[]) => {
+    const snapshot = join(f.base, `snapshot-${args.join("-")}`);
+    const res = f.run(["--dry-run", ...args, "api"], { ENTERPRISE_REPO_URL: entOrigin, FAKE_CLOUD_SNAPSHOT: snapshot });
+    const files = existsSync(snapshot) ? readdirSync(join(snapshot, "src")).sort() : null;
+    return { res, files };
+  };
+
+  const main = assembled([]);
+  assert.equal(main.res.status, 0, main.res.stderr);
+  assert.deepEqual(main.files, ["kept.ts", "new.ts", "uncommitted.ts"]);
+  assert.doesNotMatch(main.res.stdout, /rollback_core_commit/);
+
+  const back = assembled(["--ref", rolled]);
+  assert.equal(back.res.status, 0, back.res.stderr);
+  assert.deepEqual(back.files, ["kept.ts", "old.ts"]);
+  assert.match(back.res.stdout, new RegExp(`^enterprise-deploy: rollback_core_commit=${old}$`, "m"));
+
+  // A pinned commit outside this checkout's history is never assembled.
+  const stray = assembled(["--ref", onSide]);
+  assert.notEqual(stray.res.status, 0);
+  assert.match(stray.res.stderr, new RegExp(`enterprise-deploy: public commit ${side} is not in this checkout's history`));
+  assert.equal(stray.files, null);
+  assert.doesNotMatch(stray.res.stdout, /rollback_core_commit/);
+});
+
+test("a rollback fetches a pinned public commit this checkout lacks and still refuses one off its history", (t) => {
+  const f = setupFixture({ withCloudModules: true, useRealGit: true });
+  t.after(f.cleanup);
+  const core = coreRepo(f);
+  core.commit("k2", { "scripts/git-history.sh": readFileSync(new URL("../scripts/git-history.sh", import.meta.url), "utf8") });
+  const upstream = gitRepo(join(f.base, "core-origin"));
+  upstream.commit("base", { "README.md": "another history\n" });
+  const foreign = upstream.commit("elsewhere", { "cloud/src/foreign.ts": "not this checkout's\n" });
+  core.gr("remote", "add", "origin", join(f.base, "core-origin"));
+
+  const ent = gitRepo(join(f.base, "ent-origin"));
+  const rolled = entCommit(ent, "e1", foreign, { "scripts/pre-deploy-check.sh": PRECHECK_SCRIPT });
+  entCommit(ent, "e2", core.first, { "f.txt": "v2\n" });
+
+  const res = f.run(["--dry-run", "--ref", rolled, "api"], { ENTERPRISE_REPO_URL: join(f.base, "ent-origin") });
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, new RegExp(`enterprise-deploy: public commit ${foreign} is not in this checkout's history`));
+  // Its files came whole and the history above them after (a shallow fetch, then scripts/git-history.sh).
+  assert.equal(core.gr("cat-file", "-t", foreign), "commit");
+  assert.equal(core.gr("cat-file", "-t", `${foreign}^`), "commit");
+  assert.equal(core.gr("rev-parse", "--is-shallow-repository"), "false");
+  assert.equal(f.readTrace().filter((c) => c.tool === "pre-deploy-check").length, 0);
+});
+
+test("a rollback in a partial checkout fetches the pinned commit's files without the deploy secrets", (t) => {
+  const f = setupFixture({ useRealGit: true });
+  t.after(f.cleanup);
+  // The public repository, whose older commit an enterprise rollback pins.
+  const upstream = gitRepo(join(f.base, "core-origin"));
+  upstream.gr("config", "uploadpack.allowFilter", "true");
+  const shared = { ".github/deploy-enterprise.sh": readFileSync(scriptSrc, "utf8"), "package.json": '{"name":"core"}\n', "pnpm-lock.yaml": "same\n" };
+  const old = upstream.commit("k1", { ...shared, "cloud/src/old.ts": "export const gone = 1;\n" });
+  const current = upstream.commit("k2", { "cloud/src/old.ts": null, "cloud/src/new.ts": "export const kept = 1;\n" });
+
+  // This checkout: a partial clone with every commit but only the current commit's files. Its fetches of the rest go
+  // through an upload-pack that writes down the environment it was started with.
+  rmSync(f.repo, { recursive: true, force: true });
+  execFileSync("git", ["clone", "-q", "--filter=blob:none", `file://${join(f.base, "core-origin")}`, f.repo], { env: cleanGitEnv() });
+  const seenEnv = join(f.base, "upload-pack-env");
+  const uploadPack = join(f.base, "upload-pack");
+  writeFileSync(uploadPack, `#!/bin/sh\nenv > ${bashQuote(seenEnv)}\nexec git upload-pack "$@"\n`, { mode: 0o755 });
+  execFileSync("git", ["-C", f.repo, "config", "remote.origin.uploadpack", uploadPack], { env: cleanGitEnv() });
+  mkdirSync(join(f.repo, "node_modules"));
+  assert.equal(execFileSync("git", ["-C", f.repo, "cat-file", "-t", old], { env: cleanGitEnv(), encoding: "utf8" }).trim(), "commit");
+  assert.equal(execFileSync("git", ["-C", f.repo, "rev-parse", "--is-shallow-repository"], { env: cleanGitEnv(), encoding: "utf8" }).trim(), "false");
+
+  const ent = gitRepo(join(f.base, "ent-origin"));
+  const rolled = entCommit(ent, "e1", old, { "scripts/pre-deploy-check.sh": PRECHECK_SCRIPT });
+  entCommit(ent, "e2", current, { "f.txt": "v2\n" });
+
+  const secrets: Record<string, string> = {};
+  for (const k of STRIPPED_PNPM_SECRETS) secrets[k] = `secret-${k}`;
+  secrets.AFK_OIDC_PRIMARY = "1";
+  secrets.AFK_OIDC_JSON = "{}";
+  const snapshot = join(f.base, "snapshot");
+  const res = f.run(["--dry-run", "--ref", rolled, "api"], { ...secrets, ENTERPRISE_REPO_URL: join(f.base, "ent-origin"), FAKE_CLOUD_SNAPSHOT: snapshot });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, new RegExp(`^enterprise-deploy: rollback_core_commit=${old}$`, "m"));
+  assert.deepEqual(readdirSync(join(snapshot, "src")), ["old.ts"]);
+  assert.ok(existsSync(seenEnv), "the pinned commit's files were fetched");
+  const names = readFileSync(seenEnv, "utf8").split("\n").map((l) => l.split("=")[0]);
+  for (const k of STRIPPED_PNPM_SECRETS) assert.ok(!names.includes(k), `the fetch sees no ${k}`);
+
+  // The Admin of a rollback installs its public commit's own packages, never linking this checkout's.
+  const admin = f.run(["--dry-run", "--ref", rolled, "admin"], { ENTERPRISE_REPO_URL: join(f.base, "ent-origin") });
+  assert.equal(admin.status, 0, admin.stderr);
+  const installs = f.readTrace().filter((c) => c.tool === "pnpm");
+  assert.equal(installs.length, 1);
+  assert.match(installs[0].cwd, /\/ent\/monoid$/);
+  assert.equal(f.readTrace().filter((c) => c.tool === "pre-deploy-check").at(-1).rootModulesIsLink, false);
+});
+
 test("assembles real monoid directory, links existing node_modules, and skips excluded dirs", (t) => {
   const f = setupFixture({ withRootModules: true, withCloudModules: true, withDist: true });
   t.after(f.cleanup);
@@ -623,8 +779,9 @@ test("assembles real monoid directory, links existing node_modules, and skips ex
   assert.equal(py.cloudModulesTarget, "");
 });
 
-test("the API gets only the public installer and relay sources present at checkout", (t) => {
-  for (const dirs of [["src", "relay"], ["src"], ["relay"]]) {
+test("the API gets only the public cloud sources, self-hosted runtime, migrations and side tests present at checkout", (t) => {
+  const files: Record<string, string> = { src: "install.ts", relay: "relay-worker.ts", selfhost: "static.ts", migrations: "release-bucket.ts", side: "selfhost.test.ts" };
+  for (const dirs of [["src", "relay", "selfhost", "migrations", "side"], ["src"], ["relay"], ["selfhost", "migrations", "side"]]) {
     const f = setupFixture({ withCloudModules: true });
     t.after(f.cleanup);
     const cloud = join(f.repo, "cloud");
@@ -633,7 +790,7 @@ test("the API gets only the public installer and relay sources present at checko
     mkdirSync(join(cloud, "static"));
     const expected: string[] = [];
     for (const dir of dirs) {
-      const file = dir === "src" ? "install.ts" : "relay-worker.ts";
+      const file = files[dir]!;
       mkdirSync(join(cloud, dir, "nested", "node_modules"), { recursive: true });
       writeFileSync(join(cloud, dir, "nested", "node_modules", "marker"), "excluded");
       symlinkSync(join(cloud, "node_modules"), join(cloud, dir, "node_modules"), "dir");

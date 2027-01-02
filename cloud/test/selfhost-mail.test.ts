@@ -162,3 +162,19 @@ test("mime folds RFC 2047 Subject encoded-words <= 75 chars across all shipped l
     setCloud(undefined);
   }
 });
+
+test("a code mail for a purpose of the caller's says the caller's subject and first line, the code and the rest as a sign-in's", async () => {
+  setCloud("https://cloud.example");
+  try {
+    const { env, sent } = captureEnv("https://cloud.example");
+    await sendCode(env, "en", "bob@example.test", "654321", "Lin's laptop", { subject: "Acme <code>", lead: "Confirm Acme & go on" });
+    await sendCode(env, "en", "bob@example.test", "654321", "Lin's laptop", "login");
+    const [own, login] = sent;
+    assert.equal(own!.subject, "Acme <code>");
+    assert.deepEqual(own!.text.split("\n\n"), ["Confirm Acme & go on", ...login!.text.split("\n\n").slice(1)]);
+    assert.ok(own!.html.startsWith('<div style="font:16px/1.7 system-ui;color:#242424"><p>Confirm Acme &amp; go on</p>'), own!.html);
+    assert.notEqual(login!.subject, own!.subject);
+  } finally {
+    setCloud(undefined);
+  }
+});

@@ -98,6 +98,52 @@ fn slack_hydrate_file_info(
 
 /// Maps `ev.files` and hydrates any `file_access: "check_file_info"` entries via `files.info` in parallel
 /// under a shared total deadline (`SLACK_HYDRATE_DEADLINE_MS`). Failures keep the original entry.
+pub fn slack_hydrate_files_json(
+  w : World,
+  stop : host_runtime::CancelToken,
+  base : String,
+  bot_token : String,
+  connect_id : String,
+  file_ids : Array[String],
+  deadline_ms : Int64 = SLACK_HYDRATE_DEADLINE_MS,
+) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  if file_ids.length() == 0 || bot_token == "" { return out }
+  let budget = if deadline_ms <= 0L { 1 } else if deadline_ms > 60000L { 60000 } else { deadline_ms.to_int() }
+  if file_ids.length() == 1 {
+    let fid = file_ids[0]
+    match slack_hydrate_file_info(w, stop, base, bot_token, connect_id, fid, timeout_ms=budget) {
+      Some(hj) => out.set(fid, hj)
+      None => ()
+    }
+    return out
+  }
+  let results : Mutex[Map[String, String]] = Mutex::new(Map::new())
+  scope(w, fn(ps : Scope) -> Unit {
+    for fid in file_ids {
+      let f_id = fid
+      spawn(ps, fn() -> Unit {
+        match slack_hydrate_file_info(w, stop, base, bot_token, connect_id, f_id, timeout_ms=budget) {
+          Some(hj) => {
+            let raw = base_codec::json_stringify(hj)
+            results.with_lock(fn(g) { g.set(f_id, raw) })
+          }
+          None => ()
+        }
+      })
+    }
+  })
+  results.with_lock(fn(g) {
+    for k in g.keys() {
+      match base_codec::json_parse(g[k]) {
+        Ok(hj) => out.set(k, hj)
+        Err(_) => ()
+      }
+    }
+  })
+  out
+}
+
 fn slack_hydrate_message_files(
   w : World,
   stop : host_runtime::CancelToken,

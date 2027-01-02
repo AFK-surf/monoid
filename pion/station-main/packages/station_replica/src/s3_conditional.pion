@@ -63,13 +63,30 @@ pub fn S3Client::get_versioned(self : S3Client, key : String, max_bytes : Int) -
   Ok(S3Range::{ status: 200, total: res.body.length().to_int64(), etag: header_get_ci(res.headers, "etag").unwrap_or(""), body: res.body })
 }
 
-pub fn S3Client::get_range(
-  self : S3Client,
-  key : String,
+fn parse_head_content_length(headers : Map[String, String]) -> Int64 {
+  match header_get_ci(headers, "content-length") {
+    Some(s) => {
+      let n = s3_decimal(station_common::trim_ascii(s))
+      if n < 0L { 0L } else { n }
+    }
+    None => 0L
+  }
+}
+
+fn parse_head_object_reply(res : S3HttpResponse) -> Result[Option[Int64], S3ErrorKind] {
+  if res.status == 404 { return Ok(None) }
+  if res.status >= 200 && res.status < 300 {
+    check_version_headers(res.headers)?
+    return Ok(Some(parse_head_content_length(res.headers)))
+  }
+  Err(s3_status_error(res.status, res.body))
+}
+
+fn build_range_headers(
   offset : Option[Int64],
   length : Int,
-  etag : Option[String] = None,
-) -> Result[S3Range, S3ErrorKind] {
+  etag : Option[String],
+) -> Result[Map[String, String], S3ErrorKind] {
   let invalid = S3ErrorKind::ProtocolError("Invalid S3 range")
   if length <= 0 || length > s3_range_max { return Err(invalid) }
   let n = length.to_int64()
@@ -87,9 +104,20 @@ pub fn S3Client::get_range(
     Some(tag) => headers.set("if-match", strong_tag(tag)?)
     None => ()
   }
-  let res = self.request("GET", key, Map::new(), Bytes::new(0), headers, limit=length)?
+  Ok(headers)
+}
+
+fn parse_get_range_reply(
+  res : S3HttpResponse,
+  offset : Option[Int64],
+  length : Int,
+  etag : Option[String],
+) -> Result[S3Range, S3ErrorKind] {
+  let invalid = S3ErrorKind::ProtocolError("Invalid S3 range")
+  if res.status >= 200 && res.status < 300 { check_version_headers(res.headers)? }
   if res.status != 206 { return Err(s3_status_error(res.status, res.body)) }
   s3_check_body(res, length)?
+  let n = length.to_int64()
   let cr = header_get_ci(res.headers, "content-range").unwrap_or("")
   let slash = cr.index_of("/")
   let dash = cr.index_of("-")
@@ -104,8 +132,19 @@ pub fn S3Client::get_range(
   let answer = header_get_ci(res.headers, "etag")
   if etag.is_some() && answer.is_none() { return Err(S3ErrorKind::ProtocolError(missing_range_tag)) }
   if etag.is_some() && answer != etag { return Err(invalid) }
-  let tag = answer.unwrap_or("")
-  Ok(S3Range::{ status: 206, total: total, etag: tag, body: res.body })
+  Ok(S3Range::{ status: 206, total: total, etag: answer.unwrap_or(""), body: res.body })
+}
+
+pub fn S3Client::get_range(
+  self : S3Client,
+  key : String,
+  offset : Option[Int64],
+  length : Int,
+  etag : Option[String] = None,
+) -> Result[S3Range, S3ErrorKind] {
+  let headers = build_range_headers(offset, length, etag)?
+  let res = self.request("GET", key, Map::new(), Bytes::new(0), headers, limit=length)?
+  parse_get_range_reply(res, offset, length, etag)
 }
 
 pub fn S3Client::put_conditional(self : S3Client, key : String, body : Bytes, etag : Option[String]) -> Result[String, S3ErrorKind] {

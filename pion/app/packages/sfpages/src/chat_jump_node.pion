@@ -1615,7 +1615,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
       let ticks = signals::computed(fn(_) {
         match said.get() {
           Option::Some(s) => {
-            let latest = chat_said_latest(src, r, view)
+            let latest = match chat_said_newest(src, r, view) { Some(m) => m.seq; Option::None => -1.0 }
             let h = o.window_h()
             let most = sf::dmax(0.0, (h - top()) * rail_share - 2.0 * rail_pad.px())
             chat_rail_ticks(s, jump.reader.get(), latest, most)
@@ -1993,7 +1993,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
 // moved to 00_init_order.pion: chat_rail_press
 
 ///|
-/// Whether 待处理's bell (to_ask's: the core's `asks`) shows in chat_floats_node's capsule: while any of chat `view`'s
+/// Whether 待处理's bell (to_ask's: asks_of) shows in chat_floats_node's capsule: while any of chat `view`'s
 /// asks is not among the rows the list has in sight (once it has any; `rows` its rows): a post's under its words, seen
 /// where its last piece is (a long message's ask under the last of them).
 fn chat_ask_shown(jump : ChatJump, view : () -> sfbase::ChatView, rows : ChatBodyList) -> () -> Bool {
@@ -2002,9 +2002,8 @@ fn chat_ask_shown(jump : ChatJump, view : () -> sfbase::ChatView, rows : ChatBod
     let asks = asks_of(v)
     guard asks.length() > 0 && jump.sight.get() is Some((first, last, last_slice)) else { return false }
     let rs = rows.read()
-    // (each post asked about seen among the rows in sight: shown while any of them is not, as the old page's
-    // asks_in_view, every one in view to hide it; the one the chat's end says it stands on (the core's `stateAsk`)
-    // seen where that line is, not its post, as ask_rows_of has it)
+    // (each post asked about seen among the rows in sight: shown while any of them is not; the one the chat's end says it
+    // stands on (the core's `stateAsk`) seen where that line is, not its post)
     let ask_set : Map[Double, Bool] = Map::new()
     for a in asks {
       ask_set.set(a, true)

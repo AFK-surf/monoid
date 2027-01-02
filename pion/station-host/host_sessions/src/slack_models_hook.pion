@@ -348,7 +348,7 @@ fn slack_post_wait_turn(w : World, key : String, ticket_id : Int64) -> Bool {
 }
 
 /// Executes an already-ordered local Slack post through `slack_call_post` and records `slack_heard_mine`/`slack_heard_other`.
-fn slack_post_job_via_call_post_ordered(w : World, job : ConnectPostJob) -> Result[String, String] {
+fn slack_post_job_via_call_post_ordered(w : World, job : ConnectPostJob, out_thread_ts~ : Option[Array[String]] = None) -> Result[String, String] {
   let reply = job.reply_ts_opt.unwrap_or("")
   let files : Array[(String, String, Int64)] = []
   for fpath in job.files.to_array() {
@@ -369,6 +369,7 @@ fn slack_post_job_via_call_post_ordered(w : World, job : ConnectPostJob) -> Resu
     job.text,
     files,
     card_opt,
+    out_thread_ts~,
   )?
   if last_ts != "" && last_text != "" {
     slack_heard_mine(job.stands, job.connect_id, job.channel, reply, last_ts, last_text)
@@ -381,13 +382,13 @@ fn slack_post_job_via_call_post_ordered(w : World, job : ConnectPostJob) -> Resu
 /// Unified local Slack post entrypoint (`connects_live.pion` -> `slack_post_with_card` -> `slack_call_post`):
 /// serializes thread posts (and their `slack_heard_mine` updates) per `(connect, channel, thread)` in FIFO order,
 /// stealing queued `StationSaysOut` tickets inline to prevent pool starvation.
-fn slack_post_job_via_call_post(w : World, job : ConnectPostJob) -> Result[String, String] {
+fn slack_post_job_via_call_post(w : World, job : ConnectPostJob, out_thread_ts~ : Option[Array[String]] = None) -> Result[String, String] {
   let reply = job.reply_ts_opt.unwrap_or("")
-  if reply == "" { return slack_post_job_via_call_post_ordered(w, job) }
+  if reply == "" { return slack_post_job_via_call_post_ordered(w, job, out_thread_ts~) }
   let key = slack_post_key_of(job)
   let (ticket_id, ready) = slack_post_ticket_enqueue_local(key)
   if !ready { let _ = slack_post_wait_turn(w, key, ticket_id) }
-  let res = slack_post_job_via_call_post_ordered(w, job)
+  let res = slack_post_job_via_call_post_ordered(w, job, out_thread_ts~)
   slack_post_ticket_finish(key, ticket_id)
   res
 }
@@ -765,28 +766,25 @@ fn LocalSlackLiveJob::run(self : LocalSlackLiveJob, w : World) -> Unit {
         }
         if !skip {
           let skey = "slack-work:\n" + cur.local + "\n" + cur.ch + "\n" + cur.tts
-          if host_connects::slack_plugin_enabled() && builtin_slack_working(cur.local, cur.ch, cur.tts, mts.unwrap_or(""), status_text) {
-            ()
-          } else {
-            // (an app manifest upgraded on this thread: `slack_upgrade_here`)
-            stands_set(
-              cur.stands,
-              skey,
-              host_connects::slack_call_working(
-                w,
-                cur.data,
-                cur.local,
-                cur.workspace,
-                home_str,
-                cur.ch,
-                cur.tts,
-                mts,
-                status_text,
-                stands_get(cur.stands, skey),
-                on_not_authorized=slack_upgrade_here(w, cur.data, cur.local, status_text),
-              ),
-            )
-          }
+          // Use the native status/typing path so `not_authorized` auto-upgrade and per-session `eyes` tracking stay intact.
+          // (an app manifest upgraded on this thread: `slack_upgrade_here`)
+          stands_set(
+            cur.stands,
+            skey,
+            host_connects::slack_call_working(
+              w,
+              cur.data,
+              cur.local,
+              cur.workspace,
+              home_str,
+              cur.ch,
+              cur.tts,
+              mts,
+              status_text,
+              stands_get(cur.stands, skey),
+              on_not_authorized=slack_upgrade_here(w, cur.data, cur.local, status_text),
+            ),
+          )
         }
       }
       StandsAt(kind, words) => {

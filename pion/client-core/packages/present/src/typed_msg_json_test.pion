@@ -173,6 +173,7 @@ test "typed_msg_json: minimal and all 36 fields match typed_to_json byte-for-byt
   let card = core_bus::TypedMessageCard::{
     assignee: Some("lin@example.com"),
     assignee_text: Some("Lin"),
+    assignee_other: Some(true),
     card_type: "options",
     options: Some(core_bus::Rows::of([opt])),
     multiple: Some(false),

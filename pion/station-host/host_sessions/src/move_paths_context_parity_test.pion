@@ -59,9 +59,12 @@ test "context settings: a turn a crash cut off goes on by itself unless the stat
 
 test "parity(context-settings): context_view defaults, validates nonnegative afreshAbove, and tracks afreshWhenCold independently" {
   let empty = context_view(base_codec::json_obj([]))
-  debug_assert(prop(empty, "afreshWhenCold") is Bool(false), "default afreshWhenCold=false")
+  debug_assert(prop(empty, "afreshWhenCold") is Bool(true), "default afreshWhenCold=true")
+  debug_assert(prop(empty, "agyColdAfterHour") is Bool(false), "default agyColdAfterHour=false")
   debug_assert(match prop(empty, "afreshAbove") { Num(n, _) => n == 1.0; _ => false }, "default afreshAbove=1")
   debug_assert(match prop(empty, "afreshAfterCompactions") { Num(n, _) => n == 0.0; _ => false }, "default afreshAfterCompactions=0 (off)")
+  let off = context_view(base_codec::json_obj([("afreshWhenCold", base_codec::json_bool(false))]))
+  debug_assert(prop(off, "afreshWhenCold") is Bool(false), "afreshWhenCold=false when explicitly disabled")
   let eight = context_view(base_codec::json_obj([("afreshAfterCompactions", base_codec::json_int(8))]))
   debug_assert(match prop(eight, "afreshAfterCompactions") { Num(n, _) => n == 8.0; _ => false }, "afreshAfterCompactions=8 kept")
 

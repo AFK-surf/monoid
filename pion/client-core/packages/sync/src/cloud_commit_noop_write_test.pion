@@ -267,6 +267,89 @@ test "cloud commit noop write: what moved is written, a station gone let go of, 
   }
 }
 
+test "cloud commit noop write: memberships_workspace_committed on 4KiB WAL opens no soon_tx when absent and deletes legacy row" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/cnw-mb-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  s.keep_wal_file("acct-noop-mb", path)
+  let core = cnw_core(rt, s, "acct-noop-mb")
+  cnw_must(sql::col_int(match core.db.all("PRAGMA page_size") { sql::SqlResult::Ok(r) => r[0]; sql::SqlResult::Err(e) => panic(e.message) }, 0) == 4096, "4KiB page_size")
+  cnw_must(sql::col_text(match core.db.all("PRAGMA journal_mode") { sql::SqlResult::Ok(r) => r[0]; sql::SqlResult::Err(e) => panic(e.message) }, 0) == "wal", "WAL mode")
+  let ws = cnw_ws(0)
+  cnw_me_ok(core, cnw_me(2), 1L)
+  cnw_ws_ok(core, cnw_ws_view(ws, ["st0", "st1"]), 2L)
+  let _ = core.db.flush_soon()
+
+  // 1) `station_memberships` absent: `commit_cloud_workspace` + `memberships_workspace_committed`
+  let from_absent = s.ran.length()
+  let wal_absent = core.db.wal_dirty_bytes()
+  cnw_ws_ok(core, cnw_ws_view(ws, ["st0", "st1"]), 3L)
+  core.memberships_workspace_committed(ws)
+  let soon_absent = core.db.has_soon_open()
+  let _ = core.db.flush_soon()
+  let writes_absent = cnw_writes(s, from_absent)
+  let commits_absent = cnw_ran(s, from_absent, "COMMIT")
+  let del_absent = cnw_ran(s, from_absent, "DELETE FROM workspace_pref")
+  let wal_delta_absent = core.db.wal_dirty_bytes() - wal_absent
+  let _ = unsafe { fsb_puts(("w41b-memberships-absent soon_open=" + soon_absent.to_string() + " writes=" + writes_absent.to_string() + " commits=" + commits_absent.to_string() + " del_pref=" + del_absent.to_string() + " wal_delta=" + wal_delta_absent.to_string() + "\u{0}").as_cstr()) }
+  cnw_must(!soon_absent && writes_absent == 0 && commits_absent == 0 && del_absent == 0 && wal_delta_absent == 0L, "absent station_memberships: 0 soon_tx, 0 writes, 0 commits, 0 wal_delta")
+
+  // Repeated 10x steady no-op refresh stays at 0 writes / 0 commits / soon_open=false.
+  let from_loop = s.ran.length()
+  let wal_loop = core.db.wal_dirty_bytes()
+  for i in 0..<10 {
+    cnw_ws_ok(core, cnw_ws_view(ws, ["st0", "st1"]), 4L + i.to_int64())
+    core.memberships_workspace_committed(ws)
+    cnw_must(!core.db.has_soon_open(), "loop soon_open must stay false")
+  }
+  let _ = core.db.flush_soon()
+  cnw_must(cnw_writes(s, from_loop) == 0 && cnw_ran(s, from_loop, "COMMIT") == 0 && core.db.wal_dirty_bytes() == wal_loop, "10x noop commit+memberships: 0 writes, 0 commits, 0 wal_delta")
+
+  // 2) Legacy `station_memberships` row present, only `memberships_workspace_committed` called
+  match store::put_workspace_pref(core.db, ws, "station_memberships", "{\"legacy\":true}") {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let _ = core.db.flush_soon()
+  let from_leg = s.ran.length()
+  core.memberships_workspace_committed(ws)
+  let soon_leg = core.db.has_soon_open()
+  let _ = core.db.flush_soon()
+  let writes_leg = cnw_writes(s, from_leg)
+  let commits_leg = cnw_ran(s, from_leg, "COMMIT")
+  let del_leg = cnw_ran(s, from_leg, "DELETE FROM workspace_pref")
+  let _ = unsafe { fsb_puts(("w41b-memberships-legacy-only soon_open=" + soon_leg.to_string() + " writes=" + writes_leg.to_string() + " commits=" + commits_leg.to_string() + " del_pref=" + del_leg.to_string() + "\u{0}").as_cstr()) }
+  cnw_must(soon_leg && del_leg == 1 && commits_leg == 1, "legacy-only deletes via soon_tx once")
+  match store::get_workspace_pref(core.db, ws, "station_memberships") {
+    sql::SqlResult::Ok(None) => ()
+    _ => panic("cloud commit noop write: legacy station_memberships must be deleted")
+  }
+
+  // 3) Legacy `station_memberships` row present, `commit_cloud_workspace` + `memberships_workspace_committed`
+  match store::put_workspace_pref(core.db, ws, "station_memberships", "{\"legacy\":2}") {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let _ = core.db.flush_soon()
+  let from_both = s.ran.length()
+  cnw_ws_ok(core, cnw_ws_view(ws, ["st0", "st1"]), 20L)
+  core.memberships_workspace_committed(ws)
+  let soon_both = core.db.has_soon_open()
+  let _ = core.db.flush_soon()
+  let writes_both = cnw_writes(s, from_both)
+  let commits_both = cnw_ran(s, from_both, "COMMIT")
+  let del_both = cnw_ran(s, from_both, "DELETE FROM workspace_pref")
+  let _ = unsafe { fsb_puts(("w41b-memberships-legacy-both soon_open=" + soon_both.to_string() + " writes=" + writes_both.to_string() + " commits=" + commits_both.to_string() + " del_pref=" + del_both.to_string() + "\u{0}").as_cstr()) }
+  cnw_must(!soon_both && del_both == 1 && commits_both == 1, "legacy-both deletes once inside commit burst with no second soon_tx")
+  match store::get_workspace_pref(core.db, ws, "station_memberships") {
+    sql::SqlResult::Ok(None) => ()
+    _ => panic("cloud commit noop write: legacy station_memberships must be deleted by commit+memberships")
+  }
+  s.dispose()
+  em_unlink_db(path)
+}
+
 test "cloud commit noop write: a rejoined workspace is written, a tombstone deletes me" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)

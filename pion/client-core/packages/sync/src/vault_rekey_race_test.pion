@@ -1738,8 +1738,12 @@ test "vault_rekey_race 8: delete, multi-station self-removal, letGo, delete race
   let _ = rt_m.run_ready()
   let cap_m = core_m.vault_cap(LW_WS, vid_m)
   let epoch_m = core_m.account_epoch
+  let migrations = [0]
+  core_m.set_droppass_routes(Some(DroppassVaultRoutes::{ active: fn(_, _) { Ok(false) }, unlocked: fn(_, _) { migrations[0] += 1 } }))
   vt_must(core_m.vault_keep_key(LW_WS, vm0, km0, cap_m, allow_history=true), "kept historical epoch 0 key")
+  vt_must(migrations[0] == 0, "historical key did not schedule migration")
   vt_must(core_m.vault_keep_key(LW_WS, vm1, km1, cap_m), "kept current epoch 1 key")
+  vt_must(migrations[0] == 1, "current key scheduled one migration")
   // Record both stations holding `vid_m` via real `vault_holds` and verify readback.
   let fit_m = core_m.vault_fits(LW_WS)
   let _ = core_m.vault_change(LW_WS, fn(hh : VaultHeldEdit) -> Unit {

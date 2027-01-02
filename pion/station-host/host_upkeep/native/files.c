@@ -9,6 +9,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <errno.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1093,9 +1094,74 @@ int upkeep_link(const char *from, const char *to) {
     return rc;
 }
 
+typedef struct {
+    DWORD Flags;
+    HANDLE RootDirectory;
+    DWORD FileNameLength;
+    WCHAR FileName[1];
+} wf_rename_info_ex;
+
+#define WF_RENAME_FLAG_REPLACE_IF_EXISTS 0x00000001u
+#define WF_RENAME_FLAG_POSIX_SEMANTICS   0x00000002u
+#define WF_FILE_RENAME_INFO_EX           ((FILE_INFO_BY_HANDLE_CLASS)22)
+#if defined(NTDDI_VERSION) && NTDDI_VERSION >= 0x0A000002
+_Static_assert((int)FileRenameInfoEx == 22, "FileRenameInfoEx value mismatch");
+#endif
+
+// Attempt POSIX-semantics rename so replacing a file held open with FILE_SHARE_DELETE
+// succeeds without hitting legacy ERROR_ACCESS_DENIED.
+// Returns 0 on success, 1 to fall back to MoveFileExW, or -1 on final error (*err_out set).
+static int wf_rename_posix(const wchar_t *wfrom, const wchar_t *wto, DWORD *err_out) {
+    size_t to_len = wcslen(wto);
+    if (to_len == 0 || to_len > 32767u) {
+        if (err_out) *err_out = ERROR_INVALID_NAME;
+        return -1;
+    }
+    HANDLE h = CreateFileW(
+        wfrom,
+        DELETE | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL,
+        OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+        NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (err_out) *err_out = GetLastError();
+        return -1;
+    }
+    size_t bytes = offsetof(wf_rename_info_ex, FileName) + (to_len + 1u) * sizeof(WCHAR);
+    wf_rename_info_ex *info = (wf_rename_info_ex *)calloc(1u, bytes);
+    if (!info) {
+        CloseHandle(h);
+        if (err_out) *err_out = ERROR_NOT_ENOUGH_MEMORY;
+        return -1;
+    }
+    info->Flags = WF_RENAME_FLAG_REPLACE_IF_EXISTS | WF_RENAME_FLAG_POSIX_SEMANTICS;
+    info->RootDirectory = NULL;
+    info->FileNameLength = (DWORD)(to_len * sizeof(WCHAR));
+    for (size_t i = 0; i < to_len; ++i) {
+        info->FileName[i] = wto[i] == L'/' ? L'\\' : wto[i];
+    }
+    BOOL ok = SetFileInformationByHandle(h, WF_FILE_RENAME_INFO_EX, info, (DWORD)bytes);
+    DWORD err = ok ? 0 : GetLastError();
+    free(info);
+    CloseHandle(h);
+    if (ok) {
+        if (err_out) *err_out = 0;
+        return 0;
+    }
+    if (err == ERROR_INVALID_FUNCTION || err == ERROR_INVALID_PARAMETER || err == ERROR_NOT_SUPPORTED) {
+        return 1;
+    }
+    if (err_out) *err_out = err;
+    return -1;
+}
+
 // Rename a file or directory, distinguishing transient lock errors (1: EPERM/EBUSY/EACCES)
-// from permanent errors (-1: ENOENT/EXDEV/etc.) and success (0).
-int upkeep_rename_status(const char *from, const char *to) {
+// from permanent errors (-1: ENOENT/EXDEV/etc.) and success (0). Writes the raw Win32 error
+// code to *err_out when non-NULL (0 on success).
+int upkeep_rename_status_err(const char *from, const char *to, int *err_out) {
+    if (err_out) *err_out = 0;
     if (!from || !to) return -1;
     wchar_t *wfrom = wf_utf8_to_wide(from);
     wchar_t *wto = wf_utf8_to_wide(to);
@@ -1104,16 +1170,26 @@ int upkeep_rename_status(const char *from, const char *to) {
         free(wto);
         return -1;
     }
-    BOOL ok = MoveFileExW(wfrom, wto, MOVEFILE_REPLACE_EXISTING);
-    DWORD err = ok ? 0 : GetLastError();
+    DWORD err = 0;
+    int prc = wf_rename_posix(wfrom, wto, &err);
+    if (prc == 1) {
+        BOOL ok = MoveFileExW(wfrom, wto, MOVEFILE_REPLACE_EXISTING);
+        err = ok ? 0 : GetLastError();
+        prc = ok ? 0 : -1;
+    }
     free(wfrom);
     free(wto);
-    if (ok) return 0;
+    if (err_out) *err_out = (int)err;
+    if (prc == 0) return 0;
     if (err == ERROR_ACCESS_DENIED || err == ERROR_SHARING_VIOLATION ||
         err == ERROR_LOCK_VIOLATION || err == ERROR_BUSY) {
         return 1;
     }
     return -1;
+}
+
+int upkeep_rename_status(const char *from, const char *to) {
+    return upkeep_rename_status_err(from, to, NULL);
 }
 
 #else
@@ -1907,11 +1983,18 @@ int upkeep_compare_trees(const char *src_root, const char *dst_root, int wake_fd
 
 int upkeep_link(const char *from, const char *to) { return link(from, to); }
 
-int upkeep_rename_status(const char *from, const char *to) {
+int upkeep_rename_status_err(const char *from, const char *to, int *err_out) {
+    if (err_out) *err_out = 0;
     if (!from || !to) return -1;
     if (rename(from, to) == 0) return 0;
-    if (errno == EPERM || errno == EBUSY || errno == EACCES) return 1;
+    int err = errno;
+    if (err_out) *err_out = err;
+    if (err == EPERM || err == EBUSY || err == EACCES) return 1;
     return -1;
+}
+
+int upkeep_rename_status(const char *from, const char *to) {
+    return upkeep_rename_status_err(from, to, NULL);
 }
 
 #endif

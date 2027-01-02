@@ -10,8 +10,9 @@ import "view"
 // The rule held here, once for all of them: such a press waits
 // only while what it was pressed in stays as it was (for a host or standalone workspace window, the page on top's stay,
 // Nav::top_stay: the page not left, the workspace not switched; for an independent page window whose `lone_shown` is
-// Some(_), only its own `lone_shown`, never subscribing to the shared host `app.nav`; and nothing else put up by the
-// presenters in its own window since, last_presented_in), and lets go of what it
+// Some(_), only its own `lone_shown`, never subscribing to the shared host `app.nav`; nothing else put up by the
+// presenters in its own window since, last_presented_in; and pressed in a panel's row, `in_panel`, that panel open
+// still, at the step it was at), and lets go of what it
 // asked when it stops waiting without opening anything. Once answered while it is so, it does what it waited for, in
 // the frame the answer comes, or at once where it is answered already. Pressed as a menu's item, the menu stays open as
 // it was while it waits (@sf.choice_held), and what it opens comes in its place, a level of it, as one opened at once
@@ -28,6 +29,8 @@ pub struct PressWait {
   priv stay : (Int, Int)
   priv alone : Option[Page]
   priv shown : Int
+  // (the step of the panel it was pressed in, sf::panel_step; None where it waits whatever closes)
+  priv mut step : Option[(Int, Int)]
   priv wid : Int
   priv did : Int
   priv dgen : Int
@@ -134,10 +137,15 @@ fn PressWait::still(self : PressWait) -> Bool {
 /// a card or a panel waits for what it reads of the device (@sf.open_hold_ms), never held longer than they are.
 /// `holds`: pressed as a menu's item, that menu held open as it was while it waits (@sf.choice_held), what it opens
 /// coming in its place; not where the press switches what is shown by a choice shown at once (switch_answered: 连接's
-/// filter, the menu done with as the choice is made).
-pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, most? : Double, holds? : Bool) -> PressWait {
+/// filter, the menu done with as the choice is made). `in_panel`: pressed in a panel that stays as it was while it waits
+/// (a sheet's row), that panel is part of what it was pressed in: closed, or gone a step on or back, it waits no more; not
+/// where the press itself closes what it was made in (a menu's item, a card that goes as the pointer leaves it).
+pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, most? : Double, holds? : Bool, in_panel? : Bool) -> PressWait {
   let let_go = match let_go { Some(x) => x, None => fn() { } }
   let holds = match holds { Some(x) => x, None => true }
+  // (done later: what it closes and what it puts up in that one's place one act, as in the press's own handler, its
+  // answer or its most come outside any event or frame)
+  let later = fn() { sf::closing_together(go) }
 
   let wid = ui::reactive_window_id()
   let did = display_in.v
@@ -146,11 +154,12 @@ pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, mos
     waiting: true,
     stop: Option::None,
     ready: ready,
-    go: go,
+    go: later,
     let_go: let_go,
     stay: signals::untracked(fn() { app.nav.top_stay() }),
     alone: lone_shown.v.untracked(),
     shown: sf::last_presented_in(wid),
+    step: Option::None,
     wid: wid,
     did: did,
     dgen: dgen,
@@ -161,6 +170,9 @@ pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, mos
     w.waiting = false
     go()
     return w
+  }
+  if in_panel == Some(true) {
+    w.step = w.in_origin(Option::None, fn() { signals::untracked(sf::panel_step) })
   }
   w.timed_id = signals::untracked(fn() { interaction_wait_began_id("press", app.nav.top()) })
   // (pressed as a menu's item: the menu held open as it was while it waits)
@@ -213,10 +225,10 @@ pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, mos
               w.timed_id = 0
               w.end()
               if tid > 0 {
-                run_timed_press_go(tid, go)
+                run_timed_press_go(tid, later)
                 interaction_wait_ended_for(tid, true, false, [])
               } else {
-                go()
+                later()
               }
             }
           }
@@ -315,15 +327,16 @@ fn PressWait::answered(self : PressWait) -> Unit {
 
 ///|
 /// Whether what it was pressed in is as it was then (its `alone` for an independent page window without reading the
-/// shared host `app.nav.top_stay()`, or `stay` and `alone` otherwise, plus `shown` in its own window), but for the
-/// menu it holds (PressWait::still).
+/// shared host `app.nav.top_stay()`, or `stay` and `alone` otherwise, plus `shown` and `step` in its own window), but for
+/// the menu it holds (PressWait::still).
 fn PressWait::still_pressed(self : PressWait) -> Bool {
   self.in_origin(false, fn() {
     let page_same = match self.alone {
       Some(_) => lone_shown.v.get() == self.alone
       Option::None => app.nav.top_stay() == self.stay && lone_shown.v.get() == self.alone
     }
-    page_same && sf::last_presented_in(self.wid) == self.shown
+    // (the panels' steps are no signal: what is presented is, told as one closes)
+    page_same && sf::last_presented_in(self.wid) == self.shown && (self.step is Option::None || sf::panel_step() == self.step)
   })
 }
 

@@ -544,24 +544,6 @@ fn share_selector_node(v : view::View, sel : ShareSel, stations : Array[ShareSta
     let on = fn() { sel.labels.get().contains(kv) }
     sf::toggle_chip_node(item, fn() { share_label_text(kv) }, on, fn() { sel.turn_label(kv.0, kv.1, !signals::untracked(on)) }, loc="src/sfpages/share_labels.pion@stillfail") |> ignore
   })
-  share_add_node(v, sel.label_field, sf::t("web-pages.profiles.share.selectorLabelHint"), fn(raw) {
-    match share_label_parse(raw) {
-      Some(kv) => {
-        if !signals::untracked(fn() { sel.typed.get() }).contains(kv) && !known.contains(kv) {
-          let t = signals::untracked(fn() { sel.typed.get() }).copy()
-          t.push(kv)
-          sel.typed.set(t)
-        }
-        sel.turn_label(kv.0, kv.1, true)
-        sel.bad.set("")
-        true
-      }
-      Option::None => {
-        sel.bad.set(sf::t("web-pages.profiles.share.selectorLabelBad"))
-        false
-      }
-    }
-  })
   // (the egress groups the stations say, each a chip: one chosen at a time, pressed again none)
   let groups = fn() -> Array[String] {
     let out = share_known_egress(stations)
@@ -580,14 +562,28 @@ fn share_selector_node(v : view::View, sel : ShareSel, stations : Array[ShareSta
       sf::toggle_chip_node(item, fn() { g }, on, fn() { sel.egress.set(if signals::untracked(on) { "" } else { g }) }, loc="src/sfpages/share_labels.pion@stillfail") |> ignore
     })
   }, loc="src/sfpages/share_labels.pion@stillfail")
-  // (on a line of its own, as wide as its words)
-  v.box(fn(line) {
-    line.row(.Is(true), loc="src/sfpages/share_labels.pion@stillfail") |> ignore
-    sf::toggle_chip_node(line, fn() { sf::t("web-pages.profiles.share.selectorMore") }, fn() { sel.more.get() }, fn() { sel.more.set(!signals::untracked(fn() { sel.more.get() })) }, chevron=true, loc="src/sfpages/share_labels.pion@stillfail") |> ignore
-  }, loc="src/sfpages/share_labels.pion@stillfail")
-  |> ignore
-  sf::fold_part_node(v, fn() { sel.more.get() }, fn(m) {
+  let show_more = fn() { sel.more.get() || known.is_empty() }
+  sf::fold_part_node(v, show_more, fn(m) {
     m.gap(.Is(share_sel_gap), loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+    // Custom label input lives inside 更多条件 (or shown directly when the workspace has no known labels yet).
+    share_add_node(m, sel.label_field, sf::t("web-pages.profiles.share.selectorLabelHint"), fn(raw) {
+      match share_label_parse(raw) {
+        Some(kv) => {
+          if !signals::untracked(fn() { sel.typed.get() }).contains(kv) && !known.contains(kv) {
+            let t = signals::untracked(fn() { sel.typed.get() }).copy()
+            t.push(kv)
+            sel.typed.set(t)
+          }
+          sel.turn_label(kv.0, kv.1, true)
+          sel.bad.set("")
+          true
+        }
+        Option::None => {
+          sel.bad.set(sf::t("web-pages.profiles.share.selectorLabelBad"))
+          false
+        }
+      }
+    })
     // (another egress group first, by the groups above; named here where none is known so none shows above)
     m.show(fn() { groups().is_empty() }, at_once=true, fn(e) {
       sf::words_node(e, fn() { sf::t("web-pages.profiles.share.selectorEgress") }, fn() { sf::desk_hint_words }, loc="src/sfpages/share_labels.pion@stillfail") |> ignore
@@ -645,7 +641,19 @@ fn share_selector_node(v : view::View, sel : ShareSel, stations : Array[ShareSta
   v.show(fn() { sel.bad.get() != "" }, at_once=true, fn(x) {
     sf::words_node(x, fn() { sel.bad.get() }, fn() { sf::list_note_bad }, loc="src/sfpages/share_labels.pion@stillfail") |> ignore
   }, loc="src/sfpages/share_labels.pion@stillfail")
-  sf::words_node(v, fn() { share_sel_said(sel, stations, own).0 }, fn() { if share_sel_said(sel, stations, own).1 { sf::list_note_bad } else { sf::desk_hint_words } }, loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+  // Bottom row: match summary on the left, compact 更多条件 toggle on the right.
+  v.box(fn(foot) {
+    sf::style_node(foot, fn() { ui::css("row w=Full align=ACenter justify=JBetween gap=S2") }, loc="src/sfpages/share_labels.pion@stillfail")
+    foot.box(fn(left) {
+      left.grow(.Is(1.0), loc="src/sfpages/share_labels.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/share_labels.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+      sf::words_node(left, fn() { share_sel_said(sel, stations, own).0 }, fn() { if share_sel_said(sel, stations, own).1 { sf::list_note_bad } else { sf::desk_hint_words } }, loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+    }, loc="src/sfpages/share_labels.pion@stillfail")
+    |> ignore
+    if !known.is_empty() {
+      sf::toggle_chip_node(foot, fn() { sf::t("web-pages.profiles.share.selectorMore") }, fn() { sel.more.get() }, fn() { sel.more.set(!signals::untracked(fn() { sel.more.get() })) }, chevron=true, loc="src/sfpages/share_labels.pion@stillfail") |> ignore
+    }
+  }, loc="src/sfpages/share_labels.pion@stillfail")
+  |> ignore
 }
 
 ///|

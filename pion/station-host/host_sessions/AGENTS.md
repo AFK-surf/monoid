@@ -55,7 +55,7 @@
   or MAR). Only a locked workspace with current owner approval can trust a channel (`connect.workspace`). Its
   `@workspace` thread never shares history with external or claimed threads. Check the grant locally on every
   station and stop revoked chats as for claims. Keep model binds in `pluginBinds[workspace][connect_id]`.
-  Connect plugins run from `plugin_connects.pion` (singleton `origin: "plugin"` or explicit `config.json` `kind: "plugin"`, which suppresses the singleton for `(ws, plugin_id)` and isolates `config`/KV/`media_dir`/status by `cfg.id`). Singletons run once fenced and held in the directory; one let go is drained before another starts, and all before a hand-over's turns settle. Unclaimed ones are claimed only by `plugin_connect_leader`, and started only once a fence begun after the claim passes every answering full station (`plugin_connect_first.pion`): never two dialing out while reachable. A station answering without the fence holds the start back across restarts; a silent leader is skipped after `PLUGIN_CLAIM_DEFER_MS`. A claim taken elsewhere is drained first (`yield_plugin_connects`). Waits are monotonic deadlines, never timers, and mesh calls hold no pause lock.
+  Connect plugins run from `plugin_connects.pion`: `v1.0`/`v1alpha2` only from explicit `config.json` `kind: "plugin"` entries (never singletons); legacy `v1alpha1` singletons (`origin: "plugin"`) are suppressed by explicit entries (isolating `config`/KV/`media_dir`/status by `cfg.id`). Singletons run once fenced and held in the directory; one let go is drained before another starts, and all before a hand-over's turns settle. Unclaimed ones are claimed only by `plugin_connect_leader`, and started only once a fence begun after the claim passes every answering full station (`plugin_connect_first.pion`): never two dialing out while reachable. A station answering without the fence holds the start back across restarts; a silent leader is skipped after `PLUGIN_CLAIM_DEFER_MS`. A claim taken elsewhere is drained first (`yield_plugin_connects`). Waits are monotonic deadlines, never timers, and mesh calls hold no pause lock.
 - The one external user who is a member is one a member claimed as themselves through a plugin granted to
   (`identityMode: "claimed"`, station_store `plugin_identity.pion`): judged anew at every message and every thing given a
   session, by the one `external_plugin_session` the vault asks too, and external whenever any of it is missing. Only a
@@ -107,20 +107,20 @@
   it hands over, before handover.json, or it would be taken up again. Writes done elsewhere (`kept_writes`,
   `write_receipts.pion`) are kept as begun first, ten minutes: no answer is unknown, never redone. No credential there.
 - A Telegram connect's `users` are written only on the sessions actor (`telegram_redeem`, `telegram_unbind`), never by the worker, which asks a pairing through `telegram-pair` and sends the reply itself: the actor never calls the Bot API. Codes are compared in constant time and live in `telegram-state.json` (Node's bytes), and a plain edit never changes a connect's bot, token or users (`telegram_entry`).
-- The station's own words in a chat (a turn that failed or was cut off, an account changed or spent, a stop) are written
-  through `station_says_in_tx` alone, which keeps them and says them in the platform thread they are in, marked as the
-  station's (`station_says.pion`); `station_says_test.pion` refuses a station entry written any other way but those it
-  lists with why. An entry kept for the app alone (a card's, an agent's word) is never posted by default. Why: notices
-  written straight to the store never reached people's Slack or Feishu thread.
+- The station's own words in a chat (a turn that failed or was cut off, an account chosen or spent, a stop; never what
+  came right by itself) are written through `station_says_in_tx` alone, which keeps them and says them in the platform
+  thread they are in, marked as the station's (`station_says.pion`); `station_says_test.pion` refuses a station entry
+  written any other way but those it lists with why. An entry kept for the app alone (a card's, an agent's word) is
+  never posted by default. Why: notices written straight to the store never reached people's Slack or Feishu thread.
 - A connect message is told taken (`ack`) only once kept: written here, or answered by its thread's station (except
-  `THREAD_WENT`: it follows its thread). One with no settled route stays untold (except plugin `v1alpha2`: see below)
+  `THREAD_WENT`: it follows its thread). One with no settled route stays untold (except plugin `v1.0`/`v1alpha2`: see below)
   and comes again, kept once by its ts. The actor pins and marks (`connect_route_intents`) a thread's first station
   before handover; the mark clears only when taken, refused outright, or tidy sees its pin changed, station gone, or
   too old—never on silence.
 - A Telegram message the actor fails to take is acked false and comes again, silent unless refused for good. It is
   passed (acked true, told once) only when not stopping, 5 own failures starting 10 min ago, no station error
   (`tg_failure_transient`), <5 passed/h, and a non-blocking 64 KiB write probe succeeds (`telegram_passed.pion`).
-- Plugin `v1alpha2` `message`, `message.edited`, and Telegram `card.answered` persist atomically (`0600`) to
+- Plugin `v1.0`/`v1alpha2` `message`, `message.edited`, and Telegram `card.answered` persist atomically (`0600`) to
   `<data>/replica/plugin-inbox/` (`plugin_inbound_spool.pion`: 16 FIFO lanes, backoff, 64/512 caps, adjacent-text
   edit dedup for `v1->v2->v1`) before `on_event` returns `Ok(())`. Unreadable/corrupt spools fail closed untouched;
   dequeue pops only after disk write/unlink succeeds; move refuses non-empty/unreadable spools; delete unlinks.

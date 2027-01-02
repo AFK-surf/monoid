@@ -881,3 +881,135 @@ test("releaseEtag treats upstream 429 and 408 as transient errors so cachedRelea
   assert.equal(await served.text(), "cached-font", "429 from upstream HEAD must keep serving valid edge copy");
   assert.equal(loads, 0);
 });
+
+test("staged/ci-natives caches write-once objects at the edge without revalidation and bypasses cache for 404 and Range", async (t) => {
+  const file = "staged/ci-natives/1700000000-" + "a".repeat(40) + "/00000000-0000-4000-8000-000000000001";
+  const path = "/releases/ci-natives/1700000000-" + "a".repeat(40) + "/00000000-0000-4000-8000-000000000001";
+  assert.equal(VERSIONED.test(file), false, "release-names VERSIONED must stay untouched");
+
+  const store = new Map<string, { body: string; headers: [string, string][] }>();
+  const prevCaches = (globalThis as { caches?: unknown }).caches;
+  const waited: Promise<unknown>[] = [];
+  const ctx = { waitUntil: (p: Promise<unknown>) => void waited.push(p) };
+  let matches = 0;
+  (globalThis as { caches?: unknown }).caches = {
+    default: {
+      async match(req: Request) {
+        matches++;
+        const kept = store.get(req.url);
+        return kept && new Response(kept.body, { status: 200, headers: kept.headers });
+      },
+      async put(req: Request, res: Response) {
+        store.set(req.url, { body: await res.text(), headers: [...res.headers] });
+      },
+    },
+  };
+  t.after(() => {
+    (globalThis as { caches?: unknown }).caches = prevCaches;
+  });
+
+  const payload = "0123456789abcdef";
+  const bucket: ReleaseBucket = {
+    head: async (key) => (key === file ? { size: payload.length, httpEtag: '"ci-v1"' } : null),
+    get: async (key, options) => {
+      if (key !== file) return null;
+      const slice = options?.range
+        ? payload.slice(options.range.offset, options.range.offset + options.range.length)
+        : payload;
+      return { body: new Response(slice).body!, size: payload.length, httpEtag: '"ci-v1"' };
+    },
+  };
+
+  let loads = 0;
+  let currents = 0;
+  const cc = "public, max-age=604800, immutable";
+  const call = async (req: Request, target = file) => {
+    const r = await cachedRelease(
+      req,
+      ctx,
+      target,
+      async () => {
+        loads++;
+        return serveRelease(req, bucket, target, "application/octet-stream", cc);
+      },
+      async () => {
+        currents++;
+        return '"ci-v1"';
+      },
+      { immutable: true, revalidate: false },
+    );
+    await Promise.all(waited.splice(0));
+    return r;
+  };
+
+  // First GET stores in edge cache with custom Cache-Control and never calls current().
+  const first = await call(new Request(`https://app.monoid.build${path}`));
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get("cache-control"), cc);
+  assert.equal(await first.text(), payload);
+  assert.equal(loads, 1);
+  assert.equal(currents, 0);
+
+  // Second GET hits edge cache with zero load() and zero current() calls.
+  const second = await call(new Request(`https://app.monoid.build${path}`));
+  assert.equal(second.status, 200);
+  assert.equal(second.headers.get("cache-control"), cc);
+  assert.equal(await second.text(), payload);
+  assert.equal(loads, 1);
+  assert.equal(currents, 0);
+
+  // Range request bypasses caches.default and serves 206 with custom Cache-Control.
+  const matchesBeforeRange = matches;
+  const ranged = await call(new Request(`https://app.monoid.build${path}`, { headers: { range: "bytes=4-7" } }));
+  assert.equal(ranged.status, 206);
+  assert.equal(ranged.headers.get("cache-control"), cc);
+  assert.equal(ranged.headers.get("content-range"), `bytes 4-7/${payload.length}`);
+  assert.equal(await ranged.text(), "4567");
+  assert.equal(matches, matchesBeforeRange, "Range request must bypass caches.default");
+  assert.equal(loads, 2);
+  assert.equal(currents, 0);
+
+  // If-Range mismatch falls back to full 200 preserving custom Cache-Control.
+  const mismatch = await serveRelease(
+    new Request(`https://app.monoid.build${path}`, { headers: { range: "bytes=4-7", "if-range": '"stale"' } }),
+    bucket,
+    file,
+    "application/octet-stream",
+    cc,
+  );
+  assert.equal(mismatch.status, 200);
+  assert.equal(mismatch.headers.get("cache-control"), cc);
+  assert.equal(await mismatch.text(), payload);
+
+  // 404 is never cached.
+  const missingFile = "staged/ci-natives/1700000000-" + "b".repeat(40) + "/00000000-0000-4000-8000-000000000002";
+  const missingPath = "/releases/ci-natives/1700000000-" + "b".repeat(40) + "/00000000-0000-4000-8000-000000000002";
+  const miss1 = await call(new Request(`https://app.monoid.build${missingPath}`), missingFile);
+  assert.equal(miss1.status, 404);
+  assert.equal(miss1.headers.get("cache-control"), "no-store");
+  assert.equal(store.has(`https://app.monoid.build${missingPath}`), false);
+  const miss2 = await call(new Request(`https://app.monoid.build${missingPath}`), missingFile);
+  assert.equal(miss2.status, 404);
+  assert.equal(loads, 4);
+  assert.equal(currents, 0);
+
+  // Integration check through the Worker route handler.
+  const h = await harness({ origin: "https://app.monoid.build" });
+  try {
+    const r2 = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { put(key: string, value: string): Promise<unknown> };
+    await r2.put(file, payload);
+    const got = await h.fetch(path);
+    assert.equal(got.status, 200);
+    assert.equal(got.headers.get("cache-control"), cc);
+    assert.equal(await got.text(), payload);
+    const gotRange = await h.fetch(path, { headers: { range: "bytes=2-5" } });
+    assert.equal(gotRange.status, 206);
+    assert.equal(gotRange.headers.get("cache-control"), cc);
+    assert.equal(await gotRange.text(), "2345");
+    const got404 = await h.fetch(missingPath);
+    assert.equal(got404.status, 404);
+    assert.equal(got404.headers.get("cache-control"), "no-store");
+  } finally {
+    await h.close();
+  }
+});

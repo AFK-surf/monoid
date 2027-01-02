@@ -160,6 +160,7 @@ enum Job {
   RigDelegate(RigDelegateJob)
   RigAdd(RigAddJob)
   RigRevokeCarry(RigRevokeCarryJob)
+  RigPeerRpc(RigPeerRpcJob)
   RemoteMetaLookup(RemoteMetaLookupJob)
   Tool(StationTool)
   // A tool's ask of another station answered, with more to do with it (tool_asks.pion).
@@ -490,11 +491,42 @@ struct WakeFlag {
   mut armed : Bool
 }
 
+struct WakeBelow {
+  mut armed : Bool
+  mut limit : Int
+  mut fired : Bool
+}
+
 fn take_wake_flag(flag : Mutex[WakeFlag]) -> Bool {
   flag.with_lock(fn(f) {
     let was = f.armed
     f.armed = false
     was
+  })
+}
+
+fn take_wake_on_free_if_room(flag : Mutex[WakeFlag], held : AtomicInt, most : Int) -> Bool {
+  if held.load() >= most { return false }
+  flag.with_lock(fn(f) {
+    if f.armed && held.load() < most {
+      f.armed = false
+      true
+    } else {
+      false
+    }
+  })
+}
+
+fn take_wake_below(flag : Mutex[WakeBelow], held : AtomicInt) -> Bool {
+  flag.with_lock(fn(b) {
+    if b.armed && held.load() < b.limit {
+      b.armed = false
+      b.limit = 0
+      b.fired = true
+      true
+    } else {
+      false
+    }
   })
 }
 
@@ -532,13 +564,14 @@ struct WaitPool {
   tool_asks : ToolAsks
   pending_press : PendingSlackPress
   wake_on_free : Mutex[WakeFlag]
+  wake_below : Mutex[WakeBelow]
   lazy : Mutex[WaitLazyState]
   plugins : Option[host_plugins::PluginTools]
   vault : Option[host_vault::VaultDoor]
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None, forwards~ : PeerForwards = PeerForwards::new(), leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new(), plugins~ : Option[host_plugins::PluginTools] = None, vault~ : Option[host_vault::VaultDoor] = None) -> WaitPool { WaitPool::{name:name,queue:Channel::new(0),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L,moved:None}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),leaving:leaving,reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),forwards:forwards,tool_asks:ToolAsks::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1}),plugins:plugins,vault:vault} }
+fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None, forwards~ : PeerForwards = PeerForwards::new(), leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new(), plugins~ : Option[host_plugins::PluginTools] = None, vault~ : Option[host_vault::VaultDoor] = None) -> WaitPool { WaitPool::{name:name,queue:Channel::new(0),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L,moved:None}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),leaving:leaving,reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),forwards:forwards,tool_asks:ToolAsks::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),wake_below:Mutex::new(WakeBelow::{armed:false,limit:0,fired:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1}),plugins:plugins,vault:vault} }
 
 fn WaitPool::spawned_count(self : WaitPool) -> Int {
   self.lazy.with_lock(fn(st) { st.spawned })
@@ -562,6 +595,56 @@ fn WaitPool::arm_wake_on_free(self : WaitPool) -> Bool {
 
 fn WaitPool::is_wake_on_free_armed(self : WaitPool) -> Bool {
   self.wake_on_free.with_lock(fn(f) { f.armed })
+}
+
+// Whether a job bounded by soft threshold `limit` can be admitted now.
+fn WaitPool::has_room_below(self : WaitPool, limit : Int) -> Bool {
+  self.stopped.load() == 0 && limit > 0 && self.held.load() < limit
+}
+
+// Arms a one-shot wakeup fired when `held` drops strictly below `limit`, re-checking `has_room_below(limit)`
+// so a release between failed submission and arming never loses a wakeup and `limit <= held < most` never spins.
+fn WaitPool::arm_wake_below(self : WaitPool, limit : Int) -> Bool {
+  if self.stopped.load() != 0 || limit <= 0 {
+    return false
+  }
+  self.wake_below.with_lock(fn(b) {
+    if !b.armed || limit > b.limit {
+      b.limit = limit
+    }
+    b.armed = true
+  })
+  if self.has_room_below(limit) {
+    let woke_now = self.wake_below.with_lock(fn(b) {
+      if b.armed && self.has_room_below(b.limit) {
+        b.armed = false
+        b.limit = 0
+        b.fired = true
+        true
+      } else {
+        false
+      }
+    })
+    if woke_now {
+      wake()
+      return true
+    }
+  }
+  false
+}
+
+fn WaitPool::take_wake_below_fired(self : WaitPool) -> Bool {
+  self.wake_below.with_lock(fn(b) {
+    let was = b.fired
+    b.fired = false
+    was
+  })
+}
+
+fn WaitPool::release_held(self : WaitPool) -> Unit {
+  let _ = self.held.fetch_add(-1)
+  if take_wake_on_free_if_room(self.wake_on_free, self.held, self.most) { wake() }
+  if take_wake_below(self.wake_below, self.held) { wake() }
 }
 
 fn WaitPool::try_submit_archive(self : WaitPool, owner : TurnOwner, now : Int64, age : Int64) -> Bool {
@@ -600,6 +683,7 @@ fn WaitPool::run_worker(
   let forwards = self.forwards
   let tool_asks = self.tool_asks
   let wake_on_free = self.wake_on_free
+  let wake_below = self.wake_below
   let assets_dir = self.assets
   let lazy = self.lazy
   let plugins_opt = self.plugins
@@ -654,6 +738,7 @@ fn WaitPool::run_worker(
       Some(RigDelegate(job)) => run_rig_delegate_job(job)
       Some(RigAdd(job)) => job.run()
       Some(RigRevokeCarry(job)) => job.run()
+      Some(RigPeerRpc(job)) => job.run(fn() { stopped.load() != 0 })
       Some(RemoteMetaLookup(job)) => run_remote_meta_lookup_job(w, job, forwards)
       Some(Tool(call)) => if !tool_asks.answer_if_closing(call) { tool_asks.take(call,call.step(w,reads=reads)) }
       Some(ToolAnswered(ask,got)) => if tool_asks.is_agents_closing() && is_readonly_peer_tool(ask.call.name) { ask.say_agents_closing(true) } else { tool_asks.take(ask.call,ask.next(got,reads~)) }
@@ -802,7 +887,8 @@ fn WaitPool::run_worker(
     let _ = search_conn.close_if_idle(idle_ms=search_idle_ms)
     lazy.with_lock(fn(st) { st.in_flight = st.in_flight - 1 })
     let _ = held.fetch_add(-1)
-    if take_wake_flag(wake_on_free) { wake() }
+    if take_wake_on_free_if_room(wake_on_free, held, self.most) { wake() }
+    if take_wake_below(wake_below, held) { wake() }
     unsafe { pion_rt_trim_thread() }
   }
   search_conn.close()
@@ -852,13 +938,31 @@ fn WaitPool::start(
 // a pool that is full or stopping.
 fn WaitPool::has_room(self : WaitPool) -> Bool { self.stopped.load() == 0 && self.held.load() < self.most }
 
-// Whether `job` was taken: false when as many are held as the pool takes or the pool is stopping. One the pool took before
-// and comes back to with what it waited for (`again`) is not refused for want of room, which `held` alone keeps: the queue
-// has no bound of its own, so no thread ever waits for one here.
-fn WaitPool::submit(self : WaitPool, job : Job, immediate : Bool = false, again : Bool = false) -> Bool {
+// Reserves one slot atomically without queuing a job yet. On `true`, the caller MUST pair it
+// with exactly one `submit_reserved(job)` or `release_reserved()` so `held` never leaks.
+fn WaitPool::try_reserve(self : WaitPool, immediate : Bool = false, again : Bool = false) -> Bool {
   if self.stopped.load() != 0 { return false }
   let limit = if immediate && self.threads < self.most { self.threads } else { self.most }
-  if self.held.fetch_add(1) >= limit && !again { let _ = self.held.fetch_add(-1); return false }
+  if self.held.fetch_add(1) >= limit && !again { self.release_held(); return false }
+  if self.stopped.load() != 0 { self.release_held(); return false }
+  true
+}
+
+// Reserves one slot atomically only when occupancy stays below soft threshold `limit`.
+// Uses `release_held()` on rollback so a worker release during the transient bump never drops a wakeup.
+fn WaitPool::try_reserve_below(self : WaitPool, limit : Int, again : Bool = false) -> Bool {
+  if self.stopped.load() != 0 || (limit <= 0 && !again) { return false }
+  let cap = if limit < self.most { limit } else { self.most }
+  if self.held.fetch_add(1) >= cap && !again { self.release_held(); return false }
+  if self.stopped.load() != 0 { self.release_held(); return false }
+  true
+}
+
+fn WaitPool::release_reserved(self : WaitPool) -> Unit {
+  self.release_held()
+}
+
+fn WaitPool::submit_reserved(self : WaitPool, job : Job) -> Bool {
   let mut sent = false
   self.lazy.with_lock(fn(st) {
     if st.stopped {
@@ -893,10 +997,18 @@ fn WaitPool::submit(self : WaitPool, job : Job, immediate : Bool = false, again 
     }
   })
   if !sent {
-    let _ = self.held.fetch_add(-1)
+    self.release_held()
     return false
   }
   true
+}
+
+// Whether `job` was taken: false when as many are held as the pool takes or the pool is stopping. One the pool took before
+// and comes back to with what it waited for (`again`) is not refused for want of room, which `held` alone keeps: the queue
+// has no bound of its own, so no thread ever waits for one here.
+fn WaitPool::submit(self : WaitPool, job : Job, immediate : Bool = false, again : Bool = false) -> Bool {
+  if !self.try_reserve(immediate=immediate, again=again) { return false }
+  self.submit_reserved(job)
 }
 
 // Told as the station begins to stop, before the pool itself is: the reads under way end at SQLite's next look and are
@@ -923,6 +1035,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     RigDelegate(j) => j.req.answer(Err("station stopping"))
     RigAdd(j) => j.req.answer(Err("station stopping"))
     RigRevokeCarry(j) => j.req.answer(Err("station stopping"))
+    RigPeerRpc(j) => j.req.answer(Err(host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR))
     RemoteMetaLookup(j) => remote_meta_finish_inflight(j.data, j.connect, j.op, j.arg, j.gen, true, Some(j.box))
     PeerConnectRoute(j) => {
       // (its platform's reader told at once that it was not taken, so it stops waiting: the message comes again)
@@ -1106,6 +1219,7 @@ fn StationTool::stepped(self : StationTool, w : World, reads~ : Option[IndexStop
   if self.name == "relays" { return Ok(ToolSaid(relays_tool(w,self,home,params))) }
   if self.name == "station_rescue" { return Ok(ToolSaid(rescue_tool(w,self,home,params))) }
   if self.name == "org_control" { return Ok(ToolSaid(org_control_tool(w,self,home,params))) }
+  if self.name == "org_desk" { return Ok(ToolSaid(org_desk_tool(w,self,home,params))) }
   if self.name == "skill_read" {
     let external = match stopped_store_open(self.data,250,reads) {
       Ok(db) => { let x = is_external_plugin_session(db, self.session); db.close(); x }

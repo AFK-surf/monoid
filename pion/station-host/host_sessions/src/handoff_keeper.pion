@@ -60,9 +60,19 @@ fn handoff_routes(
   stop : host_runtime::CancelToken,
   plane : host_mesh::PlaneInbox,
   box : host_runtime::Mailbox[Request],
+  describe_cache~ : Option[Map[String, Result[base_codec::Json, String]]] = None,
 ) -> HandoffRoutes {
   let host = keeper.station
   let mut can_switch = false
+  let ask_describe = handoff_attempt_ask_with_describe_dedup(
+    fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      match plane.ask_cancel_reply(stop, Some(ws), dest, req, None, timeout_ms=CONNECT_DESCRIBE_TIMEOUT_MS).result {
+        Ok(ans) => Ok(ans.json())
+        Err(e) => Err(e)
+      }
+    },
+    cache=describe_cache,
+  )
   let ask = fn(ch : String, tts : String, more : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
     let req = [("channel", base_codec::json_str(ch)), ("threadTs", base_codec::json_str(tts))]
     for kv in more { req.push(kv) }
@@ -71,8 +81,8 @@ fn handoff_routes(
       return plane.connector_ask(stop, ws, "connect.route", base_codec::json_obj(req))
     }
     if !can_switch {
-      match plane.ask_cancel_reply(stop, Some(ws), host, build_connect_describe_request(ws), None).result {
-        Ok(ans) if prop(ans.json(), "connectRouteCas") is Bool(true) => can_switch = true
+      match ask_describe(host, build_connect_describe_request(ws)) {
+        Ok(desc) if prop(desc, "connectRouteCas") is Bool(true) => can_switch = true
         Ok(_) => return Err("connect host " + host + " does not support connectRouteCas")
         Err(e) => return Err(e)
       }
@@ -86,7 +96,18 @@ fn handoff_routes(
   let mut not_yet = false
   HandoffRoutes::{
     read: fn(ch : String, tts : String) -> Result[String, String] {
-      if host != here { return Ok(field(ask(ch, tts, [("read", base_codec::json_bool(true))])?, "station")) }
+      if host != here {
+        let cur = ask(ch, tts, [("read", base_codec::json_bool(true))])?
+        if prop(cur, "found") is Bool(false) { return Ok("") }
+        if prop(cur, "found") is Bool(true) {
+          return match prop(cur, "station") {
+            Str("") => if host == station_mesh::HUB_PEER { Err("Hub connector route has empty station") } else { Ok(host) }
+            Str(st) => Ok(st)
+            _ => Err("connect route response missing station")
+          }
+        }
+        return Ok(field(cur, "station"))
+      }
       if not_yet { return Err("a route of this station's own is being switched") }
       match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
         Ok(db) => {
@@ -102,7 +123,18 @@ fn handoff_routes(
     switch: fn(ch : String, tts : String, to : String, from : String) -> Result[Unit, String] {
       if host == station_mesh::HUB_PEER {
         let cur = ask(ch, tts, [("read", base_codec::json_bool(true))])?
-        if field(cur, "station") != from || !(prop(cur, "found") is Bool(true)) { return Err("This station no longer owns the Hub connector thread") }
+        if !(prop(cur, "found") is Bool(true)) {
+          return Err("This station no longer owns the Hub connector thread (not_found)")
+        }
+        let cur_station = field(cur, "station")
+        if cur_station != from {
+          let detail = if cur_station == to {
+            "already owned by target " + to
+          } else {
+            "owned by " + (if cur_station == "" { "unknown" } else { cur_station }) + ", expected " + from
+          }
+          return Err("This station no longer owns the Hub connector thread (" + detail + ")")
+        }
         return hub_thread_set(stop, plane, ws, keeper.hub_connect_id, ch, tts, to, prop(cur, "revision"))
       }
       if host != here {

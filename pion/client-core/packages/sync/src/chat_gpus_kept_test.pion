@@ -909,3 +909,35 @@ test "chat_gpus kept: a failed batch preserves the old machines and retries ever
   cgk_must(after.asked == 3 && after.parsed == 0 && after.said == before.said, "batch retried")
   r.core.stop()
 }
+
+test "chat_gpus kept: P1 mid-batch write drops stale preloaded and never poisons absent cache" {
+  let r = cgk_rig(3, 2)
+  // r.addrs[0] keeps its GPU; r.addrs[1] has overview only (forces `station_part_batch` 2nd `ELSE (` query);
+  // r.addrs[2] starts completely absent (returns `(None, false)` from `read_of(missing, "")`).
+  cgk_raw(r, "DELETE FROM station_part_profiles WHERE address = ?1", r.addrs[1])
+  cgk_raw(r, "DELETE FROM station_profile WHERE address = ?1", r.addrs[1])
+  cgk_raw(r, "DELETE FROM chat_gpus_row WHERE address = ?1", r.addrs[1])
+  cgk_raw(r, "DELETE FROM station_part_profiles WHERE address = ?1", r.addrs[2])
+  cgk_raw(r, "DELETE FROM station_profile WHERE address = ?1", r.addrs[2])
+  cgk_raw(r, "DELETE FROM chat_gpus_row WHERE address = ?1", r.addrs[2])
+  cgk_raw(r, "DELETE FROM station WHERE address = ?1", r.addrs[2])
+  let t = cgk_topic(r.addrs[0], "s-2")
+  let injected : Array[Bool] = [false]
+  let ov3 = cgk_overview(3, 2, "1797107510000")
+  r.core.db.trace_reads = Some(fn(q : String) -> Unit {
+    if !injected[0] && q.contains("AS j LEFT JOIN station_part_profiles") && q.contains("ELSE (") {
+      injected[0] = true
+      let _ = r.core.db.run(
+        "INSERT OR REPLACE INTO station(address, kind, json, confirmed) VALUES (?1, 'overview', ?2, 1)",
+        params=[base_codec::json_str(r.addrs[2]), base_codec::json_str(ov3)],
+      )
+    }
+  })
+  let _ = cgk_eval(r, t, "mid-batch write")
+  r.core.db.trace_reads = None
+  cgk_must(injected[0], "expected fallback batch 2nd query to trigger mid-batch write")
+  // Without any further write, the next evaluation must expose r.addrs[2]'s GPU (not hit a poisoned absent cache).
+  let next = cgk_eval(r, t, "after mid-batch write")
+  cgk_must(next.said.contains("vm-3-0-2"), "mid-batch write must not poison absent cache for st3: " + next.said)
+  r.core.stop()
+}

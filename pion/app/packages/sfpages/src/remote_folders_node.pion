@@ -355,9 +355,12 @@ fn radd_menu(src : sfbase::Source, ws : String, f : core_bus::TypedRemoteFolder)
   let offers : Array[RaddOffer] = []
   for st in signals::untracked(fn() { remote_online_stations(src, ws) }) {
     let (address, name) = st
-    let screens = settings::items(signals::untracked(fn() { src.topic("screens", collections::ordered_map_from_array([("station", settings::str(address))])).get().value }), "screens")
-    let desktop = match collections::arr_find_first(screens, fn(sc) { settings::text(Some(sc), "kind") == "desktop" }) {
-      Some(sc) => Some(settings::text(Some(sc), "id"))
+    let screens : Array[core_bus::TypedScreenItem] = match sfbase::screens_view_of(signals::untracked(fn() { src.topic("screens", collections::ordered_map_from_array([("station", settings::str(address))])).get().value })) {
+      Some(sv) => sv.screens.items.to_array()
+      None => []
+    }
+    let desktop = match collections::arr_find_first(screens, fn(sc) { sc.kind == "desktop" }) {
+      Some(sc) => Some(sc.id)
       Option::None => None
     }
     offers.push(RaddOffer::{ address, name, desktop, term: signals::untracked(fn() { remote_can_term(src, address) }) })

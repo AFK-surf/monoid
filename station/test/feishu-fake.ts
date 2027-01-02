@@ -2,7 +2,7 @@
 // test), its long connection (/callback/ws/endpoint gives a socket on the same port, frames as Feishu encodes them;
 // the test sends events down it and sees what the station acknowledges), and the app registration's device flow.
 // Nothing reaches the real Feishu.
-import { createServer, type IncomingMessage, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import { CONTROL, DATA, type Frame, decode, encode, header } from "./support/feishu/frame.ts";
@@ -12,7 +12,7 @@ type Json = any;
 /// A call the stand-in saw: its method and path, its bearer token, its query, its JSON body (or multipart fields).
 export type Seen = { method: string; path: string; auth: string; query: Record<string, string>; body: Json };
 
-export type Answer = (seen: Seen) => Json | Promise<Json>;
+export type Answer = (seen: Seen, req?: IncomingMessage, res?: ServerResponse) => Json | Promise<Json>;
 
 /// An OpenAPI response whose body is not the stand-in's usual JSON.
 export class RawAnswer {
@@ -45,7 +45,7 @@ export class FakeFeishu {
 
   constructor() {
     this.server = createServer((req, res) => {
-      void this.take(req).then(
+      void this.take(req, res).then(
         (body) => body instanceof RawAnswer
           ? res.writeHead(body.status, body.headers).end(body.bytes)
           : res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body)),
@@ -156,7 +156,7 @@ export class FakeFeishu {
     return msgType !== (kind === "mp4" ? "media" : kind === "opus" ? "audio" : "file");
   }
 
-  private async take(req: IncomingMessage): Promise<Json> {
+  private async take(req: IncomingMessage, res: ServerResponse): Promise<Json> {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
     const raw = Buffer.concat(chunks);
@@ -174,7 +174,7 @@ export class FakeFeishu {
     this.seen.push(seen);
     this.tell();
     const answer = this.answers.get(`${seen.method} ${seen.path}`);
-    if (answer) return answer(seen);
+    if (answer) return answer(seen, req, res);
     if (seen.path === "/open-apis/auth/v3/tenant_access_token/internal") return { code: 0, tenant_access_token: `t-${body?.app_id}`, expire: 7200 };
     if (seen.path === "/callback/ws/endpoint") return { code: 0, data: { URL: `${this.base.replace(/^http/, "ws")}/ws?device_id=d1&service_id=7`, ClientConfig: { PingInterval: 120 } } };
     if (seen.path === "/open-apis/bot/v3/info") return { code: 0, bot: this.bot };

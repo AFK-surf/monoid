@@ -129,6 +129,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   let dirty_untracked_was = self.woke.shared_dirty_untracked
   let dirty_was = self.shared_dirty_mark()
   self.discard_pending_confirmed_null_sigs()
+  self.woke.archive_changed_in_batch = false
   let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let held_marks = self.hot_burst_begin(b, told, hold_shared)
     let mut applied = 0
@@ -270,7 +271,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
             }
           }
           applied += if n > 0 && sub_ends.length() > 1 { sub_ends.length() } else { n }
-          if ev_name == "overview" || ev_name == "overview-patch" { overview_told.push((ev_name, payload)) }
+          if (ev_name == "overview" || ev_name == "overview-patch") && physical_equal(self.db, b.db) { overview_told.push((ev_name, payload)) }
           let appended = unreplaced(payload, replaced, first)
           if ev_name == "thread" && !ev_again {
             match (j_opt_int64(payload, "id"), base_codec::json_get(appended, "entries")) {
@@ -490,7 +491,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         self.revisions.running.remove(th)
         self.revisions.moved(th)
       }
-      self.retell_overview(overview_told)
+      if physical_equal(self.db, write_db) { self.retell_overview(overview_told) }
       for pair in pending_told { self.note_left_told_entry(pair.0, pair.1) }
       for op in shared_ops { self.apply_burst_shared_op(op) }
       self.note_shared_unwritten(held_unwritten_now[0])

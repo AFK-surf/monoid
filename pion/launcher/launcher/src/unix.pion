@@ -329,6 +329,13 @@ extern "C" fn become(args : Ptr, lock : Int, mcp : Int, admin : Int, control : I
 let win : Bool = false
 let pion_file : String = "stillfail-station-pion"
 
+fn read(w : World, path : String) -> String {
+  match fs_read(w, path) {
+    Ok(s) => s
+    Err(_) => ""
+  }
+}
+
 fn station_args(s : State) -> Array[String] { launcher_args(s.c, "", "") }
 fn route_current(_s : State) -> Unit { () }
 fn process_ops(_s : State) -> Int { unsafe { signal_next() } }

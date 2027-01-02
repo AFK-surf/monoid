@@ -151,10 +151,16 @@ fn check_rotation(w : World, scenario : String) -> Unit {
   }
   save_good(w, cfg, v2)
   let fallback = if scenario == "late" {
-    debug_assert(read(w, prev + "meta.json") == raw && read(w, prev + "BUILD") == "16351\n", "v1 rotated")
+    let raw_obj = parse(raw)
+    let rot_raw = read(w, prev + "meta.json")
+    let rot_obj = parse(rot_raw)
+    let rot_kept = stamp(kept_binary(prev)).split("/")[0]
+    debug_assert(str(rot_obj, "version") == str(raw_obj, "version") && str(rot_obj, "stamp") == str(raw_obj, "stamp") && wide(rot_obj, "savedAtMs") == wide(raw_obj, "savedAtMs") && str(rot_obj, "keptStamp") == rot_kept, "v1 rotated meta")
+    if rot_kept == str(raw_obj, "keptStamp") { debug_assert(rot_raw == raw, "hardlink preserves raw meta") }
+    debug_assert(read(w, prev + "BUILD") == "16351\n", "v1 rotated BUILD")
     save_good(w, cfg, v2)
     debug_assert(read(w, main + "BUILD") == "16354\n" && read(w, kept_binary(main)) == "version two", "v2 kept")
-    debug_assert(read(w, prev + "meta.json") == raw && read(w, kept_binary(prev)) == "v1", "v1 still kept")
+    debug_assert(read(w, prev + "meta.json") == rot_raw && read(w, kept_binary(prev)) == "v1", "v1 still kept")
     prev
   } else {
     debug_assert(read(w, main + "meta.json") == raw, "v1 metadata unchanged")
@@ -203,6 +209,145 @@ fn check_rotation(w : World, scenario : String) -> Unit {
     let _ = unsafe { rotation_rmdir(slot.as_cstr()) }
   }
   for dir in [main + "station", run + "pion-last-good", base + "/run", app + "/station", app, base] {
+    let _ = unsafe { rotation_rmdir(dir.as_cstr()) }
+  }
+}
+
+test "previous_in trusts verified meta.json only on --version timeout and rejects bad or mismatched slots" (w : World) {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/pion-prev-timeout-" + unsafe { pid() }.to_string()
+  let dir = base + "/pion-last-good/"
+  debug_assert(fs_mkdir_p(w, dir + "station") && put(kept_binary(dir), "prev-bin"), "setup")
+  let kept_key = stamp(kept_binary(dir)).split("/")[0]
+  let meta_str = stamp(kept_binary(dir))
+  let same_post = fn(_p : String) -> String { meta_str }
+  let deleted_post = fn(_p : String) -> String { "" }
+  let replaced_post = fn(_p : String) -> String { "999:999.9:999/1.1:493" }
+  let timeout_probe = fn(_p : String, _m : String) -> (Array[String], Bool) { ([], true) }
+  let empty_fail_probe = fn(_p : String, _m : String) -> (Array[String], Bool) { ([], false) }
+  let wrong_ver_probe = fn(_p : String, _m : String) -> (Array[String], Bool) { (words("stillfail-station-pion 0.1.999 roles:whole commands:"), false) }
+  let wrong_role_probe = fn(_p : String, _m : String) -> (Array[String], Bool) { (words("stillfail-station-pion 0.1.100 roles:rig commands:"), false) }
+  let good_probe = fn(_p : String, _m : String) -> (Array[String], Bool) { (words("stillfail-station-pion 0.1.100 roles:whole commands:"), false) }
+
+  // 1. Valid meta.json with keptStamp and roles succeeds on timeout.
+  debug_assert(put(dir + "meta.json", "{\"version\":\"0.1.100\",\"stamp\":\"src-1\",\"keptStamp\":" + quote(kept_key) + ",\"roles\":\"whole,rig\"}"), "meta full")
+  let ok = previous_engine_with_probe(w, dir, "src-2", "", "", "whole", meta_str, timeout_probe, same_post)
+  debug_assert(ok.kind == "pion-prev" && ok.version == "0.1.100" && ok.key == "src-1" && ok.program == kept_binary(dir), "kept on timeout")
+
+  // 1b. Binary deleted or replaced mid-probe is rejected on timeout.
+  debug_assert(previous_engine_with_probe(w, dir, "src-2", "", "", "whole", meta_str, timeout_probe, deleted_post).kind == "", "deleted mid-probe rejected")
+  debug_assert(previous_engine_with_probe(w, dir, "src-2", "", "", "whole", meta_str, timeout_probe, replaced_post).kind == "", "replaced mid-probe rejected")
+
+  // 2. Legacy meta.json without keptStamp/roles succeeds on timeout when binary exists.
+  debug_assert(put(dir + "meta.json", "{\"version\":\"0.1.100\",\"stamp\":\"src-1\"}"), "meta legacy")
+  let legacy = previous_engine_with_probe(w, dir, "src-2", "", "", "whole", meta_str, timeout_probe, same_post)
+  debug_assert(legacy.kind == "pion-prev" && legacy.version == "0.1.100", "legacy kept on timeout")
+
+  // 2b. Explicit null or non-string keptStamp/roles are rejected (never treated as missing legacy fields).
+  debug_assert(put(dir + "meta.json", "{\"version\":\"0.1.100\",\"stamp\":\"src-1\",\"keptStamp\":null}"), "meta null keptStamp")
+  debug_assert(previous_engine_with_probe(w, dir, "src-2", "", "", "whole", meta_str, timeout_probe, same_post).kind == "", "null keptStamp rejected")
+  debug_assert(put(dir + "meta.json", "{\"version\":\"0.1.100\",\"stamp\":\"src-1\",\"keptStamp\":\"\"}"), "meta empty keptStamp")
+  debug_assert(previous_engine_with_probe(w, dir, "src-2", "", "", "whole", meta_str, timeout_probe, same_post).kind == "", "empty keptStamp rejected")
+  debug_assert(put(dir + "meta.json", "{\"version\":\"0.1.100\",\"stamp\":\"src-1\",\"roles\":null}"), "meta null roles")
+  debug_assert(previous_engine_with_probe(w, dir, "src-2", "", "", "whole", meta_str, timeout_probe, same_post).kind == "", "null roles rejected")
+  debug_assert(put(dir + "meta.json", "{\"version\":\"0.1.100\",\"stamp\":\"src-1\",\"roles\":\"\"}"), "meta empty roles")
+  debug_assert(previous_engine_with_probe(w, dir, "src-2", "", "", "whole", meta_str, timeout_probe, same_post).kind == "", "empty roles rejected")
+  debug_assert(put(dir + "meta.json", "{\"version\":\"0.1.100\",\"stamp\":\"src-1\",\"keptStamp\":123}"), "meta bad keptStamp type")
+  debug_assert(previous_engine_with_probe(w, dir, "src-2", "", "", "whole", meta_str, timeout_probe, same_post).kind == "", "numeric keptStamp rejected")
+  debug_assert(put(dir + "meta.json", "{\"version\":\"0.1.100\",\"stamp\":\"src-1\",\"roles\":[\"rig\"]}"), "meta bad roles type")
+  debug_assert(previous_engine_with_probe(w, dir, "src-2", "", "", "whole", meta_str, timeout_probe, same_post).kind == "", "array roles rejected")
+
+  // 3. Non-timeout failures, wrong version, and missing role are still rejected.
+  debug_assert(put(dir + "meta.json", "{\"version\":\"0.1.100\",\"stamp\":\"src-1\"}"), "meta restore ok")
+  debug_assert(previous_engine_with_probe(w, dir, "src-2", "", "", "whole", meta_str, empty_fail_probe, same_post).kind == "", "non-timeout fail rejected")
+  debug_assert(previous_engine_with_probe(w, dir, "src-2", "", "", "whole", meta_str, wrong_ver_probe, same_post).kind == "", "wrong version rejected")
+  debug_assert(previous_engine_with_probe(w, dir, "src-2", "", "", "whole", meta_str, wrong_role_probe, same_post).kind == "", "wrong role rejected")
+  debug_assert(previous_engine_with_probe(w, dir, "src-2", "", "", "whole", meta_str, good_probe, same_post).kind == "pion-prev", "good probe accepted")
+
+  // 4. Tampered keptStamp, role mismatch, missing stamp, failed stamp, and missing binary are rejected even on timeout.
+  debug_assert(put(dir + "meta.json", "{\"version\":\"0.1.100\",\"stamp\":\"src-1\",\"keptStamp\":\"wrong-stamp\",\"roles\":\"whole\"}"), "meta tampered")
+  debug_assert(previous_engine_with_probe(w, dir, "src-2", "", "", "whole", meta_str, timeout_probe, same_post).kind == "", "tampered keptStamp rejected")
+  debug_assert(put(dir + "meta.json", "{\"version\":\"0.1.100\",\"stamp\":\"src-1\",\"keptStamp\":" + quote(kept_key) + ",\"roles\":\"rig\"}"), "meta rig only")
+  debug_assert(previous_engine_with_probe(w, dir, "src-2", "", "", "whole", meta_str, timeout_probe, same_post).kind == "", "role mismatch rejected on timeout")
+  debug_assert(put(dir + "meta.json", "{\"version\":\"0.1.100\"}"), "meta no stamp")
+  debug_assert(previous_engine_with_probe(w, dir, "src-2", "", "", "whole", meta_str, timeout_probe, same_post).kind == "", "missing stamp rejected")
+  debug_assert(put(dir + "meta.json", "{\"version\":\"0.1.100\",\"stamp\":\"src-1\"}"), "meta restore")
+  debug_assert(previous_engine_with_probe(w, dir, "src-1", "", "", "whole", meta_str, timeout_probe, same_post).kind == "", "failed stamp rejected")
+  debug_assert(previous_engine_with_probe(w, dir, "src-2", "", "", "whole", "", timeout_probe, same_post).kind == "", "missing binary rejected")
+  debug_assert(previous_engine_with_probe(w, dir, "src-2", "0.1.200", "", "whole", meta_str, timeout_probe, same_post).kind == "", "want_ver mismatch rejected")
+  debug_assert(previous_engine_with_probe(w, dir, "src-2", "", "other", "whole", meta_str, timeout_probe, same_post).kind == "", "want_stamp mismatch rejected")
+
+  forget(dir + "meta.json")
+  forget(kept_binary(dir))
+  let _ = unsafe { rotation_rmdir((dir + "station").as_cstr()) }
+  let _ = unsafe { rotation_rmdir((base + "/pion-last-good").as_cstr()) }
+  let _ = unsafe { rotation_rmdir(base.as_cstr()) }
+}
+
+test "save_good rotation refreshes keptStamp and caps_probe ignores cached timeout entries when cache_timeout is false" (w : World) {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/pion-rotate-kept-" + unsafe { pid() }.to_string()
+  let app = base + "/app"
+  let run = base + "/run/"
+  let path = app + "/station/" + pion_file
+  let main = run + "pion-last-good/"
+  let prev = run + "pion-last-good-prev/"
+  debug_assert(fs_mkdir_p(w, app + "/station") && fs_mkdir_p(w, run), "mkdir")
+  debug_assert(put(app + "/BUILD", "16351\n") && put(path, "v1"), "install v1")
+  let cfg = Config::{ app : app, data : base, run : run, raw : [], cache : [], latch : "", durable : false }
+  let v1 = Engine::{ program : path, kind : "pion", version : "0.1.16351", key : stamp(path).split("/")[0] }
+  save_good(w, cfg, v1)
+  // Legacy main meta.json without keptStamp rotates cleanly and records prev's keptStamp while preserving fields.
+  let legacy_saved = 123456L
+  debug_assert(put(main + "meta.json", slot_meta_json(v1.version, v1.key, legacy_saved, "", "whole,rig")), "write legacy meta")
+  forget(path)
+  debug_assert(put(app + "/BUILD", "16354\n") && put(path, "version two"), "install v2")
+  let v2 = Engine::{ program : path, kind : "pion", version : "0.1.16354", key : stamp(path).split("/")[0] }
+  // Stale cache entry with wrong metadata key must not leak its roles into v2's meta.json.
+  cfg.cache = [Probe::{ path : path, metadata : "wrong-key/0:493", until : never, words : words("stillfail-station-pion 0.1.16354 roles:rig commands:") }]
+  save_good(w, cfg, v2)
+  let rotated = parse(read(w, prev + "meta.json"))
+  let prev_kept = stamp(kept_binary(prev)).split("/")[0]
+  debug_assert(prev_kept != "" && str(rotated, "keptStamp") == prev_kept, "rotation recorded keptStamp for legacy slot")
+  debug_assert(str(rotated, "version") == v1.version && str(rotated, "stamp") == v1.key && wide(rotated, "savedAtMs") == legacy_saved && str(rotated, "roles") == "whole,rig", "rotation preserved meta fields")
+  let main_meta = parse(read(w, main + "meta.json"))
+  debug_assert(str(main_meta, "keptStamp") == stamp(kept_binary(main)).split("/")[0], "main keptStamp matches binary")
+  debug_assert(json::obj_get(main_meta, "roles").is_none(), "stale cache entry roles ignored")
+
+  // Tampered main slot (keptStamp mismatch) or invalid roles type must NOT rotate over the valid prev slot.
+  let prev_raw_before = read(w, prev + "meta.json")
+  debug_assert(put(main + "meta.json", slot_meta_json(v2.version, v2.key, 999999L, "tampered-stamp", "whole")), "tamper main meta")
+  forget(path)
+  debug_assert(put(app + "/BUILD", "16355\n") && put(path, "version three"), "install v3")
+  let v3 = Engine::{ program : path, kind : "pion", version : "0.1.16355", key : stamp(path).split("/")[0] }
+  save_good(w, cfg, v3)
+  debug_assert(read(w, prev + "meta.json") == prev_raw_before, "tampered source did not overwrite valid prev")
+  debug_assert(str(parse(read(w, prev + "meta.json")), "version") == v1.version, "valid prev v1 preserved")
+  let v3_kept = stamp(kept_binary(main)).split("/")[0]
+  debug_assert(put(main + "meta.json", "{\"version\":" + quote(v3.version) + ",\"stamp\":" + quote(v3.key) + ",\"savedAtMs\":999999,\"keptStamp\":" + quote(v3_kept) + ",\"roles\":[\"rig\"]}"), "invalid roles type in main")
+  forget(path)
+  debug_assert(put(app + "/BUILD", "16356\n") && put(path, "version four"), "install v4")
+  let v4 = Engine::{ program : path, kind : "pion", version : "0.1.16356", key : stamp(path).split("/")[0] }
+  save_good(w, cfg, v4)
+  debug_assert(read(w, prev + "meta.json") == prev_raw_before, "invalid roles type did not overwrite valid prev")
+
+  // Direct deterministic check: n == -2 with cache_timeout=false writes NO negative cache entry.
+  cfg.cache = []
+  let (to_parts, to_flag) = caps_probe_with(cfg, path, "m1/0:493", 5000L, false, fn(_p : String) -> (Int, String) { (-2, "") })
+  debug_assert(to_parts.length() == 0 && to_flag && cfg.cache.length() == 0, "cache_timeout=false writes no negative cache on -2")
+  let (to_parts2, to_flag2) = caps_probe_with(cfg, path, "m1/0:493", 5000L, true, fn(_p : String) -> (Int, String) { (-2, "") })
+  debug_assert(to_parts2.length() == 0 && to_flag2 && cfg.cache.length() == 1 && cfg.cache[0].until == 35000L, "cache_timeout=true caches timeout cooldown")
+  let (cached_parts, cached_to) = caps_probe_with(cfg, path, "m1/0:493", 6000L, true, fn(_p : String) -> (Int, String) { (10, "stillfail-station-pion 0.1.200 roles:whole commands:") })
+  debug_assert(cached_parts.length() == 0 && !cached_to, "cache_timeout=true honors cooldown")
+  let (fresh_parts, fresh_to) = caps_probe_with(cfg, path, "m1/0:493", 6000L, false, fn(_p : String) -> (Int, String) { (10, "stillfail-station-pion 0.1.200 roles:whole commands:") })
+  debug_assert(fresh_parts.length() == 4 && fresh_parts[1] == "0.1.200" && !fresh_to && cfg.cache[0].until == never, "cache_timeout=false bypasses timeout cache and stores valid entry")
+
+  for dir in [main, prev] {
+    forget(dir + "meta.json")
+    forget(dir + "BUILD")
+    forget(kept_binary(dir))
+  }
+  forget(path)
+  forget(app + "/BUILD")
+  for dir in [prev + "station", run + "pion-last-good-prev", main + "station", run + "pion-last-good", base + "/run", app + "/station", app, base] {
     let _ = unsafe { rotation_rmdir(dir.as_cstr()) }
   }
 }

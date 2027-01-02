@@ -145,7 +145,8 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
       Ok(stderr.told_by(WarmAgent::{ idle: None,
         bg: bg,
         turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] {
-          let result = acp_exchange(Some(w),p,spec,t.prompt,t.input,stop,retry_open=retry_open,force_fold=force_fold,fail_kind=fk)
+          // The launch spec belongs to the first turn. Each Grok turn carries its own Fast setting and third-party permission.
+          let result = acp_exchange(Some(w),p,spec,t.prompt,t.input,stop,grok_setup=t.mar,retry_open=retry_open,force_fold=force_fold,fail_kind=fk)
           // (one let go as the station stops goes on under the next process: its transcript not cut)
           match result { Err(e) if !host_runtime::cancelled(leave) => { p.warm.devin_usage = None; p.kept.cut_short(host_runtime::cancelled(stop) || host_runtime::cancelled(t.input.stop),e,on_live=acp_emit_live(t.input,AcpRun::of(spec,t.input).secrets)) }; _ => () }
           result

@@ -486,12 +486,17 @@ fn peer_search_args(request : base_codec::Json) -> base_codec::Json {
   if kinds.length() == 0 { kinds = ["chat","message","history","job","skill","memory","profile","file"] }
   let kinds_json : Array[base_codec::Json] = []
   for kind in kinds { kinds_json.push(base_codec::json_str(kind)) }
-  base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("query",base_codec::json_str(field(request,"query"))),
     ("kinds",base_codec::json_arr(kinds_json)),
     ("limit",base_codec::json_int(number_arg(request,"limit",1,50,5))),
     ("budgetMs",base_codec::json_int(peer_search_budget_ms(request))),
-  ])
+  ]
+  match prop(request, "subchats") {
+    Bool(b) => fields.push(("subchats", base_codec::json_bool(b)))
+    _ => ()
+  }
+  base_codec::json_obj(fields)
 }
 
 /// What a peer's search may take (`searchForPeer`, station/src/search/tool.ts): its positive finite `budgetMs`

@@ -809,3 +809,88 @@ test "local traps: a connect's run ends once its plugin is quarantined, and a dr
   ck(posted2.length() == 1 && !again.quarantined, "it runs")
   remove_tree(data)
 }
+
+test "alpha: connect v1.0 runs with experiments off while connect alphas and other experimental points stay refused" (w : World) {
+  station_sys::set_world(w)
+  set_station_alpha_for_test(Some(false))
+  let data = temp_data("connect-ga-alpha-off")
+  let ga_id = "monoid.example.connect-echo-ga"
+  let a2_id = "monoid.example.connect-echo-a2"
+  let base_echo = echo_manifest_text()
+  let ga_text = base_echo.replace(ECHO_ID, ga_id).replace("\"v1alpha1\"", "\"v1.0\"")
+  let a2_text = base_echo.replace(ECHO_ID, a2_id).replace("\"v1alpha1\"", "\"v1alpha2\"")
+  let chat_text = "{\"schema\":1,\"id\":\"monoid.example.chat-ga-check\",\"version\":\"0.1.0\",\"name\":\"Chat\",\"abi\":\"monoid-plugin-v1\"," +
+  "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" + crypto::sha256_hex(echo_wasm()) + "\",\"profile\":\"core1+bulk+signext\"}," +
+  "\"contributes\":{\"chat\":{}}}"
+  install_tools(data, base_echo, echo_wasm(), fn(_k) { true })
+  install_tools(data, ga_text, echo_wasm(), fn(_k) { true })
+  install_tools(data, a2_text, echo_wasm(), fn(_k) { true })
+  install_tools(data, cred_manifest(), cred_wasm(), fn(_k) { true })
+  let sm = signal_provider_manifest().replace("\"id\": \"" + CRED + "\"", "\"id\": \"monoid.example.provider-sig-ga\"").replace("plugin." + CRED + "/", "plugin.monoid.example.provider-sig-ga/")
+  install_tools(data, sm, cred_wasm(), fn(_k) { true })
+  let tools = listening(data)
+  let eff_of = fn(id : String) -> proto::Manifest {
+    for x in must(load_registry(data, WS), "r").entries {
+      if x.id == id {
+        return effective(x.manifest_json, x.granted_caps)
+      }
+    }
+    panic("no " + id)
+  }
+  let ga_m = eff_of(ga_id)
+  ck(proto::connect_v2(ga_m), "connect v1.0 recognized as connect_v2")
+  ck(api_refusal(ga_m, "connect") == "", "connect v1.0 allowed with alpha off: " + api_refusal(ga_m, "connect"))
+  ck(api_issues(ga_m).length() == 0, "connect v1.0 has no api_issues")
+  let cps = tools.connect_plugins(WS, locked())
+  ck(cps.length() == 1 && cps[0].id == ga_id && !cps[0].signals_alone && cps[0].requires_explicit, "only connect v1.0 listed in connect_plugins with requires_explicit")
+  match tools.connect_module(WS, locked(), ga_id) {
+    Ok((m, _, _)) => ck(proto::connect_v2(m), "connect_module returns v1.0 connect")
+    Err(why) => panic("connect v1.0 refused by connect_module: " + why)
+  }
+  // Starts and handshakes hostApi: "v1.0" with alpha off.
+  let c = TestClock::{ now: 1000L }
+  let f = FakeWire::new()
+  let env = CallEnv::{ secret: fn(_p, k, h) { token_of(k, h) }, net: FakeNet::new().net(), stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { c.now } }
+  let drv = ConnectDriver::new(tools, WS, ga_id, ga_m, crypto::sha256_hex(echo_wasm()), echo_wasm(), f.wire(), env, fn(_msg) { () })
+  ck(drv.start() is Ok(_) && drv.conns() == [1L], "connect v1.0 started with alpha off")
+  ck_handshake(heard_of(tools, proto::OP_CONNECT_START)[0], ga_m, proto::OP_CONNECT_START, "v1.0", "connect v1.0")
+  // connect v1alpha1, v1alpha2, provider.*, and chat all remain refused with api_alpha_disabled.
+  for id in [ECHO_ID, a2_id, CRED, "monoid.example.provider-sig-ga"] {
+    let m = eff_of(id)
+    let pt = if m.contributes.connect.is_some() { "connect" } else { "provider." + m.contributes.provider.unwrap_or("") }
+    ck(api_refusal(m, pt).starts_with("api_alpha_disabled"), id + " refused: " + api_refusal(m, pt))
+    ck(tools.connect_module(WS, locked(), id) is Err(why) && why.contains("api_alpha_disabled"), id + " connect_module refused")
+  }
+  let ga_tally = DiskTally::new()
+  ck(!connect_runs_under(data, WS, ga_id, locked(), tally=Some(ga_tally)) && ga_tally.modules.load() == 0, "connect v1.0 excluded from legacy singleton connect_runs_under without reading module")
+  let chat_m = match proto::parse_manifest(chat_text) {
+    Ok(m) => m
+    Err(xs) => panic(xs[0].message)
+  }
+  ck(api_refusal(chat_m, "chat").starts_with("api_alpha_disabled"), "chat refused: " + api_refusal(chat_m, "chat"))
+  // With alpha on: connect v1alpha2 requires explicit config and is excluded from connect_runs_under;
+  // v1alpha1 and signal providers retain legacy singleton behavior.
+  set_station_alpha_for_test(Some(true))
+  let alpha_cps = tools.connect_plugins(WS, locked())
+  let mut saw_ga = false
+  let mut saw_a2 = false
+  let mut saw_v1 = false
+  let mut saw_sig = false
+  for entry in alpha_cps {
+    if entry.id == ga_id {
+      saw_ga = !entry.signals_alone && entry.requires_explicit
+    } else if entry.id == a2_id {
+      saw_a2 = !entry.signals_alone && entry.requires_explicit
+    } else if entry.id == ECHO_ID {
+      saw_v1 = !entry.signals_alone && !entry.requires_explicit
+    } else if entry.id == "monoid.example.provider-sig-ga" {
+      saw_sig = entry.signals_alone && !entry.requires_explicit
+    }
+  }
+  ck(saw_ga && saw_a2 && saw_v1 && saw_sig, "alpha on: v1.0/v1alpha2 require explicit; v1alpha1 and signal do not")
+  let a2_tally = DiskTally::new()
+  ck(!connect_runs_under(data, WS, a2_id, locked(), tally=Some(a2_tally)) && a2_tally.modules.load() == 0, "connect v1alpha2 excluded from connect_runs_under without reading module")
+  ck(connect_runs_under(data, WS, ECHO_ID, locked()), "connect v1alpha1 allowed by connect_runs_under when alpha on")
+  remove_tree(data)
+  set_station_alpha_for_test(None)
+}

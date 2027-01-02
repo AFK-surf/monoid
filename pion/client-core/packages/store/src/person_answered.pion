@@ -18,6 +18,19 @@ pub fn person_said_after(db : sql::Sql, station : String, thread : Int, seq : In
   }
 }
 
+let PA_S : String = "s.station IS (j.value ->> 0) AND s.thread IS (j.value ->> 1) AND (s.max_n IS NULL OR s.max_n > j.value ->> 2)"
+let PA_F : String = "WHERE EXISTS (SELECT 1 FROM entry_person_row e WHERE e.station IS (j.value ->> 0) AND e.thread IS (j.value ->> 1) AND e.n > j.value ->> 2)"
+let PA_C : String = " AND EXISTS (SELECT 1 FROM thread t WHERE t.station IS (j.value ->> 0) AND t.id IS (j.value ->> 1) AND t.surface = 'chat')"
+let PA_J : String = "CROSS JOIN thread t ON t.station = j.value ->> 0 AND t.id = j.value ->> 1 AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry e"
+let PA_W : String = " WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2 AND " + entry_person_msg_sql("e.json")
+let pa_k_head : String = "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j "
+let pa_q_head : String = "SELECT j.key FROM json_each(?1) j "
+pub let SQL_PERSON_ANSWERED_SPANNED_FAST : String = pa_q_head + PA_F + " AND EXISTS (SELECT 1 FROM entry_span s WHERE " + PA_S + ")" + PA_C
+pub let SQL_PERSON_ANSWERED_SPANNED_SLOW : String = pa_q_head + "CROSS JOIN entry_span s ON " + PA_S + " CROSS JOIN thread t ON t.station = s.station AND t.id = s.thread AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry e INDEXED BY entry_person" + PA_W + ")"
+pub let SQL_PERSON_ANSWERED_INDEXED_FAST : String = pa_k_head + PA_F + PA_C
+pub let SQL_PERSON_ANSWERED_INDEXED_SLOW : String = pa_k_head + PA_J + " INDEXED BY entry_person" + PA_W + ")"
+pub let SQL_PERSON_ANSWERED_FALLBACK : String = pa_k_head + PA_J + PA_W + " AND e.n <= (j.value ->> 2) + ?2)"
+
 /// Of `asked` (each a station, a still.fail chat's thread and the seq it asks at), the indices whose thread holds a
 /// person's message after it, in one statement however many are asked (`person_said_after`'s, each a key of
 /// `entry_person`, else `ANSWER_WALK_MOST` entries of the log at most).
@@ -51,19 +64,21 @@ pub fn person_said_after_many(db : sql::Sql, asked : Array[(String, Int, Int)]) 
   // still.fail chat's: non-chat surfaces stop at `thread` PK before touching `entry_person` or `entry`)
   // (`IS` the same as `=` on its key, whose columns are never NULL: still one point read, two NULL checks a row less)
   let fast = db.verified_tables.contains(ENTRY_PERSON_READY)
-  let spanned = if fast {
-    "SELECT j.key FROM json_each(?1) j CROSS JOIN entry_span s ON s.station IS (j.value ->> 0) AND s.thread IS (j.value ->> 1) AND (s.max_n IS NULL OR s.max_n > j.value ->> 2) CROSS JOIN thread t ON t.station = s.station AND t.id = s.thread AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry_person_row e WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2)"
+  let q = if db.verified_tables.contains(ENTRY_SPAN_READY) {
+    if fast { SQL_PERSON_ANSWERED_SPANNED_FAST } else { SQL_PERSON_ANSWERED_SPANNED_SLOW }
+  } else if fast {
+    SQL_PERSON_ANSWERED_INDEXED_FAST
   } else {
-    "SELECT j.key FROM json_each(?1) j CROSS JOIN entry_span s ON s.station IS (j.value ->> 0) AND s.thread IS (j.value ->> 1) AND (s.max_n IS NULL OR s.max_n > j.value ->> 2) CROSS JOIN thread t ON t.station = s.station AND t.id = s.thread AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry e INDEXED BY entry_person WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2 AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person')"
+    SQL_PERSON_ANSWERED_INDEXED_SLOW
   }
-  let indexed = if fast {
-    "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j CROSS JOIN thread t ON t.station = j.value ->> 0 AND t.id = j.value ->> 1 AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry_person_row e WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2)"
-  } else {
-    "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j CROSS JOIN thread t ON t.station = j.value ->> 0 AND t.id = j.value ->> 1 AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry e INDEXED BY entry_person WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2 AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person')"
-  }
-  let fallback = "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j CROSS JOIN thread t ON t.station = j.value ->> 0 AND t.id = j.value ->> 1 AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry e WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2 AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person' AND e.n <= (j.value ->> 2) + ?2)"
-  let found = match rows_typed(db, if db.verified_tables.contains(ENTRY_SPAN_READY) { spanned } else { indexed }, [listed], of) {
-    sql::SqlResult::Err(e) if e.message.contains("no such index") => rows_typed(db, fallback, [listed, sql::SqlParam::Int(ANSWER_WALK_MOST)], of)
+  let found = match rows_typed(db, q, [listed], of) {
+    sql::SqlResult::Err(e) => {
+      if e.message.contains("no such index") {
+        rows_typed(db, SQL_PERSON_ANSWERED_FALLBACK, [listed, sql::SqlParam::Int(ANSWER_WALK_MOST)], of)
+      } else {
+        sql::SqlResult::Err(e)
+      }
+    }
     other => other
   }
   match found {
@@ -133,8 +148,9 @@ pub fn thread_surface_gen_written(db : sql::Sql, before_gen : Int64, station : S
 }
 
 /// Update `CACHE_ELSEWHERE_THREAD` in place for known `(id, surface)` rows written since `before_gen`.
-/// Respects `ELSEWHERE_THREAD_CACHE_MAX`, only bumps `THREAD_SURFACE_GEN` for rows whose surface changed
-/// or was unknown, and registers `on_savepoint_rollback` to remove touched keys when inside a savepoint.
+/// Respects `ELSEWHERE_THREAD_CACHE_MAX`, bumps `THREAD_SURFACE_GEN` for every written row (shared by
+/// both `surface` readers and `thread.json.letters` readers in `cc_chats_window`), and registers
+/// `on_savepoint_rollback` to remove touched keys when inside a savepoint.
 pub fn thread_surface_gen_updated(
   db : sql::Sql,
   before_gen : Int64,

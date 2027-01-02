@@ -89,7 +89,7 @@ test "while an answer is on its way, nothing that goes with it takes a press, in
       }, .TextField, ["粘贴私钥"], "存入"),
       (fn(root) { phone_foot_node(root, core, "ws/st", fn() { phone }, fn() { }, comma=comma) }, as_made, .Button, ["闲置 1 小时后失效"], "允许"),
       (fn(root) { rig_foot_node(root, core, "ws/st", fn() { rig }, fn() { }, comma=comma) }, as_made, .Button, ["闲置 1 小时"], "允许"),
-      (password, fn(t) { t.click(.Button, label="用 1Password 取用") }, .Button, ["GitHub · lin", "GitHub 2 · lin-work", "返回"], "拒绝"),
+      (password, fn(t) { t.click(.Button, label="用 1Password 取用") }, .Button, ["GitHub，lin", "GitHub 2，lin-work", "返回"], "拒绝"),
     ]
     for card in cards {
       let (made, first, role, locked, answer) = card
@@ -372,4 +372,206 @@ test "vault_foot_node: locked=true, canSign=true, me=None guides to trustGo" {
   if trusted.v != 1 || opened.v != 0 {
     panic("expected on_trust once without open_vault_ask: trusted=\{trusted.v} opened=\{opened.v}")
   }
+}
+
+///|
+test "vault save card defaults to personal vault even when historical prefs.saveTo or a prior card picked shared workspace vault" {
+  let loc = "src/sfapp/settings/vault_ask_node_wbtest_test.pion:save-default-personal@stillfail"
+  let prev_vaults_read = vaults_view_read.v
+  let make_row = fn(id : String, name : String, mine : Bool, vscope : String) -> core_bus::TypedVaultRow {
+    core_bus::TypedVaultRow::{
+      id,
+      name,
+      owner: "u1",
+      owner_name: "Lin",
+      mine,
+      vault_scope: Some(vscope),
+      manages: Some(true),
+      members: core_bus::Rows::of([]),
+      station: "ws/st1",
+      station_name: "macOS arm64",
+      items: 1L,
+      devices: 1L,
+      open: true,
+      keyed: true,
+      missing: 0L,
+      recoverable: true,
+      lasts: None,
+      waits: None,
+      authorized_devices: None,
+      pending_devices: None,
+      join_requests: None,
+      unjoined_count: None,
+      asked_to: None,
+      ask_fallback: None,
+    }
+  }
+  let vaults_view = core_bus::TypedVaultsView::{
+    own_device_count: Some(1L),
+    available: true,
+    locked: false,
+    can_sign: false,
+    state_text: None,
+    confirm_text: None,
+    set_up: true,
+    vaults: core_bus::Rows::of([
+      make_row("v-personal", "个人密钥库", true, "personal"),
+      make_row("v-ws", "Workspace 密钥库", false, "workspace"),
+    ]),
+    requests: core_bus::Rows::of([]),
+    refused: core_bus::Rows::of([]),
+    plain: None,
+    plain_left: None,
+    status_text: "",
+    status_bad: false,
+    can_create_workspace: None,
+    has_recovery: None,
+    available_workspace_vaults: None,
+    this_device_code: None,
+    this_device_text: None,
+    this_device_tofu_code: None,
+    this_lock_code: None,
+    security_notice_text: None,
+    locked_reason: None,
+    tofu_candidate: None,
+    setup_pending: None,
+    recovery_lost: None,
+    can_recover_replaced: None,
+    state: None,
+    tombstone_only: None,
+    old_device_recent: None,
+    blocked_stations: None,
+    legacy_stations: None,
+    archived_vault_count: None,
+    reset_notice_text: None,
+    can_revert_reset: None,
+    latest_reset_gen: None,
+    latest_reset_from: None,
+    latest_reset_to: None,
+    latest_reset_at: None,
+    latest_reset_at_text: None,
+    latest_reset_device_text: None,
+    reset_step: None,
+  }
+  let vaults_json = obj([])
+  vaults_view_read.v = fn(raw) { if raw is Some(_) { Some(vaults_view) } else { Option::None } }
+  let prefs_sig : signals::Signal[codec::Json] = signals::signal(obj([("saveTo", obj([("ws", str("v-ws"))]))]))
+  let calls : Array[(String, codec::Json)] = []
+  let base = pw_ask_test_core(signals::signal(obj([])), calls)
+  let core = Core::{
+    ..base,
+    topic: fn(name, _params) {
+      if name == "vaults" {
+        signals::computed(fn(_) { Read::{ value: Some(vaults_json), error: Option::None, version: 1 } }, loc=loc)
+      } else if name == "prefs" {
+        signals::computed(fn(_) { Read::{ value: Some(prefs_sig.get()), error: Option::None, version: 1 } }, loc=loc)
+      } else {
+        (base.topic)(name, _params)
+      }
+    },
+  }
+  vault_save_to_chosen.remove("ws", loc=loc)
+  vault_target_picked.remove("req-hist")
+  vault_target_picked.remove("req-shared")
+  vault_target_picked.remove("req-next")
+
+  let targets = vault_save_targets(core, "ws")
+  if targets.length() != 2 { panic("expected 2 keyed vaults, got \{targets.length()}") }
+  let (hist_target, hist_chosen) = vault_save_target_of(core, "ws", "req-hist", targets)
+  if hist_target.0 != "v-personal" || hist_target.2 || hist_chosen {
+    panic("historical prefs.saveTo[ws]=v-ws must default to personal vault: got (\{hist_target.0}, shared=\{hist_target.2}, chosen=\{hist_chosen})")
+  }
+
+  let t = ui::Tester::new(fn(_) { }, w=680.0, h=900.0, platform=0, loc=loc)
+  sf::set_comma_look(true)
+  sf::set_language(Some("zh"))
+  let card_req : signals::Signal[String] = signals::signal("req-hist")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(page) {
+      page.padding(.Is((16.0, 24.0, 16.0, 0.0)), loc=loc) |> ignore
+      vault_pass_card_node(page, comma_card=true, fn(card) {
+        card.box(fn(title) {
+          title.margin(.Is((16.0, 16.0, 16.0, 12.0)), loc=loc).words(.Is("保存登录态"), loc=loc).ink(.By(fn() { sf::theme().p.text }), loc=loc) |> ignore
+        }, loc=loc) |> ignore
+        card.box(fn(foot) {
+          ask_tray_node(foot, words_in=true, fn(tray) {
+            vault_foot_node(tray, core, fn() { "ws" }, fn() { card_req.get() }, fn() { Some(.Approve("chat")) }, fn() { true }, fn() { Option::None }, fn() { ("", 0) }, targets=fn() { vault_save_targets(core, "ws") }, foot=true, comma=true)
+          })
+        }, loc=loc) |> ignore
+      })
+    }, loc=loc) |> ignore
+    sf::presented_nodes(root, loc=loc)
+  })
+  t.draw()
+  // 1. Historical polluted prefs.saveTo[ws] = "v-ws" still renders personal vault by default.
+  t.get(.Button, label="个人密钥库") |> ignore
+  pw_ask_tap_word(t, "存入")
+  t.draw()
+  let approve_hist = collections::arr_filter(calls, fn(c) { c.0 == "vault.approve" })
+  if approve_hist.length() != 1 || text(Some(approve_hist[0].1), "vault") != "" {
+    panic("historical save card should approve into personal vault without naming workspace vault: \{approve_hist.length()}")
+  }
+
+  // 2. Switching a single card manually to Workspace 密钥库 applies only to that card and does not persist prefs.saveTo.
+  card_req.set("req-shared")
+  t.draw()
+  t.click(.Button, label="个人密钥库")
+  t.run_for(ui::move_most_ms)
+  t.click(.MenuItemRadio, label="Workspace 密钥库")
+  t.run_for(ui::move_most_ms)
+  t.get(.Button, label="Workspace 密钥库") |> ignore
+  let prefs_writes = collections::arr_filter(calls, fn(c) { c.0 == "prefs.set" })
+  if !prefs_writes.is_empty() {
+    panic("picking shared workspace vault must not persist prefs.set saveTo")
+  }
+  pw_ask_tap_word(t, "存入")
+  t.draw()
+  let approve_shared = collections::arr_filter(calls, fn(c) { c.0 == "vault.approve" && text(Some(c.1), "request") == "req-shared" })
+  if approve_shared.length() != 1 || text(Some(approve_shared[0].1), "vault") != "v-ws" {
+    panic("manually chosen shared workspace vault must still approve with vault=v-ws for that card")
+  }
+
+  // 3. The next newly opened save card resets cleanly to personal vault.
+  card_req.set("req-next")
+  t.draw()
+  t.get(.Button, label="个人密钥库") |> ignore
+  pw_ask_tap_word(t, "存入")
+  t.draw()
+  let approve_next = collections::arr_filter(calls, fn(c) { c.0 == "vault.approve" && text(Some(c.1), "request") == "req-next" })
+  if approve_next.length() != 1 || text(Some(approve_next[0].1), "vault") != "" {
+    panic("next save card after shared pick must default back to personal vault")
+  }
+
+  vault_target_picked.remove("req-hist")
+  vault_target_picked.remove("req-shared")
+  vault_target_picked.remove("req-next")
+  vault_save_to_chosen.remove("ws", loc=loc)
+  vault_pending.remove("req-hist")
+  vault_pending.remove("req-shared")
+  vault_pending.remove("req-next")
+  vaults_view_read.v = prev_vaults_read
+  sf::set_comma_look(false)
+  sf::set_language(Option::None)
+}
+
+///|
+test "two things a request says in one line are told apart in every language: a login and whose it is; a key given as it is, and where it runs" {
+  let ask = Asked::{
+    name: "gh", reason: "", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "env",
+    command: "", how_text: "", save_kind: "", save_vault_name: "", save_shared: false, save_targets: [], username: "", filename: "",
+    typed: false, oauth: "", station: "Maple", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false,
+    browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "", hosts: [],
+    save_plain: false, mine: false, mine_ask: false,
+  }
+  for one in [("zh", "，", "，"), ("zh-TW", "，", "，"), ("en", ", ", ". "), ("ja", "、", "、"), ("ko", ", ", ", ")] {
+    let (lang, between, odd) = one
+    sf::set_language(Some(lang))
+    if said_with("gh", "octocat") != "gh" + between + "octocat" || said_with("gh", "") != "gh" { panic(lang + ": " + said_with("gh", "octocat")) }
+    let said = collections::arr_map(vault_odd_runs(ask, "r1"), fn(r) { r.text }).join("")
+    let plain = tr("android-settings.vault.ask.plain")
+    let on = fill("android-settings.vault.ask.on", [("station", "Maple")])
+    if plain == "" || said != plain + odd + on { panic(lang + ": " + said) }
+  }
+  sf::set_language(Option::None)
 }

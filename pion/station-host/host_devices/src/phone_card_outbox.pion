@@ -32,22 +32,24 @@ pub fn build_adb_card_outcome_json(rec : grant_proto::PhoneRequestRecord, words~
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
-fn table_exists_in_tx(db : sql_db::Db, name : String) -> Bool {
-  db.has_schema("table", name).unwrap_or(false)
+fn table_exists_in_tx(db : sql_db::Db, name : String) -> Result[Bool, String] {
+  match db.has_schema("table", name) { Ok(exists) => Ok(exists); Err(e) => Err(e.message) }
 }
 
-fn resolve_card_entry_n_in_tx(db : sql_db::Db, thread : Int64, card_ts : String) -> Option[Int64] {
-  if !table_exists_in_tx(db, "entries") { return None }
+fn resolve_card_entry_n_in_tx(db : sql_db::Db, thread : Int64, card_ts : String) -> Result[Option[Int64], String] {
+  if !table_exists_in_tx(db, "entries")? { return Ok(None) }
   let mut out : Option[Int64] = None
-  let _ = db.each_row_while(
+  if let Err(e) = db.each_row_while(
     "SELECT n FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' ORDER BY n DESC LIMIT 1",
     [sql_db::int64_to_json(thread), base_codec::json_str(card_ts)],
     fn(row : sql_db::RowCursor) -> Bool {
       out = Some(row.raw_i64(0))
       false
     },
-  )
-  out
+  ) {
+    return Err(sql_err(e))
+  }
+  Ok(out)
 }
 
 fn card_outbox_needs_widening_ddl(ddl : String) -> Bool {
@@ -162,7 +164,7 @@ pub fn DevicesStore::settle_phone_request_atomic(
         None => {
           match (req.thread, req.card_ts) {
             (Some(th), Some(ts)) => {
-              match resolve_card_entry_n_in_tx(self.db, th, ts) {
+              match resolve_card_entry_n_in_tx(self.db, th, ts)? {
                 Some(entry_n) => {
                   insert_closed_card_in_tx(
                     self.db,
@@ -234,9 +236,9 @@ fn merge_card_outcome(field : String, card_json : String, outcome_json : String)
 // Replays ordered `card_outbox` heads onto `entries` (1:1 `CardOutcomeWorker` / `completeCardOutcome`),
 // returning the number of outcomes applied.
 pub fn DevicesStore::replay_card_outcomes(self : DevicesStore, now_ms : Int64) -> Result[Int, String] {
-  if !table_exists_in_tx(self.db, "entries") || !table_exists_in_tx(self.db, "card_outbox_head") { return Ok(0) }
+  if !table_exists_in_tx(self.db, "entries")? || !table_exists_in_tx(self.db, "card_outbox_head")? { return Ok(0) }
   // Standalone stores with a minimal entries table cannot append edits. Leave the heads intact.
-  if !self.db.has_column("entries", "target").unwrap_or(false) { return Ok(0) }
+  match self.db.has_column("entries", "target") { Ok(true) => (); Ok(false) => return Ok(0); Err(e) => return Err(sql_err(e)) }
   let mut applied = 0
   while true {
     let mut head_opt : Option[(Int64, Int64, String, String, Bool, String, String)] = None
@@ -292,7 +294,7 @@ pub fn DevicesStore::replay_card_outcomes(self : DevicesStore, now_ms : Int64) -
         Err(e) => return Err(sql_err(e))
       }
       claimed = true
-      match resolve_card_entry_n_in_tx(self.db, thread, ts) {
+      match resolve_card_entry_n_in_tx(self.db, thread, ts)? {
         Some(target_n) => {
           if close_card {
             insert_closed_card_in_tx(self.db, ClosedCard::{ thread: thread, n: target_n, viewer: agent, at: now_ms })?
@@ -366,7 +368,7 @@ pub fn DevicesStore::replay_card_outcomes(self : DevicesStore, now_ms : Int64) -
 }
 
 pub fn DevicesStore::card_outcome_heads_count(self : DevicesStore) -> Result[Int, String] {
-  if !table_exists_in_tx(self.db, "card_outbox_head") { return Ok(0) }
+  if !table_exists_in_tx(self.db, "card_outbox_head")? { return Ok(0) }
   let mut n = 0
   match self.db.each_row_while(
     "SELECT COUNT(*) FROM card_outbox_head",
@@ -415,7 +417,8 @@ fn read_opt_text_col(row : sql_db::RowCursor, col : Int) -> Option[String] {
 }
 
 fn thread_first_text(db : sql_db::Db, tid : Int64) -> Option[String] {
-  if !table_exists_in_tx(db, "entries") { return None }
+  // Display-only read path: missing table or transient SQLite error yields None so title rendering stays non-fatal.
+  match table_exists_in_tx(db, "entries") { Ok(true) => (); _ => return None }
   let mut out : Option[String] = None
   let _ = db.each_row_while(
     "SELECT text FROM entries WHERE thread = ?1 AND kind = 'message' AND text IS NOT NULL AND trim(text) != '' ORDER BY n ASC LIMIT 1",
@@ -455,55 +458,66 @@ fn read_thread_tuple(row : sql_db::RowCursor) -> (Int64, String, String, String,
   (row.raw_i64(0), row.str(1), row.str(2), row.str(3), read_opt_text_col(row, 4), read_opt_text_col(row, 5))
 }
 
-fn select_latest_session_thread(db : sql_db::Db, session_key : String) -> Option[(Int64, String, String, String, Option[String], Option[String])] {
-  if !table_exists_in_tx(db, "thread_sessions") || !table_exists_in_tx(db, "threads") { return None }
+fn is_missing_optional_latest_col_err(e : sql_db::SqlError) -> Bool {
+  let msg = ascii_lower(e.message)
+  msg.contains("no such column: ts.joined_at") || msg.contains("no such column: joined_at") || msg.contains("no such column: d.session") || msg.contains("no such column: d.thread")
+}
+
+fn select_latest_session_thread(db : sql_db::Db, session_key : String) -> Result[Option[(Int64, String, String, String, Option[String], Option[String])], String] {
+  if !table_exists_in_tx(db, "thread_sessions")? || !table_exists_in_tx(db, "threads")? { return Ok(None) }
   // Fast path 1: prepared latest_thread_rows (PRIMARY KEY seek, zero TEMP B-TREE).
-  if table_exists_in_tx(db, "latest_thread_meta") && table_exists_in_tx(db, "latest_thread_scopes") && table_exists_in_tx(db, "latest_thread_rows") {
+  if table_exists_in_tx(db, "latest_thread_meta")? && table_exists_in_tx(db, "latest_thread_scopes")? && table_exists_in_tx(db, "latest_thread_rows")? {
     let mut ready = false
-    if db.each_row_while(
+    if let Err(e) = db.each_row_while(
       "SELECT (SELECT version FROM latest_thread_meta WHERE id = 1), COALESCE((SELECT complete FROM latest_thread_scopes WHERE session = ?1), 0)",
       [base_codec::json_str(session_key)],
       fn(row : sql_db::RowCursor) -> Bool {
         ready = row.raw_i64(0) == 1L && row.raw_i64(1) == 1L
         false
       },
-    ).is_ok() && ready {
+    ) {
+      return Err(sql_err(e))
+    }
+    if ready {
       let mut got : Option[(Int64, String, String, String, Option[String], Option[String])] = None
-      if db.each_row_while(
+      if let Err(e) = db.each_row_while(
         ADB_LATEST_THREAD_ROW_SQL,
         [base_codec::json_str(session_key)],
         fn(row : sql_db::RowCursor) -> Bool {
           got = Some(read_thread_tuple(row))
           false
         },
-      ).is_ok() {
-        return got
+      ) {
+        return Err(sql_err(e))
       }
+      return Ok(got)
     }
   }
   // Fast path 2: O(1) LIMIT 2 single-membership probe without sorting deliveries.
   let tids : Array[Int64] = []
-  if db.each_row(
+  if let Err(e) = db.each_row(
     "SELECT thread FROM thread_sessions WHERE session = ?1 AND left_at IS NULL LIMIT 2",
     [base_codec::json_str(session_key)],
     fn(row : sql_db::RowCursor) -> Unit { tids.push(row.raw_i64(0)) },
-  ).is_ok() {
-    if tids.length() == 0 { return None }
-    if tids.length() == 1 {
-      let mut got : Option[(Int64, String, String, String, Option[String], Option[String])] = None
-      if db.each_row_while(
-        "SELECT id, COALESCE(surface, ''), COALESCE(channel, ''), COALESCE(thread_ts, ''), title, auto_title FROM threads WHERE id = ?1",
-        [sql_db::int64_to_json(tids[0])],
-        fn(row : sql_db::RowCursor) -> Bool {
-          got = Some(read_thread_tuple(row))
-          false
-        },
-      ).is_ok() {
-        return got
-      }
-    }
+  ) {
+    return Err(sql_err(e))
   }
-  let has_deliv = table_exists_in_tx(db, "deliveries")
+  if tids.length() == 0 { return Ok(None) }
+  if tids.length() == 1 {
+    let mut got : Option[(Int64, String, String, String, Option[String], Option[String])] = None
+    if let Err(e) = db.each_row_while(
+      "SELECT id, COALESCE(surface, ''), COALESCE(channel, ''), COALESCE(thread_ts, ''), title, auto_title FROM threads WHERE id = ?1",
+      [sql_db::int64_to_json(tids[0])],
+      fn(row : sql_db::RowCursor) -> Bool {
+        got = Some(read_thread_tuple(row))
+        false
+      },
+    ) {
+      return Err(sql_err(e))
+    }
+    return Ok(got)
+  }
+  let has_deliv = table_exists_in_tx(db, "deliveries")?
   let candidates : Array[String] = if has_deliv {
     [
       "SELECT t.id, COALESCE(t.surface, ''), COALESCE(t.channel, ''), COALESCE(t.thread_ts, ''), t.title, t.auto_title FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY (SELECT d.rowid FROM deliveries d WHERE d.session = ts.session AND d.thread = ts.thread ORDER BY d.rowid DESC LIMIT 1) DESC, ts.joined_at DESC, ts.rowid DESC LIMIT 1",
@@ -517,27 +531,33 @@ fn select_latest_session_thread(db : sql_db::Db, session_key : String) -> Option
       "SELECT t.id, COALESCE(t.surface, ''), COALESCE(t.channel, ''), COALESCE(t.thread_ts, ''), t.title, t.auto_title FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY ts.rowid DESC LIMIT 1",
     ]
   }
+  let mut last_err = ""
   for sql in candidates {
     if sql.contains("ORDER BY (SELECT d.rowid FROM deliveries") { adb_record_slow_latest_read() }
     let mut out : Option[(Int64, String, String, String, Option[String], Option[String])] = None
-    if db.each_row_while(
+    match db.each_row_while(
       sql,
       [base_codec::json_str(session_key)],
       fn(row : sql_db::RowCursor) -> Bool {
         out = Some(read_thread_tuple(row))
         false
       },
-    ).is_ok() {
-      return out
+    ) {
+      Ok(_) => return Ok(out)
+      Err(e) => {
+        if !is_missing_optional_latest_col_err(e) { return Err(sql_err(e)) }
+        last_err = sql_err(e)
+      }
     }
   }
-  None
+  Err(last_err)
 }
 
+// Display-only read path: degrade SQLite errors to None so chat title lookup stays non-fatal.
 fn latest_session_thread_row(db : sql_db::Db, session_key : String) -> Option[(Int64, String, String, Option[String], Option[String])] {
   match select_latest_session_thread(db, session_key) {
-    Some((id, surf, chan, _tts, ttl, attl)) => Some((id, surf, chan, ttl, attl))
-    None => None
+    Ok(Some((id, surf, chan, _tts, ttl, attl))) => Some((id, surf, chan, ttl, attl))
+    _ => None
   }
 }
 
@@ -582,7 +602,9 @@ fn DevicesStore::grant_chat_title_with(
   rec : grant_proto::PhoneRequestRecord,
   latest_fn : () -> Option[(Int64, String, String, Option[String], Option[String])],
 ) -> Option[String] {
-  if table_exists_in_tx(self.db, "thread_sessions") && table_exists_in_tx(self.db, "threads") {
+  // Display-only read path: missing tables or transient SQLite error falls back to sessions.title.
+  if (match table_exists_in_tx(self.db, "thread_sessions") { Ok(true) => true; _ => false }) &&
+  (match table_exists_in_tx(self.db, "threads") { Ok(true) => true; _ => false }) {
     let slash = rec.chat.index_of("/")
     if slash >= 0 {
       let ch = rec.chat.slice(0, slash)
@@ -676,8 +698,8 @@ pub fn DevicesStore::create_phone_request_with_card(
 ) -> Result[grant_proto::PhoneRequestRecord, String] {
   let mut final_req = req
   self.with_immediate_tx(fn() -> Result[Unit, String] {
-    if table_exists_in_tx(self.db, "entries") {
-      match select_latest_session_thread(self.db, req.session) {
+    if table_exists_in_tx(self.db, "entries")? {
+      match select_latest_session_thread(self.db, req.session)? {
         Some((tid, surf, ch, tts, _ttl, _attl)) => {
           let mut next_n = 1L
           if let Err(e) = self.db.each_row_while(

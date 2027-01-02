@@ -270,6 +270,7 @@ fn TurnOwner::clear_hooks(self : TurnOwner) -> Unit {
   self.told = None
   self.chat_made = None
   self.link.start = None
+  self.failover.turn_ends.stop_tasks = fn(_key) { () }
 }
 
 // Makes the write `name` (turn_store.pion) at the engine's clock and tells what it changed. `written`: what follows it
@@ -423,7 +424,7 @@ fn finish_runner_launch(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner
       Some(bin) if bin != "" => {
         let turn_cancel = turn_cancels(dl.spec.runtime)
         let fresh = dl.afresh_note.is_some() || owner.read_back.get(dl.key).unwrap_or(false) || dl.read_back
-        match warm_start(w,s,owner,dl.row,bin,dl.spec,fresh,WarmTurn::{mar: if dl.spec.runtime is Mar { dl.spec.setup_json } else { None }, input:dl.input,prompt:dl.prompt,warm_only:false},mcp_mounts=dl.mcp_mounts) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
+        match warm_start(w,s,owner,dl.row,bin,dl.spec,fresh,WarmTurn::{mar: if dl.spec.runtime is Mar || dl.spec.runtime is Grok { dl.spec.setup_json } else { None }, input:dl.input,prompt:dl.prompt,warm_only:false},mcp_mounts=dl.mcp_mounts) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
         if dl.pending_long { owner.long_chat_pending.set(dl.key, dl.turn) }
         owner.active_put(dl.key,if turn_cancel { dl.run } else { Running::{..dl.run,stop:owner.warm[dl.key].stop} })
         sync_owner_read_procs(owner)
@@ -505,6 +506,7 @@ fn handle_runner_ready(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner,
     }
   }
   let spec = enforce_deferred_claude_artifacts(w, owner.data, dl.row, dl.org_artifacts_overridden, dl.org_artifacts_prior_env, dl.spec)
+  let spec = enforce_deferred_claude_subagents(w, owner.data, dl.row, dl.org_subagents_overridden, spec)
   match finish_runner_launch(w, s, db, owner, DeferredRunnerLaunch::{ ..dl, spec, bin }) {
     Ok(_) => None
     Err(e) => {
@@ -722,6 +724,7 @@ fn start_runner_from_login_inner(w : World, s : Scope, e : SessionEngine, db : s
   }
   let steerable = base_steerable || plugin_steerable || direct_steerable
   let _ = owner.failover.turn_ends.changed_runs.remove(key)
+  let _ = owner.failover.turn_ends.actual_models.remove(key)
   let base_q = steer_queue(text_column(row, "runtime"), asked=calls_before(db, owner, turn))
   let q = SteerQueue::{ ..base_q, numbered: base_q.numbered || plugin_steerable || direct_steerable, id: mark_name(st.mark) }
   let made = Running::{queue: q,progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true,direct_ack:0,compact:compact}
@@ -792,7 +795,8 @@ fn start_runner_from_login_inner(w : World, s : Scope, e : SessionEngine, db : s
         sync_owner_read_procs(owner)
         owner.borrow.sync_local_active(owner)
         let (org_art_over, org_art_prior_env) = launch_org_artifacts_override(w, owner.data, row, profile_id, spec)
-        owner.failover.deferred_runner_launches.set(key, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: None, mcp_mounts, org_artifacts_overridden: org_art_over, org_artifacts_prior_env: org_art_prior_env })
+        let org_sub_over = launch_org_subagents_override(w, owner.data, row, profile_id, spec)
+        owner.failover.deferred_runner_launches.set(key, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: None, mcp_mounts, org_artifacts_overridden: org_art_over, org_artifacts_prior_env: org_art_prior_env, org_subagents_overridden: org_sub_over })
         let box = owner.box
         let assets = owner.assets
         let wait_key = key
@@ -811,7 +815,7 @@ fn start_runner_from_login_inner(w : World, s : Scope, e : SessionEngine, db : s
   } else {
     None
   }
-  finish_runner_launch(w, s, db, owner, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: resolved_bin, mcp_mounts, org_artifacts_overridden: false, org_artifacts_prior_env: None })
+  finish_runner_launch(w, s, db, owner, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: resolved_bin, mcp_mounts, org_artifacts_overridden: false, org_artifacts_prior_env: None, org_subagents_overridden: false })
 }
 
 // Why a compact is not done now: said over HTTP as it always was (`text`), and in its chat by its words (`notice`) where
@@ -1183,9 +1187,8 @@ fn afresh_continue_session(
       return Err((409, "session has pending messages"))
     }
   }
-  let notice = "station.notice.afreshContinuing"
-  let said = host_upkeep::config_lang(w, owner.data).tr(notice, [])
-  let staged = stage_afresh_context(db, owner, key, left, empty, notice=notice, said=said, is_auto=false)?
+  let said = host_upkeep::config_lang(w, owner.data).tr("station.notice.afreshContinuing", [])
+  let staged = stage_afresh_context(db, owner, key, left, empty, said=said)?
   owner.failover.staged_afresh.set(key, staged)
   match retry_failed_checked(w, s, e, db, owner, key, raw_body) {
     Ok(RetryFailedOutcome::Started) => {

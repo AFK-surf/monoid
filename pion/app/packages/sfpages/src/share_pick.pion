@@ -133,33 +133,6 @@ fn share_pick_of(stations : Array[ShareStation], own : String, allowed : Option[
 }
 
 ///|
-/// A way to choose in the dialog's one-of list `list`, `way` (chosen while `pick` is in it, pressed to `choose` it): a
-/// row of a list of choices read out a radio, its words and `note` under them, unchosen on nothing, chosen on the
-/// neutral selected ground with its check at its end, faint and unpressed while `disabled`.
-fn share_way_node(list : view::View, pick : SharePick, way : ShareMode, choose : (ShareMode) -> Unit, label : () -> String, note : () -> String, disabled? : () -> Bool) -> Unit {
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
-  let chosen = fn() { pick.mode.get() == way }
-  sf::choice_row_node(list, label, chosen, press=fn() { choose(way) }, note=note, disabled=disabled, radio=true, grounded=fn(g) {
-    g.ground(.By(fn() { if chosen() { ui::tree_theme().color(.Selected) } else { 0L } }), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
-  }, loc="src/sfpages/share_pick.pion@stillfail")
-}
-
-///|
-/// How far a way's stations stand from its row over them and from the next way under them.
-let share_way_apart : Double = 6.0
-
-///|
-/// What a way's stations stand in under its row (`open()` while it is chosen): folded open and shut as its group's
-/// choices are (fold_part_node), on the rows' line (their words under the ways', their ends at the ways'), on no card of
-/// its own.
-fn share_way_part_node(g : view::View, open : () -> Bool, make : (view::View) -> Unit) -> Unit {
-  sf::fold_part_node(g, open, fn(b) {
-    b.padding(.Is((0.0, share_way_apart, 0.0, share_way_apart)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
-    make(b)
-  }, loc="src/sfpages/share_pick.pion@stillfail")
-}
-
-///|
 /// What a 增减 dialog adds to or takes from the accounts' own lists: whether it adds (`add`) and the stations ticked.
 struct ShareAdjust {
   add : signals::Signal[Bool]
@@ -167,16 +140,57 @@ struct ShareAdjust {
 }
 
 ///|
-/// The dialog's choice in node `v`: one list of the ways (全部 station, 按标签分享 with `sel_old` said where the stations
-/// lend by no selector and its labels under it, 指定 station, and 在现有基础上增减 where `adjust` says what it does), the
-/// stations of 指定 station (`own` ticked, not to be unticked, 此 station; `own_note` said over them) and of 增减 (追加 / 移除, then
-/// the stations other than the accounts' own, `adjust_note` over them) each opening under its way while it is chosen.
-/// A way chosen begins from nothing of another's: 指定 from the accounts' own list, 增减 from none ticked.
+/// The dialog's choice in node `v`:
+/// - Top: a native full-width segmented control (`全部 station` / `按标签分享` / `指定 station`, plus `按现有增减` in
+///   batch mode when `adjust` is present) aligned to the card outer edge.
+/// - Middle: one single line of light note describing the currently selected mode on the cards' 24pt text baseline.
+/// - Bottom: the single content area for the selected mode (zero vertical rail, zero box-in-box):
+///   - `All`: clean empty state normally; when the host is protected and unprotected target stations exist, a
+///     `dialog_group_node` listing those blocked targets so users can protect them in place.
+///   - `Selector`: a single quiet concentric card (`quiet_card_ground`, `px=24pt py=16pt`) holding `share_selector_node`
+///     (or `share_selector_said_node` when `sel_ok` is false).
+///   - `Picked`: optional `own_note` above a single `dialog_group_node` of `share_station_rows`.
+///   - `Adjust`: compact `追加 / 移除` `seg_node` + 12pt gap + single `dialog_group_node` of station switches.
 fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Core], ws? : String, protected_ids? : Option[signals::Signal[Array[String]]], sel_old? : () -> String, own_note? : () -> String, adjust? : (ShareAdjust, Array[ShareStation])) -> Unit {
   let core = match core { Some(v2) => v2, None => Option::None }
   let ws = match ws { Some(v2) => v2, None => "" }
   let protected_ids = match protected_ids { Some(v2) => v2, None => Option::None }
   let sel_old = match sel_old { Some(v2) => v2, None => fn() { sf::t("web-pages.profiles.share.selectorOld") } }
+  let has_adjust = adjust is Some(_)
+
+  let host_initially_unprotected = pick.own != "" && collections::arr_iter(pick.stations).any(fn(s) { s.id == pick.own && s.unprotected })
+  let host_unprotected = fn() {
+    if !host_initially_unprotected {
+      false
+    } else {
+      match protected_ids {
+        Some(sig) => !sig.get().contains(pick.own)
+        Option::None => true
+      }
+    }
+  }
+  let is_protected_now = fn(xid : String) {
+    match protected_ids {
+      Some(sig) => sig.get().contains(xid)
+      Option::None => false
+    }
+  }
+  let host_blocked = fn() {
+    if host_unprotected() {
+      collections::arr_filter(pick.stations, fn(x) { x.id == pick.own })
+    } else {
+      []
+    }
+  }
+  let all_blocked = fn() {
+    if host_unprotected() {
+      host_blocked()
+    } else {
+      collections::arr_filter(pick.stations, fn(x) {
+        x.id != pick.own && x.unprotected && !is_protected_now(x.id)
+      })
+    }
+  }
 
   let choose = fn(way : ShareMode) {
     if signals::untracked(fn() { pick.mode.get() }) == way {
@@ -184,8 +198,6 @@ fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Co
     }
     match way {
       ShareMode::Picked => pick.tick_all(fn(x) { pick.first.contains(x.id) })
-      // (begun from nothing, it begins from the whitelist's label where a station carries it: what following the
-      // whitelist was, one press away)
       ShareMode::Selector =>
       if !signals::untracked(fn() { pick.sel.names_any() }) {
         pick.sel.turn_label(share_whitelist_label, "true", true)
@@ -202,45 +214,134 @@ fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Co
     }
     pick.mode.set(way)
   }
-  sf::panel_choices_node(v, fn(list) {
-    let g = list
-    share_way_node(g, pick, ShareMode::All, choose, fn() { sf::t("web-pages.profiles.share.allStations") }, fn() { sf::t("web-pages.profiles.share.futureIn") })
-    share_way_node(g, pick, ShareMode::Selector, choose, fn() { sf::t("web-pages.profiles.share.bySelector") }, fn() {
-      if !pick.sel_ok { sel_old() } else { sf::t("web-pages.profiles.share.bySelectorNote") }
-    }, disabled=fn() { !pick.sel_ok })
-    // (where the station lends by no selector, a share following the whitelist read as its label's: what it matches
-    // said alone, nothing to change)
-    share_way_part_node(g, fn() { pick.mode.get() == Selector }, fn(b) {
-      if pick.sel_ok {
-        share_selector_node(b, pick.sel, pick.stations, pick.own)
-      } else {
-        share_selector_said_node(b, pick.sel, pick.stations, pick.own)
-      }
-    })
-    share_way_node(g, pick, ShareMode::Picked, choose, fn() { sf::t("web-pages.profiles.share.pickedStations") }, fn() { sf::t("web-pages.profiles.share.pickedNote") })
-    share_way_part_node(g, fn() { pick.mode.get() == Picked }, fn(b) {
+  let seg_labels = fn() {
+    let out = [
+      sf::t("web-pages.profiles.share.allStations"),
+      sf::t("web-pages.profiles.share.bySelector"),
+      sf::t("web-pages.profiles.share.pickedStations"),
+    ]
+    if has_adjust {
+      out.push(sf::t("web-pages.profiles.bulk.adjust"))
+    }
+    out
+  }
+  let seg_chosen = fn() -> Int {
+    match pick.mode.get() {
+      ShareMode::All => 0
+      ShareMode::Selector => 1
+      ShareMode::Picked => 2
+      ShareMode::Adjust => if has_adjust { 3 } else { -1 }
+      ShareMode::Unset => -1
+    }
+  }
+  let seg_choose = fn(i : Int) {
+    match i {
+      0 => choose(ShareMode::All)
+      1 => if pick.sel_ok { choose(ShareMode::Selector) }
+      2 => choose(ShareMode::Picked)
+      3 => if has_adjust { choose(ShareMode::Adjust) }
+      _ => ()
+    }
+  }
+  let seg_disabled = fn(i : Int) -> Bool { i == 1 && !pick.sel_ok }
+  let mode_note = fn() -> String {
+    match pick.mode.get() {
+      ShareMode::All => sf::t("web-pages.profiles.share.futureIn")
+      ShareMode::Selector => if !pick.sel_ok { sel_old() } else { sf::t("web-pages.profiles.share.bySelectorNote") }
+      ShareMode::Picked => sf::t("web-pages.profiles.share.pickedNote")
+      ShareMode::Adjust => sf::t("web-pages.profiles.bulk.adjustNote")
+      ShareMode::Unset => if !pick.sel_ok { sel_old() } else { "" }
+    }
+  }
+  let pad_x = sf::corner_inset + sf::text_in
+  let over = sf::panel_part_over(v)
+  v.box(fn(col) {
+    sf::style_node(col, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
+    if over > 0.0 {
+      col.margin(.Is((0.0, over, 0.0, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+    }
+    // 1. Full-width segmented control aligned to card outer edge.
+    col.box(fn(seg_wrap) {
+      sf::style_node(seg_wrap, fn() { ui::css("w=Full").then(sf::panel_card_out_node(seg_wrap)) }, loc="src/sfpages/share_pick.pion@stillfail")
+      sf::seg_fill_node(seg_wrap, seg_labels, seg_chosen, seg_choose, said=signals::untracked(fn() { sf::t("web-pages.profiles.share.stations") }), item_disabled=seg_disabled, loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+    }, loc="src/sfpages/share_pick.pion@stillfail")
+    |> ignore
+    // 2. Single line of light note for the selected mode, aligned to the cards' 24pt text baseline.
+    sf::reveal_part_node(col, fn() { mode_note() != "" }, look=fn(b) { sf::panel_card_out_node(b) }, fn(note_wrap) {
+      sf::style_node(note_wrap, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
+      note_wrap.padding(.Is((pad_x, 8.0, pad_x, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+      sf::words_node(note_wrap, mode_note, fn() { sf::desk_hint_words }, loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+    }, loc="src/sfpages/share_pick.pion@stillfail")
+    // When 按标签分享 is disabled because the host station is too old, explain why directly under the mode note.
+    sf::reveal_part_node(col, fn() { !pick.sel_ok && pick.mode.get() != Selector && pick.mode.get() != Unset }, look=fn(b) { sf::panel_card_out_node(b) }, fn(old_wrap) {
+      sf::style_node(old_wrap, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
+      old_wrap.padding(.Is((pad_x, 4.0, pad_x, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+      sf::words_node(old_wrap, sel_old, fn() { sf::desk_hint_words }, loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+    }, loc="src/sfpages/share_pick.pion@stillfail")
+    // 3. Single content area for the selected mode, revealed smoothly so sheet/dialog height never jumps in one frame.
+    sf::reveal_part_node(col, fn() { pick.mode.get() == All && !all_blocked().is_empty() }, look=fn(b) { sf::panel_card_out_node(b) }, fn(body) {
+      sf::style_node(body, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
+      body.padding(.Is((0.0, 12.0, 0.0, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+      sf::dialog_group_node(body, fn(rows) {
+        share_station_rows_list(rows, all_blocked, pick, core, ws, protected_ids)
+      }, inset_out=false, loc="src/sfpages/share_pick.pion@stillfail")
+    }, loc="src/sfpages/share_pick.pion@stillfail")
+    sf::reveal_part_node(col, fn() { pick.mode.get() == Selector }, look=fn(b) { sf::panel_card_out_node(b) }, fn(body) {
+      sf::style_node(body, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
+      body.padding(.Is((0.0, 12.0, 0.0, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+      body.box(fn(card) {
+        sf::style_node(card, fn() { ui::css("w=Full").then(sf::quiet_card_ground()) }, loc="src/sfpages/share_pick.pion@stillfail")
+        card.padding(.Is((pad_x, 16.0, pad_x, 16.0)), loc="src/sfpages/share_pick.pion@stillfail").radius(.Is(sf::look_corner(sf::quiet_card_corner)), loc="src/sfpages/share_pick.pion@stillfail").clips(.Is(true), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+        if pick.sel_ok {
+          share_selector_node(card, pick.sel, pick.stations, pick.own)
+        } else {
+          share_selector_said_node(card, pick.sel, pick.stations, pick.own)
+        }
+      }, loc="src/sfpages/share_pick.pion@stillfail")
+      |> ignore
+      sf::fold_part_node(body, fn() { !host_blocked().is_empty() }, fn(wrap) {
+        sf::style_node(wrap, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
+        wrap.padding(.Is((0.0, 12.0, 0.0, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+        sf::dialog_group_node(wrap, fn(rows) {
+          share_station_rows_list(rows, host_blocked, pick, core, ws, protected_ids)
+        }, inset_out=false, loc="src/sfpages/share_pick.pion@stillfail")
+      }, loc="src/sfpages/share_pick.pion@stillfail")
+    }, loc="src/sfpages/share_pick.pion@stillfail")
+    sf::reveal_part_node(col, fn() { pick.mode.get() == Picked }, look=fn(b) { sf::panel_card_out_node(b) }, fn(body) {
+      sf::style_node(body, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
+      body.padding(.Is((0.0, 12.0, 0.0, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
       match own_note {
-        Some(f) => sf::page_note_node(b, f, loc="src/sfpages/share_pick.pion@stillfail")
+        Some(f) => {
+          body.box(fn(nb) {
+            sf::style_node(nb, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
+            nb.padding(.Is((pad_x, 0.0, pad_x, 8.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+            sf::page_note_node(nb, f, loc="src/sfpages/share_pick.pion@stillfail")
+          }, loc="src/sfpages/share_pick.pion@stillfail")
+          |> ignore
+        }
         Option::None => ()
       }
-      share_station_rows(b, pick, core, ws, protected_ids)
-    })
-    match adjust {
-      Some((a, stations)) => {
-        share_way_node(g, pick, ShareMode::Adjust, choose, fn() { sf::t("web-pages.profiles.bulk.adjust") }, fn() { sf::t("web-pages.profiles.bulk.adjustNote") })
-        share_way_part_node(g, fn() { pick.mode.get() == Adjust }, fn(b) {
-          b.gap(.Is(8.0), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
-          b.box(fn(line) {
+      sf::dialog_group_node(body, fn(rows) {
+        share_station_rows(rows, pick, core, ws, protected_ids)
+      }, inset_out=false, loc="src/sfpages/share_pick.pion@stillfail")
+    }, loc="src/sfpages/share_pick.pion@stillfail")
+    sf::reveal_part_node(col, fn() { pick.mode.get() == Adjust && has_adjust }, look=fn(b) { sf::panel_card_out_node(b) }, fn(body) {
+      match adjust {
+        Some((a, stations)) => {
+          sf::style_node(body, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
+          body.padding(.Is((0.0, 12.0, 0.0, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+          body.gap(.Is(12.0), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+          body.box(fn(line) {
+            sf::style_node(line, fn() { ui::css("w=Full") }, loc="src/sfpages/share_pick.pion@stillfail")
+            line.padding(.Is((pad_x, 0.0, pad_x, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
             sf::seg_node(line, fn() { [sf::t("web-pages.profiles.bulk.add"), sf::t("web-pages.profiles.bulk.remove")] }, fn() { if a.add.get() { 0 } else { 1 } }, fn(i) {
               a.add.set(i == 0)
               a.ids.clear()
-              // seg_node takes a static creation-time accessibility label
             }, each_own=true, said=signals::untracked(fn() { sf::t("web-pages.profiles.bulk.adjust") }), loc="src/sfpages/share_pick.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/share_pick.pion@stillfail")
           |> ignore
-
-          b.box(fn(rows) {
+          sf::dialog_group_node(body, fn(rows) {
             for station in stations {
               let id = station.id
               sf::switch_row_node(rows, fn() { station.name }, fn() { a.ids.get(id).unwrap_or(false) }, fn(on) {
@@ -251,19 +352,26 @@ fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Co
                 }
               }, loc="src/sfpages/share_pick.pion@stillfail")
             }
-          }, loc="src/sfpages/share_pick.pion@stillfail")
-          |> ignore
-        })
+          }, inset_out=false, loc="src/sfpages/share_pick.pion@stillfail")
+        }
+        Option::None => ()
       }
-      Option::None => ()
-    }
-  })
+    }, loc="src/sfpages/share_pick.pion@stillfail")
+  }, loc="src/sfpages/share_pick.pion@stillfail")
+  |> ignore
 }
 
 ///|
 /// Each station of `pick` in `v`, to be ticked for 指定 station (`own` ticked, not to be unticked, 此 station; 加入 at
 /// the end of one whose safe mode is not its host's, where `core` can say it joins).
 fn share_station_rows(v : view::View, pick : SharePick, core : Option[settings::Core], ws : String, protected_ids : Option[signals::Signal[Array[String]]]) -> Unit {
+  share_station_rows_list(v, fn() { pick.stations }, pick, core, ws, protected_ids)
+}
+
+///|
+/// Renders the given reactive `list` of stations inside `v`, sharing safe-mode status, protection button, and switch
+/// semantics with `share_station_rows`.
+fn share_station_rows_list(v : view::View, list : () -> Array[ShareStation], pick : SharePick, core : Option[settings::Core], ws : String, protected_ids : Option[signals::Signal[Array[String]]]) -> Unit {
   let host_initially_unprotected = pick.own != "" && collections::arr_iter(pick.stations).any(fn(s) { s.id == pick.own && s.unprotected })
   let host_unprotected = fn() {
     if !host_initially_unprotected {
@@ -275,88 +383,106 @@ fn share_station_rows(v : view::View, pick : SharePick, core : Option[settings::
       }
     }
   }
-  v.box(fn(g) {
-    g.each(fn() { collections::arr_mapi(pick.stations, fn(i, x) { (i, x) }) }, fn(x) { x.0 }, fn(row, x) {
-      let xv = x.untracked().1
-      let xid = xv.id
-      let xname = xv.name
-      let self = xid == pick.own
-      let protected_now = fn() {
-        match protected_ids {
-          Some(sig) => sig.get().contains(xid)
-          Option::None => false
-        }
+  v.each(fn() { collections::arr_mapi(list(), fn(i, x) { (i, x) }) }, fn(x) { x.1.id }, fn(row, x) {
+    let xv = x.untracked().1
+    let xid = xv.id
+    let xname = xv.name
+    let self = xid == pick.own
+    let protected_now = fn() {
+      match protected_ids {
+        Some(sig) => sig.get().contains(xid)
+        Option::None => false
       }
-      let is_unprotected = fn() { !protected_now() && xv.unprotected }
-      let is_too_old = xv.too_old
-      let mismatch = fn() {
-        if pick.own != "" {
-          is_unprotected() != host_unprotected()
-        } else {
-          is_unprotected()
-        }
+    }
+    let is_unprotected = fn() { !protected_now() && xv.unprotected }
+    let is_too_old = xv.too_old
+    let mismatch = fn() {
+      if pick.own != "" {
+        is_unprotected() != host_unprotected()
+      } else {
+        is_unprotected()
       }
-      let can_protect = fn() {
-        is_unprotected() && (self || mismatch()) && !is_too_old && ws != "" && core is Some(_) && xv.can_protect
-      }
-      let note = fn() {
-        if self {
-          sf::t("web-pages.profiles.share.here")
-        } else if mismatch() {
-          if is_unprotected() {
-            if is_too_old {
-              sf::t("web-pages.profiles.share.stationUnprotectedTooOld")
-            } else {
-              sf::t("web-pages.profiles.share.stationUnprotected")
-            }
+    }
+    let can_protect = fn() {
+      is_unprotected() && (self || mismatch()) && !is_too_old && ws != "" && core is Some(_) && xv.can_protect
+    }
+    let note = fn() {
+      if self {
+        if is_unprotected() {
+          if is_too_old {
+            sf::t("web-pages.profiles.share.stationUnprotectedTooOld")
           } else {
-            sf::t("web-pages.profiles.share.stationHostUnprotected")
+            sf::t("web-pages.profiles.share.hostUnprotectedNote")
           }
-        } else if xv.online {
-          ""
         } else {
-          sf::t("web-pages.stations.offline")
+          sf::t("web-pages.profiles.share.here")
         }
-      }
-      let on = fn() { self || pick.ticked.get(xid).unwrap_or(false) }
-      let turn = fn(now : Bool) {
-        if !self {
-          pick.ticked.set(xid, now)
+      } else if mismatch() {
+        if is_unprotected() {
+          if is_too_old {
+            sf::t("web-pages.profiles.share.stationUnprotectedTooOld")
+          } else {
+            sf::t("web-pages.profiles.share.stationUnprotected")
+          }
+        } else {
+          sf::t("web-pages.profiles.share.stationHostUnprotected")
         }
+      } else if xv.online {
+        ""
+      } else {
+        sf::t("web-pages.stations.offline")
       }
-      row.pick(can_protect, at_once=true, fn(r, offer_protect) {
-        if offer_protect {
-          match core {
-            Some(c) => {
-              let joining = fn() { settings::is_doing(c, ["lock.joinStation"], [("workspace", ws), ("station", xid)]) }
-              let do_protect = fn() {
-                settings::act(c, sf::t("web-pages.security.join"), "lock.joinStation", settings::obj([("workspace", settings::str(ws)), ("station", settings::str(xid))]), done=sf::t("web-pages.security.joined", args=[("name", xname)]), then=fn(_) {
-                  match protected_ids {
-                    Some(sig) => {
-                      let cur = signals::untracked(fn() { sig.get() }).copy()
-                      if !cur.contains(xid) {
-                        cur.push(xid)
-                        sig.set(cur)
-                      }
+    }
+    let on = fn() { self || (!mismatch() && pick.ticked.get(xid).unwrap_or(false)) }
+    let turn = fn(now : Bool) {
+      if !self && !mismatch() {
+        pick.ticked.set(xid, now)
+      }
+    }
+    row.pick(can_protect, at_once=true, fn(r, offer_protect) {
+      if offer_protect {
+        match core {
+          Some(c) => {
+            let joining = fn() { settings::is_doing(c, ["lock.joinStation"], [("workspace", ws), ("station", xid)]) }
+            let do_protect = fn() {
+              settings::act(c, sf::t("web-pages.security.join"), "lock.joinStation", settings::obj([("workspace", settings::str(ws)), ("station", settings::str(xid))]), done=sf::t("web-pages.security.joined", args=[("name", xname)]), then=fn(_) {
+                match protected_ids {
+                  Some(sig) => {
+                    let cur = signals::untracked(fn() { sig.get() }).copy()
+                    if !cur.contains(xid) {
+                      cur.push(xid)
+                      sig.set(cur)
                     }
-                    Option::None => ()
                   }
-                })
-              }
-              sf::link_row_node(r, fn() { xname }, fn() { }, note=note, goes=false, chevron=false, control=fn(ctrl) {
-                sf::button_node(ctrl, fn() { sf::t("web-pages.security.join") }, do_protect, tone=.Ghost, busy=joining, loc="src/sfpages/share_pick.pion@stillfail")
+                  Option::None => ()
+                }
+              })
+            }
+            r.box(fn(box) {
+              sf::style_node(box, fn() { ui::css("w=Full gap=S1") }, loc="src/sfpages/share_pick.pion@stillfail")
+              box.padding(.Is((sf::text_in, 10.0, sf::text_in, 10.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+              box.box(fn(top) {
+                sf::style_node(top, fn() { ui::css("row w=Full align=ACenter gap=S2") }, loc="src/sfpages/share_pick.pion@stillfail")
+                top.box(fn(lbl) {
+                  lbl.grow(.Is(1.0), loc="src/sfpages/share_pick.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/share_pick.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+                  sf::words_node(lbl, fn() { xname }, fn() { sf::pg_row_title }, loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+                }, loc="src/sfpages/share_pick.pion@stillfail")
+                |> ignore
+                sf::button_node(top, fn() { sf::t("web-pages.security.joinShort") }, do_protect, tone=.Plain, compact=true, busy=joining, loc="src/sfpages/share_pick.pion@stillfail")
                 |> ignore
               }, loc="src/sfpages/share_pick.pion@stillfail")
-            }
-            Option::None => ()
+              |> ignore
+              sf::words_node(box, note, fn() { sf::desk_hint_words }, loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+            }, loc="src/sfpages/share_pick.pion@stillfail")
+            |> ignore
           }
-        } else {
-          sf::switch_row_node(r, fn() { xname }, on, turn, note=note, disabled=fn() { self }, loc="src/sfpages/share_pick.pion@stillfail")
+          Option::None => ()
         }
-      }, loc="src/sfpages/share_pick.pion@stillfail")
+      } else {
+        sf::switch_row_node(r, fn() { xname }, on, turn, note=note, disabled=fn() { self || mismatch() }, loc="src/sfpages/share_pick.pion@stillfail")
+      }
     }, loc="src/sfpages/share_pick.pion@stillfail")
   }, loc="src/sfpages/share_pick.pion@stillfail")
-  |> ignore
 }
 
 ///|
@@ -432,8 +558,6 @@ pub fn pick_stations(core : settings::Core, address : String, id : String, stati
   }
   let (ws, _) = safe_mode_addr_parts(address)
   let protected_ids : signals::Signal[Array[String]] = signals::signal([])
-  let host_initially_unprotected = collections::arr_iter(stations).any(fn(x) { x.id == own && x.unprotected })
-  let host_unprotected = fn() { host_initially_unprotected && !protected_ids.get().contains(own) }
   let stop_shown = stop && !initial
   let stop_one = fn() {
     sf::confirm(sf::t("web-pages.profiles.sharing.stopOneTitle"), sf::t("web-pages.profiles.sharing.stopOneBody"), sf::t("web-pages.profiles.batch.stop"), fn() {
@@ -444,12 +568,6 @@ pub fn pick_stations(core : settings::Core, address : String, id : String, stati
     }, danger=true)
   }
   open_dialog_nodes(title, description=description, fn(v, shut) {
-    // (only where its station is unprotected as it opens: a part shown of nothing still stands a gap under the head)
-    if host_initially_unprotected {
-      v.show(host_unprotected, at_once=true, fn(n) {
-        sf::page_note_node(n, fn() { sf::t("web-pages.profiles.share.hostUnprotectedNote") }, bad=fn() { true }, loc="src/sfpages/share_pick.pion@stillfail")
-      }, loc="src/sfpages/share_pick.pion@stillfail")
-    }
     if initial && claude {
       sf::page_note_node(v, fn() { sf::t("web-pages.profiles.share.confirmClaudeWarning") }, bad=fn() { true }, loc="src/sfpages/share_pick.pion@stillfail")
     }
@@ -495,11 +613,20 @@ pub fn pick_stations(core : settings::Core, address : String, id : String, stati
 }
 
 ///|
-/// 停止分享 where a phone has it (`v` a narrow dialog's body): one red line at the body's end, on the ways' line, on no
-/// card; none wide (its foot has it: share_stop_foot_node).
+/// 停止分享 where a phone has it (`v` a narrow dialog's body): its own dialog group card at the body's end; none wide
+/// (its foot has it: share_stop_foot_node).
 fn share_stop_row_node(v : view::View, press : () -> Unit) -> Unit {
   if sf::look_node(v) is .Narrow {
-    sf::link_row_node(v, fn() { sf::t("web-pages.profiles.batch.stop") }, press, danger=true, chevron=false, said_role=.Button, loc="src/sfpages/share_pick.pion@stillfail")
+    let over = sf::panel_part_over(v)
+    v.box(fn(wrap) {
+      if over > 0.0 {
+        wrap.margin(.Is((0.0, over, 0.0, 0.0)), loc="src/sfpages/share_pick.pion@stillfail") |> ignore
+      }
+      sf::dialog_group_node(wrap, fn(g) {
+        sf::link_row_node(g, fn() { sf::t("web-pages.profiles.batch.stop") }, press, danger=true, chevron=false, said_role=.Button, loc="src/sfpages/share_pick.pion@stillfail")
+      }, loc="src/sfpages/share_pick.pion@stillfail")
+    }, loc="src/sfpages/share_pick.pion@stillfail")
+    |> ignore
   }
 }
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 from datetime import datetime, timezone
 import functools
+import hashlib
 import io
 import json
 import os
@@ -730,6 +731,12 @@ class PlanPionUiTest(unittest.TestCase):
                     self.assertEqual(kv["toolchain_dir"], want_dir)
                     self.assertFalse(kv["toolchain_dir"].endswith("/"))
                     self.assertEqual(kv["toolchain_key"], want_key)
+                    want_sqlite_hash = hashlib.sha256(b"sqlite-key-1").hexdigest()
+                    want_prefix = f"pion-ui-core-prep-linux-{arch}-v2-{want_sqlite_hash}-"
+                    self.assertEqual(kv["prep_prefix"], want_prefix)
+                    self.assertTrue(kv["prep_key"].startswith(want_prefix))
+                    tail = kv["prep_key"][len(want_prefix):]
+                    self.assertRegex(tail, r"^[0-9a-f]{64}$")
                     self.assertTrue(kv["prep_key"].startswith(f"pion-ui-core-prep-linux-{arch}-v2-"))
                     self.assertEqual(len(kv["prep_key"].rsplit("-", 1)[1]), 64)
 
@@ -1269,6 +1276,10 @@ class JobInputsTest(unittest.TestCase):
                     # (every group that runs what reads it: a step of the smoke one group gates, that group; the
                     # smoke's other steps both)
                     for g in sorted(groups):
+                        if name == "pion-app-fullstack" and g == "ui_suites" and planned["fullstack"]:
+                            # Shared pion-app-fullstack preamble hashes/prunes fullstack's own trees;
+                            # the ui_suites-gated step runs only sfpages 120fps motion judge.
+                            continue
                         if not planned[g]:
                             bad.add(f"{name} reads {p} for {g}, which main does not plan")
         self.assertEqual(sorted(bad), [])
@@ -1972,6 +1983,7 @@ class WorkflowTableTest(unittest.TestCase):
                 "python3",
                 ["--keep-app-target-tests",
                  "--keep-tests", "pion/fullstack/packages/sffullstack/",
+                 "--keep-tests", "pion/app/packages/sfpages/",
                  "--exclude-dir", "pion/app/web/", "--exclude-dir", "pion/app/windows/"],
             ),
             "pion-app-replay-flows": (
@@ -2213,6 +2225,221 @@ class WorkflowTableTest(unittest.TestCase):
         self.assertIn("grep -E '^\\[(test|cas)\\] (pkg=|load=|run=|bins |testres=)'", block)
         self.assertIn('PID_GVT=$!', self.blocks["pion-app-host-build"])
 
+    def test_pion_ui_check_completion_fifo_and_no_wait_n(self) -> None:
+        if sys.platform == "win32":
+            self.skipTest("completion FIFO uses POSIX bash")
+        import subprocess
+        import tempfile
+
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            workflow_text = fh.read()
+        bad_wait_n = [
+            line for line in workflow_text.splitlines()
+            if re.search(r"\bwait -n\b", line) and not line.lstrip().startswith("#")
+        ]
+        self.assertEqual(bad_wait_n, [], f"found wait -n in pion-ui.yml: {bad_wait_n}")
+
+        block = self.blocks["pion-ui-check"]
+        start_early = re.search(r"id: start-early\n[\s\S]*?        run: \|\n((?:          .*\n|\n)+)", block)
+        git_prune = re.search(r"id: git-prune\n[\s\S]*?        run: \|\n((?:          .*\n|\n)+)", block)
+        self.assertIsNotNone(start_early)
+        self.assertIsNotNone(git_prune)
+        assert start_early is not None and git_prune is not None
+        start_script = "\n".join(line[10:] if line.startswith("          ") else "" for line in start_early.group(1).splitlines())
+        prune_script = "\n".join(line[10:] if line.startswith("          ") else "" for line in git_prune.group(1).splitlines())
+        inners = re.findall(r"bash -c '(.*?)' _ \"\$RUNNER_TEMP\"", start_script, re.S)
+        self.assertEqual(len(inners), 2, "expected early-static-bg and early-py-bg bash -c scripts")
+        static_bg, py_bg = inners
+
+        for label, body in (("early-static-bg", static_bg), ("early-py-bg", py_bg), ("git-prune", prune_script)):
+            self.assertIn("exec 9>&-", body, label)
+            self.assertIn("7>&- 8>&-", body, label)
+            self.assertEqual(
+                subprocess.run(["bash", "-n"], input=body, text=True, capture_output=True).returncode,
+                0,
+                label,
+            )
+
+        start_early_flags = (
+            "PY_JAVA", "PY_PLAN", "PY_GIT_MQ", "PY_GIT_CO", "PY_GIT_SH",
+            "STATIC_B", "STATIC_C",
+        )
+
+        def clean_env() -> dict[str, str]:
+            return {k: v for k, v in os.environ.items() if k not in start_early_flags}
+
+        with tempfile.TemporaryDirectory(prefix="pion-ui-fifo-") as tmp:
+            # --- early-py-bg ---
+            py_fn_pat = re.compile(r"  run_test\(\) \{[\s\S]*?\n  \}\n")
+            self.assertIsNotNone(py_fn_pat.search(py_bg))
+
+            def run_py_case(name: str, stub_body: str, hook_outer_kill: str = "") -> tuple[int, str, str]:
+                rtmp = os.path.join(tmp, f"py-{name}")
+                os.makedirs(rtmp, exist_ok=True)
+                script = py_fn_pat.sub(f"  run_test() {{\n{stub_body}\n  }}\n", py_bg, count=1)
+                if hook_outer_kill:
+                    script = script.replace(
+                        '    running[$!]="$tname"\n    exec 7>&-',
+                        f'    _wpid=$!\n    running[$_wpid]="$tname"\n    exec 7>&-\n'
+                        f'    if [ "$tname" = "{hook_outer_kill}" ]; then kill -KILL "$_wpid"; fi',
+                        1,
+                    )
+                res = subprocess.run(["bash", "-c", script, "_", rtmp], env=clean_env(), text=True, capture_output=True, timeout=15)
+                status_path = os.path.join(rtmp, "early-py-bg.status")
+                fail_path = os.path.join(rtmp, "early-py-fail.txt")
+                self.assertTrue(os.path.isfile(status_path), f"{name}: missing status file ({res.stderr})")
+                self.assertFalse(os.path.exists(os.path.join(rtmp, "early-py-done.fifo")), f"{name}: stray fifo")
+                status = open(status_path).read().strip()
+                fail_txt = open(fail_path).read().strip() if os.path.isfile(fail_path) else ""
+                return res.returncode, status, fail_txt
+
+            os.makedirs(os.path.join(tmp, "py-normal"), exist_ok=True)
+            os.mkfifo(os.path.join(tmp, "py-normal", "g"))
+            rc, status, fail = run_py_case(
+                "normal",
+                '    echo "OK $1"\n'
+                '    if [ "$1" = "py_java" ]; then read -r _ < "$rtmp/g"; fi\n'
+                '    if [ "$1" = "py_plan" ]; then echo go > "$rtmp/g"; fi',
+            )
+            self.assertEqual((rc, status, fail), (0, "0", ""))
+            mq_log = open(os.path.join(tmp, "py-normal", "py_git_mq.log")).read()
+            for part in ("core", "mac", "reach", "artifact"):
+                self.assertIn(f"OK py_git_mq_{part}", mq_log)
+            mq_t = open(os.path.join(tmp, "py-normal", "t_py_git_mq.txt")).read()
+            for part in ("core=", "mac=", "reach=", "artifact="):
+                self.assertIn(part, mq_t)
+
+            for i in range(10):
+                rc, status, fail = run_py_case(f"fast-{i}", '    echo "OK $1"')
+                self.assertEqual((rc, status, fail), (0, "0", ""), f"fast-{i}")
+
+            rc, status, fail = run_py_case(
+                "nonzero",
+                '    if [ "$1" = "py_git_mq_mac" ]; then echo "BOOM"; return 7; fi\n'
+                '    echo "OK $1"',
+            )
+            self.assertEqual((rc, status, fail), (7, "7", "py_git_mq (exit 7)"))
+
+            rc, status, fail = run_py_case(
+                "inner-sigkill",
+                '    if [ "$1" = "py_plan" ]; then kill -KILL "$BASHPID"; fi\n'
+                '    echo "OK $1"',
+            )
+            self.assertEqual((rc, status, fail), (137, "137", "py_plan (exit 137)"))
+
+            rc, status, fail = run_py_case(
+                "outer-sigkill",
+                '    echo "OK $1"',
+                hook_outer_kill="py_java",
+            )
+            self.assertEqual((rc, status), (137, "137"))
+            self.assertEqual(fail, "py_java (exit 137 without completion event)")
+
+            # --- early-static-bg ---
+            static_stub_fns = [
+                "_run_win_warm", "_run_static_a", "_run_static_struct_self",
+                "_run_static_struct", "_run_static_hermes", "_run_static_b", "_run_static_c",
+            ]
+
+            def run_static_case(name: str, bodies: dict[str, str], hook_outer_kill: str = "") -> tuple[int, str, str]:
+                rtmp = os.path.join(tmp, f"static-{name}")
+                os.makedirs(rtmp, exist_ok=True)
+                script = static_bg
+                for fn in static_stub_fns:
+                    indent = "    " if fn in ("_run_static_b", "_run_static_c") else "  "
+                    pat = re.compile(rf"{indent}{fn}\(\) \{{\n[\s\S]*?\n{indent}\}}")
+                    self.assertIsNotNone(pat.search(script), fn)
+                    body = bodies.get(fn, f'echo "OK {fn}" > "$rtmp/{fn.removeprefix("_run_")}.log"')
+                    script = pat.sub(f"{indent}{fn}() {{\n{indent}  (\n{indent}    set -euo pipefail\n{indent}    {body}\n{indent}  )\n{indent}}}", script, count=1)
+                if hook_outer_kill:
+                    script = script.replace(
+                        '  spawn_static() {\n    exec 7>"$ev_fifo"\n    lane_wrap "$1" 8>&- &\n    LAST_PID=$!\n    exec 7>&-\n    PENDING=$((PENDING + 1))\n  }',
+                        '  spawn_static() {\n    exec 7>"$ev_fifo"\n    lane_wrap "$1" 8>&- &\n    LAST_PID=$!\n    exec 7>&-\n'
+                        f'    if [ "$1" = "{hook_outer_kill}" ]; then kill -KILL "$LAST_PID"; fi\n'
+                        '    PENDING=$((PENDING + 1))\n  }',
+                        1,
+                    )
+                res = subprocess.run(["bash", "-c", script, "_", rtmp], env=clean_env(), text=True, capture_output=True, timeout=15)
+                status_path = os.path.join(rtmp, "early-static-bg.status")
+                fail_path = os.path.join(rtmp, "early-static-fail.txt")
+                self.assertTrue(os.path.isfile(status_path), f"{name}: missing status file ({res.stderr})")
+                self.assertFalse(os.path.exists(os.path.join(rtmp, "early-static-done.fifo")), f"{name}: stray fifo")
+                status = open(status_path).read().strip()
+                fail_txt = open(fail_path).read().strip() if os.path.isfile(fail_path) else ""
+                return res.returncode, status, fail_txt
+
+            rc, status, fail = run_static_case("normal", {})
+            self.assertEqual((rc, status, fail), (0, "0", ""))
+
+            rc, status, fail = run_static_case("nonzero", {"_run_static_b": "exit 5"})
+            self.assertEqual((rc, status, fail), (5, "5", "static_b (exit 5)"))
+
+            rc, status, fail = run_static_case("inner-sigkill", {"_run_static_a": 'kill -KILL "$BASHPID"'})
+            self.assertEqual((rc, status, fail), (137, "137", "static_a (exit 137)"))
+
+            rc, status, fail = run_static_case("outer-sigkill", {}, hook_outer_kill="_run_static_a")
+            self.assertEqual((rc, status), (137, "137"))
+            self.assertEqual(fail, "static_a (exit 137 without completion event)")
+
+            # Ensure inherited start-early skip switches from the CI environment cannot suppress subtests.
+            with unittest.mock.patch.dict(os.environ, {k: "false" for k in start_early_flags}):
+                rc, status, fail = run_py_case("polluted-env", '    echo "OK $1"')
+                self.assertEqual((rc, status, fail), (0, "0", ""))
+                with open(os.path.join(tmp, "py-polluted-env", "py_git_mq.log"), encoding="utf-8") as fh:
+                    polluted_mq_log = fh.read()
+                for part in ("core", "mac", "reach", "artifact"):
+                    self.assertIn(f"OK py_git_mq_{part}", polluted_mq_log)
+                rc, status, fail = run_static_case("polluted-env", {})
+                self.assertEqual((rc, status, fail), (0, "0", ""))
+                with open(os.path.join(tmp, "static-polluted-env", "static_b.log"), encoding="utf-8") as fh:
+                    self.assertIn("OK _run_static_b", fh.read())
+                with open(os.path.join(tmp, "static-polluted-env", "static_c.log"), encoding="utf-8") as fh:
+                    self.assertIn("OK _run_static_c", fh.read())
+
+            # --- git-prune lane_wrap ---
+            lw_match = re.search(r"(lane_wrap\(\) \{[\s\S]*?\n\})", prune_script)
+            self.assertIsNotNone(lw_match)
+            assert lw_match is not None
+            lw_fn = lw_match.group(1)
+            lw_test = (
+                "set -euo pipefail\n"
+                f'rtmp="{tmp}/lw"\n'
+                'mkdir -p "$rtmp"\n'
+                'ev="$rtmp/ev.fifo"\n'
+                'mkfifo "$ev"\n'
+                'exec 9<>"$ev"; exec 8<"$ev"; exec 9>&-\n'
+                f"{lw_fn}\n"
+                'ok_fn() { exit 0; }\n'
+                'nz_fn() { exit 9; }\n'
+                'kill_self() { kill -KILL "$BASHPID"; }\n'
+                'exec 7>"$ev"; lane_wrap ok_fn 8>&- & p1=$!; exec 7>&-\n'
+                'exec 7>"$ev"; lane_wrap nz_fn 8>&- & p2=$!; exec 7>&-\n'
+                'exec 7>"$ev"; lane_wrap kill_self 8>&- & p3=$!; exec 7>&-\n'
+                'declare -A got=()\n'
+                'for _ in 1 2 3; do\n'
+                '  read -r p r <&8\n'
+                '  wrc=0; wait "$p" || wrc=$?\n'
+                '  got[$p]="$r:$wrc"\n'
+                'done\n'
+                'test "${got[$p1]}" = "0:0"\n'
+                'test "${got[$p2]}" = "9:9"\n'
+                'test "${got[$p3]}" = "137:137"\n'
+                # Verify outer SIGTERM forwards to child and reports 143 without leaking child.
+                'mkfifo "$rtmp/started" "$rtmp/hold"\n'
+                'slow_fn() { echo "$BASHPID" > "$rtmp/child.pid"; echo ready > "$rtmp/started"; read -r _ < "$rtmp/hold"; }\n'
+                'exec 7>"$ev"; lane_wrap slow_fn 8>&- & p4=$!; exec 7>&-\n'
+                'read -r _ < "$rtmp/started"\n'
+                'cpid="$(cat "$rtmp/child.pid")"\n'
+                'kill -TERM "$p4"\n'
+                'read -r p r <&8\n'
+                'wrc=0; wait "$p" || wrc=$?\n'
+                'test "$p" = "$p4" && test "$r" = "143" && test "$wrc" = "143"\n'
+                '! kill -0 "$cpid" 2>/dev/null\n'
+                'exec 8>&-; rm -f "$ev"\n'
+            )
+            lw_res = subprocess.run(["bash", "-c", lw_test], text=True, capture_output=True, timeout=15)
+            self.assertEqual(lw_res.returncode, 0, f"lane_wrap test failed: {lw_res.stderr}")
+
     def test_only_scheduled_rounds_get_five_minutes(self) -> None:
         for job in ("pion-app-sfpages", "pion-ui-check", "pion-app-replay-flows"):
             block = self.blocks[job]
@@ -2229,8 +2456,9 @@ class WorkflowTableTest(unittest.TestCase):
                 '          else\n'
                 '            echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"\n'
                 '          fi', block, job)
-        for job in ("pion-app-sfpages", "pion-ui-check"):
-            self.assertIn("--motion-fps 60,120", self.blocks[job], job)
+        self.assertIn("--motion-fps 60 ", self.blocks["pion-app-sfpages"], "pion-app-sfpages")
+        self.assertIn("--fps 120 --judge", self.blocks["pion-app-fullstack"], "pion-app-fullstack")
+        self.assertIn("--motion-fps 60,120", self.blocks["pion-ui-check"], "pion-ui-check")
 
     def test_build_only_reaches_every_test_run_of_its_groups_and_no_other(self) -> None:
         for name, block in self.blocks.items():
@@ -2246,8 +2474,11 @@ class WorkflowTableTest(unittest.TestCase):
                     if re.search(r"ci_run_sharded_tests\.py pion/|ci_run_replay_motion\.sh |\"\$PIONC\" test ", x)]
             self.assertTrue(runs, name)
             for x in runs:
-                # (`pionc test --no-run` leaves its C objects out of the CAS main saves: stillfail always runs)
+                # (`pionc test --no-run` leaves its C objects out of the CAS main saves: stillfail always runs;
+                # sffullstack belongs to fullstack, which is not in BUILD_ONLY_GROUPS)
                 if x.rstrip().endswith('"$PIONC" test --release --json pion/app/packages/stillfail'):
+                    continue
+                if "pion/fullstack/packages/sffullstack" in x:
                     continue
                 self.assertRegex(x, r"\$BUILD_ONLY|\"\$BUILD_ONLY\"", name)
             # (`true` alone means it: a plan that failed, was skipped or is older says nothing, and the tests run)
@@ -2490,7 +2721,10 @@ class WorkflowTableTest(unittest.TestCase):
                 "pion/app/packages/stillfail_host/src/person_browser_test.pion",
                 "pion/app/packages/stillfail_host/src/readonly_test.pion",
             ], ["pion/app/packages/sfapp/src/home_wbtest_test.pion"]),
-            "pion-app-fullstack": (True, ["pion/fullstack/packages/sffullstack/src/stack_test.pion"], [
+            "pion-app-fullstack": (True, [
+                "pion/fullstack/packages/sffullstack/src/stack_test.pion",
+                "pion/app/packages/sfpages/src/chat_row_node_wbtest_test.pion",
+            ], [
                 "pion/app/packages/sfapp/src/home_wbtest_test.pion",
                 "pion/station/packages/sessions_actors/src/actors_test.pion",
                 "pion/station-main/packages/station_ops/src/ops_test.pion",
@@ -2698,20 +2932,20 @@ class MainPlanTest(unittest.TestCase):
             self.assertIsNotNone(group_evidence(api)["ui_check"], c)
 
     def test_realsize_and_fullstack_are_each_their_own_groups_evidence(self) -> None:
-        # (pion-app-realsize runs for ui_suites alone, pion-app-fullstack for fullstack alone: no job two groups share)
-        for name, bad, good in (("pion-app-realsize", "ui_suites", "fullstack"),
-                                ("pion-app-fullstack", "fullstack", "ui_suites")):
-            for c in ("failure", "skipped", "cancelled"):
-                ev = group_evidence(_api_jobs(lambda n: c if n == name else "success"))
-                self.assertIsNotNone(ev[bad], (name, c))
-                self.assertIsNone(ev[good], (name, c))
-        self.assertEqual(GROUP_RUNS["fullstack"], {"pion-app-fullstack": ()})
+        # (pion-app-realsize runs for ui_suites alone; pion-app-fullstack carries sffullstack for fullstack and the
+        # sfpages 120fps motion judge step for ui_suites)
+        for c in ("failure", "skipped", "cancelled"):
+            ev = group_evidence(_api_jobs(lambda n: c if n == "pion-app-realsize" else "success"))
+            self.assertIsNotNone(ev["ui_suites"], ("pion-app-realsize", c))
+            self.assertIsNone(ev["fullstack"], ("pion-app-realsize", c))
+        for c in ("failure", "skipped", "cancelled"):
+            ev = group_evidence(_api_jobs(lambda n: c if n == "pion-app-fullstack" else "success"))
+            self.assertIsNotNone(ev["fullstack"], ("pion-app-fullstack", c))
+            self.assertIsNotNone(ev["ui_suites"], ("pion-app-fullstack", c))
+        self.assertEqual(GROUP_RUNS["fullstack"], {"pion-app-fullstack": ("Ensure sqlite dev library", "Run sffullstack (the whole stack's journeys)")})
+        self.assertEqual(GROUP_RUNS["ui_suites"]["pion-app-fullstack"], ("Run sfpages motion judge (120fps)",))
         self.assertEqual(GROUP_RUNS["ui_suites"]["pion-app-realsize"], ())
         self.assertNotIn("pion-app-replay-motion", GROUP_RUNS["ui_suites"])
-        self.assertEqual(
-            [job_of(r) for g, runs in GROUP_RUNS.items() for r, steps in runs.items() if steps], [],
-            "no group gates steps of a job another group runs",
-        )
 
     def test_sfapp_smoke_and_rules_sched_are_each_their_own_groups_evidence(self) -> None:
         # (pion-app-sfapp-smoke runs for ui_smoke alone, pion-rules-sched for rules_sched alone,
@@ -3204,7 +3438,7 @@ class WorkflowConditionsTest(unittest.TestCase):
         from ci_plan_pion_ui import _APP_SCRIPT_GROUPS
         self.assertEqual(
             _APP_SCRIPT_GROUPS["pion/app/scripts/ci_core_reach.py"],
-            ("ui_check", "ui_smoke", "ui_suites", "client_core_test"),
+            ("ui_check", "ui_smoke", "ui_suites", "fullstack", "client_core_test"),
         )
         for job_name, artifact_prefix, build_only_out, run_step_id, write_step_id in (
             ("pion-app-sfapp-smoke", "app-smoke-reach-linux-x64-", "ui_smoke_build_only", "run-smoke", "run-smoke"),
@@ -3272,7 +3506,7 @@ class WorkflowConditionsTest(unittest.TestCase):
         from ci_plan_pion_ui import _APP_SCRIPT_GROUPS
         self.assertEqual(
             _APP_SCRIPT_GROUPS["pion/app/scripts/ci_core_reach.py"],
-            ("ui_check", "ui_smoke", "ui_suites", "client_core_test"),
+            ("ui_check", "ui_smoke", "ui_suites", "fullstack", "client_core_test"),
         )
         self.assertEqual(
             _APP_SCRIPT_GROUPS["pion/app/scripts/ci_run_sharded_tests.py"],
@@ -3280,6 +3514,7 @@ class WorkflowConditionsTest(unittest.TestCase):
         )
         specs = (
             ("pion-app-sfpages", "app-sfpages-reach-linux-x64-", "run-sfpages", "timeout-minutes: ${{ github.event_name != 'schedule' && 3 || 5 }}", True),
+            ("pion-app-fullstack", "app-sfpages-120-reach-linux-x64-", "run-sfpages-120", "timeout-minutes: 3", False),
             ("pion-app-pages-test", "app-pages-test-reach-linux-x64-", "run-pages-test", "timeout-minutes: 3", True),
             ("pion-app-pages-motion", "app-pages-motion-reach-linux-x64-", "run-pages-motion", "timeout-minutes: 3", False),
             ("pion-app-ui-motion", "app-ui-motion-", "run-ui-motion", "timeout-minutes: 3", False),
@@ -3350,6 +3585,7 @@ class WorkflowConditionsTest(unittest.TestCase):
     def test_pion_app_reach_write_cache_headroom_and_smoke_link_order(self) -> None:
         jobs_and_steps = (
             ("pion-app-sfpages", ("run-sfpages",)),
+            ("pion-app-fullstack", ("run-sfpages-120",)),
             ("pion-app-pages-test", ("run-pages-test",)),
             ("pion-app-sfapp-smoke", ("run-smoke",)),
             ("pion-app-ui-motion", ("run-ui-motion",)),
@@ -6733,17 +6969,112 @@ class PlanLaneGatesTest(unittest.TestCase):
         The tests' step waits for it, and main alone saves it, by itself and in the bundle. One not begun, or that
         fails, fails the tests' step instead of falling back to the runner's."""
         job = _job_blocks(self.workflow)["pion-client-core-test"]
+        prep_step = "Restore the apps' SQLite, pinned pionc and mold at once"
+        sqlite_check = "Check whether prep cache already restored the apps' SQLite"
+        sqlite_restore = "Restore the apps' SQLite"
         building, checking = ("Start building the apps' SQLite (in no cache)",
                               "Check the SQLite, pionc and mold bundle's save (main / workflow_dispatch)")
         on_main = ("github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' "
                    "|| github.event_name == 'schedule')")
         conditions = {s["name"]: s["if"] for s in _steps(job)}
+        self.assertEqual(conditions[sqlite_check], "steps.prep-cache.outputs.cache-hit != 'true'")
+        self.assertEqual(conditions[sqlite_restore],
+                         "steps.prep-cache.outputs.cache-hit != 'true' && steps.sqlite-check.outputs.present != 'true'")
         self.assertEqual(conditions[building],
-                         "steps.prep-cache.outputs.cache-hit != 'true' && steps.sqlite-cache.outputs.cache-hit != 'true'")
+                         "steps.prep-cache.outputs.cache-hit != 'true' && steps.sqlite-check.outputs.present != 'true' "
+                         "&& steps.sqlite-cache.outputs.cache-hit != 'true'")
         self.assertEqual(conditions["Save the apps' SQLite (main / workflow_dispatch)"],
                          f"always() && !cancelled() && {on_main} && steps.prep-budget.outputs.sqlite == 'true'")
         self.assertEqual(conditions[checking], f"always() && !cancelled() && {on_main} && steps.prep-cache.outcome == 'success' "
                                                "&& steps.prep-cache.outputs.cache-hit != 'true'")
+        prep_m = re.search(
+            rf"^      - name: {re.escape(prep_step)}\n(.*?)(?=^      - |\Z)",
+            job,
+            re.DOTALL | re.MULTILINE,
+        )
+        self.assertIsNotNone(prep_m)
+        self.assertIn("restore-keys: |\n            ${{ steps.pin.outputs.prep_prefix }}\n", prep_m.group(1))
+        check_m = re.search(
+            rf"^      - name: {re.escape(sqlite_check)}\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
+            job,
+            re.DOTALL | re.MULTILINE,
+        )
+        self.assertIsNotNone(check_m)
+        check_script = textwrap.dedent(check_m.group(1))
+        with tempfile.TemporaryDirectory() as check_tmp:
+            for case, contents, want_present in (
+                ("prefix-hit-nonempty", b"sqlite", True),
+                ("prefix-hit-empty", b"", False),
+                ("miss-absent", None, False),
+            ):
+                with self.subTest(sqlite_check=case):
+                    home = os.path.join(check_tmp, case)
+                    os.makedirs(home)
+                    if contents is not None:
+                        lib = os.path.join(home, ".cache", "pion-core-sqlite", "libsqlite3.so.0")
+                        os.makedirs(os.path.dirname(lib))
+                        with open(lib, "wb") as fh:
+                            fh.write(contents)
+                    out_file = os.path.join(home, "out")
+                    open(out_file, "w", encoding="utf-8").close()
+                    subprocess.run(
+                        ["bash", "-eu", "-c", check_script],
+                        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": home, "GITHUB_OUTPUT": out_file},
+                        check=True,
+                    )
+                    with open(out_file, encoding="utf-8") as fh:
+                        self.assertEqual(fh.read().strip(), "present=true" if want_present else "")
+        cold = _job_blocks(self.workflow)["pion-client-core-cold-cas"]
+        cold_names = [s["name"] for s in _steps(cold)]
+        cold_conditions = {s["name"]: s["if"] for s in _steps(cold)}
+        for earlier, later in (
+            ("Key the apps' SQLite", "Read the pinned Pion toolchain from pion/app/TOOLCHAIN"),
+            ("Read the pinned Pion toolchain from pion/app/TOOLCHAIN", prep_step),
+            (prep_step, sqlite_check),
+            (sqlite_check, sqlite_restore),
+            (sqlite_restore, "Restore pinned Pion toolchain"),
+        ):
+            self.assertLess(cold_names.index(earlier), cold_names.index(later), (earlier, later))
+        self.assertEqual(cold_conditions[sqlite_check], "steps.prep-cache.outputs.cache-hit != 'true'")
+        self.assertEqual(cold_conditions[sqlite_restore],
+                         "steps.prep-cache.outputs.cache-hit != 'true' && steps.sqlite-check.outputs.present != 'true'")
+        self.assertEqual(cold_conditions["Restore pinned Pion toolchain"], "steps.prep-cache.outputs.cache-hit != 'true'")
+        cold_prep_m = re.search(
+            rf"^      - name: {re.escape(prep_step)}\n(.*?)(?=^      - |\Z)",
+            cold,
+            re.DOTALL | re.MULTILINE,
+        )
+        self.assertIsNotNone(cold_prep_m)
+        self.assertIn("restore-keys: |\n            ${{ steps.pin.outputs.prep_prefix }}\n", cold_prep_m.group(1))
+        self.assertIn("~/.cache/pion-core-sqlite", cold_prep_m.group(1))
+        self.assertIn("~/.cache/pion-ui-toolchain-linux-arm64/${{ steps.pin.outputs.pion_sha }}", cold_prep_m.group(1))
+        self.assertIn("~/.cache/pion-linux-linker/mold-v2.42.1", cold_prep_m.group(1))
+        self.assertIn("- uses: ./.github/actions/linux-linker\n        with:\n          restored: ${{ steps.prep-cache.outputs.cache-hit == 'true' }}", cold)
+        cold_pin_m = re.search(
+            r"^      - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
+            cold,
+            re.DOTALL | re.MULTILINE,
+        )
+        self.assertIsNotNone(cold_pin_m)
+        cold_pin_script = textwrap.dedent(cold_pin_m.group(1)).replace("${{ steps.sqlite-key.outputs.key }}", "sqlite-key-arm64")
+        with tempfile.TemporaryDirectory() as pin_tmp:
+            fake_pin = "ea02ee82bb5462ea00702019157d7ef0f2bf3d97"
+            shim = os.path.join(pin_tmp, "pion/app/scripts")
+            os.makedirs(shim)
+            with open(os.path.join(shim, "check-toolchain.sh"), "w", encoding="utf-8") as fh:
+                fh.write(f'#!/bin/sh\nif [ "$1" = --read ]; then echo {fake_pin}; else echo pion_sha={fake_pin} >> "$GITHUB_OUTPUT"; fi\n')
+            out_file = os.path.join(pin_tmp, "out")
+            open(out_file, "w", encoding="utf-8").close()
+            subprocess.run(["bash", "-eu", "-c", cold_pin_script], cwd=pin_tmp,
+                           env={**os.environ, "GITHUB_OUTPUT": out_file}, check=True)
+            with open(out_file, encoding="utf-8") as fh:
+                kv = dict(line.split("=", 1) for line in fh.read().splitlines())
+            want_sqlite_hash = hashlib.sha256(b"sqlite-key-arm64").hexdigest()
+            want_prefix = f"pion-ui-core-prep-linux-arm64-v2-{want_sqlite_hash}-"
+            self.assertEqual(kv["pion_sha"], fake_pin)
+            self.assertEqual(kv["prep_prefix"], want_prefix)
+            self.assertTrue(kv["prep_key"].startswith(want_prefix))
+            self.assertRegex(kv["prep_key"][len(want_prefix):], r"^[0-9a-f]{64}$")
 
         def body(name: str) -> str:
             step = re.search(rf"^      - name: {re.escape(name)}\n.*?^        run: \|\n(.*?)(?=^      \S|\Z)", job, re.DOTALL | re.MULTILINE)

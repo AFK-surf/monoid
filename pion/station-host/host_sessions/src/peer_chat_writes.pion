@@ -199,7 +199,7 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
       }
       let eff = if effort != "" { effort } else {
         match usual_effort(db,creator,chosen.runtime,chosen.model,now)? {
-          Some(e) => cmft_allowed_effort(db,chosen.runtime,chosen.model,e,prof.id).unwrap_or("")
+          Some(e) => cmft_allowed_effort(db,cfg,chosen.runtime,chosen.model,e,prof.id).unwrap_or("")
           None => ""
         }
       }
@@ -227,7 +227,7 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
           }
           let eff = if effort != "" || !(model_copy is Null) { effort } else {
             match usual_effort(db,creator,rt,model,now)? {
-              Some(e) => cmft_allowed_effort(db,rt,model,e,p.id).unwrap_or("")
+              Some(e) => cmft_allowed_effort(db,cfg_res.unwrap_or(base_codec::json_null()),rt,model,e,p.id).unwrap_or("")
               None => ""
             }
           }
@@ -255,7 +255,7 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     let effort = if asked_effort == "" || effort != asked_effort { effort } else {
       match new_effort_refusal(db,cfg_res.unwrap_or(base_codec::json_null()),runtime,model,effort,among,ws,home) {
         Some(_) if inherited => ""
-        Some(why) => return Err(reject(why))
+        Some(why) => return Err(reject(open_err_text(station_ops::Lang::En,why)))
         None => effort
       }
     }

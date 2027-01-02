@@ -221,6 +221,24 @@ pub struct TypedTelegramFlow {
 }
 
 #derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedPluginConnectFlow {
+  pub plugin_id : String
+  pub kind : String
+  pub label : String
+  pub summary : String
+  pub connect_id : String
+  pub secret_keys : Rows[TypedPluginSecretField]
+  pub can_verify : Bool
+  pub verified : Bool
+  pub identity : Option[TypedBotIdentity]
+  pub errors : Rows[String]
+  pub creating : Bool
+  pub error : Option[String]
+  pub connect : Option[String]
+}
+
+#derive(Eq, Json)
 pub struct TypedCommaFlow {
   pub line : String
   pub ready : Bool
@@ -300,6 +318,7 @@ pub struct TypedConnectFlow {
   pub comma : TypedCommaFlow
   #json(default = TypedGroupFlow::blank())
   pub group : TypedGroupFlow
+  pub plugin : Option[TypedPluginConnectFlow]
   pub mode_words : Option[TypedModeWords]
   #json(default = Rows::of([]))
   pub sections : Rows[TypedSlackSection]
@@ -334,6 +353,14 @@ pub fn TypedGroupFlow::blank() -> TypedGroupFlow {
   }
 }
 
+pub fn TypedPluginConnectFlow::blank() -> TypedPluginConnectFlow {
+  TypedPluginConnectFlow::{
+    plugin_id: "", kind: "", label: "", summary: "", connect_id: "", secret_keys: Rows::of([]),
+    can_verify: false, verified: false, identity: None, errors: Rows::of([]), creating: false, error: None,
+    connect: None,
+  }
+}
+
 /// A wizard on no step yet, nothing typed.
 pub fn TypedConnectFlow::blank() -> TypedConnectFlow {
   TypedConnectFlow::{
@@ -343,6 +370,6 @@ pub fn TypedConnectFlow::blank() -> TypedConnectFlow {
     both_runtimes: false, team: None, teams: Rows::of([]), chosen: None, made: None, platform: None,
     platforms: Rows::of([]), feishu: TypedFeishuFlow::blank(), weixin: TypedWeixinFlow::blank(),
     telegram: TypedTelegramFlow::blank(), comma: TypedCommaFlow::{ line: "", ready: false, error: None },
-    group: TypedGroupFlow::blank(), mode_words: None, sections: Rows::of([]),
+    group: TypedGroupFlow::blank(), plugin: None, mode_words: None, sections: Rows::of([]),
   }
 }

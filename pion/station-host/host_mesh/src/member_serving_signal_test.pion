@@ -1,0 +1,105 @@
+// Zero-sleep deterministic regression tests for `Plane::mark_serving_now` signaling
+// `on_serving` once/idempotently and `run_presence_in` closing `on_serving` on early exits.
+import "base_codec"
+import "host_runtime"
+import "station_cloud"
+import "station_mesh"
+import "station_sys"
+
+test "pr28e: mark_serving_now signals on_serving once and run_presence closes it when stopping before serving" (w : World) {
+  station_sys::set_world(w)
+  let key = station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-pr28e" }
+  let fs = FaultFs::new().as_fs()
+
+  // Case 1: mark_serving_now triggers on_serving once with true, closes it, and repeat calls are idempotent.
+  let on_serving1 : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
+  let store1 = station_cloud::CloudStore::open("/d1", fs)
+  let p1 = Plane::{
+    hub: HubRuntime::new("", "", "", fs, 0L),
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None, disk_writer: None, in_burst: false, presence_frame_dirty: false, presence_frame_dirty_secs: 0L,
+    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
+    inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store1, station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-pr28e" }),
+    version: "0.1.9300", serial: 0L, dark_wake_paused: false, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: station_common::FifoQueue::new(), next: 0L, last: "",
+    said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
+    ways: load_ways_store("/d1", "st-pr28e", store1, 100L, fs), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(""),
+  }
+  p1.members.on_serving = Some(on_serving1)
+  debug_assert(on_serving1.try_recv() is Err(_), "on_serving unset before mark_serving_now")
+  p1.mark_serving_now(1000L, 2000L)
+  p1.mark_serving_now(1001L, 2001L)
+  debug_assert(match on_serving1.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "on_serving receives true on mark_serving_now")
+  debug_assert(match on_serving1.recv_timeout(5000L) { Ok(None) => true; _ => false }, "on_serving closed after single true")
+
+  // Case 2: sessions_ready_gate closed before releasing -> run_presence closes on_serving without hanging.
+  let inbox2 = PlaneInbox::new()
+  let gate2 : Channel[Option[StartupTimings]] = Channel::new(1)
+  let on_serving2 : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
+  let on_ready2 : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_presence_in(
+        w, s, "/d2", "0.1.9300", FaultFs::new().as_fs(),
+        station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-pr28e" },
+        inbox2, None, "", host_native::mesh_generation, default_monotonic_ms,
+        inbox_required=false,
+        on_ready=Some(on_ready2),
+        sessions_ready_gate=Some(gate2),
+        on_serving=Some(on_serving2),
+      )
+    })
+    let _ = gate2.send(None)
+    gate2.close()
+    debug_assert(match on_serving2.recv_timeout(5000L) { Ok(None) => true; _ => false }, "early gate abort closes on_serving without true")
+    debug_assert(match on_ready2.recv_timeout(5000L) { Ok(None) => true; _ => false }, "early gate abort closes on_ready")
+  })
+
+  // Case 3: run_presence stopped normally before MarkServing -> closes on_serving without sending true.
+  let inbox3 = PlaneInbox::new()
+  let on_serving3 : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(1)
+  let on_ready3 : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_presence_in(
+        w, s, "/d3", "0.1.9300", FaultFs::new().as_fs(),
+        station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-pr28e" },
+        inbox3, None, "", host_native::mesh_generation, default_monotonic_ms,
+        inbox_required=false,
+        on_ready=Some(on_ready3),
+        on_serving=Some(on_serving3),
+      )
+    })
+    debug_assert(match on_ready3.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "presence ready")
+    debug_assert(on_serving3.try_recv() is Err(_), "on_serving unset before MarkServing")
+    inbox3.stop(0L)
+    debug_assert(match on_serving3.recv_timeout(5000L) { Ok(None) => true; _ => false }, "stop before MarkServing closes on_serving without true")
+  })
+  let _ = key
+}
+
+test "pr30a: station.serving allowlist/tail_only and sink=None direct refusal (503 / HUB_STATION_OFFLINE)" (w : World) {
+  station_sys::set_world(w)
+  let p = wr_plane(wr_cloud("")); p.hub.handle = Some(1); p.hub.sending = 1L
+  p.members.startup_start_mono_ms = 100L; p.members.startup_handover = true
+  let seen : Array[String] = []
+  p.members.serving_on_trace = Some(fn(payload : String) -> Bool { seen.push(payload); true })
+  p.mark_serving_now(1300L, 1700000001300L)
+  debug_assert(seen.length() == 1 && !seen[0].contains("held_asks"), "station.serving emitted once without held_asks")
+  let j = match base_codec::json_parse(seen[0]) { Ok(v) => v; Err(_) => panic("serving json") }
+  let tr = Traces::new(true, tail_only=true, slow_ms=1000); record_trace_payload(Some(tr), j)
+  debug_assert(tr.spans.length() == 1 && base_codec::json_get(tr.spans[0], "name") is Some(Str("station.serving")), "tail_only keeps >=1000ms"); tr.close()
+  let tr_fast = Traces::new(true, tail_only=true, slow_ms=1000)
+  record_trace_payload(Some(tr_fast), match base_codec::json_parse(build_serving_trace_payload(1700000001000L, 500L, true)) { Ok(v) => v; Err(_) => panic("fast json") })
+  debug_assert(tr_fast.spans.length() == 0, "tail_only drops <1000ms"); tr_fast.close()
+  let filtered = serving_trace_attrs(base_codec::json_obj([("stillfail.handover", base_codec::json_bool(true)), ("stillfail.serving_ms", base_codec::json_int64(1200L)), ("stillfail.held_asks", base_codec::json_int(3)), ("email", base_codec::json_str("user@example.com"))]))
+  debug_assert(filtered.length() == 2, "only handover and serving_ms pass allowlist")
+  let hub_st = HubMember::{ id: 1L, token: -10L, viewer: Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "h", email: "h@example.com", name: "h", role: "owner", workspace: "ws", device: "dev", home: true, lock_base: None, lock_proof: None }, expires: 9999999999L, issued: 1L, sid: "sid", priority: 0, meta: station_mesh::HubOpenMeta::{ method: "GET", path: "/events", credential: None, headers: [], sse: false, duplex: false, raw: base_codec::json_obj([]) }, credit: station_mesh::HubCredit::new(), chunks: [], size: 0, unpack_call: 0L, fin_seen: true, arrived: false, inbound_size: 0, inbound: station_common::FifoQueue::new(), continuous: false, encoder: -1L, res: false, ending: false, sent_fin: false, want: false, parts: station_common::FifoQueue::new(), part_at: 0, pending_bytes: 0, pump_queued: false, cancel: host_runtime::CancelToken::new(), gone: AtomicInt::new(0), duplex: None }
+  p.hub.streams.set(1L, hub_st); p.hub.members.set(-10L, 1L); p.hub_use_body(hub_st, Bytes::new(0), true, 1000L, 100L)
+  let mut hub_offline = false
+  for i in p.hub.out_at..<p.hub.outbox.length() { match p.hub.outbox[i] { HubBinary(raw) => match station_mesh::hub_frame_decode(raw) { Ok(f) if f.id == 1L => match f.payload { Reset(c, _) if c == station_mesh::HUB_STATION_OFFLINE => { hub_offline = true }; _ => () }; _ => () }; _ => () } }
+  debug_assert(hub_offline && !p.hub.streams.contains(1L), "hub reset HUB_STATION_OFFLINE and removed")
+  let lr = LocalReply::new()
+  p.local_asked("POST", "/threads/t1/messages", "{\"traceparent\":\"00-0123456789abcdef0123456789abcdef-0123456789abcdef-01\"}", "{}", lr, 1000L, 100L)
+  debug_assert(match lr.notes.try_recv() { Ok(Some(LocalNote::Head(503, _, true))) => true; _ => false }, "local immediately 503")
+  debug_assert(p.members.refused.length() == 1 && p.members.refused[0].why == "starting", "refusal reason is starting")
+}

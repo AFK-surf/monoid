@@ -660,6 +660,7 @@ fn count_old_written(
     thread: if width == 5 { thread } else { None },
     session: if width == 5 { session } else { None },
     unread: match unread { Some(u) => u != 0L; None => false },
+    unread_null: unread.is_none(),
     mine: mine == 1,
     watched,
     old_tags,

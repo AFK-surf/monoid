@@ -27,6 +27,13 @@ fn lease_cap(l : base_codec::Json) -> Option[Int] {
   }
 }
 
+fn lease_disable_subagents(l : base_codec::Json) -> Option[Bool] {
+  match jget(l, "disable_subagents") {
+    Bool(b) => Some(b)
+    _ => None
+  }
+}
+
 fn pool_lease_caps(leases : Array[base_codec::Json]) -> Map[String, Int] {
   let caps : Map[String, Int] = Map::new()
   for l in leases {
@@ -39,6 +46,18 @@ fn pool_lease_caps(leases : Array[base_codec::Json]) -> Map[String, Int] {
   caps
 }
 
+fn pool_lease_disable_subagents(leases : Array[base_codec::Json]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for l in leases {
+    let pid = jstr(l, "profile_id")
+    if pid == "" { continue }
+    if let Some(b) = lease_disable_subagents(l) {
+      if b || !out.contains(pid) { out.set(pid, b) }
+    }
+  }
+  out
+}
+
 // Compare the effective leases after a write, including recovery after a failed write.
 fn Sharing::push_changed_lease_caps(self : Sharing, before : Array[base_codec::Json], w : Option[World]) -> Unit {
   let old = pool_lease_caps(before)
@@ -46,7 +65,15 @@ fn Sharing::push_changed_lease_caps(self : Sharing, before : Array[base_codec::J
   let changed : Array[String] = []
   for pid in old.keys() { if old.get(pid) != current.get(pid) { changed.push(pid) } }
   for pid in current.keys() { if !old.contains(pid) { changed.push(pid) } }
-  if changed.length() == 0 { return }
+  let old_dis = pool_lease_disable_subagents(before)
+  let cur_dis = pool_lease_disable_subagents(self.pool_leases())
+  let mut dis_changed = false
+  for pid in old_dis.keys() { if old_dis.get(pid) != cur_dis.get(pid) { dis_changed = true } }
+  for pid in cur_dis.keys() { if !old_dis.contains(pid) { dis_changed = true } }
+  if changed.length() == 0 {
+    if dis_changed { let _ = self.sync_hosted(w) }
+    return
+  }
   // pass queues a roster request. Publish the new version before sending any slot update.
   let _ = self.sync_hosted(w)
   let now = sh_now(w)
@@ -97,16 +124,31 @@ fn SlotConfigIndex::cap_for(self : SlotConfigIndex, slots : SlotBook, p : base_c
   profile_cap(slots, p, self.account_cap.get(ak).unwrap_or(None), override_cap=cap)
 }
 
-fn Sharing::build_slot_index(self : Sharing, include_pool~ : Bool = true) -> SlotConfigIndex {
+fn Sharing::build_slot_index_from(
+  self : Sharing,
+  profiles : Array[base_codec::Json],
+  include_pool~ : Bool = true,
+  leases~ : Option[Array[base_codec::Json]] = None,
+  only_pids~ : Option[Map[String, Bool]] = None,
+  known_ak~ : Option[Map[String, String]] = None,
+) -> SlotConfigIndex {
+  let active_leases = match leases { Some(ls) => ls; None => self.pool_leases() }
   let idx = SlotConfigIndex::{
-    lease_caps: pool_lease_caps(self.pool_leases()),
+    lease_caps: pool_lease_caps(active_leases),
     profiles: Map::new(), leases: Map::new(), hosted: Map::new(), all: Map::new(),
     profile_ak: Map::new(), account_cap: Map::new(), shares_by_ak: Map::new(),
     local_active_by_ak: Map::new(), remote: Map::new(), by_peer: Map::new(),
   }
-  for p in config_profiles_disk(self.data) {
+  for p in profiles {
     let pid = jstr(p, "id")
-    let ak = self.slots.account_key(self.data, p)
+    match only_pids {
+      Some(allowed) if !allowed.contains(pid) => continue
+      _ => ()
+    }
+    let ak = match known_ak {
+      Some(m) => match m.get(pid) { Some(cached) => cached; None => self.slots.account_key(self.data, p) }
+      None => self.slots.account_key(self.data, p)
+    }
     if !idx.profiles.contains(pid) { idx.profiles.set(pid, p) }
     idx.profile_ak.set(pid, ak)
     idx.account_cap.set(ak, idx.cap_for(self.slots, p, ak))
@@ -134,6 +176,10 @@ fn Sharing::build_slot_index(self : Sharing, include_pool~ : Bool = true) -> Slo
     }
   })
   idx
+}
+
+fn Sharing::build_slot_index(self : Sharing, include_pool~ : Bool = true) -> SlotConfigIndex {
+  self.build_slot_index_from(config_profiles_disk(self.data), include_pool=include_pool)
 }
 
 // A claim or renewal can change the leases after we read config. Count the resulting

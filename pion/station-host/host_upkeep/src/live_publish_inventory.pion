@@ -266,7 +266,10 @@ fn live_inventory_verified_inner(
 ) -> Result[LiveInvState, String] {
   let st = LiveInvState::new()
   let eff_retire_seq = if init_sweep_retire_seq >= 0 { init_sweep_retire_seq } else { catalog_sweep_retire_seq(snap.level.client.target, snap.ws, snap.origin) }
-  if catalog_sweep_retire_seq(snap.level.client.target, snap.ws, snap.origin) != eff_retire_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+  let accum_retired : Map[String, Bool] = Map::new()
+  let (ret_hit0, s_ret0) = live_inventory_retire_delta(snap.level.client.target, snap.ws, snap.origin, snap.cat.base, eff_retire_seq, st.verified_cas, st.verified_small, verified_packs, accum_retired)
+  let mut seen_retire_seq = s_ret0
+  if ret_hit0 { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
   if wanted.length() == 0 { return Ok(st) }
   let mut packs_added = 0
   let start_mod_seq = snap.mod_seq
@@ -285,10 +288,12 @@ fn live_inventory_verified_inner(
   let objects : Map[String, String] = Map::new()
   let distinct_packs : Map[String, String] = Map::new()
   let raw_loc_groups : Map[String, Array[String]] = Map::new()
+  let t_leaf0 = clock_monotonic_us() / 1000L
+  let note_leaf_ms = fn() -> Unit { if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_leaf0; ss.plan_leaf_ms += if dt > 0L { dt } else { 0L } } }
   for bucket in c_buckets.keys() {
     for hash in c_buckets[bucket] {
       let ck = "c:" + hash
-      let key_opt = snap.read_cat_get(ck)?
+      let key_opt = match snap.read_cat_get(ck) { Ok(v) => v; Err(e) => { note_leaf_ms(); return Err(e) } }
       last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
       let key = match key_opt {
         Some(k) => k
@@ -302,13 +307,13 @@ fn live_inventory_verified_inner(
       live_note_page(st.verified_c_pages, snap.cat, ck, hash)
       if key.starts_with("b:s:") && key == "b:s:" + hash {
         let bk = "b:s:" + hash
-        let loc_opt = snap.read_cat_get(bk)?
+        let loc_opt = match snap.read_cat_get(bk) { Ok(v) => v; Err(e) => { note_leaf_ms(); return Err(e) } }
         last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
         match loc_opt {
           Some(locator) => {
             if snap.mod_seq != start_mod_seq { b_seq.set(hash, snap.mod_seq) }
             live_note_page(st.verified_b_pages, snap.cat, bk, hash)
-            let pack_hash = live_bundle_pack(locator)?
+            let pack_hash = match live_bundle_pack(locator) { Ok(v) => v; Err(e) => { note_leaf_ms(); return Err(e) } }
             if !distinct_packs.contains(pack_hash) { distinct_packs.set(pack_hash, bundle_prefix + pack_hash + ".enc") }
             let g = raw_loc_groups.get(locator).unwrap_or([])
             g.push(hash)
@@ -317,36 +322,57 @@ fn live_inventory_verified_inner(
           None => {
             // Leaf rotation between reading `c:` and `b:s:` may have moved or deleted the entry.
             if c_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq || snap.has_changed() {
-              live_recheck_entry(snap, hash, st, from_stale_seq=true, verified_packs=verified_packs)?
+              match live_recheck_entry(snap, hash, st, from_stale_seq=true, verified_packs=verified_packs) {
+                Ok(()) => ()
+                Err(e) => { note_leaf_ms(); return Err(e) }
+              }
               last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
             } else {
+              note_leaf_ms()
               return Err("Invalid S3 bundle reference")
             }
           }
         }
       } else {
-        objects.set(hash, live_key(snap.cat, "cas", key)?)
+        let cas_path = match live_key(snap.cat, "cas", key) { Ok(v) => v; Err(e) => { note_leaf_ms(); return Err(e) } }
+        objects.set(hash, cas_path)
       }
     }
   }
   c_buckets.clear()
-  let keys = live_objects_sink(snap.cat.sink, snap.cat.base + "/objects/cas/", objects)?
+  note_leaf_ms()
+  let t_list0 = clock_monotonic_us() / 1000L
+  let note_list0 = fn() -> Unit { if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_list0; ss.plan_list_ms += if dt > 0L { dt } else { 0L } } }
+  let keys = match live_objects_sink(snap.cat.sink, snap.cat.base + "/objects/cas/", objects) {
+    Ok(v) => v
+    Err(e) => { note_list0(); return Err(e) }
+  }
   for hash in objects.keys() {
     let path = objects[hash]
     if keys.contains(path) {
       st.inv.present.set(hash, true)
       st.verified_cas.set(hash, path)
     } else if snap.has_changed() || c_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq {
-      live_recheck_entry(snap, hash, st, from_stale_seq=true, verified_packs=verified_packs)?
+      match live_recheck_entry(snap, hash, st, from_stale_seq=true, verified_packs=verified_packs) {
+        Ok(()) => ()
+        Err(e) => { note_list0(); return Err(e) }
+      }
       last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
     } else {
       st.confirmed_broken_paths.set(hash, path)
       st.inv.broken.set(hash, true)
     }
   }
+  note_list0()
   objects.clear(); keys.clear(); c_seq.clear()
-  let packs = live_objects_sink(snap.cat.sink, bundle_prefix, distinct_packs)?
+  let t_list1 = clock_monotonic_us() / 1000L
+  let note_list1 = fn() -> Unit { if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_list1; ss.plan_list_ms += if dt > 0L { dt } else { 0L } } }
+  let packs = match live_objects_sink(snap.cat.sink, bundle_prefix, distinct_packs) {
+    Ok(v) => v
+    Err(e) => { note_list1(); return Err(e) }
+  }
   let groups : Map[String, Array[String]] = Map::new()
+  let missing_locs : Array[String] = []
   for locator in raw_loc_groups.keys() {
     let hashes = raw_loc_groups[locator]
     let pack_hash = locator.slice(0, 64)
@@ -354,71 +380,161 @@ fn live_inventory_verified_inner(
       groups.set(locator, hashes)
       for hash in hashes { st.inv.present.set(hash, true) }
     } else {
-      if let Some(vp) = verified_packs { vp.remove(locator) }
-      for hash in hashes {
-        if snap.has_changed() || b_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq {
-          live_recheck_entry(snap, hash, st, from_stale_seq=true, verified_packs=verified_packs)?
-          last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
-        } else {
-          st.confirmed_broken_locators.set(hash, locator)
-          st.inv.broken.set(hash, true)
+      missing_locs.push(locator)
+    }
+  }
+  if missing_locs.length() > 0 { if let Some(vp) = verified_packs { vp.remove_many(missing_locs) } }
+  for locator in missing_locs {
+    for hash in raw_loc_groups[locator] {
+      if snap.has_changed() || b_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq {
+        match live_recheck_entry(snap, hash, st, from_stale_seq=true, verified_packs=verified_packs) {
+          Ok(()) => ()
+          Err(e) => { note_list1(); return Err(e) }
         }
+        last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
+      } else {
+        st.confirmed_broken_locators.set(hash, locator)
+        st.inv.broken.set(hash, true)
       }
     }
   }
+  note_list1()
   distinct_packs.clear(); packs.clear(); raw_loc_groups.clear()
   let yield_ms = if step_ms < LIVE_INVENTORY_YIELD_MS { step_ms } else { LIVE_INVENTORY_YIELD_MS }
   let inv_yield_at_ms = now_mono_ms() + yield_ms
   let mut packs_since_flush = 0
   let mut last_flush_mono_ms = now_mono_ms()
+  let t_pack0 = clock_monotonic_us() / 1000L
+  let note_pack_ms = fn() -> Unit { if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_pack0; ss.plan_pack_ms += if dt > 0L { dt } else { 0L } } }
+  let active_locs : Map[String, Bool] = Map::new()
+  let uncached_locs : Array[String] = []
   for locator in groups.keys() {
-    if host_runtime::cancelled(snap.level.stop) { return Err(S3_STOPPED) }
-    if catalog_sweep_retire_seq(snap.level.client.target, snap.ws, snap.origin) != eff_retire_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+    if host_runtime::cancelled(snap.level.stop) { note_pack_ms(); return Err(S3_STOPPED) }
+    active_locs.set(locator, true)
+    let hashes = groups[locator]
+    let covered = match verified_packs {
+      Some(vp) => vp.covers(locator, hashes, now_mono_ms())
+      None => false
+    }
+    if covered {
+      for hash in hashes { st.verified_small.set(hash, locator) }
+      if let Some(ss) = step_stats { ss.plan_pack_hits += 1 }
+    } else {
+      uncached_locs.push(locator)
+    }
+  }
+  let evict_cursor = VpEvictCursor::new(Some(active_locs))
+  let pack_batch_cap = if snap.cat.sink.get_range_batch.is_some() && !(allow_inv_yield && yield_ms <= 0L && has_newer_head()) {
+    station_replica::S3_READ_BATCH_CONCURRENCY
+  } else { 1 }
+  let mut upos = 0
+  while upos < uncached_locs.length() {
+    if host_runtime::cancelled(snap.level.stop) { note_pack_ms(); return Err(S3_STOPPED) }
+    let uend = if upos + pack_batch_cap < uncached_locs.length() {
+      upos + pack_batch_cap
+    } else { uncached_locs.length() }
+    let batch_locs : Array[String] = []
+    for i in upos..<uend {
+      let loc = uncached_locs[i]
+      let (ret_hit, next_ret_seq) = live_inventory_retire_delta(snap.level.client.target, snap.ws, snap.origin, snap.cat.base, seen_retire_seq, st.verified_cas, st.verified_small, verified_packs, accum_retired, extra_bundle_path=live_locator_bundle_path(snap.cat.base, loc))
+      seen_retire_seq = next_ret_seq
+      if ret_hit { note_pack_ms(); return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+      batch_locs.push(loc)
+    }
     if allow_inv_yield && packs_added > 0 && now_mono_ms() >= inv_yield_at_ms && has_newer_head() {
       if let Some(ss) = step_stats { ss.packs_added += packs_added }
       if let Some(vp) = verified_packs { let _ = vp.flush_disk() }
+      note_pack_ms()
       live_seed_step_reuse_from_inv_yield(
         verified_packs, snap, st, init_sweep_seq, start_mod_seq,
         can_seed_step, seed_existing, seed_reused_absent, seed_init_pages, init_mod_seq, now_mono_ms,
       )
       return Err(LIVE_STEP_YIELDED)
     }
-    let hashes = groups[locator]
-    match live_verify_pack_cached(snap, locator, hashes, st, verified_packs, now_mono_ms) {
-      Ok(added) => {
-        packs_added += added
-        if added > 0 {
-          packs_since_flush += added
-          if packs_since_flush >= S3_VERIFIED_PACKS_FLUSH_MIN_PACKS {
-            let now_m = now_mono_ms()
-            if now_m - last_flush_mono_ms >= S3_VERIFIED_PACKS_FLUSH_INTERVAL_MS {
-              let flushed = match verified_packs { Some(vp) => vp.flush_disk(); None => false }
-              if flushed {
-                packs_since_flush = 0
-                last_flush_mono_ms = now_m
-              }
-            }
+    if let Some(ss) = step_stats { ss.plan_pack_misses += batch_locs.length() }
+    let batch_res = live_verify_pack_batch(snap, batch_locs, groups, st, verified_packs, now_mono_ms, active_locs, evict_cursor=Some(evict_cursor))
+    // Phase 1: classify all slots without issuing network rechecks.
+    let mut force_clear_err = ""
+    let mut first_fatal = ""
+    let mut saw_stopped = false
+    let mut batch_added = 0
+    let stale_404_indices : Array[Int] = []
+    for j in 0..<batch_locs.length() {
+      let hashes = groups[batch_locs[j]]
+      match batch_res[j] {
+        Ok(added) => batch_added += added
+        Err(e) if e == S3_STOPPED => saw_stopped = true
+        Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) => {
+          let mut stale = snap.has_changed()
+          if !stale {
+            for hash in hashes { if b_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq { stale = true; break } }
+          }
+          if stale {
+            stale_404_indices.push(j)
+          } else {
+            if s3_error_clears_verified_packs(e) && force_clear_err == "" { force_clear_err = e }
+            if first_fatal == "" { first_fatal = e }
+          }
+        }
+        Err(e) => {
+          if s3_error_clears_verified_packs(e) && force_clear_err == "" { force_clear_err = e }
+          if first_fatal == "" { first_fatal = e }
+        }
+      }
+    }
+    // Phase 2: strict order-independent priority: force-clear > fatal > stopped > stale recheck.
+    if force_clear_err != "" { note_pack_ms(); return Err(force_clear_err) }
+    if first_fatal != "" { note_pack_ms(); return Err(first_fatal) }
+    if saw_stopped { note_pack_ms(); return Err(S3_STOPPED) }
+    if batch_added > 0 {
+      packs_added += batch_added
+      packs_since_flush += batch_added
+      if packs_since_flush >= S3_VERIFIED_PACKS_FLUSH_MIN_PACKS {
+        let now_m = now_mono_ms()
+        if now_m - last_flush_mono_ms >= S3_VERIFIED_PACKS_FLUSH_INTERVAL_MS {
+          let flushed = match verified_packs { Some(vp) => vp.flush_disk(); None => false }
+          if flushed {
+            packs_since_flush = 0
+            last_flush_mono_ms = now_m
           }
         }
       }
-      Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) => {
-        let mut stale = snap.has_changed()
-        if !stale {
-          for hash in hashes { if b_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq { stale = true; break } }
-        }
-        if !stale { return Err(e) }
-        if snap.has_changed() { snap.refresh()? }
-        for hash in hashes { live_recheck_entry(snap, hash, st, verified_packs=verified_packs)? }
-        last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
-      }
-      Err(e) => return Err(e)
     }
+    for j in stale_404_indices {
+      let hashes = groups[batch_locs[j]]
+      if snap.has_changed() {
+        match snap.refresh() {
+          Ok(()) => ()
+          Err(re) => { note_pack_ms(); return Err(re) }
+        }
+      }
+      for hash in hashes {
+        match live_recheck_entry(snap, hash, st, verified_packs=verified_packs) {
+          Ok(()) => ()
+          Err(re) => { note_pack_ms(); return Err(re) }
+        }
+      }
+      last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
+    }
+    upos = uend
   }
   groups.clear(); b_seq.clear()
-  if catalog_sweep_retire_seq(snap.level.client.target, snap.ws, snap.origin) != eff_retire_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+  let (ret_hit_end, end_ret_seq) = live_inventory_retire_delta(snap.level.client.target, snap.ws, snap.origin, snap.cat.base, seen_retire_seq, st.verified_cas, st.verified_small, verified_packs, accum_retired)
+  seen_retire_seq = end_ret_seq
+  if ret_hit_end { note_pack_ms(); return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+  if accum_retired.length() > 0 {
+    for h in st.verified_cas.keys() { if accum_retired.contains(st.verified_cas[h]) { note_pack_ms(); return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) } }
+    for h in st.verified_small.keys() {
+      match live_locator_bundle_path(snap.cat.base, st.verified_small[h]) {
+        Some(bp) => if accum_retired.contains(bp) { note_pack_ms(); return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+        None => { note_pack_ms(); return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+      }
+    }
+  }
   if allow_inv_yield && packs_added > 0 && has_newer_head() {
     if let Some(ss) = step_stats { ss.packs_added += packs_added }
     if let Some(vp) = verified_packs { let _ = vp.flush_disk() }
+    note_pack_ms()
     live_seed_step_reuse_from_inv_yield(
       verified_packs, snap, st, init_sweep_seq, start_mod_seq,
       can_seed_step, seed_existing, seed_reused_absent, seed_init_pages, init_mod_seq, now_mono_ms,
@@ -430,6 +546,7 @@ fn live_inventory_verified_inner(
       if vp.disk_dirty && vp.packs.length() > 0 { let _ = vp.flush_disk() }
     }
   }
+  note_pack_ms()
   if snap.mod_seq != start_mod_seq { st.refreshed = true }
   Ok(st)
 }

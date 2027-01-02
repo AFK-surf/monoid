@@ -5,6 +5,7 @@
 // no longer shown. A station that refused it (4xx: one from before search) is not asked again while shown.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
 import "outbox"
@@ -35,6 +36,9 @@ struct SearchHeld {
   mut refresh_after : Bool
   mut pending_while_hidden : Bool
   mut flight : Option[(Array[Bool], RequestHandle)]
+  trace_metas : Array[SearchTraceMeta]
+  mut trace_serial : Int64
+  mut trace_allowed : Bool
 }
 
 /// Acyclic monotonic counter incremented whenever a SQL write may have touched `chat`.
@@ -119,6 +123,7 @@ struct SearchReply {
   serial : Int64
   epoch : Int64
   answer : effect::Exit[HttpReply]
+  arrived_ms : Int64
 }
 
 fn StationSearches::new(wake : () -> Unit) -> StationSearches {
@@ -236,8 +241,26 @@ fn ClientCore::search_station_attached(self : ClientCore, station : String) -> U
   })
 }
 
+fn ClientCore::drop_search_held(self : ClientCore, key : String) -> Unit {
+  match self.station_searches.held.get(key) {
+    Some(h) => {
+      let ser = h.trace_serial
+      let traced = h.trace_allowed
+      h.trace_metas.clear()
+      h.trace_serial = 0L
+      h.trace_allowed = false
+      self.station_searches.drop(key)
+      if traced {
+        self.search_trace_drop_target(key, ser)
+      }
+    }
+    None => ()
+  }
+}
+
 /// Forget the result and its dependent readers before any late station reply can be taken.
 fn ClientCore::drop_station_searches(self : ClientCore, owns : (String) -> Bool) -> Array[String] {
+  self.search_trace_drop_stations(owns)
   let affected : Array[String] = []
   for parent in self.station_searches.subchats.keys() {
     let old = self.station_searches.subchats.get(parent).unwrap_or([])
@@ -252,7 +275,7 @@ fn ClientCore::drop_station_searches(self : ClientCore, owns : (String) -> Bool)
   }
   for key in self.station_searches.held.keys() {
     match self.station_searches.held.get(key) {
-      Some(held) if owns(held.station) => self.station_searches.drop(key)
+      Some(held) if owns(held.station) => self.drop_search_held(key)
       _ => ()
     }
   }
@@ -282,6 +305,9 @@ fn station_search_path(topic : protocol::Topic, again : Bool) -> String {
   if topic.param_bool("archived") == Some(true) {
     params.push("archived=1")
   }
+  if topic.param_bool("subchats") == Some(false) {
+    params.push("subchats=0")
+  }
   if again {
     params.push("again=1")
   }
@@ -290,18 +316,18 @@ fn station_search_path(topic : protocol::Topic, again : Bool) -> String {
 
 /// A search shown (subscribed to, `searchShown`): those of its station no longer shown let go, its ask begun again
 /// after SEARCH_SETTLE_MS (what was found before shown meanwhile); a station that refused it is not asked again.
-fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : Bool) -> Unit {
+fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : Bool, trace_meta : Option[SearchTraceMeta] = None) -> Unit {
   let st = topic_text(topic, "station")
   let key = protocol::topic_key(topic)
   if !self.station_read_open(st) || self.station_transport_of(st).is_none() {
-    self.station_searches.drop(key)
+    self.drop_search_held(key)
     return
   }
   let keys = self.station_searches.held.keys()
   for i in 0..<keys.length() {
     match self.station_searches.held.get(keys[i]) {
       Some(h) => if h.station == st && keys[i] != key && !self.topic_held_now(keys[i]) {
-        self.station_searches.drop(keys[i])
+        self.drop_search_held(keys[i])
       }
       None => ()
     }
@@ -309,7 +335,7 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
   let h = match self.station_searches.held.get(key) {
     Some(h) => h
     None => {
-      let h = SearchHeld::{ station: st, topic, found: None, refused: None, asking: 0L, gen: self.station_gen(st), asked_change_seq: 0L, found_change_seq: 0L, stale: false, refresh_after: false, pending_while_hidden: false, flight: None }
+      let h = SearchHeld::{ station: st, topic, found: None, refused: None, asking: 0L, gen: self.station_gen(st), asked_change_seq: 0L, found_change_seq: 0L, stale: false, refresh_after: false, pending_while_hidden: false, flight: None, trace_metas: [], trace_serial: 0L, trace_allowed: false }
       self.station_searches.held.set(key, h)
       h
     }
@@ -321,6 +347,12 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
     h.refused = None
     h.asked_change_seq = 0L
     h.found_change_seq = 0L
+    if h.trace_allowed && h.asking != 0L && h.flight.is_some() {
+      self.search_trace_drop_target(key, h.trace_serial)
+    }
+    h.trace_metas.clear()
+    h.trace_serial = 0L
+    h.trace_allowed = false
     h.cancel()
     h.gen = gen
   }
@@ -350,6 +382,23 @@ fn ClientCore::search_shown(self : ClientCore, topic : protocol::Topic, again : 
   let n = self.station_searches.next
   h.asking = n
   h.asked_change_seq = self.station_searches.station_change_seq.get(st).unwrap_or(0L)
+  h.trace_metas.clear()
+  if again {
+    h.trace_serial = 0L
+    h.trace_allowed = false
+  } else {
+    match trace_meta {
+      Some(meta) => {
+        h.trace_metas.push(meta)
+        h.trace_serial = n
+        h.trace_allowed = true
+      }
+      None => {
+        h.trace_serial = 0L
+        h.trace_allowed = false
+      }
+    }
+  }
   let _ = self.rt.fork_quiet_named("search-settle:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     // timer: debounce search typing (`SEARCH_SETTLE_MS`)
     effect::sleep_k(SEARCH_SETTLE_MS, fn(ex : effect::Exit[Unit]) -> Unit {
@@ -366,11 +415,11 @@ fn ClientCore::search_ask(self : ClientCore, key : String, n : Int64, again : Bo
     Some(h) => h
     None => return
   }
-  if h.asking != n {
+  if h.asking != n || h.flight.is_some() {
     return
   }
   if !self.topic_held_now(key) {
-    self.station_searches.drop(key)
+    self.drop_search_held(key)
     return
   }
   if again && !self.station_searches.in_view {
@@ -381,29 +430,47 @@ fn ClientCore::search_ask(self : ClientCore, key : String, n : Int64, again : Bo
   }
   let st = h.station
   if h.gen != self.station_gen(st) || !self.station_read_open(st) {
-    self.station_searches.drop(key)
+    self.drop_search_held(key)
     return
   }
   let transport = match self.station_transport_of(st) {
     Some(t) => t
     None => {
-      self.station_searches.drop(key)
+      self.drop_search_held(key)
       return
     }
   }
   let active = [true]
   let replies = self.station_searches.ready
   let epoch = self.account_epoch
-  // The request owns only its cancellation flag and the reply queue. It does not hold the core or its search entry.
+  let reports = self.client_reports
+  let base_headers = [("accept", "application/json")]
+  let traced_for_time = if !again && h.trace_allowed && h.trace_serial == n {
+    self.search_trace_begin_ask(h.trace_metas, key, n, st, h.topic.param_str("kind"))
+  } else {
+    false
+  }
+  h.trace_metas.clear()
+  if !again && h.trace_serial == n {
+    h.trace_allowed = traced_for_time
+    if !traced_for_time { h.trace_serial = 0L }
+  }
+  let headers_at_send = if traced_for_time {
+    self.search_trace_headers_at_send(key, n, st, again, base_headers, active)
+  } else {
+    None
+  }
+  // The request owns only its cancellation flag, reporting state, and reply queue. It does not hold the core or its search entry.
   let handle = transport.request_cancelable_k(
     self.rt, "search:" + st, "GET", station_search_path(h.topic, again),
-    [("accept", "application/json")], Bytes::new(0),
+    base_headers, Bytes::new(0),
     fn(ex : effect::Exit[HttpReply]) {
       if active[0] {
-        replies.tell(SearchReply::{ key, serial: n, epoch, answer: ex })
+        replies.tell(SearchReply::{ key, serial: n, epoch, answer: ex, arrived_ms: if traced_for_time { reports.trace_now() } else { 0L } })
       }
     },
     before=fn() -> Bool { active[0] },
+    headers_at_send=headers_at_send,
   )
   h.flight = Some((active, handle))
 }
@@ -419,9 +486,16 @@ fn ClientCore::search_replies(self : ClientCore) -> Unit {
     h.flight = None
     h.asking = 0L
     if h.gen != self.station_gen(h.station) || !self.station_read_open(h.station) || !self.topic_held_now(key) {
-      self.station_searches.drop(key)
+      self.drop_search_held(key)
       continue
     }
+    let trace_allowed = h.trace_allowed && h.trace_serial == reply.serial
+    h.trace_metas.clear()
+    h.trace_serial = 0L
+    h.trace_allowed = false
+    let reply_is_http = reply.answer is effect::Exit::Succeeded(_)
+    let mut reply_ok = false
+    let mut reply_said : Option[base_codec::Json] = None
     match reply.answer {
       effect::Exit::Succeeded(r) => {
         let text = bytes_to_str(r.body)
@@ -431,6 +505,8 @@ fn ClientCore::search_replies(self : ClientCore) -> Unit {
               h.found = Some(said)
               h.found_change_seq = h.asked_change_seq
               h.refused = None
+              reply_ok = true
+              reply_said = Some(said)
             }
             _ => h.refused = Some((0, host_failure(self.lang, "bad_response")))
           }
@@ -440,6 +516,9 @@ fn ClientCore::search_replies(self : ClientCore) -> Unit {
       }
       effect::Exit::Failed(e) => h.refused = Some((0, station_transport_failure(e, self.lang, self.cloud_origin)))
       effect::Exit::Interrupted => h.refused = Some((0, host_failure(self.lang, "interrupted")))
+    }
+    if trace_allowed {
+      self.search_trace_reply(key, reply.serial, reply_is_http, reply_ok, reply_said, reply.arrived_ms)
     }
     let station = h.station
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
@@ -465,8 +544,55 @@ fn ClientCore::search_replies(self : ClientCore) -> Unit {
 fn ClientCore::search_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
   let key = protocol::topic_key(topic)
   if !self.topic_held_now(key) {
-    self.station_searches.drop(key)
+    self.drop_search_held(key)
   }
+}
+
+/// Build `core_bus::TypedStationSearchView` directly from the station's JSON search answer.
+fn station_search_typed_view(raw : base_codec::Json) -> Option[core_bus::TypedStationSearchView] {
+  let fs = match raw {
+    base_codec::Json::Obj(fs) => fs
+    _ => return None
+  }
+  let mut groups : Option[core_bus::Rows[core_bus::BusJson]] = None
+  let null_keys : Array[String] = []
+  let extra : Array[core_bus::TypedBusField] = []
+  for f in fs {
+    let (k, v) = f
+    match k {
+      "groups" => match v {
+        base_codec::Json::Null => {
+          groups = None
+          core_bus::cb_mark_null_sorted(null_keys, "groups")
+        }
+        base_codec::Json::Arr(xs) => {
+          let out : Array[core_bus::BusJson] = Array::with_capacity(xs.length())
+          for x in xs {
+            let bx = core_bus::cb_norm_bus_json(core_bus::from_base(x))
+            if !core_bus::cb_bus_json_finite(bx) {
+              return None
+            }
+            out.push(bx)
+          }
+          groups = Some(core_bus::Rows::of(out))
+          core_bus::cb_clear_null(null_keys, "groups")
+        }
+        _ => return None
+      }
+      _ => {
+        let bv = core_bus::cb_norm_bus_json(core_bus::from_base(v))
+        if !core_bus::cb_bus_json_finite(bv) {
+          return None
+        }
+        core_bus::cb_upsert_field_sorted(extra, k, bv)
+      }
+    }
+  }
+  Some(core_bus::TypedStationSearchView::{
+    groups,
+    null_keys: core_bus::Rows::of(null_keys),
+    extra: core_bus::Rows::of(extra),
+  })
 }
 
 /// The `stationSearch` topic: the station's answer as it came; why it was not answered; else nothing yet (`Waiting`).
@@ -488,7 +614,10 @@ fn ClientCore::evaluate_station_search_topic(self : ClientCore, id : Int64, topi
     Some(h) =>
     match (h.found, h.refused) {
       (_, Some((_, e))) => Some(protocol::CoreEvent::Err(id, e))
-      (Some(v), None) => Some(protocol::CoreEvent::Value(id, v, None))
+      (Some(v), None) => Some(match station_search_typed_view(v) {
+        Some(tv) => protocol::CoreEvent::View(id, core_bus::TypedView::StationSearch(tv))
+        None => protocol::CoreEvent::Value(id, v, None)
+      })
       (None, None) => Some(protocol::CoreEvent::Waiting(id))
     }
     None => Some(protocol::CoreEvent::Waiting(id))
@@ -497,6 +626,7 @@ fn ClientCore::evaluate_station_search_topic(self : ClientCore, id : Int64, topi
 
 /// Drop dependency results once the last parent view is gone.
 fn ClientCore::search_prune(self : ClientCore) -> Unit {
+  self.search_trace_prune()
   for key in self.station_searches.local.keys() {
     if !self.topic_held_now(key) {
       self.station_searches.local.remove(key)
@@ -504,7 +634,7 @@ fn ClientCore::search_prune(self : ClientCore) -> Unit {
   }
   for key in self.station_searches.held.keys() {
     if !self.topic_held_now(key) {
-      self.station_searches.drop(key)
+      self.drop_search_held(key)
     }
   }
 }
@@ -619,7 +749,7 @@ fn chat_find_plan_cap(most : Int64, step_ms : Option[Int64], spent : Int64) -> I
 fn ClientCore::chat_find_held_over(self : ClientCore, key : String, plans : Array[store::ChatFindRowPlan], more : Bool, out : Bool) -> store::MaintStepped {
   let s = self.station_searches
   let gen = s.chat_table_gen.gen
-  if plans.length() == 1 && plans[0].grams() > s.find_gram_chunk {
+  if plans.length() == 1 && plans[0].grams() > self.chat_find_gram_limit() {
     s.find_chunk_run = Some(ChatFindChunkRun::{ gen, key, plan: plans[0], at: 0, more_after: more })
   } else {
     s.find_planned = Some(ChatFindPlannedRun::{ gen, key, plans, at: 0, more_after: more })
@@ -630,19 +760,27 @@ fn ClientCore::chat_find_held_over(self : ClientCore, key : String, plans : Arra
 
 /// At most `n` of the rows planned (`run`) written in a step of their own under `b`, nothing read: a row alone too big
 /// for it whole written in parts from here on (`ChatFindChunkRun`), the rest planned kept behind it.
-fn ClientCore::chat_find_planned_step(self : ClientCore, b : Option[sql::Budget], run : ChatFindPlannedRun, n : Int, inline~ : Bool = false) -> store::MaintStepped {
+fn ClientCore::chat_find_gram_limit(self : ClientCore, inline~ : Bool = false) -> Int {
+  let cap = if inline { return CHAT_FIND_GRAM_CHUNK_INLINE } else if self.maint_web() { CHAT_FIND_GRAM_CHUNK_WEB } else { CHAT_FIND_GRAM_CHUNK }
+  if self.station_searches.find_gram_chunk < cap { self.station_searches.find_gram_chunk } else { cap }
+}
+
+fn ClientCore::chat_find_planned_step(self : ClientCore, b : Option[sql::Budget], run : ChatFindPlannedRun, n : Int, inline~ : Bool = false, head~ : Option[ChatFindChunkRun] = None) -> store::MaintStepped {
   let s = self.station_searches
   let from = run.at
   let left = run.plans.length() - from
-  let cap = if n < 1 { 1 } else if n < left { n } else { left }
-  let mut take = if b.is_some() { 1 } else { cap }
-  let mut grams = run.plans[from].grams()
-  while take < cap && grams + run.plans[from + take].grams() <= s.find_gram_chunk {
+  let cap = if head.is_some() { if n - 1 < left { n - 1 } else { left } } else if n < 1 { 1 } else if n < left { n } else { left }
+  let gram_lim = self.chat_find_gram_limit(inline=inline)
+  let init = if head is Some(h) { (0, h.plan.grams() - h.at) } else { (if b.is_some() { 1 } else { cap }, run.plans[from].grams()) }
+  let mut take = init.0
+  let mut grams = init.1
+  while take < cap && grams + run.plans[from + take].grams() <= gram_lim {
     grams += run.plans[from + take].grams()
     take += 1
   }
+  if head is Some(h) && take == 0 { return self.chat_find_chunk_step(b, h, inline=inline) }
   let after = run.more_after || from + take < run.plans.length()
-  if b.is_some() && take == 1 && run.plans[from].grams() > s.find_gram_chunk {
+  if head.is_none() && b.is_some() && take == 1 && run.plans[from].grams() > gram_lim {
     return self.chat_find_planned_in_parts(b, run, after, false, inline=inline)
   }
   let part : Array[store::ChatFindRowPlan] = []
@@ -654,9 +792,17 @@ fn ClientCore::chat_find_planned_step(self : ClientCore, b : Option[sql::Budget]
   match store::maint_within(self.db, b, fn(d : sql::Sql) -> sql::SqlResult[Unit] {
     made_all.clear()
     gone_all.clear()
+    if head is Some(h) {
+      if store::chat_find_apply_plan_chunk(d, h.key, h.plan, h.at, h.plan.grams()) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      if h.plan.made is Some(m) { made_all.push(m) } else { gone_all.push((h.plan.station, h.plan.id)) }
+    }
     chat_find_apply_plans(d, run.key, part, made_all, gone_all)
   }) {
     sql::Within::Done(_) => {
+      if head.is_some() {
+        s.find_chunk_run = None
+        s.find_gram_chunk = if self.maint_web() { CHAT_FIND_GRAM_CHUNK_WEB } else { CHAT_FIND_GRAM_CHUNK }
+      }
       run.at = from + take
       if run.at >= run.plans.length() {
         s.find_planned = None
@@ -665,16 +811,18 @@ fn ClientCore::chat_find_planned_step(self : ClientCore, b : Option[sql::Budget]
     }
     // (several: the next step writes fewer; one alone, in parts where it can be cut)
     sql::Within::Out(_) =>
-    if take == 1 && b.is_some() && run.plans[from].grams() > 1 {
+    if take == 1 && head.is_none() && b.is_some() && run.plans[from].grams() > 1 {
       self.chat_find_planned_in_parts(b, run, after, true, inline=inline)
     } else {
       store::MaintStepped::Out
     }
     sql::Within::Refused(why) => {
+      s.find_chunk_run = None
       s.find_planned = None
       store::MaintStepped::Refused(why)
     }
     sql::Within::Failed(e) => {
+      s.find_chunk_run = None
       s.find_planned = None
       store::maint_failed(e)
     }
@@ -703,21 +851,26 @@ fn ClientCore::chat_find_planned_in_parts(self : ClientCore, b : Option[sql::Bud
 /// is less, so the next step writes it in parts at once; at one gram, it is at its least.
 fn ClientCore::chat_find_cut(self : ClientCore, left : Int) -> Unit {
   let s = self.station_searches
-  if s.find_gram_chunk <= 1 || left <= 1 {
-    return
-  }
-  let half = s.find_gram_chunk / 2
+  let cur = self.chat_find_gram_limit()
+  if cur <= 1 || left <= 1 { return }
+  let half = cur / 2
   let of_left = if left / 2 < 1 { 1 } else { left / 2 }
   s.find_gram_chunk = if of_left < half { of_left } else { half }
   s.find_out_shrank = true
 }
 
+fn ClientCore::chat_find_pace(self : ClientCore, shrink : Bool) -> Unit {
+  let (cur, cap) = (self.chat_find_gram_limit(), if self.maint_web() { CHAT_FIND_GRAM_CHUNK_WEB } else { CHAT_FIND_GRAM_CHUNK })
+  let grown = self.station_searches.find_gram_chunk * 2
+  self.station_searches.find_gram_chunk = if shrink { if cur > 1 { cur / 2 } else { 1 } } else if grown > cap { cap } else { grown }
+}
+
 /// One part of the row written in parts (`run`) under `b`; once its last part is written, noted as made (or dropped)
-/// and the part back to `CHAT_FIND_GRAM_CHUNK` for the next row.
+/// and the part back to the mode cap for the next row.
 fn ClientCore::chat_find_chunk_step(self : ClientCore, b : Option[sql::Budget], run : ChatFindChunkRun, inline~ : Bool = false) -> store::MaintStepped {
   let s = self.station_searches
   let total = run.plan.grams()
-  let chunk = s.find_gram_chunk
+  let chunk = if b.is_some() { self.chat_find_gram_limit(inline=inline) } else { total }
   match store::maint_within(self.db, b, fn(d : sql::Sql) -> sql::SqlResult[Int] { store::chat_find_apply_plan_chunk(d, run.key, run.plan, run.at, chunk) }) {
     sql::Within::Done(at) => {
       run.at = at
@@ -725,7 +878,7 @@ fn ClientCore::chat_find_chunk_step(self : ClientCore, b : Option[sql::Budget], 
         return store::MaintStepped::More(true)
       }
       s.find_chunk_run = None
-      s.find_gram_chunk = CHAT_FIND_GRAM_CHUNK
+      s.find_gram_chunk = if self.maint_web() { CHAT_FIND_GRAM_CHUNK_WEB } else { CHAT_FIND_GRAM_CHUNK }
       match run.plan.made {
         Some(m) => self.chat_find_stepped([m], [], run.more_after, inline=inline)
         None => self.chat_find_stepped([], [(run.plan.station, run.plan.id)], run.more_after, inline=inline)

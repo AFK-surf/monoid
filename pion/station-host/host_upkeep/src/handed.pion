@@ -11,7 +11,11 @@ pub struct HandedToken {
 }
 
 pub fn open_handed(db : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-  if db.has_schema("table", "pending_handed") is Ok(true) { return Ok(()) }
+  match db.has_schema("table", "pending_handed") {
+    Ok(true) => return Ok(())
+    Ok(false) => ()
+    Err(e) => return Err(e)
+  }
   db.exec("CREATE TABLE IF NOT EXISTS pending_handed(session TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, apart INTEGER NOT NULL, attempt TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(session,thread,n,apart)) WITHOUT ROWID")
 }
 

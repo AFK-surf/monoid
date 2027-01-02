@@ -103,19 +103,19 @@ test "file_sidecar store P1-1: shared subdir fast path, shallow ranking, tail cr
   ds.close()
 
   match builders_search::query_file_sidecar(db_sc, ["crowd"], [shared], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=10) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, _) => {
       debug_assert(ps.length() == 6 && !left && !cut, "shared subdir in meta.roots returns all 6 hits with left=false, cut=false, got n=" + ps.length().to_string())
     }
     builders_search::FileSidecarLookup::Fallback(r) => panic("shared subdir fallback: " + r)
   }
   match builders_search::query_file_sidecar(db_sc, ["sharedbodyonlytoken"], [shared], true, fn() -> Bool { false }, fn(p : String, _lw : Array[String]) -> Bool { p == p_sc_body }, limit=10) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, _) => {
       debug_assert(ps.length() == 1 && ps[0] == p_sc_body && !left && !cut, "shared subdir pure body hit returned cleanly")
     }
     builders_search::FileSidecarLookup::Fallback(r) => panic("shared subdir body fallback: " + r)
   }
   match builders_search::query_file_sidecar(db_sc, ["alpha", "sharedmwtail"], [shared], true, fn() -> Bool { false }, fn(p : String, _lw : Array[String]) -> Bool { p == p_sc_mw }, limit=10) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, _) => {
       debug_assert(ps.length() == 1 && ps[0] == p_sc_mw && !left && !cut, "shared subdir multi-word name+body hit returned cleanly")
     }
     builders_search::FileSidecarLookup::Fallback(r) => panic("shared subdir mw fallback: " + r)
@@ -147,7 +147,7 @@ test "file_sidecar store P1-1: shared subdir fast path, shallow ranking, tail cr
   dt.close()
 
   match builders_search::query_file_sidecar(db_tail, ["taillook"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, _) => {
       debug_assert(ps.length() > 0 && ps[0] == p_shallow_mid, "tail downward scan finds shallow file in max_chunk-1 first")
       debug_assert(left && !cut, "4,120+ matching rows returning >= limit hits sets left=true, cut=false")
     }
@@ -175,13 +175,13 @@ test "file_sidecar store P1-1: shared subdir fast path, shallow ranking, tail cr
   let mut list_calls = 0
   let count_list = fn(_p : String) -> Bool { list_calls = list_calls + 1; true }
   match builders_search::query_file_sidecar(db_p22, ["pref"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5, listable=count_list) {
-    builders_search::FileSidecarLookup::Hits(ps, left, _) => {
+    builders_search::FileSidecarLookup::Hits(ps, left, _, _) => {
       debug_assert(ps.length() == 64 && left && list_calls == 64, "listable runs post-close only up to want=64")
     }
     builders_search::FileSidecarLookup::Fallback(r) => panic("listable count fallback: " + r)
   }
   match builders_search::query_file_sidecar(db_p22, ["pref", "rarealpha"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, _) => {
       debug_assert(ps.length() == 2 && ps.contains(p_rare1) && ps.contains(p_rare2) && !cut && !left, "complete name postings clears prefix_capped")
     }
     builders_search::FileSidecarLookup::Fallback(r) => panic("p22 fallback: " + r)
@@ -223,7 +223,7 @@ test "file_sidecar store P1-2 & P2-2: stepped is_cut preserves name hits, <=64 p
   let mut probe_n = 0
   let fail_verify = fn(_p : String, _lw : Array[String]) -> Bool { probe_n = probe_n + 1; false }
   match builders_search::query_file_sidecar(db_path, ["session", "timeout"], [home], true, fn() -> Bool { false }, fail_verify, limit=5) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, _) => {
       debug_assert(probe_n == 400, "probe cap stops at 400, got: " + probe_n.to_string())
       debug_assert(ps.length() == 64 && ps.contains(deep_full[79]), "full-name hits emitted even after probes hit 400")
       debug_assert(left && !cut, ">= limit hits keeps cut=false, left=true")
@@ -247,7 +247,7 @@ test "file_sidecar store P1-2 & P2-2: stepped is_cut preserves name hits, <=64 p
   let mut p400 = 0
   let v400 = fn(_p : String, _lw : Array[String]) -> Bool { p400 = p400 + 1; false }
   match builders_search::query_file_sidecar(db_400, ["exactword", "tailcheck"], [home], true, fn() -> Bool { false }, v400, limit=5) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, _) => {
       debug_assert(p400 == 400 && ps.length() == 0 && left && cut, "exact 400 failing probes -> 0 hits, left=true, cut=true")
     }
     builders_search::FileSidecarLookup::Fallback(r) => panic("exact400 fallback: " + r)
@@ -274,7 +274,7 @@ test "file_sidecar store P1-2 & P2-2: stepped is_cut preserves name hits, <=64 p
     let res = builders_search::query_file_sidecar(db_sw, ["keepname"], [home], true, cut_at_k, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5, listable=list_cnt)
     match res {
       builders_search::FileSidecarLookup::Fallback("cancelled") => debug_assert(k <= 2, "cancelled fallback only before snapshot 1 finishes, k=" + k.to_string())
-      builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+      builders_search::FileSidecarLookup::Hits(ps, left, cut, _) => {
         debug_assert(list_n <= 64, "post-timeout listable never exceeds 64, got " + list_n.to_string())
         if k >= 5 {
           debug_assert(ps.length() >= 6 && left, "stepped k=" + k.to_string() + " preserves name hits")
@@ -297,7 +297,7 @@ test "file_sidecar store P1-2 & P2-2: stepped is_cut preserves name hits, <=64 p
     false
   }
   match builders_search::query_file_sidecar(db_sw, ["keepname"], [home], true, cut_after_snap1, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5, listable=deny_all) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, _) => {
       debug_assert(ps.length() == 0 && left && cut && to_post_n == 64, "post-timeout deny-all listable stops at exact 64, got " + to_post_n.to_string())
     }
     builders_search::FileSidecarLookup::Fallback(r) => panic("deny-all timeout fallback: " + r)
@@ -350,13 +350,13 @@ test "file_sidecar store P1-2 tx rollback, P1-3 exact limit, R1 0-verify/overflo
   let mut v_calls = 0
   let v_cnt = fn(_p : String, _lw : Array[String]) -> Bool { v_calls = v_calls + 1; true }
   match builders_search::query_file_sidecar(db_ov, ["needle"], [home], true, fn() -> Bool { false }, v_cnt, limit=5) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, _) => {
       debug_assert(v_calls == 0 && ps.length() == 20 && left && !cut, "20 name hits trigger 0 verify calls")
     }
     builders_search::FileSidecarLookup::Fallback(r) => panic("0-verify fallback: " + r)
   }
   match builders_search::query_file_sidecar(db_ov, ["nonexistentoverflow"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut) => {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, _) => {
       debug_assert(ps.length() == 0 && left && cut, "200+ overflow rows sets left=true, cut=true")
     }
     builders_search::FileSidecarLookup::Fallback(r) => panic("overflow fallback: " + r)
@@ -378,7 +378,7 @@ test "file_sidecar store P1-2 tx rollback, P1-3 exact limit, R1 0-verify/overflo
   fss_ready(dmw, home, false)
   dmw.close()
   match builders_search::query_file_sidecar(db_mw, ["session", "timeout"], [home], true, fn() -> Bool { false }, fn(p : String, _lw : Array[String]) -> Bool { p == p_mw_shallow }, limit=5) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut) => debug_assert(ps.length() > 0 && ps[0] == p_mw_shallow && left && !cut, "shallow first-word-in-name ranks #1")
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, _) => debug_assert(ps.length() > 0 && ps[0] == p_mw_shallow && left && !cut, "shallow first-word-in-name ranks #1")
     builders_search::FileSidecarLookup::Fallback(r) => panic("mw fallback: " + r)
   }
 
@@ -397,13 +397,13 @@ test "file_sidecar store P1-2 tx rollback, P1-3 exact limit, R1 0-verify/overflo
   fss_ready(db200, home, false)
   db200.close()
   match builders_search::query_file_sidecar(db_b200, ["quartzbodyword"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { true }, limit=200) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut) => debug_assert(ps.length() == 200 && left && !cut, "220 body hits with limit=200 caps at 200 with left=true, cut=false")
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, _) => debug_assert(ps.length() == 200 && left && !cut, "220 body hits with limit=200 caps at 200 with left=true, cut=false")
     builders_search::FileSidecarLookup::Fallback(r) => panic("b200 fallback: " + r)
   }
   let p_ss0 = home + "/shortskip_0.txt"
   let allow_two = fn(p : String) -> Bool { p == p_ss0 || p == p_hid_body }
   match builders_search::query_file_sidecar(db_b200, ["shortskip"], [home], true, fn() -> Bool { false }, fn(p : String, _lw : Array[String]) -> Bool { p == p_hid_body }, limit=5, listable=allow_two) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut) => debug_assert(ps.length() == 2 && ps.contains(p_ss0) && ps.contains(p_hid_body) && !cut && !left, "two-snapshot query finds hidden body hit when listable filters name hits below limit+1")
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, _) => debug_assert(ps.length() == 2 && ps.contains(p_ss0) && ps.contains(p_hid_body) && !cut && !left, "two-snapshot query finds hidden body hit when listable filters name hits below limit+1")
     builders_search::FileSidecarLookup::Fallback(r) => panic("allow_two fallback: " + r)
   }
 
@@ -419,16 +419,33 @@ test "file_sidecar store P1-2 tx rollback, P1-3 exact limit, R1 0-verify/overflo
   dcap.close()
 
   match builders_search::query_file_sidecar(db_cap, ["ex_"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut) => debug_assert(ps.length() == 5 && left && !cut, "capped=1 exact 5 -> left=true, cut=false")
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, src_inc) => debug_assert(ps.length() == 5 && left && !cut && src_inc, "capped=1 exact 5 -> left=true, cut=false, source_incomplete=true")
     builders_search::FileSidecarLookup::Fallback(r) => panic("cap5 fallback: " + r)
   }
   match builders_search::query_file_sidecar(db_cap, ["onehit"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut) => debug_assert(ps.length() == 1 && left && cut, "capped=1 1 hit -> left=true, cut=true")
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, src_inc) => debug_assert(ps.length() == 1 && left && cut && src_inc, "capped=1 1 hit -> left=true, cut=true, source_incomplete=true")
     builders_search::FileSidecarLookup::Fallback(r) => panic("cap1 fallback: " + r)
   }
-  match builders_search::query_file_sidecar(db_cap, ["nohitword"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut) => debug_assert(ps.length() == 0 && left && cut, "capped=1 0 hits -> left=true, cut=true")
+  let omc0 : Array[Bool] = []
+  match builders_search::query_file_sidecar(db_cap, ["nohitword"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5, only_meta_capped=Some(omc0)) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, src_inc) => debug_assert(ps.length() == 0 && left && cut && src_inc && omc0 == [true], "capped=1 0 hits -> left=true, cut=true, source_incomplete=true, only_meta_capped=true")
     builders_search::FileSidecarLookup::Fallback(r) => panic("cap0 fallback: " + r)
+  }
+  let omc_wo : Array[Bool] = []
+  match builders_search::query_file_sidecar(db_cap, ["nohitword"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5, watch_overflow=true, only_meta_capped=Some(omc_wo)) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, src_inc) => debug_assert(ps.length() == 0 && left && cut && src_inc && omc_wo == [false], "capped=1 + watch_overflow -> only_meta_capped=false")
+    builders_search::FileSidecarLookup::Fallback(r) => panic("cap_wo fallback: " + r)
+  }
+  let db_v2 = base + "/v2.db"
+  let dv2 = fss_open_new(db_v2)
+  let _ = match builders_search::file_sidecar_upsert_dir(dv2, home, 100L, 0) { Ok(id) => id; Err(e) => panic(e) }
+  fss_ready(dv2, home, false)
+  let _ = dv2.exec("INSERT OR REPLACE INTO meta(key, value) VALUES ('format_version', '2')")
+  dv2.close()
+  let omc_v2 : Array[Bool] = []
+  match builders_search::query_file_sidecar(db_v2, ["nohitword"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5, only_meta_capped=Some(omc_v2)) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, src_inc) => debug_assert(ps.length() == 0 && left && cut && src_inc && omc_v2 == [false], "v2 + capped=0 -> source_incomplete=true, only_meta_capped=false")
+    builders_search::FileSidecarLookup::Fallback(r) => panic("v2 fallback: " + r)
   }
 
   // Watch overflow on uncapped DB: < limit -> cut=true, left=true; == limit -> cut=false, left=true.
@@ -443,11 +460,11 @@ test "file_sidecar store P1-2 tx rollback, P1-3 exact limit, R1 0-verify/overflo
   dwo.close()
 
   match builders_search::query_file_sidecar(db_wo, ["woone"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5, watch_overflow=true) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut) => debug_assert(ps.length() == 1 && left && cut, "watch_overflow < limit -> left=true, cut=true")
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, src_inc) => debug_assert(ps.length() == 1 && left && cut && src_inc, "watch_overflow < limit -> left=true, cut=true, source_incomplete=true")
     builders_search::FileSidecarLookup::Fallback(r) => panic("wo1 fallback: " + r)
   }
   match builders_search::query_file_sidecar(db_wo, ["wofive"], [home], true, fn() -> Bool { false }, fn(_p : String, _lw : Array[String]) -> Bool { false }, limit=5, watch_overflow=true) {
-    builders_search::FileSidecarLookup::Hits(ps, left, cut) => debug_assert(ps.length() == 5 && left && !cut, "watch_overflow == limit -> left=true, cut=false")
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, src_inc) => debug_assert(ps.length() == 5 && left && !cut && src_inc, "watch_overflow == limit -> left=true, cut=false, source_incomplete=true")
     builders_search::FileSidecarLookup::Fallback(r) => panic("wo5 fallback: " + r)
   }
 

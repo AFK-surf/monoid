@@ -88,6 +88,8 @@ pub fn fix_folder(root : String, path : String) -> Array[core_bus::TypedDriveEnt
         [fix_entry("旧版", true, 0, "8/03"), fix_entry("图标.png", false, 30211, "10/12"), fix_entry("配色说明.md", false, 1880, "10/12")]
       } else if path == "空文件夹" {
         []
+      } else if root == fix_work && path == "" {
+        [fix_entry("截图", true, 0, "刚刚"), fix_entry("发布清单.md", false, 4210, "2 分钟前"), fix_entry("output.txt", false, 1280, "刚刚")]
       } else if root == fix_home && path == "" {
         [fix_entry("文档", true, 0, "14:05"), fix_entry("下载", true, 0, "昨天"), fix_entry("项目", true, 0, "10/11")]
       } else {

@@ -11,6 +11,10 @@ fn ConnectDriver::take(self : ConnectDriver, it : InboxItem) -> Unit {
 }
 
 fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option[Scope]) -> Unit {
+  if self.chat.is_none() && self.is_v2() && is_outbound_v2_item(it) {
+    self.enqueue_or_start_outbound(it, bg)
+    return
+  }
   match it {
     InboxItem::Frame(conn, text, binary) => {
       let _ = self.frame_with_bg(conn, text, binary, bg)
@@ -31,11 +35,11 @@ fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option
       release_staged_media(media_dir, handles)
       let _ = reply.send(res)
     }
-    InboxItem::PostV2Owned(req, media_dir, handles, resume, slot) => {
+    InboxItem::PostV2Owned(req, media_dir, handles, resume, markdown_filtered, slot) => {
       if !slot.begin() {
         release_staged_media(media_dir, handles)
       } else {
-        let res = self.post_v2(req, bg=bg, resume=resume)
+        let res = self.post_v2(req, bg=bg, resume=resume, markdown_filtered~)
         release_staged_media(media_dir, handles)
         slot.deliver(res)
       }
@@ -43,22 +47,57 @@ fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option
     InboxItem::Edit(channel, message_id, text, thread_id, reply) => {
       let _ = reply.send(self.edit(channel, message_id, text, thread_id=thread_id, bg=bg))
     }
+    InboxItem::EditOwned(channel, message_id, text, thread_id, slot) => {
+      if slot.begin() {
+        slot.deliver(self.edit(channel, message_id, text, thread_id=thread_id, bg=bg))
+      }
+    }
     InboxItem::Delete(channel, message_id, thread_id, reply) => {
       let _ = reply.send(self.delete(channel, message_id, thread_id=thread_id, bg=bg))
+    }
+    InboxItem::DeleteOwned(channel, message_id, thread_id, slot) => {
+      if slot.begin() {
+        slot.deliver(self.delete(channel, message_id, thread_id=thread_id, bg=bg))
+      }
     }
     InboxItem::Typing(req, reply) => {
       let _ = reply.send(self.typing(req.channel, thread_id=req.thread_id, message_id=req.message_id, status=req.status, bg=bg))
     }
+    InboxItem::TypingOwned(req, slot) => {
+      if slot.begin() {
+        slot.deliver(self.typing(req.channel, thread_id=req.thread_id, message_id=req.message_id, status=req.status, bg=bg))
+      }
+    }
     InboxItem::CardV2(req, reply) => {
       let _ = reply.send(self.card_v2(req, bg=bg))
+    }
+    InboxItem::CardV2Owned(req, slot) => {
+      if slot.begin() {
+        slot.deliver(self.card_v2(req, bg=bg))
+      }
     }
     InboxItem::MediaDownload(file_json, max_bytes, reply) => {
       let _ = reply.send(self.media_download(file_json, max_bytes, bg=bg))
     }
     InboxItem::MediaDownloadOwned(file_json, max_bytes, slot) => {
-      slot.deliver(self.media_download(file_json, max_bytes, bg=bg))
+      if slot.begin() {
+        slot.deliver(self.media_download(file_json, max_bytes, bg=bg))
+      }
     }
-    InboxItem::AsyncDone(gen, state, results_json, added_given, count) => self.handle_async_done(gen, state, results_json, added_given, count, bg)
+    InboxItem::AsyncDone(gen, state, results_json, added_given, count, rpc_id, media_dir, staged_handles, job_given, check_ids) =>
+    self.handle_async_done(gen, state, results_json, added_given, count, bg, rpc_id=rpc_id, media_dir=media_dir, staged_handles=staged_handles, job_given=job_given, check_ids=check_ids)
+    InboxItem::AsyncPreflight(cid, via_url, reply) => {
+      let ok = if cid <= 0L {
+        true
+      } else {
+        match self.secret_checks.get(cid) {
+          Some(f) => f()
+          None => false
+        }
+      }
+      let proxy = if via_url != "" { (self.env.net.via)(via_url) } else { "" }
+      let _ = reply.send((ok, proxy))
+    }
     InboxItem::Card(channel, card, choice) => {
       let _ = self.card_with_bg(channel, card, choice, bg)
     }
@@ -70,6 +109,7 @@ fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option
 pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : host_runtime::CancelToken, drained : Channel[String]) -> Unit {
   inbox.allow_binary(self.is_v2())
   self.async_inbox = Some(inbox)
+  self.run_stop = Some(stop)
   match host_shim::world() {
     Some(w) =>
     scope(w, fn(s : Scope) -> Unit {
@@ -87,6 +127,7 @@ pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : hos
       self.drain()
     }
   }
+  self.run_stop = None
   let _ = drained.send(self.id)
 }
 
@@ -96,7 +137,7 @@ fn ConnectDriver::run_loop(self : ConnectDriver, inbox : ConnectInbox, stop : ho
   }
   // (one quarantined here, by its own traps or another surface's, runs no more: it ends, so that once lifted a new
   // driver is started for it)
-  while !host_runtime::cancelled(stop) && !self.quarantined {
+  while !host_runtime::cancelled(stop) && !self.quarantined && !inbox.is_closed() {
     if is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
       self.quarantine()
       break
@@ -111,29 +152,38 @@ fn ConnectDriver::run_loop(self : ConnectDriver, inbox : ConnectInbox, stop : ho
       // timer: a connect plugin's own timer, or its reconnect's backoff (a deadline: the inbox wakes it for the rest)
       let _ = inbox.wake.wait_timeout(wait)
     }
-    if host_runtime::cancelled(stop) {
+    if host_runtime::cancelled(stop) || inbox.is_closed() {
       break
     }
     for it in inbox.waiting() {
-      // (nothing more taken once stopped: a post left is answered as not taken as the inbox closes)
-      if host_runtime::cancelled(stop) {
+      // (nothing more taken once stopped or closed: a post left is answered as not taken as the inbox closes)
+      if host_runtime::cancelled(stop) || inbox.is_closed() {
         reply_inbox_stopped(it)
         continue
       }
       self.take_with_bg(it, bg)
     }
-    if host_runtime::cancelled(stop) || self.quarantined {
+    if host_runtime::cancelled(stop) || self.quarantined || inbox.is_closed() {
       break
     }
     self.fire_due_with_bg(stop, bg)
   }
 }
 
-/// The plugins of workspace `ws` with a connect, or that signal alone (providers.pion; `true`), that may run here now,
-/// each with what it runs as (its module, manifest and grants: one granted otherwise since is started anew), from one
-/// reckoning, no module read.
-pub fn PluginTools::connect_plugins(self : PluginTools, ws : String, policy : reg::SafeModePolicy) -> Array[(String, String, Bool)] {
-  let out : Array[(String, String, Bool)] = []
+/// A runnable connect or signal-provider plugin entry returned by `PluginTools::connect_plugins`.
+pub struct ConnectPluginEntry {
+  pub id : String
+  pub run_sha : String
+  pub signals_alone : Bool
+  pub requires_explicit : Bool
+}
+
+/// The plugins of workspace `ws` with a connect, or that signal alone (providers.pion; `signals_alone`), that may run
+/// here now, where `run_sha` hashes module, manifest and grants (one granted otherwise since is started anew) and
+/// `requires_explicit` is true for `connect v1alpha2`/`v1.0` plugins (explicit `config.json` `kind: "plugin"` entries
+/// only, never workspace singletons), from one reckoning, no module read.
+pub fn PluginTools::connect_plugins(self : PluginTools, ws : String, policy : reg::SafeModePolicy) -> Array[ConnectPluginEntry] {
+  let out : Array[ConnectPluginEntry] = []
   let rk = match reckon(self.data, ws, policy, tally=Some(self.tally)) {
     Ok(rk) => rk
     Err(_) => return out
@@ -141,7 +191,15 @@ pub fn PluginTools::connect_plugins(self : PluginTools, ws : String, policy : re
   for e in rk.registry.entries {
     match effective_of(e) {
       // (one of a connect API this station does not speak is left out: it would claim the connect from a station that runs it)
-      Some(m) if driven(m) && rk.usable(e.id) is Ok(_) => out.push((e.id, reg::sha256_text(e.wasm_sha256 + "\n" + e.manifest_json + "\n" + e.granted_caps), signals_alone(m)))
+      Some(m) if driven(m) && rk.usable(e.id) is Ok(_) => {
+        let sig = signals_alone(m)
+        out.push(ConnectPluginEntry::{
+          id: e.id,
+          run_sha: reg::sha256_text(e.wasm_sha256 + "\n" + e.manifest_json + "\n" + e.granted_caps),
+          signals_alone: sig,
+          requires_explicit: !sig && proto::connect_v2(m),
+        })
+      }
       _ => ()
     }
   }
@@ -191,9 +249,10 @@ pub fn connect_runs(w : World, data : String, ws : String, id : String) -> Bool 
   connect_runs_under(data, ws, id, policy_of(store, ws, now_secs()))
 }
 
-/// `connect_runs` under `policy`: whether the effective manifest's connect runs here (`connect_here`: granted, at a
-/// version this station speaks, experiments on for an alpha) is asked of the registry alone first, so one that does not
-/// has no module read, hashed or audited; then its module is checked (`load_entry`).
+/// `connect_runs` under `policy`: whether the effective manifest's legacy singleton connect runs here
+/// (`connect_here` and not `connect v1alpha2`/`v1.0`, which run only as explicit `kind: "plugin"` entries) is asked of
+/// the registry alone first, so one that does not has no module read, hashed or audited; then its module is checked
+/// (`load_entry`).
 pub fn connect_runs_under(data : String, ws : String, id : String, policy : reg::SafeModePolicy, tally~ : Option[DiskTally] = None) -> Bool {
   let rk = match reckon(data, ws, policy, tally~) {
     Ok(rk) => rk
@@ -202,7 +261,7 @@ pub fn connect_runs_under(data : String, ws : String, id : String, policy : reg:
   let runs = match rk.usable(id) {
     Ok(e) =>
     match effective_of(e) {
-      Some(m) => connect_here(m)
+      Some(m) => connect_here(m) && !proto::connect_v2(m)
       None => false
     }
     Err(_) => false
@@ -257,7 +316,7 @@ pub fn PluginTools::connect_verify(
           return Err(id + " cannot run here: " + (if why != "" { why } else { "no connect granted" }))
         }
         if !proto::connect_v2(m) {
-          return Err("unsupported_surface: " + id + " does not use connect v1alpha2")
+          return Err("unsupported_surface: " + id + " does not use connect v1alpha2 or v1.0")
         }
         if !proto::connect_has_capability(m, "verify") {
           return Err("capability_missing: " + id + " does not declare `verify`")
@@ -283,6 +342,7 @@ pub fn PluginTools::connect_verify(
     env: CallEnv::{ ..env, now_ms: now },
     given: [],
     deadline: now + CONNECT_OP_MS,
+    budget_ms: CONNECT_OP_MS,
     signalled: 0,
     fx: None,
     chat: None,
@@ -293,7 +353,11 @@ pub fn PluginTools::connect_verify(
   }
   match self.kept(ws, id, e.wasm_sha256, run.go(wasm, proto::obj([("locale", proto::js(locale))]))) {
     Ran::Trapped(why) => Err("the plugin failed: " + why)
-    Ran::Answered(proto::InvokeResult::Done(j)) => Ok(j)
+    Ran::Answered(proto::InvokeResult::Done(j)) =>
+    match proto::check_connect_verify_result(j) {
+      Ok(_) => Ok(j)
+      Err(why) => Err(why)
+    }
     Ran::Answered(proto::InvokeResult::Err(code, msg)) => Err(code + ": " + msg)
     Ran::Answered(proto::InvokeResult::Pending(_, _)) => Err("the plugin did not answer")
   }

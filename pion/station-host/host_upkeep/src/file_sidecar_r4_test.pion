@@ -59,14 +59,14 @@ test "file_sidecar R4 P0-A unshare & delete external root, colon filename, P1-B 
       let _ = done.send(true)
     })
     let ready = fst_wait_until(stop, 120, 40L, fn() {
-      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0
     })
     debug_assert(ready, "P0-A worker starts healthy with home + ext_share + GBK dir + colon file")
 
     // Verify P1-B GBK directory content is searchable end-to-end and refresh keeps it intact.
     let db_g1 = builders_search::file_sidecar_active_path(data).unwrap_or("")
     match builders_search::query_file_sidecar(db_g1, ["gbknonutf8needle"], [home], true, fn() { false }, file_sidecar_verify_content, limit=10) {
-      builders_search::FileSidecarLookup::Hits(ps, _, cut) => {
+      builders_search::FileSidecarLookup::Hits(ps, _, cut, _) => {
         debug_assert(!cut && ps.contains(gbk_file), "P1-B GBK dir file searchable end-to-end")
       }
       builders_search::FileSidecarLookup::Fallback(r) => panic("P1-B unexpected fallback: " + r)
@@ -90,7 +90,7 @@ test "file_sidecar R4 P0-A unshare & delete external root, colon filename, P1-B 
     fst_write_cfg(data, [home])
     let _ = station_sys::write_file_atomic(ext + "/a.txt", "extsharechanged\n".to_bytes())
     let rebuilt = fst_wait_until(stop, 120, 40L, fn() {
-      file_sidecar_active_gen(data) > gen_before && GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+      file_sidecar_active_gen(data) > gen_before && GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0
     })
     debug_assert(rebuilt, "P0-A #1 unshare rebuilds and clears watch_overflow")
     let db_g2 = builders_search::file_sidecar_active_path(data).unwrap_or("")
@@ -106,19 +106,19 @@ test "file_sidecar R4 P0-A unshare & delete external root, colon filename, P1-B 
     let gen_re = file_sidecar_active_gen(data)
     fst_write_cfg(data, [home, ext])
     let _ = fst_wait_until(stop, 120, 40L, fn() {
-      file_sidecar_active_gen(data) > gen_re && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+      file_sidecar_active_gen(data) > gen_re && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0
     })
     let _ = station_sys::unlink(ext + "/a.txt")
     let _ = fs::remove_dir(w, ext)
     let _ = station_sys::write_file_atomic(home + "/after_del_ext.txt", "afterdelextword\n".to_bytes())
     let saw_ov = fst_wait_until(stop, 120, 40L, fn() {
-      GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+      GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0
     })
     debug_assert(saw_ov, "P0-A #2 deleting external shared dir first sets watch_overflow=true")
     clk.with_lock(fn(c) { c.now_ms = 45000L })
     let _ = station_sys::write_file_atomic(home + "/kick_del_ext.txt", "kickdelext\n".to_bytes())
     let ok_after_del = fst_wait_until(stop, 120, 40L, fn() {
-      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0
     })
     debug_assert(ok_after_del, "P0-A #2 deleting external shared dir recovers watch_overflow=false after 30s")
 
@@ -170,7 +170,7 @@ test "file_sidecar R4 P1-A capped freed slot, P1-C remote root & open-append log
       let _ = done.send(true)
     })
     let ready = fst_wait_until(stop, 120, 40L, fn() {
-      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow()
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0
     })
     debug_assert(ready, "P1-A/P1-C capped worker ready")
 
@@ -179,7 +179,7 @@ test "file_sidecar R4 P1-A capped freed slot, P1-C remote root & open-append log
     let try_rem = file_search_try_sidecar(db_p, home, [rem], ["remotefileword"], 10, true, fn(_) { true }, fn() { 5000L }, fn() { 0L }, stop, live_ready_override=Some(true), is_remote=is_rem)
     debug_assert(match try_rem { FileSidecarTry::FellBack("remote_fs") => true; _ => false }, "P1-C remote root falls back to walk")
     let try_loc = file_search_try_sidecar(db_p, home, [], ["p1workerlocal"], 10, true, fn(_) { true }, fn() { 5000L }, fn() { 0L }, stop, live_ready_override=Some(true), is_remote=is_rem)
-    debug_assert(match try_loc { FileSidecarTry::Used(ps, _, _) => ps.contains(home + "/seed.txt"); _ => false }, "P1-C local root still served by sidecar")
+    debug_assert(match try_loc { FileSidecarTry::Used(ps, _, _, _) => ps.contains(home + "/seed.txt"); _ => false }, "P1-C local root still served by sidecar")
     let rf_rem = file_sidecar_refresh_dirs(w, db_p, [home, rem], [data], stop, fn() { false }, only_paths=Some([]), is_remote=is_rem)
     debug_assert(match rf_rem { Ok((_, _, _, root_changed)) => !root_changed; Err(_) => false }, "P1-C remote root never triggers root_changed rebuild loop")
 
@@ -199,7 +199,7 @@ test "file_sidecar R4 P1-A capped freed slot, P1-C remote root & open-append log
     let _ = station_sys::write_file_atomic(home + "/kick_cap.txt", "kc\n".to_bytes())
     let found_deep = fst_wait_until(stop, 120, 40L, fn() {
       match builders_search::query_file_sidecar(db_p, ["deepfreednewword"], [home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
-        builders_search::FileSidecarLookup::Hits(ps, _, _) => ps.contains(deep + "/notes.txt")
+        builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(deep + "/notes.txt")
         _ => false
       }
     })
@@ -211,7 +211,7 @@ test "file_sidecar R4 P1-A capped freed slot, P1-C remote root & open-append log
     let _ = station_sys::write_file_atomic(log_path, "loginitseed\n".to_bytes())
     let _ = fst_wait_until(stop, 100, 40L, fn() {
       match builders_search::query_file_sidecar(db_p, ["loginitseed"], [home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
-        builders_search::FileSidecarLookup::Hits(ps, _, _) => ps.contains(log_path)
+        builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(log_path)
         _ => false
       }
     })
@@ -226,7 +226,7 @@ test "file_sidecar R4 P1-A capped freed slot, P1-C remote root & open-append log
     let _ = station_sys::write_file_atomic(home + "/kick_recent.txt", "k\n".to_bytes())
     let found_log = fst_wait_until(stop, 120, 40L, fn() {
       match builders_search::query_file_sidecar(db_p, ["openappendneedle"], [home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
-        builders_search::FileSidecarLookup::Hits(ps, _, _) => ps.contains(log_path)
+        builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(log_path)
         _ => false
       }
     })
@@ -280,25 +280,25 @@ test "file_sidecar R4b stuck pending preserves watch_overflow until reconcile_fu
     })
     // Wait for try 1 (initial reconcile) -> watch_overflow=true.
     let t1 = fst_wait_until(stop, 80, 25L, fn() { GLOBAL_FILE_SIDECAR_LIVE.is_ready() && st.with_lock(fn(c) { c.calls >= 3 }) })
-    debug_assert(t1 && GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow(), "R4b initial stuck pending sets watch_overflow=true")
+    debug_assert(t1 && GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0, "R4b initial stuck pending sets watch_overflow=true")
 
     // Try 2 (at 10s, <30s elapsed) -> still overflow.
     st.with_lock(fn(c) { c.now_ms = 10000L })
     let _ = station_sys::write_file_atomic(home + "/t2.txt", "t2\n".to_bytes())
     let _ = fst_wait_until(stop, 80, 25L, fn() { st.with_lock(fn(c) { c.calls >= 4 }) })
     stop.wait_ms(60L)
-    debug_assert(GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow(), "R4b try 2 keeps watch_overflow=true before 30s")
+    debug_assert(GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0, "R4b try 2 keeps watch_overflow=true before 30s")
 
     // Try 3 (at 35s, >=3 tries && >=30s) -> watch_overflow drops to false.
     st.with_lock(fn(c) { c.now_ms = 35000L })
     let _ = station_sys::write_file_atomic(home + "/t3.txt", "t3\n".to_bytes())
-    let cleared_stuck = fst_wait_until(stop, 80, 25L, fn() { !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() })
+    let cleared_stuck = fst_wait_until(stop, 80, 25L, fn() { !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 })
     debug_assert(cleared_stuck, "R4b stuck pending clears watch_overflow after >=3 tries and >=30s")
 
     // Scenario A: trigger refresh error -> reconcile_full=true, watch_overflow=true.
     st.with_lock(fn(c) { c.fail = true })
     let _ = station_sys::write_file_atomic(home + "/e1.txt", "e1\n".to_bytes())
-    let ov_err = fst_wait_until(stop, 80, 25L, fn() { GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() })
+    let ov_err = fst_wait_until(stop, 80, 25L, fn() { GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 })
     debug_assert(ov_err, "R4b refresh error sets watch_overflow=true")
 
     // Restore DB while keeping clock BEFORE next_reconcile_try_ms, then trigger event-driven refresh (`clear_reconcile=false`).
@@ -308,13 +308,13 @@ test "file_sidecar R4b stuck pending preserves watch_overflow until reconcile_fu
     let ev_ran = fst_wait_until(stop, 80, 25L, fn() { st.with_lock(fn(c) { c.calls > calls_before_ev }) })
     debug_assert(ev_ran, "R4b event-driven refresh ran while reconcile_full still pending")
     stop.wait_ms(80L)
-    debug_assert(GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow(), "R4b Scenario A: event refresh must NOT clear watch_overflow before reconcile_full finishes")
+    debug_assert(GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0, "R4b Scenario A: event refresh must NOT clear watch_overflow before reconcile_full finishes")
 
     // Scenario B + R4b-3: t1 (5s) -> t2 (10s) -> t3 event (20s) + t3 recent 30s sweep (40s) -> e1 lock error (80s, next=35s+80s=115s).
     // Without R4b-3, e2 event refresh pushes next to 35s+160s=195s (and e3 further); at 120s full reconcile must run and clear overflow.
     st.with_lock(fn(c) { c.now_ms = 120000L })
     let _ = station_sys::write_file_atomic(home + "/e3.txt", "e3word\n".to_bytes())
-    let cleared_full = fst_wait_until(stop, 80, 25L, fn() { !GLOBAL_FILE_SIDECAR_LIVE.has_watch_overflow() })
+    let cleared_full = fst_wait_until(stop, 80, 25L, fn() { !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 })
     debug_assert(cleared_full, "R4b Scenario B + R4b-3: full reconcile not starved and clears watch_overflow")
 
     host_runtime::cancel(stop)
@@ -359,4 +359,779 @@ test "file_sidecar R4b-1 empty flush resets batch dir counter on 200 unchanged d
     Err(e) => panic("R4b-1 refresh failed: " + e)
   }
   fst_rm_tree(w, root)
+}
+
+test "file_sidecar PR23C Scenario A watch_capped integrity, no negative cache lock, load_dirs_page, and idle backoff" (w : World) {
+  if station_sys::os_name() != "linux" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "pr23c")
+  let data = root + "/data"
+  let home = root + "/home"
+  let d_w = home + "/d_w"
+  let unw = d_w + "/deep"
+  let _ = station_sys::mkdir_p(data)
+  let _ = station_sys::mkdir_p(home + "/d_a")
+  let _ = station_sys::mkdir_p(unw)
+  let _ = station_sys::write_file_atomic(home + "/seed.txt", "pr23cseed\n".to_bytes())
+  let _ = station_sys::write_file_atomic(home + "/d_a/a.txt", "da\n".to_bytes())
+  let _ = station_sys::write_file_atomic(d_w + "/w_partial.txt", "cappartialtok watched\n".to_bytes())
+  let _ = station_sys::write_file_atomic(unw + "/notes.txt", "unwoldtok\n".to_bytes())
+  for i in 0..<5 {
+    let _ = station_sys::write_file_atomic(home + "/full_" + i.to_string() + ".txt", "capfulltok\n".to_bytes())
+  }
+  let ext_share = root + "/ext_share"
+  let _ = station_sys::mkdir_p(ext_share + "/sub/deep")
+  let _ = station_sys::write_file_atomic(ext_share + "/sub/ext_seed.txt", "extseedtok\n".to_bytes())
+  fst_write_cfg(data, [home, ext_share])
+
+  // P1-5 pure backoff unit test: 30->60->120->240->480->600->600 and reset/incomplete edges.
+  let mut iv = FILE_SIDECAR_CAPPED_FALLBACK_MS.to_int64()
+  let seq : Array[Int64] = []
+  for _ in 0..<7 {
+    iv = file_sidecar_capped_backoff_next(iv, true, false, false)
+    seq.push(iv)
+  }
+  debug_assert(seq == [60000L, 120000L, 240000L, 480000L, 600000L, 600000L, 600000L], "capped backoff doubles to 600s cap")
+  debug_assert(file_sidecar_capped_backoff_next(240000L, true, true, false) == 30000L, "changed resets backoff to 30s")
+  debug_assert(file_sidecar_capped_backoff_next(240000L, false, false, false) == 30000L, "uncapped resets backoff to 30s")
+  debug_assert(file_sidecar_capped_backoff_next(120000L, true, false, true) == 120000L, "incomplete preserves backoff")
+  debug_assert(file_search_dedup_roots("C:/Users/alice", ["C:/Users/alice/sub", "D:/share/"]) == ["C:/Users/alice", "C:/Users/alice/sub", "D:/share"], "dedup_roots preserves explicit Windows roots")
+  debug_assert(file_search_dedup_roots("C:/", ["C:\\", "D:/share"]) == ["C:/", "D:/share"], "dedup_roots exact-dedups drive root slashes")
+  debug_assert(file_search_dedup_roots("/home/u/", ["/home/u/sub", "/ext"]) == ["/home/u", "/home/u/sub", "/ext"], "dedup_roots preserves explicit POSIX roots")
+  debug_assert(file_search_dedup_roots("/", ["/ext"]) == ["/", "/ext"], "dedup_roots preserves POSIX root slash")
+
+  // Verify load_dirs_page keyset pagination across 600 rows (256 + 256 + 88).
+  let p_db = root + "/page.db"
+  let pdb = match builders_search::open_file_sidecar_writer(p_db) { Ok(d) => d; Err(e) => panic(e) }
+  for i in 0..<600 {
+    let _ = builders_search::file_sidecar_upsert_dir(pdb, "/pg/" + i.to_string(), 100L, 1)
+  }
+  let mut cursor = 0L
+  let mut total = 0
+  let sizes : Array[Int] = []
+  while true {
+    let pg = match builders_search::file_sidecar_load_dirs_page(pdb, 256, after_dir_id=cursor) { Ok(xs) => xs; Err(e) => panic(e) }
+    if pg.length() == 0 { break }
+    sizes.push(pg.length())
+    for r in pg {
+      debug_assert(r.dir_id > cursor, "load_dirs_page strictly ascending dir_id")
+      cursor = r.dir_id
+      total = total + 1
+    }
+    if pg.length() < 256 { break }
+  }
+  pdb.close()
+  debug_assert(total == 600 && sizes == [256, 256, 88], "load_dirs_page returns [256,256,88]")
+
+  // Pre-build gen 1 (BFS): sync_watches watches `data`, `ext_share`, `home`, `ext_share/sub` (4 slots), leaving `d_w/deep` & `ext_share/sub/deep` unwatched.
+  let gen1 = builders_search::file_sidecar_gen_path(data, 1L)
+  let stop_prep = host_runtime::CancelToken::new()
+  let _ = file_sidecar_build_once(w, gen1, [home, ext_share], [data], stop_prep, fn() { false }, yield_on_slice=false, check_disk=false)
+  let _ = station_sys::write_file_atomic(builders_search::file_sidecar_current_pointer(data), (builders_search::file_sidecar_gen_name(1L) + "\n").to_bytes())
+
+  // Direct query_file_sidecar matrix under watch_capped=true.
+  match builders_search::query_file_sidecar(gen1, ["capmissingtok"], [home, ext_share], true, fn() { false }, file_sidecar_verify_content, limit=5, watch_capped=true) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, src_inc) => debug_assert(ps.length() == 0 && left && cut && !src_inc, "watch_capped 0 hits -> left=true, cut=true, source_incomplete=false")
+    builders_search::FileSidecarLookup::Fallback(r) => panic("unexpected fallback: " + r)
+  }
+  match builders_search::query_file_sidecar(gen1, ["cappartialtok"], [home, ext_share], true, fn() { false }, file_sidecar_verify_content, limit=5, watch_capped=true) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, src_inc) => debug_assert(ps.length() == 1 && left && !cut && !src_inc, "watch_capped partial hit -> left=true, cut=false, source_incomplete=false")
+    builders_search::FileSidecarLookup::Fallback(r) => panic("unexpected fallback: " + r)
+  }
+  match builders_search::query_file_sidecar(gen1, ["capfulltok"], [home, ext_share], true, fn() { false }, file_sidecar_verify_content, limit=5, watch_capped=true) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, src_inc) => debug_assert(ps.length() == 5 && left && !cut && !src_inc, "watch_capped full page -> left=true, cut=false, source_incomplete=false")
+    builders_search::FileSidecarLookup::Fallback(r) => panic("unexpected fallback: " + r)
+  }
+
+  let clk : Mutex[FstInjectCell] = Mutex::new(FstInjectCell::{ calls: 0, now_ms: 1000L, fail: false })
+  let pass_ch : Channel[String] = Channel::new(32)
+  let wait_pass = fn(stop_tok : host_runtime::CancelToken, want : String) -> Unit {
+    let end_ms = clock_monotonic_us() / 1000L + 5000L
+    while true {
+      if host_runtime::cancelled(stop_tok) || clock_monotonic_us() / 1000L >= end_ms { panic("timeout waiting for pass=" + want) }
+      match pass_ch.recv_timeout(100L) {
+        Ok(Some(tag)) => if tag == want { return }
+        _ => ()
+      }
+    }
+  }
+  let wait_no_capped = fn(stop_tok : host_runtime::CancelToken, settle_tag : String) -> Unit {
+    let end_ms = clock_monotonic_us() / 1000L + 5000L
+    while true {
+      if host_runtime::cancelled(stop_tok) || clock_monotonic_us() / 1000L >= end_ms { panic("timeout waiting for settle=" + settle_tag) }
+      match pass_ch.recv_timeout(100L) {
+        Ok(Some(tag)) => {
+          if tag == settle_tag { return }
+          if tag.starts_with("capped_fallback:") && tag.ends_with("@" + settle_tag.split("@")[1]) { panic("idle capped fallback fired before 60s backoff elapsed: " + tag) }
+        }
+        _ => ()
+      }
+    }
+  }
+  let stop = host_runtime::CancelToken::new()
+  let done : Channel[Bool] = Channel::new(1)
+  let cfg_text = match station_sys::read_file_strict(data + "/config.json") { Ok(b) => Some(b.to_string()); Err(_) => None }
+  let viewer = fst_viewer(home)
+  let s_state = FileSearchState::new()
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_file_sidecar_worker(
+        w, data, stop, active_search=fn() { false }, home_override=Some(home),
+        max_watches_override=4,
+        now_ms_fn=fn() { clk.with_lock(fn(c) { c.now_ms }) },
+        on_pass_done=Some(fn(kind : String, chg : Bool, ts_ms : Int64) -> Unit {
+          let _ = pass_ch.send(kind + ":" + (if chg { "1" } else { "0" }) + "@" + ts_ms.to_string())
+        }),
+      )
+      let _ = done.send(true)
+    })
+    let ready = fst_wait_until(stop, 120, 40L, fn() {
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 && GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().1
+    })
+    debug_assert(ready, "PR23C capped worker ready with watch_capped=true")
+
+    let dl = fn() -> Int64 { clock_monotonic_us() / 1000L + 10000L }
+    // (a) Create new file in unwatched dir -> immediate single-road & preflight queries must find it via fallback.
+    let new_unw = unw + "/brand_new.txt"
+    let _ = station_sys::write_file_atomic(new_unw, "pr23cnewunwtok\n".to_bytes())
+    let (rn1, sn1) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["pr23cnewunwtok"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(sn1.sidecar_used && !sn1.cut && fst_search_has(rn1, new_unw), "watch_capped new file hits via directed unwatched scan without full fallback")
+    let (rn2, sn2) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["pr23cnewunwtok"], 5, stop, dl(), s_state, again=true, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(fst_search_has(rn2, new_unw) && sn2.complete, "watch_capped same-word again=true not stuck in empty cache")
+
+    // (b) In-place overwrite in unwatched dir -> immediate preflight finds updated content via directed scan.
+    debug_assert(fst_write_inplace(unw + "/notes.txt", "pr23cowunwtok\n"), "inplace overwrite unwatched file")
+    let gate : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+    let pre = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["pr23cowunwtok"]), 5, stop, dl(), None, false, gate, s_state, home_override=Some(home), use_spot_override=Some(false), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None)
+    let (rpre, _, spre) = file_search_finish_preflight(pre, [], false, stop, dl(), fn() { clock_monotonic_us() / 1000L }, s_state)
+    debug_assert(spre.sidecar_used && !spre.cut && fst_search_has(rpre, unw + "/notes.txt"), "preflight watch_capped inplace edit finds hit via directed scan")
+
+    // (c) P1-3: ext_share/sub/deep (depth 2, unwatched under BFS cap=4) new file -> both roads find it via directed scan.
+    let ext_new = ext_share + "/sub/deep/ext_new.txt"
+    let _ = station_sys::write_file_atomic(ext_new, "pr23cexttok\n".to_bytes())
+    let (re1, se1) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["pr23cexttok"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(se1.sidecar_used && !se1.cut && fst_search_has(re1, ext_new), "P1-3 single-road directed scan covers ext_share pinned root")
+    let gate_e : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+    let pre_e = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["pr23cexttok"]), 5, stop, dl(), None, false, gate_e, s_state, home_override=Some(home), use_spot_override=Some(false), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None)
+    let (re2, _, se2) = file_search_finish_preflight(pre_e, [], false, stop, dl(), fn() { clock_monotonic_us() / 1000L }, s_state)
+    debug_assert(se2.sidecar_used && !se2.cut && fst_search_has(re2, ext_new), "P1-3 parallel directed scan covers ext_share pinned root")
+
+    // (d) P1-2: empty cached result -> create file -> reconcile -> normal 1/5 -> again=true must NOT revert to empty.
+    let (rz1, _) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["pr23cnegcachetok"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(!fst_search_has(rz1, unw + "/neg.txt"), "initially absent")
+    let neg_f = unw + "/neg.txt"
+    let _ = station_sys::write_file_atomic(neg_f, "pr23cnegcachetok\n".to_bytes())
+    let part_unw = unw + "/u_partial.txt"
+    let _ = station_sys::write_file_atomic(part_unw, "cappartialtok unwatched\n".to_bytes())
+    let (rp1, sp1) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["cappartialtok"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(sp1.sidecar_used && !sp1.cut && !sp1.from_cache && fst_search_has(rp1, d_w + "/w_partial.txt"), "watch_capped partial hit returns watched hit without cut")
+
+    // Advance clock past 30s and wake without touching watched files -> capped fallback reconciles unwatched dir.
+    clk.with_lock(fn(c) { c.now_ms = 35000L })
+    GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
+    wait_pass(stop, "capped_fallback:1@35000")
+    let (rp2, sp2) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["cappartialtok"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(sp2.sidecar_used && !sp2.from_cache && fst_search_has(rp2, d_w + "/w_partial.txt") && fst_search_has(rp2, part_unw), "partial hit not locked in cache after reconcile")
+    let (rn_hit, sn_hit) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["pr23cnegcachetok"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(sn_hit.sidecar_used && !sn_hit.from_cache && fst_search_has(rn_hit, neg_f), "P1-2 single normal query skips empty cache after reconcile")
+    let (rn_ag, _) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["pr23cnegcachetok"], 5, stop, dl(), s_state, again=true, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(fst_search_has(rn_ag, neg_f), "P1-2 single again=true does not revert to empty")
+    let gate_nc : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+    let pre_nc = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["pr23cnegcachetok"]), 5, stop, dl(), None, true, gate_nc, s_state, home_override=Some(home), use_spot_override=Some(false), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None)
+    let (rnc, _, _) = file_search_finish_preflight(pre_nc, [], false, stop, dl(), fn() { clock_monotonic_us() / 1000L }, s_state)
+    debug_assert(fst_search_has(rnc, neg_f), "P1-2 parallel again=true does not revert to empty")
+
+    // (e) P1-5 deterministic idle backoff via signal_wake + on_pass_done (zero sleep, zero open_db guessing).
+    clk.with_lock(fn(c) { c.now_ms = 70000L })
+    GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
+    wait_pass(stop, "capped_fallback:0@70000")
+    let bo_file = unw + "/backoff_check.txt"
+    let _ = station_sys::write_file_atomic(bo_file, "pr23cbackofftok\n".to_bytes())
+    clk.with_lock(fn(c) { c.now_ms = 110000L })
+    GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
+    wait_no_capped(stop, "idle:0@110000")
+    match builders_search::query_file_sidecar(gen1, ["pr23cbackofftok"], [home, ext_share], true, fn() { false }, file_sidecar_verify_content, limit=5) {
+      builders_search::FileSidecarLookup::Hits(ps, _, _, _) => debug_assert(!ps.contains(bo_file), "idle capped fallback skipped at +40s (<60s)")
+      builders_search::FileSidecarLookup::Fallback(r) => panic("unexpected fallback checking backoff: " + r)
+    }
+    clk.with_lock(fn(c) { c.now_ms = 135000L })
+    GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
+    wait_pass(stop, "capped_fallback:1@135000")
+    match builders_search::query_file_sidecar(gen1, ["pr23cbackofftok"], [home, ext_share], true, fn() { false }, file_sidecar_verify_content, limit=5) {
+      builders_search::FileSidecarLookup::Hits(ps, _, _, _) => debug_assert(ps.contains(bo_file), "idle capped fallback fires once doubled 60s elapses")
+      builders_search::FileSidecarLookup::Fallback(r) => panic("unexpected fallback after backoff: " + r)
+    }
+
+    // (f) P1-1 post-rank empty/partial handling (single road 5->4 and empty fallback + parallel road delete).
+    let gate_del : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+    let p1_file = unw + "/p1_del.txt"
+    let _ = station_sys::write_file_atomic(p1_file, "p1rankdeltok\n".to_bytes())
+    for i in 0..<5 {
+      let _ = station_sys::write_file_atomic(unw + "/p1five_" + i.to_string() + ".txt", "x\n".to_bytes())
+    }
+    clk.with_lock(fn(c) { c.now_ms = 170000L })
+    GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
+    wait_pass(stop, "capped_fallback:1@170000")
+    // Delete 1 of 5 filename hits -> post-rank 4/5 must write a tombstone and NOT be readable in cache.
+    let _ = fs::remove_file(w, unw + "/p1five_0.txt")
+    let (r5a, s5a) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["p1five"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(s5a.sidecar_used && !s5a.from_cache && file_search_group_hit_count(r5a) == 4, "P1-1 post-rank 4/5 not full page")
+    let p1_tomb = s_state.found.with_lock(fn(f_map) {
+      let mut saw = false
+      for k in f_map.keys() {
+        if k.contains("p1five") && f_map[k].tombstone { saw = true }
+      }
+      saw
+    })
+    debug_assert(p1_tomb, "P1-1 post-rank 4/5 stored as tombstone")
+    let (_, s5b) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["p1five"], 5, stop, dl(), s_state, again=true, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(!s5b.from_cache, "P1-1 post-rank 4/5 not stored in cache")
+    // Parallel delete between preflight and finish -> incomplete+cut and not stored in cache.
+    let pre_del = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["p1rankdeltok"]), 5, stop, dl(), None, false, gate_del, s_state, home_override=Some(home), use_spot_override=Some(false), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None)
+    debug_assert(pre_del.sidecar_used && pre_del.raw_paths.length() == 1, "preflight saw indexed file before deletion")
+    let _ = fs::remove_file(w, p1_file)
+    let (rdel, _, sdel) = file_search_finish_preflight(pre_del, [], false, stop, dl(), fn() { clock_monotonic_us() / 1000L }, s_state)
+    debug_assert(file_search_group_hit_count(rdel) == 0 && !sdel.complete && sdel.cut, "P1-1 parallel post-rank empty sets incomplete+cut")
+    let (_, _, del_hit) = file_search_lookup_cache(s_state, pre_del.key, pre_del.t_now, FileSearchAsker::{ workspace: "", home: true, scopes: ["write"], typist: None, again: true }, [], [])
+    debug_assert(!del_hit, "P1-1 parallel post-rank empty not stored in cache")
+    let p1_new = unw + "/p1five_new.txt"
+    for i in 1..<5 {
+      let _ = fs::remove_file(w, unw + "/p1five_" + i.to_string() + ".txt")
+    }
+    let _ = station_sys::write_file_atomic(p1_new, "x\n".to_bytes())
+    let (rs1, ss1) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["p1five"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(!ss1.sidecar_used && ss1.sidecar_fallback == "empty_ranked" && fst_search_has(rs1, p1_new), "P1-1 single-road post-rank empty falls back and finds new file")
+
+    host_runtime::cancel(stop)
+    let _ = done.recv()
+  })
+  fst_rm_tree(w, root)
+}
+
+test "file_sidecar Top2 directed unwatched scan, zero-hit bound, nested pruning, and honest overflow fallback" (w : World) {
+  if station_sys::os_name() != "linux" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "top2_unw")
+  let data = root + "/data"
+  let home = root + "/home"
+  let watched_bulk = home + "/watched_bulk"
+  let unw = watched_bulk + "/unw"
+  let unw_child = unw + "/child"
+  let unw_sib = unw + "-sib"
+  let _ = station_sys::mkdir_p(data)
+  let _ = station_sys::mkdir_p(watched_bulk)
+  let _ = station_sys::mkdir_p(unw_child + "/grand")
+  let _ = station_sys::mkdir_p(unw_sib)
+  for i in 0..<60 {
+    let _ = station_sys::write_file_atomic(watched_bulk + "/w_" + i.to_string() + ".txt", "watchedbulkseed\n".to_bytes())
+  }
+  let _ = station_sys::write_file_atomic(unw + "/seed_u.txt", "seedunw\n".to_bytes())
+  let _ = station_sys::write_file_atomic(unw_child + "/seed_c.txt", "seedchild\n".to_bytes())
+  let _ = station_sys::write_file_atomic(unw_sib + "/seed_s.txt", "seedsib\n".to_bytes())
+  fst_write_cfg(data, [home])
+
+  // (3) Nested pruning + sibling prefix safety (/unw vs /unw-sib) + overflow cap + note_unwatched gating.
+  let (pruned, ov0) = file_sidecar_prune_unwatched([unw_child + "/grand", unw_child, unw, unw, unw_sib])
+  debug_assert(!ov0 && pruned.length() == 2 && pruned.contains(unw) && pruned.contains(unw_sib), "nested unwatched dirs pruned while sibling prefix preserved")
+  let many : Array[String] = []
+  for i in 0..<(FILE_SIDECAR_UNWATCHED_CAP + 5) { many.push("/capdir_" + i.to_string()) }
+  let (ov_dirs, ov1) = file_sidecar_prune_unwatched(many)
+  debug_assert(ov1 && ov_dirs.length() == 0, "prune sets overflow and clears array past cap")
+  let live_local = FileSidecarLiveState::new()
+  live_local.note_unwatched("/should_ignore")
+  let (_, _, r_ign) = live_local.unwatched_snapshot()
+  debug_assert(!r_ign, "note_unwatched ignores updates when snapshot not ready")
+
+  let gen1 = builders_search::file_sidecar_gen_path(data, 1L)
+  let stop_prep = host_runtime::CancelToken::new()
+  let _ = file_sidecar_build_once(w, gen1, [home], [data], stop_prep, fn() { false }, yield_on_slice=false, check_disk=false)
+  let _ = station_sys::write_file_atomic(builders_search::file_sidecar_current_pointer(data), (builders_search::file_sidecar_gen_name(1L) + "\n").to_bytes())
+  let cfg_text = match station_sys::read_file_strict(data + "/config.json") { Ok(b) => Some(b.to_string()); Err(_) => None }
+  let viewer = fst_viewer(home)
+  let s_state = FileSearchState::new()
+  let stop = host_runtime::CancelToken::new()
+  let done : Channel[Bool] = Channel::new(1)
+  let dl = fn() -> Int64 { clock_monotonic_us() / 1000L + 10000L }
+
+  let clk_t2 : Mutex[FstInjectCell] = Mutex::new(FstInjectCell::{ calls: 0, now_ms: 1000L, fail: false })
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_file_sidecar_worker(
+        w, data, stop, active_search=fn() { false }, home_override=Some(home), max_watches_override=3,
+        now_ms_fn=fn() { clk_t2.with_lock(fn(c) { c.now_ms }) },
+      )
+      let _ = done.send(true)
+    })
+    let ready = fst_wait_until(stop, 120, 40L, fn() {
+      let (_, ov, rdy) = GLOBAL_FILE_SIDECAR_LIVE.unwatched_snapshot()
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 && GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().1 && rdy && !ov
+    })
+    debug_assert(ready, "worker ready with watch_capped=true and unwatched snapshot ready")
+    let (snap_arr, snap_ov, _) = GLOBAL_FILE_SIDECAR_LIVE.unwatched_snapshot()
+    debug_assert(!snap_ov && snap_arr.length() == 2 && snap_arr.to_array().contains(unw) && snap_arr.to_array().contains(unw_sib), "snapshot keeps only top unwatched ancestors")
+
+    // (1) Create direct file + nested subdir file in unwatched dir -> both roads hit immediately without scanning watched_bulk.
+    let f_direct = unw + "/top2_direct.txt"
+    let f_nested = unw_child + "/newsub/top2_nested.txt"
+    let _ = station_sys::mkdir_p(unw_child + "/newsub")
+    let _ = station_sys::write_file_atomic(f_direct, "top2directtok\n".to_bytes())
+    let _ = station_sys::write_file_atomic(f_nested, "top2nestedtok\n".to_bytes())
+    let (rd1, sd1) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["top2directtok"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(sd1.sidecar_used && !sd1.cut && sd1.visited < 30 && fst_search_has(rd1, f_direct), "direct file in unwatched dir found without full scan (visited=" + sd1.visited.to_string() + ")")
+    let gate_n : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+    let pre_n = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["top2nestedtok"]), 5, stop, dl(), None, false, gate_n, s_state, home_override=Some(home), use_spot_override=Some(false), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None)
+    let (rn1, _, sn1) = file_search_finish_preflight(pre_n, [], false, stop, dl(), fn() { clock_monotonic_us() / 1000L }, s_state)
+    debug_assert(sn1.sidecar_used && !sn1.cut && sn1.visited < 30 && fst_search_has(rn1, f_nested) && file_search_group_hit_count(rn1) == 1, "nested new dir+file found once without scanning watched dirs (visited=" + sn1.visited.to_string() + ")")
+
+    // (2) 0-hit query under watch_capped=true, meta_capped=false -> cut=false, bounded visited, uncached.
+    let (rz1, sz1) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["top2nonexistentword"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(sz1.sidecar_used && !sz1.cut && sz1.visited < 30 && file_search_group_hit_count(rz1) == 0, "0-hit query scans only unwatched dirs with cut=false (visited=" + sz1.visited.to_string() + ")")
+    let gate_z : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+    let pre_z = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["top2nonexistentword"]), 5, stop, dl(), None, true, gate_z, s_state, home_override=Some(home), use_spot_override=Some(false), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None)
+    let (rz2, _, sz2) = file_search_finish_preflight(pre_z, [], false, stop, dl(), fn() { clock_monotonic_us() / 1000L }, s_state)
+    debug_assert(sz2.sidecar_used && !sz2.cut && !sz2.from_cache && sz2.visited < 30 && file_search_group_hit_count(rz2) == 0, "parallel 0-hit again=true is uncached and stays directed")
+
+    // (2b) Directed scan hitting walk_left=0 returns cut=true, left=true honestly.
+    let wl_calls = Mutex::new(0)
+    let wl_step = fn() -> Int64 { let n = wl_calls.lock(); wl_calls.set(n + 1); wl_calls.unlock(); if n == 0 { 100L } else { 0L } }
+    match file_search_try_sidecar(gen1, home, [], ["top2dirbudget"], 5, true, fn(_p : String) { true }, wl_step, fn() { 1000L }, stop, live_ready_override=None, protect=[data]) {
+      FileSidecarTry::UsedWalked(_, wl_left, wl_cut, _, _) => debug_assert(wl_left && wl_cut, "directed scan timeout returns left=true, cut=true")
+      _ => panic("expected UsedWalked with cut=true on exhausted walk_left")
+    }
+
+    // (2c) P0: pinned subdir under pruned unwatched ancestor must still hit without scanning watched_bulk; no dupes when ancestor+child both passed.
+    let cfg_pin = Some(base_codec::json_stringify(base_codec::json_obj([("drive", base_codec::json_obj([("workspaces", base_codec::json_obj([("ws", base_codec::json_arr([base_codec::json_str(unw_child)]))]))]))])))
+    let pin_viewer = UpkeepViewer::{ workspace: "ws", home: false, scopes: ImmArray::from_array(["read"]), email: "lin@example.com", lang: "en", manage: false }
+    let (rp_sub, sp_sub) = match search_files_group_with(data, Some(home), cfg_pin, pin_viewer, ["top2nestedtok"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(sp_sub.sidecar_used && !sp_sub.cut && sp_sub.visited < 30 && fst_search_has(rp_sub, f_nested) && file_search_group_hit_count(rp_sub) == 1, "pinned subdir under unwatched ancestor hits via directed scan (visited=" + sp_sub.visited.to_string() + ")")
+    match file_search_try_sidecar(gen1, "", [unw_child, unw], ["top2nestedtok"], 5, false, fn(_p : String) { true }, fn() { 5000L }, fn() { 1000L }, stop, live_ready_override=None, protect=[data]) {
+      FileSidecarTry::UsedWalked(ps_dd, _, dd_cut, _, dd_w) => debug_assert(!dd_cut && dd_w.visited < 30 && ps_dd.length() == 1 && ps_dd[0] == f_nested, "overlapping pinned subdir + unwatched ancestor deduplicates targets")
+      _ => panic("expected UsedWalked for overlapping pinned subdir + ancestor")
+    }
+
+    // (2d) P1: walked.left=true with w_cut=false (enough_named early stop) propagates left=true / more=true without empty_ranked fallback.
+    for i in 0..<4 {
+      let _ = station_sys::write_file_atomic(unw_child + "/top2moretok_" + i.to_string() + ".txt", "x\n".to_bytes())
+    }
+    let _ = station_sys::write_file_atomic(unw_child + "/grand/top2moretok_deep.txt", "x\n".to_bytes())
+    match file_search_try_sidecar(gen1, "", [unw_child], ["top2moretok"], 1, false, fn(_p : String) { true }, fn() { 5000L }, fn() { 1000L }, stop, live_ready_override=None, protect=[data]) {
+      FileSidecarTry::UsedWalked(mp, ml, mc, _, _) => debug_assert(ml && !mc && mp.length() >= 2, "enough_named propagates left=true with cut=false")
+      _ => panic("expected UsedWalked with left=true and cut=false on enough_named")
+    }
+    let (rm_1, sm_1) = match search_files_group_with(data, Some(home), cfg_pin, pin_viewer, ["top2moretok"], 1, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    let more_flag = match rm_1 { Some(j) => match base_codec::json_get(j, "more") { Some(base_codec::Json::Bool(true)) => true; _ => false }; None => false }
+    debug_assert(sm_1.sidecar_used && !sm_1.cut && sm_1.sidecar_fallback == "" && more_flag, "single-road UsedWalked with left=true, cut=false keeps more=true without empty_ranked fallback")
+
+    // (4a) unwatched_overflow=true -> honest FellBack("empty_incomplete") + full fallback.
+    GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([], overflow=true)
+    let (ro1, so1) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["top2overflowmissing"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(!so1.sidecar_used && so1.sidecar_fallback == "empty_incomplete" && file_search_group_hit_count(ro1) == 0, "unwatched_overflow falls back honestly")
+
+    // (4b) unwatched_ready=false -> honest FellBack("empty_incomplete").
+    GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([], ready=false)
+    let (_, so2) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["top2unready"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(!so2.sidecar_used && so2.sidecar_fallback == "empty_incomplete", "unwatched_ready=false falls back honestly")
+
+    // (4c) meta.capped=1 only (no watch/unwatched overflow, unwatched_ready=true) -> honest Used([], left=true, cut=true, source_incomplete=true), no depth-0 walk fallback.
+    GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([unw, unw_sib])
+    let db_m = match builders_search::open_file_sidecar_writer(gen1) { Ok(d) => d; Err(e) => panic(e) }
+    let _ = db_m.exec("INSERT OR REPLACE INTO meta(key, value) VALUES ('capped', '1')")
+    db_m.close()
+    match file_search_try_sidecar(gen1, home, [], ["top2metacapped"], 5, true, fn(_p : String) { true }, fn() { 5000L }, fn() { 1000L }, stop, live_ready_override=None, protect=[data]) {
+      FileSidecarTry::Used(ps, ml, mc, m_inc) => debug_assert(ps.length() == 0 && ml && mc && m_inc, "meta.capped=1 only returns Used([], left=true, cut=true, source_incomplete=true)")
+      _ => panic("expected Used([], true, true, true) for meta.capped=1 only")
+    }
+    let (rm1, sm1) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["top2metacapped"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(sm1.sidecar_used && sm1.sidecar_fallback == "" && sm1.cut && !sm1.complete && sm1.visited == 0 && file_search_group_hit_count(rm1) == 0, "meta.capped=1 skips walk_fallback and empty_ranked honestly")
+    let gate_mc : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+    let pre_mc = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["top2metacapped"]), 5, stop, dl(), None, true, gate_mc, s_state, home_override=Some(home), use_spot_override=Some(false), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None)
+    let (rmp, _, smp) = file_search_finish_preflight(pre_mc, [], false, stop, dl(), fn() { clock_monotonic_us() / 1000L }, s_state)
+    debug_assert(smp.sidecar_used && smp.sidecar_fallback == "" && smp.cut && !smp.complete && !smp.from_cache && smp.visited == 0 && file_search_group_hit_count(rmp) == 0, "parallel meta.capped=1 skips walk_fallback and stays incomplete+uncached")
+    // meta.capped=1 with watch_overflow=true, unwatched_overflow=true, or unwatched_ready=false -> still FellBack("empty_incomplete").
+    GLOBAL_FILE_SIDECAR_LIVE.set(true, true, watch_capped=true)
+    GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([unw, unw_sib])
+    let (_, sm_wo) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["top2metacapped"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(!sm_wo.sidecar_used && sm_wo.sidecar_fallback == "empty_incomplete", "meta.capped=1 + watch_overflow=true still falls back honestly")
+    GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=true)
+    GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([], overflow=true)
+    let (_, sm_uo) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["top2metacapped"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(!sm_uo.sidecar_used && sm_uo.sidecar_fallback == "empty_incomplete", "meta.capped=1 + unwatched_overflow=true still falls back honestly")
+    GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([], ready=false)
+    let (_, sm_ur) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["top2metacapped"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(!sm_ur.sidecar_used && sm_ur.sidecar_fallback == "empty_incomplete", "meta.capped=1 + watch_capped=true + unwatched_ready=false still falls back honestly")
+    // watch_capped=false clears unwatched_ready=false (no unwatched dirs exist); meta.capped=1 only still skips depth-0 walk fallback.
+    GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=false)
+    match file_search_try_sidecar(gen1, home, [], ["top2metacapped"], 5, true, fn(_p : String) { true }, fn() { 5000L }, fn() { 1000L }, stop, live_ready_override=None, protect=[data]) {
+      FileSidecarTry::Used(ps, ml, mc, m_inc) => debug_assert(ps.length() == 0 && ml && mc && m_inc, "watch_capped=false + meta.capped=1 returns Used([], true, true, true)")
+      _ => panic("expected Used([], true, true, true) for watch_capped=false + meta.capped=1")
+    }
+    let (rm_nc, sm_nc) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["top2metacapped"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(sm_nc.sidecar_used && sm_nc.sidecar_fallback == "" && sm_nc.cut && !sm_nc.complete && !sm_nc.from_cache && sm_nc.visited == 0 && file_search_group_hit_count(rm_nc) == 0, "watch_capped=false + meta.capped=1 skips walk_fallback with visited=0")
+    let (rm_nc2, sm_nc2) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["top2metacapped"], 5, stop, dl(), s_state, again=true, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(sm_nc2.sidecar_used && sm_nc2.sidecar_fallback == "" && sm_nc2.cut && !sm_nc2.complete && !sm_nc2.from_cache && sm_nc2.visited == 0 && file_search_group_hit_count(rm_nc2) == 0, "watch_capped=false + meta.capped=1 second same-key query stays uncached")
+    // Atomic post-query recheck helper covers ready/overflow/unwatched states.
+    let mc_live = FileSidecarLiveState::new()
+    debug_assert(!mc_live.is_meta_cap_ok(), "is_meta_cap_ok rejects unready")
+    mc_live.set(true, false, watch_capped=false)
+    debug_assert(mc_live.is_meta_cap_ok(), "is_meta_cap_ok accepts ready uncapped")
+    mc_live.set(true, true, watch_capped=false)
+    debug_assert(!mc_live.is_meta_cap_ok(), "is_meta_cap_ok rejects watch_overflow")
+    mc_live.set(true, false, watch_capped=true)
+    debug_assert(!mc_live.is_meta_cap_ok(), "is_meta_cap_ok rejects watch_capped without unwatched_ready")
+    mc_live.set_unwatched([], overflow=true)
+    debug_assert(!mc_live.is_meta_cap_ok(), "is_meta_cap_ok rejects unwatched_overflow")
+    mc_live.set_unwatched([unw])
+    debug_assert(mc_live.is_meta_cap_ok(), "is_meta_cap_ok accepts watch_capped with ready unwatched")
+    GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=true)
+
+    // (4d) P2-5c: real note_unwatched when a new subdir is created under watched dir while watch_capped=true.
+    let db_um = match builders_search::open_file_sidecar_writer(gen1) { Ok(d) => d; Err(e) => panic(e) }
+    let _ = db_um.exec("INSERT OR REPLACE INTO meta(key, value) VALUES ('capped', '0')")
+    db_um.close()
+    GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([unw, unw_sib])
+    // UsedWalked([], true, true, false) from directed scan deadline still triggers empty_ranked when walk_left() > 0L.
+    let er_state = FileSearchState::new()
+    let er_asker = FileSearchAsker::{ workspace: "", home: true, scopes: ["write"], typist: None, again: true }
+    let mut saw_uw_er = false
+    for k in 1..<40 {
+      let nc = Mutex::new(0)
+      let step_now = fn() -> Int64 { let n = nc.lock(); nc.set(n + 1); nc.unlock(); if n >= k { 7000L } else { 1000L } }
+      let (_, s_er) = file_search_query(er_state, home, [data], [], false, ["top2nonexistentword"], er_asker, 5, stop, step_now, walk_ms=5000L, until_ms=None, world=Some(w), file_sidecar_db=gen1, file_sidecar_live_ready=None)
+      if !s_er.sidecar_used && s_er.sidecar_fallback == "empty_ranked" { saw_uw_er = true; break }
+    }
+    debug_assert(saw_uw_er, "UsedWalked([], true, true, false) preserves empty_ranked fallback")
+    let live_new_dir = watched_bulk + "/live_new_sub"
+    let live_new_file = live_new_dir + "/live_new.txt"
+    let _ = station_sys::mkdir_p(live_new_dir)
+    let _ = station_sys::write_file_atomic(live_new_file, "top2livesubtok\n".to_bytes())
+    let noted_ok = fst_wait_until(stop, 120, 40L, fn() {
+      let (arr, ov, rdy) = GLOBAL_FILE_SIDECAR_LIVE.unwatched_snapshot()
+      rdy && !ov && arr.to_array().contains(live_new_dir)
+    })
+    debug_assert(noted_ok, "dirty pass records newly capped subdir via note_unwatched")
+    clk_t2.with_lock(fn(c) { c.now_ms = 10000L })
+    GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
+    let live_ready_ok = fst_wait_until(stop, 120, 40L, fn() {
+      let (arr, ov, rdy) = GLOBAL_FILE_SIDECAR_LIVE.unwatched_snapshot()
+      rdy && !ov && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 && arr.to_array().contains(live_new_dir)
+    })
+    debug_assert(live_ready_ok, "pending pass clears overflow while keeping newly noted unwatched subdir")
+    let live_after_file = live_new_dir + "/after_dirty.txt"
+    let _ = station_sys::write_file_atomic(live_after_file, "top2afterdirtytok\n".to_bytes())
+    let (rl1, sl1) = match search_files_group_with(data, Some(home), cfg_text, viewer, ["top2afterdirtytok"], 5, stop, dl(), s_state, world=Some(w), file_sidecar_db=Some(gen1), file_sidecar_live_ready=None) {
+      Ok(x) => x; Err(e) => panic(e)
+    }
+    debug_assert(sl1.sidecar_used && !sl1.cut && fst_search_has(rl1, live_after_file), "newly noted unwatched subdir serves post-dirty files via directed scan")
+
+    host_runtime::cancel(stop)
+    let _ = done.recv()
+  })
+  let (after_exit, after_ov, after_rdy) = GLOBAL_FILE_SIDECAR_LIVE.unwatched_snapshot()
+  debug_assert(!after_rdy && !after_ov && after_exit.length() == 0, "worker exit clears unwatched snapshot")
+
+  // (5) P1-2: symlink replacement of unwatched dir must NOT escape restricted viewer's pinned root.
+  let sec_root = fst_mkdir_root(w, "top2_sec")
+  let sec_data = sec_root + "/data"
+  let sec_pub = sec_root + "/pub"
+  let sec_out = sec_root + "/outside"
+  let _ = station_sys::mkdir_p(sec_data)
+  let _ = station_sys::mkdir_p(sec_pub + "/unw")
+  let _ = station_sys::mkdir_p(sec_out)
+  let _ = station_sys::write_file_atomic(sec_out + "/secret.txt", "escape_secret_tok\n".to_bytes())
+  let sec_db = builders_search::file_sidecar_gen_path(sec_data, 1L)
+  let _ = file_sidecar_build_once(w, sec_db, [sec_pub], [sec_data], host_runtime::CancelToken::new(), fn() { false }, yield_on_slice=false, check_disk=false)
+  let _ = fs::remove_dir(w, sec_pub + "/unw")
+  let _ = station_sys::symlink(sec_out, sec_pub + "/unw")
+  GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=true)
+  GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([sec_pub + "/unw"])
+  let sec_cfg = Some(base_codec::json_stringify(base_codec::json_obj([("drive", base_codec::json_obj([("workspaces", base_codec::json_obj([("ws", base_codec::json_arr([base_codec::json_str(sec_pub)]))]))]))])))
+  let sec_viewer = UpkeepViewer::{ workspace: "ws", home: false, scopes: ImmArray::from_array(["read"]), email: "lin@example.com", lang: "en", manage: false }
+  let (rsec, ssec) = match search_files_group_with(sec_data, Some(sec_pub), sec_cfg, sec_viewer, ["escape_secret_tok"], 5, host_runtime::CancelToken::new(), dl(), FileSearchState::new(), world=Some(w), file_sidecar_db=Some(sec_db), file_sidecar_live_ready=None) {
+    Ok(x) => x; Err(e) => panic(e)
+  }
+  debug_assert(ssec.sidecar_used && file_search_group_hit_count(rsec) == 0 && !fst_search_has(rsec, sec_out + "/secret.txt"), "symlink-replaced unwatched dir blocked by confined resolve")
+  GLOBAL_FILE_SIDECAR_LIVE.set(false, false)
+  fst_rm_tree(w, sec_root)
+
+  // (6) P1-1 + P2-5d: mid-pass inotify drain catches write to watched home during capped_fallback; aborted refresh keeps unwatched_ready=false.
+  let p1_root = fst_mkdir_root(w, "top2_p11")
+  let p1_data = p1_root + "/data"
+  let p1_home = p1_root + "/home"
+  let _ = station_sys::mkdir_p(p1_data)
+  for i in 0..<70 { let _ = station_sys::mkdir_p(p1_home + "/u_" + i.to_string()) }
+  let p1_db = builders_search::file_sidecar_gen_path(p1_data, 1L)
+  let _ = file_sidecar_build_once(w, p1_db, [p1_home], [p1_data], host_runtime::CancelToken::new(), fn() { false }, yield_on_slice=false, check_disk=false)
+  let ws_p1 = FileSidecarWatchSet::open(max_override=2)
+  let _ = ws_p1.ensure(p1_data, is_data=true)
+  let _ = ws_p1.ensure(p1_home)
+  ws_p1.capped = true
+  let mid_done = Mutex::new(false)
+  let mid_file = p1_home + "/mid.txt"
+  let uw_p1 : Array[String] = []
+  let p1_res = file_sidecar_refresh_dirs(
+    w, p1_db, [p1_home], [p1_data], host_runtime::CancelToken::new(),
+    fn() -> Bool {
+      let did = mid_done.lock()
+      if !did { mid_done.set(true); let _ = station_sys::write_file_atomic(mid_file, "top2midtok\n".to_bytes()) }
+      mid_done.unlock()
+      false
+    },
+    ws=Some(ws_p1), check_file_meta=false, check_unwatched_meta=true, unwatched_out=Some(uw_p1),
+  )
+  match p1_res {
+    Ok((rs_p1, _, _, _)) => {
+      debug_assert(!rs_p1.aborted && rs_p1.dirs_checked >= 71, "P1-1 refresh completed all dirs")
+      match builders_search::query_file_sidecar(p1_db, ["top2midtok"], [p1_home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
+        builders_search::FileSidecarLookup::Hits(ps, _, _, _) => debug_assert(ps.contains(mid_file), "P1-1 mid-pass inotify drain indexed watched home/mid.txt")
+        builders_search::FileSidecarLookup::Fallback(r) => panic("P1-1 query fallback: " + r)
+      }
+    }
+    Err(e) => panic("P1-1 refresh failed: " + e)
+  }
+  let ab_stop = host_runtime::CancelToken::new()
+  let ab_uw : Array[String] = []
+  GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=true)
+  GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([], ready=false)
+  match file_sidecar_refresh_dirs(w, p1_db, [p1_home], [p1_data], ab_stop, fn() -> Bool { host_runtime::cancel(ab_stop); true }, ws=Some(ws_p1), check_file_meta=false, check_unwatched_meta=true, unwatched_out=Some(ab_uw)) {
+    Ok((rs_ab, _, _, _)) => {
+      debug_assert(rs_ab.aborted, "aborted refresh reports aborted=true")
+      let (_, _, ab_rdy) = GLOBAL_FILE_SIDECAR_LIVE.unwatched_snapshot()
+      debug_assert(!ab_rdy, "aborted refresh never marks unwatched_ready=true")
+    }
+    Err(e) => panic("aborted refresh failed: " + e)
+  }
+  ws_p1.close()
+  GLOBAL_FILE_SIDECAR_LIVE.set(false, false)
+  fst_rm_tree(w, p1_root)
+  fst_rm_tree(w, root)
+}
+
+test "file_sidecar Top2 R3 mid-pass config rewrite, recent_dirs append, cross-page drain, and worker early_stop" (w : World) {
+  if station_sys::os_name() != "linux" { return }
+  station_sys::set_world(w)
+  // (1) P1-1 + P1-2: mid-capped_fallback config.json rewrite does not set overflow, and open-for-append file created mid-pass refreshes via 30s recent_dirs.
+  let root = fst_mkdir_root(w, "top2_r3")
+  let data = root + "/data"
+  let home = root + "/home"
+  let _ = station_sys::mkdir_p(data)
+  for i in 0..<70 { let _ = station_sys::mkdir_p(home + "/d_" + i.to_string()) }
+  fst_write_cfg(data, [home])
+  let db_p = builders_search::file_sidecar_gen_path(data, 1L)
+  let _ = file_sidecar_build_once(w, db_p, [home], [data], host_runtime::CancelToken::new(), fn() { false }, yield_on_slice=false, check_disk=false)
+  let _ = station_sys::write_file_atomic(builders_search::file_sidecar_current_pointer(data), (builders_search::file_sidecar_gen_name(1L) + "\n").to_bytes())
+  let cfg_text = match station_sys::read_file_strict(data + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("read config.json failed") }
+  let clk : Mutex[FstInjectCell] = Mutex::new(FstInjectCell::{ calls: 0, now_ms: 1000L, fail: false })
+  let mid_armed = Mutex::new(false)
+  let mid_log = home + "/mid_append.log"
+  let pass_ch : Channel[String] = Channel::new(16)
+  let wait_pass = fn(stop_tok : host_runtime::CancelToken, prefix : String) -> Unit {
+    let end_ms = clock_monotonic_us() / 1000L + 5000L
+    while true {
+      if host_runtime::cancelled(stop_tok) || clock_monotonic_us() / 1000L >= end_ms { panic("timeout waiting for pass=" + prefix) }
+      match pass_ch.recv_timeout(100L) {
+        Ok(Some(tag)) => if tag.starts_with(prefix) { return }
+        _ => ()
+      }
+    }
+  }
+  let stop = host_runtime::CancelToken::new()
+  let done : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_file_sidecar_worker(
+        w, data, stop, home_override=Some(home), max_watches_override=2,
+        now_ms_fn=fn() { clk.with_lock(fn(c) { c.now_ms }) },
+        active_search=fn() -> Bool {
+          let arm = mid_armed.lock()
+          if arm {
+            mid_armed.set(false)
+            let _ = station_sys::write_file_atomic(data + "/config.json", cfg_text.to_bytes())
+            let _ = station_sys::write_file_atomic(mid_log, "top2r3init\n".to_bytes())
+          }
+          mid_armed.unlock()
+          false
+        },
+        on_pass_done=Some(fn(kind : String, chg : Bool, ts_ms : Int64) -> Unit {
+          let _ = pass_ch.send(kind + ":" + (if chg { "1" } else { "0" }) + "@" + ts_ms.to_string())
+        }),
+      )
+      let _ = done.send(true)
+    })
+    let ready = fst_wait_until(stop, 120, 40L, fn() {
+      let (_, ov, rdy) = GLOBAL_FILE_SIDECAR_LIVE.unwatched_snapshot()
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 && GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().1 && rdy && !ov
+    })
+    debug_assert(ready, "R3 worker ready with watch_capped=true")
+
+    mid_armed.set(true)
+    clk.with_lock(fn(c) { c.now_ms = 35000L })
+    GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
+    wait_pass(stop, "capped_fallback:")
+    let (_, ov_after, rdy_after) = GLOBAL_FILE_SIDECAR_LIVE.unwatched_snapshot()
+    debug_assert(!GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 && rdy_after && !ov_after, "P1-1 mid-pass config.json rewrite keeps watch_overflow=false and snapshot ready")
+    match builders_search::query_file_sidecar(db_p, ["top2r3init"], [home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
+      builders_search::FileSidecarLookup::Hits(ps, _, _, _) => debug_assert(ps.contains(mid_log), "P1-1/P1-2 mid-pass file indexed immediately")
+      builders_search::FileSidecarLookup::Fallback(r) => panic("P1-1 query fallback: " + r)
+    }
+
+    // Reopen same file for append, advance clock > 30s -> recent_dirs sweep must catch appended token.
+    let afd = unsafe { fs_r4_open(mid_log.as_cstr(), FS_R4_O_WRONLY_APPEND, 0) }
+    let _ = mid_log.length()
+    debug_assert(afd >= 0, "reopen mid_log for append")
+    let tail = "top2r3tailneedle\n".to_bytes()
+    let wn = unsafe { fs_r4_write(afd, bytes_data_ptr(tail), tail.length()) }
+    let _ = tail.length()
+    debug_assert(wn == tail.length(), "append tail needle to open fd")
+    clk.with_lock(fn(c) { c.now_ms = 70000L })
+    GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
+    wait_pass(stop, "recent:1")
+    let _ = unsafe { fs_r4_close(afd) }
+    match builders_search::query_file_sidecar(db_p, ["top2r3tailneedle"], [home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
+      builders_search::FileSidecarLookup::Hits(ps, _, _, _) => debug_assert(ps.contains(mid_log), "P1-2 recent_dirs 30s sweep catches appended token")
+      builders_search::FileSidecarLookup::Fallback(r) => panic("P1-2 query fallback: " + r)
+    }
+
+    host_runtime::cancel(stop)
+    let _ = done.recv()
+  })
+  GLOBAL_FILE_SIDECAR_LIVE.set(false, false)
+  fst_rm_tree(w, root)
+
+  // (2) P2-1 + cross-page (>256 dirs): 265 empty dirs, create capped subdir during page-1 active_search -> noted immediately & searchable.
+  let xp_root = fst_mkdir_root(w, "top2_xp")
+  let xp_data = xp_root + "/data"
+  let xp_home = xp_root + "/home"
+  let _ = station_sys::mkdir_p(xp_data)
+  for i in 0..<265 { let _ = station_sys::mkdir_p(xp_home + "/e_" + i.to_string()) }
+  let xp_db = builders_search::file_sidecar_gen_path(xp_data, 1L)
+  let _ = file_sidecar_build_once(w, xp_db, [xp_home], [xp_data], host_runtime::CancelToken::new(), fn() { false }, yield_on_slice=false, check_disk=false)
+  let ws_xp = FileSidecarWatchSet::open(max_override=2)
+  let _ = ws_xp.ensure(xp_data, is_data=true)
+  let _ = ws_xp.ensure(xp_home + "/e_200")
+  ws_xp.capped = true
+  GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=true)
+  GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([], ready=true)
+  let xp_armed = Mutex::new(true)
+  let xp_sub = xp_home + "/e_200/p21_sub"
+  let xp_file = xp_sub + "/p21_tok.txt"
+  let xp_uw : Array[String] = []
+  match file_sidecar_refresh_dirs(
+    w, xp_db, [xp_home], [xp_data], host_runtime::CancelToken::new(),
+    fn() -> Bool {
+      let go = xp_armed.lock()
+      if go { xp_armed.set(false); let _ = station_sys::mkdir_p(xp_sub); let _ = station_sys::write_file_atomic(xp_file, "top2p21tok\n".to_bytes()) }
+      xp_armed.unlock()
+      false
+    },
+    ws=Some(ws_xp), check_file_meta=false, check_unwatched_meta=true, unwatched_out=Some(xp_uw),
+  ) {
+    Ok((rs_xp, _, _, _)) => debug_assert(rs_xp.dirs_checked >= 266 && !rs_xp.aborted, "cross-page refresh checked >=266 dirs")
+    Err(e) => panic("cross-page refresh failed: " + e)
+  }
+  let (xp_snap, xp_ov, xp_rdy) = GLOBAL_FILE_SIDECAR_LIVE.unwatched_snapshot()
+  debug_assert(xp_rdy && !xp_ov && xp_snap.to_array().contains(xp_sub), "P2-1 cross-page drain notes newly capped subdir immediately")
+  match file_search_try_sidecar(xp_db, xp_home, [], ["top2p21tok"], 5, true, fn(_p : String) { true }, fn() { 5000L }, fn() { 1000L }, host_runtime::CancelToken::new(), protect=[xp_data]) {
+    FileSidecarTry::UsedWalked(ps, _, cut, _, _) => debug_assert(!cut && ps.contains(xp_file), "P2-1 subdir file found via directed scan")
+    FileSidecarTry::Used(ps, _, cut, _) => debug_assert(!cut && ps.contains(xp_file), "P2-1 subdir file found via sidecar")
+    FileSidecarTry::FellBack(r) => panic("P2-1 unexpected fallback: " + r)
+  }
+  ws_xp.close()
+  GLOBAL_FILE_SIDECAR_LIVE.set(false, false)
+  fst_rm_tree(w, xp_root)
+
+  // (3) Real worker early_stop (>30% of >=100 files deleted) must NOT publish partial snapshot as unwatched_ready=true.
+  let es_root = fst_mkdir_root(w, "top2_es")
+  let es_data = es_root + "/data"
+  let es_home = es_root + "/home"
+  let es_bulk = es_home + "/bulk"
+  let _ = station_sys::mkdir_p(es_data)
+  let _ = station_sys::mkdir_p(es_bulk)
+  for i in 0..<110 { let _ = station_sys::write_file_atomic(es_bulk + "/f_" + i.to_string() + ".txt", "esbulk\n".to_bytes()) }
+  for i in 0..<5 { let _ = station_sys::mkdir_p(es_home + "/sd_" + i.to_string()) }
+  fst_write_cfg(es_data, [es_home])
+  let es_db = builders_search::file_sidecar_gen_path(es_data, 1L)
+  let _ = file_sidecar_build_once(w, es_db, [es_home], [es_data], host_runtime::CancelToken::new(), fn() { false }, yield_on_slice=false, check_disk=false)
+  let _ = station_sys::write_file_atomic(builders_search::file_sidecar_current_pointer(es_data), (builders_search::file_sidecar_gen_name(1L) + "\n").to_bytes())
+  let es_clk : Mutex[FstInjectCell] = Mutex::new(FstInjectCell::{ calls: 0, now_ms: 1000L, fail: false })
+  let es_stop = host_runtime::CancelToken::new()
+  let es_done : Channel[Bool] = Channel::new(1)
+  let es_pass : Channel[Bool] = Channel::new(4)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_file_sidecar_worker(
+        w, es_data, es_stop, home_override=Some(es_home), max_watches_override=2,
+        now_ms_fn=fn() { es_clk.with_lock(fn(c) { c.now_ms }) },
+        on_pass_done=Some(fn(kind : String, _chg : Bool, _ts : Int64) -> Unit {
+          if kind == "capped_fallback" {
+            let (_, _, rdy_now) = GLOBAL_FILE_SIDECAR_LIVE.unwatched_snapshot()
+            let _ = es_pass.send(rdy_now)
+          }
+        }),
+      )
+      let _ = es_done.send(true)
+    })
+    let es_rdy = fst_wait_until(es_stop, 120, 40L, fn() {
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().0 && GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().1
+    })
+    debug_assert(es_rdy, "early_stop worker ready with watch_capped=true")
+    for i in 0..<100 { let _ = station_sys::unlink(es_bulk + "/f_" + i.to_string() + ".txt") }
+    GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([], ready=false)
+    es_clk.with_lock(fn(c) { c.now_ms = 35000L })
+    GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
+    match es_pass.recv_timeout(5000L) {
+      Ok(Some(rdy_after_es)) => debug_assert(!rdy_after_es, "real worker early_stop never marks partial snapshot ready")
+      _ => panic("timeout waiting for early_stop capped_fallback")
+    }
+    host_runtime::cancel(es_stop)
+    let _ = es_done.recv()
+  })
+  GLOBAL_FILE_SIDECAR_LIVE.set(false, false)
+  fst_rm_tree(w, es_root)
 }

@@ -93,25 +93,10 @@ fn insert_station_notice(db : sql_db::Db, key : String, said : String, notice : 
   })
 }
 
-// Whether another account alone, picked for `key`, is the choice of its first one: it had no turn, and no process of it
-// opened but one started ahead of its first message, so there is no conversation to say it in (hub.ts `notifyMoved`).
-fn first_account_pick(db : sql_db::Db, key : String) -> Bool {
-  match db.first(
-    "SELECT 1 FROM sessions s WHERE s.key=?1 AND COALESCE(s.profile_pinned,0)=0 AND COALESCE(s.cwd,'')='' AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_key=s.key) AND (COALESCE(s.runtime_session_id,'')<>'' OR NOT EXISTS (SELECT 1 FROM runtime_sessions r WHERE r.session_key=s.key))",
-    [base_codec::json_str(key)],
-  ) {
-    Ok(Some(_)) => true
-    _ => false
-  }
-}
-
-// `asked`: a person chose it, which is always said, and by a code of its own: every chat shows that one, none another
-// account taken for them.
-fn post_account_switch_notice(w : Option[World], db : sql_db::Db, data : String, key : String, from_label : String, to_label : String, now_ms : Int64, asked~ : Bool = false) -> Unit {
-  if !asked && first_account_pick(db, key) { return }
-  let lang = failover_words(w, data)
-  let words_key = if asked { "station.notice.accountChosen" } else { "station.notice.runAccountChanged" }
-  let said = lang.tr(words_key, [("was", from_label), ("now", to_label)])
+// The account a person chose for `key`, said in its chat. One the station took for it by itself is said nowhere: the work goes on as it was.
+fn post_account_chosen_notice(w : Option[World], db : sql_db::Db, data : String, key : String, from_label : String, to_label : String, now_ms : Int64) -> Unit {
+  let words_key = "station.notice.accountChosen"
+  let said = failover_words(w, data).tr(words_key, [("was", from_label), ("now", to_label)])
   let code = station_ops::notice_code(
     words_key,
     args=[("was", base_codec::json_str(from_label)), ("now", base_codec::json_str(to_label))],
@@ -132,10 +117,7 @@ fn post_run_switch_notice(
   to_label : String,
   now_ms : Int64,
 ) -> Unit {
-  if from_rt == to_rt {
-    post_account_switch_notice(w, db, data, key, from_label, to_label, now_ms)
-    return
-  }
+  if from_rt == to_rt { return }
   let was = runtime_title_of(from_rt)
   let now = runtime_title_of(to_rt)
   let lang = failover_words(w, data)

@@ -7,7 +7,10 @@ import "base_codec"
 import "host_upkeep"
 import "readops_chats"
 import "sql_db"
+import "station_common"
 import "station_jobs"
+
+let HANDOFF_FAIL_COOLDOWN_MS : Int64 = 30000L
 
 struct HandoffParkedRun {
   token : Int64
@@ -46,11 +49,115 @@ fn ActiveJobsSummary::to_json(self : ActiveJobsSummary) -> base_codec::Json {
   ])
 }
 
+fn ActiveJobsSummary::log_summary(self : ActiveJobsSummary) -> String {
+  "active_jobs=" + self.total().to_string() +
+  "(running=" + self.running_jobs.to_string() +
+  ",ports=" + self.port_services.to_string() +
+  ",sched=" + self.running_schedules.to_string() +
+  ",paused=" + self.paused_schedules.to_string() + ")"
+}
+
 struct HandoffAutoDecision {
   allowed : Bool
   primary : String
   active_jobs : Option[ActiveJobsSummary]
   query_error : String
+  cooldown_prior : String
+}
+
+/// Normalizes an arbitrary failure reason or error string into a bounded finite prior-reason code
+/// for handoff cooldown diagnostics so raw error text, secrets, or personal data never enter cooldown state.
+fn handoff_normalize_cooldown_reason(raw : String) -> String {
+  match raw {
+    "" => "unknown"
+    "target_unreachable" => "target_unreachable"
+    "no_target" => "no_target"
+    "route_conflict" => "route_conflict"
+    "active_jobs" => "active_jobs"
+    "query_error" => "query_error"
+    "single_station" => "single_station"
+    "non_routed" => "non_routed"
+    "pinned" => "pinned"
+    "profile_list" => "profile_list"
+    "in_link_room" => "in_link_room"
+    "no_pool" => "no_pool"
+    "failed" => "failed"
+    "unknown" => "unknown"
+    _ => {
+      let lower = station_common::ascii_lower(raw)
+      if lower.starts_with("active_jobs") { return "active_jobs" }
+      if lower.starts_with("query_error") { return "query_error" }
+      if lower.contains("conflict") || lower.contains("already in progress") || lower.contains("in flight") || lower.contains("route changed") || lower.contains("no longer owns the hub connector thread") { return "route_conflict" }
+      if lower.contains("unreachable") || lower.contains("describe failed") || lower.contains("timed out") || lower.contains("uncertain") || lower.contains("cancelled") || lower.contains("not an online eligible station") { return "target_unreachable" }
+      if lower.contains("stays on the station") { return "single_station" }
+      if lower.contains("no eligible peer") || lower.contains("no usable") || lower.contains("no_target") { return "no_target" }
+      if lower.contains("not a cross-station") { return "non_routed" }
+      if lower.contains("pool unavailable") || lower.contains("mesh plane unavailable") { return "no_pool" }
+      if lower.contains("pinned") { return "pinned" }
+      if lower.contains("profile list") { return "profile_list" }
+      if lower.contains("live room") { return "in_link_room" }
+      "failed"
+    }
+  }
+}
+
+/// Records a monotonic cooldown timestamp and normalized finite prior-reason code for `key`.
+fn handoff_record_cooldown(owner : TurnOwner, key : String, reason : String, now_mono_ms~ : Int64 = -1L) -> Unit {
+  let at = if now_mono_ms >= 0L { now_mono_ms } else { owner.mono_ms() }
+  owner.failover.handoff_failed_at.set(key, at)
+  owner.failover.handoff_failed_reason.set(key, handoff_normalize_cooldown_reason(reason))
+}
+
+/// Clears both the cooldown timestamp and its paired prior-reason code for `key`.
+fn handoff_clear_cooldown(owner : TurnOwner, key : String) -> Unit {
+  let _ = owner.failover.handoff_failed_at.remove(key)
+  let _ = owner.failover.handoff_failed_reason.remove(key)
+}
+
+/// Returns the bounded finite prior-reason code recorded for `key`'s active cooldown, or `"unknown"`.
+fn handoff_cooldown_prior(owner : TurnOwner, key : String) -> String {
+  match owner.failover.handoff_failed_reason.get(key) {
+    Some(r) if r != "" => handoff_normalize_cooldown_reason(r)
+    _ => "unknown"
+  }
+}
+
+/// Formats a refusal log `err` field from a `HandoffAutoDecision`, keeping `dec.primary` unchanged
+/// while attaching `cooldown(prior=...)` for cooldowns and concurrent `active_jobs` when present.
+fn handoff_decision_log_err(dec : HandoffAutoDecision, fallback : String) -> String {
+  let base = if dec.primary == "cooldown" {
+    let prior = if dec.cooldown_prior != "" {
+      handoff_normalize_cooldown_reason(dec.cooldown_prior)
+    } else {
+      "unknown"
+    }
+    "cooldown(prior=" + prior + ")"
+  } else if dec.primary != "" {
+    dec.primary
+  } else {
+    fallback
+  }
+  match dec.active_jobs {
+    Some(sum) if sum.has_any() => base + " " + sum.log_summary()
+    _ if dec.primary != "query_error" && dec.query_error != "" => base + " active_jobs=query_error"
+    _ => base
+  }
+}
+
+/// Populates `active_jobs` (or preserves `query_error` on SQL failure) for a non-allowed decision
+/// without overriding its primary refusal reason.
+fn handoff_decision_with_active_jobs(
+  db : sql_db::Db,
+  key : String,
+  primary : String,
+  cooldown_prior : String,
+  jobs~ : Option[station_jobs::JobManager] = None,
+) -> HandoffAutoDecision {
+  match session_active_jobs_summary(db, key, jobs=jobs) {
+    Ok(sum) if sum.has_any() => HandoffAutoDecision::{ allowed: false, primary, active_jobs: Some(sum), query_error: "", cooldown_prior }
+    Ok(_) => HandoffAutoDecision::{ allowed: false, primary, active_jobs: None, query_error: "", cooldown_prior }
+    Err(e) => HandoffAutoDecision::{ allowed: false, primary, active_jobs: None, query_error: e, cooldown_prior }
+  }
 }
 
 /// Deterministic actor-side query of active managed jobs, watches, port-bound exited services,
@@ -230,25 +337,25 @@ fn handoff_auto_decision(
   inspect_jobs_always~ : Bool = false,
 ) -> HandoffAutoDecision {
   let eff_key = if key != "" { key } else { text_column(row, "key") }
-  let with_jobs = fn(primary : String) -> HandoffAutoDecision {
+  let with_jobs = fn(primary : String, cooldown_prior : String) -> HandoffAutoDecision {
     if !inspect_jobs_always {
-      return HandoffAutoDecision::{ allowed: false, primary, active_jobs: None, query_error: "" }
+      return HandoffAutoDecision::{ allowed: false, primary, active_jobs: None, query_error: "", cooldown_prior }
     }
-    match session_active_jobs_summary(db, eff_key, jobs=jobs) {
-      Ok(sum) if sum.has_any() => HandoffAutoDecision::{ allowed: false, primary, active_jobs: Some(sum), query_error: "" }
-      _ => HandoffAutoDecision::{ allowed: false, primary, active_jobs: None, query_error: "" }
-    }
+    handoff_decision_with_active_jobs(db, eff_key, primary, cooldown_prior, jobs=jobs)
   }
   // (one in a monoid.link room would be out of it there: only its person moves it)
-  if owner.link.inside(eff_key) { return with_jobs("in_link_room") }
+  if owner.link.inside(eff_key) { return with_jobs("in_link_room", "") }
   // (what memory alone tells first: the store is asked only of a session nothing else keeps here)
-  if owner.failover.handoff_pool.is_none() { return with_jobs("no_pool") }
-  if pinned { return with_jobs("pinned") }
-  if parse_session_profiles(row).length() > 0 { return with_jobs("profile_list") }
-  if check_cooldown && handoff_in_cooldown(owner, eff_key, now_ms) { return with_jobs("cooldown") }
+  if owner.failover.handoff_pool.is_none() { return with_jobs("no_pool", "") }
+  if pinned { return with_jobs("pinned", "") }
+  if parse_session_profiles(row).length() > 0 { return with_jobs("profile_list", "") }
+  let _ = now_ms
+  if check_cooldown && handoff_in_cooldown(owner, eff_key, owner.mono_ms()) {
+    return with_jobs("cooldown", handoff_cooldown_prior(owner, eff_key))
+  }
   match session_active_jobs_summary(db, eff_key, jobs=jobs) {
-    Err(e) => return HandoffAutoDecision::{ allowed: false, primary: "query_error", active_jobs: None, query_error: e }
-    Ok(sum) if sum.has_any() => return HandoffAutoDecision::{ allowed: false, primary: "active_jobs", active_jobs: Some(sum), query_error: "" }
+    Err(e) => return HandoffAutoDecision::{ allowed: false, primary: "query_error", active_jobs: None, query_error: e, cooldown_prior: "" }
+    Ok(sum) if sum.has_any() => return HandoffAutoDecision::{ allowed: false, primary: "active_jobs", active_jobs: Some(sum), query_error: "", cooldown_prior: "" }
     Ok(_) => ()
   }
   let conn = text_column(row, "connect")
@@ -270,17 +377,17 @@ fn handoff_auto_decision(
   }
   if handoff_connect_is_routed(owner.data, conn, ws=ws, here=owner.failover.handoff_here, has_hub_connectors=has_hub, surface=surf) {
     if handoff_connect_pinned_here(owner.data, ws, owner.failover.handoff_here, conn) {
-      return HandoffAutoDecision::{ allowed: false, primary: "single_station", active_jobs: None, query_error: "" }
+      return HandoffAutoDecision::{ allowed: false, primary: "single_station", active_jobs: None, query_error: "", cooldown_prior: "" }
     }
-    return HandoffAutoDecision::{ allowed: true, primary: "", active_jobs: None, query_error: "" }
+    return HandoffAutoDecision::{ allowed: true, primary: "", active_jobs: None, query_error: "", cooldown_prior: "" }
   }
   if session_is_native_connect(row) {
     if session_stations_allow_auto(session_stations_read(db, eff_key)) {
-      return HandoffAutoDecision::{ allowed: true, primary: "", active_jobs: None, query_error: "" }
+      return HandoffAutoDecision::{ allowed: true, primary: "", active_jobs: None, query_error: "", cooldown_prior: "" }
     }
-    return HandoffAutoDecision::{ allowed: false, primary: "single_station", active_jobs: None, query_error: "" }
+    return HandoffAutoDecision::{ allowed: false, primary: "single_station", active_jobs: None, query_error: "", cooldown_prior: "" }
   }
-  HandoffAutoDecision::{ allowed: false, primary: "non_routed", active_jobs: None, query_error: "" }
+  HandoffAutoDecision::{ allowed: false, primary: "non_routed", active_jobs: None, query_error: "", cooldown_prior: "" }
 }
 
 /// Whether session `row` may be handed to another station by itself (spent subscriptions): a pool to do it, not pinned
@@ -290,13 +397,13 @@ fn handoff_session_eligible(db : sql_db::Db, owner : TurnOwner, row : Map[String
   handoff_auto_decision(db, owner, row, text_column(row, "key"), pinned, 0L, check_cooldown=false).allowed
 }
 
-/// Whether a handoff of session `key` failed in the last 30 s. A mark from a clock since set back is let go, never
-/// kept the longer for it.
-fn handoff_in_cooldown(owner : TurnOwner, key : String, now_ms : Int64) -> Bool {
+/// Whether a handoff of session `key` failed in the last 30 s of monotonic time (`owner.mono_ms()`).
+/// Expired or invalid marks (and their paired prior-reason code) are cleared.
+fn handoff_in_cooldown(owner : TurnOwner, key : String, now_mono_ms : Int64) -> Bool {
   match owner.failover.handoff_failed_at.get(key) {
-    Some(at) if now_ms >= at && now_ms - at < 30000L => true
-    Some(_) => { let _ = owner.failover.handoff_failed_at.remove(key); false }
-    None => false
+    Some(at) if now_mono_ms >= at && now_mono_ms - at < HANDOFF_FAIL_COOLDOWN_MS => true
+    Some(_) => { handoff_clear_cooldown(owner, key); false }
+    None => { let _ = owner.failover.handoff_failed_reason.remove(key); false }
   }
 }
 
@@ -404,6 +511,7 @@ fn rate_limit_handoff_failed_settle(
   retain_in_flight : Bool,
   error_msg : String,
   now_ms : Int64,
+  prior_reason~ : String = "",
 ) -> Bool {
   if stopped {
     stopped_turn_settled(w, engine, db, data, key, turn, now_ms)
@@ -411,7 +519,7 @@ fn rate_limit_handoff_failed_settle(
   }
   if !subscription_only || retain_in_flight { return false }
   // (no station had one free: none is asked again for a while, `handoff_in_cooldown`)
-  owner.failover.handoff_failed_at.set(key, now_ms)
+  handoff_record_cooldown(owner, key, prior_reason)
   match parked {
     Some(p) => rate_limit_paid_fallback(Some(w), Some(s), engine, db, owner, key, p.run, p.leaving_id, error_msg, now_ms, p.on_start)
     None => false
@@ -452,17 +560,16 @@ fn auth_paid_fallback(
   }
   if tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return false }
   let select_tried = select_tried_with_restricted_siblings(w_opt, db, owner, tried, failed_profile=run.profile)
-  let next = match select_profile_at(w_opt, db, owner, rt, model, ws, listed, select_tried, true, now_ms, only_paid=false, speed=kept_speed(row), refused=refused_for(owner, key, now_ms)) {
+  let next = match select_profile_at(w_opt, db, owner, rt, model, ws, listed, select_tried, true, now_ms, only_paid=false, speed=kept_speed(row), effort=text_column(row, "effort"), refused=refused_for(owner, key, now_ms)) {
     Ok(p) => p
     Err(_) => return false
   }
   let had_read_back = owner.read_back.get(key).unwrap_or(false)
-  let (updated, _) = match commit_account_switch_tx(db, owner, key, run.profile, next.id, now_ms) {
-    Some(pair) => pair
+  let updated = match commit_account_switch_tx(db, owner, key, run.profile, next.id, now_ms) {
+    Some(row) => row
     None => return false
   }
-  let from_label = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(cfg) => profile_label_in_cfg(cfg, run.profile); Err(_) => run.profile }
-  let launch = PendingFailover::{ ..failover_launch(updated, run, tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH), unsupported_from: Some(from_label) }
+  let launch = failover_launch(updated, run, tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH)
   if begin_failover(w_opt, group_opt, engine, db, owner, key, launch, now_ms) {
     return true
   }
@@ -486,12 +593,13 @@ fn auth_handoff_failed_settle(
   subscription_only : Bool,
   retain_in_flight : Bool,
   now_ms : Int64,
+  prior_reason~ : String = "",
 ) -> Bool {
   if stopped {
     stopped_turn_settled(w, engine, db, data, key, turn, now_ms)
     return true
   }
-  if !retain_in_flight { owner.failover.handoff_failed_at.set(key, now_ms) }
+  if !retain_in_flight { handoff_record_cooldown(owner, key, prior_reason) }
   if !subscription_only || retain_in_flight { return false }
   match parked {
     Some(p) => auth_paid_fallback(Some(w), Some(s), engine, db, owner, key, p.run, p.tried, now_ms, p.on_start)

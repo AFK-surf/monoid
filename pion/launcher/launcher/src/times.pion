@@ -27,23 +27,44 @@ struct Times {
   stall_clean : Int64
 }
 
-fn duration(w : World, key : String, override : String, default_ms : Int64) -> Int64 {
-  let mut value = default_ms
-  for pair in env(w, "LAUNCHER_TIMES", "").split(",") {
+fn duration_in_str(raw : String, key : String) -> Option[Int64] {
+  let mut value : Option[Int64] = None
+  for pair in raw.split(",") {
     let kv = pair.split("=")
     if kv.length() == 2 && kv[0].trim() == key {
       let n = whole(kv[1].trim())
-      if n >= 0 { value = n.to_int64() }
+      if n >= 0 { value = Some(n.to_int64()) }
     }
-  }
-  if override != "" {
-    let n = whole(env(w, "LAUNCHER_" + override + "_MS", "").trim())
-    if n >= 0 { return n.to_int64() }
   }
   value
 }
 
+fn duration_opt(w : World, key : String, override : String) -> Option[Int64] {
+  if override != "" {
+    let n = whole(env(w, "LAUNCHER_" + override + "_MS", "").trim())
+    if n >= 0 { return Some(n.to_int64()) }
+  }
+  duration_in_str(env(w, "LAUNCHER_TIMES", ""), key)
+}
+
+fn duration(w : World, key : String, override : String, default_ms : Int64) -> Int64 {
+  duration_opt(w, key, override).unwrap_or(default_ms)
+}
+
+// Explicit ready without ready_max keeps cold starts at that ready value.
+fn ready_pair(raw : String) -> (Int64, Int64) {
+  let ready_opt = duration_in_str(raw, "ready")
+  let ready = ready_opt.unwrap_or(60000L)
+  let ready_max_default = match ready_opt {
+    Some(r) => r
+    None => 180000L
+  }
+  let ready_max = duration_in_str(raw, "ready_max").unwrap_or(ready_max_default)
+  (ready, ready_max)
+}
+
 fn times(w : World) -> Times {
+  let (ready, ready_max) = ready_pair(env(w, "LAUNCHER_TIMES", ""))
   Times::{
     heal_backoff : duration(w, "heal_backoff", "", 60000L),
     heal_backoff_max : duration(w, "heal_backoff_max", "", 300000L),
@@ -51,8 +72,8 @@ fn times(w : World) -> Times {
     heal_retry_max : duration(w, "heal_retry_max", "", 3600000L),
     heal_timeout : duration(w, "heal_timeout", "", 30000L),
     heal_install_wait : duration(w, "heal_install_wait", "", 180000L),
-    ready : duration(w, "ready", "", 60000L),
-    ready_max : duration(w, "ready_max", "", 180000L),
+    ready : ready,
+    ready_max : ready_max,
     exit : duration(w, "exit", "", 30000L),
     stop : duration(w, "stop", "", 30000L),
     backoff : duration(w, "backoff", "", 1000L),

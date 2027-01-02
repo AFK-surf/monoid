@@ -59,18 +59,33 @@ fn kpc_open_traced(name : String, tr : KpcTrace) -> (sqlite_shell::SqliteShell, 
         if q.contains("FROM station AS s LEFT JOIN profile_row r") { tr.kp_sql += 1 }
         if q.contains("pi.digest FROM t LEFT JOIN profile_item") { tr.held_sql += 1 }
         if q.contains("pi.digest,pi.row FROM t LEFT JOIN profile_item") { tr.cold_sql += 1 }
-        if q.starts_with("SELECT sp.address,sp.ord,sp.json FROM json_each") {
+        if q.starts_with("SELECT sp.address,sp.ord,typeof(sp.ord)='integer',sp.json FROM json_each") {
           match base_codec::json_get(args, "params") {
             Some(base_codec::Json::Arr(ps)) if ps.length() > 0 =>
             match ps[0] {
               base_codec::Json::Str(t) =>
               match base_codec::json_parse(t) {
                 base_codec::JsonParseResult::Ok(base_codec::Json::Arr(slots)) => {
-                  tr.sp_slots += slots.length()
                   for slot in slots {
-                    let k = base_codec::json_stringify(slot)
-                    if tr.seen_sp.contains(k) { tr.dup_sp += 1 }
-                    tr.seen_sp.set(k, true)
+                    match slot {
+                      base_codec::Json::Arr(es) if es.length() >= 3 => {
+                        let a = match es[0] { base_codec::Json::Str(s) => s; _ => "" }
+                        let lo = match es[1] { base_codec::Json::Num(v, _) => v.to_int(); _ => 0 }
+                        let hi = match es[2] { base_codec::Json::Num(v, _) => v.to_int(); _ => lo }
+                        for o in lo..<hi {
+                          tr.sp_slots += 1
+                          let k = a + "#" + o.to_string()
+                          if tr.seen_sp.contains(k) { tr.dup_sp += 1 }
+                          tr.seen_sp.set(k, true)
+                        }
+                      }
+                      _ => {
+                        tr.sp_slots += 1
+                        let k = base_codec::json_stringify(slot)
+                        if tr.seen_sp.contains(k) { tr.dup_sp += 1 }
+                        tr.seen_sp.set(k, true)
+                      }
+                    }
                   }
                 }
                 _ => ()

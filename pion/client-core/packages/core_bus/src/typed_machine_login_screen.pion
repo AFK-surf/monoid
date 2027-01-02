@@ -1,0 +1,64 @@
+// A login's terminal screen (`machineLoginScreen`, `shared/shapes/profiles.ts` `MachineLoginScreen`).
+// Sensitive topic: never persisted in kept caches (`view_is_sensitive`).
+
+import "json"
+
+#derive(Eq)
+pub struct TypedMachineLoginScreenView {
+  pub rows : Rows[String]
+  pub cursor_x : Int64
+  pub cursor_y : Int64
+  pub echo : Bool
+  pub live : Bool
+}
+
+pub impl json::WriteJson for TypedMachineLoginScreenView {
+  fn write_json(self : TypedMachineLoginScreenView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"rows\":[")
+    for i in 0..<self.rows.items.length() {
+      if i > 0 {
+        sb.write_char(',')
+      }
+      json::write_json_string(sb, self.rows.items[i])
+    }
+    sb.write_string("],\"cursorX\":")
+    sb.write_string(self.cursor_x.to_string())
+    sb.write_string(",\"cursorY\":")
+    sb.write_string(self.cursor_y.to_string())
+    sb.write_string(if self.echo { ",\"echo\":true" } else { ",\"echo\":false" })
+    sb.write_string(if self.live { ",\"live\":true}" } else { ",\"live\":false}" })
+  }
+}
+
+pub impl json::FromJson for TypedMachineLoginScreenView {
+  fn read_json(r : json::Reader) -> Result[TypedMachineLoginScreenView, json::DecodeError] {
+    r.begin_object()?
+    let mut rows : Option[Rows[String]] = None
+    let mut cursor_x : Option[Int64] = None
+    let mut cursor_y : Option[Int64] = None
+    let mut echo : Option[Bool] = None
+    let mut live : Option[Bool] = None
+    while r.next_key()? {
+      match r.key() {
+        "rows" => rows = Some(json::at_key(Rows::read_json(r), "rows")?)
+        "cursorX" => cursor_x = Some(read_exact_i64_key(r, "cursorX")?)
+        "cursorY" => cursor_y = Some(read_exact_i64_key(r, "cursorY")?)
+        "echo" => echo = Some(json::at_key(r.read_bool(), "echo")?)
+        "live" => live = Some(json::at_key(r.read_bool(), "live")?)
+        _ => r.skip_value()?
+      }
+    }
+    Ok(TypedMachineLoginScreenView::{
+      rows: match rows { Some(v) => v; None => return Err(r.missing_key("rows")) },
+      cursor_x: match cursor_x { Some(v) => v; None => return Err(r.missing_key("cursorX")) },
+      cursor_y: match cursor_y { Some(v) => v; None => return Err(r.missing_key("cursorY")) },
+      echo: match echo { Some(v) => v; None => return Err(r.missing_key("echo")) },
+      live: match live { Some(v) => v; None => return Err(r.missing_key("live")) },
+    })
+  }
+}
+
+/// Check `u32` cursor bounds declared by `shared/shapes/profiles.ts` for `MachineLoginScreen`.
+pub fn typed_machine_login_screen_valid(v : TypedMachineLoginScreenView) -> Bool {
+  sc_is_u32(v.cursor_x) && sc_is_u32(v.cursor_y)
+}

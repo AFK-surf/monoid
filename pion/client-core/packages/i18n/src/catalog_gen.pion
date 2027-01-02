@@ -137,6 +137,8 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-logic.format.window.limit" => return Some(LangEntries::{ zh: CatalogEntry::Plain("限额"), zh_tw: CatalogEntry::Plain("限額"), en: CatalogEntry::Plain("Limit"), ja: CatalogEntry::Plain("上限"), ko: CatalogEntry::Plain("한도") })
     "core-logic.format.window.monthly" => return Some(LangEntries::{ zh: CatalogEntry::Plain("每月"), zh_tw: CatalogEntry::Plain("每月"), en: CatalogEntry::Plain("Monthly"), ja: CatalogEntry::Plain("毎月"), ko: CatalogEntry::Plain("매월") })
     "core-logic.format.window.premium" => return Some(LangEntries::{ zh: CatalogEntry::Plain("高级请求"), zh_tw: CatalogEntry::Plain("進階請求"), en: CatalogEntry::Plain("Premium requests"), ja: CatalogEntry::Plain("プレミアムリクエスト"), ko: CatalogEntry::Plain("프리미엄 요청") })
+    "core-logic.format.window.thirdPartyBonus" => return Some(LangEntries::{ zh: CatalogEntry::Plain("第三方赠送"), zh_tw: CatalogEntry::Plain("第三方贈送"), en: CatalogEntry::Plain("Third-Party Bonus"), ja: CatalogEntry::Plain("サードパーティ特典"), ko: CatalogEntry::Plain("서드파티 보너스") })
+    "core-logic.format.window.thirdPartyMark" => return Some(LangEntries::{ zh: CatalogEntry::Plain("第三方"), zh_tw: CatalogEntry::Plain("第三方"), en: CatalogEntry::Plain("3P"), ja: CatalogEntry::Plain("3P"), ko: CatalogEntry::Plain("3P") })
     "core-logic.format.window.trial" => return Some(LangEntries::{ zh: CatalogEntry::Plain("试用"), zh_tw: CatalogEntry::Plain("試用"), en: CatalogEntry::Plain("Trial"), ja: CatalogEntry::Plain("トライアル"), ko: CatalogEntry::Plain("체험") })
     "core-logic.format.window.weekly" => return Some(LangEntries::{ zh: CatalogEntry::Plain("每周"), zh_tw: CatalogEntry::Plain("每週"), en: CatalogEntry::Plain("Weekly"), ja: CatalogEntry::Plain("毎週"), ko: CatalogEntry::Plain("매주") })
     _ => ()
@@ -433,7 +435,8 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
   #|core-logic.decisions.answeredQuestionOne{name} 回答了 1 个问题{name} 回答了 1 個問題{name} answered 1 question{name}が1件の質問に回答しました{name}님이 질문 1개에 답변했습니다
   #|core-logic.decisions.answeredQuestions{name} 回答了 {count} 个问题{name} 回答了 {count} 個問題{name} answered {count} questions{name}が{count}件の質問に回答しました{name}님이 질문 {count}개에 답변했습니다
   #|core-logic.decisions.answeredQuestionsPartial{name} 回答了 {answered}/{total} 个问题{name} 回答了 {answered}/{total} 個問題{name} answered {answered} of {total} questions{name}が{total}件中{answered}件の質問に回答しました{name}님이 질문 {total}개 중 {answered}개에 답변했습니다
-  #|core-logic.decisions.assignee待{name}决策待{name}決策{name} to decide{name} の判断待ち{name} 결정 대기
+  #|core-logic.decisions.assignee待 {name} 决策待 {name} 決策{name} to decide{name} の判断待ち{name} 결정 대기
+  #|core-logic.decisions.assignee.lead待主对话决策待主對話決策Main chat to decideメインチャットの判断待ち메인 대화 결정 대기
   #|core-logic.decisions.assignee.none尚未指定决策人尚未指定決策人No decider yet判断者が未指定결정자 미지정
   #|core-logic.decisions.assignee.you待你决策待你決策Your callあなたの判断待ち내 결정 대기
   #|core-logic.decisions.chose{name} 选择了「{label}」{name} 選擇了「{label}」{name} chose “{label}”{name} が「{label}」を選択しました{name} 선택: ‘{label}’

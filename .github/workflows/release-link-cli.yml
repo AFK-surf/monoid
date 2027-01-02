@@ -41,7 +41,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PION_REV: df6a9e964020692f7adae99fbf1f4fcbc715ed92
+  PION_REV: 4d1d8fb4171066188bf86517be669b2a2e3d7888
 
 jobs:
   build:
@@ -90,13 +90,13 @@ jobs:
 
       - name: Fetch the pinned pionc
         id: pionc
-        uses: AFK-surf/pion/.github/actions/setup-pion@df6a9e964020692f7adae99fbf1f4fcbc715ed92
+        uses: AFK-surf/pion/.github/actions/setup-pion@4d1d8fb4171066188bf86517be669b2a2e3d7888
         with:
           mode: fetch
           pion-rev: ${{ env.PION_REV }}
           toolchain-sha256: |
-            linux-x86_64 14ada8800a4a3211356fb91d6ed186da929924690e8b6be811a7b0126f65f817
-            darwin-arm64 332915f70b6c26be4ce84be16f951e3a49a515ee91ba36727c6a3c1ea77ee45b
+            linux-x86_64 fd9ae5b90ea3554e205082b1870d0a695ca971a590e1656527c1a0f8e3d62be
+            darwin-arm64 1286c41d3836cc930e3746d65e22dceb14f54543a701b649dbe78bcf48d99b26
 
       - name: Require the pinned pionc
         shell: bash

@@ -2,6 +2,9 @@ import "base_codec"
 import "effect"
 import "sql"
 
+/// Who a chat of `ch_core`'s viewer was made by, as its station says it.
+let FLOW_MINE : String = "\"creator\":{\"id\":\"u-alice\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"via\":\"web\"}"
+
 fn flow_decision_row(core : ClientCore, station : String, row : String) -> Unit {
   let payload = match base_codec::json_parse(row) {
     base_codec::JsonParseResult::Ok(value) => value
@@ -80,7 +83,7 @@ test "core-flows: dismissing an agent need is optimistic and rolls back on refus
   db.threads.set(addr + ":7", #|{"id":7,"session":"k1","sessions":[{"session":"k1"}],"title":"Example","last":3,"read":0}
   )
   let need = #|{"seq":3,"message":{"seq":3,"thread":7,"ts":"9.000003","authorKind":"agent","author":"k1","authorName":"Example","text":"Try it","attachments":[],"quotes":[],"createdAt":1},"before":[]}
-  flow_decision_row(core, addr, "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"agents\":[" + agent + "],\"need\":" + need + "}")
+  flow_decision_row(core, addr, "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7," + FLOW_MINE + ",\"agents\":[" + agent + "],\"need\":" + need + "}")
   let topic = "{\"topic\":\"chat\",\"station\":\"" + addr + "\",\"thread\":7}"
   let first = ch_topic(core, 1, topic)
   ch_must(ch_s(first, "stateLead") == "need" && ch_s(first, "stateAsk") == "3", "the chat shows the open need: " + ch_s(first, "stateLead"))
@@ -107,7 +110,7 @@ test "core-flows: a need followed by a new message remains marked at its post" {
   db.put_entry_row(addr, 7, 3, asked)
   db.put_entry_row(addr, 7, 4, #|{"kind":"message","seq":4,"thread":7,"ts":"9.000004","authorKind":"person","author":"lin@example.com","authorName":"Lin","text":"Another message","attachments":[],"quotes":[],"createdAt":3}
   )
-  flow_decision_row(core, addr, "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"need\":{\"seq\":3,\"message\":" + asked + ",\"before\":[]}}")
+  flow_decision_row(core, addr, "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7," + FLOW_MINE + ",\"need\":{\"seq\":3,\"message\":" + asked + ",\"before\":[]}}")
   let chat = ch_topic(core, 1, "{\"topic\":\"chat\",\"station\":\"" + addr + "\",\"thread\":7}")
   let messages = match base_codec::json_get(chat, "messages") {
     Some(base_codec::Json::Arr(rows)) => rows
@@ -191,7 +194,7 @@ test "core-flows: a need let go of is asked again at once, let go still where th
   let row = fn(gone : Bool) -> String {
     let mark = if gone { ",\"dismissed\":true" } else { "" }
     let need = "{\"seq\":3" + mark + ",\"message\":{\"seq\":3,\"thread\":7,\"ts\":\"9.000003\",\"authorKind\":\"agent\",\"author\":\"k1\",\"authorName\":\"Example\",\"text\":\"Try it\",\"attachments\":[],\"quotes\":[],\"createdAt\":1},\"before\":[]}"
-    "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"agents\":[" + agent + "],\"need\":" + need + "}"
+    "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7," + FLOW_MINE + ",\"agents\":[" + agent + "],\"need\":" + need + "}"
   }
   flow_decision_row(core, addr, row(false))
   let said = fn(id : Int) -> String {
@@ -245,8 +248,8 @@ test "core-flows: a card let go of is offered back only on a station that can as
     let addr = ch_st("st1")
     db.threads.set(addr + ":7", #|{"id":7,"session":"k1","sessions":[{"session":"k1"}],"title":"Example","last":4,"read":0}
     )
-    flow_decision_row(core, addr, #|{"id":"k1","session":"k1","thread":7,"card":{"seq":4,"card":{"type":"options","options":[{"label":"Yes"},{"label":"No"}]},"message":{"seq":4,"ts":"9.000004","text":"Merge it?","authorName":"Example"},"before":[]}}
-    )
+    let card = #|{"seq":4,"card":{"type":"options","options":[{"label":"Yes"},{"label":"No"}]},"message":{"seq":4,"ts":"9.000004","text":"Merge it?","authorName":"Example"},"before":[]}
+    flow_decision_row(core, addr, "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7," + FLOW_MINE + ",\"card\":" + card + "}")
     let page = fn(id : Int) -> base_codec::Json { ch_topic(core, id, "{\"topic\":\"chat\",\"station\":\"" + addr + "\",\"thread\":7}") }
     let back = if can { "4" } else { "absent" }
     ch_must(ch_s(page(1), "askBack") == back, "before it is let go of")
@@ -294,7 +297,7 @@ test "core-flows: an open need stays shown when a sibling agent is waiting on ba
   db.threads.set(addr + ":7", #|{"id":7,"session":"k1","sessions":[{"session":"k1"},{"session":"k2"}],"title":"Multi","last":3,"read":0}
   )
   let need = #|{"seq":3,"message":{"seq":3,"thread":7,"ts":"9.000003","authorKind":"agent","author":"k1","authorName":"Example","text":"Approve merge","attachments":[],"quotes":[],"createdAt":1},"before":[]}
-  flow_decision_row(core, addr, "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"agents\":[" + blocked + "," + waiting + "],\"need\":" + need + "}")
+  flow_decision_row(core, addr, "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7," + FLOW_MINE + ",\"agents\":[" + blocked + "," + waiting + "],\"need\":" + need + "}")
   let view = ch_topic(core, 1, "{\"topic\":\"chat\",\"station\":\"" + addr + "\",\"thread\":7}")
   ch_must(ch_s(view, "stateLead") == "need" && ch_s(view, "stateAsk") == "3",
     "waiting sibling must not suppress open need footer: " + ch_s(view, "stateLead"))

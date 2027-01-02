@@ -151,9 +151,8 @@ test "parity(actor-afresh-source): top-level failover switches profile/runtime_s
   // (its runtime session kept, recorded on the account it ran on: the next start goes on afresh, told once, as
   // afresh.ts `startsAfresh` reads that record, turns.pion `turn_afresh_plan`)
   match switched {
-    Some((next_row, note)) => {
+    Some(next_row) => {
       let next_prompt = failover_prompt(run.prompt, station_drivers::GO_ON_AFTER_FAILOVER)
-      debug_assert(note.is_none(), "the note is the start's, not the switch's")
       debug_assert(text_column(next_row, "profile") == "cc2", "returned row has profile cc2")
       debug_assert(text_column(next_row, "runtime_session_id") == from_id, "its runtime session kept")
       let (_, resume, _, started) = build_turn_prompt(db, owner, next_row, key, next_prompt, false)

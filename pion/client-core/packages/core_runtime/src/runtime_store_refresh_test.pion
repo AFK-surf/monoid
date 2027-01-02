@@ -921,6 +921,7 @@ test "runtime store: PR-C emit_me_changes(sliced=true) and hub_transport callbac
       keyed: false,
       last_val: None,
       last_view: None,
+      last_page_seq: 0L,
       last_err: None,
       auth_gen: runtime_gens(sess, topic).0,
       vault_gen: runtime_gens(sess, topic).1,
@@ -934,6 +935,7 @@ test "runtime store: PR-C emit_me_changes(sliced=true) and hub_transport callbac
       walks: protocol::DiffWork::new(),
       chat_wire_head: None,
       chat_wire_msgs: [],
+      wire_lazy: false,
     })
   }
   let seen : Map[String, Int] = Map::new()

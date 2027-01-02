@@ -137,11 +137,11 @@ fn tv_text(t : base_codec::Json, k : String) -> String {
 /// What a chat is called (`format.ts` `chatTitle` of a thread's record): the name given it, a still.fail chat's new
 /// chat, the first line a person wrote, its channel, a direct message.
 pub fn chat_title_of(t : base_codec::Json, lang : String) -> String {
-  chat_title_of_opt(t, lang).unwrap_or(chat_untitled(lang))
+  if chat_title_of_opt(t, lang) is Some(title) { title } else { chat_untitled(lang) }
 }
 
 pub fn chat_title_of_named(named : base_codec::Json, lang : String) -> String {
-  chat_title_of_named_opt(named, lang).unwrap_or(chat_untitled(lang))
+  if chat_title_of_named_opt(named, lang) is Some(title) { title } else { chat_untitled(lang) }
 }
 
 /// `chat_title_of`, none where it would be a new chat.
@@ -154,6 +154,25 @@ pub fn chat_title_of_opt(t : base_codec::Json, lang : String) -> Option[String] 
 pub fn chat_title_of_named_opt(named : base_codec::Json, lang : String) -> Option[String] {
   let thread = base_codec::json_get(named, "thread").unwrap_or(base_codec::json_null())
   chat_title_with(thread, tv_field(named, "firstText").unwrap_or(""), tv_field(named, "channelName").unwrap_or(""), lang)
+}
+
+/// Whether `text` is the Hub's activation directive, which stations stored as a message before directives became
+/// letters: its first line one of the directive's own, whole. A title or message that only begins like one is a
+/// person's own.
+fn slack_activation(text : String) -> Bool {
+  let trimmed = tv_trim(text)
+  let nl = trimmed.index_of("\n")
+  let line = tv_trim(if nl >= 0 { trimmed.slice(0, nl) } else { trimmed })
+  line == "Workspace Slack onboarding has just been activated" ||
+  line == "Workspace Slack onboarding has just been activated." ||
+  (line.starts_with("Workspace Slack onboarding has just been activated for <@") && line.ends_with(">.")) ||
+  line == "Workspace Slack onboarding V2 has just been activated" ||
+  line == "Workspace Slack onboarding V2 has just been activated." ||
+  ((line.starts_with("Workspace Slack onboarding V2 has just been activated in public report channel `") ||
+    line.starts_with("Workspace Slack onboarding V2 has just been activated in the creator DM `")) &&
+  line.ends_with(".")) ||
+  // non-ui: Hub activation text stored by stations before directives became letters.
+  line == "入职摸底：梳理已加入频道的近期进展与待办"
 }
 
 fn chat_title_with(t : base_codec::Json, first_text : String, channel_name : String, lang : String) -> Option[String] {
@@ -173,7 +192,7 @@ fn chat_title_with(t : base_codec::Json, first_text : String, channel_name : Str
   if own {
     return None
   }
-  let first = title_without_mentions(first_text)
+  let first = if surface.starts_with("slack") && slack_activation(first_text) { "" } else { title_without_mentions(first_text) }
   let u = words_units(first)
   let mut s = 0
   let n = u.length()
@@ -233,7 +252,7 @@ pub fn search_hit_chat_title(title : String, surface : String, channel : String,
 
 /// The first of `candidates` that says something, trimmed, or a new chat.
 pub fn chat_title_first(candidates : Array[Option[String]], lang : String) -> String {
-  chat_title_first_opt(candidates).unwrap_or(chat_untitled(lang))
+  if chat_title_first_opt(candidates) is Some(title) { title } else { chat_untitled(lang) }
 }
 
 /// The first of `candidates` that says something, trimmed; none where none does (a new chat, worded by the caller).
@@ -280,8 +299,13 @@ pub fn chat_own_title(t : base_codec::Json, lang : String) -> String {
 /// row names (one not yet put in words), the title made of it.
 pub fn chat_row_title_opt(raw : base_codec::Json, lang : String) -> Option[String] {
   match title_text(raw, "title") {
-    Some(t) => return Some(t)
-    None => ()
+    // Older stations cached the first Slack message as the row title.
+    Some(t) if !slack_activation(t) || title_text(raw, "connect").is_none() => return Some(t)
+    _ => ()
+  }
+  if let Some(bot) = title_text(raw, "routerName") {
+    let named = srn_field(raw, "named")
+    return Some(title_text(srn_field(named, "thread"), "title").unwrap_or(bot))
   }
   match base_codec::json_get(raw, "named") {
     Some(base_codec::Json::Obj(fs)) => match chat_title_of_named_opt(base_codec::Json::Obj(fs), lang) {
@@ -298,7 +322,7 @@ pub fn chat_row_title_opt(raw : base_codec::Json, lang : String) -> Option[Strin
 pub fn chat_row_title(raw : base_codec::Json, lang : String, rename : Option[String] = None) -> String {
   match rename {
     Some(r) => chat_title_or_new(Some(r), lang)
-    None => chat_row_title_opt(raw, lang).unwrap_or(chat_untitled(lang))
+    None => if chat_row_title_opt(raw, lang) is Some(title) { title } else { chat_untitled(lang) }
   }
 }
 
@@ -341,10 +365,10 @@ pub fn chat_view_title_opt(chat_doc : base_codec::Json, thread_json : Option[bas
 /// An open chat's title: a rename asked here, what its row says, else what its thread's record says
 /// (`views.ts` `format.chatTitle(thread)`), else a new chat.
 pub fn chat_view_title(chat_doc : base_codec::Json, thread_json : Option[base_codec::Json], rename : Option[String], lang : String) -> String {
-  chat_view_title_opt(chat_doc, thread_json, rename, lang).unwrap_or(chat_untitled(lang))
+  if chat_view_title_opt(chat_doc, thread_json, rename, lang) is Some(title) { title } else { chat_untitled(lang) }
 }
 
 /// An open chat's title when offline with no cached thread or row: any rename or row title, else unavailable.
 pub fn chat_cold_offline_title(chat_doc : base_codec::Json, rename : Option[String], lang : String) -> String {
-  chat_view_title_opt(chat_doc, None, rename, lang).unwrap_or(i18n::tr(lang, "core-views.chat.unavailable"))
+  if chat_view_title_opt(chat_doc, None, rename, lang) is Some(title) { title } else { i18n::tr(lang, "core-views.chat.unavailable") }
 }

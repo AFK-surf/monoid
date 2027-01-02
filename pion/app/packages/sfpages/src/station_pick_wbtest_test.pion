@@ -4,6 +4,7 @@ import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
 
 ///|
@@ -17,24 +18,23 @@ test "a draft's workspace: its station's, or a new chat's own" {
 
 ///|
 test "station target tags: collect, AND toggle, summary, match, and view mode" {
-  let mk = fn(id : String, online : Bool, mode : String, labels : Array[(String, codec::Json)]) -> codec::Json {
-    codec::Json::Object(collections::ordered_map_from_array([
-      ("id", codec::Json::String(id)),
-      ("station", codec::Json::String("ws1/" + id)),
-      ("online", if online { codec::Json::True } else { codec::Json::False }),
-      ("mode", codec::Json::String(mode)),
-      ("labels", codec::Json::Object(collections::ordered_map_from_array(labels))),
-    ]))
+  let mk = fn(id : String, online : Bool, mode : String, labels : Array[(String, String)]) -> core_bus::TypedStationRow {
+    core_bus::TypedStationRow::{
+      ..settings::station_row_sample("ws1/" + id, id, online=online),
+      id,
+      mode: Some(mode),
+      labels: Some(core_bus::Fields::of(collections::arr_map(labels, fn(kv) { core_bus::TypedStrEntry::{ key: kv.0, value: kv.1 } }))),
+    }
   }
-  let s1 = mk("st1", true, "chat", [("工作区白名单", codec::Json::String("true")), ("gpu", codec::Json::String("true")), ("region", codec::Json::String("tokyo"))])
-  let s2 = mk("st2", true, "chat", [("gpu", codec::Json::String("true")), ("region", codec::Json::String("shanghai"))])
-  let s3 = mk("st3", false, "chat", [("gpu", codec::Json::String("true"))])
-  let s4 = mk("st4", true, "tasks", [("gpu", codec::Json::String("true"))])
+  let s1 = mk("st1", true, "chat", [("工作区白名单", "true"), ("gpu", "true"), ("region", "tokyo")])
+  let s2 = mk("st2", true, "chat", [("gpu", "true"), ("region", "shanghai")])
+  let s3 = mk("st3", false, "chat", [("gpu", "true")])
+  let s4 = mk("st4", true, "tasks", [("gpu", "true")])
   let tags = sp_collect_station_tags([s1, s2, s3, s4])
   // Whitelist comes first, online chat counts exclude offline (s3) and tasks-only (s4).
   if !(tags[0].0.0 == "工作区白名单" && tags[0].1 == 1) { panic("whitelist first with count 1") }
-  if !sp_labels_match_station([("gpu", "true"), ("region", "tokyo")], Some(s1)) { panic("s1 matches gpu+tokyo") }
-  if sp_labels_match_station([("gpu", "true"), ("region", "tokyo")], Some(s2)) { panic("s2 does not match gpu+tokyo") }
+  if !sp_labels_match_station([("gpu", "true"), ("region", "tokyo")], s1) { panic("s1 matches gpu+tokyo") }
+  if sp_labels_match_station([("gpu", "true"), ("region", "tokyo")], s2) { panic("s2 does not match gpu+tokyo") }
   // Toggle semantics: add -> replace conflicting key value -> remove exact
   let t1 = sp_labels_toggle([], ("region", "tokyo"))
   if !(sp_labels_summary(t1) == "region=tokyo") { panic("single label summary") }
@@ -44,26 +44,18 @@ test "station target tags: collect, AND toggle, summary, match, and view mode" {
   if !(t3 == [("gpu", "true"), ("region", "shanghai")]) { panic("same key replaces value") }
   let t4 = sp_labels_toggle(t3, ("gpu", "true"))
   if !(t4 == [("region", "shanghai")]) { panic("second click removes exact tag") }
-  // Whitelist synthesized from acceptAutoChats=true when key is absent, and explicit false suppresses it.
-  let s5 = codec::Json::Object(collections::ordered_map_from_array([
-    ("id", codec::Json::String("st5")),
-    ("station", codec::Json::String("ws1/st5")),
-    ("online", codec::Json::True),
-    ("mode", codec::Json::String("chat")),
-    ("acceptAutoChats", codec::Json::True),
-  ]))
-  let s6 = codec::Json::Object(collections::ordered_map_from_array([
-    ("id", codec::Json::String("st6")),
-    ("station", codec::Json::String("ws1/st6")),
-    ("online", codec::Json::True),
-    ("mode", codec::Json::String("chat")),
-    ("acceptAutoChats", codec::Json::True),
-    ("labels", codec::Json::Object(collections::ordered_map_from_array([("工作区白名单", codec::Json::String("false"))]))),
-  ]))
+  // Whitelist synthesized from accept_auto_chats=true when labels is absent, and explicit false suppresses it.
+  let s5 = core_bus::TypedStationRow::{
+    ..settings::station_row_sample("ws1/st5", "st5", online=true),
+    id: "st5",
+    mode: Some("chat"),
+    accept_auto_chats: true,
+  }
+  let s6 = core_bus::TypedStationRow::{ ..mk("st6", true, "chat", [("工作区白名单", "false")]), accept_auto_chats: true }
   let tags2 = sp_collect_station_tags([s1, s2, s3, s4, s5, s6])
   if !(tags2[0].0.0 == "工作区白名单" && tags2[0].0.1 == "true" && tags2[0].1 == 2) { panic("whitelist synthesized from acceptAutoChats (s1+s5), excluding explicit false (s6)") }
-  if !sp_labels_match_station([("工作区白名单", "true")], Some(s5)) { panic("s5 matches whitelist via acceptAutoChats") }
-  if sp_labels_match_station([("工作区白名单", "true")], Some(s6)) { panic("s6 explicit false does not match whitelist") }
+  if !sp_labels_match_station([("工作区白名单", "true")], s5) { panic("s5 matches whitelist via acceptAutoChats") }
+  if sp_labels_match_station([("工作区白名单", "true")], s6) { panic("s6 explicit false does not match whitelist") }
   // View mode & selectedStations helpers (legacy "auto" maps to "labels")
   let v_all = Some(codec::Json::Object(collections::ordered_map_from_array([("stationMode", codec::Json::String("all")), ("autoStation", codec::Json::True)])))
   if !(sp_view_mode(v_all) == "all") { panic("view mode all") }
@@ -132,13 +124,13 @@ test "typed stations consumers read TypedView::Stations and preserve mode filter
   if sc_up != 3 || sc_all != 4 || sc_addrs.length() != 3 { panic("sched_counts/sched_up must exclude tasks") }
 }
 
-test "sp_typed_station_to_json preserves running count, host meters, and labels" {
+test "typed station row helpers preserve running count, host meters, labels, and canSwitch" {
   let ov = Some(core_bus::TypedOverviewRow::{
     viewer: None,
     counts: Some(core_bus::TypedCounts::{ sessions: 4L, running: 3L, warm: 1L }),
     disk: None,
     drive: None,
-    features: None,
+    features: Some(core_bus::Rows::of(["scheduling"])),
   })
   let host = Some(core_bus::TypedHostRow::{
     identity: "box-1",
@@ -155,12 +147,20 @@ test "sp_typed_station_to_json preserves running count, host meters, and labels"
     host,
     labels: Some(core_bus::Fields::of([core_bus::TypedStrEntry::{ key: "gpu", value: "true" }])),
   }
-  let j = sp_typed_station_to_json(row)
-  let running = settings::number(settings::field(settings::field(Some(j), "overview"), "counts"), "running")
-  if running != 3.0 { panic("expected running=3, got " + running.to_string()) }
-  let meters = settings::items(settings::field(Some(j), "host"), "meters")
-  if meters.length() != 2 { panic("expected 2 host meters, got " + meters.length().to_string()) }
-  if settings::text(settings::field(Some(j), "labels"), "gpu") != "true" { panic("expected gpu=true label") }
+  if settings::station_row_running(row) != 3L { panic("expected running=3") }
+  match row.host {
+    Some(h) => if h.meters.items.length() != 2 { panic("expected 2 host meters") }
+    None => panic("expected host")
+  }
+  if !(sp_station_labels_of(row) == [("gpu", "true")]) { panic("expected gpu=true label") }
+  if !(row.online && settings::station_row_has(row, "scheduling")) { panic("expected canSwitch=true") }
+}
+
+fn wb_row_json(r : core_bus::TypedStationRow) -> codec::Json {
+  match codec::parse_json(core_bus::station_row_to_json(r)) {
+    Ok(j) => j
+    Err(_) => panic("bad station row json")
+  }
 }
 
 test "sp_picker_stations_of follows live topic additions and removals without keeping stale rows" {
@@ -171,7 +171,7 @@ test "sp_picker_stations_of follows live topic additions and removals without ke
     core_bus::TypedStationRow::{ ..settings::station_row_sample("ws1/" + id, name, online=true), id }
   }
   let v_old = Some(codec::Json::Object(collections::ordered_map_from_array([
-    ("stations", codec::Json::Array([sp_typed_station_to_json(st_row("st1", "Maple")), sp_typed_station_to_json(st_row("st2", "Elm"))])),
+    ("stations", codec::Json::Array([wb_row_json(st_row("st1", "Maple")), wb_row_json(st_row("st2", "Elm"))])),
   ])))
   let w = sfbase::Workspace::{ id: "ws1", name: "Core", emoji: "", icon: "", email: "" }
   // Before the topic arrives, falls back to v_old.
@@ -186,7 +186,7 @@ test "sp_picker_stations_of follows live topic additions and removals without ke
   let src_live = sfbase::made_source(topic=fn(name, _params) { if name == "stations" { Some(head) } else { Option::None } })
   let live = sp_picker_stations_of(src_live, w, v_old)
   sfbase::chats_typed_lookup.v = was
-  let ids = collections::arr_map(live, fn(x) { settings::text(Some(x), "id") })
+  let ids = collections::arr_map(live, fn(r) { r.id })
   if !(ids == ["st1", "st3"]) { panic("expected live [st1, st3], got " + ids.join(",")) }
 }
 
@@ -202,10 +202,7 @@ test "sp_picker_uses_core_list respects presetModel and sp_filter_listed_ids dro
   if !sp_picker_uses_core_list(v_model, false) { panic("model-bound All preset must keep core-filtered list") }
   if sp_picker_uses_core_list(v_plain, false) { panic("plain picker must use live workspace list") }
   let mk = fn(id : String, online : Bool) {
-    codec::Json::Object(collections::ordered_map_from_array([
-      ("id", codec::Json::String(id)),
-      ("online", if online { codec::Json::True } else { codec::Json::False }),
-    ]))
+    core_bus::TypedStationRow::{ ..settings::station_row_sample("ws1/" + id, id, online=online), id }
   }
   // st1 removed, st2 offline (still in roster), st3 online -> keeps [st2, st3].
   let kept = sp_filter_listed_ids(["st1", "st2", "st3"], [mk("st2", false), mk("st3", true)])
@@ -241,7 +238,7 @@ test "open_station_picker closing multi-select checks full roster and keeps offl
     ("presetStations", codec::Json::True),
     ("stationMode", codec::Json::String("stations")),
     ("selectedStations", codec::Json::Array([codec::Json::String("A"), codec::Json::String("B")])),
-    ("stations", codec::Json::Array([sp_typed_station_to_json(st_row("C", "Oak", true))])),
+    ("stations", codec::Json::Array([wb_row_json(st_row("C", "Oak", true))])),
   ]))
   let picks : Array[codec::Json] = []
   let was = sfbase::chats_typed_lookup.v
@@ -293,7 +290,7 @@ test "open_station_picker closing multi-select ignores unconfirmed negative-vers
     ("presetStations", codec::Json::True),
     ("stationMode", codec::Json::String("stations")),
     ("selectedStations", codec::Json::Array([codec::Json::String("A"), codec::Json::String("B")])),
-    ("stations", codec::Json::Array([sp_typed_station_to_json(st_row("C", "Oak", true))])),
+    ("stations", codec::Json::Array([wb_row_json(st_row("C", "Oak", true))])),
   ]))
   let picks : Array[codec::Json] = []
   let was = sfbase::chats_typed_lookup.v
@@ -330,4 +327,146 @@ test "open_station_picker closing multi-select ignores unconfirmed negative-vers
   if settings::text(p, "station") != "A" { panic("expected station=A when stations topic is unconfirmed, got " + picks[0].stringify()) }
   if settings::flag(p, "resetPresetScope") { panic("must not send resetPresetScope: " + picks[0].stringify()) }
   if settings::flag(p, "allStations") { panic("must not send allStations: " + picks[0].stringify()) }
+}
+
+fn wb_newchat_station_json(id : String, name : String, running : Int) -> codec::Json {
+  let raw = "{\"station\":\"ws1/" + id + "\",\"id\":\"" + id + "\",\"name\":\"" + name +
+  "\",\"online\":true,\"overview\":{\"counts\":{\"running\":" + running.to_string() +
+  "},\"drive\":{\"anywhere\":true}}}"
+  match codec::parse_json(raw) {
+    Ok(j) => j
+    Err(_) => panic("bad newChat station json")
+  }
+}
+
+fn wb_rich_station(id : String, name : String, running : Int, mem_left : Int) -> codec::Json {
+  let raw = "{\"station\":\"ws1/st1\",\"id\":\"" + id + "\",\"name\":\"" + name +
+  "\",\"summary\":\"Ready\",\"online\":true,\"acceptAutoChats\":true,\"labels\":{\"gpu\":\"true\"}," +
+  "\"overview\":{\"counts\":{\"sessions\":8,\"running\":" + running.to_string() + ",\"warm\":0}," +
+  "\"drive\":{\"anywhere\":true}}," +
+  "\"host\":{\"os\":\"mac\",\"identity\":\"R\",\"egressText\":\"\",\"meters\":[{\"label\":\"Mem\",\"short\":\"Mem\"," +
+  "\"left\":" + mem_left.to_string() + ",\"percent\":57,\"level\":\"ok\",\"value\":\"57%\",\"remaining\":\"43%\"," +
+  "\"big\":\"" + mem_left.to_string() + "\",\"unit\":\"GB\",\"title\":\"memory\",\"total\":\"100 GB\"}]}}"
+  match codec::parse_json(raw) {
+    Ok(j) => j
+    Err(_) => panic("bad rich station json")
+  }
+}
+
+fn wb_core_view(st : codec::Json, preset_model : Bool) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("any", codec::Json::True),
+    ("stationMode", codec::Json::String("station")),
+    ("kept", codec::Json::String("st1")),
+    ("station", st),
+    ("stations", codec::Json::Array([st])),
+    ("presetModel", if preset_model { codec::Json::True } else { codec::Json::False }),
+    ("preset", codec::Json::String(if preset_model { "pr1" } else { "" })),
+  ]))
+}
+
+test "NewChatDrive without roots decodes in sp_picker_stations_of fallback" {
+  sfbase::reset()
+  settings::reset()
+  let v = Some(codec::Json::Object(collections::ordered_map_from_array([
+    ("stations", codec::Json::Array([wb_newchat_station_json("st1", "Maple", 2)])),
+  ])))
+  let w = sfbase::Workspace::{ id: "ws1", name: "Core", emoji: "", icon: "", email: "" }
+  let src_empty = sfbase::made_source(topic=fn(_name, _params) { Option::None })
+  let picked = sp_picker_stations_of(src_empty, w, v)
+  if picked.length() != 1 || settings::station_row_running(picked[0]) != 2L {
+    panic("expected 1 station with running=2 from sp_picker_stations_of, got " + picked.length().to_string())
+  }
+}
+
+fn wb_picker_win() -> ui::Tester {
+  sfbase::reset()
+  settings::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh"))
+  ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    sf::presented_nodes(root, loc="src/sfpages/station_pick_wbtest_test.pion@stillfail")
+  }, w=540.0, h=760.0, platform=0, loc="src/sfpages/station_pick_wbtest_test.pion@stillfail")
+}
+
+fn wb_picker_close(t : ui::Tester) -> Unit {
+  sf::close_all_presented()
+  t.run_for(ui::move_most_ms)
+  sf::set_language(None)
+  sfbase::reset()
+}
+
+test "core-list picker ignores retained offline and sparse stations topic rows" {
+  let fresh = wb_rich_station("st1", "FreshMaple", 7, 43)
+  let cur = wb_core_view(fresh, true)
+  let old = match codec::parse_json(
+    "[{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"OldMaple\",\"summary\":\"GoneAway\"," +
+    "\"online\":false,\"acceptAutoChats\":false,\"problems\":[],\"stateText\":\"\"}]",
+  ) {
+    Ok(j) => j
+    Err(_) => panic("bad old station json")
+  }
+  let thin = match codec::parse_json(
+    "[{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"FreshMaple\",\"summary\":\"Ready\"," +
+    "\"online\":true,\"acceptAutoChats\":false,\"problems\":[],\"stateText\":\"\"}]",
+  ) {
+    Ok(j) => j
+    Err(_) => panic("bad thin station json")
+  }
+  let w = sfbase::Workspace::{ id: "ws1", name: "Core", emoji: "", icon: "", email: "" }
+  let params = collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))])
+  // Case 1: retained offline stations topic must not override confirmed online newChat.stations.
+  let t1 = wb_picker_win()
+  let phase = signals::signal(0)
+  let src1 = sfbase::made_source(topic=fn(name, _) {
+    if name == "newChat" { Some(cur) } else if name == "stations" && phase.get() == 0 { Some(old) } else { None }
+  })
+  if !src1.topic("stations", params).get().is_confirmed() { panic("failed to seed retained") }
+  phase.set(1)
+  if !src1.topic("stations", params).get().is_retained() { panic("failed to retain stations") }
+  open_station_picker(src1, w, Some(cur), from=.Unanchored)
+  t1.run_for(ui::move_most_ms)
+  let bad_old = t1.rect_of("OldMaple").is_some() || t1.rect_of("GoneAway").is_some()
+  let has_fresh = t1.rect_of("FreshMaple").is_some()
+  wb_picker_close(t1)
+  if bad_old || !has_fresh { panic("retained offline row overrode confirmed newChat row") }
+  // Case 2: sparse confirmed stations topic must not wipe projected running count or meter.
+  let t2 = wb_picker_win()
+  let src2 = sfbase::made_source(topic=fn(name, _) {
+    if name == "newChat" { Some(cur) } else if name == "stations" { Some(thin) } else { None }
+  })
+  open_station_picker(src2, w, Some(cur), from=.Unanchored)
+  t2.run_for(ui::move_most_ms)
+  let has_run = t2.rect_of("7").is_some()
+  let has_mem = t2.rect_of("Mem 43G").is_some()
+  wb_picker_close(t2)
+  if !has_run || !has_mem { panic("sparse topic wiped running=" + has_run.to_string() + " meter=" + has_mem.to_string()) }
+}
+
+test "station_few_picker_node reads latest id after empty id fills for same address online" {
+  let t = wb_picker_win()
+  let fresh = wb_rich_station("st1", "FreshMaple", 7, 43)
+  let cur = wb_core_view(fresh, false)
+  let rows = signals::signal(codec::Json::Array([wb_rich_station("", "OldName", 7, 43)]))
+  let calls : Array[codec::Json] = []
+  let src = sfbase::made_source(topic=fn(name, _) {
+    if name == "newChat" { Some(cur) } else if name == "stations" { Some(rows.get()) } else { None }
+  }, call=fn(name, p, done) {
+    if name == "newChat.pick" { calls.push(p) }
+    done(Ok(codec::Json::Object(collections::ordered_map_new())))
+  })
+  let w = sfbase::Workspace::{ id: "ws1", name: "Core", emoji: "", icon: "", email: "" }
+  open_station_picker(src, w, Some(cur), from=.Unanchored)
+  t.run_for(ui::move_most_ms)
+  rows.set(codec::Json::Array([fresh]))
+  t.run_for(ui::move_most_ms)
+  let checked = t.query(.Button, label="FreshMaple", checked=.On).is_some()
+  t.click(.Button, label="FreshMaple")
+  t.run_for(ui::move_most_ms)
+  wb_picker_close(t)
+  if !checked || calls.length() != 1 || settings::text(Some(calls[0]), "station") != "st1" {
+    panic("expected checked=true and station=st1, got checked=" + checked.to_string() + " calls=" + calls.length().to_string())
+  }
 }

@@ -1589,7 +1589,7 @@ test "an iPhone Duo: the chat's … in the system's bars is a menu of the system
 
 ///|
 test "an iPhone Duo: the chat's station's screens a button of the system's bars, a dot on it while an agent drives one; the short column leaves it to the page" {
-  let t = native_chat(951.0, 669.0, true, side=84.0, mode="chat-agent-screens")
+  let t = native_chat(951.0, 669.0, true, side=84.0, mode="chat-station-screens")
   let said = t.nav_said()
   if !(said.contains("page/chat/screen")) { panic("assertion failed at duo_wbtest.mbt:1520: " + said) }
   if !(nav_icon_of(t, "page/chat/screen", field="title") == Some(sf::t("web-pages.chat.screen"))) { panic("assert_eq failed at duo_wbtest.mbt:1521") }
@@ -1597,7 +1597,7 @@ test "an iPhone Duo: the chat's station's screens a button of the system's bars,
   // (none of the page's own)
   if !(said_at(t, sf::t("web-pages.chat.screen")) is Option::None) { panic("assertion failed at duo_wbtest.mbt:1524: expected true") }
   // the short column (the outer screen): no button of its own there, the first row of the chat's …, its dot on that
-  let s = native_chat(466.0, 678.0, true, side=70.0, mode="chat-agent-screens")
+  let s = native_chat(466.0, 678.0, true, side=70.0, mode="chat-station-screens")
   if s.nav_said().contains("\"id\":\"page/chat/screen\"") { panic("assertion failed at duo_wbtest.mbt:1527: expected false") }
   if !(nav_icon_of(s, "page/chat/more/0", field="title") == Some(sf::t("web-pages.chat.screen"))) { panic("assert_eq failed at duo_wbtest.mbt:1528") }
   if !(s.nav_said().contains("\"id\":\"page/chat/more\",\"title\":\"" + sf::t("common.more") + "\",\"icon\":\"" + sf::icon_path("more") + "\",\"dot\":true")) { panic("assertion failed at duo_wbtest.mbt:1529: " + s.nav_said()) }
@@ -2878,7 +2878,7 @@ test "tape layout keeps bar_actions for Members across Comma/classic looks, role
 }
 
 ///|
-fn tape_remote_tester(mode : String, w : Double, h : Double, able : Bool, rw_on : Bool, comma? : Bool, corners_held? : Bool) -> (ui::Tester, sfbase::Source, Array[(String, Int, Int)]) {
+fn tape_remote_tester(mode : String, w : Double, h : Double, able : Bool, comma? : Bool, corners_held? : Bool) -> (ui::Tester, sfbase::Source, Array[(String, Int, Int)]) {
   let comma = comma.unwrap_or(false)
   let corners_held = corners_held.unwrap_or(!comma)
   let term_sizes : Array[(String, Int, Int)] = []
@@ -2926,7 +2926,6 @@ fn tape_remote_tester(mode : String, w : Double, h : Double, able : Bool, rw_on 
   let env : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
   let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=1, nav_able=able, corners_held=corners_held, env=env, loc="src/sfapp/duo_wbtest_test.pion:2750@stillfail")
   let src = made()
-  (src.call)("prefs.set", settings::obj([("experimental", settings::obj([("remoteWorkspace", if rw_on { codec::Json::True } else { codec::Json::Null })]))]), fn(_) { })
   t.post(hostapi::system_channel, safe_port_bars())
   t.run_for(ui::move_most_ms)
   (t, src, term_sizes)
@@ -2988,50 +2987,46 @@ test "tape_remote_height: taped_shell Place(remote) fills card height for screen
     sf::set_comma_look(prev_comma)
     panic(msg)
   }
-  let screen_at : sfbase::ScreenAt = sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false }
-  // 1. Remote screen (.Screen) in both remoteWorkspace modes across Duo portrait and Comma widths
+  // 1. Remote screen (.Screen) across Duo portrait and Comma widths
   for sz in [(669.0, 951.0, true), (700.0, 844.0, false)] {
-    for rw_on in [false, true] {
-      let mode = if rw_on { "place-remote-folders" } else { "place-remote" }
-      let (t, src, _sizes) = tape_remote_tester(mode, sz.0, sz.1, sz.2, rw_on)
-      let control_btn = sf::t("web-pages.screen.panel")
-      let kb = sf::t("android-misc.screen.keyboard")
-      let paste = sf::t("android-misc.screen.paste")
-      let tag = "\{sz.0.to_int()}x\{sz.1.to_int()} rw=\{rw_on}"
-      if !sfdesk::is_wide(t.ctx()) || !sfdesk::wide.tape.get() { fail(t, "\{tag}: expected taped_shell") }
-      if !rw_on { sfbase::remote_tab_open(src, "ws1", .Screen(screen_at)) |> ignore }
-      sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
-      t.run_for(ui::move_most_ms)
-      let mut top_bar_bottom = -1.0
-      let mut foot_y = -1.0
-      for s in t.semantics() {
-        if s.hidden { continue }
-        let (_, sy, _, sh) = s.rect
-        if s.label == control_btn && sy + sh > top_bar_bottom { top_bar_bottom = sy + sh }
-        if (s.label == kb || s.label == paste) && sy > foot_y { foot_y = sy }
-      }
-      if top_bar_bottom < 0.0 { fail(t, "\{tag}: top bar control button missing") }
-      if foot_y < sz.1 * 0.65 || foot_y >= sz.1 { fail(t, "\{tag}: foot controls outside card bottom y=\{foot_y} win_h=\{sz.1}") }
-      if foot_y - top_bar_bottom < 400.0 { fail(t, "\{tag}: screen stage collapsed gap=\{foot_y - top_bar_bottom}") }
-      t.dispose()
-      sf::set_comma_look(prev_comma)
+    let mode = "place-remote-folders"
+    let (t, _src, _sizes) = tape_remote_tester(mode, sz.0, sz.1, sz.2)
+    let control_btn = sf::t("web-pages.screen.panel")
+    let kb = sf::t("android-misc.screen.keyboard")
+    let paste = sf::t("android-misc.screen.paste")
+    let tag = "\{sz.0.to_int()}x\{sz.1.to_int()}"
+    if !sfdesk::is_wide(t.ctx()) || !sfdesk::wide.tape.get() { fail(t, "\{tag}: expected taped_shell") }
+    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+    t.run_for(ui::move_most_ms)
+    let mut top_bar_bottom = -1.0
+    let mut foot_y = -1.0
+    for s in t.semantics() {
+      if s.hidden { continue }
+      let (_, sy, _, sh) = s.rect
+      if s.label == control_btn && sy + sh > top_bar_bottom { top_bar_bottom = sy + sh }
+      if (s.label == kb || s.label == paste) && sy > foot_y { foot_y = sy }
     }
+    if top_bar_bottom < 0.0 { fail(t, "\{tag}: top bar control button missing") }
+    if foot_y < sz.1 * 0.65 || foot_y >= sz.1 { fail(t, "\{tag}: foot controls outside card bottom y=\{foot_y} win_h=\{sz.1}") }
+    if foot_y - top_bar_bottom < 400.0 { fail(t, "\{tag}: screen stage collapsed gap=\{foot_y - top_bar_bottom}") }
+    t.dispose()
+    sf::set_comma_look(prev_comma)
   }
   // 2. Remote terminal (.Terminal): exact rows match actual terminal box height in both Comma and default looks
-  let term_cases : Array[(String, Double, Double, Bool, Bool, Bool, Int)] = [
-    ("place-remote-tabs", 700.0, 844.0, false, false, true, 37),
-    ("place-remote-tabs", 669.0, 844.0, true, false, true, 36),
-    ("place-remote-arc", 669.0, 844.0, true, true, true, 36),
-    ("place-remote-tabs", 669.0, 951.0, true, false, true, 41),
-    ("place-remote-tabs", 700.0, 844.0, false, false, false, 36),
-    ("place-remote-tabs", 669.0, 844.0, true, false, false, 35),
-    ("place-remote-arc", 669.0, 844.0, true, true, false, 35),
-    ("place-remote-tabs", 669.0, 951.0, true, false, false, 40),
+  let term_cases : Array[(String, Double, Double, Bool, Bool, Int)] = [
+    ("place-remote-tabs", 700.0, 844.0, false, true, 37),
+    ("place-remote-tabs", 669.0, 844.0, true, true, 36),
+    ("place-remote-arc", 669.0, 844.0, true, true, 36),
+    ("place-remote-tabs", 669.0, 951.0, true, true, 41),
+    ("place-remote-tabs", 700.0, 844.0, false, false, 36),
+    ("place-remote-tabs", 669.0, 844.0, true, false, 35),
+    ("place-remote-arc", 669.0, 844.0, true, false, 35),
+    ("place-remote-tabs", 669.0, 951.0, true, false, 40),
   ]
   for tc in term_cases {
-    let (mode, w, h, able, rw_on, comma, want_rows) = tc
-    let tag = "term \{w.to_int()}x\{h.to_int()} rw=\{rw_on} comma=\{comma}"
-    let (t, _src, sizes) = tape_remote_tester(mode, w, h, able, rw_on, comma=comma)
+    let (mode, w, h, able, comma, want_rows) = tc
+    let tag = "term \{w.to_int()}x\{h.to_int()} mode=\{mode} comma=\{comma}"
+    let (t, _src, sizes) = tape_remote_tester(mode, w, h, able, comma=comma)
     if !sfdesk::is_wide(t.ctx()) || !sfdesk::wide.tape.get() { fail(t, "\{tag}: expected taped_shell") }
     sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
     t.run_for(ui::move_most_ms)
@@ -3054,7 +3049,7 @@ test "tape_remote_height: taped_shell Place(remote) fills card height for screen
   // (no resize fallback and no phantom 52pt takeover strip while state is still pending).
   for pair in [(true, 36), (false, 35)] {
     let (comma, want_rows) = pair
-    let (tf, _sf, f_sizes) = tape_remote_tester("place-remote", 669.0, 844.0, true, true, comma=comma, corners_held=false)
+    let (tf, _sf, f_sizes) = tape_remote_tester("place-remote", 669.0, 844.0, true, comma=comma, corners_held=false)
     if !sfdesk::is_wide(tf.ctx()) || !sfdesk::wide.tape.get() { fail(tf, "fresh term: expected taped_shell") }
     sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
     tf.run_for(ui::move_most_ms)
@@ -3066,13 +3061,13 @@ test "tape_remote_height: taped_shell Place(remote) fills card height for screen
     let init_req = f_sizes[before_open]
     let fresh_box_h = tape_remote_terminal_box_h(tf)
     if init_req.0 != "view" || init_req.2 != want_rows {
-      fail(tf, "fresh term 669x844 rw=true comma=\{comma}: initial \{init_req.0} rows=\{init_req.2} want=\{want_rows} box_h=\{fresh_box_h}")
+      fail(tf, "fresh term 669x844 comma=\{comma}: initial \{init_req.0} rows=\{init_req.2} want=\{want_rows} box_h=\{fresh_box_h}")
     }
     tf.dispose()
     sf::set_comma_look(prev_comma)
   }
-  // 3. Empty / launchpad state (remoteWorkspace=true, no active tab): inner canvas rect fills card height
-  let (tl, _sl, _lsizes) = tape_remote_tester("place-remote", 700.0, 844.0, false, true, comma=true)
+  // 3. Empty / launchpad state (no active tab): inner canvas rect fills card height
+  let (tl, _sl, _lsizes) = tape_remote_tester("place-remote", 700.0, 844.0, false, comma=true)
   if !sfdesk::is_wide(tl.ctx()) || !sfdesk::wide.tape.get() { fail(tl, "launchpad: expected taped_shell") }
   sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
   tl.run_for(ui::move_most_ms)
@@ -3084,7 +3079,7 @@ test "tape_remote_height: taped_shell Place(remote) fills card height for screen
   tl.dispose()
   sf::set_comma_look(prev_comma)
   // 4. paned_shell (1194x834, nav_able=false, bars={47,34}) remote terminal rows match actual box height
-  let (tp, _sp, p_sizes) = tape_remote_tester("place-remote-tabs", 1194.0, 834.0, false, false, comma=true)
+  let (tp, _sp, p_sizes) = tape_remote_tester("place-remote-tabs", 1194.0, 834.0, false, comma=true)
   if !sfdesk::is_wide(tp.ctx()) || sfdesk::wide.tape.get() { fail(tp, "paned_shell: expected non-tape wide shell") }
   let p_box_h = tape_remote_terminal_box_h(tp)
   if p_box_h < 400.0 || p_sizes.is_empty() {
@@ -3103,7 +3098,7 @@ test "tape_remote_height: taped_shell Place(remote) fills card height for screen
 test "tape_remote_resize: switching reused terminal from taped_shell 700x844 to paned_shell 1194x620 sends matching cols and rows" {
   let prev_comma = sf::comma_look_now()
   let mut fail = ""
-  let (t, _src, sizes) = tape_remote_tester("place-remote-tabs", 700.0, 844.0, false, false, comma=true)
+  let (t, _src, sizes) = tape_remote_tester("place-remote-tabs", 700.0, 844.0, false, comma=true)
   if !sfdesk::is_wide(t.ctx()) || !sfdesk::wide.tape.get() {
     fail = "initial 700x844: expected taped_shell"
   } else {
@@ -3280,7 +3275,8 @@ test "parked_side_terminal_roundtrip: parked chat A restores size from remote, a
   // Go to Remote and open the same term-2 (parks Chat A in wide shell).
   sfbase::open_page(.Place("remote"))
   t.run_for(ui::move_most_ms)
-  sfbase::remote_tab_open(src, "ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })) |> ignore
+  let tid = sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" }))
+  sfbase::remote_space_select("ws1", tid)
   t.run_for(ui::move_most_ms)
   let remote_last = sizes[sizes.length() - 1]
   if remote_last.0 != "resize" || remote_last.1 <= a_cols {
@@ -3441,6 +3437,82 @@ test "multi_window_minimize_focus: minimizing main window yields term-2 resize t
   let restored = sizes[sizes.length() - 1]
   if sizes.length() <= before_restore || restored.0 != "resize" || restored.1 != main_cols || restored.2 != main_rows {
     fail(t, "restoring main did not reclaim \{main_cols}x\{main_rows}: count \{before_restore}->\{sizes.length()} last=\{restored.0}:\{restored.1}x\{restored.2}")
+  }
+  t.dispose()
+  sf::set_comma_look(prev_comma)
+}
+
+///|
+test "taped_shell_side_terminal_cols: side terminal matches tape panel width and does not resize on close" {
+  let prev_comma = sf::comma_look_now()
+  let fail = fn(t : ui::Tester, msg : String) {
+    t.dispose()
+    sf::set_comma_look(prev_comma)
+    panic(msg)
+  }
+  new_run()
+  let sizes : Array[(String, Int, Int)] = []
+  let base = sffixture::fixture("chat-terminal-side")
+  let rec_size = fn(kind : String, params : codec::Json) {
+    let c = match settings::field(Some(params), "cols") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    let r = match settings::field(Some(params), "rows") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => 0
+    }
+    if c > 0 && r > 0 {
+      sizes.push((kind, c, r))
+    }
+  }
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      if name == "terminal.resize" {
+        rec_size("resize", params)
+      }
+      (base.call)(name, params, done)
+    },
+    stream: fn(name, params, bytes, on_val, done) {
+      if name == "terminal.view" {
+        rec_size("view", params)
+      }
+      (base.stream)(name, params, bytes, on_val, done)
+    },
+  }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=700.0, h=844.0, platform=1, nav_able=false, loc="src/sfapp/duo_wbtest_test.pion:3490@stillfail")
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Panel))
+  t.run_for(ui::move_most_ms)
+  if !sfdesk::is_wide(t.ctx()) || !sfdesk::wide.tape.get() {
+    fail(t, "700x844: expected taped_shell")
+  }
+  if sizes.is_empty() {
+    fail(t, "taped_shell side terminal did not send terminal.view/resize")
+  }
+  let (box_w, box_h) = tape_remote_terminal_box(t)
+  if box_w < 500.0 || box_h < 400.0 {
+    fail(t, "taped_shell side terminal box missing or too small: \{box_w}x\{box_h}")
+  }
+  let (cw, _, _) = ui::terminal_grid_metrics(12.5)
+  let want_c = if cw > 0.0 { ((box_w - 2.0 * 14.0) / cw).to_int() } else { 80 }
+  let want_r = ((box_h - 2.0 * 10.0) / 19.0).to_int()
+  let first = sizes[0]
+  let last = sizes[sizes.length() - 1]
+  if first.0 != "view" || first.1 != want_c || first.2 != want_r {
+    fail(t, "taped_shell side terminal initial view mismatch: got \{first.0}:\{first.1}x\{first.2} want=view:\{want_c}x\{want_r} (box=\{box_w}x\{box_h})")
+  }
+  if last.1 != want_c || last.2 != want_r {
+    fail(t, "taped_shell side terminal size mismatch: got \{last.0}:\{last.1}x\{last.2} want=\{want_c}x\{want_r} (box=\{box_w}x\{box_h})")
+  }
+  let before_close = sizes.length()
+  t.click(.Button, label=sf::t("web-pages.chat.closePanel"))
+  t.run_for(ui::move_most_ms * 3.0)
+  if sizes.length() > before_close {
+    let extra = sizes[sizes.length() - 1]
+    fail(t, "closing taped_shell side panel sent unexpected \{extra.0}:\{extra.1}x\{extra.2} (count \{before_close}->\{sizes.length()})")
   }
   t.dispose()
   sf::set_comma_look(prev_comma)

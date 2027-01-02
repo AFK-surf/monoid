@@ -1,0 +1,154 @@
+import "base_codec"
+import "effect"
+import "present"
+import "session_state"
+import "store"
+import "views"
+
+// What a chat asks is said in the same words wherever its record is read: its row in the list, 待处理 (of the slimmed record
+// the bell keeps), its line among the chats another leads, and its notice (`chat_decider_test.pion` has its page's).
+
+/// An agent of chat 7 that needs help: what it says it needs, and the post it says it stopped for, 0 where it says none.
+fn cal_agent(key : String, need : String, about : Int) -> String {
+  "{\"key\":\"" + key + "\",\"runtime\":\"claude\",\"process\":\"cold\",\"pending\":0,\"lastTurn\":{\"startedAt\":2,\"endedAt\":3,\"outcome\":\"completed\",\"declared\":\"block\",\"ending\":\"need_help\",\"need\":\"" + need + "\"" +
+  (if about == 0 { "" } else { ",\"about\":{\"thread\":7,\"seq\":" + about.to_string() + "}" }) + "}}"
+}
+
+/// The record of chat 7, which agent `author` asks at its message 3, with `card` or in words, as its station says it. `whose`:
+/// who began it, Lin left out.
+fn cal_row(agents : Array[String], author~ : String = "a", card~ : String = "", whose~ : String = CD_LIN) -> String {
+  "{\"id\":\"c\",\"session\":\"c\",\"thread\":7,\"title\":\"Example\",\"mine\":true,\"unread\":false,\"lastActiveAt\":3," + (if whose == "" { "" } else { whose + "," }) +
+  "\"agents\":[" + agents.join(",") + "]," + (if card == "" { "\"need\":{\"seq\":3" } else { "\"card\":{\"seq\":3,\"card\":" + card }) +
+  ",\"message\":{\"seq\":3,\"authorKind\":\"agent\",\"author\":\"" + author + "\",\"text\":\"Is the new list right?\"}}," +
+  "\"last\":{\"seq\":3,\"authorKind\":\"agent\",\"author\":\"" + author + "\",\"text\":\"Is the new list right?\"}}"
+}
+
+/// What the record `text` says is asked to Lin, whose part in the workspace is `role`: in the list, in 待处理, among the
+/// chats another leads, and in its notice.
+fn cal_said(text : String, role~ : String = "owner") -> String {
+  let lang = "zh"
+  let raw = nr_json(text)
+  let members = views::Members::of(match nr_json(cd_members(role)) { base_codec::Json::Arr(list) => list; _ => [] })
+  let marks = views::ViewerMarks::new("lin@example.com").with_sub("u-alice").with_member_index(members)
+  let brief = views::StationBrief::{ address: "ws/st", id: "ws/st", name: "Maple", emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 }
+  let slim = match store::chat_marks_slim_parsed(text) { Some(j) => j; None => panic("no record: " + text) }
+  [
+    views::listed_chat_row(brief, false, "c", raw, None, 3L, marks, None, "done", lang).state_text.unwrap_or("-"),
+    views::row_state_what(slim, session_state::raw_sessions_of_row(slim), lang),
+    present::opened_state(raw, lang).text.unwrap_or("-"),
+    match present::noticed(raw, None, marks.me_json(), [], members, lang) { Some((_, body)) => body; None => "-" },
+  ].join(" | ")
+}
+
+test "a chat's ask is said in the words of the agent that asks it wherever its record is read, else in its own" {
+  let titled = CD_OPTIONS.replace("{\"type\":\"options\",", "{\"type\":\"options\",\"title\":\"Which list?\",")
+  let (a, b) = (cal_agent("a", "Try the new list", 0), cal_agent("b", "Pick a colour", 0))
+  let card = "Is the new list right?"
+  // (the line in both lists, what 待处理 says of it, and the notice, which says a card's own words whoever asks it)
+  let said = fn(line : String, what : String, notice : String) -> String { [line + what, what, line + what, notice].join(" | ") }
+  let cases : Array[(String, String, String)] = [
+    ("a card its agent stopped for", cal_row([cal_agent("a", "Try the new list", 3)], card=CD_OPTIONS), said("需要你处理：", "Try the new list", "待你决定 · " + card)),
+    ("a card, its agent stopped for another post", cal_row([cal_agent("a", "Try the new list", 5)], card=CD_OPTIONS), said("待处理 · ", card, "待你决定 · " + card)),
+    ("a card, another needs help before its agent", cal_row([b, a], card=CD_OPTIONS), said("需要你处理：", "Try the new list", "待你决定 · " + card)),
+    ("a card of one that needs no help, another does", cal_row([b], card=CD_OPTIONS), said("待处理 · ", card, "待你决定 · " + card)),
+    ("a card of none of them, two need help", cal_row([b, a], author="k9", card=CD_OPTIONS), said("待处理 · ", card, "待你决定 · " + card)),
+    ("a card with a title, its agent stopped for it", cal_row([a], card=titled), said("待处理 · ", "Which list?", "待你决定 · Which list?")),
+    ("in words", cal_row([a]), said("需要你处理：", "Try the new list", "需要你处理 · Try the new list")),
+    ("in words, another needs help before its agent", cal_row([b, a]), said("需要你处理：", "Try the new list", "需要你处理 · Try the new list")),
+    ("in words of none of them, two need help", cal_row([b, a], author="k9"), said("需要你处理：", "Pick a colour", "需要你处理 · Pick a colour")),
+  ]
+  let wrong : Array[String] = []
+  for c in cases {
+    let got = cal_said(c.1)
+    if got != c.2 { wrong.push(c.0 + ": " + got + "\n  not " + c.2) }
+  }
+  ch_must(wrong.length() == 0, wrong.join("\n"))
+}
+
+test "a request admins alone answer, in a chat nobody is known to have begun, waits on an admin to any other member, and asks nothing of them" {
+  let row = cal_row([cal_agent("a", "Try the new list", 3)], card=CD_PLUGIN, whose="")
+  for c in [("member", "等管理员处理：", "-"), ("viewer", "等管理员处理：", "-"), ("admin", "需要你处理：", "待你决定 · Is the new list right?"), ("owner", "需要你处理：", "待你决定 · Is the new list right?")] {
+    let said = cal_said(row, role=c.0).split(" | ")
+    ch_must(said[0] == c.1 + "Try the new list" && said[3] == c.2, c.0 + ": " + said[0] + " | " + said[3])
+  }
+}
+
+/// What a record of chat 7 says it asks at its message `at`, with `card`; `gone`: let go of.
+fn cal_asks(card : String, gone~ : Bool = false, at~ : Int = 3) -> String {
+  let n = at.to_string()
+  "\"card\":{" + (if gone { "\"dismissed\":true," } else { "" }) + "\"seq\":" + n + ",\"card\":" + card + ",\"message\":{\"seq\":" + n + ",\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"Is the new list right?\"}},"
+}
+
+/// A record of chat 7 with something new to read, its agent at work or not: what it `asks` (`cal_asks`; "": nothing), its
+/// message `last` the latest.
+fn cal_heard(at_work : Bool, asks : String, last : Int) -> String {
+  let agent = if at_work { "{\"key\":\"a\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":0,\"lastTurn\":{\"startedAt\":2}}" } else { cal_agent("a", "Try the new list", 3) }
+  "{\"id\":\"c\",\"session\":\"c\",\"thread\":7,\"title\":\"Example\",\"mine\":true,\"unread\":true,\"lastActiveAt\":3,\"agents\":[" + agent + "]," + asks +
+  "\"last\":{\"seq\":" + last.to_string() + ",\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"Message " + last.to_string() + "\"}}"
+}
+
+/// What Lin, whose part in the workspace is `role` and whose address there is `email`, is told as the records `rows` of
+/// chat 7 come one after another: each notice and the message it is about. Nobody is known to have begun the chat.
+fn cal_told(role : String, email : String, rows : Array[String]) -> String {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  let ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"" + role + "\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}],\"members\":" + cd_members(role).replace("lin@example.com", email) + "}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(ws), base_codec::json_int64(1000L)])
+  nr_listed(core, [nr_row("c", 7, "run", 2, false, "agent", "on it")])
+  for row in rows { nr_listed(core, [row]) }
+  nr_news(core)
+}
+
+test "whom a card asks is told of it once, not of its message too as the turn ends on it; anybody else of its message then, as of any other; who let go of it of neither; of what is said after it everyone" {
+  let card_of = fn(who : String) -> String { "{\"type\":\"options\",\"assignee\":\"" + who + "\",\"options\":[{\"label\":\"Yes\"}]}" }
+  // (a card, whether Lin is asked with it, as whom and under which address)
+  for c in [
+    (CD_PLUGIN, false, "member", "lin@example.com"),
+    (CD_PLUGIN, false, "viewer", "lin@example.com"),
+    (CD_PLUGIN, false, "member", "lin@old.example"),
+    (CD_PLUGIN, true, "admin", "lin@example.com"),
+    (CD_PLUGIN, true, "owner", "lin@example.com"),
+    (card_of("wu@example.com"), false, "owner", "lin@example.com"),
+    (card_of("lin@example.com"), true, "member", "lin@example.com"),
+  ] {
+    let (card, asked, role, email) = c
+    let (asks, gone, next) = (cal_asks(card), cal_asks(card, gone=true), cal_asks(card, at=4))
+    let told = fn(what : String, rows : Array[String], to_them : String, to_others : String) {
+      let got = cal_told(role, email, rows)
+      ch_must(got == (if asked { to_them } else { to_others }), what + ", " + role + " " + email + " asked with " + card + ": " + got)
+    }
+    told("as it comes, as the turn ends on it, and once more is said", [cal_heard(true, asks, 3), cal_heard(false, asks, 3), cal_heard(false, asks, 4)], "wait:3;done:4;", "done:3;done:4;")
+    told("with more said before the turn ends", [cal_heard(true, asks, 3), cal_heard(true, asks, 4), cal_heard(false, asks, 4)], "wait:3;done:4;", "done:4;")
+    told("all at once, and once more is said", [cal_heard(false, asks, 3), cal_heard(false, asks, 4)], "wait:3;done:4;", "done:3;done:4;")
+    told("all at once with more said", [cal_heard(false, asks, 4)], "wait:3;", "done:4;")
+    told("taken back before the turn ends", [cal_heard(true, asks, 3), cal_heard(true, "", 3), cal_heard(false, "", 3)], "wait:3;", "done:3;")
+    told("let go of before the turn ends", [cal_heard(true, asks, 3), cal_heard(true, gone, 3), cal_heard(false, gone, 3)], "wait:3;", "")
+    told("let go of before it is heard of, and once more is said", [cal_heard(true, gone, 3), cal_heard(false, gone, 3), cal_heard(false, gone, 4)], "done:4;", "done:4;")
+    told("let go of so, and over before the turn ends", [cal_heard(true, gone, 3), cal_heard(true, "", 3), cal_heard(false, "", 3)], "", "")
+    told("under the next, which is over before the turn ends", [cal_heard(true, asks, 3), cal_heard(true, next, 4), cal_heard(true, asks, 4), cal_heard(false, asks, 4)], "wait:3;wait:4;wait:3;", "done:4;")
+    told("after another, its message told while that waited", [cal_heard(true, asks, 3), cal_heard(false, asks, 4), cal_heard(false, next, 4)], "wait:3;done:4;wait:4;", "done:4;")
+  }
+}
+
+test "what is asked in words of somebody else is told to none of the rest, what is said after it is, as any message: till it is answered too" {
+  for who in ["lin@example.com", "wu@example.com"] {
+    let needs = "\"need\":{\"decider\":\"" + who + "\",\"seq\":3,\"message\":{\"seq\":3,\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"Is the new list right?\"}},"
+    let told = fn(what : String, rows : Array[String], to_them : String, to_others : String) {
+      let got = cal_told("member", "lin@example.com", rows)
+      ch_must(got == (if who == "lin@example.com" { to_them } else { to_others }), what + ", asked of " + who + ": " + got)
+    }
+    told("as the turn ends on it, and twice more is said", [cal_heard(true, needs, 3), cal_heard(false, needs, 3), cal_heard(false, needs, 4), cal_heard(false, needs, 5)], "block:3;done:4;done:5;", "done:4;done:5;")
+    told("with more said before the turn ends", [cal_heard(true, needs, 3), cal_heard(true, needs, 4), cal_heard(false, needs, 4), cal_heard(false, needs, 4)], "block:4;", "done:4;")
+    told("all of it at once", [cal_heard(false, needs, 4)], "block:4;", "done:4;")
+    // (what the viewer let go of is no news, asked again neither)
+    let gone = needs.replace("\"need\":{", "\"need\":{\"dismissed\":true,")
+    told("let go of before it is heard of, and once more is said", [cal_heard(true, gone, 3), cal_heard(false, gone, 3), cal_heard(false, gone, 4)], "done:4;", "done:4;")
+    told("let go of so, and asked again before the turn ends", [cal_heard(true, gone, 3), cal_heard(true, needs, 3), cal_heard(false, needs, 3)], "", "")
+    // (of two that ask, the station says whom the first asks alone: what the other asks may well be for the viewer)
+    let two = cal_heard(false, needs, 4).replace("],\"need\"", "," + cal_agent("b", "Pick a colour", 4) + "],\"need\"").replace("\"author\":\"a\",\"text\":\"Message 4\"", "\"author\":\"b\",\"text\":\"Message 4\"")
+    told("with another stopped on a question of its own", [cal_heard(true, needs, 3), two], "block:4;", "done:4;")
+  }
+}
+
+test "an account with no address is not who wrote a message that names nobody" {
+  ch_must(!present::notice_is_viewer(views::ViewerMarks::new("").with_sub("u-alice").me_json(), "", []), "nobody")
+}

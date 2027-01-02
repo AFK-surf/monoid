@@ -339,3 +339,185 @@ test "write_volatile_run_file publishes private files by rename and reports a mi
     Ok(_) => panic("missing parent")
   }
 }
+
+test "stop_run: fences local FS writes before releasing run/ lock and keeps lock on timeout" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let close = fn(fd : Int) -> Unit { let _ = unsafe { host_close_fd_raw(fd) } }
+  let pid = unsafe { getpid() }.to_int64()
+
+  // Case 1: fence succeeds -> run/ unlocked before logs flush.
+  let dir1 = run_test_dir("fence-ok")
+  let lock1 = unsafe { host_run_lock(dir1.as_cstr()) }
+  debug_assert(lock1 >= 0, "lock1 acquired")
+  let (ctrl1, status1, mcp1) = run_test_mine(dir1, pid, -1)
+  let hold1 = RunHold::new(dir1, lock1)
+  hold1.status_id = status1
+  hold1.mcp_unix_id = mcp1
+  let mut order : Array[String] = []
+  let ok = stop_run(hold1, pid, ctrl1, close, fn() -> Unit {
+    let next = unsafe { host_run_lock(dir1.as_cstr()) }
+    debug_assert(next >= 0, "unlocked before log flush after fence ok")
+    if next >= 0 { close(next) }
+    order.push("flush")
+  }, fence_fs=fn() -> Bool {
+    debug_assert(unsafe { host_run_lock(dir1.as_cstr()) } == -2, "lock still held during fence")
+    order.push("fence")
+    true
+  })
+  debug_assert(ok && order == ["fence", "flush"] && hold1.lock == -1, "fence ran before unlock and flush")
+
+  // Case 2: fence times out -> skip let_go_doors and sync flush_logs; run/ lock kept for bounded end_run exit.
+  let dir2 = run_test_dir("fence-timeout")
+  let lock2 = unsafe { host_run_lock(dir2.as_cstr()) }
+  debug_assert(lock2 >= 0, "lock2 acquired")
+  let (ctrl2, status2, mcp2) = run_test_mine(dir2, pid, -1)
+  let hold2 = RunHold::new(dir2, lock2)
+  hold2.status_id = status2
+  hold2.mcp_unix_id = mcp2
+  let mut flushed2 = false
+  let ok2 = stop_run(hold2, pid, ctrl2, close, fn() -> Unit {
+    flushed2 = true
+  }, fence_fs=fn() -> Bool { false })
+  debug_assert(!ok2 && !flushed2 && hold2.lock == lock2, "skip doors & flush_logs and keep lock on timeout")
+  let_go_run(hold2, pid, ctrl2, close)
+  let next2 = unsafe { host_run_lock(dir2.as_cstr()) }
+  debug_assert(next2 >= 0, "lock releasable once test finishes")
+  if next2 >= 0 { close(next2) }
+
+  // Case 3: exit_if_fs_fence_timed_out calls exit callback only when fence returned false.
+  let mut exited = 0
+  exit_if_fs_fence_timed_out(true, fn() -> Unit { exited = exited + 1 })
+  debug_assert(exited == 0, "fenced ok must not trigger bounded exit")
+  exit_if_fs_fence_timed_out(false, fn() -> Unit { exited = exited + 1 })
+  debug_assert(exited == 1, "fence timeout must trigger bounded exit")
+}
+
+test "lifecycle: tick_sql invokes log_slow_sql when only lock_count > 0 and formats sql lock fields" (w : World) {
+  station_sys::set_world(w)
+  let _ = sql_db::take_query_window()
+  let path = station_sys::tmpdir() + "/host-main-lifecycle-lock-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".sqlite"
+  for s in ["", "-wal", "-shm"] { let _ = station_sys::unlink(path + s) }
+  let writer = match sql_db::Db::create(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(writer.exec("CREATE TABLE lf_t (id INTEGER PRIMARY KEY)").is_ok(), "create lf_t")
+  let mut writer_ms = 5000L
+  let mut waiter_ms = 5042L
+  writer.set_timing_clock(Some(fn() -> Int64 { writer_ms }))
+  writer.with_timing_label("lf_writer", fn() -> Unit {
+    debug_assert(writer.exec("BEGIN IMMEDIATE").is_ok(), "lf writer begin")
+  })
+  let waiter = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  waiter.set_timing_clock(Some(fn() -> Int64 { waiter_ms }))
+  waiter.enable_global_timing(true)
+  let _ = waiter.with_timing_label("lf_waiter", fn() -> Result[Int, sql_db::SqlError] {
+    waiter.run("INSERT INTO lf_t (id) VALUES (1)", [])
+  })
+  writer_ms = 5042L
+  waiter_ms = 5042L
+  waiter.close()
+  let _ = writer.exec("ROLLBACK")
+  writer.close()
+  for s in ["", "-wal", "-shm"] { let _ = station_sys::unlink(path + s) }
+
+  let mut called = 0
+  let mut got_lock_count = 0
+  let mut got_slow_count = -1
+  let mut got_by_len = -1
+  let mut captured_ev : Option[sql_db::SqlLockEvent] = None
+  let mut step = 0
+  let mut clock_us = 0L
+  let res = supervise_loop_with(
+    AtomicInt::new(-1),
+    CpuProfileCoordinator::new(),
+    SuperviseLoopOps::{
+      add_watch: fn(_fd : Int) -> Bool { false },
+      remove_watch: fn(_fd : Int) -> Unit { () },
+      close_watch: fn(_fd : Int) -> Unit { () },
+      clear_watch: fn(_fd : Int) -> Int { 0 },
+      now_us: fn() -> Int64 { clock_us },
+      wait_events: fn(_ms : Int) -> Result[Array[host_runtime::Ready[Control]], String] {
+        step += 1
+        if step == 1 {
+          clock_us = 1000000L
+          Ok([host_runtime::Ready::Timeout])
+        } else {
+          Ok([host_runtime::Ready::Cancelled])
+        }
+      },
+      on_heartbeat: fn(_seq : Int) -> Result[Bool, String] { Ok(true) },
+      on_channel_ready: fn() -> Result[Bool, String] { Ok(true) },
+      poll_carried: fn(_u : Int64) -> Int64 { 0L },
+      answer_requests: fn() -> Unit { () },
+      log_err: fn(_msg : String) -> Unit { () },
+      log_slow_sql: fn(win : sql_db::SqlQueryWindow) -> Unit {
+        called += 1
+        got_lock_count = win.lock_count
+        got_slow_count = win.slow_count
+        got_by_len = win.by.length()
+        if win.lock_events.length() > 0 { captured_ev = Some(win.lock_events[0]) }
+      },
+    },
+  )
+  debug_assert(res.is_ok(), "supervise_loop_with ok")
+  debug_assert(called == 1, "expected log_slow_sql called once for lock-only window, got " + called.to_string())
+  debug_assert(got_lock_count == 1 && got_slow_count == 0 && got_by_len == 0, "lock-only window counts")
+  let ev = match captured_ev { Some(e) => e; None => panic("missing captured lock event") }
+  let with_holder = base_codec::json_stringify(base_codec::json_obj(sql_lock_event_fields(ev, dropped=3)))
+  debug_assert(with_holder.contains("\"busyTimeoutMs\":0"), "busyTimeoutMs: " + with_holder)
+  debug_assert(with_holder.contains("\"extCode\":5"), "extCode: " + with_holder)
+  debug_assert(with_holder.contains("\"by\":\"lf_waiter\""), "by: " + with_holder)
+  debug_assert(!with_holder.contains("sameProcess"), "sameProcess removed: " + with_holder)
+  debug_assert(with_holder.contains("\"holderBy\":\"lf_writer\""), "holderBy: " + with_holder)
+  debug_assert(with_holder.contains("\"holderMs\":42"), "holderMs: " + with_holder)
+  debug_assert(with_holder.contains("\"holderSql\":\"BEGIN IMMEDIATE\""), "holderSql: " + with_holder)
+  debug_assert(with_holder.contains("\"droppedLockEvents\":3"), "droppedLockEvents: " + with_holder)
+
+  let no_holder_ev = sql_db::SqlLockEvent::{
+    sql: "UPDATE t SET x=?",
+    ms: 1L,
+    busy_timeout_ms: 250,
+    ext_code: 517,
+    by: "upgrader",
+    holder_by: None,
+    holder_ms: None,
+    holder_sql: None,
+  }
+  let no_holder = base_codec::json_stringify(base_codec::json_obj(sql_lock_event_fields(no_holder_ev)))
+  debug_assert(no_holder.contains("\"extCode\":517"), "no_holder core: " + no_holder)
+  debug_assert(!no_holder.contains("sameProcess") && !no_holder.contains("holderBy") && !no_holder.contains("holderMs") && !no_holder.contains("holderSql") && !no_holder.contains("droppedLockEvents"), "no_holder omits optional fields: " + no_holder)
+
+  // emit_sql_lock_events_with marks droppedLockEvents on the last event or standalone summary.
+  let emitted : Array[String] = []
+  let overflow_win = sql_db::SqlQueryWindow::{
+    count: 0,
+    total_ms: 0L,
+    max_ms: 0L,
+    slow_count: 0,
+    slow_events: [],
+    lock_count: 5,
+    lock_events: [ev, no_holder_ev],
+    by: Map::new(),
+  }
+  emit_sql_lock_events_with(overflow_win, fn(fields : Array[(String, base_codec::Json)]) -> Unit {
+    emitted.push(base_codec::json_stringify(base_codec::json_obj(fields)))
+  })
+  debug_assert(emitted.length() == 2, "expected 2 emitted events")
+  debug_assert(!emitted[0].contains("droppedLockEvents"), "first event omits droppedLockEvents")
+  debug_assert(emitted[1].contains("\"droppedLockEvents\":3"), "last event carries droppedLockEvents=3: " + emitted[1])
+
+  let summary_only : Array[String] = []
+  let empty_overflow = sql_db::SqlQueryWindow::{
+    count: 0,
+    total_ms: 0L,
+    max_ms: 0L,
+    slow_count: 0,
+    slow_events: [],
+    lock_count: 4,
+    lock_events: [],
+    by: Map::new(),
+  }
+  emit_sql_lock_events_with(empty_overflow, fn(fields : Array[(String, base_codec::Json)]) -> Unit {
+    summary_only.push(base_codec::json_stringify(base_codec::json_obj(fields)))
+  })
+  debug_assert(summary_only.length() == 1 && summary_only[0].contains("\"droppedLockEvents\":4"), "summary-only droppedLockEvents=4")
+}

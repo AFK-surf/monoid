@@ -343,8 +343,8 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
   const profiles = [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-test" }, models: ["claude-opus-5-5"] }];
   const connects = [
     { id: "sl-home", kind: "slack", enabled: true, workspace: "w1", slack: { botToken: "xoxb-test", appToken: "xapp-test" }, bind: { runtime: "claude", profile: "cc" } },
-    { id: "fs-home", kind: "feishu", enabled: true, workspace: "w1", feishu: { appId: "cli_fixture", appSecret: "fixture", directThreads: true }, bind: { runtime: "claude", profile: "cc" } },
-    { id: "fs-flat", kind: "feishu", enabled: true, workspace: "w1", feishu: { appId: "cli_fixture", appSecret: "fixture", directThreads: false }, bind: { runtime: "claude", profile: "cc" } },
+    { id: "fs-home", kind: "feishu", enabled: true, workspace: "w1", feishu: { appId: "cli_fixture", appSecret: "sec-peer-plat-0001", directThreads: true }, bind: { runtime: "claude", profile: "cc" } },
+    { id: "fs-flat", kind: "feishu", enabled: true, workspace: "w1", feishu: { appId: "cli_fixture", appSecret: "sec-peer-plat-0001", directThreads: false }, bind: { runtime: "claude", profile: "cc" } },
     { id: "grp", kind: "group", enabled: true, workspace: "w1", group: {}, bind: { runtime: "claude", profile: "cc" } },
     { id: "sl-off", kind: "slack", enabled: false, workspace: "w1", slack: { botToken: "xoxb-off" }, bind: { runtime: "claude", profile: "cc" } },
   ];

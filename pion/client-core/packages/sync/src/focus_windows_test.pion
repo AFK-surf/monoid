@@ -274,3 +274,95 @@ test "focus windows: a window that said only its own thread, no chat, lets it go
   fw_focus(core, 4, "{\"window\":0,\"left\":{\"station\":\"" + ch_st("st1") + "\",\"thread\":9}}")
   ch_must(core.sync.focused_thread.is_none(), "left: none")
 }
+
+test "focus windows: moved explicit-thread match stays order-independent and P2-2 clears attend_failed without fake None cache" {
+  let rt = effect::Runtime::new()
+  let st_a = ch_st("st1")
+  let st_b = ch_st("st2")
+  let (sq, db) = rop_open_real_sqlite(rt, "fw-p1-2-p2-2")
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 1010, 1, 5, 5, 0, 1000, 1000, 'ember', 'c-mv', '{\"id\":1010,\"surface\":\"ember\",\"last\":5,\"read\":5,\"unread\":0,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')", params=[base_codec::json_str(st_a)])
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 3010, 1, 5, 5, 0, 1000, 1000, 'ember', 'c-mv', '{\"id\":3010,\"surface\":\"ember\",\"last\":5,\"read\":5,\"unread\":0,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')", params=[base_codec::json_str(st_b)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'c-mv', 100, 'c-mv', 3010, 0, 1, 'done', '{\"id\":\"c-mv\",\"session\":\"c-mv\",\"thread\":3010,\"mine\":true,\"last\":{\"seq\":5}}')", params=[base_codec::json_str(st_b)])
+  let _ = store::put_moved(db, st_a, "c-mv", Some(store::MovedTo::{ station: st_b, thread: Some(1010), there: Some(3010), at: Some(1_790_000_000_000L), came: false }))
+  let _ = db.flush_soon()
+  let core = rop_make_core(rt, db, st_a, 1L)
+  core.start()
+  // P1-2: visible window points at A/1010 (moved to B/3010).
+  let j_a_mv = base_codec::json_obj([
+    ("window", base_codec::json_int(0)),
+    ("visible", base_codec::json_bool(true)),
+    ("focused", base_codec::json_bool(true)),
+    ("chat", base_codec::json_obj([
+      ("station", base_codec::json_str(st_a)),
+      ("thread", base_codec::json_int(1010)),
+      ("session", base_codec::json_str("c-mv")),
+      ("end", base_codec::json_int(5)),
+      ("endSeq", base_codec::json_int(5)),
+      ("seen", base_codec::json_int(5)),
+    ])),
+  ])
+  let _ = core.focus_window_said(j_a_mv)
+  let st_ord = core.focus_session_thread_map()
+  let rws_ba = core.resolve_focus_windows(st_ord)
+  let mut m_ba_b = false
+  let mut m_ba_a = false
+  let mut m_ba_orig = false
+  for rw in rws_ba {
+    if rw.chat.session == Some("c-mv") {
+      m_ba_b = core.focus_resolved_window_matches_chat(rw, st_b, st_b, 3010L, None, st_ord)
+      m_ba_orig = core.focus_resolved_window_matches_chat(rw, st_a, st_a, 1010L, None, st_ord)
+      m_ba_a = core.focus_resolved_window_matches_chat(rw, st_a, st_a, 3010L, None, st_ord)
+    }
+  }
+  ch_must(m_ba_b && !m_ba_orig && !m_ba_a, "B/3010 -> A/1010 -> A/3010 order matches B/3010 only")
+  let rws_aba = core.resolve_focus_windows(st_ord)
+  let mut m_aba_1 = false
+  let mut m_aba_b = false
+  let mut m_aba_2 = false
+  for rw in rws_aba {
+    if rw.chat.session == Some("c-mv") {
+      m_aba_1 = core.focus_resolved_window_matches_chat(rw, st_a, st_a, 1010L, None, st_ord)
+      m_aba_b = core.focus_resolved_window_matches_chat(rw, st_b, st_b, 3010L, None, st_ord)
+      m_aba_2 = core.focus_resolved_window_matches_chat(rw, st_a, st_a, 1010L, None, st_ord)
+    }
+  }
+  ch_must(!m_aba_1 && m_aba_b && !m_aba_2, "A/1010 -> B/3010 -> A/1010 order returns false -> true -> false")
+  ch_must(core.focus_due_read_pairs(st_a, 1010L, Some("c-mv"), 5L, false, 5L).length() == 0, "moved origin A/1010 yields no due read pairs")
+  // P2-2: empty open_slot_stations must NOT cache fake (sess_th_done=true, sess_th=None).
+  let j_b_sess = base_codec::json_obj([
+    ("window", base_codec::json_int(0)),
+    ("visible", base_codec::json_bool(true)),
+    ("focused", base_codec::json_bool(true)),
+    ("chat", base_codec::json_obj([
+      ("station", base_codec::json_str(st_b)),
+      ("session", base_codec::json_str("c-mv")),
+      ("end", base_codec::json_int(5)),
+      ("endSeq", base_codec::json_int(5)),
+      ("seen", base_codec::json_int(5)),
+    ])),
+  ])
+  let _ = core.focus_window_said(j_b_sess)
+  let empty_slots : Map[String, Bool] = Map::new()
+  let rws_empty = core.resolve_focus_windows(st_ord, open_slot_stations=Some(empty_slots))
+  let mut saw_win0 = false
+  let mut saw_done = false
+  for rw in rws_empty {
+    if rw.chat.session == Some("c-mv") {
+      saw_win0 = true
+      saw_done = rw.sess_th_done
+    }
+  }
+  ch_must(saw_win0 && !saw_done, "absent station skips eager lookup without caching fake None")
+  // P2-2: empty slots must NOT skip attend_failed cleanup on explicit focused=true without `chat` field (tests L453, not L441).
+  ch_must(core.chat_open_sync.slots.length() == 0, "no open slots")
+  core.read_recovery.attend_failed.set(rr_thread_key_i64(st_b, 3010L), 5L)
+  ch_must(core.read_recovery.attend_failed.length() == 1, "attend_failed seeded")
+  let j_focused_only = base_codec::json_obj([
+    ("window", base_codec::json_int(0)),
+    ("focused", base_codec::json_bool(true)),
+  ])
+  core.chat_open_note_focus(j_focused_only, true, defer_marks_push=false)
+  ch_must(core.read_recovery.attend_failed.length() == 0, "explicit focused=true (no chat) clears attend_failed even with 0 open slots")
+  core.stop()
+  sq.dispose()
+}

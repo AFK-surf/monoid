@@ -9,7 +9,6 @@ import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import rulesWasm from "../../pion/rules/js/rules.wasm";
 import { initWasm } from "../../shared/rules-runtime.ts";
 import { verifyMlDsa87With } from "../../shared/lock.ts";
-import { installScript, releaseType, sharedRelease, tuiInstallScript } from "./install.ts";
 
 initWasm(rulesWasm);
 
@@ -22,12 +21,10 @@ verifyMlDsa87With((publicKey, signature, message) => {
     return false;
   }
 });
-import { TUI_FEED } from "./install-tui.ts";
-import { verifyTuiFeedResponse } from "./tui-feed-verify.ts";
-import { windowsInstallScript } from "./install-windows.ts";
-import { cloudProduct, isLang, requestLang, setCloud, tr } from "./i18n.ts";
+import { requestLang, setCloud, tr } from "./i18n.ts";
 import { lookupIdentityClient } from "./grants.ts";
-import { cachedRelease, latestDownload, releaseEtag, serveRelease, unavailable, upstreamRelease } from "./releases.ts";
+import { cachedRelease, serveRelease } from "./releases.ts";
+import { assetLinks, onLongOrigin, serveInstallOrRelease, toPublic } from "./worker-routes.ts";
 import { afkConfigured } from "./afk";
 import { appleConfigured } from "./apple";
 import { authConfigured, bearerToken, clock, denied, digest, nowSeconds, readJson, readText, reply, validId, validSecret, verifyToken, providerConfigured } from "./auth";
@@ -43,7 +40,7 @@ import { isMoveCall, moveApi, moving } from "./move";
 import { asProductOf } from "./here";
 import { strictTransport } from "./hsts";
 import type { Env } from "./env";
-import { api, directory, relayAdmin, liveOf, notBetaReply, onTestChannel } from "./api";
+import { api, directory, relayAdmin, notBeta, notBetaReply } from "./api";
 export { Account } from "./account";
 export { CoreDirectory, Directory } from "./directory";
 export { LoginAttempt, LoginLimiter } from "./login";
@@ -67,36 +64,6 @@ const SOCKETS = new Set(["/v1/events", "/v1/stations/connect"]);
 const WHY_REFUSED = { reason: "stillfail.ws.reason", skewSec: "stillfail.ws.skew_sec", station: "stillfail.station", version: "stillfail.version" } as const;
 
 const notFound = () => new Response("Not found", { status: 404 });
-
-// The test channel is for the accounts the admin let in (Directory `beta`): the web app on BETA_ORIGIN
-// (app.youdid.wtf), with the API on its paths as on PUBLIC_ORIGIN, and the beta apps (fail.still.android.beta,
-// fail.still.desktop.beta), whose core says `x-stillfail-channel: beta` on every call. Signing in works for anyone
-// (on the test channel's host it starts on PUBLIC_ORIGIN, as from the console, and comes back to its /auth/callback);
-// any other call carrying an account's token answers 403 not_beta for an account not let in (api.ts notBetaReply).
-
-/**
- * Whether a call of the test channel comes from an account not let in: one with a valid token, not beta, as its
- * account's object says with whether the token's session is live (asked once: api.ts liveOf). A device's events socket
- * is its account's object's to refuse (api.ts).
- */
-async function notBeta(request: Request, env: Env): Promise<boolean> {
-  onTestChannel.add(request);
-  const token = bearerToken(request);
-  const claims = token ? await verifyToken(env, token, "access") : null;
-  // No token, or not a valid one: the call answers as it would anywhere (401 for an account's call).
-  if (!claims || new URL(request.url).pathname === "/v1/events") return false;
-  return (await liveOf(request, env, claims)) === "not_beta";
-}
-
-/** The same request on PUBLIC_ORIGIN: where a browser's sign-in goes, so its cookie is on the host Google calls back. */
-const toPublic = (env: Env, url: URL) => new Response(null, { status: 302, headers: { location: `${env.PUBLIC_ORIGIN}${url.pathname}${url.search}`, "cache-control": "no-store" } });
-
-/** A request that came to the shorter host of one of this cloud's origins (SHORT_ORIGINS), as made on that origin. */
-function onLongOrigin(request: Request, env: Env): Request {
-  const url = new URL(request.url);
-  const long = Object.entries(env.SHORT_ORIGINS ?? {}).find(([, short]) => short === url.origin)?.[0];
-  return long ? new Request(`${long}${url.pathname}${url.search}`, request) : request;
-}
 
 export function createCloudWorker() {
   return {
@@ -182,69 +149,21 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     const receipt = /^\/releases\/ci-natives\/(\d{10}-[0-9a-f]{40}\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/.exec(path);
     if (receipt && request.method === "GET") {
       if (!env.RELEASES_UPSTREAM || env.CI_NATIVE_R2_ACCOUNT_ID) {
-        return serveRelease(request, env.RELEASES, `staged/ci-natives/${receipt[1]}`, "application/octet-stream");
+        const file = `staged/ci-natives/${receipt[1]}`;
+        return cachedRelease(
+          request,
+          ctx,
+          file,
+          () => serveRelease(request, env.RELEASES, file, "application/octet-stream", "public, max-age=604800, immutable"),
+          async () => null,
+          { immutable: true, revalidate: false },
+        );
       }
     }
     return notFound();
   }
-  // Installing a station: the installer, and the releases it gets; the apps' builds, for their updaters. The installer
-  // gets the test channel's release with ?channel=beta (or STILLFAIL_CHANNEL=beta where it runs), and by default when
-  // fetched from the test channel's host; either way the station joins PUBLIC_ORIGIN.
-  if ((onPublic || onBeta) && (request.method === "GET" || request.method === "HEAD")) {
-    const channel = url.searchParams.get("channel") === "beta" || (onBeta && url.searchParams.get("channel") !== "stable") ? "beta" : "stable";
-    if (request.method === "GET") {
-      if (path === "/install.sh") return new Response(installScript(env.PUBLIC_ORIGIN, channel, requestLang(request)), { headers: { "content-type": "text/x-shellscript; charset=utf-8", "cache-control": "no-store" } });
-      // The two a person types (api.ts pairCommands): these ask for a code even where a station is already.
-      const typed = /^\/(i|ps)(?:\/([\w-]+))?$/.exec(path);
-      if (typed) {
-        const lang = isLang(typed[2]) ? typed[2] : requestLang(request);
-        const text = typed[1] === "i" ? installScript(env.PUBLIC_ORIGIN, channel, lang, true) : windowsInstallScript(env.PUBLIC_ORIGIN, channel, lang, true);
-        return new Response(text, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
-      }
-      if (path === "/install-tui.sh") return new Response(tuiInstallScript(env.PUBLIC_ORIGIN, channel, requestLang(request)), { headers: { "content-type": "text/x-shellscript; charset=utf-8", "cache-control": "no-store" } });
-      if (path === "/install.ps1") return new Response(windowsInstallScript(env.PUBLIC_ORIGIN, channel, requestLang(request)), { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
-    }
-    // The beta Android apps built from #1194 (4608) until #1263 ask their feed's beta twice (their feed android/beta,
-    // to which a beta's core adds /beta): theirs is the beta feed, for them to update to a build that asks it right.
-    const asked = /^\/releases\/(.+)$/.exec(path)?.[1];
-    const release = asked === "android/beta/beta/latest.json" ? "android/beta/latest.json" : asked;
-    const type = release ? releaseType(release) : null;
-    if (release && type) {
-      const isTuiFeed = TUI_FEED.test(release);
-      let feedRequest = request;
-      if (isTuiFeed && (request.headers.has("range") || request.method === "HEAD")) {
-        const headers = new Headers(request.headers);
-        headers.delete("range");
-        feedRequest = new Request(request.url, { method: "GET", headers });
-      }
-      const loadRelease = async () => {
-        let answer = await serveRelease(feedRequest, env.RELEASES, release, type);
-        // (a cloud whose bucket holds its own apps' alone: the station's from still.fail's, install.ts sharedRelease)
-        if (answer.status === 404 && env.RELEASES_UPSTREAM && sharedRelease(release)) {
-          await answer.body?.cancel().catch(() => {});
-          answer = await upstreamRelease(feedRequest, env.RELEASES_UPSTREAM, release);
-        }
-        return answer;
-      };
-      const etagNow = () => releaseEtag(env.RELEASES, env.RELEASES_UPSTREAM && sharedRelease(release) ? env.RELEASES_UPSTREAM : null, release);
-      const answer = await cachedRelease(feedRequest, ctx, release, loadRelease, etagNow);
-      if (!isTuiFeed) return answer;
-      const verified = await verifyTuiFeedResponse(answer, env.STILLFAIL_RELEASE_KEYS);
-      if (request.method === "HEAD") {
-        await verified.body?.cancel().catch(() => {});
-        return new Response(null, { status: verified.status, headers: verified.headers });
-      }
-      return verified;
-    }
-    // The apps' latest builds at links that stay (the site's download buttons; under /releases/, which cloud's routes send here).
-    const app = /^\/releases\/latest\/(mac|android|win|mac-beta|android-beta|win-beta|android-mbui|mac-mbui|win-mbui|linux-mbui|linux-arm64-mbui|win-arm64|win-arm64-beta|win-arm64-mbui)$/.exec(path)?.[1];
-    if (app) {
-      const latest = await latestDownload(env.RELEASES, app);
-      if (latest.kind === "unavailable") return unavailable(`latest/${app}`, latest.error);
-      if (latest.kind === "missing" || !releaseType(latest.file)) return notFound();
-      return new Response(null, { status: 302, headers: { location: `/releases/${latest.file}`, "cache-control": "no-store" } });
-    }
-  }
+  const installed = await serveInstallOrRelease(request, env, ctx, { onPublic, onBeta });
+  if (installed) return installed;
   if (path.startsWith("/v1/")) {
     const adminAuthPath =
       path === "/v1/auth/methods" ||
@@ -385,7 +304,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       return reply({ error: "invalid_request" }, 400);
     }
   }
-  if (path === "/v1/auth/password" && request.method === "POST") return passwordSignIn(env, request);
+  if (path === "/v1/auth/password" && request.method === "POST") return passwordSignIn(env, request, (asked) => consumeLoginRate(env, asked));
   if ((path === "/v1/auth/refresh" || path === "/v1/auth/logout") && request.method === "POST") {
     const token = bearerToken(request);
     const claims = token ? await verifyToken(env, token, "refresh") : null;
@@ -434,23 +353,3 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
   }
   return notFound();
 }
-
-/**
- * Android App Links: the app, signed with this certificate, opens https://<its host>/o/… itself, on every host: its
- * manifest says which hosts it opens. Both still.fail and monoid clouds authorize all four release/beta packages so
- * links work seamlessly across brands during and after switching to monoid.
- */
-const assetLinks = () => {
-  const packages = cloudProduct().id === "stillfail" || cloudProduct().id === "monoid"
-    ? ["fail.still.android", "fail.still.android.beta", "build.monoid.android", "build.monoid.android.beta"]
-    : [`${cloudProduct().reverse}.android`, `${cloudProduct().reverse}.android.beta`];
-  return packages.map((package_name) => ({
-    relation: ["delegate_permission/common.handle_all_urls"],
-    target: {
-      namespace: "android_app",
-      package_name,
-      sha256_cert_fingerprints: ["A0:1A:48:B5:E1:A6:D2:AB:FB:EA:34:57:B6:C7:1D:12:57:BC:42:97:93:BD:8B:3E:BE:F6:BE:8E:E1:55:B5:6A"],
-    },
-  }));
-};
-

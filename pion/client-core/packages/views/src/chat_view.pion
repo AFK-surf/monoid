@@ -442,6 +442,7 @@ pub fn project_card(
       ..tv_empty_card(ctype),
       assignee: j_opt_str(card, "assignee"),
       assignee_text: j_opt_str(card, "assigneeText"),
+      assignee_other: if j_bool(card, "assigneeOther") { Some(true) } else { None },
       vault: vault_request,
       vault_ask,
     },
@@ -462,6 +463,7 @@ pub fn project_card(
     None
   }
   let conversational = ctype == "options" || ctype == "questions" || ctype == "text"
+  let keeps_header = conversational || (ctype != "" && ctype != "login" && !is_shown_system_card(base_card))
   let out = core_bus::TypedMessageCard::{
     ..base_card,
     options: opts,
@@ -470,9 +472,9 @@ pub fn project_card(
     placeholder: if ctype == "text" { trimmed_str(card, "placeholder") } else { None },
     login: if ctype == "login" { trimmed_str(card, "login") } else { None },
     station: if ctype == "login" { trimmed_str(card, "station") } else { None },
-    title: if conversational { trimmed_str(card, "title") } else { None },
-    context: if conversational { trimmed_str(card, "context") } else { None },
-    quote: if conversational { project_card_quote(card) } else { None },
+    title: if keeps_header { trimmed_str(card, "title") } else { None },
+    context: if keeps_header { trimmed_str(card, "context") } else { None },
+    quote: if keeps_header { project_card_quote(card) } else { None },
   }
   (out, opts)
 }
@@ -682,14 +684,12 @@ pub fn md_preload_texts(md_store : store::MdStore, texts : Array[String], older~
   if texts.length() == 0 { return }
   let older = older && md_store.on_stale.is_some()
   let trees = md_store.trees()
-  let keyed : Map[String, Bool] = Map::new()
   let keys : Array[String] = []
   for text in texts {
-    if trees.has(text) || md_store.key_preloaded(text, older) || keyed.contains(text) { continue }
-    keyed.set(text, true)
-    let k = md_store.take_key_for(text)
-    md_store.remember_key(text, k)
-    keys.push(k)
+    if trees.has(text) { continue }
+    if md_store.key_for_preload(text, older) is Some(k) {
+      if keys.length() == 0 || keys[keys.length() - 1] != k { keys.push(k) }
+    }
   }
   if keys.length() > 0 { md_store.preload(keys, older=older) }
 }
@@ -878,6 +878,8 @@ pub fn project_chat(
   out_handoff : Option[Array[base_codec::Json]] = None,
   out_quota_superseded : Option[Array[String]] = None,
   apart~ : Option[Int64] = None,
+  outbox_override : Option[Option[String]] = None,
+  changing_override : Option[Array[store::ChangingRow]] = None,
 ) -> sql::SqlResult[core_bus::TypedChatView] {
   let stepper = match PublishProjectStepper::new(
     db, md_store, station, thread, viewer_email, now_ms,
@@ -888,6 +890,7 @@ pub fn project_chat(
     notices=notices, reads=reads, given=given, out_thread_read=out_thread_read,
     out_chat_row=out_chat_row, held_thread=held_thread, out_thread=out_thread,
     answered=answered, out_handoff=out_handoff, out_quota_superseded=out_quota_superseded, apart~,
+    outbox_override~, changing_override~,
   ) {
     sql::SqlResult::Ok(s) => s
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

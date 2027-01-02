@@ -104,7 +104,7 @@ fn b5_values(n : Int, mode : String, chat : Int64, marks : Int64) -> Array[core_
 
 ///|
 fn b5_send(kind : core_bus::CoreFrameKind) -> String {
-  core_bus::send(core_bus::active_gen(), core_bus::CoreBusFrame::{kind,conn:Some(7L),auth_gen:Some(2),vault_gen:None})
+  core_bus::send(core_bus::active_gen(), core_bus::CoreBusFrame::{kind,conn:Some(7L),auth_gen:Some(2),vault_gen:None,page_seq:0L})
 }
 
 ///|

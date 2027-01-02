@@ -244,17 +244,23 @@ fn chat_connect_bots(agents : Array[views::ShownChatAgent], overview : base_code
   out
 }
 
-/// What a chat topic is known by among those shown (`station`, `thread`, `session` / `key`).
+/// What a chat topic is known by among those shown (`station`, `thread`, `session` / `key`, optional `chatId`).
+/// Length-prefixed so control characters inside `station`, `session`, or `chatId` can never collide.
 pub fn chat_ident(topic : protocol::Topic) -> String {
-  let th = match topic.param_num("thread") {
-    Some(n) => n.to_int().to_string()
-    None => ""
+  let st = topic_text(topic, "station")
+  let th = match topic.param_int64("thread") {
+    Some(n) => n.to_string()
+    None => match topic.param_num("thread") {
+      Some(n) => n.to_int().to_string()
+      None => ""
+    }
   }
   let sess = match topic.param_str("session") {
     Some(s) => s
     None => topic.param_str("key").unwrap_or("")
   }
-  topic_text(topic, "station") + "\u{1}" + th + "\u{1}" + sess
+  let cid = topic.param_nonempty_str("chatId").unwrap_or("")
+  st.length().to_string() + ":" + st + "|" + th + "|" + sess.length().to_string() + ":" + sess + "|" + cid.length().to_string() + ":" + cid
 }
 
 /// The transcripts the chats shown read what was said in Slack of (`$slack-said`, `#sources`' `live`), each once.
@@ -704,6 +710,7 @@ pub fn ClientCore::chat_reads_touched(
     let norm_tst = self.page_station(tst)
     let sess = topic_text(topic, "session")
     let tsess = if sess.length() > 0 { sess } else { topic_text(topic, "key") }
+    let tcid = topic_text(topic, "chatId")
     if tsess.length() > 0 {
       for pair in sessions {
         if pair.1 == tsess && (pair.0 == tst || pair.0 == norm_tst || self.page_station(pair.0) == norm_tst) { return true }
@@ -720,6 +727,30 @@ pub fn ClientCore::chat_reads_touched(
           }
           None => ()
         }
+      }
+    }
+    if tcid.length() > 0 {
+      // Filter in memory first so unrelated refreshes never traverse `moved` or query `chat`.
+      let mut any_non_origin = false
+      for pair in sessions {
+        if pair.1 == tcid || (tsess.length() > 0 && pair.1 == tsess) {
+          if pair.0 == tst || pair.0 == norm_tst || self.page_station(pair.0) == norm_tst {
+            return true
+          }
+          any_non_origin = true
+        }
+      }
+      if any_non_origin {
+        let sess_opt = if tsess.length() > 0 { Some(tsess) } else { None }
+        return self.explicit_chat_id_moved_to(norm_tst, tcid, sess_opt, fn(dst : String) -> Bool {
+          let norm_dst = self.page_station(dst)
+          for pair in sessions {
+            if (pair.1 == tcid || (tsess.length() > 0 && pair.1 == tsess)) && (pair.0 == dst || pair.0 == norm_dst || self.page_station(pair.0) == norm_dst) {
+              return true
+            }
+          }
+          false
+        })
       }
     }
   }

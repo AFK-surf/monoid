@@ -1,0 +1,423 @@
+// Deterministic tests for Go module/sumdb cache skipping, BFS cold build, batched watch clearing
+// on rebuild/swap/failure, v2 -> v3 zero-downtime upgrade, and Linux watch budget bounds.
+
+import "builders_search"
+import "fs"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+test "file_sidecar go cache predicate and walk skipping are symmetric without false positives" (w : World) {
+  station_sys::set_world(w)
+  for hit in [
+    "/home/u/go/pkg/mod",
+    "/home/u/go/pkg/mod/",
+    "/home/u/go/pkg/mod/github.com/acme/lib@v1.0.0",
+    "/home/u/go/pkg/sumdb",
+    "/home/u/go/pkg/sumdb/sum.golang.org/lookup/foo",
+    "C:\\Users\\u\\go\\pkg\\mod\\pkg.go",
+    "C:\\Users\\u\\go\\pkg\\sumdb\\latest",
+  ] {
+    debug_assert(file_search_is_go_cache_path(hit), "go cache hit: " + hit)
+  }
+  for miss in [
+    "/home/u/mygo/pkg/mod",
+    "/home/u/mygo/pkg/mod/a.go",
+    "/home/u/proj/pkg/foo.go",
+    "/home/u/proj/mod/bar.go",
+    "/home/u/go/pkg/mod2/a.go",
+    "/home/u/go/pkg/sumdb2/a.go",
+    "/home/u/go/src/app/main.go",
+    "/home/u/go\\pkg\\mod/a.go",
+  ] {
+    debug_assert(!file_search_is_go_cache_path(miss), "go cache miss: " + miss)
+  }
+  debug_assert(file_search_is_noisy("/home/u/go/pkg/mod/a.go", "/home/u"), "noisy mod")
+  debug_assert(file_search_is_noisy("/home/u/go/pkg/sumdb/latest", "/home/u"), "noisy sumdb")
+  debug_assert(!file_search_is_noisy("/home/u/mygo/pkg/mod/a.go", "/home/u"), "not noisy mygo")
+  debug_assert(!file_search_is_noisy("/home/u/proj/pkg/foo.go", "/home/u"), "not noisy proj/pkg")
+  debug_assert(!file_search_is_noisy("/home/u/proj/mod/bar.go", "/home/u"), "not noisy proj/mod")
+  debug_assert(!file_search_is_noisy("/home/u/go\\pkg\\mod/a.go", "/home/u"), "not noisy POSIX literal backslash")
+
+  let root = file_search_clean_root(fst_mkdir_root(w, "fs_gocache_walk"))
+  let data = root + "/data"
+  let home = root + "/home"
+  let go_mod = home + "/go/pkg/mod/acme"
+  let go_sum = home + "/go/pkg/sumdb/db"
+  let mygo = home + "/mygo/pkg/mod"
+  let proj_pkg = home + "/proj/pkg"
+  let proj_mod = home + "/proj/mod"
+  for d in [data, go_mod, go_sum, mygo, proj_pkg, proj_mod] {
+    let _ = station_sys::mkdir_p(d)
+  }
+  let _ = station_sys::write_file_atomic(go_mod + "/goncache_mod.txt", "modbody\n".to_bytes())
+  let _ = station_sys::write_file_atomic(go_sum + "/goncache_sum.txt", "sumbody\n".to_bytes())
+  let _ = station_sys::write_file_atomic(mygo + "/goncache_mygo.txt", "mygobody\n".to_bytes())
+  let _ = station_sys::write_file_atomic(proj_pkg + "/goncache_pkg.txt", "pkgbody\n".to_bytes())
+  let _ = station_sys::write_file_atomic(proj_mod + "/goncache_pmod.txt", "pmodbody\n".to_bytes())
+
+  let stop = host_runtime::CancelToken::new()
+  let now = fn() -> Int64 { 1000L }
+  let wres = walk_files([home], ["goncache"], [data], 20, 5000L, now, stop)
+  debug_assert(!wres.paths.contains(go_mod + "/goncache_mod.txt"), "walk skips go/pkg/mod")
+  debug_assert(!wres.paths.contains(go_sum + "/goncache_sum.txt"), "walk skips go/pkg/sumdb")
+  debug_assert(wres.paths.contains(mygo + "/goncache_mygo.txt"), "walk keeps mygo/pkg/mod")
+  debug_assert(wres.paths.contains(proj_pkg + "/goncache_pkg.txt"), "walk keeps proj/pkg")
+  debug_assert(wres.paths.contains(proj_mod + "/goncache_pmod.txt"), "walk keeps proj/mod")
+
+  // Explicit Go cache root is excluded symmetrically.
+  let w_explicit = walk_files([home + "/go/pkg/mod"], ["goncache"], [data], 20, 5000L, now, stop)
+  debug_assert(w_explicit.paths.length() == 0, "walk skips explicit go/pkg/mod root")
+  fst_rm_tree(w, root)
+}
+
+test "file_sidecar go cache build, refresh prune, and explicit root exclusion" (w : World) {
+  if station_sys::os_name() != "linux" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "fs_gocache_db")
+  let data = root + "/data"
+  let home = root + "/home"
+  let go_mod = home + "/go/pkg/mod/acme"
+  let go_sum = home + "/go/pkg/sumdb/db"
+  let mygo = home + "/mygo/pkg/mod"
+  let proj_pkg = home + "/proj/pkg"
+  let proj_mod = home + "/proj/mod"
+  for d in [data, go_mod, go_sum, mygo, proj_pkg, proj_mod] {
+    let _ = station_sys::mkdir_p(d)
+  }
+  let _ = station_sys::write_file_atomic(go_mod + "/goncache_mod.txt", "modbody\n".to_bytes())
+  let _ = station_sys::write_file_atomic(go_sum + "/goncache_sum.txt", "sumbody\n".to_bytes())
+  let _ = station_sys::write_file_atomic(mygo + "/goncache_mygo.txt", "mygobody\n".to_bytes())
+  let _ = station_sys::write_file_atomic(proj_pkg + "/goncache_pkg.txt", "pkgbody\n".to_bytes())
+  let _ = station_sys::write_file_atomic(proj_mod + "/goncache_pmod.txt", "pmodbody\n".to_bytes())
+
+  let stop = host_runtime::CancelToken::new()
+  let db_path = builders_search::file_sidecar_gen_path(data, 1L)
+  let _ = match file_sidecar_build_once(w, db_path, [home, home + "/go/pkg/mod"], [data], stop, fn() { false }, yield_on_slice=false, check_disk=false) {
+    Ok(bs) => bs
+    Err(e) => panic(e)
+  }
+  let q_hits = match builders_search::query_file_sidecar(db_path, ["goncache"], [home], true, fn() { false }, file_sidecar_verify_content, limit=20) {
+    builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps
+    builders_search::FileSidecarLookup::Fallback(r) => panic("query fallback: " + r)
+  }
+  debug_assert(!q_hits.contains(go_mod + "/goncache_mod.txt"), "build skips go/pkg/mod")
+  debug_assert(!q_hits.contains(go_sum + "/goncache_sum.txt"), "build skips go/pkg/sumdb")
+  debug_assert(q_hits.contains(mygo + "/goncache_mygo.txt"), "build keeps mygo/pkg/mod")
+  debug_assert(q_hits.contains(proj_pkg + "/goncache_pkg.txt"), "build keeps proj/pkg")
+  debug_assert(q_hits.contains(proj_mod + "/goncache_pmod.txt"), "build keeps proj/mod")
+
+  // Query bridge excludes explicit go/pkg/mod root without roots_uncovered fallback.
+  match file_search_try_sidecar(db_path, "", [home + "/go/pkg/mod"], ["goncache"], 10, false, fn(_p : String) { true }, fn() { 5000L }, fn() { 1000L }, stop, live_ready_override=Some(true)) {
+    FileSidecarTry::FellBack("no_roots") => ()
+    _ => panic("expected no_roots for explicit go/pkg/mod query")
+  }
+  match file_search_try_sidecar(db_path, home, [home + "/go/pkg/mod"], ["goncache"], 10, true, fn(_p : String) { true }, fn() { 5000L }, fn() { 1000L }, stop, live_ready_override=Some(true)) {
+    FileSidecarTry::Used(ps, _, _, _) => debug_assert(ps.contains(mygo + "/goncache_mygo.txt"), "mixed root query still hits sidecar")
+    FileSidecarTry::UsedWalked(_, _, _, _, _) => panic("unexpected UsedWalked for mixed root query")
+    FileSidecarTry::FellBack(r) => panic("mixed root query must not fallback: " + r)
+  }
+
+  // Inject legacy go/pkg/mod & go/pkg/sumdb dirs into DB and confirm refresh prunes them.
+  let wdb = match builders_search::open_file_sidecar_writer(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let _ = builders_search::file_sidecar_upsert_dir(wdb, home + "/go/pkg/mod", 1L, 3)
+  let _ = builders_search::file_sidecar_upsert_dir(wdb, home + "/go/pkg/sumdb", 1L, 3)
+  wdb.close()
+  let (_, _, removed, root_chg) = match file_sidecar_refresh_dirs(w, db_path, [home, home + "/go/pkg/mod"], [data], stop, fn() { false }, only_paths=Some([home + "/go/pkg/mod", home + "/go/pkg/sumdb", mygo])) {
+    Ok(x) => x
+    Err(e) => panic(e)
+  }
+  debug_assert(!root_chg, "refresh ignores explicit go/pkg/mod root in root_changed")
+  debug_assert(removed.contains(home + "/go/pkg/mod"), "refresh pruned go/pkg/mod")
+  debug_assert(removed.contains(home + "/go/pkg/sumdb"), "refresh pruned go/pkg/sumdb")
+  debug_assert(!removed.contains(mygo), "refresh kept mygo/pkg/mod")
+  let rdb = match builders_search::open_file_sidecar_reader(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let mut left_mod = false
+  let mut left_sum = false
+  let _ = rdb.each_row_args("SELECT path FROM dirs", [], fn(cur : sql_db::RowCursor) -> Unit {
+    let p = cur.raw_str(0)
+    if p == home + "/go/pkg/mod" { left_mod = true }
+    if p == home + "/go/pkg/sumdb" { left_sum = true }
+  })
+  rdb.close()
+  debug_assert(!left_mod && !left_sum, "legacy go cache dirs absent from dirs table")
+  fst_rm_tree(w, root)
+}
+
+test "file_sidecar build_once traverses shallow siblings before deep chains (BFS)" (w : World) {
+  if station_sys::os_name() != "linux" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "fs_bfs")
+  let data = root + "/data"
+  let home = root + "/home"
+  let deep_a = home + "/a/b/c/d/e"
+  let deep_m = home + "/m/b/c/d/e"
+  let shallow_z = home + "/z"
+  for d in [data, deep_a, deep_m, shallow_z] { let _ = station_sys::mkdir_p(d) }
+  let _ = station_sys::write_file_atomic(deep_a + "/bfs_deep_a.txt", "x\n".to_bytes())
+  let _ = station_sys::write_file_atomic(deep_m + "/bfs_deep_m.txt", "x\n".to_bytes())
+  let _ = station_sys::write_file_atomic(shallow_z + "/bfs_shallow_z.txt", "x\n".to_bytes())
+
+  let ws = FileSidecarWatchSet::open(max_override=4)
+  let stop = host_runtime::CancelToken::new()
+  let db_path = builders_search::file_sidecar_gen_path(data, 1L)
+  let _ = match file_sidecar_build_once(w, db_path, [home], [data], stop, fn() { false }, ws=Some(ws), yield_on_slice=false, check_disk=false) {
+    Ok(bs) => bs
+    Err(e) => panic(e)
+  }
+  debug_assert(ws.is_watching(home), "BFS watched home")
+  debug_assert(ws.is_watching(home + "/a"), "BFS watched shallow a")
+  debug_assert(ws.is_watching(home + "/m"), "BFS watched shallow m")
+  debug_assert(ws.is_watching(shallow_z), "BFS watched shallow z")
+  debug_assert(!ws.is_watching(home + "/a/b"), "BFS did not starve shallow siblings for a/b")
+  debug_assert(!ws.is_watching(home + "/m/b"), "BFS did not starve shallow siblings for m/b")
+  ws.close()
+  fst_rm_tree(w, root)
+}
+
+test "file_sidecar rebuild clears stale watches and restores reconcile on failure" (w : World) {
+  if station_sys::os_name() != "linux" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "fs_wsclear")
+  let data = root + "/data"
+  let home = root + "/home"
+  for d in [data, home + "/d1", home + "/d2", home + "/d3", home + "/d4"] {
+    let _ = station_sys::mkdir_p(d)
+    let _ = station_sys::write_file_atomic(d + "/keep.txt", "keep\n".to_bytes())
+  }
+  fst_write_cfg(data, [home])
+  let gen1 = builders_search::file_sidecar_gen_path(data, 1L)
+  let stop_prep = host_runtime::CancelToken::new()
+  let _ = file_sidecar_build_once(w, gen1, [home], [data], stop_prep, fn() { false }, yield_on_slice=false, check_disk=false)
+  let _ = station_sys::write_file_atomic(builders_search::file_sidecar_current_pointer(data), (builders_search::file_sidecar_gen_name(1L) + "\n").to_bytes())
+
+  // Direct check of batched rm/clear helpers (empty drop skips drain; non-empty keeps data & clears capped).
+  let ws_b = FileSidecarWatchSet::open(max_override=4)
+  let _ = ws_b.ensure(data, is_data=true)
+  for d in [home, home + "/d1", home + "/d2", home + "/d3", home + "/d4"] { let _ = ws_b.ensure(d) }
+  debug_assert(ws_b.capped, "ws_b capped before batched clear")
+  ws_b.last_drain_n = 777
+  let (e_d, e_c, e_o, e_f) = file_sidecar_rm_dirs_batched(ws_b, [])
+  debug_assert(!e_d && !e_c && !e_o && !e_f && ws_b.last_drain_n == 777, "empty drop does not call drain")
+  let (b_cfg, b_ov, b_fatal) = file_sidecar_clear_watches_batched(ws_b, data)
+  debug_assert(!b_fatal && !b_cfg && !b_ov && !ws_b.capped && ws_b.count() == 1 && ws_b.is_watching(data) && ws_b.last_drain_n < FILE_SIDECAR_DRAIN_CAP - 512, "batched clear keeps data, drains queue, and clears capped")
+  ws_b.close()
+
+  // Case A: failed rebuild after clearing stale watches restores reconcile for cur_gen deterministically.
+  let clk : Mutex[FstInjectCell] = Mutex::new(FstInjectCell::{ calls: 0, now_ms: 1000L, fail: false })
+  let pass_ch : Channel[String] = Channel::new(16)
+  let fail_once : Mutex[FstInjectCell] = Mutex::new(FstInjectCell::{ calls: 0, now_ms: 0L, fail: true })
+  let open_fail_gen2 = fn(path : String, wait_ms : Int, create : Bool) -> Result[sql_db::Db, sql_db::SqlError] {
+    if path.ends_with("files-v1-2.db") {
+      let should_fail = fail_once.with_lock(fn(c) {
+        c.calls = c.calls + 1
+        let f = c.fail
+        c.fail = false
+        f
+      })
+      if should_fail {
+        return Err(sql_db::SqlError::{ code: 1, message: "injected_gen2_fail" })
+      }
+    }
+    if create { sql_db::Db::create_isolated(path, wait_ms) } else { sql_db::Db::attach_isolated(path, wait_ms) }
+  }
+  let stop = host_runtime::CancelToken::new()
+  let done : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_file_sidecar_worker(
+        w, data, stop, active_search=fn() { false }, home_override=Some(home),
+        max_watches_override=4,
+        now_ms_fn=fn() { clk.with_lock(fn(c) { c.now_ms }) },
+        open_db=Some(open_fail_gen2),
+        on_pass_done=Some(fn(kind : String, chg : Bool, ts_ms : Int64) -> Unit {
+          let _ = pass_ch.send(kind + ":" + (if chg { "1" } else { "0" }) + "@" + ts_ms.to_string())
+        }),
+      )
+      let _ = done.send(true)
+    })
+    let capped = fst_wait_until(stop, 120, 40L, fn() {
+      GLOBAL_FILE_SIDECAR_LIVE.is_ready() && GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().1
+    })
+    debug_assert(capped, "worker initially capped on 5 dirs with limit 4")
+
+    GLOBAL_FILE_SIDECAR_LIVE.request_rebuild()
+    let restored = fst_wait_until(stop, 120, 40L, fn() {
+      fail_once.with_lock(fn(c) { c.calls >= 1 && !c.fail }) && GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().1 && file_sidecar_active_gen(data) == 1L
+    })
+    debug_assert(restored, "failed rebuild restored reconcile & watches on gen1")
+
+    // Advance virtual clock past idle tick so we know the worker settled after reconcile, then write probe.
+    clk.with_lock(fn(c) { c.now_ms = 2000L })
+    GLOBAL_FILE_SIDECAR_LIVE.signal_wake()
+    let end_idle = clock_monotonic_us() / 1000L + 5000L
+    while true {
+      if clock_monotonic_us() / 1000L >= end_idle { panic("timeout waiting for idle after failed rebuild") }
+      match pass_ch.recv_timeout(100L) {
+        Ok(Some(tag)) => if tag == "idle:0@2000" { break }
+        _ => ()
+      }
+    }
+    let probe_f = home + "/after_fail_tok.txt"
+    let _ = station_sys::write_file_atomic(probe_f, "afterfailtok\n".to_bytes())
+    let saw_dirty = fst_wait_until(stop, 120, 40L, fn() {
+      match builders_search::query_file_sidecar(gen1, ["afterfailtok"], [home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
+        builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.contains(probe_f)
+        _ => false
+      }
+    })
+    debug_assert(saw_dirty, "home watch stayed live via inotify after failed rebuild")
+
+    // Case B: shrink dirs to 3 (<= 4) and trigger rebuild; clearing stale watches lets new gen uncap.
+    for d in [home + "/d1", home + "/d2", home + "/d3", home + "/d4"] {
+      let _ = station_sys::unlink(d + "/keep.txt")
+      let _ = fs::remove_dir(w, d)
+    }
+    let _ = station_sys::mkdir_p(home + "/e1")
+    let _ = station_sys::mkdir_p(home + "/e2")
+    let _ = station_sys::write_file_atomic(home + "/e1/shrunk_e1.txt", "shrunke1\n".to_bytes())
+    clk.with_lock(fn(c) { c.now_ms = 10000L })
+    GLOBAL_FILE_SIDECAR_LIVE.request_rebuild()
+    let uncapped = fst_wait_until(stop, 160, 40L, fn() {
+      file_sidecar_active_gen(data) >= 2L && !GLOBAL_FILE_SIDECAR_LIVE.query_snapshot().1
+    })
+    debug_assert(uncapped, "rebuild cleared stale watches and cleared watch_capped")
+
+    let active_p = match builders_search::file_sidecar_active_path(data) { Some(p) => p; None => panic("missing active path") }
+    let hits_b = match builders_search::query_file_sidecar(active_p, ["shrunke1"], [home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
+      builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps
+      builders_search::FileSidecarLookup::Fallback(r) => panic("fallback: " + r)
+    }
+    debug_assert(hits_b.contains(home + "/e1/shrunk_e1.txt"), "new gen indexed e1")
+
+    host_runtime::cancel(stop)
+    let _ = done.recv()
+  })
+  fst_rm_tree(w, root)
+}
+
+test "file_sidecar v2 to v3 zero-downtime upgrade and watch budget bounds" (w : World) {
+  if station_sys::os_name() != "linux" { return }
+  station_sys::set_world(w)
+  let cap = unsafe { hu_file_watch_max_watches() }
+  debug_assert(cap >= 0 && cap <= 45056, "hu_file_watch_max_watches out of range: " + cap.to_string())
+
+  let root = fst_mkdir_root(w, "fs_v2v3")
+  let data = root + "/data"
+  let home = root + "/home"
+  let _ = station_sys::mkdir_p(data)
+  let _ = station_sys::mkdir_p(home + "/go/pkg/mod/x")
+  let _ = station_sys::mkdir_p(home + "/app")
+  let _ = station_sys::write_file_atomic(home + "/app/v2v3_tok.txt", "v2v3needle\n".to_bytes())
+  let _ = station_sys::write_file_atomic(home + "/go/pkg/mod/x/v2v3_mod.txt", "v2v3needle\n".to_bytes())
+  fst_write_cfg(data, [home])
+
+  let gen1 = builders_search::file_sidecar_gen_path(data, 1L)
+  let stop_prep = host_runtime::CancelToken::new()
+  let _ = file_sidecar_build_once(w, gen1, [home], [data], stop_prep, fn() { false }, yield_on_slice=false, check_disk=false)
+  let wdb = match builders_search::open_file_sidecar_writer(gen1) { Ok(d) => d; Err(e) => panic(e) }
+  let _ = wdb.exec("UPDATE meta SET value = '2' WHERE key = 'format_version'")
+  wdb.close()
+  let _ = station_sys::write_file_atomic(builders_search::file_sidecar_current_pointer(data), (builders_search::file_sidecar_gen_name(1L) + "\n").to_bytes())
+
+  // open_file_sidecar_writer must preserve format_version="2" and ready="1".
+  let wdb2 = match builders_search::open_file_sidecar_writer(gen1) { Ok(d) => d; Err(e) => panic(e) }
+  let m2 = match builders_search::file_sidecar_read_meta(wdb2) { Ok(m) => m; Err(e) => panic(e) }
+  wdb2.close()
+  debug_assert(m2.get("format_version") == Some("2") && m2.get("ready") == Some("1"), "writer preserves v2 meta")
+
+  // Query still hits v2 DB (no format_version fallback) and marks source_incomplete=true.
+  match builders_search::query_file_sidecar(gen1, ["v2v3needle"], [home], true, fn() { false }, file_sidecar_verify_content, limit=10) {
+    builders_search::FileSidecarLookup::Hits(ps, left, _, src_inc) => debug_assert(ps.contains(home + "/app/v2v3_tok.txt") && left && src_inc, "v2 query serves hits with source_incomplete=true")
+    builders_search::FileSidecarLookup::Fallback(r) => panic("v2 query must not fallback: " + r)
+  }
+  match builders_search::query_file_sidecar(gen1, ["no_such_v2_token_xyz"], [home], true, fn() { false }, file_sidecar_verify_content, limit=10) {
+    builders_search::FileSidecarLookup::Hits(ps, left, cut, src_inc) => debug_assert(ps.length() == 0 && left && cut && src_inc, "v2 0-hit query is incomplete and cut")
+    builders_search::FileSidecarLookup::Fallback(r) => panic("v2 0-hit query must not fallback: " + r)
+  }
+
+  // file_sidecar_refresh_dirs refreshes active v2 dirs AND flags format_upgrade=true + needs_rebuild=true.
+  let v2_new = home + "/app/v2_live_add.txt"
+  let _ = station_sys::write_file_atomic(v2_new, "v2liveaddtok\n".to_bytes())
+  let (rs, _, _, _) = match file_sidecar_refresh_dirs(w, gen1, [home], [data], stop_prep, fn() { false }, only_paths=Some([home + "/app"])) {
+    Ok(x) => x; Err(e) => panic(e)
+  }
+  debug_assert(rs.needs_rebuild && rs.format_upgrade && rs.files_updated >= 1, "refresh updates v2 dirs and flags format_upgrade")
+  match builders_search::query_file_sidecar(gen1, ["v2liveaddtok"], [home], true, fn() { false }, file_sidecar_verify_content, limit=5) {
+    builders_search::FileSidecarLookup::Hits(ps, _, _, src_inc) => debug_assert(ps.contains(v2_new) && src_inc, "refreshed v2 DB serves newly added file")
+    builders_search::FileSidecarLookup::Fallback(r) => panic("refreshed v2 fallback: " + r)
+  }
+
+  // file_sidecar_probe_active triggers upgrade rebuild.
+  let (needs_rb, _) = file_sidecar_probe_active(gen1, [home])
+  debug_assert(needs_rb, "probe_active flags v2 for rebuild")
+
+  // Nested symlink alias in a legacy v2 DB (`/work/vendor -> /home/go/pkg/mod/x`) is excluded
+  // for both filename and content hits on mixed-root queries via `file_search_try_sidecar`.
+  let work_dir = root + "/work"
+  let vendor_link = work_dir + "/vendor"
+  let _ = station_sys::mkdir_p(work_dir)
+  let _ = station_sys::write_file_atomic(work_dir + "/alias_ok.txt", "aliastokbody\n".to_bytes())
+  let _ = station_sys::write_file_atomic(home + "/go/pkg/mod/x/aliastok_mod.txt", "aliastokbody\n".to_bytes())
+  let _ = station_sys::symlink(home + "/go/pkg/mod/x", vendor_link)
+  let alias_db = builders_search::file_sidecar_gen_path(data, 9L)
+  let _ = file_sidecar_build_once(w, alias_db, [work_dir], [data], stop_prep, fn() { false }, yield_on_slice=false, check_disk=false)
+  let adb = match builders_search::open_file_sidecar_writer(alias_db) { Ok(d) => d; Err(e) => panic(e) }
+  let v_did = match builders_search::file_sidecar_upsert_dir(adb, vendor_link, 1L, 1) { Ok(id) => id; Err(e) => panic(e) }
+  let (v_ng, v_cg, _) = builders_search::file_sidecar_extract_split_grams("aliastok_mod.txt", Some("aliastokbody\n".to_bytes()))
+  let _ = builders_search::file_sidecar_commit_slice(
+    adb,
+    [builders_search::FileSidecarFileInput::{
+      dir_id: v_did, path: vendor_link + "/aliastok_mod.txt", name_lower: "aliastok_mod.txt",
+      size: 13L, mtime_ns: 1L, has_content: 1, is_dir: false, name_grams: v_ng, content_grams: v_cg,
+    }],
+    [], [],
+  )
+  let _ = adb.exec("UPDATE meta SET value = '2' WHERE key = 'format_version'")
+  adb.close()
+  match file_search_try_sidecar(alias_db, "", [work_dir, vendor_link], ["aliastok"], 10, false, fn(_p : String) { true }, fn() { 5000L }, fn() { 1000L }, stop_prep, live_ready_override=Some(true)) {
+    FileSidecarTry::Used(ps, _, _, src_inc) => {
+      debug_assert(ps.contains(work_dir + "/alias_ok.txt"), "mixed v2 query keeps real work file")
+      debug_assert(!ps.contains(vendor_link + "/aliastok_mod.txt") && src_inc, "mixed v2 query excludes nested go cache alias filename hit")
+    }
+    FileSidecarTry::UsedWalked(_, _, _, _, _) => panic("unexpected UsedWalked for v2 alias filename")
+    FileSidecarTry::FellBack(r) => panic("mixed v2 alias filename fallback: " + r)
+  }
+  match file_search_try_sidecar(alias_db, "", [work_dir, vendor_link], ["aliastokbody"], 10, false, fn(_p : String) { true }, fn() { 5000L }, fn() { 1000L }, stop_prep, live_ready_override=Some(true)) {
+    FileSidecarTry::Used(ps, _, _, src_inc) => {
+      debug_assert(ps.contains(work_dir + "/alias_ok.txt"), "mixed v2 content query keeps real work file")
+      debug_assert(!ps.contains(vendor_link + "/aliastok_mod.txt") && src_inc, "mixed v2 content query excludes nested go cache alias hit")
+    }
+    FileSidecarTry::UsedWalked(_, _, _, _, _) => panic("unexpected UsedWalked for v2 alias content")
+    FileSidecarTry::FellBack(r) => panic("mixed v2 alias content fallback: " + r)
+  }
+  file_sidecar_unlink_db_family(alias_db)
+
+  // Worker automatically rebuilds v2 -> v3 and excludes go/pkg/mod.
+  let stop = host_runtime::CancelToken::new()
+  let done : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_file_sidecar_worker(w, data, stop, active_search=fn() { false }, home_override=Some(home))
+      let _ = done.send(true)
+    })
+    let upgraded = fst_wait_until(stop, 160, 40L, fn() {
+      file_sidecar_active_gen(data) >= 2L && GLOBAL_FILE_SIDECAR_LIVE.is_ready()
+    })
+    debug_assert(upgraded, "worker upgraded v2 to v3")
+    let active_p = match builders_search::file_sidecar_active_path(data) { Some(p) => p; None => panic("no active v3 path") }
+    let rdb = match builders_search::open_file_sidecar_reader(active_p) { Ok(d) => d; Err(e) => panic(e) }
+    let mv3 = match builders_search::file_sidecar_read_meta(rdb) { Ok(m) => m; Err(e) => panic(e) }
+    rdb.close()
+    debug_assert(mv3.get("format_version") == Some(builders_search::FILE_SIDECAR_FORMAT_VERSION), "upgraded DB is format_version 3")
+    let v3_hits = match builders_search::query_file_sidecar(active_p, ["v2v3needle"], [home], true, fn() { false }, file_sidecar_verify_content, limit=10) {
+      builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps
+      builders_search::FileSidecarLookup::Fallback(r) => panic("v3 fallback: " + r)
+    }
+    debug_assert(v3_hits.contains(home + "/app/v2v3_tok.txt"), "v3 keeps app file")
+    debug_assert(!v3_hits.contains(home + "/go/pkg/mod/x/v2v3_mod.txt"), "v3 skips go/pkg/mod")
+    host_runtime::cancel(stop)
+    let _ = done.recv()
+  })
+  fst_rm_tree(w, root)
+}

@@ -201,10 +201,10 @@ fn MemberEvents::agent_promoted(self : MemberEvents, token : Int64) -> Unit {
 
 // A member's stream opened (events.ts `open`): when the shared baseline is not yet ready, defers the open until
 // the off-actor `SharedOfJob` completes on `WaitPool` (failing closed with 503 when the pool is unavailable/full or read fails).
-fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk, overview_of : (host_mesh::Viewer) -> Option[String], on_opened : (Int64) -> Unit = fn(_) { () }, live_host : Option[station_sessions_host::LiveHost] = None) -> Unit {
+fn MemberEvents::open_doc(self : MemberEvents, ask : host_mesh::MemberAsk, overview_doc_of : (host_mesh::Viewer) -> Option[OverviewDoc], on_opened : (Int64) -> Unit = fn(_) { () }, live_host : Option[station_sessions_host::LiveHost] = None) -> Unit {
   if host_runtime::cancelled(ask.cancel) { return }
   if self.shared.told.is_some() {
-    if self.open_ready(ask, true, overview_of, live_host=live_host) { on_opened(ask.token()) }
+    if self.open_ready_doc(ask, true, overview_doc_of, live_host=live_host) { on_opened(ask.token()) }
     return
   }
   self.shared.pending_opens.push(ask)
@@ -219,7 +219,7 @@ fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk, overview_
   }
 }
 
-fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had_shared : Bool, overview_of : (host_mesh::Viewer) -> Option[String], live_host : Option[station_sessions_host::LiveHost] = None) -> Bool {
+fn MemberEvents::open_ready_doc(self : MemberEvents, ask : host_mesh::MemberAsk, had_shared : Bool, overview_doc_of : (host_mesh::Viewer) -> Option[OverviewDoc], live_host : Option[station_sessions_host::LiveHost] = None) -> Bool {
   if host_runtime::cancelled(ask.cancel) { return false }
   let headers_in = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_null() }
   let lang = query_param(ask.path,"lang").unwrap_or(station_ops::core_lang(headers_in))
@@ -230,7 +230,7 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   let profile_patch = query_param(ask.path, "profilePatch") == Some("1")
   let resume_patch = query_param(ask.path, "overviewResumePatch") == Some("1")
   let tag = query_param(ask.path, "overviewTag")
-  let (first, initial_resumes) = self.first_told_ready(ask.viewer,lang,since,had_shared,overview_of, profile_patch=profile_patch, overview_resume_patch=resume_patch, overview_tag=tag, headers=ask.headers)
+  let (first, initial_resumes) = self.first_told_ready_doc(ask.viewer,lang,since,had_shared,overview_doc_of, profile_patch=profile_patch, overview_resume_patch=resume_patch, overview_tag=tag, headers=ask.headers)
   let mut resumes = initial_resumes
   let running = query_param(ask.path,"running") == Some("1")
   let spare = running && query_param(ask.path,"spare") == Some("1")
@@ -516,12 +516,62 @@ fn MemberEvents::end_live(self : MemberEvents, session : String) -> Unit {
   self.tell_live(session, live_clear(session))
 }
 
+fn MemberEvents::edit_target_cards_for_entries(self : MemberEvents, tid : Int64, entries : Array[base_codec::Json]) -> Map[Int64, base_codec::Json] {
+  let out : Map[Int64, base_codec::Json] = Map::new()
+  if tid <= 0L || entries.length() == 0 { return out }
+  let on_frame_cards : Map[Int64, Bool] = Map::new()
+  for e in entries {
+    if !is_obj(e) || field(e, "kind") == "edit" { continue }
+    if is_obj(prop(e, "card")) {
+      let seq = match prop(e, "seq") { Num(n, _) => n.to_int64(); _ => match prop(e, "n") { Num(n, _) => n.to_int64(); _ => 0L } }
+      if seq > 0L { on_frame_cards.set(seq, true) }
+    }
+  }
+  for e in entries {
+    if !is_obj(e) || field(e, "kind") != "edit" || is_obj(prop(e, "card")) { continue }
+    if !(base_codec::json_get(e, "text") is Some(Str(_))) { continue }
+    let target = match prop(e, "target") { Num(n, _) => n.to_int64(); _ => 0L }
+    if target <= 0L || on_frame_cards.contains(target) || out.contains(target) { continue }
+    match self.db.first("SELECT card FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [sql_db::int64_to_json(tid), sql_db::int64_to_json(target)]) {
+      Ok(Some(row)) => match row.get("card") {
+        Some(Str(raw)) if raw != "" => match base_codec::json_parse(raw) {
+          Ok(c) if is_obj(c) => out.set(target, c)
+          _ => ()
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+fn MemberEvents::edit_target_cards_for_frame(self : MemberEvents, frame : String) -> Map[Int64, base_codec::Json] {
+  if !frame.contains("\"kind\":\"edit\"") { return Map::new() }
+  let marker = "\ndata: "
+  let at = frame.index_of(marker)
+  if at < 0 { return Map::new() }
+  let rest = frame.slice(at + marker.length(), frame.length()) // cap: SSE data line suffix after "\ndata: "
+  let nl = rest.index_of("\n")
+  let payload = if nl >= 0 { rest.slice(0, nl) } else { rest } // cap: single SSE data line payload
+  match base_codec::json_parse(payload) {
+    Ok(v) => {
+      let tid = match prop(v, "id") { Num(n, _) => n.to_int64(); _ => 0L }
+      match prop(v, "entries") {
+        Arr(entries) => self.edit_target_cards_for_entries(tid, entries)
+        _ => Map::new()
+      }
+    }
+    Err(_) => Map::new()
+  }
+}
+
 // Nothing of session `key` in flight (`#live`'s `{type:"clear"}`, its `key` beside it).
 fn live_clear(key : String) -> String { "{\"type\":\"clear\",\"key\":" + base_codec::json_stringify(base_codec::json_str(key)) + "}" }
 
 // What a member's stream opening is told first, and whether it goes on from where it was. Fails closed (`None`)
 // if the initial shared baseline read fails; otherwise returns the initial SSE block and resumed flag.
-fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : Option[String], had_shared : Bool, overview_of : (host_mesh::Viewer) -> Option[String], profile_patch~ : Bool = false, overview_resume_patch~ : Bool = false, overview_tag~ : Option[String] = None, headers~ : String = "{}") -> (String,Bool) {
+fn MemberEvents::first_told_ready_doc(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : Option[String], had_shared : Bool, overview_doc_of : (host_mesh::Viewer) -> Option[OverviewDoc], profile_patch~ : Bool = false, overview_resume_patch~ : Bool = false, overview_tag~ : Option[String] = None, headers~ : String = "{}") -> (String,Bool) {
   let preamble = "retry: 3000\n\nevent: made\ndata: {\"rows\":true," + "\"marks\":true,\"shared\":true}\n\n"
   let mut resumes = had_shared && match since { Some(s) => self.log.seq_of(s).is_some(); None => false }
   let mut replay_text = ""
@@ -532,9 +582,23 @@ fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewe
     let mut bytes = preamble.to_bytes().length() + replay_end.to_bytes().length()
     let replay = StringBuilder::new()
     let slim = match base_codec::json_parse(headers) { Ok(h) => header_ci_opt(h, "stillfail-shared-slim") == Some("1"); _ => false }
+    let compat = runtime_compat_from_headers(headers)
     for e in self.log.after(since.unwrap_or("")) {
       if self.replays(viewer,lang,e) {
-        let piece = if slim { slim_shared_frame(e.text, None) } else { e.text }
+        let mut piece = e.text
+        if !compat.full {
+          let edit_targets = if !compat.card.is_full() && piece.contains("event: thread\n") && piece.contains("\"kind\":\"edit\"") {
+            self.edit_target_cards_for_frame(piece)
+          } else {
+            Map::new()
+          }
+          piece = if edit_targets.length() > 0 {
+            project_sse_piece(compat, piece, target_cards=edit_targets)
+          } else {
+            project_sse_piece(compat, piece)
+          }
+        }
+        if slim { piece = slim_shared_frame(piece, None) }
         let piece_bytes = piece.to_bytes().length()
         if bytes + piece_bytes > EVENTS_STREAM_FRAME_MAX {
           resumes = false
@@ -547,7 +611,7 @@ fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewe
     if resumes {
       let room = EVENTS_STREAM_FRAME_MAX - bytes
       let ov_overflow : Array[Bool] = []
-      let ov = self.overview_on_resume(viewer, lang, since.unwrap_or(""), overview_of, profile_patch=profile_patch, overview_resume_patch=overview_resume_patch, overview_tag=overview_tag, headers=headers, max_bytes=Some(room), overflow=ov_overflow)
+      let ov = self.overview_on_resume_doc(viewer, lang, since.unwrap_or(""), overview_doc_of, profile_patch=profile_patch, overview_resume_patch=overview_resume_patch, overview_tag=overview_tag, headers=headers, max_bytes=Some(room), overflow=ov_overflow)
       if ov_overflow.length() > 0 {
         resumes = false
         ov_too_large = true
@@ -570,8 +634,8 @@ fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewe
     first.write_string("id: " + self.log.at() + "\n\n")
     let key = overview_key(viewer, lang)
     let keep = if !ov_too_large && overview_resume_patch && overview_tag.unwrap_or("") != "" {
-      match overview_of(viewer) {
-        Some(payload) => overview_tag_hit(viewer, headers, payload, overview_tag) && self.seed_overview(key, payload)
+      match overview_doc_of(viewer) {
+        Some(doc) => overview_tag_hit(viewer, headers, doc.text(), overview_tag) && self.seed_overview_doc(key, doc)
         None => false
       }
     } else { false }
@@ -743,12 +807,18 @@ fn MemberEvents::gone(self : MemberEvents, token : Int64) -> Unit {
   }
 }
 
-// A logged frame always has one data line. Reuse its id, including on replay.
+// A logged frame always has one data line. Reuse its id, including on replay (and also handle id-less frames).
 fn slim_shared_frame(text : String, live : Option[base_codec::Json]) -> String {
-  let marker = "\nevent: chat-shared\ndata: "
-  let at = text.index_of(marker)
-  if at < 0 || !text.ends_with("\n\n") { return text }
-  let start = at + marker.length()
+  if !text.ends_with("\n\n") { return text }
+  let bare = "event: chat-shared\ndata: "
+  let prefixed = "\nevent: chat-shared\ndata: "
+  let start = if text.starts_with(bare) {
+    bare.length()
+  } else {
+    let at = text.index_of(prefixed)
+    if at < 0 { return text }
+    at + prefixed.length()
+  }
   let row = match live {
     Some(v) => v
     None => match base_codec::json_parse(text.slice(start, text.length() - 2)) { Ok(v) => v; _ => return text } // cap: read all data between the SSE header and final blank line
@@ -763,13 +833,36 @@ fn MemberEvents::tell(self : MemberEvents, name : String, data : base_codec::Jso
   let same_members : Array[Int64] = []
   let compact_members : Array[Int64] = []
   let mut compact = ""
+  let mut edit_targets_loaded = false
+  let mut edit_targets : Map[Int64, base_codec::Json] = Map::new()
+  let may_have_edit = name == "thread" && logged.text.contains("\"kind\":\"edit\"")
   for token in self.clients.keys() {
     let c = self.clients[token]
     if !self.reaches(c.ask.viewer,c.lang,to) { continue }
     let slim = name == "chat-shared" && c.compat.shared_slim
+    if slim && !c.compat.card.is_full() {
+      let projected = project_sse_piece(c.compat, logged.text)
+      let piece = slim_shared_frame(projected, None)
+      let _ = c.ask.try_more(piece, false)
+      continue
+    }
     if slim && compact == "" { compact = slim_shared_frame(logged.text, Some(data)) }
     let frame = if slim { compact } else { logged.text }
-    let piece = if c.compat.full { frame } else { project_sse_piece(c.compat, frame) }
+    if may_have_edit && !c.compat.card.is_full() && !edit_targets_loaded {
+      edit_targets_loaded = true
+      let tid = match prop(data, "id") { Num(n, _) => n.to_int64(); _ => 0L }
+      edit_targets = match prop(data, "entries") {
+        Arr(entries) => self.edit_target_cards_for_entries(tid, entries)
+        _ => Map::new()
+      }
+    }
+    let piece = if c.compat.full {
+      frame
+    } else if edit_targets.length() > 0 && !c.compat.card.is_full() {
+      project_sse_piece(c.compat, frame, target_cards=edit_targets)
+    } else {
+      project_sse_piece(c.compat, frame)
+    }
     if piece != frame { let _ = c.ask.try_more(piece, false) }
     else if slim { compact_members.push(token) }
     else { same_members.push(token) }

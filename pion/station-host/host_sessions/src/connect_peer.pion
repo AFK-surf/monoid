@@ -12,6 +12,7 @@ import "station_sys"
 // (Node `station/src/connects/workspace.ts` and `station/src/connects/remote.ts`).
 
 let REMOTE_CONNECT_UPLOADS_DIR : String = "remote-connect-uploads"
+let REMOTE_CONNECT_UPLOADS_STALE_PREFIX : String = "remote-connect-uploads.stale."
 let CONNECT_BOTS_MAX : Int = 200
 
 struct ConnectUploadRecord {
@@ -24,8 +25,33 @@ fn connect_upload_owner(workspace : String, local : String, peer : String) -> St
   workspace + "\n" + local + "\n" + peer
 }
 
+fn rotate_stale_connect_uploads(data : String) -> Option[String] {
+  let active = data + "/" + REMOTE_CONNECT_UPLOADS_DIR
+  if station_sys::lstat_raw(active).is_none() { return None }
+  let tomb = data + "/" + REMOTE_CONNECT_UPLOADS_STALE_PREFIX + host_shim::pid().to_string() + "." + clock_monotonic_us().to_string()
+  if station_sys::rename(active, tomb) { Some(tomb) } else { None }
+}
+
+fn cleanup_stale_connect_uploads_tombstones(data : String, current_tomb : Option[String] = None) -> Unit {
+  let fs = station_jobs::sys_fs()
+  if let Some(tomb) = current_tomb {
+    let _ = (fs.remove_dir_all)(tomb)
+  }
+  match (fs.read_dir)(data) {
+    Some(names) => {
+      for name in names {
+        if name.starts_with(REMOTE_CONNECT_UPLOADS_STALE_PREFIX) {
+          let _ = (fs.remove_dir_all)(data + "/" + name)
+        }
+      }
+    }
+    None => ()
+  }
+}
+
 fn cleanup_stale_connect_uploads(data : String) -> Unit {
-  let _ = (station_jobs::sys_fs().remove_dir_all)(data + "/" + REMOTE_CONNECT_UPLOADS_DIR)
+  let tomb = rotate_stale_connect_uploads(data)
+  cleanup_stale_connect_uploads_tombstones(data, current_tomb=tomb)
 }
 
 fn connect_effective_ws(entry : host_connects::LiveConnectConfig, home_ws : Option[String]) -> String {
@@ -239,32 +265,38 @@ fn cleanup_connect_upload_dirs(dirs : Array[String]) -> Unit {
 
 /// Atomically checks and records a thread route in `connect_threads` inside a single transaction,
 /// propagating any SQLite write error rather than silently succeeding.
-fn record_connect_call_route(
+fn record_connect_call_route_checked(
   data : String,
-  here : String,
+  _here : String,
   local : String,
   channel : String,
   thread_ts : String,
   peer : String,
   check_existing : Bool,
-) -> Result[Unit, String] {
+) -> Result[Bool, String] {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
     Err(e) => return Err("could not persist connect route: " + e.message)
   }
-  let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     if check_existing {
-      if t.first(
+      match t.first(
         "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
         [base_codec::json_str(local), base_codec::json_str(channel), base_codec::json_str(thread_ts)],
-      )?.is_some() {
-        return Ok(())
+      )? {
+        Some(r) => {
+          let holder = text_column(r, "station").trim()
+          if holder != "" && holder != peer {
+            return Ok(false)
+          }
+        }
+        None => ()
       }
       if t.first(
-        "SELECT 1 FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE t.channel=?1 AND t.thread_ts=?2 AND m.connect=?3 LIMIT 1",
+        "SELECT 1 FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.channel=?1 AND t.thread_ts=?2 AND m.connect=?3 AND m.left_at IS NULL AND s.archived_at IS NULL LIMIT 1",
         [base_codec::json_str(channel), base_codec::json_str(thread_ts), base_codec::json_str(local)],
       )?.is_some() {
-        return Ok(())
+        return Ok(false)
       }
     }
     let _ = t.run(
@@ -276,13 +308,71 @@ fn record_connect_call_route(
         base_codec::json_str(peer),
       ],
     )?
-    Ok(())
+    Ok(true)
   })
   db.close()
   match res {
-    Ok(_) => Ok(())
+    Ok(written) => Ok(written)
     Err(e) => Err("could not persist connect route: " + e.message)
   }
+}
+
+fn record_connect_call_route(
+  data : String,
+  here : String,
+  local : String,
+  channel : String,
+  thread_ts : String,
+  peer : String,
+  check_existing : Bool,
+) -> Result[Unit, String] {
+  match record_connect_call_route_checked(data, here, local, channel, thread_ts, peer, check_existing) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e)
+  }
+}
+
+fn check_peer_slack_adopt_owner(
+  data : String,
+  local : String,
+  channel : String,
+  thread_ts : String,
+  peer : String,
+) -> Result[String, String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err("could not check connect route: " + e.message)
+  }
+  let root_ts = resolve_slack_parent_thread_ts(db, channel, thread_ts)
+  let routed_other = match db.first(
+    "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
+    [base_codec::json_str(local), base_codec::json_str(channel), base_codec::json_str(root_ts)],
+  ) {
+    Ok(Some(r)) => {
+      let st = text_column(r, "station").trim()
+      st != "" && st != peer
+    }
+    _ => false
+  }
+  let owned_locally = if !routed_other {
+    match db.first(
+      "SELECT 1 FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.surface LIKE 'slack:%' AND t.channel=?1 AND t.thread_ts=?2 AND m.connect=?3 AND m.left_at IS NULL AND s.archived_at IS NULL LIMIT 1",
+      [base_codec::json_str(channel), base_codec::json_str(root_ts), base_codec::json_str(local)],
+    ) {
+      Ok(Some(_)) => true
+      _ => false
+    }
+  } else {
+    false
+  }
+  db.close()
+  if routed_other {
+    return Err(channel + "/" + root_ts + " is routed to another station: this session cannot write there")
+  }
+  if owned_locally {
+    return Err(channel + "/" + root_ts + " is another session's conversation: this session cannot write there")
+  }
+  Ok(root_ts)
 }
 
 /// Executes `connect.call` off the sessions actor (on the 8-worker `connect_pool`), matching Node
@@ -304,6 +394,8 @@ fn execute_connect_call(
   feishu_ticket : Option[FeishuThreadTicket] = None,
   feishu_base : String = "",
   slack_answered~ : Option[SlackAnswered] = None,
+  deadline_ms~ : Int64 = 0L,
+  req_cancelled~ : Option[AtomicInt] = None,
 ) -> Result[host_mesh::PeerAnswer, String] {
   if workspace == "" || peer == "" || here == "" {
     return Err("that connect does not run on this station")
@@ -312,14 +404,14 @@ fn execute_connect_call(
   let known = prop(request, "connect")
   let (id, origin) = (field(known, "id"), field(known, "origin"))
   if id == "" || origin == "" { return Err("that connect does not run on this station") }
-  if origin == PLUGIN_ORIGIN { return plugin_connect_call(data, here, workspace, id, request, home_ws=home_ws, caller_station=peer) }
+  if origin == PLUGIN_ORIGIN { return plugin_connect_call(data, here, workspace, id, request, home_ws=home_ws, caller_station=peer, stop=stop, deadline_ms=deadline_ms, req_cancelled=req_cancelled) }
   let local = connect_local_of(id, origin, here)
   let entry = match local_connect_entry(data, local) {
     Some(c) if c.enabled && connect_effective_ws(c, home_ws) == workspace => c
     _ => return Err("that connect does not run on this station")
   }
   if entry.kind == "plugin" {
-    return plugin_connect_call(data, here, workspace, entry.plugin_id + "@" + local, request, home_ws=home_ws, caller_station=peer)
+    return plugin_connect_call(data, here, workspace, entry.plugin_id + "@" + local, request, home_ws=home_ws, caller_station=peer, stop=stop, deadline_ms=deadline_ms, req_cancelled=req_cancelled)
   }
   let home_str = home_ws.unwrap_or("")
   let args = values(prop(request, "args"))
@@ -375,14 +467,25 @@ fn execute_connect_call(
       let card_opt = if args.length() > 3 && args[3] is Obj(_) { Some(args[3]) } else { None }
       let (kept, dirs) = claim_connect_upload_files(uploads, owner, files_json)?
       let channel = field(thread, "channel")
-      let thread_ts = field(thread, "threadTs")
+      let mut thread_ts = field(thread, "threadTs")
       let explicit_reply = field(thread, "replyTo")
+      let adopt_slack = entry.kind == "slack" && entry.mode != "single-session" && prop(thread, "adopt") is Bool(true) && channel != "" && thread_ts != ""
+      if adopt_slack {
+        thread_ts = match check_peer_slack_adopt_owner(data, local, channel, thread_ts, peer) {
+          Ok(root) => root
+          Err(e) => {
+            cleanup_connect_upload_dirs(dirs)
+            return Err(e)
+          }
+        }
+      }
       let kept_paths : Array[String] = []
       for k in kept { kept_paths.push(k.0) }
       let mut post_open_thread_id = ""
       let mut post_message_position = ""
+      let slack_canon_tts : Array[String] = []
       let res = match (w_opt, entry.kind) {
-        (Some(w), "slack") => match slack_call_post(w, data, local, workspace, home_str, channel, thread_ts, text, kept, card_opt) {
+        (Some(w), "slack") => match slack_call_post(w, data, local, workspace, home_str, channel, thread_ts, text, kept, card_opt, out_thread_ts=Some(slack_canon_tts)) {
           Ok((first, last_ts, last_text, card_ts)) => {
             slack_heard_mine(stands, local, channel, thread_ts, last_ts, last_text)
             Ok(if card_ts != "" { card_ts } else { first })
@@ -414,7 +517,29 @@ fn execute_connect_call(
       }
       cleanup_connect_upload_dirs(dirs)
       let ts = res?
+      let effective_slack_tts = if slack_canon_tts.length() > 0 && slack_canon_tts[0] != "" { slack_canon_tts[0] } else { thread_ts }
+      let mut peer_adopted = adopt_slack
+      if adopt_slack {
+        if effective_slack_tts != thread_ts {
+          match check_peer_slack_adopt_owner(data, local, channel, effective_slack_tts, peer) {
+            Ok(_) => ()
+            Err(_) => { peer_adopted = false }
+          }
+        }
+        if peer_adopted && peer != "self" && peer != here && effective_slack_tts != "" {
+          match record_connect_call_route_checked(data, here, local, channel, effective_slack_tts, peer, true) {
+            Ok(true) => ()
+            _ => { peer_adopted = false }
+          }
+        }
+      }
       let reply_fields : Array[(String, base_codec::Json)] = [("result", base_codec::json_str(ts))]
+      if adopt_slack {
+        reply_fields.push(("adopted", base_codec::json_bool(peer_adopted)))
+      }
+      if entry.kind == "slack" && effective_slack_tts != "" && effective_slack_tts != thread_ts {
+        reply_fields.push(("threadTs", base_codec::json_str(effective_slack_tts)))
+      }
       let links_patch = station_store::thread_links_patch_json(post_open_thread_id, post_message_position)
       if links_patch != "" {
         match base_codec::json_parse(links_patch) { Ok(lv) => reply_fields.push(("links", lv)); Err(_) => () }
@@ -691,26 +816,8 @@ fn execute_connect_call(
     "download" => {
       let url = if args.length() > 0 { field(args[0], "url") } else { "" }
       let body_bytes = match (w_opt, entry.kind) {
-        (Some(w), "slack") => {
-          let plugin_dl = if host_connects::slack_plugin_enabled() {
-            builtin_slack_download_media(local, url, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64())
-          } else {
-            None
-          }
-          match plugin_dl {
-            Some(Ok(b)) => b
-            Some(Err(e)) => return Err(e)
-            None => host_connects::slack_download_private(w, data, local, workspace, home_str, url)?.to_bytes()
-          }
-        }
-        (Some(w), "feishu") => if host_connects::feishu_plugin_enabled() {
-          match builtin_fs_download_media(local, url, 30L * 1024L * 1024L) {
-            Some(r) => r?
-            None => host_connects::feishu_download_resource(w, data, local, workspace, home_str, url)?.to_bytes()
-          }
-        } else {
-          host_connects::feishu_download_resource(w, data, local, workspace, home_str, url)?.to_bytes()
-        }
+        (Some(w), "slack") => host_connects::slack_download_private(w, data, local, workspace, home_str, url)?.to_bytes()
+        (Some(w), "feishu") => host_connects::feishu_download_resource(w, data, local, workspace, home_str, url)?.to_bytes()
         (Some(w), "group") => group_call_download(w, groups, local, workspace, url)?
         (Some(w), "telegram") => telegram_download_file(w, data, local, if args.length() > 0 { field(args[0], "name") } else { "" }, url, peer_stop(stop))?
         (None, "slack") | (None, "feishu") | (None, "group") | (None, "telegram") => return Err("world unavailable")
@@ -965,6 +1072,7 @@ struct PeerConnectCall {
   here : String
   home : Option[String]
   stop : host_runtime::CancelToken
+  deadline_ms : Int64
   uploads : Mutex[Map[String, ConnectUploadRecord]]
   stands : Mutex[Map[String, String]]
   slack_answered : SlackAnswered
@@ -977,11 +1085,17 @@ fn PeerConnectCall::run(self : PeerConnectCall, w : World) -> Unit {
     self.ask.discard_spool()
     return
   }
+  if self.deadline_ms > 0L && clock_monotonic_us() / 1000L >= self.deadline_ms {
+    cancel_feishu_work(self.feishu_ticket)
+    self.ask.discard_spool()
+    self.ask.answer(Err("the connect did not answer in time"))
+    return
+  }
   let request = match base_codec::json_parse(self.ask.request) {
     Ok(v) => v
     Err(e) => { cancel_feishu_work(self.feishu_ticket); self.ask.discard_spool(); self.ask.answer(Err(e)); return }
   }
-  let res = execute_connect_call(Some(w), self.data, self.here, self.home, self.ask.peer, self.ask.workspace, self.ask.raw, self.ask.spool, self.uploads, request, groups=Some(self.groups), stands=Some(self.stands), stop=Some(self.stop), feishu_ticket=self.feishu_ticket, slack_answered=Some(self.slack_answered))
+  let res = execute_connect_call(Some(w), self.data, self.here, self.home, self.ask.peer, self.ask.workspace, self.ask.raw, self.ask.spool, self.uploads, request, groups=Some(self.groups), stands=Some(self.stands), stop=Some(self.stop), feishu_ticket=self.feishu_ticket, slack_answered=Some(self.slack_answered), deadline_ms=self.deadline_ms, req_cancelled=Some(self.ask.cancel_flag()))
   cancel_feishu_work(self.feishu_ticket)
   if field(request, "op") != "upload" || res.is_err() { self.ask.discard_spool() }
   self.ask.answer(res)
@@ -1007,6 +1121,11 @@ fn peer_work_ticket(here : String, request : base_codec::Json) -> Option[FeishuT
   feishu_work_ticket(connect_local_of(id, origin, here), field(args[0], "channel"), field(args[0], "threadTs"))
 }
 
+fn peer_connect_call_deadline_ms(req : host_mesh::PeerRequest) -> Int64 {
+  let base_ms = if req.received_ms > 0L { req.received_ms } else { clock_monotonic_us() / 1000L }
+  base_ms + PEER_CONNECT_CALL_WAIT_MS
+}
+
 fn Remoting::connect_call(self : Remoting, w : World, owner : TurnOwner, connect_pool : WaitPool, req : host_mesh::PeerRequest, request : base_codec::Json) -> Unit {
   let _ = match connect_peer_ws(req, request, "that connect does not run on this station") {
     Ok(v) => v
@@ -1014,7 +1133,8 @@ fn Remoting::connect_call(self : Remoting, w : World, owner : TurnOwner, connect
   }
   let here = field(self.cloud_state(), "station")
   let ticket = peer_work_ticket(here, request)
-  let job = PeerConnectCall(PeerConnectCall::{ feishu_ticket: ticket, ask: req, data: self.data, here: here, home: home_workspace(w, self.data), stop: owner.stop, uploads: self.connect_uploads, stands: self.connect_stands, slack_answered: self.slack_answered, groups: owner.group_bridge })
+  let deadline_ms = peer_connect_call_deadline_ms(req)
+  let job = PeerConnectCall(PeerConnectCall::{ feishu_ticket: ticket, ask: req, data: self.data, here: here, home: home_workspace(w, self.data), stop: owner.stop, deadline_ms, uploads: self.connect_uploads, stands: self.connect_stands, slack_answered: self.slack_answered, groups: owner.group_bridge })
   if !connect_pool.submit(job) {
     cancel_feishu_work(ticket)
     req.discard_spool()

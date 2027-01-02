@@ -1,4 +1,5 @@
 import "base_codec"
+import "station_sys"
 
 fn hd_must(cond : Bool, msg : String) -> Unit { if !cond { panic(msg) } }
 
@@ -25,7 +26,8 @@ test "a station's scheduling is said in its description, raises the generation a
   hd_must(inbox.description_generation.load() == g1, "the same again does not")
   let said : Array[(String, base_codec::Json)] = []
   inbox.add_host_description(said, "w1")
-  hd_must(base_codec::json_stringify(base_codec::json_obj_get(said, "scheduling").unwrap_or(none)) == base_codec::json_stringify(sched), "describe says it")
+  let said_sched = base_codec::json_obj_get(said, "scheduling").unwrap_or(none)
+  hd_must(base_codec::json_stringify(said_sched) == "{\"labels\":{\"pool\":\"edge\"},\"taskCpuSlots\":8,\"capabilities\":[\"affinity_hrw\"]}", "describe says it: " + base_codec::json_stringify(said_sched))
   inbox.set_host_scheduling(hd_j("{\"taskCpuSlots\":0}"))
   hd_must(inbox.description_generation.load() == g1 + 1 && base_codec::json_stringify(inbox.host_scheduling()) == "{\"taskCpuSlots\":0}", "said at once as it is changed")
   inbox.set_host_scheduling(hd_j("{\"taskCpuSlots\":0}"))
@@ -67,4 +69,17 @@ fn hd_field(j : base_codec::Json, key : String) -> String { match base_codec::js
 
 test "sched.policy keeps the stations level by itself: it takes the syncs' own exchanges, never a person's" {
   hd_must(background_peer_method("sched.policy") && !background_peer_method("login.call") && !priority_peer_method("sched.policy"), "a sync")
+}
+
+test "hub_described advertises ambientTriage capability alongside connectors" (w : World) {
+  station_sys::set_world(w)
+  let p = wr_plane(wr_cloud(""))
+  p.hub.machine.connectors = false
+  let without_conn = p.hub_described("w1")
+  hd_must(base_codec::json_get(without_conn, "connectors").is_none(), "no connectors when hub connectors disabled")
+  hd_must(base_codec::json_get(without_conn, "ambientTriage").is_none(), "no ambientTriage when hub connectors disabled")
+  p.hub.machine.connectors = true
+  let with_conn = p.hub_described("w1")
+  hd_must(base_codec::json_get(with_conn, "connectors") is Some(Bool(true)), "connectors true when enabled")
+  hd_must(base_codec::json_get(with_conn, "ambientTriage") is Some(Bool(true)), "ambientTriage true when enabled")
 }

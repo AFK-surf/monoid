@@ -278,6 +278,20 @@ test "C5 R3 P1-2: PeerConnectRouteJob::passed_on acks plugin true first and enqu
       c5_ck(ack.try_recv() is Ok(Some(host_connects::InboundAck::Taken)), "offline station acked plugin true immediately")
     }
     c5_ck(inbox.waiting().length() == 1, "exactly 1 non-blocking notice enqueued across 5 retries without config.json")
+    // P1-4: remote online station returning `{ok:true, delivered:false}` for a stale plugin-card
+    // must ack `Dropped` (never `Taken`); older station omitting `delivered` still acks `Taken`.
+    let card_ack_drop : Channel[host_connects::InboundAck] = Channel::new(1)
+    let card_ev_drop = host_connects::ConnectInboundEvent::{ ..hol_msg("hol-p1-2", "ws1", "9001", "801", "choice"), kind: "plugin-card", ack: Some(card_ack_drop), card_choices: [] }
+    let card_job_drop = PeerConnectRouteJob::{ ..crr_job(plane, box, dir, card_ev_drop, "station-a", [], "claude"), kind: "plugin" }
+    card_job_drop.passed_on(w, cri_reply(Ok(host_mesh::PeerAnswer::{ result: "{\"ok\":true,\"delivered\":false}", raw: None }), false, false), forwards, host_plugins::CompiledSchedCache::new())
+    c5_ck(card_ack_drop.try_recv() is Ok(Some(host_connects::InboundAck::Dropped)), "remote delivered:false plugin-card must ack Dropped")
+
+    let card_ack_ok : Channel[host_connects::InboundAck] = Channel::new(1)
+    let card_ev_ok = host_connects::ConnectInboundEvent::{ ..hol_msg("hol-p1-2", "ws1", "9001", "802", "choice"), kind: "plugin-card", ack: Some(card_ack_ok), card_choices: [] }
+    let card_job_ok = PeerConnectRouteJob::{ ..crr_job(plane, box, dir, card_ev_ok, "station-a", [], "claude"), kind: "plugin" }
+    card_job_ok.passed_on(w, cri_reply(Ok(host_mesh::PeerAnswer::{ result: "{\"ok\":true}", raw: None }), false, false), forwards, host_plugins::CompiledSchedCache::new())
+    c5_ck(card_ack_ok.try_recv() is Ok(Some(host_connects::InboundAck::Taken)), "legacy remote omitting delivered still acks Taken")
+
     PLUGIN_CONNECTS.with_lock(fn(items) { let _ = items.remove(key) })
     plugin_connect_meta_clear(serial)
   })

@@ -1,3 +1,12 @@
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
 test "member_screen_verb_route dispatches agent close and keeps reload/open-url off login actions" {
   debug_assert(member_screen_verb_route(true, "chat:c1", "POST", 4, "close") == "close-agent", "agent close")
   debug_assert(member_screen_verb_route(false, "chat:c1", "POST", 4, "close") == "", "non-closable agent close")
@@ -10,4 +19,284 @@ test "member_screen_verb_route dispatches agent close and keeps reload/open-url 
   debug_assert(member_screen_verb_route(true, "", "POST", 4, "open-url") == "login-action", "login open-url")
   debug_assert(member_screen_verb_route(true, "chat:c1", "GET", 4, "close") == "", "GET ignored")
   debug_assert(member_screen_verb_route(true, "chat:c1", "POST", 5, "close") == "", "extra path part ignored")
+}
+
+test "project_agent_browser_screens protects active sign-in tabs from screen.close until sign-in completes" {
+  let db = match sql_db::Db::attach(":memory:") { Ok(d) => d; Err(e) => panic("open db: " + e.message) }
+  let schema = "CREATE TABLE sessions(key TEXT PRIMARY KEY, ws TEXT, archived_at INTEGER);" +
+  "CREATE TABLE signin_asks(id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
+  "CREATE INDEX signin_asks_by_session ON signin_asks(session, status);"
+  if db.exec(schema).is_err() { panic("schema failed") }
+  if db.exec("INSERT INTO sessions(key, ws, archived_at) VALUES('chat:s1', 'ws-1', NULL)").is_err() { panic("seed session") }
+
+  let viewer = host_mesh::Viewer::{
+    managed_by_org: false,
+    org_mode: "",
+    no_download: false,
+    sub: "u1",
+    email: "lin@example.com",
+    name: "Lin",
+    role: "member",
+    workspace: "ws-1",
+    home: true,
+    device: "d1",
+    lock_base: None,
+    lock_proof: None,
+  }
+  let tab_normal = "11111111111111111111111111111111"
+  let tab_signin = "22222222222222222222222222222222"
+  let live = [
+    host_connects::BrowserScreenInfo::{ id: "browser:" + tab_normal, owner: "chat:s1", title: "Docs", url: "https://example.com/docs", farview: false, closable: true },
+    host_connects::BrowserScreenInfo::{ id: "browser:" + tab_signin, owner: "chat:s1", title: "Sign in", url: "https://example.com/login", farview: false, closable: true },
+  ].to_imm()
+
+  // Active sign-in statuses keep the bound Chrome tab non-closable while leaving sibling agent tabs closable.
+  for status in ["pending", "filling", "code", "person", "left"] {
+    let body = base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_str("g_signin_1")),
+      ("session", base_codec::json_str("chat:s1")),
+      ("tab", base_codec::json_str(tab_signin)),
+      ("status", base_codec::json_str(status)),
+    ]))
+    let _ = db.run(
+      "INSERT INTO signin_asks(id, session, owner, status, body) VALUES('g_signin_1', 'chat:s1', 'lin@example.com', ?1, ?2) ON CONFLICT(id) DO UPDATE SET status=excluded.status, body=excluded.body",
+      [base_codec::json_str(status), base_codec::json_str(body)],
+    )
+    let shown = project_agent_browser_screens(db, viewer, live)
+    debug_assert(shown.length() == 2, "both tabs visible in status " + status)
+    debug_assert(shown[0].id == "browser:" + tab_normal && shown[0].closable, "normal sibling tab remains closable in status " + status)
+    debug_assert(shown[1].id == "browser:" + tab_signin && !shown[1].closable, "active sign-in tab must be closable=false in status " + status)
+    debug_assert(member_screen_verb_route(shown[1].closable, shown[1].owner, "POST", 4, "close") == "", "POST /close must be refused for active sign-in tab in status " + status)
+  }
+
+  // Once the sign-in is finalized (done / ended / cancelled / expired), the tab is closable again.
+  for terminal in ["done", "ended", "cancelled", "expired"] {
+    let _ = db.run("UPDATE signin_asks SET status=?1 WHERE id='g_signin_1'", [base_codec::json_str(terminal)])
+    let shown = project_agent_browser_screens(db, viewer, live)
+    debug_assert(shown.length() == 2 && shown[1].closable, "completed sign-in tab becomes closable again in status " + terminal)
+  }
+
+  // Fail closed when an active signin_asks row has corrupt JSON or missing tab id: list stays readable, closable=false.
+  for bad_body in ["{not-json", "{\"id\":\"g_signin_1\"}"] {
+    let _ = db.run(
+      "UPDATE signin_asks SET status='person', body=?1 WHERE id='g_signin_1'",
+      [base_codec::json_str(bad_body)],
+    )
+    let shown = project_agent_browser_screens(db, viewer, live)
+    debug_assert(shown.length() == 2, "list remains readable on corrupt active signin_asks body")
+    debug_assert(!shown[0].closable && !shown[1].closable, "corrupt active signin_asks body must fail closed to closable=false")
+    debug_assert(member_screen_verb_route(shown[1].closable, shown[1].owner, "POST", 4, "close") == "", "POST /close must be refused on fail-closed corrupt row")
+  }
+
+  // Fail closed on DB query error (e.g. missing/unreadable signin_asks table): list stays readable, closable=false.
+  if db.exec("DROP TABLE signin_asks").is_err() { panic("drop signin_asks") }
+  let shown_err = project_agent_browser_screens(db, viewer, live)
+  debug_assert(shown_err.length() == 2, "list remains readable when signin_asks query fails")
+  debug_assert(!shown_err[0].closable && !shown_err[1].closable, "DB error on signin_asks query must fail closed to closable=false")
+  debug_assert(member_screen_verb_route(shown_err[0].closable, shown_err[0].owner, "POST", 4, "close") == "", "POST /close must be refused on fail-closed DB error")
+  db.close()
+}
+
+fn sse_screens_closable(box : host_runtime::Mailbox[String], target_id : String) -> Option[Bool] {
+  let mut latest : Option[Bool] = None
+  while true {
+    let chunk = match box.try_recv() {
+      Ok(Some(c)) => c
+      _ => break
+    }
+    if !chunk.contains("event: screens\n") { continue }
+    let mut found_screens_ev = false
+    for line in chunk.split("\n") {
+      if line == "event: screens" {
+        found_screens_ev = true
+      } else if found_screens_ev && line.starts_with("data: ") {
+        let raw = line.slice(6, line.length())
+        if let Ok(doc) = base_codec::json_parse(raw) {
+          if let Some(Arr(screens)) = base_codec::json_get(doc, "screens") {
+            for screen in screens {
+              if field(screen, "id") == target_id {
+                latest = Some(prop(screen, "closable") is Bool(true))
+              }
+            }
+          }
+        }
+        found_screens_ev = false
+      }
+    }
+  }
+  latest
+}
+
+test "screens event updates closable true -> false -> left(false) -> done(true) when signin_asks transitions on an unchanged browser tab" (w : World) {
+  station_sys::set_world(w)
+  let _ = unsafe { setenv("STILLFAIL_ADB".as_cstr(), "/nonexistent/adb".as_cstr(), 1) }
+  let ev = lr_events("signin-screens-push")
+  let db = match sql_db::Db::create(ev.data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init schema")
+  debug_assert(station_store::install_card_post_index(db).is_ok(), "install card post index")
+  debug_assert(
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS signin_asks(id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
+      "CREATE INDEX IF NOT EXISTS signin_asks_by_session ON signin_asks(session, status);",
+    ).is_ok(),
+    "signin_asks schema",
+  )
+  debug_assert(install_site_signin_save_index(db).is_ok(), "install save index")
+  debug_assert(station_store::install_card_outbox(db).is_ok(), "install card outbox")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,ws,connect,scope,title,runtime,profile,model,workspace,token,created_at,last_active_at) VALUES('s1','w1','chat','s1','t','claude','cc','sonnet','/w/s1','tok',1,1)",
+      [],
+    ).is_ok(),
+    "insert s1",
+  )
+  debug_assert(
+    db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1.0',1)", []).is_ok(),
+    "insert thread 1",
+  )
+  debug_assert(
+    db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','chat',1)", []).is_ok(),
+    "join s1",
+  )
+
+  let owner = vsp_owner()
+  let tab_signin = "33333333333333333333333333333333"
+  let screen_id = "browser:" + tab_signin
+  let live = [
+    host_connects::BrowserScreenInfo::{
+      id: screen_id,
+      owner: "s1",
+      title: "Sign in",
+      url: "https://example.com/login",
+      farview: false,
+      closable: true,
+    },
+  ].to_imm()
+  let stop = host_runtime::CancelToken::new()
+  let pool = WaitPool::new(1, 16)
+  let sse = follower_box(32)
+  let _ = ev.open_local("noping=1", None, sse)
+  let words = vsp_words()
+  let now = 1700000000000L
+
+  let ran = host_connects::with_connects(w, ev.data, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
+    let updates = ScreenUpdates::new(Some(connects), simulators=false)
+    let drain_and_note = fn(why : String) -> Unit {
+      let mut saw_screens = false
+      while true {
+        match owner.box.try_recv() {
+          Ok(Some(Request::ScreensChanged)) => { saw_screens = true; updates.note_changed() }
+          Ok(Some(_)) => ()
+          _ => break
+        }
+      }
+      debug_assert(saw_screens, "expected Request::ScreensChanged for " + why)
+    }
+    let step_publish = fn(expect_job : Bool, why : String) -> Option[Bool] {
+      updates.publish(ev.data, ev, pool)
+      match screen_events_asked(pool) {
+        Some(job) => {
+          debug_assert(expect_job, "unexpected ScreenSnapshot job for " + why)
+          job.run_with_live(w, stop, Some(live))
+          updates.publish(ev.data, ev, pool)
+        }
+        None => debug_assert(!expect_job, "expected ScreenSnapshot job for " + why)
+      }
+      sse_screens_closable(sse, screen_id)
+    }
+
+    // 0. Initial subscribed screens snapshot: no active sign-in -> closable == true.
+    debug_assert(step_publish(true, "initial") == Some(true), "initial screens snapshot has closable=true")
+    debug_assert(step_publish(false, "idle") is None, "no extra snapshot when version unchanged")
+
+    // 1. Create active sign-in ask (`pending`) on unchanged tab -> version bumps, pushes closable=false.
+    let target = match signin_thread(db, "s1") { Ok(t) => t; Err(e) => panic("signin_thread: " + e) }
+    let ask_row = base_codec::json_obj([
+      ("id", base_codec::json_str("g_push_1")),
+      ("session", base_codec::json_str("s1")),
+      ("owner", base_codec::json_str("lin@example.com")),
+      ("site", base_codec::json_str("example.com")),
+      ("tab", base_codec::json_str(tab_signin)),
+      ("reason", base_codec::json_str("sign in")),
+      ("origin", base_codec::json_str("https://example.com")),
+      ("farview", base_codec::json_bool(false)),
+      ("at", base_codec::json_int64(now / 1000L)),
+      ("status", base_codec::json_str("pending")),
+    ])
+    debug_assert(site_signin_post_with(db, owner, ask_row, target, false, now, words).is_ok(), "post signin card")
+    drain_and_note("post signin card")
+    debug_assert(step_publish(true, "pending") == Some(false), "active pending sign-in pushes closable=false")
+
+    // 2. Member confirms self sign-in (`left`) -> version bumps, snapshot re-runs, stays protected (no closable=true pushed).
+    let rep_left = site_signin_member_action(
+      db, owner, "g_push_1", "self", "lin@example.com", "w1",
+      base_codec::json_obj([("done", base_codec::json_bool(true))]),
+      now + 1000L, "w1",
+      fn(_r, _m) { () },
+      fn(_r, _a, _args) { reply(200, "{\"ok\":true}") },
+    )
+    debug_assert(rep_left.status == 200, "member self done -> left")
+    drain_and_note("member self done -> left")
+    // Payload stays identical (still closable=false), so ScreenUpdates deduplicates the unchanged SSE event.
+    debug_assert(step_publish(true, "left") is None, "left status keeps closable=false without emitting closable=true")
+    let still_protected = project_agent_browser_screens(db, ev.local_viewer(), live)
+    debug_assert(still_protected.length() == 1 && !still_protected[0].closable, "left status remains closable=false")
+
+    // 3. Agent finalizes sign-in (`done`) -> version bumps, pushes closable=true restored.
+    let left_row = match signin_by_id(db, "g_push_1") { Some(r) => r; None => panic("missing g_push_1") }
+    debug_assert(
+      site_signin_change_with(db, owner, left_row, base_codec::json_obj([("done", base_codec::json_bool(true))]), now + 2000L, words).is_ok(),
+      "agent done",
+    )
+    drain_and_note("agent done")
+    debug_assert(step_publish(true, "done") == Some(true), "done sign-in restores closable=true")
+
+    // 4. External sign-in creation (`pending`) -> closable=false, member deny (`denied`) -> closable=true.
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    let ext_ready = SiteSigninReady::{
+      session: "s1",
+      workspace: "w1",
+      starter: "lin@example.com",
+      site: "example.org",
+      reason: "external sign in",
+      page: host_connects::SigninPage::{ target: tab_signin, url: "https://example.org/login", origin: "https://example.org", farview: false },
+      rid: "1",
+      done: host_http::Pending::waiting(ch),
+    }
+    let ext_row = base_codec::json_obj([
+      ("id", base_codec::json_str("g_push_ext")),
+      ("session", base_codec::json_str("s1")),
+      ("owner", base_codec::json_str("lin@example.com")),
+      ("site", base_codec::json_str("example.org")),
+      ("tab", base_codec::json_str(tab_signin)),
+      ("reason", base_codec::json_str("external sign in")),
+      ("origin", base_codec::json_str("https://example.org")),
+      ("farview", base_codec::json_bool(false)),
+      ("at", base_codec::json_int64((now + 3000L) / 1000L)),
+      ("status", base_codec::json_str("pending")),
+    ])
+    debug_assert(
+      signin_post_external_with(db, owner, ext_ready, ext_row, target, now + 3000L, words, None, fn(_id, _args) { Ok(()) }).is_ok(),
+      "external signin post",
+    )
+    drain_and_note("external signin post")
+    debug_assert(step_publish(true, "external pending") == Some(false), "external pending sign-in pushes closable=false")
+
+    let rep_deny = site_signin_member_action(
+      db, owner, "g_push_ext", "deny", "lin@example.com", "w1",
+      base_codec::json_obj([]),
+      now + 4000L, "w1",
+      fn(_r, _m) { () },
+      fn(_r, _a, _args) { reply(200, "{\"ok\":true}") },
+    )
+    debug_assert(rep_deny.status == 200, "member deny")
+    drain_and_note("member deny")
+    debug_assert(step_publish(true, "denied") == Some(true), "denied sign-in restores closable=true")
+
+    host_runtime::cancel(stop)
+  }, stop=stop)
+  debug_assert(ran.is_ok(), "with_connects should run cleanly")
+  let _ = unsafe { unsetenv("STILLFAIL_ADB".as_cstr()) }
+  db.close()
+  ev.db.close()
 }

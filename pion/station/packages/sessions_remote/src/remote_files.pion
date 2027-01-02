@@ -581,10 +581,17 @@ pub fn RemoteCtx::told_then_written_k(
   value : base_codec::Json,
   async k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
+  // A stopped task can still return files and release its mirror.
+  if sessions_core::text_of(value, "stop") == "sent" {
+    self.write_json_k(path, value, k)
+    return
+  }
   let json = self.js_text(value)
   self.in_turn_k(
     path,
     fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // A reply to a request made before Stop must not notify the chat or overwrite its stop record.
+      if self.before_stop(path, value) { tk(effect::Exit::Succeeded(())); return }
       self.rnode_k("notify", [sessions_core::jstr(session), sessions_core::jstr(message)], fn(nex : effect::Exit[base_codec::Json]) -> Unit {
         bind_k(nex, tk, fn(_) {
           bump_writes(self.state, path)
@@ -596,6 +603,7 @@ pub fn RemoteCtx::told_then_written_k(
             self.state.used.set(path, parsed)
           }
           self.write_whole_k(path, json, fn(wex : effect::Exit[Unit]) -> Unit {
+            if is_delivered(value) && wex is Succeeded(_) { let _ = self.state.following.remove(path) }
             match wex {
               effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
               _ => tk(effect::Exit::Succeeded(()))

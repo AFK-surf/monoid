@@ -97,6 +97,29 @@ function Decode-ReleaseJson([string]$B64) {
   return ($json | ConvertFrom-Json)
 }
 
+function Resolve-OldReleaseNode([object]$OldRel, [object]$OldWin) {
+  $oldNodeRaw = Get-ObjProp $OldRel 'node'
+  $oldNodeVer = if ($null -eq $oldNodeRaw) { '' } else { [string]$oldNodeRaw }
+  $oldNodeShaRaw = Get-ObjProp $OldWin 'nodeSha256'
+  $oldNodeSha = if ($null -eq $oldNodeShaRaw) { '' } else { ([string]$oldNodeShaRaw).ToLowerInvariant() }
+  $zeroSha = '0' * 64
+  if ($oldNodeVer -eq '') {
+    Assert-Equal $oldNodeSha $zeroSha 'old release nodeSha256 must be 64 zeros when node version is empty'
+    return [PSCustomObject]@{
+      NodeVer = ''
+      NodeSha = $oldNodeSha
+      HasNode = $false
+    }
+  }
+  Assert-True (-not [string]::IsNullOrWhiteSpace($oldNodeVer)) 'old release node version must be empty or non-whitespace'
+  Assert-True ($oldNodeSha -ne $zeroSha) 'old release nodeSha256 must not be 64 zeros when node version is non-empty'
+  return [PSCustomObject]@{
+    NodeVer = $oldNodeVer
+    NodeSha = $oldNodeSha
+    HasNode = $true
+  }
+}
+
 function Get-Sha256Lower([string]$Path) {
   return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
@@ -370,23 +393,25 @@ try {
   $newWin = $newRel.builds.'win32-x64'
   Assert-True ($null -ne $newWin) 'New release missing builds.win32-x64'
   $newSha = ([string]$newWin.sha256).ToLowerInvariant()
-  $newNodeSha = ([string]$newWin.nodeSha256).ToLowerInvariant()
+  $newNodeShaRaw = Get-ObjProp $newWin 'nodeSha256'
+  $newNodeSha = if ($null -eq $newNodeShaRaw) { '' } else { ([string]$newNodeShaRaw).ToLowerInvariant() }
 
   $oldVer = [string]$oldRel.version
   $oldBuild = [string]$oldRel.build
   $oldCommit = [string]$oldRel.commit
-  $oldNodeRaw = Get-ObjProp $oldRel 'node'
-  $oldNodeVer = if ($null -eq $oldNodeRaw) { '' } else { [string]$oldNodeRaw }
   $oldWin = $oldRel.builds.'win32-x64'
   Assert-True ($null -ne $oldWin) 'Old release missing builds.win32-x64'
   $oldSha = ([string]$oldWin.sha256).ToLowerInvariant()
+  $oldNodeInfo = Resolve-OldReleaseNode $oldRel $oldWin
+  $oldNodeVer = $oldNodeInfo.NodeVer
+  $oldNodeSha = $oldNodeInfo.NodeSha
+  $oldHasNode = [bool]$oldNodeInfo.HasNode
 
-  Write-Host "NEW: version=$newVer build=$newBuild commit=$newCommit node='$newNodeVer' sha256=$newSha"
-  Write-Host "OLD: version=$oldVer build=$oldBuild commit=$oldCommit node='$oldNodeVer' sha256=$oldSha"
+  Write-Host "NEW: version=$newVer build=$newBuild commit=$newCommit node='$newNodeVer' nodeSha256=$newNodeSha sha256=$newSha"
+  Write-Host "OLD: version=$oldVer build=$oldBuild commit=$oldCommit node='$oldNodeVer' nodeSha256=$oldNodeSha hasNode=$oldHasNode sha256=$oldSha"
 
   Assert-Equal $newNodeVer '' 'new release node version must be empty'
   Assert-Equal $newNodeSha ('0' * 64) 'new release nodeSha256 must be 64 zeros'
-  Assert-True (-not [string]::IsNullOrWhiteSpace($oldNodeVer)) 'old release node version must be non-empty'
 
   $origin = ([Uri]$ManifestUrl).GetLeftPart([UriPartial]::Authority)
   $newZipUrl = "$origin/releases/stillfail-station-win32-x64.zip"
@@ -469,23 +494,31 @@ try {
   Copy-Item -LiteralPath $rescueSrc -Destination (Join-Path $rescueDirA 'stillfail-rescue.exe') -Force
   Write-Host "RESCUE_READY from $rescueSrc"
 
-  # 1.6 cached x64 node.exe + stale v20.11.0
-  $nodeCmd = Get-Command node -CommandType Application -ErrorAction Stop | Select-Object -First 1
-  $runnerNodeExe = $nodeCmd.Source
-  Assert-PeX64 $runnerNodeExe
-  $cachedNodeDir = Join-Path $dataA "node\v$oldNodeVer"
-  $cachedNodeExe = Join-Path $cachedNodeDir 'node.exe'
+  # 1.6 cached x64 node.exe (legacy-Node old release only) + stale v20.11.0
   $appNodeDir = Join-Path $appA 'node'
   $appNodeExe = Join-Path $appNodeDir 'node.exe'
-  New-Item -ItemType Directory -Path $cachedNodeDir -Force | Out-Null
-  New-Item -ItemType Directory -Path $appNodeDir -Force | Out-Null
-  Copy-Item -LiteralPath $runnerNodeExe -Destination $cachedNodeExe -Force
-  Copy-Item -LiteralPath $runnerNodeExe -Destination $appNodeExe -Force
-  $expectedNodeSha = Get-Sha256Lower $cachedNodeExe
-  Write-Host "NODE_CACHED path=$cachedNodeExe sha256=$expectedNodeSha"
-
-  Assert-True ($oldNodeVer -ne '20.11.0') 'oldNodeVer collides with stale pruning sentinel v20.11.0'
+  $expectedNodeSha = ''
   $staleNodeDir = Join-Path $dataA 'node\v20.11.0'
+  if ($oldHasNode) {
+    $nodeCmd = Get-Command node -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    $runnerNodeExe = $nodeCmd.Source
+    Assert-PeX64 $runnerNodeExe
+    $cachedNodeDir = Join-Path $dataA "node\v$oldNodeVer"
+    $cachedNodeExe = Join-Path $cachedNodeDir 'node.exe'
+    New-Item -ItemType Directory -Path $cachedNodeDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $appNodeDir -Force | Out-Null
+    Copy-Item -LiteralPath $runnerNodeExe -Destination $cachedNodeExe -Force
+    Copy-Item -LiteralPath $runnerNodeExe -Destination $appNodeExe -Force
+    $expectedNodeSha = Get-Sha256Lower $cachedNodeExe
+    Write-Host "NODE_CACHED path=$cachedNodeExe sha256=$expectedNodeSha"
+    Assert-True ($oldNodeVer -ne '20.11.0') 'oldNodeVer collides with stale pruning sentinel v20.11.0'
+  } else {
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $appA 'NODE_VERSION'))) 'old zero-Node release must not contain NODE_VERSION'
+    Assert-True (-not (Test-Path -LiteralPath $appNodeDir)) 'old zero-Node release must not contain app/node'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $inspectNew 'NODE_VERSION'))) 'new zero-Node release must not contain NODE_VERSION'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $inspectNew 'node'))) 'new zero-Node release must not contain node/'
+    Write-Host 'NODE_CACHED skipped (old release is zero-Node)'
+  }
   New-Item -ItemType Directory -Path $staleNodeDir -Force | Out-Null
   Write-Utf8NoBom (Join-Path $staleNodeDir 'node.exe') 'stale'
 
@@ -626,7 +659,11 @@ c1.close()
   Assert-Equal (Read-Utf8Trim (Join-Path $appA 'BUILD')) $newBuild 'Drill A BUILD'
   Assert-Equal (Read-Utf8Trim (Join-Path $appA 'VERSION')) $newCommit 'Drill A VERSION'
   Assert-True (-not (Test-Path -LiteralPath (Join-Path $appA 'NODE_VERSION'))) 'Drill A NODE_VERSION must be absent'
-  Assert-Equal (Get-Sha256Lower $appNodeExe) $expectedNodeSha 'Drill A preserved app/node/node.exe SHA-256'
+  if ($oldHasNode) {
+    Assert-Equal (Get-Sha256Lower $appNodeExe) $expectedNodeSha 'Drill A preserved app/node/node.exe SHA-256'
+  } else {
+    Assert-True (-not (Test-Path -LiteralPath $appNodeDir)) 'Drill A zero-Node upgrade must not create app/node'
+  }
   Assert-True (-not (Test-Path -LiteralPath $staleNodeDir)) 'Drill A must prune stale node/v20.11.0'
   Assert-True (-not (Test-Path -LiteralPath $markerA)) 'Drill A fallback marker must not exist'
   Assert-Contains $logAText 'handoff succeeded' 'Drill A log handoff succeeded'
@@ -654,8 +691,9 @@ c1.close()
   Assert-Equal $turnsRes.ExitCode 0 '--internal-running-turns exit code'
   Assert-Equal $turnsRes.Text.Trim() '3' '--internal-running-turns live WAL count'
 
-  # ---- Step 4: Drill B1 (new -> old, reusing cached node.exe) ----
-  Write-Host "=== Step 4: Drill B1 ($newVer -> $oldVer, cached node) ==="
+  # ---- Step 4: Drill B1 (new -> old) ----
+  $b1Mode = if ($oldHasNode) { 'cached node' } else { 'zero-Node rollback' }
+  Write-Host "=== Step 4: Drill B1 ($newVer -> $oldVer, $b1Mode) ==="
   $sj2Ready = Wait-StationJson $stationJsonA $newVer $liveLauncherA $launcherAOut $launcherAErr 15
   $started2 = [int64]$sj2Ready.startedAt
   $markerB1 = Join-Path $work 'fallback-b1.marker'
@@ -689,8 +727,13 @@ c1.close()
   Assert-Equal (Read-Utf8Trim (Join-Path $runA 'update.exit.3002')) '0' 'Drill B1 update.exit.3002'
   Assert-Equal (Read-Utf8Trim (Join-Path $appA 'BUILD')) $oldBuild 'Drill B1 BUILD'
   Assert-Equal (Read-Utf8Trim (Join-Path $appA 'VERSION')) $oldCommit 'Drill B1 VERSION'
-  Assert-Equal (Read-Utf8Trim (Join-Path $appA 'NODE_VERSION')) $oldNodeVer 'Drill B1 NODE_VERSION'
-  Assert-Equal (Get-Sha256Lower $appNodeExe) $expectedNodeSha 'Drill B1 app/node/node.exe SHA-256'
+  if ($oldHasNode) {
+    Assert-Equal (Read-Utf8Trim (Join-Path $appA 'NODE_VERSION')) $oldNodeVer 'Drill B1 NODE_VERSION'
+    Assert-Equal (Get-Sha256Lower $appNodeExe) $expectedNodeSha 'Drill B1 app/node/node.exe SHA-256'
+  } else {
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $appA 'NODE_VERSION'))) 'Drill B1 NODE_VERSION must be absent for zero-Node old release'
+    Assert-True (-not (Test-Path -LiteralPath $appNodeDir)) 'Drill B1 zero-Node rollback must not create app/node'
+  }
   Assert-True (-not (Test-Path -LiteralPath $markerB1)) 'Drill B1 fallback marker must not exist'
   Assert-Contains $logB1Text 'handoff succeeded' 'Drill B1 log handoff succeeded'
   $sj3 = Read-JsonFile $stationJsonA
@@ -703,79 +746,177 @@ c1.close()
   Assert-True (-not $liveLauncherB1.HasExited) 'Drill B1 new launcher PID must be alive'
   Write-Host "LAUNCHER_A_AFTER_DRILL_B1 prevPid=$([int]$sj2.pid) newPid=$([int]$sj3.pid) renewedFrom=$(Get-ObjProp $sj3 'renewedFrom')"
 
-  # ---- Step 5: Drill B2 (new -> old, missing cached node.exe -> exit 75) ----
-  Write-Host "=== Step 5: Drill B2 ($newVer -> $oldVer, missing cached node -> exit 75) ==="
-  $dataB2 = Join-Path $work 'b2'
-  $appB2 = Join-Path $dataB2 'app'
-  $runB2 = Join-Path $dataB2 'run'
-  New-Item -ItemType Directory -Path $runB2 -Force | Out-Null
+  if ($oldHasNode) {
+    # ---- Step 5: Drill B2 (new -> old, missing cached node.exe -> exit 75) ----
+    Write-Host "=== Step 5: Drill B2 ($newVer -> $oldVer, missing cached node -> exit 75) ==="
+    $dataB2 = Join-Path $work 'b2'
+    $appB2 = Join-Path $dataB2 'app'
+    $runB2 = Join-Path $dataB2 'run'
+    New-Item -ItemType Directory -Path $runB2 -Force | Out-Null
 
-  Expand-ZipRootStillfail $newZip (Join-Path $work 'extract-b2') $appB2
-  Assert-True (-not (Test-Path -LiteralPath (Join-Path $dataB2 'node'))) 'b2 must have no node cache'
+    Expand-ZipRootStillfail $newZip (Join-Path $work 'extract-b2') $appB2
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $dataB2 'node'))) 'b2 must have no node cache'
 
-  $rescueDirB2 = Join-Path $dataB2 'rescue\bin\current'
-  New-Item -ItemType Directory -Path $rescueDirB2 -Force | Out-Null
-  $b2RescueSrc = Join-Path $appB2 'rescue\stillfail-rescue.exe'
-  if (-not (Test-Path -LiteralPath $b2RescueSrc)) {
-    $b2RescueSrc = $rescueSrc
+    $rescueDirB2 = Join-Path $dataB2 'rescue\bin\current'
+    New-Item -ItemType Directory -Path $rescueDirB2 -Force | Out-Null
+    $b2RescueSrc = Join-Path $appB2 'rescue\stillfail-rescue.exe'
+    if (-not (Test-Path -LiteralPath $b2RescueSrc)) {
+      $b2RescueSrc = $rescueSrc
+    }
+    Copy-Item -LiteralPath $b2RescueSrc -Destination (Join-Path $rescueDirB2 'stillfail-rescue.exe') -Force
+    Write-Utf8NoBom (Join-Path $runB2 'service-template-rev') ($tplRev + "`n")
+
+    $launcherB2Out = Join-Path $work 'launcher-b2.out'
+    $launcherB2Err = Join-Path $work 'launcher-b2.err'
+    [Environment]::SetEnvironmentVariable('STILLFAIL_DATA', $dataB2)
+    [Environment]::SetEnvironmentVariable('STILLFAIL_UPDATER_HANDED', $null)
+    [Environment]::SetEnvironmentVariable('STILLFAIL_INSTALLER_HANDED', $null)
+
+    $launcherB2Exe = Join-Path $appB2 'mesh\target\release\stillfail-station.exe'
+    $launcherB2Args = @('run', '--app', (Quote-WinArg $appB2), '--data', (Quote-WinArg $dataB2), '--port', '0')
+    $launcherB2 = Start-Process -FilePath $launcherB2Exe -ArgumentList $launcherB2Args -RedirectStandardOutput $launcherB2Out -RedirectStandardError $launcherB2Err -NoNewWindow -PassThru
+    $null = $trackedPids.Add($launcherB2.Id)
+
+    $stationJsonB2 = Join-Path $runB2 'station.json'
+    $sjB2 = Wait-StationJson $stationJsonB2 $newVer $launcherB2 $launcherB2Out $launcherB2Err 45
+    $null = $trackedPids.Add([int]$sjB2.pid)
+    Write-Host "LAUNCHER_B2_READY station.json=$($sjB2 | ConvertTo-Json -Compress -Depth 5)"
+
+    $markerB2 = Join-Path $work 'fallback-b2.marker'
+    $logB2 = Join-Path $runB2 'update-b2.log'
+    $applyExeB2 = Join-Path $runB2 'stillfail-apply.exe'
+    Write-RunMetadata $runB2 '3003' $fallbackScript $markerB2 $oldVer
+    Copy-Item -LiteralPath (Join-Path $appB2 'station\stillfail-updater.exe') -Destination $applyExeB2 -Force
+
+    $swB2 = [Diagnostics.Stopwatch]::StartNew()
+    $resB2 = Invoke-Native $applyExeB2 @(
+      'station-apply',
+      '--data', $dataB2,
+      '--app', $appB2,
+      '--archive', $oldZip,
+      '--sha256', $oldSha,
+      '--channel', 'stable',
+      '--run', '3003',
+      '--handoff-wait-ms', '45000',
+      '--poll-ms', '50',
+      '--log', $logB2,
+      '--write-exit'
+    )
+    $swB2.Stop()
+    Write-Host "DRILL_B2_MS=$($swB2.ElapsedMilliseconds) EXIT=$($resB2.ExitCode)"
+    if ($resB2.Text) { Write-Host "DRILL_B2_STDIO:`n$($resB2.Text)" }
+    $logB2Text = if (Test-Path -LiteralPath $logB2) { [IO.File]::ReadAllText($logB2, [Text.Encoding]::UTF8) } else { '' }
+    Write-Host "UPDATE_B2_LOG:`n$logB2Text"
+    $sjB2AfterRaw = if (Test-Path -LiteralPath $stationJsonB2) { [IO.File]::ReadAllText($stationJsonB2, [Text.Encoding]::UTF8) } else { '' }
+    Write-Host "STATION_JSON_AFTER_B2=$sjB2AfterRaw"
+
+    Assert-Equal $resB2.ExitCode 75 'Drill B2 exit code'
+    Assert-Equal (Read-Utf8Trim (Join-Path $runB2 'update.exit.3003')) '75' 'Drill B2 update.exit.3003'
+    Assert-Contains $logB2Text "cached node.exe missing for v$oldNodeVer" 'Drill B2 log missing cached node'
+    Assert-Equal (Read-Utf8Trim (Join-Path $appB2 'BUILD')) $newBuild 'Drill B2 app BUILD untouched'
+    Assert-True (-not $launcherB2.HasExited) 'Drill B2 launcher process must still be alive'
+    $sjB2After = Read-JsonFile $stationJsonB2
+    Assert-True ($null -ne $sjB2After) 'Drill B2 station.json still readable'
+    Assert-True ($null -ne (Get-Process -Id ([int]$sjB2After.pid) -ErrorAction SilentlyContinue)) 'Drill B2 station PID must still be alive'
+
+    Write-Host "ALL_DRILLS_PASSED old=$oldVer new=$newVer mode=legacy-node abi=$($oldMarker.Abi)->$($newMarker.Abi) rev=$($oldMarker.Rev)->$($newMarker.Rev) drillA_ms=$($swA.ElapsedMilliseconds) drillB1_ms=$($swB1.ElapsedMilliseconds) drillB2_ms=$($swB2.ElapsedMilliseconds)"
+  } else {
+    # ---- Step 5: Drill B2 (app/OVERRIDE -> exit 75) & Drill C (old -> new re-upgrade, zero-Node) ----
+    Write-Host "=== Step 5: Drill B2 ($oldVer -> $newVer, app/OVERRIDE -> exit 75, zero-Node) ==="
+    $sj3Ready = Wait-StationJson $stationJsonA $oldVer $liveLauncherB1 $launcherAOut $launcherAErr 15
+    $started3 = [int64]$sj3Ready.startedAt
+    Copy-Item -LiteralPath (Join-Path $appA 'station\stillfail-updater.exe') -Destination $applyExeA -Force
+
+    $overridePath = Join-Path $appA 'OVERRIDE'
+    $markerB2 = Join-Path $work 'fallback-b2.marker'
+    $logB2 = Join-Path $runA 'update-b2.log'
+    Write-RunMetadata $runA '3003' $fallbackScript $markerB2 $newVer
+    Write-Utf8NoBom $overridePath "override`n"
+    try {
+      $swB2 = [Diagnostics.Stopwatch]::StartNew()
+      $resB2 = Invoke-Native $applyExeA @(
+        'station-apply',
+        '--data', $dataA,
+        '--app', $appA,
+        '--archive', $newZip,
+        '--sha256', $newSha,
+        '--channel', 'stable',
+        '--run', '3003',
+        '--handoff-wait-ms', '45000',
+        '--poll-ms', '50',
+        '--log', $logB2,
+        '--write-exit'
+      )
+      $swB2.Stop()
+    } finally {
+      if (Test-Path -LiteralPath $overridePath) {
+        Remove-Item -LiteralPath $overridePath -Force
+      }
+    }
+    Write-Host "DRILL_B2_MS=$($swB2.ElapsedMilliseconds) EXIT=$($resB2.ExitCode)"
+    if ($resB2.Text) { Write-Host "DRILL_B2_STDIO:`n$($resB2.Text)" }
+    $logB2Text = if (Test-Path -LiteralPath $logB2) { [IO.File]::ReadAllText($logB2, [Text.Encoding]::UTF8) } else { '' }
+    Write-Host "UPDATE_B2_LOG:`n$logB2Text"
+
+    Assert-Equal $resB2.ExitCode 75 'Drill B2 exit code'
+    Assert-Equal (Read-Utf8Trim (Join-Path $runA 'update.exit.3003')) '75' 'Drill B2 update.exit.3003'
+    Assert-Contains $logB2Text 'app/OVERRIDE present' 'Drill B2 log OVERRIDE fallback'
+    Assert-Equal (Read-Utf8Trim (Join-Path $appA 'BUILD')) $oldBuild 'Drill B2 app BUILD untouched'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $appA 'NODE_VERSION'))) 'Drill B2 NODE_VERSION must be absent'
+    Assert-True (-not (Test-Path -LiteralPath $appNodeDir)) 'Drill B2 must not create app/node'
+    Assert-True (-not (Test-Path -LiteralPath $markerB2)) 'Drill B2 fallback marker must not exist'
+    Assert-True (-not $liveLauncherB1.HasExited) 'Drill B2 launcher process must still be alive'
+    $sj3AfterOverride = Read-JsonFile $stationJsonA
+    Assert-True ($null -ne $sj3AfterOverride) 'Drill B2 station.json still readable'
+    Assert-True ($null -ne (Get-Process -Id ([int]$sj3AfterOverride.pid) -ErrorAction SilentlyContinue)) 'Drill B2 station PID must still be alive'
+
+    Write-Host "=== Step 6: Drill C ($oldVer -> $newVer, zero-Node re-upgrade after rollback) ==="
+    $markerC = Join-Path $work 'fallback-c.marker'
+    $logC = Join-Path $runA 'update-c.log'
+    Write-RunMetadata $runA '3004' $fallbackScript $markerC $newVer
+
+    $swC = [Diagnostics.Stopwatch]::StartNew()
+    $resC = Invoke-Native $applyExeA @(
+      'station-apply',
+      '--data', $dataA,
+      '--app', $appA,
+      '--archive', $newZip,
+      '--sha256', $newSha,
+      '--channel', 'stable',
+      '--run', '3004',
+      '--handoff-wait-ms', '45000',
+      '--poll-ms', '50',
+      '--log', $logC,
+      '--write-exit'
+    )
+    $swC.Stop()
+    Write-Host "DRILL_C_MS=$($swC.ElapsedMilliseconds) EXIT=$($resC.ExitCode)"
+    if ($resC.Text) { Write-Host "DRILL_C_STDIO:`n$($resC.Text)" }
+    $logCText = if (Test-Path -LiteralPath $logC) { [IO.File]::ReadAllText($logC, [Text.Encoding]::UTF8) } else { '' }
+    Write-Host "UPDATE_C_LOG:`n$logCText"
+    $sj4Raw = if (Test-Path -LiteralPath $stationJsonA) { [IO.File]::ReadAllText($stationJsonA, [Text.Encoding]::UTF8) } else { '' }
+    Write-Host "STATION_JSON_AFTER_C=$sj4Raw"
+
+    Assert-Equal $resC.ExitCode 0 'Drill C exit code'
+    Assert-Equal (Read-Utf8Trim (Join-Path $runA 'update.exit.3004')) '0' 'Drill C update.exit.3004'
+    Assert-Equal (Read-Utf8Trim (Join-Path $appA 'BUILD')) $newBuild 'Drill C BUILD'
+    Assert-Equal (Read-Utf8Trim (Join-Path $appA 'VERSION')) $newCommit 'Drill C VERSION'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $appA 'NODE_VERSION'))) 'Drill C NODE_VERSION must be absent'
+    Assert-True (-not (Test-Path -LiteralPath $appNodeDir)) 'Drill C zero-Node re-upgrade must not create app/node'
+    Assert-True (-not (Test-Path -LiteralPath $markerC)) 'Drill C fallback marker must not exist'
+    Assert-Contains $logCText 'handoff succeeded' 'Drill C log handoff succeeded'
+    $sj4 = Read-JsonFile $stationJsonA
+    Assert-True ($null -ne $sj4) 'Drill C station.json readable'
+    Assert-Equal ([string]$sj4.version) $newVer 'Drill C station.json version'
+    $started4 = [int64]$sj4.startedAt
+    Assert-True ($started4 -gt $started3) "Drill C startedAt ($started4) must be > $started3"
+    $null = $trackedPids.Add([int]$sj4.pid)
+    $liveLauncherC = Get-Process -Id ([int]$sj4.pid) -ErrorAction Stop
+    Assert-True (-not $liveLauncherC.HasExited) 'Drill C new launcher PID must be alive'
+    Write-Host "LAUNCHER_A_AFTER_DRILL_C prevPid=$([int]$sj3.pid) newPid=$([int]$sj4.pid) renewedFrom=$(Get-ObjProp $sj4 'renewedFrom')"
+
+    Write-Host "ALL_DRILLS_PASSED old=$oldVer new=$newVer mode=zero-node abi=$($oldMarker.Abi)->$($newMarker.Abi) rev=$($oldMarker.Rev)->$($newMarker.Rev) drillA_ms=$($swA.ElapsedMilliseconds) drillB1_ms=$($swB1.ElapsedMilliseconds) drillB2_ms=$($swB2.ElapsedMilliseconds) drillC_ms=$($swC.ElapsedMilliseconds)"
   }
-  Copy-Item -LiteralPath $b2RescueSrc -Destination (Join-Path $rescueDirB2 'stillfail-rescue.exe') -Force
-  Write-Utf8NoBom (Join-Path $runB2 'service-template-rev') ($tplRev + "`n")
-
-  $launcherB2Out = Join-Path $work 'launcher-b2.out'
-  $launcherB2Err = Join-Path $work 'launcher-b2.err'
-  [Environment]::SetEnvironmentVariable('STILLFAIL_DATA', $dataB2)
-  [Environment]::SetEnvironmentVariable('STILLFAIL_UPDATER_HANDED', $null)
-  [Environment]::SetEnvironmentVariable('STILLFAIL_INSTALLER_HANDED', $null)
-
-  $launcherB2Exe = Join-Path $appB2 'mesh\target\release\stillfail-station.exe'
-  $launcherB2Args = @('run', '--app', (Quote-WinArg $appB2), '--data', (Quote-WinArg $dataB2), '--port', '0')
-  $launcherB2 = Start-Process -FilePath $launcherB2Exe -ArgumentList $launcherB2Args -RedirectStandardOutput $launcherB2Out -RedirectStandardError $launcherB2Err -NoNewWindow -PassThru
-  $null = $trackedPids.Add($launcherB2.Id)
-
-  $stationJsonB2 = Join-Path $runB2 'station.json'
-  $sjB2 = Wait-StationJson $stationJsonB2 $newVer $launcherB2 $launcherB2Out $launcherB2Err 45
-  $null = $trackedPids.Add([int]$sjB2.pid)
-  Write-Host "LAUNCHER_B2_READY station.json=$($sjB2 | ConvertTo-Json -Compress -Depth 5)"
-
-  $markerB2 = Join-Path $work 'fallback-b2.marker'
-  $logB2 = Join-Path $runB2 'update-b2.log'
-  $applyExeB2 = Join-Path $runB2 'stillfail-apply.exe'
-  Write-RunMetadata $runB2 '3003' $fallbackScript $markerB2 $oldVer
-  Copy-Item -LiteralPath (Join-Path $appB2 'station\stillfail-updater.exe') -Destination $applyExeB2 -Force
-
-  $swB2 = [Diagnostics.Stopwatch]::StartNew()
-  $resB2 = Invoke-Native $applyExeB2 @(
-    'station-apply',
-    '--data', $dataB2,
-    '--app', $appB2,
-    '--archive', $oldZip,
-    '--sha256', $oldSha,
-    '--channel', 'stable',
-    '--run', '3003',
-    '--handoff-wait-ms', '45000',
-    '--poll-ms', '50',
-    '--log', $logB2,
-    '--write-exit'
-  )
-  $swB2.Stop()
-  Write-Host "DRILL_B2_MS=$($swB2.ElapsedMilliseconds) EXIT=$($resB2.ExitCode)"
-  if ($resB2.Text) { Write-Host "DRILL_B2_STDIO:`n$($resB2.Text)" }
-  $logB2Text = if (Test-Path -LiteralPath $logB2) { [IO.File]::ReadAllText($logB2, [Text.Encoding]::UTF8) } else { '' }
-  Write-Host "UPDATE_B2_LOG:`n$logB2Text"
-  $sjB2AfterRaw = if (Test-Path -LiteralPath $stationJsonB2) { [IO.File]::ReadAllText($stationJsonB2, [Text.Encoding]::UTF8) } else { '' }
-  Write-Host "STATION_JSON_AFTER_B2=$sjB2AfterRaw"
-
-  Assert-Equal $resB2.ExitCode 75 'Drill B2 exit code'
-  Assert-Equal (Read-Utf8Trim (Join-Path $runB2 'update.exit.3003')) '75' 'Drill B2 update.exit.3003'
-  Assert-Contains $logB2Text "cached node.exe missing for v$oldNodeVer" 'Drill B2 log missing cached node'
-  Assert-Equal (Read-Utf8Trim (Join-Path $appB2 'BUILD')) $newBuild 'Drill B2 app BUILD untouched'
-  Assert-True (-not $launcherB2.HasExited) 'Drill B2 launcher process must still be alive'
-  $sjB2After = Read-JsonFile $stationJsonB2
-  Assert-True ($null -ne $sjB2After) 'Drill B2 station.json still readable'
-  Assert-True ($null -ne (Get-Process -Id ([int]$sjB2After.pid) -ErrorAction SilentlyContinue)) 'Drill B2 station PID must still be alive'
-
-  Write-Host "ALL_DRILLS_PASSED old=$oldVer new=$newVer abi=$($oldMarker.Abi)->$($newMarker.Abi) rev=$($oldMarker.Rev)->$($newMarker.Rev) drillA_ms=$($swA.ElapsedMilliseconds) drillB1_ms=$($swB1.ElapsedMilliseconds) drillB2_ms=$($swB2.ElapsedMilliseconds)"
 } catch {
   $drillFailed = $true
   Write-Host "ERROR: $_"
@@ -788,6 +929,8 @@ c1.close()
     Dump-Diag 'station-a.json' (Join-Path $runA 'station.json')
     Dump-Diag 'update-a.log' (Join-Path $runA 'update-a.log')
     Dump-Diag 'update-b1.log' (Join-Path $runA 'update-b1.log')
+    Dump-Diag 'update-b2.log' (Join-Path $runA 'update-b2.log')
+    Dump-Diag 'update-c.log' (Join-Path $runA 'update-c.log')
   }
   if ($runB2) {
     Dump-Diag 'station-b2.json' (Join-Path $runB2 'station.json')

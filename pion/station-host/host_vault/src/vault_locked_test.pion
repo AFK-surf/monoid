@@ -274,6 +274,7 @@ fn test_mem_cloud_fs(files : Map[String, String]) -> station_cloud::CloudFs {
 }
 
 test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vault/described, /vault/removed end-to-end" {
+  let must = fn(ok : Bool, why : String) { if !ok { panic(why) } }
   let suffix = match entropy(6) { Ok(b) => base_codec::hex_encode(b); Err(_) => "e2e" }
   let dir = station_sys::tmpdir() + "/stillfail-vault-locked-e2e-" + suffix
   let db_path = station_sys::tmpdir() + "/stillfail-vault-locked-e2e-" + suffix + ".db"
@@ -335,7 +336,7 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
   let r_save_j = match base_codec::json_parse(r_save_raw) { Ok(j) => j; Err(_) => panic("json") }
   let item_id = field(r_save_j, "item")
   let req_box = field(r_save_j, "box")
-  debug_assert(req_box.starts_with("x25519:"), "save request opened ephemeral X25519 box")
+  must(req_box.starts_with("x25519:"), "save request opened ephemeral X25519 box")
   let item_v1 = "{\"epoch\":1,\"listing\":{\"name\":\"Prod API\",\"about\":\"Initial desc\",\"kind\":\"token\",\"modes\":[\"env\"]}}"
   let _ = d1.run("INSERT INTO vault_items(ws,vault,id,body) VALUES('w1','v_enc',?,?)", [text(item_id), text(item_v1)])
   d1.close()
@@ -365,14 +366,14 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
     ("grant", signed_grant),
   ]))
   let (st_save, _) = door.member_with(alice, "POST", "/saves", "", saves_body, now_ms, "w1", fn() -> Bool { false }, lock_fn)
-  debug_assert(st_save == 200, "POST /vault/saves succeeds (got " + st_save.to_string() + ")")
+  must(st_save == 200, "POST /vault/saves succeeds (got " + st_save.to_string() + ")")
   // Verify immediate grant is indexed in by_session so list_locked exposes it.
   match list_locked(actor, caller, "w1", "", now_sec + 1L, loaded_lock) {
-    Ok(listed) => debug_assert(listed.contains("\"grant\":\"" + save_card.request_id + "\""), "list_locked includes immediate grant from POST /vault/saves: " + listed)
+    Ok(listed) => must(listed.contains("\"grant\":\"" + save_card.request_id + "\""), "list_locked includes immediate grant from POST /vault/saves: " + listed)
     Err(e) => panic("list_locked after POST /vault/saves failed: " + grant_error(e))
   }
   match actor.claim_locked(caller, "w1", save_card.request_id, "env", now_sec + 1L) {
-    Ok(rg) => debug_assert(rg.secret == "sk_e2e_999", "immediate grant decrypted & claimable")
+    Ok(rg) => must(rg.secret == "sk_e2e_999", "immediate grant decrypted & claimable")
     Err(e) => panic("claim_locked after POST /vault/saves failed: " + grant_error(e))
   }
 
@@ -387,13 +388,13 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
   d2.close()
   let desc_post = base_codec::json_stringify(base_codec::json_obj([("request", text(desc_card.request_id))]))
   let (st_desc_early, _) = door.member_with(alice, "POST", "/described", "", desc_post, now_ms + 100L, "w1", fn() -> Bool { false }, lock_fn)
-  debug_assert(st_desc_early == 409, "POST /vault/described refused before updated item brought")
+  must(st_desc_early == 409, "POST /vault/described refused before updated item brought")
   let d2b = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
   let item_v2 = "{\"epoch\":1,\"listing\":{\"name\":\"Prod API v2\",\"about\":\"Updated desc\",\"kind\":\"token\",\"modes\":[\"env\"]}}"
   let _ = d2b.run("UPDATE vault_items SET body=? WHERE ws='w1' AND vault='v_enc' AND id=?", [text(item_v2), text(item_id)])
   d2b.close()
   let (st_desc_ok, _) = door.member_with(alice, "POST", "/described", "", desc_post, now_ms + 100L, "w1", fn() -> Bool { false }, lock_fn)
-  debug_assert(st_desc_ok == 200, "POST /vault/described succeeds after item updated")
+  must(st_desc_ok == 200, "POST /vault/described succeeds after item updated")
 
   // 3. secret_delete -> refuse before item deleted, succeed via POST /vault/removed after deleted + revokes live grant
   let d3 = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -406,13 +407,13 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
   d3.close()
   let del_post = base_codec::json_stringify(base_codec::json_obj([("request", text(del_card.request_id))]))
   let (st_del_early, _) = door.member_with(alice, "POST", "/removed", "", del_post, now_ms + 200L, "w1", fn() -> Bool { false }, lock_fn)
-  debug_assert(st_del_early == 409, "POST /vault/removed refused before deleted item brought")
+  must(st_del_early == 409, "POST /vault/removed refused before deleted item brought")
   let d3b = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = d3b.run("UPDATE vault_items SET body='{\"epoch\":1,\"deleted\":true}' WHERE ws='w1' AND vault='v_enc' AND id=?", [text(item_id)])
   d3b.close()
   let (st_del_ok, _) = door.member_with(alice, "POST", "/removed", "", del_post, now_ms + 200L, "w1", fn() -> Bool { false }, lock_fn)
-  debug_assert(st_del_ok == 200, "POST /vault/removed succeeds after deleted item brought")
-  debug_assert(actor.claim_locked(caller, "w1", save_card.request_id, "env", now_sec + 2L).is_err(), "grant revoked after /vault/removed")
+  must(st_del_ok == 200, "POST /vault/removed succeeds after deleted item brought")
+  must(actor.claim_locked(caller, "w1", save_card.request_id, "env", now_sec + 2L).is_err(), "grant revoked after /vault/removed")
 
   // 4. Verify POST /vault/saves immediate grant is evicted from held by end_session via by_session index!
   let save_args2 = base_codec::json_obj([
@@ -433,7 +434,7 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
   let item2_id = field(req2_j, "item")
   let _ = d_end.run("INSERT INTO vault_items(ws,vault,id,body) VALUES('w1','v_enc',?,?)", [text(item2_id), text("{\"epoch\":1,\"listing\":{\"name\":\"Prod API 2\",\"about\":\"Second desc\",\"kind\":\"token\",\"modes\":[\"env\"]}}")])
   d_end.close()
-  let g2_ct = match seal_to_box(req2_box, station_vault::TAG_GRANT + "\x00w1\x00" + save_card2.request_id, "{\"kind\":\"token\",\"name\":\"Prod API 2\",\"fields\":{\"value\":\"sk_e2e_end_sess\"}}".to_bytes()) {
+  let g2_ct = match seal_to_box(req2_box, station_vault::TAG_GRANT + "\x00w1\x00" + save_card2.request_id, ("{\"kind\":\"token\",\"name\":\"Prod API 2\",\"lease\":" + lease_fixture() + "}").to_bytes()) {
     Ok(ct) => ct
     Err(e) => panic("seal_to_box 2 failed: " + grant_error(e))
   }
@@ -450,16 +451,20 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
     ("request", text(save_card2.request_id)), ("vault", text("v_enc")), ("grant", g2_signed),
   ]))
   let (st_save2, _) = door.member_with(alice, "POST", "/saves", "", saves2_body, now_ms + 300L, "w1", fn() -> Bool { false }, lock_fn)
-  debug_assert(st_save2 == 200, "second POST /vault/saves succeeds")
+  must(st_save2 == 200, "second POST /vault/saves succeeds")
   match list_locked(actor, caller, "w1", "", now_sec + 2L, loaded_lock) {
-    Ok(listed2) => debug_assert(listed2.contains("\"grant\":\"" + save_card2.request_id + "\""), "list_locked includes second immediate grant")
+    Ok(listed2) => must(listed2.contains("\"grant\":\"" + save_card2.request_id + "\""), "list_locked includes second immediate grant")
     Err(e) => panic("list_locked 2 failed: " + grant_error(e))
   }
+  match actor.claim_locked(caller,"w1",save_card2.request_id,"env",now_sec+2L) {
+    Ok(g) if g.secret == "" && g.droppass == Some(lease_fixture()) => ()
+    _ => panic("immediate grant lost the envelope")
+  }
   let present_before = actor.held.with_lock(fn(held_before) { held_before.contains(held_key("w1", save_card2.request_id)) })
-  debug_assert(present_before, "immediate grant present in held before end_session")
+  must(present_before, "immediate grant present in held before end_session")
   actor.end_session("s1")
   let present_after = actor.held.with_lock(fn(held_after) { held_after.contains(held_key("w1", save_card2.request_id)) })
-  debug_assert(!present_after, "end_session evicted immediate grant from held")
+  must(!present_after, "end_session evicted immediate grant from held")
 
   // The first decision must also install the outbox on a fresh store.
   let d4 = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -473,8 +478,8 @@ test "R3 P1-1: production VaultDoor member route settles POST /vault/saves, /vau
   }
   deliver_locked_cards(d4, 4, "granted")
   d4.close()
-  debug_assert(settled_cnt == 4, "all 4 requests settled granted")
-  debug_assert(closed_cnt == 4, "all 4 chat cards closed in closed_cards")
+  must(settled_cnt == 4, "all 4 requests settled granted")
+  must(closed_cnt == 4, "all 4 chat cards closed in closed_cards")
   reads.stop()
   let _ = unsafe { test_unlink(db_path.as_cstr()) }
   let _ = unsafe { test_unlink((db_path + "-wal").as_cstr()) }
@@ -679,7 +684,7 @@ test "R5 P1: grant_device_active requires current sign_key across primary and ex
 
   let empty_hosts : Array[String] = []
   let mk_grant = fn(signer : String, device : String, sign_key : String) -> RunGrant {
-    RunGrant::{
+    RunGrant::{ droppass: None,
       id: "g1", mode: "env", hosts: empty_hosts.to_imm(), secret: "v",
       signer: signer, device: device, sign_key: sign_key,
       filename: "", variable: "TOK", username: "", version: "", locked: true,
@@ -832,7 +837,7 @@ test "R6 P1-3: approve_locked attributes lease to authenticated viewer under sha
   debug_assert(lease_dev == bob_dev && lease_key == shared_key, "lease MUST record sub_bob's device and sign_key")
 
   let empty_hosts : Array[String] = []
-  let rg = RunGrant::{
+  let rg = RunGrant::{ droppass: None,
     id: "r1", mode: "env", hosts: empty_hosts.to_imm(), secret: "sk_bob_approved",
     signer: lease_signer, device: lease_dev, sign_key: lease_key,
     filename: "", variable: "TOK", username: "", version: "", locked: true,

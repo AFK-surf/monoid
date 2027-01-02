@@ -1,0 +1,128 @@
+// Linked-binary real-SQLite self-test for `readops_chats::sidebar_routers_of`: a single-session connect marks only a
+// chat of its own effective workspace, whichever session was made first. Part of `run_readops_chats_selftest`.
+
+import "readops_chats"
+import "base_codec"
+import "readops_core"
+import "sql_db"
+
+fn rcr_router(id : String, name : String, workspace : String) -> readops_core::RouterConnect {
+  readops_core::RouterConnect::{ id, kind: "slack", name, workspace }
+}
+
+fn rcr_session(db : sql_db::Db, key : String, ws : Option[String], connect : String, at : Int) -> Result[Unit, String] {
+  let ws_val = match ws {
+    Some(w) => base_codec::json_str(w)
+    None => base_codec::json_null()
+  }
+  match db.run(
+    "INSERT INTO sessions(key, ws, connect, scope, created_at) VALUES(?1, ?2, ?3, 'all', ?4)",
+    [base_codec::json_str(key), ws_val, base_codec::json_str(connect), base_codec::json_int(at)],
+  ) {
+    Ok(_) => Ok(())
+    Err(e) => Err("router session " + key + ": " + e.message)
+  }
+}
+
+/// The connect id marking session `key`'s row of workspace column `ws`, "" where none does.
+fn rcr_marked(routers : readops_chats::SidebarRouters, key : String, ws : Option[String]) -> String {
+  let ws_val = match ws {
+    Some(w) => base_codec::json_str(w)
+    None => base_codec::json_null()
+  }
+  match routers.marks(key, ws_val) {
+    Some(r) => r.id
+    None => ""
+  }
+}
+
+fn rcr_expect(routers : readops_chats::SidebarRouters, key : String, ws : Option[String], want : String, label : String) -> Result[Int, String] {
+  let got = rcr_marked(routers, key, ws)
+  if got == want { Ok(1) } else { Err("sidebar routers " + label + ": " + key + " marked by '" + got + "', want '" + want + "'") }
+}
+
+fn rcr_read(db : sql_db::Db, routers : Map[String, readops_core::RouterConnect]) -> Result[readops_chats::SidebarRouters, String] {
+  match readops_chats::sidebar_routers_of(db, routers) {
+    Ok(r) => Ok(r)
+    Err(e) => Err("sidebar_routers_of failed: " + readops_core::read_error_message(e))
+  }
+}
+
+fn rcr_checks(db : sql_db::Db) -> Result[Int, String] {
+  let mut passed = 0
+  match db.exec(
+    "CREATE TABLE sessions(key TEXT PRIMARY KEY, ws TEXT, connect TEXT, scope TEXT, created_at INTEGER);" +
+    "CREATE TABLE bindings(connect TEXT PRIMARY KEY, session_key TEXT NOT NULL);",
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("router schema: " + e.message)
+  }
+  // Connect `x` is workspace B's and has no binding yet. The home's older session of that connect (`ws` NULL) was
+  // made before B's own.
+  rcr_session(db, "chat:x-home-old", None, "x", 1)?
+  rcr_session(db, "chat:x-b-new", Some("B"), "x", 2)?
+  // Connect `h` says no workspace: the home's. B's older session of it was made before the home's own.
+  rcr_session(db, "chat:h-b-old", Some("B"), "h", 1)?
+  rcr_session(db, "chat:h-home-new", None, "h", 2)?
+  // Connect `y` is B's; its binding names a session of the home, and B has one of its own.
+  rcr_session(db, "chat:y-home-bound", None, "y", 1)?
+  rcr_session(db, "chat:y-b", Some("B"), "y", 2)?
+  // Connect `z` is B's and bound to a session of B: the binding is taken before an earlier one.
+  rcr_session(db, "chat:z-b-old", Some("B"), "z", 1)?
+  rcr_session(db, "chat:z-b-bound", Some("B"), "z", 2)?
+  match db.exec("INSERT INTO bindings(connect, session_key) VALUES('y', 'chat:y-home-bound'), ('z', 'chat:z-b-bound');") {
+    Ok(_) => ()
+    Err(e) => return Err("router bindings: " + e.message)
+  }
+  let routers : Map[String, readops_core::RouterConnect] = Map::new()
+  routers.set("x", rcr_router("x", "Bot", "B"))
+  routers.set("h", rcr_router("h", "Amu", ""))
+  routers.set("y", rcr_router("y", "Yo", "B"))
+  routers.set("z", rcr_router("z", "Zed", "B"))
+
+  // A store that keeps no home yet (no `station_home_ws`): a row with no workspace is the home's, "" on both sides.
+  let unkept = rcr_read(db, routers)?
+  passed = passed + rcr_expect(unkept, "chat:x-b-new", Some("B"), "x", "no home kept")?
+  passed = passed + rcr_expect(unkept, "chat:x-home-old", None, "", "no home kept")?
+  passed = passed + rcr_expect(unkept, "chat:h-home-new", None, "h", "no home kept")?
+  passed = passed + rcr_expect(unkept, "chat:h-b-old", Some("B"), "", "no home kept")?
+
+  match db.exec(
+    "CREATE TABLE station_home_ws (id INTEGER PRIMARY KEY CHECK (id = 1), home TEXT NOT NULL, last_move TEXT NOT NULL DEFAULT '');" +
+    "INSERT INTO station_home_ws(id, home) VALUES(1, 'A');",
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("router home: " + e.message)
+  }
+  let kept = rcr_read(db, routers)?
+  // No mislabel: the home's older row is not B's connect's. No missed label: B's own row is.
+  passed = passed + rcr_expect(kept, "chat:x-home-old", None, "", "home A")?
+  passed = passed + rcr_expect(kept, "chat:x-b-new", Some("B"), "x", "home A")?
+  passed = passed + rcr_expect(kept, "chat:h-b-old", Some("B"), "", "home A")?
+  passed = passed + rcr_expect(kept, "chat:h-home-new", None, "h", "home A")?
+  passed = passed + rcr_expect(kept, "chat:y-home-bound", None, "", "home A")?
+  passed = passed + rcr_expect(kept, "chat:y-b", Some("B"), "y", "home A")?
+  passed = passed + rcr_expect(kept, "chat:z-b-old", Some("B"), "", "home A")?
+  passed = passed + rcr_expect(kept, "chat:z-b-bound", Some("B"), "z", "home A")?
+  // A row that says another workspace than its connect's is never marked, whatever its key.
+  passed = passed + rcr_expect(kept, "chat:x-b-new", None, "", "home A, row of the home")?
+  passed = passed + rcr_expect(kept, "chat:h-home-new", Some("B"), "", "home A, row of B")?
+  passed = passed + rcr_expect(kept, "chat:h-home-new", Some("A"), "h", "home A, row saying the home")?
+
+  // A session that says the home's own id is the home's as one saying none.
+  rcr_session(db, "chat:h-home-said", Some("A"), "h", 0)?
+  let said = rcr_read(db, routers)?
+  passed = passed + rcr_expect(said, "chat:h-home-said", Some("A"), "h", "home said")?
+  passed = passed + rcr_expect(said, "chat:h-home-new", None, "", "home said")?
+  Ok(passed)
+}
+
+fn rcr_sidebar_routers(temp_dir : String) -> Result[Int, String] {
+  let db = match sql_db::Db::create(temp_dir + "/readops_chats_routers_selftest.db") {
+    Ok(d) => d
+    Err(e) => return Err("open routers selftest db failed: " + e.message)
+  }
+  let res = rcr_checks(db)
+  db.close()
+  res
+}

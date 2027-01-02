@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -44,14 +44,18 @@ function wsFrames(buf: Buffer): { frames: { op: number; payload: Buffer }[]; res
   return { frames, rest: buf.subarray(off) };
 }
 
-async function waitFor<T>(label: string, fn: () => T | Promise<T>, ms = 20_000): Promise<T> {
+async function waitFor<T>(label: string, fn: () => T | Promise<T>, ms = 20_000, onTimeout?: () => string): Promise<T> {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     const v = await fn();
     if (v) return v;
     await new Promise((r) => setTimeout(r, 50));
   }
-  throw new Error(`timed out waiting for ${label}`);
+  let extra = "";
+  if (onTimeout) {
+    try { extra = onTimeout(); } catch (e) { extra = `[diag failed: ${e instanceof Error ? e.message : String(e)}]`; }
+  }
+  throw new Error(extra ? `timed out waiting for ${label}\n${extra}` : `timed out waiting for ${label}`);
 }
 
 // Comma: its `/v1/connect` socket and, on the same origin, the session's MCP server (`/mcp`).
@@ -205,7 +209,10 @@ async function runTurn(srv, cftSrv, auth, turnNum) {
   const indirectChatState = await rpcRaw(srv, auth, "tools/call", { name: "station_tool", arguments: { name: "chat_state" } });
   appendUsage(turnNum);
   if (turnNum === 1) {
-    fs.writeFileSync(${JSON.stringify(said)}, JSON.stringify({ names, called, indirectChatPost, indirectChatState, owner: prompt.includes("OWNER_CONTRACT"), memory: prompt.includes("HOST_MEMORY_RULE") }));
+    const saidPath = ${JSON.stringify(said)};
+    const saidTmp = saidPath + ".tmp." + process.pid;
+    fs.writeFileSync(saidTmp, JSON.stringify({ names, called, indirectChatPost, indirectChatState, owner: prompt.includes("OWNER_CONTRACT"), memory: prompt.includes("HOST_MEMORY_RULE") }));
+    fs.renameSync(saidTmp, saidPath);
   }
   await rpcRaw(srv, auth, "tools/call", { name: "chat_state", arguments: { kind: "all_done", done: "answered " + turnNum } });
   process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "rs_1" }) + "\\n");
@@ -277,7 +284,10 @@ test("Cue's cmft.dispatch runs a host-isolated session on the connect's bind wit
     const key = "channel:c:cm:cmft:router:t1";
     const first = await comma.request("cmft.dispatch", frame);
     assert.deepEqual(first, { id: "cue-1", type: "response", result: { ok: true, chat_key: key } }, err);
-    const turn = await waitFor("the agent's turn", () => (existsSync(said) ? JSON.parse(readFileSync(said, "utf8")) : null), 30_000);
+    const turn = await waitFor("the agent's turn", () => {
+      if (!existsSync(said)) return null;
+      try { return JSON.parse(readFileSync(said, "utf8")); } catch { return null; }
+    }, 30_000);
     // Told the session's own tool and none of the host's chat tools; indirect station_tool lookup also enforces isolation.
     assert.ok(turn.names.includes("cft__reply_to_user"), JSON.stringify(turn.names));
     assert.ok(!turn.names.includes("chat_post") && turn.names.includes("chat_state"), JSON.stringify(turn.names));
@@ -486,28 +496,80 @@ test("CMFT v2 live World/SessionEngine loop: deliver_pending->cmft_ready restart
   };
   writeConfig();
 
-  const readTurns = (): Json[] => (existsSync(logFile) ? readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const readTurns = (): Json[] => {
+    if (!existsSync(logFile)) return [];
+    try {
+      const raw = readFileSync(logFile, "utf8");
+      const end = raw.lastIndexOf("\n");
+      if (end < 0) return [];
+      return raw.slice(0, end).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    } catch {
+      return [];
+    }
+  };
   const readRouterTurns = (): Json[] => readTurns().filter((t) => t.cwd === routerCwd);
   let routerCwd = "";
   const readSession = (key: string): Json => {
     const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 10000 });
-    try { return db.prepare("SELECT runtime, model, effort, profile, profile_pinned, profiles, runtime_session_id, context_before FROM sessions WHERE key=?").get(key) as Json; }
+    try { return db.prepare("SELECT runtime, model, effort, profile, profile_pinned, profiles, runtime_session_id, context_before, workspace FROM sessions WHERE key=?").get(key) as Json; }
     finally { db.close(); }
   };
+  const normPath = (p: string): string => {
+    try { return realpathSync(p); } catch { return resolve(p); }
+  };
+  const STDERR_TAIL_BYTES = 64 * 1024;
+  let stderrTail = Buffer.alloc(0);
+  const diagSnapshot = (): string => {
+    const parts: string[] = [];
+    parts.push(`--- host stderr tail (${stderrTail.length} bytes) ---\n${stderrTail.toString("utf8") || "(empty)"}`);
+    const dbPath = join(data, "stillfail.db");
+    if (existsSync(dbPath)) {
+      let db: DatabaseSync | null = null;
+      try {
+        db = new DatabaseSync(dbPath, { readOnly: true, timeout: 1000 });
+        const dump = (label: string, sql: string) => {
+          try {
+            parts.push(`--- db ${label} ---\n${JSON.stringify(db!.prepare(sql).all())}`);
+          } catch (e) {
+            parts.push(`--- db ${label} error ---\n${e instanceof Error ? e.message : String(e)}`);
+          }
+        };
+        dump("sessions", "SELECT key, runtime, model, effort, profile, running, workspace FROM sessions ORDER BY key");
+        dump("deliveries (latest 30)", "SELECT session, thread, n, delivered_at FROM deliveries ORDER BY thread DESC, n DESC LIMIT 30");
+        dump("turns (latest 30)", "SELECT id, session_key, profile, outcome, declared, detail, started_at, ended_at FROM turns ORDER BY started_at DESC, rowid DESC LIMIT 30");
+      } catch (e) {
+        parts.push(`--- db read error ---\n${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        try { db?.close(); } catch {}
+      }
+    }
+    try {
+      const recorded = readTurns().map((t) => ({ cwd: t.cwd, hasLegacy: t.names?.includes("cft__legacy_only"), hasReply: t.names?.includes("cft__reply_to_user") }));
+      parts.push(`--- turns.jsonl (${recorded.length}) ---\n${JSON.stringify(recorded)}`);
+    } catch (e) {
+      parts.push(`--- turns.jsonl read error ---\n${e instanceof Error ? e.message : String(e)}`);
+    }
+    return parts.join("\n");
+  };
   const spawnHost = () => {
+    stderrTail = Buffer.alloc(0);
     const h = spawn(bin, ["run", "--data", data], {
       env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, STILLFAIL_NO_BROWSER: "1" },
       stdio: ["ignore", "ignore", "pipe"],
     });
-    h.stderr!.on("data", () => {});
+    h.stderr!.on("data", (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      const next = stderrTail.length ? Buffer.concat([stderrTail, buf]) : buf;
+      stderrTail = next.length > STDERR_TAIL_BYTES ? next.subarray(next.length - STDERR_TAIL_BYTES) : next;
+    });
     return h;
   };
 
   let host: ChildProcess = spawnHost();
   try {
-    await waitFor("host1 metadata", () => comma.frames.some((f) => f.type === "metadata"));
+    await waitFor("host1 metadata", () => comma.frames.some((f) => f.type === "metadata"), 20_000, diagSnapshot);
     // Wait for global managed MCP `cft` to initialize and list tools so shadowing is genuinely exercised.
-    await waitFor("global MCP tools/list", () => comma.globalMcp.some((m) => m.body.method === "tools/list"), 20_000);
+    await waitFor("global MCP tools/list", () => comma.globalMcp.some((m) => m.body.method === "tools/list"), 20_000, diagSnapshot);
 
     // 1. Router inherits `bind` (p-opus / high), shadows global `cft__legacy_only`, and routes `cft__reply_to_user` to session MCP.
     const routerKey = "channel:c:cm:cmft:router:p1";
@@ -518,7 +580,7 @@ test("CMFT v2 live World/SessionEngine loop: deliver_pending->cmft_ready restart
       session_mcp: { cft: { type: "http", url: `${comma.base}/mcp`, auth: "bearer", token: "tok-r1" } },
     });
     assert.deepEqual(r1.result, { ok: true, chat_key: routerKey });
-    const turns1 = await waitFor("router turn 1", () => (readTurns().length >= 1 ? readTurns() : null), 30_000);
+    const turns1 = await waitFor("router turn 1", () => (readTurns().length >= 1 ? readTurns() : null), 30_000, diagSnapshot);
     routerCwd = turns1[0].cwd;
     assert.ok(turns1[0].names.includes("cft__reply_to_user"), "session cft__reply_to_user listed");
     assert.ok(!turns1[0].names.includes("cft__legacy_only"), "global cft__legacy_only shadowed by session-scoped cft server");
@@ -595,9 +657,19 @@ test("CMFT v2 live World/SessionEngine loop: deliver_pending->cmft_ready restart
     ws = readSession(workerKey);
     assert.deepEqual([ws.runtime, ws.model, ws.effort, ws.profile], ["claude", "claude-opus-5-5", "high", "p-opus"]);
 
+    // Dispatch a clean sibling worker (no session_mcp, no prior codex exit history) to verify global `cft__legacy_only`
+    // stays untouched without racing against w1..w6's crashing fake codex turns.
+    const siblingKey = "channel:c:cm:cmft:worker:p1:a1:s2";
+    const s2 = await comma.request("cmft.dispatch", { id: "s2", thread_key: "cmft:worker:p1:a1:s2", text: "Sibling check" });
+    assert.deepEqual(s2.result, { ok: true, chat_key: siblingKey });
+    const ss = readSession(siblingKey);
+    assert.deepEqual([ss.runtime, ss.model, ss.effort, ss.profile, ss.profile_pinned], ["claude", "claude-opus-5-5", "high", "p-opus", 1]);
+    const siblingCwd = normPath(ss.workspace);
+    assert.ok(siblingCwd !== normPath(routerCwd), "sibling worker has its own workspace directory");
+
     // Wait for router turn 1 to settle idle before restart hydration; also confirm sibling worker session (no session_mcp) sees global `cft__legacy_only` untouched.
-    await waitFor("router turn 1 idle", () => comma.notices("cmft.draft").some((d) => d.thread_key === "cmft:router:p1" && d.status === "idle"), 15_000);
-    const siblingTurn = await waitFor("sibling worker turn without session_mcp", () => readTurns().find((t) => t.cwd !== routerCwd), 15_000);
+    await waitFor("router turn 1 idle", () => comma.notices("cmft.draft").some((d) => d.thread_key === "cmft:router:p1" && d.status === "idle"), 15_000, diagSnapshot);
+    const siblingTurn = await waitFor("sibling worker turn without session_mcp", () => readTurns().find((t) => normPath(t.cwd) === siblingCwd), 15_000, diagSnapshot);
     assert.ok(siblingTurn.names.includes("cft__legacy_only"), "sibling session without session_mcp sees global cft__legacy_only untouched");
 
     // 4. Restart Hydration Phase A: stop host1, seed a pending delivery on routerKey (running=0, persisted session_mcp_json),
@@ -625,27 +697,27 @@ test("CMFT v2 live World/SessionEngine loop: deliver_pending->cmft_ready restart
     seedPending("restart-ok-1", "deliver after restart");
     comma.frames = [];
     host = spawnHost();
-    const turns2 = await waitFor("restart hydrated turn", () => (readRouterTurns().length > turnsBeforeRestart ? readRouterTurns() : null), 30_000);
+    const turns2 = await waitFor("restart hydrated turn", () => (readRouterTurns().length > turnsBeforeRestart ? readRouterTurns() : null), 30_000, diagSnapshot);
     const hTurn = turns2.at(-1)!;
     assert.ok(hTurn.names.includes("cft__reply_to_user"), "real deliver_pending->cmft_ready hydrated persisted session_mcp on startup");
     assert.ok(!hTurn.names.includes("cft__legacy_only"), "global shadowing holds after restart hydration");
 
     // 5. Restart Hydration Phase B: MCP upstream returns 503 during startup -> fail-open 0 session tools (global cft__* still shadowed!) ->
     //    upstream recovers -> next `cmft.dispatch` (omitting `session_mcp`) retries persisted MCP and reopens stale actor!
-    await waitFor("restart hydration turn idle", () => comma.notices("cmft.draft").some((d) => d.thread_key === "cmft:router:p1" && d.status === "idle"), 15_000);
+    await waitFor("restart hydration turn idle", () => comma.notices("cmft.draft").some((d) => d.thread_key === "cmft:router:p1" && d.status === "idle"), 15_000, diagSnapshot);
     await stopHostAndRunners(host, data);
     comma.failMcp = true;
     const turnsBeforeFail = readRouterTurns().length;
     seedPending("restart-503-1", "deliver while mcp 503");
     comma.frames = [];
     host = spawnHost();
-    await waitFor("host3 metadata", () => comma.frames.some((f) => f.type === "metadata"), 20_000);
-    const turns3 = await waitFor("fail-open turn with 0 session tools", () => (readRouterTurns().length > turnsBeforeFail ? readRouterTurns() : null), 30_000);
+    await waitFor("host3 metadata", () => comma.frames.some((f) => f.type === "metadata"), 20_000, diagSnapshot);
+    const turns3 = await waitFor("fail-open turn with 0 session tools", () => (readRouterTurns().length > turnsBeforeFail ? readRouterTurns() : null), 30_000, diagSnapshot);
     const failTurn = turns3.at(-1)!;
     assert.ok(!failTurn.names.includes("cft__reply_to_user"), "failed 503 handshake exposes no session cft__reply_to_user");
     assert.ok(!failTurn.names.includes("cft__legacy_only"), "failed 503 handshake still shadows global cft__legacy_only");
     assert.ok(failTurn.legacyCall.error, `shadowed global cft__legacy_only call must still fail during 503 fail-open: ${JSON.stringify(failTurn.legacyCall)}`);
-    await waitFor("503 turn idle", () => comma.notices("cmft.draft").some((d) => d.thread_key === "cmft:router:p1" && d.status === "idle"), 15_000);
+    await waitFor("503 turn idle", () => comma.notices("cmft.draft").some((d) => d.thread_key === "cmft:router:p1" && d.status === "idle"), 15_000, diagSnapshot);
 
     // Upstream recovers; next dispatch omits `session_mcp` -> retries persisted MCP and reopens stale actor!
     comma.failMcp = false;
@@ -655,7 +727,7 @@ test("CMFT v2 live World/SessionEngine loop: deliver_pending->cmft_ready restart
       context_rev: 1, system_instructions: "ROUTER_V1",
     });
     assert.deepEqual(rec.result, { ok: true, chat_key: routerKey });
-    const turns4 = await waitFor("recovered turn with cft__reply_to_user", () => (readRouterTurns().length > turnsBeforeRecover ? readRouterTurns() : null), 30_000);
+    const turns4 = await waitFor("recovered turn with cft__reply_to_user", () => (readRouterTurns().length > turnsBeforeRecover ? readRouterTurns() : null), 30_000, diagSnapshot);
     assert.ok(turns4.at(-1)!.names.includes("cft__reply_to_user"), "recovered MCP server mounted and stale actor reopened");
   } finally {
     await stopHostAndRunners(host, data);

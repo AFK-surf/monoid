@@ -274,6 +274,49 @@ test "search summary: distinguishes moreHits from deadlineTruncated and emits id
     _ => panic("fileStats missing")
   }
 
+  // 7. histStats omits reread* fields when reread_skipped == 0 and emits them when > 0.
+  let hs_zero = builders_search::HistStats::{
+    init_ms: 0L, enum_ms: 0L, open_read_ms: 0L, match_ms: 0L, vis_ms: 0L, collect_ms: 0L,
+    sessions: 1, total_sessions: 1, files: 1, bytes: 0L,
+    prefilter_skips: 0, prefilter_misses: 0, prefilter_miss_none: 0, prefilter_miss_changed: 0,
+    prefilter_miss_maybe: 0, prefilter_miss_maybe_small: 0, prefilter_miss_maybe_block: 0, prefilter_miss_budget: 0,
+    collect_bytes: 0L, collect_fast_lines: 0, collect_fallback_lines: 0,
+    dc_handled: 0, dc_defer: 0, dc_fallback_zst: 0, dc_fallback_hdr: 0, dc_fallback_other: 0, dc_no_grams: 0,
+    hs_handled: 1, hs_skipped: 0, hs_fallback: 0, hs_blocks: 0, hs_zst_frames: 0, hs_src_bytes: 0L,
+    reread_skipped: 0, reread_max_bytes: 0L, reread_reason: "",
+  }
+  let hs_z_obj = match base_codec::json_get(base_codec::json_obj(search_summary_fields("tool", false, "history", ["x"], clock_monotonic_us(), 0L, "miss", false, false, 0, hist_stats=Some(hs_zero))), "histStats") {
+    Some(Obj(kvs)) => base_codec::json_obj(kvs)
+    _ => panic("histStats missing when reread_skipped == 0")
+  }
+  debug_assert(base_codec::json_get(hs_z_obj, "rereadSkipped").is_none(), "rereadSkipped omitted when 0")
+  debug_assert(base_codec::json_get(hs_z_obj, "rereadReason").is_none(), "rereadReason omitted when 0")
+  debug_assert(base_codec::json_get(hs_z_obj, "rereadMaxBytes").is_none(), "rereadMaxBytes omitted when 0")
+  let hs_skip = builders_search::HistStats::{ ..hs_zero, reread_skipped: 2, reread_max_bytes: 4096L, reread_reason: "file_stale" }
+  let hs_s_obj = base_codec::json_get(base_codec::json_obj(search_summary_fields("tool", false, "history", ["x"], clock_monotonic_us(), 0L, "miss", false, true, 0, hist_stats=Some(hs_skip))), "histStats").unwrap_or(base_codec::json_null())
+  debug_assert(match base_codec::json_get(hs_s_obj, "rereadSkipped") { Some(Num(v, _)) => v == 2.0; _ => false }, "rereadSkipped=2")
+  debug_assert(base_codec::json_get(hs_s_obj, "rereadReason") is Some(Str("file_stale")), "rereadReason=file_stale")
+  debug_assert(match base_codec::json_get(hs_s_obj, "rereadMaxBytes") { Some(Num(v, _)) => v == 4096.0; _ => false }, "rereadMaxBytes=4096")
+
+  // 8. P2-1/P2-3: host acquire failure (not_verified) wins even when hist_t_idx_status is fallback:reread_budget_exceeded, with rereadSkipped preserved.
+  let p21_eff = effective_hist_idx_status("fallback:reread_budget_exceeded", "not_verified")
+  debug_assert(p21_eff == "fallback:not_verified", "host not_verified must win over fallback:reread_budget_exceeded, got " + p21_eff)
+  let p21_combo = base_codec::json_obj(search_summary_fields("tool", false, "history", ["x"], clock_monotonic_us(), 0L, "miss", false, true, 0, hist_idx_status=p21_eff, hist_stats=Some(builders_search::HistStats::{ ..hs_zero, reread_skipped: 1, reread_max_bytes: 2048L, reread_reason: "file_not_indexed" })))
+  debug_assert(base_codec::json_get(p21_combo, "histIdxStatus") is Some(Str("fallback:not_verified")), "combo histIdxStatus=fallback:not_verified")
+  debug_assert(match base_codec::json_get(base_codec::json_get(p21_combo, "histStats").unwrap_or(base_codec::json_null()), "rereadSkipped") { Some(Num(v, _)) => v == 1.0; _ => false }, "combo rereadSkipped=1")
+  let p21_fields : Array[Array[(String, base_codec::Json)]] = []
+  let p21_log = fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    if msg == "search summary" { p21_fields.push(fields) }
+  }
+  let _ = run_local_search_with(
+    db, dir, stop, viewer,
+    "{\"query\":\"needle\",\"kinds\":[\"history\"]}",
+    read_none, no_files, fn(_m : String) -> Unit {}, source="tool", log_info=p21_log,
+    conn_verified=false,
+  )
+  debug_assert(p21_fields.length() == 1, "one summary for P2-1 test")
+  debug_assert(base_codec::json_get(base_codec::json_obj(p21_fields[0]), "histIdxStatus") is Some(Str("fallback:not_verified")), "P2-1 histIdxStatus preserves fallback:not_verified")
+
   db.close()
   host_native::release_shell()
   let _ = remove_tree_under_root(root, dir)

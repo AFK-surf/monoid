@@ -34,7 +34,9 @@ fn handoff_outgoing(owner : TurnOwner) -> (Array[base_codec::Json], Bool) {
       Ok(Some(rec)) if off => if handoff_untold(owner, rec) { found.push(with_key(with_key(rec, "session", base_codec::json_str("")), "state", base_codec::json_str("over"))) }
       Ok(Some(rec)) if field(rec, "session") != "" => found.push(rec)
       // (one that names no session is no one's)
-      Ok(_) => { let _ = station_sys::unlink(dir + "/" + name) }
+      Ok(Some(_)) => { let _ = station_sys::unlink(dir + "/" + name) }
+      // (absent or unparseable mid-replace: skip rather than unlinking a concurrent replacement)
+      Ok(None) => ()
       Err(_) => whole = false
     }
   }
@@ -89,11 +91,41 @@ fn handoff_move_of(db : sql_db::Db, owner : TurnOwner, rec : base_codec::Json, r
 }
 
 /// Session `key` is held for its move no more: what came for it meanwhile is looked at. `kept`: its record stays.
-fn handoff_release(owner : TurnOwner, key : String, kept~ : Bool = false) -> Unit {
-  if !kept { let _ = station_sys::unlink(handoff_out_path(owner.data, key)) }
+/// When `handoff_id` is non-empty, only removes `out-*.json` if disk still matches that generation.
+/// When `only_recover_token` is true, returns `false` without touching in-flight state unless recovery's `-1L` holds `key`.
+/// When `keep_move_reserve` is true, releases `-1L` or a retained positive handoff token, but never a move reservation (`< -1L`) or absent slot.
+fn handoff_release(
+  owner : TurnOwner,
+  key : String,
+  kept~ : Bool = false,
+  handoff_id~ : String = "",
+  only_recover_token~ : Bool = false,
+  keep_move_reserve~ : Bool = true,
+) -> (Bool, Bool) {
+  let mut unlink_failed = false
+  if !kept {
+    let out_path = handoff_out_path(owner.data, key)
+    if handoff_id != "" {
+      unlink_failed = handoff_unlink_if_id(out_path, handoff_id) is HandoffUnlinkResult::Failed
+    } else {
+      let _ = station_sys::unlink(out_path)
+    }
+  }
+  if only_recover_token {
+    match owner.failover.handoff_in_flight.get(key) {
+      Some(-1L) => ()
+      _ => return (false, unlink_failed)
+    }
+  } else if keep_move_reserve {
+    match owner.failover.handoff_in_flight.get(key) {
+      Some(tok) if tok == -1L || tok > 0L => ()
+      _ => return (false, unlink_failed)
+    }
+  }
   let _ = owner.failover.handoff_in_flight.remove(key)
   clear_handoff_stage(owner, key)
   owner.inbox_changed = true
+  (true, unlink_failed)
 }
 
 /// Takes up the moves on their way from here that no job is at: the session of each is held till it is settled, and one that
@@ -107,10 +139,14 @@ fn handoff_take_up_outgoing(db : sql_db::Db, owner : TurnOwner, remoting~ : Opti
     if key == "" { moves.push(base_codec::json_stringify(rec)); continue }
     if owner.failover.handoff_active_jobs.contains(key) { continue }
     match handoff_move_of(db, owner, rec, remoting~, home_ws~) {
-      Ok(None) => { handoff_release(owner, key); continue }
+      Ok(None) => {
+        let (_, unlink_failed) = handoff_release(owner, key, handoff_id=field(rec, "handoffId"), keep_move_reserve=true)
+        if unlink_failed { whole = false }
+        continue
+      }
       Ok(Some(one)) => {
         moves.push(base_codec::json_stringify(one))
-        if field(one, "state") == "over" { if owner.failover.handoff_in_flight.contains(key) { handoff_release(owner, key, kept=true) }; continue }
+        if field(one, "state") == "over" { if owner.failover.handoff_in_flight.contains(key) { let _ = handoff_release(owner, key, kept=true, only_recover_token=true) }; continue }
       }
       Err(_) => whole = false
     }
@@ -119,7 +155,8 @@ fn handoff_take_up_outgoing(db : sql_db::Db, owner : TurnOwner, remoting~ : Opti
   (moves, whole)
 }
 
-/// Arms exponential backoff (`2s -> 4s -> ... -> 60s`) for pending `<data>/handoffs/out-*.json` recovery.
+/// Arms exponential backoff (`2s -> 4s -> ... -> 60s`) for pending `<data>/handoffs/out-*.json` recovery,
+/// preserving an earlier non-zero deadline so concurrent migrations cannot starve an older pending recovery.
 fn handoff_schedule_recover_backoff(owner : TurnOwner, now_mono : Int64) -> Unit {
   let next_ms = if owner.failover.handoff_recover_backoff_ms <= 0L {
     HANDOFF_RECOVER_BASE_MS
@@ -127,16 +164,44 @@ fn handoff_schedule_recover_backoff(owner : TurnOwner, now_mono : Int64) -> Unit
     let doubled = owner.failover.handoff_recover_backoff_ms * 2L
     if doubled > HANDOFF_RECOVER_MAX_MS { HANDOFF_RECOVER_MAX_MS } else { doubled }
   }
-  owner.failover.handoff_recover_backoff_ms = next_ms
-  owner.failover.handoff_recover_next_mono = now_mono + next_ms
+  let cur = owner.failover.handoff_recover_next_mono
+  let cand = now_mono + next_ms
+  if cur == 0L || cand < cur {
+    owner.failover.handoff_recover_backoff_ms = next_ms
+    owner.failover.handoff_recover_next_mono = cand
+  }
+}
+
+/// Delay until the next handoff recovery pass (`-1L` when idle or while a recovery job is already running).
+fn handoff_recover_delay_ms(next_mono : Int64, now_mono : Int64, running~ : Bool = false) -> Int64 {
+  if running || next_mono <= 0L { return -1L }
+  let left = next_mono - now_mono
+  if left > 0L { left } else { 0L }
+}
+
+/// Minimum non-negative delay across handoff recovery, stale-file sweep, and queued batch retry
+/// at a single monotonic timestamp (`-1L` when none is armed).
+fn handoff_timers_delay_ms(owner : TurnOwner, now_mono : Int64) -> Int64 {
+  let mut best = handoff_recover_delay_ms(owner.failover.handoff_recover_next_mono, now_mono, running=owner.failover.handoff_recover_running)
+  let pick = fn(next_mono : Int64) -> Unit {
+    if next_mono <= 0L { return }
+    let d = if next_mono > now_mono { next_mono - now_mono } else { 0L }
+    if best < 0L || d < best { best = d }
+  }
+  pick(owner.failover.handoff_sweep_next_mono)
+  if owner.failover.handoff_batch_queue.length() > 0 {
+    pick(owner.failover.handoff_batch_retry_next_mono)
+  }
+  best
 }
 
 /// Has the moves on their way from here settled (`handoff_take_up_outgoing`), by one job at a time. `here`: this station, ""
 /// while it does not know its own name yet.
 fn maybe_submit_handoff_recover(db : sql_db::Db, owner : TurnOwner, here : String, now_mono : Int64, remoting~ : Option[Remoting] = None, home_ws~ : String = "") -> Unit {
   if owner.failover.handoff_recover_running { return }
+  let prev_next = owner.failover.handoff_recover_next_mono
+  let due = prev_next == 0L || now_mono >= prev_next
   let (moves, whole) = handoff_take_up_outgoing(db, owner, remoting~, home_ws~)
-  owner.failover.handoff_recover_next_mono = 0L
   let asked = here != "" && moves.length() > 0 && match (owner.failover.handoff_pool, owner.failover.handoff_plane) {
     (Some(pool), Some(plane)) => pool.submit(Job::HandoffWork(HandoffPoolJob::Recover(HandoffRecoverJob::{
       data: owner.data, here, moves: ImmArray::from_array(moves), stop: owner.stop, plane, box: owner.box,
@@ -145,9 +210,13 @@ fn maybe_submit_handoff_recover(db : sql_db::Db, owner : TurnOwner, here : Strin
   }
   owner.failover.handoff_recover_running = asked
   if !whole || (moves.length() > 0 && !asked) {
-    handoff_schedule_recover_backoff(owner, now_mono)
-  } else if !asked {
-    owner.failover.handoff_recover_backoff_ms = 0L
+    if due {
+      owner.failover.handoff_recover_next_mono = 0L
+      handoff_schedule_recover_backoff(owner, now_mono)
+    }
+  } else {
+    owner.failover.handoff_recover_next_mono = 0L
+    if !asked { owner.failover.handoff_recover_backoff_ms = 0L }
   }
 }
 
@@ -186,6 +255,7 @@ fn handoff_recover_threads(
   routes : HandoffRoutes,
   ask_fn : (String, String, base_codec::Json) -> Result[base_codec::Json, String],
   data~ : String = "",
+  describe_cache~ : Option[Map[String, Result[base_codec::Json, String]]] = None,
 ) -> HandoffFound {
   let to = field(rec, "to")
   let threads = values(prop(rec, "threads"))
@@ -204,7 +274,7 @@ fn handoff_recover_threads(
     }
   }
   let tell = fn(station : String) -> Result[Unit, String] {
-    handoff_threads_tell(rec, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_fn(field(rec, "workspace"), station, req) }, data~, to_station=station)
+    handoff_threads_tell(rec, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_fn(field(rec, "workspace"), station, req) }, data~, to_station=station, describe_cache~)
   }
   let nobody = "unknown handoff session"
   // (the target is asked first: it may have taken it, though its answer did not come)
@@ -238,6 +308,7 @@ fn handoff_recover_outgoing_core(
   routes_of : (base_codec::Json) -> Result[HandoffRoutes, String],
   ask_fn : (String, String, base_codec::Json) -> Result[base_codec::Json, String],
   data~ : String = "",
+  routes_of_cached~ : Option[(base_codec::Json, Map[String, Result[base_codec::Json, String]]) -> Result[HandoffRoutes, String]] = None,
 ) -> HandoffsRecovered {
   let found = HandoffsRecovered::{ completed: [], aborted: [], went: [], back: [], remaining: 0 }
   for one in moves {
@@ -254,7 +325,16 @@ fn handoff_recover_outgoing_core(
       // (only what says that it has the chat ends this: what it may have lost stays here till then)
       if ask_fn(ws, to, handoff_chat_activate_request(ws, name.1, name.0, rec)).is_ok() { HandoffFound::Completed } else { HandoffFound::Left }
     } else {
-      match routes_of(rec) { Ok(routes) => handoff_recover_threads(here, rec, routes, ask_fn, data~); Err(_) => HandoffFound::Left }
+      let move_cache : Map[String, Result[base_codec::Json, String]] = Map::new()
+      let move_ask = fn(mws : String, mto : String, mreq : base_codec::Json) -> Result[base_codec::Json, String] {
+        let dedup = handoff_attempt_ask_with_describe_dedup(
+          fn(dest : String, r : base_codec::Json) -> Result[base_codec::Json, String] { ask_fn(mws, dest, r) },
+          cache=Some(move_cache),
+        )
+        dedup(mto, mreq)
+      }
+      let move_routes = match routes_of_cached { Some(f) => f(rec, move_cache); None => routes_of(rec) }
+      match move_routes { Ok(routes) => handoff_recover_threads(here, rec, routes, move_ask, data~, describe_cache=Some(move_cache)); Err(_) => HandoffFound::Left }
     }
     match stands {
       Completed => found.completed.push(name)
@@ -279,10 +359,15 @@ fn run_handoff_recover_job(job : HandoffRecoverJob) -> Unit {
       Ok(handoff_routes(job.data, job.here, ws, cid, keeper, job.stop, job.plane, job.box))
     },
     fn(ws : String, to_id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
-      let rep = job.plane.ask_cancel_reply(job.stop, Some(ws), to_id, req, None)
+      let rep = job.plane.ask_cancel_reply(job.stop, Some(ws), to_id, req, None, timeout_ms=handoff_peer_ask_timeout_ms(req))
       match rep.result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
     },
     data=job.data,
+    routes_of_cached=Some(fn(rec : base_codec::Json, cache : Map[String, Result[base_codec::Json, String]]) -> Result[HandoffRoutes, String] {
+      let (ws, cid) = (field(rec, "workspace"), field(rec, "connect"))
+      let keeper = handoff_keeper_of(job.data, job.here, ws, cid)?.unwrap_or(HandoffKeeper::{ station: job.here, hub_connect_id: "", known_id: "", known_origin: "" })
+      Ok(handoff_routes(job.data, job.here, ws, cid, keeper, job.stop, job.plane, job.box, describe_cache=Some(cache)))
+    }),
   )
   if job.box.send(Request::CrossStationHandoffRecovered(ImmArray::from_array(found.completed), ImmArray::from_array(found.aborted), ImmArray::from_array(found.went), ImmArray::from_array(found.back), found.remaining)) { wake() }
 }
@@ -320,7 +405,7 @@ fn handle_cross_station_handoff_recovered(
         Ok(Some(rec)) if field(rec, "handoffId") == pair.1 => one(sk, rec)
         // (another's by now, which is settled by itself)
         Ok(Some(_)) => Ok(())
-        Ok(None) => { handoff_release(owner, sk); Ok(()) }
+        Ok(None) => { let _ = handoff_release(owner, sk, kept=true, keep_move_reserve=true); Ok(()) }
         Err(err) => Err(err)
       }
       match done {
@@ -344,15 +429,17 @@ fn handle_cross_station_handoff_recovered(
     let gone = field(rec, "kind") != "chat" || handoff_finalize_recovered_chat_in_actor(db, owner, remoting, field(rec, "workspace"), home_ws, sk, now_ms)?
     // (a chat here again keeps what it was lent here)
     if gone && !returned { revoke(sk) }
-    handoff_release(owner, sk)
+    let (_, unlink_failed) = handoff_release(owner, sk, handoff_id=field(rec, "handoffId"))
+    if unlink_failed { left = left + 1 }
     Ok(())
   })
   for one in back {
     settle(ImmArray::from_array([(one.0, one.1)]), fn(sk : String, rec : base_codec::Json) -> Result[Unit, String] {
       if prop(rec, "preserveSession") is Bool(true) && handoff_returned_here_after(db, owner.data, sk, rec)? {
         handoff_connect_restore_returned_owed(db, owner, sk, rec, now_ms)?
-        wake_keys.push(sk)
-        handoff_release(owner, sk)
+        let (released, unlink_failed) = handoff_release(owner, sk, handoff_id=field(rec, "handoffId"))
+        if released { wake_keys.push(sk) }
+        if unlink_failed { left = left + 1 }
         return Ok(())
       }
       match handoff_handle_activate(db, owner, owner.data, from(rec), field(rec, "workspace"), handoff_threads_request(rec), now_ms) {
@@ -362,7 +449,8 @@ fn handle_cross_station_handoff_recovered(
         Err(e) => return Err(e)
       }
       revoke(sk)
-      handoff_release(owner, sk)
+      let (_, unlink_failed) = handoff_release(owner, sk, handoff_id=field(rec, "handoffId"))
+      if unlink_failed { left = left + 1 }
       Ok(())
     })
   }
@@ -383,8 +471,9 @@ fn handle_cross_station_handoff_recovered(
       if there == sk {
         if handoff_returned_here_after(db, owner.data, sk, rec)? {
           handoff_connect_restore_returned_owed(db, owner, sk, rec, now_ms)?
-          wake_keys.push(sk)
-          handoff_release(owner, sk)
+          let (released, unlink_failed) = handoff_release(owner, sk, handoff_id=field(rec, "handoffId"), keep_move_reserve=true)
+          if released { wake_keys.push(sk) }
+          if unlink_failed { left = left + 1 }
           return Ok(())
         }
       } else if handoff_taker_of(db, owner.data, from(rec), ws, there, values(prop(rec, "threads")))?.is_some() {
@@ -392,8 +481,9 @@ fn handle_cross_station_handoff_recovered(
       }
       handoff_threads_call_off(owner, sk, ws, field(rec, "to"), field(rec, "handoffId"), now_ms)?
     }
-    handoff_release(owner, sk)
-    wake_keys.push(sk)
+    let (released, unlink_failed) = handoff_release(owner, sk, handoff_id=field(rec, "handoffId"), keep_move_reserve=true)
+    if released { wake_keys.push(sk) }
+    if unlink_failed { left = left + 1 }
     Ok(())
   })
   if wake_keys.length() > 0 {

@@ -172,6 +172,8 @@ pub fn PublishProjectStepper::new_i64(
   out_quota_superseded : Option[Array[String]] = None,
   md_batch~ : Int = 0,
   apart~ : Option[Int64] = None,
+  outbox_override : Option[Option[String]] = None,
+  changing_override : Option[Array[store::ChangingRow]] = None,
 ) -> sql::SqlResult[PublishProjectStepper] {
   let th_in_i32 = thread_i64 >= -2147483648L && thread_i64 <= 2147483647L
   let thread = if th_in_i32 { thread_i64.to_int() } else { 0 }
@@ -218,24 +220,30 @@ pub fn PublishProjectStepper::new_i64(
       sql::SqlResult::Ok(p) => p
     }
   }
-  let outbox_json : Option[String] = if given_i64.is_some() {
-    None
-  } else if th_in_i32 {
-    match store::get_outbox(db, station, thread) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(Some(ob)) => Some(ob.json)
-      sql::SqlResult::Ok(None) => None
-    }
-  } else {
-    match store::get_outbox_json_i64(db, station, thread_i64) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(v) => v
+  let outbox_json : Option[String] = match outbox_override {
+    Some(v) => v
+    None => if given_i64.is_some() {
+      None
+    } else if th_in_i32 {
+      match store::get_outbox(db, station, thread) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(Some(ob)) => Some(ob.json)
+        sql::SqlResult::Ok(None) => None
+      }
+    } else {
+      match store::get_outbox_json_i64(db, station, thread_i64) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(v) => v
+      }
     }
   }
-  let changing_rows = if given_i64.is_some() { [] } else {
-    match store::changing_for_chat_row(db, station) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(v) => v
+  let changing_rows = match changing_override {
+    Some(rs) => rs
+    None => if given_i64.is_some() { [] } else {
+      match store::changing_for_chat_row(db, station) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(v) => v
+      }
     }
   }
   let parsed_changing : Array[(store::ChangingRow, base_codec::Json)] = []
@@ -603,6 +611,8 @@ pub fn PublishProjectStepper::new(
   out_quota_superseded : Option[Array[String]] = None,
   md_batch~ : Int = 0,
   apart~ : Option[Int64] = None,
+  outbox_override : Option[Option[String]] = None,
+  changing_override : Option[Array[store::ChangingRow]] = None,
 ) -> sql::SqlResult[PublishProjectStepper] {
   let to_i64 = fn(opt : Option[Array[(Int, base_codec::Json)]]) -> Option[Array[(Int64, base_codec::Json)]] {
     match opt {
@@ -622,7 +632,7 @@ pub fn PublishProjectStepper::new(
     given_i64=to_i64(given), out_thread_read=out_thread_read, out_chat_row=out_chat_row,
     held_thread=held_thread, out_thread=out_thread, answered=answered, out_handoff=out_handoff,
     out_quota_superseded=out_quota_superseded,
-    md_batch=md_batch, apart=apart,
+    md_batch=md_batch, apart=apart, outbox_override~, changing_override~,
   )
 }
 
@@ -1056,23 +1066,19 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
     }
     None => None
   }
-  let row_system = match row_now {
-    Some(row) => match card_of_row(row) {
-      Some(d) => is_system_card(base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null))
-      None => false
-    }
-    None => false
-  }
+  // (what it asks is the viewer's to decide, or another's: let go of by the viewer alone, whatever an app from before let go of)
+  let me = marks_viewer(self.viewer_email, self.reads.viewer_id)
+  let asks_me = row_now is Some(row) && asks_viewer(row, me, self.reads.members)
+  let row_card = match row_now { Some(row) => card_of_row(row); None => None }
+  let row_system = row_card is Some(d) && is_system_card(base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null))
   let sent_answer = fn(seq : Int) -> Bool { !row_system && sent_after(seq) }
-  let pending = match row_now {
-    Some(row) => match card_of_row(row) {
-      Some(d) => {
-        let seq = j_opt_int(d, "seq").unwrap_or(0)
-        if sent_answer(seq) { Some(None) } else { Some(Some((seq, is_dismissed_card(d)))) }
-      }
-      None => Some(None)
+  let pending = match (row_now, row_card) {
+    (Some(_), Some(d)) => {
+      let seq = j_opt_int(d, "seq").unwrap_or(0)
+      if sent_answer(seq) { Some(None) } else { Some(Some((seq, asks_me && is_dismissed_card(d)))) }
     }
-    None => None
+    (Some(_), None) => Some(None)
+    _ => None
   }
   if self.has_any_card { cards_in_messages(messages, pending, sending, self.lang, pending_system=row_system, sending_raw~) }
   let under = if self.has_any_install { blocked_under(messages) } else { messages }
@@ -1127,9 +1133,10 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
   }
   let muted : Option[Bool] = if base_codec::json_get(self.chat_doc, "muted") is Some(base_codec::Json::Bool(true)) { Some(true) } else { None }
   let archivable : Option[Bool] = if !self.eff_archived_bool && archivable_row(self.chat_doc, unread=Some(false), pinned=self.chat_row_ov.pin_override) { Some(true) } else { None }
+  // (a card that is over answers what was asked with it, not what its post asks in words still)
   let answered = fn(seq : Int) -> Bool {
     if sent_answer(seq) { return true }
-    if !self.has_any_card { return false }
+    if !self.has_any_card || row_card is None { return false }
     for m in shown_messages {
       if m.seq.to_int() == seq &&
       (match m.card { Some(c) => shown_card_settled(c); None => false }) &&
@@ -1137,19 +1144,19 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
     }
     false
   }
-  let decision = match row_now {
-    Some(row) => match card_of_row(row) {
-      Some(card) => if !answered(j_opt_int(card, "seq").unwrap_or(0)) { Some(row_decision_shown(card, self.lang)) } else { None }
-      None => None
-    }
+  let decision = match row_card {
+    Some(card) => if !answered(j_opt_int(card, "seq").unwrap_or(0)) { Some(row_decision_shown(card, self.lang)) } else { None }
     None => None
   }
   let asks = match row_now {
-    Some(row) if !self.eff_archived_bool => row_asks(row, chat_viewer(self.viewer_email), answered, self.lang)
+    Some(row) if !self.eff_archived_bool => row_asks(row, me, self.reads.members, answered, self.lang)
     _ => []
   }
-  let need = chat_need_state(row_now.unwrap_or(self.chat_doc), self.chat_agents_raw, self.chat_agents_out, shown_messages, outbox_out, self.lang, self.eff_archived_bool, outbox_raw~)
-  let ask_clear = finish_chat_asks(need, asks, shown_messages, outbox_out.length() > 0, self.newer)
+  let need = chat_need_state(row_now.unwrap_or(self.chat_doc), me, self.reads.members, self.chat_agents_raw, self.chat_agents_out, shown_messages, outbox_out, answered, self.lang, self.eff_archived_bool, outbox_raw~)
+  let ask_back = if store::station_has_capability(self.notice_ctx.overview, "undismiss") {
+    match decision { Some(d) => if asks_me { Some(d.seq) } else { None }; None => need.asked }
+  } else { None }
+  let ask_clear = finish_chat_asks(need, asks, ask_back, shown_messages, outbox_out.length() > 0, self.newer, self.lang)
   let classified = match self.chat_doc { base_codec::Json::Obj(_) => self.chat_doc; _ => self.thread_json }
   let (project, project_locked, tags) = classified_typed(classified, self.classify_overlay, self.tag_changes, self.station)
   let mut first_seq = 0L
@@ -1232,9 +1239,7 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
     state_rest: need.state_rest,
     ask_clear,
     state_ask: need.state_ask,
-    ask_back: if store::station_has_capability(self.notice_ctx.overview, "undismiss") {
-      match decision { Some(d) => Some(d.seq); None => need.asked }
-    } else { None },
+    ask_back,
     archivable,
     project,
     project_locked,

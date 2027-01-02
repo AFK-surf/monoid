@@ -11,6 +11,7 @@ pub struct RunGrant {
   id : String
   mode : String
   hosts : ImmArray[String]
+  droppass : Option[String]
   secret : String
   signer : String
   device : String
@@ -36,10 +37,11 @@ pub fn RunGrant::grant_id(self : RunGrant) -> String { self.id }
 
 // A grant's secret as another station sent it with a command (`vault.run`): `secret` its kind, name and fields.
 pub fn RunGrant::incoming(id : String, mode : String, hosts : Array[String], secret : base_codec::Json) -> Result[RunGrant, String] {
+  if base_codec::json_get(secret,"lease").is_some() { return Err("lease_unavailable") }
   let f = base_codec::json_get(secret, "fields").unwrap_or(base_codec::Json::Null)
   let value = match value_field(field(secret, "kind")) { Some(n) => field(f, n); None => "" }
   if value == "" { return Err("the secret holds no value") }
-  Ok(RunGrant::{
+  Ok(RunGrant::{ droppass: None,
     id: id, mode: mode, hosts: hosts.to_imm(), secret: value, signer: "", device: "", sign_key: "", filename: field(f, "filename"), variable: "", username: field(f, "username"),
     version: "", locked: false, until: 0L, run_on: "", run_on_name: "", secret_json: "", timeout_json: "",
     extra_scrub: empty_imm_strings(),
@@ -163,7 +165,7 @@ pub fn claim_plain(
         _ => return Err(Storage)
       }
     }
-    Ok(RunGrant::{
+    Ok(RunGrant::{ droppass: None,
       id: id, mode: mode, hosts: hosts.to_imm(), locked:false, signer:"",device:"",sign_key:"", secret: item.value, variable:variable, filename:item.filename, username:item.username, version: plain_version(grant), until: next,
       run_on: run_on, run_on_name: field(on,"name"), secret_json: base_codec::json_stringify(item.secret), timeout_json: base_codec::json_stringify(timeout),
       extra_scrub: empty_imm_strings(),

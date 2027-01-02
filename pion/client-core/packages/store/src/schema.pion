@@ -15,17 +15,26 @@ pub fn migrations() -> Array[String] {
   ACCOUNT_MIGRATIONS_BASE.copy()
 }
 
-fn account_migrations(whole : Bool) -> Array[String] {
-  if whole { ACCOUNT_MIGRATIONS_WHOLE } else { ACCOUNT_MIGRATIONS_BASE }
+fn account_migrations(whole : Bool, defer_chat_indexes : Bool = false) -> Array[String] {
+  if whole { ACCOUNT_MIGRATIONS_WHOLE } else if defer_chat_indexes { ACCOUNT_MIGRATIONS_DEFER_CHAT } else { ACCOUNT_MIGRATIONS_BASE }
 }
 
 let ACCOUNT_MIGRATIONS_BASE : Array[String] = build_account_migrations(false)
+let ACCOUNT_MIGRATIONS_DEFER_CHAT : Array[String] = build_account_migrations(false, defer_chat_indexes=true)
 let ACCOUNT_MIGRATIONS_WHOLE : Array[String] = build_account_migrations(true)
+
+let CHAT_RECENT_INDEX : String = "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"
+let CHAT_CLIENT_INDEX : String = "CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL"
+let CHAT_MARKS_INDEX : String = "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)"
+
+pub fn chat_recent_index_ddl() -> String { CHAT_RECENT_INDEX }
+pub fn chat_client_index_ddl() -> String { CHAT_CLIENT_INDEX }
+pub fn chat_marks_index_ddl() -> String { CHAT_MARKS_INDEX }
 
 // On account open, create new tables with the columns that the same open adds to older tables.
 // SQLite reparses the entire schema for each ALTER. Keep the original migration for callers that
 // need the version-one schema alone. CREATE IF NOT EXISTS leaves existing tables to the upgrade.
-fn build_account_migrations(whole : Bool) -> Array[String] {
+fn build_account_migrations(whole : Bool, defer_chat_indexes : Bool = false) -> Array[String] {
   [
     "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);\n" +
     "CREATE TABLE IF NOT EXISTS account_doc (name TEXT PRIMARY KEY, json TEXT NOT NULL, confirmed INTEGER);\n" +
@@ -47,13 +56,23 @@ fn build_account_migrations(whole : Bool) -> Array[String] {
     (if whole { "  " + chat_added_columns().join(", ") + ",\n" } else { "" }) +
     "  PRIMARY KEY (station, archived, id)\n" +
     ");\n" +
-    "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC);\n" +
+    (if whole {
+      CHAT_RECENT_INDEX + ";\n"
+    } else if defer_chat_indexes {
+      ""
+    } else {
+      "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC);\n"
+    }) +
     "CREATE INDEX IF NOT EXISTS chat_ord ON chat (station, archived, ord);\n" +
     "CREATE INDEX IF NOT EXISTS chat_thread ON chat (station, thread) WHERE thread IS NOT NULL;\n" +
     "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session);\n" +
-    "CREATE INDEX IF NOT EXISTS chat_running ON chat (station) WHERE running = 1;\n" +
-    "CREATE INDEX IF NOT EXISTS chat_marked ON chat (station) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);\n" +
-    "CREATE INDEX IF NOT EXISTS chat_desk ON chat (station) WHERE archived = 0 AND desk = 1;\n" +
+    (if defer_chat_indexes {
+      ""
+    } else {
+      "CREATE INDEX IF NOT EXISTS chat_running ON chat (station) WHERE running = 1;\n" +
+      "CREATE INDEX IF NOT EXISTS chat_marked ON chat (station) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);\n" +
+      "CREATE INDEX IF NOT EXISTS chat_desk ON chat (station) WHERE archived = 0 AND desk = 1;\n"
+    }) +
     "CREATE TABLE IF NOT EXISTS session (\n" +
     "  station TEXT NOT NULL, key TEXT NOT NULL, listed INTEGER NOT NULL DEFAULT 0, ord REAL NOT NULL DEFAULT 0,\n" +
     "  last_active INTEGER, process TEXT, connect TEXT, archived_at INTEGER, turns INTEGER,\n" +
@@ -352,16 +371,27 @@ pub fn sql_rebuild_chat_opened_named() -> String {
 }
 
 pub fn sql_ensure_chat_opened_named() -> String {
-  sql_create_chat_opened_named() + "\n" +
-  "DELETE FROM chat_opened_named;\n" +
-  "CREATE INDEX IF NOT EXISTS chat_opened_named_id ON chat_opened_named (station, id);\n" +
+  sql_ensure_chat_opened_named_with(true, "")
+}
+
+fn sql_ensure_chat_opened_named_with(clear_existing : Bool, index_suffix : String) -> String {
+  sql_ensure_chat_opened_named_idx(clear_existing, "chat_opened_named_id" + index_suffix)
+}
+
+fn sql_ensure_chat_opened_named_idx(clear_existing : Bool, idx_name : String, drop_legacy_upd~ : Bool = true) -> String {
+  let mut s = sql_create_chat_opened_named() + "\n"
+  if clear_existing {
+    s = s + "DELETE FROM chat_opened_named;\n"
+  }
+  s +
+  "CREATE INDEX IF NOT EXISTS " + idx_name + " ON chat_opened_named (station, id);\n" +
   "CREATE TRIGGER IF NOT EXISTS chat_opened_named_drop_ins AFTER INSERT ON chat\n" +
   "BEGIN\n" +
   "  DELETE FROM chat_opened_named WHERE station = NEW.station AND req_id = NEW.id;\n" +
   "  DELETE FROM chat_opened_named WHERE NEW.session IS NOT NULL AND station = NEW.station AND req_id = NEW.session;\n" +
   "  DELETE FROM chat_opened_named WHERE station = NEW.station AND id = NEW.id;\n" +
   "END;\n" +
-  "DROP TRIGGER IF EXISTS chat_opened_named_drop_upd;\n" +
+  (if drop_legacy_upd { "DROP TRIGGER IF EXISTS chat_opened_named_drop_upd;\n" } else { "" }) +
   sql_chat_opened_named_drop_upd() + "\n" +
   "CREATE TRIGGER IF NOT EXISTS chat_opened_named_drop_key AFTER UPDATE OF station, archived, id, session ON chat\n" +
   "  WHEN NEW.station IS NOT OLD.station OR NEW.archived IS NOT OLD.archived OR NEW.id IS NOT OLD.id OR NEW.session IS NOT OLD.session\n" +
@@ -391,8 +421,8 @@ pub fn sql_drop_chat_opened_meta() -> String {
 /// DDL adding derived `chat` columns and covering partial `chat_recent` index (schema.ts `ensureChatColumns`).
 pub fn sql_ensure_chat_window_indexes() -> String {
   "DROP INDEX IF EXISTS chat_recent;\n" +
-  "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;\n" +
-  "CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL;"
+  CHAT_RECENT_INDEX + ";\n" +
+  CHAT_CLIENT_INDEX + ";"
 }
 
 pub fn ensure_kept(db : sql::Sql) -> sql::SqlResult[Unit] {
@@ -894,13 +924,13 @@ pub fn migrate(db : sql::Sql) -> sql::SqlResult[Bool] {
   migrate_from(db, found)
 }
 
-fn migrate_from(db : sql::Sql, found : Int, whole : Bool = false) -> sql::SqlResult[Bool] {
+fn migrate_from(db : sql::Sql, found : Int, whole : Bool = false, defer_chat_indexes : Bool = false) -> sql::SqlResult[Bool] {
   let mut version = found
   let target = schema_version()
   if version > target {
     return sql::SqlResult::Ok(false)
   }
-  let migs = if version < target { account_migrations(whole) } else { [] }
+  let migs = if version < target { account_migrations(whole, defer_chat_indexes) } else { [] }
   while version < target {
     let sql_step = migs[version]
     let next_v = version + 1
@@ -979,15 +1009,18 @@ pub fn open_account_db(
     sql::SqlResult::Ok(v) => v
   }
   // A database at version zero can already have data. Only a writable, empty schema qualifies.
-  let create = if found == 0 && !rebuilding {
+  let empty_schema = if found == 0 {
     match db.all(EMPTY_WRITABLE_SCHEMA) {
       sql::SqlResult::Err(e) => { db.close(); return sql::SqlResult::Err(e) }
       sql::SqlResult::Ok(rows) => !rows.is_empty()
     }
   } else { false }
+  let create = empty_schema && !rebuilding
+  let whole = empty_schema || found >= schema_version()
+  let defer_chat_indexes = found == 0 && !empty_schema
   let result = if create {
     db.initialize(fn() -> sql::SqlResult[AccountDbHandle] {
-      let h = match open_account_schema(db, name, found, slack_read, true) {
+      let h = match open_account_schema(db, name, found, slack_read, true, true, false) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(h) => h
       }
@@ -997,7 +1030,7 @@ pub fn open_account_db(
       sql::SqlResult::Ok(h)
     })
   } else {
-    open_account_schema(db, name, found, slack_read, false)
+    open_account_schema(db, name, found, slack_read, false, whole, defer_chat_indexes)
   }
   if result is sql::SqlResult::Err(_) { db.close() }
   result
@@ -1017,8 +1050,8 @@ let RO_INDEX_CANONICAL_SPEC : Map[String, String] = build_ro_index_canonical_spe
   (STATION_PART_BRIEF_NAME, STATION_PART_BRIEF),
 ])
 
-fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : Option[(Int, base_codec::Json) -> SlackRead], created : Bool) -> sql::SqlResult[AccountDbHandle] {
-  let writable = match migrate_from(db, found, true) {
+fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : Option[(Int, base_codec::Json) -> SlackRead], created : Bool, whole : Bool, defer_chat_indexes : Bool = false) -> sql::SqlResult[AccountDbHandle] {
+  let writable = match migrate_from(db, found, whole, defer_chat_indexes) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(w) => w
   }
@@ -1102,10 +1135,10 @@ fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : O
         _ => ()
       }
     }
-    match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('entry_thing','entry_thing_put','entry_thing_set','entry_thing_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(ENTRY_THING_FILL_KEY)]) {
+    match db.all("SELECT name, sql FROM sqlite_master WHERE ((type = 'table' AND lower(name) = 'entry_thing') OR (type = 'trigger' AND lower(tbl_name) = 'entry' AND lower(name) IN ('entry_thing_put','entry_thing_set','entry_thing_drop'))) AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(ENTRY_THING_FILL_KEY)]) {
       sql::SqlResult::Ok(rows) => {
         let defs : Map[String, String] = Map::new()
-        for row in rows { defs.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
+        for row in rows { defs.set(ascii_lower_preserve(sql::col_text(row, 0)), sql::col_text(row, 1)) }
         let _ = entry_thing_open(db, defs, false, false)
       }
       _ => ()
@@ -1121,18 +1154,18 @@ fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : O
       }
       _ => ()
     }
-    match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('entry_media','entry_media_put','entry_media_set','entry_media_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(ENTRY_MEDIA_FILL_KEY)]) {
+    match db.all("SELECT name, sql FROM sqlite_master WHERE ((type = 'table' AND lower(name) = 'entry_media') OR (type = 'trigger' AND lower(tbl_name) = 'entry' AND lower(name) IN ('entry_media_put','entry_media_set','entry_media_drop'))) AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(ENTRY_MEDIA_FILL_KEY)]) {
       sql::SqlResult::Ok(rows) => {
         let defs : Map[String, String] = Map::new()
-        for row in rows { defs.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
+        for row in rows { defs.set(ascii_lower_preserve(sql::col_text(row, 0)), sql::col_text(row, 1)) }
         let _ = entry_media_open(db, defs, false, false)
       }
       _ => ()
     }
-    match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('entry_person_row','entry_person_put','entry_person_set','entry_person_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(ENTRY_PERSON_FILL_KEY)]) {
+    match db.all("SELECT name, sql FROM sqlite_master WHERE ((type = 'table' AND lower(name) = 'entry_person_row') OR (type = 'trigger' AND lower(tbl_name) = 'entry' AND lower(name) IN ('entry_person_put','entry_person_set','entry_person_drop'))) AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(ENTRY_PERSON_FILL_KEY)]) {
       sql::SqlResult::Ok(rows) => {
         let defs : Map[String, String] = Map::new()
-        for row in rows { defs.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
+        for row in rows { defs.set(ascii_lower_preserve(sql::col_text(row, 0)), sql::col_text(row, 1)) }
         let _ = entry_person_open(db, defs, false, false)
       }
       _ => ()
@@ -1155,7 +1188,7 @@ fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : O
               if obj_lower == THREAD_LISTED_ID_NAME { thread_listed_id_seen(db) }
               if obj_lower == SESSION_LISTED_KEY_NAME { session_listed_key_seen(db) }
             }
-          } else {
+          } else if obj_name != CHAT_MARKS_ROW || !marks_row_behind(obj_sql) {
             connect_names.set(obj_name, true)
           }
         }

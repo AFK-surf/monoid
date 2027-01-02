@@ -302,6 +302,7 @@ test "accounts-config parity: check_config refusals, passthrough, pre-providers,
 
   // Runtime effort whitelist parity with station/src/sessions/pool.ts:299 + section validators (drive, service, backup, agentEnv, mcpServers, network, sandboxes).
   debug_assert(check_cfg_err("{\"connects\":[{\"id\":\"a\",\"bind\":{\"runtime\":\"dsh\",\"effort\":\"max\"}}]}") == "accepted", "dsh accepts max")
+  debug_assert(check_cfg_err("{\"connects\":[{\"id\":\"a\",\"bind\":{\"runtime\":\"mar\",\"effort\":\"max\"}}]}") == "accepted", "a saved MAR bind can name a provider level")
   debug_assert(check_cfg_err("{\"connects\":[{\"id\":\"a\",\"bind\":{\"runtime\":\"grok\",\"effort\":\"high\"}}]}") == "accepted", "grok accepts high")
   debug_assert(check_cfg_err("{\"connects\":[{\"id\":\"a\",\"bind\":{\"runtime\":\"devin\",\"effort\":\"high\"}}]}") == "accepted", "devin accepts high")
   debug_assert(check_cfg_err("{\"connects\":[{\"id\":\"a\",\"bind\":{\"runtime\":\"hermes\",\"effort\":\"high\"}}]}") == "connect a: hermes has no effort high", "hermes has no effort")

@@ -364,3 +364,46 @@ test "chat_row_set: rewrite_kept_chat_checked skip, put_chat_edit, keep_opened_r
   crp_must(after_rb.contains("Target2") && !after_rb.contains("RolledBack"), "list view matches rolled back state")
   s.dispose()
 }
+
+test "chat_row_set: keep_state rewrite preserves pinned chat and pending unpin key does not collide" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, s, "crp-rewrite-pinned")
+  let pin_at = 1797114536567L
+  let seed = crp_row_json("c-pin", "Pinned Chat", 1797200001000L, "s1", "d1", "", ",\"process\":\"idle\"")
+  let _ = dns_ok(core.events.apply_sse_batch([
+    csh_shared(seed),
+    wire::Event::{ id: Some("p-pin"), name: "pin", data: "{\"session\":\"c-pin\",\"at\":" + pin_at.to_string() + "}" },
+  ]))
+
+  // Populate chat_row via cold list read, then attach kept state (simulating marks_kept) so updates take rewrite_kept_chat_checked.
+  let (_, first_out) = crp_read_list(core, cold=true)
+  crp_must(first_out.contains("\"id\":\"c-pin\"") && first_out.contains("\"pinned\":true"), "initial list read shows pinned: " + first_out)
+  crp_must(crp_count(core.db, "c-pin") == 1, "c-pin chat_row written")
+  om_run(core.db, "UPDATE chat_row SET state = '{\"v\":2,\"l\":\"zh\",\"x\":1}' WHERE station='" + TS_ST + "' AND id='c-pin'")
+
+  // Incoming message updates lastActiveAt and last.text while chat stays pinned -> settle_kept_chat_row calls rewrite_kept_chat_checked.
+  let next = crp_row_json("c-pin", "Pinned Chat", 1797200099000L, "s2", "d2", ",\"last\":{\"text\":\"reply\",\"seq\":2}", ",\"process\":\"idle\"")
+  let at = s.ran.length()
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(next)]))
+  crp_must(co_ran(s, at, "INSERT INTO chat_row") == 1, "keep_state update rewrites chat_row in place")
+  let whole_after = crp_text(core.db, "SELECT whole FROM chat_row WHERE station='" + TS_ST + "' AND id='c-pin'")
+  let sent_after = crp_text(core.db, "SELECT sent FROM chat_row WHERE station='" + TS_ST + "' AND id='c-pin'")
+  crp_must(whole_after.contains("\"pinnedAt\":" + pin_at.to_string()), "rewritten whole must keep pinnedAt: " + whole_after)
+  crp_must(sent_after.contains("\"pinned\":true"), "rewritten sent must keep pinned:true: " + sent_after)
+
+  // Cold list read reuses rewritten chat_row and still renders pinned:true in the pinned bucket (daysAgo:-1).
+  let (json_reads, list_out) = crp_read_list(core, cold=true)
+  crp_must(json_reads == 0, "cold list read reuses rewritten chat_row with 0 json_reads")
+  crp_must(list_out.contains("\"daysAgo\":-1") && list_out.contains("\"pinned\":true"), "cold list read keeps chat pinned: " + list_out)
+
+  // Explicit pending unpin mark ahead of DB must not poison the un-overridden pinned key.
+  core.viewer_marks.set_pin(TS_ST, "c-pin", None)
+  let (_, unpinned_out) = crp_read_list(core, cold=true)
+  crp_must(unpinned_out.contains("\"pinned\":false"), "pending unpin renders pinned:false: " + unpinned_out)
+  // Reconciling back to DB pin clears pending_pins; cold read must show pinned:true again (no key collision).
+  core.viewer_marks.set_pin(TS_ST, "c-pin", Some(pin_at), from_db=true)
+  let (_, repinned_out) = crp_read_list(core, cold=true)
+  crp_must(repinned_out.contains("\"daysAgo\":-1") && repinned_out.contains("\"pinned\":true"), "clearing pending unpin restores pinned:true without stale chat_row hit: " + repinned_out)
+  s.dispose()
+}

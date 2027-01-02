@@ -19,7 +19,11 @@ let ROUTE_INTENT_MOST_MS : Int64 = 604800000L
 let ROUTE_INTENTS_DDL : String = "CREATE TABLE IF NOT EXISTS connect_route_intents (connect TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, station TEXT NOT NULL, attempt INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (connect, channel, thread_ts))"
 
 fn route_intents_ensure(db : sql_db::Db) -> Result[Unit, String] {
-  if db.has_schema("table", "connect_route_intents").unwrap_or(false) { return Ok(()) }
+  match db.has_schema("table", "connect_route_intents") {
+    Ok(true) => return Ok(())
+    Ok(false) => ()
+    Err(e) => return Err("cannot check the connect route intents' table: " + e.message)
+  }
   match db.exec(ROUTE_INTENTS_DDL) {
     Ok(_) => Ok(())
     Err(e) => Err("cannot make the connect route intents' table: " + e.message)

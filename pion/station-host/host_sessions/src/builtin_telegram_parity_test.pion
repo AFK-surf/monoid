@@ -1,8 +1,8 @@
 // P2-3a-3 parity & state-transition verification tests for the embedded built-in Telegram bridge.
-// Plugin mode is default-on (`!= Some("0")`); `STILLFAIL_TELEGRAM_PLUGIN=0` rolls back to native.
+// Plugin mode is opt-in (`STILLFAIL_TELEGRAM_PLUGIN=1`/`true`/`TRUE`); default runs native.
 // Covers every row of the state transition table in `builtin_telegram.pion` using virtual clocks
 // and deterministic mock channels (zero long sleeps):
-// 1. Default-on (unset or `=1`) + embedded Wasm SHA-256 verification + `STILLFAIL_TELEGRAM_PLUGIN=0` rollback
+// 1. Default-off (unset/empty/0/false) + opt-in (`=1`/`true`/`TRUE`) + embedded Wasm SHA-256 verification
 // 2. Startup failure stepped backoff recovery (`2s -> 5s -> 15s -> 30s -> 60s`) + immediate stop wake
 // 3. Real `run_builtin_telegram_driver_once` restart after uncancelled exit allocates fresh `ConnectInbox`
 //    (attempt 2 connects, receives inbound message, and outbound `builtin_tg_post` succeeds on new inbox)
@@ -25,26 +25,38 @@ fn tgp_ck(cond : Bool, msg : String) -> Unit {
   if !cond { panic("tg-parity: " + msg) }
 }
 
-test "builtin telegram parity: default on, embedded wasm, off only when 0" (w : World) {
+test "builtin telegram parity: default off (opt-in), embedded wasm, on only for 1/true/TRUE" (w : World) {
   station_sys::set_world(w)
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN_WASM".as_cstr()) }
-  tgp_ck(host_connects::telegram_plugin_enabled(), "enabled by default when env unset")
-  tgp_ck(host_connects::telegram_plugin_active(w), "embedded wasm active by default when env unset")
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
-  tgp_ck(host_connects::telegram_plugin_enabled(), "enabled when STILLFAIL_TELEGRAM_PLUGIN=1")
-  tgp_ck(host_connects::telegram_plugin_active(w), "embedded wasm activates plugin mode without external file")
-  match load_builtin_telegram_wasm() {
-    Ok(b) => tgp_ck(
-      b.length() > 8 && crypto::sha256_hex(b) == host_connects::BUILTIN_TG_WASM_SHA256,
-      "embedded wasm sha256 matches pinned constant",
-    )
-    Err(e) => panic("embedded wasm load failed: " + e)
-  }
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "0".as_cstr(), 1) }
-  tgp_ck(!host_connects::telegram_plugin_enabled(), "STILLFAIL_TELEGRAM_PLUGIN=0 disables plugin mode")
-  tgp_ck(!host_connects::telegram_plugin_active(w), "STILLFAIL_TELEGRAM_PLUGIN=0 deactivates plugin mode")
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
+  with_builtin_tg_test_lock(fn() -> Unit {
+    let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
+    let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN_WASM".as_cstr()) }
+    tgp_ck(!host_connects::telegram_plugin_enabled(), "disabled by default when env unset")
+    tgp_ck(!host_connects::telegram_plugin_active(w), "inactive by default when env unset")
+    let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "".as_cstr(), 1) }
+    tgp_ck(!host_connects::telegram_plugin_enabled(), "disabled when STILLFAIL_TELEGRAM_PLUGIN empty")
+    let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "0".as_cstr(), 1) }
+    tgp_ck(!host_connects::telegram_plugin_enabled(), "STILLFAIL_TELEGRAM_PLUGIN=0 disables plugin mode")
+    tgp_ck(!host_connects::telegram_plugin_active(w), "STILLFAIL_TELEGRAM_PLUGIN=0 deactivates plugin mode")
+    let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "false".as_cstr(), 1) }
+    tgp_ck(!host_connects::telegram_plugin_enabled(), "STILLFAIL_TELEGRAM_PLUGIN=false disables plugin mode")
+    let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "custom".as_cstr(), 1) }
+    tgp_ck(!host_connects::telegram_plugin_enabled(), "STILLFAIL_TELEGRAM_PLUGIN=custom disables plugin mode")
+    let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "true".as_cstr(), 1) }
+    tgp_ck(host_connects::telegram_plugin_enabled(), "enabled when STILLFAIL_TELEGRAM_PLUGIN=true")
+    let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "TRUE".as_cstr(), 1) }
+    tgp_ck(host_connects::telegram_plugin_enabled(), "enabled when STILLFAIL_TELEGRAM_PLUGIN=TRUE")
+    let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
+    tgp_ck(host_connects::telegram_plugin_enabled(), "enabled when STILLFAIL_TELEGRAM_PLUGIN=1")
+    tgp_ck(host_connects::telegram_plugin_active(w), "embedded wasm activates plugin mode without external file")
+    match load_builtin_telegram_wasm() {
+      Ok(b) => tgp_ck(
+        b.length() > 8 && crypto::sha256_hex(b) == host_connects::BUILTIN_TG_WASM_SHA256,
+        "embedded wasm sha256 matches pinned constant",
+      )
+      Err(e) => panic("embedded wasm load failed: " + e)
+    }
+    let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
+  })
 }
 
 test "builtin telegram parity: restart backoff ladder, connected reset, fatal exit, cancel wake" {
@@ -123,222 +135,226 @@ test "builtin telegram parity: restart backoff ladder, connected reset, fatal ex
 
 test "builtin telegram parity: real driver restart allocates fresh inbox for inbound and outbound" (w : World) {
   station_sys::set_world(w)
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
-  let d = tgdiff_mkdata("real-restart", ["9001"], cid="tg-rst")
-  let wasm = match load_builtin_telegram_wasm() { Ok(b) => b.to_imm(); Err(e) => panic(e) }
-  let tools = host_plugins::PluginTools::new(d, host_plugins::SyncBox::new())
-  let lfd = tcp_listen(w, "127.0.0.1", 0)
-  tgp_ck(lfd >= 0, "restart mock listen")
-  let port = tcp_local_port(w, lfd)
-  let _ = unsafe {
-    setenv(
-      "STILLFAIL_TELEGRAM_API_URL".as_cstr(),
-      ("http://127.0.0.1:" + port.to_string()).as_cstr(),
-      1,
-    )
-  }
-  let srv_stop = host_runtime::CancelToken::new()
-  let run_stop = host_runtime::CancelToken::new()
-  let attempt = AtomicInt::new(0)
-  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(16)
-  let run = mk_test_tg_run(901L, "tg-rst", d + "/m", stop=run_stop)
-  let u1 = tgdiff_msg_update(101L, 11L, 9001L, "private", 9001L, "before restart")
-  let u2 = tgdiff_msg_update(102L, 12L, 9001L, "private", 9001L, "after restart")
-  let sent_after = AtomicInt::new(0)
-  let sup_done : Channel[Bool] = Channel::new(1)
-  let wait_seen : Mutex[Array[Int64]] = Mutex::new([])
-  let got_u1 : Channel[Bool] = Channel::new(1)
-  let got_u2 : Channel[Bool] = Channel::new(1)
-  let trigger_exit1 : Channel[Bool] = Channel::new(1)
-  BUILTIN_TG_REGISTRY.runs.with_lock(fn(m) { m.set("tg-rst", run) })
-  scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit {
-      while !host_runtime::cancelled(srv_stop) {
-        let cfd = tcp_accept(w, lfd)
-        if cfd < 0 { break }
-        if host_runtime::cancelled(srv_stop) { tcp_close(w, cfd); break }
-        let (_, path, body) = tgdiff_read_http(w, cfd)
-        if path.ends_with("/getMe") {
-          tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":{\"id\":" + TGDIFF_BOT_ID + ",\"is_bot\":true,\"username\":\"" + TGDIFF_BOT_UN + "\"}}")
-        } else if path.ends_with("/getUpdates") {
-          let req_off = tgdiff_offset_of(body)
-          if req_off <= 101L {
-            tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[" + u1 + "]}")
-          } else if req_off <= 102L && attempt.load() >= 2 {
-            tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[" + u2 + "]}")
-          } else {
-            tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[]}")
-          }
-        } else if path.ends_with("/sendMessage") {
-          let _ = sent_after.fetch_add(1)
-          tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":{\"message_id\":777}}")
-        } else {
-          tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":true}")
-        }
-        tcp_close(w, cfd)
-      }
-    })
-    spawn(s, fn() -> Unit {
-      let mut saw1 = false
-      let mut saw2 = false
-      while !host_runtime::cancelled(srv_stop) {
-        match inbound.recv_timeout(100L) {
-          Ok(Some(ev)) => {
-            match ev.ack { Some(a) => { let _ = a.send(host_connects::InboundAck::Taken) }; None => () }
-            if ev.text == "before restart" && !saw1 { saw1 = true; let _ = got_u1.send(true) }
-            if ev.text == "after restart" && !saw2 { saw2 = true; let _ = got_u2.send(true) }
-          }
-          Ok(None) => break
-          Err(_) => ()
-        }
-      }
-    })
-    let closer_armed : Channel[host_plugins::ConnectInbox] = Channel::new(1)
-    spawn(s, fn() -> Unit {
-      if let Some(inb1) = closer_armed.recv_timeout(5000L).unwrap_or(None) {
-        if got_u1.recv_timeout(5000L) == Ok(Some(true)) {
-          let _ = trigger_exit1.send(true)
-          inb1.close()
-        }
-      }
-    })
-    spawn(s, fn() -> Unit {
-      let cfg_sup = tgdiff_load_cfg(d, cid="tg-rst")
-      let gstop = host_runtime::CancelToken::new()
-      run_builtin_connect_supervisor(
-        run,
-        gstop,
-        fn() { false },
-        host_plugins::ConnectInbox::new,
-        fn(fresh) -> BuiltinDriverExit {
-          let n = attempt.fetch_add(1)
-          if n == 0 {
-            let _ = closer_armed.send(fresh)
-          }
-          let exit = run_builtin_telegram_driver_once(
-            w, d, cfg_sup, tools, wasm.to_bytes(), None, None, inbound, fresh, run.stop, run.media_dir,
-            connected_flag=Some(run.connected),
-          )
-          match exit { TgDriverExit::Retryable => BuiltinDriverExit::Retryable; _ => BuiltinDriverExit::Stopped }
-        },
-        fn(ms : Int64) -> Unit { wait_seen.with_lock(fn(xs) { xs.push(ms) }) },
-        d,
+  with_builtin_tg_test_lock(fn() -> Unit {
+    let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
+    let d = tgdiff_mkdata("real-restart", ["9001"], cid="tg-rst")
+    let wasm = match load_builtin_telegram_wasm() { Ok(b) => b.to_imm(); Err(e) => panic(e) }
+    let tools = host_plugins::PluginTools::new(d, host_plugins::SyncBox::new())
+    let lfd = tcp_listen(w, "127.0.0.1", 0)
+    tgp_ck(lfd >= 0, "restart mock listen")
+    let port = tcp_local_port(w, lfd)
+    let _ = unsafe {
+      setenv(
+        "STILLFAIL_TELEGRAM_API_URL".as_cstr(),
+        ("http://127.0.0.1:" + port.to_string()).as_cstr(),
+        1,
       )
-      builtin_tg_finish_run(run)
-      let _ = sup_done.send(true)
+    }
+    let srv_stop = host_runtime::CancelToken::new()
+    let run_stop = host_runtime::CancelToken::new()
+    let attempt = AtomicInt::new(0)
+    let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(16)
+    let run = mk_test_tg_run(901L, "tg-rst", d + "/m", stop=run_stop)
+    let u1 = tgdiff_msg_update(101L, 11L, 9001L, "private", 9001L, "before restart")
+    let u2 = tgdiff_msg_update(102L, 12L, 9001L, "private", 9001L, "after restart")
+    let sent_after = AtomicInt::new(0)
+    let sup_done : Channel[Bool] = Channel::new(1)
+    let wait_seen : Mutex[Array[Int64]] = Mutex::new([])
+    let got_u1 : Channel[Bool] = Channel::new(1)
+    let got_u2 : Channel[Bool] = Channel::new(1)
+    let trigger_exit1 : Channel[Bool] = Channel::new(1)
+    BUILTIN_TG_REGISTRY.runs.with_lock(fn(m) { m.set("tg-rst", run) })
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        while !host_runtime::cancelled(srv_stop) {
+          let cfd = tcp_accept(w, lfd)
+          if cfd < 0 { break }
+          if host_runtime::cancelled(srv_stop) { tcp_close(w, cfd); break }
+          let (_, path, body) = tgdiff_read_http(w, cfd)
+          if path.ends_with("/getMe") {
+            tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":{\"id\":" + TGDIFF_BOT_ID + ",\"is_bot\":true,\"username\":\"" + TGDIFF_BOT_UN + "\"}}")
+          } else if path.ends_with("/getUpdates") {
+            let req_off = tgdiff_offset_of(body)
+            if req_off <= 101L {
+              tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[" + u1 + "]}")
+            } else if req_off <= 102L && attempt.load() >= 2 {
+              tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[" + u2 + "]}")
+            } else {
+              tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[]}")
+            }
+          } else if path.ends_with("/sendMessage") {
+            let _ = sent_after.fetch_add(1)
+            tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":{\"message_id\":777}}")
+          } else {
+            tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":true}")
+          }
+          tcp_close(w, cfd)
+        }
+      })
+      spawn(s, fn() -> Unit {
+        let mut saw1 = false
+        let mut saw2 = false
+        while !host_runtime::cancelled(srv_stop) {
+          match inbound.recv_timeout(100L) {
+            Ok(Some(ev)) => {
+              match ev.ack { Some(a) => { let _ = a.send(host_connects::InboundAck::Taken) }; None => () }
+              if ev.text == "before restart" && !saw1 { saw1 = true; let _ = got_u1.send(true) }
+              if ev.text == "after restart" && !saw2 { saw2 = true; let _ = got_u2.send(true) }
+            }
+            Ok(None) => break
+            Err(_) => ()
+          }
+        }
+      })
+      let closer_armed : Channel[host_plugins::ConnectInbox] = Channel::new(1)
+      spawn(s, fn() -> Unit {
+        if let Some(inb1) = closer_armed.recv_timeout(5000L).unwrap_or(None) {
+          if got_u1.recv_timeout(5000L) == Ok(Some(true)) {
+            let _ = trigger_exit1.send(true)
+            inb1.close()
+          }
+        }
+      })
+      spawn(s, fn() -> Unit {
+        let cfg_sup = tgdiff_load_cfg(d, cid="tg-rst")
+        let gstop = host_runtime::CancelToken::new()
+        run_builtin_connect_supervisor(
+          run,
+          gstop,
+          fn() { false },
+          host_plugins::ConnectInbox::new,
+          fn(fresh) -> BuiltinDriverExit {
+            let n = attempt.fetch_add(1)
+            if n == 0 {
+              let _ = closer_armed.send(fresh)
+            }
+            let exit = run_builtin_telegram_driver_once(
+              w, d, cfg_sup, tools, wasm.to_bytes(), None, None, inbound, fresh, run.stop, run.media_dir,
+              connected_flag=Some(run.connected),
+            )
+            match exit { TgDriverExit::Retryable => BuiltinDriverExit::Retryable; _ => BuiltinDriverExit::Stopped }
+          },
+          fn(ms : Int64) -> Unit { wait_seen.with_lock(fn(xs) { xs.push(ms) }) },
+          d,
+        )
+        builtin_tg_finish_run(run)
+        let _ = sup_done.send(true)
+      })
+      tgp_ck(trigger_exit1.recv_timeout(8000L) == Ok(Some(true)), "attempt 1 delivered u1 and closed inbox")
+      tgp_ck(got_u2.recv_timeout(8000L) == Ok(Some(true)), "attempt 2 restarted with fresh inbox and delivered u2")
+      let out_pair = match builtin_tg_run_for_outbound("tg-rst") { Some(p) => p; None => panic("restarted run missing active inbox") }
+      let post_res = builtin_tg_post(out_pair.0, out_pair.1, run_stop, "tg_9001", "tg_9001", "", "post on restarted inbox", None, [])
+      tgp_ck(post_res is Ok("777") && sent_after.load() == 1, "outbound post_v2 succeeded on restarted fresh inbox")
+      host_runtime::cancel(run_stop)
+      run.nudge_inbox()
+      tgp_ck(sup_done.recv_timeout(5000L) == Ok(Some(true)), "supervisor exited cleanly on stop")
+      tgp_ck(builtin_tg_run_for_outbound("tg-rst").is_none(), "outbound returns None after exit")
+      host_runtime::cancel(srv_stop)
+      let wfd = tcp_connect(w, "127.0.0.1", port)
+      if wfd >= 0 { tcp_close(w, wfd) }
     })
-    tgp_ck(trigger_exit1.recv_timeout(8000L) == Ok(Some(true)), "attempt 1 delivered u1 and closed inbox")
-    tgp_ck(got_u2.recv_timeout(8000L) == Ok(Some(true)), "attempt 2 restarted with fresh inbox and delivered u2")
-    let out_pair = match builtin_tg_run_for_outbound("tg-rst") { Some(p) => p; None => panic("restarted run missing active inbox") }
-    let post_res = builtin_tg_post(out_pair.0, out_pair.1, run_stop, "tg_9001", "tg_9001", "", "post on restarted inbox", None, [])
-    tgp_ck(post_res is Ok("777") && sent_after.load() == 1, "outbound post_v2 succeeded on restarted fresh inbox")
-    host_runtime::cancel(run_stop)
-    run.nudge_inbox()
-    tgp_ck(sup_done.recv_timeout(5000L) == Ok(Some(true)), "supervisor exited cleanly on stop")
-    tgp_ck(builtin_tg_run_for_outbound("tg-rst").is_none(), "outbound returns None after exit")
-    host_runtime::cancel(srv_stop)
-    let wfd = tcp_connect(w, "127.0.0.1", port)
-    if wfd >= 0 { tcp_close(w, wfd) }
+    let waits = wait_seen.with_lock(fn(xs) { xs.copy() })
+    tgp_ck(attempt.load() == 2 && waits == [1000L], "real driver retried once with 1s backoff after uncancelled exit")
+    tcp_close(w, lfd)
+    let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
+    let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
   })
-  let waits = wait_seen.with_lock(fn(xs) { xs.copy() })
-  tgp_ck(attempt.load() == 2 && waits == [1000L], "real driver retried once with 1s backoff after uncancelled exit")
-  tcp_close(w, lfd)
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
 }
 
 test "builtin telegram parity: 409 conflict stops inbound while outbound sendMessage stays live" (w : World) {
   station_sys::set_world(w)
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
-  let d = tgdiff_mkdata("conflict-409", ["9001"], cid="tg-409")
-  let cfg = tgdiff_load_cfg(d, cid="tg-409")
-  let lfd = tcp_listen(w, "127.0.0.1", 0)
-  tgp_ck(lfd >= 0, "409 mock listen")
-  let port = tcp_local_port(w, lfd)
-  let _ = unsafe {
-    setenv(
-      "STILLFAIL_TELEGRAM_API_URL".as_cstr(),
-      ("http://127.0.0.1:" + port.to_string()).as_cstr(),
-      1,
-    )
-  }
-  let srv_stop = host_runtime::CancelToken::new()
-  let sent_msgs = AtomicInt::new(0)
-  scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit {
-      while !host_runtime::cancelled(srv_stop) {
-        let cfd = tcp_accept(w, lfd)
-        if cfd < 0 { break }
-        if host_runtime::cancelled(srv_stop) { tcp_close(w, cfd); break }
-        let (_, path, _) = tgdiff_read_http(w, cfd)
-        if path.ends_with("/sendMessage") {
-          let _ = sent_msgs.fetch_add(1)
-          tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":{\"message_id\":888}}")
-        } else {
-          tgdiff_reply(w, cfd, 409, "{\"ok\":false,\"description\":\"Conflict\"}")
-        }
-        tcp_close(w, cfd)
-      }
-    })
-    let flags = BuiltinTgFlags::new(801L)
-    let conflict_flag = flags.conflict_stopped
-    let auth_flag = AtomicInt::new(0)
-    let inb = host_plugins::ConnectInbox::new()
-    let run = mk_test_tg_run(801L, "tg-409", d + "/m", inbox=Some(inb))
-    BUILTIN_TG_REGISTRY.runs.with_lock(fn(m) { m.set("tg-409", run) })
-    BUILTIN_TG_FLAGS.with_lock(fn(m) { m.set("tg-409", flags) })
-    let ev = host_plugins::ConnectEvent::{
-      plugin: BUILTIN_TG_PLUGIN_ID,
-      instance_id: "tg-409",
-      ws: TGDIFF_WS,
-      event_type: "status",
-      author: "",
-      payload: proto::obj([
-        ("type", proto::js("status")),
-        ("state", proto::js("stopped_conflict")),
-        ("detail", proto::js("Conflict: terminated by other getUpdates")),
-      ]),
-      ts: "1",
+  with_builtin_tg_test_lock(fn() -> Unit {
+    let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
+    let d = tgdiff_mkdata("conflict-409", ["9001"], cid="tg-409")
+    let cfg = tgdiff_load_cfg(d, cid="tg-409")
+    let lfd = tcp_listen(w, "127.0.0.1", 0)
+    tgp_ck(lfd >= 0, "409 mock listen")
+    let port = tcp_local_port(w, lfd)
+    let _ = unsafe {
+      setenv(
+        "STILLFAIL_TELEGRAM_API_URL".as_cstr(),
+        ("http://127.0.0.1:" + port.to_string()).as_cstr(),
+        1,
+      )
     }
-    let res = builtin_tg_handle_event(
-      w,
-      d,
-      cfg,
-      None,
-      None,
-      inb,
-      Channel::new(4),
-      BuiltinTgPairState::new(),
-      run.stop,
-      ev,
-      conflict_flag=Some(conflict_flag),
-      auth_flag=Some(auth_flag),
-    )
-    tgp_ck(res.is_ok(), "stopped_conflict handled cleanly")
-    tgp_ck(conflict_flag.load() == 1 && auth_flag.load() == 1, "conflict and auth flags set (no 409 retry loop)")
-    tgp_ck(builtin_tg_run_for_outbound("tg-409").is_none(), "outbound skips halted plugin driver on 409")
-    let out_res = telegram_peer_post_typed(
-      w,
-      d,
-      "tg-409",
-      host_runtime::CancelToken::new(),
-      "tg_9001",
-      "tg_9001",
-      "",
-      "still works during 409",
-      [],
-      None,
-    )
-    tgp_ck(out_res is Ok("888") && sent_msgs.load() == 1, "outbound sendMessage succeeded via native fallthrough")
-    BUILTIN_TG_FLAGS.with_lock(fn(m) { let _ = m.remove("tg-409") })
-    BUILTIN_TG_REGISTRY.runs.with_lock(fn(m) { let _ = m.remove("tg-409") })
-    host_runtime::cancel(srv_stop)
-    let wfd = tcp_connect(w, "127.0.0.1", port)
-    if wfd >= 0 { tcp_close(w, wfd) }
+    let srv_stop = host_runtime::CancelToken::new()
+    let sent_msgs = AtomicInt::new(0)
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        while !host_runtime::cancelled(srv_stop) {
+          let cfd = tcp_accept(w, lfd)
+          if cfd < 0 { break }
+          if host_runtime::cancelled(srv_stop) { tcp_close(w, cfd); break }
+          let (_, path, _) = tgdiff_read_http(w, cfd)
+          if path.ends_with("/sendMessage") {
+            let _ = sent_msgs.fetch_add(1)
+            tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":{\"message_id\":888}}")
+          } else {
+            tgdiff_reply(w, cfd, 409, "{\"ok\":false,\"description\":\"Conflict\"}")
+          }
+          tcp_close(w, cfd)
+        }
+      })
+      let flags = BuiltinTgFlags::new(801L)
+      let conflict_flag = flags.conflict_stopped
+      let auth_flag = AtomicInt::new(0)
+      let inb = host_plugins::ConnectInbox::new()
+      let run = mk_test_tg_run(801L, "tg-409", d + "/m", inbox=Some(inb))
+      BUILTIN_TG_REGISTRY.runs.with_lock(fn(m) { m.set("tg-409", run) })
+      BUILTIN_TG_FLAGS.with_lock(fn(m) { m.set("tg-409", flags) })
+      let ev = host_plugins::ConnectEvent::{
+        plugin: BUILTIN_TG_PLUGIN_ID,
+        instance_id: "tg-409",
+        ws: TGDIFF_WS,
+        event_type: "status",
+        author: "",
+        payload: proto::obj([
+          ("type", proto::js("status")),
+          ("state", proto::js("stopped_conflict")),
+          ("detail", proto::js("Conflict: terminated by other getUpdates")),
+        ]),
+        ts: "1",
+      }
+      let res = builtin_tg_handle_event(
+        w,
+        d,
+        cfg,
+        None,
+        None,
+        inb,
+        Channel::new(4),
+        BuiltinTgPairState::new(),
+        run.stop,
+        ev,
+        conflict_flag=Some(conflict_flag),
+        auth_flag=Some(auth_flag),
+      )
+      tgp_ck(res.is_ok(), "stopped_conflict handled cleanly")
+      tgp_ck(conflict_flag.load() == 1 && auth_flag.load() == 1, "conflict and auth flags set (no 409 retry loop)")
+      tgp_ck(builtin_tg_run_for_outbound("tg-409").is_none(), "outbound skips halted plugin driver on 409")
+      let out_res = telegram_peer_post_typed(
+        w,
+        d,
+        "tg-409",
+        host_runtime::CancelToken::new(),
+        "tg_9001",
+        "tg_9001",
+        "",
+        "still works during 409",
+        [],
+        None,
+      )
+      tgp_ck(out_res is Ok("888") && sent_msgs.load() == 1, "outbound sendMessage succeeded via native fallthrough")
+      BUILTIN_TG_FLAGS.with_lock(fn(m) { let _ = m.remove("tg-409") })
+      BUILTIN_TG_REGISTRY.runs.with_lock(fn(m) { let _ = m.remove("tg-409") })
+      host_runtime::cancel(srv_stop)
+      let wfd = tcp_connect(w, "127.0.0.1", port)
+      if wfd >= 0 { tcp_close(w, wfd) }
+    })
+    tcp_close(w, lfd)
+    let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
+    let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
   })
-  tcp_close(w, lfd)
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
 }
 
 test "builtin telegram parity: reply quote, names/titles, handle clear, and passed callback" (w : World) {
@@ -434,181 +450,187 @@ test "builtin telegram parity: reply quote, names/titles, handle clear, and pass
 
 test "builtin telegram parity: ConnectsDoor::done queues reconnect on token PUT only" (w : World) {
   station_sys::set_world(w)
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
-  let d = tgdiff_mkdata("door-rc", ["9001"], cid="tg-door")
-  let db = match sql_db::Db::create(d + "/stillfail.db") { Ok(v) => v; Err(e) => panic("open db: " + e.message) }
-  let owner = wt_test_owner(d)
-  let door = ConnectsDoor::new(d, host_runtime::CancelToken::new(), owner.box, WaitPool::new(1, 1), None, owner.group_bridge)
-  let viewer = host_mesh::Viewer::{
-    managed_by_org: false,
-    org_mode: "",
-    no_download: false,
-    sub: "u1",
-    email: "owner@example.com",
-    name: "Owner",
-    role: "owner",
-    workspace: TGDIFF_WS,
-    device: "d1",
-    home: true,
-    lock_base: None,
-    lock_proof: None,
-  }
-  let tok_call = ConnectsCall::{
-    method: "PUT",
-    path: "/telegram/connects/tg-door/token",
-    query: "",
-    body: "{}",
-    viewer,
-    lang: "en",
-    local: true,
-    hub_enable: "",
-    decision_models: "",
-    idempotency_key: "",
-  }
-  let del_call = ConnectsCall::{ ..tok_call, method: "DELETE", path: "/connects/tg-door-del" }
-  let p1 : Channel[host_http::Reply] = Channel::new(1)
-  let p2 : Channel[host_http::Reply] = Channel::new(1)
-  door.asks.set(1L, (ConnectsAsker::ByStation(host_http::Pending::waiting(p1)), tok_call, false))
-  door.asks.set(2L, (ConnectsAsker::ByStation(host_http::Pending::waiting(p2)), del_call, false))
-  let reload_q = host_connects::ConnectsCtlQueue::new()
-  let _ = BUILTIN_TG_REGISTRY.reconnects.with_lock(fn(xs) { xs.clear() })
-  scope(w, fn(s : Scope) -> Unit {
-    let eng = r2_test_engine(d, owner.events)
-    let ov = fn(_v : Option[host_mesh::Viewer]) -> OverviewBuild { OverviewBuild::NotReady }
-    let pend = PendingOverviews::new()
-    let _ = door.done(w, s, eng, db, owner, ConnectsDone::{ token: 1L, status: 200, body: "{}", overview: "", changed: false, reconnect: "", clear_binding: "" }, ov, reload_q, fn() {}, pend)
-    let queued_after_tok = BUILTIN_TG_REGISTRY.reconnects.with_lock(fn(xs) { xs.copy() })
-    tgp_ck(queued_after_tok.contains("tg-door"), "ConnectsDoor::done queued reconnect for token PUT")
+  with_builtin_tg_test_lock(fn() -> Unit {
+    let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
+    let d = tgdiff_mkdata("door-rc", ["9001"], cid="tg-door")
+    let db = match sql_db::Db::create(d + "/stillfail.db") { Ok(v) => v; Err(e) => panic("open db: " + e.message) }
+    let owner = wt_test_owner(d)
+    let door = ConnectsDoor::new(d, host_runtime::CancelToken::new(), owner.box, WaitPool::new(1, 1), None, owner.group_bridge)
+    let viewer = host_mesh::Viewer::{
+      managed_by_org: false,
+      org_mode: "",
+      no_download: false,
+      sub: "u1",
+      email: "owner@example.com",
+      name: "Owner",
+      role: "owner",
+      workspace: TGDIFF_WS,
+      device: "d1",
+      home: true,
+      lock_base: None,
+      lock_proof: None,
+    }
+    let tok_call = ConnectsCall::{
+      method: "PUT",
+      path: "/telegram/connects/tg-door/token",
+      query: "",
+      body: "{}",
+      viewer,
+      lang: "en",
+      local: true,
+      hub_enable: "",
+      decision_models: "",
+      idempotency_key: "",
+    }
+    let del_call = ConnectsCall::{ ..tok_call, method: "DELETE", path: "/connects/tg-door-del" }
+    let p1 : Channel[host_http::Reply] = Channel::new(1)
+    let p2 : Channel[host_http::Reply] = Channel::new(1)
+    door.asks.set(1L, (ConnectsAsker::ByStation(host_http::Pending::waiting(p1)), tok_call, false))
+    door.asks.set(2L, (ConnectsAsker::ByStation(host_http::Pending::waiting(p2)), del_call, false))
+    let reload_q = host_connects::ConnectsCtlQueue::new()
     let _ = BUILTIN_TG_REGISTRY.reconnects.with_lock(fn(xs) { xs.clear() })
-    let _ = door.done(w, s, eng, db, owner, ConnectsDone::{ token: 2L, status: 200, body: "{}", overview: "", changed: false, reconnect: "", clear_binding: "" }, ov, reload_q, fn() {}, pend)
-    let queued_after_del = BUILTIN_TG_REGISTRY.reconnects.with_lock(fn(xs) { xs.copy() })
-    tgp_ck(!queued_after_del.contains("tg-door-del"), "ConnectsDoor::done did not queue reconnect for DELETE")
-    eng.close()
+    scope(w, fn(s : Scope) -> Unit {
+      let eng = r2_test_engine(d, owner.events)
+      let ov = fn(_v : Option[host_mesh::Viewer]) -> OverviewBuild { OverviewBuild::NotReady }
+      let pend = PendingOverviews::new()
+      let _ = door.done(w, s, eng, db, owner, ConnectsDone::{ token: 1L, status: 200, body: "{}", overview: "", changed: false, reconnect: "", clear_binding: "" }, ov, reload_q, fn() {}, pend)
+      let queued_after_tok = BUILTIN_TG_REGISTRY.reconnects.with_lock(fn(xs) { xs.copy() })
+      tgp_ck(queued_after_tok.contains("tg-door"), "ConnectsDoor::done queued reconnect for token PUT")
+      let _ = BUILTIN_TG_REGISTRY.reconnects.with_lock(fn(xs) { xs.clear() })
+      let _ = door.done(w, s, eng, db, owner, ConnectsDone::{ token: 2L, status: 200, body: "{}", overview: "", changed: false, reconnect: "", clear_binding: "" }, ov, reload_q, fn() {}, pend)
+      let queued_after_del = BUILTIN_TG_REGISTRY.reconnects.with_lock(fn(xs) { xs.copy() })
+      tgp_ck(!queued_after_del.contains("tg-door-del"), "ConnectsDoor::done did not queue reconnect for DELETE")
+      eng.close()
+    })
+    db.close()
+    let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
   })
-  db.close()
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
 }
 
 test "builtin telegram parity: delete drains driver before media delete; move-pause and spool preserve media" (w : World) {
   station_sys::set_world(w)
-  let d = tgdiff_mkdata("media-clean", ["9001"], cid="tg-mc")
-  let mdir = plugin_media_dir_for(d, TGDIFF_WS, BUILTIN_TG_PLUGIN_ID, "tg-mc")
-  tgp_ck(station_sys::mkdir_p(mdir), "mkdir mdir")
-  tgp_ck(station_sys::write_file_atomic(mdir + "/sample.bin", "hello".to_bytes(), mode=384), "write sample")
+  with_builtin_tg_test_lock(fn() -> Unit {
+    let d = tgdiff_mkdata("media-clean", ["9001"], cid="tg-mc")
+    let mdir = plugin_media_dir_for(d, TGDIFF_WS, BUILTIN_TG_PLUGIN_ID, "tg-mc")
+    tgp_ck(station_sys::mkdir_p(mdir), "mkdir mdir")
+    tgp_ck(station_sys::write_file_atomic(mdir + "/sample.bin", "hello".to_bytes(), mode=384), "write sample")
 
-  // Move-pause active -> MUST preserve media dir.
-  let op = "move-op-tg-mc"
-  let _ = plugin_move_pause_register_sync(op, ["tg-mc"].to_imm())
-  cleanup_builtin_telegram_media(d, TGDIFF_WS, "tg-mc")
-  tgp_ck(station_sys::lstat_raw(mdir + "/sample.bin").is_some(), "move-pause preserves media dir")
-  let _ = plugin_move_pause_release_op(op)
+    // Move-pause active -> MUST preserve media dir.
+    let op = "move-op-tg-mc"
+    let _ = plugin_move_pause_register_sync(op, ["tg-mc"].to_imm())
+    cleanup_builtin_telegram_media(d, TGDIFF_WS, "tg-mc")
+    tgp_ck(station_sys::lstat_raw(mdir + "/sample.bin").is_some(), "move-pause preserves media dir")
+    let _ = plugin_move_pause_release_op(op)
 
-  // Non-empty inbound spool -> MUST preserve media dir (#18985 invariant).
-  let sp = plugin_inbound_spool_path(d, TGDIFF_WS, "tg-mc")
-  tgp_ck(station_sys::mkdir_p(spool_dir(d)), "mkdir spool dir")
-  tgp_ck(station_sys::write_file_atomic(sp, "{\"v\":1,\"lanes\":[{\"k\":\"a\",\"items\":[{}]}]}".to_bytes(), mode=384), "write non-empty spool")
-  cleanup_builtin_telegram_media(d, TGDIFF_WS, "tg-mc")
-  tgp_ck(station_sys::lstat_raw(mdir + "/sample.bin").is_some(), "non-empty spool preserves media dir")
+    // Non-empty inbound spool -> MUST preserve media dir (#18985 invariant).
+    let sp = plugin_inbound_spool_path(d, TGDIFF_WS, "tg-mc")
+    tgp_ck(station_sys::mkdir_p(spool_dir(d)), "mkdir spool dir")
+    tgp_ck(station_sys::write_file_atomic(sp, "{\"v\":1,\"lanes\":[{\"k\":\"a\",\"items\":[{}]}]}".to_bytes(), mode=384), "write non-empty spool")
+    cleanup_builtin_telegram_media(d, TGDIFF_WS, "tg-mc")
+    tgp_ck(station_sys::lstat_raw(mdir + "/sample.bin").is_some(), "non-empty spool preserves media dir")
 
-  // Permanent delete waits for running driver to drain before deleting media dir (P2-8).
-  plugin_inbound_spool_remove(d, TGDIFF_WS, "tg-mc")
-  let d_run = mk_test_tg_run(850L, "tg-mc", mdir, inbox=Some(host_plugins::ConnectInbox::new()))
-  BUILTIN_TG_REGISTRY.runs.with_lock(fn(m) { m.set("tg-mc", d_run) })
-  let saw_cancel : Channel[Bool] = Channel::new(1)
-  scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit {
-      let dl = clock_monotonic_us() / 1000L + 3000L
-      let sl : Channel[Bool] = Channel::new(1)
-      while !host_runtime::cancelled(d_run.stop) && clock_monotonic_us() / 1000L < dl {
-        let _ = sl.recv_timeout(10L)
-      }
-      // Still exists while driver has not yet signalled ended.
-      tgp_ck(station_sys::lstat_raw(mdir + "/sample.bin").is_some(), "media dir intact until driver drains")
-      let _ = saw_cancel.send(host_runtime::cancelled(d_run.stop))
-      builtin_tg_finish_run(d_run)
+    // Permanent delete waits for running driver to drain before deleting media dir (P2-8).
+    tgp_ck(plugin_inbound_spool_remove(d, TGDIFF_WS, "tg-mc").is_ok(), "remove spool")
+    let d_run = mk_test_tg_run(850L, "tg-mc", mdir, inbox=Some(host_plugins::ConnectInbox::new()))
+    BUILTIN_TG_REGISTRY.runs.with_lock(fn(m) { m.set("tg-mc", d_run) })
+    let saw_cancel : Channel[Bool] = Channel::new(1)
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let dl = clock_monotonic_us() / 1000L + 3000L
+        let sl : Channel[Bool] = Channel::new(1)
+        while !host_runtime::cancelled(d_run.stop) && clock_monotonic_us() / 1000L < dl {
+          let _ = sl.recv_timeout(10L)
+        }
+        // Still exists while driver has not yet signalled ended.
+        tgp_ck(station_sys::lstat_raw(mdir + "/sample.bin").is_some(), "media dir intact until driver drains")
+        let _ = saw_cancel.send(host_runtime::cancelled(d_run.stop))
+        builtin_tg_finish_run(d_run)
+      })
+      finish_builtin_telegram_delete_cleanup(s, d, TGDIFF_WS, "tg-mc")
     })
-    finish_builtin_telegram_delete_cleanup(s, d, TGDIFF_WS, "tg-mc")
+    tgp_ck(saw_cancel.recv_timeout(1000L) == Ok(Some(true)), "delete cleanup cancelled driver first")
+    tgp_ck(station_sys::lstat_raw(mdir).is_none(), "permanent delete removes media dir after drain")
   })
-  tgp_ck(saw_cancel.recv_timeout(1000L) == Ok(Some(true)), "delete cleanup cancelled driver first")
-  tgp_ck(station_sys::lstat_raw(mdir).is_none(), "permanent delete removes media dir after drain")
 }
 
 test "builtin telegram parity: oversized file (>20MB) passes effect_policy with url=null and holds offset until ack" (w : World) {
   station_sys::set_world(w)
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
-  let d = tgdiff_mkdata("oversize-file", ["9001"], cid="tg-big")
-  let bot_key = host_connects::telegram_state_key(TGDIFF_WS, TGDIFF_BOT_ID, "tg-big")
-  let wasm = match load_builtin_telegram_wasm() { Ok(b) => b.to_imm(); Err(e) => panic(e) }
-  let tools = host_plugins::PluginTools::new(d, host_plugins::SyncBox::new())
-  let lfd = tcp_listen(w, "127.0.0.1", 0)
-  tgp_ck(lfd >= 0, "oversize mock listen")
-  let port = tcp_local_port(w, lfd)
-  let _ = unsafe {
-    setenv(
-      "STILLFAIL_TELEGRAM_API_URL".as_cstr(),
-      ("http://127.0.0.1:" + port.to_string()).as_cstr(),
-      1,
-    )
-  }
-  let srv_stop = host_runtime::CancelToken::new()
-  let drv_stop = host_runtime::CancelToken::new()
-  let inb = host_plugins::ConnectInbox::new()
-  let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
-  let drv_done : Channel[Bool] = Channel::new(1)
-  let off_after_202 : Channel[Bool] = Channel::new(1)
-  let big_upd = "{\"update_id\":201,\"message\":{\"message_id\":51,\"date\":1700000000,\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"chat\":{\"id\":9001,\"type\":\"private\"},\"caption\":\"big doc caption\",\"document\":{\"file_id\":\"FBIG20\",\"file_unique_id\":\"ubig20\",\"file_name\":\"archive.bin\",\"file_size\":20971521}}}"
-  scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit {
-      while !host_runtime::cancelled(srv_stop) {
-        let cfd = tcp_accept(w, lfd)
-        if cfd < 0 { break }
-        if host_runtime::cancelled(srv_stop) { tcp_close(w, cfd); break }
-        let (_, path, body) = tgdiff_read_http(w, cfd)
-        if path.ends_with("/getMe") {
-          tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":{\"id\":" + TGDIFF_BOT_ID + ",\"is_bot\":true,\"username\":\"" + TGDIFF_BOT_UN + "\"}}")
-        } else if path.ends_with("/getUpdates") {
-          let req_off = tgdiff_offset_of(body)
-          if req_off <= 201L {
-            tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[" + big_upd + "]}")
-          } else {
-            let _ = off_after_202.try_send(true)
-            tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[]}")
-          }
-        } else {
-          tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":true}")
-        }
-        tcp_close(w, cfd)
-      }
-    })
-    spawn(s, fn() -> Unit {
-      let cfg_big = tgdiff_load_cfg(d, cid="tg-big")
-      let _ = run_builtin_telegram_driver_once(
-        w, d, cfg_big, tools, wasm.to_bytes(), None, None, inbound, inb, drv_stop, d + "/m",
+  with_builtin_tg_test_lock(fn() -> Unit {
+    let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
+    let d = tgdiff_mkdata("oversize-file", ["9001"], cid="tg-big")
+    let bot_key = host_connects::telegram_state_key(TGDIFF_WS, TGDIFF_BOT_ID, "tg-big")
+    let wasm = match load_builtin_telegram_wasm() { Ok(b) => b.to_imm(); Err(e) => panic(e) }
+    let tools = host_plugins::PluginTools::new(d, host_plugins::SyncBox::new())
+    let lfd = tcp_listen(w, "127.0.0.1", 0)
+    tgp_ck(lfd >= 0, "oversize mock listen")
+    let port = tcp_local_port(w, lfd)
+    let _ = unsafe {
+      setenv(
+        "STILLFAIL_TELEGRAM_API_URL".as_cstr(),
+        ("http://127.0.0.1:" + port.to_string()).as_cstr(),
+        1,
       )
-      let _ = drv_done.send(true)
-    })
-    let ev = match inbound.recv_timeout(8000L) {
-      Ok(Some(e)) => e
-      _ => panic("oversized file event was dropped instead of delivered")
     }
-    tgp_ck(ev.text == "big doc caption", "caption text preserved on oversized file")
-    tgp_ck(ev.files_json.contains("\"size\":20971521") && ev.files_json.contains("\"url\":null"), "oversized file url nulled by host: " + ev.files_json)
-    // Offset MUST still be unset/<=201 before ack is sent.
-    let off_before = host_connects::telegram_state_offset(d, bot_key)
-    tgp_ck(match off_before { None => true; Some(n) => n <= 201L }, "offset held before ack")
-    match ev.ack { Some(a) => { let _ = a.send(host_connects::InboundAck::Taken) }; None => panic("missing ack channel") }
-    tgp_ck(off_after_202.recv_timeout(5000L) == Ok(Some(true)), "offset advanced to 202 after ack")
-    tgp_ck(host_connects::telegram_state_offset(d, bot_key) == Some(202L), "persisted offset is 202 after ack")
-    host_runtime::cancel(drv_stop)
-    inb.nudge()
-    let _ = drv_done.recv_timeout(3000L)
-    host_runtime::cancel(srv_stop)
-    let wfd = tcp_connect(w, "127.0.0.1", port)
-    if wfd >= 0 { tcp_close(w, wfd) }
+    let srv_stop = host_runtime::CancelToken::new()
+    let drv_stop = host_runtime::CancelToken::new()
+    let inb = host_plugins::ConnectInbox::new()
+    let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+    let drv_done : Channel[Bool] = Channel::new(1)
+    let off_after_202 : Channel[Bool] = Channel::new(1)
+    let big_upd = "{\"update_id\":201,\"message\":{\"message_id\":51,\"date\":1700000000,\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"chat\":{\"id\":9001,\"type\":\"private\"},\"caption\":\"big doc caption\",\"document\":{\"file_id\":\"FBIG20\",\"file_unique_id\":\"ubig20\",\"file_name\":\"archive.bin\",\"file_size\":20971521}}}"
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        while !host_runtime::cancelled(srv_stop) {
+          let cfd = tcp_accept(w, lfd)
+          if cfd < 0 { break }
+          if host_runtime::cancelled(srv_stop) { tcp_close(w, cfd); break }
+          let (_, path, body) = tgdiff_read_http(w, cfd)
+          if path.ends_with("/getMe") {
+            tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":{\"id\":" + TGDIFF_BOT_ID + ",\"is_bot\":true,\"username\":\"" + TGDIFF_BOT_UN + "\"}}")
+          } else if path.ends_with("/getUpdates") {
+            let req_off = tgdiff_offset_of(body)
+            if req_off <= 201L {
+              tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[" + big_upd + "]}")
+            } else {
+              let _ = off_after_202.try_send(true)
+              tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[]}")
+            }
+          } else {
+            tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":true}")
+          }
+          tcp_close(w, cfd)
+        }
+      })
+      spawn(s, fn() -> Unit {
+        let cfg_big = tgdiff_load_cfg(d, cid="tg-big")
+        let _ = run_builtin_telegram_driver_once(
+          w, d, cfg_big, tools, wasm.to_bytes(), None, None, inbound, inb, drv_stop, d + "/m",
+        )
+        let _ = drv_done.send(true)
+      })
+      let ev = match inbound.recv_timeout(8000L) {
+        Ok(Some(e)) => e
+        _ => panic("oversized file event was dropped instead of delivered")
+      }
+      tgp_ck(ev.text == "big doc caption", "caption text preserved on oversized file")
+      tgp_ck(ev.files_json.contains("\"size\":20971521") && ev.files_json.contains("\"url\":null"), "oversized file url nulled by host: " + ev.files_json)
+      // Offset MUST still be unset/<=201 before ack is sent.
+      let off_before = host_connects::telegram_state_offset(d, bot_key)
+      tgp_ck(match off_before { None => true; Some(n) => n <= 201L }, "offset held before ack")
+      match ev.ack { Some(a) => { let _ = a.send(host_connects::InboundAck::Taken) }; None => panic("missing ack channel") }
+      tgp_ck(off_after_202.recv_timeout(5000L) == Ok(Some(true)), "offset advanced to 202 after ack")
+      tgp_ck(host_connects::telegram_state_offset(d, bot_key) == Some(202L), "persisted offset is 202 after ack")
+      host_runtime::cancel(drv_stop)
+      inb.nudge()
+      let _ = drv_done.recv_timeout(3000L)
+      host_runtime::cancel(srv_stop)
+      let wfd = tcp_connect(w, "127.0.0.1", port)
+      if wfd >= 0 { tcp_close(w, wfd) }
+    })
+    tcp_close(w, lfd)
+    let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
+    let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
   })
-  tcp_close(w, lfd)
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
 }
 
 test "builtin telegram parity: 429 retry loop continues on progress, enforces caps, and wakes on cancel" (w : World) {
@@ -725,54 +747,289 @@ test "builtin telegram parity: 429 retry loop continues on progress, enforces ca
 
 test "builtin telegram parity: queued reconnect clears halted mark set after request" (w : World) {
   station_sys::set_world(w)
-  let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
-  let d = tgdiff_mkdata("reconn-halt-race", ["9001"], cid="tg-hrace")
-  tgp_ck(station_sys::mkdir_p(d + "/mesh"), "mkdir hrace mesh")
-  tgp_ck(station_sys::write_file_atomic(d + "/mesh/cloud.json", ("{\"origin\":\"https://cloud.test\",\"station\":\"st\",\"workspace\":\"" + TGDIFF_WS + "\",\"workspace_name\":\"Team\",\"name\":\"s0\"}").to_bytes(), mode=384), "write hrace cloud.json")
-  let cfg = tgdiff_load_cfg(d, cid="tg-hrace")
-  let fp = host_connects::connect_worker_fingerprint(d, cfg)
-  let wasm = match load_builtin_telegram_wasm() { Ok(b) => b.to_imm(); Err(e) => panic(e) }
-  let tools = host_plugins::PluginTools::new(d, host_plugins::SyncBox::new())
-  let lfd = tcp_listen(w, "127.0.0.1", 0)
-  tgp_ck(lfd >= 0, "hrace mock listen")
-  let port = tcp_local_port(w, lfd)
-  let _ = unsafe {
-    setenv(
-      "STILLFAIL_TELEGRAM_API_URL".as_cstr(),
-      ("http://127.0.0.1:" + port.to_string()).as_cstr(),
-      1,
-    )
-  }
-  let srv_stop = host_runtime::CancelToken::new()
-  scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit {
-      while !host_runtime::cancelled(srv_stop) {
-        let cfd = tcp_accept(w, lfd)
-        if cfd < 0 { break }
-        if host_runtime::cancelled(srv_stop) { tcp_close(w, cfd); break }
-        let (_, path, _) = tgdiff_read_http(w, cfd)
-        if path.ends_with("/getMe") {
-          tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":{\"id\":" + TGDIFF_BOT_ID + ",\"is_bot\":true,\"username\":\"" + TGDIFF_BOT_UN + "\"}}")
-        } else {
-          tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[]}")
+  with_builtin_tg_test_lock(fn() -> Unit {
+    let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
+    let d = tgdiff_mkdata("reconn-halt-race", ["9001"], cid="tg-hrace")
+    tgp_ck(station_sys::mkdir_p(d + "/mesh"), "mkdir hrace mesh")
+    tgp_ck(station_sys::write_file_atomic(d + "/mesh/cloud.json", ("{\"origin\":\"https://cloud.test\",\"station\":\"st\",\"workspace\":\"" + TGDIFF_WS + "\",\"workspace_name\":\"Team\",\"name\":\"s0\"}").to_bytes(), mode=384), "write hrace cloud.json")
+    let cfg = tgdiff_load_cfg(d, cid="tg-hrace")
+    let fp = host_connects::connect_worker_fingerprint(d, cfg)
+    let wasm = match load_builtin_telegram_wasm() { Ok(b) => b.to_imm(); Err(e) => panic(e) }
+    let tools = host_plugins::PluginTools::new(d, host_plugins::SyncBox::new())
+    let lfd = tcp_listen(w, "127.0.0.1", 0)
+    tgp_ck(lfd >= 0, "hrace mock listen")
+    let port = tcp_local_port(w, lfd)
+    let _ = unsafe {
+      setenv(
+        "STILLFAIL_TELEGRAM_API_URL".as_cstr(),
+        ("http://127.0.0.1:" + port.to_string()).as_cstr(),
+        1,
+      )
+    }
+    let srv_stop = host_runtime::CancelToken::new()
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        while !host_runtime::cancelled(srv_stop) {
+          let cfd = tcp_accept(w, lfd)
+          if cfd < 0 { break }
+          if host_runtime::cancelled(srv_stop) { tcp_close(w, cfd); break }
+          let (_, path, _) = tgdiff_read_http(w, cfd)
+          if path.ends_with("/getMe") {
+            tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":{\"id\":" + TGDIFF_BOT_ID + ",\"is_bot\":true,\"username\":\"" + TGDIFF_BOT_UN + "\"}}")
+          } else {
+            tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[]}")
+          }
+          tcp_close(w, cfd)
         }
-        tcp_close(w, cfd)
-      }
+      })
+      let inb : Channel[host_connects::ConnectInboundEvent] = Channel::new(4)
+      let _ = wasm
+      request_builtin_telegram_reconnect("tg-hrace")
+      // Simulate a racing 401/409 driver exit re-inserting BUILTIN_TG_HALTED before settle runs.
+      BUILTIN_TG_HALTED.with_lock(fn(hm) { hm.set("tg-hrace", fp) })
+      settle_builtin_telegram_connects(w, s, d, tools, None, None, inb, plugin_owned=true)
+      tgp_ck(BUILTIN_TG_REGISTRY.get("tg-hrace").is_some(), "queued reconnect cleared racing halted mark and started driver")
+      tgp_ck(BUILTIN_TG_HALTED.with_lock(fn(hm) { !hm.contains("tg-hrace") }), "halted mark removed by settle")
+      let _ = drain_builtin_telegram_connects(budget_ms=5000L)
+      host_runtime::cancel(srv_stop)
+      let wfd = tcp_connect(w, "127.0.0.1", port)
+      if wfd >= 0 { tcp_close(w, wfd) }
     })
-    let inb : Channel[host_connects::ConnectInboundEvent] = Channel::new(4)
-    let _ = wasm
-    request_builtin_telegram_reconnect("tg-hrace")
-    // Simulate a racing 401/409 driver exit re-inserting BUILTIN_TG_HALTED before settle runs.
-    BUILTIN_TG_HALTED.with_lock(fn(hm) { hm.set("tg-hrace", fp) })
-    settle_builtin_telegram_connects(w, s, d, tools, None, None, inb)
-    tgp_ck(BUILTIN_TG_REGISTRY.get("tg-hrace").is_some(), "queued reconnect cleared racing halted mark and started driver")
-    tgp_ck(BUILTIN_TG_HALTED.with_lock(fn(hm) { !hm.contains("tg-hrace") }), "halted mark removed by settle")
-    let _ = drain_builtin_telegram_connects(budget_ms=5000L)
-    host_runtime::cancel(srv_stop)
-    let wfd = tcp_connect(w, "127.0.0.1", port)
-    if wfd >= 0 { tcp_close(w, wfd) }
+    tcp_close(w, lfd)
+    let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
+    let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
   })
-  tcp_close(w, lfd)
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
-  let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
+}
+
+test "builtin telegram parity: wasm load failure stops old driver, reports error, and recovers" (w : World) {
+  station_sys::set_world(w)
+  with_builtin_tg_test_lock(fn() -> Unit {
+    let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN_WASM".as_cstr()) }
+    let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
+    let good_wasm = match load_builtin_telegram_wasm() { Ok(b) => b; Err(e) => panic("load good wasm: " + e) }
+    let d = tgdiff_mkdata("wasm-load-fail", ["9001"], cid="tg-wlf")
+    tgp_ck(station_sys::mkdir_p(d + "/mesh"), "mkdir wlf mesh")
+    tgp_ck(station_sys::write_file_atomic(d + "/mesh/cloud.json", ("{\"origin\":\"https://cloud.test\",\"station\":\"st\",\"workspace\":\"" + TGDIFF_WS + "\",\"workspace_name\":\"Team\",\"name\":\"s0\"}").to_bytes(), mode=384), "write wlf cloud.json")
+    let bad_path = d + "/missing-tg.wasm"
+    let tools = host_plugins::PluginTools::new(d, host_plugins::SyncBox::new())
+    let lfd = tcp_listen(w, "127.0.0.1", 0)
+    tgp_ck(lfd >= 0, "wlf mock listen")
+    let port = tcp_local_port(w, lfd)
+    let _ = unsafe {
+      setenv(
+        "STILLFAIL_TELEGRAM_API_URL".as_cstr(),
+        ("http://127.0.0.1:" + port.to_string()).as_cstr(),
+        1,
+      )
+    }
+    let srv_stop = host_runtime::CancelToken::new()
+    let live_stop = host_runtime::CancelToken::new()
+    let ctl = host_connects::ConnectsCtlQueue::new()
+    let opened : Channel[host_connects::ConnectsHandle] = Channel::new(1)
+    let over : Channel[Bool] = Channel::new(1)
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        while !host_runtime::cancelled(srv_stop) {
+          let cfd = tcp_accept(w, lfd)
+          if cfd < 0 { break }
+          if host_runtime::cancelled(srv_stop) { tcp_close(w, cfd); break }
+          let (_, path, _) = tgdiff_read_http(w, cfd)
+          if path.ends_with("/getMe") {
+            tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":{\"id\":" + TGDIFF_BOT_ID + ",\"is_bot\":true,\"username\":\"" + TGDIFF_BOT_UN + "\"}}")
+          } else {
+            tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":[]}")
+          }
+          tcp_close(w, cfd)
+        }
+      })
+      spawn(s, fn() -> Unit {
+        let _ = host_connects::with_connects(w, d, "", fn(h : host_connects::ConnectsHandle) -> Unit {
+          let _ = opened.send(move h)
+          let _ = over.recv()
+        })
+        opened.close()
+      })
+      let h = match opened.recv() { Some(v) => v; None => panic("with_connects failed") }
+      let inb : Channel[host_connects::ConnectInboundEvent] = Channel::new(4)
+      let on_change = host_runtime::BoundedChan::new(8)
+      host_connects::start_live_connects(w, s, d, h.clone(), inb, on_change, live_stop, ctl, plugin_handled_kinds=["telegram"].to_imm())
+      let ack : Channel[Bool] = Channel::new(1)
+      tgp_ck(ctl.send(host_connects::ConnectsCtl::ReloadSync(ack)), "send wlf ReloadSync")
+      tgp_ck(ack.recv_timeout(3000L) == Ok(Some(true)), "wlf ReloadSync ok")
+      // 1) Good wasm starts the driver.
+      settle_builtin_telegram_connects(w, s, d, tools, Some(h.clone()), Some(on_change), inb, plugin_owned=true)
+      tgp_ck(BUILTIN_TG_REGISTRY.get("tg-wlf").is_some(), "initial driver started")
+      // 2) Bad override fails load, stops old driver, and reports error to the connect.
+      let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN_WASM".as_cstr(), bad_path.as_cstr(), 1) }
+      tgp_ck(load_builtin_telegram_wasm().is_err(), "missing override fails load")
+      settle_builtin_telegram_connects(w, s, d, tools, Some(h.clone()), Some(on_change), inb, plugin_owned=true)
+      tgp_ck(BUILTIN_TG_REGISTRY.get("tg-wlf").is_none(), "old driver stopped on wasm load failure")
+      let ov = h.overviews_json()
+      tgp_ck(ov.contains("builtin telegram wasm load failed"), "overview reports wasm load failure: " + ov)
+      // 3) Restoring valid wasm at the SAME override path succeeds (Err was NOT cached).
+      tgp_ck(station_sys::write_file_atomic(bad_path, good_wasm, mode=384), "write valid wasm to same override path")
+      tgp_ck(load_builtin_telegram_wasm().is_ok(), "same override path reloads ok after fix")
+      settle_builtin_telegram_connects(w, s, d, tools, Some(h.clone()), Some(on_change), inb, plugin_owned=true)
+      tgp_ck(BUILTIN_TG_REGISTRY.get("tg-wlf").is_some(), "driver restarted after wasm fix")
+      let _ = drain_builtin_telegram_connects(budget_ms=5000L)
+      host_runtime::cancel(live_stop)
+      ctl.close()
+      over.close()
+      host_runtime::cancel(srv_stop)
+      let wfd = tcp_connect(w, "127.0.0.1", port)
+      if wfd >= 0 { tcp_close(w, wfd) }
+    })
+    tcp_close(w, lfd)
+    let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN_WASM".as_cstr()) }
+    let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
+    let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
+  })
+}
+
+test "builtin telegram parity: plugin_owned=false stays silent and never double-starts" (w : World) {
+  station_sys::set_world(w)
+  with_builtin_tg_test_lock(fn() -> Unit {
+    let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN_WASM".as_cstr()) }
+    let _ = unsafe { setenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
+    let d = tgdiff_mkdata("cold-unowned", ["9001"], cid="tg-unowned")
+    let tools = host_plugins::PluginTools::new(d, host_plugins::SyncBox::new())
+    let opened : Channel[host_connects::ConnectsHandle] = Channel::new(1)
+    let over : Channel[Bool] = Channel::new(1)
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let _ = host_connects::with_connects(w, d, "", fn(h : host_connects::ConnectsHandle) -> Unit {
+          let _ = opened.send(move h)
+          let _ = over.recv()
+        })
+        opened.close()
+      })
+      let h = match opened.recv() { Some(v) => v; None => panic("with_connects failed") }
+      let inb : Channel[host_connects::ConnectInboundEvent] = Channel::new(4)
+      let on_change = host_runtime::BoundedChan::new(4)
+      // Even with a valid wasm and env=1, plugin_owned=false (native owns kind) must NOT start or emit TransientError.
+      settle_builtin_telegram_connects(w, s, d, tools, Some(h.clone()), Some(on_change), inb, plugin_owned=false)
+      tgp_ck(BUILTIN_TG_REGISTRY.get("tg-unowned").is_none(), "plugin_owned=false must not start built-in telegram driver")
+      let ov = h.overviews_json()
+      tgp_ck(!ov.contains("wasm load failed") && !ov.contains("error"), "plugin_owned=false must not write error status: " + ov)
+      over.close()
+    })
+    let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_PLUGIN".as_cstr()) }
+  })
+}
+
+test "builtin telegram parity: webhook probe honors cancel, short timeout, 401, and redacts url" (w : World) {
+  station_sys::set_world(w)
+  with_builtin_tg_test_lock(fn() -> Unit {
+    let d = tgdiff_mkdata("wh-probe", ["9001"], cid="tg-wh")
+    let cfg = tgdiff_load_cfg(d, cid="tg-wh")
+    let lfd = tcp_listen(w, "127.0.0.1", 0)
+    tgp_ck(lfd >= 0, "wh mock listen")
+    let port = tcp_local_port(w, lfd)
+    let _ = unsafe {
+      setenv(
+        "STILLFAIL_TELEGRAM_API_URL".as_cstr(),
+        ("http://127.0.0.1:" + port.to_string()).as_cstr(),
+        1,
+      )
+    }
+    let mode = AtomicInt::new(0) // 0=200 url, 1=401, 2=slow
+    let hits = AtomicInt::new(0)
+    let slow_release : Channel[Bool] = Channel::new(1)
+    let srv_stop = host_runtime::CancelToken::new()
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        while !host_runtime::cancelled(srv_stop) {
+          let cfd = tcp_accept(w, lfd)
+          if cfd < 0 { break }
+          if host_runtime::cancelled(srv_stop) { tcp_close(w, cfd); break }
+          let _ = tgdiff_read_http(w, cfd)
+          let _ = hits.fetch_add(1)
+          let m = mode.load()
+          if m == 0 {
+            tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":{\"url\":\"https://secret.example/hook/tok123\"}}")
+          } else if m == 1 {
+            tgdiff_reply(w, cfd, 401, "{\"ok\":false,\"error_code\":401,\"description\":\"Unauthorized\"}")
+          } else {
+            let _ = slow_release.recv_timeout(4000L)
+            tgdiff_reply(w, cfd, 200, "{\"ok\":true,\"result\":{\"url\":\"https://slow.example/hook\"}}")
+          }
+          tcp_close(w, cfd)
+        }
+      })
+      // A) Already-cancelled stop makes 0 HTTP calls and returns "".
+      let pre_stop = host_runtime::CancelToken::new()
+      host_runtime::cancel(pre_stop)
+      let t_pre = builtin_tg_status_text(w, d, "stopped_conflict", "can't use getUpdates while webhook is active", token=cfg.telegram_bot_token, stop=Some(pre_stop))
+      tgp_ck(t_pre == "", "cancelled webhook probe returns empty, got: " + t_pre)
+      tgp_ck(hits.load() == 0, "cancelled webhook probe makes 0 HTTP calls")
+
+      // B) 200 with raw webhook URL never leaks the URL or upstream detail.
+      mode.store(0)
+      let t_url = builtin_tg_status_text(w, d, "stopped_conflict", "webhook https://raw-detail.example/xyz", token=cfg.telegram_bot_token)
+      tgp_ck(t_url.contains("configured"), "webhook status uses configured label: " + t_url)
+      tgp_ck(!t_url.contains("secret.example") && !t_url.contains("tok123") && !t_url.contains("raw-detail.example"), "webhook status must not leak url/detail: " + t_url)
+
+      // C) 401 from getWebhookInfo maps to badToken.
+      mode.store(1)
+      let t_401 = builtin_tg_status_text(w, d, "stopped_conflict", "webhook is active", token=cfg.telegram_bot_token)
+      let want_bad = builtin_tg_status_text(w, d, "stopped_auth", "Unauthorized")
+      tgp_ck(t_401 == want_bad, "webhook probe 401 maps to badToken: got " + t_401 + " want " + want_bad)
+
+      // D) Slow getWebhookInfo wakes promptly on stop cancel without updating flags.
+      mode.store(2)
+      let slow_stop = host_runtime::CancelToken::new()
+      let conflict_flag = AtomicInt::new(0)
+      let auth_flag = AtomicInt::new(0)
+      let ev = host_plugins::ConnectEvent::{
+        plugin: BUILTIN_TG_PLUGIN_ID,
+        instance_id: "tg-wh",
+        ws: TGDIFF_WS,
+        event_type: "status",
+        author: "",
+        payload: proto::obj([("state", proto::js("stopped_conflict")), ("detail", proto::js("webhook is active"))]),
+        ts: "1",
+      }
+      let t0 = clock_monotonic_us() / 1000L
+      spawn(s, fn() -> Unit {
+        let ch : Channel[Bool] = Channel::new(1)
+        let _ = ch.recv_timeout(150L)
+        host_runtime::cancel(slow_stop)
+      })
+      let res = builtin_tg_handle_event(w, d, cfg, None, None, host_plugins::ConnectInbox::new(), Channel::new(1), BuiltinTgPairState::new(), slow_stop, ev, conflict_flag=Some(conflict_flag), auth_flag=Some(auth_flag))
+      let elapsed = clock_monotonic_us() / 1000L - t0
+      let _ = slow_release.try_send(true)
+      tgp_ck(res == Err(("delivery_failed", "telegram connect stopped")), "cancelled slow webhook probe returns stopped error")
+      tgp_ck(elapsed < 600L, "slow webhook probe woke promptly on cancel, elapsed=" + elapsed.to_string() + "ms")
+      tgp_ck(conflict_flag.load() == 0 && auth_flag.load() == 0, "cancelled webhook probe must not mutate flags")
+
+      // E) Raw upstream 500/detail text is strictly redacted; pre-cancelled non-webhook events mutate no flags.
+      let t_deg = builtin_tg_status_text(w, d, "degraded", "HTTP 500 https://internal.example/tok secret body")
+      tgp_ck(t_deg == "degraded", "degraded detail redacted to whitelist, got: " + t_deg)
+      let t_err = builtin_tg_status_text(w, d, "error", "secret stack trace /bot123:abc")
+      tgp_ck(t_err == "telegram error", "error detail redacted to whitelist, got: " + t_err)
+      for st_name in ["connected", "stopped_auth", "degraded"] {
+        let cf = AtomicInt::new(0)
+        let af = AtomicInt::new(0)
+        let nf = AtomicInt::new(0)
+        let ev_c = host_plugins::ConnectEvent::{
+          plugin: BUILTIN_TG_PLUGIN_ID,
+          instance_id: "tg-wh",
+          ws: TGDIFF_WS,
+          event_type: "status",
+          author: "",
+          payload: proto::obj([("state", proto::js(st_name)), ("detail", proto::js("raw secret"))]),
+          ts: "1",
+        }
+        let r_c = builtin_tg_handle_event(w, d, cfg, None, None, host_plugins::ConnectInbox::new(), Channel::new(1), BuiltinTgPairState::new(), pre_stop, ev_c, conflict_flag=Some(cf), auth_flag=Some(af), connected_flag=Some(nf))
+        tgp_ck(r_c == Err(("delivery_failed", "telegram connect stopped")), "pre-cancelled " + st_name + " rejected")
+        tgp_ck(cf.load() == 0 && af.load() == 0 && nf.load() == 0, "pre-cancelled " + st_name + " mutated no flags")
+      }
+
+      host_runtime::cancel(srv_stop)
+      let wfd = tcp_connect(w, "127.0.0.1", port)
+      if wfd >= 0 { tcp_close(w, wfd) }
+    })
+    tcp_close(w, lfd)
+    let _ = unsafe { unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr()) }
+  })
 }

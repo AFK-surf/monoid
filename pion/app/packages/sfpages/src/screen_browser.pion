@@ -34,9 +34,13 @@ fn browser_shown(s : ScreenSess) -> Bool {
 ///|
 /// All browser pages on the station, in the order they were opened (the station's list keeps it), along with the raw
 /// `screens` topic value so callers can inspect station flags (`browser`, `control`).
-fn browser_tabs_of(s : ScreenSess) -> (Option[codec::Json], Array[codec::Json]) {
-  let sc = s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get().value
-  (sc, collections::arr_filter(settings::items(sc, "screens"), fn(item) { is_browser_screen(Some(item)) }))
+fn browser_tabs_of(s : ScreenSess) -> (Option[core_bus::TypedScreensView], Array[core_bus::TypedScreenItem]) {
+  let sc = sfbase::screens_view_of(s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get().value)
+  let tabs = match sc {
+    Some(sv) => collections::arr_filter(sv.screens.items.to_array(), fn(item) { is_browser_screen(item) })
+    None => []
+  }
+  (sc, tabs)
 }
 
 ///|
@@ -84,10 +88,14 @@ enum TabAct {
 ///|
 /// Tab action `act` done (in a press's handler): `close` closes the viewer where its last tab closes.
 fn tab_do(s : ScreenSess, u : ScreenUi, act : TabAct, close : () -> Unit) -> Unit {
+  let keep_until_gone = match u.at {
+    Some(at) => at.until_gone
+    Option::None => false
+  }
   match act {
     // (at once, whether its station answered in this run or this is what it said last: the core asks it before it
     // shows any of the tab)
-    .Show(id, title) => if id != s.screen { switch_screen_to(s, u, id, title, false) }
+    .Show(id, title) => if id != s.screen { switch_screen_to(s, u, id, title, keep_until_gone) }
     .Close(id) => close_tab(s, u, id, browser_tabs_of(s).1, close)
     .Add => new_tab_from(s, u)
   }
@@ -96,22 +104,22 @@ fn tab_do(s : ScreenSess, u : ScreenUi, act : TabAct, close : () -> Unit) -> Uni
 ///|
 /// Whether a tab the station lists (`item`, of its `screens`) is closed by its ×: one the station says may be closed
 /// and has made.
-fn listed_tab_closable(item : codec::Json) -> Bool {
-  !settings::flag(Some(item), "opening") && settings::flag(Some(item), "closable")
+fn listed_tab_closable(item : core_bus::TypedScreenItem) -> Bool {
+  !item.opening.unwrap_or(false) && item.closable
 }
 
 ///|
 /// Whether tab `id`, which the station's list (`sc`) does not have (yet, or no more), is closed by its ×: only the one
 /// shown, where it is this viewer's own tab or one it opens addresses in, on a station that allows control.
-fn unlisted_tab_closable(s : ScreenSess, sc : Option[codec::Json], id : String) -> Bool {
-  id == s.screen && (s.user_tab() || s.opens_url()) && settings::flag(sc, "control")
+fn unlisted_tab_closable(s : ScreenSess, sc : Option[core_bus::TypedScreensView], id : String) -> Bool {
+  id == s.screen && (s.user_tab() || s.opens_url()) && (match sc { Some(sv) => sv.control; None => false })
 }
 
 ///|
 /// Whether tab `id` is closed by its ×, by the station's `screens` value `sc` and its browser tabs `listed`: the one rule
 /// view_tabs draws the × by and close_tab closes by, so a × shown always closes.
-fn tab_closable(s : ScreenSess, sc : Option[codec::Json], listed : Array[codec::Json], id : String) -> Bool {
-  match collections::arr_iter(listed).find_first(fn(t) { settings::text(Some(t), "id") == id }) {
+fn tab_closable(s : ScreenSess, sc : Option[core_bus::TypedScreensView], listed : Array[core_bus::TypedScreenItem], id : String) -> Bool {
+  match collections::arr_iter(listed).find_first(fn(t) { t.id == id }) {
     Some(item) => listed_tab_closable(item)
     None => unlisted_tab_closable(s, sc, id)
   }
@@ -124,25 +132,25 @@ fn tab_closable(s : ScreenSess, sc : Option[codec::Json], listed : Array[codec::
 fn view_tabs(s : ScreenSess) -> (Array[ViewTab], Bool) {
   if browser_shown(s) {
     let sr = s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get()
-    let sc = sr.value
-    guard sc is Some(_) else { return ([], false) }
+    let sc = sfbase::screens_view_of(sr.value)
+    guard sc is Some(sv) else { return ([], false) }
     let said = sfbase::cap_said(sr) is Some(_)
-    let listed = collections::arr_filter(settings::items(sc, "screens"), fn(item) { is_browser_screen(Some(item)) })
+    let listed = collections::arr_filter(sv.screens.items.to_array(), fn(item) { is_browser_screen(item) })
     let tabs = collections::arr_map(listed, fn(item) {
-      let id = settings::text(Some(item), "id")
+      let id = item.id
       let current = id == s.screen
       let title = if current {
         match settings::opt_text(s.state, "title") {
           Some(t) if t != "" => t
-          _ => settings::text(Some(item), "title")
+          _ => item.title
         }
       } else {
-        settings::text(Some(item), "title")
+        item.title
       }
       ViewTab::{
         key: id,
         words: tab_words(title),
-        note: settings::text(Some(item), "site"),
+        note: item.site.unwrap_or(""),
         current: current,
         press: .Show(id, title),
         close: if said && listed_tab_closable(item) { Some(.Close(id)) } else { Option::None },
@@ -713,15 +721,25 @@ fn new_tab_from(s : ScreenSess, u : ScreenUi) -> Unit {
   let sr = signals::untracked(fn() { s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get() })
   if !sr.is_confirmed_known() || !sfbase::new_tab_offered(sr) { return sfbase::station_wait_said(s.src, s.station, sr) }
 
-  let cur_listed = collections::arr_iter(settings::items(sr.value, "screens")).find_first(fn(item) { settings::text(Some(item), "id") == s.screen })
+  let keep_until_gone = match u.at {
+    Some(at) => at.until_gone
+    Option::None => false
+  }
+  let cur_listed : Option[core_bus::TypedScreenItem] = match sfbase::screens_view_of(sr.value) {
+    Some(sv) => collections::arr_iter(sv.screens.items.to_array()).find_first(fn(item) { item.id == s.screen })
+    None => None
+  }
+  let cur_user = match cur_listed { Some(c) => c.user_tab.unwrap_or(false); None => false }
+  let cur_farview = match cur_listed { Some(c) => c.farview.unwrap_or(false); None => false }
+  let cur_chat = match cur_listed { Some(c) => c.chat is Some(_); None => false }
   let is_login_tab = s.screen.starts_with("browser:") &&
   !s.screen.starts_with("browser:u_") &&
   !s.user_tab() &&
-  !settings::flag(cur_listed, "userTab") &&
+  !cur_user &&
   settings::text(s.state, "openedBy") == "" &&
-  settings::text(cur_listed, "openedBy") == "" &&
+  !cur_chat &&
   !settings::flag(s.state, "farview") &&
-  !settings::flag(cur_listed, "farview")
+  !cur_farview
   if is_login_tab {
     let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
       ("station", codec::Json::String(s.station)),
@@ -735,7 +753,7 @@ fn new_tab_from(s : ScreenSess, u : ScreenUi) -> Unit {
           if next != "" {
             let nu = screen_ui(screen_key(s.station, next))
             nu.address_asked.set(nu.address_asked.untracked() + 1)
-            switch_screen_to(s, u, next, "", false)
+            switch_screen_to(s, u, next, "", keep_until_gone)
           }
         }
         Err(_) => failed_said(sf::t("web-pages.screen.openBrowserWhat"))(res)
@@ -747,20 +765,24 @@ fn new_tab_from(s : ScreenSess, u : ScreenUi) -> Unit {
   guard sfbase::station_new_tab(s.src, s.station, sr) is Some(next) else { return }
   let nu = screen_ui(screen_key(s.station, next))
   nu.address_asked.set(nu.address_asked.untracked() + 1)
-  switch_screen_to(s, u, next, "", false)
+  switch_screen_to(s, u, next, "", keep_until_gone)
 }
 
 ///|
 /// Tab `id` closed (its ×, ⌘W): where it is the one shown, the one after it is shown in its place (else the one
 /// before; none left, the viewer closes), as a browser does.
-fn close_tab(s : ScreenSess, u : ScreenUi, id : String, tabs : Array[codec::Json], close : () -> Unit) -> Unit {
+fn close_tab(s : ScreenSess, u : ScreenUi, id : String, tabs : Array[core_bus::TypedScreenItem], close : () -> Unit) -> Unit {
   if !s.is_active_principal() {
     return
   }
   let sr = signals::untracked(fn() { s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get() })
   if !sr.is_confirmed_known() { return sfbase::station_wait_said(s.src, s.station, sr) }
-  let fresh_tabs = collections::arr_filter(settings::items(sr.value, "screens"), fn(item) { is_browser_screen(Some(item)) })
-  if !tab_closable(s, sr.value, fresh_tabs, id) {
+  let sv_opt = sfbase::screens_view_of(sr.value)
+  let fresh_tabs = match sv_opt {
+    Some(sv) => collections::arr_filter(sv.screens.items.to_array(), fn(item) { is_browser_screen(item) })
+    None => []
+  }
+  if !tab_closable(s, sv_opt, fresh_tabs, id) {
     return
   }
   let station = s.station
@@ -778,17 +800,21 @@ fn close_tab(s : ScreenSess, u : ScreenUi, id : String, tabs : Array[codec::Json
   let use_tabs = if fresh_tabs.is_empty() { tabs } else { fresh_tabs }
   let mut at = -1
   for let mut i = 0; i < use_tabs.length(); i = i + 1 {
-    if settings::text(Some(use_tabs[i]), "id") == id {
+    if use_tabs[i].id == id {
       at = i
       break
     }
   }
-  let rest = collections::arr_filter(use_tabs, fn(t) { settings::text(Some(t), "id") != id && !settings::flag(Some(t), "opening") })
+  let rest = collections::arr_filter(use_tabs, fn(t) { t.id != id && !t.opening.unwrap_or(false) })
   if rest.is_empty() {
     close()
   } else {
     let next = rest[if at >= 0 && at < rest.length() { at } else { rest.length() - 1 }]
-    switch_screen_to(s, u, settings::text(Some(next), "id"), settings::text(Some(next), "title"), false)
+    let keep_until_gone = match u.at {
+      Some(at) => at.until_gone
+      Option::None => false
+    }
+    switch_screen_to(s, u, next.id, next.title, keep_until_gone)
   }
   (s.src.call)("screen.close", codec::Json::Object(p), fn(res) {
     match res {
@@ -812,6 +838,25 @@ fn browser_act(s : ScreenSess, call : String, what : String) -> Unit {
 /// A browser's own keys (⌘ or Ctrl with L, T, W, R, [ and ]; with ⇧ [ and ] and ⌃Tab a step between its tabs) on a
 /// tab of the station's browser: what they do here, at their key-down; true where `code` is one of them (its keys not sent to the page).
 fn browser_key(s : ScreenSess, u : ScreenUi, code : String, mods : Int, down : Bool) -> Bool {
+  let is_browser_tab = s.open_now() && (s.screen.starts_with("browser:") || settings::text(s.state, "kind") == "browser")
+  // Always handle ⌘W / Ctrl+W locally on live browser tabs before `browser_shown(s)` so KeyW is never forwarded into
+  // remote Chrome when the browser bar is hidden (e.g. >2048-char OAuth/SAML URLs where the station omits `address`).
+  if is_browser_tab && code == "KeyW" && (mods & (mod_meta | mod_ctrl)) != 0 && (mods & mod_alt) == 0 {
+    if down {
+      let sr = s.src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(s.station))]; collections::ordered_map_from_array(pairs) })).get()
+      let sv_opt = sfbase::screens_view_of(sr.value)
+      let listed = match sv_opt {
+        Some(sv) => collections::arr_filter(sv.screens.items.to_array(), fn(item) { is_browser_screen(item) })
+        None => []
+      }
+      if sfbase::cap_said(sr) is Some(_) && tab_closable(s, sv_opt, listed, s.screen) {
+        browser_key_do(s, u, "KeyW")
+      } else {
+        browser_key_do(s, u, if u.at is Some(at) && at.until_gone { "CloseView" } else { "Ignore" })
+      }
+    }
+    return true
+  }
   guard browser_shown(s) else { return false }
   let code = match code {
     "F5" if mods == 0 && ui::keys_system() != 0 => "KeyR"
@@ -828,7 +873,6 @@ fn browser_key(s : ScreenSess, u : ScreenUi, code : String, mods : Int, down : B
     "Tab" if (mods & mod_ctrl) != 0 && (mods & mod_meta) == 0 => Some(if shift { "TabBack" } else { "TabNext" })
     "KeyL" | "KeyR" | "BracketLeft" | "BracketRight" if settings::flag(s.state, "openUrl") => Some(code)
     "KeyT" if view_tabs(s).1 => Some(code)
-    "KeyW" if collections::arr_iter(view_tabs(s).0).any(fn(t) { t.current && t.close is Some(_) }) => Some(code)
     _ => Option::None
   }
   match act {
@@ -901,6 +945,8 @@ fn browser_key_do(s : ScreenSess, u : ScreenUi, code : String) -> Unit {
     "BracketRight" => browser_act(s, "screen.forward", sf::t("web-pages.screen.forwardWhat"))
     "KeyT" => tab_do(s, u, .Add, u.leave_page)
     "KeyW" => tab_do(s, u, .Close(s.screen), u.leave_page)
+    "CloseView" => (u.leave_page)()
+    "Ignore" => ()
     "TabNext" | "TabBack" =>
     match browser_tab_step(s, if code == "TabNext" { 1 } else { -1 }) {
       Some(act) => tab_do(s, u, act, u.close_page)

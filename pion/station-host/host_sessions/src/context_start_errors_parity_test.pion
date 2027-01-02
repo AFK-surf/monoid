@@ -37,21 +37,21 @@ test "parity(context): recheck_cold_context_in_tx triggers auto-afresh above USD
   let models_snap : Option[Option[base_codec::Json]] = Some(None)
 
   // 1) Still warm (only 10s elapsed < 5m Claude cache TTL): does NOT clear!
-  match recheck_cold_context_in_tx(db, "s-ctx", "rs-1", 11000L, settings_on, models_snap, "cold cleared") {
+  match recheck_cold_context_in_tx(db, "s-ctx", "rs-1", 11000L, settings_on, models_snap) {
     Ok(cleared) => debug_assert(!cleared, "warm context must not auto-afresh")
     Err(e) => panic(e.message)
   }
 
   // 2) Cold (10m elapsed) AND running=1: skips clear to avoid clobbering active turn!
   debug_assert(db.run("UPDATE sessions SET running=1 WHERE key='s-ctx'", []).is_ok(), "set running=1")
-  match recheck_cold_context_in_tx(db, "s-ctx", "rs-1", 601000L, settings_on, models_snap, "cold cleared") {
+  match recheck_cold_context_in_tx(db, "s-ctx", "rs-1", 601000L, settings_on, models_snap) {
     Ok(cleared) => debug_assert(!cleared, "running session must not auto-afresh")
     Err(e) => panic(e.message)
   }
   debug_assert(db.run("UPDATE sessions SET running=0 WHERE key='s-ctx'", []).is_ok(), "set running=0")
 
-  // 3) Cold (10m elapsed) with reread cost above threshold: clears runtime_session_id, records runtime_sessions, posts afreshCold notice!
-  match recheck_cold_context_in_tx(db, "s-ctx", "rs-1", 601000L, settings_on, models_snap, "cold cleared") {
+  // 3) Cold (10m elapsed) with reread cost above threshold: clears runtime_session_id, records runtime_sessions, tells its chat nothing.
+  match recheck_cold_context_in_tx(db, "s-ctx", "rs-1", 601000L, settings_on, models_snap) {
     Ok(cleared) => debug_assert(cleared, "cold context above USD threshold must auto-afresh")
     Err(e) => panic(e.message)
   }
@@ -60,10 +60,7 @@ test "parity(context): recheck_cold_context_in_tx triggers auto-afresh above USD
     Ok(Some(r)) => debug_assert(text_column(r, "runtime_session_id") == "", "runtime_session_id cleared")
     _ => panic("missing session")
   }
-  match db.first("SELECT notice FROM entries WHERE thread=1 ORDER BY n DESC LIMIT 1", []) {
-    Ok(Some(r)) => debug_assert(text_column(r, "notice").contains("station.notice.afreshCold"), "afreshCold notice posted: " + text_column(r, "notice"))
-    _ => panic("missing afreshCold notice")
-  }
+  debug_assert(db.first("SELECT 1 FROM entries WHERE thread=1 AND author_kind='station'", []) is Ok(None), "its chat is told nothing")
 
   // 4) Seed >20 messages in thread 1: cleared_note includes both read-back instruction and long-chat warning.
   for i in 1..=22 {
@@ -80,7 +77,7 @@ test "parity(context): recheck_cold_context_in_tx triggers auto-afresh above USD
       debug_assert(note.contains("session_history with chat s-ctx"), "read_back note mentions session_history: " + note)
       debug_assert(note.contains("This chat is long"), "long chat (>20 msgs) appends warning: " + note)
     }
-    None => panic("expected cleared_note after afreshCold")
+    None => panic("expected cleared_note after a cold context")
   }
 
   // 5) turn_afresh_plan preserves conversation (runtime_session_id) when runtime & profile are unchanged,
@@ -124,21 +121,21 @@ test "parity(context): recheck_compactions_context_in_tx triggers auto-afresh on
   )
 
   // 1) compactions=4 < limit=5: does NOT trigger.
-  match recheck_compactions_context_in_tx(db, "s-cmp", "rs-cmp", 5, 2000L, "compactions cleared") {
+  match recheck_compactions_context_in_tx(db, "s-cmp", "rs-cmp", 5, 2000L) {
     Ok(cleared) => debug_assert(!cleared, "below compaction limit must not auto-afresh")
     Err(e) => panic(e.message)
   }
 
   // 2) compactions=5 >= limit=5 while running=1: skips.
   debug_assert(db.run("UPDATE sessions SET compactions=5, running=1 WHERE key='s-cmp'", []).is_ok(), "set compactions=5 running=1")
-  match recheck_compactions_context_in_tx(db, "s-cmp", "rs-cmp", 5, 2000L, "compactions cleared") {
+  match recheck_compactions_context_in_tx(db, "s-cmp", "rs-cmp", 5, 2000L) {
     Ok(cleared) => debug_assert(!cleared, "running session must not auto-afresh on compactions")
     Err(e) => panic(e.message)
   }
 
-  // 3) compactions=5 >= limit=5 and idle: clears runtime_session_id, compactions, session_compactions, records ranIn, posts afreshCompactions notice!
+  // 3) compactions=5 >= limit=5 and idle: clears runtime_session_id, compactions, session_compactions, records ranIn, tells its chat nothing.
   debug_assert(db.run("UPDATE sessions SET running=0 WHERE key='s-cmp'", []).is_ok(), "set running=0")
-  match recheck_compactions_context_in_tx(db, "s-cmp", "rs-cmp", 5, 2000L, "compactions cleared") {
+  match recheck_compactions_context_in_tx(db, "s-cmp", "rs-cmp", 5, 2000L) {
     Ok(cleared) => debug_assert(cleared, "compactions >= limit must auto-afresh")
     Err(e) => panic(e.message)
   }
@@ -154,13 +151,10 @@ test "parity(context): recheck_compactions_context_in_tx triggers auto-afresh on
     Ok(Some(r)) => debug_assert(int_column(r, "n") == 0L, "session_compactions deleted")
     _ => panic("missing count")
   }
-  match db.first("SELECT notice FROM entries WHERE thread=2 ORDER BY n DESC LIMIT 1", []) {
-    Ok(Some(r)) => debug_assert(text_column(r, "notice").contains("station.notice.afreshCompactions"), "afreshCompactions notice posted: " + text_column(r, "notice"))
-    _ => panic("missing afreshCompactions notice")
-  }
+  debug_assert(db.first("SELECT 1 FROM entries WHERE thread=2 AND author_kind='station'", []) is Ok(None), "its chat is told nothing")
 
   // 4) Next check does not retrigger once runtime_session_id is cleared.
-  match recheck_compactions_context_in_tx(db, "s-cmp", "rs-cmp", 5, 3000L, "compactions cleared") {
+  match recheck_compactions_context_in_tx(db, "s-cmp", "rs-cmp", 5, 3000L) {
     Ok(cleared) => debug_assert(!cleared, "cleared session must not retrigger")
     Err(e) => panic(e.message)
   }

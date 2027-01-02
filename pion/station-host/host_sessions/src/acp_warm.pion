@@ -83,22 +83,13 @@ fn AcpProcess::opened_on(self : AcpProcess, res : base_codec::Json) -> Unit {
       self.models = prop(res,"models")
       self.default_model = field(self.models,"currentModelId")
       if self.kept.runtime == "grok" {
-        if self.default_model != "" { self.warm.current_model = self.default_model }
-        match prop(self.models, "availableModels") {
-          Arr(xs) => {
-            for m in xs {
-              match prop(prop(m, "_meta"), "totalContextTokens") {
-                Num(n, _) if field(m, "modelId") != "" => self.warm.grok_windows.set(field(m, "modelId"), n.to_int())
-                _ => ()
-              }
-            }
-          }
-          _ => ()
-        }
+        if self.default_model != "" { self.warm.current_model = grok_base_model(self.default_model) }
+        grok_windows_of(self.models, self.warm.grok_windows)
       }
     }
     _ => ()
   }
+  if self.kept.runtime == "grok" { self.warm.grok_options(prop(res, "configOptions")) }
   if self.kept.runtime == "kiro" || self.kept.runtime == "fx" || self.kept.runtime == "vibe" || self.kept.runtime == "acp" {
     match prop(res, "configOptions") { Arr(_) => self.warm.config_options = prop(res, "configOptions"); _ => () }
   }
@@ -254,16 +245,20 @@ fn acp_retune(run : AcpRun, p : AcpProcess) -> Result[Array[AcpAsk],String] {
     return Ok(asks)
   }
   if run.runtime == "grok" {
+    if grok_option(p.warm.config_options, "model").is_some() {
+      run.absorb(p.warm.config_options)
+      return grok_tune(run, p.session)
+    }
+    if !run.grok_allow_third_party && !grok_prompt_model_allowed(run, p.warm.current_model) { return Err(GROK_THIRD_PARTY_ERR) }
+    // Legacy Grok only accepts best-effort requests and returns no picker state.
     let asks : Array[AcpAsk] = []
     if run.asked != "" && run.asked != p.warm.current_model {
       asks.push(AcpAsk::{ ..acp_set_option(p.session, "model", run.asked, sets_model=true), optional: true })
       run.model = run.asked
-      p.warm.current_model = run.asked
     }
     let eff = station_drivers::grok_effort(optional(run.effort)).unwrap_or("")
     if eff != "" && eff != p.warm.current_effort {
       asks.push(AcpAsk::{ ..acp_set_option(p.session, "reasoning_effort", eff), optional: true })
-      p.warm.current_effort = eff
     }
     return Ok(asks)
   }
@@ -280,6 +275,8 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
   let model = if rt == "agy" {
     let (m, _) = station_drivers::agy_base_model(field(self.models,"currentModelId"))
     m
+  } else if rt == "grok" {
+    grok_base_model(self.warm.current_model)
   } else {
     self.warm.current_model
   }
@@ -355,6 +352,7 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
     }
     fields.push(("usage", usage_json))
   } else if rt == "grok" {
+    if self.warm.config_options is Arr(_) { fields.push(("configOptions", self.warm.config_options)) }
     let wins : Array[(String, base_codec::Json)] = []
     for k in self.warm.grok_windows.keys() { wins.push((k, base_codec::json_int(self.warm.grok_windows[k]))) }
     if wins.length() > 0 { fields.push(("windows", base_codec::json_obj(wins))) }
@@ -511,6 +509,7 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
     }
     _ => ()
   }
+  if self.kept.runtime == "grok" { self.warm.grok_options(prop(snap, "configOptions")) }
   match prop(snap, "configOptions") { Arr(_) => self.warm.config_options = prop(snap, "configOptions"); _ => () }
   if (self.kept.runtime == "kiro" || self.kept.runtime == "fx" || self.kept.runtime == "vibe" || self.kept.runtime == "acp") && field(snap, "currentModelId") != "" { self.warm.current_model = field(snap, "currentModelId") }
   if self.kept.runtime == "fx" || self.kept.runtime == "vibe" || self.kept.runtime == "acp" {
@@ -544,6 +543,10 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
   self.tools = match prop(snap,"tools") {
     Str(t) if t != "" => t
     _ => if same_peers { tools } else { "(elsewhere)" }
+  }
+  // A crash can leave a live session without its model. Reload it before the next prompt.
+  if self.kept.runtime == "grok" && grok_option(self.warm.config_options, "model").is_none() && self.warm.current_model.trim() == "" {
+    self.tools = "(elsewhere)"
   }
   if snap is Obj(_) {
     let turn_busy = prop(prop(snap, "turn"), "busy") is Bool(true) || self.owner != ""

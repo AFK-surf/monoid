@@ -12,7 +12,8 @@ import "view"
 // asks for and one button, beside the colleague as it is met in Slack (team_onboarding_cards.pion). On a narrow window the
 // first step's card goes on under the words, the second step says in words what its cards show, and the button stands at
 // the foot. The button keeps its place and its width through all a step says: what is said of it comes under it, or, at the
-// foot, over it. The second step's report channel and its patrol are in team_onboarding_report_node.pion.
+// foot, over it. The second step asks only for channels and the patrol switch. What came of them has the same frame where
+// something is to be done first (team_onboarding_debrief.pion), else the whole page (team_onboarding_report.pion).
 
 /// From this wide on, the column and the card stand side by side.
 let tob_wide_from : Double = 860.0
@@ -27,8 +28,6 @@ struct TobFrame {
   h : () -> Double
   /// How high what the window has over its top is (its own buttons' band).
   top : () -> Double
-  /// Whether the page is up: a step that takes another's place comes in then, the first just stands.
-  up : signals::Ref[Bool]
 }
 
 fn tob_between(x : Double, low : Double, high : Double) -> Double {
@@ -65,18 +64,18 @@ fn TobFrame::apart(self : TobFrame) -> Double {
 /// How far under the head a wide page's title stands: the higher the window, the nearer its middle the step is. The second
 /// step asks for more, so its title stands near the head till its list is as high as it gets.
 fn TobFrame::under_head(self : TobFrame, step : Int) -> Double {
-  if step == 2 { return tob_between(24.0 + ((self.h)() - 888.0) * 0.5, 24.0, 120.0) }
+  if step == 2 { return tob_between(24.0 + ((self.h)() - 820.0) * 0.5, 24.0, 120.0) }
   tob_between(tob_between((self.h)() * 0.24, 104.0, 240.0) - self.head_top() - self.head_h(), 24.0, 400.0)
 }
 
-/// The title's size: one for every step, the largest none of their lines is wider than the column at, the words drawn as
-/// large as `v` has them.
-fn TobFrame::title(self : TobFrame, v : view::View) -> Double {
+/// The title's size: one for all of `titles` a step may have, the largest none of their lines is wider than the column at,
+/// the words drawn as large as `v` has them.
+fn TobFrame::title(self : TobFrame, v : view::View, titles : Array[String]) -> Double {
   let most = if self.near { 30.0 } else { 36.0 }
   let room = self.column() / v.words_scale()
   let mut wide = 0.0
-  for step in [1, 2, tob_barred] {
-    for line in tob_title(step).split("\n") {
+  for title in titles {
+    for line in title.split("\n") {
       let w = ui::measure_text_width(line.to_string(), most, weight=600)
       if w > wide { wide = w }
     }
@@ -84,10 +83,17 @@ fn TobFrame::title(self : TobFrame, v : view::View) -> Double {
   if wide > room { tob_between((most * room / wide).floor(), 20.0, most) } else { most }
 }
 
+/// The titles of the steps that are gone through, one size for them all.
+fn tob_step_titles() -> Array[String] {
+  collections::arr_map([1, 2, tob_barred, tob_invite], tob_title)
+}
+
 fn tob_title(step : Int) -> String {
   sf::t(if step == 2 {
     "web-main.onboarding.channelsTitle"
-  } else if step == tob_barred {
+  } else if step == tob_invite {
+    "web-main.onboarding.inviteTitle"
+  } else if step == tob_barred || step == tob_invite_member {
     "web-main.onboarding.needAdminTitle"
   } else {
     "web-main.onboarding.title"
@@ -98,7 +104,11 @@ fn tob_title(step : Int) -> String {
 /// connected again keeps, its name, when it answers and what it runs on made what is asked for here.
 fn tob_lead(step : Int, again : Bool) -> String {
   if step == 2 { return sf::t("web-main.onboarding.channelsLead", args=[("n", tob_channels_most.to_string())]) }
-  sf::t(if step == tob_barred {
+  sf::t(if step == tob_invite {
+    "web-main.onboarding.inviteLead"
+  } else if step == tob_invite_member {
+    "web-main.onboarding.inviteAdmin"
+  } else if step == tob_barred {
     "web-main.onboarding.needAdminBody"
   } else if again {
     "web-main.onboarding.leadAgain"
@@ -131,6 +141,16 @@ fn tob_comes(v : view::View) -> Unit {
   v.group_alpha(.By(fn() { way.shown(v) })).drawn_off(.By(fn() { (0.0, (1.0 - way.shown(v)) * 8.0) }), exact=true) |> ignore
 }
 
+/// What is drawn by the step in one place of the page: it comes in where it takes another step's place. The first just
+/// stands, however long the step was not known yet.
+fn tob_turns() -> (view::View, Int) -> Unit {
+  let was = signals::ref_new(0)
+  fn(v, step) {
+    if was.v != 0 { tob_comes(v) }
+    was.v = step
+  }
+}
+
 fn tob_spring(p : view::View) -> Unit {
   p.box(fn(s) { s.grow(.Is(1.0)).basis(.Is(Some(0.0))) |> ignore }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
 }
@@ -139,53 +159,39 @@ fn tob_spring(p : view::View) -> Unit {
 /// The onboarding of workspace `w` over all of `page`, which stands inside the system's bars; `top`: how high what the
 /// window has over its top is, where it is not one of them.
 pub fn team_onboarding_page_node(page : view::View, src : sfbase::Source, w : sfbase::Workspace, top? : () -> Double) -> Unit {
-  team_onboarding_with_node(page, src, sfbase::settings_core(src, w), w, top.unwrap_or(fn() { 0.0 }))
+  team_onboarding_cold(w.id, TobColdMode::TobColdPage(src, page, Option::None, w, top.unwrap_or(fn() { 0.0 }))) |> ignore
 }
 
 fn team_onboarding_with_node(page : view::View, src : sfbase::Source, core : settings::Core, w : sfbase::Workspace, top : () -> Double) -> Unit {
-  let st = team_onboarding_state(w.id)
-  page.owns(fn() { tob_left(st) }) |> ignore
-  page.pick(fn() { st.emptied.get() }, at_once=true, fn(v, _) {
-    v.over(.Is(true)) |> ignore
-    tob_page_node(v, src, core, w, st, top)
-  }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+  team_onboarding_cold(w.id, TobColdMode::TobColdPage(src, page, Some(core), w, top)) |> ignore
 }
 
-/// All of the page, from where `st` stands as it comes up.
-fn tob_page_node(page : view::View, src : sfbase::Source, core : settings::Core, w : sfbase::Workspace, st : TeamOnboardingWs, top : () -> Double) -> Unit {
-  // (opened again: the one it was of is done with where that was set to work elsewhere, in another tab of this browser; one
-  // skipped is gone on with)
-  let own = st.own_connect.untracked()
-  if own != "" && signals::untracked(fn() { team_onboarding_kept(core, w.id) }) == Some("done:" + own) { tob_done(st) }
-  st.skipped.set(false)
-  if signals::untracked(fn() { st.name_field.text() }) == "" {
-    let name = signals::untracked(team_onboarding_default_name)
-    st.name_field.set(name)
-    st.name_given.v = name
-  }
-  let now = fn() { team_onboarding_step(src, core, w, st) }
-  let on = TobPage::{ src, core, w, st, step: signals::signal(signals::untracked(now)) }
-  on.follows(page, now)
-  page.takes_back(fn() { on.close() }) |> ignore
-  page.pick(fn() { page.window_w() < tob_wide_from }, at_once=true, fn(v, near) {
-    v.over(.Is(true)) |> ignore
-    sf::look_lent(v, if near { sf::Look::Narrow } else { sf::Look::Wide })
-    let f = TobFrame::{ near, w: fn() { v.window_w() }, h: fn() { v.window_h() }, top, up: signals::ref_new(false) }
-    if near { on.narrow_node(v, f) } else { on.wide_node(v, f) }
-    f.up.v = true
+/// A wide page: the column beside its cards, or what the colleague shows, whole.
+fn TobPage::wide_node(self : TobPage, v : view::View, f : TobFrame) -> Unit {
+  let d = self.debrief
+  let turns = tob_turns()
+  // (0: where it stands is not known)
+  v.pick(fn() {
+    let step = self.step.get()
+    if step == 0 { 0 } else if step != tob_debrief { 1 } else if d.face.get() == TobBrief::Quiet { 3 } else if d.staged() { 2 } else { 1 }
+  }, at_once=true, fn(p, how) {
+    p.over(.Is(true)) |> ignore
+    turns(p, if how == 3 { 0 } else { how })
+    if how >= 2 { self.stage_node(p, f) } else { self.column_node(p, f) }
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
 }
 
 /// The column at the left, the cards on a ground of their own beside it.
-fn TobPage::wide_node(self : TobPage, v : view::View, f : TobFrame) -> Unit {
+fn TobPage::column_node(self : TobPage, v : view::View, f : TobFrame) -> Unit {
   v.box(fn(col) {
     col.over_at(.Is((Some(0.0), Some(0.0), Option::None, Some(0.0)))).width(.By(fn() { Some(f.left()) })) |> ignore
     self.head_node(col, f)
     col.box(fn(rest) {
       rest.fill() |> ignore
+      let turns = tob_turns()
       rest.pick(fn() { self.step.get() }, at_once=true, fn(b, step) {
         b.fill() |> ignore
-        if f.up.v { tob_comes(b) }
+        turns(b, step)
         // (the second step's as high as what it holds, its button right under it, till the window is lower than that: then
         // the button stays, and what is over it scrolls)
         ui::scroll_box(b, fn(all) {
@@ -220,10 +226,16 @@ fn TobPage::wide_node(self : TobPage, v : view::View, f : TobFrame) -> Unit {
     .radius(.Is(16.0))
     .clips(.Is(true))
     .ground(.By(fn() { sf::theme().p.sidebar }))
-    .points(.Is(false))
-    .hides(.Is(true))
+    .points(.By(fn() { self.step.get() == tob_debrief }))
+    .hides(.By(fn() { self.step.get() != tob_debrief }))
     |> ignore
-    side.pick(fn() { self.step.get() }, at_once=true, fn(c, step) {
+    let turns = tob_turns()
+    side.pick(fn() { tob_card_step(self.step.get()) }, at_once=true, fn(c, step) {
+      if step == tob_debrief {
+        c.over(.Is(true)) |> ignore
+        turns(c, step)
+        return self.brief_side_node(c, f)
+      }
       c
       .over(.Is(true))
       .padding(.Is((24.0, 24.0, 24.0, 24.0)))
@@ -231,7 +243,7 @@ fn TobPage::wide_node(self : TobPage, v : view::View, f : TobFrame) -> Unit {
       .lines_up(.Is(Some(.Middle)))
       .lies_along(.By(fn() { if (f.h)() < (if step == 2 { 740.0 } else { 640.0 }) { .Start } else { .Middle } }))
       |> ignore
-      if f.up.v { tob_comes(c) }
+      turns(c, step)
       if step != 0 { tob_cards_node(c, step, self.card()) }
     }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
@@ -243,9 +255,10 @@ fn TobPage::narrow_node(self : TobPage, v : view::View, f : TobFrame) -> Unit {
   self.head_node(v, f)
   v.box(fn(mid) {
     mid.fill() |> ignore
+    let turns = tob_turns()
     mid.pick(fn() { self.step.get() }, at_once=true, fn(b, step) {
       b.fill() |> ignore
-      if f.up.v { tob_comes(b) }
+      turns(b, step)
       ui::scroll_box(b, fn(all) {
         all.box(fn(c) {
           c.shrink(.Is(0.0)).padding(.By(fn() { (f.pad(), 20.0, f.pad(), 16.0) })) |> ignore
@@ -257,21 +270,24 @@ fn TobPage::narrow_node(self : TobPage, v : view::View, f : TobFrame) -> Unit {
     }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
   |> ignore
-  v.show(fn() { self.step.get() != 0 }, at_once=true, fn(foot) {
+  v.show(fn() { self.step.get() != 0 && self.act() != Rest }, at_once=true, fn(foot) {
     foot.shrink(.Is(0.0)).padding(.By(fn() { (f.pad(), 8.0, f.pad(), 16.0) })) |> ignore
     self.note_node(foot, true)
     self.button_node(foot)
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
 }
 
+/// The invitation and step one share the same mounted Slack card.
+fn tob_card_step(step : Int) -> Int {
+  if step == tob_invite || step == tob_invite_member { 1 } else { step }
+}
+
 /// What the cards are told.
 fn TobPage::card(self : TobPage) -> TobCard {
   TobCard::{
-    name: fn() { self.name() },
-    slack: fn() { self.slack() },
+    name: fn() { if self.step.get() <= 0 { self.typed_name() } else { self.name() } },
+    slack: fn() { if self.step.get() <= 0 { 0 } else { self.slack() } },
     channels: fn() { self.channels() },
-    report: fn() { self.report_channel() },
-    people: fn() { if self.st.report.made.get() { collections::arr_map(self.invitees(), fn(one) { one.name }) } else { [] } },
     patrol: fn() { self.st.patrol.get() },
   }
 }
@@ -304,7 +320,7 @@ fn TobPage::head_node(self : TobPage, col : view::View, f : TobFrame) -> Unit {
     r.box(fn(at) {
       at.row(.Is(true)).gap(.Is(12.0)).grow(.Is(1.0)).basis(.Is(Some(0.0))).lines_up(.Is(Some(.Middle))) |> ignore
       tob_mark(at, 24.0)
-      at.show(fn() { self.step.get() > 0 }, at_once=true, fn(bars) {
+      at.show(fn() { self.step.get() == 1 || self.step.get() == 2 }, at_once=true, fn(bars) {
         bars
         .row(.Is(true))
         .gap(.Is(4.0))
@@ -328,23 +344,29 @@ fn TobPage::head_node(self : TobPage, col : view::View, f : TobFrame) -> Unit {
     |> ignore
     let quiet = fn(when : () -> Bool, words : String, press : () -> Unit) {
       r.show(when, at_once=true, fn(b) {
-        sf::link_node(b, fn() { sf::t(words) }, press, style=fn() { tob_quiet_words }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
+        sf::link_node(b, fn() { sf::t(words, args=[("app", sf::product())]) }, press, style=fn() { tob_quiet_words }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
       }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
     }
-    quiet(fn() { self.step.get() == 2 && !self.st.joining.get() }, "web-pages.connect.previous", fn() { self.back() })
-    quiet(fn() { self.step.get() >= 0 }, "web-main.onboarding.skip", fn() { self.skip() })
+    // (a colleague is at work already: there is nothing to skip, only the app to go back to)
+    let at_work = fn() { self.step.get() == tob_debrief || (self.step.get() >= 0 && team_onboarding_kept(self.core, self.w.id).unwrap_or("").starts_with("done:")) }
+    quiet(fn() { self.step.get() == 2 && !self.st.joining.get() }, "web-pages.connect.previous", fn() { self.previous() })
+    quiet(fn() { self.step.get() == tob_invite }, "web-main.onboarding.inviteLater", fn() { self.close() })
+    quiet(fn() { self.step.get() >= 0 && !at_work() }, "web-main.onboarding.skip", fn() { self.skip() })
+    quiet(at_work, "web-main.onboarding.backTo", fn() { self.close() })
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
   |> ignore
 }
 
 /// The page's button, as wide as the column whatever it says: the quiet look where it goes on without what the step is
-/// for.
+/// for, or only looks at what is not there whole yet.
 fn TobPage::button_node(self : TobPage, col : view::View) -> Unit {
-  col.pick(fn() { self.act() == TobAct::Later }, at_once=true, fn(b, later) {
+  col.pick(fn() { self.act() == TobAct::Later || (self.act() == Look && self.debrief.face.get() != TobBrief::Ready) }, at_once=true, fn(b, later) {
     b.shrink(.Is(0.0)) |> ignore
     sf::button_node(b, fn() { tob_act_words(self.act()) }, fn() { self.press() }, tone=if later { .Plain } else { .Primary }, across=true, busy=fn() {
-      self.act() is Joining(_) || (!later && self.st.oauth_busy.get())
-    }, busy_words=true, disabled=fn() { self.act() is Unpicked(_) }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+      self.act() == Joining || self.act() == Redeeming || (self.act() == Again && self.debrief.asking.get()) || (!later && self.st.oauth_busy.get())
+    }, busy_words=true, done=fn() { self.act() == Unlocked }, disabled=fn() {
+      self.act() == Unpicked || (self.act() == Redeem && utf16::trim(self.invite.text(), chars=" \t\r\n") == "")
+    }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
 }
@@ -368,23 +390,13 @@ fn TobPage::step_node(self : TobPage, b : view::View, step : Int, f : TobFrame) 
     tob_reading_node(b)
     return
   }
-  let size = signals::computed(fn(_) { f.title(b) }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+  if step == tob_debrief { return self.debrief_node(b, f) }
   // (whenever the connects are read; as it was once its own is there: nothing over what was pressed changes then)
   let again = signals::computed(fn(was) {
     if step != 1 || self.slack() == 2 { return was.unwrap_or(false) }
     collections::arr_any(team_onboarding_connects(self.core, self.here()).slacks, fn(x) { x.shared })
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
-  b.box(fn(h) {
-    h.shrink(.Is(0.0)).gap(.Is(12.0)) |> ignore
-    sf::words_node(h, fn() { tob_title(step) }, fn() {
-      let s = size.get()
-      ui::text_style(size=.Exact(s, (s * 1.22).round()), weight=.Semibold, color=.Fg, tracking=.Exact(-0.01 * s), w=ui::Len::Full)
-    }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
-    .says(.By(fn() { Some(view::said(.Heading, label=tob_title(step), level=1)) }))
-    |> ignore
-    sf::words_node(h, fn() { tob_lead(step, again.get()) }, fn() { tob_lead_words }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
-  }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
-  |> ignore
+  tob_heading_node(b, f, tob_step_titles, fn() { tob_title(step) }, fn() { tob_lead(step, again.get()) })
   if step == 2 {
     b.box(fn(asks) {
       // (what it was told stands as it is while it is set to work by it)
@@ -393,11 +405,22 @@ fn TobPage::step_node(self : TobPage, b : view::View, step : Int, f : TobFrame) 
       asks.reacts(set, fn(on) { dim.go_ms(asks, if on { 1.0 } else { 0.5 }, sf::dur_ms, loc="src/sfpages/team_onboarding_page.pion@stillfail") }, at_start=false)
       asks.shrink(.Is(0.0)).presses(.By(set)).group_alpha(.By(fn() { dim.shown(asks) })) |> ignore
       self.channels_node(asks, f)
-      self.report_node(asks, f)
       self.patrol_node(asks, f)
     }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
     |> ignore
     return
+  }
+  if step == tob_invite { self.invite_node(b) }
+  if step == tob_invite_member {
+    let copied = signals::signal(false)
+    b.box(fn(r) {
+      r.margin(.Is((0.0, tob_apart, 0.0, 0.0))) |> ignore
+      sf::link_node(r, fn() { sf::t(if copied.get() { "common.copied" } else { "web-main.onboarding.inviteCopy" }) }, fn() {
+        sfbase::copy_then(sfbase::browser_link_origin() + sfbase::onboarding_path(self.w.id), fn() { copied.set(true) })
+      }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+      .min_height(.Is(if f.near { Some(44.0) } else { None }))
+      |> ignore
+    }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
   }
   if step == 1 { self.name_node(b) }
   if !f.near {
@@ -415,10 +438,26 @@ fn TobPage::step_node(self : TobPage, b : view::View, step : Int, f : TobFrame) 
   if f.near {
     b.box(fn(c) {
       c.shrink(.Is(0.0)).margin(.Is((0.0, tob_apart, 0.0, 0.0))).points(.Is(false)).hides(.Is(true)) |> ignore
-      tob_cards_node(c, step, self.card())
+      tob_cards_node(c, tob_card_step(step), self.card())
     }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
     |> ignore
   }
+}
+
+/// What a step is, `title` (as large as each of `titles` has room to be) and under it `lead`.
+fn tob_heading_node(b : view::View, f : TobFrame, titles : () -> Array[String], title : () -> String, lead : () -> String) -> Unit {
+  let size = signals::computed(fn(_) { f.title(b, titles()) }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+  b.box(fn(h) {
+    h.shrink(.Is(0.0)).gap(.Is(12.0)) |> ignore
+    sf::words_node(h, title, fn() {
+      let s = size.get()
+      ui::text_style(size=.Exact(s, (s * 1.22).round()), weight=.Semibold, color=.Fg, tracking=.Exact(-0.01 * s), w=ui::Len::Full)
+    }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+    .says(.By(fn() { Some(view::said(.Heading, label=title(), level=1)) }))
+    |> ignore
+    sf::words_node(h, lead, fn() { tob_lead_words }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
+  }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+  |> ignore
 }
 
 /// Where it stands is not known yet: nothing for a moment, then a mark that it is being read.
@@ -429,6 +468,46 @@ fn tob_reading_node(b : view::View) -> Unit {
     s.row(.Is(true)) |> ignore
     sf::spinner_node(s, size=20.0, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
   }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+}
+
+/// Only a complete ASCII code, with optional separators from mail, may submit on paste.
+fn tob_pasted_invite(text : String) -> Option[String] {
+  let out = StringBuilder()
+  let mut n = 0
+  let mut at = 0
+  while at < text.length() {
+    let (ch, next) = utf16::cursor_step(text, at)
+    at = next
+    match ch {
+      ' ' | '\t' | '\r' | '\n' | '\u{00a0}' | '-' | '–' | '—' => continue
+      _ => if !((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) { return None }
+    }
+    if n == 12 { return None }
+    if n == 4 || n == 8 { out.write_char('-') }
+    out.write_char(ch)
+    n += 1
+  }
+  if n == 12 { Some(utf16::to_upper(out.to_string())) } else { None }
+}
+
+/// Keep exactly what was typed. Only a paste of a whole code submits by itself.
+fn TobPage::invite_node(self : TobPage, b : view::View) -> Unit {
+  b.box(fn(at) {
+    at.shrink(.Is(0.0)).margin(.Is((0.0, tob_apart, 0.0, 0.0))) |> ignore
+    sf::field_node(at, fn() { sf::t("web-pages.cloud.inviteCode") }, fn(slot) {
+      sf::input_node(slot, self.invite, placeholder="XXXX-XXXX-XXXX", label=signals::untracked(fn() { sf::t("web-pages.cloud.inviteCode") }),
+        disabled=fn() { self.redeeming.get() || self.unlocked.get() },
+        invalid=fn() { self.invite_error.get().1 },
+        submitted=fn(_) { self.redeem() }, edit=fn(change) {
+          if change.was != change.now { self.invite_error.set(("", false)) }
+          if change.by is .Pasted && tob_pasted_invite(change.now) is Some(code) {
+            self.invite.set(code)
+            self.redeem()
+          }
+      }) |> ignore
+      if signals::untracked(ui::pointing) is .Mouse { signals::after_flush(fn() { self.invite.focus() }) }
+    }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+  }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
 }
 
 /// 1: its name. Enter goes on as the button does, but never past what is waited for.
@@ -547,14 +626,12 @@ fn tob_row_h() -> Double {
   if sf::touch_input() { 44.0 } else { 36.0 }
 }
 
-/// How high a wide page's box of `n` rows is: as high as they are, three at least. Where the page has less for it than that
-/// (with two lines of people under it, all of the step is still in sight), its last row is cut through its words: it is
-/// seen to go on. The channels are what the step is for: four of them are whole however low the window is, and what is over
-/// the button scrolls then.
+/// Leave room for the heading, search, patrol switch and button. Show at least four whole rows
+/// when available and part of the next row if the list scrolls.
 fn TobFrame::list_h(self : TobFrame, n : Int) -> Double {
   let row = tob_row_h() + sf::rule_w
   let all = (if n < 3 { 3 } else { n }).to_double() * row - sf::rule_w + 8.0
-  let room = tob_between((self.h)() - 623.0, 8.0, 264.0)
+  let room = tob_between((self.h)() - 493.0, 8.0, 394.0)
   if all <= room { return all }
   let whole = ((room - 8.0) / row - 0.6).floor()
   let cut = 8.0 + ((if whole < 4.0 { 4.0 } else { whole }) + 0.6) * row
@@ -765,5 +842,49 @@ fn TobPage::channel_node(self : TobPage, r : view::View, id_fn : () -> String, l
     tob_row_box_now(b, id_fn, lit, name, tob_row_words)
     sf::check_mark_node(b, picked, small=16.0, loc="src/sfpages/team_onboarding_page.pion@stillfail")
   }, check=fn() { if picked() { .On } else { .Off } }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+  |> ignore
+}
+
+/// What stands beside a switch on a phone, or would be one line but for the switch: its lines come out even, no letter of it
+/// alone on one.
+let tob_even_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, w=ui::Len::Full, balance=true)
+
+/// 2: whether it looks for itself at what is new, on till it is turned off, and what comes of that either way. What it says
+/// on keeps its room as the other stands over it: nothing under it moves with the switch. The one said no more is gone at
+/// once, the other comes in after it: never one over the other.
+fn TobPage::patrol_node(self : TobPage, b : view::View, f : TobFrame) -> Unit {
+  let on = self.st.patrol
+  let what = fn() { sf::t("web-main.onboarding.patrol.title") }
+  b.box(fn(r) {
+    r.row(.Is(true)).shrink(.Is(0.0)).margin(.Is((0.0, f.apart(), 0.0, 0.0))).gap(.Is(16.0)).lines_up(.Is(Some(.Start))) |> ignore
+    r.box(fn(t) {
+      t.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).gap(.Is(2.0)) |> ignore
+      sf::words_node(t, what, fn() { tob_label_words }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
+      t.box(fn(both) {
+        for of in [(true, "web-main.onboarding.patrol.on"), (false, "web-main.onboarding.patrol.off")] {
+          let (way, says) = of
+          both.box(fn(w) {
+            if !way { w.over_at(.Is((Some(0.0), Some(0.0), Some(0.0), Option::None))) |> ignore }
+            let here = fn() { on.get() == way }
+            let seen = motion::NodeWay::new(if signals::untracked(here) { 1.0 } else { 0.0 })
+            w.reacts(here, fn(now) {
+              if now { seen.go_ms(w, 1.0, sf::dur_ms, loc="src/sfpages/team_onboarding_page.pion@stillfail") } else { seen.put(0.0, loc="src/sfpages/team_onboarding_page.pion@stillfail") }
+            }, at_start=false)
+            w.alpha(.By(fn() { seen.shown(w) })).hides(.By(fn() { !here() })) |> ignore
+            sf::words_node(w, fn() { sf::t(says) }, fn() { if f.near || !way { tob_even_words } else { tob_note_words } }, loc="src/sfpages/team_onboarding_page.pion@stillfail") |> ignore
+          }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+          |> ignore
+        }
+      }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+    |> ignore
+    // (the switch in the middle of the title's line, however high the room of its press is)
+    r.box(fn(s) {
+      s.row(.Is(true)).shrink(.Is(0.0)).height(.By(fn() { Some(sf::node_line(s, (ui::tree_theme().text_size(.Ui).0, 20.0))) })).lines_up(.Is(Some(.Middle))) |> ignore
+      sf::switch_node(s, fn() { on.get() }, fn(to) { on.set(to) }, what, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+    }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/team_onboarding_page.pion@stillfail")
   |> ignore
 }

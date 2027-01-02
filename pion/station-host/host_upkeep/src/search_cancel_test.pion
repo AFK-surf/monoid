@@ -225,7 +225,7 @@ test "search cancel: file_search_finish_preflight observes turn_tok preemption i
     darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
     visited: 1, max_depth: 1, read_bytes: 1L, hit_visit_cap: false, content_skipped: false,
     spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L,
-    used_spot: false, spot_timed_out: false, spot_deadline_hit: false, sidecar_used: false, sidecar_fallback: "",
+    used_spot: false, spot_timed_out: false, spot_deadline_hit: false, spot_branches: SpotBranchStats::empty(), sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: true,
   }
   let stop = host_runtime::CancelToken::new()
   let now_calls = [0]

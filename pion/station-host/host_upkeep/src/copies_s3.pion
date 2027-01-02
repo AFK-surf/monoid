@@ -144,36 +144,6 @@ fn S3Backup::reconfigure(self : S3Backup) -> Unit {
   self.notify()
 }
 
-// A handover's (copies.ts `#close` with `handover`) aborts at once: the next process already runs on this data
-// directory and takes up the syncs and deletions not done, so nothing is flushed or waited for: the
-// worker has the second a stop gives what it may leave (host_main loose.pion). A cold stop alone, with no next process
-// to go on, gives the worker its last level, ten seconds at most, before that second begins.
-fn S3Backup::close(self : S3Backup, handover : Bool = false) -> Unit {
-  self.closed.store(if handover { 2 } else { 1 })
-  if handover {
-    // (closed before the cancel: the worker makes no new token, skips every target and ends)
-    self.running.with_lock(fn(running) { host_runtime::cancel(running[0]) })
-    self.wake.close()
-    self.leave_sampler()
-    return
-  }
-  self.notify()
-  match self.drained.recv_timeout(10000L) {
-    Err(_) => self.running.with_lock(fn(running) { host_runtime::cancel(running[0]) })
-    Ok(_) => ()
-  }
-  self.wake.close()
-  self.leave_sampler()
-}
-
-// (a closed worker samples no more round trips: the process-wide sampler would keep it and all it holds to the end;
-// a newer one started since is left in place)
-fn S3Backup::leave_sampler(self : S3Backup) -> Unit {
-  UPLOAD_SAMPLER.with_lock(fn(kept) {
-    if kept.length() > 0 && physical_equal(kept[0],self) { kept.clear() }
-  })
-}
-
 pub fn CopiesHandle::s3_settings(self : CopiesHandle, w : World, data : String, ws : String, names~ : Option[Map[String, String]] = None) -> base_codec::Json {
   let raw = read_json(w, data + "/config.json").unwrap_or(base_codec::json_null())
   let config = station_replica::read_backup_config(raw, home=cloud_home_ws(w, data).unwrap_or(""))
@@ -531,10 +501,9 @@ fn S3Backup::reach(self : S3Backup, w : Option[World], stop : host_runtime::Canc
     can_retry=Some(fn() -> Bool { catalog_write_locks_held() == 0 }),
     send_batch=send_batch,
     abort_send=Some(fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
-      match send {
-        Some(f) => f(method, url, headers, body)
-        None => match w { Some(ww) => s3_sync_abort(ww, store(), method, url, headers, body); None => Err("no world for s3_send_abort") }
-      }
+      let closed = self.closed.load()
+      if closed == 2 { return Err("S3 request cancelled") }
+      match send { Some(f) => f(method, url, headers, body); None => match w { Some(ww) => s3_sync_abort(ww, store(), method, url, headers, body, closed=closed); None => Err("no world for s3_send_abort") } }
     }),
   )
   S3Reach::{ client: client, sink: fn() {
@@ -542,8 +511,7 @@ fn S3Backup::reach(self : S3Backup, w : Option[World], stop : host_runtime::Canc
   } }
 }
 
-// The request to retire a target's old generations noted done: one statement, whole or not at all, its wait for another
-// writer ended by the stop. Not noted, the next sync finds the request still there and none left to retire.
+// Clear a target's old-generation retirement request atomically; stop ends any wait for another writer.
 fn s3_retired_old_gens(real : String, ws : String, target_id : String, at : Int64, store : Option[CloudStoreStop]) -> Unit {
   let db = match sql_db::Db::attach(real + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(_) => return }
   let told = match store { Some(s) => unsafe { db.stop_on(gc_stop_word_at(s.word)) }; None => true }
@@ -551,8 +519,9 @@ fn s3_retired_old_gens(real : String, ws : String, target_id : String, at : Int6
   db.close()
 }
 
-// The target told to drop a cut upload's parts: with the rest of the stop's cleanup, no longer than it (`store.late`).
-fn s3_sync_abort(w : World, store : Option[CloudStoreStop], method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+// Drop a cut upload's parts (skipped on handover `closed == 2`: uncommitted uploads are invisible and hold `RunHold`).
+fn s3_sync_abort(w : World, store : Option[CloudStoreStop], method : String, url : String, headers : Map[String, String], body : Bytes, closed : Int = 0) -> Result[station_replica::S3HttpResponse, String] {
+  if closed == 2 { return Err("S3 request cancelled") }
   let late = match store { Some(s) => s.late; None => host_runtime::CancelToken::new() }
   s3_step("abort", fn() { s3_send_abort(w, method, url, headers, body, late=late) })
 }

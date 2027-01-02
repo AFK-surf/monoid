@@ -1,0 +1,32 @@
+// Tests for frozen #19065 entry_media trigger compatibility signatures (`entry_companion_trigger_sig`).
+fn emc_pre_19065(sql : String) -> String {
+  let fill = "INSERT OR IGNORE INTO entry_media (station, thread, n, media) SELECT new.station, new.thread, new.n, CASE WHEN new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.card') IS NOT 'object' AND coalesce(json_array_length(new.json, '$.attachments'), 0) = 0 AND json_type(new.json, '$.target') IN ('integer', 'real') THEN json_object('v', 2, 'kind', 'edit', 'target', json_extract(new.json, '$.target'), 'text', '') ELSE NULL END"
+  sql
+  .replace(fill, "INSERT OR IGNORE INTO entry_media (station, thread, n) SELECT new.station, new.thread, new.n")
+  .replace(" AND json_type(new.json, '$.target') IN ('integer', 'real')); END", "); END")
+}
+
+test "entry_companion_trigger_compat requires exact legacy source and exact target definition" {
+  let spec = entry_media_spec()
+  let pre_put = emc_pre_19065(ENTRY_MEDIA_PUT)
+  let pre_set = emc_pre_19065(ENTRY_MEDIA_SET)
+  assert(entry_companion_trigger_compat(spec, "entry_media_put", pre_put, ENTRY_MEDIA_PUT))
+  assert(entry_companion_trigger_compat(spec, "entry_media_set", pre_set, ENTRY_MEDIA_SET))
+  assert(!entry_companion_trigger_compat(spec, "entry_media_put", pre_put, ENTRY_MEDIA_PUT + " "))
+  assert(!entry_companion_trigger_compat(spec, "entry_media_put", pre_put.replace(".png", ".heic"), ENTRY_MEDIA_PUT))
+  assert(!entry_companion_trigger_compat(spec, "entry_media_set", pre_put, ENTRY_MEDIA_PUT))
+}
+
+test "entry_media compat rejects target trigger drift such as adding .heic" {
+  let spec = entry_media_spec()
+  let pre_put = emc_pre_19065(ENTRY_MEDIA_PUT)
+  let pre_set = emc_pre_19065(ENTRY_MEDIA_SET)
+  assert(entry_companion_trigger_sig(ENTRY_MEDIA_PUT) == ENTRY_MEDIA_PUT_19065_SIG)
+  assert(entry_companion_trigger_sig(ENTRY_MEDIA_SET) == ENTRY_MEDIA_SET_19065_SIG)
+  assert(entry_companion_trigger_sig(pre_put) == ENTRY_MEDIA_PUT_PRE_19065_SIG)
+  assert(entry_companion_trigger_sig(pre_set) == ENTRY_MEDIA_SET_PRE_19065_SIG)
+  assert(entry_companion_trigger_compat(spec, "entry_media_put", pre_put, ENTRY_MEDIA_PUT))
+  assert(entry_companion_trigger_compat(spec, "entry_media_set", pre_set, ENTRY_MEDIA_SET))
+  assert(!entry_companion_trigger_compat(spec, "entry_media_put", pre_put, ENTRY_MEDIA_PUT.replace(".avif", ".avif|.heic")))
+  assert(!entry_companion_trigger_compat(spec, "entry_media_set", pre_set, ENTRY_MEDIA_SET.replace(".avif", ".avif|.heic")))
+}

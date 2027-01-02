@@ -489,3 +489,138 @@ test "every phase has a name of its own" {
   }
   debug_assert(phase_name(0) == "" && phase_name(PHASE_TIMERS_HANDOFF + 1) == "", "none past the last")
 }
+
+test "short test stall limit arms only after STALL_ON appears and restarts pre-arm elapsed time" {
+  // 1. Production (test_end_ms <= 0L): always STALL_END_MS regardless of stall_on or armed.
+  debug_assert(effective_stall_end_ms(0L, "", false) == STALL_END_MS, "prod unset")
+  debug_assert(effective_stall_end_ms(0L, "/tmp/stall", false) == STALL_END_MS, "prod with stall_on unarmed")
+  debug_assert(effective_stall_end_ms(0L, "/tmp/stall", true) == STALL_END_MS, "prod with stall_on armed")
+  debug_assert(effective_stall_end_ms(-1L, "", true) == STALL_END_MS, "negative limit falls back")
+  // 2. Test limit without STALL_ON: immediate.
+  debug_assert(effective_stall_end_ms(1000L, "", false) == 1000L, "no stall_on takes effect immediately")
+  debug_assert(effective_stall_end_ms(1000L, "", true) == 1000L, "no stall_on armed")
+  // 3. Test limit with STALL_ON before it appears: keeps STALL_END_MS.
+  let unarmed_limit = effective_stall_end_ms(1000L, "/tmp/stall", false)
+  debug_assert(unarmed_limit == STALL_END_MS, "unarmed keeps 90 s")
+  debug_assert(!stall_ends(STEP_REQUEST, 1500L, true, false, end_ms=unarmed_limit), "pre-arm busy request not killed")
+  // 4. Test limit with STALL_ON after it appears: uses test_end_ms.
+  let armed_limit = effective_stall_end_ms(1000L, "/tmp/stall", true)
+  debug_assert(armed_limit == 1000L, "armed uses test limit")
+  // Transition boundaries for `since`.
+  let arm_since = stall_armed_since(STEP_REQUEST, 1000L, 2500L)
+  debug_assert(arm_since == 2500L, "active step restarts since at arm time")
+  debug_assert(!stall_ends(STEP_REQUEST, 2500L - arm_since, true, false, end_ms=armed_limit), "no instant kill at arm moment")
+  debug_assert(stall_armed_since(STEP_ROUND, 1000L, 1500L) == 1500L, "round step restarts since at arm time")
+  debug_assert(stall_ends(STEP_ROUND, 2500L - 1500L, true, false, end_ms=armed_limit), "triggers after full test_end_ms")
+  debug_assert(stall_armed_since(STEP_WAITING, 1000L, 2500L) == 1000L, "waiting preserves since")
+  debug_assert(stall_armed_since(STEP_REQUEST, 2500L, 2500L) == 2500L, "equal clock preserves since")
+  debug_assert(stall_armed_since(STEP_REQUEST, 3000L, 2500L) == 3000L, "clock not ahead preserves since")
+}
+
+test "anchor_shutdown_start_ms eliminates late-detection drift and preserves enter_at semantics" {
+  // Not triggered yet.
+  debug_assert(anchor_shutdown_start_ms(-1L, false, 1000L, 1900L) == -1L, "not triggered")
+  // Late detection: shared origin 1000ms beats detection time 1950ms.
+  debug_assert(anchor_shutdown_start_ms(-1L, true, 1000L, 1950L) == 1000L, "shared origin prevents 950ms drift")
+  // Unset shared origin falls back to detection time.
+  debug_assert(anchor_shutdown_start_ms(-1L, true, 0L, 1950L) == 1950L, "unset falls back to now")
+  // Shared origin arriving slightly after detection pulls shutdown_at backward.
+  debug_assert(anchor_shutdown_start_ms(1950L, true, 1000L, 2000L) == 1000L, "pulls back to earlier shared origin")
+  // Never moves shutdown_at forward or past now.
+  debug_assert(anchor_shutdown_start_ms(1000L, true, 1500L, 2000L) == 1000L, "never drifts forward")
+  debug_assert(anchor_shutdown_start_ms(-1L, true, 2500L, 2000L) == 2000L, "ignores future shared origin")
+}
+
+test "cold_stop_psi: cold stop under PSI IO starvation defers STOP_BEGIN_MS but still ends at STOP_MOST_MS" {
+  let starved = Some(test_pressure_delta(Some(7500L), Some(5000L)))
+  let (ext8, log8, logged8) = should_extend_stop_begin(false, STEP_ROUND, 8000L, 8000L, starved, false)
+  debug_assert(ext8 && log8 && logged8, "8 s cold stop starved extends and logs once")
+  debug_assert(stop_overdue(STEP_ROUND, 8000L, 8000L, cold_begin_io_starved=ext8) is None, "8 s cold stop starved allowed")
+  // Subsequent ticks within 8 s..19.999 s keep extending without re-logging.
+  let starved_19 = Some(test_pressure_delta(Some(16000L), Some(11000L)))
+  let (ext19, log19, logged19) = should_extend_stop_begin(false, STEP_WAITING, 19999L, 19999L, starved_19, logged8)
+  debug_assert(ext19 && !log19 && logged19, "19.999 s cold stop extends without repeat log")
+  debug_assert(stop_overdue(STEP_WAITING, 19999L, 19999L, cold_begin_io_starved=ext19) is None, "19.999 s cold stop starved allowed")
+  // Hard 20 s cap never extends, even when PSI is starved.
+  debug_assert(!needs_cold_begin_io_check(false, STEP_ROUND, 20000L, 10000L), "20 s skips PSI read")
+  let (ext20, log20, logged20) = should_extend_stop_begin(false, STEP_ROUND, 20000L, 10000L, starved_19, logged19)
+  debug_assert(!ext20 && !log20 && logged20, "20 s never extends")
+  debug_assert(stop_overdue(STEP_ROUND, 20000L, 10000L, cold_begin_io_starved=true) == Some("still stopping after 20 s"), "stop_overdue hard-caps 20 s even if caller passes true")
+  debug_assert(stop_overdue(STEP_REQUEST, 21000L, 8000L, cold_begin_io_starved=ext20) == Some("still stopping after 21 s"), "past 20 s reports still stopping")
+}
+
+test "cold_stop_psi: hot handover never extends STOP_BEGIN_MS even under PSI IO starvation" {
+  let starved = Some(test_pressure_delta(Some(12000L), Some(9000L)))
+  debug_assert(!needs_cold_begin_io_check(true, STEP_ROUND, 8000L, 8000L), "hot handover skips PSI read")
+  let (ext, should_log, logged) = should_extend_stop_begin(true, STEP_ROUND, 8000L, 8000L, starved, false)
+  debug_assert(!ext && !should_log && !logged, "hot handover refuses grace and does not latch log")
+  debug_assert(stop_overdue(STEP_ROUND, 8000L, 8000L, cold_begin_io_starved=ext) == Some("not begun stopping 8 s after it was told to"), "hot handover triggers at 8 s")
+  debug_assert(stop_overdue(STEP_STARTING, 12000L, 8000L, cold_begin_io_starved=ext) == Some("not begun stopping 8 s after it was told to"), "hot handover startup triggers at 8 s")
+}
+
+test "cold_stop_psi: below-threshold PSI, recovery, and missing PSI all fail at 8 s" {
+  // Below 75% io_wait or below 50% io_stall at 8 s.
+  let low_wait = Some(test_pressure_delta(Some(5999L), Some(5000L)))
+  let (ew, lw, lgw) = should_extend_stop_begin(false, STEP_ROUND, 8000L, 8000L, low_wait, false)
+  debug_assert(!ew && !lw && !lgw, "below 75% wait refused")
+  debug_assert(stop_overdue(STEP_ROUND, 8000L, 8000L, cold_begin_io_starved=ew) == Some("not begun stopping 8 s after it was told to"), "below wait triggers at 8 s")
+  let low_stall = Some(test_pressure_delta(Some(7000L), Some(3999L)))
+  let (es, ls, lgs) = should_extend_stop_begin(false, STEP_ROUND, 8000L, 8000L, low_stall, false)
+  debug_assert(!es && !ls && !lgs, "below 50% stall refused")
+  debug_assert(stop_overdue(STEP_ROUND, 8000L, 8000L, cold_begin_io_starved=es) == Some("not begun stopping 8 s after it was told to"), "below stall triggers at 8 s")
+  // Initially starved at 8 s, then IO recovers by 12 s so cumulative PSI falls below threshold.
+  let starved = Some(test_pressure_delta(Some(7500L), Some(5000L)))
+  let (_, log_first, latched) = should_extend_stop_begin(false, STEP_ROUND, 8000L, 8000L, starved, false)
+  debug_assert(log_first && latched, "first starved tick logs and latches")
+  let recovered = Some(test_pressure_delta(Some(7600L), Some(5050L)))
+  let (er, lr, lgr) = should_extend_stop_begin(false, STEP_ROUND, 12000L, 12000L, recovered, latched)
+  debug_assert(!er && !lr && lgr, "recovered IO drops grace while keeping log latch")
+  debug_assert(stop_overdue(STEP_ROUND, 12000L, 12000L, cold_begin_io_starved=er) == Some("not begun stopping 12 s after it was told to"), "recovery triggers not begun stopping")
+  // Platform without PSI (None) or missing io fields.
+  let (en, ln, lgn) = should_extend_stop_begin(false, STEP_ROUND, 8000L, 8000L, None, false)
+  debug_assert(!en && !ln && !lgn, "no PSI refused")
+  debug_assert(stop_overdue(STEP_ROUND, 8000L, 8000L, cold_begin_io_starved=en) == Some("not begun stopping 8 s after it was told to"), "no PSI triggers at 8 s")
+  let no_io = Some(test_pressure_delta(None, None))
+  let (ei, li, lgi) = should_extend_stop_begin(false, STEP_ROUND, 8000L, 8000L, no_io, false)
+  debug_assert(!ei && !li && !lgi, "missing io fields refused")
+  debug_assert(stop_overdue(STEP_ROUND, 8000L, 8000L, cold_begin_io_starved=ei) == Some("not begun stopping 8 s after it was told to"), "missing io fields triggers at 8 s")
+}
+
+test "cold_stop_psi: STEP_STOPPING and pre-8s ticks skip PSI check and enforce 20 s cap" {
+  let starved = Some(test_pressure_delta(Some(9000L), Some(7000L)))
+  // Before 8 s enter budget: no PSI read, no grace, no overdue.
+  debug_assert(!needs_cold_begin_io_check(false, STEP_ROUND, 7999L, 7999L), "under 8 s skips PSI read")
+  let (e_pre, l_pre, lg_pre) = should_extend_stop_begin(false, STEP_ROUND, 7999L, 7999L, starved, false)
+  debug_assert(!e_pre && !l_pre && !lg_pre, "under 8 s does not extend")
+  debug_assert(stop_overdue(STEP_ROUND, 7999L, 7999L, cold_begin_io_starved=e_pre) is None, "under 8 s allowed")
+  // Pre-session_stop shutdown (enter_ms == -1): no PSI read.
+  debug_assert(!needs_cold_begin_io_check(false, STEP_ROUND, 10000L, -1L), "enter_ms -1 skips PSI read")
+  // STEP_STOPPING is unaffected by STOP_BEGIN_MS for both cold stop and hot handover, ending at 20 s.
+  for is_ho in [false, true] {
+    debug_assert(!needs_cold_begin_io_check(is_ho, STEP_STOPPING, 12000L, 8000L), "STEP_STOPPING skips PSI read")
+    let (es, ls, lgs) = should_extend_stop_begin(is_ho, STEP_STOPPING, 12000L, 8000L, starved, false)
+    debug_assert(!es && !ls && !lgs, "STEP_STOPPING never needs begin grace")
+    debug_assert(stop_overdue(STEP_STOPPING, 12000L, 8000L, cold_begin_io_starved=es) is None, "STEP_STOPPING allowed past 8 s")
+    debug_assert(stop_overdue(STEP_STOPPING, 19999L, 19999L, cold_begin_io_starved=es) is None, "STEP_STOPPING allowed at 19.999 s")
+    debug_assert(stop_overdue(STEP_STOPPING, 20000L, 12000L, cold_begin_io_starved=es) == Some("still stopping after 20 s"), "STEP_STOPPING triggers at 20 s")
+  }
+}
+
+test "cold_stop_psi: baseline sampling skipped on handover, stopping, or at 20s; delayed enter still stops at 20s" {
+  // P2: skip `/proc/pressure/*` baseline read on hot handover, STEP_STOPPING, or at/past STOP_MOST_MS.
+  debug_assert(needs_cold_begin_io_baseline(false, STEP_ROUND, 0L), "cold stop under 20 s samples baseline")
+  debug_assert(needs_cold_begin_io_baseline(false, STEP_WAITING, 19999L), "cold stop at 19.999 s samples baseline")
+  debug_assert(!needs_cold_begin_io_baseline(true, STEP_ROUND, 0L), "hot handover skips baseline read")
+  debug_assert(!needs_cold_begin_io_baseline(false, STEP_STOPPING, 0L), "STEP_STOPPING skips baseline read")
+  debug_assert(!needs_cold_begin_io_baseline(false, STEP_ROUND, 20000L), "20 s cap skips baseline read")
+  // P1: stop arrived at t=10 s, health_writes stalled 12 s before session_stop; total budget still ends at t=30 s (shutdown_ms=20 s).
+  let anchored = anchor_shutdown_start_ms(-1L, true, 10000L, 22000L)
+  debug_assert(anchored == 10000L, "shared stop origin stays at t=10 s")
+  let starved = Some(test_pressure_delta(Some(18000L), Some(12000L)))
+  for enter_ms in [6000L, 8000L] {
+    let shutdown_ms = 30000L - anchored
+    let (ext, should_log, _) = should_extend_stop_begin(false, STEP_ROUND, shutdown_ms, enter_ms, starved, false)
+    debug_assert(!ext && !should_log, "20 s total cap refuses cold-stop begin grace even under sustained PSI")
+    debug_assert(stop_overdue(STEP_ROUND, shutdown_ms, enter_ms, cold_begin_io_starved=ext) == Some("still stopping after 20 s"), "hard-stops at 20 s (< 30 s launcher kill)")
+  }
+}

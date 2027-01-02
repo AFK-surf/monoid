@@ -131,3 +131,58 @@ test "station_row_norm: a kept row put in words again reads no event in its last
   let plain = srnt_json("{\"title\":\"Plan\",\"last\":{\"authorKind\":\"agent\",\"text\":\"ok\"}}")
   srnt_must(physical_equal(reword_station_chat_row(plain, base_codec::json_null(), false, false, "en").as_json(), plain), "nothing made of a row it leaves")
 }
+
+test "router sidebar prefers the bot or explicit title and drops old activation previews" {
+  let row = "{\"id\":\"01MB6@hub.ws1:s-123\",\"connect\":\"01MB6@hub.ws1\",\"routerName\":\"Amu\",\"origin\":{\"surface\":\"slack:T1\"},\"last\":{\"seq\":1,\"authorKind\":\"person\",\"text\":\"Workspace Slack onboarding V2 has just been activated\"}}"
+  let old = "{\"thread\":{\"surface\":\"slack:T1\"},\"firstText\":\"Workspace Slack onboarding V2 has just been activated\"}"
+  let raw = srnt_norm(row, old)
+  let listed = tu_listed(base_codec::json_stringify(raw))
+  srnt_must(j_str(listed, "title") == "Amu", base_codec::json_stringify(listed))
+  srnt_must(j_str(listed, "originKind") == "slack" && j_str(listed, "stateText") == "", base_codec::json_stringify(listed))
+  let latest = srn_set(raw, "last", srnt_json("{\"seq\":3,\"authorKind\":\"agent\",\"text\":\"已整理三个频道的进展，还有两件待办。\"}"))
+  let idle = tu_listed(base_codec::json_stringify(latest))
+  srnt_must(j_str(idle, "stateText") == "" && j_str(srn_field(idle, "last"), "preview") == "已整理三个频道的进展，还有两件待办。", base_codec::json_stringify(idle))
+  let zh = "入职摸底：梳理已加入频道的近期进展与待办\nInternal setup"
+  let localized = srn_set(raw, "last", srn_set(srn_field(raw, "last"), "text", base_codec::json_str(zh)))
+  srnt_must(!base_codec::json_stringify(tu_listed(base_codec::json_stringify(localized))).contains("入职摸底"), "localized preview")
+  srnt_must(chat_title_of_named_opt(srn_set(srnt_json(old), "firstText", base_codec::json_str(zh)), "zh").is_none(), "localized title")
+  srnt_must(!base_codec::json_stringify(listed).contains("Workspace Slack onboarding"), "clean preview")
+  let cached = srnt_json("{\"connect\":\"old\",\"title\":\"Workspace Slack onboarding has just been activated\"}")
+  srnt_must(chat_row_title_opt(cached, "en").is_none(), "old normalized row")
+  let custom = srnt_norm(row, "{\"thread\":{\"surface\":\"chat\",\"title\":\"Launch\"}}")
+  srnt_must(chat_row_title(custom, "en") == "Launch", "manual rename")
+  let local = srnt_norm("{\"connect\":\"local\",\"routerName\":\"Acme\"}", "{\"thread\":{\"surface\":\"feishu:T\",\"autoTitle\":\"Auto\"},\"firstText\":\"Hi\"}")
+  srnt_must(chat_row_title(local, "en") == "Acme", "local single session")
+  srnt_must(chat_title_of_named_opt(srnt_json(old), "en").is_none(), "old station")
+  srnt_must(chat_row_title(srnt_norm("{\"connect\":\"multi\"}", "{\"thread\":{\"surface\":\"slack:T\"},\"firstText\":\"Hi\"}"), "en") == "Hi", "ordinary thread")
+  // Only the single-session chat says it is the Router: a thread of the same Slack workspace says nothing of it,
+  // and a manual title keeps it said.
+  srnt_must(j_bool(listed, "router") && j_bool(tu_listed(base_codec::json_stringify(custom)), "router"), "router said")
+  let thread = tu_listed(base_codec::json_stringify(srnt_norm("{\"id\":\"c-2\",\"connect\":\"multi\",\"origin\":{\"surface\":\"slack:T1\"}}", "{\"thread\":{\"surface\":\"slack:T1\"},\"firstText\":\"Hi\"}")))
+  srnt_must(base_codec::json_get(thread, "router").is_none() && j_str(thread, "originKind") == "slack", base_codec::json_stringify(thread))
+  // Words that only begin as the activation does are a person's own: a title, a manual rename, a first message and
+  // a preview of them are kept as they are.
+  let notes = "Workspace Slack onboarding notes"
+  let titled = srnt_json("{\"connect\":\"old\",\"title\":\"Workspace Slack onboarding notes\"}")
+  srnt_must(chat_row_title_opt(titled, "en").unwrap_or("") == notes, "a title like the activation's")
+  let renamed = srnt_norm(row, "{\"thread\":{\"surface\":\"slack:T1\",\"title\":\"Workspace Slack onboarding notes\"}}")
+  srnt_must(chat_row_title(renamed, "en") == notes, "a manual rename like the activation's")
+  let first = srnt_json("{\"thread\":{\"surface\":\"slack:T1\"},\"firstText\":\"Workspace Slack onboarding notes\"}")
+  srnt_must(chat_title_of_named_opt(first, "en").unwrap_or("") == notes, "first words like the activation's")
+  let said = srn_set(raw, "last", srnt_json("{\"seq\":4,\"authorKind\":\"person\",\"text\":\"Workspace Slack onboarding notes\"}"))
+  srnt_must(base_codec::json_stringify(tu_listed(base_codec::json_stringify(said))).contains(notes), "a preview like the activation's")
+  // The directive is known by its whole first line: one that goes on in a person's words is theirs, and each form the
+  // Hub wrote is the directive.
+  for own in ["Workspace Slack onboarding has just been activated?", "Workspace Slack onboarding has just been activated. What next?", "Workspace Slack onboarding V2 has just been activated (notes)"] {
+    let kept = srn_set(srnt_json("{\"connect\":\"old\"}"), "title", base_codec::json_str(own))
+    srnt_must(chat_row_title_opt(kept, "en").unwrap_or("") == own, own)
+    srnt_must(!slack_activation(own), own)
+  }
+  for said in ["Workspace Slack onboarding has just been activated.", "Workspace Slack onboarding has just been activated for <@U1>.", "Workspace Slack onboarding V2 has just been activated.", "Workspace Slack onboarding V2 has just been activated in public report channel `C01`.", "Workspace Slack onboarding V2 has just been activated in the creator DM `D01`.\nInternal setup"] {
+    let gone = srn_set(srnt_json("{\"connect\":\"old\"}"), "title", base_codec::json_str(said))
+    srnt_must(chat_row_title_opt(gone, "en").is_none(), said)
+    srnt_must(slack_activation(said), said)
+  }
+  let zh_more = srnt_json("{\"thread\":{\"surface\":\"slack:T1\"},\"firstText\":\"入职摸底：梳理已加入频道的近期进展与待办事项\"}")
+  srnt_must(chat_title_of_named_opt(zh_more, "zh").unwrap_or("") == "入职摸底：梳理已加入频道的近期进展与待办事项", "localized words like the activation's")
+}

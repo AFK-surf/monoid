@@ -412,6 +412,7 @@ fn handle_connect_inbound_in_db(
   event_at~ : Int64 = 0L,
   hub_relay_stream~ : String = "",
   hub_relay_seq~ : Int64 = 0L,
+  system_directive~ : Bool = false,
   ambient_triage~ : Bool = false,
   ambient_ext_shared~ : Bool = false,
   ambient_out~ : Array[AmbientTriageCandidate] = [],
@@ -493,10 +494,12 @@ fn handle_connect_inbound_in_db(
   }
   let console_only = match console_only { Some(v) => v; None => workspace_pool_console_only(data) }
   let mut moved_thread = 0L
+  let letters : Array[base_codec::Json] = []
   let fresh : Array[Int64] = []
   // (the sessions it was handed to: what they have to take changed, store.ts `addEntries`' sessions)
   let delivered : Array[String] = []
   let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    letters.clear()
     delivered.clear()
     hub_dup.clear()
     ambient_out.clear()
@@ -513,17 +516,9 @@ fn handle_connect_inbound_in_db(
       } else { ev.connect_id }
       let default_key = key_connect + ":" + ev.channel + ":" + ev.thread_ts
       let key = if single {
-        let args = [base_codec::json_str(ev.connect_id),base_codec::json_str(home_ws_str),base_codec::json_str(target_ws_str)]
-        let binding = t.first("SELECT b.session_key FROM bindings b JOIN sessions s ON s.key=b.session_key WHERE b.connect=?1 AND COALESCE(s.ws,?2)=?3 LIMIT 1",args)?
-        match binding {
-          Some(row) => text_column(row,"session_key")
-          None => {
-            // A handover carries the session with its connector alias, including those from hosts that kept no binding.
-            match t.first("SELECT key FROM sessions WHERE connect=?1 AND COALESCE(ws,?2)=?3 AND scope='all' ORDER BY created_at LIMIT 1",args)? {
-              Some(row) => text_column(row,"key")
-              None => ev.connect_id + ":s-" + host_upkeep::random_hex(8)
-            }
-          }
+        match single_connect_session(t, ev.connect_id, home_ws_str, target_ws_str)? {
+          Some(bound) => bound
+          None => ev.connect_id + ":s-" + host_upkeep::random_hex(8)
         }
       } else { key_in_thread(t, key_connect, default_key)? }
       let (existing_opt, create_surf) = find_workspace_thread_in_tx(
@@ -573,6 +568,21 @@ fn handle_connect_inbound_in_db(
             let is_login_expired = fn(pid : String) -> Bool {
               match snap_in.status(pid).check { Some(c) => c.state == "login"; None => false }
             }
+            let run_cfg = if cfg_json is Null { config_json_from_snapshot(data) } else { cfg_json }
+            let bound_level = row_text(run.effort).unwrap_or("")
+            // (the first account of its runtime it may begin on instead that takes the level its connect binds)
+            let at_level = fn() -> Option[String] {
+              if run.pinned || !holds_level(run.runtime, bound_level) { return None }
+              for id in accounts_taking_effort(t, run_cfg, run.runtime, run.model, bound_level, listed_of(run.profiles), target_ws_str, home_ws_str) {
+                let p = match profile_entry_of(run_cfg, id) { Some(p) => p; None => continue }
+                if id != run.profile && !is_login_expired(id) && copy_serves(p, target_ws_opt, home_ws_opt) && (!console_only || is_pool_borrowed_profile(p)) { return Some(id) }
+              }
+              None
+            }
+            // (no pick chose its account: one that takes that level goes before the first of them)
+            let run = if picked.is_none() && !is_login_expired(run.profile) && !account_keeps_level(t, run_cfg, run.runtime, run.profile, run.model, bound_level) {
+              match at_level() { Some(id) => InboundRun::{ ..run, profile: id }; None => run }
+            } else { run }
             let run = if is_login_expired(run.profile) {
               // If the connect explicitly pinned this expired profile, refuse locally rather than silently
               // substituting another account; otherwise try another non-expired enabled profile of the same
@@ -587,9 +597,9 @@ fn handle_connect_inbound_in_db(
                 effective_profile_runtimes(p).contains(run.runtime)
               }
               let all_profs = values(prop(cfg_json, "profiles"))
-              let mut replacement = ""
-              let mut from_listed = false
-              if listed.length() > 0 {
+              let mut replacement = at_level().unwrap_or("")
+              let mut from_listed = replacement != "" && listed.contains(replacement)
+              if replacement == "" && listed.length() > 0 {
                 for id in listed {
                   if id == run.profile { continue }
                   for p in all_profs {
@@ -623,7 +633,7 @@ fn handle_connect_inbound_in_db(
             let wd = data + "/sessions/" + sanitize_path_segment(ev.connect_id) + "/" + sanitize_path_segment(key) + "/workspace"
             if !station_sys::mkdir_p(wd) { return Err(reject("could not create connect workspace")) }
             let created_by = person_of_inbound(ev)
-            inbound_session_made(t, key, ev.connect_id, if single { "all" } else { "thread" }, created_by, run, wd, token, now, ws_json)?
+            inbound_session_made(t, key, ev.connect_id, if single { "all" } else { "thread" }, created_by, run, wd, token, now, ws_json, cfg=run_cfg)?
             if single { let _ = t.run("INSERT OR REPLACE INTO bindings(connect,session_key) VALUES(?1,?2)",[base_codec::json_str(ev.connect_id),base_codec::json_str(key)])? }
             made.push(key)
             Ok(true)
@@ -826,6 +836,7 @@ fn handle_connect_inbound_in_db(
         record_only = true
         triaged_here = true
       }
+      if system_directive && record_only { return Ok(false) }
       let links_patch = station_store::thread_links_patch_json(ev.open_thread_id, ev.message_position)
       if links_patch != "" {
         let _ = station_store::merge_thread_links_in_tx(t, tid, links_patch)?
@@ -851,6 +862,14 @@ fn handle_connect_inbound_in_db(
       } else {
         None
       }
+      let letter_title = if system_directive {
+        let mut title = ev.connect_id
+        for name in [field(hub_description, "botNameSaid"), field(hub_description, "botName"),
+          field(prop(hub_description, "identity"), "botName"), field(hub_description, "name"), field(hub_description, "displayName")] {
+          if name.trim() != "" { title = name.trim(); break }
+        }
+        title
+      } else { "" }
       if hit_staged_lookup || use_staged_origin {
         let staged_hid = handoff_connect_staged_inbound_id_in_tx(t, data, target_key)?
         if staged_hid != "" {
@@ -859,6 +878,7 @@ fn handle_connect_inbound_in_db(
             ev.text, ev.files_json, final_attachments, deferred_items,
             quoted, quoted_text, quoted_files_json, record_only,
             ev.connect_id, ev.channel, ev.thread_ts, now,
+            system_directive~, letter_title~,
           )?
           moved_thread = tid
           return Ok(!record_only)
@@ -868,6 +888,13 @@ fn handle_connect_inbound_in_db(
         (ev.text, ev.files_json)
       } else {
         apply_quoted_context_in_tx(t, tid, ev.text, ev.files_json, quoted, quoted_text, quoted_files_json)?
+      }
+      if system_directive {
+        can_accept_letter(t, target_key)?
+        append_letter(t, sql_db::int64_to_json(tid), ev.connect_id, final_text, "in", letter_title, now, ts=ev.message_ts, to=[target_key], told=letters)?
+        delivered.push(target_key)
+        moved_thread = tid
+        return Ok(true)
       }
       let msg = station_store::NewMessage::{
         thread: tid,
@@ -967,6 +994,7 @@ fn handle_connect_inbound_in_db(
             ambient_triage_seen_mark(data, cand.session_key, ev.connect_id, ev.channel, ev.message_ts)
           }
         }
+        if letters.length() > 0 { match on_rows { Some(sink) => sink(letters); None => () } }
         comma_inbound_rows(on_rows, moved_thread, sessions)
         if ev.kind == "plugin" && fresh.length() > 0 { plugin_card_replied(db, home_ws_str, fresh[0]) }
       }
@@ -1733,12 +1761,17 @@ fn ConnectPostSent::posted(self : ConnectPostSent, w : World, posted : ThreadPos
   let db_res : Result[ConnectPostCommitted, String] = match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=5000) {
     Err(e) => Err(e.message)
     Ok(wdb) => {
+      let slack_surface = if job.is_slack && job.existing_tid == 0L {
+        resolve_slack_surface_off_actor(w, wdb, job.data, job.connect_id, job.want_ws, job.home_ws)
+      } else {
+        ""
+      }
       let letter_rows : Array[base_codec::Json] = []
       let superseded_cards : Array[PluginCardAnswer] = []
       let tx_out = with_turn_seq_tx(wdb, fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] {
         letter_rows.clear()
         superseded_cards.clear()
-        let out = connect_post_commit_in_tx(t, kept_job, parsed_args, posted_ts, attachments, now, require_pending_card=self.saw_card, begun=posted.begun, out_letter_rows=Some(letter_rows), open_thread_id=posted.open_thread_id, message_position=posted.message_position)?
+        let out = connect_post_commit_in_tx(t, kept_job, parsed_args, posted_ts, attachments, now, require_pending_card=self.saw_card, begun=posted.begun, out_letter_rows=Some(letter_rows), open_thread_id=posted.open_thread_id, message_position=posted.message_position, slack_surface~)?
         if job.is_plugin && posted.thread_id != "" && out.tid > 0L {
           let _ = station_store::merge_thread_links_in_tx(t, out.tid, base_codec::json_stringify(base_codec::json_obj([("pluginThreadId", base_codec::json_str(posted.thread_id))])))?
         }
@@ -1931,9 +1964,13 @@ fn try_post_connect_async(
     Err(_) => None
   } }
   let new_feishu = if existing.is_none() { parse_feishu_new_target(to) } else { None }
-  if existing.is_none() && new_feishu.is_none() { return None }
+  let new_slack = if existing.is_none() && new_feishu.is_none() { parse_slack_thread_target(to) } else { None }
+  if existing.is_none() && new_feishu.is_none() && new_slack.is_none() { return None }
   let home_ws = home_workspace(w, owner.data).unwrap_or("")
   match existing { Some(row) if field(args, "withdraw") != "" => return Some(Some(withdraw_card(db, owner.comma_bridge, session, row, field(args, "withdraw"), on_rows~, home_ws=home_ws))); _ => () }
+  if existing.is_none() && field(args, "withdraw").trim() != "" {
+    return Some(Some(text_result("cannot withdraw a card in an unjoined conversation", true)))
+  }
 
   let text = field(args, "text")
   let kind = field(args, "kind")
@@ -1960,6 +1997,9 @@ fn try_post_connect_async(
   }
   if new_feishu.is_some() && about.is_some() {
     return Some(Some(text_result("about must be the ts of a message in an existing conversation (leave about out when starting a new Feishu chat)", true)))
+  }
+  if new_slack.is_some() && about.is_some() {
+    return Some(Some(text_result("about must be the ts of a message in an existing conversation (leave about out when posting to an unjoined Slack thread)", true)))
   }
   let home_ws = home_workspace(w, owner.data).unwrap_or("")
   let want_ws = workspace.unwrap_or(home_ws)
@@ -2016,12 +2056,26 @@ fn try_post_connect_async(
       }
       (surf.starts_with("slack:"), surf.starts_with("comma:"), surf.starts_with("group:"), surf.starts_with("weixin:"), surf.starts_with("telegram:"), resolved_cid, ch, Some(eff_tts), tid_n)
     }
-    None => {
-      let resolved_cid = match resolve_feishu_post_connect_id(db, owner.data, session, session_connect, session_profile, session_runtime, session_model, want_ws, home_ws) {
-        Ok(c) => c
-        Err(e) => return Some(Some(text_result(e, true)))
+    None => match new_slack {
+      Some((ch, tts)) => {
+        let resolved_cid = match resolve_slack_post_connect_id(db, owner.data, session, session_connect, session_profile, session_runtime, session_model, want_ws, home_ws) {
+          Ok(c) => c
+          Err(e) => return Some(Some(text_result(e, true)))
+        }
+        let effective_tts = resolve_slack_parent_thread_ts(db, ch, tts)
+        match check_local_slack_thread_adopt_owner(db, owner.data, session, resolved_cid, want_ws, home_ws, ch, effective_tts) {
+          Ok(_) => ()
+          Err(e) => return Some(Some(text_result(e, true)))
+        }
+        (true, false, false, false, false, resolved_cid, ch, Some(effective_tts), 0L)
       }
-      (false, false, false, false, false, resolved_cid, new_feishu.unwrap_or(""), None, 0L)
+      None => {
+        let resolved_cid = match resolve_feishu_post_connect_id(db, owner.data, session, session_connect, session_profile, session_runtime, session_model, want_ws, home_ws) {
+          Ok(c) => c
+          Err(e) => return Some(Some(text_result(e, true)))
+        }
+        (false, false, false, false, false, resolved_cid, new_feishu.unwrap_or(""), None, 0L)
+      }
     }
   }
   let raw_quotes_arg = prop(args, "quotes")
@@ -2069,6 +2123,9 @@ fn try_post_connect_async(
   }
   let files_imm = files_arr.to_imm()
   let edit_ts_opt = optional(field(args, "edit").trim())
+  if existing_tid == 0L && edit_ts_opt.is_some() {
+    return Some(Some(text_result("cannot edit a message in an unjoined conversation", true)))
+  }
   let can_fold_opening = existing_tid > 0L && card_raw.is_none() && quotes_raw.is_none() && files_arr.length() == 0 && explicit_reply_to.is_none() && edit_ts_opt.is_none()
   let job = ConnectPostJob::{
     stop: stop,

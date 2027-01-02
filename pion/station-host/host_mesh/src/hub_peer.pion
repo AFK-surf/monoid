@@ -394,8 +394,8 @@ fn Plane::hub_peer_lost(self : Plane, now : Int64, secs : Int64, why : String) -
   }
 }
 
-fn Plane::hub_peer_welcome(self : Plane, secs : Int64) -> Unit {
-  if !self.hub_load_durable_cursor() {
+fn Plane::hub_peer_welcome(self : Plane, secs : Int64, now~ : Int64 = -1L) -> Unit {
+  if !self.hub_ensure_durable_cursor() {
     // Fail closed: keep inbox halted and do not send ACK or subscribe until recovery succeeds.
     return
   }
@@ -410,21 +410,60 @@ fn Plane::hub_peer_welcome(self : Plane, secs : Int64) -> Unit {
   }
   if self.hub_sync_carried(secs) { self.rosters_changed() }
   self.hub.description_generation = self.inbox.description_generation.load()
+  self.hub.sync_queue.clear()
+  self.hub.sync_inflight = None
   for ws in self.hub.announced {
-    self.serial -= 1L
-    let after = self.hub.heads.get(ws).unwrap_or(0L)
-    if after == 0L { self.records_clear_hub_ws(ws) }
-    let id = "s" + self.serial.to_string()
-    self.hub.memory_sync.set(ws, id)
-    let kinds = ["ways", "marks", "describe", "scope", "relays", "memory", HUB_SCHED_KIND]
-    // (a hub from before refuses a kind it does not know: records asked only of one that keeps them)
-    if self.hub.machine.records { kinds.push("records") }
-    self.hub_send_text(station_mesh::hub_state_sync(id, ws, after, kinds, after == 0L))
+    self.hub.sync_queue.push(ws)
     self.hub_put_describe(ws, true)
     self.hub_publish_ways(ws)
     self.hub_publish_marks(ws, secs)
     self.hub_sched_welcome(ws, secs)
     self.hub_notify_dir(ws)
+  }
+  let at = if now >= 0L { now } else { self.hub.now_ms(clock_monotonic_us() / 1000L) }
+  if self.hub.handover_sync_defer_ms > 0L && !self.hub.sync_defer_used && self.hub.sync_queue.length() > 0 {
+    self.hub.sync_defer_used = true
+    self.hub.sync_due_at = at + self.hub.handover_sync_defer_ms
+  } else {
+    self.hub.sync_due_at = 0L
+    self.hub_sync_pump(at)
+  }
+}
+
+fn Plane::hub_sync_pump(self : Plane, now : Int64) -> Unit {
+  let h = self.hub
+  if !h.machine.welcomed || h.handle.is_none() || h.reconfigure_by != 0L { return }
+  if h.sync_due_at > 0L && now < h.sync_due_at { return }
+  h.sync_due_at = 0L
+  match h.sync_inflight {
+    Some((iws, _, deadline)) => {
+      if !h.announced.contains(iws) || now >= deadline {
+        h.sync_inflight = None
+      } else {
+        return
+      }
+    }
+    None => ()
+  }
+  while h.sync_queue.length() > 0 {
+    let ws = h.sync_queue[0]
+    let rest = hub_array_part(h.sync_queue, 1, h.sync_queue.length())
+    h.sync_queue.clear()
+    for w in rest { h.sync_queue.push(w) }
+    if !h.announced.contains(ws) { continue }
+    self.serial -= 1L
+    let after = h.heads.get(ws).unwrap_or(0L)
+    if after == 0L { self.records_clear_hub_ws(ws) }
+    let id = "s" + self.serial.to_string()
+    h.memory_sync.set(ws, id)
+    let kinds = ["ways", "marks", "describe", "scope", "relays", "memory", HUB_SCHED_KIND]
+    // (a hub from before refuses a kind it does not know: records asked only of one that keeps them)
+    if h.machine.records { kinds.push("records") }
+    if self.hub_send_text_ok(station_mesh::hub_state_sync(id, ws, after, kinds, after == 0L)) {
+      h.sync_inflight = Some((ws, id, now + HUB_REQUEST_MS))
+      return
+    }
+    if h.handle.is_none() { return }
   }
 }
 
@@ -555,15 +594,38 @@ fn Plane::hub_peer_frame(self : Plane, frame : base_codec::Json, now : Int64, se
         _ => ()
       }
       self.hub_take_records_batch(ws, record_items, publish=false)
-      let _ = self.hub_commit_marks(pending_marks, ws, admitted_peers=admitted_peers_opt)
+      let _ = self.hub_commit_marks(pending_marks, ws, admitted_peers=admitted_peers_opt, defer_disk=self.in_burst)
       if hub_reset || seq > prev_head { self.hub.heads.set(ws, seq) }
       // Publish readiness only after the whole snapshot, including an empty one.
       let first = !self.hub.memory_loaded.contains(ws)
       self.hub.memory_loaded.set(ws, true)
-      if self.hub_sync_carried(secs) { self.rosters_changed() }
-      if first || mem_changed { self.hub_notify_memory(ws) }
+      if self.in_burst {
+        if !self.hub.sync_carried_dirty || secs > self.hub.sync_carried_dirty_secs {
+          self.hub.sync_carried_dirty_secs = secs
+        }
+        self.hub.sync_carried_dirty = true
+        if (first || mem_changed) && !self.hub.sync_notify_memory.contains(ws) {
+          self.hub.sync_notify_memory.push(ws)
+        }
+      } else {
+        if self.hub_sync_carried(secs) { self.rosters_changed() }
+        if first || mem_changed { self.hub_notify_memory(ws) }
+      }
       // (what the hub keeps of the records is known now: this station's rows it lacks put to it)
-      self.records_publish(ws)
+      if self.in_burst {
+        if self.records_ready_for_ws(ws) {
+          self.hub.records.publish_pending.set(ws, true)
+        }
+      } else {
+        self.records_publish(ws)
+      }
+      match self.hub.sync_inflight {
+        Some((iws, iid, _)) if iws == ws && iid == hub_text(frame, "id") => {
+          self.hub.sync_inflight = None
+          self.hub_sync_pump(now)
+        }
+        _ => ()
+      }
     }
     "fanout.ask.ok" | "sleep.ok" | "sleep.rejected" => { let _ = self.hub_answered(frame, kind, now, secs) }
     "state.put.ok" | "state.put.err" => self.hub_state_put_answered(frame, kind)
@@ -733,6 +795,7 @@ fn Plane::hub_peer_result(self : Plane, frame : base_codec::Json, kind : String,
 /// Unified fail-closed halt helper: marks `inbox_store` halted, records diagnostic log,
 /// and disconnects an active Hub WebSocket so backoff reconnect recovers automatically.
 fn Plane::hub_inbox_halt(self : Plane, why : String, now : Int64, secs : Int64) -> Unit {
+  self.hub.invalidate_durable_cursor()
   self.hub.inbox_store.halt(why)
   self.said.push(why)
   if self.hub.handle.is_some() {
@@ -744,6 +807,7 @@ fn Plane::hub_inbox_halt(self : Plane, why : String, now : Int64, secs : Int64) 
 /// flushes it into its owning Hub's `hub_inbox_pending` before halt can lift on reconnect.
 fn HubRuntime::push_unpersisted_blocked(self : HubRuntime, ws : String, seq : Int64, msg_id : String) -> Unit {
   if seq <= 0L { return }
+  self.invalidate_durable_cursor()
   let hub_id = self.hub_effective_id()
   for i in 0..<self.unpersisted_blocked.length() {
     let (uhub, uws, useq, _) = self.unpersisted_blocked[i]
@@ -1009,6 +1073,7 @@ fn Plane::hub_peer_dispatch(self : Plane, work : HubPeerWork, method : String, r
     allow_rig: false, bootstrap_peer: false, outside: false, inbound_controller: false,
     hub_inbox_scope, hub_inbox_required,
     token, inbox: self.inbox, cancelled: AtomicInt::new(0),
+    received_ms: clock_monotonic_us() / 1000L,
   }
   match dispatch_peer_request(self.net.sinks, method, move ask) {
     Queued => self.hub.inbound.set(token, work)

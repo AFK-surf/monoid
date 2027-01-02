@@ -1678,7 +1678,7 @@ test "大屏, a chat's page made with its inside nodes: a 文件 tab's row carri
   let calls : Array[(String, codec::Json)] = []
   let (t, src) = chat_nodes_calling(1280.0, 800.0, 0, calls)
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
-  sfdesk::tab_place_set("ws1", Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
+  sfdesk::tab_place_set(sfdesk::tabs_key(r), Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
   sfdesk::side_change(src, r, "open", Some("files"))
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
@@ -3224,6 +3224,7 @@ fn float_glass_make(t : ui::Tester, a : Array[Double]) -> ((Double, Int64, Doubl
 fn float_pill_read_up(win : (String, Double, Double, Int, String), dark : Bool) -> ui::Tester {
   let (_, w, h, _, _) = win
   let t = screen_in("chat-subchats-jobs", win, "zh", dark=dark, loc="src/sfapp/chat_page_nodes_wbtest.mbt:2591:11-2591:60@stillfail")
+  sffixture::fix_asks_viewer()
   // (twice: on 小屏 once leaves the cards that wait in sight)
   t.move_to(w / 2.0, h / 3.0)
   t.wheel(w / 2.0, h / 3.0, -600.0)

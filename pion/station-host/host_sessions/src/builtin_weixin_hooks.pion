@@ -83,6 +83,9 @@ pub fn builtin_wx_kv_hook(data : String, cfg : host_connects::LiveConnectConfig)
         }
       }
       proto::Effect::KvPut(id, k, v) if k == BUILTIN_WX_KEY_STATE => {
+        if host_connects::weixin_config_still_current(data, cfg) is Err(_) {
+          return proto::AsyncResult::Failed(id, "binding_replaced", "weixin binding was replaced")
+        }
         let cur = match host_connects::read_weixin_state(data, cfg) {
           Some(s) => s
           None => return proto::AsyncResult::Failed(id, "kv_unavailable", "weixin-state.json unreadable")
@@ -237,13 +240,52 @@ fn builtin_wx_rewrite_url(url : String, target_origin : String) -> String {
   }
 }
 
+fn wx_guard_sendmessage_fields(
+  url : String,
+  data : String,
+  cid : String,
+  binding_id : String,
+  bot_id : String,
+  bot_token : String,
+  stop : Option[host_runtime::CancelToken],
+) -> Result[Unit, String] {
+  if !url.contains("/ilink/bot/sendmessage") && !url.contains("/ilink/bot/sendtyping") {
+    return Ok(())
+  }
+  if data.trim() != "" && cid.trim() != "" {
+    let cfgs = host_connects::read_connects_config_path(data)
+    let mut found = false
+    for c in cfgs {
+      if c.id == cid && c.kind == "weixin" {
+        found = true
+        if !c.enabled ||
+        c.weixin_binding_id.trim() != binding_id.trim() ||
+        c.weixin_bot_id.trim() != bot_id.trim() ||
+        c.weixin_bot_token.trim() != bot_token.trim() {
+          return Err("WeChat connect binding was replaced; cannot send to old thread")
+        }
+        break
+      }
+    }
+    if !found {
+      return Err("WeChat connect binding was replaced; cannot send to old thread")
+    }
+  }
+  if let Some(tok) = stop {
+    if host_runtime::cancelled(tok) {
+      return Err("weixin request cancelled")
+    }
+  }
+  Ok(())
+}
+
 fn wx_guard_sendmessage(
   url : String,
   data : String,
   cfg : Option[host_connects::LiveConnectConfig],
   stop : Option[host_runtime::CancelToken],
 ) -> Result[Unit, String] {
-  if !url.contains("/ilink/bot/sendmessage") {
+  if !url.contains("/ilink/bot/sendmessage") && !url.contains("/ilink/bot/sendtyping") {
     return Ok(())
   }
   if data != "" {
@@ -253,7 +295,7 @@ fn wx_guard_sendmessage(
   }
   if let Some(tok) = stop {
     if host_runtime::cancelled(tok) {
-      return Err("weixin sendmessage cancelled")
+      return Err("weixin request cancelled")
     }
   }
   Ok(())
@@ -317,7 +359,8 @@ fn builtin_wx_rewrite_async_job(job : host_plugins::AsyncHttpJob, base_origin : 
 
 fn wx_plugin_partial_outcome(
   last_id : String,
-  sent_chunks : Array[String],
+  delivered_text : Bool,
+  delivered_text_body : String,
   all_text_delivered : Bool,
   sent_atts : Array[base_codec::Json],
   delivered_names : Array[String],
@@ -330,7 +373,7 @@ fn wx_plugin_partial_outcome(
   } else {
     None
   }
-  if sent_chunks.length() == 0 && sent_atts.length() == 0 {
+  if !delivered_text && sent_atts.length() == 0 {
     return host_connects::WeixinSendOutcome::{
       ok: false,
       last_id: "",
@@ -344,15 +387,15 @@ fn wx_plugin_partial_outcome(
     }
   }
   let parts : Array[String] = []
-  if sent_chunks.length() > 0 { parts.push("text") }
+  if delivered_text { parts.push("text") }
   if delivered_names.length() > 0 { parts.push("file(s) [" + delivered_names.join(", ") + "]") }
   let msg = "partial WeChat delivery: " + parts.join(" and ") + " already sent; failed on " + failed_label + " (" + cause + "). Retry only the remaining unsent item(s) without repeating already-sent content."
   host_connects::WeixinSendOutcome::{
     ok: false,
     last_id,
-    delivered_text: sent_chunks.length() > 0,
+    delivered_text,
     all_text_delivered,
-    delivered_text_body: sent_chunks.join("\n"),
+    delivered_text_body,
     delivered_attachments_json: att_opt,
     delivered_paths,
     failed_file: failed_label,
@@ -362,7 +405,7 @@ fn wx_plugin_partial_outcome(
 
 /// Sends text chunks and up to `WEIXIN_MAX_OUTBOUND_FILES` files one-by-one through `builtin_wx_post`,
 /// re-checking live binding before each chunk/file and on any post failure, and reporting exact
-/// partial delivery so callers never re-send confirmed chunks or files.
+/// delivered prefixes (preserving `\n\n` and adding zero `\n` on hard cuts).
 pub fn weixin_plugin_post_outcome(
   connect_id : String,
   to_user_id : String,
@@ -374,7 +417,7 @@ pub fn weixin_plugin_post_outcome(
   thread_ts~ : String = "",
 ) -> host_connects::WeixinSendOutcome {
   if specs.length() > host_connects::WEIXIN_MAX_OUTBOUND_FILES {
-    return wx_plugin_partial_outcome("", [], false, [], [], [], "files", "at most 10 files per message")
+    return wx_plugin_partial_outcome("", false, "", false, [], [], [], "files", "at most 10 files per message")
   }
   let recheck = fn() -> Result[Unit, String] {
     match cfg {
@@ -384,42 +427,54 @@ pub fn weixin_plugin_post_outcome(
     }
   }
   if let Err(e) = recheck() {
-    return wx_plugin_partial_outcome("", [], false, [], [], [], "text", e)
+    return wx_plugin_partial_outcome("", false, "", false, [], [], [], "text", e)
   }
   let mut last_id = ""
-  let sent_chunks : Array[String] = []
+  let mut delivered_text = false
+  let mut delivered_text_body = ""
   let sent_atts : Array[base_codec::Json] = []
   let delivered_names : Array[String] = []
   let delivered_paths : Array[String] = []
   let need_text = body.trim() != "" || specs.length() == 0
   let mut all_text_delivered = !need_text
   if need_text {
-    let chunks = station_connects::weixin_split_text(body)
-    for chunk in chunks {
+    // Filter Markdown once on the host and split into <=3800-char chunks with exact code-point
+    // ranges so each chunk is recorded individually for partial-delivery recovery without
+    // injecting `\n` on hard cuts or collapsing `\n\n`, and without hitting the 16-async-step cap.
+    let filtered = station_connects::filter_weixin_markdown(body)
+    let ranges = station_connects::split_for_slack_ranges(filtered, station_connects::WEIXIN_CHUNK_LIMIT)
+    let mut last_end_cp = 0
+    for r in ranges {
+      let (chunk, _start_cp, end_cp) = r
       if let Err(e) = recheck() {
-        return wx_plugin_partial_outcome(last_id, sent_chunks, false, sent_atts, delivered_names, delivered_paths, "text", e)
+        let partial = if delivered_text { station_connects::utf8_prefix_cps(filtered, last_end_cp) } else { "" }
+        return wx_plugin_partial_outcome(last_id, delivered_text, partial, false, sent_atts, delivered_names, delivered_paths, "text", e)
       }
-      match builtin_wx_post(connect_id, to_user_id, chunk, None, [], data=data, cfg=cfg, thread_ts=thread_ts) {
+      match builtin_wx_post(connect_id, to_user_id, chunk, None, [], data=data, cfg=cfg, thread_ts=thread_ts, markdown_filtered=true) {
         Some(Ok((mid, _))) => {
           last_id = mid
-          sent_chunks.push(chunk)
+          delivered_text = true
+          last_end_cp = end_cp
         }
         Some(Err(e)) => {
           let cause = match recheck() { Err(be) => be; Ok(_) => e }
-          return wx_plugin_partial_outcome(last_id, sent_chunks, false, sent_atts, delivered_names, delivered_paths, "text", cause)
+          let partial = if delivered_text { station_connects::utf8_prefix_cps(filtered, last_end_cp) } else { "" }
+          return wx_plugin_partial_outcome(last_id, delivered_text, partial, false, sent_atts, delivered_names, delivered_paths, "text", cause)
         }
         None => {
           let cause = match recheck() { Err(be) => be; Ok(_) => "weixin plugin connect not running" }
-          return wx_plugin_partial_outcome(last_id, sent_chunks, false, sent_atts, delivered_names, delivered_paths, "text", cause)
+          let partial = if delivered_text { station_connects::utf8_prefix_cps(filtered, last_end_cp) } else { "" }
+          return wx_plugin_partial_outcome(last_id, delivered_text, partial, false, sent_atts, delivered_names, delivered_paths, "text", cause)
         }
       }
     }
+    delivered_text_body = if delivered_text { filtered } else { "" }
     all_text_delivered = true
   }
   for idx in 0..<specs.length() {
     let sp = specs[idx]
     if let Err(e) = recheck() {
-      return wx_plugin_partial_outcome(last_id, sent_chunks, all_text_delivered, sent_atts, delivered_names, delivered_paths, sp.name, e)
+      return wx_plugin_partial_outcome(last_id, delivered_text, delivered_text_body, all_text_delivered, sent_atts, delivered_names, delivered_paths, sp.name, e)
     }
     match builtin_wx_post(connect_id, to_user_id, "", None, [sp], data=data, cfg=cfg, thread_ts=thread_ts) {
       Some(Ok((mid, sizes))) => {
@@ -437,11 +492,11 @@ pub fn weixin_plugin_post_outcome(
       }
       Some(Err(e)) => {
         let cause = match recheck() { Err(be) => be; Ok(_) => e }
-        return wx_plugin_partial_outcome(last_id, sent_chunks, all_text_delivered, sent_atts, delivered_names, delivered_paths, sp.name, cause)
+        return wx_plugin_partial_outcome(last_id, delivered_text, delivered_text_body, all_text_delivered, sent_atts, delivered_names, delivered_paths, sp.name, cause)
       }
       None => {
         let cause = match recheck() { Err(be) => be; Ok(_) => "weixin plugin connect not running" }
-        return wx_plugin_partial_outcome(last_id, sent_chunks, all_text_delivered, sent_atts, delivered_names, delivered_paths, sp.name, cause)
+        return wx_plugin_partial_outcome(last_id, delivered_text, delivered_text_body, all_text_delivered, sent_atts, delivered_names, delivered_paths, sp.name, cause)
       }
     }
   }
@@ -453,9 +508,9 @@ pub fn weixin_plugin_post_outcome(
   host_connects::WeixinSendOutcome::{
     ok: true,
     last_id,
-    delivered_text: sent_chunks.length() > 0,
+    delivered_text,
     all_text_delivered: true,
-    delivered_text_body: sent_chunks.join("\n"),
+    delivered_text_body,
     delivered_attachments_json: att_opt,
     delivered_paths,
     failed_file: "",

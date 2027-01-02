@@ -1,4 +1,5 @@
 import "base_codec"
+import "front_wire"
 import "host_shim"
 import "mesh_door"
 import "station_common"
@@ -250,8 +251,13 @@ fn Plane::relay_watch_check(
   }
 }
 
+/// HTTP probe URL for a relay (`GET <bare>/ping`, iroh-relay's `RELAY_PROBE_PATH`).
+fn relay_ping_url(u : String) -> String {
+  station_mesh::bare_relay_url(u) + "/ping"
+}
+
 /// Non-blocking 30 s production tick driven by `Plane::mesh_tick` (`relays.ts` `keepRelays`):
-/// issues real `GET <relay>/generate_204` HTTP pings via shell `fetch` so `RelayRanker` ranks by
+/// issues real `GET <relay>/ping` HTTP pings via shell `fetch` so `RelayRanker` ranks by
 /// measured RTT and detects all-relays-unreachable (never fabricating 1 ms readings).
 fn Plane::relay_watch_tick(self : Plane, now : Int64, secs : Int64, w_opt : Option[World] = None) -> Unit {
   let relay = self.net.relay_sample
@@ -287,7 +293,7 @@ fn Plane::relay_watch_tick(self : Plane, now : Int64, secs : Int64, w_opt : Opti
   ]
   if add_env_ca(fields).is_err() { return }
   for u in ours {
-    let url = if u.ends_with("/") { u + "generate_204" } else { u + "/generate_204" }
+    let url = relay_ping_url(u)
     self.serial -= 1L
     let id = self.serial
     base_codec::json_obj_set(fields, "url", base_codec::json_str(url))
@@ -384,7 +390,7 @@ fn Plane::relay_sample_done(self : Plane, result : host_shim::ShellDone, now : I
       let _ = relay.ping_inflight.remove(result.id)
       let status = station_common::json_int64_field(decoded(result.json), "status").unwrap_or(0L)
       let bare = station_mesh::bare_relay_url(url)
-      if result.error == "" && status >= 200L && status < 400L {
+      if result.error == "" && status >= 200L && status < 300L {
         let rtt = if now > started_at { now - started_at } else { 0L }
         relay.ping_results.set(bare, Some(rtt))
       } else {
@@ -522,7 +528,7 @@ fn Plane::finish_relay_probe(
               self.said.push("launcher channel write failed for restartFront; closing front endpoint")
             }
             // Front without a usable launcher control channel: close the front's wedged endpoint so it rebinds cleanly.
-            self.front_ask(0L, "close", [])
+            self.front_ask(0L, front_wire::shutdown_client())
           }
         } else if self.net.endpoint >= 0L {
           let _ = self.issue(mesh_door::direct_iroh_close(self.net.endpoint))

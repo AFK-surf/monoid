@@ -253,12 +253,11 @@ test "R4 P1-08, P1-09 & P1-10: authorless edit finds thread, pluginThreadId roun
   sweep_orphan_outbound_media(mdir, 0L)
   r4_ck((station_jobs::sys_fs().stat)(tmp_sib).is_some(), "now_ms=0 must never delete live .tmp-*")
 
-  // PostV2WithMedia releases staged file automatically once driver finishes (P1-10)
+  // PostV2Owned keeps staged file while queued in inbox and releases automatically when inbox closes/drains (P1-10)
   let (_, handles) = match stage_outbound_media_tracked(mdir, [src]) { Ok(x) => x; Err(e) => panic(e) }
-  let reply : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
   let inbox = host_plugins::ConnectInbox::new()
   let req = host_plugins::ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "hi", card: "", attachments: [] }
-  inbox.post_v2_with_media(req, reply, mdir, handles.to_imm())
+  r4_ck(host_plugins::post_v2_owned(inbox, req, mdir, handles.to_imm(), 50L) is Err(_), "unstarted post_v2_owned times out")
   r4_ck((station_jobs::sys_fs().stat)(mdir + "/" + handles[0]).is_some(), "file stays while queued in inbox")
   inbox.close()
   r4_ck((station_jobs::sys_fs().stat)(mdir + "/" + handles[0]).is_none(), "file released automatically when inbox closes/drains")

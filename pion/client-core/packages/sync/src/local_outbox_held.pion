@@ -66,37 +66,6 @@ fn LocalOutbox::overlay_in_flight(self : LocalOutbox, ov : ChangingOverlay) -> B
   }
 }
 
-/// An undo of an archive held for its station and not on its way (`local.ts` `unhold`): gone here alone, as if it was
-/// never done, its station never told. Whether there was one.
-pub fn LocalOutbox::unhold_archive(self : LocalOutbox, station : String, session : String, thread : Option[Int]) -> Bool {
-  let mut hit : Option[ChangingOverlay] = None
-  for ov in self.overlays_at.values(station) {
-    if ov.station != station || !ov.held || !overlay_archives(ov) || self.overlay_in_flight(ov) {
-      continue
-    }
-    let by_thread = match (thread, ov.resolved_thread) {
-      (Some(a), Some(b)) => a == b
-      _ => false
-    }
-    let by_session = session.length() > 0 && (ov.chat_id == session || ov.resolved_session.unwrap_or("") == session)
-    if by_thread || by_session {
-      hit = Some(ov)
-    }
-  }
-  match hit {
-    None => false
-    Some(ov) => {
-      let _ = self.remove_queued_overlay(ov.station, ov.op_id)
-      let _ = self.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] {
-        w.write(ov.station, ov.op_id, None)
-      })
-      self.tell_change(ov)
-      self.notify_overlay_changed(ov.station, self.verified_overlay_thread(ov))
-      true
-    }
-  }
-}
-
 /// The archives held for `station` (`local.ts` `held`), oldest first.
 pub fn LocalOutbox::held_archives(self : LocalOutbox, station : String) -> Array[ChangingOverlay] {
   let out : Array[ChangingOverlay] = []

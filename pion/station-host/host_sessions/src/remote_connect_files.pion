@@ -362,7 +362,7 @@ fn remote_or_local_download_inbound_files(
                           ("ref", base_codec::json_str(ref_val)),
                           ("name", base_codec::json_str(fname)),
                         ]))
-                        match host_plugins::media_download_owned(run.inbox, fjson, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_string(), run.media_dir, host_plugins::CONNECT_OP_MS + 5000L) {
+                        match host_plugins::media_download_owned(run.inbox, fjson, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_string(), run.media_dir, host_plugins::CONNECT_OP_MS + 5000L, stop=Some(combine_plugin_stop(Some(stop), run.stop))) {
                           Ok(res) if res.media_handle != "" && is_valid_media_handle(res.media_handle) => {
                             let read_res = station_sys::read_file_strict_capped(run.media_dir + "/" + res.media_handle, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64())
                             release_staged_media_handles(run.media_dir, [res.media_handle])
@@ -379,14 +379,7 @@ fn remote_or_local_download_inbound_files(
                   }
                 } else {
                   if surface.starts_with("feishu") {
-                    if host_connects::feishu_plugin_enabled() {
-                      match builtin_fs_download_media(connect_id, url, 30L * 1024L * 1024L) {
-                        Some(r) => r
-                        None => match host_connects::feishu_download_resource(w, data, connect_id, eff_ws, home_ws, url) { Ok(s) => Ok(s.to_bytes()); Err(e) => Err(e) }
-                      }
-                    } else {
-                      match host_connects::feishu_download_resource(w, data, connect_id, eff_ws, home_ws, url) { Ok(s) => Ok(s.to_bytes()); Err(e) => Err(e) }
-                    }
+                    match host_connects::feishu_download_resource(w, data, connect_id, eff_ws, home_ws, url) { Ok(s) => Ok(s.to_bytes()); Err(e) => Err(e) }
                   } else {
                     match host_connects::slack_download_private(w, data, connect_id, eff_ws, home_ws, url) { Ok(s) => Ok(s.to_bytes()); Err(e) => Err(e) }
                   }

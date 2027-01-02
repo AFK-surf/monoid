@@ -5,6 +5,8 @@
 import "base_codec"
 import "core_bus"
 import "present"
+import "sql"
+import "store"
 import "views"
 
 fn cst_parse(s : String) -> base_codec::Json {
@@ -110,6 +112,7 @@ fn cst_full() -> core_bus::TypedConnect {
     weixin: Some(core_bus::TypedWeixinConnect::{ bot_id: Some("b"), user_id: Some("u") }),
     telegram: Some(core_bus::TypedTelegramConnect::{ username: "u", bot_name: Some("n"), link: "l", users: core_bus::Rows::of([core_bus::TypedTelegramUser::{ id: "7", name: "Lin", by: Some("Lin") }]) }),
     group: Some(core_bus::TypedGroupConnect::{ server: "s", relays: core_bus::Rows::of(["r"]), joining: true }),
+    plugin: Some(core_bus::TypedPluginConnectInfo::{ plugin_id: "monoid.connect.discord", label: Some("Discord"), bot_name: Some("Helper Bot"), bot_id: Some("123"), secret_ref: Some("ref-1"), has_config: Some(false), has_secrets: Some(true), secret_keys: Some(core_bus::Rows::of(["bot_token"])) }),
     connection: Some(core_bus::TypedConnectState::{ state: "error", last_error: Some("l"), workspace: Some(core_bus::TypedSlackIdentity::{ url: "u" }), error: Some("e") }),
     created_by: Some(core_bus::TypedConnectOwner::{ id: "lin@example.com", name: "Lin", shown: Some(core_bus::TypedPersonShown::{ name: "Lin", picture: Some("p"), mine: true }) }),
     sessions: 9007199254740991L, session: Some("s"), starts_on: Some("st1"), starts_on_stations: Some(core_bus::Rows::of(["st1"])), starts_on_auto: Some(false),
@@ -129,6 +132,22 @@ test "a connect's page and the list with every field said are sent whole" {
     station: "ws/st1", station_name: "Maple", connect: cst_full(), hub_hosted: Some(true), revision: Some(3L), allowlist: Some(core_bus::Rows::of(["st1"])),
     auto_station: Some(true), hub_can_manage: Some(true), hub_can_resume: Some(true), transport: Some("events_api"), can_export_to_station: Some(false), offline: Some(true),
     onboarding: Some(core_bus::TypedConnectOnboarding::{
+      brief: Some(core_bus::TypedOnboardingBrief::{
+        state: "ready", ts: Some("1796997602.000100"), time: Some("now"), text: Some("One item"),
+        md: Some(core_bus::TypedMd::{ raw: "[]" }), canvas_url: Some("https://acme.slack.com/docs/T1/F1"),
+        asks: Some(core_bus::TypedOnboardingAsk::{ title: "Next?" }),
+        report: Some(core_bus::TypedOnboardingReport::{
+          headline: "h", stats: core_bus::TypedOnboardingStats::{ channels: 3L, messages: 142L, threads: 19L, docs: 4L },
+          sources: core_bus::Rows::of([core_bus::TypedOnboardingSource::{ kind: "doc", label: "l", detail: "d", note: "n", url: "https://acme.slack.com/docs/T1/F2" }]),
+          decisions: core_bus::Rows::of([core_bus::TypedOnboardingDecision::{ title: "t", badge: "b", why: "w", action: "a", citations: core_bus::Rows::of([core_bus::TypedOnboardingCitation::{ label: "l", url: "" }]) }]),
+          pulse: core_bus::Rows::of([core_bus::TypedOnboardingPulse::{ label: "l", detail: "d" }]),
+        }),
+        report_reading: Some(true),
+        trail: Some(core_bus::TypedOnboardingTrail::{
+          channels: core_bus::Rows::of([core_bus::TypedOnboardingLook::{ id: "C2", name: "product", threads: 4L, pins: true }]),
+          steps: core_bus::Rows::of([core_bus::TypedOnboardingStep::{ kind: "history", name: "product", count: 2L }]), docs: 1L, canvas: Some(core_bus::TypedMd::{ raw: "[]" }), canvas_text: Some("c"),
+        }),
+      }),
       report_id: "onb-1", status: "delivered", triggered_at: 1796997600000L, mode: "public_channel", report_channel_id: "C1", report_channel_name: "amu",
       report_thread_ts: "1796997600.000100", invited_count: 3L, signal_channels: core_bus::Rows::of([core_bus::TypedOnboardingChannel::{ id: "C2", name: "product" }]),
       restricted_channel_count: 1L, proactive_loop: true,
@@ -149,4 +168,184 @@ test "a connect's page and the list with every field said are sent whole" {
     no_profile: true, offered: core_bus::Rows::of([core_bus::TypedConnectPlatforms::{ station: "ws/st1", platforms: core_bus::Rows::of(["slack"]) }]),
   }
   cst_is("ConnectsView", core_bus::TypedView::Connects(list), "the list", full=true)
+}
+
+test "hub brief stops before the next person and ignores other agents" {
+  let hub_brief_message = fn(rows : Array[(Int, String)], root : String, key : String) {
+    let exchange = HubExchange::new()
+    for row in rows { exchange.read(row.0, cst_parse(row.1), root, key) }
+    exchange.message()
+  }
+  let entries = [
+    (1, "{\"kind\":\"message\",\"authorKind\":\"person\",\"ts\":\"10.000001\",\"text\":\"activate\"}"),
+    (2, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"a\",\"ts\":\"10.000002\",\"text\":\"checking\"}"),
+    (3, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"a\",\"ts\":\"11.000000\",\"text\":\"brief\",\"card\":{\"type\":\"options\",\"title\":\"Next?\"}}"),
+    (4, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"b\",\"ts\":\"11.000001\",\"text\":\"other\"}"),
+  ]
+  guard hub_brief_message(entries, "10.000001", "a") is Some((first, Some(title))) && j_str(first, "text") == "brief" && title == "Next?" else { panic("first report") }
+  entries.push((5, "{\"kind\":\"edit\",\"target\":3,\"text\":\"updated\",\"card\":{\"type\":\"options\",\"title\":\"Next?\",\"answered\":true}}"))
+  guard hub_brief_message(entries, "9.999999", "a") is Some((early, None)) && j_str(early, "text") == "updated" else { panic("an early note hid the brief") }
+  guard hub_brief_message(entries, "10.000001", "a") is Some((updated, None)) && j_str(updated, "text") == "updated" else { panic("lost edit") }
+  entries.push((6, "{\"kind\":\"message\",\"authorKind\":\"person\",\"ts\":\"12.000000\"}"))
+  entries.push((7, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"a\",\"ts\":\"13.000000\",\"text\":\"later\"}"))
+  guard hub_brief_message(entries, "10.000001", "a") is Some((last, _)) && j_str(last, "text") == "updated" else { panic("a later exchange replaced the report") }
+  if hub_brief_message(entries, "13.000000", "a").is_some() { panic("included activation") }
+}
+
+test "hub brief reads a cold reporting thread without marking it read" {
+  let r = hcc_rig("acct-brief", "single-session", settings=",\"onboarding\":{\"reportId\":\"onb\",\"status\":\"delivered\",\"mode\":\"public_channel\",\"reportChannelId\":\"C9\",\"reportThreadTs\":\"10.000001\"}")
+  r.lists("st1", [("main", HCC_ID, 50, ",\"scope\":\"all\"")])
+  let st = base_codec::json_str(ch_st("st1"))
+  let thread = "{\"id\":7,\"channel\":\"C9\",\"threadTs\":\"10.000001\",\"surface\":\"slack\",\"last\":2}"
+  mt_run(r.core.db, "INSERT INTO thread (station, id, last, read, unread, surface, json) VALUES (?, 7, 2, 0, 2, 'slack', ?)", params=[st, base_codec::json_str(thread)])
+  mt_run(r.core.db, "INSERT INTO thread_member (station, session, thread) VALUES (?, 'main', 7)", params=[st])
+  let brief = fn(n : Int) { present::cj_at(present::cj_at(r.page(n), "onboarding"), "brief") }
+  let cold = brief(1)
+  hub_must(j_str(cold, "state") == "loading", base_codec::json_stringify(cold))
+  let path = entries_path(7, TRead::Range(1, ENTRIES_PAGE, false))
+  hub_must(r.station.count("GET", path) == 1, "fetch the missing prefix once")
+  r.station.answer("GET", path, 503, "{}")
+  r.h.drain()
+  for _ in 0..<2 {
+    r.core.page_thread_changed(ch_st("st1"), 7)
+    let _ = r.core.refresh_dirty_pages("connect")
+    r.h.drain()
+  }
+  hub_must(r.station.count("GET", path) == 2, "retry a failed page once")
+  let url = "https://acme.slack.com/docs/T1/F1"
+  let reply = "{\"kind\":\"message\",\"thread\":7,\"n\":2,\"ts\":\"11.000001\",\"at\":11000,\"authorKind\":\"agent\",\"author\":\"main\",\"text\":\"Summary [Canvas](" + url + ")\"}"
+  r.station.answer("GET", path, 200, "{\"last\":2,\"entries\":[{\"kind\":\"message\",\"thread\":7,\"n\":1,\"ts\":\"10.000001\",\"authorKind\":\"person\"}," + reply + "]}")
+  r.h.drain()
+  hub_must(r.core.dirty_page_names().contains("connect"), "the cold reply did not wake the page")
+  hub_must(r.core.refresh_dirty_pages("connect").length() == 1, "no report on the live subscription")
+  let ready = brief(2)
+  hub_must(j_str(ready, "state") == "ready" && j_str(ready, "canvasUrl") == url, base_codec::json_stringify(ready))
+  hub_must(r.station.count("PUT", "/threads/7/read") == 0, "reported a read")
+  guard store::get_thread_read_i64(r.core.db, ch_st("st1"), 7L) is sql::SqlResult::Ok(Some((_, Some(0), Some(2)))) else { panic("changed the local read mark") }
+  r.over()
+}
+
+test "hub brief accepts the destination question before a report has an id" {
+  let r = hcc_rig("acct-choosing", "single-session", settings=",\"onboarding\":{\"status\":\"choosing\",\"mode\":\"ask_dm\"}")
+  let o = present::cj_at(r.page(1), "onboarding")
+  hub_must(j_str(o, "status") == "choosing" && j_str(o, "mode") == "ask_dm", base_codec::json_stringify(o))
+  r.over()
+}
+
+test "hub brief keeps an untitled choice after an early human note" {
+  for card in [
+    "{\"type\":\"options\",\"options\":[{\"label\":\"Follow up\",\"recommended\":true},{\"label\":\"Wait\"}]}",
+    "{\"type\":\"questions\",\"questions\":[{\"question\":\"Next?\"}]}",
+  ] {
+    let e = HubExchange::new()
+    let person = cst_parse("{\"kind\":\"message\",\"authorKind\":\"person\",\"ts\":\"12.000000\"}")
+    e.read(1, person, "10.000000", "a")
+    e.read(2, cst_parse("{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"Report\",\"ts\":\"13.000000\",\"card\":" + card + "}"), "10.000000", "a")
+    guard e.message() is Some((_, Some(""))) else { panic("missing untitled choice") }
+    e.read(3, cst_parse("{\"kind\":\"message\",\"authorKind\":\"person\",\"ts\":\"14.000000\"}"), "10.000000", "a")
+    guard e.message() is Some((_, None)) else { panic("already answered") }
+  }
+}
+
+/// A page whose session's detail brought no reporting thread yet, and how many times that was read.
+struct HubBriefCold {
+  r : HccRig
+  path : String
+}
+
+fn hub_brief_cold(name : String) -> HubBriefCold {
+  let r = hcc_rig(name, "single-session", settings=",\"onboarding\":{\"reportId\":\"onb\",\"status\":\"delivered\",\"mode\":\"dm\",\"reportChannelId\":\"D1\",\"reportThreadTs\":\"10.000001\"}")
+  HubBriefCold::{ r, path: "/sessions/main?turns=0&jobs=now" }
+}
+
+fn HubBriefCold::lists(self : HubBriefCold, at : Int) -> Unit {
+  self.r.lists("st1", [("main", HCC_ID, at, ",\"scope\":\"all\"")])
+}
+
+/// The page made again only where something asked for it.
+fn HubBriefCold::turn(self : HubBriefCold, changed~ : Bool = false) -> Unit {
+  if changed { self.r.core.chat_page_reads.deps.changed(page_session(ch_st("st1"), "main")) }
+  let _ = self.r.core.refresh_dirty_pages("connect")
+  self.r.h.drain()
+}
+
+fn HubBriefCold::later(self : HubBriefCold, ms : Int) -> Unit {
+  self.r.h.rt.advance(ms)
+  self.turn()
+}
+
+fn HubBriefCold::reads(self : HubBriefCold, n : Int, at : String) -> Unit {
+  let found = self.r.station.count("GET", self.path)
+  hub_must(found == n, at + ": read " + found.to_string() + " times, not " + n.to_string())
+}
+
+fn HubBriefCold::answer(self : HubBriefCold, status : Int, body : String) -> Unit {
+  self.r.station.answer("GET", self.path, status, body)
+  self.r.h.drain()
+  self.turn()
+}
+
+let hub_brief_empty : String = "{\"key\":\"main\",\"threads\":[]}"
+
+test "hub brief reads a failed detail again with the next change, and an empty one with new activity" {
+  let c = hub_brief_cold("acct-brief-detail")
+  c.lists(50)
+  let _ = c.r.page(1)
+  c.answer(503, "{}")
+  c.turn(changed=true)
+  c.reads(2, "after a failure")
+  c.answer(200, hub_brief_empty)
+  c.turn(changed=true)
+  c.reads(2, "its own reply")
+  c.lists(51)
+  c.turn(changed=true)
+  c.turn(changed=true)
+  c.reads(3, "new activity")
+  c.r.over()
+}
+
+test "hub brief reads an empty or failed detail again by itself, a few times with longer waits, then only as it is asked anew" {
+  let c = hub_brief_cold("acct-brief-again")
+  c.lists(50)
+  let _ = c.r.page(1)
+  let mut n = 1
+  for wait in hub_brief_waits {
+    c.reads(n, "before " + wait.to_string())
+    if n == 2 { c.answer(503, "{}") } else { c.answer(200, hub_brief_empty) }
+    c.later(wait - 1)
+    c.reads(n, "early at " + wait.to_string())
+    c.later(1)
+    n += 1
+    c.reads(n, "after " + wait.to_string())
+  }
+  c.answer(200, hub_brief_empty)
+  c.later(600000)
+  c.reads(n, "past the last")
+  // The page asked for anew begins over.
+  let _ = c.r.page(2)
+  c.reads(n + 1, "asked anew")
+  c.r.over()
+}
+
+test "hub brief found by a later read is shown, and nothing more is read" {
+  let c = hub_brief_cold("acct-brief-found")
+  c.lists(50)
+  let _ = c.r.page(1)
+  c.answer(200, hub_brief_empty)
+  c.later(hub_brief_waits[0])
+  c.reads(2, "again")
+  let st = base_codec::json_str(ch_st("st1"))
+  let thread = "{\"id\":7,\"channel\":\"D1\",\"threadTs\":\"10.000001\",\"surface\":\"slack\",\"last\":1}"
+  mt_run(c.r.core.db, "INSERT INTO thread (station, id, last, read, unread, surface, json) VALUES (?, 7, 1, 0, 1, 'slack', ?)", params=[st, base_codec::json_str(thread)])
+  mt_run(c.r.core.db, "INSERT INTO thread_member (station, session, thread) VALUES (?, 'main', 7)", params=[st])
+  c.answer(200, hub_brief_empty)
+  let entries = entries_path(7, TRead::Range(1, ENTRIES_PAGE, false))
+  hub_must(c.r.station.count("GET", entries) == 1, "its thread is read")
+  c.r.station.answer("GET", entries, 200, "{\"last\":1,\"entries\":[{\"kind\":\"message\",\"thread\":7,\"n\":1,\"ts\":\"11.000001\",\"at\":11000,\"authorKind\":\"agent\",\"author\":\"main\",\"text\":\"Summary\"}]}")
+  c.r.h.drain()
+  c.turn()
+  hub_must(c.r.core.hub_connects.brief_retries.length() == 0, "still waits for more")
+  c.later(600000)
+  c.reads(2, "once there")
+  c.r.over()
 }

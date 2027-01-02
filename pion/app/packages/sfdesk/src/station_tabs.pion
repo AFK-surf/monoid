@@ -145,6 +145,39 @@ fn station_cwd_leaf(cwd : String) -> String {
 }
 
 ///|
+/// Unified classification for a station screen tab's icon and untitled fallback label.
+enum ScreenTabKind {
+  Browser
+  Android
+  Simulator
+  Desktop
+}
+
+///|
+/// Classifies `(sk, screen)` with the same precedence as client-core's `screen_kind_words`:
+/// `android:` prefix first, then `sk == "browser"`, then `sk == "simulator"`, then empty `sk` falling back to
+/// `browser:` / `simulator:` / `sim:` / `duo:` prefixes, else `Desktop`.
+fn station_screen_kind(sk : String, screen : String) -> ScreenTabKind {
+  if sfbase::screen_is_android_id(screen) {
+    ScreenTabKind::Android
+  } else if sk == "browser" {
+    ScreenTabKind::Browser
+  } else if sk == "simulator" {
+    ScreenTabKind::Simulator
+  } else if sk == "" {
+    if screen.starts_with("browser:") {
+      ScreenTabKind::Browser
+    } else if sfbase::screen_is_simulator_id(screen) || sfbase::screen_is_duo_id(screen) {
+      ScreenTabKind::Simulator
+    } else {
+      ScreenTabKind::Desktop
+    }
+  } else {
+    ScreenTabKind::Desktop
+  }
+}
+
+///|
 fn station_tab_name(src : sfbase::Source, tab : String) -> Option[String] {
   guard station_tab(tab) is Some((kind, station, screen)) else { return Option::None }
   if kind == "screen" {
@@ -156,14 +189,11 @@ fn station_tab_name(src : sfbase::Source, tab : String) -> Option[String] {
     }
     // (untitled: named by its kind, as the station's screens list has it: sfpages' remote_node, side_mark_of's icon)
     let sk = match parsed { Some(c) => c.kind; Option::None => "" }
-    return Some(if sk == "browser" || screen.starts_with("browser:") {
-      sf::t("core-views.screen.kind.browser")
-    } else if sfbase::screen_is_android_id(screen) {
-      sf::t("core-views.screen.kind.android")
-    } else if sk == "simulator" || sfbase::screen_is_simulator_id(screen) {
-      sf::t("core-views.screen.kind.simulator")
-    } else {
-      sf::t("web-pages.screen.section")
+    return Some(match station_screen_kind(sk, screen) {
+      ScreenTabKind::Browser => sf::t("core-views.screen.kind.browser")
+      ScreenTabKind::Android => sf::t("core-views.screen.kind.android")
+      ScreenTabKind::Simulator => sf::t("core-views.screen.kind.simulator")
+      ScreenTabKind::Desktop => sf::t("web-pages.screen.section")
     })
   }
   if kind == "terminal" {
@@ -211,23 +241,3 @@ fn station_tab_page(r : sfbase::ChatRef, tab : String) -> Option[sfbase::Page] {
 
 ///|
 // moved to 00_init_order.pion: panel_terminal_pages
-
-///|
-/// Route `Screen` or `Terminal` into the `Place("remote")` multi-tab workbench when `Place("remote")` is active (实验性功能's
-/// remoteWorkspace off: its workbench as it was).
-pub fn remote_page_in_workbench(src : sfbase::Source, p : sfbase::Page) -> Bool {
-  guard sfbase::workspace_in_view(src).0 is Some(w) else { return false }
-  match p {
-    sfbase::Page::Screen(at) => {
-      sfbase::remote_tab_open(src, w.id, .Screen(at)) |> ignore
-      show_page()
-      true
-    }
-    sfbase::Page::Terminal(at) => {
-      sfbase::remote_tab_open(src, w.id, .Terminal(at)) |> ignore
-      show_page()
-      true
-    }
-    _ => false
-  }
-}

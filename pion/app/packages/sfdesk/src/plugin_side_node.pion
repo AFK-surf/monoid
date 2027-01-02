@@ -49,7 +49,10 @@ fn plugin_main_node(s : view::View, src : sfbase::Source, ws : String, id : Stri
 /// A workspace plugin's full-width `chat_list` view, hosted on the shared `chat_view_host_shell`
 /// (same Side Peek split, drag resize, double-click reset, width persistence, keep-alive scroll/selection,
 /// `⌘W`, and full `Esc` order as the built-in board).
-fn plugin_chat_list_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, ws : String, id : String, view : String, stint : () -> Int) -> Unit {
-  let is_builtin = sfbase::plugin_views_station(src, ws) == sfbase::speech_builtin_station
-  chat_view_host_shell(s, src, tips, ws, id, view, stint, is_builtin=is_builtin)
+fn plugin_chat_list_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, ws : String, id : String, view : String, stint : () -> Int, of? : String) -> Unit {
+  let is_builtin = match of {
+    Some(o) => o == sfbase::speech_builtin_station
+    Option::None => sfbase::plugin_views_station(src, ws) == sfbase::speech_builtin_station
+  }
+  chat_view_host_shell(s, src, tips, ws, id, view, stint, is_builtin=is_builtin, of?=of)
 }

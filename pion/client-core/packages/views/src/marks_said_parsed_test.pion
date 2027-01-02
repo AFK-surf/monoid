@@ -44,6 +44,8 @@ fn msp_agents() -> Array[String] {
     "{\"key\":\"wait\",\"process\":\"idle\",\"lastTurn\":{\"ending\":\"waiting\",\"endedAt\":5,\"need\":\"CI\"}}",
     "{\"key\":\"watch\",\"process\":\"idle\",\"watch\":{\"names\":[\"ci\"]},\"lastTurn\":{\"ending\":\"waiting\",\"endedAt\":5}}",
     "{\"key\":\"said\",\"statusText\":\"old words\",\"statusLead\":\"need\",\"statusRest\":\"x\",\"lastTurn\":{\"ending\":\"final\",\"outcome\":\"done\",\"endedAt\":5,\"need\":\"Fresh\"}}",
+    "{\"key\":\"here\",\"lastTurn\":{\"ending\":\"block\",\"outcome\":\"done\",\"endedAt\":5,\"need\":\"Look at it\",\"about\":{\"thread\":9,\"seq\":3}}}",
+    "{\"key\":\"here\",\"lastTurn\":{\"ending\":\"block\",\"outcome\":\"done\",\"endedAt\":5,\"need\":\"Look elsewhere\",\"about\":{\"thread\":9,\"seq\":4}}}",
   ]
 }
 
@@ -61,6 +63,9 @@ fn msp_rows(lang : String) -> Array[String] {
     "{\"thread\":9,\"card\":{\"seq\":3,\"card\":{\"type\":\"options\"},\"message\":{\"text\":\"\"}}}",
     "{\"thread\":9,\"need\":{\"seq\":5,\"message\":{\"text\":\"Need you\"}}}",
     "{}",
+    "{\"thread\":9,\"card\":{\"seq\":3,\"card\":{\"type\":\"options\"},\"message\":{\"author\":\"here\",\"text\":\"Which one?\"}}}",
+    "{\"thread\":9,\"card\":{\"seq\":3,\"card\":{\"type\":\"options\",\"title\":\"Which list?\"},\"message\":{\"author\":\"here\",\"text\":\"Which one?\"}}}",
+    "{\"thread\":9,\"need\":{\"seq\":5,\"message\":{\"author\":\"here\",\"text\":\"Need you\"}}}",
   ]
 }
 
@@ -100,7 +105,7 @@ test "a row read cold of its record says what its text says, at once and as a li
   let me = base_codec::json_obj([("email", base_codec::json_str("lin@example.com"))])
   let mut lazy = 0
   for row in msp_rows(lang) {
-    for list in [[], [msp_agents()[11]], [msp_agents()[9]], [msp_agents()[8], msp_agents()[16]]] {
+    for list in [[], [msp_agents()[11]], [msp_agents()[9]], [msp_agents()[8], msp_agents()[16]], [msp_agents()[9], msp_agents()[19]], [msp_agents()[9], msp_agents()[20]]] {
       for unread in [false, true] {
         for muted in [false, true] {
           let text = "{\"id\":\"c-1\",\"session\":\"c-1\",\"mine\":true,\"unread\":" + unread.to_string() + ",\"muted\":" + muted.to_string() +

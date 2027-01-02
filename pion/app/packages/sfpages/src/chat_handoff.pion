@@ -51,26 +51,16 @@ fn handoff_target(src : sfbase::Source, r : sfbase::ChatRef) -> sfbase::ChatRef 
 }
 
 ///|
+/// The stations of `station`'s workspace other than it, as their marks have them (each with how it is reached).
 fn handoff_stations_at(src : sfbase::Source, station : String) -> Array[sfbase::Station] {
   collections::arr_filter(sfbase::station_marks(src, settings::workspace_of(station)), fn(s) { s.address != station })
-}
-
-///|
-/// The stations of chat `r`'s workspace other than its thread's current station, as its marks have them (each with how
-/// it is reached).
-fn handoff_stations(src : sfbase::Source, r : sfbase::ChatRef) -> Array[sfbase::Station] {
-  let st = match sfbase::chat_view_now(src, r) {
-    Some(cv) => handoff_target_of(r, cv).station
-    Option::None => r.station
-  }
-  handoff_stations_at(src, st)
 }
 
 ///|
 /// Chat `r`'s (thread `thread`) station to go on with it on picked (`from` where its menu opened): one that answers and
 /// has an account to run it on, as the core knows it (`stationMove`'s `handoff`), the others faint with why; the one
 /// picked asked about in handoff_confirm.
-fn open_chat_handoff(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, from~ : sf::Beside, side? : view::Side, before_pick? : () -> Unit, on_open? : () -> Unit) -> Unit {
+fn open_chat_handoff(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, from~ : sf::Beside) -> Unit {
   guard !sfbase::chat_moving_refused(src, r) else { return }
   let target = handoff_target(src, r)
   let scope_ = "chat-handoff/" + target.station
@@ -86,12 +76,12 @@ fn open_chat_handoff(src : sfbase::Source, r : sfbase::ChatRef, thread : Double,
       _ => ()
     }
     // (not read: nothing is said of any, and the station picked says it itself)
-    chat_handoff_pick(src, r, target, thread, move_targets_of(sfbase::station_move_of(read.value)), from, side, before_pick, on_open)
+    chat_handoff_pick(src, r, target, thread, move_targets_of(sfbase::station_move_of(read.value)), from)
   }, let_go=fn() { sfbase::let_go(src, scope_) })
   |> ignore
 }
 
-fn chat_handoff_pick(src : sfbase::Source, orig : sfbase::ChatRef, target : sfbase::ChatRef, thread : Double, targets : ImmArray[core_bus::TypedMoveTarget], from : sf::Beside, side : Option[view::Side], before_pick : Option[() -> Unit], on_open : Option[() -> Unit]) -> Unit {
+fn chat_handoff_pick(src : sfbase::Source, orig : sfbase::ChatRef, target : sfbase::ChatRef, thread : Double, targets : ImmArray[core_bus::TypedMoveTarget], from : sf::Beside) -> Unit {
   let others = handoff_stations_at(src, target.station)
   let choices = collections::arr_map(others, fn(s) {
     // (one gone for its update is away too, said so: it comes back by itself)
@@ -108,20 +98,12 @@ fn chat_handoff_pick(src : sfbase::Source, orig : sfbase::ChatRef, target : sfba
     }
     sfbase::station_choice(s.address, s.name, s.emoji, s.icon, note=note, disabled=note != "")
   })
-  match before_pick {
-    Some(f) => f()
-    Option::None => ()
-  }
   sf::pick(sf::t("web-pages.chat.handoff.pick"), choices, "", fn(address) {
     match collections::arr_iter(others).find_first(fn(s) { s.address == address }) {
       Some(to) => if !sfbase::chat_moving_refused(src, orig) { handoff_confirm(src, orig, target, thread, to) }
       None => ()
     }
-  }, from=from, side?=side, search=false)
-  match on_open {
-    Some(f) => f()
-    Option::None => ()
-  }
+  }, from=from, search=false)
 }
 
 ///|

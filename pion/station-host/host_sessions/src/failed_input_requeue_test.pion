@@ -342,7 +342,7 @@ test "requeue: zero-output borrow_not_lent (mid-turn and deferred failover) rest
     let srow = ma_row(db, "SELECT * FROM sessions WHERE key='chat:borrow-1'")
     let launch = PendingFailover::{
       row: srow, turn: turn2, prompt: p, tried: ["copy"], pending: None, thread_id: 1L, trigger_ts: "",
-      unsupported_from: None, on_start: Some(fn(_, _, _, _) { Err(outage) }),
+      on_start: Some(fn(_, _, _, _) { Err(outage) }),
     }
     resume_deferred_failover(Some(w), Some(s), engine, db, owner, key, launch, clock.now_wall())
     debug_assert(rq_pending_counts(db, owner, key) == (1, 1, 1), "deferred borrow failure also requeued committed inputs")

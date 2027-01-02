@@ -1005,3 +1005,325 @@ test "cached chat hole: trimmed window with page.last set keeps anchor at seq 37
   core.stop()
   cgl_pump(core, rt, 50)
 }
+
+fn cch_r2_view_json(ev : Option[protocol::CoreEvent]) -> String {
+  match ev {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => base_codec::json_stringify(present::typed_to_json(v))
+    Some(protocol::CoreEvent::Err(_, e)) => "ERR:" + e.code + ":" + e.message
+    Some(protocol::CoreEvent::Waiting(_)) => "WAITING"
+    Some(_) => "OTHER_EVENT"
+    None => "NONE"
+  }
+}
+
+fn cch_r2_setup(
+  rt : effect::Runtime,
+  name : String,
+  station : String,
+  th : Int,
+  sess : String,
+  total : Int,
+  base_ts : Int64,
+  with_agent : Bool = false,
+  with_connects : Bool = false,
+) -> (ClientCore, sql::Sql, Array[String]) {
+  let tr = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("offline"))) },
+    stream_k: fn(_p, _h, _on, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("offline"))) },
+  }
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = match store::open_account_db(sh.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("cch_r2_setup open_account_db: " + e.to_string())
+  }
+  let core = ClientCore::new("ws", station, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner", device_id="dev-1")
+  let ws_json = "{\"id\":\"ws\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"s1\",\"name\":\"studio\",\"online\":true}]}"
+  let _ = store::upsert_workspace(db, "ws", ws_json, confirmed=Some(1000L))
+  let emitted : Array[String] = []
+  core.set_wire_sink(fn(j : String, _b : Option[Bytes]) -> Unit { emitted.push(j) })
+  core.attach_station_transport(station, tr)
+  let connects = if with_connects {
+    [base_codec::json_obj([("id", base_codec::json_str("c-slack")), ("name", base_codec::json_str("Bridge")), ("kind", base_codec::json_str("slack")), ("connection", base_codec::json_obj([("state", base_codec::json_str("connected")), ("botUserId", base_codec::json_str("B1"))]))])]
+  } else { [] }
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("overview", base_codec::json_obj([
+    ("id", base_codec::json_str("s1")), ("name", base_codec::json_str("studio")), ("online", base_codec::json_bool(true)),
+    ("slackUsers", base_codec::json_arr([])), ("connects", base_codec::json_arr(connects)),
+    ("context", base_codec::json_obj([("afreshWhenCold", base_codec::json_bool(false)), ("afreshAbove", base_codec::json_num(0.5))])),
+  ]))]))
+  let th_obj : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_int(th)), ("last", base_codec::json_int(total)),
+    ("read", base_codec::json_int(total)), ("unread", base_codec::json_int(0)),
+  ]
+  if with_agent {
+    th_obj.push(("sessions", base_codec::json_arr([base_codec::json_obj([("session", base_codec::json_str("ag-r2"))])])))
+  }
+  let _ = core.events.put_threads_listed([base_codec::json_obj(th_obj)])
+  let _ = core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str(sess)), ("ord", base_codec::json_int(1)),
+    ("thread", base_codec::json_int(th)), ("session", base_codec::json_str(sess)),
+    ("title", base_codec::json_str("R2 Chat " + sess)), ("lastActiveAt", base_codec::json_int64(base_ts + total.to_int64() * 10_000L)),
+    ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+  ])]))]))
+  let entries : Array[(Int, String)] = []
+  for n in 1..=total {
+    let ts = base_ts + n.to_int64() * 10_000L
+    let ak = if with_agent && n % 2 == 0 { "agent" } else { "person" }
+    let au = if ak == "agent" { "ag-r2" } else { "alice@example.com" }
+    entries.push((n, base_codec::json_stringify(base_codec::json_obj([
+      ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(th)),
+      ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str(ak)),
+      ("author", base_codec::json_str(au)), ("text", base_codec::json_str("msg " + n.to_string())),
+      ("at", base_codec::json_int64(ts)), ("ts", base_codec::json_str(ts.to_string())),
+    ]))))
+  }
+  let _ = store::log_put(db, "entry", station, th, entries)
+  (core, db, emitted)
+}
+
+fn cch_r2_cold_view(core : ClientCore, sub_id : Int64, sub_topic : protocol::Topic, st : String, th : Int) -> String {
+  let pg = core.open_chat_page(st, th, false)
+  let saved = pg.older_raw
+  pg.older_raw = None
+  let out = cch_r2_view_json(core.answer_chat_topic(sub_id, sub_topic, core.own_topic_host()))
+  pg.older_raw = saved
+  out
+}
+
+test "w39: R2 regressions (changing overlay, elsewhere #100..#101, volatile+setAfresh, outgoing/provisional, cross-station/ROLLBACK)" {
+  let base_ts = 1_789_900_000_000L
+
+  // Reg 2: pre-existing `changing` message_edit & message_delete on same thread (zero writes during prepend).
+  {
+    let rt = effect::Runtime::new_at(None, base_ts + 2_000_000L)
+    let st = "ws/s1"
+    let (core, db, _) = cch_r2_setup(rt, "w39-r2-changing", st, 702, "c2-chat", 120, base_ts)
+    let edit_j = "{\"kind\":\"message_edit\",\"thread\":702,\"seq\":115,\"text\":\"CHANGING_EDIT_115\",\"state\":\"sending\"}"
+    let del_j = "{\"kind\":\"message_delete\",\"thread\":702,\"seq\":114,\"state\":\"sending\"}"
+    let _ = db.run(sql_changing_put(), params=[base_codec::json_str(st), base_codec::json_int(1), base_codec::json_str(edit_j)])
+    let _ = db.run(sql_changing_put(), params=[base_codec::json_str(st), base_codec::json_int(2), base_codec::json_str(del_j)])
+    let _ = cw_now(core, 1, "chat.window", "{\"station\":\"" + st + "\",\"thread\":702,\"rows\":50}")
+    let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"session\":\"c2-chat\"},\"keyed\":true}")
+    let sub = core.router.active_subs_snapshot()[0].1
+    let _ = core.answer_chat_topic(2L, sub, core.own_topic_host())
+    let _ = cw_now(core, 10, "chat.older", "{\"station\":\"" + st + "\",\"thread\":702}")
+    let inc = cch_r2_view_json(core.answer_chat_topic(2L, sub, core.own_topic_host()))
+    let cold = cch_r2_cold_view(core, 2L, sub, st, 702)
+    cch_must(inc.contains("CHANGING_EDIT_115"), "reg2: changing edit preserved on prepend")
+    cch_must(!inc.contains("\"msg 114\""), "reg2: changing delete applied on prepend")
+    cch_must(inc == cold, "reg2: changing overlay matches cold full view")
+    core.stop()
+  }
+
+  // Reg 5: 250 entries with readable session_detail + Slack connect, another thread speaking between #100 and #101.
+  {
+    let rt = effect::Runtime::new_at(None, base_ts + 3_000_000L)
+    let st = "ws/s1"
+    let (core, db, _) = cch_r2_setup(rt, "w39-r2-elsewhere", st, 705, "c5-chat", 250, base_ts, with_agent=true, with_connects=true)
+    let _ = db.run(
+      "INSERT OR REPLACE INTO session(station, key, listed, summary, detail) VALUES(?1, 'ag-r2', 1, '{\"key\":\"ag-r2\",\"state\":\"idle\",\"connect\":\"c-slack\"}', '{\"session\":{\"key\":\"ag-r2\",\"state\":\"idle\",\"connect\":\"c-slack\"},\"jobs\":[]}')",
+      params=[base_codec::json_str(st)],
+    )
+    let slack_at = base_ts + 100L * 10_000L + 5000L
+    match db.run(
+      "INSERT INTO slack_said(station, session, i, k, out, user, who, at, dest, text) VALUES(?1, 'ag-r2', 1, 0, 0, 'U1', 'bob', ?2, 'C999/123', 'SLACK_BETWEEN_100_101')",
+      params=[base_codec::json_str(st), base_codec::json_int64(slack_at)],
+    ) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("reg5 seed slack_said: " + e.message)
+    }
+    let _ = cw_now(core, 1, "chat.window", "{\"station\":\"" + st + "\",\"thread\":705,\"rows\":50}")
+    let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"session\":\"c5-chat\"},\"keyed\":true}")
+    let sub = core.router.active_subs_snapshot()[0].1
+    let _ = core.answer_chat_topic(2L, sub, core.own_topic_host())
+    for k in 0..<3 {
+      let _ = cw_now(core, 10 + k, "chat.older", "{\"station\":\"" + st + "\",\"thread\":705}")
+      let _ = core.answer_chat_topic(2L, sub, core.own_topic_host())
+    }
+    let inc = cch_r2_view_json(core.answer_chat_topic(2L, sub, core.own_topic_host()))
+    let cold = cch_r2_cold_view(core, 2L, sub, st, 705)
+    cch_must(inc.contains("SLACK_BETWEEN_100_101"), "reg5: Slack elsewhere between #100 and #101 must appear")
+    cch_must(inc == cold, "reg5: elsewhere view matches cold full view")
+    core.stop()
+  }
+
+  // Reg 6: session_volatile `lastTurn.detail` change + `context.setAfresh` optimistic enable & rejected revert.
+  {
+    let rt = effect::Runtime::new_at(None, base_ts + 2_000_000L)
+    let st = "ws/s1"
+    let (core, db, _) = cch_r2_setup(rt, "w39-r2-volatile", st, 706, "c6-chat", 150, base_ts, with_agent=true)
+    let _ = db.run(
+      "INSERT OR REPLACE INTO session(station, key, listed, summary, detail) VALUES(?1, 'ag-r2', 1, '{\"key\":\"ag-r2\",\"runtime\":\"agy\",\"process\":\"cold\",\"pending\":0,\"lastTurn\":{\"id\":\"t1\",\"kind\":\"input\",\"outcome\":\"completed\",\"declared\":\"block\",\"ending\":\"need_help\",\"need\":\"DETAIL_OLD\",\"detail\":\"DETAIL_OLD\"},\"contextUsage\":0.3}', '{\"session\":{\"key\":\"ag-r2\",\"runtime\":\"agy\",\"process\":\"cold\",\"pending\":0,\"lastTurn\":{\"id\":\"t1\",\"kind\":\"input\",\"outcome\":\"completed\",\"declared\":\"block\",\"ending\":\"need_help\",\"need\":\"DETAIL_OLD\",\"detail\":\"DETAIL_OLD\"},\"contextUsage\":0.3},\"jobs\":[]}')",
+      params=[base_codec::json_str(st)],
+    )
+    let _ = cw_now(core, 1, "chat.window", "{\"station\":\"" + st + "\",\"thread\":706,\"rows\":50}")
+    let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"session\":\"c6-chat\"},\"keyed\":true}")
+    let sub = core.router.active_subs_snapshot()[0].1
+    let v0 = cch_r2_view_json(core.answer_chat_topic(2L, sub, core.own_topic_host()))
+    cch_must(v0.contains("DETAIL_OLD"), "reg6: initial detail present")
+    let vol_raw = "{\"key\":\"ag-r2\",\"runtime\":\"agy\",\"process\":\"cold\",\"pending\":0,\"lastTurn\":{\"id\":\"t1\",\"kind\":\"input\",\"outcome\":\"completed\",\"declared\":\"block\",\"ending\":\"need_help\",\"need\":\"VOLATILE_DETAIL_UPDATED\",\"detail\":\"VOLATILE_DETAIL_UPDATED\"},\"contextUsage\":0.3}"
+    cch_must(store::session_volatile_put(db, st, "ag-r2", true, vol_raw), "reg6: session_volatile_put succeeded")
+    let _ = core.handle_wire("{\"id\":50,\"call\":\"context.setAfresh\",\"params\":{\"station\":\"" + st + "\",\"afreshWhenCold\":true,\"afreshAbove\":0.1}}")
+    let _ = cw_now(core, 10, "chat.older", "{\"station\":\"" + st + "\",\"thread\":706}")
+    let inc_on = cch_r2_view_json(core.answer_chat_topic(2L, sub, core.own_topic_host()))
+    let cold_on = cch_r2_cold_view(core, 2L, sub, st, 706)
+    cch_must(inc_on.contains("VOLATILE_DETAIL_UPDATED"), "reg6: volatile lastTurn.detail refreshed on prepend")
+    cch_must(inc_on == cold_on, "reg6: optimistic context.setAfresh matches cold full view")
+    core.puts.shown.clear()
+    let _ = cw_now(core, 11, "chat.older", "{\"station\":\"" + st + "\",\"thread\":706}")
+    let inc_rev = cch_r2_view_json(core.answer_chat_topic(2L, sub, core.own_topic_host()))
+    let cold_rev = cch_r2_cold_view(core, 2L, sub, st, 706)
+    cch_must(inc_rev == cold_rev, "reg6: rejected context.setAfresh revert matches cold full view")
+    // Re-enable optimistic afresh after revert to verify round-trip flip back on.
+    let _ = core.handle_wire("{\"id\":51,\"call\":\"context.setAfresh\",\"params\":{\"station\":\"" + st + "\",\"afreshWhenCold\":true,\"afreshAbove\":0.1}}")
+    let inc_re = cch_r2_view_json(core.answer_chat_topic(2L, sub, core.own_topic_host()))
+    let cold_re = cch_r2_cold_view(core, 2L, sub, st, 706)
+    cch_must(inc_re == cold_re, "reg6: re-enabled context.setAfresh matches cold full view")
+    core.stop()
+  }
+
+  // Reg 8: retained segment `outgoing` remember(110) and `provisional` markdown refresh.
+  {
+    let rt = effect::Runtime::new_at(None, base_ts + 2_000_000L)
+    let st = "ws/s1"
+    let (core, db, _) = cch_r2_setup(rt, "w39-r2-outbox", st, 708, "c8-chat", 120, base_ts)
+    let ob_json = base_codec::json_stringify(base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("rem-110")), ("clientKey", base_codec::json_str("rem-110")),
+      ("text", base_codec::json_str("REMEMBER_110")), ("state", base_codec::json_str("sending")),
+      ("createdAt", base_codec::json_int64(base_ts + 1_100_000L)),
+    ])]))
+    let _ = db.run(store::sql_guarded_upsert("outbox", ["station", "thread"], ["json"]), params=[base_codec::json_str(st), base_codec::json_int(708), base_codec::json_str(ob_json)])
+    let _ = cw_now(core, 1, "chat.window", "{\"station\":\"" + st + "\",\"thread\":708,\"rows\":50}")
+    let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"session\":\"c8-chat\"},\"keyed\":true}")
+    let sub = core.router.active_subs_snapshot()[0].1
+    let _ = core.answer_chat_topic(2L, sub, core.own_topic_host())
+    let _ = cw_now(core, 10, "chat.older", "{\"station\":\"" + st + "\",\"thread\":708}")
+    let inc = cch_r2_view_json(core.answer_chat_topic(2L, sub, core.own_topic_host()))
+    let cold = cch_r2_cold_view(core, 2L, sub, st, 708)
+    cch_must(inc.contains("REMEMBER_110"), "reg8: outbox remember(110) retained on prepend")
+    cch_must(inc == cold, "reg8: outbox + retained segment matches cold full view")
+    core.stop()
+  }
+
+  // Reg 9: cross-station dual sub, explicit chatId/key, migration invalidation, and SQL ROLLBACK fallback.
+  {
+    let rt = effect::Runtime::new_at(None, base_ts + 2_000_000L)
+    let st1 = "ws/s1"
+    let st2 = "ws/s2"
+    let (core, db, _) = cch_r2_setup(rt, "w39-r2-xstation", st1, 709, "c9-a", 120, base_ts)
+    let ws2_json = "{\"id\":\"ws\",\"name\":\"WS\",\"rev\":2,\"members\":[{\"id\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"s1\",\"name\":\"studio\",\"online\":true},{\"id\":\"s2\",\"name\":\"office\",\"online\":true}]}"
+    let _ = store::upsert_workspace(db, "ws", ws2_json, confirmed=Some(1000L))
+    let _ = core.commit_cloud_workspace(CloudWorkspace::{
+      id: "ws", name: "WS", rev: 2,
+      members: [CloudMember::{ sub: "u-alice", email: "alice@example.com", role: "owner" }],
+      stations: [
+        CloudStation::{ id: "s1", name: "studio", online: true, url: None, endpoint_id: None, relay: None, ips: [], mode: None, emoji: None, icon: None, version: None, joined: true },
+        CloudStation::{ id: "s2", name: "office", online: true, url: None, endpoint_id: None, relay: None, ips: [], mode: None, emoji: None, icon: None, version: None, joined: true },
+      ],
+      raw: nr_json(ws2_json),
+    })
+    let th2_j = base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int(710)), ("last", base_codec::json_int(120)), ("read", base_codec::json_int(120)), ("unread", base_codec::json_int(0))]))
+    let ch2_j = base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_str("c9-b")), ("ord", base_codec::json_int(1)),
+      ("thread", base_codec::json_int(710)), ("session", base_codec::json_str("c9-b")),
+      ("title", base_codec::json_str("Office Chat B")), ("lastActiveAt", base_codec::json_int64(base_ts + 1_200_000L)),
+      ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+    ]))
+    let _ = db.run("INSERT OR REPLACE INTO thread(station, id, last, read, unread, json) VALUES(?1, 710, 120, 120, 0, ?2)", params=[base_codec::json_str(st2), base_codec::json_str(th2_j)])
+    let _ = db.run("INSERT OR REPLACE INTO chat(station, archived, id, ord, thread, session, json, unread) VALUES(?1, 0, 'c9-b', 1, 710, 'c9-b', ?2, 0)", params=[base_codec::json_str(st2), base_codec::json_str(ch2_j)])
+    cch_seed_sql(db, st2, 710, 1, 120)
+    let _ = cw_now(core, 1, "chat.window", "{\"station\":\"" + st1 + "\",\"thread\":709,\"rows\":50}")
+    let _ = cw_now(core, 2, "chat.window", "{\"station\":\"" + st2 + "\",\"thread\":710,\"rows\":50}")
+    let _ = core.handle_wire("{\"id\":3,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st1 + "\",\"session\":\"c9-a\"},\"keyed\":true}")
+    let _ = core.handle_wire("{\"id\":4,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st2 + "\",\"session\":\"c9-b\"},\"keyed\":true}")
+    let subs = core.router.active_subs_snapshot()
+    let mut sub1_opt : Option[(Int64, protocol::Topic)] = None
+    let mut sub2_opt : Option[(Int64, protocol::Topic)] = None
+    for s in subs {
+      if s.1.param_nonempty_str("station") == Some(st1) { sub1_opt = Some(s) }
+      else if s.1.param_nonempty_str("station") == Some(st2) { sub2_opt = Some(s) }
+    }
+    let (sid1, sub1) = match sub1_opt { Some(x) => x; None => panic("reg9 missing sub1, total=" + subs.length().to_string()) }
+    let (sid2, sub2) = match sub2_opt { Some(x) => x; None => panic("reg9 missing sub2, total=" + subs.length().to_string()) }
+    let v1 = cch_r2_view_json(core.answer_chat_topic(sid1, sub1, core.own_topic_host()))
+    let w1 = core.chat_open_sync.last_wait_reason
+    let v2 = cch_r2_view_json(core.answer_chat_topic(sid2, sub2, core.own_topic_host()))
+    let w2 = core.chat_open_sync.last_wait_reason
+    cch_must(v1.contains("R2 Chat c9-a") && !v1.contains("Office Chat B"), "reg9: sub1 isolated to s1/c9-a, wait=" + w1 + " got=" + (if v1.length() > 240 { v1.slice(0, 240) } else { v1 }))
+    cch_must(v2.contains("Office Chat B") && !v2.contains("R2 Chat c9-a"), "reg9: sub2 isolated to s2/c9-b, wait=" + w2 + " got=" + (if v2.length() > 240 { v2.slice(0, 240) } else { v2 }))
+    // Direct Topic with explicit `key` + `chatId` (isolated from session-only cache entry).
+    let explicit_topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(st1)), ("key", base_codec::json_str("c9-a")), ("chatId", base_codec::json_str("c9-a"))] }
+    let v_exp = cch_r2_view_json(core.answer_chat_topic(sid1, explicit_topic, core.own_topic_host()))
+    cch_must(v_exp.contains("R2 Chat c9-a") && !v_exp.contains("Office Chat B"), "reg9: explicit key+chatId topic works & stays isolated")
+    // SQL ROLLBACK must never leave rolled-back title in OlderRawCache even if populated inside the tx.
+    let _ = db.run("BEGIN")
+    match db.run("UPDATE chat SET json = json_set(json, '$.title', 'ROLLED_BACK_TITLE') WHERE station = ?1 AND id = 'c9-a'", params=[base_codec::json_str(st1)]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("reg9 update inside tx: " + e.message)
+    }
+    let in_tx = cch_r2_view_json(core.answer_chat_topic(sid1, sub1, core.own_topic_host()))
+    cch_must(in_tx.contains("ROLLED_BACK_TITLE"), "reg9: tx saw uncommitted title before rollback")
+    let _ = db.run("ROLLBACK")
+    let _ = cw_now(core, 10, "chat.older", "{\"station\":\"" + st1 + "\",\"thread\":709}")
+    let after_rb = cch_r2_view_json(core.answer_chat_topic(sid1, sub1, core.own_topic_host()))
+    cch_must(!after_rb.contains("ROLLED_BACK_TITLE") && after_rb.contains("R2 Chat c9-a"), "reg9: ROLLBACK never leaks rolled-back title")
+    // P1-7: unsubscribe while older_pending is non-empty flushes miss_unsub (1 -> 1).
+    let unsub_before = core.spent_extra.get("chat.older.miss.unsub").unwrap_or(0L)
+    let pg1 = core.open_chat_page(st1, 709, false)
+    pg1.note_older_prepend()
+    core.chat_page_let_go(st1, 709)
+    let unsub_after = core.spent_extra.get("chat.older.miss.unsub").unwrap_or(0L)
+    cch_must(unsub_after - unsub_before == 1L, "reg9: unsubscribe flushes pending older outcome 1->1, got delta=" + (unsub_after - unsub_before).to_string())
+    // P1-5: indirect session.summary.conv change must not be pinned by target_guard.
+    let _ = db.run(
+      "INSERT OR REPLACE INTO session(station, key, listed, summary, detail) VALUES(?1, 'alias-s', 1, '{\"key\":\"alias-s\",\"conv\":\"c9-a\"}', NULL)",
+      params=[base_codec::json_str(st1)],
+    )
+    let _ = core.handle_wire("{\"id\":5,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st1 + "\",\"session\":\"alias-s\"},\"keyed\":true}")
+    let mut sub_alias_opt : Option[(Int64, protocol::Topic)] = None
+    for s in core.router.active_subs_snapshot() {
+      if s.1.param_nonempty_str("session") == Some("alias-s") { sub_alias_opt = Some(s) }
+    }
+    let (sid_al, sub_al) = match sub_alias_opt { Some(x) => x; None => panic("reg9 missing alias-s sub") }
+    let va1 = cch_r2_view_json(core.answer_chat_topic(sid_al, sub_al, core.own_topic_host()))
+    cch_must(va1.contains("R2 Chat c9-a"), "reg9: indirect conv initially resolves to c9-a")
+    let _ = db.run(
+      "UPDATE session SET summary = '{\"key\":\"alias-s\",\"conv\":\"c9-a2\"}' WHERE station = ?1 AND key = 'alias-s'",
+      params=[base_codec::json_str(st1)],
+    )
+    let th2_a = base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int(711)), ("last", base_codec::json_int(10)), ("read", base_codec::json_int(10)), ("unread", base_codec::json_int(0))]))
+    let ch2_a = base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_str("c9-a2")), ("ord", base_codec::json_int(2)),
+      ("thread", base_codec::json_int(711)), ("session", base_codec::json_str("c9-a2")),
+      ("title", base_codec::json_str("Indirect Target A2")), ("lastActiveAt", base_codec::json_int64(base_ts + 1_300_000L)),
+      ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+    ]))
+    let _ = db.run("INSERT OR REPLACE INTO thread(station, id, last, read, unread, json) VALUES(?1, 711, 10, 10, 0, ?2)", params=[base_codec::json_str(st1), base_codec::json_str(th2_a)])
+    let _ = db.run("INSERT OR REPLACE INTO chat(station, archived, id, ord, thread, session, json, unread) VALUES(?1, 0, 'c9-a2', 2, 711, 'c9-a2', ?2, 0)", params=[base_codec::json_str(st1), base_codec::json_str(ch2_a)])
+    cch_seed_sql(db, st1, 711, 1, 10)
+    let va2 = cch_r2_view_json(core.answer_chat_topic(sid_al, sub_al, core.own_topic_host()))
+    cch_must(va2.contains("Indirect Target A2"), "reg9: indirect session.summary.conv update takes effect immediately")
+    // P0: redirected moved chat (st1/709 -> st2/710) must never apply source outbox override to destination.
+    let src_ob = base_codec::json_stringify(base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("src-709")), ("clientKey", base_codec::json_str("src-709")),
+      ("text", base_codec::json_str("SRC_OUTBOX_A")), ("state", base_codec::json_str("sending")),
+      ("createdAt", base_codec::json_int64(base_ts + 500_000L)),
+    ])]))
+    let dst_ob = base_codec::json_stringify(base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("dst-710")), ("clientKey", base_codec::json_str("dst-710")),
+      ("text", base_codec::json_str("DEST_OUTBOX_KEEP")), ("state", base_codec::json_str("sending")),
+      ("createdAt", base_codec::json_int64(base_ts + 500_000L)),
+    ])]))
+    let _ = db.run(store::sql_guarded_upsert("outbox", ["station", "thread"], ["json"]), params=[base_codec::json_str(st1), base_codec::json_int(709), base_codec::json_str(src_ob)])
+    let _ = db.run(store::sql_guarded_upsert("outbox", ["station", "thread"], ["json"]), params=[base_codec::json_str(st2), base_codec::json_int(710), base_codec::json_str(dst_ob)])
+    let _ = db.run("INSERT OR REPLACE INTO moved(station, session, thread, dest_station, dest_session, dest_thread, at) VALUES(?1, 'c9-a', 709, ?2, 'c9-b', 710, ?3)", params=[base_codec::json_str(st1), base_codec::json_str(st2), base_codec::json_int64(base_ts + 1_400_000L)])
+    let _ = core.answer_chat_topic(sid1, sub1, core.own_topic_host())
+    match store::get_outbox(db, st2, 710) {
+      sql::SqlResult::Ok(Some(ob)) => cch_must(ob.json.contains("DEST_OUTBOX_KEEP"), "reg9 P0: destination outbox preserved across moved redirect")
+      _ => panic("reg9 P0: destination outbox row was unexpectedly deleted on moved redirect")
+    }
+    core.stop()
+  }
+}

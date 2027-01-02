@@ -413,7 +413,8 @@ test "w2_151: cache hits, cross-sharing, invalidation, fail-open, mutation isola
   w2_151_must(m.query_count == 2, "read-only bypasses cache")
   db.set_read_only(false)
 
-  // Oversized station (>64 rows) fails open and is never cached.
+  // Station past small row_caches bound (65 rows) hits bounded `changing_large` tier (1 SQL for 2 reads);
+  // station past large tier cap (513 rows) fails open uncached (2 SQL for 2 reads).
   for i in 0..<(CHANGING_CACHE_MAX_ROWS + 1) {
     m.put("s-big", i, "{}")
   }
@@ -421,7 +422,15 @@ test "w2_151: cache hits, cross-sharing, invalidation, fail-open, mutation isola
   m.query_count = 0
   let b1 = w2_151_ok_rows(changing_for_chat_row(db, "s-big"), "big 1")
   let b2 = w2_151_ok_rows(changing_for_chat_row(db, "s-big"), "big 2")
-  w2_151_must(m.query_count == 2 && b1.length() == 65 && b2.length() == 65, "65 rows fail-open uncached")
+  w2_151_must(m.query_count == 1 && b1.length() == 65 && b2.length() == 65, "65 rows cached in large tier")
+  for i in 0..<(CHANGING_LARGE_MAX_ROWS + 1) {
+    m.put("s-huge", i, "{}")
+  }
+  let _ = db.run("UPDATE_TEST", params=[base_codec::json_str("s-huge"), base_codec::json_int(0), base_codec::json_str("{\"y\":1}")])
+  m.query_count = 0
+  let h1 = w2_151_ok_rows(changing_for_chat_row(db, "s-huge"), "huge 1")
+  let h2 = w2_151_ok_rows(changing_for_chat_row(db, "s-huge"), "huge 2")
+  w2_151_must(m.query_count == 2 && h1.length() == 513 && h2.length() == 513, "513 rows fail-open uncached")
 
   // 1,000-read A/B count on non-empty station `s1`.
   db.invalidate_caches()

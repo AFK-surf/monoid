@@ -560,8 +560,6 @@ fn codex_opened(write : (String) -> Result[Unit,String], state : CodexState, tur
   turn.thread_id = tid
   let _ = state.waits.left.remove(tid)
   let was_loaded = state.loaded.get(input.key) == Some((tid,turn.request.options))
-  if turn.wait.strayed { let _ = input.report(Request::CodedNotice(input.key,input.turn,"station.notice.afreshContinuing")) }
-  else if turn.fresh && state.refused.get(input.key).unwrap_or(0) >= 2 { let _ = input.report(Request::CodedNotice(input.key,input.turn,"station.notice.afreshRefused")) }
   codex_prompt(write,state,turn,now_ms~)?
   if was_loaded { return Ok(()) }
   if turn.fresh { let _ = state.refused.remove(input.key) }

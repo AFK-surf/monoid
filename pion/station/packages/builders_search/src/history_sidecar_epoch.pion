@@ -452,6 +452,9 @@ pub fn history_sidecar_reason_code(reason : String) -> String {
   if reason.starts_with("cold_seg_corrupt:") || reason == "cold_seg_corrupt" {
     return "cold_seg_corrupt"
   }
+  if reason == "derived_pool_limit" || reason.contains("derived_pool_limit") {
+    return "derived_pool_limit"
+  }
   if reason == "out of memory" || reason.contains("out of memory") || reason == "sqlite_nomem" || reason.contains("sqlite_nomem") {
     return "sqlite_nomem"
   }
@@ -501,6 +504,7 @@ pub fn history_sidecar_reason_code(reason : String) -> String {
     | "parser_tag_changed"
     | "bid_ceiling_reached"
     | "candidate_budget_exceeded"
+    | "reread_budget_exceeded"
     | "deadline_exceeded"
     | "cancelled"
     | "file_not_indexed"
@@ -554,7 +558,8 @@ pub fn history_sidecar_reason_code(reason : String) -> String {
 /// that should immediately enter worker backoff instead of per-file `racy_retry` loops.
 pub fn is_history_writer_resource_err(e : String) -> Bool {
   match history_sidecar_reason_code(e) {
-    "sqlite_nomem"
+    "derived_pool_limit"
+    | "sqlite_nomem"
     | "sql_retryable"
     | "seg_create_failed"
     | "seg_id_conflict"

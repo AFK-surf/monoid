@@ -289,3 +289,78 @@ test "device-builds stays non-blocking under SQLite write lock contention and fl
   )
   let _ = station_sys::unlink(db_path)
 }
+
+test "device-builds: shared_db reuse, read_only zero-write, and 250ms busy_timeout restore" (w : World) {
+  station_sys::set_world(w)
+  let dir = mb_tmp_dir("shared-ro")
+  let db_path = dir + "/stillfail.db"
+  mb_init_db(dir)
+  let shared = match sql_db::Db::attach(db_path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach shared: " + e.message)
+  }
+  let _ = shared.set_journal_wal()
+  let store = station_cloud::CloudStore::open(dir, disk_fs())
+  let t0 = 1800003000L
+
+  // 1) read_only=true on empty DB (missing device_builds tables): zero writes, loaded=false, borrowed DB stays open.
+  let b_ro = DeviceBuilds::new()
+  debug_assert(b_ro.ensure_loaded_checked(store, t0, shared_db=Some(shared), read_only=true).is_ok(), "ro on missing tables ok")
+  debug_assert(!b_ro.loaded, "ro stays loaded=false when epoch/table missing")
+  debug_assert(match shared.first("SELECT name FROM sqlite_master WHERE type='table' AND name='device_builds_since'", []) { Ok(None) => true; _ => false }, "ro did not create device_builds_since")
+  debug_assert(shared.busy_ms == 5000, "borrowed busy_ms unchanged after ro")
+
+  // 2) read_only=false on shared_db under active write contention: bounded 250ms wait, restores busy_timeout=5000, borrowed DB stays open.
+  let holder = match sql_db::Db::attach(db_path, wait_ms=100) {
+    Ok(d) => d
+    Err(e) => { shared.close(); panic("attach holder: " + e.message) }
+  }
+  debug_assert(holder.exec("CREATE TABLE IF NOT EXISTS ro_lock_probe (id INTEGER PRIMARY KEY);").is_ok(), "create ro_lock_probe")
+  let b_contend = DeviceBuilds::new()
+  let mut contend_err = false
+  let held = holder.tx(fn(tx) {
+    tx.run("INSERT INTO ro_lock_probe (id) VALUES (1)", [])?;
+    contend_err = b_contend.ensure_loaded_checked(store, t0, shared_db=Some(shared), read_only=false).is_err()
+    Ok(())
+  })
+  holder.close()
+  debug_assert(held.is_ok(), "holder tx ok")
+  debug_assert(contend_err, "shared write fails fast under lock contention")
+  debug_assert(!b_contend.loaded, "contended ensure_loaded_checked leaves loaded=false")
+  debug_assert(shared.busy_ms == 5000, "busy_timeout restored to 5000 after contended waiting_ms")
+  debug_assert(
+    match shared.first("PRAGMA busy_timeout", []) {
+      Ok(Some(row)) => match row.get("timeout") { Some(base_codec::Json::Num(v, _)) => v.to_int() == 5000; _ => false }
+      _ => false
+    },
+    "SQLite PRAGMA busy_timeout restored to 5000 after contention",
+  )
+
+  // 3) read_only=false on shared_db with lock released: creates tables, writes epoch, restores busy_timeout=5000, DB stays open.
+  let b_rw = DeviceBuilds::new()
+  debug_assert(b_rw.ensure_loaded_checked(store, t0, shared_db=Some(shared), read_only=false).is_ok(), "rw on shared_db ok")
+  debug_assert(b_rw.loaded && b_rw.since == t0, "rw loaded with epoch t0")
+  debug_assert(shared.busy_ms == 5000, "busy_timeout restored to 5000 after rw")
+  debug_assert(shared.run("INSERT INTO device_builds (id, build, at) VALUES ('dev-shared', 9450, ?1)", [base_codec::json_int64(t0 + 10L)]).is_ok(), "borrowed shared DB remains writable after call")
+
+  // 4) read_only=true with existing epoch and rows: loads rows and sets loaded=true without closing shared DB.
+  let b_hit = DeviceBuilds::new()
+  debug_assert(b_hit.ensure_loaded_checked(store, t0 + 50L, shared_db=Some(shared), read_only=true).is_ok(), "ro hit ok")
+  debug_assert(b_hit.loaded && b_hit.since == t0, "ro hit sets loaded=true and preserves since")
+  debug_assert(match b_hit.rows.get("dev-shared") { Some((9450, at)) => at == t0 + 10L; _ => false }, "ro hit loaded dev-shared row")
+  debug_assert(match shared.first("SELECT at FROM device_builds_since WHERE one = 1", []) { Ok(Some(_)) => true; _ => false }, "borrowed DB still open after ro hit")
+
+  // 5) read_only=true with shared_db=None on missing DB: zero writes, loaded=false.
+  let miss_dir = mb_tmp_dir("ro-miss")
+  let _ = station_sys::unlink(miss_dir + "/stillfail.db")
+  let miss_store = station_cloud::CloudStore::open(miss_dir, disk_fs())
+  let b_miss = DeviceBuilds::new()
+  debug_assert(b_miss.ensure_loaded_checked(miss_store, t0, read_only=true).is_ok(), "ro missing db ok")
+  debug_assert(!b_miss.loaded, "ro missing db keeps loaded=false")
+  debug_assert(station_sys::stat_raw(miss_dir + "/stillfail.db").is_none(), "ro missing db never creates file")
+
+  shared.close()
+  let _ = station_sys::unlink(db_path)
+  let _ = station_sys::unlink(db_path + "-wal")
+  let _ = station_sys::unlink(db_path + "-shm")
+}

@@ -219,30 +219,20 @@ fn pp_trouble_typed(p : base_codec::Json, lang : String, may_set~ : Bool = false
     }
     return Some(pp_issue(title, why, tr("core-views.present.trouble.check_next"), "check", tr("core-views.present.trouble.check_label")))
   }
-  if cj_string(quota, "state") == Some("unavailable") {
-    if pp_opt_i64(quota, "limitHitAt").is_some() {
-      return None
-    }
-    // Its provider not reached at all, asked from this station (a lent one's allowance is what its host said): the
-    // setting to look at is all there is to say, by the name the station's settings give it.
-    if may_set && cj_true(quota, "unreachable") && cj_string(cj_at(p, "share"), "role") != Some("user") {
-      return Some(pp_issue(
-        tr("core-views.present.trouble.unavailable"),
-        i18n::tr(lang, "core-views.present.trouble.unreachable_proxy", [("setting", tr("web-pages.stations.agentEnv"))]),
-        "",
-        "quota",
-        tr("core-views.present.trouble.quota_again"),
-      ))
-    }
-    return Some(pp_issue(
-      tr("core-views.present.trouble.unavailable"),
-      pp_detail(quota, tr("core-views.present.trouble.unavailable_detail")),
-      tr("core-views.present.trouble.unavailable_next"),
-      "quota",
-      tr("core-views.present.trouble.quota_again"),
-    ))
-  }
   None
+}
+
+/// Applies the viewer-scoped unreachable-proxy hint to `quota.detail` when a provider could not be reached from this
+/// station and the viewer may edit station settings, keeping `quota.state == "unavailable"` quiet inside the quota card.
+fn pp_quota_for_view(o : base_codec::Json, quota : base_codec::Json, lang : String, may_set : Bool) -> base_codec::Json {
+  if !cj_is_obj(quota) || cj_string(quota, "state") != Some("unavailable") || pp_opt_i64(quota, "limitHitAt").is_some() {
+    return quota
+  }
+  if may_set && cj_true(quota, "unreachable") && cj_string(cj_at(o, "share"), "role") != Some("user") {
+    let hint = i18n::tr(lang, "core-views.present.trouble.unreachable_proxy", [("setting", i18n::tr(lang, "web-pages.stations.agentEnv"))])
+    return cj_with(quota, "detail", base_codec::json_str(hint))
+  }
+  quota
 }
 
 /// `profileTrouble`: a provider's or a check's state, with a safe next step; none where all is well.
@@ -1133,7 +1123,7 @@ fn pp_build_typed(
     machine: cj_true(o, "machine"), background_on_message: cj_bool(o, "backgroundOnMessage"),
     claude_artifacts: cj_bool(o, "claudeArtifacts"), max_concurrent_sessions: pp_opt_i64(o, "maxConcurrentSessions"),
     context_default: pp_opt_i64(o, "contextDefault"), new_account_protection: cj_bool(o, "newAccountProtection"),
-    priority: pp_opt_i64(o, "priority"), direct_quota: cj_bool(o, "directQuota"), enabled: cj_bool(o, "enabled"),
+    priority: pp_opt_i64(o, "priority"), direct_quota: cj_bool(o, "directQuota"), third_party_models: cj_bool(o, "thirdPartyModels"), enabled: cj_bool(o, "enabled"),
     fast: cj_bool(o, "fast"), check: pp_check_of(check_timed), login: pp_login_job(cj_at(o, "login"), known),
     quota: quota_of(if cj_is_obj(quota_timed) { Some(quota_timed) } else { None }),
     team_limit, check_text: ev.check_text, check_tone: ev.check_tone,
@@ -1261,7 +1251,11 @@ fn present_profile_overlay(
   let name = match string("name") { Some(v) => v; None => { let n = profile_name_of(o); put("name", base_codec::json_str(n)); n } }
   let runtime = match string("runtime") { Some("") => { put("runtime", base_codec::Json::Null); None }; other => other }
   let quota_in = at("quota")
-  let quota_norm = if cj_is_obj(quota_in) { let q = legacy_codex_quota(o, lang); put("quota", q); q } else { quota_in }
+  let quota_norm = if cj_is_obj(quota_in) {
+    let q = pp_quota_for_view(o, legacy_codex_quota(o, lang), lang, may_set)
+    put("quota", q)
+    q
+  } else { quota_in }
   let access0 = at("access")
   let access = if cj_string(access0, "kind") == Some("env") && cj_string(access0, "provider").is_some() {
     let a = cj_with(access0, "kind", base_codec::json_str("api-provider"))
@@ -1297,7 +1291,7 @@ fn present_profile_typed(p : base_codec::Json, c : PresentClock, catalogs : Opti
   let raw_rt = cj_string(p, "runtime")
   let runtime = match raw_rt { Some("") => None; other => other }
   let quota_in = cj_at(p, "quota")
-  let quota_norm = if cj_is_obj(quota_in) { legacy_codex_quota(p, c.lang) } else { quota_in }
+  let quota_norm = if cj_is_obj(quota_in) { pp_quota_for_view(p, legacy_codex_quota(p, c.lang), c.lang, may_set) } else { quota_in }
   let access0 = cj_at(p, "access")
   let access_fixed = cj_string(access0, "kind") == Some("env") && cj_string(access0, "provider").is_some()
   let access = if access_fixed { cj_with(access0, "kind", base_codec::json_str("api-provider")) } else { access0 }

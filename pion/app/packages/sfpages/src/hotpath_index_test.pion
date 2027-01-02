@@ -13,7 +13,7 @@ fn sfpages_parse_json(s : String) -> codec::Json {
 }
 
 ///|
-test "F84 chat_body_answered: duplicate ts last wins, card override on last, multi-quote, large N" {
+test "F84 chat_body_answered: duplicate ts last wins, the chat's last card whether answered or not, multi-quote, large N" {
   let list : signals::KeyedList[String, codec::Json] = signals::keyed_list(same=fn(a, b) { a == b })
   let keys : Array[String] = []
   let vals : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
@@ -32,14 +32,12 @@ test "F84 chat_body_answered: duplicate ts last wins, card override on last, mul
   vals.set("y1", sfpages_parse_json("{\"seq\":102,\"ts\":\"dup-yes\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"a0\",\"name\":\"A0\"},\"text\":\"plain\"}"))
   keys.push("y2")
   vals.set("y2", sfpages_parse_json("{\"seq\":103,\"ts\":\"dup-yes\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"a2\",\"name\":\"A2\"},\"text\":\"c\",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"ok\"}]}}"))
-  // Last non-system message is unresolved card by a3, overridden by `card()` as answered.
+  // Last non-system message is a card by a3 that waits: what is sent once it is there sets a3 going.
   keys.push("last-card")
   vals.set("last-card", sfpages_parse_json("{\"seq\":104,\"ts\":\"t-last\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"a3\",\"name\":\"A3\"},\"text\":\"c\",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"ok\"}]},\"decision\":{\"resolved\":false,\"dismissed\":false}}"))
   list.reset(keys, vals)
 
   let msgs = sfbase::chat_messages_of(list)
-  let last_msg = collections::opt_unwrap(msgs.peek("last-card"))
-  let answered_override = sfbase::chat_card_answered(last_msg)
 
   let chat_j = sfpages_parse_json(
     "{\"title\":\"t\",\"agents\":[{\"session\":{\"key\":\"a0\"},\"status\":\"idle\"},{\"session\":{\"key\":\"a1\"},\"status\":\"idle\"},{\"session\":{\"key\":\"a2\"},\"status\":\"idle\"},{\"session\":{\"key\":\"a3\"},\"status\":\"idle\"}],\"outbox\":[{\"id\":\"o1\",\"text\":\"go\",\"state\":\"sending\",\"quotes\":[{\"role\":\"agent\",\"ts\":\"dup-nocard\"},{\"role\":\"agent\",\"ts\":\"dup-yes\"}]}]}",
@@ -56,11 +54,34 @@ test "F84 chat_body_answered: duplicate ts last wins, card override on last, mul
   let v = collections::opt_unwrap(sfbase::view_of_chat(src, r).0)
 
   // (what is on its way from here and the core has not; of what it has, its outbox's, the core says itself)
-  let still = collections::arr_map(v.outbox, fn(o) { sfbase::LocalSent::{ row: o, before: collections::ordered_map_new(), newest: 1000.0 } })
-  let got = chat_body_answered(v, msgs, still, fn() { Some(("last-card", answered_override)) })
-  if !(got.length() == 2) { panic("expected 2 agents (a2, a3), got \{got.length()}") }
-  if !(got[0].key == "a2" && got[1].key == "a3") { panic("expected [a2, a3]") }
-  if !(chat_body_answered(v, msgs, [], fn() { Option::None }) == []) { panic("the core's own outbox read here") }
+  let still = fn(newest : Double) { collections::arr_map(v.outbox, fn(o) { sfbase::LocalSent::{ row: o, before: collections::ordered_map_new(), newest: newest } }) }
+  let going = fn(newest : Double) { collections::arr_map(chat_body_answered(v, msgs, still(newest)), fn(a) { a.key }).join(" ") }
+  if !(going(1000.0) == "a2 a3") { panic("expected a2 and a3, got " + going(1000.0)) }
+  // (sent before that card: it is a3's next word, not what was spoken to)
+  if !(going(103.0) == "a2") { panic("expected a2 alone, got " + going(103.0)) }
+  if !(chat_body_answered(v, msgs, []) == []) { panic("the core's own outbox read here") }
+  // (a request that waits is shown under the words its agent said next, which are the chat's last word all the same)
+  keys.push("words")
+  vals.set("words", sfpages_parse_json("{\"seq\":106,\"ts\":\"t-words\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"a3\",\"name\":\"A3\"},\"text\":\"please approve\"}"))
+  keys.push("waits")
+  vals.set("waits", sfpages_parse_json("{\"seq\":105,\"ts\":\"t-waits\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"a3\",\"name\":\"A3\"},\"text\":\"c\",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"ok\"}]}}"))
+  list.reset(keys, vals)
+  if !(going(1000.0) == "a2") { panic("a request under its agent's next words: expected a2 alone, got " + going(1000.0)) }
+  // (and the chat's newest by its number, held by key or in its view; a line that stands for several says the last too)
+  let by_key = sfbase::Source::{ ..src, topic_keyed: fn(_, _, _, _) { Some(list) } }
+  for more in ["", "{\"seq\":107,\"ts\":\"t-line\",\"system\":true,\"authorKind\":\"stillfail\",\"text\":\"n\",\"notice\":{\"failed\":false,\"words\":\"\",\"count\":3,\"lastSeq\":109}}"] {
+    if more != "" {
+      keys.push("line")
+      vals.set("line", sfpages_parse_json(more))
+      list.reset(keys, vals)
+    }
+    let want = if more == "" { "106 106" } else { "107 109" }
+    let held = sfbase::ChatView::{ ..v, messages: collections::arr_filter_map(keys, fn(k) { msgs.peek(k) }) }
+    for view in [v, held] {
+      let got = match chat_said_newest(by_key, r, fn() { view }) { Some(m) => m.seq.to_int().to_string() + " " + m.notice_last_seq.to_int().to_string(); _ => "none" }
+      if got != want { panic("the newest of " + view.messages.length().to_string() + " in its view: " + got + ", not " + want) }
+    }
+  }
 }
 
 ///|

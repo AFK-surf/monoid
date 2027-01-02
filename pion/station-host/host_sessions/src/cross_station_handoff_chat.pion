@@ -459,13 +459,14 @@ fn try_submit_native_chat_handoff(
     exact_model: reason == "manual" && change.is_some(),
     refused, jobs_block, allow_active_jobs_leave, left_jobs_json, left_job_sources_json,
   }
-  if !pool.submit(Job::HandoffWork(HandoffPoolJob::StartChat(job))) {
+  let automatic = reason != "manual" && reason != "model_change"
+  if !handoff_submit_start(w_opt, owner, pool, key, Job::HandoffWork(HandoffPoolJob::StartChat(job)), automatic) {
     let _ = owner.failover.handoff_in_flight.remove(key)
     let _ = owner.failover.handoff_probing.remove(key)
     let _ = owner.failover.handoff_cancels.remove(key)
     let _ = owner.failover.handoff_active_jobs.remove(key)
     clear_handoff_stage(owner, key)
-    return Err("station connect pool is full; retry shortly")
+    return Err(HANDOFF_POOL_FULL_ERR)
   }
   Ok(token)
 }
@@ -786,7 +787,7 @@ fn run_native_chat_handoff_job(w : World, job : NativeChatHandoffJob, sched_cach
   let outcome = execute_native_chat_handoff_with(
     effective_job,
     fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
-      let rep = plane.ask_cancel_reply(effective_job.stop, Some(effective_job.ws), dest, req, None)
+      let rep = plane.ask_cancel_reply(effective_job.stop, Some(effective_job.ws), dest, req, None, timeout_ms=handoff_peer_ask_timeout_ms(req))
       match rep.result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
     },
     plugins=sched_plugins,
@@ -813,6 +814,7 @@ fn execute_native_chat_handoff_with(
   plugins~ : Option[host_plugins::SchedPlugins] = None,
   on_stage~ : Option[(String, Int, Int, String) -> Unit] = None,
 ) -> NativeChatHandoffOutcome {
+  let ask_fn = handoff_attempt_ask_with_describe_dedup(ask_fn)
   let fail_why = fn(err : String, why : String) -> NativeChatHandoffOutcome {
     NativeChatHandoffOutcome::{
       deferred:false, resolved_runtime:"", choice: None, token: job.token, key: job.key, ws: job.ws, home_ws: job.home_ws, reason: job.reason,
@@ -1003,7 +1005,7 @@ fn execute_native_chat_handoff_with(
   let mut last_to = ""
   let mut last_to_name = ""
   let place_speed = handoff_place_speed(eff_reason, field(sess_j, "speed"), handoff_speed(job.runtime, sess_j), strip_stale_mar_fast)
-  let place_req = handoff_request(job.key,job.here,job.reason,job.runtime,job.model,job.local.account,field(sess_j,"connect"),field(thread_j,"surface"),field(thread_j,"channel"),field(thread_j,"thread_ts"),speed=place_speed)
+  let place_req = handoff_request(job.key,job.here,job.reason,job.runtime,job.model,job.local.account,field(sess_j,"connect"),field(thread_j,"surface"),field(thread_j,"channel"),field(thread_j,"thread_ts"),speed=place_speed,requester=field(sess_j,"created_by"))
   let excluded : Array[String] = []
   if cooldown_origin != "" && job.explicit_to == "" { excluded.push(cooldown_origin) }
   let mut policy_left = probed
@@ -1082,11 +1084,14 @@ fn execute_native_chat_handoff_with(
         ("chain", base_codec::json_arr(trimmed_chain)),
       ]))
     }
+    let given = fn(err : String, why : String) -> NativeChatHandoffOutcome { NativeChatHandoffOutcome::{ ..fail_why(err, why), to: to_id, to_name, handoff_id } }
     // (kept before that station is given anything: a restart calls off what this names)
     if !write_out("preparing", 0L, "") {
+      if handoff_unlink_if_id(out_path, handoff_id) is HandoffUnlinkResult::Failed {
+        return given("the handoff could not be kept on this station", "")
+      }
       return NativeChatHandoffOutcome::{ ..fail("the handoff could not be kept on this station"), to: to_id, to_name }
     }
-    let given = fn(err : String, why : String) -> NativeChatHandoffOutcome { NativeChatHandoffOutcome::{ ..fail_why(err, why), to: to_id, to_name, handoff_id } }
     match on_stage { Some(cb) => cb("contacting", 0, 0, to_name); None => () }
     let wire_sess_j = {
       let ws = handoff_wire_speed_for(probed, to_id, job.runtime, eff_reason, field(sess_j, "speed"), json_flag(prop(sess_j, "fast")), false)
@@ -1114,7 +1119,7 @@ fn execute_native_chat_handoff_with(
       (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
       ("stationScope", session_stations_wire(kept_to)),
     ])
-    let prep_req = if job.subscription_only { with_key(prep_req, "subscriptionOnly", base_codec::json_bool(true)) } else { prep_req }
+    let prep_req = handoff_billing_said(prep_req, job.data, job.reason, job.subscription_only, job.local.account)
     let prep_req = refused_said(prep_req, job.refused)
     let prep_req = if job.resume_unanswered { with_key(prep_req, "resumeUnanswered", base_codec::json_bool(true)) } else { prep_req }
     let prep_req = if job.left_jobs_json != "" {
@@ -1150,7 +1155,9 @@ fn execute_native_chat_handoff_with(
         if host_runtime::cancelled(job.stop) { return given("native chat handoff to " + to_id + " cancelled: " + e, "target_unreachable") }
         if may_have_run_handoff_error(e) { return given("native chat handoff to " + to_id + " uncertain: " + e, if is_handoff_transport_unreachable(e) { "target_unreachable" } else { "no_target" }) }
         if is_handoff_transport_unreachable(e) { contact_failed = contact_failed + 1 }
-        let _ = station_sys::unlink(out_path)
+        if handoff_unlink_if_id(out_path, handoff_id) is HandoffUnlinkResult::Failed {
+          return given("native chat handoff to " + to_id + " cleanup failed: " + e, if is_handoff_transport_unreachable(e) { "target_unreachable" } else { "" })
+        }
         if policy_opt.is_some() { excluded.push(to_id); policy_left = connect_left_without(policy_left, job.ws, to_id, e, true) }
         continue
       }
@@ -1192,7 +1199,9 @@ fn execute_native_chat_handoff_with(
       if !tried || ask_fn(to_id, handoff_abort_request(job.ws, handoff_id, job.key)).is_err() {
         return given("native chat row staging failed: " + rows_err, if tried || away { "target_unreachable" } else { "no_target" })
       }
-      let _ = station_sys::unlink(out_path)
+      if handoff_unlink_if_id(out_path, handoff_id) is HandoffUnlinkResult::Failed {
+        return given("native chat row staging cleanup failed: " + rows_err, if tried || away { "target_unreachable" } else { "" })
+      }
       if policy_opt.is_some() { excluded.push(to_id); policy_left = connect_left_without(policy_left, job.ws, to_id, rows_err, false) }
       continue
     }

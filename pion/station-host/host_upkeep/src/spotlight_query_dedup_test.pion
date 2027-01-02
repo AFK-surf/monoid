@@ -81,17 +81,17 @@ fn sqd_collect_asks(w : World, run : (SpotRunner) -> Unit, home : String = "", n
 }
 
 fn sqd_make_helper(seen : Array[(String, String)]) -> FileSearchHelper {
-  FileSearchHelper::{
-    granted: fn(tops : Array[String], _ms : Int) -> Array[String] {
+  file_search_helper_serial(
+    fn(tops : Array[String], _ms : Int) -> Array[String] {
       let out : Array[String] = []
       for t in tops { if t.ends_with("Documents") { out.push(t) } }
       out
     },
-    search: fn(top : String, q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] {
+    fn(top : String, q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] {
       seen.push((top, q))
       []
     },
-  }
+  )
 }
 
 fn sqd_assert_writer_case(

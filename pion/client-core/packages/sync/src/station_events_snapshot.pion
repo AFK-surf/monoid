@@ -878,7 +878,7 @@ fn StationEvents::write_chat_listing_in_burst(
       }
     }
     let _ = chat_guard.settle(b.db)
-    if (self.on_chat_client_key)(b, id, j_opt_str(item, "clientKey").unwrap_or("")) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    if self.reconcile_chat_row(b, id, item) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     if !chat_guard.is_current(b.db) {
       known.forget()
       skipped.clear()
@@ -958,7 +958,7 @@ fn StationEvents::confirm_kept_listing_in_burst(
       continue
     }
     let _ = chat_guard.settle(b.db)
-    if (self.on_chat_client_key)(b, j_str(row, "id"), j_opt_str(row, "clientKey").unwrap_or("")) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    if self.reconcile_chat_row(b, j_str(row, "id"), row) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     if !chat_guard.is_current(b.db) { listing.unskip = true }
   }
   if late.length() == 0 { return sql::SqlResult::Ok(kept.length()) }
@@ -1120,7 +1120,7 @@ pub fn StationEvents::apply_snapshot(
           sql::SqlParam::Text(self.station),
           sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ids))),
         ], fn(r : sql::SqlRow) -> Bool {
-          held_rows.set(r.col_text(0), store::JobRowHeld::{ ord: r.col_double(1), json: r.col_text(2), chat: r.col_opt_text(3), open: r.col_int(4) == 1, session: r.col_opt_text(5) })
+          held_rows.set(r.col_text(0), store::JobRowHeld::{ ord: r.col_double(1), json: r.col_text(2), chat: r.col_opt_text(3), open: r.col_double(4) == 1.0, session: r.col_opt_text(5) })
           true
         }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       }
@@ -1297,10 +1297,9 @@ fn StationEvents::apply_shared_row_in_burst(
     self.woke.shared_delta_written += 1
     affected.push(cid)
   }
-  let cb = self.on_chat_client_key
   let chat_guard = store::DbGuard::new(["chat"], require_trusted=false)
   let _ = chat_guard.settle(b.db)
-  if cb(b, put.id, j_opt_str(row, "clientKey").unwrap_or("")) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  if self.reconcile_chat_row(b, put.id, row) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   if !chat_guard.is_current(b.db) {
     known.forget()
     if moved.length() > 0 { moved[0] = true }

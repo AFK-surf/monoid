@@ -679,48 +679,51 @@ fn full_member_of(store : station_cloud::CloudStore, ws : String, secs : Int64) 
 
 // Re-checks active `stillfail/http/1` peer device tunnels and connections when `cloud.json`, rosters,
 // or workspace memberships change: immediately cuts tunnels for left/removed workspaces or evicted peers.
-fn Plane::peer_duplex_check(self : Plane, secs : Int64, cache~ : Option[RecheckCache] = None) -> Unit {
+fn Plane::peer_duplex_check(self : Plane, secs : Int64) -> Unit {
   let store = self.client.store
-  let snap = match cache { Some(c) => c; None => RecheckCache::new(store, self.client.key.id, secs) }
-  for token in self.members.duplex.keys() {
-    let d = match self.members.duplex.get(token) { Some(x) => x; None => continue }
-    if !d.is_peer { continue }
-    let sep = d.key.index_of("\u{0}")
-    let ws = if sep >= 0 { d.key.slice(0, sep) } else { "" }
-    let peer = if sep >= 0 { d.key.slice(sep + 1, d.key.length()) } else { "" }
-    // A web request (`full_peer`) goes as its station or this one leaves `ws` or becomes org oneway;
-    // a device tunnel as neither is in `ws` at all.
-    let ws_gone = if d.full_peer {
-      snap.removed || match snap.membership_of(ws) { Some(m) => m.is_oneway(); None => true }
-    } else {
-      snap.removed || (store.rig_in(ws).is_none() && snap.membership_of(ws).is_none())
-    }
-    let still = if d.full_peer { peer_http_allowed(store, ws, peer, secs, cache=Some(snap)) } else { device_tunnel_allowed_cached(store, ws, peer, secs, true, Some(snap)) }
-    let peer_gone = snap.peers_current && !still
-    if ws_gone || peer_gone {
-      self.duplex_cut(token, d)
-    }
-  }
-  for conn in self.forwards.conns.keys() {
-    let peer = match self.forwards.conns.get(conn) { Some(p) => p; None => continue }
-    let mut still_member = false
-    if !snap.removed {
-      if !snap.peers_current {
-        still_member = true
+  let removed = store.removed()
+  let peers_current = store.peers_current
+  store.with_read_pass(secs.to_double(), fn() -> Unit {
+    for token in self.members.duplex.keys() {
+      let d = match self.members.duplex.get(token) { Some(x) => x; None => continue }
+      if !d.is_peer { continue }
+      let sep = d.key.index_of("\u{0}")
+      let ws = if sep >= 0 { d.key.slice(0, sep) } else { "" }
+      let peer = if sep >= 0 { d.key.slice(sep + 1, d.key.length()) } else { "" }
+      // A web request (`full_peer`) goes as its station or this one leaves `ws` or becomes org oneway;
+      // a device tunnel as neither is in `ws` at all.
+      let ws_gone = if d.full_peer {
+        removed || match store.membership(ws, secs.to_double()) { Some(m) => m.is_oneway(); None => true }
       } else {
-        for m in snap.all_memberships() {
-          if device_tunnel_allowed_cached(store, m.workspace, peer, secs, true, Some(snap)) || org_oneway_forward_peer(store, m.workspace, peer, secs, cache=Some(snap)) {
-            still_member = true
-            break
+        removed || (store.rig_in(ws).is_none() && store.membership(ws, secs.to_double()).is_none())
+      }
+      let still = if d.full_peer { peer_http_allowed(store, ws, peer, secs) } else { device_tunnel_allowed(store, ws, peer, secs, true) }
+      let peer_gone = peers_current && !still
+      if ws_gone || peer_gone {
+        self.duplex_cut(token, d)
+      }
+    }
+    for conn in self.forwards.conns.keys() {
+      let peer = match self.forwards.conns.get(conn) { Some(p) => p; None => continue }
+      let mut still_member = false
+      if !removed {
+        if !peers_current {
+          still_member = true
+        } else {
+          for m in store.memberships(secs.to_double()) {
+            if device_tunnel_allowed(store, m.workspace, peer, secs, true) || org_oneway_forward_peer(store, m.workspace, peer, secs) {
+              still_member = true
+              break
+            }
           }
         }
       }
+      if !still_member {
+        let _ = self.forwards.conns.remove(conn)
+        self.peer_duplex_conn_closed(conn)
+        self.release_accepted_conn(conn)
+        let _ = self.issue(mesh_door::direct_conn_close(conn, 3, "not in the workspace"))
+      }
     }
-    if !still_member {
-      let _ = self.forwards.conns.remove(conn)
-      self.peer_duplex_conn_closed(conn)
-      self.release_accepted_conn(conn)
-      let _ = self.issue(mesh_door::direct_conn_close(conn, 3, "not in the workspace"))
-    }
-  }
+  })
 }

@@ -30,11 +30,11 @@ pub fn tags_page_node(v : view::View, src : sfbase::Source, core : settings::Cor
     let t = tag_snap()
     t.items.length() + (if t.has_more { 1 } else { 0 })
   }
-  sf::page_node(v, fn() { sf::t("web-pages.projects.tab_tags") }, on_back=on_back, frame=frame, said?=said, width?=width, row_keys, fn(b, key) {
+  sf::page_node(v, fn() { sf::t("web-pages.settings.nav.chatTags") }, on_back=on_back, frame=frame, said?=said, width?=width, row_keys, fn(b, key) {
     if key == "tsummary" {
       b.box(fn(box) {
         box.padding(.Is((proj_pad_x, proj_s1, proj_pad_x, proj_s2_5)), loc="src/sfpages/tags_page.pion@stillfail").gap(.Is(proj_s1), loc="src/sfpages/tags_page.pion@stillfail") |> ignore
-        sf::words_node(box, fn() { sf::t("web-pages.projects.tab_tags") + " " + tag_snap().total.to_string() }, fn() { proj_summary_words }, loc="src/sfpages/tags_page.pion@stillfail") |> ignore
+        sf::words_node(box, fn() { sf::t("web-pages.settings.nav.chatTags") + " " + tag_snap().total.to_string() }, fn() { proj_summary_words }, loc="src/sfpages/tags_page.pion@stillfail") |> ignore
         // (what renaming or deleting one reaches, said before it is done)
         sf::words_node(box, fn() { sf::t("web-pages.projects.tag_scope_note") }, fn() { proj_note_words }, loc="src/sfpages/tags_page.pion@stillfail") |> ignore
       }, loc="src/sfpages/tags_page.pion@stillfail")

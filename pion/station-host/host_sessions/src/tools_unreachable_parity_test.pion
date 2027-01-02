@@ -197,6 +197,7 @@ test "parity(fb66-tools-unreachable): same-runtime profile tried first, 2 profil
   let launches : Array[(String, String, String)] = []
   let t1_end = fb66_misses_thrice(engine, db, owner, "s1", "t1", 10000L, 10000L, launches)
   debug_assert(fb66_session_rt_prof(db, "s1") == ("agy", "ag2"), "same-runtime ag2 tried before claude")
+  debug_assert(fb66_station_texts(db, "s1").length() == 0, "its chat is told nothing of another account of its runtime")
   let t_ag2 = launches[launches.length() - 1].2
   let _ = fb66_misses_thrice(engine, db, owner, "s1", t_ag2, 20000L, t1_end + 1000L, launches)
   debug_assert(fb66_session_rt_prof(db, "s1") == ("claude", "cc"), "both agy profiles missed -> claude/cc")
@@ -424,7 +425,7 @@ test "parity(fb66-tools-unreachable): restart after miss never re-adopts cancell
   debug_assert(station_sys::write_file_mode(runners_f + "/" + id_f + ".json", doc_f.to_bytes(), 384, false), "runner file")
   let wr_f : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(2)
   let wbox_f = match wr_f { Ok(m) => m; Err(e) => panic(e) }
-  owner_f.warm.set("s1", WarmRunner::{ id: id_f, stamp: "t1", signature: "sig", box: wbox_f, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false , lease: None, claude_artifacts: true, recycle_on_end: false, is_takeover: false })
+  owner_f.warm.set("s1", WarmRunner::{ id: id_f, stamp: "t1", signature: "sig", box: wbox_f, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false , lease: None, claude_artifacts: true, claude_disable_subagents: false,recycle_on_end: false, is_takeover: false })
   owner_f.failover.tools.note_warm_process_opened("s1", "agy", false)
   let mut took_up_old = false
   let on_start_f = Some(fn(_r : Map[String, base_codec::Json], turn : String, _p : String, _t : Array[String]) -> Result[Unit, String] {
@@ -460,7 +461,7 @@ test "parity(fb66-tools-unreachable): restart after miss never re-adopts cancell
   let (id1, ready1) = mbw_spawn_runner_script(bin, dir_live, station_drivers::RuntimeKind::Claude, "s1", "#!/bin/sh\nsleep 30\n", 950001L)
   let wr_l : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(2)
   let wbox_l = match wr_l { Ok(m) => m; Err(e) => panic(e) }
-  owner_l.warm.set("s1", WarmRunner::{ id: id1, stamp: "t1", signature: "sig", box: wbox_l, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false , lease: None, claude_artifacts: true, recycle_on_end: false, is_takeover: false })
+  owner_l.warm.set("s1", WarmRunner::{ id: id1, stamp: "t1", signature: "sig", box: wbox_l, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false , lease: None, claude_artifacts: true, claude_disable_subagents: false,recycle_on_end: false, is_takeover: false })
   owner_l.failover.tools.note_warm_process_opened("s1", "claude", false)
   let mut pid2 = 0
   let mut ready2_opt : Option[RunnerReady] = None

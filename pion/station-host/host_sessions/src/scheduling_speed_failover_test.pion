@@ -114,7 +114,7 @@ test "speed failover: chat_configure respects Ultrafast on repick, pin and speed
     }
   }
   match configure_chat("{\"runtime\":\"agy\",\"speed\":\"fast\"}") {
-    Err(e) => sched_must(e.message.contains("only supported on claude, codex and mar"), e.message)
+    Err(e) => sched_must(e.message.contains("only supported on claude, codex, mar and grok"), e.message)
     Ok(_) => panic("accepted fast on agy")
   }
   jno_must_run(db, "UPDATE sessions SET profile='plain',profiles=NULL,speed=NULL WHERE key='chat'", [])
@@ -197,6 +197,7 @@ test "local and peer chat creation check speed against the selected runtime" (w 
   jno_must_run(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,model,created_by,workspace,token,ws,created_at,last_active_at) VALUES('s-opener','chat','thread','claude','claude','opus','lin@example.com',?,'tok-op','ws1',1,1)", [base_codec::json_str(dir + "/sessions/op/workspace")])
   ds_write(harness.b.data + "/config.json", "{\"profiles\":[" +
     "{\"id\":\"claude\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"models\":[\"opus\"]}," +
+    "{\"id\":\"grok\",\"runtime\":\"grok\",\"home\":\"homes/gk\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"grok-5\"]}," +
     "{\"id\":\"agy\",\"runtime\":\"agy\",\"home\":\"homes/ag\",\"models\":[\"opus\"]}," +
     "{\"id\":\"codex\",\"runtime\":\"codex\",\"home\":\"homes/cx\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6-astra\"]}]}")
   let pick = fn(_ws : String, _home : String, rt : String, _m : Option[String]) -> Result[station_drivers::Profile, sql_db::SqlError] {
@@ -204,12 +205,14 @@ test "local and peer chat creation check speed against the selected runtime" (w 
   }
   let preset = fn(_n : String, _ws : Option[String]) -> Option[base_codec::Json] { None }
   for item in [
-    ("claude", "ultrafast", "only supported on codex"), ("agy", "fast", "only supported on claude, codex and mar"),
+    ("claude", "ultrafast", "only supported on codex"), ("agy", "fast", "only supported on claude, codex, mar and grok"),
     ("codex", "ultrafast", ""), ("claude", "fast", ""),
+    ("grok", "fast", ""), ("grok", "ultrafast", "only supported on codex"),
   ] {
     let (rt, speed, refusal) = item
     let key = rt + "-" + speed
     let args = with_key(with_key(cap_create_args(key, rt, None), "method", base_codec::json_str("session.create.speed")), "speed", base_codec::json_str(speed))
+    let args = if rt == "grok" { with_key(args, "model", base_codec::json_str("grok-5")) } else { args }
     let local = create_chat_in_db(db, dir, "s-opener", args, SCHED_PLACE_T_NOW, parity_words(), cloud, preset, pick, fn(p : String) -> Bool { station_sys::mkdir_p(p) })
     let peer = peer_create(w, harness.b.remoting, cloud, "ws1", "station-a", args)
     for msg in [match local { Ok(_) => ""; Err(e) => e.message }, match peer { Ok(_) => ""; Err(e) => e.message }] {
@@ -268,7 +271,7 @@ test "auth failover never replaces an Ultrafast account with a plain subscriptio
     jno_must_run(db, "UPDATE sessions SET profile_pinned=0,profiles='[\"plain\",\"quick\"]' WHERE key='chat'", [])
     if !enabled { jno_must_run(db, "UPDATE profile_status SET check_json='{\"state\":\"ok\",\"codexUltrafastModels\":[]}' WHERE profile='quick'", []) }
     match auth_failure_outcome(Some(w), db, owner, "chat", "key", "message", "401 Unauthorized", SCHED_PLACE_T_NOW, tried=["key"]) {
-      AuthSwitched(id, _, _) => sched_must(enabled && id == "quick", id)
+      AuthSwitched(id, _) => sched_must(enabled && id == "quick", id)
       _ => sched_must(!enabled, "missed the compatible account")
     }
     sched_must(text_column(cap_row(db), "profile") == (if enabled { "quick" } else { "key" }), "stored account")

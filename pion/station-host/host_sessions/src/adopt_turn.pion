@@ -263,7 +263,7 @@ fn adopt_cut_off_turns_with(
           Ok(true) => {
             let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
             if owner.rooms.held(key) {
-              if !auto_resume_cut_off { crash_resume_untold(owner, key, turn) }
+              if !auto_resume_cut_off { crash_resume_noted(owner, key, turn) }
               owner.rooms.defer_recovery(key, turn, tid)
             } else {
               on_auto_resume(s, key, turn, tid)
@@ -603,7 +603,11 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     Some(sp) => sp.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") != Some("1")
     None => if kind is Claude { left_claude_artifacts_enabled(runners, id) } else { true }
   }
-  let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::child(owner.runners_stop), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, holding_background: false, no_local_tools: false, lease: lease, claude_artifacts: adopted_claude_artifacts, recycle_on_end: false, is_takeover: is_takeover }
+  let adopted_claude_disable_subagents = match planned {
+    Some(sp) => station_drivers::claude_spec_disables_subagents(sp)
+    None => if kind is Claude { left_claude_disables_subagents(runners, id) } else { false }
+  }
+  let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::child(owner.runners_stop), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, holding_background: false, no_local_tools: false, lease: lease, claude_artifacts: adopted_claude_artifacts, claude_disable_subagents: adopted_claude_disable_subagents, recycle_on_end: false, is_takeover: is_takeover }
   owner.failover.spans.opening(key, turn, text_column(on, "runtime"), text_column(on, "model"), "recover")
   let link = match runner_linked(w, socket, pid, slot.stop) {
     Ok(l) => l

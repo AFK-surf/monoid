@@ -13,8 +13,8 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
   host                 pion-app-host-build (Linux sffilm + stillfail_host + the Pion core's Linux link + Android arm64)
   host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host's x64 and ARM64 links)
   web_build            pion-app-web-build (`build-stillfail.sh web`: stillfail_web.wasm over pion/ui and pion/app, core.wasm
-                       over the client core's production sources, then test-stillfail-web.mjs and cold-start-web.mjs;
-                       merge_group packs it for pipeline.yml's app-web, `ci_mq_artifact.py`'s `web`)
+                       over the client core's production sources, then test-stillfail-web.mjs, cold-start-web.mjs and
+                       wasm-host.test.mjs; merge_group packs it for pipeline.yml's app-web, `ci_mq_artifact.py`'s `web`)
   client_core_test     pion-client-core-test (pion/client-core's format and tests, the structure gate, the generators'
                        checks (math font included) and the secure natives)
   rules_sched          pion-rules-sched (pion/rules and pion/sched, amd64 and arm64)
@@ -293,6 +293,9 @@ _WEB_BUILD_PR_DIRECT_EXACT = frozenset({
     "pion/app/packages/sfbase/src/preview_fetched.pion",
     "pion/app/scripts/test-pdf-web.mjs",
     "pion/app/scripts/test-stillfail-web.mjs",
+    "pion/client-core/test/wasm-host.test.mjs",
+    "pion/client-core/test/wasm-budget.mjs",
+    "pion/client-core/test/wasm-db.mjs",
     "pion/app/scripts/web-words.mjs",
     "pion/app/scripts/word-tables.mjs",
     "pion/app/packages/settings/src/words_fetched.pion",
@@ -518,7 +521,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/ci-win-cas-pack.sh": ("ui_check", "host_win"),
     "pion/app/scripts/ci-win-prepare-invar.sh": ("ui_check", "host_win"),
     "pion/app/scripts/ci-win-unpack-cold-cas.sh": ("ui_check", "host_win"),
-    "pion/app/scripts/ci_core_reach.py": ("ui_check", "ui_smoke", "ui_suites", "client_core_test"),
+    "pion/app/scripts/ci_core_reach.py": ("ui_check", "ui_smoke", "ui_suites", "fullstack", "client_core_test"),
     "pion/app/scripts/ci_core_tests.py": ("ui_check", "client_core_test"),
     "pion/app/scripts/ci_mq_artifact.py": ("ui_check", "web_build", "host", "host_win", "client_core_test"),
     "pion/app/scripts/ci_run_replay_motion.sh": ("ui_check", "ui_suites"),
@@ -722,6 +725,8 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             if p == "pion/client-core/test/shell-contract-parity.test.mjs" or p.startswith("pion/client-core/test/live-contract-"):
                 # (the second: `test_ci_plan_pion_ui.py` holds this workflow to the station sources the live contract reads)
                 out["ui_check"] = True
+            if p in _WEB_BUILD_PR_DIRECT_EXACT:
+                out["web_build"] = True
         elif p.startswith("pion/station/packages/sqlite_ffi/"):
             # (linked by every app host through `sql_native` (the core's SQLite in the process), by core_gate and
             # sqlite_shell in client_core_test/client_core_contract, and by pion/fullstack; the web's core.wasm reads
@@ -854,8 +859,8 @@ MAIN_DEADLINE_S = 45.0
 
 PLAN_STEP = "Plan pion-ui jobs from branch diff against origin/main"
 # Each group: the job runs GitHub names (each matrix entry its own) that must all have passed for a run to show it
-# passed, each with the steps of it the group alone gates (where a job runs for two groups, each group its own steps;
-# none does now). Held to pion-ui.yml's `if:`s, matrices and steps by test_ci_plan_pion_ui.py.
+# passed, each with the steps of it the group alone gates (pion-app-fullstack runs sffullstack for fullstack and the
+# sfpages 120fps motion judge for ui_suites). Held to pion-ui.yml's `if:`s, matrices and steps by test_ci_plan_pion_ui.py.
 GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "ui_check": {"pion-ui-check": ()},
     "ui_smoke": {"pion-app-sfapp-smoke": ()},
@@ -866,6 +871,7 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
         "pion-app-ui-motion (2/2)": (),
         "pion-app-pages-motion": (),
         "pion-app-realsize": (),
+        "pion-app-fullstack": ("Run sfpages motion judge (120fps)",),
         "pion-app-replay-flows": (),
     },
     "host": {"pion-app-host-build": ()},
@@ -873,7 +879,7 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "client_core_test": {"pion-client-core-test": ()},
     "rules_sched": {"pion-rules-sched": ()},
     "client_core_contract": {"pion-client-core-contract": ()},
-    "fullstack": {"pion-app-fullstack": ()},
+    "fullstack": {"pion-app-fullstack": ("Ensure sqlite dev library", "Run sffullstack (the whole stack's journeys)")},
     "web_build": {"pion-app-web-build": ()},
 }
 
@@ -1124,6 +1130,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/brand-words.allow",
     "scripts/build-sw.mjs",
     "scripts/build-ui-pack-seed.sh",
+    "scripts/bump-mar.py",
     "scripts/changelog-put.sh",
     "scripts/changelog.ts",
     "scripts/check-listeners.ts",
@@ -1139,6 +1146,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/orphan-tests.ts",
     "scripts/pion-station-gaps.allow",
     "scripts/pion-station-gaps.ts",
+    "scripts/test-bump-mar.py",
     "scripts/test_deployed_marker.py",
     "scripts/download-artifact-test.sh",
     "scripts/e2e-local-sparse.test.mjs",

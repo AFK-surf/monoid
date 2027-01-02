@@ -8,7 +8,7 @@ import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { digest, randomSecret, type Tokens } from "../src/auth.ts";
 import { routes, workerdConfig } from "../selfhost/config.ts";
 import router, { routeOf, type RouterEnv } from "../selfhost/router.ts";
-import selfhostStatic, { parseHeaders, serveFiles, typeOf, type StaticEnv } from "../selfhost/static.ts";
+import selfhostStatic, { parseHeaders, serveFiles, staticSites, typeOf, type StaticEnv } from "../selfhost/static.ts";
 import { harness, OIDC_ISSUER } from "./harness.ts";
 
 type H = Awaited<ReturnType<typeof harness>>;
@@ -112,6 +112,31 @@ test("a site's files are served as Cloudflare's assets are: pages without .html,
   assert.equal(plain.headers.get("strict-transport-security"), null);
   assert.equal(plain.headers.get("x-content-type-options"), "nosniff");
   assert.equal(plain.headers.get("cache-control"), "no-cache");
+});
+
+test("a site given to staticSites answers for its SITE over the same files; the cloud's own sites are served as before", async () => {
+  const files = { "/index.html": "<p>app", "/a.js": "1" };
+  const seen: string[] = [];
+  const worker = staticSites({
+    extra: async (request, files) => {
+      seen.push(new URL(request.url).pathname);
+      const answer = await files(request);
+      const headers = new Headers(answer.headers);
+      headers.set("x-site", "extra");
+      return new Response(answer.body, { status: answer.status, headers });
+    },
+  });
+  const extra = await worker.fetch(new Request("https://extra.cloud.example/a.js"), { ...site(files, { html: "none", notFound: "none" }), SITE: "extra" });
+  assert.deepEqual([extra.status, extra.headers.get("x-site"), extra.headers.get("content-type"), await extra.text()], [200, "extra", "text/javascript; charset=utf-8", "1"]);
+  assert.deepEqual(seen, ["/a.js"]);
+  // A name the handlers do not hold, and one only an object's prototype has, are plain files as before.
+  for (const SITE of ["preview", "toString"]) {
+    const plain = await worker.fetch(new Request("https://preview.cloud.example/a.js"), { ...site(files, { html: "none", notFound: "none" }), SITE });
+    assert.deepEqual([plain.status, plain.headers.get("x-site"), await plain.text()], [200, null, "1"], SITE);
+  }
+  const web = await worker.fetch(new Request("https://cloud.example/"), site(files, { html: "auto-trailing-slash", notFound: "single-page-application" }));
+  assert.deepEqual([web.status, web.headers.get("x-site"), await web.text()], [200, null, "<p>app"]);
+  assert.deepEqual(seen, ["/a.js"]);
 });
 
 test("selfhost static worker returns 400 on malformed percent-encoding and keeps valid encoded paths working", async () => {

@@ -1,0 +1,167 @@
+// Zero-sleep deterministic regression tests for `ResumeOverviewCache` seeding in
+// `publish_overview`, TTL=10000ms, and fail-closed `actor_request_keeps_resume_cache`.
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+test "pr28d: publish_overview seeds resume_cache and avoids immediate batch rebuild" (w : World) {
+  station_sys::set_world(w)
+  let (data, db, owner, _cfg) = ob_setup_fixture(w, "pr28d-seed")
+  let viewer = roe_viewer("u1", "lin@example.com", "Lin", "owner", "w1", true, "d1")
+  let ran = host_connects::with_connects(w, data, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
+    let ev = open_member_events("", db, None)
+    let admin_box : host_runtime::Mailbox[host_http::Publication] = match host_runtime::Mailbox::new(4) { Ok(b) => b; Err(e) => panic(e) }
+    let events_box : host_runtime::Mailbox[host_http::Publication] = match host_runtime::Mailbox::new(4) { Ok(b) => b; Err(e) => panic(e) }
+    let pending = [false]
+    let mono = [50000L]
+
+    // Case 1: clean publish_overview seeds fresh OverviewBatch -> next get_or_build_doc reuses it (batch_builds stays 0).
+    publish_overview(
+      w, db, data, Some(connects), owner, admin_box, events_box,
+      member_events=Some(ev),
+      has_pending_status=fn() -> Bool { pending[0] },
+      now_mono=Some(fn() -> Int64 { mono[0] }),
+    )
+    debug_assert(ev.overviews.resume_cache.entry.is_some(), "clean publish_overview must seed resume_cache")
+    let doc = ev.overviews.resume_cache.get_or_build_doc(
+      db, viewer, mono[0] + 100L, fn() -> Bool { pending[0] }, false,
+      fn() -> Unit { () },
+      fn() -> OverviewBatch {
+        let fresh_cfg = base_codec::json_obj(read_config_obj(w, data))
+        overview_batch(w, db, data, fresh_cfg, None, Map::new())
+      },
+      fn(batch : OverviewBatch, v : host_mesh::Viewer) -> Option[OverviewDoc] {
+        match build_overview_json(w, db, data, Some(v.workspace), Some(connects), owner, viewer=Some(v), batch=Some(batch)) {
+          Ready(ov) => Some(overview_doc(ov, batch.written))
+          NotReady | Err(_) => None
+        }
+      },
+      data=data,
+    )
+    debug_assert(doc.is_some(), "seeded batch builds viewer doc")
+    debug_assert(ev.overviews.resume_cache.batch_builds == 0, "seeded batch must be reused without rebuilding")
+
+    // Case 2: pending status write prevents publish_overview from seeding resume_cache.
+    pending[0] = true
+    publish_overview(
+      w, db, data, Some(connects), owner, admin_box, events_box,
+      member_events=Some(ev),
+      has_pending_status=fn() -> Bool { pending[0] },
+      now_mono=Some(fn() -> Int64 { mono[0] + 200L }),
+    )
+    debug_assert(ev.overviews.resume_cache.entry.is_none(), "pending status must prevent seeding resume_cache")
+
+    // Case 3: DB write after seeded publish_overview invalidates immediately on next get_or_build_doc.
+    pending[0] = false
+    publish_overview(
+      w, db, data, Some(connects), owner, admin_box, events_box,
+      member_events=Some(ev),
+      has_pending_status=fn() -> Bool { pending[0] },
+      now_mono=Some(fn() -> Int64 { mono[0] + 300L }),
+    )
+    debug_assert(ev.overviews.resume_cache.entry.is_some(), "seeded again once pending clears")
+    ob_insert_session(db, "pr28d-after-seed", "s-w1-multi", Some("w1"), "tok-pr28d", 1000L)
+    let _ = ev.overviews.resume_cache.get_or_build_doc(
+      db, viewer, mono[0] + 400L, fn() -> Bool { pending[0] }, false,
+      fn() -> Unit { () },
+      fn() -> OverviewBatch {
+        let fresh_cfg = base_codec::json_obj(read_config_obj(w, data))
+        overview_batch(w, db, data, fresh_cfg, None, Map::new())
+      },
+      fn(batch : OverviewBatch, v : host_mesh::Viewer) -> Option[OverviewDoc] {
+        match build_overview_json(w, db, data, Some(v.workspace), Some(connects), owner, viewer=Some(v), batch=Some(batch)) {
+          Ready(ov) => Some(overview_doc(ov, batch.written))
+          NotReady | Err(_) => None
+        }
+      },
+      data=data,
+    )
+    debug_assert(ev.overviews.resume_cache.batch_builds == 1, "DB write after seed must rebuild batch")
+  })
+  debug_assert(ran.is_ok(), "with_connects failed")
+  db.close()
+}
+
+test "pr28d: actor_request_keeps_resume_cache allowlists pure reads and fails closed on mutations" {
+  let ch_bool : Channel[Bool] = Channel::new(1)
+  let ch_str : Channel[String] = Channel::new(1)
+  // Verified pure-read / non-overview variants preserve cache.
+  debug_assert(actor_request_keeps_resume_cache(Request::SharedOfRead(SharedOfDone::{ dirty_gen: 0L, seq: 1L, is_baseline: false, ok: true, status: 200, body: "[]" })), "SharedOfRead kept")
+  debug_assert(actor_request_keeps_resume_cache(Request::SessionsOfRead(SessionsOfDone::{ seq: 1L, told: "[]", ok: true, status: 200, error: "" })), "SessionsOfRead kept")
+  debug_assert(actor_request_keeps_resume_cache(Request::TracePayload("{}")), "TracePayload kept")
+  debug_assert(actor_request_keeps_resume_cache(Request::TimelineEnd("s1", 1L, 0L)), "TimelineEnd kept")
+  debug_assert(actor_request_keeps_resume_cache(Request::LocalEventsGone(1L)), "LocalEventsGone kept")
+  debug_assert(actor_request_keeps_resume_cache(Request::IsSessionRunning("s1", ch_bool)), "IsSessionRunning kept")
+  debug_assert(actor_request_keeps_resume_cache(Request::RunningSessions(ch_str)), "RunningSessions kept")
+  // Mutating / state-changing / overview variants fail closed (invalidate cache).
+  debug_assert(!actor_request_keeps_resume_cache(Request::PublishOverview), "PublishOverview invalidates")
+  debug_assert(!actor_request_keeps_resume_cache(Request::PersonChangedOverview), "PersonChangedOverview invalidates")
+  debug_assert(!actor_request_keeps_resume_cache(Request::ProfilesConfigChanged), "ProfilesConfigChanged invalidates")
+  debug_assert(!actor_request_keeps_resume_cache(Request::StoreChanged), "StoreChanged invalidates")
+  debug_assert(!actor_request_keeps_resume_cache(Request::RostersChanged), "RostersChanged invalidates")
+  debug_assert(!actor_request_keeps_resume_cache(Request::Serving), "Serving invalidates")
+  debug_assert(!actor_request_keeps_resume_cache(Request::MoveShown), "MoveShown invalidates")
+}
+
+test "pr29-r2: resume_cache invalidates on config_gen, cloud_changed, overview_soon, and overviews.asked" (w : World) {
+  station_sys::set_world(w)
+  let (data, db, owner, _cfg) = ob_setup_fixture(w, "pr29-r2-inval")
+  let viewer = roe_viewer("u1", "lin@example.com", "Lin", "owner", "w1", true, "d1")
+  let ran = host_connects::with_connects(w, data, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
+    let ev = open_member_events(data, db, None)
+    let admin_box : host_runtime::Mailbox[host_http::Publication] = match host_runtime::Mailbox::new(4) { Ok(b) => b; Err(e) => panic(e) }
+    let events_box : host_runtime::Mailbox[host_http::Publication] = match host_runtime::Mailbox::new(4) { Ok(b) => b; Err(e) => panic(e) }
+    let mono = [80000L]
+    let seed = fn(delta : Int64) -> Unit {
+      publish_overview(
+        w, db, data, Some(connects), owner, admin_box, events_box,
+        member_events=Some(ev),
+        now_mono=Some(fn() -> Int64 { mono[0] + delta }),
+      )
+    }
+
+    seed(0L)
+    debug_assert(ev.overviews.resume_cache.entry.is_some(), "seeded")
+    host_native::invalidate_config()
+    debug_assert(!ev.overviews.resume_cache.entry_valid(db, mono[0] + 100L, false, data=data), "invalidate_config invalidates 10s cache")
+
+    seed(200L)
+    debug_assert(ev.overviews.resume_cache.entry.is_some(), "reseeded before cloud_changed")
+    host_native::cloud_changed(data + "/mesh/cloud.json")
+    debug_assert(!ev.overviews.resume_cache.entry_valid(db, mono[0] + 300L, false, data=data), "cloud_changed invalidates 10s cache")
+
+    seed(400L)
+    debug_assert(ev.clients.length() == 0, "0 clients for overview_soon check")
+    ev.overview_soon()
+    debug_assert(ev.overviews.resume_cache.entry.is_none(), "overview_soon invalidates even with 0 clients")
+
+    seed(500L)
+    ev.overviews.asked(mono[0] + 550L)
+    debug_assert(ev.overviews.resume_cache.entry.is_none(), "overviews.asked invalidates")
+
+    seed(600L)
+    ev.overviews.soon(mono[0] + 650L)
+    debug_assert(ev.overviews.resume_cache.entry.is_none(), "overviews.soon invalidates")
+
+    seed(700L)
+    ev.overviews.person_asked(mono[0] + 750L)
+    debug_assert(ev.overviews.resume_cache.entry.is_none(), "overviews.person_asked invalidates")
+
+    seed(800L)
+    ev.overviews.accounts_changed(mono[0] + 850L)
+    debug_assert(ev.overviews.resume_cache.entry.is_none(), "overviews.accounts_changed invalidates")
+
+    seed(900L)
+    ev.overviews.accounts_changed_background(mono[0] + 950L)
+    debug_assert(ev.overviews.resume_cache.entry.is_none(), "overviews.accounts_changed_background invalidates")
+
+    let _ = viewer
+  })
+  debug_assert(ran.is_ok(), "with_connects failed")
+  db.close()
+}

@@ -278,11 +278,12 @@ pub fn with_agy_last_text(
   }
 }
 
-fn listed_chat_preview(last_obj : base_codec::Json, lang : String) -> String {
+fn listed_chat_preview(last_obj : base_codec::Json, lang : String, connected : Bool = false) -> String {
   let raw_text0 = match j_opt_str_any(last_obj, "text") {
     Some(t) => t
     None => j_str(last_obj, "preview")
   }
+  if connected && slack_activation(raw_text0) { return "" }
   let ak_pre = match j_opt_str(last_obj, "authorKind") {
     Some(k) => k
     None => "person"
@@ -409,7 +410,7 @@ fn build_listed_chat(
   let last_out : Option[core_bus::TypedRowMessage] = match base_codec::json_get(raw, "last") {
     Some(last_obj) => match last_obj {
       base_codec::Json::Obj(_) => {
-        let preview = listed_chat_preview(last_obj, lang)
+        let preview = listed_chat_preview(last_obj, lang, j_opt_str(raw, "connect").is_some())
         let last_seq = match j_opt_int64(last_obj, "seq") {
           Some(s) => s
           None => 0L
@@ -480,6 +481,7 @@ fn build_listed_chat(
     origin_text,
     origin_kind,
     origin_thread,
+    router: if title_text(raw, "routerName").is_some() { Some(true) } else { None },
     untitled: if untitled { Some(true) } else { None },
     people: people_out,
     creator: creator_out,
@@ -648,12 +650,15 @@ pub fn project_chats(
     list.db_id = db.id
     list.db_ref = Some(db)
   }
-  let gen = db.table_generation("chat")
+  let g_tables = ["chat"]
+  let tag_idx = if filter.tag.is_some() { g_tables.push("chat_tag"); g_tables.length() - 1 } else { -1 }
+  let moved_idx = if paging.is_some() { g_tables.push("moved"); g_tables.length() - 1 } else { -1 }
+  let gens_g = store::DbGuard::new(g_tables, require_trusted=false, allow_read_only=true)
+  let gen = if gens_g.settle(db) is store::DbSettle::Reset { gens_g.gens[0] } else { -1L }
   let prefix = if changed_keys.is_none() && !filter.group_by_project {
     list.growing_window(db, gen, station_addrs, mine_only, window_limit, arc_apart)
   } else { None }
-  let tag_gen = if filter.tag.is_some() { db.table_generation("chat_tag") } else { -1L }
-  let moved_gen = if paging.is_some() { db.table_generation("moved") } else { -1L }
+  let (tag_gen, moved_gen) = (gens_g.gen_at(tag_idx), gens_g.gen_at(moved_idx))
   let previous = if paging.is_some() && changed_keys.is_none() {
     list.take_groups(db, gen, moved_gen, tag_gen, station_addrs, mine_only, hidden_mode, watching_only, store_filter)
   } else { None }
@@ -817,7 +822,7 @@ pub fn project_chats(
   let groups_first = need_totals && (store_filter.tag.is_none() || !db.verified_tables.contains("chat_counts"))
   let apart_cache = if need_totals && store_filter.tag.is_none() && db.verified_tables.contains("chat_counts") { Some(store::ChatApartScanCache::new()) } else { None }
   if groups_first {
-    match memo.reading(db, fn() { list.group_totals(db, wq, store_filter, totals, apart_cache~) }) {
+    match memo.reading(db, fn() { list.group_totals(db, wq, store_filter, totals, apart_cache~, collapsed=personal_collapsed && !filter.group_by_project && fails_gone_by_station.length() == 0) }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
@@ -916,6 +921,7 @@ pub fn project_chats(
     }
   }
 
+  let caller_marks = marks
   let (marks0, total0, has_null_unread) = if unread_only {
     match merge_unread_null_cands(db, wq, store_filter, marks, cands, total) { sql::SqlResult::Ok(res) => res; sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
   } else { (marks, total, false) }
@@ -927,6 +933,7 @@ pub fn project_chats(
 
   let selected : Array[(store::ChatWindowRow, Bool, String)] = []
   let seen_rows : Map[String, Bool] = Map::new()
+  let seen_threads : Map[String, Bool] = Map::new()
   let read_rows : Array[store::ChatWindowRow] = []
   let payloads : Map[String, (String, Option[Int])] = Map::new()
   let by_source : Map[String, Bool] = Map::new()
@@ -1226,6 +1233,10 @@ pub fn project_chats(
       Some(ck) => seen_client_keys.set(wr.station + "\u{01}" + ck, true)
       None => ()
     }
+    match entry.row.thread {
+      Some(th) if th > 0L => seen_threads.set(memo_key(wr.station, th.to_string()), true)
+      _ => ()
+    }
     let shown = shown_tags(entry.row, tag_changes, wr.station)
     let entry = if physical_equal(shown, entry.row) { entry } else { MemoEntry::{ ..entry, row: shown } }
     if !entry.archived && chat_row_matches(entry.row, filter) {
@@ -1288,6 +1299,7 @@ pub fn project_chats(
         continue
       }
       seen_rows.set(dk, true)
+      match r_th { Some(th) if th > 0L => seen_threads.set(memo_key(st_brief.address, th.to_string()), true); _ => () }
       let r_last = j_opt_int64(restore_raw, "lastActiveAt").unwrap_or(now_ms)
       let r_pin = match base_codec::json_get(restore_raw, "pinned") {
         Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
@@ -1330,7 +1342,7 @@ pub fn project_chats(
   // or un-sent empty `chat.create` drafts (`ask` present, `made` null, empty `queue`).
   for st_brief in stations {
     let pends = pending_by_station.get(st_brief.address).unwrap_or([])
-    let ready = match pending_ready_for_station(db, memo, trusted, st_brief.address, pends, seen_client_keys, seen_rows) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(rs) => rs }
+    let ready = match pending_ready_for_station(db, memo, trusted, st_brief.address, pends, seen_client_keys, seen_rows, seen_threads) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(rs) => rs }
     for item in ready {
       let (pr, pj, made) = item
       let (row_id, is_pending, p_at, row0) = pending_list_row(st_brief, multi_station, pr.key, pj, made, lang, now_ms)
@@ -1342,7 +1354,7 @@ pub fn project_chats(
       }
       total += 1
       if filter.group_by_project { group_totals_add_row(totals, row, p_at, Some(false)) }
-      if loose_sum is Some(s) { s.extra.set(st_brief.address + "/" + row_id, (Some(false), None)) }
+      if loose_sum is Some(s) && row.pin_folder.is_none() { s.extra.set(st_brief.address + "/" + row_id, (Some(false), None)) }
       projected.push(ProjectedItem::{
         station: st_brief.address,
         id: row_id,
@@ -1455,8 +1467,12 @@ pub fn project_chats(
   list.made = if trusted && known.proved && made_ok && asks_ok && made_guard.is_current(db) {
     let (o_in, o_out) = keep_opener_pairs(opener_in, opener_out, list.slim)
     let eff_sm_guard = list_sm_guard_for(sm_guard, made_rows, force=has_null_unread)
-    let eff_read_sig = if eff_sm_guard.is_some() { marks_read_sig(marks, station_addrs) } else { "" }
-    Some(ListMade::{ db, guard_: made_guard, sm_guard: eff_sm_guard, read_sig: eff_read_sig, marks: rows_marks(made_rows, marks), rows: made_rows, raw, opener_in: o_in, opener_out: o_out })
+    if has_null_unread && eff_sm_guard.is_none() {
+      None
+    } else {
+      let eff_read_sig = if eff_sm_guard.is_some() { marks_read_sig(caller_marks, station_addrs) } else { "" }
+      Some(ListMade::{ db, guard_: made_guard, sm_guard: eff_sm_guard, read_sig: eff_read_sig, marks: rows_marks(made_rows, caller_marks), rows: made_rows, raw, opener_in: o_in, opener_out: o_out })
+    }
   } else { None }
   list.known = Some(KnownRows::{ db, losses: known_losses, gen: if known.proved { row_gen } else { -1L }, rows: made_rows })
   list.moves = moves
@@ -1470,6 +1486,7 @@ pub fn project_chats(
   list.asking = asking
   list.has_pending = pending_shown > 0
   list.has_changing = changing_by_station.length() > 0
+  list.changing_state = build_changing_state(changing_by_station)
   list.expires = 0L
   for row in day_rows {
     let expiry = row.last_active + 86400000L

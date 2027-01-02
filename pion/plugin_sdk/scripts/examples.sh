@@ -19,6 +19,9 @@ pionc="${PIONC:-pionc}"
 max_bytes=81920
 # (a plugin people use, not a demonstration: four pages in two languages beside the ~44 KB every module carries)
 max_bytes_view_github_pr=118784
+# (Discord Gateway v2 WS/cards/addressed bridge)
+max_bytes_connect_discord=122880
+max_bytes_view_team_views=102400
 # (full Telegram MarkdownV2/UTF-16/parse vector parity + long-poll/card/media/poison-skip handlers beside the ~53 KB v2 base)
 max_bytes_connect_telegram=122880
 # (Weixin iLink v2 long-poll/filter/card/typing/zero-copy media hook bridge)
@@ -27,7 +30,7 @@ max_bytes_connect_weixin=122880
 max_bytes_connect_slack=122880
 # (Feishu/Lark v2 binary pbbp2 WS/post/mention/card/zero-copy media bridge)
 max_bytes_connect_feishu=122880
-examples="sched_vn_affinity sched_model_router tool_linear_demo connect_echo_demo connect_discord connect_telegram connect_weixin connect_slack connect_feishu kv_counter hook_audit tool_crypto_demo chat_store_demo chat_relay_demo view_counter_demo view_main_page_demo view_board_demo view_signin_demo view_list_demo view_github_pr view_chat_list_demo provider_cred_demo provider_stt_stream_demo provider_stt_batch_demo provider_stt_dashscope provider_stt_gemini provider_stt_grok runtime_acp_demo runtime_http_sse_demo"
+examples="sched_vn_affinity sched_model_router tool_linear_demo connect_echo_demo connect_discord connect_telegram connect_weixin connect_slack connect_feishu kv_counter hook_audit tool_crypto_demo chat_store_demo chat_relay_demo view_counter_demo view_main_page_demo view_board_demo view_signin_demo view_list_demo view_github_pr view_chat_list_demo view_team_views provider_cred_demo provider_stt_stream_demo provider_stt_batch_demo provider_stt_dashscope provider_stt_gemini provider_stt_grok runtime_acp_demo runtime_http_sse_demo"
 # Examples targeting extension points declared in plugin_proto but not yet hosted by an app/station release:
 # built, stamped, size-checked, and asserted to fail verify with `unsupported_point`.
 unshipped_examples=""

@@ -267,3 +267,34 @@ test "approval: a provider of a kind this build does not know beside a tool: the
   let wider = resigned(WS, InstalledPlugin::{ ..e, granted_caps: newer.replace("calendar", "credentials") }, OWNER)
   refused(verify_install(WS, wider, w, locked()), "does not ask", "a known kind not asked for")
 }
+
+test "approval: modifying json_body path or jsonField invalidates manifest_sha256 and owner signature while keeping 3-tuple grants" {
+  let w = plugin_module("json-body-bind", 32)
+  let sha = crypto::sha256_hex(w)
+  let mtext = "{\"schema\":1,\"id\":\"acme.json-body-bind\",\"version\":\"1.0.0\",\"name\":\"JB\",\"abi\":\"monoid-plugin-v1\"," +
+  "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" + sha + "\",\"profile\":\"core1+bulk+signext\"}," +
+  "\"contributes\":{\"tools\":[{\"name\":\"ping\",\"description\":\"d\"}]}," +
+  "\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+  "\"secrets\":[{\"key\":\"app_secret\",\"label\":\"App Secret\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"json_body\",\"path\":\"/auth/token\",\"jsonField\":\"app_secret\"}}]}}"
+  let e = make_entry(WS, mtext, w, OWNER)
+  ck(e.granted_caps.contains("{\"key\":\"secret.inject\",\"params\":[\"app_secret\",\"App Secret\",\"api.example.com\"]}"), "frozen 3-tuple grant: " + e.granted_caps)
+  let local = PluginRegistry::{ schema: REGISTRY_SCHEMA, workspace: WS, epoch: 1L, entries: [e], head_sig: None }
+  ck(entry_approval(WS, e, locked()) is Ok(_), "original signed entry approved")
+  ck(entry_state_name(entry_state(WS, e, locked())) == "ready", "original signed entry ready")
+  ck(entry_unchanged(local, e), "original entry unchanged")
+
+  let m_path = mtext.replace("/auth/token", "/auth/other")
+  let m_field = mtext.replace("\"jsonField\":\"app_secret\"", "\"jsonField\":\"other_secret\"")
+  for item in [("path", m_path), ("jsonField", m_field)] {
+    let (label, changed) = item
+    ck(sha256_text(changed) != e.manifest_sha256, label + " changes manifest_sha256")
+    let raw = InstalledPlugin::{ ..e, manifest_json: changed }
+    ck(entry_static(WS, raw) is Err(_), label + " raw change refused by entry_static")
+    ck(entry_state_name(entry_state(WS, raw, locked())) == "invalid", label + " raw change is invalid")
+    ck(!entry_unchanged(local, raw), label + " raw change not entry_unchanged")
+    let rehashed = InstalledPlugin::{ ..raw, manifest_sha256: sha256_text(changed) }
+    ck(entry_approval(WS, rehashed, locked()) is Err(_), label + " rehashed change refused by entry_approval")
+    ck(entry_state_name(entry_state(WS, rehashed, locked())) == "needs_reapproval", label + " rehashed change needs reapproval")
+    ck(!entry_unchanged(local, rehashed), label + " rehashed change not entry_unchanged")
+  }
+}

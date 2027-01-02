@@ -1,0 +1,299 @@
+// A station's command-line tool logins (`machineLogins`, `shared/shapes/profiles.ts` `MachineLoginsView`,
+// `MachineLoginShown`, `MachineLoginTool`). Sensitive topic: never persisted in kept caches (`view_is_sensitive`).
+
+import "json"
+
+#derive(Eq)
+pub struct TypedMachineLoginShown {
+  pub id : String
+  pub station : String
+  pub station_name : String
+  pub name : String
+  pub title : String
+  pub command : String
+  pub state : String
+  pub step : Option[String]
+  pub active : Bool
+  pub url : Option[String]
+  pub domain : Option[String]
+  pub code : Option[String]
+  pub code_url : Option[String]
+  pub port : Option[Int64]
+  pub browser : Option[Bool]
+  pub screen : Option[String]
+  pub browser_text : Option[String]
+  pub waiting : Bool
+  pub station_only : Option[Bool]
+  pub paste : Option[Bool]
+  pub listening : Bool
+  pub relay_text : Option[String]
+  pub status_text : String
+  pub error : Option[String]
+  pub by_text : Option[String]
+  pub chat : Option[String]
+  pub chat_title : Option[String]
+  pub done_by_text : Option[String]
+  pub ended_text : Option[String]
+  pub when_text : String
+  pub started_at : Int64
+  pub expires_at : Int64
+  pub ended_at : Option[Int64]
+  pub again : Option[String]
+  pub by_code : Option[Bool]
+  pub can_again : Option[Bool]
+}
+
+fn ml_write_opt_str(sb : StringBuilder, key : String, v : Option[String]) -> Unit {
+  if v is Some(s) {
+    sb.write_string(",\"")
+    sb.write_string(key)
+    sb.write_string("\":")
+    json::write_json_string(sb, s)
+  }
+}
+
+fn ml_write_opt_bool(sb : StringBuilder, key : String, v : Option[Bool]) -> Unit {
+  if v is Some(b) {
+    sb.write_string(",\"")
+    sb.write_string(key)
+    sb.write_string(if b { "\":true" } else { "\":false" })
+  }
+}
+
+pub impl json::WriteJson for TypedMachineLoginShown {
+  fn write_json(self : TypedMachineLoginShown, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"id\":")
+    json::write_json_string(sb, self.id)
+    sb.write_string(",\"station\":")
+    json::write_json_string(sb, self.station)
+    sb.write_string(",\"stationName\":")
+    json::write_json_string(sb, self.station_name)
+    sb.write_string(",\"name\":")
+    json::write_json_string(sb, self.name)
+    sb.write_string(",\"title\":")
+    json::write_json_string(sb, self.title)
+    sb.write_string(",\"command\":")
+    json::write_json_string(sb, self.command)
+    sb.write_string(",\"state\":")
+    json::write_json_string(sb, self.state)
+    ml_write_opt_str(sb, "step", self.step)
+    sb.write_string(if self.active { ",\"active\":true" } else { ",\"active\":false" })
+    ml_write_opt_str(sb, "url", self.url)
+    ml_write_opt_str(sb, "domain", self.domain)
+    ml_write_opt_str(sb, "code", self.code)
+    ml_write_opt_str(sb, "codeUrl", self.code_url)
+    if self.port is Some(p) {
+      sb.write_string(",\"port\":")
+      sb.write_string(p.to_string())
+    }
+    ml_write_opt_bool(sb, "browser", self.browser)
+    ml_write_opt_str(sb, "screen", self.screen)
+    ml_write_opt_str(sb, "browserText", self.browser_text)
+    sb.write_string(if self.waiting { ",\"waiting\":true" } else { ",\"waiting\":false" })
+    ml_write_opt_bool(sb, "stationOnly", self.station_only)
+    ml_write_opt_bool(sb, "paste", self.paste)
+    sb.write_string(if self.listening { ",\"listening\":true" } else { ",\"listening\":false" })
+    ml_write_opt_str(sb, "relayText", self.relay_text)
+    sb.write_string(",\"statusText\":")
+    json::write_json_string(sb, self.status_text)
+    ml_write_opt_str(sb, "error", self.error)
+    ml_write_opt_str(sb, "byText", self.by_text)
+    ml_write_opt_str(sb, "chat", self.chat)
+    ml_write_opt_str(sb, "chatTitle", self.chat_title)
+    ml_write_opt_str(sb, "doneByText", self.done_by_text)
+    ml_write_opt_str(sb, "endedText", self.ended_text)
+    sb.write_string(",\"whenText\":")
+    json::write_json_string(sb, self.when_text)
+    sb.write_string(",\"startedAt\":")
+    sb.write_string(self.started_at.to_string())
+    sb.write_string(",\"expiresAt\":")
+    sb.write_string(self.expires_at.to_string())
+    if self.ended_at is Some(e) {
+      sb.write_string(",\"endedAt\":")
+      sb.write_string(e.to_string())
+    }
+    ml_write_opt_str(sb, "again", self.again)
+    ml_write_opt_bool(sb, "byCode", self.by_code)
+    ml_write_opt_bool(sb, "canAgain", self.can_again)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedMachineLoginShown {
+  fn read_json(r : json::Reader) -> Result[TypedMachineLoginShown, json::DecodeError] {
+    r.begin_object()?
+    let mut id : Option[String] = None
+    let mut station : Option[String] = None
+    let mut station_name : Option[String] = None
+    let mut name : Option[String] = None
+    let mut title : Option[String] = None
+    let mut command : Option[String] = None
+    let mut state : Option[String] = None
+    let mut step : Option[String] = None
+    let mut active : Option[Bool] = None
+    let mut url : Option[String] = None
+    let mut domain : Option[String] = None
+    let mut code : Option[String] = None
+    let mut code_url : Option[String] = None
+    let mut port : Option[Int64] = None
+    let mut browser : Option[Bool] = None
+    let mut screen : Option[String] = None
+    let mut browser_text : Option[String] = None
+    let mut waiting : Option[Bool] = None
+    let mut station_only : Option[Bool] = None
+    let mut paste : Option[Bool] = None
+    let mut listening : Option[Bool] = None
+    let mut relay_text : Option[String] = None
+    let mut status_text : Option[String] = None
+    let mut error : Option[String] = None
+    let mut by_text : Option[String] = None
+    let mut chat : Option[String] = None
+    let mut chat_title : Option[String] = None
+    let mut done_by_text : Option[String] = None
+    let mut ended_text : Option[String] = None
+    let mut when_text : Option[String] = None
+    let mut started_at : Option[Int64] = None
+    let mut expires_at : Option[Int64] = None
+    let mut ended_at : Option[Int64] = None
+    let mut again : Option[String] = None
+    let mut by_code : Option[Bool] = None
+    let mut can_again : Option[Bool] = None
+    while r.next_key()? {
+      match r.key() {
+        "id" => id = Some(json::at_key(r.read_string(), "id")?)
+        "station" => station = Some(json::at_key(r.read_string(), "station")?)
+        "stationName" => station_name = Some(json::at_key(r.read_string(), "stationName")?)
+        "name" => name = Some(json::at_key(r.read_string(), "name")?)
+        "title" => title = Some(json::at_key(r.read_string(), "title")?)
+        "command" => command = Some(json::at_key(r.read_string(), "command")?)
+        "state" => state = Some(json::at_key(r.read_string(), "state")?)
+        "step" => step = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "step")?) }
+        "active" => active = Some(json::at_key(r.read_bool(), "active")?)
+        "url" => url = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "url")?) }
+        "domain" => domain = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "domain")?) }
+        "code" => code = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "code")?) }
+        "codeUrl" => code_url = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "codeUrl")?) }
+        "port" => port = if r.take_null() { None } else { Some(read_exact_i64_key(r, "port")?) }
+        "browser" => browser = if r.take_null() { None } else { Some(json::at_key(r.read_bool(), "browser")?) }
+        "screen" => screen = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "screen")?) }
+        "browserText" => browser_text = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "browserText")?) }
+        "waiting" => waiting = Some(json::at_key(r.read_bool(), "waiting")?)
+        "stationOnly" => station_only = if r.take_null() { None } else { Some(json::at_key(r.read_bool(), "stationOnly")?) }
+        "paste" => paste = if r.take_null() { None } else { Some(json::at_key(r.read_bool(), "paste")?) }
+        "listening" => listening = Some(json::at_key(r.read_bool(), "listening")?)
+        "relayText" => relay_text = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "relayText")?) }
+        "statusText" => status_text = Some(json::at_key(r.read_string(), "statusText")?)
+        "error" => error = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "error")?) }
+        "byText" => by_text = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "byText")?) }
+        "chat" => chat = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "chat")?) }
+        "chatTitle" => chat_title = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "chatTitle")?) }
+        "doneByText" => done_by_text = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "doneByText")?) }
+        "endedText" => ended_text = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "endedText")?) }
+        "whenText" => when_text = Some(json::at_key(r.read_string(), "whenText")?)
+        "startedAt" => started_at = Some(read_exact_i64_key(r, "startedAt")?)
+        "expiresAt" => expires_at = Some(read_exact_i64_key(r, "expiresAt")?)
+        "endedAt" => ended_at = if r.take_null() { None } else { Some(read_exact_i64_key(r, "endedAt")?) }
+        "again" => again = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "again")?) }
+        "byCode" => by_code = if r.take_null() { None } else { Some(json::at_key(r.read_bool(), "byCode")?) }
+        "canAgain" => can_again = if r.take_null() { None } else { Some(json::at_key(r.read_bool(), "canAgain")?) }
+        _ => r.skip_value()?
+      }
+    }
+    Ok(TypedMachineLoginShown::{
+      id: match id { Some(v) => v; None => return Err(r.missing_key("id")) },
+      station: match station { Some(v) => v; None => return Err(r.missing_key("station")) },
+      station_name: match station_name { Some(v) => v; None => return Err(r.missing_key("stationName")) },
+      name: match name { Some(v) => v; None => return Err(r.missing_key("name")) },
+      title: match title { Some(v) => v; None => return Err(r.missing_key("title")) },
+      command: match command { Some(v) => v; None => return Err(r.missing_key("command")) },
+      state: match state { Some(v) => v; None => return Err(r.missing_key("state")) },
+      step,
+      active: match active { Some(v) => v; None => return Err(r.missing_key("active")) },
+      url,
+      domain,
+      code,
+      code_url,
+      port,
+      browser,
+      screen,
+      browser_text,
+      waiting: match waiting { Some(v) => v; None => return Err(r.missing_key("waiting")) },
+      station_only,
+      paste,
+      listening: match listening { Some(v) => v; None => return Err(r.missing_key("listening")) },
+      relay_text,
+      status_text: match status_text { Some(v) => v; None => return Err(r.missing_key("statusText")) },
+      error,
+      by_text,
+      chat,
+      chat_title,
+      done_by_text,
+      ended_text,
+      when_text: match when_text { Some(v) => v; None => return Err(r.missing_key("whenText")) },
+      started_at: match started_at { Some(v) => v; None => return Err(r.missing_key("startedAt")) },
+      expires_at: match expires_at { Some(v) => v; None => return Err(r.missing_key("expiresAt")) },
+      ended_at,
+      again,
+      by_code,
+      can_again,
+    })
+  }
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedMachineLoginTool {
+  pub name : String
+  #json(omit_default)
+  pub mark : Option[String]
+  pub summary_text : String
+  pub failed : Bool
+  #json(omit_default)
+  pub chat : Option[String]
+  #json(omit_default)
+  pub chat_title : Option[String]
+  pub count_text : String
+  pub tries : Rows[TypedMachineLoginShown]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedMachineLoginsView {
+  pub supported : Bool
+  pub loaded : Bool
+  pub can_login : Bool
+  pub can_relay : Bool
+  pub logins : Rows[TypedMachineLoginShown]
+  pub tools : Rows[TypedMachineLoginTool]
+}
+
+fn ml_login_valid(l : TypedMachineLoginShown) -> Bool {
+  if !cb_is_i54(l.started_at) || !cb_is_i54(l.expires_at) || !cb_opt_i54(l.ended_at) {
+    return false
+  }
+  match l.port {
+    Some(p) => sc_is_u32(p)
+    None => true
+  }
+}
+
+/// Validate `I54` timestamps and `u32` port for a single `TypedMachineLoginShown` (`machineLogin`).
+pub fn typed_machine_login_valid(l : TypedMachineLoginShown) -> Bool {
+  ml_login_valid(l)
+}
+
+pub fn typed_machine_logins_valid(v : TypedMachineLoginsView) -> Bool {
+  for l in v.logins.items {
+    if !ml_login_valid(l) {
+      return false
+    }
+  }
+  for t in v.tools.items {
+    for l in t.tries.items {
+      if !ml_login_valid(l) {
+        return false
+      }
+    }
+  }
+  true
+}

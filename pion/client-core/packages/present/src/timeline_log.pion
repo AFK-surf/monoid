@@ -72,7 +72,7 @@ fn TimelineActivity::new() -> TimelineActivity {
     scan: TimelineScan::new(), through: 0, turn: -1, has_call: false,
     calls: TurnCalls::new(), live: NO_LIVE_CALLS, answers: Map::new(), waits: Map::new(), script: "",
     selected: CallsGoing::new().selection(),
-    lang: "", stations: [], base: ActivityTimeline::{ call: None, replying: false, reply_since: None, last_at: None },
+    lang: "", stations: [], base: ActivityTimeline::{ call: None, entry: None, replying: false, reply_since: None, last_at: None },
   }
 }
 
@@ -128,7 +128,7 @@ pub fn TimelineLog::activity(self : TimelineLog, stations : Array[(String, Strin
   }
   let last_at = act_later(if end == 0 { None } else { hw_epoch(self.entries[end - 1]) }, calls.latest())
   state.through = end
-  state.base = ActivityTimeline::{ call, replying: state.selected.replying, reply_since: state.selected.reply_since, last_at }
+  state.base = ActivityTimeline::{ call, entry: state.selected.entry(self.segment.from), replying: state.selected.replying, reply_since: state.selected.reply_since, last_at }
   (state.base, select)
 }
 

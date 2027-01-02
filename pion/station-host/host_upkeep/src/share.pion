@@ -317,10 +317,8 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
       Some(reason) => sh_log(Some(w), "share: pool.json is corrupted; failing closed on pool egress until valid pool config is pushed: " + reason)
       None => ()
     }
-    sharing.publish_pool_egress()
     sharing.seed_initial_rosters()
     sharing.pool_reach()
-    sharing.pool_said_role()
     // (before any claim or this station's own turns: what the process before had granted counts from the start)
     sharing.load_slots(sh_now(Some(w)))
     sharing.load_lent_active(sh_now(Some(w)))
@@ -628,13 +626,25 @@ fn Sharing::shares(self : Sharing, w : Option[World]) -> Map[String,base_codec::
   }
   self.pool_shares(out)
   // Both share.get routes and the hosted version hash use this exported copy.
-  let caps = pool_lease_caps(self.pool_leases())
-  if caps.length() > 0 {
+  let active_leases = self.pool_leases()
+  let caps = pool_lease_caps(active_leases)
+  let dis_subs = pool_lease_disable_subagents(active_leases)
+  if caps.length() > 0 || dis_subs.length() > 0 {
     for id in out.keys() {
       let p = out[id]
-      if let Some(c) = caps.get(jstr(p, "id")) {
+      let pid = jstr(p, "id")
+      let cap_opt = caps.get(pid)
+      let dis_opt = dis_subs.get(pid)
+      if cap_opt.is_some() || dis_opt.is_some() {
         let fields = obj_fields(p).copy()
-        base_codec::json_obj_set(fields, "maxConcurrentSessions", base_codec::json_int(c))
+        if let Some(c) = cap_opt {
+          base_codec::json_obj_set(fields, "maxConcurrentSessions", base_codec::json_int(c))
+        }
+        match dis_opt {
+          Some(true) => base_codec::json_obj_set(fields, "claudeDisableSubagents", base_codec::json_bool(true))
+          Some(false) => remove_key(fields, "claudeDisableSubagents")
+          None => ()
+        }
         out.set(id, base_codec::json_obj(fields))
       }
     }

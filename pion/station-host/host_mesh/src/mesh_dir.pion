@@ -184,6 +184,7 @@ pub struct MeshDirHandle {
   answers : ReplyQueue
   latch : RosterLatch
   hydrate : HydrateSlot
+  stop : host_runtime::CancelToken
 }
 
 struct DirScope {
@@ -235,6 +236,7 @@ struct MeshDir {
   hydrate : HydrateSlot
   records_cache : Map[String, KeptAnnouncements]
   publish_gates : Map[String, IpPublishGate]
+  last_leaf_snapshot : Map[String, String]
   mut records_gen : Int64
   // Announcements verified for `records_cache` (each `announcement_of`): what a test and benchmark count.
   mut records_verifies : Int
@@ -281,21 +283,28 @@ fn decode_signed_records(raw : String) -> Array[SignedRecord] {
   out
 }
 
-pub fn MeshDirHandle::start(w : World, s : Scope, data : String, seed_hex : String, plane : PlaneInbox) -> MeshDirHandle {
+fn wait_mesh_dir_start_ready(start_ready : Option[(AtomicInt, host_runtime::CancelToken)], stop : host_runtime::CancelToken) -> Bool {
+  match start_ready {
+    None => !host_runtime::cancelled(stop)
+    Some((ready, ready_tok)) => {
+      if host_runtime::cancelled(stop) { return false }
+      if ready.load() == 1 { return true }
+      if host_runtime::cancelled(ready_tok) { return false }
+      let never : host_runtime::WaitChan[Unit] = host_runtime::WaitChan::new(1)
+      let _ = never.recv_unless(host_runtime::CancelToken::any(ready_tok, stop))
+      ready.load() == 1 && !host_runtime::cancelled(stop)
+    }
+  }
+}
+
+pub fn MeshDirHandle::start(w : World, s : Scope, data : String, seed_hex : String, plane : PlaneInbox, start_ready~ : Option[(AtomicInt, host_runtime::CancelToken)] = None) -> MeshDirHandle {
   let hydrate = HydrateSlot::new(true)
-  let h = MeshDirHandle::{ inbox: MeshDirInbox::new(), peers: PeerQueue::new(), answers: ReplyQueue::new(128), latch: RosterLatch::new(), hydrate }
+  let h = MeshDirHandle::{ inbox: MeshDirInbox::new(), peers: PeerQueue::new(), answers: ReplyQueue::new(128), latch: RosterLatch::new(), hydrate, stop: host_runtime::CancelToken::new() }
   spawn(s, fn() -> Unit { owner_thread(s, "mesh_dir_peers", fn(s : Scope) -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.inbox.input.send(Peer(r)) { break }; None => break } } }) })
   spawn(s, fn() -> Unit { owner_thread(s, "mesh_dir_answers", fn(s : Scope) -> Unit { while true { match h.answers.recv() { Some(r) => if !h.inbox.input.send(Heard(r)) { break }; None => break } } }) })
   spawn(s, fn() -> Unit { owner_thread(s, "mesh_dir_rosters", fn(s : Scope) -> Unit { while h.latch.wait() { if !h.inbox.input.send(MeshDirMsg::Changed) { break } } }) })
   spawn(s, fn() -> Unit { owner_thread(s, "mesh_dir_hydrate", fn(s : Scope) -> Unit {
-    let hdb = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
-      Ok(d) => d
-      Err(e) => {
-        io_eprintln(w, "mesh directory hydrator: " + e.message)
-        h.hydrate.alive.store(0)
-        return
-      }
-    }
+    let mut hdb : Option[sql_db::Db] = None
     while true {
       let batch = h.hydrate.take_pending()
       if batch.length() == 0 {
@@ -303,16 +312,28 @@ pub fn MeshDirHandle::start(w : World, s : Scope, data : String, seed_hex : Stri
           -1L,
           fn() -> Option[Bool] { h.hydrate.wake.recv() },
           fn(ms : Int64) -> Result[Option[Bool], Unit] { h.hydrate.wake.recv_timeout(ms) },
-          fn() -> Unit { hdb.rest() },
+          fn() -> Unit { match hdb { Some(d) => d.rest(); None => () } },
         ) {
           Ok(None) => break
           _ => continue
         }
       }
+      if h.hydrate.alive.load() == 0 { break }
+      let d = match hdb {
+        Some(d) => d
+        None => match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+          Ok(d) => { hdb = Some(d); d }
+          Err(e) => {
+            io_eprintln(w, "mesh directory hydrator: " + e.message)
+            h.hydrate.alive.store(0)
+            return
+          }
+        }
+      }
       for item in batch {
         let (sid, nodes_csv) = item
         let nodes = if nodes_csv == "" { [] } else { nodes_csv.split(",") }
-        match announcements(hdb, sid, nodes) {
+        match announcements(d, sid, nodes) {
           Ok(recs) => {
             if h.hydrate.put_done(sid, encode_signed_records(recs)) {
               let _ = h.inbox.input.send(MeshDirMsg::Hydrated)
@@ -323,15 +344,16 @@ pub fn MeshDirHandle::start(w : World, s : Scope, data : String, seed_hex : Stri
       }
     }
     h.hydrate.alive.store(0)
-    hdb.close()
+    match hdb { Some(d) => d.close(); None => () }
   }) })
   spawn(s, fn() -> Unit { owner_thread(s, "mesh_dir", fn(s : Scope) -> Unit {
     let seed = match crypto::hex_to_bytes(seed_hex) { Some(b) if b.length() == 32 => b; _ => { io_eprintln(w, "mesh directory: no station key"); return } }
     let id = match crypto::ed25519_public_key(seed) { Ok(p) => crypto::bytes_to_hex(p); Err(_) => { io_eprintln(w, "mesh directory: no station key"); return } }
+    if !wait_mesh_dir_start_ready(start_ready, h.stop) { return }
     let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => { io_eprintln(w, "mesh directory: " + e.message); return } }
     let dir = MeshDir::{
       db, seed, id, plane, answers: h.answers, said: [], scopes: Map::new(), by_ws: Map::new(), applied: Map::new(), known: [], jobs: Map::new(),
-      asks: Map::new(), watchers: Map::new(), cache: AnnouncementCache::new(), hydrate: h.hydrate, records_cache: Map::new(), publish_gates: Map::new(), records_gen: 1L, records_verifies: 0, next: 0L, active: 0, configuring: false, reconcile_again: false, asking_rosters: false, rosters_again: false,
+      asks: Map::new(), watchers: Map::new(), cache: AnnouncementCache::new(), hydrate: h.hydrate, records_cache: Map::new(), publish_gates: Map::new(), last_leaf_snapshot: Map::new(), records_gen: 1L, records_verifies: 0, next: 0L, active: 0, configuring: false, reconcile_again: false, asking_rosters: false, rosters_again: false,
       last_rosters: base_codec::json_null(), roster_wait: 0L, roster_due: -1L, old_front: false, on_mesh: false, endpoint_gen: 0L,
     }
     dir.run(w, h)
@@ -347,6 +369,7 @@ pub fn MeshDirHandle::start(w : World, s : Scope, data : String, seed_hex : Stri
 }
 
 pub fn MeshDirHandle::stop(self : MeshDirHandle) -> Unit {
+  host_runtime::cancel(self.stop)
   self.latch.close()
   self.hydrate.close()
   self.peers.close()
@@ -510,6 +533,7 @@ fn MeshDir::front_failed(self : MeshDir, why : String, now : Int64) -> Unit {
   if why.contains("no operation mesh") {
     if !self.old_front {
       self.said.push("the front is from before meshConfigure: the mesh directory waits for a front that takes it")
+      self.last_leaf_snapshot.clear()
       let _ = self.plane.leaf_set_available(false)
     }
     self.old_front = true
@@ -548,6 +572,7 @@ fn MeshDir::apply_rosters(self : MeshDir) -> Result[Unit, String] {
   if ep_changed {
     self.endpoint_gen = ep_gen
     self.applied.clear()
+    self.last_leaf_snapshot.clear()
     self.old_front = false
     self.roster_wait = 0L
     self.roster_due = -1L
@@ -625,7 +650,10 @@ fn MeshDir::apply_rosters(self : MeshDir) -> Result[Unit, String] {
   }
   self.jobs_for_rosters()
   self.reconcile()
-  for ws in removed_ws { let _ = self.plane.leaf_scope_update(ws, None) }
+  for ws in removed_ws {
+    let _ = self.last_leaf_snapshot.remove(ws)
+    let _ = self.plane.leaf_scope_update(ws, None)
+  }
   for sid in self.scopes.keys() { self.push_leaf_scope(sid) }
   self.watchers_notify("")
   Ok(())

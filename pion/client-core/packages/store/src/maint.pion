@@ -242,14 +242,14 @@ pub enum MaintStepped {
 /// What an error a step met is, without its words (host-of.ts `sqlError`'s kinds: `full`, `busy`, `corrupt`, `other`).
 pub fn maint_error_kind(message : String) -> String {
   let m = maint_ascii_lower(message)
+  if m.contains("sqlite_corrupt") || m.contains("sqlite_notadb") || m.contains("disk image is malformed") || m.contains("file is not a database") {
+    return "corrupt"
+  }
   if m.contains("sqlite_full") || m.contains("database or disk is full") || m.contains("quota") {
     return "full"
   }
-  if m.contains("sqlite_busy") || m.contains("sqlite_locked") || m.contains("database is locked") {
+  if m.contains("sqlite_busy") || m.contains("sqlite_locked") || m.contains("database is locked") || m.contains("database is busy") || m.contains("database table is locked") || m.contains("database schema is locked") {
     return "busy"
-  }
-  if m.contains("sqlite_corrupt") || m.contains("sqlite_notadb") || m.contains("disk image is malformed") || m.contains("file is not a database") {
-    return "corrupt"
   }
   "other"
 }
@@ -533,7 +533,7 @@ pub fn maint_is_small_index(name : String) -> Bool {
 /// forced, for the one no list waits for (`chat_summary_plain`: its reads are right without it, only slower), and
 /// `index.counted:<name>`, after `chat.counts`, for those that replace what the list is counted of until then.
 pub fn maint_chat_index_task(name : String) -> String {
-  let family = if name == "chat_summary_plain" {
+  let family = if name == "chat_summary_plain" || name == "chat_listed_session" {
     "log.index:"
   } else if chat_index_after_counts(name) {
     "index.counted:"

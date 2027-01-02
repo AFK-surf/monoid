@@ -1,0 +1,140 @@
+// End-to-end test for real `HistorySegmentReader::reopen_if_replaced` budget/cancel checks,
+// `opened` callback preservation, and cross-`Yielded` ownership handover in `hist_step_prod`.
+
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "locate"
+import "sql_db"
+import "station_sys"
+
+test "history sidecar reopen_if_replaced: respects cancel/deadline, preserves opened callback, and hands off across Yielded" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("rhs-reopen-e2e")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let (db_path, db) = rhs_open_db(dir)
+  let paths = rhss_seed_multi_sessions(dir, db)
+  let mut wall = rhs_stable_wall(w, paths)
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+
+  let st0 = HistorySidecarWorkerState::new()
+  let logs0 : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st0, w, wall, logs0)
+
+  let opened_calls = [0]
+  let opened_cb = Some(fn(_d : sql_db::Db) -> Bool {
+    opened_calls[0] = opened_calls[0] + 1
+    true
+  })
+  let old_rd = match builders_search::HistorySegmentReader::open_fast(dir, wall_ms=wall, opened=opened_cb) {
+    Ok(r) => r
+    Err(e) => panic("open_fast initial failed: " + e)
+  }
+  let opened_after_initial = opened_calls[0]
+  debug_assert(opened_after_initial >= 1, "initial open must invoke opened callback")
+
+  // 1) Unchanged manifest -> Ok(None).
+  match old_rd.reopen_if_replaced(wall_ms=wall) {
+    Ok(None) => ()
+    Ok(Some(r)) => { r.close(); panic("unchanged manifest must not reopen") }
+    Err(e) => panic("unchanged manifest unexpected err: " + e)
+  }
+
+  // 2) Cancelled / deadline exhausted -> Err("cancelled") / Err("deadline_exceeded").
+  match old_rd.reopen_if_replaced(wall_ms=wall, is_cancelled=Some(fn() -> Bool { true })) {
+    Err("cancelled") => ()
+    Ok(Some(r)) => { r.close(); panic("cancelled reopen must not open") }
+    other => panic("expected Err(cancelled), got " + match other { Ok(None) => "Ok(None)"; Err(e) => e; _ => "other" })
+  }
+  match old_rd.reopen_if_replaced(wall_ms=wall, now_ms=Some(fn() -> Int64 { 500L }), deadline_ms=500L) {
+    Err("deadline_exceeded") => ()
+    Ok(Some(r)) => { r.close(); panic("expired reopen must not open") }
+    other => panic("expected Err(deadline_exceeded), got " + match other { Ok(None) => "Ok(None)"; Err(e) => e; _ => "other" })
+  }
+
+  // 3) Replace segment with a fresh inode and update manifest file_id.
+  let g1 = builders_search::history_v3_seg_db_path(dir, 1L)
+  let fid_old = sql_db::file_id_of(g1).unwrap_or("")
+  let seal1 = builders_search::history_v3_seg_seal_path(dir, 1L)
+  let _ = sql_db::unlink_file(seal1)
+  rhss_replace_with_fresh_inode(w, g1)
+  wall = rhs_stable_wall(w, [g1], prior=wall)
+  let fid_new = sql_db::file_id_of(g1).unwrap_or("")
+  debug_assert(fid_new != "" && fid_new != fid_old, "expected fresh inode file id")
+  rhss_update_manifest_seg_fid(w, dir, fid_old, fid_new)
+
+  // Verify segment (re-verified via 1 builder step so open_fast succeeds).
+  let st1 = HistorySidecarWorkerState::new()
+  let logs1 : Array[String] = []
+  let _ = b.step_history_sidecar(Some(db), st1, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w), log_fn=Some(fn(m : String) -> Unit { logs1.push(m) }))
+
+  // Direct reopen_if_replaced succeeds, preserves opened callback, and changes manifest fingerprint.
+  let direct_rd = match old_rd.reopen_if_replaced(wall_ms=wall, now_ms=Some(fn() -> Int64 { 100L }), deadline_ms=5000L) {
+    Ok(Some(r)) => r
+    Ok(None) => panic("replaced manifest must reopen")
+    Err(e) => panic("direct reopen_if_replaced failed: " + e)
+  }
+  debug_assert(opened_calls[0] > opened_after_initial, "reopen must preserve and invoke opened callback")
+  debug_assert(direct_rd.manifest_fingerprint() != old_rd.manifest_fingerprint(), "reopened reader must see new fingerprint")
+  direct_rd.close()
+  debug_assert(direct_rd.is_closed(), "direct_rd must close cleanly")
+
+  // Drive hist_step_prod across Yielded with stale old_rd -> reopens into owned_hist_reader, finishes cleanly, no leak.
+  let ref_before = builders_search::history_v3_seg_refcount(g1)
+  let opened_before_step = opened_calls[0]
+  let asker = builders_search::Asker::{ workspace: "W", home: true, scopes: [] }
+  let stepper = builders_search::HistoriesStepper::new(
+    dir, "/", builders_search::terms("STARTUP_TOK_1"), asker, 8, 0, 100L, until_ms=Some(5000L),
+    history_sidecar_reader=Some(old_rd), world=Some(w),
+  )
+  let client = builders_core::ShellClient::new(stopped=fn() -> Bool { false }, stops_sync=true)
+  let finder = locate::Finder::new(client, "/")
+  let step1 = builders_search::hist_step_prod(
+    stepper, db, client, finder, false,
+    now_override=Some(fn() -> Int64 { 100L }),
+    wall_override=Some(fn() -> Int64 { wall }),
+  )
+  match step1 {
+    builders_search::HistStepResult::Yielded => ()
+    builders_search::HistStepResult::Finished(_) => panic("expected Yielded on first step")
+    builders_search::HistStepResult::Failed(e) => panic("first step failed: " + e)
+  }
+  let (st1_status, _, st1_inv) = stepper.history_sidecar_telemetry()
+  debug_assert(st1_status == "ok" && !st1_inv, "expected ok without invalidation after reopen, got " + st1_status)
+  debug_assert(opened_calls[0] > opened_before_step, "hist_step_prod reopen must invoke opened callback")
+  debug_assert(builders_search::history_v3_seg_refcount(g1) == ref_before + 1, "owned_hist_reader must hold +1 refcount across Yielded")
+
+  // Cleanup via terminal step closes owned_hist_reader while leaving borrowed old_rd open.
+  let mut done = false
+  let mut final_grp = ""
+  for _ in 0..<64 {
+    match builders_search::hist_step_prod(
+      stepper, db, client, finder, false,
+      now_override=Some(fn() -> Int64 { 120L }),
+      wall_override=Some(fn() -> Int64 { wall }),
+    ) {
+      builders_search::HistStepResult::Yielded => ()
+      builders_search::HistStepResult::Finished(grp_opt) => {
+        final_grp = grp_opt.unwrap_or("")
+        done = true
+        break
+      }
+      builders_search::HistStepResult::Failed(e) => panic("followup step failed: " + e)
+    }
+  }
+  debug_assert(done, "hist_step_prod must reach Finished")
+  debug_assert(final_grp.contains("STARTUP_TOK_1"), "expected real hit in reopened search result: " + final_grp)
+  let hstats = stepper.stats()
+  debug_assert(hstats.hs_handled > 0 && hstats.hs_fallback == 0, "expected hs_handled > 0 and hs_fallback == 0")
+  debug_assert(builders_search::history_v3_seg_refcount(g1) == ref_before, "terminal step must release owned_hist_reader refcount")
+  debug_assert(!old_rd.is_closed(), "borrowed old_rd must not be closed by stepper")
+  old_rd.close()
+  debug_assert(old_rd.is_closed(), "old_rd closes cleanly")
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}

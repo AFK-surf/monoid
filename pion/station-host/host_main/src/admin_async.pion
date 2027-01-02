@@ -16,6 +16,7 @@ struct AdminSearchReq {
   limit : Int
   offset : Int
   archived : Option[Bool]
+  subchats : Option[Bool]
   typist : String
   again : Bool
   typing_seq : Int
@@ -501,6 +502,7 @@ fn search_http_query_json(req : AdminSearchReq) -> String {
     qfields.push(("kinds", base_codec::json_arr(arr)))
   }
   match req.archived { Some(b) => qfields.push(("archived", base_codec::json_bool(b))); None => () }
+  match req.subchats { Some(b) => qfields.push(("subchats", base_codec::json_bool(b))); None => () }
   if req.offset > 0 { qfields.push(("offset", base_codec::json_int(req.offset))) }
   if req.typist != "" { qfields.push(("typist", base_codec::json_str(req.typist))) }
   if req.again { qfields.push(("again", base_codec::json_bool(true))) }

@@ -497,6 +497,7 @@ test("four native PUTs keep receipt order, isolate a late 401 refresh, and publi
     const run = await runHandoffInProcess("put", [natives, manifest], {
       GITHUB_SHA: sha, STILLFAIL_NATIVE_DIRECT_R2: "1", STILLFAIL_DIRECT_DNS: "",
       STILLFAIL_NATIVE_PUT_CONCURRENCY: "4",
+      ...(scenario === "retry" ? { HTTPS_PROXY: "http://proxy.invalid:3128" } : {}),
       ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "identity-token",
     }, makeMock(scenario));
     if (scenario === "denied") {
@@ -627,7 +628,7 @@ test("restore filters by --targets, downloads chunks concurrently in order, and 
     return new Response(chunks[idx]);
   }) as typeof fetch;
 
-  await restore(dir, sha, { targets: "host", host: "linux-x64", concurrency: 4, getTimeoutsMs: [40, 200, 200, 200], backoffMs: () => 1 });
+  await restore(dir, sha, { targets: "host", host: "linux-x64", concurrency: 4, getTimeoutsMs: [40, 200, 200, 200], backoffMs: () => 1, fetcher: globalThis.fetch });
   assert.ok(peakInFlight >= 2, `expected concurrent chunk downloads, peak=${peakInFlight}`);
   assert.equal(chunk2Attempts, 2, "chunk 2 should have timed out once and recovered on attempt 2");
   assert.equal(readFileSync(join(dir, linuxName), "utf8"), linuxPayload.toString("utf8"));
@@ -1074,6 +1075,12 @@ test("uploadToR2 retries transient 5xx/429/network failures (including 412 after
 
   // 8. Real fetchHandoff route cache: 403 preserves preferredRoutes, while retryable 429 invalidates it before retrying.
   process.env.STILLFAIL_DIRECT_DNS = "invalid";
+  const prevHttpsProxy = process.env.HTTPS_PROXY;
+  process.env.HTTPS_PROXY = "http://proxy.invalid:3128";
+  t.after(() => {
+    if (prevHttpsProxy === undefined) delete process.env.HTTPS_PROXY;
+    else process.env.HTTPS_PROXY = prevHttpsProxy;
+  });
   let nextStatuses = [200, 403, 200, 429, 200];
   let fetchCalls = 0;
   globalThis.fetch = (async () => new Response("private-signature", { status: nextStatuses[fetchCalls++] ?? 200 })) as typeof fetch;
@@ -1359,4 +1366,610 @@ test("restore enforces overall deadlineMs across retries and archives and caps d
     },
   });
   assert.deepEqual(seenOpts, [{ routeMs: 5_000, usualMs: 5_000, idleMs: 5_000 }]);
+});
+
+test("restore resumes stalled downloads with Range + If-Range and handles protocol edge cases deterministically", async (t) => {
+  const { restore } = await import(pathToFileURL(script).href);
+  const sha = "e".repeat(40);
+  const name = `app-resume-${"5".repeat(24)}.tar.gz`;
+  const payload = Buffer.from("0123456789abcdefghijklmnopqrstuvwxyz");
+  const digest = createHash("sha256").update(payload).digest("hex");
+  const r0 = `1700000000-${sha}/00000000-0000-4000-8000-000000000501`;
+  const etag = '"strong-etag-v1"';
+
+  const makeDir = (label: string) => {
+    const d = mkdtempSync(join(tmpdir(), `native-handoff-${label}-`));
+    t.after(() => rmSync(d, { recursive: true, force: true }));
+    writeFileSync(join(d, "natives.r2.json"), JSON.stringify([{ name, sha256: digest, chunks: [r0] }]));
+    return d;
+  };
+  const captureStderr = async (fn: () => Promise<void>) => {
+    const prev = process.stderr.write;
+    let out = "";
+    process.stderr.write = ((chunk: string | Uint8Array, encOrCb?: BufferEncoding | ((e?: Error | null) => void), cb?: (e?: Error | null) => void) => {
+      out += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString(typeof encOrCb === "string" ? encOrCb : "utf8");
+      const done = typeof encOrCb === "function" ? encOrCb : cb;
+      if (done) done(null);
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      await fn();
+      return out;
+    } finally {
+      process.stderr.write = prev;
+    }
+  };
+  const reqHeader = (init: RequestInit | undefined, key: string) =>
+    init?.headers ? new Headers(init.headers).get(key) : null;
+
+  // (a) Mid-body stall resumes with Range + If-Range 206 and verifies full SHA-256.
+  {
+    const dir = makeDir("resume-ok");
+    const seen: Array<{ range: string | null; ifRange: string | null }> = [];
+    let attempt = 0;
+    const logs = await captureStderr(() =>
+      restore(dir, sha, {
+        cacheDir: "",
+        idleMs: 30,
+        getTimeoutsMs: [5_000, 5_000],
+        backoffMs: () => 1,
+        fetcher: async (_url: string, init?: RequestInit) => {
+          attempt++;
+          seen.push({ range: reqHeader(init, "range"), ifRange: reqHeader(init, "if-range") });
+          if (attempt === 1) {
+            const stream = new ReadableStream<Uint8Array>({
+              start(c) {
+                c.enqueue(payload.subarray(0, 12));
+              },
+            });
+            return new Response(stream, {
+              status: 200,
+              headers: { "accept-ranges": "bytes", etag, "content-length": String(payload.length), "cf-ray": "ray-stall-1" },
+            });
+          }
+          return new Response(payload.subarray(12), {
+            status: 206,
+            headers: {
+              "accept-ranges": "bytes",
+              etag,
+              "content-range": `bytes 12-${payload.length - 1}/${payload.length}`,
+              "content-length": String(payload.length - 12),
+            },
+          });
+        },
+      }),
+    );
+    assert.deepEqual(seen, [
+      { range: null, ifRange: null },
+      { range: "bytes=12-", ifRange: etag },
+    ]);
+    assert.deepEqual(readFileSync(join(dir, name)), payload);
+    assert.match(logs, /no bytes moved in 30 ms \[phase=body status=200 bytes=12\/36 cf-ray=ray-stall-1\]/);
+  }
+
+  // (a2) Weak ETag must NOT send Range / If-Range.
+  {
+    const dir = makeDir("resume-weak");
+    const seen: Array<{ range: string | null; ifRange: string | null }> = [];
+    let attempt = 0;
+    await restore(dir, sha, {
+      cacheDir: "",
+      idleMs: 30,
+      getTimeoutsMs: [5_000, 5_000],
+      backoffMs: () => 1,
+      fetcher: async (_url: string, init?: RequestInit) => {
+        attempt++;
+        seen.push({ range: reqHeader(init, "range"), ifRange: reqHeader(init, "if-range") });
+        if (attempt === 1) {
+          const stream = new ReadableStream<Uint8Array>({
+            start(c) {
+              c.enqueue(payload.subarray(0, 10));
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { "accept-ranges": "bytes", etag: `W/${etag}`, "content-length": String(payload.length) },
+          });
+        }
+        return new Response(payload, { status: 200, headers: { "content-length": String(payload.length) } });
+      },
+    });
+    assert.deepEqual(seen, [
+      { range: null, ifRange: null },
+      { range: null, ifRange: null },
+    ]);
+    assert.deepEqual(readFileSync(join(dir, name)), payload);
+  }
+
+  // (b) 206 with mismatched content-range resets state and retries plain GET.
+  {
+    const dir = makeDir("resume-bad-206");
+    const seen: Array<string | null> = [];
+    let attempt = 0;
+    await restore(dir, sha, {
+      cacheDir: "",
+      getTimeoutsMs: [5_000, 5_000, 5_000],
+      backoffMs: () => 1,
+      fetcher: async (_url: string, init?: RequestInit) => {
+        attempt++;
+        seen.push(reqHeader(init, "range"));
+        if (attempt === 1) {
+          return new Response(payload.subarray(0, 10), {
+            status: 200,
+            headers: { "accept-ranges": "bytes", etag, "content-length": String(payload.length) },
+          });
+        }
+        if (attempt === 2) {
+          return new Response(payload.subarray(5), {
+            status: 206,
+            headers: { etag, "content-range": `bytes 5-${payload.length - 1}/${payload.length}` },
+          });
+        }
+        return new Response(payload, { status: 200, headers: { "content-length": String(payload.length) } });
+      },
+    });
+    assert.deepEqual(seen, [null, "bytes=10-", null]);
+    assert.deepEqual(readFileSync(join(dir, name)), payload);
+  }
+
+  // (c) Resumed request receiving 200 resets and reads whole body cleanly.
+  {
+    const dir = makeDir("resume-200-reset");
+    const seen: Array<string | null> = [];
+    let attempt = 0;
+    await restore(dir, sha, {
+      cacheDir: "",
+      getTimeoutsMs: [5_000, 5_000],
+      backoffMs: () => 1,
+      fetcher: async (_url: string, init?: RequestInit) => {
+        attempt++;
+        seen.push(reqHeader(init, "range"));
+        if (attempt === 1) {
+          return new Response(payload.subarray(0, 15), {
+            status: 200,
+            headers: { "accept-ranges": "bytes", etag, "content-length": String(payload.length) },
+          });
+        }
+        return new Response(payload, { status: 200, headers: { "content-length": String(payload.length) } });
+      },
+    });
+    assert.deepEqual(seen, [null, "bytes=15-"]);
+    assert.deepEqual(readFileSync(join(dir, name)), payload);
+  }
+
+  // (d) Resumed request receiving 416 resets and retries plain GET instead of aborting.
+  {
+    const dir = makeDir("resume-416-reset");
+    const seen: Array<string | null> = [];
+    let attempt = 0;
+    await restore(dir, sha, {
+      cacheDir: "",
+      getTimeoutsMs: [5_000, 5_000, 5_000],
+      backoffMs: () => 1,
+      fetcher: async (_url: string, init?: RequestInit) => {
+        attempt++;
+        seen.push(reqHeader(init, "range"));
+        if (attempt === 1) {
+          return new Response(payload.subarray(0, 10), {
+            status: 200,
+            headers: { "accept-ranges": "bytes", etag, "content-length": String(payload.length) },
+          });
+        }
+        if (attempt === 2) {
+          return new Response("", { status: 416, headers: { "content-range": `bytes */${payload.length}` } });
+        }
+        return new Response(payload, { status: 200, headers: { "content-length": String(payload.length) } });
+      },
+    });
+    assert.deepEqual(seen, [null, "bytes=10-", null]);
+    assert.deepEqual(readFileSync(join(dir, name)), payload);
+  }
+
+  // (e) received === 0 retries plain GET without Range or If-Range.
+  {
+    const dir = makeDir("resume-zero-recv");
+    const seen: Array<{ range: string | null; ifRange: string | null }> = [];
+    let attempt = 0;
+    await restore(dir, sha, {
+      cacheDir: "",
+      getTimeoutsMs: [5_000, 5_000],
+      backoffMs: () => 1,
+      fetcher: async (_url: string, init?: RequestInit) => {
+        attempt++;
+        seen.push({ range: reqHeader(init, "range"), ifRange: reqHeader(init, "if-range") });
+        if (attempt === 1) return new Response("busy", { status: 503, headers: { "cf-ray": "ray-503" } });
+        return new Response(payload, { status: 200, headers: { "content-length": String(payload.length) } });
+      },
+    });
+    assert.deepEqual(seen, [
+      { range: null, ifRange: null },
+      { range: null, ifRange: null },
+    ]);
+    assert.deepEqual(readFileSync(join(dir, name)), payload);
+  }
+
+  // (f) Truncated response (clean EOF with received < content-length) triggers resume.
+  {
+    const dir = makeDir("resume-truncated");
+    const seen: Array<{ range: string | null; ifRange: string | null }> = [];
+    let attempt = 0;
+    const logs = await captureStderr(() =>
+      restore(dir, sha, {
+        cacheDir: "",
+        getTimeoutsMs: [5_000, 5_000],
+        backoffMs: () => 1,
+        fetcher: async (_url: string, init?: RequestInit) => {
+          attempt++;
+          seen.push({ range: reqHeader(init, "range"), ifRange: reqHeader(init, "if-range") });
+          if (attempt === 1) {
+            return new Response(payload.subarray(0, 20), {
+              status: 200,
+              headers: { "accept-ranges": "bytes", etag, "content-length": String(payload.length) },
+            });
+          }
+          return new Response(payload.subarray(20), {
+            status: 206,
+            headers: {
+              etag,
+              "content-range": `bytes 20-${payload.length - 1}/${payload.length}`,
+              "content-length": String(payload.length - 20),
+            },
+          });
+        },
+      }),
+    );
+    assert.deepEqual(seen, [
+      { range: null, ifRange: null },
+      { range: "bytes=20-", ifRange: etag },
+    ]);
+    assert.deepEqual(readFileSync(join(dir, name)), payload);
+    assert.match(logs, /truncated body \[phase=body status=200 bytes=20\/36\]/);
+  }
+
+  // (g) Retry and final failure logs include phase/status/bytes/cf-ray and never leak query parameters.
+  {
+    const dir = makeDir("diag-redact");
+    let capturedErr: Error | null = null;
+    const logs = await captureStderr(async () => {
+      try {
+        await restore(dir, sha, {
+          cacheDir: "",
+          getTimeoutsMs: [5_000, 5_000],
+          backoffMs: () => 1,
+          fetcher: async () => {
+            throw new Error("socket reset calling https://app.monoid.build/releases/ci-natives/x?token=SECRET_TOK");
+          },
+        });
+      } catch (e) {
+        capturedErr = e as Error;
+      }
+    });
+    const finalErr: Error = capturedErr!;
+    assert.ok(finalErr instanceof Error);
+    assert.match(logs, /attempt 1 failed .*\[phase=headers status=\? bytes=0\/\?\]/);
+    assert.match(finalErr.message, /\[phase=headers status=\? bytes=0\/\?\]/);
+    assert.ok(!logs.includes("SECRET_TOK"));
+    assert.ok(!finalErr.message.includes("SECRET_TOK"));
+    assert.ok(!logs.includes("?token="));
+    assert.ok(!finalErr.message.includes("?token="));
+  }
+
+  // (h) Deterministic jitter backoff via policy.random injection (and backoffMs override takes precedence).
+  for (const [randVal, expected] of [
+    [0, ["0.5 s", "1 s"]],
+    [0.5, ["0.75 s", "1.5 s"]],
+    [1, ["1 s", "2 s"]],
+  ] as const) {
+    const dir = makeDir(`jitter-${randVal}`);
+    const d1 = Math.round(1000 * (0.5 + randVal * 0.5));
+    const d2 = Math.round(2000 * (0.5 + randVal * 0.5));
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let attempts = 0;
+    let resolveLog1!: () => void;
+    let resolveLog2!: () => void;
+    const log1Seen = new Promise<void>((r) => { resolveLog1 = r; });
+    const log2Seen = new Promise<void>((r) => { resolveLog2 = r; });
+    let logs = "";
+    const prevErr = process.stderr.write;
+    process.stderr.write = ((chunk: string | Uint8Array, encOrCb?: BufferEncoding | ((e?: Error | null) => void), cb?: (e?: Error | null) => void) => {
+      const s = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString(typeof encOrCb === "string" ? encOrCb : "utf8");
+      logs += s;
+      if (s.includes("attempt 1 failed")) resolveLog1();
+      if (s.includes("attempt 2 failed")) resolveLog2();
+      const done = typeof encOrCb === "function" ? encOrCb : cb;
+      if (done) done(null);
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      const done = restore(dir, sha, {
+        cacheDir: "",
+        getTimeoutsMs: [5_000, 5_000, 5_000],
+        random: () => randVal,
+        fetcher: async () => {
+          attempts++;
+          if (attempts <= 2) return new Response("err", { status: 503, headers: { "cf-ray": `r-${attempts}` } });
+          return new Response(payload, { status: 200, headers: { "content-length": String(payload.length) } });
+        },
+      });
+      await log1Seen;
+      await new Promise<void>((r) => setImmediate(r));
+      t.mock.timers.tick(d1 - 1);
+      await new Promise<void>((r) => setImmediate(r));
+      assert.equal(attempts, 1, `retry 1 must wait full ${d1} ms`);
+      t.mock.timers.tick(1);
+      await log2Seen;
+      await new Promise<void>((r) => setImmediate(r));
+      t.mock.timers.tick(d2 - 1);
+      await new Promise<void>((r) => setImmediate(r));
+      assert.equal(attempts, 2, `retry 2 must wait full ${d2} ms`);
+      t.mock.timers.tick(1);
+      await done;
+    } finally {
+      process.stderr.write = prevErr;
+      t.mock.timers.reset();
+    }
+    assert.ok(logs.includes(`attempt 1 failed (HTTP 503: err [phase=headers status=503 bytes=0/? cf-ray=r-1]); again in ${expected[0]}`), logs);
+    assert.ok(logs.includes(`attempt 2 failed (HTTP 503: err [phase=headers status=503 bytes=0/? cf-ray=r-2]); again in ${expected[1]}`), logs);
+    assert.deepEqual(readFileSync(join(dir, name)), payload);
+  }
+
+  // (h2) Explicit policy.backoffMs overrides policy.random.
+  {
+    const dir = makeDir("jitter-override");
+    let attempts = 0;
+    const logs = await captureStderr(() =>
+      restore(dir, sha, {
+        cacheDir: "",
+        getTimeoutsMs: [5_000, 5_000],
+        random: () => 1,
+        backoffMs: () => 1,
+        fetcher: async () => {
+          attempts++;
+          if (attempts === 1) return new Response("err", { status: 503 });
+          return new Response(payload, { status: 200, headers: { "content-length": String(payload.length) } });
+        },
+      }),
+    );
+    assert.ok(logs.includes("again in 0.001 s"), logs);
+    assert.deepEqual(readFileSync(join(dir, name)), payload);
+  }
+});
+
+test("fresh retries open distinct TCP sockets with Connection: close, resume 206, refuse 3xx, and honor proxy env", async (t) => {
+  const { createServer: createHttp } = await import("node:http");
+  const { fetchHandoff, restore } = await import(pathToFileURL(script).href);
+  const sha = "f".repeat(40);
+  const name = `app-fresh-${"6".repeat(24)}.tar.gz`;
+  const payload = Buffer.from("fresh-socket-retry-payload-0123456789abcdef");
+  const digest = createHash("sha256").update(payload).digest("hex");
+  const r0 = `1700000000-${sha}/00000000-0000-4000-8000-000000000601`;
+  const etag = '"fresh-etag-v1"';
+
+  const makeDir = (label: string) => {
+    const d = mkdtempSync(join(tmpdir(), `native-handoff-fresh-${label}-`));
+    t.after(() => rmSync(d, { recursive: true, force: true }));
+    writeFileSync(join(d, "natives.r2.json"), JSON.stringify([{ name, sha256: digest, chunks: [r0] }]));
+    return d;
+  };
+  const clearProxyAndDns = () => {
+    const saved: Record<string, string | undefined> = {};
+    for (const key of ["STILLFAIL_DIRECT_DNS", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+    return () => {
+      for (const [key, val] of Object.entries(saved)) {
+        if (val === undefined) delete process.env[key];
+        else process.env[key] = val;
+      }
+    };
+  };
+  const restoreEnv = clearProxyAndDns();
+  t.after(restoreEnv);
+
+  // (a) Attempt 1 stalls mid-body via fetch(); attempt 2 and attempt 3 use distinct fresh TCP sockets
+  //     with Connection: close, Accept-Encoding: identity, and Range/If-Range 206 resume.
+  {
+    const dir = makeDir("resume-sockets");
+    const seen: Array<{
+      remotePort: number | undefined;
+      connection: string | undefined;
+      acceptEncoding: string | undefined;
+      range: string | undefined;
+      ifRange: string | string[] | undefined;
+    }> = [];
+    const srv = createHttp((req, res) => {
+      seen.push({
+        remotePort: req.socket.remotePort,
+        connection: req.headers.connection,
+        acceptEncoding: req.headers["accept-encoding"],
+        range: req.headers.range,
+        ifRange: req.headers["if-range"],
+      });
+      if (seen.length === 1) {
+        req.on("close", () => res.destroy());
+        res.writeHead(200, {
+          "accept-ranges": "bytes",
+          etag,
+          "content-length": String(payload.length),
+          "cf-ray": "ray-fresh-1",
+          connection: "keep-alive",
+        });
+        res.write(payload.subarray(0, 10));
+        return;
+      }
+      if (seen.length === 2) {
+        req.on("close", () => res.destroy());
+        res.writeHead(206, {
+          "accept-ranges": "bytes",
+          etag,
+          "content-range": `bytes 10-${payload.length - 1}/${payload.length}`,
+          "content-length": String(payload.length - 10),
+          "cf-ray": "ray-fresh-2",
+          connection: "keep-alive",
+        });
+        res.write(payload.subarray(10, 22));
+        return;
+      }
+      res.writeHead(206, {
+        "accept-ranges": "bytes",
+        etag,
+        "content-range": `bytes 22-${payload.length - 1}/${payload.length}`,
+        "content-length": String(payload.length - 22),
+        "cf-ray": "ray-fresh-3",
+      });
+      res.end(payload.subarray(22));
+    });
+    srv.listen(0, "127.0.0.1");
+    await once(srv, "listening");
+    t.after(() => srv.close());
+    const port = (srv.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}`;
+    const prevErr = process.stderr.write;
+    let logs = "";
+    process.stderr.write = ((chunk: string | Uint8Array, encOrCb?: BufferEncoding | ((e?: Error | null) => void), cb?: (e?: Error | null) => void) => {
+      logs += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString(typeof encOrCb === "string" ? encOrCb : "utf8");
+      const done = typeof encOrCb === "function" ? encOrCb : cb;
+      if (done) done(null);
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      await restore(dir, sha, {
+        cacheDir: "",
+        idleMs: 60,
+        getTimeoutsMs: [5_000, 5_000, 5_000],
+        backoffMs: () => 1,
+        fetcher: (at: string, init?: RequestInit, opts?: Record<string, unknown>) =>
+          fetchHandoff(String(at).replace("https://app.still.fail", base), init, opts),
+      });
+    } finally {
+      process.stderr.write = prevErr;
+    }
+    assert.equal(seen.length, 3);
+    assert.ok(seen[0]!.remotePort && seen[1]!.remotePort && seen[2]!.remotePort);
+    assert.notEqual(seen[1]!.remotePort, seen[0]!.remotePort, "attempt 2 must open a new TCP socket");
+    assert.notEqual(seen[2]!.remotePort, seen[1]!.remotePort, "attempt 3 must open a new TCP socket");
+    assert.equal(seen[1]!.connection, "close");
+    assert.equal(seen[2]!.connection, "close");
+    assert.equal(seen[1]!.acceptEncoding, "identity");
+    assert.equal(seen[2]!.acceptEncoding, "identity");
+    assert.equal(seen[0]!.range, undefined);
+    assert.equal(seen[1]!.range, "bytes=10-");
+    assert.equal(seen[1]!.ifRange, etag);
+    assert.equal(seen[2]!.range, "bytes=22-");
+    assert.equal(seen[2]!.ifRange, etag);
+    assert.deepEqual(readFileSync(join(dir, name)), payload);
+    assert.match(logs, /phase=body status=200 bytes=10\/43 cf-ray=ray-fresh-1/);
+    assert.match(logs, /phase=body status=206 bytes=22\/43 cf-ray=ray-fresh-2/);
+  }
+
+  // (b) Fresh retry socket refuses 3xx redirects without following or retrying.
+  {
+    const dir = makeDir("fresh-redirect");
+    let hits = 0;
+    let followed = false;
+    const srv = createHttp((req, res) => {
+      if (req.url === "/elsewhere") {
+        followed = true;
+        res.writeHead(200).end(payload);
+        return;
+      }
+      hits++;
+      if (hits === 1) {
+        res.writeHead(503).end("retry");
+        return;
+      }
+      res.writeHead(302, { location: "/elsewhere" }).end();
+    });
+    srv.listen(0, "127.0.0.1");
+    await once(srv, "listening");
+    t.after(() => srv.close());
+    const port = (srv.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}`;
+    await assert.rejects(
+      () => restore(dir, sha, {
+        cacheDir: "",
+        getTimeoutsMs: [5_000, 5_000, 5_000],
+        backoffMs: () => 1,
+        fetcher: (at: string, init?: RequestInit, opts?: Record<string, unknown>) =>
+          fetchHandoff(String(at).replace("https://app.still.fail", base), init, opts),
+      }),
+      /HTTP 302: redirected to \/elsewhere/,
+    );
+    assert.equal(hits, 2);
+    assert.equal(followed, false);
+  }
+
+  // (c) Direct TLS retry (STILLFAIL_DIRECT_DNS) also opens a distinct socket with Connection: close and Accept-Encoding: identity.
+  {
+    const certDir = mkdtempSync(join(tmpdir(), "native-handoff-fresh-tls-"));
+    t.after(() => rmSync(certDir, { recursive: true, force: true }));
+    const key = join(certDir, "key.pem"), cert = join(certDir, "cert.pem");
+    const made = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert,
+      "-days", "1", "-subj", "/CN=app.still.fail", "-addext", "subjectAltName=DNS:app.still.fail"], { encoding: "utf8" });
+    assert.equal(made.status, 0, made.stderr);
+    const seen: Array<{ remotePort: number | undefined; connection: string | undefined; acceptEncoding: string | undefined }> = [];
+    const srv = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (req, res) => {
+      seen.push({
+        remotePort: req.socket.remotePort,
+        connection: req.headers.connection,
+        acceptEncoding: req.headers["accept-encoding"],
+      });
+      if (seen.length === 1) {
+        res.writeHead(503, { connection: "keep-alive" }).end("busy");
+        return;
+      }
+      res.writeHead(200, { "content-length": String(payload.length) }).end(payload);
+    });
+    srv.listen(0, "127.0.0.1");
+    await once(srv, "listening");
+    t.after(() => srv.close());
+    const port = (srv.address() as { port: number }).port;
+    const dns = createSocket("udp4");
+    dns.on("message", (msg, peer) => {
+      const header = Buffer.from(msg.subarray(0, 12));
+      header.writeUInt16BE(0x8180, 2); header.writeUInt16BE(1, 6); header.writeUInt16BE(0, 8); header.writeUInt16BE(0, 10);
+      const record = Buffer.from([0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 127, 0, 0, 1]);
+      dns.send(Buffer.concat([header, msg.subarray(12), record]), peer.port, peer.address);
+    });
+    dns.bind(0, "127.0.0.1");
+    await once(dns, "listening");
+    t.after(() => dns.close());
+    const certWorker = startCertWorker(cert);
+    t.after(() => certWorker.close());
+    const { out } = await certWorker.run(`
+      const r1 = await fetchHandoff("https://app.still.fail:${port}/releases/ci-natives/x", { redirect: "error" });
+      await r1.text();
+      const r2 = await fetchHandoff("https://app.still.fail:${port}/releases/ci-natives/x", { redirect: "error" }, { fresh: true });
+      const body = await r2.text();
+      console.log(JSON.stringify({ s1: r1.status, s2: r2.status, len: body.length }));
+    `, { STILLFAIL_DIRECT_DNS: `127.0.0.1:${dns.address().port}` });
+    assert.deepEqual(out, { s1: 503, s2: 200, len: payload.length });
+    assert.equal(seen.length, 2);
+    assert.ok(seen[0]!.remotePort && seen[1]!.remotePort);
+    assert.notEqual(seen[1]!.remotePort, seen[0]!.remotePort, "direct retry must open a fresh TLS socket");
+    assert.equal(seen[1]!.connection, "close");
+    assert.equal(seen[1]!.acceptEncoding, "identity");
+  }
+
+  // (d) Proxy env falls back to fetch() even when fresh is true, keeping redirect: "error".
+  {
+    const prevFetch = globalThis.fetch;
+    const prevProxy = process.env.HTTP_PROXY;
+    const seen: Array<{ url: string; redirect: string | undefined }> = [];
+    process.env.HTTP_PROXY = "http://proxy.invalid:3128";
+    globalThis.fetch = (async (at: string | URL, init?: RequestInit) => {
+      seen.push({ url: String(at), redirect: init?.redirect });
+      return new Response("via-proxy", { status: 200 });
+    }) as typeof fetch;
+    try {
+      const res = await fetchHandoff("http://example.invalid/asset", {}, { fresh: true });
+      assert.equal(await res.text(), "via-proxy");
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevProxy === undefined) delete process.env.HTTP_PROXY;
+      else process.env.HTTP_PROXY = prevProxy;
+    }
+    assert.deepEqual(seen, [{ url: "http://example.invalid/asset", redirect: "error" }]);
+  }
 });

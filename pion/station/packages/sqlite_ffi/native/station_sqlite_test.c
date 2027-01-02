@@ -173,6 +173,9 @@ struct sqlite3 {
     int cache_writes;
     int write_status;
     int errcode;
+    int ext_errcode;
+    int main_txn_state;
+    int temp_txn_state;
     int64_t cached; // bytes its page cache keeps (`sqlite3_db_release_memory` frees them)
     int released;
     int schema_grown; // bytes its schema holds past 2 KiB
@@ -669,6 +672,13 @@ int sqlite3_errcode(sqlite3 *db) {
     return db != NULL ? db->errcode : 0;
 }
 
+int sqlite3_extended_errcode(sqlite3 *db) {
+    if (db == NULL) {
+        return 0;
+    }
+    return db->ext_errcode != 0 ? db->ext_errcode : db->errcode;
+}
+
 const char *sqlite3_errmsg(sqlite3 *db) {
     return db != NULL ? "mock errmsg" : "out of memory";
 }
@@ -687,6 +697,19 @@ int64_t sqlite3_total_changes64(sqlite3 *db) {
 
 int sqlite3_get_autocommit(sqlite3 *db) {
     return db != NULL ? db->autocommit : 1;
+}
+
+int sqlite3_txn_state(sqlite3 *db, const char *zSchema) {
+    if (db == NULL) {
+        return -1;
+    }
+    if (zSchema != NULL && strcmp(zSchema, "temp") == 0) {
+        return db->temp_txn_state;
+    }
+    if (zSchema == NULL || strcmp(zSchema, "main") == 0) {
+        return db->main_txn_state;
+    }
+    return 0;
 }
 
 static int g_threadsafe = 1;
@@ -1842,7 +1865,7 @@ static void *stq_derived_stress_worker(void *arg) {
             handles[n++] = h;
             job->ok_count++;
         } else {
-            REQUIRE(h == -7);
+            REQUIRE(h == -(int64_t)STQ_ERR_DERIVED_POOL_LIMIT);
             job->nomem_count++;
         }
     }
@@ -1866,6 +1889,13 @@ static void test_derived_slot_budget(void) {
     REQUIRE(STQ_RESERVED_PRIMARY_DBS == 64u);
     REQUIRE(STQ_MAX_DERIVED_DBS == 64u);
     REQUIRE(STQ_OPEN_DERIVED == 0x40000000);
+    REQUIRE(STQ_ERR_DERIVED_POOL_LIMIT == 1007);
+    {
+        int64_t dlen = 0;
+        void *dstr = stq_errstr(STQ_ERR_DERIVED_POOL_LIMIT, &dlen);
+        REQUIRE(dstr != NULL && dlen == 18 && memcmp(dstr, "derived_pool_limit", 18) == 0);
+        stq_free(dstr);
+    }
     REQUIRE(stq_table_use(0) == 0);
     REQUIRE(stq_table_use(4) == 0);
     REQUIRE(stq_table_use(6) == -1);
@@ -1892,7 +1922,7 @@ static void test_derived_slot_budget(void) {
         REQUIRE(stq_table_use(4) == (int64_t)STQ_MAX_DERIVED_DBS);
         REQUIRE(stq_table_use(5) == (int64_t)STQ_MAX_DERIVED_DBS);
         int64_t calls_before = __atomic_load_n(&g_mock_open_calls, __ATOMIC_RELAXED);
-        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -7);
+        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -(int64_t)STQ_ERR_DERIVED_POOL_LIMIT);
         REQUIRE(__atomic_load_n(&g_mock_open_calls, __ATOMIC_RELAXED) == calls_before);
 
         int64_t primary = stq_open(":memory:", 6, 0);
@@ -1904,7 +1934,7 @@ static void test_derived_slot_budget(void) {
         int64_t handed = stq_let_go(derived[0]);
         REQUIRE(handed > 0);
         REQUIRE(stq_table_use(4) == (int64_t)STQ_MAX_DERIVED_DBS);
-        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -7);
+        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -(int64_t)STQ_ERR_DERIVED_POOL_LIMIT);
         stq_takeover_job_t tjob = { handed, -1, -1, -1 };
         pthread_t tth;
         REQUIRE(pthread_create(&tth, NULL, stq_derived_takeover_worker, &tjob) == 0);
@@ -1930,7 +1960,7 @@ static void test_derived_slot_budget(void) {
             REQUIRE(primaries[i] > 0);
         }
         int64_t calls_before = __atomic_load_n(&g_mock_open_calls, __ATOMIC_RELAXED);
-        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -7);
+        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -(int64_t)STQ_ERR_DERIVED_POOL_LIMIT);
         REQUIRE(__atomic_load_n(&g_mock_open_calls, __ATOMIC_RELAXED) == calls_before);
 
         for (uint32_t i = soft_limit; i < STQ_MAX_DBS; i++) {
@@ -1940,7 +1970,7 @@ static void test_derived_slot_budget(void) {
         REQUIRE(stq_table_use(0) == (int64_t)STQ_MAX_DBS);
         REQUIRE(stq_open(":memory:", 6, 0) == -7);
         REQUIRE(stq_close(primaries[STQ_MAX_DBS - 1]) == 0);
-        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -7);
+        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -(int64_t)STQ_ERR_DERIVED_POOL_LIMIT);
         for (uint32_t i = soft_limit - 1; i < STQ_MAX_DBS - 1; i++) {
             REQUIRE(stq_close(primaries[i]) == 0);
         }
@@ -1993,7 +2023,7 @@ static void test_derived_slot_budget(void) {
         REQUIRE(stq_table_use(4) == (int64_t)STQ_MAX_DERIVED_DBS);
         REQUIRE(stq_table_use(5) == (int64_t)STQ_MAX_DERIVED_DBS);
         int64_t calls_before = __atomic_load_n(&g_mock_open_calls, __ATOMIC_RELAXED);
-        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -7);
+        REQUIRE(stq_open(":memory:", 6 | STQ_OPEN_DERIVED, 0) == -(int64_t)STQ_ERR_DERIVED_POOL_LIMIT);
         REQUIRE(__atomic_load_n(&g_mock_open_calls, __ATOMIC_RELAXED) == calls_before);
 
         pthread_mutex_lock(&g_derived_pause_mu);
@@ -2085,7 +2115,7 @@ static void test_derived_slot_budget(void) {
         g_derived_pause_path = NULL;
         pthread_mutex_unlock(&g_derived_pause_mu);
 
-        REQUIRE(rj.handle == -7);
+        REQUIRE(rj.handle == -(int64_t)STQ_ERR_DERIVED_POOL_LIMIT);
         REQUIRE(__atomic_load_n(&g_mock_close_calls, __ATOMIC_RELAXED) == closes_before + 1);
         REQUIRE(stq_table_use(4) == 0);
         REQUIRE(stq_table_use(0) == (int64_t)soft_limit);
@@ -3838,6 +3868,59 @@ int main(void) {
         no_ckpt_at_close = -1;
         REQUIRE(stq_close(h2) == 0);
         REQUIRE(no_ckpt_at_close == 1);
+    }
+
+    // stq_extended_errcode returns extended errcode for live handles, falls back to errcode, and returns 0 for invalid/closed handles.
+    {
+        REQUIRE(stq_extended_errcode(0) == 0);
+        REQUIRE(stq_extended_errcode(-1) == 0);
+        REQUIRE(stq_extended_errcode(999999) == 0);
+        int64_t eh = stq_open(":memory:", 6, 0);
+        REQUIRE(eh > 0);
+        sqlite3 *ec = g_last_opened;
+        REQUIRE(ec != NULL);
+        REQUIRE(stq_extended_errcode(eh) == 0);
+        ec->errcode = 5;
+        ec->ext_errcode = 0;
+        REQUIRE(stq_extended_errcode(eh) == 5);
+        ec->ext_errcode = 517;
+        REQUIRE(stq_extended_errcode(eh) == 517);
+        REQUIRE(stq_close(eh) == 0);
+        REQUIRE(stq_extended_errcode(eh) == 0);
+        int64_t eh2 = stq_open(":memory:", 6, 0);
+        REQUIRE(eh2 > 0);
+        g_last_opened->ext_errcode = 261;
+        REQUIRE(stq_extended_errcode(eh) == 0);
+        REQUIRE(stq_extended_errcode(eh2) == 261);
+        REQUIRE(stq_close(eh2) == 0);
+    }
+
+    // stq_main_write_txn checks sqlite3_txn_state(db, "main") == SQLITE_TXN_WRITE (2), ignoring temp writes.
+    {
+        REQUIRE(stq_main_write_txn(0) == 0);
+        REQUIRE(stq_main_write_txn(-1) == 0);
+        REQUIRE(stq_main_write_txn(999999) == 0);
+        int64_t th = stq_open(":memory:", 6, 0);
+        REQUIRE(th > 0);
+        sqlite3 *tc = g_last_opened;
+        REQUIRE(tc != NULL);
+        tc->main_txn_state = 0;
+        tc->temp_txn_state = 0;
+        REQUIRE(stq_main_write_txn(th) == 0);
+        tc->main_txn_state = 1; // SQLITE_TXN_READ
+        tc->temp_txn_state = 2; // SQLITE_TXN_WRITE on temp only
+        REQUIRE(stq_main_write_txn(th) == 0);
+        tc->main_txn_state = 2; // SQLITE_TXN_WRITE on main
+        tc->temp_txn_state = 0;
+        REQUIRE(stq_main_write_txn(th) == 1);
+        REQUIRE(stq_close(th) == 0);
+        REQUIRE(stq_main_write_txn(th) == 0);
+        int64_t th2 = stq_open(":memory:", 6, 0);
+        REQUIRE(th2 > 0);
+        g_last_opened->main_txn_state = 2;
+        REQUIRE(stq_main_write_txn(th) == 0);
+        REQUIRE(stq_main_write_txn(th2) == 1);
+        REQUIRE(stq_close(th2) == 0);
     }
 
     test_derived_slot_budget();

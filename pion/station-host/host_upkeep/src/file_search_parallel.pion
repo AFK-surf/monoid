@@ -7,29 +7,7 @@ import "host_runtime"
 import "host_shim"
 import "station_sys"
 
-/// Outcome of a single Spotlight (`mdfind`) query.
-/// `left` is true whenever results may be truncated (normal `lim` stop, error, or timeout), keeping `more: true`.
-/// `cut` is true only on abnormal truncation (spawn/read error, non-zero exit, or timeout), never on normal `hit_limit`.
-struct SpotOutcome {
-  pub paths : ImmArray[String]
-  pub left : Bool
-  pub cut : Bool
-  pub timed_out : Bool
-}
-
-fn spot_outcome_empty() -> SpotOutcome {
-  SpotOutcome::{ paths: ImmArray::from_array([]), left: false, cut: false, timed_out: false }
-}
-
-fn spot_outcome_from_nul_stream(res : NulStreamResult) -> SpotOutcome {
-  SpotOutcome::{
-    paths: ImmArray::from_array(res.paths),
-    left: res.incomplete,
-    cut: res.incomplete && !res.hit_limit,
-    timed_out: res.timed_out,
-  }
-}
-
+/// Outcome of a single Spotlight (`mdfind`) query is defined in `file_search_spot_opt.pion`.
 /// Still-Send Spotlight request passed to a test mock channel when verifying concurrent `mdfind` calls.
 struct SpotAsk {
   pub query : String
@@ -113,9 +91,14 @@ struct FileSearchPreflight {
   pub spot_end_us : Int64
   pub spot_deadline_hit : Bool
   pub spot_timed_out : Bool
+  pub spot_branches : SpotBranchStats
   pub used_spot : Bool
   pub sidecar_used : Bool
+  pub sidecar_source_incomplete : Bool
   pub sidecar_fallback : String
+  pub cap_start : Bool
+  pub cap_gen_start : Int
+  pub live_override : Bool
 }
 
 fn file_search_run_spot_one(
@@ -146,27 +129,6 @@ fn file_search_run_spot_one(
   }
 }
 
-fn file_search_run_helper(
-  h : FileSearchHelper,
-  guarded : Array[String],
-  protect : Array[String],
-  hq : String,
-  combined_cancelled : () -> Bool,
-  time_ok : () -> Bool,
-  ask_ms : () -> Int,
-) -> (Array[String], Bool) {
-  let out : Array[String] = []
-  if !time_ok() { return (out, true) }
-  let via_helper = (h.granted)(guarded, ask_ms())
-  let mut hit_deadline = false
-  for top in via_helper {
-    if combined_cancelled() { break }
-    if !time_ok() { hit_deadline = true; break }
-    for p in (h.search)(top, hq, 100, protect, ask_ms()) { out.push(p) }
-  }
-  (out, hit_deadline)
-}
-
 fn file_search_spawn_spot_only(
   w : World,
   runner : SpotRunner,
@@ -177,63 +139,50 @@ fn file_search_spawn_spot_only(
   said_q : Option[String],
   writer_said_q : Option[String],
   eff_tok : host_runtime::CancelToken,
-) -> (Array[String], Bool, Bool, Bool) {
+) -> (Array[String], Bool, Bool, Bool, SpotBranchStats) {
   let raw_paths : Array[String] = []
-  let mut left = false
-  let mut cut = false
-  let mut timed_out = false
+  let flags = [false, false, false]
+  let mut name_ms = 0L
+  let mut said_ms = 0L
+  let mut apps_ms = 0L
+  let mut open_ms = 0L
+  let mut name_to = false
+  let mut said_to = false
+  let mut apps_to = false
+  let mut open_to = false
   if writer {
-    let ch_said : Channel[SpotOutcome] = Channel::new(1)
-    let ch_apps : Channel[SpotOutcome] = Channel::new(1)
+    let ch_said : Channel[(SpotOutcome, Int64)] = Channel::new(1)
+    let ch_apps : Channel[(SpotOutcome, Int64)] = Channel::new(1)
     let has_said = writer_said_q.is_some()
-    let mut name_res = spot_outcome_empty()
+    let mut name_pair = (spot_outcome_empty(), 0L)
     scope(w, fn(s : Scope) -> Unit {
       match writer_said_q {
         Some(sq) => {
           let dirs = ImmArray::from_array([home])
-          spawn(s, fn() -> Unit {
-            let _ = ch_said.send(file_search_run_spot_one(runner, sq, dirs, 100, eff_tok))
-          })
+          spawn(s, fn() -> Unit { let _ = ch_said.send(spot_timed_one(runner, sq, dirs, 100, eff_tok)) })
         }
         None => ()
       }
-      spawn(s, fn() -> Unit {
-        let _ = ch_apps.send(file_search_run_spot_one(runner, name_q, FILE_SEARCH_APPS, 50, eff_tok))
-      })
-      name_res = file_search_run_spot_one(runner, name_q, ImmArray::from_array([home]), 1000, eff_tok)
+      spawn(s, fn() -> Unit { let _ = ch_apps.send(spot_timed_one(runner, name_q, FILE_SEARCH_APPS, 50, eff_tok)) })
+      name_pair = spot_timed_one(runner, name_q, ImmArray::from_array([home]), 1000, eff_tok)
     })
-    if name_res.left { left = true }
-    if name_res.cut { cut = true }
-    if name_res.timed_out { timed_out = true }
-    for p in name_res.paths { raw_paths.push(p) }
+    name_ms = name_pair.1; name_to = name_pair.0.timed_out
+    spot_take(name_pair.0, raw_paths, flags)
     if has_said {
-      match ch_said.recv() {
-        Some(out) => {
-          if out.left { left = true }
-          if out.cut { cut = true }
-          if out.timed_out { timed_out = true }
-          for p in out.paths { raw_paths.push(p) }
-        }
-        None => ()
-      }
+      if let Some((out, ms)) = ch_said.recv() { said_ms = ms; said_to = out.timed_out; spot_take(out, raw_paths, flags) }
     }
-    match ch_apps.recv() {
-      Some(out) => {
-        if out.left { left = true }
-        if out.cut { cut = true }
-        if out.timed_out { timed_out = true }
-        for p in out.paths { raw_paths.push(p) }
-      }
-      None => ()
-    }
+    if let Some((out, ms)) = ch_apps.recv() { apps_ms = ms; apps_to = out.timed_out; spot_take(out, raw_paths, flags) }
   } else if open_pinned.length() > 0 {
-    let out = file_search_run_spot_one(runner, said_q.unwrap_or(name_q), open_pinned, 1000, eff_tok)
-    if out.left { left = true }
-    if out.cut { cut = true }
-    if out.timed_out { timed_out = true }
-    for p in out.paths { raw_paths.push(p) }
+    let (out, ms) = spot_timed_one(runner, said_q.unwrap_or(name_q), open_pinned, 1000, eff_tok)
+    open_ms = ms; open_to = out.timed_out
+    spot_take(out, raw_paths, flags)
   }
-  (raw_paths, left, cut, timed_out)
+  let br = SpotBranchStats::{
+    recorded: true, name_ms, said_ms, apps_ms, open_ms, helper_access_ms: 0L, helper_search_ms: 0L,
+    name_timed_out: name_to, said_timed_out: said_to, apps_timed_out: apps_to, open_timed_out: open_to,
+    helper_timed_out: false, helper_failed: false,
+  }
+  (raw_paths, flags[0], flags[1], flags[2], br)
 }
 
 fn file_search_run_spot_runner(
@@ -250,11 +199,13 @@ fn file_search_run_spot_runner(
   time_ok : () -> Bool,
   in_time : () -> Bool,
   ask_ms : () -> Int,
-) -> (Array[String], Bool, Bool, Bool) {
+) -> (Array[String], Bool, Bool, Bool, SpotBranchStats) {
   let raw_paths : Array[String] = []
-  let mut left = false
-  let mut cut = false
-  let mut timed_out = false
+  let flags = [false, false, false]
+  let mut name_ms = 0L; let mut said_ms = 0L; let mut apps_ms = 0L; let mut open_ms = 0L
+  let mut name_to = false; let mut said_to = false; let mut apps_to = false; let mut open_to = false
+  let mut h_paths : Array[String] = []
+  let mut h_left = false; let mut h_acc_ms = 0L; let mut h_srch_ms = 0L; let mut h_to = false; let mut h_fail = false
   let guarded : Array[String] = []
   let open_pinned : Array[String] = []
   if writer {
@@ -270,14 +221,12 @@ fn file_search_run_spot_runner(
   let hq = said_q.unwrap_or(name_q)
   match world {
     Some(w) if in_time() => {
-      // Run mdfind branches in parallel on Send-safe workers and helper serially on this thread in the same scope.
-      let ch_name : Channel[SpotOutcome] = Channel::new(1)
-      let ch_said : Channel[SpotOutcome] = Channel::new(1)
-      let ch_apps : Channel[SpotOutcome] = Channel::new(1)
-      let ch_open : Channel[SpotOutcome] = Channel::new(1)
-      let mut helper_paths : Array[String] = []
-      let mut helper_left = false
-      let mut direct_name : Option[SpotOutcome] = None
+      // Run mdfind branches in parallel on Send-safe workers and helper on this thread in the same scope.
+      let ch_name : Channel[(SpotOutcome, Int64)] = Channel::new(1)
+      let ch_said : Channel[(SpotOutcome, Int64)] = Channel::new(1)
+      let ch_apps : Channel[(SpotOutcome, Int64)] = Channel::new(1)
+      let ch_open : Channel[(SpotOutcome, Int64)] = Channel::new(1)
+      let mut direct_name : Option[(SpotOutcome, Int64)] = None
       let has_said = writer_said_q.is_some()
       let has_helper = helper.is_some()
       let has_open = !writer && open_pinned.length() > 0
@@ -285,181 +234,98 @@ fn file_search_run_spot_runner(
         if writer {
           if has_helper {
             let dirs_n = ImmArray::from_array([home])
-            spawn(s, fn() -> Unit {
-              let _ = ch_name.send(file_search_run_spot_one(runner, name_q, dirs_n, 1000, eff_tok))
-            })
+            spawn(s, fn() -> Unit { let _ = ch_name.send(spot_timed_one(runner, name_q, dirs_n, 1000, eff_tok)) })
           }
           match writer_said_q {
             Some(sq) => {
               let dirs_s = ImmArray::from_array([home])
-              spawn(s, fn() -> Unit {
-                let _ = ch_said.send(file_search_run_spot_one(runner, sq, dirs_s, 100, eff_tok))
-              })
+              spawn(s, fn() -> Unit { let _ = ch_said.send(spot_timed_one(runner, sq, dirs_s, 100, eff_tok)) })
             }
             None => ()
           }
-          spawn(s, fn() -> Unit {
-            let _ = ch_apps.send(file_search_run_spot_one(runner, name_q, FILE_SEARCH_APPS, 50, eff_tok))
-          })
-          match helper {
-            Some(h) => {
-              let (hp, hl) = file_search_run_helper(h, guarded, protect, hq, combined_cancelled, time_ok, ask_ms)
-              helper_paths = hp
-              helper_left = hl
-            }
-            None => {
-              direct_name = Some(file_search_run_spot_one(runner, name_q, ImmArray::from_array([home]), 1000, eff_tok))
-            }
+          spawn(s, fn() -> Unit { let _ = ch_apps.send(spot_timed_one(runner, name_q, FILE_SEARCH_APPS, 50, eff_tok)) })
+          if !has_helper {
+            direct_name = Some(spot_timed_one(runner, name_q, ImmArray::from_array([home]), 1000, eff_tok))
           }
         } else if has_open {
           let open_imm = ImmArray::from_array(open_pinned)
-          spawn(s, fn() -> Unit {
-            let _ = ch_open.send(file_search_run_spot_one(runner, hq, open_imm, 1000, eff_tok))
-          })
-          match helper {
-            Some(h) => {
-              let (hp, hl) = file_search_run_helper(h, guarded, protect, hq, combined_cancelled, time_ok, ask_ms)
-              helper_paths = hp
-              helper_left = hl
-            }
-            None => ()
-          }
-        } else {
-          match helper {
-            Some(h) => {
-              let (hp, hl) = file_search_run_helper(h, guarded, protect, hq, combined_cancelled, time_ok, ask_ms)
-              helper_paths = hp
-              helper_left = hl
-            }
-            None => ()
-          }
+          spawn(s, fn() -> Unit { let _ = ch_open.send(spot_timed_one(runner, hq, open_imm, 1000, eff_tok)) })
+        }
+        if let Some(h) = helper {
+          let (hp, hl, ham, hsm, hto, hf) = file_search_run_helper(h, guarded, protect, hq, eff_tok, combined_cancelled, time_ok, ask_ms)
+          h_paths = hp; h_left = hl; h_acc_ms = ham; h_srch_ms = hsm; h_to = hto; h_fail = hf
         }
       })
       // Merge strictly in deterministic order: name_home -> said_home -> apps -> helper (or open_pinned -> helper).
       if writer {
-        let name_res = match direct_name {
-          Some(r) => r
-          None => ch_name.recv().unwrap_or(spot_outcome_empty())
-        }
-        if name_res.left { left = true }
-        if name_res.cut { cut = true }
-        if name_res.timed_out { timed_out = true }
-        for p in name_res.paths { raw_paths.push(p) }
+        let (nr, nm) = match direct_name { Some(p) => p; None => ch_name.recv().unwrap_or((spot_outcome_empty(), 0L)) }
+        name_ms = nm; name_to = nr.timed_out; spot_take(nr, raw_paths, flags)
         if has_said {
-          match ch_said.recv() {
-            Some(out) => {
-              if out.left { left = true }
-              if out.cut { cut = true }
-              if out.timed_out { timed_out = true }
-              for p in out.paths { raw_paths.push(p) }
-            }
-            None => ()
-          }
+          if let Some((out, ms)) = ch_said.recv() { said_ms = ms; said_to = out.timed_out; spot_take(out, raw_paths, flags) }
         }
-        match ch_apps.recv() {
-          Some(out) => {
-            if out.left { left = true }
-            if out.cut { cut = true }
-            if out.timed_out { timed_out = true }
-            for p in out.paths { raw_paths.push(p) }
-          }
-          None => ()
-        }
+        if let Some((out, ms)) = ch_apps.recv() { apps_ms = ms; apps_to = out.timed_out; spot_take(out, raw_paths, flags) }
       } else if has_open {
-        match ch_open.recv() {
-          Some(out) => {
-            if out.left { left = true }
-            if out.cut { cut = true }
-            if out.timed_out { timed_out = true }
-            for p in out.paths { raw_paths.push(p) }
-          }
-          None => ()
-        }
+        if let Some((out, ms)) = ch_open.recv() { open_ms = ms; open_to = out.timed_out; spot_take(out, raw_paths, flags) }
       }
-      if helper_left { left = true; cut = true }
-      for p in helper_paths { raw_paths.push(p) }
+      if h_left { flags[0] = true; flags[1] = true }
+      for p in h_paths { raw_paths.push(p) }
     }
-    Some(_) => { left = true; cut = true; timed_out = true }
+    Some(_) => { flags[0] = true; flags[1] = true; flags[2] = true }
     None => {
       let via_helper = match helper {
-        Some(h) => if in_time() {
-          (h.granted)(guarded, ask_ms())
-        } else {
-          left = true
-          cut = true
-          []
+        Some(h) if guarded.length() == 0 => []
+        Some(h) if in_time() => {
+          let ta = clock_monotonic_us()
+          let ar = (h.granted)(guarded, ask_ms(), eff_tok)
+          h_acc_ms = spot_elapsed_ms(ta)
+          if ar.timed_out { h_to = true; flags[0] = true; flags[1] = true }
+          if ar.failed { h_fail = true; flags[0] = true; flags[1] = true }
+          ar.dirs
         }
+        Some(_) => { flags[0] = true; flags[1] = true; [] }
         None => []
       }
       if writer {
         if in_time() {
-          let out = file_search_run_spot_one(runner, name_q, ImmArray::from_array([home]), 1000, eff_tok)
-          if out.left { left = true }
-          if out.cut { cut = true }
-          if out.timed_out { timed_out = true }
-          for p in out.paths { raw_paths.push(p) }
-        } else {
-          left = true
-          cut = true
-          timed_out = true
-        }
-        match writer_said_q {
-          Some(sq) => if in_time() {
-            let out = file_search_run_spot_one(runner, sq, ImmArray::from_array([home]), 100, eff_tok)
-            if out.left { left = true }
-            if out.cut { cut = true }
-            if out.timed_out { timed_out = true }
-            for p in out.paths { raw_paths.push(p) }
-          } else {
-            left = true
-            cut = true
-            timed_out = true
-          }
-          None => ()
+          let (out, ms) = spot_timed_one(runner, name_q, ImmArray::from_array([home]), 1000, eff_tok)
+          name_ms = ms; name_to = out.timed_out; spot_take(out, raw_paths, flags)
+        } else { flags[0] = true; flags[1] = true }
+        if let Some(sq) = writer_said_q {
+          if in_time() {
+            let (out, ms) = spot_timed_one(runner, sq, ImmArray::from_array([home]), 100, eff_tok)
+            said_ms = ms; said_to = out.timed_out; spot_take(out, raw_paths, flags)
+          } else { flags[0] = true; flags[1] = true }
         }
         if in_time() {
-          let out = file_search_run_spot_one(runner, name_q, FILE_SEARCH_APPS, 50, eff_tok)
-          if out.left { left = true }
-          if out.cut { cut = true }
-          if out.timed_out { timed_out = true }
-          for p in out.paths { raw_paths.push(p) }
-        } else {
-          left = true
-          cut = true
-          timed_out = true
-        }
+          let (out, ms) = spot_timed_one(runner, name_q, FILE_SEARCH_APPS, 50, eff_tok)
+          apps_ms = ms; apps_to = out.timed_out; spot_take(out, raw_paths, flags)
+        } else { flags[0] = true; flags[1] = true }
       } else if open_pinned.length() > 0 {
         if in_time() {
-          let out = file_search_run_spot_one(runner, hq, ImmArray::from_array(open_pinned), 1000, eff_tok)
-          if out.left { left = true }
-          if out.cut { cut = true }
-          if out.timed_out { timed_out = true }
-          for p in out.paths { raw_paths.push(p) }
-        } else {
-          left = true
-          cut = true
-          timed_out = true
-        }
+          let (out, ms) = spot_timed_one(runner, hq, ImmArray::from_array(open_pinned), 1000, eff_tok)
+          open_ms = ms; open_to = out.timed_out; spot_take(out, raw_paths, flags)
+        } else { flags[0] = true; flags[1] = true }
       }
-      match helper {
-        Some(h) => {
-          for top in via_helper {
-            if !combined_cancelled() {
-              if in_time() {
-                for p in (h.search)(top, hq, 100, protect, ask_ms()) { raw_paths.push(p) }
-              } else {
-                left = true
-                cut = true
-                break
-              }
-            }
-          }
+      if let Some(h) = helper {
+        if !combined_cancelled() && via_helper.length() > 0 {
+          if in_time() {
+            let ts = clock_monotonic_us()
+            let sr = (h.search_many)(via_helper, hq, 100, protect, ask_ms(), eff_tok)
+            h_srch_ms = spot_elapsed_ms(ts)
+            if sr.timed_out { h_to = true; flags[0] = true; flags[1] = true }
+            if sr.failed { h_fail = true; flags[0] = true; flags[1] = true }
+            for p in sr.paths { raw_paths.push(p) }
+          } else { flags[0] = true; flags[1] = true }
         }
-        None => ()
       }
     }
   }
-  (raw_paths, left, cut, timed_out)
+  let br = SpotBranchStats::{
+    recorded: true, name_ms, said_ms, apps_ms, open_ms, helper_access_ms: h_acc_ms, helper_search_ms: h_srch_ms,
+    name_timed_out: name_to, said_timed_out: said_to, apps_timed_out: apps_to, open_timed_out: open_to,
+    helper_timed_out: h_to, helper_failed: h_fail,
+  }
+  (raw_paths, flags[0], flags[1], flags[2], br)
 }
 
 fn file_search_preflight_with(
@@ -504,7 +370,7 @@ fn file_search_preflight_with(
       raw_paths: ImmArray::from_array([]), left: false, cut: false, read_err: false,
       darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
       visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
-      spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us, spot_deadline_hit: t_end >= deadline, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_fallback: "",
+      spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us, spot_deadline_hit: t_end >= deadline, spot_timed_out: false, spot_branches: SpotBranchStats::empty(), used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: false,
     }
   }
   let cfg_text = match host_native::station_text(w, data + "/config.json") { Ok(t) => Some(t); Err(_) => None }
@@ -536,7 +402,7 @@ fn file_search_preflight_with(
       raw_paths: ImmArray::from_array([]), left: false, cut: hit_deadline, read_err: false,
       darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
       visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
-      spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us, spot_deadline_hit: hit_deadline, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_fallback: "",
+      spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us, spot_deadline_hit: hit_deadline, spot_timed_out: false, spot_branches: SpotBranchStats::empty(), used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: false,
     }
   }
   let done_cached = fn(cached : Option[String], cached_incomplete : Bool) -> FileSearchPreflight {
@@ -550,7 +416,7 @@ fn file_search_preflight_with(
       raw_paths: ImmArray::from_array([]), left: cached_incomplete, cut: cached_incomplete, read_err: false,
       darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
       visited: 0, max_depth: 0, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
-      spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us, spot_deadline_hit: cached_incomplete, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_fallback: "",
+      spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms: 0L, spot_end_us: end_us, spot_deadline_hit: cached_incomplete, spot_timed_out: false, spot_branches: SpotBranchStats::empty(), used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: false,
     }
   }
   if home == "" && pinned.length() == 0 {
@@ -559,7 +425,10 @@ fn file_search_preflight_with(
   }
   let req_seq = state.next_found_seq()
   let t_now = now_fn()
-  let (kept_opt, guessed, cache_hit) = file_search_lookup_cache(state, key, t_now, asker, protect, norm_protect, req_seq=req_seq)
+  let live_override = file_sidecar_live_ready.is_some()
+  let (cap_start, cap_gen_start) = if live_override { (false, 0) } else { GLOBAL_FILE_SIDECAR_LIVE.cap_snapshot() }
+  let sw_gen_start = if live_override { 0 } else { GLOBAL_FILE_SIDECAR_LIVE.switch_gen() }
+  let (kept_opt, guessed, cache_hit) = file_search_lookup_cache(state, key, t_now, asker, protect, norm_protect, req_seq=req_seq, watch_capped=cap_start, cap_gen=cap_gen_start, sw_gen=sw_gen_start)
   if cache_hit {
     let _ = helper_gate.send(None)
     let (cached_text, cached_incomplete) = match kept_opt {
@@ -608,7 +477,9 @@ fn file_search_preflight_with(
   let mut walk_read_err = false
   let mut spot_only_ms = 0L
   let mut spot_timed_out = false
+  let mut spot_branches = SpotBranchStats::empty()
   let mut sidecar_used = false
+  let mut sidecar_source_incomplete = false
   let mut sidecar_fallback = ""
   let eff_spot_deps = file_search_effective_spot_deps(spot_deps, raw_home_env)
   let mode = file_search_resolve_spot_mode(
@@ -655,10 +526,11 @@ fn file_search_preflight_with(
       None => SpotRunner::Native(w, deadline)
     }
     let st0 = clock_monotonic_us()
-    let (sp, sl, sc, sto) = file_search_spawn_spot_only(w, runner, writer, home, ImmArray::from_array(open_pinned), name_q, said_q, writer_said_q, eff_tok)
+    let (sp, sl, sc, sto, sbr) = file_search_spawn_spot_only(w, runner, writer, home, ImmArray::from_array(open_pinned), name_q, said_q, writer_said_q, eff_tok)
     let sms = (clock_monotonic_us() - st0) / 1000L
     spot_only_ms = if sms < 0L { 0L } else { sms }
     spot_timed_out = sto
+    spot_branches = sbr
     if sl { left = true }
     if sc { cut = true }
     for p in sp { raw_paths.push(p) }
@@ -672,41 +544,55 @@ fn file_search_preflight_with(
     let sidecar_res = if !mode.darwin_spot_fallback && (eff_sidecar_db != "" || station_sys::os_name() == "linux") {
       file_search_try_sidecar(
         eff_sidecar_db, home, pinned, words, limit, writer, listable, walk_left, now_fn, eff_tok,
-        live_ready_override=file_sidecar_live_ready,
+        live_ready_override=file_sidecar_live_ready, protect~,
       )
     } else {
       FileSidecarTry::FellBack("")
     }
     match sidecar_res {
-      FileSidecarTry::Used(sp, sl, sc) => {
+      FileSidecarTry::Used(sp, sl, sc, s_inc) => {
         searched = true
         sidecar_used = true
+        sidecar_source_incomplete = s_inc
         left = sl
         if sc { cut = true }
+        for p in sp { raw_paths.push(p) }
+      }
+      FileSidecarTry::UsedWalked(sp, sl, sc, s_inc, walked) => {
+        searched = true; sidecar_used = true; sidecar_source_incomplete = s_inc; left = sl; if sc { cut = true }
+        visited = walked.visited; max_depth = walked.max_depth; read_bytes = walked.read_bytes
+        hit_visit_cap = walked.hit_visit_cap; content_skipped = walked.content_skipped
         for p in sp { raw_paths.push(p) }
       }
       FileSidecarTry::FellBack(reason) => {
         sidecar_fallback = reason
         let listable_verified = file_search_make_listable_verified(home, protect, norm_protect, pinned, personal_on, writer)
-        let walked = file_search_walk_fallback(
-          home, protect, pinned, words, limit, writer, listable, walk_left, now_fn, eff_tok,
-          mode, Some(eff_spot_deps), world=Some(w), listable_verified=Some(listable_verified),
-        )
-        left = walked.left
-        cut = walked.cut
-        walk_read_err = walked.read_err
-        visited = walked.visited
-        max_depth = walked.max_depth
-        read_bytes = walked.read_bytes
-        searched = walked.searched
-        hit_visit_cap = walked.hit_visit_cap
-        content_skipped = walked.content_skipped
-        for p in walked.paths { raw_paths.push(p) }
-        for h in walked.hits { verified_hits.push(h) }
+        let d_try = if mode.darwin_spot_fallback {
+          file_search_try_darwin_sidecar(w, home, protect, words, limit, writer, listable_verified, walk_left, now_fn, eff_tok, mode, Some(eff_spot_deps))
+        } else { FileSidecarDarwinTry::Skip }
+        match d_try {
+          FileSidecarDarwinTry::Hit(sp, sh, sl, sc, s_inc) => {
+            searched = true; sidecar_used = true; sidecar_source_incomplete = s_inc; left = sl; if sc { cut = true }
+            for p in sp { raw_paths.push(p) }
+            for h in sh { verified_hits.push(h) }
+          }
+          FileSidecarDarwinTry::Skip => {
+            let walked = file_search_walk_fallback(
+              home, protect, pinned, words, limit, writer, listable, walk_left, now_fn, eff_tok, mode, Some(eff_spot_deps),
+              world=Some(w), listable_verified=Some(listable_verified),
+            )
+            left = walked.left; cut = walked.cut; walk_read_err = walked.read_err
+            visited = walked.visited; max_depth = walked.max_depth; read_bytes = walked.read_bytes
+            searched = walked.searched; hit_visit_cap = walked.hit_visit_cap; content_skipped = walked.content_skipped
+            for p in walked.paths { raw_paths.push(p) }
+            for h in walked.hits { verified_hits.push(h) }
+          }
+        }
       }
     }
   }
   // Release the file-search concurrency slot immediately before DB finishes so slow DB scans never block peers.
+  if !live_override { state.note_sw_gen(turn_id, sw_gen_start) }
   state.release_slot()
   let end_us = clock_monotonic_us()
   let ms = (end_us - ft0) / 1000L
@@ -718,7 +604,7 @@ fn file_search_preflight_with(
     raw_paths: ImmArray::from_array(raw_paths), left, cut, read_err: walk_read_err,
     darwin_spot_fallback: mode.darwin_spot_fallback, verified_hits: ImmArray::from_array(verified_hits),
     visited, max_depth, read_bytes, hit_visit_cap, content_skipped,
-    spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms, spot_end_us: end_us, spot_deadline_hit: now_fn() >= deadline, spot_timed_out, used_spot: use_spot, sidecar_used, sidecar_fallback,
+    spot_ms: if ms < 0L { 0L } else { ms }, spot_only_ms, spot_end_us: end_us, spot_deadline_hit: now_fn() >= deadline, spot_timed_out, spot_branches, used_spot: use_spot, sidecar_used, sidecar_source_incomplete, sidecar_fallback, cap_start, cap_gen_start, live_override,
   }
 }
 
@@ -739,6 +625,7 @@ fn file_search_preflight_native(
 
 fn file_search_release_preflight(pre : FileSearchPreflight, state : FileSearchState = GLOBAL_FILE_SEARCH) -> Unit {
   if pre.typing_held {
+    let _ = state.take_sw_gen(pre.turn_id, 0)
     state.end_typing(pre.turn_id)
   }
 }
@@ -751,6 +638,10 @@ fn file_search_finish_preflight(
   deadline : Int64,
   now_ms : () -> Int64,
   state : FileSearchState = GLOBAL_FILE_SEARCH,
+  helper_access_ms~ : Int64 = 0L,
+  helper_search_ms~ : Int64 = 0L,
+  helper_timed_out~ : Bool = false,
+  helper_failed~ : Bool = false,
 ) -> (Option[base_codec::Json], Bool, FileSearchStats) {
   if !pre.typing_held {
     let cached_opt = match pre.cached {
@@ -780,14 +671,19 @@ fn file_search_finish_preflight(
     (g, dhit, csu, None)
   }
   let past_deadline = !combined_cancelled && now_ms() >= deadline
+  let sw_gen_start = if pre.live_override { 0 } else { state.take_sw_gen(pre.turn_id, GLOBAL_FILE_SIDECAR_LIVE.switch_gen()) }
   state.end_typing(pre.turn_id)
   let final_cancelled = combined_cancelled || is_cancelled_fn()
   let rank_deadline_hit = !final_cancelled && (rank_deadline_hit || past_deadline)
-  let incomplete = final_cancelled || rank_deadline_hit || pre.cut || pre.read_err || helper_left || pre.spot_deadline_hit || pre.hit_visit_cap || content_skip_unverified
+  let final_hits = file_search_group_hit_count(res)
+  let sidecar_empty_left = pre.sidecar_used && pre.left && final_hits == 0
+  let sidecar_partial_uncached = pre.sidecar_used && pre.left && final_hits < pre.limit
+  let sidecar_overflow_cut = pre.sidecar_used && final_hits < pre.limit && pre.sidecar_source_incomplete
+  let cut = pre.cut || helper_left || sidecar_empty_left || sidecar_overflow_cut
+  let incomplete = final_cancelled || rank_deadline_hit || cut || pre.read_err || pre.spot_deadline_hit || pre.hit_visit_cap || content_skip_unverified || sidecar_empty_left
   let final_res = if final_cancelled { None } else { res }
   if pre.searched && !final_cancelled && !content_skip_unverified {
-    let result_json = match final_res { Some(j) => Some(base_codec::json_stringify(j)); None => None }
-    file_search_store_cache(state, pre.key, pre.t_now, result_json, incomplete, verified_canons=verified_canons, req_seq=pre.req_seq)
+    file_search_finish_cache(state, pre.key, pre.t_now, pre.req_seq, final_res, incomplete, final_hits, pre.limit, pre.cap_start, pre.cap_gen_start, sw_gen_start, pre.live_override, sidecar_empty_left || sidecar_partial_uncached, verified_canons=verified_canons)
   }
   let stats = FileSearchStats::{
     visited: pre.visited,
@@ -798,8 +694,9 @@ fn file_search_finish_preflight(
     cached_incomplete: false,
     spot_ms: if pre.used_spot { pre.spot_only_ms } else { 0L },
     spot_deadline_hit: pre.used_spot && pre.spot_timed_out,
+    spot_branches: if pre.used_spot { pre.spot_branches.with_helper(helper_access_ms, helper_search_ms, helper_timed_out, helper_failed) } else { SpotBranchStats::empty() },
     hit_visit_cap: pre.hit_visit_cap,
-    cut: pre.cut || helper_left,
+    cut,
     sidecar_used: pre.sidecar_used,
     sidecar_fallback: pre.sidecar_fallback,
   }

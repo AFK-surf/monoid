@@ -467,13 +467,20 @@ pub fn chats_read(
   Some(("chats", base_codec::json_obj(fields)))
 }
 
+fn with_card_compat_arg(args : base_codec::Json, card_compat : Option[readops_core::CardCompat]) -> base_codec::Json {
+  match card_compat {
+    Some(cc) if !cc.is_full() => obj_set_field(args, "cardCompat", cc.to_json())
+    _ => args
+  }
+}
+
 // Keep the query out of the projection choice for scoped and archived reads.
-fn shared_args(viewer : base_codec::Json, pairs : Array[(String, String)], slim : Bool) -> base_codec::Json {
+fn shared_args(viewer : base_codec::Json, pairs : Array[(String, String)], slim : Bool, card_compat~ : Option[readops_core::CardCompat] = None) -> base_codec::Json {
   let fields = [("viewer", viewer), ("sessions", base_codec::json_null()), ("threads", base_codec::json_null())]
   if slim && !has_chat_scope_param(pairs) && !param_is(pairs, "archived", "1") {
     fields.push(("slim", base_codec::json_bool(true)))
   }
-  base_codec::json_obj(fields)
+  with_card_compat_arg(base_codec::json_obj(fields), card_compat)
 }
 
 /// Route a GET path under `/admin/api` (`serve.mbt:815`).
@@ -483,6 +490,7 @@ pub fn route_read(
   viewer : base_codec::Json,
   lang : String,
   slim~ : Bool = false,
+  card_compat~ : Option[readops_core::CardCompat] = None,
 ) -> Route {
   let parts = split_ascii(route, 47)
   if parts.length() < 4 || parts[0] != "" || parts[1] != "admin" || parts[2] != "api" {
@@ -492,7 +500,7 @@ pub fn route_read(
   let n = parts.length()
   if n == 4 && parts[3] == "chats" {
     match chats_read(pairs, viewer, slim~) {
-      Some((op, args)) => Route::Read(op, args)
+      Some((op, args)) => Route::Read(op, if op == "sharedChats" || op == "chats" || op == "chatRows" { with_card_compat_arg(args, card_compat) } else { args })
       None => Route::Not
     }
   } else if n == 4 && parts[3] == "sessions" {
@@ -577,13 +585,14 @@ pub fn route_read(
       let (k, v) = pairs[i]
       params.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(v)]))
     }
+    let entry_args = base_codec::json_obj([
+      ("viewer", viewer),
+      ("thread", sql_db::double_to_json(signed_number(id))),
+      ("params", base_codec::json_arr(params)),
+    ])
     Route::Read(
       parts[5],
-      base_codec::json_obj([
-        ("viewer", viewer),
-        ("thread", sql_db::double_to_json(signed_number(id))),
-        ("params", base_codec::json_arr(params)),
-      ]),
+      if parts[5] == "entries" { with_card_compat_arg(entry_args, card_compat) } else { entry_args },
     )
   } else if n == 4 && parts[3] == "jobs" {
     Route::Read(
@@ -619,6 +628,7 @@ pub fn changed_read(
   body : Bytes,
   runtimes : Array[String],
   slim~ : Bool = false,
+  card_compat~ : Option[readops_core::CardCompat] = None,
 ) -> Route {
   let list = if route == "/admin/api/changed/chats" {
     "chats"
@@ -675,14 +685,14 @@ pub fn changed_read(
     }
     base_codec::json_obj(fields)
   } else if list == "sharedChats" {
-    shared_args(viewer, pairs, slim)
+    shared_args(viewer, pairs, slim, card_compat~)
   } else {
     // (a changed list is the whole list's: never a page of it)
     let unpaged : Array[(String, String)] = []
     for i in 0..<pairs.length() {
       if pairs[i].0 != "page" { unpaged.push(pairs[i]) }
     }
-    match route_read("/admin/api/" + list, unpaged, viewer, lang) {
+    match route_read("/admin/api/" + list, unpaged, viewer, lang, card_compat~) {
       Route::Read(_, a) => a
       _ => return Route::Not
     }

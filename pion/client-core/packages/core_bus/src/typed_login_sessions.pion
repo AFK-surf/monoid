@@ -1,0 +1,121 @@
+// An account's active sign-ins (`loginSessions`, cloud `GET /v1/auth/sessions`, decorated with `present_times`).
+// Root JSON value is an array of session objects. Sensitive topic: never persisted in kept caches (`view_is_sensitive`).
+// Distinguishes omitted fields vs explicit `null` via canonically sorted `null_keys`, validates i54 timestamps,
+// and preserves unknown extension fields and `time` stamps verbatim (including exact numeric token text).
+
+import "json"
+
+#derive(Eq)
+pub struct TypedLoginSessionItem {
+  pub id : Option[String]
+  pub name : Option[String]
+  pub created_at : Option[Int64]
+  pub expires_at : Option[Int64]
+  pub refresh_expires_at : Option[Int64]
+  pub current : Option[Bool]
+  pub time : Option[BusJson]
+  pub null_keys : Rows[String]
+  pub extra : Rows[TypedBusField]
+}
+
+#derive(Eq)
+pub struct TypedLoginSessionsView {
+  pub items : Rows[TypedLoginSessionItem]
+}
+
+pub impl json::WriteJson for TypedLoginSessionItem {
+  fn write_json(self : TypedLoginSessionItem, sb : StringBuilder) -> Unit {
+    sb.write_char('{')
+    let mut f = true
+    f = cb_write_opt_str_nk(sb, f, "id", self.id, self.null_keys)
+    f = cb_write_opt_str_nk(sb, f, "name", self.name, self.null_keys)
+    f = cb_write_opt_i64_nk(sb, f, "created_at", self.created_at, self.null_keys)
+    f = cb_write_opt_i64_nk(sb, f, "expires_at", self.expires_at, self.null_keys)
+    f = cb_write_opt_i64_nk(sb, f, "refresh_expires_at", self.refresh_expires_at, self.null_keys)
+    f = cb_write_opt_bool_nk(sb, f, "current", self.current, self.null_keys)
+    f = cb_write_opt_bj_nk(sb, f, "time", self.time, self.null_keys)
+    let _ = cb_write_extra_fields(sb, f, self.extra)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedLoginSessionItem {
+  fn read_json(r : json::Reader) -> Result[TypedLoginSessionItem, json::DecodeError] {
+    r.begin_object()?
+    let mut id : Option[String] = None
+    let mut name : Option[String] = None
+    let mut created_at : Option[Int64] = None
+    let mut expires_at : Option[Int64] = None
+    let mut refresh_expires_at : Option[Int64] = None
+    let mut current : Option[Bool] = None
+    let mut time : Option[BusJson] = None
+    let null_keys : Array[String] = []
+    let extra : Array[TypedBusField] = []
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "id" => if r.take_null() { id = None; cb_mark_null_sorted(null_keys, "id") } else { id = Some(json::at_key(r.read_string(), "id")?); cb_clear_null(null_keys, "id") }
+        "name" => if r.take_null() { name = None; cb_mark_null_sorted(null_keys, "name") } else { name = Some(json::at_key(r.read_string(), "name")?); cb_clear_null(null_keys, "name") }
+        "created_at" => if r.take_null() { created_at = None; cb_mark_null_sorted(null_keys, "created_at") } else { created_at = Some(read_exact_i64_key(r, "created_at")?); cb_clear_null(null_keys, "created_at") }
+        "expires_at" => if r.take_null() { expires_at = None; cb_mark_null_sorted(null_keys, "expires_at") } else { expires_at = Some(read_exact_i64_key(r, "expires_at")?); cb_clear_null(null_keys, "expires_at") }
+        "refresh_expires_at" => if r.take_null() { refresh_expires_at = None; cb_mark_null_sorted(null_keys, "refresh_expires_at") } else { refresh_expires_at = Some(read_exact_i64_key(r, "refresh_expires_at")?); cb_clear_null(null_keys, "refresh_expires_at") }
+        "current" => if r.take_null() { current = None; cb_mark_null_sorted(null_keys, "current") } else { current = Some(json::at_key(r.read_bool(), "current")?); cb_clear_null(null_keys, "current") }
+        "time" => if r.take_null() { time = None; cb_mark_null_sorted(null_keys, "time") } else { time = Some(json::at_key(BusJson::read_json(r), "time")?); cb_clear_null(null_keys, "time") }
+        _ => cb_upsert_field_sorted(extra, k, json::at_key(BusJson::read_json(r), k)?)
+      }
+    }
+    Ok(TypedLoginSessionItem::{
+      id,
+      name,
+      created_at,
+      expires_at,
+      refresh_expires_at,
+      current,
+      time,
+      null_keys: Rows::of(null_keys),
+      extra: Rows::of(extra),
+    })
+  }
+}
+
+pub impl json::WriteJson for TypedLoginSessionsView {
+  fn write_json(self : TypedLoginSessionsView, sb : StringBuilder) -> Unit {
+    sb.write_char('[')
+    for i in 0..<self.items.items.length() {
+      if i > 0 {
+        sb.write_char(',')
+      }
+      self.items.items[i].write_json(sb)
+    }
+    sb.write_char(']')
+  }
+}
+
+pub impl json::FromJson for TypedLoginSessionsView {
+  fn read_json(r : json::Reader) -> Result[TypedLoginSessionsView, json::DecodeError] {
+    r.begin_array()?
+    let out : Array[TypedLoginSessionItem] = []
+    while r.next_element()? {
+      out.push(TypedLoginSessionItem::read_json(r)?)
+    }
+    Ok(TypedLoginSessionsView::{ items: Rows::of(out) })
+  }
+}
+
+/// Validate i54 timestamp bounds and finite numbers inside `TypedLoginSessionsView`.
+pub fn typed_login_sessions_valid(v : TypedLoginSessionsView) -> Bool {
+  for it in v.items.items {
+    if !cb_opt_i54(it.created_at) || !cb_opt_i54(it.expires_at) || !cb_opt_i54(it.refresh_expires_at) {
+      return false
+    }
+    if it.time is Some(t) && !cb_bus_json_finite(t) {
+      return false
+    }
+    for f in it.extra.items {
+      if !cb_bus_json_finite(f.value) {
+        return false
+      }
+    }
+  }
+  true
+}

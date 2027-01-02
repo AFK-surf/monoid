@@ -512,26 +512,39 @@ test "matrix: compact and delete_batch yield cleanly on retry exhaustion" (w : W
   let mut d_in_side = false
   let mut d_locked_puts = 0
   let mut d_attempts_seen = 0
+  let mut d_bumped_round = false
   let d_base = rig_d.bucket.send("kept")
-  let d_cloud = esu_cloud_with_hooks(rig_d, fn(method, url, headers, body) {
+  let d_cloud_base = esu_cloud_with_hooks(rig_d, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
+    if !d_in_side && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") {
+      d_bumped_round = false
+    }
     if !d_in_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
       return Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: "busy".to_bytes() })
-    }
-    if !d_in_side && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
-      d_attempts_seen += 1
-      d_in_side = true
-      catalog_note_mod(td, "ws", CA_ORIGIN)
-      d_in_side = false
     }
     if !d_in_side && catalog_write_locks_held() > 0 && method == "PUT" && w8b_is_idx_enc(key) {
       d_locked_puts += 1
     }
     d_base(method, url, headers, body)
   }, fn() {})
+  let d_cloud = ca_archive(CloudArchiveConfig::{
+    ..d_cloud_base.cfg,
+    backup: fn() -> station_replica::NormalizedBackupConfig {
+      if !d_in_side && !d_bumped_round && catalog_write_locks_held() > 0 {
+        d_bumped_round = true
+        d_attempts_seen += 1
+        d_in_side = true
+        catalog_note_mod(td, "ws", CA_ORIGIN)
+        d_in_side = false
+      }
+      (d_cloud_base.cfg.backup)()
+    },
+  })
   let failed : Map[Int64, String] = Map::new()
   let d_res = d_cloud.delete_batch(rig_d.db, queued, failed)
-  debug_assert(d_res == Err(catalog_busy), "delete_batch exhaustion returns catalog_busy")
+  debug_assert(d_res == Err(catalog_busy),
+    "delete_batch exhaustion returns catalog_busy, got=" + match d_res { Ok(()) => "Ok(())"; Err(e) => "Err(" + e + ")" } +
+    " attempts=" + d_attempts_seen.to_string() + " locked_puts=" + d_locked_puts.to_string())
   debug_assert(d_attempts_seen == 3 && d_locked_puts == 0,
     "delete_batch exhaustion: attempts=" + d_attempts_seen.to_string() + " locked_puts=" + d_locked_puts.to_string())
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")

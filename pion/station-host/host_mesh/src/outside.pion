@@ -360,19 +360,15 @@ fn outside_session_put_check(reach : Reaches, q : Exchange, env : station_mesh::
 // Whether an exchange with a station of another workspace may go on (`peer_exchanges_check`, `answer_head`): one it
 // asked, while it reaches that station still; one it heard, while this station is a full one of the workspace it named
 // and still reaches the calling peer for its declared workspace (`outside_as`), plus write authorization for `session.put`.
-fn outside_still(store : station_cloud::CloudStore, reach : Reaches, q : Exchange, secs : Int64, cache~ : Option[RecheckCache] = None) -> Bool {
-  let removed = match cache { Some(rc) => rc.removed; None => store.removed() }
-  let no_home = match cache { Some(rc) => rc.home_ws.is_none(); None => store.home().is_none() }
-  if removed || no_home { return false }
+fn outside_still(store : station_cloud::CloudStore, reach : Reaches, q : Exchange, secs : Int64) -> Bool {
+  if store.removed() || store.home().is_none() { return false }
   if q.answer.is_some() {
     let ok = if q.outside_owed { reach.can_dial(q.peer, q.workspace) } else { reach.has(q.peer, q.workspace) }
     if !ok { return false }
     // (asked while a rig of that workspace: `outside_target`)
-    let no_m = match cache { Some(rc) => rc.membership_of(q.workspace).is_none(); None => store.membership(q.workspace, secs.to_double()).is_none() }
-    return no_m || store.rig_in(q.workspace).is_some()
+    return store.membership(q.workspace, secs.to_double()).is_none() || store.rig_in(q.workspace).is_some()
   }
-  let is_full = match cache { Some(rc) => rc.is_full_member_of(q.workspace); None => full_member_of(store, q.workspace, secs) }
-  if !is_full { return false }
+  if !full_member_of(store, q.workspace, secs) { return false }
   // (a request its part has not answered, nor could: the shares are not read yet)
   if reach.said.load() == 0 && base_codec::string_in(OUTSIDE_METHODS, q.method) { return true }
   if q.outside_put_to != "" {
@@ -427,6 +423,7 @@ fn Plane::outside_request(self : Plane, q : Exchange, env : station_mesh::PeerRe
   let asked = PeerRequest::{
     workspace: env.workspace, peer: q.peer, request: base_codec::json_stringify(eff_req), raw: raw, spool: spool,
     allow_rig: false, bootstrap_peer: false, outside: true, inbound_controller: false, hub_inbox_scope: None, hub_inbox_required: false, token: token, inbox: self.inbox, cancelled: req_cancelled,
+    received_ms: clock_monotonic_us() / 1000L,
   }
   match queue.try_put(move asked) {
     Some(true) => {

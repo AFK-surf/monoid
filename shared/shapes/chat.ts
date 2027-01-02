@@ -77,12 +77,13 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
   ["hasOpened", opt("bool"), { doc: "Preview sub-chats before deleting this chat." }],
   ["pinFolder", opt("String")],
   ["pinFolderAt", opt("i64"), { client: opt("I54") }],
+  ["router", opt("bool"), { doc: "A single-session connect's one chat (its Router), which every channel's messages come to: its row says so after\nits title. Absent otherwise, and from a station before it." }],
 ];
 
 /// Those of a chat's row's fields a row of the `chats` list carries (ListedChat).
 export const LISTED_CHAT: readonly string[] = [
   "id", "session", "thread", "clientKey", "station", "stationName", "stationEmoji", "stationIcon", "title", "unread", "hidden", "muted", "mentionedSeq",
-  "settled", "tone", "state", "connect", "originKind", "originText", "originThread", "opener", "stateText", "stateLead", "stateLeadText",
+  "settled", "tone", "state", "connect", "originKind", "originText", "originThread", "router", "opener", "stateText", "stateLead", "stateLeadText",
   "stateRest", "stateAbout", "unsent", "last", "agents", "people", "creator", "peopleText", "pinFolder", "pinFolderAt", "pinned", "pending", "untitled", "swipeArchive",
   "stage", "subchats", "archiveRead", "project", "projectLocked", "tags", "moveFailed", "moving",
 ];
@@ -307,7 +308,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["options", opt(vec("DecisionOption")), { doc: "An agent's post with an options card: the answers to pick, in the order they are shown (the one the agent\nrecommends last), as `card.options`; drawn under the message. Absent for every other message." }],
     ["card", opt("MessageCard"), { doc: "The card it carries (options to pick, or a text field), as shown. Absent for a message with none." }],
     ["decision", opt("MessageDecision"), { doc: "With a card: whether it still waits for an answer, and who answered it how." }],
-    ["asked", opt("bool"), { doc: "In a chat's page: it asks what no one has decided and the viewer has not let go (one of the chat's `asks`, a card\nor an agent's need): letting it go (`decision.dismiss`) is offered under it. Absent otherwise, and for an agent's need the\nchat's `stateAsk` says (let go after its state line)." }],
+    ["asked", opt("bool"), { doc: "In a chat's page: it asks the viewer what no one has decided and they have not let go (the one of the chat's\n`asks` that is `mine`, a card or an agent's need): letting it go (`decision.dismiss`) is offered under it. Absent\notherwise, and for an agent's need the chat's `stateAsk` says (let go after its state line)." }],
     ["elsewhere", opt(vec("ChatSentElsewhere")), { doc: "In a chat's page: what its agents sent to Slack or were given there after this message, before the next. Absent\nwhen nothing." }],
     ["placed", opt(vec("String")), { doc: "In a chat's page: the names of the files its text places (`![](shot.png)`, `[the report](report.pdf)`), in the\norder it names them, drawn where it names them; the rest go below it. Absent when it places none (a person's\nwords never do)." }],
     ["way", opt("String"), { doc: "On a chat's letters page (`chatLetters`): in, another chat's agent wrote it to this chat's; out, this chat's\nagent wrote it to the other. Absent in a chat's page, which has no letters." }],
@@ -416,13 +417,13 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["canBrowser", opt("bool"), { doc: "Its station can open browser pages for people (`screen.openBrowser`) and the viewer may drive them." }],
     ["canTerminal", opt("bool"), { doc: "Its station can open terminals for people (`terminal.view`) and the viewer may type in them." }],
     ["decision", opt("RowDecision"), { doc: "The card it waits on, as its row has it. Absent when there is none." }],
-    ["asks", vec("ChatAsk"), { default: true, doc: "What is asked in it that no one has decided and the viewer has not let go (a card, or an agent needing a\nperson), the oldest first, for the bar above the composer that leads to each. Empty when nothing is." }],
-    ["stateText", opt("String"), { said: true, doc: "Where it stands, in words, as its row's second line (`ChatItem.stateText`) without a card waiting (the\ncard is in the chat): what an agent needs, why it stopped, what it waits on, done; drawn at the end of its messages.\nAbsent while it is at work, or with nothing to say." }],
+    ["asks", vec("ChatAsk"), { default: true, doc: "What is asked in it that no one has decided and the viewer has not let go (a card, or an agent needing a\nperson), of the viewer (`mine`, which the bell above the composer leads to) or of another, the oldest first. Empty when\nnothing is." }],
+    ["stateText", opt("String"), { said: true, doc: "Where it stands, in words, as its row's second line (`ChatItem.stateText`) without what a card asks the\nviewer (the card is in the chat): what an agent needs of them, whom else it waits for, why it stopped, what it waits on,\ndone; drawn at the end of its messages. Absent while it is at work, or with nothing to say." }],
     ["stateLead", opt("StateLead"), { doc: "What leads `stateText` (need, done, wait, watch; dismissed: what an agent needs, let go by the viewer,\nkept as 已忽略：…), for a client to say as a mark of its own. Absent when nothing does (an agent's failure)." }],
     ["stateRest", opt("String"), { said: true, doc: "What follows the lead in `stateText` (watching: the whole line). Absent without `stateLead`." }],
-    ["askClear", opt("bool"), { doc: "One of `asks` is not at the end of its messages (something comes after its post): the bell leading to it\nmay float over the list's end while the end shows, so the end keeps clear of it. Absent when every ask is the end\nitself (`stateAsk`'s line, or the last post with nothing after it), which shows whenever the end does." }],
-    ["stateAsk", opt("i64"), { client: opt("I54"), doc: "What an agent needs a person for, as `stateText` says it (lead need), not decided and not let go by the\nviewer: the post that asks it (a seq), let go (`decision.dismiss`) right after the line rather than under that post.\nAbsent otherwise." }],
-    ["askBack", opt("i64"), { client: opt("I54"), doc: "What it asks (a card's post, or the one of `stateText`; a seq), asked still or let go of by the viewer, on\na station that can ask it of them again (`decision.dismiss` with `undo`): where it is let go, that can be taken back.\nAbsent from a station before it." }],
+    ["askClear", opt("bool"), { doc: "One of `asks` that is `mine` is not at the end of its messages (something comes after its post): the bell\nleading to it may float over the list's end while the end shows, so the end keeps clear of it. Absent when each is the\nend itself (`stateAsk`'s line, or the last post with nothing after it), which shows whenever the end does." }],
+    ["stateAsk", opt("i64"), { client: opt("I54"), doc: "What an agent needs the viewer for, as `stateText` says it (lead need), not decided and not let go by\nthem: the post that asks it (a seq), let go (`decision.dismiss`) right after the line rather than under that post.\nAbsent otherwise." }],
+    ["askBack", opt("i64"), { client: opt("I54"), doc: "What it asks the viewer (the post of a card, or of what an agent needs; a seq), asked still or let go of, on\na station that can ask it of them again (`decision.dismiss` with `undo`): where it is let go, that can be taken back.\nAbsent from a station before it." }],
     ["moving", opt("ChatMoving"), { doc: "It is going to another station of the workspace now (its station's overview `move.chats`): the composer\nshut, saying so in its place, till it is there (the page follows it) or stayed. Absent otherwise, and from a station\nbefore it." }],
     ["moveFailed", opt("ChatMoveFailed"), { doc: "Its latest move to another station failed or was refused (its station's overview `move.failed`): shown as a\ndismissible card at the bottom of the chat until dismissed locally or retried. Absent while moving or otherwise." }],
     ["switchStation", opt("ChatSwitchStation"), { doc: "A single-station native chat stuck on local account unavailability with at least one other online station in the workspace: offers one-click switch + unlock auto-handoff. Absent when unlocked, omitted by older stations, moving, offline, archived, or dismissed." }],
@@ -603,7 +604,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
   ChatAsk: struct([
     ["seq", "u64", { doc: "The post it is about (`decision.dismiss`, and where the bar jumps to)." }],
     ["card", "bool", { doc: "A card: its options are on that post." }],
-    ["mine", "bool", { doc: "The viewer is the one to decide it." }],
+    ["mine", "bool", { doc: "The viewer is the one to decide it: they may let it go, and the bell leads to it." }],
     ["text", "String", { said: true, doc: "What is wanted, in a line: the agent's need as it said it, else the post's first line." }],
   ], { doc: "A decision waiting in a chat (`ChatView.asks`)." }),
   ChatLettersView: struct([
@@ -735,6 +736,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
   MessageCard: struct([
     ["assignee", opt("String"), { doc: "The person the agent asks to decide, by email. Absent on legacy cards." }],
     ["assigneeText", opt("String"), { said: true, doc: "Who needs to decide, in the viewer's words; prepared by the core." }],
+    ["assigneeOther", opt("bool"), { doc: "`assigneeText` names a person other than the viewer: an answer given in their place is asked about\nfirst. Absent otherwise." }],
     ["type", "String", { doc: "options | questions | text | login" }],
     ["options", opt(vec("DecisionOption"))],
     ["multiple", opt("bool"), { doc: "For an options card: true when the viewer may pick more than one option. Absent for single-select." }],

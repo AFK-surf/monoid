@@ -476,3 +476,36 @@ test "overlay refresh cache P1-2: 65 renames preserve 64-row batch error boundar
 
   backing.dispose()
 }
+
+fn orc_group_int64(raw : String, key : String, field : String) -> Int64 {
+  let j = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => panic("bad json: " + raw.slice(0, if raw.length() < 200 { raw.length() } else { 200 }))
+  }
+  let groups = match base_codec::json_get(j, "groups") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => panic("no groups in json")
+  }
+  for g in groups {
+    if (match base_codec::json_get(g, "key") { Some(base_codec::Json::Str(k)) => k == key; _ => false }) {
+      return pa_i64(g, field)
+    }
+  }
+  panic("group key not found: " + key)
+}
+
+test "overlay refresh cache: collapsed archive of newest loose row refreshes latestActiveAt on hot reads" {
+  let (core, shell) = orc_setup(1, 3, 1, 2, 0, false, true)
+  let _ = store::ensure_chat_indexes_later(core.db, fn(_ : String) -> Bool { true })
+  gp_must(core.db.verified_tables.contains("chat_counts") && core.db.verified_tables.contains("chat_visible"), "indexes ready")
+  let _ = pa_subscribe(core, 30)
+  let arc = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(OPS_WS)), ("groupBy", base_codec::json_str("arc"))] }
+  let before = orc_group_int64(orc_ask(core, arc, 30), "unclassified", "latestActiveAt")
+  gp_must(before == 1789999998000L, "expected initial latestActiveAt=1789999998000, got " + before.to_string())
+  let _ = core.handle_wire("{\"id\":77,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + orc_st(0) + "\",\"session\":\"s0c1\",\"thread\":2,\"archived\":true}}")
+  let hot1 = orc_group_int64(orc_ask(core, arc, 30), "unclassified", "latestActiveAt")
+  let hot2 = orc_group_int64(orc_ask(core, arc, 30), "unclassified", "latestActiveAt")
+  let cold = orc_group_int64(orc_ask(core, arc, 30, reset=true), "unclassified", "latestActiveAt")
+  gp_must(hot1 == 1789999997000L && hot2 == 1789999997000L && cold == 1789999997000L, "expected latestActiveAt=1789999997000 across hot1/hot2/cold, got " + hot1.to_string() + "/" + hot2.to_string() + "/" + cold.to_string())
+  shell.dispose()
+}

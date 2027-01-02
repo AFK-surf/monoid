@@ -61,6 +61,10 @@ test "ro_index_ddl_compatible rejects UNIQUE, COLLATE, narrowed WHERE, literal c
     ("chat_session", "CREATE INDEX chat_session ON chat (station, session COLLATE NOCASE)"),
     ("chat_session", "CREATE INDEX chat_session ON chat (station, session COLLATE NOCASE, archived, ord, id)"),
     ("chat_session", "CREATE INDEX chat_session ON chat (station, session DESC, archived, ord, id)"),
+    ("chat_listed_session", "CREATE UNIQUE INDEX chat_listed_session ON chat (station, session, id, ord) WHERE archived = 0 AND session IS NOT NULL AND id <> session"),
+    ("chat_listed_session", "CREATE INDEX chat_listed_session ON chat (station, session, id, ord) WHERE archived = 0 AND session IS NOT NULL AND id <> session AND led = 1"),
+    ("chat_listed_session", "CREATE INDEX chat_listed_session ON chat (station, session COLLATE NOCASE, id, ord) WHERE archived = 0 AND session IS NOT NULL AND id <> session"),
+    ("chat_listed_session", "CREATE INDEX chat_listed_session ON chat (station, session, ord, id) WHERE archived = 0 AND session IS NOT NULL AND id <> session"),
     ("chat_recent", "CREATE INDEX chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 1"),
     ("chat_recent", "CREATE INDEX chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0 AND mine = 1"),
     ("chat_at_work", "CREATE INDEX chat_at_work ON chat (station, state, id, session) WHERE archived = 0 AND state = 'run' AND mine = 1"),
@@ -95,4 +99,113 @@ test "ro_index_ddl_compatible rejects UNIQUE, COLLATE, narrowed WHERE, literal c
   for pair in rejected {
     ric_must(!ro_index_ddl_compatible(pair.0, pair.1), pair.0 + " must reject: " + pair.1)
   }
+}
+
+test "chat_index_current accepts chat_listed_session whitespace/case/quoting variants and rejects drift" {
+  let ok_variants = [
+    chat_listed_session_ddl(),
+    sqlite_kept_ddl(chat_listed_session_ddl()),
+    "CREATE INDEX   chat_listed_session\n  ON  \"chat\" (station,  [session],\tid, ord)\nWHERE  archived=0  AND session IS NOT NULL AND id<>session",
+    "create index chat_listed_session on chat(station,session,id,ord) where archived = 0 and session is not null and id <> session",
+  ]
+  for v in ok_variants {
+    ric_must(chat_index_current("chat_listed_session", v), "chat_index_current should accept: " + v)
+  }
+  let bad_variants = [
+    "CREATE UNIQUE INDEX chat_listed_session ON chat (station, session, id, ord) WHERE archived = 0 AND session IS NOT NULL AND id <> session",
+    "CREATE INDEX chat_listed_session ON chat (station, session, id, ord) WHERE archived = 0 AND session IS NOT NULL AND id <> session AND led = 1",
+    "CREATE INDEX chat_listed_session ON chat (station, session COLLATE NOCASE, id, ord) WHERE archived = 0 AND session IS NOT NULL AND id <> session",
+    "CREATE INDEX chat_listed_session ON chat (station, session, ord, id) WHERE archived = 0 AND session IS NOT NULL AND id <> session",
+  ]
+  for v in bad_variants {
+    ric_must(!chat_index_current("chat_listed_session", v), "chat_index_current should reject: " + v)
+  }
+}
+
+test "schema_object_state recognizes uppercase CHAT_LISTED_SESSION on chat" {
+  let upper = "CREATE INDEX \"CHAT_LISTED_SESSION\" ON chat (station, session, id, ord) WHERE archived = 0 AND session IS NOT NULL AND id <> session"
+  ric_must(schema_object_state("index", "chat", "CHAT_LISTED_SESSION", upper) == Some(upper), "uppercase name keeps raw DDL for normalized check")
+  ric_must(schema_object_state("index", "CHAT", "CHAT_LISTED_SESSION", sqlite_kept_ddl(chat_listed_session_ddl())) == Some("match"), "uppercase name with canonical DDL matches")
+  ric_must(schema_object_state("index", "other_tbl", "CHAT_LISTED_SESSION", upper) == None, "wrong owner table still rejected")
+}
+
+test "chat_listed_id normalized validation accepts equivalents and rejects predicate/column drift" {
+  let ok_variants = [
+    CHAT_LISTED_ID_INDEX,
+    sqlite_kept_ddl(CHAT_LISTED_ID_INDEX),
+    "CREATE INDEX \"CHAT_LISTED_ID\" ON chat(station,id,session,ord) WHERE archived=0",
+    "CREATE INDEX   \"CHAT_LISTED_ID\"\n  ON  \"chat\" (station,  [id],\tsession, ord)\nWHERE  archived = 0",
+    "create index chat_listed_id on chat(station, id, session, ord) where archived=0",
+  ]
+  for v in ok_variants {
+    ric_must(ro_index_ddl_compatible("chat_listed_id", v), "ro_index_ddl_compatible should accept: " + v)
+    ric_must(chat_index_current("chat_listed_id", v), "chat_index_current should accept: " + v)
+  }
+  let bad_variants = [
+    "CREATE INDEX \"CHAT_LISTED_ID\" ON chat(station,id,session,ord) WHERE archived=1",
+    "CREATE UNIQUE INDEX chat_listed_id ON chat (station, id, session, ord) WHERE archived = 0",
+    "CREATE INDEX chat_listed_id ON chat (station, id, session, ord) WHERE archived = 0 AND led = 0",
+    "CREATE INDEX chat_listed_id ON chat (station, id COLLATE NOCASE, session, ord) WHERE archived = 0",
+    "CREATE INDEX chat_listed_id ON chat (station, session, id, ord) WHERE archived = 0",
+    "CREATE INDEX chat_listed_id ON chat (station, id, session, ord)",
+  ]
+  for v in bad_variants {
+    ric_must(!ro_index_ddl_compatible("chat_listed_id", v), "ro_index_ddl_compatible should reject: " + v)
+    ric_must(!chat_index_current("chat_listed_id", v), "chat_index_current should reject: " + v)
+  }
+  let upper_bad = "CREATE INDEX \"CHAT_LISTED_ID\" ON chat(station,id,session,ord) WHERE archived=1"
+  ric_must(schema_object_state("index", "chat", "CHAT_LISTED_ID", upper_bad) == Some(upper_bad), "uppercase CHAT_LISTED_ID bad DDL keeps raw DDL for normalized check")
+  ric_must(schema_object_state("index", "CHAT", "CHAT_LISTED_ID", sqlite_kept_ddl(CHAT_LISTED_ID_INDEX)) == Some("match"), "uppercase CHAT_LISTED_ID canonical DDL matches")
+  ric_must(schema_object_state("index", "other_tbl", "CHAT_LISTED_ID", upper_bad) == None, "wrong owner table for CHAT_LISTED_ID rejected")
+}
+
+test "chat_archived_at and chat_archive_top normalized validation accepts canonical DDLs and rejects legacy/drift" {
+  let at_canon = "CREATE INDEX IF NOT EXISTS chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session, id) WHERE archived_mark = 1"
+  let top_canon = "CREATE INDEX IF NOT EXISTS chat_archive_top ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session, hidden) WHERE archived = 1 AND archived_mark = 1 AND coalesce(led, 0) = 0"
+  for v in [
+    at_canon,
+    sqlite_kept_ddl(at_canon),
+    "CREATE INDEX \"CHAT_ARCHIVED_AT\" ON \"chat\"(station, [archived], archived_mark, archived_at desc, thread, session, id) WHERE archived_mark=1",
+  ] {
+    ric_must(ro_index_ddl_compatible("chat_archived_at", v), "ro_index_ddl_compatible accepts chat_archived_at: " + v)
+    ric_must(chat_index_current("chat_archived_at", v), "chat_index_current accepts chat_archived_at: " + v)
+  }
+  for v in [
+    top_canon,
+    sqlite_kept_ddl(top_canon),
+    "create index \"CHAT_ARCHIVE_TOP\" on \"chat\" (archived,archived_mark,coalesce(archived_at,0) desc,station,ord,id,thread,session,[hidden]) where archived=1 and archived_mark=1 and coalesce(led,0)=0",
+  ] {
+    ric_must(ro_index_ddl_compatible("chat_archive_top", v), "ro_index_ddl_compatible accepts chat_archive_top: " + v)
+    ric_must(chat_index_current("chat_archive_top", v), "chat_index_current accepts chat_archive_top: " + v)
+  }
+  let bad_at = [
+    "CREATE INDEX chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session) WHERE archived_mark = 1",
+    "CREATE UNIQUE INDEX chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session, id) WHERE archived_mark = 1",
+    "CREATE INDEX chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session, id) WHERE archived = 1 AND archived_mark = 1",
+    "CREATE INDEX chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session, id COLLATE NOCASE) WHERE archived_mark = 1",
+    "CREATE INDEX chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, id, session) WHERE archived_mark = 1",
+  ]
+  for v in bad_at {
+    ric_must(!ro_index_ddl_compatible("chat_archived_at", v), "ro_index_ddl_compatible rejects chat_archived_at: " + v)
+    ric_must(!chat_index_current("chat_archived_at", v), "chat_index_current rejects chat_archived_at: " + v)
+  }
+  let bad_top = [
+    "CREATE INDEX chat_archive_top ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session) WHERE archived = 1 AND archived_mark = 1 AND coalesce(led, 0) = 0",
+    "CREATE INDEX chat_archive_top ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session, coalesce(hidden, 0)) WHERE archived = 1 AND archived_mark = 1 AND coalesce(led, 0) = 0",
+    "CREATE INDEX chat_archive_top ON chat (archived, archived_mark, hidden, coalesce(archived_at, 0) DESC, station, ord, id, thread, session) WHERE archived = 1 AND archived_mark = 1 AND coalesce(led, 0) = 0",
+    "CREATE INDEX chat_archive_top ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session) WHERE archived = 1 AND archived_mark = 1 AND coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0",
+    "CREATE UNIQUE INDEX chat_archive_top ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session, hidden) WHERE archived = 1 AND archived_mark = 1 AND coalesce(led, 0) = 0",
+  ]
+  for v in bad_top {
+    ric_must(!ro_index_ddl_compatible("chat_archive_top", v), "ro_index_ddl_compatible rejects chat_archive_top: " + v)
+    ric_must(!chat_index_current("chat_archive_top", v), "chat_index_current rejects chat_archive_top: " + v)
+  }
+  let legacy_at = "CREATE INDEX \"CHAT_ARCHIVED_AT\" ON chat (station, archived, archived_mark, archived_at DESC, thread, session) WHERE archived_mark = 1"
+  let legacy_top = "CREATE INDEX \"CHAT_ARCHIVE_TOP\" ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session) WHERE archived = 1 AND archived_mark = 1 AND coalesce(led, 0) = 0"
+  ric_must(schema_object_state("index", "chat", "CHAT_ARCHIVED_AT", legacy_at) == Some(legacy_at), "legacy CHAT_ARCHIVED_AT keeps raw DDL")
+  ric_must(schema_object_state("index", "chat", "CHAT_ARCHIVED_AT", sqlite_kept_ddl(at_canon)) == Some("match"), "canonical CHAT_ARCHIVED_AT matches")
+  ric_must(schema_object_state("index", "other_tbl", "CHAT_ARCHIVED_AT", legacy_at) == None, "foreign CHAT_ARCHIVED_AT rejected")
+  ric_must(schema_object_state("index", "chat", "CHAT_ARCHIVE_TOP", legacy_top) == Some(legacy_top), "legacy CHAT_ARCHIVE_TOP keeps raw DDL")
+  ric_must(schema_object_state("index", "chat", "CHAT_ARCHIVE_TOP", sqlite_kept_ddl(top_canon)) == Some("match"), "canonical CHAT_ARCHIVE_TOP matches")
+  ric_must(schema_object_state("index", "other_tbl", "CHAT_ARCHIVE_TOP", legacy_top) == None, "foreign CHAT_ARCHIVE_TOP rejected")
 }

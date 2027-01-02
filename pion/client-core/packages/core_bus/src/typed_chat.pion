@@ -9,21 +9,21 @@ fn cj_finite(x : Double, field : String) -> Result[Unit, String] {
   if x != x || x - x != 0.0 { Err(field + " not finite") } else { Ok(()) }
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedPastedInfo {
   pub preview : String
   pub characters : Int64
   pub text : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedComposerLink {
   pub url : String
   pub title : Option[String]
   pub site : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedComposerRef {
   pub station : String
@@ -34,7 +34,7 @@ pub struct TypedComposerRef {
   pub mode : String
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedComposerFile {
   #json(default = "")
   pub id : String
@@ -55,7 +55,7 @@ pub struct TypedComposerFile {
   pub link : Option[TypedComposerLink]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedComposerQuote {
   #json(default = "")
   pub id : String
@@ -129,15 +129,6 @@ pub fn typed_composer_strip_pv(v : TypedComposerView) -> TypedComposerView {
     quotes.push(TypedComposerQuote::{ ..q, own })
   }
   TypedComposerView::{ ..v, quotes: Rows::of(quotes), files: Rows::of(files) }
-}
-
-pub fn composer_file_to_json(f : TypedComposerFile) -> String {
-  strip_null_fields(json::to_string(cf_strip_pv(f)))
-}
-
-pub fn composer_quote_to_json(q : TypedComposerQuote) -> String {
-  let own = match q.own { Some(o) => Some(cf_strip_pv(o)); None => None }
-  strip_null_fields(json::to_string(TypedComposerQuote::{ ..q, own }))
 }
 
 #derive(Eq, Json)
@@ -751,6 +742,7 @@ pub struct TypedSession {
   pub afresh : Option[Bool]
   pub context : Option[Int64]
   pub workspace : Option[String]
+  pub cwd : Option[String]
   pub running : Option[Bool]
   pub created_at : Option[Int64]
   pub last_active_at : Option[Int64]
@@ -979,6 +971,11 @@ pub fn chat_msg_wire_text(m : TypedChatMessage) -> String {
 /// Encode a chat's head (all fields except `messages`) as compact wire JSON matching `view_text`.
 pub fn chat_head_wire_text(v : TypedChatView) -> String {
   strip_null_fields(json::to_string(typed_chat_head_only(v)), keep_md_in_content=true)
+}
+
+/// Compact wire JSON for a `TypedChatView`, or `None` when nesting exceeds `strip_null_fields_opt` depth.
+pub fn chat_view_wire_text_opt(v : TypedChatView) -> Option[String] {
+  strip_null_fields_opt(json::to_string(v), keep_md_in_content=true)
 }
 
 fn validate_chat_quota(q : TypedQuota) -> Result[Unit, String] {

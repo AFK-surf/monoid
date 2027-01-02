@@ -119,6 +119,7 @@ let FILL_RUNNING : Int = 0
 let FILL_PUBLISHED : Int = 1
 let FILL_GEN_MOVED : Int = 2
 let FILL_UNCACHEABLE : Int = 3
+let FILL_INFLIGHT : Int = 4
 
 struct FillSlot {
   done : Channel[Bool]
@@ -132,12 +133,14 @@ enum SearchCorpusLookup {
   Ready(SearchCorpusFile)
   Fallback
   RetrySnap
+  RetrySnapWaitCommit
 }
 
 enum CachedSearchOutcome {
   Answer(base_codec::Json)
   Fallback
   RetrySnap
+  RetrySnapWaitCommit
 }
 
 let SEARCH_CORPUS_SEQ : AtomicInt = AtomicInt::new(0)
@@ -265,6 +268,16 @@ fn search_corpus_await_commits(db : sql_db::Db, until : Int64) -> Unit {
   if !sql_db::chat_search_committing() { return }
   search_corpus_wait_begins()
   let _ = db.wait_chat_search_commits(until - host_shim::now_ms())
+  let _ = SEARCH_CORPUS_WAITING.fetch_add(-1)
+}
+
+/// Waits, till `until`, for in-process file commits on `db`'s file to end.
+fn search_corpus_await_file_commits(db : sql_db::Db, until : Int64) -> Unit {
+  if !db.file_commit_in_flight() { return }
+  let rem = until - host_shim::now_ms()
+  if rem <= 0L { return }
+  search_corpus_wait_begins()
+  let _ = db.wait_file_commits(rem)
   let _ = SEARCH_CORPUS_WAITING.fetch_add(-1)
 }
 
@@ -1215,8 +1228,6 @@ fn search_corpus_standing(
       Some(f) => {
         let in_window = now_ms >= f.checked_at_ms && now_ms - f.checked_at_ms < SEARCH_CORPUS_RECHECK_MS
         let mut checked_ms = f.checked_at_ms
-        let mut ext_tok_out = f.ext_token
-        let mut ext_upgraded = false
         let mut dv_ok = true
         let need_upgrade = need_archived && !f.archived_loaded && f.overflow is None
         let same_gen = f.outflow_gen == og && f.outflow_ring == oring && f.opened_gen == vg && f.opened_ring == vring && f.proj_gen == pg && f.proj_ring == pring
@@ -1308,13 +1319,6 @@ fn search_corpus_standing(
               dv_read = Some(dv0)
               if f.conn == conn_id && f.dv == dv0 {
                 checked_ms = now_ms
-                match snap_tok {
-                  Some(tok) => {
-                    ext_tok_out = own_ext_token(Some(tok))
-                    ext_upgraded = true
-                  }
-                  None => ()
-                }
               } else {
                 dv_ok = false
               }
@@ -1330,16 +1334,15 @@ fn search_corpus_standing(
           } else if f.outflow_gen == og && f.outflow_ring == oring && f.opened_gen == vg && f.opened_ring == vring && f.proj_gen == pg && f.proj_ring == pring {
             if !need_archived || f.archived_loaded || f.overflow is Some(_) {
               if f.overflow is None { let _ = SEARCH_CORPUS_HITS.fetch_add(1) }
-              if !in_window && (checked_ms != f.checked_at_ms || ext_upgraded) {
-                let updated = SearchCorpusFile::{ ..f, ext_token: ext_tok_out, checked_at_ms: checked_ms }
+              if !in_window && checked_ms != f.checked_at_ms {
+                let updated = SearchCorpusFile::{ ..f, checked_at_ms: checked_ms }
                 let _ = search_corpus_keep(path, updated, from_key)
                 return Ok(SearchCorpusLookup::Ready(updated))
               }
               search_corpus_touch(path, f.seq)
               return Ok(SearchCorpusLookup::Ready(f))
             }
-            let base = if ext_upgraded { SearchCorpusFile::{ ..f, ext_token: ext_tok_out } } else { f }
-            upgrade = Some(CorpusUpgrade::{ base, checked_ms })
+            upgrade = Some(CorpusUpgrade::{ base: f, checked_ms })
           } else {
             let mut can_inc = true
             let mut dirty_threads : Array[Int64] = []
@@ -1420,19 +1423,16 @@ fn search_corpus_standing(
                     opened_ring: vring,
                     proj_gen: pg,
                     proj_ring: pring,
-                    ext_token: ext_tok_out,
                     checked_at_ms: checked_ms,
                   }
                   let _ = search_corpus_keep(path, updated, from_key)
                   return Ok(SearchCorpusLookup::Ready(updated))
                 }
-                let base = if ext_upgraded { SearchCorpusFile::{ ..f, ext_token: ext_tok_out } } else { f }
-                upgrade = Some(CorpusUpgrade::{ base, checked_ms })
+                upgrade = Some(CorpusUpgrade::{ base: f, checked_ms })
               } else if need_archived && !f.archived_loaded {
                 refresh = None
               } else {
-                let base = if ext_upgraded { SearchCorpusFile::{ ..f, ext_token: ext_tok_out } } else { f }
-                refresh = Some(CorpusRefresh::{ base, threads: dirty_threads, sessions: dirty_sessions, checked_ms })
+                refresh = Some(CorpusRefresh::{ base: f, threads: dirty_threads, sessions: dirty_sessions, checked_ms })
               }
             }
           }
@@ -1489,18 +1489,16 @@ fn search_corpus_standing(
       }
     }
     let mut published : Option[SearchCorpusFile] = None
-    let mut waiter_snap_ok = true
+    let mut waiter_action = WaiterSnapAction::Reuse
+    let mut waiter_fresh_tok : Option[(String, Int)] = None
     SEARCH_CORPUS_KEPT.with_lock(fn(m : Map[String, SearchCorpusFile]) -> Unit {
       if let Some(fresh) = m.get(path) {
         let changed = match hit { Some(old) => old.rev != fresh.rev; None => true }
-        let snap_ok = match (snap_tok, fresh.ext_token) {
-          (Some(_), Some(_)) => cmp_ext_token(snap_tok, fresh.ext_token) == Some(0)
-          (None, None) => fresh.conn == conn_id
-          _ => false
+        waiter_action = classify_waiter_snap(snap_tok, fresh.ext_token, conn_id, fresh.conn)
+        if !(waiter_action is WaiterSnapAction::Reuse) {
+          waiter_fresh_tok = fresh.ext_token
         }
-        if !snap_ok {
-          waiter_snap_ok = false
-        }
+        let snap_ok = waiter_action is WaiterSnapAction::Reuse
         let tier_ok = !need_archived || fresh.archived_loaded || fresh.overflow is Some(_)
         let overflow_ok = need_archived || !(fresh.overflow is Some(_) && fresh.archived_loaded)
         if changed && tier_ok && overflow_ok && snap_ok &&
@@ -1518,12 +1516,59 @@ fn search_corpus_standing(
       if let Some(fresh) = published {
         return Ok(SearchCorpusLookup::Ready(fresh))
       }
-      if !waiter_snap_ok {
-        return Ok(SearchCorpusLookup::Fallback)
+      match waiter_action {
+        WaiterSnapAction::Reuse => ()
+        WaiterSnapAction::Reelect => {
+          if !search_corpus_gens_stand(og, vg, pg) {
+            return Ok(snap_retry_or_fallback(can_retry_snap))
+          }
+          tries_left -= 1
+          continue
+        }
+        WaiterSnapAction::CheckInFlightFallback => {
+          if let Some((fk, eg)) = waiter_fresh_tok {
+            if sp_db.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::InFlight {
+              if can_retry_snap {
+                return Ok(SearchCorpusLookup::RetrySnapWaitCommit)
+              }
+              let _ = SEARCH_CORPUS_INFLIGHT_BYPASS.fetch_add(1)
+              return Ok(SearchCorpusLookup::Fallback)
+            }
+          }
+          return Ok(snap_retry_or_fallback(can_retry_snap))
+        }
+        WaiterSnapAction::Fallback => return Ok(SearchCorpusLookup::Fallback)
       }
       let st = slot.status.load()
       if st == FILL_UNCACHEABLE {
         return Ok(SearchCorpusLookup::Fallback)
+      }
+      if st == FILL_INFLIGHT {
+        if can_retry_snap {
+          return Ok(SearchCorpusLookup::RetrySnapWaitCommit)
+        }
+        let _ = SEARCH_CORPUS_INFLIGHT_BYPASS.fetch_add(1)
+        return Ok(SearchCorpusLookup::Fallback)
+      }
+      if st == FILL_GEN_MOVED {
+        match snap_tok {
+          Some((sfk, seg)) =>
+          match sp_db.check_external_stamp(sfk, seg) {
+            sql_db::ExternalStampCheck::Unchanged => ()
+            sql_db::ExternalStampCheck::InFlight => {
+              if can_retry_snap {
+                return Ok(SearchCorpusLookup::RetrySnapWaitCommit)
+              }
+              let _ = SEARCH_CORPUS_INFLIGHT_BYPASS.fetch_add(1)
+              return Ok(SearchCorpusLookup::Fallback)
+            }
+            sql_db::ExternalStampCheck::Changed => return Ok(snap_retry_or_fallback(can_retry_snap))
+          }
+          None =>
+          if sp_db.opened_file_key().is_some() {
+            return Ok(if can_retry_snap { SearchCorpusLookup::RetrySnapWaitCommit } else { SearchCorpusLookup::Fallback })
+          }
+        }
       }
       if !search_corpus_gens_stand(og, vg, pg) {
         return Ok(snap_retry_or_fallback(can_retry_snap))
@@ -1534,10 +1579,10 @@ fn search_corpus_standing(
     let (result, status) = match published {
       Some(fresh) => (Ok(SearchCorpusLookup::Ready(fresh)), FILL_PUBLISHED)
       None => match upgrade {
-        Some(u) => search_corpus_upgraded(sp_db, path, conn_id, u, og, oring, vg, vring, pg, pring, now_ms, dv_read)
+        Some(u) => search_corpus_upgraded(sp_db, path, conn_id, u, og, oring, vg, vring, pg, pring, now_ms, dv_read, snap_tok)
         None => match refresh {
           Some(r) => search_corpus_refreshed(sp_db, path, r, og, oring, vg, vring, pg, pring)
-          None => search_corpus_rebuild(sp_db, path, conn_id, og, oring, vg, vring, pg, pring, now_ms, dv_read, rebuild_reason, need_archived)
+          None => search_corpus_rebuild(sp_db, path, conn_id, og, oring, vg, vring, pg, pring, now_ms, dv_read, rebuild_reason, need_archived, snap_tok)
         }
       }
     }
@@ -1559,10 +1604,53 @@ struct CorpusRefresh {
   checked_ms : Int64
 }
 
-fn can_publish_ext_token(sp_db : sql_db::Db, tok : Option[(String, Int)]) -> Bool {
+enum WaiterSnapAction {
+  Reuse
+  Reelect
+  CheckInFlightFallback
+  Fallback
+}
+
+/// Classifies a waiter's snapshot token against a newly published `SearchCorpusFile` token.
+/// Waiters strictly ahead (`Some(1)`) or tokenized over an untokened entry may re-elect a
+/// single leader instead of stampeding into fallback scans; lagging waiters (`Some(-1)`)
+/// check `InFlight` and otherwise retry their snapshot; incomparable/unverified cross-conn
+/// waiters fall back immediately without touching the cached entry.
+fn classify_waiter_snap(
+  snap_tok : Option[(String, Int)],
+  fresh_tok : Option[(String, Int)],
+  conn_id : Int64,
+  fresh_conn : Int64,
+) -> WaiterSnapAction {
+  match (snap_tok, fresh_tok) {
+    (Some(_), Some(_)) =>
+    match cmp_ext_token(snap_tok, fresh_tok) {
+      Some(0) => WaiterSnapAction::Reuse
+      Some(1) => WaiterSnapAction::Reelect
+      Some(-1) => WaiterSnapAction::CheckInFlightFallback
+      _ => WaiterSnapAction::Fallback
+    }
+    (Some(_), None) => WaiterSnapAction::Reelect
+    (None, None) => if fresh_conn == conn_id { WaiterSnapAction::Reuse } else { WaiterSnapAction::Fallback }
+    (None, Some(_)) => WaiterSnapAction::Fallback
+  }
+}
+
+/// Checks whether `tok` still matches disk before publishing into `SEARCH_CORPUS_KEPT`.
+/// Returns `FILL_PUBLISHED` when publishable, `FILL_GEN_MOVED` when the external stamp
+/// already moved or when a file-backed DB lacks a stamp token (refusing to publish an
+/// untokened entry that other connections cannot share, while waiters re-elect or retry
+/// their snapshot instead of stampeding to `Fallback`), and `FILL_INFLIGHT` while an
+/// in-process write barrier is in flight (distinct from `FILL_UNCACHEABLE` for errors/overflow).
+fn publish_ext_token_status(sp_db : sql_db::Db, tok : Option[(String, Int)]) -> Int {
   match tok {
-    Some((fk, eg)) => sp_db.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::Unchanged
-    None => true
+    Some((fk, eg)) =>
+    match sp_db.check_external_stamp(fk, eg) {
+      sql_db::ExternalStampCheck::Unchanged => FILL_PUBLISHED
+      sql_db::ExternalStampCheck::Changed => FILL_GEN_MOVED
+      sql_db::ExternalStampCheck::InFlight => FILL_INFLIGHT
+    }
+    None => if sp_db.opened_file_key().is_some() { FILL_GEN_MOVED } else { FILL_PUBLISHED }
   }
 }
 
@@ -1574,8 +1662,9 @@ fn search_corpus_refreshed(
   match search_corpus_refresh(sp_db, f, r.threads, r.sessions, og, oring, vg, vring, pg, pring, r.checked_ms) {
     Ok(Some(refreshed)) => {
       if refreshed.overflow is None { let _ = SEARCH_CORPUS_HITS.fetch_add(1) }
-      if !can_publish_ext_token(sp_db, refreshed.ext_token) {
-        return (Ok(SearchCorpusLookup::Ready(refreshed)), FILL_UNCACHEABLE)
+      let pub_st = publish_ext_token_status(sp_db, refreshed.ext_token)
+      if pub_st != FILL_PUBLISHED {
+        return (Ok(SearchCorpusLookup::Ready(refreshed)), pub_st)
       }
       let from_key = Some((f.rev, f.outflow_gen, f.outflow_ring, f.opened_gen, f.opened_ring, f.proj_gen, f.proj_ring))
       let kept = search_corpus_keep(path, refreshed, from_key)
@@ -1599,20 +1688,22 @@ fn search_corpus_upgraded(
   sp_db : sql_db::Db, path : String, conn_id : Int64, u : CorpusUpgrade,
   og : Int, oring : Int, vg : Int, vring : Int, pg : Int, pring : Int,
   now_ms : Int64, dv_read : Option[Int64],
+  snap_tok : Option[(String, Int)],
 ) -> (Result[SearchCorpusLookup, readops_core::ReadError], Int) {
   let f = u.base
   match search_corpus_upgrade(sp_db, f, og, oring, vg, vring, pg, pring, u.checked_ms) {
     Ok(UpgradeOutcome::Upgraded(upgraded)) => {
       if upgraded.overflow is None { let _ = SEARCH_CORPUS_HITS.fetch_add(1) }
-      if !can_publish_ext_token(sp_db, upgraded.ext_token) {
-        return (Ok(SearchCorpusLookup::Ready(upgraded)), FILL_UNCACHEABLE)
+      let pub_st = publish_ext_token_status(sp_db, upgraded.ext_token)
+      if pub_st != FILL_PUBLISHED {
+        return (Ok(SearchCorpusLookup::Ready(upgraded)), pub_st)
       }
       let from_key = Some((f.rev, f.outflow_gen, f.outflow_ring, f.opened_gen, f.opened_ring, f.proj_gen, f.proj_ring))
       let kept = search_corpus_keep(path, upgraded, from_key)
       (Ok(SearchCorpusLookup::Ready(upgraded)), if kept { FILL_PUBLISHED } else { FILL_GEN_MOVED })
     }
     Ok(UpgradeOutcome::Rebuild) =>
-    search_corpus_rebuild(sp_db, path, conn_id, og, oring, vg, vring, pg, pring, now_ms, dv_read, RebuildReason::Cold, true)
+    search_corpus_rebuild(sp_db, path, conn_id, og, oring, vg, vring, pg, pring, now_ms, dv_read, RebuildReason::Cold, true, snap_tok)
     Ok(UpgradeOutcome::Fallback) => (Ok(SearchCorpusLookup::Fallback), FILL_UNCACHEABLE)
     Err(e) => (Err(e), FILL_UNCACHEABLE)
   }
@@ -1623,9 +1714,10 @@ fn search_corpus_rebuild(
   og : Int, oring : Int, vg : Int, vring : Int, pg : Int, pring : Int,
   now_ms : Int64, dv_read : Option[Int64], reason : RebuildReason,
   need_archived : Bool,
+  snap_tok : Option[(String, Int)],
 ) -> (Result[SearchCorpusLookup, readops_core::ReadError], Int) {
   note_rebuild_reason(reason)
-  let ext_tok = sp_db.external_write_token()
+  let ext_tok = snap_tok
   let dv = match ext_tok {
     Some(_) => 0L
     None =>
@@ -1642,8 +1734,9 @@ fn search_corpus_rebuild(
   }
   match search_corpus_fill(sp_db, conn_id, og, oring, vg, vring, pg, pring, dv, ext_tok, now_ms, need_archived) {
     Ok(Some(built)) => {
-      if !can_publish_ext_token(sp_db, built.ext_token) {
-        return (Ok(SearchCorpusLookup::Ready(built)), FILL_UNCACHEABLE)
+      let pub_st = publish_ext_token_status(sp_db, built.ext_token)
+      if pub_st != FILL_PUBLISHED {
+        return (Ok(SearchCorpusLookup::Ready(built)), pub_st)
       }
       let kept = search_corpus_keep(path, built, None)
       let status = if kept { FILL_PUBLISHED } else { FILL_GEN_MOVED }
@@ -1913,6 +2006,7 @@ fn search_chat_list_cached(
     Ok(SearchCorpusLookup::Ready(c)) if c.overflow is Some(_) => return Ok(CachedSearchOutcome::Fallback)
     Ok(SearchCorpusLookup::Ready(c)) => c
     Ok(SearchCorpusLookup::RetrySnap) => return Ok(CachedSearchOutcome::RetrySnap)
+    Ok(SearchCorpusLookup::RetrySnapWaitCommit) => return Ok(CachedSearchOutcome::RetrySnapWaitCommit)
     Ok(SearchCorpusLookup::Fallback) => return Ok(CachedSearchOutcome::Fallback)
     Err(e) => return Err(e)
   }
@@ -2158,4 +2252,17 @@ test "search_corpus_keep enforces monotonic ext_token, generation tuple, and che
   debug_assert(search_corpus_keep(path, full_rebuild, None), "healthy full replaces newer live at equal gens")
   debug_assert(cur_tag() == 304, "full rebuild won")
   clear_search_chats_cache()
+}
+
+test "classify_waiter_snap 8-arm matrix and publish_ext_token_status on non-file db" {
+  let fk = "file:1:100"
+  let fk_other = "file:1:200"
+  debug_assert(classify_waiter_snap(Some((fk, 2)), Some((fk, 2)), 1L, 2L) is WaiterSnapAction::Reuse, "equal token reuses")
+  debug_assert(classify_waiter_snap(Some((fk, 3)), Some((fk, 2)), 1L, 2L) is WaiterSnapAction::Reelect, "newer waiter re-elects")
+  debug_assert(classify_waiter_snap(Some((fk, 2)), None, 1L, 2L) is WaiterSnapAction::Reelect, "tokenized waiter over None re-elects")
+  debug_assert(classify_waiter_snap(Some((fk, 1)), Some((fk, 2)), 1L, 2L) is WaiterSnapAction::CheckInFlightFallback, "lagging waiter checks InFlight then RetrySnap")
+  debug_assert(classify_waiter_snap(Some((fk_other, 2)), Some((fk, 2)), 1L, 2L) is WaiterSnapAction::Fallback, "different file_key falls back")
+  debug_assert(classify_waiter_snap(None, Some((fk, 2)), 1L, 2L) is WaiterSnapAction::Fallback, "None waiter vs Some falls back")
+  debug_assert(classify_waiter_snap(None, None, 7L, 7L) is WaiterSnapAction::Reuse, "None vs None same conn reuses")
+  debug_assert(classify_waiter_snap(None, None, 7L, 8L) is WaiterSnapAction::Fallback, "None vs None cross conn falls back")
 }

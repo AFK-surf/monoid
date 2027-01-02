@@ -150,7 +150,7 @@ pub fn PluginTools::provider_secret(self : PluginTools, ws : String, policy_now 
         continue
       }
     }
-    let run = Run::{ tools: self, ws, id: entry.id, m, cls: proto::OpClass::Cred, op: proto::OP_CRED_REQUEST, env: CallEnv::{ ..env, now_ms: (env.clock)() }, given: [], deadline, signalled: 0, fx: None, chat: None, config: proto::obj([]), kv_store_id: "", media: None, max_media_bytes: MAX_CONNECT_MEDIA_BYTES.to_int64() }
+    let run = Run::{ tools: self, ws, id: entry.id, m, cls: proto::OpClass::Cred, op: proto::OP_CRED_REQUEST, env: CallEnv::{ ..env, now_ms: (env.clock)() }, given: [], deadline, budget_ms: CRED_OP_MS, signalled: 0, fx: None, chat: None, config: proto::obj([]), kv_store_id: "", media: None, max_media_bytes: MAX_CONNECT_MEDIA_BYTES.to_int64() }
     let req = proto::obj([("key", proto::js(key)), ("host", proto::js(host)), ("workspace", proto::js(ws)), ("plugin", proto::js(plugin))])
     let gave = match self.kept(ws, entry.id, entry.wasm_sha256, run.go(wasm, req)) {
       Ran::Trapped(_) => Err("trap")

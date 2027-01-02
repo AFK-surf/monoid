@@ -62,30 +62,35 @@ pub fn tg_api_override(v : String) -> Option[String] {
 }
 
 let BUILTIN_TG_MAX_WASM_BYTES : Int64 = 1048576L
-// Process-wide latch keyed by explicit `STILLFAIL_TELEGRAM_PLUGIN_WASM` path (`""` for embedded)
-// so `live_connects` and `builtin_telegram` always share one verified decision and one Wasm byte snapshot.
-let BUILTIN_TG_WASM_CACHE : Mutex[Map[String, Result[ImmBytes, String]]] = Mutex::new(Map::new())
+// Process-wide cache keyed by explicit `STILLFAIL_TELEGRAM_PLUGIN_WASM` path (`""` for embedded)
+// so `live_connects` and `builtin_telegram` always share one verified Wasm byte snapshot.
+// Only verified `Ok` snapshots are cached so transient load failures recover cleanly on retry.
+let BUILTIN_TG_WASM_CACHE : Mutex[Map[String, ImmBytes]] = Mutex::new(Map::new())
 
-/// Whether built-in Telegram plugin mode is requested (default on; set `STILLFAIL_TELEGRAM_PLUGIN=0` to roll back to native).
+/// Whether built-in Telegram plugin mode is requested (opt-in; set `STILLFAIL_TELEGRAM_PLUGIN=1` or `true` to enable).
 pub fn telegram_plugin_enabled() -> Bool {
-  station_sys::env_get("STILLFAIL_TELEGRAM_PLUGIN") != Some("0")
+  match station_sys::env_get("STILLFAIL_TELEGRAM_PLUGIN") {
+    Some(v) => {
+      let t = v.trim()
+      t == "1" || t == "true" || t == "TRUE"
+    }
+    None => false
+  }
 }
 
 /// Loads the built-in `connect_telegram.wasm` bytes and verifies non-empty content and exact SHA-256 match.
 /// Uses the embedded `builtin_telegram_wasm.pion` bytes by default; `STILLFAIL_TELEGRAM_PLUGIN_WASM` overrides
-/// the source path for testing or troubleshooting. Results are latched per key for the life of the process.
+/// the source path for testing or troubleshooting. Only verified `Ok` snapshots are cached per key.
 pub fn load_builtin_telegram_wasm() -> Result[Bytes, String] {
   let explicit = match station_sys::env_get("STILLFAIL_TELEGRAM_PLUGIN_WASM") {
     Some(p) if p.trim() != "" => p.trim()
     _ => ""
   }
-  let cached = BUILTIN_TG_WASM_CACHE.with_lock(fn(m) { m.get(explicit) })
-  match cached {
-    Some(Ok(ib)) => return Ok(ib.to_bytes())
-    Some(Err(e)) => return Err(e)
+  match BUILTIN_TG_WASM_CACHE.with_lock(fn(m) { m.get(explicit) }) {
+    Some(ib) => return Ok(ib.to_bytes())
     None => ()
   }
-  let mut res : Result[ImmBytes, String] = if explicit == "" {
+  let res : Result[ImmBytes, String] = if explicit == "" {
     match base_codec::base64_decode(builtin_telegram_wasm_b64()) {
       Some(b) if b.length() > 8 => {
         let sha = crypto::sha256_hex(b)
@@ -110,19 +115,22 @@ pub fn load_builtin_telegram_wasm() -> Result[Bytes, String] {
       _ => Err("STILLFAIL_TELEGRAM_PLUGIN_WASM missing or empty: " + explicit)
     }
   }
-  BUILTIN_TG_WASM_CACHE.with_lock(fn(m) {
-    match m.get(explicit) {
-      Some(prev) => { res = prev }
-      None => m.set(explicit, res)
-    }
-  })
   match res {
-    Ok(ib) => Ok(ib.to_bytes())
+    Ok(ib) => {
+      let mut kept = ib
+      BUILTIN_TG_WASM_CACHE.with_lock(fn(m) {
+        match m.get(explicit) {
+          Some(prev) => { kept = prev }
+          None => m.set(explicit, kept)
+        }
+      })
+      Ok(kept.to_bytes())
+    }
     Err(e) => Err(e)
   }
 }
 
-/// Whether built-in Telegram plugin mode is active: enabled unless `STILLFAIL_TELEGRAM_PLUGIN=0`, AND verified Wasm.
+/// Whether built-in Telegram plugin mode is active: opt-in via `STILLFAIL_TELEGRAM_PLUGIN=1` (or `true`/`TRUE`), AND verified Wasm.
 /// Falls back to the native worker with a clear log if the module fails SHA-256 verification or an override path is invalid.
 pub fn telegram_plugin_active(w : World) -> Bool {
   if !telegram_plugin_enabled() { return false }

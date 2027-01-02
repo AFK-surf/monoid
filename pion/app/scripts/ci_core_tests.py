@@ -62,8 +62,12 @@ class Run:
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         self.pumps = [threading.Thread(target=self._pump, args=(self.proc.stdout, sys.stdout.buffer, True)),
                       threading.Thread(target=self._pump, args=(self.proc.stderr, sys.stderr.buffer, False))]
-        for pump in self.pumps:
-            pump.start()
+        try:
+            for pump in self.pumps:
+                pump.start()
+        except BaseException:
+            _stop([self])
+            raise
 
     def _pump(self, source, out, keep: bool) -> None:
         for line in source:
@@ -133,16 +137,35 @@ def test(pionc: str, args: list[str], reach_out: Path | None, tmp: Path) -> int:
         return [pionc, "test", which, LAST, *(["--write-reach", str(reaches[i])] if reach_out else []), *args]
 
     runs: list[Run] = []
+    # (a signal inside Popen or Run.__init__ must not unwind before the child's group is in `runs`, or _stop misses it
+    # and shutdown hangs joining a started pump thread; a second signal while stopping is ignored so _stop runs once)
+    defer_stop = False
+    stopped_by: int | None = None
 
     def stopped(how: int, _frame) -> None:
-        raise SystemExit(128 + how)
+        nonlocal stopped_by
+        if stopped_by is not None:
+            return
+        stopped_by = how
+        if not defer_stop:
+            raise SystemExit(128 + how)
+
+    def start(command: list[str], *, nice: int = 0) -> None:
+        nonlocal defer_stop
+        defer_stop = True
+        try:
+            runs.append(Run(command, env, nice=nice))
+        finally:
+            defer_stop = False
+        if stopped_by is not None:
+            raise SystemExit(128 + stopped_by)
 
     for how in (signal.SIGTERM, signal.SIGINT):
         signal.signal(how, stopped)
     try:
-        runs.append(Run(command(0, "--exclude"), env, nice=NICE))
+        start(command(0, "--exclude"), nice=NICE)
         runs[0].ready.wait()
-        runs.append(Run(command(1, "--package"), env))
+        start(command(1, "--package"))
         codes = [run.wait() for run in runs]
     except BaseException:
         # (told to stop again while stopping: once is enough)

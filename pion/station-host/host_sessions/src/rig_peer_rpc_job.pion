@@ -1,0 +1,76 @@
+// Offloads inbound `rig.*` Peer RPC waits onto `WaitPool` while enqueuing into `DevicesActor`'s
+// FIFO mailbox non-blockingly on the caller thread so arrival order is preserved against subsequent
+// `CheckRigSessionAccess` / `rig.revoke` / `rig.release` messages, the timeout runs from enqueue
+// time (not worker dequeue), and waits stop promptly on shutdown or peer cancellation.
+import "base_codec"
+import "host_devices"
+import "host_mesh"
+
+struct RigPeerRpcJob {
+  reply : Channel[Result[String, String]]
+  plane : Option[host_mesh::PlaneInbox]
+  req : host_mesh::PeerRequest
+  deadline_ms : Int64
+  on_enter : Option[Channel[Unit]]
+}
+
+fn RigPeerRpcJob::run(self : RigPeerRpcJob, is_stopping : () -> Bool) -> Unit {
+  let req = self.req
+  if is_stopping() { req.answer(Err(host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR)); return }
+  if req.is_cancelled() { req.discard_spool(); return }
+  match self.on_enter { Some(ch) => { let _ = ch.try_send(()) }; None => () }
+  let res = host_devices::recv_rig_reply_until(
+    self.reply,
+    self.deadline_ms,
+    fn() { is_stopping() || req.is_cancelled() },
+    stop_err=host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR,
+  )
+  if req.is_cancelled() { req.discard_spool(); return }
+  if is_stopping() && res == Err(host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR) {
+    req.answer(Err(host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR))
+    return
+  }
+  match res {
+    Ok(raw) => {
+      let parsed = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+      let is_desc = req.method() == "rig.describe"
+      let load = if is_desc { match self.plane { Some(p) => p.host_load_said(); None => None } } else { None }
+      let software = if is_desc { match self.plane { Some(p) => p.host_software_said(); None => None } } else { None }
+      let network = if is_desc { match self.plane { Some(p) => p.host_network_said(); None => None } } else { None }
+      req.answer(Ok(host_mesh::PeerAnswer::of(rig_described_with_load(parsed, load, software=software, network=network), None)))
+    }
+    Err(e) => req.answer(Err(e))
+  }
+}
+
+fn handle_rig_rpc_request(
+  devices : Option[host_devices::DevicesService],
+  plane : Option[host_mesh::PlaneInbox],
+  req : host_mesh::PeerRequest,
+  waits : WaitPool,
+  timeout_ms~ : Int64 = host_devices::RIG_PEER_RPC_TIMEOUT_MS,
+) -> Unit {
+  if req.is_cancelled() { req.discard_spool(); return }
+  let svc = match devices {
+    Some(d) => d
+    None => { req.answer(Err("rig devices service unavailable")); return }
+  }
+  if !waits.try_reserve() {
+    req.answer(Err(if waits.stopped.load() != 0 { "station stopping" } else { "station busy" }))
+    return
+  }
+  match svc.start_rig_peer_rpc(req.workspace, req.peer, req.request, require_person_trust=req.bootstrap_peer) {
+    Err(e) => {
+      waits.release_reserved()
+      req.answer(Err(e))
+    }
+    Ok(reply) => {
+      let budget = if timeout_ms > 0L { timeout_ms } else { 0L }
+      let deadline_ms = clock_monotonic_us() / 1000L + budget
+      let job = RigPeerRpcJob::{ reply, plane, req, deadline_ms, on_enter: None }
+      if !waits.submit_reserved(Job::RigPeerRpc(job)) {
+        req.answer(Err(host_devices::RIG_RPC_STOPPED_AFTER_QUEUE_ERR))
+      }
+    }
+  }
+}

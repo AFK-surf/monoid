@@ -411,3 +411,67 @@ test "feishu settled cards set update_multi and green or grey header templates" 
   debug_assert(ended_replied.contains("\"template\":\"green\""), "replied text card sets green header")
   debug_assert(ended_replied.contains("\"content\":\"Replied\""), "replied text card uses Replied title")
 }
+
+test "feishu startup latch ignores runtime STILLFAIL_FEISHU_PLUGIN_WASM changes" (w : World) {
+  station_sys::set_world(w)
+  let d = make_temp_dir("fs_latch")
+  let embedded = match base_codec::base64_decode(BUILTIN_FS_WASM_B64) {
+    Some(b) => b
+    None => { debug_assert(false, "decode embedded feishu wasm"); return }
+  }
+  let ov_path = d + "/override.wasm"
+  debug_assert(station_sys::write_file_atomic(ov_path, embedded), "write override wasm")
+  let _ = unsafe { setenv("STILLFAIL_FEISHU_PLUGIN".as_cstr(), "1".as_cstr(), 1) }
+  let _ = unsafe { setenv("STILLFAIL_FEISHU_PLUGIN_WASM".as_cstr(), ov_path.as_cstr(), 1) }
+
+  // Boot with valid override present -> latches active=true and verified bytes; deleting file later keeps plugin active.
+  let latch_on : Mutex[FsStartupLatch] = Mutex::new(FsStartupLatch::new())
+  debug_assert(latch_feishu_startup_into(latch_on, w, true), "latch_on activates with valid override")
+  let _ = station_sys::unlink(ov_path)
+  debug_assert(feishu_plugin_active_from(latch_on), "latch_on stays active after override removed")
+  match load_builtin_feishu_wasm_from(latch_on) {
+    Ok(b) => debug_assert(b.length() == embedded.length(), "latch_on serves latched wasm bytes")
+    Err(e) => debug_assert(false, "latch_on lost wasm bytes: " + e)
+  }
+
+  // Boot with override missing -> latches active=false; restoring file later keeps native mode (constant 1 receiver).
+  let latch_off : Mutex[FsStartupLatch] = Mutex::new(FsStartupLatch::new())
+  debug_assert(!latch_feishu_startup_into(latch_off, w, true), "latch_off disables with missing override")
+  debug_assert(station_sys::write_file_atomic(ov_path, embedded), "restore override wasm")
+  debug_assert(!feishu_plugin_active_from(latch_off), "latch_off stays disabled after override restored")
+  debug_assert(load_builtin_feishu_wasm_from(latch_off).is_err(), "latch_off refuses wasm bytes")
+
+  let _ = station_sys::unlink(ov_path)
+  let _ = unsafe { unsetenv("STILLFAIL_FEISHU_PLUGIN".as_cstr()) }
+  let _ = unsafe { unsetenv("STILLFAIL_FEISHU_PLUGIN_WASM".as_cstr()) }
+}
+
+test "builtin connect plugin toggles default off and opt in only for 1/true/TRUE" (w : World) {
+  station_sys::set_world(w)
+  let vars = ["STILLFAIL_TELEGRAM_PLUGIN", "STILLFAIL_WEIXIN_PLUGIN", "STILLFAIL_FEISHU_PLUGIN", "STILLFAIL_SLACK_PLUGIN"]
+  let all_off = fn() -> Bool {
+    !telegram_plugin_enabled() && !weixin_plugin_enabled() && !feishu_plugin_enabled() && !slack_plugin_enabled()
+  }
+  let all_on = fn() -> Bool {
+    telegram_plugin_enabled() && weixin_plugin_enabled() && feishu_plugin_enabled() && slack_plugin_enabled()
+  }
+  for k in vars {
+    let _ = unsafe { unsetenv(k.as_cstr()) }
+  }
+  debug_assert(all_off(), "all four built-in plugin toggles default off when unset")
+  for off_val in ["", "0", "false", "FALSE", "yes", "on", "2", "custom"] {
+    for k in vars {
+      let _ = unsafe { setenv(k.as_cstr(), off_val.as_cstr(), 1) }
+    }
+    debug_assert(all_off(), "all four built-in plugin toggles stay off for " + off_val)
+  }
+  for on_val in ["1", " 1 ", "true", "TRUE"] {
+    for k in vars {
+      let _ = unsafe { setenv(k.as_cstr(), on_val.as_cstr(), 1) }
+    }
+    debug_assert(all_on(), "all four built-in plugin toggles enable for " + on_val)
+  }
+  for k in vars {
+    let _ = unsafe { unsetenv(k.as_cstr()) }
+  }
+}

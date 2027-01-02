@@ -31,6 +31,12 @@ pub struct FocusWindow {
   /// The one station its page is about, by address, in whichever workspace (`station`; 关于's, this machine's): linked
   /// while shown though the device follows only the workspace in view (`links_workspace`). It puts no workspace in view.
   mut station : Option[String]
+  /// Monotonic sequence of the window's latest real focus/chat-switch/newChat event.
+  mut open_seq : Int64
+  /// Account epoch owning the window's current open choice (keeps old account windows isolated).
+  mut open_epoch : Int64
+  /// Workspace this window's open view belongs to (`chat` station's workspace, else `newChat` workspace).
+  mut open_ws : Option[String]
 }
 
 fn FocusWindow::new() -> FocusWindow {
@@ -47,6 +53,9 @@ fn FocusWindow::new() -> FocusWindow {
     chat_ws: None,
     workspace: None,
     station: None,
+    open_seq: 0L,
+    open_epoch: -1L,
+    open_ws: None,
   }
 }
 
@@ -137,12 +146,14 @@ pub fn ClientCore::chat_topic_matches_focus_targets(
   self : ClientCore,
   t : protocol::Topic,
   targets : Array[(String, Option[Int], Option[String])],
+  sub_id : Option[Int64] = None,
 ) -> Bool {
   if t.name != "chat" {
     return false
   }
   let raw_st = topic_text(t, "station")
   let tst = if raw_st.length() > 0 { raw_st } else { self.station }
+  let t_th_i64 = t.param_int64("thread")
   let t_th = match t.param_num("thread") {
     Some(n) => Some(n.to_int())
     None => None
@@ -151,14 +162,45 @@ pub fn ClientCore::chat_topic_matches_focus_targets(
     Some(s) => Some(s)
     None => t.param_nonempty_str("key")
   }
+  let t_cid = t.param_nonempty_str("chatId")
   let eff_tst = match t_sess {
     Some(s) if s.starts_with("new:") => match self.resolve_pending_station(tst, s) { Some(x) => x; None => return false }
     _ => tst
   }
+  let resolved_cid : Option[(String, Option[Int64])] = match sub_id {
+    Some(sid) => match self.chat_sub_resolved_target_i64(sid) {
+      Some((rst, Some(rth))) => Some((rst, Some(rth)))
+      _ => None
+    }
+    None => None
+  }
+  let resolved_cid_pair : Option[(String, Option[Int64])] = match resolved_cid {
+    Some(v) => Some(v)
+    None => match t_cid {
+      Some(cid) => match self.resolve_explicit_chat_id_thread(eff_tst, Some(cid), t_th_i64, t_sess) {
+        ExplicitChatIdCheck::Verified(rth) => Some((eff_tst, Some(rth)))
+        ExplicitChatIdCheck::Moved(dst, dth, _) => Some((dst, dth))
+        _ => None
+      }
+      None => None
+    }
+  }
   for item in targets {
     let (ist, ith, isess) = item
+    if let Some((rst, Some(rth))) = resolved_cid_pair {
+      if ist == rst && rth >= -2147483648L && rth <= 2147483647L {
+        let rth_i = rth.to_int()
+        if ith == Some(rth_i) { return true }
+        if let Some(s) = isess {
+          if !s.starts_with("new:") && self.focus_binding(rst, s) == Some(rth_i) { return true }
+        }
+      }
+    }
     if ist != tst && ist != eff_tst {
       continue
+    }
+    if let (Some(c), Some(b)) = (t_cid, isess) {
+      if c == b { return true }
     }
     match (t_th, ith) {
       (Some(a), Some(b)) => if a == b { return true }
@@ -307,9 +349,19 @@ fn ClientCore::focus_chats_told(self : ClientCore, targets : Array[(String, Opti
   for item in targets {
     self.focus_chat_touch(item.0, item.1, item.2)
   }
+  if self.router.active_subs_named("chat").length() == 0 {
+    return
+  }
+  let owned_binding = self.chats_windows.binding.is_none()
+  if owned_binding {
+    self.begin_focus_bindings(targets)
+  }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
     self.chat_topic_matches_focus_targets(t, targets)
   })
+  if owned_binding {
+    self.end_focus_bindings()
+  }
 }
 
 /// `client.focus` as one window says it (`attend.ts` `focus`: each field given changes, the rest stays; `left` lets go
@@ -343,6 +395,10 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
     }
   }
   let (was_chat, was_visible) = (f.chat, f.visible)
+  let was_chat_ident : Option[(String, Option[String])] = match f.chat {
+    Some(c) => Some((c.station, c.session))
+    None => None
+  }
   push_attend_chat_target(touched_targets, f.chat)
   match base_codec::json_get(params, "visible") {
     Some(base_codec::Json::Bool(b)) => {
@@ -451,6 +507,24 @@ pub fn ClientCore::focus_window_said(self : ClientCore, params : base_codec::Jso
     Some(base_codec::Json::Str(st)) => f.station = if st.length() > 0 { Some(st) } else { None }
     _ => ()
   }
+  let now_chat_ident : Option[(String, Option[String])] = match f.chat {
+    Some(c) => Some((c.station, c.session))
+    None => None
+  }
+  let new_chat_ws = proto_str(params, "newChat").unwrap_or("")
+  f.open_ws = match f.chat {
+    Some(ch) => Some(self.membership.station_workspace(ch.station, fallback_ws=self.workspace))
+    None => if new_chat_ws.length() > 0 { Some(new_chat_ws) } else { None }
+  }
+  let explicit_focused = match base_codec::json_get(params, "focused") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  if explicit_focused || now_chat_ident != was_chat_ident || new_chat_ws.length() > 0 {
+    self.chats_windows.focus_open_seq += 1L
+    f.open_seq = self.chats_windows.focus_open_seq
+    f.open_epoch = self.account_epoch
+  }
   self.focus_windows_summed()
   if f.visible == was_visible && same_attend_chat(was_chat, f.chat) {
     return []
@@ -469,8 +543,9 @@ fn same_attend_chat(a : Option[present::AttendChat], b : Option[present::AttendC
 
 /// Every window, in the order of their numbers.
 fn ClientCore::focus_windows_all(self : ClientCore) -> Array[FocusWindow] {
+  if self.notices.windows.length() == 0 { return [] }
   let ks = self.notices.windows.keys()
-  ks.sort()
+  if ks.length() > 1 { ks.sort() }
   let out : Array[FocusWindow] = []
   for k in ks {
     match self.notices.windows.get(k) {
@@ -788,4 +863,179 @@ pub fn ClientCore::apply_focus_view(
   let base = core_bus::TypedChatView::{ ..without_started_flags(without_said_flags(updated)), unread_line: None }
   let next = self.attend_chat_view(st, th, attend_sess, base, known_read=slot.view_thread_read, now_ms=now_ms, preserve_agents=true)
   if core_bus::typed_chat_same(value, next) { FocusViewStep::Unchanged } else { FocusViewStep::Patched(next) }
+}
+
+struct ResolvedFocusWindow {
+  win : FocusWindow
+  chat : present::AttendChat
+  c_canon_raw : String
+  is_new : Bool
+  mut skip : Bool
+  mut moved_done : Bool
+  mut eff_canon : String
+  mut eff_thread : Option[Int64]
+  mut eff_sess : Option[String]
+  mut sess_th_done : Bool
+  mut sess_th : Option[Int64]
+}
+
+fn ClientCore::resolve_focus_windows(
+  self : ClientCore,
+  session_threads : Map[String, Option[Int64]],
+  open_slot_stations : Option[Map[String, Bool]] = None,
+) -> Array[ResolvedFocusWindow] {
+  let out : Array[ResolvedFocusWindow] = []
+  let has_slot_st = fn(canon : String) -> Bool {
+    match open_slot_stations {
+      Some(m) => m.contains(canon)
+      None => true
+    }
+  }
+  for f in self.focus_windows_all() {
+    match f.chat {
+      Some(c) => {
+        let c_canon_raw = self.membership.canonicalize(c.station, fallback_ws=self.workspace)
+        let is_new = match c.session {
+          Some(cs) if cs.starts_with("new:") => true
+          _ => false
+        }
+        if is_new {
+          let cs = c.session.unwrap_or("")
+          let (skip, eff_canon) = match self.resolve_pending_station(c_canon_raw, cs) {
+            Some(s) => (false, s)
+            None => (true, c_canon_raw)
+          }
+          out.push(ResolvedFocusWindow::{
+            win: f,
+            chat: c,
+            c_canon_raw,
+            is_new: true,
+            skip,
+            moved_done: true,
+            eff_canon,
+            eff_thread: c.thread,
+            eff_sess: c.session,
+            sess_th_done: true,
+            sess_th: None,
+          })
+        } else if c.thread.is_none() {
+          // Pre-resolve moved target + session->thread ONCE per window per call (real App sends `{station, session}` without `thread`).
+          let (rs, rth, rse) = self.resolve_moved_chat_target_i64(c_canon_raw, None, c.session, session_threads=Some(session_threads))
+          let eff_canon = self.membership.canonicalize(rs, fallback_ws=self.workspace)
+          let (sess_th_done, sess_th) = match (rth, rse) {
+            (None, Some(sk)) if sk.length() > 0 && !sk.starts_with("new:") && has_slot_st(eff_canon) => (
+              true,
+              self.lookup_thread_for_session_cached(session_threads, eff_canon, sk),
+            )
+            _ => (false, None)
+          }
+          out.push(ResolvedFocusWindow::{
+            win: f,
+            chat: c,
+            c_canon_raw,
+            is_new: false,
+            skip: false,
+            moved_done: true,
+            eff_canon,
+            eff_thread: rth,
+            eff_sess: rse,
+            sess_th_done,
+            sess_th,
+          })
+        } else {
+          out.push(ResolvedFocusWindow::{
+            win: f,
+            chat: c,
+            c_canon_raw,
+            is_new: false,
+            skip: false,
+            moved_done: false,
+            eff_canon: c_canon_raw,
+            eff_thread: c.thread,
+            eff_sess: c.session,
+            sess_th_done: false,
+            sess_th: None,
+          })
+        }
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+fn ClientCore::focus_resolved_window_matches_chat(
+  self : ClientCore,
+  rw : ResolvedFocusWindow,
+  station : String,
+  canon : String,
+  thread : Int64,
+  session : Option[String],
+  session_threads : Map[String, Option[Int64]],
+) -> Bool {
+  if rw.skip {
+    return false
+  }
+  let c = rw.chat
+  let same_st = c.station == station || rw.c_canon_raw == canon
+  if let Some(ct) = c.thread {
+    if same_st && ct != thread {
+      return false
+    }
+  }
+  let (eff_canon, c_thread_norm, c_sess_norm) = if rw.moved_done {
+    (rw.eff_canon, rw.eff_thread, rw.eff_sess)
+  } else {
+    let (rs, rth, rse) = self.resolve_moved_chat_target_i64(rw.c_canon_raw, c.thread, c.session, session_threads=Some(session_threads))
+    let ec = self.membership.canonicalize(rs, fallback_ws=self.workspace)
+    rw.moved_done = true
+    rw.eff_canon = ec
+    rw.eff_thread = rth
+    rw.eff_sess = rse
+    (ec, rth, rse)
+  }
+  let st_matches = if eff_canon != rw.c_canon_raw {
+    eff_canon == canon
+  } else {
+    c.station == station || eff_canon == canon
+  }
+  if st_matches {
+    // R18b P1-2 / R21 P1-3: when normalized `thread` is explicitly present, compare exact Int64 and never fall back to session equality.
+    if let Some(ct) = c_thread_norm {
+      return ct == thread
+    }
+    match c_sess_norm {
+      Some(cs) if cs.starts_with("new:") => {
+        if present::attend_is(c, c.station, Some(thread), session) || (eff_canon == canon && c.session == session && c.session.is_some()) {
+          return true
+        }
+        match self.local_outbox.pending_of(cs) {
+          Some(op) => match op.made {
+            Some((_, mth)) => mth.to_int64() == thread && self.membership.canonicalize(op.station, fallback_ws=self.workspace) == eff_canon
+            None => false
+          }
+          None => match self.resolve_made_pending_session(eff_canon, cs) {
+            Some((_, mth)) => mth.to_int64() == thread
+            None => false
+          }
+        }
+      }
+      // R19 P1-6: for session-only focus (`c.thread == None`), resolve `cs` losslessly as `Int64` FIRST
+      // and never fall back to `c.session == session` across threads.
+      Some(cs) if cs.length() > 0 => {
+        let resolved = if rw.sess_th_done {
+          rw.sess_th
+        } else {
+          let found = self.lookup_thread_for_session_cached(session_threads, eff_canon, cs)
+          rw.sess_th_done = true
+          rw.sess_th = found
+          found
+        }
+        resolved == Some(thread)
+      }
+      _ => present::attend_is(c, c.station, Some(thread), session)
+    }
+  } else {
+    false
+  }
 }

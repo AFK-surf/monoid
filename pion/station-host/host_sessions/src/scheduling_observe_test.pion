@@ -141,15 +141,15 @@ test "station_task auto: the queue's slots held and the tasks waiting for them, 
   inbox.set_host_scheduling(sched_j("{\"taskCpuSlots\":2,\"hasScreen\":true}"))
   sched_must(inbox.set_host_task_slots(busy, queued) && !inbox.set_host_task_slots(busy, queued), "said once")
   let said = base_codec::json_stringify(inbox.host_scheduling_in("w1"))
-  sched_must(said == "{\"taskCpuSlots\":2,\"hasScreen\":true,\"busyCpuSlots\":3,\"freeCpuSlots\":0,\"queuedTasks\":1}", said)
+  sched_must(said == "{\"taskCpuSlots\":2,\"hasScreen\":true,\"busyCpuSlots\":3,\"freeCpuSlots\":0,\"queuedTasks\":1,\"capabilities\":[\"affinity_hrw\"]}", said)
   let none = host_mesh::PlaneInbox::new()
   none.set_host_scheduling(sched_j("{\"labels\":{\"zone\":\"lab\"}}"))
   let g = none.description_generation.load()
   sched_must(!none.set_host_task_slots(1, 1) && none.description_generation.load() == g, "no slots given: nobody told")
-  sched_must(base_codec::json_stringify(none.host_scheduling_in("w1")) == "{\"labels\":{\"zone\":\"lab\"}}", "no slots given: none said")
+  sched_must(base_codec::json_stringify(none.host_scheduling_in("w1")) == "{\"labels\":{\"zone\":\"lab\"},\"capabilities\":[\"affinity_hrw\"]}", "no slots given: none said")
   // (slots given later: what holds them said at once, as last read)
   none.set_host_scheduling(sched_j("{\"taskCpuSlots\":4}"))
-  sched_must(base_codec::json_stringify(none.host_scheduling_in("w1")) == "{\"taskCpuSlots\":4,\"busyCpuSlots\":1,\"freeCpuSlots\":3,\"queuedTasks\":1}", "kept while none were given")
+  sched_must(base_codec::json_stringify(none.host_scheduling_in("w1")) == "{\"taskCpuSlots\":4,\"busyCpuSlots\":1,\"freeCpuSlots\":3,\"queuedTasks\":1,\"capabilities\":[\"affinity_hrw\"]}", "kept while none were given")
   match host_upkeep::validate_station_scheduling(sched_j("{\"hasScreen\":false}")) { Ok(s) => sched_must(base_codec::json_stringify(s) == "{\"hasScreen\":false}", "kept"); Err(_) => panic("refused") }
   sched_must(host_upkeep::validate_station_scheduling(sched_j("{\"hasScreen\":\"yes\"}")) is Err(_), "a screen is true or false")
 }

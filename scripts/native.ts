@@ -1172,14 +1172,14 @@ const AGENT_DESKTOP: Record<string, { url: string; sha256: string }> = {
 };
 /// What its archives hold: the command, and on macOS the helper it starts beside itself (the clipboard's).
 const AGENT_DESKTOP_FILES = { darwin: ["agent-desktop", "agent-desktop-macos-helper"], win32: ["agent-desktop.exe"] };
-const MAR_VERSION = "0.1.18";
+const MAR_VERSION = "0.1.33";
 const MAR_URL = (archive: string) => `https://github.com/AFK-surf/agent-runtime/releases/download/v${MAR_VERSION}/mar-v${MAR_VERSION}-${archive}`;
 const MAR: Record<string, { url: string; sha256: string }> = {
-  "darwin-arm64": { url: MAR_URL("darwin-arm64.tar.gz"), sha256: "abc4f2aa6914868dc87f8235037589261c5a7d08cd91c20286d460f7431e5b46" },
-  "linux-x64": { url: MAR_URL("linux-x64.tar.gz"), sha256: "48fe82e95380f25d9997e46af275e49f25fd1617cc393182e3a8cf1dc811d841" },
-  "linux-arm64": { url: MAR_URL("linux-arm64.tar.gz"), sha256: "8fb5bcd4d5d3ff18f6c9d8ba370824b3631259957730976c3d8c58cb8994991c" },
-  "win32-x64": { url: MAR_URL("windows-x64.zip"), sha256: "e23c33d02002e29a3b561ffc0591b9251198c10a71a8e9d8a7f8739eb52e8a14" },
-  "win32-arm64": { url: MAR_URL("windows-arm64.zip"), sha256: "1a5d2c4494201c1f01bdd6656f97a566e2a862f4ec3030f0546dc2bab69f69f3" },
+  "darwin-arm64": { url: MAR_URL("darwin-arm64.tar.gz"), sha256: "256ecf9a34618ce71873072f6ba032e1f83ca851bb76c3678097656ca4957343" },
+  "linux-x64": { url: MAR_URL("linux-x64.tar.gz"), sha256: "33fdaf39116fa574befa07d5926fd5f72bb8b3c6a566be139c261e326c5db2ad" },
+  "linux-arm64": { url: MAR_URL("linux-arm64.tar.gz"), sha256: "0518f2a59ab55c551b07d7c0d36c9307db8728e263fd97b1363807af0601d53c" },
+  "win32-x64": { url: MAR_URL("windows-x64.zip"), sha256: "8bf01d9f13fea35379d0f7891c40cd13269f9766ae6e5f78f9f68b30f1a95c79" },
+  "win32-arm64": { url: MAR_URL("windows-arm64.zip"), sha256: "7c81c04fe21904c3eaeb3a0eb79aa292cc569f061ca4b8f53670d52365f25ea6" },
 };
 const SWIFT_BUILD = ["build", "-c", "release", "--arch", "arm64"];
 /// Where `swift build` put a release product: SwiftPM's own build system's place, or (Swift 6.4's swift-build) its
@@ -1972,7 +1972,7 @@ async function releaseThroughApiOnce(name: string): Promise<{ bytes: Buffer; url
   }
 }
 
-async function download(part: string, target: Target, k: string): Promise<string | null> {
+async function download(part: string, target: Target, k: string, options?: { fallbackApiOnNotFound?: boolean }): Promise<string | null> {
   const name = asset(part, target, k);
   const inbox = process.env.STILLFAIL_NATIVE_INBOX;
   if (inbox && existsSync(join(inbox, name))) {
@@ -2039,10 +2039,13 @@ async function download(part: string, target: Target, k: string): Promise<string
       await pause(RETRY_MS * n);
     }
   }
-  // A 404 there is asked of the API too in CI's consumer jobs (STILLFAIL_NATIVE_INBOX, set by .github/actions/natives):
-  // the download endpoint's edge kept answering 404 for a part 47 s after the natives job had published it, while the
-  // API had it (check-station 44892476775); elsewhere a 404 spends no API request.
-  if (!bytes && (release.failed || (release.notFound && Boolean(process.env.STILLFAIL_NATIVE_INBOX)))) {
+  // A 404 from the download endpoint also falls back to the release API in CI consumer jobs (either when
+  // STILLFAIL_NATIVE_INBOX is set by .github/actions/natives, or when mode === "fetch" runs under CI, including
+  // cross-repo fetch-many callers without STILLFAIL_NATIVE_INBOX). Returning null is fatal in mode === "fetch" and
+  // never falls back to a local build, so asking the API bypasses GitHub's download-edge 404 negative cache
+  // (check-station 44892476775, monoid-enterprise e2e-side 53106448945). Local runs and any/prebuild probes without
+  // STILLFAIL_NATIVE_INBOX still spend no API request on a 404.
+  if (!bytes && (release.failed || (release.notFound && (Boolean(process.env.STILLFAIL_NATIVE_INBOX) || Boolean(options?.fallbackApiOnNotFound))))) {
     const fromApi = await releaseThroughApi(name);
     if (fromApi !== null) { bytes = fromApi.bytes; url = fromApi.url; }
   }
@@ -2107,7 +2110,7 @@ async function getKey(part: string, target: Target, k: string, mode: "any" | "fe
     // trim after it was reached (44253499545, 2026-11-18).
     if (budget) try { trimCache(budget); } catch (e) { log(`could not trim the cache: ${(e as Error).message}`); }
     if (mode !== "build" && policy !== "build" && policy !== "offline") {
-      const got = await download(part, target, k);
+      const got = await download(part, target, k, { fallbackApiOnNotFound: mode === "fetch" && Boolean(process.env.CI) });
       if (got) { noteUse(got); return got; }
     }
     // What is prebuilt (`msvc`, `apart`) CI builds only in the prebuild workflow, run by hand: anywhere else said, with how.

@@ -131,7 +131,8 @@ test "trailing declared-turn silent stall preserves declared state and handle_tu
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "vibe AcpProcess::snapshot and take round-trip preserves models, configOptions, currentModelId, and context" {
+test "vibe AcpProcess::snapshot and take round-trip preserves models, configOptions, currentModelId, and context" (w : World) {
+  station_sys::set_world(w)
   let cfg_opts = acp_test_json("[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"mistral-large-4-0\",\"options\":[{\"value\":\"mistral-large-4-0\",\"name\":\"Mistral Large 4.0\"},{\"value\":\"devstral-2\",\"name\":\"Devstral 2\"}]},{\"id\":\"thinking\",\"category\":\"thought_level\",\"currentValue\":\"low\",\"options\":[{\"value\":\"low\"},{\"value\":\"medium\"},{\"value\":\"high\"}]}]")
   let empty_io = AgentIo::{
     write: fn(_ : String) -> Result[Unit, String] { Ok(()) },
@@ -176,7 +177,8 @@ test "vibe AcpProcess::snapshot and take round-trip preserves models, configOpti
   debug_assert(q.warm.fx_context[0] == 12345 && q.warm.fx_context[1] == 400000, "take restores warm.fx_context")
 }
 
-test "Kiro warm process preserves resolved dotted model ID across set_config_option, snapshot, and take" {
+test "Kiro warm process preserves resolved dotted model ID across set_config_option, snapshot, and take" (w : World) {
+  station_sys::set_world(w)
   let empty_io = AgentIo::{
     write: fn(_ : String) -> Result[Unit, String] { Ok(()) },
     read: fn() -> Result[AgentOutput, String] { Ok(AgentOutput::Idle) },

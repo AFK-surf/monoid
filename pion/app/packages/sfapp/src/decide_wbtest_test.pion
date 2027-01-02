@@ -149,8 +149,8 @@ test "the chat's own sheet: its agents, and on to the agent's card and its histo
   let calls : Array[Made] = []
   let t = decide_core(calls, "chat-info")
   if !(t.find("复制链接") is Option::None) { panic("assertion failed at decide_wbtest.mbt:131: expected true") }
-  if !(t.find("Claude · Opus 5.5") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:132: expected true") }
-  tap_sheet_row(t, "Claude · Opus 5.5")
+  if !(t.find("Opus 5.5 · High") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:132: expected true") }
+  tap_sheet_row(t, "Opus 5.5 · High")
   if !(t.find("费用估算") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:134: expected true") }
   if !(t.find("共工作 1 小时 12 分") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:135: expected true") }
   t.tap_text("共工作 1 小时 12 分")
@@ -173,7 +173,7 @@ test "the chat's own sheet, on to its agent's card and to what was said in it: e
   t.run_for(ui::move_most_ms)
   let top0 = sheet_tops(t)
   if !(top0.length() == 1) { panic("assert_eq failed at decide_wbtest.mbt:155") }
-  for further in [("Claude · Opus 5.5", "费用估算"), (sf::t("web-main.things.title"), sf::t("web-main.things.title"))] {
+  for further in [("Opus 5.5 · High", "费用估算"), (sf::t("web-main.things.title"), sf::t("web-main.things.title"))] {
     let (row, shown) = further
     if !(t.find(row) is Some(_)) { panic("assertion failed at decide_wbtest.mbt:158: " + row) }
     tap_sheet_row(t, row)
@@ -189,7 +189,7 @@ test "the chat's own sheet, on to its agent's card and to what was said in it: e
       t.run_for(ui::frame_period_default)
       if !(sheet_tops(t).length() == 1) { panic("assert_eq failed at decide_wbtest.mbt:170: \{row}: \{repr_array(collections::arr_map(sheet_tops(t), fn(x) { dmath::format_double_shortest(x) }))}") }
     }
-    if !(t.find("Claude · Opus 5.5") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:172: " + row) }
+    if !(t.find("Opus 5.5 · High") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:172: " + row) }
     if !((sheet_tops(t)[0] - top0[0]).abs() < 0.5) { panic("assertion failed at decide_wbtest.mbt:173: \{row}: \{repr_array(collections::arr_map(sheet_tops(t), fn(x) { dmath::format_double_shortest(x) }))} \{repr_array(collections::arr_map(top0, fn(x) { dmath::format_double_shortest(x) }))}") }
   }
   // back from the chat's own sheet: closed
@@ -509,7 +509,7 @@ test "小屏: the chat's own sheet on to its agent's card, what its agents wrote
   let calls : Array[Made] = []
   let t = decide_core(calls, "chat-letters-info")
   t.run_for(sf::presented_rest() - t.time())
-  for row in ["Claude · Opus 5.5", sf::t("web-main.letters.title"), sf::t("web-main.things.title")] {
+  for row in ["Opus 5.5 · High", sf::t("web-main.letters.title"), sf::t("web-main.things.title")] {
     if !(t.find(row) is Some(_)) { panic("assertion failed at decide_wbtest.mbt:514: " + row) }
     steps_in_one_sheet(t, row)
   }
@@ -692,7 +692,7 @@ test "小屏: what is in the chat told after its sheet came up: the sheet grows 
 }
 
 ///|
-test "agent sheet working: 3-row header (mark + top-right compact stop, full-width title, full-width status aligned), zero audit faults" {
+test "an agent's sheet at work: its mark, its name whole and its stop on one line (at larger words its name on two, the others on its first), where it stands under its name and out to the sheet's side; its stop pressed, session.stop for it alone" {
   let cases : Array[(Double, Double, Double)] = [(390.0, 844.0, 1.0), (360.0, 740.0, 1.0), (360.0, 740.0, words_large_scale)]
   for c in cases {
     let (w, h, scale) = c
@@ -713,67 +713,48 @@ test "agent sheet working: 3-row header (mark + top-right compact stop, full-wid
     t.run_for(ui::move_most_ms)
     sheet_rested(t, "sf-present")
     let (sx, sy, sw, sh) = t.get(view::Role::Dialog).rect
-    let in_sheet = fn(x : Double, y : Double) { x >= sx && x <= sx + sw && y >= sy && y <= sy + sh }
-    // Row 2: Model title rendered completely with no ellipsis truncation.
-    let title_words = collections::arr_filter(t
-      .words(), fn(wd) {
-        wd.5 > 0.5 && in_sheet(wd.1, wd.2) && (wd.0.contains("Gemini") || wd.0.contains("Neon") || wd.0.contains("high"))
-    })
+    let said = collections::arr_filter(t
+      .words(), fn(wd) { wd.5 > 0.5 && wd.1 >= sx && wd.1 < sx + sw && wd.2 >= sy && wd.2 < sy + sh })
 
-    if !(title_words.length() > 0) { panic("assertion failed at decide_wbtest.mbt:738: \{tag}: no title words found in \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(x) { x.0 }), fn(e) { utf16::debug_quote(e) }))}") }
-    // Filter out the bottom model row ("Gemini 4 Neon · 高") by keeping only words near the top of the sheet.
-    let top_title = collections::arr_filter(title_words, fn(wd) { wd.2 < sy + 160.0 })
-    if !(top_title.length() > 0) { panic("assertion failed at decide_wbtest.mbt:741: \{tag}: no top title words in \{repr_array(collections::arr_map(title_words, fn(e) { repr_tuple([utf16::debug_quote(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3), dmath::format_double_shortest(e.4), dmath::format_double_shortest(e.5)]) }))}") }
-    let joined_title = collections::arr_map(top_title, fn(wd) { wd.0 }).join(" ")
-    if !(!joined_title.contains("…")) { panic("assertion failed at decide_wbtest.mbt:743: \{tag}: title truncated: \{joined_title}") }
-    if !(joined_title.contains("Gemini 4 Neon") && joined_title.contains("high")) { panic("assertion failed at decide_wbtest.mbt:744: \{tag}: title incomplete: \{joined_title}") }
-    let title_x = top_title[0].1
-    let title_top = top_title[0].2
-    let title_bot = collections::arr_iter(top_title).fold(init=0.0, fn(acc, wd) { sf::dmax(acc, wd.2 + wd.4) })
-    // Row 1: Compact stop button at top-right above title, and model mark on the left aligned with title.
-    let stop_btn = t.get(view::Role::Button, label=sfbase::tr("android-chat.agent.stop"))
-    let (bx, by, bw, bh) = stop_btn.rect
-    if !(by < title_top) { panic("assertion failed at decide_wbtest.mbt:754: \{tag}: stop button y=\{dmath::format_double_shortest(by)} not above title y=\{dmath::format_double_shortest(title_top)}") }
-    if scale == 1.0 {
-      if !(bh <= 40.0) { panic("assertion failed at decide_wbtest.mbt:756: \{tag}: stop button height=\{dmath::format_double_shortest(bh)} > 40 (expected compact pill)") }
+    // (its name first: the model's row under it says the model and its effort in the same words)
+    let name = match collections::arr_iter(said).find_first(fn(wd) { wd.0 == "Gemini 4 Neon · High" }) {
+      Some(wd) => wd
+      None => panic("\{tag}: its name at its head: \{collections::arr_map(said, fn(wd) { wd.0 }).join(" | ")}")
     }
-    let jobs_label = collections::arr_filter(t.words(), fn(wd) { wd.5 > 0.5 && in_sheet(wd.1, wd.2) && wd.0 == sfbase::tr("android-chat.agent.jobs") })
-    if !(jobs_label.length() > 0) { panic("assertion failed at decide_wbtest.mbt:759: \{tag}: no jobs row label found") }
-    if !(by < jobs_label[0].2) { panic("assertion failed at decide_wbtest.mbt:760: \{tag}: stop button should not be below bottom card") }
-    // Model mark is the topmost shape/icon in Row 1 (above title, left side of sheet).
+    let drawn = t.lines_of(name.0)
+    if drawn.join("") != name.0 || drawn.length() != (if scale == 1.0 { 1 } else { 2 }) { panic("\{tag}: its name drawn as \{drawn.join(" / ")}") }
+    let line_h = name.4 / drawn.length().to_double()
+    // its stop at the end of its name's first line, as far from it up as down, clear of it
+    let (bx, by, bw, bh) = t.get(view::Role::Button, label=sfbase::tr("android-chat.agent.stop")).rect
+    if (by + bh / 2.0 - name.2 - line_h / 2.0).abs() > 1.0 { panic("\{tag}: its stop at \{by}+\{bh}, its name's first line at \{name.2}+\{line_h}") }
+    if bx < name.1 + name.3 { panic("\{tag}: its stop from \{bx}, its name to \{name.1 + name.3}") }
+    if bh != agent_stop_h { panic("\{tag}: its stop \{bh} tall") }
+    // its mark before its name, on that line too
     let marks = collections::arr_filter(t
-      .shape_boxes(), fn(b) {
-        in_sheet(b.1, b.2) && b.1 >= sx + 20.0 && b.1 < sx + sw / 2.0 && b.2 >= sy && b.2 + b.4 <= title_top + 2.0
-    })
+      .shape_boxes(), fn(b) { b.1 >= sx && b.1 + b.3 <= name.1 && b.2 + b.4 > name.2 && b.2 < name.2 + line_h })
 
-    if !(marks.length() > 0) { panic("assertion failed at decide_wbtest.mbt:767: \{tag}: no model mark shape found in Row 1 above title y=\{dmath::format_double_shortest(title_top)}") }
-    let mark_x = collections::opt_unwrap(collections::arr_last(marks)).1
-    if !((title_x - mark_x).abs() <= 2.5) { panic("assertion failed at decide_wbtest.mbt:769: \{tag}: title x=\{dmath::format_double_shortest(title_x)} not aligned with mark x=\{dmath::format_double_shortest(mark_x)}") }
-    // Row 3: Status line below title, status dot aligned with mark/title (<= 2.5pt), spanning full sheet width.
-    let status_words = collections::arr_filter(t
-      .words(), fn(wd) { wd.5 > 0.5 && in_sheet(wd.1, wd.2) && wd.0.contains("等待：") })
+    if marks.length() == 0 { panic("\{tag}: no mark before its name") }
+    let mark = marks[marks.length() - 1]
+    if (mark.2 + mark.4 / 2.0 - name.2 - line_h / 2.0).abs() > 1.0 { panic("\{tag}: its mark at \{mark.2}+\{mark.4}, its name's first line at \{name.2}+\{line_h}") }
+    // where it stands: its words from under its name's out to the sheet's side, its dot under the middle of its mark
+    let status = match collections::arr_iter(said).find_first(fn(wd) { wd.0.contains("等待：") }) {
+      Some(wd) => wd
+      None => panic("\{tag}: where it stands")
+    }
+    if status.2 < name.2 + name.4 - 1.0 { panic("\{tag}: where it stands at \{status.2}, its name down to \{name.2 + name.4}") }
+    if (status.1 - name.1).abs() > 0.6 { panic("\{tag}: where it stands from \{status.1}, its name from \{name.1}") }
+    if status.1 + status.3 < bx + bw - 20.0 { panic("\{tag}: where it stands to \{status.1 + status.3}, its stop to \{bx + bw}") }
+    let dots = collections::arr_filter(t
+      .drawn_rects(), fn(r) { r.0 >= sx && r.0 + r.2 <= status.1 && r.2 >= 4.0 && r.2 <= 12.0 && r.2 == r.3 && r.1 >= status.2 - 1.0 && r.1 + r.3 <= status.2 + status.4 + 1.0 })
 
-    if !(status_words.length() > 0) { panic("assertion failed at decide_wbtest.mbt:777: \{tag}: no status words found") }
-    let st0 = status_words[0]
-    if !(st0.2 >= title_bot - 1.0) { panic("assertion failed at decide_wbtest.mbt:779: \{tag}: status y=\{dmath::format_double_shortest(st0.2)} not below title bottom=\{dmath::format_double_shortest(title_bot)}") }
-    let status_dots = collections::arr_filter(t
-      .drawn_rects(), fn(r) {
-        in_sheet(r.0, r.1) && r.0 >= sx + 20.0 && r.2 >= 4.0 && r.2 <= 12.0 && r.3 >= 4.0 && r.3 <= 12.0 && r.1 >= st0.2 - 4.0 && r.1 <= st0.2 + st0.4 && r.0 < st0.1
-    })
-
-    if !(status_dots.length() > 0) { panic("assertion failed at decide_wbtest.mbt:785: \{tag}: no status dot found before \{repr_tuple([utf16::debug_quote(st0.0), dmath::format_double_shortest(st0.1), dmath::format_double_shortest(st0.2), dmath::format_double_shortest(st0.3), dmath::format_double_shortest(st0.4), dmath::format_double_shortest(st0.5)])}") }
-    let dot_x = collections::opt_unwrap(collections::arr_last(status_dots)).0
-    if !((dot_x - mark_x).abs() <= 2.5) { panic("assertion failed at decide_wbtest.mbt:787: \{tag}: status dot x=\{dmath::format_double_shortest(dot_x)} not aligned with mark x=\{dmath::format_double_shortest(mark_x)}") }
-    if !((dot_x - title_x).abs() <= 2.5) { panic("assertion failed at decide_wbtest.mbt:791: \{tag}: status dot x=\{dmath::format_double_shortest(dot_x)} not aligned with title x=\{dmath::format_double_shortest(title_x)}") }
-    let status_right = collections::arr_iter(status_words).fold(init=0.0, fn(acc, wd) { sf::dmax(acc, wd.1 + wd.3) })
-    if !(status_right > sx + sw - 80.0) { panic("assertion failed at decide_wbtest.mbt:796: \{tag}: status line too narrow, right=\{dmath::format_double_shortest(status_right)}, sheet right=\{dmath::format_double_shortest(sx + sw)}") }
-    // 4. Zero audit faults.
-    if !(t.audit() == []) { panic("assert_eq failed at decide_wbtest.mbt:801: \{tag}: audit faults") }
-    // Tap stop button and verify session.stop call.
+    if dots.length() == 0 { panic("\{tag}: no dot before where it stands") }
+    let dot = dots[dots.length() - 1]
+    if (dot.0 + dot.2 / 2.0 - mark.1 - mark.3 / 2.0).abs() > 1.0 { panic("\{tag}: its dot at \{dot.0}+\{dot.2}, its mark at \{mark.1}+\{mark.3}") }
+    if t.audit() != [] { panic("\{tag}: \{t.audit().join("\n")}") }
     t.tap(bx + bw / 2.0, by + bh / 2.0)
     let stopped = named(calls, "session.stop")
-    if !(stopped.length() == 1) { panic("assert_eq failed at decide_wbtest.mbt:805: \{tag}: expected 1 session.stop call") }
-    if !(settings::text(Some(stopped[0].params), "key") == "s-c1") { panic("assert_eq failed at decide_wbtest.mbt:806") }
+    if stopped.length() != 1 { panic("\{tag}: \{stopped.length()} asked to stop") }
+    if settings::text(Some(stopped[0].params), "key") != "s-c1" { panic("\{tag}: another asked to stop") }
   }
 }
 

@@ -67,7 +67,7 @@ pub fn schedule_over_in_tx(t : sql_db::Db, job_id : String, now_ms : Int64) -> R
 /// kept with its runs. False where it is no running schedule.
 pub fn schedule_pause_in_tx(t : sql_db::Db, job_id : String) -> Result[Bool, sql_db::SqlError] {
   let n = t.run(
-    "UPDATE jobs SET state = 'paused', watch = 0, paused = 1, next_run_at = NULL WHERE id = ?1 AND kind = 'schedule' AND state = 'running'",
+    "UPDATE jobs SET state = 'paused', watch = 0, paused = 1, next_run_at = NULL, restarts = COALESCE(restarts, 0) + 1 WHERE id = ?1 AND kind = 'schedule' AND state = 'running'",
     [base_codec::json_str(job_id)],
   )?
   Ok(n > 0)
@@ -78,11 +78,11 @@ pub fn schedule_pause_in_tx(t : sql_db::Db, job_id : String) -> Result[Bool, sql
 pub fn schedule_resume_in_tx(t : sql_db::Db, job_id : String, next_run_at : Option[Int64], now_ms : Int64) -> Result[Bool, sql_db::SqlError] {
   let n = match next_run_at {
     Some(at) => t.run(
-      "UPDATE jobs SET state = 'running', watch = 1, paused = 0, next_run_at = ?2 WHERE id = ?1 AND kind = 'schedule' AND state = 'paused'",
+      "UPDATE jobs SET state = 'running', watch = 1, paused = 0, next_run_at = ?2, restarts = COALESCE(restarts, 0) + 1 WHERE id = ?1 AND kind = 'schedule' AND state = 'paused'",
       [base_codec::json_str(job_id), sql_db::int64_to_json(at)],
     )?
     None => t.run(
-      "UPDATE jobs SET state = CASE WHEN COALESCE(last_slot = CAST(json_extract(schedule_json, '$.atMs') AS TEXT), 0) THEN 'running' ELSE 'exited' END, watch = CASE WHEN COALESCE(last_slot = CAST(json_extract(schedule_json, '$.atMs') AS TEXT), 0) THEN 1 ELSE watch END, paused = 0, next_run_at = NULL, ended_at = CASE WHEN COALESCE(last_slot = CAST(json_extract(schedule_json, '$.atMs') AS TEXT), 0) THEN ended_at ELSE ?2 END, exit_code = CASE WHEN COALESCE(last_slot = CAST(json_extract(schedule_json, '$.atMs') AS TEXT), 0) THEN exit_code ELSE 0 END WHERE id = ?1 AND kind = 'schedule' AND state = 'paused'",
+      "UPDATE jobs SET state = CASE WHEN COALESCE(last_slot = CAST(json_extract(schedule_json, '$.atMs') AS TEXT), 0) THEN 'running' ELSE 'exited' END, watch = CASE WHEN COALESCE(last_slot = CAST(json_extract(schedule_json, '$.atMs') AS TEXT), 0) THEN 1 ELSE watch END, paused = 0, next_run_at = NULL, ended_at = CASE WHEN COALESCE(last_slot = CAST(json_extract(schedule_json, '$.atMs') AS TEXT), 0) THEN ended_at ELSE ?2 END, exit_code = CASE WHEN COALESCE(last_slot = CAST(json_extract(schedule_json, '$.atMs') AS TEXT), 0) THEN exit_code ELSE 0 END, restarts = COALESCE(restarts, 0) + 1 WHERE id = ?1 AND kind = 'schedule' AND state = 'paused'",
       [base_codec::json_str(job_id), sql_db::int64_to_json(now_ms)],
     )?
   }

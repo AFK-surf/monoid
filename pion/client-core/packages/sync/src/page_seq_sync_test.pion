@@ -1,0 +1,1014 @@
+// Deterministic unit tests for ClientCore page_seq increments, chat.newer unification, and narrow/wide key isolation.
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "protocol"
+
+test "sync page_seq: set_chats_window bumps only after initial window and ignores no-ops" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = w7_core(rt, st, 10)
+  let list = w7_list([])
+  core.set_chats_window(list, 30)
+  w7_must(core.topic_page_seq(list) == 0L, "cold first window stays 0")
+  core.set_chats_window(list, 50)
+  let ps1 = core.topic_page_seq(list)
+  w7_must(ps1 > 0L, "growth bumps page_seq")
+  core.set_chats_window(list, 40)
+  w7_must(core.topic_page_seq(list) == ps1, "no-op keeps page_seq")
+  core.set_chats_window(list, 70)
+  let ps2 = core.topic_page_seq(list)
+  w7_must(ps2 > ps1, "second growth bumps strictly higher")
+  let mine = w7_list([("mine", base_codec::json_bool(true))])
+  w7_must(core.topic_page_seq(mine) == 0L, "other list stays 0")
+  core.chats_windows.clear()
+  w7_must(core.topic_page_seq(list) == 0L, "clear resets chats page_seq")
+}
+
+test "sync page_seq: chat_page_moved and stream-open Failed->Ready bump; Reading does not" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = w7_core(rt, st, 5)
+  let chat_topic = match protocol::parse_topic(base_codec::json_obj([("topic", base_codec::json_str("chat")), ("station", base_codec::json_str(DL_ST)), ("thread", base_codec::json_int(7))])) {
+    Some(t) => t
+    None => panic("bad chat topic")
+  }
+  w7_must(core.topic_page_seq(chat_topic) == 0L, "initial chat page_seq is 0")
+  let p = core.open_chat_page(DL_ST, 7, false)
+  p.older = ChatOlder::Reading
+  w7_must(core.topic_page_seq(chat_topic) == 0L, "Reading does not bump")
+  core.chat_page_moved(DL_ST, 7, 1, None)
+  let ps1 = core.topic_page_seq(chat_topic)
+  w7_must(ps1 > 0L, "chat_page_moved bumps")
+  p.older = ChatOlder::Failed("offline")
+  core.wake_failed_chat_older_on_stream_open(DL_ST)
+  let ps2 = core.topic_page_seq(chat_topic)
+  w7_must(ps2 > ps1, "Failed->Ready on stream open bumps")
+  w7_must(p.older is ChatOlder::Ready(0), "reset to Ready(0)")
+  core.wake_failed_chat_older_on_stream_open(DL_ST)
+  w7_must(core.topic_page_seq(chat_topic) == ps2, "Ready->Ready does not bump")
+  core.chat_page_moved(DL_ST, 7, 2, None, bump=false)
+  w7_must(core.topic_page_seq(chat_topic) == ps2, "chat_page_moved bump=false must not bump")
+  let no_thread_json = "{\"title\":\"M\",\"me\":{},\"people\":[],\"agents\":[],\"messages\":[],\"more\":false,\"newer\":false,\"outbox\":[],\"link\":{\"state\":\"live\"},\"offline\":false,\"opened\":[]}"
+  guard core_bus::view_read("chat", no_thread_json) is Some(ntv) else { panic("bad no-thread view") }
+  w7_must(core.topic_page_seq(chat_topic, view=Some(ntv)) == ps2, "omitted view.thread must fall back to topic.param(thread)")
+  core.bump_chat_page_seq("other/st2", 99)
+  let ps_moved = core.chats_windows.chat_page_seq.get(chat_page_key("other/st2", 99)).unwrap_or(0L)
+  let moved_json = "{\"title\":\"M\",\"me\":{},\"thread\":{\"id\":99,\"surface\":\"chat\",\"unread\":0},\"threadStation\":\"other/st2\",\"people\":[],\"agents\":[],\"messages\":[],\"more\":false,\"newer\":false,\"outbox\":[],\"link\":{\"state\":\"live\"},\"offline\":false,\"opened\":[]}"
+  guard core_bus::view_read("chat", moved_json) is Some(tv) else { panic("bad moved view") }
+  w7_must(core.topic_page_seq(chat_topic, view=Some(tv)) == ps_moved && ps_moved > 0L, "moved threadStation resolved")
+  let sess_topic = match protocol::parse_topic(base_codec::json_obj([("topic", base_codec::json_str("chat")), ("station", base_codec::json_str(DL_ST)), ("session", base_codec::json_str("s1"))])) {
+    Some(t) => t
+    None => panic("bad session topic")
+  }
+  core.note_chat_sub_target_i64(88L, DL_ST, Some(7L))
+  w7_must(core.topic_page_seq(sess_topic, sub_id=88L) == ps2, "session sub with view==None resolves via sub_id")
+  w7_must(core.topic_page_seq(sess_topic, view=Some(ntv), sub_id=88L) == ps2, "session sub with cv.thread==None resolves via sub_id")
+  core.drop_chat_sub_snapshot(88L)
+  // Default empty station falls back to resolved sub_id station, and without sub_id to self.station.
+  core.bump_chat_page_seq("other/st3", 7)
+  let ps_st3 = core.chats_windows.chat_page_seq.get(chat_page_key("other/st3", 7)).unwrap_or(0L)
+  let empty_st_topic = match protocol::parse_topic(base_codec::json_obj([("topic", base_codec::json_str("chat")), ("station", base_codec::json_str("")), ("thread", base_codec::json_int(7))])) {
+    Some(t) => t
+    None => panic("bad empty st topic")
+  }
+  core.note_chat_sub_target_i64(89L, "other/st3", Some(7L))
+  w7_must(core.topic_page_seq(empty_st_topic, sub_id=89L) == ps_st3 && ps_st3 > 0L, "empty station with sub_id resolves via sub_id target station")
+  core.drop_chat_sub_snapshot(89L)
+  w7_must(core.topic_page_seq(empty_st_topic) == ps2 && ps2 > 0L, "empty station without sub_id falls back to self.station")
+}
+
+test "sync page_seq: chat.latest async tail catch-up bumps page_seq including in-flight reuse, auto does not" {
+  let rt = effect::Runtime::new_at(None, 1700000100000L)
+  let st = "ws/s1"
+  let top = [45]
+  let held_k : Array[() -> Unit] = []
+  let hold = [false]
+  let tr = StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path.starts_with("/threads/7/entries") {
+        let after = octs_after_of(path)
+        let reply = fn() -> Unit {
+          let from = after + 1
+          let to = if from + 49 < top[0] { from + 49 } else { top[0] }
+          let body = if from <= to {
+            b6c2a_cor_entries_range_body(7, from, to, top[0])
+          } else {
+            base_codec::json_obj([("entries", base_codec::json_arr([])), ("last", base_codec::json_int(top[0]))])
+          }
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(body).to_bytes() }))
+        }
+        if hold[0] { held_k.push(reply) } else { reply() }
+        return
+      }
+      if path == "/threads/7" {
+        let body = b6c2a_cor_thread_summary_json(7, top[0], top[0], 0)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(body).to_bytes() }))
+        return
+      }
+      if path == "/threads?archived=0&page=" { return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let (core, db, _emitted, _sim) = octs_core(rt, "ps-tail", st, tr)
+  b6c2a_cor_seed_entries(db, st, 7, 1, 38)
+  let _ = core.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 38, 38, 0)])
+  core.start()
+  cgl_pump(core, rt, 50)
+  let _ = b6c2a_cor_sub_chat(core, 1, st, 7)
+  cgl_pump(core, rt, 100)
+  let chat_topic = match protocol::parse_topic(base_codec::json_obj([("topic", base_codec::json_str("chat")), ("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7))])) {
+    Some(t) => t
+    None => panic("bad chat topic")
+  }
+  core.schedule_chat_open_after(st, 7, 38, min_target=45)
+  cgl_pump(core, rt, 200)
+  w7_must(core.topic_page_seq(chat_topic) == 0L, "auto catch-up must not bump page_seq")
+  top[0] = 50
+  hold[0] = true
+  core.schedule_chat_open_after(st, 7, 45, min_target=50)
+  match core.chat_pages.get(chat_page_key(st, 7)) {
+    Some(p) => p.known_end = 50
+    None => w7_must(false, "missing chat page")
+  }
+  let _ = core.handle_wire("{\"id\":9,\"call\":\"chat.latest\",\"params\":{\"station\":\"" + st + "\",\"thread\":7}}")
+  match core.chat_open_sync.slots.get(cos_slot_key(st, 7)) {
+    Some(s) => w7_must(s.pending_after_latest, "chat.latest must mark pending_after_latest on in-flight reuse")
+    None => w7_must(false, "missing slot")
+  }
+  hold[0] = false
+  for f in held_k { f() }
+  held_k.clear()
+  cgl_pump(core, rt, 200)
+  let ps1 = core.topic_page_seq(chat_topic)
+  w7_must(ps1 > 0L, "chat.latest async tail catch-up must bump page_seq")
+  match core.chat_open_sync.slots.get(cos_slot_key(st, 7)) {
+    Some(s) => w7_must(!s.pending_after_latest, "pending_after_latest must clear once caught up")
+    None => w7_must(false, "missing slot after catch-up")
+  }
+  top[0] = 52
+  core.schedule_chat_open_after(st, 7, 50, min_target=52)
+  cgl_pump(core, rt, 200)
+  w7_must(core.topic_page_seq(chat_topic) == ps1, "auto catch-up after chat.latest must not bump page_seq")
+  core.stop()
+  cgl_pump(core, rt, 50)
+}
+
+test "sync page_seq: bounded unread window chat.newer takeover, flush_ahead, gap_tried, and no-op" {
+  let rt = effect::Runtime::new_at(None, 1700000100000L)
+  let st = "ws/s1"
+  let chat_topic = match protocol::parse_topic(base_codec::json_obj([("topic", base_codec::json_str("chat")), ("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7))])) {
+    Some(t) => t
+    None => panic("bad chat topic")
+  }
+  // 1a) Bounded window p.last = Some(249), read=199, latest=300: takeover in-flight 150..249 bumps once on reply.
+  let held1 : Array[() -> Unit] = []
+  let tr1 = StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path.starts_with("/threads/7/entries") && path.contains("from=150") {
+        held1.push(fn() -> Unit {
+          let body = b6c2a_cor_entries_range_body(7, 150, 249, 300)
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(body).to_bytes() }))
+        })
+        return
+      }
+      if path == "/threads/7" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(b6c2a_cor_thread_summary_json(7, 300, 199, 0)).to_bytes() }))
+        return
+      }
+      if path == "/threads?archived=0&page=" { return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let (c1, db1, _e1, _s1) = octs_core(rt, "ps-bnd-takeover", st, tr1)
+  b6c2a_cor_seed_entries(db1, st, 7, 150, 199)
+  let _ = c1.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 300, 199, 0)])
+  c1.start()
+  cgl_pump(c1, rt, 50)
+  let _ = b6c2a_cor_sub_chat(c1, 1, st, 7)
+  cgl_pump(c1, rt, 50)
+  let p1 = c1.open_chat_page(st, 7, false)
+  p1.first = Some(150)
+  p1.last = Some(249)
+  p1.entries = None
+  let _ = c1.page_entries(p1, st, 7, 50, rt.now())
+  match c1.chat_open_sync.slots.get(cos_slot_key(st, 7)) {
+    Some(sl) => { sl.cancel_retry(); sl.range_in_flight = None; sl.gap_tried = None }
+    None => ()
+  }
+  held1.clear()
+  c1.schedule_chat_open_range(st, 7, 150, 249, false, None, None, false)
+  cgl_pump(c1, rt, 50)
+  let _ = c1.handle_wire("{\"id\":101,\"call\":\"chat.newer\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"after\":199}}")
+  match c1.chat_open_sync.slots.get(cos_slot_key(st, 7)) {
+    Some(sl) => w7_must(sl.range_newer_req.is_some(), "1a: range_newer_req must be recorded on takeover")
+    None => w7_must(false, "1a: missing slot")
+  }
+  w7_must(c1.topic_page_seq(chat_topic) == 0L, "1a: must not bump before 150..249 arrives")
+  w7_must(held1.length() >= 1, "1a: 150..249 held")
+  for f in held1 { f() }
+  held1.clear()
+  cgl_pump(c1, rt, 100)
+  w7_must(c1.topic_page_seq(chat_topic) == 1L, "1a: bounded unread takeover 150..249 must bump page_seq to 1")
+  c1.stop()
+  cgl_pump(c1, rt, 50)
+
+  // 1b) Bounded window jumped away to p.last = Some(10) must NOT bump on stale takeover reply.
+  let held1b : Array[() -> Unit] = []
+  let tr1b = StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path.starts_with("/threads/7/entries") && path.contains("from=150") {
+        held1b.push(fn() -> Unit {
+          let body = b6c2a_cor_entries_range_body(7, 150, 249, 300)
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(body).to_bytes() }))
+        })
+        return
+      }
+      if path == "/threads/7" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(b6c2a_cor_thread_summary_json(7, 300, 199, 0)).to_bytes() }))
+        return
+      }
+      if path == "/threads?archived=0&page=" { return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let (c1b, db1b, _e1b, _s1b) = octs_core(rt, "ps-bnd-jump", st, tr1b)
+  b6c2a_cor_seed_entries(db1b, st, 7, 150, 199)
+  let _ = c1b.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 300, 199, 0)])
+  c1b.start()
+  cgl_pump(c1b, rt, 50)
+  let _ = b6c2a_cor_sub_chat(c1b, 1, st, 7)
+  cgl_pump(c1b, rt, 50)
+  let p1b = c1b.open_chat_page(st, 7, false)
+  p1b.first = Some(150)
+  p1b.last = Some(249)
+  p1b.entries = None
+  let _ = c1b.page_entries(p1b, st, 7, 50, rt.now())
+  match c1b.chat_open_sync.slots.get(cos_slot_key(st, 7)) {
+    Some(sl) => { sl.cancel_retry(); sl.range_in_flight = None; sl.gap_tried = None }
+    None => ()
+  }
+  held1b.clear()
+  c1b.schedule_chat_open_range(st, 7, 150, 249, false, None, None, false)
+  cgl_pump(c1b, rt, 50)
+  let _ = c1b.handle_wire("{\"id\":102,\"call\":\"chat.newer\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"after\":199}}")
+  match c1b.chat_open_sync.slots.get(cos_slot_key(st, 7)) {
+    Some(sl) => w7_must(sl.range_newer_req.is_some(), "1b: range_newer_req must be recorded on takeover")
+    None => w7_must(false, "1b: missing slot")
+  }
+  p1b.last = Some(10)
+  for f in held1b { f() }
+  held1b.clear()
+  cgl_pump(c1b, rt, 100)
+  w7_must(c1b.topic_page_seq(chat_topic) == 0L, "1b: jumped window Some(10) must not bump")
+  c1b.stop()
+  cgl_pump(c1b, rt, 50)
+
+  // 1c) Auto-mend fills 200..249 silently; while 250..299 is held slow, chat.newer(after=199) flushes 249 immediately.
+  let held2 : Array[() -> Unit] = []
+  let tr2 = StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path.starts_with("/threads/7/entries") && path.contains("from=200") {
+        let body = b6c2a_cor_entries_range_body(7, 200, 249, 300)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(body).to_bytes() }))
+        return
+      }
+      if path.starts_with("/threads/7/entries") && path.contains("from=250") {
+        held2.push(fn() -> Unit {
+          let body = b6c2a_cor_entries_range_body(7, 250, 299, 300)
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(body).to_bytes() }))
+        })
+        return
+      }
+      if path == "/threads/7" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(b6c2a_cor_thread_summary_json(7, 300, 199, 0)).to_bytes() }))
+        return
+      }
+      if path == "/threads?archived=0&page=" { return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let (c2, db2, _e2, _s2) = octs_core(rt, "ps-bnd-flush", st, tr2)
+  b6c2a_cor_seed_entries(db2, st, 7, 150, 199)
+  let _ = c2.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 300, 199, 0)])
+  c2.start()
+  cgl_pump(c2, rt, 50)
+  let _ = b6c2a_cor_sub_chat(c2, 1, st, 7)
+  cgl_pump(c2, rt, 50)
+  let p2 = c2.open_chat_page(st, 7, false)
+  p2.first = Some(150)
+  p2.last = Some(249)
+  p2.entries = None
+  let _ = c2.page_entries(p2, st, 7, 50, rt.now())
+  match c2.chat_open_sync.slots.get(cos_slot_key(st, 7)) {
+    Some(sl) => { sl.cancel_retry(); sl.range_in_flight = None; sl.gap_tried = None }
+    None => ()
+  }
+  c2.schedule_chat_open_range(st, 7, 200, 249, false, None, None, false)
+  cgl_pump(c2, rt, 100)
+  w7_must(c2.entry_window_numbers(st, 7, 249, 249, false).length() == 1, "1c: auto-mend truly fetched 200..249")
+  w7_must(c2.topic_page_seq(chat_topic) == 0L, "1c: auto fill 200..249 stays 0")
+  match c2.chat_open_sync.slots.get(cos_slot_key(st, 7)) {
+    Some(sl) => { sl.cancel_retry(); sl.range_in_flight = None; sl.gap_tried = None }
+    None => ()
+  }
+  held2.clear()
+  c2.schedule_chat_open_range(st, 7, 250, 299, false, None, None, false)
+  cgl_pump(c2, rt, 50)
+  w7_must(held2.length() == 1, "1c: 250..299 held slow")
+  let _ = c2.handle_wire("{\"id\":103,\"call\":\"chat.newer\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"after\":199}}")
+  w7_must(c2.topic_page_seq(chat_topic) == 1L, "1c: chat.newer(after=199) must flush already-ready 249 immediately")
+  // Subsequent reply of 250..299 while p.last=Some(249) must NOT spuriously bump again.
+  for f in held2 { f() }
+  held2.clear()
+  cgl_pump(c2, rt, 100)
+  w7_must(c2.topic_page_seq(chat_topic) == 1L, "1c: 250..299 reply must not bump past bounded p.last=249")
+  c2.stop()
+  cgl_pump(c2, rt, 50)
+
+  // 1d) gap_tried returns Err yet chat.newer(after=38) with core at 40 flushes immediately; after=40 with entries=None is no-op.
+  let tr3 = StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path == "/threads/7" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(b6c2a_cor_thread_summary_json(7, 45, 45, 0)).to_bytes() }))
+        return
+      }
+      if path == "/threads?archived=0&page=" { return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let (c3, db3, _e3, _s3) = octs_core(rt, "ps-gap-tried", st, tr3)
+  b6c2a_cor_seed_entries(db3, st, 7, 1, 40)
+  let _ = c3.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 45, 45, 0)])
+  c3.start()
+  cgl_pump(c3, rt, 50)
+  let _ = b6c2a_cor_sub_chat(c3, 1, st, 7)
+  cgl_pump(c3, rt, 50)
+  let p3 = c3.open_chat_page(st, 7, false)
+  p3.first = Some(1)
+  p3.last = None
+  p3.entries = None
+  match c3.chat_open_sync.slots.get(cos_slot_key(st, 7)) {
+    Some(sl) => { sl.cancel_retry(); sl.range_in_flight = None; sl.gap_tried = Some((41, 45, 45, c3.station_stream_no(st))) }
+    None => w7_must(false, "missing slot for gap_tried")
+  }
+  let r104 = match c3.handle_wire("{\"id\":104,\"call\":\"chat.newer\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"after\":38}}") {
+    Some((s, _)) => s
+    None => ""
+  }
+  w7_must(r104.contains("\"code\":\"bad_response\""), "1d: gap_tried must return bad_response error, got " + r104)
+  w7_must(c3.topic_page_seq(chat_topic) == 1L, "1d: gap_tried Err must still flush 40 for after=38")
+  p3.entries = None
+  let _ = c3.handle_wire("{\"id\":105,\"call\":\"chat.newer\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"after\":40}}")
+  w7_must(c3.topic_page_seq(chat_topic) == 1L, "1d: chat.newer(after=40) with p.entries=None must not bump")
+  c3.stop()
+  cgl_pump(c3, rt, 50)
+}
+
+test "sync page_seq: chat.newer overlap clear, chat.latest catch-up clear, wake invalidates backoff" {
+  let rt = effect::Runtime::new_at(None, 1700000100000L)
+  let st = "ws/s1"
+  let chat_topic = match protocol::parse_topic(base_codec::json_obj([("topic", base_codec::json_str("chat")), ("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7))])) {
+    Some(t) => t
+    None => panic("bad chat topic")
+  }
+  // Overlap 150..245 clearing p.entries still bumps exactly once.
+  let held_ov : Array[() -> Unit] = []
+  let tr_ov = StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path.starts_with("/threads/7/entries") && path.contains("from=150") {
+        held_ov.push(fn() -> Unit {
+          let body = b6c2a_cor_entries_range_body(7, 150, 245, 245)
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(body).to_bytes() }))
+        })
+        return
+      }
+      if path == "/threads/7" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(b6c2a_cor_thread_summary_json(7, 245, 245, 0)).to_bytes() }))
+        return
+      }
+      if path == "/threads?archived=0&page=" { return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let (cov, dbov, _eov, _sov) = octs_core(rt, "ps-overlap", st, tr_ov)
+  b6c2a_cor_seed_entries(dbov, st, 7, 100, 208)
+  let _ = cov.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 245, 245, 0)])
+  cov.start()
+  cgl_pump(cov, rt, 50)
+  let _ = b6c2a_cor_sub_chat(cov, 1, st, 7)
+  cgl_pump(cov, rt, 50)
+  let pov = cov.open_chat_page(st, 7, false)
+  pov.first = Some(150)
+  pov.last = None
+  pov.entries = None
+  let _ = cov.page_entries(pov, st, 7, 59, rt.now())
+  match cov.chat_open_sync.slots.get(cos_slot_key(st, 7)) {
+    Some(sl) => { sl.cancel_retry(); sl.range_in_flight = None; sl.gap_tried = None }
+    None => ()
+  }
+  held_ov.clear()
+  cov.schedule_chat_open_range(st, 7, 150, 245, false, None, None, false)
+  cgl_pump(cov, rt, 50)
+  pov.first = Some(100)
+  pov.entries = None
+  let _ = cov.page_entries(pov, st, 7, 109, rt.now())
+  let before_ov = cov.topic_page_seq(chat_topic)
+  let _ = cov.handle_wire("{\"id\":71,\"call\":\"chat.newer\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"after\":208}}")
+  w7_must(held_ov.length() >= 1, "overlap range held")
+  for f in held_ov { f() }
+  held_ov.clear()
+  cgl_pump(cov, rt, 100)
+  w7_must(cov.topic_page_seq(chat_topic) == before_ov + 1L, "overlap clearing p.entries must bump page_seq by 1")
+  cov.stop()
+  cgl_pump(cov, rt, 50)
+
+  // chat_after_again clears pending_after_latest + real 503 backoff timer invalidated by stream-open wake.
+  let top = [45]
+  let fail_after = [true]
+  let trw = StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path.starts_with("/threads/7/entries") && path.contains("after=") {
+        if fail_after[0] {
+          fail_after[0] = false
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
+          return
+        }
+        let after = octs_after_of(path)
+        let from = after + 1
+        let to = top[0]
+        let body = if from <= to { b6c2a_cor_entries_range_body(7, from, to, top[0]) } else { base_codec::json_obj([("entries", base_codec::json_arr([])), ("last", base_codec::json_int(top[0]))]) }
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(body).to_bytes() }))
+        return
+      }
+      if path.starts_with("/threads/7/entries") && path.contains("before=") {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
+        return
+      }
+      if path == "/threads/7" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(b6c2a_cor_thread_summary_json(7, 38, 38, 0)).to_bytes() }))
+        return
+      }
+      if path == "/threads?archived=0&page=" { return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let (cw, dbw, _ew, _sw) = octs_core(rt, "ps-after-wake", st, trw)
+  b6c2a_cor_seed_entries(dbw, st, 7, 1, 38)
+  let _ = cw.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 38, 38, 0)])
+  cw.start()
+  cgl_pump(cw, rt, 50)
+  let _ = b6c2a_cor_sub_chat(cw, 1, st, 7)
+  cgl_pump(cw, rt, 50)
+  let pw = cw.open_chat_page(st, 7, false)
+  pw.known_end = 45
+  let _ = cw.handle_wire("{\"id\":30,\"call\":\"chat.latest\",\"params\":{\"station\":\"" + st + "\",\"thread\":7}}")
+  cgl_pump(cw, rt, 50)
+  b6c2a_cor_seed_entries(dbw, st, 7, 39, 45)
+  match cw.chat_open_sync.slots.get(cos_slot_key(st, 7)) {
+    Some(slot) => {
+      w7_must(slot.pending_after_latest, "pending_after_latest must be true before chat_after_again")
+      slot.cancel_retry()
+      slot.after_in_flight = None
+      cw.chat_after_again(st, 7, slot)
+      w7_must(!slot.pending_after_latest, "chat_after_again catch-up must clear pending_after_latest")
+    }
+    None => w7_must(false, "missing slot for chat_after_again")
+  }
+  top[0] = 48
+  cw.schedule_chat_open_after(st, 7, 45, min_target=48)
+  cgl_pump(cw, rt, 100)
+  w7_must(cw.topic_page_seq(chat_topic) == 0L, "auto catch-up after cleared pending_after_latest must not bump")
+  cw.stop()
+  cgl_pump(cw, rt, 50)
+  // Independent seeded 20..48 core (no DELETE FROM entry) holds before= request and asserts Reading(+0) -> 503 Failed(+1) -> wake Ready(0)(+1) -> stale timer(+0).
+  let before_reqs = [0]
+  let held_503 : Array[() -> Unit] = []
+  let trb = StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path.starts_with("/threads/7/entries") && path.contains("before=") {
+        before_reqs[0] += 1
+        held_503.push(fn() -> Unit {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
+        })
+        return
+      }
+      if path == "/threads/7" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(b6c2a_cor_thread_summary_json(7, 48, 48, 0)).to_bytes() }))
+        return
+      }
+      if path == "/threads?archived=0&page=" { return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let (cb, dbb, _eb, _sb) = octs_core(rt, "ps-older-503", st, trb)
+  b6c2a_cor_seed_entries(dbb, st, 7, 20, 48)
+  let _ = cb.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 48, 48, 0)])
+  cb.start()
+  cgl_pump(cb, rt, 50)
+  let _ = b6c2a_cor_sub_chat(cb, 1, st, 7)
+  cgl_pump(cb, rt, 50)
+  let pb = cb.open_chat_page(st, 7, false)
+  pb.first = Some(20)
+  pb.last = None
+  pb.entries = None
+  let ps0_b = cb.topic_page_seq(chat_topic)
+  let _ = cb.handle_wire("{\"id\":31,\"call\":\"chat.older\",\"params\":{\"station\":\"" + st + "\",\"thread\":7}}")
+  cgl_pump(cb, rt, 50)
+  w7_must(before_reqs[0] == 1 && held_503.length() == 1, "503 backoff test must hold exactly 1 before= request, got " + before_reqs[0].to_string())
+  w7_must(pb.older is ChatOlder::Reading && cb.topic_page_seq(chat_topic) == ps0_b, "Reading must add 0 to page_seq")
+  for f in held_503 { f() }
+  held_503.clear()
+  cgl_pump(cb, rt, 50)
+  w7_must(pb.older is ChatOlder::Failed(_) && cb.topic_page_seq(chat_topic) == ps0_b + 1L, "503 Failed must add exactly +1 to page_seq")
+  cb.wake_failed_chat_older_on_stream_open(st)
+  w7_must(pb.older is ChatOlder::Ready(0) && cb.topic_page_seq(chat_topic) == ps0_b + 2L, "wake must add exactly +1 and reset to Ready(0)")
+  cgl_pump(cb, rt, 10000)
+  w7_must(cb.topic_page_seq(chat_topic) == ps0_b + 2L && pb.older is ChatOlder::Ready(0), "old backoff timer must add 0 after wake")
+  cb.stop()
+  cgl_pump(cb, rt, 50)
+  // Control run without wake verifies Reading(+0) -> 503 Failed(+1) -> natural backoff Ready(1)(+1).
+  let before_ctrl = [0]
+  let held_ctrl : Array[() -> Unit] = []
+  let trc = StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path.starts_with("/threads/7/entries") && path.contains("before=") {
+        before_ctrl[0] += 1
+        held_ctrl.push(fn() -> Unit {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{\"error\":\"busy\"}".to_bytes() }))
+        })
+        return
+      }
+      if path == "/threads/7" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(b6c2a_cor_thread_summary_json(7, 48, 48, 0)).to_bytes() }))
+        return
+      }
+      if path == "/threads?archived=0&page=" { return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let (cc, dbc, _ec, _sc) = octs_core(rt, "ps-older-ctrl", st, trc)
+  b6c2a_cor_seed_entries(dbc, st, 7, 20, 48)
+  let _ = cc.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 48, 48, 0)])
+  cc.start()
+  cgl_pump(cc, rt, 50)
+  let _ = b6c2a_cor_sub_chat(cc, 1, st, 7)
+  cgl_pump(cc, rt, 50)
+  let pc = cc.open_chat_page(st, 7, false)
+  pc.first = Some(20)
+  pc.last = None
+  pc.entries = None
+  let ps0_c = cc.topic_page_seq(chat_topic)
+  let _ = cc.handle_wire("{\"id\":32,\"call\":\"chat.older\",\"params\":{\"station\":\"" + st + "\",\"thread\":7}}")
+  cgl_pump(cc, rt, 50)
+  w7_must(before_ctrl[0] == 1 && held_ctrl.length() == 1, "control must hold 1 before= request")
+  w7_must(pc.older is ChatOlder::Reading && cc.topic_page_seq(chat_topic) == ps0_c, "control Reading must add 0")
+  for f in held_ctrl { f() }
+  held_ctrl.clear()
+  cgl_pump(cc, rt, 50)
+  w7_must(pc.older is ChatOlder::Failed(_) && cc.topic_page_seq(chat_topic) == ps0_c + 1L, "control 503 Failed must add exactly +1")
+  cgl_pump(cc, rt, 10000)
+  w7_must(pc.older is ChatOlder::Ready(1) && cc.topic_page_seq(chat_topic) == ps0_c + 2L, "control backoff timer must fire Ready(1) and add exactly +1")
+  cc.stop()
+  cgl_pump(cc, rt, 50)
+}
+
+test "sync page_seq: chat.latest(newer:true), legacy chat.newer, R3 P1-1 slow after, and narrow/wide key isolation" {
+  let rt = effect::Runtime::new_at(None, 1700000100000L)
+  let st = "ws/s1"
+  let chat_topic = match protocol::parse_topic(base_codec::json_obj([("topic", base_codec::json_str("chat")), ("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7))])) {
+    Some(t) => t
+    None => panic("bad chat topic")
+  }
+  // P1-3: auto-mend fills 39 silently (page_seq=0); chat.latest(newer:true) bumps; false/omitted stays unchanged.
+  let tr_lat = StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path.starts_with("/threads/7/entries") && path.contains("from=39") {
+        let body = b6c2a_cor_entries_range_body(7, 39, 39, 40)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(body).to_bytes() }))
+        return
+      }
+      if path == "/threads/7" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(b6c2a_cor_thread_summary_json(7, 40, 40, 0)).to_bytes() }))
+        return
+      }
+      if path == "/threads?archived=0&page=" { return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let (cl, dbl, _el, _sl) = octs_core(rt, "ps-r2-p13", st, tr_lat)
+  b6c2a_cor_seed_entries(dbl, st, 7, 1, 38)
+  b6c2a_cor_seed_entries(dbl, st, 7, 40, 40)
+  let _ = cl.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 40, 40, 0)])
+  cl.start()
+  cgl_pump(cl, rt, 50)
+  let _ = b6c2a_cor_sub_chat(cl, 1, st, 7)
+  cgl_pump(cl, rt, 50)
+  let pl = cl.open_chat_page(st, 7, false)
+  pl.first = Some(1)
+  pl.last = None
+  pl.entries = None
+  let _ = cl.page_entries(pl, st, 7, 50, rt.now())
+  match cl.chat_open_sync.slots.get(cos_slot_key(st, 7)) {
+    Some(sl) => { sl.cancel_retry(); sl.range_in_flight = None; sl.gap_tried = None }
+    None => ()
+  }
+  cl.schedule_chat_open_range(st, 7, 39, 39, false, None, None, false)
+  cgl_pump(cl, rt, 100)
+  w7_must(cl.entry_window_numbers(st, 7, 39, 39, false).length() == 1, "P1-3: auto-mend filled 39")
+  w7_must(cl.topic_page_seq(chat_topic) == 0L, "P1-3: pure background fill stays 0")
+  let _ = cl.handle_wire("{\"id\":201,\"call\":\"chat.latest\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"newer\":true}}")
+  w7_must(cl.topic_page_seq(chat_topic) == 1L, "P1-3: chat.latest(newer:true) bumps page_seq to 1")
+  let _ = cl.handle_wire("{\"id\":202,\"call\":\"chat.latest\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"newer\":false}}")
+  let _ = cl.handle_wire("{\"id\":203,\"call\":\"chat.latest\",\"params\":{\"station\":\"" + st + "\",\"thread\":7}}")
+  w7_must(cl.topic_page_seq(chat_topic) == 1L, "P1-3: chat.latest without newer=true stays 1")
+  // P2-1a: legacy chat.newer (no after) with p.entries=None (1..40, latest=40) must NOT bump.
+  pl.entries = None
+  let _ = cl.handle_wire("{\"id\":204,\"call\":\"chat.newer\",\"params\":{\"station\":\"" + st + "\",\"thread\":7}}")
+  w7_must(cl.topic_page_seq(chat_topic) == 1L, "P2-1a: legacy chat.newer with entries=None must not bump")
+  cl.stop()
+  cgl_pump(cl, rt, 50)
+  // P2-1b: legacy chat.newer (no after) starts at 150..199, then 200..299 arrives with tail_changed=true -> sync finish advances 199->299 and bumps ONCE (not twice).
+  let tr_leg = StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path == "/threads/7" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(b6c2a_cor_thread_summary_json(7, 300, 199, 0)).to_bytes() }))
+        return
+      }
+      if path == "/threads?archived=0&page=" { return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let (cm, dbm, _em, _sm) = octs_core(rt, "ps-r2-p21b", st, tr_leg)
+  b6c2a_cor_seed_entries(dbm, st, 7, 150, 199)
+  let _ = cm.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 300, 199, 0)])
+  cm.start()
+  cgl_pump(cm, rt, 50)
+  let _ = b6c2a_cor_sub_chat(cm, 1, st, 7)
+  cgl_pump(cm, rt, 50)
+  let pm = cm.open_chat_page(st, 7, false)
+  pm.first = Some(150)
+  pm.last = Some(249)
+  pm.entries = None
+  let _ = cm.page_entries(pm, st, 7, 50, rt.now())
+  w7_must(pm.shown_last() == 199, "P2-1b: initial window ends at 199, got " + pm.shown_last().to_string())
+  b6c2a_cor_seed_entries(dbm, st, 7, 200, 299)
+  pm.tail_changed = true
+  let _ = cm.handle_wire("{\"id\":205,\"call\":\"chat.newer\",\"params\":{\"station\":\"" + st + "\",\"thread\":7}}")
+  w7_must(pm.shown_last() == 299, "P2-1b: legacy chat.newer sync finish advances to 299, got " + pm.shown_last().to_string())
+  w7_must(cm.topic_page_seq(chat_topic) == 1L, "P2-1b: legacy chat.newer sync finish must bump once, got " + cm.topic_page_seq(chat_topic).to_string())
+  cm.stop()
+  cgl_pump(cm, rt, 50)
+  // R3 P1-1: UI at 38 with newer=true, core at 40, known_end=45, slow after=40 held:
+  // bumps immediately before reply returns; empty and 404 do not re-bump; advance to 45 bumps again.
+  let held_p11 : Array[() -> Unit] = []
+  let mode_p11 = [0]
+  let tr_p11 = StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path.starts_with("/threads/7/entries") && path.contains("after=") {
+        held_p11.push(fn() -> Unit {
+          if mode_p11[0] == 1 {
+            k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{\"error\":\"not_found\"}".to_bytes() }))
+          } else if mode_p11[0] == 2 {
+            let body = b6c2a_cor_entries_range_body(7, 41, 45, 45)
+            k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(body).to_bytes() }))
+          } else {
+            let body = base_codec::json_obj([("entries", base_codec::json_arr([])), ("last", base_codec::json_int(40))])
+            k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(body).to_bytes() }))
+          }
+        })
+        return
+      }
+      if path == "/threads/7" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(b6c2a_cor_thread_summary_json(7, 40, 40, 0)).to_bytes() }))
+        return
+      }
+      if path == "/threads?archived=0&page=" { return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let (cp, dbp, _ep, _sp) = octs_core(rt, "ps-r3-p11", st, tr_p11)
+  b6c2a_cor_seed_entries(dbp, st, 7, 1, 40)
+  let _ = cp.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 40, 40, 0)])
+  cp.start()
+  cgl_pump(cp, rt, 50)
+  let _ = b6c2a_cor_sub_chat(cp, 1, st, 7)
+  cgl_pump(cp, rt, 50)
+  let pp = cp.open_chat_page(st, 7, false)
+  pp.first = Some(1)
+  pp.last = None
+  pp.entries = None
+  let _ = cp.page_entries(pp, st, 7, 50, rt.now())
+  pp.known_end = 45
+  match cp.chat_open_sync.slots.get(cos_slot_key(st, 7)) {
+    Some(sl) => { sl.cancel_retry(); sl.after_in_flight = None; sl.range_in_flight = None }
+    None => w7_must(false, "R3 P1-1: missing slot")
+  }
+  held_p11.clear()
+  let _ = cp.handle_wire("{\"id\":210,\"call\":\"chat.latest\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"newer\":true}}")
+  w7_must(cp.topic_page_seq(chat_topic) == 1L, "R3 P1-1: chat.latest(newer:true) bumps before slow after=40 returns")
+  cgl_pump(cp, rt, 50)
+  w7_must(held_p11.length() == 1, "R3 P1-1: slow after=40 held")
+  w7_must(cp.topic_page_seq(chat_topic) == 1L, "R3 P1-1: stays 1 while slow after=40 is in-flight")
+  for f in held_p11 { f() }
+  held_p11.clear()
+  cgl_pump(cp, rt, 100)
+  w7_must(cp.topic_page_seq(chat_topic) == 1L, "R3 P1-1: empty reply must not re-bump")
+  mode_p11[0] = 1
+  cp.schedule_chat_open_after(st, 7, 40, min_target=45, latest_asked=true)
+  cgl_pump(cp, rt, 50)
+  w7_must(held_p11.length() == 1, "R3 P1-1: 404 after=40 held")
+  for f in held_p11 { f() }
+  held_p11.clear()
+  cgl_pump(cp, rt, 100)
+  w7_must(cp.topic_page_seq(chat_topic) == 1L, "R3 P1-1: 404 reply must not re-bump")
+  mode_p11[0] = 2
+  cp.schedule_chat_open_after(st, 7, 40, min_target=45, latest_asked=true)
+  cgl_pump(cp, rt, 50)
+  w7_must(held_p11.length() == 1, "R3 P1-1: advance after=40 held")
+  for f in held_p11 { f() }
+  held_p11.clear()
+  cgl_pump(cp, rt, 100)
+  w7_must(cp.entry_window_numbers(st, 7, 45, 45, false).length() == 1, "R3 P1-1: advanced to 45")
+  w7_must(cp.topic_page_seq(chat_topic) == 2L, "R3 P1-1: advance to 45 bumps page_seq to 2, got " + cp.topic_page_seq(chat_topic).to_string())
+  cp.stop()
+  cgl_pump(cp, rt, 50)
+  // Narrow/wide key isolation: narrow thread 1 bump does not leak to wide thread 4294967297L (same low 32 bits).
+  let stw = "ws/st1"
+  let (sq, dbw) = rop_open_real_sqlite(rt, "ps-narrow-wide-iso")
+  let cw = rop_make_core(rt, dbw, stw, 1L)
+  let t_narrow = match protocol::parse_topic(base_codec::json_obj([("topic", base_codec::json_str("chat")), ("station", base_codec::json_str(stw)), ("thread", base_codec::json_int(1))])) {
+    Some(t) => t
+    None => panic("bad narrow topic")
+  }
+  let t_wide = match protocol::parse_topic(base_codec::json_obj([("topic", base_codec::json_str("chat")), ("station", base_codec::json_str(stw)), ("thread", base_codec::json_int64(4294967297L))])) {
+    Some(t) => t
+    None => panic("bad wide topic")
+  }
+  cw.bump_chat_page_seq(stw, 1)
+  let narrow_ps = cw.topic_page_seq(t_narrow)
+  w7_must(narrow_ps > 0L, "narrow thread 1 bumped")
+  w7_must(cw.topic_page_seq(t_wide) == 0L, "wide thread 4294967297L stays 0L and does not collide with narrow 1")
+  w7_must(cw.topic_page_seq(t_narrow) == narrow_ps, "narrow thread 1 unaffected")
+  cw.stop()
+  sq.dispose()
+}
+
+test "sync page_seq: R5 P1 chat.older prefix auto-fill (Path A, Path B, sync/async +1)" {
+  let rt = effect::Runtime::new_at(None, 1700000100000L)
+  let st = "ws/s1"
+  let chat_topic = match protocol::parse_topic(base_codec::json_obj([("topic", base_codec::json_str("chat")), ("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7))])) {
+    Some(t) => t
+    None => panic("bad chat topic")
+  }
+  // 1) Path A: auto GET 1..50 lands before chat.older(before=21); auto fill is +0, older(before=21) is +1, older(before=1) is more=false +0.
+  let held_a : Array[() -> Unit] = []
+  let tr_a = StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path.starts_with("/threads/7/entries") && path.contains("from=1") {
+        held_a.push(fn() -> Unit {
+          let body = b6c2a_cor_entries_range_body(7, 1, 50, 50)
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(body).to_bytes() }))
+        })
+        return
+      }
+      if path == "/threads/7" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(b6c2a_cor_thread_summary_json(7, 50, 20, 0)).to_bytes() }))
+        return
+      }
+      if path == "/threads?archived=0&page=" { return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let (ca, dba, _ea, _sa) = octs_core(rt, "ps-r5-p1a", st, tr_a)
+  b6c2a_cor_seed_entries(dba, st, 7, 21, 50)
+  let _ = ca.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 50, 20, 0)])
+  ca.start()
+  cgl_pump(ca, rt, 50)
+  let _ = b6c2a_cor_sub_chat(ca, 1, st, 7)
+  cgl_pump(ca, rt, 50)
+  let pa = ca.open_chat_page(st, 7, false)
+  pa.first = Some(21)
+  pa.last = None
+  pa.entries = None
+  let _ = ca.page_entries(pa, st, 7, 50, rt.now())
+  match ca.chat_open_sync.slots.get(cos_slot_key(st, 7)) {
+    Some(sl) => { sl.cancel_retry(); sl.range_in_flight = None; sl.gap_tried = None }
+    None => ()
+  }
+  held_a.clear()
+  ca.schedule_chat_open_range(st, 7, 1, 50, false, None, None, false)
+  cgl_pump(ca, rt, 50)
+  w7_must(held_a.length() == 1, "R5 P1a: auto GET 1..50 held")
+  for f in held_a { f() }
+  held_a.clear()
+  cgl_pump(ca, rt, 100)
+  w7_must(pa.first == Some(1), "R5 P1a: auto fill widened first to 1")
+  w7_must(ca.topic_page_seq(chat_topic) == 0L, "R5 P1a: auto fill alone stays 0")
+  let r_a1 = match ca.handle_wire("{\"id\":301,\"call\":\"chat.older\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"before\":21}}") {
+    Some((s, _)) => s
+    None => ""
+  }
+  w7_must(r_a1.contains("\"more\":false"), "R5 P1a: older(before=21) reports more=false, got " + r_a1)
+  w7_must(ca.topic_page_seq(chat_topic) == 1L, "R5 P1a: older(before=21) bumps exactly +1")
+  w7_must(pa.older is ChatOlder::Ready(0), "R5 P1a: older stays Ready(0)")
+  let view_a = b6c2a_cor_sub_chat(ca, 2, st, 7)
+  w7_must(view_a.contains("\"firstEntry\":1") && !view_a.contains("\"older\":\"reading\"") && !view_a.contains("\"older\":\"failed\""), "R5 P1a: view has firstEntry=1 and older ready")
+  let r_a2 = match ca.handle_wire("{\"id\":302,\"call\":\"chat.older\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"before\":1}}") {
+    Some((s, _)) => s
+    None => ""
+  }
+  w7_must(r_a2.contains("\"more\":false") && ca.topic_page_seq(chat_topic) == 1L, "R5 P1a: older(before=1) returns more=false with 0 bump")
+  ca.stop()
+  cgl_pump(ca, rt, 50)
+
+  // 2) Path B: chat.older(before=21) starts first (held), auto GET 1..50 lands first (+0), then before=21 replies (+1).
+  let held_auto_b : Array[() -> Unit] = []
+  let held_old_b : Array[() -> Unit] = []
+  let tr_b = StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path.starts_with("/threads/7/entries") && path.contains("from=1") {
+        held_auto_b.push(fn() -> Unit {
+          let body = b6c2a_cor_entries_range_body(7, 1, 50, 50)
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(body).to_bytes() }))
+        })
+        return
+      }
+      if path.starts_with("/threads/7/entries") && path.contains("before=21") {
+        held_old_b.push(fn() -> Unit {
+          let body = b6c2a_cor_entries_range_body(7, 1, 20, 50)
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(body).to_bytes() }))
+        })
+        return
+      }
+      if path == "/threads/7" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(b6c2a_cor_thread_summary_json(7, 50, 20, 0)).to_bytes() }))
+        return
+      }
+      if path == "/threads?archived=0&page=" { return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let (cb, dbb, _eb, _sb) = octs_core(rt, "ps-r5-p1b", st, tr_b)
+  b6c2a_cor_seed_entries(dbb, st, 7, 21, 50)
+  let _ = cb.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 50, 20, 0)])
+  cb.start()
+  cgl_pump(cb, rt, 50)
+  let _ = b6c2a_cor_sub_chat(cb, 1, st, 7)
+  cgl_pump(cb, rt, 50)
+  let pb = cb.open_chat_page(st, 7, false)
+  pb.first = Some(21)
+  pb.last = None
+  pb.entries = None
+  let _ = cb.page_entries(pb, st, 7, 50, rt.now())
+  match cb.chat_open_sync.slots.get(cos_slot_key(st, 7)) {
+    Some(sl) => { sl.cancel_retry(); sl.range_in_flight = None; sl.gap_tried = None }
+    None => ()
+  }
+  held_auto_b.clear()
+  held_old_b.clear()
+  cb.schedule_chat_open_range(st, 7, 1, 50, false, None, None, false)
+  cgl_pump(cb, rt, 50)
+  let _ = cb.handle_wire("{\"id\":303,\"call\":\"chat.older\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"before\":21}}")
+  cgl_pump(cb, rt, 50)
+  w7_must(held_auto_b.length() == 1 && held_old_b.length() == 1, "R5 P1b: both auto and older GET held")
+  w7_must(pb.older is ChatOlder::Reading && cb.topic_page_seq(chat_topic) == 0L, "R5 P1b: Reading stays 0")
+  for f in held_auto_b { f() }
+  held_auto_b.clear()
+  cgl_pump(cb, rt, 100)
+  w7_must(pb.first == Some(1) && cb.topic_page_seq(chat_topic) == 0L, "R5 P1b: preempting auto fill alone stays 0")
+  for f in held_old_b { f() }
+  held_old_b.clear()
+  cgl_pump(cb, rt, 100)
+  w7_must(cb.topic_page_seq(chat_topic) == 1L, "R5 P1b: older reply after preempting auto fill bumps exactly +1")
+  w7_must(pb.older is ChatOlder::Ready(0), "R5 P1b: older Ready(0)")
+  let view_b = b6c2a_cor_sub_chat(cb, 2, st, 7)
+  w7_must(view_b.contains("\"firstEntry\":1") && !view_b.contains("\"older\":\"reading\"") && !view_b.contains("\"older\":\"failed\""), "R5 P1b: view has firstEntry=1 and older ready")
+  cb.stop()
+  cgl_pump(cb, rt, 50)
+
+  // 3) Sync success and async success each bump exactly +1 (no miss, no double bump).
+  let tr_s = StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path.starts_with("/threads/7/entries") && path.contains("before=21") {
+        let body = b6c2a_cor_entries_range_body(7, 1, 20, 50)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(body).to_bytes() }))
+        return
+      }
+      if path == "/threads/7" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(b6c2a_cor_thread_summary_json(7, 50, 20, 0)).to_bytes() }))
+        return
+      }
+      if path == "/threads?archived=0&page=" { return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let (cs, dbs, _es, _ss) = octs_core(rt, "ps-r5-p1sync", st, tr_s)
+  b6c2a_cor_seed_entries(dbs, st, 7, 1, 50)
+  let _ = cs.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 50, 20, 0)])
+  cs.start()
+  cgl_pump(cs, rt, 50)
+  let _ = b6c2a_cor_sub_chat(cs, 1, st, 7)
+  cgl_pump(cs, rt, 50)
+  let ps = cs.open_chat_page(st, 7, false)
+  ps.first = Some(21)
+  ps.last = None
+  ps.entries = None
+  let _ = cs.page_entries(ps, st, 7, 50, rt.now())
+  let r_sync = match cs.handle_wire("{\"id\":304,\"call\":\"chat.older\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"before\":21}}") {
+    Some((s, _)) => s
+    None => ""
+  }
+  w7_must(r_sync.contains("\"more\":false") && ps.first == Some(1) && cs.topic_page_seq(chat_topic) == 1L, "R5 P1 sync older bumps exactly +1")
+  cs.stop()
+  cgl_pump(cs, rt, 50)
+
+  let (cy, dby, _ey, _sy) = octs_core(rt, "ps-r5-p1async", st, tr_s)
+  b6c2a_cor_seed_entries(dby, st, 7, 21, 50)
+  let _ = cy.events.put_threads_listed([b6c2a_cor_thread_summary_json(7, 50, 20, 0)])
+  cy.start()
+  cgl_pump(cy, rt, 50)
+  let _ = b6c2a_cor_sub_chat(cy, 1, st, 7)
+  cgl_pump(cy, rt, 50)
+  let py = cy.open_chat_page(st, 7, false)
+  py.first = Some(21)
+  py.last = None
+  py.entries = None
+  let _ = cy.page_entries(py, st, 7, 50, rt.now())
+  let _ = cy.handle_wire("{\"id\":305,\"call\":\"chat.older\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"before\":21}}")
+  cgl_pump(cy, rt, 100)
+  w7_must(py.first == Some(1) && cy.topic_page_seq(chat_topic) == 1L, "R5 P1 async older bumps exactly +1, got " + cy.topic_page_seq(chat_topic).to_string())
+  cy.stop()
+  cgl_pump(cy, rt, 50)
+}
+
+test "sync page_seq: R5 P2-1 forget_chat_held wide preserves narrow 1 and no-page after stays 0" {
+  let rt = effect::Runtime::new_at(None, 1700000100000L)
+  let st = "ws/s1"
+  let tr = StationTransport::{
+    request_k: fn(_m, path, _h, _b, k) -> Unit {
+      if path.starts_with("/threads/9/entries") && path.contains("after=") {
+        let body = b6c2a_cor_entries_range_body(9, 2, 5, 5)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(body).to_bytes() }))
+        return
+      }
+      if path == "/threads/9" {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: base_codec::json_stringify(b6c2a_cor_thread_summary_json(9, 5, 5, 0)).to_bytes() }))
+        return
+      }
+      if path == "/threads?archived=0&page=" { return }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: "[]".to_bytes() }))
+    },
+    stream_k: fn(_p, _h, on_chunk, _k) -> Unit { on_chunk(": ok\n\n".to_bytes()) },
+  }
+  let (core, db, _e, _s) = octs_core(rt, "ps-r5-p2", st, tr)
+  b6c2a_cor_seed_entries(db, st, 9, 1, 1)
+  let _ = core.events.put_threads_listed([b6c2a_cor_thread_summary_json(9, 5, 5, 0)])
+  core.start()
+  cgl_pump(core, rt, 50)
+  // P2-1: wide forget_chat_held(4294967297L) must NOT touch narrow thread 1's page, slot, or page_seq.
+  let _ = core.open_chat_page(st, 1, false)
+  let slot1_id = core.chat_open_slot_for(st, 1).slot_id
+  core.bump_chat_page_seq(st, 1)
+  let t1 = match protocol::parse_topic(base_codec::json_obj([("topic", base_codec::json_str("chat")), ("station", base_codec::json_str(st)), ("thread", base_codec::json_int(1))])) {
+    Some(t) => t
+    None => panic("bad t1")
+  }
+  let ps1 = core.topic_page_seq(t1)
+  w7_must(ps1 > 0L, "narrow 1 has page_seq")
+  core.forget_chat_held(st, 4294967297L, [])
+  w7_must(core.chat_pages.get(chat_page_key(st, 1)).is_some(), "P2-1: narrow 1 chat_page kept")
+  let slot1_after = match core.chat_open_sync.slots.get(cos_slot_key(st, 1)) { Some(s) => Some(s.slot_id); None => None }
+  w7_must(slot1_after == Some(slot1_id), "P2-1: narrow 1 slot kept")
+  w7_must(core.topic_page_seq(t1) == ps1, "P2-1: narrow 1 page_seq kept")
+  // P2-2: no-ChatPage after reply with pending_after_latest=true must NOT create orphan chat_page_seq entry.
+  core.remove_chat_page_key(chat_page_key(st, 9))
+  let _ = core.chat_open_slot_for(st, 9)
+  let t9 = match protocol::parse_topic(base_codec::json_obj([("topic", base_codec::json_str("chat")), ("station", base_codec::json_str(st)), ("thread", base_codec::json_int(9))])) {
+    Some(t) => t
+    None => panic("bad t9")
+  }
+  core.schedule_chat_open_after(st, 9, 1, min_target=5, latest_asked=true)
+  cgl_pump(core, rt, 100)
+  w7_must(core.chat_pages.get(chat_page_key(st, 9)).is_none(), "no-page thread 9 still has no ChatPage")
+  w7_must(core.chats_windows.chat_page_seq.get(chat_page_key(st, 9)).is_none(), "no-page after reply must not insert orphan chat_page_seq key")
+  w7_must(core.topic_page_seq(t9) == 0L, "no-page thread 9 topic_page_seq stays 0")
+  core.stop()
+  cgl_pump(core, rt, 50)
+}

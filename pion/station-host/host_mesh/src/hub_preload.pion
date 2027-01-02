@@ -1,0 +1,147 @@
+// Strictly zero-write read-only Hub inbox and DeviceBuilds preload before `sessions_ready_gate`.
+// Never writes cursor files, never bumps epoch, never executes SQLite DDL/DML, and never halts.
+
+import "base_codec"
+import "sql_db"
+import "station_mesh"
+
+/// One-shot pre-gate snapshot consumed on the first post-gate `hub_on_change`.
+struct HubPreload {
+  word : String
+  cursor_path : String
+  cache_key : String
+  store_gen : Int64
+  data_version : Option[Int64]
+  machine : station_mesh::HubLinkMachine
+  unreplayed : Array[(Int64, String)]
+}
+
+/// Reads SQLite's connection-local change counter for detecting external commits since preload.
+fn db_data_version(db : sql_db::Db) -> Option[Int64] {
+  match db.first("PRAGMA data_version", []) {
+    Ok(Some(row)) => match row.get("data_version") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+      _ => None
+    }
+    _ => None
+  }
+}
+
+/// Applies durable cursor and pending rows onto `machine`, returning unreplayed `(seq, ws)` entries.
+fn hub_apply_cursor_and_pending(
+  machine : station_mesh::HubLinkMachine,
+  sql_epoch : Int64,
+  sql_last : Int64,
+  pending : Array[(Int64, String, String)],
+  is_left : (String) -> Bool,
+) -> Array[(Int64, String)] {
+  if sql_epoch > machine.cursor.epoch {
+    machine.cursor.epoch = sql_epoch
+  }
+  if sql_last > machine.cursor.last_inbox_seq {
+    machine.cursor.last_inbox_seq = sql_last
+  }
+  machine.inbox.set_acked(sql_last)
+  let seqs : Array[Int64] = []
+  let unreplayed : Array[(Int64, String)] = []
+  for i in 0..<pending.length() {
+    let (pseq, pws, pmsg_id) = pending[i]
+    if is_left(pws) { continue }
+    seqs.push(pseq)
+    unreplayed.push((pseq, pws))
+    machine.inbox.note_msg_id(pseq, pws, pmsg_id)
+  }
+  machine.inbox.set_blocked(seqs)
+  unreplayed
+}
+
+/// Strictly zero-write read-only preload executed before `sessions_ready_gate`.
+fn Plane::hub_preload_before_gate(self : Plane, now : Int64, secs : Int64) -> Unit {
+  let h = self.hub
+  h.preload = None
+  if h.sleep_committed || h.inbox_store.is_halted() { return }
+  let (info, _workspaces, word) = self.hub_effective_config(secs)
+  match info {
+    Some((cfg, _)) if cfg.url != "" => {
+      let station_id = self.client.key.id
+      let (path, legacy_path) = hub_cursor_paths(h.data, station_id, cfg.url)
+      let cursor = h.read_cursor_file(station_id, path, legacy_path)
+      let t0 = h.now_ms(now)
+      let loaded = h.inbox_store.preload_cursor_and_pending_ro(cfg.url, station_id)
+      let dt = h.now_ms(clock_monotonic_us() / 1000L) - t0
+      if dt > 0L { h.hub_preload_ms = h.hub_preload_ms + dt }
+      let shared_opt = h.inbox_store.borrowed_db_for(db_path_of(self.client.store))
+      match loaded {
+        Ok(Some(((sql_epoch, sql_last), pending))) => {
+          let mut has_left = false
+          for one in pending {
+            if self.hub_left(one.1) { has_left = true; break }
+          }
+          if !has_left {
+            let data_version = match shared_opt {
+              Some(db) => db_data_version(db)
+              None => None
+            }
+            if data_version.is_some() {
+              let machine = station_mesh::HubLinkMachine::new(cursor)
+              let unreplayed = hub_apply_cursor_and_pending(
+                machine,
+                sql_epoch,
+                sql_last,
+                pending,
+                fn(ws : String) -> Bool { self.hub_left(ws) },
+              )
+              h.preload = Some(HubPreload::{
+                word,
+                cursor_path: path,
+                cache_key: cfg.url + "\u{0000}" + station_id,
+                store_gen: h.inbox_store.generation,
+                data_version,
+                machine,
+                unreplayed,
+              })
+            }
+          }
+        }
+        _ => ()
+      }
+      if let Some(shared_db) = shared_opt {
+        let _ = self.members.builds.ensure_loaded_checked(
+          self.client.store,
+          secs,
+          shared_db=Some(shared_db),
+          read_only=true,
+        )
+      }
+    }
+    _ => ()
+  }
+}
+
+/// Validates a consumed `HubPreload` against post-gate config, store generation, and SQLite `data_version`.
+fn Plane::hub_take_matching_preload(
+  self : Plane,
+  pre : Option[HubPreload],
+  word : String,
+  path : String,
+  cache_key : String,
+  store_gen : Int64,
+) -> Option[HubPreload] {
+  let h = self.hub
+  let snap = match pre { Some(s) => s; None => return None }
+  if snap.word == "" || snap.word != word || snap.cursor_path != path || snap.cache_key != cache_key || snap.store_gen != store_gen {
+    return None
+  }
+  if h.unpersisted_blocked.length() > 0 || h.inbox_store.is_halted() {
+    return None
+  }
+  let want_dv = match snap.data_version { Some(v) => v; None => return None }
+  let cur_dv = match h.inbox_store.borrowed_db_for(db_path_of(self.client.store)) {
+    Some(db) => db_data_version(db)
+    None => None
+  }
+  match cur_dv {
+    Some(v) if v == want_dv => Some(snap)
+    _ => None
+  }
+}

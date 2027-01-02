@@ -8,7 +8,7 @@ import { showsOf, type Shows } from "../noticeText";
 import { appProduct, type MovedApp } from "../pushProduct.ts";
 import type { ProvisionKeyView, Role, WorkspaceView } from "../types";
 import { sendIfOpen } from "../ws-send";
-import type { DirectoryDb, DirectoryHost } from "./db";
+import type { DirectoryDb, DirectoryHost, DirectorySql } from "./db";
 import { ENROLLMENT_TTL_SEC, LIMITS, LIST, MANAGERS, REVOCATION_DAYS, cleanEmoji, cleanIcon, cleanName, fail, type PushOrder, type PushAppTarget, type PushDevice, type PushRegistration, type Row } from "./types";
 
 /** Uppercase Crockford Base32 ULID, used to advance past persisted future push IDs after clock rollbacks or restarts. */
@@ -49,7 +49,7 @@ export class DirectoryStations {
   #host: DirectoryHost;
   #lastPushId: string | null = null;
   // Only in-flight language changes. Eviction or a restart cancels the write. No account or address is kept.
-  #languageTickets = new Map<number, { ticket: string; confirm: boolean }>();
+  #languageTickets: LanguageTickets = new Map();
 
   constructor(db: DirectoryDb, host: DirectoryHost) {
     this.#db = db;
@@ -466,8 +466,7 @@ export class DirectoryStations {
 
   /**
    * Takes a station out of this workspace only; it stays in the others it is in. A rig: its person may too. `gone`: a
-   * managed station whose sandbox its provider already deleted (directory/l4es.ts `deleted`), let go whatever the lock
-   * says (it can never come back to say otherwise).
+   * station its host already deleted, let go whatever the lock says (it can never come back to say otherwise).
    */
   async removeStation(sub: string, workspace: string, station: string, gone = false): Promise<WorkspaceView> {
     const mine = this.#db.role(sub, workspace);
@@ -573,12 +572,12 @@ export class DirectoryStations {
   }
 
   // ── revocations ─────────────────────────────────────────────────────────
-  // A mstill.fail's credential lasts 30 days and stations check it offline, so what takes one back is told to them: every
+  // A member's credential lasts 30 days and stations check it offline, so what takes one back is told to them: every
   // credential of an account (`sub`) or of a sign-in session (`sid`) issued up to `at` is refused from then on. Each
   // station hears it at once if connected, and all of its workspaces' (of the last 31 days) when it connects.
 
-  /** Takes back an account's credentials in a workspace, or one session's.
-   * For `kind === "sub"`, also enqueues a signed enterprise Hub kick in the caller's transaction unless `opts.kick === false`. */
+  /** Takes back an account's credentials in a workspace, or one session's, as of `opts.at` (now by default). `opts.kick`
+   * is for a host that also acts on a revocation elsewhere (false: not for this one); this one does nothing more. */
   revoke(workspace: string, kind: "sub" | "sid", id: string, opts?: { kick?: boolean; at?: number }): void {
     const at = opts?.at ?? nowSeconds();
     const stored = this.#db.one(
@@ -636,259 +635,297 @@ export class DirectoryStations {
   // ── push registrations ──────────────────────────
   // A device's push subscription (Web Push) or token (FCM, APNs) is registered with each account signed in on it, one row
   // each, which belongs to the sign-in session that registered it last; signing that session out takes it
-  // (revokeSessions).
-
-  /**
-   * Registers a device's push subscription or token to an account's session (moving it there from the account's other),
-   * as the app of `product`. Registered again, a token keeps the credential that took it (`pushApps`): it is the same app's.
-   */
+  // (revokeSessions). Each runs the function of its name below on this Directory's db, which another Directory's db
+  // can run as well.
   registerPush(sub: string, sid: string, device: PushDevice, lang: Lang = "zh", shows: Shows | null = null, product: string | null = null, order: PushOrder | null = null): void {
-    const [column, value] = device.kind === "web" ? ["endpoint", device.endpoint] : ["token", device.token];
-    const nowMs = clock.now();
-    const now = nowSeconds();
-    // Keep the last opt-out with the preferences on this registration. Old readers ignore it,
-    // and moving the row to another cloud preserves it. Only showsOf's fields reach delivery.
-    const said = order ? JSON.stringify({ ...shows, pushOrder: order }) : shows ? JSON.stringify(shows) : null;
-    let id = "";
-    this.#db.ctx.storage.transactionSync(() => {
-      // Seed strictly past surviving push rows, persisted sequence high-water mark, and in-memory state so restarts,
-      // clock rollbacks, unregisters, and rapid re-registrations never reuse a registration ID.
-      const maxId = (this.#db.one("SELECT MAX(id) AS id FROM push WHERE id <= ?", MAX_ULID)?.id as string | null | undefined) ?? null;
-      const seqId = (this.#db.one("SELECT last_id AS id FROM push_id_seq WHERE id = 1")?.id as string | null | undefined) ?? null;
-      let floor = this.#lastPushId;
-      for (const candidate of [maxId, seqId]) {
-        if (candidate && (!floor || candidate > floor)) floor = candidate;
-      }
-      id = nextPushId(floor, nowMs);
-      this.#db.run(
-        "INSERT INTO push_id_seq (id, last_id) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET last_id = CASE WHEN excluded.last_id > push_id_seq.last_id THEN excluded.last_id ELSE push_id_seq.last_id END",
-        id,
-      );
-      // Preserve a provider-confirmed app on the same platform and APNs environment even if re-registration arrived
-      // via another product domain (`product` changed): a push service confirms a token for its own app alone.
-      const app = device.kind === "web"
-        ? null
-        : device.kind === "apns"
-          ? ((this.#db.one(
-              "SELECT app FROM push WHERE sub = ? AND token = ? AND kind = 'apns' AND sandbox = ?",
-              sub, device.token, device.sandbox ? 1 : 0,
-            )?.app as string | null | undefined) ?? null)
-          : ((this.#db.one(
-              "SELECT app FROM push WHERE sub = ? AND token = ? AND kind = 'fcm'",
-              sub, device.token,
-            )?.app as string | null | undefined) ?? null);
-      this.#db.run(`DELETE FROM push WHERE sub = ? AND ${column} = ?`, sub, value);
-      if (device.kind === "web") {
-        this.#db.run("INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, shows, product) VALUES (?, ?, ?, 'web', ?, ?, ?, ?, ?, ?, ?)", id, sub, sid, device.endpoint, device.p256dh, device.auth, now, lang, said, product);
-      } else if (device.kind === "apns") {
-        this.#db.run("INSERT INTO push (id, sub, sid, kind, token, sandbox, created, lang, shows, app, product) VALUES (?, ?, ?, 'apns', ?, ?, ?, ?, ?, ?, ?)", id, sub, sid, device.token, device.sandbox ? 1 : 0, now, lang, said, app, product);
-      } else {
-        this.#db.run("INSERT INTO push (id, sub, sid, kind, token, created, lang, shows, app, product) VALUES (?, ?, ?, 'fcm', ?, ?, ?, ?, ?, ?)", id, sub, sid, device.token, now, lang, said, app, product);
-      }
-      // An account's oldest go past a few dozen devices; pin the newly inserted row as a belt-and-suspenders guard.
-      this.#db.run(
-        "DELETE FROM push WHERE sub = ? AND id != ? AND id NOT IN (SELECT id FROM push WHERE sub = ? AND id != ? ORDER BY id DESC LIMIT ?)",
-        sub, id, sub, id, Math.max(0, LIMITS.pushPerUser - 1),
-      );
-    });
+    const id = registerPush(this.#db, this.#lastPushId, sub, sid, device, lang, shows, product, order);
     if (!this.#lastPushId || id > this.#lastPushId) this.#lastPushId = id;
   }
 
-  /** Looking again supersedes a timed-out write even when the reader switched back to the original language. */
   pushLanguage(sub: string, sid: string, kind: PushDevice["kind"], address: string, change?: { id: string; ticket: string; from: string; lang: Lang }) {
-    const column = kind === "web" ? "endpoint" : "token";
-    const row = this.#db.one(
-      `SELECT rowid, id, COALESCE(lang, '') AS lang FROM push WHERE sub = ? AND sid = ? AND kind = ? AND ${column} = ?`,
-      sub, sid, kind, address,
-    );
-    if (!row) return null;
-    const slot = row.rowid as number;
-    // SQLite can reuse a rowid after removal. A new registration always has a different id.
-    if (change && (row.id !== change.id || row.lang !== change.from)) return null;
-    const pending = this.#languageTickets.get(slot);
-    if (change && pending !== undefined) {
-      if (pending.ticket !== change.ticket) {
-        // Several requests may have lost their tickets. Their order of arrival cannot select
-        // the language. Only the caller still waiting for its change can confirm it.
-        // A proxy can abandon a lookup that reaches us after the next lookup. The row
-        // and language still match. Let the active caller check once more without
-        // giving an old write the new ticket or displacing the pending choice.
-        return pending.confirm ? { id: change.id, lang: change.from, ticket: pending.ticket } : "ticket_changed" as const;
-      }
-      this.#languageTickets.delete(slot);
-      this.#db.run("UPDATE push SET lang = ? WHERE id = ?", change.lang, change.id);
-      return { id: change.id, lang: change.lang };
-    }
-    // After a restart or eviction we can ask the caller to confirm, but cannot apply the old write.
-    const ticket = crypto.randomUUID();
-    this.#languageTickets.delete(slot);
-    if (this.#languageTickets.size >= 1024) this.#languageTickets.delete(this.#languageTickets.keys().next().value!);
-    this.#languageTickets.set(slot, { ticket, confirm: !!change });
-    return { id: row.id as string, lang: row.lang as string, ticket };
+    return pushLanguage(this.#db, this.#languageTickets, sub, sid, kind, address, change);
   }
 
-  /** Takes a device's registration off an account (another account's is left alone). */
   unregisterPush(sub: string, device: { endpoint: string } | { token: string }, order: PushOrder | null = null): void {
-    const [column, value] = "endpoint" in device ? ["endpoint", device.endpoint] : ["token", device.token];
-    // A new registration can already be active by the time this removal arrives. A later
-    // deliberate opt-out still removes it, even if a preview update changed its row ID.
-    this.#db.run(
-      `DELETE FROM push WHERE sub = ? AND ${column} = ? AND
-         (CASE WHEN json_valid(shows) THEN
-           json_extract(shows, '$.pushOrder.run') = ? AND json_extract(shows, '$.pushOrder.off') >= ?
-         END) IS NOT TRUE`,
-      sub, value, order?.run ?? null, order?.off ?? null,
-    );
+    unregisterPush(this.#db, sub, device, order);
   }
 
-  /** The credential that took each of these registrations (push.ts), conditioned on the send-time registration ID and channel/env. */
   pushApps(took: { id: string; token: string; app: string; kind?: "fcm" | "apns"; sandbox?: boolean }[]): void {
-    for (const { id, token, app, kind, sandbox } of took) {
-      if (kind === "apns") {
-        this.#db.run("UPDATE push SET app = ? WHERE id = ? AND kind = 'apns' AND token = ? AND sandbox = ?", app, id, token, sandbox ? 1 : 0);
-      } else if (kind === "fcm") {
-        this.#db.run("UPDATE push SET app = ? WHERE id = ? AND kind = 'fcm' AND token = ?", app, id, token);
-      } else {
-        this.#db.run("UPDATE push SET app = ? WHERE id = ? AND token = ?", app, id, token);
-      }
-    }
+    pushApps(this.#db, took);
   }
 
-  /** Devices whose push service said they are gone: their registrations with every account. */
   dropPush(devices: PushDevice[]): void {
-    for (const device of devices) {
-      if (device.kind === "web") this.#db.run("DELETE FROM push WHERE endpoint = ?", device.endpoint);
-      else if (device.kind === "apns") this.#db.run("DELETE FROM push WHERE kind = 'apns' AND token = ? AND sandbox = ?", device.token, device.sandbox ? 1 : 0);
-      else this.#db.run("DELETE FROM push WHERE kind = 'fcm' AND token = ?", device.token);
-    }
+    dropPush(this.#db, devices);
   }
 
-  /**
-   * Where a station's notices go: the workspace they are of (`wanted`, else the station's home), and for each email
-   * (lowercased) the registrations of the workspace's members signed in with it. When `includeManagers` is true, also
-   * returns push registrations of workspace owners and admins. Null for a station not in it.
-   */
-  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false, dueGen?: number): { workspace: string; stationName?: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[]; moved?: MovedApp[]; normalDevices?: Record<string, PushRegistration[]>; normalManagers?: PushRegistration[] } | null {
-    const memberships = this.#db.memberships(station);
-    const workspace = wanted ?? memberships[0];
-    if (!workspace || !memberships.includes(workspace)) return null;
-    // The durable cutoff fences old sockets even if their detach delivery is still retrying.
-    if (dueGen !== undefined && this.#db.stationScheduleEpoch(station, dueGen) === null) return null;
-    const registration = pushRegistration;
-    const devices: Record<string, PushRegistration[]> = {};
-    const loadByEmails = (targets: string[], out: Record<string, PushRegistration[]>, extraWhere = ""): void => {
-      for (const email of targets) out[email] = [];
-      for (let i = 0; i < targets.length; i += IN_BATCH) {
-        const batch = targets.slice(i, i + IN_BATCH);
-        const marks = batch.map(() => "?").join(", ");
-        for (const r of this.#db.rows(
-          `SELECT ${PUSH_RESULT_COLUMNS}, email_lower
-           FROM (
-             SELECT ${PUSH_COLUMNS}, u.email_lower AS email_lower,
-                    ROW_NUMBER() OVER (PARTITION BY u.email_lower ORDER BY p.id DESC) AS rn
-             FROM users u
-             CROSS JOIN members m ON m.sub = u.sub AND m.workspace = ?
-             CROSS JOIN push p ON p.sub = u.sub
-             WHERE u.email_lower IN (${marks})${extraWhere}
-           )
-           WHERE rn <= ?
-           ORDER BY email_lower, rn`,
-          workspace, ...batch, LIMITS.pushPerUser,
-        )) {
-          out[r.email_lower as string]!.push(registration(r));
-        }
-      }
-    };
-    if (emails.length > 0) {
-      this.#db.lowerEmails();
-      loadByEmails([...new Set(emails.map((e) => e.toLowerCase()))], devices);
-    }
-    const managers = includeManagers
-      ? this.#db.rows(
-          `SELECT ${PUSH_COLUMNS} FROM push p JOIN members m ON m.sub = p.sub AND m.workspace = ?
-           WHERE m.role IN ('owner', 'admin') ORDER BY p.id DESC LIMIT ?`,
-          workspace, 200,
-        ).map(registration)
-      : undefined;
-    // Check cross-product coexistence against ALL registrations for each selected account that still has a still.fail
-    // mobile row in the capped result, so a Monoid row past the 32/200 cap still suppresses still.fail.
-    const checkSubs = new Set<string>();
-    for (const list of Object.values(devices)) {
-      for (const d of list) if (d.sub && appProduct(d) === STILLFAIL.id) checkSubs.add(d.sub);
-    }
-    for (const d of managers ?? []) {
-      if (d.sub && appProduct(d) === STILLFAIL.id) checkSubs.add(d.sub);
-    }
-    const moved: MovedApp[] = [];
-    const movedKeys = new Set<string>();
-    if (checkSubs.size > 0) {
-      const subs = [...checkSubs];
-      for (let i = 0; i < subs.length; i += 100) {
-        const batch = subs.slice(i, i + 100);
-        const placeholders = batch.map(() => "?").join(", ");
-        for (const r of this.#db.rows(
-          `SELECT DISTINCT sub, kind, app, product FROM push WHERE sub IN (${placeholders}) AND kind IN ('fcm', 'apns')`,
-          ...batch,
-        )) {
-          const kind = r.kind as "fcm" | "apns";
-          const sub = r.sub as string;
-          const key = `${kind} ${sub}`;
-          if (movedKeys.has(key)) continue;
-          const product = appProduct({
-            kind,
-            app: typeof r.app === "string" ? r.app : undefined,
-            product: typeof r.product === "string" ? r.product : undefined,
-          });
-          if (product === "monoid") {
-            movedKeys.add(key);
-            moved.push({ kind, sub });
-          }
-        }
-      }
-    }
-    // For normal notices, filter superseded still.fail rows BEFORE taking the newest 32/200 rows so an unmuted Monoid
-    // row displaced by a newer superseded still.fail row still enters the cap, while approvals/dismissals keep `devices`/`managers`.
-    const isSuperseded = (d: PushRegistration) => !!d.sub && appProduct(d) === STILLFAIL.id && movedKeys.has(`${d.kind} ${d.sub}`);
-    const normalDevices: Record<string, PushRegistration[]> = {};
-    if (movedKeys.size > 0) {
-      const supersededEmails = Object.entries(devices)
-        .filter(([, list]) => list.some(isSuperseded))
-        .map(([email]) => email);
-      loadByEmails(supersededEmails, normalDevices, ` AND ${SQL_NOT_SUPERSEDED}`);
-    }
-    const normalManagers = managers && movedKeys.size > 0 && managers.some(isSuperseded)
-      ? this.#db.rows(
-          `SELECT ${PUSH_COLUMNS} FROM push p JOIN members m ON m.sub = p.sub AND m.workspace = ?
-           WHERE m.role IN ('owner', 'admin') AND ${SQL_NOT_SUPERSEDED} ORDER BY p.id DESC LIMIT ?`,
-          workspace, 200,
-        ).map(registration)
-      : undefined;
-    attachTokenPeers(this.#db, [
-      ...Object.values(devices),
-      ...(managers ? [managers] : []),
-      ...Object.values(normalDevices),
-      ...(normalManagers ? [normalManagers] : []),
-    ]);
-    const stationName = includeManagers
-      ? this.#db.one("SELECT name FROM station_members WHERE workspace = ? AND station = ?", workspace, station)?.name
-      : undefined;
-    return {
-      workspace,
-      devices,
-      ...(typeof stationName === "string" && stationName.trim() ? { stationName } : {}),
-      ...(includeManagers ? { managers } : {}),
-      ...(moved.length ? { moved } : {}),
-      ...(Object.keys(normalDevices).length ? { normalDevices } : {}),
-      ...(normalManagers ? { normalManagers } : {}),
-    };
+  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false, dueGen?: number): PushTargets | null {
+    return pushTargets(this.#db, station, emails, wanted, includeManagers, dueGen);
   }
+}
+
+/** In-flight push language changes by push row (`pushLanguage`); only the Directory's memory holds them. */
+export type LanguageTickets = Map<number, { ticket: string; confirm: boolean }>;
+
+/** Where a station's notices go (`pushTargets`): `D` each device as the Directory keeps it (push.ts `PushHooks`). */
+export type PushTargets<D extends PushRegistration = PushRegistration> = { workspace: string; stationName?: string; devices: Record<string, D[]>; managers?: D[]; moved?: MovedApp[]; normalDevices?: Record<string, D[]>; normalManagers?: D[] };
+
+/** What `pushTargets` reads of a db: its SQL, a station's workspaces, whether a schedule report is still the station's,
+ * and its emails kept lowercased. */
+export type PushTargetsDb = DirectorySql & Pick<DirectoryDb, "memberships" | "stationScheduleEpoch" | "lowerEmails">;
+
+// Push registrations as rows of a db's `push` table, for any Directory holding one (DirectoryStations runs them on its own).
+
+/**
+ * Registers a device's push subscription or token to an account's session (moving it there from the account's other),
+ * as the app of `product`. Registered again, a token keeps the credential that took it (`pushApps`): it is the same app's.
+ * Its id is past `last` (the newest this Directory gave out, held in memory) and every kept one; returned.
+ */
+export function registerPush(db: DirectorySql, last: string | null, sub: string, sid: string, device: PushDevice, lang: Lang = "zh", shows: Shows | null = null, product: string | null = null, order: PushOrder | null = null): string {
+  const [column, value] = device.kind === "web" ? ["endpoint", device.endpoint] : ["token", device.token];
+  const nowMs = clock.now();
+  const now = nowSeconds();
+  // Keep the last opt-out with the preferences on this registration. Old readers ignore it,
+  // and moving the row to another cloud preserves it. Only showsOf's fields reach delivery.
+  const said = order ? JSON.stringify({ ...shows, pushOrder: order }) : shows ? JSON.stringify(shows) : null;
+  let id = "";
+  db.ctx.storage.transactionSync(() => {
+    // Seed strictly past surviving push rows, persisted sequence high-water mark, and in-memory state so restarts,
+    // clock rollbacks, unregisters, and rapid re-registrations never reuse a registration ID.
+    const maxId = (db.one("SELECT MAX(id) AS id FROM push WHERE id <= ?", MAX_ULID)?.id as string | null | undefined) ?? null;
+    const seqId = (db.one("SELECT last_id AS id FROM push_id_seq WHERE id = 1")?.id as string | null | undefined) ?? null;
+    let floor = last;
+    for (const candidate of [maxId, seqId]) {
+      if (candidate && (!floor || candidate > floor)) floor = candidate;
+    }
+    id = nextPushId(floor, nowMs);
+    db.run(
+      "INSERT INTO push_id_seq (id, last_id) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET last_id = CASE WHEN excluded.last_id > push_id_seq.last_id THEN excluded.last_id ELSE push_id_seq.last_id END",
+      id,
+    );
+    // Preserve a provider-confirmed app on the same platform and APNs environment even if re-registration arrived
+    // via another product domain (`product` changed): a push service confirms a token for its own app alone.
+    const app = device.kind === "web"
+      ? null
+      : device.kind === "apns"
+        ? ((db.one(
+            "SELECT app FROM push WHERE sub = ? AND token = ? AND kind = 'apns' AND sandbox = ?",
+            sub, device.token, device.sandbox ? 1 : 0,
+          )?.app as string | null | undefined) ?? null)
+        : ((db.one(
+            "SELECT app FROM push WHERE sub = ? AND token = ? AND kind = 'fcm'",
+            sub, device.token,
+          )?.app as string | null | undefined) ?? null);
+    db.run(`DELETE FROM push WHERE sub = ? AND ${column} = ?`, sub, value);
+    if (device.kind === "web") {
+      db.run("INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, shows, product) VALUES (?, ?, ?, 'web', ?, ?, ?, ?, ?, ?, ?)", id, sub, sid, device.endpoint, device.p256dh, device.auth, now, lang, said, product);
+    } else if (device.kind === "apns") {
+      db.run("INSERT INTO push (id, sub, sid, kind, token, sandbox, created, lang, shows, app, product) VALUES (?, ?, ?, 'apns', ?, ?, ?, ?, ?, ?, ?)", id, sub, sid, device.token, device.sandbox ? 1 : 0, now, lang, said, app, product);
+    } else {
+      db.run("INSERT INTO push (id, sub, sid, kind, token, created, lang, shows, app, product) VALUES (?, ?, ?, 'fcm', ?, ?, ?, ?, ?, ?)", id, sub, sid, device.token, now, lang, said, app, product);
+    }
+    // An account's oldest go past a few dozen devices; pin the newly inserted row as a belt-and-suspenders guard.
+    db.run(
+      "DELETE FROM push WHERE sub = ? AND id != ? AND id NOT IN (SELECT id FROM push WHERE sub = ? AND id != ? ORDER BY id DESC LIMIT ?)",
+      sub, id, sub, id, Math.max(0, LIMITS.pushPerUser - 1),
+    );
+  });
+  return id;
+}
+
+/** Looking again supersedes a timed-out write even when the reader switched back to the original language. */
+export function pushLanguage(db: DirectorySql, tickets: LanguageTickets, sub: string, sid: string, kind: PushDevice["kind"], address: string, change?: { id: string; ticket: string; from: string; lang: Lang }) {
+  const column = kind === "web" ? "endpoint" : "token";
+  const row = db.one(
+    `SELECT rowid, id, COALESCE(lang, '') AS lang FROM push WHERE sub = ? AND sid = ? AND kind = ? AND ${column} = ?`,
+    sub, sid, kind, address,
+  );
+  if (!row) return null;
+  const slot = row.rowid as number;
+  // SQLite can reuse a rowid after removal. A new registration always has a different id.
+  if (change && (row.id !== change.id || row.lang !== change.from)) return null;
+  const pending = tickets.get(slot);
+  if (change && pending !== undefined) {
+    if (pending.ticket !== change.ticket) {
+      // Several requests may have lost their tickets. Their order of arrival cannot select
+      // the language. Only the caller still waiting for its change can confirm it.
+      // A proxy can abandon a lookup that reaches us after the next lookup. The row
+      // and language still match. Let the active caller check once more without
+      // giving an old write the new ticket or displacing the pending choice.
+      return pending.confirm ? { id: change.id, lang: change.from, ticket: pending.ticket } : "ticket_changed" as const;
+    }
+    tickets.delete(slot);
+    db.run("UPDATE push SET lang = ? WHERE id = ?", change.lang, change.id);
+    return { id: change.id, lang: change.lang };
+  }
+  // After a restart or eviction we can ask the caller to confirm, but cannot apply the old write.
+  const ticket = crypto.randomUUID();
+  tickets.delete(slot);
+  if (tickets.size >= 1024) tickets.delete(tickets.keys().next().value!);
+  tickets.set(slot, { ticket, confirm: !!change });
+  return { id: row.id as string, lang: row.lang as string, ticket };
+}
+
+/** Takes a device's registration off an account (another account's is left alone). */
+export function unregisterPush(db: DirectorySql, sub: string, device: { endpoint: string } | { token: string }, order: PushOrder | null = null): void {
+  const [column, value] = "endpoint" in device ? ["endpoint", device.endpoint] : ["token", device.token];
+  // A new registration can already be active by the time this removal arrives. A later
+  // deliberate opt-out still removes it, even if a preview update changed its row ID.
+  db.run(
+    `DELETE FROM push WHERE sub = ? AND ${column} = ? AND
+       (CASE WHEN json_valid(shows) THEN
+         json_extract(shows, '$.pushOrder.run') = ? AND json_extract(shows, '$.pushOrder.off') >= ?
+       END) IS NOT TRUE`,
+    sub, value, order?.run ?? null, order?.off ?? null,
+  );
+}
+
+/** The credential that took each of these registrations (push.ts), conditioned on the send-time registration ID and channel/env. */
+export function pushApps(db: DirectorySql, took: { id: string; token: string; app: string; kind?: "fcm" | "apns"; sandbox?: boolean }[]): void {
+  for (const { id, token, app, kind, sandbox } of took) {
+    if (kind === "apns") {
+      db.run("UPDATE push SET app = ? WHERE id = ? AND kind = 'apns' AND token = ? AND sandbox = ?", app, id, token, sandbox ? 1 : 0);
+    } else if (kind === "fcm") {
+      db.run("UPDATE push SET app = ? WHERE id = ? AND kind = 'fcm' AND token = ?", app, id, token);
+    } else {
+      db.run("UPDATE push SET app = ? WHERE id = ? AND token = ?", app, id, token);
+    }
+  }
+}
+
+/** Devices whose push service said they are gone: their registrations with every account. */
+export function dropPush(db: DirectorySql, devices: PushDevice[]): void {
+  for (const device of devices) {
+    if (device.kind === "web") db.run("DELETE FROM push WHERE endpoint = ?", device.endpoint);
+    else if (device.kind === "apns") db.run("DELETE FROM push WHERE kind = 'apns' AND token = ? AND sandbox = ?", device.token, device.sandbox ? 1 : 0);
+    else db.run("DELETE FROM push WHERE kind = 'fcm' AND token = ?", device.token);
+  }
+}
+
+/**
+ * Where a station's notices go: the workspace they are of (`wanted`, else the station's home), and for each email
+ * (lowercased) the registrations of the workspace's members signed in with it. When `includeManagers` is true, also
+ * returns push registrations of workspace owners and admins. Null for a station not in it.
+ */
+export function pushTargets(db: PushTargetsDb, station: string, emails: string[], wanted: string | null = null, includeManagers = false, dueGen?: number): PushTargets | null {
+  const memberships = db.memberships(station);
+  const workspace = wanted ?? memberships[0];
+  if (!workspace || !memberships.includes(workspace)) return null;
+  // The durable cutoff fences old sockets even if their detach delivery is still retrying.
+  if (dueGen !== undefined && db.stationScheduleEpoch(station, dueGen) === null) return null;
+  const registration = pushRegistration;
+  const devices: Record<string, PushRegistration[]> = {};
+  const loadByEmails = (targets: string[], out: Record<string, PushRegistration[]>, extraWhere = ""): void => {
+    for (const email of targets) out[email] = [];
+    for (let i = 0; i < targets.length; i += IN_BATCH) {
+      const batch = targets.slice(i, i + IN_BATCH);
+      const marks = batch.map(() => "?").join(", ");
+      for (const r of db.rows(
+        `SELECT ${PUSH_RESULT_COLUMNS}, email_lower
+         FROM (
+           SELECT ${PUSH_COLUMNS}, u.email_lower AS email_lower,
+                  ROW_NUMBER() OVER (PARTITION BY u.email_lower ORDER BY p.id DESC) AS rn
+           FROM users u
+           CROSS JOIN members m ON m.sub = u.sub AND m.workspace = ?
+           CROSS JOIN push p ON p.sub = u.sub
+           WHERE u.email_lower IN (${marks})${extraWhere}
+         )
+         WHERE rn <= ?
+         ORDER BY email_lower, rn`,
+        workspace, ...batch, LIMITS.pushPerUser,
+      )) {
+        out[r.email_lower as string]!.push(registration(r));
+      }
+    }
+  };
+  if (emails.length > 0) {
+    db.lowerEmails();
+    loadByEmails([...new Set(emails.map((e) => e.toLowerCase()))], devices);
+  }
+  const managers = includeManagers
+    ? db.rows(
+        `SELECT ${PUSH_COLUMNS} FROM push p JOIN members m ON m.sub = p.sub AND m.workspace = ?
+         WHERE m.role IN ('owner', 'admin') ORDER BY p.id DESC LIMIT ?`,
+        workspace, 200,
+      ).map(registration)
+    : undefined;
+  // Check cross-product coexistence against ALL registrations for each selected account that still has a still.fail
+  // mobile row in the capped result, so a Monoid row past the 32/200 cap still suppresses still.fail.
+  const checkSubs = new Set<string>();
+  for (const list of Object.values(devices)) {
+    for (const d of list) if (d.sub && appProduct(d) === STILLFAIL.id) checkSubs.add(d.sub);
+  }
+  for (const d of managers ?? []) {
+    if (d.sub && appProduct(d) === STILLFAIL.id) checkSubs.add(d.sub);
+  }
+  const moved: MovedApp[] = [];
+  const movedKeys = new Set<string>();
+  if (checkSubs.size > 0) {
+    const subs = [...checkSubs];
+    for (let i = 0; i < subs.length; i += 100) {
+      const batch = subs.slice(i, i + 100);
+      const placeholders = batch.map(() => "?").join(", ");
+      for (const r of db.rows(
+        `SELECT DISTINCT sub, kind, app, product FROM push WHERE sub IN (${placeholders}) AND kind IN ('fcm', 'apns')`,
+        ...batch,
+      )) {
+        const kind = r.kind as "fcm" | "apns";
+        const sub = r.sub as string;
+        const key = `${kind} ${sub}`;
+        if (movedKeys.has(key)) continue;
+        const product = appProduct({
+          kind,
+          app: typeof r.app === "string" ? r.app : undefined,
+          product: typeof r.product === "string" ? r.product : undefined,
+        });
+        if (product === "monoid") {
+          movedKeys.add(key);
+          moved.push({ kind, sub });
+        }
+      }
+    }
+  }
+  // For normal notices, filter superseded still.fail rows BEFORE taking the newest 32/200 rows so an unmuted Monoid
+  // row displaced by a newer superseded still.fail row still enters the cap, while approvals/dismissals keep `devices`/`managers`.
+  const isSuperseded = (d: PushRegistration) => !!d.sub && appProduct(d) === STILLFAIL.id && movedKeys.has(`${d.kind} ${d.sub}`);
+  const normalDevices: Record<string, PushRegistration[]> = {};
+  if (movedKeys.size > 0) {
+    const supersededEmails = Object.entries(devices)
+      .filter(([, list]) => list.some(isSuperseded))
+      .map(([email]) => email);
+    loadByEmails(supersededEmails, normalDevices, ` AND ${SQL_NOT_SUPERSEDED}`);
+  }
+  const normalManagers = managers && movedKeys.size > 0 && managers.some(isSuperseded)
+    ? db.rows(
+        `SELECT ${PUSH_COLUMNS} FROM push p JOIN members m ON m.sub = p.sub AND m.workspace = ?
+         WHERE m.role IN ('owner', 'admin') AND ${SQL_NOT_SUPERSEDED} ORDER BY p.id DESC LIMIT ?`,
+        workspace, 200,
+      ).map(registration)
+    : undefined;
+  attachTokenPeers(db, [
+    ...Object.values(devices),
+    ...(managers ? [managers] : []),
+    ...Object.values(normalDevices),
+    ...(normalManagers ? [normalManagers] : []),
+  ]);
+  const stationName = includeManagers
+    ? db.one("SELECT name FROM station_members WHERE workspace = ? AND station = ?", workspace, station)?.name
+    : undefined;
+  return {
+    workspace,
+    devices,
+    ...(typeof stationName === "string" && stationName.trim() ? { stationName } : {}),
+    ...(includeManagers ? { managers } : {}),
+    ...(moved.length ? { moved } : {}),
+    ...(Object.keys(normalDevices).length ? { normalDevices } : {}),
+    ...(normalManagers ? { normalManagers } : {}),
+  };
 }
 
 /**
  * Records all existing registration IDs sharing each mobile device's `(token, kind, sandbox)` at target selection time,
  * so receipt-time `pushApps` updates every matching account row without polluting rows re-registered mid-flight.
  */
-export function attachTokenPeers(db: DirectoryDb, lists: PushRegistration[][]): void {
+export function attachTokenPeers(db: Pick<DirectoryDb, "rows">, lists: PushRegistration[][]): void {
   const mobile: Extract<PushRegistration, { kind: "fcm" | "apns" }>[] = [];
   const tokenSet = new Set<string>();
   for (const list of lists) {
@@ -953,7 +990,7 @@ export async function mintProvisionKey(): Promise<{ id: string; key: string; pre
 }
 
 /** Writes a minted key's row, inside the caller's transaction. */
-export function insertProvisionKey(db: DirectoryDb, workspace: string, terms: { name: string; expiresAt: number | null }, minted: { id: string; prefix: string; keyHash: string }, by: string, now: number): void {
+export function insertProvisionKey(db: DirectorySql, workspace: string, terms: { name: string; expiresAt: number | null }, minted: { id: string; prefix: string; keyHash: string }, by: string, now: number): void {
   db.run("INSERT INTO provision_keys (id, workspace, name, prefix, key_hash, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", minted.id, workspace, terms.name, minted.prefix, minted.keyHash, by, now, terms.expiresAt);
 }
 
@@ -972,7 +1009,7 @@ export const PUSH_COLUMNS = "p.id, p.kind, p.endpoint, p.p256dh, p.auth, p.token
 const PUSH_RESULT_COLUMNS = PUSH_COLUMNS.replace(/\bp\./g, "");
 
 /** Active (unrevoked, unexpired) provisioning keys for a workspace, newest first. */
-export function activeProvisionKeys(db: DirectoryDb, workspace: string): ProvisionKeyView[] {
+export function activeProvisionKeys(db: DirectorySql, workspace: string): ProvisionKeyView[] {
   return db.rows(
     `SELECT ${PROVISION_COLUMNS}, u.email AS created_by_email FROM provision_keys k LEFT JOIN users u ON u.sub = k.created_by
      WHERE k.workspace = ? AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)
@@ -981,7 +1018,7 @@ export function activeProvisionKeys(db: DirectoryDb, workspace: string): Provisi
   ).map(provisionView);
 }
 
-function provisionView(r: Row): ProvisionKeyView {
+export function provisionView(r: Row): ProvisionKeyView {
   const email = typeof r.created_by_email === "string" ? r.created_by_email : "";
   return {
     id: r.id as string,

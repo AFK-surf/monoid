@@ -1,0 +1,27 @@
+import "host_shim"
+
+extern "C" fn sth_wait_for_side_waiter_for_test(timeout_ms : Int64) -> Int
+
+test "wake_side wakes blocked wait_side immediately without stopping shell" (w : World) {
+  host_shim::set_side_range(-1000L, -1L)
+  let done : Channel[Bool] = Channel::new(1)
+  let got_none = AtomicInt::new(0)
+  let mut elapsed = 999999L
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let ev = host_shim::wait_side(5000L)
+      got_none.store(if ev is None { 1 } else { 0 })
+      let _ = done.send(true)
+    })
+    let waiting = unsafe { sth_wait_for_side_waiter_for_test(5000L) }
+    debug_assert(waiting == 1, "expected thread waiting in wait_side")
+    let t0 = host_shim::now_ms()
+    host_shim::wake_side()
+    let finished = done.recv_timeout(5000L) is Ok(Some(true))
+    elapsed = host_shim::now_ms() - t0
+    debug_assert(finished, "wait_side did not wake in time")
+  })
+  host_shim::set_side_range(1L, 0L)
+  debug_assert(got_none.load() == 1, "expected wait_side to return None after wake_side")
+  debug_assert(elapsed < 200L, "expected wake_side under 200ms, got " + elapsed.to_string() + "ms")
+}

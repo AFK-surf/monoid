@@ -9,7 +9,7 @@ import { AwsClient } from "aws4fetch";
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
 import { bearerToken, clock, denied, nowSeconds, readJson, reply } from "./auth";
 import { changelogCacheSeconds, changelogFixesOf, etagOf, parseChangelog, parseReleased, readReleaseFile, responseEntries, type ChangelogEntry, type ChangelogFix, type Channel, type PlatformReleases } from "./changelog";
-import type { Env } from "./env";
+import type { DirectoryCalls, EnvBase } from "./env";
 import { relayName, relayUrls, type Relays } from "./relays";
 import { unavailable } from "./releases";
 
@@ -28,6 +28,22 @@ const CHECK_MS = 10_000;
 /** `degraded`: running, but refusing some: still.fail's own relay at its budget's limit (relay.ts admit). */
 type Found = "up" | "degraded" | "down";
 export type Check = { id: string; found: Found };
+
+/** What the release and check rounds need of the Env: its Directory's calls they make alone. */
+export type StatusEnv = EnvBase & { DIRECTORY: DirectoryCalls<"relaysNow" | "tellAll"> };
+
+/**
+ * What a cloud running `receiveReleased` may add, each optional: `beforeChangelogInvalidation`, once the call is
+ * believed and before the kept changelog is cleared (what it holds of it itself goes first); `onBetaWarmed`, once the
+ * beta channel's is built again, before anyone is told.
+ */
+export type ReleaseHooks = {
+  beforeChangelogInvalidation?(): void;
+  onBetaWarmed?(status: DurableObjectStub<ServiceStatus>, ttl: number): Promise<void>;
+};
+
+/** `checkRelay`: how a listed relay is (null: nothing known of it this round), in place of the own relay's budget alone. */
+export type StatusCheckHooks = { checkRelay?(url: string, index: number, full: readonly string[]): Promise<Check | null> };
 export type ServiceView = {
   id: string;
   state: Found | "unknown";
@@ -91,7 +107,7 @@ type ChangelogFullResult =
   | { ok: false; file: string; message: string };
 
 /** What was last found of each service and its days, in one object ("primary"). Also holds the in-memory single-flight cache for changelog and release feeds, invalidated globally on /v1/releases/out. */
-export class ServiceStatus extends DurableObject<Env> {
+export class ServiceStatus extends DurableObject<EnvBase> {
   #changelogGen = 0;
   #fileCache = new Map<string, { value: string | null; expiresAt: number }>();
   #fileInFlight = new Map<string, Promise<FileReadResult>>();
@@ -104,7 +120,7 @@ export class ServiceStatus extends DurableObject<Env> {
   #fixesRefreshInFlight: Promise<void> | null = null;
   #releasedCache = new Map<string, { released: PlatformReleases; expiresAt: number }>();
 
-  constructor(ctx: DurableObjectState, env: Env) {
+  constructor(ctx: DurableObjectState, env: EnvBase) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS last (service TEXT PRIMARY KEY, at INTEGER NOT NULL, found TEXT NOT NULL, fails INTEGER NOT NULL)");
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS kept (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
@@ -492,7 +508,7 @@ export class ServiceStatus extends DurableObject<Env> {
 }
 
 /** The services, in the order the page shows them: the pages STATUS_PAGES names, the API, the releases, then the relays. */
-function serviceIds(env: Env, relays: string[]): string[] {
+function serviceIds(env: EnvBase, relays: string[]): string[] {
   return [...Object.keys(env.STATUS_PAGES ?? {}), "api", ...(env.RELEASES && !env.RELEASES_UPSTREAM ? ["releases"] : []), ...relays.map((url) => `relay:${url}`)];
 }
 
@@ -513,7 +529,7 @@ const MAX_ISSUES = 2 * 1024 * 1024;
  * timeout, an answer not 200): a 503 the workflow can try again, not a refusal. GitHub's clock may run ahead of the
  * edge's by a second or more, so `nbf` and `iat` are given 30 s.
  */
-async function repositoryClaims(request: Request, env: Env): Promise<({ repository: string } & JWTPayload) | null | undefined | "unavailable"> {
+async function repositoryClaims(request: Request, env: EnvBase): Promise<({ repository: string } & JWTPayload) | null | undefined | "unavailable"> {
   if (!env.STATUS_REPO_ID) return undefined;
   const token = bearerToken(request);
   let claims: JWTPayload | null = null;
@@ -534,7 +550,7 @@ const NATIVE_UPLOAD_TTL_SECONDS = 120;
 const STAGE_WORKFLOWS = ["pipeline.yml", "ci.yml"];
 
 /** A trusted CI workflow can stage a chunk for its other runners. The read receipt names only that chunk. */
-export async function stageNative(request: Request, env: Env): Promise<Response> {
+export async function stageNative(request: Request, env: EnvBase): Promise<Response> {
   const direct = request.method === "POST";
   const { RELEASES: releases, CI_NATIVE_R2_SIGNER: signer, CI_NATIVE_R2_ACCOUNT_ID: account } = env;
   if (!releases || (direct && (!signer || !account))) {
@@ -596,7 +612,7 @@ export async function stageNative(request: Request, env: Env): Promise<Response>
  * POST /v1/status/incidents: the repository's issues labelled `incident`, as GitHub lists them, from its workflow
  * (.github/workflows/status-incidents.yml), believed by the OIDC token GitHub gives that workflow on the default branch.
  */
-export async function receiveIncidents(request: Request, env: Env): Promise<Response> {
+export async function receiveIncidents(request: Request, env: EnvBase): Promise<Response> {
   const claims = await repositoryClaims(request, env);
   if (claims === undefined) return reply({ error: "not_found" }, 404);
   if (claims === "unavailable") return reply({ error: "jwks_unavailable" }, 503);
@@ -615,12 +631,13 @@ const RELEASING = ["pipeline.yml", "beta-station.yml", "stable.yml"];
  * POST /v1/releases/out: a release's feeds were just put in the bucket (by one of RELEASING, believed by the OIDC token
  * GitHub gives it on the default branch); every device and station connected is told, to read its feed again.
  */
-export async function receiveReleased(request: Request, env: Env): Promise<Response> {
+export async function receiveReleased(request: Request, env: StatusEnv, hooks: ReleaseHooks = {}): Promise<Response> {
   const claims = await repositoryClaims(request, env);
   if (claims === undefined) return reply({ error: "not_found" }, 404);
   if (claims === "unavailable") return reply({ error: "jwks_unavailable" }, 503);
   if (!claims || !RELEASING.some((file) => claims.workflow_ref === `${claims.repository}/.github/workflows/${file}@refs/heads/main`)) return denied();
   const status = env.SERVICE_STATUS.getByName("primary");
+  hooks.beforeChangelogInvalidation?.();
   await status.invalidateChangelog().catch((error) => console.error("changelog cache invalidate failed:", error));
   // Every device told reads its channel's changelog at once: built here first, they all find it kept.
   const ttl = changelogCacheSeconds(env);
@@ -639,13 +656,13 @@ export async function receiveReleased(request: Request, env: Env): Promise<Respo
     );
   }
   const dir = env.DIRECTORY.getByName("primary");
-  void betaWarmed;
+  if (betaWarmed && hooks.onBetaWarmed) await hooks.onBetaWarmed(status, ttl);
   await dir.tellAll({ type: "release" }, { type: "release" }, { ephemeral: true });
   return reply({ ok: true });
 }
 
 /** One round of checks (the cron's, a minute apart). `full`: which daily limits of its budget the own relay has reached (`RelayBudget.standing()`). */
-export async function checkServices(env: Env, full: string[]): Promise<void> {
+export async function checkServices(env: StatusEnv, full: string[], hooks: StatusCheckHooks = {}): Promise<void> {
   const pages = Object.entries(env.STATUS_PAGES ?? {}).map(async ([id, url]): Promise<Check> => ({
     id,
     found: await passes(async () => {
@@ -660,15 +677,16 @@ export async function checkServices(env: Env, full: string[]): Promise<void> {
   const asked = await api;
   const listed = got.relays ?? null;
   const status = env.SERVICE_STATUS.getByName("primary");
-  const relayChecks = listed === null ? [] : relayUrls(listed).flatMap((url, i): Check[] => {
+  const urls = listed === null ? [] : relayUrls(listed);
+  const ownFull = urls.flatMap((url, i): Check[] => {
     if (i === 0 && !env.RELAY_URL && full.length > 0) return [{ id: `relay:${url}`, found: "degraded" }];
     return [];
   });
-  const checkedRelays = relayChecks.map((c) => {
-    const url = c.id.slice("relay:".length);
-    return { url, name: relayName(listed!, url) };
-  });
-  const checks = await Promise.all([...pages, asked, ...releases, ...relayChecks]);
+  // With `checkRelay` every listed relay is checked by it and kept; without, the own relay's budget alone is said.
+  const { checkRelay } = hooks;
+  const relayChecks: (Check | Promise<Check | null>)[] = checkRelay ? urls.map((url, i) => checkRelay(url, i, full)) : ownFull;
+  const checkedRelays = (checkRelay ? urls : ownFull.map((c) => c.id.slice("relay:".length))).map((url) => ({ url, name: relayName(listed!, url) }));
+  const checks = (await Promise.all([...pages, asked, ...releases, ...relayChecks])).filter((c): c is Check => c !== null);
   if (listed !== null && (checkedRelays.length > 0 || (await status.relays()).length > 0)) {
     await status.keepRelays(checkedRelays);
   }
@@ -676,7 +694,7 @@ export async function checkServices(env: Env, full: string[]): Promise<void> {
 }
 
 /** GET /v1/status. From any page, as the site's status page is on a host of its own; what it says is no secret. */
-export async function serveStatus(env: Env): Promise<Response> {
+export async function serveStatus(env: EnvBase): Promise<Response> {
   const status = env.SERVICE_STATUS.getByName("primary");
   const relays = await status.relays();
   const [views, incidents] = await Promise.all([status.view(serviceIds(env, relays.map((r) => r.url))), status.incidents()]);

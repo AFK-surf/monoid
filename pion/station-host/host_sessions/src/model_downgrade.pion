@@ -1,5 +1,7 @@
-// Real-time detection and warning notice when an upstream provider or runtime silently routes a session turn
-// to a lower-tier model (e.g. Claude Code `model_refusal_fallback` or an assistant response on a lower version/tier).
+// Detects an upstream provider or runtime silently routing a session's turn to a lower-tier model (Claude Code
+// `model_refusal_fallback`, or a reply from a lower version or tier), updates the turn's actual responding model
+// (run_changed.pion `actual_models`), and posts a deduplicated non-failure warning notice. The session's own setting
+// is never changed by it.
 
 import "base_codec"
 import "host_runtime"
@@ -311,7 +313,9 @@ struct ModelDowngradeTracker {
   mut pending_msg_id : String
   mut pending_msg_model : String
   mut evaluated_msg_id : String
-  mut lowest_warned : String
+  // The lower model last told of: any other model below the one asked for is told too, a climb part of the way back
+  // as well as a new low.
+  mut last_told : String
   mut highest_warned : String
   mut highest_recovered : String
 }
@@ -329,7 +333,7 @@ fn ModelDowngradeTracker::new(requested : String, warm_init~ : String = "") -> M
     pending_msg_id: "",
     pending_msg_model: "",
     evaluated_msg_id: "",
-    lowest_warned: "",
+    last_told: "",
     highest_warned: "",
     highest_recovered: "",
   }
@@ -402,7 +406,7 @@ fn ModelDowngradeTracker::observe_authoritative_reply(self : ModelDowngradeTrack
   }
 
   if at_or_above {
-    self.lowest_warned = ""
+    self.last_told = ""
     self.highest_warned = ""
     if self.highest_recovered == "" || is_lower_tier_model(act, self.highest_recovered) {
       self.highest_recovered = act
@@ -411,13 +415,13 @@ fn ModelDowngradeTracker::observe_authoritative_reply(self : ModelDowngradeTrack
     return None
   }
 
-  let triggered = forced || is_lower_tier_model(req, act) || (self.lowest_warned != "" && is_lower_tier_model(self.lowest_warned, act))
+  let triggered = forced || is_lower_tier_model(req, act) || self.last_told != ""
   if !triggered { return None }
   if self.highest_warned == "" || is_lower_tier_model(act, self.highest_warned) {
     self.highest_warned = act
   }
-  if self.lowest_warned != "" && !is_lower_tier_model(self.lowest_warned, act) { return None }
-  self.lowest_warned = act
+  if same_model_tier(self.last_told, act) { return None }
+  self.last_told = act
   self.highest_recovered = ""
   Some(ModelDowngradeEvent::Downgraded(req, act))
 }
@@ -600,6 +604,28 @@ fn clear_model_downgraded_notified(owner : TurnOwner, key : String) -> Unit {
   for k in stale { let _ = owner.failover.model_downgraded_notified.remove(k) }
 }
 
+fn has_model_downgraded_notified(owner : TurnOwner, key : String) -> Bool {
+  if owner.failover.model_downgraded_notified.length() == 0 { return false }
+  let prefix = key + "\u{0000}"
+  for k in owner.failover.model_downgraded_notified.keys() {
+    if k.starts_with(prefix) { return true }
+  }
+  false
+}
+
+fn active_turn_account_for_downgrade(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Option[(String, String)] {
+  let run = match owner.active.get(key) { Some(r) if r.turn == turn => r; _ => return None }
+  let account_key = match owner.failover.turn_account_keys.get(key) {
+    Some((t, acc)) if t == turn && acc != "" => acc
+    _ => {
+      let acc = resolve_downgrade_account_key(w_opt, db, owner, run.profile, session_runtime_of(db, key))
+      owner.failover.turn_account_keys.set(key, (turn, acc))
+      acc
+    }
+  }
+  Some((run.profile, account_key))
+}
+
 /// True when `key` is missing, archived, or has moved away (`handed_over` / `handed:` / `coming:` / `retired:`).
 fn session_gone_or_archived(db : sql_db::Db, key : String) -> Bool {
   let k = base_codec::json_str(key)
@@ -614,71 +640,29 @@ fn session_gone_or_archived(db : sql_db::Db, key : String) -> Bool {
   }
 }
 
-/// Validates `(key, turn)` is still active, uncancelled, non-archived, non-moved, and non-superseded.
-/// During handover shutdown drain (`draining_handover=true`), warm runtimes that share their turn stop token
-/// with the warm slot (`!turn_cancels`, e.g. Pi) have `warm.leave` and `warm.stop` cancelled together by
-/// `settle_runner_reports` while `owner.stopping` stays unset; allow those handover turns while still rejecting
-/// user-stopped turns (`owner.stopping` set or `!cancelled(warm.leave)`).
-fn active_turn_for_downgrade(
-  w_opt : Option[World],
+/// Whether `turn` is still `key`'s and may say so: not stopped, suspended, archived or moved away.
+/// As the station hands over (`draining_handover`), a warm runtime sharing its turn's stop token (Pi) has `warm.leave`
+/// and `warm.stop` cancelled together (`settle_runner_reports`) with `owner.stopping` unset: that turn goes on.
+fn turn_live_for_downgrade(
   db : sql_db::Db,
   owner : TurnOwner,
   key : String,
   turn : String,
   draining_handover~ : Bool = false,
-) -> Option[(String, String)] {
-  let run = match owner.active.get(key) { Some(r) if r.turn == turn => r; _ => return None }
-  if owner.stopping.get(key) == Some(turn) || owner.suspending.get(key) == Some(turn) { return None }
-  let handover_warm_stop = draining_handover && match owner.warm.get(key) {
+) -> Bool {
+  let run = match owner.active.get(key) { Some(r) if r.turn == turn => r; _ => return false }
+  if owner.stopping.get(key) == Some(turn) || owner.suspending.get(key) == Some(turn) { return false }
+  let handed_on = draining_handover && match owner.warm.get(key) {
     Some(warm) => host_runtime::cancelled(warm.leave)
     None => false
   }
-  if host_runtime::cancelled(run.stop) && !handover_warm_stop { return None }
-  if changed_under_turn(owner, key).is_some() { return None }
-  if owner.archived.contains(key) || session_gone_or_archived(db, key) { return None }
-  let account_key = match owner.failover.turn_account_keys.get(key) {
-    Some((t, acc)) if t == turn && acc != "" => acc
-    _ => {
-      let acc = resolve_downgrade_account_key(w_opt, db, owner, run.profile, session_runtime_of(db, key))
-      owner.failover.turn_account_keys.set(key, (turn, acc))
-      acc
-    }
-  }
-  Some((run.profile, account_key))
+  if host_runtime::cancelled(run.stop) && !handed_on { return false }
+  !owner.archived.contains(key) && !session_gone_or_archived(db, key)
 }
 
-/// Clears session-level downgrade dedup strictly for the exact `(session, account, requested)` key, with no
-/// family-key side effects. For versionless Claude family keys (e.g. `opus`), requires `actual` to be strictly
-/// higher than the highest warned model so returning from `4.7 -> 4.8` does not clear an active `4.8` downgrade.
-fn model_recovered_mid_turn(
-  w_opt : Option[World],
-  db : sql_db::Db,
-  owner : TurnOwner,
-  key : String,
-  turn : String,
-  requested : String,
-  actual : String,
-  draining_handover~ : Bool = false,
-) -> Unit {
-  let (_, account_key) = match active_turn_for_downgrade(w_opt, db, owner, key, turn, draining_handover=draining_handover) { Some(pair) => pair; None => return }
-  let req_dedup = canonical_model_dedup_key(requested)
-  if req_dedup == "" { return }
-  let dedup_key = key + "\u{0000}" + account_key + "\u{0000}" + req_dedup
-  if versionless_claude_family(base_model_key(requested)).is_some() {
-    match owner.failover.model_downgraded_notified.get(dedup_key) {
-      Some((_, prev_highest)) => {
-        let act_key = base_model_key(actual)
-        if is_placeholder_model(act_key) || !is_lower_tier_model(act_key, prev_highest) { return }
-      }
-      None => return
-    }
-  }
-  let _ = owner.failover.model_downgraded_notified.remove(dedup_key)
-}
-
-/// Posts a deduplicated non-failure warning notice when the active turn is silently routed to a lower-tier model.
-/// Tracks `(lowest_warned, highest_warned)` per exact `(session, account, requested)`, rejects cancelled/archived/
-/// moved/superseded turns, keeps shared notices free of account emails/profile IDs, and avoids `⚠️` / `failed: true`.
+/// Records the turn's actual lower-tier model and posts a deduplicated non-failure warning notice.
+/// Tracks `(lowest_warned, highest_warned)` per exact `(session, account, requested)`, suppresses stale notices on
+/// superseded turns while still stamping `actual_models`, keeps notices free of account emails/profile IDs, and avoids `⚠️` / `failed: true`.
 fn model_downgraded_mid_turn_with(
   w_opt : Option[World],
   db : sql_db::Db,
@@ -690,10 +674,14 @@ fn model_downgraded_mid_turn_with(
   now_ms : Int64,
   draining_handover~ : Bool = false,
 ) -> Bool {
-  let (pid, account_key) = match active_turn_for_downgrade(w_opt, db, owner, key, turn, draining_handover=draining_handover) { Some(pair) => pair; None => return false }
-  let req_dedup = canonical_model_dedup_key(requested)
+  if !turn_live_for_downgrade(db, owner, key, turn, draining_handover=draining_handover) { return false }
   let act_key = base_model_key(actual)
-  if req_dedup == "" || is_placeholder_model(act_key) || same_model_tier(requested, actual) || is_lower_tier_model(actual, requested) { return false }
+  if is_placeholder_model(act_key) || same_model_tier(requested, actual) || is_lower_tier_model(actual, requested) { return false }
+  note_actual_turn_model(owner, key, turn, actual)
+  if changed_under_turn(owner, key).is_some() { return false }
+  let req_dedup = canonical_model_dedup_key(requested)
+  if req_dedup == "" { return false }
+  let (pid, account_key) = match active_turn_account_for_downgrade(w_opt, db, owner, key, turn) { Some(pair) => pair; None => return false }
   let dedup_key = key + "\u{0000}" + account_key + "\u{0000}" + req_dedup
   let new_highest = match owner.failover.model_downgraded_notified.get(dedup_key) {
     Some((prev_lowest, prev_highest)) => {
@@ -739,6 +727,62 @@ fn model_downgraded_mid_turn_with(
   }
 }
 
-fn model_downgraded_mid_turn(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, requested : String, actual : String) -> Unit {
-  let _ = model_downgraded_mid_turn_with(Some(w), db, owner, key, turn, requested, actual, owner.wall_ms(w))
+/// The turn under way is answered by `actual`, lower than the `requested` model: its posts name that from now on,
+/// and a deduplicated warning notice is posted in the chat.
+fn model_downgraded_mid_turn(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  turn : String,
+  requested : String,
+  actual : String,
+  w~ : Option[World] = None,
+  draining_handover~ : Bool = false,
+) -> Unit {
+  let now_ms = match w { Some(ww) => owner.wall_ms(ww); None => host_shim::wall_ms() }
+  let _ = model_downgraded_mid_turn_with(w, db, owner, key, turn, requested, actual, now_ms, draining_handover=draining_handover)
+}
+
+/// The turn under way is answered by the `requested` model again: clears `actual_models` and exact-key warning dedup.
+/// A versionless Claude alias (`opus`) names no version to be back at, so only a model above the noted/highest-warned
+/// model ends the downgrade.
+fn model_recovered_mid_turn(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  turn : String,
+  requested : String,
+  actual : String,
+  w~ : Option[World] = None,
+  draining_handover~ : Bool = false,
+) -> Unit {
+  // (every turn's first reply comes here: one with no downgrade noted or notified reads no row)
+  let noted = actual_turn_model(owner, key)
+  let has_notified = has_model_downgraded_notified(owner, key)
+  if noted.is_none() && !has_notified { return }
+  if !turn_live_for_downgrade(db, owner, key, turn, draining_handover=draining_handover) { return }
+  let versionless = versionless_claude_family(base_model_key(requested)).is_some()
+  match noted {
+    Some(m) => {
+      if !versionless || is_lower_tier_model(actual, m) {
+        clear_actual_turn_model(owner, key, turn)
+      }
+    }
+    None => ()
+  }
+  if !has_notified || changed_under_turn(owner, key).is_some() { return }
+  let req_dedup = canonical_model_dedup_key(requested)
+  if req_dedup == "" { return }
+  let (_, account_key) = match active_turn_account_for_downgrade(w, db, owner, key, turn) { Some(pair) => pair; None => return }
+  let dedup_key = key + "\u{0000}" + account_key + "\u{0000}" + req_dedup
+  if versionless {
+    match owner.failover.model_downgraded_notified.get(dedup_key) {
+      Some((_, prev_highest)) => {
+        let act_key = base_model_key(actual)
+        if is_placeholder_model(act_key) || !is_lower_tier_model(act_key, prev_highest) { return }
+      }
+      None => return
+    }
+  }
+  let _ = owner.failover.model_downgraded_notified.remove(dedup_key)
 }

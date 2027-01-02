@@ -79,7 +79,7 @@ fn jse_build_published(main_db : sql_db::Db, db_path : String, gen : Int64 = 1L)
   let meta_crc = match builders_search::read_jobs_sidecar_meta_snapshot(sc_w) { Ok(m) => m.meta_crc; Err(e) => panic(e) }
   sc_w.close()
   debug_assert(sql_db::fsync_file(sc_path), "fsync")
-  debug_assert(builders_search::write_jobs_sidecar_seal(sc_path, sc_fid, meta_crc).is_ok(), "seal")
+  debug_assert(builders_search::write_sidecar_seal(sc_path, sc_fid, meta_crc).is_ok(), "seal")
   builders_search::mark_sidecar_verified(sc_path, sc_fid)
   let ptr_name = builders_search::jobs_sidecar_gen_filename(gen)
   debug_assert(
@@ -444,7 +444,7 @@ test "jobs_sidecar e2e: delta rows, wake threshold, overflow, dense cap, drift f
   let rc = SearchReadConn::new()
   let sc_dir = builders_search::sidecar_dir_for_db(db_path)
   debug_assert(rc.acquire_sidecar(dir).is_none() && rc.sidecar_status() == "no_sidecar", "entries sidecar absent")
-  builders_search::mark_sidecar_verified(sc_path, sql_db::file_id_of(sc_path).unwrap_or(""))
+  let _ = jse_build_published(db, db_path, 2L)
   debug_assert(rc.acquire_jobs_sidecar(dir).is_some() && rc.jobs_sidecar_status() == "ok", "jobs sidecar acquired independently")
   rc.invalidate_jobs_sidecar(evict_verified=true)
   debug_assert(rc.acquire_jobs_sidecar(dir).is_none() && rc.jobs_sidecar_status() == "not_verified", "evict_verified rejects suspect jobs sidecar")

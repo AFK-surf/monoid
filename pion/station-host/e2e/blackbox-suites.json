@@ -3950,10 +3950,10 @@
             "stopping while Codex updates prevents the failed conversation from restarting"
           ],
           "pion_refs": [
-            "pion/station-host/host_sessions/src/codex_update_test.pion::codex too old: the chat is told, Codex is updated, and the chat goes on with its work on the new one",
+            "pion/station-host/host_sessions/src/codex_update_test.pion::codex too old: Codex is updated and the chat goes on with its work on the new one, told nothing",
             "pion/station-host/host_sessions/src/codex_update_test.pion::codex too old: words never given are given again once it is updated",
             "pion/station-host/host_sessions/src/codex_update_test.pion::codex too old: an update that failed ends the turn, why it did in the thread",
-            "pion/station-host/host_sessions/src/codex_update_test.pion::codex too old: a stop meanwhile is the person's word, its late answer starts nothing"
+            "pion/station-host/host_sessions/src/codex_update_waits_test.pion::codex too old: a person's stop ends the turn as stopped, the update's answer starting nothing"
           ]
         },
         {
@@ -4225,7 +4225,7 @@
             "pion/station-host/host_sessions/src/fb209_runtime_model_and_metered_return_test.pion::fb209: maybe_return_to_pool upgrades unpinned metered sessions to subscription without hopping between metered profiles",
             "pion/station-host/host_sessions/src/multi_account_deep_parity_test.pion::parity(multi-account): cross-runtime failover on spend and pre-turn exhaustion, subset/non-matching guard, and cross-runtime refillsAt",
             "pion/station-host/host_sessions/src/billed_return_test.pion::a chat another runtime's key took on goes back to a subscription with something left, and is told",
-            "pion/station-host/host_sessions/src/billed_return_test.pion::a chat on a key goes back to its own runtime's subscription only with something left, and is told"
+            "pion/station-host/host_sessions/src/billed_return_test.pion::a chat on a key goes back to its own runtime's subscription only with something left, its chat told nothing"
           ]
         },
         {
@@ -4419,7 +4419,7 @@
           "pion_refs": [
             "pion/station-host/host_sessions/src/account_switch_test.pion::a runtime switch writes the row as setSessionRuntime does, and records the runtime session it leaves",
             "pion/station-host/host_sessions/src/multi_account_workspace_unit_test.pion::workspace_profile_refusal_code precedence, repick noProfileLent, and post_run_switch_notice change payload",
-            "pion/station-host/host_sessions/src/billed_return_test.pion::another account before a chat's first process opens is not said; one in a conversation, or a person chose, is",
+            "pion/station-host/host_sessions/src/billed_return_test.pion::a chat on a key goes back to its own runtime's subscription only with something left, its chat told nothing",
             "pion/station-host/tests/e2e/hub-actions.test.ts::a session's process started ahead of a message"
           ]
         },

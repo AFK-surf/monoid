@@ -33,17 +33,76 @@ struct MemberScreens {
   data : String
 }
 
-fn member_screen_sources(connects : host_connects::ConnectsHandle, db : sql_db::Db, viewer : host_mesh::Viewer) -> Result[Array[host_connects::BrowserScreenInfo],String] {
-  project_member_screens(connects,db,viewer,connects.agent_browser_screens()?)
+enum SessionSigninProtection {
+  ProtectAll
+  ProtectTabs(Map[String, Bool])
+}
+
+fn session_active_signin_tabs(db : sql_db::Db, session : String) -> SessionSigninProtection {
+  let out : Map[String, Bool] = Map::new()
+  let rows = match db.all(
+    "SELECT body FROM signin_asks WHERE session=?1 AND status IN ('pending','filling','code','person','left')",
+    [base_codec::json_str(session)],
+  ) {
+    Ok(rows) => rows
+    // Fail closed for tab closing on DB error so active sign-in tabs cannot be destroyed while the list stays readable.
+    Err(_) => return ProtectAll
+  }
+  for row in rows {
+    match base_codec::json_parse(text_column(row, "body")) {
+      Ok(doc) => {
+        let tab = signin_strip_browser_prefix(field(doc, "tab"))
+        if tab != "" {
+          out.set("browser:" + tab, true)
+        } else {
+          return ProtectAll
+        }
+      }
+      Err(_) => return ProtectAll
+    }
+  }
+  ProtectTabs(out)
+}
+
+fn project_agent_browser_screens(db : sql_db::Db, viewer : host_mesh::Viewer, live : ImmArray[host_connects::BrowserScreenInfo]) -> Array[host_connects::BrowserScreenInfo] {
+  let sources : Array[host_connects::BrowserScreenInfo] = []
+  let protected_by_session : Map[String, SessionSigninProtection] = Map::new()
+  for screen in live {
+    if let Some(ws) = browser_screen_session(db,screen.owner) {
+      if sees_ws(viewer,ws) {
+        let protected = match protected_by_session.get(screen.owner) {
+          Some(p) => p
+          None => {
+            let p = session_active_signin_tabs(db, screen.owner)
+            protected_by_session.set(screen.owner, p)
+            p
+          }
+        }
+        let is_protected = match protected {
+          ProtectAll => true
+          ProtectTabs(tabs) => tabs.contains(screen.id)
+        }
+        let shown = if screen.closable && is_protected {
+          host_connects::BrowserScreenInfo::{
+            id: screen.id,
+            owner: screen.owner,
+            title: screen.title,
+            url: screen.url,
+            farview: screen.farview,
+            closable: false,
+          }
+        } else {
+          screen
+        }
+        sources.push(shown)
+      }
+    }
+  }
+  sources
 }
 
 fn project_member_screens(connects : host_connects::ConnectsHandle, db : sql_db::Db, viewer : host_mesh::Viewer, live : ImmArray[host_connects::BrowserScreenInfo]) -> Result[Array[host_connects::BrowserScreenInfo],String] {
-  let sources : Array[host_connects::BrowserScreenInfo] = []
-  for screen in live {
-    if let Some(ws) = browser_screen_session(db,screen.owner) {
-      if sees_ws(viewer,ws) { sources.push(screen) }
-    }
-  }
+  let sources = project_agent_browser_screens(db,viewer,live)
   for page in connects.login_browser_screens(viewer.workspace)? { sources.push(page) }
   Ok(sources)
 }
@@ -74,13 +133,24 @@ fn MemberScreens::read(self : MemberScreens, w : World, stop : host_runtime::Can
     let name = if ask.viewer.name != "" { ask.viewer.name } else { ask.viewer.email }
     return self.connects.simulator_screen_request(w,stop,words,ask.method,ask.path,ask.body,ask.viewer.read_only(),name)
   }
-  let db = match sql_db::Db::attach(self.data+"/stillfail.db") {
-    Ok(db) => db
-    Err(_) => return said(503,"the station's screen store did not answer")
+  let live = match self.connects.agent_browser_screens() {
+    Ok(v) => v
+    Err(e) => return said(503,e)
   }
-  let sources = member_screen_sources(self.connects,db,ask.viewer)
-  db.close()
-  let sources = match sources { Ok(shown) => shown; Err(e) => return said(503,e) }
+  let sources = if live.length() > 0 {
+    let db = match sql_db::Db::attach_brief(self.data+"/stillfail.db", wait_ms=5000) {
+      Ok(db) => db
+      Err(_) => return said(503,"the station's screen store did not answer")
+    }
+    let projected = project_member_screens(self.connects,db,ask.viewer,live)
+    db.close()
+    match projected { Ok(shown) => shown; Err(e) => return said(503,e) }
+  } else {
+    match self.connects.login_browser_screens(ask.viewer.workspace) {
+      Ok(shown) => shown.to_array()
+      Err(e) => return said(503,e)
+    }
+  }
   if self.path == "/screens" && ask.method == "GET" {
     let drop_folder = host_connects::screen_drop_folder(host_connects::screen_home_dir(w))
     // (a device is not missing from the first list read after a cold start: its first look is waited for, a little)

@@ -10,8 +10,20 @@ import "sql_db"
 import "station_sys"
 
 extern "C" fn host_pid_rss(pid : Int) -> Int64
+extern "C" fn host_pid_win_start_and_mem(pid : Int, out_start_ms : Ptr) -> Int64
 // This process's threads on macOS and Windows; 0 on Linux, where /proc/self/status says them (lifecycle.c).
 extern "C" fn host_thread_count() -> Int
+
+// Reads Windows `(start_ms, bytes)` from a single process handle; returns `None` on failure or non-Windows.
+fn win_pid_start_and_bytes(pid : Int) -> Option[(Int64, Int64)] {
+  if pid <= 0 { return None }
+  let out = unsafe { ptr_alloc(8L) }
+  unsafe { ptr_write_i64(out, 0L, -1L) }
+  let bytes = unsafe { host_pid_win_start_and_mem(pid, out) }
+  let start_ms = unsafe { ptr_read_i64(out, 0L) }
+  unsafe { ptr_free(out) }
+  if bytes < 0L || start_ms < 0L { None } else { Some((start_ms, bytes)) }
+}
 
 fn trim_process_idle(w : World) -> Unit {
   // Pion's slab pages first: exiting threads hand theirs to a shared pool and only a trim gives them back.
@@ -46,19 +58,107 @@ fn self_memory_cadence_step(
   res
 }
 
-fn trim_exporter_idle(w : World, exporter : ExporterHandle) -> (Int64, Array[json::JsonValue]) {
+// Filters non-positive PIDs and deduplicates while preserving first-seen order.
+fn collect_helper_child_pids(pids : Array[Int]) -> Array[Int] {
+  let out : Array[Int] = []
+  for pid in pids {
+    if pid > 0 && !out.contains(pid) {
+      out.push(pid)
+    }
+  }
+  out
+}
+
+// Sums positive RSS bytes across deduplicated helper child PIDs and counts those with RSS > 0.
+fn sum_helper_child_rss(pids : Array[Int], read_rss : (Int) -> Int64) -> host_upkeep::ProgramsMemory {
+  let unique = collect_helper_child_pids(pids)
+  let mut bytes = 0L
+  let mut count = 0
+  for pid in unique {
+    let rss = read_rss(pid)
+    if rss > 0L {
+      bytes = bytes + rss
+      count = count + 1
+    }
+  }
+  host_upkeep::ProgramsMemory::{ bytes: bytes, count: count }
+}
+
+// Keeps only helper PIDs that stayed active with unchanged identity across the sampling window.
+fn stable_helper_child_pids(
+  exp_before : Int,
+  exp_after : Int,
+  mem_before : (Int, Int64),
+  mem_after : (Int, Int64),
+) -> Array[Int] {
+  let cand : Array[Int] = []
+  if exp_before > 0 && exp_after == exp_before {
+    cand.push(exp_before)
+  }
+  if mem_before.0 > 0 && mem_after.0 == mem_before.0 && mem_after.1 == mem_before.1 {
+    cand.push(mem_before.0)
+  }
+  collect_helper_child_pids(cand)
+}
+
+fn read_helper_child_rss_map(pids : Array[Int]) -> Map[Int, Int64] {
+  let out : Map[Int, Int64] = Map::new()
+  for pid in collect_helper_child_pids(pids) {
+    out.set(pid, unsafe { host_pid_rss(pid) })
+  }
+  out
+}
+
+// Resolves helper child memory across a sampling window using `programs_in` when `table` is available,
+// or per-PID RSS fallback over stable PIDs when `table` is `None`.
+fn resolve_helper_children(
+  table : Option[Array[host_upkeep::MemProcEntry]],
+  exp_before : Int,
+  exp_after : Int,
+  mem_before : (Int, Int64),
+  mem_after : (Int, Int64),
+  parent_pid : Int,
+  sampled_at_ms : Int64,
+  win_instance : Option[(Int) -> Option[(Int64, Int64)]],
+  read_rss : (Int) -> Int64,
+) -> host_upkeep::ProgramsMemory {
+  let stable_pids = stable_helper_child_pids(exp_before, exp_after, mem_before, mem_after)
+  match table {
+    Some(_) => host_upkeep::programs_in(
+      table,
+      stable_pids,
+      parent_pid=parent_pid,
+      sampled_at_ms=sampled_at_ms,
+      win_instance=win_instance,
+    )
+    None => sum_helper_child_rss(stable_pids, read_rss)
+  }
+}
+
+fn trim_exporter_idle(w : World, exporter : ExporterHandle, memory_snap~ : () -> (Int, Int64) = fn() -> (Int, Int64) { (0, 0L) }, stop~ : Option[host_runtime::CancelToken] = None) -> (Int64, Array[json::JsonValue]) {
   sql_db::release_all_memory()
   trim_process_idle(w)
-  if exporter.enabled.load() == 0 {
-    return (0L, [])
+  let exp_enabled = exporter.enabled.load() != 0
+  let exp_before = if exp_enabled { exporter.pid.load() } else { 0 }
+  let mem_before = memory_snap()
+  let rss_by_pid = read_helper_child_rss_map([exp_before, mem_before.0])
+  let exp_after = if exp_enabled { exporter.pid.load() } else { 0 }
+  let mem_after = memory_snap()
+  let programs : Array[json::JsonValue] = []
+  for pid in stable_helper_child_pids(exp_before, exp_after, mem_before, mem_after) {
+    if rss_by_pid.get(pid).unwrap_or(0L) > 0L {
+      programs.push(json::JsonValue::JInt(pid.to_int64()))
+    }
   }
-  let pid = exporter.pid.load()
-  let programs = if pid > 0 && (unsafe { host_pid_rss(pid) }) > 0L { [json::JsonValue::JInt(pid.to_int64())] } else { [] }
-  let released : Int64 = if pid > 0 {
-    let reply : Channel[Int] = Channel::new(1)
-    if exporter.cmds.send(ExporterCmd::Trim(reply)) {
-      match reply.recv_timeout(5000L) {
-        Ok(Some(n)) => n.to_int64()
+  let already_stopping = match stop {
+    Some(t) => host_runtime::cancelled(t)
+    None => false
+  }
+  let released : Int64 = if !already_stopping && exp_before > 0 && exp_after == exp_before {
+    let reply : host_runtime::WaitChan[Int] = host_runtime::WaitChan::new(1)
+    if exporter.cmds.try_send(ExporterCmd::Trim(reply)) is Ok(true) {
+      match reply.recv_until(stop.unwrap_or(host_runtime::CancelToken::new()), 5000L) {
+        Got(n) => n.to_int64()
         _ => 0L
       }
     } else {
@@ -118,18 +218,39 @@ fn sample_self_memory_once(
   control_fd : Int,
   governor : host_upkeep::SelfMemoryGovernor,
   updates : host_upkeep::UpdatesDoor,
+  memory_snap~ : () -> (Int, Int64) = fn() -> (Int, Int64) { (0, 0L) },
 ) -> (Int64, Int64, String) {
   let (host_rss, host_footprint) = host_memory_bytes(w)
-  let exp_pid = exporter.pid.load()
+  let exp_before = exporter.pid.load()
+  let mem_before = memory_snap()
+  let sampled_at_ms = clock_now_ms(w)
   let table = host_upkeep::read_process_table(w, token)
-  let child_pids : Array[Int] = if exp_pid > 0 { [exp_pid] } else { [] }
-  let children = match table {
-    Some(_) => host_upkeep::programs_in(table, child_pids)
-    None => {
-      let c = if exp_pid > 0 { unsafe { host_pid_rss(exp_pid) } } else { 0L }
-      host_upkeep::ProgramsMemory::{ bytes: c, count: if exp_pid > 0 && c > 0L { 1 } else { 0 } }
+  let mut exp_after = exporter.pid.load()
+  let mut mem_after = memory_snap()
+  let rss_by_pid : Map[Int, Int64] = Map::new()
+  if table.is_none() {
+    for pid in stable_helper_child_pids(exp_before, exp_after, mem_before, mem_after) {
+      rss_by_pid.set(pid, unsafe { host_pid_rss(pid) })
     }
+    exp_after = exporter.pid.load()
+    mem_after = memory_snap()
   }
+  let win_instance : Option[(Int) -> Option[(Int64, Int64)]] = if station_sys::os_name() == "win32" {
+    Some(win_pid_start_and_bytes)
+  } else {
+    None
+  }
+  let children = resolve_helper_children(
+    table,
+    exp_before,
+    exp_after,
+    mem_before,
+    mem_after,
+    unsafe { getpid() },
+    sampled_at_ms,
+    win_instance,
+    fn(pid : Int) -> Int64 { rss_by_pid.get(pid).unwrap_or(0L) },
+  )
   let launcher = host_upkeep::launcher_pid_in(table, station_sys::proc_ppid())
   let front_pid = if launcher.is_some() { host_upkeep::read_front_pid(data) } else { None }
   let front_bytes = host_upkeep::front_in(table, launcher, unsafe { getpid() }, front_pid)
@@ -149,11 +270,11 @@ fn sample_self_memory_once(
   let verdict = governor.sample(
     clock_now_ms(w),
     total,
-    host_upkeep::SelfMemUsage::{ rss: host_rss, footprint: host_footprint, heap_used: 0L, external: 0L, array_buffers: 0L },
+    host_upkeep::SelfMemUsage::{ rss: host_rss, footprint: host_footprint },
     children,
     front_bytes,
     level,
-    fn() -> Int { let (rel, _) = trim_exporter_idle(w, exporter); rel.to_int() },
+    fn() -> Int { let (rel, _) = trim_exporter_idle(w, exporter, memory_snap=memory_snap); rel.to_int() },
     evict_warm=Some(fn() -> Int { host_sessions::ask_evict_all_idle(sessions) }),
     restart_front=restart_front,
     handover_ask=fn() -> Option[Result[Unit, String]] {
@@ -232,6 +353,7 @@ fn run_self_memory_governor(
   app : String,
   updates : host_upkeep::UpdatesDoor,
   monitor : Option[HealthMonitor] = None,
+  memory_snap~ : () -> (Int, Int64) = fn() -> (Int, Int64) { (0, 0L) },
 ) -> Unit {
   let started = clock_now_ms(w)
   // (read once: the release this process runs stays what it is)
@@ -258,7 +380,7 @@ fn run_self_memory_governor(
     if host_runtime::cancelled(token) { break }
     let (_, _, level) = self_memory_cadence_step(
       fn() -> (Int64, Int64, String) {
-        sample_self_memory_once(w, data, token, exporter, pressure, sessions, control_fd, governor, updates)
+        sample_self_memory_once(w, data, token, exporter, pressure, sessions, control_fd, governor, updates, memory_snap=memory_snap)
       },
       fn() -> Unit { trim_process_idle(w) },
     )
@@ -274,12 +396,17 @@ fn register_memory(
   exporter : ExporterHandle,
   pressure : host_upkeep::MemoryWatch,
   run_dir : String,
+  memory_snap~ : () -> (Int, Int64) = fn() -> (Int, Int64) { (0, 0L) },
+  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Unit {
   routes.add("POST","/parts/ask/memory.sample",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
     host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
       let host_rss = host_rss_bytes(w)
-      let exp_pid = exporter.pid.load()
-      let child = if exp_pid > 0 { unsafe { host_pid_rss(exp_pid) } } else { 0L }
+      let exp_before = exporter.pid.load()
+      let mem_before = memory_snap()
+      let rss_by_pid = read_helper_child_rss_map([exp_before, mem_before.0])
+      let stable_pids = stable_helper_child_pids(exp_before, exporter.pid.load(), mem_before, memory_snap())
+      let child = sum_helper_child_rss(stable_pids, fn(pid : Int) -> Int64 { rss_by_pid.get(pid).unwrap_or(0L) }).bytes
       let whole = host_rss + child
       let level = pressure.pressure()
       let data = obj([json::field("wholeRssMb",json::JsonValue::JInt((whole+524288L)/1048576L)),json::field("mbChildrenRssMb",json::JsonValue::JInt((child+524288L)/1048576L)),json::field("pressure",json::JsonValue::JStr(level))])
@@ -288,7 +415,7 @@ fn register_memory(
   }))
   routes.add("POST","/parts/ask/memory.trimIdle",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
     host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
-      let (released, programs) = trim_exporter_idle(w, exporter)
+      let (released, programs) = trim_exporter_idle(w, exporter, memory_snap=memory_snap, stop=stop)
       host_http::Reply::{status:200,body:json::stringify(obj([json::field("readers",json::JsonValue::JInt(released)),json::field("programs",json::JsonValue::JArr(programs))]))}
     })
   }))
@@ -302,7 +429,7 @@ fn register_memory(
       if exporter.enabled.load() == 0 {
         return host_http::Reply::{status:503,body:json::stringify(obj([json::field("error",json::JsonValue::JStr("replica exporter unavailable"))]))}
       }
-      match ensure_exporter_running(exporter) {
+      match ensure_exporter_running(exporter, stop=stop) {
         Ok(pid) => host_http::Reply::{status:200,body:json::stringify(obj([json::field("ok",json::JsonValue::JBool(true)),json::field("pid",json::JsonValue::JInt(pid.to_int64()))]))}
         Err(e) => host_http::Reply::{status:500,body:json::stringify(obj([json::field("error",json::JsonValue::JStr(e))]))}
       }

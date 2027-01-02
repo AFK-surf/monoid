@@ -1,0 +1,396 @@
+// Regression tests for deferring heavy synchronous work off the first
+// `/events` stream-open turn while preserving convergence, live SSE updates,
+// same-account handover recovery, uncached job-card reads, snapshot-503 recovery,
+// cross-station and sandbox chatJobs reads, and single SQL row-query failure retries.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn eod_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("eod check failed: " + msg)
+  }
+}
+
+fn eod_watch_sub(core : ClientCore, out : Array[Int64]) -> Unit {
+  core.event_sink = Some(fn(ev : protocol::CoreEvent, _g : Option[protocol::WireOutGen]) -> Bool {
+    out.push(ev_sub_id(ev))
+    true
+  })
+}
+
+fn eod_count_id(out : Array[Int64], sub_id : Int64) -> Int {
+  let mut n = 0
+  for id in out {
+    if id == sub_id { n += 1 }
+  }
+  n
+}
+
+fn eod_seed_jobs(rt : effect::Runtime, sim_db : SimAccountDb, station : String, ids : Array[String]) -> Unit {
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  core.note_station_link(station, ConnectionState::Connected)
+  let items : Array[base_codec::Json] = []
+  for jid in ids {
+    items.push(base_codec::json_obj([
+      ("id", base_codec::json_str(jid)),
+      ("session", base_codec::json_str("s-" + jid)),
+      ("name", base_codec::json_str("Job " + jid)),
+      ("state", base_codec::json_str("running")),
+    ]))
+  }
+  eod_must(core.events.apply_jobs(base_codec::json_arr(items)) is sql::SqlResult::Ok(_), "seed jobs")
+  let _ = core.db.flush_soon()
+  core.stop()
+}
+
+test "events_open_defer: refresh_link_surface_subs queues lazy_when_idle topics" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  core.live = true
+  let station = ch_st("st1")
+  core.set_frame_driven(fn() -> Bool { true })
+  let _ = core.handle_request(protocol::CoreRequest::Subscribe(71L, protocol::Topic::{ name: "fleet", params: [] }, false, None, None, protocol::SubGen::none()))
+  let _ = core.handle_request(protocol::CoreRequest::Subscribe(72L, protocol::Topic::{ name: "profilesOverview", params: [] }, false, None, None, protocol::SubGen::none()))
+  let out : Array[Int64] = []
+  eod_watch_sub(core, out)
+  core.view_refresh.pending.clear()
+
+  core.note_station_link(station, ConnectionState::Connected)
+
+  eod_must(eod_count_id(out, 71L) == 0 && eod_count_id(out, 72L) == 0, "fleet and profilesOverview must not push synchronously on note_station_link")
+  let mut saw_fleet = false
+  let mut saw_po = false
+  for key in core.view_refresh.pending.keys() {
+    if key.contains("fleet") { saw_fleet = true }
+    if key.contains("profilesOverview") { saw_po = true }
+  }
+  eod_must(saw_fleet && saw_po, "both fleet and profilesOverview queued in view_refresh.pending")
+  let _ = rt.advance(VIEW_COALESCE_MS + 10)
+  let _ = rt.run_ready()
+  eod_must(core.view_refresh.pending.is_empty() && core.view_refresh.waits.is_empty(), "queued view_refresh drains after coalesce")
+  core.stop()
+}
+
+test "events_open_defer: jobs_stream_opened defers hydration, skips duplicate fleet push, keeps live SSE updates, and recovers after handover" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let station = ch_st("st1")
+  eod_seed_jobs(rt, sim_db, station, ["j-1", "j-2", "j-3"])
+
+  // 1) Frame-driven resume defers DB hydration and preserves live SSE job events arriving before the fiber runs.
+  let st2 = AgStation::new()
+  let core2 = ag_core(rt, sim_db, st2, "codex", false)
+  core2.live = true
+  core2.set_frame_driven(fn() -> Bool { true })
+  core2.note_station_link(station, ConnectionState::Connected)
+  let ev2 = core2.station_events(station).unwrap_or(core2.events)
+  eod_must(!ev2.has_authoritative_jobs(), "fresh core starts without authoritative jobs")
+
+  core2.jobs_stream_opened(station, true)
+  eod_must(!ev2.has_authoritative_jobs(), "jobs_stream_opened must defer hydration when frame_driven")
+
+  let live_job = base_codec::json_obj([
+    ("id", base_codec::json_str("j-live")),
+    ("session", base_codec::json_str("s-live")),
+    ("name", base_codec::json_str("Live Job")),
+    ("state", base_codec::json_str("running")),
+  ])
+  eod_must(ev2.apply_sse_batch([wire::Event::{ id: None, name: "job", data: base_codec::json_stringify(live_job) }]) is sql::SqlResult::Ok(_), "live SSE job")
+
+  let _ = rt.run_ready()
+  eod_must(ev2.has_authoritative_jobs(), "deferred jobs-hydrate completes on next turn")
+  let (jobs, auth) = core2.jobs_for_station(station)
+  let raw = base_codec::json_stringify(base_codec::json_arr(jobs))
+  eod_must(auth && jobs.length() == 4, "seeded and live SSE jobs present after hydration: " + raw)
+  eod_must(raw.contains("\"j-1\"") && raw.contains("\"j-live\""), "neither job clobbered: " + raw)
+
+  // 2) Restored jobs_link_moved queues fleet through view_refresh instead of pushing synchronously.
+  let _ = core2.handle_request(protocol::CoreRequest::Subscribe(81L, protocol::Topic::{ name: "fleet", params: [] }, false, None, None, protocol::SubGen::none()))
+  let out2 : Array[Int64] = []
+  eod_watch_sub(core2, out2)
+  core2.view_refresh.pending.clear()
+  core2.jobs_link_moved(station, restored=true)
+  eod_must(eod_count_id(out2, 81L) == 0, "restored fleet refresh must not push synchronously")
+  let mut saw_fleet = false
+  for key in core2.view_refresh.pending.keys() {
+    if key.contains("fleet") { saw_fleet = true }
+  }
+  eod_must(saw_fleet, "restored fleet refresh queued in view_refresh.pending")
+  core2.stop()
+
+  // 3) Same-account smooth handover (stream_epoch bump) preserves pending hydration and recovers all 3 jobs.
+  let sim_db3 = SimAccountDb::new(rt)
+  eod_seed_jobs(rt, sim_db3, station, ["j-1", "j-2", "j-3"])
+  let st3 = AgStation::new()
+  let core3 = ag_core(rt, sim_db3, st3, "codex", false)
+  core3.live = true
+  core3.set_frame_driven(fn() -> Bool { true })
+  core3.note_station_link(station, ConnectionState::Connected)
+  let ev3 = core3.station_events(station).unwrap_or(core3.events)
+  core3.jobs_stream_opened(station, true)
+  eod_must(!ev3.has_authoritative_jobs(), "deferred before handover epoch bump")
+  eod_must(core3.jobs_kept.resumed_jobs_read.get(station) == Some(false), "pending state must not claim resumed_jobs_read=true before hydration")
+  ev3.stream_epoch += 1L
+  let _ = rt.run_ready()
+  let _ = rt.advance(10000)
+  let _ = core3.handle_request(protocol::CoreRequest::Subscribe(83L, protocol::Topic::{ name: "longJobs", params: [("every", base_codec::json_bool(true))] }, false, None, None, protocol::SubGen::none()))
+  let _ = rt.run_ready()
+  let (h_jobs, h_auth) = core3.jobs_for_station(station)
+  eod_must(h_auth && ev3.has_authoritative_jobs() && h_jobs.length() == 3, "longJobs after smooth handover must hydrate all 3 jobs without losing list: auth=" + h_auth.to_string() + " len=" + h_jobs.length().to_string())
+  eod_must(st3.count("GET", "/jobs?chats=0") == 0, "handover recovery must not trigger redundant GET /jobs?chats=0")
+  core3.stop()
+}
+
+test "events_open_defer: uncached job card in gap and snapshot 503 keep cached jobs intact" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let station = ch_st("st1")
+  eod_seed_jobs(rt, sim_db, station, ["j-1", "j-2", "j-3"])
+
+  // 1) Subscribing an uncached job card during the deferred gap hydrates synchronously and sends GET /jobs/unknown (not GET /jobs?chats=0).
+  let st1 = AgStation::new()
+  let core1 = ag_core(rt, sim_db, st1, "codex", false)
+  core1.live = true
+  core1.set_frame_driven(fn() -> Bool { true })
+  core1.note_station_link(station, ConnectionState::Connected)
+  let ev1 = core1.station_events(station).unwrap_or(core1.events)
+  core1.jobs_stream_opened(station, true)
+  eod_must(!ev1.has_authoritative_jobs(), "hydration deferred before card subscribe")
+  let _ = core1.handle_request(protocol::CoreRequest::Subscribe(91L, protocol::Topic::{ name: "job", params: [("station", base_codec::json_str(station)), ("id", base_codec::json_str("unknown"))] }, false, None, None, protocol::SubGen::none()))
+  let _ = rt.run_ready()
+  eod_must(ev1.has_authoritative_jobs(), "subscribing uncached job card hydrates pending resumed jobs")
+  let (j1, a1) = core1.jobs_for_station(station)
+  eod_must(a1 && j1.length() == 3, "all 3 cached jobs preserved after uncached card subscribe: len=" + j1.length().to_string())
+  eod_must(st1.count("GET", "/jobs?chats=0") == 0, "uncached job card in gap must not fire full GET /jobs?chats=0")
+  eod_must(st1.count("GET", "/jobs/unknown") == 1, "uncached job card in gap must fire GET /jobs/unknown once: got " + st1.count("GET", "/jobs/unknown").to_string())
+  core1.stop()
+
+  // 2) Inflight snapshot failing with 503 leaves pending hydration recoverable on subsequent longJobs read.
+  let st2 = AgStation::new()
+  let core2 = ag_core(rt, sim_db, st2, "codex", false)
+  core2.live = true
+  core2.set_frame_driven(fn() -> Bool { true })
+  core2.note_station_link(station, ConnectionState::Connected)
+  let ev2 = core2.station_events(station).unwrap_or(core2.events)
+  let (gen, _) = ev2.begin_jobs_snapshot()
+  core2.jobs_stream_opened(station, true)
+  eod_must(!ev2.has_authoritative_jobs() && core2.jobs_kept.resumed_jobs_read.get(station) == Some(false), "inflight snapshot keeps resumed hydration pending")
+  ev2.end_jobs_snapshot(gen)
+  let _ = rt.advance(10000)
+  let _ = core2.handle_request(protocol::CoreRequest::Subscribe(92L, protocol::Topic::{ name: "longJobs", params: [("every", base_codec::json_bool(true))] }, false, None, None, protocol::SubGen::none()))
+  let _ = rt.run_ready()
+  let (j2, a2) = core2.jobs_for_station(station)
+  eod_must(a2 && ev2.has_authoritative_jobs() && j2.length() == 3, "longJobs recovers all 3 jobs after failed inflight snapshot: auth=" + a2.to_string() + " len=" + j2.length().to_string())
+  core2.stop()
+}
+
+test "events_open_defer: history_stream_resumed defers priority read and first batch when frame_driven" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = dk_open(rt, sh, FileStation::new())
+  ht_seed(core, 70)
+  let expected = store::history_threads_behind(core.db, DL_ST, PRIORITY_THREADS)
+  core.set_frame_driven(fn() -> Bool { true })
+  core.history_link(DL_ST).queued = 1
+  sh.ran.clear()
+
+  core.history_stream_resumed(DL_ST)
+  eod_must(core.history.entry_spans.length() == 0, "first history tally batch must be deferred when frame_driven")
+  eod_must(sh.ran.length() == 0, "history_priority_threads SQL must be deferred when frame_driven: " + sh.ran.join(","))
+
+  let _ = rt.run_ready()
+  ht_check(core, expected)
+  core.stop()
+}
+
+fn eod_reset_jobs_mem(ev : StationEvents) -> Unit {
+  ev.authoritative_jobs_loaded = false
+  ev.authoritative_jobs_by_id.clear()
+  ev.authoritative_jobs_order.clear()
+  ev.jobs.clear()
+  ev.job_order.clear()
+}
+
+fn eod_sub_chat_jobs(core : ClientCore, id : Int64, station : String, summary : Bool) -> String {
+  let msg = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"chatJobs\",\"station\":\"" + station + "\",\"thread\":7,\"summary\":" + summary.to_string() + "}}"
+  b6e3_mk_wire(core, msg)
+}
+
+test "events_open_defer: cross-station and sandbox chatJobs hydrate on first read and push existing subs" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "eod-remote-chat-jobs")
+  let here = core.station
+  let there = CF_WS + "/cedar"
+  core.register_station_transport(there, SimStation::new(rt).transport(), workspace=CF_WS)
+  let remote = match core.station_events(there) { Some(e) => e; None => panic("missing cedar events") }
+  let roster = "{\"id\":\"ws-find\",\"name\":\"Jobs\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"maple\",\"name\":\"Maple\"},{\"id\":\"cedar\",\"name\":\"Cedar\"}]}"
+  let _ = store::upsert_workspace(core.db, CF_WS, roster, confirmed=Some(1000L))
+  split_chat(core.db, here, ["chat:a"])
+  core.live = true
+  core.set_frame_driven(fn() -> Bool { true })
+  core.note_station_link(here, ConnectionState::Connected)
+  core.note_station_link(there, ConnectionState::Connected)
+  let _ = core.events.apply_jobs(base_codec::json_arr([]))
+  let _ = remote.apply_jobs(base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("remote_b")),
+    ("state", base_codec::json_str("running")),
+    ("session", base_codec::json_str("remote:ws-find:maple:chat:a")),
+    ("name", base_codec::json_str("build")),
+  ])]))
+  let _ = core.db.flush_soon()
+  core.db.invalidate_caches()
+
+  // 1) Cross-station remote job: resumed & deferred on cedar, first chatJobs (full + summary) read must include it.
+  eod_reset_jobs_mem(remote)
+  core.jobs_stream_opened(there, true)
+  eod_must(!remote.has_authoritative_jobs(), "cedar hydration deferred before chatJobs read")
+  let full1 = eod_sub_chat_jobs(core, 101L, here, false)
+  let sum1 = eod_sub_chat_jobs(core, 102L, here, true)
+  eod_must(full1.contains("\"remote_b\""), "cross-station full chatJobs first answer must include remote_b: " + full1)
+  eod_must(sum1.contains("\"hasJobs\":true") && sum1.contains("\"backgroundCount\":1"), "cross-station summary first answer must count 1: " + sum1)
+  let _ = rt.run_ready()
+  let _ = core.handle_request(protocol::CoreRequest::Unsubscribe(101L, false, false))
+  let _ = core.handle_request(protocol::CoreRequest::Unsubscribe(102L, false, false))
+
+  // 2) Pre-existing chatJobs subs subscribed during snapshot-503 gap must receive follow-up push on same sub IDs
+  //    when longJobs triggers hydration ahead of any stream-open fiber.
+  eod_reset_jobs_mem(remote)
+  let (gen, _) = remote.begin_jobs_snapshot()
+  core.jobs_stream_opened(there, true)
+  let pre_full = eod_sub_chat_jobs(core, 105L, here, false)
+  let pre_sum = eod_sub_chat_jobs(core, 106L, here, true)
+  eod_must(!pre_full.contains("\"remote_b\"") && pre_sum.contains("\"hasJobs\":false"), "gap before 503 end starts empty")
+  remote.end_jobs_snapshot(gen)
+  let _ = rt.advance(10000)
+  let _ = core.drain_pending_wire_events()
+  core.event_sink = None
+  let _ = core.handle_request(protocol::CoreRequest::Subscribe(107L, protocol::Topic::{ name: "longJobs", params: [("every", base_codec::json_bool(true))] }, false, None, None, protocol::SubGen::none()))
+  let _ = rt.run_ready()
+  let mut got_105 = false
+  let mut got_106 = false
+  let mut seen_dbg = ""
+  for ev in core.drain_pending_wire_events() {
+    seen_dbg = seen_dbg + "[wire:" + ev.0 + "] "
+    if ev.0.contains("\"id\":105,") && ev.0.contains("\"remote_b\"") { got_105 = true }
+    if ev.0.contains("\"id\":106,") && ev.0.contains("\"hasJobs\":true") && ev.0.contains("\"backgroundCount\":1") { got_106 = true }
+  }
+  eod_must(got_105 && got_106, "pre-existing chatJobs subs 105/106 must receive follow-up push on same IDs; got=" + seen_dbg)
+  let _ = core.handle_request(protocol::CoreRequest::Unsubscribe(105L, false, false))
+  let _ = core.handle_request(protocol::CoreRequest::Unsubscribe(106L, false, false))
+  let _ = core.handle_request(protocol::CoreRequest::Unsubscribe(107L, false, false))
+
+  // 3) Same-station sandbox job: resumed & deferred on maple, first chatJobs (full + summary) read must include it.
+  let _ = remote.apply_jobs(base_codec::json_arr([]))
+  let _ = core.events.apply_jobs(base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("sandbox_a")),
+    ("state", base_codec::json_str("running")),
+    ("session", base_codec::json_str("remote:ws-find:sandbox:colab-l4:chat:a")),
+    ("name", base_codec::json_str("sandbox build")),
+  ])]))
+  let _ = core.db.flush_soon()
+  core.db.invalidate_caches()
+  eod_reset_jobs_mem(core.events)
+  core.jobs_stream_opened(here, true)
+  eod_must(!core.events.has_authoritative_jobs(), "maple hydration deferred before sandbox chatJobs read")
+  let full_sb = eod_sub_chat_jobs(core, 108L, here, false)
+  let sum_sb = eod_sub_chat_jobs(core, 109L, here, true)
+  eod_must(full_sb.contains("\"sandbox_a\""), "same-station sandbox full chatJobs first answer must include sandbox_a: " + full_sb)
+  eod_must(sum_sb.contains("\"hasJobs\":true") && sum_sb.contains("\"backgroundCount\":1"), "same-station sandbox summary first answer must count 1: " + sum_sb)
+  let _ = rt.run_ready()
+  core.stop()
+  sh.dispose()
+}
+
+test "events_open_defer: single job row query failure keeps pending state and retries" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let station = ch_st("st1")
+  eod_seed_jobs(rt, sim_db, station, ["j-1", "j-2", "j-3"])
+
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  core.live = true
+  core.set_frame_driven(fn() -> Bool { true })
+  core.note_station_link(station, ConnectionState::Connected)
+  let ev = core.station_events(station).unwrap_or(core.events)
+
+  sim_db.fail_sql_contains = "SELECT id, session, chat, json FROM job WHERE station = ? AND open = 1"
+  core.jobs_stream_opened(station, true)
+  let _ = rt.run_ready()
+  eod_must(!ev.has_authoritative_jobs(), "failed job row query must not set authoritative_jobs_loaded")
+  eod_must(core.jobs_kept.resumed_jobs_read.get(station) == Some(false), "failed job row query must keep resumed_jobs_read pending (Some(false))")
+
+  sim_db.fail_sql_contains = ""
+  let _ = core.handle_request(protocol::CoreRequest::Subscribe(111L, protocol::Topic::{ name: "longJobs", params: [("every", base_codec::json_bool(true))] }, false, None, None, protocol::SubGen::none()))
+  let _ = rt.run_ready()
+  let (jobs, auth) = core.jobs_for_station(station)
+  eod_must(auth && ev.has_authoritative_jobs() && core.jobs_kept.resumed_jobs_read.get(station) == Some(true), "retry after row query recovery must mark hydrated")
+  eod_must(jobs.length() == 3, "retry after row query recovery must load all 3 jobs: len=" + jobs.length().to_string())
+  core.stop()
+}
+
+test "events_open_defer: smooth handover keeps deferred jobs-hydrate and updates existing chatJobs" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "eod-handover-no-read")
+  let here = core.station
+  let there = CF_WS + "/cedar"
+  core.register_station_transport(there, SimStation::new(rt).transport(), workspace=CF_WS)
+  let remote = match core.station_events(there) { Some(e) => e; None => panic("missing cedar events") }
+  let roster = "{\"id\":\"ws-find\",\"name\":\"Jobs\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"maple\",\"name\":\"Maple\"},{\"id\":\"cedar\",\"name\":\"Cedar\"}]}"
+  let _ = store::upsert_workspace(core.db, CF_WS, roster, confirmed=Some(1000L))
+  split_chat(core.db, here, ["chat:a"])
+  core.live = true
+  core.set_frame_driven(fn() -> Bool { true })
+  core.note_station_link(here, ConnectionState::Connected)
+  core.note_station_link(there, ConnectionState::Connected)
+  let _ = core.events.apply_jobs(base_codec::json_arr([]))
+  let _ = remote.apply_jobs(base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("remote_h")),
+    ("state", base_codec::json_str("running")),
+    ("session", base_codec::json_str("remote:ws-find:maple:chat:a")),
+    ("name", base_codec::json_str("handover build")),
+  ])]))
+  let _ = core.db.flush_soon()
+  core.db.invalidate_caches()
+  eod_reset_jobs_mem(remote)
+
+  // Pre-subscribe full and summary chatJobs while cedar is offline (no in-flight snapshot competing with resume).
+  core.note_station_link(there, ConnectionState::Disconnected("offline"))
+  let init_full = eod_sub_chat_jobs(core, 221L, here, false)
+  let init_sum = eod_sub_chat_jobs(core, 222L, here, true)
+  eod_must(!init_full.contains("\"remote_h\"") && init_sum.contains("\"hasJobs\":false"), "starts empty before resume")
+  let _ = rt.run_ready()
+  let _ = core.drain_pending_wire_events()
+  core.event_sink = None
+
+  // Reconnect and resume: deferred jobs-hydrate is scheduled, then smooth handover bumps stream_epoch without resetting jobs_reset_gen.
+  core.note_station_link(there, ConnectionState::Connected)
+  core.jobs_stream_opened(there, true)
+  eod_must(!remote.has_authoritative_jobs() && core.jobs_kept.resumed_jobs_read.get(there) == Some(false), "deferred before handover")
+  remote.stream_epoch += 1L
+  let _ = rt.advance(10000)
+  let _ = rt.run_ready()
+
+  // Without any second task query, original chatJobs subs must already be updated and hydrated.
+  eod_must(remote.has_authoritative_jobs() && core.jobs_kept.resumed_jobs_read.get(there) == Some(true), "smooth handover must not cancel deferred jobs-hydrate")
+  let mut got_221 = false
+  let mut got_222 = false
+  for ev in core.drain_pending_wire_events() {
+    if ev.0.contains("\"id\":221,") && ev.0.contains("\"remote_h\"") { got_221 = true }
+    if ev.0.contains("\"id\":222,") && ev.0.contains("\"hasJobs\":true") && ev.0.contains("\"backgroundCount\":1") { got_222 = true }
+  }
+  eod_must(got_221 && got_222, "original chatJobs subs 221/222 must receive update after smooth handover without new query")
+  core.stop()
+  sh.dispose()
+}

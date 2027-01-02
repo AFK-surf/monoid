@@ -4,6 +4,7 @@ import "sfapp"
 import "sfbase"
 import "sf"
 import "sfpages"
+import "sffixture"
 import "signals"
 import "ui"
 import "view"
@@ -12,11 +13,15 @@ import "view"
 // it: a workspace with a station up, a Hub its viewer may add to, and no connect but the ones said here. `-entry`: 连接
 // with none yet, the way in. The rest, the onboarding open over Home at a step: `-a` its name and Slack, `-again` the same
 // with one there already, `-bots` with two there and no shared app to be had, `-waiting` for Slack's page, `-connected` as
-// its connector comes (300 ms in, ticked till 1000 ms), `-b` its channels and the one it reports in, `-many` with more let in
-// there than a line holds, `-more` where there are more channels to be read, `-none` where there is none to pick, `-off`
-// reporting in one there is, its patrol off (`-turned` as that is turned off, 300 ms in). Then the page it comes out on,
-// its connector's: `-report` its first post there, `-report-pending` that still on its way, `-report-untaken` never taken by
-// its station, `-report-direct` reporting to one person, `-report-off` its patrol off.
+// its connector comes (300 ms in, ticked till 1000 ms), `-b` the channels it listens in, `-many` with eight selected,
+// `-more` where there are more channels to be read, `-none` where there is none to pick, `-off` with patrol off
+// (`-turned` as that is turned off, 300 ms in). Joined from there (a press of the button, a drive's), it goes on as the Hub
+// takes it: where the brief goes is picked in Slack, its channels are read, the brief comes. Opened at its debrief:
+// `-debrief` its report with what it asks, `-debrief-old` of one that wrote none (its post, and what it looked at),
+// `-debrief-answered` with nothing asked, `-debrief-empty` with nothing found,
+// `-debrief-direct` to one person, `-debrief-choosing`, `-debrief-pending`, `-debrief-reading`, `-debrief-silent`,
+// `-debrief-untaken`, `-debrief-away` its station away, `-debrief-arrival` the brief coming 500 ms in. And its connector's page
+// in settings: `-report`, `-report-choosing`, `-report-direct`, `-report-off` its patrol off.
 
 /// A Slack connector the Hub runs, as 连接 lists it.
 fn team_onboarding_film_row(id : String, name : String, state : String) -> codec::Json {
@@ -58,15 +63,16 @@ fn team_onboarding_film_connect(stage : String) -> codec::Json {
   let num = fn(n : Double) { codec::Json::Number(n, Option::None) }
   let direct = stage == "report-direct"
   let pending = stage == "report-pending"
-  let taken = !pending && stage != "report-untaken"
+  let choosing = stage == "report-choosing"
+  let taken = !choosing && !pending && stage != "report-untaken"
   let called = stage == "report-off"
   let chat = fn(key : String, title : String, state : String, tone : String, ago : String) {
     let waits = tone == "amber"
     settings::obj([
       ("station", settings::str("ws1/st1")),
       ("key", settings::str(key)),
-      ("title", settings::str(title)),
-      ("titleText", settings::str(title)),
+      ("title", if key == "s-c1" { codec::Json::Null } else { settings::str(title) }),
+      ("titleText", settings::str(if key == "s-c1" { "Read recent messages in the selected channels and prepare a brief." } else { title })),
       ("statusText", settings::str(state)),
       ("statusLead", if waits { settings::str("wait") } else { codec::Json::Null }),
       ("statusRest", if waits { settings::str(state) } else { codec::Json::Null }),
@@ -93,9 +99,10 @@ fn team_onboarding_film_connect(stage : String) -> codec::Json {
     ("sessions", codec::Json::Array(if taken { chats } else { [] })),
     ("onboarding", settings::obj([
       ("reportId", settings::str("onb-1")),
-      ("status", settings::str(if taken { "delivered" } else if pending { "pending" } else { "retryable" })),
-      ("triggeredAt", num(0.0)),
-      ("mode", settings::str(if direct { "dm" } else { "public_channel" })),
+      ("brief", report_film_brief(stage)),
+      ("status", settings::str(if choosing { "choosing" } else if taken { "delivered" } else if pending { "pending" } else { "retryable" })),
+      ("triggeredAt", num(if stage == "report-silent" { 1.0 } else { 0.0 })),
+      ("mode", settings::str(if choosing { "ask_dm" } else if direct { "dm" } else { "public_channel" })),
       ("reportChannelId", settings::str(if direct { "D01" } else { "C10" })),
       ("reportChannelName", settings::str(if direct { "" } else { "amu" })),
       ("reportThreadTs", settings::str(if taken { "1798740005.123456" } else { "" })),
@@ -159,15 +166,50 @@ fn team_onboarding_film_pick(kept : Option[codec::Json]) -> Option[codec::Json] 
 /// The app of `src` in `root` as `fix` says.
 fn team_onboarding_film(root : view::View, src : sfbase::Source, fix : String) -> Unit {
   let stage = fix.slice("team-onboarding-".length(), fix.length())
-  let page = stage.starts_with("report")
-  let there = signals::signal(page || !["entry", "a", "waiting", "connected"].contains(stage))
+  // (what its record says: at its debrief, the same as in settings)
+  let debrief = stage.starts_with("debrief")
+  let work = signals::signal(if stage == "debrief-arrival" { "report-reading" } else if debrief { "report" + stage.slice("debrief".length(), stage.length()) } else if stage.starts_with("report") { stage } else { "" })
+  let page = debrief || stage.starts_with("report")
+  let invite = signals::signal(stage.starts_with("invite"))
+  let there = signals::signal(page || (!invite.untracked() && !["entry", "a", "waiting", "connected"].contains(stage)))
   let rows = [team_onboarding_film_row("hub-slack-1", "Amu", if stage == "bots" { "" } else { "st-1" })]
   if stage == "bots" { rows.push(team_onboarding_film_row("hub-slack-2", "Release helper", "")) }
   let film_src = sfbase::Source::{
     ..src,
+    now: if stage == "debrief-silent" { fn() { 601000.0 } } else { src.now },
+    call: fn(name, params, done) {
+      if name == "connect.hubAdmin" && settings::text(Some(params), "action") == "joinChannels" {
+        let goes = fn(after : Double, to : String) { ui::after(root, after, fn() { work.set(to) }, later=true) |> ignore }
+        ui::after(root, 700.0, fn() {
+          work.set("report-choosing")
+          done(Ok(settings::obj([("onboardingTriggered", codec::Json::True), ("status", settings::str("choosing")), ("dmChannelId", settings::str("D01"))])))
+        }, later=true) |> ignore
+        for i in 0..<report_film_looks.length() { goes(3200.0 + 380.0 * i.to_double(), "report-reading-" + (i + 1).to_string()) }
+        goes(3800.0 + 380.0 * report_film_looks.length().to_double(), "report")
+        return
+      }
+      if name != "workspace.redeem" { return (src.call)(name, params, done) }
+      ui::after(root, 450.0, fn() {
+        if stage == "invite-error" {
+          done(Err(settings::obj([("code", settings::str("invite_code_used"))])))
+        } else {
+          invite.set(false)
+          done(Ok(codec::Json::Null))
+        }
+      }, later=true) |> ignore
+    },
     topic_read: fn(name, params) {
       let got = src.topic(name, params).get().snapshot()
-      if page && name == "connect" { return sfbase::Topic::{ ..got, value: Some(team_onboarding_film_connect(stage)), error: None } }
+      if name == "workspaces" && invite.get() {
+        return sfbase::Topic::{ ..got, value: Some(sffixture::invite_workspaces(if stage == "invite-member" { "member" } else { "owner" })), error: None }
+      }
+      // (set to work from this device, as who reads it did)
+      if debrief && name == "prefs" && got.value is Some(codec::Json::Object(o)) {
+        let prefs = o.copy()
+        prefs.set("teamOnboarding", settings::obj([("ws1", settings::str("done:hub-slack-1"))]))
+        return sfbase::Topic::{ ..got, value: Some(codec::Json::Object(prefs)) }
+      }
+      if name == "connect" && work.get() != "" { return sfbase::Topic::{ ..got, value: Some(team_onboarding_film_connect(work.get())), error: None } }
       if page && name == "pick" { return sfbase::Topic::{ ..got, value: team_onboarding_film_pick(got.value) } }
       if name != "connects" { return got }
       sfbase::Topic::{
@@ -183,6 +225,9 @@ fn team_onboarding_film(root : view::View, src : sfbase::Source, fix : String) -
   }
   if stage == "entry" {
     sfbase::app.nav.replace(.Place("connects"))
+  } else if debrief {
+    if stage == "debrief-arrival" { ui::after(root, 500.0, fn() { work.set("report") }, later=true) |> ignore }
+    sfbase::app.nav.push(sfbase::onboarding_page)
   } else if page {
     sfbase::app.nav.push(.Setting(settings::Route::Connect("hub", "hub-slack-1")))
   } else {
@@ -192,4 +237,164 @@ fn team_onboarding_film(root : view::View, src : sfbase::Source, fix : String) -
     if stage == "turned" { ui::after(root, 300.0, fn() { sfpages::team_onboarding_preview_patrol("ws1", false) }, later=true) |> ignore }
   }
   (sfapp::app_tree(film_src))(root)
+}
+
+/// What the main session said in the reporting thread, including its Markdown tree.
+fn report_film_brief(stage : String) -> codec::Json {
+  let said = team_onboarding_film_said
+  let str = settings::str
+  if stage.starts_with("report-reading") {
+    // (`-reading`: well on its way, `-reading-3` after three looks)
+    let mut upto = report_film_looks.length() - 3
+    for i in 1..<(report_film_looks.length() + 1) { if stage == "report-reading-" + i.to_string() { upto = i } }
+    return settings::obj([("state", str("none")), ("trail", report_film_trail(upto))])
+  }
+  if ["report-silent", "report-choosing", "report-pending", "report-untaken"].contains(stage) { return settings::obj([("state", str("none"))]) }
+  if stage == "report-away" { return settings::obj([("state", str("away"))]) }
+  let empty = stage == "report-empty"
+  let lead = if empty { said("看了三个频道，大家都接上了，暂时没有需要你跟进的事。", "I checked all three channels. Everything has an owner.", "3 チャンネルを確認しました。対応が必要なことはありません。") } else { said("翻了三个频道，最急的是把客服的回复改成新口径。", "I checked three channels. The support reply needs updating first.", "3 チャンネルを確認しました。まずサポートの返信を更新しましょう。") }
+  let el = fn(tag : String, children : Array[codec::Json]) { codec::Json::Array([str(tag), codec::Json::Array(children)]) }
+  let blocks = [el("p", [str(lead)])]
+  let rows : Array[codec::Json] = []
+  let fields = [("state", str("ready")), ("time", str(said("今天 13:10", "today at 13:10", "今日 13:10"))), ("ts", str("1798740121.000123"))]
+  if !empty {
+    let row = fn(task : String, status : String, where : String) {
+      let link = codec::Json::Array([str("a"), codec::Json::Array([str(where)]), settings::obj([("href", str("https://acme.slack.com/archives/C01/p1798740005123456"))])])
+      rows.push(el("tr", [el("td", [str(task)]), el("td", [str(status)]), el("td", [if rows.length() == 0 { str(where) } else { link }])]))
+    }
+    row(said("事项", "Topic", "項目"), said("当前进展或卡点", "Progress or blocker", "進捗"), said("原帖", "Source", "投稿"))
+    row(said("客服回复", "Support", "返信"), said("新规定了，草稿还没改", "New policy, old draft", "下書きが古い"), "#support")
+    row(said("版本发布", "Release", "リリース"), said("测试已过，等确认时间", "Tests passed, date pending", "日付待ち"), "#eng-release")
+    row(said("首页改版", "Home", "ホーム"), said("设计稿已发，周五评审", "Review on Friday", "金曜に確認"), "#product")
+    blocks.push(el("table", rows))
+    fields.push(("canvasUrl", str("https://acme.slack.com/docs/T1/F1")))
+    if stage != "report-answered" { fields.push(("asks", settings::obj([("title", str(said("先帮你推进哪件事？", "What should I take on first?", "最初に何を進めますか？")))]))) }
+  }
+  fields.push(("text", str(lead)))
+  fields.push(("md", codec::Json::Array(blocks)))
+  if stage == "report-old" {
+    let item = fn(words : String) { el("li", [str(words)]) }
+    let canvas = [
+      el("p", [str(said("每个频道只记了有人等着的事，已有人回复的不再重复。", "Only what someone waits for is listed, channel by channel.", "返事待ちのものだけをチャンネルごとにまとめました。"))]),
+      el("list", [
+        item(said("客服：三条试用期咨询仍按旧规定回复，新说明已经写好草稿。", "Support: three trial questions got the old answer. A new draft is ready.", "サポート：試用期間の質問 3 件が旧案内のまま。新しい下書きあり。")),
+        item(said("发布：回归测试 11:40 通过，只等定下发布时间。", "Release: the tests passed at 11:40. Only the date is open.", "リリース：テストは 11:40 に完了。日時のみ未定。")),
+        item(said("首页：设计稿已发，周五下午评审，暂不需要跟进。", "Home page: the draft is out, and the review is on Friday afternoon.", "ホーム：デザイン案は共有済み。金曜午後に確認。")),
+      ]),
+    ]
+    let trail = match report_film_trail(report_film_looks.length()) {
+      codec::Json::Object(of) => {
+        let all : Array[(String, codec::Json)] = [("canvas", codec::Json::Array(canvas)), ("canvasText", str("Canvas"))]
+        for k in of.keys() { all.push((k, of.get(k).unwrap_or(codec::Json::Null))) }
+        settings::obj(all)
+      }
+      other => other
+    }
+    fields.push(("trail", trail))
+  } else if !empty {
+    fields.push(("report", report_film_report()))
+  }
+  settings::obj(fields)
+}
+
+/// What it looks at of its channels, a look at a time.
+let report_film_looks : Array[(String, String)] = [
+  ("history", "product"), ("thread", "product"), ("thread", "product"), ("thread", "product"), ("pins", "product"), ("doc", "product"), ("doc", "product"),
+  ("history", "eng-release"), ("thread", "eng-release"), ("thread", "eng-release"), ("history", "support"), ("thread", "support"), ("thread", "support"), ("thread", "support"),
+  ("pins", "support"), ("doc", "support"), ("canvas", ""),
+]
+
+/// The first `upto` of them as the core says them.
+fn report_film_trail(upto : Int) -> codec::Json {
+  let num = fn(n : Int) { codec::Json::Number(n.to_double(), Option::None) }
+  let (ids, names) = (["C01", "C02", "C03"], ["product", "eng-release", "support"])
+  let (seen, threads, pins) = ([false, false, false], [0, 0, 0], [false, false, false])
+  let steps : Array[(String, String, Int)] = []
+  let mut docs = 0
+  for i in 0..<upto {
+    let (kind, name) = report_film_looks[i]
+    for c in 0..<3 {
+      if names[c] != name { continue }
+      seen[c] = true
+      if kind == "thread" { threads[c] += 1 }
+      if kind == "pins" { pins[c] = true }
+    }
+    if kind == "doc" { docs += 1 }
+    let of = if kind == "doc" { "" } else { name }
+    if steps.length() > 0 && steps[steps.length() - 1].0 == kind && steps[steps.length() - 1].1 == of {
+      steps[steps.length() - 1] = (kind, of, steps[steps.length() - 1].2 + 1)
+    } else {
+      steps.push((kind, of, 1))
+    }
+  }
+  let (looks, said) : (Array[codec::Json], Array[codec::Json]) = ([], [])
+  for x in steps { said.push(settings::obj([("kind", settings::str(x.0)), ("name", settings::str(x.1)), ("count", num(x.2))])) }
+  for c in 0..<3 {
+    if seen[c] { looks.push(settings::obj([("id", settings::str(ids[c])), ("name", settings::str(names[c])), ("threads", num(threads[c])), ("pins", if pins[c] { codec::Json::True } else { codec::Json::False })])) }
+  }
+  settings::obj([
+    ("channels", codec::Json::Array(looks)),
+    ("steps", codec::Json::Array(said)),
+    ("docs", num(docs)),
+  ])
+}
+
+/// The report it writes of them.
+fn report_film_report() -> codec::Json {
+  let said = team_onboarding_film_said
+  let str = settings::str
+  let num = fn(n : Int) { codec::Json::Number(n.to_double(), Option::None) }
+  let list = fn(of : Array[codec::Json]) { codec::Json::Array(of) }
+  let post = fn(channel : String) { "https://acme.slack.com/archives/" + channel + "/p1798740005123456" }
+  let source = fn(kind : String, label : String, detail : String, note : String, url : String) {
+    settings::obj([("kind", str(kind)), ("label", str(label)), ("detail", str(detail)), ("note", str(note)), ("url", str(url))])
+  }
+  let decision = fn(title : String, badge : String, why : String, action : String, cites : Array[(String, String)]) {
+    let of : Array[codec::Json] = []
+    for c in cites { of.push(settings::obj([("label", str(c.0)), ("url", str(c.1))])) }
+    settings::obj([("title", str(title)), ("badge", str(badge)), ("why", str(why)), ("action", str(action)), ("citations", list(of))])
+  }
+  let pulse = fn(label : String, detail : String) { settings::obj([("label", str(label)), ("detail", str(detail))]) }
+  let pinned = said("#product 置顶文档", "Pinned in #product", "#product のピン留め")
+  settings::obj([
+    ("headline", str(said("读完 3 个核心频道与 4 份置顶文档，最急的是先把客服试用期回复改成 14 天新口径。", "I read three channels and four pinned documents. The support reply on trials has to say 14 days first.", "3 チャンネルとピン留め文書 4 件を読みました。まずサポートの回答を 14 日の新ルールに直すのが急ぎです。"))),
+    ("stats", settings::obj([("channels", num(3)), ("messages", num(142)), ("threads", num(19)), ("docs", num(4))])),
+    ("sources", list([
+      source("channel", "#product", said("54 条消息 · 7 个活跃讨论 · 2 份置顶方案", "54 messages · 7 active threads · 2 pinned plans", "54 件のメッセージ · 7 件のスレッド · 2 件のピン留め"), said("周三定稿将免费试用期改为 14 天，首页改版定于周五下午评审", "The trial became 14 days on Wednesday. The home page review is on Friday afternoon.", "水曜に試用期間が 14 日に決定。ホーム改版は金曜午後に確認"), post("C01")),
+      source("channel", "#support", said("52 条消息 · 8 个活跃讨论 · 3 条外部咨询", "52 messages · 8 active threads · 3 customer questions", "52 件のメッセージ · 8 件のスレッド · 3 件の問い合わせ"), said("今早 3 条试用期咨询仍按 7 天答复，2 位客户已追问", "Three answers this morning still said 7 days. Two customers asked again.", "今朝の 3 件がまだ 7 日と回答、2 名が再質問"), post("C03")),
+      source("channel", "#eng-release", said("36 条消息 · 4 个活跃讨论", "36 messages · 4 active threads", "36 件のメッセージ · 4 件のスレッド"), said("v2.4 回归 11:40 全绿，只差发布窗口", "The v2.4 tests passed at 11:40. Only the release window is open.", "v2.4 のテストは 11:40 に完了、公開枠のみ未定"), post("C02")),
+      source("doc", said("试用期调整与回复口径", "Trial change and reply wording", "試用期間の変更と回答ルール"), pinned, said("新注册团队默认 14 天试用，旧 7 天话术停用", "New teams get 14 days. The 7 day wording is retired.", "新規チームは 14 日。7 日の文面は廃止"), "https://acme.slack.com/docs/T1/F2"),
+      source("doc", said("首页改版评审稿", "Home page review draft", "ホーム改版の確認用資料"), pinned, "", "https://acme.slack.com/docs/T1/F3"),
+      source("doc", said("v2.4 发布检查单", "v2.4 release checklist", "v2.4 公開チェックリスト"), said("#eng-release 置顶文档", "Pinned in #eng-release", "#eng-release のピン留め"), "", "https://acme.slack.com/docs/T1/F4"),
+      source("doc", said("客服值班与升级说明", "Support rota and escalation", "サポート当番とエスカレーション"), said("#support 置顶文档", "Pinned in #support", "#support のピン留め"), "", "https://acme.slack.com/docs/T1/F5"),
+    ])),
+    ("decisions", list([
+      decision(
+        said("先统一客服「14 天试用」回复草稿，再去催发版时间", "Fix the 14 day trial reply first, then ask for the release date", "まず「14 日間の試用」の返信を統一し、その後で公開日を確認する"),
+        said("最急 · 跨群口径冲突", "Most urgent · Channels disagree", "最優先 · チャンネル間の食い違い"),
+        said("#product 周三置顶文档已把试用期改成 14 天，但 #support 今早仍有 3 条外部咨询按旧 7 天口径回复，已出现 2 位客户追问前后不一致；相比之下 #eng-release 回归测试在 11:40 已全绿，只差敲定发布窗口，无即时风险。", "The document pinned in #product on Wednesday sets the trial to 14 days, but three answers in #support this morning still said 7 days and two customers noticed. The release tests in #eng-release passed at 11:40 and only need a date, so nothing is at risk there.", "#product の水曜のピン留めで試用期間は 14 日になりましたが、#support では今朝も 3 件が 7 日と回答し、2 名の顧客が食い違いを指摘しています。#eng-release のテストは 11:40 に完了し、残りは公開枠だけで急ぎのリスクはありません。"),
+        said("已在草稿拟好 14 天新口径说明，确认后直接在 #support 原帖同步", "A draft with the 14 day wording is ready. I post it in the #support thread once you confirm.", "14 日の新しい文面を下書き済み。確認後 #support の元スレッドに投稿します"),
+        [(said("#product 置顶新规", "#product pinned change", "#product ピン留めの新ルール"), post("C01")), (said("#support 客户追问原帖", "#support customer thread", "#support 顧客の再質問"), post("C03")), (said("#eng-release 回归全绿回报", "#eng-release test report", "#eng-release テスト完了の報告"), post("C02"))],
+      ),
+      decision(
+        said("发布窗口等你一句话，不再催测试", "The release waits for your date, not for more tests", "公開枠は返答待ち、テストの催促はしない"),
+        said("待定 · 只差时间", "Open · only a date", "未定 · 日時のみ"),
+        said("v2.4 的检查单只剩「发布时间」一项没勾，Mayo 今早 9 点问过一次，还没人回。回归已经全绿，继续催测试只会打断大家。", "The v2.4 checklist has one open item, the release time. Mayo asked at nine this morning and nobody answered. The tests passed, so more reminders only interrupt people.", "v2.4 のチェックリストで残るのは公開時刻だけです。Mayo が今朝 9 時に確認しましたが返事がありません。テストは完了済みで、催促は作業を止めるだけです。"),
+        said("整理了周四 10:00 与 16:00 两个窗口，你选一个我就去回 Mayo", "I prepared two windows, Thursday 10:00 and 16:00. Pick one and I answer Mayo.", "木曜 10:00 と 16:00 の 2 枠を用意。選んでもらえれば Mayo に返信します"),
+        [(said("#eng-release 发布时间提问", "#eng-release release question", "#eng-release 公開時刻の質問"), post("C02")), (said("v2.4 发布检查单", "v2.4 release checklist", "v2.4 公開チェックリスト"), "https://acme.slack.com/docs/T1/F4")],
+      ),
+      decision(
+        said("首页改版先不插嘴，周五评审后再跟", "Stay out of the home page thread until Friday", "ホーム改版は金曜の確認後に対応する"),
+        said("持续关注", "Watching", "経過を確認"),
+        said("Lin 已经在 #product 定好周五下午评审，评审稿和负责人都齐了，现在介入没有新增价值。", "Lin set the review for Friday afternoon in #product. The draft and the owners are in place, so there is nothing to add now.", "Lin が #product で金曜午後の確認を決めています。資料も担当者も揃っており、今加わる必要はありません。"),
+        said("周五评审结束后汇总未决事项，发回 #amu", "After the review I post the open points in #amu", "確認後に未決事項をまとめて #amu に投稿します"),
+        [(said("#product 首页改版讨论", "#product home page thread", "#product ホーム改版のスレッド"), post("C01")), (said("首页改版评审稿", "Home page review draft", "ホーム改版の確認用資料"), "https://acme.slack.com/docs/T1/F3")],
+      ),
+    ])),
+    ("pulse", list([
+      pulse(said("产品与改版", "Product", "プロダクト"), said("Lin 主导 · 周五下午首页设计评审", "Led by Lin · Home page review on Friday afternoon", "Lin が担当 · 金曜午後にホームの確認")),
+      pulse(said("版本发布", "Releases", "リリース"), said("Mayo 跟进 · v2.4 回归全绿，待定发版窗口", "Followed by Mayo · v2.4 passed, release window open", "Mayo が担当 · v2.4 は完了、公開枠は未定")),
+      pulse(said("值守默契", "On watch", "見守り方"), said("每 2 小时静默巡检 3 个频道，有人回过绝不插嘴", "I check the three channels every two hours and never speak over an answer", "2 時間ごとに 3 チャンネルを確認し、返信済みには割り込みません")),
+    ])),
+  ])
 }

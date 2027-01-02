@@ -1,11 +1,15 @@
 // Zero-sleep deterministic tests for pipelined `run_presence_in` startup,
-// `sessions_ready_gate` blocking/aborting, `on_ready` signalling, single `cloud.json` read,
-// and `stillfail.ways_ms` / `stillfail.hub_change_ms` / `stillfail.inbox_db_ms` emission.
+// strictly read-only pre-gate `hub_preload_before_gate`, `PRAGMA data_version` invalidation,
+// post-gate `hub_on_change` / SQLite `hub_inbox_cursor` recovery, `sessions_ready_gate`
+// blocking/aborting (releasing any preloaded RO handle on abort), `on_ready` signalling, single
+// `cloud.json` read, and `stillfail.ways_ms` / `stillfail.hub_change_ms` / `stillfail.inbox_db_ms` / `stillfail.hub_preload_ms`.
 import "base_codec"
 import "host_native"
 import "host_runtime"
 import "host_shim"
+import "sql_db"
 import "station_cloud"
+import "station_store"
 import "station_sys"
 
 fn ppl_tmp(tag : String) -> String {
@@ -16,7 +20,10 @@ fn ppl_tmp(tag : String) -> String {
   dir
 }
 
-fn ppl_cleanup(dir : String) -> Unit {
+fn ppl_cleanup(dir : String, cursor_path : String = "") -> Unit {
+  if cursor_path != "" {
+    let _ = station_sys::unlink(cursor_path)
+  }
   let _ = station_sys::unlink(dir + "/run/presence.json")
   let _ = station_sys::unlink(dir + "/mesh/cloud.json")
   let _ = station_sys::unlink(dir + "/mesh/station-marks.json")
@@ -39,11 +46,43 @@ fn ppl_cloud_json(self_id : String) -> String {
   "\"rigs\":[{\"id\":\"rig-1\",\"ips\":[\"10.2.3.4\"]}]}"
 }
 
+fn ppl_seed_inbox_db(dir : String, hub_url : String, station_id : String, epoch : Int64, last_seq : Int64) -> Unit {
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("create stillfail.db: " + e.message)
+  }
+  debug_assert(db.set_journal_wal().is_ok(), "enable WAL")
+  debug_assert(db.set_synchronous_full().is_ok(), "enable synchronous FULL")
+  debug_assert(station_store::hub_inbox_ensure(db).is_ok(), "hub_inbox_ensure")
+  debug_assert(station_store::hub_inbox_cursor_advance(db, hub_url, station_id, epoch, last_seq, 1000L).is_ok(), "seed hub_inbox_cursor")
+  db.close()
+  debug_assert(station_sys::lstat_raw(db_path + "-shm").is_none(), "seed db close releases -shm")
+}
+
+fn ppl_assert_cursor_seeded(cursor_text : String, want_seq : Int64, min_epoch : Int64) -> Unit {
+  let j = match base_codec::json_parse(cursor_text) {
+    Ok(v) => v
+    Err(_) => panic("valid hub-cursor json")
+  }
+  debug_assert(
+    match base_codec::json_get(j, "lastInboxSeq") { Some(Num(n, _)) => n.to_int64() == want_seq; _ => false },
+    "hub-cursor json carries seeded lastInboxSeq from stillfail.db",
+  )
+  debug_assert(
+    match base_codec::json_get(j, "epoch") { Some(Num(n, _)) => n.to_int64() >= min_epoch; _ => false },
+    "hub-cursor json advances epoch past seeded DB epoch",
+  )
+}
+
 fn ppl_counted_fs(
   raw_fs : station_cloud::CloudFs,
   cloud_path : String,
-  marks_path : String,
+  pres_path : String,
   cloud_reads : AtomicInt,
+  saw_cursor : AtomicInt,
+  removed_pres : AtomicInt,
+  cursor_ch : Channel[(String, String)],
   pre_gate_ch : Channel[Bool],
 ) -> station_cloud::CloudFs {
   station_cloud::CloudFs::{
@@ -51,10 +90,22 @@ fn ppl_counted_fs(
     read_text: fn(path : String) -> Result[Option[String], String] {
       if path == cloud_path {
         let _ = cloud_reads.fetch_add(1)
+        let _ = pre_gate_ch.try_send(true)
       }
-      let res = (raw_fs.read_text)(path)
-      if path == marks_path {
-        let _ = pre_gate_ch.send(true)
+      (raw_fs.read_text)(path)
+    },
+    write_private_text: fn(path : String, text : String) -> Result[Unit, String] {
+      let res = (raw_fs.write_private_text)(path, text)
+      if res.is_ok() && path.contains("/mesh/hub-cursor-") && path.ends_with(".json") {
+        saw_cursor.store(1)
+        let _ = cursor_ch.try_send((path, text))
+      }
+      res
+    },
+    remove_file: fn(path : String) -> Result[Unit, String] {
+      let res = (raw_fs.remove_file)(path)
+      if path == pres_path {
+        removed_pres.store(1)
       }
       res
     },
@@ -90,36 +141,59 @@ test "presence pipeline: cloud.json read once populates rig_ips from cached raw 
   }
 }
 
-test "presence pipeline: gate blocks before SQLite/doors, reads cloud.json once, releases on_ready and trace" (w : World) {
+test "presence pipeline: hub_on_change waits for sessions_ready_gate while pre-gate preload stays read-only and metrics exclude gate wait" (w : World) {
   station_sys::set_world(w)
   let dir = ppl_tmp("release")
   let self_key = rescue_parity_key(0x61)
   let self_seed = host_runtime::shared_bytes(self_key.seed)
   let self_id = self_key.id
+  let hub_url = "wss://hub.example.invalid/v1/hub/ws"
   let cfg_path = dir + "/config.json"
   let cloud_path = dir + "/mesh/cloud.json"
-  let marks_path = dir + "/mesh/station-marks.json"
   let pres_path = station_cloud::presence_status_path(dir)
   debug_assert(station_sys::write_file_atomic(cloud_path, ppl_cloud_json(self_id).to_bytes()), "write cloud.json")
-  debug_assert(station_sys::write_file_atomic(cfg_path, "{\"hub\":{\"url\":\"wss://hub.example.invalid\"}}\n".to_bytes()), "write config.json")
+  debug_assert(station_sys::write_file_atomic(cfg_path, ("{\"hub\":{\"url\":\"" + hub_url + "\"}}\n").to_bytes()), "write config.json")
   debug_assert(station_sys::write_file_atomic(pres_path, "{\"stale\":true}\n".to_bytes()), "seed stale presence.json")
+  ppl_seed_inbox_db(dir, hub_url, self_id, 7L, 42L)
 
   let cloud_reads = AtomicInt::new(0)
+  let saw_cursor = AtomicInt::new(0)
+  let post_gate_calls = AtomicInt::new(0)
+  let removed_pres = AtomicInt::new(0)
+  let gate_released = AtomicInt::new(0)
+  let cursor_ch : Channel[(String, String)] = Channel::new(1)
   let pre_gate : Channel[Bool] = Channel::new(1)
   let sr_gate : Channel[Option[StartupTimings]] = Channel::new(1)
   let on_ready : Channel[Bool] = Channel::new(1)
   let trace_ch : Channel[String] = Channel::new(2)
-  let fake_now = AtomicInt::new(100)
   let inbox = PlaneInbox::new_unopened()
+  let mut cursor_path = ""
 
+  // Deterministic clock driven purely by explicit stage flags (zero call-count coupling):
+  // - Before `gate_released` (set only after `on_pre_gate` fires right before `gate.recv()`): 100ms.
+  // - After `gate_released`, before cursor write: 2100ms (simulates 2000ms gate wait).
+  // - Right after cursor write: 2150ms (hub_change_ms = 50ms).
+  // - After presence.json removal: 2160ms (started_ms; post-gate work = 60ms, total = 2110ms from start_mono_ms=50).
+  let clock_ms = fn() -> Int64 {
+    if gate_released.load() == 0 {
+      return 100L
+    }
+    if saw_cursor.load() == 0 {
+      return 2100L
+    }
+    let _ = post_gate_calls.fetch_add(1)
+    if removed_pres.load() == 0 { 2150L } else { 2160L }
+  }
+
+  let at_gate : Channel[Bool] = Channel::new(1)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit { owner_thread(s, "presence_ppl_release", fn(ps : Scope) -> Unit {
       let raw_fs = host_native::cloud_files(w)
-      let counted_fs = ppl_counted_fs(raw_fs, cloud_path, marks_path, cloud_reads, pre_gate)
+      let counted_fs = ppl_counted_fs(raw_fs, cloud_path, pres_path, cloud_reads, saw_cursor, removed_pres, cursor_ch, pre_gate)
       run_presence_in(
         w, ps, dir, "0.1.20331", counted_fs,
         station_cloud::StationKey::{ seed: host_runtime::local_bytes(self_seed), id: self_id },
-        inbox, None, "", fn() -> Int { 0 }, fn() -> Int64 { fake_now.load().to_int64() },
+        inbox, None, "", fn() -> Int { 0 }, clock_ms,
         true,
         Some(fn(payload : String) -> Bool { trace_ch.try_send(payload) is Ok(true) }),
         None,
@@ -127,17 +201,12 @@ test "presence pipeline: gate blocks before SQLite/doors, reads cloud.json once,
         cfg_path_override=cfg_path,
         on_ready=Some(on_ready),
         sessions_ready_gate=Some(sr_gate),
+        on_pre_gate=Some(at_gate),
       )
     }) })
 
-    debug_assert(match pre_gate.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "reached pre-gate init")
-    debug_assert(cloud_reads.load() == 1, "expected cloud.json read exactly once before gate, got " + cloud_reads.load().to_string())
-    debug_assert(station_sys::lstat_raw(pres_path).is_some(), "presence.json must not be removed before sessions_ready_gate")
-    debug_assert(station_sys::lstat_raw(dir + "/stillfail.db").is_none(), "stillfail.db must not be opened before sessions_ready_gate")
-    debug_assert(!inbox.input.is_open(), "inbox must not be opened before sessions_ready_gate")
-    debug_assert(on_ready.try_recv() is Err(_), "on_ready must stay unset before sessions_ready_gate")
-    debug_assert(trace_ch.try_recv() is Err(_), "station.handover must not emit before sessions_ready_gate")
-
+    debug_assert(match at_gate.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "reached sessions_ready_gate")
+    // Verify we actually reached the gate without opening stillfail.db or writing hub-cursor.
     let st = StartupTimings::{
       start_wall_ms: 1700000000000L,
       start_mono_ms: 50L,
@@ -151,9 +220,42 @@ test "presence pipeline: gate blocks before SQLite/doors, reads cloud.json once,
       fresh_schema: false,
       counts_ready: false,
     }
+    debug_assert(cloud_reads.load() == 1, "expected cloud.json read once before gate, got " + cloud_reads.load().to_string())
+    debug_assert(cursor_ch.try_recv() is Err(_), "hub-cursor must not be written before sessions_ready_gate")
+    debug_assert(station_sys::lstat_raw(pres_path).is_some(), "presence.json must not be removed before sessions_ready_gate")
+    debug_assert(!inbox.input.is_open(), "inbox must not be opened before sessions_ready_gate")
+    debug_assert(on_ready.try_recv() is Err(_), "on_ready must stay unset before sessions_ready_gate")
+    debug_assert(trace_ch.try_recv() is Err(_), "station.handover must not emit before sessions_ready_gate")
+    // Verify pre-gate preload held no SQLite write lock and did not modify cursor/pending rows.
+    let probe_db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=0) {
+      Ok(d) => d
+      Err(e) => panic("attach probe db before gate: " + e.message)
+    }
+    debug_assert(probe_db.exec("BEGIN IMMEDIATE").is_ok(), "pre-gate did not hold SQLite write lock")
+    let cursor_before = station_store::hub_inbox_cursor_load(probe_db, hub_url, self_id)
+    debug_assert(cursor_before is Ok((7L, 42L)), "pre-gate did not mutate hub_inbox_cursor")
+    debug_assert(
+      match probe_db.first("SELECT COUNT(*) AS n FROM hub_inbox_pending", []) {
+        Ok(Some(r)) => match r.get("n") { Some(base_codec::Json::Num(v, _)) => v.to_int() == 0; _ => false }
+        _ => false
+      },
+      "pre-gate did not mutate hub_inbox_pending",
+    )
+    debug_assert(probe_db.exec("ROLLBACK").is_ok(), "rollback probe BEGIN IMMEDIATE")
+    probe_db.close()
+
+    gate_released.store(1)
     debug_assert(sr_gate.send(Some(st)), "release sessions_ready_gate")
     debug_assert(match on_ready.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "on_ready receives true")
     debug_assert(inbox.input.is_open(), "inbox opened after sessions_ready_gate")
+
+    let (cp, cursor_text) = match cursor_ch.recv_timeout(5000L) {
+      Ok(Some(pair)) => pair
+      _ => panic("expected hub-cursor write after gate")
+    }
+    cursor_path = cp
+    ppl_assert_cursor_seeded(cursor_text, 42L, 8L)
+    debug_assert(station_sys::lstat_raw(dir + "/stillfail.db-shm").is_some(), "stillfail.db WAL connection kept open after sessions_ready_gate")
 
     let payload = match trace_ch.recv_timeout(5000L) {
       Ok(Some(t)) => t
@@ -165,13 +267,17 @@ test "presence pipeline: gate blocks before SQLite/doors, reads cloud.json once,
     debug_assert(base_codec::json_get(attrs, "stillfail.handover") is Some(Bool(true)), "handover=true")
     debug_assert(base_codec::json_get(attrs, "stillfail.counts_ready") is Some(Bool(false)), "counts_ready=false")
     debug_assert(base_codec::json_get(attrs, "stillfail.ways_ms") is Some(Num(n, _)) && n >= 0.0, "ways_ms present")
-    debug_assert(base_codec::json_get(attrs, "stillfail.hub_change_ms") is Some(Num(n, _)) && n >= 0.0, "hub_change_ms present")
-    debug_assert(base_codec::json_get(attrs, "stillfail.inbox_db_ms") is Some(Num(n, _)) && n >= 0.0, "inbox_db_ms present")
+    debug_assert(base_codec::json_get(attrs, "stillfail.hub_change_ms") is Some(Num(n, _)) && n.to_int64() == 50L, "hub_change_ms == 50")
+    debug_assert(base_codec::json_get(attrs, "stillfail.inbox_db_ms") is Some(Num(n, _)) && n.to_int64() == 0L, "post-gate inbox_db_ms == 0 on preload hit")
+    debug_assert(base_codec::json_get(attrs, "stillfail.hub_preload_ms") is Some(Num(n, _)) && n >= 0.0, "hub_preload_ms present")
+    debug_assert(base_codec::json_get(attrs, "stillfail.hub_init_ms") is Some(Num(n, _)) && n.to_int64() == 60L, "hub_init_ms excludes 2000ms gate wait")
+    debug_assert(base_codec::json_get(attrs, "stillfail.presence_init_ms") is Some(Num(n, _)) && n.to_int64() == 60L, "presence_init_ms excludes 2000ms gate wait")
+    debug_assert(base_codec::json_get(attrs, "stillfail.total_ms") is Some(Num(n, _)) && n.to_int64() == 2110L, "total_ms measures start to ready")
     debug_assert(!payload.contains(dir) && !payload.contains(self_id), "zero PII in station.handover payload")
 
     inbox.stop(5000L)
   })
-  ppl_cleanup(dir)
+  ppl_cleanup(dir, cursor_path=cursor_path)
 }
 
 fn run_pipeline_abort_case(w : World, close_only : Bool, tag : String) -> Unit {
@@ -179,15 +285,19 @@ fn run_pipeline_abort_case(w : World, close_only : Bool, tag : String) -> Unit {
   let self_key = rescue_parity_key(if close_only { 0x63 } else { 0x62 })
   let self_seed = host_runtime::shared_bytes(self_key.seed)
   let self_id = self_key.id
+  let hub_url = "wss://hub.example.invalid/v1/hub/ws"
   let cfg_path = dir + "/config.json"
   let cloud_path = dir + "/mesh/cloud.json"
-  let marks_path = dir + "/mesh/station-marks.json"
   let pres_path = station_cloud::presence_status_path(dir)
   debug_assert(station_sys::write_file_atomic(cloud_path, ppl_cloud_json(self_id).to_bytes()), "write cloud.json")
-  debug_assert(station_sys::write_file_atomic(cfg_path, "{\"hub\":{\"url\":\"wss://hub.example.invalid\"}}\n".to_bytes()), "write config.json")
+  debug_assert(station_sys::write_file_atomic(cfg_path, ("{\"hub\":{\"url\":\"" + hub_url + "\"}}\n").to_bytes()), "write config.json")
   debug_assert(station_sys::write_file_atomic(pres_path, "{\"stale\":true}\n".to_bytes()), "seed stale presence.json")
+  ppl_seed_inbox_db(dir, hub_url, self_id, 7L, 42L)
 
   let cloud_reads = AtomicInt::new(0)
+  let saw_cursor = AtomicInt::new(0)
+  let removed_pres = AtomicInt::new(0)
+  let cursor_ch : Channel[(String, String)] = Channel::new(1)
   let pre_gate : Channel[Bool] = Channel::new(1)
   let sr_gate : Channel[Option[StartupTimings]] = Channel::new(1)
   let on_ready : Channel[Bool] = Channel::new(1)
@@ -196,7 +306,7 @@ fn run_pipeline_abort_case(w : World, close_only : Bool, tag : String) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit { owner_thread(s, "presence_ppl_" + tag, fn(ps : Scope) -> Unit {
       let raw_fs = host_native::cloud_files(w)
-      let counted_fs = ppl_counted_fs(raw_fs, cloud_path, marks_path, cloud_reads, pre_gate)
+      let counted_fs = ppl_counted_fs(raw_fs, cloud_path, pres_path, cloud_reads, saw_cursor, removed_pres, cursor_ch, pre_gate)
       run_presence_in(
         w, ps, dir, "0.1.20331", counted_fs,
         station_cloud::StationKey::{ seed: host_runtime::local_bytes(self_seed), id: self_id },
@@ -209,8 +319,7 @@ fn run_pipeline_abort_case(w : World, close_only : Bool, tag : String) -> Unit {
       )
     }) })
 
-    debug_assert(match pre_gate.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "reached pre-gate init")
-    debug_assert(cloud_reads.load() == 1, "expected single cloud.json read before abort")
+    debug_assert(match pre_gate.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "reached pre-gate cloud.json read")
     if close_only {
       sr_gate.close()
     } else {
@@ -218,15 +327,210 @@ fn run_pipeline_abort_case(w : World, close_only : Bool, tag : String) -> Unit {
       sr_gate.close()
     }
     debug_assert(match on_ready.recv_timeout(5000L) { Ok(None) => true; _ => false }, "on_ready closed without sending true")
+    debug_assert(cloud_reads.load() == 1, "expected single cloud.json read before abort")
+    debug_assert(cursor_ch.try_recv() is Err(_), "hub-cursor must never be written on abort")
     debug_assert(!inbox.input.is_open(), "inbox stayed closed on abort")
-    debug_assert(station_sys::lstat_raw(dir + "/stillfail.db").is_none(), "stillfail.db stayed unopened on abort")
     debug_assert(station_sys::lstat_raw(pres_path).is_some(), "presence.json stayed untouched on abort")
+    debug_assert(station_sys::lstat_raw(dir + "/stillfail.db-shm").is_none(), "abort closed preloaded read-only DB and released -shm")
+    debug_assert(station_sys::lstat_raw(dir + "/stillfail.db-wal").is_none(), "abort wrote no WAL frames")
   })
   ppl_cleanup(dir)
 }
 
-test "presence pipeline: gate None and close exit cleanly, close on_ready, skip SQLite, stop disk_writer" (w : World) {
+test "presence pipeline: gate None and close exit cleanly without writes or leaked DB handles" (w : World) {
   station_sys::set_world(w)
   run_pipeline_abort_case(w, false, "abort-none")
   run_pipeline_abort_case(w, true, "abort-close")
+}
+
+fn ppl_preload_plane(dir : String, id : String, hub_url : String) -> (Plane, MemFs) {
+  let fs = MemFs::{ files: Map::new() }
+  fs.files.set(dir + "/config.json", "{\"hub\":{\"url\":\"" + hub_url + "\"}}\n")
+  let p = hp_make_plane(id, "ws1", "[{\"id\":\"" + id + "\",\"name\":\"self\"}]", fs, dir, "resident", true, true)
+  p.hub.handle = None
+  p.hub.sending = 0L
+  p.hub.settings = None
+  p.hub.workspaces = []
+  p.hub.announced = []
+  p.hub.inbox_store.set_path(dir + "/stillfail.db", true)
+  (p, fs)
+}
+
+test "presence pipeline: pre-gate preload hits post-gate when DB unchanged and loads device builds" (w : World) {
+  station_sys::set_world(w)
+  let dir = ppl_tmp("preload-hit")
+  let id = "st-ppl-hit"
+  let hub_a = "wss://hub-a.example.invalid/v1/hub/ws"
+  ppl_seed_inbox_db(dir, hub_a, id, 7L, 42L)
+  let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=1000) {
+    Ok(d) => d
+    Err(e) => panic("attach seed db: " + e.message)
+  }
+  debug_assert(ensure_builds_tables(db).is_ok(), "ensure_builds_tables")
+  debug_assert(db.run("INSERT INTO device_builds_since (one, at) VALUES (1, 1000)", []).is_ok(), "seed builds since")
+  debug_assert(db.run("INSERT INTO device_builds (id, build, at) VALUES ('dev-pre', 9300, 1010)", []).is_ok(), "seed builds row")
+  let (p, _fs) = ppl_preload_plane(dir, id, hub_a)
+
+  // Pre-gate preload must succeed even while another connection holds BEGIN IMMEDIATE.
+  let tx_ok = db.tx(fn(_tx) {
+    p.hub_preload_before_gate(100L, 1020L)
+    Ok(())
+  })
+  debug_assert(tx_ok.is_ok(), "pre-gate preload ran under active BEGIN IMMEDIATE")
+  debug_assert(p.hub.preload.is_some(), "preload snapshot populated")
+  debug_assert(p.members.builds.loaded && p.members.builds.since == 1000L, "builds loaded read-only via shared DB")
+  debug_assert(match p.members.builds.rows.get("dev-pre") { Some((9300, 1010L)) => true; _ => false }, "preloaded build row")
+
+  // Unchanged DB and config post-gate: consumes preload without running post-gate inbox DB queries.
+  p.hub.inbox_db_ms = 0L
+  p.hub_on_change(200L, 1021L)
+  debug_assert(p.hub.machine.cursor.last_inbox_seq == 42L, "post-gate reused preloaded seq 42")
+  debug_assert(p.hub.inbox_db_ms == 0L, "post-gate inbox_db_ms stayed 0 on preload hit")
+  debug_assert(p.hub.preload.is_none(), "preload snapshot consumed")
+  p.hub.inbox_store.close()
+  db.close()
+  ppl_cleanup(dir)
+}
+
+test "presence pipeline: external DB commit during gate changes data_version and forces post-gate reload" (w : World) {
+  station_sys::set_world(w)
+  let dir = ppl_tmp("preload-dv")
+  let id = "st-ppl-dv"
+  let hub_a = "wss://hub-a.example.invalid/v1/hub/ws"
+  ppl_seed_inbox_db(dir, hub_a, id, 7L, 42L)
+  let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=1000) {
+    Ok(d) => d
+    Err(e) => panic("attach db: " + e.message)
+  }
+  let (p, _fs) = ppl_preload_plane(dir, id, hub_a)
+  p.hub_preload_before_gate(100L, 1020L)
+  debug_assert(p.hub.preload.is_some(), "preload snapshot populated")
+
+  // External connection commits a cursor advance during gate wait: PRAGMA data_version changes.
+  debug_assert(station_store::hub_inbox_cursor_advance(db, hub_a, id, 20L, 100L, 2000L).is_ok(), "advance db cursor")
+  p.hub_on_change(200L, 1021L)
+  debug_assert(p.hub.machine.cursor.last_inbox_seq == 100L, "post-gate reloaded seq 100 after external write")
+  debug_assert(p.hub.machine.cursor.epoch >= 21L, "post-gate bumped epoch from reloaded cursor")
+  debug_assert(p.hub.preload.is_none(), "preload snapshot cleared after miss")
+  p.hub.inbox_store.close()
+  db.close()
+  ppl_cleanup(dir)
+}
+
+test "presence pipeline: config change during gate reloads new hub cursor post-gate" (w : World) {
+  station_sys::set_world(w)
+  let dir = ppl_tmp("preload-cfg-chg")
+  let id = "st-ppl-chg"
+  let hub_a = "wss://hub-a.example.invalid/v1/hub/ws"
+  let hub_b = "wss://hub-b.example.invalid/v1/hub/ws"
+  ppl_seed_inbox_db(dir, hub_a, id, 7L, 42L)
+  let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=1000) {
+    Ok(d) => d
+    Err(e) => panic("attach db: " + e.message)
+  }
+  debug_assert(station_store::hub_inbox_cursor_advance(db, hub_b, id, 12L, 99L, 1500L).is_ok(), "seed hub_b cursor")
+  db.close()
+
+  let (p, fs) = ppl_preload_plane(dir, id, hub_a)
+  p.hub_preload_before_gate(100L, 1020L)
+  debug_assert(p.hub.preload.is_some(), "preloaded hub_a")
+  // Change config.json during gate wait.
+  fs.files.set(dir + "/config.json", "{\"hub\":{\"url\":\"" + hub_b + "\"}}\n")
+  p.hub_on_change(200L, 1021L)
+  debug_assert(p.hub.machine.cursor.last_inbox_seq == 99L, "post-gate reloaded hub_b cursor after config change")
+  debug_assert(p.hub.machine.cursor.epoch >= 13L, "post-gate bumped epoch from hub_b cursor")
+  debug_assert(p.hub.preload.is_none(), "preload snapshot cleared")
+  p.hub.inbox_store.close()
+  ppl_cleanup(dir)
+}
+
+test "presence pipeline: stale pending, left-workspace pending, incomplete schema, and explicit handle safety" (w : World) {
+  station_sys::set_world(w)
+  // Case 1: stale pending row -> preload skips cursor/pending (zero delete), still loads builds read-only.
+  let dir1 = ppl_tmp("preload-stale")
+  let id1 = "st-ppl-stale"
+  let hub1 = "wss://hub-stale.example.invalid/v1/hub/ws"
+  ppl_seed_inbox_db(dir1, hub1, id1, 7L, 42L)
+  let db1 = match sql_db::Db::attach(dir1 + "/stillfail.db", wait_ms=1000) {
+    Ok(d) => d
+    Err(e) => panic("attach db1: " + e.message)
+  }
+  debug_assert(db1.run("INSERT INTO hub_inbox_pending (hub_id, station_id, workspace_id, seq, msg_id, reason, attempts, updated_at) VALUES (?1, ?2, 'ws1', 10, 'm-10', 'test', 1, 1000)", [base_codec::json_str(hub1), base_codec::json_str(id1)]).is_ok(), "insert stale pending")
+  debug_assert(ensure_builds_tables(db1).is_ok(), "ensure_builds_tables")
+  debug_assert(db1.run("INSERT INTO device_builds_since (one, at) VALUES (1, 1000)", []).is_ok(), "seed builds since")
+  let (p1, _fs1) = ppl_preload_plane(dir1, id1, hub1)
+  p1.hub_preload_before_gate(100L, 1020L)
+  debug_assert(p1.hub.preload.is_none(), "stale pending defers cursor preload to post-gate")
+  debug_assert(p1.members.builds.loaded, "builds still loaded read-only from open shared DB")
+  debug_assert(match db1.first("SELECT COUNT(*) AS n FROM hub_inbox_pending", []) { Ok(Some(r)) => match r.get("n") { Some(base_codec::Json::Num(v, _)) => v.to_int() == 1; _ => false }; _ => false }, "pre-gate did not delete stale pending row")
+  p1.hub.inbox_store.close()
+  db1.close()
+  ppl_cleanup(dir1)
+
+  // Case 2: pending row for a left workspace -> preload skips cursor/pending (defers drop_left to post-gate).
+  let dir_left = ppl_tmp("preload-left")
+  let id_left = "st-ppl-left"
+  let hub_left_url = "wss://hub-left.example.invalid/v1/hub/ws"
+  ppl_seed_inbox_db(dir_left, hub_left_url, id_left, 7L, 42L)
+  let db_left = match sql_db::Db::attach(dir_left + "/stillfail.db", wait_ms=1000) {
+    Ok(d) => d
+    Err(e) => panic("attach db_left: " + e.message)
+  }
+  debug_assert(db_left.run("INSERT INTO hub_inbox_pending (hub_id, station_id, workspace_id, seq, msg_id, reason, attempts, updated_at) VALUES (?1, ?2, 'ws-gone', 50, 'm-50', 'test', 1, 1000)", [base_codec::json_str(hub_left_url), base_codec::json_str(id_left)]).is_ok(), "insert left-ws pending")
+  let (p_left, _fs_left) = ppl_preload_plane(dir_left, id_left, hub_left_url)
+  p_left.hub_preload_before_gate(100L, 1020L)
+  debug_assert(p_left.hub.preload.is_none(), "left-workspace pending defers preload to post-gate drop_left")
+  debug_assert(match db_left.first("SELECT COUNT(*) AS n FROM hub_inbox_pending", []) { Ok(Some(r)) => match r.get("n") { Some(base_codec::Json::Num(v, _)) => v.to_int() == 1; _ => false }; _ => false }, "pre-gate did not delete left-ws pending row")
+  p_left.hub_on_change(200L, 1021L)
+  debug_assert(match db_left.first("SELECT COUNT(*) AS n FROM hub_inbox_pending", []) { Ok(Some(r)) => match r.get("n") { Some(base_codec::Json::Num(v, _)) => v.to_int() == 0; _ => false }; _ => false }, "post-gate drop_left removed left-ws pending row")
+  p_left.hub.inbox_store.close()
+  db_left.close()
+  ppl_cleanup(dir_left)
+
+  // Case 3: incomplete schema (self-opened handle) -> closes DB without DDL, releases -shm.
+  let dir2 = ppl_tmp("preload-noschema")
+  let id2 = "st-ppl-noschema"
+  let hub2 = "wss://hub-noschema.example.invalid/v1/hub/ws"
+  let db2 = match sql_db::Db::create(dir2 + "/stillfail.db", wait_ms=1000) {
+    Ok(d) => d
+    Err(e) => panic("create db2: " + e.message)
+  }
+  debug_assert(db2.set_journal_wal().is_ok(), "enable WAL db2")
+  db2.close()
+  let (p2, _fs2) = ppl_preload_plane(dir2, id2, hub2)
+  p2.hub_preload_before_gate(100L, 1020L)
+  debug_assert(p2.hub.preload.is_none(), "incomplete schema skips preload")
+  debug_assert(p2.hub.inbox_store.db.is_none(), "incomplete schema closed self-opened DB handle")
+  debug_assert(station_sys::lstat_raw(dir2 + "/stillfail.db-shm").is_none(), "incomplete schema released -shm")
+
+  // Case 4: incomplete schema on externally mounted explicit handle -> leaves handle open for caller.
+  let ext_db = match sql_db::Db::attach(dir2 + "/stillfail.db", wait_ms=1000) {
+    Ok(d) => d
+    Err(e) => panic("attach ext_db: " + e.message)
+  }
+  let ext_store = HubInboxStore::new(dir2)
+  ext_store.db = Some(ext_db)
+  ext_store.explicit = true
+  ext_store.ensured = false
+  debug_assert(ext_store.open_existing_ro() is Ok(None), "explicit incomplete schema returns Ok(None)")
+  debug_assert(ext_store.db.is_some(), "explicit handle stayed open")
+  debug_assert(match ext_db.first("SELECT 1 AS ok", []) { Ok(Some(_)) => true; _ => false }, "explicit handle still usable")
+  ext_db.close()
+  ppl_cleanup(dir2)
+
+  // Case 5: early-return hub_on_change consumes and clears any pending preload snapshot.
+  let dir3 = ppl_tmp("preload-early")
+  let id3 = "st-ppl-early"
+  let hub3 = "wss://hub-early.example.invalid/v1/hub/ws"
+  ppl_seed_inbox_db(dir3, hub3, id3, 7L, 42L)
+  let (p3, _fs3) = ppl_preload_plane(dir3, id3, hub3)
+  p3.hub_preload_before_gate(100L, 1020L)
+  debug_assert(p3.hub.preload.is_some(), "preload populated before early return")
+  p3.hub.sleep_committed = false
+  p3.hub.word = p3.hub_effective_config(1020L).2
+  p3.hub.hub_configured = true
+  p3.hub_on_change(200L, 1021L)
+  debug_assert(p3.hub.preload.is_none(), "early-return hub_on_change cleared preload")
+  p3.hub.inbox_store.close()
+  ppl_cleanup(dir3)
 }

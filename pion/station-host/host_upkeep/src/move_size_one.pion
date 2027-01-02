@@ -30,9 +30,45 @@ fn stamps_locked(m : Map[String, String], keys : Array[String]) -> String {
   out.join("\n")
 }
 
+// Opens the ledger without reading `<data>/move/sizes.log`; the first access or `warm()` loads it once.
+pub fn MoveSizes::open_deferred(data : String) -> MoveSizes {
+  MoveSizes::{
+    data: data,
+    state: Mutex::new(Map::new()),
+    pass_lock: Mutex::new(0),
+    measured: AtomicInt::new(0),
+    loaded: AtomicInt::new(0),
+    load_lock: Mutex::new(false),
+  }
+}
+
+// Loads `<data>/move/sizes.log` at most once (lock order: `load_lock` before `state`, never inside `state`).
+fn MoveSizes::ensure_loaded(self : MoveSizes) -> Unit {
+  if self.loaded.load() != 0 { return }
+  let _ = self.load_lock.lock()
+  if self.loaded.load() == 0 {
+    let disk = load_sizes_map(self.data)
+    self.state.with_lock(fn(m) {
+      for k in disk.keys() {
+        if !m.contains(k) {
+          match disk.get(k) { Some(v) => m.set(k, v); None => () }
+        }
+      }
+    })
+    self.loaded.store(1)
+  }
+  self.load_lock.unlock()
+}
+
+// Preloads `<data>/move/sizes.log` on the background `move_sizes` thread.
+pub fn MoveSizes::warm(self : MoveSizes) -> Unit {
+  self.ensure_loaded()
+}
+
 // The size of chat `id`, which goes whole with sessions `keys` (their stamps seen just before): asked to be measured
 // where it was not, or it changed since and was not a moment ago. `measuring`: wake who runs `measure_asked`.
 fn MoveSizes::one(self : MoveSizes, id : String, keys : Array[String], now : Int64) -> ChatSize {
+  self.ensure_loaded()
   self.state.with_lock(fn(m) {
     let kept = match m.get("w:" + id) { Some(raw) => parse_size_line(raw); None => None }
     let stands = match kept {
@@ -61,6 +97,8 @@ pub fn MoveSizes::one_of(self : MoveSizes, db : sql_db::Db, db_path : String, ho
 // Measures each chat asked, `told` after each: what the ledger holds as it stands is not walked again. One that could not
 // be measured is kept so, and not tried again before it changes.
 pub fn MoveSizes::measure_asked(self : MoveSizes, db_path : String, light_of : (String) -> Option[Double], now : () -> Int64, told : () -> Unit, log_warn : Option[(String) -> Unit] = None, cancelled : Option[() -> Bool] = None) -> Unit {
+  if is_cancelled(cancelled) { return }
+  self.ensure_loaded()
   while !is_cancelled(cancelled) {
     let ids : Array[String] = []
     let keys : Array[String] = []

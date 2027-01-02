@@ -96,6 +96,7 @@ fn project_workspace_summary_item(
     emoji: ws_opt_str(primary, detail, "emoji"),
     icon: ws_opt_str(primary, detail, "icon"),
     locked: ws_opt_bool(primary, detail, "locked"),
+    hub_invite_required: j_opt_bool(primary, "hub_invite_required"),
     org,
     ui_config,
     features: None,
@@ -408,5 +409,115 @@ fn kept_station_os_glyph_wv(db : sql::Sql, workspace_id : String, station_id : S
       None
     }
     None => None
+  }
+}
+
+fn wv_opt_bj_rows(v : base_codec::Json) -> Option[core_bus::Rows[core_bus::BusJson]] {
+  match v {
+    base_codec::Json::Arr(xs) => {
+      let out : Array[core_bus::BusJson] = Array::with_capacity(xs.length())
+      for x in xs { out.push(core_bus::from_base(x)) }
+      Some(core_bus::Rows::of(out))
+    }
+    _ => None
+  }
+}
+
+/// Convert a projected `workspace` JSON object into `core_bus::TypedWorkspaceView`, stripping member credentials,
+/// preserving explicit `null` vs omitted keys, preserving `relays` items verbatim, and keeping all extra cloud fields.
+pub fn workspace_view_typed(raw : base_codec::Json) -> core_bus::TypedWorkspaceView {
+  let mut id = ""
+  let mut has_id = false
+  let mut name = ""
+  let mut has_name = false
+  let mut emoji : Option[String] = None
+  let mut icon : Option[String] = None
+  let mut role : Option[String] = None
+  let mut locked : Option[Bool] = None
+  let mut removed : Option[Bool] = None
+  let mut l4es_allowed : Option[Bool] = None
+  let mut relays : Option[core_bus::Rows[core_bus::BusJson]] = None
+  let mut members : Option[core_bus::Rows[core_bus::BusJson]] = None
+  let mut stations : Option[core_bus::Rows[core_bus::BusJson]] = None
+  let mut rigs : Option[core_bus::Rows[core_bus::BusJson]] = None
+  let mut added : Option[core_bus::Rows[core_bus::BusJson]] = None
+  let mut invitations : Option[core_bus::Rows[core_bus::BusJson]] = None
+  let mut managed : Option[core_bus::Rows[core_bus::BusJson]] = None
+  let mut provision_keys : Option[core_bus::Rows[core_bus::BusJson]] = None
+  let mut l4es : Option[core_bus::BusJson] = None
+  let mut garden : Option[core_bus::BusJson] = None
+  let mut org : Option[core_bus::BusJson] = None
+  let mut station_memberships : Option[core_bus::BusJson] = None
+  let null_keys : Array[String] = []
+  let extra : Array[core_bus::TypedBusField] = []
+  match raw {
+    base_codec::Json::Obj(fs) => {
+      for kv in fs {
+        match kv.0 {
+          "id" => {
+            has_id = true
+            match kv.1 {
+              base_codec::Json::Str(s) => id = s
+              base_codec::Json::Null => null_keys.push("id")
+              _ => ()
+            }
+          }
+          "name" => {
+            has_name = true
+            match kv.1 {
+              base_codec::Json::Str(s) => name = s
+              base_codec::Json::Null => null_keys.push("name")
+              _ => ()
+            }
+          }
+          "emoji" => match kv.1 { base_codec::Json::Str(s) => emoji = Some(s); base_codec::Json::Null => null_keys.push("emoji"); _ => () }
+          "icon" => match kv.1 { base_codec::Json::Str(s) => icon = Some(s); base_codec::Json::Null => null_keys.push("icon"); _ => () }
+          "role" => match kv.1 { base_codec::Json::Str(s) => role = Some(s); base_codec::Json::Null => null_keys.push("role"); _ => () }
+          "locked" => match kv.1 { base_codec::Json::Bool(b) => locked = Some(b); base_codec::Json::Null => null_keys.push("locked"); _ => () }
+          "removed" => match kv.1 { base_codec::Json::Bool(b) => removed = Some(b); base_codec::Json::Null => null_keys.push("removed"); _ => () }
+          "l4es_allowed" => match kv.1 { base_codec::Json::Bool(b) => l4es_allowed = Some(b); base_codec::Json::Null => null_keys.push("l4es_allowed"); _ => () }
+          "relays" => if kv.1 is base_codec::Json::Null { null_keys.push("relays") } else { relays = wv_opt_bj_rows(kv.1) }
+          "members" => if kv.1 is base_codec::Json::Null { null_keys.push("members") } else { members = wv_opt_bj_rows(without_member_secrets(kv.1)) }
+          "stations" => if kv.1 is base_codec::Json::Null { null_keys.push("stations") } else { stations = wv_opt_bj_rows(kv.1) }
+          "rigs" => if kv.1 is base_codec::Json::Null { null_keys.push("rigs") } else { rigs = wv_opt_bj_rows(kv.1) }
+          "added" => if kv.1 is base_codec::Json::Null { null_keys.push("added") } else { added = wv_opt_bj_rows(kv.1) }
+          "invitations" => if kv.1 is base_codec::Json::Null { null_keys.push("invitations") } else { invitations = wv_opt_bj_rows(kv.1) }
+          "managed" => if kv.1 is base_codec::Json::Null { null_keys.push("managed") } else { managed = wv_opt_bj_rows(kv.1) }
+          "provision_keys" => if kv.1 is base_codec::Json::Null { null_keys.push("provision_keys") } else { provision_keys = wv_opt_bj_rows(kv.1) }
+          "l4es" => l4es = Some(core_bus::from_base(kv.1))
+          "garden" => garden = Some(core_bus::from_base(kv.1))
+          "org" => org = Some(core_bus::from_base(kv.1))
+          "station_memberships" => station_memberships = Some(core_bus::from_base(kv.1))
+          _ => extra.push(core_bus::TypedBusField::{ key: kv.0, value: core_bus::from_base(kv.1) })
+        }
+      }
+    }
+    _ => ()
+  }
+  core_bus::TypedWorkspaceView::{
+    id,
+    has_id,
+    name,
+    has_name,
+    emoji,
+    icon,
+    role,
+    locked,
+    removed,
+    l4es_allowed,
+    relays,
+    members,
+    stations,
+    rigs,
+    added,
+    invitations,
+    managed,
+    provision_keys,
+    l4es,
+    garden,
+    org,
+    station_memberships,
+    null_keys: core_bus::Rows::of(null_keys),
+    extra: core_bus::Rows::of(extra),
   }
 }

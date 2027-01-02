@@ -94,6 +94,8 @@ pub struct MoveSizes {
   // Serializes batch measurement and `sizes.log` persistence across the background `read_pass` thread and whole-move `settle`.
   pass_lock : Mutex[Int]
   measured : AtomicInt
+  loaded : AtomicInt
+  load_lock : Mutex[Bool]
 }
 
 pub fn MoveSizes::open(data : String) -> MoveSizes {
@@ -102,6 +104,8 @@ pub fn MoveSizes::open(data : String) -> MoveSizes {
     state: Mutex::new(load_sizes_map(data)),
     pass_lock: Mutex::new(0),
     measured: AtomicInt::new(0),
+    loaded: AtomicInt::new(1),
+    load_lock: Mutex::new(false),
   }
 }
 
@@ -134,6 +138,7 @@ fn keys_of_locked(m : Map[String, String], id : String) -> Array[String] {
 
 // Records chat `id`'s sessions and stamps from a plan read (`sizes.ts` `seen`).
 fn MoveSizes::seen(self : MoveSizes, id : String, sessions : Array[(String, String)]) -> Unit {
+  self.ensure_loaded()
   self.state.with_lock(fn(m) {
     let ks : Array[base_codec::Json] = []
     for pair in sessions {
@@ -294,6 +299,7 @@ fn MoveSizes::run_pass(
 ) -> Unit {
   while true {
     if is_cancelled(cancelled) { return }
+    self.ensure_loaded()
     if respect_quiet {
       if let Some(do_sleep) = yield_sleep {
         let _ = yield_for_fg_reads(fn() -> Bool { is_cancelled(cancelled) }, do_sleep)
@@ -467,6 +473,7 @@ fn MoveSizes::seed_keys_from_db(self : MoveSizes, db_path : String, home : Strin
 // When `fresh == true`, measures authorized keys directly via `measure_keys_raw` without relying on mutable `stale` flags.
 fn MoveSizes::history_of(self : MoveSizes, db_path : String, home : String, ws : String, keys : Array[String], fresh : Bool = false, cancelled : Option[() -> Bool] = None) -> Option[Double] {
   if keys.length() == 0 { return None }
+  self.ensure_loaded()
   let matched = self.seed_keys_from_db(db_path, home, ws, keys)
   if matched.length() == 0 { return None }
   if fresh {
@@ -509,6 +516,7 @@ pub fn history_asked(sizes : MoveSizes, db_path : String, home : String, ws : St
 }
 
 fn MoveSizes::places_of(self : MoveSizes, id : String) -> Array[base_codec::Json] {
+  self.ensure_loaded()
   let out : Array[base_codec::Json] = []
   self.state.with_lock(fn(m) {
     let ks = keys_of_locked(m, id)
@@ -532,6 +540,7 @@ fn MoveSizes::places_of(self : MoveSizes, id : String) -> Array[base_codec::Json
 }
 
 fn MoveSizes::bytes_of(self : MoveSizes, key : String) -> Double {
+  self.ensure_loaded()
   self.state.with_lock(fn(m) {
     match m.get("l:" + key) {
       Some(raw) => match parse_size_line(raw) {
@@ -552,6 +561,7 @@ struct SizesSum {
 }
 
 fn MoveSizes::sum(self : MoveSizes, ids : Array[String]) -> SizesSum {
+  self.ensure_loaded()
   let mut bytes = 0.0
   let mut known = 0
   let mut measuring = 0

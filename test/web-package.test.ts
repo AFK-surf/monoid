@@ -119,25 +119,60 @@ for (const beta of [false, true]) test(`the deployed app verifies ${beta ? "six"
 });
 
 test("each Wasm budget accepts its limit and rejects missing, invalid and oversized measurements", async () => {
-  const { checkWebBudget } = await import("../web/build-assets.ts");
+  const { checkWebBudget, checkWebRawBudget, formatWebBudget } = await import("../web/build-assets.ts");
   const raw = {
     "core.wasm": 25_165_824, "core.hot.wasm": 8_000_000, "core.cold.wasm": 25_165_824,
     "stillfail_web.wasm": 25_165_824, "stillfail_web.hot.wasm": 11_700_000, "stillfail_web.cold.wasm": 25_165_824,
   };
   const invalid = [undefined, NaN, -1, Infinity, "1"];
+  checkWebRawBudget(raw);
   checkWebBudget(raw, 0);
   checkWebBudget(raw, 4_900_000);
   for (const [name, limit] of Object.entries(raw)) {
     const missing: Record<string, number> = { ...raw };
     delete missing[name];
+    assert.throws(() => checkWebRawBudget(missing), new RegExp(name));
     assert.throws(() => checkWebBudget(missing, 4_900_000), new RegExp(name));
     for (const size of [...invalid, 0, limit + 1]) {
+      assert.throws(() => checkWebRawBudget({ ...raw, [name]: size as number }), new RegExp(name));
       assert.throws(() => checkWebBudget({ ...raw, [name]: size as number }, 4_900_000), new RegExp(name));
     }
   }
   for (const total of [...invalid, 4_900_001]) {
     assert.throws(() => checkWebBudget(raw, total as number), /Brotli.*4900000/);
   }
+  const tight = formatWebBudget({ ...raw, "stillfail_web.hot.wasm": 11_698_300, "core.hot.wasm": 7_900_000 }, 4_870_613);
+  assert.equal(tight.lines.length, 7);
+  assert.match(tight.lines.join("\n"), /stillfail_web\.hot\.wasm 11698300 \/ 11700000 bytes \(headroom \+1700\)/);
+  assert.match(tight.lines.join("\n"), /core\.hot\.wasm 7900000 \/ 8000000 bytes \(headroom \+100000\)/);
+  assert.match(tight.lines.join("\n"), /hot\.br11 4870613 \/ 4900000 bytes \(headroom \+29387\)/);
+  assert.deepEqual(tight.warnings.map(w => w.split(" ")[0]), ["stillfail_web.hot.wasm", "hot.br11"]);
+  const roomy = formatWebBudget({ ...raw, "stillfail_web.hot.wasm": 11_600_000, "core.hot.wasm": 7_900_000 }, 4_800_000);
+  assert.deepEqual(roomy.warnings, []);
+});
+
+test("packSplit fails fast on oversized raw hot Wasm before staging outputs", async t => {
+  const { packSplit } = await import("../web/split-artifact.ts");
+  const dir = mkdtempSync(join(tmpdir(), "web-split-budget-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bundle = join(dir, "bundle"), profile = join(dir, "profile"), stage = join(dir, "stage");
+  const originals = ["core.wasm", "stillfail_web.wasm"];
+  const parts = ["core.cold.wasm", "core.hot.wasm", "stillfail_web.cold.wasm", "stillfail_web.hot.wasm"];
+  mkdirSync(bundle);
+  mkdirSync(profile);
+  const files: Record<string, { bytes: number; sha256: string }> = {};
+  for (const name of [...originals, ...parts]) {
+    const data = name === "stillfail_web.hot.wasm" ? Buffer.alloc(11_700_001) : Buffer.from(name);
+    writeFileSync(join(originals.includes(name) ? bundle : profile, name), data);
+    files[name] = { bytes: data.length, sha256: createHash("sha256").update(data).digest("hex") };
+  }
+  const replay = Object.fromEntries(["login", "migrate", "list", "list-slow", "chat"].map(name => [name, { held: true }]));
+  writeFileSync(join(profile, "profile.json"), JSON.stringify({ files, replay }));
+  let reported: string[] = [];
+  assert.throws(() => packSplit(bundle, profile, stage, r => { reported = r.lines; }), /stillfail_web\.hot\.wasm.*11700000/);
+  assert.equal(reported.length, 6);
+  assert.match(reported.join("\n"), /stillfail_web\.hot\.wasm 11700001 \/ 11700000 bytes \(headroom -1\)/);
+  assert.equal(readdirSync(dir).includes("stage"), false);
 });
 
 test("split-test accepts one or two complete pairs only outside the release job", async t => {

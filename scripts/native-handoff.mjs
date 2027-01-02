@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { Resolver } from "node:dns/promises";
 import { createReadStream, realpathSync } from "node:fs";
 import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -102,22 +103,45 @@ function raceAbort(promise, signal) {
   return Promise.race([promise, aborted]).finally(() => signal.removeEventListener("abort", onAbort));
 }
 
-/** One request to `address` with the URL's own Host and TLS name; any HTTP answer but a redirect is the Response. */
-function directRequest(url, address, init, routeMs, idleMs) {
+function hasProxyEnv(url) {
+  const env = process.env;
+  if (env.ALL_PROXY || env.all_proxy) return true;
+  if (url.protocol === "https:") return Boolean(env.HTTPS_PROXY || env.https_proxy);
+  return Boolean(env.HTTP_PROXY || env.http_proxy);
+}
+
+/** One Node http/https request; optional `address` pins IPv4 + Host/SNI, `fresh` disables agent pooling. */
+function nodeRequest(url, init, timeoutMs, idleMs, { address = null, fresh = false } = {}) {
+  if (!address && url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new TypeError("Unsupported protocol for a fresh request: " + url.protocol);
+  }
   const headers = Object.fromEntries(new Headers(init.headers));
-  headers.host = url.host;
+  if (address) headers.host = url.host;
+  if (fresh) {
+    // Bypass undici and Node's globalAgent so retries never stay pinned to a stalled pooled/HTTP2 connection.
+    headers.connection = "close";
+    headers["accept-encoding"] = "identity";
+  }
   let body = init.body ?? null;
   if (typeof body === "string") body = Buffer.from(body);
   else if (body !== null && !(body instanceof Uint8Array)) throw new TypeError("Unsupported body for a direct request");
   if (body !== null && headers["content-length"] === undefined) headers["content-length"] = String(body.byteLength);
-  const { signal, cleanup } = timeoutSignal(routeMs, init.signal, true);
+  const { signal, cleanup } = timeoutSignal(timeoutMs, init.signal, true);
+  const doRequest = address || url.protocol === "https:" ? httpsRequest : httpRequest;
+  const reqOptions = {
+    method: init.method ?? "GET",
+    headers,
+    signal,
+    ...(fresh ? { agent: false } : {}),
+  };
   return new Promise((ok, fail) => {
     const failClean = (err) => { cleanup(); fail(err); };
-    const request = httpsRequest({ hostname: address, port: url.port || 443, servername: url.hostname,
-      path: url.pathname + url.search, method: init.method ?? "GET", headers, signal }, (response) => {
+    let request;
+    const onResponse = (response) => {
       const status = response.statusCode ?? 0;
       if (redirects.includes(status)) {
-        response.resume();
+        response.destroy();
+        request?.destroy();
         // The server's own answer, as fetch's redirect: "error" would refuse it: no other route is tried.
         const location = r2Host.test(url.hostname) ? "" : " to " + response.headers.location;
         failClean(Object.assign(new Error("HTTP " + status + ": redirected" + location), { status, redirect: true }));
@@ -135,16 +159,31 @@ function directRequest(url, address, init, routeMs, idleMs) {
       const nobody = [204, 205, 304].includes(status);
       if (nobody) response.resume();
       ok(new Response(nobody ? null : Readable.toWeb(response), { status, headers: resultHeaders }));
-    });
+    };
+    request = address
+      ? doRequest(
+          { hostname: address, port: url.port || 443, servername: url.hostname, path: url.pathname + url.search, ...reqOptions },
+          onResponse,
+        )
+      : doRequest(url, reqOptions, onResponse);
     request.setTimeout(idleMs, () => request.destroy(new Error("no bytes moved in " + idleMs + " ms")));
     request.on("error", failClean);
     request.end(body ?? undefined);
   });
 }
 
+/** One request to `address` with the URL's own Host and TLS name; any HTTP answer but a redirect is the Response. */
+function directRequest(url, address, init, routeMs, idleMs, fresh = false) {
+  return nodeRequest(url, init, routeMs, idleMs, { address, fresh });
+}
+
 const preferredRoutes = new Map();
 
-function usualRequest(at, init, usualMs) {
+function usualRequest(at, init, usualMs, idleMs, fresh = false) {
+  const url = at instanceof URL ? at : new URL(at);
+  if (fresh && (url.protocol === "http:" || url.protocol === "https:") && !hasProxyEnv(url)) {
+    return nodeRequest(url, init, usualMs, idleMs, { fresh: true });
+  }
   const { signal, cleanup } = timeoutSignal(usualMs, init.signal, true);
   return fetch(at, { ...init, redirect: "error", signal }).then(
     (response) => {
@@ -162,12 +201,18 @@ function usualRequest(at, init, usualMs) {
  * (release/2026-11-25's natives-mac-reader, 45428114521 and 45432440965). A route that answers anything ends it; one
  * that fails is said and the next tried. Once a route succeeds for an origin, later chunks try it first so a multi-part
  * upload does not repeat dead direct timeouts on every chunk (falling back to the other routes if it later fails).
- * Redirects are refused, as fetch's redirect: "error".
+ * Redirects are refused, as fetch's redirect: "error". When `options.fresh` is true (retries), bypass pooled fetch
+ * connections with a fresh HTTP/1.1 socket unless proxy environment variables apply.
  */
 export async function fetchHandoff(at, init = {}, options = {}) {
-  const { dnsMs = 5_000, routeMs = 15_000, idleMs = 8_000, usualMs = 120_000 } = options;
+  const { dnsMs = 5_000, routeMs = 15_000, idleMs = 8_000, usualMs = 120_000, fresh = false } = options;
   const url = new URL(at), dns = directDns(url);
-  if (!dns) return fetch(at, init);
+  if (!dns) {
+    if (fresh && (url.protocol === "http:" || url.protocol === "https:")) {
+      return usualRequest(at, init, usualMs, idleMs, true);
+    }
+    return fetch(at, init);
+  }
   const method = init.method ?? "GET";
   const upload = r2Host.test(url.hostname);
   const destination = upload ? "R2 object" : url.pathname;
@@ -177,7 +222,7 @@ export async function fetchHandoff(at, init = {}, options = {}) {
   let triedDirect = "", triedUsual = false, lastError = null;
   if (preferred?.kind === "direct") {
     try {
-      const response = await directRequest(url, preferred.address, init, routeMs, idleMs);
+      const response = await directRequest(url, preferred.address, init, routeMs, idleMs, fresh);
       if (response.status >= 500) preferredRoutes.delete(routeKey);
       return response;
     } catch (error) {
@@ -189,7 +234,7 @@ export async function fetchHandoff(at, init = {}, options = {}) {
     }
   } else if (preferred?.kind === "usual") {
     try {
-      const response = await usualRequest(at, init, usualMs);
+      const response = await usualRequest(at, init, usualMs, idleMs, fresh);
       if (response.status >= 500) preferredRoutes.delete(routeKey);
       return response;
     } catch (error) {
@@ -211,7 +256,7 @@ export async function fetchHandoff(at, init = {}, options = {}) {
   for (const address of addresses) {
     if (address === triedDirect) continue;
     try {
-      const response = await directRequest(url, address, init, routeMs, idleMs);
+      const response = await directRequest(url, address, init, routeMs, idleMs, fresh);
       if (response.status < 500) preferredRoutes.set(routeKey, { kind: "direct", address });
       return response;
     } catch (error) {
@@ -221,7 +266,7 @@ export async function fetchHandoff(at, init = {}, options = {}) {
     }
   }
   if (triedUsual) throw lastError ?? new Error("all handoff routes failed");
-  const response = await usualRequest(at, init, usualMs);
+  const response = await usualRequest(at, init, usualMs, idleMs, fresh);
   if (response.status < 500) preferredRoutes.set(routeKey, { kind: "usual" });
   return response;
 }
@@ -289,12 +334,77 @@ export function resolveTargets(spec, host = `${process.platform}-${process.arch}
   return allowed.size ? allowed : null;
 }
 
+const strongEtagPattern = /^"[\x21\x23-\x7e\x80-\xff]+"$/;
+const isStrongEtag = (tag) => typeof tag === "string" && strongEtagPattern.test(tag.trim());
+const hasAcceptRangesBytes = (header) =>
+  typeof header === "string" && header.toLowerCase().split(",").some((item) => item.trim() === "bytes");
+const parseContentLength = (header) => {
+  if (typeof header !== "string") return null;
+  const trimmed = header.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const value = Number(trimmed);
+  return Number.isSafeInteger(value) ? value : null;
+};
+const isIdentityEncoding = (header) => !header || header.trim().toLowerCase() === "identity";
+const sanitizeCfRay = (header) => {
+  if (typeof header !== "string") return null;
+  const cleaned = header.replace(/[\r\n\s]+/g, "").slice(0, 64);
+  return cleaned || null;
+};
+const formatDiag = (state) => {
+  const parts = [
+    "phase=" + (state.phase ?? "headers"),
+    "status=" + (state.status ?? "?"),
+    "bytes=" + (state.received ?? 0) + "/" + (state.contentLength ?? "?"),
+  ];
+  if (state.cfRay) parts.push("cf-ray=" + state.cfRay);
+  return parts.join(" ");
+};
+function resetResumeState(state) {
+  state.chunks = [];
+  state.received = 0;
+  state.etag = null;
+  state.acceptRanges = false;
+  state.contentLength = null;
+}
+function withDiag(error, state) {
+  const base = String(error?.message ?? error).replace(/(https?:\/\/[^\s?#]+)\?[^\s#]*/g, "$1");
+  const msg = base.includes(" [phase=") ? base : `${base} [${formatDiag(state)}]`;
+  const out = new Error(msg, error?.cause ? { cause: error.cause } : undefined);
+  if (error?.name) out.name = error.name;
+  if (error?.status !== undefined) out.status = error.status;
+  if (error?.retryable) out.retryable = true;
+  if (error?.redirect) out.redirect = true;
+  return out;
+}
+function finalizeResumedBody(state) {
+  if (state.contentLength !== null && state.received !== state.contentLength) {
+    const err = withDiag(
+      new Error(state.received < state.contentLength ? "truncated body" : "response exceeded expected length"),
+      state,
+    );
+    err.retryable = true;
+    if (state.received > state.contentLength || !(state.received > 0 && state.acceptRanges && isStrongEtag(state.etag))) {
+      resetResumeState(state);
+    }
+    throw err;
+  }
+  return Buffer.concat(state.chunks);
+}
+
 /** Read a Response body while enforcing a per-chunk idle timeout and caller abort signal. */
-async function readBodyWithIdle(response, idleMs, signal) {
+async function readBodyWithIdle(response, idleMs, signal, state = null) {
   if (!response.body?.getReader) {
     const bodyTimeout = timeoutSignal(idleMs, signal, true);
     try {
-      return await raceAbort(response.arrayBuffer(), bodyTimeout.signal);
+      const buf = await raceAbort(response.arrayBuffer(), bodyTimeout.signal);
+      if (!state) return buf;
+      const bytes = new Uint8Array(buf);
+      if (bytes.byteLength) {
+        state.chunks.push(bytes);
+        state.received += bytes.byteLength;
+      }
+      return finalizeResumedBody(state);
     } finally {
       bodyTimeout.cleanup();
     }
@@ -346,9 +456,17 @@ async function readBodyWithIdle(response, idleMs, signal) {
       if (stallError) throw stallError;
       signal?.throwIfAborted();
       if (step.done) break;
-      if (step.value?.byteLength) chunks.push(step.value);
+      if (step.value?.byteLength) {
+        if (state) {
+          const copy = new Uint8Array(step.value);
+          state.chunks.push(copy);
+          state.received += copy.byteLength;
+        } else {
+          chunks.push(step.value);
+        }
+      }
     }
-    return Buffer.concat(chunks);
+    return state ? finalizeResumedBody(state) : Buffer.concat(chunks);
   } finally {
     signal?.removeEventListener("abort", onAbort);
     try { reader.releaseLock(); } catch {}
@@ -358,39 +476,123 @@ async function readBodyWithIdle(response, idleMs, signal) {
 async function transfer(url, options, consume, policy = {}) {
   const direct = directDns(new URL(url));
   const method = options.method ?? "GET";
+  const resume = Boolean(policy.resume);
   const timeouts = policy.timeoutsMs ?? (method === "GET" ? (direct ? directGetTimeoutsMs : getTimeoutsMs) : writeTimeoutsMs);
   const maxAttempts = timeouts.length;
-  const backoffMs = policy.backoffMs ?? ((attempt) => attempt * 1000);
+  const random = policy.random ?? Math.random;
+  const backoffMs = policy.backoffMs ?? ((attempt) => Math.round(attempt * 1000 * (0.5 + random() * 0.5)));
   const now = policy.now ?? Date.now;
   const deadlineAt = policy.deadlineAt ?? Infinity;
   const callerSignal = options.signal;
+  const state = {
+    chunks: [],
+    received: 0,
+    etag: null,
+    acceptRanges: false,
+    contentLength: null,
+    phase: "headers",
+    status: null,
+    cfRay: null,
+  };
   for (let attempt = 1; ; attempt++) {
     callerSignal?.throwIfAborted();
     const remaining = deadlineAt - now();
     if (remaining <= 0) throw new Error("Native restore deadline exceeded");
+    state.phase = "headers";
+    state.status = null;
+    state.cfRay = null;
+    const canResume = resume && state.received > 0 && state.acceptRanges && isStrongEtag(state.etag);
+    if (resume && state.received > 0 && !canResume) resetResumeState(state);
     try {
       const attemptCap = timeouts[Math.min(attempt - 1, timeouts.length - 1)];
       const timeoutMs = Number.isFinite(deadlineAt) ? Math.min(attemptCap, Math.max(1, remaining)) : attemptCap;
       const attemptTimeout = timeoutSignal(timeoutMs, callerSignal);
       const signal = attemptTimeout.signal;
+      const idleMs = Math.min(policy.idleMs ?? defaultGetIdleMs, timeoutMs);
+      const fresh = attempt >= 2;
       const fetchOpts = direct
         ? {
             routeMs: timeoutMs,
             usualMs: timeoutMs,
-            idleMs: Math.min(policy.idleMs ?? defaultGetIdleMs, timeoutMs),
+            idleMs,
+            ...(fresh ? { fresh: true } : {}),
           }
-        : undefined;
+        : fresh
+          ? {
+              usualMs: timeoutMs,
+              idleMs,
+              fresh: true,
+            }
+          : undefined;
       try {
         // Cut stalls on both direct and usual routes via an explicit AbortController timer (and raceAbort in case
         // fetch or a body read ignores abort), and pass escalating routeMs/usualMs/idleMs caps on direct routes.
         const fetcher = policy.fetcher ?? fetchHandoff;
+        const requestInit = { ...options, redirect: "error", signal };
+        if (canResume) {
+          const baseHeaders = options.headers ? Object.fromEntries(new Headers(options.headers)) : {};
+          requestInit.headers = { ...baseHeaders, range: `bytes=${state.received}-`, "if-range": state.etag };
+        }
         const attemptWork = (async () => {
-          const response = await fetcher(
-            url,
-            { ...options, redirect: "error", signal },
-            fetchOpts,
-          );
-          if (response.ok) return await consume(response, signal);
+          const response = await fetcher(url, requestInit, fetchOpts);
+          state.status = response.status;
+          state.cfRay = sanitizeCfRay(response.headers?.get?.("cf-ray") ?? null);
+          if (resume && response.status === 416 && canResume) {
+            await response.body?.cancel?.().catch(() => {});
+            const err = withDiag(new Error("HTTP 416: range not satisfiable"), state);
+            err.status = 416;
+            err.retryable = true;
+            resetResumeState(state);
+            throw err;
+          }
+          if (response.ok) {
+            if (resume) {
+              if (response.status === 206) {
+                const rangeHeader = response.headers?.get?.("content-range") ?? "";
+                const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(rangeHeader.trim());
+                const responseEtag = response.headers?.get?.("etag") ?? null;
+                const start = match ? Number(match[1]) : -1;
+                const end = match ? Number(match[2]) : -1;
+                const total = match ? Number(match[3]) : -1;
+                const etagOk = responseEtag === null || responseEtag.trim() === state.etag;
+                const rangeOk = Boolean(
+                  canResume &&
+                  match &&
+                  Number.isSafeInteger(start) && Number.isSafeInteger(end) && Number.isSafeInteger(total) &&
+                  start === state.received &&
+                  end >= start &&
+                  end < total &&
+                  (state.contentLength === null || total === state.contentLength) &&
+                  isIdentityEncoding(response.headers?.get?.("content-encoding") ?? null) &&
+                  etagOk,
+                );
+                if (!rangeOk) {
+                  await response.body?.cancel?.().catch(() => {});
+                  const err = withDiag(new Error("HTTP 206: invalid content-range " + JSON.stringify(rangeHeader)), state);
+                  err.status = 206;
+                  err.retryable = true;
+                  resetResumeState(state);
+                  throw err;
+                }
+                state.contentLength = total;
+                const acceptHeader = response.headers?.get?.("accept-ranges");
+                if (acceptHeader !== null && acceptHeader !== undefined) {
+                  state.acceptRanges = hasAcceptRangesBytes(acceptHeader);
+                }
+              } else if (response.status === 200) {
+                resetResumeState(state);
+                const identity = isIdentityEncoding(response.headers?.get?.("content-encoding") ?? null);
+                if (identity) {
+                  state.acceptRanges = hasAcceptRangesBytes(response.headers?.get?.("accept-ranges") ?? null);
+                  const tag = response.headers?.get?.("etag") ?? null;
+                  state.etag = isStrongEtag(tag) ? tag.trim() : null;
+                  state.contentLength = parseContentLength(response.headers?.get?.("content-length") ?? null);
+                }
+              }
+            }
+            state.phase = "body";
+            return await consume(response, signal, state);
+          }
           const text = (await response.text().catch(() => "")).trim().slice(0, 200);
           throw Object.assign(new Error("HTTP " + response.status + (text ? ": " + text : "")), { status: response.status });
         })();
@@ -398,13 +600,16 @@ async function transfer(url, options, consume, policy = {}) {
       } finally {
         attemptTimeout.cleanup();
       }
-    } catch (error) {
+    } catch (rawError) {
+      if (callerSignal?.aborted) throw rawError;
+      const error = withDiag(rawError, state);
       const status = error?.status;
-      if (direct && !callerSignal?.aborted && !(status && status < 500 && status !== 429)) {
+      const fatalStatus = status && status < 500 && status !== 429 && !error?.retryable;
+      if (direct && !fatalStatus) {
         preferredRoutes.delete(direct + "\0" + new URL(url).origin);
       }
       const delay = backoffMs(attempt);
-      if (callerSignal?.aborted || attempt >= maxAttempts || now() + delay >= deadlineAt || (status && status < 500 && status !== 429)) throw error;
+      if (attempt >= maxAttempts || now() + delay >= deadlineAt || fatalStatus) throw error;
       log(method + " " + new URL(url).pathname + " attempt " + attempt + " failed (" + reason(error) + "); again in " + (delay / 1000) + " s");
       await new Promise((resolve, reject) => {
         const timer = setTimeout(() => { callerSignal?.removeEventListener("abort", stop); resolve(); }, delay);
@@ -463,7 +668,14 @@ export async function uploadToR2(upload, key, bytes, policy = {}) {
             redirect: "error",
             signal: attemptTimeout.signal,
           },
-          direct ? { routeMs: Math.min(timeoutMs, 15_000), usualMs: timeoutMs } : undefined,
+          (() => {
+            const fresh = attempt >= 2;
+            return direct
+              ? { routeMs: Math.min(timeoutMs, 15_000), usualMs: timeoutMs, ...(fresh ? { fresh: true } : {}) }
+              : fresh
+                ? { usualMs: timeoutMs, fresh: true }
+                : undefined;
+          })(),
         ),
         attemptTimeout.signal,
       );
@@ -637,6 +849,7 @@ export async function restore(dir, sha, options = {}) {
   const policy = {
     ...(options.getTimeoutsMs ? { timeoutsMs: options.getTimeoutsMs } : {}),
     ...(options.backoffMs ? { backoffMs: options.backoffMs } : {}),
+    ...(options.random !== undefined ? { random: options.random } : {}),
     ...(options.fetcher ? { fetcher: options.fetcher } : {}),
     idleMs: getIdleMs,
     now,
@@ -694,8 +907,8 @@ export async function restore(dir, sha, options = {}) {
               await transfer(
                 host + "/" + key,
                 { signal: abort.signal },
-                (r, signal) => readBodyWithIdle(r, Math.min(getIdleMs, Math.max(1, deadlineAt - now())), signal),
-                policy,
+                (r, signal, state) => readBodyWithIdle(r, Math.min(getIdleMs, Math.max(1, deadlineAt - now())), signal, state),
+                { ...policy, resume: true },
               ),
             );
           } catch (error) {

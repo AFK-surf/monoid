@@ -48,6 +48,7 @@ test "remote job: new_job uses jobs.fs.sep for log_path and spawn_job delegates 
   station_sys::set_world(w)
   let root = ds_tmp("remote-job-win-spawn")
   let st = ds_open_station("jobs", root + "/data", [1700000000000L], 0L, 1L)
+  ds_write(st.data + "/mesh/cloud.json", "{\"workspace\":\"ws1\",\"station\":\"here\"}")
   let spawned : Array[String] = []
   let spawned_logs : Array[String] = []
   let base_backend = station_jobs::real_proc_backend()

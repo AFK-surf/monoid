@@ -273,6 +273,7 @@ fn chat_items(
   sizes : Option[MoveSizes] = None,
   chat_runtimes : Option[Map[String, Array[String]]] = None,
   gone : Map[String, GoneAccount] = Map::new(),
+  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Result[Array[base_codec::Json], String] {
   let out : Array[base_codec::Json] = []
   let (failed_key, _) = failed
@@ -293,6 +294,7 @@ fn chat_items(
   }
   let mut after = ""
   while true {
+    if move_plan_stopped(stop) { return Err("station is stopping") }
     let rows = match station_store::chat_sessions_page_of_ws(db, home, ws, after, PLAN_PAGE) { Ok(r) => r; Err(e) => return Err(e.message) }
     let row_by_key : Map[String, Map[String, base_codec::Json]] = Map::new()
     let live_page_keys : Array[String] = []
@@ -345,6 +347,7 @@ fn chat_items(
       None => ()
     }
     for entry in kept {
+      if move_plan_stopped(stop) { return Err("station is stopping") }
       let (chat_id, keys) = entry
       let primary_row = match row_by_key.get(chat_id) {
         Some(r) => r
@@ -455,10 +458,11 @@ fn chat_items(
         }
       }
       // 3. Linked git worktrees across all group members (`chats.ts:143-148`).
+      let repo_cancelled : Option[() -> Bool] = match stop { Some(_) => Some(fn() -> Bool { move_plan_stopped(stop) }); None => None }
       for m in members {
         let wd = match sql_db::row_val(m, "workspace") { Str(s) => s; _ => "" }
         if wd == "" { continue }
-        for re in workspace_repo_entries(wd) {
+        for re in workspace_repo_entries(wd, cancelled=repo_cancelled) {
           let (rid, _, _) = re
           push_need("repos " + rid)
           if !repo_ids_seen.contains(rid) {

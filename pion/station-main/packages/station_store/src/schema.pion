@@ -1477,5 +1477,28 @@ pub fn ensure_restore_target_schema(
     Ok(())
   })
   db.close()
-  res
+  match res {
+    Err(se) => {
+      let base_code = se.code & 255
+      if base_code == 10 || base_code == 13 {
+        // On SQLITE_IOERR (10) / SQLITE_FULL (13) (including extended codes),
+        // pagerStress can latch PAGER_ERROR so same-connection ROLLBACK/close leaves
+        // a hot rollback journal behind; future read-only opens then fail with
+        // SQLITE_READONLY_ROLLBACK (776). Open a fresh isolated RW connection (no
+        // OPEN_CREATE, no BRIEF reuse, no WAL checkpoint on close, no journal_mode
+        // change, no inode change) and read page 1 via user_version so SQLite's
+        // native hot-journal rollback truncates the DB and unlinks `-journal`.
+        match sql_db::Db::attach_isolated(db_path, wait_ms=0, derived=false) {
+          Ok(rec) => {
+            let _ = rec.set_no_ckpt_on_close(true)
+            let _ = user_version(rec)
+            rec.close()
+          }
+          Err(_) => ()
+        }
+      }
+      Err(se)
+    }
+    Ok(()) => Ok(())
+  }
 }

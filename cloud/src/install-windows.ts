@@ -1119,6 +1119,22 @@ function RescueTakesOver([string]$installed, [string]$src, [string]$versionFile,
   return -not ($null -ne $have -and $null -ne $comes -and $comes -lt $have)
 }
 
+# Builds the scheduled task trigger and principal for the current Windows identity.
+# LocalSystem (SID S-1-5-18, locale-independent) starts at boot as a service account; other users stay AtLogOn.
+function TaskSchedule {
+  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+  if ($identity.User -and $identity.User.Value -eq 'S-1-5-18') {
+    return @{
+      Trigger = New-ScheduledTaskTrigger -AtStartup
+      Principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType ServiceAccount -RunLevel $runLevel
+    }
+  }
+  return @{
+    Trigger = New-ScheduledTaskTrigger -AtLogOn -User $identity.Name
+    Principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel $runLevel
+  }
+}
+
 function EnsureRescue {
   if ($env:STILLFAIL_NO_RESCUE) { return }
   $rSrc = $null
@@ -1159,10 +1175,9 @@ function EnsureRescue {
     $haveRescue = Get-ScheduledTask -TaskName $rescueTask -ErrorAction SilentlyContinue
     if (-not $haveRescue) {
       $rAct = New-ScheduledTaskAction -Execute $rescueBin -Argument ('run --data "' + $data + '"') -WorkingDirectory $rescueDir
-      $rTrig = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+      $rSched = TaskSchedule
       $rSet = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -StartWhenAvailable
-      $rPrin = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel $runLevel
-      Register-ScheduledTask -TaskName $rescueTask -Action $rAct -Trigger $rTrig -Settings $rSet -Principal $rPrin -Force | Out-Null
+      Register-ScheduledTask -TaskName $rescueTask -Action $rAct -Trigger $rSched.Trigger -Settings $rSet -Principal $rSched.Principal -Force | Out-Null
     }
     $rInfo = Get-ScheduledTask -TaskName $rescueTask -ErrorAction SilentlyContinue
     if ($rInfo -and $rInfo.State -ne 'Running') { Start-ScheduledTask -TaskName $rescueTask -ErrorAction SilentlyContinue }
@@ -1806,10 +1821,9 @@ if (-not $handed) {
   $usedTask = $false
   try {
     $action = New-ScheduledTaskAction -Execute $launch -Argument $arguments -WorkingDirectory $data
-    $trigger = New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+    $schedule = TaskSchedule
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -StartWhenAvailable
-    $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel $runLevel
-    Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
+    Register-ScheduledTask -TaskName $task -Action $action -Trigger $schedule.Trigger -Settings $settings -Principal $schedule.Principal -Force | Out-Null
     $registeredNewTask = $true
     Start-ScheduledTask -TaskName $task
     $usedTask = $true

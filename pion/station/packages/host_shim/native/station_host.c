@@ -166,6 +166,7 @@ static size_t g_stdin_limit = STH_STDIN_MOST;
 static size_t g_sys_queued = 0;
 static size_t g_sys_waiters = 0;
 static size_t g_queue_waiters = 0;
+static size_t g_side_waiters = 0;
 
 // Only synchronous callers in the sessions host register here. The linked
 // nodes live on their callers' stacks, under g_lock until completion or stop.
@@ -186,6 +187,7 @@ static int g_stopping = 0;
 static int g_in_flight = 0;
 static uintptr_t g_gen = 0;
 static uint64_t g_stop_gen = 0;
+static uint64_t g_side_wake_gen = 0;
 static int g_stdin_started = 0;
 
 static void put_u64_le(uint8_t *at, uint64_t v) {
@@ -349,6 +351,14 @@ void sth_set_side_range(int64_t lo, int64_t hi) {
     sth_unlock(&g_lock);
 }
 
+void sth_wake_side(void) {
+    ensure_queue_init();
+    sth_lock(&g_lock);
+    g_side_wake_gen += 1;
+    sth_broadcast(&g_queue_cond);
+    sth_unlock(&g_lock);
+}
+
 void sth_set_stdin_limit_for_test(size_t limit_bytes) {
     ensure_queue_init();
     sth_lock(&g_lock);
@@ -449,6 +459,14 @@ int32_t sth_wait_for_queue_waiter_for_test(int64_t timeout_ms) {
     ensure_queue_init();
     sth_lock(&g_lock);
     int32_t ok = wait_for_counter_nonzero_locked(&g_queue_waiters, timeout_ms);
+    sth_unlock(&g_lock);
+    return ok;
+}
+
+int32_t sth_wait_for_side_waiter_for_test(int64_t timeout_ms) {
+    ensure_queue_init();
+    sth_lock(&g_lock);
+    int32_t ok = wait_for_counter_nonzero_locked(&g_side_waiters, timeout_ms);
     sth_unlock(&g_lock);
     return ok;
 }
@@ -735,20 +753,24 @@ static void *wait_lane(int side, int64_t ms, int64_t *out_len) {
     ensure_queue_init();
     sth_lock(&g_lock);
     uint64_t stop_gen = g_stop_gen;
+    uint64_t wake_gen = g_side_wake_gen;
     if (*head == NULL && ms != 0) {
-        if (!side) {
+        if (side) {
+            g_side_waiters += 1;
+            sth_broadcast(&g_test_waiter_cond);
+        } else {
             g_queue_waiters += 1;
             sth_broadcast(&g_test_waiter_cond);
         }
 #ifdef _WIN32
         if (ms < 0) {
-            while (*head == NULL && g_stop_gen == stop_gen) {
+            while (*head == NULL && g_stop_gen == stop_gen && (!side || g_side_wake_gen == wake_gen)) {
                 SleepConditionVariableSRW(&g_queue_cond, &g_lock, INFINITE, 0);
             }
         } else {
             int64_t capped = ms > 86400000LL ? 86400000LL : ms;
             int64_t deadline = sth_now_ms() + capped;
-            while (*head == NULL && g_stop_gen == stop_gen) {
+            while (*head == NULL && g_stop_gen == stop_gen && (!side || g_side_wake_gen == wake_gen)) {
                 int64_t left = deadline - sth_now_ms();
                 if (left <= 0) {
                     break;
@@ -760,13 +782,13 @@ static void *wait_lane(int side, int64_t ms, int64_t *out_len) {
         }
 #elif defined(__APPLE__)
         if (ms < 0) {
-            while (*head == NULL && g_stop_gen == stop_gen) {
+            while (*head == NULL && g_stop_gen == stop_gen && (!side || g_side_wake_gen == wake_gen)) {
                 pthread_cond_wait(&g_queue_cond, &g_lock);
             }
         } else {
             int64_t capped = ms > 86400000LL ? 86400000LL : ms;
             int64_t deadline = sth_now_ms() + capped;
-            while (*head == NULL && g_stop_gen == stop_gen) {
+            while (*head == NULL && g_stop_gen == stop_gen && (!side || g_side_wake_gen == wake_gen)) {
                 int64_t left = deadline - sth_now_ms();
                 if (left <= 0) {
                     break;
@@ -781,7 +803,7 @@ static void *wait_lane(int side, int64_t ms, int64_t *out_len) {
         }
 #else
         if (ms < 0) {
-            while (*head == NULL && g_stop_gen == stop_gen) {
+            while (*head == NULL && g_stop_gen == stop_gen && (!side || g_side_wake_gen == wake_gen)) {
                 pthread_cond_wait(&g_queue_cond, &g_lock);
             }
         } else {
@@ -794,19 +816,21 @@ static void *wait_lane(int side, int64_t ms, int64_t *out_len) {
                 at.tv_sec += 1;
                 at.tv_nsec -= 1000000000L;
             }
-            while (*head == NULL && g_stop_gen == stop_gen) {
+            while (*head == NULL && g_stop_gen == stop_gen && (!side || g_side_wake_gen == wake_gen)) {
                 if (pthread_cond_timedwait(&g_queue_cond, &g_lock, &at) != 0) {
                     break;
                 }
             }
         }
 #endif
-        if (!side) {
+        if (side) {
+            g_side_waiters -= 1;
+        } else {
             g_queue_waiters -= 1;
         }
     }
     // Always prioritize delivering any retained event (e.g., stdin/EOF); only return NULL
-    // when the queue is actually empty (timed out or woken by sth_stop()).
+    // when the queue is actually empty (timed out or woken by sth_stop()/sth_wake_side()).
     sth_event_t *e = *head;
     if (e != NULL) {
         *head = e->next;

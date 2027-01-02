@@ -486,7 +486,7 @@ pub fn ClientCore::try_patch_chat_send(
       if a0.seq.to_int() != dec_ans_seq || !a0.card { return None }
     }
     if prev_val.state_ask.is_some() { return None }
-  } else if prev_val.decision.is_some() || prev_val.asks.items.length() > 0 || prev_val.state_ask.is_some() {
+  } else if prev_val.decision.is_some() || prev_val.asks.items.length() > 0 || prev_val.state_ask.is_some() || prev_val.ask_back.is_some() {
     return None
   }
   let clear_state_footer = match prev_val.state_lead {

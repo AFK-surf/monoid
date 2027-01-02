@@ -77,6 +77,33 @@ test "w7_t13b deferred profiles hits LIST_GIVES_MOST anti-starvation bound under
   pf_close(f, "bound")
 }
 
+test "w7_t13b deferred profiles hits LIST_GIVES_US anti-starvation bound after 500ms" {
+  let f = py_open()
+  py_pause(f, "profiles")
+  w7op_settle_rt(f)
+  unsafe { pion_rt_test_set_mono_us(2_000_000L) }
+  cgr_wait(1L, 1L)
+  // First wake records open_gave_from and defers.
+  let ran0 = f.s.ran.length()
+  let d0 = on_wake_now()
+  w7op_must(d0 == 0L, "initial deferral schedules immediate next wake")
+  w7op_must(f.sess.slots.wake.open_gave == 1, "open_gave set to 1 on first deferral")
+  w7op_must(f.s.ran.length() == ran0, "first deferral ran 0 SQL queries")
+  // Just before 500ms (499_999us elapsed): still yields.
+  unsafe { pion_rt_test_set_mono_us(2_499_999L) }
+  let d1 = on_wake_now()
+  w7op_must(d1 == 0L, "deferral at 2_499_999us schedules next wake")
+  w7op_must(f.sess.slots.wake.open_gave == 2, "still deferred at 2_499_999us")
+  w7op_must(f.s.ran.length() == ran0, "no SQL at 2_499_999us")
+  // At 500ms (2_500_000us): must force forward progress instead of starving.
+  unsafe { pion_rt_test_set_mono_us(2_500_000L) }
+  let _ = on_wake_now()
+  w7op_must(f.sess.slots.wake.open_gave == 0, "open_gave reset at 2_500_000us")
+  w7op_must(f.s.ran.length() > ran0, "profiles ran a slice at 2_500_000us")
+  cgr_quiet()
+  pf_close(f, "time-bound")
+}
+
 test "w7_t13b deferred profiles still advances immediately for non-open queued messages" {
   let f = py_open()
   py_pause(f, "profiles")

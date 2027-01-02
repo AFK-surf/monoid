@@ -206,14 +206,24 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       }
       if made_as == 1 || made_as == 2 || made_as == 5 || made_as == 9 || made_as == 10 {
         let id = fn() { sfbase::remote_bare_station(address()) }
+        let is_station = made_as != 2
         line.on_menu(fn(m) {
-          sf::menu(signals::untracked(fn() { sfpages::station_row_folder_menu_items(src, w.id, id(), origin=origin()) }), from=sf::at_point(m.wx, m.wy))
+          let items : Array[Option[sf::MenuItem]] = []
+          if is_station && signals::untracked(st_data) is Some(st) {
+            if sfpages::station_row_label_menu_item(core, here, st, sf::Anchor::At(m.wx, m.wy, 0.0, 0.0), direct=true) is Some(lbl_item) {
+              items.push(Some(lbl_item))
+            }
+          }
+          for it in signals::untracked(fn() { sfpages::station_row_folder_menu_items(src, w.id, id(), origin=origin()) }) {
+            items.push(it)
+          }
+          sf::menu(items, from=sf::at_point(m.wx, m.wy))
         }) |> ignore
       }
       let draw = fn(line : view::View) {
         if made_as == 6 {
           let summed = signals::computed(fn(_) {
-            sfpages::stations_overview_summary(stations_listed(src, w), settings::rigs_listed(core, here()), ws_view=src.topic("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) })).get().value)
+            sfpages::stations_overview_summary(stations_listed(src, w), settings::rigs_listed(core, here()), ws_view=sfbase::workspace_view_of(src.topic("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) })).get().value))
           }, loc="src/sfdesk/places_side_node.pion@stillfail")
           let ov_label = fn() { sf::t("web-pages.stations.overview.title") }
           sf::nav_item_node(line, list_at, fn() { lit("ov") }, ov_label, fn(_) {
@@ -969,14 +979,15 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
   let turned_off_c = signals::computed(fn(_) { now().manual || now().state.kind == Some("host") }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let show_foot = fn() { windows() && !turned_off_c.get() && !(sf::comma_look() && !usable()) }
   let sub_line = held(fn() {
-    // (chips read a while ago: how long ago, or honest limit-hit label)
-    if windows() { return if show_foot() { sfbase::quota_limit_compact_label(quota()) } else { "" } }
-    if sfbase::quota_is_limit_hit(quota()) { return sfbase::quota_limit_compact_label(quota()) }
+    // (chips read a while ago: how long ago, honest limit-hit label, or calm quota-unavailable label)
+    if windows() { return if show_foot() { sfbase::quota_row_subtext(quota()) } else { "" } }
+    if sfbase::quota_is_limit_hit(quota()) { return sfbase::quota_row_subtext(quota()) }
     let credits = collections::opt_bind(quota(), fn(q) { q.credits_text }).unwrap_or("")
     if quota() is Some(q) && q.state == "ok" && credits != "" { return credits }
     if !usable() || trouble() != "" || ["key", "local"].contains(now().group) { return "" }
     guard quota() is Some(q) else { return sf::t("web-main.quota.unchecked") }
     match q.state {
+      "unavailable" => sf::t("android-settings.quota.unavailable")
       _ if q.detail.unwrap_or("") != "" => q.detail.unwrap_or("")
       "unsupported" => sf::t("android-settings.quota.none")
       "ok" => ""
@@ -1009,23 +1020,21 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
       sfbase::show_chosen()
     })
   }
-  // (its pool's origin where it is a pool's, with any trouble as a state tag after it; otherwise trouble alone in its
-  // tone's words; the station it runs on is its page's to say)
+  // (trouble first in its tone's ink for vertical scan consistency across own and pool accounts, followed by quiet
+  // plain muted `Monoid 下发` on the same line when pooled — matches mobile `profiles_list.pion` with zero pill noise)
   let row_lines = fn(ls : view::View) {
     if is_pooled_shape {
       sf::list_row_line_node(ls, fn(r) {
-        sf::nav_meta_node(r, fn() { sf::t("web-pages.profiles.share.poolProvided") }, loc="src/sfdesk/places_side_node.pion@stillfail")
-        r.show(at_once=true, fn() { trouble() != "" }, fn(st) {
-          // (clear of the row's foot-right corner when no quota chips sit below it)
-          st.margin(.By(fn() { (0.0, 0.0, sf::corner_clear(sf::side_item_corner(), sf::band_pad_in(list_at), extra=0.5), 0.0) }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
-          sf::state_tag_node(st, trouble, fn() {
-            match tone() {
-              "red" => .Red
-              "neutral" | "" => .Neutral
-              _ => .Amber
-            }
-          }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        sf::style_node(r, fn() { ui::style(row=true, gap=.S2, align=.ACenter) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        r.show(at_once=true, fn() { trouble() != "" }, fn(k) {
+          k.shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+          sf::nav_meta_node(k, trouble, look=fn() { trouble_ink(tone()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
         }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        r.box(fn(src) {
+          src.shrink(.Is(0.0), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+          sf::nav_meta_node(src, fn() { sf::t("web-pages.profiles.share.poolProvided") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        |> ignore
       }, loc="src/sfdesk/places_side_node.pion@stillfail")
     } else {
       ls.show(at_once=true, fn() { trouble() != "" }, fn(k) {

@@ -172,7 +172,7 @@ pub fn card_of_row(row : base_codec::Json) -> Option[base_codec::Json] {
 /// a person's message (`decisions.ts` `system`). Distinct from `system_card_kind` (`chat_view.pion`), which matches
 /// station-posted approval cards (`mcpServer`, `retire`, `move`) whose option labels are localized here and which are
 /// conversational cards.
-fn is_system_card(card : base_codec::Json) -> Bool {
+pub fn is_system_card(card : base_codec::Json) -> Bool {
   j_str(card, "type") == "login" ||
   j_is_obj(base_codec::json_get(card, "vault")) ||
   j_is_obj(base_codec::json_get(card, "adb")) ||
@@ -280,6 +280,76 @@ pub fn asked_decider_of_row(row : base_codec::Json) -> Option[String] {
     None => base_codec::json_null()
   }
   decider_of(card_obj, creator)
+}
+
+/// The card the row asks with (`asked_of_row`), and whether the chat that leads it decides it: what its agents ask, never
+/// what the station itself asks for them (a sign-in, a device), which a person alone decides.
+fn asked_card_of_row(row : base_codec::Json) -> (base_codec::Json, Bool) {
+  let card = match asked_of_row(row) {
+    Some(d) => base_codec::json_get(d, "card").unwrap_or(base_codec::json_null())
+    None => base_codec::json_null()
+  }
+  (card, is_led_subchat(row) && !is_system_card(card))
+}
+
+/// Whether `who`, who decides what a chat asks (`decider_of`), is another than the viewer `me`: another member here. Anyone
+/// else (a platform's account, one who left) may be the viewer, so nothing is held back from them. A `request` of the
+/// station's own (a system card but a login) is whom it names' alone, member or not, and with nobody `named` anyone's:
+/// its station says who may.
+pub fn is_another_decider(who : String, request~ : Bool, named~ : Bool, me : base_codec::Json, members : () -> Members) -> Bool {
+  if is_viewer_match(me, who) { return false }
+  if request { return named }
+  members().of_email_ascii(who) is Some(_) || members().of_id_ascii(who) is Some(_)
+}
+
+/// Whether owners and admins alone decide the request `card` where it names nobody: a plugin's, a whole station's.
+fn managers_decide(card : base_codec::Json) -> Bool {
+  let enroll = base_codec::json_get(card, "enroll")
+  j_is_obj(base_codec::json_get(card, "plugin")) || (j_is_obj(enroll) && !(j_opt_str(enroll.unwrap_or(base_codec::json_null()), "mode") == Some("tasks")))
+}
+
+/// Whether the viewer `me` is known here as a member who is neither an owner nor an admin.
+fn is_plain_member(me : base_codec::Json, members : Members) -> Bool {
+  let email = j_str(me, "email")
+  let role = match members.of_id_ascii(j_str(me, "id")) {
+    Some(m) => j_str(m, "role")
+    None => match members.of_email_ascii(email) { Some(m) if email != "" => j_str(m, "role"); _ => "" }
+  }
+  role != "" && role != "owner" && role != "admin"
+}
+
+/// Whether what the row asks is the viewer's to decide, asked still or let go of: what its page offers 忽略 and 撤销 for.
+/// What nobody known here decides is anyone's, but what owners and admins alone do (`managers_decide`) no other member's,
+/// unless they began the chat: it is among what waits on them, to be let go of there.
+pub fn asks_viewer(row : base_codec::Json, me : base_codec::Json, members : () -> Members) -> Bool {
+  let (card, by_lead) = asked_card_of_row(row)
+  if by_lead || !(card is base_codec::Json::Obj(_)) { return false }
+  let request = is_system_card(card) && j_str(card, "type") != "login"
+  let named = j_trimmed(base_codec::json_get(card, "assignee")) is Some(_)
+  let who = decider_of(card, base_codec::json_get(row, "creator").unwrap_or(base_codec::json_null()))
+  if who is Some(w) && is_viewer_match(me, w) { return true }
+  if managers_decide(card) && is_plain_member(me, members()) { return false }
+  match who {
+    Some(w) => !is_another_decider(w, request~, named~, me, members)
+    None => true
+  }
+}
+
+/// Whether a `need_human` chat row waits on the viewer `me`: uses `asks_viewer` when an asked card, decision,
+/// or need is present, otherwise falls back to `decider_of(null, creator)` so plain-text help requests match
+/// `chat_decider_test.pion` (never participation `mine`).
+pub fn chat_needs_viewer(row : base_codec::Json, me : base_codec::Json, members : () -> Members) -> Bool {
+  if asked_of_row(row) is Some(_) {
+    return asks_viewer(row, me, members)
+  }
+  if is_led_subchat(row) {
+    return false
+  }
+  let creator = base_codec::json_get(row, "creator").unwrap_or(base_codec::json_null())
+  match decider_of(base_codec::json_null(), creator) {
+    Some(who) => !is_another_decider(who, request=false, named=false, me, members)
+    None => true
+  }
 }
 
 fn opt_str_is_cv(o : Option[String], s : String) -> Bool {

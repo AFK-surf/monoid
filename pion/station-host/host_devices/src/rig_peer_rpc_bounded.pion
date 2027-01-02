@@ -1,0 +1,212 @@
+// Bounded, non-blocking send and cancellable slice-wait helpers for cross-actor rig calls.
+// Separates unsent saturation (`DEVICES_ACTOR_BUSY_ERR`, full mailbox) from sent-but-unanswered
+// timeouts (`DEVICES_ACTOR_TIMEOUT_ERR`, where a mutating RPC may already have been queued), and
+// provides the single-RPC `CheckRigSessionReconcile` decision enum.
+import "host_runtime"
+
+pub let DEVICES_ACTOR_BUSY_ERR : String = "devices actor busy"
+pub let DEVICES_ACTOR_TIMEOUT_ERR : String = "devices actor timed out"
+pub let RIG_RPC_STOPPED_AFTER_QUEUE_ERR : String = "station stopping; rig request was already queued and may have been applied"
+pub let RIG_PEER_RPC_TIMEOUT_MS : Int64 = 30000L
+pub let RIG_SESSION_ACCESS_TIMEOUT_MS : Int64 = 5000L
+pub let RIG_PEER_RPC_SLICE_MS : Int64 = 200L
+
+pub enum RigSessionDecision {
+  AllowAll
+  AllowRunningOnly
+  DenyAll
+}
+
+fn rig_rpc_now_ms() -> Int64 { clock_monotonic_us() / 1000L }
+
+pub fn[T] recv_rig_reply_bounded(
+  reply : Channel[Result[T, String]],
+  timeout_ms : Int64,
+  should_stop : () -> Bool,
+  stop_err~ : String = "station stopping",
+) -> Result[T, String] {
+  let budget = if timeout_ms > 0L { timeout_ms } else { 0L }
+  let deadline_ms = rig_rpc_now_ms() + budget
+  recv_rig_reply_until(reply, deadline_ms, should_stop, stop_err=stop_err)
+}
+
+pub fn[T] recv_rig_reply_until(
+  reply : Channel[Result[T, String]],
+  deadline_ms : Int64,
+  should_stop : () -> Bool,
+  stop_err~ : String = "station stopping",
+) -> Result[T, String] {
+  if should_stop() { return Err(stop_err) }
+  match reply.try_recv() {
+    Ok(Some(res)) => return if should_stop() { Err(stop_err) } else { res }
+    Ok(None) => return Err("devices actor stopped")
+    Err(_) => ()
+  }
+  while true {
+    if should_stop() { return Err(stop_err) }
+    let rem = deadline_ms - rig_rpc_now_ms()
+    if rem <= 0L { return Err(DEVICES_ACTOR_TIMEOUT_ERR) }
+    let slice = if rem < RIG_PEER_RPC_SLICE_MS { rem } else { RIG_PEER_RPC_SLICE_MS }
+    match reply.recv_timeout(slice) {
+      Ok(Some(res)) => return if should_stop() { Err(stop_err) } else { res }
+      Ok(None) => return Err("devices actor stopped")
+      Err(_) => {
+        if should_stop() { return Err(stop_err) }
+        if rig_rpc_now_ms() >= deadline_ms {
+          return Err(DEVICES_ACTOR_TIMEOUT_ERR)
+        }
+      }
+    }
+  }
+  Err(DEVICES_ACTOR_TIMEOUT_ERR)
+}
+
+fn[T] send_and_recv_rig_reply(
+  mailbox : host_runtime::Mailbox[DeviceCommand],
+  make : (Channel[Result[T, String]]) -> DeviceCommand,
+  timeout_ms : Int64,
+  should_stop : () -> Bool = fn() { false },
+) -> Result[T, String] {
+  let reply : Channel[Result[T, String]] = Channel::new(1)
+  match mailbox.try_send_checked(fn() { make(reply) }) {
+    host_runtime::MailboxTrySend::Sent => ()
+    host_runtime::MailboxTrySend::Full => return Err(DEVICES_ACTOR_BUSY_ERR)
+    host_runtime::MailboxTrySend::Stopped => return Err("devices actor stopped")
+  }
+  recv_rig_reply_bounded(reply, timeout_ms, should_stop, stop_err=RIG_RPC_STOPPED_AFTER_QUEUE_ERR)
+}
+
+/// Non-blockingly enqueues a `rig.*` Peer RPC onto `DevicesActor`'s FIFO mailbox without waiting
+/// for its reply, so callers on the `sessions` actor thread preserve arrival ordering against
+/// subsequent `CheckRigSessionAccess` / `rig.revoke` / `rig.release` messages.
+pub fn DevicesService::start_rig_peer_rpc(
+  self : DevicesService,
+  workspace : String,
+  peer : String,
+  req_json : String,
+  require_person_trust : Bool = false,
+) -> Result[Channel[Result[String, String]], String] {
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  match self.mailbox.try_send_checked(fn() {
+    DeviceCommand::HandleRigPeerRpc(workspace, peer, req_json, require_person_trust, reply)
+  }) {
+    host_runtime::MailboxTrySend::Sent => Ok(reply)
+    host_runtime::MailboxTrySend::Full => Err(DEVICES_ACTOR_BUSY_ERR)
+    host_runtime::MailboxTrySend::Stopped => Err("devices actor stopped")
+  }
+}
+
+/// Bounded cross-actor `rig.*` RPC call honoring a caller stop predicate. Checks `is_stopping()`
+/// before enqueueing so shutdown never writes a new command into `DevicesActor`, and reports
+/// `RIG_RPC_STOPPED_AFTER_QUEUE_ERR` if stopped after the RPC was already enqueued.
+pub fn DevicesService::handle_rig_peer_rpc_bounded(
+  self : DevicesService,
+  workspace : String,
+  peer : String,
+  req_json : String,
+  require_person_trust : Bool = false,
+  timeout_ms~ : Int64 = RIG_PEER_RPC_TIMEOUT_MS,
+  is_stopping~ : () -> Bool = fn() { false },
+) -> Result[String, String] {
+  if is_stopping() { return Err("station stopping") }
+  let reply = self.start_rig_peer_rpc(workspace, peer, req_json, require_person_trust=require_person_trust)?
+  recv_rig_reply_bounded(reply, timeout_ms, is_stopping, stop_err=RIG_RPC_STOPPED_AFTER_QUEUE_ERR)
+}
+
+pub fn DevicesService::check_rig_session_reconcile_access(
+  self : DevicesService,
+  workspace : String,
+  rig_id : String,
+  station : String,
+  session : String,
+  touch : Bool,
+  timeout_ms~ : Int64 = RIG_SESSION_ACCESS_TIMEOUT_MS,
+) -> Result[RigSessionDecision, String] {
+  send_and_recv_rig_reply(self.mailbox, fn(reply) {
+    DeviceCommand::CheckRigSessionReconcile(workspace, rig_id, station, session, touch, reply)
+  }, timeout_ms)
+}
+
+fn match_rig_session_grant(
+  rigs : Map[String, RigState],
+  workspace : String,
+  rig_id : String,
+  station : String,
+  session : String,
+  now_secs : Int64,
+) -> Result[Option[(RigState, String, VerifiedRigGrant)], String] {
+  let rig = match rigs.get(rig_map_key(workspace, rig_id)) {
+    Some(r) => r
+    None => return Err("rig not active in workspace")
+  }
+  if rig.held { return Err("the rig is starting") }
+  if rig.owner_retired { return Err("this rig's person's own lock was retired") }
+  match rig.mode {
+    rig_proto::StationMode::Tasks => ()
+    rig_proto::StationMode::Full => return Err("station is in full mode")
+  }
+  if rig.open { return Ok(None) }
+  for req_id in rig.verified_grants.keys() {
+    match rig.verified_grants.get(req_id) {
+      Some(vg) => {
+        let b = vg.signed.body
+        if b.ws == workspace && b.rig == rig.rig_id && b.station == station && b.session == session && b.device is None && rig_grant_until_secs(vg) > now_secs {
+          return Ok(Some((rig, req_id, vg)))
+        }
+      }
+      None => ()
+    }
+  }
+  Err("this chat has no owner-signed grant of this rig: ask for one with station_use")
+}
+
+fn touch_rig_grant(
+  cfg : DevicesConfig,
+  store : DevicesStore,
+  rig_mod : station_rig::Rig,
+  workspace : String,
+  rig : RigState,
+  req_id : String,
+  vg : VerifiedRigGrant,
+  now_secs : Int64,
+) -> Unit {
+  if now_secs > vg.last_used_at_secs {
+    vg.last_used_at_secs = now_secs
+    rig.verified_grants.set(req_id, vg)
+    let _ = store.save_rig_grant_last_used(workspace, req_id, now_secs)
+    persist_rig_grant_used_at_json(parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, req_id, now_secs * 1000L)
+    rig_mod.grants.reload()
+  }
+}
+
+fn handle_check_rig_session_reconcile(
+  cfg : DevicesConfig,
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  rig_mod : station_rig::Rig,
+  cloud_revokes : RigCloudRevokeState,
+  now_ms : Int64,
+  now_secs : Int64,
+  workspace : String,
+  rig_id : String,
+  station : String,
+  session : String,
+  touch : Bool,
+  reply : Channel[Result[RigSessionDecision, String]],
+) -> Unit {
+  let matched = match match_rig_session_grant(rigs, workspace, rig_id, station, session, now_secs) {
+    Err(_) => { let _ = reply.send(Ok(RigSessionDecision::DenyAll)); return }
+    Ok(None) => { let _ = reply.send(Ok(RigSessionDecision::AllowAll)); return }
+    Ok(Some(t)) => t
+  }
+  let (rig, req_id, vg) = matched
+  let decision = match rig_freshness_check_session(store, rigs, rig, rig_mod, cloud_revokes, station, 0L, false, now_ms) {
+    None => RigSessionDecision::AllowAll
+    Some(_) => match rig_freshness_check_session(store, rigs, rig, rig_mod, cloud_revokes, station, 0L, true, now_ms) {
+      None => RigSessionDecision::AllowRunningOnly
+      Some(_) => RigSessionDecision::DenyAll
+    }
+  }
+  if touch && !(decision is RigSessionDecision::DenyAll) { touch_rig_grant(cfg, store, rig_mod, workspace, rig, req_id, vg, now_secs) }
+  let _ = reply.send(Ok(decision))
+}

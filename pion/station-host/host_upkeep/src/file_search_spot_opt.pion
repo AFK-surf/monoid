@@ -1,0 +1,147 @@
+// Helper batching, cancellation-aware runner, and zero-PII Spotlight branch timing.
+
+import "host_runtime"
+
+/// Outcome of a single Spotlight (`mdfind`) query (`left`: may truncate; `cut`: abnormal stop, not `hit_limit`).
+struct SpotOutcome { pub paths : ImmArray[String]; pub left : Bool; pub cut : Bool; pub timed_out : Bool }
+
+fn spot_outcome_empty() -> SpotOutcome { SpotOutcome::{ paths: ImmArray::from_array([]), left: false, cut: false, timed_out: false } }
+
+fn spot_outcome_from_nul_stream(res : NulStreamResult) -> SpotOutcome {
+  SpotOutcome::{ paths: ImmArray::from_array(res.paths), left: res.incomplete, cut: res.incomplete && !res.hit_limit, timed_out: res.timed_out }
+}
+
+/// Outcome of a Helper `files.access` check, keeping timeout and failure distinct from empty grants.
+pub struct HelperAccessResult { pub dirs : Array[String]; pub timed_out : Bool; pub failed : Bool }
+
+/// Outcome of a batched Helper `files.search` pass, keeping timeout and failure distinct from zero hits.
+pub struct HelperSearchResult { pub paths : Array[String]; pub timed_out : Bool; pub failed : Bool }
+
+/// still.fail Helper's granted folders and batched Spotlight search, bounded by `ms` and `CancelToken`.
+pub struct FileSearchHelper {
+  pub granted : (Array[String], Int, host_runtime::CancelToken) -> HelperAccessResult
+  pub search_many : (Array[String], String, Int, Array[String], Int, host_runtime::CancelToken) -> HelperSearchResult
+}
+
+/// Zero-PII per-branch timing recorded only when Spotlight actually ran (`recorded == true`).
+pub struct SpotBranchStats {
+  pub recorded : Bool
+  pub name_ms : Int64; pub said_ms : Int64; pub apps_ms : Int64; pub open_ms : Int64
+  pub helper_access_ms : Int64; pub helper_search_ms : Int64
+  pub name_timed_out : Bool; pub said_timed_out : Bool; pub apps_timed_out : Bool
+  pub open_timed_out : Bool; pub helper_timed_out : Bool; pub helper_failed : Bool
+}
+
+pub fn SpotBranchStats::empty() -> SpotBranchStats {
+  SpotBranchStats::{ recorded: false, name_ms: 0L, said_ms: 0L, apps_ms: 0L, open_ms: 0L, helper_access_ms: 0L, helper_search_ms: 0L, name_timed_out: false, said_timed_out: false, apps_timed_out: false, open_timed_out: false, helper_timed_out: false, helper_failed: false }
+}
+
+pub fn SpotBranchStats::with_helper(self : SpotBranchStats, helper_access_ms : Int64, helper_search_ms : Int64, helper_timed_out : Bool, helper_failed : Bool) -> SpotBranchStats {
+  if !self.recorded { return self }
+  SpotBranchStats::{ recorded: true, name_ms: self.name_ms, said_ms: self.said_ms, apps_ms: self.apps_ms, open_ms: self.open_ms, helper_access_ms, helper_search_ms, name_timed_out: self.name_timed_out, said_timed_out: self.said_timed_out, apps_timed_out: self.apps_timed_out, open_timed_out: self.open_timed_out, helper_timed_out, helper_failed }
+}
+
+pub fn SpotBranchStats::slow_branches(self : SpotBranchStats) -> String {
+  let parts : Array[String] = []
+  if self.name_timed_out { parts.push("name") }
+  if self.said_timed_out { parts.push("said") }
+  if self.apps_timed_out { parts.push("apps") }
+  if self.open_timed_out { parts.push("open") }
+  if self.helper_timed_out { parts.push("helper") }
+  parts.join(",")
+}
+
+fn spot_elapsed_ms(t0_us : Int64) -> Int64 {
+  let d = (clock_monotonic_us() - t0_us) / 1000L
+  if d < 0L { 0L } else { d }
+}
+
+fn spot_timed_one(runner : SpotRunner, query : String, dirs : ImmArray[String], lim : Int, tok : host_runtime::CancelToken) -> (SpotOutcome, Int64) {
+  let t0 = clock_monotonic_us(); let out = file_search_run_spot_one(runner, query, dirs, lim, tok)
+  (out, spot_elapsed_ms(t0))
+}
+
+fn spot_take(out : SpotOutcome, raw : Array[String], flags : Array[Bool]) -> Unit {
+  if out.left { flags[0] = true }; if out.cut { flags[1] = true }; if out.timed_out { flags[2] = true }
+  for p in out.paths { raw.push(p) }
+}
+
+fn file_search_run_helper(
+  h : FileSearchHelper, guarded : Array[String], protect : Array[String], hq : String,
+  eff_tok : host_runtime::CancelToken, combined_cancelled : () -> Bool, time_ok : () -> Bool, ask_ms : () -> Int,
+) -> (Array[String], Bool, Int64, Int64, Bool, Bool) {
+  if guarded.length() == 0 || combined_cancelled() { return ([], false, 0L, 0L, false, false) }
+  if !time_ok() { return ([], true, 0L, 0L, false, false) }
+  let rem0 = ask_ms()
+  let reserve = if rem0 > 200 { 80 } else if rem0 > 40 { 20 } else { rem0 }
+  let rem_budget = fn() -> Int { let r = ask_ms() - reserve; if r <= 0 { 0 } else { r } }
+  let g_ms = rem_budget()
+  if g_ms <= 0 { return ([], true, 0L, 0L, false, false) }
+  let ta = clock_monotonic_us(); let access_res = (h.granted)(guarded, g_ms, eff_tok); let access_ms = spot_elapsed_ms(ta)
+  let mut timed_out = access_res.timed_out; let mut failed = access_res.failed
+  if combined_cancelled() { return ([], false, access_ms, 0L, false, false) }
+  if access_res.dirs.length() == 0 { return ([], timed_out || failed, access_ms, 0L, timed_out, failed) }
+  let s_ms = rem_budget()
+  if !time_ok() || s_ms <= 0 { return ([], true, access_ms, 0L, timed_out, failed) }
+  let ts = clock_monotonic_us(); let search_res = (h.search_many)(access_res.dirs, hq, 100, protect, s_ms, eff_tok); let search_ms = spot_elapsed_ms(ts)
+  if combined_cancelled() { return ([], false, access_ms, search_ms, false, false) }
+  if search_res.timed_out { timed_out = true }; if search_res.failed { failed = true }
+  (search_res.paths, timed_out || failed, access_ms, search_ms, timed_out, failed)
+}
+
+fn file_search_run_spot_closure(
+  run_spot : (String, Array[String], Int, host_runtime::CancelToken) -> Array[String],
+  home : String, protect : Array[String], pinned : Array[String], words : Array[String],
+  writer : Bool, helper : Option[FileSearchHelper], eff_tok : host_runtime::CancelToken,
+  combined_cancelled : () -> Bool, in_time : () -> Bool, ask_ms : () -> Int,
+) -> (Array[String], Bool, Bool, Bool, SpotBranchStats) {
+  let raw_paths : Array[String] = []; let guarded : Array[String] = []; let open_pinned : Array[String] = []
+  let mut left = false; let mut cut = false
+  if writer { for top in FILE_SEARCH_PROTECTED_TOP { guarded.push(home + "/" + top) } }
+  else {
+    for d in pinned { if file_search_protected_top(d, home).is_some() { guarded.push(d) } else { open_pinned.push(d) } }
+  }
+  let mut h_acc_ms = 0L; let mut h_srch_ms = 0L; let mut h_to = false; let mut h_fail = false
+  let mut name_ms = 0L; let mut said_ms = 0L; let mut apps_ms = 0L; let mut open_ms = 0L
+  let via_helper = match helper {
+    Some(h) if guarded.length() == 0 => []
+    Some(h) if in_time() => {
+      let ta = clock_monotonic_us(); let ar = (h.granted)(guarded, ask_ms(), eff_tok); h_acc_ms = spot_elapsed_ms(ta)
+      if ar.timed_out { h_to = true; left = true; cut = true }
+      if ar.failed { h_fail = true; left = true; cut = true }
+      ar.dirs
+    }
+    Some(_) => { left = true; cut = true; [] }
+    None => []
+  }
+  let name_q = spotlight_query(words, content=false).unwrap_or("")
+  let said_q = spotlight_query(words, content=true)
+  let hq = said_q.unwrap_or(name_q)
+  let mut spot_ran = false
+  if writer {
+    if in_time() { spot_ran = true; let t = clock_monotonic_us(); for p in run_spot(name_q, [home], 1000, eff_tok) { raw_paths.push(p) }; name_ms = spot_elapsed_ms(t) }
+    if let Some(sq) = spotlight_writer_said_query(words, said_q) {
+      if in_time() { spot_ran = true; let t = clock_monotonic_us(); for p in run_spot(sq, [home], 100, eff_tok) { raw_paths.push(p) }; said_ms = spot_elapsed_ms(t) }
+    }
+    if in_time() { spot_ran = true; let t = clock_monotonic_us(); for p in run_spot(name_q, FILE_SEARCH_APPS.to_array(), 50, eff_tok) { raw_paths.push(p) }; apps_ms = spot_elapsed_ms(t) }
+  } else if open_pinned.length() > 0 && in_time() {
+    spot_ran = true; let t = clock_monotonic_us(); for p in run_spot(hq, open_pinned, 1000, eff_tok) { raw_paths.push(p) }; open_ms = spot_elapsed_ms(t)
+  }
+  let spot_end_to = spot_ran && !in_time()
+  if let Some(h) = helper {
+    if !combined_cancelled() && via_helper.length() > 0 {
+      if in_time() {
+        let ts = clock_monotonic_us(); let sr = (h.search_many)(via_helper, hq, 100, protect, ask_ms(), eff_tok); h_srch_ms = spot_elapsed_ms(ts)
+        if sr.timed_out { h_to = true; left = true; cut = true }
+        if sr.failed { h_fail = true; left = true; cut = true }
+        for p in sr.paths { raw_paths.push(p) }
+      } else { left = true; cut = true }
+    }
+  }
+  let br = SpotBranchStats::{
+    recorded: true, name_ms, said_ms, apps_ms, open_ms, helper_access_ms: h_acc_ms, helper_search_ms: h_srch_ms,
+    name_timed_out: false, said_timed_out: false, apps_timed_out: false, open_timed_out: false,
+    helper_timed_out: h_to, helper_failed: h_fail,
+  }
+  (raw_paths, left, cut, spot_end_to, br)
+}

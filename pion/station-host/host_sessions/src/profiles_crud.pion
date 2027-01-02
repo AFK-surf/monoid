@@ -182,9 +182,10 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
   }
   let was_enabled = match existing { Some(p) => !(prop(p, "enabled") is Bool(false)); None => true }
   let prev_access = match existing { Some(p) => base_codec::json_stringify(prop(p, "access")); None => "" }
+  let mut put_back = fn() -> Unit { () }
   self.edit_profile_with(
     existing,
-    fn(f : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] { host_upkeep::update_config(w, self.data, f) },
+    fn(f : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] { host_upkeep::update_config(w, self.data, f, on_fail=Some(fn() -> Unit { put_back() })) },
     id,
     ask,
     overview,
@@ -206,6 +207,7 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
         let _ = self.tokens.borrowed.auth_revoked.remove(id)
         let _ = self.tokens.borrowed.turn_auth_revoked.remove(id)
         self.login_cooldown.clear(id)
+        self.status_moved(id)
         profile_login_changed(db, owner, id)
       }
       // (accounts/index.ts `putProfile`: one turned on again is back from its login's cooldown, its allowance read anew)
@@ -225,12 +227,29 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
           Err(_) => ()
         }
       }
+      if (applied_keys.contains("thirdPartyModels") || applied_keys.contains("access")) &&
+      (field(next_prof, "runtime") == "grok" || resolved_profile_runtimes(next_prof).contains("grok")) {
+        match db.all("SELECT key FROM sessions WHERE profile=?1 AND runtime='grok' AND archived_at IS NULL", [base_codec::json_str(id)]) {
+          Ok(rows) => {
+            let left : Map[String, Bool] = Map::new()
+            for rid in owner.left.keys() { left.set(owner.left[rid].key, true) }
+            for row in rows {
+              let key = text_column(row, "key")
+              if owner.active.contains(key) || has_suspended_turn(owner, key) { continue }
+              evict_idle(owner, key)
+              if left.contains(key) { end_left_of(owner, key, stale=true) }
+            }
+          }
+          Err(_) => ()
+        }
+      }
       self.maybe_recheck_after_edit(db, id, applied_keys, next_prof)
       retire_withdrawn_profiles_from_disk(w, db, owner)
     }),
     on_login_invalidated=Some(fn() -> Unit {
       self.settle_invalidated_check(db, id, owner.wall_ms(w))
     }),
+    on_access=Some(fn() -> Result[Unit, String] { put_back = self.forget_model_efforts(db, id, owner.mono_ms())?; Ok(()) }),
   )
 }
 
@@ -244,7 +263,7 @@ fn ProfileDoor::settle_invalidated_check(self : ProfileDoor, db : sql_db::Db, id
 }
 
 fn ProfileDoor::maybe_recheck_after_edit(self : ProfileDoor, db : sql_db::Db, id : String, body_keys : Array[String], next_prof : base_codec::Json) -> Unit {
-  let (prev_check, _) = status_of(db, id)
+  let (prev_check, _) = self.status_of_with_pending(db, id)
   if put_profile_should_recheck(body_keys, self.data, next_prof, prev_check) {
     let _ = self.submit_check_any(id, base_codec::json_stringify(next_prof), false, "", prev_check_opt_json(prev_check), from="profiles_crud:159")
   }
@@ -260,6 +279,8 @@ fn ProfileDoor::edit_profile_with(
   check~ : base_codec::Json = base_codec::json_null(),
   on_updated~ : Option[(Array[String], base_codec::Json) -> Unit] = None,
   on_login_invalidated~ : Option[() -> Unit] = None,
+  // (another key or address, before config.json is written: refused, nothing of the edit is made)
+  on_access~ : Option[() -> Result[Unit, String]] = None,
 ) -> Option[host_http::Reply] {
   // (accounts/index.ts `putProfile`: one config.json does not have yet is made, its home `homes/<id>` unless given)
   let creating = existing_opt is None
@@ -329,12 +350,12 @@ fn ProfileDoor::edit_profile_with(
       Err(e) => Some(said_json(if e.starts_with("unknown profile") { 404 } else { 500 }, e))
     }
   }
-  let allowed = ["labels", "name", "enabled", "priority", "workspaces", "withheld", "disabledModels", "allowedModels", "modelPolicy", "expectedPolicy", "models", "addModel", "addModels", "removeModels", "enableModels", "disableModels", "disabledRuntimes", "runtimeOrder", "maxConcurrentSessions", "newAccountProtection", "access", "contextDefault", "directQuota", "fast", "backgroundOnMessage", "claudeArtifacts", "env", "runtime", "home", "model", "acp"]
+  let allowed = ["labels", "name", "enabled", "priority", "workspaces", "withheld", "disabledModels", "allowedModels", "modelPolicy", "expectedPolicy", "models", "addModel", "addModels", "removeModels", "enableModels", "disableModels", "disabledRuntimes", "runtimeOrder", "maxConcurrentSessions", "newAccountProtection", "access", "contextDefault", "directQuota", "thirdPartyModels", "fast", "backgroundOnMessage", "claudeArtifacts", "claudeDisableSubagents", "env", "runtime", "home", "model", "acp"]
   let patch : Map[String, base_codec::Json] = Map::new()
   let applied_keys : Array[String] = []
   // (accounts/index.ts `putProfile`: one on the machine's login is the machine's: only its display name, which of its
   // models are used, and how it runs, are chosen here)
-  let machine_own = ["labels", "name", "model", "models", "modelPolicy", "expectedPolicy", "allowedModels", "addModel", "disabledModels", "addModels", "removeModels", "enableModels", "disableModels", "disabledRuntimes", "runtimeOrder", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota", "contextDefault", "withheld", "workspaces"]
+  let machine_own = ["labels", "name", "model", "models", "modelPolicy", "expectedPolicy", "allowedModels", "addModel", "disabledModels", "addModels", "removeModels", "enableModels", "disableModels", "disabledRuntimes", "runtimeOrder", "backgroundOnMessage", "claudeArtifacts", "claudeDisableSubagents", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota", "thirdPartyModels", "contextDefault", "withheld", "workspaces"]
   let on_machine = prop(existing, "machine") is Bool(true)
   for kv in body {
     if allowed.contains(kv.0) && (!on_machine || machine_own.contains(kv.0)) {
@@ -381,7 +402,7 @@ fn ProfileDoor::edit_profile_with(
     Some(_) => return Some(said_json(400, "runtime must be a string"))
   }
   // (accounts/index.ts `putProfile`: each switch a boolean, only the default's opposite written; Fast written only on)
-  for flag in ["directQuota", "fast", "claudeArtifacts"] {
+  for flag in ["directQuota", "thirdPartyModels", "fast", "claudeArtifacts", "claudeDisableSubagents"] {
     match patch.get(flag) {
       None | Some(Bool(_)) => ()
       Some(_) => return Some(said_json(400, flag + " must be a boolean"))
@@ -513,7 +534,7 @@ fn ProfileDoor::edit_profile_with(
               if pk == "newAccountProtection" {
                 if explicit_cap_edit || !next_has_cap || !(v is Bool(true)) { continue }
               }
-              if (pk == "directQuota" || pk == "fast") && v is Bool(false) { continue }
+              if (pk == "directQuota" || pk == "thirdPartyModels" || pk == "fast" || pk == "claudeDisableSubagents") && v is Bool(false) { continue }
               if (pk == "backgroundOnMessage" || pk == "claudeArtifacts") && v is Bool(true) { continue }
               if pk == "acp" {
                 match v {
@@ -703,6 +724,10 @@ fn ProfileDoor::edit_profile_with(
             if creating { match station_drivers::check_config(base_codec::json_obj([("profiles", base_codec::json_arr([final_p]))])) { Err(e) => return Err("bad:" + e); Ok(_) => () } }
             let normalized = base_codec::json_obj(merged)
             if !creating { match last_of_runtime(base_codec::json_obj(fs), id, p, normalized, words) { Some(why) => return Err("bad:" + why); None => () } }
+            match on_access {
+              Some(changed) if base_codec::json_stringify(prop(normalized, "access")) != base_codec::json_stringify(prop(p, "access")) => changed()?
+              _ => ()
+            }
             updated_profile = Some(normalized)
             next_ps.push(normalized)
           } else {

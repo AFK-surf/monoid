@@ -470,6 +470,24 @@ public actor FrameCapture {
         return photocopier.copy(pb)
     }
 
+    // stillfail: the framebuffer as it is now, for a picture asked for now (still.fail Helper's agent views): its source
+    // resolved again (never `sourceCache`'s, which a swapped surface outlives by up to a second), its pixels read
+    // whatever their seed says, and nothing of the frame callbacks' own touched (their stamps, cache, re-check chain).
+    // `use` gets a buffer over the live surface, good only during the call. False where no picture was had (capture
+    // not started, no live surface, a 0×0 one, no buffer made) or `use` made none of it.
+    public func sampleNow(_ use: @Sendable (CVPixelBuffer) -> Bool) -> Bool {
+        guard onFrame != nil, let source = resolveSource() else { return false }
+        guard IOSurfaceGetWidth(source.surface) > 0, IOSurfaceGetHeight(source.surface) > 0 else { return false }
+        var pixelBuffer: Unmanaged<CVPixelBuffer>?
+        let status = CVPixelBufferCreateWithIOSurface(
+            kCFAllocatorDefault, source.surface,
+            [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA] as CFDictionary,
+            &pixelBuffer
+        )
+        guard status == kCVReturnSuccess, let pb = pixelBuffer?.takeRetainedValue() else { return false }
+        return use(pb)
+    }
+
     public func setPreferredScreenSize(width: Int, height: Int) {
         if width > 0, height > 0 {
             preferredScreenSize = FramebufferSurfaceSize(width: width, height: height)

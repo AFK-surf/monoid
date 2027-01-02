@@ -117,6 +117,8 @@ pub struct ConnectDriver {
   config : proto::Json
   /// Optional structured event callback (`v1alpha2`). When `None`, `message` events bridge to `emit`.
   on_event : Option[(ConnectEvent) -> Result[Unit, (String, String)]]
+  /// Optional callback invoked at the single exit of `frame_with_bg` for every frame (even on reject/trap).
+  on_frame_done : Option[(Int64, String, Bool) -> Unit]
   /// Optional zero-copy host media hooks (`v1alpha2`).
   media : Option[ConnectMediaHooks]
   // (resident Wasm instance for `v1alpha2` connects, owned strictly by the driver thread)
@@ -126,10 +128,20 @@ pub struct ConnectDriver {
   pub mut memory_released : Bool
   // (non-blocking long-poll state for `run()`)
   mut generation : Int64
-  mut inflight_async : Int
+  mut inflight_inbound_async : Int
+  mut inflight_outbound_async : Int
+  outbound_inflight_counts : Map[Int64, Int]
+  mut next_secret_check_id : Int64
+  secret_checks : Map[Int64, () -> Bool]
+  outbound_secret_checks : Map[Int64, Array[Int64]]
   mut async_stop : host_runtime::CancelToken
+  mut run_stop : Option[host_runtime::CancelToken]
   mut async_inbox : Option[ConnectInbox]
   mut in_drain : Bool
+  // (single-active FIFO outbound RPC queue for non-blocking `v1alpha2`/`v1.0` outbound ops in `run_loop`)
+  mut next_rpc_id : Int64
+  mut active_outbound : Option[PendingOutbound]
+  outbound_queue : Array[InboxItem]
   async_transport : Option[Channel[AsyncHttpJob]]
   async_wake : Int
   ca_pem : String
@@ -157,6 +169,7 @@ pub fn ConnectDriver::new(
   instance_id~ : String = "",
   config~ : proto::Json = proto::obj([]),
   on_event~ : Option[(ConnectEvent) -> Result[Unit, (String, String)]] = None,
+  on_frame_done~ : Option[(Int64, String, Bool) -> Unit] = None,
   media~ : Option[ConnectMediaHooks] = None,
   async_transport~ : Option[Channel[AsyncHttpJob]] = None,
   async_wake~ : Int = -1,
@@ -175,16 +188,26 @@ pub fn ConnectDriver::new(
     instance_id,
     config,
     on_event,
+    on_frame_done,
     media,
     inst: None,
     compile_count: 0,
     init_count: 0,
     memory_released: false,
     generation: 0L,
-    inflight_async: 0,
+    inflight_inbound_async: 0,
+    inflight_outbound_async: 0,
+    outbound_inflight_counts: Map::new(),
+    next_secret_check_id: 0L,
+    secret_checks: Map::new(),
+    outbound_secret_checks: Map::new(),
     async_stop: host_runtime::CancelToken::new(),
+    run_stop: None,
     async_inbox: None,
     in_drain: false,
+    next_rpc_id: 0L,
+    active_outbound: None,
+    outbound_queue: [],
     async_transport,
     async_wake,
     ca_pem,
@@ -237,7 +260,7 @@ pub fn ConnectDriver::pending_timers(self : ConnectDriver) -> Int {
   self.timers.length()
 }
 
-/// When the driver is next due (a timer, a restart), -1 for none.
+/// When the driver is next due (a timer, an active outbound deadline, a restart), -1 for none.
 pub fn ConnectDriver::next_due(self : ConnectDriver) -> Int64 {
   if self.auth_stopped {
     return -1L
@@ -247,6 +270,10 @@ pub fn ConnectDriver::next_due(self : ConnectDriver) -> Int64 {
     if due < 0L || t.due < due {
       due = t.due
     }
+  }
+  match self.active_outbound {
+    Some(p) => if due < 0L || p.deadline < due { due = p.deadline }
+    None => ()
   }
   due
 }
@@ -311,11 +338,25 @@ fn ConnectDriver::trim_given(self : ConnectDriver) -> Unit {
   }
 }
 
-// Every socket closed, every timer dropped, in-flight long-polls cancelled and invalidated.
+// Every socket closed, every timer dropped, in-flight long-polls cancelled and invalidated, outbound RPCs aborted.
 fn ConnectDriver::let_go(self : ConnectDriver) -> Unit {
   self.generation = self.generation + 1L
   host_runtime::cancel(self.async_stop)
-  self.inflight_async = 0
+  self.inflight_inbound_async = 0
+  self.inflight_outbound_async = 0
+  self.outbound_inflight_counts.clear()
+  self.secret_checks.clear()
+  self.outbound_secret_checks.clear()
+  let abort_why = if self.auth_stopped {
+    self.stopped_err()
+  } else if self.quarantined {
+    "the plugin is quarantined here"
+  } else if self.in_drain {
+    "the plugin's connect stopped"
+  } else {
+    "the plugin's connect is restarting"
+  }
+  self.abort_all_outbound(abort_why)
   self.timers.clear()
   for c in self.conns.copy() {
     (self.wire.close)(c)
@@ -655,34 +696,37 @@ pub fn ConnectDriver::frame(self : ConnectDriver, conn : Int64, text : String, b
 }
 
 fn ConnectDriver::frame_with_bg(self : ConnectDriver, conn : Int64, text : String, binary : Bool, bg : Option[Scope]) -> Result[Unit, String] {
-  if self.auth_stopped {
-    return Err(self.stopped_err())
-  }
-  if !self.started || !self.conns.contains(conn) {
-    return Err("the connect is stopped")
-  }
-  if self.chat.is_some() {
-    return self.chat_frame(conn, text, binary)
-  }
-  if binary && !self.is_v2() {
-    return Ok(())
-  }
-  self.frame = text
-  let fs = if self.is_v2() {
-    self.with_instance_id([("conn", proto::ji(conn)), ("frame", proto::js(text)), ("binary", proto::Json::Bool(binary))])
+  let out = if self.auth_stopped {
+    Err(self.stopped_err())
+  } else if !self.started || !self.conns.contains(conn) {
+    Err("the connect is stopped")
+  } else if self.chat.is_some() {
+    self.chat_frame(conn, text, binary)
+  } else if binary && !self.is_v2() {
+    Ok(())
   } else {
-    [("conn", proto::ji(conn)), ("frame", proto::js(text))]
-  }
-  let out = self.op_with_bg(proto::OP_CONNECT_WS_FRAME, proto::obj(fs), CONNECT_OP_MS, bg, allow_bg=true)
-  self.frame = ""
-  match out {
-    Ok(_) => {
-      // (a socket that brought a message the plugin took resets the backoff)
-      self.backoff = BACKOFF_FIRST_MS
-      Ok(())
+    self.frame = text
+    let fs = if self.is_v2() {
+      self.with_instance_id([("conn", proto::ji(conn)), ("frame", proto::js(text)), ("binary", proto::Json::Bool(binary))])
+    } else {
+      [("conn", proto::ji(conn)), ("frame", proto::js(text))]
     }
-    Err(e) => Err(e)
+    let res = self.op_with_bg(proto::OP_CONNECT_WS_FRAME, proto::obj(fs), CONNECT_OP_MS, bg, allow_bg=true)
+    self.frame = ""
+    match res {
+      Ok(_) => {
+        // (a socket that brought a message the plugin took resets the backoff)
+        self.backoff = BACKOFF_FIRST_MS
+        Ok(())
+      }
+      Err(e) => Err(e)
+    }
   }
+  match self.on_frame_done {
+    Some(cb) => cb(conn, text, binary)
+    None => ()
+  }
+  out
 }
 
 /// Socket `conn` ended (close `code` 0 when no close frame was received).
@@ -711,6 +755,7 @@ pub fn ConnectDriver::fire_due(self : ConnectDriver, stop : host_runtime::Cancel
 }
 
 fn ConnectDriver::fire_due_with_bg(self : ConnectDriver, stop : host_runtime::CancelToken, bg : Option[Scope]) -> Unit {
+  self.expire_active_outbound(bg)
   let set_before = self.seq
   while self.started && !self.auth_stopped && !host_runtime::cancelled(stop) {
     let now = self.now()

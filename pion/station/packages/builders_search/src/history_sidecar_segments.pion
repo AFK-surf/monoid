@@ -1068,6 +1068,10 @@ pub struct HistorySegmentWriter {
   priv mut write_peak_wal_bytes : Int64
   priv mut initial_wal_bytes : Int64
   priv mut compact_peak_wal_bytes : Int64
+  priv mut did_compact : Bool
+  priv mut cached_sizes_sig : String
+  priv mut cached_seg_bytes : Array[Int64]
+  priv mut cached_live_cold_bytes : Int64
   priv mut last_delta_partial_cap_cached : Bool
   priv mut last_committed_while_growing_cached : Bool
   priv compact_state : HistoryV3CompactState
@@ -1216,6 +1220,10 @@ pub fn HistorySegmentWriter::open(
     write_peak_wal_bytes: 0L,
     initial_wal_bytes: 0L,
     compact_peak_wal_bytes: 0L,
+    did_compact: false,
+    cached_sizes_sig: "",
+    cached_seg_bytes: [],
+    cached_live_cold_bytes: 0L,
     last_delta_partial_cap_cached: false,
     last_committed_while_growing_cached: false,
     compact_state: cstate,
@@ -1278,6 +1286,75 @@ pub fn HistorySegmentWriter::take_wal_telemetry(self : HistorySegmentWriter) -> 
     None => ()
   }
   (wp, iw, cp)
+}
+
+pub fn HistorySegmentWriter::take_did_compact(self : HistorySegmentWriter) -> Bool {
+  let v = self.did_compact
+  self.did_compact = false
+  v
+}
+
+fn HistorySegmentWriter::cold_high_tombstones(self : HistorySegmentWriter) -> Bool {
+  if self.cold_entries.length() < 4 { return false }
+  let mut live = 0
+  let mut tomb = 0
+  for ce in self.cold_entries { live = live + ce.files; tomb = tomb + ce.tombstones }
+  tomb > 0 && tomb * 2 >= live
+}
+
+fn HistorySegmentWriter::load_cold_sizes(self : HistorySegmentWriter) -> (Array[Int64], Int64) {
+  let cur_sig = v3_cold_sig_of(self.cold_entries)
+  if cur_sig != "" && self.cached_sizes_sig == cur_sig && self.cached_seg_bytes.length() == self.cold_entries.length() {
+    return (self.cached_seg_bytes, self.cached_live_cold_bytes)
+  }
+  let out : Array[Int64] = []
+  let mut all_ok = true
+  for ce in self.cold_entries {
+    match sql_db::file_stat_of(history_v3_seg_db_path(self.data, ce.id)) {
+      Some((_, b, _)) => out.push(b)
+      None => { all_ok = false; out.push(0L) }
+    }
+  }
+  let owned : Map[Int64, Bool] = Map::new()
+  for p in self.cold_path_owner.keys() { match self.cold_path_owner.get(p) { Some(oid) => owned.set(oid, true); None => () } }
+  let mut live = 0L
+  for i in 0..<self.cold_entries.length() {
+    if owned.contains(self.cold_entries[i].id) { live = live + out[i] }
+  }
+  if all_ok && cur_sig != "" {
+    self.cached_sizes_sig = cur_sig
+    self.cached_seg_bytes = out
+    self.cached_live_cold_bytes = live
+  }
+  (out, live)
+}
+
+fn HistorySegmentWriter::effective_max_cold_segs_for(self : HistorySegmentWriter, total_cold_bytes : Int64) -> Int {
+  if self.max_bytes <= 0L { return HISTORY_V3_COMPACT_MAX_COLD_SEGS }
+  let quarter = self.max_bytes / 4L + (if self.max_bytes % 4L > 0L { 1L } else { 0L })
+  let q_fill = self.max_bytes - quarter
+  let target_fill = if q_fill > 0L { q_fill } else { self.max_bytes }
+  let q = total_cold_bytes / target_fill + (if total_cold_bytes % target_fill > 0L { 1L } else { 0L })
+  let bytes_floor = if q > 1_000_000L { 1_000_000 } else { q.to_int() + 2 }
+  if bytes_floor > HISTORY_V3_COMPACT_MAX_COLD_SEGS { bytes_floor } else { HISTORY_V3_COMPACT_MAX_COLD_SEGS }
+}
+
+pub fn HistorySegmentWriter::needs_cold_compact(self : HistorySegmentWriter) -> Bool {
+  if self.cold_high_tombstones() { return true }
+  let n_cold = self.cold_count()
+  if n_cold <= HISTORY_V3_COMPACT_MAX_COLD_SEGS { return false }
+  let (_, live_bytes) = self.load_cold_sizes()
+  n_cold > self.effective_max_cold_segs_for(live_bytes)
+}
+
+pub fn history_v3_compact_backoff_ms(failed_attempts : Int) -> Int64 {
+  let extra = failed_attempts - HISTORY_V3_COMPACT_MAX_FAILED_ATTEMPTS
+  if extra <= 0 {
+    return HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS
+  }
+  let shift = if extra > 5 { 5 } else { extra }
+  let ms = HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS << shift
+  if ms > 1_800_000L { 1_800_000L } else { ms }
 }
 
 fn HistorySegmentWriter::poison(self : HistorySegmentWriter) -> Unit {
@@ -2021,6 +2098,7 @@ pub fn HistorySegmentWriter::index_file(
     HistoryIndexFileOutcome::UpToDate | HistoryIndexFileOutcome::SkippedRacy => ()
     HistoryIndexFileOutcome::SkippedEmpty if !hot_had_live => ()
     HistoryIndexFileOutcome::Deleted | HistoryIndexFileOutcome::SkippedEmpty => {
+      if hot_st is HistorySidecarFileStatus::Missing && self.cold_path_owner.contains(path) { self.compact_state.no_progress_sig = "" }
       let updated = self.sync_hot_entry_in_manifest(wr)?
       if updated.files == 0 && updated.tombstones == 0 {
         if !has_staged {
@@ -2032,6 +2110,7 @@ pub fn HistorySegmentWriter::index_file(
       }
     }
     _ => {
+      if hot_st is HistorySidecarFileStatus::Missing && self.cold_path_owner.contains(path) { self.compact_state.no_progress_sig = "" }
       hot_was_empty = match self.hot_entry {
         Some(he) => he.files == 0 && he.tombstones == 0
         None => true
@@ -2435,6 +2514,7 @@ pub fn HistorySegmentWriter::compact_cold_range(
     for oe in old_entries {
       self.pending_cleanup.push((oe.id, oe.file_id))
     }
+    self.did_compact = true
     Ok(true)
   }
 
@@ -3456,14 +3536,9 @@ pub fn HistorySegmentWriter::compact_if_needed(
     self.compact_state.next_due_ms = 0L
     return Ok(false)
   }
-  let mut total_live = 0
-  let mut total_tomb = 0
-  for ce in self.cold_entries {
-    total_live = total_live + ce.files
-    total_tomb = total_tomb + ce.tombstones
-  }
-  let too_many_segs = n_cold > HISTORY_V3_COMPACT_MAX_COLD_SEGS
-  let high_tombstones = n_cold >= 4 && total_tomb > 0 && total_tomb * 2 >= total_live
+  let high_tombstones = self.cold_high_tombstones()
+  let (seg_bytes, live_bytes) = if n_cold > HISTORY_V3_COMPACT_MAX_COLD_SEGS || high_tombstones { self.load_cold_sizes() } else { ([], 0L) }
+  let too_many_segs = n_cold > HISTORY_V3_COMPACT_MAX_COLD_SEGS && n_cold > self.effective_max_cold_segs_for(live_bytes)
   if !too_many_segs && !high_tombstones {
     self.compact_state.last_yielded_fg = false
     self.compact_state.next_due_ms = 0L
@@ -3499,9 +3574,7 @@ pub fn HistorySegmentWriter::compact_if_needed(
   let start_now = cur_now()
   if start_now < self.compact_state.backoff_until_ms {
     self.compact_state.last_yielded_fg = false
-    if too_many_segs {
-      self.compact_state.next_due_ms = earliest_compact_due(start_now)
-    }
+    self.compact_state.next_due_ms = earliest_compact_due(start_now)
     return Ok(false)
   }
   if was_fg_yield && start_now < self.compact_state.next_due_ms {
@@ -3546,14 +3619,6 @@ pub fn HistorySegmentWriter::compact_if_needed(
   }
   let max_win = if n_cold < cap_win { n_cold } else { cap_win }
   let max_seg_blocks = self.max_chunks * (1L << HISTORY_CHUNK_SHIFT)
-  let seg_bytes : Array[Int64] = []
-  for ce in self.cold_entries {
-    let sz = match sql_db::file_stat_of(history_v3_seg_db_path(self.data, ce.id)) {
-      Some((_, b, _)) => b
-      None => 0L
-    }
-    seg_bytes.push(sz)
-  }
 
   // Load exact per-file `(path, block_count)` from each cold segment via bounded LRU pool.
   let opened_cb = v3_stop_opened_cb(self.stop_word)
@@ -3566,14 +3631,12 @@ pub fn HistorySegmentWriter::compact_if_needed(
     match history_check_stop(now_ms, deadline_ms, eff_cancelled) {
       Some(r) => {
         if r == "cancelled" && fg_yield_latched[0] {
-          if too_many_segs { self.compact_state.next_due_ms = cur_now() + 50L }
+          self.compact_state.next_due_ms = cur_now() + 50L
           return Ok(false)
         }
         if r == "deadline_exceeded" || r == "cancelled" {
-          self.compact_state.backoff_until_ms = cur_now() + HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS
-          if too_many_segs {
-            self.compact_state.next_due_ms = self.compact_state.backoff_until_ms
-          }
+          self.compact_state.backoff_until_ms = cur_now() + history_v3_compact_backoff_ms(self.compact_state.failed_attempts)
+          self.compact_state.next_due_ms = self.compact_state.backoff_until_ms
           return Ok(false)
         }
         return Err(r)
@@ -3584,14 +3647,12 @@ pub fn HistorySegmentWriter::compact_if_needed(
     let sr = match self.cold_pool.acquire(ce, eff_wall, opened_cb, false) {
       Ok(x) => x
       Err(e) if e == "cancelled" && fg_yield_latched[0] => {
-        if too_many_segs { self.compact_state.next_due_ms = cur_now() + 50L }
+        self.compact_state.next_due_ms = cur_now() + 50L
         return Ok(false)
       }
       Err(e) if e == "deadline_exceeded" || e == "cancelled" => {
-        self.compact_state.backoff_until_ms = cur_now() + HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS
-        if too_many_segs {
-          self.compact_state.next_due_ms = self.compact_state.backoff_until_ms
-        }
+        self.compact_state.backoff_until_ms = cur_now() + history_v3_compact_backoff_ms(self.compact_state.failed_attempts)
+        self.compact_state.next_due_ms = self.compact_state.backoff_until_ms
         return Ok(false)
       }
       Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
@@ -3599,14 +3660,12 @@ pub fn HistorySegmentWriter::compact_if_needed(
     let (live, tombs) = match sr.list_segment_file_blocks(wall_ms=eff_wall, allow_full_verify=false, now_ms=now_ms, deadline_ms=deadline_ms, is_cancelled=eff_cancelled) {
       Ok(v) => v
       Err(e) if e == "cancelled" && fg_yield_latched[0] => {
-        if too_many_segs { self.compact_state.next_due_ms = cur_now() + 50L }
+        self.compact_state.next_due_ms = cur_now() + 50L
         return Ok(false)
       }
       Err(e) if e == "deadline_exceeded" || e == "cancelled" => {
-        self.compact_state.backoff_until_ms = cur_now() + HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS
-        if too_many_segs {
-          self.compact_state.next_due_ms = self.compact_state.backoff_until_ms
-        }
+        self.compact_state.backoff_until_ms = cur_now() + history_v3_compact_backoff_ms(self.compact_state.failed_attempts)
+        self.compact_state.next_due_ms = self.compact_state.backoff_until_ms
         return Ok(false)
       }
       Err(e) => return Err(wrap_cold_seg_err(ce.id, e))
@@ -3650,16 +3709,14 @@ pub fn HistorySegmentWriter::compact_if_needed(
         cool_window(wkey)
         self.compact_state.failed_attempts = self.compact_state.failed_attempts + 1
         if self.compact_state.failed_attempts >= HISTORY_V3_COMPACT_MAX_FAILED_ATTEMPTS {
-          self.compact_state.backoff_until_ms = cur_now() + HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS
+          self.compact_state.backoff_until_ms = cur_now() + history_v3_compact_backoff_ms(self.compact_state.failed_attempts)
         }
-        if too_many_segs {
-          self.compact_state.next_due_ms = earliest_compact_due(cur_now())
-        }
+        self.compact_state.next_due_ms = earliest_compact_due(cur_now())
         res
       }
       Err(e) if e == "cancelled" && fg_yield_latched[0] => {
         // Foreground-read yield must never burn compaction budget, shrink window, or enter 60s cooldown.
-        if too_many_segs { self.compact_state.next_due_ms = cur_now() + 50L }
+        self.compact_state.next_due_ms = cur_now() + 50L
         return Ok(false)
       }
       Err(e) if e == "deadline_exceeded" || e == "cancelled" => {
@@ -3669,38 +3726,28 @@ pub fn HistorySegmentWriter::compact_if_needed(
         cool_window(wkey)
         self.compact_state.failed_attempts = self.compact_state.failed_attempts + 1
         if self.compact_state.failed_attempts >= HISTORY_V3_COMPACT_MAX_FAILED_ATTEMPTS {
-          self.compact_state.backoff_until_ms = cur_now() + HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS
-          if too_many_segs {
-            self.compact_state.next_due_ms = earliest_compact_due(cur_now())
-          }
+          self.compact_state.backoff_until_ms = cur_now() + history_v3_compact_backoff_ms(self.compact_state.failed_attempts)
+          self.compact_state.next_due_ms = earliest_compact_due(cur_now())
           return Ok(false)
         }
-        if too_many_segs {
-          self.compact_state.next_due_ms = earliest_compact_due(cur_now())
-        }
+        self.compact_state.next_due_ms = earliest_compact_due(cur_now())
         res
       }
       Err(e) => {
         if e.starts_with("cold_seg_corrupt:") {
           cool_window(wkey)
-          if too_many_segs {
-            self.compact_state.next_due_ms = earliest_compact_due(cur_now())
-          }
+          self.compact_state.next_due_ms = earliest_compact_due(cur_now())
           return Err(e)
         }
         if !self.poisoned {
           cool_window(wkey)
           self.compact_state.failed_attempts = self.compact_state.failed_attempts + 1
           if self.compact_state.failed_attempts >= HISTORY_V3_COMPACT_MAX_FAILED_ATTEMPTS {
-            self.compact_state.backoff_until_ms = cur_now() + HISTORY_V3_COMPACT_PRESCAN_BACKOFF_MS
-            if too_many_segs {
-              self.compact_state.next_due_ms = earliest_compact_due(cur_now())
-            }
+            self.compact_state.backoff_until_ms = cur_now() + history_v3_compact_backoff_ms(self.compact_state.failed_attempts)
+            self.compact_state.next_due_ms = earliest_compact_due(cur_now())
             return Ok(false)
           }
-          if too_many_segs {
-            self.compact_state.next_due_ms = earliest_compact_due(cur_now())
-          }
+          self.compact_state.next_due_ms = earliest_compact_due(cur_now())
         }
         res
       }
@@ -3795,28 +3842,7 @@ pub fn HistorySegmentWriter::compact_if_needed(
   if best_start >= 0 {
     return run_compact_range(best_start, best_start + best_win - 1)
   }
-  if high_tombstones {
-    let mut tomb_start = -1
-    let mut best_tomb = -1
-    for s in 0..<(n_cold - HISTORY_V3_COMPACT_BATCH_MIN + 1) {
-      if is_cooled_down(s, HISTORY_V3_COMPACT_BATCH_MIN) {
-        skipped_cooldown = true
-        continue
-      }
-      let mut t_sum = 0
-      for j in s..<(s + HISTORY_V3_COMPACT_BATCH_MIN) {
-        t_sum = t_sum + self.cold_entries[j].tombstones
-      }
-      if t_sum > best_tomb {
-        best_tomb = t_sum
-        tomb_start = s
-      }
-    }
-    if tomb_start >= 0 && best_tomb > 0 {
-      return run_compact_range(tomb_start, tomb_start + HISTORY_V3_COMPACT_BATCH_MIN - 1)
-    }
-  }
-  if too_many_segs && skipped_cooldown {
+  if skipped_cooldown {
     self.compact_state.next_due_ms = earliest_compact_due(cur_now())
   } else {
     if !skipped_cooldown && cur_sig != "" {

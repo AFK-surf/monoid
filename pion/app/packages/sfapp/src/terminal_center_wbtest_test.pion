@@ -130,6 +130,8 @@ test "a remote desktop's 控制中心 opens with its latency in it, read once as
     }
   }
   let src = sffixture::round_trip_again(sffixture::round_trip(fixture_app("place-remote"), 400.0), 0.0, heard=heard, late=fn(_, _) { 400.0 })
+  let tid = sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false }))
+  sfbase::remote_space_select("ws1", tid)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/terminal_center_wbtest_test.pion:134@stillfail")
   t.draw()
   t.run_for(8000.0)

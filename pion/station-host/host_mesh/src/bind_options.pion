@@ -145,24 +145,18 @@ pub fn effective_dht(config : String, env_dht : Bool) -> Bool {
   dht_explicit_of(config).unwrap_or(false)
 }
 
-fn Plane::effective_dht(self : Plane, env_dht : Bool) -> Bool {
-  let cfg = match (self.client.store.fs.read_text)(self.cloud_entry.path) { Ok(Some(text)) => text; _ => "" }
-  effective_dht(cfg, env_dht)
+fn Plane::read_config_text(self : Plane) -> String {
+  match (self.client.store.fs.read_text)(self.cloud_entry.path) { Ok(Some(text)) => text; _ => "" }
 }
 
 // The congestion controller config.json names, set on the bound endpoint for its connections from now on (mesh.ts
 // `applyNetwork`); one bound later takes it as it binds.
 fn Plane::apply_congestion(self : Plane) -> Unit {
   if self.net.endpoint < 0L { return }
-  let _ = self.issue(mesh_door::ShellEnvelope::{ op: "iroh.setCongestion", args: base_codec::json_obj([("id", base_codec::json_int64(self.net.endpoint)), ("congestion", base_codec::json_str(self.congestion()))]), bytes: None })
+  let _ = self.issue(mesh_door::ShellEnvelope::{ op: "iroh.setCongestion", args: base_codec::json_obj([("id", base_codec::json_int64(self.net.endpoint)), ("congestion", base_codec::json_str(congestion_of(self.read_config_text())))]), bytes: None })
 }
 
-fn Plane::congestion(self : Plane) -> String {
-  match (self.client.store.fs.read_text)(self.cloud_entry.path) { Ok(Some(text)) => congestion_of(text); _ => "bbr" }
-}
-
-fn Plane::backup_slow_timing(self : Plane) -> Bool {
-  let cfg = match (self.client.store.fs.read_text)(self.cloud_entry.path) { Ok(Some(text)) => text; _ => "" }
+fn Plane::backup_slow_timing_of_cfg(self : Plane, cfg : String) -> Bool {
   let ch = if self.cloud_entry.app != "" {
     match (self.client.store.fs.read_text)(self.cloud_entry.app + "/CHANNEL") { Ok(Some(text)) => text; _ => "" }
   } else { "" }

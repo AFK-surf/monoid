@@ -1,0 +1,269 @@
+import "base_codec"
+import "host_mesh"
+import "host_native"
+import "sql_db"
+import "sqlite_ffi"
+import "station_jobs"
+import "station_sys"
+
+fn ljd_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("left_job_due_cache: " + msg) }
+}
+
+fn ljd_rm(d : String) -> Unit {
+  let _ = (station_jobs::sys_fs().remove_dir_all)(d)
+}
+
+fn ljd_seed_session(db : sql_db::Db, key : String, ws : String) -> Unit {
+  match db.run(
+    "INSERT OR REPLACE INTO sessions(key, connect, scope, title, runtime, profile, model, workspace, token, created_at, last_active_at, ws) VALUES(?1, 'chat', 'dm', 'Left job cache test', 'claude', 'p1', 'claude-sonnet-4-6', '/tmp/ws', ?2, 1000, 1000, ?3)",
+    [base_codec::json_str(key), base_codec::json_str("tok-" + key), base_codec::json_str(ws)],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("seed session: " + e.message)
+  }
+}
+
+fn ljd_seed_ended_turn(db : sql_db::Db, turn_id : String, key : String, ended_at : Int64, outcome : String, declared : String) -> Unit {
+  match db.run(
+    "INSERT OR REPLACE INTO turns(id, session_key, kind, started_at, ended_at, outcome, declared, detail, need) VALUES(?1, ?2, 'message', 1000, ?3, ?4, ?5, '', 'done')",
+    [base_codec::json_str(turn_id), base_codec::json_str(key), sql_db::int64_to_json(ended_at), base_codec::json_str(outcome), base_codec::json_str(declared)],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("seed turn: " + e.message)
+  }
+}
+
+fn ljd_count_queries(db : sql_db::Db, mark : sql_db::MeterMark) -> (Int, Int, Int, Int) {
+  let (ran, whole) = db.ran_since(mark)
+  ljd_must(whole, "complete SQL counts")
+  let fp_schema = sql_db::fingerprint_of("PRAGMA schema_version")
+  let fp_dv = sql_db::fingerprint_of("PRAGMA data_version")
+  let fp_n_due = sql_db::fingerprint_of("SELECT MIN(next_at) AS next_at FROM left_job_notices WHERE acked_at IS NULL")
+  let fp_r_due = sql_db::fingerprint_of("SELECT MIN(next_at) AS next_at FROM remote_schedule_runs WHERE settled = 0 AND ended_at IS NOT NULL")
+  let fp_r_unended = sql_db::fingerprint_of("SELECT 1 FROM remote_schedule_runs WHERE settled = 0 AND ended_at IS NULL LIMIT 1")
+  let fp_n_pump = sql_db::fingerprint_of("SELECT id, session, ws, job_id, run_id, kind, text, at, tries FROM left_job_notices WHERE acked_at IS NULL AND next_at <= ?1 ORDER BY next_at ASC, at ASC LIMIT ?2")
+  let fp_r_pump = sql_db::fingerprint_of("SELECT turn_id, session, source_station, ws, run_id, ended_at, COALESCE(outcome, 'ok') AS outcome, COALESCE(detail, '') AS detail FROM remote_schedule_runs WHERE settled = 0 AND ended_at IS NOT NULL AND next_at <= ?1 ORDER BY next_at ASC LIMIT ?2")
+  let mut schema_calls = 0
+  let mut dv_calls = 0
+  let mut select_calls = 0
+  let mut total_calls = 0
+  for r in ran {
+    total_calls = total_calls + r.calls
+    if r.fp == fp_schema {
+      schema_calls = schema_calls + r.calls
+    } else if r.fp == fp_dv {
+      dv_calls = dv_calls + r.calls
+    } else if r.fp == fp_n_due || r.fp == fp_r_due || r.fp == fp_r_unended || r.fp == fp_n_pump || r.fp == fp_r_pump {
+      select_calls = select_calls + r.calls
+    }
+  }
+  (schema_calls, dv_calls, select_calls, total_calls)
+}
+
+fn ljd_assert_counts(db : sql_db::Db, mark : sql_db::MeterMark, want_schema : Int, want_dv : Int, want_select : Int, label : String) -> Unit {
+  let (sc, dv, sel, total) = ljd_count_queries(db, mark)
+  ljd_must(
+    sc == want_schema && dv == want_dv && sel == want_select && total == want_schema + want_dv + want_select,
+    label + ": got schema=" + sc.to_string() + " dv=" + dv.to_string() + " sql=" + sel.to_string() + " total=" + total.to_string() +
+    ", want schema=" + want_schema.to_string() + " dv=" + want_dv.to_string() + " sql=" + want_select.to_string(),
+  )
+}
+
+fn ljd_drain_ask_methods(plane : host_mesh::PlaneInbox) -> Array[String] {
+  let out : Array[String] = []
+  while true {
+    match plane.recv_next(0L) {
+      Ok(Some(host_mesh::PlaneMessage::Ask(_, _, req_str, _, _, _))) => {
+        match base_codec::json_parse(req_str) {
+          Ok(j) => out.push(field(j, "method"))
+          Err(_) => ()
+        }
+      }
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  out
+}
+
+test "left_job_due_cache: empty DB with absent and empty tables runs zero schema_version and zero SELECT after first tick" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("lj-empty")
+  ljd_must(host_native::acquire_shell(dir), "shell")
+  let db = rcc_store(dir)
+  let owner = csh_chat_owner(dir)
+  let (_, plane, rem, _) = hma_open_remoting(w, dir, db, owner, "st-a", "ws-1")
+
+  // Drop tables so we exercise the "tables absent" path first.
+  let _ = db.exec("DROP TABLE IF EXISTS left_job_notices")
+  let _ = db.exec("DROP TABLE IF EXISTS remote_schedule_runs")
+
+  // Tick 1 warms cache (absent tables).
+  let m_cold = db.meter_mark()
+  ljd_must(rem.tick_left_jobs(1000L, 100L).is_none(), "absent cold tick returns None")
+  let (sc1, dv1, sel1, _) = ljd_count_queries(db, m_cold)
+  ljd_must(sc1 <= 2 && dv1 == 1 && sel1 == 0, "absent cold tick: schema=" + sc1.to_string() + " dv=" + dv1.to_string() + " sql=" + sel1.to_string())
+
+  // Ticks 2..50 must hit cache with 0 schema_version, 0 data_version, 0 SELECT.
+  let m_hot = db.meter_mark()
+  for i in 1..<50 {
+    ljd_must(rem.tick_left_jobs(1000L + i.to_int64(), 100L + i.to_int64()).is_none(), "absent hot tick returns None")
+  }
+  ljd_assert_counts(db, m_hot, 0, 0, 0, "absent ticks 2..50")
+
+  // Now create empty tables via ensure_left_job_tables -> auto-invalidates cache.
+  ljd_must(ensure_left_job_tables(db).is_ok(), "ensure_left_job_tables")
+  let m_empty_cold = db.meter_mark()
+  ljd_must(rem.tick_left_jobs(2000L, 200L).is_none(), "empty-table cold tick returns None")
+  let (sc2, dv2, sel2, _) = ljd_count_queries(db, m_empty_cold)
+  ljd_must(sc2 <= 2 && dv2 == 1 && sel2 == 3, "empty-table cold tick: schema=" + sc2.to_string() + " dv=" + dv2.to_string() + " sql=" + sel2.to_string())
+
+  // Ticks 2..50 with empty tables must issue 0 schema_version, 0 data_version, 0 SELECT.
+  let m_empty_hot = db.meter_mark()
+  for i in 1..<50 {
+    ljd_must(rem.tick_left_jobs(2000L + i.to_int64(), 200L + i.to_int64()).is_none(), "empty-table hot tick returns None")
+  }
+  ljd_assert_counts(db, m_empty_hot, 0, 0, 0, "empty-table ticks 2..50")
+  ljd_must(ljd_drain_ask_methods(plane).length() == 0, "no RPC emitted for empty tables")
+
+  plane.stop(0L)
+  db.close()
+  host_native::release_shell()
+  ljd_rm(dir)
+}
+
+test "left_job_due_cache: in-process writes invalidate immediately and in-flight guard stops same-tick spin" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("lj-inv")
+  ljd_must(host_native::acquire_shell(dir), "shell")
+  let db = rcc_store(dir)
+  let owner = csh_chat_owner(dir)
+  let (_, plane, rem, _) = hma_open_remoting(w, dir, db, owner, "st-a", "ws-1")
+  let key = "chat:c-lj-inv"
+  ljd_seed_session(db, key, "ws-1")
+  let _ = db.run("INSERT OR REPLACE INTO handed_over(session, station, ws, at) VALUES(?1, 'st-b', 'ws-1', 1000)", [base_codec::json_str(key)])
+  ljd_must(ensure_left_job_tables(db).is_ok(), "ensure tables")
+
+  // Warm cache on empty tables.
+  ljd_must(rem.tick_left_jobs(1000L, 100L).is_none(), "warm empty")
+
+  // 1) enqueue_left_job_notice_in_tx invalidates immediately without waiting 15s.
+  ljd_must(db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    enqueue_left_job_notice_in_tx(t, "st-a", "ws-1", key, "build finished", 1500L, "", job_id="j-1", kind="job", notice_id="st-a:lj-1")
+  }) is Ok(true), "enqueue_left_job_notice_in_tx")
+  ljd_must(rem.tick_left_jobs(1500L, 110L) == Some(1500L), "notice due visible immediately")
+  let sent1 = ljd_drain_ask_methods(plane)
+  ljd_must(sent1.length() == 1 && sent1[0] == LEFT_JOB_NOTICE_METHOD, "expected 1 session.job.notice, got " + sent1.length().to_string())
+
+  // While st-a:lj-1 is in flight, repeated ticks within 500ms must not re-query SQLite.
+  let m_inflight = db.meter_mark()
+  for i in 1..<20 {
+    ljd_must(rem.tick_left_jobs(1500L + i.to_int64(), 110L + i.to_int64()) == Some(1500L), "in-flight tick keeps due")
+  }
+  ljd_assert_counts(db, m_inflight, 0, 0, 0, "in-flight guard ticks")
+
+  // 2) handoff_move-style ack update + note_left_job_store_changed() clears due immediately.
+  match db.run("UPDATE left_job_notices SET acked_at = 1600 WHERE id = 'st-a:lj-1' AND acked_at IS NULL", []) {
+    Ok(n) if n > 0 => note_left_job_store_changed()
+    _ => panic("ack update failed")
+  }
+  ljd_must(rem.tick_left_jobs(1600L, 150L).is_none(), "acked notice clears due immediately")
+
+  // 3) bind_remote_schedule_runs_in_tx + mark_remote_schedule_runs_ended_in_tx invalidate immediately.
+  ljd_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    bind_remote_schedule_runs_in_tx(t, key, "t-live", [encode_remote_run("st-origin", "ws-1", "run-1")])
+  }).is_ok(), "bind_remote_schedule_runs_in_tx")
+  ljd_must(rem.tick_left_jobs(2000L, 200L).is_none(), "unended remote run has no wake due yet")
+  ljd_must(rem.left_job_due_cache.snap.has_unended_remote_runs, "cache must reflect has_unended_remote_runs=true")
+
+  ljd_must(mark_remote_schedule_runs_ended_in_tx(db, "t-live", "ok", "done", 2500L) is Ok(true), "mark ended")
+  ljd_must(rem.tick_left_jobs(2500L, 210L) == Some(2500L), "ended remote run due visible immediately")
+  let sent2 = ljd_drain_ask_methods(plane)
+  ljd_must(sent2.length() == 1 && sent2[0] == LEFT_JOB_WAKE_DONE_METHOD, "expected 1 session.job.wakeDone")
+
+  plane.stop(0L)
+  db.close()
+  host_native::release_shell()
+  ljd_rm(dir)
+}
+
+test "left_job_due_cache: external WAL write is detected at 15s recheck or on clock reversal" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("lj-wal")
+  ljd_must(host_native::acquire_shell(dir), "shell")
+  let db = rcc_store(dir)
+  ljd_must(db.set_journal_wal().is_ok(), "WAL")
+  let owner = csh_chat_owner(dir)
+  let (_, plane, rem, _) = hma_open_remoting(w, dir, db, owner, "st-a", "ws-1")
+  let key = "chat:c-lj-wal"
+  ljd_seed_session(db, key, "ws-1")
+  let _ = db.run("INSERT OR REPLACE INTO handed_over(session, station, ws, at) VALUES(?1, 'st-b', 'ws-1', 1000)", [base_codec::json_str(key)])
+  ljd_must(ensure_left_job_tables(db).is_ok(), "ensure tables")
+
+  let raw = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_NO_MUTEX, 0) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+
+  // Warm cache at mono=10.
+  ljd_must(rem.tick_left_jobs(1000L, 10L).is_none(), "warm")
+  let m_ext = db.meter_mark()
+  ljd_must(raw.exec("INSERT INTO left_job_notices(id, session, ws, job_id, run_id, kind, text, at, tries, next_at, acked_at) VALUES('ext-1', 'chat:c-lj-wal', 'ws-1', 'j-ext', '', 'job', 'hi', 5000, 0, 5000, NULL)").is_ok(), "external insert")
+
+  // Before 15s elapsed (mono=15009): still cached None with 0 queries.
+  ljd_must(rem.tick_left_jobs(5000L, 15009L).is_none(), "before 15s stays cached")
+  ljd_assert_counts(db, m_ext, 0, 0, 0, "before 15s")
+
+  // At 15s elapsed (mono=15010): data_version changed -> refreshes and pumps ext-1.
+  ljd_must(rem.tick_left_jobs(5000L, 15010L) == Some(5000L), "at 15s detects external insert")
+  let (sc, dv, sel, _) = ljd_count_queries(db, m_ext)
+  ljd_must(dv == 1 && sel >= 4 && sc <= 2, "at 15s: schema=" + sc.to_string() + " dv=" + dv.to_string() + " sql=" + sel.to_string())
+  let sent = ljd_drain_ask_methods(plane)
+  ljd_must(sent.length() == 1 && sent[0] == LEFT_JOB_NOTICE_METHOD, "external notice pumped")
+
+  // Another 15s with no external change (checked while ext-1 is not yet due): only 1 data_version, 0 schema_version, 0 SELECT.
+  let m_same = db.meter_mark()
+  ljd_must(rem.tick_left_jobs(4000L, 30010L) == Some(5000L), "unchanged at 30s")
+  ljd_assert_counts(db, m_same, 0, 1, 0, "unchanged 30s recheck")
+
+  // External delete detected immediately on clock reversal.
+  ljd_must(raw.exec("DELETE FROM left_job_notices WHERE id = 'ext-1'").is_ok(), "external delete")
+  ljd_must(rem.tick_left_jobs(5000L, 1L).is_none(), "clock reversal detects external delete")
+
+  raw.close()
+  plane.stop(0L)
+  db.close()
+  host_native::release_shell()
+  ljd_rm(dir)
+}
+
+test "left_job_due_cache: crash recovery reconciles unended remote_schedule_runs and dispatches wakeDone in same tick" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("lj-rec")
+  ljd_must(host_native::acquire_shell(dir), "shell")
+  let db = rcc_store(dir)
+  let owner = csh_chat_owner(dir)
+  let (_, plane, rem, _) = hma_open_remoting(w, dir, db, owner, "st-b", "ws-1")
+  let key = "chat:c-lj-rec"
+  ljd_seed_session(db, key, "ws-1")
+  ljd_seed_ended_turn(db, "t-crash", key, 2500L, "completed", "all_done")
+  ljd_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    bind_remote_schedule_runs_in_tx(t, key, "t-crash", [encode_remote_run("st-a", "ws-1", "run-crash")])
+  }).is_ok(), "bind crashed turn")
+
+  // Single tick must detect has_unended_remote_runs, reconcile it, refresh snapshot, and emit wakeDone immediately.
+  ljd_must(rem.tick_left_jobs(7000L, 500L) == Some(7000L), "reconciled row due at now")
+  let sent = ljd_drain_ask_methods(plane)
+  ljd_must(sent.length() == 1 && sent[0] == LEFT_JOB_WAKE_DONE_METHOD, "expected wakeDone in same tick")
+  ljd_must(!rem.left_job_due_cache.snap.has_unended_remote_runs, "snapshot refreshed after reconcile")
+  match db.first("SELECT outcome, ended_at FROM remote_schedule_runs WHERE turn_id = 't-crash' AND run_id = 'run-crash'", []) {
+    Ok(Some(r)) => ljd_must(text_column(r, "outcome") == "changed" && int_column(r, "ended_at") == 2500L, "reconciled outcome/ended_at")
+    _ => ljd_must(false, "missing reconciled row")
+  }
+
+  plane.stop(0L)
+  db.close()
+  host_native::release_shell()
+  ljd_rm(dir)
+}

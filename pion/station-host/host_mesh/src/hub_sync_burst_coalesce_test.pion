@@ -1,0 +1,469 @@
+// Zero-sleep deterministic tests for coalescing Hub `state.sync.ok` lock checks,
+// `station-marks.json` / `ways.json` serialization & disk submissions, ways global hooks,
+// `rosters_changed`, and `HubMemoryLatch` notifications across a `take_burst` window.
+import "base_codec"
+import "host_shim"
+import "station_cloud"
+import "station_common"
+import "station_mesh"
+import "station_sys"
+
+struct HsbcCounts {
+  pending_exists : AtomicInt
+  lock_reads : AtomicInt
+  marks_writes : AtomicInt
+  ways_writes : AtomicInt
+}
+
+fn hsbc_counts() -> HsbcCounts {
+  HsbcCounts::{
+    pending_exists: AtomicInt::new(0),
+    lock_reads: AtomicInt::new(0),
+    marks_writes: AtomicInt::new(0),
+    ways_writes: AtomicInt::new(0),
+  }
+}
+
+fn hsbc_drain_count(q : ReplyQueue) -> Int {
+  let mut n = 0
+  while true {
+    match q.try_recv() {
+      Ok(Some(_)) => n += 1
+      _ => break
+    }
+  }
+  n
+}
+
+fn hsbc_mem_pending(latch : HubMemoryLatch) -> Array[String] {
+  latch.pending.with_lock(fn(list) {
+    let out : Array[String] = []
+    for ws in list { out.push(ws) }
+    out
+  })
+}
+
+fn hsbc_carried_snapshot(p : Plane) -> Array[String] {
+  p.inbox.busy.memory.carried.with_lock(fn(list) {
+    let out : Array[String] = []
+    for ws in list { out.push(ws) }
+    out
+  })
+}
+
+fn hsbc_ws_text_json(frame : base_codec::Json) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str(base_codec::json_stringify(frame)))]))
+}
+
+fn hsbc_ws_closed_json(code : Int, reason : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("end", base_codec::json_bool(true)),
+    ("code", base_codec::json_int(code)),
+    ("reason", base_codec::json_str(reason)),
+  ]))
+}
+
+fn hsbc_sync_ws_frame(ws : String, seq : Int, items : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([
+    ("type", base_codec::json_str("state.sync.ok")),
+    ("id", base_codec::json_str("sy-" + ws)),
+    ("workspace", base_codec::json_str(ws)),
+    ("headSeq", base_codec::json_int(seq)),
+    ("items", base_codec::json_arr(items)),
+  ])
+}
+
+fn hsbc_mem_rec(name : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("rec", base_codec::json_obj([("hash", base_codec::json_str("h-" + name))])),
+    ("content", base_codec::json_str("body-" + name)),
+  ])
+}
+
+fn hsbc_is_pending_path(data_dir : String, path : String) -> Bool {
+  path == station_cloud::pending_lock_path(data_dir) ||
+  (path.starts_with(data_dir + "/mesh/locks/") && path.ends_with(".pending.json"))
+}
+
+fn hsbc_is_lock_file(data_dir : String, path : String) -> Bool {
+  path == data_dir + "/mesh/lock.json" ||
+  (path.starts_with(data_dir + "/mesh/locks/") && path.ends_with(".json") && !path.ends_with(".pending.json") && !path.ends_with(".off.json"))
+}
+
+fn hsbc_make_plane(
+  data_dir : String,
+  ws_count : Int,
+  peer_count : Int,
+  dw : Option[PlaneDiskWriter],
+) -> (Plane, HsbcCounts, ReplyQueue, HubMemoryLatch, MemberQueue, Array[String]) {
+  let self_id = "st-self"
+  let ws_ids : Array[String] = []
+  let peers : Array[String] = []
+  for i in 0..<ws_count { ws_ids.push("w" + i.to_string()) }
+  for i in 0..<peer_count { peers.push("peer-" + i.to_string()) }
+  let peers_arr : Array[base_codec::Json] = [
+    base_codec::json_obj([("id", base_codec::json_str(self_id)), ("name", base_codec::json_str("self")), ("ips", base_codec::json_arr([]))]),
+  ]
+  for pid in peers {
+    peers_arr.push(base_codec::json_obj([("id", base_codec::json_str(pid)), ("name", base_codec::json_str(pid)), ("ips", base_codec::json_arr([]))]))
+  }
+  let joined : Array[base_codec::Json] = []
+  for i in 1..<ws_ids.length() {
+    let ws = ws_ids[i]
+    joined.push(base_codec::json_obj([
+      ("workspace", base_codec::json_str(ws)),
+      ("workspace_name", base_codec::json_str("Team " + ws)),
+      ("name", base_codec::json_str("self")),
+      ("peers", base_codec::json_arr(peers_arr)),
+      ("revocations", base_codec::json_arr([])),
+    ]))
+  }
+  let cloud_doc = base_codec::json_stringify(base_codec::json_obj([
+    ("origin", base_codec::json_str("https://app.still.fail")),
+    ("station", base_codec::json_str(self_id)),
+    ("workspace", base_codec::json_str(ws_ids[0])),
+    ("workspace_name", base_codec::json_str("Team w0")),
+    ("name", base_codec::json_str("self")),
+    ("relay_url", base_codec::json_str("")),
+    ("relay_urls", base_codec::json_arr([])),
+    ("stillfail_relays", base_codec::json_arr([])),
+    ("grant_keys", base_codec::json_obj([("keys", base_codec::json_arr([]))])),
+    ("peers", base_codec::json_arr(peers_arr)),
+    ("revocations", base_codec::json_arr([])),
+    ("joined", base_codec::json_arr(joined)),
+  ]))
+  let base_fs = FaultFs::new()
+  base_fs.files.set(data_dir + "/mesh/cloud.json", cloud_doc)
+  let raw_fs = base_fs.as_fs()
+  let marks_path = data_dir + "/mesh/station-marks.json"
+  let ways_path = ways_file_path(data_dir)
+  let counts = hsbc_counts()
+  let counted_fs = station_cloud::CloudFs::{
+    ..raw_fs,
+    exists: fn(path : String) -> Bool {
+      if hsbc_is_pending_path(data_dir, path) { let _ = counts.pending_exists.fetch_add(1) }
+      (raw_fs.exists)(path)
+    },
+    read_text: fn(path : String) -> Result[Option[String], String] {
+      if hsbc_is_lock_file(data_dir, path) { let _ = counts.lock_reads.fetch_add(1) }
+      (raw_fs.read_text)(path)
+    },
+    write_private_text: fn(path : String, body : String) -> Result[Unit, String] {
+      if path == marks_path { let _ = counts.marks_writes.fetch_add(1) }
+      if path == ways_path { let _ = counts.ways_writes.fetch_add(1) }
+      (raw_fs.write_private_text)(path, body)
+    },
+  }
+  let store = station_cloud::CloudStore::open(data_dir, counted_fs)
+  store.peers_current = true
+  let roster_q = ReplyQueue::new(128)
+  let p = Plane::{
+    hub: HubRuntime::new(data_dir, "", "", store.fs, 0L),
+    mesh_ops: MeshOps::new(),
+    mesh_watch: None,
+    rescue: RescueSide::new(),
+    membership_token: None,
+    disk_writer: dw,
+    in_burst: false,
+    presence_frame_dirty: false,
+    presence_frame_dirty_secs: 0L,
+    net: PeerTransport::new(),
+    front: None,
+    forwards: Forwards::new(),
+    members: Members::new(),
+    gate: Gate::new(),
+    inbox: PlaneInbox::new(),
+    client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: Bytes::new(32), id: self_id }),
+    version: "0.1.0",
+    serial: -10L,
+    dark_wake_paused: false,
+    stale_open: false,
+    opening: 0L,
+    reading: 0L,
+    sending: 0L,
+    queued: station_common::FifoQueue::new(),
+    next: 0L,
+    last: "",
+    said: [],
+    watchers: [Reply::{ queue: roster_q, token: 1L, wake: 0L }],
+    roster_latches: [],
+    said_watchers: [],
+    synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(),
+    lock_sync: LockSyncState::new(),
+    ways: load_ways_store(data_dir, self_id, store, 100L, counted_fs),
+    ways_sync: WaysSyncState::new(),
+    tools: PresenceTools::new(data_dir),
+    cloud_entry: CloudEntryWatch::new(data_dir),
+  }
+  let mem_latch = HubMemoryLatch::new()
+  p.inbox.watch_hub_memory(mem_latch)
+  let mq = MemberQueue::new()
+  p.members.sink = Some((mq, 0L))
+  p.client.ws_handle = Some(9)
+  p.client.phase = station_cloud::PresencePhase::Open
+  p.hub.handle = Some(1)
+  p.hub.reading = -10L
+  p.hub.sending = 1L
+  p.hub.settings = Some(station_mesh::HubSettings::{ url: "wss://hub.example/v1/hub/ws", mode: "resident", token: None, fallback: true })
+  p.hub.machine.welcomed = true
+  for ws in ws_ids {
+    p.hub.workspaces.push(ws)
+    p.hub.announced.push(ws)
+  }
+  counts.pending_exists.store(0)
+  counts.lock_reads.store(0)
+  counts.marks_writes.store(0)
+  counts.ways_writes.store(0)
+  (p, counts, roster_q, mem_latch, mq, ws_ids)
+}
+
+fn hsbc_same_strings(a : Array[String], b : Array[String]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i] != b[i] { return false }
+  }
+  true
+}
+
+test "hub sync burst: 64 empty state.sync.ok frames perform O(W) lock checks matching uncoalesced carried" (w : World) {
+  station_sys::set_world(w)
+  let (pc, cc, rqc, mlc, _, ws_ids) = hsbc_make_plane("/hsbc-empty-c", 64, 1, None)
+  let idx = [0]
+  let ready = fn() -> Result[Option[PlaneMessage], Unit] {
+    if idx[0] >= ws_ids.length() { return Err(()) }
+    let ws = ws_ids[idx[0]]
+    idx[0] += 1
+    let frame = hsbc_sync_ws_frame(ws, 1, [])
+    Ok(Some(PlaneMessage::Completion(pc.hub.reading, "", hsbc_ws_text_json(frame), None)))
+  }
+  pc.in_burst = true
+  let (ended, _) = take_burst(ready(), ready, fn(procs : Option[Scope], msg : PlaneMessage) -> Bool {
+    let (lm, _) = pc.take_message_kind(w, pc.client.store, msg, 2000L, 100L, proc_scope=procs)
+    debug_assert(cc.pending_exists.load() == 0, "no pending lock exists check mid-burst")
+    debug_assert(cc.lock_reads.load() == 0, "no lock file read mid-burst")
+    debug_assert(hsbc_drain_count(rqc) == 0, "no rosters_changed mid-burst")
+    debug_assert(hsbc_mem_pending(mlc).length() == 0, "no memory latch wakeup mid-burst")
+    debug_assert(hsbc_carried_snapshot(pc).length() == 0, "carried still empty mid-burst")
+    lm
+  })
+  pc.in_burst = false
+  pc.flush_hub_sync_dirty()
+  debug_assert(ended is BurstEnd::Drained && idx[0] == 64, "all 64 empty sync frames consumed")
+  debug_assert(cc.pending_exists.load() == 64, "expected 64 pending exists checks, got " + cc.pending_exists.load().to_string())
+  debug_assert(cc.lock_reads.load() == 64, "expected 64 lock reads, got " + cc.lock_reads.load().to_string())
+  debug_assert(hsbc_drain_count(rqc) == 1, "expected exactly 1 rosters_changed notification")
+  let carried_c = hsbc_carried_snapshot(pc)
+  let mem_c = hsbc_mem_pending(mlc)
+  debug_assert(hsbc_same_strings(carried_c, ws_ids), "carried has all 64 workspaces in order")
+  debug_assert(hsbc_same_strings(mem_c, ws_ids), "memory latch received all 64 workspaces in order")
+
+  // Uncoalesced reference run for exact carried equality and before-coalescing count comparison.
+  let (pr, cr, rqr, _, _, _) = hsbc_make_plane("/hsbc-empty-r", 64, 1, None)
+  for ws in ws_ids {
+    pr.hub_peer_frame(hsbc_sync_ws_frame(ws, 1, []), 2000L, 100L)
+  }
+  debug_assert(cr.pending_exists.load() == 2080, "uncoalesced 64 frames hit 2080 exists checks, got " + cr.pending_exists.load().to_string())
+  debug_assert(cr.lock_reads.load() == 2080, "uncoalesced 64 frames hit 2080 lock reads, got " + cr.lock_reads.load().to_string())
+  debug_assert(hsbc_drain_count(rqr) == 64, "uncoalesced notifies rosters 64 times")
+  debug_assert(hsbc_same_strings(carried_c, hsbc_carried_snapshot(pr)), "coalesced carried matches uncoalesced byte-for-byte")
+}
+
+test "hub sync burst: 64 workspaces with marks, ways, and memory coalesce writes, global hooks, and notify order" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("hsbc-64-full")
+  let marks_path = dir + "/mesh/station-marks.json"
+  let ways_path = ways_file_path(dir)
+  let gate = PlaneDiskGate::new()
+  let mut carried_c : Array[String] = []
+  let mut mem_c : Array[String] = []
+  let mut ref_ws_ids : Array[String] = []
+
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    let (pc, cc, rqc, mlc, _, ws_ids) = hsbc_make_plane(dir, 64, 64, Some(dw))
+    ref_ws_ids = ws_ids
+    let idx = [0]
+    let ready = fn() -> Result[Option[PlaneMessage], Unit] {
+      if idx[0] >= ws_ids.length() { return Err(()) }
+      let i = idx[0]
+      idx[0] += 1
+      let ws = ws_ids[i]
+      let peer = "peer-" + i.to_string()
+      let items = [
+        hsa_item("marks", peer, peer, i * 3 + 1, hsdb_mark_rec("Node " + i.to_string(), 1000 + i)),
+        hsa_item("ways", "record", peer, i * 3 + 2, hsdb_ways_rec(100 + i, peer, "https://r" + i.to_string() + ".example")),
+        hsa_item("memory", "m" + i.to_string(), peer, i * 3 + 3, hsbc_mem_rec("m" + i.to_string())),
+      ]
+      Ok(Some(PlaneMessage::Completion(pc.hub.reading, "", hsbc_ws_text_json(hsbc_sync_ws_frame(ws, i * 3 + 3, items)), None)))
+    }
+    pc.in_burst = true
+    let (ended, _) = take_burst(ready(), ready, fn(procs : Option[Scope], msg : PlaneMessage) -> Bool {
+      let (lm, _) = pc.take_message_kind(w, pc.client.store, msg, 2000L + idx[0].to_int64(), 100L, proc_scope=procs)
+      debug_assert(cc.marks_writes.load() == 0 && cc.ways_writes.load() == 0, "zero sync disk writes mid-burst")
+      debug_assert(gate.station_marks_writes.load() == 0 && gate.ways_writes.load() == 0, "zero async disk writes mid-burst")
+      debug_assert(pc.queued.length() == 0, "tell_ways_cloud deferred mid-burst")
+      debug_assert(hsbc_drain_count(rqc) == 0, "rosters_changed deferred mid-burst")
+      debug_assert(hsbc_mem_pending(mlc).length() == 0, "memory latch deferred mid-burst")
+      debug_assert(hsbc_carried_snapshot(pc).length() == 0, "carried deferred mid-burst")
+      debug_assert(pc.hub.sync_marks_dirty && pc.hub.sync_ways_dirty && pc.hub.sync_carried_dirty, "dirty flags stay armed mid-burst")
+      lm
+    })
+    pc.in_burst = false
+    pc.flush_hub_sync_dirty()
+    debug_assert(ended is BurstEnd::Drained && idx[0] == 64, "all 64 full sync frames consumed")
+    debug_assert(!pc.hub.sync_marks_dirty && !pc.hub.sync_ways_dirty && !pc.hub.sync_carried_dirty, "dirty flags cleared after flush")
+    // 64 checks in state.sync.ok (1 per non-empty workspace) + 64 checks in single hub_sync_carried.
+    debug_assert(cc.pending_exists.load() == 128, "expected 128 pending exists checks, got " + cc.pending_exists.load().to_string())
+    debug_assert(cc.lock_reads.load() == 128, "expected 128 lock reads, got " + cc.lock_reads.load().to_string())
+    debug_assert(hsbc_drain_count(rqc) == 1, "expected 1 rosters_changed notification")
+    // Single tell_ways_cloud pass emits 64 ways.put frames (send_next pops 1 onto self.sending, leaving 63 queued).
+    debug_assert(pc.ways_sync.told.length() == 64, "expected 64 told workspaces, got " + pc.ways_sync.told.length().to_string())
+    debug_assert(pc.queued.length() == 63 && pc.sending != 0L, "expected 1 tell_ways_cloud pass (1 sent + 63 queued), got " + pc.queued.length().to_string())
+    carried_c = hsbc_carried_snapshot(pc)
+    mem_c = hsbc_mem_pending(mlc)
+    debug_assert(pc.hub.marks.length() == 64, "all 64 marks stored in memory")
+    debug_assert(hsbc_same_strings(carried_c, ws_ids), "carried holds all 64 workspaces")
+    debug_assert(hsbc_same_strings(mem_c, ws_ids), "memory latch holds all 64 workspaces in order after carried updated")
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 0, "disk writer flushed cleanly")
+  })
+
+  debug_assert(gate.station_marks_writes.load() == 1, "expected 1 coalesced station-marks.json write, got " + gate.station_marks_writes.load().to_string())
+  debug_assert(gate.ways_writes.load() == 1, "expected 1 coalesced ways.json write, got " + gate.ways_writes.load().to_string())
+  let disk_marks = rescue_file_capped(marks_path).unwrap_or("")
+  let disk_ways = rescue_file_capped(ways_path).unwrap_or("")
+  debug_assert(disk_marks.contains("Node 0") && disk_marks.contains("Node 63"), "station-marks.json contains full batch")
+  debug_assert(disk_ways.contains("r0.example") && disk_ways.contains("r63.example"), "ways.json contains full batch")
+  debug_assert(ref_ws_ids.length() == 64 && hsbc_same_strings(carried_c, mem_c), "carried and memory notify match")
+  pdw_cleanup(dir)
+}
+
+test "hub sync burst: hub:event, hub:in, unrelated Completion, and List act as flush barriers" (w : World) {
+  station_sys::set_world(w)
+  let cases = ["hub:event", "hub:in", "other-completion", "list", "dispatch-drop-streams"]
+  for case_name in cases {
+    let dir = pdw_tmp("hsbc-barrier-" + case_name.replace(":", "-"))
+    let gate = PlaneDiskGate::new()
+    scope(w, fn(s : Scope) -> Unit {
+      let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+      let (p, _, rq, ml, _, _) = hsbc_make_plane(dir, 2, 1, Some(dw))
+      let sync_frame = hsbc_sync_ws_frame("w0", 3, [
+        hsa_item("marks", "peer-0", "peer-0", 1, hsdb_mark_rec("BarrierMark", 1000)),
+        hsa_item("ways", "record", "peer-0", 2, hsdb_ways_rec(100, "peer-0", "https://barrier.example")),
+        hsa_item("memory", "m0", "peer-0", 3, hsbc_mem_rec("b0")),
+      ])
+      p.in_burst = true
+      let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(p.hub.reading, "", hsbc_ws_text_json(sync_frame), None), 2000L, 100L)
+      debug_assert(p.hub.sync_marks_dirty && p.hub.sync_ways_dirty && p.hub.sync_carried_dirty, case_name + ": deferred before barrier")
+      debug_assert(hsbc_carried_snapshot(p).length() == 0, case_name + ": carried empty before barrier")
+      debug_assert(hsbc_mem_pending(ml).length() == 0, case_name + ": memory latch empty before barrier")
+
+      let ask_q = ReplyQueue::new(4)
+      match case_name {
+        "hub:event" => {
+          let ev = base_codec::json_obj([
+            ("type", base_codec::json_str("state.event")),
+            ("workspace", base_codec::json_str("w0")),
+            ("kind", base_codec::json_str("describe")),
+            ("key", base_codec::json_str("peer-0")),
+            ("from", base_codec::json_str("peer-0")),
+            ("seq", base_codec::json_int(4)),
+            ("value", base_codec::json_obj([])),
+          ])
+          let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(p.hub.reading, "", hsbc_ws_text_json(ev), None), 2001L, 100L)
+        }
+        "hub:in" => {
+          let ask_in = base_codec::json_obj([
+            ("type", base_codec::json_str("ask.in")),
+            ("id", base_codec::json_str("a1")),
+            ("workspace", base_codec::json_str("w0")),
+            ("from", base_codec::json_str("peer-0")),
+            ("request", base_codec::json_obj([("method", base_codec::json_str("test.ping"))])),
+          ])
+          let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(p.hub.reading, "", hsbc_ws_text_json(ask_in), None), 2001L, 100L)
+        }
+        "other-completion" => {
+          let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(999999L, "", "{}", None), 2001L, 100L)
+        }
+        "dispatch-drop-streams" => {
+          p.dispatch_drop_streams(p.inbox)
+        }
+        _ => {
+          let _ = p.take_message_kind(w, p.client.store, PlaneMessage::List(None, "", Reply::{ queue: ask_q, token: 7L, wake: 0L }), 2001L, 100L)
+          match ask_q.try_recv() {
+            Ok(Some(rep)) => debug_assert(rep.result.is_ok(), "list reply ok")
+            _ => panic("expected List reply")
+          }
+        }
+      }
+
+      debug_assert(!p.hub.sync_marks_dirty && !p.hub.sync_ways_dirty && !p.hub.sync_carried_dirty, case_name + ": dirty flags flushed")
+      debug_assert(p.hub.sync_notify_memory.length() == 0, case_name + ": notify queue drained")
+      debug_assert(hsbc_same_strings(hsbc_carried_snapshot(p), ["w0"]), case_name + ": carried flushed")
+      debug_assert(hsbc_drain_count(rq) == 1, case_name + ": rosters_changed flushed once")
+      debug_assert(hsbc_same_strings(hsbc_mem_pending(ml), ["w0"]), case_name + ": memory latch notified")
+      debug_assert(p.ways_sync.told.contains("w0"), case_name + ": ways cloud hook flushed")
+      pdw_wait_mask(gate, SLOT_STATION_MARKS | SLOT_WAYS)
+      p.in_burst = false
+      let fails = dw.flush_and_stop(drop_presence=true)
+      debug_assert(fails.length() == 0, case_name + ": writer flushed cleanly")
+    })
+    debug_assert(gate.station_marks_writes.load() == 1, case_name + ": marks written once")
+    debug_assert(gate.ways_writes.load() == 1, case_name + ": ways written once")
+    pdw_cleanup(dir)
+  }
+}
+
+test "hub sync burst: Hub Closed flushes marks and ways while clearing carried without spurious memory wakeup" (w : World) {
+  station_sys::set_world(w)
+  let dir = pdw_tmp("hsbc-closed")
+  let marks_path = dir + "/mesh/station-marks.json"
+  let ways_path = ways_file_path(dir)
+  let gate = PlaneDiskGate::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let dw = PlaneDiskWriter::start(s, AtomicInt::new(0), gate=Some(gate))
+    let (p, _, _, ml, _, _) = hsbc_make_plane(dir, 2, 1, Some(dw))
+    let sync_frame = hsbc_sync_ws_frame("w0", 3, [
+      hsa_item("marks", "peer-0", "peer-0", 1, hsdb_mark_rec("CloseMark", 1000)),
+      hsa_item("ways", "record", "peer-0", 2, hsdb_ways_rec(100, "peer-0", "https://close.example")),
+      hsa_item("memory", "m0", "peer-0", 3, hsbc_mem_rec("c0")),
+    ])
+    p.in_burst = true
+    let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(p.hub.reading, "", hsbc_ws_text_json(sync_frame), None), 2000L, 100L)
+    debug_assert(p.hub.sync_marks_dirty && p.hub.sync_ways_dirty && p.hub.sync_carried_dirty, "deferred before close")
+    let _ = p.take_message_kind(w, p.client.store, PlaneMessage::Completion(p.hub.reading, "", hsbc_ws_closed_json(1000, "bye"), None), 2001L, 100L)
+    p.in_burst = false
+    debug_assert(!p.hub.sync_marks_dirty && !p.hub.sync_ways_dirty && !p.hub.sync_carried_dirty, "all dirty flags cleared on close")
+    debug_assert(p.hub.sync_notify_memory.length() == 0, "pending memory notifications cleared on close")
+    debug_assert(hsbc_carried_snapshot(p).length() == 0, "carried stays empty after close")
+    debug_assert(hsbc_mem_pending(ml).length() == 0, "no spurious memory latch wakeup for closed link")
+    let fails = dw.flush_and_stop(drop_presence=true)
+    debug_assert(fails.length() == 0, "writer flushed cleanly on close")
+  })
+  debug_assert(gate.station_marks_writes.load() == 1, "accepted mark persisted on close")
+  debug_assert(gate.ways_writes.load() == 1, "accepted ways persisted on close")
+  debug_assert(rescue_file_capped(marks_path).unwrap_or("").contains("CloseMark"), "station-marks.json has CloseMark")
+  debug_assert(rescue_file_capped(ways_path).unwrap_or("").contains("close.example"), "ways.json has close.example")
+  pdw_cleanup(dir)
+}
+
+test "hub sync burst: direct non-burst hub_peer_frame keeps immediate carried, roster, memory, and disk writes" {
+  let (p, c, rq, ml, _, ws_ids) = hsbc_make_plane("/hsbc-nonburst", 3, 3, None)
+  for i in 0..<ws_ids.length() {
+    let ws = ws_ids[i]
+    let peer = "peer-" + i.to_string()
+    let items = [
+      hsa_item("marks", peer, peer, i * 3 + 1, hsdb_mark_rec("NB " + i.to_string(), 1000 + i)),
+      hsa_item("ways", "record", peer, i * 3 + 2, hsdb_ways_rec(100 + i, peer, "https://nb" + i.to_string() + ".example")),
+      hsa_item("memory", "m" + i.to_string(), peer, i * 3 + 3, hsbc_mem_rec("nb" + i.to_string())),
+    ]
+    p.hub_peer_frame(hsbc_sync_ws_frame(ws, i * 3 + 3, items), 2000L + i.to_int64(), 100L)
+    debug_assert(c.marks_writes.load() == i + 1, "non-burst writes marks immediately")
+    debug_assert(c.ways_writes.load() == i + 1, "non-burst writes ways immediately")
+    debug_assert(hsbc_drain_count(rq) == 1, "non-burst notifies rosters immediately")
+    debug_assert(p.inbox.hub_carries_ws(ws), "non-burst updates carried immediately")
+    debug_assert(hsbc_mem_pending(ml).contains(ws), "non-burst notifies memory latch immediately")
+    debug_assert(!p.hub.sync_marks_dirty && !p.hub.sync_ways_dirty && !p.hub.sync_carried_dirty, "non-burst leaves no dirty flags")
+  }
+}

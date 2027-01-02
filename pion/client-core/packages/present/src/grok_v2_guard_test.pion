@@ -1,0 +1,10 @@
+import "base_codec"
+import "core_bus"
+
+test "grok: the account and its station summary preserve an explicit false" {
+  for value in [true, false] {
+    let input = base_codec::json_obj([("runtime", base_codec::json_str("grok")), ("thirdPartyModels", base_codec::json_bool(value))])
+    let p = present_profile_typed(input, pst_clock())
+    if p.third_party_models != Some(value) || core_bus::station_profile_of_profile(p).third_party_models != Some(value) { panic("thirdPartyModels") }
+  }
+}

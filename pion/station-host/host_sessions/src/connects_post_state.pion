@@ -446,6 +446,22 @@ fn connect_post_record_state_in_tx(
   Ok(ConnectPostCommitted::{ n: 0L, text: text, decl_seq: decl_seq, progress_seq: progress_seq, state_recorded: state_recorded, tid: default_tid })
 }
 
+fn canonical_slack_surface_in_db(t : sql_db::Db, data : String, connect_id : String) -> String {
+  match t.first(
+    "SELECT t.surface FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.connect=?1 AND t.surface LIKE 'slack:%' ORDER BY t.id DESC LIMIT 1",
+    [base_codec::json_str(connect_id)],
+  ) {
+    Ok(Some(sr)) => {
+      let s = text_column(sr, "surface")
+      if s != "" { return s }
+    }
+    _ => ()
+  }
+  let team = remote_slack_team(data, connect_id)
+  if team != "" { return "slack:" + team }
+  "slack:" + connect_id
+}
+
 fn connect_post_commit_in_tx(
   t : sql_db::Db,
   job : ConnectPostJob,
@@ -458,6 +474,7 @@ fn connect_post_commit_in_tx(
   out_letter_rows : Option[Array[base_codec::Json]] = None,
   open_thread_id~ : String = "",
   message_position~ : String = "",
+  slack_surface~ : String = "",
 ) -> Result[ConnectPostCommitted, sql_db::SqlError] {
   if job.runtime_settle.is_some() {
     let alive = t.first(
@@ -473,13 +490,23 @@ fn connect_post_commit_in_tx(
   let mut created_new = false
   let mut target_label = job.to
   if tid == 0L {
-    let (real_channel, real_thread_ts, joined) = match begun {
+    let (real_channel, real_thread_ts, initial_joined) = match begun {
       Some(b) => (b.channel, b.thread_ts, b.joined)
-      None => (job.channel, posted_ts, true)
+      None => (job.channel, job.reply_ts_opt.unwrap_or(posted_ts), true)
     }
+    let mut joined = initial_joined
     let eff_ws = if job.want_ws != "" { job.want_ws } else { job.home_ws }
-    let base_surface = canonical_feishu_surface_in_db(t, job.data, job.connect_id, "")
+    let base_surface = if job.is_slack {
+      if slack_surface != "" { slack_surface } else { canonical_slack_surface_in_db(t, job.data, job.connect_id) }
+    } else {
+      canonical_feishu_surface_in_db(t, job.data, job.connect_id, "")
+    }
     let (existing_opt, create_surf) = find_workspace_thread_in_tx(t, base_surface, real_channel, real_thread_ts, eff_ws, job.home_ws, job.connect_id)?
+    if joined && job.is_slack {
+      if check_local_slack_thread_adopt_owner(t, job.data, job.session, job.connect_id, job.want_ws, job.home_ws, real_channel, real_thread_ts).is_err() {
+        joined = false
+      }
+    }
     if joined {
       created_new = true
       let titled = clean_title(field(parsed_args, "title"))
@@ -573,7 +600,13 @@ fn connect_post_commit_in_tx(
           }
           None => ()
         }
-        let cross_label = if members.length() > 0 {
+        let cross_label = if job.is_slack {
+          if members.length() > 0 {
+            "Slack " + real_channel + "/" + real_thread_ts + " (ts " + posted_ts + "; owned by " + members.join(", ") + ", not joined; replies will not return to this session)"
+          } else {
+            "Slack " + real_channel + "/" + real_thread_ts + " (ts " + posted_ts + "; owned by another session or station, not joined; replies will not return to this session)"
+          }
+        } else if members.length() > 0 {
           "Feishu DM " + real_channel + " (ts " + posted_ts + "; cross-session note in " + members.join(", ") + ", replies come via session_send)"
         } else {
           "Feishu DM " + real_channel + " (ts " + posted_ts + "; cross-session note, replies start their own DM session and come via session_send)"

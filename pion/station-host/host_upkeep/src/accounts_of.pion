@@ -288,6 +288,7 @@ fn upkeep_driver_profile_of_json(p : base_codec::Json) -> station_drivers::Profi
     acp: station_drivers::acp_spec(jget(p, "acp")),
     models: json_strings(jget(p, "models")),
     allowed_models: station_drivers::profile_allowed_models(p),
+    third_party_models: jtrue(p, "thirdPartyModels"),
     borrowed: jtrue(jget(p, "share"), "borrowed"),
     access_kind: station_drivers::access_kind_from_str(kind),
     access_key: jstr(access, "key"),

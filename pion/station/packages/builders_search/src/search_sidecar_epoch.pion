@@ -15,45 +15,94 @@ pub let SIDECAR_EPOCH_TABLE : String = "search_sidecar_epoch"
 pub let SIDECAR_EPOCH_DELETE_TRIGGER_V1 : String = "search_sidecar_epoch_entries_delete"
 pub let SIDECAR_EPOCH_DELETE_TRIGGER : String = "search_sidecar_epoch_entries_delete_v2"
 pub let SIDECAR_EPOCH_UPDATE_TRIGGER : String = "search_sidecar_epoch_entries_update"
+pub let SIDECAR_EPOCH_AT_UPDATE_TRIGGER : String = "search_sidecar_epoch_entries_update_at"
+pub let SIDECAR_AT_INSTALLED_TABLE : String = "search_sidecar_at_installed"
+pub let SIDECAR_EPOCH_AT_UPDATE_TRIGGER_SQL : String = "CREATE TRIGGER search_sidecar_epoch_entries_update_at AFTER UPDATE OF at ON entries WHEN OLD.at IS NOT NEW.at BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END"
 
-/// Atomically installs `search_sidecar_epoch` and its `DELETE` (v2 safe tail-only) / `UPDATE`
-/// triggers on `entries` without altering `station_store::init_schema` or bumping
-/// `schema_version` on already-upgraded databases. Upgrades existing v1 DELETE triggers in place
-/// while preserving `search_sidecar_epoch.epoch` when both triggers already exist; bumps `epoch`
-/// if either trigger was missing on an existing table, and seeds newly created tables from a
-/// monotonic millisecond timestamp (`>= 2`) so a dropped-and-recreated table never resets to `1`.
-/// Fast path performs zero writes.
-pub fn ensure_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit, String] {
+/// Reads the non-empty random 64-bit hex installation token from `search_sidecar_at_installed`.
+/// Returns `Ok(None)` when the table or row `id=1` is absent or empty.
+pub fn read_at_installed_token(main_db : sql_db::Db) -> Result[Option[String], sql_db::SqlError] {
+  if !main_db.has_schema("table", SIDECAR_AT_INSTALLED_TABLE)? {
+    return Ok(None)
+  }
+  let mut tok : Option[String] = None
+  let mut bad = false
+  main_db.each_row_args(
+    "SELECT token FROM search_sidecar_at_installed WHERE id = 1",
+    [],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      match cur.opt_str(0) {
+        Some(s) if s != "" => tok = Some(s)
+        _ => bad = true
+      }
+    },
+  )?
+  if bad { Ok(None) } else { Ok(tok) }
+}
+
+/// Atomically installs `search_sidecar_epoch` and its `DELETE` (v2 safe tail-only), `UPDATE`,
+/// and canonical `UPDATE OF at` triggers on `entries` (plus `search_sidecar_at_installed` marker
+/// carrying a random 64-bit hex token) without altering `station_store::init_schema` or bumping
+/// `schema_version` on already-upgraded databases. First-time installation of `UPDATE OF at` on a
+/// healthy legacy v2/v3 DB preserves `search_sidecar_epoch.epoch` so existing v2/v3 indexes stay
+/// hot during v4 builds; once the marker table exists, a missing token or missing/tampered
+/// `UPDATE OF at` trigger bumps `epoch` and rotates the token on reinstall. Fast path performs
+/// zero writes.
+/// Read-only check verifying `search_sidecar_epoch`, all triggers (without legacy v1 delete),
+/// canonical `UPDATE OF at` SQL, non-empty marker token, and epoch row `id=1`.
+pub fn is_sidecar_epoch_installed_ro(main_db : sql_db::Db) -> Result[Bool, String] {
   match main_db.has_schemas([
     ("table", SIDECAR_EPOCH_TABLE),
     ("trigger", SIDECAR_EPOCH_DELETE_TRIGGER),
     ("trigger", SIDECAR_EPOCH_UPDATE_TRIGGER),
     ("trigger", SIDECAR_EPOCH_DELETE_TRIGGER_V1),
+    ("table", SIDECAR_AT_INSTALLED_TABLE),
+    ("trigger", SIDECAR_EPOCH_AT_UPDATE_TRIGGER),
   ]) {
-    Ok(xs) if xs.length() == 4 && xs[0] && xs[1] && xs[2] && !xs[3] => {
+    Ok(xs) if xs.length() == 6 && xs[0] && xs[1] && xs[2] && !xs[3] && xs[4] && xs[5] => {
+      if !has_sidecar_at_update_trigger(main_db)? { return Ok(false) }
+      match read_at_installed_token(main_db) {
+        Ok(Some(_)) => ()
+        Ok(None) => return Ok(false)
+        Err(e) => return Err(e.message)
+      }
       match read_sidecar_epoch_row(main_db) {
-        Ok(_) => return Ok(())
-        Err(_) => ()
+        Ok(_) => Ok(true)
+        Err(e) => if e == "epoch_not_installed" { Ok(false) } else { Err(e) }
       }
     }
-    Ok(_) => ()
-    Err(e) => return Err(e.message)
+    Ok(_) => Ok(false)
+    Err(e) => Err(e.message)
   }
+}
+
+pub fn ensure_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit, String] {
+  if is_sidecar_epoch_installed_ro(main_db)? { return Ok(()) }
   match main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let pre = tx.has_schemas([
       ("table", SIDECAR_EPOCH_TABLE),
       ("trigger", SIDECAR_EPOCH_UPDATE_TRIGGER),
       ("trigger", SIDECAR_EPOCH_DELETE_TRIGGER_V1),
       ("trigger", SIDECAR_EPOCH_DELETE_TRIGGER),
+      ("table", SIDECAR_AT_INSTALLED_TABLE),
     ])?
-    let has_table = pre.length() == 4 && pre[0]
-    let has_upd = pre.length() == 4 && pre[1]
-    let has_del_any = pre.length() == 4 && (pre[2] || pre[3])
+    let has_table = pre.length() == 5 && pre[0]
+    let has_upd = pre.length() == 5 && pre[1]
+    let has_del_any = pre.length() == 5 && (pre[2] || pre[3])
+    let has_at_tbl = pre.length() == 5 && pre[4]
+    let at_token_opt = if has_at_tbl { read_at_installed_token(tx)? } else { None }
+    let valid_upd_at = match tx.sqlite_master_sql("trigger", SIDECAR_EPOCH_AT_UPDATE_TRIGGER)? {
+      Some(sql) => sql == SIDECAR_EPOCH_AT_UPDATE_TRIGGER_SQL
+      None => false
+    }
     tx.exec(
       "CREATE TABLE IF NOT EXISTS search_sidecar_epoch (id INTEGER PRIMARY KEY CHECK(id = 1), epoch INTEGER NOT NULL)",
     )?;
     tx.exec(
       "INSERT OR IGNORE INTO search_sidecar_epoch(id, epoch) VALUES(1, MAX(2, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)))",
+    )?;
+    tx.exec(
+      "UPDATE search_sidecar_epoch SET epoch = MAX(2, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) WHERE id = 1 AND (typeof(epoch) != 'integer' OR epoch < 1)",
     )?;
     tx.exec(
       "DROP TRIGGER IF EXISTS search_sidecar_epoch_entries_delete",
@@ -64,12 +113,39 @@ pub fn ensure_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit, Stri
     tx.exec(
       "CREATE TRIGGER IF NOT EXISTS search_sidecar_epoch_entries_update AFTER UPDATE OF rowid, _rowid_, oid, thread, n, kind, target, text, letter ON entries WHEN OLD.rowid IS NOT NEW.rowid OR OLD.thread IS NOT NEW.thread OR OLD.n IS NOT NEW.n OR OLD.kind IS NOT NEW.kind OR OLD.target IS NOT NEW.target OR OLD.text IS NOT NEW.text OR OLD.letter IS NOT NEW.letter BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END",
     )?;
-    if has_table && (!has_upd || !has_del_any) {
+    if !valid_upd_at {
+      tx.exec(
+        "DROP TRIGGER IF EXISTS search_sidecar_epoch_entries_update_at",
+      )?;
+      tx.exec(
+        "CREATE TRIGGER IF NOT EXISTS search_sidecar_epoch_entries_update_at AFTER UPDATE OF at ON entries WHEN OLD.at IS NOT NEW.at BEGIN UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END",
+      )?;
+    }
+    tx.exec(
+      "CREATE TABLE IF NOT EXISTS search_sidecar_at_installed (id INTEGER PRIMARY KEY CHECK(id = 1), token TEXT NOT NULL)",
+    )?;
+    let need_rotate = has_at_tbl && (!valid_upd_at || at_token_opt.is_none())
+    if need_rotate {
+      tx.exec("DELETE FROM search_sidecar_at_installed WHERE id = 1")?;
+      tx.exec("INSERT INTO search_sidecar_at_installed(id, token) VALUES(1, lower(hex(randomblob(8))))")?;
+    } else {
+      tx.exec("INSERT OR IGNORE INTO search_sidecar_at_installed(id, token) VALUES(1, lower(hex(randomblob(8))))")?;
+    }
+    if has_table && (!has_upd || !has_del_any || need_rotate) {
       tx.exec("UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1")?;
     }
     Ok(())
   }) {
-    Ok(_) => Ok(())
+    Ok(_) => if is_sidecar_epoch_installed_ro(main_db)? { Ok(()) } else { Err("epoch_repair_failed") }
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Returns whether the canonical v4 `entries.at` update epoch trigger is currently installed.
+pub fn has_sidecar_at_update_trigger(main_db : sql_db::Db) -> Result[Bool, String] {
+  match main_db.sqlite_master_sql("trigger", SIDECAR_EPOCH_AT_UPDATE_TRIGGER) {
+    Ok(Some(sql)) => Ok(sql == SIDECAR_EPOCH_AT_UPDATE_TRIGGER_SQL)
+    Ok(None) => Ok(false)
     Err(e) => Err(e.message)
   }
 }
@@ -225,6 +301,7 @@ pub fn sidecar_fallback_reason_code(reason : String) -> String {
   if reason.starts_with("legacy_check_error:") { return "legacy_check_error" }
   if reason.starts_with("anchor_error:") { return "anchor_error" }
   if reason.starts_with("delta_error:") { return "delta_error" }
+  if reason.starts_with("at_bumps_error:") { return "at_bumps_error" }
   if reason.starts_with("att_delta_error:") { return "att_delta_error" }
   match reason {
     "short_query"
@@ -235,12 +312,16 @@ pub fn sidecar_fallback_reason_code(reason : String) -> String {
     | "file_id_changed"
     | "main_file_drifted"
     | "sidecar_file_drifted"
+    | "sidecar_changed"
+    | "external_write"
     | "epoch_not_installed"
     | "epoch_changed"
     | "delta_too_large"
+    | "at_bumps_error"
     | "att_delta_too_large"
     | "rowid_at_int64_max"
     | "schema_changed"
+    | "at_trigger_missing"
     | "format_version_changed"
     | "legacy"
     | "sidecar_corrupt"
@@ -268,6 +349,7 @@ pub fn sidecar_fallback_reason_code(reason : String) -> String {
     | "legacy_said"
     | "low_disk"
     | "mkdir_failed"
+    | "derived_pool_limit"
     | "sqlite_nomem"
     | "epoch_error"
     | "backoff"
@@ -286,8 +368,10 @@ pub fn sidecar_reason_needs_build(reason : String) -> Bool {
     | "epoch_not_installed"
     | "epoch_changed"
     | "delta_too_large"
+    | "at_bumps_error"
     | "att_delta_too_large"
     | "schema_changed"
+    | "at_trigger_missing"
     | "format_version_changed"
     | "sidecar_corrupt"
     | "corrupt_sidecar"
@@ -295,6 +379,8 @@ pub fn sidecar_reason_needs_build(reason : String) -> Bool {
     | "corrupt_posting"
     | "bid_out_of_range"
     | "sidecar_error"
+    | "sidecar_changed"
+    | "external_write"
     | "anchor_changed"
     | "anchor_missing"
     | "anchor_regressed"
@@ -309,6 +395,7 @@ pub fn sidecar_reason_invalidates_reader(reason : String) -> Bool {
   match sidecar_fallback_reason_code(reason) {
     "not_ready"
     | "sidecar_file_drifted"
+    | "sidecar_changed"
     | "sidecar_corrupt"
     | "format_version_changed"
     | "corrupt_sidecar"
@@ -375,6 +462,16 @@ pub fn is_sidecar_suspect(path : String, file_id : String) -> Bool {
 
 pub fn clear_sidecar_suspect(path : String) -> Unit {
   SUSPECT_SIDECARS.with_lock(fn(m) { m.remove(path) })
+}
+
+pub fn clear_sidecar_suspect_if_fid(path : String, file_id : String) -> Unit {
+  if path == "" || file_id == "" { return }
+  SUSPECT_SIDECARS.with_lock(fn(m) {
+    match m.get(path) {
+      Some(tag) if tag == file_id => m.remove(path)
+      _ => ()
+    }
+  })
 }
 
 /// Clears the process-wide verified sidecar identity caches (for restart simulation tests).

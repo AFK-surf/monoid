@@ -251,7 +251,7 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
     }
     return shell::AskResult::Ok(base_codec::json_arr(rows))
   }
-  if stmt == "SELECT c.id, c.last_active, c.json, c.unread FROM json_each(?) j CROSS JOIN chat c ON c.id = j.value WHERE c.station = ? AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)" {
+  if stmt == MARKS_DIRTY || stmt == MARKS_DIRTY_PLAIN {
     let wanted : Map[String, Bool] = Map::new()
     match base_codec::json_parse(vt_param_str(p, 0)) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
@@ -683,20 +683,33 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
         rows.push(base_codec::json_arr([base_codec::json_str(pk), base_codec::json_str(pst), base_codec::json_str(pj)]))
       }
     }
-  } else if stmt == store::sql_chat_by_thread() {
+  } else if stmt == store::sql_chat_by_thread() || stmt == store::sql_chat_by_thread_any() {
+    let any = stmt == store::sql_chat_by_thread_any()
     let st = vt_param_str(p, 0)
     let th = vt_param_int(p, 1)
     if self.fail_by_thread.contains(st + ":" + th.to_string()) {
       return shell::AskResult::Err(shell::ShellError::{ message: "injected transient sql error" })
     }
+    let mut best : Option[FakeChatEntry] = None
     for c in self.chats {
-      if c.station == st && c.archived == 0 && c.thread == Some(th) {
+      if c.station == st && (any || c.archived == 0) && c.thread == Some(th) {
+        let take = match best {
+          None => true
+          Some(b) =>
+          c.archived < b.archived ||
+          (c.archived == b.archived && (c.ord < b.ord || (c.ord == b.ord && c.id < b.id)))
+        }
+        if take { best = Some(c) }
+      }
+    }
+    match best {
+      Some(c) => {
         let unread_j = match c.unread { Some(u) => base_codec::json_int(u); None => base_codec::json_null() }
         rows.push(base_codec::json_arr([
           base_codec::json_str(c.station), base_codec::json_int(c.archived), base_codec::json_str(c.id), base_codec::json_str(c.json), unread_j,
         ]))
-        break
       }
+      None => ()
     }
   } else if stmt == store::sql_changing_all() {
     for i in 0..<self.changing.length() {
@@ -1480,7 +1493,7 @@ fn vt_told(memo : RowsMemo, station : String, id : String, before : Option[base_
     match doc {
       None => None
       Some(d) => Some(ListCountRow::{
-        ord, pinned_at: row_pinned_at(d), session: j_opt_str_any(d, "session"), thread: j_opt_int64(d, "thread"), project: j_opt_str_any(d, "project"), unread: j_bool(d, "unread"),
+        ord, pinned_at: row_pinned_at(d), session: j_opt_str_any(d, "session"), thread: j_opt_int64(d, "thread"), project: j_opt_str_any(d, "project"), unread: j_bool(d, "unread"), unread_null: false,
         mine: j_bool(d, "mine"), hidden: j_bool(d, "hidden"), led: is_led_subchat(d),
         watched: session_state::has_active_watch(session_state::raw_sessions_of_row(d)), latest: row_last_active(d),
         run: false, waiting: false, old_tags: None, group_run: false, ask: false, done: false, alert: false, active: row_pinned_at(d).is_some(),

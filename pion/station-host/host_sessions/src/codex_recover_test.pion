@@ -201,7 +201,7 @@ test "codex: a thread still not found ends the turn, and the next one loads it a
   debug_assert(codex.asked().ends_with("turn/start thr-1, thread/resume thr-1, mcpServerStatus/list thr-1, turn/start thr-1"), "never counted as loaded: " + codex.asked())
 }
 
-test "codex: a bare Bad Request that stands after a reload is begun afresh, and said so in the thread" (w : World) {
+test "codex: a bare Bad Request that stands after a reload is begun afresh, the agent told" (w : World) {
   station_sys::set_world(w)
   let codex = fake_codex()
   let home = scratch("codex-bad-request")
@@ -215,19 +215,7 @@ test "codex: a bare Bad Request that stands after a reload is begun afresh, and 
   let ends = codex.ends()
   debug_assert(ends.length() == 3 && ends[2] == "t3" && ends[1].contains("Bad Request"), ends.join("; "))
   debug_assert(codex.asked().ends_with("thread/unsubscribe thr-1, thread/start, mcpServerStatus/list thr-new, turn/start thr-new"), codex.asked())
-  let words : Array[(String, String)] = []
-  for r in codex.said { match r { CodedNotice(_, turn, word) => words.push((turn, word)); _ => () } }
-  debug_assert(words == [("t3", "station.notice.afreshRefused")], "told once, of the turn begun afresh")
-
-  let (dir, db, owner, engine) = nr_setup("codex-afresh-refused")
-  fo_seed_session(db, "k", "codex", "cx", 0, "NULL", "m")
-  r2_seed_turn(db, "k", "t3", "cx", "message", 10L)
-  coded_turn_notice(w, db, owner, "k", "t3", words[0].1)
-  let rows = fo_notices(db, "k")
-  debug_assert(rows.length() == 1 && rows[0].1.contains("station.notice.afreshRefused") && rows[0].0 != "" && !rows[0].0.contains("station.notice"), "the row in the thread")
-  engine.close()
-  db.close()
-  nce_rm(dir)
+  debug_assert(codex.prompt(3).contains("This is a new conversation"), "the agent is told: " + codex.prompt(3))
 }
 
 test "codex: a Bad Request counts with the one before it only where nothing else came between" (w : World) {
@@ -250,7 +238,6 @@ test "codex: a Bad Request counts with the one before it only where nothing else
   debug_assert(!codex.asked().contains("thread/start"), "the chat keeps its conversation, only loaded again: " + codex.asked())
   debug_assert(codex.asked().ends_with("thread/unsubscribe thr-1, thread/resume thr-1, mcpServerStatus/list thr-1, turn/start thr-1"), codex.asked())
   debug_assert(!codex.prompt(4).contains("This is a new conversation"), "and the agent is told of no new one: " + codex.prompt(4))
-  for r in codex.said { debug_assert(!(r is CodedNotice(_, _, _)), "nor is the chat") }
 }
 
 test "codex: its own words of a failure are told, and what kind of failure they say" (w : World) {

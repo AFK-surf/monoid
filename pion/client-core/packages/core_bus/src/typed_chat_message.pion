@@ -24,7 +24,7 @@ pub impl Field for TypedSaidAtEntry {
   }
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedChatAttachment {
   pub name : String
@@ -181,14 +181,14 @@ pub struct TypedMessageDecision {
   pub text : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedVaultBrowse {
   pub workspace : Option[String]
   pub workspaces : Option[Int64]
   pub items : Option[Int64]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedVaultCross {
   pub workspace : String
@@ -203,7 +203,7 @@ pub struct TypedVaultTarget {
   pub workspace : Option[Bool]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedVaultDescribe {
   pub name : String
@@ -211,7 +211,7 @@ pub struct TypedVaultDescribe {
   pub was_about : String
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedVaultSave {
   pub kind : String
@@ -417,6 +417,7 @@ pub struct TypedDecisionQuestion {
 pub struct TypedMessageCard {
   pub assignee : Option[String]
   pub assignee_text : Option[String]
+  pub assignee_other : Option[Bool]
   #json(rename = "type")
   pub card_type : String
   pub options : Option[Rows[TypedDecisionOption]]

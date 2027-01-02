@@ -896,7 +896,7 @@ pub let SESSION_UNLIST_BATCH : Int = 64
 /// One summary written; several written by one statement take its row of values once each. Where every row of a
 /// statement is listed already, it sets only the columns (`SESSION_LISTED_SET`) some row of it moves, so an index of
 /// columns none moved is not written.
-let SESSION_UPSERT : String = "INSERT INTO session (station, key, listed, ord, last_active, process, connect, archived_at, turns, summary) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET listed = 1, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary"
+let SESSION_UPSERT : String = "INSERT INTO session (station, key, listed, ord, last_active, process, connect, archived_at, turns, summary) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET listed = 1, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary WHERE session.listed IS NOT 1 OR session.ord IS NOT excluded.ord OR typeof(session.ord) IS NOT typeof(excluded.ord) OR session.last_active IS NOT excluded.last_active OR typeof(session.last_active) IS NOT typeof(excluded.last_active) OR session.process IS NOT excluded.process OR session.connect IS NOT excluded.connect OR session.archived_at IS NOT excluded.archived_at OR typeof(session.archived_at) IS NOT typeof(excluded.archived_at) OR session.turns IS NOT excluded.turns OR typeof(session.turns) IS NOT typeof(excluded.turns) OR session.summary IS NOT excluded.summary"
 /// `SESSION_UPSERT`'s columns set, replaced by those that moved (never a statement of its own: each the store keeps is
 /// one whole).
 let SESSION_UPSERT_ALL_SET : String = "listed = 1, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary"
@@ -1264,7 +1264,14 @@ pub fn session_known(db : sql::Sql, st : String, key : String) -> Bool {
 /// `patchDetail` of a job's event (`station/sync.ts` `onJob`): the job in place among the held session's detail's
 /// `jobs` (by its id), else first among them; nothing where no detail with jobs is held. Whether it changed. `open_row`:
 /// the caller puts the same text in the job's open row in this burst (`job_put_in_burst`), whatever this answers.
-pub fn session_detail_job_in_burst(b : sql::Burst, st : String, key : String, job : base_codec::Json, open_row~ : Bool = false) -> sql::SqlResult[Bool] {
+pub fn session_detail_job_in_burst(
+  b : sql::Burst,
+  st : String,
+  key : String,
+  job : base_codec::Json,
+  open_row~ : Bool = false,
+  known_job~ : Option[(String, Option[JobRowHeld])] = None,
+) -> sql::SqlResult[Bool] {
   // (its id as `===` takes it: a string or a number, the same words)
   let id = match base_codec::json_get(job, "id") {
     Some(v) => match v {
@@ -1273,7 +1280,7 @@ pub fn session_detail_job_in_burst(b : sql::Burst, st : String, key : String, jo
     }
     None => None
   }
-  detail_jobs_patched(b, st, key, JobsEdit::In(job, id, open_row))
+  detail_jobs_patched(b, st, key, JobsEdit::In(job, id, open_row), known_job~)
 }
 
 /// `patchDetail` of a job's `job-removed` event (`station/sync.ts`): the job of id `id` (a string, as `!==` takes it)
@@ -1289,9 +1296,10 @@ fn detail_jobs_patched(
   st : String,
   key : String,
   edit : JobsEdit,
+  known_job~ : Option[(String, Option[JobRowHeld])] = None,
 ) -> sql::SqlResult[Bool] {
   if session_detail_no_jobs_hit(b.db, st, key) { return sql::SqlResult::Ok(false) }
-  if has_session_detail_jobs(b.db) { return patch_split_jobs(b, st, key, edit) }
+  if has_session_detail_jobs(b.db) { return patch_split_jobs(b, st, key, edit, known_job~) }
   let sess_gen = b.db.table_generation("session")
   let detail_gen = b.db.table_generation("session_detail")
   let jobs_gen = jobs_generation(b.db)

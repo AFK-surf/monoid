@@ -154,6 +154,7 @@ pub fn ClientCore::clear_client_spans(self : ClientCore) -> Unit {
   self.client_reports.station_traces.clear()
   self.client_reports.prev_round_at.clear()
   self.client_reports.refresh_unanswered = None
+  self.client_reports.drop_search_traces()
 }
 
 pub fn ClientCore::client_trace_generation(self : ClientCore) -> Int64 {

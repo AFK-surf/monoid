@@ -1088,62 +1088,68 @@ fn chat_group_buckets(
   db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter,
   apart_cache : Option[ChatApartScanCache] = None,
   with_run : Bool = false,
+  collapsed : Bool = false,
 ) -> sql::SqlResult[Array[ChatBucketGroup]] {
   let args = bucket_params(q, f)
-  // (one row of their groups packed as JSON text, read as text and unpacked)
-  let stmt_g = if with_run { sql_chat_counts_groups_with_run() } else { CHAT_COUNTS_GROUPS }
-  let rows = match row_typed(db, stmt_g, args, fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(None) => []
-    sql::SqlResult::Ok(Some(text)) => unpack_chat_groups_text(text)
-  }
-  if rows.length() == 0 || !has_apart(q) {
-    return sql::SqlResult::Ok(rows)
-  }
-  let by_key : Map[String, ChatBucketGroup] = Map::new()
+  let mut use_collapsed = collapsed && f.project_mode == 0 && !f.unread && !q.watching && q.hidden == 0 && q.apart_threads.length() + q.apart_sessions.length() <= 64 && db.verified_tables.contains("chat_visible") && !db.indexes_later.contains("chat_visible") && !has_nul_apart_keys(q.apart_threads, q.apart_sessions)
   let live_stations : Map[String, Bool] = Map::new()
-  for row in rows {
-    by_key.set(group_bucket_key(row.station, row.project), row)
-    live_stations.set(row.station, true)
+  let load_apart = fn() -> sql::SqlResult[Array[ChatApartCountRow]] {
+    if !has_apart(q) { return sql::SqlResult::Ok([]) }
+    let is_nul = has_nul_apart_keys(q.apart_threads, q.apart_sessions)
+    if !is_nul { if let Some(c) = apart_cache { if let Some(cached) = apart_scan_take(c, q, f, live_stations) { return sql::SqlResult::Ok(cached) } } }
+    let (q_apart, stmt, with_s) = if is_nul { (q, CHAT_COUNTS_APART, true) } else {
+      let apart_t = filter_apart_for_stations(q.apart_threads, live_stations)
+      let apart_s = filter_apart_for_stations(q.apart_sessions, live_stations)
+      if apart_t.length() == 0 && apart_s.length() == 0 {
+        if let Some(c) = apart_cache { apart_scan_store(c, q, f, live_stations, []) }
+        return sql::SqlResult::Ok([])
+      }
+      (ChatWindowQuery::{ ..q, apart_threads: apart_t, apart_sessions: apart_s }, sql_chat_counts_apart(apart_t.length() > 0, apart_s.length() > 0), apart_s.length() > 0)
+    }
+    let fetched : Array[ChatApartCountRow] = []
+    match db.query_each(stmt, apart_params(q_apart, args, with_s), fn(c : sql::SqlRow) -> Bool {
+      fetched.push(ChatApartCountRow::{ rowid: c.col_text(0), station: c.col_text(1), project: c.col_opt_text(2), run: c.col_int(3), group_run: c.col_int(4), asks: c.col_int(5), done: c.col_int(6), alert: c.col_int(7), last_active: c.col_int64(8), active: c.col_int(9) })
+      true
+    }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e), sql::SqlResult::Ok(_) => () }
+    if !is_nul { if let Some(c) = apart_cache { apart_scan_store(c, q, f, live_stations, fetched) } }
+    sql::SqlResult::Ok(fetched)
   }
-  let is_nul = has_nul_apart_keys(q.apart_threads, q.apart_sessions)
-  let apart_rows : Array[ChatApartCountRow] = match (if !is_nul { match apart_cache { Some(c) => apart_scan_take(c, q, f, live_stations); None => None } } else { None }) {
-    Some(cached) => cached
-    None => {
-      let (q_apart, stmt, with_s) = if is_nul {
-        (q, CHAT_COUNTS_APART, true)
-      } else {
-        let apart_t = filter_apart_for_stations(q.apart_threads, live_stations)
-        let apart_s = filter_apart_for_stations(q.apart_sessions, live_stations)
-        if apart_t.length() == 0 && apart_s.length() == 0 {
-          if let Some(c) = apart_cache { apart_scan_store(c, q, f, live_stations, []) }
-          return sql::SqlResult::Ok(rows)
-        }
-        (ChatWindowQuery::{ ..q, apart_threads: apart_t, apart_sessions: apart_s }, sql_chat_counts_apart(apart_t.length() > 0, apart_s.length() > 0), apart_s.length() > 0)
-      }
-      let fetched : Array[ChatApartCountRow] = []
-      match db.query_each(stmt, apart_params(q_apart, args, with_s), fn(c : sql::SqlRow) -> Bool {
-        fetched.push(ChatApartCountRow::{
-          rowid: c.col_text(0), station: c.col_text(1), project: c.col_opt_text(2),
-          run: c.col_int(3), group_run: c.col_int(4), asks: c.col_int(5),
-          done: c.col_int(6), alert: c.col_int(7), last_active: c.col_int64(8), active: c.col_int(9),
-        })
-        true
-      }) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
-      }
-      if !is_nul { if let Some(c) = apart_cache { apart_scan_store(c, q, f, live_stations, fetched) } }
-      fetched
+  let mut apart_rows : Array[ChatApartCountRow] = []
+  if use_collapsed {
+    for st in q.stations { live_stations.set(st, true) }
+    apart_rows = match load_apart() { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e), sql::SqlResult::Ok(xs) => xs }
+    if apart_rows.length() > 64 { use_collapsed = false }
+  }
+  let rows = if use_collapsed {
+    let mut excl = ""
+    for c in apart_rows { excl = excl + "," + c.rowid }
+    if excl.length() > 0 { excl = excl + "," }
+    match rows_typed(db, sql_chat_counts_collapsed(q.mine), [args[0], args[1], sql::SqlParam::Text(excl)], fn(r : sql::SqlRow) {
+      ChatBucketGroup::{ station: r.col_text(0), project: None, cn: r.col_int(1), run: r.col_int(2), ask: r.col_int(3), done: r.col_int(4), alert: r.col_int(5), latest: r.col_int64(6), active: r.col_int(7), station_running: r.col_int(8) }
+    }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e), sql::SqlResult::Ok(rs) => rs }
+  } else {
+    let stmt_g = if with_run { sql_chat_counts_groups_with_run() } else { CHAT_COUNTS_GROUPS }
+    match row_typed(db, stmt_g, args, fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(None) => []
+      sql::SqlResult::Ok(Some(text)) => unpack_chat_groups_text(text)
     }
   }
+  if rows.length() == 0 || !has_apart(q) { return sql::SqlResult::Ok(rows) }
+  if !use_collapsed && apart_rows.length() == 0 {
+    for row in rows { live_stations.set(row.station, true) }
+    apart_rows = match load_apart() { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e), sql::SqlResult::Ok(xs) => xs }
+  }
+  if apart_rows.length() == 0 { return sql::SqlResult::Ok(rows) }
+  let by_key : Map[String, ChatBucketGroup] = Map::new()
+  for row in rows { by_key.set(if use_collapsed { row.station } else { group_bucket_key(row.station, row.project) }, row) }
   let seen : Map[String, Bool] = Map::new()
   let seek_need : Map[String, Bool] = Map::new()
   let seek : Map[String, Array[String]] = Map::new()
   for c in apart_rows {
     if seen.contains(c.rowid) { continue }
     seen.set(c.rowid, true)
-    let key = group_bucket_key(c.station, c.project)
+    let key = if use_collapsed { c.station } else { group_bucket_key(c.station, c.project) }
     match by_key.get(key) {
       Some(row) => {
         row.cn = row.cn - 1
@@ -1153,10 +1159,9 @@ fn chat_group_buckets(
         row.done = row.done - c.done
         row.alert = row.alert - c.alert
         row.active = row.active - c.active
-        if c.last_active >= row.latest { seek_need.set(key, true) }
-        match seek.get(key) {
-          Some(ids) => ids.push(c.rowid)
-          None => seek.set(key, [c.rowid])
+        if !use_collapsed {
+          if c.last_active >= row.latest { seek_need.set(key, true) }
+          match seek.get(key) { Some(ids) => ids.push(c.rowid), None => seek.set(key, [c.rowid]) }
         }
       }
       None => ()
@@ -1168,10 +1173,9 @@ fn chat_group_buckets(
     if row.cn == 0 { continue }
     let key = group_bucket_key(row.station, row.project)
     kept.push(row)
-    if seek_need.contains(key) {
-      if let Some(ids) = seek.get(key) { need_seek.push((row, ids)) }
-    }
+    if !use_collapsed && seek_need.contains(key) { if let Some(ids) = seek.get(key) { need_seek.push((row, ids)) } }
   }
+  if use_collapsed { return sql::SqlResult::Ok(kept) }
   match resolve_bucket_latest(db, args, need_seek) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(kept)
@@ -1331,6 +1335,7 @@ pub fn read_chat_group_sums_by_station(
   into : Map[String, Array[ChatGroupSum]],
   station_counts~ : Option[Map[String, (Int, Int)]] = None,
   apart_cache~ : Option[ChatApartScanCache] = None,
+  collapsed~ : Bool = false,
 ) -> sql::SqlResult[Unit] {
   if q.stations.length() == 0 {
     return sql::SqlResult::Ok(())
@@ -1338,7 +1343,7 @@ pub fn read_chat_group_sums_by_station(
   let counted = f.tag.is_none() && db.verified_tables.contains("chat_counts")
   let with_run = counted && station_counts.is_some()
   let result = if counted {
-    chat_group_buckets(db, q, f, apart_cache, with_run=with_run)
+    chat_group_buckets(db, q, f, apart_cache, with_run=with_run, collapsed~)
   } else {
     let stmt = match f.tag {
       Some(_) => sql_chat_group_summary_tag(f.unread)

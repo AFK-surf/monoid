@@ -514,6 +514,7 @@ fn ambient_triage_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : Amb
   }
   let now = owner.wall_ms(w)
   let mut entry_text = ""
+  let mut skipped_newer = false
   let delivered = match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     if moving_here(owner, d.session_key) || (owner.data != "" && handoff_out_is_switching(owner.data, d.session_key)) {
       return Ok(false)
@@ -540,9 +541,30 @@ fn ambient_triage_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : Amb
     }
     // Re-check monotonic deadline under the write lock immediately before persisting the delivery (P2-7).
     if owner.mono_ms() >= d.deadline_ms { return Ok(false) }
-    match t.first("SELECT text FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [sql_db::int64_to_json(d.thread), sql_db::int64_to_json(d.entry_n)])? {
-      Some(r) => entry_text = text_column(r, "text")
-      None => ()
+    let trigger_author = match t.first(
+      "SELECT text, COALESCE(author, '') AS author FROM entries WHERE thread=?1 AND n=?2 LIMIT 1",
+      [sql_db::int64_to_json(d.thread), sql_db::int64_to_json(d.entry_n)],
+    )? {
+      Some(r) => {
+        entry_text = text_column(r, "text")
+        text_column(r, "author")
+      }
+      None => ""
+    }
+    let newer = if trigger_author == "" {
+      t.first(
+        "SELECT 1 FROM entries WHERE thread=?1 AND n>?2 AND kind='message' AND author_kind!='station' AND NOT (author_kind='agent' AND COALESCE(author, '')=?3) LIMIT 1",
+        [sql_db::int64_to_json(d.thread), sql_db::int64_to_json(d.entry_n), base_codec::json_str(d.session_key)],
+      )?
+    } else {
+      t.first(
+        "SELECT 1 FROM entries WHERE thread=?1 AND n>?2 AND kind='message' AND author_kind!='station' AND NOT (author_kind='agent' AND COALESCE(author, '')=?3) AND (author_kind='agent' OR COALESCE(author, '')!=?4 OR COALESCE(from_bot, 0)=1) LIMIT 1",
+        [sql_db::int64_to_json(d.thread), sql_db::int64_to_json(d.entry_n), base_codec::json_str(d.session_key), base_codec::json_str(trigger_author)],
+      )?
+    }
+    if newer.is_some() {
+      skipped_newer = true
+      return Ok(false)
     }
     station_store::deliver_in_tx(t, d.thread, d.entry_n, d.session_key, now)
   }) {
@@ -551,6 +573,10 @@ fn ambient_triage_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : Amb
       io_eprintln(w, "hub: ambient triage deliver failed session=" + d.session_key + ": " + e.message)
       false
     }
+  }
+  if skipped_newer {
+    io_eprintln(w, "hub: ambient triage skip (newer message in thread) session=" + d.session_key + " thread=" + d.thread.to_string() + " entry=" + d.entry_n.to_string())
+    return false
   }
   if delivered {
     io_eprintln(w, "hub: ambient triage intervene session=" + d.session_key + " thread=" + d.thread.to_string() + " entry=" + d.entry_n.to_string() + " model=" + d.model)

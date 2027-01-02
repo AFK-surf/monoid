@@ -79,3 +79,37 @@ test "link_row: title_after_cuts cuts what follows the title down to nothing bef
   }
   if out != [] { panic(out.join("\n")) }
 }
+
+///|
+/// The lines a link row `w` wide (`look`) draws of its `title`, its title_cut and title_keeps_end `cut` and `keeps`.
+fn title_lines(w : Double, look : Look, title : String, cut : Bool, keeps : Bool) -> Array[String] {
+  let t = ui::Tester::tree(w=w, h=300.0, platform=0, theme=fn() { ui_theme() }, fn(root) {
+    root.box(fn(b) {
+      b.width(.Is(Some(w))) |> ignore
+      with_look(look, fn() {
+        page_block(b, fn(room) {
+          group_node(room, fn(g) { link_row_node(g, fn() { title }, fn() { }, note=fn() { "/work" }, title_cut=cut, title_keeps_end=fn() { keeps }) })
+        })
+      })
+    }) |> ignore
+  })
+  t.draw()
+  t.lines_of(title)
+}
+
+///|
+test "link_row: a title longer than its line is cut at its end, one that keeps its end in its middle, narrow and wide; one with the room for it is whole either way" {
+  let long = "prod-linux-worker-01-with-a-very-long-hostname-eu-west-2-availability-zone-c-rack-17-slot-04-node-0815"
+  for cfg in [("narrow", 390.0, Look::Narrow), ("wide", 620.0, Look::Wide)] {
+    for title_cut in [true, false] {
+      let (look, w, of) = cfg
+      let drawn = fn(title : String, keeps : Bool) { title_lines(w, of, title, title_cut, keeps) }
+      let (cut, kept) = (drawn(long, false), drawn(long, true))
+      if !(cut.length() == 1 && cut[0].starts_with("prod-") && cut[0].ends_with("…")) { panic("\{look}, \{title_cut}, cut: " + cut.join(" | ")) }
+      if !(kept.length() == 1 && kept[0].starts_with("prod-") && kept[0].contains("…") && kept[0].ends_with("-0815")) { panic("\{look}, \{title_cut}, its end kept: " + kept.join(" | ")) }
+      for keeps in [true, false] {
+        if drawn("node-0815", keeps) != ["node-0815"] { panic("\{look}, \{title_cut}, with the room: " + drawn("node-0815", keeps).join(" | ")) }
+      }
+    }
+  }
+}

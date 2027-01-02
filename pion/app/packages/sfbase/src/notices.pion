@@ -143,7 +143,7 @@ pub struct NoticeState {
   pub mut synced : Bool
   pub mut token : String
   pub mut src : Option[Source]
-  /// How many chats' notifications the core said to take off had been taken off (`notify`'s `withdraw.seq`).
+  /// How many of the notifications the core said are over had been looked at and taken off (`notify`'s `withdraw.seq`).
   pub mut withdrawn_seq : Int64
 }
 
@@ -498,18 +498,15 @@ fn follow_notices(src : Source, workspace : String) -> Unit {
 /// Both of a chat's notifications taken off (`<workspace>/<station>/<session>` for its done and messages, the same with
 /// `#urgent` for what asks something: the core's `chatTag`), `station_addr` its `<workspace>/<station>`.
 pub fn cancel_chat_tags(station_addr : String, session : String) -> Unit {
-  cancel_base_tag(station_addr + "/" + session)
-}
-
-///|
-fn cancel_base_tag(tag : String) -> Unit {
+  let tag = station_addr + "/" + session
   (notice_host.v.cancel)(tag)
   (notice_host.v.cancel)(tag + "#urgent")
 }
 
 ///|
-/// The chats the core says were read, archived or put aside (on this device or another, `notify`'s `withdraw`): those
-/// said since the last look taken off, at most the latest it keeps.
+/// The notifications the core says are over (what a chat says read, what it asks answered, the chat archived or put aside:
+/// on this device or another, `notify`'s `withdraw`): those said since the last look taken off, each alone, at most the
+/// latest it keeps.
 fn take_off_withdrawn(v : Option[core_bus::TypedNotifyView]) -> Unit {
   guard v is Some(nv) else { return }
   let seq = nv.withdraw.seq
@@ -527,7 +524,7 @@ fn take_off_withdrawn(v : Option[core_bus::TypedNotifyView]) -> Unit {
   for i in from..<tags.length() {
     let t = tags[i]
     if t != "" {
-      cancel_base_tag(t)
+      (notice_host.v.cancel)(t)
     }
   }
   notice_state.withdrawn_seq = seq

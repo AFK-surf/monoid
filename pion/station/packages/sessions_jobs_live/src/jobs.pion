@@ -1490,8 +1490,8 @@ async fn JobsCtx::job_stop_k(self : JobsCtx, id : String) -> effect::Exit[base_c
       let _ = self.jnode_k("grace", [sessions_core::jstr(id), sessions_core::jnum(pgid.to_double())]).await?
     }
     None => {
-      let state = sessions_core::str_of(sessions_core::jget(job, "state"))
-      if opt_str_is(state, "running") || opt_str_is(state, "exited") {
+      let state_str = (sessions_core::str_of(sessions_core::jget(job, "state"))).unwrap_or("")
+      if state_str != "" && state_str != "stopped" && state_str != "failed" {
         match sessions_core::num_of(sessions_core::jget(job, "pgid")) {
           Some(g) => {
             let _ = self.jnode_k("endLeftBehind", [sessions_core::jnum(g), sessions_core::jstr(id)]).await?

@@ -153,7 +153,7 @@ test "row_state_line, row_state_what, row_asks, and row_decision_shown prefer ca
   let agents = session_state::raw_sessions_of_row(row)
   ccx_must(row_state_what(row, agents, "en") == "Roll out v2?", "row_state_what should prefer card.title")
 
-  let asks = row_asks(row, ccx_json("{\"email\":\"lin@example.com\"}"), fn(_) { false }, "en")
+  let asks = row_asks(row, ccx_json("{\"email\":\"lin@example.com\"}"), Members::none, fn(_) { false }, "en")
   ccx_must(asks.length() == 1 && asks[0].text == "Roll out v2?", "row_asks should prefer card.title")
 
   let dec = row_decision_shown(base_codec::json_get(row, "card").unwrap_or(base_codec::Json::Null), "en")
@@ -161,7 +161,7 @@ test "row_state_line, row_state_what, row_asks, and row_decision_shown prefer ca
 
   // Questions card without title summarizes the first question text.
   let q_row = ccx_json("{\"id\":\"k2\",\"session\":\"k2\",\"thread\":8,\"mine\":true,\"creator\":{\"email\":\"lin@example.com\"},\"agents\":[{\"key\":\"sess-b\",\"runtime\":\"claude\",\"status\":\"idle\"}],\"card\":{\"seq\":12,\"card\":{\"type\":\"questions\",\"questions\":[{\"question\":\"Which region?\",\"options\":[{\"label\":\"US\"},{\"label\":\"EU\"}]},{\"question\":\"Backup?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]},\"message\":{\"seq\":12,\"text\":\"Two quick checks\",\"createdAt\":1000}}}")
-  let q_asks = row_asks(q_row, ccx_json("{\"email\":\"lin@example.com\"}"), fn(_) { false }, "en")
+  let q_asks = row_asks(q_row, ccx_json("{\"email\":\"lin@example.com\"}"), Members::none, fn(_) { false }, "en")
   ccx_must(q_asks.length() == 1 && q_asks[0].text == "Which region?", "questions card without title falls back to first question")
 }
 
@@ -175,7 +175,7 @@ test "card.title wins over block+need across listed_row_state and chat_decisions
   ccx_must(line_titled.what == "Approve schema change", "row_state_line.what prefers card.title over block+need, got " + line_titled.what)
   let agents_titled = session_state::raw_sessions_of_row(titled_block)
   ccx_must(row_state_what(titled_block, agents_titled, "en") == "Approve schema change", "row_state_what prefers card.title over block+need")
-  let asks_titled = row_asks(titled_block, ccx_json("{\"email\":\"lin@example.com\"}"), fn(_) { false }, "en")
+  let asks_titled = row_asks(titled_block, ccx_json("{\"email\":\"lin@example.com\"}"), Members::none, fn(_) { false }, "en")
   ccx_must(asks_titled.length() == 1 && asks_titled[0].text == "Approve schema change", "row_asks prefers card.title over block+need")
   let d_titled = base_codec::json_get(titled_block, "card").unwrap_or(base_codec::Json::Null)
   ccx_must(lr_ask_text(titled_block, d_titled, "en") == "Approve schema change", "lr_ask_text prefers card.title over block+need")
@@ -191,7 +191,7 @@ test "card.title wins over block+need across listed_row_state and chat_decisions
   let agents_untitled = session_state::raw_sessions_of_row(untitled_block)
   let got_untitled_what = row_state_what(untitled_block, agents_untitled, "en")
   ccx_must(got_untitled_what == "Confirm migration window", "row_state_what keeps untitled block+need priority, got " + got_untitled_what)
-  let asks_untitled = row_asks(untitled_block, ccx_json("{\"email\":\"lin@example.com\"}"), fn(_) { false }, "en")
+  let asks_untitled = row_asks(untitled_block, ccx_json("{\"email\":\"lin@example.com\"}"), Members::none, fn(_) { false }, "en")
   ccx_must(asks_untitled.length() == 1 && asks_untitled[0].text == "Confirm migration window", "row_asks keeps untitled block+need priority")
   let d_untitled = base_codec::json_get(untitled_block, "card").unwrap_or(base_codec::Json::Null)
   ccx_must(lr_ask_text(untitled_block, d_untitled, "en") == "Confirm migration window", "lr_ask_text keeps untitled block+need priority")

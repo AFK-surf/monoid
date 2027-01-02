@@ -1085,17 +1085,7 @@ fn place_title(src : sfbase::Source, place : String) -> String {
       Some(w) => w.id
       Option::None => ""
     }
-    if ws != "" {
-      let applets = sfbase::plugin_rail_places(src, ws)
-      match collections::arr_search_by(applets, fn(p) { p.0 == place }) {
-        Some(i) => return applets[i].1
-        Option::None => ()
-      }
-    }
-    match sfbase::plugin_place_of(place) {
-      Some((_, view)) => return view
-      Option::None => return place
-    }
+    return sfbase::plugin_place_title(src, ws, place)
   }
   if place == "attention" && sfbase::inbox_on(src) {
     sfbase::tr("web-main.attention.inboxTitle")
@@ -1154,9 +1144,8 @@ fn bar_place_add(src : sfbase::Source, ws : sfbase::Workspace, active : Option[S
         Option::None => Option::None
       }
     }
-    // (远程's ＋ where 实验性功能's remoteWorkspace is on: 连接远程's page over it, as the chats' 令 opens a new chat's;
-    // off, or 远程 hidden by the workspace's org, none, each station's heading its own ＋: sfpages' remote_station_head_node)
-    Some("remote") => if sfbase::remote_workspace_on(src) && sfbase::workspace_feature_allowed(ws.id, "remote") { Some(fn(_) { sfbase::open_page(.RemoteConnect) }) } else { Option::None }
+    // (远程's ＋: 连接远程's page over it, as the chats' 令 opens a new chat's; none when 远程 is hidden by the workspace's org)
+    Some("remote") => if sfbase::workspace_feature_allowed(ws.id, "remote") { Some(fn(_) { sfbase::open_page(.RemoteConnect) }) } else { Option::None }
     Some(a) => {
       let core = sfbase::settings_core(src, ws)
       let here = settings::here_of(core, ws.id, ws.name)

@@ -241,9 +241,9 @@ test "parity(hub-tools): local and cross-station chat_create preset, model, spee
     base_codec::json_str("{\"state\":\"ok\",\"modelEfforts\":{\"claude\":{\"opus\":[\"low\",\"high\",\"ultra\"]}}}"),
     sql_db::int64_to_json(now),
   ]).is_ok(), "seed modelEfforts with ultra")
-  debug_assert(cmft_allowed_effort(db, "claude", Some("opus"), "ultra", "cc") == Some("ultra"), "ultra effort preserved")
-  debug_assert(cmft_allowed_effort(db, "claude", Some("anthropic/opus"), "ultra", "cc") == Some("ultra"), "router-prefixed model matches modelEfforts")
-  debug_assert(cmft_allowed_effort(db, "claude", Some("anthropic/opus"), "max", "cc") is None, "disallowed effort rejected on router-prefixed model")
+  debug_assert(cmft_allowed_effort(db, base_codec::json_null(), "claude", Some("opus"), "ultra", "cc") == Some("ultra"), "ultra effort preserved")
+  debug_assert(cmft_allowed_effort(db, base_codec::json_null(), "claude", Some("anthropic/opus"), "ultra", "cc") == Some("ultra"), "router-prefixed model matches modelEfforts")
+  debug_assert(cmft_allowed_effort(db, base_codec::json_null(), "claude", Some("anthropic/opus"), "max", "cc") is None, "disallowed effort rejected on router-prefixed model")
 
   // 4) Cross-station create_peer_chat_with: session.create.preset.speed & session.create.preset wire methods.
   db.close()

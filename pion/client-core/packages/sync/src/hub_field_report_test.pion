@@ -1,0 +1,365 @@
+import "base_codec"
+import "core_bus"
+import "json"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+
+// What a colleague's first brief is told with on its page (hub_field_report.pion): the report it wrote, and what its
+// session looked at, over the rig the brief's own tests have (connects_shape_test.pion).
+
+/// Real times, as the Hub and a station say them.
+let hfr_began : Int64 = 1796997600000L
+
+let hfr_open : String = "/sessions/main/open?path=colleague%2Fonboarding-brief.json&raw=1&offset=0&length=65536"
+
+let hfr_report : String = "{\"version\":1,\"headline\":\"Read three channels\",\"stats\":{\"channels\":3,\"messages\":142,\"threads\":19,\"docs\":4},\"sources\":[{\"kind\":\"channel\",\"label\":\"#product\",\"detail\":\"54 messages\",\"note\":\"Trial is 14 days\",\"url\":\"https://acme.slack.com/archives/C1/p1\"},{\"kind\":\"doc\",\"label\":\"Trial policy\",\"detail\":\"Pinned\",\"note\":\"\",\"url\":\"javascript:alert(1)\"}],\"decisions\":[{\"title\":\"Support first\",\"badge\":\"Urgent\",\"why\":\"Two answers differ\",\"action\":\"A draft is ready\",\"citations\":[{\"label\":\"#support\",\"url\":\"https://acme.slack.com/archives/C2/p2\"}]}],\"pulse\":[{\"label\":\"Product\",\"detail\":\"Lin leads\"}]}"
+
+struct HfrPage {
+  r : HccRig
+  mut n : Int
+}
+
+/// The page of a colleague put to work, its thread with its first post, and its brief, `said`, where `written`.
+fn hfr_page(name : String, mode~ : String = "single-session", said~ : String = "Summary", written~ : Bool = true, at~ : Int64 = hfr_began + 60000L, report_channel~ : String = "C9", restricted~ : Int = 0, rows~ : Array[(Int, String)] = []) -> HfrPage {
+  let r = hcc_rig(name, mode, settings=",\"onboarding\":{\"reportId\":\"onb\",\"status\":\"delivered\",\"mode\":\"public_channel\",\"triggeredAt\":" + hfr_began.to_string() + ",\"reportChannelId\":\"" + report_channel + "\",\"reportThreadTs\":\"1796997600.000001\",\"restrictedChannelCount\":" + restricted.to_string() + ",\"signalChannels\":[{\"id\":\"C1\",\"name\":\"product\"},{\"id\":\"C2\",\"name\":\"support\"}]}")
+  r.lists("st1", [("main", HCC_ID, 50, ",\"scope\":\"all\"")])
+  let st = base_codec::json_str(ch_st("st1"))
+  let last = if written { 2 } else { 1 }
+  let thread = "{\"id\":7,\"channel\":\"" + report_channel + "\",\"threadTs\":\"1796997600.000001\",\"surface\":\"slack\",\"last\":" + last.to_string() + "}"
+  mt_run(r.core.db, "INSERT INTO thread (station, id, last, read, unread, surface, json) VALUES (?, 7, ?, 0, 0, 'slack', ?)", params=[st, base_codec::json_int(last), base_codec::json_str(thread)])
+  mt_run(r.core.db, "INSERT INTO thread_member (station, session, thread) VALUES (?, 'main', 7)", params=[st])
+  for row in rows { mt_run(r.core.db, "INSERT INTO transcript (station, session, i, json) VALUES (?, 'main', ?, ?)", params=[st, base_codec::json_int(row.0), base_codec::json_str(row.1)]) }
+  let p = HfrPage::{ r, n: 0 }
+  let _ = p.brief()
+  let entries = [
+    "{\"kind\":\"message\",\"thread\":7,\"n\":1,\"ts\":\"1796997600.000001\",\"authorKind\":\"person\"}",
+    "{\"kind\":\"message\",\"thread\":7,\"n\":2,\"ts\":\"1796997660.000001\",\"at\":" + at.to_string() + ",\"authorKind\":\"agent\",\"author\":\"main\",\"text\":" + base_codec::json_stringify(base_codec::json_str(said)) + "}",
+  ]
+  if !written { let _ = entries.pop() }
+  r.station.answer("GET", entries_path(7, TRead::Range(1, ENTRIES_PAGE, false)), 200, "{\"last\":" + last.to_string() + ",\"entries\":[" + entries.join(",") + "]}")
+  p.turn()
+  p
+}
+
+fn HfrPage::brief(self : HfrPage) -> base_codec::Json {
+  self.n += 1
+  present::cj_at(present::cj_at(self.r.page(self.n), "onboarding"), "brief")
+}
+
+fn HfrPage::turn(self : HfrPage) -> Unit {
+  self.r.h.drain()
+  let _ = self.r.core.refresh_dirty_pages("connect")
+  self.r.h.drain()
+}
+
+fn HfrPage::opened(self : HfrPage, status : Int, body : String, mtime~ : Int64 = hfr_began + 50000L) -> Unit {
+  let heads = if status == 200 { [("stillfail-name", "onboarding-brief.json"), ("stillfail-path", "p"), ("stillfail-mtime", mtime.to_string()), ("stillfail-total", body.length().to_string())] } else { [] }
+  self.r.station.answer("GET", hfr_open, status, body, headers=heads)
+  self.turn()
+}
+
+fn HfrPage::asked(self : HfrPage, n : Int, at : String) -> Unit {
+  let found = self.r.station.count("GET", hfr_open)
+  hub_must(found == n, at + ": asked " + found.to_string() + " times, not " + n.to_string())
+}
+
+fn hfr_call(at : Int, tool : String, text : String, call~ : String = "") -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("callId", base_codec::json_str(call)),
+    ("kind", base_codec::json_str("tool_call")), ("tool", base_codec::json_str(tool)), ("text", base_codec::json_str(text)),
+    ("at", base_codec::json_str("2026-12-11T14:00:" + (if at < 10 { "0" } else { "" }) + at.to_string() + ".000Z")),
+  ]))
+}
+
+fn hfr_slack(at : Int, method : String, params : String, call~ : String = "") -> String {
+  hfr_call(at, "mcp__stillfail__slack_api", "{\"method\":\"" + method + "\",\"params\":" + params + "}", call~)
+}
+
+fn hfr_answer(call : String, text : String, ok~ : Bool = true) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("kind", base_codec::json_str("tool_result")), ("callId", base_codec::json_str(call)), ("ok", base_codec::json_bool(ok)), ("text", base_codec::json_str(text)),
+  ]))
+}
+
+fn hfr_times(text : String, n : Int) -> String {
+  let out = StringBuilder::new()
+  for _ in 0..<n { out.write_string(text) }
+  out.to_string()
+}
+
+/// `hfr_report` as it says whose it is, headed by `headline`.
+fn hfr_report_of(id : String, headline : String) -> String {
+  hfr_report.replace("\"version\":1", "\"version\":1,\"reportId\":\"" + id + "\"").replace("Read three channels", headline)
+}
+
+test "hub report: the one written beside the brief is read once, sent whole with only links that open, and kept for while its station is away" {
+  let p = hfr_page("acct-report")
+  p.asked(1, "its brief stands")
+  let waits = p.brief()
+  hub_must(j_str(waits, "state") == "ready" && j_bool(waits, "reportReading") && j_str(waits, "text") == "Summary", base_codec::json_stringify(waits))
+  p.opened(200, hfr_report)
+  let said = p.brief()
+  let report = present::cj_at(said, "report")
+  hub_must(j_str(report, "headline") == "Read three channels" && j_int(present::cj_at(report, "stats"), "messages") == 142 && !j_bool(said, "reportReading"), base_codec::json_stringify(said))
+  let sources = present::cj_arr(report, "sources")
+  hub_must(j_str(sources[0], "url") == "https://acme.slack.com/archives/C1/p1" && j_str(sources[1], "url") == "", "its links")
+  hub_must(j_str(present::cj_arr(present::cj_arr(report, "decisions")[0], "citations")[0], "label") == "#support", "its reasons")
+  hub_must(p.r.core.hub_connects.brief_retries.length() == 0, "still waits for more")
+  // The same of a run begun anew with no answer yet, and of one no longer there.
+  p.r.core.hub_connects.brief_reports.clear()
+  p.r.core.hub_connects.brief_reads.clear()
+  hub_must(j_str(present::cj_at(p.brief(), "report"), "headline") == "Read three channels", "kept")
+  p.opened(404, "{}")
+  hub_must(j_str(present::cj_at(p.brief(), "report"), "headline") == "Read three channels", "gone at its station")
+  p.r.over()
+}
+
+test "hub report: one not there of an old brief is asked for once, one of a brief just said a few times more, and one of the work before is none" {
+  // (the rig's clock stands long before the brief, then long after)
+  let p = hfr_page("acct-report-late")
+  for wait in hub_brief_waits {
+    p.opened(404, "{\"code\":\"not_found\"}")
+    hub_must(!j_bool(p.brief(), "reportReading"), "told apart from waiting")
+    p.r.h.rt.advance(wait)
+    p.turn()
+  }
+  p.asked(1 + hub_brief_waits.length(), "a brief just said")
+  p.opened(200, hfr_report, mtime=hfr_began - 1L)
+  hub_must(!present::cj_is_obj(present::cj_at(p.brief(), "report")), "of the work before")
+  p.r.over()
+  let old = hfr_page("acct-report-old", at=1L)
+  old.opened(404, "{}")
+  old.r.h.rt.advance(600000)
+  old.turn()
+  old.asked(1, "an old brief")
+  old.r.over()
+}
+
+test "hub report: a session put to work again never gives what it wrote then as this work's, and reads on till it writes anew" {
+  // (each way the file of before may look: of another, even written over a moment ago; of none, or of this same one, by its time)
+  for old in [(hfr_report_of("before", "Then"), hfr_began + 50000L), (hfr_report, hfr_began - 30000L), (hfr_report_of("onb", "Then"), hfr_began - 90000L)] {
+    let p = hfr_page("acct-report-again")
+    p.opened(200, old.0, mtime=old.1)
+    let said = p.brief()
+    hub_must(!present::cj_is_obj(present::cj_at(said, "report")) && !j_bool(said, "reportReading"), "of the work before: " + base_codec::json_stringify(said))
+    hub_must(j_str(said, "state") == "ready" && j_str(said, "text") == "Summary", "its first post is told meanwhile")
+    hub_must(store::get_workspace_pref(p.r.core.db, CH_WS, hub_report_pref(ch_st("st1"), "main")) is sql::SqlResult::Ok(None), "kept")
+    p.r.h.rt.advance(hub_brief_waits[0])
+    p.turn()
+    p.asked(2, "read again")
+    p.opened(200, hfr_report_of("onb", "Now"), mtime=hfr_began)
+    hub_must(j_str(present::cj_at(p.brief(), "report"), "headline") == "Now", "written anew")
+    hub_must(store::get_workspace_pref(p.r.core.db, CH_WS, hub_report_pref(ch_st("st1"), "main")) is sql::SqlResult::Ok(Some(_)), "not kept")
+    hub_must(p.r.core.hub_connects.brief_retries.length() == 0, "still waits for more")
+    // Put to work once more under the same id, its page open all along: what is kept is the work's before, and it is asked for anew.
+    let of = tk(ch_st("st1"), "main") + ":onb:C9:1796997600.000001:"
+    let reads = p.r.core.hub_connects.brief_reads
+    reads.set("open", hub_report_request(of))
+    for later in [(0L, true), (1000L, false)] {
+      guard hub_connect_onboarding(cst_parse("{\"settings\":{\"onboarding\":{\"reportId\":\"onb\",\"status\":\"delivered\",\"triggeredAt\":" + (hfr_began + later.0).to_string() + "}}}")) is Some(o) else { panic("none") }
+      let (report, reading) = p.r.core.hub_report("open", of, ch_st("st1"), "main", o, hfr_began, hfr_began, true, fn() { false })
+      hub_must((report is Some(_)) == later.1 && reading != later.1 && reads.contains("open") == later.1, "put to work " + later.0.to_string() + " ms after")
+    }
+    p.r.over()
+  }
+  guard hub_connect_onboarding(cst_parse("{\"settings\":{\"onboarding\":{\"reportId\":\"onb\",\"status\":\"delivered\"}}}")) is Some(o) else { panic("none") }
+  for case in [(None, 9000000L, false), (Some(8994999L), 9000000L, false), (Some(8995000L), 9000000L, true), (Some(5L), 0L, false)] {
+    hub_must(hub_report_is(cst_parse(hfr_report), case.0, o, case.1) == case.2, "no time said of the work, at " + case.1.to_string())
+  }
+}
+
+test "hub report: one this person may not read is asked for once" {
+  let p = hfr_page("acct-report-barred")
+  p.opened(403, "{\"error\":\"download_disabled\",\"code\":\"org.downloadDisabled\"}")
+  p.r.h.rt.advance(600000)
+  p.turn()
+  p.asked(1, "refused")
+  hub_must(!j_bool(p.brief(), "reportReading"), "still waited for")
+  p.r.over()
+}
+
+test "hub report: a member whose Hub does not say how the connect keeps its chats sees the brief of the one put to work" {
+  let p = hfr_page("acct-report-member", mode="")
+  let page = p.r.page(90)
+  hub_must(hcc_at(present::cj_at(page, "bound")) == "main@st1" && present::cj_bool(page, "hubCanManage") == Some(false), base_codec::json_stringify(page))
+  p.opened(200, hfr_report)
+  let said = p.brief()
+  hub_must(j_str(said, "state") == "ready" && j_str(said, "text") == "Summary" && j_str(present::cj_at(said, "report"), "headline") == "Read three channels", base_codec::json_stringify(said))
+  // (none of how it keeps them is told for the Hub)
+  hub_must(j_str(present::cj_at(page, "connect"), "modeText") == "", "told for the Hub")
+  p.r.over()
+  let many = hcc_rig("acct-report-many", "multi-session", settings=",\"onboarding\":{\"reportId\":\"onb\",\"status\":\"delivered\"}")
+  many.lists("st1", [("main", HCC_ID, 50, ",\"scope\":\"all\"")])
+  hub_must(hcc_at(present::cj_at(many.page(1), "bound")) == "-", "one that says it keeps many")
+  many.over()
+}
+
+test "hub report: of the Canvases it wrote only the one its first post links to is told, and a call Slack refused is none" {
+  let made = fn(at : Int, call : String, body : String) {
+    hfr_slack(at, "canvases.create", "{\"title\":\"Brief\",\"channel_id\":\"C9\",\"document_content\":{\"type\":\"markdown\",\"markdown\":\"" + body + "\"}}", call~)
+  }
+  let link = "Summary: https://acme.slack.com/docs/T1/F1"
+  let first = [made(3, "a", "Draft")]
+  for case in [
+    ("made", link, [made(3, "a", "Whole"), hfr_answer("a", "{\"ok\":true,\"canvas_id\":\"F1\"}")], "Whole", 1),
+    ("refused by Slack", "Summary", [first[0], hfr_answer("a", "{\"ok\": false, \"error\": \"canvas_creation_failed\"}")], "", 0),
+    ("refused, the link from elsewhere", link, [first[0], hfr_answer("a", "The call failed", ok=false)], "", 0),
+    ("not linked to", "Summary", [first[0], hfr_answer("a", "{\"ok\":true,\"canvas_id\":\"F0\"}")], "", 1),
+    ("another is linked to", link, [first[0], hfr_answer("a", "{\"ok\":true,\"canvas_id\":\"F0\"}")], "", 1),
+    ("no answer to it", link, [first[0]], "", 0),
+    ("an id that only begins as its", link, [first[0], hfr_answer("a", "{\"ok\":true,\"canvas_id\":\"F10\"}")], "", 1),
+    ("an id only said on the way", link, [first[0], hfr_answer("a", "{\"ok\":true,\"canvas_id\":\"F0\",\"detail\":\"F1\"}")], "", 1),
+    ("an id that is no Canvas's", link, [first[0], hfr_answer("a", "{\"ok\":true,\"id\":\"F1\"}")], "", 1),
+    ("a draft after, never answered", link, [made(3, "a", "Whole"), hfr_answer("a", "{\"ok\":true,\"canvas_id\":\"F1\"}"), made(4, "b", "Draft")], "Whole", 1),
+    ("its answer in a runtime's words", link, [made(3, "a", "Whole"), hfr_answer("a", "Wall time: 0.4 seconds\nOutput:\n{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,\\\"canvas_id\\\":\\\"F1\\\"}\"}]}")], "Whole", 1),
+    ("made once more after", link, [made(3, "a", "Whole"), made(4, "b", "Draft"), hfr_answer("b", "{\"ok\":true,\"canvas_id\":\"F0\"}"), hfr_answer("a", "{\"ok\":true,\"canvas_id\":\"F1\"}")], "Whole", 2),
+    ("of another tool", link, [hfr_call(3, "http", "{\"method\":\"canvases.create\",\"params\":{\"document_content\":{\"markdown\":\"Draft\"}}}", call="a")], "", 0),
+  ] {
+    let (at, said, calls, whole, steps) = case
+    let rows = [(0, hfr_slack(2, "conversations.history", "{\"channel\":\"C1\"}", call="h")), (1, hfr_answer("h", "{\"ok\":true}"))]
+    for i, call in calls { rows.push((i + 2, call)) }
+    let p = hfr_page("acct-canvas", said~, rows~)
+    p.opened(404, "{}")
+    let brief = p.brief()
+    let trail = present::cj_at(brief, "trail")
+    hub_must(j_str(brief, "text") == said && j_str(trail, "canvasText") == whole && present::cj_arr(trail, "canvas").length() == (if whole == "" { 0 } else { 1 }), at + ": " + base_codec::json_stringify(trail))
+    let wrote = present::cj_arr(trail, "steps")
+    hub_must(j_str(wrote[0], "kind") == "history" && (if wrote.length() > 1 { j_int(wrote[1], "count") } else { 0 }) == steps, at + ": " + base_codec::json_stringify(trail))
+    p.r.over()
+  }
+}
+
+test "hub report: once its work is done only what Slack did answer is told as read, however long or wrapped its answer" {
+  let wrap = fn(inner : String) -> String {
+    base_codec::json_stringify(base_codec::json_obj([
+      ("server", base_codec::json_str("stillfail")), ("notice", base_codec::json_str(hfr_times("The tool ran and what it said is below. ", 5))),
+      ("content", base_codec::json_arr([base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str(inner))])])),
+    ]))
+  }
+  let refused = "{\"ok\": false, \"error\": \"not_in_channel\"}"
+  hub_must(wrap(refused).index_of("ok") > 150, "what is around it is long")
+  let cut = "{\"ok\":true,\"messages\":[{\"text\":\"" + hfr_times("a", 3900) + "\n… (9000 more characters)"
+  for case in [
+    ("whole", [hfr_answer("a", "{\"ok\":true,\"messages\":[]}")], true),
+    ("wrapped", [hfr_answer("a", wrap("{\"ok\":true,\"messages\":[]}"))], true),
+    ("cut by its station", [hfr_answer("a", cut)], true),
+    ("too long to be kept in brief", [hfr_answer("a", "")], true),
+    ("refused in a long wrapper", [hfr_answer("a", wrap(refused))], false),
+    ("refused after a runtime's words", [hfr_answer("a", "Called {it}. " + hfr_times("Wall time: 1 second. ", 10) + refused + "\nDone")], false),
+    ("refused, the wrapper well", [hfr_answer("a", "{\"ok\":true,\"result\":" + refused + "}")], false),
+    ("refused, in the words of a wrapper well", [hfr_answer("a", base_codec::json_stringify(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("content", base_codec::json_str("{\"ok\":false,\"error\":\"not_in_channel\"}"))])))], false),
+    ("a file's own words", [hfr_answer("a", base_codec::json_stringify(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("file", base_codec::json_obj([])), ("content", base_codec::json_str("{\"ok\":false}"))])))], true),
+    ("refused, the answer cut", [hfr_answer("a", cut.replace("{\"ok\":true", "{\"ok\":false"))], false),
+    ("failed by its tool", [hfr_answer("a", "{\"ok\":true}", ok=false)], false),
+    ("failed, kept in brief", [hfr_answer("a", "", ok=false)], false),
+    ("no answer of Slack's", [hfr_answer("a", "ok")], false),
+    ("never answered", [], false),
+  ] {
+    let (at, answers, read) = case
+    for look in [("conversations.history", "{\"channel\":\"C1\"}"), ("conversations.replies", "{\"channel\":\"C1\",\"ts\":\"1.1\"}"), ("pins.list", "{\"channel\":\"C1\"}"), ("files.info", "{\"file\":\"F5\"}")] {
+      let rows = [(0, hfr_slack(2, look.0, look.1, call="a"))]
+      for i, answer in answers { rows.push((i + 1, answer)) }
+      let p = hfr_page("acct-trail-answers", rows~)
+      p.opened(404, "{}")
+      let trail = present::cj_at(p.brief(), "trail")
+      hub_must(present::cj_arr(trail, "steps").length() == (if read { 1 } else { 0 }), at + ", " + look.0 + ": " + base_codec::json_stringify(trail))
+      hub_must(present::cj_arr(trail, "channels").length() == (if read && look.0 != "files.info" { 1 } else { 0 }) && j_int(trail, "docs") == (if read && look.0 == "files.info" { 1 } else { 0 }), at + ", its sources of " + look.0)
+      p.r.over()
+    }
+  }
+}
+
+test "hub report: what its session looked at is told as it goes, by the channels that may be named, and how it ended where no report is" {
+  let canvas = "{\"title\":\"Brief\",\"document_content\":{\"type\":\"markdown\",\"markdown\":\"## Support\\nSee ![](#C2) and ![](#C7), ask ![](@U1).\"}}"
+  let rows = [
+    (0, hfr_call(1, "Bash", "{\"command\":\"method\"}")),
+    (1, hfr_slack(2, "conversations.history", "{\"channel\":\"C1\"}")),
+    (2, hfr_slack(3, "conversations.history", "{\"channel\":\"C1\",\"cursor\":\"x\"}")),
+    (3, hfr_slack(4, "conversations.replies", "{\"channel\":\"C1\",\"ts\":\"1.1\"}")),
+    // (as a runtime with one tool for every server's says it)
+    (4, hfr_call(5, "call_mcp_tool", "{\"ServerName\":\"stillfail\",\"ToolName\":\"slack_api\",\"Arguments\":{\"method\":\"conversations.replies\",\"params\":\"{\\\"channel\\\":\\\"C1\\\",\\\"ts\\\":\\\"1.2\\\"}\"}}")),
+    (5, hfr_slack(6, "pins.list", "{\"channel\":\"C1\"}")),
+    (6, hfr_slack(7, "conversations.history", "{\"channel\":\"C7\"}")),
+    (7, hfr_slack(8, "conversations.history", "{\"channel\":\"D1\"}")),
+    (8, hfr_slack(9, "conversations.replies", "{\"channel\":\"C9\",\"ts\":\"1796997600.000001\"}")),
+    (9, hfr_slack(10, "canvases.create", canvas)),
+  ]
+  let live = hfr_page("acct-trail", written=false, rows~)
+  let none = live.brief()
+  let trail = present::cj_at(none, "trail")
+  hub_must(j_str(none, "state") == "none" && base_codec::json_stringify(present::cj_at(trail, "channels")) == "[{\"id\":\"C1\",\"name\":\"product\",\"threads\":2,\"pins\":true}]", base_codec::json_stringify(trail))
+  let steps = "[{\"kind\":\"history\",\"name\":\"product\",\"count\":2},{\"kind\":\"thread\",\"name\":\"product\",\"count\":2},{\"kind\":\"pins\",\"name\":\"product\",\"count\":1},{\"kind\":\"canvas\",\"name\":\"\",\"count\":1}]"
+  hub_must(base_codec::json_stringify(present::cj_at(trail, "steps")) == steps && !(present::cj_at(trail, "canvas") is base_codec::Json::Arr(_)), base_codec::json_stringify(trail))
+  hub_must(live.r.core.transcript_open_keys(ch_st("st1")) == ["main"], "its session is followed")
+  // The next look comes on the stream: the page is told, and by what came alone.
+  let _ = live.r.core.take_transcripts_touched()
+  live.r.core.transcript_live_told(ch_st("st1"), cst_parse("{\"key\":\"main\",\"type\":\"timeline\",\"start\":10,\"end\":11,\"entries\":[" + hfr_slack(11, "conversations.history", "{\"channel\":\"C2\"}") + "]}"))
+  live.r.h.rt.advance(1000)
+  live.r.h.drain()
+  let (touched, _, _) = live.r.core.take_transcripts_touched()
+  let on = protocol::Topic::{ name: "connect", params: [("scope", base_codec::json_str(CH_WS)), ("station", base_codec::json_str("hub")), ("id", base_codec::json_str("bot"))] }
+  hub_must(live.r.core.chat_watch_live_touched(on, touched), "the page is told")
+  hub_must(present::cj_arr(present::cj_at(live.brief(), "trail"), "channels").length() == 2, "a look more")
+  live.r.over()
+
+  // (each answered in the row after it: as one that says no call's name)
+  let answered : Array[(Int, String)] = []
+  for row in rows {
+    answered.push((row.0 * 2, row.1))
+    answered.push((row.0 * 2 + 1, hfr_answer("", if row.0 == 9 { "{\"ok\":true,\"canvas_id\":\"F1\"}" } else { "{\"ok\":true}" })))
+  }
+  let done = hfr_page("acct-trail-done", said="Summary: https://acme.slack.com/docs/T1/F1", rows=answered)
+  done.opened(404, "{}")
+  let trail = present::cj_at(done.brief(), "trail")
+  hub_must(base_codec::json_stringify(present::cj_at(trail, "steps")) == steps, base_codec::json_stringify(trail))
+  hub_must(j_str(trail, "canvasText") == "## Support\nSee #support and , ask ." && present::cj_arr(trail, "canvas").length() == 2, base_codec::json_stringify(trail))
+  done.r.over()
+}
+
+test "hub report: unselected channels, private channels, DMs, and report channel stay out of the trail even when restrictedChannelCount is positive" {
+  let rows = [
+    (0, hfr_slack(1, "conversations.history", "{\"channel\":\"C1\"}")),
+    (1, hfr_slack(2, "conversations.history", "{\"channel\":\"C7\"}")),
+    (2, hfr_slack(3, "conversations.history", "{\"channel\":\"G1\"}")),
+    (3, hfr_slack(4, "conversations.replies", "{\"channel\":\"G1\",\"ts\":\"2.1\"}")),
+    (4, hfr_slack(5, "pins.list", "{\"channel\":\"G1\"}")),
+    (5, hfr_slack(6, "conversations.history", "{\"channel\":\"D1\"}")),
+    (6, hfr_slack(7, "conversations.history", "{\"channel\":\"C9\"}")),
+  ]
+  let p = hfr_page("acct-trail-restricted", written=false, restricted=1, rows~)
+  let trail = present::cj_at(p.brief(), "trail")
+  hub_must(base_codec::json_stringify(present::cj_at(trail, "channels")) == "[{\"id\":\"C1\",\"name\":\"product\",\"threads\":0,\"pins\":false}]", base_codec::json_stringify(trail))
+  let steps = "[{\"kind\":\"history\",\"name\":\"product\",\"count\":1}]"
+  hub_must(base_codec::json_stringify(present::cj_at(trail, "steps")) == steps, base_codec::json_stringify(trail))
+  p.r.over()
+}
+
+test "hub report: a signal channel that is also the report channel keeps its own reads and excludes only the report thread" {
+  let rows = [
+    (0, hfr_slack(1, "conversations.history", "{\"channel\":\"C1\"}")),
+    (1, hfr_slack(2, "pins.list", "{\"channel\":\"C1\"}")),
+    (2, hfr_slack(3, "conversations.replies", "{\"channel\":\"C1\",\"ts\":\"1.1\"}")),
+    (3, hfr_slack(4, "conversations.replies", "{\"channel\":\"C1\",\"ts\":\"1796997600.000001\"}")),
+  ]
+  let p = hfr_page("acct-trail-same-channel", written=false, report_channel="C1", rows~)
+  let trail = present::cj_at(p.brief(), "trail")
+  hub_must(base_codec::json_stringify(present::cj_at(trail, "channels")) == "[{\"id\":\"C1\",\"name\":\"product\",\"threads\":1,\"pins\":true}]", base_codec::json_stringify(trail))
+  let steps = "[{\"kind\":\"history\",\"name\":\"product\",\"count\":1},{\"kind\":\"pins\",\"name\":\"product\",\"count\":1},{\"kind\":\"thread\",\"name\":\"product\",\"count\":1}]"
+  hub_must(base_codec::json_stringify(present::cj_at(trail, "steps")) == steps, base_codec::json_stringify(trail))
+  p.r.over()
+}
+
+test "hub report: a report past what its contract says is held to what the page shows, and one that is not it is none" {
+  let many = fn(one : String, n : Int) { let out : Array[String] = []; for _ in 0..<n { out.push(one) }; out.join(",") }
+  let long = many("好", 900)
+  let one = "{\"title\":\"" + long + "\",\"why\":\"" + long + "\",\"action\":\"" + long + "\",\"badge\":\"" + long + "\",\"citations\":[" + many("{\"label\":\"" + long + "\",\"url\":\"https://a.b/" + many("c", 250) + "\"}", 9) + "]}"
+  let source = "{\"label\":\"" + long + "\",\"detail\":\"" + long + "\",\"note\":\"" + long + "\",\"url\":\"\"}"
+  guard hub_report_of(cst_parse("{\"version\":1,\"headline\":\"" + long + "\",\"decisions\":[" + many(one, 9) + "],\"sources\":[" + many(source, 30) + "],\"pulse\":[" + many("{\"label\":\"" + long + "\",\"detail\":\"" + long + "\"}", 9) + "]}")) is Some(r) else { panic("none") }
+  hub_must(r.decisions.items.length() == 5 && r.sources.items.length() == 12 && r.pulse.items.length() == 5 && r.decisions.items[0].citations.items.length() == 4, "its lists")
+  hub_must(json::to_string(r).length() < 20000, "its room: " + json::to_string(r).length().to_string())
+  for not in ["{}", "{\"version\":2,\"headline\":\"h\",\"decisions\":[{\"title\":\"t\"}]}", "{\"version\":1,\"headline\":\"h\"}", "{\"version\":1,\"headline\":\"\",\"decisions\":[{\"title\":\"t\"}]}", "[1]"] {
+    hub_must(hub_report_of(cst_parse(not)) is None, not)
+  }
+}

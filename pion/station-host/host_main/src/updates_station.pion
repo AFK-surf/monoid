@@ -510,7 +510,10 @@ fn Updates::look_follow_with(
               }
               if !replaced { legacy_given.push(("STILLFAIL_FORCE_RESTART", "1")) }
             }
-            host_upkeep::station_log_info(w, "updates", "falling back to legacy station installer", [("code", base_codec::json_str(c)), ("to", base_codec::json_str(claimed_fb.version))])
+            let fb_why = match fs_read(w, dir + "/update.log") { Ok(t) => fallback_log_why(t); Err(_) => "" }
+            let fb_fields = [("code", base_codec::json_str(c)), ("to", base_codec::json_str(claimed_fb.version))]
+            if fb_why != "" { fb_fields.push(("why", base_codec::json_str(fb_why))) }
+            host_upkeep::station_log_info(w, "updates", "falling back to legacy station installer", fb_fields)
             let next_at = if now > claimed_fb.at { now } else { claimed_fb.at + 1L }
             match legacy_starter(claimed_fb.script, legacy_given, claimed_fb.version, next_at) {
               Ok(next_st) => {
@@ -532,11 +535,23 @@ fn Updates::look_follow_with(
     }
     _ => ()
   }
+  let mut rolled_back : Option[UpdateRollback] = None
   if !fallback_failed {
     match code {
       // (another took its place, so nothing of this one was installed: what is there now is checked below)
       Some("0") if step == "superseded" => self.tried = None
-      Some("0") => done = Some(self.done_words(w, st, step))
+      Some("0") => {
+        let station_text = match fs_read(w, dir + "/station.json") { Ok(t) => Some(t); Err(_) => None }
+        let breaker_text = match fs_read(w, dir + "/engine-circuit-breaker.json") { Ok(t) => Some(t); Err(_) => None }
+        match detect_update_rollback(station_text, breaker_text, station_version_in(w, self.app), st.version, step) {
+          Some(rb) => {
+            rolled_back = Some(rb)
+            let suffix = if rb.actual != "" && rb.target != "" { " (" + rb.actual + " instead of " + rb.target + ")" } else if rb.target != "" { " (target " + rb.target + ")" } else { "" }
+            failed = Some(host_upkeep::Said::Text(rb.why + suffix))
+          }
+          None => done = Some(self.done_words(w, st, step))
+        }
+      }
       Some(c) => failed = Some(match fs_read(w, dir + "/update.log") { Ok(log) => host_upkeep::Said::Text(tail_said(log, config_lang(w, self.data))); Err(_) => said("station.updates.installerExit", [("code", c)]) })
       None => if installer_stalled(dir, st.at, now) { failed = Some(said("station.updates.installerTimedOut", [])) } else {
         let percent = if step == "download" { download_percent(w, dir + "/update.log") } else { None }
@@ -574,10 +589,18 @@ fn Updates::look_follow_with(
     Some(why) => [("failed", base_codec::json_bool(true)), ("why", base_codec::json_str(why.say(config_lang(w, self.data))))]
     None => [("failed", base_codec::json_bool(false))]
   }
-  host_upkeep::station_log_info(w, "updates", "the station's update ended", end_fields)
+  match rolled_back {
+    Some(rb) => {
+      end_fields.push(("rolledBack", base_codec::json_bool(true)))
+      if rb.actual != "" { end_fields.push(("actual", base_codec::json_str(rb.actual))) }
+      if rb.target != "" { end_fields.push(("target", base_codec::json_str(rb.target))) }
+      host_upkeep::station_log_warn(w, "updates", "the station's update ended", end_fields)
+    }
+    None => host_upkeep::station_log_info(w, "updates", "the station's update ended", end_fields)
+  }
   self.set(w, "station", fn(i : Item) -> Unit { i.updating = None; i.step = None; i.progress = None; i.percent = None; i.failed = failed; i.done = done })
   let mut backoff_now : Option[UpdateBackoff] = None
-  if code == Some("0") {
+  if code == Some("0") && rolled_back is None {
     self.clear_backoff(w)
   } else if failed is Some(_) {
     let target = if st.version != "" { st.version } else { self.tried.unwrap_or("") }

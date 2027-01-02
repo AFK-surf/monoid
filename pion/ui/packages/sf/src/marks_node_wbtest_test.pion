@@ -431,3 +431,79 @@ test "maker_of returns empty for unknown makers and maker_mark_node draws the ch
   }
   drawables.v = prev
 }
+
+///|
+test "maker_of uses known model maker for mar agents and falls back to mar only when maker is absent and lend is true" {
+  let prev = drawables.v
+  let sq = fn(fill : Int64) {
+    pixels::Vector::{
+      w: 24.0,
+      h: 24.0,
+      layers: [pixels::VectorPath::{
+        d: "M 0 0 H 24 V 24 H 0 Z",
+        fill,
+        stroke: 0x00000000L,
+        width: 0.0,
+        even_odd: false,
+        sx: 1.0,
+        sy: 1.0,
+        tx: 0.0,
+        ty: 0.0,
+      }],
+    }
+  }
+  register_drawables(collections::ordered_map_from_array([
+    ("maker_anthropic", sq(0x000000FFL)),
+    ("maker_kimi", sq(0x000000FFL)),
+    ("stillfail_mark", sq(0x112233FFL)),
+    ("stillfail_mark_dark", sq(0x445566FFL)),
+  ]))
+  set_dark(Some(false))
+  if maker_of("kimi", "mar") != "kimi" { panic("kimi on mar should map to kimi") }
+  if maker_of("anthropic", "mar") != "anthropic" { panic("anthropic on mar should map to anthropic") }
+  if maker_of("", "mar") != "mar" { panic("empty maker on mar with lend=true should map to mar") }
+  if maker_of("", "mar", lend=false) != "" { panic("empty maker on mar with lend=false should map to empty") }
+  if maker_of("unknown-lab", "mar") != "mar" { panic("unknown maker on mar with lend=true should fall back to mar") }
+  if maker_of("unknown-lab", "mar", lend=false) != "" { panic("unknown maker on mar with lend=false should map to empty") }
+  if !maker_marks_alike("kimi", "mar", "kimi", "claude") { panic("same maker across mar and claude should match") }
+  if maker_marks_alike("kimi", "mar", "anthropic", "mar") { panic("different makers on mar should not match") }
+  let t_mar_no_lend = ui::Tester::tree(w=64.0, h=64.0, theme=fn() { ui_theme() }, fn(root) {
+    maker_mark_node(root, "", "mar", 14.0, lend=false) |> ignore
+  })
+  t_mar_no_lend.draw()
+  let no_lend_names = match ui::view_tree() {
+    Some(tree) => collections::arr_map(tree.drawn(), fn(d) { tree.drawn_name(d.id) })
+    Option::None => []
+  }
+  if !no_lend_names.contains("/icon/cpu/") {
+    panic("empty maker on mar with lend=false should draw /icon/cpu/")
+  }
+  t_mar_no_lend.dispose()
+  let t_mar_anth = ui::Tester::tree(w=64.0, h=64.0, theme=fn() { ui_theme() }, fn(root) {
+    maker_mark_node(root, "anthropic", "mar", 14.0) |> ignore
+  })
+  t_mar_anth.draw()
+  let mar_anth_names = match ui::view_tree() {
+    Some(tree) => collections::arr_map(tree.drawn(), fn(d) { tree.drawn_name(d.id) })
+    Option::None => []
+  }
+  if mar_anth_names.contains("/icon/cpu/") {
+    panic("anthropic on mar should not draw /icon/cpu/")
+  }
+  let anth_inks = collections::arr_map(t_mar_anth.drawn_shapes(), fn(s) { s.5 })
+  if anth_inks.is_empty() || anth_inks.contains(0x112233FFL) {
+    panic("anthropic on mar should render maker_anthropic, not stillfail_mark")
+  }
+  t_mar_anth.dispose()
+  let t_mar_empty = ui::Tester::tree(w=64.0, h=64.0, theme=fn() { ui_theme() }, fn(root) {
+    maker_mark_node(root, "", "mar", 14.0) |> ignore
+  })
+  t_mar_empty.draw()
+  let empty_inks = collections::arr_map(t_mar_empty.drawn_shapes(), fn(s) { s.5 })
+  if !empty_inks.contains(0x112233FFL) {
+    panic("empty maker on mar with lend=true should render stillfail_mark")
+  }
+  t_mar_empty.dispose()
+  set_dark(Option::None)
+  register_drawables(prev)
+}

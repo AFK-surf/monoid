@@ -71,13 +71,6 @@ fn project_borrow_quota(q : base_codec::Json) -> base_codec::Json {
     return base_codec::Json::Null
   }
   let raw_windows = present::cj_arr(q, "windows")
-  let mut has_group_scope = false
-  for i in 0..<raw_windows.length() {
-    let sc = present::cj_text(raw_windows[i], "scope")
-    if sc == Some("gemini") || sc == Some("3p") {
-      has_group_scope = true
-    }
-  }
   let projected_expiries = present::quota_project_borrow_expiries(q)
   let full_of = fn(list : Array[base_codec::Json], keep_for_expiry : Bool) -> Array[base_codec::Json] {
     let out : Array[base_codec::Json] = []
@@ -117,26 +110,6 @@ fn project_borrow_quota(q : base_codec::Json) -> base_codec::Json {
   let scoped = full_of(present::cj_arr(q, "scoped"), false)
   if windows.length() == 0 && scoped.length() == 0 {
     return base_codec::Json::Null
-  }
-  // Preserve `quota_for`'s `has_group_scope` flag when raw windows carry a `gemini`/`3p` scope while only
-  // a non-group scoped window reached 100%.
-  if has_group_scope {
-    let mut any_scoped = false
-    let mut kept_group = false
-    for i in 0..<windows.length() {
-      match present::cj_text(windows[i], "scope") {
-        Some(sc) => {
-          any_scoped = true
-          if sc == "gemini" || sc == "3p" {
-            kept_group = true
-          }
-        }
-        None => ()
-      }
-    }
-    if any_scoped && !kept_group {
-      windows.push(base_codec::json_obj([("scope", base_codec::json_str("gemini")), ("usedPercent", base_codec::json_int(0))]))
-    }
   }
   let fs : Array[(String, base_codec::Json)] = [
     ("state", base_codec::json_str("ok")),
@@ -782,11 +755,11 @@ fn ClientCore::warm_overview_fields(self : ClientCore, station : String, promote
   let ev = match events { Some(e) => e; None => return None }
   let gen = store::station_overview_row_gen_sync(self.db, station)
   match ev.rd.kept {
-    Some((id, at, fs)) if id == self.db.id && at == gen => return Some((at, fs))
+    Some((id, at, fs)) if id == self.db.id && at == gen && ev.rd.kept_matches(self.db) => return Some((at, fs))
     _ => ()
   }
   match ev.rd.kept_base {
-    Some((id, at, base)) if promote_base && id == self.db.id && at == gen =>
+    Some((id, at, base)) if promote_base && id == self.db.id && at == gen && ev.rd.kept_base_matches(self.db) =>
     match ev.promote_overview_base(self.db, at, base, true) {
       sql::SqlResult::Ok(Some(fs)) => Some((at, fs))
       _ => None

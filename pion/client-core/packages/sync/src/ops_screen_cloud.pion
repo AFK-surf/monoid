@@ -119,6 +119,7 @@ fn ops_screen_drive_software_request(op : String, params : base_codec::Json) -> 
 fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
   match op {
     "workspace.create" => make_cloud_op(params, "POST", "/v1/workspaces", Some(p_pick(params, ["name", "invite_code"])))
+    "workspace.redeem" => make_ws_cloud_op(params, "POST", "/redeem", Some(p_pick(params, ["code"])))
     "workspace.rename" => make_ws_cloud_op(params, "PATCH", "", Some(p_pick(params, ["name", "emoji", "icon"])))
     // L4ES compute (cloud l4es.ts): connecting answers the URL a browser opens to authorize still.fail there.
     "workspace.connectL4es" => make_ws_cloud_op(params, "POST", "/l4es/connect", Some(base_codec::json_obj([])))

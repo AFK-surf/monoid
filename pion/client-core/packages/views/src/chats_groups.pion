@@ -912,7 +912,7 @@ fn GroupPaging::is_open(self : GroupPaging, row : core_bus::TypedChatItem) -> Bo
   match self.open_thread {
     Some(t) => row.thread == Some(t.to_int64())
     None => match self.open_session {
-      Some(s) => row.session == s || row.id == s
+      Some(s) => row.session == s || row.id == s || row.client_key == Some(s)
       None => false
     }
   }
@@ -1247,14 +1247,18 @@ fn ListReads::open_holds(self : ListReads, paging : Option[GroupPaging], db : sq
   if pg.open_station == self.open_chat_station && pg.open_thread == self.open_chat_thread && pg.open_session == self.open_chat_session {
     return true
   }
-  if self.open_extra || self.open_injected || self.has_pending || self.has_changing || self.had_outbox { return false }
+  if self.open_extra || self.open_injected || self.has_pending || self.had_outbox { return false }
+  if self.has_changing && !self.changing_allows_open_switch(db, pg, None) { return false }
   for r in self.open_hidden {
     if pg.is_open(r) { return false }
   }
   if pg.has_open() && station_addrs.contains(pg.open_station) {
     let (q, win) = match (self.query, self.window) { (Some(q), Some(w)) => (q, w); _ => return false }
     match self.open_row(db, q, self.filter, pg, station_addrs) {
-      sql::SqlResult::Ok(Some(r)) => if !window_has(win, r) { return false }
+      sql::SqlResult::Ok(Some(r)) => {
+        if self.has_changing && !self.changing_allows_open_switch(db, pg, Some(r.id)) { return false }
+        if !window_has(win, r) { return false }
+      }
       sql::SqlResult::Ok(None) => ()
       sql::SqlResult::Err(_) => return false
     }

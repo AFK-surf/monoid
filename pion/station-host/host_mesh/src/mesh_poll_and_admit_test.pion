@@ -166,7 +166,7 @@ test "host_mesh multi-peer admission checks waiting_for_lock once per workspace 
     mesh_ops: MeshOps::new(),
     mesh_watch: None,
     rescue: RescueSide::new(),
-    membership_token: None, disk_writer: None,
+    membership_token: None, disk_writer: None, in_burst: false, presence_frame_dirty: false, presence_frame_dirty_secs: 0L,
     net: PeerTransport::new(),
     front: None,
     forwards: Forwards::new(),
@@ -214,12 +214,31 @@ test "host_mesh multi-peer admission checks waiting_for_lock once per workspace 
   debug_assert(pending_checks.load() - before_ws_marks == 1, "hub_workspace_marks checks waiting_for_lock once for 30 peers")
 
   let before_fp = pending_checks.load()
-  let fp = p.marks_fingerprint("w1", 100L)
+  let fp_peers = match admitted_full_membership(p.client.store, "w1", 100L) {
+    Some(m) => Some(membership_peer_ids(m))
+    None => None
+  }
+  let fp = p.marks_fingerprint_for(fp_peers)
   debug_assert(fp != "", "non-empty marks fingerprint")
-  debug_assert(pending_checks.load() - before_fp == 1, "marks_fingerprint checks waiting_for_lock once for 30 peers")
+  debug_assert(pending_checks.load() - before_fp == 1, "marks_fingerprint_for with single admitted_full_membership checks waiting_for_lock once for 30 peers")
 
   let before_newer = pending_checks.load()
-  let newer = p.marks_newer_than("w1", None, 100L)
+  let peers_map = match admitted_full_membership(p.client.store, "w1", 100L) {
+    Some(m) => Some(membership_peer_ids(m))
+    None => None
+  }
+  let newer = p.marks_newer_than_for(peers_map, None)
   debug_assert(newer.length() == peer_count, "all 30 peer marks included")
-  debug_assert(pending_checks.load() - before_newer == 1, "marks_newer_than checks waiting_for_lock once for 30 peers")
+  debug_assert(pending_checks.load() - before_newer == 1, "marks_newer_than_for with single admitted_full_membership checks waiting_for_lock once for 30 peers")
+
+  // marks_sync_step_with across 30 peers checks waiting_for_lock exactly once for the whole workspace (not per peer).
+  p.hub.marks_sync.dirty = true
+  let before_step = pending_checks.load()
+  let dispatched = AtomicInt::new(0)
+  p.marks_sync_step_with(1000L, 100L, fn(_ws : String, _peer : String, _req : base_codec::Json, _tok : Int64) -> Result[Unit, String] {
+    let _ = dispatched.fetch_add(1)
+    Ok(())
+  })
+  debug_assert(dispatched.load() == peer_count, "all 30 peers dispatched")
+  debug_assert(pending_checks.load() - before_step == 1, "marks_sync_step_with checks waiting_for_lock once for 30 peers, got " + (pending_checks.load() - before_step).to_string())
 }

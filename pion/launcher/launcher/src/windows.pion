@@ -27,6 +27,28 @@ extern "C" fn give_control(fd : Int) -> Int64 = "sf_give_control"
 extern "C" fn take_control(id : Int, value : Int64) -> Int = "sf_take_control"
 extern "C" fn unlock() -> Unit = "sf_unlock"
 extern "C" fn wait_retry(ms : Int) -> Unit = "Sleep"
+extern "C" fn read_file_shared(p : Ptr, out_len : Ptr) -> Ptr = "sf_read_file"
+extern "C" fn free_buf(p : Ptr) -> Unit = "sf_free_buf"
+
+// Read via CreateFileW with FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE:
+// Pion runtime's fs_read opens with _wopen (no FILE_SHARE_DELETE), which blocks
+// concurrent atomic replacements of health.json and other run/ files on Windows.
+fn read(w : World, path : String) -> String {
+  let _ = w
+  let len_buf = unsafe { ptr_alloc(4L) }
+  unsafe { ptr_write_i32(len_buf, 0L, 0) }
+  let buf = unsafe { read_file_shared(path.as_cstr(), len_buf) }
+  let _ = path.length()
+  if ptr_is_null(buf) {
+    unsafe { ptr_free(len_buf) }
+    return ""
+  }
+  let n = unsafe { ptr_read_i32(len_buf, 0L) }
+  let s = if n > 0 { unsafe { bytes_from_ptr(buf, n) }.to_string() } else { "" }
+  unsafe { free_buf(buf) }
+  unsafe { ptr_free(len_buf) }
+  s
+}
 
 fn station_args(s : State) -> Array[String] {
   let ports = unsafe { port_of(0) }.to_string() + "," + unsafe { port_of(1) }.to_string()

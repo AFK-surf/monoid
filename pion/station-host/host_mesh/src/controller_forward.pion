@@ -13,12 +13,8 @@ fn controller_forward(store : station_cloud::CloudStore, ws : String, id : Strin
 }
 
 // Whether a tunnel to a device goes between this station and `peer` in `ws` (`served`: to one of this station's).
-fn device_tunnel_allowed_cached(store : station_cloud::CloudStore, ws : String, peer : String, secs : Int64, served : Bool, cache : Option[RecheckCache]) -> Bool {
-  eligible_peer_http(store, ws, peer, secs, cache=cache).is_some() || controller_forward(store, ws, peer, secs, served)
-}
-
 fn device_tunnel_allowed(store : station_cloud::CloudStore, ws : String, peer : String, secs : Int64, served : Bool) -> Bool {
-  device_tunnel_allowed_cached(store, ws, peer, secs, served, None)
+  eligible_peer_http(store, ws, peer, secs).is_some() || controller_forward(store, ws, peer, secs, served)
 }
 
 // The station a forward asks for, its id and name: one of `ws`, or with `controlled` one of a workspace this station's

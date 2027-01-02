@@ -877,7 +877,7 @@ fn fact_row() -> ui::Style {
 }
 
 fn fact_small_row() -> ui::Style {
-  css_kept(447, "row w=Full gap=S3 align=AStart")
+  css_kept(446, "row w=Full gap=S3 align=AStart")
 }
 
 // origin: facts_list_node.mbt:104:1:29:29
@@ -1439,7 +1439,7 @@ let bot_tile_mark : Double = 0.6
 
 // origin: form_swatch_node.mbt:610:1:32:32
 fn bot_tile_box() -> ui::Style {
-  css_kept(105, "align=ACenter justify=JCenter radius=Xl")
+  css_kept(105, "align=ACenter justify=JCenter")
 }
 
 // origin: found.mbt:164:5:27:27
@@ -2163,6 +2163,7 @@ let menu_none : MenuItem = MenuItem::{
   heading: false,
   further: false,
   quick: false,
+  keeps_end: false,
   select: fn() { },
   submenu: Option::None,
   submenu_panel: Option::None,
@@ -2840,6 +2841,8 @@ pub let card_strong : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, weig
 
 // origin: page.mbt:496:5:39:39
 pub let desk_strong : ui::TextStyle = card_strong
+
+pub let desk_strong_bad : ui::TextStyle = card_strong.then(ui::text_style(color=.Danger))
 
 // origin: page.mbt:500:5:37:37
 pub let card_body : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, w=.Full)
@@ -8675,11 +8678,6 @@ fn sheet_rule_across() -> ui::Style {
   style_kept(445, fn() { sheet_rule().then(ui::style(mx=room(sheet_panel_sides()))) })
 }
 
-// origin: sheet_shows_node.mbt:437:1:40:40
-fn sheet_heading_across() -> ui::Style {
-  style_kept(446, fn() { sheet_title_row().then(ui::style(px=room(sheet_row_sides + sheet_panel_sides()))) })
-}
-
 // origin: tool_node.mbt:20:5:30:30
 pub let tool_side : Double = ui::Space::px(.S8)
 
@@ -8694,6 +8692,8 @@ let transient_active : signals::Ref[Option[TransientSlot]] = signals::ref_new(Op
 
 // origin: transient_overlay.mbt:31:1:49:68
 let transient_tip_active : signals::Ref[Option[TransientTip]] = signals::ref_new(Option::None)
+
+let tip_anchors : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
 
 // origin: transient_overlay.mbt:35:1:42:61
 let window_hover_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
@@ -8719,6 +8719,7 @@ let init_presented_windows : Unit = {
   ui::window_kept_ref(transient_seq, fn() { 0 })
   ui::window_kept_ref(transient_active, fn() { Option::None })
   ui::window_kept_ref(transient_tip_active, fn() { Option::None })
+  ui::window_kept_map(tip_anchors)
   ui::window_kept_ref(window_hover_at, fn() { Option::None })
   ui::window_kept_ref(window_hover_root, fn() { Option::None })
   ui::window_kept_ref(tree_sheet_place, fn() { Option::None })
@@ -8740,6 +8741,7 @@ let init_transient_overlay : Unit = {
     transient_seq.v = 0
     transient_active.v = Option::None
     transient_tip_active.v = Option::None
+    tip_anchors.clear()
     window_hover_at.v = Option::None
     window_hover_root.v = Option::None
   })

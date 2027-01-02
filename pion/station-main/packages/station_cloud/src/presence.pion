@@ -500,6 +500,7 @@ fn take_from_plane_form(
                 Some(w) => joined_pending_path(store.data, w, sep=store.sep)
               }
               let _ = (store.fs.remove_file)(pp)
+              store.invalidate_pending_lock_cache(ws=ws)
             }
             Err(_) => ()
           }
@@ -616,6 +617,7 @@ pub struct ApplyFrameResult {
   pub cloud_said : Option[CloudSaid]
   pub tool_call : Option[(String, base_codec::Json)]
   pub org_rpc_call : Option[(String, base_codec::Json)]
+  pub desk_alert : Option[base_codec::Json]
   pub control_frame : Option[(String, base_codec::Json)]
   pub person_changed : Array[(String, String, Int)]
   pub moved_ws_changed : Array[String]
@@ -643,6 +645,7 @@ fn plain_frame_res(out : Array[base_codec::Json]) -> ApplyFrameResult {
     cloud_said: None,
     tool_call: None,
     org_rpc_call: None,
+    desk_alert: None,
     control_frame: None,
     person_changed: [],
     moved_ws_changed: [],
@@ -727,6 +730,11 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
   }
   if is_control_frame_type(typ) {
     return ApplyFrameResult::{ ..plain_frame_res(out), control_frame: apply_control_frame(store, typ, body, now_secs, out) }
+  }
+  if typ == "desk_alert" {
+    let allowed = provider_eq(store.provider(), Provider::Stillfail) && !store.removed() && store.managed_by_org() && store.org_mode() == "agent"
+    if !allowed { return plain_frame_res(out) }
+    return ApplyFrameResult::{ ..plain_frame_res(out), desk_alert: Some(body) }
   }
   if typ == "org_rpc" {
     match base_codec::json_get(body, "id") {
@@ -860,6 +868,14 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
         st.org = if pinned { None } else { parse_org(base_codec::json_get(body, "org")) }
         st.controlled_workspaces = if pinned { [] } else { parse_controlled_workspaces(base_codec::json_get(body, "controlled_workspaces")) }
         st.inbound_controllers = if pinned { [] } else { parse_inbound_controllers(base_codec::json_get(body, "inbound_controllers")) }
+        st.desk_workspaces = if pinned || st.removed_at.is_some() {
+          []
+        } else {
+          match st.org {
+            Some(o) if o.managed && o.mode == "agent" => parse_desk_workspaces(base_codec::json_get(body, "desk_workspaces"))
+            _ => []
+          }
+        }
         // Save existing local RigSelf and AgentLimits per workspace
         let was_rig : Map[String, RigSelf] = Map::new()
         let was_limits : Map[String, AgentLimits] = Map::new()
@@ -1593,16 +1609,19 @@ pub fn PresenceClient::on_http_error(
 ) -> PresencePhase {
   self.ws_handle = None
   if status == 404 {
+    self.store.defer_save_state = false
     match self.store.state {
       Some(st) => {
         if !self.store.removed() {
           st.removed_at = Some(now_secs)
           st.removed_code = Some(404)
-          let _ = self.store.save_state()
+          st.desk_workspaces = []
+          self.store.pending_save_state = true
         }
       }
       None => ()
     }
+    let _ = self.store.flush_deferred_save_state()
     self.store.reached = false
     self.store.peers_current = false
     self.phase = PresencePhase::Removed
@@ -1625,16 +1644,19 @@ pub fn PresenceClient::on_close(
   match code {
     Some(c) => {
       if c == CLOSE_REMOVED {
+        self.store.defer_save_state = false
         match self.store.state {
           Some(st) => {
             if !self.store.removed() {
               st.removed_at = Some(now_secs)
               st.removed_code = Some(c)
-              let _ = self.store.save_state()
+              st.desk_workspaces = []
+              self.store.pending_save_state = true
             }
           }
           None => ()
         }
+        let _ = self.store.flush_deferred_save_state()
         self.store.reached = false
         self.store.peers_current = false
         self.phase = PresencePhase::Removed

@@ -54,6 +54,7 @@ fn pick_menu_items(choices : Array[Choice], chosen : String, choose : (String) -
       heading: false,
       further: false,
       quick: false,
+      keeps_end: false,
       select: fn() { choose(x.key) },
       submenu: Option::None,
       submenu_panel: Option::None,
@@ -306,6 +307,7 @@ pub fn presented_nodes(root : view::View, loc~ : String = "") -> Unit {
   }, loc="src/controls/presented_node.pion@ui")
   tips_at.v = Some(root.box(made_for=loc, fn(l) { l.over(.Is(true), loc="src/controls/presented_node.pion@ui").over_all(.Is(true)) |> ignore }, loc="src/controls/presented_node.pion@ui"))
   window_tips_at.v = tips_at.v
+  truncated_words_tip_attach(root)
 }
 
 ///|
@@ -448,6 +450,18 @@ fn panel_clear_at_node(v : view::View) -> Double {
   match v.lent(panel_in_lent) {
     Some(p) => p.clear
     None => 0.0
+  }
+}
+
+///|
+/// The line of an untitled dialog's close button, for what stands on it in node `v` of a body that heads itself
+/// (panel_nodes' `heads_itself`): how far under the body's top it starts (over it where that is less than none) and how
+/// tall it is; none elsewhere.
+pub fn untitled_line_node(v : view::View) -> Option[(Double, Double)] {
+  if panel_clear_at_node(v) > 0.0 {
+    Some((dialog_corner_key_inset() - dialog_pad(), dialog_corner_key_side))
+  } else {
+    None
   }
 }
 

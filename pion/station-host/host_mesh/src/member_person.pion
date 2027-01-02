@@ -108,42 +108,10 @@ fn resolve_person_chain(store : station_cloud::CloudStore, combined : Array[form
   Ok(if had.length() > 0 && !station_cloud::preserves_revocations(had, chosen) { had } else { chosen })
 }
 
-fn personal_role(store : station_cloud::CloudStore, state : lock::LockState, viewer : Viewer, named : String, hello : Option[base_codec::Json], kept : PersonKept, secs : Int64, cache~ : Option[RecheckCache] = None) -> Result[String,(String,String)] {
+fn personal_role(store : station_cloud::CloudStore, state : lock::LockState, viewer : Viewer, named : String, hello : Option[base_codec::Json], kept : PersonKept, secs : Int64) -> Result[String,(String,String)] {
   let refused = fn(why : String) -> Result[String,(String,String)] { Err((why,"lock_unconfirmed")) }
   let pin = match state.persons.get(viewer.sub) { Some(p) => p; None => return refused("this device goes by its person's own lock in this workspace, and it brought none") }
   let held = kept.quarantined.get(pin)
-  if hello.is_none() && held.is_none() {
-    match cache {
-      Some(rc) => {
-        let c = mesh_lock_crypto()
-        let chosen_res = match rc.person_chain_cache.get(pin) {
-          Some(res) => res
-          None => {
-            let combined : Array[form::Json] = []
-            for kv in store.person_chains { let (g, es) = kv; if g == pin { for e in es { combined.push(e) } } }
-            let res = if combined.length() == 0 {
-              Err("this device goes by its person's own lock in this workspace, and it brought none")
-            } else {
-              rc.person_chain_calls += 1
-              resolve_person_chain(store, combined, pin, c)
-            }
-            rc.person_chain_cache.set(pin, res)
-            res
-          }
-        }
-        let chosen = match chosen_res { Ok(ch) => ch; Err(why) => return refused(why) }
-        let _ = secs
-        return match admit_person_cached(state, viewer, chosen, pin, c, rc) {
-          Err(why) => refused(why)
-          Ok((dev, role)) => {
-            if dev.id.length() > 0 { kept.lock_id = Some(dev.id) }
-            Ok(if rank(role) < rank(named) { role } else { named })
-          }
-        }
-      }
-      None => ()
-    }
-  }
   let combined : Array[form::Json] = []
   for kv in store.person_chains { let (g,es) = kv; if g == pin { for e in es { combined.push(e) } } }
   // (one not kept on disk is weighed too: a branch of the same length that kept a device it took off loses to it)
@@ -164,7 +132,7 @@ fn personal_role(store : station_cloud::CloudStore, state : lock::LockState, vie
   // (their own lock not kept on disk as it last was brought: only a hello bringing it again, kept this time, lets in)
   if held.is_some() && !brought { return refused("its person's own lock could not be kept on this station; open the app again shortly") }
   if combined.length() == 0 { return refused("this device goes by its person's own lock in this workspace, and it brought none") }
-  let c = mesh_lock_crypto()
+  let c = station_rules_bridge::lock_crypto_with(Some(store.cached_verify_fn()))
   let chosen = match resolve_person_chain(store, combined, pin, c) { Ok(ch) => ch; Err(why) => return refused(why) }
   let _ = secs
   match lock::admit_person(state,viewer.sub,viewer.device,viewer.lock_base,viewer.lock_proof,chosen,c) {

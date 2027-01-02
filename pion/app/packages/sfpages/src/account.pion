@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -1282,16 +1283,31 @@ fn referral_sample() -> codec::Json {
 }
 
 ///|
+fn login_session_stamp(item : Option[core_bus::TypedLoginSessionItem], key : String, how : String) -> String {
+  match item {
+    Some(d) => match d.time {
+      Some(t) => match core_bus::bus_obj_get(t, key) {
+        Some(s) => core_bus::bus_obj_str(s, how)
+        Option::None => ""
+      }
+      Option::None => ""
+    }
+    Option::None => ""
+  }
+}
+
+///|
 /// Where the account is signed in (the `loginSessions` topic) in node `parent`, as who is signed in says now (`here`):
 /// each device's name (this one marked 当前), when it signed in and until when; 退出 on the others
 /// (`loginSession.revoke`). On a card. Read the first time, rows' shapes where their card's rows will be (3); what
 /// failed, said in red.
 fn acc_devices_node(parent : view::View, core : settings::Core, here : () -> settings::Here) -> Unit {
   let topic = fn() { (core.topic)("loginSessions", ({ let pairs : Array[(String, codec::Json)] = [("account", settings::str(here().sub))]; collections::ordered_map_from_array(pairs) })).get() }
+  let sessions = fn() { sfbase::login_sessions_view_of(topic().value) }
   let shows = fn() {
     let t = topic()
-    match (t.value, t.error) {
-      (Some(Array(_)), _) => 0
+    match (sessions(), t.error) {
+      (Some(_), _) => 0
       (_, Some(_)) => 1
       _ => 2
     }
@@ -1300,9 +1316,9 @@ fn acc_devices_node(parent : view::View, core : settings::Core, here : () -> set
     match k {
       0 =>
       devices_list_node(p, core, here, fn() {
-        match topic().value {
-          Some(Array(a)) => a
-          _ => []
+        match sessions() {
+          Some(v) => v.items.items.to_array()
+          Option::None => []
         }
       })
       1 =>
@@ -1321,23 +1337,23 @@ fn acc_devices_node(parent : view::View, core : settings::Core, here : () -> set
 /// The devices the account is signed in on (`list()`) in node `parent`, on a card: each a row of its own by its id,
 /// its name (当前 after it on this one), 退出 at its end on the others (turning while that goes), when it signed in and
 /// until when under them.
-fn devices_list_node(parent : view::View, core : settings::Core, here : () -> settings::Here, list : () -> Array[codec::Json]) -> Unit {
+fn devices_list_node(parent : view::View, core : settings::Core, here : () -> settings::Here, list : () -> Array[core_bus::TypedLoginSessionItem]) -> Unit {
   sf::group_node(parent, fn(g) {
     // (kept by their ids: a row reads its own device, told only as that one changes: View::keyed_by)
-    let by_id = g.keyed_by(list, fn(d) { settings::text(Some(d), "id") })
+    let by_id = g.keyed_by(list, fn(d) { d.id.unwrap_or("") })
     g.each(fn() { by_id.keys() }, fn(k) { k }, fn(row, id) {
       let id = id.untracked()
       let dv = fn() { by_id.get(id) }
-      let current = fn() { settings::flag(dv(), "current") }
+      let current = fn() { match dv() { Some(d) => d.current.unwrap_or(false); Option::None => false } }
       let name = fn() {
-        match settings::text(dv(), "name") {
+        match (match dv() { Some(d) => d.name.unwrap_or(""); Option::None => "" }) {
           "" => sf::t("web-pages.settings.account.unnamedDevice")
           n => n
         }
       }
       let times = fn() {
         let d = dv()
-        sf::t("web-pages.settings.account.sessionTimes", args=[("time", settings::stamp(d, "created_at", "ago")), ("until", settings::stamp(d, "expires_at", "until"))])
+        sf::t("web-pages.settings.account.sessionTimes", args=[("time", login_session_stamp(d, "created_at", "ago")), ("until", login_session_stamp(d, "expires_at", "until"))])
       }
       row.pick(current, fn(r, here_now) {
         sf::link_row_node(r, name, fn() { }, note=times, goes=false, lead=.LeadIcon(session_icon(signals::untracked(name))), title_after?=if here_now { Some(fn(a) { ws_you_node(a, fn() { sf::t("web-pages.settings.account.here") }) }) } else { Option::None }, control?=if here_now {
@@ -1438,8 +1454,18 @@ fn own_picture_of(core : settings::Core, sub : String) -> Bool {
 
 ///|
 /// Devices made up, for what is shown while they are read (devices_list_node in its bones): this one and two others.
-fn devices_sample() -> Array[codec::Json] {
+fn devices_sample() -> Array[core_bus::TypedLoginSessionItem] {
   collections::arr_mapi([(6, true), (9, false), (7, false)], fn(i, d) {
-    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String("sample" + i.to_string())), ("name", codec::Json::String(sf::sample_words(d.0))), ("current", (if d.1 { codec::Json::True } else { codec::Json::False })), ("created_at", codec::Json::Object(collections::ordered_map_from_array([("ago", codec::Json::String(sf::sample_words(4)))]))), ("expires_at", codec::Json::Object(collections::ordered_map_from_array([("until", codec::Json::String(sf::sample_words(4)))])))]; collections::ordered_map_from_array(pairs) }))
+    core_bus::TypedLoginSessionItem::{
+      id: Some("sample" + i.to_string()),
+      name: Some(sf::sample_words(d.0)),
+      created_at: None,
+      expires_at: None,
+      refresh_expires_at: None,
+      current: Some(d.1),
+      time: None,
+      null_keys: core_bus::Rows::of([]),
+      extra: core_bus::Rows::of([]),
+    }
   })
 }

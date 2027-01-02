@@ -16,7 +16,7 @@ fn w215_open_n(tr : W198Trace, n : Int, many : Int, pi_writes : Array[Int]) -> P
         if py_source(q) || w198_pi_source(q) {
           let params = present::cj_arr(args, "params")
           if params[0] is base_codec::Json::Str(t) && rh_json(t) is base_codec::Json::Arr(slots) {
-            if py_source(q) { tr.sp_batches.push(slots) } else { tr.pi_batches.push(slots) }
+            if py_source(q) { tr.sp_batches.push(py_expand_runs(slots)) } else { tr.pi_batches.push(slots) }
           }
         }
       } else if op == "sql.run" {
@@ -214,4 +214,185 @@ test "w215 P1: 40x2 completes within 30 wakes under unrelated meta db.run writes
     pf_must(pi_y[0] == 80, "w215 p1 phase=" + phase.to_string() + " wrote exact 80 slots: " + pi_y[0].to_string())
     pf_close(f, "w215 p1 phase=" + phase.to_string())
   }
+}
+
+test "w215 R2: single-station 31/32/33/65 x phase 0/1 converge within 30 wakes under continuous meta writes" {
+  for many in [31, 32, 33, 65] {
+    let tr_base = W198Trace::new()
+    let pi_base = [0]
+    let alone = w215_open_n(tr_base, 1, many, pi_base)
+    pf_send(py_sub("profiles"))
+    let want = py_hash(alone)
+    pf_must(pi_base[0] == many, "r2 meta base wrote " + many.to_string())
+    pf_close(alone, "r2 meta base")
+
+    for phase in [0, 1] {
+      let tr = W198Trace::new()
+      let pi_y = [0]
+      let f = w215_open_n(tr, 1, many, pi_y)
+      if phase == 1 {
+        store::kept_for_language(f.sess.core.db, f.sess.core.lang)
+        py_sql(f, "INSERT INTO profile_row(address,key,profiled_rev,rows) SELECT address,'pion/1/" + f.sess.core.lang + "/accounts-v9',profiled_rev,'' FROM station_part_profiles")
+        tr.clear()
+        pi_y[0] = 0
+      }
+      unsafe { pion_rt_test_set_queued(1L, 0L) }
+      pf_send(py_sub("profiles"))
+      let mut turns = 0
+      while turns < 30 && pf_frames(71) == 0 {
+        match f.sess.core.db.run(
+          "INSERT OR REPLACE INTO meta(key,value) VALUES ('r2_noise',?)",
+          params=[base_codec::json_str(turns.to_string())],
+        ) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) => panic(e.message)
+        }
+        let _ = unsafe { pion_core_runtime_on_wake() }
+        turns += 1
+      }
+      unsafe { pion_rt_test_set_queued(0L, 0L) }
+      pf_must(pf_frames(71) == 1 && turns <= 30, "r2 meta many=" + many.to_string() + " phase=" + phase.to_string() + " livelocked: turns=" + turns.to_string() + " pi=" + pi_y[0].to_string())
+      pf_must(py_hash(f) == want && pi_y[0] == many, "r2 meta many=" + many.to_string() + " phase=" + phase.to_string() + " parity/writes mismatch: pi=" + pi_y[0].to_string())
+      pf_close(f, "r2 meta")
+    }
+  }
+}
+
+test "w215 R2: 1x400 cold station under continuous queue writes <= 32 profile_item rows per wake" {
+  let tr_base = W198Trace::new()
+  let pi_base = [0]
+  let alone = w215_open_n(tr_base, 1, 400, pi_base)
+  pf_send(py_sub("profiles"))
+  let want = py_hash(alone)
+  pf_must(pi_base[0] == 400, "r2 1x400 base wrote 400")
+  pf_close(alone, "r2 1x400 base")
+
+  let tr = W198Trace::new()
+  let pi_y = [0]
+  let f = w215_open_n(tr, 1, 400, pi_y)
+  unsafe { pion_rt_test_set_queued(1L, 0L) }
+  pf_send(py_sub("profiles"))
+  let mut prev = pi_y[0]
+  pf_must(prev <= 32, "r2 1x400 initial subscribe wrote <=32: " + prev.to_string())
+  let mut turns = 0
+  let mut max_delta = prev
+  while turns < 120 && pf_frames(71) == 0 {
+    let _ = unsafe { pion_core_runtime_on_wake() }
+    let delta = pi_y[0] - prev
+    pf_must(delta <= 32, "r2 1x400 wake wrote >32 rows: delta=" + delta.to_string() + " turn=" + turns.to_string())
+    if delta > max_delta { max_delta = delta }
+    prev = pi_y[0]
+    turns += 1
+  }
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  pf_must(pf_frames(71) == 1 && pi_y[0] == 400 && max_delta <= 32, "r2 1x400 failed: frames=" + pf_frames(71).to_string() + " pi=" + pi_y[0].to_string() + " max_delta=" + max_delta.to_string())
+  pf_must(py_hash(f) == want, "r2 1x400 SHA matches baseline")
+  pf_close(f, "r2 1x400")
+}
+
+fn w215_corrupt(f : PfFix, kind : Int, addr : String) -> Unit {
+  if kind == 0 {
+    py_sql(f, "INSERT INTO station_profile(address,ord,json) VALUES ('" + addr + "',2.5,'{}')")
+  } else if kind == 1 {
+    py_sql(f, "DELETE FROM station_profile WHERE address='" + addr + "' AND ord < 32")
+  } else if kind == 2 {
+    py_sql(f, "UPDATE station_profile SET json='{' WHERE address='" + addr + "' AND ord = 2")
+  } else {
+    py_sql(f, "INSERT INTO station_profile(address,ord,json) VALUES ('" + addr + "',32.5,'{}')")
+  }
+}
+
+test "w215 R3: 4 abnormal stations x phase 0/1 converge within 30 wakes under continuous meta writes" {
+  let labels = ["33+real2.5", "33-empty-p0", "33-bad-json", "65+real32.5"]
+  let counts = [33, 33, 33, 65]
+  for kind in 0..<4 {
+    let many = counts[kind]
+    let lbl = labels[kind]
+    let tr_base = W198Trace::new()
+    let pi_base = [0]
+    let alone = w215_open_n(tr_base, 1, many, pi_base)
+    w215_corrupt(alone, kind, pf_address(1))
+    pf_send(py_sub("profiles"))
+    let want = py_hash(alone)
+    pf_close(alone, "r3 base " + lbl)
+
+    for phase in [0, 1] {
+      let tr = W198Trace::new()
+      let pi_y = [0]
+      let f = w215_open_n(tr, 1, many, pi_y)
+      w215_corrupt(f, kind, pf_address(1))
+      if phase == 1 {
+        store::kept_for_language(f.sess.core.db, f.sess.core.lang)
+        py_sql(f, "INSERT INTO profile_row(address,key,profiled_rev,rows) SELECT address,'pion/1/" + f.sess.core.lang + "/accounts-v9',profiled_rev,'' FROM station_part_profiles")
+      }
+      tr.clear()
+      pi_y[0] = 0
+      unsafe { pion_rt_test_set_queued(1L, 0L) }
+      pf_send(py_sub("profiles"))
+      let mut turns = 0
+      while turns < 30 && pf_frames(71) == 0 {
+        match f.sess.core.db.run(
+          "INSERT OR REPLACE INTO meta(key,value) VALUES ('r3_noise',?)",
+          params=[base_codec::json_str(turns.to_string())],
+        ) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) => panic(e.message)
+        }
+        let _ = unsafe { pion_core_runtime_on_wake() }
+        turns += 1
+      }
+      unsafe { pion_rt_test_set_queued(0L, 0L) }
+      pf_must(pf_frames(71) == 1 && turns <= 30, "r3 meta " + lbl + " phase=" + phase.to_string() + " livelocked: turns=" + turns.to_string() + " pi=" + pi_y[0].to_string() + " sp=" + tr.sp_batches.length().to_string())
+      pf_must(py_hash(f) == want, "r3 meta " + lbl + " phase=" + phase.to_string() + " parity mismatch")
+      pf_close(f, "r3 meta " + lbl)
+    }
+  }
+}
+
+test "w215 R3: mixed ok32 + corrupt33 converges under continuous meta writes" {
+  let tr_base = W198Trace::new()
+  let pi_base = [0]
+  let alone = w215_open_n(tr_base, 2, 33, pi_base)
+  py_sql(alone, "DELETE FROM station_profile WHERE address='" + pf_address(1) + "' AND ord = 32; UPDATE station_part_profiles SET profiled=json_set(profiled,'$.profiles',32) WHERE address='" + pf_address(1) + "'")
+  py_sql(alone, "UPDATE station_profile SET json='{' WHERE address='" + pf_address(2) + "' AND ord = 2")
+  pf_send(py_sub("profiles"))
+  let want = py_hash(alone)
+  let want_n = pf_view(alone, 71L)
+  let want_cnt = match base_codec::json_get(want_n, "items") {
+    Some(base_codec::Json::Arr(a)) => a.length()
+    _ => -1
+  }
+  pf_must(want_cnt == 32, "r3 mixed base emitted 32 accounts: got=" + want_cnt.to_string() + " raw=" + base_codec::json_stringify(want_n))
+  pf_close(alone, "r3 mixed base")
+
+  let tr = W198Trace::new()
+  let pi_y = [0]
+  let f = w215_open_n(tr, 2, 33, pi_y)
+  py_sql(f, "DELETE FROM station_profile WHERE address='" + pf_address(1) + "' AND ord = 32; UPDATE station_part_profiles SET profiled=json_set(profiled,'$.profiles',32) WHERE address='" + pf_address(1) + "'")
+  py_sql(f, "UPDATE station_profile SET json='{' WHERE address='" + pf_address(2) + "' AND ord = 2")
+  tr.clear()
+  pi_y[0] = 0
+  unsafe { pion_rt_test_set_queued(1L, 0L) }
+  pf_send(py_sub("profiles"))
+  let mut turns = 0
+  while turns < 30 && pf_frames(71) == 0 {
+    match f.sess.core.db.run(
+      "INSERT OR REPLACE INTO meta(key,value) VALUES ('r3_mix_noise',?)",
+      params=[base_codec::json_str(turns.to_string())],
+    ) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let _ = unsafe { pion_core_runtime_on_wake() }
+    turns += 1
+  }
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  pf_must(pf_frames(71) == 1 && turns <= 30, "r3 mixed livelocked: turns=" + turns.to_string() + " pi=" + pi_y[0].to_string())
+  pf_must(py_hash(f) == want, "r3 mixed parity mismatch")
+  let got_n = match base_codec::json_get(pf_view(f, 71L), "items") {
+    Some(base_codec::Json::Arr(a)) => a.length()
+    _ => -1
+  }
+  pf_must(got_n == 32, "r3 mixed emitted exact 32 accounts: got=" + got_n.to_string())
+  pf_close(f, "r3 mixed")
 }

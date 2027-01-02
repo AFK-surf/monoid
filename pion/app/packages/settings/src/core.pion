@@ -49,7 +49,11 @@ pub fn Read::is_confirmed_known(self : Read) -> Bool {
   if !self.is_confirmed() { return false }
   match (terminals_typed_only.v)(self.value) {
     Some(tv) => tv.known && tv.confirmed && !tv.outdated
-    None => flag(self.value, "known") && flag(self.value, "confirmed") && !flag(self.value, "outdated")
+    None =>
+    match (screens_typed_only.v)(self.value) {
+      Some(sv) => sv.known && sv.confirmed && !sv.outdated
+      None => flag(self.value, "known") && flag(self.value, "confirmed") && !flag(self.value, "outdated")
+    }
   }
 }
 
@@ -533,6 +537,22 @@ pub fn workspace_view(core : Core, here : Here) -> Read {
 }
 
 ///|
+pub fn workspace_typed(v : Option[codec::Json]) -> Option[core_bus::TypedWorkspaceView] {
+  (workspace_view_read.v)(v)
+}
+
+///|
+pub fn workspace_typed_of(core : Core, here : Here) -> Option[core_bus::TypedWorkspaceView] {
+  workspace_typed(workspace_view(core, here).value)
+}
+
+///|
+/// The role of the viewer in typed workspace view `w` ("" when absent).
+pub fn ws_role(w : Option[core_bus::TypedWorkspaceView]) -> String {
+  match w { Some(v) => v.role.unwrap_or(""); None => "" }
+}
+
+///|
 /// The members of `roles` (in that order) of the workspace whose view (`workspace`, `workspace_view`) is `w`, each by
 /// name (else email), the viewer (`me`, a sub) left out, at most `most`, said as one list ("A、B"); "" where it names
 /// none (a view not come yet: the words that name nobody are said then). Whom a member is told to ask: the owners to
@@ -542,16 +562,20 @@ pub fn manager_names(w : Option[codec::Json], me : String, roles? : Array[String
   let most = match most { Some(x) => x, None => 3 }
   let roles = match roles { Some(x) => x, None => ["owner", "admin"] }
   let names : Array[String] = []
+  let members : ImmArray[core_bus::BusJson] = match workspace_typed(w) {
+    Some(ws) => match ws.members { Some(rs) => rs.items; None => [] }
+    None => []
+  }
   for want in roles {
-    for m in items(w, "members") {
+    for m in members {
       if names.length() >= most {
         break
       }
-      if text(Some(m), "role") != want || text(Some(m), "sub") == me {
+      if core_bus::bus_obj_str(m, "role") != want || core_bus::bus_obj_str(m, "sub") == me {
         continue
       }
-      let name = match text(Some(m), "name") {
-        "" => text(Some(m), "email")
+      let name = match core_bus::bus_obj_str(m, "name") {
+        "" => core_bus::bus_obj_str(m, "email")
         x => x
       }
       if name != "" {
@@ -662,9 +686,9 @@ pub fn hub_of(core : Core, workspace : String) -> Read {
 /// managerOf).
 pub fn manager_of(core : Core, here : Here) -> Option[Bool] {
   let w = workspace_view(core, here)
-  match w.value {
-    Some(_) => {
-      let role = text(w.value, "role")
+  match workspace_typed(w.value) {
+    Some(ws) => {
+      let role = ws.role.unwrap_or("")
       Some(role == "owner" || role == "admin")
     }
     Option::None => if w.error is Some(_) { Some(false) } else { Option::None }

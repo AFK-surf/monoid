@@ -151,6 +151,22 @@ fn CodexCatalog::ultrafast_json(self : CodexCatalog) -> Option[base_codec::Json]
 // Defensive upper bound on paginated `model/list` responses from a single probe.
 let CODEX_MODEL_LIST_MAX_PAGES : Int = 100
 
+// Let the server close its SQLite files before with_child ends the process tree.
+// A wrapper can keep the pipes open even after the server exits.
+fn finish_codex_catalog(w : World, stop : host_runtime::CancelToken, child : proc::Child) -> Unit {
+  proc::child_close_stdin(w, child)
+  let deadline = clock_monotonic_us() + 200000L
+  while !host_runtime::cancelled(stop) {
+    let _ = proc::child_read_stderr_timeout(w, child, 65536, 0)
+    let left_ms = ((deadline - clock_monotonic_us()) / 1000L).to_int()
+    if left_ms <= 0 { return }
+    match proc::child_read_stdout_timeout(w, child, 4096, if left_ms < 20 { left_ms } else { 20 }) {
+      Ok(Eof) | Err(_) => return
+      _ => ()
+    }
+  }
+}
+
 /// Paginates `model/list` over one `codex app-server` child process (`station/src/agents/codex.ts` `modelsOf`).
 fn codex_app_server_model_list(
   w : World,
@@ -190,6 +206,11 @@ fn codex_app_server_model_list(
     argv,
     proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_set: env_set, clear_env: true },
     fn(child : proc::Child) -> Result[Unit, String] {
+      let finish = fn(reply : Result[CodexCatalog, CodexCallErr]) -> Result[Unit, String] {
+        answer = reply
+        finish_codex_catalog(w, stop, child)
+        Ok(())
+      }
       write_line(w, child, init_req)?
       let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES, drop_prefixes=CODEX_DROP_PREFIXES)
       let deadline = clock_monotonic_us() + 25000000L
@@ -208,12 +229,10 @@ fn codex_app_server_model_list(
                 write_line(w, child, unsupported_rpc(prop(frame, "id")))?
               } else if fid == waiting_id {
                 if oversized {
-                  answer = Err(CodexCallErr::Gone("oversized Codex reply"))
-                  return Ok(())
+                  return finish(Err(CodexCallErr::Gone("oversized Codex reply")))
                 }
                 if !matches_null(prop(frame, "error")) {
-                  answer = Err(CodexCallErr::Refused(field(prop(frame, "error"), "message")))
-                  return Ok(())
+                  return finish(Err(CodexCallErr::Refused(field(prop(frame, "error"), "message"))))
                 }
                 if waiting_id == 1 {
                   write_line(w, child, initialized_note)?
@@ -226,8 +245,7 @@ fn codex_app_server_model_list(
                   let result = prop(frame, "result")
                   match catalog.extend(result) {
                     Err(e) => {
-                      answer = Err(CodexCallErr::Gone(e))
-                      return Ok(())
+                      return finish(Err(CodexCallErr::Gone(e)))
                     }
                     Ok(_) => ()
                   }
@@ -238,17 +256,14 @@ fn codex_app_server_model_list(
                   match next_cursor {
                     None => {
                       catalog.finalize()
-                      answer = Ok(catalog)
-                      return Ok(())
+                      return finish(Ok(catalog))
                     }
                     Some(cur) => {
                       if pages >= CODEX_MODEL_LIST_MAX_PAGES {
-                        answer = Err(CodexCallErr::Gone("model/list exceeded page limit"))
-                        return Ok(())
+                        return finish(Err(CodexCallErr::Gone("model/list exceeded page limit")))
                       }
                       if seen_cursors.contains(cur) {
-                        answer = Err(CodexCallErr::Gone("model/list repeated its cursor"))
-                        return Ok(())
+                        return finish(Err(CodexCallErr::Gone("model/list repeated its cursor")))
                       }
                       seen_cursors.set(cur, true)
                       let req_id = next_id
@@ -298,13 +313,21 @@ fn codex_catalog(w : World, stop : host_runtime::CancelToken, data : String, pro
   }
 }
 
+// An API account can also report MAR and Pi levels. Only Codex owns this part of the check.
+fn set_codex_efforts(fs : Array[(String, base_codec::Json)], levels : base_codec::Json) -> Unit {
+  let current = base_codec::json_obj_get(fs, "modelEfforts").unwrap_or(base_codec::json_null())
+  if base_codec::json_get(levels, "codex") is Some(codex) {
+    base_codec::json_obj_set(fs, "modelEfforts", with_key(current, "codex", codex))
+  }
+}
+
 /// Applies a freshly read `CodexCatalog` to `check` (`station/src/accounts/index.ts:2622-2625`).
 fn apply_codex_catalog(check : base_codec::Json, catalog : CodexCatalog, codex_subscription : Bool) -> base_codec::Json {
   let fs = match check { Obj(xs) => xs.copy(); _ => return check }
   if codex_subscription && prop(check, "models") is Null {
     base_codec::json_obj_set(fs, "models", catalog.models_json())
   }
-  base_codec::json_obj_set(fs, "modelEfforts", catalog.efforts_json())
+  set_codex_efforts(fs, catalog.efforts_json())
   base_codec::json_obj_set(fs, "modelEffortDefaults", catalog.defaults_json())
   match catalog.ultrafast_json() {
     Some(uf) => base_codec::json_obj_set(fs, "codexUltrafastModels", uf)
@@ -325,7 +348,7 @@ fn preserve_codex_capabilities(
   match prev_check {
     Some(Obj(prev_fs)) => {
       match base_codec::json_obj_get(prev_fs, "modelEfforts") {
-        Some(v) if !(v is Null) => base_codec::json_obj_set(fs, "modelEfforts", v)
+        Some(v) if !(v is Null) => set_codex_efforts(fs, v)
         _ => ()
       }
       match base_codec::json_obj_get(prev_fs, "modelEffortDefaults") {

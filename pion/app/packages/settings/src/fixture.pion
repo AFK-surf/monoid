@@ -155,6 +155,7 @@ struct SettingsFixture {
   mut ours_off : Bool
   mut summary : Bool
   mut many_profiles : Bool
+  mut plugin_made : Bool
 }
 
 ///|
@@ -663,6 +664,7 @@ fn fixture_reset() -> Unit {
   fx.offers_three = false
   fx.summary = false
   fx.many_profiles = false
+  fx.plugin_made = false
   fx.profile_hosts = false
   fx.profile_unshareable = false
   fx.profile_one_owner = false
@@ -700,6 +702,7 @@ fn fixture_reset() -> Unit {
   fx_colab_chat.v = false
   fx_long_name.v = false
   fx_profile_states.v = false
+  fx_profile_tiers.v = false
   fx_profile_machine_off.v = false
   fx_profile_machine.v = false
   fx_profile_names.clear()
@@ -1779,6 +1782,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profile-quota-expiry" => fx.reset_expiry = true
     "settings-profiles-long-name" => fx_long_name.v = true
     "settings-profiles-states" => fx_profile_states.v = true
+    "settings-profiles-tiers" => fx_profile_tiers.v = true
     "settings-profile-quota-kinds" => fx.reset_kinds = true
     "settings-profile-team-limit" => {
       fx_google_profiles.v = true
@@ -2121,6 +2125,9 @@ pub fn fixture_page(mode : String) -> String {
     "settings-new-connect-telegram" => fx_connect_step.v = "telegramToken"
     "settings-new-connect-telegram-pair" | "settings-new-connect-telegram-pair-paired" => fx_connect_step.v = "telegramPair"
     "settings-new-connect-telegram-pair-expired" => fx_connect_step.v = "telegramPairExpired"
+    "settings-new-connect-plugin-platform" => fx_connect_step.v = "platformPlugin"
+    "settings-new-connect-plugin-creds" => fx_connect_step.v = "pluginCreds"
+    "settings-new-connect-plugin-creds-verified" => fx_connect_step.v = "pluginCredsVerified"
     // a new Slack app's step: its name, its look
     // a new Slack app's step: its name, its look
     "settings-new-connect-app" => fx_connect_step.v = "app"
@@ -2131,7 +2138,7 @@ pub fn fixture_page(mode : String) -> String {
       // (its route's stations up, Maple beside Willow, but where it is to show them all offline)
       fx.mba_online = !m.contains("offline")
     }
-    "settings-connects" | "settings-connects-hub" | "settings-connects-offline" => fx_connects_waiting.v = true
+    "settings-connects" | "settings-connects-hub" | "settings-connects-offline" | "settings-connects-plugin" => fx_connects_waiting.v = true
     // (连接 with Maple up beside Willow, the Hub too or not: where a new connect may run, its platform chosen first)
     "settings-connects-stations" | "settings-connects-stations-hub" => fx.mba_online = true
     "settings-workspace-git-outdated" => fx_git_outdated.v = ["Maple"]
@@ -2190,8 +2197,9 @@ pub fn fixture_page(mode : String) -> String {
     "settings-connect-run" | "settings-connect-switch" | "settings-slack-app" => "connect:ws1/st1#k1"
     // the page of a connect of another kind, none of its sessions yet
     // the page of a connect of another kind, none of its sessions yet
-    "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" | "settings-connect-telegram" | "settings-connect-auto" | "settings-connect-auto-on" | "settings-connect-comma-auto" | "settings-connect-comma-auto-worker" | "settings-connect-visibility" | "settings-connect-visibility-auto" | "settings-connect-comma-visibility" => "connect:ws1/st1#k1"
-    "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-platform-hub" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma" | "settings-new-connect-platform-group" | "settings-new-connect-group" | "settings-new-connect-platform-telegram" | "settings-new-connect-telegram" | "settings-new-connect-telegram-pair" | "settings-new-connect-telegram-pair-expired" | "settings-new-connect-telegram-pair-paired" => "connects"
+    "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" | "settings-connect-telegram" | "settings-connect-plugin" | "settings-connect-auto" | "settings-connect-auto-on" | "settings-connect-comma-auto" | "settings-connect-comma-auto-worker" | "settings-connect-visibility" | "settings-connect-visibility-auto" | "settings-connect-comma-visibility" => "connect:ws1/st1#k1"
+    "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-platform-hub" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma" | "settings-new-connect-platform-group" | "settings-new-connect-group" | "settings-new-connect-platform-telegram" | "settings-new-connect-telegram" | "settings-new-connect-telegram-pair" | "settings-new-connect-telegram-pair-expired" | "settings-new-connect-telegram-pair-paired" | "settings-new-connect-plugin-platform" | "settings-new-connect-plugin-creds" | "settings-new-connect-plugin-creds-verified" => "connects"
+    "settings-connects-plugin" => "connects"
     "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-mine" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-non-cas-head" | "settings-vault-orphaned-recoverable" | "settings-vault-orphaned-unrecoverable" | "settings-vault-reset-dialog" | "settings-vault-partial" | "settings-vault-unlocked-alert" | "settings-vault-unlocked-archived" | "settings-vault-tombstone" | "settings-vault-resetting" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
     "settings-vault-grants" => "vault-grants"
@@ -2226,8 +2234,8 @@ pub fn fixture_page(mode : String) -> String {
     // (the notifications' page; the system having refused them: its banner's way to allow them)
     // (the notifications' page; the system having refused them: its banner's way to allow them)
     "settings-notify" | "settings-notify-denied" | "settings-notify-rest" => "notifications"
-    "settings-station" | "settings-station-pages" | "settings-station-many-profiles" | "settings-station-console-only" | "settings-station-own3" | "settings-station-unprotected" | "settings-station-unprotected-blocked" => "station:ws1/st1"
-    "settings-stations-unprotected" | "settings-stations-console-only" => "stations"
+    "settings-station" | "settings-station-labels" | "settings-station-pages" | "settings-station-many-profiles" | "settings-station-console-only" | "settings-station-own3" | "settings-station-unprotected" | "settings-station-unprotected-blocked" => "station:ws1/st1"
+    "settings-stations-unprotected" | "settings-stations-console-only" | "settings-stations-labels" => "stations"
     "settings-station-console-machine" => "station:ws1/st2"
     "settings-station-offline" => "station:ws1/st2"
     "settings-memory" => "memory:ws1/st1"
@@ -2287,7 +2295,7 @@ pub fn fixture_page(mode : String) -> String {
     // (its prices of the same workspace's: usage_real's)
     // (its prices of the same workspace's: usage_real's)
     "settings-usage-real-prices" => "prices"
-    "settings-profiles-states" => "profiles"
+    "settings-profiles-states" | "settings-profiles-tiers" => "profiles"
     "settings-profiles-pick" | "settings-profiles-monthly" | "settings-profiles-fable" | "settings-profiles-own3" | "settings-profiles-week-fable" | "settings-profiles-several" | "settings-profiles-offer" | "settings-profiles-google" | "settings-profiles-colab" | "settings-profiles-mistral" | "settings-profiles-long-name" | "settings-profiles-many" | "settings-profiles-keys" | "settings-profiles-pool" => "profiles"
     "settings-profiles-sum-a" | "settings-profiles-overview" => "profiles-overview"
     "settings-profiles-manage" => "profiles-manage"
@@ -2666,6 +2674,26 @@ fn fx_profiles() -> Array[codec::Json] {
       profiles.push(p)
     }
   }
+  if fx_profile_tiers.v {
+    let blocked = obj([("title", str("服务商拒绝了这个账号")), ("detail", str("账号已被服务商暂停")), ("next", str("在服务商处解除暂停后重新查询额度")), ("action", str("quota")), ("label", str("重新查询额度"))])
+    let login_trouble = obj([("title", str("需要重新登录")), ("detail", str("登录凭证已过期")), ("next", str("重新登录此账号，按下方步骤完成浏览器授权")), ("action", str("login")), ("label", str("重新登录"))])
+    let last_wins = obj([
+      ("ago", str("12 分钟前")),
+      ("windows", codec::Json::Array([
+        obj([("label", str("5 小时")), ("mark", str("5H")), ("left", codec::Json::Number(22.0, Option::None)), ("level", str("old"))]),
+        obj([("label", str("本周")), ("mark", str("W")), ("left", codec::Json::Number(68.0, Option::None)), ("level", str("old"))]),
+      ])),
+    ])
+    let out : Array[codec::Json] = [
+      fx_profile("tier-blocked", "rex@example.com", "subscription", "red", "被服务商停用", "claude", "Claude 订阅", [("stateKind", str("provider")), ("email", str("rex@example.com")), ("planText", str("Max 5x")), ("trouble", blocked), ("quota", obj([("state", str("blocked")), ("detail", str("账号已被服务商暂停")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("usedBy", codec::Json::Array([]))]),
+      fx_profile("tier-login", "noah@example.com", "subscription", "amber", "需要登录", "claude", "Claude 订阅", [("email", str("noah@example.com")), ("planText", str("Max 20x")), ("trouble", login_trouble), ("check", obj([("state", str("login")), ("detail", str("登录凭证已过期")), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))]))])), ("quota", obj([("state", str("unavailable")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("usedBy", codec::Json::Array([]))]),
+      fx_profile("tier-pool-login", "ora@example.com", "subscription", "amber", "需要登录", "claude", "Claude 订阅", [("email", str("ora@example.com")), ("planText", str("Max 20x")), ("trouble", login_trouble), ("check", obj([("state", str("login")), ("detail", str("登录凭证已过期")), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))]))])), ("share", obj([("id", str("sh-ora")), ("role", str("user")), ("host", str("pool1")), ("origin", str("pool")), ("poolName", str("Monoid Pool")), ("allow", codec::Json::Null), ("reachable", codec::Json::True)])), ("quota", obj([("state", str("unavailable")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("usedBy", codec::Json::Array([]))]),
+      fx_profile("tier-unavail", "mei@example.com", "subscription", "green", "可用", "claude", "Claude 订阅", [("email", str("mei@example.com")), ("planText", str("Max 20x")), ("quota", obj([("state", str("unavailable")), ("detail", str("请求超时，已中止")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))])), ("last", last_wins)])), ("usedBy", codec::Json::Array([str("c1")]))]),
+      fx_profile("tier-limit", "kai@example.com", "subscription", "green", "可用", "claude", "Claude 订阅", [("email", str("kai@example.com")), ("planText", str("Max 20x")), ("quota", obj([("state", str("limited")), ("detail", str("已触及限额")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(1700000000000.0, Option::None)), ("limitHitAt", codec::Json::Number(1700000720000.0, Option::None)), ("limitRefreshState", str("stale")), ("last", last_wins)])), ("usedBy", codec::Json::Array([]))]),
+      fx_profile("tier-ok", "lin@example.com", "subscription", "green", "可用", "claude", "Claude 订阅", [("email", str("lin@example.com")), ("planText", str("Max 20x")), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([fx_window("5 小时", "5H", 62, "2 小时后恢复", ""), fx_window("本周", "W", 19, "4 天后恢复", "")])), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("time", obj([("checkedAt", stamp_of("2 分钟前"))]))])), ("usedBy", codec::Json::Array([str("c1")]))]),
+    ]
+    return out
+  }
   if fx.several {
     fx_several(profiles)
   }
@@ -2995,12 +3023,12 @@ fn fx_cc_with(more : Array[(String, codec::Json)]) -> Array[(String, codec::Json
   }
   { let target = more; target.extend(match fx.trouble {
     "quota" =>
-    [issue("额度查询失败", "请求超时，已中止", "查不到额度不代表账号不能用。先重新查询；还是失败，再按返回的原因检查登录或网络。", "quota", "重新查询额度"), ("quota", obj([("state", str("unavailable")), ("detail", str("请求超时，已中止")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))]))]
+    [("quota", obj([("state", str("unavailable")), ("detail", str("请求超时，已中止")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))]))]
     "limit-refreshing" | "limit-failed" | "limit-stale" => {
       let state = if fx.trouble == "limit-refreshing" { "refreshing" } else if fx.trouble == "limit-failed" { "failed" } else { "stale" }
       let detail = if state == "refreshing" { "已触及限额 · 正在刷新" } else if state == "failed" { "已触及限额 · 暂时无法更新" } else { "已触及限额" }
       [("quota", obj([
-        ("state", str("unavailable")),
+        ("state", str("limited")),
         ("detail", str(detail)),
         ("windows", codec::Json::Array([])),
         ("checkedAt", codec::Json::Number(1700000000000.0, Option::None)),
@@ -3018,7 +3046,7 @@ fn fx_cc_with(more : Array[(String, codec::Json)]) -> Array[(String, codec::Json
     "verify" =>
     [issue("服务商拒绝了这个账号", fx_verify_detail, "按上面的原因到服务商处理（解除停用、完成验证等），处理后重新查询额度", "quota", "重新查询额度"), ("quota", obj([("state", str("blocked")), ("detail", str(fx_verify_detail)), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("checkText", str("账号被拒"))]
     "blocked" =>
-    [issue("额度已用完", "本周额度已用完", "等额度恢复，或换一个账号。", "quota", "重新查询额度"), ("quota", obj([("state", str("blocked")), ("detail", str("本周额度已用完")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))]))]
+    [issue("服务商拒绝了这个账号", "本周额度已用完", "等额度恢复，或换一个账号。", "quota", "重新查询额度"), ("quota", obj([("state", str("blocked")), ("detail", str("本周额度已用完")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("checkText", str("账号被拒"))]
     "login" =>
     if fx.cc_enabled {
       [issue("需要重新登录", "登录已过期", "", "login", "登录"), ("check", obj([("state", str("login")), ("detail", str("登录已过期")), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))]))])), ("checkText", str("需要登录"))]
@@ -3152,15 +3180,24 @@ fn fx_connect_as(kind : String) -> codec::Json {
   let feishu = kind == "feishu"
   let group = kind == "group"
   let telegram = kind == "telegram"
+  let plugin = kind == "plugin"
   // (a Feishu one's words as the core says them in the language shown: its English picture all English)
   let feishu_name = if sf::language() == "en" { "Feishu Assistant" } else { "飞书助手" }
-  match fx_connect("k1", if feishu { feishu_name } else if group { "Claude" } else if telegram { "Token Muncher" } else { "Comma 助手" }, "online", "在线", "multi-session") {
+  match fx_connect("k1", if feishu { feishu_name } else if group { "Claude" } else if telegram { "Token Muncher" } else if plugin { "Helper Bot" } else { "Comma 助手" }, "online", "在线", "multi-session") {
     codec::Json::Object(o) => {
       o.set("kind", str(kind))
       o.remove("team")
       o.remove("slack")
       o.set("sessions", codec::Json::Number(0.0, Option::None))
-      o.set("placeText", str(if feishu { tr("web-pages.connect.feishu.name") } else if group { "Group" } else if telegram { "Telegram" } else { "Comma" }))
+      o.set("placeText", str(if feishu { tr("web-pages.connect.feishu.name") } else if group { "Group" } else if telegram { "Telegram" } else if plugin { "Discord" } else { "Comma" }))
+      if plugin {
+        o.set("plugin", obj([("pluginId", str("monoid.connect.discord")), ("label", str("Discord")), ("botName", str("Helper Bot")), ("botId", str("1099223344")), ("hasConfig", codec::Json::False), ("hasSecrets", codec::Json::True), ("secretKeys", codec::Json::Array([str("bot_token")]))]))
+        o.set("statusText", str(tr("core-logic.format.connection.connected")))
+        o.set("modeWords", fx_mode_words_group())
+        o.set("modeText", str("每个对话一个会话"))
+        o.set("modeLabel", str("每个对话一个会话"))
+        o.set("modeSentence", str("私聊它，或在频道里 @ 它开始；之后的回复都交给这个会话"))
+      }
       if kind == "comma" {
         o.set("workerBindOn", (if (fx_worker_model.v != "") { codec::Json::True } else { codec::Json::False }))
       }
@@ -3217,6 +3254,51 @@ fn fx_group_flow(step : String, mode : String) -> codec::Json {
   let form = step == "groupForm" || step == "groupDone"
   let step = if step == "groupDone" { "done" } else { step }
   obj([("step", str(step)), ("title", str(if form { "加入 Group 服务器" } else if step == "groupBind" { "绑定模型" } else { "选择平台" })), ("back", str(if form { "groupBind" } else if step == "groupBind" { "platform" } else { "close" })), ("number", codec::Json::Number(if form { 3.0 } else if step == "groupBind" { 2.0 } else { 1.0 }, Option::None)), ("total", codec::Json::Number(3.0, Option::None)), ("mobile", codec::Json::True), ("platforms", codec::Json::Array([str("slack"), str("feishu"), str("comma"), str("group")])), ("platform", str("group")), ("group", obj([("server", str(server)), ("relays", str(relays)), ("code", str(code)), ("botName", str(typed("botName", "Claude"))), ("serverError", codec::Json::Null), ("relaysError", codec::Json::Null), ("codeError", codec::Json::Null), ("ready", (if ready { codec::Json::True } else { codec::Json::False })), ("error", codec::Json::Null)])), ("mode", str("multi-session")), ("requireMention", codec::Json::True), ("threads", codec::Json::False), ("modeWords", fx_mode_words_group()), ("noProfile", codec::Json::False), ("canCreate", codec::Json::True), ("pick", fx_session_pick())])
+}
+
+///|
+/// A new Discord plugin connect (STILLFAIL_FIXTURE=settings-new-connect-plugin-platform, -creds, -creds-verified, pluginBind).
+fn fx_plugin_flow(step : String) -> codec::Json {
+  let platform = step == "platformPlugin" || step == "platformPluginSelected"
+  let selected = step == "platformPluginSelected"
+  let bind = step == "pluginBind"
+  let verified = step == "pluginCredsVerified" || bind
+  let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
+  let plugin_obj : Array[(String, codec::Json)] = [
+    ("pluginId", str("monoid.connect.discord")),
+    ("kind", str("discord")),
+    ("label", str("Discord")),
+    ("summary", str(w("通过 Discord 机器人接入频道和私聊消息", "Bridges chats to Discord channels and DMs"))),
+    ("connectId", str("discord-1")),
+    ("secretKeys", codec::Json::Array([obj([("key", str("bot_token")), ("label", str(w("Discord 机器人 Token", "Discord bot token")))])])),
+    ("canVerify", codec::Json::True),
+    ("verified", if verified { codec::Json::True } else { codec::Json::False }),
+    ("errors", codec::Json::Array([])),
+    ("creating", codec::Json::False),
+    ("error", codec::Json::Null),
+    ("connect", codec::Json::Null),
+  ]
+  if verified {
+    plugin_obj.push(("identity", obj([("botName", str("Helper Bot")), ("username", str("1099223344")), ("tenant", obj([("name", str("Example Guild"))]))])))
+  }
+  obj([
+    ("step", str(if platform { "platform" } else if bind { "pluginBind" } else { "pluginCreds" })),
+    ("title", str(if platform { w("选择平台", "Choose platform") } else if bind { w("连接设置", "Connection settings") } else { "Discord" })),
+    ("back", str(if platform { "close" } else if bind { "pluginCreds" } else { "platform" })),
+    ("number", codec::Json::Number(if platform { 1.0 } else if bind { 3.0 } else { 2.0 }, Option::None)),
+    ("total", codec::Json::Number(3.0, Option::None)),
+    ("mobile", codec::Json::True),
+    ("platforms", codec::Json::Array([str("slack"), str("feishu")])),
+    ("platform", str(if platform && !selected { "slack" } else { "plugin" })),
+    ("plugin", obj(plugin_obj)),
+    ("mode", str("multi-session")),
+    ("requireMention", codec::Json::True),
+    ("threads", codec::Json::False),
+    ("modeWords", fx_mode_words_group()),
+    ("noProfile", codec::Json::False),
+    ("canCreate", codec::Json::True),
+    ("pick", fx_session_pick()),
+  ])
 }
 
 ///|
@@ -4303,11 +4385,11 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     // Willow's logins (station_logins.mbt): codex's under way, gh's done yesterday
     // (the settings' own pages only: a chat's login cards are the chats' fixture's)
     "machineLogins" if mode.starts_with("settings") && text(Some(codec::Json::Object(params)), "station") == "ws1/st1" => {
-      let gh_login = obj([("id", str("login-0")), ("active", codec::Json::False), ("name", str("gh")), ("command", str("env GH_HOST=github.com /opt/homebrew/bin/gh auth login")), ("chat", str("s-c1")), ("chatTitle", str("整理发布清单")), ("whenText", str("昨天")), ("statusText", str("已登录")), ("doneByText", str("林 完成")), ("state", str("done"))])
-      Some(obj([("supported", codec::Json::True), ("canLogin", codec::Json::True), ("canRelay", codec::Json::True), ("logins", codec::Json::Array([obj([("id", str("login-2")), ("active", codec::Json::True), ("command", str("codex login"))]), gh_login])), ("tools", codec::Json::Array([obj([("name", str("gh")), ("summaryText", str("林 登录 · 昨天")), ("failed", codec::Json::False), ("chat", str("s-c1")), ("chatTitle", str("整理发布清单")), ("countText", str("1 次")), ("tries", codec::Json::Array([gh_login]))])]))]),)
+      let gh_login = obj([("id", str("login-0")), ("station", str("ws1/st1")), ("stationName", str("Willow")), ("active", codec::Json::False), ("name", str("gh")), ("title", str("在 Willow 上登录 gh")), ("command", str("env GH_HOST=github.com /opt/homebrew/bin/gh auth login")), ("chat", str("s-c1")), ("chatTitle", str("整理发布清单")), ("whenText", str("昨天")), ("statusText", str("已登录")), ("doneByText", str("林 完成")), ("state", str("done")), ("waiting", codec::Json::False), ("listening", codec::Json::False), ("startedAt", codec::Json::Number(1700000000000.0, Option::None)), ("expiresAt", codec::Json::Number(1700000600000.0, Option::None))])
+      Some(obj([("supported", codec::Json::True), ("loaded", codec::Json::True), ("canLogin", codec::Json::True), ("canRelay", codec::Json::True), ("logins", codec::Json::Array([obj([("id", str("login-2")), ("station", str("ws1/st1")), ("stationName", str("Willow")), ("active", codec::Json::True), ("name", str("codex")), ("title", str("在 Willow 上登录 codex")), ("command", str("codex login")), ("state", str("browser")), ("waiting", codec::Json::True), ("listening", codec::Json::False), ("statusText", str("等你在浏览器里登录")), ("whenText", str("刚刚")), ("startedAt", codec::Json::Number(1700000000000.0, Option::None)), ("expiresAt", codec::Json::Number(1700000600000.0, Option::None))]), gh_login])), ("tools", codec::Json::Array([obj([("name", str("gh")), ("summaryText", str("林 登录 · 昨天")), ("failed", codec::Json::False), ("chat", str("s-c1")), ("chatTitle", str("整理发布清单")), ("countText", str("1 次")), ("tries", codec::Json::Array([gh_login]))])]))]),)
     }
     "machineLogin" if mode.starts_with("settings") && text(Some(codec::Json::Object(params)), "id") == "login-2" =>
-    Some(obj([("id", str("login-2")), ("title", str("在 Willow 上登录 codex")), ("state", str("browser")), ("step", str("open")), ("url", str("https://auth.openai.com/log-in")), ("domain", str("auth.openai.com")), ("active", codec::Json::True), ("statusText", str("等你在浏览器里登录"))]),)
+    Some(obj([("id", str("login-2")), ("station", str("ws1/st1")), ("stationName", str("Willow")), ("name", str("codex")), ("title", str("在 Willow 上登录 codex")), ("command", str("codex login")), ("state", str("browser")), ("step", str("open")), ("url", str("https://auth.openai.com/log-in")), ("domain", str("auth.openai.com")), ("active", codec::Json::True), ("waiting", codec::Json::False), ("listening", codec::Json::False), ("statusText", str("等你在浏览器里登录")), ("whenText", str("刚刚")), ("startedAt", codec::Json::Number(1700000000000.0, Option::None)), ("expiresAt", codec::Json::Number(1700000600000.0, Option::None))]),)
     "workspace" => {
       let personal = mode == "settings-workspace-personal" || params.get("workspace") is Some(codec::Json::String("ws2"))
       if personal {
@@ -4570,7 +4652,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       } else if m.starts_with("place-remote") {
         // (远程: Willow's display, an iOS simulator, a tab an agent drives and one of its own, which its station previews)
         Some(obj([("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕")), ("width", codec::Json::Number(3024.0, Option::None)), ("height", codec::Json::Number(1964.0, Option::None)), ("line", str("3024 × 1964 · 无人在看")), ("link", str(""))]), obj([("id", str("sim:iphone")), ("kind", str("simulator")), ("title", str("iPhone 17 Pro")), ("width", codec::Json::Number(1206.0, Option::None)), ("height", codec::Json::Number(2622.0, Option::None)), ("line", str("iOS 26 · 1206 × 2622")), ("link", str(""))]), obj([("id", str("browser:T1")), ("kind", str("browser")), ("agent", codec::Json::True), ("closable", codec::Json::True), ("site", str("localhost:5173")), ("title", str("发布清单 - localhost:5173")), ("width", codec::Json::Number(1280.0, Option::None)), ("height", codec::Json::Number(800.0, Option::None)), ("line", str("浏览器标签页 · 1280 × 800")), ("link", str(""))]), obj([("id", str("browser:u_mail")), ("kind", str("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::True), ("openUrl", codec::Json::True), ("peek", codec::Json::True), ("site", str("mail.proton.me")), ("title", str("收件箱 - Proton Mail")), ("width", codec::Json::Number(1280.0, Option::None)), ("height", codec::Json::Number(800.0, Option::None)), ("line", str("mail.proton.me")), ("link", str(""))])]) |> fx_remote_listed("ws1/st1")), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]),)
-      } else if m == "chat-station-screens" || m == "chat-agent-screens" || m.starts_with("chat-remote") {
+      } else if m == "chat-station-screens" || m.starts_with("chat-remote") {
         Some(obj([("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕")), ("width", codec::Json::Number(3024.0, Option::None)), ("height", codec::Json::Number(1964.0, Option::None)), ("line", str("3024 × 1964 · 无人在看")), ("link", str(""))]), obj([("id", str("browser:T1")), ("kind", str("browser")), ("agent", codec::Json::True), ("title", str("登录 - GitHub")), ("chat", obj([("title", str("整理发布清单"))])), ("width", codec::Json::Number(1280.0, Option::None)), ("height", codec::Json::Number(800.0, Option::None)), ("line", str("浏览器标签页 · 1280×800 · 由「整理发布清单」打开")), ("link", str(""))])])), ("browser", (if m.starts_with("chat-remote") { codec::Json::True } else { codec::Json::False })), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]),)
       } else {
         Some(obj([("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕")), ("width", codec::Json::Number(3024.0, Option::None)), ("height", codec::Json::Number(1964.0, Option::None)), ("line", str("3024 × 1964 · 无人在看")), ("link", str(""))]), obj([("id", str("browser:t1")), ("kind", str("browser")), ("title", str("发布清单 - 文档")), ("width", codec::Json::Number(1280.0, Option::None)), ("height", codec::Json::Number(800.0, Option::None)), ("line", str("浏览器标签页 · 1280 × 800")), ("link", str(""))])])), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]),)
@@ -4610,6 +4692,8 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     "connectFlow" if fx_connect_step.v == "commaBind" => Some(fx_comma_flow())
     "connectFlow" if fx_connect_step.v == "platformTelegram" || fx_connect_step.v == "telegramToken" || fx_connect_step.v == "telegramPair" || fx_connect_step.v == "telegramPairExpired" =>
     Some(fx_telegram_flow(fx_connect_step.v))
+    "connectFlow" if fx_connect_step.v == "platformPlugin" || fx_connect_step.v == "platformPluginSelected" || fx_connect_step.v == "pluginCreds" || fx_connect_step.v == "pluginCredsVerified" || fx_connect_step.v == "pluginBind" =>
+    Some(fx_plugin_flow(fx_connect_step.v))
     "connectFlow" if fx_connect_step.v == "platformGroup" => Some(fx_group_flow("platform", mode))
     "connectFlow" if fx_connect_step.v == "groupBind" || fx_connect_step.v == "groupForm" || fx_connect_step.v == "groupDone" =>
     Some(fx_group_flow(fx_connect_step.v, mode))
@@ -4696,19 +4780,33 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     "connects" if fx_no_station(mode) =>
     Some(obj([("me", obj([("email", str("lin@example.com"))])), ("items", codec::Json::Array([])), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::True)]))]))
     "connects" =>
-    Some(fx_with_telegram_pairing(fx_moved(obj([("me", obj([("email", str("lin@example.com"))])), ("items", codec::Json::Array([obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", match mode {
-      "settings-connect-comma" => fx_connect_as("comma")
-      "settings-connect-feishu" => fx_connect_as("feishu")
-      "settings-connect-group" => fx_connect_as("group")
-      "settings-connect-telegram" | "settings-new-connect-telegram-pair" | "settings-new-connect-telegram-pair-expired" | "settings-new-connect-telegram-pair-paired" => fx_connect_as("telegram")
-      _ if fx_group_made.v => fx_connect_as("group")
-      _ => fx_connect("k1", "星火助手", "online", "在线", "multi-session")
-    }), // (a station that takes a Comma connect's Workers' own model lets its runtime change too)
-    ("runtimeChanges", (if (mode == "settings-connect-switch" || mode == "settings-connect-comma") { codec::Json::True } else { codec::Json::False })), ("sessions", if mode == "settings-connect-comma" || mode == "settings-connect-feishu" || mode == "settings-connect-group" || mode == "settings-connect-telegram" || mode == "settings-new-connect-telegram-pair" || mode == "settings-new-connect-telegram-pair-expired" || mode == "settings-new-connect-telegram-pair-paired" || fx_group_made.v {
-      codec::Json::Array([])
-    } else {
-      codec::Json::Array([obj([("key", str("s-c7")), ("titleText", str("Slack 里问的报销流程")), ("statusText", str("昨天")), ("tone", str("neutral")), ("time", obj([]))]), obj([("key", str("s-c2")), ("titleText", str("首页的列表改成按天分组")), ("statusText", str("8 分钟前")), ("tone", str("neutral")), ("time", obj([]))])])
-    }), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", fx_mode_changes())]), obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", fx_connect("k2", "值班机器人", "error", "连接失败", "single-session")), ("sessions", codec::Json::Array([])), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", codec::Json::Array([]))])])), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)]))]), obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", fx_connect("k9", "发布助手", "online", "在线", "multi-session")), ("sessions", codec::Json::Array([])), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", codec::Json::Array([]))]), fn(x) { text(field(Some(x), "connect"), "id") == "k2" })),)
+    Some(fx_with_telegram_pairing(fx_moved(obj([("me", obj([("email", str("lin@example.com"))])), ("items", codec::Json::Array(({
+      let items : Array[codec::Json] = [obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", match mode {
+        "settings-connect-comma" => fx_connect_as("comma")
+        "settings-connect-feishu" => fx_connect_as("feishu")
+        "settings-connect-group" => fx_connect_as("group")
+        "settings-connect-telegram" | "settings-new-connect-telegram-pair" | "settings-new-connect-telegram-pair-expired" | "settings-new-connect-telegram-pair-paired" => fx_connect_as("telegram")
+        "settings-connect-plugin" => fx_connect_as("plugin")
+        _ if fx_group_made.v => fx_connect_as("group")
+        _ => fx_connect("k1", "星火助手", "online", "在线", "multi-session")
+      }), // (a station that takes a Comma connect's Workers' own model lets its runtime change too)
+      ("runtimeChanges", (if (mode == "settings-connect-switch" || mode == "settings-connect-comma") { codec::Json::True } else { codec::Json::False })), ("sessions", if mode == "settings-connect-comma" || mode == "settings-connect-feishu" || mode == "settings-connect-group" || mode == "settings-connect-telegram" || mode == "settings-connect-plugin" || mode == "settings-new-connect-telegram-pair" || mode == "settings-new-connect-telegram-pair-expired" || mode == "settings-new-connect-telegram-pair-paired" || fx_group_made.v {
+        codec::Json::Array([])
+      } else {
+        codec::Json::Array([obj([("key", str("s-c7")), ("titleText", str("Slack 里问的报销流程")), ("statusText", str("昨天")), ("tone", str("neutral")), ("time", obj([]))]), obj([("key", str("s-c2")), ("titleText", str("首页的列表改成按天分组")), ("statusText", str("8 分钟前")), ("tone", str("neutral")), ("time", obj([]))])])
+      }), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", fx_mode_changes())]), obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", fx_connect("k2", "值班机器人", "error", "连接失败", "single-session")), ("sessions", codec::Json::Array([])), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", codec::Json::Array([]))])]
+      if mode == "settings-connects-plugin" || fx.plugin_made {
+        let discord = match fx_connect_as("plugin") {
+          codec::Json::Object(o) => {
+            o.set("id", str("k-discord"))
+            codec::Json::Object(o)
+          }
+          v => v
+        }
+        items.push(obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", discord), ("sessions", codec::Json::Array([])), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", codec::Json::Array([]))]))
+      }
+      items
+    }))), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)]))]), obj([("station", str("ws1/st1")), ("stationName", str("Willow")), ("connect", fx_connect("k9", "发布助手", "online", "在线", "multi-session")), ("sessions", codec::Json::Array([])), ("candidates", codec::Json::Array([])), ("running", codec::Json::Number(0.0, Option::None)), ("changes", codec::Json::Array([]))]), fn(x) { text(field(Some(x), "connect"), "id") == "k2" })),)
     "lock" => {
       let hint_fields : Array[(String, codec::Json)] = if mode == "home-monoid-hint" || mode == "home-monoid-hint-stable" || mode == "home-monoid-moved" {
         [("monoidHint", str("workspace"))]
@@ -4954,7 +5052,12 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
         } else {
           obj([("text", str(text(pv, "checkText"))), ("tone", str(text(pv, "checkTone")))])
         }
-        obj(({ let out : Array[(String, codec::Json)] = []; out.push(("key", str(profile_move_fixture_key("ws1/st1", Some(p))))); out.push(("group", str(text(Some(p), "group")))); out.push(("groupTitle", str(text(Some(p), "groupTitle")))); out.push(("station", str("ws1/st1"))); out.push(// (as the list is sent it: client/core-ts schema.ts WorkspaceProfile, ListedProfile)
+        let key = if fx_profile_tiers.v && text(field(pv, "share"), "origin") == "pool" {
+          "pool:" + text(field(pv, "share"), "id")
+        } else {
+          profile_move_fixture_key("ws1/st1", Some(p))
+        }
+        obj(({ let out : Array[(String, codec::Json)] = []; out.push(("key", str(key))); out.push(("group", str(text(Some(p), "group")))); out.push(("groupTitle", str(text(Some(p), "groupTitle")))); out.push(("station", str("ws1/st1"))); out.push(// (as the list is sent it: client/core-ts schema.ts WorkspaceProfile, ListedProfile)
           ("profile", listed_profile_said(p))); out.push(("title", str(if text(Some(p), "email") == "" { text(Some(p), "name") } else { text(Some(p), "email") }))); out.push(("usable", (if (if has(pv, "usable") { flag(pv, "usable") } else { true }) { codec::Json::True } else { codec::Json::False }))); out.push(("state", state)); out.push(("look", (if look { codec::Json::True } else { codec::Json::False }))); out.push(("where", str(if fx.trouble == "quota-login" && text(pv, "id") == "cx" { "Willow" } else { "Willow 可用" }))); out.push(// (what the list's 多选 reads of it, as views/profiles.ts says it: Willow's own, up, sharing)
           ("shared", (if (field(pv, "share") is Some(codec::Json::Object(_))) { codec::Json::True } else { codec::Json::False }))); out.push(("shareAuto", (if flag(field(pv, "share"), "allowAuto") && !(field(field(pv, "share"), "selector") is Some(codec::Json::Object(_))) { codec::Json::True } else { codec::Json::False }))); match field(field(pv, "share"), "selector") { Some(codec::Json::Object(m)) => out.push(("shareSelector", codec::Json::Object(m))); _ => () }; out.push(("canBatchShare", (if (fx_batch_why(pv) == "") { codec::Json::True } else { codec::Json::False }))); out.push(("batchShareAllowAuto", codec::Json::True)); out.push(("batchShareSelector", codec::Json::True)); let src : Array[(String, codec::Json)] = if fx_batch_why(pv) == "" { [] } else { [("batchShareWhy", str(fx_batch_why(pv)))] }; for item in src { out.push(item) }; out.push(("stations", codec::Json::Array([obj([("id", str("st1")), ("name", str("Willow")), ("online", codec::Json::True), ("acceptAutoChats", (if fx.accept_auto_chats { codec::Json::True } else { codec::Json::False })), ("labels", if fx.accept_auto_chats { fx_whitelist_labels() } else { obj([]) })]), obj([("id", str("st2")), ("name", str("Maple")), ("online", (if fx.mba_online { codec::Json::True } else { codec::Json::False })), ("acceptAutoChats", codec::Json::True), ("labels", fx_whitelist_labels())])]))); out.push(("members", if fx.profile_hosts && text(pv, "id") == "cc" {
           codec::Json::Array(collections::arr_map(collections::arr_filter(fx_profile_hosts(), fn(m) { !fx.profile_pending || text(Some(m), "stationId") != "st2" }), fn(m) { fields_dropped(m, ["stationName", "profileName", "checkText", "usedBy"]) }))
@@ -6020,6 +6123,8 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         ("back", "feishuScan") => "feishuWay"
         ("back", "groupForm") => "groupBind"
         ("back", "groupBind") => "platformGroup"
+        ("back", "pluginBind") => "pluginCredsVerified"
+        ("back", "pluginCreds") | ("back", "pluginCredsVerified") => "platformPlugin"
         ("back", _) => "close"
         (step, _) => step
       }
@@ -6030,6 +6135,26 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         fx_changed()
         Some(Ok(obj([])))
       }
+    }
+    "connect.flow.edit" if fx_connect_step.v == "platformPlugin" && text(field(p, "input"), "platform") == "plugin" => {
+      fx_connect_step.v = "platformPluginSelected"
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    "connect.flow.edit" if fx_connect_step.v == "platformPluginSelected" && text(field(p, "input"), "platform") != "" && text(field(p, "input"), "platform") != "plugin" => {
+      fx_connect_step.v = "platformPlugin"
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    "connect.flow.verify" if fx_connect_step.v == "pluginCreds" => {
+      fx_connect_step.v = "pluginCredsVerified"
+      fx_changed()
+      Some(Ok(obj([("ok", codec::Json::True)])))
+    }
+    "connect.flow.create" if fx_connect_step.v == "pluginBind" => {
+      fx.plugin_made = true
+      fx_changed()
+      Some(Ok(obj([("id", str("k-discord"))])))
     }
     // the drafts' forms (a new profile's, a new connect's), opened and edited
     // an Anthropic plan's sign-in for a new profile, begun (settings-new-profile-login…)
@@ -6252,6 +6377,25 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       fx_changed()
       Some(Ok(obj([])))
     }
+    "connect.pluginVerify" =>
+    Some(Ok(obj([
+      ("ok", codec::Json::True),
+      ("botId", str("1099223344")),
+      ("botName", str("Helper Bot")),
+      ("team", str("Example Guild")),
+      ("fingerprint", str("fp-discord-demo")),
+      ("detail", str("")),
+      ("code", str("")),
+    ])))
+    "connect.put" if has(field(p, "input"), "plugin") => {
+      fx_changed()
+      Some(Ok(obj([("id", str(text(p, "id")))])))
+    }
+    "connect.flow.open" if text(field(p, "input"), "platform") == "plugin" => {
+      fx_connect_step.v = "pluginCreds"
+      fx_changed()
+      Some(Ok(obj([])))
+    }
     "profile.flow.open" | "profile.flow.edit" | "profile.flow.drop" | "connect.flow.open" | "connect.flow.edit" | "connect.flow.drop" =>
     Some(Ok(obj([])))
     // people added: each as one who has not signed in yet
@@ -6453,7 +6597,7 @@ fn fixture_sheet(core : Core, here : Here) -> Unit {
       let s = Some(fx_station("ws1/st1"))
       open_mark_pick(core, text(s, "name"), text(s, "emoji"), text(s, "icon"), "", fn(_, _, _) { })
     }
-    "add-people" => open_add_people(core, here, workspace_view(core, here).value)
+    "add-people" => open_add_people(core, here, workspace_typed_of(core, here))
     "workspace-mark" => open_mark_pick(core, "星火工作室", "", "glyph:rocket:orange", "", fn(_, _, _) { })
     "add" | "add-ways" | "add-existing" | "add-command" => {
       let made = if what == "add-command" {
@@ -6656,7 +6800,7 @@ fn fx_resources() -> codec::Json {
   let chat = fx_use(25.9, 59.0e6, 0.0, 2.9e6, ("25.9%", "59 MB", "0 B/s", "2.9 MB/s"))
   let notes = fx_use(14.1, 980.0e6, 0.0, 13.0e3, ("14.1%", "980 MB", "0 B/s", "13 KB/s"))
   let station = fx_use(2.8, 363.0e6, 56.0e3, 0.0, ("2.8%", "363 MB", "56 KB/s", "0 B/s"))
-  obj([("wait", obj([("reading", codec::Json::False), ("text", str("")), ("failing", codec::Json::Array([]))])), ("empty", codec::Json::False), ("net", codec::Json::True), ("disk", codec::Json::True), ("everyMs", codec::Json::Number(5000.0, Option::None)), ("tiles", codec::Json::Array([tile("cpu", "CPU", "20.5%", "占 10 核的 2%", [12.0, 18.0, 15.0, 22.0, 20.5]), tile("memory", "内存", "508 MB", "占 32 GB 的 2%", [480.0, 495.0, 500.0, 504.0, 508.0]), tile("disk", "磁盘", "↓ 2.9 MB/s", "↑ 13 KB/s", [9.0, 1.0, 1.2, 0.9, 2.9]), tile("net", "网络", "↓ 1.6 KB/s", "↑ 410 B/s", [0.8, 2.4, 1.1, 1.9, 1.6])])), ("kinds", codec::Json::Array([obj([("key", str("chat")), ("label", str("对话"))]), obj([("key", str("station")), ("label", str("Station"))])])), ("groups", codec::Json::Array([obj([("key", str("chat:c1")), ("kind", str("chat")), ("title", str("修一下登录")), ("kindText", str("对话")), ("chat", obj([("station", str("ws1/st1")), ("session", str("s1"))])), ("station", str("ws1/st1")), ("session", str("s1")), ("use", chat), ("processes", codec::Json::Array([process("p1", 4211.0, "claude", false, fx_use(12.0, 41.0e6, 0.0, 1.9e6, ("12.0%", "41 MB", "0 B/s", "1.9 MB/s"))), process("p2", 4290.0, "node", true, fx_use(13.9, 18.0e6, 0.0, 1.0e6, ("13.9%", "18 MB", "0 B/s", "1.0 MB/s")))]))]), obj([("key", str("chat:c2")), ("kind", str("chat")), ("title", str("把发版日志按平台分开写清楚，再给每一条补上改前改后的截图")), ("kindText", str("对话")), ("chat", obj([("station", str("ws1/st1")), ("session", str("s2"))])), ("station", str("ws1/st1")), ("session", str("s2")), ("use", notes), ("processes", codec::Json::Array([process("p4", 5120.0, "claude", false, notes)]))]), obj([("key", str("station")), ("kind", str("station")), ("title", str("Station")), ("kindText", str("")), ("station", str("ws1/st1")), ("use", station), ("processes", codec::Json::Array([process("p3", 812.0, "stillfail", false, station)]))])])), ("stations", codec::Json::Array([obj([("station", str("ws1/st1")), ("net", codec::Json::True), ("use", fx_use(20.5, 508.0e6, 1.6e3, 2.9e6, ("20.5%", "508 MB", "1.6 KB/s", "2.9 MB/s")))])])), ("notes", codec::Json::Array([])), ("basis", str("按 Activity Monitor 的口径：CPU 100% 是一个核"))])
+  obj([("wait", obj([("reading", codec::Json::False), ("text", str("")), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])), ("empty", codec::Json::False), ("net", codec::Json::True), ("disk", codec::Json::True), ("everyMs", codec::Json::Number(5000.0, Option::None)), ("tiles", codec::Json::Array([tile("cpu", "CPU", "20.5%", "占 10 核的 2%", [12.0, 18.0, 15.0, 22.0, 20.5]), tile("memory", "内存", "508 MB", "占 32 GB 的 2%", [480.0, 495.0, 500.0, 504.0, 508.0]), tile("disk", "磁盘", "↓ 2.9 MB/s", "↑ 13 KB/s", [9.0, 1.0, 1.2, 0.9, 2.9]), tile("net", "网络", "↓ 1.6 KB/s", "↑ 410 B/s", [0.8, 2.4, 1.1, 1.9, 1.6])])), ("kinds", codec::Json::Array([obj([("key", str("chat")), ("label", str("对话"))]), obj([("key", str("station")), ("label", str("Station"))])])), ("groups", codec::Json::Array([obj([("key", str("chat:c1")), ("kind", str("chat")), ("title", str("修一下登录")), ("kindText", str("对话")), ("chat", obj([("station", str("ws1/st1")), ("session", str("s1"))])), ("station", str("ws1/st1")), ("session", str("s1")), ("use", chat), ("processes", codec::Json::Array([process("p1", 4211.0, "claude", false, fx_use(12.0, 41.0e6, 0.0, 1.9e6, ("12.0%", "41 MB", "0 B/s", "1.9 MB/s"))), process("p2", 4290.0, "node", true, fx_use(13.9, 18.0e6, 0.0, 1.0e6, ("13.9%", "18 MB", "0 B/s", "1.0 MB/s")))]))]), obj([("key", str("chat:c2")), ("kind", str("chat")), ("title", str("把发版日志按平台分开写清楚，再给每一条补上改前改后的截图")), ("kindText", str("对话")), ("chat", obj([("station", str("ws1/st1")), ("session", str("s2"))])), ("station", str("ws1/st1")), ("session", str("s2")), ("use", notes), ("processes", codec::Json::Array([process("p4", 5120.0, "claude", false, notes)]))]), obj([("key", str("station")), ("kind", str("station")), ("title", str("Station")), ("kindText", str("")), ("station", str("ws1/st1")), ("use", station), ("processes", codec::Json::Array([process("p3", 812.0, "stillfail", false, station)]))])])), ("stations", codec::Json::Array([obj([("station", str("ws1/st1")), ("net", codec::Json::True), ("use", fx_use(20.5, 508.0e6, 1.6e3, 2.9e6, ("20.5%", "508 MB", "1.6 KB/s", "2.9 MB/s")))])])), ("notes", codec::Json::Array([])), ("basis", str("按 Activity Monitor 的口径：CPU 100% 是一个核"))])
 }
 
 ///|

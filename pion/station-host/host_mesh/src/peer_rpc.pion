@@ -214,6 +214,8 @@ pub struct PeerRequest {
   // Set to 1 by the plane when this request times out or the station stops while queued, so a stalled consumer
   // skips stale work on recovery instead of executing an already-timed-out request.
   cancelled : AtomicInt
+  // Monotonic timestamp (ms) when the plane received this request (0 when constructed locally/in tests).
+  pub received_ms : Int64
 }
 
 pub fn PeerRequest::with_request(self : PeerRequest, request : String) -> PeerRequest {
@@ -230,12 +232,16 @@ pub fn PeerRequest::is_cancelled(self : PeerRequest) -> Bool {
   self.cancelled.load() != 0
 }
 
+pub fn PeerRequest::cancel_flag(self : PeerRequest) -> AtomicInt {
+  self.cancelled
+}
+
 pub fn PeerRequest::cancel(self : PeerRequest) -> Unit {
   self.cancelled.store(1)
 }
 
 pub fn PeerRequest::local(workspace : String, peer : String, request : String, inbox : PlaneInbox, spool : Option[Spooled] = None) -> PeerRequest {
-  PeerRequest::{ workspace: workspace, peer: peer, request: request, raw: None, spool: spool, allow_rig: false, bootstrap_peer: false, outside: false, inbound_controller: false, hub_inbox_scope: None, hub_inbox_required: false, token: 0L, inbox: inbox, cancelled: AtomicInt::new(0) }
+  PeerRequest::{ workspace: workspace, peer: peer, request: request, raw: None, spool: spool, allow_rig: false, bootstrap_peer: false, outside: false, inbound_controller: false, hub_inbox_scope: None, hub_inbox_required: false, token: 0L, inbox: inbox, cancelled: AtomicInt::new(0) , received_ms: 0L}
 }
 
 // Removes any spooled file owned by an expired or dropped request.
@@ -751,21 +757,34 @@ fn Plane::mesh_bind_eligible(self : Plane) -> Bool {
 }
 
 fn Plane::mesh_tick_bind(self : Plane, env : BindEnv, now : Int64, secs : Int64) -> Unit {
+  self.mesh_tick_bind_timed(env, now, secs, default_monotonic_ms, SlowItemStat::new())
+}
+
+fn Plane::mesh_tick_bind_timed(self : Plane, env : BindEnv, now : Int64, secs : Int64, clock_ms : () -> Int64, stat : SlowItemStat) -> Unit {
   if self.inbox.stopping.load() != 0 { return }
   let net=self.net
   if net.endpoint<0L && net.binding==0L && now>=net.retry {
     net.retry=now+30000L
     if self.mesh_bind_eligible() {
       if env.dscp_refused!="" { self.bind_failed(env.dscp_refused,now) } else {
-        match self.members.builds.ensure_loaded_checked(self.client.store,secs) {
+        let t_builds=clock_ms()
+        let shared_db=self.hub.inbox_store.borrowed_db_for(db_path_of(self.client.store))
+        let builds_res=self.members.builds.ensure_loaded_checked(self.client.store,secs,shared_db=shared_db)
+        stat.record("builds",clock_ms()-t_builds)
+        match builds_res {
           Err(why) => self.bind_failed(why,now)
           Ok(_) => {
+            let t_relays=clock_ms()
             self.bind_anew(secs)
-            let call=station_bind(self.client.key.seed,self.ways_sync.bound,env,self.congestion(),self.ways_sync.relay.binding,backup_slow=self.backup_slow_timing(),dht=self.effective_dht(env.dht))
+            stat.record("bind_relays",clock_ms()-t_relays)
+            let t_issue=clock_ms()
+            let cfg=self.read_config_text()
+            let call=station_bind(self.client.key.seed,self.ways_sync.bound,env,congestion_of(cfg),self.ways_sync.relay.binding,backup_slow=self.backup_slow_timing_of_cfg(cfg),dht=effective_dht(cfg,env.dht))
             let diag_asked=self.hub.now_ms(now)
             net.binding=self.issue(call)
             net.bind_asked=now
             net.bind_diag_asked=diag_asked
+            stat.record("bind_issue",clock_ms()-t_issue)
           }
         }
       }
@@ -782,20 +801,32 @@ fn Plane::mesh_tick_bind(self : Plane, env : BindEnv, now : Int64, secs : Int64)
   }
 }
 
-fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
+fn Plane::mesh_tick_timed(self : Plane,w : World,now : Int64,clock_ms : () -> Int64) -> SlowItemStat {
+  let stat = SlowItemStat::new()
+  let secs = clock_now_ms(w)/1000L
   let env=BindEnv::of(env_get(w,"STILLFAIL_NO_DISCOVERY"),env_get(w,"STILLFAIL_NO_DHT"),env_get(w,"STILLFAIL_MESH_BIND_ADDR"),env_get(w,"STILLFAIL_MESH_DSCP"),no_backup_slow=env_get(w,"STILLFAIL_NO_BACKUP_SLOW_TIMING"))
-  self.mesh_tick_bind(env,now,clock_now_ms(w)/1000L)
+  self.mesh_tick_bind_timed(env,now,secs,clock_ms,stat)
+  let t_r0=clock_ms()
   self.relay_sample_tick(now, Some(w))
-  self.relay_watch_tick(now, clock_now_ms(w)/1000L, Some(w))
-  self.active_tick(now, secs=clock_now_ms(w)/1000L)
-  self.pool_tick(now)
+  self.relay_watch_tick(now, secs, Some(w))
+  let t_r1=clock_ms()
+  self.active_tick(now, secs=secs)
+  self.pool_tick(now, secs=secs)
   self.forwards_tick(now)
-  self.peer_relays_tick(now, secs=clock_now_ms(w)/1000L)
-  self.members_tick(now,clock_now_ms(w)/1000L)
+  let t_r2=clock_ms()
+  self.peer_relays_tick(now, secs=secs)
+  let t_r3=clock_ms()
+  stat.record("relay_ticks",(t_r1-t_r0)+(t_r3-t_r2))
+  self.members_tick(now,secs)
+  let t_mem=clock_ms()
+  stat.record("members_tick",t_mem-t_r3)
   self.front_tick(now)
   self.waiting_tick(now)
-  self.slot_waits_tick(now,clock_now_ms(w)/1000L)
-  self.rig_held_tick(now,clock_now_ms(w)/1000L)
+  self.slot_waits_tick(now,secs)
+  self.rig_held_tick(now,secs)
+  let t_end=clock_ms()
+  stat.record("other",(t_r2-t_r1)+(t_end-t_mem))
+  stat
 }
 
 fn Plane::waiting_tick(self : Plane, now : Int64) -> Unit {
@@ -905,11 +936,15 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
     if outside.is_some() { return Err(("peer is not a station of this workspace",false)) }
     return self.pool_ask_closing(q,now)
   }
-  let mut ips = collect_peer_ips(store, wanted, id, secs)
-  if ips.length()==0 { match self.net.rig_ips.get(id) { Some(xs) => ips = filter_peer_ips(xs); None => () } }
-  let addr=self.dial_addr(ws,id,secs)
+  let mut ips : Array[String] = []
+  let mut relays : Array[String] = []
+  if self.pool_needs_dial(q) {
+    ips = collect_peer_ips(store, wanted, id, secs)
+    if ips.length()==0 { match self.net.rig_ips.get(id) { Some(xs) => ips = filter_peer_ips(xs); None => () } }
+    relays = self.dial_addr(ws,id,secs).relays
+  }
   let _ = peer
-  self.pool_ask(q,addr.relays,ips,now,secs)
+  self.pool_ask(q,relays,ips,now,secs)
   Ok(())
 }
 
@@ -979,11 +1014,21 @@ fn rosters_workspaces_json(memberships : Array[station_cloud::Membership], stati
   let out : Array[base_codec::Json] = []
   for m in memberships {
     let ids : Array[base_codec::Json] = []
+    let peers : Array[base_codec::Json] = []
     for peer in m.peers {
       let id = station_common::json_str_field(peer, "id").unwrap_or("")
-      if id != "" && id != station { ids.push(base_codec::json_str(id)) }
+      if id != "" {
+        let name = station_common::json_str_field(peer, "name").unwrap_or("")
+        peers.push(base_codec::json_obj([("id", base_codec::json_str(id)), ("name", base_codec::json_str(name))]))
+        if id != station { ids.push(base_codec::json_str(id)) }
+      }
     }
-    out.push(base_codec::json_obj([("workspace", base_codec::json_str(m.workspace)), ("stations", base_codec::json_arr(ids))]))
+    out.push(base_codec::json_obj([
+      ("workspace", base_codec::json_str(m.workspace)),
+      ("workspace_name", base_codec::json_str(m.workspace_name)),
+      ("stations", base_codec::json_arr(ids)),
+      ("peers", base_codec::json_arr(peers)),
+    ]))
   }
   out
 }
@@ -992,10 +1037,20 @@ fn Plane::rosters(self : Plane,secs : Int64) -> base_codec::Json {
   let store=self.client.store
   let (station,station_name,home_name,removed,rig)=match store.state { Some(st) => (st.station,st.name,st.workspace_name,st.removed_at.is_some(),st.access == "oneway" || st.rig.is_some()); None => ("","","",false,false) }
   let secs_f = secs.to_double()
-  let workspaces = rosters_workspaces_json(store.full_memberships(secs_f), station)
+  let all_ms = store.memberships(secs_f)
+  let full_ms : Array[station_cloud::Membership] = if store.org_mode() == "compute" {
+    []
+  } else {
+    let out : Array[station_cloud::Membership] = []
+    for m in all_ms {
+      if !m.is_restricted() { out.push(m) }
+    }
+    out
+  }
+  let workspaces = rosters_workspaces_json(full_ms, station)
   // Include joined rig and org-oneway workspaces for remote task roster revocation (Node `followRoster` uses `cloud.memberships()`),
   // while keeping `workspaces` scoped to `full_memberships` for copies/move/connects.
-  let all_workspaces = rosters_workspaces_json(store.memberships(secs_f), station)
+  let all_workspaces = rosters_workspaces_json(all_ms, station)
   // Separate revocation-only field: org one-way inbound controller station IDs admitted for B's home workspace.
   // Never mixed into `workspaces` or `all_workspaces` or any non-revocation roster consumer.
   let inbound_controllers : Array[base_codec::Json] = []

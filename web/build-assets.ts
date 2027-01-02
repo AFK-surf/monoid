@@ -6,6 +6,14 @@ import { brotliDecompressSync } from "node:zlib";
 export const ORIGINALS = ["stillfail_web.wasm", "core.wasm"];
 export const SPLIT_PARTS = ["stillfail_web.hot.wasm", "stillfail_web.cold.wasm", "core.hot.wasm", "core.cold.wasm"];
 const WASM_ASSETS = new Set([...ORIGINALS, ...SPLIT_PARTS]);
+const HOT_BROTLI_LIMIT = 4_900_000;
+export const WEB_BUDGET_WARN_HEADROOM = 100_000;
+
+export type WebBudgetReport = { lines: string[]; warnings: string[] };
+
+export function webWasmLimit(name: string): number {
+  return name === "stillfail_web.hot.wasm" ? 11_700_000 : name === "core.hot.wasm" ? 8_000_000 : 24 * 1024 * 1024;
+}
 
 // Only the still.fail static job passes the mode it used to prepare the app. Other builds keep both originals.
 export function betaSplit(mode = process.env.STILLFAIL_WEB_SPLIT_BETA): boolean {
@@ -67,22 +75,57 @@ export function buildJson(build: string, revision: string | null, app?: Pick<App
   return `${JSON.stringify({ version: build, build: Number(build.split(".")[2]), revision, ...appVersion, ...wasmHashes, ...split })}\n`;
 }
 
+/** Format exact raw and optional hot Brotli byte measurements and low-headroom warnings. */
+export function formatWebBudget(raw: Record<string, number>, hotBrotli?: number): WebBudgetReport {
+  const lines: string[] = [];
+  const warnings: string[] = [];
+  for (const name of [...ORIGINALS, ...SPLIT_PARTS]) {
+    const limit = webWasmLimit(name);
+    const size = raw[name];
+    if (typeof size === "number" && Number.isFinite(size) && size > 0) {
+      const headroom = limit - size;
+      lines.push(`wasm budget: ${name} ${size} / ${limit} bytes (headroom ${headroom >= 0 ? "+" : ""}${headroom})`);
+      if (name.endsWith(".hot.wasm") && headroom >= 0 && headroom < WEB_BUDGET_WARN_HEADROOM) {
+        warnings.push(`${name} headroom is ${headroom} bytes (under ${WEB_BUDGET_WARN_HEADROOM} bytes of ${limit})`);
+      }
+    } else {
+      lines.push(`wasm budget: ${name} ${String(size)} / ${limit} bytes (invalid)`);
+    }
+  }
+  if (hotBrotli !== undefined) {
+    if (typeof hotBrotli === "number" && Number.isFinite(hotBrotli) && hotBrotli >= 0) {
+      const headroom = HOT_BROTLI_LIMIT - hotBrotli;
+      lines.push(`wasm budget: hot.br11 ${hotBrotli} / ${HOT_BROTLI_LIMIT} bytes (headroom ${headroom >= 0 ? "+" : ""}${headroom})`);
+      if (headroom >= 0 && headroom < WEB_BUDGET_WARN_HEADROOM) {
+        warnings.push(`hot.br11 headroom is ${headroom} bytes (under ${WEB_BUDGET_WARN_HEADROOM} bytes of ${HOT_BROTLI_LIMIT})`);
+      }
+    } else {
+      lines.push(`wasm budget: hot.br11 ${String(hotBrotli)} / ${HOT_BROTLI_LIMIT} bytes (invalid)`);
+    }
+  }
+  return { lines, warnings };
+}
+
 /** The download budgets use decimal MB. Each file also needs 1 MiB of headroom on Pages. */
-export function checkWebBudget(raw: Record<string, number>, hotBrotli: number): void {
+export function checkWebRawBudget(raw: Record<string, number>): void {
   for (const name of WASM_ASSETS) {
-    const limit = name === "stillfail_web.hot.wasm" ? 11_700_000 : name === "core.hot.wasm" ? 8_000_000 : 24 * 1024 * 1024;
+    const limit = webWasmLimit(name);
     const size = raw[name];
     if (typeof size !== "number" || !Number.isFinite(size) || size <= 0 || size > limit) {
       throw new Error(`${name} is ${size} bytes (limit ${limit})`);
     }
   }
-  if (typeof hotBrotli !== "number" || !Number.isFinite(hotBrotli) || hotBrotli < 0 || hotBrotli > 4_900_000) {
-    throw new Error(`Hot Wasm Brotli copies total ${hotBrotli} bytes (limit 4900000)`);
+}
+
+export function checkWebBudget(raw: Record<string, number>, hotBrotli: number): void {
+  checkWebRawBudget(raw);
+  if (typeof hotBrotli !== "number" || !Number.isFinite(hotBrotli) || hotBrotli < 0 || hotBrotli > HOT_BROTLI_LIMIT) {
+    throw new Error(`Hot Wasm Brotli copies total ${hotBrotli} bytes (limit ${HOT_BROTLI_LIMIT})`);
   }
 }
 
 /** Check the files that the Worker will serve against the manifest Vite wrote before compression. */
-export function checkWebWasm(dir: string, beta: boolean | undefined, revision?: string): void {
+export function checkWebWasm(dir: string, beta: boolean | undefined, revision?: string, onBudget?: (report: WebBudgetReport) => void): void {
   const mbui = join(dir, "mbui");
   const app = appPackage(mbui);
   const build = JSON.parse(readFileSync(join(dir, "build.json"), "utf8"));
@@ -108,5 +151,8 @@ export function checkWebWasm(dir: string, beta: boolean | undefined, revision?: 
     const bytes = brotliDecompressSync(packed, { maxOutputLength: app.wasmSizes[name] });
     if (createHash("sha256").update(bytes).digest("hex") !== hash) throw new Error(`Mismatched ${name}.br`);
   }
-  if (beta) checkWebBudget(app.wasmSizes, hotBrotli);
+  if (beta) {
+    onBudget?.(formatWebBudget(app.wasmSizes, hotBrotli));
+    checkWebBudget(app.wasmSizes, hotBrotli);
+  }
 }

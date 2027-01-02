@@ -87,6 +87,7 @@ fn vault_ask_post(theirs? : Bool) -> sfbase::Message {
   let card : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("type", codec::Json::String("options")), ("vault", codec::Json::String("r1"))])
   if theirs {
     card.set("assignee", codec::Json::String("chen@example.com"))
+    card.set("assigneeOther", codec::Json::True)
     card.set("assigneeText", codec::Json::String("等 陈 决定"))
   }
   card_said_then(sffixture::msg(9, "agent", sffixture::by_agent("Anthropic", "claude", "s-c1"), "要用 GitHub token 重跑失败的任务", "", ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(card))]; collections::ordered_map_from_array(pairs) })))
@@ -287,6 +288,7 @@ fn vault_card_post(ask : collections::OrderedMap[String, codec::Json], theirs? :
   let card : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("type", codec::Json::String("options")), ("vault", codec::Json::String("r1")), ("vaultAsk", codec::Json::Object(ask))])
   if theirs {
     card.set("assignee", codec::Json::String("chen@example.com"))
+    card.set("assigneeOther", codec::Json::True)
     card.set("assigneeText", codec::Json::String("等 陈 决定"))
   }
   card_said_then(sffixture::msg(9, "agent", sffixture::by_agent("Anthropic", "claude", "s-c1"), "要用 GitHub token 重跑失败的任务", "", ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(card))]; collections::ordered_map_from_array(pairs) })))

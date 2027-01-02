@@ -178,10 +178,12 @@ fn handoff_connect_finish_hop_done(
   owner : TurnOwner,
   data : String,
   session_key : String,
+  came : base_codec::Json,
   record : Option[base_codec::Json],
   at : Option[Int],
   done_e : Map[String, Int64],
   done_l : Map[String, Int64],
+  now_ms : Int64,
   cids~ : Array[String] = [],
 ) -> Result[base_codec::Json, String] {
   let done_rec = handoff_connect_update_record_maps(record, at, done_e, done_l)
@@ -189,7 +191,7 @@ fn handoff_connect_finish_hop_done(
     Some(r) => handoff_connect_merge_cids_and_reply(db, owner, data, session_key, r, cids, force_write=true)?
     None => handoff_connect_preserved_active_reply(db, session_key)
   }
-  handoff_settle_prepared(owner, session_key)
+  handoff_begun(None, db, owner, session_key, came, now_ms)
   Ok(reply)
 }
 

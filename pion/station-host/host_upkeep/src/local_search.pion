@@ -374,6 +374,7 @@ fn try_enqueue_search_index(
   jobs_sidecar_pending~ : Bool = false,
   history_sidecar_pending~ : Bool = false,
   now_ms~ : Int64 = 0L,
+  env_get~ : (String) -> Option[String] = station_sys::env_get,
 ) -> Bool {
   if !scope_pending && !list_pending && !sidecar_pending && !jobs_sidecar_pending && !history_sidecar_pending { return false }
   let mut found : Option[SearchIndexTo] = None
@@ -409,7 +410,7 @@ fn try_enqueue_search_index(
           send_jobs_sidecar = false
         }
       }
-      let mut send_hist_sidecar = history_sidecar_pending
+      let mut send_hist_sidecar = history_sidecar_pending && history_sidecar_env_enabled(env_get=env_get)
       if send_hist_sidecar && now_ms > 0L {
         let mut allow = false
         HISTORY_SIDECAR_WAKE_MS.with_lock(fn(m) {
@@ -469,7 +470,7 @@ fn wake_history_sidecar_urgent(db : sql_db::Db) -> Bool {
 /// reconciliation and wakes the search index builder (bypasses the 1s search wake throttle and
 /// guarantees a builder wake even if `asks` is full; no-op if `path` or `runtime` is empty).
 pub fn notify_history_sidecar_archived(db : sql_db::Db, path : String, runtime : String) -> Unit {
-  if path == "" || runtime == "" { return }
+  if path == "" || runtime == "" || !history_sidecar_env_enabled() { return }
   builders_search::enqueue_history_sidecar_path(path, runtime=runtime)
   let _ = wake_history_sidecar_urgent(db)
 }
@@ -655,7 +656,7 @@ fn db_search_kinds_info(ask : upkeep_routes_wire::SearchQuery) -> (Array[String]
   (out, has_file)
 }
 
-fn db_search_scope(typist : String, viewer : UpkeepViewer, archived : Option[Bool], db_kinds : Array[String], has_file : Bool) -> String {
+fn db_search_scope(typist : String, viewer : UpkeepViewer, archived : Option[Bool], db_kinds : Array[String], has_file : Bool, subchats~ : Option[Bool] = None) -> String {
   let kinds_json : Array[base_codec::Json] = []
   for k in db_kinds { kinds_json.push(base_codec::json_str(k)) }
   base_codec::json_stringify(base_codec::json_arr([
@@ -665,6 +666,7 @@ fn db_search_scope(typist : String, viewer : UpkeepViewer, archived : Option[Boo
     match archived { Some(b) => base_codec::json_bool(b); None => base_codec::json_null() },
     base_codec::json_arr(kinds_json),
     base_codec::json_bool(has_file),
+    match subchats { Some(b) => base_codec::json_bool(b); None => base_codec::json_null() },
   ]))
 }
 
@@ -708,6 +710,8 @@ pub fn run_local_search_with(
   let cpu0 = sql_db::thread_cpu_ns()
   let raw_json = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
   let archived : Option[Bool] = match base_codec::json_get(raw_json, "archived") { Some(Bool(b)) => Some(b); _ => None }
+  let subchats : Option[Bool] = match base_codec::json_get(raw_json, "subchats") { Some(Bool(b)) => Some(b); _ => None }
+  let exclude_subchats = subchats == Some(false)
   let offset = match base_codec::json_get(raw_json, "offset") { Some(Num(d, _)) if d > 0.0 => d.to_int(); _ => 0 }
   let req_typist = match station_common::json_str_field(raw_json, "typist") {
     Some(s) if s != "" => Some(s)
@@ -785,7 +789,7 @@ pub fn run_local_search_with(
   let (db_kinds, has_file) = db_search_kinds_info(ask)
   let typing : Option[(Int, host_runtime::CancelToken)] = match req_typist {
     Some(tp) if db_kinds.length() > 0 && !req_again && offset == 0 && words.length() > 0 => {
-      Some(typing_state.begin_typing(db_search_scope(tp, viewer, archived, db_kinds, has_file), words.join(" "), seq=typing_seq))
+      Some(typing_state.begin_typing(db_search_scope(tp, viewer, archived, db_kinds, has_file, subchats~), words.join(" "), seq=typing_seq))
     }
     _ => None
   }
@@ -841,7 +845,7 @@ pub fn run_local_search_with(
     _ => false
   }
   let can_cache = base_cacheable && fid_ok && ext_matches_fid
-  let cache_key = if can_cache { search_again_key(req_typist_str, viewer, ask.query, archived, limit, offset, origin, id) } else { "" }
+  let cache_key = if can_cache { search_again_key(req_typist_str, viewer, ask.query, archived, exclude_subchats, limit, offset, origin, id) } else { "" }
   let conn0 = if can_cache { db.conn_token() } else { 0L }
   let dv0 = if can_cache && ext0.is_none() { search_db_data_version(db) } else { None }
   let tc0 = if can_cache && ext0.is_none() { db.total_changes() } else { 0L }
@@ -919,6 +923,8 @@ pub fn run_local_search_with(
     acq_sidecar_status = sidecar_fallback_status.unwrap_or("ok")
   }
   let mut active_jobs_sidecar : Option[sql_db::Db] = None
+  let mut acq_jobs_sidecar_dv : Option[Int64] = None
+  let mut acq_jobs_sidecar_crc = ""
   let mut acq_jobs_sidecar_status = "disabled"
   let mut acq_jobs_sidecar_needs_build = false
   if remaining_kinds.contains("job") && words.length() > 0 && file_backed && fid_ok {
@@ -930,6 +936,8 @@ pub fn run_local_search_with(
       None => match read_conn {
         Some(rc) => {
           active_jobs_sidecar = rc.acquire_jobs_sidecar(data)
+          acq_jobs_sidecar_dv = rc.jobs_sidecar_expected_dv()
+          acq_jobs_sidecar_crc = rc.jobs_sidecar_seal_crc()
           acq_jobs_sidecar_status = rc.jobs_sidecar_status()
           acq_jobs_sidecar_needs_build = rc.jobs_sidecar_needs_build()
         }
@@ -994,9 +1002,12 @@ pub fn run_local_search_with(
     archived=archived,
     offset=offset,
     until_ms=Some(deadline),
+    exclude_subchats~,
     now_ms=clock_ms,
     sidecar_db=active_sidecar,
     jobs_sidecar_db=active_jobs_sidecar,
+    jobs_sidecar_expected_dv=acq_jobs_sidecar_dv,
+    jobs_sidecar_expected_meta_crc=acq_jobs_sidecar_crc,
     history_sidecar_reader=active_history_sidecar,
     expected_main_file_id=expected_file_id,
     world~,
@@ -1044,17 +1055,14 @@ pub fn run_local_search_with(
     jobs_t_idx_status
   }
   if jobs_t_invalidate {
+    let evict = jobs_t_idx_status == "fallback:corrupt_sidecar"
     match read_conn {
-      Some(rc) => rc.invalidate_jobs_sidecar(evict_verified=true)
+      Some(rc) => rc.invalidate_jobs_sidecar(evict_verified=evict)
       None => ()
     }
   }
   let (hist_t_idx_status, hist_t_needs_build, hist_t_invalidate) = q_obs.history_sidecar_telem
-  let eff_hist_idx_status = if hist_t_idx_status == "disabled" && acq_history_sidecar_status != "" && acq_history_sidecar_status != "ok" && acq_history_sidecar_status != "disabled" {
-    "fallback:" + builders_search::history_sidecar_reason_code(acq_history_sidecar_status)
-  } else {
-    hist_t_idx_status
-  }
+  let eff_hist_idx_status = effective_hist_idx_status(hist_t_idx_status, acq_history_sidecar_status)
   if hist_t_invalidate {
     let evict = hist_t_idx_status != "fallback:format_version_changed" && hist_t_idx_status != "fallback:parser_tag_changed"
     match read_conn {
@@ -1064,7 +1072,7 @@ pub fn run_local_search_with(
   }
   let eff_sidecar_needs_build = t_needs_build || acq_sidecar_needs_build
   let eff_jobs_sidecar_needs_build = jobs_t_needs_build || acq_jobs_sidecar_needs_build
-  let eff_hist_sidecar_needs_build = hist_t_needs_build || acq_history_sidecar_needs_build || (q_obs.hist_stats.is_some() && builders_search::history_sidecar_urgent_pending() > 0)
+  let eff_hist_sidecar_needs_build = history_sidecar_env_enabled() && (hist_t_needs_build || acq_history_sidecar_needs_build || (q_obs.hist_stats.is_some() && builders_search::history_sidecar_urgent_pending() > 0))
   let merged_groups : Array[base_codec::Json] = if reused_groups.length() == 0 {
     found.groups
   } else {
@@ -1237,6 +1245,14 @@ pub fn run_local_search_with(
     let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
   }
   Ok(upkeep_routes_wire::SearchResult::{ groups: merged_groups, building: still_pending }.to_json())
+}
+
+fn effective_hist_idx_status(hist_t_idx_status : String, acq_history_sidecar_status : String) -> String {
+  if (hist_t_idx_status == "disabled" || hist_t_idx_status == "fallback:reread_budget_exceeded") && acq_history_sidecar_status != "" && acq_history_sidecar_status != "ok" && acq_history_sidecar_status != "disabled" {
+    "fallback:" + builders_search::history_sidecar_reason_code(acq_history_sidecar_status)
+  } else {
+    hist_t_idx_status
+  }
 }
 
 fn local_search(w : World, db : sql_db::Db, data : String, stop : host_runtime::CancelToken, viewer : UpkeepViewer, raw : String) -> Result[String, String] {

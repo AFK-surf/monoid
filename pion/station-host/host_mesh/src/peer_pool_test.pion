@@ -494,14 +494,87 @@ test "peer-streams parity: Open starvation evicts connection pre-write and istre
     Ok(Some(r)) => debug_assert(r.unreached && !r.stopped, "pre-write openBi timeout is unreached with stopped=false")
     _ => panic("expected openBi timeout reply")
   }
-  // Server-side istream.stopped completion with numeric code immediately resets stream to free MAX_STREAMS slot.
-  p.pool_watch_stream_stopped(777L)
+  // Server-side istream.stopped completion with numeric/object code cancels req_cancelled, removes net.waiting,
+  // releases inbound in_flight once (2 -> 1 -> 1 even with a sibling request), resets stream, and ignores late Plane::answered.
+  let mk_waiting = fn(conn : Int64, sid : Int64, tok : Int64, flag : AtomicInt, inflight : Int) -> (InboundConn, Exchange) {
+    let ic = InboundConn::{ conn: conn, peer: PP_PEER, outsider: false, accept_call_id: 0L, in_flight: inflight, idle_since: 0L }
+    p.net.pool.inbound.set(conn, ic)
+    let q = exchange_for(PP_PEER, "", Bytes::new(0), None, None, None, conn, Handle, 999999L)
+    q.stream = sid
+    q.req_cancelled = Some(flag)
+    p.net.waiting.set(tok, q)
+    (ic, q)
+  }
+  let before_reset = pp_count_op(h.front, "reset")
+  let req_c1 = AtomicInt::new(0)
+  let (ic1, _) = mk_waiting(801L, 777L, 901L, req_c1, 2)
+  p.pool_watch_stream_stopped(777L, token=901L)
   let mut stop_cid = 0L
   for k in p.net.pool.stop_watches.keys() { stop_cid = k }
   debug_assert(stop_cid != 0L, "stop watch registered")
-  let before_reset = pp_count_op(h.front, "reset")
   debug_assert(p.dispatch_endpoint_done(zz_done(stop_cid, "", "1"), 2000L, PP_SECS), "stop watch dispatched")
+  debug_assert(req_c1.load() == 1, "numeric reset flips req_cancelled")
+  debug_assert(p.net.waiting.get(901L) is None, "numeric reset removes net.waiting entry")
+  debug_assert(ic1.in_flight == 1, "numeric reset decrements inbound in_flight 2 -> 1 leaving sibling request intact")
   debug_assert(pp_count_op(h.front, "reset") == before_reset + 1, "server resets abandoned stream immediately")
+  p.answered(901L, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  debug_assert(ic1.in_flight == 1, "late answered after reset does not double-decrement (stays 1)")
+  debug_assert(pp_count_op(h.front, "reset") == before_reset + 1, "late answered after reset does not re-reset")
+
+  let req_c2 = AtomicInt::new(0)
+  let (ic2, _) = mk_waiting(802L, 778L, 902L, req_c2, 1)
+  p.pool_watch_stream_stopped(778L, token=902L)
+  let mut stop_cid2 = 0L
+  for k in p.net.pool.stop_watches.keys() { stop_cid2 = k }
+  debug_assert(p.dispatch_endpoint_done(zz_done(stop_cid2, "", "{\"code\":2}"), 2001L, PP_SECS), "object stop watch dispatched")
+  debug_assert(req_c2.load() == 1, "object reset flips req_cancelled")
+  debug_assert(p.net.waiting.get(902L) is None, "object reset removes net.waiting entry")
+  debug_assert(ic2.in_flight == 0, "object reset releases inbound in_flight immediately")
+  debug_assert(pp_count_op(h.front, "reset") == before_reset + 2, "object reset issues stream reset")
+
+  let req_c3 = AtomicInt::new(0)
+  let (ic3, _) = mk_waiting(803L, 779L, 903L, req_c3, 1)
+  p.pool_watch_stream_stopped(779L, token=903L)
+  let mut stop_cid3 = 0L
+  for k in p.net.pool.stop_watches.keys() { stop_cid3 = k }
+  debug_assert(p.dispatch_endpoint_done(zz_done(stop_cid3, "", "{}"), 2002L, PP_SECS), "non-reset stop watch dispatched")
+  debug_assert(req_c3.load() == 0, "non-reset JSON leaves req_cancelled at 0")
+  debug_assert(p.net.waiting.get(903L) is Some(_), "non-reset JSON keeps net.waiting entry")
+  debug_assert(ic3.in_flight == 1, "non-reset JSON keeps inbound in_flight")
+  debug_assert(pp_count_op(h.front, "reset") == before_reset + 2, "non-reset JSON does not reset stream")
+
+  // Spooled request stays in net.waiting on reset and is reclaimed (file deleted) by waiting_tick -> reply -> let_go.
+  let sp_root = spool_scratch("pp-reset-spool")
+  debug_assert(station_sys::mkdir_p(sp_root), "spool scratch dir")
+  let sp_path = sp_root + "/part.bin"
+  debug_assert(station_sys::write_file_atomic(sp_path, "sp".to_bytes(), mode=384), "write temp spool file")
+  let req_c4 = AtomicInt::new(0)
+  let (ic4, q4) = mk_waiting(804L, 780L, 904L, req_c4, 1)
+  q4.frame.spool = Some(Spool::{ handle: 0L, path: sp_path, rel: "part.bin", root: sp_root, fs_key: "", size: 2L, max_bytes: SPOOL_MOST, looked: 0L, floor: SPOOL_FLOOR, budget: SpoolBudget::new(), cancel: host_runtime::CancelToken::new(), hash: crypto::Sha256::new(), error: "" })
+  p.pool_watch_stream_stopped(780L, token=904L)
+  let mut stop_cid4 = 0L
+  for k in p.net.pool.stop_watches.keys() { stop_cid4 = k }
+  debug_assert(p.dispatch_endpoint_done(zz_done(stop_cid4, "", "1"), 2003L, PP_SECS), "spooled stop watch dispatched")
+  debug_assert(p.net.waiting.get(904L) is Some(_), "spooled request stays in net.waiting on reset")
+  debug_assert(ic4.in_flight == 1, "spooled request keeps inbound in_flight on reset")
+  debug_assert(req_c4.load() == 0, "spooled request keeps req_cancelled 0 until waiting_tick")
+  debug_assert(station_sys::read_file_strict(sp_path) is Ok(_), "spooled file remains intact after reset")
+  p.waiting_tick(q4.deadline + 1L)
+  debug_assert(p.net.waiting.get(904L) is None, "waiting_tick removes timed-out spooled request")
+  debug_assert(req_c4.load() == 1, "waiting_tick flips req_cancelled on spooled request")
+  debug_assert(station_sys::read_file_strict(sp_path) is Err(_), "waiting_tick -> reply -> let_go deletes temp spool file")
+  let _ = station_sys::unlink(sp_path)
+  let _ = station_sys::rmdir(sp_root)
+
+  // Hub-dispatched PeerRequest records monotonic received_ms > 0.
+  let hub_q = PeerQueue::new()
+  p.serve(["connect.call"], base_codec::json_null(), hub_q, 0L, [], "", None)
+  let hub_work = HubPeerWork::{ id: "ask-ts", hub_id: p.hub.hub_effective_id(), station_id: p.client.key.id, ws: "w1", from: PP_PEER, seq: 0L, msg_id: "", conn_gen: p.hub.machine.conn_gen, request: None, retries: 0, retry_at: 0L, deadline: 30000L, coalesced: [], waiting: 0 }
+  p.hub_peer_dispatch(hub_work, "connect.call", decoded("{\"method\":\"connect.call\"}"), 2003L, PP_SECS)
+  match hub_q.try_take() {
+    Some(asked) => debug_assert(asked.received_ms > 0L, "hub_peer_dispatch sets received_ms > 0")
+    None => panic("expected hub_peer_dispatch request in queue")
+  }
 }
 
 test "P1-1: legacy single-stream server without peerPool uses separate connections and never HOL-blocks" (w : World) {

@@ -66,6 +66,8 @@ the same.
     TypeScript (`devicekit-chrome.ts`, `device-displays.ts`), laid out for one picture a client draws; where it differs, it says.
   - FrameCapture re-emits a still screen's picture at its 5 fps idle floor only when asked (`setReemitsIdle`): the
     helper encodes a picture only when it is new.
+  - FrameCapture's `sampleNow`: the framebuffer read at the moment it is asked (its source resolved again, its seed not
+    looked at), for an agent's picture that must be of the screen as it is when asked.
 
 - **swarm-discovery 0.6.3**
   - src/receiver.rs: a peer's addresses are read from the answers as well as the additionals, and records with
@@ -144,3 +146,10 @@ the same.
   datagram larger than the receive buffer left `MSG_TRUNC` set on the header. Subsequent `EAGAIN` errors did not clear
   that flag, so the loop spun at 100% CPU on Apple platforms and blocked the endpoint mutex. Both `recv_single` and
   `recv_via_recvmsg_x` also map a zero-byte nameless EOF (`SS_CANTRCVMORE`) to `WouldBlock`.
+- **noq-udp 1.3.0** (Cargo.toml, src/windows.rs): on Windows, `send` retries once without the IPv4 `IP_PKTINFO`
+  control message when `WSASendMsg` fails with `WSAEINVAL` (single datagram) or `WSAEHOSTUNREACH` (GSO burst) and
+  either the socket binding or a `GetBestRoute2` lookup (honoring `IP_UNICAST_IF`) confirms the stack already picks
+  the requested source IP. On Windows 11 builds with Wi-Fi plus virtual adapters (quinn-rs/quinn#2957), `tcpip.sys`
+  rejects `IP_PKTINFO` on wildcard-bound sockets for local and LAN replies, silently dropping every QUIC handshake
+  reply on that address and forcing direct links onto relays. Running the fallback before the GSO error handler keeps
+  segmentation offload active when omitting `IP_PKTINFO` recovers the send.

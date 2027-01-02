@@ -182,15 +182,16 @@ fn w31g_measure(path : String, st_ids : Array[String], label : String, sub_json 
   Ok((cold_n[0], ops, bytes, steps, out_b, warm_n[0]))
 }
 
-test "w31_subscribe_chats_cold_caps_and_warm_zero_sql" {
+test "w31_subscribe_chats_cold_caps_and_warm_zero_sql" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let p = dir + "/w31_pending.db"
   let st_ids = match w31g_build_db(p, 15, 60, true) { Ok(s) => s; Err(e) => { phys_test_gone(dir); panic(e) } }
   let caps = [
     ("flat", "{\"id\":10,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"ws\"}}", false, 15),
     ("arc_exp", "{\"id\":11,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"ws\",\"groupBy\":\"arc\"}}", false, 17),
-    ("arc_col", "{\"id\":12,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"ws\",\"groupBy\":\"arc\"}}", true, 20),
-    ("arc_mine", "{\"id\":13,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"ws\",\"groupBy\":\"arc\",\"mine\":true}}", false, 20),
+    ("arc_col", "{\"id\":12,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"ws\",\"groupBy\":\"arc\"}}", true, 19),
+    ("arc_mine", "{\"id\":13,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"ws\",\"groupBy\":\"arc\",\"mine\":true}}", false, 19),
   ]
   for c in caps {
     let (sql_n, _, _, _, _, warm_n) = match w31g_measure(p, st_ids, c.0, c.1, c.2) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic(c.0 + ": " + e) } }
@@ -206,7 +207,8 @@ test "w31_subscribe_chats_cold_caps_and_warm_zero_sql" {
   phys_test_gone(dir)
 }
 
-test "w31_subscribe_chats_1x_3x_scale" {
+test "w31_subscribe_chats_1x_3x_scale" (world : World) {
+  gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let p1 = dir + "/w31_1x.db"
   let p3 = dir + "/w31_3x.db"

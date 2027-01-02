@@ -1,4 +1,4 @@
-// Built-in Telegram connect bridge (default on; set `STILLFAIL_TELEGRAM_PLUGIN=0` to roll back to native):
+// Built-in Telegram connect bridge (opt-in via `STILLFAIL_TELEGRAM_PLUGIN=1`; defaults to native):
 // runs the embedded `connect_telegram.wasm` (`builtin_telegram_wasm.pion`, single-binary zero external file
 // dependency; overridable via `STILLFAIL_TELEGRAM_PLUGIN_WASM`) under `ConnectDriver v2` while keeping native
 // routing keys (`kind: "telegram"` / `"telegram-edit"` / `"telegram-pair"`, `connect_id: cfg.id`,
@@ -8,7 +8,7 @@
 // Outbound posts, downloads, typing, reactions, and cross-station card closing route through
 // `connect_telegram.wasm` (`connects_telegram_out.pion`); inbound callback answers/edits run inside
 // `connect_telegram.wasm` directly. Falls back to native `host_connects` only after a 409 conflict stops
-// inbound polling, when re-entrant during inbound ack wait, or when `STILLFAIL_TELEGRAM_PLUGIN=0`.
+// inbound polling, when re-entrant during inbound ack wait, or when `STILLFAIL_TELEGRAM_PLUGIN` is not opted in.
 // Hold-offset album (`media_group_id`) aggregation runs inside `connect_telegram.wasm` (`limit: 10` in host mode,
 // 500ms idle / 1500ms max hold without advancing `tg:offset` until settled and accepted).
 //
@@ -28,7 +28,7 @@
 // `builtin_telegram_parity_test.pion`, and `blackbox-http-telegram.test.ts`):
 // | # | Scenario / Transition                      | Trigger                                   | Expected State / Invariant |
 // |---|--------------------------------------------|-------------------------------------------|----------------------------|
-// | 1 | Default on (`=0` rollback)                 | Unset or `!= "0"`, embedded Wasm OK       | `telegram_plugin_active=true`, `plugin_handled_kinds=["telegram"]`, `getMe` 200 -> `Opened` |
+// | 1 | Opt-in (`=1`/`true`/`TRUE`; default off)   | `STILLFAIL_TELEGRAM_PLUGIN=1` + Wasm OK   | `telegram_plugin_active=true`, `plugin_handled_kinds=["telegram"]`, `getMe` 200 -> `Opened` |
 // | 2 | Startup failure backoff recovery           | Uncancelled startup fail (e.g. net init)  | Retryable exit -> shared `1s -> 2s -> 5s -> 15s -> 30s -> 60s` backoff; fresh `ConnectInbox` per attempt; `stop`/`Reconnect` wakes at once |
 // | 3 | 3 crashes/min backoff recovery             | Driver exits uncancelled (e.g. closed inbox / trap) | Enters same backoff ladder (`1s..60s`) with fresh `ConnectInbox`, resets on `connected` |
 // | 4 | HTTP 409 conflict (inbound stop, out live) | `getUpdates` 409 (`stopped_conflict`)     | Inbound stops (no 409 spam), `conflict_stopped=1`, `AuthFailed` reported; `connects_telegram_out` falls through to native `sendMessage` |
@@ -56,7 +56,7 @@ let BUILTIN_TG_MAX_MISSES : Int = 5
 let BUILTIN_TG_MANIFEST : String =
 "{\"schema\":1,\"id\":\"monoid.connect.telegram\",\"version\":\"0.1.0\",\"name\":\"Telegram connect\"," +
 "\"summary\":\"Built-in Telegram Bot API long-polling bridge.\",\"abi\":\"monoid-plugin-v1\"," +
-"\"apiVersions\":{\"connect\":\"v1alpha2\"}," +
+"\"apiVersions\":{\"connect\":\"v1.0\"}," +
 "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" + host_connects::BUILTIN_TG_WASM_SHA256 + "\",\"profile\":\"core1+bulk+signext\"}," +
 "\"contributes\":{\"connect\":{\"kind\":\"telegram\",\"identityMode\":\"claimed\",\"label\":\"Telegram\"," +
 "\"transports\":[\"http_poll\"],\"capabilities\":[\"threads\",\"reply_to\",\"cards.options\",\"cards.text\",\"cards.close\",\"attachments_in\",\"attachments_out\",\"edit\",\"delete\",\"typing\",\"verify\"]}}," +
@@ -261,6 +261,7 @@ fn builtin_tg_station_name(data : String) -> String {
   }
 }
 
+// Fire-and-forget enqueue for pairing replies: called from `on_event` on the driver thread, so blocking would deadlock.
 fn builtin_tg_reply_text(inbox : host_plugins::ConnectInbox, channel : String, text : String) -> Unit {
   let reply : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
   inbox.post_v2(host_plugins::ConnectPostReq::{ channel, thread_id: "", reply_to: "", text, card: "", attachments: [].to_imm() }, reply)
@@ -379,29 +380,69 @@ fn builtin_tg_rate_limit_secs(detail : String) -> String {
   match rest.slice(0, end).to_int64() { Some(n) if n > 0L => n.to_string(); _ => "1" }
 }
 
-fn builtin_tg_status_text(w : World, data : String, state : String, detail : String) -> String {
+let BUILTIN_TG_WEBHOOK_PROBE_MS : Int = 1500
+
+fn builtin_tg_status_text(w : World, data : String, state : String, detail : String, token~ : String = "", stop~ : Option[host_runtime::CancelToken] = None) -> String {
   let words = host_upkeep::config_lang(w, data)
   if state == "stopped_auth" {
     return words.tr("station.telegram.badToken", [])
   }
   if state == "stopped_conflict" {
     if proto::ascii_lower(detail).contains("webhook") {
-      return words.tr("station.telegram.webhookSet", [("url", detail)])
+      if token != "" {
+        let already_stopped = match stop {
+          Some(s) => host_runtime::cancelled(s)
+          None => false
+        }
+        if already_stopped { return "" }
+        let cancel_fd = match stop {
+          Some(s) => host_runtime::subscribe(s)
+          None => -1
+        }
+        let probe = host_connects::tg_call(token, "getWebhookInfo", base_codec::json_obj([]), BUILTIN_TG_WEBHOOK_PROBE_MS, cancel_fd, report=false, stop=stop)
+        if cancel_fd >= 0 {
+          if let Some(s) = stop { host_runtime::unsubscribe(w, s, cancel_fd) }
+        }
+        match stop {
+          Some(s) if host_runtime::cancelled(s) => return ""
+          _ => ()
+        }
+        match probe {
+          Err(e) if e.status == 401 || e.status == 404 => {
+            return words.tr("station.telegram.badToken", [])
+          }
+          _ => ()
+        }
+      }
+      // Never leak raw webhook URL or upstream detail text into status/lastError.
+      return words.tr("station.telegram.webhookSet", [("url", "configured")])
     }
     return words.tr("station.telegram.conflict", [])
+  }
+  if state == "connected" {
+    return ""
   }
   if state == "degraded" && detail.starts_with("rate limited:") {
     return words.tr("station.telegram.rateLimited", [("seconds", builtin_tg_rate_limit_secs(detail))])
   }
-  if detail.contains("network error") { return "network error" }
-  detail
+  let low = proto::ascii_lower(detail)
+  if low.contains("network error") { return "network error" }
+  if low.contains("timeout") || low.contains("timed out") { return "timeout" }
+  if state == "degraded" { return "degraded" }
+  "telegram error"
 }
 
 pub fn builtin_tg_handle_event(w : World, data : String, cfg : host_connects::LiveConnectConfig, handle : Option[host_connects::ConnectsHandle], on_change : Option[host_runtime::BoundedChan[Bool]], inbox : host_plugins::ConnectInbox, inbound : Channel[host_connects::ConnectInboundEvent], pair_state : BuiltinTgPairState, stop : host_runtime::CancelToken, ev : host_plugins::ConnectEvent, wait_flag~ : Option[AtomicInt] = None, conflict_flag~ : Option[AtomicInt] = None, auth_flag~ : Option[AtomicInt] = None, connected_flag~ : Option[AtomicInt] = None) -> Result[Unit, (String, String)] {
   if ev.event_type == "status" {
+    if host_runtime::cancelled(stop) {
+      return Err(("delivery_failed", "telegram connect stopped"))
+    }
     let st = proto::jstr_or(ev.payload, "state", "")
     let raw_detail = proto::jstr_or(ev.payload, "detail", "")
-    let detail = builtin_tg_status_text(w, data, st, raw_detail)
+    let detail = builtin_tg_status_text(w, data, st, raw_detail, token=cfg.telegram_bot_token, stop=Some(stop))
+    if host_runtime::cancelled(stop) {
+      return Err(("delivery_failed", "telegram connect stopped"))
+    }
     if st == "connected" {
       match connected_flag { Some(f) => f.store(1); None => () }
       match conflict_flag { Some(f) => f.store(0); None => () }
@@ -511,6 +552,7 @@ fn builtin_tg_report_err(w : World, cid : String, handle : Option[host_connects:
 }
 
 fn run_builtin_telegram_driver_once(w : World, data : String, cfg : host_connects::LiveConnectConfig, tools : host_plugins::PluginTools, wasm : Bytes, handle : Option[host_connects::ConnectsHandle], on_change : Option[host_runtime::BoundedChan[Bool]], inbound : Channel[host_connects::ConnectInboundEvent], inbox : host_plugins::ConnectInbox, stop : host_runtime::CancelToken, media_dir : String, clock~ : Option[() -> Int64] = None, async_transport~ : Option[Channel[host_plugins::AsyncHttpJob]] = None, in_inbound_wait~ : Option[AtomicInt] = None, conflict_flag~ : Option[AtomicInt] = None, connected_flag~ : Option[AtomicInt] = None) -> TgDriverExit {
+  io_eprintln(w, "telegram: starting connect " + cfg.id + " (mode=builtin_plugin)")
   let m = match proto::parse_manifest(BUILTIN_TG_MANIFEST) {
     Ok(v) => v
     Err(xs) => { builtin_tg_report_err(w, cfg.id, handle, on_change, "invalid manifest: " + xs[0].message); return TgDriverExit::Fatal }
@@ -617,11 +659,13 @@ fn run_builtin_telegram_driver_once(w : World, data : String, cfg : host_connect
   let drained : Channel[String] = Channel::new(1)
   match (loopback_ch, loopback_origin) {
     (Some(ch), Some(base_origin)) => scope(w, fn(sc : Scope) -> Unit {
-      spawn(sc, fn() -> Unit { host_upkeep::sessions_thread(sc, "connect:telegram-plugin-loopback", fn(_sc : Scope) -> Unit {
-        while let Some(job) = ch.recv() {
-          host_plugins::run_async_http_job_shell(builtin_tg_rewrite_async_job(job, base_origin), "", media_dir)
-        }
-      }) })
+      for _ in 0..<host_plugins::MAX_INFLIGHT_ASYNC {
+        spawn(sc, fn() -> Unit { host_upkeep::sessions_thread(sc, "connect:telegram-plugin-loopback", fn(_hs : Scope) -> Unit {
+          while let Some(job) = ch.recv() {
+            host_plugins::run_async_http_job_shell(builtin_tg_rewrite_async_job(job, base_origin), "", media_dir)
+          }
+        }) })
+      }
       d.run(inbox, eff_stop, drained)
       ch.close()
     })
@@ -697,14 +741,27 @@ fn builtin_tg_run_supervisor(
   }
 }
 
-/// Reconciles running built-in Telegram drivers against `config.json` when plugin mode is active.
-fn settle_builtin_telegram_connects(w : World, s : Scope, data : String, tools : host_plugins::PluginTools, connects : Option[host_connects::ConnectsHandle], on_change : Option[host_runtime::BoundedChan[Bool]], inbound : Channel[host_connects::ConnectInboundEvent]) -> Unit {
-  if !host_connects::telegram_plugin_active(w) { let _ = drain_builtin_telegram_connects(); return }
-  let wasm_imm = match load_builtin_telegram_wasm() { Ok(b) => b.to_imm(); Err(e) => { io_eprintln(w, "builtin telegram: " + e); return } }
+/// Reconciles running built-in Telegram drivers against `config.json` when Telegram is owned by the plugin runtime.
+fn settle_builtin_telegram_connects(w : World, s : Scope, data : String, tools : host_plugins::PluginTools, connects : Option[host_connects::ConnectsHandle], on_change : Option[host_runtime::BoundedChan[Bool]], inbound : Channel[host_connects::ConnectInboundEvent], plugin_owned~ : Bool = false) -> Unit {
+  if !plugin_owned { let _ = drain_builtin_telegram_connects(); return }
+  let wasm_res = load_builtin_telegram_wasm()
+  let wasm_err = match wasm_res {
+    Ok(_) => ""
+    Err(e) => { io_eprintln(w, "builtin telegram: " + e); e }
+  }
+  let failed_ids : Array[String] = []
   let to_spawn = BUILTIN_TG_REGISTRY.settle(
     PLUGIN_CONNECTS_STOP,
     fn() -> Result[Array[BuiltinConnectTarget], String] {
       let cs = match host_connects::read_connects_config_path_strict(data) { Ok(v) => v; Err(e) => return Err(e) }
+      if wasm_err != "" {
+        for c in cs {
+          if c.kind != "telegram" || !c.enabled || c.telegram_bot_token == "" || c.telegram_bot_id == "" { continue }
+          let (in_scope, _) = host_connects::comma_workspace_in_scope(data, c.workspace)
+          if in_scope { failed_ids.push(c.id) }
+        }
+        return Ok([])
+      }
       // Clear halted marks for queued reconnects right before reading them so a 401/409 exit
       // arriving between `request_builtin_telegram_reconnect` and `settle` cannot swallow the retry.
       let pending_reconn = BUILTIN_TG_REGISTRY.reconnects.with_lock(fn(xs) { xs.copy() })
@@ -736,6 +793,22 @@ fn settle_builtin_telegram_connects(w : World, s : Scope, data : String, tools :
     data,
     on_log=fn(msg) { io_eprintln(w, msg) },
   )
+  let wasm_imm = match wasm_res {
+    Ok(b) => b.to_imm()
+    Err(_) => {
+      if failed_ids.length() > 0 {
+        let msg = "builtin telegram wasm load failed: " + wasm_err
+        match connects {
+          Some(h) => {
+            for id in failed_ids { let _ = h.apply_socket_event(id, host_connects::SocketEvent::TransientError(msg)) }
+          }
+          None => ()
+        }
+        match on_change { Some(ch) => { let _ = ch.try_send(true) }; None => () }
+      }
+      return
+    }
+  }
   for pair in to_spawn {
     let (run, _tgt) = pair
     let flags = BuiltinTgFlags::new(run.gen)

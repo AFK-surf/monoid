@@ -156,7 +156,7 @@ test "file search cache: empty and incomplete results cached for again=true only
     raw_paths: ImmArray::from_array([]), left: true, cut: true, read_err: false,
     darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
     visited: 12, max_depth: 2, read_bytes: 48L, hit_visit_cap: false, content_skipped: false,
-    spot_ms: 1200L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: true, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_fallback: "",
+    spot_ms: 1200L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: true, spot_timed_out: false, spot_branches: SpotBranchStats::empty(), used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: true,
   }
   let (g5_cut, _, _) = file_search_finish_preflight(pre5_cut, [], false, stop, 2200L, fn() -> Int64 { 2200L }, state=state5)
   debug_assert(g5_cut.is_none(), "0-hit cut preflight returns None")
@@ -169,10 +169,10 @@ test "file search cache: empty and incomplete results cached for again=true only
     files: None,
     chat_link: fn(_v : UpkeepViewer, _c : String) -> Option[String] { None },
   }
-  let noop_helper = FileSearchHelper::{
-    granted: fn(_tops : Array[String], _ms : Int) -> Array[String] { [] },
-    search: fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] { [] },
-  }
+  let noop_helper = file_search_helper_serial(
+    fn(_tops : Array[String], _ms : Int) -> Array[String] { [] },
+    fn(_top : String, _q : String, _most : Int, _prot : Array[String], _ms : Int) -> Array[String] { [] },
+  )
   let ask5 = upkeep_routes_wire::SearchQuery::{ query: "nevermatch", kinds: Some(["chat", "file"]), limit: Some(10) }
   let (_, obs5) = match search_query_with_meta(
     db5, dir5, stop, viewer5, ask5, empty_src,
@@ -250,7 +250,7 @@ test "file search cache: preflight human bypass, no-overwrite, non-search, prote
     raw_paths: ImmArray::from_array([]), left: true, cut: true, read_err: false,
     darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
     visited: 3, max_depth: 1, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
-    spot_ms: 1200L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: true, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_fallback: "",
+    spot_ms: 1200L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: true, spot_timed_out: false, spot_branches: SpotBranchStats::empty(), used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: true,
   }
   let _ = file_search_finish_preflight(pre_inc1, [], false, stop, 26200L, fn() -> Int64 { 26200L }, state=state1)
   // Check cache still holds complete entry from t=2000L.
@@ -275,7 +275,7 @@ test "file search cache: preflight human bypass, no-overwrite, non-search, prote
     raw_paths: ImmArray::from_array([]), left: true, cut: true, read_err: false,
     darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
     visited: 3, max_depth: 1, read_bytes: 0L, hit_visit_cap: false, content_skipped: false,
-    spot_ms: 1200L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: true, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_fallback: "",
+    spot_ms: 1200L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: true, spot_timed_out: false, spot_branches: SpotBranchStats::empty(), used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: true,
   }
   let _ = file_search_finish_preflight(pre_inc2, [], false, stop, 71200L, fn() -> Int64 { 71200L }, state=state1)
   let gate_chk2 : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
@@ -429,8 +429,9 @@ test "file search cache: search summary emits zero-PII fileStats for file search
       !cold_str.contains("supersecretneedle") && !cold_str.contains(home) && !cold_str.contains("note.txt"),
       "fileStats must contain zero PII: " + cold_str,
     )
+    let expect_keys = if is_macos { 20 } else { 12 }
     match cold_fs {
-      Obj(kvs) => debug_assert(kvs.length() == 12, "fileStats must have exactly 12 keys: " + cold_str)
+      Obj(kvs) => debug_assert(kvs.length() == expect_keys, "fileStats must have exactly " + expect_keys.to_string() + " keys: " + cold_str)
       _ => panic("fileStats must be JSON object")
     }
     if is_macos {
@@ -648,7 +649,7 @@ test "file search parallel: expired deadline, slot exhaustion with remaining dea
     raw_paths: ImmArray::from_array([]), left: false, cut: false, read_err: false,
     darwin_spot_fallback: false, verified_hits: ImmArray::from_array([]),
     visited: 10, max_depth: 1, read_bytes: 5L, hit_visit_cap: true, content_skipped: false,
-    spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, used_spot: false, sidecar_used: false, sidecar_fallback: "",
+    spot_ms: 0L, spot_only_ms: 0L, spot_end_us: 0L, spot_deadline_hit: false, spot_timed_out: false, spot_branches: SpotBranchStats::empty(), used_spot: false, sidecar_used: false, sidecar_source_incomplete: false, sidecar_fallback: "", cap_start: false, cap_gen_start: 0, live_override: true,
   }
   let (_, _, st_hl) = file_search_finish_preflight(pre_hl, [], true, stop, 5000L, fn() -> Int64 { 1000L }, state=state_hl)
   debug_assert(!st_hl.complete && st_hl.cut && st_hl.hit_visit_cap, "helper_left=true must set complete=false, cut=true, and pass through hit_visit_cap=true")

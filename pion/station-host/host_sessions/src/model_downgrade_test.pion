@@ -1,4 +1,4 @@
-// Unit and integration tests for silent model-downgrade detection and warning notices.
+// Silent model-downgrade detection, from a runtime's frames to the model the turn under way is noted to run on.
 
 test "is_lower_tier_model detects Claude version and family downgrades without false positives" {
   // Same-family version downgrades (including date stamps, provider prefixes, compound OpenRouter tags, dotted short names, and context suffixes).
@@ -157,8 +157,12 @@ test "ModelDowngradeTracker buffers partial stop_reason:null chunks and ignores 
     "cascade 4.8 emits",
   )
   debug_assert(
-    t.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"m4\",\"model\":\"claude-opus-5-5\",\"stop_reason\":\"end_turn\"}}")).is_none(),
-    "oscillation 5.5 suppressed",
+    md_is_downgraded(
+      t.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"m4\",\"model\":\"claude-opus-5-5\",\"stop_reason\":\"end_turn\"}}")),
+      "claude-opus-5-6",
+      "claude-opus-5-5",
+    ),
+    "back up to 5.5 is told, still below 5.6",
   )
   debug_assert(
     md_is_recovered(
@@ -272,8 +276,18 @@ test "ModelDowngradeTracker handles SDK snake_case fallback fields, scope:local,
   debug_assert(md_is_downgraded(t6.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"c1\",\"model\":\"claude-opus-4-8\",\"stop_reason\":\"end_turn\"}}")), "claude-opus-5-6", "claude-opus-4-8"))
   debug_assert(t6.observe_claude_frame(md_parse("{\"type\":\"system\",\"subtype\":\"model_refusal_fallback\",\"original_model\":\"claude-opus-4-8\",\"fallback_model\":\"claude-opus-4-7\"}")).is_none())
   debug_assert(md_is_downgraded(t6.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"c2\",\"model\":\"claude-opus-4-7\",\"stop_reason\":\"end_turn\"}}")), "claude-opus-5-6", "claude-opus-4-7"))
-  debug_assert(t6.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"c3\",\"model\":\"claude-opus-4-8\",\"stop_reason\":\"end_turn\"}}")).is_none(), "returning 4.7 -> 4.8 does not recover")
+  debug_assert(md_is_downgraded(t6.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"c3\",\"model\":\"claude-opus-4-8\",\"stop_reason\":\"end_turn\"}}")), "claude-opus-5-6", "claude-opus-4-8"), "returning 4.7 -> 4.8 does not recover")
   debug_assert(md_is_recovered(t6.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"c4\",\"model\":\"claude-opus-5-6\",\"stop_reason\":\"end_turn\"}}")), "claude-opus-5-6", "claude-opus-5-6"))
+
+  // 7. An alias with no init and no original model: down two levels, then up one, each told.
+  let t7 = ModelDowngradeTracker::new("opus")
+  debug_assert(md_is_recovered(t7.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"a1\",\"model\":\"claude-opus-4-8\",\"stop_reason\":\"end_turn\"}}")), "opus", "claude-opus-4-8"), "the alias's own model")
+  debug_assert(t7.observe_claude_frame(md_parse("{\"type\":\"system\",\"subtype\":\"model_refusal_fallback\",\"fallback_model\":\"claude-opus-4-7\"}")).is_none())
+  debug_assert(md_is_downgraded(t7.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"a2\",\"model\":\"claude-opus-4-7\",\"stop_reason\":\"end_turn\"}}")), "opus", "claude-opus-4-7"), "down to 4.7")
+  debug_assert(md_is_downgraded(t7.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"a3\",\"model\":\"claude-opus-4-6\",\"stop_reason\":\"end_turn\"}}")), "opus", "claude-opus-4-6"), "down to 4.6")
+  debug_assert(md_is_downgraded(t7.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"a4\",\"model\":\"claude-opus-4-7\",\"stop_reason\":\"end_turn\"}}")), "opus", "claude-opus-4-7"), "back up to 4.7 is told")
+  debug_assert(t7.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"a5\",\"model\":\"claude-opus-4-7\",\"stop_reason\":\"end_turn\"}}")).is_none(), "4.7 again is not told twice")
+  debug_assert(md_is_recovered(t7.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"a6\",\"model\":\"claude-opus-4-8\",\"stop_reason\":\"end_turn\"}}")), "opus", "claude-opus-4-8"), "back at 4.8")
 }
 
 test "ModelDowngradeTracker ignores bare message_stop drops, truncated attempts, cross-message leaks, and targetless failed fallbacks" {
@@ -667,7 +681,7 @@ test "warm Claude SQLite replay covers init overwrite, idle drain invalidation, 
         Some(Request::ModelDowngraded(k, t, req, act)) => {
           let _ = model_downgraded_mid_turn_with(Some(w), db, owner, k, t, req, act, OVN_NOW)
         }
-        Some(Request::ModelRecovered(k, t, req, act)) => model_recovered_mid_turn(Some(w), db, owner, k, t, req, act)
+        Some(Request::ModelRecovered(k, t, req, act)) => model_recovered_mid_turn(db, owner, k, t, req, act, w=Some(w))
         Some(_) => ()
         None => break
       }
@@ -697,7 +711,7 @@ test "warm Claude SQLite replay covers init overwrite, idle drain invalidation, 
   let snap_set = claude_snapshot("id1", "r1", parse_claude::Turn::new(), None, warm_init="claude-opus-5-6")
   debug_assert(snapshot_init_model(snap_set) == "claude-opus-5-6", "warm_init preserved across adoption snapshot")
 
-  // Case 3: `opus` turn 1 init=4.8 / reply 4.8 -> turn 2 fresh init=5.6 / reply 4.8 writes 1 notice.
+  // Case 3: `opus` turn 1 init=4.8 / reply 4.8 -> turn 2 fresh init=5.6 / reply 4.8 is a downgrade.
   rpf_insert_session(db, dir, "chat:w1", 1L, "a", 0)
   let wi1 = [""]
   run_turn("chat:w1", "opus", "t1", wi1, [
@@ -705,15 +719,17 @@ test "warm Claude SQLite replay covers init overwrite, idle drain invalidation, 
     "{\"type\":\"assistant\",\"message\":{\"id\":\"a1\",\"model\":\"claude-opus-4-8\",\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n",
     "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}\n",
   ])
+  debug_assert(actual_turn_model(owner, "chat:w1") is None, "a reply on the model it opened with is no downgrade")
   run_turn("chat:w1", "opus", "t2", wi1, [
     "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-w1\",\"model\":\"claude-opus-5-6\"}\n",
     "{\"type\":\"assistant\",\"message\":{\"id\":\"a2\",\"model\":\"claude-opus-4-8\",\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"text\",\"text\":\"down\"}]}}\n",
     "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"down\"}\n",
   ])
+  debug_assert(actual_turn_model(owner, "chat:w1") == Some("claude-opus-4-8"), "fresh init=5.6 overwrites prior init=4.8")
   debug_assert(md_notices(db, "chat:w1").length() == 1, "fresh init=5.6 overwrites prior init=4.8 and warns once")
 
   // Case 4: Idle drain consuming a conflicting `system/init(4.8)` invalidates stale `warm_init=5.6` so the next
-  //         user prompt replying with 4.8 produces 0 false notices.
+  //         user prompt replying with 4.8 is no downgrade.
   rpf_insert_session(db, dir, "chat:w_drain", 2L, "a", 0)
   let wi_drain = ["claude-opus-5-6"]
   let drain_lines = [
@@ -744,13 +760,14 @@ test "warm Claude SQLite replay covers init overwrite, idle drain invalidation, 
     "{\"type\":\"assistant\",\"message\":{\"id\":\"ad1\",\"model\":\"claude-opus-4-8\",\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n",
     "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}\n",
   ])
+  debug_assert(actual_turn_model(owner, "chat:w_drain") is None, "no false downgrade after drained conflicting init")
   debug_assert(md_notices(db, "chat:w_drain").length() == 0, "no false notice after drained conflicting init")
 
   // Case 5: Self-started turn starting with `scope: "local"` fallback does NOT admit, while `scope: "session"` DOES.
   debug_assert(!claude_starts(md_parse("{\"type\":\"system\",\"subtype\":\"model_refusal_fallback\",\"scope\":\"local\",\"fallback_model\":\"claude-opus-4-8\"}"), true), "scope:local does not self-start")
   debug_assert(claude_starts(md_parse("{\"type\":\"system\",\"subtype\":\"model_refusal_fallback\",\"scope\":\"session\",\"original_model\":\"claude-opus-5-6\",\"fallback_model\":\"claude-opus-4-8\"}"), true), "scope:session self-starts")
 
-  // Case 6: Versionless `opus` (no init) mid-turn recovery `4.8 -> 5.6` clears dedup so Turn 3 warns again (total 2).
+  // Case 6: Versionless `opus` (no init) mid-turn recovery `4.8 -> 5.6`, then a third turn downgraded again.
   rpf_insert_session(db, dir, "chat:w_midrec", 3L, "a", 0)
   let wi_mr = [""]
   run_turn("chat:w_midrec", "opus", "tm1", wi_mr, [
@@ -758,16 +775,19 @@ test "warm Claude SQLite replay covers init overwrite, idle drain invalidation, 
     "{\"type\":\"assistant\",\"message\":{\"id\":\"mr1\",\"model\":\"claude-opus-4-8\",\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"text\",\"text\":\"down\"}]}}\n",
     "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"down\"}\n",
   ])
+  debug_assert(actual_turn_model(owner, "chat:w_midrec") == Some("claude-opus-4-8"), "forced fallback noted on an alias")
   run_turn("chat:w_midrec", "opus", "tm2", wi_mr, [
     "{\"type\":\"assistant\",\"message\":{\"id\":\"mr2\",\"model\":\"claude-opus-4-8\",\"stop_reason\":\"tool_use\",\"content\":[]}}\n",
     "{\"type\":\"assistant\",\"message\":{\"id\":\"mr3\",\"model\":\"claude-opus-5-6\",\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"text\",\"text\":\"back\"}]}}\n",
     "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"back\"}\n",
   ])
+  debug_assert(actual_turn_model(owner, "chat:w_midrec") is None, "back on 5.6")
   run_turn("chat:w_midrec", "opus", "tm3", wi_mr, [
     "{\"type\":\"system\",\"subtype\":\"model_refusal_fallback\",\"scope\":\"session\",\"fallback_model\":\"claude-opus-4-8\"}\n",
     "{\"type\":\"assistant\",\"message\":{\"id\":\"mr4\",\"model\":\"claude-opus-4-8\",\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"text\",\"text\":\"down again\"}]}}\n",
     "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"down again\"}\n",
   ])
+  debug_assert(actual_turn_model(owner, "chat:w_midrec") == Some("claude-opus-4-8"), "the third turn is downgraded again")
   debug_assert(md_notices(db, "chat:w_midrec").length() == 2, "mid-turn 4.8->5.6 recovery on opus lets turn 3 warn again")
   engine.close()
 }
@@ -819,9 +839,88 @@ test "stream_turn_with emits ModelDowngraded once per downgraded model and ignor
   debug_assert(downgrades.length() == 1 && downgrades[0] == ("claude-opus-5-6", "claude-opus-4-8"), "expected 1 downgrade event")
 }
 
+test "a turn is noted on each model that answers it, down and part of the way back" {
+  let t = ModelDowngradeTracker::new("claude-opus-5-6")
+  let said = fn(id : String, model : String) -> Option[ModelDowngradeEvent] {
+    t.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"" + id + "\",\"model\":\"" + model + "\",\"stop_reason\":\"end_turn\"}}"))
+  }
+  debug_assert(md_is_downgraded(said("m1", "claude-opus-5-5"), "claude-opus-5-6", "claude-opus-5-5"), "5.5 told")
+  debug_assert(md_is_downgraded(said("m2", "claude-opus-4-8"), "claude-opus-5-6", "claude-opus-4-8"), "4.8 told")
+  debug_assert(said("m3", "claude-opus-4-8") is None, "the same model is told once")
+  debug_assert(md_is_downgraded(said("m4", "claude-opus-5-5"), "claude-opus-5-6", "claude-opus-5-5"), "back up to 5.5 told")
+  debug_assert(md_is_recovered(said("m5", "claude-opus-5-6"), "claude-opus-5-6", "claude-opus-5-6"), "back at 5.6 told")
+  debug_assert(md_is_downgraded(said("m6", "claude-opus-5-5"), "claude-opus-5-6", "claude-opus-5-5"), "down again told")
+}
+
+test "only the turn under way is noted as downgraded, a handed-over one too, never a stopped, moved or archived one" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = ovn_station("model-downgrade-actor", ["a"])
+  let owner = wt_test_owner(dir)
+  rpf_insert_session(db, dir, "chat", 1L, "a", 0)
+  let run = Running::{ ..nac_fake_running("a", "chat", 1L), turn: "turn-1" }
+  owner.active.set("chat", run)
+  let down = fn(turn : String, actual : String) -> Option[String] {
+    model_downgraded_mid_turn(db, owner, "chat", turn, "claude-opus-5-6", actual)
+    actual_turn_model(owner, "chat")
+  }
+  debug_assert(down("stale-turn", "claude-opus-4-8") is None, "a turn that is over is not noted")
+  debug_assert(down("turn-1", "claude-opus-5-6") is None, "the model asked for is no downgrade")
+  debug_assert(down("turn-1", "claude-opus-5-5") == Some("claude-opus-5-5"), "down to 5.5")
+  debug_assert(down("turn-1", "claude-opus-4-8") == Some("claude-opus-4-8"), "down to 4.8")
+  // An alias handed over mid-turn: the next station's first reply on the same model ends no downgrade.
+  model_recovered_mid_turn(db, owner, "chat", "turn-1", "opus", "claude-opus-4-8")
+  debug_assert(actual_turn_model(owner, "chat") == Some("claude-opus-4-8"), "the same model is no recovery of an alias")
+  model_recovered_mid_turn(db, owner, "chat", "turn-1", "opus", "claude-opus-5-6")
+  debug_assert(actual_turn_model(owner, "chat") is None, "a model above is")
+
+  // What a runner told before the station stops is taken, for a handover to carry.
+  drain_stopping_request(Some(w), db, owner, Request::ModelDowngraded("chat", "turn-1", "claude-opus-5-6", "claude-opus-4-8"))
+  debug_assert(actual_turn_model(owner, "chat") == Some("claude-opus-4-8"), "told as the station stops")
+  drain_stopping_request(Some(w), db, owner, Request::ModelRecovered("chat", "turn-1", "claude-opus-5-6", "claude-opus-5-6"))
+  debug_assert(actual_turn_model(owner, "chat") is None, "recovery told as the station stops")
+  let pi_box : host_runtime::Mailbox[WarmTurn] = match host_runtime::Mailbox::new(4) { Ok(b) => b; Err(e) => panic(e) }
+  let pi_warm = WarmRunner::{
+    id: "pi-chat",
+    stamp: run.turn,
+    signature: "",
+    box: pi_box,
+    stop: run.stop,
+    leave: host_runtime::CancelToken::new(),
+    joined: Channel::new(1),
+    told: Channel::new(1),
+    idle_at: -1L,
+    holding_background: false,
+    no_local_tools: false,
+    lease: None,
+    claude_artifacts: true,
+    recycle_on_end: false,
+    is_takeover: false,
+    claude_disable_subagents: false,
+  }
+  owner.warm.set("chat", pi_warm)
+  host_runtime::cancel(pi_warm.leave)
+  host_runtime::cancel(pi_warm.stop)
+  drain_stopping_request(Some(w), db, owner, Request::ModelDowngraded("chat", "turn-1", "claude-opus-5-6", "claude-opus-4-8"))
+  debug_assert(actual_turn_model(owner, "chat") == Some("claude-opus-4-8"), "a warm process left for the next station")
+  clear_actual_turn_model(owner, "chat", "turn-1")
+  let _ = owner.warm.remove("chat")
+  pi_warm.box.release(w)
+  debug_assert(down("turn-1", "claude-opus-4-8") is None, "a cancelled turn is not noted")
+
+  owner.active.set("chat", Running::{ ..nac_fake_running("a", "chat", 1L), turn: "turn-2" })
+  owner.stopping.set("chat", "turn-2")
+  debug_assert(down("turn-2", "claude-opus-4-8") is None, "a turn being stopped is not noted")
+  let _ = owner.stopping.remove("chat")
+  let _ = db.run("UPDATE sessions SET ws='handed:st2' WHERE key='chat'", [])
+  debug_assert(down("turn-2", "claude-opus-4-8") is None, "a chat moved away is not noted")
+  let _ = db.run("UPDATE sessions SET ws=NULL, archived_at=?1 WHERE key='chat'", [sql_db::int64_to_json(OVN_NOW)])
+  debug_assert(down("turn-2", "claude-opus-4-8") is None, "an archived chat is not noted")
+  engine.close()
+}
+
 test "model_downgraded_mid_turn posts non-failure notice, scopes dedup strictly, resets on A->B->A and speed change, and guards stop/archive/move/config" (w : World) {
   station_sys::set_world(w)
-  let (dir, engine, db) = ovn_station("model-downgrade-actor", ["a", "b"])
+  let (dir, engine, db) = ovn_station("model-downgrade-notice-actor", ["a", "b"])
   let owner = wt_test_owner(dir)
   rpf_insert_session(db, dir, "chat", 1L, "a", 0)
   md_set_profile_account(db, "a", "acct-1@example.com")
@@ -836,9 +935,13 @@ test "model_downgraded_mid_turn posts non-failure notice, scopes dedup strictly,
 
   // First downgrade posts non-failure coded warning with model names only (no ⚠️ prefix, no account email/profile ID).
   debug_assert(model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run1.turn, "claude-opus-5-6", "claude-opus-5-5", OVN_NOW), "first downgrade posted")
+  debug_assert(actual_turn_model(owner, "chat") == Some("claude-opus-5-5"), "actual model tracks 5.5")
   debug_assert(!model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run1.turn, "claude-opus-5-6", "claude-opus-5-5", OVN_NOW + 1000L), "repeat deduped")
   debug_assert(model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run1.turn, "claude-opus-5-6", "claude-opus-4-8", OVN_NOW + 2000L), "cascade to 4.8 posted")
+  debug_assert(actual_turn_model(owner, "chat") == Some("claude-opus-4-8"), "actual model tracks 4.8")
+  // Partial recovery 4.8 -> 5.5 updates actual_turn_model for message identity while suppressing duplicate warning notice.
   debug_assert(!model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run1.turn, "claude-opus-5-6", "claude-opus-5-5", OVN_NOW + 2500L), "oscillation to 5.5 deduped")
+  debug_assert(actual_turn_model(owner, "chat") == Some("claude-opus-5-5"), "partial recovery updates actual_turn_model to 5.5")
 
   let notices = md_notices(db, "chat")
   debug_assert(notices.length() == 2, "expected 2 notices")
@@ -866,7 +969,7 @@ test "model_downgraded_mid_turn posts non-failure notice, scopes dedup strictly,
   // Recovery is strictly exact: recovering `claude-opus-5-5` keeps `claude-opus-5-6` and unrelated `opus`.
   debug_assert(model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run_a_again.turn, "claude-opus-5-5", "claude-opus-4-8", OVN_NOW + 3450L), "separate 5.5 entry")
   debug_assert(model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run_a_again.turn, "opus", "claude-opus-4-8", OVN_NOW + 3460L), "separate opus entry")
-  model_recovered_mid_turn(Some(w), db, owner, "chat", run_a_again.turn, "claude-opus-5-5", "claude-opus-5-5")
+  model_recovered_mid_turn(db, owner, "chat", run_a_again.turn, "claude-opus-5-5", "claude-opus-5-5", w=Some(w))
   debug_assert(owner.failover.model_downgraded_notified.contains("chat\u{0000}acct-1@example.com\u{0000}claude-opus-5-6"), "recovering 5.5 keeps 5.6")
   debug_assert(owner.failover.model_downgraded_notified.contains("chat\u{0000}acct-1@example.com\u{0000}opus"), "recovering 5.5 keeps unrelated opus")
   debug_assert(!owner.failover.model_downgraded_notified.contains("chat\u{0000}acct-1@example.com\u{0000}claude-opus-5-5"), "recovering 5.5 removed 5.5")
@@ -926,6 +1029,7 @@ test "model_downgraded_mid_turn posts non-failure notice, scopes dedup strictly,
     claude_artifacts: true,
     recycle_on_end: false,
     is_takeover: false,
+    claude_disable_subagents: false,
   }
   owner.warm.set("chat", pi_warm)
   host_runtime::cancel(pi_warm.leave)

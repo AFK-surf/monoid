@@ -104,7 +104,9 @@ test "failover hooks: a recheck still marks its generation, and unwiring lets th
   let _ = ajq_drain_pool_jobs(pool)
 
   unwire_failover_profile_hooks(owner, door)
+  owner.failover.turn_ends.stop_tasks = fn(_key) { panic("the owner kept the remote stop hook") }
   owner.clear_hooks()
+  (owner.failover.turn_ends.stop_tasks)("chat")
   debug_assert(owner.failover.on_recheck_profile is None && owner.failover.on_refresh_models is None, "owner's failover hooks gone")
   debug_assert(owner.failover.on_mark_borrow_unavailable is None && door.tokens.on_login_generation is None, "door's hook gone")
   debug_assert(owner.opener is None && owner.remote_live is None && owner.told is None && owner.chat_made is None, "owner's hooks gone")

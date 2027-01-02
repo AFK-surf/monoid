@@ -132,6 +132,7 @@ fn old_count_typed(r : sql::SqlRow, id : String, read : views::CountRead, lead :
     thread: if width == 5 { r.col_opt_int64(at + 2) } else { None },
     session: if width != 5 { None } else if (flags & 32) != 0 { Some(id) } else { r.col_opt_text(at + 3) },
     unread: unread == Some(1L),
+    unread_null: unread.is_none(),
     mine: mine == Some(1L),
     watched: (flags & 4) != 0,
     old_tags: if tags { r.col_opt_text(at + width) } else { None },

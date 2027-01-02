@@ -507,7 +507,7 @@ test "apply_jobs_at_cut batches job_slot_left and skips unchanged UPDATE job" {
   let _ = jot_ok(t.core.events.apply_jobs(jot_parse("[" + list_jobs.join(",") + "]")))
   let point_lookups = t.count_sql(at, "SELECT sj.ord FROM session_job sj INDEXED BY session_job_jid WHERE sj.station=?1 AND sj.key=?2 AND sj.jid=?3")
   let batch_lookups = t.count_sql(at, "SELECT sj.key, sj.jid, sj.ord FROM json_each(?2)")
-  let noop_updates = t.count_sql(at, "UPDATE job SET json = ?3 WHERE station = ?1 AND id = ?2 AND json IS NOT ?3")
+  let noop_updates = t.count_sql(at, store::sql_job_open_text())
   jot_must(point_lookups == 0, "expected 0 point job_slot_left queries, got " + point_lookups.to_string())
   jot_must(batch_lookups == 1, "expected 1 batch job_slots_left_batch query, got " + batch_lookups.to_string())
   jot_must(noop_updates == 0, "expected 0 unchanged UPDATE job statements, got " + noop_updates.to_string())
@@ -529,6 +529,8 @@ test "apply_jobs_at_cut batches job_slot_left and skips unchanged UPDATE job" {
   let _ = jot_ok(t.core.events.apply_jobs(jot_parse("[" + mixed_jobs.join(",") + "]")))
   jot_must(t.count_sql(at_mix, "SELECT sj.ord FROM session_job sj INDEXED BY session_job_jid WHERE sj.station=?1 AND sj.key=?2 AND sj.jid=?3") == 0, "mixed: expected 0 point lookups")
   jot_must(t.count_sql(at_mix, "SELECT sj.key, sj.jid, sj.ord FROM json_each(?2)") == 1, "mixed: expected 1 batch lookup")
+  let mix_updates = t.count_sql(at_mix, store::sql_job_open_text())
+  jot_must(mix_updates == 8, "mixed: expected 8 sql_job_open_text updates for even items, got " + mix_updates.to_string())
   let got_ids : Array[String] = []
   for j in t.core.events.authoritative_jobs_snapshot() { got_ids.push(j_str(j, "id")) }
   jot_must(got_ids.join(",") == want_ids.join(","), "mixed order preserved: " + got_ids.join(",") + " vs " + want_ids.join(","))
@@ -575,5 +577,65 @@ test "apply_jobs_snapshot batches job_slot_left for 8 open jobs and skips batch 
   jot_must(t.cols("s0") == "0live1000", "dup+batch: expected session_job_meta repaired for s0, got " + t.cols("s0"))
   // Direct check: batch helper returns empty map on empty pairs and handles >256 dedup
   jot_must(jot_ok(store::job_slots_left_batch(db, t.core.station, [])).length() == 0, "empty batch returns empty map")
+  t.sh.dispose()
+}
+
+test "w35 job cache: on_job_detail counts across progress, dup, parent session_detail update, and special ids" {
+  let t = jot_new("w35_cache")
+  let db = t.core.db
+  let st = t.core.station
+  let put_ev = fn(id_json : base_codec::Json, sess : String, name : String, state : String, with_chat : Bool) -> wire::Event {
+    let fs : Array[(String, base_codec::Json)] = [
+      ("id", id_json), ("session", base_codec::json_str(sess)), ("name", base_codec::json_str(name)),
+      ("state", base_codec::json_str(state)), ("port", base_codec::json_null()),
+    ]
+    if with_chat { fs.push(("chat", base_codec::json_str("c-1"))) }
+    wire::Event::{ id: None, name: "job", data: base_codec::json_stringify(base_codec::json_obj(fs)) }
+  }
+  let send = fn(evs : Array[wire::Event]) -> Unit {
+    let _ = jot_ok(t.core.events.apply_sse_batch(evs))
+  }
+  jot_must(store::session_detail_put(db, st, "k-bg", jot_parse("{\"jobs\":[]}")), "seed k-bg")
+  send([put_ev(base_codec::json_str("bg-0"), "k-bg", "v1", "exited", false)])
+  t.told.clear()
+  // Repeat closed job: 0 notifications.
+  send([put_ev(base_codec::json_str("bg-0"), "k-bg", "v1", "exited", false)])
+  jot_must(t.told.length() == 0, "dup closed job must not notify, got " + t.told.length().to_string())
+  // Single-statement UPDATE session_detail invalidates whole-slot cache -> re-applying notifies once.
+  let _ = jot_ok(db.run("UPDATE session_detail SET detail = ? WHERE station = ? AND key = ?", params=[base_codec::json_str("{\"jobs\":[]}"), base_codec::json_str(st), base_codec::json_str("k-bg")]))
+  t.told.clear()
+  send([put_ev(base_codec::json_str("bg-0"), "k-bg", "v1", "exited", false)])
+  jot_must(t.told.length() == 1 && t.told[0] == "k-bg", "parent UPDATE session_detail on whole slot must notify")
+
+  // Left slot: progress notifies each time, dup notifies 0, parent UPDATE session_detail drops jobs -> 0 notifications.
+  jot_must(store::session_detail_put(db, st, "k", jot_parse("{\"jobs\":[]}")), "seed k")
+  send([put_ev(base_codec::json_str("live-0"), "k", "p1", "running", false)])
+  t.told.clear()
+  send([put_ev(base_codec::json_str("live-0"), "k", "p2", "running", false)])
+  send([put_ev(base_codec::json_str("live-0"), "k", "p3", "running", false)])
+  jot_must(t.told.length() == 2, "2 progress updates must notify twice, got " + t.told.length().to_string())
+  t.told.clear()
+  send([put_ev(base_codec::json_str("live-0"), "k", "p3", "running", false)])
+  jot_must(t.told.length() == 0, "dup open job must notify 0 times")
+  let _ = jot_ok(db.run("UPDATE session_detail SET detail = ? WHERE station = ? AND key = ?", params=[base_codec::json_str("{\"threads\":[]}"), base_codec::json_str(st), base_codec::json_str("k")]))
+  t.told.clear()
+  send([put_ev(base_codec::json_str("live-0"), "k", "p4", "running", false)])
+  jot_must(t.told.length() == 0, "parent UPDATE session_detail removing jobs must not notify")
+
+  // Escaped, numeric, and chat-bearing jobs: dup 0, update 3.
+  jot_must(store::session_detail_put(db, st, "k", jot_parse("{\"jobs\":[]}")), "restore k")
+  let e1 = put_ev(base_codec::json_str("esc\"id\\1"), "k", "v1", "running", false)
+  let n1 = put_ev(base_codec::json_int(42), "k", "v1", "running", false)
+  let c1 = put_ev(base_codec::json_str("with-chat-1"), "k", "v1", "running", true)
+  send([e1, n1, c1])
+  t.told.clear()
+  send([e1, n1, c1])
+  jot_must(t.told.length() == 0, "special dup must notify 0 times")
+  send([
+    put_ev(base_codec::json_str("esc\"id\\1"), "k", "v2", "running", false),
+    put_ev(base_codec::json_int(42), "k", "v2", "running", false),
+    put_ev(base_codec::json_str("with-chat-1"), "k", "v2", "running", true),
+  ])
+  jot_must(t.told.length() == 3, "special updates must notify 3 times, got " + t.told.length().to_string())
   t.sh.dispose()
 }

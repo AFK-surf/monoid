@@ -182,3 +182,77 @@ test "a thing's tile as a node: its initial on its colour, in its corner" {
   if !(marks_drawn(t).length() > 0) { panic("assertion failed at mark_node_wbtest.mbt:183: expected true") }
   if !(t.audit() == []) { panic("assert_eq failed at mark_node_wbtest.mbt:184") }
 }
+
+///|
+test "station_mark_node without over stays subscribed from cold empty state and clears emoji height on empty" {
+  let prev_pic = picture_of.v
+  for visible_only in [false, true] {
+    let url = "https://example.com/cold.png"
+    let ready_key = signals::signal("")
+    let emoji = signals::signal("")
+    let icon = signals::signal(url)
+    let box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    picture_of.v = fn(u, _) { if u == url { ready_key.get() } else { "" } }
+    let t = ui::Tester::new(fn(_c) { }, images=[(url, 64, 64)], finish=false, w=200.0, h=200.0, loc="src/controls/mark_node_wbtest_test.pion:196:13-196:110@ui")
+    ui::set_view_app(fn(root) {
+      root.box(fn(b) {
+        box_ref.v = Some(b)
+        b.lines_up(.Is(Some(view::Along::Start)), loc="src/controls/mark_node_wbtest_test.pion:200:9-200:54@ui") |> ignore
+        station_mark_node(b, fn() { emoji.get() }, fn() { icon.get() }, 20.0, fn() { theme().p.text }, fn() { 1 }, visible_only=visible_only, loc="src/controls/mark_node_wbtest_test.pion:201:9-201:130@ui")
+      }, loc="src/controls/mark_node_wbtest_test.pion:198:7-202:9@ui")
+      |> ignore
+    })
+    // Cold URL: empty key on initial render must NOT unsubscribe sets_together.
+    t.draw()
+    if marks_drawn(t).length() != 0 {
+      picture_of.v = prev_pic
+      panic("visible_only=\{visible_only}: cold empty mark drew instances before ready")
+    }
+    // Image key arrives and finishes decoding -> mark must appear.
+    ready_key.set(url)
+    t.frame()
+    for p in t.pending() {
+      t.finish(1, p.1)
+    }
+    t.frame()
+    t.run_for(300.0)
+    let has_img = collections::arr_iter(t.drawlist().split("\n")).any(fn(l) { l.starts_with("image ") })
+    if !has_img {
+      picture_of.v = prev_pic
+      panic("visible_only=\{visible_only}: cold URL did not render image after key arrived and decoded")
+    }
+    // emoji -> empty -> glyph transitions must clear text height and keep reacting.
+    icon.set("")
+    emoji.set("🚀")
+    t.frame()
+    if marks_drawn(t).length() == 0 {
+      picture_of.v = prev_pic
+      panic("visible_only=\{visible_only}: emoji did not render")
+    }
+    emoji.set("")
+    t.frame()
+    if marks_drawn(t).length() != 0 {
+      picture_of.v = prev_pic
+      panic("visible_only=\{visible_only}: empty after emoji still drew instances")
+    }
+    let after_h = match box_ref.v {
+      Some(b) => {
+        let (_, _, _, hh) = b.placed_window_now()
+        hh
+      }
+      Option::None => -1.0
+    }
+    if after_h > 0.5 {
+      picture_of.v = prev_pic
+      panic("visible_only=\{visible_only}: empty after emoji retained stale height \{dmath::format_double_shortest(after_h)}")
+    }
+    icon.set("glyph:laptop")
+    t.frame()
+    if marks_drawn(t).length() == 0 {
+      picture_of.v = prev_pic
+      panic("visible_only=\{visible_only}: glyph after empty did not render")
+    }
+    t.dispose()
+  }
+  picture_of.v = prev_pic
+}

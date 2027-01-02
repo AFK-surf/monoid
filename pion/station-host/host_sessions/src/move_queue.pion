@@ -20,7 +20,7 @@ pub struct QueuedMove {
 
 let MOVE_QUEUE_MOST : Int = 64
 
-enum QueueTaken { Runs; Waits; Already; Full }
+enum QueueTaken { Runs; Waits; Already; Full; Stopping }
 
 fn queued_key(item : String) -> String { "queued:" + item }
 
@@ -29,12 +29,20 @@ fn queued_key(item : String) -> String { "queued:" + item }
 fn MoveHandle::take_or_queue(self : MoveHandle, lang : host_upkeep::Words, q : QueuedMove, keys : Array[String]) -> host_http::Reply {
   // (the queue's lock is always the first held: a turn ending meanwhile looks at the queue only after this)
   let taken = self.shown.queued.with_lock(fn(xs) {
+    if self.shutting_down() || host_runtime::cancelled(self.leaving) { return QueueTaken::Stopping }
     if self.shown.includes_session(q.item) { return QueueTaken::Already }
     for x in xs { if x.ws == q.ws && x.item == q.item { return QueueTaken::Already } }
-    if xs.length() == 0 && self.take(q.ws) {
-      self.shown.asked(q.ws,q.to,q.to_name,keys)
-      return QueueTaken::Runs
+    if xs.length() == 0 {
+      match self.take_turn(q.ws) {
+        Taken => {
+          self.shown.asked(q.ws,q.to,q.to_name,keys)
+          return QueueTaken::Runs
+        }
+        Stopping => return QueueTaken::Stopping
+        Busy => ()
+      }
     }
+    if self.shutting_down() || host_runtime::cancelled(self.leaving) { return QueueTaken::Stopping }
     if xs.length() >= MOVE_QUEUE_MOST { return QueueTaken::Full }
     xs.push(q)
     self.shown.asked_at(queued_key(q.item),"queued",q.ws,q.to,q.to_name,keys)
@@ -49,24 +57,60 @@ fn MoveHandle::take_or_queue(self : MoveHandle, lang : host_upkeep::Words, q : Q
     Waits => self.start_next()
     Already => return move_error(409,move_words(lang,"station.move.why.chatHandingAlready",[]))
     Full => return move_error(409,move_words(lang,"station.move.why.anotherRunning",[]))
+    Stopping => return move_error(503,"station is stopping")
   }
   move_reply(202,base_codec::json_obj([("ok",base_codec::json_bool(true))]))
 }
 
 // The first chat waiting begun, where no turn is under way. Called as each turn ends.
 fn MoveHandle::start_next(self : MoveHandle) -> Unit {
-  let next = self.shown.queued.with_lock(fn(xs) {
-    if xs.length() == 0 || !self.take(xs[0].ws) { return None }
+  let (next, dropped) = self.shown.queued.with_lock(fn(xs) {
+    let drain_all = fn() -> Array[QueuedMove] {
+      let gone : Array[QueuedMove] = []
+      while xs.length() > 0 {
+        let q = xs.remove(0)
+        self.shown.end(queued_key(q.item))
+        gone.push(q)
+      }
+      gone
+    }
+    if self.shutting_down() || host_runtime::cancelled(self.leaving) { return (None, drain_all()) }
+    if xs.length() == 0 { return (None, []) }
+    match self.take_turn(xs[0].ws) {
+      Taken => ()
+      Busy => return (None, [])
+      Stopping => return (None, drain_all())
+    }
     let q = xs.remove(0)
     self.shown.queue_begins(queued_key(q.item),q.ws)
-    Some(q)
+    (Some(q), [])
   })
+  for q in dropped {
+    chat_failures_record(q.data,q.ws,q.item,q.to,q.cut,host_shim::wall_ms(),to_name=q.to_name)
+    match q.wait_done {
+      Some(ch) => {
+        let _ = ch.send(base_codec::json_stringify(base_codec::json_obj([
+          ("done",base_codec::json_arr([])),("refused",base_codec::json_arr([])),("stopped",base_codec::json_arr([])),("failed",failed_item("chats",q.item,q.cut)),
+        ])))
+      }
+      None => ()
+    }
+  }
+  if dropped.length() > 0 { self.shown.tell() }
   match next {
     Some(q) => {
       self.shown.tell()
       if !self.turns.send(q.turn) {
         // (the station stops: its chat stays here, and its page says so)
         chat_failures_record(q.data,q.ws,q.item,q.to,q.cut,host_shim::wall_ms(),to_name=q.to_name)
+        match q.wait_done {
+          Some(ch) => {
+            let _ = ch.send(base_codec::json_stringify(base_codec::json_obj([
+              ("done",base_codec::json_arr([])),("refused",base_codec::json_arr([])),("stopped",base_codec::json_arr([])),("failed",failed_item("chats",q.item,q.cut)),
+            ])))
+          }
+          None => ()
+        }
         self.release_turn()
       }
     }
@@ -121,6 +165,7 @@ fn MoveHandle::drop_queued_ws(self : MoveHandle, ws : String) -> Int {
     }
     gone.to_imm()
   })
+  if dropped.length() > 0 { self.shown.tell() }
   for q in dropped {
     match q.wait_done {
       Some(ch) => {

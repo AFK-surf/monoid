@@ -7,9 +7,39 @@ import "text"
 import "ui"
 import "view"
 
-// Where an agent stands, said one way wherever it is shown (a chat's sheet's agent title, its history's details): the
-// library's dot of its tone, its words and, muted, for how long, counting on each second from when it began
-// (agent_card_node.mbt's agent_wait_of, agent_card_seconds: the agent card's clock, the same).
+// An agent said one way wherever it is shown (a chat's sheet's agent title, its history's details): its name, and where
+// it stands: the library's dot of its tone, its words and, muted, for how long, counting on each second from when it
+// began (agent_card_node.mbt's agent_wait_of, agent_card_seconds: the agent card's clock, the same).
+
+///|
+/// The model of agent `a`: its name, its id where the core says no name of it, the default one where it was given none.
+pub fn agent_model_said(a : Option[core_bus::TypedChatAgent]) -> String {
+  guard a is Some(x) else { return "" }
+  match (x.session.model_name.unwrap_or(""), x.session.model.unwrap_or("")) {
+    ("", "") => sf::t("web-pages.profiles.defaultModel")
+    ("", id) => id
+    (name, _) => name
+  }
+}
+
+///|
+/// Whether agent `a` was given a model, which its name says then: what is left of its account is that model's alone as
+/// the core says it.
+pub fn agent_model_named(a : Option[core_bus::TypedChatAgent]) -> Bool {
+  match a { Some(x) => x.session.model.unwrap_or("") != ""; Option::None => false }
+}
+
+///|
+/// Agent `a`'s name in one piece, as its messages say it in several (model_agent_segments_static): its model
+/// (agent_model_said), how hard it thinks in the words of its levels (effort_text), its number in its chat. One that says
+/// neither its model nor that goes by what the core calls it.
+pub fn agent_name_said(a : Option[core_bus::TypedChatAgent]) -> String {
+  guard a is Some(x) else { return "" }
+  let effort = x.session.effort.unwrap_or("")
+  if (x.session.model_name.unwrap_or(""), x.session.model.unwrap_or(""), effort) is ("", "", "") { return x.session.agent_text }
+  let nth = x.nth.unwrap_or(0L)
+  agent_model_said(a) + (if effort == "" { "" } else { " · " + effort_text(effort) }) + (if nth > 0L { " #" + nth.to_string() } else { "" })
+}
 
 ///|
 /// A session's tone (the core's accent | green | blue | red | neutral, format.ts statusText) as the library's dot says
@@ -58,6 +88,7 @@ pub fn agent_status_node(v : view::View, src : sfbase::Source, a : () -> Option[
       d
       .height(.By(fn() { Some(sf::node_line(d, ui::tree_theme().text_size(.Meta))) }), loc="src/sfpages/agent_status_shared.pion@stillfail")
       .row(.Is(true), loc="src/sfpages/agent_status_shared.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfpages/agent_status_shared.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/agent_status_shared.pion@stillfail")
       .shrink(.Is(0.0), loc="src/sfpages/agent_status_shared.pion@stillfail")
       |> ignore
@@ -72,7 +103,8 @@ pub fn agent_status_node(v : view::View, src : sfbase::Source, a : () -> Option[
         let said = since()
         let runs = [text::span(match a() { Some(x) => x.session.status_text; _ => "" })]
         if said != "" {
-          runs.push(text::span(" · " + said, color=ui::style_ink(agent_since_ink_style)))
+          // (how long kept together: never `6m` alone on a line under `1m 17s /`)
+          runs.push(text::span(" · " + said.split(" ").join("\u{A0}"), color=ui::style_ink(agent_since_ink_style)))
         }
         runs
       }), loc="src/sfpages/agent_status_shared.pion@stillfail")

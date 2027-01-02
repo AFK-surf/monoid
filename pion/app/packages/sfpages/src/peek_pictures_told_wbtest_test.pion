@@ -1,9 +1,11 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 
 // A card's pictures read by nodes of the window's tree (sfbase's peek_pictures.mbt: link_picture_told,
@@ -92,4 +94,53 @@ test "a file peek's picture read by a node: none asked as it is drawn; told as i
   if !(asked.length() == 0) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:95") }
   // (a picture its value names none of: none, asked of nothing)
   if !(sfbase::file_peek_picture_told(src, "ws1/st1", "s-c1", "a.txt", Option::None, Some(codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("text"))])))) == "!") { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:97") }
+}
+
+///|
+test "link_card_node renders both typed view string markers and plain Json::Object previews" {
+  let check_mode = fn(use_marker : Bool) -> Unit {
+    sfbase::reset()
+    let asked = []
+    let src = peek_pictures_source(asked)
+    let url = "https://example.com/bench/shot"
+    let json_val = sffixture::fixture_link_preview(url)
+    let typed_v = match sfbase::link_preview_view_of(Some(json_val)) {
+      Some(tv) => tv
+      None => panic("fixture link preview must decode as TypedLinkPreviewView")
+    }
+    let was_lookup = sfbase::chats_typed_lookup.v
+    let head = if use_marker {
+      let marker = codec::Json::String("view 9942")
+      sfbase::chats_typed_lookup.v = fn(v) {
+        if physical_equal(v, marker) {
+          Some(core_bus::TypedView::LinkPreview(typed_v))
+        } else {
+          Option::None
+        }
+      }
+      marker
+    } else {
+      json_val
+    }
+    let title = typed_v.title.unwrap_or("")
+    if title == "" { panic("fixture link preview must have a title") }
+    let state = signals::computed(fn(_) { sfbase::TopicState::{ value: Some(head), error: Option::None, version: 1, waiting: false } })
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      link_card_node(root, src, "ws1/st1", state, fn() { url }, fn() { "" }, fn() { "" }, fn(_) { })
+    }, w=400.0, h=400.0, loc="src/sfpages/peek_pictures_told_wbtest.mbt:100:1@stillfail")
+    t.draw()
+    if t.find(title) is Some(_) { panic("card must wait for pictures before showing title (marker=" + use_marker.to_string() + ")") }
+    peek_pictures_answer(asked)
+    ui::came_from_outside()
+    t.draw()
+    let shown = t.find(title)
+    sfbase::chats_typed_lookup.v = was_lookup
+    if !(shown is Some(_)) { panic("card did not render title (marker=" + use_marker.to_string() + "): " + title) }
+  }
+  check_mode(true)
+  check_mode(false)
 }

@@ -359,7 +359,7 @@ pub fn vertex_account_project(key : String) -> Option[String] {
 
 pub fn takes_fast(p : Profile) -> Bool {
   match p.runtime {
-    Some(RuntimeKind::Codex) => access_kind_eq(p.access_kind, AccessKind::Subscription)
+    Some(RuntimeKind::Codex) | Some(RuntimeKind::Grok) => access_kind_eq(p.access_kind, AccessKind::Subscription)
     Some(RuntimeKind::Claude) => {
       access_kind_eq(p.access_kind, AccessKind::AnthropicApi) ||
       access_kind_eq(p.access_kind, AccessKind::Subscription) ||

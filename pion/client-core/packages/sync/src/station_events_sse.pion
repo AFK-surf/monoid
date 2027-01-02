@@ -447,9 +447,7 @@ fn StationEvents::apply_sse_job(
   let sess = match j_opt_str(payload, "session") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   let st = j_str(payload, "state")
   let open = st == "running" || (st == "paused" && j_str(payload, "kind") == "schedule") || (st == "exited" && !j_is_null_or_absent(payload, "port"))
-  let existing = match store::row_typed(b.db, "SELECT ord, json, chat, open, session FROM job WHERE station = ? AND id = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(jid)], fn(r : sql::SqlRow) -> store::JobRowHeld {
-    store::JobRowHeld::{ ord: r.col_double(0), json: r.col_text(1), chat: r.col_opt_text(2), open: r.col_int(3) == 1, session: r.col_opt_text(4) }
-  }) {
+  let existing = match store::job_row_read(b.db, self.station, jid) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => found
   }
@@ -457,7 +455,7 @@ fn StationEvents::apply_sse_job(
   // (in place in its session's detail first, as `onJob` puts it, held over or not: as a list carries it, `job_listed`;
   // where that is just what the job's open row holds after, the detail reads it there)
   let listed = job_listed(payload)
-  match store::session_detail_job_in_burst(b, self.station, sess, listed, open_row=open && base_codec::json_matches_canonical(listed, raw)) {
+  match store::session_detail_job_in_burst(b, self.station, sess, listed, open_row=open && base_codec::json_matches_canonical(listed, raw), known_job=Some((jid, existing))) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(true) => (self.on_job_detail)(sess)
     sql::SqlResult::Ok(false) => ()
@@ -582,6 +580,7 @@ fn StationEvents::apply_one_sse_event_untimed(
             }
           }
         }
+        if self.tell_rows_read(b, th) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
         return sql::SqlResult::Ok(1)
       }
     }
@@ -632,15 +631,16 @@ fn StationEvents::apply_one_sse_event_untimed(
     // and recompute `chat.asks` in the same transaction (1:1 `decisions.ts:339-345` `withLetGo`).
     let chat_rows = match store::rows_typed(
       b.db,
-      "SELECT id, json FROM chat WHERE station = ? AND archived = 0 AND thread = ?",
+      "SELECT archived, id, json, unread FROM chat WHERE station = ? AND thread = ?",
       [sql::SqlParam::Text(self.station), sql::SqlParam::Int64(th)],
-      fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) },
+      fn(r : sql::SqlRow) -> (Int, String, String, Option[Int64]) { (r.col_int(0), r.col_text(1), r.col_text(2), r.col_opt_int64(3)) },
     ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rs) => rs
     }
     for ci in 0..<chat_rows.length() {
-      let (cid, chat_json) = chat_rows[ci]
+      let (arch, cid, chat_json, unread) = chat_rows[ci]
+      if arch != 0 { continue }
       match base_codec::json_parse(chat_json) {
         base_codec::JsonParseResult::Ok(cj) => {
           let mut updated = cj
@@ -671,6 +671,8 @@ fn StationEvents::apply_one_sse_event_untimed(
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(n) => {
               self.note_untracked_chat_row(1L, cid, arch=0, session=j_str(cj, "session"), thread=if th >= -2147483648L && th <= 2147483647L { Some(th.to_int()) } else { None }, named_dropped=n > 0)
+              // (told though no more is said of the chat: what they let go of is no news once asked for again, `NoticesHeard`)
+              if !physical_equal(updated, cj) { self.tell_row_marked(cid, cj, updated, unread) }
               changed_chats.push(cid)
             }
           }
@@ -834,12 +836,14 @@ fn StationEvents::write_overview_as(
   raw : Option[String] = None,
   hold_readings : Bool = false,
 ) -> sql::SqlResult[Int] {
+  if !physical_equal(self.db, b.db) { return sql::SqlResult::Ok(0) }
   // (its text as told says another reset: not read where one is settled)
   let (value, raw) = match (if edited.is_none() && prev_fields.is_none() { self.overview_resets_settled(b, value) } else { None }) { Some(v) => (v, None); None => (value, raw) }
   // (told whole as kept, or moving its readings alone: nothing written, `overview_write_fast.pion`; else written with
   // what it says as kept taken as the very values kept, so what is made of them is found where it is)
   let (shortcut, whole_diff, whole_ordered, value) = if edited.is_none() && prev_fields.is_none() { self.overview_whole_shortcut(b, value, overview_tag, raw, events) } else { (None, None, false, value) }
   match shortcut { Some(r) => return r; None => () }
+  if !physical_equal(self.db, b.db) { return sql::SqlResult::Ok(0) }
   // (accounts whose readings alone moved stay as the row says them, whatever else is written: `row_profiles_split`)
   let split_of = if hold_readings { None } else { self.row_profiles_split(b, value) }
   let (value, edited, whole_diff, raw, prev_fields, row_tag) = match split_of {
@@ -872,11 +876,12 @@ fn StationEvents::write_overview_as(
       _ => false
     }
   } else { false }
-  let st_gen_before = b.db.table_generation("station")
+  let row_gens_before = store::DbGuard::new(["station", "station_profile"], require_trusted=false, allow_read_only=true)
+  let st_gen_before = if row_gens_before.settle(b.db) is store::DbSettle::Reset { row_gens_before.gens[0] } else { -1L }
   let rows_before = rows_tables_of(b.db)
   // A full event has no patch base. Reuse a warm one only while this station's generation still matches.
   let prior_fields = match (prev_fields, self.rd.kept) {
-    (None, Some((id, gen, fs))) if id == b.db.id && gen == store::station_overview_row_gen_sync(b.db, self.station) => Some(fs)
+    (None, Some((id, gen, fs))) if id == b.db.id && gen == store::station_overview_row_gen_sync(b.db, self.station) && self.rd.kept_matches(b.db) => Some(fs)
     _ => prev_fields
   }
   // (written directly, the projections' triggers stand aside: where neither projection was written, they are as before)
@@ -884,7 +889,7 @@ fn StationEvents::write_overview_as(
   let sp_gen_before = store::station_part_row_gen_sync(b.db, self.station, false)
   let split = overview_split_count(b.db, value)
   let previous = self.overview_json_kept(b.db)
-  let profiles_gen = b.db.table_generation("station_profile")
+  let profiles_gen = row_gens_before.gen_at(1)
   let fields_gen = store::overview_fields_gen(b.db)
   let skip_primary = hold_readings && self.station_row_holds(b.db, split)
   let (json_text, json_fields, json_index, json_profiles) = match value {
@@ -898,8 +903,9 @@ fn StationEvents::write_overview_as(
       base_codec::Json::Obj(_) => Some(store::OverviewTexts::{ fields: json_fields, profiles: json_profiles })
       _ => None
   }) {
-    sql::SqlResult::Err(e) => { self.rd.kept_json = None; self.rd.kept_profiles_part = None; sql::SqlResult::Err(e) }
+    sql::SqlResult::Err(e) => { if physical_equal(self.db, b.db) { self.rd.kept_json = None; self.rd.kept_profiles_part = None }; sql::SqlResult::Err(e) }
     sql::SqlResult::Ok(n) => {
+      if !physical_equal(self.db, b.db) { return sql::SqlResult::Ok(n) }
       match (match row_tag { Some(_) => write_sync_tag_in_burst(b, self.station, "overview", row_tag); None => self.overview_tag_let_go(b) }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
@@ -1175,7 +1181,7 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
     None => ()
   }
   // A durable edit needs the whole document. Promote the same primary before projecting or writing it.
-  if defer_profiles && self.rd.kept.is_none() {
+  if defer_profiles && !self.rd.kept_matches(b.db) {
     kept = match self.overview_kept_fields(b) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(Some(fs)) => fs
@@ -1384,6 +1390,7 @@ fn StationEvents::overview_read_failed(self : StationEvents, read : OverviewRead
 /// Only a committed overview confirms a read. A merged answer confirms a move, but an optimistic write
 /// still needs the station's own answer without concurrent edits (cc_puts.pion).
 fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String, base_codec::Json)], overview_tag : Option[(String, String)] = None, applied : Option[Int] = None, clean : Bool = false) -> Unit {
+  let db = self.db
   let events : Array[CoreEvent] = []
   self.burst_overview_delta = None
   self.burst_rows_writes.clear()
@@ -1392,6 +1399,7 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
     self.write_overview(b, base_codec::Json::Obj(fs), events, overview_tag=overview_tag)
   }) {
     sql::SqlResult::Ok(n) => {
+      if !physical_equal(self.db, db) { return }
       self.woke.overview_commit_gen += 1
       self.rd.held.heard_whole(self.db.id, self.station, self.answered_as())
       match applied {
@@ -1438,6 +1446,7 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
       }
     }
     sql::SqlResult::Err(_) => {
+      if !physical_equal(self.db, db) { return }
       self.readings_batch_ended(false)
       self.tell_readings(false)
       self.clear_overview_baselines()
@@ -1479,11 +1488,7 @@ fn StationEvents::apply_shared_row(
         sql::SqlResult::Ok(_) => ()
       }
       changed_chats.push(cid)
-      let cb = self.on_chat_client_key
-      match cb(b, cid, j_opt_str(payload, "clientKey").unwrap_or("")) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
-      }
+      if self.reconcile_chat_row(b, cid, payload) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       return sql::SqlResult::Ok(1)
     }
   }

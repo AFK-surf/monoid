@@ -462,3 +462,90 @@ test "zero-copy collect loop preserves CRLF/LF splitting and respects standard_p
     }
   }
 }
+
+test "history_collect_fast: raw byte prefilter masks \\uXXXX, guards escapes/case-folds, and checks per-line" {
+  let (pats, flags, los, his) = compile_collect_prefilter_with_masks(true, ["alpha", "zebra"])
+  cf_expect(pats.length() == 2, "both words eligible")
+  // Exact/case-insensitive raw match cannot skip.
+  let b_hit = "{\"text\":\"hello ALPHA world\"}\n".to_bytes()
+  cf_expect(!bytes_range_safe_without_word(b_hit, 0, b_hit.length(), "claude", pats[0], flags[0], los[0], his[0]), "CI hit cannot skip")
+  // Safe single-layer \u0058 ('X') absent from "alpha" passes through.
+  let b_safe_u = "{\"text\":\"\\u0058\"}\n".to_bytes()
+  cf_expect(bytes_range_safe_without_word(b_safe_u, 0, b_safe_u.length(), "claude", pats[0], flags[0], los[0], his[0]), "unrelated \\u0058 is safe")
+  // Unsafe \u0061 ('a') present in "alpha" must NOT skip.
+  let b_bad_u = "{\"text\":\"\\u0061lpha\"}\n".to_bytes()
+  cf_expect(!bytes_range_safe_without_word(b_bad_u, 0, b_bad_u.length(), "claude", pats[0], flags[0], los[0], his[0]), "matching-char \\u0061 must not skip")
+  // Double-layer \\u0058 must NOT skip.
+  let b_dbl_u = "{\"text\":\"\\\\u0058\"}\n".to_bytes()
+  cf_expect(!bytes_range_safe_without_word(b_dbl_u, 0, b_dbl_u.length(), "claude", pats[0], flags[0], los[0], his[0]), "double-layer \\\\u0058 must not skip")
+  // Block with line 1 missing "alpha" and line 2 missing "zebra" skips cleanly.
+  let b_lines = "{\"text\":\"zebra\"}\r\n\n{\"text\":\"alpha\"}\n".to_bytes()
+  cf_expect(can_skip_block_raw_bytes(b_lines, 0, b_lines.length(), "claude", pats, flags, los, his), "per-line exclusion skips block")
+  // Block where line 2 contains both words must NOT skip.
+  let b_both = "{\"text\":\"zebra\"}\n{\"text\":\"alpha zebra\"}\n".to_bytes()
+  cf_expect(!can_skip_block_raw_bytes(b_both, 0, b_both.length(), "claude", pats, flags, los, his), "block with matching line must not skip")
+  // Kelvin sign guards 'k', dotted I guards 'i', slash guards '\/', edge '_' guards cursor/grok/agy.
+  let (kp, kf, kl, kh) = compile_collect_prefilter_with_masks(true, ["skip"])
+  let b_kelvin = "{\"text\":\"s\u{212A}p\"}\n".to_bytes()
+  let b_dotted = "{\"text\":\"sk\u{0130}p\"}\n".to_bytes()
+  cf_expect(!bytes_range_safe_without_word(b_kelvin, 0, b_kelvin.length(), "claude", kp[0], kf[0], kl[0], kh[0]), "Kelvin sign must not skip for 'k'")
+  cf_expect(!bytes_range_safe_without_word(b_dotted, 0, b_dotted.length(), "claude", kp[0], kf[0], kl[0], kh[0]), "Dotted I must not skip for 'i'")
+  let (sp, sf, sl, sh) = compile_collect_prefilter_with_masks(true, ["a/b"])
+  let b_slash = "{\"text\":\"a\\/b\"}\n".to_bytes()
+  cf_expect(!bytes_range_safe_without_word(b_slash, 0, b_slash.length(), "claude", sp[0], sf[0], sl[0], sh[0]), "escaped slash must not skip")
+  let (up, uf, ul, uh) = compile_collect_prefilter_with_masks(true, ["_tok"])
+  let b_plain = "{\"text\":\"none\"}\n".to_bytes()
+  cf_expect(!bytes_range_safe_without_word(b_plain, 0, b_plain.length(), "cursor", up[0], uf[0], ul[0], uh[0]), "edge underscore blocked on cursor")
+  cf_expect(!bytes_range_safe_without_word(b_plain, 0, b_plain.length(), "hermes", up[0], uf[0], ul[0], uh[0]), "edge underscore blocked on hermes")
+  cf_expect(bytes_range_safe_without_word(b_plain, 0, b_plain.length(), "claude", up[0], uf[0], ul[0], uh[0]), "edge underscore allowed on claude")
+  // P0-2: \u005c is always unsafe even when query word contains no backslash.
+  let b_u5c = "{\"text\":\"\\u005cu0061lpha\"}\n".to_bytes()
+  cf_expect(!bytes_range_safe_without_word(b_u5c, 0, b_u5c.length(), "codex", pats[0], flags[0], los[0], his[0]), "\\u005c must never skip")
+  // P2-3: single-word query cannot skip via per-line pass when whole block fails.
+  let b_one = "{\"text\":\"other\"}\n{\"text\":\"alpha\"}\n".to_bytes()
+  cf_expect(!can_skip_block_raw_bytes(b_one, 0, b_one.length(), "claude", [pats[0]], [flags[0]], [los[0]], [his[0]]), "single word block with hit must not skip")
+}
+
+fn cf_raw_prefilter_assert(rt : String, line : String, words : Array[String], must_not_skip : Bool, label : String) -> Unit {
+  let (pats, flags, los, his) = compile_collect_prefilter_with_masks(true, words)
+  let raw = line.to_bytes()
+  let skipped = can_skip_block_raw_bytes(raw, 0, raw.length(), rt, pats, flags, los, his)
+  cf_expect(skipped == !must_not_skip, label + ": expected skipped=" + (!must_not_skip).to_string() + " got " + skipped.to_string() + " on rt=" + rt)
+}
+
+test "history_collect_fast: P0 counterexamples and all 15 runtimes + unknown raw-prefilter guards" {
+  // P0-1: Codex exec second-layer JS string unescape (\\x drops \ except n/t/r/b/f; \v/\0 become controls).
+  let exec_dont = "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"input\":\"tools.sh({cmd:'don\\\\'t'})\"}}"
+  let exec_dot = "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"input\":\"tools.sh({cmd:'history\\\\.sidecar'})\"}}"
+  let exec_dollar = "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"input\":\"tools.sh({cmd:'path=\\\\${HOME}/bin'})\"}}"
+  let exec_cap_r = "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"input\":\"tools.sh({cmd:'foo\\\\Rbar'})\"}}"
+  let exec_v = "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"input\":\"tools.sh({cmd:'foo\\\\vbar'})\"}}"
+  let exec_zero = "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"input\":\"tools.sh({cmd:'foo\\\\0bar'})\"}}"
+  cf_raw_prefilter_assert("codex", exec_dont, ["don't"], true, "P0-1 codex exec don\\'t")
+  cf_raw_prefilter_assert("codex", exec_dot, ["history.sidecar"], true, "P0-1 codex exec history\\.sidecar")
+  cf_raw_prefilter_assert("codex", exec_dollar, ["path=${home}/bin"], true, "P0-1 codex exec \\${HOME}/bin")
+  cf_raw_prefilter_assert("codex", exec_cap_r, ["foorbar"], true, "P0-1 codex exec \\R")
+  cf_raw_prefilter_assert("codex", exec_v, ["u000bbar"], true, "P0-1 codex exec \\v")
+  cf_raw_prefilter_assert("codex", exec_zero, ["u0000bar"], true, "P0-1 codex exec \\0")
+  // P0-2: Codex function_call double-layer \u005cu0061lpha.
+  let fc_u5c = "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"sh\",\"arguments\":\"{\\\"cmd\\\":\\\"\\u005cu0061lpha\\\"}\"}}"
+  cf_raw_prefilter_assert("codex", fc_u5c, ["alpha"], true, "P0-2 codex fc \\u005cu0061lpha")
+  // P0-3: cursor-family MCP tool synthesis across all 9 cursor-family runtimes + grok.
+  let cursor_mcp = "{\"type\":\"tool\",\"time\":1766527800123,\"name\":\"mcp\",\"args\":{\"providerIdentifier\":\"gh\",\"toolName\":\"create_issue\",\"args\":{}},\"result\":\"ok\"}"
+  let cursor_family = ["cursor", "devin", "hermes", "agy", "copilot", "kiro", "fx", "vibe", "acp"]
+  for rt in cursor_family {
+    cf_raw_prefilter_assert(rt, cursor_mcp, ["_create_issue"], true, "P0-3 cursor-family mcp " + rt)
+  }
+  cf_raw_prefilter_assert("grok", cursor_mcp, ["_create_issue"], true, "P0-3 grok edge underscore")
+  // Sweep across all 15 known runtimes + 1 unknown runtime (full timeline_of oracle lives in host_sessions).
+  let all_rts = [
+    "claude", "mar", "dsh", "grok", "pi",
+    "cursor", "devin", "hermes", "agy", "copilot", "kiro", "fx", "vibe", "acp",
+    "codex", "unknown_rt",
+  ]
+  for rt in all_rts {
+    let basic = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"\\u0061lpha \\u0058\"}]}}"
+    cf_raw_prefilter_assert(rt, basic, ["moon"], false, "miss " + rt)
+    cf_raw_prefilter_assert(rt, basic, ["alpha"], true, "hit " + rt)
+  }
+}

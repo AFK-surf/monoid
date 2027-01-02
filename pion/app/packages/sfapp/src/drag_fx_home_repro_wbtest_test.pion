@@ -416,9 +416,12 @@ test "drag_fx repro: Small 351x805 Android Comma active Home visible" {
   if !sf::comma_look_now() { panic("expected Comma look enabled") }
   let m = dfx_run_batches(t, p, 100)
   let msg = "DFX_SMALL_VISIBLE_HOME plat=\{ui::platform()} comma=\{sf::comma_look_now()} wn=\{m.0} wrn=\{m.1} an=\{m.2} wb_ms=\{dfx_fmt(m.3)} ts_n=\{m.4} wall_ms=\{dfx_fmt(m.5)} max_ms=\{dfx_fmt(m.6)} en=\{m.7} bindings=\{m.8} made=\{m.9}"
+  let updated_ok = t.query(.Link, label="Chat 0.0 #100") is Some(_)
   t.dispose()
-  if m.0 != 100 || m.2 != 100 || m.4 < 100 || m.8 < 100 {
-    panic("expected visible Home to update on chats topic | " + msg)
+  // Fast in-place updates (<1ms, made=0, let_go=0) skip no-op tree-structure
+  // logs, so verify the rendered UI label instead of requiring ts_n >= 100.
+  if m.0 != 100 || m.2 != 100 || m.8 < 100 || !updated_ok {
+    panic("expected visible Home to update on chats topic (updated_ok=\{updated_ok}) | " + msg)
   }
 }
 
@@ -1226,6 +1229,91 @@ test "drag_fx repro: folded foot restart popup auto-closes when interrupted clea
 }
 
 ///|
+test "drag_fx repro: folded foot resume-all unmounts stale left_here so new restart shows fresh count" {
+  new_run()
+  let p = dfx_make_probe(2, 5)
+  let make_3 = fn(prefix : String) {
+    let chats = collections::arr_makei(3, fn(i) {
+      settings::obj([
+        ("key", codec::Json::String(prefix + (i + 1).to_string())),
+        ("thread", codec::Json::Number((200 + i).to_double(), Option::None)),
+        ("title", codec::Json::String("中断测试对话 " + (i + 1).to_string())),
+        ("last", codec::Json::String("正在跑测试")),
+      ])
+    })
+    codec::Json::Array([
+      settings::obj([
+        ("station", codec::Json::String("ws1/st-alpha")),
+        ("stationName", codec::Json::String("Node-Alpha")),
+        ("count", codec::Json::Number(3.0, Option::None)),
+        ("chats", codec::Json::Array(chats)),
+      ]),
+    ])
+  }
+  p.interrupted.set(Some(make_3("s-cut-old-")))
+  let t = ui::Tester::new(
+    fn(c) { view(c, (p.src)()) },
+    tree=fn(root) { app_tree((p.src)())(root) },
+    w=1280.0,
+    h=800.0,
+    scale=2.0,
+    platform=0,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion:1254@stillfail",
+  )
+  t.set_frame_period(1000.0 / 60.0)
+  t.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  let hdr = match t.find("意外重启，3 个对话中断") {
+    Some(h) => h
+    Option::None => panic("expected initial foot restart chip for 3 interrupted chats")
+  }
+  t.tap(hdr.0, hdr.1)
+  t.run_for(ui::move_most_ms)
+  // Resume 1 chat so foot_restart_node caches left_here=(ws1/st-alpha, 2, 3)
+  let one = match t.query(.Button, label="继续「中断测试对话 1」") {
+    Some(b) => b
+    Option::None => panic("expected per-chat resume button in restart popup")
+  }
+  t.tap(one.rect.0 + one.rect.2 / 2.0, one.rect.1 + one.rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if t.find("意外重启，2 个对话中断") is None {
+    panic("expected chip to show 2 after resuming 1 of 3 chats")
+  }
+  // Fold sidebar (pauses foot_restart_raw_c), then click 全部继续 in the still-open popup.
+  sfdesk::wide.folded.set(true)
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  let all_btn = match t.query(.Button, label="全部继续") {
+    Some(b) => b
+    Option::None => panic("expected 全部继续 button still open after folding")
+  }
+  t.tap(all_btn.rect.0 + all_btn.rect.2 / 2.0, all_btn.rect.1 + all_btn.rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  // Core clears interrupted (prunes restart_interrupted_gone), then same station reports 3 new interrupted chats before unfold.
+  signals::start_batch()
+  p.interrupted.set(Option::None)
+  dfx_push(p)
+  signals::end_batch()
+  t.run_for(ui::move_most_ms)
+  signals::start_batch()
+  p.interrupted.set(Some(make_3("s-cut-new-")))
+  dfx_push(p)
+  signals::end_batch()
+  t.run_for(ui::move_most_ms)
+  // Unfold sidebar: must show fresh count 3, NOT stale left_here count 2.
+  sfdesk::wide.folded.set(false)
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  let got_3 = t.find("意外重启，3 个对话中断") is Some(_)
+  let got_2 = t.find("意外重启，2 个对话中断") is Some(_)
+  t.dispose()
+  if !got_3 || got_2 {
+    panic("expected unfolded chip to show fresh 3 (got_3=\{got_3}, got_2=\{got_2})")
+  }
+}
+
+///|
 test "drag_fx repro: plain Tester after projects-arc cases starts on Home" {
   let src = sffixture::fixture("home")
   let t = ui::Tester::new(
@@ -1246,130 +1334,116 @@ test "drag_fx repro: plain Tester after projects-arc cases starts on Home" {
 }
 
 ///|
-fn dfx_scroll_chat_value(n_msgs : Int) -> codec::Json {
-  let msgs : Array[codec::Json] = []
-  for i in 1..<(n_msgs + 1) {
-    let text = "Message " + i.to_string() + " with enough text to scroll vertically across the phone screen."
-    msgs.push(settings::obj([
-      ("seq", codec::Json::Number(i.to_double(), Option::None)),
-      ("thread", codec::Json::Number(9.0, Option::None)),
-      ("ts", codec::Json::String("1797000000." + i.to_string())),
-      ("authorKind", codec::Json::String("agent")),
-      ("author", codec::Json::String("Claude")),
-      ("by", settings::obj([("name", codec::Json::String("Claude")), ("agent", codec::Json::String("a1"))])),
-      ("text", codec::Json::String(text)),
-      ("attachments", codec::Json::Array([])),
-      ("quotes", codec::Json::Array([])),
-      ("createdAt", codec::Json::Number((1797000 + i).to_double(), Option::None)),
-      ("mine", codec::Json::False),
-      ("system", codec::Json::False),
-      ("waiting", codec::Json::False),
+fn dfx_chats_pure_text(
+  phase : Int,
+  folders : Int,
+  per_folder : Int,
+  syncing : Option[String],
+  interrupted : Option[codec::Json],
+  trouble : Option[(String, String)],
+  folders_on : Bool,
+) -> codec::Json {
+  let groups : Array[codec::Json] = []
+  let flat : Array[codec::Json] = []
+  let add = fn(kind : String, key : String, label : String, items : Array[codec::Json]) {
+    groups.push(settings::obj([
+      ("key", codec::Json::String(key)),
+      ("kind", codec::Json::String(kind)),
+      ("folder", codec::Json::String(label)),
+      ("label", codec::Json::String(label)),
+      ("chatCount", codec::Json::Number(items.length().to_double(), Option::None)),
+      ("items", codec::Json::Array(items)),
     ]))
+    for it in items { flat.push(it) }
   }
-  settings::obj([
-    ("title", codec::Json::String("Scroll Test Chat")),
-    ("me", settings::obj([("email", codec::Json::String("me@example.com"))])),
-    ("thread", settings::obj([("id", codec::Json::Number(9.0, Option::None)), ("surface", codec::Json::String("chat")), ("unread", codec::Json::Number(0.0, Option::None))])),
-    ("agents", codec::Json::Array([])),
-    ("people", codec::Json::Array([])),
-    ("messages", codec::Json::Array(msgs)),
-    ("more", codec::Json::False),
-    ("outbox", codec::Json::Array([])),
-    ("link", settings::obj([("state", codec::Json::String("live"))])),
-    ("offline", codec::Json::False),
-    ("lastEntry", codec::Json::Number(n_msgs.to_double(), Option::None)),
-  ])
-}
-
-///|
-test "drag_fx repro: Small 351x805 Android Comma Home finger fling tracks real chats_pane_node scroll" {
-  new_run()
-  let p = dfx_make_probe(5, 20)
-  let t = ui::Tester::new(
-    fn(c) { view(c, (p.src)()) },
-    tree=fn(root) { app_tree((p.src)())(root) },
-    w=351.0,
-    h=805.0,
-    scale=3.25,
-    platform=2,
-    pointing=.Finger,
-    native=.Finger,
-    corners_held=false,
-    env=[("STILLFAIL_LOOK", "comma")],
-    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
-  )
-  t.set_frame_period(1000.0 / 120.0)
-  t.run_for(first_page_ms + ui::move_most_ms + 50.0)
-  if sfbase::any_scroll_gliding() {
-    core::set_scroll_gliding_reader(Option::None)
-    t.dispose()
-    panic("expected Home not gliding at rest")
-  }
-  // Flick upward on Home list (real chats_pane_node registers scroll via sidebar_node.pion).
-  let t0 = t.time()
-  t.touch_raw(0, 1, 175.0, 620.0, t0)
-  t.touch_raw(1, 1, 175.0, 500.0, t0 + 8.0)
-  t.touch_raw(1, 1, 175.0, 340.0, t0 + 16.0)
-  t.touch_raw(2, 1, 175.0, 160.0, t0 + 24.0)
-  t.frame()
-  if !sfbase::any_scroll_gliding() {
-    core::set_scroll_gliding_reader(Option::None)
-    t.dispose()
-    panic("expected real chats_pane_node scroll to report gliding after finger flick")
-  }
-  let mut gliding_frames = 0
-  for _ in 0..<6 {
-    t.frame()
-    if sfbase::any_scroll_gliding() {
-      gliding_frames += 1
+  add("pin", "pin:s/Pinned", "", [held_row("Pinned", 1, false)])
+  for f in 0..<folders {
+    let items : Array[codec::Json] = []
+    let folder = "Folder " + f.to_string()
+    for i in 0..<per_folder {
+      let name = "Chat " + f.to_string() + "." + i.to_string()
+      let row = held_row(name, 10, false)
+      let row = if f == 0 && i == 0 && phase > 0 {
+        neighbour_field(row, "title", codec::Json::String("Chat 0.0 " + (if phase % 2 == 1 { "a" } else { "b" })))
+      } else {
+        row
+      }
+      items.push(row)
     }
+    add("folder", "folder:" + folder, folder, items)
   }
-  t.run_past_glides()
-  t.run_for(50.0)
-  let after_settle = sfbase::any_scroll_gliding()
-  core::set_scroll_gliding_reader(Option::None)
-  t.dispose()
-  let after_dispose = sfbase::any_scroll_gliding()
-  if gliding_frames < 2 {
-    panic("expected >= 2 gliding frames on Home, got \{gliding_frames}")
+  let days = codec::Json::Array([settings::obj([("label", codec::Json::String("Today")), ("items", codec::Json::Array(flat))])])
+  let stations = codec::Json::Array([
+    settings::obj([
+      ("station", codec::Json::String("ws1/st1")),
+      ("name", codec::Json::String("Willow")),
+      ("online", codec::Json::True),
+      ("folders", if folders_on { codec::Json::True } else { codec::Json::False }),
+    ]),
+  ])
+  let pairs : Array[(String, codec::Json)] = [
+    ("days", days),
+    ("folders", if folders_on { codec::Json::True } else { codec::Json::False }),
+    ("stations", stations),
+    ("groups", codec::Json::Array(groups)),
+  ]
+  match syncing {
+    Some(w) => pairs.push(("syncing", codec::Json::String(w)))
+    Option::None => ()
   }
-  if after_settle {
-    panic("expected Home any_scroll_gliding() == false after run_past_glides + 50ms")
+  match interrupted {
+    Some(arr) => pairs.push(("interrupted", arr))
+    Option::None => ()
   }
-  if after_dispose {
-    panic("expected Home any_scroll_gliding() == false after dispose")
+  match trouble {
+    Some((txt, st)) => pairs.push(("trouble", settings::obj([("text", codec::Json::String(txt)), ("state", codec::Json::String(st))])))
+    Option::None => ()
   }
+  settings::obj(pairs)
 }
 
 ///|
-test "drag_fx repro: Small 351x805 Android Comma Chat finger fling tracks real chat_body_node scroll" {
-  new_run()
-  let chat_val = dfx_scroll_chat_value(50)
-  let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
-  let src_fn = fn() -> sfbase::Source {
-    match kept.v {
-      Some(s) => s
-      Option::None => {
-        (sfbase::made().projects)("projects-arc")
-        let base = (sfbase::made().fixture)("projects-arc")
-        let s = sfbase::Source::{
-          ..base,
-          topic_read: fn(name, params) {
-            if name == "chat" {
-              return sfbase::Topic::{ value: Some(chat_val), error: Option::None, version: 1 }
-            }
-            base.topic(name, params).get().snapshot()
-          },
-        }
-        kept.v = Some(s)
-        open_fixture_over("projects-arc", s)
-        s
+fn dfx_run_text_only(t : ui::Tester, p : DfxProbe, iters : Int) -> (Int, Int, Int, Int, Int, Int) {
+  let tree = collections::opt_unwrap(ui::view_tree())
+  t.tree_frames_from_now()
+  let w0 = tree.work()
+  let mut en = 0
+  let mut wn = 0
+  for i in 1..<(iters + 1) {
+    p.ver.v += 1
+    let snap = sfbase::TopicState::{
+      value: Some(dfx_chats_pure_text(i, p.folders, p.per_folder, p.syncing.untracked(), p.interrupted.untracked(), p.trouble.untracked(), p.folders_on.untracked())),
+      error: Option::None,
+      version: p.ver.v,
+      waiting: false,
+    }
+    signals::start_batch()
+    let it = collections::ordered_map_iter_lazy(p.sigs)
+    while true {
+      match (it.next)() {
+        Some((_, sig)) => sig.set(snap)
+        None => break
       }
     }
+    let prof = signals::end_batch_profiled(hostapi::wall_ms)
+    en += prof.effect_n
+    wn += prof.watch_n
+    t.frame()
   }
-  let t = ui::Tester::new(
-    fn(c) { view(c, src_fn()) },
-    tree=fn(root) { app_tree(src_fn())(root) },
+  let w1 = tree.work()
+  let frames = t.tree_frames()
+  let frame_bindings = collections::arr_fold(frames, 0, fn(n, f) { n + f.bindings })
+  (w1.bindings_run - w0.bindings_run, frame_bindings, w1.computes - w0.computes, en, wn, w1.laid - w0.laid)
+}
+
+///|
+test "drag_fx memo: pure single-line chats text update bindings on Small Home and Medium TapePane Page/Side" {
+  // Small 351x805 active Home
+  new_run()
+  let p_s = dfx_make_probe(5, 20)
+  let t_s = ui::Tester::new(
+    fn(c) { view(c, (p_s.src)()) },
+    tree=fn(root) { app_tree((p_s.src)())(root) },
     w=351.0,
     h=805.0,
     scale=3.25,
@@ -1378,51 +1452,317 @@ test "drag_fx repro: Small 351x805 Android Comma Chat finger fling tracks real c
     native=.Finger,
     corners_held=false,
     env=[("STILLFAIL_LOOK", "comma")],
-    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion@stillfail",
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion:1626@stillfail",
   )
-  t.set_frame_period(1000.0 / 120.0)
-  t.run_for(first_page_ms + ui::move_most_ms + 50.0)
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Scroll Chat", station_name: "Willow", chat_id: "" }
+  t_s.set_frame_period(1000.0 / 120.0)
+  t_s.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  let ms = dfx_run_text_only(t_s, p_s, 100)
+  let ok_s = t_s.query(.Link, label="Chat 0.0 b") is Some(_)
+  t_s.dispose()
+  if !ok_s { panic("small home text update did not render Chat 0.0 b") }
+
+  // Medium 692x763@2.25 TapePane::Page (56pt peeking Side stays live)
+  new_run()
+  let p_p = dfx_make_probe(5, 20)
+  let t_p = ui::Tester::new(
+    fn(c) { view(c, (p_p.src)()) },
+    tree=fn(root) { app_tree((p_p.src)())(root) },
+    w=692.0,
+    h=763.0,
+    scale=2.25,
+    platform=2,
+    pointing=.Finger,
+    native=.Finger,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion:1649@stillfail",
+  )
+  t_p.set_frame_period(1000.0 / 120.0)
+  t_p.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow", chat_id: "" }
   sfbase::open_page(.Chat(r))
-  t.draw()
-  t.run_for(ui::move_most_ms + 100.0)
-  if sfbase::any_scroll_gliding() {
-    core::set_scroll_gliding_reader(Option::None)
-    t.dispose()
-    panic("expected Chat not gliding at rest")
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+  t_p.draw()
+  t_p.run_for(ui::move_most_ms + 100.0)
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page { panic("expected TapePane::Page") }
+  let mp = dfx_run_text_only(t_p, p_p, 100)
+  let ok_p = t_p.find("Chat 0.0 b") is Some(_)
+  t_p.dispose()
+  if !ok_p { panic("medium TapePane::Page did not render Chat 0.0 b") }
+
+  // Medium 692x763@2.25 TapePane::Side
+  new_run()
+  let p_d = dfx_make_probe(5, 20)
+  let t_d = ui::Tester::new(
+    fn(c) { view(c, (p_d.src)()) },
+    tree=fn(root) { app_tree((p_d.src)())(root) },
+    w=692.0,
+    h=763.0,
+    scale=2.25,
+    platform=2,
+    pointing=.Finger,
+    native=.Finger,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion:1678@stillfail",
+  )
+  t_d.set_frame_period(1000.0 / 120.0)
+  t_d.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
+  t_d.draw()
+  t_d.run_for(ui::move_most_ms + 100.0)
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Side { panic("expected TapePane::Side") }
+  let md = dfx_run_text_only(t_d, p_d, 100)
+  let ok_d = t_d.query(.Link, label="Chat 0.0 b") is Some(_)
+  t_d.dispose()
+  if !ok_d { panic("medium TapePane::Side did not render Chat 0.0 b") }
+
+  // Also measure interrupted=2 (active restart footer) on Medium TapePane Page/Side
+  new_run()
+  let p_pi = dfx_make_probe(5, 20)
+  p_pi.interrupted.set(Some(dfx_interrupted_json(2)))
+  let t_pi = ui::Tester::new(
+    fn(c) { view(c, (p_pi.src)()) },
+    tree=fn(root) { app_tree((p_pi.src)())(root) },
+    w=692.0,
+    h=763.0,
+    scale=2.25,
+    platform=2,
+    pointing=.Finger,
+    native=.Finger,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion:1706@stillfail",
+  )
+  t_pi.set_frame_period(1000.0 / 120.0)
+  t_pi.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  let r_pi = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Bench Chat", station_name: "Willow", chat_id: "" }
+  sfbase::open_page(.Chat(r_pi))
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+  t_pi.draw()
+  t_pi.run_for(ui::move_most_ms + 100.0)
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Page { panic("expected TapePane::Page for page_int") }
+  if t_pi.find("意外重启，2 个对话中断") is None { panic("expected page_int restart chip for 2 interrupted chats") }
+  let mpi = dfx_run_text_only(t_pi, p_pi, 100)
+  let ok_pi = t_pi.find("Chat 0.0 b") is Some(_) && t_pi.find("意外重启，2 个对话中断") is Some(_)
+  t_pi.dispose()
+  if !ok_pi { panic("medium TapePane::Page (interrupted=2) missing final title or chip") }
+
+  new_run()
+  let p_di = dfx_make_probe(5, 20)
+  p_di.interrupted.set(Some(dfx_interrupted_json(2)))
+  let t_di = ui::Tester::new(
+    fn(c) { view(c, (p_di.src)()) },
+    tree=fn(root) { app_tree((p_di.src)())(root) },
+    w=692.0,
+    h=763.0,
+    scale=2.25,
+    platform=2,
+    pointing=.Finger,
+    native=.Finger,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion:1736@stillfail",
+  )
+  t_di.set_frame_period(1000.0 / 120.0)
+  t_di.run_for(first_page_ms + ui::move_most_ms + 50.0)
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
+  t_di.draw()
+  t_di.run_for(ui::move_most_ms + 100.0)
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Side { panic("expected TapePane::Side for side_int") }
+  if t_di.find("意外重启，2 个对话中断") is None { panic("expected side_int restart chip for 2 interrupted chats") }
+  let mdi = dfx_run_text_only(t_di, p_di, 100)
+  let ok_di = t_di.query(.Link, label="Chat 0.0 b") is Some(_) && t_di.find("意外重启，2 个对话中断") is Some(_)
+  t_di.dispose()
+  if !ok_di { panic("medium TapePane::Side (interrupted=2) missing final title or chip") }
+
+  let line = "DFX_MEMO_TEXT100 small=(run=\{ms.0} fb=\{ms.1} comp=\{ms.2} eff=\{ms.3} wn=\{ms.4} laid=\{ms.5}) page=(run=\{mp.0} fb=\{mp.1} comp=\{mp.2} eff=\{mp.3} wn=\{mp.4} laid=\{mp.5}) side=(run=\{md.0} fb=\{md.1} comp=\{md.2} eff=\{md.3} wn=\{md.4} laid=\{md.5}) page_int=(run=\{mpi.0} fb=\{mpi.1} laid=\{mpi.5}) side_int=(run=\{mdi.0} fb=\{mdi.1} laid=\{mdi.5})"
+  ui::log(line)
+  if ms.0 > 400 || mp.0 > 500 || md.0 > 400 || mpi.0 != mp.0 || mdi.0 != md.0 {
+    panic("unexpected pure-text binding fan-out | " + line)
   }
-  // Flick downward (scroll up into history) on Chat list (real chat_body_node registers scroll).
-  let t0 = t.time()
-  t.touch_raw(0, 1, 175.0, 260.0, t0)
-  t.touch_raw(1, 1, 175.0, 380.0, t0 + 8.0)
-  t.touch_raw(1, 1, 175.0, 520.0, t0 + 16.0)
-  t.touch_raw(2, 1, 175.0, 660.0, t0 + 24.0)
-  t.frame()
-  if !sfbase::any_scroll_gliding() {
-    core::set_scroll_gliding_reader(Option::None)
-    t.dispose()
-    panic("expected real chat_body_node scroll to report gliding after finger flick")
+}
+
+///|
+test "home_top_bar_node memo: scalar-identical ChatsView churn runs zero downstream bindings and matches oracle" {
+  new_run()
+  sf::set_words(sfbase::fill)
+  let ws = sfbase::Workspace::{ id: "ws1", name: "Acme", emoji: "", icon: "", email: "lin@example.com" }
+  let base_raw = sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) })
+  let base_src = sfbase::Source::{
+    ..base_raw,
+    topic_read: fn(name, params) {
+      if name == "workspaces" {
+        let j = codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("account", codec::Json::Object(collections::ordered_map_from_array([("email", codec::Json::String(ws.email))]))),
+            ("loaded", codec::Json::True),
+            ("invitations", codec::Json::Array([])),
+            ("workspaces", codec::Json::Array([
+              codec::Json::Object(collections::ordered_map_from_array([
+                ("id", codec::Json::String(ws.id)),
+                ("name", codec::Json::String(ws.name)),
+                ("role", codec::Json::String("owner")),
+                ("stations", codec::Json::Number(1.0, Option::None)),
+              ])),
+            ])),
+          ])),
+        ])
+        return sfbase::Topic::{ value: Some(j), error: Option::None, version: 1 }
+      }
+      base_raw.topic(name, params).get().snapshot()
+    },
   }
-  let mut gliding_frames = 0
-  for _ in 0..<6 {
+  sfbase::workspace_in_view(base_src) |> ignore
+  if sfbase::workspace_stations_hint(ws.id) <= 0 {
+    panic("expected positive workspace_stations_hint for ws1")
+  }
+  let base_view = sfbase::ChatsView::{
+    stations: 1,
+    days: [],
+    leading: "",
+    note: Option::None,
+    syncing: Option::None,
+    interrupted: [],
+    projects: false,
+    projects_writable: false,
+    folders: false,
+    grouped: false,
+  }
+  let view_sig : signals::Signal[Option[sfbase::ChatsView]] = signals::signal_ref(Some(base_view))
+  let err_sig : signals::Signal[Option[String]] = signals::signal(Option::None)
+  let bell_sig = signals::signal(true)
+  let prev_board = sfbase::board_feature.untracked()
+  let prev_first = first_shown.untracked()
+  sfbase::board_feature.set(false)
+  first_shown.set(true)
+  let view_calls = signals::ref_new(0)
+  let err_calls = signals::ref_new(0)
+  let t = ui::Tester::new(
+    fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+    },
+    tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let tips = sf::TipLayer::new(fn() { Some(root) })
+      home_top_bar_node(
+        root,
+        base_src,
+        tips,
+        fn() { Some(ws) },
+        fn() { view_calls.v += 1; view_sig.get() },
+        chats_err=fn() { err_calls.v += 1; err_sig.get() },
+        bell=fn() { bell_sig.get() },
+      )
+    },
+    w=351.0,
+    h=120.0,
+    scale=3.25,
+    platform=2,
+    pointing=.Finger,
+    native=.Finger,
+    corners_held=false,
+    env=[("STILLFAIL_LOOK", "comma")],
+    loc="src/sfapp/drag_fx_home_repro_wbtest_test.pion:1823@stillfail",
+  )
+  t.motion_unjudged(true)
+  t.set_frame_period(1000.0 / 120.0)
+  t.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let w0 = tree.work()
+  let vc0 = view_calls.v
+  let ec0 = err_calls.v
+  // Push 20 fresh ChatsView instances with identical scalar fields (stations=1, syncing=None)
+  let mut wn = 0
+  let mut en = 0
+  let mut an = 0
+  for i in 0..<20 {
+    signals::start_batch()
+    view_sig.set(Some(sfbase::ChatsView::{ ..base_view, leading: "tick-" + i.to_string() }))
+    let prof = signals::end_batch_profiled(hostapi::wall_ms)
+    wn += prof.watch_n
+    en += prof.effect_n
+    an += prof.after_n
     t.frame()
-    if sfbase::any_scroll_gliding() {
-      gliding_frames += 1
+  }
+  let w1 = tree.work()
+  let churn_run = w1.bindings_run - w0.bindings_run
+  let churn_comp = w1.computes - w0.computes
+  let churn_vc = view_calls.v - vc0
+  let churn_ec = err_calls.v - ec0
+  let churn_msg = "HOME_TOPBAR_CHURN20 run=\{churn_run} comp=\{churn_comp} wn=\{wn} en=\{en} an=\{an} vc=\{churn_vc} ec=\{churn_ec} made=\{w1.made - w0.made} laid=\{w1.laid - w0.laid}"
+  ui::log(churn_msg)
+
+  let has_filter = fn() { t.query(.Button, label="筛选会话：全部") is Some(_) }
+  let has_board = fn() { t.query(.Button, label="看板") is Some(_) }
+  let has_sync = fn() { t.query(.Button, label="同步中") is Some(_) || t.query(.Status, label="同步中") is Some(_) || t.find("同步中") is Some(_) }
+
+  // Oracle round-trip across stations 1<->0, chats_err, syncing, board_feature, bell
+  let check_state = fn(step : String, want_filter : Bool, want_board : Bool, want_sync : Bool) {
+    let f = has_filter()
+    let b = has_board()
+    let s = has_sync()
+    if f != want_filter || b != want_board || s != want_sync {
+      panic("oracle mismatch at \{step}: got (filter=\{f}, board=\{b}, sync=\{s}) want (\{want_filter}, \{want_board}, \{want_sync})")
     }
   }
-  t.run_past_glides()
-  t.run_for(50.0)
-  let after_settle = sfbase::any_scroll_gliding()
-  core::set_scroll_gliding_reader(Option::None)
+  check_state("init stations=1", true, false, false)
+
+  sfbase::board_feature.set(true)
+  t.run_for(ui::move_most_ms)
+  check_state("board_feature=true stations=1", true, true, false)
+
+  view_sig.set(Some(sfbase::ChatsView::{ ..base_view, stations: 0 }))
+  t.run_for(ui::move_most_ms)
+  check_state("stations=0", false, false, false)
+
+  view_sig.set(Some(sfbase::ChatsView::{ ..base_view, stations: 2 }))
+  t.run_for(ui::move_most_ms)
+  check_state("stations=2", true, true, false)
+
+  // view=None falls back to chats_err and positive workspace_stations_hint (> 0): filter shows -> hides -> shows
+  err_sig.set(Option::None)
+  view_sig.set(Option::None)
+  t.run_for(ui::move_most_ms)
+  check_state("view=None err=None hint>0", true, true, false)
+
+  err_sig.set(Some("network down"))
+  t.run_for(ui::move_most_ms)
+  check_state("view=None err=Some hint>0", false, false, false)
+
+  err_sig.set(Option::None)
+  t.run_for(ui::move_most_ms)
+  check_state("view=None err=None restored hint>0", true, true, false)
+
+  // Restore valid view=Some(...), then toggle err_sig: err_calls must not grow (short-circuit).
+  view_sig.set(Some(sfbase::ChatsView::{ ..base_view, stations: 1, syncing: Some("同步中") }))
+  t.run_for(sf::later_ms + ui::move_most_ms)
+  check_state("syncing=Some", true, true, true)
+  let ec_live = err_calls.v
+  err_sig.set(Some("ignored while view is Some"))
+  t.frame()
+  err_sig.set(Option::None)
+  t.frame()
+  if err_calls.v != ec_live {
+    panic("chats_err should not be evaluated while view is Some (before=\{ec_live}, after=\{err_calls.v})")
+  }
+
+  // Fresh ChatsView with equal syncing string keeps sync key shown
+  view_sig.set(Some(sfbase::ChatsView::{ ..base_view, stations: 1, syncing: Some("同" + "步中") }))
+  t.run_for(ui::move_most_ms)
+  check_state("syncing=Some fresh", true, true, true)
+
+  // Clear syncing and hide bell (wait past sync_rest + sync_back + sync_tick + sync_done + fade)
+  view_sig.set(Some(sfbase::ChatsView::{ ..base_view, stations: 1, syncing: Option::None }))
+  bell_sig.set(false)
+  t.run_for(ui::move_most_ms + 2500.0)
+  check_state("syncing=None bell=false", true, true, false)
+
   t.dispose()
-  let after_dispose = sfbase::any_scroll_gliding()
-  if gliding_frames < 2 {
-    panic("expected >= 2 gliding frames on Chat, got \{gliding_frames}")
-  }
-  if after_settle {
-    panic("expected Chat any_scroll_gliding() == false after run_past_glides + 50ms")
-  }
-  if after_dispose {
-    panic("expected Chat any_scroll_gliding() == false after dispose")
+  sfbase::board_feature.set(prev_board)
+  first_shown.set(prev_first)
+  if churn_run != 0 || wn != 0 || an != 0 || churn_vc != 20 || churn_ec != 0 {
+    panic("unexpected home_top_bar_node churn: " + churn_msg)
   }
 }

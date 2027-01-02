@@ -99,7 +99,7 @@ test "R5 P1-01: unified bare instance connect identity, connect_put rejects plug
     local: "bot-1@st_b", kind: "plugin", held: false, channel: "room-1", thread_ts: "",
     thread: "{}", connect: "{\"id\":\"bot-1\",\"origin\":\"st_b\"}", card: "null", text: "hi",
     title: "", edit_ts: "", session: "s1", idempotency_key: "", root_dir: "", files: [], staged: [],
-    asked: AskedPost, before: false, begun: None,
+    asked: AskedPost, before: false, adopt_thread: false, begun: None,
   }
   match rp_base.next(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_obj([("messageId", base_codec::json_str("")), ("threadId", base_codec::json_str("srv-t1"))]))]), None))) {
     RemotePosted(Ok(p)) => r5_ck(p.ts == "" && p.thread_id == "srv-t1", "plugin empty messageId accepted with threadId")
@@ -317,15 +317,14 @@ test "R5 P1-10: shared media locator, exact single-lock quota sum, and PostV2Wit
   r5_ck(plugin_media_quota_reserve(mdir, 20L, 200L), "140+40+20 == 200 ok")
   plugin_media_quota_unreserve(mdir, 60L)
 
-  // PostV2WithMedia releases staged file immediately when inbox is already closed
+  // PostV2Owned releases staged file immediately when inbox is already closed
   let src = data + "/a.txt"
   r5_ck(station_sys::write_file_atomic(src, "hi".to_bytes(), 384), "src")
   let (_, handles) = match stage_outbound_media_tracked(mdir, [src]) { Ok(x) => x; Err(e) => panic(e) }
   let inbox = host_plugins::ConnectInbox::new()
   inbox.close()
-  let reply : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
   let req = host_plugins::ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "hi", card: "", attachments: [] }
-  inbox.post_v2_with_media(req, reply, mdir, handles.to_imm())
+  r5_ck(host_plugins::post_v2_owned(inbox, req, mdir, handles.to_imm(), 1000L) is Err(_), "closed inbox rejects post_v2_owned")
   r5_ck((station_jobs::sys_fs().stat)(mdir + "/" + handles[0]).is_none(), "closed inbox releases staged handle immediately")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
@@ -481,6 +480,8 @@ test "R5 P2-05: end-to-end POST /connects/plugin/verify covers ok:true, ok:false
     ("ok", "{\"status\":\"done\",\"data\":{\"ok\":true,\"botId\":\"b1\",\"botName\":\"Bot One\",\"team\":\"T1\",\"detail\":\"\"}}", true, "b1"),
     ("bad", "{\"status\":\"done\",\"data\":{\"ok\":false,\"detail\":\"invalid token\"}}", false, ""),
     ("miss", "{\"status\":\"done\",\"data\":{\"botId\":\"b1\"}}", false, ""),
+    ("bad_bot_id", "{\"status\":\"done\",\"data\":{\"ok\":true,\"botId\":42}}", false, ""),
+    ("bad_non_obj", "{\"status\":\"done\",\"data\":\"ok\"}", false, ""),
   ]
   for c in cases {
     let (tag, resp, want_ok, want_bot) = c
@@ -505,6 +506,10 @@ test "R5 P2-05: end-to-end POST /connects/plugin/verify covers ok:true, ok:false
           r5_ck(field(j, "botId") == want_bot, tag + " botId mismatch: " + body_s)
         } else if tag == "miss" {
           r5_ck(field(j, "detail").contains("missing boolean ok"), tag + " expected fail-closed detail: " + body_s)
+        } else if tag == "bad_bot_id" {
+          r5_ck(field(j, "botId") == "" && field(j, "code") == "verify_failed" && field(j, "detail").contains("botId"), tag + " must reject numeric botId: " + body_s)
+        } else if tag == "bad_non_obj" {
+          r5_ck(field(j, "code") == "verify_failed" && field(j, "detail").contains("must be an object"), tag + " must reject non-object verify payload: " + body_s)
         }
       }
       Err(r) => panic(tag + " unexpected refusal: " + r.status.to_string() + " " + r.words)

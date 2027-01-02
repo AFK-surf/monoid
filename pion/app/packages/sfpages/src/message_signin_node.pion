@@ -69,8 +69,8 @@ fn signin_ask_node(v : view::View, here : MessageNodeHere, core : Option[setting
   let title = fn() { sf::t("android-misc.signin.title", args=[("site", ask().site)]) }
   // (ended, the card fades where it stands as its room gives way to how it went, as a rig's: ask_in_place_node; what
   // it asked held as it was while it was answered, nothing of it answered again once it has ended)
-  ask_in_place_node(v, fn() { signin_over(ask()) }, ask, fn(_) { ask_card_wide(sf::ask_card_room_most).then(ask_card_under_head()) }, fn(r, open_ask) { signin_card_node(r, here, core, open_ask, fn() { m().card }) }, fn(p) {
-    settings::ask_outcome_node(p, fn() { ask().status.unwrap_or("") == "done" }, fn() { [text::span(signin_outcome_words(ask()))] }, fn() { message_inline(here) }, history=Some(fn(from) {
+  ask_in_place_node(v, m, ask, fn(_) { ask_card_wide(sf::ask_card_room_most).then(ask_card_under_head()) }, fn(r, open_ask) { signin_card_node(r, here, core, open_ask, fn() { m().card }) }, fn(p) {
+    settings::ask_outcome_node(p, fn() { ask().status.unwrap_or("") == "done" }, fn() { [text::span(signin_outcome_words(ask()))] }, fn() { message_inline(here) }, history=card_history_in(here, fn(from) {
       card_history_node(from, fn(b) { sf::ask_words_node(b, title, fn() { ask().reason }, loc="src/sfpages/message_signin_node.pion@stillfail") |> ignore })
     }))
   })
@@ -122,13 +122,14 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
   let body = fn(k : view::View) {
     // (a copy of it, with no core, says what its message holds alone)
     let step = fn() { if core is Some(_) { signin_steps.get(ask().id).unwrap_or("") } else { "" } }
-    let answers = fn() { core is Some(_) && mine_to_node(here, collections::opt_map(card(), fn(c) { c.assignee }).unwrap_or("")) }
+    let answers = fn() { core is Some(_) && mine_to_node(card()) }
     let who = fn() { collections::opt_bind(card(), fn(c) { c.assignee_text }).unwrap_or("") }
     let can_cancel = fn() { answers() && ask().status.unwrap_or("") != "done" }
     let top_cancel = fn() { can_cancel() && (!comma || ask().status.unwrap_or("") == "left") }
+    let foot = fn() { answers() || who() != "" }
     k.box(fn(what) {
       sf::style_node(what, fn() { sf::ask_what }, loc="src/sfpages/message_signin_node.pion@stillfail")
-      what.padding(.Is(if comma { (16.0, 16.0, 16.0, 12.0) } else { (sf::card_pad_now(), signin_head_top, sf::card_pad_now(), signin_head_bottom) }), loc="src/sfpages/message_signin_node.pion@stillfail") |> ignore
+      what.padding(.By(fn() { settings::ask_head_pad(foot=foot()) }), loc="src/sfpages/message_signin_node.pion@stillfail") |> ignore
       what.box(fn(head) {
         sf::style_node(head, fn() { signin_head() }, loc="src/sfpages/message_signin_node.pion@stillfail")
         head.box(fn(t) {
@@ -180,7 +181,7 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
       }, loc="src/sfpages/message_signin_node.pion@stillfail")
     }, loc="src/sfpages/message_signin_node.pion@stillfail")
     |> ignore
-    k.show(fn() { answers() || who() != "" }, fn(s) {
+    k.show(foot, fn(s) {
       settings::ask_tray_node(s, words_in=comma, fn(tray) {
         // (the foot's buttons reach out to the card's corners from card_pad in, as on the card of words they were
         // made for: the tray's room made up to that; Comma's, the tray's 8pt alone, its buttons concentric with the
@@ -504,7 +505,7 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
               list.each(fn() { choices.get() }, fn(p) { ({ let x : SigninChoiceKey = SigninChoiceKey::{ idx: p.0, id: p.1.id }; x }) }, fn(r, item) {
                 let words = fn() {
                   let l = item.get().1
-                  if l.username == "" { l.title } else { l.title + " · " + l.username }
+                  settings::said_with(l.title, l.username)
                 }
                 settings::login_choice_node(r, words, fn() { signin_pick(core, station, now(), item.untracked().1) }, denying)
               }, loc="src/sfpages/message_signin_node.pion@stillfail")
@@ -673,11 +674,8 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
 // moved to 00_init_order.pion: signin_cancel_off
 
 ///|
-/// The asked zone's room over and under it (a vault card's: vault_asked_node), its sides card_pad.
+/// The asked zone's room over it (settings' ask_head_pad).
 // moved to 00_init_order.pion: signin_head_top
-
-///|
-// moved to 00_init_order.pion: signin_head_bottom
 
 ///|
 // moved to 00_init_order.pion: signin_cancel_top

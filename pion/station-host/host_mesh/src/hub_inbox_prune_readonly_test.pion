@@ -1,0 +1,113 @@
+// Zero-sleep deterministic tests for `hub_inbox_prune_stale_pending` read-only fast path.
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+test "hub_inbox_prune_stale_pending: skips BEGIN IMMEDIATE when only live pending rows exist, uses covering index + PK, and prunes stale rows" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("prune-readonly")
+  let db_path = dir + "/stillfail.db"
+  let db = hid_open_biz_db(db_path)
+
+  // Seed durable cursor=10 and ONLY legitimate unresolved pending rows (seq > 10, no matching receipt).
+  hid_must(db.run("INSERT INTO hub_inbox_cursor(hub_id, station_id, epoch, last_inbox_seq, updated_at) VALUES('h1','s1',1,10,1)", []).is_ok(), "cursor")
+  hid_must(db.run("INSERT INTO hub_inbox_pending(hub_id, station_id, workspace_id, seq, msg_id, reason, attempts, updated_at) VALUES('h1','s1','w1',20,'m-20','live',1,1),('h1','s1','w1',30,'m-30','live',1,1)", []).is_ok(), "live pending")
+
+  // Read-only fast path: zero BEGIN / BEGIN IMMEDIATE when no pending row is stale.
+  let begins : Array[Int] = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("BEGIN") {
+      begins[0] = begins[0] + 1
+    }
+  }))
+  hid_must(station_store::hub_inbox_prune_stale_pending(db, "h1", "s1") is Ok(0), "live-only prune returns 0")
+  db.set_query_observer(None)
+  hid_must(begins[0] == 0, "live-only prune must emit 0 BEGIN/BEGIN IMMEDIATE statements, got " + begins[0].to_string())
+
+  match station_store::hub_inbox_load_pending_seqs(db, "h1", "s1") {
+    Ok(seqs) => hid_must(seqs.length() == 2 && seqs[0] == 20L && seqs[1] == 30L, "live pending rows must remain intact")
+    Err(e) => panic("load pending seqs: " + e.message)
+  }
+
+  // Verify EXPLAIN QUERY PLAN for the SELECT 1 ... LIMIT 1 precheck uses covering seq index + PK, no SCAN r.
+  let check_sql = "SELECT 1 FROM hub_inbox_pending WHERE " + station_store::HUB_INBOX_STALE_PENDING_WHERE_SQL + " LIMIT 1"
+  let plan_rows = match db.all(
+    "EXPLAIN QUERY PLAN " + check_sql,
+    [base_codec::json_str("h1"), base_codec::json_str("s1")],
+  ) {
+    Ok(rs) => rs
+    Err(e) => panic("eqp failed: " + e.message)
+  }
+  let mut has_seq_idx = false
+  let mut has_pk_idx = false
+  for r in plan_rows {
+    let d = match r.get("detail") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    if d.contains("COVERING INDEX hub_inbox_receipts_seq") { has_seq_idx = true }
+    if d.contains("SEARCH r USING PRIMARY KEY (hub_id=? AND station_id=? AND workspace_id=? AND is_named=? AND dedup_id=?)") { has_pk_idx = true }
+    hid_must(!d.contains("SCAN r"), "precheck must not full-scan hub_inbox_receipts: " + d)
+  }
+  hid_must(has_seq_idx && has_pk_idx, "precheck EQP expected covering seq index and full PK lookup")
+
+  // Add 3 stale rows: (w1,5) <= cursor, (w1,25) matching unnamed seq receipt, (w1,40,'m-35') matching named receipt.
+  hid_must(db.run("INSERT INTO hub_inbox_receipts(hub_id, station_id, workspace_id, is_named, dedup_id, seq, outcome, detail, at) VALUES('h1','s1','w1',0,'25',25,'applied','',1),('h1','s1','w1',1,'m-35',35,'applied','',1)", []).is_ok(), "receipts")
+  hid_must(db.run("INSERT INTO hub_inbox_pending(hub_id, station_id, workspace_id, seq, msg_id, reason, attempts, updated_at) VALUES('h1','s1','w1',5,'','cursor',1,1),('h1','s1','w1',25,'','seq',1,1),('h1','s1','w1',40,'m-35','named',1,1)", []).is_ok(), "stale pending")
+
+  let stale_begins : Array[Int] = [0]
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("BEGIN IMMEDIATE") {
+      stale_begins[0] = stale_begins[0] + 1
+    }
+  }))
+  hid_must(station_store::hub_inbox_prune_stale_pending(db, "h1", "s1") is Ok(3), "expected 3 stale rows pruned")
+  db.set_query_observer(None)
+  hid_must(stale_begins[0] == 1, "stale prune should take 1 BEGIN IMMEDIATE, got " + stale_begins[0].to_string())
+
+  match station_store::hub_inbox_load_pending_seqs(db, "h1", "s1") {
+    Ok(seqs) => hid_must(seqs.length() == 2 && seqs[0] == 20L && seqs[1] == 30L, "only live rows [20,30] remain")
+    Err(e) => panic("load pending seqs after prune: " + e.message)
+  }
+
+  db.close()
+  hid_cleanup(dir)
+}
+
+test "hub_inbox_prune_stale_pending: succeeds immediately with zero writes while another WAL connection holds BEGIN IMMEDIATE" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("prune-wal-lock")
+  let db_path = dir + "/stillfail.db"
+  let db = hid_open_biz_db(db_path)
+  let writer = match sql_db::Db::attach_brief(db_path, wait_ms=25) {
+    Ok(d) => d
+    Err(e) => panic("attach writer: " + e.message)
+  }
+  hid_must(db.run("INSERT INTO hub_inbox_cursor(hub_id, station_id, epoch, last_inbox_seq, updated_at) VALUES('h1','s1',1,10,1)", []).is_ok(), "cursor")
+
+  // Hold an active write lock on the second connection.
+  hid_must(writer.exec("BEGIN IMMEDIATE").is_ok(), "writer BEGIN IMMEDIATE")
+  let changes0 = db.total_changes()
+  // Empty pending table: must succeed without waiting on writer lock or bumping total_changes.
+  hid_must(station_store::hub_inbox_prune_stale_pending(db, "h1", "s1") is Ok(0), "empty table under active write lock returns Ok(0)")
+  hid_must(db.total_changes() == changes0, "empty table prune must not bump total_changes")
+  hid_must(writer.exec("ROLLBACK").is_ok(), "writer ROLLBACK 1")
+
+  // Insert only live (non-stale) pending rows, then hold writer lock again.
+  hid_must(db.run("INSERT INTO hub_inbox_pending(hub_id, station_id, workspace_id, seq, msg_id, reason, attempts, updated_at) VALUES('h1','s1','w1',20,'m-20','live',1,1)", []).is_ok(), "insert live")
+  hid_must(writer.exec("BEGIN IMMEDIATE").is_ok(), "writer BEGIN IMMEDIATE 2")
+  let changes1 = db.total_changes()
+  hid_must(station_store::hub_inbox_prune_stale_pending(db, "h1", "s1") is Ok(0), "live-only table under active write lock returns Ok(0)")
+  hid_must(db.total_changes() == changes1, "live-only prune must not bump total_changes")
+  hid_must(writer.exec("ROLLBACK").is_ok(), "writer ROLLBACK 2")
+
+  // Insert one stale row and one live row; once lock is released, only the stale row is deleted.
+  hid_must(db.run("INSERT INTO hub_inbox_pending(hub_id, station_id, workspace_id, seq, msg_id, reason, attempts, updated_at) VALUES('h1','s1','w1',5,'m-5','stale',1,1)", []).is_ok(), "insert stale")
+  hid_must(station_store::hub_inbox_prune_stale_pending(db, "h1", "s1") is Ok(1), "prunes exactly 1 stale row")
+  match station_store::hub_inbox_load_pending_seqs(db, "h1", "s1") {
+    Ok(seqs) => hid_must(seqs.length() == 1 && seqs[0] == 20L, "live row remains after pruning stale row")
+    Err(e) => panic("load pending after prune: " + e.message)
+  }
+
+  writer.close()
+  db.close()
+  hid_cleanup(dir)
+}

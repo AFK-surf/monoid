@@ -398,7 +398,7 @@ test "claude_restriction_circuit: twin profiles excluded on restriction, passive
   // 1. P1-3 (auth_failure_outcome): restricting cc-a skips cc-twin (same confirmed account_key) and switches to cc-b.
   fo_seed_session(db, "s-twin-1", "claude", "cc-a", 0, "NULL", "claude-sonnet-4-6")
   match auth_failure_outcome(None, db, owner, "s-twin-1", "cc-a", "message", PR_A1_ORG_DISABLED, 20000L, tried=[]) {
-    AuthSwitched(next_id, _, _) => debug_assert(next_id == "cc-b", "must skip cc-twin and switch to cc-b, got " + next_id)
+    AuthSwitched(next_id, _) => debug_assert(next_id == "cc-b", "must skip cc-twin and switch to cc-b, got " + next_id)
     _ => panic("expected AuthSwitched to cc-b")
   }
 
@@ -538,12 +538,12 @@ test "claude_restriction_circuit: api_retry 403 kind, API completion 403/open-er
 
   // Hop 1: cc-a hits org disabled -> blocked in DB, switches to cc-b (skipping cc-twin).
   match auth_failure_outcome(None, db, owner, "s-hop", "cc-a", "message", PR_A1_ORG_DISABLED, 30000L, tried=[]) {
-    AuthSwitched(next_id, _, _) => debug_assert(next_id == "cc-b", "hop 1 picked cc-b, got " + next_id)
+    AuthSwitched(next_id, _) => debug_assert(next_id == "cc-b", "hop 1 picked cc-b, got " + next_id)
     _ => panic("expected hop 1 AuthSwitched to cc-b")
   }
   // Hop 2: cc-b hits ordinary 401 -> must NOT pick cc-twin (sibling of restricted cc-a in tried=["cc-a"]).
   match auth_failure_outcome(None, db, owner, "s-hop", "cc-b", "message", "401 Unauthorized", 31000L, tried=["cc-a"]) {
-    AuthSwitched(next_id, _, _) => panic("hop 2 must NOT switch to restricted twin, got " + next_id)
+    AuthSwitched(next_id, _) => panic("hop 2 must NOT switch to restricted twin, got " + next_id)
     _ => ()
   }
   // Also auth_paid_fallback must NOT pick cc-twin when tried=["cc-a", "cc-b"].

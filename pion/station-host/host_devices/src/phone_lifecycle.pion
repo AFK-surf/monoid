@@ -253,7 +253,7 @@ fn DevicesStore::can_reuse_pending_phone_request(
   rec : grant_proto::PhoneRequestRecord,
   reask : Bool,
 ) -> Result[Bool, String] {
-  if !table_exists_in_tx(self.db, "thread_sessions") { return Ok(true) }
+  if !table_exists_in_tx(self.db, "thread_sessions")? { return Ok(true) }
   match rec.thread {
     Some(tid) => {
       let mut orig_ok = false
@@ -311,7 +311,7 @@ fn DevicesStore::reask_phone_request_with_card(
   }
   let mut updated = existing
   self.with_immediate_tx(fn() -> Result[Unit, String] {
-    if table_exists_in_tx(self.db, "entries") {
+    if table_exists_in_tx(self.db, "entries")? {
       // Match Node: if this request's own card is still open & actionable, reuse it (1 -> 1, 0 closed).
       let own_ts = existing.card_ts.unwrap_or("")
       if own_ts != "" {

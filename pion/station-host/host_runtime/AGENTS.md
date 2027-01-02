@@ -24,7 +24,7 @@ Unix), since a kill by the exited child's id reaches nothing of what it left run
 A directory watch a thread polls in its own reactor is on the process's one inotify instance (`native/dir_watch.c`:
 an eventfd a watch, told by its watch descriptor); one the sessions actor reads is on station_sys' fs.watch hub. The
 Linux file-search sidecar builder (`pion/station-host/host_upkeep/native/memory_watch.c`, `hu_file_watch_*`) uses one dedicated
-multi-wd inotify instance capped at `min(8192, max_user_watches / 4)` and enables a 30 s fallback reconciliation timer
+multi-wd inotify instance capped at `min(45056, max_user_watches / 4)` and enables a 30 s (backing off to 10 min when idle) fallback reconciliation timer
 only when `ws.capped` hits the watch cap. Never an `inotify_init1` a watch: a user has
 only `fs.inotify.max_user_instances` (128 by default), shared with every agent the station runs, and one a directory
 or turn left new turns none.

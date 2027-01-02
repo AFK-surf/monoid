@@ -255,13 +255,22 @@ fn ConnectsDoor::hub_enable_route(self : ConnectsDoor, w : World, method : Strin
   if method != "PUT" || path.split("/").length() != 3 || !path.starts_with("/connects/") { return false }
   let patch = match base_codec::json_parse(body) { Ok(p) => p; Err(_) => return false }
   let id = seg(path.slice(10,path.length()))
-  let entry = hub_move_entry(connects_of(base_codec::json_obj(read_config_obj(w,self.data))),id).unwrap_or(base_codec::json_null())
-  self.hub_enable_entry(entry,patch)
+  let cfg = base_codec::json_obj(read_config_obj(w,self.data))
+  let entry = hub_move_entry(connects_of(cfg),id).unwrap_or(base_codec::json_null())
+  let home = home_workspace(w,self.data).unwrap_or(field(cfg,"workspace").trim())
+  self.hub_enable_entry(entry,patch,home)
 }
 
-fn ConnectsDoor::hub_enable_entry(self : ConnectsDoor, entry : base_codec::Json, patch : base_codec::Json) -> Bool {
+fn ConnectsDoor::hub_enable_entry(self : ConnectsDoor, entry : base_codec::Json, patch : base_codec::Json, home : String) -> Bool {
+  let old_kind = effective_connect_kind(entry, "slack")
+  let next_kind = effective_connect_kind(patch, old_kind)
+  if old_kind == "plugin" || next_kind == "plugin" {
+    if self.plane.is_none() { return false }
+    let (_, _, _, next_enabled, identity_changed) = plugin_edit_identity_and_enabled(entry, home, patch)
+    return next_enabled || identity_changed || old_kind != next_kind
+  }
   if !(prop(patch,"enabled") is Bool(true)) || !(prop(entry,"enabled") is Bool(false)) { return false }
-  if !["slack","feishu"].contains(optional(field(entry,"kind")).unwrap_or("slack")) { return false }
+  if !["slack","feishu"].contains(old_kind) { return false }
   match self.plane { Some(p) => p.has_hub_connectors(); None => false }
 }
 
@@ -290,7 +299,8 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
     let at = if existing is Null { optional(viewer.workspace) } else { optional(field(existing,"workspace")) }
     let call = ConnectsCall::{..call,decision_models:decision_model_ids(w,db,self.data,at).join("\n")}
     if existing is Null { return self.on_pool(db,pending,call,asker,true) }
-    if self.hub_enable_entry(existing,input) {
+    let home = home_workspace(w,self.data).unwrap_or(field(cfg,"workspace").trim())
+    if self.hub_enable_entry(existing,input,home) {
       return self.on_pool(db,pending,ConnectsCall::{..call,hub_enable:base_codec::json_stringify(existing)},asker,true)
     }
     match apply_connect_edit(w,s,engine,db,owner,self.data,asker_words,cid,input,existing) {
@@ -648,6 +658,7 @@ fn bind_single_in(db : sql_db::Db, owner : TurnOwner, data : String, cfg : base_
     }
     // (pool.ts `pickProfile`: refused where no account it may run on serves its model)
     match single_serves(db,data,cfg,run.runtime,bind,run.model) { Some(e) => return Err(e); None => () }
+    let run = run_at_effort(db,cfg,run)
     let wd = data + "/sessions/" + sanitize_path_segment(id) + "/" + sanitize_path_segment(key) + "/workspace"
     if !station_sys::mkdir_p(wd) { return Err("could not create the session's workspace") }
     let token = match station_sys::random_hex(32) { Ok(t) => t; Err(e) => return Err(e) }
@@ -766,7 +777,7 @@ fn held_by(plane : Option[host_mesh::PlaneInbox], ws : String, kind : String, ow
 }
 
 // Stop `ids` under explicit `op_id` and reply once built-in workers and matching plugin drivers have drained (P1-02).
-fn pause_connects(w : World, s : Scope, data : String, home : String, pausing : Map[String,Channel[Bool]], reload : host_connects::ConnectsCtlQueue, inbound : Channel[host_connects::ConnectInboundEvent], op_id : String, ids : ImmArray[String], reply : Channel[Bool]) -> Unit {
+fn pause_connects(w : World, s : Scope, data : String, home : String, pausing : Map[String,host_runtime::WaitChan[Bool]], reload : host_connects::ConnectsCtlQueue, inbound : Channel[host_connects::ConnectInboundEvent], op_id : String, ids : ImmArray[String], reply : host_runtime::WaitChan[Bool]) -> Unit {
   pause_connects_with_plugins(w, s, data, home, pausing, reload, inbound, op_id, ids, reply)
 }
 

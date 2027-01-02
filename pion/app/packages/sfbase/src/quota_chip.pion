@@ -21,6 +21,13 @@ pub fn has_quota(q : Option[core_bus::TypedProfileQuota]) -> Bool {
   quota_is_now(q) || quota_last(q) is Some(_)
 }
 
+///|
+/// Whether the line of an allowance's chips says anything: its chips (has_quota), or, of an account at its limit with
+/// nothing read of it to show, that it is at it (quota_limit_compact_label), alone.
+pub fn quota_says(q : Option[core_bus::TypedProfileQuota]) -> Bool {
+  has_quota(q) || quota_is_limit_hit(q)
+}
+
 fn quota_last(q : Option[core_bus::TypedProfileQuota]) -> Option[core_bus::TypedQuotaLast] {
   match q {
     Some(x) if !quota_is_now(q) => match x.last { Some(l) if l.windows.length() > 0 => Some(l), _ => Option::None }
@@ -74,6 +81,25 @@ pub fn quota_limit_subtext(q : Option[core_bus::TypedProfileQuota]) -> String {
     sf::t("android-settings.quota.limitLastRead", args=[("ago", age)])
   } else {
     ""
+  }
+}
+
+///|
+/// Compact single-line label for list rows and sidebar sub-lines:
+/// - limit-hit (`limited` / `limitHitAt`): `已触及限额 · 12 分钟前` (or `已触及限额`)
+/// - non-limit quota unavailable: `无法获取额度 · 12 分钟前` (or `无法获取额度`)
+/// - other stale `last` reading: `12 分钟前`
+pub fn quota_row_subtext(q : Option[core_bus::TypedProfileQuota]) -> String {
+  if quota_is_limit_hit(q) || quota_is_scoped_limit_hit(q) {
+    return quota_limit_compact_label(q)
+  }
+  match q {
+    Some(x) if x.state == "unavailable" => {
+      let age = quota_age(q)
+      let base = sf::t("android-settings.quota.unavailable")
+      if age != "" { base + " · " + age } else { base }
+    }
+    _ => quota_age(q)
   }
 }
 
@@ -171,13 +197,13 @@ pub fn quota_level(w : Option[core_bus::TypedPickQuotaWindow]) -> String {
 
 ///|
 /// An allowance's chips (quota_chips', marked) in words, as a screen reader is told them where they are part of what is
-/// pressed (a chat's agent's row of its account): each window's mark and what is left in it, `5H 62% W 18%`; "" where
-/// it shows none (has_quota).
+/// pressed (a chat's agent's row of its account): each window's mark and what is left in it, `5H 62% W 18%`, then what
+/// stands after them (quota_age_node), alone where there are none; "" where the line says nothing (quota_says).
 pub fn quota_chips_said(q : Option[core_bus::TypedProfileQuota]) -> String {
-  guard has_quota(q) else { return "" }
+  guard quota_says(q) else { return "" }
   let said = collections::arr_map(quota_windows(q), fn(w) { quota_mark(Some(w)) + " " + quota_figure(Some(w)) }).join(" ")
   let label = quota_limit_compact_label(q)
-  if label != "" { said + " · " + label } else { said }
+  if said != "" && label != "" { said + " · " + label } else { said + label }
 }
 
 ///|
@@ -201,6 +227,15 @@ fn quota_part_mark(group : String, w : Option[core_bus::TypedPickQuotaWindow]) -
   } else {
     mark
   }
+}
+
+///|
+/// The one model pool all of `windows` are of, by its group display name (`Gemini`); "" where one is another's, or the
+/// account's own. Only a window with a `scope` counts: the core shows it to no model but its own, while one that names a
+/// model in its label alone (`每周 · Opus`) is shown to all.
+fn quota_one_pool(windows : Array[core_bus::TypedPickQuotaWindow]) -> String {
+  let pool = collections::opt_map(collections::arr_get(windows, 0), quota_group_name).unwrap_or("")
+  if collections::arr_any(windows, fn(w) { w.window_scope.unwrap_or("") == "" || quota_group_name(w) != pool }) { "" } else { pool }
 }
 
 ///|

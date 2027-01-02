@@ -273,7 +273,11 @@ test "marks: a backoff of a peer gone from the roster, of a workspace now the hu
   s.hub.marks_sync.dirty = false
   s.hub.marks_sync.was_peers_current = true
   s.hub.marks_sync.pulled.set(lk, true)
-  s.hub.marks_sync.level.set(lk, s.marks_fingerprint(WSR_WS, SRS_SECS))
+  let l_peers = match admitted_full_membership(s.client.store, WSR_WS, SRS_SECS) {
+    Some(m) => Some(membership_peer_ids(m))
+    None => None
+  }
+  s.hub.marks_sync.level.set(lk, s.marks_fingerprint_for(l_peers))
   s.hub.marks_sync.retries.set(lk, (5000L, 6000L))
   let lasks = SrsAsks::new(true)
   s.marks_sync_step_with(6000L, SRS_SECS, lasks.dispatch())

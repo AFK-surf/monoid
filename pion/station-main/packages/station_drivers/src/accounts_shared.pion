@@ -268,7 +268,7 @@ pub fn share_account_signals(
   }
 }
 
-let SPENT_FOR_MS : Int64 = 300000L
+pub let SPENT_FOR_MS : Int64 = 300000L
 
 fn profile_signs_in(h : ProfileHealth) -> Bool {
   match h.check {
@@ -296,7 +296,7 @@ fn refill_of_profile(h : ProfileHealth, model : Option[String], now_ms : Int64, 
         let pool_pct = quota_pool_expiry_used_pct(eff_quota, now_ms)
         for w in q.windows {
           let eff_used = window_effective_used_for(q, w, pool_pct, now_ms)
-          if eff_used >= 100 && !account_rules::window_reset_ms(w.resets_at, now_ms) {
+          if eff_used >= 100 && w.model_scope != Some("grok-3p") && !account_rules::window_reset_ms(w.resets_at, now_ms) {
             match w.resets_at {
               Some(ra) if ra > now_ms => match latest_reset {
                 Some(cur) => if ra > cur { latest_reset = Some(ra) }

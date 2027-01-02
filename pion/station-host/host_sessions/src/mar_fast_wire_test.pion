@@ -24,7 +24,8 @@ fn mfw_setup(sub : Bool, speed : Option[String], fast : Option[Bool], by_default
   match mar_setup(opts) { Ok(s) => s; Err(e) => panic(e) }
 }
 
-test "mar fast: only a Codex subscription is said the priority tier, the chat's speed before its Fast and the account's own" {
+test "mar fast: only a Codex subscription is said the priority tier, the chat's speed before its Fast and the account's own" (w : World) {
+  station_sys::set_world(w)
   for item in [
     // speed, fast, the account's default: whether the tier is said, whether as no more than the account's default.
     (Some("fast"), None, false, true, false), (Some("fast"), Some(false), true, true, false), (None, Some(true), false, true, false),

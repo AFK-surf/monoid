@@ -34,7 +34,6 @@ export const FEATURES = {
   winTextPolish: { stage: "experimental" },
   telegram: { stage: "experimental", workspace: true },
   inbox: { stage: "experimental" },
-  remoteWorkspace: { stage: "experimental" },
   monoidLink: { stage: "experimental", betaOnly: true },
   backupSlowTiming: { stage: "beta" },
   stationBackupSlowTiming: { stage: "beta", station: true },

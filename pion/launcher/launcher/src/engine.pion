@@ -49,20 +49,38 @@ fn reusable(entry : Probe, metadata : String, t : Int64) -> Bool {
 }
 
 fn caps(c : Config, path : String, meta : String, t : Int64) -> Array[String] {
-  if meta == "" { return [] }
+  let (parts, _) = caps_probe(c, path, meta, t, true)
+  parts
+}
+
+fn caps_probe(c : Config, path : String, meta : String, t : Int64, cache_timeout : Bool) -> (Array[String], Bool) {
+  caps_probe_with(c, path, meta, t, cache_timeout, fn(p : String) -> (Int, String) {
+    probe([p, "--version"], version_probe_ms, false)
+  })
+}
+
+fn caps_probe_with(
+  c : Config,
+  path : String,
+  meta : String,
+  t : Int64,
+  cache_timeout : Bool,
+  probe_fn : (String) -> (Int, String)
+) -> (Array[String], Bool) {
+  if meta == "" { return ([], false) }
   let mut i = 0
   while i < c.cache.length() {
     let entry = c.cache[i]
     if entry.path == path {
-      if reusable(entry, meta, t) { return entry.words }
+      if reusable(entry, meta, t) && (cache_timeout || entry.until == never) { return (entry.words, false) }
       break
     }
     i = i + 1
   }
-  let (n, s) = probe([path, "--version"], version_probe_ms, false)
+  let (n, s) = probe_fn(path)
   if n == -2 { warn(version_timed_out()) }
   let parts = words(s)
-  if n != -1 {
+  if n != -1 && (n != -2 || cache_timeout) {
     let e = Probe::{
       path : path,
       metadata : meta,
@@ -71,7 +89,7 @@ fn caps(c : Config, path : String, meta : String, t : Int64) -> Array[String] {
     }
     if i < c.cache.length() { c.cache[i] = e } else { c.cache.push(e) }
   }
-  parts
+  (parts, n == -2)
 }
 
 fn advertised(parts : Array[String], cmd : String, needed : String) -> String {
@@ -166,21 +184,79 @@ fn previous(w : World, c : Config, failed : String, want_ver : String, want_stam
   previous_in(w, c, c.run + "pion-last-good-prev/", failed, want_ver, want_stamp, needed)
 }
 
-fn previous_in(w : World, c : Config, dir : String, failed : String, want_ver : String, want_stamp : String, needed : String) -> Engine {
-  let v = parse(read(w, dir + "meta.json"))
-  if str(v, "version") == "" || (failed != "" && str(v, "stamp") == failed) { return empty_engine() }
-  if want_ver != "" && str(v, "version") != want_ver { return empty_engine() }
-  if want_stamp != "" && str(v, "stamp") != want_stamp { return empty_engine() }
-  let e = match pion(c, kept_binary(dir), "pion-prev", "run", needed) {
-    Ok(found) => found
-    Err(_) => return empty_engine()
+// Returns Some("") only when the key is absent, Some(s) for a non-empty string,
+// and None for null, empty string, or any invalid JSON type.
+fn opt_str_field(v : json::JsonValue, k : String) -> Option[String] {
+  match json::obj_get(v, k) {
+    None => Some("")
+    Some(json::JsonValue::JStr(s)) => if s != "" { Some(s) } else { None }
+    Some(_) => None
   }
-  if e.version != str(v, "version") { return empty_engine() }
+}
+
+fn previous_in(w : World, c : Config, dir : String, failed : String, want_ver : String, want_stamp : String, needed : String) -> Engine {
+  let bin = kept_binary(dir)
+  let meta = stamp(bin)
+  previous_engine_with_probe(
+    w,
+    dir,
+    failed,
+    want_ver,
+    want_stamp,
+    needed,
+    meta,
+    fn(path : String, m : String) -> (Array[String], Bool) { caps_probe(c, path, m, unsafe { now() }, false) },
+    fn(path : String) -> String { stamp(path) }
+  )
+}
+
+fn previous_engine_with_probe(
+  w : World,
+  dir : String,
+  failed : String,
+  want_ver : String,
+  want_stamp : String,
+  needed : String,
+  meta : String,
+  probe_fn : (String, String) -> (Array[String], Bool),
+  post_meta_fn : (String) -> String
+) -> Engine {
+  let v = parse(read(w, dir + "meta.json"))
+  let ver = str(v, "version")
+  let saved_stamp = str(v, "stamp")
+  if ver == "" || saved_stamp == "" || (failed != "" && saved_stamp == failed) { return empty_engine() }
+  if want_ver != "" && ver != want_ver { return empty_engine() }
+  if want_stamp != "" && saved_stamp != want_stamp { return empty_engine() }
+  if meta == "" { return empty_engine() }
+  let bin = kept_binary(dir)
+  let (parts, timed_out) = probe_fn(bin, meta)
+  if timed_out {
+    let post_meta = post_meta_fn(bin)
+    if post_meta == "" || post_meta.split("/")[0] != meta.split("/")[0] { return empty_engine() }
+    let kept_stamp = match opt_str_field(v, "keptStamp") {
+      Some(s) => s
+      None => return empty_engine()
+    }
+    if kept_stamp != "" && post_meta.split("/")[0] != kept_stamp { return empty_engine() }
+    let saved_roles = match opt_str_field(v, "roles") {
+      Some(s) => s
+      None => return empty_engine()
+    }
+    if saved_roles != "" && !listed(saved_roles, needed) { return empty_engine() }
+    warn("using saved pion-prev " + ver + " from meta.json after --version timed out")
+    return Engine::{
+      program : bin,
+      kind : "pion-prev",
+      version : ver,
+      key : saved_stamp
+    }
+  }
+  if advertised(parts, "run", needed) != "" || parts[1] != ver { return empty_engine() }
   Engine::{
-    program : e.program,
-    kind : e.kind,
-    version : e.version,
-    key : str(v, "stamp")
+    program : bin,
+    kind : "pion-prev",
+    version : parts[1],
+    key : saved_stamp
   }
 }
 
@@ -274,6 +350,11 @@ fn holds(v : json::JsonValue, e : Engine) -> Bool {
 // Pion station's `--version` reads the BUILD two directories above itself (station-host version.pion), so one kept
 // alone said `0.1.0` and never matched the version it was kept as. meta.json, removed first and written last, commits
 // it; the flat file an older launcher kept goes once the new layout is.
+fn slot_meta_json(ver : String, src_stamp : String, saved_at : Int64, kept_key : String, roles : String) -> String {
+  let extra = (if kept_key != "" { ",\"keptStamp\":" + quote(kept_key) } else { "" }) + (if roles != "" { ",\"roles\":" + quote(roles) } else { "" })
+  "{\"version\":" + quote(ver) + ",\"stamp\":" + quote(src_stamp) + ",\"savedAtMs\":" + saved_at.to_string() + extra + "}\n"
+}
+
 fn save_good(w : World, c : Config, e : Engine) -> Unit {
   let dir = c.run + "pion-last-good/"
   let prev_dir = c.run + "pion-last-good-prev/"
@@ -298,7 +379,15 @@ fn save_good(w : World, c : Config, e : Engine) -> Unit {
   let old = parse(raw)
   if str(old, "stamp") == e.key && str(old, "version") == e.version && fs_exists(w, target) && same_build { return }
   // Keep a different stable binary for crashes that start after the stable interval.
-  if str(old, "version") != "" && str(old, "stamp") != "" && str(old, "stamp") != e.key && fs_exists(w, target) {
+  // Verify the source slot's keptStamp and roles type before rotating so a tampered binary or malformed metadata is never promoted.
+  let old_kept = opt_str_field(old, "keptStamp")
+  let old_roles = opt_str_field(old, "roles")
+  let old_stamp_ok = match (old_kept, old_roles) {
+    (Some(""), Some(_)) => true
+    (Some(k), Some(_)) => stamp(target).split("/")[0] == k
+    _ => false
+  }
+  if old_stamp_ok && str(old, "version") != "" && str(old, "stamp") != "" && str(old, "stamp") != e.key && fs_exists(w, target) {
     let prior = if fs_exists(w, build) {
       match fs_read(w, build) {
         Ok(b) => Some(b)
@@ -307,10 +396,25 @@ fn save_good(w : World, c : Config, e : Engine) -> Unit {
     } else {
       None
     }
-    if !save_release(w, target, prev_dir, prior) || !put(prev_dir + "meta.json", raw) { return }
+    if !save_release(w, target, prev_dir, prior) { return }
+    let prev_kept = stamp(kept_binary(prev_dir)).split("/")[0]
+    let old_kept_val = old_kept.unwrap_or("")
+    let prev_saved = wide(old, "savedAtMs")
+    let prev_meta = if prev_kept != "" && prev_kept != old_kept_val {
+      slot_meta_json(str(old, "version"), str(old, "stamp"), if prev_saved >= 0L { prev_saved } else { clock_now_ms(w) }, prev_kept, old_roles.unwrap_or(""))
+    } else { raw }
+    if !put(prev_dir + "meta.json", prev_meta) { return }
   }
   if !save_release(w, e.program, dir, wanted) || stamp(e.program).split("/")[0] != e.key { return }
-  if !put(meta, "{\"version\":" + quote(e.version) + ",\"stamp\":" + quote(e.key) + ",\"savedAtMs\":" + clock_now_ms(w).to_string() + "}\n") { return }
+  let mut roles = ""
+  for entry in c.cache {
+    if entry.path == e.program && entry.metadata.split("/")[0] == e.key && entry.words.length() == 4 && entry.words[1] == e.version && entry.words[2].starts_with("roles:") {
+      roles = entry.words[2].slice(6, entry.words[2].length())
+      break
+    }
+  }
+  let kept_key = stamp(target).split("/")[0]
+  if !put(meta, slot_meta_json(e.version, e.key, clock_now_ms(w), kept_key, roles)) { return }
   if stamp(e.program).split("/")[0] != e.key {
     forget(meta)
     return
@@ -360,8 +464,9 @@ fn release_version(w : World, program : String) -> String {
 }
 
 // How long `stillfail-station-pion --version` may take: a new release's first run on a loaded Mac pages in its whole
-// image and waits on code-signing checks, which took over 3 s, so the release was passed over. As long as the front's probe.
-let version_probe_ms : Int = 10000
+// image and waits on code-signing checks, which took over 3 s, so the release was passed over. On Windows, Defender
+// (MsMpEng) real-time scanning of a newly written ~54 MB executable can push the first probe past 10 s.
+let version_probe_ms : Int = if win { 30000 } else { 10000 }
 
 fn version_timed_out() -> String {
   "stillfail-station-pion --version timed out after " + (version_probe_ms / 1000).to_string() + "s"

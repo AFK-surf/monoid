@@ -46,7 +46,7 @@ fn read_power(w : World, plane : Option[host_mesh::PlaneInbox], fd : Int) -> Boo
   true
 }
 
-fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L, power : AtomicInt = AtomicInt::new(-1), monitor : Option[HealthMonitor] = None) -> Result[Unit, String] {
+fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L, power : AtomicInt = AtomicInt::new(-1), monitor : Option[HealthMonitor] = None, on_stop_began~ : () -> Unit = fn() -> Unit {}) -> Result[Unit, String] {
   let r : host_runtime::Reactor[Control] = host_runtime::Reactor::open(w, token)?
   let monitor = match monitor { Some(m) => m; None => HealthMonitor::new() }
   let writes = HealthWrites::new()
@@ -64,7 +64,9 @@ fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, ap
         spawn(s, fn() -> Unit { run_peer_probe_worker(w, data, p, probe_stop, monitor, probe_box) })
         spawn(s, fn() -> Unit { run_health_writer(w, writes, health_path, pid) })
         spawn(s, fn() -> Unit { run_request_worker(w, requests, dir, data=data, updates=updates, cpu_profile=g_cpu_profile) })
-        res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=Some(p), power=power, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=Some(probe_box), writes=Some(writes), requests=Some(requests))
+        res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=Some(p), power=power, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=Some(probe_box), writes=Some(writes), requests=Some(requests), on_stop_began=on_stop_began)
+        // Anchor stop before draining health_writes/requests on signal or control-EOF exits.
+        on_stop_began()
         // (no health.json after the supervision: the next owner's is the one to stand)
         writes.stop()
         requests.stop()
@@ -80,7 +82,8 @@ fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, ap
       scope(w, fn(s : Scope) -> Unit {
         spawn(s, fn() -> Unit { run_health_writer(w, writes, health_path, pid) })
         spawn(s, fn() -> Unit { run_request_worker(w, requests, dir, data=data, updates=updates, cpu_profile=g_cpu_profile) })
-        res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=None, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=None, writes=Some(writes), requests=Some(requests))
+        res = supervise_with(w, data, dir, ver, mcp, api, control, signals, watch, r, token, events, plane=None, carried_wait_ms=carried_wait_ms, monitor=Some(monitor), probe_box=None, writes=Some(writes), requests=Some(requests), on_stop_began=on_stop_began)
+        on_stop_began()
         writes.stop()
         requests.stop()
       })
@@ -208,7 +211,7 @@ fn flush_sql_meter_with(
   let window_sec = sql_meter_window_sec(now_us, state.last_take_us)
   state.last_take_us = now_us
   let snap = take_snapshot(SQL_METER_TOP_MOST)
-  if snap.top_by_steps.length() == 0 {
+  if snap.top_by_steps.length() == 0 && snap.total_calls == 0L {
     return false
   }
   let top : Array[base_codec::Json] = []
@@ -225,6 +228,9 @@ fn flush_sql_meter_with(
     ("topByMs", base_codec::json_arr(top_by_ms)),
     ("windowSec", base_codec::json_int64(window_sec)),
     ("trigger", base_codec::json_str(trigger)),
+    ("totalMs", base_codec::json_int64(snap.total_us / 1000L)),
+    ("totalSteps", base_codec::json_int64(snap.total_steps)),
+    ("totalCalls", base_codec::json_int64(snap.total_calls)),
   ]
   for kv in extra_fields() {
     fields.push(kv)
@@ -273,7 +279,7 @@ fn supervise_loop_with(
   }
   let tick_sql = fn() -> Unit {
     let sql_win = sql_db::take_query_window()
-    if sql_win.slow_count > 0 || sql_win.by.length() > 0 {
+    if sql_win.slow_count > 0 || sql_win.by.length() > 0 || sql_win.lock_count > 0 {
       (ops.log_slow_sql)(sql_win)
     }
     on_sql_meter_tick((ops.now_us)())
@@ -330,7 +336,7 @@ fn supervise_loop_with(
   Ok(())
 }
 
-fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L, monitor : Option[HealthMonitor] = None, probe_box : Option[host_runtime::Mailbox[Bool]] = None, writes : Option[HealthWrites] = None, requests : Option[RequestWorker] = None, cpu_profile : CpuProfileCoordinator = g_cpu_profile, power : AtomicInt = AtomicInt::new(-1)) -> Result[Unit, String] {
+fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L, monitor : Option[HealthMonitor] = None, probe_box : Option[host_runtime::Mailbox[Bool]] = None, writes : Option[HealthWrites] = None, requests : Option[RequestWorker] = None, cpu_profile : CpuProfileCoordinator = g_cpu_profile, power : AtomicInt = AtomicInt::new(-1), on_stop_began~ : () -> Unit = fn() -> Unit {}) -> Result[Unit, String] {
   if (signals >= 0 && !r.add(w, signals, Signal, net::EV_READ)) || (control.fd >= 0 && !r.add(w, control.fd, ChannelReady, net::EV_READ)) { return Err("cannot watch launcher") }
   let pid = unsafe { getpid() }.to_string()
   let (admin_port, mcp_port) = (tcp_local_port(w, api), tcp_local_port(w, mcp))
@@ -423,7 +429,10 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
       }
     },
     on_channel_ready: fn() -> Result[Bool, String] {
-      control.read(w, data, dir, requests=requests, on_retire=fn(handover : Bool) -> Unit { match plane { Some(p) => p.retire_presence(handover); None => () } })
+      control.read(w, data, dir, requests=requests, on_retire=fn(handover : Bool) -> Unit {
+        on_stop_began()
+        match plane { Some(p) => p.retire_presence(handover); None => () }
+      })
     },
     poll_carried: fn(now_us : Int64) -> Int64 { control.poll_carried_deadline(now_us, carried_deadline) },
     answer_requests: match requests {
@@ -442,6 +451,7 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
         match ev.failed { Some(err) => fields.push(("error", base_codec::json_str(err))); None => () }
         host_upkeep::station_log_warn(w, "store", "slow query", fields)
       }
+      emit_sql_lock_events(w, win)
       // (the statements of the most steps and latency since the last flush, by fingerprint: sqlite_ffi's meter)
       let _ = flush_sql_meter_with(
         meter_state,

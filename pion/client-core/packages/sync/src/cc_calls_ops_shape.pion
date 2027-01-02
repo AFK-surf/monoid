@@ -19,20 +19,116 @@ pub fn shape_station_answer(
   now_ms : Int64,
   offset_min : Int,
 ) -> base_codec::Json {
-  if method == "POST" && is_telegram_pairing_path(path) {
-    return telegram_pairing_shaped(answer)
+  let no_slash_or_query = fn(s : String) -> Bool {
+    for i in 0..<s.length() {
+      let u = s.code_unit_at(i)
+      if u == 47 || u == 63 { return false }
+    }
+    true
+  }
+  if method == "POST" {
+    let head = "/telegram/connects/"
+    let tail = "/pairings"
+    if path.starts_with(head) && path.ends_with(tail) && path.length() > head.length() + tail.length() {
+      let id = path.slice(head.length(), path.length() - tail.length())
+      let mut ok = true
+      for i in 0..<id.length() {
+        if id.code_unit_at(i) == 47 { ok = false; break }
+      }
+      if ok {
+        return match answer {
+          base_codec::Json::Obj(_) =>
+          match present::telegram_pairing_qr(answer) {
+            Some(code) => shape_set(answer, "qr", code)
+            None => answer
+          }
+          _ => answer
+        }
+      }
+    }
+    return answer
   }
   if method != "GET" {
     return answer
   }
   let mut out = answer
   if path.starts_with("/machine-sessions") {
-    out = machine_sessions_shaped(out, now_ms, offset_min, lang)
+    match out {
+      base_codec::Json::Obj(_) => {
+        match base_codec::json_get(out, "sessions") {
+          Some(base_codec::Json::Arr(xs)) => {
+            let shaped : Array[base_codec::Json] = []
+            for i in 0..<xs.length() { shaped.push(machine_meta(xs[i], now_ms, offset_min, lang)) }
+            out = shape_set(out, "sessions", base_codec::json_arr(shaped))
+          }
+          _ => ()
+        }
+        match base_codec::json_get(out, "session") {
+          Some(s) => out = shape_set(out, "session", machine_meta(s, now_ms, offset_min, lang))
+          None => ()
+        }
+      }
+      _ => ()
+    }
   }
   if path == "/memory" {
-    out = memory_shaped(out, now_ms, offset_min, lang)
+    match base_codec::json_get(out, "global") {
+      Some(base_codec::Json::Obj(gf)) => {
+        let global = base_codec::Json::Obj(gf)
+        let text = shape_str(global, "text")
+        let sections = memory_sections(text, lang)
+        let wc = when_changed_of(global, now_ms, offset_min, lang)
+        let mut g = global
+        match wc { Some(w) => g = shape_set(g, "whenChanged", base_codec::json_str(w)); None => () }
+        let diffs : Array[Array[(String, String)]] = []
+        for _ in 0..<sections.length() { diffs.push([]) }
+        match base_codec::json_get(global, "prev") {
+          Some(base_codec::Json::Str(prev_text)) => {
+            let gd = memory_diff(js_trim(prev_text), js_trim(text))
+            if gd.length() > 0 { g = shape_set(g, "diff", diff_json(gd)) }
+            let prev_sections = memory_sections(prev_text, lang)
+            for i in 0..<sections.length() {
+              let sec = sections[i]
+              let mut old : Option[MemorySection] = None
+              for j in 0..<prev_sections.length() {
+                if prev_sections[j].title == sec.title { old = Some(prev_sections[j]); break }
+              }
+              if old.is_none() && prev_sections.length() == 1 && sections.length() == 1 { old = Some(prev_sections[0]) }
+              diffs[i] = memory_diff(match old { Some(o) => o.text; None => "" }, sec.text)
+            }
+          }
+          _ => ()
+        }
+        let secs_json : Array[base_codec::Json] = []
+        for i in 0..<sections.length() {
+          let sec = sections[i]
+          let fields : Array[(String, base_codec::Json)] = [("title", base_codec::json_str(sec.title)), ("text", base_codec::json_str(sec.text)), ("note", base_codec::json_str(sec.note))]
+          if diffs[i].length() > 0 {
+            fields.push(("diff", diff_json(diffs[i])))
+            match wc { Some(w) => fields.push(("whenChanged", base_codec::json_str(w))); None => () }
+          }
+          secs_json.push(base_codec::json_obj(fields))
+        }
+        g = shape_set(g, "sections", base_codec::json_arr(secs_json))
+        g = shape_set(g, "size", base_codec::json_str(bytes_text(text.length())))
+        out = shape_set(out, "global", g)
+      }
+      _ => ()
+    }
+    match base_codec::json_get(out, "skills") {
+      Some(base_codec::Json::Arr(xs)) => {
+        let shaped : Array[base_codec::Json] = []
+        for i in 0..<xs.length() {
+          shaped.push(memory_skill(xs[i], now_ms, offset_min, lang))
+        }
+        out = shape_set(out, "skills", base_codec::json_arr(shaped))
+      }
+      _ => ()
+    }
   }
-  if is_fusion_path(path) {
+  let fhead = "/profiles/"
+  let ftail = "/fusion"
+  if path.starts_with(fhead) && path.ends_with(ftail) && path.length() > fhead.length() + ftail.length() && no_slash_or_query(path.slice(fhead.length(), path.length() - ftail.length())) {
     match out {
       base_codec::Json::Obj(_) => {
         let raw = match base_codec::json_get(out, "fusion") {
@@ -48,94 +144,13 @@ pub fn shape_station_answer(
       _ => ()
     }
   }
-  if is_peek_path(path) {
-    return peek_shown(out)
-  }
-  out
-}
-
-/// `^/telegram/connects/[^/]+/pairings$`.
-fn is_telegram_pairing_path(path : String) -> Bool {
-  let head = "/telegram/connects/"
-  let tail = "/pairings"
-  if !path.starts_with(head) || !path.ends_with(tail) || path.length() <= head.length() + tail.length() {
-    return false
-  }
-  let id = path.slice(head.length(), path.length() - tail.length())
-  for i in 0..<id.length() {
-    if id.code_unit_at(i) == 47 {
-      return false
+  let phead = "/sessions/"
+  if path.starts_with(phead) {
+    let rest = path.slice(phead.length(), path.length())
+    let at = rest.index_of("/peek?")
+    if at > 0 && no_slash_or_query(rest.slice(0, at)) {
+      return peek_shown(out)
     }
-  }
-  true
-}
-
-/// A Telegram pairing code's answer with its link as a QR code (`qr`), as `calls.ts` puts it in; as it came where the
-/// answer is no object or has no link.
-fn telegram_pairing_shaped(answer : base_codec::Json) -> base_codec::Json {
-  match answer {
-    base_codec::Json::Obj(_) =>
-    match present::telegram_pairing_qr(answer) {
-      Some(code) => shape_set(answer, "qr", code)
-      None => answer
-    }
-    _ => answer
-  }
-}
-
-/// `^/profiles/[^/?]+/fusion$`.
-fn is_fusion_path(path : String) -> Bool {
-  let head = "/profiles/"
-  let tail = "/fusion"
-  if !path.starts_with(head) || !path.ends_with(tail) || path.length() <= head.length() + tail.length() {
-    return false
-  }
-  let id = path.slice(head.length(), path.length() - tail.length())
-  no_slash_or_query(id)
-}
-
-/// `^/sessions/[^/?]+/peek\?`.
-fn is_peek_path(path : String) -> Bool {
-  let head = "/sessions/"
-  if !path.starts_with(head) {
-    return false
-  }
-  let rest = path.slice(head.length(), path.length())
-  let at = rest.index_of("/peek?")
-  at > 0 && no_slash_or_query(rest.slice(0, at))
-}
-
-fn no_slash_or_query(s : String) -> Bool {
-  for i in 0..<s.length() {
-    let u = s.code_unit_at(i)
-    if u == 47 || u == 63 {
-      return false
-    }
-  }
-  true
-}
-
-// ── the machine's own sessions (`views/models.ts` `machineMeta`) ──
-
-fn machine_sessions_shaped(answer : base_codec::Json, now_ms : Int64, offset_min : Int, lang : String) -> base_codec::Json {
-  match answer {
-    base_codec::Json::Obj(_) => ()
-    _ => return answer
-  }
-  let mut out = answer
-  match base_codec::json_get(answer, "sessions") {
-    Some(base_codec::Json::Arr(xs)) => {
-      let shaped : Array[base_codec::Json] = []
-      for i in 0..<xs.length() {
-        shaped.push(machine_meta(xs[i], now_ms, offset_min, lang))
-      }
-      out = shape_set(out, "sessions", base_codec::json_arr(shaped))
-    }
-    _ => ()
-  }
-  match base_codec::json_get(answer, "session") {
-    Some(s) => out = shape_set(out, "session", machine_meta(s, now_ms, offset_min, lang))
-    None => ()
   }
   out
 }
@@ -574,89 +589,6 @@ fn when_changed_of(item : base_codec::Json, now_ms : Int64, offset_min : Int, la
   } else {
     None
   }
-}
-
-/// `GET /memory` as the clients show it (`looks.ts` `answer`).
-fn memory_shaped(value : base_codec::Json, now_ms : Int64, offset_min : Int, lang : String) -> base_codec::Json {
-  let mut out = value
-  match base_codec::json_get(value, "global") {
-    Some(base_codec::Json::Obj(gf)) => out = shape_set(out, "global", memory_global(base_codec::Json::Obj(gf), now_ms, offset_min, lang))
-    _ => ()
-  }
-  match base_codec::json_get(value, "skills") {
-    Some(base_codec::Json::Arr(xs)) => {
-      let shaped : Array[base_codec::Json] = []
-      for i in 0..<xs.length() {
-        shaped.push(memory_skill(xs[i], now_ms, offset_min, lang))
-      }
-      out = shape_set(out, "skills", base_codec::json_arr(shaped))
-    }
-    _ => ()
-  }
-  out
-}
-
-fn memory_global(global : base_codec::Json, now_ms : Int64, offset_min : Int, lang : String) -> base_codec::Json {
-  let text = shape_str(global, "text")
-  let sections = memory_sections(text, lang)
-  let wc = when_changed_of(global, now_ms, offset_min, lang)
-  let mut g = global
-  match wc {
-    Some(w) => g = shape_set(g, "whenChanged", base_codec::json_str(w))
-    None => ()
-  }
-  let diffs : Array[Array[(String, String)]] = []
-  for _ in 0..<sections.length() {
-    diffs.push([])
-  }
-  match base_codec::json_get(global, "prev") {
-    Some(base_codec::Json::Str(prev_text)) => {
-      let gd = memory_diff(js_trim(prev_text), js_trim(text))
-      if gd.length() > 0 {
-        g = shape_set(g, "diff", diff_json(gd))
-      }
-      let prev_sections = memory_sections(prev_text, lang)
-      for i in 0..<sections.length() {
-        let sec = sections[i]
-        let mut old : Option[MemorySection] = None
-        for j in 0..<prev_sections.length() {
-          if prev_sections[j].title == sec.title {
-            old = Some(prev_sections[j])
-            break
-          }
-        }
-        if old.is_none() && prev_sections.length() == 1 && sections.length() == 1 {
-          old = Some(prev_sections[0])
-        }
-        let old_text = match old {
-          Some(o) => o.text
-          None => ""
-        }
-        diffs[i] = memory_diff(old_text, sec.text)
-      }
-    }
-    _ => ()
-  }
-  let secs_json : Array[base_codec::Json] = []
-  for i in 0..<sections.length() {
-    let sec = sections[i]
-    let fields : Array[(String, base_codec::Json)] = [
-      ("title", base_codec::json_str(sec.title)),
-      ("text", base_codec::json_str(sec.text)),
-      ("note", base_codec::json_str(sec.note)),
-    ]
-    if diffs[i].length() > 0 {
-      fields.push(("diff", diff_json(diffs[i])))
-      match wc {
-        Some(w) => fields.push(("whenChanged", base_codec::json_str(w)))
-        None => ()
-      }
-    }
-    secs_json.push(base_codec::json_obj(fields))
-  }
-  g = shape_set(g, "sections", base_codec::json_arr(secs_json))
-  g = shape_set(g, "size", base_codec::json_str(bytes_text(text.length())))
-  g
 }
 
 /// `looks.ts`: its asides in full-width parentheses taken out, then those in ASCII ones with the whitespace before them,

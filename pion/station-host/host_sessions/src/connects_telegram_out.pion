@@ -6,7 +6,7 @@ import "station_sys"
 // What the agents say outward in a Telegram connect's chats, and the files its people sent (`station/src/telegram/
 // surface.ts` `post`, `download`): routes through the built-in `connect_telegram.wasm` driver whenever active,
 // falling back to native `host_connects` only after a 409 conflict stops inbound polling or when re-entrant during
-// inbound ack wait (or when `STILLFAIL_TELEGRAM_PLUGIN=0`). Runs on `connect_pool`, never the sessions actor.
+// inbound ack wait (or when `STILLFAIL_TELEGRAM_PLUGIN` is not opted in). Runs on `connect_pool`, never the sessions actor.
 
 fn telegram_config_of(data : String, connect_id : String) -> Option[host_connects::LiveConnectConfig] {
   for c in host_connects::read_connects_config_path(data) {

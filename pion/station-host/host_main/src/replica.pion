@@ -11,8 +11,8 @@ import "station_sys"
 enum ExporterCmd {
   // One ask of the export (copies.pion `ExportAsk`): its line, and where its answer goes.
   Ask(String, Channel[Result[String, String]])
-  Trim(Channel[Int])
-  Ensure(Channel[Result[Int, String]])
+  Trim(host_runtime::WaitChan[Int])
+  Ensure(host_runtime::WaitChan[Result[Int, String]])
   Stop(Channel[Result[Unit, String]])
 }
 
@@ -266,16 +266,23 @@ fn spawn_exporter_child(w : World, argv : Array[String], pid : AtomicInt, places
   }
 }
 
-fn ensure_exporter_running(exporter : ExporterHandle) -> Result[Int, String] {
+fn ensure_exporter_running(exporter : ExporterHandle, stop~ : Option[host_runtime::CancelToken] = None) -> Result[Int, String] {
   if exporter.enabled.load() == 0 {
     return Err("replica exporter unavailable")
   }
-  let reply : Channel[Result[Int, String]] = Channel::new(1)
-  if !exporter.cmds.send(ExporterCmd::Ensure(reply)) { return Err("replica exporter actor stopped") }
-  match reply.recv_timeout(5000L) {
-    Ok(Some(r)) => r
-    Ok(None) => Err("replica exporter actor stopped")
-    Err(_) => Err("replica exporter ensure timed out")
+  if let Some(t) = stop {
+    if host_runtime::cancelled(t) { return Err("replica exporter actor stopped") }
+  }
+  let reply : host_runtime::WaitChan[Result[Int, String]] = host_runtime::WaitChan::new(1)
+  match exporter.cmds.try_send(ExporterCmd::Ensure(reply)) {
+    Ok(true) => ()
+    Ok(false) => return Err("replica exporter actor stopped")
+    Err(_) => return Err(if exporter.stopping.load() != 0 { "replica exporter actor stopped" } else { "replica exporter busy" })
+  }
+  match reply.recv_until(stop.unwrap_or(host_runtime::CancelToken::new()), 5000L) {
+    Got(r) => r
+    Stopped | Closed => Err("replica exporter actor stopped")
+    Late => Err("replica exporter ensure timed out")
   }
 }
 
@@ -558,41 +565,119 @@ fn mark_stop_began(word : Int64, began : Int64) -> Unit {
   if !unsafe { sql_db::stop_word_said(w) } { unsafe { sql_db::stop_word_say(w, at=began) } }
 }
 
+// Shared monotonic stop-start timestamp (ms) read from the first-writer `shutdown_began` stop word (0 when unset).
+fn stop_started_mono_ms_from_word(word : Int64) -> Int64 {
+  if word == 0L { return 0L }
+  let us = unsafe { sql_db::stop_word_when(sql_db::stop_word_from_id(word)) }
+  if us > 0L { us / 1000L } else { 0L }
+}
+
+// Ensures `shutdown_began`, `stop_at[0]`, and shutdown trackers share one first-writer monotonic start (us).
+fn ensure_stop_began_with(word : Int64, stop_at : Array[Int64], on_began : (Int64) -> Unit, now_fn~ : () -> Int64 = fn() -> Int64 { clock_monotonic_us() }) -> Int64 {
+  let now = now_fn()
+  let existing = if word != 0L { unsafe { sql_db::stop_word_when(sql_db::stop_word_from_id(word)) } } else { 0L }
+  let began = if existing > 0L && existing <= now {
+    existing
+  } else if stop_at.length() > 0 && stop_at[0] > 0L && stop_at[0] <= now {
+    stop_at[0]
+  } else {
+    now
+  }
+  if stop_at.length() > 0 { stop_at[0] = began }
+  if word != 0L { mark_stop_began(word, began) }
+  on_began(began)
+  began
+}
+
+fn ensure_stop_began(word : Int64, stop_at : Array[Int64]) -> Int64 {
+  ensure_stop_began_with(word, stop_at, fn(began : Int64) -> Unit {
+    host_mesh::owner_threads().mark_shutdown(began)
+  })
+}
+
 // The sessions actor told to stop, a write it waits with as it starts too. The one way to: a stop before the station
 // served (no `service_loop`) has said nowhere else when it began.
-fn tell_sessions_stop(began : Int64, stop : host_runtime::CancelToken, startup_db_stop : Int64) -> Unit {
-  mark_stop_began(began, clock_monotonic_us())
+fn tell_sessions_stop(began : Int64, stop : host_runtime::CancelToken, startup_db_stop : Int64, at_us~ : Int64 = 0L) -> Unit {
+  let ts = if at_us > 0L { at_us } else { clock_monotonic_us() }
+  mark_stop_began(began, ts)
   host_runtime::cancel(stop)
   host_sessions::wake()
   unsafe { sql_db::stop_word_say(sql_db::stop_word_from_id(startup_db_stop)) }
 }
 
-fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, exporter : ExporterHandle, copies : host_upkeep::CopiesHandle, shutdown_started : Option[host_runtime::CancelToken] = None, plane : Option[host_mesh::PlaneInbox] = None, stop_began : Array[Int64] = [], power : AtomicInt = AtomicInt::new(-1), monitor : Option[HealthMonitor] = None, shutdown_began : Option[Int64] = None) -> Result[Unit,String] {
-  let state = state_file(w,data + "/mesh/cloud.json")?
-  exporter.enabled.store(1)
-  let pid = exporter.pid
-  let cmds = exporter.cmds
-  let argv = [reader,"--builder","replica-export","--db",data + "/stillfail.db","--replica",data + "/replica","--data-dir",data,"--origin",string_field(state,"station"),"--sep","/","--compact-heads","--compact-disk-heads"]
-  let mut result : Result[Unit,String] = Ok(())
-  let mut stop_res : Result[Unit,String] = Ok(())
-  let ended : Channel[Result[Unit, String]] = Channel::new(1)
-  scope(w, fn(s : Scope) -> Unit {
-    let stopping = exporter.stopping
-    let close_grace_ms = exporter.close_grace_ms
-    // (the export starts beside the station, never before it: a stop while it is told where the station is ends it)
-    spawn(s, fn() -> Unit { run_exporter_actor(w, move argv, pid, stopping, close_grace_ms, cmds, ended) })
-    result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events,plane=plane,power=power,monitor=monitor)
-    // (the stop begins: each of its steps says how long it took, host_upkeep stop_step.pion)
-    let began = clock_monotonic_us()
-    if stop_began.length() > 0 { stop_began[0] = began }
-    if let Some(word) = shutdown_began { mark_stop_began(word, began) }
-    // Start the watchdog's total shutdown budget immediately after supervise returns so the 20 s limit
-    // covers exporter teardown, plane.stop, sessions stop, and all worker joins end-to-end.
-    // (marked here, not once the watch looks: a thread ending before that is counted from the stop's beginning too)
-    host_mesh::owner_threads().mark_shutdown(began)
-    host_mesh::loose_threads().mark_shutdown(began)
+fn exporter_argv(w : World, data : String, reader : String) -> Result[Array[String], String] {
+  let state = state_file(w, data + "/mesh/cloud.json")?
+  Ok([reader,"--builder","replica-export","--db",data + "/stillfail.db","--replica",data + "/replica","--data-dir",data,"--origin",string_field(state,"station"),"--sep","/","--compact-heads","--compact-disk-heads"])
+}
+
+fn signal_exporter_stop(exporter : ExporterHandle, grace_ms : Int64, now_us : Int64) -> Int64 {
+  let grace = if grace_ms > 0L { grace_ms } else { 0L }
+  exporter.close_grace_ms.store(grace.to_int())
+  exporter.stopping.store(1)
+  exporter.cmds.close()
+  now_us + grace * 1000L
+}
+
+fn remaining_exporter_grace_ms(deadline_us : Int64, now_us : Int64) -> Int64 {
+  if deadline_us <= now_us { 0L } else { (deadline_us - now_us + 999L) / 1000L }
+}
+
+let S3_CLOSE_CAP_MS : Int64 = 10000L
+
+fn should_close_exports_on_doors_exit(handover : Bool) -> Bool { handover }
+
+fn should_signal_exporter_in_service_loop(handover : Bool) -> Bool { handover }
+
+fn s3_close_remaining_ms(stop_at0_us : Int64, now_us : Int64, cap_ms : Int64 = S3_CLOSE_CAP_MS, s3_dl_us : Int64 = 0L) -> Int64 {
+  if cap_ms <= 0L { return 0L }
+  let stop_dl = if stop_at0_us > 0L { stop_at0_us + cap_ms * 1000L } else { 0L }
+  let dl = if stop_dl > 0L && s3_dl_us > 0L {
+    if stop_dl < s3_dl_us { stop_dl } else { s3_dl_us }
+  } else if stop_dl > 0L {
+    stop_dl
+  } else if s3_dl_us > 0L {
+    s3_dl_us
+  } else {
+    return cap_ms
+  }
+  if dl <= now_us { 0L } else {
+    let rem = (dl - now_us + 999L) / 1000L
+    if rem > cap_ms { cap_ms } else { rem }
+  }
+}
+
+fn finish_exporter_shutdown(
+  ended : Channel[Result[Unit, String]],
+  pid : AtomicInt,
+  stopped : Bool,
+  deadline_us : Int64,
+  now_us : Int64,
+  kill_poll_ms : Int64,
+  max_kill_attempts : Int,
+  kill_fn : (Int) -> Unit,
+  warn_fn : (String) -> Unit,
+) -> Result[Unit, String] {
+  let rem_grace = remaining_exporter_grace_ms(deadline_us, now_us)
+  let mut stop_res = stop_exporter_shutdown(ended, pid, stopped, rem_grace, kill_poll_ms, max_kill_attempts, kill_fn, warn_fn)
+  if stop_res.is_err() {
+    let late = match ended.try_recv() { Ok(v) => v; Err(_) => None }
+    stop_res = reconcile_exporter_shutdown(stop_res, late, stopped, warn_fn)
+  }
+  stop_res
+}
+
+fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, exporter : ExporterHandle, copies : host_upkeep::CopiesHandle, shutdown_started : Option[host_runtime::CancelToken] = None, plane : Option[host_mesh::PlaneInbox] = None, stop_began : Array[Int64] = [], power : AtomicInt = AtomicInt::new(-1), monitor : Option[HealthMonitor] = None, shutdown_began : Option[Int64] = None, exporter_async_dl : Option[Array[Int64]] = None, s3_async_dl : Option[Array[Int64]] = None, on_shutdown : Option[() -> Unit] = None) -> Result[Unit,String] {
+  let mark_began = fn() -> Int64 {
+    // Anchor the shared stop origin once (first writer wins) when stop arrives, before supervise tears down
+    // health_writes or requests, so STOP_MOST_MS cannot slip past the launcher's 30 s kill deadline.
+    let began = ensure_stop_began(shutdown_began.unwrap_or(0L), stop_began)
     host_sessions::renewals_leave(began)
-    match shutdown_started { Some(t) => host_runtime::cancel(t); None => () }
+    match shutdown_started { Some(t) => host_runtime::cancel(t); None => () }; match on_shutdown { Some(f) => f(); None => () }
+    began
+  }
+  let begin_stop = fn() -> (Int64, Int64, Bool, Int64) {
+    // (the stop begins: each of its steps says how long it took, host_upkeep stop_step.pion)
+    let began = mark_began()
     let handover = control.handover.load() == 1
     let (drain, grace_ms) = copies_stop_plan(handover)
     let drain_began = clock_monotonic_us()
@@ -605,17 +690,55 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
       }
     } }
     let exporter_grace = grace_ms - (clock_monotonic_us() - drain_began + 999L) / 1000L
-    copies.stop(handover=handover)
+    copies.stop(handover=handover, wait_s3=false)
+    let s3_dl = if handover { 0L } else { clock_monotonic_us() + S3_CLOSE_CAP_MS * 1000L }
+    host_mesh::loose_threads().mark_shutdown(clock_monotonic_us())
     host_runtime::cancel(token)
-    let grace = if exporter_grace > 0L { exporter_grace } else { 0L }
-    exporter.close_grace_ms.store(grace.to_int())
-    exporter.stopping.store(1)
-    exporter.cmds.close()
+    (began, if exporter_grace > 0L { exporter_grace } else { 0L }, handover, s3_dl)
+  }
+  match exporter_async_dl {
+    Some(dl) => {
+      let result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events,plane=plane,power=power,monitor=monitor,on_stop_began=fn() -> Unit { let _ = mark_began() })
+      let (began, grace, handover, s3_dl) = begin_stop()
+      // Cold stop keeps exporter/exports alive until `copies.finish_s3_close` completes in main.pion.
+      if should_signal_exporter_in_service_loop(handover) { dl[0] = signal_exporter_stop(exporter, grace, clock_monotonic_us()) }
+      if let Some(sdl) = s3_async_dl { sdl[0] = s3_dl }
+      let copied = host_upkeep::stop_step(w, "copies", began)
+      if stop_began.length() > 1 { stop_began[1] = copied }
+      return result
+    }
+    None => ()
+  }
+  let argv = match exporter_argv(w, data, reader) {
+    Ok(a) => a
+    Err(e) => {
+      copies.stop(handover=control.handover.load() == 1, wait_s3=false)
+      host_mesh::loose_threads().mark_shutdown(clock_monotonic_us())
+      host_runtime::cancel(token)
+      copies.finish_s3_close(wait_ms=0L)
+      return Err(e)
+    }
+  }
+  exporter.enabled.store(1)
+  let pid = exporter.pid
+  let cmds = exporter.cmds
+  let mut result : Result[Unit,String] = Ok(())
+  let mut stop_res : Result[Unit,String] = Ok(())
+  let ended : Channel[Result[Unit, String]] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    let stopping = exporter.stopping
+    let close_grace_ms = exporter.close_grace_ms
+    // (the export starts beside the station, never before it: a stop while it is told where the station is ends it)
+    spawn(s, fn() -> Unit { run_exporter_actor(w, move argv, pid, stopping, close_grace_ms, cmds, ended) })
+    result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events,plane=plane,power=power,monitor=monitor,on_stop_began=fn() -> Unit { let _ = mark_began() })
+    let (began, grace, handover, s3_dl) = begin_stop()
+    copies.finish_s3_close(wait_ms=if handover { 0L } else { s3_close_remaining_ms(began, clock_monotonic_us(), s3_dl_us=s3_dl) })
+    let dl = signal_exporter_stop(exporter, grace, clock_monotonic_us())
     stop_res = stop_exporter_shutdown(
       ended,
       exporter.pid,
       host_runtime::cancelled(token),
-      grace,
+      remaining_exporter_grace_ms(dl, clock_monotonic_us()),
       200L,
       25,
       fn(p : Int) -> Unit {

@@ -954,3 +954,60 @@ test "w198 dual-binary AB/BA release benchmark (W198_BENCH_BIN)" {
   w198_bench_older_scene(arm, "S2_chat_older_dense", None)
   w198_bench_older_scene(arm, "S3_chat_older_gap", Some(185))
 }
+
+test "w198 native streaming driver exercises older_chat_entries(rows=20, before) via SQL_WINDOW_AT_DESC" {
+  let rt = effect::Runtime::new()
+  let path = w198_tmpdir() + "/w198-native-older20-" + unsafe { w198_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  let drv = w198_drv_new(path)
+  w198_drv_install(drv)
+  let sh = shell::Shell::with_hooks(
+    rt,
+    0L,
+    fn(_id : Int64, _op : String, _a : base_codec::Json, _b : Option[Bytes]) -> Unit {},
+    fn(op : String, _a : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Err(shell::ShellError::{ message: "unexpected shell ask " + op })
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+    fn(_ms : Int64) -> Option[Bytes] { None },
+    direct_sql_dir=Some("/tmp"),
+  )
+  let db = w198_ok(store::open_account_db(sh, "w198_native20"), "open").db
+  w198_must(db.use_native, "native streaming driver must be active (db.use_native == true)")
+  let _ = w198_ok(store::ensure_md_kept(db), "ensure_md_kept")
+  w198_must(sql::col_int(w198_ok(db.all("PRAGMA page_size"), "page_size")[0], 0) == 4096, "4 KiB page")
+
+  let held : Array[(Int, String)] = []
+  for n in 1..=120 {
+    let text = "native msg " + n.to_string()
+    held.push((n, w198_msg_json(n, "message", text, false)))
+  }
+  let _ = w198_ok(store::log_put(db, "entry", "st", 7, held), "log_put")
+  let _ = w198_ok(db.all("PRAGMA wal_checkpoint(TRUNCATE)"), "truncate")
+
+  let md_open = store::MdStore::new(db, "st")
+  let initial = w198_ok(store::read_chat_entries(md_open, 7, 1000L, rows=20, weighted=true), "read initial")
+  w198_must(initial.length() == 20 && initial[0].0 == 101 && initial[19].0 == 120, "initial window 101..120")
+  let before = initial[0].0
+  let traced : Array[String] = []
+  let md_older = store::MdStore::new(db, "st")
+  let (prior, more) = db.with_read_trace(
+    fn(q : String) -> Unit {
+      if q == store::SQL_WINDOW_AT_DESC || q == store::sql_window_at() { traced.push(q) }
+    },
+    fn() { w198_ok(store::older_chat_entries(md_older, 7, before, Some(20)), "older rows=20") },
+  )
+  w198_must(more, "expected more=true")
+  w198_must(prior.length() == 20 && prior[0].0 == 81 && prior[19].0 == 100, "older window 81..100")
+  w198_must(traced == [store::SQL_WINDOW_AT_DESC], "native driver must stream one SQL_WINDOW_AT_DESC query, got: " + traced.join(" | "))
+
+  // Stale/empty boundary: before=0 yields empty slice and more=false without error.
+  let md_empty = store::MdStore::new(db, "st")
+  let (none_prior, more_empty) = w198_ok(store::older_chat_entries(md_empty, 7, 0, Some(20)), "older before=0")
+  w198_must(!more_empty && none_prior.length() == 0, "before=0 must return empty with more=false")
+
+  db.close()
+  sql::register_native_driver(None)
+  w198_drv_close(drv)
+  w198_cleanup_db(path)
+}

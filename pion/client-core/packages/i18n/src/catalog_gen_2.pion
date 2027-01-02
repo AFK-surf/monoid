@@ -349,6 +349,19 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-misc.vault.words.count恢复码是 24 个单词，现在是 {n} 个：请检查有没有漏掉或多出的单词復原碼是 24 個單字，現在是 {n} 個：請檢查有沒有漏掉或多出的單字The recovery words are 24, and there are {n} here: check for a missing or extra word復元コードは 24 語ですが、現在 {n} 語です。抜けや余分な単語がないか確認してください복구 코드는 24개 단어인데 지금은 {n}개입니다. 빠지거나 더 들어간 단어가 없는지 확인하세요
   #|core-misc.vault.words.sum恢复码校验未通过：有单词写错了，或顺序不对復原碼校驗未通過：有單字寫錯了，或順序不對The recovery words do not add up: one is wrong or out of place復元コードを検証できませんでした。単語が間違っているか、順序が違います복구 코드 검증에 실패했습니다. 단어가 틀렸거나 순서가 다릅니다
   #|core-misc.vault.words.unknown「{word}」不是恢复码里的单词：请检查拼写「{word}」不是復原碼裡的單字：請檢查拼寫“{word}” is not one of the recovery words: check its spelling「{word}」は復元コードの単語ではありません。スペルを確認してください'{word}'은(는) 복구 코드의 단어가 아닙니다. 철자를 확인하세요
+  #|core-misc.voice.authExpired语音服务登录已过期，请重新登录后再试。語音服務登入已過期，請重新登入後再試。Voice provider authentication expired. Sign in again to continue.音声プロバイダーの認証が期限切れになりました。再度サインインしてください。음성 공급자 인증이 만료되었습니다. 다시 로그인한 뒤 시도하세요.
+  #|core-misc.voice.bufferFull语音音频缓冲已满，请稍后重试。語音音訊緩衝已滿，請稍後重試。The voice audio buffer is full; retry in a moment.音声オーディオバッファがいっぱいです。しばらくしてから再試行してください。음성 오디오 버퍼가 가득 찼습니다. 잠시 후 다시 시도하세요.
+  #|core-misc.voice.codexNoDeviceSecretCodex 语音不使用设备钥匙串密钥。Codex 語音不使用裝置鑰匙圈金鑰。Codex voice does not use device keychain secrets.Codex 音声は端末のキーチェーンシークレットを使用しません。Codex 음성은 기기 키체인 시크릿을 사용하지 않습니다.
+  #|core-misc.voice.delegationGone该委派请求已不再有效。該委派請求已不再有效。This delegation request is no longer active.この委任リクエストはすでに有効ではありません。이 위임 요청은 더 이상 활성 상태가 아닙니다.
+  #|core-misc.voice.genericError语音通话出错。語音通話發生錯誤。Voice call error.音声通話でエラーが発生しました。음성 통화 오류가 발생했습니다.
+  #|core-misc.voice.providerError语音服务未能完成这次通话。語音服務未能完成這次通話。The voice provider could not complete this call.音声プロバイダーで通話を完了できませんでした。음성 공급자가 통화를 완료하지 못했습니다.
+  #|core-misc.voice.secretUnavailable设备安全存储暂不可用。裝置安全儲存暫不可用。Device secure storage is unavailable.端末のセキュアストレージを利用できません。기기 보안 저장소를 사용할 수 없습니다.
+  #|core-misc.voice.secretUnset当前设备尚未配置 Gemini API 密钥。目前裝置尚未設定 Gemini API 金鑰。No Gemini API key is configured on this device.この端末に Gemini API キーが設定されていません。이 기기에 Gemini API 키가 설정되어 있지 않습니다.
+  #|core-misc.voice.sessionEnded本次语音通话已结束。本次語音通話已結束。This voice call has already ended.この音声通話はすでに終了しています。이 음성 통화는 이미 종료되었습니다.
+  #|core-misc.voice.superseded已被新的语音通话取代。已被新的語音通話取代。Replaced by a newer voice call.新しい音声通話に置き換えられました。새 음성 통화로 대체되었습니다.
+  #|core-misc.voice.unsupported当前不支持这项语音操作。目前不支援這項語音操作。This voice operation is not supported.この音声操作はサポートされていません。지원되지 않는 음성 작업입니다.
+  #|core-misc.voice.webrtcClosed语音媒体连接已断开。語音媒體連線已中斷。The voice media connection closed.音声メディア接続が切断されました。음성 미디어 연결이 종료되었습니다.
+  #|core-misc.voice.webrtcUnavailable当前设备不支持 WebRTC 语音传输。目前裝置不支援 WebRTC 語音傳輸。WebRTC voice transport is not available on this device.この端末では WebRTC 音声トランスポートを利用できません。이 기기에서는 WebRTC 음성 전송을 사용할 수 없습니다.
   #|core-misc.wake.dropped页面回到前台，重新请求頁面回到前景，重新請求Back in foreground; retryingフォアグラウンドに復帰したため再試行しています화면으로 돌아와 다시 요청하는 중
   #|core-misc.wake.gone页面回到前台，重新连接頁面回到前景，重新連線Back in foreground; reconnectingフォアグラウンドに復帰したため再接続しています화면으로 돌아와 다시 연결하는 중
   #|core-misc.wake.network网络变了，重新连接網路變了，重新連線Network changed; reconnectingネットワークが切り替わったため再接続しています네트워크가 변경되어 다시 연결하는 중
@@ -680,7 +693,6 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.notice.codexNoNewVersionCodex 已经是最新版，还是用不了这个模型Codex 已經是最新版，還是用不了這個模型Codex was already the newest version and still couldn't use this modelCodex は最新版でしたが、このモデルに対応していませんでしたCodex가 이미 최신 버전이었지만 이 모델을 지원하지 않았습니다
   #|core-views.notice.codexStillOldCodex 更新后还是用不了这个模型Codex 更新後還是用不了這個模型Codex still couldn't use this model after the update更新後も Codex はこのモデルに対応していませんでした업데이트 후에도 Codex가 이 모델을 지원하지 않았습니다
   #|core-views.notice.codexUpdateFailedCodex 没更新成功Codex 沒更新成功Couldn't update CodexCodex をアップデートできませんでしたCodex를 업데이트하지 못했습니다
-  #|core-views.notice.codexUpdatingCodex 版本太旧，已开始更新Codex 版本太舊，已開始更新Codex was out of date, so an update startedCodex のバージョンが古いため、アップデートを開始しましたCodex 버전이 오래되어 업데이트를 시작했습니다
   #|core-views.notice.codexVersionUnknown没能确认 Codex 更新后的版本沒能確認 Codex 更新後的版本Couldn't confirm the updated Codex version更新後の Codex のバージョンを確認できませんでした업데이트된 Codex 버전을 확인하지 못했습니다
   #|core-views.notice.compactFailed没能压缩上下文沒能壓縮上下文Couldn't compact the contextコンテキストを圧縮できませんでした컨텍스트를 압축하지 못했습니다
   #|core-views.notice.context这段对话太长，超出了模型的上限這段對話太長，超出了模型的上限This chat got too long for the modelチャットが長くなりすぎて、モデルの上限を超えました대화가 너무 길어 모델의 한도를 넘었습니다
@@ -964,9 +976,6 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.present.trouble.login_next重新登录此账号，按下方步骤完成浏览器授权重新登入此帳號，依下方步驟完成瀏覽器授權Sign in to this account again and authorize in the browser as belowこのアカウントに再度サインインし、以下の手順でブラウザ認証を完了してください이 계정에 다시 로그인하고 아래 단계에 따라 브라우저 인증을 완료하세요
   #|core-views.present.trouble.quota_again重新查询额度重新查詢額度Recheck quota利用枠を再確認한도 다시 조회
   #|core-views.present.trouble.serving_next先在 {name} 里确认模型已下载、能正常运行，再点「检查」让 station 重新启动它先在 {name} 裡確認模型已下載、能正常執行，再點「檢查」讓 station 重新啟動它Open {name} to check that its model is downloaded and runs, then press Check to have the station start it again{name} でモデルがダウンロード済みで正常に動作することを確認してから、「チェック」を押して station に再起動させてください{name}에서 모델이 다운로드되어 정상적으로 실행되는지 확인한 뒤 “확인”을 눌러 station이 다시 시작하게 하세요
-  #|core-views.present.trouble.unavailable额度查询失败額度查詢失敗Quota check failed利用枠の確認に失敗한도 조회 실패
-  #|core-views.present.trouble.unavailable_detail暂时无法获取额度暫時無法取得額度Quota unavailable for now現在、利用枠を取得できません현재 한도를 불러올 수 없습니다
-  #|core-views.present.trouble.unavailable_next无法获取额度不代表账号不可用。请先重新查询；仍失败时按返回原因检查登录或网络。無法取得額度不代表帳號不可用。請先重新查詢；若仍失敗，請依回傳原因檢查登入或網路。Being unable to get the quota doesn't mean the account can't be used. Recheck first; if it still fails, check sign-in or network based on the returned reason.利用枠を取得できなくても、アカウントが使用できないとは限りません。まず再確認し、解決しない場合は返された理由をもとにサインイン状態やネットワークを確認してください。한도를 불러오지 못해도 계정을 사용할 수 없는 것은 아닙니다. 먼저 다시 조회해 보고, 계속 실패하면 반환된 사유에 따라 로그인이나 네트워크를 확인하세요.
   #|core-views.present.trouble.unreachable_proxy连不上服务商。要走代理的话，在这台 station 的设置里填「{setting}」。連不上服務商。要走代理的話，在這台 station 的設定裡填「{setting}」。Couldn't reach the provider. To go through a proxy, set it in this station's settings under “{setting}”.プロバイダーに接続できません。プロキシを使う場合は、この station の設定の「{setting}」に入力してください。제공업체에 연결할 수 없습니다. 프록시를 사용하려면 이 station 설정의 ‘{setting}’에 입력하세요.
   #|core-views.present.uses.colabGoogle Colab GPU 算力Google Colab GPU 算力Google Colab GPU computeGoogle Colab GPU 計算Google Colab GPU 연산
   #|core-views.present.uses.decision自动决策自動決策Automatic decisions自動判断자동 의사결정

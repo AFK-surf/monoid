@@ -145,6 +145,7 @@ test "core.focus classifies show, hide, ws_switch, chat_switch, and repeated hea
   let focus = hf_span(sess, "core.focus")
   held_must(focus.contains("\"stillfail.focus_n\":7"), focus)
   held_must(focus.contains("\"stillfail.focus_over_16\":0") && focus.contains("\"stillfail.focus_over_100\":0"), focus)
+  held_must(!focus.contains("stillfail.focus_over16_by_kind"), "over16_by_kind omitted when zero: " + focus)
   held_must(!focus.contains("stillfail.focus_over100_by_kind"), "over100_by_kind omitted when zero: " + focus)
   held_must(!focus.contains("stillfail.focus_max_sql_top") && !focus.contains("stillfail.focus_max_wal"), "no snapshot attrs under 16ms: " + focus)
   held_must(
@@ -280,4 +281,70 @@ test "focus_sql_top_json drops malformed fingerprints and non-numeric counters" 
     ("top", base_codec::json_arr([base_codec::json_obj([("fp", base_codec::json_str("not-hex")), ("us", base_codec::json_int(100))])])),
   ])
   held_must(focus_sql_top_json(sql::SqlResult::Ok(all_bad)).is_none(), "all malformed entries should be omitted")
+}
+
+test "core.focus emits focus_over16_by_kind across all five kinds summing strictly to focus_over_16" {
+  let h = Harness::new()
+  let sess = hf_session(h)
+  let st1 = IT_WS1 + "/" + IT_ST1
+  let st2 = IT_WS2 + "/" + IT_ST2
+  // 1. Initial shown + workspace set (ws_switch, 25ms -> >=16)
+  hf_call_timed(h, sess, "{\"id\":701,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\"}}", 100_000L, 25_000L)
+  // 2. Hide (hide, 120ms -> >=16 and >=100)
+  hf_call_timed(h, sess, "{\"id\":702,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}", 200_000L, 120_000L)
+  // 3. Show (show, 20ms -> >=16)
+  hf_call_timed(h, sess, "{\"id\":703,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true}}", 300_000L, 20_000L)
+  // 4. First chat switch (chat_switch, 10ms -> <16)
+  hf_call_timed(h, sess, "{\"id\":704,\"call\":\"client.focus\",\"params\":{\"chat\":{\"station\":\"" + st1 + "\",\"thread\":11}}}", 400_000L, 10_000L)
+  // 5. Second chat switch (chat_switch, 18ms -> >=16)
+  hf_call_timed(h, sess, "{\"id\":705,\"call\":\"client.focus\",\"params\":{\"chat\":{\"station\":\"" + st1 + "\",\"thread\":12}}}", 500_000L, 18_000L)
+  // 6. Repeated heartbeat (other, 5ms -> <16)
+  hf_call_timed(h, sess, "{\"id\":706,\"call\":\"client.focus\",\"params\":{\"chat\":{\"station\":\"" + st1 + "\",\"thread\":12}}}", 600_000L, 5_000L)
+  // 7. Workspace switch (ws_switch, 8ms -> <16)
+  hf_call_timed(h, sess, "{\"id\":707,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS2 + "\",\"chat\":{\"station\":\"" + st2 + "\",\"thread\":21}}}", 700_000L, 8_000L)
+  // 8. Flush window with repeated heartbeat at exact 16ms boundary (other, 16ms -> >=16)
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  hf_call_timed(h, sess, "{\"id\":708,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS2 + "\",\"chat\":{\"station\":\"" + st2 + "\",\"thread\":21}}}", 800_000L, 16_000L)
+  let focus = hf_span(sess, "core.focus")
+  held_must(focus.contains("\"stillfail.focus_n\":8"), focus)
+  held_must(focus.contains("\"stillfail.focus_over_16\":5"), focus)
+  held_must(focus.contains("\"stillfail.focus_over_100\":1"), focus)
+  held_must(
+    focus.contains("\"stillfail.focus_over16_by_kind\":\"{\\\"show\\\":1,\\\"hide\\\":1,\\\"ws_switch\\\":1,\\\"chat_switch\\\":1,\\\"other\\\":1}\""),
+    "over16_by_kind mismatch: " + focus,
+  )
+  held_must(
+    focus.contains("\"stillfail.focus_over100_by_kind\":\"{\\\"hide\\\":1}\""),
+    "over100_by_kind mismatch: " + focus,
+  )
+  let parsed = match base_codec::json_parse(focus) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad focus span json: " + focus)
+  }
+  let mut over16_total = 0
+  let mut over16_sum = 0
+  match base_codec::json_get(parsed, "attrs") {
+    Some(attrs) => {
+      match base_codec::json_get(attrs, "stillfail.focus_over_16") {
+        Some(base_codec::Json::Num(n, _)) => over16_total = n.to_int()
+        _ => ()
+      }
+      match base_codec::json_get(attrs, "stillfail.focus_over16_by_kind") {
+        Some(base_codec::Json::Str(s)) => match base_codec::json_parse(s) {
+          base_codec::JsonParseResult::Ok(m) => {
+            for k in ["show", "hide", "ws_switch", "chat_switch", "other"] {
+              match base_codec::json_get(m, k) {
+                Some(base_codec::Json::Num(v, _)) => over16_sum += v.to_int()
+                _ => ()
+              }
+            }
+          }
+          _ => panic("bad over16_by_kind json: " + s)
+        }
+        _ => ()
+      }
+    }
+    None => ()
+  }
+  held_must(over16_total == 5 && over16_sum == over16_total, "sum of 5 kinds must equal focus_over_16: total=" + over16_total.to_string() + " sum=" + over16_sum.to_string())
 }

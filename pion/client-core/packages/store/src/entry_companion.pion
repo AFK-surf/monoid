@@ -17,6 +17,9 @@ struct EntryCompanionSpec {
   ready_key : String
   fill_key : String
   defs : Array[(String, String)]
+  /// Explicit `(trigger_name, legacy_sig, expected_new_sig)` triples (from `entry_companion_trigger_sig`) proven to be a
+  /// safe superset ONLY when upgrading from that legacy trigger SQL to that target trigger SQL. Any other source or target forces rebuild.
+  compat_triggers : Array[(String, String, String)]
   pred : String
   insert_cols : String
   select_cols : String
@@ -26,9 +29,36 @@ struct EntryCompanionSpec {
   legacy : EntryLegacyIndex
 }
 
+/// Version-independent 128-bit signature (`<bytes>.<h1_i64>.<h2_i64>`) for matching frozen compat trigger SQL
+/// without duplicating raw trigger literals across production files (Rule 30).
+fn entry_companion_trigger_sig(sql : String) -> String {
+  let bs = sql.to_bytes()
+  let mut a : Int64 = -3750763034362895579L
+  let mut b : Int64 = -6364136223846793005L
+  for i in 0..<bs.length() {
+    let c = (bs[i].to_int() & 0xFF).to_int64()
+    a = (a ^ c) * 1099511628211L
+    b = (b ^ c) * 1442695040888963407L
+  }
+  bs.length().to_string() + "." + a.to_string() + "." + b.to_string()
+}
+
+fn entry_companion_trigger_compat(spec : EntryCompanionSpec, name : String, actual : String, expected_new : String) -> Bool {
+  let actual_sig = entry_companion_trigger_sig(actual)
+  let target_sig = entry_companion_trigger_sig(expected_new)
+  for triple in spec.compat_triggers {
+    if triple.0 == name && actual_sig == triple.1 && target_sig == triple.2 { return true }
+  }
+  false
+}
+
 fn entry_companion_drop_if_present(b : sql::Burst, defs : Map[String, String], table : String, name : String) -> sql::SqlResult[Unit] {
-  if !defs.contains(name) { return sql::SqlResult::Ok(()) }
-  let stmt = if name == table { "DROP TABLE " } else { "DROP TRIGGER " }
+  let stmt = match defs.get(name) {
+    None => return sql::SqlResult::Ok(())
+    Some("view") if name == table => "DROP VIEW IF EXISTS "
+    Some("wrong_trigger") if name != table => "DROP TRIGGER IF EXISTS "
+    Some(_) => if name == table { "DROP TABLE " } else { "DROP TRIGGER " }
+  }
   if b.exec(stmt + name) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   sql::SqlResult::Ok(())
 }
@@ -36,9 +66,45 @@ fn entry_companion_drop_if_present(b : sql::Burst, defs : Map[String, String], t
 fn entry_companion_open(db : sql::Sql, spec : EntryCompanionSpec, defs : Map[String, String], pending : Bool, writable : Bool) -> sql::SqlResult[Unit] {
   db.verified_tables.remove(spec.ready_key)
   db.verified_tables.remove(spec.fill_key)
+  if defs.get(spec.table) == Some("foreign_index") {
+    if !writable { return sql::SqlResult::Ok(()) }
+    let stale : Array[String] = []
+    for pair in spec.defs {
+      if pair.0 == spec.table { continue }
+      match defs.get(pair.0) {
+        Some(st) if st != "wrong_trigger" => stale.push(pair.0)
+        _ => ()
+      }
+    }
+    if stale.length() == 0 && !pending { return sql::SqlResult::Ok(()) }
+    return sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      for trig in stale {
+        if b.exec("DROP TRIGGER IF EXISTS " + trig) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      }
+      if pending {
+        if b.run_typed("DELETE FROM meta WHERE key = ?", [sql::SqlParam::Text(spec.fill_key)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      }
+      sql::SqlResult::Ok(())
+    })
+  }
   let changed : Array[(String, String)] = []
+  let mut needs_rebuild = false
   for pair in spec.defs {
-    if defs.get(pair.0) != Some(pair.1.replace(" IF NOT EXISTS", "")) { changed.push(pair) }
+    match defs.get(pair.0) {
+      None => {
+        changed.push(pair)
+        needs_rebuild = true
+      }
+      Some(actual) => {
+        let expected_new = pair.1.replace(" IF NOT EXISTS", "")
+        if actual != expected_new {
+          changed.push(pair)
+          if pair.0 == spec.table || !entry_companion_trigger_compat(spec, pair.0, actual, expected_new) {
+            needs_rebuild = true
+          }
+        }
+      }
+    }
   }
   let has_seen = match spec.legacy {
     EntryLegacyIndex::Retire(seen, _) => db.verified_tables.contains(seen)
@@ -50,6 +116,26 @@ fn entry_companion_open(db : sql::Sql, spec : EntryCompanionSpec, defs : Map[Str
     return sql::SqlResult::Ok(())
   }
   if !writable { return sql::SqlResult::Ok(()) }
+  // When every object exists, the table DDL matches, and every drifted trigger matches an explicit compatible
+  // legacy definition in `spec.compat_triggers`, replace only those triggers in place without dropping the table,
+  // clearing `ready_key`, or resetting the fill cursor. Unknown trigger drift always falls through to rebuild.
+  if spec.rebuild_all && !needs_rebuild {
+    let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      for pair in changed {
+        if entry_companion_drop_if_present(b, defs, spec.table, pair.0) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+        if b.exec(pair.1) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      }
+      sql::SqlResult::Ok(())
+    })
+    return match res {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => {
+        if !pending { db.verified_tables.set(spec.ready_key, true) }
+        if pending || has_seen { db.verified_tables.set(spec.fill_key, true) }
+        sql::SqlResult::Ok(())
+      }
+    }
+  }
   let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
     let to_apply = if spec.rebuild_all { spec.defs } else { changed }
     if spec.rebuild_all {
@@ -178,6 +264,9 @@ fn entry_companion_step_in(db : sql::Sql, spec : EntryCompanionSpec, n : Int) ->
 }
 
 fn maint_entry_companion(db : sql::Sql, b : Option[sql::Budget], spec : EntryCompanionSpec, n : Int) -> MaintStepped {
+  if !db.verified_tables.contains(spec.fill_key) {
+    return MaintStepped::More(false)
+  }
   if spec.ready_short_circuit && db.verified_tables.contains(spec.ready_key) {
     db.verified_tables.remove(spec.fill_key)
     return MaintStepped::More(false)

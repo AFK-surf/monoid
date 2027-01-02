@@ -32,14 +32,16 @@ fn search_test_requested_paths(fields : Array[(String, base_codec::Json)]) -> Ar
   out
 }
 
+fn search_test_tok() -> host_runtime::CancelToken { host_runtime::CancelToken::new() }
+
 test "w48 helper-search: a file search never starts the Helper, and none running answers it at once with nothing" (w : World) {
   station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let helper = search_test_helper("ready")
   let base = station_sys::tmpdir() + "/helper-search-ready-dirs"
-  let files = helper_file_search(helper, w, host_runtime::CancelToken::new())
-  debug_assert((files.granted)([base + "/home/Documents"], 1200).length() == 0, "no grants from a Helper not running")
-  debug_assert((files.search)(base + "/home/Documents", "plan", 10, [], 1200).length() == 0, "no paths from a Helper not running")
+  let files = helper_file_search(helper, w, search_test_tok())
+  debug_assert((files.granted)([base + "/home/Documents"], 1200, search_test_tok()).dirs.length() == 0, "no grants from a Helper not running")
+  debug_assert((files.search_many)([base + "/home/Documents"], "plan", 10, [], 1200, search_test_tok()).paths.length() == 0, "no paths from a Helper not running")
   debug_assert(helper.test_launches.load() == 0, "never launched for a search, got " + helper.test_launches.load().to_string())
 }
 
@@ -59,7 +61,7 @@ test "pr18a helper-search: seeded cache answers granted dirs and subdirs with ze
     Err("unexpected rpc")
   }
   let dirs = [home + "/Desktop", home + "/Documents", home + "/Downloads", home + "/Documents/sub"]
-  let got = helper_file_search_granted_with(hf, dirs, 1200, fn() -> Bool { false }, req)
+  let got = helper_file_search_granted_with(hf, dirs, 1200, fn() -> Bool { false }, req).dirs
   debug_assert(got == [home + "/Documents", home + "/Documents/sub"], "seeded documents + subdir granted")
   debug_assert(rpc_calls.load() == 0, "zero RPC for seeded cache")
 
@@ -71,7 +73,7 @@ test "pr18a helper-search: seeded cache answers granted dirs and subdirs with ze
     debug_assert(asked == [home + "/Documents2"], "only sibling path queried")
     Ok(search_test_json("{\"access\":[{\"path\":\"/Users/lin/Documents2\",\"grant\":null,\"state\":\"granted\"}]}"))
   }
-  let sib = helper_file_search_granted_with(hf, [home + "/Documents2"], 1200, fn() -> Bool { false }, sibling_req)
+  let sib = helper_file_search_granted_with(hf, [home + "/Documents2"], 1200, fn() -> Bool { false }, sibling_req).dirs
   debug_assert(sib == [home + "/Documents2"] && sibling_calls.load() == 1, "sibling prefix not treated as subdir")
 
   // Full Disk Access (`all=granted`) answers all home folders and subdirs with zero RPC.
@@ -87,7 +89,7 @@ test "pr18a helper-search: seeded cache answers granted dirs and subdirs with ze
       let _ = fda_calls.fetch_add(1)
       Err("unexpected rpc")
     },
-  )
+  ).dirs
   debug_assert(fda_got == dirs, "FDA returns all home dirs and subdirs")
   debug_assert(fda_calls.load() == 0, "FDA uses zero RPC")
 }
@@ -120,18 +122,18 @@ test "pr18a helper-search: cold start populates cache once and preserves unprote
     ))
   }
 
-  let first = helper_file_search_granted_with(hf, dirs, 1200, fn() -> Bool { false }, req)
+  let first = helper_file_search_granted_with(hf, dirs, 1200, fn() -> Bool { false }, req).dirs
   debug_assert(first == [docs, work], "cold start returns granted paths in input order")
   debug_assert(rpc_calls.load() == 1, "cold start makes one RPC")
   debug_assert(dirty.try_recv() is Ok(Some(true)), "state update notifies dirty outside lock")
 
   // Second call for protected dirs hits cache with zero RPC.
-  let second_prot = helper_file_search_granted_with(hf, [desk, docs, down, docs + "/sub"], 1200, fn() -> Bool { false }, req)
+  let second_prot = helper_file_search_granted_with(hf, [desk, docs, down, docs + "/sub"], 1200, fn() -> Bool { false }, req).dirs
   debug_assert(second_prot == [docs, docs + "/sub"], "warm protected cache matches")
   debug_assert(rpc_calls.load() == 1, "warm protected dirs do not call RPC")
 
   // Mixed query with unprotected (`grant: null`) path only asks for the unprotected path and preserves it.
-  let second_mix = helper_file_search_granted_with(hf, dirs, 1200, fn() -> Bool { false }, req)
+  let second_mix = helper_file_search_granted_with(hf, dirs, 1200, fn() -> Bool { false }, req).dirs
   debug_assert(second_mix == [docs, work], "unprotected grant:null path not skipped by cmap")
   debug_assert(rpc_calls.load() == 2, "only unprotected path queried again")
   let asked_second = last_asked.with_lock(fn(xs) { xs.copy() })
@@ -157,7 +159,7 @@ test "pr18a helper-search: cold start populates cache once and preserves unprote
     1200,
     fn() -> Bool { false },
     req,
-  )
+  ).dirs
   debug_assert(nested == ["/Volumes/Disk/a"], "longest prefix wins for nested mount roots")
   debug_assert(rpc_calls.load() == 2, "nested prefix match uses zero RPC")
 }
@@ -200,13 +202,13 @@ test "pr18a helper-search: grant change refresh flips denied to granted with zer
     Err("unexpected rpc")
   }
   let dirs = [home + "/Desktop", home + "/Documents"]
-  debug_assert(helper_file_search_granted_with(hf, dirs, 1200, fn() -> Bool { false }, req) == [home + "/Documents"], "desktop initially denied")
+  debug_assert(helper_file_search_granted_with(hf, dirs, 1200, fn() -> Bool { false }, req).dirs == [home + "/Documents"], "desktop initially denied")
   let _ = hf.on_grants_changed()
   hf.sync_from_status(
     search_test_json("{\"files\":{\"documents\":\"granted\",\"desktop\":\"granted\"}}"),
     false,
   )
-  debug_assert(helper_file_search_granted_with(hf, dirs, 1200, fn() -> Bool { false }, req) == dirs, "desktop flipped to granted")
+  debug_assert(helper_file_search_granted_with(hf, dirs, 1200, fn() -> Bool { false }, req).dirs == dirs, "desktop flipped to granted")
   debug_assert(rpc_calls.load() == 0, "grant refresh causes zero RPC")
 }
 
@@ -230,12 +232,12 @@ test "pr18a helper-search: failure triggers 30s backoff, cancellation does not p
     cancelled.store(1)
     Err("cancelled")
   }
-  debug_assert(helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { cancelled.load() != 0 }, cancel_req).length() == 0, "cancelled returns empty")
+  debug_assert(helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { cancelled.load() != 0 }, cancel_req).dirs.length() == 0, "cancelled returns empty")
   debug_assert(rpc_calls.load() == 1, "cancelled request ran once")
   cancelled.store(0)
 
   // Next uncancelled call still runs (backoff was not poisoned by cancellation).
-  debug_assert(helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { false }, fail_req).length() == 0, "uncancelled error returns empty")
+  debug_assert(helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { false }, fail_req).dirs.length() == 0, "uncancelled error returns empty")
   debug_assert(rpc_calls.load() == 2, "cancellation did not poison 30s backoff")
   hf.failed_at.with_lock(fn(fa) {
     debug_assert(fa[0] == -1000000000L, "search failure must never poison shared Drive failed_at")
@@ -243,7 +245,7 @@ test "pr18a helper-search: failure triggers 30s backoff, cancellation does not p
 
   // Within 30s backoff window, no RPC is sent.
   helper.advance_test_now(29999L)
-  debug_assert(helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { false }, fail_req).length() == 0, "backoff returns empty")
+  debug_assert(helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { false }, fail_req).dirs.length() == 0, "backoff returns empty")
   debug_assert(rpc_calls.load() == 2, "within 30s backoff skips RPC")
 
   // At 30s, backoff expires and RPC fires again.
@@ -290,7 +292,7 @@ test "pr18a helper-search: ConnectsHandle wiring reuses drive HelperFiles withou
     }
     let docs = drive_join(hf.home, "Documents")
     let desk = drive_join(hf.home, "Desktop")
-    let got = (fsh.granted)([desk, docs], 1200)
+    let got = (fsh.granted)([desk, docs], 1200, search_test_tok()).dirs
     debug_assert(got == [docs], "ConnectsHandle wiring returns cached grant without running Helper")
     debug_assert(helper.test_launches.load() == 0, "Helper never launched by file search")
   })
@@ -384,9 +386,9 @@ test "regression18a: after an external grant the same search helper discovers Do
     let found = AtomicInt::new(0)
     let n = check18a_peer(w, helper, docs, hf, false, fn() -> Unit {
       let f = check18a_search_helper(handle, w)
-      debug_assert((f.granted)([docs], 1200).length() == 0, "cold access must be denied")
+      debug_assert((f.granted)([docs], 1200, search_test_tok()).dirs.length() == 0, "cold access must be denied")
       helper.advance_test_now(60000L)
-      if (f.granted)([docs], 1200) == [docs] { found.store(1) }
+      if (f.granted)([docs], 1200, search_test_tok()).dirs == [docs] { found.store(1) }
     })
     debug_assert(found.load() == 1 && n == 2, "newly granted folder missed at +60s, files.access requests=" + n.to_string())
   })
@@ -397,7 +399,7 @@ test "regression18a: stale files.access cannot reverse a newer synced revocation
     let docs = drive_join(hf.home, "Documents")
     let n = check18a_peer(w, helper, docs, hf, true, fn() -> Unit {
       let f = check18a_search_helper(handle, w)
-      let got = (f.granted)([docs], 1200)
+      let got = (f.granted)([docs], 1200, search_test_tok()).dirs
       debug_assert(got.length() == 0, "stale granted reply must reread revoked state")
     })
     debug_assert(n == 1, "expected exactly one controlled reply")
@@ -410,7 +412,7 @@ test "regression18a: absent Helper during search leaves unrelated Drive refresh 
     let docs = drive_join(hf.home, "Documents")
     let rig = FakeHelperRig::new(hf.home, helper)
     let f = check18a_search_helper(handle, w)
-    let _ = (f.granted)([drive_join(hf.home, "Desktop")], 1200)
+    let _ = (f.granted)([drive_join(hf.home, "Desktop")], 1200, search_test_tok())
     helper.advance_test_now(29999L)
     hf.refresh_with(rig.backend(), [docs])
     debug_assert(hf.known(docs) == Some(("documents", "granted")), "Drive lookup suppressed at +29999ms, calls=" + rig.count_op("files.access").to_string())
@@ -437,12 +439,12 @@ test "pr18a r2 helper-search: files.search grant refusal updates shared state an
     let _ = rpc_calls.fetch_add(1)
     Ok(search_test_json("{\"access\":[{\"path\":\"/Users/lin/Desktop\",\"top\":\"/Users/lin/Desktop\",\"grant\":\"desktop\",\"state\":\"denied\"}]}"))
   }
-  debug_assert(helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { false }, req).length() == 0, "denied documents returns empty")
+  debug_assert(helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { false }, req).dirs.length() == 0, "denied documents returns empty")
   debug_assert(rpc_calls.load() == 0, "fresh grant refusal skips RPC")
 
   // EPERM/EACCES clears grant_at and forces recheck on the next search.
   helper_file_search_note_error(hf, desk, helper_refusal("EPERM", "operation not permitted"))
-  debug_assert(helper_file_search_granted_with(hf, [desk], 1200, fn() -> Bool { false }, req).length() == 0, "EPERM recheck sees denied")
+  debug_assert(helper_file_search_granted_with(hf, [desk], 1200, fn() -> Bool { false }, req).dirs.length() == 0, "EPERM recheck sees denied")
   debug_assert(rpc_calls.load() == 1, "EPERM invalidated grant_at and triggered recheck")
 }
 
@@ -471,7 +473,7 @@ test "pr18a r2 helper-search: deadline exhaustion before RPC skips call and shor
       false
     },
     req,
-  )
+  ).dirs
   debug_assert(got == [docs], "cached grant returned when remaining budget ran out")
   debug_assert(rpc_calls.load() == 0, "exhausted budget skipped RPC")
 
@@ -494,7 +496,7 @@ test "pr18a r2 helper-search: cancellation during RPC drops Ok reply without wri
     cancelled.store(1)
     Ok(search_test_json("{\"access\":[{\"path\":\"/Users/lin/Documents\",\"top\":\"/Users/lin/Documents\",\"grant\":\"documents\",\"state\":\"granted\"}]}"))
   }
-  let got = helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { cancelled.load() != 0 }, req)
+  let got = helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { cancelled.load() != 0 }, req).dirs
   debug_assert(got.length() == 0, "cancelled search returns empty even on Ok reply")
   debug_assert(hf.known(docs).is_none(), "cancelled search must not write shared HelperFiles cache")
 }
@@ -512,9 +514,9 @@ test "pr18a r2 helper-search: trailing slashes normalize consistently and gmap s
     let _ = rpc_calls.fetch_add(1)
     Ok(search_test_json("{\"access\":[{\"path\":\"/Users/lin/Documents/sub\",\"top\":\"/Users/lin/Documents\",\"grant\":\"documents\",\"state\":\"granted\"}]}"))
   }
-  let first = helper_file_search_granted_with(hf, [sub_slash], 1200, fn() -> Bool { false }, req)
+  let first = helper_file_search_granted_with(hf, [sub_slash], 1200, fn() -> Bool { false }, req).dirs
   debug_assert(first == [sub_slash] && rpc_calls.load() == 1, "cold trailing-slash query matches and keeps caller string")
-  let second = helper_file_search_granted_with(hf, [sub], 1200, fn() -> Bool { false }, req)
+  let second = helper_file_search_granted_with(hf, [sub], 1200, fn() -> Bool { false }, req).dirs
   debug_assert(second == [sub] && rpc_calls.load() == 1, "warm clean path hits cache with zero RPC")
   hf.grant_of.with_lock(fn(gmap) {
     debug_assert(gmap.get(home + "/Documents") == Some("documents"), "gmap stores top directory")
@@ -538,7 +540,7 @@ test "pr18a r3 helper-search: per-grant gen guard keeps unrelated reply and reje
     hf.confirm(home + "/Documents/a.txt")
     Ok(search_test_json("{\"access\":[{\"path\":\"/Users/lin/Desktop\",\"top\":\"/Users/lin/Desktop\",\"grant\":\"desktop\",\"state\":\"granted\"}]}"))
   }
-  debug_assert(helper_file_search_granted_with(hf, [desk], 1200, fn() -> Bool { false }, desk_ok) == [desk], "Desktop granted kept")
+  debug_assert(helper_file_search_granted_with(hf, [desk], 1200, fn() -> Bool { false }, desk_ok).dirs == [desk], "Desktop granted kept")
   debug_assert(hf.known(desk) == Some(("desktop", "granted")) && rpc_calls.load() == 1, "Desktop granted committed")
 
   // Unrelated confirm(Documents) in flight must also keep Desktop's denied reply.
@@ -548,7 +550,7 @@ test "pr18a r3 helper-search: per-grant gen guard keeps unrelated reply and reje
     hf.confirm(home + "/Documents/b.txt")
     Ok(search_test_json("{\"access\":[{\"path\":\"/Users/lin/Desktop\",\"top\":\"/Users/lin/Desktop\",\"grant\":\"desktop\",\"state\":\"denied\"}]}"))
   }
-  debug_assert(helper_file_search_granted_with(hf, [desk], 1200, fn() -> Bool { false }, desk_no).length() == 0, "Desktop denied kept")
+  debug_assert(helper_file_search_granted_with(hf, [desk], 1200, fn() -> Bool { false }, desk_no).dirs.length() == 0, "Desktop denied kept")
   debug_assert(hf.known(desk) == Some(("desktop", "denied")) && rpc_calls.load() == 2, "Desktop denied committed")
 
   // Unmapped mount revoked in flight (removable=denied) must not return granted or overwrite Drive.
@@ -557,7 +559,7 @@ test "pr18a r3 helper-search: per-grant gen guard keeps unrelated reply and reje
     hf.sync_from_status(search_test_json("{\"files\":{\"removable\":\"denied\"}}"), false)
     Ok(search_test_json("{\"access\":[{\"path\":\"/Volumes/Disk/sub\",\"top\":\"/Volumes/Disk\",\"grant\":\"removable\",\"state\":\"granted\"}]}"))
   }
-  debug_assert(helper_file_search_granted_with(hf, [vol], 1200, fn() -> Bool { false }, vol_req).length() == 0, "revoked mount blocked")
+  debug_assert(helper_file_search_granted_with(hf, [vol], 1200, fn() -> Bool { false }, vol_req).dirs.length() == 0, "revoked mount blocked")
   debug_assert(hf.known("/Volumes/Disk") == Some(("removable", "denied")), "Drive mount stays denied")
 }
 
@@ -575,7 +577,7 @@ test "pr18a r3 helper-search: in-flight on_grants_changed drops stale denied and
     let _ = hf.on_grants_changed()
     Err("stale timeout")
   }
-  debug_assert(helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { false }, stale_err).length() == 0, "stale err empty")
+  debug_assert(helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { false }, stale_err).dirs.length() == 0, "stale err empty")
 
   let stale_denied = fn(_fields : Array[(String, base_codec::Json)], _timeout : Int) -> Result[base_codec::Json, String] {
     let _ = calls.fetch_add(1)
@@ -583,7 +585,7 @@ test "pr18a r3 helper-search: in-flight on_grants_changed drops stale denied and
     Ok(search_test_json("{\"access\":[{\"path\":\"/Users/lin/Documents\",\"top\":\"/Users/lin/Documents\",\"grant\":\"documents\",\"state\":\"denied\"}]}"))
   }
   helper.advance_test_now(1000L)
-  debug_assert(helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { false }, stale_denied).length() == 0, "stale denied empty")
+  debug_assert(helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { false }, stale_denied).dirs.length() == 0, "stale denied empty")
   debug_assert(calls.load() == 2, "stale Err did not poison search_failed_at")
 
   // Next call runs immediately (stale denied did not repopulate cmap 2s suppression).
@@ -591,7 +593,7 @@ test "pr18a r3 helper-search: in-flight on_grants_changed drops stale denied and
     let _ = calls.fetch_add(1)
     Ok(search_test_json("{\"access\":[{\"path\":\"/Users/lin/Documents\",\"top\":\"/Users/lin/Documents\",\"grant\":\"documents\",\"state\":\"granted\"}]}"))
   }
-  debug_assert(helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { false }, grant_ok) == [docs], "fresh retry succeeds")
+  debug_assert(helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { false }, grant_ok).dirs == [docs], "fresh retry succeeds")
   debug_assert(calls.load() == 3, "stale denied did not suppress immediate retry")
 }
 
@@ -618,10 +620,10 @@ test "pr18a r3 helper-search: TTL expiry keeps known granted on error, clears ba
   }
   helper.advance_test_now(5000L)
   // At +30s from original fetch (only +5s since failed refresh), TTL expired and re-probes while keeping Documents.
-  debug_assert(helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { false }, fail_req) == [docs], "transient err keeps known granted")
+  debug_assert(helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { false }, fail_req).dirs == [docs], "transient err keeps known granted")
   debug_assert(calls.load() == 1, "failed refresh did not extend 30s TTL")
   // During backoff, known granted is still kept.
-  debug_assert(helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { false }, fail_req) == [docs] && calls.load() == 1, "backoff keeps known granted")
+  debug_assert(helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { false }, fail_req).dirs == [docs] && calls.load() == 1, "backoff keeps known granted")
   // on_grants_changed clears search_failed_at.
   let _ = hf.on_grants_changed()
   let _ = helper_file_search_granted_with(hf, [docs], 1200, fn() -> Bool { false }, fail_req)
@@ -659,8 +661,8 @@ test "pr18a r3 helper-search: files.search grant refusal over loopback updates s
         tcp_close(w, fd)
       }
     })
-    let fsh = helper_file_search(helper, w, host_runtime::CancelToken::new(), helper_files=Some(hf))
-    debug_assert((fsh.search)(docs, "plan", 10, [], 1200).length() == 0, "refused search returns empty")
+    let fsh = helper_file_search(helper, w, search_test_tok(), helper_files=Some(hf))
+    debug_assert((fsh.search_many)([docs], "plan", 10, [], 1200, search_test_tok()).paths.length() == 0, "refused search returns empty")
     closed.store(1)
     let wake = tcp_connect(w, "127.0.0.1", port)
     if wake >= 0 { tcp_close(w, wake) }

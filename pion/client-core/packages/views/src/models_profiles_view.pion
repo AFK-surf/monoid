@@ -349,7 +349,7 @@ fn profile_group_of_mpv(p : base_codec::Json, served : (String) -> Bool) -> Stri
   }
   if j_bool(access, "login") {
     let prov = j_str(access, "provider")
-    return if prov == "kimi-code" || prov == "kimi-code-global" { "kimi" } else { "opencode" }
+    return if kimi_login_provider(prov) { "kimi" } else { "opencode" }
   }
   if akind == "api-provider" && served(j_str(access, "provider")) {
     return "local"
@@ -387,6 +387,17 @@ fn profile_account_mark_mpv(p : base_codec::Json) -> String {
   if mark != "" { ":" + mark } else { "" }
 }
 
+/// Kimi Code sign-ins identify the subscription by a workspace-specific mark. Without one, keep
+/// the station's own login even when two stations chose the same profile id or report the same quota.
+pub fn kimi_login_key(provider : String, p : base_codec::Json) -> Option[String] {
+  let mark = j_str(p, "account")
+  if mark.trim() == "" { None } else { Some("login:" + provider + ":account:" + mark) }
+}
+
+pub fn kimi_login_provider(provider : String) -> Bool {
+  provider == "kimi-code" || provider == "kimi-code-global"
+}
+
 fn profile_account_key_mpv(station_addr : String, p : base_codec::Json) -> String {
   let access = match base_codec::json_get(p, "access") {
     Some(a) => a
@@ -403,16 +414,10 @@ fn profile_account_key_mpv(station_addr : String, p : base_codec::Json) -> Strin
   if akind == "subscription" {
     return if email != "" { "sub:" + j_str(p, "runtime") + ":" + email + profile_account_mark_mpv(p) } else { local }
   }
-  if j_bool(access, "login") && email.length() > 0 {
-    let prov = match j_opt_str(access, "provider") {
-      Some(s) => s
-      None => akind
-    }
-    return "login:" + prov + ":" + email
-  }
-  let prov = match j_opt_str(access, "provider") {
-    Some(s) => s
-    None => akind
+  let prov = j_opt_str(access, "provider").unwrap_or(akind)
+  if j_bool(access, "login") {
+    if kimi_login_provider(prov) { return kimi_login_key(prov, p).unwrap_or(local) }
+    if email != "" { return "login:" + prov + ":" + email }
   }
   if prov.length() > 0 {
     let ep = j_str(access, "endpoint")
@@ -585,11 +590,13 @@ pub fn project_profiles(
       } else {
         0
       }
-      let p_look = serves && (!p_usable || has_trouble || check_tone == "red")
+      let grp = j_str(item,"group")
+      // As in WpCtx::state_of, Kimi shows a failed check on the login itself. Only explicit trouble
+      // on a usable login or the absence of any usable login needs the account's attention.
+      let p_look = serves && (!p_usable || has_trouble || (grp != "kimi" && check_tone == "red"))
       let p_whole = conformed
       let p_works = p_usable && !has_trouble && check_tone != "red" && !j_bool(item,"blocked")
       let used_n = j_opt_int(item,"used").unwrap_or(0)
-      let grp = j_str(item,"group")
       let acct_key = j_str(item,"key")
       let title = if p_email.length() > 0 {
         p_email
@@ -654,12 +661,14 @@ pub fn project_profiles(
             b.rep_share_is_null = share_is_null
             b.rep_shareable = is_shareable
           }
-          if p_usable {
-            b.usable = true
-          }
-          if p_look {
+          // Keep offline Kimi devices in the details. While a login can run, only a login that can
+          // run can flag the account for attention.
+          if grp == "kimi" && b.usable != p_usable {
+            if p_usable { b.look = p_look }
+          } else if p_look {
             b.look = true
           }
+          if p_usable { b.usable = true }
           b.used_count += used_n
         }
         None => {

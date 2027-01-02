@@ -433,14 +433,11 @@ fn ClientCore::refresh_link_surface_subs_many(self : ClientCore, stations : Arra
 }
 
 /// Incrementally refresh active router subscriptions whose output reflects `st`'s link state (`Delta` when keyed/diffable).
-/// Kept synchronous for single-station `note_station_link` so direct callers and single-station tests observe router updates immediately.
+/// Coalesces heavy `lazy_when_idle` topics off the stream-open turn when frame-driven. Keeps `modelCache` and direct headless callers synchronous (matching `cc_profile_pace.pion`).
 fn ClientCore::refresh_link_surface_subs(self : ClientCore, st : String) -> Unit {
+  let fd = self.is_frame_driven()
   for told in self.link_surface_refresh(st) {
-    let (tname, only) = told
-    for sent in self.router.refresh_topic_with_topics(tname, include=only) {
-      let (topic, ev) = sent
-      self.emit_sub_out(topic, ev)
-    }
+    if fd && told.0 != "modelCache" { self.refresh_topic_out(told.0, include=told.1) } else { self.push_topic_changes_where(told.0, told.1) }
   }
 }
 
@@ -670,8 +667,11 @@ fn ClientCore::evaluate_station_diag_topic(self : ClientCore, id : Int64, topic 
     Some(ev) if !cloud_is_down && seen.told && seen.state != "online" => ev.link.events_head_detail(self.lang, self.cloud_origin)
     _ => None
   }
-  let net = match present::present_net(self.net_last_value(st).unwrap_or(base_codec::Json::Null), relay_name, self.lang) {
-    Some(n) => Some((n.path, match n.rtt { Some(f) => Some(f.text); None => None }))
+  let net = match self.net_last_value(st) {
+    Some(raw) => {
+      let n = present::present_net_typed(raw, relay_name, self.lang)
+      Some((n.path, match n.rtt { Some(f) => Some(f.text); None => None }))
+    }
     None => None
   }
   let input = views::StationDiagInput::{

@@ -1,0 +1,16 @@
+test "grok: billing takes precedence over subscription hints" {
+  for phrase in ["weekly subscription usage limit reached", "pay-as-you-go disabled on your subscription", "pay as you go", "rate limit", "credit limit", "spend limit", "spending limit", "billing limit", "allowance", "quota exceeded", "quota reached", "out of credits", "insufficient credits", "too many requests", "429"] {
+    if classify("grok", phrase) != "rate_limit" { panic(phrase) }
+  }
+  for phrase in ["no active subscription", "invalid access token", "needs an active subscription", "subscription required", "subscription expired", "subscription not found", "invalid subscription", "unauthenticated", "not authenticated"] {
+    if classify("grok", phrase) != "auth" { panic(phrase) }
+  }
+  if classify("grok", "subscription metadata") == "auth" { panic("bare subscription") }
+}
+
+test "grok: a request ID or a port does not turn authentication into a quota error" {
+  for msg in ["401 Unauthorized (request_id=84291)", "HTTP 401 (trace 429)"] {
+    if classify("grok", msg) != "auth" { panic(msg) }
+  }
+  if classify("grok", "port 4290") == "rate_limit" || classify("grok", "HTTP 429") != "rate_limit" { panic("status boundary") }
+}

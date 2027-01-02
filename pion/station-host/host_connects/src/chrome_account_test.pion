@@ -546,3 +546,21 @@ test "account x11 end: closed done channel is permanent across concurrent async 
   }
   bsv_rm(dir)
 }
+
+test "chrome_launch removes stale DevToolsActivePort so identical relaunch port and path succeed" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = account_test_dir("stale-port")
+  let profile = dir + "/profile"
+  let _ = station_sys::mkdir_p(profile)
+  let body = "9222\n/devtools/browser/01234567-89ab-cdef-0123-456789abcdef\n"
+  debug_assert(station_sys::write_atomic_under_nofollow(dir, "profile/DevToolsActivePort", body.to_bytes()) is Ok(_), "seed stale port")
+  let bin = dir + "/fake-chrome"
+  let script = "#!/bin/sh\nprintf '%s' '" + body + "' > '" + profile + "/DevToolsActivePort'\nexec sleep 60\n"
+  debug_assert(station_sys::write_file_atomic(bin, script.to_bytes(), 493), "write fake chrome")
+  let got = chrome_launch(w, dir, dir, "profile", profile, bin, [], true, host_runtime::CancelToken::new(), fn(_p : ChromeProcess, port : Int) -> Result[Unit, String] {
+    if port == 9222 { Err("seen") } else { Err("bad port " + port.to_string()) }
+  }, lower=false)
+  bsv_rm(dir)
+  debug_assert(got is Err("seen"), "stale DevToolsActivePort must not block identical relaunch: " + (match got { Ok(_) => "kept"; Err(e) => e }))
+}

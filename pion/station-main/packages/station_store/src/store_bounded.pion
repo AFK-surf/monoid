@@ -218,6 +218,11 @@ pub fn ensure_entries_from_bot_column(db : sql_db::Db) -> Result[Unit, sql_db::S
   ensure_entries_optional_columns(db, "st_entries_from_bot")
 }
 
+/// What a pause that offers to go on with another account says of itself in `turns.posted` (host_sessions' cap_choice.pion): that it
+/// does, and that this was asked of it in vain. They hold wherever the pause is, and go with it to another station (handover.pion).
+pub let PAUSE_OFFERS : String = "offers"
+pub let PAUSE_REFUSED : String = "refused"
+
 /// O(1) column migration, on existing v13 databases created by Node or earlier Pion releases (mirrors `ensure_job_ran_at_column`), for
 /// what is known of the order in a turn: what its agent said and read, and where it posted (`turns.state_seq`, `end_seq`, `read_seq`,
 /// `posted`, which tells too whether the station that notes this began it and ended it), how often it was heard (`progress_seq`), which

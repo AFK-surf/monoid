@@ -729,8 +729,8 @@ pub fn hub_inbox_record_rejection_seqs(
   })
 }
 
-pub let HUB_INBOX_PRUNE_STALE_PENDING_SQL : String =
-"DELETE FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 AND (" +
+pub let HUB_INBOX_STALE_PENDING_WHERE_SQL : String =
+"hub_id = ?1 AND station_id = ?2 AND (" +
 "  seq <= COALESCE((SELECT last_inbox_seq FROM hub_inbox_cursor WHERE hub_id = ?1 AND station_id = ?2), 0)" +
 "  OR (hub_inbox_pending.seq > 0 AND EXISTS (" +
 "    SELECT 1 FROM hub_inbox_receipts r " +
@@ -749,6 +749,9 @@ pub let HUB_INBOX_PRUNE_STALE_PENDING_SQL : String =
 "  ))" +
 ")"
 
+pub let HUB_INBOX_PRUNE_STALE_PENDING_SQL : String =
+"DELETE FROM hub_inbox_pending WHERE " + HUB_INBOX_STALE_PENDING_WHERE_SQL
+
 /// Deletes orphan `hub_inbox_pending` rows for `(hub_id, station_id)` that are already at/below
 /// the durable cursor or already have a matching committed receipt in `hub_inbox_receipts`.
 pub fn hub_inbox_prune_stale_pending(
@@ -756,11 +759,11 @@ pub fn hub_inbox_prune_stale_pending(
   hub_id : String,
   station_id : String,
 ) -> Result[Int, sql_db::SqlError] {
-  let has_pending = db.first(
-    "SELECT 1 FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 LIMIT 1",
+  let has_stale = db.first(
+    "SELECT 1 FROM hub_inbox_pending WHERE " + HUB_INBOX_STALE_PENDING_WHERE_SQL + " LIMIT 1",
     [base_codec::json_str(hub_id), base_codec::json_str(station_id)],
   )?
-  if has_pending.is_none() {
+  if has_stale.is_none() {
     return Ok(0)
   }
   with_write_tx(db, "hub_inbox_prune_pending", fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {

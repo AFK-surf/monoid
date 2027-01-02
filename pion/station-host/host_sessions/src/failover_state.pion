@@ -198,7 +198,10 @@ struct FailoverState {
   handoff_prepared : Map[String, Int64]
   handoff_verify_in_flight : Map[String, Bool]
   handoff_skip_preturn : Map[String, String]
+  // Monotonic milliseconds (`owner.mono_ms()`) of the last failed handoff per session, paired with its bounded
+  // finite prior reason code in `handoff_failed_reason`.
   handoff_failed_at : Map[String, Int64]
+  handoff_failed_reason : Map[String, String]
   // session_key -> the accounts its automatic retry was refused by before it came here (handoff_refused.pion)
   handoff_refused : Map[String, Array[RefusedAccount]]
   // session_key -> the Team accounts that refused it here, for its next handoff to say
@@ -217,6 +220,9 @@ struct FailoverState {
   mut handoff_batch_retry_count : Int
   mut handoff_next_token : Int64
   mut handoff_pool : Option[WaitPool]
+  mut handoff_pool_backpressured : Bool
+  mut handoff_pool_pass_blocked : Bool
+  mut handoff_in_deliver_pass : Bool
   mut handoff_plane : Option[host_mesh::PlaneInbox]
   mut handoff_plugins : Option[host_plugins::PluginTools]
   mut handoff_here : String
@@ -376,6 +382,7 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     handoff_verify_in_flight: Map::new(),
     handoff_skip_preturn: Map::new(),
     handoff_failed_at: Map::new(),
+    handoff_failed_reason: Map::new(),
     handoff_refused: Map::new(),
     team_refused: Map::new(),
     handoff_rate_limit_runs: Map::new(),
@@ -387,6 +394,9 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     handoff_batch_retry_count: 0,
     handoff_next_token: 0L,
     handoff_pool: None,
+    handoff_pool_backpressured: false,
+    handoff_pool_pass_blocked: false,
+    handoff_in_deliver_pass: false,
     handoff_plane: None,
     handoff_plugins: None,
     handoff_here: "",
@@ -454,9 +464,19 @@ fn spent_parts(key : String) -> (String, String) {
   (key, "")
 }
 
-// The model group of `model` whose allowance a limit is of, on an account whose windows are split by group (Antigravity:
-// `agy` among its runtimes, or windows scoped "gemini" / "3p"); "" where they are not (`accounts.ts` `hasAgyScopes`).
-fn spent_scope(agy : Bool, quota : Option[station_drivers::ProfileQuota], model : Option[String]) -> String {
+fn grok_subscription(entry : base_codec::Json) -> Bool {
+  field(entry, "runtime") == "grok" && field(prop(entry, "access"), "kind") == "subscription"
+}
+
+// A saved default survives a change to the billing switch. Only explicit turns keep their original pool.
+fn effective_profile_default_model(entry : base_codec::Json) -> Option[String] {
+  let m = field(entry, "model")
+  if grok_subscription(entry) && !(prop(entry, "thirdPartyModels") is Bool(true)) && station_drivers::is_grok_third_party_model(m) { None } else { optional(m) }
+}
+
+// Grok's weekly allowance and metered spending have independent limits.
+fn spent_scope(agy : Bool, quota : Option[station_drivers::ProfileQuota], model : Option[String], grok~ : Bool = false) -> String {
+  if grok { return station_drivers::grok_scope_for_model(model) }
   let mut split = agy
   match quota {
     Some(q) => {
@@ -686,7 +706,7 @@ fn FailoverState::mark_spent_for_limit(
   }
   let kept = match self.spent_strikes.get(key) { Some((_, until)) => now_ms - until <= station_drivers::SPENT_STRIKE_DECAY_MS; None => false }
   // (a Team plan is Antigravity's alone, whose limits are a model group's: no other account's words make it one)
-  let said_admin = group != "" && station_drivers::is_admin_limit_message(message)
+  let said_admin = (group == "gemini" || group == "3p") && station_drivers::is_admin_limit_message(message)
   let admin = said_admin || (kept && self.spent_admin.contains(key))
   if admin {
     self.team_mark(key, host_upkeep::TeamMark::{ at: now_ms, until: now_ms + host_upkeep::TEAM_TRY_MS, peer: "" })
@@ -722,17 +742,24 @@ fn FailoverState::mark_spent_for_limit(
 
 // An explicit reset (a sign-in, a quota reset said, the account gone): every mark of the profile's and of its account's,
 // whole and of each model group, in memory and kept. `keep_team`: but a Team account's, which a sign-in says nothing of.
-fn FailoverState::reset_allowance(self : FailoverState, db : sql_db::Db, profile_id : String, account_key~ : String = "", keep_team~ : Bool = false) -> Unit {
+fn FailoverState::reset_allowance(self : FailoverState, db : sql_db::Db, profile_id : String, account_key~ : String = "", keep_team~ : Bool = false, quota_runtime~ : Option[String] = None) -> Unit {
   for k in circuit_keys(profile_id, account_key) {
     self.drop_spent(k)
-    let mut kept = false
+    // A Grok weekly reset covers only the weekly and legacy marks. Preserve paid limits even if config is unavailable.
+    let weekly = quota_runtime == Some("grok")
+    let mut kept = weekly || quota_runtime == Some("")
     for group in ["gemini", "3p"] { if keep_team && self.spent_admin.contains(spent_key(k, group)) { kept = true } }
     if kept {
       self.delete_spent_row(k, db_opt=Some(db))
-      for group in ["gemini", "3p"] { let key = spent_key(k, group); if !self.spent_admin.contains(key) { self.drop_spent(key); self.delete_spent_row(key, db_opt=Some(db)) } }
+      for group in ["gemini", "3p", "grok", "grok-3p"] {
+        let key = spent_key(k, group)
+        if (weekly && group != "grok") || (quota_runtime.is_some() && group == "grok-3p") || (keep_team && self.spent_admin.contains(key)) { continue }
+        self.drop_spent(key)
+        self.delete_spent_row(key, db_opt=Some(db))
+      }
       continue
     }
-    for group in ["gemini", "3p"] { self.drop_spent(spent_key(k, group)) }
+    for group in ["gemini", "3p", "grok", "grok-3p"] { self.drop_spent(spent_key(k, group)) }
     self.delete_spent_account(k, db_opt=Some(db))
   }
   let _ = self.credit_strikes.remove(profile_id)
@@ -753,7 +780,8 @@ fn FailoverState::reset_allowance(self : FailoverState, db : sql_db::Db, profile
 // cooldown over, it no longer stands but its strikes are kept for the backoff until SPENT_STRIKE_DECAY_MS past it.
 // An administrator-managed plan's (`spent_admin`) is weighed as if no quota was read.
 fn FailoverState::is_spent_key(self : FailoverState, key : String, read : Option[station_drivers::ProfileQuota], now_ms : Int64) -> Bool {
-  let quota = if self.spent_admin.contains(key) { None } else { read }
+  // A fresh weekly reading says nothing about paid credits, including after a restart.
+  let quota = if self.spent_admin.contains(key) || key.ends_with(spent_key("", "grok-3p")) { None } else { read }
   let at = match self.spent_at.get(key) {
     Some(v) => v
     None => {

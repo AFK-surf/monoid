@@ -1,5 +1,5 @@
 import { clock, nowSeconds } from "../auth";
-import type { DirectoryDb, DirectoryHost } from "./db";
+import type { DirectoryHost, DirectorySql } from "./db";
 
 /** An index's name, its table, and what of it (its columns, its WHERE). */
 export type LateIndex = readonly [name: string, table: string, of: string];
@@ -40,22 +40,22 @@ const AGAIN_S = 86_400;
 /** When each was begun, and once it is done when that was, by its name, the last one last (of one second too: a row noted
  * again is a new one): rows of `migrations`, as what an object holds in memory ends with it. And by CALLS_FIRST, when
  * calls were given their time before the next. */
-const noted = (db: DirectoryDb) => new Map(db.rows("SELECT name, at FROM migrations WHERE name LIKE 'index:%' ORDER BY at, rowid").map((r) => [(r.name as string).slice("index:".length), r.at as number]));
-const note = (db: DirectoryDb, name: string) => db.run("INSERT OR REPLACE INTO migrations (name, at) VALUES (?, ?)", `index:${name}`, nowSeconds());
+const noted = (db: DirectorySql) => new Map(db.rows("SELECT name, at FROM migrations WHERE name LIKE 'index:%' ORDER BY at, rowid").map((r) => [(r.name as string).slice("index:".length), r.at as number]));
+const note = (db: DirectorySql, name: string) => db.run("INSERT OR REPLACE INTO migrations (name, at) VALUES (?, ?)", `index:${name}`, nowSeconds());
 const CALLS_FIRST = "";
 
-const make = (db: DirectoryDb, [name, table, of]: LateIndex) => db.run(`CREATE INDEX IF NOT EXISTS ${name} ON ${table} ${of}`);
+const make = (db: DirectorySql, [name, table, of]: LateIndex) => db.run(`CREATE INDEX IF NOT EXISTS ${name} ON ${table} ${of}`);
 
 /**
- * The LATE_INDEXES left to make as the Directory starts, in order. One on a table without rows is made here (there is
+ * The `indexes` (LATE_INDEXES, or a list with a Directory's own among them) left to make as the Directory starts, in order. One on a table without rows is made here (there is
  * nothing to walk): a new Directory has them all from the start. One begun within AGAIN_S and still not there is left
  * out: making it ended the object, and would again as often as it started. (What ended it may just then have been a
  * deploy, or storage that failed with the begin already in it: nothing here can tell, and all it costs is that this one
  * comes a day later.)
  */
-export function indexesLeft(db: DirectoryDb): LateIndex[] {
+export function indexesLeft(db: DirectorySql, indexes: readonly LateIndex[] = LATE_INDEXES): LateIndex[] {
   const there = new Set(db.rows("SELECT name FROM sqlite_master WHERE type = 'index'").map((r) => r.name as string));
-  const missing = LATE_INDEXES.filter(([name]) => !there.has(name));
+  const missing = indexes.filter(([name]) => !there.has(name));
   if (missing.length === 0) return [];
   const now = nowSeconds();
   const at = noted(db);
@@ -75,17 +75,23 @@ export function indexesLeft(db: DirectoryDb): LateIndex[] {
 }
 
 /**
+ * What DirectoryIndexes needs of the Directory: its alarm, and whether an index is to wait (`holdIndexes`, true while
+ * the Directory waits on an answer it must read before a deadline, which an index being made would hold past it).
+ */
+export type IndexesHost = Pick<DirectoryHost, "scheduleAlarm"> & { holdIndexes?(): boolean };
+
+/**
  * Makes the indexes left as the Directory started, one an alarm and BETWEEN_S apart, and sets no alarm once none is. How
  * far it got is stored (what is there, and `noted`): an object ended goes on from it as it starts again.
  */
 export class DirectoryIndexes {
-  #db: DirectoryDb;
-  #host: DirectoryHost;
+  #db: DirectorySql;
+  #host: IndexesHost;
   #left: LateIndex[];
   /** How many alarms failed, one after the other. */
   #failures = 0;
 
-  constructor(db: DirectoryDb, host: DirectoryHost, left: LateIndex[]) {
+  constructor(db: DirectorySql, host: IndexesHost, left: LateIndex[]) {
     this.#db = db;
     this.#host = host;
     this.#left = left;
@@ -135,6 +141,8 @@ export class DirectoryIndexes {
       console.error(`directory: index ${name} not begun`, error);
       return this.#putOff(name);
     }
+    // (nothing is awaited from here until it is made: what the Directory waits on would be read only after that)
+    if (this.#host.holdIndexes?.()) return this.#putOff(name);
     this.#left.shift();
     const from = clock.now();
     try {

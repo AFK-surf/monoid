@@ -3,6 +3,7 @@ import "host_runtime"
 import "host_shim"
 import "crypto"
 import "base_codec"
+import "front_wire"
 import "station_cloud"
 import "station_common"
 
@@ -193,7 +194,7 @@ fn stream_test_plane(root : String, peer_id : String, admitted : Bool, budget : 
   }
   Plane::{
     hub: HubRuntime::new("", "", "", store.fs, 0L, dscp_env=dscp_env),
-    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None, disk_writer: None,
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None, disk_writer: None, in_burst: false, presence_frame_dirty: false, presence_frame_dirty_secs: 0L,
     net: net,
     front: Some(fl),
     forwards: Forwards::new(),
@@ -597,7 +598,7 @@ test "a front dial cancellation leaves the bound mesh endpoint up" (w : World) {
   let plane = stream_test_plane("/tmp","peer",true)
   let f = plane.front.unwrap_or(FrontLink::new("/tmp/front-test",1))
   plane.net.endpoint = 0L
-  plane.front_ask(-11L,"connect",[])
+  plane.front_ask(-11L,front_wire::connect_ask(base_codec::json_null(),""))
   plane.front_give_up_dial(-11L)
   debug_assert(f.held[f.held.length()-1].contains("\"op\":\"giveUp\""),"the dial was cancelled")
   plane.front_line("{\"id\":"+f.next.to_string()+",\"ok\":{}}")

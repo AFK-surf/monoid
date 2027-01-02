@@ -7,7 +7,7 @@ pub let MARKS_ROW_PENDING_MOST : Int = 1024
 let MARKS_ROW_KEYS : Array[String] = ["id", "session", "thread", "origin", "title", "named", "autoTitle", "archived", "opener", "mine", "unread", "muted", "lastActiveAt", "agents", "card", "decision", "need", "last", "creator", "state", "unsent"]
 let MARKS_LAST_KEYS : Array[String] = ["seq", "authorKind"]
 let MARKS_AGENT_KEYS : Array[String] = ["key", "process", "startFailed", "pending", "lastActiveAt", "watch", "lastTurn"]
-let MARKS_TURN_KEYS : Array[String] = ["ending", "declared", "outcome", "detail", "need", "waitFor", "waitWatch", "startedAt", "endedAt"]
+let MARKS_TURN_KEYS : Array[String] = ["ending", "declared", "outcome", "detail", "need", "about", "waitFor", "waitWatch", "startedAt", "endedAt"]
 let MARKS_HOLDER_KEYS : Array[String] = ["seq", "dismissed", "text", "card", "message", "decider", "options"]
 let MARKS_MSG_KEYS : Array[String] = ["seq", "authorKind", "author", "createdAt", "editedAt", "text"]
 let MARKS_CARD_KEYS : Array[String] = ["type", "title", "multiple", "assignee", "login", "options", "questions", "mcpServer", "retire", "move", "vault", "vaultAsk", "adb", "phoneAsk", "rig", "rigAsk", "password", "passwordAsk", "signin", "signinAsk", "plugin", "pluginAsk", "enroll", "enrollAsk", "folderOrganize", "folderOrganizeAsk"]
@@ -50,10 +50,19 @@ pub fn sql_has_without_rowid(ddl : String) -> Bool {
   false
 }
 
+/// What its rows hold and those of a table made before lack, written in the table's definition: a change to what they hold
+/// changes it, and an open makes a table without it afresh (`marks_row_behind`).
+let MARKS_ROW_HOLDS : String = "/* lastTurn.about */"
+
 /// Normal rowid table so binary search on `PRIMARY KEY (station, id)` never touches overflow pages under
 /// `SQLITE_DIRECT_OVERFLOW_READ` (legacy `WITHOUT ROWID` caused `O(log N) * overflow` uncached reads per lookup).
 pub fn sql_create_chat_marks_row() -> String {
-  "CREATE TABLE IF NOT EXISTS chat_marks_row (station TEXT NOT NULL, id TEXT NOT NULL, last_active INTEGER NOT NULL, unread INTEGER, json TEXT NOT NULL, PRIMARY KEY (station, id));"
+  "CREATE TABLE IF NOT EXISTS chat_marks_row (station TEXT NOT NULL, id TEXT NOT NULL, last_active INTEGER NOT NULL, unread INTEGER, json TEXT NOT NULL " + MARKS_ROW_HOLDS + ", PRIMARY KEY (station, id));"
+}
+
+/// Whether the table defined by `ddl`, as the database says it, was made before its rows held all they do now.
+fn marks_row_behind(ddl : String) -> Bool {
+  ddl != "" && !ddl.contains(MARKS_ROW_HOLDS)
 }
 
 pub fn sql_rebuild_chat_marks_row() -> String {
@@ -125,7 +134,7 @@ fn ensure_chat_marks_row(db : sql::Sql) -> Unit {
   if made is sql::SqlResult::Ok(_) && !db.has_soon_open() { db.verified_tables.set(CHAT_MARKS_ROW, true) }
 }
 
-/// Rebuild a legacy `WITHOUT ROWID` `chat_marks_row` as a rowid table while preserving `chat_marks_sum` and triggers.
+/// Make a `chat_marks_row` of an earlier definition (`marks_row_behind`) afresh, empty, its `chat_marks_sum` and triggers kept.
 fn rebuild_chat_marks_row(db : sql::Sql) -> Unit {
   let made = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { b.exec(sql_rebuild_chat_marks_row()) })
   if made is sql::SqlResult::Ok(_) && !db.has_soon_open() { db.verified_tables.set(CHAT_MARKS_ROW, true) }

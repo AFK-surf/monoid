@@ -1116,3 +1116,129 @@ test "async place: stickyStation, avoidStation, and stationOrder use send-time s
   ch_must(asked1.contains("\"avoidStation\":\"st2\""), "retry avoidStation kept send-time snapshot: " + asked1)
   ch_must(asked1.contains("\"stationOrder\":" + snap_order_json), "retry stationOrder kept send-time snapshot " + snap_order_json + ": " + asked1)
 }
+
+test "newChat.place and async newChat.create send selected project in /scheduling/place request" {
+  let rt = effect::Runtime::new()
+  let (core, _, oak) = cp_core(rt, ChStation::new())
+  let last_place_body = fn() -> String {
+    let mut found = ""
+    for req in oak.asked {
+      if req.0 == "POST" && req.1 == "/scheduling/place" { found = req.2 }
+    }
+    found
+  }
+  let page = ch_new_chat(core, 1)
+  let k1 = ch_s(page, "next")
+  // 1) Explicit newChat.place with project forwards trimmed project.
+  ch_must(ch_call(core, 2, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:proj1\",\"project\":\"  formal-proofs  \"}").is_none(), "asked with project")
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/scheduling/place") == 1, "one place call")
+  ch_must(last_place_body().contains("\"project\":\"formal-proofs\""), "newChat.place sends project: " + last_place_body())
+  oak.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  // 2) Async newChat.create with project forwards project from snapshot.
+  let _ = ch_ok_whole(core, 3, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"" + k1 + "\",\"place\":true,\"project\":\"pool-fe\"}")
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/scheduling/place") == 2, "second place call from async create")
+  ch_must(last_place_body().contains("\"project\":\"pool-fe\""), "async newChat.create sends project: " + last_place_body())
+  oak.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  // 3) Sync newChat.create (choose_place_here) without prior newChat.place forwards project.
+  ch_must(ch_call(core, 4, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:here1\",\"project\":\"pool-here\"}").is_none(), "choose_place_here asked")
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/scheduling/place") == 3, "third place call from choose_place_here")
+  ch_must(last_place_body().contains("\"project\":\"pool-here\""), "choose_place_here sends project: " + last_place_body())
+  oak.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  // 4) Cached placement for same key is invalidated when project changes A -> B.
+  ch_must(ch_call(core, 5, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:swap\",\"project\":\"proj-a\"}").is_none(), "place for proj-a")
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/scheduling/place") == 4, "fourth place call for proj-a")
+  oak.answer("POST", "/scheduling/place", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st3\"}}"))
+  let _ = rt.run_ready()
+  ch_must(core.choose_placed_taken("new:swap", ch_st("st3"), cp_gen(core), project=Some("proj-b")).is_none(), "project change A -> B invalidates cached placement")
+  // 5) Parity between /scheduling/place and POST /sessions across folder_scopes, explicit folder+project, preset project, and explicit project.
+  let last_session_body = fn() -> String {
+    let mut found = ""
+    for req in oak.asked {
+      if req.0 == "POST" && req.1 == "/sessions" { found = req.2 }
+    }
+    found
+  }
+  // 5a) Non-folder mode + explicit project: both /scheduling/place and POST /sessions carry "project":"pool-fe".
+  ch_must(ch_call(core, 6, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:p-explicit\",\"project\":\"pool-fe\"}").is_none(), "explicit project create")
+  let _ = rt.run_ready()
+  ch_must(last_place_body().contains("\"project\":\"pool-fe\""), "5a place has project: " + last_place_body())
+  oak.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  ch_must(last_session_body().contains("\"project\":\"pool-fe\""), "5a sessions has project: " + last_session_body())
+  cp_answer_session(oak, "s-p-explicit", 21)
+  let _ = rt.run_ready()
+  // 5b) Preset has project but no explicit project: neither /scheduling/place nor POST /sessions has "project".
+  ch_must(core.choose_effective_project(CH_WS, None, None) is None, "preset project never used without explicit project")
+  ch_must(ch_call(core, 7, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:p-none\"}").is_none(), "no explicit project create")
+  let _ = rt.run_ready()
+  ch_must(!last_place_body().contains("\"project\""), "5b place omits project: " + last_place_body())
+  oak.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  ch_must(!last_session_body().contains("\"project\""), "5b sessions omits project: " + last_session_body())
+  cp_answer_session(oak, "s-p-none", 22)
+  let _ = rt.run_ready()
+  // 5c) Explicit folder + explicit project: both /scheduling/place and POST /sessions omit "project".
+  ch_must(core.choose_effective_project(CH_WS, Some("pool-fe"), Some("f1")) is None, "explicit folder drops explicit project")
+  core.folder_scopes.set(CH_WS, true)
+  // 5d) Workspace in folder_scopes + explicit project: both /scheduling/place and POST /sessions omit "project".
+  ch_must(core.choose_effective_project(CH_WS, Some("pool-fe"), None) is None, "folder_scopes drops explicit project")
+  ch_must(ch_call(core, 8, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:p-folder-scope\",\"project\":\"pool-fe\"}").is_none(), "folder_scopes create")
+  let _ = rt.run_ready()
+  ch_must(!last_place_body().contains("\"project\""), "5d place omits project under folder_scopes: " + last_place_body())
+  oak.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  ch_must(!last_session_body().contains("\"project\""), "5d sessions omits project under folder_scopes: " + last_session_body())
+  cp_answer_session(oak, "s-p-folder-scope", 23)
+  let _ = rt.run_ready()
+  // 5c live flow: remove folder_scopes, pass both folder and project -> both omit "project".
+  core.folder_scopes.remove(CH_WS)
+  ch_must(ch_call(core, 9, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:p-both\",\"folder\":\"\",\"project\":\"pool-fe\"}").is_none(), "both folder and project create")
+  let _ = rt.run_ready()
+  ch_must(!last_place_body().contains("\"project\""), "5c place omits project when folder is_some: " + last_place_body())
+  oak.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  ch_must(!last_session_body().contains("\"project\""), "5c sessions omits project when folder is_some: " + last_session_body())
+  cp_answer_session(oak, "s-p-both", 24)
+  let _ = rt.run_ready()
+  // Case A: folder_scopes toggled on mid-flight during /scheduling/place -> both async place:true and sync create keep frozen folder_mode=false and send "project":"pool-fe".
+  core.folder_scopes.remove(CH_WS)
+  let _ = ch_ok_whole(core, 10, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:p-inflight-async\",\"place\":true,\"project\":\"pool-fe\"}")
+  let _ = rt.run_ready()
+  ch_must(last_place_body().contains("\"project\":\"pool-fe\""), "case A async place has project: " + last_place_body())
+  core.folder_scopes.set(CH_WS, true)
+  oak.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  ch_must(last_session_body().contains("\"project\":\"pool-fe\""), "case A async sessions keeps frozen folder_mode=false project: " + last_session_body())
+  cp_answer_session(oak, "s-p-inflight-async", 25)
+  let _ = rt.run_ready()
+  core.folder_scopes.remove(CH_WS)
+  ch_must(ch_call(core, 11, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:p-inflight-sync\",\"project\":\"pool-fe\"}").is_none(), "case A sync create")
+  let _ = rt.run_ready()
+  ch_must(last_place_body().contains("\"project\":\"pool-fe\""), "case A sync place has project: " + last_place_body())
+  core.folder_scopes.set(CH_WS, true)
+  oak.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  ch_must(last_session_body().contains("\"project\":\"pool-fe\""), "case A sync sessions keeps frozen folder_mode=false project: " + last_session_body())
+  cp_answer_session(oak, "s-p-inflight-sync", 26)
+  let _ = rt.run_ready()
+  // Case B: explicit empty folder:"" + project:"pool-fe" through async place:true and newChat.place -> both /scheduling/place and POST /sessions omit "project".
+  core.folder_scopes.remove(CH_WS)
+  ch_must(ch_call(core, 12, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:p-empty-folder-place\",\"folder\":\"\",\"project\":\"pool-fe\"}").is_none(), "case B newChat.place")
+  let _ = rt.run_ready()
+  ch_must(!last_place_body().contains("\"project\""), "case B newChat.place omits project for empty folder: " + last_place_body())
+  oak.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  let _ = ch_ok_whole(core, 13, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:p-empty-folder-async\",\"place\":true,\"folder\":\"\",\"project\":\"pool-fe\"}")
+  let _ = rt.run_ready()
+  ch_must(!last_place_body().contains("\"project\""), "case B async place omits project for empty folder: " + last_place_body())
+  oak.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  ch_must(!last_session_body().contains("\"project\""), "case B async sessions omits project for empty folder: " + last_session_body())
+}

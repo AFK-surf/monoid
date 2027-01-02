@@ -205,3 +205,258 @@ test "remote bookmarks keep raw screen IDs on save, localize on display, and reo
   }
   sf::set_language(Option::None)
 }
+
+///|
+test "open_screen and remote_kept_title strip synthesized localized fallback titles" {
+  sf::presenters_reset()
+  reset()
+  sf::set_words(fill)
+  let screen = fn(id : String, title : String) -> Page {
+    Page::Screen(ScreenAt::{ station: "ws1/st1", screen: id, title: title, until_gone: false })
+  }
+  let item = fn(sc : String, title : String) -> core_bus::TypedRemoteItem {
+    core_bus::TypedRemoteItem::{
+      realm: "team",
+      id: "i",
+      rank: "a",
+      folder: "f",
+      title: title,
+      station_name: "Willow",
+      kind: "screen",
+      station: "st1",
+      screen: sc,
+      cwd: "",
+    }
+  }
+  let opened : signals::Ref[Option[Page]] = signals::ref_new(Option::None)
+  let prev_shell = shell.v
+  shell.v = Shell::{ ..prev_shell, open: fn(p) { opened.v = Some(p) } }
+  for lang in ["zh", "en"] {
+    sf::set_language(Some(lang))
+    let other_lang = if lang == "zh" { "en" } else { "zh" }
+    let browser_word = sf::t("core-views.screen.kind.browser")
+    let android_word = sf::t("core-views.screen.kind.android")
+    let sim_word = sf::t("core-views.screen.kind.simulator")
+    let cases : Array[(String, String)] = [
+      ("browser:BC1", browser_word),
+      ("android:emulator-5554", android_word),
+      ("simulator:UDID-1", sim_word),
+      ("sim:A1", sim_word),
+    ]
+    for c in cases {
+      // open_screen strips the synthesized fallback title.
+      opened.v = Option::None
+      open_screen("ws1/st1", c.0, Some(c.1))
+      match opened.v {
+        Some(Page::Screen(at)) if at.screen == c.0 && at.title == "" => ()
+        _ => {
+          shell.v = prev_shell
+          sf::set_language(Option::None)
+          panic("[\{lang}] open_screen(\{c.0}, \{c.1}) must clear synthesized fallback title")
+        }
+      }
+      // remote_kept_title defensively persists raw screen ID even if ScreenAt carries a fallback title.
+      let kept = remote_kept_title(screen(c.0, c.1))
+      if kept != c.0 {
+        shell.v = prev_shell
+        sf::set_language(Option::None)
+        panic("[\{lang}] remote_kept_title(\{c.0}, \{c.1}): got \{kept}, want \{c.0}")
+      }
+      // Viewer in the other language sees their own localized kind name.
+      sf::set_language(Some(other_lang))
+      let want_other = screen_id_fallback_title(c.0).unwrap_or("")
+      let got_other = remote_item_title(item(c.0, kept))
+      sf::set_language(Some(lang))
+      if got_other != want_other {
+        shell.v = prev_shell
+        sf::set_language(Option::None)
+        panic("[\{lang}->{other_lang}] remote_item_title(\{c.0}, \{kept}): got \{got_other}, want \{want_other}")
+      }
+    }
+    // Explicit titles, cross-kind strings, and desktop stay intact through open_screen.
+    let keep_cases : Array[(String, String)] = [
+      ("browser:BC1", "GitHub"),
+      ("browser:BC1", android_word),
+      ("android:emulator-5554", "Pixel 9"),
+      ("desktop", "desktop"),
+    ]
+    for kc in keep_cases {
+      opened.v = Option::None
+      open_screen("ws1/st1", kc.0, Some(kc.1))
+      match opened.v {
+        Some(Page::Screen(at)) if at.screen == kc.0 && at.title == kc.1 => ()
+        _ => {
+          shell.v = prev_shell
+          sf::set_language(Option::None)
+          panic("[\{lang}] open_screen(\{kc.0}, \{kc.1}) must preserve explicit title")
+        }
+      }
+    }
+  }
+  shell.v = prev_shell
+  sf::set_language(Option::None)
+}
+
+///|
+test "screen_explicit_title strips only matching localized fallback titles in zh and en" {
+  sf::presenters_reset()
+  reset()
+  sf::set_words(fill)
+  for lang in ["zh", "en"] {
+    sf::set_language(Some(lang))
+    let browser_word = sf::t("core-views.screen.kind.browser")
+    let android_word = sf::t("core-views.screen.kind.android")
+    let sim_word = sf::t("core-views.screen.kind.simulator")
+    let cases : Array[(String, String, String)] = [
+      // Empty stays empty.
+      ("browser:BC1", "", ""),
+      ("desktop", "", ""),
+      // Own localized fallback is stripped.
+      ("browser:BC1", browser_word, ""),
+      ("android:emulator-5554", android_word, ""),
+      ("simulator:UDID-1", sim_word, ""),
+      ("sim:A1", sim_word, ""),
+      // Cross-kind localized fallback is preserved.
+      ("browser:BC1", android_word, android_word),
+      ("browser:BC1", sim_word, sim_word),
+      ("android:emulator-5554", browser_word, browser_word),
+      ("android:emulator-5554", sim_word, sim_word),
+      ("simulator:UDID-1", android_word, android_word),
+      // Explicit titles and desktop are preserved.
+      ("browser:BC1", "GitHub", "GitHub"),
+      ("android:emulator-5554", "Pixel 9", "Pixel 9"),
+      ("simulator:UDID-1", "iPhone 17", "iPhone 17"),
+      ("desktop", "desktop", "desktop"),
+      ("desktop", browser_word, browser_word),
+      ("desktop", android_word, android_word),
+    ]
+    for c in cases {
+      let got = screen_explicit_title(c.0, c.1)
+      if got != c.2 {
+        sf::set_language(Option::None)
+        panic("[\{lang}] screen_explicit_title(\{c.0}, \{c.1}): got \{got}, want \{c.2}")
+      }
+    }
+  }
+  sf::set_language(Option::None)
+}
+
+///|
+test "remote_item_page and window_text strip synthesized fallback titles" {
+  sf::presenters_reset()
+  reset()
+  sf::set_words(fill)
+  let item = fn(sc : String, title : String) -> core_bus::TypedRemoteItem {
+    core_bus::TypedRemoteItem::{
+      realm: "team",
+      id: "i",
+      rank: "a",
+      folder: "f",
+      title: title,
+      station_name: "Willow",
+      kind: "screen",
+      station: "st1",
+      screen: sc,
+      cwd: "",
+    }
+  }
+  for lang in ["zh", "en"] {
+    sf::set_language(Some(lang))
+    let other_lang = if lang == "zh" { "en" } else { "zh" }
+    let browser_word = sf::t("core-views.screen.kind.browser")
+    let android_word = sf::t("core-views.screen.kind.android")
+    let sim_word = sf::t("core-views.screen.kind.simulator")
+    let cases : Array[(String, String)] = [
+      ("browser:BC1", browser_word),
+      ("android:emulator-5554", android_word),
+      ("simulator:UDID-1", sim_word),
+      ("sim:A1", sim_word),
+    ]
+    for c in cases {
+      let id = c.0
+      let synth = c.1
+      // remote_item_page clears legacy bookmarks that persisted a synthesized fallback title.
+      let p = remote_item_page("ws1", item(id, synth))
+      match p {
+        Page::Screen(at) if at.title == "" && at.screen == id => ()
+        Page::Screen(at) => {
+          sf::set_language(Option::None)
+          panic("[\{lang}] remote_item_page(\{id}, \{synth}) kept title: \{at.title}")
+        }
+        _ => {
+          sf::set_language(Option::None)
+          panic("[\{lang}] remote_item_page(\{id}, \{synth}) returned non-screen")
+        }
+      }
+      sf::set_language(Some(other_lang))
+      let want_other = screen_id_fallback_title(id).unwrap_or("")
+      let wt = window_title(p)
+      let kept = remote_kept_title(p)
+      sf::set_language(Some(lang))
+      if wt != want_other || kept != id {
+        sf::set_language(Option::None)
+        panic("[\{lang}->{other_lang}] reopened \{id}: window_title=\{wt} (want \{want_other}), kept=\{kept} (want \{id})")
+      }
+      // window_text strips synthesized fallback title from serialized INVAR_WINDOW payload.
+      let direct = Page::Screen(ScreenAt::{ station: "ws1/st1", screen: id, title: synth, until_gone: false })
+      let payload = match window_text(direct) {
+        Some(s) => s
+        Option::None => {
+          sf::set_language(Option::None)
+          panic("[\{lang}] window_text(\{id}, \{synth}) returned None")
+        }
+      }
+      match window_page(payload) {
+        Some(Page::Screen(at)) if at.title == "" && at.screen == id => ()
+        Some(Page::Screen(at)) => {
+          sf::set_language(Option::None)
+          panic("[\{lang}] window_text->window_page(\{id}, \{synth}) kept title: \{at.title}")
+        }
+        _ => {
+          sf::set_language(Option::None)
+          panic("[\{lang}] window_text->window_page(\{id}, \{synth}) failed")
+        }
+      }
+      // window_page also strips pre-upgrade persisted window payloads carrying a synthesized fallback title.
+      let legacy_payload = "{\"screen\":{\"station\":\"ws1/st1\",\"screen\":\"" + id + "\",\"title\":\"" + synth + "\",\"untilGone\":false}}"
+      match window_page(legacy_payload) {
+        Some(Page::Screen(at)) if at.title == "" && at.screen == id => ()
+        Some(Page::Screen(at)) => {
+          sf::set_language(Option::None)
+          panic("[\{lang}] window_page(legacy \{id}, \{synth}) kept title: \{at.title}")
+        }
+        _ => {
+          sf::set_language(Option::None)
+          panic("[\{lang}] window_page(legacy \{id}, \{synth}) failed")
+        }
+      }
+    }
+    // Custom titles, cross-kind strings, and desktop stay intact across all three paths.
+    let keep_cases : Array[(String, String)] = [
+      ("browser:BC1", "Docs"),
+      ("browser:BC1", android_word),
+      ("android:emulator-5554", "Pixel 9"),
+      ("desktop", "desktop"),
+    ]
+    for kc in keep_cases {
+      let id = kc.0
+      let title = kc.1
+      match remote_item_page("ws1", item(id, title)) {
+        Page::Screen(at) if at.title == title => ()
+        _ => {
+          sf::set_language(Option::None)
+          panic("[\{lang}] remote_item_page(\{id}, \{title}) lost explicit title")
+        }
+      }
+      let direct = Page::Screen(ScreenAt::{ station: "ws1/st1", screen: id, title: title, until_gone: false })
+      match window_page(window_text(direct).unwrap_or("")) {
+        Some(Page::Screen(at)) if at.title == title => ()
+        _ => {
+          sf::set_language(Option::None)
+          panic("[\{lang}] window_text->window_page(\{id}, \{title}) lost explicit title")
+        }
+      }
+    }
+  }
+  sf::set_language(Option::None)
+}

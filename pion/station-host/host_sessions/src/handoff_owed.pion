@@ -234,7 +234,19 @@ fn handoff_threads_request(rec : base_codec::Json) -> base_codec::Json {
 }
 
 /// Tells that to a station, which `ask` asks. An error: it did not take it, and is told all of it again (it takes each message once).
-fn handoff_threads_tell(rec : base_codec::Json, ask : (base_codec::Json) -> Result[base_codec::Json, String], data~ : String = "", to_station~ : String = "") -> Result[Unit, String] {
+fn handoff_threads_tell(
+  rec : base_codec::Json,
+  ask : (base_codec::Json) -> Result[base_codec::Json, String],
+  data~ : String = "",
+  to_station~ : String = "",
+  describe_cache~ : Option[Map[String, Result[base_codec::Json, String]]] = None,
+) -> Result[Unit, String] {
+  let peer = if to_station != "" { to_station } else { field(rec, "to") }
+  let dedup_ask = handoff_attempt_ask_with_describe_dedup(
+    fn(_dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] { ask(req) },
+    cache=describe_cache,
+  )
+  let ask = fn(req : base_codec::Json) -> Result[base_codec::Json, String] { dedup_ask(peer, req) }
   let (whole, threads, msgs) = (handoff_threads_request(rec), prop(rec, "threads"), prop(rec, "triggeringMessages"))
   let is_preserve = prop(rec, "preserveSession") is Bool(true)
   let mut target_desc : base_codec::Json = base_codec::json_null()

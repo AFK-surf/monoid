@@ -1,11 +1,36 @@
 import "base_codec"
 import "host_mesh"
+import "station_sessions_host"
 
 // The member overviews told as whole texts, as a test writes them.
 fn MemberEvents::tell_member_texts(self : MemberEvents, of : (host_mesh::Viewer) -> Option[String], now~ : Option[Int64] = None) -> Unit {
   self.tell_member_overviews(fn(v : host_mesh::Viewer) -> Option[OverviewDoc] {
     match of(v) { Some(text) => Some(OverviewDoc::read(text)); None => None }
   }, now=now)
+}
+
+fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk, overview_of : (host_mesh::Viewer) -> Option[String], on_opened : (Int64) -> Unit = fn(_) { () }, live_host : Option[station_sessions_host::LiveHost] = None) -> Unit {
+  self.open_doc(ask, fn(v : host_mesh::Viewer) -> Option[OverviewDoc] { match overview_of(v) { Some(p) => Some(OverviewDoc::read(p)); None => None } }, on_opened=on_opened, live_host=live_host)
+}
+
+fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had_shared : Bool, overview_of : (host_mesh::Viewer) -> Option[String], live_host : Option[station_sessions_host::LiveHost] = None) -> Bool {
+  self.open_ready_doc(ask, had_shared, fn(v : host_mesh::Viewer) -> Option[OverviewDoc] { match overview_of(v) { Some(p) => Some(OverviewDoc::read(p)); None => None } }, live_host=live_host)
+}
+
+fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : Option[String], had_shared : Bool, overview_of : (host_mesh::Viewer) -> Option[String], profile_patch~ : Bool = false, overview_resume_patch~ : Bool = false, overview_tag~ : Option[String] = None, headers~ : String = "{}") -> (String,Bool) {
+  self.first_told_ready_doc(
+    viewer, lang, since, had_shared,
+    fn(v : host_mesh::Viewer) -> Option[OverviewDoc] { match overview_of(v) { Some(p) => Some(OverviewDoc::read(p)); None => None } },
+    profile_patch=profile_patch, overview_resume_patch=overview_resume_patch, overview_tag=overview_tag, headers=headers,
+  )
+}
+
+fn MemberEvents::overview_on_resume(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, since : String, overview_of : (host_mesh::Viewer) -> Option[String], profile_patch~ : Bool = false, overview_resume_patch~ : Bool = false, overview_tag~ : Option[String] = None, headers~ : String = "{}", max_bytes~ : Option[Int] = None, overflow~ : Array[Bool] = []) -> Option[String] {
+  self.overview_on_resume_doc(
+    viewer, lang, since,
+    fn(v : host_mesh::Viewer) -> Option[OverviewDoc] { match overview_of(v) { Some(p) => Some(OverviewDoc::read(p)); None => None } },
+    profile_patch=profile_patch, overview_resume_patch=overview_resume_patch, overview_tag=overview_tag, headers=headers, max_bytes=max_bytes, overflow=overflow,
+  )
 }
 
 test "overview doc: a text read is written again byte for byte, its length known" {

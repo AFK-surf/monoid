@@ -276,6 +276,20 @@ test "builtin_feishu_toggle_and_wasm_verify" (w : World) {
   let _ = unsafe { unsetenv("STILLFAIL_FEISHU_PLUGIN_WASM".as_cstr()) }
   fsdiff_ck(!host_connects::feishu_plugin_enabled(), "default toggle OFF")
   fsdiff_ck(!host_connects::feishu_plugin_active(), "default active OFF")
+  let _ = unsafe { setenv("STILLFAIL_FEISHU_PLUGIN".as_cstr(), "".as_cstr(), 1) }
+  fsdiff_ck(!host_connects::feishu_plugin_enabled(), "STILLFAIL_FEISHU_PLUGIN empty disables toggle")
+  let _ = unsafe { setenv("STILLFAIL_FEISHU_PLUGIN".as_cstr(), "0".as_cstr(), 1) }
+  fsdiff_ck(!host_connects::feishu_plugin_enabled(), "STILLFAIL_FEISHU_PLUGIN=0 disables toggle")
+  fsdiff_ck(!host_connects::feishu_plugin_active(), "STILLFAIL_FEISHU_PLUGIN=0 disables active")
+  let _ = unsafe { setenv("STILLFAIL_FEISHU_PLUGIN".as_cstr(), "false".as_cstr(), 1) }
+  fsdiff_ck(!host_connects::feishu_plugin_enabled(), "STILLFAIL_FEISHU_PLUGIN=false disables toggle")
+  let _ = unsafe { setenv("STILLFAIL_FEISHU_PLUGIN".as_cstr(), "custom".as_cstr(), 1) }
+  fsdiff_ck(!host_connects::feishu_plugin_enabled(), "STILLFAIL_FEISHU_PLUGIN=custom disables toggle")
+  let _ = unsafe { setenv("STILLFAIL_FEISHU_PLUGIN".as_cstr(), "true".as_cstr(), 1) }
+  fsdiff_ck(host_connects::feishu_plugin_enabled(), "STILLFAIL_FEISHU_PLUGIN=true enables toggle")
+  let _ = unsafe { setenv("STILLFAIL_FEISHU_PLUGIN".as_cstr(), "TRUE".as_cstr(), 1) }
+  fsdiff_ck(host_connects::feishu_plugin_enabled(), "STILLFAIL_FEISHU_PLUGIN=TRUE enables toggle")
+  let _ = unsafe { unsetenv("STILLFAIL_FEISHU_PLUGIN".as_cstr()) }
   let wasm = match load_builtin_feishu_wasm() {
     Ok(b) => b
     Err(e) => panic("load_builtin_feishu_wasm failed: " + e)
@@ -336,7 +350,6 @@ test "builtin_feishu_secret_isolation_burst_and_parity" (w : World) {
   let uploaded_imgs = AtomicInt::new(0)
   let uploaded_files = AtomicInt::new(0)
   let sent_msgs : Mutex[Array[String]] = Mutex::new([])
-  let dl_hits = AtomicInt::new(0)
   let echo_mode = AtomicInt::new(0)
   let reconnect_mode = AtomicInt::new(0)
   let burst_mode = AtomicInt::new(0)
@@ -461,7 +474,6 @@ test "builtin_feishu_secret_isolation_burst_and_parity" (w : World) {
             let _ = uploaded_files.fetch_add(1)
             fsdiff_reply_json(ch, srv_wake, 200, "{\"code\":0,\"data\":{\"file_key\":\"file_up_1\"}}")
           } else if path.starts_with("/open-apis/im/v1/messages/") && path.contains("/resources/") {
-            let _ = dl_hits.fetch_add(1)
             fsdiff_reply_bytes(ch, srv_wake, "image/png", png_imm.to_bytes())
           } else if path.starts_with("/open-apis/im/v1/messages") {
             sent_msgs.with_lock(fn(xs) { xs.push(body.to_string()) })
@@ -574,24 +586,34 @@ test "builtin_feishu_secret_isolation_burst_and_parity" (w : World) {
     }
     fsdiff_ck(ws_conns.load() >= 2, "plugin reconnected after WS #1 close")
     fsdiff_ck(ws_pings.load() > 0, "plugin sent pbbp2 control ping")
-    // Outbound post with zero-copy image + file upload
+    // Outbound post with pre-uploaded image + file upload
+    let par_cfg = base_codec::json_stringify(base_codec::json_obj([
+      ("connects", base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("fs-par")),
+          ("kind", base_codec::json_str("feishu")),
+          ("workspace", base_codec::json_str("ws-1")),
+          ("enabled", base_codec::json_bool(true)),
+          ("feishu", base_codec::json_obj([
+            ("appId", base_codec::json_str("cli_test")),
+            ("appSecret", base_codec::json_str(sneaky_secret)),
+            ("domain", base_codec::json_str("feishu")),
+            ("botOpenId", base_codec::json_str("ou_bot")),
+          ])),
+        ]),
+      ])),
+    ]))
+    fsdiff_ck(station_sys::write_file_atomic(data + "/config.json", par_cfg.to_bytes()), "write fs-par config.json")
     let img_path = data + "/shot.png"
     let pdf_path = data + "/doc.pdf"
     fsdiff_ck(station_sys::write_file_atomic(img_path, png_bytes), "write shot.png")
     fsdiff_ck(station_sys::write_file_atomic(pdf_path, "%PDF-1.4\n".to_bytes()), "write doc.pdf")
-    match builtin_fs_post("fs-par", "oc_a", "om_r1", true, "hello plugin", None, [img_path, pdf_path]) {
+    match builtin_fs_post("fs-par", "oc_a", "om_r1", true, "hello plugin", None, [img_path, pdf_path], data=data, w=Some(w)) {
       Some(Ok((mid, _))) => fsdiff_ck(mid == "om_sent_1", "outbound post returned message_id: " + mid)
       Some(Err(e)) => panic("builtin_fs_post failed: " + e)
       None => panic("builtin_fs_post returned None")
     }
     fsdiff_ck(uploaded_imgs.load() == 1 && uploaded_files.load() == 1, "zero-copy image + file uploaded")
-    // Inbound zero-copy media_download
-    match builtin_fs_download_media("fs-par", "feishu:image:om_rp:img_k1", 1024L * 1024L) {
-      Some(Ok(bs)) => fsdiff_ck(bs.length() == png_bytes.length(), "media_download returned staged bytes")
-      Some(Err(e)) => panic("builtin_fs_download_media failed: " + e)
-      None => panic("builtin_fs_download_media returned None")
-    }
-    fsdiff_ck(dl_hits.load() == 1, "resource download hit server")
     // Shutdown drain within STOP_BUDGET_MS
     let t_stop = clock_monotonic_us() / 1000L
     host_runtime::cancel(p_stop)
@@ -899,6 +921,23 @@ test "builtin_feishu_post_v2_contract_att_refresh_and_reconnect" (w : World) {
       None => panic("card post None")
     }
     // E: Multi-attachment send where first attachment hits 99991663 token expired -> zero attachments lost!
+    let contract_cfg = base_codec::json_stringify(base_codec::json_obj([
+      ("connects", base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("fs-contract")),
+          ("kind", base_codec::json_str("feishu")),
+          ("workspace", base_codec::json_str("ws-1")),
+          ("enabled", base_codec::json_bool(true)),
+          ("feishu", base_codec::json_obj([
+            ("appId", base_codec::json_str("cli_test")),
+            ("appSecret", base_codec::json_str("sec-contract")),
+            ("domain", base_codec::json_str("feishu")),
+            ("botOpenId", base_codec::json_str("ou_bot")),
+          ])),
+        ]),
+      ])),
+    ]))
+    fsdiff_ck(station_sys::write_file_atomic(data + "/config.json", contract_cfg.to_bytes()), "write fs-contract config.json")
     let img_path = data + "/keep.png"
     let pdf_path = data + "/keep.pdf"
     fsdiff_ck(station_sys::write_file_atomic(img_path, png_bytes), "write keep.png")
@@ -1187,4 +1226,313 @@ test "builtin_feishu_r3_secret_path_and_redelivery" (w : World) {
     host_runtime::unsubscribe(w, srv_stop, srv_wake)
   })
   let _ = unsafe { unsetenv("STILLFAIL_FEISHU_API".as_cstr()) }
+}
+
+test "builtin_feishu_token_cache_and_config_error" (w : World) {
+  station_sys::set_world(w)
+  let c = BuiltinFsTokenCache::new()
+  let (t0, need0) = c.peek(1000L)
+  fsdiff_ck(t0 == "" && need0, "cold cache requests background refresh")
+  fsdiff_ck(c.try_begin_refresh(1000L), "first refresh acquires single-flight")
+  fsdiff_ck(!c.try_begin_refresh(1000L), "second refresh skipped while in flight")
+  let (t1, need1) = c.peek(1000L)
+  fsdiff_ck(t1 == "" && !need1, "peek does not re-kick while refreshing")
+  let d1 = c.record_err(1000L)
+  fsdiff_ck(d1 == 1000L && c.retry_left_ms(1500L) == 500L, "first error backs off 1s")
+  fsdiff_ck(!c.try_begin_refresh(1500L), "backoff suppresses retry")
+  let d2 = c.record_err(2000L)
+  fsdiff_ck(d2 == 2000L && c.retry_left_ms(2500L) == 1500L, "second error backs off 2s")
+  c.record_ok("tok-ok", 5000L, ttl_ms=600000L)
+  let (t2, need2) = c.peek(6000L)
+  fsdiff_ck(t2 == "tok-ok" && !need2, "fresh token served without refresh")
+  // Dynamic refresh slack = min(5min, ttl/4) = 150s for 10m TTL -> refresh starts at 455s.
+  let (t2b, need2b) = c.peek(310000L)
+  fsdiff_ck(t2b == "tok-ok" && !need2b, "before dynamic slack does not kick refresh")
+  let (t3, need3) = c.peek(456000L)
+  fsdiff_ck(t3 == "tok-ok" && need3, "within dynamic refresh slack keeps serving token and kicks refresh")
+  let (t4, need4) = c.peek(700000L)
+  fsdiff_ck(t4 == "" && need4, "expired token not served")
+  // P1-3: 1s TTL token uses 250ms slack and exact invalidate_if(old_tok).
+  let c1 = BuiltinFsTokenCache::new()
+  c1.record_ok("tok-short", 1000L, ttl_ms=1000L)
+  let (s1, sn1) = c1.peek(1200L)
+  fsdiff_ck(s1 == "tok-short" && !sn1, "1s TTL token fresh at +200ms")
+  let (s2, sn2) = c1.peek(1800L)
+  fsdiff_ck(s2 == "tok-short" && sn2, "1s TTL token kicks refresh at +800ms (250ms slack)")
+  let (s3, sn3) = c1.peek(2000L)
+  fsdiff_ck(s3 == "" && sn3, "1s TTL token expired at +1000ms")
+  c1.record_ok("tok-new", 2000L, ttl_ms=5000L)
+  fsdiff_ck(!c1.invalidate_if("tok-short"), "invalidate_if ignores stale mismatch")
+  let (s4, _) = c1.peek(2100L)
+  fsdiff_ck(s4 == "tok-new", "mismatch did not clear newer token")
+  fsdiff_ck(c1.invalidate_if("tok-new"), "invalidate_if clears matching token")
+  let (s5, sn5) = c1.peek(2100L)
+  fsdiff_ck(s5 == "" && sn5, "cleared token requests immediate refresh")
+  match host_connects::parse_feishu_tenant_token_detail(Ok((200, "{\"code\":0,\"tenant_access_token\":\"t1\",\"expire\":1}", ""))) {
+    Ok(info) => fsdiff_ck(info.token == "t1" && info.expire_secs == 1L, "parse real expire=1s")
+    Err(e) => panic("expected Ok expire=1, got: " + e.message)
+  }
+  fsdiff_ck(host_connects::feishu_is_expired_error("Feishu messages failed (code 99991663): token expired"), "99991663 recognized as expired")
+  // P1-4: fatal auth errors vs transient/expired errors.
+  fsdiff_ck(host_connects::feishu_token_is_fatal(host_connects::FeishuTokenErr::{ status: 401, code: 0L, message: "unauth" }), "HTTP 401 fatal")
+  fsdiff_ck(host_connects::feishu_token_is_fatal(host_connects::FeishuTokenErr::{ status: 403, code: 0L, message: "forbidden" }), "HTTP 403 fatal")
+  fsdiff_ck(host_connects::feishu_token_is_fatal(host_connects::FeishuTokenErr::{ status: 200, code: 10003L, message: "bad" }), "code 10003 fatal")
+  fsdiff_ck(host_connects::feishu_token_is_fatal(host_connects::FeishuTokenErr::{ status: 200, code: 10014L, message: "bad secret" }), "code 10014 fatal")
+  fsdiff_ck(!host_connects::feishu_token_is_fatal(host_connects::FeishuTokenErr::{ status: 200, code: 99991663L, message: "expired" }), "99991663 not fatal")
+  fsdiff_ck(!host_connects::feishu_token_is_fatal(host_connects::FeishuTokenErr::{ status: 200, code: 99991400L, message: "rl" }), "99991400 not fatal")
+  fsdiff_ck(!host_connects::feishu_token_is_fatal(host_connects::FeishuTokenErr::{ status: 500, code: 0L, message: "err" }), "HTTP 500 not fatal")
+  let c401 = BuiltinFsTokenCache::new()
+  builtin_fs_tok_from_auth_body(c401, 401, "{\"code\":0,\"msg\":\"unauthorized\"}", 1000L)
+  fsdiff_ck(c401.is_auth_stopped() && !c401.try_begin_refresh(2000L), "HTTP 401 stops refresh immediately")
+  let c10014 = BuiltinFsTokenCache::new()
+  builtin_fs_tok_from_auth_body(c10014, 200, "{\"code\":10014,\"msg\":\"app secret invalid\"}", 1000L)
+  fsdiff_ck(c10014.is_auth_stopped() && !c10014.try_begin_refresh(2000L), "code 10014 stops refresh immediately")
+  // P1-6A: loopback WS URL rewrite records exact host+port and clears on trusted wss.
+  let ws_ov : Mutex[Option[(String, Int)]] = Mutex::new(None)
+  let rw_ws = builtin_fs_rewrite_loopback_ws_resp("{\"code\":0,\"data\":{\"URL\":\"ws://127.0.0.1:41234/ws?service_id=7\"}}", ws_ov)
+  fsdiff_ck(rw_ws.contains("wss://open.feishu.cn/ws?service_id=7"), "loopback ws rewritten to wss with query: " + rw_ws)
+  fsdiff_ck(ws_ov.with_lock(fn(o) { match o { Some((h, p)) => h == "127.0.0.1" && p == 41234; None => false } }), "ws_override captured 127.0.0.1:41234")
+  let _ = builtin_fs_rewrite_loopback_ws_resp("{\"code\":0,\"data\":{\"URL\":\"wss://open.feishu.cn/ws?service_id=7\"}}", ws_ov)
+  fsdiff_ck(ws_ov.with_lock(fn(o) { o.is_none() }), "trusted wss clears ws_override")
+  // P1-4: cold-cache unseen group with thread_id returns None (pending token, never guesses flat/topic).
+  let d_route = fsdiff_tmpdir("cold-route")
+  fsdiff_ck(builtin_fs_cold_topic_classify(d_route, "fs-r", "oc_unknown", "omt_reply", "om_first", false, "", false).is_none(), "P1-4 cold unseen group stays pending")
+  // R4 P1-3: flat-group `threads=true` self-mapping (`om_root -> om_root`) must NOT prove topic group.
+  let _ = host_connects::feishu_inbound_thread_ts(d_route, "fs-r", "oc_flat_th", "om_root", "", "", false, false, true, false, true, false)
+  fsdiff_ck(host_connects::feishu_threads_topic_root(d_route, "fs-r", "om_root") == Some("om_root"), "R4 P1-3 flat thread wrote self-mapping")
+  fsdiff_ck(builtin_fs_cold_topic_classify(d_route, "fs-r", "oc_flat_th", "omt_reply", "om_root", false, "", false).is_none(), "R4 P1-3 self-mapping stays pending (not topic=true)")
+  // Once real non-self topic mapping is persisted (`omt_reply -> om_first`), cold cache resolves to topic=true.
+  let _ = host_connects::feishu_inbound_thread_ts(d_route, "fs-r", "oc_topic", "om_first", "omt_reply", "om_first", false, true, false, false, true, false)
+  fsdiff_ck(builtin_fs_cold_topic_classify(d_route, "fs-r", "oc_topic", "omt_reply", "om_first", false, "", false) == Some(true), "P1-4 persisted topic root resolves cold cache to topic=true")
+  let t2 = host_connects::feishu_inbound_thread_ts(d_route, "fs-r", "oc_topic", "om_second", "omt_reply", "om_first", false, true, false, false, true, false)
+  fsdiff_ck(t2 == "omt_reply", "P1-4 second message routes to omt_reply: " + t2)
+  // P1-5 + R4/R5 P2-3: real `feishu_check_json_response` preserves HTTP 401 across code 0, code 99991, and missing code.
+  match host_connects::feishu_check_json_response(401, "{\"code\":0,\"msg\":\"expired\"}", "Feishu messages") {
+    Err(e) => fsdiff_ck(e.contains("HTTP 401") && host_connects::feishu_is_expired_error(e), "R5 P2-3 401+code:0 rejected and expired: " + e)
+    Ok(_) => panic("R5 P2-3 401+code:0 must fail")
+  }
+  match host_connects::feishu_check_json_response(401, "{\"code\":99991,\"msg\":\"expired\"}", "Feishu messages") {
+    Err(e) => fsdiff_ck(e.contains("HTTP 401") && host_connects::feishu_is_expired_error(e), "R5 P2-3 401+code:99991 rejected and expired: " + e)
+    Ok(_) => panic("R5 P2-3 401+code:99991 must fail")
+  }
+  match host_connects::feishu_check_json_response(401, "{}", "Feishu messages") {
+    Err(e) => fsdiff_ck(e.contains("HTTP 401") && host_connects::feishu_is_expired_error(e), "R5 P2-3 401+missing code rejected and expired: " + e)
+    Ok(_) => panic("R5 P2-3 401+missing code must fail")
+  }
+  match host_connects::feishu_check_json_response(403, "{\"code\":99991,\"msg\":\"permission\"}", "Feishu messages") {
+    Err(e) => fsdiff_ck(!host_connects::feishu_is_expired_error(e), "R5 P2-3 403+code:99991 not expired: " + e)
+    Ok(_) => panic("R5 P2-3 403+code:99991 must fail")
+  }
+  // R4 P1-4: resource download retries once on HTTP 401 and on business code 99991663, bounded to 2 attempts.
+  let t_calls1 = AtomicInt::new(0)
+  let g_calls1 = AtomicInt::new(0)
+  match host_connects::feishu_download_resource_with(
+    fn() { let _ = t_calls1.fetch_add(1); Ok("tok-" + t_calls1.load().to_string()) },
+    fn(_tok, _ms) {
+      let n = g_calls1.fetch_add(1)
+      if n == 0 { Ok((401, "{\"code\":99991,\"msg\":\"expired\"}", "Content-Type: application/json\r\n")) }
+      else { Ok((200, "FILE_BYTES_401", "Content-Type: application/octet-stream\r\n")) }
+    },
+  ) {
+    Ok(b) => fsdiff_ck(b == "FILE_BYTES_401" && t_calls1.load() == 2 && g_calls1.load() == 2, "R4 P1-4 401 refreshed once and downloaded")
+    Err(e) => panic("R4 P1-4 401 expected Ok, got: " + e)
+  }
+  let t_calls2 = AtomicInt::new(0)
+  let g_calls2 = AtomicInt::new(0)
+  match host_connects::feishu_download_resource_with(
+    fn() { let _ = t_calls2.fetch_add(1); Ok("tok-" + t_calls2.load().to_string()) },
+    fn(_tok, _ms) {
+      let n = g_calls2.fetch_add(1)
+      if n == 0 { Ok((200, "{\"code\":99991663,\"msg\":\"expired\"}", "Content-Type: application/json\r\n")) }
+      else { Ok((200, "FILE_BYTES_EXP", "Content-Type: application/octet-stream\r\n")) }
+    },
+  ) {
+    Ok(b) => fsdiff_ck(b == "FILE_BYTES_EXP" && t_calls2.load() == 2 && g_calls2.load() == 2, "R4 P1-4 99991663 refreshed once and downloaded")
+    Err(e) => panic("R4 P1-4 99991663 expected Ok, got: " + e)
+  }
+  let t_calls3 = AtomicInt::new(0)
+  let g_calls3 = AtomicInt::new(0)
+  match host_connects::feishu_download_resource_with(
+    fn() { let _ = t_calls3.fetch_add(1); Ok("tok") },
+    fn(_tok, _ms) { let _ = g_calls3.fetch_add(1); Ok((401, "", "")) },
+  ) {
+    Err(e) => fsdiff_ck(e.contains("HTTP 401") && t_calls3.load() == 2 && g_calls3.load() == 2, "R4 P1-4 persistent 401 capped at 1 retry: " + e)
+    Ok(_) => panic("R4 P1-4 persistent 401 expected Err")
+  }
+  let t_calls4 = AtomicInt::new(0)
+  let g_calls4 = AtomicInt::new(0)
+  match host_connects::feishu_download_resource_with(
+    fn() { let _ = t_calls4.fetch_add(1); Ok("tok") },
+    fn(_tok, _ms) { let _ = g_calls4.fetch_add(1); Ok((200, "{\"code\":99991,\"msg\":\"denied\"}", "Content-Type: application/json\r\n")) },
+  ) {
+    Err(e) => fsdiff_ck(e.contains("99991") && t_calls4.load() == 1 && g_calls4.load() == 1, "R4 P1-4 non-expiry code not retried: " + e)
+    Ok(_) => panic("R4 P1-4 non-expiry expected Err")
+  }
+  // R5 P1-4: HTTP 400 + 99991663 refreshes token once; HTTP 400 + 99991 does not retry.
+  let t_calls5 = AtomicInt::new(0)
+  let g_calls5 = AtomicInt::new(0)
+  match host_connects::feishu_download_resource_with(
+    fn() { let _ = t_calls5.fetch_add(1); Ok("tok-" + t_calls5.load().to_string()) },
+    fn(_tok, _ms) {
+      let n = g_calls5.fetch_add(1)
+      if n == 0 { Ok((400, "{\"code\":99991663,\"msg\":\"expired\"}", "Content-Type: application/json\r\n")) }
+      else { Ok((200, "FILE_BYTES_400_EXP", "Content-Type: application/octet-stream\r\n")) }
+    },
+  ) {
+    Ok(b) => fsdiff_ck(b == "FILE_BYTES_400_EXP" && t_calls5.load() == 2 && g_calls5.load() == 2, "R5 P1-4 400+99991663 refreshed once and downloaded")
+    Err(e) => panic("R5 P1-4 400+99991663 expected Ok, got: " + e)
+  }
+  let t_calls6 = AtomicInt::new(0)
+  let g_calls6 = AtomicInt::new(0)
+  match host_connects::feishu_download_resource_with(
+    fn() { let _ = t_calls6.fetch_add(1); Ok("tok") },
+    fn(_tok, _ms) { let _ = g_calls6.fetch_add(1); Ok((400, "{\"code\":99991,\"msg\":\"denied\"}", "Content-Type: application/json\r\n")) },
+  ) {
+    Err(e) => fsdiff_ck(e.contains("HTTP 400") && e.contains("99991") && t_calls6.load() == 1 && g_calls6.load() == 1, "R5 P1-4 400+99991 not retried: " + e)
+    Ok(_) => panic("R5 P1-4 400+99991 expected Err")
+  }
+  // P2-2: shared STILLFAIL_FEISHU_API loopback validator.
+  fsdiff_ck(host_connects::feishu_api_override_url("http://127.0.0.1:8080/") == Some("http://127.0.0.1:8080"), "P2-2 loopback ipv4 accepted and trimmed")
+  fsdiff_ck(host_connects::feishu_api_override_url("http://localhost:9000/") == Some("http://localhost:9000"), "P2-2 localhost accepted")
+  fsdiff_ck(host_connects::feishu_api_override_url("http://[::1]:9000/") == Some("http://[::1]:9000"), "P2-2 loopback ipv6 accepted")
+  fsdiff_ck(host_connects::feishu_api_override_url("https://evil.example.com/").is_none(), "P2-2 non-loopback rejected")
+  fsdiff_ck(host_connects::feishu_api_override_url("not-a-url").is_none(), "P2-2 invalid url rejected")
+  // P1-1 catch-up: empty seen skips bot/v3/info HTTP call completely; bot_oid observation works.
+  let seen_empty = host_connects::FeishuSeenTracker::new(d_route, "fs-empty")
+  let reads_empty : Mutex[Map[String, host_connects::FeishuCatchUpAt]] = Mutex::new(Map::new())
+  let cu_stop = host_runtime::CancelToken::new()
+  let cu_ch : Channel[host_connects::ConnectInboundEvent] = Channel::new(2)
+  let cu_ppl = host_connects::PeopleNames::new()
+  let cu_res = host_connects::feishu_catch_up_once(w, d_route, "http://127.0.0.1:1", "tok_dummy", fsdiff_cfg("w1", "fs-empty", "sec"), "", cu_ppl, cu_ch, seen_empty, reads_empty, cu_stop)
+  fsdiff_ck(cu_res.is_ok(), "P1-1 empty catch-up skips bot/v3/info and returns Ok")
+  cu_ch.close()
+  let oid_box : Mutex[String] = Mutex::new("")
+  fsdiff_ck(builtin_fs_observe_bot_info(Some(oid_box), 200, "{\"code\":0,\"bot\":{\"open_id\":\"ou_obs_1\"}}"), "P1-1 observed bot_open_id returns true")
+  fsdiff_ck(oid_box.with_lock(fn(s) { s }) == "ou_obs_1", "P1-1 observed bot_open_id cached")
+  // R5 P2-2: live bot/v3/info failure after catch-up populated bot_oid synthesizes 200 cached identity.
+  match builtin_fs_bot_info_after(77L, Some(oid_box), proto::AsyncResult::Failed(77L, "network", "timeout")) {
+    proto::AsyncResult::HttpResponse(id, 200, _, body) =>
+    fsdiff_ck(id == 77L && body.contains("\"ou_obs_1\""), "R5 P2-2 Failed falls back to cached bot_oid: " + body)
+    _ => panic("R5 P2-2 Failed expected synthesized 200 HttpResponse")
+  }
+  match builtin_fs_bot_info_after(78L, Some(oid_box), proto::AsyncResult::HttpResponse(78L, 500, [], "{\"code\":99991}")) {
+    proto::AsyncResult::HttpResponse(id, 200, _, body) =>
+    fsdiff_ck(id == 78L && body.contains("\"ou_obs_1\""), "R5 P2-2 500 falls back to cached bot_oid: " + body)
+    _ => panic("R5 P2-2 500 expected synthesized 200 HttpResponse")
+  }
+  let empty_oid_box : Mutex[String] = Mutex::new("")
+  match builtin_fs_bot_info_after(79L, Some(empty_oid_box), proto::AsyncResult::Failed(79L, "network", "timeout")) {
+    proto::AsyncResult::Failed(79L, "network", "timeout") => ()
+    _ => panic("R5 P2-2 empty cache must preserve Failed")
+  }
+  // Config-read / missing-world failure returns Err directly (no fallback stage-and-send).
+  let data = fsdiff_tmpdir("cfg-err")
+  let fp = data + "/f.bin"
+  fsdiff_ck(station_sys::write_file_atomic(fp, "hello".to_bytes()), "write f.bin")
+  let p_stop = host_runtime::CancelToken::new()
+  let p_inbox = host_plugins::ConnectInbox::new()
+  let run = BuiltinConnectRun::{
+    connect_id: "fs-cfgerr", gen: 1L, config_hash: "h", media_dir: data,
+    stop: p_stop, ended: Channel::new(1), inbox: Mutex::new(Some(p_inbox)), connected: AtomicInt::new(1),
+  }
+  BUILTIN_FS_REGISTRY.runs.with_lock(fn(m) { m.set("fs-cfgerr", run) })
+  match builtin_fs_post("fs-cfgerr", "oc_1", "", false, "text", None, [fp], data=data, w=None) {
+    Some(Err(e)) => fsdiff_ck(e.contains("missing world"), "missing world returns Err: " + e)
+    _ => panic("expected missing world Err")
+  }
+  match builtin_fs_post("fs-cfgerr", "oc_1", "", false, "text", None, [fp], data=data, w=Some(w)) {
+    Some(Err(e)) => fsdiff_ck(e.contains("missing feishu credentials") || e.contains("config unreadable"), "missing config returns Err: " + e)
+    _ => panic("expected config Err")
+  }
+  BUILTIN_FS_REGISTRY.runs.with_lock(fn(m) { let _ = m.remove("fs-cfgerr") })
+  p_inbox.close()
+
+  // R3 P1-1: invalidate_if during in-flight refresh clears refreshing so stale record_ok/record_err cannot deadlock.
+  let cr = BuiltinFsTokenCache::new()
+  fsdiff_ck(cr.record_ok("tok-old", 1000L, ttl_ms=1000L), "R3 P1-1 seed old token")
+  let old_seq = match cr.try_begin_refresh_seq(1800L) {
+    Some(sq) => sq
+    None => panic("R3 P1-1 expected refresh seq")
+  }
+  fsdiff_ck(cr.is_refreshing(), "R3 P1-1 refreshing is true")
+  fsdiff_ck(cr.invalidate_if("tok-old"), "R3 P1-1 invalidate_if matched tok-old")
+  fsdiff_ck(!cr.is_refreshing(), "R3 P1-1 invalidate_if cleared refreshing")
+  fsdiff_ck(!cr.record_ok("tok-stale", 1850L, ttl_ms=5000L, min_seq=old_seq), "R3 P1-1 stale record_ok rejected")
+  fsdiff_ck(cr.peek(1850L).0 == "", "R3 P1-1 stale token not installed")
+  fsdiff_ck(!cr.is_refreshing(), "R3 P1-1 still not refreshing after stale record_ok")
+  let new_seq = match cr.try_begin_refresh_seq(1850L) {
+    Some(sq) => sq
+    None => panic("R3 P1-1 new refresh must be claimable immediately after invalidate_if")
+  }
+  fsdiff_ck(new_seq > old_seq, "R3 P1-1 new refresh seq advanced")
+  fsdiff_ck(cr.record_err(1860L, min_seq=old_seq) == 0L, "R3 P1-1 stale record_err ignored")
+  fsdiff_ck(cr.is_refreshing() && cr.retry_left_ms(1860L) == 0L, "R3 P1-1 stale record_err did not clear new refresh or add backoff")
+  fsdiff_ck(cr.record_ok("tok-fresh", 1900L, ttl_ms=5000L, min_seq=new_seq), "R3 P1-1 new refresh record_ok accepted")
+  fsdiff_ck(cr.peek(1900L).0 == "tok-fresh", "R3 P1-1 fresh token served")
+  // R4 P1-1 / R5 P1-1 / R6 P2-2: stale fatal 401/403 from old_seq must NOT auth-stop the newer token,
+  // and `builtin_fs_postprocess_http_res` downgrades it to a retryable error before reaching Wasm.
+  fsdiff_ck(!cr.record_fatal_auth("401", min_seq=old_seq), "R5 P1-1 stale record_fatal_auth returns false")
+  fsdiff_ck(!cr.is_auth_stopped() && cr.peek(1900L).0 == "tok-fresh", "R4 P1-1 stale fatal auth ignored")
+  let fs_ch : Channel[host_plugins::AsyncHttpJob] = Channel::new(4)
+  let fs_in = host_plugins::ConnectInbox::new()
+  let fs_stop = host_runtime::CancelToken::new()
+  let fs_dir = fsdiff_tmpdir("fs-sup-drv")
+  let fs_drained : Channel[String] = Channel::new(1)
+  let fs_auth_stopped : Channel[Bool] = Channel::new(1)
+  let ws_ov_sup : Mutex[Option[(String, Int)]] = Mutex::new(None)
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let fs_wasm = match load_builtin_feishu_wasm() { Ok(b) => b; Err(e) => panic("load wasm: " + e) }
+      let fs_m = match builtin_fs_manifest_for(fsdiff_cfg("ws-1", "fs-sup", "sec-123456")) { Ok(m) => m; Err(e) => panic("manifest: " + e) }
+      let fs_net = host_plugins::Net::{
+        via: fn(_u) { "" },
+        resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+        send: fn(_ask, _ms) { Err("unexpected sync send") },
+      }
+      let fs_env = host_plugins::CallEnv::{
+        secret: fn(_p, _k, _h) { Ok(host_plugins::Secret::{ value: "sec-123456", active: fn() { true } }) },
+        net: fs_net,
+        stop: fs_stop,
+        now_ms: 1000L,
+        clock: fn() { 1000L },
+      }
+      let fs_dr = host_plugins::ConnectDriver::new(
+        host_plugins::PluginTools::new(fs_dir, host_plugins::SyncBox::new()),
+        "ws-1",
+        BUILTIN_FS_PLUGIN_ID,
+        fs_m,
+        host_connects::BUILTIN_FS_WASM_SHA256,
+        fs_wasm,
+        host_plugins::Wire::{ open: fn(_m, _u, _sr, _g, _dl) { Ok(1L) }, send: fn(_c, _t, _b) { Ok(()) }, close: fn(_c) { () } },
+        fs_env,
+        fn(_m) { () },
+        config=proto::obj([("appId", proto::js("cli_sup"))]),
+        async_transport=Some(fs_ch),
+      )
+      fs_dr.run(fs_in, fs_stop, fs_drained)
+      let _ = fs_auth_stopped.send(fs_dr.auth_stopped)
+    })
+    let tok_job = match fs_ch.recv_timeout(5000L) { Ok(Some(j)) => j; _ => panic("expected initial feishu token job") }
+    let tok_res = builtin_fs_postprocess_http_res(
+      cr,
+      "/open-apis/auth/v3/tenant_access_token/internal",
+      old_seq,
+      None,
+      ws_ov_sup,
+      proto::AsyncResult::HttpResponse(tok_job.requests[0].id, 401, [], "{\"code\":0,\"msg\":\"unauthorized\"}"),
+      now_ms=1910L,
+    )
+    fsdiff_ck(tok_res is proto::AsyncResult::Failed(_, "network", _), "R6 P2-2 postprocess downgraded superseded 401 to retryable network error")
+    fsdiff_ck(!cr.is_auth_stopped() && cr.peek(1910L).0 == "tok-fresh", "R5 P1-1 superseded 401 did not stop cache")
+    host_plugins::finish_async_http_job(tok_job, [tok_res], [].to_imm())
+    // FIFO barrier: assert (true, "") proves the driver actually processed the preceding AsyncDone.
+    fsdiff_ck(fs_in.async_preflight(0L, "", deadline_ms=clock_monotonic_us() / 1000L + 2000L, stop=Some(fs_stop)) == (true, ""), "R6 P2-2 FIFO barrier acknowledged by live driver")
+    host_runtime::cancel(fs_stop)
+    fs_in.close()
+    let _ = fs_drained.recv_timeout(5000L)
+  })
+  fsdiff_ck(fs_auth_stopped.recv_timeout(5000L) is Ok(Some(false)), "R5 P1-1 superseded 401 delivered as retryable error leaves real feishu driver alive")
+  let cur_seq = cr.current_seq()
+  fsdiff_ck(cr.record_fatal_auth("401", min_seq=cur_seq), "R5 P1-1 current-seq record_fatal_auth returns true")
+  fsdiff_ck(cr.is_auth_stopped() && cr.peek(1920L).0 == "", "R4 P1-1 current-seq fatal auth stops cache")
 }

@@ -1125,6 +1125,8 @@ test "对话目录: a go-to on a wide page as the bell's runs, with the outline 
   for asks in [false, true] {
     let calls : Array[Made] = []
     let t = outline_tester(calls, asks=asks)
+    sffixture::fix_asks_viewer()
+    t.run_for(ui::move_most_ms)
     t.click(.Button, label="跳转到待决策的消息")
     t.run_for(ui::move_most_ms)
     t.run_for(ui::move_most_ms)

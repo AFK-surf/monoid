@@ -10,6 +10,16 @@ import "present"
 import "views"
 import "sql"
 
+/// Who decides what the chat of `v` asks, as the viewer's page names them.
+fn ClientCore::chat_deciders(self : ClientCore, v : core_bus::TypedChatView, viewer_email : String, members : views::Members) -> present::PagePeople {
+  let creator = match v.thread {
+    Some(th) if th.creator is Some(c) => present::typed_to_json(c)
+    _ => base_codec::Json::Null
+  }
+  let led = v.opener is Some(o) && o.led == Some(true)
+  present::PagePeople::{ viewer: views::marks_viewer(viewer_email, self.viewer_sub), slack_users: [], members, bots: [], creator, led }
+}
+
 fn ClientCore::chat_shown_out(
   self : ClientCore,
   v : core_bus::TypedChatView,
@@ -27,14 +37,7 @@ fn ClientCore::chat_shown_out(
   let c = present::PresentClock::{ now, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin }
   let members = self.live_members_index(choose_scope_of(station))
   let me = if host.viewer_email.length() > 0 { Some(host.viewer_email) } else { None }
-  let creator_j = match v.thread {
-    Some(th) => match th.creator {
-      Some(cr) => present::typed_to_json(cr)
-      None => base_codec::Json::Null
-    }
-    None => base_codec::Json::Null
-  }
-  let deciders = present::PagePeople::{ viewer: present::typed_to_json(v.me), slack_users: [], members: members, bots: [], creator: creator_j }
+  let deciders = self.chat_deciders(v, host.viewer_email, members)
   let next_cards : Map[Int, (core_bus::TypedChatMessage, core_bus::TypedMessageCard, core_bus::TypedChatMessage)] = Map::new()
   let messages = v.messages.items
   let mut labelled : Option[Array[core_bus::TypedChatMessage]] = None
@@ -50,8 +53,7 @@ fn ClientCore::chat_shown_out(
           }
         }
         let m = messages[i]
-        let txt = present::label_assignee_text(card_in.assignee, deciders, host.lang)
-        let card = core_bus::TypedMessageCard::{ ..card_in, assignee_text: if txt.length() > 0 { Some(txt) } else { card_in.assignee_text } }
+        let card = present::card_with_decider(card_in, deciders, host.lang)
         let seq = m.seq.to_int()
         match page {
           Some((pg, _, _)) if !next_cards.contains(seq) => {
@@ -132,6 +134,7 @@ struct ChatProjection {
   mut page : Option[(ChatPage, String, Int)]
   raw_jobs : Map[String, Array[base_codec::Json]]
   mut thread_times : (Option[Int64], Option[Int64])
+  older_outcomes : Array[String]
 }
 
 // client/core-ts/src/inline-previews.ts: the page's placed files alone, by the immutable upload path.

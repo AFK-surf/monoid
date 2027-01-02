@@ -1207,6 +1207,59 @@ test "live topic lets go of a command whose turn ended while no stream stood, ne
   }
 }
 
+/// What `topic` of its session says, as a page is sent it.
+fn TrLine::sent(self : TrLine, topic : String) -> base_codec::Json {
+  let t = protocol::Topic::{ name: topic, params: [("station", base_codec::json_str(tr_st())), ("key", base_codec::json_str("k1"))] }
+  match self.core.evaluate_view_topic(0L, t) {
+    Some(protocol::CoreEvent::View(_, v)) =>
+    match base_codec::json_parse(core_bus::view_text(v).1) { Ok(j) => j; Err(_) => base_codec::Json::Null }
+    _ => base_codec::Json::Null
+  }
+}
+
+/// Its card: the step it says, which must be its line's, then the entries of its latest lines, the step's own in brackets.
+fn TrLine::card(self : TrLine) -> String {
+  let card = self.sent("agentCard")
+  let now = present::hw_at(card, "now")
+  // (a card is sent without its empty fields)
+  let line = core_bus::strip_null_fields(base_codec::json_stringify(present::hw_at(present::hw_at(self.sent("live"), "activity"), "now")))
+  tr_must(base_codec::json_stringify(now) == line, "its card's step is its line's: " + base_codec::json_stringify(card) + ", " + line)
+  let said = [present::hw_s(now, "key") + ":"]
+  for l in present::hw_arr(card, "latest") {
+    said.push(if present::hw_is(l, "now", true) { "[" + present::hw_s(l, "key") + "]" } else { present::hw_s(l, "key") })
+  }
+  said.join(" ")
+}
+
+test "transcript: a card says the step of its line, at that call's own entry whatever reads the same beside it" {
+  let l = tr_line()
+  let _ = tr_sub(l.core, 65, "agentCard", "k1")
+  let _ = l.rt.run_ready()
+  l.station.answer("/sessions/k1?turns=0&jobs=now", 200, "{\"session\":{\"key\":\"k1\"},\"turns\":[],\"jobs\":[],\"threads\":[]}")
+  let _ = l.says("\"process\":\"running\",\"lastTurn\":{\"startedAt\":3}")
+  let says = fn(want : String, why : String) -> Unit {
+    let got = l.card()
+    tr_must(got == want, why + ": " + got)
+  }
+  let runs = fn(id : String) -> String { "{\"kind\":\"tool_call\",\"tool\":\"Bash\",\"callId\":\"" + id + "\",\"text\":\"{\\\"command\\\":\\\"make\\\"}\"}" }
+  let over = fn(id : String) -> String { "{\"kind\":\"tool_result\",\"callId\":\"" + id + "\",\"text\":\"ok\"}" }
+  tr_must(l.begins("a") == "a" && l.begins("b") == "b", "two at once")
+  says("b: 0 [now]", "its transcript says neither yet")
+  let _ = l.told("\"timeline\",\"start\":1,\"entries\":[" + runs("a") + "," + runs("b") + "]")
+  says("b: 0 1 [2]", "the last begun, the other before it")
+  tr_must(l.ends("b") == "a", "the first goes on")
+  says("a: 0 2 [1]", "the other over, its end told alone")
+  let _ = l.told("\"timeline\",\"start\":3,\"entries\":[" + over("b") + "," + tr_entry(4) + "," + tr_entry(5) + "]")
+  says("a: 4 5 [1]", "others written since")
+  tr_must(l.ends("a") == "busy", "both over")
+  says("busy: 4 5 [now]", "it is at no call")
+  let _ = l.says("\"process\":\"idle\",\"lastTurn\":{\"startedAt\":3,\"endedAt\":4}")
+  let rest = l.sent("agentCard")
+  tr_must(present::hw_at(rest, "now") is base_codec::Json::Null && present::hw_arr(rest, "latest").length() == 3, "at rest: " + base_codec::json_stringify(rest))
+  for line in present::hw_arr(rest, "latest") { tr_must(!present::hw_is(line, "now", true), "no step at rest") }
+  l.core.stop()
+}
+
 test "live timeline cache skips SQLite and activity rescans on streaming updates, updates incrementally on append/replace, and invalidates on cut/direct SQL/unsubscribe" {
   let rt = effect::Runtime::new()
   let station = TrStation::new()
@@ -1335,11 +1388,11 @@ test "transcript: a session's threads keep their last, read and unread through t
   }
   let t = protocol::Topic::{ name: "session", params: [("station", base_codec::json_str(tr_st())), ("key", base_codec::json_str("k1"))] }
   match core.evaluate_view_topic(0L, t) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => {
-      let said = base_codec::json_stringify(v)
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Session(sv))) => {
+      let said = core_bus::view_text(core_bus::TypedView::Session(sv)).1
       tr_must(said != "null" && said.contains("\"last\":12") && said.contains("\"read\":9") && said.contains("\"unread\":3"), "the topic says its detail whole: " + said)
     }
-    _ => tr_must(false, "a value said")
+    _ => tr_must(false, "a typed session view said")
   }
 }
 
@@ -1358,11 +1411,11 @@ test "transcript: a session's detail a history batch brings keeps its threads, t
   tr_must(sim.threads.get(tr_st() + ":8").is_some(), "its thread kept as the batch brought it")
   let t = protocol::Topic::{ name: "session", params: [("station", base_codec::json_str(tr_st())), ("key", base_codec::json_str("k1"))] }
   match core.evaluate_view_topic(0L, t) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => {
-      let said = base_codec::json_stringify(v)
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Session(sv))) => {
+      let said = core_bus::view_text(core_bus::TypedView::Session(sv)).1
       tr_must(said.contains("\"id\":8") && said.contains("\"last\":20") && said.contains("\"read\":20") && said.contains("\"unread\":0"), "the topic says its thread whole: " + said)
     }
-    _ => tr_must(false, "a value said")
+    _ => tr_must(false, "a typed session view said")
   }
 }
 

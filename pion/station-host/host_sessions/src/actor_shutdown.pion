@@ -30,6 +30,24 @@ fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remo
     if let Some(browser) = connects { browser.archive_browser(key) }
     let _ = owner.device_tunnels.close(key, None)
     remoting.archived(key,db=Some(db))
+    let (ws, archived_by, archived_at) = match db.first(
+      "SELECT ws, archived_by, archived_at FROM sessions WHERE key = ?1 LIMIT 1",
+      [base_codec::json_str(key)],
+    ) {
+      Ok(Some(row)) => {
+        let at_opt : Option[Int64] = match sql_db::row_val(row, "archived_at") {
+          Num(v, _) => Some(v.to_int64())
+          _ => None
+        }
+        (text_column(row, "ws"), text_column(row, "archived_by"), at_opt)
+      }
+      _ => ("", "", None)
+    }
+    if archived_by == "manual" {
+      if let Some(at_ms) = archived_at {
+        stop_archived_left_jobs(remoting, db, key, ws, at_ms)
+      }
+    }
     release_archived_passwords(passwords,key,clock_now_ms(w),db=Some(db))
     // (its plugin asks withdrawn with their cards: host_plugins asks.pion)
     match host_plugins::withdraw_asks(db,owner.data,key,clock_now_ms(w)) { Ok(settled) => plugin_asks_settled(remoting.box,settled); Err(e) => io_eprintln(w,"plugins: " + e) }
@@ -39,13 +57,7 @@ fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remo
     let _ = label_share_withdraw_session(db, remoting.box, key, clock_now_ms(w))
     match devices { Some(d) => d.notify_session_archived(key); None => () }
     match remoting.garden_chat {
-      Some(gc) => {
-        let ws = match db.first("SELECT ws FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(key)]) {
-          Ok(Some(row)) => text_column(row, "ws")
-          _ => ""
-        }
-        gc.mark_session_archived(ws, key)
-      }
+      Some(gc) => gc.mark_session_archived(ws, key)
       None => ()
     }
   }
@@ -109,7 +121,7 @@ fn refuse_stopping(req : Request, data : String = "") -> Unit {
     HandoffLocalRouteCas(_,_,_,_,_,ch) => { let _ = ch.send(Err("station stopping")) }
     CrossStationHandoffDone(outcome) => match outcome.pending_reply { Some(done) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }; None => () }
     NativeChatHandoffPrepared(outcome) => match outcome.pending_reply { Some(done) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }; None => () }
-    HandoffChatActivateDone(_,_,_,_,_,_,_,_,Some(done),_) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }
+    HandoffChatActivateDone(_,_,_,_,_,_,_,_,Some(done),_,_) => { let _ = done.send(reply(503,"{\"error\":\"station stopping\"}")) }
     TarLockAcquired(_, Ok(fh)) => { let _ = fh.unlock() }
     StateWriteDone(_,_,_,_,_,_,_,_,_,_,Some((done, rep))) => { let _ = done.send(rep) }
     GoingOn(_, BroughtHere(_, _, _, _, _, Some(staged))) => { let _ = agy_import_discard(staged) }
@@ -156,11 +168,8 @@ fn drain_stopping_request(w : Option[World], db : sql_db::Db, owner : TurnOwner,
     // (said once in the room's life: handed on with the notices, never lost to a stop)
     LinkSaid(k, Wake(text)) => if owner.link.inside(k) { wake_stopping(owner, k, text, host_shim::wall_ms()) }
     PluginChatSaid(word) => plugin_chat_said_stopping(db, owner, word, host_shim::wall_ms())
-    ModelDowngraded(key, turn, requested, actual) => {
-      let now_ms = match w { Some(ww) => owner.wall_ms(ww); None => host_shim::wall_ms() }
-      let _ = model_downgraded_mid_turn_with(w, db, owner, key, turn, requested, actual, now_ms, draining_handover=true)
-    }
-    ModelRecovered(key, turn, requested, actual) => model_recovered_mid_turn(w, db, owner, key, turn, requested, actual, draining_handover=true)
+    ModelDowngraded(key, turn, requested, actual) => model_downgraded_mid_turn(db, owner, key, turn, requested, actual, w=w, draining_handover=true)
+    ModelRecovered(key, turn, requested, actual) => model_recovered_mid_turn(db, owner, key, turn, requested, actual, w=w, draining_handover=true)
     ReleaseStopped(k) => owner.rooms.end_stopped(k)
     CascadeDeleteDone(op_id, rep) => finish_cascade_delete_done(owner, op_id, rep)
     CascadeCommitShared(req) => if req.claimed.fetch_add(1) == 0 { let _ = req.answer.send(Err("station stopping")) }
@@ -273,7 +282,7 @@ fn forward_group_rpc_loop(
 }
 
 // Wake every parked `ConnectsPause` waiter with `false` as the sessions actor stops.
-fn drain_pausing_stopping(pausing : Map[String, Channel[Bool]]) -> Unit {
+fn drain_pausing_stopping(pausing : Map[String, host_runtime::WaitChan[Bool]]) -> Unit {
   for token in pausing.keys() {
     let _ = pausing[token].send(false)
   }

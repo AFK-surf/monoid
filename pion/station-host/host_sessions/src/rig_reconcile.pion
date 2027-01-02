@@ -1,0 +1,99 @@
+// Budgeted, resumable reconciliation helpers for running remote rig jobs.
+// Uses a stable lexicographically sorted owner cursor (`after_owner`), measures total wall-clock
+// budget before taking snapshots or reading workspace roles, and applies a single-RPC
+// `RigSessionDecision` per owner with explicit `BudgetExhausted` vs `Transient` vs `Decision`.
+import "host_devices"
+import "station_jobs"
+
+let RECONCILE_RIG_PASS_BUDGET_MS : Int64 = 2000L
+let RECONCILE_RIG_ONE_TIMEOUT_MS : Int64 = 1000L
+
+enum ReconcileOutcome {
+  BudgetExhausted
+  Transient
+  Decision(host_devices::RigSessionDecision)
+}
+
+fn rig_job_has_process(j : station_jobs::JobRecord) -> Bool {
+  j.state is Running && !j.queued && j.pgid.is_some()
+}
+
+fn reconcile_rig_jobs_budgeted(
+  jobs : station_jobs::JobManager,
+  check : (String, String, String, Int64) -> ReconcileOutcome,
+  stop : (String) -> Unit,
+  after_owner~ : String = "",
+  budget_ms~ : Int64 = 999999999L,
+  now_ms~ : () -> Int64 = fn() { clock_monotonic_us() / 1000L },
+) -> String {
+  let deadline_ms = now_ms() + budget_ms
+  let list = jobs.active_remote_jobs()
+  let groups : Map[String, Array[station_jobs::JobRecord]] = Map::new()
+  for j in list {
+    if !(j.state is Running || j.state is Queued) { continue }
+    match jobs.get(j.id) { Some(current) if physical_equal(current, j) => (); _ => continue }
+    match parse_remote_job_owner(j.session) {
+      Some(_) => ()
+      None => continue
+    }
+    match groups.get(j.session) {
+      Some(arr) => arr.push(j)
+      None => groups.set(j.session, [j])
+    }
+  }
+  let owners : Array[String] = []
+  for k in groups.keys() { owners.push(k) }
+  let n = owners.length()
+  if n == 0 { return "" }
+  owners.sort()
+  let mut start = 0
+  if after_owner != "" {
+    for i in 0..<n {
+      if owners[i] > after_owner {
+        start = i
+        break
+      }
+    }
+  }
+  let mut next_after = after_owner
+  let mut transient_stop = false
+  for step in 0..<n {
+    if transient_stop || deadline_ms - now_ms() <= 0L { break }
+    let owner = owners[(start + step) % n]
+    let (ws, peer, session) = match parse_remote_job_owner(owner) {
+      Some(t) => t
+      None => continue
+    }
+    let items = match groups.get(owner) { Some(arr) => arr; None => continue }
+    let started : Array[station_jobs::JobRecord] = []
+    let unstarted : Array[station_jobs::JobRecord] = []
+    for j in items {
+      // Re-check liveness because stopping an earlier owner may already have replaced this job.
+      if !(j.state is Running || j.state is Queued) { continue }
+      match jobs.get(j.id) { Some(current) if physical_equal(current, j) => (); _ => continue }
+      if rig_job_has_process(j) { started.push(j) } else { unstarted.push(j) }
+    }
+    if started.length() == 0 && unstarted.length() == 0 { continue }
+    match check(ws, peer, session, deadline_ms) {
+      ReconcileOutcome::BudgetExhausted => break
+      ReconcileOutcome::Transient => {
+        next_after = owner
+        for j in unstarted { stop(j.id) }
+        transient_stop = true
+      }
+      ReconcileOutcome::Decision(host_devices::RigSessionDecision::AllowAll) => {
+        next_after = owner
+      }
+      ReconcileOutcome::Decision(host_devices::RigSessionDecision::AllowRunningOnly) => {
+        next_after = owner
+        for j in unstarted { stop(j.id) }
+      }
+      ReconcileOutcome::Decision(host_devices::RigSessionDecision::DenyAll) => {
+        next_after = owner
+        for j in unstarted { stop(j.id) }
+        for j in started { stop(j.id) }
+      }
+    }
+  }
+  next_after
+}

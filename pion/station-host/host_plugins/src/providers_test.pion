@@ -189,7 +189,7 @@ test "signal provider: its signals are read by a live decision until their time,
   install_tools(d, signal_provider_manifest(), cred_wasm(), fn(_k) { true })
   let tools = PluginTools::new(d, SyncBox::new())
   let found = tools.connect_plugins(WS, locked())
-  ck(found.length() == 1 && found[0].0 == CRED && found[0].2, "run here as a signal provider, no claim made")
+  ck(found.length() == 1 && found[0].id == CRED && found[0].signals_alone && !found[0].requires_explicit, "run here as a signal provider, no claim made")
   let net = FakeNet::new()
   net.serve = fn(r) { if r.starts_with("GET /v1/busy ") { ok_json("{\"busy\":[\"vn-hcm-1\"]}") } else { "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n" } }
   let (m, sha, wasm) = must(tools.connect_module(WS, locked(), CRED), "module")
@@ -286,7 +286,7 @@ test "claimed identities: a plugin claims them only where its manifest asks and 
   let before = tools.connect_plugins(WS, locked())
   install_tools(d, claimed_manifest("claimed"), echo_wasm(), fn(k) { !k.starts_with("secret.inject") })
   let after = tools.connect_plugins(WS, locked())
-  ck(before.length() == 1 && after.length() == 1 && before[0].1 != after[0].1, "the same module granted less runs as another")
+  ck(before.length() == 1 && after.length() == 1 && before[0].run_sha != after[0].run_sha, "the same module granted less runs as another")
   remove_tree(d)
   set_station_alpha_for_test(None)
 }

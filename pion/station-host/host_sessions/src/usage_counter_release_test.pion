@@ -152,3 +152,59 @@ test "usage counter: a sweep after idle saves usage with a fresh reader" (w : Wo
 test "usage counter: close interrupts a long idle wait" (w : World) {
   ucr_serve(w, false)
 }
+
+test "usage_counter: serve opens stillfail.db lazily after first wake" (w : World) {
+  host_shim::set_world(w)
+  // Case 1: existing WAL DB with no -shm must NOT be opened before first wake, then opens and sweeps on wake.
+  let dir = uc_tmp_dir("lazy-open")
+  debug_assert(host_native::acquire_shell(dir), "acquire shell")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.set_journal_wal().is_ok(), "enable WAL")
+  debug_assert(station_store::init_schema(db).is_ok(), "init schema")
+  db.close()
+  debug_assert(station_sys::lstat_raw(dir + "/stillfail.db-shm").is_none(), "setup DB closed cleanly")
+
+  let counter = UsageCounter::new()
+  let stop = host_runtime::CancelToken::new()
+  let waiting : Channel[Bool] = Channel::new(1)
+  let exited : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      counter.serve(w, dir, 1L, stop, on_wait=Some(waiting))
+      let _ = exited.send(true)
+    })
+    debug_assert(waiting.recv_timeout(5000L) == Ok(Some(true)), "serve entered wait loop")
+    debug_assert(!counter.is_dead(), "serve stayed alive without wake")
+    debug_assert(station_sys::lstat_raw(dir + "/stillfail.db-shm").is_none(), "stillfail.db not opened before first wake")
+
+    // First wake triggers lazy open and full sweep cleanly.
+    ucr_flush(counter, "")
+    debug_assert(station_sys::lstat_raw(dir + "/stillfail.db-shm").is_some(), "stillfail.db opened on first wake")
+    host_runtime::cancel(stop)
+    counter.wake.close()
+    debug_assert(exited.recv_timeout(2000L) == Ok(Some(true)), "serve exited cleanly")
+  })
+  debug_assert(station_sys::lstat_raw(dir + "/stillfail.db-shm").is_none(), "serve closed DB and released -shm on exit")
+  host_native::release_shell()
+  uc_rm_rf(dir)
+
+  // Case 2: missing stillfail.db does not kill serve until first wake arrives.
+  let miss_dir = uc_tmp_dir("lazy-miss")
+  let c2 = UsageCounter::new()
+  let stop2 = host_runtime::CancelToken::new()
+  let w2 : Channel[Bool] = Channel::new(1)
+  let ex2 : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      c2.serve(w, miss_dir, 1L, stop2, on_wait=Some(w2))
+      let _ = ex2.send(true)
+    })
+    debug_assert(w2.recv_timeout(5000L) == Ok(Some(true)), "serve entered wait loop with missing DB")
+    debug_assert(!c2.is_dead(), "serve did not fail on missing DB before wake")
+    debug_assert(station_sys::stat_raw(miss_dir + "/stillfail.db").is_none(), "missing DB was not created before wake")
+    host_runtime::cancel(stop2)
+    c2.wake.close()
+    debug_assert(ex2.recv_timeout(2000L) == Ok(Some(true)), "serve exited cleanly on cancel")
+  })
+  uc_rm_rf(miss_dir)
+}

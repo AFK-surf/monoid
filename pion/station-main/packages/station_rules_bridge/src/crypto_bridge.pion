@@ -220,6 +220,27 @@ pub fn shell_verifier(
   }
 }
 
+/// Verify a raw `(alg, key, signature, message)` tuple using the pure-Pion crypto primitives.
+pub fn raw_verify_sig(alg : String, key : Bytes, signature : Bytes, message : Bytes) -> Bool {
+  if alg == "Ed25519" {
+    crypto::ed25519_verify(key, message, signature)
+  } else if alg == "ES256-der" {
+    match crypto::p256_verify_der(key, message, signature) {
+      Ok(_) => true
+      Err(_) => false
+    }
+  } else if alg == "ES256" {
+    match crypto::p256_verify_es256(key, message, signature) {
+      Ok(_) => true
+      Err(_) => false
+    }
+  } else if alg == "ML-DSA-87" {
+    signature.length() == 4627 && verify_mldsa87(key, signature, message)
+  } else {
+    false
+  }
+}
+
 /// Whether `signature` is key `id`'s valid signature over `message`, optionally delegating to `verify_fn`
 /// (e.g. `shell_verifier` for `libcrux`), falling back to pure-Pion `pion-packages/crypto`.
 /// When `der` is true for P-256, `signature` is ASN.1 DER (WebAuthn); otherwise IEEE P1363 (64-byte r||s).

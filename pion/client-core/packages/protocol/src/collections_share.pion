@@ -104,6 +104,101 @@ fn share_by_key(old : Array[base_codec::Json], start : Int, end_old : Int, end_n
   }
 }
 
+fn share_val_hash256(k : base_codec::Json) -> Int {
+  match k {
+    base_codec::Json::Str(s) => {
+      let n = s.length()
+      if n == 0 { return 0 }
+      (n * 31 + s.code_unit_at(0) * 7 + s.code_unit_at(n - 1) * 13 + s.code_unit_at(n >> 1) * 17) & 255
+    }
+    base_codec::Json::Num(v, r) => if !key_num_plain(v, r) { 0 } else if v >= -1000000000.0 && v <= 1000000000.0 { (v.to_int() * 31) & 255 } else { 23 }
+    base_codec::Json::Bool(b) => if b { 17 } else { 19 }
+    _ => 0
+  }
+}
+
+fn share_item_hash256(item : base_codec::Json, fields : Array[String]) -> Int {
+  let mut h = 0
+  for i in 0..<fields.length() {
+    h = (h * 13 + share_val_hash256(share_key_value(item, fields[i]))) & 255
+  }
+  h
+}
+
+/// True when `old` and `items` carry identical, duplicate-free keys across `start..<end_old` (zero heap allocation).
+fn share_keys_in_order(old : Array[base_codec::Json], items : Array[base_codec::Json], start : Int, end_old : Int,
+  end_new : Int, fields : Array[String]) -> Bool {
+  let span = end_old - start
+  let nfields = fields.length()
+  if nfields == 0 || span <= 8 || span > 64 || end_old != end_new { return false }
+  let mut s0 = 0L
+  let mut s1 = 0L
+  let mut s2 = 0L
+  let mut s3 = 0L
+  if nfields == 1 {
+    let f0 = fields[0]
+    for i in start..<end_old {
+      let x = share_key_value(old[i], f0)
+      let y = share_key_value(items[i], f0)
+      if !physical_equal(x, y) && !share_val_eq(x, y) { return false }
+      let h = share_val_hash256(x)
+      let bit = 1L << (h & 63)
+      let hit = if h < 64 {
+        let prev = (s0 & bit) != 0L; s0 = s0 | bit; prev
+      } else if h < 128 {
+        let prev = (s1 & bit) != 0L; s1 = s1 | bit; prev
+      } else if h < 192 {
+        let prev = (s2 & bit) != 0L; s2 = s2 | bit; prev
+      } else {
+        let prev = (s3 & bit) != 0L; s3 = s3 | bit; prev
+      }
+      if hit {
+        for j in start..<i {
+          let z = share_key_value(old[j], f0)
+          if physical_equal(z, x) || share_val_eq(z, x) { return false }
+        }
+      }
+    }
+    return true
+  }
+  for i in start..<end_old {
+    if !share_same_key(old[i], items[i], fields) { return false }
+    let h = share_item_hash256(old[i], fields)
+    let bit = 1L << (h & 63)
+    let hit = if h < 64 {
+      let prev = (s0 & bit) != 0L; s0 = s0 | bit; prev
+    } else if h < 128 {
+      let prev = (s1 & bit) != 0L; s1 = s1 | bit; prev
+    } else if h < 192 {
+      let prev = (s2 & bit) != 0L; s2 = s2 | bit; prev
+    } else {
+      let prev = (s3 & bit) != 0L; s3 = s3 | bit; prev
+    }
+    if hit {
+      for j in start..<i {
+        if share_same_key(old[j], old[i], fields) { return false }
+      }
+    }
+  }
+  true
+}
+
+fn share_val_eq(x : base_codec::Json, y : base_codec::Json) -> Bool {
+  if y is base_codec::Json::Num(n, repr) && !key_num_plain(n, repr) {
+    return key_text(x) == key_text(y)
+  }
+  match x {
+    base_codec::Json::Str(sx) => y is base_codec::Json::Str(sy) && sx == sy
+    base_codec::Json::Bool(bx) => y is base_codec::Json::Bool(by) && bx == by
+    base_codec::Json::Null => y is base_codec::Json::Null
+    base_codec::Json::Num(vx, rx) if key_num_plain(vx, rx) => match y {
+      base_codec::Json::Num(vy, ry) if key_num_plain(vy, ry) => vx == vy
+      _ => key_text(x) == key_text(y)
+    }
+    _ => key_text(x) == key_text(y)
+  }
+}
+
 fn share_arr(prev : base_codec::Json, old : Array[base_codec::Json], src : Array[base_codec::Json],
   items : Array[base_codec::Json], spec : Option[KeyedSpec], work : ShareWork) -> base_codec::Json {
   work.shared += 1
@@ -118,31 +213,44 @@ fn share_arr(prev : base_codec::Json, old : Array[base_codec::Json], src : Array
   work.same += start + items.length() - end_new
   if start == end_old && start == end_new { return prev }
   let item_spec = match spec { Some(s) => s.item; None => None }
-  let by_key = share_by_key(old, start, end_old, end_new, spec, work)
+  let in_order = match spec {
+    Some(s) => share_keys_in_order(old, items, start, end_old, end_new, s.key)
+    None => false
+  }
+  let by_key = if in_order {
+    work.shared += end_old - start
+    None
+  } else {
+    share_by_key(old, start, end_old, end_new, spec, work)
+  }
   // (made only once what is kept differs from `prev`: until then each item kept is `old`'s at its place, and the
   // ones before are copied from it then)
   let mut out : Option[Array[base_codec::Json]] = None
   let mut equal = old.length() == items.length()
-  if !equal { out = Some(share_items_before(old, start)) }
+  if !equal { out = Some(share_items_before(old, start, items.length())) }
   for i in start..<end_new {
     work.shared += 1
     // (where in `old` the item was, -1 where it was not)
-    let j = match by_key {
-      Some(m) => share_key_at(m, items[i], spec)
-      None => match spec {
-        Some(s) if s.key.length() > 0 => {
-          // Map.set keeps the last occurrence of a duplicate key.
-          let mut at = end_old - 1
-          while at >= start && !share_same_key(old[at], items[i], s.key) { at -= 1 }
-          if at < start { -1 } else { at }
+    let j = if in_order {
+      i
+    } else {
+      match by_key {
+        Some(m) => share_key_at(m, items[i], spec)
+        None => match spec {
+          Some(s) if s.key.length() > 0 => {
+            // Map.set keeps the last occurrence of a duplicate key.
+            let mut at = end_old - 1
+            while at >= start && !share_same_key(old[at], items[i], s.key) { at -= 1 }
+            if at < start { -1 } else { at }
+          }
+          _ => if i < old.length() { i } else { -1 }
         }
-        _ => if i < old.length() { i } else { -1 }
       }
     }
     let kept = if j >= 0 { share_node(old[j], src[j], items[i], item_spec, work) } else { items[i] }
     if equal && !physical_equal(old[i], kept) {
       equal = false
-      out = Some(share_items_before(old, i))
+      out = Some(share_items_before(old, i, items.length()))
     }
     match out {
       Some(xs) => xs.push(kept)
@@ -150,7 +258,7 @@ fn share_arr(prev : base_codec::Json, old : Array[base_codec::Json], src : Array
     }
   }
   if equal { return prev }
-  let xs = match out { Some(xs) => xs; None => share_items_before(old, end_new) }
+  let xs = match out { Some(xs) => xs; None => share_items_before(old, end_new, items.length()) }
   for i in end_old..<old.length() { xs.push(old[i]) }
   base_codec::json_arr(xs)
 }
@@ -244,9 +352,9 @@ fn share_obj(prev : base_codec::Json, old : Array[(String, base_codec::Json)], s
   }
 }
 
-/// `old`'s first `n` items, in a new array.
-fn share_items_before(old : Array[base_codec::Json], n : Int) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = Array::with_capacity(n + 8)
+/// `old`'s first `n` items, in a new array sized for `cap` items total.
+fn share_items_before(old : Array[base_codec::Json], n : Int, cap : Int) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = Array::with_capacity(if cap > n { cap } else { n })
   for i in 0..<n { out.push(old[i]) }
   out
 }

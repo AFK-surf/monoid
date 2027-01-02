@@ -18,7 +18,7 @@ fn cmft_target_of(j : base_codec::Json) -> Option[CmftTarget] {
 }
 
 fn cmft_tier_landed(db : sql_db::Db, key : String, target : CmftTarget) -> Bool {
-  match db.first("SELECT runtime,model,effort,profile FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => cmft_row_landed(db, r, target); _ => false }
+  match db.first("SELECT runtime,model,effort,profile FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => cmft_row_landed(db, base_codec::json_null(), r, target); _ => false }
 }
 
 fn mt_pinned(row : Map[String, base_codec::Json]) -> Bool { sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 1.0 }

@@ -695,11 +695,11 @@ test "Arc preload matches uncached output across stations, honors 64-station cap
   c_warm.moved_cache.settle(c_warm.db)
   c_warm.moved_cache.stations = Map::new()
   for i in 0..<63 { c_warm.moved_cache.stations.set("cap/" + i.to_string(), Some(Map::new())) }
-  gp_must(c_warm.moved_snapshots_read([(pa_station(0), "x")], extra_stations=[pa_station(1), pa_station(2)]), "cap 63+1 ok")
+  gp_must(c_warm.moved_snapshots_read_stations([pa_station(0)], extra_stations=[pa_station(1), pa_station(2)]), "cap 63+1 ok")
   gp_must(c_warm.moved_cache.stations.length() == 64 && c_warm.moved_cache.stations.contains("cap/0") && c_warm.moved_cache.stations.contains(pa_station(0)) && !c_warm.moved_cache.stations.contains(pa_station(1)), "cap 63 preserves existing and skips extras")
   c_warm.moved_cache.stations = Map::new()
   for i in 0..<62 { c_warm.moved_cache.stations.set("cap/" + i.to_string(), Some(Map::new())) }
-  gp_must(c_warm.moved_snapshots_read([(pa_station(0), "x")], extra_stations=[pa_station(1), pa_station(2)]), "cap 62+2 ok")
+  gp_must(c_warm.moved_snapshots_read_stations([pa_station(0)], extra_stations=[pa_station(1), pa_station(2)]), "cap 62+2 ok")
   gp_must(c_warm.moved_cache.stations.length() == 64 && c_warm.moved_cache.stations.contains("cap/0") && c_warm.moved_cache.stations.contains(pa_station(1)) && !c_warm.moved_cache.stations.contains(pa_station(2)), "cap 62 takes only 1 extra without eviction")
   c_warm.db.close()
 
@@ -734,7 +734,8 @@ test "Arc preload matches uncached output across stations, honors 64-station cap
   )
   let c_fb = make_core(wrapped)
   c_fb.moved_cache.settle(c_fb.db)
-  gp_must(c_fb.moved_snapshots_read([(pa_station(1), "s1moved")], extra_stations=[pa_station(2)]), "moved widened error falls back to required station")
+  let ok_fb = c_fb.moved_snapshots_read_stations([pa_station(1)], extra_stations=[pa_station(2)])
+  gp_must(ok_fb, "moved widened error falls back to required station")
   gp_must(!fail_moved[0] && c_fb.moved_cache.stations.contains(pa_station(1)) && !c_fb.moved_cache.stations.contains(pa_station(2)), "fallback cached only required moved station")
   let fb_json = render(c_fb)
   gp_must(!fail_chg[0] && chg_retries.length() == 1 && chg_retries[0].contains(pa_station(0)) && !chg_retries[0].contains(pa_station(1)) && !chg_retries[0].contains(pa_station(2)), "retried changing query must contain only station A")

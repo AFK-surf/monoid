@@ -1,0 +1,32 @@
+// Zero-sleep virtual-clock tests for `HandoverAvailability` (`actor_serving_ms` and buffer flush).
+import "base_codec"
+
+test "handover availability: mark_serving is once-only on virtual clock and flushes once" {
+  let avail = HandoverAvailability::new(1_700_000_000_000L, 1000L, handover=false, fresh_schema=true, counts_ready=false)
+  avail.set_flags(true, false, true)
+  let s1 = match avail.mark_serving(2400L) { Some(p) => p; None => panic("expected serving payload") }
+  avail.emit_payload(s1)
+  debug_assert(avail.mark_serving(3000L).is_none(), "second mark_serving ignored")
+  debug_assert(avail.snapshot() == 1400L, "snapshot records actor_serving_ms=1400")
+
+  let emitted = avail.drain_pending()
+  debug_assert(emitted.length() == 1, "emitted actor_serving once")
+  debug_assert(avail.drain_pending().length() == 0, "drained once")
+
+  let j = match base_codec::json_parse(emitted[0]) { Ok(v) => v; Err(_) => panic("valid json") }
+  debug_assert(base_codec::json_get(j, "failed") is Some(Bool(false)), "actor_serving failed=false")
+  let attrs = base_codec::json_get(j, "attributes").unwrap_or(base_codec::json_null())
+  debug_assert(base_codec::json_get(attrs, "stillfail.handover") is Some(Bool(true)), "updated handover=true")
+  debug_assert(base_codec::json_get(attrs, "stillfail.fresh_schema") is Some(Bool(false)), "updated fresh_schema=false")
+  debug_assert(base_codec::json_get(attrs, "stillfail.counts_ready") is Some(Bool(true)), "updated counts_ready=true")
+  debug_assert(base_codec::json_get(attrs, "stillfail.phase") is Some(Str("actor_serving")), "phase=actor_serving")
+  debug_assert(base_codec::json_get(attrs, "stillfail.actor_serving_ms") is Some(Num(n, _)) && n.to_int64() == 1400L, "actor_serving_ms=1400")
+  debug_assert(base_codec::json_get(attrs, "stillfail.total_ms") is Some(Num(n, _)) && n.to_int64() == 1400L, "total_ms=1400")
+}
+
+test "handover availability: unset start_mono_ms skips mark_serving" {
+  let avail = HandoverAvailability::new(1_700_000_000_000L, 0L, handover=true)
+  debug_assert(avail.mark_serving(1500L).is_none(), "unset start_mono_ms returns None")
+  debug_assert(avail.snapshot() == -1L, "snapshot stays -1")
+  debug_assert(avail.drain_pending().length() == 0, "no payload emitted")
+}

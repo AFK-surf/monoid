@@ -1,0 +1,297 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "station_sys"
+
+// What `computer` counts as sent (computer_pixels_run_pipe): an event refused before it is written did nothing and the
+// action may be asked again; one whose write began may have done part of itself, so the screen is marked uncertain
+// even when that was the first event; a touch screen's pointer moving with no finger down writes nothing and counts for
+// nothing. And an agent's held touch is lifted through a simulator view that never saw its press.
+
+fn cr_picture() -> Result[host_connects::DesktopPicture, String] {
+  Ok(host_connects::DesktopPicture::{ width: 640, height: 360, jpeg: Bytes::new(4) })
+}
+
+fn cr_no_shot(pairs : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  pairs.push(("screenshot", base_codec::json_bool(false)))
+  base_codec::json_obj(pairs)
+}
+
+fn cr_uncertain(cv : ComputerViews, session : String, screen : String) -> Bool {
+  match cv.get_observation(session, screen) { Some(o) => o.uncertain; None => false }
+}
+
+/// All a nonblocking socket's peer has written so far.
+fn cr_drain(w : World, fd : Int) -> String {
+  let mut out = ""
+  while true {
+    let got = tcp_read(w, fd, 65536)
+    if got == "" { break }
+    out = out + got
+  }
+  out
+}
+
+/// A pipe whose transport `mode` says what happens to each event: 0 written, 1 its write begun and failed, 2 refused
+/// before it is written (a person driving). A pointer moving with no button down writes nothing whatever the mode, as
+/// on a touch screen.
+fn cr_pipe(mode : AtomicInt, entered : AtomicInt, written : AtomicInt) -> ComputerPipe {
+  ComputerPipe::{
+    picture: cr_picture,
+    input: fn(_m : base_codec::Json, _l : base_codec::Json, p : base_codec::Json, _ht : String, _rt : String, _rel : Option[(base_codec::Json, base_codec::Json, base_codec::Json)]) -> Result[Unit, String] {
+      let raw = base_codec::json_stringify(p)
+      if raw.contains("\"kind\":\"move\"") && raw.contains("\"buttons\":0") { return Ok(()) }
+      match mode.load() {
+        0 => {
+          let _ = entered.fetch_add(1)
+          let _ = written.fetch_add(1)
+          Ok(())
+        }
+        1 => {
+          let _ = entered.fetch_add(1)
+          Err("socket closed")
+        }
+        _ => Err("Pat is driving this screen")
+      }
+    },
+    release_holds: fn() -> Result[Unit, String] { Ok(()) },
+    entered: fn() -> Int { entered.load() },
+  }
+}
+
+test "computer input: a first event whose write fails marks the screen uncertain; one refused before it is sent does not, nor a touch screen's move" (w : World) {
+  let stop = host_runtime::CancelToken::new()
+  let views = host_connects::ScreenViews::new()
+  let cv = ComputerViews::new(Some(views))
+  let screen = "simulator:CR-FAKE"
+  let mode = AtomicInt::new(1)
+  let entered = AtomicInt::new(0)
+  let written = AtomicInt::new(0)
+  let pipe = cr_pipe(mode, entered, written)
+  let title = fn() -> String { "" }
+  let type_hi = cr_no_shot([("text", base_codec::json_str("hi"))])
+  let click = cr_no_shot([("x", base_codec::json_num(10.0)), ("y", base_codec::json_num(10.0))])
+
+  // The first write fails part way: nothing is known to have got through, but it may have.
+  match computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "type", type_hi, pipe, title, title) {
+    Err(e) => debug_assert(e.contains("interrupted while sending its first event (socket closed)") && e.contains("take a screenshot"), "first write cut short: " + e)
+    Ok(_) => debug_assert(false, "a failed write is an error")
+  }
+  debug_assert(cv_uncertain_then_blind_retry_refused(w, stop, views, cv, screen, pipe, click), "blind retry refused")
+  debug_assert(written.load() == 0, "the retry wrote nothing")
+
+  // A screenshot clears it; a person taking over before the click's press is refused before anything is written.
+  debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "screenshot", base_codec::json_obj([]), pipe, title, title).is_ok(), "screenshot")
+  mode.store(2)
+  entered.store(0)
+  match computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "click", click, pipe, title, title) {
+    Err(e) => debug_assert(e == "Pat is driving this screen", "refused as it was, no interruption said: " + e)
+    Ok(_) => debug_assert(false, "a refused click is an error")
+  }
+  debug_assert(entered.load() == 0, "the move before the press wrote nothing and counted nothing")
+  debug_assert(!cr_uncertain(cv, "s1", screen), "nothing reached the screen: not uncertain")
+  mode.store(0)
+  debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "click", click, pipe, title, title).is_ok(), "asked again as it was, it runs")
+  debug_assert(written.load() == 2, "press and lift written, the move nothing: " + written.load().to_string())
+}
+
+fn cv_uncertain_then_blind_retry_refused(w : World, stop : host_runtime::CancelToken, views : host_connects::ScreenViews, cv : ComputerViews, screen : String, pipe : ComputerPipe, click : base_codec::Json) -> Bool {
+  if !cr_uncertain(cv, "s1", screen) { return false }
+  match computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "click", click, pipe, fn() -> String { "" }, fn() -> String { "" }) {
+    Err(e) => e.contains("interrupted mid-action")
+    Ok(_) => false
+  }
+}
+
+test "computer on a simulator view: a move writes nothing, a held touch from an earlier view is lifted, a cut first write is uncertain, a person's take-over before the press is not" (w : World) {
+  let (srv, peer) = match host_runtime::socketpair(nonblock=true) { Ok(pair) => pair; Err(e) => panic(e) }
+  let fstop = host_runtime::CancelToken::new()
+  let stop = host_runtime::CancelToken::new()
+  let views = host_connects::ScreenViews::new()
+  let cv = ComputerViews::new(Some(views))
+  let screen = "simulator:CR-REAL"
+  let opts = host_connects::desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("jpeg")]))]))
+  let title = fn() -> String { "" }
+  let up = "{\"x\":0.25,\"y\":0.5,\"t\":\"pointer\",\"kind\":\"up\",\"button\":0,\"buttons\":0,\"clickCount\":1}"
+  let click = cr_no_shot([("x", base_codec::json_num(10.0)), ("y", base_codec::json_num(10.0))])
+  let res = host_connects::with_helper_socket_frames(w, fstop, srv, opts, "jpeg", true, fn(df : host_connects::DesktopFrames) -> Result[Unit, String] {
+    let av = views.join(screen, host_connects::ScreenReader::{ name: "agent: s1", device: "agent:s1", client: "", app: "", self_id: "" }, true, false, 1L, agent=true)
+    let gen = views.admit_agent_input(screen, view_id=av.id).unwrap_or(-1)
+    let base = computer_pipe_desktop(w, df, Some(views), screen, start_gen=gen, start_view_id=av.id)
+    let pipe = ComputerPipe::{ ..base, picture: cr_picture }
+
+    // A click: its move writes nothing on a touch screen, its press and lift reach the simulator.
+    debug_assert(computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "click", click, pipe, title, title).is_ok(), "click")
+    debug_assert((pipe.entered)() == 2, "press and lift reached it, the move not: " + (pipe.entered)().to_string())
+    let wire = cr_drain(w, peer)
+    debug_assert(wire.contains("\"begin\"") && wire.contains("\"end\""), "a touch began and ended: " + wire)
+
+    // A press an earlier computer call left held (its view gone) is lifted by this view, which never saw it.
+    debug_assert(
+      views.agent_input(w, screen, "mouse:0", "", fn() -> Result[Unit, String] { Ok(()) }, Some(("null", "null", up)), fn(_m : String, _l : String, _p : String) -> Result[Unit, String] { Ok(()) }, expected_gen=gen, expected_view_id=av.id).is_ok(),
+      "an earlier press held",
+    )
+    debug_assert(views.has_held_inputs(screen), "hold seeded")
+    debug_assert((pipe.release_holds)().is_ok(), "released")
+    debug_assert(!views.has_held_inputs(screen), "let go once written")
+    debug_assert(cr_drain(w, peer).contains("\"end\""), "the lift is on the wire, not dropped as a stray up")
+
+    // A person takes the screen just before the press: refused before it is written, the move counted for nothing.
+    let pat_in = AtomicInt::new(0)
+    let taking = ComputerPipe::{
+      ..pipe,
+      input: fn(m : base_codec::Json, l : base_codec::Json, p : base_codec::Json, ht : String, rt : String, rel : Option[(base_codec::Json, base_codec::Json, base_codec::Json)]) -> Result[Unit, String] {
+        if base_codec::json_stringify(p).contains("\"kind\":\"down\"") && pat_in.fetch_add(1) == 0 {
+          let _ = views.join(screen, host_connects::ScreenReader::{ name: "Pat", device: "d-pat", client: "web", app: "still.fail", self_id: "" }, true, true, 2L)
+        }
+        (pipe.input)(m, l, p, ht, rt, rel)
+      },
+    }
+    let before = (pipe.entered)()
+    match computer_pixels_run_pipe(w, stop, Some(views), cv, "s1", screen, "click", click, taking, title, title) {
+      Err(e) => debug_assert(!e.contains("interrupted"), "refused, not interrupted: " + e)
+      Ok(_) => debug_assert(false, "a click under a person's control is refused")
+    }
+    debug_assert((pipe.entered)() == before, "nothing reached the simulator")
+    debug_assert(!cr_uncertain(cv, "s1", screen), "not uncertain: it may be asked again")
+    debug_assert(!cr_drain(w, peer).contains("\"begin\""), "no touch began")
+
+    // The wire fails on the first key's write: uncertain, said as the first event cut short.
+    host_runtime::cancel(fstop)
+    let direct = ComputerPipe::{ ..computer_pipe_desktop(w, df, None, screen), picture: cr_picture }
+    match computer_pixels_run_pipe(w, stop, None, cv, "s2", screen, "type", cr_no_shot([("text", base_codec::json_str("hi"))]), direct, title, title) {
+      Err(e) => debug_assert(e.contains("interrupted while sending its first event (station stopping)"), "cut first write: " + e)
+      Ok(_) => debug_assert(false, "a write that failed is an error")
+    }
+    debug_assert(cr_uncertain(cv, "s2", screen), "uncertain after a first write that failed")
+    Ok(())
+  })
+  debug_assert(res.is_ok(), "frames ran")
+  tcp_close(w, peer)
+}
+
+test "computer names an Android screen as one it cannot drive yet, not as no screen" {
+  match computer_screen_refusal("android:emulator-5554") {
+    Some(e) => debug_assert(e.starts_with("android:emulator-5554 is an Android screen") && e.contains("nothing was sent") && !e.contains("no screen"), "honest: " + e)
+    None => debug_assert(false, "computer cannot drive an Android screen")
+  }
+  match computer_screen_refusal("tv:1") {
+    Some(e) => debug_assert(e.starts_with("no screen tv:1 on this station"), "unknown: " + e)
+    None => debug_assert(false, "no such screen")
+  }
+  debug_assert(computer_screen_refusal("").unwrap_or("").starts_with("screen is required"), "none given")
+  debug_assert(computer_screen_refusal("android:") is Some(_) && !computer_screen_refusal("android:").unwrap_or("").contains("Android screen"), "a bare prefix is no Android screen")
+  debug_assert(computer_screen_refusal("desktop").is_none() && computer_screen_refusal("simulator:6F1C2D3E-1111-2222-3333-444455556666").is_none() && computer_screen_refusal("browser:0123456789ABCDEF0123456789ABCDEF").is_none(), "screens it drives pass")
+}
+
+/// What a simulator wire carried: how many key and paste ops, whether the first op was a paste, and the wire itself.
+fn cr_ops(wire : String) -> (Int, Int, Bool) {
+  let keys = wire.split("\"op\":\"key\"").length() - 1
+  let pastes = wire.split("\"op\":\"paste\"").length() - 1
+  let first = wire.split("\"op\":\"")
+  (keys, pastes, first.length() > 1 && first[1].starts_with("paste"))
+}
+
+test "computer type on a simulator: text any of which has no US key is pasted whole, no key or Enter ahead of it, in pieces that fit a packet" (w : World) {
+  let (srv, peer) = match host_runtime::socketpair(nonblock=true) { Ok(pair) => pair; Err(e) => panic(e) }
+  let opts = host_connects::desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("jpeg")]))]))
+  let mut a1005 = ""
+  for _ in 0..<1005 { a1005 = a1005 + "a" }
+  let mut b9000 = ""
+  for _ in 0..<9000 { b9000 = b9000 + "b" }
+  let texts = ["OK\r\n中", a1005 + "中", b9000 + "中", "Hi\nyo"]
+  // The wire is read as it is written, on a thread of its own until the frames close it (a socket pair's buffer can
+  // be a few KiB, as on macOS: a writer nobody reads would wait); each text's ops end at a pasted marker of its own.
+  let _ = tcp_set_nonblock(w, peer, false)
+  let wire : Channel[String] = Channel::new(1)
+  let mut res : Result[Unit, String] = Ok(())
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let sb = StringBuilder::new()
+      while true {
+        let got = tcp_read(w, peer, 65536)
+        if got == "" { break }
+        sb.write_string(got)
+      }
+      let _ = wire.send(sb.to_string())
+    })
+    res = host_connects::with_helper_socket_frames(w, host_runtime::CancelToken::new(), srv, opts, "jpeg", true, fn(df : host_connects::DesktopFrames) -> Result[Unit, String] {
+      let pipe = computer_pipe_desktop(w, df, None, "simulator:CR-TYPE")
+      for i in 0..<texts.length() {
+        desktop_type(pipe, base_codec::json_obj([("text", base_codec::json_str(texts[i]))]), simulator=true)?
+        desktop_text(pipe, "#CR-END-" + i.to_string() + "#", paste=true)?
+      }
+      Ok(())
+    })
+  })
+  debug_assert(res.is_ok(), "typed: " + match res { Err(e) => e; Ok(_) => "" })
+  let all = wire.recv().unwrap_or("")
+  let each : Array[String] = []
+  let mut rest = all
+  for i in 0..<texts.length() {
+    let parts = rest.split("\"op\":\"paste\",\"text\":\"#CR-END-" + i.to_string() + "#")
+    debug_assert(parts.length() == 2, "text " + i.to_string() + "'s ops end at its marker")
+    each.push(parts[0])
+    rest = if parts.length() == 2 { parts[1] } else { "" }
+  }
+  let (k1, p1, first1) = cr_ops(each[0])
+  debug_assert(k1 == 0 && p1 == 1 && first1, "OK + line + 中: one paste first, no key nor Enter")
+  debug_assert(each[0].contains("OK\\n"), "its line break pasted in it, CRLF as one")
+  let (k2, p2, first2) = cr_ops(each[1])
+  debug_assert(k2 == 0 && p2 == 1 && first2, "1005 a's then 中: one paste, no key for the a's")
+  let (k3, p3, first3) = cr_ops(each[2])
+  debug_assert(k3 == 0 && p3 == 2 && first3, "9000 b's then 中: two pieces, both pasted, the all-ASCII first one too: " + p3.to_string())
+  // All of it with keys: keys alone, Enter (40) for its line break.
+  let (k4, p4, _) = cr_ops(each[3])
+  debug_assert(p4 == 0 && k4 == 12, "H with shift round it (4), i, Enter, y, o (2 each) as keys: " + k4.to_string())
+  tcp_close(w, peer)
+}
+
+test "computer tree on other screens: an Android screen said as one, a simulator's or a browser's as having no trees, none as no screen" (w : World) {
+  station_sys::set_world(w)
+  let (db, dir, _) = ask_file_store("computer-tree-screens")
+  let (remoting, owner, _, _) = ask_remoting(w, dir, db, base_codec::json_obj([]))
+  let pool = WaitPool::new(1, 16)
+  let target = "0123456789ABCDEF0123456789ABCDEF"
+  let tree = fn(screen : String) -> String {
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    let args = base_codec::json_obj([("action", base_codec::json_str("tree")), ("screen", base_codec::json_str(screen))])
+    match remoting.computer_tree(pool, owner, None, "s1", base_codec::json_num(1.0), args, host_http::Pending::waiting(ch)) {
+      Some(Some(doc)) => base_codec::json_stringify(doc)
+      _ => "(not answered at once)"
+    }
+  }
+  let android = tree("android:emulator-5554")
+  debug_assert(android.contains("android:emulator-5554 is an Android screen") && !android.contains("no screen"), "Android: " + android)
+  let sim = tree("simulator:6F1C2D3E-1111-2222-3333-444455556666")
+  debug_assert(sim.contains("The screen simulator:6F1C2D3E-1111-2222-3333-444455556666 has no accessibility trees"), "simulator: " + sim)
+  let browser = tree("browser%3A" + target)
+  debug_assert(browser.contains("The screen browser:" + target + " has no accessibility trees"), "browser, its colon decoded: " + browser)
+  debug_assert(tree("tv:1").contains("no screen tv:1 on this station"), "an unknown screen")
+  debug_assert(tree("browser%3Aacct-1-" + target).contains("no screen browser%3Aacct-1-"), "an account's sign-in page is no screen for agents")
+  debug_assert(tree("").contains("screen is required"), "none given")
+}
+
+test "computer screen ids: a browser's colon however written is one id, one lock and the browser's way; an account's sign-in stays refused" (w : World) {
+  let target = "0123456789ABCDEF0123456789ABCDEF"
+  let canon = "browser:" + target
+  debug_assert(canonical_computer_screen_id("browser%3A" + target) == canon && canonical_computer_screen_id("browser%3a" + target) == canon && canonical_computer_screen_id(canon) == canon, "one browser id")
+  debug_assert(canonical_computer_screen_id("simulator%3A6F1C2D3E-1111-2222-3333-444455556666") == "simulator:6F1C2D3E-1111-2222-3333-444455556666", "one simulator id")
+  debug_assert(canonical_computer_screen_id("android%3Aemulator-5554") == "android:emulator-5554", "one Android id")
+  let acct = "browser%3Aacct-1-" + target
+  debug_assert(canonical_computer_screen_id(acct) == acct && computer_screen_refusal(acct).unwrap_or("").starts_with("no screen"), "an account's sign-in left as given, refused")
+  // One lock for both spellings.
+  let locks = KeyedLocks::new()
+  locks.acquire(canonical_computer_screen_id(canon))
+  debug_assert(locks.try_acquire(canonical_computer_screen_id("browser%3A" + target)) is Some(_), "the encoded spelling waits on the same lock")
+  locks.release(canon)
+  // The job for the encoded spelling takes the browser's way (no browsers here: its answer names the browser screen).
+  let views = host_connects::ScreenViews::new()
+  let cv = ComputerViews::new(Some(views))
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  csl_job(locks, views, cv, "s1", canonical_computer_screen_id("browser%3A" + target), "screenshot", base_codec::json_obj([]), host_runtime::CancelToken::new(), ch).run(w)
+  let body = csl_body(ch, "the browser job")
+  debug_assert(body.contains("no screen browser:" + target + " on this station"), "the browser's way: " + body)
+  debug_assert(views.has_held_inputs(canon) == false && locks.try_acquire(canon) is None, "its lock given back")
+  locks.release(canon)
+}

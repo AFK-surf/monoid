@@ -69,11 +69,16 @@ pub struct ReadIndexBuilder {
   woken : AtomicInt
   started : AtomicInt
   wake : Channel[Bool]
+  sidecar_wake : host_runtime::WaitChan[Bool]
+  search_epoch_repair_failed : AtomicInt
+  jobs_epoch_repair_failed : AtomicInt
   // The search indexes host_upkeep asked for (scope, session list, sidecar, jobs sidecar, history sidecar), taken as the next work is chosen.
   search_asks : host_runtime::BoundedChan[(Bool, Bool, Bool, Bool, Bool)]
   stop : host_runtime::CancelToken
   stop_word : Int64
   parent_stop : host_runtime::CancelToken
+  sidecar_stop : host_runtime::CancelToken
+  sidecar_exited : Channel[Bool]
   start_ready : Option[(AtomicInt, host_runtime::CancelToken)]
 }
 
@@ -233,19 +238,24 @@ pub fn ReadIndexBuilder::new(
     woken: AtomicInt::new(0),
     started: AtomicInt::new(0),
     wake: Channel::new(1),
+    sidecar_wake: host_runtime::WaitChan::new(1),
+    search_epoch_repair_failed: AtomicInt::new(0),
+    jobs_epoch_repair_failed: AtomicInt::new(0),
     search_asks: host_runtime::BoundedChan::new(16),
     stop: host_runtime::CancelToken::new(),
     stop_word: unsafe { sql_db::stop_word_id(sql_db::stop_word()) },
     parent_stop: parent_stop,
+    sidecar_stop: host_runtime::CancelToken::new(),
+    sidecar_exited: Channel::new(1),
     start_ready: start_ready,
   }
 }
 
-fn ReadIndexBuilder::wait_start_ready(self : ReadIndexBuilder) -> Bool {
+fn ReadIndexBuilder::wait_start_ready(self : ReadIndexBuilder, stop_override~ : Option[host_runtime::CancelToken] = None) -> Bool {
   match self.start_ready {
     None => true
     Some((ready, done)) => {
-      let stop_tok = host_runtime::CancelToken::any(self.stop, self.parent_stop)
+      let stop_tok = match stop_override { Some(t) => t; None => host_runtime::CancelToken::any(self.stop, self.parent_stop) }
       if ready.load() == 1 {
         return !host_runtime::cancelled(stop_tok)
       }
@@ -269,12 +279,15 @@ fn ReadIndexBuilder::enqueue_keys(self : ReadIndexBuilder, keys : Array[String])
   if keys.length() == 0 {
     return
   }
+  let mut wm = false; let mut ws = false
   self.pending.with_lock(fn(p) {
     self.bg_keys.with_lock(fn(bg) {
       self.session_up_queue.with_lock(fn(q) {
         self.said_queue.with_lock(fn(sq) {
           self.said_cancelled.with_lock(fn(sc) {
             for k in keys {
+              if is_sidecar_key(k) && host_runtime::cancelled(self.sidecar_stop) { continue }
+              if self.started.load() != 0 && is_sidecar_key(k) { ws = true } else { wm = true }
               if !p.contains(k) {
                 p.set(k, false)
                 if is_rr_prefix_key(k) {
@@ -298,14 +311,14 @@ fn ReadIndexBuilder::enqueue_keys(self : ReadIndexBuilder, keys : Array[String])
       })
     })
   })
-  self.wake_now()
+  if wm { self.wake_now() }; if ws { self.wake_sidecar_now() }
 }
 
 /// Releases the handover gate so pending index preparations may write to SQLite.
 pub fn ReadIndexBuilder::release_handover(self : ReadIndexBuilder) -> Unit {
   self.handover_open.store(1)
   READ_INDEX_BUILDER_SLOT.with_lock(fn(cur) { sync_handover_pending_locked(cur) })
-  self.wake_now()
+  self.wake_now(); if self.started.load() != 0 { self.wake_sidecar_now() }
 }
 
 /// Total SQLITE_BUSY retries recorded by this builder.
@@ -347,6 +360,7 @@ pub fn ReadIndexBuilder::start_with_gate(
   b.activate()
   // Intentionally do not lower OS priority: this thread holds `stillfail.db` write locks, so it uses off-lock cooperative yielding to avoid SQLITE_BUSY priority inversion.
   spawn(loose, fn() -> Unit { host_mesh::loose_thread("read_index_builder", fn() -> Unit { b.run(w) }) })
+  spawn(loose, fn() -> Unit { host_mesh::loose_thread("sidecar_index_builder", fn() -> Unit { b.run_sidecar_worker_loop(Some(w)) }) })
   b
 }
 
@@ -360,14 +374,15 @@ pub fn ReadIndexBuilder::try_register_waiter(
     return None
   }
   let ch : Channel[Result[Unit, String]] = Channel::new(1)
-  let (fatal, stopped) = self.pending.with_lock(fn(p) {
+  let (fatal, stopped, sc_stopped) = self.pending.with_lock(fn(p) {
     self.waiters.with_lock(fn(ws_map) {
       self.session_up_queue.with_lock(fn(q) {
         self.said_queue.with_lock(fn(sq) {
           self.said_cancelled.with_lock(fn(sc) {
             let fatal = self.fatal_error.lock()
             let stopped = host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop)
-            if !stopped && fatal.is_none() {
+            let sc_stopped = is_sidecar_key(key) && host_runtime::cancelled(self.sidecar_stop)
+            if !stopped && !sc_stopped && fatal.is_none() {
               if !p.contains(key) {
                 p.set(key, false)
                 if is_rr_prefix_key(key) {
@@ -389,18 +404,19 @@ pub fn ReadIndexBuilder::try_register_waiter(
               ws_map.set(key, list)
             }
             self.fatal_error.unlock()
-            (fatal, stopped)
+            (fatal, stopped, sc_stopped)
           })
         })
       })
     })
   })
   if stopped { return None }
+  if sc_stopped { let _ = ch.send(Err("cancelled")); return Some(ch) }
   if let Some(err_msg) = fatal {
     let _ = ch.send(Err(err_msg))
     return Some(ch)
   }
-  self.wake_now()
+  if self.started.load() != 0 && is_sidecar_key(key) { self.wake_sidecar_now() } else { self.wake_now() }
   Some(ch)
 }
 
@@ -525,6 +541,8 @@ enum ReadIndexWork {
   LegacyEdits
   SearchScope
   SessionListAudit
+  SearchSidecarEpoch
+  JobsSearchSidecarEpoch
   SearchSidecar
   JobsSearchSidecar
   HistorySidecar
@@ -666,6 +684,10 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder, history_in_backoff~ : Bo
                                         ReadIndexWork::SandboxNames
                                       } else if self.fg_writes.load() > 0 {
                                         ReadIndexWork::NoneWork
+                                      } else if p.contains(KEY_SEARCH_SIDECAR_EPOCH) {
+                                        ReadIndexWork::SearchSidecarEpoch
+                                      } else if p.contains(KEY_JOBS_SEARCH_SIDECAR_EPOCH) {
+                                        ReadIndexWork::JobsSearchSidecarEpoch
                                       } else if p.contains(KEY_SCHEDULE_UNBOUND_INDEX) {
                                         ReadIndexWork::ScheduleUnboundIndex
                                       } else if p.contains(KEY_SCHEDULE_SESSION_INDEX) {
@@ -694,16 +716,13 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder, history_in_backoff~ : Bo
                                             ReadIndexWork::SearchScope
                                           } else if p.contains(KEY_SESSION_LIST_AUDIT) {
                                             ReadIndexWork::SessionListAudit
-                                          } else if p.contains(KEY_SEARCH_SIDECAR) {
+                                          } else if self.started.load() == 0 && p.contains(KEY_SEARCH_SIDECAR) {
                                             ReadIndexWork::SearchSidecar
-                                          } else if p.contains(KEY_JOBS_SEARCH_SIDECAR) {
+                                          } else if self.started.load() == 0 && p.contains(KEY_JOBS_SEARCH_SIDECAR) {
                                             ReadIndexWork::JobsSearchSidecar
-                                          } else if p.contains(KEY_HISTORY_SIDECAR) {
+                                          } else if self.started.load() == 0 && p.contains(KEY_HISTORY_SIDECAR) {
                                             ReadIndexWork::HistorySidecar
-                                          } else if !history_in_backoff &&
-                                          !host_runtime::cancelled(self.stop) &&
-                                          !host_runtime::cancelled(self.parent_stop) &&
-                                          (builders_search::history_sidecar_urgent_pending() > 0 || builders_search::has_history_sidecar_urgent_overflow()) {
+                                          } else if self.started.load() == 0 && self.history_urgent_due(history_in_backoff) {
                                             p.set(KEY_HISTORY_SIDECAR, false)
                                             bg.set(KEY_HISTORY_SIDECAR, true)
                                             ReadIndexWork::HistorySidecar
@@ -752,6 +771,9 @@ fn ReadIndexBuilder::finish_work_with(self : ReadIndexBuilder, work : ReadIndexW
         } else {
           let _ = p.remove(k)
           let _ = bg.remove(k)
+          if self.started.load() != 0 && (k == KEY_SEARCH_SIDECAR_EPOCH || k == KEY_JOBS_SEARCH_SIDECAR_EPOCH) {
+            (if k == KEY_SEARCH_SIDECAR_EPOCH { self.search_epoch_repair_failed } else { self.jobs_epoch_repair_failed }).store(if result.is_err() { 1 } else { 0 })
+          }
         }
         for waiter in ws_map.get(k).unwrap_or([]) { ws.push(waiter) }
         let _ = ws_map.remove(k)
@@ -760,7 +782,11 @@ fn ReadIndexBuilder::finish_work_with(self : ReadIndexBuilder, work : ReadIndexW
       })
     })
   })
-  if rerun { self.wake_now() }
+  if rerun {
+    if self.started.load() != 0 && is_sidecar_key(k) { self.wake_sidecar_now() } else { self.wake_now() }
+  } else if self.started.load() != 0 && (k == KEY_SEARCH_SIDECAR_EPOCH || k == KEY_JOBS_SEARCH_SIDECAR_EPOCH) {
+    self.wake_sidecar_now()
+  }
   for waiter in ws {
     let _ = waiter.done.send(result)
   }
@@ -818,14 +844,14 @@ fn ReadIndexBuilder::run_work_with(
     _ => ()
   }
   let is_bg_lane = match work {
-    ScheduleUnboundIndex | ScheduleSessionIndex | ThreadsLiveIndex | OpenedChatsLedWaitingIndex | JobEnds | JobEndedTime | JobWorkloadEnded | TurnWorkloadEnded | WorkspaceActivity | AwakeWaits | LegacySaid | LegacyAgent | LegacyLogin | LegacyEdits | ChatShare | SearchScope | SessionListAudit | SearchSidecar | JobsSearchSidecar | HistorySidecar => true
+    ScheduleUnboundIndex | ScheduleSessionIndex | ThreadsLiveIndex | OpenedChatsLedWaitingIndex | JobEnds | JobEndedTime | JobWorkloadEnded | TurnWorkloadEnded | WorkspaceActivity | AwakeWaits | LegacySaid | LegacyAgent | LegacyLogin | LegacyEdits | ChatShare | SearchScope | SessionListAudit | SearchSidecarEpoch | JobsSearchSidecarEpoch | SearchSidecar | JobsSearchSidecar | HistorySidecar => true
     _ => false
   }
   self.last_work_was_bg.store(if is_bg_lane { 1 } else { 0 })
   if is_bg_lane {
-    self.bg_busy.store(1)
+    let _ = self.bg_busy.fetch_add(1)
     if self.fg_writes.load() > 0 {
-      self.bg_busy.store(0)
+      let _ = self.bg_busy.fetch_add(-1)
       self.last_work_was_bg.store(0)
       return Ok(false)
     }
@@ -921,17 +947,34 @@ fn ReadIndexBuilder::run_work_with(
     LegacyEdits => step_legacy_edits(db)
     SearchScope => self.step_search_scope(db)
     SessionListAudit => self.step_session_list_audit(db)
+    SearchSidecarEpoch => wrap_epoch_install(builders_search::ensure_sidecar_epoch_installed(db))
+    JobsSearchSidecarEpoch => wrap_epoch_install(builders_search::ensure_jobs_sidecar_epoch_installed(db))
     SearchSidecar => match sidecar_state {
       Some(st) => self.step_search_sidecar(db, st, w_opt=w_opt)
-      None => self.step_search_sidecar(db, SearchSidecarWorkerState::new(), w_opt=w_opt)
+      None => {
+        let st = SearchSidecarWorkerState::new()
+        let res = self.step_search_sidecar(db, st, w_opt=w_opt)
+        st.close_db_discard()
+        res
+      }
     }
     JobsSearchSidecar => match jobs_sidecar_state {
       Some(st) => self.step_jobs_search_sidecar(db, st, w_opt=w_opt)
-      None => self.step_jobs_search_sidecar(db, JobsSidecarWorkerState::new(), w_opt=w_opt)
+      None => {
+        let st = JobsSidecarWorkerState::new()
+        let res = self.step_jobs_search_sidecar(db, st, w_opt=w_opt)
+        st.close_db_discard()
+        res
+      }
     }
     HistorySidecar => match history_sidecar_state {
       Some(st) => self.step_history_sidecar(Some(db), st, w_opt=w_opt)
-      None => self.step_history_sidecar(Some(db), HistorySidecarWorkerState::new(), w_opt=w_opt)
+      None => {
+        let st = HistorySidecarWorkerState::new()
+        let res = self.step_history_sidecar(Some(db), st, w_opt=w_opt)
+        st.close_writer_discard()
+        res
+      }
     }
     PageLetters(tid) => builders_stateful::Letters::new(db).step(tid, limit=64)
     ClosedCards(tid) => builders_core::closed_cards_step(db, tid, limit=64)
@@ -946,7 +989,7 @@ fn ReadIndexBuilder::run_work_with(
     NoneWork => Ok(true)
   }
   if is_bg_lane {
-    self.bg_busy.store(0)
+    let _ = self.bg_busy.fetch_add(-1)
   }
   match stepped {
     Ok(true) => {
