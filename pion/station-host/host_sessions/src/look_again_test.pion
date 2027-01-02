@@ -90,7 +90,7 @@ test "look again: one that leaves a chat's message for a write or a read that fa
         }
         "choices" => {
           jno_must_run(db, "DROP INDEX IF EXISTS card_choices_untold", [])
-          jno_must_run(db, "CREATE TEMP VIEW card_choices AS SELECT 1 AS thread,1 AS n,'' AS ts,'' AS viewer,'' AS option,json('{') AS at,'s1' AS session,NULL AS told_at", [])
+          jno_must_run(db, "CREATE TEMP VIEW card_choices AS SELECT 1 AS rowid,1 AS thread,1 AS n,'' AS ts,'' AS viewer,'' AS option,json('{') AS at,'s1' AS session,NULL AS told_at", [])
         }
         "notes" => jno_must_run(db, "UPDATE sessions SET told_notes=0,workspace='' WHERE key='s1'", [])
         "turn" => la_no_turn(db, "s1")
