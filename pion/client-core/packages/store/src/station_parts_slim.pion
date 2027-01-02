@@ -441,9 +441,12 @@ let SLOTS_TRACKED : String = "station_profile_tracked"
 /// `station_profile`) every write to `station_profile` but the writer's own (`slots_written`), so a raw statement, a
 /// trigger or a rollback there makes every one again (fails closed) while the writer's slots keep what they keep.
 fn parts_gen(db : sql::Sql, cold : Bool) -> Int64 {
-  let gen = db.table_generation(parts_table(cold))
+  let tables = if cold { [parts_table(true), "station_profile"] } else { [parts_table(false)] }
+  let g = DbGuard::new(tables, require_trusted=false, allow_read_only=true)
+  if g.settle(db) is DbSettle::Unusable { return -1L }
+  let gen = g.gen_at(0)
   if !cold { return gen }
-  let slots = db.table_generation("station_profile")
+  let slots = g.gen_at(1)
   match db.row_caches.get(SLOTS_TRACKED) {
     Some((tracked, _)) => gen + slots - tracked
     None => {
@@ -455,7 +458,10 @@ fn parts_gen(db : sql::Sql, cold : Bool) -> Int64 {
 
 /// Account the writer's own `station_profile` statements since `before` (what moved it before them still counted).
 fn slots_written(db : sql::Sql, before : Int64) -> Unit {
-  if db.row_caches.get(SLOTS_TRACKED) is Some((tracked, map)) { db.row_caches.set(SLOTS_TRACKED, (tracked + db.table_generation("station_profile") - before, map)) }
+  if before < 0L { return }
+  let g = DbGuard::new(["station_profile"], require_trusted=false, allow_read_only=true)
+  if g.settle(db) is DbSettle::Unusable { return }
+  if db.row_caches.get(SLOTS_TRACKED) is Some((tracked, map)) { db.row_caches.set(SLOTS_TRACKED, (tracked + g.gen_at(0) - before, map)) }
 }
 
 fn chat_gpus_whole_expr(t : String) -> String {

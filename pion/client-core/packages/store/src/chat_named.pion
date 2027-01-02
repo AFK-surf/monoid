@@ -290,6 +290,12 @@ pub fn OpenedMetaPending::clear(self : OpenedMetaPending) -> Unit {
   self.cache_guard.clear()
 }
 
+fn chat_named_table_gen(db : sql::Sql, table : String) -> Int64 {
+  let g = DbGuard::new([table], require_trusted=false, allow_read_only=true)
+  if g.settle(db) is DbSettle::Unusable { return -1L }
+  g.gen_at(0)
+}
+
 /// `chat` of `db` written from `gen_before` to `gen_after` by writes whose rows are all known: those held as of
 /// `gen_before` that none of them could change are carried to `gen_after`, the rest left to be let go of by `flush`.
 /// `station` empty: only columns no target names were written (`unread`, `tone`), so all are carried. Else only that
@@ -309,7 +315,7 @@ pub fn OpenedMetaPending::advance_over_chat_writes(
   named_gen_after : Int64 = -1L,
   rewritten : Array[(String, ChatNamed)] = [],
 ) -> Unit {
-  if gen_before < 0L || gen_after <= gen_before || db.table_generation("chat") != gen_after {
+  if gen_before < 0L || gen_after <= gen_before || chat_named_table_gen(db, "chat") != gen_after {
     return
   }
   self.cache_advance(db, station, touched_keys, gen_before, gen_after, drop_station_all, named_gen_before, named_gen_after, rewritten)
@@ -346,7 +352,10 @@ fn OpenedMetaPending::cache_advance(
   named_gen_after : Int64,
   rewritten : Array[(String, ChatNamed)],
 ) -> Unit {
-  let now = db.table_generation(CHAT_OPENED_NAMED)
+  let now = chat_named_table_gen(db, CHAT_OPENED_NAMED)
+  if now < 0L {
+    return
+  }
   let tracked = named_gen_before >= 0L && named_gen_after >= named_gen_before && now == named_gen_after && self.cache_guard.gen_at(1) == named_gen_before
   let stood = match self.cache_db {
     Some(d) => physical_equal(d, db) && self.cache_guard.same_epoch(db) && self.cache_guard.gen_at(0) == gen_before &&
@@ -410,7 +419,11 @@ fn OpenedMetaPending::flush_limit(self : OpenedMetaPending, db : sql::Sql, limit
     self.dropped += fills.length()
     return sql::SqlResult::Ok(0)
   }
-  let gen = db.table_generation("chat")
+  let gen = chat_named_table_gen(db, "chat")
+  if gen < 0L {
+    self.dropped += fills.length()
+    return sql::SqlResult::Ok(0)
+  }
   let now : Array[OpenedMetaFill] = []
   let found : Array[base_codec::Json] = []
   let none : Array[base_codec::Json] = []
@@ -459,8 +472,8 @@ fn OpenedMetaPending::flush_limit(self : OpenedMetaPending, db : sql::Sql, limit
   match res {
     sql::SqlResult::Ok(n) => {
       self.written += n
-      let named_after = db.table_generation(CHAT_OPENED_NAMED)
-      let exact_named = named_after == named_before + stmts_ran.to_int64()
+      let named_after = chat_named_table_gen(db, CHAT_OPENED_NAMED)
+      let exact_named = named_before >= 0L && named_after == named_before + stmts_ran.to_int64()
       // (only this batch's keys are evicted when a guarded upsert leaves a row untouched or refused; other stations stay warm)
       if stood && exact_named && self.cache_guard.advance(db, [gen, named_before], [gen, named_after]) {
         if n == now.length() {
@@ -899,8 +912,8 @@ fn read_opened_named(
   out : Map[String, ChatNamed],
 ) -> sql::SqlResult[Map[String, ChatNamed]] {
   // (`chat`'s generation as these are read: a fill read before a write of it is never written)
-  let gen = db.table_generation("chat")
-  let fill = !db.is_read_only()
+  let gen = chat_named_table_gen(db, "chat")
+  let fill = gen >= 0L && !db.is_read_only()
   let hit_keys : Map[String, Bool] = Map::new()
   // (those held in memory as `chat_opened_named` keeps them, read as its row would be)
   pending.cache_settle(db)

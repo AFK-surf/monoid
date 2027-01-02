@@ -24,13 +24,23 @@ fn station_doc_val_kept(db : sql::Sql, kind : String, json : String) -> Bool {
   kind.starts_with("memory\n") && json.length() <= STATION_DOC_VAL_MAX_UNITS && row_cache_trusted(db)
 }
 
+fn station_table_gen(db : sql::Sql) -> Int64 {
+  let g = DbGuard::new(["station"], require_trusted=false)
+  if g.settle(db) is DbSettle::Unusable { return -1L }
+  g.gen_at(0)
+}
+
 /// Whether `address`'s `kind` row holds `(confirmed, json)` as written here, nothing having written `station` since.
 fn station_doc_val_same(db : sql::Sql, address : String, kind : String, json : String, confirmed : Option[Int64]) -> Bool {
   if !station_doc_val_kept(db, kind, json) {
     return false
   }
+  let cur_gen = station_table_gen(db)
+  if cur_gen < 0L {
+    return false
+  }
   match db.row_caches.get(STATION_DOC_VAL_CACHE) {
-    Some((gen, map)) if gen == db.table_generation("station") =>
+    Some((gen, map)) if gen == cur_gen =>
     match map.get(station_doc_val_key(address, kind)) {
       Some((c, j)) => c == confirmed && j == json
       None => false
@@ -41,14 +51,14 @@ fn station_doc_val_same(db : sql::Sql, address : String, kind : String, json : S
 
 /// `address`'s `kind` row written as `(confirmed, json)` by the one statement since `before_gen`.
 fn station_doc_val_written(db : sql::Sql, address : String, kind : String, json : String, confirmed : Option[Int64], before_gen : Int64) -> Unit {
-  if db.is_read_only() {
+  let cur_gen = station_table_gen(db)
+  if cur_gen < 0L {
     return
   }
-  let cur_gen = db.table_generation("station")
   let key = station_doc_val_key(address, kind)
   let kept = station_doc_val_kept(db, kind, json)
   match db.row_caches.get(STATION_DOC_VAL_CACHE) {
-    Some((gen, map)) if gen == before_gen => {
+    Some((gen, map)) if before_gen >= 0L && gen == before_gen => {
       if kept { row_cache_bounded_set(map, key, (confirmed, json)) } else { map.remove(key) }
       db.row_caches.set(STATION_DOC_VAL_CACHE, (cur_gen, map))
     }
@@ -64,11 +74,15 @@ fn station_doc_val_written(db : sql::Sql, address : String, kind : String, json 
 /// A write of a station's `overview` row alone since `before_gen` (or one that changed no row): every memory document
 /// held stands as it was.
 pub fn station_doc_val_preserved(db : sql::Sql, before_gen : Int64) -> Unit {
-  if db.is_read_only() {
+  if before_gen < 0L {
+    return
+  }
+  let cur_gen = station_table_gen(db)
+  if cur_gen < 0L {
     return
   }
   match db.row_caches.get(STATION_DOC_VAL_CACHE) {
-    Some((gen, map)) if gen == before_gen => db.row_caches.set(STATION_DOC_VAL_CACHE, (db.table_generation("station"), map))
+    Some((gen, map)) if gen == before_gen => db.row_caches.set(STATION_DOC_VAL_CACHE, (cur_gen, map))
     _ => ()
   }
 }

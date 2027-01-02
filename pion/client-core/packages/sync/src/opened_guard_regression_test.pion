@@ -1,0 +1,124 @@
+// Regression tests for DbGuard migration of cc_chat_opened, cc_chat_opened_pack,
+// and station_events_burst (target write, unrelated write, rollback, closed handle,
+// and same db.id physical handle isolation).
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn ogr_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("opened_guard_regression_test: " + msg) }
+}
+
+fn ogr_same_id_handle(id : Int) -> sql::Sql {
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, _ : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" { return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(id))])) }
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match sql::Sql::open(sh, "ogr-same-id") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open same id: " + e.message)
+  }
+  db.verified_tables.set("station_fit", true)
+  db
+}
+
+test "cc_chat_opened raw_current: unrelated write, target write, rollback, close, colliding db.id" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = opb_core(rt, sh, "acct-ogr-raw")
+  om_run(c.db, "INSERT INTO chat(station,id,archived,ord,json) VALUES ('ws/a','p',0,0,'{}'),('ws/a','s',0,1,'{}')")
+  om_run(c.db, "INSERT INTO chat_opened VALUES ('ws/a','p',0,'[{\"session\":\"child-1\"}]')")
+  let parent = nr_json("{\"id\":\"p\",\"~opened\":[1,0,0]}")
+
+  let r0 = c.chat_opened_raw(CO_ST, parent)
+  ogr_must(r0.length() == 1 && j_str(r0[0], "session") == "child-1", "initial raw read")
+  let chat_g = opened_chat_gen(c.db)
+  ogr_must(chat_g >= 0L && c.opened_kept.raw_current(c.db, chat_g), "raw_current holds after read")
+
+  // Colliding db.id handle with matching gens and rollback count must not match raw_current.
+  let same_id = ogr_same_id_handle(c.db.id)
+  ogr_must(same_id.id == c.db.id && !physical_equal(same_id, c.db), "same db.id distinct handle")
+  ogr_must(!c.opened_kept.raw_current(same_id, chat_g), "colliding db.id rejected by raw_current")
+
+  // Unrelated table write keeps raw_current valid and serves cached slice with 0 SQL.
+  om_run(c.db, "INSERT INTO entry(station,thread,n,json) VALUES ('ws/a',1,1,'{}')")
+  let before_sql = sh.ran.length()
+  let r_hit = c.chat_opened_raw(CO_ST, parent)
+  ogr_must(physical_equal(r0, r_hit) && sh.ran.length() == before_sql, "unrelated write keeps raw cache")
+
+  // Savepoint rollback leaves no stale raw entry.
+  let _ = dns_ok(c.db.exec("SAVEPOINT ogr_sp"))
+  om_run(c.db, "UPDATE chat_opened SET json='[{\"session\":\"temp\"}]' WHERE station='ws/a' AND id='p'")
+  let r_sp = c.chat_opened_raw(CO_ST, parent)
+  ogr_must(r_sp.length() == 1 && j_str(r_sp[0], "session") == "temp", "inside savepoint")
+  let _ = dns_ok(c.db.exec("ROLLBACK TO ogr_sp"))
+  let _ = dns_ok(c.db.exec("RELEASE ogr_sp"))
+  let r_after_rb = c.chat_opened_raw(CO_ST, parent)
+  ogr_must(r_after_rb.length() == 1 && j_str(r_after_rb[0], "session") == "child-1", "rollback restored raw value")
+
+  // Target table write invalidates raw_current and reloads updated value.
+  om_run(c.db, "UPDATE chat_opened SET json='[{\"session\":\"child-2\"}]' WHERE station='ws/a' AND id='p'")
+  ogr_must(!c.opened_kept.raw_current(c.db, opened_chat_gen(c.db)), "chat_opened write invalidates raw_current")
+  let r2 = c.chat_opened_raw(CO_ST, parent)
+  ogr_must(r2.length() == 1 && j_str(r2[0], "session") == "child-2", "reloaded updated raw value")
+
+  // Closed handle fails closed (no -1L == -1L false match).
+  c.db.close()
+  ogr_must(opened_table_gen(c.db) == -1L && opened_chat_gen(c.db) == -1L, "closed helpers return -1L")
+  ogr_must(!c.opened_kept.raw_current(c.db, -1L), "closed handle fails raw_current")
+  same_id.close()
+  sh.dispose()
+}
+
+test "cc_chat_opened_pack and station_events_burst fail closed on unusable handle" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = opb_core(rt, sh, "acct-ogr-pack")
+  let g_chat0 = opened_chat_gen(c.db)
+  let guard_ = store::DbGuard::new(["chat", "moved", "workspace"], require_trusted=false)
+  let _ = guard_.settle(c.db)
+  let entry = OpenedKeptEntry::{
+    from_pack: false, pack_persisted: false, pack_dirty: Map::new(), pack_tail: 0, pack_edges_len: 0, pack_updated_at: -1L,
+    id: 1L, station: CO_ST, parent_key: "k1", raw_prefix: [], split_raw: "",
+    opened_gen: opened_table_gen(c.db), chat_gen: g_chat0, moved_gen: 0L, linked_meta_gen: 0L, workspace_gen: 0L,
+    dirty: false, dep_stations: Map::new(), dep_station_auth: [], dep_targets: NamedFacts::new(),
+    asked: [], places: Map::new(), items_by_idx: [], ranks_by_idx: [], dirty_targets: Map::new(),
+    items: core_bus::Rows::of([]),
+  }
+  c.opened_pack.pending.set("k1", OpenedPackFill::{
+    entry_id: 1L, stale: Map::new(), db: c.db, guard_, key: [], signature: "sig", entry,
+  })
+
+  // Unrelated table write does not invalidate pack guard.
+  om_run(c.db, "INSERT INTO entry(station,thread,n,json) VALUES ('ws/a',2,1,'{}')")
+  ogr_must(guard_.gen_at(0) == g_chat0, "unrelated write leaves pack guard gen intact")
+
+  // Mismatched gen_after does not advance pack guard.
+  om_run(c.db, "INSERT INTO chat(station,id,archived,ord,json) VALUES ('ws/a','x',0,0,'{}')")
+  let g_chat1 = opened_chat_gen(c.db)
+  ogr_must(g_chat1 > g_chat0, "chat insert bumped gen")
+  c.opened_pack.advance_over_chat_writes(c.db, CO_ST, Map::new(), g_chat0, g_chat1 + 3L)
+  ogr_must(guard_.gen_at(0) == g_chat0, "mismatched gen_after does not advance pack guard")
+
+  // Valid span advances pack guard.
+  c.opened_pack.advance_over_chat_writes(c.db, CO_ST, Map::new(), g_chat0, g_chat1)
+  ogr_must(guard_.gen_at(0) == g_chat1, "matching span advances pack guard")
+
+  // Negative/closed handle never fires on_written_alone in station_events_burst.
+  let alone_calls = [0]
+  c.events.rd.on_written_alone = fn(_ : String, _ : String, _ : Int64, _ : Int64) -> Unit { alone_calls[0] += 1 }
+  c.db.close()
+  c.events.rows_told_clear()
+  ogr_must(c.events.rows_told_db_gen == -1L && c.events.rd.told_any_gen == -1L, "closed burst clear sets -1L")
+  c.events.take_rows_told(false)
+  ogr_must(alone_calls[0] == 0, "closed handle never fires on_written_alone")
+  sh.dispose()
+}

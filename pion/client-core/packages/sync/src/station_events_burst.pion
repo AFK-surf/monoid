@@ -309,8 +309,10 @@ fn StationEvents::rows_told_clear(self : StationEvents) -> Unit {
   self.woke.burst_marks_touched = false
   self.woke.committed_marks_noop = false
   self.woke.committed_find_last_active_moved = false
-  self.rows_told_db_gen = self.db.table_generation("chat")
-  self.rd.told_any_gen = self.db.table_generation(ANY_TABLE)
+  let g = store::DbGuard::new(["chat", ANY_TABLE], require_trusted=false, allow_read_only=true)
+  let _ = g.settle(self.db)
+  self.rows_told_db_gen = g.gen_at(0)
+  self.rd.told_any_gen = g.gen_at(1)
   self.rows_told_opened = (opened_table_gen(self.db), opened_table_gen(self.db), [])
   self.rows_told_opened_named.clear()
   self.untracked_opened = (-1L, -1L, [])
@@ -393,8 +395,8 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   // Only a complete interval can carry the counts of other stations forward.
   let db_after = self.rows_told_db_gen
   let span = (db_before, db_after)
-  let known = gen_before >= 0L && observed_writes == tracked_writes && db_after - db_before == tracked_writes
-  if known && db_after > db_before && any_before == self.rd.told_any_gen { (self.rd.on_written_alone)(self.station, "chat", db_before, db_after) }
+  let known = gen_before >= 0L && db_before >= 0L && db_after >= 0L && observed_writes == tracked_writes && db_after - db_before == tracked_writes
+  if known && db_after > db_before && any_before >= 0L && any_before == self.rd.told_any_gen { (self.rd.on_written_alone)(self.station, "chat", db_before, db_after) }
   let bad_writes = untracked || (gen_before >= 0L && !known)
   self.woke.committed_find_last_active_moved = find_last_active_moved
   if bad_writes {
@@ -773,7 +775,9 @@ fn finish_chat_change(
   }
   // (what `chat` and `chat_row` had been written as this put began, for the rows held across bursts)
   let gens = if hot.is_some() {
-    (b.db.table_generation("chat"), b.db.table_generation("chat_row"), b.db.table_generation("chat_tag"), b.db.table_generation(store::CHAT_OPENED_NAMED))
+    let g = store::DbGuard::new(["chat", "chat_row", "chat_tag", store::CHAT_OPENED_NAMED], require_trusted=false, allow_read_only=true)
+    let _ = g.settle(b.db)
+    (g.gen_at(0), g.gen_at(1), g.gen_at(2), g.gen_at(3))
   } else { (0L, 0L, 0L, 0L) }
   if same_row {
     let mut changed = false
@@ -1290,7 +1294,9 @@ fn StationEvents::put_summary_in_burst(
     self.volatile_keys.remove(key)
   } else {
     let gens = hot_session_gens(b.db)
-    let before_sess = b.db.table_generation("session")
+    let sg = store::DbGuard::new(["session"], require_trusted=false, allow_read_only=true)
+    let _ = sg.settle(b.db)
+    let before_sess = sg.gen_at(0)
     // (each column bound as its type: the row reads as `written` says however few the statement sets)
     let written = HotSessionRow::written(ord, raw_json, listed, last_active, process, connect, archived_at, turns)
     let (stmt, diff_reason) = match existing {

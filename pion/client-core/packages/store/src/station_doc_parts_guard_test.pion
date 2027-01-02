@@ -1,0 +1,180 @@
+// Regression tests for DbGuard-backed station_doc_vals, station_parts_slim,
+// station_parts_project, and OpenedMetaPending (chat_named) generation helpers.
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+
+fn sdpg_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("station_doc_parts_guard_test: " + msg) }
+}
+
+fn sdpg_open_same_id(id : Int) -> sql::Sql {
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, _ : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" { return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(id))])) }
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = unwrap_s(sql::Sql::open(sh, "sdpg-same-id"))
+  db.verified_tables.set("station_fit", true)
+  db
+}
+
+fn sdpg_gen(db : sql::Sql, table : String) -> Int64 {
+  let g = DbGuard::new([table], require_trusted=false, allow_read_only=true)
+  if g.settle(db) is DbSettle::Unusable { return -1L }
+  g.gen_at(0)
+}
+
+test "station_doc_vals: target write, unrelated write, preserve, rollback, close, and colliding db.id" {
+  let db = rc_open(RowCacheMockDb::new())
+  let db_same = sdpg_open_same_id(db.id)
+  sdpg_must(db.id == db_same.id && !physical_equal(db, db_same), "same db.id distinct handle")
+
+  let kind = "memory\nagent-1"
+  let body = "{\"ok\":true}"
+  let before = sdpg_gen(db, "station")
+  sdpg_must(before >= 0L, "initial station gen valid")
+  let _ = unwrap_s(db.run("UPDATE station SET address = address WHERE 0", []))
+  station_doc_val_written(db, "ws/a", kind, body, Some(1L), before)
+  sdpg_must(station_doc_val_same(db, "ws/a", kind, body, Some(1L)), "cached match after write")
+  sdpg_must(!station_doc_val_same(db, "ws/a", kind, body, Some(2L)), "confirmed mismatch")
+  sdpg_must(!station_doc_val_same(db_same, "ws/a", kind, body, Some(1L)), "colliding db.id does not cross-read")
+
+  // Unrelated table write keeps cached memory doc.
+  let _ = unwrap_s(db.run("UPDATE draft SET station = station WHERE 0", []))
+  sdpg_must(station_doc_val_same(db, "ws/a", kind, body, Some(1L)), "unrelated write keeps cache")
+
+  // Preserved overview write carries cached memory doc across station gen bump.
+  let before_ov = sdpg_gen(db, "station")
+  let _ = unwrap_s(db.run("UPDATE station SET address = address WHERE 0", []))
+  station_doc_val_preserved(db, before_ov)
+  sdpg_must(station_doc_val_same(db, "ws/a", kind, body, Some(1L)), "preserved overview write keeps cache")
+
+  // Direct station write without preserve invalidates cached memory doc.
+  let _ = unwrap_s(db.run("UPDATE station SET address = address WHERE 0", []))
+  sdpg_must(!station_doc_val_same(db, "ws/a", kind, body, Some(1L)), "station write invalidates cache")
+
+  // before_gen = -1L must never preserve stale entries across a station write.
+  let b2 = sdpg_gen(db, "station")
+  let _ = unwrap_s(db.run("UPDATE station SET address = address WHERE 0", []))
+  station_doc_val_written(db, "ws/a", kind, body, Some(3L), b2)
+  sdpg_must(station_doc_val_same(db, "ws/a", kind, body, Some(3L)), "re-cached")
+  let _ = unwrap_s(db.run("UPDATE station SET address = address WHERE 0", []))
+  station_doc_val_preserved(db, -1L)
+  sdpg_must(!station_doc_val_same(db, "ws/a", kind, body, Some(3L)), "negative before_gen never preserves")
+
+  // Deferred rollback clears cached value.
+  let b3 = sdpg_gen(db, "station")
+  let _ = db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE station SET address = address WHERE 0", [])
+  })
+  station_doc_val_written(db, "ws/a", kind, body, Some(4L), b3)
+  sdpg_must(station_doc_val_same(db, "ws/a", kind, body, Some(4L)), "cached in soon tx")
+  db.rollback_soon()
+  sdpg_must(!station_doc_val_same(db, "ws/a", kind, body, Some(4L)), "rollback invalidates cache")
+
+  // Closed handle fails closed (no -1L == -1L false match).
+  db.close()
+  sdpg_must(station_table_gen(db) == -1L, "closed station_table_gen returns -1L")
+  sdpg_must(!station_doc_val_same(db, "ws/a", kind, body, Some(4L)), "closed handle misses")
+  station_doc_val_written(db, "ws/a", kind, body, Some(5L), -1L)
+  station_doc_val_preserved(db, -1L)
+  db_same.close()
+}
+
+test "station_parts_slim and profiles_part_clean: tracked slots, rollback, close, and colliding db.id" {
+  let db = rc_open(RowCacheMockDb::new())
+  let db_same = sdpg_open_same_id(db.id)
+  sdpg_must(db.id == db_same.id && !physical_equal(db, db_same), "same db.id distinct handle")
+
+  let hot0 = parts_gen(db, false)
+  let cold0 = parts_gen(db, true)
+  sdpg_must(hot0 >= 0L && cold0 >= 0L, "open parts_gen valid")
+
+  // Unrelated table write leaves both hot and cold parts_gen unchanged.
+  let _ = unwrap_s(db.run("UPDATE draft SET station = station WHERE 0", []))
+  sdpg_must(parts_gen(db, false) == hot0 && parts_gen(db, true) == cold0, "unrelated write leaves parts_gen")
+
+  // Tracked station_profile write via slots_written preserves cold parts_gen.
+  let slots_before = sdpg_gen(db, "station_profile")
+  let _ = unwrap_s(db.run("UPDATE station_profile SET address = address WHERE 0", []))
+  slots_written(db, slots_before)
+  sdpg_must(parts_gen(db, true) == cold0, "tracked slot write preserves cold parts_gen")
+
+  // Negative before value must not move SLOTS_TRACKED.
+  let _ = unwrap_s(db.run("UPDATE station_profile SET address = address WHERE 0", []))
+  let cold_after_raw = parts_gen(db, true)
+  sdpg_must(cold_after_raw > cold0, "raw slot write advances cold parts_gen")
+  slots_written(db, -1L)
+  sdpg_must(parts_gen(db, true) == cold_after_raw, "negative before leaves SLOTS_TRACKED intact")
+
+  // profiles_part_clean lifecycle.
+  station_part_profiles_clean_all(db)
+  sdpg_must(profiles_part_clean(db, "ws/a"), "clean after clean_all")
+  sdpg_must(!profiles_part_clean(db_same, "ws/a"), "colliding db.id does not cross-read clean flag")
+  let _ = unwrap_s(db.run("UPDATE draft SET station = station WHERE 0", []))
+  sdpg_must(profiles_part_clean(db, "ws/a"), "unrelated write keeps clean flag")
+  let _ = unwrap_s(db.run("UPDATE station_profile SET address = address WHERE 0", []))
+  sdpg_must(!profiles_part_clean(db, "ws/a"), "raw slot write clears clean flag")
+
+  // Re-mark clean, then rollback clears it.
+  station_part_profiles_clean_all(db)
+  sdpg_must(profiles_part_clean(db, "ws/a"), "clean before rollback")
+  let _ = db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE station_part_profiles SET address = address WHERE 0", [])
+  })
+  db.rollback_soon()
+  sdpg_must(!profiles_part_clean(db, "ws/a"), "rollback clears clean flag")
+
+  // Closed handle returns -1L and false (never -1L == -1L).
+  station_part_profiles_clean_all(db)
+  db.close()
+  sdpg_must(parts_gen(db, false) == -1L && parts_gen(db, true) == -1L, "closed parts_gen is -1L")
+  sdpg_must(!profiles_part_clean(db, "ws/a"), "closed profiles_part_clean is false")
+  slots_written(db, 0L)
+  db_same.close()
+}
+
+test "chat_named OpenedMetaPending: guard rejects mismatched gen, closed handle, and colliding db.id" {
+  let db = rc_open(RowCacheMockDb::new())
+  let db_same = sdpg_open_same_id(db.id)
+  let p = OpenedMetaPending::new()
+  p.cache_settle(db)
+  p.cache_put("ws/a\u{1}c1", None)
+  sdpg_must(p.cache_stands(db), "cache stands on owning handle")
+  sdpg_must(!p.cache_stands(db_same), "colliding db.id rejected by physical_equal")
+
+  // Unrelated table write keeps cache standing.
+  let _ = unwrap_s(db.run("UPDATE draft SET station = station WHERE 0", []))
+  sdpg_must(p.cache_stands(db), "unrelated write keeps cache")
+
+  // Advance with wrong gen_after does not carry cache.
+  let g0 = chat_named_table_gen(db, "chat")
+  let _ = unwrap_s(db.run("UPDATE chat SET id = id WHERE 0", []))
+  let g1 = chat_named_table_gen(db, "chat")
+  sdpg_must(g1 > g0, "chat gen incremented")
+  p.advance_over_chat_writes(db, "ws/a", Map::new(), g0, g1 + 5L)
+  sdpg_must(!p.cache_stands(db), "mismatched gen_after rejected")
+
+  // Re-settle, then deferred rollback invalidates cache.
+  p.cache_settle(db)
+  p.cache_put("ws/a\u{1}c1", None)
+  sdpg_must(p.cache_stands(db), "re-settled")
+  let _ = db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE chat SET id = id WHERE 0", [])
+  })
+  db.rollback_soon()
+  sdpg_must(!p.cache_stands(db), "rollback invalidates cache")
+
+  // Closed handle fails closed.
+  db.close()
+  sdpg_must(chat_named_table_gen(db, "chat") == -1L, "closed chat_named_table_gen returns -1L")
+  sdpg_must(!p.cache_stands(db), "closed handle fails cache_stands")
+  p.advance_over_chat_writes(db, "ws/a", Map::new(), 0L, 1L)
+  db_same.close()
+}

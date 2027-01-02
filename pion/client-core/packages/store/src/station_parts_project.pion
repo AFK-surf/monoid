@@ -636,8 +636,10 @@ pub fn upsert_overview_with_parts(
   // (read before the overview is written: one that leaves the station's alerts as they were keeps every workspace's
   // alerts read, `station_alerts_preserved`; one written as nothing moves neither, the caller keeping `station_ov_gen`)
   let alerts_ov_gen = station_overview_gen_sync(b.db)
-  let alerts_sp_gen = b.db.table_generation("station_part")
-  let st_gen_before = b.db.table_generation("station")
+  let alerts_g = DbGuard::new(["station_part", "station"], require_trusted=false, allow_read_only=true)
+  let _ = alerts_g.settle(b.db)
+  let alerts_sp_gen = alerts_g.gen_at(0)
+  let st_gen_before = alerts_g.gen_at(1)
   let primary = if skip_primary && split { 0 } else {
     match b.run_typed(stmt, params=args) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -650,7 +652,9 @@ pub fn upsert_overview_with_parts(
   let unchanged = prev_profiles.is_some() && (match edited { Some(ed) => !ed.contains("profiles"); None => false })
   let companion = if split && !unchanged {
     let _ = parts_gen(b.db, true)
-    let slots_before = b.db.table_generation("station_profile")
+    let slots_g = DbGuard::new(["station_profile"], require_trusted=false, allow_read_only=true)
+    let _ = slots_g.settle(b.db)
+    let slots_before = slots_g.gen_at(0)
     match write_profile_slots(b, station, value, texts, prev_profiles) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(count) => {
@@ -684,10 +688,12 @@ pub fn upsert_overview_with_parts(
   }
   // A companion-only change bypasses station_fit_set. The caller maintains this build's shape.
   if primary == 0 && !fit_shapes_clean && b.db.verified_tables.contains("station_fit") {
-    let fit_gen = b.db.table_generation("station_fit")
+    let fit_g = DbGuard::new(["station_fit"], require_trusted=false, allow_read_only=true)
+    let _ = fit_g.settle(b.db)
+    let fit_gen = fit_g.gen_at(0)
     match b.run_typed("DELETE FROM station_fit WHERE address = ? AND shapes <> ?", params=[sql::SqlParam::Text(station), sql::SqlParam::Text(OVERVIEW_FIT_KEY)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => station_fit_row_written(b.db, station, fit_gen)
+      sql::SqlResult::Ok(_) => if fit_gen >= 0L { station_fit_row_written(b.db, station, fit_gen) }
     }
   }
   if primary == 0 && pc_edit && b.db.verified_tables.contains("pc_dirty") {
@@ -697,7 +703,7 @@ pub fn upsert_overview_with_parts(
     }
   }
   // (`made` set: no trigger wrote either projection, so what they kept of every station stands)
-  station_part_trig_preserved(b.db, st_gen_before)
+  if st_gen_before >= 0L { station_part_trig_preserved(b.db, st_gen_before) }
   let cold_ready = before.contains("profiles") && before.contains("profiled")
   let mut edits = if cold_ready { edited } else { None }
   for col in part_fields(false) {
@@ -720,7 +726,7 @@ pub fn upsert_overview_with_parts(
       (None, None) => false
     })
   )
-  if alerts_kept { station_alerts_preserved(b.db, alerts_ov_gen, alerts_sp_gen) }
+  if alerts_kept && alerts_sp_gen >= 0L { station_alerts_preserved(b.db, alerts_ov_gen, alerts_sp_gen) }
   // (split: the profiles' part written slim, its profiles in `station_profile` alone, whether this write moved any of them)
   let slim = if split { Some(companion > 0) } else { None }
   if edits.is_none() && cold_ready && slim != Some(true) {
@@ -840,17 +846,21 @@ let PART_PROFILES_CLEAN : String = "station_part_profiles_clean"
 
 /// Every station's `profiles` part known made of its overview: the projections just found made.
 fn station_part_profiles_clean_all(db : sql::Sql) -> Unit {
-  if db.is_read_only() { return }
+  if db.is_closed() || db.is_read_only() { return }
+  let g = parts_gen(db, true)
+  if g < 0L { return }
   let map : Map[String, (Option[Int64], String)] = Map::new()
   map.set("*", (Some(1L), ""))
-  db.row_caches.set(PART_PROFILES_CLEAN, (parts_gen(db, true), map))
+  db.row_caches.set(PART_PROFILES_CLEAN, (g, map))
 }
 
 /// Whether `station`'s `profiles` part is known made by this core of its overview as kept (`PART_PROFILES_CLEAN`).
 fn profiles_part_clean(db : sql::Sql, station : String) -> Bool {
-  if db.is_read_only() { return false }
+  if db.is_closed() || db.is_read_only() { return false }
+  let g = parts_gen(db, true)
+  if g < 0L { return false }
   match db.row_caches.get(PART_PROFILES_CLEAN) {
-    Some((cached_gen, map)) if cached_gen == parts_gen(db, true) => map.contains("*") || map.contains(station)
+    Some((cached_gen, map)) if cached_gen == g => map.contains("*") || map.contains(station)
     _ => false
   }
 }

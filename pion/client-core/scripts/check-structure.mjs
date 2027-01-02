@@ -408,18 +408,11 @@ const VIEW_PIPE_SRC = "packages/core_bus/src/view_pipe.pion";
 // Rule 23: how many times each production file calls `.table_generation(` by hand, which only falls.
 const R23_TABLE_GEN_MOST = {
   "packages/store/src/chat_list.pion": 13,
-  "packages/store/src/chat_named.pion": 5,
   "packages/store/src/open_reads.pion": 21,
   "packages/store/src/ops.pion": 13,
   "packages/store/src/row_cache.pion": 15,
-  "packages/store/src/station_doc_vals.pion": 3,
   "packages/store/src/station_parts.pion": 15,
-  "packages/store/src/station_parts_project.pion": 4,
-  "packages/store/src/station_parts_slim.pion": 3,
   "packages/store/src/transcript.pion": 8,
-  "packages/sync/src/cc_chat_opened.pion": 9,
-  "packages/sync/src/cc_chat_opened_pack.pion": 2,
-  "packages/sync/src/station_events_burst.pion": 7,
 };
 // Rule 24: the most unguarded `ON CONFLICT … DO UPDATE SET` writes of each table each file may hold (`<file>#<table>`,
 // `*` where a value names the table or the statement begins elsewhere), which only fall.

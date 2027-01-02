@@ -49,6 +49,7 @@ struct OpenedKeptState {
   fetches : Map[String, OpenedFetch]
   raw_base : Map[String, (String, Array[base_codec::Json])]
   raw_rows : Map[String, Array[base_codec::Json]]
+  mut raw_db : Option[sql::Sql]
   mut raw_db_id : Int
   mut raw_opened_gen : Int64
   mut raw_chat_gen : Int64
@@ -68,7 +69,7 @@ struct OpenedKeptState {
 
 fn OpenedKeptState::new() -> OpenedKeptState {
   OpenedKeptState::{
-    fetches: Map::new(), pending_checks: Map::new(), raw_digests: Map::new(), raw_base: Map::new(), raw_rows: Map::new(), raw_db_id: 0, raw_opened_gen: -1L, raw_chat_gen: -1L, raw_rollback: -1L,
+    fetches: Map::new(), pending_checks: Map::new(), raw_digests: Map::new(), raw_base: Map::new(), raw_rows: Map::new(), raw_db: None, raw_db_id: 0, raw_opened_gen: -1L, raw_chat_gen: -1L, raw_rollback: -1L,
     parsed_slim: Map::new(), parsed_order: [], parsed_head: 0, entries: Map::new(), summaries: Map::new(), summary_order: [], summary_gone: Map::new(), summary_counts: Map::new(), order: [], next_id: 0L }
 }
 
@@ -124,15 +125,9 @@ fn OpenedKeptState::shaped_item(
   present::opened_item_shaped_ctx(o, at, session, found, place, ctx, cached)
 }
 
-fn OpenedKeptState::drop_key(self : OpenedKeptState, key : String) -> Unit {
-  self.entries.remove(key)
-  remove_opened_key(self.order, key)
-}
+fn OpenedKeptState::drop_key(self : OpenedKeptState, key : String) -> Unit { self.entries.remove(key); remove_opened_key(self.order, key) }
 
-fn OpenedKeptState::touch(self : OpenedKeptState, key : String) -> Unit {
-  remove_opened_key(self.order, key)
-  self.order.push(key)
-}
+fn OpenedKeptState::touch(self : OpenedKeptState, key : String) -> Unit { remove_opened_key(self.order, key); self.order.push(key) }
 
 fn opened_any(keys : Array[String], predicate : (String) -> Bool) -> Bool {
   for key in keys { if predicate(key) { return true } }
@@ -370,7 +365,7 @@ fn ClientCore::opened_over_unread(self : ClientCore, st : String, c : store::Cha
   self.inbox_memo.advance_kept_over_unread(self.db, st, thread, c)
   let station = if c.legacy > 0 { st } else { "" }
   let keys : Map[String, Bool] = Map::new()
-  let agent = self.db.table_generation("chat_agent")
+  let agent = chat_agent_gen(self.db)
   self.job_chats_memo.advance_over_chat_writes(self.db, station, keys, c.gen_before, c.gen_after, agent, agent, drop_station_all=c.legacy > 0)
   self.opened_meta.advance_over_chat_writes(self.db, station, keys, c.gen_before, c.gen_after, drop_station_all=c.legacy > 0)
   self.opened_pack.advance_over_chat_writes(self.db, station, keys, c.gen_before, c.gen_after, drop_station_all=c.legacy > 0)
@@ -408,7 +403,7 @@ fn ClientCore::opened_chats_committed(
       for arch in [0, 1] { deleted.set(opened_raw_key(station, k, arch), true) }
     }
   }
-  let agent = self.db.table_generation("chat_agent")
+  let agent = chat_agent_gen(self.db)
   self.advance_arc_over_chat_writes(station, rows, archived, touched_keys, span)
   self.job_chats_memo.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, agent, agent, rows=rows, drop_station_all=archived_all, archived=archived.touched, archived_keys=if archived.touched && !archived_all { archived.keys } else { [] })
   // (`chat_opened_named`'s fills held of `chat` as `span` began: carried where these rows name none of them)
@@ -444,7 +439,7 @@ fn ClientCore::advance_opened_lists(
 ) -> Unit {
   let (gen_before, gen_after) = observed
   if writes <= 0L || gen_before < 0L || gen_after - gen_before != writes || self.chat_gen_now() != gen_after ||
-  span.1 - span.0 != writes || self.db.table_generation("chat") != span.1 {
+  span.1 - span.0 != writes || opened_chat_gen(self.db) != span.1 {
     return
   }
   // A chat DELETE also drops its split row by trigger. Untracked writes can hide a delete.
@@ -520,7 +515,7 @@ fn ClientCore::advance_opened_table(self : ClientCore, station : String, touched
   if og_before < 0L || og_after <= og_before || opened_table_gen(self.db) != og_after { return }
   self.carry_opened_texts(station, false, og_before, og_after)
   let k = self.opened_kept
-  let raw = store::row_cache_trusted(self.db) && k.raw_db_id == self.db.id && k.raw_opened_gen == og_before && k.raw_rollback == self.db.soon_rollback_count()
+  let raw = store::row_cache_trusted(self.db) && k.raw_db is Some(rd) && physical_equal(rd, self.db) && k.raw_db_id == self.db.id && k.raw_opened_gen >= 0L && k.raw_opened_gen == og_before && k.raw_rollback == self.db.soon_rollback_count()
   let hit : Map[String, Bool] = Map::new()
   for rk in touched { hit.set(rk, true) }
   if raw { for rk in touched { k.raw_rows.remove(rk) } }
@@ -548,7 +543,7 @@ fn ClientCore::opened_entry_valid(
   check_opened_gen : Bool = true,
 ) -> Bool {
   if entry.dirty || entry.chat_gen != chat_gen || entry.moved_gen != moved_gen || entry.linked_meta_gen != self.linked_meta_gen_now() { return false }
-  if check_opened_gen && entry.opened_gen != self.db.table_generation("chat_opened") + store::chat_opened_delta_gen(self.db) { return false }
+  if check_opened_gen && (entry.opened_gen < 0L || entry.opened_gen != opened_table_gen(self.db)) { return false }
   for auth in entry.dep_station_auth {
     let (at, was_read, was_chats, was_ws) = auth
     let ws = choose_scope_of(at)
@@ -692,7 +687,7 @@ fn ClientCore::chat_opened_source(self : ClientCore, station : String, thread : 
 }
 
 fn OpenedKeptState::raw_current(self : OpenedKeptState, db : sql::Sql, chat : Int64) -> Bool {
-  self.raw_db_id == db.id && self.raw_chat_gen == chat && self.raw_opened_gen == db.table_generation("chat_opened") + store::chat_opened_delta_gen(db) && self.raw_rollback == db.soon_rollback_count()
+  self.raw_db is Some(rd) && physical_equal(rd, db) && self.raw_db_id == db.id && chat >= 0L && self.raw_chat_gen == chat && self.raw_opened_gen >= 0L && self.raw_opened_gen == opened_table_gen(db) && self.raw_rollback == db.soon_rollback_count()
 }
 
 fn opened_raw_key(station : String, id : String, archived : Int) -> String {
@@ -787,12 +782,13 @@ fn ClientCore::chat_opened_raw(self : ClientCore, station : String, row : base_c
   let trusted = store::row_cache_trusted(db)
   let key = if trusted { opened_raw_cache_key(station, row) } else { "" }
   if trusted {
-    let chat = db.table_generation("chat")
+    let chat = opened_chat_gen(db)
     if !k.raw_current(db, chat) {
       k.raw_rows.clear()
+      k.raw_db = Some(db)
       k.raw_db_id = db.id
       k.raw_chat_gen = chat
-      k.raw_opened_gen = db.table_generation("chat_opened") + store::chat_opened_delta_gen(db)
+      k.raw_opened_gen = opened_table_gen(db)
       k.raw_rollback = db.soon_rollback_count()
     }
     match k.raw_rows.get(key) { Some(xs) => return xs; None => () }
@@ -961,7 +957,7 @@ fn ClientCore::chat_opened_cached(
     Some(entry) => {
       // The fresh array proved the entire signature equal, even if a conditional UPSERT wrote no rows.
       if exact {
-        entry.opened_gen = self.db.table_generation("chat_opened") + store::chat_opened_delta_gen(self.db)
+        entry.opened_gen = opened_table_gen(self.db)
         entry.split_raw = split_raw
       }
       if self.opened_entry_valid(entry, cur_chat_gen, cur_moved_gen, cur_ws_gen) {
@@ -1277,7 +1273,7 @@ fn ClientCore::chat_opened_cached(
       parent_key,
       split_raw,
       raw_prefix: raw_sigs,
-      opened_gen: self.db.table_generation("chat_opened") + store::chat_opened_delta_gen(self.db), chat_gen: cur_chat_gen,
+      opened_gen: opened_table_gen(self.db), chat_gen: cur_chat_gen,
       moved_gen: cur_moved_gen,
       linked_meta_gen: self.linked_meta_gen_now(),
       workspace_gen: cur_ws_gen,

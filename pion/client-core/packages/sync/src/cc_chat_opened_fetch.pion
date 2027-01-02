@@ -22,6 +22,7 @@ fn OpenedKeptState::clear_parsed(self : OpenedKeptState) -> Unit {
   self.raw_base.clear()
   self.raw_rows.clear()
   self.raw_digests.clear()
+  self.raw_db = None
   self.raw_db_id = 0
   self.raw_opened_gen = -1L
   self.raw_chat_gen = -1L
@@ -138,7 +139,7 @@ fn ClientCore::schedule_chat_opened_check(self : ClientCore, st : String, row : 
   let k = self.opened_kept
   let expected = j_str(row, "~openedDigest")
   if expected == "" || k.pending_checks.get(key) == Some(expected) { return }
-  if store::row_cache_trusted(self.db) && k.raw_db_id == self.db.id && k.raw_opened_gen == opened_table_gen(self.db) &&
+  if store::row_cache_trusted(self.db) && k.raw_db is Some(rd) && physical_equal(rd, self.db) && k.raw_db_id == self.db.id && k.raw_opened_gen >= 0L && k.raw_opened_gen == opened_table_gen(self.db) &&
   k.raw_rollback == self.db.soon_rollback_count() && k.raw_rows.get(key) is Some(xs) &&
   k.raw_digests.get(key) is Some((dxs, d)) && physical_equal(xs, dxs) && d == expected {
     k.fetches.remove(key); return
