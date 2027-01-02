@@ -780,9 +780,14 @@ class TestCiPlanPionStationMain(unittest.TestCase):
     def test_station_test_harness_only(self) -> None:
         res = planner.plan_paths(["pion/station-test-harness/packages/station_test_harness/src/main.pion"])
         self.assertTrue(res["test_harness"])
+        self.assertTrue(res["host_unit"])
         self.assertFalse(res["main_unit"])
-        self.assertFalse(res["host_unit"])
         self.assertFalse(res["host_e2e"])
+        test_res = planner.plan_paths(["pion/station-test-harness/packages/station_test_harness/src/main_test.pion"])
+        self.assertTrue(test_res["test_harness"])
+        self.assertFalse(test_res["host_unit"])
+        self.assertFalse(test_res["main_unit"])
+        self.assertFalse(test_res["host_e2e"])
 
     def test_codecgen_only(self) -> None:
         res = planner.plan_paths(["pion/tools/codecgen/src/main.pion"])
@@ -1263,7 +1268,11 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertIn("needs.pion-main-unit.outputs.host_unit == 'true'", sh_if)
         self.assertNotIn("needs.pion-main-unit.outputs.host_engines == 'true'", sh_if)
         self.assertIn(
-            "pionc test --json --timings --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host",
+            "pionc test --json --timings --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects --exclude host_static_guards pion/station-host",
+            sh_block,
+        )
+        self.assertIn(
+            "pionc test --json --timings --package host_static_guards pion/station-host --jobs 4",
             sh_block,
         )
 
@@ -2123,7 +2132,7 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
         self.shas = [
             self.commit("docs/a.md"),
             self.commit("pion/station-host/host_vault/src/vault_test.pion"),
-            self.commit("pion/station-test-harness/packages/station_test_harness/src/main.pion"),
+            self.commit("pion/station-test-harness/packages/station_test_harness/src/main_test.pion"),
         ]
 
     def _restore_git_env(self) -> None:
@@ -2544,7 +2553,7 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
         self.assertEqual(got, {"test_harness"}, logs)
 
         # 5. Correctness counter-example: C2 after C1 modifies test_harness without MG -> NEVER skips test_harness!
-        self.commit("pion/station-test-harness/packages/station_test_harness/src/extra.pion")
+        self.commit("pion/station-test-harness/packages/station_test_harness/src/extra_test.pion")
         head2_sha = self.commit("docs/tail-pr-2.md")
         head2_tree = self.git("rev-parse", f"{head2_sha}^{{tree}}")
         got, logs = self.run_main(
@@ -2614,7 +2623,7 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
         self.assertEqual(got, {"test_harness"}, logs)
 
         # 3. Counter-example: B..HEAD modifies test_harness input -> never skips test_harness.
-        head2_sha = self.commit("pion/station-test-harness/packages/station_test_harness/src/after_b.pion")
+        head2_sha = self.commit("pion/station-test-harness/packages/station_test_harness/src/after_b_test.pion")
         head2_tree = self.git("rev-parse", f"{head2_sha}^{{tree}}")
         got, logs = self.run_main(
             runs,
