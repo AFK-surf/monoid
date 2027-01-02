@@ -111,12 +111,22 @@ fn lp_num(v : base_codec::Json, key : String) -> Option[Double] {
   }
 }
 
-fn lp_build_time(shown : base_codec::Json, stamp_updated : Bool, updated_at : Option[Double], c : PresentClock) -> (Bool, Option[core_bus::Fields[core_bus::TypedStampEntry]]) {
+fn lp_link_stamp_set(entries : Array[core_bus::TypedLinkStampEntry], key : String, stamp : core_bus::TypedStamp) -> Unit {
+  for i in 0..<entries.length() {
+    if entries[i].key == key {
+      entries[i] = core_bus::TypedLinkStampEntry::{ key, stamp }
+      return
+    }
+  }
+  entries.push(core_bus::TypedLinkStampEntry::{ key, stamp })
+}
+
+fn lp_build_time(shown : base_codec::Json, stamp_updated : Bool, updated_at : Option[Double], c : PresentClock) -> (Bool, Option[core_bus::Fields[core_bus::TypedLinkStampEntry]]) {
   let fs = match shown {
     base_codec::Json::Obj(fs) => fs
     _ => return (false, None)
   }
-  let mut generated : Option[Array[core_bus::TypedStampEntry]] = None
+  let mut generated : Option[Array[core_bus::TypedLinkStampEntry]] = None
   for f in fs {
     let kind = pt_time_kind(f.0)
     if kind != 0 {
@@ -127,8 +137,8 @@ fn lp_build_time(shown : base_codec::Json, stamp_updated : Bool, updated_at : Op
           if ms.is_finite() {
             let st = present_stamp_typed(ms, c)
             match generated {
-              Some(arr) => fp_stamp_set(arr, f.0, st)
-              None => generated = Some([core_bus::TypedStampEntry::{ key: f.0, stamp: st }])
+              Some(arr) => lp_link_stamp_set(arr, f.0, st)
+              None => generated = Some([core_bus::TypedLinkStampEntry::{ key: f.0, stamp: st }])
             }
           }
         }
@@ -138,10 +148,10 @@ fn lp_build_time(shown : base_codec::Json, stamp_updated : Bool, updated_at : Op
   }
   if stamp_updated {
     if updated_at is Some(at) && at > 0.0 && at.is_finite() {
-      let out : Array[core_bus::TypedStampEntry] = [core_bus::TypedStampEntry::{ key: "updatedAt", stamp: present_stamp_typed(at, c) }]
+      let out : Array[core_bus::TypedLinkStampEntry] = [core_bus::TypedLinkStampEntry::{ key: "updatedAt", stamp: present_stamp_typed(at, c) }]
       if generated is Some(gen_arr) {
         for entry in gen_arr {
-          fp_stamp_set(out, entry.key, entry.stamp)
+          lp_link_stamp_set(out, entry.key, entry.stamp)
         }
       }
       return (true, Some(core_bus::Fields::of(out)))
@@ -153,10 +163,10 @@ fn lp_build_time(shown : base_codec::Json, stamp_updated : Bool, updated_at : Op
     match had_time {
       None | Some(base_codec::Json::Null) => (true, None)
       Some(base_codec::Json::Obj(tfs)) => {
-        let out : Array[core_bus::TypedStampEntry] = []
+        let out : Array[core_bus::TypedLinkStampEntry] = []
         for tf in tfs {
           match fp_parse_stamp_obj(tf.1) {
-            Some(st) => fp_stamp_set(out, tf.0, st)
+            Some(st) => lp_link_stamp_set(out, tf.0, st)
             None => return (false, None)
           }
         }
@@ -175,23 +185,23 @@ fn lp_build_time(shown : base_codec::Json, stamp_updated : Bool, updated_at : Op
         }
         _ => []
       }
-      let out : Array[core_bus::TypedStampEntry] = []
+      let out : Array[core_bus::TypedLinkStampEntry] = []
       for rp in raw_pairs {
         let mut gen_hit : Option[core_bus::TypedStamp] = None
         for g in gen_arr {
           if g.key == rp.0 { gen_hit = Some(g.stamp) }
         }
         match gen_hit {
-          Some(st) => fp_stamp_set(out, rp.0, st)
+          Some(st) => lp_link_stamp_set(out, rp.0, st)
           None =>
           match fp_parse_stamp_obj(rp.1) {
-            Some(st) => fp_stamp_set(out, rp.0, st)
+            Some(st) => lp_link_stamp_set(out, rp.0, st)
             None => return (false, None)
           }
         }
       }
       for g in gen_arr {
-        fp_stamp_set(out, g.key, g.stamp)
+        lp_link_stamp_set(out, g.key, g.stamp)
       }
       (true, Some(core_bus::Fields::of(out)))
     }
@@ -248,8 +258,6 @@ pub fn link_preview_typed(shown : base_codec::Json, c : PresentClock) -> Option[
   if !sa_ok { return None }
   let (fa_ok, finished_at) = fp_opt_i64(shown, "finishedAt")
   if !fa_ok { return None }
-  let (el_ok, elapsed0) = lp_opt_str(shown, "elapsed")
-  if !el_ok { return None }
   let (cnt_ok, counts) = lp_opt_counts(shown, "counts")
   if !cnt_ok { return None }
   let (jobs_ok, jobs) = lp_opt_jobs(shown, "jobs")
@@ -267,6 +275,8 @@ pub fn link_preview_typed(shown : base_codec::Json, c : PresentClock) -> Option[
     let left = finished - started
     Some(fmt_duration(if left > 0.0 { left } else { 0.0 }, c.lang))
   } else {
+    let (el_ok, elapsed0) = lp_opt_str(shown, "elapsed")
+    if !el_ok { return None }
     elapsed0
   }
   let (time_ok, time) = lp_build_time(shown, !run_with_start, lp_num(shown, "updatedAt"), c)

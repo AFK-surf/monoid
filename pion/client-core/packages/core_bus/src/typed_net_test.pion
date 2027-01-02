@@ -8,16 +8,28 @@ test "net typed view: roundtrip, explicit nulls vs omitted p2p fields, and same_
   if same_view(Some(TypedView::Net(v)), Some(TypedView::Net(TypedNetView::{ ..v, relay: Some("r2") }))) { panic("net relay diff failed") }
   if same_view(Some(TypedView::Net(v)), Some(TypedView::Net(TypedNetView::{ ..v, p2p: None }))) { panic("net p2p diff failed") }
 
-  // Explicit nulls preserved for root fields; p2p omitted when None.
-  let nulls = "{\"path\":null,\"relay\":null,\"rttMs\":null,\"rxBytes\":0,\"txBytes\":0,\"samples\":[],\"measured\":null,\"todayRxBytes\":null,\"todayTxBytes\":null,\"lan\":[]}"
+  // Explicit nulls preserved for root fields; p2p omitted when None; `null` vs `0` distinguished on byte counters.
+  let nulls = "{\"path\":null,\"relay\":null,\"rttMs\":null,\"rxBytes\":null,\"txBytes\":0,\"samples\":[],\"measured\":null,\"todayRxBytes\":null,\"todayTxBytes\":0,\"lan\":[]}"
   guard view_read("net", nulls) is Some(TypedView::Net(nv)) else { panic("nulls net rejected") }
+  if nv.rx_bytes.is_some() || nv.tx_bytes != Some(0L) || nv.today_rx_bytes.is_some() || nv.today_tx_bytes != Some(0L) {
+    panic("net null vs 0 byte counter mismatch")
+  }
   if view_text(TypedView::Net(nv)).1 != nulls { panic("net nulls mismatch: " + view_text(TypedView::Net(nv)).1) }
 
-  // Invalid shapes and out-of-range I54 rejected.
+  // Exact Int64 byte counters above 2^53 roundtrip verbatim without Double rounding.
+  let big = "{\"path\":\"direct\",\"relay\":null,\"rttMs\":10,\"rxBytes\":9007199254740993,\"txBytes\":9007199254740995,\"samples\":[],\"measured\":null,\"todayRxBytes\":9007199254740993,\"todayTxBytes\":9007199254740997,\"lan\":[]}"
+  guard view_read("net", big) is Some(TypedView::Net(bv)) else { panic("big int64 net rejected") }
+  if bv.rx_bytes != Some(9007199254740993L) || bv.tx_bytes != Some(9007199254740995L) || bv.today_rx_bytes != Some(9007199254740993L) || bv.today_tx_bytes != Some(9007199254740997L) {
+    panic("net int64 precision lost")
+  }
+  if view_text(TypedView::Net(bv)).1 != big { panic("net big int64 wire mismatch: " + view_text(TypedView::Net(bv)).1) }
+
+  // Invalid shapes, fractional integers, and out-of-range I54 rejected.
   let bads = [
-    ("missing rxBytes", "{\"txBytes\":0,\"samples\":[],\"lan\":[]}"),
     ("missing samples", "{\"rxBytes\":0,\"txBytes\":0,\"lan\":[]}"),
     ("sample at > I54", "{\"rxBytes\":0,\"txBytes\":0,\"samples\":[{\"at\":9007199254740992,\"rttMs\":null,\"rxBps\":0,\"txBps\":0,\"sent\":0,\"lost\":0}],\"lan\":[]}"),
+    ("sample at fractional near I54", "{\"rxBytes\":0,\"txBytes\":0,\"samples\":[{\"at\":9007199254740990.5,\"rttMs\":null,\"rxBps\":0,\"txBps\":0,\"sent\":0,\"lost\":0}],\"lan\":[]}"),
+    ("rxBytes fractional", "{\"rxBytes\":1.5,\"txBytes\":0,\"samples\":[],\"lan\":[]}"),
   ]
   for pair in bads {
     if view_read("net", pair.1).is_some() { panic("net accepted invalid case: " + pair.0) }

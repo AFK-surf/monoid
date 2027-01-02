@@ -34,11 +34,36 @@ pub impl Field for TypedCountEntry {
   fn name(self : TypedCountEntry) -> String { self.key }
   fn write_value(self : TypedCountEntry, sb : StringBuilder) -> Unit { self.value.write_json(sb) }
   fn read_value(name : String, r : json::Reader) -> Result[TypedCountEntry, json::DecodeError] {
-    let d = r.read_double()?
-    if !d.is_finite() || d != d.floor() || d < -9007199254740991.0 || d > 9007199254740991.0 {
-      return Err(r.type_error("I54 integer"))
+    let v = read_exact_i64_key(r, name)?
+    if !cb_is_i54(v) {
+      return Err(json::key_error(r.type_error("I54 integer"), name))
     }
-    Ok(TypedCountEntry::{ key: name, value: d.to_int64() })
+    Ok(TypedCountEntry::{ key: name, value: v })
+  }
+}
+
+/// Like `TypedStampEntry`, but formats whole-number `stamp.at` without `.0` via `tf_write_double` to match `present_times`.
+#derive(Eq)
+pub struct TypedLinkStampEntry {
+  pub key : String
+  pub stamp : TypedStamp
+}
+
+pub impl Field for TypedLinkStampEntry {
+  fn name(self : TypedLinkStampEntry) -> String { self.key }
+  fn write_value(self : TypedLinkStampEntry, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"at\":")
+    tf_write_double(sb, self.stamp.at)
+    sb.write_string(",\"ago\":")
+    json::write_json_string(sb, self.stamp.ago)
+    sb.write_string(",\"full\":")
+    json::write_json_string(sb, self.stamp.full)
+    sb.write_string(",\"until\":")
+    json::write_json_string(sb, self.stamp.until)
+    sb.write_string(if self.stamp.past { ",\"past\":true}" } else { ",\"past\":false}" })
+  }
+  fn read_value(name : String, r : json::Reader) -> Result[TypedLinkStampEntry, json::DecodeError] {
+    Ok(TypedLinkStampEntry::{ key: name, stamp: TypedStamp::read_json(r)? })
   }
 }
 
@@ -71,7 +96,7 @@ pub struct TypedLinkPreviewView {
   pub counts : Option[Fields[TypedCountEntry]]
   pub jobs : Option[Rows[TypedRunJobPreview]]
   pub updated_at : Option[Int64]
-  pub time : Option[Fields[TypedStampEntry]]
+  pub time : Option[Fields[TypedLinkStampEntry]]
 }
 
 /// Check `I54` ranges declared by `LinkPreview` for integer fields.

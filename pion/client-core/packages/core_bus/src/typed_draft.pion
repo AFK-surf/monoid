@@ -8,7 +8,8 @@ pub struct TypedDraftView {
   pub text : String
   pub quotes : Rows[TypedQuote]
   pub files : Rows[TypedChatAttachment]
-  pub links : Option[Rows[TypedComposerLink]]
+  #json(default = Rows::of([]))
+  pub links : Rows[TypedComposerLink]
   pub id : Option[String]
   pub encoding : Option[Int64]
 }

@@ -56,11 +56,11 @@ pub impl json::FromJson for TypedNetSample {
     while r.next_key()? {
       match r.key() {
         "at" => {
-          let d = json::at_key(r.read_double(), "at")?
-          if !d.is_finite() || d != d.floor() || d < -9007199254740991.0 || d > 9007199254740991.0 {
+          let v = read_exact_i64_key(r, "at")?
+          if !cb_is_i54(v) {
             return Err(json::key_error(r.type_error("I54 integer"), "at"))
           }
-          at = Some(d.to_int64())
+          at = Some(v)
         }
         "rttMs" => rtt_ms = if r.take_null() { None } else { Some(json::at_key(r.read_double(), "rttMs")?) }
         "rxBps" => rx_bps = Some(json::at_key(r.read_double(), "rxBps")?)
@@ -182,12 +182,12 @@ pub struct TypedNetView {
   pub path : Option[String]
   pub relay : Option[String]
   pub rtt_ms : Option[Double]
-  pub rx_bytes : Double
-  pub tx_bytes : Double
+  pub rx_bytes : Option[Int64]
+  pub tx_bytes : Option[Int64]
   pub samples : Rows[TypedNetSample]
   pub measured : Option[TypedNetMeasured]
-  pub today_rx_bytes : Option[Double]
-  pub today_tx_bytes : Option[Double]
+  pub today_rx_bytes : Option[Int64]
+  pub today_tx_bytes : Option[Int64]
   pub lan : Rows[String]
   pub p2p : Option[TypedNetSampleP2p]
 }
@@ -200,6 +200,9 @@ pub impl json::WriteJson for TypedNetView {
     let opt_num = fn(v : Option[Double]) -> Unit {
       match v { Some(d) => tf_write_double(sb, d); None => sb.write_string("null") }
     }
+    let opt_i64 = fn(v : Option[Int64]) -> Unit {
+      match v { Some(n) => n.write_json(sb); None => sb.write_string("null") }
+    }
     sb.write_string("{\"path\":")
     opt_str(self.path)
     sb.write_string(",\"relay\":")
@@ -207,17 +210,17 @@ pub impl json::WriteJson for TypedNetView {
     sb.write_string(",\"rttMs\":")
     opt_num(self.rtt_ms)
     sb.write_string(",\"rxBytes\":")
-    tf_write_double(sb, self.rx_bytes)
+    opt_i64(self.rx_bytes)
     sb.write_string(",\"txBytes\":")
-    tf_write_double(sb, self.tx_bytes)
+    opt_i64(self.tx_bytes)
     sb.write_string(",\"samples\":")
     self.samples.write_json(sb)
     sb.write_string(",\"measured\":")
     match self.measured { Some(m) => m.write_json(sb); None => sb.write_string("null") }
     sb.write_string(",\"todayRxBytes\":")
-    opt_num(self.today_rx_bytes)
+    opt_i64(self.today_rx_bytes)
     sb.write_string(",\"todayTxBytes\":")
-    opt_num(self.today_tx_bytes)
+    opt_i64(self.today_tx_bytes)
     sb.write_string(",\"lan\":")
     self.lan.write_json(sb)
     if self.p2p is Some(p) {
@@ -234,12 +237,12 @@ pub impl json::FromJson for TypedNetView {
     let mut path : Option[String] = None
     let mut relay : Option[String] = None
     let mut rtt_ms : Option[Double] = None
-    let mut rx_bytes : Option[Double] = None
-    let mut tx_bytes : Option[Double] = None
+    let mut rx_bytes : Option[Int64] = None
+    let mut tx_bytes : Option[Int64] = None
     let mut samples : Option[Rows[TypedNetSample]] = None
     let mut measured : Option[TypedNetMeasured] = None
-    let mut today_rx_bytes : Option[Double] = None
-    let mut today_tx_bytes : Option[Double] = None
+    let mut today_rx_bytes : Option[Int64] = None
+    let mut today_tx_bytes : Option[Int64] = None
     let mut lan : Option[Rows[String]] = None
     let mut p2p : Option[TypedNetSampleP2p] = None
     while r.next_key()? {
@@ -247,12 +250,12 @@ pub impl json::FromJson for TypedNetView {
         "path" => path = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "path")?) }
         "relay" => relay = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "relay")?) }
         "rttMs" => rtt_ms = if r.take_null() { None } else { Some(json::at_key(r.read_double(), "rttMs")?) }
-        "rxBytes" => rx_bytes = Some(json::at_key(r.read_double(), "rxBytes")?)
-        "txBytes" => tx_bytes = Some(json::at_key(r.read_double(), "txBytes")?)
+        "rxBytes" => rx_bytes = if r.take_null() { None } else { Some(read_exact_i64_key(r, "rxBytes")?) }
+        "txBytes" => tx_bytes = if r.take_null() { None } else { Some(read_exact_i64_key(r, "txBytes")?) }
         "samples" => samples = Some(json::at_key(Rows::read_json(r), "samples")?)
         "measured" => measured = if r.take_null() { None } else { Some(json::at_key(TypedNetMeasured::read_json(r), "measured")?) }
-        "todayRxBytes" => today_rx_bytes = if r.take_null() { None } else { Some(json::at_key(r.read_double(), "todayRxBytes")?) }
-        "todayTxBytes" => today_tx_bytes = if r.take_null() { None } else { Some(json::at_key(r.read_double(), "todayTxBytes")?) }
+        "todayRxBytes" => today_rx_bytes = if r.take_null() { None } else { Some(read_exact_i64_key(r, "todayRxBytes")?) }
+        "todayTxBytes" => today_tx_bytes = if r.take_null() { None } else { Some(read_exact_i64_key(r, "todayTxBytes")?) }
         "lan" => lan = Some(json::at_key(Rows::read_json(r), "lan")?)
         "p2p" => p2p = if r.take_null() { None } else { Some(json::at_key(TypedNetSampleP2p::read_json(r), "p2p")?) }
         _ => r.skip_value()?
@@ -262,8 +265,8 @@ pub impl json::FromJson for TypedNetView {
       path,
       relay,
       rtt_ms,
-      rx_bytes: match rx_bytes { Some(v) => v; None => return Err(r.missing_key("rxBytes")) },
-      tx_bytes: match tx_bytes { Some(v) => v; None => return Err(r.missing_key("txBytes")) },
+      rx_bytes,
+      tx_bytes,
       samples: match samples { Some(v) => v; None => return Err(r.missing_key("samples")) },
       measured,
       today_rx_bytes,
@@ -279,8 +282,7 @@ fn net_opt_finite(v : Option[Double]) -> Bool {
 }
 
 pub fn typed_net_valid(v : TypedNetView) -> Bool {
-  if !net_opt_finite(v.rtt_ms) || !v.rx_bytes.is_finite() || !v.tx_bytes.is_finite() ||
-  !net_opt_finite(v.today_rx_bytes) || !net_opt_finite(v.today_tx_bytes) {
+  if !net_opt_finite(v.rtt_ms) {
     return false
   }
   for s in v.samples.items {

@@ -147,8 +147,9 @@ fn ClientCore::evaluate_draft_topic_view(self : ClientCore, id : Int64, topic : 
     if canon.length() > 0 { canon } else { raw_st }
   }
   match self.composers.try_read_draft_typed(target_st, ch, allow_uncommitted=true) {
-    Some(draft) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::Draft(draft)))
-    None => Some(protocol::CoreEvent::Waiting(id))
+    DraftTypedRead::Ready(draft) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::Draft(draft)))
+    DraftTypedRead::Invalid => Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None))
+    DraftTypedRead::ReadErr => Some(protocol::CoreEvent::Waiting(id))
   }
 }
 

@@ -97,15 +97,31 @@ fn rs_use_of(v : base_codec::Json) -> Array[Double] {
   out
 }
 
+/// Finite addition: clamps overflow to `±DBL_MAX` so `typed_resources_valid` always passes.
+fn rs_sum(a : Double, b : Double) -> Double {
+  let s = a + b
+  if s.is_finite() {
+    s
+  } else if s > 0.0 {
+    1.7976931348623157e308
+  } else if s < 0.0 {
+    -1.7976931348623157e308
+  } else {
+    0.0
+  }
+}
+
 /// `plus`: `b` added to `a`.
 fn rs_add(a : Array[Double], b : Array[Double]) -> Unit {
   for i in 0..<a.length() {
-    a[i] = a[i] + b[i]
+    a[i] = rs_sum(a[i], b[i])
   }
 }
 
 /// `said`: a use with `net` in and out together, `disk` read and written together, and its words.
 fn rs_said(u : Array[Double]) -> core_bus::TypedResourceUse {
+  let net = rs_sum(u[2], u[3])
+  let disk = rs_sum(u[4], u[5])
   core_bus::TypedResourceUse::{
     cpu: u[0],
     memory: u[1],
@@ -113,12 +129,12 @@ fn rs_said(u : Array[Double]) -> core_bus::TypedResourceUse {
     net_out: u[3],
     disk_read: u[4],
     disk_write: u[5],
-    net: u[2] + u[3],
-    disk: u[4] + u[5],
+    net,
+    disk,
     cpu_text: resources_cpu(u[0]),
     memory_text: resources_memory(u[1]),
-    net_text: resources_rate(u[2] + u[3]),
-    disk_text: resources_rate(u[4] + u[5]),
+    net_text: resources_rate(net),
+    disk_text: resources_rate(disk),
   }
 }
 
@@ -187,8 +203,8 @@ pub fn resources_view(sources : Array[ResourcesSource], c : PresentClock) -> cor
     disk = disk || cj_true(v, "disk")
     let ev = rs_num(v, "everyMs")
     every_ms = if ev > every_ms { ev } else { every_ms }
-    cores = cores + rs_num(cj_at(v, "machine"), "cores")
-    machine_memory = machine_memory + rs_num(cj_at(v, "machine"), "memory")
+    cores = rs_sum(cores, rs_num(cj_at(v, "machine"), "cores"))
+    machine_memory = rs_sum(machine_memory, rs_num(cj_at(v, "machine"), "memory"))
     let own_total = rs_use_of(cj_at(v, "total"))
     rs_add(total, own_total)
     each.push(core_bus::TypedResourceStation::{ station: s.address, net: own_net, use_: rs_said(own_total) })
@@ -272,7 +288,7 @@ pub fn resources_view(sources : Array[ResourcesSource], c : PresentClock) -> cor
       let mut n = 0.0
       for l in lines {
         match l.get(i) {
-          Some(u) => n = n + pick(u)
+          Some(u) => n = rs_sum(n, pick(u))
           None => ()
         }
       }
@@ -288,10 +304,10 @@ pub fn resources_view(sources : Array[ResourcesSource], c : PresentClock) -> cor
     tile("memory", i18n::tr(lang, "core-views.resources.tile.memory"), resources_memory(total[1]), if machine_memory > 0.0 { i18n::tr(lang, "core-views.resources.tile.memory_sub", [("total", resources_memory(machine_memory)), ("percent", rs_percent(total[1], machine_memory))]) } else { "" }, line_of(fn(u : Array[Double]) -> Double { u[1] })),
   ]
   if disk {
-    tiles.push(tile("disk", i18n::tr(lang, "core-views.resources.tile.disk"), "↓ " + resources_rate(total[4]), "↑ " + resources_rate(total[5]), line_of(fn(u : Array[Double]) -> Double { u[4] + u[5] })))
+    tiles.push(tile("disk", i18n::tr(lang, "core-views.resources.tile.disk"), "↓ " + resources_rate(total[4]), "↑ " + resources_rate(total[5]), line_of(fn(u : Array[Double]) -> Double { rs_sum(u[4], u[5]) })))
   }
   if net {
-    tiles.push(tile("net", i18n::tr(lang, "core-views.resources.tile.net"), "↓ " + resources_rate(total[2]), "↑ " + resources_rate(total[3]), line_of(fn(u : Array[Double]) -> Double { u[2] + u[3] })))
+    tiles.push(tile("net", i18n::tr(lang, "core-views.resources.tile.net"), "↓ " + resources_rate(total[2]), "↑ " + resources_rate(total[3]), line_of(fn(u : Array[Double]) -> Double { rs_sum(u[2], u[3]) })))
   }
   // (by CPU, the most first; a stable sort as `Array.sort`)
   let sorted : Array[(Double, core_bus::TypedResourceGroup)] = []

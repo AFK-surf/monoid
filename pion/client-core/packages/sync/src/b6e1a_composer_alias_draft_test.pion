@@ -3,8 +3,10 @@
 // - `client/core-ts/test/draft-id.test.ts` (3 cases: `draft-<18hex>` persistence across restart, new id on empty `draft.put`, new id after `take` and original id restored on `restore`)
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
+import "shell"
 import "sql"
 import "store"
 
@@ -393,4 +395,52 @@ test "b6e1a draft-id 3/3: taken_to_send_the_next_is_another_and_put_back_it_is_t
   let _ = b6e1a_cad_ok(core, "{\"id\":4,\"call\":\"composer.restore\",\"params\":{\"key\":\"" + key + "\",\"error\":\"没发出去\",\"unlessWritten\":false}}")
   let g_restored = b6e1a_cad_ok(core, "{\"id\":5,\"call\":\"draft.get\",\"params\":{\"key\":\"" + key + "\"}}")
   b6e1a_cad_must(cj_string(g_restored, "id") == Some(first), "restore puts back the exact taken draft id")
+}
+
+test "draft typed R2: invalid attachment shape yields Value(null), read error waits, and path attachment keeps whitespace" {
+  let rt = effect::Runtime::new()
+  let backing = SimAccountDb::new(rt)
+  let refuse_read = [false]
+  let host = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _name : String, _body : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if refuse_read[0] && op == "sql.all" {
+        return shell::AskResult::Err(shell::ShellError::{ message: "read failed" })
+      }
+      backing.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let sim = SimAccountDb::{ ..backing, sh: host }
+  let st = AgStation::new()
+  let (core, station) = b6e1a_cad_open_core(rt, sim, st, "acct-draft-r2")
+  // P2-2: attachment missing `path` returns Invalid -> Value(null) (not Waiting).
+  let _ = store::put_draft(core.db, station, "miss-path", "{\"text\":\"hi\",\"quotes\":[],\"files\":[{\"name\":\"a\",\"size\":1}]}")
+  let miss_ans = b6e1a_cad_wire(core, "{\"id\":20,\"subscribe\":{\"topic\":\"draft\",\"station\":\"" + station + "\",\"chat\":\"miss-path\"}}")
+  b6e1a_cad_must(miss_ans.contains("\"value\":null"), "missing path attachment must yield null: " + miss_ans)
+  // P2-2: attachment with fractional `width` returns Invalid -> Value(null).
+  let _ = store::put_draft(core.db, station, "frac-w", "{\"text\":\"hi\",\"quotes\":[],\"files\":[{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":1,\"width\":12.5}]}")
+  let frac_ans = b6e1a_cad_wire(core, "{\"id\":21,\"subscribe\":{\"topic\":\"draft\",\"station\":\"" + station + "\",\"chat\":\"frac-w\"}}")
+  b6e1a_cad_must(frac_ans.contains("\"value\":null"), "fractional width attachment must yield null: " + frac_ans)
+  // P2-2: SQLite read error on an uncached chat returns ReadErr -> Waiting.
+  refuse_read[0] = true
+  let err_ans = b6e1a_cad_wire(core, "{\"id\":22,\"subscribe\":{\"topic\":\"draft\",\"station\":\"" + station + "\",\"chat\":\"sqlite-err\"}}")
+  refuse_read[0] = false
+  b6e1a_cad_must(err_ans.contains("\"waiting\":true"), "SQLite read error must wait: " + err_ans)
+  // P2-3: whitespace-only draft text + completed mode=="path" attachment keeps original whitespace text.
+  let ws_key = draft_key_for(station, "ws-path")
+  let ws_state = core.composers.state_for(ws_key)
+  ws_state.text = "   "
+  ws_state.files.push(ComposerFile::{
+    ..empty_composer_file("f1", "a.txt", 1L),
+    ref_: Some(ComposerRef::{ station, station_name: "st1", path: "/a.txt", dir: false, mode: "path", drive: None, held_station: station }),
+    done: Some(core_bus::TypedChatAttachment::{
+      name: "a.txt", path: "/a.txt", size: 1L, width: None, height: None, thumbhash: None,
+      duration: None, frames: None, owner: None, upload: None, sub: None,
+      unsigned: None, join: None, old_station: None, held: None, pv: None,
+    }),
+  })
+  let ws_ans = b6e1a_cad_wire(core, "{\"id\":23,\"subscribe\":{\"topic\":\"draft\",\"station\":\"" + station + "\",\"chat\":\"ws-path\"}}")
+  b6e1a_cad_must(ws_ans.contains("\"text\":\"   \"") && ws_ans.contains("\"files\":[]") && ws_ans.contains("\"links\":[]"), "whitespace draft with done path attachment kept: " + ws_ans)
 }

@@ -830,3 +830,38 @@ test "feedback in-flight coalesces live events and forced self-replies without d
   let v3 = scd_sub(core, 83, "chatFeedback", ",\"session\":\"s1\"")
   scd_must(v3.contains("\"latestId\":\"r3\""), "OPS_WS cache preserved while awaiting_me: " + v3)
 }
+
+test "net R2: first empty sample emits Value(null) without waiting, dedupes repeats, keeps Int64 precision, and rejects bad obs" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let station = OPS_WS + "/st1"
+  core.note_station_link(station, ConnectionState::Connected)
+  // P1-2: First empty sample emits Value(null) (not Waiting), repeated empty samples do not bump touched.
+  core.set_station_net_reader(station, fn() -> Option[base_codec::Json] { None })
+  let sub_before = scd_sub(core, 101, "net", "")
+  scd_must(sub_before.contains("\"waiting\":true"), "unsampled net waits: " + sub_before)
+  core.net_sample(station)
+  let touched_first = core.take_station_cards_touched()
+  scd_must(touched_first.contains("net") && touched_first.contains("stationNet"), "first empty sample notifies net topics")
+  let after_empty = scd_sub(core, 102, "net", "")
+  scd_must(after_empty.contains("\"value\":null"), "first empty sample emits null instead of waiting: " + after_empty)
+  core.net_sample(station)
+  let touched_repeat = core.take_station_cards_touched()
+  scd_must(!touched_repeat.contains("net") && !touched_repeat.contains("stationNet"), "repeated empty sample is deduped")
+  // P2-7: Int64 byte counters preserve 9007199254740993 and distinguish null vs 0 across sample and obs cache.
+  let reading = scd_json("{\"path\":\"direct\",\"rttMs\":12,\"rxBytes\":9007199254740993,\"txBytes\":null,\"today\":[9007199254740995,0],\"packets\":null}")
+  core.set_station_net_reader(station, fn() -> Option[base_codec::Json] { Some(reading) })
+  core.net_sample(station)
+  let raw_net = scd_sub(core, 103, "net", "")
+  scd_must(raw_net.contains("\"rxBytes\":9007199254740993") && raw_net.contains("\"txBytes\":null") && raw_net.contains("\"todayRxBytes\":9007199254740995") && raw_net.contains("\"todayTxBytes\":0"), "int64 and null/0 preserved: " + raw_net)
+  let obs_ok = sc_net_view_from_obs(scd_json("{\"path\":\"direct\",\"relay\":null,\"rttMs\":12,\"rxBytes\":9007199254740993,\"txBytes\":null,\"samples\":[],\"measured\":null,\"todayRxBytes\":9007199254740995,\"todayTxBytes\":0,\"lan\":[]}"))
+  match obs_ok {
+    Some(v) => scd_must(v.rx_bytes == Some(9007199254740993L) && v.tx_bytes.is_none() && v.today_rx_bytes == Some(9007199254740995L) && v.today_tx_bytes == Some(0L), "obs cache preserved int64 and null/0")
+    None => scd_must(false, "valid obs rejected")
+  }
+  // P2-8: sc_net_view_from_obs rejects fractional sample at, non-finite rttMs, and non-object measured/p2p.
+  scd_must(sc_net_view_from_obs(scd_json("{\"rxBytes\":0,\"txBytes\":0,\"samples\":[{\"at\":9007199254740990.5,\"rttMs\":null,\"rxBps\":0,\"txBps\":0,\"sent\":0,\"lost\":0}],\"measured\":null,\"lan\":[]}")).is_none(), "fractional sample at rejected")
+  scd_must(sc_net_view_from_obs(scd_json("{\"rttMs\":1e309,\"rxBytes\":0,\"txBytes\":0,\"samples\":[],\"measured\":null,\"lan\":[]}")).is_none(), "non-finite rttMs rejected")
+  scd_must(sc_net_view_from_obs(scd_json("{\"rxBytes\":0,\"txBytes\":0,\"samples\":[],\"measured\":\"bad\",\"lan\":[]}")).is_none(), "non-object measured rejected")
+}

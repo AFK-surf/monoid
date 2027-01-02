@@ -143,10 +143,14 @@ fn link_card_node(parent : view::View, src : sfbase::Source, station : String, r
   // (the pictures its value names asked as it is read, as that changes: told to what reads them as each comes, none
   // asked as a binding runs)
   parent.reacts(fn() { (href(), read.get().value) }, fn(r) { sfbase::link_pictures_ask(src, station, r.0, r.1) })
+  let raw = fn() -> Option[codec::Json] { read.get().value }
+  let typed_raw = fn() -> Option[core_bus::TypedLinkPreviewView] { sfbase::link_preview_view_of(raw()) }
   let value = fn() -> Option[codec::Json] {
-    match read.get().value {
-      v if (match v { Some(codec::Json::Object(_)) => (sfbase::link_pictures_here_told(src, station, href(), v)), _ => false }) => v
-      _ => Option::None
+    let v = raw()
+    if typed_raw().is_some() && sfbase::link_pictures_here_told(src, station, href(), v) {
+      v
+    } else {
+      Option::None
     }
   }
   let typed_value = fn() -> Option[core_bus::TypedLinkPreviewView] {
@@ -253,7 +257,7 @@ fn peek_sample_typed() -> Option[core_bus::TypedLinkPreviewView] {
     counts: None,
     jobs: None,
     updated_at: None,
-    time: Some(core_bus::Fields::of([core_bus::TypedStampEntry::{
+    time: Some(core_bus::Fields::of([core_bus::TypedLinkStampEntry::{
       key: "updatedAt",
       stamp: core_bus::TypedStamp::{ at: 0.0, ago: sf::sample_words(3), full: "", until: "", past: false },
     }])),

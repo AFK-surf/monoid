@@ -23,9 +23,9 @@ pub fn js_bytes(value : Double) -> String {
   }
 }
 
-/// A round trip's time in words and how it stands (`figure`), of the milliseconds at `raw`'s `rttMs`.
-fn nl_rtt(raw : base_codec::Json) -> Option[core_bus::TypedNetFigure] {
-  guard cj_num(raw, "rttMs") is Some(ms) else { return None }
+/// Shared round-trip formatting and threshold logic (`< 300 ok`, `300..<1000 amber`, `>= 1000 red`, min `1 ms`).
+fn nl_rtt_value(ms : Double) -> Option[core_bus::TypedNetFigure] {
+  if !ms.is_finite() { return None }
   let text = if ms >= 1000.0 {
     js_fixed1(ms / 1000.0) + " s"
   } else {
@@ -33,6 +33,12 @@ fn nl_rtt(raw : base_codec::Json) -> Option[core_bus::TypedNetFigure] {
     ch_num_text(if r > 1.0 { r } else { 1.0 }) + " ms"
   }
   Some(core_bus::TypedNetFigure::{ text, level: if ms >= 1000.0 { "red" } else if ms >= 300.0 { "amber" } else { "ok" } })
+}
+
+/// A round trip's time in words and how it stands (`figure`), of the milliseconds at `raw`'s `rttMs`.
+fn nl_rtt(raw : base_codec::Json) -> Option[core_bus::TypedNetFigure] {
+  guard cj_num(raw, "rttMs") is Some(ms) else { return None }
+  nl_rtt_value(ms)
 }
 
 /// The packets lost of those sent in words, none below 1% or before 100 were sent.
@@ -99,12 +105,8 @@ pub fn present_net(raw : base_codec::Json, relay_name : (String) -> Option[Strin
 
 fn nl_rtt_opt(ms : Option[Double]) -> Option[core_bus::TypedNetFigure] {
   match ms {
-    Some(n) if n.is_finite() => {
-      let rounded = js_round(n)
-      let level = if rounded >= 300.0 { "red" } else if rounded >= 100.0 { "amber" } else { "ok" }
-      Some(core_bus::TypedNetFigure::{ text: ch_num_text(rounded) + " ms", level })
-    }
-    _ => None
+    Some(n) => nl_rtt_value(n)
+    None => None
   }
 }
 
@@ -123,8 +125,8 @@ pub fn present_net_typed(raw : core_bus::TypedNetView, relay_name : (String) -> 
     lost += s.lost
   }
   let total = match raw.today_rx_bytes {
-    Some(rx) => i18n::tr(lang, "core-views.present.net.total_today", args=[("down", js_bytes(rx)), ("up", js_bytes(raw.today_tx_bytes.unwrap_or(0.0)))])
-    None => i18n::tr(lang, "core-views.present.net.total_session", args=[("down", js_bytes(raw.rx_bytes)), ("up", js_bytes(raw.tx_bytes))])
+    Some(rx) => i18n::tr(lang, "core-views.present.net.total_today", args=[("down", js_bytes(rx.to_double())), ("up", js_bytes(raw.today_tx_bytes.unwrap_or(0L).to_double()))])
+    None => i18n::tr(lang, "core-views.present.net.total_session", args=[("down", js_bytes(raw.rx_bytes.unwrap_or(0L).to_double())), ("up", js_bytes(raw.tx_bytes.unwrap_or(0L).to_double()))])
   }
   let p2p = match raw.p2p {
     None => None

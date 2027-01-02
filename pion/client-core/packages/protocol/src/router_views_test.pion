@@ -3712,3 +3712,37 @@ test "untyped topic keyed specs shrink list prepend/drop/reorder deltas and shar
   guard dup_shared is base_codec::Json::Arr(ds) else { panic("dup array") }
   rv_must(physical_equal(ds[0], last_dup) && !physical_equal(ds[0], first_dup), "duplicate key >8 must preserve last duplicate pointer")
 }
+
+test "router views: way, draft, linkPreview, resources, and net normalize off-bus and emit delta" {
+  for name in ["way", "draft", "linkPreview", "resources", "net"] {
+    rv_must(wire_delta_view(name, false), "unkeyed wire_delta_view must be true for " + name)
+    rv_must(wire_delta_view(name, true), "keyed wire_delta_view must be true for " + name)
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let net0 = match core_bus::view_read("net", "{\"path\":\"relay\",\"relay\":\"r1\",\"rttMs\":40,\"rxBytes\":100,\"txBytes\":50,\"samples\":[{\"at\":1700000000,\"rttMs\":40,\"rxBps\":10,\"txBps\":5,\"sent\":1,\"lost\":0},{\"at\":1700000005,\"rttMs\":42,\"rxBps\":12,\"txBps\":6,\"sent\":2,\"lost\":0}],\"measured\":null,\"todayRxBytes\":null,\"todayTxBytes\":null,\"lan\":[]}") {
+    Some(v) => v
+    None => panic("net0")
+  }
+  let net1 = match core_bus::view_read("net", "{\"path\":\"relay\",\"relay\":\"r1\",\"rttMs\":45,\"rxBytes\":120,\"txBytes\":55,\"samples\":[{\"at\":1700000000,\"rttMs\":40,\"rxBps\":10,\"txBps\":5,\"sent\":1,\"lost\":0},{\"at\":1700000005,\"rttMs\":42,\"rxBps\":12,\"txBps\":6,\"sent\":2,\"lost\":0}],\"measured\":null,\"todayRxBytes\":null,\"todayTxBytes\":null,\"lan\":[]}") {
+    Some(v) => v
+    None => panic("net1")
+  }
+  let cur = [net0]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  let net_topic = Topic::{ name: "net", params: [("station", base_codec::json_str("ws1/st1"))] }
+  let before_json = rv_parse_json(core_bus::view_text(net0).1)
+  match r.handle(CoreRequest::Subscribe(1L, net_topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => rv_must(json_equal(v, before_json), "net off-bus frame 1 Value")
+    _ => rv_must(false, "expected net off-bus frame 1 Value")
+  }
+  cur[0] = net1
+  let after_json = rv_parse_json(core_bus::view_text(net1).1)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(before_json, ops), after_json), "net off-bus delta matches")
+    }
+    _ => rv_must(false, "expected net off-bus frame 2 Delta")
+  }
+}
