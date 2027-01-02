@@ -62,6 +62,7 @@ struct RecordedVoiceEvents {
   audio : Array[Bytes]
   mut barge_ins : Int
   delegations : Array[(String, String)]
+  cancelled_delegations : Array[String]
   mut stop_agents : Int
   errors : Array[(String, String)]
   ended : Array[String]
@@ -75,6 +76,7 @@ fn RecordedVoiceEvents::new() -> RecordedVoiceEvents {
     audio: [],
     barge_ins: 0,
     delegations: [],
+    cancelled_delegations: [],
     stop_agents: 0,
     errors: [],
     ended: [],
@@ -89,6 +91,7 @@ fn RecordedVoiceEvents::events(self : RecordedVoiceEvents) -> sync::VoiceHostEve
     on_audio_out: fn(b) { self.audio.push(b) },
     on_barge_in: fn() { self.barge_ins += 1 },
     on_delegation: fn(id, p) { self.delegations.push((id, p)) },
+    on_delegation_cancelled: fn(id) { self.cancelled_delegations.push(id) },
     on_stop_agent: fn() { self.stop_agents += 1 },
     on_error: fn(c, m) { self.errors.push((c, m)) },
     on_ended: fn(r) { self.ended.push(r) },
@@ -251,10 +254,12 @@ test "voice gemini live: setup, early audio buffer cap, binary frames, audioOut,
   ve_must(url == voice_gemini_ws_url, "exact Gemini Live URL: " + url)
   ve_must(hs.length() == 1 && hs[0].0 == "x-goog-api-key" && hs[0].1 == "sk-gemini-stt-fallback-999", "fallback API key header used")
 
-  // Buffer 18 early audio frames before setupComplete; only newest 16 are kept
-  for i in 0..<18 {
-    ve_must((host.audio)(sid, ve_pcm(32, i), 20L), "early audio accepted")
+  // Buffer up to 16 early audio frames before setupComplete; frames 17 and 18 are explicitly refused (false)
+  for i in 0..<16 {
+    ve_must((host.audio)(sid, ve_pcm(32, i), 20L), "early audio within cap accepted")
   }
+  ve_must(!(host.audio)(sid, ve_pcm(32, 16), 20L), "early audio frame 17 refused when buffer full")
+  ve_must(!(host.audio)(sid, ve_pcm(32, 17), 20L), "early audio frame 18 refused when buffer full")
   ve_must(net_st.ws_sent.length() == 0, "no audio sent before ws open/setupComplete")
 
   // WS opens -> setup frame sent immediately
@@ -293,10 +298,10 @@ test "voice gemini live: setup, early audio buffer cap, binary frames, audioOut,
   ve_must((host.delegation_result)(sid, "fc-1", "CI is green"), "delegation_result sent")
   ve_must(net_st.ws_sent[net_st.ws_sent.length() - 1].1.contains("\"id\":\"fc-1\"") && net_st.ws_sent[net_st.ws_sent.length() - 1].1.contains("CI is green"), "delegate toolResponse sent")
 
-  // Error echoing key -> safe static message (no raw key or upstream text) & ws closed exactly once
+  // Error echoing key -> empty message from engine (sync owns localized text) & ws closed exactly once
   (net_st.on_frame)(7L, "{\"error\":{\"message\":\"bad key sk-gemini-stt-fallback-999\"}}", false)
   ve_must(rec.errors.length() == 1 && rec.errors[0].0 == "gemini_error", "error emitted")
-  ve_must(!rec.errors[0].1.contains("sk-gemini-stt-fallback-999") && !rec.errors[0].1.contains("bad key") && rec.errors[0].1 == "Gemini Live provider reported an error", "safe static error hides key & upstream text: " + rec.errors[0].1)
+  ve_must(!rec.errors[0].1.contains("sk-gemini-stt-fallback-999") && !rec.errors[0].1.contains("bad key") && rec.errors[0].1 == "", "engine error omits raw upstream text: " + rec.errors[0].1)
   ve_must(net_st.ws_closed == [7L], "ws closed once on error")
 }
 
@@ -421,8 +426,23 @@ test "voice gemini live: setupComplete gating, mute clears held buffer, toolCall
   (net_st.on_frame)(5L, "{\"toolCall\":{\"functionCalls\":[{\"id\":\"d1\",\"name\":\"delegate_to_agent\",\"args\":{\"prompt\":\"first\"}},{\"id\":\"d2\",\"name\":\"delegate_to_agent\",\"args\":{\"prompt\":\"second\"}}]}}", false)
   ve_must(rec.delegations.length() == 1 && rec.delegations[0].0 == "d1", "first delegation active")
   (net_st.on_frame)(5L, "{\"toolCallCancellation\":{\"ids\":[\"d1\"]}}", false)
-  ve_must(rec.stop_agents == 1, "cancelling active delegation emits stop_agent")
+  ve_must(rec.cancelled_delegations == ["d1"], "cancelling active delegation emits on_delegation_cancelled")
+  let sent_before_rej = net_st.ws_sent.length()
+  ve_must(!(host.delegation_result)(sid, "d1", "stale"), "cancelled delegationResult rejected")
+  ve_must(net_st.ws_sent.length() == sent_before_rej, "rejected delegationResult sends no WS frame")
   ve_must(rec.delegations.length() == 2 && rec.delegations[1].0 == "d2", "second delegation promoted after cancel")
+
+  // Interrupted -> new inputTranscription -> stale turnComplete -> continuation keeps full utterance
+  (net_st.on_frame)(5L, "{\"serverContent\":{\"interrupted\":true}}", false)
+  (net_st.on_frame)(5L, "{\"serverContent\":{\"inputTranscription\":{\"text\":\"Wait\"}}}", false)
+  (net_st.on_frame)(5L, "{\"serverContent\":{\"turnComplete\":true}}", false)
+  (net_st.on_frame)(5L, "{\"serverContent\":{\"inputTranscription\":{\"text\":\" a second\"}}}", false)
+  ve_must(rec.user_tx[rec.user_tx.length() - 1].0 == "Wait a second", "stale turnComplete after interrupted must not cut fresh user utterance")
+
+  // Odd-length inbound PCM ignored by strict decoder
+  let audio_before_odd = rec.audio.length()
+  (net_st.on_frame)(5L, "{\"serverContent\":{\"modelTurn\":{\"parts\":[{\"inlineData\":{\"mimeType\":\"audio/pcm;rate=24000\",\"data\":\"AA==\"}}]}}}", false)
+  ve_must(rec.audio.length() == audio_before_odd, "odd-length inbound Gemini PCM rejected")
 
   // Remote drop calls ws_close(5L) exactly once
   (net_st.on_dropped)(5L)
@@ -470,6 +490,34 @@ test "voice device: async open_k race supersedes old request and notifies cross-
   (host.open_k)(sync::VoiceStartAsk::{ ..ask_a, account: "u-c" }, rec_c.events(), fn(_r) { () })
   (pending_gets[2])(Ok([Some("sk-c-12345".to_bytes()), None]))
   ve_must(rec_b.ended == ["superseded"], "B notified superseded on cross-account replacement")
+
+  // Cancel pending open for A while C is active -> A never stops C
+  let rec_a2 = RecordedVoiceEvents::new()
+  let mut err_a2 = ""
+  (host.open_k)(sync::VoiceStartAsk::{ ..ask_a, account: "u-a", ws: "ws-a" }, rec_a2.events(), fn(r) { match r { Err((c, _)) => err_a2 = c; Ok(_) => panic("cancelled A2 should fail") } })
+  (host.cancel_pending)("u-a", "ws-a")
+  (pending_gets[3])(Ok([Some("sk-a2-12345".to_bytes()), None]))
+  ve_must(err_a2 == "voice_superseded" && rec_c.ended.length() == 0, "cancelled pending A2 must not stop active C")
+
+  // Synchronous WS open + setupComplete emitted inside start(...) must not be dropped
+  let (sync_store, _) = ve_mem_store([(voice_secret_name("u-sync", "gemini", "api_key"), "sk-sync-ws-999")])
+  let sync_net_box : Array[VoiceNet] = []
+  let host_sync_ws = voice_device_host_with(sh, sync_store, None, Some(fn(f, _d) {
+    let n = VoiceNet::{
+      http: fn(_req, cb) { cb(Err("unused")) },
+      ws_open: fn(_url, _hs, cb) {
+        cb(Ok(9L))
+        f(9L, "{\"setupComplete\":{}}", false)
+      },
+      ws_send_text: fn(_id, _t) { Ok(()) },
+      ws_close: fn(_id) { () },
+    }
+    sync_net_box.push(n)
+    n
+  }))
+  let rec_sync_ws = RecordedVoiceEvents::new()
+  (host_sync_ws.open_k)(sync::VoiceStartAsk::{ ..ask_a, account: "u-sync" }, rec_sync_ws.events(), fn(_r) { () })
+  ve_must(rec_sync_ws.phases == ["listening"], "synchronous setupComplete delivered during start: " + rec_sync_ws.phases.length().to_string())
 
   // Sync create_offer_k Err must settle to error instead of staying connecting
   let sync_err_rtc = sync::VoiceWebrtcPort::{
@@ -661,19 +709,21 @@ test "voice codex realtime: webrtc_unsupported, 401 auth_expired, invalid call_i
   ve_must(rec.user_tx[rec.user_tx.length() - 1].0 == "hello world", "incremental user transcript")
 
   (net_ok.on_frame)(12L, "{\"type\":\"delegation.created\",\"item\":{\"type\":\"delegation\",\"target\":\"client\",\"id\":\"del_99\",\"content\":[{\"type\":\"input_text\",\"text\":\"run build\"},{\"type\":\"image_url\",\"text\":\"ignored\"}]}}", false)
-  ve_must(rec.delegations.length() == 1 && rec.delegations[0].0 == "del_99" && rec.delegations[0].1 == "run build", "delegation.created parses only input_text")
+  (net_ok.on_frame)(12L, "{\"type\":\"delegation.created\",\"item\":{\"type\":\"delegation\",\"target\":\"client\",\"id\":\"del_100\",\"content\":[{\"type\":\"input_text\",\"text\":\"run lint\"}]}}", false)
+  ve_must(rec.delegations.length() == 1 && rec.delegations[0].0 == "del_99" && rec.delegations[0].1 == "run build", "delegation.created parses only input_text and queues second")
   (net_ok.on_frame)(12L, "{\"type\":\"delegation.created\",\"item\":{\"type\":\"delegation\",\"target\":\"client\",\"id\":\"\",\"content\":[{\"type\":\"input_text\",\"text\":\"no id\"}]}}", false)
   ve_must(rec.delegations.length() == 1, "empty delegation id ignored")
 
-  // Empty delegation result still sends 1 empty input_text frame
+  // Empty delegation result still sends 1 empty input_text frame and promotes queued del_100
   let before_empty = net_ok.ws_sent.length()
   ve_must((host_ok.delegation_result)(sid, "del_99", ""), "empty delegation result sent")
   ve_must(net_ok.ws_sent.length() - before_empty == 1 && net_ok.ws_sent[before_empty].1.contains("\"text\":\"\""), "empty delegation emits 1 empty input_text frame")
+  ve_must(rec.delegations.length() == 2 && rec.delegations[1].0 == "del_100" && rec.delegations[1].1 == "run lint", "queued del_100 promoted after del_99 completed")
 
   let before_del = net_ok.ws_sent.length()
-  ve_must((host_ok.delegation_result)(sid, "del_99", long_zh), "delegation result sent")
+  ve_must((host_ok.delegation_result)(sid, "del_100", long_zh), "delegation result sent")
   ve_must(net_ok.ws_sent.length() - before_del >= 3, "delegation result chunked")
-  ve_must(net_ok.ws_sent[before_del].1.contains("\"type\":\"delegation.context.append\"") && net_ok.ws_sent[before_del].1.contains("\"delegation_item_id\":\"del_99\""), "delegation.context.append fields")
+  ve_must(net_ok.ws_sent[before_del].1.contains("\"type\":\"delegation.context.append\"") && net_ok.ws_sent[before_del].1.contains("\"delegation_item_id\":\"del_100\""), "delegation.context.append fields")
 
   (net_ok.on_frame)(12L, "{\"type\":\"turn.done\",\"turn\":{\"role\":\"assistant\",\"transcript\":\"Done!\"}}", false)
   ve_must(rec.asst_tx[rec.asst_tx.length() - 1] == ("Done!", true) && rec.phases[rec.phases.length() - 1] == "listening", "turn.done settled")
@@ -691,9 +741,9 @@ test "voice codex realtime: webrtc_unsupported, 401 auth_expired, invalid call_i
   (net_ok.on_frame)(12L, "{\"type\":\"output_transcript.added\",\"item\":{\"text\":\"reply two\"}}", false)
   ve_must(rec.asst_tx[rec.asst_tx.length() - 1].0 == "reply two", "turn 2 assistant transcript must not include turn 1")
 
-  // Error echoing access token -> safe static message & both WS and WebRTC closed once
+  // Error echoing access token -> empty message from engine (sync owns localized text) & both WS and WebRTC closed once
   (net_ok.on_frame)(12L, "{\"type\":\"error\",\"error\":{\"message\":\"rejected tok-secret-codex-777\"}}", false)
-  ve_must(rec.errors.length() == 1 && !rec.errors[0].1.contains("tok-secret-codex-777") && !rec.errors[0].1.contains("rejected") && rec.errors[0].1 == "Codex voice provider reported an error", "safe static error hides token & upstream text")
+  ve_must(rec.errors.length() == 1 && !rec.errors[0].1.contains("tok-secret-codex-777") && !rec.errors[0].1.contains("rejected") && rec.errors[0].1 == "", "engine error omits token & upstream text")
   ve_must(net_ok.ws_closed == [12L] && rtc_ok.closed == [sid], "both WS and WebRTC closed once on error")
 
   // WebRTC media close closes sideband WS and converges session (both graceful "closed" and error reason)
@@ -761,4 +811,127 @@ test "voice codex realtime: webrtc_unsupported, 401 auth_expired, invalid call_i
   (net_drp.ws_cbs[0])(Ok(33L))
   (net_drp.on_dropped)(33L)
   ve_must(net_drp.ws_closed == [33L] && rec_drp.ended == ["disconnected"], "codex remote WS drop closes ws once")
+}
+
+test "voice net: alive cancelled after DNS blocks forked open/send; queue overflow and write failure close once" {
+  // 1. DNS resolves, then alive flips false BEFORE rt.run_ready() runs the forked open task -> zero open/send I/O
+  let rt = effect::Runtime::new()
+  let mut alive_flag = true
+  let mut opens = 0
+  let mut sends = 0
+  let dns_ids : Array[Int64] = []
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      match op {
+        "dns.resolve" => dns_ids.push(id)
+        "stream.open" | "ws.open" => opens += 1
+        "ws.send" => sends += 1
+        _ => ()
+      }
+    },
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let net = voice_net_of_shell(sh, fn(_c, _f, _b) { () }, fn(_cid) { () }, alive=fn() { alive_flag })
+  let mut http_err = ""
+  (net.http)(VoiceHttpReq::{ method: "POST", url: "https://example.com/v1", headers: [], body: "" }, fn(r) {
+    match r { Err(e) => http_err = e; Ok(_) => panic("should stop") }
+  })
+  let _ = rt.run_ready()
+  ve_must(dns_ids.length() == 1, "dns.resolve issued")
+  sh.answer(dns_ids[0], base_codec::json_obj([("addrs", base_codec::json_arr([base_codec::json_str("93.184.216.34")]))]))
+  alive_flag = false
+  let _ = rt.run_ready()
+  ve_must(opens == 0 && sends == 0 && http_err == "request stopped", "cancelled before forked task emits zero open/send calls")
+
+  // 2. Real voice_net_of_shell queue overflow closes ws once and fires dropped once (even when dropped calls ws_close)
+  let rt2 = effect::Runtime::new()
+  let dns2 : Array[Int64] = []
+  let open2 : Array[Int64] = []
+  let close2 : Array[Int64] = []
+  let drops2 : Array[Int64] = []
+  let sh2 = shell::Shell::stood_in(
+    rt2,
+    fn(id : Int64, op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      match op {
+        "dns.resolve" => dns2.push(id)
+        "ws.open" => open2.push(id)
+        "ws.close" => close2.push(id)
+        _ => ()
+      }
+    },
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let net2_box : Array[VoiceNet] = []
+  let n2 = voice_net_of_shell(sh2, fn(_c, _f, _b) { () }, fn(cid) {
+    drops2.push(cid)
+    (net2_box[0].ws_close)(cid)
+  })
+  net2_box.push(n2)
+  let mut opened2 = -1L
+  (n2.ws_open)("wss://example.com/live", [], fn(r) { match r { Ok(cid) => opened2 = cid; Err(e) => panic("ws_open err: " + e) } })
+  let _ = rt2.run_ready()
+  sh2.answer(dns2[0], base_codec::json_obj([("addrs", base_codec::json_arr([base_codec::json_str("93.184.216.34")]))]))
+  let _ = rt2.run_ready()
+  sh2.answer(open2[0], base_codec::json_obj([("id", base_codec::json_int(77))]))
+  let _ = rt2.run_ready()
+  ve_must(opened2 == 77L, "ws opened with id 77")
+  let mut overflowed = false
+  for _ in 0..<(voice_ws_send_queue_most + 2) {
+    match (n2.ws_send_text)(opened2, "{}") {
+      Ok(_) => ()
+      Err(_) => overflowed = true
+    }
+  }
+  let _ = rt2.run_ready()
+  ve_must(overflowed && drops2 == [77L] && close2.length() == 1, "queue overflow drops and closes exactly once")
+
+  // 3. Real voice_net_of_shell async ws.send failure closes ws once and fires dropped once
+  let rt3 = effect::Runtime::new()
+  let dns3 : Array[Int64] = []
+  let open3 : Array[Int64] = []
+  let send3 : Array[Int64] = []
+  let close3 : Array[Int64] = []
+  let drops3 : Array[Int64] = []
+  let sh3 = shell::Shell::stood_in(
+    rt3,
+    fn(id : Int64, op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      match op {
+        "dns.resolve" => dns3.push(id)
+        "ws.open" => open3.push(id)
+        "ws.send" => send3.push(id)
+        "ws.close" => close3.push(id)
+        _ => ()
+      }
+    },
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let net3_box : Array[VoiceNet] = []
+  let n3 = voice_net_of_shell(sh3, fn(_c, _f, _b) { () }, fn(cid) {
+    drops3.push(cid)
+    (net3_box[0].ws_close)(cid)
+  })
+  net3_box.push(n3)
+  let mut opened3 = -1L
+  (n3.ws_open)("wss://example.com/live", [], fn(r) { match r { Ok(cid) => opened3 = cid; Err(e) => panic("ws_open3 err: " + e) } })
+  let _ = rt3.run_ready()
+  sh3.answer(dns3[0], base_codec::json_obj([("addrs", base_codec::json_arr([base_codec::json_str("93.184.216.34")]))]))
+  let _ = rt3.run_ready()
+  sh3.answer(open3[0], base_codec::json_obj([("id", base_codec::json_int(88))]))
+  let _ = rt3.run_ready()
+  ve_must(opened3 == 88L && (n3.ws_send_text)(88L, "{}") is Ok(_), "ws 88 queued send")
+  let _ = rt3.run_ready()
+  ve_must(send3.length() == 1, "ws.send issued")
+  sh3.refuse(send3[0], "broken pipe")
+  let _ = rt3.run_ready()
+  ve_must(drops3 == [88L] && close3.length() == 1, "async write failure drops and closes exactly once")
 }

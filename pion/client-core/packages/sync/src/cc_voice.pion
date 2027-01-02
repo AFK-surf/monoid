@@ -58,6 +58,7 @@ pub struct VoiceHostEvents {
   pub on_audio_out : (Bytes) -> Unit
   pub on_barge_in : () -> Unit
   pub on_delegation : (String, String) -> Unit
+  pub on_delegation_cancelled : (String) -> Unit
   pub on_stop_agent : () -> Unit
   pub on_error : (String, String) -> Unit
   pub on_ended : (String) -> Unit
@@ -66,6 +67,7 @@ pub struct VoiceHostEvents {
 /// Host runner interface implemented by `core_runtime` (`voice_device.pion`) or deterministic tests.
 pub struct VoiceHost {
   pub open_k : (VoiceStartAsk, VoiceHostEvents, (Result[String, (String, String)]) -> Unit) -> Unit
+  pub cancel_pending : (String, String) -> Unit
   pub audio : (String, Bytes, Int64) -> Bool
   pub text : (String, String) -> Bool
   pub delegation_result : (String, String, String) -> Bool
@@ -88,6 +90,7 @@ let voice_secret_bytes_most : Int = 8192
 struct VoiceKept {
   ws : String
   gen : Int
+  run_epoch : Int64
   sub : String
   session_id : String
   provider : String
@@ -107,19 +110,20 @@ struct VoiceKept {
 struct VoiceStore {
   mut host : Option[VoiceHost]
   mut active : Option[VoiceKept]
+  mut pending_ws : String
   mut last_seq : Int64
   mut turn : Int64
   mut audio_out : Option[VoiceAudioOut]
 }
 
 fn VoiceStore::new() -> VoiceStore {
-  VoiceStore::{ host: None, active: None, last_seq: -1L, turn: 0L, audio_out: None }
+  VoiceStore::{ host: None, active: None, pending_ws: "", last_seq: -1L, turn: 0L, audio_out: None }
 }
 
 fn VoiceStore::clear(self : VoiceStore) -> Unit {
   match self.active {
     Some(kept) => {
-      if kept.phase != "ended" && kept.phase != "error" {
+      if !voice_is_terminal(kept.phase) {
         match self.host {
           Some(h) => {
             let _ = (h.stop)(kept.session_id)
@@ -131,16 +135,13 @@ fn VoiceStore::clear(self : VoiceStore) -> Unit {
     None => ()
   }
   self.active = None
+  self.pending_ws = ""
   self.last_seq = -1L
   self.turn += 1L
 }
 
 fn voice_is_terminal(phase : String) -> Bool {
   phase == "ended" || phase == "error"
-}
-
-fn voice_provider_ok(p : String) -> Bool {
-  p == "gemini" || p == "codex"
 }
 
 fn voice_phase_ok(p : String) -> Bool {
@@ -205,28 +206,47 @@ fn voice_append_transcript(text : String) -> String {
   plugins_cut(text, voice_transcript_bytes_most)
 }
 
-/// Static controlled error messages so raw upstream/keychain strings never reach RPC, `doing`, or `voiceSession`.
-fn voice_safe_error_message(code : String) -> String {
+/// Allow-list for error codes originating from `VoiceHost` so unknown upstream strings never reach RPC or `voiceSession`.
+fn voice_known_error_code(code : String) -> String {
   match code {
-    "auth_expired" => "voice provider authentication expired"
-    "webrtc_unsupported" => "WebRTC transport is not available on this host"
-    "webrtc_offer_failed" => "failed to create WebRTC offer"
-    "webrtc_closed" => "WebRTC media connection closed"
-    "codex_http_error" => "Codex voice signaling request failed"
-    "codex_bad_response" => "invalid response from Codex voice endpoint"
-    "codex_ws_failed" => "Codex voice sideband connection failed"
-    "codex_error" => "Codex voice provider reported an error"
-    "gemini_connect_failed" => "Gemini Live connection failed"
-    "gemini_error" => "Gemini Live provider reported an error"
-    "secret_unset" => "Gemini API key is not configured"
-    "secret_unavailable" => "device secure storage is unavailable"
-    "unsupported_provider" => "unsupported voice provider"
-    "voice_superseded" => "superseded by a newer voice call"
-    "voice_session_ended" => "voice session has ended"
-    "voice_session_not_found" => "voice session not found"
-    "voice_delegation_not_found" => "delegation does not match active request"
-    _ => "voice call error"
+    "auth_expired"
+    | "webrtc_unsupported"
+    | "webrtc_offer_failed"
+    | "webrtc_closed"
+    | "codex_http_error"
+    | "codex_bad_response"
+    | "codex_ws_failed"
+    | "codex_error"
+    | "gemini_connect_failed"
+    | "gemini_error"
+    | "secret_unset"
+    | "secret_unavailable"
+    | "unsupported_provider"
+    | "unsupported"
+    | "voice_superseded"
+    | "voice_session_ended"
+    | "voice_session_not_found"
+    | "voice_delegation_not_found" => code
+    _ => "voice_error"
   }
+}
+
+/// Localized safe error text for a whitelisted voice error code (no raw upstream/keychain text).
+fn voice_error_message(lang : String, code : String) -> String {
+  let key = match code {
+    "auth_expired" => "core-misc.voice.authExpired"
+    "webrtc_unsupported" | "webrtc_offer_failed" => "core-misc.voice.webrtcUnavailable"
+    "webrtc_closed" => "core-misc.voice.webrtcClosed"
+    "codex_http_error" | "codex_bad_response" | "codex_ws_failed" | "codex_error" | "gemini_connect_failed" | "gemini_error" => "core-misc.voice.providerError"
+    "secret_unset" => "core-misc.voice.secretUnset"
+    "secret_unavailable" => "core-misc.voice.secretUnavailable"
+    "unsupported_provider" | "unsupported" => "core-misc.voice.unsupported"
+    "voice_superseded" => "core-misc.voice.superseded"
+    "voice_session_ended" | "voice_session_not_found" => "core-misc.voice.sessionEnded"
+    "voice_delegation_not_found" => "core-misc.voice.delegationGone"
+    _ => "core-misc.voice.genericError"
+  }
+  i18n::tr(lang, key)
 }
 
 fn voice_view_of(k : VoiceKept) -> core_bus::TypedVoiceSessionView {
@@ -294,7 +314,7 @@ fn ClientCore::evaluate_voice_topic(self : ClientCore, id : Int64, topic : proto
       if kept.ws != ws || (want != "" && kept.session_id != want) {
         return Some(protocol::CoreEvent::Waiting(id))
       }
-      if kept.gen != self.auth.workspace_auth_gen(kept.ws) || self.db_account_sub != Some(kept.sub) {
+      if self.run_epoch != kept.run_epoch || kept.gen != self.auth.workspace_auth_gen(kept.ws) || self.db_account_sub != Some(kept.sub) {
         self.plugins.voice.clear()
         return Some(protocol::CoreEvent::Waiting(id))
       }
@@ -324,6 +344,7 @@ fn voice_events_early(now : VoiceHostEvents, e : VoiceEarly) -> VoiceHostEvents 
     on_audio_out: fn(pcm) { emit(fn() { (now.on_audio_out)(pcm) }) },
     on_barge_in: fn() { emit(fn() { (now.on_barge_in)() }) },
     on_delegation: fn(did, prompt) { emit(fn() { (now.on_delegation)(did, prompt) }) },
+    on_delegation_cancelled: fn(did) { emit(fn() { (now.on_delegation_cancelled)(did) }) },
     on_stop_agent: fn() { emit(fn() { (now.on_stop_agent)() }) },
     on_error: fn(code, msg) { emit(fn() { (now.on_error)(code, msg) }) },
     on_ended: fn(reason) { emit(fn() { (now.on_ended)(reason) }) },
@@ -347,7 +368,7 @@ fn VoiceEarly::go_live(self : VoiceEarly) -> Unit {
 fn ClientCore::voice_active_for(self : ClientCore, ws : String, session_id : String, turn : Int64) -> Option[VoiceKept] {
   match self.plugins.voice.active {
     Some(kept) if kept.ws == ws && kept.session_id == session_id && kept.turn == turn => {
-      if kept.gen != self.auth.workspace_auth_gen(ws) || self.db_account_sub != Some(kept.sub) {
+      if self.run_epoch != kept.run_epoch || kept.gen != self.auth.workspace_auth_gen(ws) || self.db_account_sub != Some(kept.sub) {
         self.voice_invalidate_workspace(ws)
         return None
       }
@@ -357,17 +378,43 @@ fn ClientCore::voice_active_for(self : ClientCore, ws : String, session_id : Str
   }
 }
 
-/// Stops and ends any active voice call belonging to `ws` (called on workspace auth boundary changes).
+/// Cancels any pending open and stops any non-terminal active voice call owned by `ws` without disturbing unrelated calls.
 pub fn ClientCore::voice_invalidate_workspace(self : ClientCore, ws : String) -> Unit {
+  if self.plugins.voice.pending_ws == ws {
+    self.plugins.voice.pending_ws = ""
+    self.plugins.voice.turn += 1L
+    match (self.plugins.voice.host, self.db_account_sub) {
+      (Some(h), Some(sub)) if sub.length() > 0 => (h.cancel_pending)(sub, ws)
+      _ => ()
+    }
+  }
   match self.plugins.voice.active {
-    Some(kept) if kept.ws == ws => self.voice_stop_active()
+    Some(kept) if kept.ws == ws && !voice_is_terminal(kept.phase) => self.voice_stop_active()
     _ => ()
   }
 }
 
-/// Stops and ends any active voice call regardless of workspace (called on global auth boundary changes).
+/// Cancels pending opens and stops any active voice call regardless of workspace (global auth boundary).
 pub fn ClientCore::voice_invalidate_all(self : ClientCore) -> Unit {
+  if self.plugins.voice.pending_ws != "" {
+    self.plugins.voice.pending_ws = ""
+    self.plugins.voice.turn += 1L
+  }
+  match (self.plugins.voice.host, self.db_account_sub) {
+    (Some(h), Some(sub)) if sub.length() > 0 => (h.cancel_pending)(sub, "")
+    _ => ()
+  }
   self.voice_stop_active()
+}
+
+/// Cancels pending opens, stops any active call, and releases outbound audio callbacks when this core stops.
+pub fn ClientCore::voice_stop_for_shutdown(self : ClientCore) -> Unit {
+  match (self.plugins.voice.host, self.db_account_sub) {
+    (Some(h), Some(sub)) if sub.length() > 0 => (h.cancel_pending)(sub, "")
+    _ => ()
+  }
+  self.plugins.voice.clear()
+  self.plugins.voice.audio_out = None
 }
 
 fn ClientCore::voice_stop_active(self : ClientCore) -> Unit {
@@ -525,10 +572,14 @@ fn ClientCore::call_voice(self : ClientCore, id : Int64, name : String, params :
       }
       match kept.pending_delegation {
         Some((pid, _)) if pid == did => ()
-        _ => return refused(plugins_err("voice_delegation_not_found", voice_safe_error_message("voice_delegation_not_found")))
+        _ => return refused(plugins_err("voice_delegation_not_found", voice_error_message(self.lang, "voice_delegation_not_found")))
       }
+      let prev_sid = kept.session_id
+      let prev_turn = kept.turn
       let prev_del = kept.pending_delegation
       let prev_phase = kept.phase
+      let prev_barge = kept.barge_in_seq
+      let prev_stop = kept.stop_agent_seq
       // Clear before invoking the host so a synchronously promoted next delegation is never overwritten.
       kept.pending_delegation = None
       if kept.phase == "delegating" {
@@ -538,9 +589,15 @@ fn ClientCore::call_voice(self : ClientCore, id : Int64, name : String, params :
         self.push_voice(ws, session_id)
         Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
       } else {
-        kept.pending_delegation = prev_del
-        kept.phase = prev_phase
-        refused(plugins_err("voice_session_not_found", voice_safe_error_message("voice_session_not_found")))
+        // Roll back only if the session stayed non-terminal on the same turn with no newer state event in between.
+        match self.plugins.voice.active {
+          Some(cur) if cur.session_id == prev_sid && cur.turn == prev_turn && !voice_is_terminal(cur.phase) && cur.pending_delegation is None && cur.phase == "listening" && cur.barge_in_seq == prev_barge && cur.stop_agent_seq == prev_stop => {
+            cur.pending_delegation = prev_del
+            cur.phase = prev_phase
+          }
+          _ => ()
+        }
+        refused(plugins_err("voice_session_not_found", voice_error_message(self.lang, "voice_session_not_found")))
       }
     }
     _ => refused(protocol::CoreError::{ code: "unknown_call", message: name })
@@ -595,6 +652,7 @@ fn ClientCore::call_voice_start(self : ClientCore, id : Int64, ws : String, para
   self.plugins.voice.turn += 1L
   let my_turn = self.plugins.voice.turn
   let gen = self.auth.workspace_auth_gen(ws)
+  let saved_run_epoch = self.run_epoch
   let session_of : Array[String] = [""]
   let early = VoiceEarly::{ live: false, said: [] }
   let live_events = VoiceHostEvents::{
@@ -660,6 +718,24 @@ fn ClientCore::call_voice_start(self : ClientCore, id : Int64, ws : String, para
         _ => ()
       }
     },
+    on_delegation_cancelled: fn(did) {
+      match self.voice_active_for(ws, session_of[0], my_turn) {
+        Some(k) if !voice_is_terminal(k.phase) => {
+          match k.pending_delegation {
+            Some((pid, _)) if pid == did => {
+              k.pending_delegation = None
+              if k.phase == "delegating" {
+                k.phase = "listening"
+              }
+            }
+            _ => ()
+          }
+          k.stop_agent_seq += 1L
+          self.push_voice(ws, k.session_id)
+        }
+        _ => ()
+      }
+    },
     on_stop_agent: fn() {
       match self.voice_active_for(ws, session_of[0], my_turn) {
         Some(k) if !voice_is_terminal(k.phase) => {
@@ -672,11 +748,11 @@ fn ClientCore::call_voice_start(self : ClientCore, id : Int64, ws : String, para
     on_error: fn(code, _msg) {
       match self.voice_active_for(ws, session_of[0], my_turn) {
         Some(k) if !voice_is_terminal(k.phase) => {
-          let safe_code = plugins_cut(code, 64)
+          let safe_code = voice_known_error_code(code)
           k.phase = "error"
           k.pending_delegation = None
           k.error_code = safe_code
-          k.error_message = voice_safe_error_message(safe_code)
+          k.error_message = voice_error_message(self.lang, safe_code)
           self.plugins.voice.last_seq = -1L
           self.push_voice(ws, k.session_id)
         }
@@ -708,22 +784,27 @@ fn ClientCore::call_voice_start(self : ClientCore, id : Int64, ws : String, para
     sample_rate,
     channels,
   }
+  self.plugins.voice.pending_ws = ws
   (host.open_k)(ask, voice_events_early(live_events, early), fn(r) {
+    if self.plugins.voice.turn == my_turn {
+      self.plugins.voice.pending_ws = ""
+    }
     match r {
       Ok(session_id) => {
-        if self.plugin_fence_err(f).is_some() || self.auth.workspace_auth_gen(ws) != gen || self.db_account_sub != Some(sub) {
+        if self.run_epoch != saved_run_epoch || self.plugin_fence_err(f).is_some() || self.auth.workspace_auth_gen(ws) != gen || self.db_account_sub != Some(sub) {
           let _ = (host.stop)(session_id)
           return self.reply_later(protocol::CoreEvent::Err(id, plugins_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale"))))
         }
         if self.plugins.voice.turn != my_turn {
           let _ = (host.stop)(session_id)
-          return self.reply_later(protocol::CoreEvent::Err(id, plugins_err("voice_superseded", voice_safe_error_message("voice_superseded"))))
+          return self.reply_later(protocol::CoreEvent::Err(id, plugins_err("voice_superseded", voice_error_message(self.lang, "voice_superseded"))))
         }
         session_of[0] = session_id
         self.plugins.voice.last_seq = -1L
         self.plugins.voice.active = Some(VoiceKept::{
           ws,
           gen,
+          run_epoch: saved_run_epoch,
           sub,
           session_id,
           provider,
@@ -747,7 +828,10 @@ fn ClientCore::call_voice_start(self : ClientCore, id : Int64, ws : String, para
         ]), None))
         early.go_live()
       }
-      Err((code, _message)) => self.reply_later(protocol::CoreEvent::Err(id, plugins_err(code, voice_safe_error_message(code))))
+      Err((code, _message)) => {
+        let safe_code = voice_known_error_code(code)
+        self.reply_later(protocol::CoreEvent::Err(id, plugins_err(safe_code, voice_error_message(self.lang, safe_code))))
+      }
     }
   })
   None
@@ -789,7 +873,7 @@ fn ClientCore::call_voice_secret(self : ClientCore, id : Int64, name : String, w
   }
   let stale = fn() -> Bool { self.plugin_fence_err(f).is_some() || self.db_account_sub != Some(sub) }
   let stale_err = fn() { self.reply_later(protocol::CoreEvent::Err(id, plugins_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale")))) }
-  let failed = fn(_why : String) { self.reply_later(protocol::CoreEvent::Err(id, plugins_err("secret_unavailable", voice_safe_error_message("secret_unavailable")))) }
+  let failed = fn(_why : String) { self.reply_later(protocol::CoreEvent::Err(id, plugins_err("secret_unavailable", voice_error_message(self.lang, "secret_unavailable")))) }
   let done = fn(r : Result[Unit, String]) {
     if stale() { return stale_err() }
     match r {

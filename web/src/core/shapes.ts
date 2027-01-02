@@ -792,7 +792,9 @@ export interface PrefsView {
 	voiceProvider?: string;
 	/**
 	 * Flat settings passed to the selected voice call provider (for example `voice`, `model`): up to 32 keys
-	 * matching `[a-z0-9._-]{1,80}`, each a string (up to 128 UTF-8 bytes), boolean, or safe integer.
+	 * matching `[a-z0-9._-]{1,80}`, each a string (up to 128 UTF-8 bytes), boolean, or safe integer, up to 2048
+	 * serialized UTF-8 bytes total; rejects credential-like key names containing `key`, `token`, `secret`, `password`,
+	 * or `auth`.
 	 */
 	voiceConfig?: Record<string, unknown>;
 	/**

@@ -42,6 +42,7 @@ struct GeminiVoiceState {
   mut user_turn_done : Bool
   mut assistant_text : String
   mut assistant_turn_done : Bool
+  mut awaiting_stale_turn_complete : Bool
   held : Array[GeminiHeldAudio]
   mut held_bytes : Int
   pending_out : Array[String]
@@ -197,7 +198,7 @@ fn GeminiVoiceState::fail(self : GeminiVoiceState, code : String) -> Unit {
   self.closed = true
   self.clear_buffers()
   self.close_ws()
-  (self.ev.on_error)(code, voice_safe_msg(code))
+  (self.ev.on_error)(code, "")
 }
 
 fn GeminiVoiceState::send_or_queue(self : GeminiVoiceState, frame : String) -> Bool {
@@ -234,25 +235,14 @@ fn GeminiVoiceState::promote_next_delegation(self : GeminiVoiceState) -> Unit {
   (self.ev.on_delegation)(next.0, next.1)
 }
 
-fn GeminiVoiceState::hold_audio(self : GeminiVoiceState, b64 : String, rate : Int64) -> Unit {
+fn GeminiVoiceState::hold_audio(self : GeminiVoiceState, b64 : String, rate : Int64) -> Bool {
   let sz = b64.to_bytes().length()
-  if sz > voice_gemini_held_bytes {
-    return
+  if sz > voice_gemini_held_bytes || self.held.length() >= voice_gemini_held_frames || self.held_bytes + sz > voice_gemini_held_bytes {
+    return false
   }
   self.held.push(GeminiHeldAudio::{ b64, rate })
   self.held_bytes = self.held_bytes + sz
-  while self.held.length() > voice_gemini_held_frames || (self.held_bytes > voice_gemini_held_bytes && self.held.length() > 1) {
-    let drop_len = self.held[0].b64.to_bytes().length()
-    let rest : Array[GeminiHeldAudio] = []
-    for i in 1..<self.held.length() {
-      rest.push(self.held[i])
-    }
-    self.held.clear()
-    for item in rest {
-      self.held.push(item)
-    }
-    self.held_bytes = self.held_bytes - drop_len
-  }
+  true
 }
 
 fn GeminiVoiceState::handle_frame(self : GeminiVoiceState, conn : Int64, frame : String, _binary : Bool) -> Unit {
@@ -302,6 +292,7 @@ fn GeminiVoiceState::handle_frame(self : GeminiVoiceState, conn : Int64, frame :
           interrupted = true
           self.user_turn_done = true
           self.assistant_turn_done = true
+          self.awaiting_stale_turn_complete = true
           (self.ev.on_barge_in)()
           (self.ev.on_phase)("listening")
         }
@@ -341,12 +332,12 @@ fn GeminiVoiceState::handle_frame(self : GeminiVoiceState, conn : Int64, frame :
                     let mime = voice_json_str_or(data_obj, "mimeType", "")
                     if mime.starts_with("audio/pcm") {
                       let b64 = voice_json_str_or(data_obj, "data", "")
-                      match base_codec::base64_decode(b64) {
-                        Some(pcm) if pcm.length() > 0 => {
+                      match voice_decode_pcm(b64) {
+                        Some(pcm) => {
                           (self.ev.on_audio_out)(pcm)
                           (self.ev.on_phase)("speaking")
                         }
-                        _ => ()
+                        None => ()
                       }
                     }
                   }
@@ -361,8 +352,13 @@ fn GeminiVoiceState::handle_frame(self : GeminiVoiceState, conn : Int64, frame :
       }
       match base_codec::json_get(sc, "turnComplete") {
         Some(base_codec::Json::Bool(true)) => {
-          self.user_turn_done = true
           self.assistant_turn_done = true
+          if self.awaiting_stale_turn_complete {
+            // A stale `turnComplete` following `interrupted` must not cut off a fresh user utterance already underway.
+            self.awaiting_stale_turn_complete = false
+          } else {
+            self.user_turn_done = true
+          }
           (self.ev.on_phase)("listening")
         }
         _ => ()
@@ -374,7 +370,7 @@ fn GeminiVoiceState::handle_frame(self : GeminiVoiceState, conn : Int64, frame :
     Some(cancel_obj) =>
     match base_codec::json_get(cancel_obj, "ids") {
       Some(base_codec::Json::Arr(ids)) => {
-        let mut active_cancelled = false
+        let cancelled_ids : Array[String] = []
         for raw_id in ids {
           match raw_id {
             base_codec::Json::Str(cid) => {
@@ -390,14 +386,16 @@ fn GeminiVoiceState::handle_frame(self : GeminiVoiceState, conn : Int64, frame :
               }
               if self.active_delegation_id == cid {
                 self.active_delegation_id = ""
-                active_cancelled = true
+                cancelled_ids.push(cid)
               }
             }
             _ => ()
           }
         }
-        if active_cancelled {
-          (self.ev.on_stop_agent)()
+        if cancelled_ids.length() > 0 {
+          for cid in cancelled_ids {
+            (self.ev.on_delegation_cancelled)(cid)
+          }
           self.promote_next_delegation()
         }
       }
@@ -458,6 +456,7 @@ fn voice_gemini_start(
     user_turn_done: false,
     assistant_text: "",
     assistant_turn_done: false,
+    awaiting_stale_turn_complete: false,
     held: [],
     held_bytes: 0,
     pending_out: [],
@@ -491,8 +490,7 @@ fn voice_gemini_start(
       }
       let b64 = base_codec::base64_encode(pcm)
       if !st.setup_done || st.conn_id < 0L {
-        st.hold_audio(b64, st.default_rate)
-        return true
+        return st.hold_audio(b64, st.default_rate)
       }
       match (st.net.ws_send_text)(st.conn_id, gemini_audio_frame(st.default_rate, b64)) {
         Ok(_) => true
@@ -501,8 +499,11 @@ fn voice_gemini_start(
     },
     send_text: fn(text) { st.send_or_queue(gemini_text_frame(text)) },
     send_delegation_result: fn(call_id, output) {
+      if st.closed || st.active_delegation_id == "" || st.active_delegation_id != call_id {
+        return false
+      }
       let ok = st.send_or_queue(gemini_tool_response_frame(call_id, "delegate_to_agent", output))
-      if ok && st.active_delegation_id == call_id {
+      if ok {
         st.active_delegation_id = ""
         st.promote_next_delegation()
       }

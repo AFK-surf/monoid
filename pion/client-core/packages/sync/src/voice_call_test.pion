@@ -30,6 +30,7 @@ struct MockVoiceState {
   opened : Array[VoiceStartAsk]
   events : Map[String, VoiceHostEvents]
   stopped : Array[String]
+  cancelled_pending : Array[(String, String)]
   audio_sent : Array[(String, Int)]
   texts : Array[(String, String)]
   delegation_results : Array[(String, String, String)]
@@ -45,6 +46,9 @@ fn mock_voice_host(st : MockVoiceState) -> VoiceHost {
       st.opened.push(ask)
       st.events.set(sid, ev)
       k(Ok(sid))
+    },
+    cancel_pending: fn(account, ws) {
+      st.cancelled_pending.push((account, ws))
     },
     audio: fn(sid, bytes, _ms) {
       st.audio_sent.push((sid, bytes.length()))
@@ -136,7 +140,7 @@ test "voice ops return unsupported when no VoiceHost is attached" {
 
 test "voice lifecycle, barge-in, delegation, idempotent mute, and secret safety" {
   let core = vc_core("acct-voice-life")
-  let st = MockVoiceState::{ next_id: 0, opened: [], events: Map::new(), stopped: [], audio_sent: [], texts: [], delegation_results: [], mutes: [], secrets: Map::new() }
+  let st = MockVoiceState::{ next_id: 0, opened: [], events: Map::new(), stopped: [], cancelled_pending: [], audio_sent: [], texts: [], delegation_results: [], mutes: [], secrets: Map::new() }
   core.set_voice_host(mock_voice_host(st))
   let pcm_events : Array[(String, Int)] = []
   let barge_events : Array[String] = []
@@ -219,7 +223,7 @@ test "voice lifecycle, barge-in, delegation, idempotent mute, and secret safety"
 
 test "voice concurrency: starting a new call stops the previous one and ignores stale callbacks" {
   let core = vc_core("acct-voice-mutex")
-  let st = MockVoiceState::{ next_id: 0, opened: [], events: Map::new(), stopped: [], audio_sent: [], texts: [], delegation_results: [], mutes: [], secrets: Map::new() }
+  let st = MockVoiceState::{ next_id: 0, opened: [], events: Map::new(), stopped: [], cancelled_pending: [], audio_sent: [], texts: [], delegation_results: [], mutes: [], secrets: Map::new() }
   core.set_voice_host(mock_voice_host(st))
 
   let s1 = vc_wire(core, "{\"id\":1,\"call\":\"voice.start\",\"params\":{\"workspace\":\"ws-vc\",\"provider\":\"gemini\"}}")
@@ -247,11 +251,40 @@ test "voice concurrency: starting a new call stops the previous one and ignores 
   (ev2.on_assistant_transcript)("after invalidate", true)
   let after_inv = vc_wire(core, "{\"id\":5,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-vc\",\"id\":\"\"}}")
   vc_must(after_inv.contains("\"phase\":\"ended\"") && !after_inv.contains("after invalidate"), "ended & ignores post-invalidate callbacks: " + after_inv)
+
+  // Invalidating a workspace with an already-terminal call must not bump turn for an unrelated pending call
+  let pending_cb : Array[(Result[String, (String, String)]) -> Unit] = []
+  let defer_host = VoiceHost::{
+    ..mock_voice_host(st),
+    open_k: fn(ask, ev, k) {
+      st.next_id += 1
+      st.opened.push(ask)
+      st.events.set("voice-test-" + st.next_id.to_string(), ev)
+      pending_cb.push(k)
+    },
+  }
+  core.set_voice_host(defer_host)
+  core.membership.set_role("ws-other", "owner")
+  let _ = vc_wire(core, "{\"id\":6,\"call\":\"voice.start\",\"params\":{\"workspace\":\"ws-other\",\"provider\":\"gemini\"}}")
+  let turn_before = core.plugins.voice.turn
+  core.voice_invalidate_workspace("ws-vc")
+  vc_must(core.plugins.voice.turn == turn_before, "invalidating terminal ws-vc must not bump turn for pending ws-other")
+  (pending_cb[0])(Ok("voice-test-3"))
+  let ok_other = vc_wire(core, "{\"id\":7,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-other\",\"id\":\"\"}}")
+  vc_must(ok_other.contains("\"sessionId\":\"voice-test-3\"") && ok_other.contains("\"phase\":\"connecting\""), "pending ws-other started cleanly: " + ok_other)
+
+  // Account shutdown cancels pending open, stops active call, and ignores post-stop callbacks
+  core.stop()
+  vc_must(st.stopped.contains("voice-test-3"), "core.stop stops active call")
+  vc_must(st.cancelled_pending.length() >= 1, "core.stop calls cancel_pending")
+  let ev3 = match st.events.get("voice-test-3") { Some(e) => e; None => panic("missing ev3") }
+  (ev3.on_assistant_transcript)("post-stop", true)
+  vc_must(core.plugins.voice.active is None && core.plugins.voice.audio_out is None, "core.stop cleared active and audio_out")
 }
 
-test "voice delegationResult preserves pendingDelegation on host false and safe error hides raw strings" {
+test "voice delegationResult: safe rollback, terminal non-rollback, cancel clears pending, and unknown error allow-list" {
   let core = vc_core("acct-voice-safety")
-  let st = MockVoiceState::{ next_id: 0, opened: [], events: Map::new(), stopped: [], audio_sent: [], texts: [], delegation_results: [], mutes: [], secrets: Map::new() }
+  let st = MockVoiceState::{ next_id: 0, opened: [], events: Map::new(), stopped: [], cancelled_pending: [], audio_sent: [], texts: [], delegation_results: [], mutes: [], secrets: Map::new() }
   let fail_host = VoiceHost::{
     ..mock_voice_host(st),
     delegation_result: fn(_sid, _did, _out) { false },
@@ -268,9 +301,39 @@ test "voice delegationResult preserves pendingDelegation on host false and safe 
   let snap = vc_wire(core, "{\"id\":4,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-vc\",\"id\":\"\"}}")
   vc_must(snap.contains("\"id\":\"del-keep\"") && snap.contains("\"phase\":\"delegating\""), "pendingDelegation preserved when host returns false: " + snap)
 
-  (ev.on_error)("gemini_error", "leak secret sk-raw-9999")
-  let err_snap = vc_wire(core, "{\"id\":5,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-vc\",\"id\":\"\"}}")
-  vc_must(err_snap.contains("\"phase\":\"error\"") && !err_snap.contains("sk-raw-9999") && err_snap.contains("Gemini Live provider reported an error"), "raw upstream error replaced with safe static text: " + err_snap)
+  // Cancelling the sole delegation clears pendingDelegation and rejects subsequent delegationResult
+  (ev.on_delegation_cancelled)("del-keep")
+  let _ = core.drain_pending_wire_events()
+  let after_cancel = vc_wire(core, "{\"id\":41,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-vc\",\"id\":\"\"}}")
+  vc_must(!after_cancel.contains("del-keep") && after_cancel.contains("\"phase\":\"listening\"") && after_cancel.contains("\"stopAgentSeq\":1"), "cancel clears pendingDelegation: " + after_cancel)
+  let late_del = vc_wire(core, "{\"id\":42,\"call\":\"voice.delegationResult\",\"params\":{\"workspace\":\"ws-vc\",\"sessionId\":\"voice-test-1\",\"delegationId\":\"del-keep\",\"output\":\"late\"}}")
+  vc_must(late_del.contains("\"code\":\"voice_delegation_not_found\""), "cancelled delegation refused: " + late_del)
+
+  // If sending delegationResult synchronously transitions the session to ended and returns false, do NOT roll back to delegating
+  let drop_host = VoiceHost::{
+    ..mock_voice_host(st),
+    delegation_result: fn(_sid, _did, _out) {
+      (ev.on_ended)("disconnected")
+      false
+    },
+  }
+  core.set_voice_host(drop_host)
+  (ev.on_delegation)("del-drop", "send while dropping")
+  let _ = core.drain_pending_wire_events()
+  let _ = vc_wire(core, "{\"id\":43,\"call\":\"voice.delegationResult\",\"params\":{\"workspace\":\"ws-vc\",\"sessionId\":\"voice-test-1\",\"delegationId\":\"del-drop\",\"output\":\"x\"}}")
+  let ended_snap = vc_wire(core, "{\"id\":44,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-vc\",\"id\":\"\"}}")
+  vc_must(ended_snap.contains("\"phase\":\"ended\"") && !ended_snap.contains("del-drop"), "terminal ended must not roll back to delegating: " + ended_snap)
+
+  // Unknown upstream error code is mapped to allow-listed `voice_error` with localized safe message
+  let core2 = vc_core("acct-voice-err-allow")
+  let st2 = MockVoiceState::{ next_id: 0, opened: [], events: Map::new(), stopped: [], cancelled_pending: [], audio_sent: [], texts: [], delegation_results: [], mutes: [], secrets: Map::new() }
+  core2.set_voice_host(mock_voice_host(st2))
+  let _ = vc_wire(core2, "{\"id\":1,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-vc\",\"id\":\"\"}}")
+  let _ = vc_wire(core2, "{\"id\":2,\"call\":\"voice.start\",\"params\":{\"workspace\":\"ws-vc\",\"provider\":\"gemini\"}}")
+  let ev2 = match st2.events.get("voice-test-1") { Some(e) => e; None => panic("missing ev2") }
+  (ev2.on_error)("sk_raw_secret_code", "leak secret sk-raw-9999")
+  let err_snap = vc_wire(core2, "{\"id\":5,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-vc\",\"id\":\"\"}}")
+  vc_must(err_snap.contains("\"phase\":\"error\"") && err_snap.contains("\"errorCode\":\"voice_error\"") && !err_snap.contains("sk_raw_secret_code") && !err_snap.contains("sk-raw-9999"), "unknown code mapped to voice_error without leak: " + err_snap)
 }
 
 test "voice VoiceEarly go_live drains re-entrant callbacks in order" {

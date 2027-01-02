@@ -19,6 +19,7 @@ let voice_codex_ws_base : String = "wss://chatgpt.com/backend-api/codex-voice/li
 let voice_codex_default_model : String = "gpt-live-1.1-codex"
 let voice_codex_sdp_bytes_most : Int = 65536
 let voice_codex_chunk_bytes : Int = 500
+let voice_codex_delegation_queue_most : Int = 16
 
 struct CodexVoiceState {
   session_id : String
@@ -40,6 +41,8 @@ struct CodexVoiceState {
   mut user_turn_done : Bool
   mut assistant_text : String
   mut assistant_turn_done : Bool
+  mut active_delegation_id : String
+  delegation_queue : Array[(String, String)]
 }
 
 fn codex_model_of(config : base_codec::Json) -> String {
@@ -114,7 +117,26 @@ fn CodexVoiceState::cleanup(self : CodexVoiceState) -> Unit {
     self.webrtc_open = false
     (self.webrtc.close)(self.session_id)
   }
+  self.active_delegation_id = ""
+  self.delegation_queue.clear()
   self.access_token = ""
+}
+
+fn CodexVoiceState::promote_next_delegation(self : CodexVoiceState) -> Unit {
+  if self.active_delegation_id != "" || self.delegation_queue.length() == 0 {
+    return
+  }
+  let next = self.delegation_queue[0]
+  let rest : Array[(String, String)] = []
+  for i in 1..<self.delegation_queue.length() {
+    rest.push(self.delegation_queue[i])
+  }
+  self.delegation_queue.clear()
+  for item in rest {
+    self.delegation_queue.push(item)
+  }
+  self.active_delegation_id = next.0
+  (self.ev.on_delegation)(next.0, next.1)
 }
 
 fn CodexVoiceState::fail(self : CodexVoiceState, code : String) -> Unit {
@@ -123,7 +145,7 @@ fn CodexVoiceState::fail(self : CodexVoiceState, code : String) -> Unit {
   }
   self.closed = true
   self.cleanup()
-  (self.ev.on_error)(code, voice_safe_msg(code))
+  (self.ev.on_error)(code, "")
 }
 
 fn CodexVoiceState::open_sideband(self : CodexVoiceState) -> Unit {
@@ -164,12 +186,12 @@ fn CodexVoiceState::handle_ws_frame(self : CodexVoiceState, cid : Int64, frame :
     "session.started" | "session.updated" => (self.ev.on_phase)("listening")
     "output_audio.delta" => {
       let b64 = voice_json_str_or(j, "audio", "")
-      match base_codec::base64_decode(b64) {
-        Some(pcm) if pcm.length() > 0 => {
+      match voice_decode_pcm(b64) {
+        Some(pcm) => {
           (self.ev.on_audio_out)(pcm)
           (self.ev.on_phase)("speaking")
         }
-        _ => ()
+        None => ()
       }
     }
     "input_transcript.added" =>
@@ -243,7 +265,16 @@ fn CodexVoiceState::handle_ws_frame(self : CodexVoiceState, cid : Int64, frame :
                   }
                 }
               }
-              (self.ev.on_delegation)(did, sb.to_string())
+              let prompt = sb.to_string()
+              if prompt.length() == 0 {
+                return
+              }
+              if self.active_delegation_id == "" {
+                self.active_delegation_id = did
+                (self.ev.on_delegation)(did, prompt)
+              } else if self.delegation_queue.length() < voice_codex_delegation_queue_most {
+                self.delegation_queue.push((did, prompt))
+              }
             }
             _ => ()
           }
@@ -284,6 +315,8 @@ fn voice_codex_start(
     user_turn_done: false,
     assistant_text: "",
     assistant_turn_done: false,
+    active_delegation_id: "",
+    delegation_queue: [],
   }
   (st.webrtc.on_audio_out)(session_id, fn(pcm) {
     if !st.closed && pcm.length() > 0 {
@@ -299,7 +332,7 @@ fn voice_codex_start(
       if reason == "closed" {
         (st.ev.on_ended)(reason)
       } else {
-        (st.ev.on_error)("webrtc_closed", voice_safe_msg("webrtc_closed"))
+        (st.ev.on_error)("webrtc_closed", "")
       }
     }
   })
@@ -402,23 +435,33 @@ fn voice_codex_start(
       true
     },
     send_delegation_result: fn(delegation_id, output) {
-      if st.closed || st.conn_id < 0L {
+      if st.closed || st.conn_id < 0L || st.active_delegation_id == "" || st.active_delegation_id != delegation_id {
         return false
       }
       let chunks = voice_utf8_chunks(output, voice_codex_chunk_bytes)
-      if chunks.length() == 0 {
-        return match (st.net.ws_send_text)(st.conn_id, codex_delegation_append_frame(delegation_id, "")) {
+      let ok = if chunks.length() == 0 {
+        match (st.net.ws_send_text)(st.conn_id, codex_delegation_append_frame(delegation_id, "")) {
           Ok(_) => true
           Err(_) => false
         }
-      }
-      for chunk in chunks {
-        match (st.net.ws_send_text)(st.conn_id, codex_delegation_append_frame(delegation_id, chunk)) {
-          Ok(_) => ()
-          Err(_) => return false
+      } else {
+        let mut sent = true
+        for chunk in chunks {
+          match (st.net.ws_send_text)(st.conn_id, codex_delegation_append_frame(delegation_id, chunk)) {
+            Ok(_) => ()
+            Err(_) => {
+              sent = false
+              break
+            }
+          }
         }
+        sent
       }
-      true
+      if ok {
+        st.active_delegation_id = ""
+        st.promote_next_delegation()
+      }
+      ok
     },
     mute: fn(m) { st.muted = m },
     stop: fn() {

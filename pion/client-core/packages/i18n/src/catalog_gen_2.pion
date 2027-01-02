@@ -349,6 +349,17 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-misc.vault.words.count恢复码是 24 个单词，现在是 {n} 个：请检查有没有漏掉或多出的单词復原碼是 24 個單字，現在是 {n} 個：請檢查有沒有漏掉或多出的單字The recovery words are 24, and there are {n} here: check for a missing or extra word復元コードは 24 語ですが、現在 {n} 語です。抜けや余分な単語がないか確認してください복구 코드는 24개 단어인데 지금은 {n}개입니다. 빠지거나 더 들어간 단어가 없는지 확인하세요
   #|core-misc.vault.words.sum恢复码校验未通过：有单词写错了，或顺序不对復原碼校驗未通過：有單字寫錯了，或順序不對The recovery words do not add up: one is wrong or out of place復元コードを検証できませんでした。単語が間違っているか、順序が違います복구 코드 검증에 실패했습니다. 단어가 틀렸거나 순서가 다릅니다
   #|core-misc.vault.words.unknown「{word}」不是恢复码里的单词：请检查拼写「{word}」不是復原碼裡的單字：請檢查拼寫“{word}” is not one of the recovery words: check its spelling「{word}」は復元コードの単語ではありません。スペルを確認してください'{word}'은(는) 복구 코드의 단어가 아닙니다. 철자를 확인하세요
+  #|core-misc.voice.authExpired语音服务登录已过期，请重新登录后再试。語音服務登入已過期，請重新登入後再試。Voice provider authentication expired. Sign in again to continue.音声プロバイダーの認証が期限切れになりました。再度サインインしてください。음성 공급자 인증이 만료되었습니다. 다시 로그인한 뒤 시도하세요.
+  #|core-misc.voice.delegationGone该委派请求已不再有效。該委派請求已不再有效。This delegation request is no longer active.この委任リクエストはすでに有効ではありません。이 위임 요청은 더 이상 활성 상태가 아닙니다.
+  #|core-misc.voice.genericError语音通话出错。語音通話發生錯誤。Voice call error.音声通話でエラーが発生しました。음성 통화 오류가 발생했습니다.
+  #|core-misc.voice.providerError语音服务未能完成这次通话。語音服務未能完成這次通話。The voice provider could not complete this call.音声プロバイダーで通話を完了できませんでした。음성 공급자가 통화를 완료하지 못했습니다.
+  #|core-misc.voice.secretUnavailable设备安全存储暂不可用。裝置安全儲存暫不可用。Device secure storage is unavailable.端末のセキュアストレージを利用できません。기기 보안 저장소를 사용할 수 없습니다.
+  #|core-misc.voice.secretUnset当前设备尚未配置 Gemini API 密钥。目前裝置尚未設定 Gemini API 金鑰。No Gemini API key is configured on this device.この端末に Gemini API キーが設定されていません。이 기기에 Gemini API 키가 설정되어 있지 않습니다.
+  #|core-misc.voice.sessionEnded本次语音通话已结束。本次語音通話已結束。This voice call has already ended.この音声通話はすでに終了しています。이 음성 통화는 이미 종료되었습니다.
+  #|core-misc.voice.superseded已被新的语音通话取代。已被新的語音通話取代。Replaced by a newer voice call.新しい音声通話に置き換えられました。새 음성 통화로 대체되었습니다.
+  #|core-misc.voice.unsupported当前不支持这项语音操作。目前不支援這項語音操作。This voice operation is not supported.この音声操作はサポートされていません。지원되지 않는 음성 작업입니다.
+  #|core-misc.voice.webrtcClosed语音媒体连接已断开。語音媒體連線已中斷。The voice media connection closed.音声メディア接続が切断されました。음성 미디어 연결이 종료되었습니다.
+  #|core-misc.voice.webrtcUnavailable当前设备不支持 WebRTC 语音传输。目前裝置不支援 WebRTC 語音傳輸。WebRTC voice transport is not available on this device.この端末では WebRTC 音声トランスポートを利用できません。이 기기에서는 WebRTC 음성 전송을 사용할 수 없습니다.
   #|core-misc.wake.dropped页面回到前台，重新请求頁面回到前景，重新請求Back in foreground; retryingフォアグラウンドに復帰したため再試行しています화면으로 돌아와 다시 요청하는 중
   #|core-misc.wake.gone页面回到前台，重新连接頁面回到前景，重新連線Back in foreground; reconnectingフォアグラウンドに復帰したため再接続しています화면으로 돌아와 다시 연결하는 중
   #|core-misc.wake.network网络变了，重新连接網路變了，重新連線Network changed; reconnectingネットワークが切り替わったため再接続しています네트워크가 변경되어 다시 연결하는 중

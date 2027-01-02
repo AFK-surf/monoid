@@ -10,11 +10,14 @@ import "shell"
 let voice_net_timeout_ms : Int64 = 15000L
 let voice_ws_send_queue_most : Int = 128
 let voice_transcript_bytes_most : Int = 16384
+let voice_audio_b64_bytes_most : Int = 262144
+let voice_audio_pcm_bytes_most : Int = 196608
 
 struct VoiceWsQueue {
   pending : Array[String]
   mut sending : Bool
   mut closed : Bool
+  mut dropped_fired : Bool
 }
 
 /// HTTP request passed through `VoiceNet`.
@@ -42,6 +45,17 @@ struct VoiceEngine {
   stop : () -> Unit
   on_ws_frame : (Int64, String, Bool) -> Unit
   on_ws_dropped : (Int64) -> Unit
+}
+
+/// Strictly decodes inbound s16le PCM base64 audio with byte caps and even-sample alignment.
+fn voice_decode_pcm(b64 : String) -> Option[Bytes] {
+  if b64.length() == 0 || b64.to_bytes().length() > voice_audio_b64_bytes_most {
+    return None
+  }
+  match base_codec::base64_decode_strict(b64) {
+    Some(pcm) if pcm.length() > 0 && pcm.length() <= voice_audio_pcm_bytes_most && pcm.length() % 2 == 0 => Some(pcm)
+    _ => None
+  }
 }
 
 /// Splits `s` into valid UTF-8 chunks, each strictly `<= max_bytes` bytes (never splitting a multibyte character).
@@ -106,50 +120,6 @@ fn voice_utf8_cap(s : String, max_bytes : Int) -> String {
     slice[i] = b[i]
   }
   slice.to_string()
-}
-
-/// Controlled static error strings so raw upstream/keychain errors never leak secrets or internal details.
-fn voice_safe_msg(code : String) -> String {
-  match code {
-    "auth_expired" => "voice provider authentication expired"
-    "webrtc_unsupported" => "WebRTC transport is not available on this host"
-    "webrtc_offer_failed" => "failed to create WebRTC offer"
-    "webrtc_closed" => "WebRTC media connection closed"
-    "codex_http_error" => "Codex voice signaling request failed"
-    "codex_bad_response" => "invalid response from Codex voice endpoint"
-    "codex_ws_failed" => "Codex voice sideband connection failed"
-    "codex_error" => "Codex voice provider reported an error"
-    "gemini_connect_failed" => "Gemini Live connection failed"
-    "gemini_error" => "Gemini Live provider reported an error"
-    "secret_unset" => "Gemini API key is not configured"
-    "secret_unavailable" => "device secure storage is unavailable"
-    "unsupported_provider" => "unsupported voice provider"
-    "unsupported" => "unsupported voice operation"
-    "voice_superseded" => "superseded by a newer voice call"
-    _ => "voice call error"
-  }
-}
-
-/// Replaces any occurrence of `secret` in `text` with `[redacted]` before surfacing errors or logs.
-fn voice_redact_secret(text : String, secret : String) -> String {
-  if secret.length() == 0 || !text.contains(secret) {
-    return text
-  }
-  let out = StringBuilder::new()
-  let mut pos = 0
-  let slen = secret.length()
-  while pos < text.length() {
-    let rem = text.slice(pos, text.length())
-    let idx = rem.index_of(secret)
-    if idx < 0 {
-      out.write_string(rem)
-      break
-    }
-    out.write_string(rem.slice(0, idx))
-    out.write_string("[redacted]")
-    pos = pos + idx + slen
-  }
-  out.to_string()
 }
 
 fn voice_slug_ok(t : String) -> Bool {
@@ -272,7 +242,13 @@ fn voice_resolve_k(sh : shell::Shell, url : String, k : (Result[(String, Int), S
   })
 }
 
-fn voice_ws_pump(sh : shell::Shell, id : Int64, q : VoiceWsQueue, dropped : (Int64) -> Unit) -> Unit {
+fn voice_ws_pump(
+  sh : shell::Shell,
+  id : Int64,
+  q : VoiceWsQueue,
+  alive : () -> Bool,
+  fail_queue : (Int64, VoiceWsQueue) -> Unit,
+) -> Unit {
   if q.closed || q.sending || q.pending.length() == 0 {
     return
   }
@@ -287,6 +263,13 @@ fn voice_ws_pump(sh : shell::Shell, id : Int64, q : VoiceWsQueue, dropped : (Int
     q.pending.push(item)
   }
   voice_task(sh, fn(end) {
+    // Re-check liveness right before issuing the send in case the call stopped after fork was queued.
+    if q.closed || !alive() {
+      q.sending = false
+      end()
+      fail_queue(id, q)
+      return
+    }
     sh.ws_send_text_k(id, payload, fn(ex : effect::Exit[Unit]) -> Unit {
       end()
       q.sending = false
@@ -294,20 +277,15 @@ fn voice_ws_pump(sh : shell::Shell, id : Int64, q : VoiceWsQueue, dropped : (Int
         return
       }
       match ex {
-        effect::Exit::Succeeded(_) => voice_ws_pump(sh, id, q, dropped)
-        _ => {
-          q.closed = true
-          q.pending.clear()
-          sh.ws_close(id)
-          dropped(id)
-        }
+        effect::Exit::Succeeded(_) => voice_ws_pump(sh, id, q, alive, fail_queue)
+        _ => fail_queue(id, q)
       }
     })
   })
 }
 
 /// Builds a `VoiceNet` backed by `Shell` (`dns.resolve` + pinned `entry` on `stream.open` / `ws.open`),
-/// with bounded sequential WS send queues and cancellation checks via `alive`.
+/// with bounded sequential WS send queues, single idempotent close/drop exits, and task-entry cancellation checks.
 fn voice_net_of_shell(
   sh : shell::Shell,
   frame : (Int64, String, Bool) -> Unit,
@@ -315,9 +293,25 @@ fn voice_net_of_shell(
   alive~ : () -> Bool = fn() { true },
 ) -> VoiceNet {
   let queues : Map[Int64, VoiceWsQueue] = Map::new()
+  let fail_queue = fn(id : Int64, q : VoiceWsQueue) {
+    if q.closed {
+      return
+    }
+    q.closed = true
+    q.pending.clear()
+    // Keep the closed tombstone in `queues` until `ws_close(id)` runs so `sh.ws_close` fires exactly once.
+    voice_task(sh, fn(end) {
+      sh.ws_close(id)
+      end()
+    })
+    if !q.dropped_fired {
+      q.dropped_fired = true
+      dropped(id)
+    }
+  }
   let close_one = fn(id : Int64) {
     match queues.get(id) {
-      Some(q) if q.closed => ()
+      Some(q) if q.closed => queues.remove(id)
       Some(q) => {
         q.closed = true
         q.pending.clear()
@@ -344,6 +338,11 @@ fn voice_net_of_shell(
           Err(e) => done(Err(e))
           Ok((ip, port)) =>
           voice_task(sh, fn(end) {
+            // Re-check liveness inside the forked task right before calling `stream_open_k`.
+            if !alive() {
+              end()
+              return done(Err("request stopped"))
+            }
             sh.stream_open_k(
               req.method,
               req.url,
@@ -385,6 +384,11 @@ fn voice_net_of_shell(
           Err(e) => done(Err(e))
           Ok((ip, port)) =>
           voice_task(sh, fn(end) {
+            // Re-check liveness inside the forked task right before calling `ws_open_k`.
+            if !alive() {
+              end()
+              return done(Err("socket stopped"))
+            }
             sh.ws_open_k(
               url,
               hs,
@@ -400,7 +404,7 @@ fn voice_net_of_shell(
                       })
                       return done(Err("socket stopped"))
                     }
-                    queues.set(id, VoiceWsQueue::{ pending: [], sending: false, closed: false })
+                    queues.set(id, VoiceWsQueue::{ pending: [], sending: false, closed: false, dropped_fired: false })
                     done(Ok(id))
                     voice_ws_read(sh, id, frame, dropped)
                   }
@@ -425,18 +429,11 @@ fn voice_net_of_shell(
         _ => return Err("socket closed")
       }
       if q.pending.length() >= voice_ws_send_queue_most {
-        q.closed = true
-        q.pending.clear()
-        queues.remove(id)
-        voice_task(sh, fn(end) {
-          sh.ws_close(id)
-          end()
-        })
-        dropped(id)
+        fail_queue(id, q)
         return Err("ws send queue overflow")
       }
       q.pending.push(text)
-      voice_ws_pump(sh, id, q, dropped)
+      voice_ws_pump(sh, id, q, alive, fail_queue)
       Ok(())
     },
     ws_close: close_one,
