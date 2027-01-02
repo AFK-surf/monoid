@@ -1461,12 +1461,12 @@ fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
         }, fn() {
           let cur = signals::untracked(view)
           let picked_id = settings::text(cur, "preset")
-          let (use_at, fallback_at, live_stations) = sp_preset_action_address(src, w, cur)
+          let (use_at, fallback_at) = sp_preset_action_address(src, w, cur)
           if use_at == "" { return }
           if preset_is_own(cur) {
-            preset_dialog(src, w, use_at, picked_id, live_stations, browse_station=fallback_at)
+            preset_dialog(src, w, use_at, picked_id, [], browse_station=fallback_at)
           } else {
-            preset_copy_run(src, w, use_at, picked_id, live_stations, fn() { })
+            preset_copy_run(src, w, use_at, picked_id, [], fn() { })
           }
         }, tone=.Ghost, loc="src/sfpages/new_chat_node.pion@stillfail")
         |> ignore

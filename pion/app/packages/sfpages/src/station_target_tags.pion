@@ -53,39 +53,20 @@ fn sp_sort_labels(xs : Array[(String, String)]) -> Array[(String, String)] {
   dedup
 }
 
-/// Extract sorted `(key, value)` labels from a station row (`st.labels` or `st.overview.scheduling.station.labels`).
-/// Migrated stations (carrying `labels`, `overview.scheduling.station`, or `shareSelector`) are authoritative as-is;
-/// synthesizes `("工作区白名单", "true")` ONLY for legacy stations lacking label support when `acceptAutoChats == true`.
-fn sp_station_labels_of(st : Option[codec::Json]) -> Array[(String, String)] {
-  let direct = settings::field(st, "labels")
-  let has_labels_field = match direct {
-    Some(codec::Json::Object(_)) => true
-    _ => false
+/// Extract sorted `(key, value)` labels from a `TypedStationRow`.
+/// Synthesizes `("工作区白名单", "true")` ONLY when `labels` is absent and `accept_auto_chats == true`.
+fn sp_station_labels_of(r : core_bus::TypedStationRow) -> Array[(String, String)] {
+  match r.labels {
+    Some(fs) => {
+      let out : Array[(String, String)] = []
+      for e in fs.items {
+        let key = e.key.trim()
+        if key != "" { out.push((key, e.value)) }
+      }
+      sp_sort_labels(out)
+    }
+    None => if r.accept_auto_chats { [(sp_whitelist_label, "true")] } else { [] }
   }
-  let ov_sched = settings::field(settings::field(st, "overview"), "scheduling")
-  let ov_station = settings::field(ov_sched, "station")
-  let has_ov_sched = match ov_station {
-    Some(codec::Json::Object(_)) => true
-    _ => false
-  }
-  let has_selector = settings::field(st, "shareSelector").is_some() || settings::field(ov_sched, "shareSelector").is_some()
-  let src = match direct {
-    Some(codec::Json::Object(m)) => Some(codec::Json::Object(m))
-    _ => settings::field(ov_station, "labels")
-  }
-  let raw = sp_labels_from_json(src)
-  if has_labels_field || has_ov_sched || has_selector {
-    return raw
-  }
-  if !settings::flag(st, "acceptAutoChats") {
-    return raw
-  }
-  for kv in raw {
-    if kv.0 == sp_whitelist_label { return raw }
-  }
-  let out = raw.copy()
-  out.push((sp_whitelist_label, "true"))
-  sp_sort_labels(out)
 }
 
 /// Parse a JSON object of string labels into sorted `(key, value)` pairs (allowing empty string values).
@@ -171,9 +152,9 @@ fn sp_labels_toggle(cur : Array[(String, String)], kv : (String, String)) -> Arr
 }
 
 /// Dynamic AND match between wanted labels and a station row.
-fn sp_labels_match_station(want : Array[(String, String)], st : Option[codec::Json]) -> Bool {
+fn sp_labels_match_station(want : Array[(String, String)], r : core_bus::TypedStationRow) -> Bool {
   if want.is_empty() { return false }
-  let have = sp_station_labels_of(st)
+  let have = sp_station_labels_of(r)
   for kv in want {
     if !sp_labels_has(have, kv) { return false }
   }
@@ -181,26 +162,26 @@ fn sp_labels_match_station(want : Array[(String, String)], st : Option[codec::Js
 }
 
 /// Whether a station row is an online chat station (non-task-only).
-fn sp_is_online_chat(st : Option[codec::Json]) -> Bool {
-  settings::flag(st, "online") && settings::text(st, "mode") != "tasks"
+fn sp_is_online_chat(r : core_bus::TypedStationRow) -> Bool {
+  r.online && settings::station_row_is_work(r)
 }
 
 /// Number of online chat stations in `stations`.
-fn sp_online_chat_count(stations : Array[codec::Json]) -> Int {
+fn sp_online_chat_count(stations : Array[core_bus::TypedStationRow]) -> Int {
   let mut count = 0
-  for s in stations {
-    if sp_is_online_chat(Some(s)) { count += 1 }
+  for r in stations {
+    if sp_is_online_chat(r) { count += 1 }
   }
   count
 }
 
 /// Collect unique `(key, value)` tags across `stations` with each tag's matching online chat station count.
 /// Deterministic order: `工作区白名单` first when present, then UTF-16 display text order.
-fn sp_collect_station_tags(stations : Array[codec::Json]) -> Array[((String, String), Int)] {
+fn sp_collect_station_tags(stations : Array[core_bus::TypedStationRow]) -> Array[((String, String), Int)] {
   let pairs : Array[(String, String)] = []
-  for s in stations {
-    if settings::text(Some(s), "mode") == "tasks" { continue }
-    for kv in sp_station_labels_of(Some(s)) {
+  for r in stations {
+    if !settings::station_row_is_work(r) { continue }
+    for kv in sp_station_labels_of(r) {
       if !sp_labels_has(pairs, kv) {
         pairs.push(kv)
       }
@@ -223,8 +204,8 @@ fn sp_collect_station_tags(stations : Array[codec::Json]) -> Array[((String, Str
   let out : Array[((String, String), Int)] = []
   for kv in pairs {
     let mut online_n = 0
-    for s in stations {
-      if sp_is_online_chat(Some(s)) && sp_labels_has(sp_station_labels_of(Some(s)), kv) {
+    for r in stations {
+      if sp_is_online_chat(r) && sp_labels_has(sp_station_labels_of(r), kv) {
         online_n += 1
       }
     }
@@ -241,10 +222,10 @@ fn sp_tag_before(a : (String, String), b : (String, String)) -> Bool {
 }
 
 /// Number of online chat stations matching every label in `selected`.
-fn sp_labels_match_count(stations : Array[codec::Json], selected : Array[(String, String)]) -> Int {
+fn sp_labels_match_count(stations : Array[core_bus::TypedStationRow], selected : Array[(String, String)]) -> Int {
   let mut n = 0
-  for s in stations {
-    if sp_is_online_chat(Some(s)) && sp_labels_match_station(selected, Some(s)) {
+  for r in stations {
+    if sp_is_online_chat(r) && sp_labels_match_station(selected, r) {
       n += 1
     }
   }
@@ -268,12 +249,12 @@ fn sp_picker_uses_core_list(v : Option[codec::Json], restricted : Bool) -> Bool 
 
 /// Keep only selected station IDs that still exist in `listed` (retaining offline in-roster stations,
 /// dropping stations removed from the workspace) when collapsing multi-select back to a single station.
-fn sp_filter_listed_ids(ids : Array[String], listed : Array[codec::Json]) -> Array[String] {
+fn sp_filter_listed_ids(ids : Array[String], listed : Array[core_bus::TypedStationRow]) -> Array[String] {
   let out : Array[String] = []
   for id in ids {
     let mut found = false
-    for row in listed {
-      if settings::text(Some(row), "id") == id {
+    for r in listed {
+      if r.id == id {
         found = true
         break
       }
@@ -286,7 +267,7 @@ fn sp_filter_listed_ids(ids : Array[String], listed : Array[codec::Json]) -> Arr
 /// Collapse multi-select `cur` down to a single station ID against the full workspace `roster` (including offline
 /// in-roster stations). Returns `Some(cur[0])` when the roster has not arrived yet (`None`), `Some(kept[0])` when
 /// at least one selected ID remains in the roster, or `None` only when every selected ID has left the roster.
-fn sp_collapse_multi_ids(cur : Array[String], roster : Option[Array[codec::Json]]) -> Option[String] {
+fn sp_collapse_multi_ids(cur : Array[String], roster : Option[Array[core_bus::TypedStationRow]]) -> Option[String] {
   if cur.is_empty() { return None }
   match roster {
     None => Some(cur[0])
@@ -294,15 +275,6 @@ fn sp_collapse_multi_ids(cur : Array[String], roster : Option[Array[codec::Json]
       let kept = sp_filter_listed_ids(cur, rows)
       if kept.is_empty() { None } else { Some(kept[0]) }
     }
-  }
-}
-
-/// Convert a strongly typed `TypedStationRow` to its full canonical JSON object,
-/// preserving `overview.counts.running`, `host.meters`, `labels`, `mode`, and all optional fields.
-fn sp_typed_station_to_json(r : core_bus::TypedStationRow) -> codec::Json {
-  match codec::parse_json(core_bus::station_row_to_json(r)) {
-    Ok(j) => j
-    Err(_) => codec::Json::Null
   }
 }
 
@@ -370,7 +342,10 @@ fn sp_pick_single(src : sfbase::Source, ws_id : String, id : String, on_err? : (
 }
 
 /// Collect workspace station tags plus any currently selected tags that now match 0 stations (so users can unselect them).
-fn sp_collect_tags_with_selected(stations : Array[codec::Json], selected : Array[(String, String)]) -> Array[((String, String), Int)] {
+fn sp_collect_tags_with_selected(
+  stations : Array[core_bus::TypedStationRow],
+  selected : Array[(String, String)],
+) -> Array[((String, String), Int)] {
   let out = sp_collect_station_tags(stations)
   for kv in sp_sort_labels(selected) {
     let mut found = false
@@ -442,7 +417,7 @@ fn sp_section_head_node(parent : view::View, multi_on : () -> Bool, toggle : () 
 /// Never clips tags horizontally; wraps cleanly at 320px/390px/420px/740px.
 fn sp_tag_selector_node(
   parent : view::View,
-  stations : () -> Array[codec::Json],
+  stations : () -> Array[core_bus::TypedStationRow],
   selected : () -> Array[(String, String)],
   on_toggle : ((String, String)) -> Unit,
   sides? : Double,
