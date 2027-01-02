@@ -440,7 +440,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
                 }
               } else if pending_vibe_steers.contains(id) {
                 vibe_handle_steer_skipped(p, input, id, asked_stop, pending_vibe_steers)
-              } else if o.expects(id) {
+              } else if o.expects(spec.runtime,id) {
                 finish_chunk(idx,acked)
                 return Err("other: oversized ACP reply")
               }
@@ -497,6 +497,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       let pid = o.prompt_id
       let sid = o.session
       if spec.runtime is Grok && o.stage == 4 {
+        o.learn(p,spec.runtime,frame)
         work.heard(frame,sid,clock_monotonic_us()/1000L)
         stall.background_count = work.moved.length()
         if asked_stop < 0L && work.holds(frame,o.waiting.id,clock_monotonic_us()/1000L) {
@@ -553,7 +554,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           }
           continue
         }
-        Str(id) if o.expects(id) => ()
+        Str(id) if o.expects(spec.runtime,id) => ()
         _ => {
           if spec.runtime is Agy && asked_stop < 0L && o.stage == 4 && agy_queued_steers.length() > 0 && kept.session.turn.steering.length() == 0 && idx + 1 < lines.length() {
             finish_chunk(idx,acked)
