@@ -989,7 +989,15 @@ fn chat_menu_whole(src : sfbase::Source, r : sfbase::ChatRef, extra : Array[Opti
         }
         Option::None => Option::None
       }
-      chat_menu_items(src, sfbase::ChatItem::{ ..item, moving, thread, deletable: item.deletable && thread == item.thread }, share_from=share_from, page=extra, along=along, goes_on?=goes_on, station_auto=station_auto)
+      let watch_ask = match item.watch_ask {
+        Some(_) => item.watch_ask
+        Option::None =>
+        match signals::untracked(fn() { sfbase::chat_head_raw(src, r) }) {
+          Some(c) => match c.watch { Some(wa) => Some(wa.ask), Option::None => Option::None }
+          Option::None => Option::None
+        }
+      }
+      chat_menu_items(src, sfbase::ChatItem::{ ..item, moving, thread, watch_ask, deletable: item.deletable && thread == item.thread }, share_from=share_from, page=extra, along=along, goes_on?=goes_on, station_auto=station_auto)
     }
     Option::None => {
       let link = sfbase::chat_link(r.station, sfbase::chat_public_session(src, r))

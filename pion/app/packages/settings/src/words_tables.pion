@@ -2345,6 +2345,7 @@ let words_keys : String =
 "web-pages.voiceCall.error.authExpired\u{1e}" +
 "web-pages.voiceCall.error.noAccount\u{1e}" +
 "web-pages.voiceCall.error.openSettings\u{1e}" +
+"web-pages.voiceCall.expand\u{1e}" +
 "web-pages.voiceCall.gemini.keyClear\u{1e}" +
 "web-pages.voiceCall.gemini.keyConfigured\u{1e}" +
 "web-pages.voiceCall.gemini.keyHint\u{1e}" +
@@ -2358,6 +2359,7 @@ let words_keys : String =
 "web-pages.voiceCall.gemini.modelTitle\u{1e}" +
 "web-pages.voiceCall.gemini.voiceTitle\u{1e}" +
 "web-pages.voiceCall.hangup\u{1e}" +
+"web-pages.voiceCall.minimize\u{1e}" +
 "web-pages.voiceCall.mute\u{1e}" +
 "web-pages.voiceCall.provider.auto\u{1e}" +
 "web-pages.voiceCall.provider.codex\u{1e}" +
@@ -4735,6 +4737,7 @@ let zh_packed : String =
 "登录凭据已过期，请检查 Skydive 账号\u{1e}" +
 "未找到可用 Codex 账号，请前往设置 › 语音通话\u{1e}" +
 "打开语音设置\u{1e}" +
+"展开通话浮窗\u{1e}" +
 "清除\u{1e}" +
 "已配置专用密钥\u{1e}" +
 "仅保存在本机安全存储中，不会上传到服务器\u{1e}" +
@@ -4748,6 +4751,7 @@ let zh_packed : String =
 "模型\u{1e}" +
 "声音\u{1e}" +
 "挂断\u{1e}" +
+"收起通话浮窗\u{1e}" +
 "静音\u{1e}" +
 "自动\u{1e}" +
 "Codex 订阅 Realtime\u{1e}" +
@@ -7125,6 +7129,7 @@ let zh_tw_packed : String =
 "登入憑證已過期，請檢查 Skydive 帳號\u{1e}" +
 "未找到可用 Codex 帳號，請前往設定 › 語音通話\u{1e}" +
 "開啟語音設定\u{1e}" +
+"展開通話浮窗\u{1e}" +
 "清除\u{1e}" +
 "已設定專用金鑰\u{1e}" +
 "僅保存在本機安全儲存空間中，不會上傳到伺服器\u{1e}" +
@@ -7138,6 +7143,7 @@ let zh_tw_packed : String =
 "模型\u{1e}" +
 "聲音\u{1e}" +
 "掛斷\u{1e}" +
+"收合通話浮窗\u{1e}" +
 "靜音\u{1e}" +
 "自動\u{1e}" +
 "Codex 訂閱 Realtime\u{1e}" +
@@ -9515,6 +9521,7 @@ let en_packed : String =
 "Session expired. Check your Skydive account.\u{1e}" +
 "No Codex account found. Open Settings › Voice Call.\u{1e}" +
 "Open Voice Call settings\u{1e}" +
+"Expand call\u{1e}" +
 "Clear\u{1e}" +
 "Dedicated key configured\u{1e}" +
 "Stored only in local secure storage\u{1e}" +
@@ -9528,6 +9535,7 @@ let en_packed : String =
 "Model\u{1e}" +
 "Voice\u{1e}" +
 "End call\u{1e}" +
+"Minimize call\u{1e}" +
 "Mute\u{1e}" +
 "Auto\u{1e}" +
 "Codex Realtime\u{1e}" +
@@ -11905,6 +11913,7 @@ let ja_packed : String =
 "認証の有効期限が切れました。Skydive アカウントを確認してください。\u{1e}" +
 "Codex アカウントが見つかりません。設定 › 音声通話を開いてください。\u{1e}" +
 "音声通話設定を開く\u{1e}" +
+"通話カードを拡大\u{1e}" +
 "削除\u{1e}" +
 "専用キー設定済み\u{1e}" +
 "ローカルの安全なストレージにのみ保存されます\u{1e}" +
@@ -11918,6 +11927,7 @@ let ja_packed : String =
 "モデル\u{1e}" +
 "音声\u{1e}" +
 "通話を終了\u{1e}" +
+"通話カードを最小化\u{1e}" +
 "ミュート\u{1e}" +
 "自動\u{1e}" +
 "Codex Realtime\u{1e}" +
@@ -14295,6 +14305,7 @@ let ko_packed : String =
 "인증이 만료되었습니다. Skydive 계정을 확인하세요.\u{1e}" +
 "Codex 계정을 찾을 수 없습니다. 설정 › 음성 통화로 이동하세요.\u{1e}" +
 "음성 통화 설정 열기\u{1e}" +
+"통화 창 펼치기\u{1e}" +
 "삭제\u{1e}" +
 "전용 키 설정됨\u{1e}" +
 "로컬 보안 저장소에만 저장됩니다\u{1e}" +
@@ -14308,6 +14319,7 @@ let ko_packed : String =
 "모델\u{1e}" +
 "음성\u{1e}" +
 "통화 종료\u{1e}" +
+"통화 창 축소\u{1e}" +
 "음소거\u{1e}" +
 "자동\u{1e}" +
 "Codex Realtime\u{1e}" +

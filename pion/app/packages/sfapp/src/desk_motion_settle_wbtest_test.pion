@@ -321,7 +321,8 @@ test "大屏: chat_bar_wide_node settles at once when station, people, agents an
   t.run_for(ui::move_most_ms)
   let ways = collections::arr_map(t.ways_set_out(), fn(w) { "\{w.kind} \{w.made} \{w.part}" })
   if !(ways == []) { panic("assert_eq failed at desk_motion_settle_wbtest.mbt:291: late chat + chatJobs arrival must set out zero ways") }
-  if !(wide_bar_button(t, archive) is Some(_)) { panic("assertion failed at desk_motion_settle_wbtest.mbt:292: archive button rendered after late arrival") }
+  if !(wide_bar_button(t, archive) is Option::None) { panic("top bar archive button must remain removed after late arrival") }
+  if !(wide_bar_button(t, sf::t("web-pages.chat.info")) is Some(_)) { panic("chat info button should be rendered after late arrival") }
 }
 
 ///|

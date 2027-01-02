@@ -607,18 +607,40 @@ fn main(world : World) -> Unit {
             "dark" => {
               flow_ms.set(42000.0)
               active_state("listening", 0.62, "", "", false, false, 0.0)
+              sfpages::voice_call_card_set_minimized(false)
+            }
+            "minimized-dark" => {
+              flow_ms.set(42000.0)
+              active_state("listening", 0.62, "帮我检查最近的构建状态并汇报", "", false, false, 0.0)
+              sfpages::voice_call_card_set_minimized(true)
+              ui::after(root, 60.0, fn() { sfpages::voice_call_card_set_minimized(true) }, later=true) |> ignore
             }
             "light" => {
               flow_ms.set(78000.0)
               active_state("speaking", 0.78, "", "好的，正在查看 CI 检查项和最近的提交结果", false, false, 0.0)
+              sfpages::voice_call_card_set_minimized(false)
             }
             "mobile-light" => {
               flow_ms.set(42000.0)
               active_state("listening", 0.68, "帮我检查最近的构建状态并汇报", "", false, false, 0.0)
+              sfpages::voice_call_card_set_minimized(false)
+            }
+            "mobile-minimized-light" => {
+              flow_ms.set(42000.0)
+              active_state("listening", 0.68, "帮我检查最近的构建状态并汇报", "", false, false, 0.0)
+              sfpages::voice_call_card_set_minimized(true)
+              ui::after(root, 60.0, fn() { sfpages::voice_call_card_set_minimized(true) }, later=true) |> ignore
             }
             "mobile-offchat" => {
               flow_ms.set(42000.0)
               active_state("listening", 0.52, "", "", false, false, 0.0)
+              sfpages::voice_call_card_set_minimized(false)
+            }
+            "mobile-offchat-minimized" => {
+              flow_ms.set(42000.0)
+              active_state("listening", 0.52, "", "", false, false, 0.0)
+              sfpages::voice_call_card_set_minimized(true)
+              ui::after(root, 60.0, fn() { sfpages::voice_call_card_set_minimized(true) }, later=true) |> ignore
             }
             "skydive" => {
               flow_ms.set(42000.0)
@@ -642,14 +664,17 @@ fn main(world : World) -> Unit {
               })
               sfpages::skydive_capsule_node(root)
               active_state("listening", 0.0, "", "", false, true, 0.0)
+              sfpages::voice_call_card_set_minimized(false)
               // Re-assert after frame 1's initial `vc_last_sk` reaction settles so fixture state shows
               // the Skydive-preempted amber UI (`paused_by_skydive=true`) without touching backend arbiter code.
               ui::after(root, 120.0, fn() {
                 active_state("listening", 0.0, "", "", false, true, 0.0)
+                sfpages::voice_call_card_set_minimized(false)
               }, later=true) |> ignore
             }
             "flow" => {
               sfbase::voice_call_state.set(base)
+              sfpages::voice_call_card_set_minimized(false)
               let at_flow = fn(delay : Double, f : () -> Unit) {
                 ui::after(root, delay, f, later=true) |> ignore
               }
@@ -674,23 +699,25 @@ fn main(world : World) -> Unit {
                 })
               }
               sfpages::skydive_capsule_node(root)
-              // 0.7s: connecting
-              at_flow(700.0, fn() { flow_ms.set(700.0); active_state("connecting", 0.15, "", "", false, false, -700.0) })
-              // 1.4s: listening + live user transcript
-              at_flow(1400.0, fn() { flow_ms.set(1400.0); active_state("listening", 0.42, "帮我检查最近的构建状态并汇报", "", false, false, -700.0) })
-              // 2.8s: speaking + assistant transcript
-              at_flow(2800.0, fn() { flow_ms.set(2800.0); active_state("speaking", 0.78, "", "好的，正在查看 CI 检查项和最近的提交结果", false, false, -700.0) })
-              // 4.0s: manual mute
-              at_flow(4000.0, fn() { flow_ms.set(4000.0); active_state("listening", 0.0, "", "", true, false, -700.0) })
+              // 0.7s: connecting (expanded card)
+              at_flow(700.0, fn() { flow_ms.set(700.0); active_state("connecting", 0.15, "", "", false, false, -700.0); sfpages::voice_call_card_set_minimized(false) })
+              // 1.2s: listening + live user transcript (expanded card)
+              at_flow(1200.0, fn() { flow_ms.set(1200.0); active_state("listening", 0.42, "帮我检查最近的构建状态并汇报", "", false, false, -700.0); sfpages::voice_call_card_set_minimized(false) })
+              // 2.4s: minimize to compact top-right mini pill
+              at_flow(2400.0, fn() { flow_ms.set(2400.0); sfpages::voice_call_card_set_minimized(true) })
+              // 3.2s: expand back + speaking + assistant transcript
+              at_flow(3200.0, fn() { flow_ms.set(3200.0); sfpages::voice_call_card_set_minimized(false); active_state("speaking", 0.78, "", "好的，正在查看 CI 检查项和最近的提交结果", false, false, -700.0) })
+              // 4.2s: manual mute
+              at_flow(4200.0, fn() { flow_ms.set(4200.0); active_state("listening", 0.0, "", "", true, false, -700.0) })
               // 5.0s: paused by Skydive + bottom-center QCC capsule appears
               at_flow(5000.0, fn() { flow_ms.set(5000.0); set_skydive(true); active_state("listening", 0.0, "", "", false, true, -700.0) })
               at_flow(5040.0, fn() { active_state("listening", 0.0, "", "", false, true, -700.0) })
               // 6.2s: auto-resumed and delegating
               at_flow(6200.0, fn() { flow_ms.set(6200.0); set_skydive(false); active_state("delegating", 0.66, "", "已委派给当前对话助手运行回归测试", false, false, -700.0) })
               // 7.2s: hangup back to idle
-              at_flow(7200.0, fn() { flow_ms.set(7200.0); sfbase::voice_call_state.set(base) })
+              at_flow(7200.0, fn() { flow_ms.set(7200.0); sfpages::voice_call_card_set_minimized(false); sfbase::voice_call_state.set(base) })
               // Pulse waveform levels and advance clock smoothly.
-              for let mut t = 1520.0; t < 7180.0; t += 120.0 {
+              for let mut t = 1320.0; t < 7180.0; t += 120.0 {
                 let cur_t = t
                 let idx = (cur_t / 120.0).to_int() % 4
                 let lv = match idx { 0 => 0.35, 1 => 0.88, 2 => 0.56, _ => 0.94 }

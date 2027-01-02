@@ -389,8 +389,6 @@ fn chat_bar_hand(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRe
     // (a chat's ⌘F bar in place of the buttons: nothing of them handed)
     Some(view) if sfpages::find_chat() == sfpages::chat_key(r) && view.thread is Some(_) => ()
     Some(view) => {
-      let archivable = view.archivable && !view.archived && view.moving is Option::None && !sfbase::chat_move_asked(r.station, r.session)
-      let archive = fn() { archive_asked(src, w, r, view, chat) }
       let info = fn() { own_.info_open.set(!own_.info_open.untracked()) }
       let extra = sfpages::chat_extra_items(src, r, chat)
       let more = fn() {
@@ -441,7 +439,7 @@ fn chat_bar_hand(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRe
       } else {
         rows
       }
-      bar_chat(src, r, view.agents, info, rows, more, jobs, screen, if archivable { Some(archive) } else { Option::None })
+      bar_chat(src, r, view.agents, info, rows, more, jobs, screen)
       |> ignore
     }
     // (not read yet: the actions of the chat before it kept in the system's bars till its own come)

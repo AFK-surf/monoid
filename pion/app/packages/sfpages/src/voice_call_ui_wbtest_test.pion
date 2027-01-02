@@ -48,6 +48,7 @@ test "all web-pages.voiceCall.* i18n keys resolve via sf::t" {
     "web-pages.voiceCall.error.authExpired",
     "web-pages.voiceCall.error.noAccount",
     "web-pages.voiceCall.error.openSettings",
+    "web-pages.voiceCall.expand",
     "web-pages.voiceCall.gemini.keyClear",
     "web-pages.voiceCall.gemini.keyConfigured",
     "web-pages.voiceCall.gemini.keyHint",
@@ -61,6 +62,7 @@ test "all web-pages.voiceCall.* i18n keys resolve via sf::t" {
     "web-pages.voiceCall.gemini.modelTitle",
     "web-pages.voiceCall.gemini.voiceTitle",
     "web-pages.voiceCall.hangup",
+    "web-pages.voiceCall.minimize",
     "web-pages.voiceCall.mute",
     "web-pages.voiceCall.provider.codex",
     "web-pages.voiceCall.provider.codexNote",
@@ -203,7 +205,13 @@ test "top-bar voice call button keeps constant size and resets card offset when 
     if !t.corner_faults().is_empty() {
       panic("top-bar button idle corner faults")
     }
-    // Activate call on this chat: button keeps identical size, pressing resets offset without hanging up.
+    // Activate call on this chat: button keeps identical size.
+    // 3-way toggle on active top-bar phone button:
+    // 1) expanded at default offset -> minimize
+    // 2) minimized -> expand + reset offset
+    // 3) expanded with dragged offset -> reset offset (keep expanded, never hang up)
+    voice_call_card_set_minimized(false)
+    voice_card_ui.dragged.set((0.0, 0.0))
     sfbase::voice_call_state.set(sfbase::VoiceCallState::{
       ..sfbase::voice_call_default_state(),
       session_id: "vs-btn",
@@ -222,11 +230,34 @@ test "top-bar voice call button keeps constant size and resets card offset when 
     if active_rect.2 != idle_rect.2 || active_rect.3 != idle_rect.3 {
       panic("top-bar button size jumped on active state")
     }
-    let gen_before = voice_card_ui.reset_gen.untracked()
-    t.tap(active_rect.0 + active_rect.2 / 2.0, active_rect.1 + active_rect.3 / 2.0)
+    let cx = active_rect.0 + active_rect.2 / 2.0
+    let cy = active_rect.1 + active_rect.3 / 2.0
+    t.tap(cx, cy)
     t.draw()
+    if !voice_call_card_minimized() {
+      panic("pressing active phone button while expanded at default offset should minimize")
+    }
+    if !sfbase::voice_call_is_active(sfbase::voice_call_state.untracked()) {
+      panic("pressing active top-bar phone button must not hang up the call")
+    }
+    let gen_before = voice_card_ui.reset_gen.untracked()
+    t.tap(cx, cy)
+    t.draw()
+    if voice_call_card_minimized() {
+      panic("pressing active phone button while minimized should expand")
+    }
     if voice_card_ui.reset_gen.untracked() != gen_before + 1 {
-      panic("pressing active top-bar phone button should reset card drag offset")
+      panic("pressing active phone button while minimized should reset card drag offset")
+    }
+    voice_card_ui.dragged.set((24.0, 18.0))
+    let gen_before2 = voice_card_ui.reset_gen.untracked()
+    t.tap(cx, cy)
+    t.draw()
+    if voice_call_card_minimized() {
+      panic("pressing active phone button while dragged should reset offset before minimizing")
+    }
+    if voice_card_ui.reset_gen.untracked() != gen_before2 + 1 {
+      panic("pressing active phone button while dragged should reset card drag offset")
     }
     if !sfbase::voice_call_is_active(sfbase::voice_call_state.untracked()) {
       panic("pressing active top-bar phone button must not hang up the call")
@@ -234,6 +265,8 @@ test "top-bar voice call button keeps constant size and resets card offset when 
     if !t.corner_faults().is_empty() {
       panic("top-bar button active corner faults")
     }
+    voice_call_card_set_minimized(false)
+    voice_card_ui.dragged.set((0.0, 0.0))
     hostapi::host().app_said = base_said
     sfbase::voice_call_reset()
   }
@@ -332,19 +365,62 @@ test "voice call floating card placement, states, off-chat return and corner aud
         }
         Option::None => panic("expected card title on off-chat settings page")
       }
-      // Error state shows Open Settings button + hangup.
+      // Error state shows Open Settings button + hangup and auto-expands if minimized.
+      voice_call_card_set_minimized(true)
+      t.draw()
       sfbase::voice_call_state.set(sfbase::VoiceCallState::{
         ..sfbase::voice_call_state.untracked(),
         phase: "error",
         error_code: "no_codex_account",
       })
       t.draw()
+      if voice_call_card_minimized() {
+        panic("entering error phase should auto-expand minimized call card")
+      }
       if t.find(sf::t("web-pages.voiceCall.error.openSettings")) is None {
         panic("expected openSettings button in error state")
       }
       if !t.corner_faults().is_empty() {
         panic("floating call card error corner faults")
       }
+      // Manual minimize/expand: pill sits top-right below top bar on both desktop & mobile.
+      sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+        ..sfbase::voice_call_state.untracked(),
+        phase: "listening",
+        error_code: "",
+      })
+      t.draw()
+      voice_call_card_set_minimized(true)
+      t.draw()
+      if t.find(sf::t("web-pages.voiceCall.status.listening")) is Some(_) {
+        panic("minimized pill should hide expanded status text")
+      }
+      match t.find("00:00") {
+        Some(pb) => {
+          if sz.0 >= 640.0 && pb.0 < sz.0 * 0.6 {
+            panic("desktop minimized pill should sit top-right, got x=" + pb.0.to_string())
+          }
+          if sz.0 < 640.0 && pb.0 < sz.0 * 0.55 {
+            panic("mobile minimized pill should sit top-right, got x=" + pb.0.to_string())
+          }
+          if pb.1 < 40.0 || pb.1 > sz.1 * 0.25 {
+            panic("minimized pill should sit right below top bar, got y=" + pb.1.to_string())
+          }
+          t.tap(pb.0 + 4.0, pb.1 + 4.0)
+          t.draw()
+        }
+        Option::None => panic("expected timer label in minimized pill")
+      }
+      if voice_call_card_minimized() {
+        panic("tapping minimized pill should expand floating call card")
+      }
+      if t.find(sf::t("web-pages.voiceCall.status.listening")) is None {
+        panic("expected listening status after expanding pill")
+      }
+      if !t.corner_faults().is_empty() {
+        panic("floating call card minimize/expand corner faults")
+      }
+      voice_call_card_set_minimized(false)
       sfbase::voice_call_reset()
     }
   }

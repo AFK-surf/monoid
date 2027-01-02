@@ -1028,25 +1028,6 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
       }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-    // nothing left in it (the core's `archivable`): standalone 36×36 liquid glass circle so dynamic show/hide
-    // outside a transition never steps the width of the persistent action pill (main window only; standalone uses "…")
-    slot.show(fn() {
-      standalone is None &&
-      match view() {
-        Some(v) => v.archivable && !v.archived && v.moving is Option::None && !sfbase::chat_move_asked(r.station, r.session)
-        Option::None => false
-      }
-    }, along_row=true, fn(b) {
-      sf::bar_pill_group_node(b, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=0.0, adaptive=true, fn(p) {
-        sf::icon_button_node(p, "archive", fn() { sf::t("web-pages.chat.archive") }, fn() {
-          if signals::untracked(view) is Some(v) {
-            archive_asked(src, signals::untracked(scope_), r, v, signals::untracked(chat))
-          }
-        }, tips=tips, shortcut="chat.archive", loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-      |> ignore
-    }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     // Linear-style attention triage workbench pill (only mounted while side_place == "attention" in the main window)
     // (not in a chat's window of its own: there the keys are the window's, window_center_keys)
     slot.show(at_once=true, fn() { standalone is None && sfbase::inbox_on(src) && side_place() == "attention" }, fn(triage) {
