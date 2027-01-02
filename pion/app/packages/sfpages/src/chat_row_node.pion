@@ -42,6 +42,25 @@ fn row_line_kind(item : sfbase::ChatItem) -> Option[String] {
 }
 
 ///|
+fn point_on_state_line(down_at : Option[(Double, Double)], state_at : Option[view::View]) -> Bool {
+  match (down_at, state_at) {
+    (Some((x, y)), Some(l)) if l.alive() => {
+      let (lx, ly, lw, lh) = l.placed_window_now()
+      x >= lx && x < lx + lw && y >= ly && y < ly + lh
+    }
+    _ => false
+  }
+}
+
+///|
+fn row_state_about_seq(i : sfbase::ChatItem, on_line : Bool) -> Option[Double] {
+  match i.state_about {
+    Some(seq) if on_line && row_line_kind(i) is Some(_) && !i.unread && i.thread is Some(_) => Some(seq)
+    _ => Option::None
+  }
+}
+
+///|
 /// The row of the chat `item` says as it is now (chat_row's) in `parent`: `lead` whose pictures lead, `on` its chat the
 /// page in view, `list_ground` the list's ground (round its faces), `more` another row under it, `at` where its list
 /// stands; tips in `tips`, pictures asked for on `stint`. `kept`: in a list made once, whether its chat is gone from that
@@ -105,26 +124,6 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
   let held : signals::Signal[Bool] = signals::signal(false)
   // (pressed by a finger, shown so once it has stayed tap_indication_ms: one going on to scroll lights nothing)
   let press_lit : signals::Signal[Bool] = signals::signal(false)
-  let press_due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
-  // (what a finger pressing it read ahead, let go as it is let go without opening it: a hold)
-  let primed : signals::Ref[Option[sfbase::TopicLease]] = signals::ref_new(Option::None)
-  // (when the press went down, and when it began to read its chat ahead: -1.0 not)
-  let pressed_at = signals::ref_new(-1.0)
-  let primed_at = signals::ref_new(-1.0)
-  // (a press's read ahead still to begin, and when: none once begun, or called off)
-  let ahead_owed = signals::ref_new(false)
-  let ahead_due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
-  let let_ahead_go = fn() {
-    ahead_owed.v = false
-    (ahead_due.v)()
-    ahead_due.v = fn() { }
-    primed_at.v = -1.0
-    match primed.v {
-      Some(reader) => { primed.v = Option::None; reader.cancel() }
-      Option::None => ()
-    }
-  }
-  let opened = signals::ref_new(false)
   // (its chat's whole row, asked as the hand comes to it: held while the hand is on it, pointed at, its menu open, or
   // a press waits for it)
   let pressing = signals::ref_new(false)
@@ -137,37 +136,28 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
   // about and nothing in it is unread, its chat goes there as it opens: ChatMark.tsx jumpFromLine)
   let down_at : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
   let state_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let ahead_ref : signals::Ref[Option[ChatPressAhead]] = signals::ref_new(Option::None)
+  let let_ahead_go = fn() {
+    match ahead_ref.v {
+      Some(a) => a.cancel()
+      Option::None => ()
+    }
+  }
   let press = fn() {
     let i = signals::untracked(item)
-    opened.v = true
     let r = row_ref(i)
-    if chat_open_timing.v is Some(_) {
-      let at = parent.cause_at()
-      let since = fn(t : Double) { if t >= 0.0 && at >= t { at - t } else { -1.0 } }
-      let ready = primed.v is Some(reader) && reader.read() is Some(st) && st.value is Some(_)
-      chat_pressed.v = Some(ChatPress::{
-        chat: r, at: at, press_ms: since(pressed_at.v), ahead_ms: if primed.v is Some(_) { since(primed_at.v) } else { -1.0 }, ahead_ready: ready,
-      })
-    }
-    // Keep a reader from the open event until the page has its own, even if the graph that first read the chat changes in
-    // a core reply before that page's first frame. One the press read ahead shows from here, a frame before its page.
-    let early = if src.read_only { Option::None } else { Some(src.lease_topic("chat", sfbase::chat_params(r))) }
-    match primed.v { Some(ahead) => ahead.release(); Option::None => () }
-    primed.v = Option::None
-    let reader = match early { Some(reader) => sfbase::prepare_chat_handoff(reader); Option::None => Option::None }
-    let on_line = match (down_at.v, state_at.v) {
-      (Some((x, y)), Some(l)) if l.alive() => {
-        let (lx, ly, lw, lh) = l.placed_window_now()
-        x >= lx && x < lx + lw && y >= ly && y < ly + lh
+    let go = fn() {
+      let on_line = point_on_state_line(down_at.v, state_at.v)
+      match row_state_about_seq(i, on_line) {
+        Some(seq) => sfbase::go_to(r, seq)
+        Option::None => ()
       }
-      _ => false
+      sfbase::open_page(sfbase::Page::Chat(r))
     }
-    match i.state_about {
-      Some(seq) if on_line && row_line_kind(i) is Some(_) && !i.unread && i.thread is Some(_) => sfbase::go_to(r, seq)
-      _ => ()
+    match ahead_ref.v {
+      Some(a) => a.open(r, go)
+      Option::None => go()
     }
-    sfbase::open_page(sfbase::Page::Chat(r))
-    match reader { Some(reader) => sfbase::handoff_chat_open(r, reader); Option::None => () }
   }
   parent.box(fn(slot) {
     // (row-internal marks, badges and icons settle at once unless an explicit transition moves the row itself,
@@ -206,7 +196,11 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       slot
     }
     let row = holder.box(fn(_) { }, loc="src/sfpages/chat_row_node.pion@stillfail")
-    row.owns(let_ahead_go) |> ignore
+    let ahead = ChatPressAhead::new(row, src, tips, fn() { Some(r()) }, target_seq=fn() {
+      let i = signals::untracked(item)
+      row_state_about_seq(i, point_on_state_line(down_at.v, state_at.v))
+    }, finger=finger, on_indication=fn() { press_lit.set(true) })
+    ahead_ref.v = Some(ahead)
     // held by a finger, it lifts off the list toward the finger (iOS's context menu): a little as its time shows, all
     // the way once its menu opens, back down as the menu goes (@sf.lift_of's), a card of the raised ground over the
     // menu's scrim, drawn in from the screen's sides (row_lifted, @sf.lift_over's)
@@ -1017,12 +1011,8 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         tray.parked_now()
       }
       held.set(false)
-      (press_due.v)()
-      press_due.v = fn() { }
       press_lit.set(false)
-      let_ahead_go()
-      pressed_at.v = -1.0
-      opened.v = false
+      ahead.reset()
       down_at.v = Option::None
       pressing.v = false
       whole.drop()
@@ -1089,44 +1079,11 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       pressing.v = true
       ask_whole()
       down_at.v = Some((d.wx, d.wy))
-      pressed_at.v = row.cause_at()
-      opened.v = false
-      (press_due.v)()
-      let read_ahead = fn() {
-        guard ahead_owed.v else { return }
-        ahead_owed.v = false
-        primed_at.v = row.cause_at()
-        primed.v = Some(src.lease_ahead("chat", sfbase::chat_params(signals::untracked(r))))
-      }
-      press_due.v = row.at_moment(row.cause_at() + ui::tap_indication_ms, fn() {
-        press_lit.set(true)
-        read_ahead()
-      }, loc="src/sfpages/chat_row_node.pion@stillfail")
-      // (not as it goes down: each finger that scrolls the list goes down on a row, and would have its chat read,
-      // the core's whole answer taken in as the drag begins, and let go again. One that has moved by then, not yet as
-      // far as a scroll takes, waits till it shows pressed (where it is at that moment alone is looked at: one gone and
-      // come back by then reads as one that stayed); a tap quicker than that opens its chat as it is let go.
-      // One chat at a time in the app: a press lets go of what the one before it read and did not open)
-      if finger && !src.read_only {
-        chat_ahead_let_go()
-        ahead_owed.v = true
-        chat_ahead_now.v = let_ahead_go
-        ahead_due.v = row.at_moment(row.cause_at() + chat_ahead_ms, fn() {
-          let (x, y) = row.tree.pointer_said()
-          if (x - d.wx).abs() <= chat_ahead_still && (y - d.wy).abs() <= chat_ahead_still { read_ahead() }
-        }, loc="src/sfpages/chat_row_node.pion@stillfail")
-      }
+      ahead.down(d)
     }, up=fn() {
       held.set(false)
-      (press_due.v)()
       press_lit.set(false)
-      if !opened.v {
-        let reader = primed.v
-        primed.v = Option::None
-        unprime(src, signals::untracked(r), reader)
-      }
-      let_ahead_go()
-      pressed_at.v = -1.0
+      ahead.up()
       pressing.v = false
       whole_idle()
     })

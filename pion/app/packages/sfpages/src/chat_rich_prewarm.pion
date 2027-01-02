@@ -1,3 +1,4 @@
+import "codec"
 import "collections"
 import "hostapi"
 import "sf"
@@ -271,4 +272,595 @@ fn ChatPrewarm::sight(self : ChatPrewarm, src : sfbase::Source, here : MessageNo
       }
     }
   })
+}
+
+///|
+/// How many messages at the tail (or around a target `seq`) a finger pressing a row submits to the prewarmer.
+let chat_press_prewarm_msgs : Int = 6
+
+///|
+/// Test hook to supply a deterministic `ui::RichPrewarmer` (e.g. `new_inline()`) for press-ahead prewarming.
+// monoid-process-global: optional test factory for the shared press-ahead prewarmer, cleared in reset()
+pub let chat_press_prewarmer_make : signals::Ref[Option[() -> ui::RichPrewarmer]] = signals::ref_new(Option::None)
+
+///|
+/// Optional shell hook returning the expected `(chat_width, list_x)` for target chat `r` in the current window tier
+/// and pane layout.
+// monoid-process-global: shell-registered layout lookup shared across lists, set once at startup by sfdesk
+pub let chat_press_room_of : signals::Ref[Option[(sfbase::Source, view::View, sfbase::ChatRef) -> (Double, Option[Double])]] = signals::ref_new(Option::None)
+
+///|
+/// One lazily-created press-ahead `ui::RichPrewarmer` shared by every row in a window tree.
+struct ChatPressWarm {
+  tree : view::Tree
+  p : ui::RichPrewarmer
+  mut gen : Int
+  mut active_gen : Int
+  // True while a handed-off batch from `open()` may still be draining inside `p`.
+  // Invar's `RichPrewarmer` only exposes queue-wide `cancel_pending()`, so cancelling another row while a handed-off
+  // batch is in flight skips `cancel_pending()` rather than wiping the newly opened page's work.
+  mut detached_pending : Bool
+  mut closed : Bool
+}
+
+///|
+// monoid-process-global: one shared press-ahead RichPrewarmer per window tree, closed on root.owns or reset()
+let chat_press_warms : Array[ChatPressWarm] = []
+
+///|
+fn chat_press_warm_reset() -> Unit {
+  let old = chat_press_warms.copy()
+  chat_press_warms.clear()
+  for w in old {
+    w.closed = true
+    w.p.close()
+  }
+  chat_press_prewarmer_make.v = Option::None
+}
+
+///|
+fn chat_press_warm_for(owner : view::View) -> ChatPressWarm {
+  let tree = owner.tree
+  for w in chat_press_warms {
+    if !w.closed && physical_equal(w.tree, tree) {
+      return w
+    }
+  }
+  let root = tree.root()
+  let p = match chat_press_prewarmer_make.v {
+    Some(make) => make()
+    Option::None => ui::RichPrewarmer::new()
+  }
+  p.bind_in(root, max_items=4, budget_ms=2.0)
+  let warm = ChatPressWarm::{ tree, p, gen: 0, active_gen: 0, detached_pending: false, closed: false }
+  chat_press_warms.push(warm)
+  root.owns(fn() {
+    if warm.closed { return }
+    warm.closed = true
+    warm.active_gen = 0
+    for i, item in chat_press_warms {
+      if physical_equal(item, warm) {
+        collections::arr_remove(chat_press_warms, i) |> ignore
+        break
+      }
+    }
+    warm.p.close()
+  }) |> ignore
+  warm
+}
+
+///|
+fn ChatPressWarm::cancel_if(self : ChatPressWarm, gen : Int) -> Unit {
+  if self.closed { return }
+  if self.p.pending() == 0 {
+    self.detached_pending = false
+  }
+  if self.active_gen == gen {
+    self.active_gen = 0
+    if !self.detached_pending {
+      self.p.cancel_pending()
+    }
+  }
+}
+
+///|
+fn chat_press_room_default(host : view::View) -> (Double, Option[Double]) {
+  let ww = host.window_w()
+  if sf::layout(ww) is sf::Layout::Small {
+    (ww, Some(0.0))
+  } else {
+    (ww, Option::None)
+  }
+}
+
+///|
+fn chat_press_room(src : sfbase::Source, host : view::View, r : sfbase::ChatRef) -> (Double, Option[Double]) {
+  match chat_press_room_of.v {
+    Some(f) => f(src, host, r)
+    Option::None => chat_press_room_default(host)
+  }
+}
+
+///|
+fn chat_press_prewarm_able() -> Bool {
+  hostapi::shape_detached_able() || chat_press_prewarmer_make.v is Some(_)
+}
+
+///|
+/// Message window around `target_seq` (or the tail `chat_press_prewarm_msgs` messages when none), ordered nearest-first
+/// (newest-first for the tail; target outward for a jumped open), split with `chat_body_pieces` so `rich_kept` matches
+/// `chat_body_node` slices verbatim and capped at `chat_prewarm_batch` paragraphs.
+fn chat_press_prewarm_specs(src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, messages : Array[sfbase::Message], target_seq : Option[Double], w : Double, scale : Double, list_x : Option[Double]) -> Array[ui::RichPrewarmSpec] {
+  guard w > 0.0 && !messages.is_empty() else { return [] }
+  let n = messages.length()
+  let order : Array[Int] = []
+  let reverse_slices = match target_seq {
+    Some(seq) => {
+      let mut best = n - 1
+      let mut lo = 0
+      let mut hi = n - 1
+      let mut found = false
+      while lo <= hi {
+        let mid = lo + (hi - lo) / 2
+        if messages[mid].seq <= seq {
+          best = mid
+          found = true
+          lo = mid + 1
+        } else {
+          hi = mid - 1
+        }
+      }
+      if !found { best = 0 }
+      let mut start = if best > 3 { best - 3 } else { 0 }
+      let end = if start + chat_press_prewarm_msgs < n { start + chat_press_prewarm_msgs } else { n }
+      if end - start < chat_press_prewarm_msgs && end > chat_press_prewarm_msgs {
+        start = end - chat_press_prewarm_msgs
+      }
+      order.push(best)
+      let mut d = 1
+      while best + d < end || best - d >= start {
+        if best + d < end { order.push(best + d) }
+        if best - d >= start { order.push(best - d) }
+        d += 1
+      }
+      false
+    }
+    Option::None => {
+      let start = if n > chat_press_prewarm_msgs { n - chat_press_prewarm_msgs } else { 0 }
+      let mut i = n - 1
+      while i >= start {
+        order.push(i)
+        i -= 1
+      }
+      true
+    }
+  }
+  let here = MessageNodeHere::{
+    station: r.station,
+    session: r.session,
+    view: fn() { sfbase::chat_view_made(codec::Json::Null) },
+    width: fn() { w },
+    tips: tips,
+    stint: fn() { 0 },
+    jump: Option::None,
+    picture: Option::None,
+  }
+  let origin_x = collections::opt_map(list_x, fn(lx) { lx + row_side(w) })
+  let specs : Array[ui::RichPrewarmSpec] = []
+  for idx in order {
+    let m = messages[idx]
+    if (m.mine || m.author_kind == "person") && !m.system {
+      let mine = chat_person_prewarm_specs(src, m, w, scale, list_x)
+      if !specs.is_empty() && specs.length() + mine.length() > chat_prewarm_batch {
+        break
+      }
+      for s in mine { specs.push(s) }
+      continue
+    }
+    guard !m.mine && !m.system && m.author_kind != "person" && agent_card_kind(m) == "" else { continue }
+    match chat_body_pieces(sfbase::Entry::Said(m)) {
+      Some(ps) => {
+        let len = ps.length()
+        if reverse_slices {
+          let mut sl = len - 1
+          while sl >= 0 {
+            let mine = chat_agent_prewarm_specs(src, here, m, w, scale, piece=Some(ps[sl]), origin_x?=origin_x)
+            if !specs.is_empty() && specs.length() + mine.length() > chat_prewarm_batch {
+              return specs
+            }
+            for s in mine { specs.push(s) }
+            sl -= 1
+          }
+        } else {
+          for sl in 0..<len {
+            let mine = chat_agent_prewarm_specs(src, here, m, w, scale, piece=Some(ps[sl]), origin_x?=origin_x)
+            if !specs.is_empty() && specs.length() + mine.length() > chat_prewarm_batch {
+              return specs
+            }
+            for s in mine { specs.push(s) }
+          }
+        }
+      }
+      Option::None => {
+        let mine = chat_agent_prewarm_specs(src, here, m, w, scale, origin_x?=origin_x)
+        if !specs.is_empty() && specs.length() + mine.length() > chat_prewarm_batch {
+          return specs
+        }
+        for s in mine { specs.push(s) }
+      }
+    }
+  }
+  specs
+}
+
+///|
+/// Read the press-ahead message slice from the keyed `chat_messages` list first (the real app's wire path, where the
+/// topic JSON itself is a bus marker), falling back to `chat_view_made(raw).messages` only when unkeyed or empty.
+fn chat_press_messages_of(src : sfbase::Source, r : sfbase::ChatRef, st : Option[sfbase::TopicState], target_seq : Option[Double]) -> Array[sfbase::Message] {
+  match sfbase::chat_messages(src, r) {
+    Some(ms) => {
+      let ks = ms.keys()
+      let n = ks.length()
+      if n > 0 {
+        let (start, end) = match target_seq {
+          Some(seq) => {
+            let mut best = n - 1
+            let mut lo = 0
+            let mut hi = n - 1
+            let mut found = false
+            while lo <= hi {
+              let mid = lo + (hi - lo) / 2
+              match ms.peek(ks[mid]) {
+                Some(m) if m.seq <= seq => { best = mid; found = true; lo = mid + 1 }
+                Some(_) => hi = mid - 1
+                Option::None => hi = mid - 1
+              }
+            }
+            if !found { best = 0 }
+            let mut s = if best > 3 { best - 3 } else { 0 }
+            let e = if s + chat_press_prewarm_msgs < n { s + chat_press_prewarm_msgs } else { n }
+            if e - s < chat_press_prewarm_msgs && e > chat_press_prewarm_msgs {
+              s = e - chat_press_prewarm_msgs
+            }
+            (s, e)
+          }
+          Option::None => (if n > chat_press_prewarm_msgs { n - chat_press_prewarm_msgs } else { 0 }, n)
+        }
+        let out : Array[sfbase::Message] = []
+        for i in start..<end {
+          match ms.peek(ks[i]) {
+            Some(m) => out.push(m)
+            Option::None => ()
+          }
+        }
+        if !out.is_empty() {
+          return out
+        }
+      }
+    }
+    Option::None => ()
+  }
+  match st {
+    Some(s) =>
+    match s.value {
+      Some(raw) => sfbase::chat_view_made(raw).messages
+      Option::None => []
+    }
+    Option::None => []
+  }
+}
+
+///|
+/// Shared press-ahead controller for chat rows and attention items: reads `"chat"` ahead after `chat_ahead_ms` while
+/// a finger stays still (or at `tap_indication_ms` if it moved within the row), submits the target/tail slice to the
+/// window tree's shared `ui::RichPrewarmer`, records `chat_pressed`, and hands off the leased reader on open.
+pub struct ChatPressAhead {
+  host : view::View
+  src : sfbase::Source
+  tips : sf::TipLayer
+  target : () -> Option[sfbase::ChatRef]
+  target_seq : () -> Option[Double]
+  room : Option[(view::View, sfbase::ChatRef) -> (Double, Option[Double])]
+  finger : Bool
+  on_indication : () -> Unit
+  primed : signals::Ref[Option[sfbase::TopicLease]]
+  primed_ref : signals::Ref[Option[sfbase::ChatRef]]
+  pressed_at : signals::Ref[Double]
+  primed_at : signals::Ref[Double]
+  ahead_owed : signals::Ref[Bool]
+  ahead_token : signals::Ref[Int]
+  ahead_due : signals::Ref[() -> Unit]
+  press_due : signals::Ref[() -> Unit]
+  warm_stop : signals::Ref[() -> Unit]
+  warm_token : signals::Ref[Option[(ChatPressWarm, Int)]]
+  opened : signals::Ref[Bool]
+}
+
+///|
+pub fn ChatPressAhead::new(host : view::View, src : sfbase::Source, tips : sf::TipLayer, target : () -> Option[sfbase::ChatRef], target_seq? : () -> Option[Double], room? : (view::View, sfbase::ChatRef) -> (Double, Option[Double]), finger? : Bool, on_indication? : () -> Unit) -> ChatPressAhead {
+  let me = ChatPressAhead::{
+    host,
+    src,
+    tips,
+    target,
+    target_seq: target_seq.unwrap_or(fn() { Option::None }),
+    room,
+    finger: match finger { Some(v) => v, Option::None => !signals::untracked(sf::pointer_rests) },
+    on_indication: on_indication.unwrap_or(fn() { }),
+    primed: signals::ref_new(Option::None),
+    primed_ref: signals::ref_new(Option::None),
+    pressed_at: signals::ref_new(-1.0),
+    primed_at: signals::ref_new(-1.0),
+    ahead_owed: signals::ref_new(false),
+    ahead_token: signals::ref_new(0),
+    ahead_due: signals::ref_new(fn() { }),
+    press_due: signals::ref_new(fn() { }),
+    warm_stop: signals::ref_new(fn() { }),
+    warm_token: signals::ref_new(Option::None),
+    opened: signals::ref_new(false),
+  }
+  host.owns(fn() { me.cancel() }) |> ignore
+  me
+}
+
+///|
+fn ChatPressAhead::release_ahead_slot(self : ChatPressAhead) -> Unit {
+  let tok = self.ahead_token.v
+  self.ahead_token.v = 0
+  if tok != 0 && tok == chat_ahead_gen.v {
+    chat_ahead_gen.v += 1
+    chat_ahead_now.v = fn() { }
+  }
+}
+
+///|
+fn ChatPressAhead::stop_warm_watch(self : ChatPressAhead) -> Unit {
+  let stop = self.warm_stop.v
+  self.warm_stop.v = fn() { }
+  stop()
+}
+
+///|
+fn ChatPressAhead::cancel_warm(self : ChatPressAhead) -> Unit {
+  match self.warm_token.v {
+    Some((warm, gen)) => {
+      self.warm_token.v = Option::None
+      warm.cancel_if(gen)
+    }
+    Option::None => ()
+  }
+}
+
+///|
+/// Single cleanup exit for every unopened path (cancel, long-press menu, lift without open, reuse, dispose, preemption):
+/// atomically takes `(primed, primed_ref)` before calling `unprime` so `chat_messages_kept` never leaks.
+fn ChatPressAhead::release_unopened(self : ChatPressAhead) -> Unit {
+  self.ahead_owed.v = false
+  let due = self.ahead_due.v
+  self.ahead_due.v = fn() { }
+  due()
+  self.stop_warm_watch()
+  self.cancel_warm()
+  self.release_ahead_slot()
+  self.primed_at.v = -1.0
+  let reader = self.primed.v
+  let pr = self.primed_ref.v
+  self.primed.v = Option::None
+  self.primed_ref.v = Option::None
+  match pr {
+    Some(r) => unprime(self.src, r, reader)
+    Option::None => match reader { Some(rd) => rd.cancel(); Option::None => () }
+  }
+}
+
+///|
+fn ChatPressAhead::read_ahead(self : ChatPressAhead) -> Unit {
+  guard self.ahead_owed.v else { return }
+  self.ahead_owed.v = false
+  guard signals::untracked(self.target) is Some(r) else { return }
+  if self.primed.v is Some(_) || self.primed_ref.v is Some(_) {
+    self.release_unopened()
+  }
+  self.primed_at.v = self.host.cause_at()
+  let lease = self.src.lease_ahead("chat", sfbase::chat_params(r))
+  self.primed.v = Some(lease)
+  self.primed_ref.v = Some(r)
+  if !chat_press_prewarm_able() {
+    return
+  }
+  self.stop_warm_watch()
+  let done = signals::ref_new(false)
+  let seq = signals::untracked(self.target_seq)
+  let last_raw : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+  let stop = signals::effect(fn() {
+    if done.v || !self.ahead_is_active(lease) {
+      return
+    }
+    if !chat_press_prewarm_able() || !self.host.alive() {
+      done.v = true
+      self.stop_warm_watch()
+      return
+    }
+    let st = lease.follow()
+    let has_keyed = match sfbase::chat_messages(self.src, r) {
+      Some(ms) => ms.keys().length() > 0
+      Option::None => false
+    }
+    if !has_keyed {
+      let cur_raw = match st {
+        Some(s) => s.value
+        Option::None => Option::None
+      }
+      match (cur_raw, last_raw.v) {
+        (Some(a), Some(b)) if physical_equal(a, b) => return
+        _ => last_raw.v = cur_raw
+      }
+    }
+    let msgs = chat_press_messages_of(self.src, r, st, seq)
+    guard !msgs.is_empty() else { return }
+    let specs = signals::untracked(fn() {
+      guard chat_press_prewarm_able() && self.host.alive() else { return [] }
+      let (w, list_x) = match self.room {
+        Some(f) => f(self.host, r)
+        Option::None => chat_press_room(self.src, self.host, r)
+      }
+      chat_press_prewarm_specs(self.src, r, self.tips, msgs, seq, w, self.host.words_scale(), list_x)
+    })
+    // Keep watching when the first non-empty snapshot has no prose (e.g. system cards only).
+    guard !specs.is_empty() else { return }
+    done.v = true
+    self.stop_warm_watch()
+    signals::untracked(fn() {
+      guard chat_press_prewarm_able() && self.host.alive() else { return }
+      let warm = chat_press_warm_for(self.host)
+      if warm.closed { return }
+      if warm.p.pending() == 0 {
+        warm.detached_pending = false
+      }
+      warm.gen += 1
+      let gen = warm.gen
+      warm.active_gen = gen
+      self.warm_token.v = Some((warm, gen))
+      if warm.p.submit(specs) == 0 {
+        warm.active_gen = 0
+        self.warm_token.v = Option::None
+      }
+    })
+  }, loc="src/sfpages/chat_rich_prewarm.pion@stillfail")
+  if done.v {
+    stop()
+  } else {
+    self.warm_stop.v = stop
+  }
+}
+
+///|
+fn ChatPressAhead::ahead_is_active(self : ChatPressAhead, lease : sfbase::TopicLease) -> Bool {
+  match self.primed.v {
+    Some(cur) => physical_equal(cur, lease) && lease.alive()
+    Option::None => false
+  }
+}
+
+///|
+/// Stop any waiting timer, warm watcher, pending prewarm batch (unless already detached on open or protecting a
+/// detached batch in flight), and unprime any unopened chat lease.
+pub fn ChatPressAhead::cancel(self : ChatPressAhead) -> Unit {
+  self.release_unopened()
+}
+
+///|
+/// Clear all press state when a virtualized row is reused for another item.
+pub fn ChatPressAhead::reset(self : ChatPressAhead) -> Unit {
+  let pdue = self.press_due.v
+  self.press_due.v = fn() { }
+  pdue()
+  self.release_unopened()
+  self.pressed_at.v = -1.0
+  self.opened.v = false
+}
+
+///|
+/// Finger (or pointer) went down on the row at `(wx, wy)` using the live pointer kind `finger`.
+pub fn ChatPressAhead::down_at(self : ChatPressAhead, wx : Double, wy : Double, finger : Bool) -> Unit {
+  if self.primed.v is Some(_) || self.primed_ref.v is Some(_) || self.ahead_owed.v {
+    self.release_unopened()
+  }
+  self.pressed_at.v = self.host.cause_at()
+  self.opened.v = false
+  let pdue = self.press_due.v
+  self.press_due.v = fn() { }
+  pdue()
+  self.press_due.v = self.host.at_moment(self.host.cause_at() + ui::tap_indication_ms, fn() {
+    (self.on_indication)()
+    self.read_ahead()
+  }, loc="src/sfpages/chat_rich_prewarm.pion@stillfail")
+  if finger && !self.src.read_only && signals::untracked(self.target) is Some(_) {
+    chat_ahead_let_go()
+    self.ahead_owed.v = true
+    chat_ahead_gen.v += 1
+    let tok = chat_ahead_gen.v
+    self.ahead_token.v = tok
+    chat_ahead_now.v = fn() { self.cancel() }
+    self.ahead_due.v = self.host.at_moment(self.host.cause_at() + chat_ahead_ms, fn() {
+      let (x, y) = self.host.tree.pointer_said()
+      if (x - wx).abs() <= chat_ahead_still && (y - wy).abs() <= chat_ahead_still {
+        self.read_ahead()
+      }
+    }, loc="src/sfpages/chat_rich_prewarm.pion@stillfail")
+  }
+}
+
+///|
+/// Finger (or pointer) went down on the row.
+pub fn ChatPressAhead::down(self : ChatPressAhead, d : view::Drag) -> Unit {
+  self.down_at(d.wx, d.wy, self.finger)
+}
+
+///|
+/// The press ended (lift, cancel, scroll takeover, or after `open`).
+pub fn ChatPressAhead::up(self : ChatPressAhead) -> Unit {
+  let pdue = self.press_due.v
+  self.press_due.v = fn() { }
+  pdue()
+  if !self.opened.v {
+    self.release_unopened()
+  } else {
+    self.ahead_owed.v = false
+    let due = self.ahead_due.v
+    self.ahead_due.v = fn() { }
+    due()
+    self.stop_warm_watch()
+    self.release_ahead_slot()
+    self.primed_at.v = -1.0
+  }
+  self.pressed_at.v = -1.0
+}
+
+///|
+/// Open chat `r` using `go` (returning `true` if opened in this window's stack, `false` if routed to another window),
+/// recording `chat_pressed`, keeping any in-flight prewarm batch alive into the page's first frame, and handing off
+/// the leased `"chat"` topic reader only on same-window opens.
+pub fn ChatPressAhead::open_here(self : ChatPressAhead, r : sfbase::ChatRef, go : () -> Bool) -> Unit {
+  self.opened.v = true
+  self.stop_warm_watch()
+  self.release_ahead_slot()
+  // Detach ownership so `up()` after `open()` lets the in-flight batch finish populating `rich_kept` and `glyphs_ahead`.
+  match self.warm_token.v {
+    Some((warm, gen)) => {
+      if warm.active_gen == gen { warm.active_gen = 0 }
+      if warm.p.pending() > 0 { warm.detached_pending = true }
+      self.warm_token.v = Option::None
+    }
+    Option::None => ()
+  }
+  if chat_open_timing.v is Some(_) {
+    let at = self.host.cause_at()
+    let since = fn(t : Double) { if t >= 0.0 && at >= t { at - t } else { -1.0 } }
+    let ready = self.primed.v is Some(reader) && reader.read() is Some(st) && st.value is Some(_)
+    chat_pressed.v = Some(ChatPress::{
+      chat: r, at: at, press_ms: since(self.pressed_at.v), ahead_ms: if self.primed.v is Some(_) { since(self.primed_at.v) } else { -1.0 }, ahead_ready: ready,
+    })
+  }
+  let early = if self.src.read_only { Option::None } else { Some(self.src.lease_topic("chat", sfbase::chat_params(r))) }
+  match self.primed.v { Some(ahead) => ahead.release(); Option::None => () }
+  self.primed.v = Option::None
+  self.primed_ref.v = Option::None
+  let reader = match early { Some(reader) => sfbase::prepare_chat_handoff(reader); Option::None => Option::None }
+  let same_window = go()
+  match reader {
+    Some(reader) =>
+    if same_window {
+      sfbase::handoff_chat_open(r, reader)
+    } else {
+      unprime(self.src, r, Some(reader))
+    }
+    Option::None => ()
+  }
+}
+
+///|
+/// Open chat `r` in the current window using `go`.
+pub fn ChatPressAhead::open(self : ChatPressAhead, r : sfbase::ChatRef, go : () -> Unit) -> Unit {
+  self.open_here(r, fn() { go(); true })
 }

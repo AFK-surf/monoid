@@ -116,6 +116,7 @@ fn unprime(src : sfbase::Source, r : sfbase::ChatRef, reader : Option[sfbase::To
 fn chat_ahead_let_go() -> Unit {
   let let_go = chat_ahead_now.v
   chat_ahead_now.v = fn() { }
+  chat_ahead_gen.v += 1
   let_go()
 }
 
