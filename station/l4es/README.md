@@ -33,7 +33,7 @@ This directory is the image's one source: Monoid builds and publishes it, L4ES o
   the cleanup unit. The script ends only the processes in the station unit's cgroup. A process started outside it (a
   login over SSH, a `systemd-run --scope`) that stays on the volume still keeps the volume busy.
 - `mk-image.sh` (its shared steps in `scripts/l4es-image.sh`, which still.fail's relay and TCP entry images in `cloud/l4es/` use too): L4ES's standard x86_64 image, pinned by its published sha256 (systemd, OpenSSH, sudo, curl, fuse3 and
-  the pinned juicefs volumes need), with the overlay above, repacked as EROFS with a dm-verity tree and compressed.
+  the pinned juicefs volumes need), with Antigravity CLI (pinned by its published sha512) and the overlay above, repacked as EROFS with a dm-verity tree and compressed.
   Raise the pin in `scripts/l4es-image.sh` to take a newer base. `.github/workflows/monoid-station-image.yml` runs it on main when this
   directory changes and puts the result in the releases bucket (`scripts/l4es-image-put.ts`): the image under its
   content address, then `l4es/monoid-station.json`, which the cloud reads as a station is made.
