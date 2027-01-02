@@ -2,13 +2,13 @@
 members = ["host_runtime", "host_http", "host_native", "host_sessions", "host_vault", "host_passwords", "host_mesh", "host_upkeep", "host_devices", "host_connects", "host_link", "host_plugins", "host_main", "host_static_guards"]
 
 [workspace.dependencies]
-net = { git = "https://github.com/AFK-surf/pion.git", rev = "4d1d8fb4171066188bf86517be669b2a2e3d7888", subdir = "std/net" }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "6c009c2c145b8b3b6fcfee3326547cf797bfa21c", subdir = "std/net" }
 url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.7", subdir = "packages/url" }
 http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.2.2", subdir = "packages/http1" }
 websocket = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "websocket-v0.3.3", subdir = "packages/websocket" }
 sse = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "sse-v0.1.0", subdir = "packages/sse" }
 path = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "path-v0.1.0", subdir = "packages/path" }
-http = { git = "https://github.com/AFK-surf/pion.git", rev = "4d1d8fb4171066188bf86517be669b2a2e3d7888", subdir = "std/http" }
+http = { git = "https://github.com/AFK-surf/pion.git", rev = "6c009c2c145b8b3b6fcfee3326547cf797bfa21c", subdir = "std/http" }
 json = { std = true }
 proc = { std = true }
 os = { std = true }
