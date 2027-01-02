@@ -18,6 +18,9 @@ test "presence disk poll gate: rapid inbox requests do not re-read disk per mess
   let inbox = PlaneInbox::new()
   let key = station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-1" }
 
+  // This plane has no Hub. Each route refresh clears a stale hint, so we can observe the real loop.
+  let stale_hint = fn() -> Unit { let _ = inbox.busy.memory.carried.replace(["w1"]) }
+
   let ask_rosters = fn() -> Unit {
     let q = ReplyQueue::new(1)
     debug_assert(inbox.rosters_to(Reply::{ queue: q, token: 0L, wake: 0L }), "send roster request")
@@ -49,6 +52,7 @@ test "presence disk poll gate: rapid inbox requests do not re-read disk per mess
           (raw_fs.read_text)(path)
         },
       }
+      let mut first = true
       run_presence(
         w,
         "/d",
@@ -56,7 +60,10 @@ test "presence disk poll gate: rapid inbox requests do not re-read disk per mess
         counted_fs,
         move key,
         inbox,
-        mesh_gen=fn() -> Int { gen.load() },
+        mesh_gen=fn() -> Int {
+          if first { first = false; let _ = inbox.busy.memory.carried.replace(["w1"]) }
+          gen.load()
+        },
         clock_ms=fn() -> Int64 { fake_now.load().to_int64() },
       )
     })
@@ -64,7 +71,9 @@ test "presence disk poll gate: rapid inbox requests do not re-read disk per mess
     ask_rosters()
     let baseline = cloud_reads.load()
     debug_assert(baseline >= 1, "initial round reads cloud.json")
+    debug_assert(!inbox.hub_carries_ws("w1"), "initial poll refreshes the route")
 
+    stale_hint()
     for _ in 0..<20 {
       let _ = fake_now.fetch_add(9)
       ask_rosters()
@@ -73,24 +82,39 @@ test "presence disk poll gate: rapid inbox requests do not re-read disk per mess
     next_round()
     let after_burst = cloud_reads.load()
     debug_assert(after_burst == baseline, "no extra cloud.json reads before 200ms")
+    let kept_between_polls = inbox.hub_carries_ws("w1")
 
     fake_now.store(1200)
     next_round()
     debug_assert(cloud_reads.load() > after_burst, "poll cloud.json at 200ms")
+    debug_assert(!inbox.hub_carries_ws("w1"), "200ms poll refreshes the route")
 
+    stale_hint()
     let before_gen_bump = cloud_reads.load()
     let _ = gen.fetch_add(1)
     next_round()
     debug_assert(cloud_reads.load() > before_gen_bump, "mesh_gen bump triggers immediate reload")
+    debug_assert(!inbox.hub_carries_ws("w1"), "mesh_gen change refreshes the route")
 
-    // Explicit ReloadCloud triggers immediate reload regardless of 200ms window.
-    let before_reload = cloud_reads.load()
-    let ch : Channel[Unit] = Channel::new(1)
-    let _ = inbox.input.send(PlaneMessage::ReloadCloud(ch))
-    debug_assert(match ch.recv_timeout(5000L) { Ok(Some(_)) => true; _ => false }, "receive ReloadCloud reply")
-    debug_assert(cloud_reads.load() > before_reload, "ReloadCloud triggers immediate reload")
+    stale_hint()
+    let _ = inbox.input.send(PlaneMessage::ProbeWake)
+    next_round()
+    debug_assert(!inbox.hub_carries_ws("w1"), "ProbeWake refreshes the route")
+
+    // Each explicit reload restarts the 200ms window, even when the lock chain stays the same.
+    for _ in 0..<2 {
+      stale_hint()
+      let before_reload = cloud_reads.load()
+      let ch : Channel[Unit] = Channel::new(1)
+      let _ = inbox.input.send(PlaneMessage::ReloadCloud(ch))
+      debug_assert(match ch.recv_timeout(5000L) { Ok(Some(_)) => true; _ => false }, "receive ReloadCloud reply")
+      debug_assert(cloud_reads.load() > before_reload, "ReloadCloud triggers immediate reload")
+      next_round()
+      debug_assert(!inbox.hub_carries_ws("w1"), "each ReloadCloud refreshes the route")
+    }
 
     inbox.stop(5000L)
+    debug_assert(kept_between_polls, "ordinary rounds leave the route alone")
   })
 }
 
