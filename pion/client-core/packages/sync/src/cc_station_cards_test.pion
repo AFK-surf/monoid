@@ -855,13 +855,26 @@ test "net R2: first empty sample emits Value(null) without waiting, dedupes repe
   core.net_sample(station)
   let raw_net = scd_sub(core, 103, "net", "")
   scd_must(raw_net.contains("\"rxBytes\":9007199254740993") && raw_net.contains("\"txBytes\":null") && raw_net.contains("\"todayRxBytes\":9007199254740995") && raw_net.contains("\"todayTxBytes\":0"), "int64 and null/0 preserved: " + raw_net)
-  let obs_ok = sc_net_view_from_obs(scd_json("{\"path\":\"direct\",\"relay\":null,\"rttMs\":12,\"rxBytes\":9007199254740993,\"txBytes\":null,\"samples\":[],\"measured\":null,\"todayRxBytes\":9007199254740995,\"todayTxBytes\":0,\"lan\":[]}"))
+  let obs_ok = sc_net_view_from_obs_text(Some("{\"path\":\"direct\",\"relay\":null,\"rttMs\":12,\"rxBytes\":9007199254740993,\"txBytes\":null,\"samples\":[],\"measured\":null,\"todayRxBytes\":9007199254740995,\"todayTxBytes\":0,\"lan\":[]}"))
   match obs_ok {
     Some(v) => scd_must(v.rx_bytes == Some(9007199254740993L) && v.tx_bytes.is_none() && v.today_rx_bytes == Some(9007199254740995L) && v.today_tx_bytes == Some(0L), "obs cache preserved int64 and null/0")
     None => scd_must(false, "valid obs rejected")
   }
-  // P2-8: sc_net_view_from_obs rejects fractional sample at, non-finite rttMs, and non-object measured/p2p.
-  scd_must(sc_net_view_from_obs(scd_json("{\"rxBytes\":0,\"txBytes\":0,\"samples\":[{\"at\":9007199254740990.5,\"rttMs\":null,\"rxBps\":0,\"txBps\":0,\"sent\":0,\"lost\":0}],\"measured\":null,\"lan\":[]}")).is_none(), "fractional sample at rejected")
-  scd_must(sc_net_view_from_obs(scd_json("{\"rttMs\":1e309,\"rxBytes\":0,\"txBytes\":0,\"samples\":[],\"measured\":null,\"lan\":[]}")).is_none(), "non-finite rttMs rejected")
-  scd_must(sc_net_view_from_obs(scd_json("{\"rxBytes\":0,\"txBytes\":0,\"samples\":[],\"measured\":\"bad\",\"lan\":[]}")).is_none(), "non-object measured rejected")
+  // P2-8: sc_net_view_from_obs_text rejects absent/malformed text, fractional/out-of-range sample at,
+  // non-finite rttMs, and non-object measured/p2p.
+  scd_must(sc_net_view_from_obs_text(None).is_none(), "missing obs returns None")
+  scd_must(sc_net_view_from_obs_text(Some("{bad")).is_none(), "malformed json rejected")
+  scd_must(sc_net_view_from_obs_text(Some("{\"rxBytes\":0,\"txBytes\":0,\"samples\":[{\"at\":9007199254740990.5,\"rttMs\":null,\"rxBps\":0,\"txBps\":0,\"sent\":0,\"lost\":0}],\"measured\":null,\"lan\":[]}")).is_none(), "fractional sample at rejected")
+  scd_must(sc_net_view_from_obs_text(Some("{\"rxBytes\":0,\"txBytes\":0,\"samples\":[{\"at\":9007199254740992,\"rttMs\":null,\"rxBps\":0,\"txBps\":0,\"sent\":0,\"lost\":0}],\"measured\":null,\"lan\":[]}")).is_none(), "out-of-range sample at rejected")
+  scd_must(sc_net_view_from_obs_text(Some("{\"rttMs\":1e309,\"rxBytes\":0,\"txBytes\":0,\"samples\":[],\"measured\":null,\"lan\":[]}")).is_none(), "non-finite rttMs rejected")
+  scd_must(sc_net_view_from_obs_text(Some("{\"rxBytes\":0,\"txBytes\":0,\"samples\":[],\"measured\":\"bad\",\"lan\":[]}")).is_none(), "non-object measured rejected")
+  scd_must(sc_net_view_from_obs_text(Some("{\"rxBytes\":0,\"txBytes\":0,\"samples\":[],\"measured\":null,\"lan\":[],\"p2p\":\"bad\"}")).is_none(), "non-object p2p rejected")
+  let full_obs = "{\"path\":\"relay\",\"relay\":\"r1\",\"rttMs\":23.5,\"rxBytes\":9007199254740993,\"txBytes\":200,\"samples\":[{\"at\":1700000000,\"rttMs\":23.5,\"rxBps\":10,\"txBps\":20,\"sent\":5,\"lost\":0,\"p2pSent\":2,\"p2pLost\":0},{\"at\":1700000005,\"rttMs\":null,\"rxBps\":0,\"txBps\":0,\"sent\":0,\"lost\":0}],\"measured\":{\"measuring\":false,\"relays\":[{\"relay\":\"r1\",\"rttMs\":23.5},{\"relay\":null,\"rttMs\":null}],\"moved\":null},\"todayRxBytes\":500,\"todayTxBytes\":600,\"lan\":[\"192.168.1.2\"],\"p2p\":{\"path\":\"direct\",\"relay\":null,\"rttMs\":5.5,\"sent\":2,\"lost\":0}}"
+  match sc_net_view_from_obs_text(Some(full_obs)) {
+    Some(v) => {
+      scd_must(v.samples.items.length() == 2 && v.samples.items[0].p2p_sent == Some(2.0) && v.samples.items[1].p2p_sent.is_none(), "sample optional p2p fields preserved")
+      scd_must(v.measured.is_some() && v.p2p.is_some() && v.lan.items == ["192.168.1.2"], "measured/p2p/lan preserved")
+    }
+    None => scd_must(false, "full obs rejected")
+  }
 }
