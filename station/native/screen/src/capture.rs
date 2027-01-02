@@ -10,7 +10,10 @@ use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{HMODULE, RECT};
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
+    D3D_FEATURE_LEVEL_11_1,
+};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
@@ -25,35 +28,64 @@ pub struct Gpu {
     /// The video processor's device and context: none where the driver has none (Microsoft's Basic Render Driver, a
     /// Windows 365 Cloud PC's or a VM's without a GPU), where pixel shaders scale instead (shade.rs).
     video: Option<(ID3D11VideoDevice, ID3D11VideoContext)>,
+    /// True when created on WARP (software rasterizer) because no hardware D3D11 adapter was available.
+    warp: bool,
 }
 
 impl Gpu {
     pub fn new() -> Result<Gpu> {
         let levels: [D3D_FEATURE_LEVEL; 3] = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1];
-        let (mut device, mut context) = (None, None);
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-                Some(&levels),
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )?;
+        let attempts = [
+            (D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, false),
+            (D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_BGRA_SUPPORT, false),
+            (D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_BGRA_SUPPORT, true),
+        ];
+        let mut last_err = None;
+        let mut created = None;
+        for (driver, flags, warp) in attempts {
+            let (mut device, mut context) = (None, None);
+            let res = unsafe {
+                D3D11CreateDevice(
+                    None,
+                    driver,
+                    HMODULE::default(),
+                    flags,
+                    Some(&levels),
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )
+            };
+            match res {
+                Ok(()) => {
+                    created = Some((device.unwrap(), context.unwrap(), warp));
+                    break;
+                }
+                Err(e) => last_err = Some(e),
+            }
         }
-        let device: ID3D11Device = device.unwrap();
-        let context: ID3D11DeviceContext = context.unwrap();
+        let (device, context, warp) = match created {
+            Some(c) => c,
+            None => return Err(last_err.unwrap()),
+        };
         // Media Foundation's encoder uses the device from its own threads.
         if let Ok(guarded) = device.cast::<ID3D11Multithread>() {
             unsafe {
                 let _ = guarded.SetMultithreadProtected(true);
             }
         }
-        let video = device.cast::<ID3D11VideoDevice>().and_then(|v| Ok((v, context.cast::<ID3D11VideoContext>()?))).ok();
-        Ok(Gpu { device, context, video })
+        let video = if warp {
+            None
+        } else {
+            device.cast::<ID3D11VideoDevice>().and_then(|v| Ok((v, context.cast::<ID3D11VideoContext>()?))).ok()
+        };
+        Ok(Gpu { device, context, video, warp })
+    }
+
+    /// Whether this device runs on WARP (Microsoft's software rasterizer, no hardware GPU/video encoder).
+    pub fn is_warp(&self) -> bool {
+        self.warp
     }
 
     /// Whether it is a GPU's, with a video processor (and so, it may be, an encoder): not Microsoft's software one.
@@ -65,12 +97,11 @@ impl Gpu {
     /// A device on WARP (Windows' software GPU, no display needed) without its video processor: as a machine with none.
     #[cfg(test)]
     pub fn warp() -> Gpu {
-        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
         let (mut device, mut context) = (None, None);
         unsafe {
             D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, Some(&[D3D_FEATURE_LEVEL_11_0]), D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context)).unwrap();
         }
-        Gpu { device: device.unwrap(), context: context.unwrap(), video: None }
+        Gpu { device: device.unwrap(), context: context.unwrap(), video: None, warp: true }
     }
 
     pub fn texture(&self, width: u32, height: u32, format: DXGI_FORMAT, bind: D3D11_BIND_FLAG) -> Result<ID3D11Texture2D> {

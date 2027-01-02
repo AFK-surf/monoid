@@ -2,7 +2,11 @@
 // picture encoded only once one is asked for and only a new one (the screen changed) unless a key frame is asked for;
 // the input and the clipboard on this one, in the order they come.
 use std::collections::VecDeque;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel},
+};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -21,6 +25,7 @@ use super::capture::{Capture, Gpu, Scaler, fitted};
 use super::clipboard::{Clipboard, PNG_MAX};
 pub use super::display::{dpi_aware, main_display};
 use super::encode::H264;
+use super::fallback_capture::{FallbackCapture, can_gdi_capture};
 use super::image::{Images, Pixels};
 use super::pace::{self, Gate};
 use super::region::{self, Region};
@@ -29,8 +34,11 @@ use super::svc_client::{ServiceCapture, ServiceInput};
 
 pub fn status() -> Value {
     let (monitor, rect) = main_display();
-    let capture = GraphicsCaptureSession::IsSupported().unwrap_or(false);
-    json!({ "ok": true, "display": { "id": monitor.0 as usize, "width": rect.right - rect.left, "height": rect.bottom - rect.top }, "capture": capture })
+    let width = (rect.right - rect.left).max(0);
+    let height = (rect.bottom - rect.top).max(0);
+    let wgc = GraphicsCaptureSession::IsSupported().unwrap_or(false);
+    let capture = width > 0 && height > 0 && (wgc || can_gdi_capture());
+    json!({ "ok": true, "display": { "id": monitor.0 as usize, "width": width, "height": height }, "capture": capture })
 }
 
 pub enum Msg {
@@ -48,8 +56,12 @@ pub enum Msg {
     Bounds(u32, u32, Option<Region>),
     /// Active input desktop switched between Default and a secure desktop (Winlogon UAC / lock screen).
     SecureDesktop(bool, String),
+    /// Active input desktop changed while driven directly by FallbackCapture.
+    DesktopInfo(bool, String),
     /// A BGRA frame captured on Winlogon by stillfail-screen-svc.
     ServiceFrame { width: u32, height: u32, bgra: Vec<u8> },
+    /// A native-resolution BGRA frame captured by FallbackCapture (DXGI Desktop Duplication or GDI BitBlt).
+    FallbackFrame { width: u32, height: u32, bgra: Vec<u8> },
     /// The capture connection to stillfail-screen-svc closed.
     ServiceGone,
 }
@@ -66,6 +78,139 @@ struct Options {
     software: bool,
     /// Whether this view may fall back to stillfail-screen-svc for Winlogon capture (human views only, never agent).
     service_capture: bool,
+    /// Whether this view is driven by an automated agent (strictly excluded from secure desktops and SAS).
+    is_agent: bool,
+    /// Whether this process itself runs as NT AUTHORITY\SYSTEM (trampolined from Session 0 into active Session N).
+    is_system: bool,
+}
+
+enum DirectInputOp {
+    Post(Value),
+    Paste,
+    Nudge,
+}
+
+enum InputSink {
+    Service(ServiceInput),
+    /// Dedicated windowless thread for LocalSystem human views so `SetThreadDesktop` tracks `Default` <-> `Winlogon`
+    /// without colliding with the main thread's `Clipboard` message window (`ERROR_BUSY`).
+    DirectSystem {
+        tx: Option<Sender<DirectInputOp>>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    },
+    /// Direct SendInput for agent views (never sends SAS; suppresses input if active desktop is secure).
+    AgentDirect {
+        input: super::input::Input,
+        is_system: bool,
+    },
+}
+
+impl InputSink {
+    fn new(is_system: bool, is_agent: bool, use_service_input: bool, out: Out) -> Self {
+        if is_agent {
+            return InputSink::AgentDirect { input: super::input::Input::new(), is_system };
+        }
+        if is_system {
+            let (tx, rx) = channel::<DirectInputOp>();
+            let thread = std::thread::Builder::new()
+                .name("system-input".into())
+                .spawn(move || {
+                    let mut keys = super::input::Input::new();
+                    let mut desk = super::desktop::DesktopSwitch::new();
+                    while let Ok(cmd) = rx.recv() {
+                        match cmd {
+                            DirectInputOp::Post(op) => {
+                                let is_move = op["op"].as_str() == Some("mouse") && op["type"].as_str() == Some("move");
+                                desk.sync(!is_move);
+                                keys.post(&op);
+                            }
+                            DirectInputOp::Paste => {
+                                desk.sync(true);
+                                keys.paste();
+                            }
+                            DirectInputOp::Nudge => {
+                                desk.sync(false);
+                                keys.nudge();
+                            }
+                        }
+                    }
+                })
+                .ok();
+            return InputSink::DirectSystem { tx: Some(tx), thread };
+        }
+        InputSink::Service(ServiceInput::new(use_service_input, out))
+    }
+
+    fn post(&mut self, op: &Value) {
+        match self {
+            InputSink::Service(s) => s.post(op),
+            InputSink::DirectSystem { tx, .. } => {
+                if let Some(tx) = tx {
+                    let _ = tx.send(DirectInputOp::Post(op.clone()));
+                }
+            }
+            InputSink::AgentDirect { input, is_system } => {
+                if op["op"].as_str() == Some("sas") {
+                    return;
+                }
+                if *is_system
+                    && super::desktop::active_desktop_name().is_some_and(|n| super::svc_proto::is_secure_desktop(&n))
+                {
+                    return;
+                }
+                input.post(op);
+            }
+        }
+    }
+
+    fn paste(&mut self) {
+        match self {
+            InputSink::Service(s) => s.paste(),
+            InputSink::DirectSystem { tx, .. } => {
+                if let Some(tx) = tx {
+                    let _ = tx.send(DirectInputOp::Paste);
+                }
+            }
+            InputSink::AgentDirect { input, is_system } => {
+                if *is_system
+                    && super::desktop::active_desktop_name().is_some_and(|n| super::svc_proto::is_secure_desktop(&n))
+                {
+                    return;
+                }
+                input.paste();
+            }
+        }
+    }
+
+    fn nudge(&mut self) {
+        match self {
+            InputSink::Service(s) => s.nudge(),
+            InputSink::DirectSystem { tx, .. } => {
+                if let Some(tx) = tx {
+                    let _ = tx.send(DirectInputOp::Nudge);
+                }
+            }
+            InputSink::AgentDirect { input, is_system } => {
+                if *is_system
+                    && super::desktop::active_desktop_name().is_some_and(|n| super::svc_proto::is_secure_desktop(&n))
+                {
+                    return;
+                }
+                input.nudge();
+            }
+        }
+    }
+}
+
+impl Drop for InputSink {
+    fn drop(&mut self) {
+        if let InputSink::DirectSystem { tx, thread } = self {
+            tx.take();
+            if let Some(t) = thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
 }
 
 pub fn run(request: &Value, input: &mut impl std::io::Read, out: Out) {
@@ -73,11 +218,12 @@ pub fn run(request: &Value, input: &mut impl std::io::Read, out: Out) {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     let audio = if request["audio"].as_bool() == Some(true) { Some(super::audio::Audio::start(out.clone(), request["audioCodec"].as_str() == Some("opus"))) } else { None };
+    let is_system = super::session::is_local_system();
     let is_agent = request["agent"].as_bool() == Some(true);
     let is_peek = request["peek"].as_bool() == Some(true);
     let is_video = matches!(request["codec"].as_str(), Some("h265") | Some("h264"));
-    let use_service_input = !is_agent && !is_peek && request["serviceInput"].as_bool().unwrap_or(is_video);
-    let use_service_capture = !is_agent && request["serviceCapture"].as_bool().unwrap_or(is_video || is_peek);
+    let use_service_input = !is_system && !is_agent && !is_peek && request["serviceInput"].as_bool().unwrap_or(is_video);
+    let use_service_capture = !is_system && !is_agent && request["serviceCapture"].as_bool().unwrap_or(is_video || is_peek);
     let options = Options {
         jpeg: request["codec"].as_str() == Some("jpeg"),
         hevc: request["codec"].as_str() == Some("h265"),
@@ -86,6 +232,8 @@ pub fn run(request: &Value, input: &mut impl std::io::Read, out: Out) {
         fps: pace::fps(request["fps"].as_u64()),
         software: request["encoder"].as_str() == Some("software"),
         service_capture: use_service_capture,
+        is_agent,
+        is_system,
     };
     let (tx, rx) = channel();
     let worker = {
@@ -108,7 +256,7 @@ pub fn run(request: &Value, input: &mut impl std::io::Read, out: Out) {
             std::process::exit(0);
         })
     };
-    let mut keys = ServiceInput::new(use_service_input, out.clone());
+    let mut keys = InputSink::new(is_system, is_agent, use_service_input, out.clone());
     keys.nudge();
     // Whether an app holds the pointer (pointer_lock.rs), and the person's controllers (gamepad.rs).
     let lock = super::pointer_lock::Watch::start(out.clone());
@@ -148,7 +296,7 @@ pub fn run(request: &Value, input: &mut impl std::io::Read, out: Out) {
             11 => mic.watch(payload.first() == Some(&1)),
             12 => mic.feed(&payload),
             9 => { if let Some(a) = &audio { a.next(); } },
-            6 => reveal(&String::from_utf8_lossy(&payload)),
+            6 => reveal(&String::from_utf8_lossy(&payload), is_system),
             8 => {
                 if let Ok(b) = serde_json::from_slice::<Value>(&payload) {
                     if let (Some(w), Some(h)) = (b["maxWidth"].as_u64(), b["maxHeight"].as_u64()) {
@@ -291,10 +439,15 @@ fn mic_loop(rx: Receiver<MicAsk>, wake: Sender<MicAsk>, out: Out) {
 }
 
 /// A file shown selected in Explorer (one dropped into the view, put on the machine): only an existing file at a
-/// plain drive path (reveal.rs).
-fn reveal(path: &str) {
+/// plain drive path (reveal.rs). When running as LocalSystem, spawns Explorer under the active session user's token
+/// instead of SYSTEM.
+fn reveal(path: &str, is_system: bool) {
     use std::os::windows::process::CommandExt;
     if !is_safe_reveal_path(path) || !std::path::Path::new(path).exists() {
+        return;
+    }
+    if is_system {
+        super::session::reveal_as_session_user(path);
         return;
     }
     let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn();
@@ -302,6 +455,8 @@ fn reveal(path: &str) {
 
 /// How long a picture may be in the encoder before it is taken as lost.
 const STUCK: Duration = Duration::from_secs(2);
+/// How long WGC may sit without delivering an initial frame before we switch to DXGI/GDI fallback.
+const WGC_FIRST_FRAME_TIMEOUT: Duration = Duration::from_millis(1500);
 /// At this bit rate asked or more, a still picture's key frame is the view's own encoder's, as any other key frame: the
 /// still picture's encoder (encode.rs `still`) writes other parameter sets (its rate, twice this, in their VUI), so its
 /// picture went with a config and the next moving one with the view's again, the client's decoder made anew for each
@@ -311,6 +466,14 @@ const STILL_OWN_FROM: u32 = 20_000_000;
 struct View {
     gpu: Gpu,
     capture: Option<Capture>,
+    fallback: Option<FallbackCapture>,
+    fallback_req_inflight: bool,
+    wgc_supported: bool,
+    wgc_started_at: Option<Instant>,
+    wgc_got_frame: bool,
+    system_secure: bool,
+    nv12_cpu_fallback: bool,
+    desktop_watch_stop: Option<Arc<AtomicBool>>,
     monitor: HMONITOR,
     tx: Sender<Msg>,
     service_capture: Option<ServiceCapture>,
@@ -366,10 +529,45 @@ fn failed(out: &Out, error: &windows::core::Error, code: &str) -> windows::core:
     error.clone()
 }
 
+impl Drop for View {
+    fn drop(&mut self) {
+        if let Some(stop) = self.desktop_watch_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+fn spawn_system_desktop_watch(initial_desktop: String, tx: Sender<Msg>) -> Arc<AtomicBool> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = stop.clone();
+    let _ = std::thread::Builder::new().name("sys-desk-watch".into()).spawn(move || {
+        let mut last = initial_desktop;
+        while !stop_bg.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(50));
+            if let Some(now) = super::desktop::active_desktop_name() {
+                if !now.eq_ignore_ascii_case(&last) {
+                    let secure = super::svc_proto::is_secure_desktop(&now);
+                    last = now.clone();
+                    if tx.send(Msg::SecureDesktop(secure, now)).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    stop
+}
+
 impl View {
     fn open(options: Options, tx: Sender<Msg>, out: &Out) -> windows::core::Result<View> {
         let gpu = Gpu::new().map_err(|e| failed(out, &e, "capture"))?;
         let (monitor, rect) = main_display();
+        let initial_desktop = if options.is_system {
+            super::desktop::active_desktop_name().unwrap_or_else(|| "Default".to_string())
+        } else {
+            "Default".to_string()
+        };
+        let system_secure = options.is_system && super::svc_proto::is_secure_desktop(&initial_desktop);
         let (service_capture, service_secure) = if options.service_capture {
             match ServiceCapture::connect(options.max.0, options.max.1, tx.clone(), out.clone(), !options.jpeg) {
                 Some((sc, secure, desktop)) => {
@@ -381,13 +579,44 @@ impl View {
         } else {
             (None, false)
         };
+        let allow_secure = options.is_system && !options.is_agent;
+        let mut wgc_supported = false;
+        let mut wgc_started_at = None;
+        let mut fallback: Option<FallbackCapture> = None;
+        let mut fallback_req_inflight = false;
         let capture = if service_capture.is_some() && service_secure {
             None
+        } else if system_secure {
+            fallback = Some(FallbackCapture::start(tx.clone(), options.jpeg, options.fps, allow_secure, allow_secure));
+            fallback_req_inflight = true;
+            out.json(4, json!({ "capture": "fallback", "desktop": initial_desktop, "secure": true }));
+            None
         } else {
-            Some(Capture::start(&gpu, monitor, tx.clone(), options.jpeg, options.fps).map_err(|e| failed(out, &e, "capture"))?)
+            match Capture::start(&gpu, monitor, tx.clone(), options.jpeg, options.fps) {
+                Ok(c) => {
+                    wgc_supported = true;
+                    wgc_started_at = Some(Instant::now());
+                    Some(c)
+                }
+                Err(e) => {
+                    if can_gdi_capture() {
+                        fallback = Some(FallbackCapture::start(tx.clone(), options.jpeg, options.fps, allow_secure, allow_secure));
+                        fallback_req_inflight = true;
+                        out.json(4, json!({ "capture": "fallback", "wgcError": e.message(), "desktop": initial_desktop, "secure": false }));
+                        None
+                    } else {
+                        return Err(failed(out, &e, "capture"));
+                    }
+                }
+            }
+        };
+        let desktop_watch_stop = if allow_secure && capture.is_some() {
+            Some(spawn_system_desktop_watch(initial_desktop, tx.clone()))
+        } else {
+            None
         };
         if !options.jpeg {
-            super::cursor::follow(out.clone());
+            super::cursor::follow(out.clone(), allow_secure, allow_secure);
         }
         if let Some(white) = capture.as_ref().and_then(|c| c.hdr_white()) {
             out.json(4, json!({ "hdr": { "sdrWhiteNits": white } }));
@@ -403,6 +632,14 @@ impl View {
         let mut view = View {
             gpu,
             capture,
+            fallback,
+            fallback_req_inflight,
+            wgc_supported,
+            wgc_started_at,
+            wgc_got_frame: false,
+            system_secure,
+            nv12_cpu_fallback: false,
+            desktop_watch_stop,
             monitor,
             tx,
             service_capture,
@@ -504,7 +741,12 @@ impl View {
         let mut last_pump_progress = false;
         loop {
             // Waiting on the async encoder, waiting for the frame-rate gate slot, or reopening WGC after Winlogon.
-            let need_reopen = self.capture.is_none() && !self.service_secure;
+            let need_reopen = self.capture.is_none() && self.fallback.is_none() && !self.service_secure && !self.system_secure;
+            let wgc_wait = if self.capture.is_some() && !self.wgc_got_frame && self.wanted > 0 && !self.service_secure && !self.system_secure {
+                self.wgc_started_at.map(|at| WGC_FIRST_FRAME_TIMEOUT.saturating_sub(at.elapsed()))
+            } else {
+                None
+            };
             let msg = if self.busy() {
                 if self.busy_async_driven() {
                     let left = STUCK.saturating_sub(self.pushed_at.elapsed()).max(Duration::from_millis(1));
@@ -538,6 +780,16 @@ impl View {
                     }
                 } else {
                     match rx.recv_timeout(Duration::from_secs_f64((wait / 1000.0).min(0.1))) {
+                        Ok(m) => Some(m),
+                        Err(RecvTimeoutError::Timeout) => None,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+            } else if let Some(left) = wgc_wait {
+                if left.is_zero() {
+                    None
+                } else {
+                    match rx.recv_timeout(left.min(Duration::from_millis(100))) {
                         Ok(m) => Some(m),
                         Err(RecvTimeoutError::Timeout) => None,
                         Err(RecvTimeoutError::Disconnected) => return,
@@ -580,11 +832,14 @@ impl View {
                     if self.latest.is_some() {
                         self.still = !self.fresh;
                         self.fresh = true;
+                    } else if let Some(fb) = self.fallback.as_ref() {
+                        fb.request(true);
+                        self.fallback_req_inflight = true;
                     }
                 }
                 Some(Msg::EncoderEvent) => {}
                 Some(Msg::Closed) => {
-                    if self.service_capture.is_some() {
+                    if self.service_capture.is_some() || self.options.is_system {
                         self.capture = None;
                     } else {
                         out.json(4, json!({ "stopped": "the display went" }));
@@ -593,19 +848,20 @@ impl View {
                 }
                 Some(Msg::Frame) => {
                     if let Some(cap) = self.capture.as_mut() {
-                        if self.service_secure {
+                        if self.service_secure || self.system_secure {
                             let mut discard = None;
                             let _ = cap.take(&self.gpu, &mut discard);
                         } else {
                             match cap.take(&self.gpu, &mut self.latest) {
                                 Ok(Some(_)) => {
+                                    self.wgc_got_frame = true;
                                     self.latest_at = self.opened.elapsed().as_micros() as i64;
                                     self.fresh = true;
                                     self.still = false;
                                 }
                                 Ok(None) => {}
                                 Err(e) => {
-                                    if self.service_capture.is_some() {
+                                    if self.service_capture.is_some() || self.options.is_system {
                                         self.capture = None;
                                     } else {
                                         out.json(4, json!({ "stopped": e.message() }));
@@ -616,19 +872,74 @@ impl View {
                         }
                     }
                 }
-                Some(Msg::SecureDesktop(secure, name)) => {
-                    self.service_secure = secure;
-                    self.service_req_inflight = false;
+                Some(Msg::DesktopInfo(secure, name)) => {
+                    self.system_secure = secure;
                     self.force_key = true;
                     out.json(4, json!({ "desktop": name, "secure": secure }));
-                    // Drop WGC across Winlogon transitions: a WGC session created on or kept across Winlogon can stall
-                    // or deliver black frames after switching back to Default. Reopening fresh on Default forces a clean frame.
-                    self.capture = None;
-                    if !secure {
-                        let (mon, _) = main_display();
-                        if let Ok(c) = Capture::start(&self.gpu, mon, self.tx.clone(), self.options.jpeg, self.options.fps) {
-                            self.monitor = mon;
-                            self.capture = Some(c);
+                }
+                Some(Msg::FallbackFrame { width, height, bgra }) => {
+                    self.fallback_req_inflight = false;
+                    if let Err(e) = self.upload_bgra(width, height, &bgra) {
+                        out.json(4, json!({ "stopped": e.message() }));
+                        return;
+                    }
+                    self.latest_at = self.opened.elapsed().as_micros() as i64;
+                    self.fresh = true;
+                    self.still = false;
+                }
+                Some(Msg::SecureDesktop(secure, name)) => {
+                    if self.options.is_system {
+                        self.system_secure = secure;
+                        self.force_key = true;
+                        out.json(4, json!({ "desktop": name, "secure": secure }));
+                        if secure {
+                            self.capture = None;
+                            if self.fallback.is_none() && !self.options.is_agent {
+                                self.fallback = Some(FallbackCapture::start(
+                                    self.tx.clone(),
+                                    self.options.jpeg,
+                                    self.options.fps,
+                                    true,
+                                    true,
+                                ));
+                                self.fallback_req_inflight = true;
+                            }
+                        } else if self.wgc_supported {
+                            self.fallback = None;
+                            self.fallback_req_inflight = false;
+                            let (mon, _) = main_display();
+                            if let Ok(c) = Capture::start(&self.gpu, mon, self.tx.clone(), self.options.jpeg, self.options.fps) {
+                                self.monitor = mon;
+                                self.capture = Some(c);
+                                self.wgc_started_at = Some(Instant::now());
+                                self.wgc_got_frame = false;
+                            } else {
+                                self.wgc_supported = false;
+                                let allow_secure = !self.options.is_agent;
+                                self.fallback = Some(FallbackCapture::start(
+                                    self.tx.clone(),
+                                    self.options.jpeg,
+                                    self.options.fps,
+                                    allow_secure,
+                                    allow_secure,
+                                ));
+                                self.fallback_req_inflight = true;
+                            }
+                        }
+                    } else {
+                        self.service_secure = secure;
+                        self.service_req_inflight = false;
+                        self.force_key = true;
+                        out.json(4, json!({ "desktop": name, "secure": secure }));
+                        // Drop WGC across Winlogon transitions: a WGC session created on or kept across Winlogon can stall
+                        // or deliver black frames after switching back to Default. Reopening fresh on Default forces a clean frame.
+                        self.capture = None;
+                        if !secure {
+                            let (mon, _) = main_display();
+                            if let Ok(c) = Capture::start(&self.gpu, mon, self.tx.clone(), self.options.jpeg, self.options.fps) {
+                                self.monitor = mon;
+                                self.capture = Some(c);
+                            }
                         }
                     }
                 }
@@ -648,21 +959,60 @@ impl View {
                     self.service_capture = None;
                     self.service_secure = false;
                     self.service_req_inflight = false;
-                    if self.capture.is_none() {
+                    if self.capture.is_none() && self.fallback.is_none() {
                         let (mon, _) = main_display();
                         match Capture::start(&self.gpu, mon, self.tx.clone(), self.options.jpeg, self.options.fps) {
                             Ok(c) => {
                                 self.monitor = mon;
                                 self.capture = Some(c);
+                                self.wgc_started_at = Some(Instant::now());
+                                self.wgc_got_frame = false;
                             }
                             Err(e) => {
-                                out.json(4, json!({ "stopped": e.message() }));
-                                return;
+                                if can_gdi_capture() {
+                                    self.wgc_supported = false;
+                                    self.fallback = Some(FallbackCapture::start(
+                                        self.tx.clone(),
+                                        self.options.jpeg,
+                                        self.options.fps,
+                                        false,
+                                        false,
+                                    ));
+                                    self.fallback_req_inflight = true;
+                                } else {
+                                    out.json(4, json!({ "stopped": e.message() }));
+                                    return;
+                                }
                             }
                         }
                     }
                 }
                 None => {}
+            }
+            // If WGC opened without error but delivers no initial frame (e.g. Basic Display Adapter / software driver),
+            // switch cleanly to DXGI/GDI fallback instead of hanging forever.
+            if self.capture.is_some()
+                && !self.wgc_got_frame
+                && self.wanted > 0
+                && !self.service_secure
+                && !self.system_secure
+                && self.wgc_started_at.is_some_and(|at| at.elapsed() >= WGC_FIRST_FRAME_TIMEOUT)
+            {
+                self.capture = None;
+                self.wgc_supported = false;
+                if let Some(stop) = self.desktop_watch_stop.take() {
+                    stop.store(true, Ordering::Relaxed);
+                }
+                let allow_secure = self.options.is_system && !self.options.is_agent;
+                self.fallback = Some(FallbackCapture::start(
+                    self.tx.clone(),
+                    self.options.jpeg,
+                    self.options.fps,
+                    allow_secure,
+                    allow_secure,
+                ));
+                self.fallback_req_inflight = true;
+                out.json(4, json!({ "capture": "fallback", "reason": "wgc_first_frame_timeout" }));
             }
             // Pull next Winlogon frame on demand whenever the view wants a frame on a secure desktop.
             if self.service_secure && self.wanted > 0 && !self.fresh && !self.service_req_inflight {
@@ -672,15 +1022,22 @@ impl View {
                     }
                 }
             }
+            // Pull next fallback frame on demand.
+            if self.fallback.is_some() && self.wanted > 0 && !self.fresh && !self.fallback_req_inflight {
+                self.fallback.as_ref().unwrap().request(self.force_key);
+                self.fallback_req_inflight = true;
+            }
             // Reopen WGC quickly after leaving Winlogon if DWM wasn't ready on the first attempt.
-            if !self.service_secure && self.capture.is_none() {
+            if !self.service_secure && !self.system_secure && self.capture.is_none() && self.fallback.is_none() {
                 let (mon, _) = main_display();
                 if let Ok(c) = Capture::start(&self.gpu, mon, self.tx.clone(), self.options.jpeg, self.options.fps) {
                     self.monitor = mon;
                     self.capture = Some(c);
+                    self.wgc_started_at = Some(Instant::now());
+                    self.wgc_got_frame = false;
                     self.force_key = true;
                 }
-            } else if !self.service_secure && self.looked.elapsed() > Duration::from_secs(1) {
+            } else if !self.service_secure && !self.system_secure && self.capture.is_some() && self.looked.elapsed() > Duration::from_secs(1) {
                 self.looked = Instant::now();
                 let (mon, _) = main_display();
                 if mon != self.monitor {
@@ -701,6 +1058,10 @@ impl View {
                         self.service_req_inflight = true;
                     }
                 }
+            }
+            if self.fallback.is_some() && self.wanted > 0 && !self.fresh && !self.fallback_req_inflight {
+                self.fallback.as_ref().unwrap().request(self.force_key);
+                self.fallback_req_inflight = true;
             }
         }
     }
@@ -891,9 +1252,29 @@ impl View {
         if !ready {
             return Ok(progressed);
         }
-        let texture = self.scaled(crop, size, DXGI_FORMAT_NV12)?;
         let ts = self.timestamp();
-        if still { self.sharp.as_mut() } else { self.encoder.as_mut() }.unwrap().push(&self.gpu, &texture, ts, key)?;
+        let enc_is_gpu = if still { self.sharp.as_ref() } else { self.encoder.as_ref() }.unwrap().is_gpu();
+        if !self.nv12_cpu_fallback {
+            match self.scaled(crop, size, DXGI_FORMAT_NV12) {
+                Ok(texture) => {
+                    if still { self.sharp.as_mut() } else { self.encoder.as_mut() }.unwrap().push(&self.gpu, &texture, ts, key)?;
+                }
+                Err(_) if !enc_is_gpu => {
+                    self.nv12_cpu_fallback = true;
+                    self.scaler = None;
+                    let bgra_tex = self.scaled(crop, size, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+                    let (bytes, pitch) = self.gpu.read(&bgra_tex, &mut self.staging)?;
+                    let nv12 = super::nv12::bgra_to_nv12(&bytes, pitch, size.0, size.1);
+                    if still { self.sharp.as_mut() } else { self.encoder.as_mut() }.unwrap().push_nv12(&nv12, ts, key)?;
+                }
+                Err(e) => return Err(e),
+            }
+        } else {
+            let bgra_tex = self.scaled(crop, size, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+            let (bytes, pitch) = self.gpu.read(&bgra_tex, &mut self.staging)?;
+            let nv12 = super::nv12::bgra_to_nv12(&bytes, pitch, size.0, size.1);
+            if still { self.sharp.as_mut() } else { self.encoder.as_mut() }.unwrap().push_nv12(&nv12, ts, key)?;
+        }
         self.still = false;
         self.pushed_region = part;
         self.regions.push_back((ts, part));

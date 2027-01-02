@@ -204,6 +204,7 @@ impl H264 {
     /// software one.
     #[allow(clippy::too_many_arguments)]
     fn make(gpu: &Gpu, hevc: bool, software: bool, only: Option<&str>, width: u32, height: u32, bitrate: u32, fps: u32, still: bool) -> Result<H264> {
+        let software = software || gpu.is_warp();
         let mut last = None;
         for activate in if software { Vec::new() } else { hardware(hevc) } {
             let name = friendly(&activate);
@@ -399,6 +400,11 @@ impl H264 {
         !self.pending.is_empty()
     }
 
+    /// Whether this encoder takes D3D11 textures directly (hardware MFT) rather than CPU NV12 buffers.
+    pub fn is_gpu(&self) -> bool {
+        self.gpu
+    }
+
     /// True when an asynchronous MFT event-waiter thread is actively driving wakeups via `GetEvent(0)`.
     pub fn is_async_event_driven(&self) -> bool {
         self.event_queue.is_some()
@@ -493,6 +499,36 @@ impl H264 {
                 buffer.SetCurrentLength(length as u32)?;
                 buffer
             };
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(&buffer)?;
+            sample.SetSampleTime(ts * 10)?;
+            sample.SetSampleDuration(10_000_000 / self.fps as i64)?;
+            if key {
+                if let Some(c) = self.codec.as_ref() {
+                    set(c, &CODECAPI_AVEncVideoForceKeyFrame, VARIANT::from(1u32));
+                }
+            }
+            self.transform.ProcessInput(0, &sample, 0)?;
+            self.credits = self.credits.saturating_sub(1);
+            self.pending.push_back((ts, key));
+        }
+        Ok(())
+    }
+
+    /// Tightly packed NV12 bytes (`width * height * 3 / 2`) in, at `ts` (µs), a key frame when `key`.
+    /// Used for software encoding when the D3D11 device cannot render directly into an NV12 texture.
+    pub fn push_nv12(&mut self, nv12: &[u8], ts: i64, key: bool) -> Result<()> {
+        let expected = (self.width as usize) * (self.height as usize) * 3 / 2;
+        if nv12.len() < expected {
+            return Err(windows::core::Error::new(windows::Win32::Foundation::E_INVALIDARG, "NV12 buffer too small"));
+        }
+        unsafe {
+            let buffer = MFCreateMemoryBuffer(expected as u32)?;
+            let mut to = std::ptr::null_mut();
+            buffer.Lock(&mut to, None, None)?;
+            std::ptr::copy_nonoverlapping(nv12.as_ptr(), to, expected);
+            buffer.Unlock()?;
+            buffer.SetCurrentLength(expected as u32)?;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buffer)?;
             sample.SetSampleTime(ts * 10)?;

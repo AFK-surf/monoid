@@ -3,7 +3,7 @@
 // picture said first as message 11 once a process: cursor_image.rs; any other "default"), looked at 60 times a second
 // and said as it changes, for as long as the view's process lasts.
 use std::collections::HashSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use windows::Win32::Foundation::POINT;
@@ -70,9 +70,14 @@ fn custom(images: &Images, cursor: HCURSOR) -> Option<(String, Vec<u8>)> {
 }
 
 /// Says the pointer as it moves or changes, on a thread of its own, until the process ends.
-pub fn follow(out: Out) {
+/// When `track_desktop` is true (LocalSystem human views), follows desktop transitions across `Default` and `Winlogon`.
+/// When `allow_secure` is false (agent views), suppresses cursor updates while Windows is on a secure desktop.
+pub fn follow(out: Out, track_desktop: bool, allow_secure: bool) {
     std::thread::spawn(move || {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let mut desk = track_desktop.then(super::desktop::DesktopSwitch::new);
+        let mut last_sec_check = Instant::now() - Duration::from_secs(1);
+        let mut on_secure = false;
         let images = Images::new().ok();
         let shapes = shapes();
         let mut said = String::new();
@@ -80,6 +85,19 @@ pub fn follow(out: Out) {
         let mut seen: Option<(HCURSOR, String, Option<(String, Vec<u8>)>)> = None;
         let mut pictures: HashSet<String> = HashSet::new();
         loop {
+            if !allow_secure {
+                if last_sec_check.elapsed() >= Duration::from_millis(50) {
+                    last_sec_check = Instant::now();
+                    on_secure = super::desktop::active_desktop_name().is_some_and(|n| super::svc_proto::is_secure_desktop(&n));
+                }
+                if on_secure {
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+            }
+            if let Some(d) = desk.as_mut() {
+                d.sync(false);
+            }
             let mut info = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
             if unsafe { GetCursorInfo(&mut info) }.is_ok() {
                 let (_, rect) = main_display();

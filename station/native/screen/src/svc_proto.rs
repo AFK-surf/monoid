@@ -45,6 +45,17 @@ pub const KIND_DESKTOP: u8 = 3;
 pub const KIND_FRAME_REQ: u8 = 4;
 pub const KIND_FRAME: u8 = 5;
 pub const KIND_CURSOR: u8 = 6;
+/// LocalSystem-only Session 0 -> Session N trampoline:
+///   7 EXEC      C->W: {"args":[str...],"cwd"?:str}
+///   8 EXEC_IN   C->W: raw stdin bytes (0 bytes = close child stdin EOF)
+///   9 EXEC_OUT  W->C: raw stdout bytes
+///  10 EXEC_ERR  W->C: raw stderr bytes
+///  11 EXEC_EXIT W->C: {"code":i32}
+pub const KIND_EXEC: u8 = 7;
+pub const KIND_EXEC_IN: u8 = 8;
+pub const KIND_EXEC_OUT: u8 = 9;
+pub const KIND_EXEC_ERR: u8 = 10;
+pub const KIND_EXEC_EXIT: u8 = 11;
 
 pub fn write_msg(w: &mut impl Write, kind: u8, payload: &[u8]) -> io::Result<()> {
     if payload.len() > MAX_MSG_BYTES {
@@ -141,6 +152,20 @@ pub fn dir_sddl() -> &'static str {
 pub fn is_allowed_client_exe(path: &str) -> bool {
     let base = path.rsplit(['\\', '/']).next().unwrap_or("");
     base.eq_ignore_ascii_case("stillfail-screen.exe") || base.eq_ignore_ascii_case("stillfail-screen-svc.exe")
+}
+
+/// Whether the connecting LocalSystem executable is `stillfail-screen.exe` (allowed to request `KIND_EXEC`).
+pub fn is_screen_client_exe(path: &str) -> bool {
+    path.rsplit(['\\', '/']).next().unwrap_or("").eq_ignore_ascii_case("stillfail-screen.exe")
+}
+
+/// Selects the target interactive session given the active console session ID and a list of `(session_id, is_active)`
+/// pairs from `WTSEnumerateSessionsW`. Pure function so unit tests run on every OS.
+pub fn pick_interactive_session(console_id: u32, wts_sessions: &[(u32, bool)]) -> Option<u32> {
+    if console_id != 0xFFFF_FFFF && console_id != 0 {
+        return Some(console_id);
+    }
+    wts_sessions.iter().find(|&&(id, active)| active && id != 0).map(|&(id, _)| id)
 }
 
 /// Packs a BGRA frame into KIND_FRAME's payload: [width:4][height:4][ts_us:8][bgra].
@@ -250,6 +275,16 @@ mod tests {
         assert!(is_allowed_client_exe(r"C:\Program Files\still.fail\screen-service\STILLFAIL-SCREEN-SVC.EXE"));
         assert!(!is_allowed_client_exe(r"C:\Windows\System32\cmd.exe"));
         assert!(!is_allowed_client_exe(r"C:\evil\fake-stillfail-screen.exe"));
+        assert!(is_screen_client_exe(r"C:\WINDOWS\system32\config\systemprofile\.monoid\app\station\stillfail-screen.exe"));
+        assert!(!is_screen_client_exe(r"C:\Program Files\still.fail\screen-service\stillfail-screen-svc.exe"));
+    }
+
+    #[test]
+    fn prefers_active_console_session_and_falls_back_to_active_wts() {
+        assert_eq!(pick_interactive_session(1, &[(0, false), (1, true), (2, true)]), Some(1));
+        assert_eq!(pick_interactive_session(0xFFFF_FFFF, &[(0, true), (2, false), (3, true)]), Some(3));
+        assert_eq!(pick_interactive_session(0, &[(0, true), (4, true)]), Some(4));
+        assert_eq!(pick_interactive_session(0xFFFF_FFFF, &[(0, true), (1, false)]), None);
     }
 
     #[test]

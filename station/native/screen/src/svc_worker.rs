@@ -6,6 +6,10 @@
 //   elevated windows (UIPI), UAC secure desktop (Winlogon), and the lock screen.
 // - Watches desktop transitions and streams Winlogon frames (DXGI Desktop Duplication with HDR tone-mapping and GDI
 //   fallback) plus live cursor coordinates whenever Windows is on a secure desktop.
+use std::io::{Read, Write};
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::process::{Command, Stdio};
 use std::sync::{
     Arc, Condvar, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -14,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GENERIC_ALL, GetLastError, HANDLE, HLOCAL, HMODULE,
+    CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, HLOCAL, HMODULE,
     INVALID_HANDLE_VALUE, LocalFree, POINT,
 };
 use windows::Win32::Graphics::Direct3D::{
@@ -31,18 +35,23 @@ use windows::Win32::Graphics::Gdi::{
     DeleteObject, GetDC, GetDIBits, HALFTONE, HGDIOBJ, ReleaseDC, SRCCOPY, SelectObject, SetStretchBltMode, StretchBlt,
 };
 use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
-use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows::Win32::Security::{
+    GetTokenInformation, IsWellKnownSid, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    WinLocalSystemSid,
+};
 use windows::Win32::Storage::FileSystem::{FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX};
 use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+};
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
-use windows::Win32::System::StationsAndDesktops::{
-    CloseDesktop, DESKTOP_READOBJECTS, GetUserObjectInformationW, HDESK, OpenInputDesktop, SetThreadDesktop, UOI_NAME,
-};
 use windows::Win32::System::Threading::{
-    CreateEventW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    CREATE_NO_WINDOW, CreateEventW, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSORINFO, GetCursorInfo, HCURSOR, IDC_APPSTARTING, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM,
@@ -50,144 +59,65 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, Interface, PWSTR};
 
+use super::desktop::{DeskGuard, DesktopSwitch, active_desktop_name, attach_input_desktop};
 use super::display::{dpi_aware, main_display};
 use super::hdr;
 use super::input::Input;
+use super::shade::Shade;
 use super::svc_pipe::{self, PipeHandle, PipeWriter};
 use super::svc_proto::{
-    self, KIND_CURSOR, KIND_DESKTOP, KIND_FRAME, KIND_FRAME_REQ, KIND_HELLO, KIND_INPUT, MAX_CONTROL_BYTES, PIPE_NAME,
-    PROTO_VERSION,
+    self, KIND_CURSOR, KIND_DESKTOP, KIND_EXEC, KIND_EXEC_ERR, KIND_EXEC_EXIT, KIND_EXEC_IN, KIND_EXEC_OUT, KIND_FRAME,
+    KIND_FRAME_REQ, KIND_HELLO, KIND_INPUT, MAX_CONTROL_BYTES, PIPE_NAME, PROTO_VERSION,
 };
 
 fn now_us() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_micros() as i64).unwrap_or(0)
 }
 
-fn desktop_name_of(desk: HDESK) -> Option<String> {
-    let mut buf = [0u16; 128];
-    let mut needed = 0u32;
+struct ClientInfo {
+    path: String,
+    is_local_system: bool,
+}
+
+fn token_is_local_system(proc: HANDLE) -> bool {
     unsafe {
-        GetUserObjectInformationW(
-            HANDLE(desk.0),
-            UOI_NAME,
-            Some(buf.as_mut_ptr() as *mut _),
-            (buf.len() * 2) as u32,
-            Some(&mut needed),
-        )
-        .ok()?;
-    }
-    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    Some(String::from_utf16_lossy(&buf[..end]))
-}
-
-/// Reads the name of the session's active input desktop (e.g. "Default", "Winlogon").
-pub fn active_desktop_name() -> Option<String> {
-    unsafe {
-        let desk = OpenInputDesktop(Default::default(), false, DESKTOP_READOBJECTS).ok()?;
-        let name = desktop_name_of(desk);
-        let _ = CloseDesktop(desk);
-        name
-    }
-}
-
-/// Opens the active input desktop with desktop-switch/write/read rights and attaches the calling thread to it.
-fn attach_input_desktop() -> Option<(HDESK, String)> {
-    const DESKTOP_ALL_SPECIFIC: u32 = 0x01FF;
-    const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
-    unsafe {
-        let desk = OpenInputDesktop(
-            Default::default(),
-            false,
-            windows::Win32::System::StationsAndDesktops::DESKTOP_ACCESS_FLAGS(DESKTOP_ALL_SPECIFIC),
-        )
-        .or_else(|_| {
-            OpenInputDesktop(
-                Default::default(),
-                false,
-                windows::Win32::System::StationsAndDesktops::DESKTOP_ACCESS_FLAGS(MAXIMUM_ALLOWED),
-            )
-        })
-        .or_else(|_| {
-            OpenInputDesktop(
-                Default::default(),
-                false,
-                windows::Win32::System::StationsAndDesktops::DESKTOP_ACCESS_FLAGS(GENERIC_ALL.0),
-            )
-        })
-        .ok()?;
-        let name = desktop_name_of(desk).unwrap_or_default();
-        if SetThreadDesktop(desk).is_err() {
-            let _ = CloseDesktop(desk);
-            return None;
+        let mut token = HANDLE::default();
+        if OpenProcessToken(proc, TOKEN_QUERY, &mut token).is_err() {
+            return false;
         }
-        Some((desk, name))
+        let mut needed = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
+        let mut buf = vec![0u8; needed.max(64) as usize];
+        let ok = GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr() as *mut _), buf.len() as u32, &mut needed).is_ok();
+        let _ = CloseHandle(token);
+        if !ok {
+            return false;
+        }
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        IsWellKnownSid(user.User.Sid, WinLocalSystemSid).as_bool()
     }
 }
 
-/// Keeps the calling thread (which must own no windows/hooks) attached to the current active input desktop.
-struct DesktopSwitch {
-    desk: Option<HDESK>,
-    name: String,
-    last_check: Instant,
-}
-
-impl DesktopSwitch {
-    fn new() -> Self {
-        let mut s = Self { desk: None, name: String::new(), last_check: Instant::now() - Duration::from_secs(1) };
-        s.sync(true);
-        s
-    }
-
-    fn sync(&mut self, force: bool) {
-        if !force && self.last_check.elapsed() < Duration::from_millis(25) {
-            return;
-        }
-        self.last_check = Instant::now();
-        let Some(now) = active_desktop_name() else {
-            return;
-        };
-        if now.eq_ignore_ascii_case(&self.name) && self.desk.is_some() {
-            return;
-        }
-        if let Some((new_desk, actual)) = attach_input_desktop() {
-            if let Some(old) = self.desk.replace(new_desk) {
-                unsafe {
-                    let _ = CloseDesktop(old);
-                }
-            }
-            self.name = actual;
-        }
-    }
-}
-
-impl Drop for DesktopSwitch {
-    fn drop(&mut self) {
-        if let Some(d) = self.desk.take() {
-            unsafe {
-                let _ = CloseDesktop(d);
-            }
-        }
-    }
-}
-
-fn verify_pipe_client(pipe: HANDLE) -> bool {
+fn verify_pipe_client(pipe: HANDLE) -> Option<ClientInfo> {
     unsafe {
         let mut pid = 0u32;
         if GetNamedPipeClientProcessId(pipe, &mut pid).is_err() || pid == 0 {
-            return false;
+            return None;
         }
-        let Ok(proc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return false;
-        };
+        let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(proc, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let is_local_system = if ok && len > 0 { token_is_local_system(proc) } else { false };
         let _ = CloseHandle(proc);
         if !ok || len == 0 {
-            return false;
+            return None;
         }
         let path = String::from_utf16_lossy(&buf[..len as usize]);
-        svc_proto::is_allowed_client_exe(&path)
+        if !svc_proto::is_allowed_client_exe(&path) {
+            return None;
+        }
+        Some(ClientInfo { path, is_local_system })
     }
 }
 
@@ -290,17 +220,18 @@ pub fn run_worker(session_id: u32, user_sid: &str) -> Result<(), String> {
             Err(Create::Failed(_)) => None,
         };
 
-        if !connected || !verify_pipe_client(pipe) {
+        let client = if connected { verify_pipe_client(pipe) } else { None };
+        let Some(client) = client else {
             unsafe {
                 let _ = DisconnectNamedPipe(pipe);
                 let _ = CloseHandle(pipe);
             }
             continue;
-        }
+        };
 
         let handle = PipeHandle::from_raw(pipe);
         let _ = std::thread::Builder::new().name("svc-client".into()).spawn(move || {
-            handle_client(handle, session_id);
+            handle_client(handle, session_id, client);
         });
     }
 }
@@ -335,7 +266,191 @@ impl Drop for LocalMemGuard {
     }
 }
 
-fn handle_client(handle: Arc<PipeHandle>, session_id: u32) {
+struct JobHandle(HANDLE);
+
+unsafe impl Send for JobHandle {}
+unsafe impl Sync for JobHandle {}
+
+impl JobHandle {
+    fn new_kill_on_close() -> Option<Arc<Self>> {
+        unsafe {
+            let job = CreateJobObjectW(None, None).ok()?;
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const _,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+            .is_err()
+            {
+                let _ = CloseHandle(job);
+                return None;
+            }
+            Some(Arc::new(Self(job)))
+        }
+    }
+
+    fn assign(&self, proc_handle: HANDLE) {
+        unsafe {
+            let _ = AssignProcessToJobObject(self.0, proc_handle);
+        }
+    }
+
+    fn terminate(&self) {
+        unsafe {
+            let _ = TerminateJobObject(self.0, 1);
+        }
+    }
+}
+
+impl Drop for JobHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+fn handle_exec_client(
+    handle: Arc<PipeHandle>,
+    mut reader: svc_pipe::PipeReader,
+    writer: PipeWriter,
+    exe_path: &str,
+) {
+    let writer = Arc::new(Mutex::new(writer));
+    let Ok(Some((KIND_EXEC, payload))) = svc_proto::read_msg(&mut reader, MAX_CONTROL_BYTES) else {
+        return;
+    };
+    let Ok(req) = serde_json::from_slice::<Value>(&payload) else {
+        return;
+    };
+    let args: Vec<String> = req["args"]
+        .as_array()
+        .map(|arr| arr.iter().take(64).filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let cwd = req["cwd"].as_str().filter(|s| !s.is_empty());
+
+    let mut cmd = Command::new(exe_path);
+    cmd.args(&args)
+        .env("STILLFAIL_SCREEN_IN_SESSION", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW.0);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            if let Ok(mut w) = writer.lock() {
+                let _ = svc_proto::write_msg(&mut *w, KIND_EXEC_ERR, format!("spawn in session failed: {e}\n").as_bytes());
+                let _ = svc_proto::write_json(&mut *w, KIND_EXEC_EXIT, &json!({ "code": 1 }));
+            }
+            return;
+        }
+    };
+
+    let job = JobHandle::new_kill_on_close();
+    if let Some(ref j) = job {
+        j.assign(HANDLE(child.as_raw_handle()));
+    }
+
+    let child_stdin = child.stdin.take();
+    let child_stdout = child.stdout.take();
+    let child_stderr = child.stderr.take();
+
+    let out_writer = writer.clone();
+    let out_handle = handle.clone();
+    let out_thread = std::thread::Builder::new().name("svc-exec-out".into()).spawn(move || {
+        let Some(mut out) = child_stdout else { return };
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match out.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let ok = out_writer
+                        .lock()
+                        .map(|mut w| svc_proto::write_msg(&mut *w, KIND_EXEC_OUT, &buf[..n]).is_ok())
+                        .unwrap_or(false);
+                    if !ok {
+                        out_handle.cancel();
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    let err_writer = writer.clone();
+    let err_thread = std::thread::Builder::new().name("svc-exec-err".into()).spawn(move || {
+        let Some(mut err) = child_stderr else { return };
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            match err.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let ok = err_writer
+                        .lock()
+                        .map(|mut w| svc_proto::write_msg(&mut *w, KIND_EXEC_ERR, &buf[..n]).is_ok())
+                        .unwrap_or(false);
+                    if !ok {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    let in_job = job.clone();
+    let in_thread = std::thread::Builder::new().name("svc-exec-in".into()).spawn(move || {
+        let mut stdin = child_stdin;
+        loop {
+            match svc_proto::read_msg(&mut reader, MAX_CONTROL_BYTES) {
+                Ok(Some((KIND_EXEC_IN, data))) => {
+                    if data.is_empty() {
+                        stdin = None;
+                    } else if let Some(ref mut s) = stdin {
+                        if s.write_all(&data).is_err() || s.flush().is_err() {
+                            stdin = None;
+                        }
+                    }
+                }
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => {
+                    drop(stdin);
+                    if let Some(ref j) = in_job {
+                        j.terminate();
+                    }
+                    break;
+                }
+            }
+        }
+    });
+
+    let exit_code = child.wait().ok().and_then(|s| s.code()).unwrap_or(1);
+    if let Ok(t) = out_thread {
+        let _ = t.join();
+    }
+    if let Ok(t) = err_thread {
+        let _ = t.join();
+    }
+    if let Ok(mut w) = writer.lock() {
+        let _ = svc_proto::write_json(&mut *w, KIND_EXEC_EXIT, &json!({ "code": exit_code }));
+    }
+    handle.cancel();
+    if let Ok(t) = in_thread {
+        let _ = t.join();
+    }
+    drop(job);
+}
+
+fn handle_client(handle: Arc<PipeHandle>, session_id: u32, client: ClientInfo) {
     let Ok((mut reader, mut writer)) = svc_pipe::split(handle.clone()) else {
         return;
     };
@@ -350,11 +465,34 @@ fn handle_client(handle: Arc<PipeHandle>, session_id: u32) {
         return;
     }
 
+    if hello["exec"].as_bool() == Some(true) {
+        if !client.is_local_system || !svc_proto::is_screen_client_exe(&client.path) {
+            let _ = svc_proto::write_json(
+                &mut writer,
+                KIND_HELLO,
+                &json!({ "version": PROTO_VERSION, "ok": false, "error": "exec requires LocalSystem stillfail-screen.exe" }),
+            );
+            return;
+        }
+        let ack = json!({
+            "version": PROTO_VERSION,
+            "ok": true,
+            "exec": true,
+            "session": session_id,
+        });
+        if svc_proto::write_json(&mut writer, KIND_HELLO, &ack).is_err() {
+            return;
+        }
+        handle_exec_client(handle, reader, writer, &client.path);
+        return;
+    }
+
     let desktop = active_desktop_name().unwrap_or_else(|| "Default".to_string());
     let secure = svc_proto::is_secure_desktop(&desktop);
     let ack = json!({
         "version": PROTO_VERSION,
         "ok": true,
+        "exec": true,
         "desktop": desktop,
         "secure": secure,
         "session": session_id,
@@ -585,16 +723,6 @@ fn winlogon_capture_loop(writer: Arc<Mutex<PipeWriter>>, req: Arc<(Mutex<CapReq>
     }
 }
 
-struct DeskGuard(HDESK);
-
-impl Drop for DeskGuard {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CloseDesktop(self.0);
-        }
-    }
-}
-
 fn quick_hash(bytes: &[u8]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     let step = (bytes.len() / 2048).max(1);
@@ -648,8 +776,7 @@ enum DupErr {
 struct DxgiDup {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
-    video: ID3D11VideoDevice,
-    vcontext: ID3D11VideoContext,
+    video: Option<(ID3D11VideoDevice, ID3D11VideoContext)>,
     dupl: IDXGIOutputDuplication,
     sdr: Option<hdr::ToSdr>,
     sdr_target: Option<ID3D11Texture2D>,
@@ -658,6 +785,9 @@ struct DxgiDup {
     vp_enum: Option<ID3D11VideoProcessorEnumerator>,
     vp: Option<ID3D11VideoProcessor>,
     vp_out: Option<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
+    shade: Option<Shade>,
+    shade_out: Option<(u32, u32, ID3D11Texture2D)>,
+    srv_copy: Option<(u32, u32, ID3D11Texture2D)>,
     staging: Option<ID3D11Texture2D>,
 }
 
@@ -665,7 +795,7 @@ impl DxgiDup {
     fn open() -> windows::core::Result<Self> {
         let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1];
         let (mut device, mut context) = (None, None);
-        unsafe {
+        let first = unsafe {
             D3D11CreateDevice(
                 None,
                 D3D_DRIVER_TYPE_HARDWARE,
@@ -676,12 +806,27 @@ impl DxgiDup {
                 Some(&mut device),
                 None,
                 Some(&mut context),
-            )?;
+            )
+        };
+        if first.is_err() {
+            (device, context) = (None, None);
+            unsafe {
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_HARDWARE,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    Some(&levels),
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )?;
+            }
         }
         let device = device.unwrap();
         let context = context.unwrap();
-        let video: ID3D11VideoDevice = device.cast()?;
-        let vcontext: ID3D11VideoContext = context.cast()?;
+        let video = device.cast::<ID3D11VideoDevice>().and_then(|v| Ok((v, context.cast::<ID3D11VideoContext>()?))).ok();
 
         let dxgi_dev: IDXGIDevice = device.cast()?;
         let adapter: IDXGIAdapter = unsafe { dxgi_dev.GetAdapter()? };
@@ -723,7 +868,6 @@ impl DxgiDup {
             device,
             context,
             video,
-            vcontext,
             dupl,
             sdr,
             sdr_target: None,
@@ -732,6 +876,9 @@ impl DxgiDup {
             vp_enum: None,
             vp: None,
             vp_out: None,
+            shade: None,
+            shade_out: None,
+            srv_copy: None,
             staging: None,
         })
     }
@@ -805,43 +952,70 @@ impl DxgiDup {
     }
 
     fn scale_bgra(&mut self, src: &ID3D11Texture2D, from: (u32, u32), to: (u32, u32)) -> windows::core::Result<ID3D11Texture2D> {
-        if self.vp_from != from || self.vp_to != to || self.vp.is_none() {
-            let rate = DXGI_RATIONAL { Numerator: 60, Denominator: 1 };
-            let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
-                InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
-                InputFrameRate: rate,
-                InputWidth: from.0,
-                InputHeight: from.1,
-                OutputFrameRate: rate,
-                OutputWidth: to.0,
-                OutputHeight: to.1,
-                Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
-            };
-            let enumerator = unsafe { self.video.CreateVideoProcessorEnumerator(&content)? };
-            let processor = unsafe { self.video.CreateVideoProcessor(&enumerator, 0)? };
+        if let Some((video, vcontext)) = self.video.as_ref() {
+            if self.vp_from != from || self.vp_to != to || self.vp.is_none() {
+                let rate = DXGI_RATIONAL { Numerator: 60, Denominator: 1 };
+                let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+                    InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+                    InputFrameRate: rate,
+                    InputWidth: from.0,
+                    InputHeight: from.1,
+                    OutputFrameRate: rate,
+                    OutputWidth: to.0,
+                    OutputHeight: to.1,
+                    Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+                };
+                let enumerator = unsafe { video.CreateVideoProcessorEnumerator(&content)? };
+                let processor = unsafe { video.CreateVideoProcessor(&enumerator, 0)? };
+                let out_tex = make_tex(&self.device, to.0, to.1, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET)?;
+                let mut view = None;
+                let vdesc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC { ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D, ..Default::default() };
+                unsafe { video.CreateVideoProcessorOutputView(&out_tex, &enumerator, &vdesc, Some(&mut view))? };
+                self.vp_from = from;
+                self.vp_to = to;
+                self.vp_enum = Some(enumerator);
+                self.vp = Some(processor);
+                self.vp_out = Some((out_tex, view.unwrap()));
+            }
+            let enumerator = self.vp_enum.as_ref().unwrap();
+            let processor = self.vp.as_ref().unwrap();
+            let (out_tex, out_view) = self.vp_out.as_ref().unwrap();
+            let mut in_view = None;
+            let idesc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC { ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D, ..Default::default() };
+            unsafe {
+                video.CreateVideoProcessorInputView(src, enumerator, &idesc, Some(&mut in_view))?;
+                let mut streams = [D3D11_VIDEO_PROCESSOR_STREAM { Enable: true.into(), pInputSurface: std::mem::ManuallyDrop::new(in_view), ..Default::default() }];
+                let res = vcontext.VideoProcessorBlt(processor, out_view, 0, &streams);
+                std::mem::ManuallyDrop::drop(&mut streams[0].pInputSurface);
+                res?;
+            }
+            return Ok(out_tex.clone());
+        }
+
+        // Shader-based scaling when no ID3D11VideoDevice exists (Basic Render Driver / VM without hardware GPU).
+        if self.shade.is_none() {
+            self.shade = Some(Shade::new(&self.device, DXGI_FORMAT_B8G8R8A8_UNORM)?);
+        }
+        if !self.shade_out.as_ref().is_some_and(|(w, h, _)| (*w, *h) == to) {
             let out_tex = make_tex(&self.device, to.0, to.1, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET)?;
-            let mut view = None;
-            let vdesc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC { ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D, ..Default::default() };
-            unsafe { self.video.CreateVideoProcessorOutputView(&out_tex, &enumerator, &vdesc, Some(&mut view))? };
-            self.vp_from = from;
-            self.vp_to = to;
-            self.vp_enum = Some(enumerator);
-            self.vp = Some(processor);
-            self.vp_out = Some((out_tex, view.unwrap()));
+            self.shade_out = Some((to.0, to.1, out_tex));
         }
-        let enumerator = self.vp_enum.as_ref().unwrap();
-        let processor = self.vp.as_ref().unwrap();
-        let (out_tex, out_view) = self.vp_out.as_ref().unwrap();
-        let mut in_view = None;
-        let idesc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC { ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D, ..Default::default() };
-        unsafe {
-            self.video.CreateVideoProcessorInputView(src, enumerator, &idesc, Some(&mut in_view))?;
-            let mut streams = [D3D11_VIDEO_PROCESSOR_STREAM { Enable: true.into(), pInputSurface: std::mem::ManuallyDrop::new(in_view), ..Default::default() }];
-            let res = self.vcontext.VideoProcessorBlt(processor, out_view, 0, &streams);
-            std::mem::ManuallyDrop::drop(&mut streams[0].pInputSurface);
-            res?;
-        }
-        Ok(out_tex.clone())
+        let mut sdesc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { src.GetDesc(&mut sdesc) };
+        let shader_src = if sdesc.BindFlags & D3D11_BIND_SHADER_RESOURCE.0 as u32 != 0 {
+            src.clone()
+        } else {
+            if !self.srv_copy.as_ref().is_some_and(|(w, h, _)| (*w, *h) == from) {
+                let copy = make_tex(&self.device, from.0, from.1, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE)?;
+                self.srv_copy = Some((from.0, from.1, copy));
+            }
+            let copy = &self.srv_copy.as_ref().unwrap().2;
+            unsafe { self.context.CopyResource(copy, src) };
+            copy.clone()
+        };
+        let out_tex = self.shade_out.as_ref().unwrap().2.clone();
+        self.shade.as_mut().unwrap().run(&self.device, &self.context, &shader_src, (0, 0, from.0, from.1), &out_tex, to)?;
+        Ok(out_tex)
     }
 
     fn read_bgra(&mut self, tex: &ID3D11Texture2D, width: u32, height: u32) -> windows::core::Result<Vec<u8>> {

@@ -103,3 +103,46 @@ test "a source started again begins its stamps anew: its frames are acknowledged
   pace.sent_frame(pace_frame(40L, 2400.0))
   debug_assert(pace.ack(40L, 0.0, 2420.0).is_some() && pace.unheard_run == 0, "one acknowledged ends the run")
 }
+
+test "desktop metadata maps code=capture and code=restart to macOS Helper errors only on Helper wire" {
+  let stop = host_runtime::CancelToken::new()
+  let opts = desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("h264")]))]))
+  let noop_read = fn(_ : Int) -> Result[Option[Bytes], String] { Ok(None) }
+  let noop_write = fn(_ : String) -> Result[Unit, String] { Ok(()) }
+
+  let win_frames = desktop_pipe(stop, WinNative(WinInputState::new()), opts, "h264", noop_read, noop_write)
+  let cap_err = "{\"error\":\"The specified service does not exist as an installed service.\",\"code\":\"capture\"}".to_bytes()
+  debug_assert(win_frames.metadata(cap_err) == Err("The specified service does not exist as an installed service."), "WinNative passes real capture error verbatim")
+  let restart_err = "{\"error\":\"driver reset\",\"code\":\"restart\",\"pid\":42}".to_bytes()
+  debug_assert(win_frames.metadata(restart_err) == Err("driver reset"), "WinNative passes real restart error verbatim")
+
+  let linux_frames = desktop_pipe(stop, LinuxNative, opts, "h264", noop_read, noop_write)
+  debug_assert(linux_frames.metadata(cap_err) == Err("The specified service does not exist as an installed service."), "LinuxNative passes real capture error verbatim")
+
+  let mac_frames = desktop_pipe(stop, Helper, opts, "h264", noop_read, noop_write)
+  debug_assert(mac_frames.metadata(cap_err) == Err(HELPER_NO_CAPTURE), "macOS Helper maps code=capture to HELPER_NO_CAPTURE")
+  debug_assert(mac_frames.metadata(restart_err) == Err(restarting_said(42L)), "macOS Helper maps code=restart to restarting_said")
+}
+
+test "windows input maps Ctrl+Alt+Delete to sas op and keeps other Delete combos as key ops" {
+  let state = WinInputState::new()
+  let null_mac = base_codec::json_null()
+  // Holding Ctrl + Alt then pressing Delete emits {"op":"sas"}.
+  let _ = state.convert(base_codec::json_obj([input_word("t", "key"), input_word("kind", "down"), input_word("code", "ControlLeft"), input_int("mods", 2)]), null_mac)
+  let _ = state.convert(base_codec::json_obj([input_word("t", "key"), input_word("kind", "down"), input_word("code", "AltLeft"), input_int("mods", 3)]), null_mac)
+  let sas_ops = state.convert(base_codec::json_obj([input_word("t", "key"), input_word("kind", "down"), input_word("code", "Delete"), input_int("mods", 3)]), null_mac)
+  debug_assert(sas_ops.length() == 1 && station_common::json_str_field(sas_ops[0], "op") == Some("sas"), "held Ctrl+Alt+Delete emits sas")
+
+  // Mods bitmask alone (e.g. virtual deck one-shot Ctrl+Alt+Delete) also emits {"op":"sas"}.
+  let deck_state = WinInputState::new()
+  let deck_sas = deck_state.convert(base_codec::json_obj([input_word("t", "key"), input_word("kind", "down"), input_word("code", "Delete"), input_int("mods", 3)]), null_mac)
+  debug_assert(deck_sas.length() == 1 && station_common::json_str_field(deck_sas[0], "op") == Some("sas"), "mods Ctrl+Alt+Delete emits sas")
+
+  // Shift+Ctrl+Alt+Delete, plain Delete, and Delete key-up stay normal key ops.
+  let shift_ops = deck_state.convert(base_codec::json_obj([input_word("t", "key"), input_word("kind", "down"), input_word("code", "Delete"), input_int("mods", 11)]), null_mac)
+  debug_assert(shift_ops.length() > 1 && station_common::json_str_field(shift_ops[0], "op") == Some("key"), "Ctrl+Alt+Shift+Delete stays key ops")
+  let plain_ops = deck_state.convert(base_codec::json_obj([input_word("t", "key"), input_word("kind", "down"), input_word("code", "Delete"), input_int("mods", 0)]), null_mac)
+  debug_assert(plain_ops.length() == 1 && station_common::json_str_field(plain_ops[0], "op") == Some("key"), "plain Delete stays key op")
+  let up_ops = state.convert(base_codec::json_obj([input_word("t", "key"), input_word("kind", "up"), input_word("code", "Delete"), input_int("mods", 3)]), null_mac)
+  debug_assert(up_ops.length() == 1 && station_common::json_str_field(up_ops[0], "op") == Some("key"), "Delete up stays key op")
+}

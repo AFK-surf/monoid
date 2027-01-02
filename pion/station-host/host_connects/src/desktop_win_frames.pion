@@ -235,6 +235,15 @@ fn WinInputState::convert(self : WinInputState, portal : base_codec::Json, mac :
         return [win_key_op(key, down)]
       }
       if !down { return [win_key_op(key, false)] }
+      if code == "Delete" {
+        let ctrl = self.held.contains("ControlLeft") || self.held.contains("ControlRight") || (mods & 2) != 0
+        let alt = self.held.contains("AltLeft") || self.held.contains("AltRight") || (mods & 1) != 0
+        let shift = self.held.contains("ShiftLeft") || self.held.contains("ShiftRight") || (mods & 8) != 0
+        let meta = self.held.contains("MetaLeft") || self.held.contains("MetaRight") || self.held.contains("OSLeft") || self.held.contains("OSRight") || (mods & 4) != 0
+        if ctrl && alt && !shift && !meta {
+          return [base_codec::json_obj([input_word("op", "sas")])]
+        }
+      }
       let mod_groups : Array[(Int, Array[String])] = [
         (2, ["ControlLeft", "ControlRight"]),
         (8, ["ShiftLeft", "ShiftRight"]),
