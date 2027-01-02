@@ -394,7 +394,7 @@ export class DirectoryWorkspaces {
     upsertAppleLink(this.#db, appleSub, userSub, email, refreshToken);
   }
 
-  upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string, onlyOrg?: string): { created: boolean; instanceId: string } {
+  upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string, scope?: string): { created: boolean; instanceId: string } {
     const tx = this.#db.ctx.storage.transactionSync(() => {
       const old = this.#db.one("SELECT email, name, picture, instance_id FROM users WHERE sub = ?", identity.sub);
       if (expectedInstanceId !== undefined) {

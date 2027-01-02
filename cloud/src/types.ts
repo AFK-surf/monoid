@@ -157,27 +157,3 @@ export type StationEvent =
   | { type: "release" }
   | { type: "models"; etag: string }
   | { type: "person_lock"; sub: string };
-
-// ── invite codes & enterprise org shared enums ──────────────────────────────
-
-export interface InviteCodeView {
-  code: string;
-  note: string;
-  /** Whoever redeems it is let into the test channel too. Missing from a cloud from before. */
-  beta?: boolean;
-  /** Optional platform cloud station quota granted to the created workspace. */
-  cloud_stations?: number;
-  /** Optional platform cloud station size granted to the created workspace. */
-  cloud_station_size?: "standard" | "large";
-  /** Optional TTL in seconds for the created workspace's platform cloud station grant. */
-  cloud_station_ttl_seconds?: number;
-  /** Whether the created workspace opts single-workspace platform cloud stations into trusted Hub routing. */
-  platform_hub_opt_in?: boolean;
-  created_at: number;
-  expires_at: number;
-  revoked_at: number | null;
-  used_at: number | null;
-  used_by: UserView | null;
-  /** The workspace it created (null once that was deleted). */
-  workspace: { id: string; name: string } | null;
-}

@@ -55,8 +55,6 @@ export type PushNotifyOutcome = {
   skipped: { superseded: number; muted: number; resting: number; quieted: number };
   /** What the deliveries came to, in all and by service. */
   delivery: DeliverStats;
-  /** The same numbers flat, each under the name it had before `timings`, `skipped` and `delivery` were given. */
-  counts: Readonly<Record<string, number>>;
 };
 
 /**
@@ -580,28 +578,7 @@ export async function stationNotify<D extends PushRegistration = PushRegistratio
     ...(notices.length > 0 ? { stationLagMs: Math.max(0, now - Math.min(...notices.map((n) => n.at))) } : {}),
   };
   const skipped = { superseded: skippedSuperseded, muted: skippedMuted, resting: skippedResting, quieted: skippedQuieted };
-  const counts: Record<string, number> = {
-    "stillfail.push.notices": notices.length,
-    "stillfail.push.dismiss": dismiss.length,
-    "stillfail.push.targets_ms": timings.targetsMs,
-    "stillfail.push.presence_ms": timings.presenceMs,
-    "stillfail.push.deliver_ms": timings.deliverMs,
-    ...(timings.stationLagMs !== undefined ? { "stillfail.push.station_lag_ms": timings.stationLagMs } : {}),
-    "stillfail.push.skipped_superseded": skipped.superseded,
-    "stillfail.push.skipped_muted": skipped.muted,
-    "stillfail.push.skipped_resting": skipped.resting,
-    "stillfail.push.skipped_quieted": skipped.quieted,
-    "stillfail.push.sent": stats.sent,
-    "stillfail.push.failed": stats.failed,
-    "stillfail.push.gone": stats.gone,
-    "stillfail.push.apns_sent": stats.apnsSent,
-    "stillfail.push.apns_failed": stats.apnsFailed,
-    "stillfail.push.fcm_sent": stats.fcmSent,
-    "stillfail.push.fcm_failed": stats.fcmFailed,
-    "stillfail.push.web_sent": stats.webSent,
-    "stillfail.push.web_failed": stats.webFailed,
-  };
-  const outcome: PushNotifyOutcome = { startedAt: notifyStarted, endedAt: notifyEnded, notices: notices.length, dismiss: dismiss.length, sent: stats.sent, failed: stats.failed, presenceTimedOut, timings, skipped, delivery: stats, counts };
+  const outcome: PushNotifyOutcome = { startedAt: notifyStarted, endedAt: notifyEnded, notices: notices.length, dismiss: dismiss.length, sent: stats.sent, failed: stats.failed, presenceTimedOut, timings, skipped, delivery: stats };
   return hooks.onNotifyDone(outcome, response);
 }
 

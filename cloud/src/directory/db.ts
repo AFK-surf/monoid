@@ -3,7 +3,7 @@ import { nowSeconds } from "../auth";
 import type { Env } from "../env";
 import { meshAddress, type MeshRelay } from "../mesh-relay-registry";
 import { ownRelay, type Relays } from "../relays";
-import type { AccountEvent, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
+import type { AccountEvent, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
 import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type OutboxKind, type Row, type WorkspaceCaps } from "./types";
 
 export function stationScope(workspace: string | readonly string[] | null) {
@@ -332,7 +332,6 @@ export interface DirectoryHost {
   betaTold(sub: string): void;
   setBeta(sub: string, on: boolean): { sub: string; beta: boolean };
   setMayCreate(sub: string, on: boolean): { sub: string; may_create: boolean };
-  inviteCodes(usedBy?: string | null, codes?: readonly string[] | null): InviteCodeView[];
   changed(workspace: string, list: boolean, also?: Iterable<string>, only?: "lock" | "requests" | null, stations?: "all" | "full" | "none", membershipsChanged?: boolean): ChangedView | null;
   notifyStationPeers(workspace: string, skip?: Iterable<string>): void;
   view(sub: string, id: string, kept?: ChangedView | null, includeMemberships?: boolean): WorkspaceView;

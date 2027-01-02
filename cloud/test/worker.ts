@@ -693,10 +693,10 @@ export class Directory extends ProductionDirectory {
     identity: Parameters<ProductionDirectory["upsertUser"]>[0],
     proof?: Parameters<ProductionDirectory["upsertUser"]>[1],
     expectedInstanceId?: Parameters<ProductionDirectory["upsertUser"]>[2],
-    onlyOrg?: Parameters<ProductionDirectory["upsertUser"]>[3],
+    scope?: Parameters<ProductionDirectory["upsertUser"]>[3],
   ): { created: boolean; instanceId: string } {
     if (this.#revokingSub === identity.sub) this.#upsertDuringRevoke = true;
-    return super.upsertUser(identity, proof, expectedInstanceId, onlyOrg);
+    return super.upsertUser(identity, proof, expectedInstanceId, scope);
   }
   watchSend(target: string) {
     this.#sentResults.delete(target);
