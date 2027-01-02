@@ -874,6 +874,9 @@ class PlainJvmTest(unittest.TestCase):
     def test_bar_tap_state_jvm_suite(self) -> None:
         self.run_jvm("BarTapState")
 
+    def test_adb_share_texts_jvm_suite(self) -> None:
+        self.run_jvm("AdbShareTexts")
+
     def test_live_watch_text_jvm_suite(self) -> None:
         # Only javac needs org.json. The text checks build the snapshot directly.
         try:
