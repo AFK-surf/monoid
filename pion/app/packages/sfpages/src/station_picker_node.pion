@@ -350,7 +350,7 @@ fn sp_picker_stations_of(src : sfbase::Source, w : sfbase::Workspace, v : Option
   }
   match sfbase::stations_view_of(settings::field(v, "stations")) {
     Some(xs) => xs.to_array()
-    None => []
+    None => nc_stations_rows(v)
   }
 }
 
@@ -380,7 +380,7 @@ fn sp_preset_has_action_address(
   w : sfbase::Workspace,
   v : Option[codec::Json],
 ) -> Bool {
-  if settings::text(settings::field(v, "station"), "station") != "" {
+  if nc_station_addr(v) != "" {
     return true
   }
   sp_preset_action_address(src, w, v).0 != ""
@@ -393,8 +393,8 @@ fn sp_preset_action_address(
   w : sfbase::Workspace,
   v : Option[codec::Json],
 ) -> (String, String) {
-  let at = settings::text(v, "presetStation")
-  let cur_at = settings::text(settings::field(v, "station"), "station")
+  let at = nc_preset_station(v)
+  let cur_at = nc_station_addr(v)
   let (has_at, first_online, first_any) = sp_preset_scan_rows(sp_picker_stations_of(src, w, v), at)
   sp_preset_pick_addr(at, cur_at, has_at, first_online, first_any)
 }
@@ -410,12 +410,13 @@ fn sp_preset_constraint_bar(
   show_reset? : () -> Bool,
   live_v? : () -> Option[codec::Json],
 ) -> Unit {
-  if !(settings::flag(v, "presetStations") && settings::text(v, "preset") != "") { return }
+  let preset_stations = if sfbase::new_chat_view_of(v) is Some(nv) { nv.preset_stations } else { settings::flag(v, "presetStations") }
+  if !(preset_stations && nc_preset_id(v) != "") { return }
   let live_now = match live_v { Some(f) => f, None => fn() { v } }
   let pad_x = match sides { Some(s) => s, None => 0.0 }
   parent.box(fn(bar) {
     bar.row(.Is(true)).gap(.Is(8.0)).lines_up(.Is(Some(.Middle))).padding(.Is((pad_x, 4.0, pad_x, 6.0))) |> ignore
-    sf::words_node(bar, fn() { sf::t("web-main.newChat.presetConstraintNote", args=[("name", settings::text(live_now(), "presetName"))]) }, fn() { sp_auto_hint }, loc="src/sfpages/station_picker_node.pion@stillfail")
+    sf::words_node(bar, fn() { sf::t("web-main.newChat.presetConstraintNote", args=[("name", nc_preset_name(live_now()))]) }, fn() { sp_auto_hint }, loc="src/sfpages/station_picker_node.pion@stillfail")
     .grow(.Is(1.0)).basis(.Is(Some(0.0))).shrink(.Is(1.0)).min_width(.Is(Some(0.0)))
     |> ignore
     match (on_reset, show_reset) {
@@ -426,18 +427,25 @@ fn sp_preset_constraint_bar(
       }
       _ => ()
     }
-    let is_own = match settings::field(v, "presetOwn") {
-      Some(codec::Json::True) => true
-      Some(codec::Json::False) => false
-      _ => preset_picked_own(v)
+    let is_own = if sfbase::new_chat_view_of(v) is Some(nv) {
+      match nv.preset_own {
+        Some(b) => b
+        None => preset_picked_own(v)
+      }
+    } else {
+      match settings::field(v, "presetOwn") {
+        Some(codec::Json::True) => true
+        Some(codec::Json::False) => false
+        _ => preset_picked_own(v)
+      }
     }
     bar.show(at_once=true, fn() { sp_preset_has_action_address(src, w, live_now()) }, fn(ab) {
       sf::button_node(ab, fn() {
         let cur = live_now()
-        if is_own { sf::t("web-main.preset.edit") } else { sf::t("web-main.preset.copyNamed", args=[("name", settings::text(cur, "presetName"))]) }
+        if is_own { sf::t("web-main.preset.edit") } else { sf::t("web-main.preset.copyNamed", args=[("name", nc_preset_name(cur))]) }
       }, fn() {
         let cur = signals::untracked(live_now)
-        let picked_id = settings::text(cur, "preset")
+        let picked_id = nc_preset_id(cur)
         let (addr, fallback_at) = sp_preset_action_address(src, w, cur)
         if addr == "" { return }
         if is_own {
@@ -487,13 +495,13 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
     }
   }
   let init_mode = sp_view_mode(v)
-  let init_labels = sp_labels_from_json(settings::field(v, "stationLabels"))
+  let init_labels = sp_view_labels(v)
   let init_ids = sp_init_selected_ids(v)
   let mode_sig = signals::signal(init_mode, same=fn(a, b) { a == b })
   let labels_sig = signals::signal(init_labels)
   let ids_sig = signals::signal(init_ids)
   let multi_on = signals::signal(init_mode == "stations", same=fn(a, b) { a == b })
-  let restricted = settings::flag(v, "presetStations") && settings::text(v, "preset") != ""
+  let restricted = (if sfbase::new_chat_view_of(v) is Some(nv) { nv.preset_stations } else { settings::flag(v, "presetStations") }) && nc_preset_id(v) != ""
   let live_view = fn() {
     if w.id == "" { v } else {
       match src.topic("newChat", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value {
@@ -505,10 +513,7 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
   let init_stations = signals::untracked(fn() {
     let cur = live_view()
     if sp_picker_uses_core_list(cur, restricted) {
-      match sfbase::stations_view_of(settings::field(cur, "stations")) {
-        Some(xs) => xs.to_array()
-        None => []
-      }
+      nc_stations_rows(cur)
     } else {
       sp_picker_stations_of(src, w, cur)
     }
@@ -532,6 +537,18 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
     let last_raw : signals::Ref[Option[codec::Json]] = signals::ref_new(None)
     let last_rows : signals::Ref[Array[core_bus::TypedStationRow]] = signals::ref_new([])
     let cur_stations = fn(cur : Option[codec::Json]) -> Array[core_bus::TypedStationRow] {
+      if sfbase::new_chat_view_of(cur) is Some(_) {
+        let same = match (cur, last_raw.v) {
+          (None, None) => true
+          (Some(x), Some(y)) => physical_equal(x, y)
+          _ => false
+        }
+        if same { return last_rows.v }
+        let rows = nc_stations_rows(cur)
+        last_raw.v = cur
+        last_rows.v = rows
+        return rows
+      }
       let raw = settings::field(cur, "stations")
       let same = match (raw, last_raw.v) {
         (None, None) => true
@@ -560,7 +577,10 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
     }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/station_picker_node.pion@stillfail")
     fn() { list_c.get() }
   }
-  let narrowed = fn() { restricted && settings::flag(live_view(), "presetNarrowed") }
+  let narrowed = fn() {
+    let cur = live_view()
+    restricted && (if sfbase::new_chat_view_of(cur) is Some(nv) { nv.preset_narrowed == Some(true) } else { settings::flag(cur, "presetNarrowed") })
+  }
   let closing_foot : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
   let show_done = fn() {
     match closing_foot.v {

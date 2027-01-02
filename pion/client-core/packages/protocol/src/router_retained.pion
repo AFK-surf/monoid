@@ -6,6 +6,7 @@
 // core answers such a page as it is made (`pion/client-core/AGENTS.md`).
 
 import "base_codec"
+import "core_bus"
 
 /// How many pages' values are kept: a new chat's page of each workspace looked at last.
 let RETAINED_MOST : Int = 4
@@ -18,6 +19,10 @@ pub struct RetainedHooks {
   /// The value kept, as it is to be answered now (what may never be old put in), where what it was made of,
   /// `stamp`, holds now; `None` where it does not.
   answer : (Topic, base_codec::Json, String) -> Option[base_codec::Json]
+  /// Typed-view counterpart of `stamp` for `CoreEvent::View` topics.
+  stamp_view : Option[(Topic, core_bus::TypedView) -> Option[String]]
+  /// Typed-view counterpart of `answer` for `CoreEvent::View` topics.
+  answer_view : Option[(Topic, core_bus::TypedView, String) -> Option[core_bus::TypedView]]
   /// Runs a value's making and its `stamp` as one read, so what both read of what is kept is read once.
   around : (() -> Unit) -> Unit
 }
@@ -26,13 +31,16 @@ pub fn RetainedHooks::new(
   stamp : (Topic, base_codec::Json) -> Option[String],
   answer : (Topic, base_codec::Json, String) -> Option[base_codec::Json],
   around : (() -> Unit) -> Unit,
+  stamp_view~ : Option[(Topic, core_bus::TypedView) -> Option[String]] = None,
+  answer_view~ : Option[(Topic, core_bus::TypedView, String) -> Option[core_bus::TypedView]] = None,
 ) -> RetainedHooks {
-  RetainedHooks::{ stamp, answer, around }
+  RetainedHooks::{ stamp, answer, stamp_view, answer_view, around }
 }
 
 struct Retained {
   topic : Topic
   value : base_codec::Json
+  view : Option[core_bus::TypedView]
   stamp : String
   auth_gen : Int64
   vault_gen : Int64
@@ -120,6 +128,7 @@ fn Slice1Router::read_stamped(self : Slice1Router, topic : Topic, read : () -> (
     let (ev, reads_chats) = read()
     let stamp = match ev {
       CoreEvent::Value(_, v, _) => (hooks.stamp)(topic, v)
+      CoreEvent::View(_, tv) => match hooks.stamp_view { Some(sv) => sv(topic, tv); None => None }
       _ => None
     }
     out.push((ev, reads_chats, stamp))
@@ -135,9 +144,11 @@ fn Slice1Router::retain_sub(self : Slice1Router, sub : ActiveSub) -> Unit {
   }
   let key = sub.topic_key
   let (ag, vg) = self.gens(sub.topic)
-  let keep = match (sub.last_value, sub.retained_stamp) {
-    (Some(v), Some(stamp)) if sub.last_error.is_none() && sub.auth_gen == ag && sub.vault_gen == vg =>
-    Some(Retained::{ topic: sub.topic, value: v, stamp, auth_gen: ag, vault_gen: vg, db: self.db.id, reads_chats: sub.reads_chats })
+  let keep = match (sub.last_view, sub.last_value, sub.retained_stamp) {
+    (Some(tv), _, Some(stamp)) if sub.last_error.is_none() && sub.auth_gen == ag && sub.vault_gen == vg =>
+    Some(Retained::{ topic: sub.topic, value: base_codec::Json::Null, view: Some(tv), stamp, auth_gen: ag, vault_gen: vg, db: self.db.id, reads_chats: sub.reads_chats })
+    (None, Some(v), Some(stamp)) if sub.last_error.is_none() && sub.auth_gen == ag && sub.vault_gen == vg =>
+    Some(Retained::{ topic: sub.topic, value: v, view: None, stamp, auth_gen: ag, vault_gen: vg, db: self.db.id, reads_chats: sub.reads_chats })
     _ => None
   }
   self.retained.remove(key)
@@ -161,7 +172,7 @@ fn RetainedValues::keep(self : RetainedValues, key : String, r : Retained) -> Un
 /// Subscription `id` of `topic`, asked with nothing else showing it: the value kept of it, as it is to be answered
 /// now, taken (with what it was made of and whether it read chats); `None` where none is kept, it went under other
 /// generations or of another database, or what it was made of no longer holds.
-fn Slice1Router::retained_first(self : Slice1Router, topic : Topic, key : String) -> Option[(base_codec::Json, String, Bool)] {
+fn Slice1Router::retained_first(self : Slice1Router, id : Int64, topic : Topic, key : String) -> Option[(CoreEvent, String, Bool)] {
   if !topic_answers_retained(topic) {
     return None
   }
@@ -179,9 +190,16 @@ fn Slice1Router::retained_first(self : Slice1Router, topic : Topic, key : String
   if kept.auth_gen != ag || kept.vault_gen != vg || kept.db != self.db.id {
     return None
   }
-  match (hooks.answer)(topic, kept.value, kept.stamp) {
-    Some(v) => Some((v, kept.stamp, kept.reads_chats))
-    None => None
+  match (kept.view, hooks.answer_view) {
+    (Some(tv), Some(av)) => match av(topic, tv, kept.stamp) {
+      Some(v) => Some((CoreEvent::View(id, v), kept.stamp, kept.reads_chats))
+      None => None
+    }
+    (Some(_), None) => None
+    (None, _) => match (hooks.answer)(topic, kept.value, kept.stamp) {
+      Some(v) => Some((CoreEvent::Value(id, v, None), kept.stamp, kept.reads_chats))
+      None => None
+    }
   }
 }
 
@@ -192,8 +210,8 @@ fn Slice1Router::first_read(self : Slice1Router, id : Int64, topic : Topic, key 
     Some((ev, reads_chats, stamp)) => return (ev, reads_chats, stamp, false)
     None => ()
   }
-  match self.retained_first(topic, key) {
-    Some((v, stamp, reads_chats)) => return (CoreEvent::Value(id, v, None), reads_chats, Some(stamp), true)
+  match self.retained_first(id, topic, key) {
+    Some((ev, stamp, reads_chats)) => return (ev, reads_chats, Some(stamp), true)
     None => ()
   }
   let (ev, reads_chats, stamp) = self.evaluate_read(id, topic)
@@ -207,7 +225,11 @@ fn Slice1Router::shared_first_read(self : Slice1Router, id : Int64, topic : Topi
     let found = self.subs.first_key(key, fn(sub : ActiveSub) -> Bool {
       sub.id != id && sub.auth_gen == ag && sub.vault_gen == vg && sub.projected_at == generation && (sub.last_source.is_some() || sub.last_view.is_some())
     })
+    let want_typed = match self.typed_whole { Some(f) => f(id, topic); None => false }
     if found is Some(sub) && sub.last_view is Some(view) {
+      return Some((CoreEvent::View(id, view), sub.reads_chats, sub.retained_stamp))
+    }
+    if want_typed && found is Some(sub) && sub.wire_from is Some(view) {
       return Some((CoreEvent::View(id, view), sub.reads_chats, sub.retained_stamp))
     }
     if found is Some(sub) && sub.last_source is Some(source) {

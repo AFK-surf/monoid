@@ -171,6 +171,8 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Jobs(_)) => "jobs;" + head.stringify()
     Some(core_bus::TypedView::Link(_)) => "link;" + head.stringify()
     Some(core_bus::TypedView::Thread(_)) => "thread;" + head.stringify()
+    Some(core_bus::TypedView::NewChat(_)) => "newChat;" + head.stringify()
+    Some(core_bus::TypedView::Pick(_)) => "pick;" + head.stringify()
     Some(core_bus::TypedView::Screens(_)) => "screens;" + head.stringify()
     Some(core_bus::TypedView::Memory(_)) => "memory;" + head.stringify()
     Some(core_bus::TypedView::StationResources(_)) => "stationResources;" + head.stringify()

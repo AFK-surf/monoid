@@ -1,0 +1,147 @@
+// Wave 48 Lane A runtime integration tests for `newChat` and `pick` (full and `summary: true`)
+// on a real `RuntimeSession`: on-bus `core_bus::enable(typed=true)` emits `CoreFrameKind::Typed`
+// for subscribe + refresh, off-bus `core_bus::disable()` (`active_gen() == 0`) emits JSON `value`
+// and keyed `delta` matching `NEW_CHAT_SPEC` / `PICK_SPEC`, and teardown clears `current_session`.
+
+import "base_codec"
+import "core_bus"
+
+fn w48a_rt_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w48a core_runtime test failed: " + msg)
+  }
+}
+
+test "w48a runtime: newChat and pick (full + summary) emit Typed on native bus and keyed Value/Delta when disabled" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  let st1 = IT_WS1 + "/" + IT_ST1
+  let st2 = IT_WS1 + "/" + IT_ST2
+  let brief = "\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"drive\":{\"roots\":[]}"
+  let profile_a = "{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"],\"check\":{\"state\":\"ok\"}}"
+  let profile_b = "{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\",\"claude-haiku-5\"],\"check\":{\"state\":\"ok\"}}"
+  let ov_a = "{\"accountSubsets\":true,\"profiles\":[" + profile_a + "]," + brief + "}"
+  let ov_b = "{\"accountSubsets\":true,\"profiles\":[" + profile_b + "]," + brief + "}"
+  h.overviews.set(st1, ov_a)
+  h.overviews.set(st2, ov_a)
+  sess.station_online.set(st1, true)
+  sess.station_online.set(st2, true)
+
+  // 1. Native typed bus ON: subscribe + refresh emit CoreFrameKind::Typed(NewChat / Pick).
+  let _ = core_bus::enable(typed=true)
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":481,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + IT_WS1 + "\"}}")
+  send(h, sess, "{\"id\":482,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
+  send(h, sess, "{\"id\":483,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\",\"summary\":true}}")
+  let _ = drain_and_emit(sess)
+
+  let mut nc_stations_1 = 0
+  let mut nc_kept_1 = ""
+  let mut pk_full_opts_1 = 0
+  let mut pk_sum_offers_1 : Option[Bool] = Option::None
+  let mut pk_sum_opts_1 = -1
+  for f in rtc_frames() {
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(481L, core_bus::TypedView::NewChat(v)) => {
+        nc_kept_1 = v.kept
+        nc_stations_1 = match v.stations { Some(xs) => xs.length(); None => 0 }
+      }
+      core_bus::CoreFrameKind::Typed(482L, core_bus::TypedView::Pick(v)) =>
+      pk_full_opts_1 = v.options.length()
+      core_bus::CoreFrameKind::Typed(483L, core_bus::TypedView::Pick(v)) => {
+        pk_sum_offers_1 = v.offers
+        pk_sum_opts_1 = v.options.length()
+      }
+      _ => ()
+    }
+  }
+  w48a_rt_must(nc_stations_1 == 2, "typed newChat subscribe stations=" + nc_stations_1.to_string())
+  w48a_rt_must(nc_kept_1 == "", "typed newChat initial kept=" + nc_kept_1)
+  w48a_rt_must(pk_full_opts_1 == 2, "typed pick full subscribe options=" + pk_full_opts_1.to_string())
+  w48a_rt_must(pk_sum_offers_1 == Some(true) && pk_sum_opts_1 == 0, "typed pick summary subscribe offers/options")
+
+  // Mutate selection & overview -> refresh must emit CoreFrameKind::Typed.
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":484,\"call\":\"newChat.pick\",\"params\":{\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + IT_ST2 + "\"}}")
+  let _ = drain_and_emit(sess)
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
+  let mut nc_kept_2 = ""
+  for f in rtc_frames() {
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(481L, core_bus::TypedView::NewChat(v)) =>
+      nc_kept_2 = v.kept
+      _ => ()
+    }
+  }
+  w48a_rt_must(nc_kept_2 == IT_ST2, "typed newChat refresh kept=" + nc_kept_2)
+
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":485,\"call\":\"pick.set\",\"params\":{\"station\":\"" + st1 + "\",\"of\":\"new\",\"model\":\"claude-sonnet-5-5\",\"effort\":\"high\"}}")
+  send(h, sess, "{\"id\":486,\"call\":\"pick.save\",\"params\":{\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
+  let _ = drain_and_emit(sess)
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
+  let mut pk_full_model_2 = ""
+  let mut pk_sum_model_2 = ""
+  for f in rtc_frames() {
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(482L, core_bus::TypedView::Pick(v)) =>
+      pk_full_model_2 = v.value.model.unwrap_or("")
+      core_bus::CoreFrameKind::Typed(483L, core_bus::TypedView::Pick(v)) =>
+      pk_sum_model_2 = v.value.model.unwrap_or("")
+      _ => ()
+    }
+  }
+  w48a_rt_must(pk_full_model_2 == "claude-sonnet-5-5", "typed pick full refresh model=" + pk_full_model_2)
+  w48a_rt_must(pk_sum_model_2 == "claude-sonnet-5-5", "typed pick summary refresh model=" + pk_sum_model_2)
+
+  // 2. Native bus OFF (`core_bus::disable()`, `active_gen() == 0`):
+  //    subscribe emits JSON value, refresh emits keyed delta matching NEW_CHAT_SPEC / PICK_SPEC.
+  core_bus::disable()
+  w48a_rt_must(core_bus::active_gen() == 0, "bus must be disabled (active_gen == 0)")
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":491,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true}")
+  send(h, sess, "{\"id\":492,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\"},\"keyed\":true}")
+  send(h, sess, "{\"id\":493,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\",\"summary\":true}}")
+  let _ = drain_and_emit(sess)
+  w48a_rt_must(rtc_frames().length() == 0, "no typed bus markers when disabled (subscribe)")
+  let sub_text = emitted_text()
+  w48a_rt_must(emitted("{\"id\":491,\"value\":{") >= 1 && emitted("\"kept\":\"" + IT_ST1 + "\"") >= 1, "off-bus newChat value: " + sub_text)
+  w48a_rt_must(emitted("{\"id\":492,\"value\":{") >= 1 && emitted("\"options\":[") >= 1, "off-bus pick full value: " + sub_text)
+  w48a_rt_must(emitted("{\"id\":493,\"value\":{") >= 1 && emitted("\"offers\":true") >= 1, "off-bus pick summary value: " + sub_text)
+
+  // Trigger overview update (adds model on st1) + station pick change -> keyed deltas.
+  unsafe { pion_rt_test_emitted_clear() }
+  h.overviews.set(st1, ov_b)
+  send(h, sess, "{\"id\":494,\"call\":\"newChat.pick\",\"params\":{\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + IT_ST2 + "\"}}")
+  send(h, sess, "{\"id\":495,\"call\":\"pick.set\",\"params\":{\"station\":\"" + st1 + "\",\"of\":\"new\",\"model\":\"claude-haiku-5\"}}")
+  send(h, sess, "{\"id\":496,\"call\":\"pick.save\",\"params\":{\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
+  sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(st1, ["s-1"]))
+  let _ = drain_and_emit(sess)
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
+  w48a_rt_must(rtc_frames().length() == 0, "no typed bus markers when disabled (refresh)")
+  let off_text = emitted_text()
+  w48a_rt_must(emitted("{\"id\":491,\"delta\":[") >= 1 && emitted("\"kept\"") >= 1, "off-bus newChat refresh delta: " + off_text)
+  w48a_rt_must(emitted("{\"id\":492,\"delta\":[") >= 1 && emitted("\"key\":[\"model\"]") >= 1 && emitted("claude-haiku-5") >= 1, "off-bus keyed pick full refresh delta: " + off_text)
+  w48a_rt_must(emitted("{\"id\":493,\"delta\":[") >= 1 && emitted("claude-haiku-5") >= 1, "off-bus pick summary refresh delta: " + off_text)
+
+  // Confirm NEW_CHAT_SPEC keyed station list op fires on station change when bus is off.
+  unsafe { pion_rt_test_emitted_clear() }
+  h.overviews.set(st1, "{\"accountSubsets\":true,\"profiles\":[" + profile_b + "],\"counts\":{\"sessions\":3,\"running\":1,\"warm\":0},\"drive\":{\"roots\":[]}}")
+  sess.core.outbox.tell(sync::CoreEvent::OverviewChanged(st1, []))
+  let _ = drain_and_emit(sess)
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
+  let st_text = emitted_text()
+  w48a_rt_must(emitted("{\"id\":491,\"delta\":[") >= 1 && emitted("\"key\":[\"station\"]") >= 1, "off-bus keyed newChat stations delta: " + st_text)
+
+  core_bus::disable()
+  w48a_rt_must(core_bus::active_gen() == 0, "bus must remain disabled at test end")
+  set_current_session(None)
+  w48a_rt_must(current_session().is_none(), "current_session must be cleared at test end")
+}

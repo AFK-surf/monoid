@@ -1,0 +1,188 @@
+// Wave 48 Lane A native `"view N"` mark tests for `newChat` and `pick` (full + summary),
+// `model_triple` (`face_typed`, `pick_offers`, `pick_shows_quota`, `can_confirm`,
+// `triple_station_scope_of`, `triple_show_station_chip`), and `hub_connect_create`
+// (`hub_source_but_claude`, `hub_pick_but_claude`, `hub_draft_said`, `hub_first_but_claude`).
+
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+
+fn w48a_with_mark(view : core_bus::TypedView, body : (codec::Json) -> Unit) -> Unit {
+  let mark = codec::Json::String("view 99481")
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, mark) { Some(view) } else { was(v) }
+  }
+  body(mark)
+  sfbase::chats_typed_lookup.v = was
+}
+
+fn w48a_with_two_marks(v1 : core_bus::TypedView, v2 : core_bus::TypedView, body : (codec::Json, codec::Json) -> Unit) -> Unit {
+  let m1 = codec::Json::String("view 99482")
+  let m2 = codec::Json::String("view 99483")
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, m1) { Some(v1) } else if physical_equal(v, m2) { Some(v2) } else { was(v) }
+  }
+  body(m1, m2)
+  sfbase::chats_typed_lookup.v = was
+}
+
+fn w48a_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w48a sfpages test failed: " + msg)
+  }
+}
+
+fn w48a_must_pick(raw : String) -> core_bus::TypedView {
+  match core_bus::view_read("pick", raw) {
+    Some(tv) => tv
+    None => panic("w48a pick view_read failed: " + raw)
+  }
+}
+
+fn w48a_must_nc(raw : String) -> core_bus::TypedView {
+  match core_bus::view_read("newChat", raw) {
+    Some(tv) => tv
+    None => panic("w48a newChat view_read failed: " + raw)
+  }
+}
+
+test "w48a native view N mark: sfbase new_chat_view_of and pick_view_of distinguish None, root null, Json::Object, and mark" {
+  w48a_must(sfbase::new_chat_view_of(Option::None).is_none(), "newChat Option::None -> None")
+  w48a_must(sfbase::new_chat_view_of(Some(codec::Json::Null)).is_none(), "newChat root null -> None")
+  w48a_must(sfbase::pick_view_of(Option::None).is_none(), "pick Option::None -> None")
+  w48a_must(sfbase::pick_view_of(Some(codec::Json::Null)).is_none(), "pick root null -> None")
+
+  let nc_raw = "{\"kept\":\"st1\",\"next\":\"new:chat-1\",\"stations\":[{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Box A\",\"summary\":\"Ready\",\"online\":true}],\"any\":true,\"waiting\":false,\"pick\":{\"value\":{\"model\":\"gemini-3-pro\",\"runtime\":\"agy\"},\"valueOption\":{\"name\":\"Gemini 3 Pro\",\"maker\":{\"id\":\"gemini\"},\"runtimes\":[\"agy\"]},\"efforts\":[\"low\",\"high\"]}}"
+  let nc_tv = w48a_must_nc(nc_raw)
+  match codec::parse_json(nc_raw) {
+    Ok(j) => match sfbase::new_chat_view_of(Some(j)) {
+      Some(nv) => w48a_must(nv.kept == "st1" && nv.next == "new:chat-1", "newChat Json::Object read")
+      None => panic("newChat Json::Object returned None")
+    }
+    Err(e) => panic("bad nc_raw json: " + e)
+  }
+  w48a_with_mark(nc_tv, fn(mark) {
+    match sfbase::new_chat_view_of(Some(mark)) {
+      Some(nv) => w48a_must(nv.kept == "st1" && nv.pick is Some(p) && p.value.runtime == "agy", "newChat native mark read")
+      None => panic("newChat native mark returned None")
+    }
+  })
+
+  let pk_raw = "{\"offers\":false,\"runtimeFixed\":false,\"value\":{\"model\":\"claude-sonnet-5\",\"runtime\":\"claude\",\"effort\":\"high\"},\"valueOption\":{\"model\":\"claude-sonnet-5\",\"name\":\"Sonnet 5\",\"ids\":[\"claude-sonnet-5\"],\"maker\":{\"id\":\"anthropic\"},\"runtimes\":[\"claude\"]},\"draft\":{\"model\":\"claude-sonnet-5\",\"runtime\":\"claude\"},\"options\":[],\"runtimes\":[\"claude\"],\"efforts\":[\"low\",\"high\"],\"accounts\":[],\"who\":\"\",\"autoNote\":\"\",\"changed\":false,\"was\":[],\"becomes\":[],\"modelText\":\"Sonnet 5\",\"accountText\":\"\",\"accountNote\":\"\",\"accountWarn\":false,\"saveText\":\"\"}"
+  let pk_tv = w48a_must_pick(pk_raw)
+  match codec::parse_json(pk_raw) {
+    Ok(j) => match sfbase::pick_view_of(Some(j)) {
+      Some(pv) => w48a_must(pv.offers == Some(false) && pv.model_text == "Sonnet 5", "pick Json::Object read")
+      None => panic("pick Json::Object returned None")
+    }
+    Err(e) => panic("bad pk_raw json: " + e)
+  }
+  w48a_with_mark(pk_tv, fn(mark) {
+    match sfbase::pick_view_of(Some(mark)) {
+      Some(pv) => w48a_must(pv.offers == Some(false) && pv.value.effort == Some("high"), "pick native mark read")
+      None => panic("pick native mark returned None")
+    }
+  })
+}
+
+test "w48a native view N mark: model_triple summary, full, station scope chip, can_confirm, and face_typed" {
+  sf::presenters_reset()
+  sfbase::reset()
+  triple_reset()
+
+  let sum_yes_raw = "{\"offers\":true,\"runtimeFixed\":false,\"value\":{\"model\":\"claude-sonnet-5\",\"runtime\":\"claude\",\"effort\":\"high\"},\"valueOption\":{\"model\":\"claude-sonnet-5\",\"name\":\"Sonnet 5\",\"ids\":[\"claude-sonnet-5\"],\"maker\":{\"id\":\"anthropic\"},\"runtimes\":[\"claude\"]},\"account\":{\"text\":\"dev\",\"level\":\"amber\",\"profile\":{\"id\":\"p1\",\"name\":\"dev@example.com\",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"mark\":\"5h\",\"left\":42,\"level\":\"ok\"}]}}},\"draft\":{\"model\":\"claude-sonnet-5\",\"runtime\":\"claude\"},\"options\":[],\"runtimes\":[\"claude\"],\"efforts\":[\"low\",\"high\"],\"accounts\":[],\"who\":\"\",\"autoNote\":\"\",\"changed\":false,\"was\":[],\"becomes\":[],\"modelText\":\"Sonnet 5\",\"accountText\":\"\",\"accountNote\":\"\",\"accountWarn\":false,\"saveText\":\"\"}"
+  let sum_no_raw = "{\"offers\":false,\"runtimeFixed\":false,\"value\":{\"model\":\"claude-sonnet-5\",\"runtime\":\"claude\"},\"valueOption\":{\"model\":\"claude-sonnet-5\",\"name\":\"Sonnet 5\",\"ids\":[\"claude-sonnet-5\"],\"maker\":{\"id\":\"anthropic\"},\"runtimes\":[\"claude\"]},\"account\":{\"text\":\"dev\",\"level\":\"amber\",\"profile\":{\"id\":\"p1\",\"name\":\"dev@example.com\",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"mark\":\"5h\",\"left\":42,\"level\":\"ok\"}]}}},\"draft\":{\"model\":\"claude-sonnet-5\",\"runtime\":\"claude\"},\"options\":[],\"runtimes\":[\"claude\"],\"efforts\":[],\"accounts\":[],\"who\":\"\",\"autoNote\":\"\",\"changed\":false,\"was\":[],\"becomes\":[],\"modelText\":\"Sonnet 5\",\"accountText\":\"\",\"accountNote\":\"\",\"accountWarn\":false,\"saveText\":\"\"}"
+  w48a_with_two_marks(w48a_must_pick(sum_yes_raw), w48a_must_pick(sum_no_raw), fn(m_yes, m_no) {
+    w48a_must(pick_offers(Some(m_yes)), "native mark offers=true")
+    w48a_must(!pick_offers(Some(m_no)), "native mark offers=false")
+    w48a_must(pick_shows_quota(Some(m_yes)), "native mark offers=true with quota")
+    w48a_must(!pick_shows_quota(Some(m_no)), "native mark offers=false with quota must hide quota")
+  })
+
+  let full_raw = "{\"option\":\"gemini-3-pro\",\"runtimeFixed\":false,\"value\":{\"model\":\"claude-sonnet-5\",\"runtime\":\"claude\"},\"draft\":{\"model\":\"gemini-3-pro\",\"runtime\":\"agy\"},\"options\":[{\"model\":\"gemini-3-pro\",\"name\":\"Gemini 3 Pro\",\"ids\":[\"gemini-3-pro\"],\"maker\":{\"id\":\"gemini\"},\"runtimes\":[\"agy\"]}],\"runtimes\":[\"agy\"],\"efforts\":[],\"accounts\":[],\"who\":\"\",\"autoNote\":\"\",\"changed\":true,\"was\":[],\"becomes\":[],\"modelText\":\"Gemini 3 Pro\",\"accountText\":\"\",\"accountNote\":\"\",\"accountWarn\":false,\"saveText\":\"\",\"stationScope\":{\"auto\":false,\"stations\":[\"st1\",\"st2\"]},\"stationScopeWritable\":true}"
+  let base_src = sfbase::made_source()
+  w48a_with_mark(w48a_must_pick(full_raw), fn(mark) {
+    w48a_must(pick_offers(Some(mark)), "full native mark with options offers")
+    w48a_must(can_confirm(Some(mark)), "full native mark with changed=true and option can_confirm")
+    let sc = triple_station_scope_of(Some(mark))
+    w48a_must(!sc.auto && sc.stations == ["st1", "st2"], "stationScope preserved on native mark")
+    w48a_must(triple_station_scope_writable(Some(mark)), "stationScopeWritable preserved on native mark")
+    w48a_must(triple_show_station_chip(base_src, "ws1/st1", "session:k1", Some(mark)), "station chip shown on native mark")
+    w48a_must(!triple_show_station_chip(base_src, "ws1/st1", "new", Some(mark)), "station chip hidden for non-session")
+  })
+
+  let nc_raw = "{\"kept\":\"st1\",\"next\":\"new:chat-1\",\"any\":true,\"waiting\":false,\"pick\":{\"value\":{\"model\":\"gemini-3-pro\",\"runtime\":\"agy\"},\"valueOption\":{\"name\":\"Gemini Face\",\"maker\":{\"id\":\"gemini\"},\"runtimes\":[\"agy\"]},\"efforts\":[\"low\",\"high\"]}}"
+  match w48a_must_nc(nc_raw) {
+    core_bus::TypedView::NewChat(nv) => {
+      let ft_sig = signals::signal(nv.pick)
+      let t = triple_motion_tester(fn(root) {
+        model_triple_node(root, base_src, "ws1/st1", "new", face_typed=fn() { ft_sig.get() }, small=true)
+        sf::presented_nodes(root, loc="src/sfpages/w48a_newchat_pick_wbtest_test.pion@stillfail")
+      })
+      w48a_must(t.find("Gemini Face") is Some(_), "model_triple_node must render face_typed model name")
+      t.draw()
+      let _ = ui::move_most_ms
+    }
+    _ => panic("expected TypedView::NewChat")
+  }
+  triple_reset()
+  sfbase::reset()
+}
+
+test "w48a native view N mark: hub_connect_create filters pick, reads hub_draft_said, and chooses hub_first_but_claude" {
+  let raw = "{\"runtimeFixed\":false,\"value\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\"},\"draft\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\"},\"options\":[{\"model\":\"claude-opus-5-5\",\"name\":\"Opus\",\"ids\":[\"claude-opus-5-5\"],\"maker\":{\"id\":\"anthropic\"},\"runtimes\":[\"claude\",\"agy\"]},{\"model\":\"deepseek-v4-pro\",\"name\":\"DS\",\"ids\":[\"deepseek-v4-pro\"],\"maker\":{\"id\":\"deepseek\"},\"runtimes\":[\"dsh\"]},{\"model\":\"glm-5\",\"name\":\"GLM 5\",\"ids\":[\"glm-5\"],\"maker\":{\"id\":\"zai\"},\"runtimes\":[\"claude\",\"dsh\"]},{\"model\":\"gemini-helium\",\"name\":\"Gemini Helium\",\"ids\":[\"gemini-helium\"],\"maker\":{\"id\":\"gemini\"},\"runtimes\":[\"agy\"]}],\"runtimes\":[\"claude\",\"dsh\",\"agy\"],\"efforts\":[],\"accounts\":[],\"who\":\"\",\"autoNote\":\"\",\"changed\":false,\"was\":[],\"becomes\":[],\"modelText\":\"Opus\",\"accountText\":\"\",\"accountNote\":\"\",\"accountWarn\":false,\"saveText\":\"\",\"combos\":[{\"model\":\"claude-opus-5-5\",\"runtime\":\"agy\",\"name\":\"Opus\",\"text\":\"Opus\",\"selected\":false},{\"model\":\"gemini-helium\",\"runtime\":\"agy\",\"name\":\"Helium\",\"text\":\"Helium\",\"selected\":false}],\"pins\":[{\"model\":\"deepseek-v4-pro\",\"runtime\":\"dsh\",\"name\":\"DS\",\"text\":\"DS\",\"selected\":false},{\"model\":\"glm-5\",\"runtime\":\"dsh\",\"name\":\"GLM\",\"text\":\"GLM\",\"selected\":false}],\"makers\":[{\"id\":\"anthropic\",\"title\":\"Anthropic\",\"count\":1},{\"id\":\"deepseek\",\"title\":\"DeepSeek\",\"count\":1},{\"id\":\"zai\",\"title\":\"Zai\",\"count\":1},{\"id\":\"gemini\",\"title\":\"Gemini\",\"count\":1}]}"
+  let tv = w48a_must_pick(raw)
+  w48a_with_mark(tv, fn(mark) {
+    let filtered = hub_pick_but_claude(mark)
+    match sfbase::pick_view_of(Some(filtered)) {
+      Some(pv) => {
+        w48a_must(pv.options.items.length() == 2, "hub_pick_but_claude kept 2 non-Claude options")
+        w48a_must(pv.options.items[0].model == "glm-5" && pv.options.items[0].runtimes.items.to_array() == ["dsh"], "glm-5 stripped claude runtime")
+        w48a_must(pv.options.items[1].model == "gemini-helium", "gemini-helium kept")
+        w48a_must(pv.runtimes.items.to_array() == ["dsh", "agy"], "runtimes stripped claude")
+        w48a_must(pv.combos.items.length() == 1 && pv.combos.items[0].model == "gemini-helium", "combos filtered")
+        w48a_must(pv.pins is Some(ps) && ps.items.length() == 1 && ps.items[0].model == "glm-5", "pins filtered")
+        w48a_must(pv.makers.items.length() == 2 && pv.makers.items[0].id == "zai" && pv.makers.items[0].count == 1L && pv.makers.items[1].id == "gemini", "makers filtered and recounted")
+      }
+      None => panic("filtered native mark lost pick_view_of")
+    }
+    w48a_must(hub_first_but_claude(Some(mark)) == Some(("agy", "gemini-helium")), "hub_first_but_claude picked agy gemini-helium on native mark")
+
+    let base = sfbase::made_source()
+    let mark_src = sfbase::Source::{
+      ..base,
+      topic_read: fn(name, _params) {
+        if name == "pick" {
+          sfbase::Topic::{ value: Some(mark), error: Option::None, version: 1 }
+        } else {
+          sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+        }
+      },
+    }
+    let wrapped = hub_source_but_claude(mark_src)
+    let got_wrap = (wrapped.topic_read)("pick", collections::ordered_map_from_array([("station", settings::str("ws1/hub")), ("of", settings::str("connect-new:auto"))]))
+    match sfbase::pick_view_of(got_wrap.value) {
+      Some(wv) => w48a_must(wv.options.items.length() == 2 && wv.runtimes.items.to_array() == ["dsh", "agy"], "hub_source_but_claude filtered native mark")
+      None => panic("hub_source_but_claude dropped native mark")
+    }
+
+    let core = sfbase::settings_core(mark_src, sfbase::Workspace::{ id: "ws1", name: "Willow Lab", email: "lin@example.com", emoji: "", icon: "" })
+    let here = settings::here_of(core, "ws1", "Willow Lab")
+    let d = hub_draft_new(mark_src, core, here, "slack", colleague=true)
+    match hub_draft_said(d) {
+      Some(Ok(dv)) => match sfbase::pick_view_of(Some(dv)) {
+        Some(pv) => w48a_must(pv.options.items.length() == 2, "hub_draft_said filtered native mark for colleague")
+        None => panic("hub_draft_said returned unreadable native mark")
+      }
+      _ => panic("hub_draft_said must return Some(Ok(_)) on native mark")
+    }
+    w48a_must(hub_draft_moves_to(d) == Some(("agy", "gemini-helium")), "hub_draft_moves_to moved Claude pick to agy gemini-helium")
+  })
+}

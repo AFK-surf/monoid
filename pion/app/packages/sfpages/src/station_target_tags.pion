@@ -232,9 +232,15 @@ fn sp_labels_match_count(stations : Array[core_bus::TypedStationRow], selected :
   n
 }
 
-/// Effective `stationMode` string of a `NewChatView` JSON (`"all"`, `"labels"`, `"stations"`, or `"station"`).
+/// Effective `stationMode` string of a `NewChatView` (`"all"`, `"labels"`, `"stations"`, or `"station"`).
 /// Legacy `"auto"` maps to `"labels"`.
 fn sp_view_mode(v : Option[codec::Json]) -> String {
+  if sfbase::new_chat_view_of(v) is Some(nv) {
+    let explicit = nv.station_mode.unwrap_or("")
+    if explicit == "auto" { return "labels" }
+    if explicit != "" { return explicit }
+    return if nv.auto_station { "all" } else { "station" }
+  }
   let explicit = settings::text(v, "stationMode")
   if explicit == "auto" { return "labels" }
   if explicit != "" { return explicit }
@@ -244,7 +250,95 @@ fn sp_view_mode(v : Option[codec::Json]) -> String {
 /// Whether the station picker should use core-filtered `newChat.stations` rather than the raw workspace topic
 /// (restricted station presets and model-bound presets whose candidates core already filtered).
 fn sp_picker_uses_core_list(v : Option[codec::Json], restricted : Bool) -> Bool {
+  if sfbase::new_chat_view_of(v) is Some(nv) {
+    return restricted || nv.preset_model
+  }
   restricted || settings::flag(v, "presetModel")
+}
+
+fn sp_labels_from_fields(fs : Option[core_bus::Fields[core_bus::TypedStrEntry]]) -> Array[(String, String)] {
+  match fs {
+    Some(entries) => {
+      let out : Array[(String, String)] = []
+      for e in entries.items {
+        let key = e.key.trim()
+        if key != "" { out.push((key, e.value)) }
+      }
+      sp_sort_labels(out)
+    }
+    None => []
+  }
+}
+
+fn sp_view_labels(v : Option[codec::Json]) -> Array[(String, String)] {
+  if sfbase::new_chat_view_of(v) is Some(nv) {
+    return sp_labels_from_fields(nv.station_labels)
+  }
+  sp_labels_from_json(settings::field(v, "stationLabels"))
+}
+
+fn nc_station_to_row(s : core_bus::TypedNewChatStation) -> core_bus::TypedStationRow {
+  let overview : Option[core_bus::TypedOverviewRow] = match s.overview {
+    Some(ov) => Some(core_bus::TypedOverviewRow::{
+      viewer: Option::None,
+      counts: ov.counts,
+      disk: Option::None,
+      drive: match ov.drive {
+        Some(d) => Some(core_bus::TypedDriveRoots::{ roots: core_bus::Rows::of([]), anywhere: d.anywhere, home: Option::None, trash: Option::None, watch: Option::None, zip: Option::None, transfers: Option::None })
+        None => Option::None
+      },
+      features: Option::None,
+    })
+    None => Option::None
+  }
+  core_bus::TypedStationRow::{
+    station: s.station,
+    id: s.id,
+    name: s.name,
+    emoji: s.emoji,
+    icon: s.icon,
+    os_icon: Option::None,
+    summary: s.summary,
+    face: Option::None,
+    line: Option::None,
+    online: s.online,
+    reconnecting: false,
+    blocked: Option::None,
+    state_text: "",
+    state_busy: false,
+    problems: core_bus::Rows::of([]),
+    unprotected: Option::None,
+    managed: Option::None,
+    protect: Option::None,
+    safe_mode_block: Option::None,
+    last_seen: Option::None,
+    version: Option::None,
+    way: Option::None,
+    joined: false,
+    home: Option::None,
+    mine: false,
+    accept_auto_chats: s.accept_auto_chats,
+    labels: s.labels,
+    egress_group: Option::None,
+    profile_mode: s.profile_mode,
+    console_managed: s.console_managed,
+    mode: Option::None,
+    host: s.host,
+    overview: overview,
+  }
+}
+
+fn nc_stations_rows(v : Option[codec::Json]) -> Array[core_bus::TypedStationRow] {
+  if sfbase::new_chat_view_of(v) is Some(nv) {
+    return match nv.stations {
+      Some(xs) => collections::arr_map(xs.items.to_array(), nc_station_to_row)
+      None => []
+    }
+  }
+  match sfbase::stations_view_of(settings::field(v, "stations")) {
+    Some(xs) => xs.to_array()
+    None => []
+  }
 }
 
 /// Keep only selected station IDs that still exist in `listed` (retaining offline in-roster stations,
@@ -285,17 +379,29 @@ fn sp_init_selected_ids(v : Option[codec::Json]) -> Array[String] {
   if init_mode == "stations" {
     sp_view_selected_ids(v)
   } else if init_mode == "station" {
-    let cid = settings::text(settings::field(v, "station"), "id")
-    let fallback = if cid != "" { cid } else { settings::text(v, "kept") }
+    let (cid, kept) = if sfbase::new_chat_view_of(v) is Some(nv) {
+      (match nv.station { Some(st) => st.id; None => "" }, nv.kept)
+    } else {
+      (settings::text(settings::field(v, "station"), "id"), settings::text(v, "kept"))
+    }
+    let fallback = if cid != "" { cid } else { kept }
     if fallback != "" { [fallback] } else { [] }
   } else {
     []
   }
 }
 
-/// Selected station IDs from a `NewChatView` JSON (`selectedStations`).
+/// Selected station IDs from a `NewChatView` (`selectedStations`).
 fn sp_view_selected_ids(v : Option[codec::Json]) -> Array[String] {
   let out : Array[String] = []
+  if sfbase::new_chat_view_of(v) is Some(nv) {
+    if nv.selected_stations is Some(xs) {
+      for s in xs.items {
+        if s != "" && !out.contains(s) { out.push(s) }
+      }
+    }
+    return out
+  }
   match settings::field(v, "selectedStations") {
     Some(codec::Json::Array(xs)) => {
       for x in xs {

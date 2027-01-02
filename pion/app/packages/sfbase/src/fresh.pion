@@ -176,6 +176,10 @@ pub fn fresh_chat_reset(f : FreshChat) -> Unit {
 ///|
 /// What was picked, as one string: a pick changed makes the chat anew (until a message went to it).
 pub fn picked_sig(v : Option[codec::Json]) -> String {
+  if new_chat_view_of(v) is Some(nv) {
+    let model = match nv.model { Some(m) => m.model; None => "" }
+    return model + "|" + nv.runtime.unwrap_or("") + "|||"
+  }
   settings::text(settings::field(v, "model"), "model") +
   "|" +
   settings::text(v, "runtime") +

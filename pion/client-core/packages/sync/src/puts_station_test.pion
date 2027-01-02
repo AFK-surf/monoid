@@ -4,6 +4,7 @@
 // write of a thing on its way at a time; not on the `doing` topic while it goes; what asks something else goes as any
 // operation does.
 
+import "core_bus"
 import "base_codec"
 import "effect"
 import "present"
@@ -458,6 +459,7 @@ test "newChat.stations carries consoleManaged and profileMode and omits them on 
   core.invalidate_overview_cache(ch_st("st3"))
   pst_settle(core)
   let nc_v = match core.evaluate_new_chat_topic(0L, protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(CH_WS))] }) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::NewChat(tv))) => protocol::view_as_json(core_bus::TypedView::NewChat(tv))
     Some(protocol::CoreEvent::Value(_, v, _)) => v
     other => panic("unexpected newChat event: " + (if other is None { "None" } else { "Other" }))
   }

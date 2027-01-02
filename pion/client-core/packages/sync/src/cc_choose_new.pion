@@ -3,6 +3,7 @@
 // `#isAutoMode`, `#newChat`, `#onStation`, `#boardKey`, `#choiceOf`, `#onStationFor`, `#face`, `#lends`, `#shown`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "protocol"
 import "sql"
@@ -1105,7 +1106,11 @@ fn ClientCore::evaluate_new_chat_topic(self : ClientCore, id : Int64, topic : pr
   let (out, read) = self.noting_overview_reads(fn() -> Option[protocol::CoreEvent] {
     self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
       self.workspace_docs_while(fn() -> Option[protocol::CoreEvent] {
-        Some(protocol::CoreEvent::Value(id, present::as_shaped("NewChatView", present::present_times(new_chat_strip_for_times(self.choose_new_chat(scope_ws)), self.station_clock()), tolerant=true), None))
+        let shaped = present::as_shaped("NewChatView", present::present_times(new_chat_strip_for_times(self.choose_new_chat(scope_ws)), self.station_clock()), tolerant=true)
+        match present::new_chat_typed_of(shaped) {
+          Some(tv) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::NewChat(tv)))
+          None => Some(protocol::CoreEvent::Value(id, shaped, None))
+        }
       })
     })
   })

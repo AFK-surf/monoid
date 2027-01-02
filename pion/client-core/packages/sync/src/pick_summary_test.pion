@@ -1,6 +1,7 @@
 // Closed-control `pick(summary=true)` parity, byte bound, and cross-station invalidation isolation tests.
 
 import "base_codec"
+import "core_bus"
 import "present"
 import "protocol"
 import "sqlite_shell"
@@ -18,6 +19,7 @@ fn pks_topic(station : String, of_name : String, summary : Bool) -> protocol::To
 fn pks_eval(core : ClientCore, topic : protocol::Topic) -> base_codec::Json {
   core.pick_forget(protocol::topic_key(topic))
   match core.evaluate_pick_topic(1L, topic) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Pick(tv))) => protocol::view_as_json(core_bus::TypedView::Pick(tv))
     Some(protocol::CoreEvent::Value(_, v, _)) => v
     Some(protocol::CoreEvent::Err(_, e)) => panic("pick err: " + e.code + " " + e.message)
     other => panic("expected pick value, got " + (if other is None { "none" } else { "non-value" }))

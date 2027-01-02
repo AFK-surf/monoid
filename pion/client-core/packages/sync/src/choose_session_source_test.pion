@@ -92,6 +92,7 @@ fn css_told(core : ClientCore, id : String, summary : String, name? : String) ->
 
 fn css_value(ev : Option[protocol::CoreEvent]) -> base_codec::Json {
   match ev {
+    Some(protocol::CoreEvent::View(_, v)) => protocol::view_as_json(v)
     Some(protocol::CoreEvent::Value(_, v, _)) => v
     _ => panic("no value")
   }

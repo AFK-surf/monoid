@@ -1,5 +1,6 @@
 // A workspace with no automatic assignment list. Count full documents across real SQLite and
 // drive the frame's refresh predicate with the same snapshots and patches as the station stream.
+import "core_bus"
 import "base_codec"
 import "effect"
 import "present"
@@ -50,6 +51,7 @@ fn ce_refreshes(core : ClientCore, topic : protocol::Topic) -> Int {
 
 fn ce_page(core : ClientCore, topic : protocol::Topic) -> base_codec::Json {
   match core.evaluate_new_chat_topic(1L, topic) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::NewChat(tv))) => protocol::view_as_json(core_bus::TypedView::NewChat(tv))
     Some(protocol::CoreEvent::Value(_, page, _)) => page
     _ => panic("no new chat page")
   }

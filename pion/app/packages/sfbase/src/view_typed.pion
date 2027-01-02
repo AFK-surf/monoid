@@ -3,10 +3,57 @@ import "collections"
 import "core_bus"
 import "json"
 
-/// Existing typed view for `v` without JSON parsing (native `view_mark` or `last_said` only).
+fn local_typed_lookup(value : codec::Json) -> Option[core_bus::TypedView] {
+  for s in local_typed_slots.v {
+    if physical_equal(s.mark, value) {
+      return Some(s.view)
+    }
+  }
+  Option::None
+}
+
+/// Bounded (<= 64 slots) reactive mark for derived `TypedView` values produced in `pion/app`
+/// (for example `hub_pick_but_claude` or `team_onboarding_film_pick`) without JSON round-trips.
+/// Returns the same `codec::Json` object when `typed_view_same` holds, and a fresh mark on change.
+pub fn local_typed_mark(owner : String, key : String, view : core_bus::TypedView) -> codec::Json {
+  let slots = local_typed_slots.v
+  for s in slots {
+    if s.owner == owner && s.key == key {
+      if core_bus::typed_view_same(s.view, view) {
+        return s.mark
+      }
+      local_typed_seq.v = local_typed_seq.v + 1L
+      let next = codec::Json::String("local-view:" + owner + ":" + key + ":" + local_typed_seq.v.to_string())
+      s.seq = local_typed_seq.v
+      s.view = view
+      s.mark = next
+      return next
+    }
+  }
+  if slots.length() >= 64 {
+    let mut oldest = 0
+    for i in 1..<slots.length() {
+      if slots[i].seq < slots[oldest].seq {
+        oldest = i
+      }
+    }
+    let kept : Array[LocalTypedSlot] = []
+    for i in 0..<slots.length() {
+      if i != oldest { kept.push(slots[i]) }
+    }
+    local_typed_slots.v = kept
+  }
+  local_typed_seq.v = local_typed_seq.v + 1L
+  let mark = codec::Json::String("local-view:" + owner + ":" + key + ":" + local_typed_seq.v.to_string())
+  local_typed_slots.v.push(LocalTypedSlot::{ owner, key, seq: local_typed_seq.v, view, mark })
+  mark
+}
+
+/// Existing typed view for `v` without JSON parsing (native `view_mark`, local derived mark, or `last_said` only).
 fn view_typed_existing(v : Option[codec::Json]) -> Option[core_bus::TypedView] {
   guard v is Some(value) else { return Option::None }
   if (chats_typed_lookup.v)(value) is Some(view) { return Some(view) }
+  if local_typed_lookup(value) is Some(view) { return Some(view) }
   for l in last_said.v {
     if physical_equal(l.value, value) && l.typed is Some(view) { return Some(view) }
   }
@@ -704,4 +751,14 @@ pub fn station_resources_view_of(v : Option[codec::Json]) -> Option[core_bus::Ty
 /// One workspace's detail view (`workspace`) from the native bus, `last_said`, or JSON wire/fixture.
 pub fn workspace_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedWorkspaceView] {
   if view_said("workspace", v) is Some(core_bus::TypedView::Workspace(x)) { Some(x) } else { None }
+}
+
+/// The new-chat page view (`newChat`) from the native bus, local derived mark, `last_said`, or JSON wire/fixture.
+pub fn new_chat_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedNewChatView] {
+  if view_said("newChat", v) is Some(core_bus::TypedView::NewChat(x)) { Some(x) } else { None }
+}
+
+/// A model control view (`pick`, full or `summary: true`) from the native bus, local derived mark, `last_said`, or JSON wire/fixture.
+pub fn pick_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedPickView] {
+  if view_said("pick", v) is Some(core_bus::TypedView::Pick(x)) { Some(x) } else { None }
 }

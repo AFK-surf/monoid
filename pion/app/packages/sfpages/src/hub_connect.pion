@@ -242,7 +242,15 @@ fn hub_model_state(core : settings::Core, here : settings::Here, of_name : Strin
   match (read.error, read.value) {
     (Some(e), _) => (3, settings::error_text(e))
     (_, Some(v)) =>
-    if settings::items(Some(v), "options").length() == 0 {
+    if sfbase::pick_view_of(Some(v)) is Some(pick) {
+      if pick.options.items.length() == 0 {
+        (3, sf::t("web-pages.connect.hub.modelsUnavailable"))
+      } else if pick.partial == Some(true) {
+        (2, sf::t("web-pages.connect.hub.modelPartial"))
+      } else {
+        (1, "")
+      }
+    } else if settings::items(Some(v), "options").length() == 0 {
       (3, sf::t("web-pages.connect.hub.modelsUnavailable"))
     } else if settings::flag(Some(v), "partial") {
       (2, sf::t("web-pages.connect.hub.modelPartial"))

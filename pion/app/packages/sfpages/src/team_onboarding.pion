@@ -1116,14 +1116,18 @@ fn team_onboarding_pick(core : settings::Core, here : settings::Here) -> setting
 /// not to be had. Nothing said of any, hub_colleague_model all the same. Never Claude's, whatever runtime runs it.
 fn team_onboarding_runs(core : settings::Core, here : settings::Here) -> (String, String, String) {
   let pick = team_onboarding_pick(core, here).value
-  let now = settings::field(pick, "value")
-  let (runtime, model) = (settings::text(now, "runtime"), settings::text(now, "model"))
+  let (runtime, model, effort) = if sfbase::pick_view_of(pick) is Some(tv) {
+    (tv.value.runtime, tv.value.model.unwrap_or(""), tv.value.effort.unwrap_or(""))
+  } else {
+    let now = settings::field(pick, "value")
+    (settings::text(now, "runtime"), settings::text(now, "model"), settings::text(now, "effort"))
+  }
   // (Gemini's or DSH's runtime with no model said runs whatever its account stands on, Claude's or DeepSeek's too)
   let may = runtime != "" && runtime != "acp" && !((runtime == "agy" || runtime == "dsh") && model == "") && !hub_runs_claude(runtime, model, hub_maker_of(pick, model))
   match hub_first_but_claude(pick) {
     Some((first, best)) if !may || first != runtime || utf16::to_lower(best) == hub_colleague_model => (first, best, "")
     Option::None if !may => ("agy", hub_colleague_model, "")
-    _ => (runtime, model, settings::text(now, "effort"))
+    _ => (runtime, model, effort)
   }
 }
 

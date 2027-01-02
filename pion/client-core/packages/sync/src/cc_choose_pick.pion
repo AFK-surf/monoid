@@ -1024,8 +1024,8 @@ fn ClientCore::evaluate_pick_topic(self : ClientCore, id : Int64, topic : protoc
         // that moved, or anything else told that it does not show, makes it no more, its words and figures as they were)
         let key = protocol::topic_key(topic)
         let stable = pick_stable_part(v, top=true)
-        match self.pick_kept(key, stable) {
-          Some(out) => return Some(protocol::CoreEvent::Value(id, out, None))
+        match self.pick_kept(id, key, stable) {
+          Some(ev) => return Some(ev)
           None => ()
         }
         // (its accounts' words of the moment they were made in this minute while it is the same: `output.ts` `kept`, the
@@ -1033,8 +1033,12 @@ fn ClientCore::evaluate_pick_topic(self : ClientCore, id : Int64, topic : protoc
         // leaves it as it was, as `choose.ts` projects it)
         let c = self.made_clock_json("pick", key, v)
         let out = present::as_shaped("PickView", present::present_pick_times(v, c), tolerant=true)
-        self.pick_keep(key, stable, out)
-        Some(protocol::CoreEvent::Value(id, out, None))
+        let tv = present::pick_typed_of(out)
+        self.pick_keep(key, stable, out, tv)
+        Some(match tv {
+          Some(v) => protocol::CoreEvent::View(id, core_bus::TypedView::Pick(v))
+          None => protocol::CoreEvent::Value(id, out, None)
+        })
       }
       Ok(None) => Some(protocol::CoreEvent::Waiting(id))
       Err(e) => Some(protocol::CoreEvent::Err(id, e))
@@ -1088,24 +1092,26 @@ fn pick_stable_quota(q : base_codec::Json) -> base_codec::Json {
 
 /// The control `key` as it went out last, where what it shows but its allowances (`stable`) is the same, in the same
 /// language and offset, and the minute clock is not making it again.
-fn ClientCore::pick_kept(self : ClientCore, key : String, stable : base_codec::Json) -> Option[base_codec::Json] {
+fn ClientCore::pick_kept(self : ClientCore, id : Int64, key : String, stable : base_codec::Json) -> Option[protocol::CoreEvent] {
   if self.minute_clock.remaking { return None }
   match self.made.entries.get("pickv\u{1}" + key) {
     Some(e) if e.holds == made_holds(0L, false, self.utc_offset_min, self.lang) =>
     match e.of {
       // Compare the exact serialized form (including field order and number
       // tokens) without encoding a large page. No comparison on first make.
-      MadeOf::Json(base_codec::Json::Arr(pair)) if pair.length() == 2 && json_text_same(pair[0], stable) => Some(pair[1])
+      MadeOf::PickTyped(prev, tv) if json_text_same(prev, stable) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::Pick(tv)))
+      MadeOf::Json(base_codec::Json::Arr(pair)) if pair.length() == 2 && json_text_same(pair[0], stable) => Some(protocol::CoreEvent::Value(id, pair[1], None))
       _ => None
     }
     _ => None
   }
 }
 
-fn ClientCore::pick_keep(self : ClientCore, key : String, stable : base_codec::Json, out : base_codec::Json) -> Unit {
+fn ClientCore::pick_keep(self : ClientCore, key : String, stable : base_codec::Json, out : base_codec::Json, typed : Option[core_bus::TypedPickView]) -> Unit {
   let at = "pickv\u{1}" + key
   self.made.entries.remove(at)
-  let _ = self.made.made(at, MadeOf::Json(base_codec::json_arr([stable, out])), made_holds(0L, false, self.utc_offset_min, self.lang), false, 0L)
+  let of = match typed { Some(tv) => MadeOf::PickTyped(stable, tv); None => MadeOf::Json(base_codec::json_arr([stable, out])) }
+  let _ = self.made.made(at, of, made_holds(0L, false, self.utc_offset_min, self.lang), false, 0L)
 }
 
 /// The control `key` asked anew (`handle_wire`'s subscribe): what went out of it is not kept for it.

@@ -206,6 +206,19 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
   let kind = fn() {
     if own { return NewKind::On }
     let now = view()
+    if sfbase::new_chat_view_of(now) is Some(nv) {
+      if nv.stations is Some(_) {
+        let b = nv.blocked.unwrap_or("")
+        if b == "auto_empty" || b == "all_empty" || b == "labels_empty" || b == "stations_empty" {
+          return NewKind::AutoEmpty
+        }
+        return match nv.station {
+          Some(_) => if b != "" { NewKind::Blocked } else { NewKind::On }
+          None => if nv.any { NewKind::NoneUp } else { NewKind::First }
+        }
+      }
+      return On
+    }
     match settings::field(now, "stations") {
       Some(codec::Json::Array(_)) => {
         let b = settings::text(now, "blocked")
@@ -371,9 +384,17 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
 /// be read, as `view` and `topic` say them now.
 fn new_on_node(v : view::View, page : view::View, src : sfbase::Source, w : sfbase::Workspace, frame : NewChatNodeFrame, tips : sf::TipLayer, topic : () -> sfbase::TopicState, view : () -> Option[codec::Json], going : () -> Bool) -> Unit {
   // (its stations not read yet: why they could not be ("" while they are read))
-  let held = fn() { !(settings::field(view(), "stations") is Some(codec::Json::Array(_))) }
+  let held = fn() {
+    let cur = view()
+    if sfbase::new_chat_view_of(cur) is Some(nv) {
+      return nv.stations is Option::None
+    }
+    !(settings::field(cur, "stations") is Some(codec::Json::Array(_)))
+  }
   let error = fn() {
-    match settings::text(view(), "error") {
+    let cur = view()
+    let err_s = if sfbase::new_chat_view_of(cur) is Some(nv) { nv.error.unwrap_or("") } else { settings::text(cur, "error") }
+    match err_s {
       "" =>
       match topic().error {
         Some(e) => settings::text(Some(e), "message")
@@ -382,7 +403,30 @@ fn new_on_node(v : view::View, page : view::View, src : sfbase::Source, w : sfba
       e => e
     }
   }
-  let station = fn() { if held() { None } else { settings::field(view(), "station") } }
+  let station = fn() {
+    let cur = view()
+    if held() {
+      None
+    } else if sfbase::new_chat_view_of(cur) is Some(nv) {
+      match nv.station {
+        Some(st) => {
+          let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+          out.set("station", codec::Json::String(st.station))
+          out.set("id", codec::Json::String(st.id))
+          out.set("name", codec::Json::String(st.name))
+          if st.emoji is Some(em) { out.set("emoji", codec::Json::String(em)) }
+          if st.icon is Some(ic) { out.set("icon", codec::Json::String(ic)) }
+          if st.console_managed is Some(cm) { out.set("consoleManaged", if cm { codec::Json::True } else { codec::Json::False }) }
+          if st.profile_mode is Some(pm) { out.set("profileMode", codec::Json::String(pm)) }
+          if st.overview is Some(_) { out.set("overview", codec::Json::Object(collections::ordered_map_new())) }
+          Some(codec::Json::Object(out))
+        }
+        None => None
+      }
+    } else {
+      settings::field(cur, "station")
+    }
+  }
   // (the cursor back in its composer as a choice is picked: sf::focus_after_pick's target, once its change is done; not
   // as the page leaves, nor where its composer takes nothing)
   let focus_composer = fn() {
@@ -460,13 +504,13 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
       if (on.error)() != "" || addr == "" {
         return -1
       }
-      if settings::flag(nv, "waiting") {
+      if nc_flag(nv, "waiting") {
         return 0
       }
-      if settings::text(nv, "runtime") == "" || settings::field(nv, "model") is Option::None {
+      if nc_runtime(nv) == "" || !nc_has_model(nv) {
         return -1
       }
-      if settings::text(nv, "next") == "" {
+      if nc_next(nv) == "" {
         return 0
       }
       if !composer_ready(w_draft, locked=false) {
@@ -607,8 +651,8 @@ fn new_on_tree(v : view::View, on : NewOn) -> Unit {
               1 => sf::wait_line_node(w, fn() { sf::t("common.readingStations") }, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
               _ => {
                 // what it waits for, in a line of its own under the composer
-                w.show(fn() { settings::text((on.view)(), "problem") != "" }, fn(p) {
-                  sf::words_node(p, fn() { settings::text((on.view)(), "problem") }, fn() { new_status }, loc="src/sfpages/new_chat_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail")
+                w.show(fn() { nc_problem((on.view)()) != "" }, fn(p) {
+                  sf::words_node(p, fn() { nc_problem((on.view)()) }, fn() { new_status }, loc="src/sfpages/new_chat_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail")
                   |> ignore
                 }, loc="src/sfpages/new_chat_node.pion@stillfail")
                 new_offer_node(w, on, new_offer_under())
@@ -646,7 +690,7 @@ fn new_scene_node(s : view::View, on : NewOn, wide : () -> Bool) -> Unit {
       if (on.held)() {
         (on.error)()
       } else {
-        settings::text((on.view)(), "problem")
+        nc_problem((on.view)())
       }
     }
     // (narrow alone: there at once as the page is laid out another way, #5767; what is in it by what the core says)
@@ -708,7 +752,7 @@ fn new_locked(held : () -> Bool, error : () -> String, view : () -> Option[codec
     address() == "" || error() != ""
   } else {
     let v = view()
-    !settings::flag(v, "waiting") && (settings::text(v, "runtime") == "" || settings::field(v, "model") is Option::None)
+    !nc_flag(v, "waiting") && (nc_runtime(v) == "" || !nc_has_model(v))
   }
 }
 
@@ -799,7 +843,7 @@ fn NewOn::address(self : NewOn) -> String {
 /// NewOn::address of what it reads.
 fn new_address_of(held : () -> Bool, view : () -> Option[codec::Json], station : () -> Option[codec::Json], w : sfbase::Workspace) -> String {
   if held() {
-    match settings::text(view(), "kept") {
+    match nc_kept(view()) {
       "" => ""
       kept => w.id + "/" + kept
     }
@@ -818,8 +862,8 @@ fn new_choosers_node(row : view::View, on : NewOn, floating : Bool) -> Unit {
     (
       (on.held)(),
       on.address(),
-      settings::flag(v, "waiting"),
-      settings::field(v, "pick") is Option::None || settings::text(v, "runtime") == "" || settings::field(v, "model") is Option::None,
+      nc_flag(v, "waiting"),
+      !nc_has_pick(v) || nc_runtime(v) == "" || !nc_has_model(v),
       settings::text((on.station)(), "name") != "",
       sfbase::new_chat_folder(on.w.id),
       sfbase::new_chat_tags(on.w.id),
@@ -896,14 +940,22 @@ fn new_choosers_node(row : view::View, on : NewOn, floating : Bool) -> Unit {
       let ask_open = take_asked("model")
       // (its face, as the page has it: its panel asked as the hand comes to it, opened whole once answered; a preset
       // that names its model: shown as the preset's, not opened)
-      model_triple_node(r, on.src, address, "new", face=fn() { settings::field((on.view)(), "pick") }, small=true, floating=floating, ask_open=ask_open, bound=fn() { settings::flag((on.view)(), "presetModel") }, on_bound=fn(from) {
+      model_triple_node(r, on.src, address, "new", face=fn() {
+        let cur = (on.view)()
+        if sfbase::new_chat_view_of(cur) is Some(_) { Option::None } else { settings::field(cur, "pick") }
+      }, face_typed=fn() {
+        match sfbase::new_chat_view_of((on.view)()) {
+          Some(nv) => nv.pick
+          None => Option::None
+        }
+      }, small=true, floating=floating, ask_open=ask_open, bound=fn() { nc_flag((on.view)(), "presetModel") }, on_bound=fn(from) {
         if !(on.going)() {
           let v = signals::untracked(on.view)
           let commit = match from {
             sf::Beside::Node(b) => on.commit_of("model", b)
             sf::Beside::At(_, _, _, _) => fn() { }
           }
-          preset_fixed_menu(on.src, on.w, address, on.view, sf::t("web-main.preset.fixedModel", args=[("name", sf::title_accented(settings::text(v, "presetName")))]), from, on_commit=commit)
+          preset_fixed_menu(on.src, on.w, address, on.view, sf::t("web-main.preset.fixedModel", args=[("name", sf::title_accented(nc_preset_name(v)))]), from, on_commit=commit)
         }
       }, on_commit=fn(b, by_key) { on.commit_with("model", b, by_key)() }, made=fn(b) { on.keeps_focus("model", b) })
     }
@@ -946,14 +998,15 @@ fn new_capsule_node(parent : view::View, label : () -> String, floating : Bool, 
 fn new_station_control_node(parent : view::View, on : NewOn, station : () -> Option[codec::Json], view : () -> Option[codec::Json], floating : Bool) -> Unit {
   // (a preset that binds a single station has nothing else to pick unless it was narrowed from a broader preset)
   let fixed = fn() {
-    settings::flag(view(), "presetStations") && sp_view_mode(view()) == "station" && settings::items(view(), "stations").length() <= 1 && !settings::flag(view(), "presetNarrowed")
+    let cur = view()
+    nc_flag(cur, "presetStations") && sp_view_mode(cur) == "station" && nc_station_count(cur) <= 1 && !nc_flag(cur, "presetNarrowed")
   }
   let open = fn(b : view::View) {
     let v = signals::untracked(view)
     open_station_picker(on.src, on.w, v, from=.Node(b), on_commit=on.commit_of("station", b))
   }
   let mode_of = fn() { sp_view_mode(view()) }
-  let labels_of = fn() { sp_labels_from_json(settings::field(view(), "stationLabels")) }
+  let labels_of = fn() { sp_view_labels(view()) }
   let sel_ids_of = fn() { sp_view_selected_ids(view()) }
   let label = fn() {
     match mode_of() {
@@ -965,15 +1018,15 @@ fn new_station_control_node(parent : view::View, on : NewOn, station : () -> Opt
   }
   let tip_text = fn() {
     match mode_of() {
-      "all" => sf::t("web-main.newChat.allStationsHint", args=[("n", sfbase::count(view(), "autoPoolCount").to_string())])
+      "all" => sf::t("web-main.newChat.allStationsHint", args=[("n", nc_auto_pool_count(view()).to_string())])
       "labels" => sp_labels_tooltip(labels_of())
       "stations" => {
         let ids = sel_ids_of()
         let names : Array[String] = []
-        let all = settings::items(view(), "stations")
+        let all = nc_stations_rows(view())
         for id in ids {
-          match collections::arr_find_first(all, fn(s) { settings::text(Some(s), "id") == id }) {
-            Some(s) if settings::text(Some(s), "name") != "" => names.push(settings::text(Some(s), "name"))
+          match collections::arr_find_first(all, fn(s) { s.id == id }) {
+            Some(s) if s.name != "" => names.push(s.name)
             _ => names.push(id)
           }
         }
@@ -988,7 +1041,7 @@ fn new_station_control_node(parent : view::View, on : NewOn, station : () -> Opt
       ()
     } else if signals::untracked(fixed) {
       let v = signals::untracked(view)
-      preset_fixed_menu(on.src, on.w, settings::text(settings::field(v, "station"), "station"), view, sf::t("web-main.preset.fixedStation", args=[("name", sf::title_accented(settings::text(v, "presetName")))]), .Node(b), on_commit=on.commit_of("station", b))
+      preset_fixed_menu(on.src, on.w, nc_station_addr(v), view, sf::t("web-main.preset.fixedStation", args=[("name", sf::title_accented(nc_preset_name(v)))]), .Node(b), on_commit=on.commit_of("station", b))
     } else {
       open(b)
     }
@@ -1048,9 +1101,9 @@ enum PresetControlMark {
 fn new_preset_control_node(parent : view::View, on : NewOn, address : String, floating : Bool) -> Unit {
   guard address != "" && !parent.in_bones() else { return }
   let v = on.view
-  let name = fn() { if settings::text(v(), "preset") == "" { "" } else { settings::text(v(), "presetName") } }
+  let name = fn() { if nc_preset_id(v()) == "" { "" } else { nc_preset_name(v()) } }
   let label = fn() { if name() == "" { sf::t("web-main.preset.label") } else { name() } }
-  let marks = fn() { settings::items(v(), "presetMarks") }
+  let marks = fn() { nc_preset_marks(v()) }
   let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let open = fn(b : view::View) { preset_menu_open(on.src, on.w, address, v, .Node(b), on_commit=on.commit_of("preset", b)) }
   new_capsule_node(parent, label, floating, fn() { name() != "" && marks().length() > 0 }, fn(b) {
@@ -1063,9 +1116,9 @@ fn new_preset_control_node(parent : view::View, on : NewOn, address : String, fl
     // (picked: folders -> model maker -> sparks, matching preset_picker_mark_node; none: folder-plus)
     b.pick(fn() {
       let cur = v()
-      if settings::text(cur, "preset") == "" || settings::text(cur, "presetName") == "" {
+      if nc_preset_id(cur) == "" || nc_preset_name(cur) == "" {
         PresetControlMark::None
-      } else if settings::items(cur, "presetMarks").length() > 0 {
+      } else if nc_preset_marks(cur).length() > 0 {
         PresetControlMark::Marks
       } else {
         let (mk, rt) = preset_picked_maker(cur)
@@ -1078,11 +1131,11 @@ fn new_preset_control_node(parent : view::View, on : NewOn, address : String, fl
       match k {
         .Marks => {
           sf::style_node(m, fn() { preset_marks_row() }, in_row=true, loc="src/sfpages/new_chat_node.pion@stillfail")
-          m.each(marks, fn(x) { settings::text(Some(x), "name") + "\u{1}" + settings::text(Some(x), "repo") }, fn(t, x) {
-            let x = fn() { Some(x.get()) }
-            sf::tile_avatar_node(t, fn() { if settings::text(x(), "repo") != "" { settings::text(x(), "repo") } else { settings::text(x(), "name") } }, fn() {
-              settings::text(x(), "name")
-            }, fn() { settings::text(x(), "icon") }, new_mark, corner=sf::small_corner, loc="src/sfpages/new_chat_node.pion@stillfail")
+          m.each(marks, fn(x) { x.name + "\u{1}" + x.repo }, fn(t, x) {
+            let x = fn() { x.get() }
+            sf::tile_avatar_node(t, fn() { if x().repo != "" { x().repo } else { x().name } }, fn() {
+              x().name
+            }, fn() { x().icon.unwrap_or("") }, new_mark, corner=sf::small_corner, loc="src/sfpages/new_chat_node.pion@stillfail")
           }, loc="src/sfpages/new_chat_node.pion@stillfail")
         }
         .Maker(mk, rt) => sf::maker_mark_node(m, mk, rt, new_mark, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
@@ -1111,8 +1164,8 @@ fn new_preset_control_node(parent : view::View, on : NewOn, address : String, fl
   // while it is)
   let w = on.w
   parent.reacts(fn() { new_chat_asked_seq.get() }, fn(_) {
-    let stations = settings::items(signals::untracked(v), "stations")
-    let first = settings::text(collections::arr_get(settings::items(signals::untracked(v), "presets"), 0), "id")
+    let cur = signals::untracked(v)
+    let first = match collections::arr_get(preset_summaries_of(cur), 0) { Some(p) => p.id; None => "" }
     for ask in [
       ("preset-new", "", ""),
       ("preset-edit", first, ""),
@@ -1123,12 +1176,12 @@ fn new_preset_control_node(parent : view::View, on : NewOn, address : String, fl
       ("preset-new-browse-repos", "", "browse:/Users/lin/项目"),
     ] {
       if take_asked(ask.0) {
-        ui::after_frame(fn() { preset_dialog(on.src, w, address, ask.1, stations, then=ask.2) })
+        ui::after_frame(fn() { preset_dialog(on.src, w, address, ask.1, [], then=ask.2) })
       }
     }
     if take_asked("preset-new-clones") {
       ui::after_frame(fn() {
-        preset_dialog(on.src, w, address, "", stations, clones=[PresetClone::{ station: address, id: "c-web", repo: "github.com/acme/shop", name: "shop" }, PresetClone::{ station: address, id: "c-bad", repo: "github.com/acme/private", name: "private" }])
+        preset_dialog(on.src, w, address, "", [], clones=[PresetClone::{ station: address, id: "c-web", repo: "github.com/acme/shop", name: "shop" }, PresetClone::{ station: address, id: "c-bad", repo: "github.com/acme/private", name: "private" }])
       })
     }
     for ask in ["preset", "preset-others"] {
@@ -1217,8 +1270,8 @@ fn new_composer_place_node(c : view::View, on : NewOn, roomy : () -> Bool) -> Un
       over_it: Some(over_choices),
       over_tall: sf::glass_chooser_h.points().unwrap_or(0.0) + ui::Space::px(.S1_5),
       away: away,
-      runtime: fn() { settings::text((on.view)(), "runtime") },
-      preset: fn() { settings::text((on.view)(), "preset") },
+      runtime: fn() { nc_runtime((on.view)()) },
+      preset: fn() { nc_preset_id((on.view)()) },
     }, shows=fn() { !(on.going)() }, tips=on.tips, apart=on.frame.apart, pane=on.frame.pane, over=0.0)
     new_place_ahead(p, on, address)
   }, loc="src/sfpages/new_chat_node.pion@stillfail")
@@ -1237,7 +1290,7 @@ fn new_place_ahead(n : view::View, on : NewOn, address : () -> String) -> Unit {
   n.reacts(fn() {
     let v = (on.view)()
     let some = w.text.get().trim() != "" || !w.files.get().is_empty() || !w.quotes.get().is_empty()
-    if some && settings::flag(v, "autoStation") && !(on.going)() { (address(), settings::text(v, "next")) } else { ("", "") }
+    if some && nc_flag(v, "autoStation") && !(on.going)() { (address(), nc_next(v)) } else { ("", "") }
   }, fn(at) {
     let (address, key) = at
     if address != "" && key != "" && !on.src.read_only {
@@ -1250,7 +1303,7 @@ fn new_place_ahead(n : view::View, on : NewOn, address : () -> String) -> Unit {
 /// Whether the new-chat view currently has any notice line (quota spent, station down, or safeModeBlock).
 fn has_new_notice(on : NewOn) -> Bool {
   let v = (on.view)()
-  settings::text(v, "spent") != "" || (settings::flag(v, "down") && !local_first_is(on)) || settings::field(v, "safeModeBlock") is Some(codec::Json::Object(_))
+  nc_spent(v) != "" || (nc_flag(v, "down") && !local_first_is(on)) || nc_safe_mode_block(v) is Some(_)
 }
 
 ///|
@@ -1266,13 +1319,13 @@ fn new_notices_node(n : view::View, on : NewOn, width : () -> Double) -> Unit {
         sf::words_node(b, words, fn() { new_notice_words }, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
     }
-    line(fn() { settings::text((on.view)(), "spent") != "" }, fn() { settings::text((on.view)(), "spent") })
-    line(fn() { settings::flag((on.view)(), "down") && !local_first_is(on) }, fn() {
+    line(fn() { nc_spent((on.view)()) != "" }, fn() { nc_spent((on.view)()) })
+    line(fn() { nc_flag((on.view)(), "down") && !local_first_is(on) }, fn() {
       sf::t("web-main.newChat.down", args=[("name", new_station_words((on.station)()))])
     })
-    box.show(fn() { settings::field((on.view)(), "safeModeBlock") is Some(codec::Json::Object(_)) }, fn(b) {
+    box.show(fn() { nc_safe_mode_block((on.view)()) is Some(_) }, fn(b) {
       b.width(.By(fn() { Some(width()) }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
-      safe_mode_inline_hint_node(b, on.src, fn() { on.address() }, fn() { settings::text((on.station)(), "name") }, fn() { settings::field((on.view)(), "safeModeBlock") }, fn(route) {
+      safe_mode_inline_hint_node(b, on.src, fn() { on.address() }, fn() { settings::text((on.station)(), "name") }, fn() { nc_safe_mode_block((on.view)()) }, fn(route) {
         if !(on.going)() {
           sfbase::open_page(.Setting(route))
         }
@@ -1356,11 +1409,11 @@ fn new_head_node(c : view::View, on : NewOn, wide : () -> Bool) -> Unit {
         // of the core for it, and no node more made)
         sf::words_node(b, fn() {
           let v_now = (on.view)()
-          let pool_n = sfbase::count(v_now, "autoPoolCount").to_string()
+          let pool_n = nc_auto_pool_count(v_now).to_string()
           let sub = match sp_view_mode(v_now) {
             "all" => sf::t("web-main.newChat.subAll", args=[("n", pool_n)])
             "labels" => {
-              let tags = sp_labels_tooltip(sp_labels_from_json(settings::field(v_now, "stationLabels")))
+              let tags = sp_labels_tooltip(sp_view_labels(v_now))
               sf::t("web-main.newChat.subLabels", args=[("tags", tags), ("n", pool_n)])
             }
             "stations" => sf::t("web-main.newChat.subStations", args=[("n", sp_view_selected_ids(v_now).length().to_string())])
@@ -1408,7 +1461,7 @@ fn new_alone_node(v : view::View, art : String, title : () -> String, note : () 
 /// opening Station settings (never silently fall back to a non-allowlisted station).
 fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, frame : NewChatNodeFrame, view : () -> Option[codec::Json]) -> Unit {
   let empty_title = fn() {
-    match settings::text(view(), "blocked") {
+    match nc_blocked(view()) {
       "labels_empty" => sf::t("web-main.newChat.labelsEmptyTitle")
       "stations_empty" => sf::t("web-main.newChat.stationsEmptyTitle")
       "all_empty" => sf::t("web-main.newChat.allEmptyTitle")
@@ -1418,7 +1471,7 @@ fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
   v.lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
   v.box(fn(o) {
     o.width(.By(fn() { Some(sf::dmin(new_column_w, (frame.width)() - 2.0 * new_column_in)) }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
-    sf::first_one_node(o, empty_title, lead=fn() { settings::text(view(), "problem") }, art=fn(a) {
+    sf::first_one_node(o, empty_title, lead=fn() { nc_problem(view()) }, art=fn(a) {
       a.pick(fn() { sf::theme().dark }, fn(x, dark) {
         sf::drawable_node(x, if dark { "illus_station_offline_dark" } else { "illus_station_offline" }, new_scene_narrow_w, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
@@ -1429,7 +1482,7 @@ fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
           Some(xs) => xs.length()
           None => 0
         }
-        ws_rows > 0 || settings::items(view(), "stations").length() > 0
+        ws_rows > 0 || nc_station_count(view()) > 0
       }, fn(s) {
         pick_btn.v = Some(s)
         sf::button_node(s, fn() { sf::t("web-main.newChat.switchStation") }, fn() {
@@ -1443,26 +1496,33 @@ fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
         |> ignore
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
       let preset_is_own = fn(cur : Option[codec::Json]) -> Bool {
-        match settings::field(cur, "presetOwn") {
-          Some(codec::Json::True) => true
-          Some(codec::Json::False) => false
-          _ => preset_picked_own(cur)
+        if sfbase::new_chat_view_of(cur) is Some(nv) {
+          match nv.preset_own {
+            Some(b) => b
+            None => preset_picked_own(cur)
+          }
+        } else {
+          match settings::field(cur, "presetOwn") {
+            Some(codec::Json::True) => true
+            Some(codec::Json::False) => false
+            _ => preset_picked_own(cur)
+          }
         }
       }
       acts.show(fn() {
         let cur = view()
-        settings::text(cur, "preset") != "" && sp_preset_action_address(src, w, cur).0 != ""
+        nc_preset_id(cur) != "" && sp_preset_action_address(src, w, cur).0 != ""
       }, fn(ep) {
         sf::button_node(ep, fn() {
           let cur = view()
           if preset_is_own(cur) {
-            sf::t("web-main.preset.editNamed", args=[("name", settings::text(cur, "presetName"))])
+            sf::t("web-main.preset.editNamed", args=[("name", nc_preset_name(cur))])
           } else {
-            sf::t("web-main.preset.copyNamed", args=[("name", settings::text(cur, "presetName"))])
+            sf::t("web-main.preset.copyNamed", args=[("name", nc_preset_name(cur))])
           }
         }, fn() {
           let cur = signals::untracked(view)
-          let picked_id = settings::text(cur, "preset")
+          let picked_id = nc_preset_id(cur)
           let (use_at, fallback_at) = sp_preset_action_address(src, w, cur)
           if use_at == "" { return }
           if preset_is_own(cur) {
@@ -1473,7 +1533,7 @@ fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
         }, tone=.Ghost, loc="src/sfpages/new_chat_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
-      acts.show(fn() { settings::text(view(), "preset") != "" }, fn(ep) {
+      acts.show(fn() { nc_preset_id(view()) != "" }, fn(ep) {
         sf::button_node(ep, fn() { sf::t("web-main.preset.none") }, fn() {
           sfbase::pick_new(src, w.id, collections::ordered_map_from_array([("preset", codec::Json::String("")), ("presetStation", codec::Json::String(""))]))
         }, tone=.Ghost, loc="src/sfpages/new_chat_node.pion@stillfail")
@@ -1554,10 +1614,31 @@ fn new_here_stopped(src : sfbase::Source, w : sfbase::Workspace) -> Option[codec
 /// Nothing to run a chat with yet (new_blocked's): what to add, whom to ask, where to pick models; the station chosen
 /// anew among several.
 fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, frame : NewChatNodeFrame, tips : sf::TipLayer, view : () -> Option[codec::Json]) -> Unit {
-  let station = fn() { settings::field(view(), "station") }
+  let station = fn() {
+    let cur = view()
+    if sfbase::new_chat_view_of(cur) is Some(nv) {
+      match nv.station {
+        Some(st) => {
+          let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+          out.set("station", codec::Json::String(st.station))
+          out.set("id", codec::Json::String(st.id))
+          out.set("name", codec::Json::String(st.name))
+          if st.emoji is Some(em) { out.set("emoji", codec::Json::String(em)) }
+          if st.icon is Some(ic) { out.set("icon", codec::Json::String(ic)) }
+          if st.console_managed is Some(cm) { out.set("consoleManaged", if cm { codec::Json::True } else { codec::Json::False }) }
+          if st.profile_mode is Some(pm) { out.set("profileMode", codec::Json::String(pm)) }
+          if st.overview is Some(_) { out.set("overview", codec::Json::Object(collections::ordered_map_new())) }
+          Some(codec::Json::Object(out))
+        }
+        None => None
+      }
+    } else {
+      settings::field(cur, "station")
+    }
+  }
   let address = fn() { settings::text(station(), "station") }
   let name = fn() { new_station_words(station()) }
-  let blocked = fn() { settings::text(view(), "blocked") }
+  let blocked = fn() { nc_blocked(view()) }
   let console_only = fn() {
     if settings::station_console_only(station()) {
       return true
@@ -1589,7 +1670,7 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
         sf::t("web-main.newChat.machineLead", args=[("name", name())])
         "profile" =>
         sf::t("web-pages.profiles.lead", args=[("subscription", sf::t("web-pages.profiles.leadSubscription"))])
-        "shared" | "disabled" => settings::text(view(), "problem")
+        "shared" | "disabled" => nc_problem(view())
         _ => sf::t("web-main.newChat.noModelsLead", args=[("name", name())])
       }
     }, art=fn(a) {
@@ -1626,7 +1707,7 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
           b.pick(fn() { (address(), console_only()) }, fn(c, pair) {
             let (at, is_co) = pair
             if is_co {
-              c.show(fn() { settings::items(view(), "stations").length() > 1 }, station_control, loc="src/sfpages/new_chat_node.pion@stillfail")
+              c.show(fn() { nc_station_count(view()) > 1 }, station_control, loc="src/sfpages/new_chat_node.pion@stillfail")
               return
             }
             sf::style_node(c, fn() { new_offers_column() }, loc="src/sfpages/new_chat_node.pion@stillfail")
@@ -1651,7 +1732,7 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
                 }, tone=if offered { .Plain } else { .Primary }, icon="plus", loc="src/sfpages/new_chat_node.pion@stillfail")
                 |> ignore
               }, loc="src/sfpages/new_chat_node.pion@stillfail")
-              r.show(fn() { settings::items(view(), "stations").length() > 1 }, station_control, loc="src/sfpages/new_chat_node.pion@stillfail")
+              r.show(fn() { nc_station_count(view()) > 1 }, station_control, loc="src/sfpages/new_chat_node.pion@stillfail")
             }, loc="src/sfpages/new_chat_node.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/new_chat_node.pion@stillfail")
@@ -1670,11 +1751,11 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
         }
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
       // (another station picked, among several: beside 添加 Profile where nothing runs for want of one)
-      acts.show(fn() { settings::items(view(), "stations").length() > 1 && blocked() != "profile" }, station_control, loc="src/sfpages/new_chat_node.pion@stillfail")
+      acts.show(fn() { nc_station_count(view()) > 1 && blocked() != "profile" }, station_control, loc="src/sfpages/new_chat_node.pion@stillfail")
     }, loc="src/sfpages/new_chat_node.pion@stillfail")
-    o.show(fn() { settings::field(view(), "safeModeBlock") is Some(codec::Json::Object(_)) }, fn(b) {
+    o.show(fn() { nc_safe_mode_block(view()) is Some(_) }, fn(b) {
       b.width_share(.Is(1.0), loc="src/sfpages/new_chat_node.pion@stillfail").padding(.Is((0.0, ui::Space::px(.S3), 0.0, 0.0)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
-      safe_mode_inline_hint_node(b, src, address, fn() { settings::text(station(), "name") }, fn() { settings::field(view(), "safeModeBlock") }, fn(route) { sfbase::open_page(.Setting(route)) })
+      safe_mode_inline_hint_node(b, src, address, fn() { settings::text(station(), "name") }, fn() { nc_safe_mode_block(view()) }, fn(route) { sfbase::open_page(.Setting(route)) })
     }, loc="src/sfpages/new_chat_node.pion@stillfail")
   }, loc="src/sfpages/new_chat_node.pion@stillfail")
   |> ignore
@@ -1714,8 +1795,8 @@ fn new_send_node(on : NewOn, station : String, name : String, d : sfbase::Writin
   }
   // Under automatic assignment, enter the chat on the same frame and ask the core to place asynchronously
   // (`newChat.create { place: true }`); attachments stay deferred (`composer.take { station: "" }`) until settled.
-  let key = settings::text(v, "next")
-  let auto_place = settings::flag(v, "autoStation") && made == "" && key != ""
+  let key = nc_next(v)
+  let auto_place = nc_flag(v, "autoStation") && made == "" && key != ""
   new_send_at(on, station, name, d, auto_place=auto_place)
 }
 
@@ -1731,7 +1812,7 @@ fn new_send_at(on : NewOn, station : String, name : String, d : sfbase::Writing,
   // the chat it becomes: the one made for it already (its picks the same), else the next the core keeps for it
   let made = signals::untracked(fn() { fresh.made.get() })
   let make = made == ""
-  let key = if make { settings::text(v, "next") } else { made }
+  let key = if make { nc_next(v) } else { made }
   if key == "" {
     return
   }
@@ -1791,9 +1872,97 @@ fn new_send_at(on : NewOn, station : String, name : String, d : sfbase::Writing,
 }
 
 ///|
+fn nc_flag(v : Option[codec::Json], key : String) -> Bool {
+  if sfbase::new_chat_view_of(v) is Some(nv) {
+    return match key {
+      "waiting" => nv.waiting
+      "presetModel" => nv.preset_model
+      "presetStations" => nv.preset_stations
+      "presetNarrowed" => nv.preset_narrowed == Some(true)
+      "autoStation" => nv.auto_station
+      "down" => nv.down == Some(true)
+      "any" => nv.any
+      _ => false
+    }
+  }
+  settings::flag(v, key)
+}
+
+fn nc_runtime(v : Option[codec::Json]) -> String {
+  if sfbase::new_chat_view_of(v) is Some(nv) { nv.runtime.unwrap_or("") } else { settings::text(v, "runtime") }
+}
+
+fn nc_has_model(v : Option[codec::Json]) -> Bool {
+  if sfbase::new_chat_view_of(v) is Some(nv) { nv.model is Some(_) } else { settings::field(v, "model") is Some(_) }
+}
+
+fn nc_has_pick(v : Option[codec::Json]) -> Bool {
+  if sfbase::new_chat_view_of(v) is Some(nv) { nv.pick is Some(_) } else { settings::field(v, "pick") is Some(_) }
+}
+
+fn nc_next(v : Option[codec::Json]) -> String {
+  if sfbase::new_chat_view_of(v) is Some(nv) { nv.next } else { settings::text(v, "next") }
+}
+
+fn nc_kept(v : Option[codec::Json]) -> String {
+  if sfbase::new_chat_view_of(v) is Some(nv) { nv.kept } else { settings::text(v, "kept") }
+}
+
+fn nc_blocked(v : Option[codec::Json]) -> String {
+  if sfbase::new_chat_view_of(v) is Some(nv) { nv.blocked.unwrap_or("") } else { settings::text(v, "blocked") }
+}
+
+fn nc_problem(v : Option[codec::Json]) -> String {
+  if sfbase::new_chat_view_of(v) is Some(nv) { nv.problem.unwrap_or("") } else { settings::text(v, "problem") }
+}
+
+fn nc_spent(v : Option[codec::Json]) -> String {
+  if sfbase::new_chat_view_of(v) is Some(nv) { nv.spent.unwrap_or("") } else { settings::text(v, "spent") }
+}
+
+fn nc_auto_pool_count(v : Option[codec::Json]) -> Int64 {
+  if sfbase::new_chat_view_of(v) is Some(nv) { nv.auto_pool_count } else { sfbase::count(v, "autoPoolCount").to_int64() }
+}
+
+fn nc_station_count(v : Option[codec::Json]) -> Int {
+  if sfbase::new_chat_view_of(v) is Some(nv) {
+    match nv.stations { Some(xs) => xs.items.length(); None => 0 }
+  } else {
+    settings::items(v, "stations").length()
+  }
+}
+
+fn nc_preset_marks(v : Option[codec::Json]) -> Array[core_bus::TypedPresetMark] {
+  if sfbase::new_chat_view_of(v) is Some(nv) {
+    return nv.preset_marks.items.to_array()
+  }
+  collections::arr_map(settings::items(v, "presetMarks"), fn(x) {
+    let xo = Some(x)
+    core_bus::TypedPresetMark::{
+      name: settings::text(xo, "name"),
+      repo: settings::text(xo, "repo"),
+      icon: match settings::field(xo, "icon") { Some(codec::Json::String(s)) => Some(s); _ => Option::None },
+    }
+  })
+}
+
+fn nc_safe_mode_block(v : Option[codec::Json]) -> Option[codec::Json] {
+  if sfbase::new_chat_view_of(v) is Some(nv) {
+    return match nv.safe_mode_block { Some(b) => Some(safe_mode_block_json(b)); None => Option::None }
+  }
+  match settings::field(v, "safeModeBlock") {
+    Some(codec::Json::Object(o)) => Some(codec::Json::Object(o))
+    _ => Option::None
+  }
+}
+
 fn new_chat_pick(going : Bool, read : () -> Option[codec::Json]) -> Option[String] {
   guard !going else { return None }
   let now = read()
+  if sfbase::new_chat_view_of(now) is Some(nv) {
+    guard nv.station is Some(_) && nv.stations is Some(_) else { return None }
+    return Some(sfbase::picked_sig(now))
+  }
   guard settings::field(now, "station") is Some(codec::Json::Object(_)) &&
   settings::field(now, "stations") is Some(codec::Json::Array(_)) else { return None }
   Some(sfbase::picked_sig(now))

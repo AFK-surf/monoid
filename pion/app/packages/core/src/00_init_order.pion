@@ -130,14 +130,14 @@ let typed_held_flags : Array[Bool] = []
 
 let typed_rest_scratch : Array[(codec::Json, core_bus::TypedView)] = []
 
-let typed_json_rest_scratch : Array[(codec::Json, String, core_bus::TypedView)] = []
+let typed_json_rest_scratch : Array[(codec::Json, String, Option[core_bus::TypedView])] = []
 
 /// How many values stand for a struct (view_mark).
 let view_marks : signals::Ref[Int] = signals::ref_new(0)
 
-/// What a page read typed of a `station` or `stationPart` value said as JSON (the web's), by the value and what it was
-/// read as (`json_read_once`): held no longer than a subscription holds the value.
-let json_reads : Array[(codec::Json, String, core_bus::TypedView)] = []
+/// What a page read typed of a value said as JSON (the web's or a fallback), by the value and what it was
+/// read as (`json_read_once`): caches both `Some` and `None` hits, held no longer than a subscription holds the value.
+let json_reads : Array[(codec::Json, String, Option[core_bus::TypedView])] = []
 
 /// `client.non_str_release_gen` at the last `json_reads_prune()` pass.
 let json_reads_pruned_gen : signals::Ref[Int] = signals::ref_new(-1)

@@ -233,3 +233,27 @@ test "stations JSON Delta reuses unchanged TypedStationRow pointers across renam
   client.unsubscribe(unread)
   jr_end()
 }
+
+test "json_read_once caches None for held values and releases on unsubscribe without caching loose values" {
+  jr_fresh()
+  let n = [0]
+  let sub = client.subscribe("newChat")
+  jr_say(sub.id, "\"value\":{\"kept\":\"st1\",\"next\":\"new:1\",\"any\":true,\"waiting\":false,\"runtime\":\"\"}")
+  let v = jr_value(sub)
+  for _ in 0..<5 {
+    let got = json_read_once(v, "newChat", fn() {
+      n[0] += 1
+      core_bus::view_read("newChat", v.stringify())
+    })
+    if got is Some(_) { panic("expected None for empty runtime") }
+  }
+  if n[0] != 1 || !jr_holds(v) { panic("negative read not cached once: n=" + n[0].to_string()) }
+  client.unsubscribe(sub)
+  if !json_reads.is_empty() { panic("negative cache leaked after unsubscribe") }
+  let loose = codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String(""))]))
+  for _ in 0..<2 {
+    let _ = json_read_once(loose, "newChat", fn() { n[0] += 1; Option::None })
+  }
+  if n[0] != 3 || jr_holds(loose) { panic("loose None value cached") }
+  jr_end()
+}

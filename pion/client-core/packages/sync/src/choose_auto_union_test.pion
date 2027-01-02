@@ -1,4 +1,5 @@
 // A new chat can change stations without borrowing or copying an account.
+import "core_bus"
 import "base_codec"
 import "effect"
 import "i18n"
@@ -300,7 +301,7 @@ test "choose auto: measure the warm picker and saved model across fifteen statio
     let start = clock_monotonic_us()
     let ev = core.evaluate_pick_topic(1L, pick)
     warm.push(clock_monotonic_us() - start)
-    ch_must(ev is Some(protocol::CoreEvent::Value(_, _, _)), "warm panel")
+    ch_must(ev is Some(protocol::CoreEvent::View(_, core_bus::TypedView::Pick(_))), "warm panel")
   }
   core.choose_put(choose_auto_choice_key(OPS_WS), Some(cp_j("{\"model\":\"gpt-6-astra\",\"runtime\":\"codex\"}")))
   for _i in 0..<15 {
@@ -308,11 +309,11 @@ test "choose auto: measure the warm picker and saved model across fifteen statio
     let start = clock_monotonic_us()
     let ev = core.evaluate_new_chat_topic(2L, page)
     cold.push(clock_monotonic_us() - start)
-    ch_must(ev is Some(protocol::CoreEvent::Value(_, _, _)), "saved model cold")
+    ch_must(ev is Some(protocol::CoreEvent::View(_, core_bus::TypedView::NewChat(_))), "saved model cold")
     let again = clock_monotonic_us()
     let next = core.evaluate_new_chat_topic(2L, page)
     saved.push(clock_monotonic_us() - again)
-    ch_must(next is Some(protocol::CoreEvent::Value(_, _, _)), "saved model warm")
+    ch_must(next is Some(protocol::CoreEvent::View(_, core_bus::TypedView::NewChat(_))), "saved model warm")
   }
   pnb_say("auto-pick-warm", warm)
   pnb_say("auto-saved-model-cold", cold)

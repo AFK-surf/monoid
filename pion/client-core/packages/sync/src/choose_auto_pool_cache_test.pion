@@ -474,14 +474,21 @@ test "R16-3: cold vs warm evaluate_view_topic records identical read/choice depe
   ch_must(deps_pk_cold.length() > 0 && deps_pk_cold == deps_pk_warm, "pick(new) records_by_topic parity")
   ch_must(reads_pk_warm.length() == 15, "pick(new) warm still notes all 15 stations: " + reads_pk_warm.length().to_string())
 
-  let pk_sha_before = match (ev_nc_cold, ev_nc_warm, ev_pk_cold, ev_pk_warm) {
-    (Some(protocol::CoreEvent::Value(_, nc0, _)), Some(protocol::CoreEvent::Value(_, nc1, _)), Some(protocol::CoreEvent::Value(_, pk0, _)), Some(protocol::CoreEvent::Value(_, pk1, _))) => {
+  let ev_json = fn(ev : Option[protocol::CoreEvent]) -> Option[base_codec::Json] {
+    match ev {
+      Some(protocol::CoreEvent::Value(_, j, _)) => Some(j)
+      Some(protocol::CoreEvent::View(_, tv)) => Some(protocol::view_as_json(tv))
+      _ => Option::None
+    }
+  }
+  let pk_sha_before = match (ev_json(ev_nc_cold), ev_json(ev_nc_warm), ev_json(ev_pk_cold), ev_json(ev_pk_warm)) {
+    (Some(nc0), Some(nc1), Some(pk0), Some(pk1)) => {
       ch_must(capc_sha(nc0) == capc_sha(nc1), "newChat cold vs warm sha parity")
       let s0 = capc_sha(pk0)
       ch_must(s0 == capc_sha(pk1), "pick(new) cold vs warm sha parity")
       s0
     }
-    _ => panic("expected Value events")
+    _ => panic("expected Value/View events")
   }
 
   // Real local overview-patch on one read station triggers pick refresh and produces new value
@@ -501,31 +508,31 @@ test "R16-3: cold vs warm evaluate_view_topic records identical read/choice depe
   }
   ch_must(pick_refreshed > 0, "overview-patch on read station triggers pick refresh")
   core.pick_forget(pk_key)
-  match core.evaluate_view_topic(5L, pk_topic) {
-    Some(protocol::CoreEvent::Value(_, pk_patched, _)) => {
+  match ev_json(core.evaluate_view_topic(5L, pk_topic)) {
+    Some(pk_patched) => {
       let s_patched = base_codec::json_stringify(pk_patched)
       ch_must(capc_sha(pk_patched) != pk_sha_before && s_patched.contains("gpt-6-patched-model"), "overview-patch produces new pick value")
     }
-    _ => panic("expected patched pick Value")
+    _ => panic("expected patched pick Value/View")
   }
 
   // Real choice modification triggers choice-record refresh and produces new value
   let _ = core.handle_request(protocol::CoreRequest::Subscribe(6L, pk_topic, false, None, None, protocol::SubGen::none()))
   let _ = core.take_choice_record_refreshes()
-  let pk_sha_pre_choice = match core.evaluate_view_topic(6L, pk_topic) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => capc_sha(v)
-    _ => panic("expected pre-choice pick Value")
+  let pk_sha_pre_choice = match ev_json(core.evaluate_view_topic(6L, pk_topic)) {
+    Some(v) => capc_sha(v)
+    _ => panic("expected pre-choice pick Value/View")
   }
   core.choose_put(choose_auto_choice_key(OPS_WS), Some(cp_j("{\"model\":\"gpt-6-patched-model\",\"runtime\":\"codex\",\"effort\":\"high\"}")))
   let choice_refs = core.take_choice_record_refreshes()
   ch_must(choice_refs.contains(pk_key), "choice update triggers record_refreshes for pick(new)")
   core.pick_forget(pk_key)
-  match core.evaluate_view_topic(7L, pk_topic) {
-    Some(protocol::CoreEvent::Value(_, pk_after_choice, _)) => {
+  match ev_json(core.evaluate_view_topic(7L, pk_topic)) {
+    Some(pk_after_choice) => {
       ch_must(capc_sha(pk_after_choice) != pk_sha_pre_choice, "choice update produces new pick value")
       ch_must(cj_string(present::cj_at(pk_after_choice, "value"), "model") == Some("gpt-6-patched-model"), "pick value reflects updated choice")
     }
-    _ => panic("expected post-choice pick Value")
+    _ => panic("expected post-choice pick Value/View")
   }
   dbs.dispose()
 }

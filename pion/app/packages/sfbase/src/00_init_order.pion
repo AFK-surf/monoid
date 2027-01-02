@@ -2657,6 +2657,20 @@ let empty_topic_params : codec::Json = codec::Json::Object(collections::ordered_
 // origin: source.mbt:616:1:40:52
 let last_said : signals::Ref[Array[LastSaid]] = signals::ref_new([])
 
+struct LocalTypedSlot {
+  owner : String
+  key : String
+  mut seq : Int64
+  mut view : core_bus::TypedView
+  mut mark : codec::Json
+}
+
+// monoid-process-global: bounded (<= 64) reactive marks for derived TypedViews produced in pion/app
+let local_typed_slots : signals::Ref[Array[LocalTypedSlot]] = signals::ref_new([])
+
+// monoid-process-global: monotonic id counter paired with bounded local_typed_slots marks
+let local_typed_seq : signals::Ref[Int64] = signals::ref_new(0L)
+
 // monoid-process-global: per-workspace auth-invalidation epoch shared across all windows (tracks Core auth boundaries alongside last_said)
 let auth_epochs : collections::OrderedMap[String, signals::Signal[Int]] = collections::ordered_map_new()
 

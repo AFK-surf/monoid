@@ -1,5 +1,6 @@
 // A preset left to automatic assignment picks among what every station in the pool runs, whichever station its dialog
 // asks and whatever the new chat page has picked.
+import "core_bus"
 import "base_codec"
 import "effect"
 import "present"
@@ -173,7 +174,7 @@ test "choose preset auto: an open control follows its pool apart from the new ch
   let _ = ce_pick_refreshes(core, auto)
   let shown = fn(want : Bool) -> Unit {
     let _ = core.evaluate_pick_topic(1L, topic("new"))
-    ch_must(core.evaluate_pick_topic(2L, auto) is Some(protocol::CoreEvent::Value(_, _, _)), "control shown")
+    ch_must(core.evaluate_pick_topic(2L, auto) is Some(protocol::CoreEvent::View(_, core_bus::TypedView::Pick(_))), "control shown")
     ch_must(core.choose.auto_preset_stations.contains(here) == want && !core.choose.auto_pick_stations.contains(here), "held apart " + want.to_string())
   }
   let patch = fn(field : String, of_name : String, expected : Int) -> Unit {

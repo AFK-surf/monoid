@@ -941,18 +941,15 @@ fn sanitize_kept_typed(name : String, value : codec::Json) -> codec::Json {
 pub fn json_read_once(v : codec::Json, kind : String, read : () -> Option[core_bus::TypedView]) -> Option[core_bus::TypedView] {
   for e in json_reads {
     if physical_equal(e.0, v) && e.1 == kind {
-      return Some(e.2)
+      return e.2
     }
   }
   let view = read()
-  match view {
-    Some(x) if client.holds_value(v) => {
-      if v is codec::Json::String(_) {
-        json_reads_has_str.v = true
-      }
-      json_reads.push((v, kind, x))
+  if client.holds_value(v) {
+    if v is codec::Json::String(_) {
+      json_reads_has_str.v = true
     }
-    _ => ()
+    json_reads.push((v, kind, view))
   }
   view
 }
@@ -966,7 +963,7 @@ fn json_reads_stations_delta(old_v : codec::Json, new_v : codec::Json) -> Unit {
     if physical_equal(json_reads[i].0, old_v) && json_reads[i].1 == "stations" { idx = i; break }
   }
   if idx < 0 { return }
-  guard json_reads[idx].2 is core_bus::TypedView::Stations(old_rows) else { return }
+  guard json_reads[idx].2 is Some(core_bus::TypedView::Stations(old_rows)) else { return }
   let ol = oa.length()
   let nl = na.length()
   if ol != old_rows.items.length() { return }
@@ -990,7 +987,7 @@ fn json_reads_stations_delta(old_v : codec::Json, new_v : codec::Json) -> Unit {
       out.push(r)
     }
     for i in (ol - suf)..<ol { out.push(old_rows.items[i]) }
-    core_bus::TypedView::Stations(core_bus::Rows::of(out))
+    Some(core_bus::TypedView::Stations(core_bus::Rows::of(out)))
   }
   let entry = (new_v, "stations", next_view)
   if !client.holds_value(old_v) { json_reads[idx] = entry } else { json_reads.push(entry) }

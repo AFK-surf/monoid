@@ -4,6 +4,7 @@
 // one statement each (`borrow_preload.pion`); what each makes is, byte for byte, what reading each station alone makes.
 // With `MARKS_BORROW_BENCH=1` the four cases are timed over forty runs; without it the bench returns at once.
 
+import "core_bus"
 import "base_codec"
 import "crypto"
 import "effect"
@@ -444,6 +445,7 @@ test "borrow batch: fourteen non-sharing stations contribute no point reads to p
   let read = fn() -> String {
     core.pick_forget(protocol::topic_key(topic))
     match core.evaluate_pick_topic(31L, topic) {
+      Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
       Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
       _ => panic("no pick")
     }
