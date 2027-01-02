@@ -26,6 +26,7 @@ import java.util.concurrent.Executors;
  * too old). The core asked through AdbCore, which goes on while the app is behind.
  */
 public final class AdbShareService extends Service {
+    private static volatile AdbShareService active;
     private final Handler main = new Handler(Looper.getMainLooper());
     /** Which of adb's ports announced takes a connection: off the main thread (a socket), one at a time. */
     private final ExecutorService probes = Executors.newSingleThreadExecutor();
@@ -49,6 +50,8 @@ public final class AdbShareService extends Service {
     private String offered;
     /** The connect port the core said nothing listens on, once looked for again for it. */
     private int refused = -1;
+    /** For the switch: how many chats' grants currently lend the phone (0 = idle). */
+    private int grantChats;
     /** For the switch: no chat's grant lends the phone now (the notification says so in place of how it stands). */
     private boolean idle;
     /** For the switch: Wi-Fi coming, Wireless debugging turned on again (Android turns it off as the Wi-Fi goes). */
@@ -64,6 +67,22 @@ public final class AdbShareService extends Service {
             main.postDelayed(this, 60_000);
         }
     };
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        active = this;
+    }
+
+    /** Re-renders an active notification (and updates its channel name) after {@code adb.texts} arrives or language changes. */
+    static void onTextsUpdated() {
+        AdbShareService s = active;
+        if (s == null) return;
+        s.main.post(() -> {
+            if (active != s || s.station.isEmpty()) return;
+            s.say();
+        });
+    }
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -176,7 +195,9 @@ public final class AdbShareService extends Service {
 
     private android.app.Notification currentNotification() {
         if (AdbShare.GRANTS.equals(station)) {
-            String title = name == null || name.isEmpty() ? AdbShare.t("android-misc.adb.notify.on") : name;
+            String title = grantChats == 0
+                    ? AdbShare.t("android-misc.adb.notify.on")
+                    : AdbShare.t("android-misc.adb.notify.chats", "n", String.valueOf(grantChats));
             String text = note != null ? note
                     : view == null ? AdbShare.t("android-misc.adb.connecting")
                     : idle ? AdbShare.t("android-misc.adb.notify.idle")
@@ -233,6 +254,8 @@ public final class AdbShareService extends Service {
     private void begin(String to) {
         end();
         station = to;
+        grantChats = 0;
+        idle = false;
         lent = false;
         offered = null;
         refused = -1;
@@ -304,7 +327,7 @@ public final class AdbShareService extends Service {
                     chats++;
                     until = Math.max(until, g.optLong("exp", 0) * 1000);
                 }
-                name = chats == 0 ? AdbShare.t("android-misc.adb.notify.on") : AdbShare.t("android-misc.adb.notify.chats", "n", String.valueOf(chats));
+                grantChats = chats;
                 idle = chats == 0;
                 // (kept: the process that starts while one is live lends for them at once, AdbShare.install)
                 android.content.SharedPreferences k = AdbShare.kept(this);
@@ -433,6 +456,7 @@ public final class AdbShareService extends Service {
 
     @Override
     public void onDestroy() {
+        if (active == this) active = null;
         getSystemService(NotificationManager.class).cancel(AdbShare.PAIR_ID);
         end();
         probes.shutdownNow();

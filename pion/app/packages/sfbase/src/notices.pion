@@ -73,6 +73,23 @@ pub fn push_texts_sync() -> Unit {
 }
 
 ///|
+/// Tells Android's 共享调试 host (AdbShare.java `adb.texts`) its notification words in the app's language, so a share
+/// started in the background or before settings opens says them in that language. Told on Android alone
+/// (adb_texts_android.pion; a test turns it on with `adb_texts_force`), once `sf::set_words(sfbase::fill)` is
+/// installed and whenever the language changes (never at package init, before the catalogs and host bridge are ready).
+pub fn adb_texts_sync() -> Unit {
+  if !(adb_texts_native() || adb_texts_forced.v) {
+    return
+  }
+  let lang = sf::language()
+  if adb_texts_lang.v == lang {
+    return
+  }
+  adb_texts_lang.v = lang
+  ui::native_call("adb.texts", settings::adb_texts()) |> ignore
+}
+
+///|
 /// Tells iOS's host the person's language (`push.lang`, stillfail_host_pushed_apple.m) for the notification service
 /// extension, which says a station's push in it without the app running: `language` is their choice in the settings
 /// ("system" where they follow the device's), `lang` the language the app shows now. Told on iOS alone
@@ -110,6 +127,12 @@ pub fn push_lang_force(on : Bool) -> Unit {
 /// A test's switch for `push_texts_sync` on a host that is not Android's.
 pub fn push_texts_force(on : Bool) -> Unit {
   push_texts_forced.v = on
+}
+
+///|
+/// A test's switch for `adb_texts_sync` on a host that is not Android's.
+pub fn adb_texts_force(on : Bool) -> Unit {
+  adb_texts_forced.v = on
 }
 
 ///|
@@ -169,6 +192,8 @@ fn notices_reset() -> Unit {
   notice_host.v = host_notices()
   push_texts_lang.v = ""
   push_texts_forced.v = false
+  adb_texts_lang.v = ""
+  adb_texts_forced.v = false
   push_lang_told.v = ""
   push_lang_forced.v = false
 }
