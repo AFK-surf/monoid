@@ -1204,27 +1204,154 @@ fn opening_kept(at : Int, o : Opening) -> Opening {
 }
 
 ///|
+fn typed_md_same(a : Option[core_bus::TypedMd], b : Option[core_bus::TypedMd]) -> Bool {
+  match (a, b) {
+    (Option::None, Option::None) => true
+    (Some(x), Some(y)) => physical_equal(x, y) || x.raw == y.raw
+    _ => false
+  }
+}
+
+///|
+fn typed_login_card_same(a : core_bus::TypedChatMessage, b : core_bus::TypedChatMessage) -> Bool {
+  match (a.card, b.card) {
+    (Option::None, Option::None) => true
+    (Some(x), Some(y)) if physical_equal(x, y) => true
+    _ => core_bus::chat_msg_opening_login(a) == core_bus::chat_msg_opening_login(b)
+  }
+}
+
+///|
+/// Whether `a` and `b` match on every field read by `post_opening_typed`.
+fn typed_post_opening_same(a : core_bus::TypedChatMessage, b : core_bus::TypedChatMessage) -> Bool {
+  a.author_kind == b.author_kind &&
+  a.mine == b.mine &&
+  a.notice.is_none() == b.notice.is_none() &&
+  a.text == b.text &&
+  a.by.picture == b.by.picture &&
+  typed_md_same(a.md, b.md) &&
+  typed_md_same(a.words, b.words) &&
+  typed_login_card_same(a, b)
+}
+
+///|
+fn typed_same_key(a : core_bus::TypedChatMessage, b : core_bus::TypedChatMessage) -> Bool {
+  if a.seq != 0L || b.seq != 0L {
+    a.seq == b.seq
+  } else {
+    match (a.outgoing, b.outgoing) {
+      (Some(x), Some(y)) => x != "" && x == y
+      _ => false
+    }
+  }
+}
+
+///|
+fn typed_opening_post_key(m : core_bus::TypedChatMessage) -> String {
+  if m.seq != 0L {
+    "s" + m.seq.to_string()
+  } else {
+    match m.outgoing {
+      Some(out) if out != "" => "o" + out
+      _ => ""
+    }
+  }
+}
+
+///|
 /// chat_opening of a chat handed typed (`snap`, its people's faces `faces`): each post as it was read
-/// where it is the very message read before (`before`'s), else of what the core read of it (post_opening_typed).
+/// where it is the very message read before (`before`'s) or matches every field `post_opening_typed` reads,
+/// else of what the core read of it (post_opening_typed).
 fn chat_opening_typed(station : String, session : String, ask_st : String, raw : codec::Json, snap : core_bus::TypedChatView, before : Option[Opening], faces : Array[String]) -> Opening {
+  chat_opening_typed_impl(station, session, ask_st, raw, snap, before, faces, Option::None)
+}
+
+///|
+fn chat_opening_typed_impl(station : String, session : String, ask_st : String, raw : codec::Json, snap : core_bus::TypedChatView, before : Option[Opening], faces : Array[String], rescans : Option[signals::Ref[Int]]) -> Opening {
   let (was, was_posts) = match before {
     Some(o) => (o.typed, o.posts)
     Option::None => ([], [])
   }
   let msgs = snap.messages.items
   let shift = msgs.length() - was.length()
+  let aligned_shift = shift > 0 && was.length() > 0 && shift < msgs.length() && typed_same_key(was[0], msgs[shift])
   let asks : Array[OpeningAsk] = []
   let posts : Array[PostOpening] = Array::with_capacity(msgs.length())
   let typed : Array[core_bus::TypedChatMessage] = Array::with_capacity(msgs.length())
+  let mut from = 0
+  let mut by_key : Option[collections::OrderedMap[String, Array[Int]]] = Option::None
   for i in 0..<msgs.length() {
     let m = msgs[i]
     opening_looks.v += 1
-    let p = if i < was.length() && physical_equal(was[i], m) {
-      was_posts[i]
+    let mut found : Option[PostOpening] = Option::None
+    if i < was.length() && physical_equal(was[i], m) {
+      found = Some(was_posts[i])
+      from = i + 1
     } else if i - shift >= 0 && i - shift < was.length() && physical_equal(was[i - shift], m) {
-      was_posts[i - shift]
-    } else {
-      post_opening_typed(ask_st, m)
+      found = Some(was_posts[i - shift])
+      from = i - shift + 1
+    } else if from < was.length() && physical_equal(was[from], m) {
+      found = Some(was_posts[from])
+      from = from + 1
+    } else if from < was.length() && typed_same_key(was[from], m) {
+      if typed_post_opening_same(was[from], m) {
+        found = Some(was_posts[from])
+      }
+      from = from + 1
+    } else if i - shift >= 0 && i - shift < was.length() && typed_same_key(was[i - shift], m) {
+      if typed_post_opening_same(was[i - shift], m) {
+        found = Some(was_posts[i - shift])
+      }
+      from = i - shift + 1
+    } else if i < was.length() && typed_same_key(was[i], m) {
+      if typed_post_opening_same(was[i], m) {
+        found = Some(was_posts[i])
+      }
+      from = i + 1
+    } else if from < was.length() && !(aligned_shift && i < shift) {
+      let key = typed_opening_post_key(m)
+      if key != "" {
+        let index = match by_key {
+          Some(index) => index
+          Option::None => {
+            let index : collections::OrderedMap[String, Array[Int]] = collections::ordered_map_new()
+            for j, q in was {
+              let k = typed_opening_post_key(q)
+              if k == "" { continue }
+              match collections::ordered_map_get_mapkey(index, k) {
+                Some(at) => at.push(j)
+                Option::None => index.set(k, [j])
+              }
+            }
+            by_key = Some(index)
+            index
+          }
+        }
+        match collections::ordered_map_get_mapkey(index, key) {
+          Some(at) => {
+            let most = if at.length() < 2 { at.length() } else { 2 }
+            for k in 0..<most {
+              let j = at[k]
+              if typed_post_opening_same(was[j], m) {
+                found = Some(was_posts[j])
+                from = j + 1
+                break
+              }
+            }
+          }
+          Option::None => ()
+        }
+      }
+    }
+    let p = match found {
+      Some(p) => p
+      Option::None => {
+        match rescans {
+          Some(r) => r.v += 1
+          Option::None => ()
+        }
+        post_opening_typed(ask_st, m)
+      }
     }
     match p.face {
       Some(f) => faces.push(f)

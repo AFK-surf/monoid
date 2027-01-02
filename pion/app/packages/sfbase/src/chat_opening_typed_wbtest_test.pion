@@ -1,0 +1,266 @@
+import "codec"
+import "core_bus"
+import "signals"
+
+///|
+fn cot_ask_repr(a : OpeningAsk) -> String {
+  match a {
+    .LinkAsk(to) => "link:" + to.station + ":" + to.card + ":" + to.screen + ":" + to.job + ":" + to.peek
+    .LoginAsk(st, id) => "login:" + st + ":" + id
+  }
+}
+
+///|
+fn cot_opening_sig(o : Opening) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("faces=")
+  for i, f in o.faces {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string(f)
+  }
+  sb.write_string(";asks=")
+  for i, a in o.asks {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string(cot_ask_repr(a))
+  }
+  sb.to_string()
+}
+
+///|
+fn cot_base_msg(seq : Int64, kind : String, text : String, pic : String) -> core_bus::TypedChatMessage {
+  let raw = "{\"seq\":\{seq.to_string()},\"thread\":1,\"ts\":\"1.1\",\"authorKind\":\"\{kind}\",\"author\":\"a\",\"text\":\"\{text}\",\"attachments\":[],\"quotes\":[],\"createdAt\":1,\"mine\":false,\"system\":false,\"by\":{\"name\":\"N\",\"picture\":\"\{pic}\"},\"waiting\":false}"
+  let chat = "{\"title\":\"T\",\"me\":{},\"people\":[],\"agents\":[],\"messages\":[\{raw}],\"more\":false,\"outbox\":[],\"link\":{\"state\":\"live\"},\"offline\":false}"
+  guard core_bus::view_read_or("chat", chat, fn(e) { panic("cot_base_msg invalid: " + e) }) is Some(core_bus::TypedView::Chat(snap)) else {
+    panic("cot_base_msg decode failed")
+  }
+  snap.messages.items[0]
+}
+
+///|
+fn cot_snap(msgs : Array[core_bus::TypedChatMessage]) -> core_bus::TypedChatView {
+  let base = "{\"title\":\"T\",\"me\":{},\"people\":[],\"agents\":[],\"messages\":[],\"more\":false,\"outbox\":[],\"link\":{\"state\":\"live\"},\"offline\":false}"
+  guard core_bus::view_read_or("chat", base, fn(e) { panic("cot_snap invalid: " + e) }) is Some(core_bus::TypedView::Chat(snap)) else {
+    panic("cot_snap decode failed")
+  }
+  core_bus::TypedChatView::{ ..snap, messages: core_bus::Rows::of(msgs.copy()) }
+}
+
+///|
+fn cot_msg_with_link(seq : Int64, station : String) -> core_bus::TypedChatMessage {
+  let md_raw = "[[\"p\",[[\"a\",[\"x\"],{\"href\":\"https://example.com/x\",\"to\":{\"station\":\"\{station}\",\"screen\":\"s1\"}}]]]]"
+  let m = cot_base_msg(seq, "agent", "see link", "p-agent")
+  core_bus::TypedChatMessage::{ ..m, md: Some(core_bus::TypedMd::{ raw: md_raw }) }
+}
+
+///|
+fn cot_msg_with_words_link(seq : Int64, station : String) -> core_bus::TypedChatMessage {
+  let w_raw = "[{\"text\":\"go\",\"link\":\"https://example.com/w\",\"to\":{\"station\":\"\{station}\",\"surface\":\"screen\",\"name\":\"scr\"}}]"
+  let m = cot_base_msg(seq, "person", "go", "p-word")
+  core_bus::TypedChatMessage::{ ..m, words: Some(core_bus::TypedMd::{ raw: w_raw }) }
+}
+
+///|
+fn cot_msg_with_login(seq : Int64, st : String, id : String) -> core_bus::TypedChatMessage {
+  let raw = "{\"seq\":\{seq.to_string()},\"thread\":1,\"ts\":\"1.1\",\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"sign in\",\"attachments\":[],\"quotes\":[],\"createdAt\":1,\"mine\":false,\"system\":false,\"by\":{\"name\":\"N\"},\"waiting\":false,\"card\":{\"type\":\"login\",\"station\":\"\{st}\",\"login\":\"\{id}\"}}"
+  let chat = "{\"title\":\"T\",\"me\":{},\"people\":[],\"agents\":[],\"messages\":[\{raw}],\"more\":false,\"outbox\":[],\"link\":{\"state\":\"live\"},\"offline\":false}"
+  guard core_bus::view_read_or("chat", chat, fn(e) { panic("cot_login invalid: " + e) }) is Some(core_bus::TypedView::Chat(snap)) else {
+    panic("cot_login decode failed")
+  }
+  snap.messages.items[0]
+}
+
+///|
+fn cot_run_opening(snap : core_bus::TypedChatView, before : Option[Opening]) -> (Opening, Int) {
+  let rescans = signals::ref_new(0)
+  let o = chat_opening_typed_impl("ws1/st1", "cot", "ws1/st1", codec::Json::Null, snap, before, [], Some(rescans))
+  (o, rescans.v)
+}
+
+///|
+fn cot_clone_msg(m : core_bus::TypedChatMessage) -> core_bus::TypedChatMessage {
+  core_bus::TypedChatMessage::{
+    ..m,
+    by: core_bus::TypedMessageBy::{ ..m.by },
+    md: match m.md { Some(x) => Some(core_bus::TypedMd::{ raw: x.raw }); None => Option::None },
+    words: match m.words { Some(x) => Some(core_bus::TypedMd::{ raw: x.raw }); None => Option::None },
+  }
+}
+
+///|
+test "chat_opening_typed reuses reconstructed wrappers, prepend, and sliding window with exact asks/faces" {
+  let n = 3000
+  let orig : Array[core_bus::TypedChatMessage] = Array::with_capacity(n)
+  for i in 0..<n {
+    let seq = (i + 100).to_int64()
+    if i == 10 {
+      orig.push(cot_msg_with_link(seq, "st-link"))
+    } else if i == 25 {
+      orig.push(cot_msg_with_words_link(seq, "st-word"))
+    } else if i == 50 {
+      orig.push(cot_msg_with_login(seq, "st-login", "lg-1"))
+    } else if i % 2 == 0 {
+      orig.push(cot_base_msg(seq, "person", "hi", "pic-" + i.to_string()))
+    } else {
+      orig.push(cot_base_msg(seq, "agent", "reply", ""))
+    }
+  }
+  let (o0, scans0) = cot_run_opening(cot_snap(orig), Option::None)
+  if scans0 != n {
+    panic("expected initial scan of \{n}, got \{scans0}")
+  }
+
+  // 1) Rebuild every TypedChatMessage wrapper (all physical_equal checks miss).
+  let rebuilt : Array[core_bus::TypedChatMessage] = Array::with_capacity(n)
+  for m in orig {
+    rebuilt.push(cot_clone_msg(m))
+  }
+  let (o1, scans1) = cot_run_opening(cot_snap(rebuilt), Some(o0))
+  if scans1 != 0 {
+    panic("expected 0 rescans on full wrapper rebuild of \{n} messages, got \{scans1}")
+  }
+  if cot_opening_sig(o1) != cot_opening_sig(o0) {
+    panic("rebuilt opening differs from baseline")
+  }
+
+  // 2) Page prepend of 20 older messages with all wrappers rebuilt.
+  let prep : Array[core_bus::TypedChatMessage] = Array::with_capacity(n + 20)
+  for i in 0..<20 {
+    prep.push(cot_base_msg((i + 1).to_int64(), "person", "older", "old-" + i.to_string()))
+  }
+  for m in orig {
+    prep.push(cot_clone_msg(m))
+  }
+  let prep_snap = cot_snap(prep)
+  let (o_prep_fresh, _) = cot_run_opening(prep_snap, Option::None)
+  let (o2, scans2) = cot_run_opening(prep_snap, Some(o1))
+  if scans2 != 20 {
+    panic("expected 20 rescans on 20-message prepend, got \{scans2}")
+  }
+  if cot_opening_sig(o2) != cot_opening_sig(o_prep_fresh) {
+    panic("prepended opening differs from fresh baseline")
+  }
+
+  // 3) Fixed-length sliding window shift (drop 20 oldest, add 20 newest, rebuild all wrappers).
+  let slid : Array[core_bus::TypedChatMessage] = Array::with_capacity(n)
+  for i in 20..<n {
+    slid.push(cot_clone_msg(orig[i]))
+  }
+  for i in 0..<20 {
+    slid.push(cot_base_msg((n + 100 + i).to_int64(), "person", "newer", "new-" + i.to_string()))
+  }
+  let slid_snap = cot_snap(slid)
+  let (o_slid_fresh, _) = cot_run_opening(slid_snap, Option::None)
+  let (o3, scans3) = cot_run_opening(slid_snap, Some(o1))
+  if scans3 != 20 {
+    panic("expected 20 rescans on 20-message sliding window shift, got \{scans3}")
+  }
+  if cot_opening_sig(o3) != cot_opening_sig(o_slid_fresh) {
+    panic("sliding window opening differs from fresh baseline")
+  }
+}
+
+///|
+test "chat_opening_typed recomputes when any post_opening_typed dependency field changes" {
+  let m0 = cot_base_msg(1L, "person", "hello", "pic-a")
+  let m1 = cot_msg_with_link(2L, "st-a")
+  let m2 = cot_msg_with_words_link(3L, "st-w1")
+  let m3 = cot_msg_with_login(4L, "st-l1", "id-1")
+  let (o0, _) = cot_run_opening(cot_snap([m0, m1, m2, m3]), Option::None)
+
+  // by.picture changed on seq 1
+  let (o_pic, s_pic) = cot_run_opening(cot_snap([
+    core_bus::TypedChatMessage::{ ..m0, by: core_bus::TypedMessageBy::{ ..m0.by, picture: Some("pic-b") } },
+    cot_clone_msg(m1),
+    cot_clone_msg(m2),
+    cot_clone_msg(m3),
+  ]), Some(o0))
+  if s_pic != 1 || !(cot_opening_sig(o_pic).contains("pic-b")) {
+    panic("by.picture change not recomputed: scans=\{s_pic}")
+  }
+
+  // author_kind changed on seq 1 (person -> agent removes face)
+  let (o_kind, s_kind) = cot_run_opening(cot_snap([
+    core_bus::TypedChatMessage::{ ..m0, author_kind: "agent" },
+    cot_clone_msg(m1),
+    cot_clone_msg(m2),
+    cot_clone_msg(m3),
+  ]), Some(o0))
+  if s_kind != 1 || o_kind.faces.length() != o0.faces.length() - 1 {
+    panic("author_kind change not recomputed: scans=\{s_kind}")
+  }
+
+  // md changed on seq 2
+  let m1_md2 = cot_msg_with_link(2L, "st-b")
+  let (o_md, s_md) = cot_run_opening(cot_snap([
+    cot_clone_msg(m0),
+    m1_md2,
+    cot_clone_msg(m2),
+    cot_clone_msg(m3),
+  ]), Some(o0))
+  if s_md != 1 || !(cot_opening_sig(o_md).contains("st-b")) || cot_opening_sig(o_md).contains("st-a") {
+    panic("md change not recomputed: scans=\{s_md} sig=\{cot_opening_sig(o_md)}")
+  }
+
+  // text cleared on seq 2 disables md link ask
+  let (o_txt, s_txt) = cot_run_opening(cot_snap([
+    cot_clone_msg(m0),
+    core_bus::TypedChatMessage::{ ..m1, text: "" },
+    cot_clone_msg(m2),
+    cot_clone_msg(m3),
+  ]), Some(o0))
+  if s_txt != 1 || cot_opening_sig(o_txt).contains("st-a") {
+    panic("text change not recomputed: scans=\{s_txt} sig=\{cot_opening_sig(o_txt)}")
+  }
+
+  // words changed on seq 3
+  let m2_w2 = cot_msg_with_words_link(3L, "st-w2")
+  let (o_w, s_w) = cot_run_opening(cot_snap([
+    cot_clone_msg(m0),
+    cot_clone_msg(m1),
+    m2_w2,
+    cot_clone_msg(m3),
+  ]), Some(o0))
+  if s_w != 1 || !(cot_opening_sig(o_w).contains("st-w2")) || cot_opening_sig(o_w).contains("st-w1") {
+    panic("words change not recomputed: scans=\{s_w} sig=\{cot_opening_sig(o_w)}")
+  }
+
+  // mine changed on seq 3 (clears words? No, words runs take precedence, verify rescan triggered)
+  let (_, s_mine) = cot_run_opening(cot_snap([
+    cot_clone_msg(m0),
+    cot_clone_msg(m1),
+    core_bus::TypedChatMessage::{ ..m2, mine: true },
+    cot_clone_msg(m3),
+  ]), Some(o0))
+  if s_mine != 1 {
+    panic("mine change did not trigger rescan: scans=\{s_mine}")
+  }
+
+  // notice added on seq 3 suppresses link ask
+  let notice_raw = "{\"seq\":3,\"thread\":1,\"ts\":\"1.1\",\"authorKind\":\"person\",\"author\":\"a\",\"text\":\"go\",\"attachments\":[],\"quotes\":[],\"createdAt\":1,\"mine\":false,\"system\":false,\"by\":{\"name\":\"N\",\"picture\":\"p-word\"},\"waiting\":false,\"notice\":{\"failed\":false,\"words\":\"n\"}}"
+  let notice_chat = "{\"title\":\"T\",\"me\":{},\"people\":[],\"agents\":[],\"messages\":[\{notice_raw}],\"more\":false,\"outbox\":[],\"link\":{\"state\":\"live\"},\"offline\":false}"
+  guard core_bus::view_read_or("chat", notice_chat, fn(e) { panic("notice invalid: " + e) }) is Some(core_bus::TypedView::Chat(ns)) else {
+    panic("notice decode failed")
+  }
+  let m2_notice = core_bus::TypedChatMessage::{ ..m2, notice: ns.messages.items[0].notice }
+  let (o_notice, s_notice) = cot_run_opening(cot_snap([
+    cot_clone_msg(m0),
+    cot_clone_msg(m1),
+    m2_notice,
+    cot_clone_msg(m3),
+  ]), Some(o0))
+  if s_notice != 1 || cot_opening_sig(o_notice).contains("st-w1") {
+    panic("notice change not recomputed: scans=\{s_notice} sig=\{cot_opening_sig(o_notice)}")
+  }
+
+  // login card changed on seq 4 (station and login id)
+  let m3_l2 = cot_msg_with_login(4L, "st-l2", "id-2")
+  let (o_l, s_l) = cot_run_opening(cot_snap([
+    cot_clone_msg(m0),
+    cot_clone_msg(m1),
+    cot_clone_msg(m2),
+    m3_l2,
+  ]), Some(o0))
+  if s_l != 1 || !(cot_opening_sig(o_l).contains("ws1/st-l2:id-2")) || cot_opening_sig(o_l).contains("ws1/st-l1:id-1") {
+    panic("login card change not recomputed: scans=\{s_l} sig=\{cot_opening_sig(o_l)}")
+  }
+}
