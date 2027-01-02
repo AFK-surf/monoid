@@ -425,6 +425,35 @@ test "subscribe:chat chatId: chat_ident isolation, dual-sub hide safety, no-thre
     _ => panic("P1-2 >64 1-hop must resolve ws/d-zz/late-x")
   }
 
+  // P1-2: two-hop A -> B -> Z where B has 65 unrelated sessions moving to D00..D64 must still resolve Z.X.
+  let st_a2 = "ws/a2"
+  let st_b2 = "ws/b2"
+  let st_z2 = "ws/z2"
+  let _ = store::put_moved_i64(db, st_a2, "hop2-s", Some(store::MovedToI64::{ station: st_b2, thread: Some(1L), there: Some(2L), at: None, came: false }))
+  for i in 0..<65 {
+    let pad = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+    let _ = store::put_moved_i64(db, st_b2, "b-unrel-" + pad, Some(store::MovedToI64::{ station: "ws/b-d" + pad, thread: Some(1L), there: Some(6000L + i.to_int64()), at: None, came: false }))
+  }
+  let _ = store::put_moved_i64(db, st_b2, "hop2-s", Some(store::MovedToI64::{ station: st_z2, thread: Some(2L), there: Some(3135L), at: None, came: false }))
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 3135, 1, 2, 0, 1, 1005, 1005, 'ember', 'hop2-s', '{\"id\":3135,\"surface\":\"ember\",\"last\":2,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')", params=[base_codec::json_str(st_z2)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'hop2-x', 9, 'hop2-s', 3135, 1, 1, 'done', '{\"id\":\"hop2-x\",\"session\":\"hop2-s\",\"mine\":true}')", params=[base_codec::json_str(st_z2)])
+  let _ = db.flush_soon()
+  let t_hop2 = mk_t([("station", base_codec::json_str(st_a2)), ("chatId", base_codec::json_str("hop2-x"))])
+  match core.answer_chat_topic(21L, t_hop2, host) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(cv))) => {
+      let tid = match cv.thread { Some(th) => th.id; None => -1L }
+      rop_must(tid == 3135L && cv.thread_station == Some(st_z2) && cv.chat_id == Some("hop2-x"), "P1-2 two-hop with 65 unrelated intermediate moves must resolve st_z2/3135")
+    }
+    Some(protocol::CoreEvent::Err(_, e)) => panic("P1-2 two-hop failed: " + e.code + ": " + e.message)
+    _ => panic("P1-2 two-hop must resolve st_z2/hop2-x")
+  }
+
+  // P2: local live ID-only chat is NOT treated as moved on unrelated station link check.
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'local-id', 10, 'local-s', 42, 1, 1, 'done', '{\"id\":\"local-id\",\"session\":\"local-s\",\"mine\":true}')", params=[base_codec::json_str(st_a2)])
+  let _ = db.flush_soon()
+  let t_local_id = mk_t([("station", base_codec::json_str(st_a2)), ("chatId", base_codec::json_str("local-id"))])
+  rop_must(!core.chat_topic_at(t_local_id, st_z2), "P2 local live ID-only chat must NOT match unrelated station")
+
   core.stop()
   sq.dispose()
 }

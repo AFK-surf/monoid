@@ -243,7 +243,15 @@ fn ClientCore::chat_topic_matches(self : ClientCore, topic : protocol::Topic, ma
     }
   }
   match topic.param_nonempty_str("chatId") {
-    Some(cid) => self.explicit_chat_id_moved_to(source, cid, None, matches)
+    Some(cid) => {
+      // If `source` still has a live row for `cid`, this ID-only chat has not moved; skip `moved`.
+      if self.can_read_station(source) {
+        if let sql::SqlResult::Ok(Some((row_th, _))) = chat_row_by_id_active_first(self.db, source, cid) {
+          if row_th > 0L { return false }
+        }
+      }
+      self.explicit_chat_id_moved_to(source, cid, None, matches)
+    }
     None => false
   }
 }

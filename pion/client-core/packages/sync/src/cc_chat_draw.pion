@@ -1220,7 +1220,10 @@ fn ClientCore::resolve_older_raw_target(
     ExplicitChatIdCheck::Verified(rth) => (Some(rth), true, st, chat_id_opt)
     ExplicitChatIdCheck::Moved(dst, dth, ncid) => (dth, ncid.is_some(), dst, ncid)
     ExplicitChatIdCheck::Mismatch(msg) => return OlderRawTargetStep::Return(Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "chat_selector_mismatch", message: msg })))
-    ExplicitChatIdCheck::Missing if th_i64_opt.is_none() => return OlderRawTargetStep::Return(self.chat_wait_event(id, if !self.can_read_station(st) { "station_unreadable" } else { "chat_id_missing" }))
+    ExplicitChatIdCheck::Missing if th_i64_opt.is_none() => {
+      self.drop_chat_sub_snapshot(id)
+      return OlderRawTargetStep::Return(self.chat_wait_event(id, if !self.can_read_station(st) { "station_unreadable" } else { "chat_id_missing" }))
+    }
     _ => (th_i64_opt, false, st, chat_id_opt)
   }
   th_i64_opt = next_th64; st = next_st; chat_id_opt = next_cid

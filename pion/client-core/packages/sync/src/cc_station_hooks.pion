@@ -1005,7 +1005,10 @@ pub fn ClientCore::chat_sub_matches_changed_scope(
       if sc.has_unfound_ids {
         match store::get_chat_id_by_thread(self.db, res_st, res_th) {
           sql::SqlResult::Ok(Some(id)) => return sc.batch_sessions.get(id).is_some()
-          _ => ()
+          _ => if let Some(cid) = t.param_nonempty_str("chatId") {
+            let in_row_ids = match sc.row_ids { Some(m) => m.get(cid).is_some(); None => false }
+            if in_row_ids || sc.batch_sessions.get(cid).is_some() { return true }
+          }
         }
       }
       false

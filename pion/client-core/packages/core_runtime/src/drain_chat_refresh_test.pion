@@ -442,3 +442,56 @@ test "runtime: waiting moved explicit chatId sub wakes on RowsCommitted(dest, [c
   sess.core.stop()
   sq.dispose()
 }
+
+test "runtime: opened chatId sub moved to dest with missing row drops old target and wakes on RowsCommitted(dest, [chatId])" {
+  let h = Harness::new()
+  let sq = sqlite_shell::SqliteShell::new(h.rt)
+  let name = "w44b-r4-remv"
+  sq.seed_empty_account(name)
+  let db = match store::open_account_db(sq.sh, name) {
+    sql::SqlResult::Ok(o) => o.db
+    sql::SqlResult::Err(e) => panic("open_account_db: " + e.message)
+  }
+  let sess = signed_in_db(h, db, false)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  let st_a = IT_WS1 + "/" + IT_ST1
+  let st_d = IT_WS1 + "/" + IT_ST2
+  sess.station_online.set(st_a, true)
+  sess.station_online.set(st_d, true)
+  let _ = drain_and_emit(sess)
+
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 10, 1, 1, 0, 1, 1000, 1000, 'ember', 'mv-s', '{\"id\":10,\"surface\":\"ember\",\"last\":1,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')", params=[base_codec::json_str(st_a)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'mv-x', 1, 'mv-s', 10, 1, 1, 'done', '{\"id\":\"mv-x\",\"session\":\"mv-s\",\"title\":\"Origin X\",\"mine\":true}')", params=[base_codec::json_str(st_a)])
+  let _ = db.flush_soon()
+
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":95,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st_a + "\",\"session\":\"mv-s\",\"chatId\":\"mv-x\"}}")
+  let _ = drain_and_emit(sess)
+  dc_must(emitted("\"id\":95,\"value\"") == 1 && emitted("Origin X") >= 1, "95 initially emits Origin X: " + emitted_text())
+  dc_must(sess.core.chat_sub_resolved_target(95L) == Some((st_a, Some(10))), "95 initially bound to st_a/10")
+
+  // Move away from st_a while destination row mv-x has NOT arrived yet.
+  let _ = db.run("DELETE FROM chat WHERE station = ? AND id = 'mv-x'", params=[base_codec::json_str(st_a)])
+  let _ = store::put_moved_i64(db, st_a, "mv-s", Some(store::MovedToI64::{ station: st_d, thread: Some(10L), there: Some(3130L), at: None, came: false }))
+  let _ = db.flush_soon()
+  unsafe { pion_rt_test_emitted_clear() }
+  sess.core.outbox.tell(sync::CoreEvent::RowsCommitted(st_a, ["mv-x"], sync::RowCommit::{ changed: None, moved: true }))
+  let _ = drain_and_emit(sess)
+  dc_must(sess.core.chat_sub_resolved_target(95L).is_none(), "95 stale target st_a/10 must be cleared back to waiting")
+  dc_must(emitted("\"id\":95,\"value\"") == 0 && emitted("\"id\":95,\"error\"") == 0, "95 waits while dest row absent: " + emitted_text())
+
+  // Now destination row arrives via RowsCommitted(st_d, ["mv-x"]) ONLY (no moved broadcast).
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 3130, 1, 1, 0, 1, 1001, 1001, 'ember', 'mv-s', '{\"id\":3130,\"surface\":\"ember\",\"last\":1,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')", params=[base_codec::json_str(st_d)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'mv-x', 1, 'mv-s', 3130, 1, 1, 'done', '{\"id\":\"mv-x\",\"session\":\"mv-s\",\"title\":\"Dest X\",\"mine\":true}')", params=[base_codec::json_str(st_d)])
+  let _ = db.flush_soon()
+  unsafe { pion_rt_test_emitted_clear() }
+  sess.core.outbox.tell(sync::CoreEvent::RowsCommitted(st_d, ["mv-x"], sync::RowCommit::{ changed: None, moved: false }))
+  let _ = drain_and_emit(sess)
+  dc_must(sess.core.chat_sub_resolved_target(95L) == Some((st_d, Some(3130))), "95 rebound to st_d/3130")
+  dc_must(emitted("\"id\":95") == 1 && emitted("Dest X") >= 1 && emitted("3130") >= 1 && emitted("threadMoved") >= 1, "95 woken with View/delta(Dest X) on st_d/3130: " + emitted_text())
+
+  sess.core.stop()
+  sq.dispose()
+}

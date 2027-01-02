@@ -388,52 +388,47 @@ fn chat_id_json_session(raw : String) -> Option[String] {
   }
 }
 
-/// Walk `moved` outgoing destinations from `st` in deterministic order.
-/// Checks every direct 1-hop destination without truncation; caps multi-hop expansion at 64 stations.
-/// Only queries `chat(dst, cid)` when `matches(dst)` is true and `dst` is readable.
+/// Find an explicit `chatId` among chats moved out of `st` using `st`'s own `moved` PK-prefix rows.
+/// `store::resolve_chat_now_i64` follows multi-hop chains with cycle protection, so unrelated hops
+/// on intermediate stations never truncate or hide a chat moved out of `st`.
+/// Caches each matching destination station's `chat(dst, cid)` lookup so each station is queried at most once.
 fn ClientCore::find_moved_explicit_chat_id(
   self : ClientCore,
   st : String,
   cid : String,
   matches : (String) -> Bool,
 ) -> Option[(String, Int64)] {
-  let queue : Array[String] = [st]
-  let seen : Array[String] = [st]
-  let mut multi_visited = 0
-  let mut qi = 0
-  while qi < queue.length() {
-    let cur = queue[qi]
-    qi += 1
-    let is_root = cur == st
-    let dests = match store::rows_typed(
-      self.db,
-      "SELECT DISTINCT there_station FROM moved WHERE station = ?1 ORDER BY there_station",
-      [sql::SqlParam::Text(cur)],
-      fn(r : sql::SqlRow) -> String { r.col_text(0) },
-    ) {
-      sql::SqlResult::Ok(ds) => ds
-      sql::SqlResult::Err(_) => []
+  let moved_sessions = match store::rows_typed(
+    self.db,
+    "SELECT session FROM moved WHERE station = ?1 ORDER BY session",
+    [sql::SqlParam::Text(st)],
+    fn(r : sql::SqlRow) -> String { r.col_text(0) },
+  ) {
+    sql::SqlResult::Ok(ss) => ss
+    sql::SqlResult::Err(_) => return None
+  }
+  let checked_dst : Map[String, Option[(Int64, Option[String])]] = Map::new()
+  for s in moved_sessions {
+    if s.length() == 0 { continue }
+    let loc = match store::resolve_chat_now_i64(self.db, st, s) {
+      sql::SqlResult::Ok(Some(l)) => l
+      _ => continue
     }
-    for dst in dests {
-      if dst.length() == 0 || seen.contains(dst) { continue }
-      if !is_root && multi_visited >= 64 { break }
-      seen.push(dst)
-      if !is_root { multi_visited += 1 }
-      queue.push(dst)
-      if dst == st || !matches(dst) || !self.can_read_station(dst) { continue }
-      match chat_row_by_id_active_first(self.db, dst, cid) {
-        sql::SqlResult::Ok(Some((dst_th, dst_raw))) if dst_th > 0L => {
-          if let Some(ds) = chat_id_json_session(dst_raw) {
-            if ds.length() > 0 {
-              if let sql::SqlResult::Ok(Some(loc)) = store::resolve_chat_now_i64(self.db, st, ds) {
-                if loc.station == dst && (loc.thread.is_none() || loc.thread == Some(dst_th)) {
-                  return Some((dst, dst_th))
-                }
-              }
-            }
-          }
+    if loc.station == st || !matches(loc.station) || !self.can_read_station(loc.station) { continue }
+    let dst_row = match checked_dst.get(loc.station) {
+      Some(cached) => cached
+      None => {
+        let fetched = match chat_row_by_id_active_first(self.db, loc.station, cid) {
+          sql::SqlResult::Ok(Some((dst_th, dst_raw))) if dst_th > 0L => Some((dst_th, chat_id_json_session(dst_raw)))
+          _ => None
         }
-        _ => ()
+        checked_dst.set(loc.station, fetched)
+        fetched
+      }
+    }
+    if let Some((dst_th, dst_sess)) = dst_row {
+      if dst_sess == Some(s) && (loc.thread.is_none() || loc.thread == Some(dst_th)) {
+        return Some((loc.station, dst_th))
       }
     }
   }
