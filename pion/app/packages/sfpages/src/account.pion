@@ -1463,10 +1463,7 @@ fn devices_sample() -> Array[core_bus::TypedLoginSessionItem] {
       expires_at: None,
       refresh_expires_at: None,
       current: Some(d.1),
-      time: Some(core_bus::BusJson::Obj([
-        ("created_at", core_bus::BusJson::Obj([("ago", core_bus::BusJson::Str(sf::sample_words(4)))])),
-        ("expires_at", core_bus::BusJson::Obj([("until", core_bus::BusJson::Str(sf::sample_words(4)))])),
-      ])),
+      time: None,
       null_keys: core_bus::Rows::of([]),
       extra: core_bus::Rows::of([]),
     }

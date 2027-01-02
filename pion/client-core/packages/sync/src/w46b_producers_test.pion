@@ -2,7 +2,9 @@
 
 import "base_codec"
 import "core_bus"
+import "effect"
 import "present"
+import "protocol"
 
 fn w46b_sync_parse(s : String) -> base_codec::Json {
   match base_codec::json_parse(s) {
@@ -67,4 +69,56 @@ test "w46b station_search_typed_view: roundtrip, null/omit/empty, reordered null
 
   w46b_sync_must(station_search_typed_view(w46b_sync_parse("[]")).is_none(), "non-object rejected")
   w46b_sync_must(station_search_typed_view(w46b_sync_parse("{\"groups\":123}")).is_none(), "non-array groups rejected")
+}
+
+test "w46b evaluators: valid emits View, invalid falls back to legacy Value(null) / Value(raw)" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let station = OPS_WS + "/st1"
+  let screen_topic = protocol::Topic::{ name: "machineLoginScreen", params: [("station", base_codec::json_str(station)), ("id", base_codec::json_str("l1"))] }
+  core.station_memory_told(station, "login-screen", w46b_sync_parse("{\"id\":\"l1\",\"full\":true,\"rows\":{\"0\":\"Password:\"},\"cursor\":{\"x\":9,\"y\":0},\"echo\":false}"))
+  match core.evaluate_machine_logins_topic(1L, screen_topic) {
+    Some(protocol::CoreEvent::View(1L, core_bus::TypedView::MachineLoginScreen(v))) =>
+    w46b_sync_must(v.cursor_x == 9L && v.rows.items == ["Password:"], "valid screen View")
+    _ => panic("expected View(MachineLoginScreen) for valid screen")
+  }
+  core.station_memory_told(station, "login-screen", w46b_sync_parse("{\"id\":\"l1\",\"full\":true,\"rows\":{\"0\":\"x\"},\"cursor\":{\"x\":-1,\"y\":0},\"echo\":true}"))
+  match core.evaluate_machine_logins_topic(2L, screen_topic) {
+    Some(protocol::CoreEvent::Value(2L, base_codec::Json::Null, None)) => ()
+    _ => panic("expected legacy Value(null) fallback for invalid machineLoginScreen")
+  }
+
+  let search_topic = protocol::Topic::{ name: "stationSearch", params: [("station", base_codec::json_str(station)), ("q", base_codec::json_str("hi"))] }
+  let sk = protocol::topic_key(search_topic)
+  let ok_raw = w46b_sync_parse("{\"groups\":[{\"kind\":\"chat\",\"hits\":[]}]}")
+  let bad_raw = w46b_sync_parse("{\"groups\":123}")
+  let sh = SearchHeld::{
+    station,
+    topic: search_topic,
+    found: Some(ok_raw),
+    refused: None,
+    asking: 0L,
+    gen: core.station_gen(station),
+    asked_change_seq: 0L,
+    found_change_seq: 0L,
+    stale: false,
+    refresh_after: false,
+    pending_while_hidden: false,
+    flight: None,
+    trace_metas: [],
+    trace_serial: 0L,
+    trace_allowed: false,
+  }
+  core.station_searches.held.set(sk, sh)
+  match core.evaluate_station_search_topic(3L, search_topic) {
+    Some(protocol::CoreEvent::View(3L, core_bus::TypedView::StationSearch(_))) => ()
+    _ => panic("expected View(StationSearch) for valid stationSearch")
+  }
+  sh.found = Some(bad_raw)
+  match core.evaluate_station_search_topic(4L, search_topic) {
+    Some(protocol::CoreEvent::Value(4L, v, None)) =>
+    w46b_sync_must(base_codec::json_stringify(v) == "{\"groups\":123}", "bad search fallback raw: " + base_codec::json_stringify(v))
+    _ => panic("expected legacy Value(raw) fallback for invalid stationSearch")
+  }
 }

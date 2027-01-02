@@ -434,7 +434,7 @@ fn ClientCore::evaluate_machine_logins_topic(self : ClientCore, id : Int64, topi
     match self.machine_login_screen(st, topic_text(topic, "id")) {
       Some(screen) => return Some(match present::machine_login_screen_typed(screen) {
         Some(v) => protocol::CoreEvent::View(id, core_bus::TypedView::MachineLoginScreen(v))
-        None => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_shape", message: "invalid machineLoginScreen shape" })
+        None => protocol::CoreEvent::Value(id, base_codec::json_null(), None)
       })
       None => ()
     }

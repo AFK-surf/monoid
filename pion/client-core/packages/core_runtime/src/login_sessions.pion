@@ -457,7 +457,7 @@ fn login_sessions_topic(sess : RuntimeSession, id : Int64, topic : protocol::Top
       let decorated = sess.core.present_times_for_host(v, runtime_topic_host(sess))
       match login_sessions_typed_view(decorated) {
         Some(tv) => protocol::CoreEvent::View(id, core_bus::TypedView::LoginSessions(tv))
-        None => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_shape", message: "invalid loginSessions shape" })
+        None => protocol::CoreEvent::Value(id, decorated, None)
       }
     }
     None =>

@@ -613,7 +613,7 @@ fn ClientCore::evaluate_station_search_topic(self : ClientCore, id : Int64, topi
       (_, Some((_, e))) => Some(protocol::CoreEvent::Err(id, e))
       (Some(v), None) => Some(match station_search_typed_view(v) {
         Some(tv) => protocol::CoreEvent::View(id, core_bus::TypedView::StationSearch(tv))
-        None => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_shape", message: "invalid stationSearch shape" })
+        None => protocol::CoreEvent::Value(id, v, None)
       })
       (None, None) => Some(protocol::CoreEvent::Waiting(id))
     }

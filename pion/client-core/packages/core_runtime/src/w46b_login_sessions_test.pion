@@ -2,6 +2,7 @@
 
 import "base_codec"
 import "core_bus"
+import "protocol"
 
 fn w46b_rt_parse(s : String) -> base_codec::Json {
   match base_codec::json_parse(s) {
@@ -44,4 +45,103 @@ test "w46b login_sessions_typed_view: roundtrip, null/omit, reordered nulls, dup
       panic("login_sessions_typed_view accepted invalid: " + bad)
     }
   }
+}
+
+test "w46b runtime: loginSessions emits Typed on native bus (subscribe + refresh), Value/Delta when off, and falls back on invalid shape" {
+  let wall_ms = 1798000000000L
+  let now_sec = wall_ms / 1000L
+  let created_sec = now_sec - 3L * 86400L
+  let expires_sec = now_sec + 27L * 86400L
+  let body1 = "{\"sessions\":[{\"id\":\"s1\",\"name\":\"Pixel 9\",\"created_at\":" + created_sec.to_string() + ",\"expires_at\":" + expires_sec.to_string() + ",\"current\":true}]}"
+  let body2 = "{\"sessions\":[{\"id\":\"s1\",\"name\":\"Pixel 9 Pro\",\"created_at\":" + created_sec.to_string() + ",\"expires_at\":" + expires_sec.to_string() + ",\"current\":true}]}"
+  unsafe { pion_rt_test_set_now_ms(wall_ms) }
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  sess.core.set_row_language("zh", reword=false)
+  let _ = core_bus::enable(typed=true)
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":251,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-a\"}}")
+  rgn_settle(h, sess)
+  let _ = rls_reply(h, rls_sessions_url(), 200, body1)
+  rgn_settle(h, sess)
+  let frames1 = rtc_frames()
+  let mut typed1 = 0
+  let mut name1 = ""
+  for f in frames1 {
+    if core_bus::frame_id(f) != 251L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(251L, core_bus::TypedView::LoginSessions(v)) => {
+        typed1 += 1
+        if v.items.length() == 1 {
+          name1 = v.items.items[0].name.unwrap_or("")
+        }
+      }
+      core_bus::CoreFrameKind::Waiting(251L) => ()
+      _ => panic("expected Typed LoginSessions on native bus subscribe, got unexpected frame")
+    }
+  }
+  w46b_rt_must(typed1 == 1 && name1 == "Pixel 9", "subscribe typed1=" + typed1.to_string() + " name1=" + name1)
+
+  // Refresh after rename must also emit CoreFrameKind::Typed(LoginSessions).
+  unsafe { pion_rt_test_emitted_clear() }
+  let _ = login_sessions_keep(sess, "u-a", "login_sessions", "[{\"id\":\"s1\",\"name\":\"Pixel 9 Pro\",\"created_at\":" + created_sec.to_string() + ",\"expires_at\":" + expires_sec.to_string() + ",\"current\":true}]", Some(wall_ms))
+  emit_topic_refresh(sess, "loginSessions")
+  rgn_settle(h, sess)
+  let frames2 = rtc_frames()
+  let mut typed2 = 0
+  let mut name2 = ""
+  for f in frames2 {
+    if core_bus::frame_id(f) != 251L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(251L, core_bus::TypedView::LoginSessions(v)) => {
+        typed2 += 1
+        if v.items.length() == 1 {
+          name2 = v.items.items[0].name.unwrap_or("")
+        }
+      }
+      _ => panic("expected Typed LoginSessions on native bus refresh, got unexpected frame")
+    }
+  }
+  w46b_rt_must(typed2 == 1 && name2 == "Pixel 9 Pro", "refresh typed2=" + typed2.to_string() + " name2=" + name2)
+
+  // Invalid cached doc falls back to CoreEvent::Value(decorated), never Err(invalid_shape).
+  let _ = login_sessions_keep(sess, "u-a", "login_sessions", "[{\"id\":\"bad\",\"created_at\":1.5}]", Some(wall_ms))
+  let ev_bad = login_sessions_topic(sess, 252L, protocol::Topic::{ name: "loginSessions", params: [("account", base_codec::json_str("u-a"))] })
+  w46b_rt_must(ev_bad is protocol::CoreEvent::Value(252L, _, None), "invalid loginSessions must fall back to Value")
+
+  // Restore valid doc, disable typed bus, and verify keyed subscribe + refresh emit Value / Delta.
+  let _ = core_bus::enable(typed=false)
+  let _ = login_sessions_keep(sess, "u-a", "login_sessions", "[{\"id\":\"s1\",\"name\":\"Pixel 9\",\"created_at\":" + created_sec.to_string() + ",\"expires_at\":" + expires_sec.to_string() + ",\"current\":true}]", Some(wall_ms))
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":253,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-a\"},\"keyed\":true}")
+  rgn_settle(h, sess)
+  let off_frames1 = rtc_frames()
+  let mut saw_val = false
+  for f in off_frames1 {
+    if core_bus::frame_id(f) != 253L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Value(253L, _) => saw_val = true
+      core_bus::CoreFrameKind::Typed(_, _) => panic("must not emit Typed when typed bus is disabled")
+      _ => ()
+    }
+  }
+  w46b_rt_must(saw_val, "off-bus subscribe must emit Value")
+  unsafe { pion_rt_test_emitted_clear() }
+  let _ = login_sessions_keep(sess, "u-a", "login_sessions", "[{\"id\":\"s1\",\"name\":\"Pixel 9 Pro\",\"created_at\":" + created_sec.to_string() + ",\"expires_at\":" + expires_sec.to_string() + ",\"current\":true}]", Some(wall_ms))
+  emit_topic_refresh(sess, "loginSessions")
+  rgn_settle(h, sess)
+  let off_frames2 = rtc_frames()
+  let mut saw_delta = false
+  for f in off_frames2 {
+    if core_bus::frame_id(f) != 253L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Delta(253L, _, _, _) => saw_delta = true
+      core_bus::CoreFrameKind::Typed(_, _) => panic("must not emit Typed on refresh when typed bus is disabled")
+      _ => ()
+    }
+  }
+  w46b_rt_must(saw_delta, "off-bus refresh must emit Delta")
+  let _ = core_bus::enable(typed=false)
+  let _ = body2
+  unsafe { pion_rt_test_set_now_ms(1796000000000L) }
 }
