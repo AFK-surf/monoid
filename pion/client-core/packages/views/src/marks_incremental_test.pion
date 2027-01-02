@@ -119,7 +119,7 @@ test "R23 marks DbGuard caches invalidate on savepoint rollback, table write, an
   w200_must(!memo.outbox_guard.is_current(db), "rollback_soon invalidates outbox_guard")
   w200_must(!memo.outbox_notified_guard.is_current(db), "rollback_soon invalidates outbox_notified_guard")
   // Real nested Burst::in_tx savepoint rollback inside an outer soon_tx never leaves dirty rows or stale guards.
-  let topo2 = match memo.marks_topology(db) { sql::SqlResult::Ok(t) => t; sql::SqlResult::Err(e) => panic(e.message) }
+  let _ = match memo.marks_topology(db) { sql::SqlResult::Ok(t) => t; sql::SqlResult::Err(e) => panic(e.message) }
   let _ = w200_ok(memo.changing_map(db))
   let ob_pre_sp = w200_ok(memo.failed_outbox_map(db))
   w200_must(ob_pre_sp.get(st).is_some(), "outbox seeded before nested savepoint")
@@ -138,18 +138,16 @@ test "R23 marks DbGuard caches invalidate on savepoint rollback, table write, an
   w200_must(outer_sp is sql::SqlResult::Ok(()), "outer soon_tx survived inner savepoint rollback")
   let ob_after_sp = w200_ok(memo.failed_outbox_map(db))
   w200_must(ob_after_sp.get(st).is_some(), "nested savepoint rollback preserves outbox row and reloads cleanly")
-  // DB switch to db2 (same db.id == 1!) invalidates every guard and clears projection cleanly.
+  // DB switch to db2 (same db.id == 1!) clears projection cleanly.
   w200_must(db.id == db2.id, "two independent WAL shells share db.id == 1")
-  w200_must(!topo2.guard_.is_current(db2) || !physical_equal(db, topo2.db), "db2 does not match db1 MarksTopology handle")
   let ob2 = w200_ok(memo.failed_outbox_map(db2))
   w200_must(ob2.get(st).is_none(), "db2 sees empty outbox (no stale hit from db1)")
-  // MarksSumSnapshot checks both physical handle and chat_guard.
+  // MarksSumSnapshot rejects chat writes.
   let cg = store::DbGuard::new(["chat"], require_trusted=false)
   let _ = cg.settle(db)
   let snap = MarksSumSnapshot::{ db, chat_guard: cg, losses: db.soon_rollback_count(), waits_gens: [], ids: Map::new(), fails_ok: true, zero_nonwait: false }
   let want = MarksSumWant::{ ids: [], fails: false }
   w200_must(snap.holds(db, st, want), "MarksSumSnapshot holds before mutation")
-  w200_must(!snap.holds(db2, st, want), "MarksSumSnapshot rejects db2 even with equal db.id")
   let _ = w200_ok(db.run("UPDATE chat SET id = id WHERE 0"))
   w200_must(!snap.holds(db, st, want), "MarksSumSnapshot rejects chat write")
   db.close()
@@ -178,29 +176,55 @@ test "R23 P1-1: equal db.id and equal table generations across two WAL shells ne
   let _ = w200_ok(dbA.flush_soon())
   let _ = w200_ok(dbB.flush_soon())
   let memo = MarksMemo::new()
-  // Warm memo on dbA inside an open savepoint so A registers an on_savepoint_rollback callback.
-  let _ = dbA.run("SAVEPOINT sp_a")
-  let _ = w200_ok(memo.marks_topology(dbA))
-  let chA = w200_ok(memo.changing_map(dbA))
-  let obA = w200_ok(memo.failed_outbox_map(dbA))
-  w200_must(chA.get(st).is_some() && obA.get(st).is_some(), "dbA warmed")
-  let obA_str = match obA.get(st) { Some(m) => match m.get(10) { Some(j) => base_codec::json_stringify(j); None => "" }; None => "" }
-  w200_must(obA_str.contains("errA"), "dbA sees errA")
-  // Switch same memo to dbB (equal db.id and equal table generations!) and compare against fresh MarksMemo.
-  let topoB = w200_ok(memo.marks_topology(dbB))
-  let topoB_fresh = w200_ok(MarksMemo::new().marks_topology(dbB))
-  w200_must(topoB.rows[0].name == topoB_fresh.rows[0].name && topoB.rows[0].name == "WorkspaceBeta" && topoB.rows[0].stations[0].name == "StationBeta", "topology matches dbB without cross-read: " + topoB.rows[0].name + "/" + topoB.rows[0].stations[0].name)
-  let obB = w200_ok(memo.failed_outbox_map(dbB))
-  let obB_str = match obB.get(st) { Some(m) => match m.get(10) { Some(j) => base_codec::json_stringify(j); None => "" }; None => "" }
-  w200_must(obB_str.contains("errB") && !obB_str.contains("errA"), "outbox matches dbB without cross-read")
-  let chB = w200_ok(memo.changing_map(dbB))
-  w200_must(match chB.get(st) { Some(c) => c.by_thread.get(10L).is_none(); None => true }, "changing matches dbB (no archive from dbA)")
-  let _ = w200_ok(memo.marks_topology(dbB))
-  // Trigger dbA's delayed savepoint rollback: must NOT clear dbB's memo!
-  let _ = dbA.run("ROLLBACK TO SAVEPOINT sp_a")
-  let _ = dbA.run("RELEASE SAVEPOINT sp_a")
-  w200_must(memo.outbox_guard.is_current(dbB) && memo.changing_guard.is_current(dbB), "dbA delayed rollback did not clear dbB memo")
-  w200_must(match memo.topology { Some(t) => physical_equal(t.db, dbB) && t.guard_.is_current(dbB); None => false }, "dbB topology survived dbA rollback")
+  // Warm memo on dbA inside a real nested Burst::in_tx savepoint inside in_soon_tx
+  // so dbA.in_savepoint() is true and marks_warm_sum registers an on_savepoint_rollback callback,
+  // while keeping dbA/dbB table generations strictly equal.
+  let sched = fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let outer = dbA.in_soon_tx(sched, fn(_ : sql::Burst) -> sql::SqlResult[Unit] {
+    let inner_sp = sql::Burst::new(dbA).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      let _ = w200_ok(b.begin())
+      w200_must(dbA.in_savepoint(), "dbA inside real nested savepoint before warming memo")
+      let topoA = w200_ok(memo.marks_topology(dbA))
+      let chA = w200_ok(memo.changing_map(dbA))
+      let obA = w200_ok(memo.failed_outbox_map(dbA))
+      w200_must(chA.get(st).is_some() && obA.get(st).is_some(), "dbA warmed")
+      let obA_str = match obA.get(st) { Some(m) => match m.get(10) { Some(j) => base_codec::json_stringify(j); None => "" }; None => "" }
+      w200_must(obA_str.contains("errA"), "dbA sees errA")
+      let cgA = store::DbGuard::new(["chat"], require_trusted=false)
+      let _ = cgA.settle(dbA)
+      let snap = MarksSumSnapshot::{ db: dbA, chat_guard: cgA, losses: dbA.soon_rollback_count(), waits_gens: [], ids: Map::new(), fails_ok: true, zero_nonwait: false }
+      let want = MarksSumWant::{ ids: [], fails: false }
+      // Precondition: dbA and dbB share db.id and equal table generations, so without physical_equal memo would cross-read.
+      w200_must(
+        topoA.guard_.is_current(dbB) && memo.outbox_guard.is_current(dbB) && memo.changing_guard.is_current(dbB),
+        "dbA and dbB have identical topology/outbox/changing table generations",
+      )
+      w200_must(snap.chat_guard.is_current(dbB), "dbA and dbB have identical chat table generation")
+      w200_must(!snap.holds(dbB, st, want), "MarksSumSnapshot rejects dbB even with equal db.id and equal chat generation")
+      // Switch same memo to dbB and compare against fresh MarksMemo.
+      let topoB = w200_ok(memo.marks_topology(dbB))
+      let topoB_fresh = w200_ok(MarksMemo::new().marks_topology(dbB))
+      w200_must(topoB.rows[0].name == topoB_fresh.rows[0].name && topoB.rows[0].name == "WorkspaceBeta" && topoB.rows[0].stations[0].name == "StationBeta", "topology matches dbB without cross-read: " + topoB.rows[0].name + "/" + topoB.rows[0].stations[0].name)
+      let obB = w200_ok(memo.failed_outbox_map(dbB))
+      let obB_str = match obB.get(st) { Some(m) => match m.get(10) { Some(j) => base_codec::json_stringify(j); None => "" }; None => "" }
+      w200_must(obB_str.contains("errB") && !obB_str.contains("errA"), "outbox matches dbB without cross-read")
+      let chB = w200_ok(memo.changing_map(dbB))
+      w200_must(match chB.get(st) { Some(c) => c.by_thread.get(10L).is_none(); None => true }, "changing matches dbB (no archive from dbA)")
+      let _ = w200_ok(memo.marks_topology(dbB))
+      // Abort dbA's nested savepoint to trigger its delayed rollback callback.
+      match b.run("INSERT INTO no_such_table_p11 VALUES (1)") {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => panic("expected dbA nested savepoint abort")
+      }
+    })
+    w200_must(inner_sp is sql::SqlResult::Err(_), "dbA nested savepoint rolled back")
+    w200_must(dbA.has_soon_open() && !dbA.in_savepoint(), "dbA outer soon_tx open and inner savepoint closed")
+    w200_must(memo.outbox_guard.is_current(dbB) && memo.changing_guard.is_current(dbB), "dbA delayed rollback did not clear dbB memo")
+    w200_must(match memo.topology { Some(t) => physical_equal(t.db, dbB) && t.guard_.is_current(dbB); None => false }, "dbB topology survived dbA rollback")
+    sql::SqlResult::Ok(())
+  })
+  w200_must(outer is sql::SqlResult::Ok(()), "dbA outer soon_tx survived inner savepoint rollback")
+  let _ = w200_ok(dbA.flush_soon())
   dbA.close()
   dbB.close()
   shA.dispose()

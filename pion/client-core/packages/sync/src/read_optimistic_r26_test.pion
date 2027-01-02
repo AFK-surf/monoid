@@ -595,6 +595,7 @@ test "optimistic 5-op E2E gate: chat.rename, project.rename, project.merge rollb
   chats_val = cv1
   let r_opt = match r26_5op_find_in_chats_val(chats_val, "7") { Some(r) => r; None => panic("[1] missing row 7 in live sub") }
   rop_must(u1 >= 1 && r26_5op_title_of(r_opt) == "Optimistic Title", "[1] chat.rename immediate optimistic title on live sub")
+  rop_must(rop_count(db, "SELECT count(*) FROM changing WHERE station='" + st_addr + "'") >= 1, "[1] changing populated while rename PUT is pending")
   remote.answer("PUT", "/threads/7/title", 500, "{\"error\":\"boom\"}")
   let _ = rt.run_ready()
   let (cv2, u2) = r26_5op_drain_chats_sub(core, 100, chats_val)
@@ -614,6 +615,8 @@ test "optimistic 5-op E2E gate: chat.rename, project.rename, project.merge rollb
   let _ = rt.run_ready()
   let (cv_mid, _) = r26_5op_drain_chats_sub(core, 100, chats_val)
   chats_val = cv_mid
+  let r_mid = match r26_5op_find_in_chats_val(chats_val, "7") { Some(r) => r; None => panic("[1] missing row 7 on reconnect intermediate frame") }
+  rop_must(r26_5op_title_of(r_mid) == "Original", "[1] reconnect intermediate frame keeps Original without flicker: " + r26_5op_title_of(r_mid))
   let _ = core.events.apply_sse_batch([
     wire::Event::{ id: None, name: "thread", data: "{\"id\":7,\"title\":\"Server V2\",\"last\":5,\"read\":2}" },
     wire::Event::{ id: None, name: "chat-shared", data: "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"title\":\"Server V2\",\"mine\":true,\"unread\":true,\"last\":{\"seq\":5,\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"hi\",\"createdAt\":3},\"lastActiveAt\":1795460000000}" },
