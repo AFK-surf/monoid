@@ -875,7 +875,7 @@ test "handoff-race: pooled openBi stopping covers missing conn, live conn, queue
   let r3b_1 = hr_take_reply(rs3b, 1L)
   let r3b_2 = hr_take_reply(rs3b, 2L)
   debug_assert(r3b_1.stopping && r3b_1.stopped && r3b_1.unreached && r3b_1.gone() && hr_err_text(r3b_1) == PEER_STOPPING_ERR, "qerr req 1 stopping")
-  debug_assert(r3b_2.stopping && r3b_2.stopped && r3b_2.unreached && r3b_2.gone() && hr_err_text(r3b_2) == PEER_STOPPING_ERR, "qerr req 2 stopping")
+  debug_assert(r3b_2.stopping && !r3b_2.stopped && !r3b_2.unheard() && r3b_2.unreached && r3b_2.gone() && hr_err_text(r3b_2) == PEER_STOPPING_ERR, "qerr req 2 pre-write stopping")
   debug_assert(!p3b.net.pool.can_mux(PP_PEER), "qerr stop clears mux_capable")
   debug_assert(pp_count_op(h3b.front, "connect") == c3b, "qerr stop must not redial")
 
@@ -1160,4 +1160,44 @@ test "handoff-race: R2 structured non-stopping close wins, pc.stopping timeout a
   let r4_2 = hr_take_reply(rs4, 2L)
   debug_assert(r4_1.stopping && r4_1.stopped && hr_err_text(r4_1) == PEER_STOPPING_ERR, "reset-queued req 1 STOPPING")
   debug_assert(r4_2.stopping && r4_2.stopped && hr_err_text(r4_2) == PEER_STOPPING_ERR, "reset-queued req 2 STOPPING")
+
+  // 5) P2 #2: deadline-expired pooled Open on pc.stopping conn with streamNotHanded("stream reset") aligns to STOPPING.
+  let rq5 = ReplyQueue::new(8)
+  let h5 = d276_reused("hr-r3-dl-hreset", rq5)
+  let p5 = h5.plane
+  let pc5 = match p5.pool_find_conn(501L) { Some(v) => v; None => panic("pc5 missing") }
+  pc5.stopping = true
+  let s5 = pp_active_call_for_token(p5, 2L)
+  let dl5 = match p5.net.active.get(s5) { Some(q) => q.deadline; None => panic("q5 missing") }
+  p5.front_line("{\"id\":" + zz_front_id(h5.front, "openBi").to_string() + ",\"ok\":{\"stream\":625,\"conn\":501}}")
+  p5.front_line("{\"event\":\"streamNotHanded\",\"stream\":625,\"conn\":501,\"error\":\"stream reset\"}")
+  zz_drain(p5, dl5)
+  let rs5 = hr_drain_replies(rq5)
+  debug_assert(rs5.length() == 2, "expected 2 replies in dl handoff_reset, got " + rs5.length().to_string())
+  let r5_1 = hr_take_reply(rs5, 1L)
+  let r5_2 = hr_take_reply(rs5, 2L)
+  debug_assert(r5_1.stopping && r5_1.stopped && hr_err_text(r5_1) == PEER_STOPPING_ERR, "dl handoff_reset req 1 stopping")
+  debug_assert(r5_2.stopping && !r5_2.stopped && r5_2.gone() && !r5_2.unheard() && hr_err_text(r5_2) == PEER_STOPPING_ERR, "dl handoff_reset req 2 pre-write stopping")
+
+  // 6) P2 #3: non-queued conn receiving "closed by peer: stream reset before it was handed (code 0)" follows closed_err redial, not raw stream reset.
+  let rq6 = ReplyQueue::new(8)
+  let h6 = d276_reused("hr-r3-cbpeer-reset", rq6)
+  let c6 = pp_count_op(h6.front, "connect")
+  let p6 = h6.plane
+  p6.front_line("{\"id\":" + zz_front_id(h6.front, "openBi").to_string() + ",\"error\":\"closed by peer: stream reset before it was handed (code 0)\"}")
+  zz_drain(p6, 1002L)
+  let r6_1 = hr_single_reply(rq6, 1L)
+  debug_assert(r6_1.unreached && r6_1.stopped && !r6_1.stopping && hr_err_text(r6_1) == PEER_GONE_ERR, "cbpeer stream reset req 1 PEER_GONE_ERR")
+  debug_assert(pp_count_op(h6.front, "connect") == c6 + 1, "cbpeer stream reset redials once")
+  let dial6 = zz_front_id(h6.front, "connect")
+  p6.front_line("{\"id\":" + dial6.to_string() + ",\"ok\":{\"conn\":502,\"remote\":\"" + PP_PEER + "\",\"alpn\":\"x\"}}")
+  zz_drain(p6, 1003L)
+  p6.front_line("{\"id\":" + zz_front_id(h6.front, "openBi").to_string() + ",\"error\":\"closed by peer: stream reset before it was handed (code 0)\"}")
+  zz_drain(p6, 1004L)
+  let w6 = d276_closed_watch(h6.front, 502L)
+  p6.front_line("{\"id\":" + w6.to_string() + ",\"ok\":{\"kind\":\"application\",\"reason\":\"\",\"text\":\"closed (code 0)\"}}")
+  zz_drain(p6, 1005L)
+  let r6_2 = hr_single_reply(rq6, 2L)
+  debug_assert(r6_2.unreached && !r6_2.stopped && !r6_2.stopping && r6_2.gone() && !r6_2.unheard() && hr_err_text(r6_2) == PEER_GONE_ERR, "cbpeer stream reset second close returns PEER_GONE_ERR")
+  debug_assert(pp_count_op(h6.front, "connect") == c6 + 1, "no third dial on cbpeer stream reset")
 }

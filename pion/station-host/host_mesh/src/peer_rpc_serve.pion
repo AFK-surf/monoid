@@ -326,8 +326,8 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       Some(pc) => pc.stopping
       None => false
     }
-    let open_stopping = q.stage is Open && q.connection >= 0L && (is_stopping_open_error(d.error) || (pc_stopping && is_closed_open_error(d.error)))
     let open_closed = q.stage is Open && q.connection >= 0L && (is_closed_open_error(d.error) || handoff_reset)
+    let open_stopping = q.stage is Open && q.connection >= 0L && (is_stopping_open_error(d.error) || (pc_stopping && open_closed))
     let close_queued = q.pooled && q.connection >= 0L && match self.pool_find_conn(q.connection) {
       Some(pc) => pc.front_closed_queued && !pc.closed_heard
       None => false

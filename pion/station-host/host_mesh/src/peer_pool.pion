@@ -561,12 +561,12 @@ fn Plane::pool_on_conn_closed(self : Plane, pc : PooledConn, stopping : Bool, no
     let pre_write = q.stage is Connect || q.stage is Open || q.stage is Path
     q.connection = -1L
     if self.pool_redial_closed(q, pc.stopping, now, secs) { continue }
-    self.end_unreached(q, why, now, stopped=(pc.stopping || !pre_write), stopping=pc.stopping)
+    self.end_unreached(q, why, now, stopped=(stopping || !pre_write || (pc.stopping && q.tried != "")), stopping=pc.stopping)
   }
   for w in waiting {
     w.exchange.connection = -1L
     if self.pool_redial_closed(w.exchange, pc.stopping, now, secs) { continue }
-    self.end_unreached(w.exchange, why, now, stopped=(pc.stopping || !w.pre_write), stopping=pc.stopping)
+    self.end_unreached(w.exchange, why, now, stopped=(stopping || !w.pre_write || (pc.stopping && w.exchange.tried != "")), stopping=pc.stopping)
   }
   let pending = pc.pending_probe.to_imm()
   pc.pending_probe.clear()
@@ -913,7 +913,7 @@ fn Plane::pool_handle_stream_error(self : Plane, q : Exchange, err : String, now
     self.end_unreached(q, PEER_GONE_ERR, now, stopped=!pre_write)
     return
   }
-  if err.contains("stream reset") && !handoff_reset && !pc.front_closed_queued {
+  if err.contains("stream reset") && !handoff_reset && !closed_err && !pc.front_closed_queued {
     self.end_unreached(q, err, now, stopped=!pre_write)
     return
   }
