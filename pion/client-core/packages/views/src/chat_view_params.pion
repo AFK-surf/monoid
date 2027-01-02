@@ -578,6 +578,10 @@ pub fn project_chat_by_params(
             }
             // Re-check ambiguity inside the resolved thread using `chat_thread` so drifted/legacy
             // rows where `session IS NULL` or differs from `$.session` still suppress `chatId`.
+            // Semantic boundary: cross-thread station-wide uniqueness trusts the maintained
+            // `chat.session` indexed column (consistent with `chat_record_for_session_any`,
+            // `listed_point_stmt`, `cc_read_pending:1201`, and `THREAD_ACTIVE_SESSION_CHAT_SQL`).
+            // Allow 0 rows (`<= 1`) so a single row matched via `chat_agent` key keeps its `chatId`.
             if !suppress_chat_id && !eff_archived {
               if let Some(th) = eff_thread {
                 match store::rows_typed(
@@ -586,7 +590,7 @@ pub fn project_chat_by_params(
                   [sql::SqlParam::Text(eff_station), sql::SqlParam::Int(th), sql::SqlParam::Text(sess)],
                   fn(r : sql::SqlRow) -> Int { r.col_int(0) },
                 ) {
-                  sql::SqlResult::Ok(rs) if rs.length() == 1 => ()
+                  sql::SqlResult::Ok(rs) if rs.length() <= 1 => ()
                   _ => suppress_chat_id = true
                 }
               }

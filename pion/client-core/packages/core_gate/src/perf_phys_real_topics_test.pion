@@ -432,20 +432,22 @@ test "gate: chat_view_params:509 ambig_cnt 300->900 scale, negative control, and
     sub_nt_ops.push(nto); sub_nt_bytes.push(ntb); sub_nt_steps.push(nts)
     rt_say("AMBIG_SUB_NT|N=" + n.to_string() + "|ops=" + nto.to_string() + "|bytes=" + ntb.to_string() + "|steps=" + nts.to_string() + "|hit_union=" + hit_union.to_string() + "|outB=" + nt_out_b.to_string())
 
-    // Cold real-App wire `subscribe:chat` with explicit `chatId` (`sfbase/src/chat_model.pion:932-937`).
+    // Cold explicit `chatId` projection (`sfbase/src/chat_model.pion:932-937`).
+    // Wire `subscribe:chat` `chatId` passthrough is deferred to a separate protocol PR
+    // (`protocol.pion` + `shared/topics.ts` + `cc_gates` + `cc_elsewhere`).
     let (psc, corec) = match rt_open_core(path, "ws", st, [("ws", ["s0"])]) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic("open sub_cid: " + e) } }
     psc.reset_meter()
-    let (cid_resp, cid_out_b) = match rt_wire_must(corec, "{\"id\":12,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"session\":\"target-alias\",\"chatId\":\"target-chat\",\"compact\":true,\"openedSummary\":true},\"keyed\":true}", "ambig_sub_cid_" + n.to_string()) {
-      Ok(v) => v
-      Err(e) => { corec.stop(); psc.close(); phys_test_gone(dir); panic(e) }
-    }
+    let cid_res = views::project_chat_by_params(corec.db, st, None, Some("target-alias"), true, "lin@example.com", 1_790_000_000_000L, chat_id=Some("target-chat"))
     let co = psc.read_ops()
     let cb = psc.read_bytes()
     let cs = psc.take_vm_steps()
     corec.stop(); psc.close()
-    rt_must(cid_resp.contains("\"chatId\":\"target-chat\""), "subscribe:chat explicit chatId must emit chatId=target-chat")
+    match cid_res {
+      sql::SqlResult::Ok(cv) => rt_must(cv.chat_id == Some("target-chat"), "project_chat_by_params explicit chatId must emit chatId=target-chat, got " + cv.chat_id.unwrap_or("none"))
+      sql::SqlResult::Err(e) => { phys_test_gone(dir); panic("project_chat_by_params explicit chatId err: " + e.to_string()) }
+    }
     sub_cid_ops.push(co); sub_cid_bytes.push(cb); sub_cid_steps.push(cs)
-    rt_say("AMBIG_SUB_CID|N=" + n.to_string() + "|ops=" + co.to_string() + "|bytes=" + cb.to_string() + "|steps=" + cs.to_string() + "|outB=" + cid_out_b.to_string())
+    rt_say("AMBIG_SUB_CID|N=" + n.to_string() + "|ops=" + co.to_string() + "|bytes=" + cb.to_string() + "|steps=" + cs.to_string())
   }
 
   rt_say("AMBIG_GROW|neg_old|bytes=" + rt_growth_str(neg_bytes[0], neg_bytes[1]) + "|steps=" + rt_growth_str(neg_steps[0], neg_steps[1]))
@@ -510,6 +512,19 @@ test "gate: chat_view_params:509 ambig_cnt 300->900 scale, negative control, and
   seed_chat_drift("XL1", 0, 16, "NULL", "BL1", 109)
   seed_chat("BL2", 0, 17, "BL2", 110)
   seed_chat_drift("XL2", 0, 18, "old", "BL2", 110)
+  // 10. R3: single active row resolved via `chat_agent` key `"K"` (0 rows in `THREAD_ACTIVE_SESSION_CHAT_SQL`)
+  // must keep `chat_id = Some("BA")`, not suppress it as ambiguous.
+  match dbx.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, json) VALUES (?1, 0, 'BA', 19, 'BA', 111, 0, 1, ?2)", params=[
+    base_codec::json_str(st),
+    base_codec::json_str("{\"id\":\"BA\",\"session\":\"BA\",\"thread\":111,\"mine\":true,\"agents\":[{\"key\":\"K\"}]}"),
+  ]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { corex.stop(); psx.close(); phys_test_gone(dir); panic("seed BA: " + e.to_string()) }
+  }
+  match dbx.run("INSERT OR REPLACE INTO chat_agent (station, session, archived, id) VALUES (?1, 'K', 0, 'BA')", params=[base_codec::json_str(st)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { corex.stop(); psx.close(); phys_test_gone(dir); panic("seed chat_agent K: " + e.to_string()) }
+  }
   let _ = rt_flush_all(dbx)
 
   let check_sem = fn(label : String, sess : String, want : Option[String]) -> Unit {
@@ -533,16 +548,13 @@ test "gate: chat_view_params:509 ambig_cnt 300->900 scale, negative control, and
   check_sem("three_aliases_limit2", "B5", None)
   check_sem("drift_null_session_same_thread", "BL1", None)
   check_sem("drift_old_session_same_thread", "BL2", None)
+  check_sem("chat_agent_key_zero_thread_rows", "K", Some("BA"))
 
-  // P1-3: explicit `chatId` disambiguates ambiguous `(B, X)` rows on `session="B"`.
+  // Explicit `chatId` disambiguates ambiguous `(B, X)` rows on `session="B"` via direct core API
+  // (wire `subscribe:chat` `chatId` passthrough is deferred to a separate protocol PR).
   match views::project_chat_by_params(dbx, st, None, Some("B"), true, "lin@example.com", 1_790_000_000_000L, chat_id=Some("X")) {
     sql::SqlResult::Ok(cv) => rt_must(cv.chat_id == Some("X"), "direct project_chat_by_params chat_id=X on ambiguous B: got " + cv.chat_id.unwrap_or("None"))
     sql::SqlResult::Err(e) => { corex.stop(); psx.close(); phys_test_gone(dir); panic("direct chatId=X err: " + e.to_string()) }
-  }
-  let _ = corex.events.put_threads_listed([base_codec::json_obj([("id", base_codec::json_int(101)), ("last", base_codec::json_int(0)), ("read", base_codec::json_int(0)), ("unread", base_codec::json_int(0))])])
-  match rt_wire_must(corex, "{\"id\":15,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"session\":\"B\",\"chatId\":\"X\",\"compact\":true,\"openedSummary\":true},\"keyed\":true}", "ambig_explicit_chatid") {
-    Ok((xresp, _)) => rt_must(xresp.contains("\"chatId\":\"X\""), "explicit chatId=X on ambiguous session=B must emit chatId=X, got: " + xresp)
-    Err(e) => { corex.stop(); psx.close(); phys_test_gone(dir); panic(e) }
   }
 
   // P1-2: drop `chat_listed_session` (and then `chat_listed_id`) on disk WITHOUT clearing ready flags,
@@ -574,6 +586,7 @@ test "gate: chat_view_params:509 ambig_cnt 300->900 scale, negative control, and
   check_sem("legacy_three_aliases_limit2", "B5", None)
   check_sem("legacy_drift_null_session_same_thread", "BL1", None)
   check_sem("legacy_drift_old_session_same_thread", "BL2", None)
+  check_sem("legacy_chat_agent_key_zero_thread_rows", "K", Some("BA"))
   corex.stop(); psx.close()
 
   // Also test stale-ready retry on real 300->900 DB with `chat_listed_session` dropped on disk

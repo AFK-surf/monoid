@@ -395,7 +395,6 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("station", ParamKind::PStr, ParamHow::HReq),
       ("thread", ParamKind::PU64, ParamHow::HOpt),
       ("session", ParamKind::PStr, ParamHow::HOpt),
-      ("chatId", ParamKind::PStr, ParamHow::HSkip),
       ("compact", ParamKind::PBool, ParamHow::HSkipFalse),
       ("openedSummary", ParamKind::PBool, ParamHow::HSkipFalse),
     ])
