@@ -28,3 +28,138 @@ test "live_connects: wait_started=false emits initial on_change and comma_superv
   let _ = station_sys::unlink(dir + "/config.json")
   let _ = station_sys::rmdir(dir)
 }
+
+test "live_connects: Comma keeps a worker exit queued before startup and retries only after a change" (w : World) {
+  station_sys::set_world(w)
+  let dir = make_temp_dir("comma_early")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"))
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"workspace\":\"w\"}".to_bytes()))
+  let invalid = "{\"connects\":[{\"id\":\"cm\",\"kind\":\"comma\",\"comma\":{\"server\":\"bad-scheme\",\"token\":\"t\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", invalid.to_bytes()))
+  let cfg = read_connects_config_path(dir)[0]
+  let sig = comma_scope_signature(dir, cfg)
+  let stale = LiveConnectConfig::{ ..cfg, comma_token: "older" }
+  let handle = cpf_make_handle(dir, [])
+  let bridge = CommaBridge::new(data=dir)
+  let changes : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(4)
+  let stop = host_runtime::CancelToken::new()
+  let run = fn() -> Unit { run_comma_worker(w, dir, stale, CommaHostInfo::default(), handle, bridge.clone(), changes, stop) }
+  let owner : host_runtime::BoundedChan[CommaOutboundCmd] = host_runtime::BoundedChan::new(1)
+  debug_assert(bridge.register_worker("cm", owner))
+  run()
+  debug_assert(bridge.try_send_outbound("cm", CommaOutboundCmd::Disconnect("owner")).is_ok())
+  debug_assert(owner.try_recv() is Ok(Some(Disconnect("owner"))) && bridge.reconcile.try_recv() is Err(_), "duplicate neither displaces nor signals for the owner")
+  bridge.unregister_worker("cm")
+  run()
+  debug_assert(!bridge.has_worker("cm") && bridge.is_auth_failed("cm", sig), "invalid URL stops its exact configuration")
+  debug_assert(changes.try_recv() is Ok(Some(true)))
+  run()
+  debug_assert(changes.try_recv() is Err(_), "a late starter cannot repeat a permanent rejection")
+
+  // The exit is already queued. Closing after it lets the supervisor finish as soon as it took that pass.
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[{\"id\":\"cm\",\"kind\":\"comma\",\"enabled\":false}]}".to_bytes()))
+  bridge.reconcile.close()
+  let ctl = ConnectsCtlQueue::new()
+  ctl.close()
+  scope(w, fn(s : Scope) -> Unit {
+    start_live_connects(w, s, dir, handle, Channel::new(1), changes, stop, ctl, comma_bridge=Some(bridge), wait_started=false)
+  })
+  debug_assert(!bridge.is_auth_failed("cm", sig), "the early wake reached the supervisor and disabling permits a retry")
+  let _ = station_sys::unlink(dir + "/config.json")
+  let _ = station_sys::unlink(dir + "/mesh/cloud.json")
+  let _ = station_sys::rmdir(dir + "/mesh")
+  let _ = station_sys::rmdir(dir)
+}
+
+test "live_connects: Group reconciles immediately and a change during the first pass reaches the next" (w : World) {
+  station_sys::set_world(w)
+  let dir = make_temp_dir("group_wake")
+  let disable = fn(id : String) -> Unit {
+    let raw = "{\"connects\":[{\"id\":\"" + id + "\",\"kind\":\"group\",\"enabled\":false}]}"
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json", raw.to_bytes()))
+  }
+  disable("one")
+  let handle = cpf_make_handle(dir, [])
+  let bridge = GroupBridge::new()
+  let one = host_runtime::CancelToken::new()
+  let two = host_runtime::CancelToken::new()
+  debug_assert(bridge.register_worker("one", host_runtime::BoundedChan::new(1), one, Channel::new(1)))
+  debug_assert(bridge.register_worker("two", host_runtime::BoundedChan::new(1), two, Channel::new(1)))
+  let stop = host_runtime::CancelToken::new()
+  let changes : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(1)
+  run_group_worker(w, dir, read_connects_config_path(dir)[0], handle, bridge.clone(), GroupShellTransport::new(), changes, stop)
+  debug_assert(bridge.has_worker("one") && bridge.reconcile.try_recv() is Err(_), "rejected worker leaves the owner alone")
+  let ctl = ConnectsCtlQueue::new()
+  let never : host_runtime::WaitChan[Unit] = host_runtime::WaitChan::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    // The supervisor stops the disabled worker before it takes this lock to publish its status.
+    let held : Channel[Bool] = Channel::new(1)
+    let release : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      handle.state.with_lock(fn(_) {
+        let _ = held.send(true)
+        let _ = release.recv()
+      })
+    })
+    let _ = held.recv()
+    start_live_connects(w, s, dir, handle, Channel::new(1), changes, stop, ctl,
+      group_bridge=Some(bridge), group_shell=Some(GroupShellTransport::new()))
+    debug_assert(never.recv_unless(one) is Stopped, "first pass without a notification")
+    disable("two")
+    bridge.clone().reconcile_connects()
+    bridge.reconcile_connects()
+    debug_assert(!host_runtime::cancelled(two), "first pass still in progress")
+    let _ = release.send(true)
+    debug_assert(never.recv_unless(two) is Stopped, "second pass saw the new config")
+    host_runtime::cancel(stop)
+    ctl.close()
+  })
+  let _ = station_sys::unlink(dir + "/config.json")
+  let _ = station_sys::rmdir(dir)
+}
+
+test "live_connects: reload and reconnect keep a live Comma status and restart an unregistered one" (w : World) {
+  station_sys::set_world(w)
+  let dir = make_temp_dir("comma_status")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"))
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"workspace\":\"w\"}".to_bytes()))
+  let path = dir + "/config.json"
+  let first = "{\"connects\":[{\"id\":\"live\",\"kind\":\"comma\",\"comma\":{\"server\":\"fixture\",\"token\":\"a\"}},{\"id\":\"back\",\"kind\":\"comma\",\"enabled\":false}]}"
+  debug_assert(station_sys::write_file_atomic(path, first.to_bytes()))
+  let handle = cpf_make_handle(dir, [])
+  let bridge = CommaBridge::new(data=dir)
+  debug_assert(bridge.register_worker("live", host_runtime::BoundedChan::new(1)))
+  let stop = host_runtime::CancelToken::new()
+  let ctl = ConnectsCtlQueue::new()
+  scope(w, fn(s : Scope) -> Unit {
+    start_live_connects(w, s, dir, handle, Channel::new(1), host_runtime::BoundedChan::new(1), stop, ctl, comma_bridge=Some(bridge))
+    debug_assert(handle.apply_socket_event("live", SocketEvent::Opened("bot")))
+    debug_assert(bridge.register_worker("back", host_runtime::BoundedChan::new(1)))
+    bridge.unregister_worker("back")
+    let live = fn() -> Bool { handle.state.with_lock(fn(st) {
+      match st.links.get("live") { Some(c) => c.connected && c.bot_user_id == "bot"; None => false }
+    }) }
+    let reload = fn() -> Unit {
+      let done : Channel[Bool] = Channel::new(1)
+      debug_assert(ctl.send(ConnectsCtl::ReloadSync(done)) && done.recv() is Some(true))
+    }
+    let changed = "{\"connects\":[{\"id\":\"live\",\"kind\":\"comma\",\"workspace\":\"w\",\"comma\":{\"server\":\"fixture\",\"token\":\"b\"}},{\"id\":\"back\",\"kind\":\"comma\",\"comma\":{\"server\":\"bad-scheme\",\"token\":\"new\"}}]}"
+    debug_assert(station_sys::write_file_atomic(path, changed.to_bytes()))
+    reload()
+    debug_assert(live(), "generic reload does not unregister the bridge's worker on a scope change")
+    debug_assert(ctl.send(ConnectsCtl::Reconnect("live")))
+    reload()
+    debug_assert(live(), "explicit reconnect cannot erase the status of a worker it did not stop")
+    bridge.reconcile_connects()
+    bridge.reconcile.close()
+    ctl.close()
+  })
+  handle.state.with_lock(fn(st) {
+    debug_assert(st.links["live"].connected && st.links["live"].bot_user_id == "bot", "another worker's restart cannot reset the live one")
+    debug_assert(st.links["back"].bot_token == "new" && st.links["back"].auth_stopped, "the re-enabled worker used the new configuration")
+  })
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(dir + "/mesh/cloud.json")
+  let _ = station_sys::rmdir(dir + "/mesh")
+  let _ = station_sys::rmdir(dir)
+}

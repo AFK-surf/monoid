@@ -129,15 +129,17 @@ test "out of its workspace and back a station has its connects looked at again, 
   }
   let cloud = fn(raw : String) -> Unit { debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", raw.to_bytes(), 384), "cloud.json") }
   let schedule = JobSchedule::new()
-  let versions = fn() -> (Int, Int) { (owner.comma_bridge.reconcile_ver.load(), owner.group_bridge.reconcile_ver.load()) }
   // What the connects are told by it, and what the bridges' supervisors see.
   let told = fn(jobs : station_jobs::JobManager, bound : Bool) -> Unit {
     let queue = host_connects::ConnectsCtlQueue::new()
-    let (comma, group) = versions()
+    let comma = owner.comma_bridge.clone()
+    let group = owner.group_bridge.clone()
+    debug_assert(comma.reconcile.try_recv() is Err(_) && group.reconcile.try_recv() is Err(_), "no earlier request pending")
     scope(w, fn(s : Scope) -> Unit { handle_workspace_binding(w, s, engine, db, jobs, schedule, owner, queue, bound) })
     queue.close()
     debug_assert(queue.recv() is Some(host_connects::ConnectsCtl::Reload) && queue.recv() is None, "the connects looked at again, bound " + bound.to_string())
-    debug_assert(versions() == (comma + 1, group + 1), "the bridges' too")
+    debug_assert(comma.reconcile.try_recv() is Ok(Some(_)), "Comma told, bound " + bound.to_string())
+    debug_assert(group.reconcile.try_recv() is Ok(Some(_)), "Group told, bound " + bound.to_string())
   }
   cloud("{\"workspace\":\"W1\",\"station\":\"st\",\"removed_at\":1790000000}")
   told(manager(), false)

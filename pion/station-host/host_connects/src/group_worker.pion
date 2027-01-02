@@ -30,27 +30,6 @@ enum GroupAuxDone {
   Uploaded(String, String, String, Option[String], String, GroupPostMeta, Int64, AtomicInt, Channel[Result[String, String]])
 }
 
-fn group_ping_ms(w : World) -> Int64 {
-  match env_get(w, "STILLFAIL_GROUP_PING_MS") {
-    Some(s) => match base_codec::parse_int64_str(s.trim()) { Some(v) if v >= 100L => v; _ => GROUP_DEFAULT_PING_MS }
-    None => GROUP_DEFAULT_PING_MS
-  }
-}
-
-fn group_stale_ms(w : World) -> Int64 {
-  match env_get(w, "STILLFAIL_GROUP_STALE_MS") {
-    Some(s) => match base_codec::parse_int64_str(s.trim()) { Some(v) if v >= 200L => v; _ => GROUP_DEFAULT_STALE_MS }
-    None => GROUP_DEFAULT_STALE_MS
-  }
-}
-
-fn group_live_again_ms(w : World) -> Int64 {
-  match env_get(w, "STILLFAIL_GROUP_LIVE_MS") {
-    Some(s) => match base_codec::parse_int64_str(s.trim()) { Some(v) if v >= 100L => v; _ => 60000L }
-    None => 60000L
-  }
-}
-
 // The station's language as `stationLang()` says it: config.json's, Simplified Chinese when it says none.
 fn read_station_lang(data : String) -> String {
   match host_native::config_snapshot(data) {
@@ -64,16 +43,6 @@ fn read_station_lang(data : String) -> String {
       Err(_) => "zh"
     }
     Err(_) => "zh"
-  }
-}
-
-fn sleep_worker_cancellable(w : World, stop : host_runtime::CancelToken, worker_stop : host_runtime::CancelToken, ms : Int64) -> Unit {
-  let deadline = (clock_monotonic_us() / 1000L) + ms
-  while !host_runtime::cancelled(stop) && !host_runtime::cancelled(worker_stop) {
-    let rem = deadline - (clock_monotonic_us() / 1000L)
-    if rem <= 0L { break }
-    let step = if rem > 20L { 20L } else { rem }
-    sleep_cancellable(w, worker_stop, step)
   }
 }
 
@@ -242,7 +211,8 @@ pub fn run_group_worker(
   let out_ch : host_runtime::BoundedChan[GroupOutboundCmd] = host_runtime::BoundedChan::new(64)
   let worker_stop = host_runtime::CancelToken::new()
   let worker_ended : Channel[Bool] = Channel::new(1)
-  bridge.register_worker(initial_cfg.id, out_ch, worker_stop, worker_ended)
+  if !bridge.register_worker(initial_cfg.id, out_ch, worker_stop, worker_ended) { return }
+  let wait_stop = host_runtime::CancelToken::any(stop, worker_stop)
   let mut backoff = INITIAL_BACKOFF_MS
   let mut cfg_err_backoff = 100L
   let mut cfg_err_logged = false
@@ -262,7 +232,7 @@ pub fn run_group_worker(
           cfg_err_logged = true
         }
         // timer: backoff on persistent unreadable config.json
-        sleep_worker_cancellable(w, stop, worker_stop, cfg_err_backoff)
+        sleep_cancellable(w, wait_stop, cfg_err_backoff)
         cfg_err_backoff = if cfg_err_backoff * 2L <= 5000L { cfg_err_backoff * 2L } else { 5000L }
         continue
       }
@@ -275,7 +245,7 @@ pub fn run_group_worker(
       drain_fail_group_out(out_ch, "station is not a member of the connect workspace")
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("workspace out of scope"))
       let _ = on_change.try_send(true)
-      sleep_worker_cancellable(w, stop, worker_stop, 1000L)
+      sleep_cancellable(w, wait_stop, 1000L)
       continue
     }
     let seed = match decode_hex_bytes(cfg.group_key) {
@@ -287,7 +257,15 @@ pub fn run_group_worker(
         break
       }
     }
-    let device_id = match group_device_of_key(cfg.group_key) { Some(d) => d; None => break }
+    let device_id = match group_device_of_key(cfg.group_key) {
+      Some(d) => d
+      None => {
+        // The key decoded. A failed derivation is transient, not an authentication refusal.
+        sleep_cancellable(w, wait_stop, backoff)
+        backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }
+        continue
+      }
+    }
     let link = GroupLink::new(transport.clone(), seed, cfg.group_server, cfg.group_relays, cfg.group_ips)
     let st = GroupWorkerState::new(data, cfg, eff_ws, seed, device_id, bridge.threads_lock)
     let use_code = !st.joined && cfg.group_code != ""
@@ -338,7 +316,7 @@ pub fn run_group_worker(
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(err_msg))
         let _ = on_change.try_send(true)
         drain_fail_group_out(out_ch, "group server unreachable: " + err_msg)
-        sleep_worker_cancellable(w, stop, worker_stop, backoff)
+        sleep_cancellable(w, wait_stop, backoff)
         backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }
         continue
       }
@@ -807,7 +785,7 @@ pub fn run_group_worker(
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
     let _ = on_change.try_send(true)
     if scope_changed { backoff = INITIAL_BACKOFF_MS; continue }
-    sleep_worker_cancellable(w, stop, worker_stop, backoff)
+    sleep_cancellable(w, wait_stop, backoff)
     backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }
   }
   bridge.close_and_unregister_worker(initial_cfg.id)

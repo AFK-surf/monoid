@@ -153,7 +153,8 @@ test "CMFT R2 P2-8: cmft.usage is buffered when worker is missing/closed and flu
 
   // Worker recovers: sending u4 flushes u1, u2, u3 first, then u4 in exact FIFO order.
   let live_ch : host_runtime::BoundedChan[host_connects::CommaOutboundCmd] = host_runtime::BoundedChan::new(8)
-  bridge.register_worker("cm", live_ch)
+  bridge.unregister_worker("cm")
+  debug_assert(bridge.register_worker("cm", live_ch), "recovered worker registered")
   cmft_send_usage_on(state, bridge, "cm", "{\"id\":\"u4\"}")
   debug_assert(!state.pending_usage.contains("cm"), "pending queue drained on recovery")
   let got : Array[String] = []
