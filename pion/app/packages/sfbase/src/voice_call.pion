@@ -523,7 +523,7 @@ fn voice_sync_stop_sig() -> Unit {
   if voice_pending_stop_sig.untracked() != on {
     voice_pending_stop_sig.set(on)
   }
-  let waves_on = !voice_rt.stop_waves.is_empty()
+  let waves_on = !voice_rt.stop_waves.is_empty() || !voice_rt.stop_settled_targets.is_empty() || on
   if voice_stop_waves_active_sig.untracked() != waves_on {
     voice_stop_waves_active_sig.set(waves_on)
   }
@@ -585,9 +585,17 @@ fn voice_remove_stop_wave(wave_id : Int64) -> Option[VoiceStopWave] {
 }
 
 fn voice_settle_stop_wave(w : VoiceStopWave) -> Unit {
-  if w.failed.is_empty() && w.del_id != "" {
-    for t in w.targets {
-      if !t.exited_old_run {
+  for t in w.targets {
+    if !t.exited_old_run {
+      let mut dup = false
+      for entry in voice_rt.stop_settled_targets {
+        let et = entry.0
+        if entry.1 == w.del_id && et.station == t.station && et.key == t.key && et.turn_id == t.turn_id && et.about_seq == t.about_seq {
+          dup = true
+          break
+        }
+      }
+      if !dup {
         voice_rt.stop_settled_targets.push((t, w.del_id))
       }
     }
@@ -683,9 +691,9 @@ fn voice_mark_exited_stop_targets(cv_opt : Option[ChatView]) -> Unit {
   }
 }
 
-/// Pure reactive fingerprint of all non-exited targets across active stop waves.
-/// Subscribes only to live chat state (`chat_head` / `view_of_chat`), never cached snapshots,
-/// so `app.pion` detects `final`/`absent`/turn switches even when other agents remain running.
+/// Pure reactive fingerprint of live stoppable candidates and all non-exited tracked targets
+/// (active waves and settled targets). Subscribes only to live chat state (`chat_head` / `view_of_chat`),
+/// never cached snapshots, so `app.pion` detects added/replaced candidates and `final`/`absent`/turn switches.
 pub fn voice_stop_waves_fingerprint(src : Source, r : ChatRef) -> String {
   if !voice_has_active_stop_waves() {
     return ""
@@ -698,6 +706,18 @@ pub fn voice_stop_waves_fingerprint(src : Source, r : ChatRef) -> String {
     Option::None => "unloaded"
     Some(cv) => {
       let mut out = ""
+      for a in cv.agents {
+        if a.key != "" && (a.status == "running" || a.status == "queued") {
+          let ab_s = match a.about {
+            Some(ab) => ab.to_int64().to_string()
+            Option::None => "0"
+          }
+          if out != "" {
+            out = out + "|"
+          }
+          out = out + "cand:" + a.key + "=" + a.status + ":" + a.last_turn + ":" + ab_s
+        }
+      }
       for w in voice_rt.stop_waves {
         for t in w.targets {
           if !t.exited_old_run {
@@ -715,8 +735,28 @@ pub fn voice_stop_waves_fingerprint(src : Source, r : ChatRef) -> String {
             if out != "" {
               out = out + "|"
             }
-            out = out + w.wave_id.to_string() + ":" + t.key + "=" + state
+            out = out + "track:" + w.wave_id.to_string() + ":" + t.key + "=" + state
           }
+        }
+      }
+      for entry in voice_rt.stop_settled_targets {
+        let t = entry.0
+        if !t.exited_old_run {
+          let mut state = "absent"
+          for a in cv.agents {
+            if a.key == t.key {
+              let ab_s = match a.about {
+                Some(ab) => ab.to_int64().to_string()
+                Option::None => "0"
+              }
+              state = a.status + ":" + a.last_turn + ":" + ab_s
+              break
+            }
+          }
+          if out != "" {
+            out = out + "|"
+          }
+          out = out + "track:s:" + t.key + "=" + state
         }
       }
       out
@@ -724,9 +764,10 @@ pub fn voice_stop_waves_fingerprint(src : Source, r : ChatRef) -> String {
   }
 }
 
-/// Reconcile active stop waves against the current live chat snapshot so retries skip targets whose old run exited.
+/// Reconcile active stop waves and settled targets against the current live chat snapshot
+/// so retries skip targets whose old run exited and settled targets prune once exited.
 pub fn voice_reconcile_stop_waves(src : Source) -> Unit {
-  if voice_rt.stop_waves.is_empty() {
+  if voice_rt.stop_waves.is_empty() && voice_rt.stop_settled_targets.is_empty() {
     return
   }
   let cur = voice_call_state.untracked()
@@ -736,6 +777,7 @@ pub fn voice_reconcile_stop_waves(src : Source) -> Unit {
   let r = voice_call_chat_ref(cur)
   let cv_opt = voice_live_chat_view(src, r)
   voice_mark_exited_stop_targets(cv_opt)
+  voice_sync_stop_sig()
 }
 
 /// Clear cached Gemini secret status (call when switching account/workspace).
@@ -2160,28 +2202,10 @@ pub fn voice_on_stop_cancel_timeout(src : Source, gen : Int64, token : Int64) ->
   if gen != voice_rt.start_gen || token <= 0L || token != voice_rt.stop_cancel_token {
     return
   }
-  if !voice_rt.stop_waves.is_empty() {
-    // Settle only the unstarted cancel request; leave existing in-flight waves untouched.
-    voice_supersede_pending_stops()
-    return
-  }
-  voice_clear_stop_cancel()
-  if voice_rt.stop_requested_seq <= voice_rt.stop_launched_seq {
-    return
-  }
-  let cur = voice_call_state.untracked()
-  if voice_call_is_active(cur) && cur.station != "" && (cur.session != "" || cur.thread > 0.0) {
-    let r = voice_call_chat_ref(cur)
-    if voice_live_chat_view(src, r) is Some(cv) {
-      for a in cv.agents {
-        if a.key != "" && (a.status == "running" || a.status == "queued") {
-          voice_try_flush_pending_stop(src)
-          if voice_rt.stop_requested_seq <= voice_rt.stop_launched_seq {
-            return
-          }
-          break
-        }
-      }
+  if voice_rt.stop_requested_seq > voice_rt.stop_launched_seq {
+    voice_try_flush_pending_stop(src)
+    if voice_rt.stop_requested_seq <= voice_rt.stop_launched_seq {
+      return
     }
   }
   voice_supersede_pending_stops()
@@ -2548,6 +2572,7 @@ pub fn voice_on_delegation_delivery_timeout(src : Source, gen : Int64, del_id : 
         next_user_seq=obs.next_user_seq,
         terminal_status=obs.terminal_status,
         turn_ended=obs.turn_ended,
+        latest_agent_seq=obs.latest_agent_seq,
       )
       return
     }
@@ -2562,17 +2587,17 @@ fn voice_best_fallback_reply(effective_min : Int64, upper_bound : Int64, obs_seq
     best_seq = obs_seq
     best_text = obs_text
   }
-  let saved_seq = voice_rt.delegation_running_reply_seq
-  let saved_text = voice_rt.delegation_running_reply_text
-  if saved_seq > effective_min && (upper_bound == 0L || saved_seq < upper_bound) && saved_text.trim() != "" && saved_seq > best_seq {
-    best_seq = saved_seq
-    best_text = saved_text
-  }
   let seen_seq = voice_rt.delegation_best_seen_seq
   let seen_text = voice_rt.delegation_best_seen_text
   if seen_seq > effective_min && (upper_bound == 0L || seen_seq < upper_bound) && seen_text.trim() != "" && seen_seq > best_seq {
     best_seq = seen_seq
     best_text = seen_text
+  }
+  let saved_seq = voice_rt.delegation_running_reply_seq
+  let saved_text = voice_rt.delegation_running_reply_text
+  if saved_seq > effective_min && (upper_bound == 0L || saved_seq < upper_bound) && saved_text.trim() != "" && saved_seq > best_seq {
+    best_seq = saved_seq
+    best_text = saved_text
   }
   (best_seq, best_text)
 }
