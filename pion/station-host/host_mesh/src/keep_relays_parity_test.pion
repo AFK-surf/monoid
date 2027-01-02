@@ -227,7 +227,7 @@ test "parity(keep-relays): ProbeWatch/RelayRanker corroboration, exponential coo
   debug_assert(p2.net.relay_sample.probe == 0L, "recent relay reach skips probe")
   debug_assert(load_relay_recover_file(recover_path).is_none(), "persisted cooldown file removed once cooled down")
 
-  // 4b. Direct (non-front) Plane: relay_watch_tick issues real GET /generate_204 pings, ranks by real measured RTT (no fake 1ms),
+  // 4b. Direct (non-front) Plane: relay_watch_tick issues real GET /ping probes, ranks by real measured RTT (no fake 1ms),
   //     turns publicRelays(true) when all pings fail, and closes wedged endpoint on Recover.
   let p3 = wr_plane(cloud_json)
   p3.net.endpoint = 9L
@@ -245,7 +245,7 @@ test "parity(keep-relays): ProbeWatch/RelayRanker corroboration, exponential coo
     for id in ids {
       let (u, _) = pl.net.relay_sample.ping_inflight.get(id).unwrap_or(("", 0L))
       let rtt = if u.starts_with(r_b) { 25L } else if u.starts_with(r_a) { 140L } else { 60L }
-      let resp = if ok { "{\"status\":204}" } else { "{\"status\":503}" }
+      let resp = if ok { "{\"status\":200}" } else { "{\"status\":503}" }
       let handled = pl.relay_sample_done(host_shim::ShellDone::{ id: id, error: "", json: resp, bytes: None }, start_ms + rtt)
       debug_assert(handled, "ping fetch completion handled")
     }
