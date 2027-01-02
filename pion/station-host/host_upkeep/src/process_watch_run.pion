@@ -1067,6 +1067,19 @@ fn seen_now(
     (Some(bundles), Some(reads)) if station_sys::os_name() == "darwin" => fn(cmd : String) -> Bool {
       bundles.check_bundle(cmd, fn(path : String, bundle : String) -> Unit { reads.push((path, bundle)) })
     }
+    _ if station_sys::os_name() == "win32" => {
+      let win_apps : Map[String, Bool] = Map::new()
+      fn(cmd : String) -> Bool {
+        match win_apps.get(cmd) {
+          Some(v) => v
+          None => {
+            let v = is_win_desktop_app_with(cmd, fn(p : String) -> Bool { station_sys::stat_raw(p).is_some() })
+            win_apps.set(cmd, v)
+            v
+          }
+        }
+      }
+    }
     _ => fn(_ : String) -> Bool { false }
   }
   let args_of = fn() -> Map[Int, String] {
@@ -1093,6 +1106,7 @@ fn seen_of(
   on_need_sandbox_names : () -> Unit = fn() -> Unit { () },
   fd_link : (Int, Int) -> Option[String] = runner_fd_link,
   self_pid : Int = unsafe { getpid() },
+  self_ppid : Int = station_sys::proc_ppid(),
 ) -> Seen {
   let at = clock_now_ms(w)
   let mut jobs : Array[(String, Int)] = []
@@ -1106,11 +1120,16 @@ fn seen_of(
   let mut args : Map[Int, String] = Map::new()
   // (this process, and its launcher where its parent is one: a shell's or launchd's all under it is not the station's)
   let station = [self_pid]
-  let ppid = station_sys::proc_ppid()
-  for p in table { if p.pid == ppid && ppid > 1 && program_of(p.command).starts_with("stillfail") { station.push(ppid) } }
+  for p in table { if p.pid == self_ppid && self_ppid > 1 && station_common::ascii_lower(program_of(p.command)).starts_with("stillfail") { station.push(self_ppid) } }
   let runners : Array[RunnerSeen] = []
   let seed_owners = fn() -> WhoseSeed {
-    if windows { check_windows_parents(table, live_runners, jobs, start_ms) }
+    if windows {
+      let extra_roots : Array[Int] = station.copy()
+      for p in table {
+        if is_app(p.command) { extra_roots.push(p.pid) }
+      }
+      check_windows_parents(table, live_runners, jobs, start_ms, extra_roots=extra_roots)
+    }
     let add = fn(lr : LiveRunner, pid : Int) -> Unit {
       runners.push(RunnerSeen::{ runner: lr.runner, pid: pid, session: runner_sessions.get(lr.id) })
     }
