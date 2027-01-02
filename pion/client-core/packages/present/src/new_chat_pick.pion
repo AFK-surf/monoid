@@ -92,10 +92,39 @@ fn ncp_opt_access_kind(j : base_codec::Json, k : String) -> Result[Option[String
   }
 }
 
+fn ncp_is_ascii_digit(u : Int) -> Bool {
+  u >= 48 && u <= 57
+}
+
+fn ncp_raw_num_exact(n : Double, raw : String) -> Bool {
+  if !n.is_finite() { return false }
+  if raw == "" { return true }
+  let len = raw.length()
+  let mut i = 0
+  let mut neg = false
+  if i < len && raw.code_unit_at(i) == 45 {
+    neg = true
+    i += 1
+  }
+  if i >= len { return false }
+  for j in i..<len {
+    if !ncp_is_ascii_digit(raw.code_unit_at(j)) {
+      return true
+    }
+  }
+  while i + 1 < len && raw.code_unit_at(i) == 48 { i += 1 }
+  let digits = raw.slice(i, len)
+  if n < -9223372036854775808.0 || n >= 9223372036854775808.0 {
+    return false
+  }
+  let canon = if digits == "0" { "0" } else if neg { "-" + digits } else { digits }
+  n.to_int64().to_string() == canon
+}
+
 fn ncp_opt_finite(j : base_codec::Json, k : String) -> Result[Option[Double], Unit] {
   match base_codec::json_get(j, k) {
     None | Some(base_codec::Json::Null) => Ok(None)
-    Some(base_codec::Json::Num(n, _)) if n.is_finite() => Ok(Some(n))
+    Some(base_codec::Json::Num(n, raw)) if ncp_raw_num_exact(n, raw) => Ok(Some(n))
     _ => Err(())
   }
 }

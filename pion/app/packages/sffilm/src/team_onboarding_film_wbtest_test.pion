@@ -16,7 +16,6 @@ test "w48a team_onboarding_film_pick overrides native view N mark and Json::Obje
     if physical_equal(v, mark) { Some(tv) } else { was(v) }
   }
   let out_mark = team_onboarding_film_pick(Some(mark))
-  sfbase::chats_typed_lookup.v = was
   match sfbase::pick_view_of(out_mark) {
     Some(pv) => {
       if pv.options.items.length() != 1 || pv.options.items[0].model != "gemini-helium" || pv.value.runtime != "agy" || pv.option != Some("gemini-helium") || pv.efforts.items.length() != 0 {
@@ -24,6 +23,19 @@ test "w48a team_onboarding_film_pick overrides native view N mark and Json::Obje
       }
     }
     None => panic("team_onboarding_film_pick dropped native mark")
+  }
+
+  // Distinct film stage keys must not overwrite each other's local_typed_mark slots.
+  let a = team_onboarding_film_pick(Some(mark), key="stage-a")
+  let b = team_onboarding_film_pick(Some(mark), key="stage-b")
+  sfbase::chats_typed_lookup.v = was
+  match (a, b) {
+    (Some(ma), Some(mb)) if !physical_equal(ma, mb) => ()
+    _ => panic("distinct film stage keys must keep distinct marks")
+  }
+  sfbase::local_typed_clear()
+  if sfbase::pick_view_of(a) is Some(_) {
+    panic("local_typed_clear must drop tob-film slots")
   }
 
   // Json::Object fixture path

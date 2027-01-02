@@ -1420,8 +1420,9 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
           }
         }
         CoreEvent::View(_, now) => {
+          let out = self.first_view(sub, now, have)
           if retained { sub.projected_at = -1L; self.retained.answered = Some(id) }
-          Some(self.first_view(sub, now, have))
+          Some(out)
         }
         CoreEvent::Waiting(_) => {
           sub.asked = Some((have, from_id))

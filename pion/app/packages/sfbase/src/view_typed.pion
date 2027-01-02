@@ -15,10 +15,10 @@ fn local_typed_lookup(value : codec::Json) -> Option[core_bus::TypedView] {
 /// Bounded (<= 64 slots) reactive mark for derived `TypedView` values produced in `pion/app`
 /// (for example `hub_pick_but_claude` or `team_onboarding_film_pick`) without JSON round-trips.
 /// Returns the same `codec::Json` object when `typed_view_same` holds, and a fresh mark on change.
-pub fn local_typed_mark(owner : String, key : String, view : core_bus::TypedView) -> codec::Json {
+pub fn local_typed_mark(owner : String, key : String, view : core_bus::TypedView, station~ : String = "") -> codec::Json {
   let slots = local_typed_slots.v
   for s in slots {
-    if s.owner == owner && s.key == key {
+    if s.owner == owner && s.key == key && s.station == station {
       if core_bus::typed_view_same(s.view, view) {
         return s.mark
       }
@@ -45,8 +45,37 @@ pub fn local_typed_mark(owner : String, key : String, view : core_bus::TypedView
   }
   local_typed_seq.v = local_typed_seq.v + 1L
   let mark = codec::Json::String("local-view:" + owner + ":" + key + ":" + local_typed_seq.v.to_string())
-  local_typed_slots.v.push(LocalTypedSlot::{ owner, key, seq: local_typed_seq.v, view, mark })
+  local_typed_slots.v.push(LocalTypedSlot::{ owner, key, station, seq: local_typed_seq.v, view, mark })
   mark
+}
+
+/// Drops all derived typed marks (on app reset or global auth boundary).
+pub fn local_typed_clear() -> Unit {
+  local_typed_slots.v = []
+}
+
+/// Drops all derived typed marks belonging to `owner` (for example a closed wizard draft).
+pub fn local_typed_forget_owner(owner : String) -> Unit {
+  let kept : Array[LocalTypedSlot] = []
+  for s in local_typed_slots.v {
+    if s.owner != owner { kept.push(s) }
+  }
+  local_typed_slots.v = kept
+}
+
+/// Drops derived typed marks whose topic/station scope matches an auth invalidation boundary.
+fn local_typed_forget_matching(matches : (String, collections::OrderedMap[String, codec::Json]) -> Bool) -> Unit {
+  let kept : Array[LocalTypedSlot] = []
+  for s in local_typed_slots.v {
+    let params = if s.station != "" {
+      collections::ordered_map_from_array([("station", codec::Json::String(s.station))])
+    } else {
+      collections::ordered_map_new()
+    }
+    let topic = if s.owner == "newchat-scene" { "newChat" } else { "pick" }
+    if !matches(topic, params) { kept.push(s) }
+  }
+  local_typed_slots.v = kept
 }
 
 /// Existing typed view for `v` without JSON parsing (native `view_mark`, local derived mark, or `last_said` only).

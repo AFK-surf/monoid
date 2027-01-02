@@ -42,6 +42,60 @@ enum MtVal {
   Scope(core_bus::TypedStationScopeView)
 }
 
+/// Held `pick` value for `sfbase::topic_typed_held`: stores the decoded `TypedPickView` so native `"view N"`
+/// marks never dangle across `(None, None)` re-asks, while keeping raw `Json::Object` compatibility for partial fixtures.
+pub enum HeldPick {
+  Typed(core_bus::TypedPickView)
+  Json(codec::Json)
+}
+
+pub impl Eq for HeldPick {
+  fn equal(a : HeldPick, b : HeldPick) -> Bool {
+    match (a, b) {
+      (HeldPick::Typed(x), HeldPick::Typed(y)) => physical_equal(x, y) || x == y
+      (HeldPick::Json(x), HeldPick::Json(y)) => physical_equal(x, y) || settings::json_same(x, y)
+      _ => false
+    }
+  }
+}
+
+fn held_pick_of(v : Option[codec::Json]) -> Option[HeldPick] {
+  guard v is Some(j) else { return Option::None }
+  if sfbase::pick_view_of(v) is Some(tv) {
+    return Some(HeldPick::Typed(tv))
+  }
+  match j {
+    codec::Json::Object(_) => Some(HeldPick::Json(j))
+    _ => Option::None
+  }
+}
+
+fn mt_held_pick_of(v : Option[HeldPick]) -> Option[MtVal] {
+  match v {
+    Some(HeldPick::Typed(tv)) => Some(MtVal::Pick(tv))
+    Some(HeldPick::Json(j)) => Some(MtVal::Json(j))
+    Option::None => Option::None
+  }
+}
+
+fn mt_is_arr_field(v : Option[MtVal], key : String) -> Bool {
+  match (v, key) {
+    (Some(MtVal::Pick(_)), "options") => true
+    (Some(MtVal::Json(j)), k) => settings::field(Some(j), k) is Some(codec::Json::Array(_))
+    _ => mt_is_arr(mt_field(v, key))
+  }
+}
+
+fn mt_has_items(v : Option[MtVal], key : String) -> Bool {
+  match (v, key) {
+    (Some(MtVal::Pick(p)), "options") => p.options.items.length() > 0
+    (Some(MtVal::Pick(p)), "runtimes") => p.runtimes.items.length() > 0
+    (Some(MtVal::Pick(p)), "efforts") => p.efforts.items.length() > 0
+    (Some(MtVal::Json(j)), k) => settings::items(Some(j), k).length() > 0
+    _ => mt_items(v, key).length() > 0
+  }
+}
+
 fn mt_pick_of(v : Option[codec::Json]) -> Option[MtVal] {
   guard v is Some(j) else { return Option::None }
   if sfbase::pick_view_of(v) is Some(tv) {

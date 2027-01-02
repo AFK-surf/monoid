@@ -143,7 +143,7 @@ fn team_onboarding_film_connect(stage : String) -> codec::Json {
 }
 
 /// Its model as its control shows it, over what a made-up core says of one: `kept`.
-fn team_onboarding_film_pick(kept : Option[codec::Json]) -> Option[codec::Json] {
+fn team_onboarding_film_pick(kept : Option[codec::Json], key~ : String = "pick") -> Option[codec::Json] {
   match kept {
     Some(codec::Json::Object(o)) => {
       let id = settings::str("gemini-helium")
@@ -212,7 +212,7 @@ fn team_onboarding_film_pick(kept : Option[codec::Json]) -> Option[codec::Json] 
           runtimes: runs,
           efforts: core_bus::Rows::of([]),
         }
-        Some(sfbase::local_typed_mark("tob-film", "pick", core_bus::TypedView::Pick(next)))
+        Some(sfbase::local_typed_mark("tob-film", key, core_bus::TypedView::Pick(next)))
       }
       None => kept
     }
@@ -266,7 +266,7 @@ fn team_onboarding_film(root : view::View, src : sfbase::Source, fix : String) -
         return sfbase::Topic::{ ..got, value: Some(codec::Json::Object(prefs)) }
       }
       if name == "connect" && work.get() != "" { return sfbase::Topic::{ ..got, value: Some(team_onboarding_film_connect(work.get())), error: None } }
-      if page && name == "pick" { return sfbase::Topic::{ ..got, value: team_onboarding_film_pick(got.value) } }
+      if page && name == "pick" { return sfbase::Topic::{ ..got, value: team_onboarding_film_pick(got.value, key=fix) } }
       if name != "connects" { return got }
       sfbase::Topic::{
         ..got,

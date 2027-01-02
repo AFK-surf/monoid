@@ -39,7 +39,7 @@ pub fn RetainedHooks::new(
 
 struct Retained {
   topic : Topic
-  value : base_codec::Json
+  value : Option[base_codec::Json]
   view : Option[core_bus::TypedView]
   stamp : String
   auth_gen : Int64
@@ -144,11 +144,13 @@ fn Slice1Router::retain_sub(self : Slice1Router, sub : ActiveSub) -> Unit {
   }
   let key = sub.topic_key
   let (ag, vg) = self.gens(sub.topic)
-  let keep = match (sub.last_view, sub.last_value, sub.retained_stamp) {
-    (Some(tv), _, Some(stamp)) if sub.last_error.is_none() && sub.auth_gen == ag && sub.vault_gen == vg =>
-    Some(Retained::{ topic: sub.topic, value: base_codec::Json::Null, view: Some(tv), stamp, auth_gen: ag, vault_gen: vg, db: self.db.id, reads_chats: sub.reads_chats })
-    (None, Some(v), Some(stamp)) if sub.last_error.is_none() && sub.auth_gen == ag && sub.vault_gen == vg =>
-    Some(Retained::{ topic: sub.topic, value: v, view: None, stamp, auth_gen: ag, vault_gen: vg, db: self.db.id, reads_chats: sub.reads_chats })
+  let keep_view = match sub.last_view {
+    Some(tv) => Some(tv)
+    None => sub.wire_from
+  }
+  let keep = match (keep_view, sub.last_value, sub.retained_stamp) {
+    (tv, jv, Some(stamp)) if (tv.is_some() || jv.is_some()) && sub.last_error.is_none() && sub.auth_gen == ag && sub.vault_gen == vg =>
+    Some(Retained::{ topic: sub.topic, value: jv, view: tv, stamp, auth_gen: ag, vault_gen: vg, db: self.db.id, reads_chats: sub.reads_chats })
     _ => None
   }
   self.retained.remove(key)
@@ -190,16 +192,25 @@ fn Slice1Router::retained_first(self : Slice1Router, id : Int64, topic : Topic, 
   if kept.auth_gen != ag || kept.vault_gen != vg || kept.db != self.db.id {
     return None
   }
+  let want_typed = match self.typed_whole { Some(f) => f(id, topic); None => false }
+  if want_typed && kept.view is Some(tv) && hooks.answer_view is Some(av) {
+    return match av(topic, tv, kept.stamp) {
+      Some(v) => Some((CoreEvent::View(id, v), kept.stamp, kept.reads_chats))
+      None => None
+    }
+  }
+  if kept.value is Some(jv) {
+    return match (hooks.answer)(topic, jv, kept.stamp) {
+      Some(v) => Some((CoreEvent::Value(id, v, None), kept.stamp, kept.reads_chats))
+      None => None
+    }
+  }
   match (kept.view, hooks.answer_view) {
     (Some(tv), Some(av)) => match av(topic, tv, kept.stamp) {
       Some(v) => Some((CoreEvent::View(id, v), kept.stamp, kept.reads_chats))
       None => None
     }
-    (Some(_), None) => None
-    (None, _) => match (hooks.answer)(topic, kept.value, kept.stamp) {
-      Some(v) => Some((CoreEvent::Value(id, v, None), kept.stamp, kept.reads_chats))
-      None => None
-    }
+    _ => None
   }
 }
 

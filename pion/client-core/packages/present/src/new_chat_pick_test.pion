@@ -1,0 +1,40 @@
+// Unit tests for `ncp_raw_num_exact` / `ncp_opt_finite` precision preservation in `new_chat_pick.pion`.
+
+import "base_codec"
+
+fn ncp_test_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("new_chat_pick test failed: " + msg)
+  }
+}
+
+test "ncp_opt_finite rejects unrepresentable integer literals (spent.until) and keeps exact numbers" {
+  // 2^53 + 1 cannot be represented exactly as IEEE 754 Double -> must return Err(()) for legacy fallback.
+  let bad_obj = match base_codec::json_parse("{\"until\":9007199254740993}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("parse bad_obj: " + e)
+  }
+  ncp_test_must(ncp_opt_finite(bad_obj, "until") is Err(()), "9007199254740993 must be rejected")
+
+  let bad_neg = match base_codec::json_parse("{\"until\":-9007199254740993}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("parse bad_neg: " + e)
+  }
+  ncp_test_must(ncp_opt_finite(bad_neg, "until") is Err(()), "-9007199254740993 must be rejected")
+
+  // Exact integers (2^53, epoch ms, zero) and decimals stay accepted.
+  for raw in ["{\"until\":9007199254740992}", "{\"until\":1735800000000}", "{\"until\":0}", "{\"until\":12.5}"] {
+    let obj = match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic("parse ok: " + e)
+    }
+    ncp_test_must(ncp_opt_finite(obj, "until") is Ok(Some(_)), "exact number must pass: " + raw)
+  }
+
+  // Omitted or null yields Ok(None).
+  let empty = match base_codec::json_parse("{}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("parse empty: " + e)
+  }
+  ncp_test_must(ncp_opt_finite(empty, "until") is Ok(None), "missing until -> Ok(None)")
+}

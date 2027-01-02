@@ -33,7 +33,7 @@ fn w48a_sample_model_opt(usual_null : Bool) -> String {
 
 fn w48a_sample_new_chat(with_model : Bool, usual_null : Bool) -> String {
   let m = if with_model { ",\"model\":" + w48a_sample_model_opt(usual_null) } else { "" }
-  "{\"kept\":\"st1\",\"next\":\"ws1/st1\",\"stations\":[{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Maple\",\"summary\":\"ok\",\"online\":true,\"acceptAutoChats\":true,\"labels\":{\"env\":\"prod\"}}],\"any\":true,\"station\":{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Maple\",\"summary\":\"ok\",\"online\":true,\"acceptAutoChats\":true},\"waiting\":false,\"presets\":[],\"presetMarks\":[],\"autoPoolCount\":1,\"autoMode\":false,\"autoBlocked\":false" + m + "}"
+  "{\"kept\":\"st1\",\"next\":\"ws1/st1\",\"stations\":[{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Maple\",\"summary\":\"ok\",\"online\":true,\"acceptAutoChats\":true,\"labels\":{\"env\":\"prod\"}}],\"any\":true,\"station\":{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Maple\",\"summary\":\"ok\",\"online\":true,\"acceptAutoChats\":true},\"waiting\":false,\"presets\":[],\"presetMarks\":[],\"autoPoolCount\":1" + m + "}"
 }
 
 fn w48a_sample_pick_full(with_null_keep : Bool, force : Bool) -> String {

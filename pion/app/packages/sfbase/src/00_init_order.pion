@@ -2660,6 +2660,7 @@ let last_said : signals::Ref[Array[LastSaid]] = signals::ref_new([])
 struct LocalTypedSlot {
   owner : String
   key : String
+  station : String
   mut seq : Int64
   mut view : core_bus::TypedView
   mut mark : codec::Json

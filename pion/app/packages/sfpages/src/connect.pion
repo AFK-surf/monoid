@@ -773,7 +773,7 @@ fn cd_auto_tier_of(id : String, tier : String, worker : Bool) -> String {
 
 ///|
 /// What each of cd_auto_tiers() runs, held as model_triple_node reads it.
-fn cd_auto_tiers_held(src : sfbase::Source, station : String, id : String, worker : Bool) -> Array[signals::Computed[Option[codec::Json]]] {
+fn cd_auto_tiers_held(src : sfbase::Source, station : String, id : String, worker : Bool) -> Array[signals::Computed[Option[HeldPick]]] {
   collections::arr_map(cd_auto_tiers(), fn(tier) { triple_pick_held(src, station, cd_auto_tier_of(id, tier, worker)) })
 }
 
@@ -787,7 +787,7 @@ fn cd_control_room(e : view::View) -> Unit {
 ///|
 /// An automatic run's decision model, picked among those its station verified, and its three tiers' models, each the
 /// model control a connect's own is (`connect-tier:<id>:<tier>`, its Workers' `connect-worker-tier:`).
-fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Core, station : String, id : String, item : () -> Option[core_bus::TypedConnectView], worker : Bool, held : Array[signals::Computed[Option[codec::Json]]]) -> Unit {
+fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Core, station : String, id : String, item : () -> Option[core_bus::TypedConnectView], worker : Bool, held : Array[signals::Computed[Option[HeldPick]]]) -> Unit {
   let run = fn() { cd_auto_run_of(item(), worker) }
   let key = if worker { "workerBind" } else { "bind" }
   // (none verified now: the one it runs on said, nothing to open)
@@ -821,7 +821,7 @@ fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Cor
     let title = match tier { "high" => "web-pages.connect.autoTier.high"; "medium" => "web-pages.connect.autoTier.medium"; _ => "web-pages.connect.autoTier.low" }
     sf::said_row_node(b, fn() { sf::t(title) }, fn(e) {
       cd_control_room(e)
-      model_triple_node(e, src, station, cd_auto_tier_of(id, tier, worker), held=held[i], saved=signals::untracked(fn() { sf::t(if worker { "web-pages.connect.workerBindSaved" } else { "web-pages.connect.bindSaved" }) }))
+      model_triple_node(e, src, station, cd_auto_tier_of(id, tier, worker), held_pick=held[i], saved=signals::untracked(fn() { sf::t(if worker { "web-pages.connect.workerBindSaved" } else { "web-pages.connect.bindSaved" }) }))
     }, loc="src/sfpages/connect.pion:cd_auto_tiers_node:tier")
   }
 }

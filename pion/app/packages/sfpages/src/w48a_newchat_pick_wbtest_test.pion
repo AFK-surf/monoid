@@ -186,3 +186,227 @@ test "w48a native view N mark: hub_connect_create filters pick, reads hub_draft_
     w48a_must(hub_draft_moves_to(d) == Some(("agy", "gemini-helium")), "hub_draft_moves_to moved Claude pick to agy gemini-helium")
   })
 }
+
+test "w48a r2 local_first: native view N mark and Json::Object both drive Ready, blocked=profile, and waiting" {
+  sf::presenters_reset()
+  sfbase::reset()
+  let ready_raw = "{\"kept\":\"local\",\"next\":\"local/st1\",\"runtime\":\"claude\",\"any\":true,\"waiting\":false,\"down\":false}"
+  let blocked_raw = "{\"kept\":\"local\",\"next\":\"local/st1\",\"blocked\":\"profile\",\"any\":true,\"waiting\":false}"
+  let waiting_raw = "{\"kept\":\"local\",\"next\":\"local/st1\",\"runtime\":\"claude\",\"any\":true,\"waiting\":true}"
+  let logins_raw = "[{\"runtime\":\"codex\",\"installed\":true,\"loggedIn\":false,\"usable\":false}]"
+  guard core_bus::view_read("stationPart machineLogins", logins_raw) is Some(logins_tv) else { panic("bad machineLogins") }
+  let logins_mark = codec::Json::String("view 99484")
+  let cur_view : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let base_src = sfbase::made_source()
+  let src = sfbase::Source::{
+    ..base_src,
+    topic_read: fn(name, _params) {
+      if name == "stationPart" {
+        sfbase::Topic::{ value: Some(logins_mark), error: Option::None, version: 1 }
+      } else {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+    },
+  }
+  let w = sfbase::Workspace::{ id: "local", name: "This Mac", email: "", emoji: "", icon: "" }
+  let core = sfbase::settings_core(src, w)
+  let frame = NewChatNodeFrame::{
+    core,
+    ground: fn(_) { 0L },
+    width: fn() { 1280.0 },
+    apart: fn() { false },
+    pane: fn() { Option::None },
+    bar: fn(_) { },
+    over: fn(_, _) { },
+    foot: fn() { 0.0 },
+    in_place: false,
+    stays: Option::None,
+    sent: fn(_) { },
+  }
+  let t = triple_motion_tester(fn(root) {
+    let on = NewOn::{
+      page: root,
+      src,
+      w,
+      frame,
+      tips: sf::TipLayer::new(fn() { Option::None }),
+      view: fn() { cur_view.get() },
+      held: fn() { false },
+      error: fn() { "" },
+      station: fn() { Some(settings::obj([("station", settings::str("local/st1"))])) },
+      going: fn() { false },
+      focus_composer: fn() { },
+      controls: collections::ordered_map_new(),
+      refocus: signals::ref_new(Option::None),
+      refocus_n: signals::ref_new(0),
+    }
+    let was = sfbase::chats_typed_lookup.v
+    let r_tv = w48a_must_nc(ready_raw)
+    let b_tv = w48a_must_nc(blocked_raw)
+    let w_tv = w48a_must_nc(waiting_raw)
+    let r_mark = codec::Json::String("view 99485")
+    let b_mark = codec::Json::String("view 99486")
+    let w_mark = codec::Json::String("view 99487")
+    sfbase::chats_typed_lookup.v = fn(v) {
+      if physical_equal(v, logins_mark) { Some(logins_tv) } else if physical_equal(v, r_mark) { Some(r_tv) } else if physical_equal(v, b_mark) { Some(b_tv) } else if physical_equal(v, w_mark) { Some(w_tv) } else { was(v) }
+    }
+    // Native mark path: Ready, blocked=profile -> SignedOut("codex"), waiting -> Ready with station+runtime.
+    cur_view.set(Some(r_mark))
+    w48a_must(local_first(on) == LocalFirst::Ready, "native mark Ready")
+    w48a_must(local_first_sub(on) == sf::t("web-main.local.sub.plain", args=[("machine", local_machine_word())]), "native mark Ready sub")
+    cur_view.set(Some(b_mark))
+    w48a_must(local_first(on) == LocalFirst::SignedOut("codex"), "native mark blocked=profile must enter login branch")
+    cur_view.set(Some(w_mark))
+    w48a_must(local_first(on) == LocalFirst::Ready, "native mark waiting with runtime stays Ready")
+
+    // Json::Object path must match identically.
+    match (codec::parse_json(ready_raw), codec::parse_json(blocked_raw)) {
+      (Ok(rj), Ok(bj)) => {
+        cur_view.set(Some(rj))
+        w48a_must(local_first(on) == LocalFirst::Ready, "Json::Object Ready")
+        cur_view.set(Some(bj))
+        w48a_must(local_first(on) == LocalFirst::SignedOut("codex"), "Json::Object blocked=profile must enter login branch")
+      }
+      _ => panic("bad local_first fixture json")
+    }
+    sfbase::chats_typed_lookup.v = was
+  })
+  let _ = t
+  sfbase::reset()
+}
+
+test "w48a r2 hub wizard: native view N mark drives hints, model_triple widget, config, summary key isolation, and cleanup" {
+  sf::presenters_reset()
+  sfbase::reset()
+  triple_reset()
+  let full_raw = "{\"runtimeFixed\":false,\"partial\":true,\"value\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\"},\"valueOption\":{\"model\":\"claude-opus-5-5\",\"name\":\"Opus 5.5\",\"ids\":[\"claude-opus-5-5\"],\"maker\":{\"id\":\"anthropic\"},\"runtimes\":[\"claude\",\"agy\"]},\"draft\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\"},\"options\":[{\"model\":\"claude-opus-5-5\",\"name\":\"Opus 5.5\",\"ids\":[\"claude-opus-5-5\"],\"maker\":{\"id\":\"anthropic\"},\"runtimes\":[\"claude\",\"agy\"]},{\"model\":\"gemini-helium\",\"name\":\"Gemini Helium\",\"ids\":[\"gemini-helium\"],\"maker\":{\"id\":\"gemini\"},\"runtimes\":[\"agy\"]}],\"runtimes\":[\"claude\",\"agy\"],\"efforts\":[],\"accounts\":[],\"who\":\"\",\"autoNote\":\"\",\"changed\":false,\"was\":[],\"becomes\":[],\"modelText\":\"Opus 5.5\",\"accountText\":\"\",\"accountNote\":\"\",\"accountWarn\":false,\"saveText\":\"\"}"
+  let sum_raw = "{\"offers\":true,\"runtimeFixed\":false,\"value\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\"},\"draft\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\"},\"options\":[],\"runtimes\":[\"claude\"],\"efforts\":[],\"accounts\":[],\"who\":\"\",\"autoNote\":\"\",\"changed\":false,\"was\":[],\"becomes\":[],\"modelText\":\"Opus 5.5\",\"accountText\":\"\",\"accountNote\":\"\",\"accountWarn\":false,\"saveText\":\"\"}"
+  let full_tv = w48a_must_pick(full_raw)
+  let sum_tv = w48a_must_pick(sum_raw)
+  let full_mark = codec::Json::String("view 99488")
+  let sum_mark = codec::Json::String("view 99489")
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, full_mark) { Some(full_tv) } else if physical_equal(v, sum_mark) { Some(sum_tv) } else { was(v) }
+  }
+  let base_src = sfbase::made_source()
+  let mark_src = sfbase::Source::{
+    ..base_src,
+    topic_read: fn(name, params) {
+      if name == "pick" {
+        let is_sum = settings::flag(Some(codec::Json::Object(params)), "summary")
+        sfbase::Topic::{ value: Some(if is_sum { sum_mark } else { full_mark }), error: Option::None, version: 1 }
+      } else {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+    },
+  }
+  let core = sfbase::settings_core(mark_src, sfbase::Workspace::{ id: "ws1", name: "Willow Lab", email: "lin@example.com", emoji: "", icon: "" })
+  let here = settings::here_of(core, "ws1", "Willow Lab")
+
+  // Normal wizard: native mark renders partial hint + model_triple_node (NOT runtime select), and config agrees with pick_now.
+  let d = hub_draft_new(mark_src, core, here, "slack")
+  let t = triple_motion_tester(fn(root) { hub_run_model_node(root, d) })
+  t.draw()
+  w48a_must(t.find(sf::t("web-pages.connect.hub.modelPartial")) is Some(_), "normal wizard partial hint on native mark")
+  w48a_must(t.find(sf::t("web-pages.connect.hub.runtimesNone")) is None, "normal wizard must not claim runtimesNone on native mark")
+  w48a_must(t.find("Opus 5.5") is Some(_), "normal wizard renders model_triple_node on native mark")
+  w48a_must(hub_draft_pick_now(d) == Some(("claude", "claude-opus-5-5", "")), "normal wizard pick_now matches model")
+  d.picked_bind.set(hub_draft_pick_now(d))
+  w48a_must(hub_draft_config(d) is Some(_), "normal wizard config present")
+
+  // Colleague wizard: summary=true and full pick with same (station, of) must NOT collide.
+  let dc = hub_draft_new(mark_src, core, here, "slack", colleague=true)
+  let p_full = pick_params("ws1/hub", "connect-new:auto#" + dc.draft_id)
+  let p_sum = pick_summary_params("ws1/hub", "connect-new:auto#" + dc.draft_id)
+  let got_full = (dc.src.topic_read)("pick", p_full).value
+  let got_sum = (dc.src.topic_read)("pick", p_sum).value
+  match (sfbase::pick_view_of(got_full), sfbase::pick_view_of(got_sum)) {
+    (Some(fv), Some(sv)) => {
+      w48a_must(fv.options.items.length() == 1 && fv.options.items[0].model == "gemini-helium", "colleague full kept gemini-helium")
+      w48a_must(sv.offers == Some(true) && sv.options.items.length() == 0, "colleague summary kept distinct slot")
+    }
+    _ => panic("colleague summary/full marks collided or dropped")
+  }
+  hub_draft_close(dc)
+  w48a_must(sfbase::pick_view_of(got_full).is_none() && sfbase::pick_view_of(got_sum).is_none(), "hub_draft_close must clear draft owner marks")
+
+  // Cross-workspace auth boundary clears hub-pick slots scoped to ws1/hub.
+  let dc2 = hub_draft_new(mark_src, core, here, "slack", colleague=true)
+  let held_ws1 = (dc2.src.topic_read)("pick", pick_params("ws1/hub", "connect-new:auto#" + dc2.draft_id)).value
+  w48a_must(sfbase::pick_view_of(held_ws1).is_some(), "dc2 mark alive before auth boundary")
+  sfbase::invalidate_auth_scope(mark_src, fn(name, params) {
+    name == "pick" && settings::text(Some(codec::Json::Object(params)), "station").starts_with("ws1/")
+  })
+  w48a_must(sfbase::pick_view_of(held_ws1).is_none(), "invalidate_auth_scope must drop ws1 derived pick marks")
+
+  // Non-partial multi-runtime valueOption triggers bothRuntimes hint.
+  let multi_raw = full_raw.replace("\"partial\":true,", "")
+  let multi_tv = w48a_must_pick(multi_raw)
+  let multi_mark = codec::Json::String("view 99490")
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, multi_mark) { Some(multi_tv) } else { was(v) }
+  }
+  let multi_src = sfbase::Source::{
+    ..base_src,
+    topic_read: fn(name, _params) {
+      if name == "pick" {
+        sfbase::Topic::{ value: Some(multi_mark), error: Option::None, version: 1 }
+      } else {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+    },
+  }
+  let dm = hub_draft_new(multi_src, sfbase::settings_core(multi_src, sfbase::Workspace::{ id: "ws1", name: "Willow Lab", email: "lin@example.com", emoji: "", icon: "" }), here, "slack")
+  let tm = triple_motion_tester(fn(root) { hub_run_model_node(root, dm) })
+  tm.draw()
+  w48a_must(tm.find(sf::t("web-pages.connect.bothRuntimes")) is Some(_), "bothRuntimes hint shown on native mark with >1 valueOption.runtimes")
+
+  sfbase::chats_typed_lookup.v = was
+  triple_reset()
+  sfbase::reset()
+}
+
+test "w48a r2 held pick and fresh scene survive native view N mark eviction" {
+  sf::presenters_reset()
+  sfbase::reset()
+  let pk_raw = "{\"offers\":true,\"runtimeFixed\":false,\"value\":{\"model\":\"claude-sonnet-5\",\"runtime\":\"claude\"},\"valueOption\":{\"model\":\"claude-sonnet-5\",\"name\":\"Sonnet 5\",\"ids\":[\"claude-sonnet-5\"],\"maker\":{\"id\":\"anthropic\"},\"runtimes\":[\"claude\"]},\"account\":{\"text\":\"dev\",\"level\":\"amber\",\"profile\":{\"id\":\"p1\",\"name\":\"dev@example.com\",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"mark\":\"5h\",\"left\":42,\"level\":\"ok\"}]}}},\"draft\":{\"model\":\"claude-sonnet-5\",\"runtime\":\"claude\"},\"options\":[],\"runtimes\":[\"claude\"],\"efforts\":[],\"accounts\":[],\"who\":\"\",\"autoNote\":\"\",\"changed\":false,\"was\":[],\"becomes\":[],\"modelText\":\"Sonnet 5\",\"accountText\":\"\",\"accountNote\":\"\",\"accountWarn\":false,\"saveText\":\"\"}"
+  let pk_tv = w48a_must_pick(pk_raw)
+  let pk_mark = codec::Json::String("view 99492")
+  let cur : signals::Signal[Option[codec::Json]] = signals::signal(Some(pk_mark))
+  let base_src = sfbase::made_source()
+  let src = sfbase::Source::{
+    ..base_src,
+    topic_read: fn(name, _params) {
+      if name == "pick" {
+        sfbase::Topic::{ value: cur.get(), error: Option::None, version: 1 }
+      } else {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+    },
+  }
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, pk_mark) { Some(pk_tv) } else { was(v) }
+  }
+  let held = triple_pick_summary_held(src, "ws1/st1", "session:k1")
+  w48a_must(pick_shows_quota_held(held.get()), "held summary pick reads quota before eviction")
+  // Evict native mark and enter (None, None) re-ask gap -> decoded TypedPickView stays valid.
+  sfbase::chats_typed_lookup.v = was
+  cur.set(Option::None)
+  w48a_must(pick_shows_quota_held(held.get()), "held summary pick keeps decoded TypedPickView across eviction gap")
+
+  // fresh_scene_hold snapshots native newChat mark across eviction and clears on fresh_reset.
+  let nc_raw = "{\"kept\":\"st1\",\"next\":\"ws1/st1\",\"any\":true,\"waiting\":false}"
+  let nc_tv = w48a_must_nc(nc_raw)
+  let nc_mark = codec::Json::String("view 99493")
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, nc_mark) { Some(nc_tv) } else { was(v) }
+  }
+  let snap = sfbase::fresh_scene_hold(Some(nc_mark), "main", station="ws1/st1")
+  sfbase::chats_typed_lookup.v = was
+  w48a_must(match sfbase::new_chat_view_of(snap) { Some(nv) => nv.kept == "st1"; None => false }, "fresh_scene_hold keeps newChat view after eviction")
+  sfbase::fresh_reset()
+  w48a_must(sfbase::new_chat_view_of(snap).is_none(), "fresh_reset drops fresh_scene_hold mark")
+  sfbase::reset()
+}

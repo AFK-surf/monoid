@@ -11,7 +11,7 @@ fn rrt_must(cond : Bool, msg : String) -> Unit {
 
 fn rrt_page(ws : String) -> (String, Retained) {
   let topic = Topic::{ name: "newChat", params: [("scope", base_codec::json_str(ws))] }
-  (topic_key(topic), Retained::{ topic, value: base_codec::Json::Null, view: Option::None, stamp: "s-" + ws, auth_gen: 0L, vault_gen: 0L, db: 1, reads_chats: false })
+  (topic_key(topic), Retained::{ topic, value: Option::None, view: Option::None, stamp: "s-" + ws, auth_gen: 0L, vault_gen: 0L, db: 1, reads_chats: false })
 }
 
 test "retained: the pages of five workspaces opened and let go of in turn are four kept, the first let go of" {

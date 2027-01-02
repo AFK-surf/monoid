@@ -184,7 +184,8 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
     // the page becomes the chat, in place, now: the scene leaving over it from here (new_chat_left), with the words
     // (all of what the chat's page reads as it mounts — its scene, its composer's room and place, its foot, its fly_after —
     // said before `became` mounts it)
-    fresh.scene.set(v)
+    let scene_key = match stays { Some(_) => "side:" + draft; Option::None => "main" }
+    fresh.scene.set(sfbase::fresh_scene_hold(v, scene_key, station=station))
     leaves()
     // (a page that stays where it is (a side chat's): none becomes the chat in its place)
     if stays is Option::None {

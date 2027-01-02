@@ -111,6 +111,7 @@ struct TriplePanel {
   all : signals::Signal[Bool]
   sidekick : signals::Signal[Bool]
   mut pick : Option[codec::Json]
+  mut pick_typed : Option[core_bus::TypedPickView]
   shown : collections::OrderedMap[String, String]
   // the configuration being put back among those used most, by its key: its row brought in sight as it comes
   mut put_back : String
@@ -153,7 +154,10 @@ fn TriplePanel::pick_now(self : TriplePanel, src : sfbase::Source, station : Str
   if self.serial == 0 || sf::presented_open_of(self.serial) {
     // (its last as it leaves: what it shows stays while it goes)
     { let subject = self.pick_live(src, station, of); match subject {
-      Option::Some(_) => { let v = subject; self.pick = v }
+      Option::Some(_) => {
+        self.pick = subject
+        self.pick_typed = sfbase::pick_view_of(subject)
+      }
       Option::None => ()
     } }
   }
@@ -162,7 +166,11 @@ fn TriplePanel::pick_now(self : TriplePanel, src : sfbase::Source, station : Str
 
 ///|
 fn TriplePanel::pick_now_mt(self : TriplePanel, src : sfbase::Source, station : String, of : String) -> Option[MtVal] {
-  mt_pick_of(self.pick_now(src, station, of))
+  let _ = self.pick_now(src, station, of)
+  match self.pick_typed {
+    Some(tv) => Some(MtVal::Pick(tv))
+    Option::None => mt_pick_of(self.pick)
+  }
 }
 
 ///|
@@ -595,10 +603,18 @@ fn pick_summary_params(station : String, of : String) -> collections::OrderedMap
 ///|
 /// Whether a pick `v` (the `pick` topic's) offers a model to run on: models to pick, or another station's.
 fn pick_offers_mt(v : Option[MtVal]) -> Bool {
-  match mt_field(v, "offers") {
-    Some(MtVal::Bool(true)) | Some(MtVal::Json(codec::Json::True)) => true
-    Some(MtVal::Bool(false)) | Some(MtVal::Json(codec::Json::False)) => false
-    _ => mt_items(v, "options").length() > 0 || triple_other_stations_mt(v)
+  match v {
+    Some(MtVal::Pick(tv)) =>
+    match tv.offers {
+      Some(b) => b
+      None => tv.options.items.length() > 0 || triple_other_stations_mt(v)
+    }
+    _ =>
+    match mt_field(v, "offers") {
+      Some(MtVal::Bool(true)) | Some(MtVal::Json(codec::Json::True)) => true
+      Some(MtVal::Bool(false)) | Some(MtVal::Json(codec::Json::False)) => false
+      _ => mt_has_items(v, "options") || triple_other_stations_mt(v)
+    }
   }
 }
 
@@ -608,15 +624,22 @@ fn pick_offers(v : Option[codec::Json]) -> Bool {
 
 ///|
 /// The `pick` topic of `of` on `station` as model_triple_node reads it (what it last was while it is asked again):
-/// what is beside the control handed it (model_triple_node's `held`) reads the same pick, nothing asked twice.
-pub fn triple_pick_held(src : sfbase::Source, station : String, of : String) -> signals::Computed[Option[codec::Json]] {
-  sfbase::topic_value_held(src, "pick", pick_params(station, of))
+/// decoded as `HeldPick` so native `"view N"` marks never dangle across re-asks.
+pub fn triple_pick_held(src : sfbase::Source, station : String, of : String) -> signals::Computed[Option[HeldPick]] {
+  sfbase::topic_typed_held(src, "pick", pick_params(station, of), held_pick_of)
 }
 
 ///|
-/// The closed-control `pick` summary topic (`summary: true`) of `of` on `station`.
-pub fn triple_pick_summary_held(src : sfbase::Source, station : String, of : String) -> signals::Computed[Option[codec::Json]] {
-  sfbase::topic_value_held(src, "pick", pick_summary_params(station, of))
+/// The closed-control `pick` summary topic (`summary: true`) of `of` on `station`, decoded as `HeldPick`.
+pub fn triple_pick_summary_held(src : sfbase::Source, station : String, of : String) -> signals::Computed[Option[HeldPick]] {
+  sfbase::topic_typed_held(src, "pick", pick_summary_params(station, of), held_pick_of)
+}
+
+///|
+/// Whether model_triple_node shows held pick `v`'s allowance itself.
+pub fn pick_shows_quota_held(v : Option[HeldPick]) -> Bool {
+  let mv = mt_held_pick_of(v)
+  pick_offers_mt(mv) && sfbase::has_quota(mt_profile_quota(mt_field(mt_field(mt_field(mv, "account"), "profile"), "quota")))
 }
 
 ///|
@@ -1054,6 +1077,7 @@ fn open_triple_panel_inner(src : sfbase::Source, station : String, of : String, 
     all: signals::signal(false),
     sidekick: signals::signal(false),
     pick: Option::None,
+    pick_typed: Option::None,
     shown: collections::ordered_map_new(),
     put_back: "",
     asks: asks,
@@ -1130,7 +1154,7 @@ fn choice_side(from : sf::Beside) -> view::Side {
 /// row's; a capsule of the composer's glass over the page; what it runs another's to say, a press `on_bound`'s.
 /// `ask_open`: asked from elsewhere as it is made (a new chat's `model` asked of its page), its panel opened as it is
 /// first placed, as the old one's is as it is seen.
-pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : String, of : String, saved? : String, face? : () -> Option[codec::Json], face_typed? : () -> Option[core_bus::TypedNewChatPick], held? : signals::Computed[Option[codec::Json]], small? : Bool, floating? : Bool, bound? : () -> Bool, on_bound? : (sf::Beside) -> Unit, ask_open? : Bool, instead? : () -> String, chat? : sfbase::ChatRef, on_commit? : (view::View, Bool) -> Unit, made? : (view::View) -> Unit, tips? : sf::TipLayer) -> Unit {
+pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : String, of : String, saved? : String, face? : () -> Option[codec::Json], face_held? : () -> Option[HeldPick], face_typed? : () -> Option[core_bus::TypedNewChatPick], held? : signals::Computed[Option[codec::Json]], held_pick? : signals::Computed[Option[HeldPick]], small? : Bool, floating? : Bool, bound? : () -> Bool, on_bound? : (sf::Beside) -> Unit, ask_open? : Bool, instead? : () -> String, chat? : sfbase::ChatRef, on_commit? : (view::View, Bool) -> Unit, made? : (view::View) -> Unit, tips? : sf::TipLayer) -> Unit {
   let saved = match saved { Some(v2) => v2, None => "" }
   let small = match small { Some(v2) => v2, None => false }
   let floating = match floating { Some(v2) => v2, None => false }
@@ -1140,34 +1164,48 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
 
   let me = triple_pick_key(station, of)
   let dkey = pick_save_key(station, of)
-  let is_face = face is Some(_) || face_typed is Some(_)
-  let v : () -> Option[MtVal] = match (face_typed, face) {
-    (Some(ft), Some(f)) => fn() {
+  let is_face = face is Some(_) || face_held is Some(_) || face_typed is Some(_)
+  let v : () -> Option[MtVal] = match (face_typed, face_held, face) {
+    (Some(ft), _, Some(f)) => fn() {
       match ft() {
         Some(p) => Some(MtVal::NewChatPick(p))
         None => mt_pick_of(f())
       }
     }
-    (Some(ft), Option::None) => fn() { mt_nc_pick_of(ft()) }
-    (Option::None, Some(f)) => fn() { mt_pick_of(f()) }
-    (Option::None, Option::None) => {
-      // (what is beside it may read the same pick it shows: `held`, triple_pick_held's, one read for both)
-      let v_held = match held {
-        Some(h) => h
-        Option::None => triple_pick_held(src, station, of)
+    (Some(ft), Some(fh), Option::None) => fn() {
+      match ft() {
+        Some(p) => Some(MtVal::NewChatPick(p))
+        None => mt_held_pick_of(fh())
       }
-      fn() { mt_pick_of(v_held.get()) }
+    }
+    (Some(ft), Option::None, Option::None) => fn() { mt_nc_pick_of(ft()) }
+    (Option::None, Some(fh), _) => fn() { mt_held_pick_of(fh()) }
+    (Option::None, Option::None, Some(f)) => fn() { mt_pick_of(f()) }
+    (Option::None, Option::None, Option::None) =>
+    match (held_pick, held) {
+      (Some(hp), _) => fn() { mt_held_pick_of(hp.get()) }
+      (Option::None, Some(h)) => fn() { mt_pick_of(h.get()) }
+      (Option::None, Option::None) => {
+        let v_held = triple_pick_held(src, station, of)
+        fn() { mt_held_pick_of(v_held.get()) }
+      }
     }
   }
   // (a face is drawn only of a control that runs on a model: there are models to pick; a summary face names `offers`,
   // while an older core ignoring `summary` returns a full PickView carrying `options` without `offers`)
   let offers = fn() {
-    match mt_field(v(), "offers") {
-      Some(MtVal::Bool(true)) | Some(MtVal::Json(codec::Json::True)) => true
-      Some(MtVal::Bool(false)) | Some(MtVal::Json(codec::Json::False)) => false
-      _ => match mt_field(v(), "options") {
-        Some(MtVal::Arr(_)) | Some(MtVal::Json(codec::Json::Array(_))) => pick_offers_mt(v())
-        _ => is_face || pick_offers_mt(v())
+    let cur = v()
+    match cur {
+      Some(MtVal::Pick(tv)) =>
+      match tv.offers {
+        Some(b) => b
+        None => tv.options.items.length() > 0 || triple_other_stations_mt(cur)
+      }
+      _ =>
+      match mt_field(cur, "offers") {
+        Some(MtVal::Bool(true)) | Some(MtVal::Json(codec::Json::True)) => true
+        Some(MtVal::Bool(false)) | Some(MtVal::Json(codec::Json::False)) => false
+        _ => if mt_is_arr_field(cur, "options") { pick_offers_mt(cur) } else { is_face || pick_offers_mt(cur) }
       }
     }
   }
@@ -3549,7 +3587,7 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
           let absent = missing.contains(r)
           Some(sf::choice(r, settings::runtime_label(r), note=if absent { sf::t("web-main.model.runtimeNotInstalled") } else { "" }, icon="runtime:" + r, disabled=absent))
         }
-          _ => None
+        _ => None
         }
       })
       if !missing.is_empty() {

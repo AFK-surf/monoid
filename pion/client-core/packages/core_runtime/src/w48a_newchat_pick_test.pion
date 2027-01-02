@@ -100,24 +100,95 @@ test "w48a runtime: newChat and pick (full + summary) emit Typed on native bus a
   w48a_rt_must(pk_sum_model_2 == "claude-sonnet-5-5", "typed pick summary refresh model=" + pk_sum_model_2)
 
   // 2. Native bus OFF (`core_bus::disable()`, `active_gen() == 0`):
-  //    subscribe emits JSON value, refresh emits keyed delta matching NEW_CHAT_SPEC / PICK_SPEC.
+  //    unsubscribe typed subs first, subscribe with keyed:true, and replay every Delta via apply_keyed.
+  send(h, sess, "{\"id\":481,\"unsubscribe\":true}")
+  send(h, sess, "{\"id\":482,\"unsubscribe\":true}")
+  send(h, sess, "{\"id\":483,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
   core_bus::disable()
   w48a_rt_must(core_bus::active_gen() == 0, "bus must be disabled (active_gen == 0)")
   unsafe { pion_rt_test_emitted_clear() }
   send(h, sess, "{\"id\":491,\"subscribe\":{\"topic\":\"newChat\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true}")
   send(h, sess, "{\"id\":492,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\"},\"keyed\":true}")
-  send(h, sess, "{\"id\":493,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\",\"summary\":true}}")
+  send(h, sess, "{\"id\":493,\"subscribe\":{\"topic\":\"pick\",\"station\":\"" + st1 + "\",\"of\":\"new\",\"summary\":true},\"keyed\":true}")
   let _ = drain_and_emit(sess)
   w48a_rt_must(rtc_frames().length() == 0, "no typed bus markers when disabled (subscribe)")
+  let states : Map[Int64, base_codec::Json] = Map::new()
+  let deltas : Map[Int64, Int] = Map::new()
+  let keyed_keys : Map[Int64, Array[String]] = Map::new()
+  let w48a_replay = fn(text : String) {
+    for raw_line in text.split("\n") {
+      let line = raw_line.trim()
+      if line == "" || !line.starts_with("{") { continue }
+      match base_codec::json_parse(line) {
+        base_codec::JsonParseResult::Ok(frame) =>
+        match base_codec::json_get(frame, "id") {
+          Some(base_codec::Json::Num(fid, _)) => {
+            let sid = fid.to_int64()
+            match (base_codec::json_get(frame, "value"), base_codec::json_get(frame, "delta")) {
+              (Some(v), _) => states.set(sid, v)
+              (_, Some(base_codec::Json::Arr(ops))) => {
+                deltas.set(sid, deltas.get(sid).unwrap_or(0) + 1)
+                let ks = keyed_keys.get(sid).unwrap_or([])
+                for op in ops {
+                  match base_codec::json_get(op, "key") {
+                    Some(base_codec::Json::Arr(parts)) => {
+                      for part in parts {
+                        if part is base_codec::Json::Str(s) { ks.push(s) }
+                      }
+                    }
+                    _ => ()
+                  }
+                }
+                keyed_keys.set(sid, ks)
+                match states.get(sid) {
+                  Some(prev) => states.set(sid, protocol::apply_keyed(prev, ops))
+                  None => w48a_rt_must(false, "delta before value for id=" + sid.to_string())
+                }
+              }
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+        base_codec::JsonParseResult::Err(e) => w48a_rt_must(false, "invalid emitted JSON: " + e + " line=" + line)
+      }
+    }
+  }
+  let w48a_get = fn(id : Int64, label : String) -> base_codec::Json {
+    match states.get(id) { Some(v) => v; None => panic("missing " + label + " state") }
+  }
+  let w48a_str_eq = fn(o : base_codec::Json, k : String, want : String) -> Bool {
+    match base_codec::json_get(o, k) { Some(base_codec::Json::Str(s)) => s == want; _ => false }
+  }
+  let w48a_bool_eq = fn(o : base_codec::Json, k : String, want : Bool) -> Bool {
+    match base_codec::json_get(o, k) { Some(base_codec::Json::Bool(b)) => b == want; _ => false }
+  }
   let sub_text = emitted_text()
-  w48a_rt_must(emitted("{\"id\":491,\"value\":{") >= 1 && emitted("\"kept\":\"" + IT_ST1 + "\"") >= 1, "off-bus newChat value: " + sub_text)
-  w48a_rt_must(emitted("{\"id\":492,\"value\":{") >= 1 && emitted("\"options\":[") >= 1, "off-bus pick full value: " + sub_text)
-  w48a_rt_must(emitted("{\"id\":493,\"value\":{") >= 1 && emitted("\"offers\":true") >= 1, "off-bus pick summary value: " + sub_text)
+  w48a_replay(sub_text)
+  let s491 = w48a_get(491L, "491")
+  let s492 = w48a_get(492L, "492")
+  let s493 = w48a_get(493L, "493")
+  w48a_rt_must(w48a_str_eq(s491, "kept", IT_ST1), "off-bus 491 kept=" + base_codec::json_stringify(s491))
+  w48a_rt_must(match base_codec::json_get(s492, "options") { Some(base_codec::Json::Arr(xs)) => xs.length() == 2; _ => false }, "off-bus 492 options len")
+  w48a_rt_must(w48a_bool_eq(s493, "offers", true), "off-bus 493 offers=true")
 
-  // Trigger overview update (adds model on st1) + station pick change -> keyed deltas.
+  // Trigger newChat.pick -> IT_ST2 first (pick.save on st1 resets kept back to st1).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":494,\"call\":\"newChat.pick\",\"params\":{\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + IT_ST2 + "\"}}")
+  let _ = drain_and_emit(sess)
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
+  w48a_rt_must(rtc_frames().length() == 0, "no typed bus markers when disabled (newChat.pick)")
+  let pick_st_text = emitted_text()
+  w48a_replay(pick_st_text)
+  w48a_rt_must(deltas.get(491L).unwrap_or(0) >= 1, "491 must emit delta on newChat.pick: " + pick_st_text)
+  let r491_st2 = w48a_get(491L, "491 newChat.pick")
+  w48a_rt_must(w48a_str_eq(r491_st2, "kept", IT_ST2), "replayed 491 kept after newChat.pick=" + base_codec::json_stringify(r491_st2))
+
+  // Trigger overview update (adds model on st1) + station pick change -> keyed deltas replayed cleanly.
   unsafe { pion_rt_test_emitted_clear() }
   h.overviews.set(st1, ov_b)
-  send(h, sess, "{\"id\":494,\"call\":\"newChat.pick\",\"params\":{\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + IT_ST2 + "\"}}")
   send(h, sess, "{\"id\":495,\"call\":\"pick.set\",\"params\":{\"station\":\"" + st1 + "\",\"of\":\"new\",\"model\":\"claude-haiku-5\"}}")
   send(h, sess, "{\"id\":496,\"call\":\"pick.save\",\"params\":{\"station\":\"" + st1 + "\",\"of\":\"new\"}}")
   sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(st1, ["s-1"]))
@@ -126,9 +197,19 @@ test "w48a runtime: newChat and pick (full + summary) emit Typed on native bus a
   let _ = h.rt.run_ready()
   w48a_rt_must(rtc_frames().length() == 0, "no typed bus markers when disabled (refresh)")
   let off_text = emitted_text()
-  w48a_rt_must(emitted("{\"id\":491,\"delta\":[") >= 1 && emitted("\"kept\"") >= 1, "off-bus newChat refresh delta: " + off_text)
-  w48a_rt_must(emitted("{\"id\":492,\"delta\":[") >= 1 && emitted("\"key\":[\"model\"]") >= 1 && emitted("claude-haiku-5") >= 1, "off-bus keyed pick full refresh delta: " + off_text)
-  w48a_rt_must(emitted("{\"id\":493,\"delta\":[") >= 1 && emitted("claude-haiku-5") >= 1, "off-bus pick summary refresh delta: " + off_text)
+  w48a_replay(off_text)
+  w48a_rt_must(deltas.get(491L).unwrap_or(0) >= 1, "491 must emit delta: " + off_text)
+  w48a_rt_must(deltas.get(492L).unwrap_or(0) >= 1, "492 must emit delta: " + off_text)
+  w48a_rt_must(deltas.get(493L).unwrap_or(0) >= 1, "493 must emit delta: " + off_text)
+  w48a_rt_must(keyed_keys.get(492L).unwrap_or([]).contains("model"), "492 must emit keyed op on model: " + off_text)
+  let r491 = w48a_get(491L, "491 refresh")
+  let r492 = w48a_get(492L, "492 refresh")
+  let r493 = w48a_get(493L, "493 refresh")
+  w48a_rt_must(w48a_str_eq(r491, "kept", IT_ST1), "replayed 491 kept after pick.save on st1=" + base_codec::json_stringify(r491))
+  w48a_rt_must(match base_codec::json_get(r492, "value") { Some(v) => w48a_str_eq(v, "model", "claude-haiku-5"); None => false }, "replayed 492 model")
+  w48a_rt_must(match base_codec::json_get(r492, "options") { Some(base_codec::Json::Arr(xs)) => xs.length() == 3; _ => false }, "replayed 492 options len 3")
+  w48a_rt_must(match base_codec::json_get(r493, "value") { Some(v) => w48a_str_eq(v, "model", "claude-haiku-5"); None => false }, "replayed 493 model")
+  w48a_rt_must(w48a_bool_eq(r493, "offers", true), "replayed 493 offers=true")
 
   // Confirm NEW_CHAT_SPEC keyed station list op fires on station change when bus is off.
   unsafe { pion_rt_test_emitted_clear() }
@@ -138,8 +219,35 @@ test "w48a runtime: newChat and pick (full + summary) emit Typed on native bus a
   h.rt.advance(50)
   let _ = h.rt.run_ready()
   let st_text = emitted_text()
-  w48a_rt_must(emitted("{\"id\":491,\"delta\":[") >= 1 && emitted("\"key\":[\"station\"]") >= 1, "off-bus keyed newChat stations delta: " + st_text)
+  w48a_replay(st_text)
+  w48a_rt_must(keyed_keys.get(491L).unwrap_or([]).contains("station"), "491 must emit keyed op on station: " + st_text)
+  let r491_st = w48a_get(491L, "491 station")
+  let mut st1_sessions = -1
+  match base_codec::json_get(r491_st, "stations") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for row in xs {
+        if w48a_str_eq(row, "id", IT_ST1) {
+          match base_codec::json_get(row, "overview") {
+            Some(ov) => match base_codec::json_get(ov, "counts") {
+              Some(c) => match base_codec::json_get(c, "sessions") {
+                Some(base_codec::Json::Num(n, _)) => st1_sessions = n.to_int()
+                _ => ()
+              }
+              None => ()
+            }
+            None => ()
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  w48a_rt_must(st1_sessions == 3, "replayed 491 station sessions=3, got " + st1_sessions.to_string())
 
+  send(h, sess, "{\"id\":491,\"unsubscribe\":true}")
+  send(h, sess, "{\"id\":492,\"unsubscribe\":true}")
+  send(h, sess, "{\"id\":493,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
   core_bus::disable()
   w48a_rt_must(core_bus::active_gen() == 0, "bus must remain disabled at test end")
   set_current_session(None)

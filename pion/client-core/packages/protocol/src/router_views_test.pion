@@ -4342,3 +4342,52 @@ test "router views: w48a newChat and pick (full + summary) via parse_client_mess
     let _ = r.handle(CoreRequest::Unsubscribe(sub_t2, false, false))
   }
 }
+
+test "router views: retained View preserves projected_at=-1 and off-bus wire_from retention stays typed on resubscribe" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let whole_flag : Array[Bool] = [false]
+  r.set_typed_whole(
+    fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && core_bus::is_view_topic(t.name) },
+    fn(_ : Option[Int64]) -> Unit { () },
+  )
+  let nc0 = "{\"kept\":\"st1\",\"next\":\"ws1/st1\",\"any\":true,\"waiting\":false,\"presets\":[],\"presetMarks\":[],\"autoPoolCount\":0}"
+  guard core_bus::view_read("newChat", nc0) is Some(v0) else { panic("bad nc0") }
+  let want0 = rv_parse_json(core_bus::view_text(v0).1)
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, v0)) })
+  r.set_retained_hooks(RetainedHooks::new(
+    fn(_t : Topic, _v : base_codec::Json) -> Option[String] { Some("st-1") },
+    fn(_t : Topic, v : base_codec::Json, _s : String) -> Option[base_codec::Json] { Some(v) },
+    fn(f : () -> Unit) -> Unit { f() },
+    stamp_view=Some(fn(_t : Topic, _tv : core_bus::TypedView) -> Option[String] { Some("st-1") }),
+    answer_view=Some(fn(_t : Topic, tv : core_bus::TypedView, _s : String) -> Option[core_bus::TypedView] { Some(tv) }),
+  ))
+  let topic = Topic::{ name: "newChat", params: [("scope", base_codec::json_str("ws1"))] }
+
+  // 1. Off-bus subscriber gets Value backed by wire_from, then unsubscribes -> Retained keeps both value and view.
+  whole_flag[0] = false
+  rv_must(r.handle(CoreRequest::Subscribe(910L, topic, true, None, None, SubGen::none())) is Some(CoreEvent::Value(910L, _, None)), "off-bus initial Value")
+  let _ = r.handle(CoreRequest::Unsubscribe(910L, false, false))
+
+  // 2. Typed subscriber re-opens -> gets retained CoreEvent::View AND keeps projected_at == -1L + retained.answered == Some(911L).
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(911L, topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::View(911L, tv)) => rv_must(core_bus::same_view(Some(tv), Some(v0)), "retained View mismatch")
+    _ => rv_must(false, "expected retained CoreEvent::View after off-bus wire_from unsubscribe")
+  }
+  match r.subs.get(911L) {
+    Some(sub) => rv_must(sub.projected_at == -1L, "retained View projected_at must stay -1L after first_view, got " + sub.projected_at.to_string())
+    None => rv_must(false, "missing sub 911")
+  }
+  rv_must(r.retained.answered == Some(911L), "retained.answered must be Some(911L)")
+
+  // 3. Unsubscribe typed -> resubscribe off-bus -> returns retained CoreEvent::Value matching want0.
+  let _ = r.handle(CoreRequest::Unsubscribe(911L, false, false))
+  whole_flag[0] = false
+  match r.handle(CoreRequest::Subscribe(912L, topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(912L, v, None)) => rv_must(json_equal(v, want0), "retained off-bus Value mismatch")
+    _ => rv_must(false, "expected retained CoreEvent::Value for off-bus resubscribe")
+  }
+  let _ = r.handle(CoreRequest::Unsubscribe(912L, false, false))
+}
