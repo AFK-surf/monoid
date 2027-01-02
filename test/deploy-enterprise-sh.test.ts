@@ -709,6 +709,54 @@ test("a rollback fetches a pinned public commit this checkout lacks and still re
   assert.equal(f.readTrace().filter((c) => c.tool === "pre-deploy-check").length, 0);
 });
 
+test("a rollback in a partial checkout fetches the pinned commit's files without the deploy secrets", (t) => {
+  const f = setupFixture({ useRealGit: true });
+  t.after(f.cleanup);
+  // The public repository, whose older commit an enterprise rollback pins.
+  const upstream = gitRepo(join(f.base, "core-origin"));
+  upstream.gr("config", "uploadpack.allowFilter", "true");
+  const shared = { ".github/deploy-enterprise.sh": readFileSync(scriptSrc, "utf8"), "package.json": '{"name":"core"}\n', "pnpm-lock.yaml": "same\n" };
+  const old = upstream.commit("k1", { ...shared, "cloud/src/old.ts": "export const gone = 1;\n" });
+  const current = upstream.commit("k2", { "cloud/src/old.ts": null, "cloud/src/new.ts": "export const kept = 1;\n" });
+
+  // This checkout: a partial clone with every commit but only the current commit's files. Its fetches of the rest go
+  // through an upload-pack that writes down the environment it was started with.
+  rmSync(f.repo, { recursive: true, force: true });
+  execFileSync("git", ["clone", "-q", "--filter=blob:none", `file://${join(f.base, "core-origin")}`, f.repo], { env: cleanGitEnv() });
+  const seenEnv = join(f.base, "upload-pack-env");
+  const uploadPack = join(f.base, "upload-pack");
+  writeFileSync(uploadPack, `#!/bin/sh\nenv > ${bashQuote(seenEnv)}\nexec git upload-pack "$@"\n`, { mode: 0o755 });
+  execFileSync("git", ["-C", f.repo, "config", "remote.origin.uploadpack", uploadPack], { env: cleanGitEnv() });
+  mkdirSync(join(f.repo, "node_modules"));
+  assert.equal(execFileSync("git", ["-C", f.repo, "cat-file", "-t", old], { env: cleanGitEnv(), encoding: "utf8" }).trim(), "commit");
+  assert.equal(execFileSync("git", ["-C", f.repo, "rev-parse", "--is-shallow-repository"], { env: cleanGitEnv(), encoding: "utf8" }).trim(), "false");
+
+  const ent = gitRepo(join(f.base, "ent-origin"));
+  const rolled = entCommit(ent, "e1", old, { "scripts/pre-deploy-check.sh": PRECHECK_SCRIPT });
+  entCommit(ent, "e2", current, { "f.txt": "v2\n" });
+
+  const secrets: Record<string, string> = {};
+  for (const k of STRIPPED_PNPM_SECRETS) secrets[k] = `secret-${k}`;
+  secrets.AFK_OIDC_PRIMARY = "1";
+  secrets.AFK_OIDC_JSON = "{}";
+  const snapshot = join(f.base, "snapshot");
+  const res = f.run(["--dry-run", "--ref", rolled, "api"], { ...secrets, ENTERPRISE_REPO_URL: join(f.base, "ent-origin"), FAKE_CLOUD_SNAPSHOT: snapshot });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, new RegExp(`^enterprise-deploy: rollback_core_commit=${old}$`, "m"));
+  assert.deepEqual(readdirSync(join(snapshot, "src")), ["old.ts"]);
+  assert.ok(existsSync(seenEnv), "the pinned commit's files were fetched");
+  const names = readFileSync(seenEnv, "utf8").split("\n").map((l) => l.split("=")[0]);
+  for (const k of STRIPPED_PNPM_SECRETS) assert.ok(!names.includes(k), `the fetch sees no ${k}`);
+
+  // The Admin of a rollback installs its public commit's own packages, never linking this checkout's.
+  const admin = f.run(["--dry-run", "--ref", rolled, "admin"], { ENTERPRISE_REPO_URL: join(f.base, "ent-origin") });
+  assert.equal(admin.status, 0, admin.stderr);
+  const installs = f.readTrace().filter((c) => c.tool === "pnpm");
+  assert.equal(installs.length, 1);
+  assert.match(installs[0].cwd, /\/ent\/monoid$/);
+  assert.equal(f.readTrace().filter((c) => c.tool === "pre-deploy-check").at(-1).rootModulesIsLink, false);
+});
+
 test("assembles real monoid directory, links existing node_modules, and skips excluded dirs", (t) => {
   const f = setupFixture({ withRootModules: true, withCloudModules: true, withDist: true });
   t.after(f.cleanup);

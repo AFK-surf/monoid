@@ -26,6 +26,8 @@ const hexBytes = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).pad
 
 /** What pushing needs of the Env: its Directory's calls it makes alone, so another Directory class with them passes. */
 export type PushEnv = EnvBase & { DIRECTORY: DirectoryCalls<PushCalls> };
+/** The Directory calls a delivery makes: dropping the devices found gone, keeping the credentials that took an app's token. */
+export type DeliverCalls = "dropPush" | "pushApps";
 export type PushCalls = "advanceActivities" | "dropActivity" | "dropPush" | "isStation" | "pushApps" | "pushLanguage" | "pushTargets" | "registerActivity" | "registerPush" | "unregisterPush";
 
 /** A push service's failures of one delivery, one entry each by service and answer, with how many sends it refused. */
@@ -630,7 +632,7 @@ interface DeliverStats {
  * failures logged once each, a device its service says is gone dropped, the credentials that took an app's token kept
  * to be tried first. Returns per-provider outcome counts.
  */
-async function deliver(env: EnvBase, dir: ReturnType<PushEnv["DIRECTORY"]["getByName"]>, sends: Send[], hooks: PushHooks = {}): Promise<DeliverStats> {
+async function deliver(env: EnvBase, dir: ReturnType<DirectoryCalls<DeliverCalls>["getByName"]>, sends: Send[], hooks: PushHooks = {}): Promise<DeliverStats> {
   const keys = vapid(env);
   const fcm = serviceAccounts(env.FCM_SERVICE_ACCOUNT, env.FCM_SERVICE_ACCOUNT_MORE);
   const apns = apnsKeys(env.APNS_KEY, env.APNS_KEY_MORE);
@@ -724,7 +726,7 @@ async function deliver(env: EnvBase, dir: ReturnType<PushEnv["DIRECTORY"]["getBy
  * nothing of the lock, which only the devices decide. still.fail's app is told beside monoid's (`supersededBy` is not
  * asked): either may be the device that can let them in. How many were sent.
  */
-export async function lockRequestPush(env: PushEnv, devices: PushRegistration[], workspace: string, title: string, words: "cloud.notice.approveAsk" | "cloud.notice.approveReady", name: string, tag: string, hooks: PushHooks = {}): Promise<number> {
+export async function lockRequestPush(env: EnvBase & { DIRECTORY: DirectoryCalls<DeliverCalls> }, devices: PushRegistration[], workspace: string, title: string, words: "cloud.notice.approveAsk" | "cloud.notice.approveReady", name: string, tag: string, hooks: PushHooks = {}): Promise<number> {
   const dir = env.DIRECTORY.getByName("primary");
   const seen = new Set<string>();
   const sends: Send[] = [];

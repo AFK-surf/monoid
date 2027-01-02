@@ -342,8 +342,12 @@ if [ "$target_sha" != "$main_sha" ]; then
     echo "enterprise-deploy: enterprise commit $target_sha pins no public commit" >&2
     exit 1
   fi
+  core_source="$work/core"
+  stray="$work/core-not-in-history"
   : > "$log"
   rc=0
+  # Every git run here may fetch (a partial checkout fetches the blobs it lacks as it reads them), so none sees the
+  # deploy credentials.
   (
     strip_deploy_secrets
     cd "$core_root" &&
@@ -353,23 +357,20 @@ if [ "$target_sha" != "$main_sha" ]; then
     fi &&
     if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
       bash scripts/git-history.sh
+    fi || exit
+    if ! git merge-base --is-ancestor "$pinned_core" HEAD; then
+      : > "$stray"
+      exit 1
     fi
+    mkdir -p "$core_source" &&
+    git archive --format=tar -o "$work/core.tar" "$pinned_core" &&
+    tar -xf "$work/core.tar" -C "$core_source" &&
+    rm -f "$work/core.tar"
   ) >> "$log" 2>&1 || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    fail_step "$part rollback public commit" "$rc"
-  fi
-  if ! git -C "$core_root" merge-base --is-ancestor "$pinned_core" HEAD >> "$log" 2>&1; then
+  if [ -e "$stray" ]; then
     echo "enterprise-deploy: public commit $pinned_core is not in this checkout's history" >&2
     exit 1
   fi
-  core_source="$work/core"
-  mkdir -p "$core_source"
-  rc=0
-  {
-    git -C "$core_root" archive --format=tar -o "$work/core.tar" "$pinned_core" &&
-    tar -xf "$work/core.tar" -C "$core_source" &&
-    rm -f "$work/core.tar"
-  } >> "$log" 2>&1 || rc=$?
   if [ "$rc" -ne 0 ]; then
     fail_step "$part rollback public commit" "$rc"
   fi
@@ -416,8 +417,9 @@ for entry in "$core_source"/* "$core_source"/.[!.]* "$core_source"/..?*; do
 done
 
 if [ "$part" = admin ]; then
-  # A rollback's public commit reuses this checkout's install only when both lock the same packages.
-  if [ -d "$core_root/node_modules" ] && { [ "$core_source" = "$core_root" ] || cmp -s "$core_root/pnpm-lock.yaml" "$core_source/pnpm-lock.yaml"; }; then
+  # Only main's head reuses this checkout's install: its packages link into this checkout (`link:` ones), so a
+  # rollback's public commit installs its own.
+  if [ -d "$core_root/node_modules" ] && [ "$core_source" = "$core_root" ]; then
     ln -s "$core_root/node_modules" "$ent/monoid/node_modules"
   else
     : > "$log"

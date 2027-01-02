@@ -20,7 +20,7 @@ import { mailConfigured, sendAdded } from "./mail";
 import { IDENTITY_TOKEN_TYPE, grantKeys, lookupIdentityAudience, signCredential, signIdentityToken, signRelayToken, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
 import { serveChangelog } from "./changelog";
 import { serveModels } from "./models";
-import { lockRequestPush, pushKey, registration, stationNotify } from "./push";
+import { lockRequestPush, pushKey, registration, stationNotify, type DeliverCalls } from "./push";
 import { relays } from "./relays";
 import { unavailable, Unavailable } from "./releases";
 import { receiveIncidents, receiveReleased, serveStatus } from "./status";
@@ -136,8 +136,8 @@ export async function mailAdded(env: EnvBase & { DIRECTORY: DirectoryCalls<"mail
  * Wraps `env` for `lockRequestPush` so post-delivery Directory cleanup (`dropPush` / `pushApps`) cannot erase the
  * actual delivered push count (`sent` / `notified`).
  */
-export function lockPushEnv<E extends { DIRECTORY: DirectoryCalls<"dropPush" | "pushApps"> }>(env: E): E {
-  const cleanupDir = {
+export function lockPushEnv<E extends { DIRECTORY: DirectoryCalls<DeliverCalls> }>(env: E): Omit<E, "DIRECTORY"> & { DIRECTORY: DirectoryCalls<DeliverCalls> } {
+  const cleanupDir: DirectoryCalls<DeliverCalls> = {
     getByName(id: string) {
       return {
         dropPush: async (gone: Parameters<Directory["dropPush"]>[0]) => {

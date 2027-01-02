@@ -13,6 +13,7 @@ import { harness, type OutboundRequest } from "./harness.ts";
 
 interface PushBundle {
   stationNotify: (request: Request, env: Env, ctx?: Pick<ExecutionContext, "waitUntil">, hooks?: PushHooks) => Promise<Response>;
+  pushStationMissedSchedule: (env: Env, station: string, dueGen: number, stillCurrent: () => boolean, hooks?: PushHooks) => Promise<"sent" | "stale" | "skipped">;
 }
 
 let cachedPushBundle: Promise<PushBundle> | null = null;
@@ -52,7 +53,7 @@ function loadPushBundle(): Promise<PushBundle> {
       };
       const built = await esbuild.build({
         stdin: {
-          contents: 'export { stationNotify } from "./push.ts";',
+          contents: 'export { pushStationMissedSchedule, stationNotify } from "./push.ts";',
           resolveDir: cloudSrc,
           loader: "ts",
         },
@@ -488,4 +489,50 @@ test("stationNotify shows a device the words redactDevice gives instead of the n
   assert.doesNotMatch(redacted, /secret/i);
   assert.match(redacted, new RegExp(`/w/${workspace}`));
   assert.match(pushed.get(markedToken)!, /secret words/);
+});
+
+test("a missed schedule's push shows a device the words redactDevice gives instead of the station's", async (t) => {
+  const { apns } = await makePushCreds();
+  const workspace = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+  const plainToken = "e5".repeat(32);
+  const markedToken = "f6".repeat(32);
+  const plain: PushRegistration = { id: "01ARZ3NDEKTSV4RRFFQ69G5FC3", lang: "en", shows: null, sub: "u_alice", sid: "s_1", kind: "apns", token: plainToken, sandbox: false };
+  const marked: PushRegistration = { ...plain, id: "01ARZ3NDEKTSV4RRFFQ69G5FC4", sid: "s_2", token: markedToken };
+  const env = {
+    PUBLIC_ORIGIN: "https://app.still.fail",
+    APNS_KEY: apns,
+    DIRECTORY: {
+      getByName: () => ({
+        pushTargets: async () => ({ workspace, stationName: "Build box", managers: [plain, marked] }),
+        dropPush: async () => {},
+        pushApps: async () => {},
+      }),
+    },
+  } as unknown as Env;
+  const pushed = new Map<string, string>();
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    pushed.set(url.split("/").pop()!, String(init?.body ?? ""));
+    return new Response("", { status: 200 });
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = origFetch;
+  });
+  const { pushStationMissedSchedule } = await loadPushBundle();
+  const asked: string[] = [];
+  const hooks: PushHooks = {
+    redactDevice: (device) => {
+      asked.push(device.id);
+      return device.id === marked.id ? { title: "Sign in to Acme", body: "Acme asks you to sign in again" } : null;
+    },
+  };
+  assert.equal(await pushStationMissedSchedule(env, "a".repeat(64), 1, () => true, hooks), "sent");
+  assert.deepEqual(asked.sort(), [plain.id, marked.id].sort());
+  assert.match(pushed.get(plainToken)!, /Build box/);
+  const redacted = pushed.get(markedToken)!;
+  assert.match(redacted, /Sign in to Acme/);
+  assert.match(redacted, /Acme asks you to sign in again/);
+  assert.doesNotMatch(redacted, /Build box/);
+  assert.match(redacted, new RegExp(`/w/${workspace}`));
 });

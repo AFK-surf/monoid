@@ -25,3 +25,19 @@ test("extendCatalog adds a downstream cloud's words in each language, falling ba
   assert.equal(tr("zh", key, { name: "Lin" }), "你好，Lin");
   assert.equal(tr("en", "cloud.mail.code.subject"), before);
 });
+
+test("extendCatalog keeps copies of the words it is given, and a key named like an Object member is only a key", () => {
+  // A key of Object's own is none of the catalog's until it is added.
+  assert.equal(tr("en", "toString"), "toString");
+  assert.equal(tr("en", "constructor"), "constructor");
+  const words = JSON.parse('{"__proto__": "proto words", "test.extendCatalog.copied": {"one": "{n} copy", "other": "{n} copies"}}');
+  extendCatalog({ en: words });
+  assert.equal(tr("en", "__proto__"), "proto words");
+  assert.equal(Object.getPrototypeOf({}), Object.prototype);
+  assert.equal(tr("en", "test.extendCatalog.copied", { n: 1 }), "1 copy");
+  // Changing what was given afterwards changes nothing the catalog reads.
+  words["test.extendCatalog.copied"].one = "changed";
+  words["test.extendCatalog.copied"] = "replaced";
+  assert.equal(tr("en", "test.extendCatalog.copied", { n: 1 }), "1 copy");
+  assert.equal(tr("en", "test.extendCatalog.copied", { n: 2 }), "2 copies");
+});
