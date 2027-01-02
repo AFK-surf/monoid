@@ -368,7 +368,7 @@ fn ClientCore::choose_route_of(self : ClientCore, at : String) -> ChooseRoute {
 
 /// `placeHere`: `newChat.create` of a key `newChat.place` did not place: asked once, made only where it was to be made,
 /// as placed there (None: not automatic assignment, nothing asked).
-fn ClientCore::choose_place_here(self : ClientCore, station : String, key : String, of_name : String, k : (Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit, project~ : Option[String] = None, folder~ : Option[String] = None) -> Unit {
+fn ClientCore::choose_place_here(self : ClientCore, station : String, key : String, of_name : String, k : (Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit, project~ : Option[String] = None, folder~ : Option[String] = None, folder_mode~ : Option[Bool] = None) -> Unit {
   let scope_ws = choose_scope_of(station)
   self.new_chat_read_once_k(fn(deliver : (Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit) -> Unit {
     if of_name != "new" {
@@ -396,7 +396,7 @@ fn ClientCore::choose_place_here(self : ClientCore, station : String, key : Stri
         }
         Err(e) => deliver(Err(e))
       }
-    }, project=project, folder=folder)
+    }, project=project, folder=folder, folder_mode=folder_mode)
   }, k)
 }
 
@@ -472,7 +472,7 @@ fn push_place_prefs(fields : Array[(String, base_codec::Json)], sticky : Option[
 
 /// `decide`: `POST /scheduling/place` asked of the station shown, else of any of the workspace's up (an empty
 /// allowlist leaves the policy its say), and its answer read strictly.
-fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[ChoosePlacement, protocol::CoreError]) -> Unit, ahead? : Bool, project~ : Option[String] = None, folder~ : Option[String] = None) -> Unit {
+fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[ChoosePlacement, protocol::CoreError]) -> Unit, ahead? : Bool, project~ : Option[String] = None, folder~ : Option[String] = None, folder_mode~ : Option[Bool] = None) -> Unit {
   let ahead = ahead.unwrap_or(false)
   let shown = if station.length() == 0 { None } else { self.choose_up_in(scope_ws, Some(present::choose_station_id(station))) }
   let asked = self.choose_place_candidate(scope_ws, shown)
@@ -510,7 +510,7 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
       Ok(p) => k(Ok(p))
       Err((e, _, _)) => k(Err(e))
     }
-  }, ahead=ahead, frozen_target=Some(effective_target), effective_auto=effective_auto, explicit_target=Some(explicit_target), project=project, folder=folder)
+  }, ahead=ahead, frozen_target=Some(effective_target), effective_auto=effective_auto, explicit_target=Some(explicit_target), project=project, folder=folder, folder_mode=folder_mode)
 }
 
 fn ClientCore::choose_place_candidate(self : ClientCore, scope_ws : String, shown : Option[base_codec::Json]) -> Option[base_codec::Json] {
@@ -1043,9 +1043,10 @@ fn ClientCore::choose_finalize_ask(
   folder~ : Option[String] = None,
   cwd~ : Option[String] = None,
   auto_station~ : Bool = false,
+  folder_mode~ : Option[Bool] = None,
 ) -> Result[base_codec::Json, protocol::CoreError] {
   let pid = j_str(shared_field(picked, "presetCopy"), "id")
-  let personal = self.folder_scopes.contains(ws) || folder.is_some()
+  let personal = folder_mode.unwrap_or(self.folder_scopes.contains(ws)) || folder.is_some()
   let ask = if personal {
     let base = j_set_field(picked, "autoProject", base_codec::json_bool(false))
     let target = match folder {
@@ -1278,7 +1279,7 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
     match item { base_codec::Json::Str(s) if s.length() > 0 => station_order.push(s); _ => () }
   }
   let project = present::cj_text(pa, "project")
-  let folder = present::cj_text(pa, "folder")
+  let folder = cj_string(pa, "folder")
   let folder_mode = present::cj_bool(pa, "folderMode")
   let cwd = present::cj_text(pa, "cwd")
   let still_current = fn() -> Bool {
@@ -1375,7 +1376,7 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
         _ => ()
       }
     }
-    let base_ask = match self.choose_finalize_ask(ws_there, picked_ask, project=project, folder=folder, cwd=cwd, auto_station=false) {
+    let base_ask = match self.choose_finalize_ask(ws_there, picked_ask, project=project, folder=folder, cwd=cwd, auto_station=false, folder_mode=folder_mode) {
       Ok(a) => a
       Err(e) => {
         op.place_ask = Some(pa)
