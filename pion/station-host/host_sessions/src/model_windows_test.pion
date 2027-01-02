@@ -301,6 +301,18 @@ test "a limit that a chat naming no model met is that of the model it ran, not o
       debug_assert(fo_spent_row(db, MW_ACCOUNT, group) is None && !leaves(at + 5000L), what + words + ": over as a turn came through")
       at += 10_000L
     }
+    // (and its chat is told when the allowance of that group is back, where that is known)
+    for back in [(1L, 2L), (2L, 1L), (0L, 1L)] {
+      let (own, others) = (back.0 * MW_BACK, back.1 * MW_BACK)
+      fo_set_status(db, "ag", MW_CHECK, mw_read(at, [mw_window(group, if own == 0L { 20 } else { 100 }, back_at=MW_NOW + own), mw_window(other, 100, back_at=MW_NOW + others)]))
+      let turn = "t-" + at.to_string()
+      r2_seed_turn(db, "s-own", turn, "ag", "message", at)
+      owner.active.set("s-own", r2_make_run("ag", turn, ["ag"]))
+      let _ = actor_handle_ended_with(None, None, engine, db, owner, "s-own", turn, Some("Individual quota reached"), dir, at + 5000L, 5000L, fail_kind=TurnFailKind::RateLimit)
+      let told = match detail_sf_meta_json(text_column(ma_row(db, "SELECT detail FROM turns WHERE id='" + turn + "'"), "detail")) { Some(meta) => handoff_json_i64(meta, "resetAt", MW_NOW); None => panic(what + "nothing told") }
+      debug_assert(told == MW_NOW + own, what + group + " is back after " + own.to_string() + " ms, " + other + " after " + others.to_string() + ": told " + (told - MW_NOW).to_string())
+      at += 10_000L
+    }
     engine.close()
     let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   }
@@ -395,6 +407,8 @@ test "an account that may run one model alone is judged by it for a chat that na
       for id in ["cc", "cc2"] { fo_set_status(db, id, "{\"state\":\"ok\"}", read) }
       debug_assert(limit_shown_on(Some(w), db, owner, "s-own", "cc", MW_NOW) == (if stops { Some("Fable") } else { None }), what + "what stopped a turn")
       debug_assert(profile_needs_preturn_failover_with_config(db, owner, sched_j(text), MW_NOW, "claude", "cc", None) == stops, what + "a turn that begins there leaves it")
+      let told = build_rate_limit_failure_meta(db, owner, "s-own", "t-own", "cc", "limit reached", TurnFailKind::RateLimit, MW_NOW, None, None, false, w_opt=Some(w))
+      debug_assert(told.reset_at == (if stops { Some(back_at) } else { None }), what + "when it is back, as its chat is told")
       // (kept to `cc`, or free to go on `cc2`, judged the same way)
       for pinned in ["1", "0"] {
         debug_assert(db.exec("UPDATE sessions SET profile_pinned=" + pinned).is_ok(), "pinned")

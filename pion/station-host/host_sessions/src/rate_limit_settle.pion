@@ -379,8 +379,9 @@ fn build_rate_limit_failure_meta(
   will_arm_wait : Bool,
   w_opt~ : Option[World] = None,
 ) -> RateLimitFailureMeta {
-  let model = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
-    Ok(Some(r)) => text_column(r, "model")
+  // (of a model not known, Antigravity's is a Gemini one: what `quota_for_model` counts for it)
+  let model = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => model_ran(db, owner, key, profile, profile_from_config(w_opt, owner.data, profile), text_column(r, "runtime"), optional(text_column(r, "model"))).unwrap_or("gemini")
     _ => ""
   }
   let (reset_at, reset_at_source) = resolve_rate_limit_reset_at(db, profile, model, error_msg, now_ms)
