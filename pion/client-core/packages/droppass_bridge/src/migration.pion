@@ -104,6 +104,7 @@ pub fn new_shadow_vault_store(vault_id : String) -> ShadowVaultStore {
 }
 
 pub struct MigrationContext {
+  pub source_vault_id : String
   pub ws : String
   pub vault_id : String
   pub mut phase : MigrationPhase
@@ -119,8 +120,9 @@ pub struct MigrationContext {
   pub mut source_deleted : Bool
 }
 
-pub fn new_migration_context(ws : String, vault_id : String) -> MigrationContext {
+pub fn new_migration_context(ws : String, vault_id : String, source_id : Option[String] = None) -> MigrationContext {
   MigrationContext::{
+    source_vault_id: match source_id { Some(id) => id None => vault_id },
     ws,
     vault_id,
     phase: .NotStarted,
@@ -211,7 +213,7 @@ pub fn migrate_step1_lock_source(
   if ctx.phase != .NotStarted && ctx.phase != .SourceLocked {
     return Err(.InvalidTransition)
   }
-  if source.ws != ctx.ws || source.vault_id != ctx.vault_id {
+  if source.ws != ctx.ws || source.vault_id != ctx.source_vault_id {
     return Err(.InvalidInput("source_vault_mismatch"))
   }
   if source.recovery_pub == "" {

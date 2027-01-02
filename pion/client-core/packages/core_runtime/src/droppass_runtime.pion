@@ -1,0 +1,47 @@
+import "droppass_bridge" as dp
+import "sync"
+import "protocol"
+
+// The host supplies an account-bound transport and schedules work outside
+// the unlock turn. The job borrows secrets only for its synchronous callback.
+pub struct DroppassRuntime {
+  pub sub : String
+  pub bridge : dp::DroppassApprovalBridge
+  pub schedule : (String, String, (dp::ShadowMigration) -> Result[Bool, dp::BridgeError]) -> Unit
+  pub current : () -> Bool
+}
+
+/// Native Pion host entry for a preconfigured account. Existing ABI callers
+/// continue to start without an external vault.
+pub fn start_with_droppass(dir : String, origin : String, config : DroppassRuntime, beta : Bool = false) -> Int {
+  start_runtime(dir, origin, beta=beta, droppass=Some(config))
+}
+
+fn mount_droppass_runtime(core : sync::ClientCore, sub : String, session : String, runtime : Option[DroppassRuntime]) -> Unit {
+  guard runtime is Some(r) else { return }
+  guard r.bridge.config is Some(cfg) else { return }
+  if sub == "" || session == "" || sub != r.sub || !cfg.base_url.starts_with("https://") || !(r.current)() { return }
+  let db = core.db
+  core.set_droppass_hook(Some(dp::bridge_as_sync_hook(r.bridge, current=r.current)))
+  core.set_droppass_routes(Some(sync::DroppassVaultRoutes::{
+    active: fn(ws : String, id : String) -> Result[Bool, protocol::CoreError] {
+      if (r.current)() {
+        if let Ok(active) = dp::read_droppass_binding(db, ws, id, cfg.base_url) {
+          return Ok(active)
+        }
+      }
+      Err(protocol::CoreError::{ code: "droppass_route_unavailable", message: "droppass_route_unavailable" })
+    },
+    unlocked: fn(ws : String, id : String) -> Unit {
+      if !(r.current)() { return }
+      guard dp::read_droppass_binding(db, ws, id, cfg.base_url) is Ok(false) else { return }
+      (r.schedule)(ws, id, fn(job : dp::ShadowMigration) -> Result[Bool, dp::BridgeError] {
+        if !(r.current)() || job.source.ws != ws || job.source.vault_id != id { return Err(.InvalidTransition) }
+        let current = job.source_still_current
+        dp::maybe_run_droppass_shadow_migration(db, r.bridge, dp::ShadowMigration::{
+          ..job, source_still_current: fn() -> Bool { (r.current)() && current() },
+        })
+      })
+    },
+  }))
+}

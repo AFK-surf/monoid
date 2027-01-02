@@ -1,0 +1,101 @@
+import "sync"
+import "crypto"
+test "lease claims once per delivery and refuses stale or unreachable shares" {
+  let now = [10UL]
+  let share = [""]
+  let verifier = [""]
+  let expiry = ["null"]
+  let status = [200]
+  let count = [0]
+  let client = LeaseClaimClient::{origin:"https://example.com",clock:BridgeClock::{now_secs:fn() {now[0]}},transport:BridgeTransport::{send:fn(req : BridgeHttpRequest) -> Result[BridgeHttpResponse,BridgeError] {
+    let mut code = 200
+    let mut reply = "{}"
+    if req.method == "POST" {
+      count[0] += 1
+      must(req.headers.length() == 1,"anonymous")
+      let token = j_req_b64url(json_parse_bytes(req.body)?,"claim_token")?
+      must(b64url_encode(crypto::sha256(token)) == verifier[0],"verifier")
+      if status[0] == 0 { return Err(.TransportError("offline")) }
+      code = status[0]
+      reply = "{\"share\":\"" + share[0] + "\",\"expires\":" + expiry[0] + "}"
+      if share[0] == "" || (expiry[0] == "20" && now[0] >= 20UL) {
+        code = 410
+        reply = "{\"error\":\"lease_expired\"}"
+      }
+    } else if req.method == "DELETE" {
+      share[0] = ""
+      code = 204
+    } else if req.method == "GET" {
+      reply = "{\"leases\":[]}"
+    } else {
+      let j = json_parse_bytes(req.body)?
+      expiry[0] = lease_expiry(j_opt_u64(j,"expires")?)
+      if req.method == "PUT" {
+        share[0] = j_req_str(j,"share")?
+        verifier[0] = j_req_str(j,"verifier")?
+        code = 201
+      }
+    }
+    Ok(BridgeHttpResponse::{status:code,headers:[],body:reply.to_bytes()})
+  }}}
+  let v = "0123456789abcdef0123456789abcdef"
+  let id = "abcdef0123456789abcdef0123456789"
+  let deliveries = [0]
+  let borrowed = [Bytes::new(0)]
+  let deliver = fn(b : Bytes) -> Result[Unit,BridgeError] {
+    must(b.to_string() == "sample","plaintext")
+    deliveries[0] += 1
+    borrowed[0] = b
+    Ok(())
+  }
+  let e = match issue_lease(client,make_rng(7),v,id,"test","label",Some(100UL),"sample".to_bytes()) {
+    Ok(x) => x
+    Err(_) => panic("issue")
+  }
+  must(list_leases(client,v,"test").is_ok(),"list")
+  for bad in [LeaseEnvelope::{ ..e, local_half: Bytes::new(31) }, LeaseEnvelope::{ ..e, nonce: Bytes::new(16) }, LeaseEnvelope::{ ..e, ciphertext: Bytes::new(15) }] {
+    must(open_lease_once(client,bad,deliver).is_err(),"invalid envelope")
+  }
+  must(count[0] == 0,"no claim for malformed envelope")
+  must(open_lease_once(client,e,deliver).is_ok(),"offline issuer")
+  must(borrowed[0][0] == (0 as Byte),"wipe")
+  for s in [0,503,410] {
+    status[0] = s
+    must(open_lease_once(client,e,deliver).is_err(),"closed")
+  }
+  status[0] = 200
+  must(patch_lease(client,v,id,"test",Some(20UL)).is_ok(),"shorten")
+  now[0] = 20UL
+  must(open_lease_once(client,e,deliver).is_err(),"expired")
+  let plugin = match issue_lease(client,make_rng(8),v,v,"test","plugin",None,"sample".to_bytes()) {
+    Ok(x) => x
+    Err(_) => panic("plugin")
+  }
+  must(open_lease_once(client,plugin,deliver).is_ok(),"standing")
+  must(delete_lease(client,v,v,"test").is_ok(),"delete")
+  must(open_lease_once(client,plugin,deliver).is_err(),"revoked")
+  must(deliveries[0] == 2 && count[0] == 7,"no fallback")
+}
+
+test "configured timed approvals without a lease context cannot fall back to Mesh" {
+  let (clock, _) = make_clock(1UL)
+  let rng = make_rng(1)
+  let off = new_unconfigured_bridge(clock, rng)
+  guard new_approval_bridge("https://example.com", Some("test"), off.transport, rng, clock) is Ok(on) else { panic("bridge") }
+  let hook = bridge_as_sync_hook(on)
+  let denied = [0]
+  for requested in ["hour", "chat", "plugin"] {
+    (hook.decide)("w", "r", .Approve, Some(requested), None, Bytes::new(0), fn(v : sync::DroppassDecisionVerdict) -> Unit {
+      guard v is .Rejected(_) else { panic("lease bypass") }
+      denied[0] += 1
+    })
+  }
+  must(denied[0] == 3, "all refused")
+}
+
+test "droppass wire rejects fractional and unsafe integers" {
+  for text in ["1.5", "9007199254740992", "-1", "1e30"] {
+    guard json_parse_bytes(("{\"n\":" + text + "}").to_bytes()) is Ok(j) else { panic("number") }
+    must(j_req_u64(j, "n").is_err() && j_opt_u64(j, "n").is_err(), "unsafe number")
+  }
+}

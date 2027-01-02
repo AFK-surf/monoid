@@ -149,3 +149,32 @@ fn ClientCore::vault_droppass_grant_k(
     },
   )
 }
+
+// Account-scoped callbacks. The unlock notification carries identifiers only,
+// never a borrowed vault key. Do not capture ClientCore in these closures.
+pub struct DroppassVaultRoutes {
+  pub unlocked : (String, String) -> Unit
+  pub active : (String, String) -> Result[Bool, protocol::CoreError]
+}
+
+pub fn ClientCore::set_droppass_routes(self : ClientCore, routes : Option[DroppassVaultRoutes]) -> Unit {
+  self.vault.droppass_routes = routes
+}
+
+fn ClientCore::droppass_unlocked(self : ClientCore, ws : String, id : String) -> Unit {
+  if let Some(routes) = self.vault.droppass_routes {
+    (routes.unlocked)(ws, id)
+  }
+}
+
+pub fn ClientCore::droppass_active(self : ClientCore, ws : String, id : String) -> Result[Bool, protocol::CoreError] {
+  match self.vault.droppass_routes {
+    Some(routes) => (routes.active)(ws, id)
+    None => Ok(false)
+  }
+}
+
+fn ClientCore::vault_clear_droppass(self : ClientCore) -> Unit {
+  self.vault.droppass_hook = None
+  self.vault.droppass_routes = None
+}

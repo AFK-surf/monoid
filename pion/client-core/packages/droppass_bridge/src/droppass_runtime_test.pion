@@ -1,0 +1,43 @@
+import "droppass_profile4" as p4
+import "effect"
+import "sqlite_shell"
+import "store"
+import "vault_core"
+test "shadow migration persists only after readback and resumes after interruption" {
+  let shell = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  shell.seed_empty_account("test")
+  guard store::open_account_db(shell.sh,"test") is .Ok(h) else {panic("open")}
+  let fx = build_fixture(None)
+  guard vault_core::recovery_pair(fill_bytes(32,701)) is Ok((rec,sk)) else {panic("recovery")}
+  vault_core::zero_bytes(sk)
+  let (clock,_) = make_clock(12UL)
+  let rng = make_rng(102)
+  let off = new_unconfigured_bridge(clock,rng)
+  let url = "https://example.com"
+  guard new_approval_bridge(url,Some("test"),off.transport,rng,clock) is Ok(on) else {panic("config")}
+  let source_id = "v_01JXYZ0123456789ABCDEFGHJK"
+  guard issue_plugin_standing_grant(new_plugin_grant_store(), "pg_mig_1", fx.head.vault_id, "plugin_ci", "ci:read", fx.owner_sub, fx.owner_sign_sk, 1700000000UL, false) is Ok(grant) else { panic("grant") }
+  let calls = [0]
+  let job = ShadowMigration::{source:LegacyVaultSnapshot::{ws:"ws",vault_id:source_id,vault_kind:.Personal,recovery_pub:rec,items:[LegacyVaultItem::{old_item_id:"a",ver:1UL,is_tombstone:false,plaintext:"sample".to_bytes()}],members:[],plugin_grants:[grant],read_only:false,archive_until_unix:None},manifest:fx.manifest,head:fx.head,pins:fx.pins,admin:fx.owner_sub,epoch_key:fx.epoch_key,source_still_current:fn(){true},persist_and_read:fn(s : ShadowVaultStore) -> Result[ShadowVaultStore,BridgeError] {
+    calls[0] += 1
+    if calls[0] == 1 {return Err(.TransportError("offline"))}
+    if calls[0] == 2 {return Ok(ShadowVaultStore::{..s,records:Map::new()})}
+    if calls[0] == 3 { s.migrated_pins = [] }
+    if calls[0] == 4 { s.migrated_grants.grants.clear() }
+    if calls[0] == 5 { s.migrated_head = Some(p4::VaultHeadP4::{ ..fx.head, epoch: 99UL }) }
+    if calls[0] == 6 { s.migrated_manifest = Some(p4::VaultManifest::{ ..fx.manifest, manifest_rev: 99UL }) }
+    if calls[0] == 7 { s.migrated_grants.revoked_ids.push("unexpected") }
+    Ok(s)
+  }}
+  must(maybe_run_droppass_shadow_migration(h.db,off,job) is Ok(false),"disabled")
+  must(calls[0] == 0,"no write")
+  must(maybe_run_droppass_shadow_migration(h.db,on,job).is_err(),"interrupted")
+  must(maybe_run_droppass_shadow_migration(h.db,on,job).is_err(),"lost record")
+  for _i in 0..<5 {
+    must(maybe_run_droppass_shadow_migration(h.db,on,job).is_err(),"metadata mismatch")
+  }
+  must(read_droppass_binding(h.db,"ws",source_id,url) is Ok(false),"legacy")
+  guard maybe_run_droppass_shadow_migration(h.db,on,job) is Ok(true) else {panic("retry")}
+  must(read_droppass_binding(h.db,"ws",source_id,url,target=Some(fx.head.vault_id)) is Ok(true),"binding")
+  must(maybe_run_droppass_shadow_migration(h.db,on,job) is Ok(true) && calls[0] == 8,"idempotent")
+}
