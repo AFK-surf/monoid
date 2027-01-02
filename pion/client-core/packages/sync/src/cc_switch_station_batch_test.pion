@@ -363,6 +363,65 @@ test "move_overviews: kept_base deferred state with verified station_part skips 
   sh.dispose()
 }
 
+test "prewarm_model_overviews: cache hits and kept_base stay deferred without STATION_PROFILES_LIST" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let warm = or_core(rt, sh, "prewarm-kept-base")
+  let st2 = "ws/b1"
+  let ev_w2 = hfb_seed_stations(warm, rt, 2, "b")[1]
+  owf_whole(warm, ofo_fields(ocs_profiles(20), -1))
+  let ov2 = base_codec::json_obj(ofo_fields(ocs_profiles(12), -1))
+  let _ = pcb_ok(ev_w2.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: base_codec::json_stringify(ov2) }]))
+  or_patch(warm, [("builtAt", base_codec::json_int(2)), ("sharing", base_codec::json_bool(true))])
+  let _ = pcb_ok(ev_w2.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: "{\"set\":{\"builtAt\":2,\"sharing\":false}}" }]))
+  let c = ocs_reopen(rt, sh, "prewarm-kept-base", warm)
+  let evs = hfb_seed_stations(c, rt, 2, "b")
+  let (ev1, ev2) = (evs[0], evs[1])
+  let oc = c.overview_cache
+  let want1 = match c.choose_model_overview(OR_ST) { Some(j) => base_codec::json_stringify(j); None => panic("missing want1") }
+  let want2 = match c.choose_model_overview(st2) { Some(j) => base_codec::json_stringify(j); None => panic("missing want2") }
+  or_patch(c, or_readings(3, 501, 2, []))
+  let _ = pcb_ok(ev2.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: base_codec::json_stringify(base_codec::json_obj([("set", base_codec::json_obj(or_readings(4, 499, 3, [])))])) }]))
+  swb_must(c.db.verified_tables.contains("station_part") && c.db.verified_tables.contains("station_fit"), "precondition: station_part and station_fit verified")
+  swb_must(ev1.rd.kept_base.is_some() && ev1.rd.kept.is_none() && ev2.rd.kept_base.is_some() && ev2.rd.kept.is_none(), "precondition: both kept_base deferred")
+  swb_must(oc.model_overviews.contains(OR_ST) && oc.model_overviews.contains(st2), "precondition: both model_overviews cached")
+  let addrs = [OR_ST, st2]
+  // 1) Both hit oc.model_overviews while kept_base is deferred: 0 station_profile queries.
+  let b1 = sh.ran.length()
+  c.with_overview_read_scope(fn() -> Unit { c.prewarm_model_overviews("", addrs, check_ws=false) })
+  let e1 = sh.ran.length()
+  let got_hit = [
+    pcs_asked(sh, b1, e1, store::STATION_PROFILES_LIST),
+    swb_asked(sh, b1, e1, "station_profile"),
+    if ev1.rd.kept.is_some() { 1 } else { 0 },
+    if ev2.rd.kept.is_some() { 1 } else { 0 },
+  ]
+  swb_must(got_hit == [0, 0, 0, 0], "hit path ran SQL or promoted: list=" + got_hit[0].to_string() + " prof=" + got_hit[1].to_string() + " k1=" + got_hit[2].to_string() + " k2=" + got_hit[3].to_string())
+  // 2) One cached + one uncached with only kept_base (need=1): 0 station_profile queries, kept_base stays deferred.
+  oc.model_let_go(st2)
+  let b2 = sh.ran.length()
+  c.with_overview_read_scope(fn() -> Unit { c.prewarm_model_overviews("", addrs, check_ws=false) })
+  let e2 = sh.ran.length()
+  let got_one = [pcs_asked(sh, b2, e2, store::STATION_PROFILES_LIST), swb_asked(sh, b2, e2, "station_profile")]
+  swb_must(got_one == [0, 0] && ev2.rd.kept_base.is_some() && ev2.rd.kept.is_none(), "single-miss path ran SQL or promoted: list=" + got_one[0].to_string() + " prof=" + got_one[1].to_string())
+  // 3) Both uncached with only kept_base (need=2): 0 STATION_PROFILES_LIST, kept_base deferred, model_overviews equivalent.
+  oc.model_clear()
+  let b3 = sh.ran.length()
+  c.with_overview_read_scope(fn() -> Unit { c.prewarm_model_overviews("", addrs, check_ws=false) })
+  let e3 = sh.ran.length()
+  let got_miss = [
+    pcs_asked(sh, b3, e3, store::STATION_PROFILES_LIST),
+    swb_asked(sh, b3, e3, "station_profile"),
+    pcs_asked(sh, b3, e3, store::STATION_MODEL_HEAD_BATCH_SQL),
+    pcs_asked(sh, b3, e3, store::STATION_MODEL_OVERVIEW_BATCH_SQL),
+  ]
+  swb_must(got_miss == [0, 1, 1, 0] && ev1.rd.kept_base.is_some() && ev1.rd.kept.is_none() && ev2.rd.kept_base.is_some() && ev2.rd.kept.is_none(), "miss path unexpected SQL or promoted: list=" + got_miss[0].to_string() + " prof=" + got_miss[1].to_string() + " head=" + got_miss[2].to_string() + " ov=" + got_miss[3].to_string())
+  let got1 = match oc.model_overviews.get(OR_ST) { Some(m) => match m.ov { Some(j) => base_codec::json_stringify(j); None => "" }; None => "" }
+  let got2 = match oc.model_overviews.get(st2) { Some(m) => match m.ov { Some(j) => base_codec::json_stringify(j); None => "" }; None => "" }
+  swb_must(got1 == want1 && got2 == want2, "prewarm model_overviews mismatch")
+  sh.dispose()
+}
+
 test "switch_station batch: preload_switch_caps SQL Err falls back per station and recovers all candidates and chat_again_in" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
