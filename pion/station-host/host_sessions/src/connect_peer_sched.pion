@@ -236,7 +236,7 @@ fn PeerConnectRouteJob::place_among(
 ) -> Unit {
   let excluded = excluded_in.copy()
   let mut left = given
-  let request = connect_placement_request(self.connect_id, self.connect_id + "/" + self.ev.channel + "/" + self.ev.thread_ts, self.ev.channel, self.runtime, self.model, requester=self.ev.author.trim())
+  let request = connect_placement_request(self.connect_id, self.connect_id + "/" + self.ev.channel + "/" + self.ev.thread_ts, self.ev.channel, self.runtime, self.model, requester=person_of_inbound(self.ev).trim())
   let mut refused = "placement exhausted"
   let mut iters = 0
   while iters < left.length() + 1 {
@@ -321,7 +321,7 @@ fn PeerConnectRouteJob::observe_shadow(
     self.ev.channel,
     self.runtime,
     self.model,
-    requester=self.ev.author.trim(),
+    requester=person_of_inbound(self.ev).trim(),
   )
   let input : Array[(String, base_codec::Json)] = [
     ("stations", base_codec::json_arr(rows)),

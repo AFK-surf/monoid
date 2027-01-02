@@ -163,7 +163,7 @@ fn SchedCompare::goes(self : SchedCompare, sides : (SchedSide,SchedSide), c : Sc
   let rules : Array[String] = []
   // (only what a person asks for is held to their share, by this side's policy: the world itself is not read again)
   let mut world = over.read
-  if c.requester() != "" {
+  if c.requester() != "" && c.kind != "session_handoff" {
     let held = sched_fair_world(over.world,side.policy,over.input,self.ws,base_codec::json_obj([("requester",base_codec::json_str(c.requester()))]))
     world = over.read.with_fair_usage(station_rules_bridge::base_to_form(prop(held,"fairShareUsage")))
   }

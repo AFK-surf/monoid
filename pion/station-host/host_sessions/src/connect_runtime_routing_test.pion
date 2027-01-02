@@ -438,3 +438,47 @@ test "handoff_request carries trimmed requester when non-empty and omits when em
   let without_req = handoff_request("s-1", "edge-east-1", "rate_limit", "claude", "claude-opus-5-5", "acct-1", "c1", "slack", "C1", "1.1", requester="   ")
   debug_assert(prop(without_req, "requester") is Null, "empty requester omitted: " + base_codec::json_stringify(without_req))
 }
+
+test "connect requester uses person_of_inbound so external platform IDs match fairShare in enforce and shadow" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("crr-connect-fairshare")
+  let plane = host_mesh::PlaneInbox::new()
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  let ev = host_connects::ConnectInboundEvent::{
+    ..crr_event("800.1", "claude", mention=true),
+    kind: "slack",
+    connect_id: "c1",
+    author: "U1",
+  }
+  let canon_req = person_of_inbound(ev).trim()
+  debug_assert(canon_req == "slack:c1:U1", "person_of_inbound normalizes slack author: " + canon_req)
+  let fhash = fair_share_key("ws1", "slack:c1:U1")
+  let desc_json = "{\"runtimes\":[\"claude\"],\"load\":{\"cpus\":8,\"cpu\":0.1,\"running\":{\"turns\":2,\"sessions\":2}},\"scheduling\":{\"accountSummary\":[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":1,\"activeSessions\":2,\"maxConcurrent\":8}],\"activeInWorkspace\":2,\"activeByRequesterHash\":{\"" + fhash + "\":2}}}"
+  let desc = sched_j(desc_json)
+  let policy_enforce = "{\"version\":1,\"mode\":\"enforce\",\"fairShare\":{\"perRequesterMaxShare\":0.5,\"action\":\"limit\"},\"rules\":[{\"id\":\"r-connect\",\"match\":{\"kind\":[\"chat_placement\"],\"source\":[\"connect\"]},\"stationOnly\":true,\"tiers\":[{\"name\":\"t0\"}]}]}"
+  let policy_shadow = policy_enforce.replace("\"mode\":\"enforce\"", "\"mode\":\"shadow\"")
+  // 1) Enforce: connect_placed with ws="ws1" and canonical requester hits fair_share limit.
+  let req = connect_placement_request("c1", "c1/oc_1/800.1", "oc_1", "claude", "", requester=canon_req)
+  let row = connect_row("edge-east-1", desc, "edge-east-1", 0)
+  match connect_placed(sched_kept(policy_enforce).policy(), [row], req, 1800000000000L, ws="ws1") {
+    Err(why) => debug_assert(why == "fair_share", "enforce fairShare limit refused with fair_share, got: " + why)
+    Ok(st) => panic("expected fair_share refusal in enforce mode, got station: " + st)
+  }
+  // 2) Shadow: observe_shadow normalizes author with person_of_inbound, triggers fair_share divergence, and pseudonymizes requester in replay.
+  let shadow = SchedShadow::new()
+  let kept_shadow = sched_kept(policy_shadow)
+  let base = crr_job(plane, box, dir, ev, "", ["edge-east-1"], "claude")
+  let job = PeerConnectRouteJob::{ ..base, here: "edge-east-1", connect_id: "c1", kind: "slack", policy: kept_shadow, shadow: Some(shadow) }
+  let described : Map[Int, base_codec::Json] = Map::new()
+  described.set(0, desc)
+  let cache = host_plugins::CompiledSchedCache::new()
+  job.observe_shadow(w, kept_shadow.policy(), ["edge-east-1"], described, "edge-east-1", cache)
+  let stats = shadow.stats("ws1", kept_shadow.mark())
+  debug_assert(base_codec::json_stringify(prop(stats, "evaluated")) == "1", "shadow evaluated: " + base_codec::json_stringify(stats))
+  debug_assert(base_codec::json_stringify(prop(stats, "diverged")) == "1", "shadow diverged on fair_share: " + base_codec::json_stringify(stats))
+  let divs = values(prop(stats, "lastDivergences"))
+  debug_assert(divs.length() == 1 && field(divs[0], "shadowStation") == "" && field(divs[0], "reason") == "reject:fair_share", "divergence reason=reject:fair_share: " + base_codec::json_stringify(stats))
+  let lines = shadow.replay_lines("ws1", kept_shadow.mark(), kept_shadow.policy())
+  debug_assert(lines.contains("\"requester\":\"h-") && !lines.contains("slack:c1:U1") && !lines.contains("\"U1\""), "replay pseudonymizes canonical requester: " + lines)
+}
