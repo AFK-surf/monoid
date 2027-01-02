@@ -319,6 +319,7 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
   }
   // (this wizard dialog's presented serial, so closing never pops an overlay stacked above it)
   let dialog_serial : signals::Ref[Int] = signals::ref_new(0)
+  let pending_fallthrough : signals::Ref[Bool] = signals::ref_new(false)
   // (where it runs chosen: the Hub's steps, or the station's wizard on the platform's own first step)
   let enter = fn(place : String, p : String, plugin_meta : Option[codec::Json]) {
     if place == "hub" {
@@ -405,15 +406,20 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
       }, live=fn() { (sf::t("web-pages.connects.wizard.place"), "", sf::t(if places[0] == "hub" { "web-pages.connects.wizard.placeLead" } else { "web-pages.connects.wizard.placeLeadStations" })) })
     }
   }
-  open_dialog_nodes(sf::t("web-pages.connects.wizard.platform"), wide=true, steps=true, live=fn() { (sf::t("web-pages.connects.wizard.platform"), "", sf::t("web-pages.connects.wizard.platformLead")) }, fn(v, shut) {
+  open_dialog_nodes(sf::t("web-pages.connects.wizard.platform"), wide=true, steps=true, live=fn() { (sf::t("web-pages.connects.wizard.platform"), "", sf::t("web-pages.connects.wizard.platformLead")) }, fn(v, _) {
     // Single-station cold start: once loading confirms 0 ready+verifiable plugins, fall through to the station's own wizard.
     if targets.length() == 1 && !hub {
       v.reacts(at_start=true, fn() { plugins_now.get() }, fn(st) {
         let (loaded, pls) = st
         if loaded && pls.length() == 0 && !moved.v {
           moved.v = true
-          shut()
-          new_connect_dialog(src, core, here, targets[0].station)
+          // Close by serial without setting `chosen=true`, so the replacement wizard is not mounted under the old one.
+          if dialog_serial.v > 0 {
+            sf::close_presented_of(dialog_serial.v)
+            new_connect_dialog(src, core, here, targets[0].station)
+          } else {
+            pending_fallthrough.v = true
+          }
         }
       })
     }
@@ -435,6 +441,11 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
     cw_foot_node(v, shut, fn() { places_of(platform.get()).length() == 0 }, on_from_platform)
   }, on_gone=gone)
   dialog_serial.v = sf::last_presented()
+  if pending_fallthrough.v && dialog_serial.v > 0 {
+    pending_fallthrough.v = false
+    sf::close_presented_of(dialog_serial.v)
+    new_connect_dialog(src, core, here, targets[0].station)
+  }
 }
 
 ///|

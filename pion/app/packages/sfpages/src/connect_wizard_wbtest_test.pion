@@ -1072,37 +1072,58 @@ test "connect detail: botId mismatch on credential replace shows dedicated error
       ])),
     ])
   }
-  let calls : Array[(String, codec::Json)] = []
   let secret_val = "very-secret-token-xyz"
-  let t = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, mode="settings-connect-plugin", ready=fn() {
-    sfbase::plugins_feature.set(true)
-  }, over=fn(s) {
-    sfbase::Source::{ ..s, topic_read: fn(name, params) {
-      let got = s.topic(name, params).get().snapshot()
-      if name == "plugins" && settings::text(Some(codec::Json::Object(params)), "station") == "st1" {
-        sfbase::Topic::{ ..got, value: Some(make_discord("st1")) }
-      } else { got }
-    }, call: fn(name, params, done) {
-      calls.push((name, params))
-      if name == "connect.pluginVerify" {
-        done(Ok(settings::obj([("ok", codec::Json::True), ("botId", settings::str("9999888877")), ("botName", settings::str("Wrong Bot"))])))
-        return
-      }
-      (s.call)(name, params, done)
-    } }
-  })
-  t.tap_text(sf::t("web-pages.connect.plugin.replace"))
-  t.run_for(ui::move_most_ms)
-  t.tap_text("Discord bot token")
-  t.type_text(secret_val)
-  t.run_for(ui::move_most_ms)
-  t.tap_text(sf::t("web-pages.connect.plugin.verifySave"))
-  t.run_for(ui::move_most_ms)
-  let mismatch = sf::t("web-pages.connect.plugin.botMismatch")
-  if t.find(mismatch).is_none() { panic("expected botMismatch error: " + cw_words(t)) }
-  if t.find(sf::t("web-pages.connect.plugin.verifyFailed")).is_some() { panic("must not show generic verifyFailed on botId mismatch") }
-  if t.find(secret_val).is_some() { panic("must not leak secret value on botId mismatch") }
-  if cw_calls(calls, "connect.put").length() != 0 { panic("must not call connect.put on botId mismatch") }
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    let calls : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, mode="settings-connect-plugin", ready=fn() {
+      sfbase::plugins_feature.set(true)
+    }, over=fn(s) {
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        let got = s.topic(name, params).get().snapshot()
+        if name == "plugins" && settings::text(Some(codec::Json::Object(params)), "station") == "st1" {
+          sfbase::Topic::{ ..got, value: Some(make_discord("st1")) }
+        } else { got }
+      }, call: fn(name, params, done) {
+        calls.push((name, params))
+        if name == "connect.pluginVerify" {
+          done(Ok(settings::obj([("ok", codec::Json::True), ("botId", settings::str("9999888877")), ("botName", settings::str("Wrong Bot"))])))
+          return
+        }
+        (s.call)(name, params, done)
+      } }
+    })
+    sf::set_language(Some(lang))
+    t.run_for(ui::move_most_ms)
+    t.tap_text(sf::t("web-pages.connect.plugin.replace"))
+    t.run_for(ui::move_most_ms)
+    t.tap_text("Discord bot token")
+    t.type_text(secret_val)
+    t.run_for(ui::move_most_ms)
+    t.tap_text(sf::t("web-pages.connect.plugin.verifySave"))
+    t.run_for(ui::move_most_ms)
+    let mismatch = sf::t("web-pages.connect.plugin.botMismatch")
+    if mismatch == "" || mismatch == "web-pages.connect.plugin.botMismatch" {
+      sf::set_language(Option::None)
+      panic("\{lang}: botMismatch translation missing or raw key: \{mismatch}")
+    }
+    if t.find(mismatch).is_none() {
+      sf::set_language(Option::None)
+      panic("\{lang}: expected botMismatch error: " + cw_words(t))
+    }
+    if t.find(sf::t("web-pages.connect.plugin.verifyFailed")).is_some() {
+      sf::set_language(Option::None)
+      panic("\{lang}: must not show generic verifyFailed on botId mismatch")
+    }
+    if t.find(secret_val).is_some() {
+      sf::set_language(Option::None)
+      panic("\{lang}: must not leak secret value on botId mismatch")
+    }
+    if cw_calls(calls, "connect.put").length() != 0 {
+      sf::set_language(Option::None)
+      panic("\{lang}: must not call connect.put on botId mismatch")
+    }
+  }
+  sf::set_language(Option::None)
   sfbase::reset()
   sfbase::plugins_feature.set(prev_plugins)
 }
@@ -1159,10 +1180,82 @@ test "connect wizard: policy flip closes wizard by its own serial even with stac
   sfbase::plugins_feature.set(prev_plugins)
 }
 
+test "connect wizard: single-station cold start fallthrough matches direct wizard step 1 without extra back button at 390 and 1280" {
+  let prev_plugins = sfbase::plugins_feature.untracked()
+  let make_empty = fn(st : String) {
+    settings::obj([
+      ("station", settings::str(st)),
+      ("epoch", codec::Json::Number(1.0, Option::None)),
+      ("locked", codec::Json::True),
+      ("canWrite", codec::Json::True),
+      ("canSign", codec::Json::True),
+      ("headOk", codec::Json::True),
+      ("total", codec::Json::Number(0.0, Option::None)),
+      ("page", codec::Json::Number(0.0, Option::None)),
+      ("pageSize", codec::Json::Number(64.0, Option::None)),
+      ("plugins", codec::Json::Array([])),
+    ])
+  }
+  let button_labels = fn(t : ui::Tester) -> Array[String] {
+    collections::arr_map(t.all(.Button), fn(b) { b.label })
+  }
+  let has_back = fn(labels : Array[String]) -> Bool {
+    let back_word = sf::t("common.back")
+    for lbl in labels {
+      if lbl == back_word || lbl == sf::t("common.previous") { return true }
+    }
+    false
+  }
+  for w in [390.0, 1280.0] {
+    let d_calls : Array[(String, codec::Json)] = []
+    let d_t = cw_tester(w, ["ws1/st1"], false, [], d_calls)
+    sfbase::plugins_feature.set(false)
+    cw_add(d_t)
+    let direct_buttons = button_labels(d_t)
+    let direct_back = has_back(direct_buttons)
+
+    let st1_state : signals::Signal[Int] = signals::signal(0)
+    let c_calls : Array[(String, codec::Json)] = []
+    let c_t = cw_tester(w, ["ws1/st1"], false, [], c_calls, topics=fn(name, params, got) {
+      if name == "plugins" && settings::text(Some(codec::Json::Object(params)), "station") == "st1" {
+        if st1_state.get() == 0 {
+          sfbase::Topic::{ ..got, value: Option::None, error: Option::None }
+        } else {
+          sfbase::Topic::{ ..got, value: Some(make_empty("st1")) }
+        }
+      } else { got }
+    })
+    sfbase::plugins_feature.set(true)
+    cw_add(c_t)
+    let old_serial = sf::last_presented()
+    if !sf::presented_open_now(old_serial) { panic("\{w}: wizard should be open while plugins loads") }
+    if cw_calls(c_calls, "connect.flow.open").length() != 0 { panic("\{w}: cold start must wait before opening station wizard") }
+    // Deliver empty plugins list inside closing_together so closed_over is deferred as in a real UI/core event frame.
+    sf::closing_together(fn() {
+      st1_state.set(1)
+    })
+    c_t.run_for(ui::move_most_ms)
+    let new_serial = sf::last_presented()
+    if sf::presented_open_now(old_serial) { panic("\{w}: old wizard serial must be closed after fallthrough") }
+    if new_serial == old_serial || !sf::presented_open_now(new_serial) { panic("\{w}: new station wizard serial must be open after fallthrough") }
+    if cw_calls(c_calls, "connect.flow.open").length() != 1 { panic("\{w}: expected 1 connect.flow.open after fallthrough") }
+    if cw_calls(c_calls, "connect.flow.drop").length() != 0 { panic("\{w}: expected 0 connect.flow.drop on fallthrough") }
+    let fall_buttons = button_labels(c_t)
+    if has_back(fall_buttons) != direct_back || fall_buttons.length() != direct_buttons.length() {
+      panic("\{w}: fallthrough step 1 buttons differ from direct wizard: fall=" + fall_buttons.join(", ") + " direct=" + direct_buttons.join(", "))
+    }
+    let cancel_btn = if c_t.find(sf::t("common.cancel")).is_some() { sf::t("common.cancel") } else { sf::t("common.close") }
+    c_t.tap_text(cancel_btn)
+    c_t.run_for(ui::move_most_ms)
+    if cw_calls(c_calls, "connect.flow.drop").length() != 1 { panic("\{w}: expected 1 connect.flow.drop after closing replacement wizard") }
+  }
+  sfbase::reset()
+  sfbase::plugins_feature.set(prev_plugins)
+}
+
 test "connect wizard: plugin policy already off on first frame closes pluginCreds, pluginBind, and replace dialog immediately" {
   let prev_plugins = sfbase::plugins_feature.untracked()
   let check_flow_first_frame = fn(step : String) {
-    sfbase::plugins_feature.set(true)
     let pf = core_bus::TypedPluginConnectFlow::{
       ..core_bus::TypedPluginConnectFlow::blank(),
       plugin_id: "monoid.connect.discord",
@@ -1173,7 +1266,27 @@ test "connect wizard: plugin policy already off on first frame closes pluginCred
       can_verify: true,
       verified: true,
     }
-    let flow_sig : signals::Signal[core_bus::TypedConnectFlow] = signals::signal({
+    // Start with empty connectFlow so the target plugin step has not mounted yet.
+    let flow_sig : signals::Signal[core_bus::TypedConnectFlow] = signals::signal(core_bus::TypedConnectFlow::blank())
+    let was = sfbase::chats_typed_lookup.v
+    let mark_sig = fn(f : core_bus::TypedConnectFlow) -> codec::Json {
+      let mark = codec::Json::String("flow-atstart-" + f.step)
+      sfbase::chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { Some(core_bus::TypedView::ConnectFlow(f)) } else { was(v) } }
+      mark
+    }
+    let calls : Array[(String, codec::Json)] = []
+    let t = cw_tester(1280.0, ["ws1/st1"], false, [], calls, topics=fn(name, _, got) {
+      if name == "connectFlow" { sfbase::Topic::{ ..got, value: Some(mark_sig(flow_sig.get())) } } else { got }
+    })
+    let before_serial = sf::last_presented()
+    sfbase::plugins_feature.set(true)
+    cw_add(t)
+    let dialog_serial = sf::last_presented()
+    if dialog_serial <= before_serial { panic(step + ": expected a new dialog serial") }
+    if !sf::presented_open_now(dialog_serial) { panic(step + ": wizard dialog should be open before policy flip") }
+    // Flip plugins off and deliver the plugin step in the same turn so its first frame mounts with plugins off.
+    sfbase::plugins_feature.set(false)
+    flow_sig.set({
       ..core_bus::TypedConnectFlow::blank(),
       step,
       title: "Discord",
@@ -1183,27 +1296,16 @@ test "connect wizard: plugin policy already off on first frame closes pluginCred
       platform: Some("plugin"),
       plugin: Some(pf),
     })
-    let was = sfbase::chats_typed_lookup.v
-    let mark_sig = fn(f : core_bus::TypedConnectFlow) -> codec::Json {
-      let mark = codec::Json::String("flow-atstart-" + f.step)
-      sfbase::chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { Some(core_bus::TypedView::ConnectFlow(f)) } else { was(v) } }
-      mark
-    }
-    let t = cw_tester(1280.0, ["ws1/st1"], false, [], [], topics=fn(name, _, got) {
-      if name == "connectFlow" { sfbase::Topic::{ ..got, value: Some(mark_sig(flow_sig.get())) } } else { got }
-    })
-    // Tap Add while plugins is on, then flip plugins off before the dialog renders its first frame.
-    t.tap_text(sf::t("web-pages.connects.add"))
-    let dialog_serial = sf::last_presented()
-    sfbase::plugins_feature.set(false)
     t.run_for(ui::move_most_ms)
     if sf::presented_open_now(dialog_serial) { panic(step + " must close immediately on first frame when plugins is off") }
+    if sf::presenting() { panic(step + " must leave no open overlay after closing on first frame") }
+    if cw_calls(calls, "connect.flow.drop").length() != 1 { panic(step + " must drop flow exactly once, got " + cw_calls(calls, "connect.flow.drop").length().to_string()) }
     sfbase::chats_typed_lookup.v = was
   }
   check_flow_first_frame("pluginCreds")
   check_flow_first_frame("pluginBind")
 
-  // Replace credentials dialog (connect.pion:984): click Replace while on, flip off before first frame.
+  // Replace credentials dialog (connect.pion:984): open directly while on, flip off before first frame renders.
   let make_discord = fn(st : String) {
     settings::obj([
       ("station", settings::str(st)),
@@ -1238,6 +1340,7 @@ test "connect wizard: plugin policy already off on first frame closes pluginCred
       ])),
     ])
   }
+  let captured_src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
   let td = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, mode="settings-connect-plugin", ready=fn() {
     sfbase::plugins_feature.set(true)
   }, over=fn(s) {
@@ -1247,12 +1350,41 @@ test "connect wizard: plugin policy already off on first frame closes pluginCred
         sfbase::Topic::{ ..got, value: Some(make_discord("st1")) }
       } else { got }
     } }
+  }, over_pages=fn(s) {
+    captured_src.v = Some(s)
+    s
   })
-  td.tap_text(sf::t("web-pages.connect.plugin.replace"))
+  let src_now = match captured_src.v {
+    Some(s) => s
+    Option::None => panic("source not captured")
+  }
+  let core = sfbase::settings_core(src_now, rig_workspace)
+  let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+  let cv = core_bus::TypedConnect::{
+    ..core_bus::TypedConnect::none(),
+    id: "k1",
+    name: "Discord",
+    kind: "plugin",
+    plugin: Some(core_bus::TypedPluginConnectInfo::{
+      plugin_id: "monoid.connect.discord",
+      label: Some("Discord"),
+      bot_name: Some("Helper Bot"),
+      bot_id: Some("123"),
+      secret_ref: Option::None,
+      has_config: Some(false),
+      has_secrets: Some(true),
+      secret_keys: Some(core_bus::Rows::of(["bot_token"])),
+    }),
+  }
+  let before_replace = sf::last_presented()
+  cd_plugin_secret_dialog(core, here, "ws1/st1", Some(cv))
   let replace_serial = sf::last_presented()
+  if replace_serial <= before_replace { panic("replace dialog must allocate a new serial") }
+  if !sf::presented_open_now(replace_serial) { panic("replace dialog must be open before policy flip") }
   sfbase::plugins_feature.set(false)
   td.run_for(ui::move_most_ms)
   if sf::presented_open_now(replace_serial) { panic("replace dialog must close immediately on first frame when plugins is off") }
+  if sf::presenting() { panic("replace dialog must leave no open overlay after closing on first frame") }
   sfbase::reset()
   sfbase::plugins_feature.set(prev_plugins)
 }
