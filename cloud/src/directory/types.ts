@@ -265,7 +265,7 @@ export function viewTold(before: AlikeView, now: AlikeView, manager: boolean, ui
 
 /** The switches the operator's console turns in a workspace's `ui_config`. */
 export const UI_CONFIG_KEYS = ["chats_mine_only"] as const;
-/** The most departments and accounts one feature's audience names. */
+/** The most groups and accounts one feature's audience names. */
 export const AUDIENCE_TEAMS_MAX = 200;
 export const AUDIENCE_USERS_MAX = 500;
 
@@ -332,16 +332,13 @@ function cleanPolicy(kept: Record<string, unknown>, strict: boolean): WorkspaceU
   return Object.keys(out).length > 0 ? out : null;
 }
 
-/** Who reads a workspace's policy: whether they are its owner or admin, their account, the paths of the org's
- * departments they are in, and each department's path by id (`org_teams.path`). `defaults`, when given, is what the
- * workspace has where its policy keeps nothing: `chatsMineOnly` for `chats_mine_only`, `featureRule` for a feature's
- * rule; left out, every chat and feature is shown. `inGroup`, when given, says whether the reader is in the group a
- * rule names by id (and is asked instead of the two paths). */
+/** Who reads a workspace's policy: whether they are its owner or admin, and their account. `inGroup`, when given, says
+ * whether they are in a group a rule names by id (`teams`); left out, they are in none. `defaults`, when given, is what
+ * the workspace has where its policy keeps nothing: `chatsMineOnly` for `chats_mine_only`, `featureRule` for a
+ * feature's rule; left out, every chat and feature is shown. */
 export interface UiReader {
   manager: boolean;
   sub: string;
-  teamPaths: readonly string[];
-  teamPathById: ReadonlyMap<string, string>;
   inGroup?: (id: string) => boolean;
   defaults?: UiDefaults;
 }
@@ -349,23 +346,18 @@ export interface UiReader {
 /** What a workspace has where its policy keeps nothing (`UiReader.defaults`). */
 export interface UiDefaults { chatsMineOnly?: boolean; featureRule?(key: ClientFeatureKey): "all" | "managers" }
 
-/** A reader of their role alone: no account, in no department. */
-export const roleReader = (manager: boolean): UiReader => ({ manager, sub: "", teamPaths: [], teamPathById: new Map() });
+/** A reader of their role alone: no account, in no group. */
+export const roleReader = (manager: boolean): UiReader => ({ manager, sub: "" });
 
-/** Whether a policy names departments, whose people a reader's own must be read to tell. */
-export function namesTeams(policy: WorkspaceUiPolicy | null | undefined): boolean {
-  return Object.values(policy?.features ?? {}).some((r) => typeof r === "object" && (r.teams?.length ?? 0) > 0);
-}
-
-/** Whether a policy names departments or accounts: what it comes to differs by more than a role. */
+/** Whether a policy names groups or accounts: what it comes to differs by more than a role. */
 export function namesAudience(policy: WorkspaceUiPolicy | null | undefined): boolean {
   return Object.values(policy?.features ?? {}).some((r) => typeof r === "object");
 }
 
 /** What a policy turns off for one reader (`WorkspaceUiConfig`), null with nothing: `chats_mine_only` holds members
- * alone; a feature's audience lets in its owners and admins (`managers`), the accounts it names, and the people of each
- * department it names and of every department under it (org-iam.ts `UNDER`: a path under another begins with it).
- * What the policy keeps nothing for is the workspace's default (`ctx.defaults`), which may hide some with no policy at all. */
+ * alone; a feature's audience lets in its owners and admins (`managers`), the accounts it names, and whoever the
+ * reader's `inGroup` says is in a group it names. What the policy keeps nothing for is the workspace's default
+ * (`ctx.defaults`), which may hide some with no policy at all. */
 export function resolveUiConfig(policy: WorkspaceUiPolicy | null | undefined, ctx: UiReader): WorkspaceUiConfig | null {
   const defaults = ctx.defaults;
   if (!policy && !defaults) return null;
@@ -381,11 +373,7 @@ export function resolveUiConfig(policy: WorkspaceUiPolicy | null | undefined, ct
     else {
       shown = (rule.managers === true && ctx.manager)
         || (rule.users?.includes(ctx.sub) ?? false)
-        || (rule.teams ?? []).some((tid) => {
-          if (ctx.inGroup) return ctx.inGroup(tid);
-          const rp = ctx.teamPathById.get(tid);
-          return rp !== undefined && rp !== "" && ctx.teamPaths.some((p) => p === rp || p.startsWith(rp));
-        });
+        || (rule.teams ?? []).some((tid) => ctx.inGroup?.(tid) === true);
     }
     if (!shown) hidden.push(key);
   }
@@ -393,7 +381,7 @@ export function resolveUiConfig(policy: WorkspaceUiPolicy | null | undefined, ct
   return Object.keys(out).length > 0 ? out : null;
 }
 
-/** A workspace's policy as it holds someone of a role alone (no department, no account named). */
+/** A workspace's policy as it holds someone of a role alone (no group, no account named). */
 export function uiConfigForRole(config: WorkspaceUiPolicy | null | undefined, manager: boolean): WorkspaceUiConfig | null {
   return resolveUiConfig(config, roleReader(manager));
 }
