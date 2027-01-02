@@ -66,7 +66,10 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
     "serverless-new" => sfpages::open_new_serverless(core, settings::here_of(core, "ws1", "星火工作室"), .Unanchored)
     "serverless-remove-only" => {
       let here = settings::here_of(core, "ws1", "星火工作室")
-      let managed = settings::items(settings::workspace_view(core, here).value, "managed")
+      let managed : ImmArray[core_bus::BusJson] = match settings::workspace_typed_of(core, here) {
+        Some(w) => match w.managed { Some(ms) => ms.items; None => [] }
+        None => []
+      }
       if managed.length() > 0 {
         sfpages::serverless_remove_only_ask(core, here, managed[0])
       }

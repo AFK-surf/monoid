@@ -460,6 +460,8 @@ fn ClientCore::evaluate_machine_logins_topic(self : ClientCore, id : Int64, topi
     }
   }
   // (never read and coming: `loaded` false, made again as they come)
-  let value = present::machine_logins_value(self.lang, held, st, name, self.machine_logins_can_login(st), now, self.utc_offset_min, self.relay_can(), fn(i : String) -> (Bool, Option[String]) { self.relay_said(st, i) })
-  Some(protocol::CoreEvent::Value(id, value, None))
+  match present::machine_logins_typed_value(self.lang, held, st, name, self.machine_logins_can_login(st), now, self.utc_offset_min, self.relay_can(), fn(i : String) -> (Bool, Option[String]) { self.relay_said(st, i) }) {
+    Some(value) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::MachineLogins(value)))
+    None => Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
+  }
 }

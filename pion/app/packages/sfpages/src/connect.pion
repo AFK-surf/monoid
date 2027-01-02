@@ -2076,14 +2076,19 @@ fn cd_choose_dialog(core : settings::Core, here : settings::Here, station : Stri
 /// read; 保存 once it is another, closing as it goes.
 fn cd_owner_dialog(core : settings::Core, here : settings::Here, station : String, cv : Option[core_bus::TypedConnect]) -> Unit {
   let id = cd_cv_str(cv, fn(c) { c.id })
-  let people = fn() { settings::items(settings::workspace_view(core, here).value, "members") }
+  let people = fn() -> Array[core_bus::BusJson] {
+    match settings::workspace_typed_of(core, here) {
+      Some(w) => match w.members { Some(ms) => ms.items.to_array(); None => [] }
+      None => []
+    }
+  }
   let current = match cv { Some(c) => match c.created_by { Some(o) => o.id; Option::None => "" }; Option::None => "" }
   let first = people()
   let owner : signals::Signal[String] = signals::signal(if current != "" {
     current
   } else {
     match collections::arr_get(first, 0) {
-      Some(p) => settings::text(Some(p), "email")
+      Some(p) => core_bus::bus_obj_str(p, "email")
       Option::None => ""
     }
   })
@@ -2102,9 +2107,9 @@ fn cd_owner_dialog(core : settings::Core, here : settings::Here, station : Strin
         sf::field_node(p, fn() { sf::t("web-pages.connect.ownerLabel") }, fn(f) {
           sf::select_node(f, fn() { owner.get() }, fn() {
             collections::arr_map(people(), fn(m) {
-              let pv = Some(m)
-              let mail = settings::text(pv, "email")
-              (mail, if settings::text(pv, "name") != "" { sf::t("web-pages.connect.person", args=[("name", settings::text(pv, "name")), ("email", mail)]) } else { mail })
+              let mail = core_bus::bus_obj_str(m, "email")
+              let name = core_bus::bus_obj_str(m, "name")
+              (mail, if name != "" { sf::t("web-pages.connect.person", args=[("name", name), ("email", mail)]) } else { mail })
             })
           }, fn(s) { owner.set(s) }, label=fn() { sf::t("web-pages.connect.ownerLabel") }, loc="src/sfpages/connect.pion@stillfail")
         }, loc="src/sfpages/connect.pion@stillfail")
@@ -2119,9 +2124,9 @@ fn cd_owner_dialog(core : settings::Core, here : settings::Here, station : Strin
     sf::button_node(v, fn() { sf::t("common.save") }, fn() {
       let to_val = to()
       let want = utf16::to_lower(to_val)
-      let chosen = collections::arr_iter(people()).find_first(fn(p) { utf16::to_lower(settings::text(Some(p), "email")) == want })
+      let chosen = collections::arr_iter(people()).find_first(fn(p) { utf16::to_lower(core_bus::bus_obj_str(p, "email")) == want })
       let name = match chosen {
-        Some(p) if settings::text(Some(p), "name") != "" => settings::text(Some(p), "name")
+        Some(p) if core_bus::bus_obj_str(p, "name") != "" => core_bus::bus_obj_str(p, "name")
         _ => to_val
       }
       cd_put(core, station, id, "owner", settings::obj([("owner", settings::obj([("id", settings::str(to_val)), ("name", settings::str(name))]))]), done=sf::t("web-pages.connect.ownerChanged"))

@@ -134,21 +134,30 @@ fn member_ref_offers(ws_state : sfbase::TopicState, me_email : String, query : S
   let cap = if query == "" { member_ref_empty_cap } else { member_ref_query_cap }
   if !ws_state.kept() && ws_state.error is None {
     let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-    for m in settings::items(ws_state.value, "members") {
-      if offers.length() >= cap { break }
-      let email = settings::text(Some(m), "email")
-      if !words::is_valid_member_email(email) { continue }
-      let email_lower = utf16::to_lower(email)
-      if email_lower == me_lower || collections::ordered_map_contains_mapkey(seen, email_lower) {
-        continue
+    match sfbase::workspace_view_of(ws_state.value) {
+      Some(ws) =>
+      match ws.members {
+        Some(ms) => {
+          for m in ms.items {
+            if offers.length() >= cap { break }
+            let email = core_bus::bus_obj_str(m, "email")
+            if !words::is_valid_member_email(email) { continue }
+            let email_lower = utf16::to_lower(email)
+            if email_lower == me_lower || collections::ordered_map_contains_mapkey(seen, email_lower) {
+              continue
+            }
+            let raw_name = core_bus::bus_obj_str(m, "name")
+            let prefix = member_email_prefix(email)
+            let name = if raw_name != "" { raw_name } else { prefix }
+            if query == "" || utf16::to_lower(name).contains(query) || utf16::to_lower(prefix).contains(query) {
+              seen.set(email_lower, true)
+              offers.push(MemberRefRow(MemberRef::{ name, email, picture: core_bus::bus_obj_str(m, "picture") }))
+            }
+          }
+        }
+        None => ()
       }
-      let raw_name = settings::text(Some(m), "name")
-      let prefix = member_email_prefix(email)
-      let name = if raw_name != "" { raw_name } else { prefix }
-      if query == "" || utf16::to_lower(name).contains(query) || utf16::to_lower(prefix).contains(query) {
-        seen.set(email_lower, true)
-        offers.push(MemberRefRow(MemberRef::{ name, email, picture: settings::text(Some(m), "picture") }))
-      }
+      None => ()
     }
   }
   offers

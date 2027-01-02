@@ -13,7 +13,7 @@ import "view"
 ///|
 /// Whether the signed-in user can edit workspace settings for workspace `ws` (`owner` or `admin`).
 fn workspace_can_manage(core : settings::Core, ws : String) -> Bool {
-  let role = settings::text((core.topic)("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "role")
+  let role = settings::ws_role(settings::workspace_typed((core.topic)("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws))]; collections::ordered_map_from_array(pairs) })).get().value))
   role == "owner" || role == "admin"
 }
 

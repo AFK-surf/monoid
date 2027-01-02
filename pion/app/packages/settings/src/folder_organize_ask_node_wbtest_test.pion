@@ -63,6 +63,7 @@ fn fo_sample_card(status~ : String = "", by~ : String = "", mine~ : Bool = true)
 
 ///|
 test "folder_organize_viewer enforces owner assignee and non-viewer standing" {
+  let ws_read_was = bind_workspace_read()
   let role = signals::signal("member")
   let calls : Array[(String, codec::Json)] = []
   let core = fo_ask_test_core(role, calls)
@@ -76,10 +77,12 @@ test "folder_organize_viewer enforces owner assignee and non-viewer standing" {
   role.set("owner")
   let other = fo_sample_card(mine=false)
   if folder_organize_viewer(core, "ws1/st1", other) != FolderOrganizeStanding::NotAssignee { panic("non-assignee must see NotAssignee") }
+  workspace_view_read.v = ws_read_was
 }
 
 ///|
 test "folder_organize_card_node dispatches folders.decideOrganize, gates viewers, and passes both look audits" {
+  let ws_read_was = bind_workspace_read()
   sf::presenters_reset()
   sf::set_words(fo_ask_test_words)
   let role = signals::signal("viewer")
@@ -129,6 +132,7 @@ test "folder_organize_card_node dispatches folders.decideOrganize, gates viewers
   }
   sf::set_comma_look(false)
   vault_pending.remove("folderOrganize/fo_ui_1", loc="src/sfapp/settings/folder_organize_ask_node_wbtest_test.pion@stillfail")
+  workspace_view_read.v = ws_read_was
 }
 
 ///|

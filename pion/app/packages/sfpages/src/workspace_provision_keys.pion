@@ -67,9 +67,16 @@ fn operator_provision_off_ask(core : settings::Core, here : settings::Here) -> U
 ///|
 /// Workspace provisioning keys panel (opened from Workspace settings for owners/admins).
 pub fn ws_provision_keys_panel(core : settings::Core, here : settings::Here, from : sf::Anchor) -> Unit {
-  let view = fn() { settings::workspace_view(core, here).value }
-  let keys = fn() { settings::items(view(), "provision_keys") }
-  let operator = fn() { settings::flag(view(), "operator_provision") }
+  let view = fn() { settings::workspace_typed_of(core, here) }
+  let keys = fn() -> Array[core_bus::BusJson] {
+    match view() { Some(w) => match w.provision_keys { Some(ks) => ks.items.to_array(); None => [] }; None => [] }
+  }
+  let operator = fn() {
+    match view() {
+      Some(w) => match core_bus::typed_workspace_extra(w, "operator_provision") { Some(core_bus::BusJson::Bool(b)) => b; _ => false }
+      None => false
+    }
+  }
   // (each at work by itself: a key revoked holds neither another key nor a new one)
   let creating = fn() { settings::is_doing(core, ["workspace.createProvisionKey"], [("workspace", here.workspace)]) }
   let revoking = fn(id : String) { settings::is_doing(core, ["workspace.revokeProvisionKey"], [("workspace", here.workspace), ("key", id)]) }
@@ -153,14 +160,14 @@ pub fn ws_provision_keys_panel(core : settings::Core, here : settings::Here, fro
       sf::style_node(list, fn() { ui::style(gap=.S3) }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
       list.each_of(keys, fn(item, k) {
         sf::style_node(item, fn() { ui::style(gap=.S2) }, loc="src/sfpages/workspace_provision_keys.pion@stillfail")
-        let id = settings::text(Some(k), "id")
-        let name = settings::text(Some(k), "name")
-        let prefix = settings::text(Some(k), "prefix") + "…"
-        let email = settings::text(Some(k), "created_by_email")
+        let id = core_bus::bus_obj_str(k, "id")
+        let name = core_bus::bus_obj_str(k, "name")
+        let prefix = core_bus::bus_obj_str(k, "prefix") + "…"
+        let email = core_bus::bus_obj_str(k, "created_by_email")
         let creator = if email != "" { email } else { "—" }
-        let created_at = settings::short_date_time(settings::number(Some(k), "created_at") * 1000.0)
-        let expires_num = settings::number(Some(k), "expires_at")
-        let last_used_num = settings::number(Some(k), "last_used_at")
+        let created_at = settings::short_date_time(core_bus::bus_obj_num(k, "created_at") * 1000.0)
+        let expires_num = core_bus::bus_obj_num(k, "expires_at")
+        let last_used_num = core_bus::bus_obj_num(k, "last_used_at")
         let last_used = if last_used_num > 0.0 {
           settings::short_date_time(last_used_num * 1000.0)
         } else {

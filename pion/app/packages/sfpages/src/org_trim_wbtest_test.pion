@@ -57,13 +57,17 @@ test "settings' groups: rows of what an org hid left out, a group left with none
 ///|
 test "an org's workspace page: its members the org's but its guests, leaving a guest's, deleting none's" {
   let org = so_obj([("id", settings::str("acme")), ("name", settings::str("Acme"))])
-  let w = Some(so_obj([("org", org), ("members", codec::Json::Array([so_obj([("sub", settings::str("u1")), ("source", settings::str("iam"))]), so_obj([("sub", settings::str("g1")), ("source", settings::str("guest"))])]))]))
-  let plain = Some(so_obj([("members", codec::Json::Array([so_obj([("sub", settings::str("u1"))])]))]))
+  let w = settings::workspace_typed(Some(so_obj([("org", org), ("members", codec::Json::Array([so_obj([("sub", settings::str("u1")), ("source", settings::str("iam"))]), so_obj([("sub", settings::str("g1")), ("source", settings::str("guest"))])]))])))
+  let plain = settings::workspace_typed(Some(so_obj([("members", codec::Json::Array([so_obj([("sub", settings::str("u1"))])]))])))
+  let iam_m = match w { Some(wv) => match wv.members { Some(ms) => Some(ms.items[0]), None => None }, None => None }
+  let guest_m = match w { Some(wv) => match wv.members { Some(ms) => Some(ms.items[1]), None => None }, None => None }
+  let plain_m = match plain { Some(wv) => match wv.members { Some(ms) => Some(ms.items[0]), None => None }, None => None }
   ot_must(ws_org(w) && !ws_org(plain), "org")
   ot_must(ws_member_source(w, "g1") == "guest" && ws_member_source(w, "u1") == "iam" && ws_member_source(w, "x") == "", "source")
-  ot_must(!ws_member_editable(w, Some(so_obj([("source", settings::str("iam"))]))) && ws_member_editable(w, Some(so_obj([("source", settings::str("guest"))]))), "editable in an org")
-  ot_must(ws_member_editable(plain, Some(so_obj([]))), "editable in a workspace of none")
-  ot_must(ws_org_allows(w, "allow_guests") && !ws_org_allows(Some(so_obj([("org", so_obj([("allow_guests", codec::Json::False)]))])), "allow_guests"), "allows")
+  ot_must(!ws_member_editable(w, iam_m) && ws_member_editable(w, guest_m), "editable in an org")
+  ot_must(ws_member_editable(plain, plain_m), "editable in a workspace of none")
+  let no_guests = settings::workspace_typed(Some(so_obj([("org", so_obj([("allow_guests", codec::Json::False)]))])))
+  ot_must(ws_org_allows(w, "allow_guests") && !ws_org_allows(no_guests, "allow_guests"), "allows")
   ot_must(!ws_block_keys(false, leave=false).contains("leave") && ws_block_keys(false).contains("leave"), "leave block")
 }
 
@@ -157,7 +161,7 @@ test "a station's overview: no 屏幕, Profile or 文件 part where the workspac
     ("profileMode", settings::str("console_only")),
     ("overview", so_obj([("drive", so_obj([("roots", codec::Json::Array([]))]))])),
   ]))
-  let screens = Some(so_obj([("screens", codec::Json::Array([so_obj([("id", settings::str("s1")), ("name", settings::str("Main"))])]))]))
+  let screens = sfbase::screens_view_of(Some(so_obj([("outdated", codec::Json::False), ("control", codec::Json::False), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("screens", codec::Json::Array([so_obj([("id", settings::str("s1")), ("kind", settings::str("desktop")), ("name", settings::str("Main")), ("title", settings::str("")), ("width", so_num(0)), ("height", so_num(0)), ("line", settings::str("")), ("link", settings::str(""))])]))])))
   let keys = fn(hidden : Array[String]) { station_overview_keys_by(station_online(s), station_silent(s), station_has_host(s), sfbase::station_console_only_t(s), station_has_drive(s), screens, true, false, false, hidden) }
   let all = keys([])
   let trimmed = keys(["remote", "profiles", "files"])

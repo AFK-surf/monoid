@@ -33,8 +33,11 @@ fn MemoryConflicts::new() -> MemoryConflicts {
 
 ///|
 /// The copies kept beside skill `kv`'s SKILL.md, as the core shows them.
-fn memory_conflicts_of(kv : Option[codec::Json]) -> Array[codec::Json] {
-  settings::items(kv, "conflicts")
+fn memory_conflicts_of(kv : Option[core_bus::TypedSkillFile]) -> Array[core_bus::TypedSkillConflict] {
+  match kv {
+    Some(k) => match k.conflicts { Some(cs) => cs.items.to_array(); None => [] }
+    None => []
+  }
 }
 
 ///|
@@ -52,10 +55,10 @@ fn memory_refusal_status(e : codec::Json) -> Int {
 ///|
 /// The copy at `c` of skill `skill` settled by `how` ("keep": dropped; "take": written over the SKILL.md, `skill_text`
 /// as it was read), said as it goes; one changed meanwhile (409) kept, said so, the page reading it again.
-fn memory_conflict_settle(core : settings::Core, address : String, skill : String, skill_text : String, c : codec::Json, how : String, state : MemoryConflicts) -> Unit {
+fn memory_conflict_settle(core : settings::Core, address : String, skill : String, skill_text : String, c : core_bus::TypedSkillConflict, how : String, state : MemoryConflicts) -> Unit {
   guard !state.busy.untracked() else { return }
-  let name = settings::text(Some(c), "name")
-  let text = settings::text(Some(c), "text")
+  let name = c.name
+  let text = c.text
   let copy = "skills/" + skill + "/" + name
   let sha = fn(s : String) { crypto::sha256_hex(utf16::encode_utf8(s)) }
   let (call, params) = if how == "take" {
@@ -87,9 +90,9 @@ fn memory_conflict_settle(core : settings::Core, address : String, skill : Strin
 /// The copies kept beside skill `kv`'s SKILL.md in node `v` (none: nothing), on a card as the skill's head is:
 /// `writable` whether the viewer may settle them here (a team skill of this workspace, its station online, the viewer
 /// not read-only), `merge` to merge the one in view by hand (its path and whose it is).
-fn memory_conflicts_node(v : view::View, core : settings::Core, address : String, skill : String, kv : () -> Option[codec::Json], writable : () -> Bool, state : MemoryConflicts, merge : (String, String, Array[MemoryDiffLine]) -> Unit) -> Unit {
+fn memory_conflicts_node(v : view::View, core : settings::Core, address : String, skill : String, kv : () -> Option[core_bus::TypedSkillFile], writable : () -> Bool, state : MemoryConflicts, merge : (String, String, Array[MemoryDiffLine]) -> Unit) -> Unit {
   let all = fn() { memory_conflicts_of(kv()) }
-  let shown = fn() -> Option[codec::Json] {
+  let shown = fn() -> Option[core_bus::TypedSkillConflict] {
     let cs = all()
     if cs.length() == 0 {
       Option::None
@@ -98,8 +101,7 @@ fn memory_conflicts_node(v : view::View, core : settings::Core, address : String
       Some(cs[if at >= cs.length() || at < 0 { 0 } else { at }])
     }
   }
-  let field = fn(k : String) { settings::text(shown(), k) }
-  let diff = fn() { parse_memory_diff(settings::items(shown(), "diff")) }
+  let diff = fn() { match shown() { Some(c) => parse_memory_diff(c.diff.items); None => [] } }
   v.show(fn() { all().length() > 0 }, fn(o) {
     sf::style_node(o, fn() { mc_out() }, loc="src/sfpages/memory_conflict.pion@stillfail")
     // (made again as the viewer comes to may settle them or not: a card with its buttons at its foot is footed, the
@@ -120,7 +122,7 @@ fn memory_conflicts_node(v : view::View, core : settings::Core, address : String
           // more than one: each picked by its station's pill
           col.show(fn() { all().length() > 1 }, fn(chips) {
             sf::style_node(chips, fn() { mc_chips() }, loc="src/sfpages/memory_conflict.pion@stillfail")
-            let source_of = fn(key : String) { settings::text(collections::arr_get(all(), md_page_at(key)), "source") }
+            let source_of = fn(key : String) { match collections::arr_get(all(), md_page_at(key)) { Some(c) => c.source; None => "" } }
             sf::tab_bar_node(chips, fn() { sf::t("web-main.memory.conflict.title") }, fn() { collections::arr_makei(all().length(), fn(n) { n.to_string() }) }, fn() { state.at.get().to_string() }, fn(key) {
               state.at.set(md_page_at(key))
               state.open.set(false)
@@ -134,8 +136,8 @@ fn memory_conflicts_node(v : view::View, core : settings::Core, address : String
           // whose the one in view is, its file and how long
           col.box(fn(w) {
             sf::style_node(w, fn() { md_when_box() }, loc="src/sfpages/memory_conflict.pion@stillfail")
-            sf::words_node(w, fn() { sf::t("web-main.memory.conflict.from", args=[("station", field("source"))]) }, fn() { mc_from }, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
-            sf::words_node(w, fn() { sf::t("web-main.memory.conflict.file", args=[("name", field("name")), ("size", field("size"))]) }, fn() { me_meta }, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
+            sf::words_node(w, fn() { sf::t("web-main.memory.conflict.from", args=[("station", match shown() { Some(c) => c.source; None => "" })]) }, fn() { mc_from }, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
+            sf::words_node(w, fn() { sf::t("web-main.memory.conflict.file", args=[("name", match shown() { Some(c) => c.name; None => "" }), ("size", match shown() { Some(c) => c.size; None => "" })]) }, fn() { me_meta }, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
           }, loc="src/sfpages/memory_conflict.pion@stillfail")
           |> ignore
           // what it changes of the SKILL.md, or that it changes nothing
@@ -159,7 +161,7 @@ fn memory_conflicts_node(v : view::View, core : settings::Core, address : String
             if can {
               sf::quiet_action_node(r, fn() { sf::t("web-main.memory.conflict.merge") }, fn() {
                 match signals::untracked(shown) {
-                  Some(c) => if !state.busy.untracked() { merge("skills/" + skill + "/" + settings::text(Some(c), "name"), settings::text(Some(c), "source"), parse_memory_diff(settings::items(Some(c), "diff"))) }
+                  Some(c) => if !state.busy.untracked() { merge("skills/" + skill + "/" + c.name, c.source, parse_memory_diff(c.diff.items)) }
                   Option::None => ()
                 }
               }, loc="src/sfpages/memory_conflict.pion@stillfail")
@@ -170,7 +172,7 @@ fn memory_conflicts_node(v : view::View, core : settings::Core, address : String
           sf::fold_part_node(col, fn() { state.open.get() }, fn(t) {
             sf::style_node(t, fn() { mc_text() }, loc="src/sfpages/memory_conflict.pion@stillfail")
             sf::markdown_node(t, fn() {
-              let b = field("body")
+              let b = match shown() { Some(c) => c.body; None => "" }
               if b == "" { sf::t("web-main.memory.empty") } else { b }
             }, chat_agents=fn(h) { sfbase::refs_known_agents(h) }, size=fn() { sf::text_scale.base.0 }, loc="src/sfpages/memory_conflict.pion@stillfail")
             |> ignore
@@ -192,7 +194,7 @@ fn memory_conflicts_node(v : view::View, core : settings::Core, address : String
               match signals::untracked(shown) {
                 Some(c) => {
                   settling.set(how)
-                  memory_conflict_settle(core, address, skill, signals::untracked(fn() { settings::text(kv(), "text") }), c, how, state)
+                  memory_conflict_settle(core, address, skill, signals::untracked(fn() { match kv() { Some(k) => k.text; None => "" } }), c, how, state)
                 }
                 Option::None => ()
               }

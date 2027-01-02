@@ -326,7 +326,7 @@ fn safe_mode_inline_hint_node(parent : view::View, src : sfbase::Source, station
 /// Over the stations' list, while safe mode leaves `count()` of them out: how many, and to an owner 安全设置 (where each
 /// is protected; a row of the list offers 加入安全模式 itself where this device can), to anyone else whom to ask.
 fn safe_mode_list_banner_node(parent : view::View, core : settings::Core, here : () -> settings::Here, count : () -> Int) -> Unit {
-  let owner = fn() { settings::text(settings::workspace_view(core, here()).value, "role") == "owner" }
+  let owner = fn() { settings::ws_role(settings::workspace_typed_of(core, here())) == "owner" }
   // (the strip's own action as a station's for an owner: 安全设置; none for anyone else)
   let block = fn() { Some(settings::obj([("reason", settings::str("unprotected")), ("canManage", if owner() { codec::Json::True } else { codec::Json::False })])) }
   let words = fn() {

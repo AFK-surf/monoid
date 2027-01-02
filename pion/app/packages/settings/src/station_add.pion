@@ -114,7 +114,7 @@ pub fn place_action(core : Core, here : Here, place : String) -> Option[(sf::Bes
       Some(ids) if manager_of(core, here) == Some(true) => Some(fn(from) { open_add_station(core, here, ids, from=from.anchor()) })
       // (a member adds one that only runs tasks, theirs: no whole station, none of another workspace's)
       // (a member adds one that only runs tasks, theirs: no whole station, none of another workspace's)
-      Some(ids) if text(workspace_view(core, here).value, "role") == "member" => Some(fn(from) { open_add_station(core, here, ids, tasks=true, from=from.anchor()) })
+      Some(ids) if ws_role(workspace_typed_of(core, here)) == "member" => Some(fn(from) { open_add_station(core, here, ids, tasks=true, from=from.anchor()) })
       _ => Option::None
     }
     // a profile is added on a station online (the only one, without asking)
@@ -1006,8 +1006,10 @@ fn join_lock_sources(rows : Array[core_bus::TypedJoinableStation], flow? : Addin
 
 /// Whether the viewer can turn on security mode in the current workspace (owner and not org-managed).
 fn here_can_open_security(core : Core, here : Here) -> Bool {
-  let w = workspace_view(core, here).value
-  text(w, "role") == "owner" && text(field(w, "org"), "name") == ""
+  match workspace_typed_of(core, here) {
+    Some(w) => w.role.unwrap_or("") == "owner" && (match w.org { Some(o) => core_bus::bus_obj_str(o, "name") == ""; None => true })
+    None => false
+  }
 }
 
 /// Whether any direct security action button will be shown for `rows`.
@@ -1573,7 +1575,7 @@ fn joined_safe_node(b : view::View, core : Core, here : Here, flow : Adding) -> 
       let (name, protect) = if s() is Some(x) { (x.name, x.protect) } else { ("", false) }
       if protect {
         sf::t("web-pages.stations.unprotected.leadOwner", args=[("name", name)])
-      } else if text(workspace_view(core, here).value, "role") == "owner" {
+      } else if ws_role(workspace_typed_of(core, here)) == "owner" {
         sf::t("web-pages.stations.unprotected.leadOwnerDevice", args=[("name", name)])
       } else {
         match manager_names(workspace_view(core, here).value, here.sub, roles=["owner"]) {
@@ -1595,7 +1597,7 @@ fn joined_foot_kind(core : Core, here : Here, flow : Adding) -> Int {
   let paired = !flow.manual.get() && flow.made.get() is Option::None
   if paired && pair_renews(core, here) { return 3 }
   match joined_unprotected(core, here, flow) {
-    Some(s) => if s.protect { 2 } else if text(workspace_view(core, here).value, "role") == "owner" { 1 } else { 0 }
+    Some(s) => if s.protect { 2 } else if ws_role(workspace_typed_of(core, here)) == "owner" { 1 } else { 0 }
     None => if paired && pair_install(core, here) != "" { 4 } else { 0 }
   }
 }
@@ -1806,7 +1808,7 @@ fn station_joined(core : Core, here : Here, flow : Adding) -> Option[JoinedStati
 /// Wait for the station list, workspace and any enabled Hub before showing setup. A task-only rig or an enabled Hub has work of its own.
 pub fn workspace_needs_station(core : Core, here : Here, hub_enabled? : Bool) -> Bool {
   guard station_ids(core, here) is Some(ids) else { return false }
-  guard workspace_view(core, here).value is Some(_) else { return false }
+  guard workspace_typed_of(core, here) is Some(_) else { return false }
   if !ids.is_empty() || !rigs_listed(core, here).is_empty() {
     return false
   }
@@ -1831,10 +1833,19 @@ pub fn station_byod_here(core : Core, here : Here) -> Bool {
 pub fn station_org_managed(core : Core, here : Here, station : String) -> Bool {
   let ws = workspace_of(station)
   let id = if ws != "" && station.starts_with(ws + "/") { station.slice(ws.length() + 1, station.length()) } else { station }
-  for s in items(workspace_view(core, here).value, "stations") {
-    if text(Some(s), "id") == id {
-      return text(Some(s), "managed") == "org"
+  match workspace_typed_of(core, here) {
+    Some(w) =>
+    match w.stations {
+      Some(ss) => {
+        for s in ss.items {
+          if core_bus::bus_obj_str(s, "id") == id {
+            return core_bus::bus_obj_str(s, "managed") == "org"
+          }
+        }
+      }
+      None => ()
     }
+    None => ()
   }
   false
 }

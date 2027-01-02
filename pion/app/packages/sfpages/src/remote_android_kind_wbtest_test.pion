@@ -27,11 +27,19 @@ test "remote sidebar labels android: screens as Android device, not iOS Simulato
       ("id", codec::Json::String(id)),
       ("kind", codec::Json::String("simulator")),
       ("title", codec::Json::String(title)),
+      ("width", codec::Json::Number(0.0, Option::None)),
+      ("height", codec::Json::Number(0.0, Option::None)),
+      ("line", codec::Json::String("")),
+      ("link", codec::Json::String("")),
     ]))
   }
   let src = sfbase::made_source(topic=fn(name, _) {
     if name == "screens" {
       Some(codec::Json::Object(collections::ordered_map_from_array([
+        ("outdated", codec::Json::False),
+        ("control", codec::Json::True),
+        ("known", codec::Json::True),
+        ("confirmed", codec::Json::True),
         ("screens", codec::Json::Array([
           screen("android:FA8", "FA8 · Android 14"),
           screen("android:FA8-blank", ""),
@@ -208,6 +216,10 @@ test "remote_row_open strips synthesized screens titles so bookmarks localize an
         ("id", codec::Json::String(id)),
         ("kind", codec::Json::String(kind)),
         ("title", codec::Json::String(title)),
+        ("width", codec::Json::Number(0.0, Option::None)),
+        ("height", codec::Json::Number(0.0, Option::None)),
+        ("line", codec::Json::String("")),
+        ("link", codec::Json::String("")),
       ]))
     }
     let live_override : signals::Ref[Map[String, String]] = signals::ref_new(Map::new())
@@ -220,6 +232,10 @@ test "remote_row_open strips synthesized screens titles so bookmarks localize an
           }
         }
         Some(codec::Json::Object(collections::ordered_map_from_array([
+          ("outdated", codec::Json::False),
+          ("control", codec::Json::True),
+          ("known", codec::Json::True),
+          ("confirmed", codec::Json::True),
           ("screens", codec::Json::Array([
             screen_json("browser:BC1", "browser", pick("browser:BC1", browser_word)),
             screen_json("android:emulator-5554", "simulator", pick("android:emulator-5554", android_word)),

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -120,8 +121,8 @@ fn login_carded(l : Option[codec::Json]) -> Bool {
 ///|
 /// How login `l` is shown, `all` its station's as the core says them (logins_of): 0, one the core does not know; 1, ended,
 /// one quiet line; as a card, 2 under way and finished here, 3 under way and not here, 4 ended and started again here.
-fn login_stands(l : Option[codec::Json], all : Option[codec::Json], read_only : Bool) -> Int {
-  let here = !read_only && settings::flag(all, "canLogin")
+fn login_stands(l : Option[codec::Json], all : Option[core_bus::TypedMachineLoginsView], read_only : Bool) -> Int {
+  let here = !read_only && (match all { Some(v) => v.can_login; None => false })
   if l is Option::None {
     0
   } else if settings::flag(l, "active") {
@@ -159,9 +160,9 @@ fn login_ask(station : String, id : String) -> (String, collections::OrderedMap[
 
 ///|
 /// The station's logins as the core says them now (what may be done of them: `canLogin`, `canRelay`).
-fn logins_of(core : settings::Core, station : String) -> Option[codec::Json] {
+fn logins_of(core : settings::Core, station : String) -> Option[core_bus::TypedMachineLoginsView] {
   let ask = logins_ask(station)
-  (core.topic)(ask.0, ask.1).get().value
+  sfbase::machine_logins_view_of((core.topic)(ask.0, ask.1).get().value)
 }
 
 ///|
@@ -598,10 +599,10 @@ pub fn login_card_node(p : view::View, core : settings::Core, station : String, 
       // (in its login sheet its title alone: the sheet's own close is how it is put away)
       2 if in_sheet =>
       sfbase::login_step_card_node(x, title, in_sheet=in_sheet, glass=glass, marked=marked, fn(card) {
-        login_active_node(card, core, station, l, fn() { settings::flag(all(), "canRelay") }, place, now)
+        login_active_node(card, core, station, l, fn() { match all() { Some(v) => v.can_relay; None => false } }, place, now)
       }, loc="src/sfpages/login_card.pion@stillfail")
       2 =>
-      sfbase::login_step_card_node(x, title, in_sheet=in_sheet, glass=glass, marked=marked, cancel=(fn() { login_cancelling(core, station, shown_id()) }, fn() { login_cancel_now(core, station, signals::untracked(shown_id)) }), fn(card) { login_active_node(card, core, station, l, fn() { settings::flag(all(), "canRelay") }, place, now) }, loc="src/sfpages/login_card.pion@stillfail")
+      sfbase::login_step_card_node(x, title, in_sheet=in_sheet, glass=glass, marked=marked, cancel=(fn() { login_cancelling(core, station, shown_id()) }, fn() { login_cancel_now(core, station, signals::untracked(shown_id)) }), fn(card) { login_active_node(card, core, station, l, fn() { match all() { Some(v) => v.can_relay; None => false } }, place, now) }, loc="src/sfpages/login_card.pion@stillfail")
       4 =>
       sfbase::login_step_card_node(x, title, in_sheet=in_sheet, glass=glass, marked=marked, fn(card) {
         // (by the one it made: its step's press is a function made with it, no value to compare)

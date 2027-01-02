@@ -1,0 +1,116 @@
+import "codec"
+import "core_bus"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+
+/// Run `body` with a native `"view N"` string mark mapped via `sfbase::chats_typed_lookup.v`, restoring afterward.
+fn with_native_mark(view : core_bus::TypedView, body : (codec::Json) -> Unit) -> Unit {
+  let mark = codec::Json::String("view 99001")
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, mark) { Some(view) } else { was(v) }
+  }
+  body(mark)
+  sfbase::chats_typed_lookup.v = was
+}
+
+fn w45_mark_core(topic_name : String, mark : codec::Json) -> settings::Core {
+  let read = signals::computed(fn(_) {
+    settings::Read::{ value: Some(mark), error: Option::None, version: 1 }
+  }, loc="src/sfpages/w45a_native_marks_wbtest_test.pion@stillfail")
+  let none = signals::computed(fn(_) {
+    settings::Read::{ value: Option::None, error: Option::None, version: 0 }
+  }, loc="src/sfpages/w45a_native_marks_wbtest_test.pion@stillfail")
+  let base = form_core(fn(s) { s })
+  settings::Core::{
+    ..base,
+    topic: fn(name, _) { if name == topic_name { read } else { none } },
+  }
+}
+
+test "native view N mark: machineLogins (P1 #1) keeps flags, logins, tools, and tries" {
+  let raw = "{\"supported\":true,\"loaded\":true,\"canLogin\":true,\"canRelay\":false,\"logins\":[{\"id\":\"ml1\",\"station\":\"ws1/st1\",\"stationName\":\"Box\",\"name\":\"gh\",\"title\":\"GitHub\",\"command\":\"gh auth login\",\"state\":\"waiting\",\"active\":true,\"waiting\":true,\"listening\":true,\"statusText\":\"Waiting\",\"whenText\":\"now\",\"startedAt\":1,\"expiresAt\":2}],\"tools\":[{\"name\":\"gh\",\"summaryText\":\"Pending\",\"failed\":false,\"countText\":\"1\",\"tries\":[{\"id\":\"tr1\",\"station\":\"ws1/st1\",\"stationName\":\"Box\",\"name\":\"gh\",\"title\":\"GitHub\",\"command\":\"gh auth login\",\"state\":\"waiting\",\"active\":true,\"waiting\":true,\"listening\":true,\"statusText\":\"Waiting\",\"whenText\":\"now\",\"startedAt\":1,\"expiresAt\":2}]}]}"
+  guard core_bus::view_read("machineLogins", raw) is Some(tv) else { panic("machineLogins view_read failed") }
+  with_native_mark(tv, fn(mark) {
+    let core = w45_mark_core("machineLogins", mark)
+    guard logins_of(core, "ws1/st1") is Some(v) else { panic("logins_of returned None on native mark") }
+    if !v.supported || !v.loaded || !v.can_login || v.can_relay || v.logins.items.length() != 1 || v.tools.items.length() != 1 {
+      panic("logins_of dropped fields from native mark")
+    }
+    if v.logins.items[0].id != "ml1" || !v.logins.items[0].waiting || v.tools.items[0].name != "gh" || v.tools.items[0].summary_text != "Pending" {
+      panic("logins_of corrupted login/tool fields on native mark")
+    }
+    if v.tools.items[0].tries.items.length() != 1 || v.tools.items[0].tries.items[0].id != "tr1" {
+      panic("logins_of dropped tool tries on native mark")
+    }
+  })
+}
+
+test "native view N mark: screens (P1 #2/#3) preserves confirmed/outdated/denied/browser/control/note" {
+  let stations : Option[codec::Json] = Option::None
+  let raw_ready = "{\"screens\":[{\"id\":\"desktop\",\"kind\":\"desktop\",\"title\":\"Box\",\"width\":1280,\"height\":720,\"line\":\"\",\"link\":\"\"}],\"browser\":true,\"outdated\":false,\"control\":true,\"known\":true,\"confirmed\":true,\"denied\":false,\"note\":\"ok\"}"
+  guard core_bus::view_read("screens", raw_ready) is Some(tv_ready) else { panic("screens view_read failed") }
+  with_native_mark(tv_ready, fn(mark) {
+    let read = settings::Read::{ value: Some(mark), error: Option::None, version: 1 }
+    guard sfbase::screens_typed_only(Some(mark)) is Some(sv) else { panic("screens_typed_only returned None") }
+    if !sv.confirmed || !sv.known || !sv.control || sv.browser != Some(true) || sv.note != Some("ok") {
+      panic("screens_typed_only lost capabilities")
+    }
+    let words = settings::station_wait_words(stations, "ws1/st1", read)
+    let want_no_browser = sf::t("web-pages.remote.noBrowser", args=[("name", "st1")])
+    if words != want_no_browser {
+      panic("expected noBrowser wait words on confirmed control screen, got: " + words)
+    }
+    let opened = signals::ref_new(0)
+    let screen = settings::browser_screen_to_open(fn(_, _, _) { opened.v += 1 }, "ws1/st1", sfbase::screens_view_of(Some(mark)), answered=true, wait=fn() { opened.v += 100 }, fn(_) { })
+    if opened.v != 1 || screen is None {
+      panic("expected browser_screen_to_open to open a new tab on confirmed control native mark")
+    }
+    guard sfbase::screens_view_of(Some(mark)) is Some(sv2) && sv2.screens.items.length() == 1 else {
+      panic("screens_view_of dropped screen items on native mark")
+    }
+  })
+  let raw_outdated = "{\"screens\":[],\"browser\":false,\"outdated\":true,\"control\":true,\"known\":true,\"confirmed\":true,\"denied\":false,\"note\":\"please update\"}"
+  guard core_bus::view_read("screens", raw_outdated) is Some(tv_old) else { panic("screens outdated view_read failed") }
+  with_native_mark(tv_old, fn(mark) {
+    let read = settings::Read::{ value: Some(mark), error: Option::None, version: 1 }
+    let words = settings::station_wait_words(stations, "ws1/st1", read)
+    if words != "please update" {
+      panic("expected outdated note on native mark, got: " + words)
+    }
+  })
+  let raw_denied = "{\"screens\":[],\"browser\":true,\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true,\"denied\":true}"
+  guard core_bus::view_read("screens", raw_denied) is Some(tv_den) else { panic("screens denied view_read failed") }
+  with_native_mark(tv_den, fn(mark) {
+    let read = settings::Read::{ value: Some(mark), error: Option::None, version: 1 }
+    let words = settings::station_wait_words(stations, "ws1/st1", read)
+    let want_denied = sf::t("web-pages.remote.connectDenied", args=[("name", "st1")])
+    if words != want_denied {
+      panic("expected denied wait words on native mark, got: " + words)
+    }
+  })
+}
+
+test "native view N mark: workspace (P1 #4/#5) preserves all four roles, members, and manager extra" {
+  for role in ["owner", "admin", "member", "viewer"] {
+    let raw = "{\"id\":\"ws1\",\"name\":\"Acme\",\"role\":\"" + role + "\",\"manager\":true,\"members\":[{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"name\":\"Lin\"}]}"
+    guard core_bus::view_read("workspace", raw) is Some(tv) else { panic("workspace view_read failed for " + role) }
+    with_native_mark(tv, fn(mark) {
+      let wv = sfbase::workspace_view_of(Some(mark))
+      if settings::ws_role(wv) != role {
+        panic("ws_role mismatch on native mark: got " + settings::ws_role(wv) + " want " + role)
+      }
+      guard wv is Some(w) && w.members is Some(ms) && ms.items.length() == 1 else {
+        panic("workspace members missing on native mark")
+      }
+      if core_bus::bus_obj_str(ms.items[0], "email") != "lin@example.com" {
+        panic("bus_obj_str failed on workspace member")
+      }
+      if core_bus::typed_workspace_extra(w, "manager") != Some(core_bus::BusJson::Bool(true)) {
+        panic("workspace manager extra lost on native mark")
+      }
+    })
+  }
+}

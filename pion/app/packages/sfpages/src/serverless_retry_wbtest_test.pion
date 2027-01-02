@@ -49,7 +49,7 @@ test "any other station's retry is scoped to that station, asking none woken" {
 test "with none of its stations up, a new chat offers the serverless station that joined" {
   let (core, here) = serverless_retry_core()
   match serverless_down(core, here) {
-    Some(m) => if settings::text(Some(m), "station") != "st2" { panic("not the joined one") }
+    Some(m) => if core_bus::bus_obj_str(m, "station") != "st2" { panic("not the joined one") }
     None => panic("none offered")
   }
 }

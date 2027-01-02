@@ -132,7 +132,7 @@ fn ClientCore::evaluate_workspace_topic(self : ClientCore, id : Int64, topic : p
     sql::SqlResult::Ok(Some(j)) => {
       // (its times as client/core-ts/src/output.ts says each: a held topic goes out so)
       let value = present::present_times(self.ws_renamed(ws, self.station_marks_view(ws, j)), self.station_clock())
-      return Some(protocol::CoreEvent::Value(id, value, None))
+      return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Workspace(views::workspace_view_typed(value))))
     }
     sql::SqlResult::Ok(None) => return Some(protocol::CoreEvent::Waiting(id))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
