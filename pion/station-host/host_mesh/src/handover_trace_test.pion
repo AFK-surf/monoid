@@ -267,6 +267,7 @@ test "handover_trace: build_handover_availability_payload records actor_serving_
 test "handover_trace: start_*_ms fields pass allowlist and omit negative entries" (w : World) {
   station_sys::set_world(w)
   let steps = HandoverStartSteps::{
+    ..HandoverStartSteps::none(),
     start_pre_ms: 12L,
     start_open_ms: 34L,
     start_recover_ms: 56L,

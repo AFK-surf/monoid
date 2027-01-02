@@ -722,7 +722,6 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
         async_disk=true,
         on_ready=Some(presence_ready),
         sessions_ready_gate=Some(sessions_ready_gate),
-        member_startup_hold_ms=5000L,
         on_serving=Some(on_serving),
       )
       tracker.leave("presence")

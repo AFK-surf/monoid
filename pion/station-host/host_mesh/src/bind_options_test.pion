@@ -558,3 +558,39 @@ test "parity(mesh-dscp): custom-CA wss:// over DSCP=43 marked TCP fd verifies TL
   p.hub.stale_open = true
   debug_assert(p.hub_completed(host_shim::ShellDone::{ id: -778L, error: "closed", json: "{}", bytes: None }, 1001L, 1700000000L), "late cancelled err ignored")
 }
+
+test "pr30a: mesh_tick_bind reads config.json only once per bind" (w : World) {
+  station_sys::set_world(w)
+  let root = spool_scratch("bind-single-cfg-read")
+  let cfg_path = root + "/config.json"
+  let reads = AtomicInt::new(0)
+  let raw_fs = FaultFs::new().as_fs()
+  let counting_fs = station_cloud::CloudFs::{
+    ..raw_fs,
+    read_text: fn(path : String) -> Result[Option[String], String] {
+      if path == cfg_path {
+        let _ = reads.fetch_add(1)
+        Ok(Some("{\"network\":{\"congestion\":\"cubic\",\"dht\":true,\"backupSlowTiming\":false}}"))
+      } else {
+        Ok(None)
+      }
+    },
+  }
+  let store = station_cloud::CloudStore::open(root, counting_fs)
+  let base_st = match stream_test_plane("/bind-single-cfg-read-base", "", false).client.store.state { Some(s) => s; None => panic("no state") }
+  store.state = Some(station_cloud::CloudState::{ ..base_st, station: "st-cfg-once", workspace: "ws-cfg-once", removed_at: None })
+  let p = Plane::{
+    hub: HubRuntime::new(root, cfg_path, "", counting_fs, 0L),
+    mesh_ops: MeshOps::new(), mesh_watch: None, rescue: RescueSide::new(), membership_token: None, disk_writer: None, in_burst: false, presence_frame_dirty: false, presence_frame_dirty_secs: 0L,
+    net: PeerTransport::new(), front: None, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(),
+    inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-cfg-once" }),
+    version: "0.1.9300", serial: 0L, dark_wake_paused: false, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: station_common::FifoQueue::new(), next: 0L, last: "",
+    said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
+    ways: load_ways_store(root, "st-cfg-once", store, 100L, counting_fs), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(root), cloud_entry: CloudEntryWatch::new(cfg_path),
+  }
+  p.members.builds.loaded = true
+  p.mesh_tick_bind(BindEnv::of(None, None, None, None), 1000L, 100L)
+  debug_assert(p.net.binding != 0L, "bind issued")
+  debug_assert(reads.load() == 1, "expected config.json read exactly once, got " + reads.load().to_string())
+}

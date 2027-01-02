@@ -220,43 +220,49 @@ fn slow_plane_round_payload(
   uptime_ms : Int64,
   handover : Bool,
   suppressed : Int,
+  mesh_stat~ : Option[SlowItemStat] = None,
 ) -> Option[base_codec::Json] {
   if total_ms < PRESENCE_SLOW_ROUND_MS { return None }
   let total = clamp_nonneg_ms(total_ms)
   let end_ms = if wall_ms < total { total } else { wall_ms }
   let start_ms = end_ms - total
   let top_phase = slow_round_top_phase(dispatch_ms, disk_poll_ms, sync_ticks_ms, mesh_tick_ms, tick_ms, front_drain_ms, hub_tick_ms, publish_ms, maintenance_ms, burst_ms)
+  let attrs : Array[(String, base_codec::Json)] = [
+    ("stillfail.total_ms", base_codec::json_int64(total)),
+    ("stillfail.top_phase", base_codec::json_str(top_phase)),
+    ("stillfail.dispatch_ms", base_codec::json_int64(clamp_nonneg_ms(dispatch_ms))),
+    ("stillfail.disk_poll_ms", base_codec::json_int64(clamp_nonneg_ms(disk_poll_ms))),
+    ("stillfail.sync_ticks_ms", base_codec::json_int64(clamp_nonneg_ms(sync_ticks_ms))),
+    ("stillfail.mesh_tick_ms", base_codec::json_int64(clamp_nonneg_ms(mesh_tick_ms))),
+    ("stillfail.tick_ms", base_codec::json_int64(clamp_nonneg_ms(tick_ms))),
+    ("stillfail.front_drain_ms", base_codec::json_int64(clamp_nonneg_ms(front_drain_ms))),
+    ("stillfail.front_drain_count", base_codec::json_int(front_stat.count)),
+    ("stillfail.front_drain_top", base_codec::json_str(front_stat.top)),
+    ("stillfail.front_drain_max_ms", base_codec::json_int64(front_stat.reported_max_ms())),
+    ("stillfail.hub_tick_ms", base_codec::json_int64(clamp_nonneg_ms(hub_tick_ms))),
+    ("stillfail.hub_tick_top", base_codec::json_str(hub_stat.top)),
+    ("stillfail.hub_tick_max_ms", base_codec::json_int64(hub_stat.reported_max_ms())),
+    ("stillfail.publish_ms", base_codec::json_int64(clamp_nonneg_ms(publish_ms))),
+    ("stillfail.maintenance_ms", base_codec::json_int64(clamp_nonneg_ms(maintenance_ms))),
+    ("stillfail.burst_ms", base_codec::json_int64(clamp_nonneg_ms(burst_ms))),
+    ("stillfail.burst_count", base_codec::json_int(burst_stat.count)),
+    ("stillfail.burst_top", base_codec::json_str(burst_stat.top)),
+    ("stillfail.burst_max_ms", base_codec::json_int64(burst_stat.reported_max_ms())),
+    ("stillfail.uptime_ms", base_codec::json_int64(clamp_nonneg_ms(uptime_ms))),
+    ("stillfail.handover", base_codec::json_bool(handover)),
+    ("stillfail.suppressed", base_codec::json_int(if suppressed < 0 { 0 } else { suppressed })),
+  ]
+  if let Some(ms) = mesh_stat {
+    attrs.push(("stillfail.mesh_top", base_codec::json_str(ms.top)))
+    attrs.push(("stillfail.mesh_top_ms", base_codec::json_int64(ms.reported_max_ms())))
+  }
   Some(base_codec::json_obj([
     ("name", base_codec::json_str("station.plane.slow_round")),
     ("startMs", base_codec::json_int64(start_ms)),
     ("endMs", base_codec::json_int64(end_ms)),
     ("failed", base_codec::json_bool(false)),
     ("slowMs", base_codec::json_int64(PRESENCE_SLOW_ROUND_MS)),
-    ("attributes", base_codec::json_obj([
-      ("stillfail.total_ms", base_codec::json_int64(total)),
-      ("stillfail.top_phase", base_codec::json_str(top_phase)),
-      ("stillfail.dispatch_ms", base_codec::json_int64(clamp_nonneg_ms(dispatch_ms))),
-      ("stillfail.disk_poll_ms", base_codec::json_int64(clamp_nonneg_ms(disk_poll_ms))),
-      ("stillfail.sync_ticks_ms", base_codec::json_int64(clamp_nonneg_ms(sync_ticks_ms))),
-      ("stillfail.mesh_tick_ms", base_codec::json_int64(clamp_nonneg_ms(mesh_tick_ms))),
-      ("stillfail.tick_ms", base_codec::json_int64(clamp_nonneg_ms(tick_ms))),
-      ("stillfail.front_drain_ms", base_codec::json_int64(clamp_nonneg_ms(front_drain_ms))),
-      ("stillfail.front_drain_count", base_codec::json_int(front_stat.count)),
-      ("stillfail.front_drain_top", base_codec::json_str(front_stat.top)),
-      ("stillfail.front_drain_max_ms", base_codec::json_int64(front_stat.reported_max_ms())),
-      ("stillfail.hub_tick_ms", base_codec::json_int64(clamp_nonneg_ms(hub_tick_ms))),
-      ("stillfail.hub_tick_top", base_codec::json_str(hub_stat.top)),
-      ("stillfail.hub_tick_max_ms", base_codec::json_int64(hub_stat.reported_max_ms())),
-      ("stillfail.publish_ms", base_codec::json_int64(clamp_nonneg_ms(publish_ms))),
-      ("stillfail.maintenance_ms", base_codec::json_int64(clamp_nonneg_ms(maintenance_ms))),
-      ("stillfail.burst_ms", base_codec::json_int64(clamp_nonneg_ms(burst_ms))),
-      ("stillfail.burst_count", base_codec::json_int(burst_stat.count)),
-      ("stillfail.burst_top", base_codec::json_str(burst_stat.top)),
-      ("stillfail.burst_max_ms", base_codec::json_int64(burst_stat.reported_max_ms())),
-      ("stillfail.uptime_ms", base_codec::json_int64(clamp_nonneg_ms(uptime_ms))),
-      ("stillfail.handover", base_codec::json_bool(handover)),
-      ("stillfail.suppressed", base_codec::json_int(if suppressed < 0 { 0 } else { suppressed })),
-    ])),
+    ("attributes", base_codec::json_obj(attrs)),
   ]))
 }
 
@@ -281,11 +287,12 @@ fn emit_slow_plane_round(
   burst_stat : SlowItemStat,
   uptime_ms : Int64,
   handover : Bool,
+  mesh_stat~ : Option[SlowItemStat] = None,
 ) -> Bool {
   let sink = match on_trace { Some(f) => f; None => return false }
   let prev_last_sent = limiter.last_sent_ms
   let suppressed = match limiter.take(total_ms, now_ms) { Some(n) => n; None => return false }
-  let ok = match slow_plane_round_payload(wall_ms, total_ms, dispatch_ms, disk_poll_ms, sync_ticks_ms, mesh_tick_ms, tick_ms, front_drain_ms, front_stat, hub_tick_ms, hub_stat, publish_ms, maintenance_ms, burst_ms, burst_stat, uptime_ms, handover, suppressed) {
+  let ok = match slow_plane_round_payload(wall_ms, total_ms, dispatch_ms, disk_poll_ms, sync_ticks_ms, mesh_tick_ms, tick_ms, front_drain_ms, front_stat, hub_tick_ms, hub_stat, publish_ms, maintenance_ms, burst_ms, burst_stat, uptime_ms, handover, suppressed, mesh_stat=mesh_stat) {
     Some(payload) => sink(base_codec::json_stringify(payload))
     None => { limiter.last_sent_ms = prev_last_sent; return false }
   }
