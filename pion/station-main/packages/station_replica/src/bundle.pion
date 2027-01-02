@@ -131,6 +131,12 @@ pub fn bundle_valid_tail(size : Int, n : Int) -> Bool {
   n >= bundle_pointer + bundle_overhead && n <= bundle_toc_max && n <= size - sfb1_header_len - bundle_overhead
 }
 
+pub fn bundle_valid_descriptor(size : Int, toc : Int) -> Bool {
+  size >= sfb1_header_len + 2 * bundle_overhead + bundle_pointer &&
+  size < bundle_limit &&
+  bundle_valid_tail(size, toc)
+}
+
 pub fn open_bundle(
   key : Bytes, ctx : Sfb1Context, descriptor : BundleRef,
   range : (Int, Int) -> Result[Bytes, String],

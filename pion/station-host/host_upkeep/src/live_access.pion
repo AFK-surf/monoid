@@ -62,43 +62,7 @@ fn live_take_prefetched_log(
 }
 
 // `LiveVerifiedPack` / `LiveVerifiedPacks` and their disk persistence live in `copies_s3_verified_packs.pion`.
-fn live_verify_pack_cached(
-  snap : LiveSnapshot, locator : String, hashes : Array[String], st : LiveInvState,
-  verified_packs : Option[LiveVerifiedPacks], now_mono_ms : () -> Int64,
-) -> Result[Int, String] {
-  if let Some(vp) = verified_packs {
-    if vp.covers(locator, hashes, now_mono_ms()) {
-      for hash in hashes { st.verified_small.set(hash, locator) }
-      return Ok(0)
-    }
-  }
-  let pack = match snap.cat.open_pack(locator) {
-    Ok(p) => p
-    Err(e) => {
-      if live_adopt_prior_pack_missing_or_corrupt(e) || e == "Invalid S3 object size" {
-        if let Some(vp) = verified_packs { vp.remove(locator) }
-      }
-      return Err(e)
-    }
-  }
-  let verified_entries : Map[String, Bool] = Map::new()
-  let missing : Map[String, Bool] = Map::new()
-  for hash in hashes { missing.set("b:s:" + hash, true) }
-  for e in pack.dir.entries {
-    let k = catalog_logical(e.hash, e.stored)
-    if k.starts_with("b:s:") { verified_entries.set(k, true) }
-    let _ = missing.remove(k)
-  }
-  if missing.length() != 0 {
-    if let Some(vp) = verified_packs { vp.remove(locator) }
-    return Err(catalog_bad)
-  }
-  for hash in hashes { st.verified_small.set(hash, locator) }
-  if let Some(vp) = verified_packs {
-    if vp.record(locator, verified_entries, now_mono_ms()) { return Ok(1) }
-  }
-  Ok(0)
-}
+// Pack verification lives in `live_publish_pack_batch.pion::live_verify_pack_batch`.
 
 fn live_record_committed_packs(
   verified_packs : Option[LiveVerifiedPacks],
@@ -109,13 +73,14 @@ fn live_record_committed_packs(
   if skip || adopted_packs.length() == 0 { return }
   if let Some(vp) = verified_packs {
     let ts = now_mono_ms()
+    let evict_cursor = VpEvictCursor::new(None)
     for pair in adopted_packs {
       let b = pair.0
       let adopted = pair.1
       if adopted.length() == 0 { continue }
       let entries : Map[String, Bool] = Map::new()
       for h in adopted { entries.set("b:s:" + h, true) }
-      let _ = vp.record(b.locator, entries, ts)
+      let _ = vp.record(b.locator, entries, ts, evict_cursor=Some(evict_cursor))
     }
   }
 }

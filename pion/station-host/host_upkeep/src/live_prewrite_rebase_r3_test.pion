@@ -248,7 +248,7 @@ test "R3 P1-1: CloudBroker drain classifies concurrent 412 as StalePin, 503 as G
   gc_mode[0] = 2
   let vp = LiveVerifiedPacks::new()
   let keep_loc = crypto::sha256_hex("r3-keep-loc".to_bytes())
-  vp.packs.set(keep_loc, LiveVerifiedPack::{ entries: Map::new(), expires_at_mono_ms: 1000L + LIVE_VERIFIED_PACKS_TTL_MS, expires_at_wall_ms: 1700000001000L + LIVE_VERIFIED_PACKS_TTL_MS })
+  vp.packs.set(keep_loc, LiveVerifiedPack::{ entries: Map::new(), expires_at_mono_ms: 1000L + LIVE_VERIFIED_PACKS_TTL_MS, expires_at_wall_ms: 1700000001000L + LIVE_VERIFIED_PACKS_TTL_MS, recorded_seq: 1L })
   let lvl = S3Level::{
     client: station_replica::S3Client::new(target, fn() { 1700000001000L }, bsend),
     key: c2.key, base: c2.base, stop: host_runtime::CancelToken::new(), sink: Some(c2.sink),
@@ -672,7 +672,7 @@ test "R3 P1-1/P1-2: rebase stops at short 503 budget preserving vp.packs, and un
   }
   let vp = LiveVerifiedPacks::new()
   let keep_loc = crypto::sha256_hex("r5-p12-vp".to_bytes())
-  vp.packs.set(keep_loc, LiveVerifiedPack::{ entries: Map::new(), expires_at_mono_ms: 1000L + LIVE_VERIFIED_PACKS_TTL_MS, expires_at_wall_ms: crig.now_ref[0] + LIVE_VERIFIED_PACKS_TTL_MS })
+  vp.packs.set(keep_loc, LiveVerifiedPack::{ entries: Map::new(), expires_at_mono_ms: 1000L + LIVE_VERIFIED_PACKS_TTL_MS, expires_at_wall_ms: crig.now_ref[0] + LIVE_VERIFIED_PACKS_TTL_MS, recorded_seq: 1L })
   vp.step.pin = "step-to-clear"
   let a_res = live_publish(lvl_a, crig.root, h2, fn() { bpw_cloud(crig, [target], send_a).catalog(crig.db, target, "w1", CA_ORIGIN) }, lpr_r4_broker_sources(paths), fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, verified_packs=Some(vp))
   let a_msg = match a_res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
