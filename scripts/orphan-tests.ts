@@ -9,10 +9,11 @@
 //   node scripts/orphan-tests.ts
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { basename, dirname, join, normalize } from "node:path";
+import { join, posix } from "node:path";
+import { MAIN_SCOPE_SOURCE, META_TRIGGER_SOURCE, PION_UNIT, SCOPE, SOURCE, sideFiles } from "./test-sleeps.ts";
 
 /// A test file by its name (vendor/ has its own upstream's).
-export const TEST = /\.(?:test|spec)\.(?:[cm]?[jt]s|tsx|py)$|(?:^|\/)test_[^/]+\.py$|[-_]e2e\.(?:[cm]?[jt]s|py)$|(?:^|\/)contract\.py$/;
+export const TEST = /\.(?:test|spec)\.(?:[cm]?[jt]s|tsx|py)$|(?:^|\/)test_[^/]+\.py$|[-_]e2e\.(?:[cm]?[jt]s|py)$|(?:^|\/)contract\.py$|(?:^|\/)test-[^/]+\.[cm]?js$|[-_]test\.[cm]?js$|^pion\/app\/scripts\/cold-start-[^/]+\.mjs$|^pion\/station\/scripts\/smoke-[^/]+\.mjs$/;
 const WORKFLOWS = /^\.github\/.+\.ya?ml$/;
 
 /// Files a runner reads its tests' paths from.
@@ -50,7 +51,7 @@ const WITHOUT: Record<string, string> = {
 
 export type Pick = { by: string; takes: string; says: string };
 export type Rules = { lists: readonly string[]; picks: readonly Pick[]; without: Readonly<Record<string, string>> };
-export type RunStep = { command: string; workdir: string; matrix: Readonly<Record<string, readonly string[]>> };
+export type RunStep = { job?: string; command: string; workdir: string; matrix: Readonly<Record<string, readonly string[]>> };
 
 /// Strips `#` comments from shell lines (ignoring `#` inside single/double quotes).
 export function stripShellComments(text: string): string {
@@ -124,6 +125,40 @@ export function stripCaseExclusions(shell: string): string {
 const indentOf = (line: string) => /^ */.exec(line)![0].length;
 const unquote = (s: string) => s.trim().replace(/^(['"])(.*)\1$/, "$2");
 
+function unquoteYamlScalar(raw: string): string {
+  const s = raw.trim();
+  if (s.startsWith("'")) {
+    let out = "";
+    for (let i = 1; i < s.length; i++) {
+      if (s[i] === "'") {
+        if (s[i + 1] === "'") {
+          out += "'";
+          i++;
+          continue;
+        }
+        return out;
+      }
+      out += s[i]!;
+    }
+    return out;
+  }
+  if (s.startsWith('"')) {
+    let out = "";
+    for (let i = 1; i < s.length; i++) {
+      if (s[i] === "\\" && i + 1 < s.length) {
+        const n = s[i + 1]!;
+        out += n === "n" ? "\n" : n === "t" ? "\t" : n;
+        i++;
+        continue;
+      }
+      if (s[i] === '"') return out;
+      out += s[i]!;
+    }
+    return out;
+  }
+  return raw.replace(/(^|\s)#.*$/, "").trim();
+}
+
 function parseYamlArray(raw: string): string[] {
   const inner = raw.trim().replace(/^\[/, "").replace(/\]$/, "");
   if (!inner.trim()) return [];
@@ -138,6 +173,7 @@ export function stepsOf(yml: string): RunStep[] {
   let inJobs = false;
   let jobsIndent = -1;
   let jobIndent = -1;
+  let currentJob = "";
   let jobWorkdir = ".";
   let jobMatrix: Record<string, string[]> = {};
   let inDefaults = false;
@@ -172,6 +208,7 @@ export function stepsOf(yml: string): RunStep[] {
       inJobs = /^jobs:\s*$/.test(trimmed);
       jobsIndent = inJobs ? 0 : -1;
       jobIndent = -1;
+      currentJob = "";
       jobWorkdir = ".";
       jobMatrix = {};
       inDefaults = inDefaultsRun = inMatrix = inSteps = false;
@@ -203,6 +240,7 @@ export function stepsOf(yml: string): RunStep[] {
     // New job under `jobs:`
     if (inJobs && (jobIndent === -1 || ind === jobIndent) && /^[\w-]+:\s*$/.test(trimmed)) {
       jobIndent = ind;
+      currentJob = trimmed.slice(0, -1);
       jobWorkdir = ".";
       jobMatrix = {};
       inDefaults = inDefaultsRun = inMatrix = inSteps = false;
@@ -300,7 +338,7 @@ export function stepsOf(yml: string): RunStep[] {
         const rest = runMatch[2]!;
         let cmd: string;
         if (!/^[|>][+-]?\d*[+-]?\s*(?:#.*)?$/.test(rest)) {
-          cmd = rest;
+          cmd = unquoteYamlScalar(rest);
         } else {
           const block: string[] = [];
           for (; i + 1 < lines.length && (lines[i + 1]!.trim() === "" || indentOf(lines[i + 1]!) > prefixLen); i++) {
@@ -311,7 +349,7 @@ export function stepsOf(yml: string): RunStep[] {
         const matrixCopy: Record<string, string[]> = {};
         for (const [k, v] of Object.entries(jobMatrix)) matrixCopy[k] = [...v];
         pendingRunIdx = out.length;
-        out.push({ command: cmd, workdir: stepWorkdir ?? jobWorkdir, matrix: matrixCopy });
+        out.push({ job: currentJob, command: cmd, workdir: stepWorkdir ?? jobWorkdir, matrix: matrixCopy });
       }
     }
   }
@@ -447,8 +485,20 @@ function extractRawTemplateCommands(cleanJs: string): string[] {
 
 type WorkItem = { file: string; base: string; command: string; matrix: Readonly<Record<string, readonly string[]>> };
 
-/// What is wrong, a line each: tests nothing runs in CI, and rules gone stale.
-export function orphans(tracked: readonly string[], read: (file: string) => string, rules: Rules): string[] {
+const SIDE_WORKFLOW = ".github/workflows/side.yml";
+const NON_BLOCKING_JOBS = new Map<string, ReadonlySet<string>>([
+  [".github/workflows/pipeline.yml", new Set(["check-side-core"])],
+]);
+const SIDE_SCRIPTS = new Set(["scripts/side.sh", "scripts/host-sessions-made-with.sh"]);
+
+/// Collects test files reachable from `.github/` workflows (skipping `side.yml`, non-blocking jobs, and side scripts when `formalOnly`).
+export function collectReachable(
+  tracked: readonly string[],
+  read: (file: string) => string,
+  rules: { lists: readonly string[]; picks: readonly Pick[] },
+  opts: { formalOnly?: boolean } = {},
+): { run: Set<string>; issues: string[] } {
+  const norm = (p: string) => posix.normalize(p.replace(/\\/g, "/"));
   const tests = tracked.filter((f) => TEST.test(f) && !f.startsWith("vendor/"));
   const known = new Set(tests);
   const has = new Set(tracked);
@@ -458,7 +508,8 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
   const take = (pattern: string) => {
     if (!pattern || pattern.includes("$")) return;
     if (!/[*{]/.test(pattern)) {
-      if (known.has(pattern)) run.add(pattern);
+      const p = norm(pattern);
+      if (known.has(p)) run.add(p);
       return;
     }
     const re = patternOf(pattern);
@@ -475,9 +526,11 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
     queue.push(item);
   };
 
-  const workflows = tracked.filter((f) => WORKFLOWS.test(f) && !f.startsWith("vendor/"));
+  const workflows = tracked.filter((f) => WORKFLOWS.test(f) && !f.startsWith("vendor/") && (!opts.formalOnly || f !== SIDE_WORKFLOW));
   for (const wf of workflows) {
+    const skipJobs = opts.formalOnly ? NON_BLOCKING_JOBS.get(wf) : undefined;
     for (const step of stepsOf(read(wf))) {
+      if (skipJobs && step.job && skipJobs.has(step.job)) continue;
       enqueue({ file: wf, base: step.workdir, command: stripShellComments(step.command), matrix: step.matrix });
     }
   }
@@ -501,7 +554,7 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
   const resolveIn = (bases: Iterable<string>, rel: string): string | null => {
     if (!rel || rel.includes("$")) return null;
     for (const b of bases) {
-      const candidate = normalize(join(b, rel));
+      const candidate = norm(posix.join(b, rel));
       if (has.has(candidate)) return candidate;
     }
     return null;
@@ -514,17 +567,17 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
     const t = cleaned
       .replace(/\btouches\s+(?:'[^']*'|"[^"]*")/g, "touches ''")
       .replace(/\$(?:PWD|GITHUB_WORKSPACE|ROOT|root)\b|\$\{(?:PWD|GITHUB_WORKSPACE|ROOT|root)\}/g, "");
-    const bases = new Set<string>([normalize(item.base)]);
+    const bases = new Set<string>([norm(item.base)]);
     for (const m of t.matchAll(/(?:\bcd|--dir|\s-C)\s+["']?([\w./-]+)/g)) {
       const dir = m[1]!;
       if (dir.includes("$")) continue;
-      bases.add(normalize(join(item.base, dir)));
+      bases.add(norm(posix.join(item.base, dir)));
     }
 
     // 1. Follow `.sh` script invocations.
     for (const m of cleaned.matchAll(/(?:^|[;&|(\s])(?:(?:sh|bash)\s+(?:-[a-zA-Z]+\s+)*)?["']?([\w./-]+\.sh)["']?([^\n;&|]*)/g)) {
       const shPath = resolveIn(bases, m[1]!);
-      if (!shPath) continue;
+      if (!shPath || (opts.formalOnly && SIDE_SCRIPTS.has(shPath))) continue;
       const shText = read(shPath);
       const argsRaw = (m[2] ?? "").trim();
       const dispatch = parseShellCaseDispatch(shText);
@@ -547,13 +600,13 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
       const dirArg = m[1];
       const scriptName = m[2]!;
       if (["install", "exec", "dlx", "add", "remove", "ci", "store", "fetch", "pack", "publish", "why", "ls"].includes(scriptName)) continue;
-      const searchBases = dirArg ? [normalize(join(item.base, dirArg)), normalize(dirArg)] : [...bases];
+      const searchBases = dirArg ? [norm(posix.join(item.base, dirArg)), norm(dirArg)] : [...bases];
       for (const b of searchBases) {
-        const pkgPath = normalize(join(b, "package.json"));
+        const pkgPath = norm(posix.join(b, "package.json"));
         if (!has.has(pkgPath)) continue;
         const scriptCmd = readPkgScripts(pkgPath)[scriptName];
         if (scriptCmd) {
-          enqueue({ file: pkgPath, base: dirname(pkgPath), command: stripShellComments(scriptCmd), matrix: item.matrix });
+          enqueue({ file: pkgPath, base: posix.dirname(pkgPath), command: stripShellComments(scriptCmd), matrix: item.matrix });
         }
       }
     }
@@ -569,7 +622,7 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
     for (const p of new Set(paths)) {
       if (p.includes("$")) continue;
       const rel = p.replace(/^\/+/, "");
-      for (const b of bases) take(normalize(join(b, rel)));
+      for (const b of bases) take(norm(posix.join(b, rel)));
     }
   };
 
@@ -577,7 +630,7 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
 
   // Helper: whether a runner file is invoked by at least one reachable command (never matching raw YAML/comments).
   const isReached = (file: string) => {
-    const tail = `${basename(dirname(file))}/${basename(file)}`;
+    const tail = `${posix.basename(posix.dirname(file))}/${posix.basename(file)}`;
     return reachedCommands.some((c) => c.command.includes(file) || c.command.includes(tail));
   };
 
@@ -616,7 +669,7 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
             invokedExact.add(arg);
           }
         }
-        const helperBase = basename(helper);
+        const helperBase = posix.basename(helper);
         for (const m of c.command.matchAll(new RegExp(`${helperBase.replace(/\./g, "\\.")}["']?\\s+(?:node-args|files)\\s+["']?([^\\s"']+)["']?`, "g"))) {
           invokedExact.add(m[1]!);
         }
@@ -627,7 +680,7 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
       for (const [suiteKey, def] of Object.entries(suites)) {
         const active = invokedExact.has(suiteKey) || [...invokedPrefixes].some((p) => suiteKey.startsWith(p));
         if (!active) continue;
-        for (const f of def.files ?? []) take(normalize(f));
+        for (const f of def.files ?? []) take(norm(f));
       }
     } else if (file.endsWith("pion-station-e2e-gate.mjs")) {
       if (!isReached(file)) {
@@ -635,10 +688,10 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
         continue;
       }
       const cleanJs = stripJsComments(read(file));
-      for (const f of extractSuiteArrayFiles(cleanJs, "SUITES")) take(normalize(f));
+      for (const f of extractSuiteArrayFiles(cleanJs, "SUITES")) take(norm(f));
       const includesQuarantined = reachedCommands.some((c) => c.command.includes("pion-station-e2e-gate.mjs") && c.command.includes("--include-quarantined"));
       if (includesQuarantined) {
-        for (const f of extractSuiteArrayFiles(cleanJs, "QUARANTINED_SUITES")) take(normalize(f));
+        for (const f of extractSuiteArrayFiles(cleanJs, "QUARANTINED_SUITES")) take(norm(f));
       }
     } else if (file.endsWith("windows-checks.ts")) {
       if (!isReached(file)) {
@@ -656,7 +709,7 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
         continue;
       }
       const cleanJs = stripJsComments(read(file));
-      enqueue({ file, base: dirname(file), command: cleanJs, matrix: {} });
+      enqueue({ file, base: posix.dirname(file), command: cleanJs, matrix: {} });
       while (queue.length > 0) processCommand(queue.shift()!);
     }
   }
@@ -669,6 +722,125 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
     else take(takes);
   }
 
+  return { run, issues };
+}
+
+function parsePlanRules(planSh: string): { baseSafe: RegExp; pureExcl: RegExp; linuxSafe: RegExp; linuxExcl: RegExp } {
+  const get = (name: string, quote: "'" | '"'): string => {
+    const m = new RegExp(`^\\s*local\\s+${name}=${quote}([^${quote}]+)${quote}$`, "m").exec(planSh);
+    if (!m) throw new Error(`scripts/plan.sh: missing local ${name}`);
+    return m[1]!;
+  };
+  const pureSafe = get("pure_safe", "'");
+  const pureExcl = get("pure_excl", "'");
+  const expand = (s: string) => s.replace(/\$\{pure_safe\}/g, pureSafe).replace(/\$\{pure_excl\}/g, pureExcl);
+  return {
+    baseSafe: new RegExp(expand(get("base_safe", '"'))),
+    pureExcl: new RegExp(pureExcl),
+    linuxSafe: new RegExp(expand(get("linux_safe", '"'))),
+    linuxExcl: new RegExp(expand(get("linux_excl", '"'))),
+  };
+}
+
+/// Compiles a no-cone sparse-checkout rule matcher matching `&check-base-sparse` in `.github/workflows/pipeline.yml`.
+export function parseSparseRules(pipelineYml: string): (path: string) => boolean {
+  const m = pipelineYml.match(/INPUT_SPARSE_CHECKOUT: &check-base-sparse \|\n((?:            .*\n)+)/);
+  if (!m) throw new Error(".github/workflows/pipeline.yml: missing &check-base-sparse");
+  const rules: Array<{ negate: boolean; re: RegExp }> = [];
+  for (const raw of m[1]!.split("\n")) {
+    const line = raw.replace(/^            /, "").trim();
+    if (!line || line.startsWith("#")) continue;
+    const negate = line.startsWith("!");
+    const body = (negate ? line.slice(1) : line).replace(/^\/+/, "");
+    let re = "";
+    for (let i = 0; i < body.length; i++) {
+      if (body.startsWith("/**/", i)) { re += "/(?:.*/)?"; i += 3; }
+      else if (body.startsWith("**/", i)) { re += "(?:.*/)?"; i += 2; }
+      else if (body.startsWith("/**", i) && i + 3 === body.length) { re += "/.+"; i += 2; }
+      else if (body.startsWith("**", i)) { re += ".*"; i += 1; }
+      else if (body[i] === "*") re += "[^/]*";
+      else if (body[i] === "?") re += "[^/]";
+      else re += body[i]!.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
+    rules.push({ negate, re: new RegExp(`^${re}$`) });
+  }
+  return (path: string) => {
+    const p = posix.normalize(path.replace(/\\/g, "/")).replace(/^\/+/, "");
+    let included = false;
+    for (const r of rules) if (r.re.test(p)) included = !r.negate;
+    return included;
+  };
+}
+
+/// Enforces 5 declarative invariants linking formal CI tests, `scripts/side.sh`, `test-sleeps.ts`, `check.sh`, `plan.sh`, and `&check-base-sparse`.
+export function formalCoverageIssues(
+  tracked: readonly string[],
+  read: (file: string) => string,
+  rules: { lists: readonly string[]; picks: readonly Pick[] },
+): string[] {
+  const issues: string[] = [];
+  const checkSh = read("scripts/check.sh");
+  const planSh = read("scripts/plan.sh");
+  const pipelineYml = read(".github/workflows/pipeline.yml");
+  const sideSh = read("scripts/side.sh");
+  const sleepsMainMatch = /^sleeps_main='([^']+)'$/m.exec(checkSh);
+  if (!sleepsMainMatch) return ["scripts/check.sh: missing sleeps_main"];
+  const sleepsMain = new RegExp(sleepsMainMatch[1]!);
+  const metaTrigger = new RegExp(META_TRIGGER_SOURCE);
+  for (const listFile of rules.lists) {
+    if (!metaTrigger.test(listFile)) issues.push(`${listFile}: LISTS entry is not matched by META_TRIGGER_SOURCE`);
+    if (!sleepsMain.test(listFile)) issues.push(`${listFile}: LISTS entry is not matched by scripts/check.sh sleeps_main`);
+  }
+  let plan: ReturnType<typeof parsePlanRules>;
+  let sparseIncludes: (path: string) => boolean;
+  try {
+    plan = parsePlanRules(planSh);
+    sparseIncludes = parseSparseRules(pipelineYml);
+  } catch (err) {
+    return [err instanceof Error ? err.message : String(err)];
+  }
+  const side = sideFiles(sideSh, tracked);
+  const formal = collectReachable(tracked, read, rules, { formalOnly: true }).run;
+  const g3Line = checkSh.split("\n").find((l) => l.includes('remembered "tests: Pion station sessions host (G3)"'));
+  if (g3Line) {
+    const base = /\bcd station\b/.test(g3Line) ? "station" : ".";
+    const trackedSet = new Set(tracked);
+    for (const m of g3Line.matchAll(/(?:^|[\s"'=])((?:\.\/)?(?:station\/)?side\/[\w./*-]+\.(?:[cm]?[jt]s))(?=$|[\s"';)|&>])/g)) {
+      const rel = posix.normalize(m[1]!);
+      const pat = rel.startsWith("station/") ? rel : posix.normalize(posix.join(base, rel));
+      if (pat.includes("*")) {
+        const re = patternOf(pat);
+        for (const f of tracked) if (re.test(f)) formal.add(f);
+      } else if (trackedSet.has(pat)) {
+        formal.add(pat);
+      }
+    }
+  }
+  for (const f of [...formal].sort()) {
+    if (!SOURCE.test(f)) continue;
+    if (side.has(f)) issues.push(`${f}: formal CI test is also in scripts/side.sh: remove it from scripts/side.sh`);
+    if (!SCOPE.test(f)) issues.push(`${f}: formal CI test is not covered by test-sleeps SCOPE`);
+    if (!PION_UNIT.test(f) && !sleepsMain.test(f)) issues.push(`${f}: formal CI test is not matched by scripts/check.sh sleeps_main`);
+    if (!PION_UNIT.test(f) && plan.baseSafe.test(f) && !plan.pureExcl.test(f) && plan.linuxSafe.test(f) && !plan.linuxExcl.test(f)) {
+      issues.push(`${f}: formal CI test is skipped by both check_base and check_linux in scripts/plan.sh`);
+    }
+    if (!PION_UNIT.test(f) && !sparseIncludes(f)) issues.push(`${f}: formal CI test is excluded by &check-base-sparse in .github/workflows/pipeline.yml`);
+  }
+  for (const f of tracked) {
+    if (SCOPE.test(f) && SOURCE.test(f) && !PION_UNIT.test(f) && !side.has(f) && !sparseIncludes(f)) {
+      issues.push(`${f}: non-side SCOPE file is excluded by &check-base-sparse in .github/workflows/pipeline.yml`);
+    }
+  }
+  return issues;
+}
+
+/// What is wrong, a line each: tests nothing runs in CI, rules gone stale, and formal CI wait-gate coverage gaps.
+export function orphans(tracked: readonly string[], read: (file: string) => string, rules: Rules): string[] {
+  const tests = tracked.filter((f) => TEST.test(f) && !f.startsWith("vendor/"));
+  const known = new Set(tests);
+  const has = new Set(tracked);
+  const { run, issues } = collectReachable(tracked, read, rules);
+
   for (const [file, why] of Object.entries(rules.without)) {
     if (why.trim() === "") issues.push(`${file}: in WITHOUT with no reason`);
     if (!known.has(file)) issues.push(`${file}: in WITHOUT, and no such test file: take it out`);
@@ -678,6 +850,9 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
     if (!run.has(t) && !Object.hasOwn(rules.without, t)) {
       issues.push(`${t}: no workflow or script runs this test: have one run it, or delete it (scripts/orphan-tests.ts says what counts)`);
     }
+  }
+  if (has.has("scripts/check.sh") && has.has("scripts/plan.sh") && has.has(".github/workflows/pipeline.yml") && has.has("scripts/side.sh")) {
+    issues.push(...formalCoverageIssues(tracked, read, rules));
   }
   return issues;
 }

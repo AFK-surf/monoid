@@ -2,7 +2,7 @@
 // excludes, or quarantines one is no runner.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { orphans, patternOf, runsOf, stepsOf, type Rules } from "../scripts/orphan-tests.ts";
+import { collectReachable, orphans, patternOf, runsOf, stepsOf, type Rules } from "../scripts/orphan-tests.ts";
 
 const none: Rules = { lists: [], picks: [], without: {} };
 const of = (files: Record<string, string>, rules: Partial<Rules> = {}) => orphans(Object.keys(files), (f) => files[f]!, { ...none, ...rules });
@@ -215,4 +215,47 @@ done
   // Dynamic matrix without a literal JSON fallback stays empty (fail-closed).
   const dyn = `jobs:\n  s:\n    strategy:\n      matrix:\n        part: \${{ fromJSON(needs.plan.outputs.parts) }}\n    steps:\n      - run: sh scripts/side.sh \${{ matrix.part }}\n`;
   assert.equal(stepsOf(dyn)[0]!.matrix.part, undefined);
+});
+
+test("stepsOf unquotes single-line YAML scalars and formalOnly excludes non-blocking check-side-core", () => {
+  const yml = `jobs:
+  real:
+    steps:
+      - run: 'node --test a/sq.test.ts # kept in quote'
+      - run: "node --test a/dq.test.ts" # trailing comment
+      - run: node --test a/uq.test.ts # trailing comment
+      - run: |
+          echo 'it''s' && node --test a/blk.test.ts
+      - run: 'printf "%s\\n" ''a/esc.test.ts'''
+`;
+  const steps = stepsOf(yml);
+  assert.deepEqual(
+    steps.map((s) => s.command.trim()),
+    [
+      "node --test a/sq.test.ts # kept in quote",
+      "node --test a/dq.test.ts",
+      "node --test a/uq.test.ts",
+      "echo 'it''s' && node --test a/blk.test.ts",
+      "printf \"%s\\n\" 'a/esc.test.ts'",
+    ],
+  );
+  assert.equal(steps[0]!.job, "real");
+
+  const pipe = `jobs:
+  gate:
+    steps:
+      - run: node --test a/formal.test.ts
+  check-side-core:
+    steps:
+      - run: node --test a/nonblocking.test.ts
+`;
+  const files: Record<string, string> = {
+    ".github/workflows/pipeline.yml": pipe,
+    "a/formal.test.ts": "",
+    "a/nonblocking.test.ts": "",
+  };
+  const all = collectReachable(Object.keys(files), (f) => files[f]!, { lists: [], picks: [] }).run;
+  const formal = collectReachable(Object.keys(files), (f) => files[f]!, { lists: [], picks: [] }, { formalOnly: true }).run;
+  assert.deepEqual([...all].sort(), ["a/formal.test.ts", "a/nonblocking.test.ts"]);
+  assert.deepEqual([...formal].sort(), ["a/formal.test.ts"]);
 });
