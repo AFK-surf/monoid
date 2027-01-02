@@ -609,10 +609,24 @@ pub fn present_way(raw : base_codec::Json, relay_name : (String) -> Option[Strin
   base_codec::json_obj([("path", base_codec::json_str(path)), ("via", base_codec::json_str(via))])
 }
 
+/// `present_way` directly from `Option[core_bus::TypedWayView]` without constructing a JSON object.
+pub fn present_way_typed(raw : Option[core_bus::TypedWayView], relay_name : (String) -> Option[String], lang : String) -> base_codec::Json {
+  match raw {
+    Some(w) => {
+      let (path, via) = way_parts_said(w.path, w.relay, relay_name, lang)
+      base_codec::json_obj([("path", base_codec::json_str(path)), ("via", base_codec::json_str(via))])
+    }
+    None => base_codec::Json::Null
+  }
+}
+
 /// `raw`'s way in words, and the same as a word to tell apart (`NetVia`).
 fn way_said(raw : base_codec::Json, relay_name : (String) -> Option[String], lang : String) -> (String, String) {
-  let path_of = cj_string(raw, "path")
-  let relay_host : Option[String] = match cj_string(raw, "relay") {
+  way_parts_said(cj_string(raw, "path"), cj_string(raw, "relay"), relay_name, lang)
+}
+
+fn way_parts_said(path_of : Option[String], relay_raw : Option[String], relay_name : (String) -> Option[String], lang : String) -> (String, String) {
+  let relay_host : Option[String] = match relay_raw {
     Some(s) => if s.length() > 0 { Some(s) } else { None }
     None => None
   }

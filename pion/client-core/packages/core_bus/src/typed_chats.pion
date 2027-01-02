@@ -122,6 +122,11 @@ pub enum TypedView {
   Lock(TypedLockView)
   Plugins(TypedPluginsView)
   Plugin(TypedPluginView)
+  Way(TypedWayView)
+  Draft(TypedDraftView)
+  LinkPreview(TypedLinkPreviewView)
+  Resources(TypedResourcesView)
+  Net(TypedNetView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -698,6 +703,11 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Lock(x), TypedView::Lock(y)) => x == y
     (TypedView::Plugins(x), TypedView::Plugins(y)) => x == y
     (TypedView::Plugin(x), TypedView::Plugin(y)) => x == y
+    (TypedView::Way(x), TypedView::Way(y)) => x == y
+    (TypedView::Draft(x), TypedView::Draft(y)) => x == y
+    (TypedView::LinkPreview(x), TypedView::LinkPreview(y)) => x == y
+    (TypedView::Resources(x), TypedView::Resources(y)) => x == y
+    (TypedView::Net(x), TypedView::Net(y)) => x == y
     _ => false
   }
 }

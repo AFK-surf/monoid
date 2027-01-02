@@ -1,0 +1,15 @@
+test "resources typed view: roundtrip, chat omit vs session null, and same_view" {
+  let u = "{\"cpu\":12.5,\"memory\":256,\"netIn\":1,\"netOut\":2,\"diskRead\":3,\"diskWrite\":4,\"net\":3,\"disk\":7,\"cpuText\":\"12.5%\",\"memoryText\":\"256 MB\",\"netText\":\"3 B/s\",\"diskText\":\"7 B/s\"}"
+  let full = "{\"wait\":{\"reading\":false,\"text\":null,\"failing\":[],\"empty\":false},\"empty\":false,\"net\":true,\"disk\":true,\"everyMs\":2000,\"tiles\":[{\"key\":\"cpu\",\"label\":\"CPU\",\"value\":\"12.5%\",\"sub\":\"2c\",\"points\":[10,12.5]}],\"kinds\":[{\"key\":\"chat\",\"label\":\"Chats\"}],\"groups\":[{\"key\":\"g1\",\"kind\":\"chat\",\"title\":\"Demo\",\"kindText\":\"Chat\",\"chat\":{\"station\":\"ws/st1\",\"session\":\"c1\"},\"station\":\"ws/st1\",\"session\":\"c1\",\"use\":" + u + ",\"processes\":[{\"key\":\"p1\",\"pid\":42,\"name\":\"node\",\"endable\":true,\"use\":" + u + "}]},{\"key\":\"g2\",\"kind\":\"sys\",\"title\":\"Sys\",\"kindText\":\"System\",\"station\":\"ws/st1\",\"session\":null,\"use\":" + u + ",\"processes\":[]}],\"stations\":[{\"station\":\"ws/st1\",\"net\":true,\"use\":" + u + "}],\"notes\":[\"ok\"],\"basis\":\"rss\"}"
+  guard view_read("resources", full) is Some(TypedView::Resources(v)) else { panic("full resources rejected") }
+  if !is_view_topic("resources") || view_is_sensitive(TypedView::Resources(v)) { panic("resources topic/sensitivity") }
+  let (name, wire) = view_text(TypedView::Resources(v))
+  if name != "resources" || wire != full { panic("resources wire mismatch: " + wire) }
+  guard view_read("resources", wire) is Some(v2) && same_view(Some(TypedView::Resources(v)), Some(v2)) else { panic("resources roundtrip mismatch") }
+  if same_view(Some(TypedView::Resources(v)), Some(TypedView::Resources(TypedResourcesView::{ ..v, basis: "pss" }))) { panic("resources basis diff failed") }
+  if same_view(Some(TypedView::Resources(v)), Some(TypedView::Resources(TypedResourcesView::{ ..v, empty: true }))) { panic("resources empty diff failed") }
+
+  // Invalid shapes rejected (missing required keys).
+  if view_read("resources", "{\"wait\":{\"kind\":\"ready\",\"text\":null}}").is_some() { panic("incomplete resources accepted") }
+  if view_read("resources", "{\"kind\":\"chat\"}").is_some() { panic("bad resources accepted") }
+}

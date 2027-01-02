@@ -1,0 +1,24 @@
+test "way typed view: roundtrip, explicit nulls, and same_view" {
+  let full = "{\"path\":\"relay\",\"relay\":\"relay.example.com\"}"
+  guard view_read("way", full) is Some(TypedView::Way(v)) else { panic("full way rejected") }
+  if !is_view_topic("way") || view_is_sensitive(TypedView::Way(v)) { panic("way topic/sensitivity") }
+  let (name, wire) = view_text(TypedView::Way(v))
+  if name != "way" || wire != full { panic("way wire mismatch: " + wire) }
+  guard view_read("way", wire) is Some(v2) && same_view(Some(TypedView::Way(v)), Some(v2)) else { panic("way roundtrip mismatch") }
+  if same_view(Some(TypedView::Way(v)), Some(TypedView::Way(TypedWayView::{ ..v, path: Some("direct") }))) { panic("way path diff failed") }
+  if same_view(Some(TypedView::Way(v)), Some(TypedView::Way(TypedWayView::{ ..v, relay: None }))) { panic("way relay diff failed") }
+
+  // Explicit nulls are preserved on write.
+  let nulls = "{\"path\":null,\"relay\":null}"
+  guard view_read("way", nulls) is Some(TypedView::Way(nv)) else { panic("nulls way rejected") }
+  if view_text(TypedView::Way(nv)).1 != nulls { panic("way nulls not preserved: " + view_text(TypedView::Way(nv)).1) }
+
+  // Omitted optional fields decode to None and emit explicit null; unknown keys ignored.
+  guard view_read("way", "{\"extra\":1}") is Some(TypedView::Way(ev)) else { panic("empty way rejected") }
+  if ev.path.is_some() || ev.relay.is_some() || view_text(TypedView::Way(ev)).1 != nulls { panic("empty way mismatch") }
+
+  // Invalid shapes rejected.
+  if view_read("way", "null").is_some() || view_read("way", "[]").is_some() || view_read("way", "{\"path\":1}").is_some() {
+    panic("invalid way accepted")
+  }
+}

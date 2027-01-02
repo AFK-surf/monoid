@@ -382,5 +382,5 @@ fn ClientCore::evaluate_resources_topic(self : ClientCore, id : Int64, topic : p
     }
     sources.push(present::ResourcesSource::{ address: s.address, name: s.name, online: s.online, read })
   }
-  Some(protocol::CoreEvent::Value(id, present::resources_view(sources, self.station_clock()), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Resources(present::resources_view(sources, self.station_clock()))))
 }

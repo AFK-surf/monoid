@@ -54,3 +54,54 @@ test "net: a P2P link standing by beside the Hub is said so, with nothing measur
   }
   ns_must(ns_at(p2p_up, "standby") == "null" && ns_at(p2p_up, "via") == "\"direct\"", "an up link as before")
 }
+
+test "net: present_net and present_net_typed agree on RTT thresholds and formatting (main and p2p)" {
+  let cases : Array[(String, String, String)] = [
+    ("0", "1 ms", "ok"),
+    ("0.4", "1 ms", "ok"),
+    ("150", "150 ms", "ok"),
+    ("300", "300 ms", "amber"),
+    ("801", "801 ms", "amber"),
+    ("1000", "1.0 s", "red"),
+    ("1500", "1.5 s", "red"),
+  ]
+  for c in cases {
+    let raw_s = "{\"path\":\"direct\",\"relay\":null,\"rttMs\":" + c.0 + ",\"rxBytes\":0,\"txBytes\":0,\"samples\":[],\"measured\":null,\"todayRxBytes\":null,\"todayTxBytes\":null,\"lan\":[],\"p2p\":{\"path\":\"direct\",\"relay\":null,\"rttMs\":" + c.0 + ",\"sent\":0,\"lost\":0}}"
+    let via_json = match present_net(ns_parse(raw_s), fn(_ : String) -> Option[String] { None }, "en") {
+      Some(net) => core_bus::view_text(core_bus::TypedView::StationNet(net)).1
+      None => panic("present_net none for " + c.0)
+    }
+    let typed_raw = match core_bus::view_read("net", raw_s) {
+      Some(core_bus::TypedView::Net(tv)) => tv
+      _ => panic("view_read net failed for " + c.0)
+    }
+    let via_typed = core_bus::view_text(core_bus::TypedView::StationNet(present_net_typed(typed_raw, fn(_ : String) -> Option[String] { None }, "en"))).1
+    ns_must(via_typed == via_json, "rtt parity mismatch at " + c.0 + ": " + via_typed + " vs " + via_json)
+    let want = "{\"text\":\"" + c.1 + "\",\"level\":\"" + c.2 + "\"}"
+    let parsed = ns_parse(via_typed)
+    ns_must(ns_at(parsed, "rtt") == want, "main rtt mismatch at " + c.0 + ": " + ns_at(parsed, "rtt"))
+    let p2p = base_codec::json_get(parsed, "p2p").unwrap_or(base_codec::Json::Null)
+    ns_must(ns_at(p2p, "rtt") == want, "p2p rtt mismatch at " + c.0 + ": " + ns_at(p2p, "rtt"))
+  }
+}
+
+test "link_preview_typed: started Actions run ignores non-string elapsed and recomputes duration" {
+  let c = PresentClock::{ now: 1700000100000L, offset_min: 0, lang: "en", origin: "" }
+  let raw = ns_parse("{\"kind\":\"github_actions_run\",\"startedAt\":1700000000000,\"finishedAt\":1700000090000,\"elapsed\":123}")
+  let lp = match link_preview_typed(raw, c) {
+    Some(v) => v
+    None => panic("started run with non-string elapsed was rejected")
+  }
+  ns_must(lp.elapsed == Some(fmt_duration(90000.0, "en")), "recomputed elapsed mismatch: " + lp.elapsed.unwrap_or("none"))
+}
+
+test "resources_view: huge finite totals clamp overflow instead of breaking typed_resources_valid" {
+  let c = PresentClock::{ now: 1700000000000L, offset_min: 0, lang: "en", origin: "" }
+  let huge = "1e308"
+  let make_src = fn(addr : String) -> ResourcesSource {
+    let body = "{\"net\":true,\"disk\":true,\"everyMs\":2000,\"machine\":{\"cores\":" + huge + ",\"memory\":" + huge + "},\"total\":{\"cpu\":" + huge + ",\"memory\":" + huge + ",\"netIn\":" + huge + ",\"netOut\":" + huge + ",\"diskRead\":" + huge + ",\"diskWrite\":" + huge + "},\"line\":[],\"groups\":[]}"
+    ResourcesSource::{ address: addr, name: addr, online: true, read: ResourcesRead::Said(ns_parse(body)) }
+  }
+  let view = resources_view([make_src("ws1/a"), make_src("ws1/b")], c)
+  ns_must(core_bus::typed_resources_valid(view), "overflowing sums must stay finite and valid")
+}

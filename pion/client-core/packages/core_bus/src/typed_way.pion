@@ -1,0 +1,10 @@
+// How this device reaches a station (`way`): `{path, relay}`, or `null` emitted directly as `CoreEvent::Value` when
+// no link exists (matching `host`, `connect`, and `stationNet`). Both fields are always emitted (`null` when absent).
+
+import "json"
+
+#derive(Eq, Json)
+pub struct TypedWayView {
+  pub path : Option[String]
+  pub relay : Option[String]
+}

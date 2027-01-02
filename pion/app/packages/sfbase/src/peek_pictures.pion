@@ -61,7 +61,16 @@ pub fn link_picture(src : Source, station : String, url : String, v : Option[cod
 /// Picture `which` of the card of link `url` on station `station` whose value is `v` (link_picture's): what it is kept
 /// by, its token's; None where it names none or is of no station.
 fn link_picture_id(station : String, url : String, v : Option[codec::Json], which : String) -> Option[String] {
-  let token = if which == "avatar" { settings::text(settings::field(v, "author"), "avatar") } else { settings::text(v, which) }
+  let token = match link_preview_view_of(v) {
+    Some(lp) =>
+    match which {
+      "avatar" => match lp.author { Some(a) => a.avatar.unwrap_or(""); None => "" }
+      "icon" => lp.icon.unwrap_or("")
+      "image" => lp.image.unwrap_or("")
+      _ => ""
+    }
+    None => if which == "avatar" { settings::text(settings::field(v, "author"), "avatar") } else { settings::text(v, which) }
+  }
   if token == "" || station == "" {
     Option::None
   } else {
