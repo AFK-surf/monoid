@@ -577,6 +577,102 @@ test "peer-streams parity: Open starvation evicts connection pre-write and istre
   }
 }
 
+test "request_head: stream reset cancels only unspooled connect.call and preserves normal RPC and spooled let_go" (w : World) {
+  station_sys::set_world(w)
+  let h = pp_make("reqhead-reset")
+  let p = h.plane
+  let rpc_q = PeerQueue::new()
+  let call_q = PeerQueue::new()
+  let put_q = PeerQueue::new()
+  p.serve(["session.read"], base_codec::json_obj([]), rpc_q, 0L, [], "", None)
+  p.serve(["connect.call"], base_codec::json_obj([]), call_q, 0L, [], "", None)
+  p.serve(["session.put"], base_codec::json_obj([]), put_q, 0L, ["session.put"], "put-spool", None)
+
+  let watch_cid_for = fn(sid : Int64) -> Int64 {
+    for k in p.net.pool.stop_watches.keys() {
+      match p.net.pool.stop_watches.get(k) {
+        Some((s, _)) if s == sid => return k
+        _ => ()
+      }
+    }
+    0L
+  }
+  let before_reset = pp_count_op(h.front, "reset")
+
+  // 1. Ordinary RPC (non-connect.call) stays in waiting with req_cancelled=0 after stream reset.
+  let ic_rpc = InboundConn::{ conn: 910L, peer: PP_PEER, outsider: false, accept_call_id: 0L, in_flight: 1, idle_since: 0L }
+  p.net.pool.inbound.set(910L, ic_rpc)
+  let q_rpc = exchange_for(PP_PEER, "", Bytes::new(0), None, None, None, 910L, Read, 5000L)
+  q_rpc.stream = 810L
+  let head_rpc = base_codec::json_obj([
+    ("workspace", base_codec::json_str("w1")),
+    ("request", base_codec::json_obj([("method", base_codec::json_str("session.read"))])),
+  ])
+  p.request_head(q_rpc, head_rpc, 2000L, PP_SECS)
+  let asked_rpc = match rpc_q.try_take() { Some(r) => r; None => panic("expected session.read in queue") }
+  let w_rpc = watch_cid_for(810L)
+  debug_assert(w_rpc != 0L, "stop watch registered for session.read")
+  debug_assert(p.dispatch_endpoint_done(zz_done(w_rpc, "", "1"), 2001L, PP_SECS), "session.read stop watch dispatched")
+  debug_assert(asked_rpc.cancel_flag().load() == 0, "ordinary RPC keeps req_cancelled=0 on reset")
+  debug_assert(p.net.waiting.get(asked_rpc.token) is Some(_), "ordinary RPC remains in waiting on reset")
+  debug_assert(ic_rpc.in_flight == 1, "ordinary RPC keeps inbound in_flight on reset")
+  p.answered(asked_rpc.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+
+  // 2. Unspooled connect.call flips req_cancelled=1, leaves waiting, and releases in_flight 2 -> 1 -> 1.
+  let ic_call = InboundConn::{ conn: 911L, peer: PP_PEER, outsider: false, accept_call_id: 0L, in_flight: 2, idle_since: 0L }
+  p.net.pool.inbound.set(911L, ic_call)
+  let q_call = exchange_for(PP_PEER, "", Bytes::new(0), None, None, None, 911L, Read, 5000L)
+  q_call.stream = 811L
+  let head_call = base_codec::json_obj([
+    ("workspace", base_codec::json_str("w1")),
+    ("request", base_codec::json_obj([("method", base_codec::json_str("connect.call"))])),
+  ])
+  p.request_head(q_call, head_call, 2010L, PP_SECS)
+  let asked_call = match call_q.try_take() { Some(r) => r; None => panic("expected connect.call in queue") }
+  let w_call = watch_cid_for(811L)
+  debug_assert(w_call != 0L, "stop watch registered for connect.call")
+  debug_assert(p.dispatch_endpoint_done(zz_done(w_call, "", "1"), 2011L, PP_SECS), "connect.call stop watch dispatched")
+  debug_assert(asked_call.cancel_flag().load() == 1, "unspooled connect.call flips req_cancelled=1 on reset")
+  debug_assert(p.net.waiting.get(asked_call.token) is None, "unspooled connect.call removed from waiting on reset")
+  debug_assert(ic_call.in_flight == 1, "unspooled connect.call releases in_flight 2 -> 1")
+  debug_assert(pp_count_op(h.front, "reset") == before_reset + 2, "reset issued for connect.call stream")
+  p.answered(asked_call.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+  debug_assert(ic_call.in_flight == 1, "late answered keeps in_flight at 1")
+
+  // 3. Spooled request (session.put) preserves 120s waiting_tick -> reply -> let_go temp file cleanup.
+  let sp_root = spool_scratch("pp-reqhead-spool")
+  debug_assert(station_sys::mkdir_p(sp_root + "/put-spool"), "spool scratch dir")
+  let sp_obj = spool_open(sp_root, "put-spool", 1L, 2020L, floor=0L)
+  debug_assert(sp_obj.error == "", "spool_open succeeded: " + sp_obj.error)
+  let sp_path = sp_obj.path
+  let ic_put = InboundConn::{ conn: 912L, peer: PP_PEER, outsider: false, accept_call_id: 0L, in_flight: 1, idle_since: 0L }
+  p.net.pool.inbound.set(912L, ic_put)
+  let q_put = exchange_for(PP_PEER, "", Bytes::new(0), None, None, None, 912L, Read, 5000L)
+  q_put.stream = 812L
+  q_put.frame.spool = Some(sp_obj)
+  let head_put = base_codec::json_obj([
+    ("workspace", base_codec::json_str("w1")),
+    ("bytes", base_codec::json_bool(true)),
+    ("request", base_codec::json_obj([("method", base_codec::json_str("session.put"))])),
+  ])
+  p.request_head(q_put, head_put, 2020L, PP_SECS)
+  let asked_put = match put_q.try_take() { Some(r) => r; None => panic("expected session.put in queue") }
+  let w_put = watch_cid_for(812L)
+  debug_assert(w_put != 0L, "stop watch registered for session.put")
+  debug_assert(p.dispatch_endpoint_done(zz_done(w_put, "", "1"), 2021L, PP_SECS), "session.put stop watch dispatched")
+  debug_assert(asked_put.cancel_flag().load() == 0, "spooled session.put keeps req_cancelled=0 on reset")
+  debug_assert(p.net.waiting.get(asked_put.token) is Some(_), "spooled session.put stays in waiting on reset")
+  debug_assert(ic_put.in_flight == 1, "spooled session.put keeps in_flight on reset")
+  debug_assert(station_sys::read_file_strict(sp_path) is Ok(_), "spooled file kept until let_go")
+  p.waiting_tick(q_put.deadline + 1L)
+  debug_assert(p.net.waiting.get(asked_put.token) is None, "waiting_tick removes timed-out session.put")
+  debug_assert(asked_put.cancel_flag().load() == 1, "waiting_tick flips req_cancelled on session.put")
+  debug_assert(station_sys::read_file_strict(sp_path) is Err(_), "waiting_tick -> let_go deletes temp spool file")
+  let _ = station_sys::unlink(sp_path)
+  let _ = station_sys::rmdir(sp_root + "/put-spool")
+  let _ = station_sys::rmdir(sp_root)
+}
+
 test "P1-1: legacy single-stream server without peerPool uses separate connections and never HOL-blocks" (w : World) {
   station_sys::set_world(w)
   let root = spool_scratch("pp-legacy-p1")

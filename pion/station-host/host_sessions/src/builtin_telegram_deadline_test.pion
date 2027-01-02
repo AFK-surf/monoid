@@ -1,0 +1,639 @@
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "plugin_proto" as proto
+import "station_sys"
+
+fn btgdl_ck(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("builtin_telegram_deadline: " + msg) }
+}
+
+fn btgdl_dir(tag : String) -> String {
+  let d = "/tmp/sf-btgdl-" + tag + "-" + (clock_monotonic_us() / 1000L).to_string() + "-" + clock_monotonic_us().to_string()
+  btgdl_ck(station_sys::mkdir_p(d + "/media"), "mkdir " + d)
+  d
+}
+
+fn btgdl_req_body(req : host_plugins::AsyncHttpAsk) -> String {
+  match req.body {
+    Some(b) => b.to_bytes().to_string()
+    None => ""
+  }
+}
+
+fn btgdl_job_has(job : host_plugins::AsyncHttpJob, needle : String) -> Bool {
+  for req in job.requests {
+    if req.url.contains(needle) || btgdl_req_body(req).contains(needle) {
+      return true
+    }
+  }
+  false
+}
+
+fn btgdl_job_has_url_suffix(job : host_plugins::AsyncHttpJob, suffix : String) -> Bool {
+  for req in job.requests {
+    if req.url.ends_with(suffix) {
+      return true
+    }
+  }
+  false
+}
+
+fn btgdl_job_summary(job : host_plugins::AsyncHttpJob) -> String {
+  let parts : Array[String] = []
+  for req in job.requests {
+    parts.push(req.url + " body=" + btgdl_req_body(req))
+  }
+  parts.join(" | ")
+}
+
+fn btgdl_finish_ok(job : host_plugins::AsyncHttpJob, body : String) -> Unit {
+  if job.requests.length() == 0 { panic("async job has no requests") }
+  let replies : Array[proto::AsyncResult] = []
+  for req in job.requests {
+    replies.push(proto::AsyncResult::HttpResponse(req.id, 200, [], body))
+  }
+  host_plugins::finish_async_http_job(job, replies, [].to_imm())
+}
+
+fn btgdl_next_outbound_job(
+  async_ch : Channel[host_plugins::AsyncHttpJob],
+  parked_polls : Array[host_plugins::AsyncHttpJob],
+  timeout_ms : Int64,
+) -> host_plugins::AsyncHttpJob {
+  let dl = clock_monotonic_us() / 1000L + timeout_ms
+  while true {
+    let rem = dl - clock_monotonic_us() / 1000L
+    if rem <= 0L { panic("timed out waiting for outbound AsyncHttpJob") }
+    let job = match async_ch.recv_timeout(rem) {
+      Ok(Some(j)) => j
+      _ => panic("missing outbound AsyncHttpJob")
+    }
+    if btgdl_job_has_url_suffix(job, "/getUpdates") {
+      // Hold inbound long-poll jobs so polling never interferes with outbound FIFO assertions.
+      parked_polls.push(job)
+      continue
+    }
+    return job
+  }
+  panic("unreachable")
+}
+
+fn btgdl_media_names(media_dir : String) -> Array[String] {
+  match station_sys::read_dir_strict(media_dir) {
+    Ok(Some(names)) => names
+    Ok(None) => panic("media_dir missing: " + media_dir)
+    Err(e) => panic("read_dir_strict failed for " + media_dir + ": " + e)
+  }
+}
+
+fn btgdl_barrier(inbox : host_plugins::ConnectInbox, stop : host_runtime::CancelToken, label : String) -> Unit {
+  let (ok, _) = inbox.async_preflight(0L, "", deadline_ms=clock_monotonic_us() / 1000L + 5000L, stop=Some(stop))
+  btgdl_ck(ok, "driver FIFO barrier failed: " + label)
+}
+
+fn btgdl_multi_card() -> base_codec::Json {
+  base_codec::json_obj([
+    ("type", base_codec::json_str("options")),
+    ("multiple", base_codec::json_bool(true)),
+    ("options", base_codec::json_arr([
+      base_codec::json_obj([("label", base_codec::json_str("A"))]),
+      base_codec::json_obj([("label", base_codec::json_str("B"))]),
+    ])),
+  ])
+}
+
+test "builtin_tg: real driver skips expired and cancelled queued sends, gates card_ended atomically, and releases staged file once" (w : World) {
+  station_sys::set_world(w)
+  with_builtin_tg_test_lock(fn() -> Unit {
+    let cid = "tg-dl-real-" + clock_monotonic_us().to_string()
+    let d = tgdiff_mkdata("btgdl-real", ["8888"], cid=cid)
+    let mdir = d + "/media"
+    btgdl_ck(station_sys::mkdir_p(mdir), "mkdir media")
+    let src_file = d + "/photo.bin"
+    btgdl_ck(station_sys::write_file_atomic(src_file, "img-bytes".to_bytes(), mode=384), "write src file")
+
+    let wasm = match load_builtin_telegram_wasm() { Ok(b) => b.to_imm(); Err(e) => panic(e) }
+    let sha = crypto::sha256_hex(wasm.to_bytes())
+    let bot_key = host_connects::telegram_state_key(TGDIFF_WS, TGDIFF_BOT_ID, cid)
+    let inbox = host_plugins::ConnectInbox::new()
+    let async_ch : Channel[host_plugins::AsyncHttpJob] = Channel::new(16)
+    let stop = host_runtime::CancelToken::new()
+    let drv_done : Channel[String] = Channel::new(1)
+    let run = mk_test_tg_run(1L, cid, mdir, inbox=Some(inbox), stop=stop)
+    let parked_polls : Array[host_plugins::AsyncHttpJob] = []
+    let mut send_jobs = 0
+    let mut card_jobs = 0
+    let get_me_seen = AtomicInt::new(0)
+
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let m = match proto::parse_manifest(BUILTIN_TG_MANIFEST) { Ok(v) => v; Err(xs) => panic(xs[0].message) }
+        // Synchronous Net handles startup getMe directly (matching builtin_telegram_r4_test) with zero real TCP or env overrides.
+        let net = host_plugins::Net::{
+          via: fn(_u) { "" },
+          resolve: fn(host, _ms) {
+            if host == "api.telegram.org" { Ok(["149.154.167.220"]) } else { Err("unexpected host: " + host) }
+          },
+          send: fn(ask, _ms) {
+            if ask.url.ends_with("/getMe") {
+              let _ = get_me_seen.fetch_add(1)
+              let bytes = ("{\"ok\":true,\"result\":{\"id\":" + TGDIFF_BOT_ID + ",\"is_bot\":true,\"username\":\"" + TGDIFF_BOT_UN + "\"}}").to_bytes()
+              let mut sent = false
+              Ok(host_plugins::HttpAnswer::{
+                head: fn(_ms : Int) { Ok(host_plugins::HttpHead::{ status: 200, headers: [proto::Header::{ name: "content-type", value: "application/json" }] }) },
+                read: fn(_ms : Int) { if sent { Ok(None) } else { sent = true; Ok(Some(bytes)) } },
+                read_poll: fn(_ms : Int) { if sent { Ok(None) } else { sent = true; Ok(Some(bytes)) } },
+                close: fn() { () },
+              })
+            } else {
+              Err("unexpected sync http call: " + ask.url)
+            }
+          },
+        }
+        let drv = host_plugins::ConnectDriver::new(
+          host_plugins::PluginTools::new(d, host_plugins::SyncBox::new()),
+          TGDIFF_WS,
+          BUILTIN_TG_PLUGIN_ID,
+          m,
+          sha,
+          wasm.to_bytes(),
+          host_plugins::Wire::{ open: fn(_m, _u, _s, _g, _d) { Err(proto::policy_err("unused", "")) }, send: fn(_c, _t, _b) { Err("unused") }, close: fn(_c) { () } },
+          host_plugins::CallEnv::{
+            secret: fn(_p, k, h) {
+              if k == "bot_token" && h == "api.telegram.org" {
+                Ok(host_plugins::Secret::{ value: TGDIFF_TOK, active: fn() { !host_runtime::cancelled(stop) } })
+              } else {
+                Err(proto::policy_err("denied", ""))
+              }
+            },
+            net,
+            stop,
+            now_ms: clock_monotonic_us() / 1000L,
+            clock: fn() { clock_monotonic_us() / 1000L },
+          },
+          fn(_m) { () },
+          config=proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("8888")])), ("pairing", proto::js("host"))]),
+          on_card_begin=Some(builtin_tg_card_begin_gate(cid)),
+          media=Some(host_plugins::disk_media_hooks(mdir)),
+          async_transport=Some(async_ch),
+          media_dir=mdir,
+          media_op_ms=120000L,
+          enforce_emit_rate_limit=false,
+          kv_hook=Some(builtin_tg_kv_hook(d, bot_key)),
+        )
+        drv.run(inbox, stop, drv_done)
+      })
+
+      // Confirm driver finished startup getMe before sending outbound assertions.
+      btgdl_barrier(inbox, stop, "startup-getMe")
+      btgdl_ck(get_me_seen.load() == 1, "startup getMe handled via sync Net exactly once")
+
+      // Subcase A: blocker #1 holds the real driver's single-active FIFO; #2 (with attachment) expires while queued.
+      let res1_ch : Channel[Result[String, host_connects::TgPostError]] = Channel::new(1)
+      spawn(s, fn() -> Unit {
+        let _ = res1_ch.send(builtin_tg_post(run, inbox, stop, "tg_8888", "tg_8888", "", "BLOCKER1", None, [], deadline_ms=clock_monotonic_us() / 1000L + 15000L))
+      })
+      let job1 = btgdl_next_outbound_job(async_ch, parked_polls, 5000L)
+      btgdl_ck(btgdl_job_has_url_suffix(job1, "/sendMessage") && btgdl_job_has(job1, "BLOCKER1"), "job1 is BLOCKER1: " + btgdl_job_summary(job1))
+      send_jobs = send_jobs + 1
+
+      // Generous margin ensures staging completes well before deadline expiry while BLOCKER1 holds the driver.
+      let res2 = builtin_tg_post(run, inbox, stop, "tg_8888", "tg_8888", "", "EXPIRED2", None, [src_file], deadline_ms=clock_monotonic_us() / 1000L + 300L)
+      btgdl_ck(match res2 { Err(e) => e.text.contains("in time"); Ok(_) => false }, "expired queued post returns timeout error")
+      let staged2 = btgdl_media_names(mdir)
+      btgdl_ck(staged2.length() == 1, "expected exactly 1 staged file for EXPIRED2 before driver pops it, got " + staged2.length().to_string())
+      let staged2_path = mdir + "/" + staged2[0]
+      btgdl_ck(station_sys::read_file_strict(staged2_path) is Ok(_), "EXPIRED2 staged file exists before dequeue")
+
+      // Confirm EXPIRED2 entered driver outbound_queue, then queue trailing CTRL3 to bound FIFO observation.
+      btgdl_barrier(inbox, stop, "EXPIRED2-queued")
+      let res3_ch : Channel[Result[String, host_connects::TgPostError]] = Channel::new(1)
+      spawn(s, fn() -> Unit {
+        let _ = res3_ch.send(builtin_tg_post(run, inbox, stop, "tg_8888", "tg_8888", "", "CTRL3", None, [], deadline_ms=clock_monotonic_us() / 1000L + 15000L))
+      })
+      btgdl_barrier(inbox, stop, "CTRL3-queued")
+      btgdl_finish_ok(job1, "{\"ok\":true,\"result\":{\"message_id\":101}}")
+      match res1_ch.recv_timeout(5000L) {
+        Ok(Some(Ok(id))) => btgdl_ck(id == "101", "BLOCKER1 returned 101")
+        _ => panic("expected Ok(101) from BLOCKER1")
+      }
+      let job3 = btgdl_next_outbound_job(async_ch, parked_polls, 5000L)
+      btgdl_ck(!btgdl_job_has(job3, "EXPIRED2"), "EXPIRED2 must emit 0 HTTP requests")
+      btgdl_ck(btgdl_job_has_url_suffix(job3, "/sendMessage") && btgdl_job_has(job3, "CTRL3"), "real driver dispatched CTRL3: " + btgdl_job_summary(job3))
+      btgdl_ck(station_sys::read_file_strict(staged2_path) is Err(_), "EXPIRED2 staged file deleted by driver")
+      btgdl_ck(btgdl_media_names(mdir).length() == 0, "media_dir empty after EXPIRED2 released")
+      send_jobs = send_jobs + 1
+      btgdl_finish_ok(job3, "{\"ok\":true,\"result\":{\"message_id\":103}}")
+      match res3_ch.recv_timeout(5000L) {
+        Ok(Some(Ok(id))) => btgdl_ck(id == "103", "CTRL3 returned 103")
+        _ => panic("expected Ok(103) from CTRL3")
+      }
+
+      // Subcase B: blocker #4 holds driver; #5 (with attachment) is confirmed queued via barrier BEFORE req_cancelled flips.
+      let res4_ch : Channel[Result[String, host_connects::TgPostError]] = Channel::new(1)
+      spawn(s, fn() -> Unit {
+        let _ = res4_ch.send(builtin_tg_post(run, inbox, stop, "tg_8888", "tg_8888", "", "BLOCKER4", None, [], deadline_ms=clock_monotonic_us() / 1000L + 15000L))
+      })
+      let job4 = btgdl_next_outbound_job(async_ch, parked_polls, 5000L)
+      btgdl_ck(btgdl_job_has_url_suffix(job4, "/sendMessage") && btgdl_job_has(job4, "BLOCKER4"), "job4 is BLOCKER4")
+      send_jobs = send_jobs + 1
+
+      let req_c5 = AtomicInt::new(0)
+      let (atts5, handles5) = match stage_outbound_media_tracked(mdir, [src_file]) { Ok(p) => p; Err(e) => panic(e) }
+      btgdl_ck(handles5.length() == 1, "CANCEL5 staged 1 file")
+      let staged5_path = mdir + "/" + handles5[0]
+      let req5 = host_plugins::ConnectPostReq::{ channel: "tg_8888", thread_id: "", reply_to: "", text: "CANCEL5", card: "", attachments: atts5.to_imm() }
+      let slot5 = match host_plugins::enqueue_post_v2_owned(
+        inbox,
+        req5,
+        mdir,
+        handles5.to_imm(),
+        15000L,
+        stop=Some(stop),
+        req_cancelled=Some(req_c5),
+        deadline_ms=clock_monotonic_us() / 1000L + 15000L,
+      ) { Ok(sl) => sl; Err(e) => panic(e) }
+      // Synchronous enqueue finished: barrier guarantees CANCEL5 is inside driver outbound_queue before cancelling.
+      btgdl_barrier(inbox, stop, "CANCEL5-queued")
+      let res5_ch : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
+      spawn(s, fn() -> Unit {
+        let _ = res5_ch.send(slot5.recv_timeout(15000L, stop=Some(stop), stopped_msg="Telegram connect stopped; cannot send", timeout_msg="Telegram connect did not answer in time"))
+      })
+      req_c5.store(1)
+      match res5_ch.recv_timeout(5000L) {
+        Ok(Some(Err(e))) => btgdl_ck(e.contains("stopped"), "cancelled queued post returns stopped error, got " + e)
+        _ => panic("expected stopped error from CANCEL5")
+      }
+      btgdl_ck(station_sys::read_file_strict(staged5_path) is Ok(_), "CANCEL5 staged file remains until driver pops it")
+
+      let res6_ch : Channel[Result[String, host_connects::TgPostError]] = Channel::new(1)
+      spawn(s, fn() -> Unit {
+        let _ = res6_ch.send(builtin_tg_post(run, inbox, stop, "tg_8888", "tg_8888", "", "CTRL6", None, [], deadline_ms=clock_monotonic_us() / 1000L + 15000L))
+      })
+      btgdl_barrier(inbox, stop, "CTRL6-queued")
+      btgdl_finish_ok(job4, "{\"ok\":true,\"result\":{\"message_id\":104}}")
+      match res4_ch.recv_timeout(5000L) {
+        Ok(Some(Ok(id))) => btgdl_ck(id == "104", "BLOCKER4 returned 104")
+        _ => panic("expected Ok(104) from BLOCKER4")
+      }
+      let job6 = btgdl_next_outbound_job(async_ch, parked_polls, 5000L)
+      btgdl_ck(!btgdl_job_has(job6, "CANCEL5"), "CANCEL5 must emit 0 HTTP requests")
+      btgdl_ck(btgdl_job_has_url_suffix(job6, "/sendMessage") && btgdl_job_has(job6, "CTRL6"), "real driver dispatched CTRL6: " + btgdl_job_summary(job6))
+      btgdl_ck(station_sys::read_file_strict(staged5_path) is Err(_), "CANCEL5 staged file deleted by driver")
+      btgdl_ck(btgdl_media_names(mdir).length() == 0, "media_dir empty after CANCEL5 released")
+      send_jobs = send_jobs + 1
+      btgdl_finish_ok(job6, "{\"ok\":true,\"result\":{\"message_id\":106}}")
+      match res6_ch.recv_timeout(5000L) {
+        Ok(Some(Ok(id))) => btgdl_ck(id == "106", "CTRL6 returned 106")
+        _ => panic("expected Ok(106) from CTRL6")
+      }
+
+      // Subcase C: queued expired & cancelled builtin_tg_card_ended preserve picks and allow retry to succeed once.
+      host_connects::telegram_picks_keep(cid, "8888", "901", 5, "u1")
+      let res7_ch : Channel[Result[String, host_connects::TgPostError]] = Channel::new(1)
+      spawn(s, fn() -> Unit {
+        let _ = res7_ch.send(builtin_tg_post(run, inbox, stop, "tg_8888", "tg_8888", "", "BLOCKER7", None, [], deadline_ms=clock_monotonic_us() / 1000L + 15000L))
+      })
+      let job7 = btgdl_next_outbound_job(async_ch, parked_polls, 5000L)
+      btgdl_ck(btgdl_job_has_url_suffix(job7, "/sendMessage") && btgdl_job_has(job7, "BLOCKER7"), "job7 is BLOCKER7")
+      send_jobs = send_jobs + 1
+
+      let ce_exp = builtin_tg_card_ended(run, inbox, stop, "tg_8888", "tg_8888", "901", btgdl_multi_card(), "Ended", "", deadline_ms=clock_monotonic_us() / 1000L + 200L)
+      btgdl_ck(match ce_exp { Err(e) => e.contains("in time"); Ok(_) => false }, "queued expired card_ended returned timeout")
+      btgdl_ck(!host_connects::telegram_was_answered(cid, "8888", "901"), "queued expired card_ended did not mark answered")
+      btgdl_ck(host_connects::telegram_picks_shown(cid, "8888", "901", "u1") == Some(5), "queued expired card_ended preserved picks")
+
+      let card901_req = host_plugins::ConnectCardReq::{
+        channel: "tg_8888",
+        thread_id: "",
+        message_id: "901",
+        action: "ended",
+        card: base_codec::json_stringify(btgdl_multi_card()),
+        choice: "",
+        reason: "Ended",
+        by_name: "",
+        body_text: "",
+        body_v2: false,
+      }
+      let req_cc = AtomicInt::new(0)
+      let slot_cc = match host_plugins::enqueue_card_v2_owned(inbox, card901_req, 15000L, stop=Some(stop), req_cancelled=Some(req_cc), deadline_ms=clock_monotonic_us() / 1000L + 15000L) { Ok(sl) => sl; Err(e) => panic(e) }
+      btgdl_barrier(inbox, stop, "ce901-canc-queued")
+      let ce_canc_ch : Channel[Result[Unit, String]] = Channel::new(1)
+      spawn(s, fn() -> Unit {
+        let _ = ce_canc_ch.send(slot_cc.recv_timeout(15000L, stop=Some(stop), stopped_msg="Telegram connect stopped; cannot send", timeout_msg="Telegram connect did not answer in time"))
+      })
+      req_cc.store(1)
+      match ce_canc_ch.recv_timeout(5000L) {
+        Ok(Some(Err(e))) => btgdl_ck(e.contains("stopped"), "queued cancelled card_ended returned stopped, got " + e)
+        _ => panic("expected stopped error from queued card_ended")
+      }
+      btgdl_ck(!host_connects::telegram_was_answered(cid, "8888", "901"), "queued cancelled card_ended did not mark answered")
+      btgdl_ck(host_connects::telegram_picks_shown(cid, "8888", "901", "u1") == Some(5), "queued cancelled card_ended preserved picks")
+
+      // Subcase D: two concurrent card_ended on same card (901) both synchronously queued behind BLOCKER7 -> exactly 1 edit emitted.
+      let slot_ok1 = match host_plugins::enqueue_card_v2_owned(inbox, card901_req, 15000L, stop=Some(stop), deadline_ms=clock_monotonic_us() / 1000L + 15000L) { Ok(sl) => sl; Err(e) => panic(e) }
+      let slot_ok2 = match host_plugins::enqueue_card_v2_owned(inbox, card901_req, 15000L, stop=Some(stop), deadline_ms=clock_monotonic_us() / 1000L + 15000L) { Ok(sl) => sl; Err(e) => panic(e) }
+      btgdl_barrier(inbox, stop, "ce901-both-queued")
+      let ce_ok1_ch : Channel[Result[Unit, String]] = Channel::new(1)
+      let ce_ok2_ch : Channel[Result[Unit, String]] = Channel::new(1)
+      spawn(s, fn() -> Unit { let _ = ce_ok1_ch.send(slot_ok1.recv_timeout(15000L, stop=Some(stop))) })
+      spawn(s, fn() -> Unit { let _ = ce_ok2_ch.send(slot_ok2.recv_timeout(15000L, stop=Some(stop))) })
+
+      // Trailing control post bounds the FIFO observation window for card 901.
+      let res8_ch : Channel[Result[String, host_connects::TgPostError]] = Channel::new(1)
+      spawn(s, fn() -> Unit {
+        let _ = res8_ch.send(builtin_tg_post(run, inbox, stop, "tg_8888", "tg_8888", "", "CTRLCARD", None, [], deadline_ms=clock_monotonic_us() / 1000L + 15000L))
+      })
+      btgdl_barrier(inbox, stop, "CTRLCARD-queued")
+      btgdl_finish_ok(job7, "{\"ok\":true,\"result\":{\"message_id\":107}}")
+      match res7_ch.recv_timeout(5000L) {
+        Ok(Some(Ok(id))) => btgdl_ck(id == "107", "BLOCKER7 returned 107")
+        _ => panic("expected Ok(107) from BLOCKER7")
+      }
+      // Exactly 1 card edit job must arrive before CTRLCARD.
+      let mut card901_edits = 0
+      while true {
+        let job = btgdl_next_outbound_job(async_ch, parked_polls, 5000L)
+        if btgdl_job_has(job, "CTRLCARD") {
+          send_jobs = send_jobs + 1
+          btgdl_finish_ok(job, "{\"ok\":true,\"result\":{\"message_id\":108}}")
+          break
+        }
+        if (btgdl_job_has_url_suffix(job, "/editMessageReplyMarkup") || btgdl_job_has_url_suffix(job, "/editMessageText")) && btgdl_job_has(job, "901") {
+          card901_edits = card901_edits + 1
+          card_jobs = card_jobs + 1
+          btgdl_finish_ok(job, "{\"ok\":true,\"result\":true}")
+        } else {
+          panic("unexpected outbound job during card 901 window: " + btgdl_job_summary(job))
+        }
+      }
+      btgdl_ck(card901_edits == 1, "two concurrent card_ended emitted exactly 1 edit, got " + card901_edits.to_string())
+      match (ce_ok1_ch.recv_timeout(5000L), ce_ok2_ch.recv_timeout(5000L)) {
+        (Ok(Some(Ok(()))), Ok(Some(Ok(())))) => ()
+        _ => panic("expected Ok(()) from both concurrent card_ended calls")
+      }
+      match res8_ch.recv_timeout(5000L) {
+        Ok(Some(Ok(id))) => btgdl_ck(id == "108", "CTRLCARD returned 108")
+        _ => panic("expected Ok(108) from CTRLCARD")
+      }
+      btgdl_ck(host_connects::telegram_was_answered(cid, "8888", "901"), "successful card_ended marked answered")
+      btgdl_ck(host_connects::telegram_picks_shown(cid, "8888", "901", "u1") == None, "successful card_ended cleared picks")
+
+      // Subcase E: button press wins while card_ended (902) is queued -> 0 edits emitted, card_ended returns Ok(()).
+      host_connects::telegram_picks_keep(cid, "8888", "902", 6, "u1")
+      let res9_ch : Channel[Result[String, host_connects::TgPostError]] = Channel::new(1)
+      spawn(s, fn() -> Unit {
+        let _ = res9_ch.send(builtin_tg_post(run, inbox, stop, "tg_8888", "tg_8888", "", "BLOCKER9", None, [], deadline_ms=clock_monotonic_us() / 1000L + 15000L))
+      })
+      let job9 = btgdl_next_outbound_job(async_ch, parked_polls, 5000L)
+      btgdl_ck(btgdl_job_has_url_suffix(job9, "/sendMessage") && btgdl_job_has(job9, "BLOCKER9"), "job9 is BLOCKER9")
+      send_jobs = send_jobs + 1
+
+      // Synchronously enqueue card_ended 902 directly onto the real driver (which holds builtin_tg_card_begin_gate(cid)), behind BLOCKER9.
+      let card902_req = host_plugins::ConnectCardReq::{
+        channel: "tg_8888",
+        thread_id: "",
+        message_id: "902",
+        action: "ended",
+        card: base_codec::json_stringify(btgdl_multi_card()),
+        choice: "",
+        reason: "Ended",
+        by_name: "",
+        body_text: "",
+        body_v2: false,
+      }
+      let slot_btn = match host_plugins::enqueue_card_v2_owned(inbox, card902_req, 15000L, stop=Some(stop), deadline_ms=clock_monotonic_us() / 1000L + 15000L) { Ok(sl) => sl; Err(e) => panic(e) }
+      btgdl_barrier(inbox, stop, "ce902-queued")
+      let drv_btn_ch : Channel[Result[Unit, String]] = Channel::new(1)
+      spawn(s, fn() -> Unit {
+        let _ = drv_btn_ch.send(slot_btn.recv_timeout(15000L, stop=Some(stop)))
+      })
+      // Simulate button callback winning while card_ended 902 is confirmed queued in driver FIFO.
+      btgdl_ck(host_connects::telegram_claim_answered(cid, "8888", "902"), "button claimed card 902 while card_ended queued")
+      btgdl_ck(host_connects::telegram_picks_shown(cid, "8888", "902", "u1") == None, "button claim cleared picks")
+
+      let res10_ch : Channel[Result[String, host_connects::TgPostError]] = Channel::new(1)
+      spawn(s, fn() -> Unit {
+        let _ = res10_ch.send(builtin_tg_post(run, inbox, stop, "tg_8888", "tg_8888", "", "CTRLBTN", None, [], deadline_ms=clock_monotonic_us() / 1000L + 15000L))
+      })
+      btgdl_barrier(inbox, stop, "CTRLBTN-queued")
+      btgdl_finish_ok(job9, "{\"ok\":true,\"result\":{\"message_id\":109}}")
+      match res9_ch.recv_timeout(5000L) {
+        Ok(Some(Ok(id))) => btgdl_ck(id == "109", "BLOCKER9 returned 109")
+        _ => panic("expected Ok(109) from BLOCKER9")
+      }
+      let job10 = btgdl_next_outbound_job(async_ch, parked_polls, 5000L)
+      btgdl_ck(!btgdl_job_has(job10, "902"), "button-lost card_ended 902 must emit 0 HTTP edits")
+      btgdl_ck(btgdl_job_has_url_suffix(job10, "/sendMessage") && btgdl_job_has(job10, "CTRLBTN"), "real driver skipped card_ended 902 and dispatched CTRLBTN: " + btgdl_job_summary(job10))
+      send_jobs = send_jobs + 1
+      btgdl_finish_ok(job10, "{\"ok\":true,\"result\":{\"message_id\":110}}")
+      match drv_btn_ch.recv_timeout(5000L) {
+        Ok(Some(Ok(()))) => ()
+        _ => panic("expected Ok(()) from button-lost card_ended 902")
+      }
+      match res10_ch.recv_timeout(5000L) {
+        Ok(Some(Ok(id))) => btgdl_ck(id == "110", "CTRLBTN returned 110")
+        _ => panic("expected Ok(110) from CTRLBTN")
+      }
+
+      // Pre-expired and pre-cancelled posts enqueue nothing and stage no files.
+      let past_dl = clock_monotonic_us() / 1000L - 10L
+      let req_pre = AtomicInt::new(1)
+      btgdl_ck(builtin_tg_post(run, inbox, stop, "tg_8888", "tg_8888", "", "late", None, [src_file], deadline_ms=past_dl) is Err(_), "pre-expired post rejected")
+      btgdl_ck(builtin_tg_post(run, inbox, stop, "tg_8888", "tg_8888", "", "canc", None, [src_file], req_cancelled=Some(req_pre)) is Err(_), "pre-cancelled post rejected")
+      builtin_tg_working(run, inbox, stop, "tg_8888", "tg_8888", "Working", deadline_ms=past_dl)
+      builtin_tg_working(run, inbox, stop, "tg_8888", "tg_8888", "Working", req_cancelled=Some(req_pre))
+      btgdl_ck(btgdl_media_names(mdir).length() == 0, "pre-expired/pre-cancelled ops leave 0 staged files")
+
+      host_runtime::cancel(stop)
+      inbox.nudge()
+      for p in parked_polls {
+        btgdl_finish_ok(p, "{\"ok\":true,\"result\":[]}")
+      }
+      let _ = drv_done.recv_timeout(5000L)
+    })
+    btgdl_ck(send_jobs == 8 && card_jobs == 1, "expected exactly 8 sendMessage and 1 card edit, got send=" + send_jobs.to_string() + " card=" + card_jobs.to_string())
+  })
+}
+
+test "builtin_tg: 429 retry_after honors deadline_ms and req_cancelled without empty sleep or retry" (w : World) {
+  station_sys::set_world(w)
+  let map_err = fn(e : String) -> host_connects::TgPostError {
+    host_connects::TgPostError::{ text: e, never: false }
+  }
+
+  // retry_after (5s) exceeds remaining deadline (500ms): exits immediately with 0 waits and 0 retry sends.
+  let stop1 = host_runtime::CancelToken::new()
+  let mut calls1 = 0
+  let waits1 : Array[Int64] = []
+  let res1 = builtin_tg_post_retry_loop(
+    stop1,
+    fn(_) {
+      calls1 = calls1 + 1
+      Err("rate_limited:5:1:0:100")
+    },
+    fn(ms) { waits1.push(ms) },
+    map_err,
+    deadline_ms=clock_monotonic_us() / 1000L + 500L,
+  )
+  btgdl_ck(match res1 { Err(e) => e.text.contains("in time"); Ok(_) => false }, "429 past deadline returned timeout")
+  btgdl_ck(calls1 == 1 && waits1.length() == 0, "429 past deadline performed 0 sleeps and 0 retries")
+
+  // req_cancelled set during 429 wait: 0 retry sends.
+  let stop2 = host_runtime::CancelToken::new()
+  let req_c2 = AtomicInt::new(0)
+  let mut calls2 = 0
+  let res2 = builtin_tg_post_retry_loop(
+    stop2,
+    fn(_) {
+      calls2 = calls2 + 1
+      Err("rate_limited:5:1:0:100")
+    },
+    fn(_) { req_c2.store(1) },
+    map_err,
+    deadline_ms=clock_monotonic_us() / 1000L + 10000L,
+    req_cancelled=Some(req_c2),
+  )
+  btgdl_ck(match res2 { Err(e) => e.text.contains("stopped"); Ok(_) => false }, "429 cancelled during wait returned stopped")
+  btgdl_ck(calls2 == 1, "429 cancelled during wait did not retry")
+
+  // Pre-expired and pre-cancelled loops make 0 attempts.
+  let mut calls_pre = 0
+  btgdl_ck(builtin_tg_post_retry_loop(stop1, fn(_) { calls_pre = calls_pre + 1; Ok("x") }, fn(_) { () }, map_err, deadline_ms=clock_monotonic_us() / 1000L - 5L) is Err(_), "pre-expired loop fails")
+  btgdl_ck(builtin_tg_post_retry_loop(stop1, fn(_) { calls_pre = calls_pre + 1; Ok("x") }, fn(_) { () }, map_err, req_cancelled=Some(req_c2)) is Err(_), "pre-cancelled loop fails")
+  btgdl_ck(calls_pre == 0, "pre-expired/pre-cancelled loop performed 0 attempts")
+
+  // Download 429 exceeding remaining deadline exits without sleeping or retrying.
+  let d = btgdl_dir("dl429")
+  let dl_inbox = host_plugins::ConnectInbox::new()
+  let dl_run = mk_test_tg_run(4L, "tg-dl-429", d + "/media", inbox=Some(dl_inbox), stop=stop1)
+  let words = host_upkeep::config_lang(w, d)
+  let dl_calls = AtomicInt::new(0)
+  let dl_stop_drv = host_runtime::CancelToken::new()
+  let dl_done : Channel[Result[String, String]] = Channel::new(1)
+  let t0 = clock_monotonic_us() / 1000L
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let r = match builtin_tg_download(dl_run, dl_inbox, "f.bin", "tg-file:F1", stop1, words, deadline_ms=clock_monotonic_us() / 1000L + 500L) {
+        Ok(b) => Ok(b.to_string())
+        Err(e) => Err(e)
+      }
+      let _ = dl_done.send(r)
+    })
+    let spin_dl = clock_monotonic_us() / 1000L + 2000L
+    let mut dl_items : Array[host_plugins::InboxItem] = []
+    while !host_runtime::cancelled(dl_stop_drv) && dl_items.length() == 0 && clock_monotonic_us() / 1000L < spin_dl {
+      dl_items = dl_inbox.waiting()
+    }
+    for item in dl_items {
+      match item {
+        host_plugins::InboxItem::MediaDownloadOwned(_, _, slot) => {
+          if slot.begin() {
+            let _ = dl_calls.fetch_add(1)
+            slot.deliver(Err("rate_limited:5:0:0:"))
+          }
+        }
+        _ => ()
+      }
+    }
+    match dl_done.recv_timeout(3000L) {
+      Ok(Some(Err(e))) => btgdl_ck(e.contains("in time"), "download 429 past deadline returned timeout, got " + e)
+      _ => panic("expected timeout error from download 429")
+    }
+  })
+  let elapsed = clock_monotonic_us() / 1000L - t0
+  btgdl_ck(dl_calls.load() == 1 && elapsed < 2000L, "download 429 past deadline skipped sleep and retry")
+
+  // builtin_tg_wait_retry wakes promptly when req_cancelled flips after on_slice confirms two real slices entered.
+  let stop_w = host_runtime::CancelToken::new()
+  let req_w = AtomicInt::new(0)
+  let slice_ch : Channel[Bool] = Channel::new(4)
+  let tw0 = clock_monotonic_us() / 1000L
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      // Wait for first slice entry and second slice entry (confirming one real 100ms wait completed without early exit).
+      btgdl_ck(slice_ch.recv_timeout(2000L) is Ok(Some(true)), "first wait_retry slice entered")
+      btgdl_ck(slice_ch.recv_timeout(2000L) is Ok(Some(true)), "second wait_retry slice entered")
+      req_w.store(1)
+    })
+    builtin_tg_wait_retry(
+      stop_w,
+      Some(req_w),
+      30000L,
+      deadline_ms=clock_monotonic_us() / 1000L + 35000L,
+      on_slice=Some(fn() { let _ = slice_ch.try_send(true) }),
+    )
+  })
+  let tw_elapsed = clock_monotonic_us() / 1000L - tw0
+  btgdl_ck(tw_elapsed < 2000L, "builtin_tg_wait_retry woke promptly on req_cancelled after entering loop, elapsed=" + tw_elapsed.to_string())
+}
+
+test "builtin_tg: valid control post succeeds once and card_ended skips claim on expiry or cancel" (w : World) {
+  station_sys::set_world(w)
+  let d = btgdl_dir("ctrl")
+  let mdir = d + "/media"
+  let inbox = host_plugins::ConnectInbox::new()
+  let stop = host_runtime::CancelToken::new()
+  let run = mk_test_tg_run(5L, "tg-dl-ctrl", mdir, inbox=Some(inbox), stop=stop)
+  let req_ok = AtomicInt::new(0)
+  let post_done : Channel[Result[String, host_connects::TgPostError]] = Channel::new(1)
+  let post_calls = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let r = builtin_tg_post(
+        run,
+        inbox,
+        stop,
+        "tg_5",
+        "tg_5",
+        "",
+        "valid message",
+        None,
+        [],
+        deadline_ms=clock_monotonic_us() / 1000L + 5000L,
+        req_cancelled=Some(req_ok),
+      )
+      let _ = post_done.send(r)
+    })
+    let spin_dl = clock_monotonic_us() / 1000L + 2000L
+    let mut post_items : Array[host_plugins::InboxItem] = []
+    while post_items.length() == 0 && clock_monotonic_us() / 1000L < spin_dl {
+      post_items = inbox.waiting()
+    }
+    for item in post_items {
+      match item {
+        host_plugins::InboxItem::PostV2Owned(_, _, _, _, _, slot) => {
+          if slot.begin() {
+            let _ = post_calls.fetch_add(1)
+            slot.deliver(Ok(host_plugins::ConnectPostResult::{ message_id: "tg-msg-1", thread_id: "" }))
+          }
+        }
+        _ => panic("unexpected inbox item in valid control post")
+      }
+    }
+    match post_done.recv_timeout(3000L) {
+      Ok(Some(Ok(id))) => btgdl_ck(id == "tg-msg-1", "valid control post returned message_id")
+      _ => panic("expected Ok from valid control post")
+    }
+  })
+  btgdl_ck(post_calls.load() == 1, "valid control post sent exactly once")
+
+  // card_ended: pre-expired and pre-cancelled calls must preserve picks and NOT claim telegram_claim_answered.
+  let cid = "tg-card-dl-" + clock_monotonic_us().to_string()
+  let card_run = mk_test_tg_run(6L, cid, mdir, inbox=Some(inbox), stop=stop)
+  let card = btgdl_multi_card()
+  host_connects::telegram_picks_keep(cid, "77", "901", 3, "u1")
+  let past_dl = clock_monotonic_us() / 1000L - 5L
+  let req_canc = AtomicInt::new(1)
+  let ce_exp = builtin_tg_card_ended(card_run, inbox, stop, "tg_77", "tg_77", "901", card, "Ended", "", deadline_ms=past_dl)
+  btgdl_ck(match ce_exp { Err(e) => e.contains("in time"); Ok(_) => false }, "expired card_ended returned timeout")
+  let ce_canc = builtin_tg_card_ended(card_run, inbox, stop, "tg_77", "tg_77", "901", card, "Ended", "", req_cancelled=Some(req_canc))
+  btgdl_ck(match ce_canc { Err(e) => e.contains("stopped"); Ok(_) => false }, "cancelled card_ended returned stopped")
+  btgdl_ck(!host_connects::telegram_was_answered(cid, "77", "901"), "card_ended did not mark answered on expiry or cancel")
+  btgdl_ck(host_connects::telegram_picks_shown(cid, "77", "901", "u1") == Some(3), "card_ended preserved picks on expiry or cancel")
+  btgdl_ck(host_connects::telegram_claim_answered(cid, "77", "901"), "card_ended did not consume telegram_claim_answered on expiry or cancel")
+}

@@ -631,6 +631,7 @@ fn run_builtin_telegram_driver_once(w : World, data : String, cfg : host_connect
     tools, ws, BUILTIN_TG_PLUGIN_ID, m, sha, wasm, wire, env, fn(_msg) { () },
     config=init_cfg,
     on_event=Some(fn(ev) { builtin_tg_handle_event(w, data, cfg, handle, on_change, inbox, inbound, pair_state, stop, ev, wait_flag=in_inbound_wait, conflict_flag=conflict_flag, auth_flag=Some(auth_flag), connected_flag=connected_flag) }),
+    on_card_begin=Some(builtin_tg_card_begin_gate(cfg.id)),
     media=Some(host_plugins::disk_media_hooks(media_dir)),
     async_transport=eff_async,
     async_wake=if eff_async.is_some() { -1 } else { wake },

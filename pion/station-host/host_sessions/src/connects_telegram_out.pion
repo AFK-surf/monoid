@@ -20,13 +20,15 @@ fn telegram_call_stop(data : String, connect_id : String, stop : host_runtime::C
 }
 
 /// A file a person sent, fetched from Telegram by its `tg-file:<file_id>`.
-fn telegram_download_file(w : World, data : String, connect_id : String, name : String, url : String, stop0 : host_runtime::CancelToken) -> Result[Bytes, String] {
+fn telegram_download_file(w : World, data : String, connect_id : String, name : String, url : String, stop0 : host_runtime::CancelToken, deadline_ms~ : Int64 = 0L, req_cancelled~ : Option[AtomicInt] = None) -> Result[Bytes, String] {
+  if plugin_req_is_cancelled(req_cancelled) { return Err("Telegram connect stopped; cannot send") }
+  let _ = builtin_tg_rem_ms(deadline_ms, 125000L)?
   let stop = telegram_call_stop(data, connect_id, stop0)
   let words = host_upkeep::config_lang(w, data)
   if host_connects::telegram_plugin_enabled() {
     if let Some((run, inbox)) = builtin_tg_run_for_outbound(connect_id) {
       let tok = match telegram_config_of(data, connect_id) { Some(c) => c.telegram_bot_token; None => "" }
-      return builtin_tg_download(run, inbox, name, url, stop, words, token=tok)
+      return builtin_tg_download(run, inbox, name, url, stop, words, token=tok, deadline_ms=deadline_ms, req_cancelled=req_cancelled)
     }
   }
   match telegram_config_of(data, connect_id) {
@@ -68,15 +70,22 @@ fn telegram_post_job_message(w : World, job : ConnectPostJob, staged_files : Arr
 
 /// A peer's `post` of a Telegram connect this station holds (remote.ts `post`): the agent's words and files, with a
 /// card's keyboard or numbered words. Gives the message's id as `telegram_post` does.
-fn telegram_peer_post(w : World, data : String, connect_id : String, stop : host_runtime::CancelToken, channel : String, thread_ts : String, reply_to : String, text : String, files : Array[String], card : Option[base_codec::Json]) -> Result[String, String] {
-  match telegram_peer_post_typed(w, data, connect_id, stop, channel, thread_ts, reply_to, text, files, card) {
+fn telegram_peer_post(w : World, data : String, connect_id : String, stop : host_runtime::CancelToken, channel : String, thread_ts : String, reply_to : String, text : String, files : Array[String], card : Option[base_codec::Json], deadline_ms~ : Int64 = 0L, req_cancelled~ : Option[AtomicInt] = None) -> Result[String, String] {
+  match telegram_peer_post_typed(w, data, connect_id, stop, channel, thread_ts, reply_to, text, files, card, deadline_ms=deadline_ms, req_cancelled=req_cancelled) {
     Ok(id) => Ok(id)
     Err(e) => Err(e.text)
   }
 }
 
 /// `telegram_peer_post`, its failure told with whether Telegram can never take it (`host_connects::TgPostError`).
-fn telegram_peer_post_typed(w : World, data : String, connect_id : String, stop0 : host_runtime::CancelToken, channel : String, thread_ts : String, reply_to : String, text : String, files : Array[String], card : Option[base_codec::Json]) -> Result[String, host_connects::TgPostError] {
+fn telegram_peer_post_typed(w : World, data : String, connect_id : String, stop0 : host_runtime::CancelToken, channel : String, thread_ts : String, reply_to : String, text : String, files : Array[String], card : Option[base_codec::Json], deadline_ms~ : Int64 = 0L, req_cancelled~ : Option[AtomicInt] = None) -> Result[String, host_connects::TgPostError] {
+  if plugin_req_is_cancelled(req_cancelled) {
+    return Err(host_connects::TgPostError::{ text: "Telegram connect stopped; cannot send", never: false })
+  }
+  match builtin_tg_rem_ms(deadline_ms, 125000L) {
+    Ok(_) => ()
+    Err(e) => return Err(host_connects::TgPostError::{ text: e, never: false })
+  }
   let stop = telegram_call_stop(data, connect_id, stop0)
   let words = host_upkeep::config_lang(w, data)
   let cfg = match telegram_config_of(data, connect_id) {
@@ -87,9 +96,18 @@ fn telegram_peer_post_typed(w : World, data : String, connect_id : String, stop0
     if let Some((run, inbox)) = builtin_tg_run_for_outbound(connect_id) {
       // Avoid re-entrant deadlock when the driver thread is waiting on inbound ack (e.g. refusal notice).
       if !builtin_tg_in_inbound_wait(run.connect_id, run.gen) {
-        match builtin_tg_post(run, inbox, stop, channel, thread_ts, reply_to, text, card, files, token=cfg.telegram_bot_token, words=Some(words)) {
+        match builtin_tg_post(run, inbox, stop, channel, thread_ts, reply_to, text, card, files, token=cfg.telegram_bot_token, words=Some(words), deadline_ms=deadline_ms, req_cancelled=req_cancelled) {
           Ok(id) => return Ok(id)
-          Err(e) => if !e.text.starts_with("stopped_conflict:") { return Err(e) }
+          Err(e) => {
+            if !e.text.starts_with("stopped_conflict:") { return Err(e) }
+            if plugin_req_is_cancelled(req_cancelled) {
+              return Err(host_connects::TgPostError::{ text: "Telegram connect stopped; cannot send", never: false })
+            }
+            match builtin_tg_rem_ms(deadline_ms, 125000L) {
+              Ok(_) => ()
+              Err(te) => return Err(host_connects::TgPostError::{ text: te, never: false })
+            }
+          }
         }
       }
     }
@@ -101,12 +119,14 @@ fn telegram_peer_post_typed(w : World, data : String, connect_id : String, stop0
 
 /// A peer's `working` of a Telegram connect: "typing" and the 👀 on `mts` until the work ends.
 /// Routes through `connect_telegram.wasm` (`setMessageReaction` when `mts` is set, else `sendChatAction`) when active.
-fn telegram_peer_working(w : World, stop0 : host_runtime::CancelToken, data : String, connect_id : String, channel : String, thread_ts : String, mts : Option[String], status : String) -> Unit {
+fn telegram_peer_working(w : World, stop0 : host_runtime::CancelToken, data : String, connect_id : String, channel : String, thread_ts : String, mts : Option[String], status : String, deadline_ms~ : Int64 = 0L, req_cancelled~ : Option[AtomicInt] = None) -> Unit {
+  if plugin_req_is_cancelled(req_cancelled) { return }
+  if builtin_tg_rem_ms(deadline_ms, 5000L) is Err(_) { return }
   let stop = telegram_call_stop(data, connect_id, stop0)
   let react = host_connects::telegram_react_want(connect_id, channel, thread_ts, mts.unwrap_or(""), status)
   if host_connects::telegram_plugin_enabled() {
     if let Some((run, inbox)) = builtin_tg_run_for_outbound(connect_id) {
-      builtin_tg_working(run, inbox, stop, channel, thread_ts, status, message_id=mts.unwrap_or(""))
+      builtin_tg_working(run, inbox, stop, channel, thread_ts, status, message_id=mts.unwrap_or(""), deadline_ms=deadline_ms, req_cancelled=req_cancelled)
       if react { host_connects::telegram_react_release(connect_id, channel, thread_ts) }
       return
     }
@@ -122,14 +142,16 @@ fn telegram_peer_working(w : World, stop0 : host_runtime::CancelToken, data : St
 
 /// A peer's `cardEnded` of a Telegram connect: a question that stopped waiting other than by its buttons, changed to say
 /// why (a button's own answer is said by the live loop, never here). `by` is the person whose message ended it.
-fn telegram_peer_card_ended(w : World, stop0 : host_runtime::CancelToken, data : String, connect_id : String, channel : String, thread_ts : String, ts : String, text : String, card : base_codec::Json, why : String, by : String, by_ts : String) -> Result[Unit, String] {
+fn telegram_peer_card_ended(w : World, stop0 : host_runtime::CancelToken, data : String, connect_id : String, channel : String, thread_ts : String, ts : String, text : String, card : base_codec::Json, why : String, by : String, by_ts : String, deadline_ms~ : Int64 = 0L, req_cancelled~ : Option[AtomicInt] = None) -> Result[Unit, String] {
+  if plugin_req_is_cancelled(req_cancelled) { return Err("Telegram connect stopped; cannot send") }
+  let _ = builtin_tg_rem_ms(deadline_ms, host_plugins::CONNECT_OP_MS + 5000L)?
   let stop = telegram_call_stop(data, connect_id, stop0)
   if why == "message" && by_ts.starts_with("cb-") { return Ok(()) }
   let words = host_upkeep::config_lang(w, data)
   let name = if why == "message" && by != "" { host_connects::telegram_known_person(data, connect_id, by).unwrap_or("") } else { "" }
   if host_connects::telegram_plugin_enabled() {
     if let Some((run, inbox)) = builtin_tg_run_for_outbound(connect_id) {
-      return builtin_tg_card_ended(run, inbox, stop, channel, thread_ts, ts, card, slack_ended_words(sfield(card, "type"), why, name, words), name, orig_text=text, data=data, words=Some(words))
+      return builtin_tg_card_ended(run, inbox, stop, channel, thread_ts, ts, card, slack_ended_words(sfield(card, "type"), why, name, words), name, orig_text=text, data=data, words=Some(words), deadline_ms=deadline_ms, req_cancelled=req_cancelled)
     }
   }
   let cfg = match telegram_config_of(data, connect_id) {
