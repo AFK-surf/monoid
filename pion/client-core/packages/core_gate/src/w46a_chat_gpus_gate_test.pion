@@ -5,10 +5,10 @@
 //   - ~75% of stations are empty/offline/unprobed (most have neither station_part_profiles nor station overview;
 //     every i % 8 == 3 also has a stub station_part_profiles row with profiles = NULL, profiles_rev = NULL).
 // Also verifies negative-cache invalidation regressions:
-//   (a) empty station receiving a station.overview-only write (no station_part_profiles write) immediately shows its GPU;
-//   (b) station_part_profiles / station_profile writes immediately show updated GPUs;
-//   (c) swapping core.db to a different physical DB handle with the same db.id never leaks empty cache or old GPUs;
-//   (d) failed reads (SqlResult::Err) are never cached as empty.
+//   (a) empty station receiving a station.overview write (its trigger syncs station_part_profiles when made IS NULL) immediately shows its GPU;
+//   (b) station_part_profiles and slim station_profile writes invalidate the absent cache and immediately show updated GPUs;
+//   (c) swapping core.db to a different physical DB handle with the same db.id and write_generation never leaks empty cache or old GPUs;
+//   (d) failed reads (SqlResult::Err) are never cached as empty, and both forward and reverse transaction rollbacks restore prior state.
 
 import "base_codec"
 import "effect"
@@ -202,6 +202,8 @@ fn w46a_open_fail_traced(
 test "profile: w46a chatGpus 4 KiB WAL scale ladder (S=2/10/40/80)" (world : World) {
   gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
+  let mut cold_sql_s10 = -1
+  let mut cold_sql_s80 = -1
   for s_n in [2, 10, 40, 80] {
     let st_ids : Array[String] = []
     for i in 0..<s_n { st_ids.push("s" + i.to_string()) }
@@ -238,6 +240,8 @@ test "profile: w46a chatGpus 4 KiB WAL scale ladder (S=2/10/40/80)" (world : Wor
     rt_must(s_n < 8 || has_s4, "cold missing cross-station vm-4-0 at S=" + s_n.to_string() + ": " + cold_resp)
     rt_must(cold_st_sql <= 6, "cold station SQL must be O(1) <= 6 at S=" + s_n.to_string() + ", got " + cold_st_sql.to_string())
     rt_must(s_n < 10 || (cold_part_single == 0 && cold_ov_single == 0), "cold must not issue per-station fallbacks at S=" + s_n.to_string())
+    if s_n == 10 { cold_sql_s10 = cold_sql }
+    if s_n == 80 { cold_sql_s80 = cold_sql }
 
     // Unsubscribe and re-subscribe with zero DB writes (simulates core.focus / chat switch refresh:chatGpus).
     let _ = core.handle_wire("{\"id\":10,\"unsubscribe\":true}")
@@ -264,8 +268,31 @@ test "profile: w46a chatGpus 4 KiB WAL scale ladder (S=2/10/40/80)" (world : Wor
     rt_must(hot_st_sql == 0, "hot station SQL must be 0 at S=" + s_n.to_string() + ", got " + hot_st_sql.to_string())
     rt_must(hot_reads == 0, "hot chat_gpus_kept.read must be 0 at S=" + s_n.to_string() + ", got " + hot_reads.to_string())
     let _ = core.handle_wire("{\"id\":11,\"unsubscribe\":true}")
+    // Verify narrowed CHAT_GPUS_ABSENT_TABLES: unrelated `chat_gpus_row` and `station_part` writes do NOT invalidate absent cache.
+    if s_n == 80 {
+      let _ = core.db.run("INSERT OR REPLACE INTO chat_gpus_row(address, json) VALUES ('ws/unrelated', '{}')", params=[])
+      let _ = core.db.run("DELETE FROM chat_gpus_row WHERE address = 'ws/unrelated'", params=[])
+      let reads_before_narrow = core.chat_gpus_kept.read()
+      tp.logs.clear(); tp.enabled = true; tp.phase = "narrow"
+      let _ = match w46a_sub_chat_gpus(core, 12) { Ok(r) => r; Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) } }
+      tp.enabled = false
+      let narrow_st_sql = w46a_station_sql_count(tp.logs)
+      let narrow_reads = core.chat_gpus_kept.read() - reads_before_narrow
+      rt_must(narrow_st_sql == 0 && narrow_reads == 0, "unrelated chat_gpus_row write must not invalidate absent cache, got st_sql=" + narrow_st_sql.to_string() + " reads=" + narrow_reads.to_string())
+      let _ = core.handle_wire("{\"id\":12,\"unsubscribe\":true}")
+      // After an unrelated `station` write, absent cache invalidates and reload stays O(1) (2-3 station SQL).
+      let _ = core.db.run("INSERT OR REPLACE INTO station(address, kind, json, confirmed) VALUES ('ws/unrelated', 'overview', '{}', 1)", params=[])
+      tp.logs.clear(); tp.enabled = true; tp.phase = "post-write"
+      let pw_resp = match w46a_sub_chat_gpus(core, 13) { Ok(r) => r; Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) } }
+      tp.enabled = false
+      let pw_st_sql = w46a_station_sql_count(tp.logs)
+      rt_say("W46A|post-write|S=80|sql=" + tp.logs.length().to_string() + "|st_sql=" + pw_st_sql.to_string())
+      rt_must(pw_st_sql <= 3 && pw_resp.contains("vm-0-0") && pw_resp.contains("vm-4-0"), "post-write reload must stay O(1) <= 3 station SQL, got " + pw_st_sql.to_string())
+      let _ = core.handle_wire("{\"id\":13,\"unsubscribe\":true}")
+    }
     core.stop(); tp.ps.close()
   }
+  rt_must(cold_sql_s10 > 0 && cold_sql_s80 == cold_sql_s10, "cold total_sql must stay constant from S=10 (" + cold_sql_s10.to_string() + ") to S=80 (" + cold_sql_s80.to_string() + ")")
   phys_test_gone(dir)
 }
 
@@ -291,7 +318,7 @@ test "w46a chatGpus negative cache: (a) station.overview-only write invalidates 
   rt_must(w46a_station_sql_count(tp.logs) == 0 && !warm.contains("vm-1-0") && !warm.contains("vm-3-0"), "warm hit = 0 station SQL")
   let _ = core.handle_wire("{\"id\":2,\"unsubscribe\":true}")
 
-  // Write ONLY to `station` table (no `station_part` / `station_part_profiles` write) for truly empty ws/s1.
+  // Write only to `station` (no direct `station_part_profiles` write; SQLite trigger syncs it when `made IS NULL`) for truly empty ws/s1.
   let ov1 = w46a_overview_json(1, false, true)
   match core.db.run("INSERT OR REPLACE INTO station(address, kind, json, confirmed) VALUES ('ws/s1', 'overview', ?1, 1)", params=[base_codec::json_str(ov1)]) {
     sql::SqlResult::Ok(_) => ()
@@ -338,10 +365,10 @@ test "w46a chatGpus negative cache: (b) station_part_profiles and station_profil
   rt_must(after2.contains("vm-2-0"), "station_part_profiles write must expose vm-2-0: " + after2)
   let _ = core.handle_wire("{\"id\":2,\"unsubscribe\":true}")
 
-  // Slim-part `station_profile` write on previously absent ws/s5 (`made = 2`, `profiles = NULL`, `profiled = '{"profiles":1}'`,
-  // 0 slots in `station_profile` so `ws/s5` is read as absent before the `station_profile` insert).
+  // Slim-part `station_profile` write on previously absent ws/s5 (`made = 2`, invalid `json = '{'` so overview fallback
+  // yields no row, `profiles = NULL`, `profiled = '{"profiles":1}'`, 0 slots in `station_profile` -> cached in `kept.absent`).
   let p5 = w46a_profile_json(5, 0, "main", "s0")
-  match core.db.run("INSERT OR REPLACE INTO station(address, kind, json, confirmed, made) VALUES ('ws/s5', 'overview', '{\"id\":\"s5\",\"profiles\":[]}', 1, 2)", params=[]) {
+  match core.db.run("INSERT OR REPLACE INTO station(address, kind, json, confirmed, made) VALUES ('ws/s5', 'overview', '{', 1, 2)", params=[]) {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("slim ov s5: " + e.to_string()) }
   }
@@ -352,6 +379,12 @@ test "w46a chatGpus negative cache: (b) station_part_profiles and station_profil
   let mid5 = match w46a_sub_chat_gpus(core, 3) { Ok(r) => r; Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) } }
   rt_must(!mid5.contains("vm-5-0"), "s5 empty slim header must not show vm-5-0")
   let _ = core.handle_wire("{\"id\":3,\"unsubscribe\":true}")
+  let reads_before_mid5 = core.chat_gpus_kept.read()
+  tp.logs.clear(); tp.enabled = true
+  let warm_mid5 = match w46a_sub_chat_gpus(core, 31) { Ok(r) => r; Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) } }
+  tp.enabled = false
+  rt_must(!warm_mid5.contains("vm-5-0") && w46a_station_sql_count(tp.logs) == 0 && core.chat_gpus_kept.read() == reads_before_mid5, "s5 warm before station_profile insert must hit absent cache (0 station SQL, 0 reads)")
+  let _ = core.handle_wire("{\"id\":31,\"unsubscribe\":true}")
   match core.db.run("INSERT OR REPLACE INTO station_profile(address, ord, pid, json) VALUES ('ws/s5', 0, 'p-5-0', ?1)", params=[base_codec::json_str(p5)]) {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("slim slot s5: " + e.to_string()) }
@@ -395,9 +428,16 @@ test "w46a chatGpus negative cache: (c) equal-db.id physical handle swap never l
   match core_b.db.run("DELETE FROM chat_gpus_row WHERE address = 'ws/s0'", params=[]) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
   match core_b.db.run("DELETE FROM station WHERE address = 'ws/s0'", params=[]) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
 
+  // Match DB B's write count on DB A using a non-existent address so both handles share identical `db.id` AND `write_generation`.
+  match core.db.run("INSERT OR REPLACE INTO station(address, kind, json, confirmed) VALUES ('ws/missing-pad', 'overview', '{}', 1)", params=[]) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
+  match core.db.run("DELETE FROM station_part_profiles WHERE address = 'ws/missing-pad'", params=[]) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
+  match core.db.run("DELETE FROM station_profile WHERE address = 'ws/missing-pad'", params=[]) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
+  match core.db.run("DELETE FROM chat_gpus_row WHERE address = 'ws/missing-pad'", params=[]) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
+  match core.db.run("DELETE FROM station WHERE address = 'ws/missing-pad'", params=[]) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
+
   let db_a = core.db
   let db_b = core_b.db
-  rt_must(db_a.id == db_b.id && !physical_equal(db_a, db_b), "precondition: same db.id, distinct physical handles")
+  rt_must(db_a.id == db_b.id && db_a.write_generation() == db_b.write_generation() && !physical_equal(db_a, db_b), "precondition: same db.id, same write_generation, distinct physical handles")
 
   // Evaluate on DB A: caches ws/s0 present (vm-0-0) and ws/s1 absent.
   let resp_a = match w46a_sub_chat_gpus(core, 1) { Ok(r) => r; Err(e) => panic(e) }
@@ -455,5 +495,19 @@ test "w46a chatGpus negative cache: (d) failed reads are never cached as absent"
   let after_rb = match w46a_sub_chat_gpus(core, 4) { Ok(r) => r; Err(e) => panic(e) }
   rt_must(!after_rb.contains("vm-1-0"), "after rollback vm-1-0 must be gone: " + after_rb)
   let _ = core.handle_wire("{\"id\":4,\"unsubscribe\":true}")
+
+  // Reverse rollback regression: delete ws/s0 inside tx -> read as absent -> ROLLBACK -> immediately recover vm-0-0.
+  match core.db.exec("BEGIN IMMEDIATE") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
+  match core.db.run("DELETE FROM station_part_profiles WHERE address = 'ws/s0'", params=[]) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
+  match core.db.run("DELETE FROM station_profile WHERE address = 'ws/s0'", params=[]) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
+  match core.db.run("DELETE FROM chat_gpus_row WHERE address = 'ws/s0'", params=[]) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
+  match core.db.run("DELETE FROM station WHERE address = 'ws/s0'", params=[]) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
+  let gone_in_tx = match w46a_sub_chat_gpus(core, 5) { Ok(r) => r; Err(e) => panic(e) }
+  rt_must(!gone_in_tx.contains("vm-0-0"), "inside reverse tx vm-0-0 must be gone: " + gone_in_tx)
+  let _ = core.handle_wire("{\"id\":5,\"unsubscribe\":true}")
+  match core.db.exec("ROLLBACK") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.to_string()) }
+  let restored = match w46a_sub_chat_gpus(core, 6) { Ok(r) => r; Err(e) => panic(e) }
+  rt_must(restored.contains("vm-0-0"), "after reverse rollback vm-0-0 must be restored: " + restored)
+  let _ = core.handle_wire("{\"id\":6,\"unsubscribe\":true}")
   core.stop(); tp.ps.close(); phys_test_gone(dir)
 }

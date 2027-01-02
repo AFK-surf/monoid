@@ -39,7 +39,8 @@ struct ChatGpusStation {
 let CHAT_GPUS_RAW_BUDGET : Int = 2 * 1024 * 1024
 
 /// Tables whose writes or rollbacks may make an absent station's `chatGpus` data appear or change.
-let CHAT_GPUS_ABSENT_TABLES : Array[String] = ["station", "station_part", "station_part_profiles", "station_profile", "chat_gpus_row"]
+/// (`station_part` holds non-profiles hot parts and `chat_gpus_row` is only backfilled from existing profiles/overviews.)
+let CHAT_GPUS_ABSENT_TABLES : Array[String] = ["station", "station_part_profiles", "station_profile"]
 
 /// Upper bound on cached absent-station entries.
 let CHAT_GPUS_ABSENT_MAX : Int = 1024
@@ -262,16 +263,15 @@ fn ClientCore::chat_gpus_station(
   preloaded : Option[sql::SqlResult[Map[String, (Option[String], Bool)]]] = None,
   pre_stamp : Option[String] = None,
   batch_wg : Option[(sql::Sql, Int64, Bool)] = None,
-  in_batch : Bool = false,
 ) -> Option[Array[ChatGpusMachine]] {
   let kept = self.chat_gpus_kept
-  let (db_now, wg_now, absent_ok, stamp) = match batch_wg {
+  let (db_now, wg_now, absent_ok, stamp, preloaded) = match batch_wg {
     Some((b_db, b_wg, b_absent_ok)) if physical_equal(b_db, self.db) && self.db.write_generation() == b_wg =>
-    (b_db, b_wg, b_absent_ok, match pre_stamp { Some(s) => s; None => chat_gpus_stamp(b_db, station) })
+    (b_db, b_wg, b_absent_ok, match pre_stamp { Some(s) => s; None => chat_gpus_stamp(b_db, station) }, preloaded)
     _ => {
       let cur_db = self.db
       let ok = kept.sync_db(cur_db)
-      (cur_db, cur_db.write_generation(), ok, chat_gpus_stamp(cur_db, station))
+      (cur_db, cur_db.write_generation(), ok, chat_gpus_stamp(cur_db, station), None)
     }
   }
   if absent_ok && kept.absent.get(station).is_some() { return None }
@@ -298,7 +298,7 @@ fn ClientCore::chat_gpus_station(
     Some(sql::SqlResult::Err(_)) => return None
     Some(sql::SqlResult::Ok(parts)) => match parts.get(station) {
       Some(v) => sql::SqlResult::Ok(v)
-      None => if in_batch { sql::SqlResult::Ok((None, false)) } else { store::station_chat_gpus_source(self.db, station, fills=Some(kept.fills)) }
+      None => store::station_chat_gpus_source(self.db, station, fills=Some(kept.fills))
     }
   }
   let (raw, from_part) = match source {
@@ -462,7 +462,7 @@ fn ClientCore::evaluate_chat_gpus_topic(self : ClientCore, id : Int64, topic : p
     let (s_addr, s_name) = st_info
     let pre_stamp = if same_after_batch { stamps.get(s_addr) } else { None }
     let batch_wg = if same_after_batch { Some((db_at, wg_at, absent_ok)) } else { None }
-    let machines = match self.chat_gpus_station(s_addr, preloaded~, pre_stamp~, batch_wg~, in_batch=(same_after_batch && missing.contains(s_addr))) {
+    let machines = match self.chat_gpus_station(s_addr, preloaded~, pre_stamp~, batch_wg~) {
       Some(ms) => ms
       None => continue
     }
