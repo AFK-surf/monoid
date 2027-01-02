@@ -575,25 +575,28 @@ struct HistoryTally {
 }
 
 fn ClientCore::history_tally_start(self : ClientCore, st : String, link : HistoryLink, c : HistoryCatching) -> Unit {
-  let ids = store::history_priority_threads(self.db, st, PRIORITY_THREADS)
-  // Every nonempty listed set has a latest thread. This read also returns [] on failure.
-  if ids.length() == 0 {
-    self.history_tally_end(st, link, None)
-    return
-  }
-  let priority : Map[Int, Bool] = Map::new()
-  for id in ids { priority.set(id, true) }
-  let t = HistoryTally::{ run_epoch: self.run_epoch, fence: self.history_fence(st, link.sweep), priority, behind: Map::new(), before: Some(2147483648L), ids, at: 0 }
-  if !self.history_tally_turn(st, link, c, t) { return }
+  let t = HistoryTally::{ run_epoch: self.run_epoch, fence: self.history_fence(st, link.sweep), priority: Map::new(), behind: Map::new(), before: Some(2147483648L), ids: [], at: 0 }
+  let defer_first = self.is_frame_driven()
+  if !defer_first && !self.history_tally_turn(st, link, c, t) { return }
   // The stream callback can finish now. Only the continuation owns this fiber.
   let _ = self.rt.fork_quiet_named("history-tally", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-    self.history_tally_k(st, link, c, t, done)
+    if !defer_first { self.history_tally_k(st, link, c, t, done) } else { effect::pause_k(fn(ex : effect::Exit[Unit]) -> Unit { if ex is effect::Exit::Succeeded(_) { self.history_tally_k(st, link, c, t, done) } else { done(ex) } }) }
   })
 }
 
 /// One batch of `HISTORY_TALLY_SLICE_THREADS` a turn: yield after it while any thread or unread page is left, even when
 /// most threads are pinned; a tally that fits one batch finishes in this turn.
 fn ClientCore::history_tally_turn(self : ClientCore, st : String, link : HistoryLink, c : HistoryCatching, t : HistoryTally) -> Bool {
+  if t.priority.length() == 0 {
+    let ids = store::history_priority_threads(self.db, st, PRIORITY_THREADS)
+    // Every nonempty listed set has a latest thread. This read also returns [] on failure.
+    if ids.length() == 0 {
+      self.history_tally_end(st, link, None)
+      return false
+    }
+    for id in ids { t.priority.set(id, true) }
+    t.ids = ids
+  }
   match t.before {
     Some(before) if t.at == 0 => {
       let page = match store::history_unread_page(self.db, st, before, HISTORY_SLICE_THREADS) {
