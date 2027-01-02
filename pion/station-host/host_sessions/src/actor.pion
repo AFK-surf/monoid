@@ -3299,7 +3299,7 @@ fn actor_handle_ended_with(
       let entry = profile_entry_of(cfg, run.profile)
       let ran = match optional(text_column(srow, "model")) {
         Some(m) => Some(m)
-        None => match entry { Some(e) => effective_profile_default_model(e); None => None }
+        None => match entry { Some(e) => unnamed_model(db, owner.data, e, runtime); None => None }
       }
       let agy = runtime == "agy" || (match entry { Some(e) => entry_runs_agy(e); None => false })
       let status = ProfileStatusSnapshot::load_one(db, run.profile)

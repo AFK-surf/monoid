@@ -212,11 +212,16 @@ fn optional(s : String) -> Option[String] { if s == "" { None } else { Some(s) }
 fn asked_model_with_config(cfg : base_codec::Json, db : sql_db::Db, data : String, row : Map[String,base_codec::Json]) -> String {
   let own = text_column(row,"model")
   if own != "" || text_column(row,"runtime") != "agy" { return own }
-  let pid = text_column(row,"profile")
-  match parse_profile_config(cfg,data,pid,"agy") {
-    Ok(p) => live_catalog(db, p).model.unwrap_or("")
-    Err(_) => ""
+  match profile_entry_of(cfg,text_column(row,"profile")) { Some(e) => unnamed_model(db,data,e,"agy").unwrap_or(""); None => "" }
+}
+
+// The model that a turn which names none runs on profile `entry`: its saved default, for Antigravity CLI what its last
+// check leaves of it (`live_catalog`).
+fn unnamed_model(db : sql_db::Db, data : String, entry : base_codec::Json, runtime : String) -> Option[String] {
+  if runtime == "agy" {
+    if let Ok(p) = parse_profile_entry(entry,data,field(entry,"id"),runtime) { return live_catalog(db, p).model }
   }
+  effective_profile_default_model(entry)
 }
 
 fn asked_model(w : World, db : sql_db::Db, data : String, row : Map[String,base_codec::Json]) -> String {

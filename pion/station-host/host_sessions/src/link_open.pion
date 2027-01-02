@@ -218,7 +218,7 @@ fn link_pick(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : 
       Some(c) if c.state == "failed" => { failed = true; opening.recheck.push(id); continue }
       _ => ()
     }
-    let eff_model = match model { Some(m) if m != "" => Some(m); _ => effective_profile_default_model(entry) }
+    let eff_model = match model { Some(m) if m != "" => Some(m); _ => unnamed_model(db, owner.data, entry, runtime) }
     let group = spent_scope(entry_runs_agy(entry), snap.status(id).quota, eff_model, grok=grok_subscription(entry))
     if quota_is_blocked_for(snap.health_at(id, Some(owner), now_ms, account_key=snap.resolve_account_key(prof), group~, model=eff_model), eff_model) { quota = true }
   }

@@ -679,7 +679,7 @@ fn handle_account_lease_release(
           let has_ok_quota = match h.quota { Some(q) => q.state == "ok"; None => false }
           let eff_model = match lease.model {
             Some(m) if m != "" => Some(m)
-            _ => effective_profile_default_model(entry)
+            _ => unnamed_model(db, owner.data, entry, lease.runtime)
           }
           let group = spent_scope(entry_runs_agy(entry), h.quota, eff_model, grok=grok_subscription(entry))
           let msg = if detail != "" { detail } else { "rate limit reached" }

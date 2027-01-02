@@ -161,7 +161,7 @@ fn Borrowing::waits_slot(self : Borrowing, w : World, owner : TurnOwner, session
   if !borrows_login(entry,for_slot=true) { return false }
   // (said only of an account known here for a Team one with a limit: its lender then counts this turn as the one try)
   let group = match owner.failover.spent_db {
-    Some(db) => match team_mark_of(Some(w), db, owner, profile, "", model) { Some(key) => spent_parts(key).1; None => "" }
+    Some(db) => match team_mark_of(Some(w), db, owner, profile, field(entry, "runtime"), model) { Some(key) => spent_parts(key).1; None => "" }
     None => ""
   }
   self.waits_slot_at(session, profile, force, clock_now_ms(w), ws=ws, group~)
