@@ -119,6 +119,7 @@ let FILL_RUNNING : Int = 0
 let FILL_PUBLISHED : Int = 1
 let FILL_GEN_MOVED : Int = 2
 let FILL_UNCACHEABLE : Int = 3
+let FILL_INFLIGHT : Int = 4
 
 struct FillSlot {
   done : Channel[Bool]
@@ -132,12 +133,14 @@ enum SearchCorpusLookup {
   Ready(SearchCorpusFile)
   Fallback
   RetrySnap
+  RetrySnapWaitCommit
 }
 
 enum CachedSearchOutcome {
   Answer(base_codec::Json)
   Fallback
   RetrySnap
+  RetrySnapWaitCommit
 }
 
 let SEARCH_CORPUS_SEQ : AtomicInt = AtomicInt::new(0)
@@ -265,6 +268,16 @@ fn search_corpus_await_commits(db : sql_db::Db, until : Int64) -> Unit {
   if !sql_db::chat_search_committing() { return }
   search_corpus_wait_begins()
   let _ = db.wait_chat_search_commits(until - host_shim::now_ms())
+  let _ = SEARCH_CORPUS_WAITING.fetch_add(-1)
+}
+
+/// Waits, till `until`, for in-process file commits on `db`'s file to end.
+fn search_corpus_await_file_commits(db : sql_db::Db, until : Int64) -> Unit {
+  if !db.file_commit_in_flight() { return }
+  let rem = until - host_shim::now_ms()
+  if rem <= 0L { return }
+  search_corpus_wait_begins()
+  let _ = db.wait_file_commits(rem)
   let _ = SEARCH_CORPUS_WAITING.fetch_add(-1)
 }
 
@@ -1515,6 +1528,9 @@ fn search_corpus_standing(
         WaiterSnapAction::CheckInFlightFallback => {
           if let Some((fk, eg)) = waiter_fresh_tok {
             if sp_db.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::InFlight {
+              if can_retry_snap {
+                return Ok(SearchCorpusLookup::RetrySnapWaitCommit)
+              }
               let _ = SEARCH_CORPUS_INFLIGHT_BYPASS.fetch_add(1)
               return Ok(SearchCorpusLookup::Fallback)
             }
@@ -1527,15 +1543,30 @@ fn search_corpus_standing(
       if st == FILL_UNCACHEABLE {
         return Ok(SearchCorpusLookup::Fallback)
       }
+      if st == FILL_INFLIGHT {
+        if can_retry_snap {
+          return Ok(SearchCorpusLookup::RetrySnapWaitCommit)
+        }
+        let _ = SEARCH_CORPUS_INFLIGHT_BYPASS.fetch_add(1)
+        return Ok(SearchCorpusLookup::Fallback)
+      }
       if st == FILL_GEN_MOVED {
-        if let Some((sfk, seg)) = snap_tok {
+        match snap_tok {
+          Some((sfk, seg)) =>
           match sp_db.check_external_stamp(sfk, seg) {
             sql_db::ExternalStampCheck::Unchanged => ()
             sql_db::ExternalStampCheck::InFlight => {
+              if can_retry_snap {
+                return Ok(SearchCorpusLookup::RetrySnapWaitCommit)
+              }
               let _ = SEARCH_CORPUS_INFLIGHT_BYPASS.fetch_add(1)
               return Ok(SearchCorpusLookup::Fallback)
             }
             sql_db::ExternalStampCheck::Changed => return Ok(snap_retry_or_fallback(can_retry_snap))
+          }
+          None =>
+          if sp_db.opened_file_key().is_some() {
+            return Ok(if can_retry_snap { SearchCorpusLookup::RetrySnapWaitCommit } else { SearchCorpusLookup::Fallback })
           }
         }
       }
@@ -1609,15 +1640,15 @@ fn classify_waiter_snap(
 /// Returns `FILL_PUBLISHED` when publishable, `FILL_GEN_MOVED` when the external stamp
 /// already moved or when a file-backed DB lacks a stamp token (refusing to publish an
 /// untokened entry that other connections cannot share, while waiters re-elect or retry
-/// their snapshot instead of stampeding to `Fallback`), and `FILL_UNCACHEABLE` while an
-/// in-process write barrier is in flight.
+/// their snapshot instead of stampeding to `Fallback`), and `FILL_INFLIGHT` while an
+/// in-process write barrier is in flight (distinct from `FILL_UNCACHEABLE` for errors/overflow).
 fn publish_ext_token_status(sp_db : sql_db::Db, tok : Option[(String, Int)]) -> Int {
   match tok {
     Some((fk, eg)) =>
     match sp_db.check_external_stamp(fk, eg) {
       sql_db::ExternalStampCheck::Unchanged => FILL_PUBLISHED
       sql_db::ExternalStampCheck::Changed => FILL_GEN_MOVED
-      sql_db::ExternalStampCheck::InFlight => FILL_UNCACHEABLE
+      sql_db::ExternalStampCheck::InFlight => FILL_INFLIGHT
     }
     None => if sp_db.opened_file_key().is_some() { FILL_GEN_MOVED } else { FILL_PUBLISHED }
   }
@@ -1975,6 +2006,7 @@ fn search_chat_list_cached(
     Ok(SearchCorpusLookup::Ready(c)) if c.overflow is Some(_) => return Ok(CachedSearchOutcome::Fallback)
     Ok(SearchCorpusLookup::Ready(c)) => c
     Ok(SearchCorpusLookup::RetrySnap) => return Ok(CachedSearchOutcome::RetrySnap)
+    Ok(SearchCorpusLookup::RetrySnapWaitCommit) => return Ok(CachedSearchOutcome::RetrySnapWaitCommit)
     Ok(SearchCorpusLookup::Fallback) => return Ok(CachedSearchOutcome::Fallback)
     Err(e) => return Err(e)
   }

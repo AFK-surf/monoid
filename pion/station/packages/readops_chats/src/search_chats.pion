@@ -716,6 +716,7 @@ pub fn search_chat_list(
 enum SearchStep {
   Done(base_codec::Json)
   RetrySnap
+  RetrySnapWaitCommit
 }
 
 /// `search_chat_list` at an explicit wall clock `now_ms` (for deterministic recheck-window tests).
@@ -764,9 +765,14 @@ pub fn search_chat_list_at(
   // A commit under way hides the generations. Every reader arriving then would scan the whole store by itself.
   let uses_corpus = SEARCH_CORPUS_OFF.load() == 0 && !(query == "" && page_args(args, limit, offset))
   let commits_until = host_shim::now_ms() + SEARCH_COMMIT_WAIT_MS
+  let mut wait_file_commits = false
   for snap_try in 0..<3 {
-    let can_retry_snap = snap_try < 2
+    let can_retry_snap = snap_try < 2 && db.autocommit()
     if uses_corpus { search_corpus_await_commits(db, commits_until) }
+    if uses_corpus && wait_file_commits {
+      wait_file_commits = false
+      search_corpus_await_file_commits(db, commits_until)
+    }
     // Capture cache generations before `savepoint_swallow_err` opens an implicit transaction (where `autocommit()` is false).
     let cache_snap = if SEARCH_CORPUS_OFF.load() == 0 {
       match (db.outflow_chats_cache_gen(), db.opened_view_cache_gens(), db.thread_project_cache_gens()) {
@@ -828,6 +834,7 @@ pub fn search_chat_list_at(
               ) {
                 Ok(CachedSearchOutcome::Answer(ans)) => return Ok(SearchStep::Done(ans))
                 Ok(CachedSearchOutcome::RetrySnap) => return Ok(SearchStep::RetrySnap)
+                Ok(CachedSearchOutcome::RetrySnapWaitCommit) => return Ok(SearchStep::RetrySnapWaitCommit)
                 Ok(CachedSearchOutcome::Fallback) => ()
                 Err(e) => return Err(e)
               }
@@ -1174,6 +1181,10 @@ pub fn search_chat_list_at(
     match step {
       Ok(SearchStep::Done(ans)) => return Ok(ans)
       Ok(SearchStep::RetrySnap) => continue
+      Ok(SearchStep::RetrySnapWaitCommit) => {
+        wait_file_commits = true
+        continue
+      }
       Err(e) => return Err(e)
     }
   }
