@@ -245,6 +245,31 @@ test "grok: a turn that waits on a moved command is followed by the next station
   rl_rm_tree(dir)
 }
 
+test "grok: a turn left by a crash ends with its prompt's answer, and not before what was moved in it" (w : World) {
+  station_sys::set_world(w)
+  let (spec, input) = (warm_spec(station_drivers::RuntimeKind::Grok), warm_input(""))
+  let follow = fn(snap : base_codec::Json, lines : Array[String]) -> (AcpProcess, String) {
+    let p = AcpProcess::new(gb_says([], lines), spec, input, AgyState::unwatched())
+    p.take(snap, "grok-s1", input.mcp_url, true)
+    let ended = acp_exchange(None, p, spec, "", input, input.stop)
+    (p, match ended { Ok(_) => "ok"; Err(e) => e })
+  }
+  let reply = fn(id : String, rest : String) -> String { "{\"jsonrpc\":\"2.0\",\"id\":\"" + id + "\"," + rest + "}" }
+  let answer = reply("prompt:1", "\"result\":{\"stopReason\":\"end_turn\"}")
+  let limit = reply("prompt:1", "\"error\":{\"code\":429,\"message\":\"rate limit exceeded\"}")
+  // (nobody knows the id of its prompt: what it says to a message put into the turn is not the answer)
+  let crashed = base_codec::json_null()
+  for said in ["\"result\":{\"status\":\"queued\"}", "\"error\":{\"code\":-32000,\"message\":\"busy\"}"] {
+    let (well, ill) = (follow(crashed, [reply("steer:1", said), answer]).1, follow(crashed, [reply("steer:1", said), limit]).1)
+    debug_assert(well == "ok" && ill.contains("rate limit exceeded"), said + ": " + well + ", " + ill)
+  }
+  // (and a command moved goes on after the answer, whichever station follows it from there)
+  let (left, open) = follow(crashed, [gb_moved("tc-1"), answer])
+  debug_assert(open != "ok" && left.owner == "prompt:1", "it waits for the command: " + open)
+  let (last, end) = follow(pjson(left.snapshot("r")), [gb_done("tc-1", false)])
+  debug_assert(end == "ok" && last.owner == "" && !last.kept.session.turn.busy, "over with it: " + end)
+}
+
 test "grok: a turn stopped with a command moved ends its process, one stopped with none keeps it" (w : World) {
   station_sys::set_world(w)
   // ("asked": told to go to the background, and not said yet to have gone)
