@@ -114,7 +114,10 @@ pub fn reset() -> Unit {
   first_wide.v = Option::None
   frame_bare.v = false
   window_shown.v = false
-  restart_retained_readers.clear()
+  if !retained_readers.is_empty() {
+    retained_readers.clear()
+    retained_bump()
+  }
   sfbase::held_pictures_waiting.v = []
   cui.restore_error.clear(loc="src/sfapp/app.pion@stillfail")
   cui.doing.clear(loc="src/sfapp/app.pion@stillfail")
@@ -755,6 +758,20 @@ fn stack_by_finger() -> Bool {
   !sf::pointer_rests()
 }
 
+fn retained_bump() -> Unit {
+  retained_rev.set(retained_rev.untracked() + 1)
+}
+
+fn restart_retained_of(src : sfbase::Source) -> Bool {
+  let _ = retained_rev.get()
+  let mut i = retained_readers.length()
+  while i > 0 {
+    i -= 1
+    if physical_equal(retained_readers[i].0, src) { return (retained_readers[i].1)() }
+  }
+  false
+}
+
 ///|
 /// Which of the app's states it is in, as the core's accounts and its failure say.
 fn app_is(src : sfbase::Source) -> AppIs {
@@ -769,7 +786,7 @@ fn app_is(src : sfbase::Source) -> AppIs {
     } else {
       .SignedIn
     }
-    _ if ({ let mut i = restart_retained_readers.length(); let mut r = false; while i > 0 { i -= 1; let e = restart_retained_readers[i]; if physical_equal(e.0, src) { r = (e.1)(); break } }; r }) => .SignedIn
+    _ if restart_retained_of(src) => .SignedIn
     _ => AppIs::Starting
   }
 }
@@ -1419,7 +1436,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     } else {
       app_state_tree(o, src)
     }
-  }, loc="src/sfapp/app.pion@stillfail")
+  }, loc="src/sfapp/app.pion@stillfail-share_over")
   // One-shot frame-0 pre-subscription for the host-cached last workspace: subscribes Home's critical topics in
   // parallel with `accounts`/`workspaces`/`prefs` so cold start collapses from 2 serial round-trips to 1 on repeat
   // launches. Only mounted when a cached workspace is present (zero node overhead when empty), and consumed
@@ -1783,13 +1800,13 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
               Some(w) => workspace_held_tree(h, src, w)
               None => desk_shells_tree(h, src, shell_was, wid)
             }
-          })
+          }, loc="src/sfapp/app.pion@stillfail-held")
         } else {
           desk_shells_tree(v, src, shell_was, wid)
         }
       }
     }
-  }, loc="src/sfapp/app.pion@stillfail")
+  }, loc="src/sfapp/app.pion@stillfail-app_is")
 }
 
 ///|
@@ -1813,8 +1830,8 @@ fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::R
     }
     match shell {
       .Stacked => narrow_shell(s, src)
-      .Taped => taped_shell(s, src)
-      .Paned => paned_shell(s, src)
+      .Taped => wide_shell(s, src, true)
+      .Paned => wide_shell(s, src, false)
       ShellIs::Landing => {
         launch_intro_spend()
         landing_tree(s, src)
@@ -1836,7 +1853,7 @@ fn desk_shells_tree(v : view::View, src : sfbase::Source, shell_was : signals::R
       // the room set before what follows it is worked out), the shell picked again by it)
       .Unsized => ()
     }
-  }, loc="src/sfapp/app.pion@stillfail")
+  }, loc="src/sfapp/app.pion@stillfail-shell_is")
 }
 
 ///|
@@ -1888,7 +1905,7 @@ fn lone_device_node(v : view::View, src : sfbase::Source, shown : signals::Signa
       b.over(.Is(true), loc="src/sfapp/app.pion@stillfail").height(.By(fn() { Some(window_band_now()) }), loc="src/sfapp/app.pion@stillfail").presses(.Is(true)).moves_window(.Is(true)) |> ignore
     }, loc="src/sfapp/app.pion@stillfail")
     |> ignore
-  }, loc="src/sfapp/app.pion@stillfail")
+  }, loc="src/sfapp/app.pion@stillfail-lone_dev")
 }
 
 ///|
@@ -1991,7 +2008,7 @@ fn lone_pages(v : view::View, src : sfbase::Source, wid : Int, shown : signals::
       Some(_) => ()
       None => ()
     }
-  }, loc="src/sfapp/app.pion@stillfail")
+  }, loc="src/sfapp/app.pion@stillfail-lone_page")
 }
 
 ///|
@@ -2122,7 +2139,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       v.grow(.Is(1.0), loc="src/sfapp/app.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/app.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/app.pion@stillfail").blur(.By(fn() { sfnoel::recap_backdrop_blur(v) }), loc="src/sfapp/app.pion@stillfail") |> ignore
       sfnoel::recap_register_backdrop_node(v)
       lone_tree(v, src)
-    }, loc="src/sfapp/app.pion@stillfail")
+    }, loc="src/sfapp/app.pion@stillfail-lone_win")
     match sfbase::window_here_page(wid) {
       Some(.Chat(_)) => full_layers_node(root, src)
       Some(.SideTab(_)) => viewer_layer_node(root, src)
