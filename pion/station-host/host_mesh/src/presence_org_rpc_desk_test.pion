@@ -200,10 +200,25 @@ test "desk_rpc_plan maps all 27 methods, encodes queries, rejects bad ids and no
     Refuse(st, err) => debug_assert(st == 400 && err == "invalid_rebind_event", "rebind rejects missing type")
     _ => debug_assert(false, "expected invalid_rebind_event")
   }
-  // 15. desk.sessions.delete
+  // 15. desk.sessions.delete (forwards only expected_binding_version query param)
   match desk_rpc_plan("desk.sessions.delete", Some(base_codec::json_obj([("session_id", base_codec::json_str("s1"))]))) {
     Call(m, p, b) => debug_assert(m == "DELETE" && p == "/v1/sessions/s1" && b is base_codec::Json::Null, "desk.sessions.delete")
     _ => debug_assert(false, "desk.sessions.delete")
+  }
+  match desk_rpc_plan("desk.sessions.delete", Some(base_codec::json_obj([
+    ("session_id", base_codec::json_str("s1")),
+    ("expected_binding_version", base_codec::json_str("2")),
+    ("ignored", base_codec::json_str("x")),
+  ]))) {
+    Call(m, p, b) => debug_assert(m == "DELETE" && p == "/v1/sessions/s1?expected_binding_version=2" && b is base_codec::Json::Null, "desk.sessions.delete with expected_binding_version: " + p)
+    _ => debug_assert(false, "desk.sessions.delete with expected_binding_version")
+  }
+  match desk_rpc_plan("desk.sessions.delete", Some(base_codec::json_obj([
+    ("session_id", base_codec::json_str("s1")),
+    ("ignored", base_codec::json_str("x")),
+  ]))) {
+    Call(m, p, b) => debug_assert(m == "DELETE" && p == "/v1/sessions/s1" && b is base_codec::Json::Null, "desk.sessions.delete ignores unknown query: " + p)
+    _ => debug_assert(false, "desk.sessions.delete ignores unknown query")
   }
   // 15b. desk.sessions.handoff
   match desk_rpc_plan("desk.sessions.handoff", Some(base_codec::json_obj([("session_id", base_codec::json_str("s1")), ("body", base_codec::json_obj([("reason", base_codec::json_str("vip billing"))]))]))) {

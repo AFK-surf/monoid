@@ -231,7 +231,10 @@ fn desk_rpc_plan(method : String, params_raw : Option[base_codec::Json]) -> Desk
     }
     "desk.sessions.delete" => match desk_safe_id(base_codec::json_get(params, "session_id")) {
       None => DeskRpcPlan::Refuse(400, "invalid_session_id")
-      Some(id) => DeskRpcPlan::Call("DELETE", "/v1/sessions/" + pt_url_encode_segment(id), base_codec::json_null())
+      Some(id) => {
+        let q = desk_build_query(params, ["expected_binding_version"])
+        DeskRpcPlan::Call("DELETE", "/v1/sessions/" + pt_url_encode_segment(id) + q, base_codec::json_null())
+      }
     }
     "desk.sessions.handoff" => match desk_safe_id(base_codec::json_get(params, "session_id")) {
       None => DeskRpcPlan::Refuse(400, "invalid_session_id")
