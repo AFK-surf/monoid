@@ -38,29 +38,66 @@ struct ChatGpusStation {
 /// collide (two texts of one length and one CRC-32), and one that does not costs as much as the parse it spares.
 let CHAT_GPUS_RAW_BUDGET : Int = 2 * 1024 * 1024
 
+/// Tables whose writes or rollbacks may make an absent station's `chatGpus` data appear or change.
+let CHAT_GPUS_ABSENT_TABLES : Array[String] = ["station", "station_part", "station_part_profiles", "station_profile", "chat_gpus_row"]
+
+/// Upper bound on cached absent-station entries.
+let CHAT_GPUS_ABSENT_MAX : Int = 1024
+
 /// The stations' pool machines serving chats, kept apart from any one chat (every `chatGpus` page shares them).
 /// `raw_bytes` is the length of the texts kept; `parsed` and `read` count the parts parsed and their texts read since
 /// it was made.
 pub struct ChatGpusKept {
   stations : Map[String, ChatGpusStation]
   fills : store::ChatGpusFills
+  mut db_handle : Option[sql::Sql]
+  absent : store::DbKeyedCache[Bool]
   mut raw_bytes : Int
   mut parsed : Int
   mut read : Int
 }
 
 pub fn ChatGpusKept::new() -> ChatGpusKept {
-  ChatGpusKept::{ stations: Map::new(), fills: store::ChatGpusFills::new(), raw_bytes: 0, parsed: 0, read: 0 }
+  ChatGpusKept::{
+    stations: Map::new(),
+    fills: store::ChatGpusFills::new(),
+    db_handle: None,
+    absent: store::DbKeyedCache::new(CHAT_GPUS_ABSENT_TABLES, max_entries=CHAT_GPUS_ABSENT_MAX),
+    raw_bytes: 0,
+    parsed: 0,
+    read: 0,
+  }
+}
+
+/// Bind `self` to physical handle `db` (clearing all state across equal-`db.id` handle switches) and settle the
+/// negative-cache table guard. Returns `true` when negative caching is trusted on `db`.
+fn ChatGpusKept::sync_db(self : ChatGpusKept, db : sql::Sql) -> Bool {
+  let same_handle = match self.db_handle {
+    Some(prev) => physical_equal(prev, db)
+    None => false
+  }
+  if !same_handle {
+    let had_db = self.db_handle.is_some()
+    self.stations.clear()
+    self.absent.clear()
+    if had_db { self.fills.clear() }
+    self.raw_bytes = 0
+    self.db_handle = Some(db)
+  }
+  self.absent.settle(db)
 }
 
 /// Lets go of every station's (the account gone, the core stopped).
 pub fn ChatGpusKept::clear(self : ChatGpusKept) -> Unit {
   self.stations.clear()
+  self.absent.clear()
   self.fills.clear()
+  self.db_handle = None
   self.raw_bytes = 0
 }
 
 fn ChatGpusKept::remove(self : ChatGpusKept, station : String) -> Unit {
+  if self.absent.get(station).is_some() { self.absent.remove(station) }
   match self.stations.get(station) {
     Some(e) => {
       self.raw_bytes -= e.raw.length()
@@ -83,10 +120,12 @@ fn ChatGpusKept::put(self : ChatGpusKept, station : String, stamp : String, raw 
 /// same.
 pub fn ChatGpusKept::stale(self : ChatGpusKept, station : String) -> Unit {
   if station.length() == 0 {
+    self.absent.clear()
     for k in self.stations.keys() {
       match self.stations.get(k) { Some(e) => e.stamp = ""; None => () }
     }
   } else {
+    if self.absent.get(station).is_some() { self.absent.remove(station) }
     match self.stations.get(station) { Some(e) => e.stamp = ""; None => () }
   }
 }
@@ -95,6 +134,10 @@ pub fn ChatGpusKept::stale(self : ChatGpusKept, station : String) -> Unit {
 pub fn ChatGpusKept::forget(self : ChatGpusKept, ws : String, stations : Array[String] = []) -> Unit {
   self.fills.clear()
   let prefix = if ws.length() > 0 { ws + "/" } else { "" }
+  if prefix.length() > 0 { self.absent.forget_prefix(prefix) }
+  for st in stations {
+    if self.absent.get(st).is_some() { self.absent.remove(st) }
+  }
   for k in self.stations.keys() {
     if stations.contains(k) || (prefix.length() > 0 && k.starts_with(prefix)) { self.remove(k) }
   }
@@ -213,9 +256,25 @@ fn ClientCore::warm_overview_profiles_fields(self : ClientCore, station : String
 /// read (no statement), else made of the row its stream holds parsed (`warm_overview_profiles_fields`), else read again cut to
 /// what is read of it (`store::station_chat_gpus_source`) and parsed only where that text moved; `None` where it
 /// cannot be read or holds none.
-fn ClientCore::chat_gpus_station(self : ClientCore, station : String, preloaded : Option[sql::SqlResult[Map[String, (Option[String], Bool)]]] = None) -> Option[Array[ChatGpusMachine]] {
+fn ClientCore::chat_gpus_station(
+  self : ClientCore,
+  station : String,
+  preloaded : Option[sql::SqlResult[Map[String, (Option[String], Bool)]]] = None,
+  pre_stamp : Option[String] = None,
+  batch_wg : Option[(sql::Sql, Int64, Bool)] = None,
+  in_batch : Bool = false,
+) -> Option[Array[ChatGpusMachine]] {
   let kept = self.chat_gpus_kept
-  let stamp = chat_gpus_stamp(self.db, station)
+  let (db_now, wg_now, absent_ok, stamp) = match batch_wg {
+    Some((b_db, b_wg, b_absent_ok)) if physical_equal(b_db, self.db) && self.db.write_generation() == b_wg =>
+    (b_db, b_wg, b_absent_ok, match pre_stamp { Some(s) => s; None => chat_gpus_stamp(b_db, station) })
+    _ => {
+      let cur_db = self.db
+      let ok = kept.sync_db(cur_db)
+      (cur_db, cur_db.write_generation(), ok, chat_gpus_stamp(cur_db, station))
+    }
+  }
+  if absent_ok && kept.absent.get(station).is_some() { return None }
   let held = kept.stations.get(station)
   match held {
     Some(e) if stamp.length() > 0 && e.stamp == stamp => return Some(e.machines)
@@ -237,12 +296,18 @@ fn ClientCore::chat_gpus_station(self : ClientCore, station : String, preloaded 
   let source = match preloaded {
     None => store::station_chat_gpus_source(self.db, station, fills=Some(kept.fills))
     Some(sql::SqlResult::Err(_)) => return None
-    Some(sql::SqlResult::Ok(parts)) => match parts.get(station) { Some(v) => sql::SqlResult::Ok(v); None => store::station_chat_gpus_source(self.db, station, fills=Some(kept.fills)) }
+    Some(sql::SqlResult::Ok(parts)) => match parts.get(station) {
+      Some(v) => sql::SqlResult::Ok(v)
+      None => if in_batch { sql::SqlResult::Ok((None, false)) } else { store::station_chat_gpus_source(self.db, station, fills=Some(kept.fills)) }
+    }
   }
   let (raw, from_part) = match source {
     sql::SqlResult::Ok((Some(text), from_part)) => (text, from_part)
     sql::SqlResult::Ok((None, _)) => {
       kept.remove(station)
+      if absent_ok && physical_equal(db_now, self.db) && self.db.write_generation() == wg_now && kept.absent.is_current(self.db) {
+        kept.absent.put(station, true)
+      }
       return None
     }
     // (a failed read is never taken as none: what was kept stands, asked again next time)
@@ -374,19 +439,30 @@ fn ClientCore::evaluate_chat_gpus_topic(self : ClientCore, id : Int64, topic : p
       }
     }
   }
+  let kept = self.chat_gpus_kept
+  let db_at = self.db
+  let absent_ok = kept.sync_db(db_at)
+  let wg_at = db_at.write_generation()
   let missing : Map[String, Bool] = Map::new()
+  let stamps : Map[String, String] = Map::new()
+  let to_eval : Array[(String, String)] = []
   for info in stations {
     let addr = info.0
     if !self.can_read_station(addr) { continue }
-    let stamp = chat_gpus_stamp(self.db, addr)
-    let hit = match self.chat_gpus_kept.stations.get(addr) { Some(e) => stamp.length() > 0 && e.stamp == stamp; None => false }
+    if absent_ok && kept.absent.get(addr).is_some() { continue }
+    to_eval.push(info)
+    let stamp = chat_gpus_stamp(db_at, addr)
+    stamps.set(addr, stamp)
+    let hit = match kept.stations.get(addr) { Some(e) => stamp.length() > 0 && e.stamp == stamp; None => false }
     if !hit && (stamp.length() == 0 || self.warm_overview_profiles_fields(addr).is_none()) { missing.set(addr, true) }
   }
-  let preloaded = if missing.length() >= 2 { Some(store::station_chat_gpus_batch(self.db, missing.keys(), fills=Some(self.chat_gpus_kept.fills))) } else { None }
-  for st_info in stations {
+  let preloaded = if missing.length() >= 2 { Some(store::station_chat_gpus_batch(db_at, missing.keys(), fills=Some(kept.fills))) } else { None }
+  let same_after_batch = physical_equal(db_at, self.db) && self.db.write_generation() == wg_at
+  for st_info in to_eval {
     let (s_addr, s_name) = st_info
-    if !self.can_read_station(s_addr) { continue }
-    let machines = match self.chat_gpus_station(s_addr, preloaded~) {
+    let pre_stamp = if same_after_batch { stamps.get(s_addr) } else { None }
+    let batch_wg = if same_after_batch { Some((db_at, wg_at, absent_ok)) } else { None }
+    let machines = match self.chat_gpus_station(s_addr, preloaded~, pre_stamp~, batch_wg~, in_batch=(same_after_batch && missing.contains(s_addr))) {
       Some(ms) => ms
       None => continue
     }
