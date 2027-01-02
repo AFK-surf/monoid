@@ -157,3 +157,21 @@ test "notices: exact Int64 parsing for thread, decision, mentioned_seq, and last
     panic("emitted notice kept invalid thread: url=" + emitted_bad[0].url)
   }
 }
+
+test "notices: the mark of a name in a row kept from before, ahead of its message, is not taken as told: the message is told as it comes" {
+  let heard = NoticesHeard::new()
+  let look = NoticesLook::{
+    me: nho_parse("{\"id\":\"u-alice\",\"email\":\"alice@example.com\"}"),
+    members: views::Members::none(),
+    slack_users: [],
+    now: 1000L,
+    lang: "en",
+    new_id: fn() -> String { "nh-1" },
+  }
+  let row = fn(n : String) -> Option[base_codec::Json] {
+    Some(nho_parse("{\"id\":\"s1\",\"title\":\"T\",\"thread\":1,\"mentionedSeq\":4,\"last\":{\"seq\":" + n + ",\"authorKind\":\"person\",\"author\":\"bo@example.com\",\"text\":\"Words of " + n + "\"}}"))
+  }
+  let told = heard.changed("ws1/st1", [NoticeRow::{ id: "s1", before: row("3"), after: row("4") }], false, look)
+  nho_eq_int(told.length(), 1, "told once")
+  nho_eq_str(told[0].kind + ":" + told[0].seq.unwrap_or(0L).to_string() + ":" + told[0].body.contains("Words of 4").to_string(), "message:4:true", "its message")
+}

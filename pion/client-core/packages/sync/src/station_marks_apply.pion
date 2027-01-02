@@ -651,12 +651,13 @@ fn StationEvents::patch_chats_for_thread_mention_in_burst(
 }
 
 /// A row whose mark of the viewer's own an event of its own moved (they are named in it, let go of what it asks, or ask for
-/// it again), told as any row that changed, with `unread` of its column.
+/// it again), told as any row that changed, with `unread` of its column. A mark is no row of the station's: the one a list
+/// told a slice at a time still has of this chat is written after it (`touch_shared_slice`), and takes the mark.
 fn StationEvents::tell_row_marked(self : StationEvents, id : String, was : base_codec::Json, now : base_codec::Json, unread : Option[Int64]) -> Unit {
   let held = fn(row : base_codec::Json) -> Option[base_codec::Json] {
     Some(match unread { Some(u) => j_set_field(row, "unread", base_codec::json_bool(u == 1L)); None => row })
   }
-  self.tell_row(id, held(was), held(now), None)
+  self.tell_row(id, held(was), held(now), None, touch_slice=false)
 }
 
 /// The rows of a thread this burst told already, told as the read that came after them leaves them: a read tells no row of

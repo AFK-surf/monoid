@@ -309,7 +309,7 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
       }
       None => next.mentioned_seq = 0L
     }
-    let mseq = nh_opt_seq(base_codec::json_get(row, "mentionedSeq"))
+    let mseq = nh_named_seq(row, next.seq)
     let rseq = nh_opt_seq(base_codec::json_get(row, "readSeq"))
     if first {
       if mseq > next.mentioned_seq {
@@ -335,7 +335,6 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
         }
         if !muted {
           fired_normal = true
-          // (a mark may come before its message does: that one is no part of what is told here)
           if next.seq > next.mentioned_seq {
             next.mentioned_seq = next.seq
           }
@@ -459,7 +458,8 @@ pub fn notice_seen_of(row : base_codec::Json) -> NoticeSeen {
     None => None
   }
   let (in_card, in_words) = (nh_let_go_seq(card), nh_let_go_seq(base_codec::json_get(row, "need")))
-  NoticeSeen::{ state: session_state::row_state(session_state::raw_sessions_of_row(row)), seq: nh_last_seq(row), decision: decision, pending: false, told: nh_need_seq(row), let_go: nh_need_seq(row, let_go=true), mentioned_seq: nh_opt_seq(base_codec::json_get(row, "mentionedSeq")), asked: if in_card > in_words { in_card } else { in_words } }
+  let seq = nh_last_seq(row)
+  NoticeSeen::{ state: session_state::row_state(session_state::raw_sessions_of_row(row)), seq: seq, decision: decision, pending: false, told: nh_need_seq(row), let_go: nh_need_seq(row, let_go=true), mentioned_seq: nh_named_seq(row, seq), asked: if in_card > in_words { in_card } else { in_words } }
 }
 
 /// Nothing of a chat seen.
@@ -507,6 +507,14 @@ fn nh_let_go_seq(ask : Option[base_codec::Json]) -> Int64 {
     Some(a) if nh_let_go(ask) => nh_opt_seq(base_codec::json_get(a, "seq"))
     _ => 0L
   }
+}
+
+/// The last message that names the viewer (`mentionedSeq`) where the row has come to it, else 0. A station tells the mark of
+/// a name before the message it is in, and a mark says neither who wrote that nor what: a name is told of as its message
+/// comes, with its words or as the card it asks with. `last`: the row's last message.
+fn nh_named_seq(row : base_codec::Json, last : Int64) -> Int64 {
+  let n = nh_opt_seq(base_codec::json_get(row, "mentionedSeq"))
+  if n > last { 0L } else { n }
 }
 
 /// `lastSeq`: the seq of the row's last message, a whole number, else 0.

@@ -259,7 +259,7 @@ fn StationEvents::tell_row(self : StationEvents, id : String, before : Option[ba
 fn StationEvents::tell_row_since(self : StationEvents, id : String, field : String, flag : Bool) -> Unit {
   let told = match self.rows_told_at.get(id) { Some(i) => self.rows_told[i]; None => return }
   match told.after {
-    Some(a) if j_opt_bool(a, field) != Some(flag) => self.tell_row(id, told.before, Some(j_set_field(a, field, base_codec::json_bool(flag))), None)
+    Some(a) if j_opt_bool(a, field) != Some(flag) => self.tell_row(id, told.before, Some(j_set_field(a, field, base_codec::json_bool(flag))), None, touch_slice=false)
     _ => ()
   }
 }
