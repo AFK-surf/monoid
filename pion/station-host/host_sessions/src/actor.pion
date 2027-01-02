@@ -1145,7 +1145,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           if now_console_only { retire_withdrawn_profiles_from_disk(w, db, owner) }
         }
         if url_changed || tick_changed || mode_changed {
-          remoting.events.overviews.resume_cache.invalidate()
           publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~, has_pending_status=fn() -> Bool { profiles.has_pending_status_writes() }, now_mono=Some(fn() -> Int64 { owner.mono_ms() }))
         }
         // (the console's sign-in on this pool station told the share actor as it moves: pool_logins.pion)
@@ -1251,7 +1250,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         sub_at(SUB_PROFILES_PUBLISH)
         let team_moved = owner.failover.team_moved_taken()
         let spent_moved = owner.failover.spent_moved_taken()
-        if profiles.take_round_wrote_status() || team_moved || spent_moved { remoting.events.overviews.asked(overview_now()) }
+        if profiles.take_round_wrote_status() || team_moved || spent_moved { remoting.events.overviews.accounts_changed_background(overview_now()) }
         if remoting.events.take_overview_due(overview_now()) { publish() }
         sub_at(SUB_PROFILES_KIMI)
         profiles.kimi_renew_round(w,now_tick)
@@ -1718,7 +1717,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               let moved = account_emails.came(db, data, ask.viewer, owner.wall_ms(w), iat=host_mesh::credential_issued(ask.viewer), home=fn() { home_workspace(w, data).unwrap_or("") })
               if moved.length() > 0 {
-                remoting.events.overviews.resume_cache.invalidate()
                 publish()
                 for email in moved { tell_chats_changed(remoting.events, email) }
               }
@@ -1728,12 +1726,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   identity_checked_viewers.set(vk, true)
                   // (one whose platform's email is known and not bound to them yet sees their chats in this very answer)
                   if platform_email_unbound(db, data, ask.viewer.email) {
-                    if bind_known_platform_email_for_viewer(w, db, data, owner, remoting.events, owner.wall_ms(w), publish, ask.viewer.workspace, ask.viewer.email) > 0 {
-                      remoting.events.overviews.resume_cache.invalidate()
-                    }
+                    let _ = bind_known_platform_email_for_viewer(w, db, data, owner, remoting.events, owner.wall_ms(w), publish, ask.viewer.workspace, ask.viewer.email)
                   }
                   let v = ask.viewer
-                  identity_looks.ask(v.workspace, Some(MemberLooked::{ sub: v.sub, email: v.email, revoked_at: member_revoked_at(w, data, v.workspace, v.sub, owner.wall_ms(w)) }))
+                  identity_looks.ask(v.workspace, Some(MemberLooked::{ sub: v.sub, email: v.email, revoked_at: member_revoked_at(w, data, v.workspace, v.sub, owner.wall_ms(w), plane=plane) }))
                 }
               }
               if ask.method == "GET" && (ask.path == "/events" || ask.path.starts_with("/events?")) {
@@ -1989,7 +1985,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(PlatformUsersFound(found)) => {
                 identity_looks.asking = false
                 for f in found {
-                  let _ = bind_platform_users(w, db, data, owner, remoting.events, owner.wall_ms(w), publish, f.users, extra_live_emails=f.still_members(w, data, owner.wall_ms(w)))
+                  let _ = bind_platform_users(w, db, data, owner, remoting.events, owner.wall_ms(w), publish, f.users, extra_live_emails=f.still_members(w, data, owner.wall_ms(w), plane=plane))
                 }
               }
               Some(Notified(_)) => {

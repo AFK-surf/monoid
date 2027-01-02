@@ -48,6 +48,14 @@ test "CMFT retention keeps old chats and remembers activity after the evidence i
     debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t',?1,'user',9)",[k]).is_ok(),"turn")
     let cursor = ExpireArchivedCursor::new()
     let far_future = 36502L * 86400000L
+    let cmft_due = fn(db : sql_db::Db, now : Int64, cursor : ExpireArchivedCursor) -> Array[String] {
+      let keys : Array[String] = []
+      let at = sql_db::int64_to_json(now)
+      for row in cmft_due_page(db, now, cursor) {
+        if db.first(station_store::CMFT_READY, [base_codec::json_str(row.0), at]) is Ok(Some(_)) { keys.push(row.0) }
+      }
+      keys
+    }
     debug_assert(cmft_due(db,far_future,cursor).length() == 0,action + ": an open turn cannot expire")
     if action != "unfinished" {
       let outcome = if action == "failed" { "failed" } else { "completed" }

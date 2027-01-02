@@ -204,3 +204,22 @@ test "overview batch: a row stream beside a whole stream takes the rows whose by
   let (tick, _) = match compare.change("tick_after", OverviewDoc::read(tick_before), OverviewDoc::read(tick_after)).patch(true, false) { Some(pair) => pair; None => panic("missing tick") }
   debug_assert(tick == "{\"set\":{\"counts\":3}}", tick)
 }
+
+test "overview batch: all_ws, team_limits, and active_spent reuse one read" (w : World) {
+  station_sys::set_world(w)
+  let dir = ds_tmp("batch-reuse")
+  let cloud_txt = "{\"workspace\":\"ws-home\",\"joined\":[{\"workspace\":\"ws-j\",\"rig\":null},{\"workspace\":\"ws-r\",\"rig\":\"r1\"},{\"workspace\":\"ws-j\",\"rig\":null}]}"
+  ds_write(dir + "/mesh/cloud.json", cloud_txt)
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(db.exec("INSERT INTO profile_spent(account,scope,spent_at,until_at,strikes,is_api) VALUES('a','gemini',10,5000,1,2),('b','five_hour',20,5000,1,0)").is_ok(), "seed spent")
+  let batch = Some(overview_batch(w, db, dir, base_codec::json_obj([]), None, Map::new()))
+  debug_assert(batch_all_ws(dir, batch) == station_workspaces_of(dir) && batch_all_ws(dir, batch) == ["ws-home", "ws-j"], "all_ws eq + rig/dedup")
+  debug_assert(batch_team_limits(db, batch).get("a") == Some([("gemini", 5000L)]) && team_limits_kept(db).get("a") == Some([("gemini", 5000L)]), "team_limits eq")
+  debug_assert(batch_active_spent(db, 1000L, batch).get("b") == Some([("five_hour", 20L, 5000L)]) && active_spent_kept(db, 1000L).get("b") == Some([("five_hour", 20L, 5000L)]), "active_spent eq")
+  ds_rm_rf(dir)
+  debug_assert(db.exec("DELETE FROM profile_spent").is_ok(), "clear spent")
+  debug_assert(batch_all_ws(dir, batch) == ["ws-home", "ws-j"], "reused all_ws")
+  debug_assert(batch_team_limits(db, batch).contains("a") && batch_active_spent(db, 1000L, batch).contains("b"), "reused sql")
+  db.close()
+}

@@ -57,6 +57,9 @@ struct OverviewBatch {
   models : Map[Int, (Array[base_codec::Json], Array[base_codec::Json], String)]
   // Those of the view made last by name, the accounts not among them where a sign-in under way is shown in them.
   written : Map[String, String]
+  mut all_ws : Option[Array[String]]
+  mut team_limits : Option[Map[String, Array[(String, Int64)]]]
+  mut active_spent : Option[Map[String, Array[(String, Int64, Int64)]]]
   // Usable `provider.runtime` plugin summaries cached per workspace within one publish.
   runtime_plugins : Map[String, Option[Array[base_codec::Json]]]
 }
@@ -108,7 +111,7 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   if !mar_available { off.push("mar") }
   // (the station's workspaces, its home one first, and whether the viewer may see each one withheld: a manager, or the
   // station's own door, every one; a member their own alone)
-  let all_ws = station_workspaces_of(data)
+  let all_ws = batch_all_ws(data, batch)
   let manages = match viewer { Some(v) => v.manages(); None => true }
   let viewer_ws = match viewer { Some(v) => Some(v.workspace); None => home }
   let cloud = match batch { Some(b) => b.cloud; None => cloud_of(data) }
@@ -121,9 +124,9 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   // All profiles in this view use the same configuration. Resolving the
   // language per profile would parse both config.json and cloud.json each time.
   let lang = lang_code_of(station_ops::lang_of(Some(field(cfg, "language"))))
-  let limits = team_limits_kept(db)
+  let limits = batch_team_limits(db, batch)
   let view_now = match now_ms { Some(t) => t; None => clock_now_ms(w) }
-  let spent_map = active_spent_kept(db, view_now)
+  let spent_map = batch_active_spent(db, view_now, batch)
   let read_auth_text = fn(path : String) -> Option[String] {
     match read(path) { Ok(j) => Some(base_codec::json_stringify(j)); Err(_) => None }
   }
