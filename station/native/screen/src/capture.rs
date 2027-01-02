@@ -10,7 +10,10 @@ use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{HMODULE, RECT};
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
+    D3D_FEATURE_LEVEL_11_1,
+};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
@@ -25,35 +28,64 @@ pub struct Gpu {
     /// The video processor's device and context: none where the driver has none (Microsoft's Basic Render Driver, a
     /// Windows 365 Cloud PC's or a VM's without a GPU), where pixel shaders scale instead (shade.rs).
     video: Option<(ID3D11VideoDevice, ID3D11VideoContext)>,
+    /// True when created on WARP (software rasterizer) because no hardware D3D11 adapter was available.
+    warp: bool,
 }
 
 impl Gpu {
     pub fn new() -> Result<Gpu> {
         let levels: [D3D_FEATURE_LEVEL; 3] = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1];
-        let (mut device, mut context) = (None, None);
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-                Some(&levels),
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )?;
+        let attempts = [
+            (D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, false),
+            (D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_BGRA_SUPPORT, false),
+            (D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_BGRA_SUPPORT, true),
+        ];
+        let mut last_err = None;
+        let mut created = None;
+        for (driver, flags, warp) in attempts {
+            let (mut device, mut context) = (None, None);
+            let res = unsafe {
+                D3D11CreateDevice(
+                    None,
+                    driver,
+                    HMODULE::default(),
+                    flags,
+                    Some(&levels),
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )
+            };
+            match res {
+                Ok(()) => {
+                    created = Some((device.unwrap(), context.unwrap(), warp));
+                    break;
+                }
+                Err(e) => last_err = Some(e),
+            }
         }
-        let device: ID3D11Device = device.unwrap();
-        let context: ID3D11DeviceContext = context.unwrap();
+        let (device, context, warp) = match created {
+            Some(c) => c,
+            None => return Err(last_err.unwrap()),
+        };
         // Media Foundation's encoder uses the device from its own threads.
         if let Ok(guarded) = device.cast::<ID3D11Multithread>() {
             unsafe {
                 let _ = guarded.SetMultithreadProtected(true);
             }
         }
-        let video = device.cast::<ID3D11VideoDevice>().and_then(|v| Ok((v, context.cast::<ID3D11VideoContext>()?))).ok();
-        Ok(Gpu { device, context, video })
+        let video = if warp {
+            None
+        } else {
+            device.cast::<ID3D11VideoDevice>().and_then(|v| Ok((v, context.cast::<ID3D11VideoContext>()?))).ok()
+        };
+        Ok(Gpu { device, context, video, warp })
+    }
+
+    /// Whether this device runs on WARP (Microsoft's software rasterizer, no hardware GPU/video encoder).
+    pub fn is_warp(&self) -> bool {
+        self.warp
     }
 
     /// Whether it is a GPU's, with a video processor (and so, it may be, an encoder): not Microsoft's software one.
@@ -65,12 +97,11 @@ impl Gpu {
     /// A device on WARP (Windows' software GPU, no display needed) without its video processor: as a machine with none.
     #[cfg(test)]
     pub fn warp() -> Gpu {
-        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
         let (mut device, mut context) = (None, None);
         unsafe {
             D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, Some(&[D3D_FEATURE_LEVEL_11_0]), D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context)).unwrap();
         }
-        Gpu { device: device.unwrap(), context: context.unwrap(), video: None }
+        Gpu { device: device.unwrap(), context: context.unwrap(), video: None, warp: true }
     }
 
     pub fn texture(&self, width: u32, height: u32, format: DXGI_FORMAT, bind: D3D11_BIND_FLAG) -> Result<ID3D11Texture2D> {
@@ -355,4 +386,93 @@ pub fn fitted(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32,
     let scale = (max_width as f64 / width as f64).min(max_height as f64 / height as f64).min(1.0);
     let even = |v: f64| ((v.round() as u32) & !1).max(2);
     (even(width as f64 * scale), even(height as f64 * scale))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Gpu, Scaler};
+    use windows::Win32::Graphics::Direct3D11::*;
+    use windows::Win32::Graphics::Dxgi::Common::*;
+
+    /// A BGRA picture of `width`×`height`, each pixel `colour(x, y)` ([r, g, b]), as the capture's copy is made.
+    fn picture(gpu: &Gpu, width: u32, height: u32, colour: impl Fn(u32, u32) -> [u8; 3]) -> ID3D11Texture2D {
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let [r, g, b] = colour(x, y);
+                pixels.extend_from_slice(&[b, g, r, 255]);
+            }
+        }
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let data = D3D11_SUBRESOURCE_DATA { pSysMem: pixels.as_ptr().cast(), SysMemPitch: width * 4, SysMemSlicePitch: 0 };
+        let mut texture = None;
+        unsafe { gpu.device.CreateTexture2D(&desc, Some(&data), Some(&mut texture)).unwrap() };
+        texture.unwrap()
+    }
+
+    fn y(c: [u8; 3]) -> f32 {
+        16.0 + (0.2126 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.0722 * c[2] as f32) * 219.0 / 255.0
+    }
+
+    fn uv(c: [u8; 3]) -> [f32; 2] {
+        let [r, g, b] = c.map(|v| v as f32);
+        [128.0 + (-0.1146 * r - 0.3854 * g + 0.5 * b) * 224.0 / 255.0, 128.0 + (0.5 * r - 0.4542 * g - 0.0458 * b) * 224.0 / 255.0]
+    }
+
+    /// Without a video processor: a picture of four coloured quarters, halved, as NV12 and as BGRA; a part of it (one
+    /// quarter) framed alone. Each output pixel inside a quarter (not at its edges, where the taps mix two) its colour.
+    #[test]
+    fn scaled_by_shaders_without_a_video_processor() {
+        let gpu = Gpu::warp();
+        let quarters = [[255u8, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
+        let (w, h) = (64u32, 32u32);
+        let source = picture(&gpu, w, h, |x, y| quarters[(x >= w / 2) as usize + 2 * (y >= h / 2) as usize]);
+        let (tw, th) = (32u32, 16u32);
+        let quarter = |x: u32, y: u32| quarters[(x >= tw / 2) as usize + 2 * (y >= th / 2) as usize];
+        let inside = |x: u32, y: u32| x % (tw / 2) > 1 && x % (tw / 2) < tw / 2 - 2 && y % (th / 2) > 1 && y % (th / 2) < th / 2 - 2;
+
+        let mut scaler = Scaler::new(&gpu, (w, h), (tw, th), DXGI_FORMAT_NV12).unwrap();
+        let out = scaler.run(&gpu, &source, (0, 0, w, h)).unwrap();
+        let (bytes, pitch) = gpu.read(&out, &mut None).unwrap();
+        for py in 0..th {
+            for px in 0..tw {
+                if !inside(px, py) {
+                    continue;
+                }
+                let c = quarter(px, py);
+                let got = bytes[py as usize * pitch + px as usize] as f32;
+                assert!((got - y(c)).abs() <= 1.5, "Y at {px},{py}: {got}, not {}", y(c));
+                if px % 2 == 0 && py % 2 == 0 && inside(px + 1, py + 1) {
+                    let at = (th as usize + py as usize / 2) * pitch + px as usize;
+                    let want = uv(c);
+                    for i in 0..2 {
+                        let got = bytes[at + i] as f32;
+                        assert!((got - want[i]).abs() <= 1.5, "UV at {px},{py}: {got}, not {}", want[i]);
+                    }
+                }
+            }
+        }
+
+        // One quarter (the blue one, bottom left) framed alone, as BGRA.
+        let mut scaler = Scaler::new(&gpu, (w, h), (tw, th), DXGI_FORMAT_B8G8R8A8_UNORM).unwrap();
+        let out = scaler.run(&gpu, &source, (0, h / 2, w / 2, h / 2)).unwrap();
+        let (bytes, pitch) = gpu.read(&out, &mut None).unwrap();
+        for py in 0..th {
+            for px in 0..tw {
+                let at = py as usize * pitch + px as usize * 4;
+                assert_eq!(&bytes[at..at + 4], &[255, 0, 0, 255], "at {px},{py}");
+            }
+        }
+    }
 }
