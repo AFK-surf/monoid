@@ -172,7 +172,6 @@ pub fn file_sidecar_build_once(
   while q_head < queue.length() && !files_capped {
     if host_runtime::cancelled(stop) {
       db.close()
-      host_shim::malloc_trim()
       return Ok(FileSidecarBuildStats::{ dirs_scanned, files_indexed, bytes_read, files_capped, content_capped, aborted: true, skipped_low_disk: false })
     }
     let item = queue[q_head]
@@ -188,18 +187,21 @@ pub fn file_sidecar_build_once(
     let mut dir_mtime = 0L
     let entries : Array[String] = []
     match darwin_ctx {
-      Some(dctx) => match file_sidecar_darwin_open_dir(w, dctx, item.dir, fn() { host_runtime::cancelled(stop) }) {
-        DarwinOpenDir::Opened(odh, oid, is_app) => {
-          match fs::dir_metadata(w, odh) { Ok(m) => { dir_mtime = file_sidecar_mtime_ns(m); let _ = darwin_dir_inode_record(dctx, item.dir, m.dev, m.ino) }; Err(_) => { let _ = fs::dir_close(w, odh); let _ = builders_search::file_sidecar_upsert_dir(db, item.dir, 0L, item.depth); continue } }
-          darwin_dh = Some((odh, oid, is_app))
+      Some(dctx) => {
+        let skip_mt = match file_sidecar_darwin_open_dir(w, dctx, item.dir, fn() { host_runtime::cancelled(stop) }) {
+          DarwinOpenDir::Opened(odh, oid, is_app) => match fs::dir_metadata(w, odh) {
+            Ok(m) => { dir_mtime = file_sidecar_mtime_ns(m); let _ = darwin_dir_inode_record(dctx, item.dir, m.dev, m.ino); darwin_dh = Some((odh, oid, is_app)); None }
+            Err(_) => { let _ = fs::dir_close(w, odh); Some(0L) }
+          }
+          DarwinOpenDir::Denied(mt) => Some(mt)
+          DarwinOpenDir::Transient => Some(0L)
+          DarwinOpenDir::Aborted => {
+            db.close()
+            return Ok(FileSidecarBuildStats::{ dirs_scanned, files_indexed, bytes_read, files_capped, content_capped, aborted: true, skipped_low_disk: false })
+          }
+          DarwinOpenDir::Gone => continue
         }
-        DarwinOpenDir::Denied(mt) => { let _ = builders_search::file_sidecar_upsert_dir(db, item.dir, mt, item.depth); continue }
-        DarwinOpenDir::Transient => { let _ = builders_search::file_sidecar_upsert_dir(db, item.dir, 0L, item.depth); continue }
-        DarwinOpenDir::Aborted => {
-          db.close(); host_shim::malloc_trim()
-          return Ok(FileSidecarBuildStats::{ dirs_scanned, files_indexed, bytes_read, files_capped, content_capped, aborted: true, skipped_low_disk: false })
-        }
-        DarwinOpenDir::Gone => continue
+        match skip_mt { Some(mt) => match builders_search::file_sidecar_upsert_dir(db, item.dir, mt, item.depth) { Ok(_) => continue; Err(e) => { db.close(); return Err(e) } }; None => () }
       }
       None => {
         let dir_meta = match fs::lstat(w, item.real) { Ok(m) if m.kind is fs::FileKind::Dir => m; _ => continue }
@@ -301,7 +303,6 @@ pub fn file_sidecar_build_once(
     Err(e) => { db.close(); return Err(e) }
   }
   db.close()
-  host_shim::malloc_trim()
   Ok(FileSidecarBuildStats::{ dirs_scanned, files_indexed, bytes_read, files_capped, content_capped, aborted: false, skipped_low_disk: false })
 }
 
@@ -667,9 +668,12 @@ pub fn run_file_sidecar_worker(
         }
         let next_root_ids : Map[String, (Int64, Int64)] = Map::new()
         let t0 = now_ms_fn()
-        match file_sidecar_build_once(w, next_path, cfg_roots, protect, stop, active_search, ws=Some(ws), root_ids_out=Some(next_root_ids), open_db~, is_remote~, darwin_ctx~) {
+        let build_res = file_sidecar_build_once(w, next_path, cfg_roots, protect, stop, active_search, ws=Some(ws), root_ids_out=Some(next_root_ids), open_db~, is_remote~, darwin_ctx~)
+        host_shim::malloc_trim()
+        match build_res {
           Ok(bs) if !bs.aborted && !bs.skipped_low_disk => {
             last_tick_ms = now_ms_fn()
+            if host_runtime::cancelled(stop) { file_sidecar_unlink_db_family(next_path); break }
             if darwin_mode && !sync_spot(true) { file_sidecar_unlink_db_family(next_path); if spot_fatal { break }; continue }
             let ptr = builders_search::file_sidecar_current_pointer(data)
             let ptr_val = builders_search::file_sidecar_gen_name(next_gen) + "\n"
