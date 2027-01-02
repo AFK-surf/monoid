@@ -37,12 +37,12 @@ fn mcp_org_control_allowed(isolated : Bool, has_plane : Bool, data : String) -> 
   !isolated && has_plane && org_control_enabled_on_disk(data)
 }
 
-fn mcp_org_desk_access(isolated : Bool, external : Bool, data : String) -> Option[String] {
+fn mcp_org_desk_access(isolated : Bool, external : Bool, data : String) -> Option[OrgDeskGrant] {
   if isolated || external { return None }
   org_desk_enabled_on_disk(data)
 }
 
-fn mcp_indirect_decl(isolated : Bool, target : String, feedback : Bool = true, external : Bool = false, org_control : Bool = false, org_desk_access : Option[String] = None) -> Result[station_tools::ToolDecl, String] {
+fn mcp_indirect_decl(isolated : Bool, target : String, feedback : Bool = true, external : Bool = false, org_control : Bool = false, org_desk_access : Option[OrgDeskGrant] = None) -> Result[station_tools::ToolDecl, String] {
   if mcp_tool_hidden_for_session(isolated, target, external=external) { return Err("unknown tool " + target) }
   if !feedback && (target == "feedback_send" || target == "feedback_reply") { return Err("unknown tool: " + target) }
   if !org_control && target == "org_control" { return Err("unknown tool: " + target) }
@@ -114,7 +114,7 @@ fn parse_skill_read_mcp_params(params : base_codec::Json) -> Result[base_codec::
   Ok(base_codec::json_obj(fields))
 }
 
-fn mcp_visible_decls(upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], plane : Option[host_mesh::PlaneInbox], devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], passwords : Option[host_passwords::PasswordsService] = None, feedback : Bool = false, managed : Bool = false, org_control : Bool = false, org_desk_access : Option[String] = None) -> Array[station_tools::ToolDecl] {
+fn mcp_visible_decls(upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], plane : Option[host_mesh::PlaneInbox], devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], passwords : Option[host_passwords::PasswordsService] = None, feedback : Bool = false, managed : Bool = false, org_control : Bool = false, org_desk_access : Option[OrgDeskGrant] = None) -> Array[station_tools::ToolDecl] {
   let decls : Array[station_tools::ToolDecl] = []
   for decl in station_tools::station_tools() {
     if decl.name == "org_control" {
