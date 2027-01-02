@@ -145,7 +145,7 @@ fn SchedCase::requester(self : SchedCase) -> String { for kv in self.named { if 
 fn SchedCase::asked(self : SchedCase, key : String) -> base_codec::Json {
   if self.kind == "session_handoff" {
     let of = fn(name : String) -> String { for kv in self.named { if kv.0 == name { return kv.1 } }; "" }
-    return handoff_request(key,self.station,"rate_limit",self.runtime,of("model"),"",of("connectId"),if of("source") == "chat" { "chat" } else { "slack" },of("channel"),"",speed=of("speed"))
+    return handoff_request(key,self.station,"rate_limit",self.runtime,of("model"),"",of("connectId"),if of("source") == "chat" { "chat" } else { "slack" },of("channel"),"",speed=of("speed"),requester=self.requester())
   }
   let request : Array[(String,base_codec::Json)] = [("kind",base_codec::json_str(self.kind)),("key",base_codec::json_str(key))]
   if self.kind == "chat_placement" { request.push(("event",base_codec::json_str("place"))) }
@@ -163,7 +163,7 @@ fn SchedCompare::goes(self : SchedCompare, sides : (SchedSide,SchedSide), c : Sc
   let rules : Array[String] = []
   // (only what a person asks for is held to their share, by this side's policy: the world itself is not read again)
   let mut world = over.read
-  if c.requester() != "" {
+  if c.requester() != "" && c.kind != "session_handoff" {
     let held = sched_fair_world(over.world,side.policy,over.input,self.ws,base_codec::json_obj([("requester",base_codec::json_str(c.requester()))]))
     world = over.read.with_fair_usage(station_rules_bridge::base_to_form(prop(held,"fairShareUsage")))
   }

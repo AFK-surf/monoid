@@ -374,6 +374,26 @@ test "model change: active app applies the selected account without pinning or c
         debug_assert(text_column(row,"profile") == "acct-2" && int_column(row,"profile_pinned") == 0L && text_column(row,"model") == m,"selected account")
       }
     }
+    // Requester-scoped custom session_handoff scheduler must read created_by in settings_submit
+    // so matching sessions do not short-circuit on local usability.
+    let req_policy = "{\"version\":1,\"mode\":\"enforce\",\"rules\":[{\"id\":\"r-lin\",\"match\":{\"kind\":[\"session_handoff\"],\"requester\":[\"lin@example.com\"]},\"scheduler\":\"acme.handoff\"}]}"
+    debug_assert(sched_policy_merge(db,"ws1",SchedPolicy::{..sched_kept(req_policy),epoch:2L}) is Ok(_),"requester custom policy")
+    let key_lin = "chat:c-req-lin"
+    let _ = csh_chat_seed_native(db,dir,key_lin,"ws1",1)
+    let _ = db.run("UPDATE sessions SET profile='a',model='old',created_by='lin@example.com' WHERE key=?1",[base_codec::json_str(key_lin)])
+    let ch_lin : Channel[host_http::Reply] = Channel::new(1)
+    let args_lin = base_codec::json_obj([("model",base_codec::json_str("opus"))])
+    if let Some(r) = settings_submit(w,s,eng,db,owner,key_lin,args_lin,"local",LocalSettings(host_http::Pending::waiting(ch_lin))) { panic("expected handoff for matching created_by, got: " + r.body) }
+    match pool.queue.try_recv() {
+      Ok(Some(Job::HandoffWork(StartChat(j)))) => debug_assert(j.key == key_lin,"handoff job submitted for matching requester")
+      _ => panic("expected StartChat handoff job for matching requester")
+    }
+    let key_mo = "chat:c-req-mo"
+    let _ = csh_chat_seed_native(db,dir,key_mo,"ws1",1)
+    let _ = db.run("UPDATE sessions SET profile='a',model='old',created_by='mo@example.com' WHERE key=?1",[base_codec::json_str(key_mo)])
+    let ch_mo : Channel[host_http::Reply] = Channel::new(1)
+    let res_mo = settings_submit(w,s,eng,db,owner,key_mo,args_lin,"local",LocalSettings(host_http::Pending::waiting(ch_mo)))
+    debug_assert(res_mo is Some(r) && r.status == 200,"non-matching created_by takes local fast path")
   })
   debug_assert(sp.done().length() == 0,"plugin")
   eng.close()

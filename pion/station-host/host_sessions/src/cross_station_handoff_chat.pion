@@ -1005,7 +1005,7 @@ fn execute_native_chat_handoff_with(
   let mut last_to = ""
   let mut last_to_name = ""
   let place_speed = handoff_place_speed(eff_reason, field(sess_j, "speed"), handoff_speed(job.runtime, sess_j), strip_stale_mar_fast)
-  let place_req = handoff_request(job.key,job.here,job.reason,job.runtime,job.model,job.local.account,field(sess_j,"connect"),field(thread_j,"surface"),field(thread_j,"channel"),field(thread_j,"thread_ts"),speed=place_speed)
+  let place_req = handoff_request(job.key,job.here,job.reason,job.runtime,job.model,job.local.account,field(sess_j,"connect"),field(thread_j,"surface"),field(thread_j,"channel"),field(thread_j,"thread_ts"),speed=place_speed,requester=field(sess_j,"created_by"))
   let excluded : Array[String] = []
   if cooldown_origin != "" && job.explicit_to == "" { excluded.push(cooldown_origin) }
   let mut policy_left = probed

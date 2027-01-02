@@ -40,7 +40,7 @@ fn crr_job(
     raw_allow: raw_allow.to_imm(), route_key: rkey, routed_ts: ev.thread_ts,
     request: "{\"method\":\"connect.event\"}",
     local_item: PendingInboundItem::Direct(ev, None, QuotedSnap::none()),
-    ev, on_done: None, groups: None, plugins: None,
+    ev, on_done: None, groups: None, plugins: None, shadow: None,
     policy: SchedPolicy::none(), runtime, model: "", here_refused: "",
     unconfirmed, hand_to, attempt, next, dropping: false, been: [],
   }
@@ -360,4 +360,125 @@ test "PeerConnectRouteJob filters by runtime, fails over on CONNECT_REFUSED, blo
     debug_assert(sp.done().length() == 0,"router freed")
     done_flag.store(1)
   })
+}
+
+test "connect shadow mode keeps legacy routing and records shadowStats and replay samples with requester" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("crr-connect-shadow")
+  let plane = host_mesh::PlaneInbox::new()
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  let shadow = SchedShadow::new()
+  let shadow_policy_json = "{\"version\":1,\"mode\":\"shadow\",\"pools\":[{\"name\":\"p-west\",\"members\":[\"edge-west-1\"]}],\"rules\":[{\"id\":\"r-connect\",\"match\":{\"kind\":[\"chat_placement\"],\"source\":[\"connect\"],\"requester\":[\"lin@example.com\"]},\"stationOnly\":true,\"tiers\":[{\"name\":\"t0\",\"pool\":\"p-west\"}]}]}"
+  let policy = sched_kept(shadow_policy_json)
+  let ev = host_connects::ConnectInboundEvent::{
+    ..crr_event("700.1", "claude", mention=true),
+    author: " lin@example.com ",
+  }
+  let base = crr_job(plane, box, dir, ev, "", ["edge-east-1", "edge-west-1"], "claude")
+  let job = PeerConnectRouteJob::{ ..base, here: "edge-east-1", policy, shadow: Some(shadow) }
+  let req = connect_placement_request("gpt", "gpt/oc_1/700.1", "oc_1", "claude", "", requester=ev.author.trim())
+  debug_assert(field(req, "requester") == "lin@example.com", "connect_placement_request carries trimmed requester")
+  let described : Map[Int, base_codec::Json] = Map::new()
+  described.set(0, sched_j("{\"runtimes\":[\"claude\"],\"load\":{\"cpus\":8,\"cpu\":0.1,\"running\":{\"turns\":0,\"sessions\":0}},\"scheduling\":{\"accountSummary\":[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":1,\"activeSessions\":0,\"maxConcurrent\":4}]}}"))
+  described.set(1, sched_j("{\"runtimes\":[\"claude\"],\"load\":{\"cpus\":8,\"cpu\":0.8,\"running\":{\"turns\":5,\"sessions\":5}},\"scheduling\":{\"accountSummary\":[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":1,\"activeSessions\":0,\"maxConcurrent\":4}]}}"))
+  // Directly invoke observe_shadow as described() does when legacy picked edge-east-1 while shadow policy prefers edge-west-1.
+  let cache = host_plugins::CompiledSchedCache::new()
+  job.observe_shadow(w, policy.policy(), ["edge-east-1", "edge-west-1"], described, "edge-east-1", cache)
+  let stats = shadow.stats("ws1", policy.mark())
+  debug_assert(base_codec::json_stringify(prop(stats, "evaluated")) == "1", "shadow evaluated count: " + base_codec::json_stringify(stats))
+  debug_assert(base_codec::json_stringify(prop(stats, "diverged")) == "1", "shadow diverged count: " + base_codec::json_stringify(stats))
+  let divs = values(prop(stats, "lastDivergences"))
+  debug_assert(divs.length() == 1, "one divergence")
+  debug_assert(field(divs[0], "kind") == "connect", "divergence kind=connect")
+  debug_assert(field(divs[0], "actualStation") == "edge-east-1", "actualStation=edge-east-1")
+  debug_assert(field(divs[0], "shadowStation") == "edge-west-1", "shadowStation=edge-west-1")
+  let lines = shadow.replay_lines("ws1", policy.mark(), policy.policy())
+  debug_assert(lines.contains("\"source\":\"connect\""), "replay sample has source=connect: " + lines)
+  debug_assert(lines.contains("\"requester\":\"h-"), "replay sample pseudonymizes requester: " + lines)
+  debug_assert(!lines.contains("lin@example.com"), "replay sample never leaks raw requester: " + lines)
+  // Verify described() in shadow mode still routes via legacy (edge-east-1 = here) rather than shadow target (edge-west-1).
+  let rkey = thread_route_key("gpt", "oc_1", "700.1")
+  let _ = thread_route_finish(rkey)
+  let to = RouteAmong::{ raw_pool: ["edge-east-1", "edge-west-1"].to_imm(), pool: ["edge-east-1", "edge-west-1"].to_imm(), among: ["edge-east-1", "edge-west-1"].to_imm() }
+  let peer_reply = host_mesh::PeerReply::{ token: 1L, result: Ok(host_mesh::PeerAnswer::of(described.get(1).unwrap_or(base_codec::json_null()), None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
+  job.described(w, to, [Some(peer_reply)].to_imm(), cache)
+  match box.try_recv() {
+    Ok(Some(Request::ConnectRouteSettled(k, _, _, _, st, _))) => {
+      debug_assert(k == rkey && st == "", "shadow mode must not alter legacy local routing")
+      debug_assert(take_settled_local_item(rkey).is_some(), "legacy route still delivers locally to edge-east-1")
+    }
+    _ => panic("expected ConnectRouteSettled for legacy local route in shadow mode")
+  }
+  let stats2 = shadow.stats("ws1", policy.mark())
+  debug_assert(base_codec::json_stringify(prop(stats2, "evaluated")) == "2", "described() recorded shadow observation too")
+}
+
+test "sched_place_request forwards trimmed prefer.affinityKey up to 128 bytes and omits empty" {
+  let v = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "acct-lin", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws1", home: true, device: "dev-1", lock_base: None, lock_proof: None }
+  let ok1 = sched_place_request(sched_j("{\"request\":{\"kind\":\"chat\",\"prefer\":{\"affinityKey\":\"  thread-42  \"}}}"), v)
+  match ok1 {
+    Ok(req) => debug_assert(field(prop(req, "prefer"), "affinityKey") == "thread-42", "trimmed prefer.affinityKey forwarded")
+    Err(e) => panic("expected ok: " + e)
+  }
+  let ok_empty = sched_place_request(sched_j("{\"request\":{\"kind\":\"chat\",\"prefer\":{\"affinityKey\":\"   \"}}}"), v)
+  match ok_empty {
+    Ok(req) => debug_assert(prop(req, "prefer") is Null, "empty affinityKey omitted")
+    Err(e) => panic("expected ok for empty: " + e)
+  }
+  let sb = StringBuilder::new()
+  for _ in 0..<129 { sb.write_string("a") }
+  let too_long = sched_place_request(sched_j("{\"request\":{\"kind\":\"chat\",\"prefer\":{\"affinityKey\":\"" + sb.to_string() + "\"}}}"), v)
+  debug_assert(too_long is Err(_), "affinityKey > 128 bytes must be rejected")
+}
+
+test "handoff_request carries trimmed requester when non-empty and omits when empty" {
+  let with_req = handoff_request("s-1", "edge-east-1", "rate_limit", "claude", "claude-opus-5-5", "acct-1", "c1", "slack", "C1", "1.1", requester=" lin@example.com ")
+  debug_assert(field(with_req, "requester") == "lin@example.com", "handoff_request carries requester: " + base_codec::json_stringify(with_req))
+  let without_req = handoff_request("s-1", "edge-east-1", "rate_limit", "claude", "claude-opus-5-5", "acct-1", "c1", "slack", "C1", "1.1", requester="   ")
+  debug_assert(prop(without_req, "requester") is Null, "empty requester omitted: " + base_codec::json_stringify(without_req))
+}
+
+test "connect requester uses person_of_inbound so external platform IDs match fairShare in enforce and shadow" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("crr-connect-fairshare")
+  let plane = host_mesh::PlaneInbox::new()
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  let ev = host_connects::ConnectInboundEvent::{
+    ..crr_event("800.1", "claude", mention=true),
+    kind: "slack",
+    connect_id: "c1",
+    author: "U1",
+  }
+  let canon_req = person_of_inbound(ev).trim()
+  debug_assert(canon_req == "slack:c1:U1", "person_of_inbound normalizes slack author: " + canon_req)
+  let fhash = fair_share_key("ws1", "slack:c1:U1")
+  let desc_json = "{\"runtimes\":[\"claude\"],\"load\":{\"cpus\":8,\"cpu\":0.1,\"running\":{\"turns\":2,\"sessions\":2}},\"scheduling\":{\"accountSummary\":[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":1,\"activeSessions\":2,\"maxConcurrent\":8}],\"activeInWorkspace\":2,\"activeByRequesterHash\":{\"" + fhash + "\":2}}}"
+  let desc = sched_j(desc_json)
+  let policy_enforce = "{\"version\":1,\"mode\":\"enforce\",\"fairShare\":{\"perRequesterMaxShare\":0.5,\"action\":\"limit\"},\"rules\":[{\"id\":\"r-connect\",\"match\":{\"kind\":[\"chat_placement\"],\"source\":[\"connect\"]},\"stationOnly\":true,\"tiers\":[{\"name\":\"t0\"}]}]}"
+  let policy_shadow = policy_enforce.replace("\"mode\":\"enforce\"", "\"mode\":\"shadow\"")
+  // 1) Enforce: connect_placed with ws="ws1" and canonical requester hits fair_share limit.
+  let req = connect_placement_request("c1", "c1/oc_1/800.1", "oc_1", "claude", "", requester=canon_req)
+  let row = connect_row("edge-east-1", desc, "edge-east-1", 0)
+  match connect_placed(sched_kept(policy_enforce).policy(), [row], req, 1800000000000L, ws="ws1") {
+    Err(why) => debug_assert(why == "fair_share", "enforce fairShare limit refused with fair_share, got: " + why)
+    Ok(st) => panic("expected fair_share refusal in enforce mode, got station: " + st)
+  }
+  // 2) Shadow: observe_shadow normalizes author with person_of_inbound, triggers fair_share divergence, and pseudonymizes requester in replay.
+  let shadow = SchedShadow::new()
+  let kept_shadow = sched_kept(policy_shadow)
+  let base = crr_job(plane, box, dir, ev, "", ["edge-east-1"], "claude")
+  let job = PeerConnectRouteJob::{ ..base, here: "edge-east-1", connect_id: "c1", kind: "slack", policy: kept_shadow, shadow: Some(shadow) }
+  let described : Map[Int, base_codec::Json] = Map::new()
+  described.set(0, desc)
+  let cache = host_plugins::CompiledSchedCache::new()
+  job.observe_shadow(w, kept_shadow.policy(), ["edge-east-1"], described, "edge-east-1", cache)
+  let stats = shadow.stats("ws1", kept_shadow.mark())
+  debug_assert(base_codec::json_stringify(prop(stats, "evaluated")) == "1", "shadow evaluated: " + base_codec::json_stringify(stats))
+  debug_assert(base_codec::json_stringify(prop(stats, "diverged")) == "1", "shadow diverged on fair_share: " + base_codec::json_stringify(stats))
+  let divs = values(prop(stats, "lastDivergences"))
+  debug_assert(divs.length() == 1 && field(divs[0], "shadowStation") == "" && field(divs[0], "reason") == "reject:fair_share", "divergence reason=reject:fair_share: " + base_codec::json_stringify(stats))
+  let lines = shadow.replay_lines("ws1", kept_shadow.mark(), kept_shadow.policy())
+  debug_assert(lines.contains("\"requester\":\"h-") && !lines.contains("slack:c1:U1") && !lines.contains("\"U1\""), "replay pseudonymizes canonical requester: " + lines)
 }
