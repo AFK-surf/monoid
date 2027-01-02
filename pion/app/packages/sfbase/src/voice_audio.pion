@@ -219,18 +219,19 @@ pub fn voice_audio_receive(session_id : String, kind : String, bytes : Option[By
   }
   match bytes {
     Some(pcm) if pcm.length() >= 2 => {
-      voice_audio_state.level_samples_since_emit += pcm.length() / 2
-      if voice_audio_state.level_samples_since_emit >= 480 {
-        voice_audio_state.level_samples_since_emit = 0
-        voice_out_level.set(voice_pcm_level(pcm))
-      }
       if !ui::stream_audio_here() {
+        voice_on_playback_unavailable(active, "playback_unavailable", "")
         return
       }
       let st = match voice_audio_state.stream {
         Some(s) => s
         Option::None => {
-          let s = ui::Stream::new(shown=fn(_) { }, broken=fn() { })
+          let bound_sid = active
+          let s = ui::Stream::new(shown=fn(_) { }, broken=fn() {
+            if voice_audio_state.session_id == bound_sid {
+              voice_on_playback_unavailable(bound_sid, "playback_unavailable", "")
+            }
+          })
           voice_audio_state.stream = Some(s)
           s
         }
@@ -238,6 +239,11 @@ pub fn voice_audio_receive(session_id : String, kind : String, bytes : Option[By
       let frames = voice_audio_framer_push(voice_audio_state.framer, pcm)
       for pkt in frames {
         st.audio(pkt)
+      }
+      voice_audio_state.level_samples_since_emit += pcm.length() / 2
+      if voice_audio_state.level_samples_since_emit >= 480 {
+        voice_audio_state.level_samples_since_emit = 0
+        voice_out_level.set(voice_pcm_level(pcm))
       }
     }
     _ => ()

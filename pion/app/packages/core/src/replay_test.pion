@@ -820,3 +820,43 @@ test "Replay answers keep-unsubscribe on stations_asked and copies so an immedia
   r2.deliver() |> ignore
   if !(cp2.value is Some(_)) { panic("resubscribed copy must receive value after keep-unsubscribe") }
 }
+
+///|
+test "trace redacts voiceSession transcripts and STT device/outbound audio RPCs" {
+  // 1. voiceSession topic transcripts redacted recursively in core trace
+  let lines : Array[String] = []
+  let sent : Array[String] = []
+  trace_to(fn(l) { lines.push(l) })
+  let _ = serve(fn(t) { sent.push(t) }, bus=true)
+  let sub = client.subscribe("voiceSession", params=collections::ordered_map_from_array([("workspace", codec::Json::String("ws")), ("id", codec::Json::String("v1"))]))
+  receive("{\"id\":\{sub.id},\"value\":{\"sessionId\":\"v1\",\"provider\":\"gemini\",\"chatKey\":\"ws/st:s\",\"phase\":\"listening\",\"muted\":false,\"userTranscript\":\"r20-user-marker\",\"assistantTranscript\":\"r20-reply-marker\",\"stopAgentSeq\":0,\"bargeInSeq\":0,\"errorCode\":\"\",\"errorMessage\":\"\"}}", None)
+  let delivered = sub.version == 1
+  client.unsubscribe(sub)
+  trace_stop()
+  serve_end()
+  let data = lines.join("\n")
+  if !delivered || sent.is_empty() { panic("expected voiceSession event delivered") }
+  if data.contains("r20-user-marker") || data.contains("r20-reply-marker") {
+    panic("voiceSession transcripts leaked into core trace: " + data)
+  }
+
+  // 2. STT audio RPCs redacted in core trace
+  let lines2 : Array[String] = []
+  let _ = serve(fn(_) { })
+  trace_to(fn(l) { lines2.push(l) })
+  for name in ["plugin.stt.device.audio", "plugin.stt.audio"] {
+    let p = match codec::parse_json("{\"sessionId\":\"d1\",\"seq\":1,\"audioBase64\":\"r20-synthetic-pcm\"}") {
+      Ok(j) => j
+      Err(_) => panic("bad json")
+    }
+    let id = client.call(name, params=p)
+    receive("{\"id\":\{id},\"ok\":{}}", None)
+  }
+  trace_stop()
+  serve_end()
+  for l in lines2 {
+    if l.contains("r20-synthetic-pcm") {
+      panic("STT audioBase64 leaked into core trace: " + l)
+    }
+  }
+}

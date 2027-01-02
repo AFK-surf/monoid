@@ -35,6 +35,8 @@ struct CodexVoiceState {
   mut call_id : String
   mut conn_id : Int64
   mut webrtc_open : Bool
+  mut rtc_audio_active : Bool
+  pending_event_pcms : Array[Bytes]
   mut muted : Bool
   mut closed : Bool
   mut user_text : String
@@ -185,9 +187,16 @@ fn CodexVoiceState::handle_ws_frame(self : CodexVoiceState, cid : Int64, frame :
   match kind {
     "session.started" | "session.updated" => (self.ev.on_phase)("listening")
     "output_audio.delta" => {
+      if self.rtc_audio_active {
+        return
+      }
       let b64 = voice_json_str_or(j, "audio", "")
       match voice_decode_pcm(b64) {
         Some(pcm) => {
+          if self.pending_event_pcms.length() >= 32 {
+            self.pending_event_pcms.remove(0) |> ignore
+          }
+          self.pending_event_pcms.push(pcm)
           (self.ev.on_audio_out)(pcm)
           (self.ev.on_phase)("speaking")
         }
@@ -310,6 +319,8 @@ fn voice_codex_start(
     call_id: "",
     conn_id: -1L,
     webrtc_open: true,
+    rtc_audio_active: false,
+    pending_event_pcms: [],
     muted: false,
     closed: false,
     user_text: "",
@@ -321,6 +332,18 @@ fn voice_codex_start(
   }
   (st.webrtc.on_audio_out)(session_id, fn(pcm) {
     if !st.closed && pcm.length() > 0 {
+      st.rtc_audio_active = true
+      let mut dup_idx = -1
+      for i in 0..<st.pending_event_pcms.length() {
+        if st.pending_event_pcms[i] == pcm {
+          dup_idx = i
+          break
+        }
+      }
+      if dup_idx >= 0 {
+        st.pending_event_pcms.remove(dup_idx) |> ignore
+        return
+      }
       (st.ev.on_audio_out)(pcm)
       (st.ev.on_phase)("speaking")
     }

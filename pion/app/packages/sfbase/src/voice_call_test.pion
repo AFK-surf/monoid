@@ -51,7 +51,7 @@ test "voice_pick_codex_account prioritizes Skydive selection then online profile
     auth_profile_label: "lin@example.com (Pro)",
   }
   vc_app_must(voice_pick_codex_account(sk_prof_ok, [choice]) == VoiceCodexSource::Profile("ws-1/st-1", "prof-1", "lin@example.com (Pro)"), "prefers selected valid profile")
-  // 1b. Explicitly chosen Profile that was REMOVED/DISABLED from candidates -> falls back to valid candidate (P1-11)
+  // 1b. Explicitly chosen Profile that was REMOVED/DISABLED from candidates -> returns NoAccount (never silently switches)
   let sk_prof_gone = settings::SkydiveUiState::{
     ..base,
     auth_source: "profile",
@@ -59,11 +59,11 @@ test "voice_pick_codex_account prioritizes Skydive selection then online profile
     auth_profile_id: "prof-2",
     auth_profile_label: "kai@example.com",
   }
-  vc_app_must(voice_pick_codex_account(sk_prof_gone, [choice]) == VoiceCodexSource::Profile("ws-1/st-1", "prof-1", "lin@example.com"), "removed selected profile falls back to valid candidate")
+  vc_app_must(voice_pick_codex_account(sk_prof_gone, [choice]) == VoiceCodexSource::NoAccount, "removed selected profile returns NoAccount instead of silently switching")
   vc_app_must(voice_pick_codex_account(sk_prof_gone, []) == VoiceCodexSource::NoAccount, "removed selected profile with empty candidates returns NoAccount")
-  // 2. Desktop-only standalone is NOT reported as ready (no fake-ready) -> falls back to workspace profile
+  // 2. Desktop-only standalone is NOT reported as ready (no fake-ready) -> returns NoAccount
   let sk_sa = settings::SkydiveUiState::{ ..base, auth_source: "standalone", standalone_status: "signed_in", standalone_email: "me@example.com" }
-  vc_app_must(voice_pick_codex_account(sk_sa, [choice]) == VoiceCodexSource::Profile("ws-1/st-1", "prof-1", "lin@example.com"), "standalone falls back to workspace profile")
+  vc_app_must(voice_pick_codex_account(sk_sa, [choice]) == VoiceCodexSource::NoAccount, "standalone returns NoAccount instead of silently switching")
   vc_app_must(voice_pick_codex_account(sk_sa, []) == VoiceCodexSource::NoAccount, "standalone without workspace profile returns NoAccount")
   // 3. No explicit selection -> auto-picks first online workspace Codex Profile
   vc_app_must(voice_pick_codex_account(base, [choice]) == VoiceCodexSource::Profile("ws-1/st-1", "prof-1", "lin@example.com"), "auto-picks workspace profile")
@@ -579,23 +579,20 @@ test "voice_call Round 5 regressions: auto-preflight mute preserved, delegation 
   speech_record.v = true
   speech_told.clear()
   voice_call_start(src_auto, "ws-1", "ws-1/st-1", "k-auto", "Auto", 1.0, session="s-auto")
-  vc_app_must(voice_call_state.untracked().phase == "connecting", "auto-dial enters connecting before secretStatus")
-  // User toggles mute DURING preflight
-  voice_call_toggle_mute(src_auto)
-  vc_app_must(voice_call_state.untracked().user_muted, "mute toggled during preflight")
+  vc_app_must(voice_call_state.untracked().phase == "idle", "auto-dial runs secretStatus preflight before initializing call slot")
   match secret_cb {
     Some(cb) => cb(Ok(settings::obj([("configured", codec::Json::True), ("source", settings::str("voice"))])))
     Option::None => panic("expected voice.secretStatus callback")
   }
-  let mut saw_speech_start = false
-  for t in speech_told {
-    if t.starts_with("speech.start") { saw_speech_start = true }
-  }
+  vc_app_must(voice_call_state.untracked().phase == "connecting" || voice_call_state.untracked().session_id == "vs-preflight", "configured secretStatus launches Gemini call")
+  // User toggles mute before/after session starts
+  voice_call_toggle_mute(src_auto)
+  vc_app_must(voice_call_state.untracked().user_muted, "mute toggled on call")
   let mut saw_muted_true = false
   for c in calls {
     if c.0 == "voice.mute" && settings::flag(Some(c.1), "muted") { saw_muted_true = true }
   }
-  vc_app_must(!saw_speech_start && !voice_rt.capture_on && saw_muted_true && voice_call_state.untracked().user_muted, "preflight mute must suppress speech.start and send voice.mute=true")
+  vc_app_must(saw_muted_true && voice_call_state.untracked().user_muted && !voice_rt.capture_on, "mute suppresses capture and sends voice.mute=true")
   speech_record.v = false
   h.app_said = prev_said
 
@@ -2576,4 +2573,193 @@ test "voice_call reactive stop host: seen_running idle grace, moving cancels sto
   voice_call_reset()
   ui::set_window_tree(fn(_, _) { fn(_) { () } })
   t.dispose()
+}
+
+test "voice call R20: I03 dictation stop, M20 preflight preserves A, D09 playback unavailable, D10 mic ended, O07 grace timeout, B13 rollback" {
+  // 1. I03: entering connecting synchronously cancels active dictation and rejects old frames
+  voice_call_reset()
+  speech_phase.set(SpeechPhase::Listening)
+  speech_run.capture_gen = 99L
+  let old_dict_gen = speech_capture_gen_now()
+  let src_i03 = made_source(call=fn(name, _, cb) {
+    if name == "voice.start" {
+      cb(Ok(settings::obj([("sessionId", settings::str("vs-i03"))])))
+    } else {
+      cb(Ok(settings::obj([])))
+    }
+  })
+  let _ = voice_init_call_slot(src_i03, "gemini", "ws-1", "ws-1/st-1", "k-i03", "I03", 1.0, "s-i03", "", "")
+  vc_app_must(speech_phase.untracked() == SpeechPhase::Idle, "I03: dictation stopped synchronously before connecting")
+  vc_app_must(old_dict_gen == 99L && speech_capture_gen_now() == 0L, "I03: dictation capture_gen invalidated")
+
+  // 2. M20: auto A->B uncached Gemini preflight failure leaves active call A intact
+  let h_r20 = hostapi::host()
+  let prev_said_r20 = h_r20.app_said
+  h_r20.app_said = fn(name) {
+    if name == "speech.capabilities" { "{\"native\":true,\"pcm\":true,\"device\":true}" } else { "" }
+  }
+  voice_call_reset()
+  voice_clear_gemini_secret_cache()
+  let mut secret_cb : Option[(Result[codec::Json, codec::Json]) -> Unit] = Option::None
+  let mut stop_calls = 0
+  let src_m20 = made_source(
+    topic=fn(name, _) {
+      if name == "prefs" {
+        Some(settings::obj([("voiceProvider", settings::str(""))]))
+      } else if name == "profiles" {
+        Some(settings::obj([("items", codec::Json::Array([]))]))
+      } else {
+        Option::None
+      }
+    },
+    call=fn(name, _, cb) {
+      if name == "voice.secretStatus" {
+        secret_cb = Some(cb)
+      } else if name == "voice.stop" {
+        stop_calls += 1
+        cb(Ok(settings::obj([])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    session_id: "vs-call-a",
+    provider: "codex",
+    ws: "ws-1",
+    station: "ws-1/st-1",
+    session: "s-a",
+    chat_key: "ws-1/st-1:s-a",
+    phase: "listening",
+  })
+  voice_call_start(src_m20, "ws-1", "ws-1/st-1", "ws-1/st-1:s-b", "B", 2.0, session="s-b")
+  vc_app_must(voice_call_state.untracked().session_id == "vs-call-a" && stop_calls == 0, "M20: preflight does not disturb active call A")
+  match secret_cb {
+    Some(cb) => cb(Ok(settings::obj([("configured", codec::Json::False), ("source", settings::str("none"))])))
+    Option::None => panic("M20: expected voice.secretStatus callback")
+  }
+  vc_app_must(voice_call_state.untracked().session_id == "vs-call-a" && voice_call_state.untracked().phase == "listening" && stop_calls == 0, "M20: missing Gemini key keeps call A live")
+
+  // 2b. Stale preflight callback after hanging up call A must not start a new call
+  voice_clear_gemini_secret_cache()
+  secret_cb = Option::None
+  let mut start_calls = 0
+  let src_m20b = made_source(
+    topic=fn(name, _) {
+      if name == "prefs" {
+        Some(settings::obj([("voiceProvider", settings::str(""))]))
+      } else if name == "profiles" {
+        Some(settings::obj([("items", codec::Json::Array([]))]))
+      } else {
+        Option::None
+      }
+    },
+    call=fn(name, _, cb) {
+      if name == "voice.secretStatus" {
+        secret_cb = Some(cb)
+      } else if name == "voice.start" {
+        start_calls += 1
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-stale"))])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  voice_call_start(src_m20b, "ws-1", "ws-1/st-1", "k-b2", "B2", 2.0, session="s-b2")
+  voice_call_stop(src_m20b)
+  match secret_cb {
+    Some(cb) => cb(Ok(settings::obj([("configured", codec::Json::True), ("source", settings::str("voice"))])))
+    Option::None => panic("M20b: expected voice.secretStatus callback")
+  }
+  vc_app_must(start_calls == 0 && !voice_call_active_untracked(), "M20b: stale preflight dropped after hangup")
+
+  // 3. D09: voice_audio_receive when !ui::stream_audio_here() does not raise voice_out_level and fails with playback_unavailable
+  voice_call_reset()
+  let mut d09_stopped = false
+  let src_d09 = made_source(call=fn(name, _, cb) {
+    if name == "voice.stop" { d09_stopped = true }
+    cb(Ok(settings::obj([])))
+  })
+  voice_rt.bound_src = Some(src_d09)
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    session_id: "vs-d09",
+    provider: "gemini",
+    ws: "ws-1",
+    station: "ws-1/st-1",
+    session: "s-d09",
+    chat_key: "k-d09",
+    phase: "listening",
+  })
+  voice_audio_bind_session("vs-d09")
+  if !ui::stream_audio_here() {
+    let pcm = Bytes::new(960)
+    for i in 0..<480 { pcm[2 * i + 1] = 40.to_byte() }
+    voice_audio_receive("vs-d09", "pcm", Some(pcm))
+    let st_d09 = voice_call_state.untracked()
+    vc_app_must(voice_out_level.untracked() == 0.0 && st_d09.phase == "error" && st_d09.error_code == "playback_unavailable" && d09_stopped, "D09: unsupported output fails cleanly without raising meter")
+  }
+
+  // 4. D10: unexpected mic `ended` fails active unmuted/unpaused call with mic_ended
+  voice_call_reset()
+  let src_d10 = made_source(call=fn(_, _, cb) { cb(Ok(settings::obj([]))) })
+  voice_rt.bound_src = Some(src_d10)
+  voice_rt.capture_on = true
+  voice_rt.capture_started = true
+  voice_rt.capture_gen = 42L
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    session_id: "vs-d10",
+    provider: "gemini",
+    ws: "ws-1",
+    phase: "listening",
+    user_muted: false,
+    paused_by_skydive: false,
+  })
+  let consumed = voice_speech_intercept(Some(settings::obj([("event", settings::str("ended")), ("gen", codec::Json::Number(42.0, Option::None))])), Option::None)
+  let st_d10 = voice_call_state.untracked()
+  vc_app_must(consumed && st_d10.phase == "error" && st_d10.error_code == "mic_ended", "D10: unexpected capture end transitions active call to mic_ended")
+
+  // 5. O07: Codex voice_session_ended arms 3s grace timer; timeout ends call; auth_expired cancels cleanly
+  voice_call_reset()
+  let src_o07 = made_source(call=fn(_, _, cb) { cb(Ok(settings::obj([]))) })
+  let t = ui::Tester::new(fn(_) { }, w=800.0, h=600.0)
+  voice_rebind_timers_host(src_o07, 0)
+  voice_rt.bound_src = Some(src_o07)
+  voice_rt.start_gen = 7L
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    session_id: "vs-o07",
+    provider: "codex",
+    ws: "ws-1",
+    phase: "listening",
+  })
+  voice_on_audio_error(src_o07, 7L, "vs-o07", "voice_session_ended", "")
+  vc_app_must(voice_call_state.untracked().phase == "listening" && voice_rt.ended_grace_due_at >= 0.0, "O07: grace timer armed while keeping session for auth_expired")
+  t.run_for(3500.0)
+  let st_o07 = voice_call_state.untracked()
+  vc_app_must(st_o07.phase == "error" && st_o07.error_code == "voice_session_ended", "O07: grace timeout ends call if no terminal snapshot arrives")
+  t.dispose()
+
+  // 6. B13: voice_persist_codex_profile rolls back on prefs.set Err and ignores stale Err
+  voice_call_reset()
+  settings::skydive_select_profile("ws-1/st-1", "prof-1", "one@example.com")
+  let cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let errs : Array[String] = []
+  let fake_call = fn(name : String, _p : codec::Json, cb : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
+    if name == "prefs.set" { cbs.push(cb) }
+  }
+  voice_persist_codex_profile(fake_call, "ws-1/st-2", "prof-2", "two@example.com", on_error=fn(e) { errs.push(e) })
+  vc_app_must(settings::skydive_state_untracked().auth_profile_id == "prof-2", "B13: optimistic selection applied")
+  cbs[0](Err(settings::obj([("message", settings::str("offline"))])))
+  let sk_after_err = settings::skydive_state_untracked()
+  vc_app_must(sk_after_err.auth_profile_station == "ws-1/st-1" && sk_after_err.auth_profile_id == "prof-1" && errs == ["offline"], "B13: Err rolls back shared selection and reports error")
+  // Stale Err after a newer selection must not roll back the newer selection
+  voice_persist_codex_profile(fake_call, "ws-1/st-2", "prof-2", "two@example.com")
+  voice_persist_codex_profile(fake_call, "ws-1/st-3", "prof-3", "three@example.com")
+  cbs[1](Err(settings::obj([("message", settings::str("stale"))])))
+  vc_app_must(settings::skydive_state_untracked().auth_profile_id == "prof-3", "B13: stale Err must not revert newer selection")
+  h_r20.app_said = prev_said_r20
+  voice_call_reset()
 }

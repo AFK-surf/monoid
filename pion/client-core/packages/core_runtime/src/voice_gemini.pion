@@ -10,6 +10,7 @@
 //   Inbound frames may arrive as either Text or Binary UTF-8 JSON.
 
 import "base_codec"
+import "effect"
 import "sync"
 
 let voice_gemini_ws_url : String = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
@@ -18,6 +19,7 @@ let voice_gemini_default_voice : String = "Puck"
 let voice_gemini_held_frames : Int = 16
 let voice_gemini_held_bytes : Int = 40960
 let voice_gemini_pending_out_most : Int = 32
+let voice_gemini_setup_timeout_ms : Int = 15000
 
 let voice_gemini_system_instruction : String = "You are the voice interface for this chat. Talk naturally and concisely. When the user asks to perform tasks, read or write code, run commands, or look up information, call delegate_to_agent with a clear instruction. If the user wants to cancel the running agent turn, call stop_agent. Never refer to yourself as a backend. Do not read out large code blocks, tables, or diffs verbatim."
 
@@ -36,6 +38,7 @@ struct GeminiVoiceState {
   history : Array[sync::VoiceHistoryItem]
   mut conn_id : Int64
   mut setup_done : Bool
+  mut setup_timer : Option[effect::Fiber[Unit]]
   mut muted : Bool
   mut closed : Bool
   mut user_text : String
@@ -191,11 +194,22 @@ fn GeminiVoiceState::close_ws(self : GeminiVoiceState) -> Unit {
   }
 }
 
+fn GeminiVoiceState::cancel_setup_timer(self : GeminiVoiceState) -> Unit {
+  match self.setup_timer {
+    Some(f) => {
+      self.setup_timer = None
+      f.interrupt()
+    }
+    None => ()
+  }
+}
+
 fn GeminiVoiceState::fail(self : GeminiVoiceState, code : String) -> Unit {
   if self.closed {
     return
   }
   self.closed = true
+  self.cancel_setup_timer()
   self.clear_buffers()
   self.close_ws()
   (self.ev.on_error)(code, "")
@@ -264,6 +278,7 @@ fn GeminiVoiceState::handle_frame(self : GeminiVoiceState, conn : Int64, frame :
   if base_codec::json_get(j, "setupComplete") is Some(_) {
     if !self.setup_done {
       self.setup_done = true
+      self.cancel_setup_timer()
       if self.history.length() > 0 {
         let _ = (self.net.ws_send_text)(conn, gemini_history_frame(self.history))
       }
@@ -442,6 +457,8 @@ fn voice_gemini_start(
   api_key : String,
   net : VoiceNet,
   ev : sync::VoiceHostEvents,
+  rt~ : Option[effect::Runtime] = None,
+  setup_timeout_ms~ : Int = voice_gemini_setup_timeout_ms,
 ) -> VoiceEngine {
   let st = GeminiVoiceState::{
     net,
@@ -453,6 +470,7 @@ fn voice_gemini_start(
     history: ask.history,
     conn_id: -1L,
     setup_done: false,
+    setup_timer: None,
     muted: false,
     closed: false,
     user_text: "",
@@ -480,6 +498,26 @@ fn voice_gemini_start(
       Ok(cid) => {
         st.conn_id = cid
         let _ = (st.net.ws_send_text)(cid, gemini_setup_frame(st.model, st.voice_name))
+        match rt {
+          Some(r) if !st.closed && !st.setup_done => {
+            st.cancel_setup_timer()
+            let fiber = r.fork_quiet_named("voice-gemini-setup-timeout", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+              effect::sleep_k(setup_timeout_ms, fn(ex : effect::Exit[Unit]) -> Unit {
+                match ex {
+                  effect::Exit::Succeeded(_) =>
+                  if !st.closed && !st.setup_done && st.conn_id == cid {
+                    st.setup_timer = None
+                    st.fail("connect_timeout")
+                  }
+                  _ => ()
+                }
+                fk(effect::Exit::Succeeded(()))
+              })
+            })
+            st.setup_timer = Some(fiber)
+          }
+          _ => ()
+        }
       }
     }
   })
@@ -524,6 +562,7 @@ fn voice_gemini_start(
         return
       }
       st.closed = true
+      st.cancel_setup_timer()
       st.clear_buffers()
       st.close_ws()
     },
@@ -531,6 +570,7 @@ fn voice_gemini_start(
     on_ws_dropped: fn(cid) {
       if !st.closed && st.conn_id == cid {
         st.closed = true
+        st.cancel_setup_timer()
         st.clear_buffers()
         st.close_ws()
         (st.ev.on_ended)("disconnected")

@@ -476,7 +476,19 @@ test "voice call settings page renders codex shared account and gemini fallback 
     sffixture::fixture_reset()
     sf::set_words(sfbase::fill)
     sf::set_comma_look(true)
-    let src = sffixture::fixture("settings")
+    let base_src = sffixture::fixture("settings")
+    let src = sfbase::Source::{
+      ..base_src,
+      call: fn(name, params, cb) {
+        if name == "voice.secretStatus" {
+          let (cfg, reused) = sfbase::voice_gemini_secret_info.untracked()
+          let source = if cfg && reused { "stt_fallback" } else if cfg { "voice" } else { "" }
+          cb(Ok(settings::obj([("configured", if cfg { codec::Json::True } else { codec::Json::False }), ("source", settings::str(source))])))
+        } else {
+          (base_src.call)(name, params, cb)
+        }
+      },
+    }
     let core = sfbase::settings_core(src, rig_workspace)
     let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
     let asked = collections::ordered_map_from_array([("scope", codec::Json::String(rig_workspace.id))])
@@ -1014,6 +1026,91 @@ test "voice call multi-workspace isolation hides card from non-owner window" {
     panic("detached lone window not showing the call chat must not own its call card")
   }
   sfbase::app.picked.set("ws1")
+  sfbase::voice_call_reset()
+  sf::set_comma_look(false)
+  settings::reset()
+  sfbase::reset()
+}
+
+test "voice call settings R20: C04/C05 stale secretStatus ignored and C07 Err shows error + retry" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  sf::set_comma_look(true)
+  let base_src = sffixture::fixture("settings")
+  let status_cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let ws_id = signals::signal("ws1")
+  let src = sfbase::Source::{
+    ..base_src,
+    call: fn(name, params, cb) {
+      if name == "voice.secretStatus" {
+        status_cbs.push(cb)
+      } else {
+        (base_src.call)(name, params, cb)
+      }
+    },
+  }
+  let core_base = sfbase::settings_core(src, rig_workspace)
+  let prefs_sig = signals::computed(fn(_) {
+    settings::Read::{ value: Some(settings::obj([("voiceProvider", settings::str("gemini"))])), error: Option::None, version: 1 }
+  }, loc="src/sfpages/voice_call_ui_wbtest_test.pion@stillfail")
+  let core = settings::Core::{
+    ..core_base,
+    topic: fn(name, params) {
+      if name == "prefs" { prefs_sig } else { (core_base.topic)(name, params) }
+    },
+  }
+  let here = fn() {
+    settings::here_of(core, ws_id.get(), rig_workspace.name)
+  }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    voice_call_settings_node(root, core, here, on_back=fn() { }, frame=fn() { sf::no_frame })
+  }, w=900.0, h=960.0, dark=false, platform=0)
+  t.draw()
+  if status_cbs.length() < 1 {
+    panic("expected initial voice.secretStatus call")
+  }
+  // C07: error shows error text + retry button, NOT keyMissing
+  status_cbs[0](Err(settings::obj([("message", settings::str("network-down"))])))
+  t.draw()
+  if t.find("network-down") is Option::None {
+    panic("C07: expected secretStatus error text visible")
+  }
+  if t.find(sf::t("common.retry")) is Option::None {
+    panic("C07: expected retry button on secretStatus Err")
+  }
+  if t.find(sf::t("web-pages.voiceCall.gemini.keyMissing")) is Some(_) {
+    panic("C07: Err must not masquerade as keyMissing")
+  }
+  // C04/C05: click retry to issue req #2, switch workspace to ws2 (issues req #3), stale req #2 reply is ignored
+  match t.try_click(.Button, label=sf::t("common.retry")) {
+    Ok(_) => ()
+    Err(e) => panic("C07: failed to click retry: " + e.to_string())
+  }
+  t.draw()
+  if status_cbs.length() < 2 {
+    panic("C07: expected second voice.secretStatus after retry")
+  }
+  ws_id.set("ws2")
+  t.draw()
+  if status_cbs.length() < 3 {
+    panic("C05: expected third voice.secretStatus after workspace switch")
+  }
+  status_cbs[2](Ok(settings::obj([("configured", codec::Json::True), ("source", settings::str("voice"))])))
+  t.draw()
+  status_cbs[1](Ok(settings::obj([("configured", codec::Json::False), ("source", settings::str("none"))])))
+  t.draw()
+  let (cfg, reused) = sfbase::voice_gemini_secret_info.untracked()
+  if !cfg || reused {
+    panic("C04/C05: stale secretStatus overwrote newer ws2 result")
+  }
   sfbase::voice_call_reset()
   sf::set_comma_look(false)
   settings::reset()

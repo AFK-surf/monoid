@@ -64,7 +64,7 @@ pub fn trace_stop() -> Unit {
 
 fn trace_is_sensitive_call(name : String) -> Bool {
   match name {
-    "voice.start" | "voice.audio" | "voice.text" | "voice.delegationResult" | "voice.setSecret" | "voice.saveSecret" | "voice.clearSecret" | "profile.codexToken" => true
+    "voice.start" | "voice.audio" | "voice.text" | "voice.delegationResult" | "voice.setSecret" | "voice.saveSecret" | "voice.clearSecret" | "profile.codexToken" | "plugin.stt.device.audio" | "plugin.stt.audio" => true
     _ => false
   }
 }
@@ -105,23 +105,54 @@ fn trace_redact_out(msg : codec::Json) -> (codec::Json, Bool) {
   }
 }
 
+fn trace_scrub_transcripts(v : codec::Json) -> (codec::Json, Bool) {
+  match v {
+    codec::Json::Object(m) => {
+      let mut changed = false
+      let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      collections::ordered_map_each(m, fn(k, x) {
+        if (k == "userTranscript" || k == "assistantTranscript") && !(x is codec::Json::Null) {
+          changed = true
+          out.set(k, codec::Json::String("<redacted>"))
+        } else {
+          let (sx, ch) = trace_scrub_transcripts(x)
+          if ch { changed = true }
+          out.set(k, sx)
+        }
+      })
+      (if changed { codec::Json::Object(out) } else { v }, changed)
+    }
+    codec::Json::Array(a) => {
+      let mut changed = false
+      let out : Array[codec::Json] = []
+      for x in a {
+        let (sx, ch) = trace_scrub_transcripts(x)
+        if ch { changed = true }
+        out.push(sx)
+      }
+      (if changed { codec::Json::Array(out) } else { v }, changed)
+    }
+    _ => (v, false)
+  }
+}
+
 fn trace_redact_in(msg : codec::Json) -> (codec::Json, Bool) {
   match msg {
     codec::Json::Object(m) => {
       let id_k = trace_id_key(m)
-      if id_k == "" || !(trace_sensitive_ids.get(id_k) is Some(true)) {
-        return (msg, false)
+      if id_k != "" && (trace_sensitive_ids.get(id_k) is Some(true)) {
+        trace_sensitive_ids.remove(id_k) |> ignore
+        let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+        collections::ordered_map_each(m, fn(k, v) {
+          if k == "ok" || k == "result" || k == "value" || k == "data" || k == "error" || k == "err" {
+            out.set(k, codec::Json::Object(collections::ordered_map_from_array([("_redacted", codec::Json::True)])))
+          } else {
+            out.set(k, v)
+          }
+        })
+        return (codec::Json::Object(out), true)
       }
-      trace_sensitive_ids.remove(id_k) |> ignore
-      let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-      collections::ordered_map_each(m, fn(k, v) {
-        if k == "ok" || k == "result" || k == "value" || k == "data" || k == "error" || k == "err" {
-          out.set(k, codec::Json::Object(collections::ordered_map_from_array([("_redacted", codec::Json::True)])))
-        } else {
-          out.set(k, v)
-        }
-      })
-      (codec::Json::Object(out), true)
+      trace_scrub_transcripts(msg)
     }
     _ => (msg, false)
   }

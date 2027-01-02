@@ -460,11 +460,12 @@ fn run_title() -> String {
 }
 fn logged_scrub(name : String, v : codec::Json) -> codec::Json {
   let scrub = fn(arg : codec::Json) -> codec::Json { logged_scrub(name, arg) };
+  let is_voice_or_stt = name.starts_with("voice.") || name.starts_with("plugin.stt.")
   match v {
     codec::Json::Object(m) => {
       let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
       { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, x)) => {
-        out.set(k, if secret_fields.contains(k) || (k == "text" && name.starts_with("agentEnv")) || (k == "servers" && name.starts_with("mcpServers")) {
+        out.set(k, if secret_fields.contains(k) || (k == "text" && (name.starts_with("agentEnv") || is_voice_or_stt)) || ((k == "output" || k == "transcript") && is_voice_or_stt) || (k == "servers" && name.starts_with("mcpServers")) {
           match x {
             codec::Json::Null => x
             _ => codec::Json::String("<redacted>")

@@ -226,20 +226,35 @@ fn vcs_set_voice_cfg(core : settings::Core, prefs : Option[codec::Json], voice :
   vcs_set_pref(core, "voiceConfig", settings::obj(pairs))
 }
 
-fn vcs_refresh_gemini(core : settings::Core, ws : String) -> Unit {
+fn vcs_refresh_gemini(
+  core : settings::Core,
+  ws : String,
+  here_ws : () -> String,
+  req_gen : signals::Ref[Int],
+  secret_err : signals::Signal[String],
+) -> Unit {
   if ws == "" {
     return
   }
+  req_gen.v += 1
+  let gen = req_gen.v
   let params = settings::obj([("workspace", settings::str(ws)), ("provider", settings::str("gemini"))])
   (core.call)("voice.secretStatus", params, fn(res) {
+    if gen != req_gen.v || signals::untracked(here_ws) != ws {
+      return
+    }
     match res {
       Ok(j) => {
         let configured = settings::flag(Some(j), "configured")
         let source = settings::text(Some(j), "source")
         let reused = configured && source == "stt_fallback"
+        secret_err.set("")
         sfbase::voice_gemini_secret_info.set((configured, reused))
       }
-      Err(_) => ()
+      Err(e) => {
+        let msg = settings::error_text(e)
+        secret_err.set(if msg != "" { msg } else { sf::t("web-pages.voiceCall.status.error") })
+      }
     }
   })
 }
@@ -289,11 +304,14 @@ pub fn voice_call_settings_node(
   let provider = fn() { sfbase::voice_provider_of(prefs()) }
   let voice_name = fn() { sfbase::voice_name_of(prefs()) }
   let secret_err = signals::signal("")
+  let secret_req_gen : signals::Ref[Int] = signals::ref_new(0)
+  let here_ws = fn() { here().workspace }
   let supported = fn() { sfbase::voice_host_available() }
 
-  v.reacts(fn() { here().workspace }, fn(ws) {
+  v.reacts(here_ws, fn(ws) {
+    secret_req_gen.v += 1
     secret_err.set("")
-    vcs_refresh_gemini(core, ws)
+    vcs_refresh_gemini(core, ws, here_ws, secret_req_gen, secret_err)
   })
   v.reacts(prefs, fn(p) {
     sfbase::voice_restore_codex_selection(p)
@@ -485,11 +503,13 @@ pub fn voice_call_settings_node(
                   if c && !r { sf::t("web-pages.voiceCall.gemini.keyUpdate") } else { sf::t("web-pages.voiceCall.gemini.keySet") }
                 }
                 vcs_action_button(ctrl, btn_label, fn() {
-                  let ws = signals::untracked(fn() { here().workspace })
+                  let ws = signals::untracked(here_ws)
                   sf::ask(
                     sf::t("web-pages.voiceCall.gemini.keyTitle"),
                     sf::t("web-pages.voiceCall.gemini.keySet"),
                     fn(secret_text) {
+                      secret_req_gen.v += 1
+                      let op_gen = secret_req_gen.v
                       secret_err.set("")
                       let params = settings::obj([
                         ("workspace", settings::str(ws)),
@@ -497,8 +517,11 @@ pub fn voice_call_settings_node(
                         ("value", settings::str(secret_text.trim())),
                       ])
                       (core.call)("voice.setSecret", params, fn(res) {
+                        if op_gen != secret_req_gen.v || signals::untracked(here_ws) != ws {
+                          return
+                        }
                         match res {
-                          Ok(_) => vcs_refresh_gemini(core, ws)
+                          Ok(_) => vcs_refresh_gemini(core, ws, here_ws, secret_req_gen, secret_err)
                           Err(e) => {
                             let msg = settings::error_text(e)
                             secret_err.set(if msg != "" { msg } else { sf::t("web-pages.voiceCall.status.error") })
@@ -511,20 +534,32 @@ pub fn voice_call_settings_node(
                     secret=true,
                   )
                 })
+                ctrl.show(fn() { secret_err.get() != "" }, fn(rs) {
+                  vcs_action_button(rs, fn() { sf::t("common.retry") }, fn() {
+                    let ws = signals::untracked(here_ws)
+                    secret_err.set("")
+                    vcs_refresh_gemini(core, ws, here_ws, secret_req_gen, secret_err)
+                  })
+                }, at_once=true, loc="src/sfpages/voice_call_settings.pion@stillfail")
                 ctrl.show(fn() {
                   let (c, r) = sfbase::voice_gemini_secret_info.get()
                   c && !r
                 }, fn(cl) {
                   vcs_action_button(cl, fn() { sf::t("web-pages.voiceCall.gemini.keyClear") }, fn() {
-                    let ws = signals::untracked(fn() { here().workspace })
+                    let ws = signals::untracked(here_ws)
+                    secret_req_gen.v += 1
+                    let op_gen = secret_req_gen.v
                     secret_err.set("")
                     let params = settings::obj([
                       ("workspace", settings::str(ws)),
                       ("provider", settings::str("gemini")),
                     ])
                     (core.call)("voice.clearSecret", params, fn(res) {
+                      if op_gen != secret_req_gen.v || signals::untracked(here_ws) != ws {
+                        return
+                      }
                       match res {
-                        Ok(_) => vcs_refresh_gemini(core, ws)
+                        Ok(_) => vcs_refresh_gemini(core, ws, here_ws, secret_req_gen, secret_err)
                         Err(e) => {
                           let msg = settings::error_text(e)
                           secret_err.set(if msg != "" { msg } else { sf::t("web-pages.voiceCall.status.error") })

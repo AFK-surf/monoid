@@ -256,7 +256,7 @@ fn voice_device_open_with(
       }
     }
     voice_device_launch(d, my_seq, sid_box, cancel, early, ev, fn(_session_id, wrapped) {
-      voice_gemini_start(ask, api_key, net, wrapped)
+      voice_gemini_start(ask, api_key, net, wrapped, rt=Some(d.sh.rt))
     }, k)
   })
 }

@@ -30,7 +30,7 @@ let dump : Bool = ui::env("INVAR_CORE_DUMP") == "1" || hostapi::process_env("INV
 let call_log : Bool = ui::env("STILLFAIL_CALL_LOG") == "1" || hostapi::process_env("STILLFAIL_CALL_LOG") == "1"
 
 // origin: main.mbt:40:1:37:37
-let secret_fields : Array[String] = ["key", "token", "appToken", "botToken", "refreshToken", "config", "secret", "secrets", "value", "password", "code", "words", "phrase", "recovery", "fields", "env"]
+let secret_fields : Array[String] = ["key", "token", "accessToken", "access_token", "appToken", "botToken", "refreshToken", "config", "secret", "secrets", "value", "password", "code", "words", "phrase", "recovery", "fields", "env", "audioBase64", "userTranscript", "assistantTranscript"]
 
 // origin: main.mbt:75:1:38:38
 let pictures : sfapp::CorePictures = sfapp::core_pictures_waited(picture_asked(false), picture_asked(true))
