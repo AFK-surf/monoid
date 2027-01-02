@@ -284,13 +284,16 @@ test "parity(account_rules): 5. another model's window never weighs on a model, 
     ("one group alone", quota([window("gemini", 100)], []), [("gemini-2.5-pro", 100), ("gemini-2.5-flash", 100), ("claude-opus-4-5", -1)], [("", 100), ("gemini", 100)]),
     ("one group, and a model of the other", quota([window("gemini", 78)], [window("Opus", 100)]), [("claude-opus-4-5", 100), ("gemini-2.5-pro", 78), ("claude-sonnet-4-5", -1)], [("", 78), ("gemini", 78)]),
     ("both groups, and a model of one", quota([window("gemini", 78), window("3p", 10)], [window("Opus", 100)]), [("claude-opus-4-5", 100), ("gemini-2.5-pro", 78), ("claude-sonnet-4-5", 10)], [("", 78), ("gemini", 78), ("3p", 10)]),
-    ("every model's, and one model's own", quota([window("", 30)], [window("Opus", 100)]), [("claude-opus-4-5", 100), ("claude-sonnet-4-5", 30)], [("", 30), ("gemini", 30), ("3p", 30)]),
+    ("every model's, and one model's own", quota([window("", 30)], [window("Opus", 100)]), [("claude-opus-4-5", 100), ("claude-sonnet-4-5", 30)], [("", 30), ("gemini", 30), ("3p", 30), ("grok", 30)]),
     ("one model's own alone", quota([], [window("Opus", 10)]), [("claude-opus-4-5", 10), ("claude-sonnet-4-5", -1)], []),
-    ("no window", quota([], []), [("gemini-2.5-pro", -1)], [("", 50), ("gemini", 50), ("3p", 50)]),
+    ("Grok's own with room, its credits for others' models used up", quota([window("", 30), window("grok-3p", 100)], []), [("grok-5", 30), ("", 30), ("claude-opus-4-5", 100)], [("", 30), ("gemini", 30), ("3p", 30), ("grok", 30)]),
+    ("Grok's own used up, credits for others' models left", quota([window("", 100), window("grok-3p", 30)], []), [("grok-5", 100), ("", 100)], [("", 100), ("gemini", 100), ("3p", 100), ("grok", 100)]),
+    ("those credits alone", quota([window("grok-3p", 30)], []), [("grok-5", -1), ("", -1), ("claude-opus-4-5", 30)], []),
+    ("no window", quota([], []), [("gemini-2.5-pro", -1)], [("", 50), ("gemini", 50), ("3p", 50), ("grok", 50)]),
   ]
   for c in cases {
     let (name, j, models, allowances) = c
-    for group in ["", "gemini", "3p"] {
+    for group in ["", "gemini", "3p", "grok"] {
       let told = quota_read_of_group(parse_profile_quota_json(j), group)
       let mut want = -1
       for a in allowances { if a.0 == group { want = a.1 } }

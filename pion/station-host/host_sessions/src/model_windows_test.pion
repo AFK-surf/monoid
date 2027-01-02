@@ -173,6 +173,30 @@ test "a whole account's limit stands, and stays on its card, through a reading o
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
+test "Grok's own limit is judged by Grok's own allowance, whatever is left of the credits for other providers' models" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("grok-credits")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let (db, owner) = (store.db, wt_test_owner(dir))
+  let profile = sched_j("{\"id\":\"g\",\"runtime\":\"grok\",\"access\":{\"kind\":\"subscription\"}}")
+  for week in [20, 100] {
+    for credits in [20, 100] {
+      let what = "its own " + week.to_string() + "%, the credits " + credits.to_string() + "%: "
+      let read = fn(at : Int64) -> String { mw_read(at, [mw_window("", week, back_at=MW_NOW + MW_BACK), mw_window("grok-3p", credits, back_at=MW_NOW + MW_BACK * 2L)]) }
+      owner.failover.mark_spent_for_limit(db, MW_ACCOUNT, false, true, "rate limit exceeded", MW_NOW, group="grok")
+      // (read before it was hit: the card says the limit, or the time that its own allowance is back)
+      let card = project_quota_with_spent(profile, sched_j(MW_CHECK), sched_j(read(MW_NOW - 1000L)), active_spent_kept(db, MW_NOW + 1000L), None, "zh", MW_NOW + 1000L)
+      debug_assert((field(card, "state") == "limited") == (week < 100), what + base_codec::json_stringify(card))
+      // (and read after it)
+      fo_set_status(db, "g", MW_CHECK, read(MW_NOW + 1000L))
+      let stands = candidate_health_at(db, "g", Some(owner), MW_NOW + 2000L, account_key=MW_ACCOUNT, group="grok", model=Some("grok-5")).spent
+      debug_assert(stands == (week == 100) && fo_spent_row(db, MW_ACCOUNT, "grok").is_some() == stands, what + "it stands: " + stands.to_string())
+    }
+  }
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
 test "a chat that waits for its model's allowance goes on by a reading that tells of that model" (w : World) {
   station_sys::set_world(w)
   let dir = scratch("model-wake")

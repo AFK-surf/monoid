@@ -78,9 +78,10 @@ pub fn agy_scope_for_model(model : Option[String]) -> String {
 }
 
 /// What of `quota` weighs on `model`: of its windows those of every model, those of `model`'s group (Antigravity's
-/// `"gemini"` / `"3p"`) and those named for it, and its own among `scoped` (Claude's Fable, Antigravity's Argon) as more
-/// of them, by the rule the apps show an allowance by (`account_rules::quota_windows_for_model`). Another model's never
-/// does. With none left nothing is known of `model` here, not even where every window is another's (`quota_used_max`).
+/// `"gemini"` / `"3p"`, Grok's `"grok-3p"`) and those named for it, and its own among `scoped` (Claude's Fable,
+/// Antigravity's Argon) as more of them, by the rule the apps show an allowance by
+/// (`account_rules::quota_windows_for_model`). Another model's never does. With none left nothing is known of `model`
+/// here, not even where every window is another's (`quota_used_max`).
 pub fn quota_for_model(quota : Option[ProfileQuota], model : Option[String]) -> Option[ProfileQuota] {
   let q = match quota { Some(v) => v; None => return None }
   if q.state != "ok" { return Some(q) }
@@ -116,7 +117,8 @@ pub fn quota_read_of_model(quota : Option[ProfileQuota], model : Option[String])
 
 /// What the reading `quota` proves of the allowance a limit was of, the whole account's (`group` "") or that of one of
 /// its model groups: its windows of every model and of that group, nothing where it has none. A window named for one
-/// model tells of that model alone, never of what it shares with others.
+/// model tells of that model alone, never of what it shares with others; that of the credits a Grok account was given for
+/// other providers' models (`"grok-3p"`) of none, for no reading ends their limit.
 pub fn quota_read_of_group(quota : Option[ProfileQuota], group : String) -> Option[ProfileQuota] {
   let q = match quota { Some(q) if q.state == "ok" && q.windows.length() + q.scoped.length() > 0 => q; _ => return quota }
   let windows : Array[QuotaWindow] = []
