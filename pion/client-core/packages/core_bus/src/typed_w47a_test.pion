@@ -1,0 +1,156 @@
+// Wave 47 Lane A (`R22 12->7`) unit tests for `session`, `sessions`, `jobs`, `link`, and `thread`:
+// `is_view_topic`, `view_is_sensitive == false`, `view_read` / `view_text` roundtrip, `pv` stripping,
+// `i54` / `u32` / root shape validation, and `same_view`.
+
+fn w47a_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w47a test failed: " + msg)
+  }
+}
+
+fn w47a_read_ok(topic : String, s : String) -> TypedView {
+  match view_read(topic, s) {
+    Some(v) => v
+    None => panic(topic + " rejected valid JSON: " + s)
+  }
+}
+
+fn w47a_read_err(topic : String, s : String) -> Unit {
+  if view_read(topic, s).is_some() {
+    panic(topic + " accepted invalid JSON: " + s)
+  }
+}
+
+fn w47a_sample_session_json(key : String, ctx : Int64) -> String {
+  "{\"key\":\"" + key + "\",\"runtime\":\"claude\",\"context\":" + ctx.to_string() + ",\"createdAt\":1700000000000,\"lastActiveAt\":1700000001000,\"process\":\"running\",\"pending\":0,\"statusText\":\"Running\",\"tone\":\"accent\",\"titleText\":\"Fix bug\",\"agentText\":\"Claude\",\"runtimeText\":\"Claude\",\"efforts\":[\"high\",\"medium\"],\"time\":{\"createdAt\":{\"at\":1700000000000,\"ago\":\"1m\",\"full\":\"2023-11-14 22:13\",\"until\":\"now\",\"past\":true}}}"
+}
+
+fn w47a_sample_thread_json(with_pv : Bool) -> String {
+  let pv = if with_pv { ",\"pv\":\"https://preview.invalid/thumb\"" } else { "" }
+  "{\"id\":42,\"surface\":\"web\",\"channel\":\"c1\",\"threadTs\":\"1700000000.000100\",\"title\":\"Hello\",\"createdAt\":1700000000000,\"sessions\":[{\"thread\":42,\"session\":\"s1\",\"connect\":\"web\",\"joinedAt\":1700000000001}],\"last\":1,\"lastMessage\":{\"seq\":1,\"thread\":42,\"ts\":\"1700000000.000100\",\"authorKind\":\"person\",\"author\":\"u1\",\"text\":\"hi\",\"attachments\":[{\"name\":\"a.png\",\"path\":\"/tmp/a.png\",\"size\":128" + pv + "}],\"quotes\":[{\"author\":\"u2\",\"text\":\"q\",\"comment\":\"c\"}],\"createdAt\":1700000000000},\"read\":1,\"unread\":0,\"people\":[{\"id\":\"u1\",\"name\":\"Lin\",\"via\":\"web\"}]}"
+}
+
+test "w47a: is_view_topic and view_is_sensitive for all 5 topics" {
+  for topic in ["session", "sessions", "jobs", "link", "thread"] {
+    w47a_must(is_view_topic(topic), topic + " must be a view topic")
+  }
+  let v_session = w47a_read_ok("session", "{\"session\":" + w47a_sample_session_json("s1", 1024L) + ",\"threads\":[" + w47a_sample_thread_json(false) + "],\"turns\":[{\"id\":\"t1\",\"kind\":\"user\",\"startedAt\":1700000000000,\"endedAt\":1700000005000,\"waitSeconds\":5}]}")
+  let v_sessions = w47a_read_ok("sessions", "[" + w47a_sample_session_json("s1", 1024L) + "]")
+  let v_jobs = w47a_read_ok("jobs", "[{\"id\":\"j1\",\"session\":\"s1\",\"name\":\"dev\",\"state\":\"running\",\"port\":3000,\"command\":\"bun dev\",\"restarts\":1,\"notices\":[{\"at\":1700000000000,\"text\":\"started\"}]}]")
+  let v_link = w47a_read_ok("link", "{\"state\":\"online\",\"message\":\"ok\",\"retrying\":false}")
+  let v_thread = w47a_read_ok("thread", w47a_sample_thread_json(false))
+  for v in [v_session, v_sessions, v_jobs, v_link, v_thread] {
+    w47a_must(!view_is_sensitive(v), view_text(v).0 + " must not be sensitive")
+  }
+}
+
+test "w47a session: roundtrip, pv stripping, same_view, and numeric bounds" {
+  let raw_pv = "{\"session\":" + w47a_sample_session_json("s1", 2048L) + ",\"threads\":[" + w47a_sample_thread_json(true) + "],\"turns\":[{\"id\":\"t1\",\"kind\":\"user\",\"outcome\":\"done\",\"declared\":\"all_done\",\"startedAt\":1700000000000,\"endedAt\":1700000002000}]}"
+  let raw_clean = "{\"session\":" + w47a_sample_session_json("s1", 2048L) + ",\"threads\":[" + w47a_sample_thread_json(false) + "],\"turns\":[{\"id\":\"t1\",\"kind\":\"user\",\"outcome\":\"done\",\"declared\":\"all_done\",\"startedAt\":1700000000000,\"endedAt\":1700000002000}]}"
+  let v_pv = w47a_read_ok("session", raw_pv)
+  let v_clean = w47a_read_ok("session", raw_clean)
+  w47a_must(same_view(Some(v_pv), Some(v_clean)), "pv must be stripped on read so views match")
+  let (name, text) = view_text(v_pv)
+  w47a_must(name == "session", "topic name must be session")
+  w47a_must(!text.contains("\"pv\""), "view_text must not leak pv")
+  w47a_must(!text.contains(":null"), "view_text must strip null fields")
+  let v_rt = w47a_read_ok("session", text)
+  w47a_must(same_view(Some(v_clean), Some(v_rt)), "session roundtrip must match")
+  let v_diff = w47a_read_ok("session", "{\"session\":" + w47a_sample_session_json("s2", 2048L) + ",\"threads\":[],\"turns\":[]}")
+  w47a_must(!same_view(Some(v_clean), Some(v_diff)), "different sessions must not match")
+
+  // Reject invalid i54 / u32 / root shapes.
+  for bad in [
+    "[]",
+    "{}",
+    "{\"session\":" + w47a_sample_session_json("s1", -1L) + ",\"threads\":[],\"turns\":[]}",
+    "{\"session\":" + w47a_sample_session_json("s1", 4294967296L) + ",\"threads\":[],\"turns\":[]}",
+    "{\"session\":{\"key\":\"s1\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":1.5,\"statusText\":\"R\",\"tone\":\"accent\",\"titleText\":\"T\",\"agentText\":\"A\",\"runtimeText\":\"C\",\"efforts\":[]},\"threads\":[],\"turns\":[]}",
+    "{\"session\":{\"key\":\"s1\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":9007199254740992,\"statusText\":\"R\",\"tone\":\"accent\",\"titleText\":\"T\",\"agentText\":\"A\",\"runtimeText\":\"C\",\"efforts\":[]},\"threads\":[],\"turns\":[]}",
+    "{\"session\":" + w47a_sample_session_json("s1", 0L) + ",\"threads\":[],\"turns\":[{\"id\":\"t1\",\"kind\":\"user\",\"startedAt\":9007199254740992}]}",
+  ] {
+    w47a_read_err("session", bad)
+  }
+}
+
+test "w47a sessions: array-rooted roundtrip, exact -0 normalization, same_view, invalid rejection" {
+  let raw = "[" + w47a_sample_session_json("s1", 512L) + "," + w47a_sample_session_json("s2", 0L) + "]"
+  let v1 = w47a_read_ok("sessions", raw)
+  let (name, text) = view_text(v1)
+  w47a_must(name == "sessions" && text.starts_with("[") && text.ends_with("]"), "sessions must encode as JSON array")
+  w47a_must(!text.contains(":null"), "sessions wire must strip null fields")
+  let v_rt = w47a_read_ok("sessions", text)
+  w47a_must(same_view(Some(v1), Some(v_rt)), "sessions roundtrip must match")
+  let v_empty = w47a_read_ok("sessions", "[]")
+  w47a_must(view_text(v_empty).1 == "[]", "empty sessions must encode as []")
+  w47a_must(!same_view(Some(v1), Some(v_empty)), "non-empty vs empty sessions must differ")
+
+  // -0 exact integer accepted by read_as_norm and normalizes to 0.
+  let neg_zero = "[{\"key\":\"s1\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":-0,\"statusText\":\"R\",\"tone\":\"accent\",\"titleText\":\"T\",\"agentText\":\"A\",\"runtimeText\":\"C\",\"efforts\":[]}]"
+  let v_nz = w47a_read_ok("sessions", neg_zero)
+  w47a_must(view_text(v_nz).1.contains("\"pending\":0"), "-0 must normalize to 0")
+
+  for bad in [
+    "{}",
+    "[" + w47a_sample_session_json("s1", 4294967296L) + "]",
+    "[{\"key\":\"s1\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":1.5,\"statusText\":\"R\",\"tone\":\"accent\",\"titleText\":\"T\",\"agentText\":\"A\",\"runtimeText\":\"C\",\"efforts\":[]}]",
+    "[{\"key\":\"s1\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":9007199254740992,\"statusText\":\"R\",\"tone\":\"accent\",\"titleText\":\"T\",\"agentText\":\"A\",\"runtimeText\":\"C\",\"efforts\":[]}]",
+  ] {
+    w47a_read_err("sessions", bad)
+  }
+}
+
+test "w47a jobs: array-rooted roundtrip, defaults, same_view, invalid rejection" {
+  let raw = "[{\"id\":\"j1\",\"name\":\"build\",\"state\":\"running\",\"port\":8080,\"restarts\":2,\"notices\":[{\"at\":1700000000000,\"text\":\"up\"}]}]"
+  let v1 = w47a_read_ok("jobs", raw)
+  let (name, text) = view_text(v1)
+  w47a_must(name == "jobs" && text.starts_with("[") && text.ends_with("]"), "jobs must encode as JSON array")
+  w47a_must(!text.contains(":null"), "jobs wire must strip null fields")
+  let v_rt = w47a_read_ok("jobs", text)
+  w47a_must(same_view(Some(v1), Some(v_rt)), "jobs roundtrip must match")
+  let v_other = w47a_read_ok("jobs", "[{\"id\":\"j2\",\"name\":\"test\",\"state\":\"done\"}]")
+  w47a_must(!same_view(Some(v1), Some(v_other)), "different jobs must differ")
+
+  for bad in [
+    "{}",
+    "[{\"id\":\"j1\",\"name\":\"b\",\"state\":\"r\",\"restarts\":1.5}]",
+    "[{\"id\":\"j1\",\"name\":\"b\",\"state\":\"r\",\"port\":9007199254740992}]",
+    "[{\"id\":\"j1\",\"name\":\"b\",\"state\":\"r\",\"notices\":[{\"at\":-9007199254740992,\"text\":\"x\"}]}]",
+  ] {
+    w47a_read_err("jobs", bad)
+  }
+}
+
+test "w47a link: roundtrip, same_view, invalid rejection" {
+  let raw = "{\"state\":\"offline\",\"message\":\"lost\",\"retrying\":true,\"old\":\"1.0\",\"cause\":\"timeout\"}"
+  let v1 = w47a_read_ok("link", raw)
+  let (name, text) = view_text(v1)
+  w47a_must(name == "link" && text == raw, "link roundtrip mismatch: " + text)
+  let v2 = w47a_read_ok("link", "{\"state\":\"online\"}")
+  w47a_must(view_text(v2).1 == "{\"state\":\"online\"}", "link minimal wire must strip nulls")
+  w47a_must(!same_view(Some(v1), Some(v2)), "different links must differ")
+  w47a_read_err("link", "[]")
+  w47a_read_err("link", "{}")
+  w47a_read_err("link", "{\"state\":123}")
+}
+
+test "w47a thread: roundtrip, pv stripping, same_view, invalid rejection" {
+  let v_pv = w47a_read_ok("thread", w47a_sample_thread_json(true))
+  let v_clean = w47a_read_ok("thread", w47a_sample_thread_json(false))
+  w47a_must(same_view(Some(v_pv), Some(v_clean)), "thread pv must be stripped on read")
+  let (name, text) = view_text(v_pv)
+  w47a_must(name == "thread" && !text.contains("\"pv\"") && !text.contains(":null"), "thread wire must drop pv and nulls")
+  let v_rt = w47a_read_ok("thread", text)
+  w47a_must(same_view(Some(v_clean), Some(v_rt)), "thread roundtrip must match")
+  let v_diff = w47a_read_ok("thread", "{\"id\":43,\"surface\":\"web\",\"channel\":\"c1\",\"threadTs\":\"1\",\"createdAt\":1,\"sessions\":[],\"last\":0,\"read\":0,\"unread\":0,\"people\":[]}")
+  w47a_must(!same_view(Some(v_clean), Some(v_diff)), "different threads must differ")
+
+  for bad in [
+    "[]",
+    "{}",
+    "{\"id\":9007199254740992,\"surface\":\"web\",\"channel\":\"c1\",\"threadTs\":\"1\",\"createdAt\":1,\"sessions\":[],\"last\":0,\"read\":0,\"unread\":0,\"people\":[]}",
+    "{\"id\":1,\"surface\":\"web\",\"channel\":\"c1\",\"threadTs\":\"1\",\"createdAt\":1.5,\"sessions\":[],\"last\":0,\"read\":0,\"unread\":0,\"people\":[]}",
+  ] {
+    w47a_read_err("thread", bad)
+  }
+}

@@ -109,39 +109,23 @@ test "w46b runtime: loginSessions emits Typed on native bus (subscribe + refresh
   let ev_bad = login_sessions_topic(sess, 252L, protocol::Topic::{ name: "loginSessions", params: [("account", base_codec::json_str("u-a"))] })
   w46b_rt_must(ev_bad is protocol::CoreEvent::Value(252L, _, None), "invalid loginSessions must fall back to Value")
 
-  // Restore valid doc, disable typed bus, and verify keyed subscribe + refresh emit Value / Delta.
-  let _ = core_bus::enable(typed=false)
+  // Restore valid doc, disable typed bus, and verify keyed subscribe + refresh emit JSON Value / Delta.
+  core_bus::disable()
+  w46b_rt_must(core_bus::active_gen() == 0, "bus must be disabled (active_gen == 0)")
   let _ = login_sessions_keep(sess, "u-a", "login_sessions", "[{\"id\":\"s1\",\"name\":\"Pixel 9\",\"created_at\":" + created_sec.to_string() + ",\"expires_at\":" + expires_sec.to_string() + ",\"current\":true}]", Some(wall_ms))
   unsafe { pion_rt_test_emitted_clear() }
   send(h, sess, "{\"id\":253,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-a\"},\"keyed\":true}")
   rgn_settle(h, sess)
-  let off_frames1 = rtc_frames()
-  let mut saw_val = false
-  for f in off_frames1 {
-    if core_bus::frame_id(f) != 253L { continue }
-    match f.kind {
-      core_bus::CoreFrameKind::Value(253L, _) => saw_val = true
-      core_bus::CoreFrameKind::Typed(_, _) => panic("must not emit Typed when typed bus is disabled")
-      _ => ()
-    }
-  }
-  w46b_rt_must(saw_val, "off-bus subscribe must emit Value")
+  w46b_rt_must(rtc_frames().length() == 0, "must not emit bus markers when bus is disabled")
+  w46b_rt_must(emitted("{\"id\":253,\"value\":[") >= 1 && emitted("\"name\":\"Pixel 9\"") >= 1, "off-bus subscribe must emit JSON value: " + emitted_text())
   unsafe { pion_rt_test_emitted_clear() }
   let _ = login_sessions_keep(sess, "u-a", "login_sessions", "[{\"id\":\"s1\",\"name\":\"Pixel 9 Pro\",\"created_at\":" + created_sec.to_string() + ",\"expires_at\":" + expires_sec.to_string() + ",\"current\":true}]", Some(wall_ms))
   emit_topic_refresh(sess, "loginSessions")
   rgn_settle(h, sess)
-  let off_frames2 = rtc_frames()
-  let mut saw_delta = false
-  for f in off_frames2 {
-    if core_bus::frame_id(f) != 253L { continue }
-    match f.kind {
-      core_bus::CoreFrameKind::Delta(253L, _, _, _) => saw_delta = true
-      core_bus::CoreFrameKind::Typed(_, _) => panic("must not emit Typed on refresh when typed bus is disabled")
-      _ => ()
-    }
-  }
-  w46b_rt_must(saw_delta, "off-bus refresh must emit Delta")
-  let _ = core_bus::enable(typed=false)
+  w46b_rt_must(rtc_frames().length() == 0, "must not emit bus markers on refresh when bus is disabled")
+  w46b_rt_must(emitted("{\"id\":253,\"delta\":[") >= 1 && emitted("\"Pixel 9 Pro\"") >= 1, "off-bus refresh must emit JSON delta: " + emitted_text())
+  core_bus::disable()
+  w46b_rt_must(core_bus::active_gen() == 0, "bus must remain disabled at test end")
   let _ = body2
   unsafe { pion_rt_test_set_now_ms(1796000000000L) }
 }

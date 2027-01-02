@@ -1388,11 +1388,11 @@ test "transcript: a session's threads keep their last, read and unread through t
   }
   let t = protocol::Topic::{ name: "session", params: [("station", base_codec::json_str(tr_st())), ("key", base_codec::json_str("k1"))] }
   match core.evaluate_view_topic(0L, t) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => {
-      let said = base_codec::json_stringify(v)
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Session(sv))) => {
+      let said = core_bus::view_text(core_bus::TypedView::Session(sv)).1
       tr_must(said != "null" && said.contains("\"last\":12") && said.contains("\"read\":9") && said.contains("\"unread\":3"), "the topic says its detail whole: " + said)
     }
-    _ => tr_must(false, "a value said")
+    _ => tr_must(false, "a typed session view said")
   }
 }
 
@@ -1411,11 +1411,11 @@ test "transcript: a session's detail a history batch brings keeps its threads, t
   tr_must(sim.threads.get(tr_st() + ":8").is_some(), "its thread kept as the batch brought it")
   let t = protocol::Topic::{ name: "session", params: [("station", base_codec::json_str(tr_st())), ("key", base_codec::json_str("k1"))] }
   match core.evaluate_view_topic(0L, t) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => {
-      let said = base_codec::json_stringify(v)
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Session(sv))) => {
+      let said = core_bus::view_text(core_bus::TypedView::Session(sv)).1
       tr_must(said.contains("\"id\":8") && said.contains("\"last\":20") && said.contains("\"read\":20") && said.contains("\"unread\":0"), "the topic says its thread whole: " + said)
     }
-    _ => tr_must(false, "a value said")
+    _ => tr_must(false, "a typed session view said")
   }
 }
 

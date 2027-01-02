@@ -1,0 +1,359 @@
+// Direct JSON-to-TypedView builders for `session` (`SessionDetail`) and `sessions` (`Array[Session]`).
+// Zero `stringify` -> `parse` roundtrips; returns `None` on non-contract shapes so callers retain legacy
+// `CoreEvent::Value` fallback verbatim.
+
+import "base_codec"
+import "core_bus"
+import "session_state"
+import "views"
+
+fn st_is_runtime(s : String) -> Bool {
+  s == "claude" || s == "codex" || s == "dsh" || s == "grok" || s == "cursor" || s == "devin" ||
+  s == "hermes" || s == "agy" || s == "pi" || s == "copilot" || s == "kiro" || s == "fx" ||
+  s == "vibe" || s == "acp" || s == "mar"
+}
+
+fn st_is_tone(s : String) -> Bool {
+  s == "accent" || s == "green" || s == "blue" || s == "red" || s == "amber" || s == "neutral"
+}
+
+fn st_is_opt_badge(s : Option[String]) -> Bool {
+  match s {
+    None => true
+    Some(x) => x == "run" || x == "block" || x == "failed"
+  }
+}
+
+fn st_is_opt_state_lead(s : Option[String]) -> Bool {
+  match s {
+    None => true
+    Some(x) => x == "need" || x == "done" || x == "wait" || x == "watch" || x == "decision" || x == "dismissed"
+  }
+}
+
+fn st_req_str(j : base_codec::Json, k : String) -> Option[String] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn st_opt_str(j : base_codec::Json, k : String) -> Result[Option[String], Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(base_codec::Json::Str(s)) => Ok(Some(s))
+    _ => Err(())
+  }
+}
+
+fn st_req_bool(j : base_codec::Json, k : String) -> Option[Bool] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+fn st_opt_bool(j : base_codec::Json, k : String) -> Result[Option[Bool], Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(base_codec::Json::Bool(b)) => Ok(Some(b))
+    _ => Err(())
+  }
+}
+
+fn st_i54_of(v : base_codec::Json) -> Option[Int64] {
+  match v {
+    base_codec::Json::Num(n, raw) =>
+    if core_bus::cb_is_i54_json_num(n, raw) {
+      if raw.length() > 0 { core_bus::parse_exact_json_i64(raw) } else { Some(n.to_int64()) }
+    } else {
+      None
+    }
+    _ => None
+  }
+}
+
+fn st_req_i54(j : base_codec::Json, k : String) -> Option[Int64] {
+  match base_codec::json_get(j, k) {
+    Some(v) => st_i54_of(v)
+    None => None
+  }
+}
+
+fn st_opt_i54(j : base_codec::Json, k : String) -> Result[Option[Int64], Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(v) => match st_i54_of(v) { Some(n) => Ok(Some(n)); None => Err(()) }
+  }
+}
+
+fn st_person_shown(j : base_codec::Json) -> Option[core_bus::TypedChatPersonShown] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "name") is Some(name) else { return None }
+  guard st_req_str(j, "display") is Some(display) else { return None }
+  guard st_opt_str(j, "picture") is Ok(picture) else { return None }
+  guard st_req_bool(j, "mine") is Some(mine) else { return None }
+  Some(core_bus::TypedChatPersonShown::{ name, display, picture, mine })
+}
+
+fn st_creator(j : base_codec::Json) -> Option[core_bus::TypedChatCreator] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "id") is Some(id) else { return None }
+  guard st_req_str(j, "name") is Some(name) else { return None }
+  guard st_opt_str(j, "email") is Ok(email) else { return None }
+  guard st_req_str(j, "via") is Some(via) else { return None }
+  guard st_opt_str(j, "picture") is Ok(picture) else { return None }
+  let shown = match base_codec::json_get(j, "shown") {
+    None | Some(base_codec::Json::Null) => None
+    Some(sv) => match st_person_shown(sv) { Some(ps) => Some(ps); None => return None }
+  }
+  Some(core_bus::TypedChatCreator::{ id, name, email, via, picture, shown })
+}
+
+fn st_opt_creator(j : base_codec::Json, k : String) -> Result[Option[core_bus::TypedChatCreator], Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(v) => match st_creator(v) { Some(c) => Ok(Some(c)); None => Err(()) }
+  }
+}
+
+fn st_attachment(j : base_codec::Json) -> Option[core_bus::TypedChatAttachment] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "name") is Some(name) else { return None }
+  guard st_req_str(j, "path") is Some(path) else { return None }
+  guard st_req_i54(j, "size") is Some(size) else { return None }
+  guard st_opt_i54(j, "width") is Ok(width) else { return None }
+  guard st_opt_i54(j, "height") is Ok(height) else { return None }
+  guard st_opt_str(j, "thumbhash") is Ok(thumbhash) else { return None }
+  guard st_opt_i54(j, "duration") is Ok(duration) else { return None }
+  guard st_opt_i54(j, "frames") is Ok(frames) else { return None }
+  guard st_opt_str(j, "owner") is Ok(owner) else { return None }
+  guard st_opt_str(j, "upload") is Ok(upload) else { return None }
+  guard st_opt_str(j, "sub") is Ok(sub) else { return None }
+  guard st_opt_bool(j, "unsigned") is Ok(unsigned) else { return None }
+  guard st_opt_bool(j, "join") is Ok(join) else { return None }
+  guard st_opt_bool(j, "oldStation") is Ok(old_station) else { return None }
+  guard st_opt_bool(j, "held") is Ok(held) else { return None }
+  Some(core_bus::TypedChatAttachment::{
+    name, path, size, width, height, thumbhash, duration, frames,
+    owner, upload, sub, unsigned, join, old_station, held, pv: None,
+  })
+}
+
+fn st_quote(j : base_codec::Json) -> Option[core_bus::TypedQuote] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "author") is Some(author) else { return None }
+  guard st_req_str(j, "text") is Some(text) else { return None }
+  guard st_req_str(j, "comment") is Some(comment) else { return None }
+  guard st_opt_str(j, "ts") is Ok(ts) else { return None }
+  guard st_opt_str(j, "role") is Ok(role) else { return None }
+  guard st_opt_str(j, "file") is Ok(file) else { return None }
+  Some(core_bus::TypedQuote::{ author, text, comment, ts, role, file })
+}
+
+fn st_membership(j : base_codec::Json) -> Option[core_bus::TypedThreadMembership] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_i54(j, "thread") is Some(thread) else { return None }
+  guard st_req_str(j, "session") is Some(session) else { return None }
+  guard st_req_str(j, "connect") is Some(connect) else { return None }
+  guard st_req_i54(j, "joinedAt") is Some(joined_at) else { return None }
+  Some(core_bus::TypedThreadMembership::{ thread, session, connect, joined_at })
+}
+
+fn st_message(j : base_codec::Json, c : PresentClock) -> Option[core_bus::TypedThreadMessage] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_i54(j, "seq") is Some(seq) else { return None }
+  guard st_req_i54(j, "thread") is Some(thread) else { return None }
+  guard st_req_str(j, "ts") is Some(ts) else { return None }
+  guard st_req_str(j, "authorKind") is Some(author_kind) else { return None }
+  guard st_req_str(j, "author") is Some(author) else { return None }
+  guard st_opt_str(j, "authorName") is Ok(author_name) else { return None }
+  guard st_opt_str(j, "authorPicture") is Ok(author_picture) else { return None }
+  guard st_opt_str(j, "authorModel") is Ok(author_model) else { return None }
+  guard st_opt_str(j, "authorRuntime") is Ok(author_runtime) else { return None }
+  guard st_req_str(j, "text") is Some(text) else { return None }
+  guard base_codec::json_get(j, "attachments") is Some(base_codec::Json::Arr(raw_atts)) else { return None }
+  let atts : Array[core_bus::TypedChatAttachment] = Array::with_capacity(raw_atts.length())
+  for a in raw_atts {
+    match st_attachment(a) { Some(ta) => atts.push(ta); None => return None }
+  }
+  guard base_codec::json_get(j, "quotes") is Some(base_codec::Json::Arr(raw_qs)) else { return None }
+  let qs : Array[core_bus::TypedQuote] = Array::with_capacity(raw_qs.length())
+  for q in raw_qs {
+    match st_quote(q) { Some(tq) => qs.push(tq); None => return None }
+  }
+  guard st_opt_str(j, "declared") is Ok(declared) else { return None }
+  guard st_opt_str(j, "ending") is Ok(ending) else { return None }
+  guard st_req_i54(j, "createdAt") is Some(created_at) else { return None }
+  guard st_opt_i54(j, "editedAt") is Ok(edited_at) else { return None }
+  let time = Some(core_bus::Fields::of([stamp_entry_typed("createdAt", created_at, c)]))
+  Some(core_bus::TypedThreadMessage::{
+    seq, thread, ts, author_kind, author, author_name, author_picture, author_model, author_runtime,
+    text, attachments: core_bus::Rows::of(atts), quotes: core_bus::Rows::of(qs),
+    declared, ending, created_at, edited_at, time,
+  })
+}
+
+/// Convert a raw `ChatThread` JSON object directly into `core_bus::TypedChatThread` with stamped `time`.
+pub fn chat_thread_typed_of(j : base_codec::Json, c : PresentClock) -> Option[core_bus::TypedChatThread] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_i54(j, "id") is Some(id) else { return None }
+  guard st_req_str(j, "surface") is Some(surface) else { return None }
+  guard st_req_str(j, "channel") is Some(channel) else { return None }
+  guard st_opt_str(j, "channelName") is Ok(channel_name) else { return None }
+  guard st_req_str(j, "threadTs") is Some(thread_ts) else { return None }
+  guard st_opt_str(j, "title") is Ok(title) else { return None }
+  guard st_opt_str(j, "createdBy") is Ok(created_by) else { return None }
+  guard st_opt_creator(j, "creator") is Ok(creator) else { return None }
+  guard st_req_i54(j, "createdAt") is Some(created_at) else { return None }
+  guard base_codec::json_get(j, "sessions") is Some(base_codec::Json::Arr(raw_sess)) else { return None }
+  let sessions : Array[core_bus::TypedThreadMembership] = Array::with_capacity(raw_sess.length())
+  for m in raw_sess {
+    match st_membership(m) { Some(tm) => sessions.push(tm); None => return None }
+  }
+  guard st_req_i54(j, "last") is Some(last) else { return None }
+  let last_message = match base_codec::json_get(j, "lastMessage") {
+    None | Some(base_codec::Json::Null) => None
+    Some(mv) => match st_message(mv, c) { Some(tm) => Some(tm); None => return None }
+  }
+  guard st_req_i54(j, "read") is Some(read) else { return None }
+  guard st_req_i54(j, "unread") is Some(unread) else { return None }
+  guard base_codec::json_get(j, "people") is Some(base_codec::Json::Arr(raw_people)) else { return None }
+  let people : Array[core_bus::TypedChatCreator] = Array::with_capacity(raw_people.length())
+  for p in raw_people {
+    match st_creator(p) { Some(tp) => people.push(tp); None => return None }
+  }
+  guard st_opt_str(j, "firstText") is Ok(first_text) else { return None }
+  let time = Some(core_bus::Fields::of([stamp_entry_typed("createdAt", created_at, c)]))
+  Some(core_bus::TypedChatThread::{
+    id, surface, channel, channel_name, thread_ts, title, created_by, creator,
+    created_at, sessions: core_bus::Rows::of(sessions), last, last_message,
+    read, unread, people: core_bus::Rows::of(people), first_text, time,
+  })
+}
+
+/// Convert a raw `TurnRecord` JSON object directly into `core_bus::TypedTurnRecord`.
+pub fn turn_record_typed_of(j : base_codec::Json) -> Option[core_bus::TypedTurnRecord] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "id") is Some(id) else { return None }
+  guard st_req_str(j, "kind") is Some(kind) else { return None }
+  guard st_opt_str(j, "outcome") is Ok(outcome) else { return None }
+  guard st_opt_str(j, "declared") is Ok(declared) else { return None }
+  guard st_opt_str(j, "ending") is Ok(ending) else { return None }
+  guard st_opt_i54(j, "waitSeconds") is Ok(wait_seconds) else { return None }
+  guard st_opt_str(j, "detail") is Ok(detail) else { return None }
+  guard st_req_i54(j, "startedAt") is Some(started_at) else { return None }
+  guard st_opt_i54(j, "endedAt") is Ok(ended_at) else { return None }
+  Some(core_bus::TypedTurnRecord::{
+    id, kind, outcome, declared, ending, wait_seconds, detail, started_at, ended_at,
+  })
+}
+
+fn st_check_opt_i54_keys(j : base_codec::Json, keys : Array[String]) -> Bool {
+  for k in keys {
+    match base_codec::json_get(j, k) {
+      None | Some(base_codec::Json::Null) => ()
+      Some(v) => if st_i54_of(v).is_none() { return false }
+    }
+  }
+  true
+}
+
+fn st_check_raw_session_nums(raw : base_codec::Json) -> Bool {
+  match base_codec::json_get(raw, "context") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Num(n, raw_n)) =>
+    if !core_bus::cb_is_u32_json_num(n, raw_n) {
+      return false
+    }
+    _ => return false
+  }
+  if !st_check_opt_i54_keys(raw, ["createdAt", "lastActiveAt", "pending", "chat"]) {
+    return false
+  }
+  match base_codec::json_get(raw, "lastTurn") {
+    Some(lt) if lt is base_codec::Json::Obj(_) => {
+      if !st_check_opt_i54_keys(lt, ["resetAt", "retryAt"]) {
+        return false
+      }
+      match base_codec::json_get(lt, "about") {
+        Some(ab) if ab is base_codec::Json::Obj(_) =>
+        if !st_check_opt_i54_keys(ab, ["thread", "seq"]) {
+          return false
+        }
+        _ => ()
+      }
+      match base_codec::json_get(lt, "activeJobs") {
+        Some(aj) if aj is base_codec::Json::Obj(_) =>
+        if !st_check_opt_i54_keys(aj, ["total", "runningJobs", "portServices", "runningSchedules", "pausedSchedules"]) {
+          return false
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(raw, "watch") {
+    Some(w) if w is base_codec::Json::Obj(_) =>
+    if !st_check_opt_i54_keys(w, ["since", "at"]) {
+      return false
+    }
+    _ => ()
+  }
+  true
+}
+
+/// Convert a raw station session JSON object directly into a stamped `core_bus::TypedSession`.
+/// Returns `None` on non-object or out-of-contract shapes so callers retain legacy `CoreEvent::Value` fallback.
+pub fn session_typed_of(
+  raw : base_codec::Json,
+  c : PresentClock,
+  lang : String,
+  reads : views::ChatReads,
+) -> Option[core_bus::TypedSession] {
+  guard raw is base_codec::Json::Obj(_) else { return None }
+  if !st_check_raw_session_nums(raw) {
+    return None
+  }
+  let shown = views::session_shown(session_state::raw_session(raw), None, reads, lang=lang).as_typed()
+  if !st_is_runtime(shown.runtime) ||
+  !st_is_tone(shown.tone) ||
+  !st_is_opt_badge(shown.mark) ||
+  !st_is_opt_state_lead(shown.status_lead) {
+    return None
+  }
+  let stamped = stamp_session_typed(shown, c)
+  if !core_bus::typed_session_valid(stamped) {
+    return None
+  }
+  Some(stamped)
+}
+
+/// Convert a raw `SessionDetail` JSON object directly into `core_bus::TypedSessionDetailView`.
+/// Returns `None` on non-object, missing `session`/`threads`/`turns`, or any invalid element.
+pub fn session_detail_typed_of(
+  d : base_codec::Json,
+  c : PresentClock,
+  lang : String,
+  reads : views::ChatReads,
+) -> Option[core_bus::TypedSessionDetailView] {
+  guard d is base_codec::Json::Obj(_) else { return None }
+  guard base_codec::json_get(d, "session") is Some(raw_s) else { return None }
+  guard session_typed_of(raw_s, c, lang, reads) is Some(session) else { return None }
+  guard base_codec::json_get(d, "threads") is Some(base_codec::Json::Arr(raw_ths)) else { return None }
+  let threads : Array[core_bus::TypedChatThread] = Array::with_capacity(raw_ths.length())
+  for th in raw_ths {
+    match chat_thread_typed_of(th, c) { Some(tt) => threads.push(tt); None => return None }
+  }
+  guard base_codec::json_get(d, "turns") is Some(base_codec::Json::Arr(raw_turns)) else { return None }
+  let turns : Array[core_bus::TypedTurnRecord] = Array::with_capacity(raw_turns.length())
+  for tr in raw_turns {
+    match turn_record_typed_of(tr) { Some(tt) => turns.push(tt); None => return None }
+  }
+  let view = core_bus::TypedSessionDetailView::{
+    session,
+    threads: core_bus::Rows::of(threads),
+    turns: core_bus::Rows::of(turns),
+  }
+  if core_bus::typed_session_detail_valid(view) { Some(view) } else { None }
+}

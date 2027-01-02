@@ -1,0 +1,353 @@
+// Wave 47 Lane A typed views for `session` (`SessionDetail`), `sessions` (`Array[Session]`),
+// `jobs` (`Array[Job]`), `link` (`Link`), and `thread` (`ChatThread`).
+// Reuses existing `TypedSession`, `TypedJob`, `TypedLink`, `TypedChatCreator`, `TypedChatAttachment`,
+// `TypedQuote`, and `TypedStampEntry` structs with 1:1 `shared/shapes/` camelCase keys.
+
+import "json"
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedThreadMembership {
+  pub thread : Int64
+  pub session : String
+  pub connect : String
+  pub joined_at : Int64
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedThreadMessage {
+  pub seq : Int64
+  pub thread : Int64
+  pub ts : String
+  pub author_kind : String
+  pub author : String
+  pub author_name : Option[String]
+  pub author_picture : Option[String]
+  pub author_model : Option[String]
+  pub author_runtime : Option[String]
+  pub text : String
+  pub attachments : Rows[TypedChatAttachment]
+  pub quotes : Rows[TypedQuote]
+  pub declared : Option[String]
+  pub ending : Option[String]
+  pub created_at : Int64
+  pub edited_at : Option[Int64]
+  pub time : Option[Fields[TypedStampEntry]]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedChatThread {
+  pub id : Int64
+  pub surface : String
+  pub channel : String
+  pub channel_name : Option[String]
+  pub thread_ts : String
+  pub title : Option[String]
+  pub created_by : Option[String]
+  pub creator : Option[TypedChatCreator]
+  pub created_at : Int64
+  pub sessions : Rows[TypedThreadMembership]
+  pub last : Int64
+  pub last_message : Option[TypedThreadMessage]
+  pub read : Int64
+  pub unread : Int64
+  pub people : Rows[TypedChatCreator]
+  pub first_text : Option[String]
+  pub time : Option[Fields[TypedStampEntry]]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedTurnRecord {
+  pub id : String
+  pub kind : String
+  pub outcome : Option[String]
+  pub declared : Option[String]
+  pub ending : Option[String]
+  pub wait_seconds : Option[Int64]
+  pub detail : Option[String]
+  pub started_at : Int64
+  pub ended_at : Option[Int64]
+}
+
+#derive(Eq, Json)
+pub struct TypedSessionDetailView {
+  pub session : TypedSession
+  pub threads : Rows[TypedChatThread]
+  pub turns : Rows[TypedTurnRecord]
+}
+
+/// Top-level array view for `sessions` (`Array[Session]`).
+#derive(Eq)
+pub struct TypedSessionsView {
+  pub items : Rows[TypedSession]
+}
+
+pub impl json::WriteJson for TypedSessionsView {
+  fn write_json(self : TypedSessionsView, sb : StringBuilder) -> Unit {
+    sb.write_char('[')
+    for i in 0..<self.items.items.length() {
+      if i > 0 {
+        sb.write_char(',')
+      }
+      self.items.items[i].write_json(sb)
+    }
+    sb.write_char(']')
+  }
+}
+
+pub impl json::FromJson for TypedSessionsView {
+  fn read_json(r : json::Reader) -> Result[TypedSessionsView, json::DecodeError] {
+    r.begin_array()?
+    let out : Array[TypedSession] = []
+    while r.next_element()? {
+      out.push(TypedSession::read_json(r)?)
+    }
+    Ok(TypedSessionsView::{ items: Rows::of(out) })
+  }
+}
+
+/// Top-level array view for `jobs` (`Array[Job]`).
+#derive(Eq)
+pub struct TypedJobsView {
+  pub items : Rows[TypedJob]
+}
+
+pub impl json::WriteJson for TypedJobsView {
+  fn write_json(self : TypedJobsView, sb : StringBuilder) -> Unit {
+    sb.write_char('[')
+    for i in 0..<self.items.items.length() {
+      if i > 0 {
+        sb.write_char(',')
+      }
+      self.items.items[i].write_json(sb)
+    }
+    sb.write_char(']')
+  }
+}
+
+pub impl json::FromJson for TypedJobsView {
+  fn read_json(r : json::Reader) -> Result[TypedJobsView, json::DecodeError] {
+    r.begin_array()?
+    let out : Array[TypedJob] = []
+    while r.next_element()? {
+      out.push(TypedJob::read_json(r)?)
+    }
+    Ok(TypedJobsView::{ items: Rows::of(out) })
+  }
+}
+
+fn st_strip_att_pv(atts : Rows[TypedChatAttachment]) -> Rows[TypedChatAttachment] {
+  let mut dirty = false
+  for a in atts.items {
+    if a.pv.is_some() {
+      dirty = true
+      break
+    }
+  }
+  if !dirty {
+    return atts
+  }
+  let out : Array[TypedChatAttachment] = Array::with_capacity(atts.items.length())
+  for a in atts.items {
+    out.push(if a.pv.is_some() { TypedChatAttachment::{ ..a, pv: None } } else { a })
+  }
+  Rows::of(out)
+}
+
+/// Strip transient `pv` preview fields from `TypedChatThread.last_message.attachments`.
+pub fn typed_chat_thread_strip_pv(t : TypedChatThread) -> TypedChatThread {
+  match t.last_message {
+    Some(m) => {
+      let clean = st_strip_att_pv(m.attachments)
+      if physical_equal(clean, m.attachments) {
+        t
+      } else {
+        TypedChatThread::{ ..t, last_message: Some(TypedThreadMessage::{ ..m, attachments: clean }) }
+      }
+    }
+    None => t
+  }
+}
+
+/// Strip transient `pv` preview fields from all threads inside `TypedSessionDetailView`.
+pub fn typed_session_detail_strip_pv(v : TypedSessionDetailView) -> TypedSessionDetailView {
+  let mut dirty = false
+  for t in v.threads.items {
+    let clean = typed_chat_thread_strip_pv(t)
+    if !physical_equal(clean, t) {
+      dirty = true
+      break
+    }
+  }
+  if !dirty {
+    return v
+  }
+  let out : Array[TypedChatThread] = Array::with_capacity(v.threads.items.length())
+  for t in v.threads.items {
+    out.push(typed_chat_thread_strip_pv(t))
+  }
+  TypedSessionDetailView::{ ..v, threads: Rows::of(out) }
+}
+
+fn cb_opt_u32(n : Option[Int64]) -> Bool {
+  match n {
+    Some(x) => x >= 0L && x <= 4294967295L
+    None => true
+  }
+}
+
+fn typed_stamps_valid(fs : Option[Fields[TypedStampEntry]]) -> Bool {
+  match fs {
+    Some(m) => {
+      for e in m.items {
+        if !e.stamp.at.is_finite() {
+          return false
+        }
+      }
+      true
+    }
+    None => true
+  }
+}
+
+/// Validate `I54`, `U32`, and finite timestamp bounds on `TypedSession`.
+pub fn typed_session_valid(s : TypedSession) -> Bool {
+  if !cb_opt_u32(s.context) ||
+  !cb_is_i54(s.pending) ||
+  !cb_opt_i54(s.created_at) ||
+  !cb_opt_i54(s.last_active_at) ||
+  !cb_opt_i54(s.compactions) ||
+  !cb_opt_i54(s.chat) ||
+  !typed_stamps_valid(s.time) {
+    return false
+  }
+  if s.last_turn is Some(lt) {
+    if !cb_opt_i54(lt.reset_at) || !cb_opt_i54(lt.retry_at) {
+      return false
+    }
+    if lt.about is Some(ab) && (!cb_is_i54(ab.thread) || !cb_is_i54(ab.seq)) {
+      return false
+    }
+    if lt.active_jobs is Some(aj) && (
+      !cb_is_i54(aj.total) ||
+      !cb_is_i54(aj.running_jobs) ||
+      !cb_is_i54(aj.port_services) ||
+      !cb_is_i54(aj.running_schedules) ||
+      !cb_is_i54(aj.paused_schedules)
+    ) {
+      return false
+    }
+  }
+  if s.watch is Some(w) && (!cb_is_i54(w.since) || !cb_is_i54(w.at)) {
+    return false
+  }
+  true
+}
+
+/// Validate all sessions in `TypedSessionsView`.
+pub fn typed_sessions_valid(v : TypedSessionsView) -> Bool {
+  for s in v.items.items {
+    if !typed_session_valid(s) {
+      return false
+    }
+  }
+  true
+}
+
+/// Validate `I54` fields on `TypedJob`.
+pub fn typed_job_valid(j : TypedJob) -> Bool {
+  if !cb_opt_i54(j.port) || !cb_is_i54(j.restarts) || !cb_opt_i54(j.run_count) {
+    return false
+  }
+  for n in j.notices.items {
+    if !cb_is_i54(n.at) {
+      return false
+    }
+  }
+  if j.runs is Some(rs) {
+    for r in rs.items {
+      if !cb_is_i54(r.at) ||
+      !cb_opt_i54(r.ended_at) ||
+      !cb_opt_i54(r.history_entry) ||
+      !cb_opt_i54(r.message_seq) ||
+      !cb_opt_i54(r.exit_code) {
+        return false
+      }
+    }
+  }
+  if j.schedule is Some(sc) && (!cb_opt_i54(sc.every_sec) || !cb_opt_i54(sc.at_ms) || !cb_opt_i54(sc.next_run_at)) {
+    return false
+  }
+  if j.schedule_view is Some(sv) && !cb_opt_i54(sv.next_at) {
+    return false
+  }
+  true
+}
+
+/// Validate all jobs in `TypedJobsView`.
+pub fn typed_jobs_valid(v : TypedJobsView) -> Bool {
+  for j in v.items.items {
+    if !typed_job_valid(j) {
+      return false
+    }
+  }
+  true
+}
+
+/// Validate `I54` and finite timestamp fields on `TypedChatThread`.
+pub fn typed_chat_thread_valid(t : TypedChatThread) -> Bool {
+  if !cb_is_i54(t.id) ||
+  !cb_is_i54(t.created_at) ||
+  !cb_is_i54(t.last) ||
+  !cb_is_i54(t.read) ||
+  !cb_is_i54(t.unread) ||
+  !typed_stamps_valid(t.time) {
+    return false
+  }
+  for m in t.sessions.items {
+    if !cb_is_i54(m.thread) || !cb_is_i54(m.joined_at) {
+      return false
+    }
+  }
+  if t.last_message is Some(msg) {
+    if !cb_is_i54(msg.seq) ||
+    !cb_is_i54(msg.thread) ||
+    !cb_is_i54(msg.created_at) ||
+    !cb_opt_i54(msg.edited_at) ||
+    !typed_stamps_valid(msg.time) {
+      return false
+    }
+    for a in msg.attachments.items {
+      if validate_chat_att(a) is Err(_) {
+        return false
+      }
+    }
+  }
+  true
+}
+
+/// Validate `TypedTurnRecord`.
+pub fn typed_turn_record_valid(t : TypedTurnRecord) -> Bool {
+  cb_opt_i54(t.wait_seconds) && cb_is_i54(t.started_at) && cb_opt_i54(t.ended_at)
+}
+
+/// Validate `TypedSessionDetailView`.
+pub fn typed_session_detail_valid(v : TypedSessionDetailView) -> Bool {
+  if !typed_session_valid(v.session) {
+    return false
+  }
+  for t in v.threads.items {
+    if !typed_chat_thread_valid(t) {
+      return false
+    }
+  }
+  for tr in v.turns.items {
+    if !typed_turn_record_valid(tr) {
+      return false
+    }
+  }
+  true
+}

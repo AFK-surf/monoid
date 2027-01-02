@@ -4111,3 +4111,124 @@ test "TypedStationRow incremental UTF-8 sanitization and key collision match vie
   let tw = core_bus::view_text(vw).1
   rv_must(base_codec::json_stringify(jw) == base_codec::json_stringify(parse_json_or_str(tw)), "wide labels parity")
 }
+
+test "w47a router views: session, sessions, jobs, link, thread off-bus (unkeyed+keyed) and on-bus TypedView" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let whole_flag : Array[Bool] = [false]
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool {
+    whole_flag[0] && (t.name == "session" || t.name == "sessions" || t.name == "jobs" || t.name == "link" || t.name == "thread")
+  }, fn(_) { () })
+
+  let s0 = "{\"key\":\"s1\",\"runtime\":\"claude\",\"context\":100,\"createdAt\":1700000000000,\"lastActiveAt\":1700000001000,\"process\":\"running\",\"pending\":0,\"statusText\":\"Running\",\"tone\":\"accent\",\"titleText\":\"Fix bug\",\"agentText\":\"Claude\",\"runtimeText\":\"Claude\",\"efforts\":[\"high\"]}"
+  let s1 = "{\"key\":\"s1\",\"runtime\":\"claude\",\"context\":200,\"createdAt\":1700000000000,\"lastActiveAt\":1700000005000,\"process\":\"idle\",\"pending\":1,\"statusText\":\"Idle\",\"tone\":\"neutral\",\"titleText\":\"Fix bug\",\"agentText\":\"Claude\",\"runtimeText\":\"Claude\",\"efforts\":[\"high\"]}"
+  let s2 = "{\"key\":\"s2\",\"runtime\":\"codex\",\"context\":50,\"createdAt\":1700000002000,\"lastActiveAt\":1700000003000,\"process\":\"warm\",\"pending\":0,\"statusText\":\"Warm\",\"tone\":\"green\",\"titleText\":\"Review\",\"agentText\":\"Codex\",\"runtimeText\":\"Codex\",\"efforts\":[\"medium\"]}"
+  let th0 = "{\"id\":42,\"surface\":\"web\",\"channel\":\"c1\",\"threadTs\":\"1\",\"title\":\"Hello\",\"createdAt\":1700000000000,\"sessions\":[],\"last\":1,\"read\":1,\"unread\":0,\"people\":[]}"
+  let th1 = "{\"id\":42,\"surface\":\"web\",\"channel\":\"c1\",\"threadTs\":\"1\",\"title\":\"Updated\",\"createdAt\":1700000000000,\"sessions\":[],\"last\":2,\"read\":1,\"unread\":1,\"people\":[]}"
+
+  let cases : Array[(String, Topic, String, String, Bool)] = [
+    (
+      "session",
+      Topic::{ name: "session", params: [("station", base_codec::json_str("ws1/st1")), ("key", base_codec::json_str("s1"))] },
+      "{\"session\":" + s0 + ",\"threads\":[" + th0 + "],\"turns\":[{\"id\":\"t1\",\"kind\":\"user\",\"startedAt\":1700000000000}]}",
+      "{\"session\":" + s1 + ",\"threads\":[" + th1 + "],\"turns\":[{\"id\":\"t1\",\"kind\":\"user\",\"startedAt\":1700000000000,\"endedAt\":1700000005000}]}",
+      false,
+    ),
+    (
+      "sessions",
+      Topic::{ name: "sessions", params: [("station", base_codec::json_str("ws1/st1"))] },
+      "[" + s0 + "," + s2 + "]",
+      "[" + s2 + "," + s1 + "]",
+      true,
+    ),
+    (
+      "jobs",
+      Topic::{ name: "jobs", params: [("station", base_codec::json_str("ws1/st1"))] },
+      "[{\"id\":\"j1\",\"session\":\"s1\",\"name\":\"dev\",\"state\":\"running\",\"restarts\":0,\"notices\":[]},{\"id\":\"j2\",\"session\":\"s1\",\"name\":\"watch\",\"state\":\"running\",\"restarts\":0,\"notices\":[]}]",
+      "[{\"id\":\"j2\",\"session\":\"s1\",\"name\":\"watch\",\"state\":\"done\",\"restarts\":1,\"notices\":[]},{\"id\":\"j1\",\"session\":\"s1\",\"name\":\"dev\",\"state\":\"running\",\"restarts\":0,\"notices\":[]}]",
+      true,
+    ),
+    (
+      "link",
+      Topic::{ name: "link", params: [] },
+      "{\"state\":\"connecting\",\"message\":\"Reconnecting to the station over encrypted relay link\",\"retrying\":true,\"cause\":\"transient network reset during handover\"}",
+      "{\"state\":\"online\",\"message\":\"Reconnecting to the station over encrypted relay link\",\"retrying\":false,\"cause\":\"transient network reset during handover\"}",
+      false,
+    ),
+    (
+      "thread",
+      Topic::{ name: "thread", params: [("station", base_codec::json_str("ws1/st1")), ("id", base_codec::json_int(42))] },
+      th0,
+      th1,
+      false,
+    ),
+  ]
+
+  for i in 0..<cases.length() {
+    let (label, topic, raw0, raw1, expect_keyed_op) = cases[i]
+    rv_must(wire_delta_view(label, false), label + " wire_delta_view(unkeyed) must be true")
+    rv_must(wire_delta_view(label, true), label + " wire_delta_view(keyed) must be true")
+    guard core_bus::view_read(label, raw0) is Some(v0) else { panic("bad v0 for " + label) }
+    guard core_bus::view_read(label, raw1) is Some(v1) else { panic("bad v1 for " + label) }
+    let want0 = rv_parse_json(core_bus::view_text(v0).1)
+    let want1 = rv_parse_json(core_bus::view_text(v1).1)
+    let cur : Array[core_bus::TypedView] = [v0]
+    r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] {
+      Some(CoreEvent::View(id, cur[0]))
+    })
+
+    // 1. Off-bus unkeyed: Value -> Delta
+    whole_flag[0] = false
+    let sub_u = (i * 3 + 101).to_int64()
+    match r.handle(CoreRequest::Subscribe(sub_u, topic, false, None, None, SubGen::none())) {
+      Some(CoreEvent::Value(id, v, None)) => rv_must(id == sub_u && json_equal(v, want0), label + " unkeyed frame 1 != want0")
+      _ => rv_must(false, "expected " + label + " unkeyed frame 1 Value")
+    }
+    cur[0] = v1
+    match r.refresh_sub(sub_u) {
+      Some(CoreEvent::Delta(id, ops, None, false)) => {
+        let got1 = apply_keyed(want0, ops)
+        rv_must(id == sub_u && json_equal(got1, want1), label + " unkeyed frame 2 Delta != want1")
+      }
+      _ => rv_must(false, "expected " + label + " unkeyed frame 2 Delta")
+    }
+
+    // 2. Off-bus keyed: Value -> Delta (keyed ops for `sessions` and `jobs`)
+    let sub_k = (i * 3 + 102).to_int64()
+    cur[0] = v0
+    match r.handle(CoreRequest::Subscribe(sub_k, topic, true, None, None, SubGen::none())) {
+      Some(CoreEvent::Value(id, v, None)) => rv_must(id == sub_k && json_equal(v, want0), label + " keyed frame 1 != want0")
+      _ => rv_must(false, "expected " + label + " keyed frame 1 Value")
+    }
+    cur[0] = v1
+    match r.refresh_sub(sub_k) {
+      Some(CoreEvent::Delta(id, ops, None, false)) => {
+        if expect_keyed_op {
+          let mut saw_key_op = false
+          for op in ops {
+            if base_codec::json_get(op, "key").is_some() { saw_key_op = true }
+          }
+          rv_must(saw_key_op, label + " keyed Delta must contain key ops: " + base_codec::json_stringify(base_codec::json_arr(ops)))
+        }
+        let got1 = apply_keyed(want0, ops)
+        rv_must(id == sub_k && json_equal(got1, want1), label + " keyed frame 2 Delta != want1")
+      }
+      _ => rv_must(false, "expected " + label + " keyed frame 2 Delta")
+    }
+
+    // 3. On-bus native typed: stays CoreEvent::View
+    whole_flag[0] = true
+    let sub_t = (i * 3 + 103).to_int64()
+    cur[0] = v0
+    match r.handle(CoreRequest::Subscribe(sub_t, topic, true, None, None, SubGen::none())) {
+      Some(CoreEvent::View(id, tv)) => rv_must(id == sub_t && core_bus::same_view(Some(tv), Some(v0)), label + " typed frame 1 mismatch")
+      _ => rv_must(false, "expected " + label + " typed frame 1 View")
+    }
+    cur[0] = v1
+    match r.refresh_sub(sub_t) {
+      Some(CoreEvent::View(id, tv)) => rv_must(id == sub_t && core_bus::same_view(Some(tv), Some(v1)), label + " typed frame 2 mismatch")
+      _ => rv_must(false, "expected " + label + " typed frame 2 View")
+    }
+  }
+}
