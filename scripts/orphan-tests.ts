@@ -9,7 +9,7 @@
 //   node scripts/orphan-tests.ts
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { basename, dirname, join, normalize } from "node:path";
+import { basename, dirname, join, posix } from "node:path";
 
 /// A test file by its name (vendor/ has its own upstream's).
 export const TEST = /\.(?:test|spec)\.(?:[cm]?[jt]s|tsx|py)$|(?:^|\/)test_[^/]+\.py$|[-_]e2e\.(?:[cm]?[jt]s|py)$|(?:^|\/)contract\.py$/;
@@ -51,6 +51,11 @@ const WITHOUT: Record<string, string> = {
 export type Pick = { by: string; takes: string; says: string };
 export type Rules = { lists: readonly string[]; picks: readonly Pick[]; without: Readonly<Record<string, string>> };
 export type RunStep = { command: string; workdir: string; matrix: Readonly<Record<string, readonly string[]>> };
+export type ReachableOptions = {
+  excludeWorkflows?: ReadonlySet<string> | undefined;
+  excludeScripts?: ReadonlySet<string> | undefined;
+  skipMissing?: boolean | undefined;
+};
 
 /// Strips `#` comments from shell lines (ignoring `#` inside single/double quotes).
 export function stripShellComments(text: string): string {
@@ -447,18 +452,34 @@ function extractRawTemplateCommands(cleanJs: string): string[] {
 
 type WorkItem = { file: string; base: string; command: string; matrix: Readonly<Record<string, readonly string[]>> };
 
-/// What is wrong, a line each: tests nothing runs in CI, and rules gone stale.
-export function orphans(tracked: readonly string[], read: (file: string) => string, rules: Rules): string[] {
+/// Collects all test files reachable from CI workflows through called `.sh` scripts, `package.json` scripts, LISTS, and PICKS.
+export function collectReachableTests(
+  tracked: readonly string[],
+  read: (file: string) => string | undefined,
+  rules: { lists: readonly string[]; picks: readonly Pick[] },
+  opts: ReachableOptions = {},
+): { run: Set<string>; issues: string[] } {
+  const norm = (p: string) => posix.normalize(p.replace(/\\/g, "/"));
   const tests = tracked.filter((f) => TEST.test(f) && !f.startsWith("vendor/"));
   const known = new Set(tests);
   const has = new Set(tracked);
   const run = new Set<string>();
   const issues: string[] = [];
 
+  const readText = (file: string): string | undefined => {
+    try {
+      return read(file);
+    } catch (err) {
+      if (opts.skipMissing && (err as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+      throw err;
+    }
+  };
+
   const take = (pattern: string) => {
     if (!pattern || pattern.includes("$")) return;
     if (!/[*{]/.test(pattern)) {
-      if (known.has(pattern)) run.add(pattern);
+      const p = norm(pattern);
+      if (known.has(p)) run.add(p);
       return;
     }
     const re = patternOf(pattern);
@@ -475,9 +496,11 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
     queue.push(item);
   };
 
-  const workflows = tracked.filter((f) => WORKFLOWS.test(f) && !f.startsWith("vendor/"));
+  const workflows = tracked.filter((f) => WORKFLOWS.test(f) && !f.startsWith("vendor/") && !opts.excludeWorkflows?.has(f));
   for (const wf of workflows) {
-    for (const step of stepsOf(read(wf))) {
+    const text = readText(wf);
+    if (text === undefined) continue;
+    for (const step of stepsOf(text)) {
       enqueue({ file: wf, base: step.workdir, command: stripShellComments(step.command), matrix: step.matrix });
     }
   }
@@ -489,7 +512,8 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
     let s = pkgCache.get(pkgPath);
     if (!s) {
       try {
-        s = (JSON.parse(read(pkgPath)) as { scripts?: Record<string, string> }).scripts ?? {};
+        const text = readText(pkgPath);
+        s = text ? ((JSON.parse(text) as { scripts?: Record<string, string> }).scripts ?? {}) : {};
       } catch {
         s = {};
       }
@@ -501,7 +525,7 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
   const resolveIn = (bases: Iterable<string>, rel: string): string | null => {
     if (!rel || rel.includes("$")) return null;
     for (const b of bases) {
-      const candidate = normalize(join(b, rel));
+      const candidate = norm(posix.join(b, rel));
       if (has.has(candidate)) return candidate;
     }
     return null;
@@ -514,18 +538,19 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
     const t = cleaned
       .replace(/\btouches\s+(?:'[^']*'|"[^"]*")/g, "touches ''")
       .replace(/\$(?:PWD|GITHUB_WORKSPACE|ROOT|root)\b|\$\{(?:PWD|GITHUB_WORKSPACE|ROOT|root)\}/g, "");
-    const bases = new Set<string>([normalize(item.base)]);
+    const bases = new Set<string>([norm(item.base)]);
     for (const m of t.matchAll(/(?:\bcd|--dir|\s-C)\s+["']?([\w./-]+)/g)) {
       const dir = m[1]!;
       if (dir.includes("$")) continue;
-      bases.add(normalize(join(item.base, dir)));
+      bases.add(norm(posix.join(item.base, dir)));
     }
 
     // 1. Follow `.sh` script invocations.
     for (const m of cleaned.matchAll(/(?:^|[;&|(\s])(?:(?:sh|bash)\s+(?:-[a-zA-Z]+\s+)*)?["']?([\w./-]+\.sh)["']?([^\n;&|]*)/g)) {
       const shPath = resolveIn(bases, m[1]!);
-      if (!shPath) continue;
-      const shText = read(shPath);
+      if (!shPath || opts.excludeScripts?.has(shPath)) continue;
+      const shText = readText(shPath);
+      if (shText === undefined) continue;
       const argsRaw = (m[2] ?? "").trim();
       const dispatch = parseShellCaseDispatch(shText);
       if (dispatch) {
@@ -547,13 +572,13 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
       const dirArg = m[1];
       const scriptName = m[2]!;
       if (["install", "exec", "dlx", "add", "remove", "ci", "store", "fetch", "pack", "publish", "why", "ls"].includes(scriptName)) continue;
-      const searchBases = dirArg ? [normalize(join(item.base, dirArg)), normalize(dirArg)] : [...bases];
+      const searchBases = dirArg ? [norm(posix.join(item.base, dirArg)), norm(dirArg)] : [...bases];
       for (const b of searchBases) {
-        const pkgPath = normalize(join(b, "package.json"));
+        const pkgPath = norm(posix.join(b, "package.json"));
         if (!has.has(pkgPath)) continue;
         const scriptCmd = readPkgScripts(pkgPath)[scriptName];
         if (scriptCmd) {
-          enqueue({ file: pkgPath, base: dirname(pkgPath), command: stripShellComments(scriptCmd), matrix: item.matrix });
+          enqueue({ file: pkgPath, base: posix.dirname(pkgPath), command: stripShellComments(scriptCmd), matrix: item.matrix });
         }
       }
     }
@@ -569,7 +594,7 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
     for (const p of new Set(paths)) {
       if (p.includes("$")) continue;
       const rel = p.replace(/^\/+/, "");
-      for (const b of bases) take(normalize(join(b, rel)));
+      for (const b of bases) take(norm(posix.join(b, rel)));
     }
   };
 
@@ -577,7 +602,7 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
 
   // Helper: whether a runner file is invoked by at least one reachable command (never matching raw YAML/comments).
   const isReached = (file: string) => {
-    const tail = `${basename(dirname(file))}/${basename(file)}`;
+    const tail = `${posix.basename(posix.dirname(file))}/${posix.basename(file)}`;
     return reachedCommands.some((c) => c.command.includes(file) || c.command.includes(tail));
   };
 
@@ -595,7 +620,9 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
         issues.push(`${file}: a LISTS entry no command reads: take it out, or run it`);
         continue;
       }
-      const suites = JSON.parse(read(file)) as Record<string, { files?: string[] }>;
+      const listText = readText(file);
+      if (listText === undefined) continue;
+      const suites = JSON.parse(listText) as Record<string, { files?: string[] }>;
       // Collect every suite name or prefix actually invoked by reachable commands.
       const invokedExact = new Set<string>();
       const invokedPrefixes = new Set<string>();
@@ -616,7 +643,7 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
             invokedExact.add(arg);
           }
         }
-        const helperBase = basename(helper);
+        const helperBase = posix.basename(helper);
         for (const m of c.command.matchAll(new RegExp(`${helperBase.replace(/\./g, "\\.")}["']?\\s+(?:node-args|files)\\s+["']?([^\\s"']+)["']?`, "g"))) {
           invokedExact.add(m[1]!);
         }
@@ -627,25 +654,29 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
       for (const [suiteKey, def] of Object.entries(suites)) {
         const active = invokedExact.has(suiteKey) || [...invokedPrefixes].some((p) => suiteKey.startsWith(p));
         if (!active) continue;
-        for (const f of def.files ?? []) take(normalize(f));
+        for (const f of def.files ?? []) take(norm(f));
       }
     } else if (file.endsWith("pion-station-e2e-gate.mjs")) {
       if (!isReached(file)) {
         issues.push(`${file}: a LISTS entry no command reads: take it out, or run it`);
         continue;
       }
-      const cleanJs = stripJsComments(read(file));
-      for (const f of extractSuiteArrayFiles(cleanJs, "SUITES")) take(normalize(f));
+      const gateText = readText(file);
+      if (gateText === undefined) continue;
+      const cleanJs = stripJsComments(gateText);
+      for (const f of extractSuiteArrayFiles(cleanJs, "SUITES")) take(norm(f));
       const includesQuarantined = reachedCommands.some((c) => c.command.includes("pion-station-e2e-gate.mjs") && c.command.includes("--include-quarantined"));
       if (includesQuarantined) {
-        for (const f of extractSuiteArrayFiles(cleanJs, "QUARANTINED_SUITES")) take(normalize(f));
+        for (const f of extractSuiteArrayFiles(cleanJs, "QUARANTINED_SUITES")) take(norm(f));
       }
     } else if (file.endsWith("windows-checks.ts")) {
       if (!isReached(file)) {
         issues.push(`${file}: a LISTS entry no command reads: take it out, or run it`);
         continue;
       }
-      const cleanJs = stripJsComments(read(file));
+      const winText = readText(file);
+      if (winText === undefined) continue;
+      const cleanJs = stripJsComments(winText);
       for (const cmd of extractRawTemplateCommands(cleanJs)) {
         enqueue({ file, base: ".", command: stripShellComments(cmd), matrix: {} });
       }
@@ -655,8 +686,10 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
         issues.push(`${file}: a LISTS entry no command reads: take it out, or run it`);
         continue;
       }
-      const cleanJs = stripJsComments(read(file));
-      enqueue({ file, base: dirname(file), command: cleanJs, matrix: {} });
+      const listText = readText(file);
+      if (listText === undefined) continue;
+      const cleanJs = stripJsComments(listText);
+      enqueue({ file, base: posix.dirname(file), command: cleanJs, matrix: {} });
       while (queue.length > 0) processCommand(queue.shift()!);
     }
   }
@@ -665,9 +698,22 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
   for (const { by, takes, says } of rules.picks) {
     if (!has.has(by)) issues.push(`${by}: a PICKS entry with no such file: take it out`);
     else if (!isReached(by)) issues.push(`${by}: a PICKS entry no command runs: take it out, or run it`);
-    else if (!stripJsComments(read(by)).includes(says)) issues.push(`${by}: no longer says ${JSON.stringify(says)}: correct what PICKS has it take`);
-    else take(takes);
+    else {
+      const byText = readText(by);
+      if (byText === undefined) continue;
+      if (!stripJsComments(byText).includes(says)) issues.push(`${by}: no longer says ${JSON.stringify(says)}: correct what PICKS has it take`);
+      else take(takes);
+    }
   }
+
+  return { run, issues };
+}
+
+/// What is wrong, a line each: tests nothing runs in CI, and rules gone stale.
+export function orphans(tracked: readonly string[], read: (file: string) => string, rules: Rules): string[] {
+  const tests = tracked.filter((f) => TEST.test(f) && !f.startsWith("vendor/"));
+  const known = new Set(tests);
+  const { run, issues } = collectReachableTests(tracked, read, rules);
 
   for (const [file, why] of Object.entries(rules.without)) {
     if (why.trim() === "") issues.push(`${file}: in WITHOUT with no reason`);

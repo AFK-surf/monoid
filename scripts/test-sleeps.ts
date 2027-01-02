@@ -20,16 +20,16 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { extname, join, normalize } from "node:path";
+import { join, posix } from "node:path";
 import type { Node } from "typescript";
 import { type Lang, lex } from "./lex.ts";
-import { extractSuiteArrayFiles, stripJsComments } from "./orphan-tests.ts";
+import { LISTS, PICKS, collectReachableTests, extractSuiteArrayFiles, stripJsComments } from "./orphan-tests.ts";
 
 export const MAIN_SCOPE_SOURCE =
-  "^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^client/(shell|iroh-wasm)/src/.+\\.rs$|^client/shell/tests/.+\\.rs$|^libs/mesh-transport/(src|tests)/.+\\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\\.rs$|^station/native/rescue/tests/.+\\.rs$|^station/side/(claude-token-e2e\\.ts|login-peer-e2e\\.ts|pion-station-sessions-host-e2e\\.test\\.ts)$|^pion/station-main/scripts/verify-native-diff\\.test\\.ts$|^scripts/[^/]+\\.test\\.[cm]?[jt]s$|^web/test/prefs\\.test\\.mjs$";
+  "^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^pion/station-host/host_mesh/integration/.+\\.pion$|^pion/app/scripts/(test-stillfail-web|cold-start-web|test-pdf-web|trace_test)\\.mjs$|^client/(shell|iroh-wasm)/src/.+\\.rs$|^client/shell/tests/.+\\.rs$|^libs/mesh-transport/(src|tests)/.+\\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\\.rs$|^station/native/rescue/tests/.+\\.rs$|^station/side/(claude-token-e2e\\.ts|login-peer-e2e\\.ts|pion-station-sessions-host-e2e\\.test\\.ts)$|^pion/station-main/scripts/verify-native-diff\\.test\\.ts$|^scripts/native-download-test\\.mjs$|^scripts/[^/]+\\.test\\.[cm]?[jt]s$|^web/test/prefs\\.test\\.mjs$";
 export const PION_UNIT_SOURCE = "^pion/.+_test\\.(pion|c)$";
 export const META_TRIGGER_SOURCE =
-  "^scripts/(test-sleeps\\.(ts|allow\\.json)|side\\.sh|lex\\.ts|orphan-tests\\.ts|pion-station-e2e-gate\\.mjs)$|^pion/station-host/tests/ci-tap-suites\\.json$";
+  "^scripts/(test-sleeps\\.(ts|allow\\.json)|side\\.sh|lex\\.ts|orphan-tests\\.ts|pion-station-e2e-gate\\.mjs|check\\.sh)$|^pion/station-host/tests/ci-tap-suites\\.json$";
 export const SCOPE = new RegExp(`(?:${MAIN_SCOPE_SOURCE})|(?:${PION_UNIT_SOURCE})`);
 export const PION_UNIT = new RegExp(PION_UNIT_SOURCE);
 const RUST_EMBEDDED_SRC =
@@ -577,24 +577,54 @@ export function sideFiles(sideSh: string, tracked: readonly string[]): Set<strin
 }
 
 /// Formal blocking CI test files declared in manifests outside the default directory scopes
-/// (`ci-tap-suites.json`, `pion-station-e2e-gate.mjs` `SUITES`, and `scripts/check.sh` G3).
-/// These files are always scanned even if `scripts/side.sh` also matches them.
-export function formalCiFiles(read: (file: string) => string): Set<string> {
-  const out = new Set<string>();
-  const tap = JSON.parse(read("pion/station-host/tests/ci-tap-suites.json")) as Record<string, { files?: string[] }>;
-  for (const def of Object.values(tap)) {
-    for (const f of def.files ?? []) out.add(normalize(f));
-  }
-  const gate = stripJsComments(read("scripts/pion-station-e2e-gate.mjs"));
-  for (const f of extractSuiteArrayFiles(gate, "SUITES")) out.add(normalize(f));
-  const checkSh = read("scripts/check.sh");
-  const g3Line = checkSh.split("\n").find((l) => l.includes('remembered "tests: Pion station sessions host (G3)"'));
-  if (g3Line) {
-    const base = /\bcd station\b/.test(g3Line) ? "station" : ".";
-    for (const m of g3Line.matchAll(/(?:^|[\s"'=])((?:station\/)?side\/[\w./-]+\.(?:[cm]?[jt]s))(?=$|[\s"';)|&>])/g)) {
-      const rel = m[1]!;
-      out.add(normalize(rel.startsWith("station/") ? rel : join(base, rel)));
+/// (`ci-tap-suites.json`, `pion-station-e2e-gate.mjs` `SUITES`, `scripts/check.sh` G3), plus every test
+/// reachable from non-`side.yml` workflows through `scripts/orphan-tests.ts` (including `pnpm`/`npm`
+/// `package.json` scripts and `scripts/check.sh`). These files are never exempted by `scripts/side.sh`.
+export function formalCiFiles(
+  read: (file: string) => string | undefined,
+  tracked: readonly string[] = [],
+  opts: { skipMissing?: boolean } = {},
+): Set<string> {
+  const norm = (p: string) => posix.normalize(p.replace(/\\/g, "/"));
+  const readText = (file: string): string | undefined => {
+    try {
+      return read(file);
+    } catch (err) {
+      if (opts.skipMissing && (err as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+      throw err;
     }
+  };
+  const out = new Set<string>();
+  const tapText = readText("pion/station-host/tests/ci-tap-suites.json");
+  if (tapText !== undefined && tapText !== "") {
+    const tap = JSON.parse(tapText) as Record<string, { files?: string[] }>;
+    for (const def of Object.values(tap)) {
+      for (const f of def.files ?? []) out.add(norm(f));
+    }
+  }
+  const gateText = readText("scripts/pion-station-e2e-gate.mjs");
+  if (gateText !== undefined && gateText !== "") {
+    const gate = stripJsComments(gateText);
+    for (const f of extractSuiteArrayFiles(gate, "SUITES")) out.add(norm(f));
+  }
+  const checkSh = readText("scripts/check.sh");
+  if (checkSh !== undefined && checkSh !== "") {
+    const g3Line = checkSh.split("\n").find((l) => l.includes('remembered "tests: Pion station sessions host (G3)"'));
+    if (g3Line) {
+      const base = /\bcd station\b/.test(g3Line) ? "station" : ".";
+      for (const m of g3Line.matchAll(/(?:^|[\s"'=])((?:station\/)?side\/[\w./-]+\.(?:[cm]?[jt]s))(?=$|[\s"';)|&>])/g)) {
+        const rel = m[1]!;
+        out.add(norm(rel.startsWith("station/") ? rel : posix.join(base, rel)));
+      }
+    }
+  }
+  if (tracked.length > 0) {
+    const { run } = collectReachableTests(tracked, readText, { lists: LISTS, picks: PICKS }, {
+      excludeWorkflows: new Set([".github/workflows/side.yml"]),
+      excludeScripts: new Set(["scripts/side.sh", "scripts/host-sessions-made-with.sh"]),
+      skipMissing: opts.skipMissing,
+    });
+    for (const f of run) out.add(norm(f));
   }
   return out;
 }
@@ -609,9 +639,14 @@ export function isScopedFile(file: string, side: ReadonlySet<string>, formal: Re
 export type Off = { file: string; now: number; allowed: number | undefined };
 export type Raised = { file: string; now: number; was: number };
 
-/// Maps each changed path (`newPath`) to the path to read at `--base` (`oldPath` for renames `R...`,
-/// `newPath` otherwise — copies `C...` stay mapped to `newPath` so copied waits still count as new).
-export function parseDiffBaseMap(nulOutput: string): Map<string, string> {
+/// Maps each changed path (`newPath`) to the path to read at `--base` (`oldPath` for renames `R...` when `oldPath`
+/// shares the extension and was itself scoped at `--base`, `newPath` otherwise — copies `C...` and cross-scope
+/// renames stay mapped to `newPath` so newly entered waits count as `was = 0`).
+export function parseDiffBaseMap(
+  nulOutput: string,
+  isBaseScoped?: (oldPath: string) => boolean,
+): Map<string, string> {
+  const norm = (p: string) => posix.normalize(p.replace(/\\/g, "/"));
   const out = new Map<string, string>();
   const toks = nulOutput.split("\0");
   let i = 0;
@@ -622,15 +657,27 @@ export function parseDiffBaseMap(nulOutput: string): Map<string, string> {
       const oldPath = toks[i++];
       const newPath = toks[i++];
       if (oldPath && newPath) {
-        out.set(newPath, SOURCE.test(oldPath) && extname(oldPath) === extname(newPath) ? oldPath : newPath);
+        const oldNorm = norm(oldPath);
+        const newNorm = norm(newPath);
+        const inherit =
+          SOURCE.test(oldNorm) &&
+          posix.extname(oldNorm) === posix.extname(newNorm) &&
+          (isBaseScoped ? isBaseScoped(oldNorm) : true);
+        out.set(newNorm, inherit ? oldNorm : newNorm);
       }
     } else if (status.startsWith("C")) {
       i++;
       const newPath = toks[i++];
-      if (newPath) out.set(newPath, newPath);
+      if (newPath) {
+        const newNorm = norm(newPath);
+        out.set(newNorm, newNorm);
+      }
     } else {
       const path = toks[i++];
-      if (path) out.set(path, path);
+      if (path) {
+        const pNorm = norm(path);
+        out.set(pNorm, pNorm);
+      }
     }
   }
   return out;
@@ -732,7 +779,7 @@ if (import.meta.main) {
   const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" }).split("\0").filter((f) => f !== "");
   const read = (f: string) => readFileSync(join(root, f), "utf8");
   const side = sideFiles(read("scripts/side.sh"), tracked);
-  const formal = formalCiFiles(read);
+  const formal = formalCiFiles(read, tracked, { skipMissing: true });
   const counts = new Map<string, number>();
   for (const f of tracked) {
     if (!isScopedFile(f, side, formal) || !matchesFilter(f, opts)) continue;
@@ -749,20 +796,45 @@ if (import.meta.main) {
   let base: Map<string, number> | undefined;
   if (baseRef) {
     // The files in scope the change touched, each counted again as the base had it, by this counter.
-    // Follow high-similarity renames (-M90%) to their pre-rename path; never map copies (C), which add waits.
+    // Follow high-similarity renames (-M90%) to their pre-rename path only when oldPath was scoped at baseRef;
+    // never map copies (C) or cross-scope renames, which introduce new waits into scope.
     const diffOut = execFileSync("git", ["diff", "--name-status", "-M90%", "-z", baseRef, "--"], { cwd: root, encoding: "utf8" });
-    const diffMap = parseDiffBaseMap(diffOut);
+    const hasRename = /(?:^|\0)R\d*\0/.test(diffOut);
+    const baseCache = new Map<string, string | undefined>();
+    const readAtBase = (p: string): string | undefined => {
+      const key = posix.normalize(p.replace(/\\/g, "/"));
+      if (baseCache.has(key)) return baseCache.get(key);
+      try {
+        const text = execFileSync("git", ["show", `${baseRef}:${key}`], {
+          cwd: root,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+          maxBuffer: 1 << 28,
+        });
+        baseCache.set(key, text);
+        return text;
+      } catch {
+        baseCache.set(key, undefined);
+        return undefined;
+      }
+    };
+    let isBaseScoped: ((oldPath: string) => boolean) | undefined;
+    if (hasRename) {
+      const baseTracked = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", baseRef], {
+        cwd: root,
+        encoding: "utf8",
+        maxBuffer: 1 << 28,
+      }).split("\0").filter(Boolean);
+      const baseSideSh = readAtBase("scripts/side.sh");
+      const baseSide = baseSideSh === undefined ? new Set<string>() : sideFiles(baseSideSh, baseTracked);
+      const baseFormal = formalCiFiles(readAtBase, baseTracked, { skipMissing: true });
+      isBaseScoped = (oldPath) => isScopedFile(oldPath, baseSide, baseFormal);
+    }
+    const diffMap = parseDiffBaseMap(diffOut, isBaseScoped);
     const touched = [...diffMap.keys()].filter((f) => f !== "" && isScopedFile(f, side, formal) && matchesFilter(f, opts));
     base = baseCounts(
       touched,
-      (f) => {
-        const basePath = diffMap.get(f) ?? f;
-        try {
-          return execFileSync("git", ["show", `${baseRef}:${basePath}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 28 });
-        } catch {
-          return undefined;
-        }
-      },
+      (f) => readAtBase(diffMap.get(f) ?? f),
       (f) => diffMap.get(f) ?? f,
     );
   }

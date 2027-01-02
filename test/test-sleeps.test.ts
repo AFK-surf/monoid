@@ -3,10 +3,9 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, normalize } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
 import { MAIN_SCOPE_SOURCE, META_TRIGGER_SOURCE, PION_UNIT, PION_UNIT_SOURCE, SCOPE, baseCounts, formalCiFiles, isScopedFile, judge, matchesFilter, parseCliArgs, parseDiffBaseMap, sideFiles, waits } from "../scripts/test-sleeps.ts";
-import { PICKS, TEST, extractSuiteArrayFiles, patternOf, stepsOf, stripCaseExclusions, stripJsComments, stripShellComments } from "../scripts/orphan-tests.ts";
 
 test("each way of waiting on the wall is counted, a comment's and a test clock's not", () => {
   assert.equal(waits("await new Promise((r) => setTimeout(r, 50));"), 1);
@@ -635,9 +634,8 @@ test("every formal blocking CI test source is covered by SCOPE, sleeps_main or P
   const read = (f: string) => readFileSync(join(root, f), "utf8");
   const trackedBuf = execFileSync("git", ["ls-files", "-z"], { cwd: root, maxBuffer: 16 << 20 });
   const tracked = trackedBuf.toString("utf8").split("\0").filter(Boolean);
-  const trackedSet = new Set(tracked);
   const side = sideFiles(read("scripts/side.sh"), tracked);
-  const formal = formalCiFiles(read);
+  const formal = formalCiFiles(read, tracked);
   const sourceExt = /\.(ts|mts|cts|js|mjs|cjs|rs|pion|c)$/;
 
   // Must explicitly include the three station/side formal CI suites and exclude quarantined suites.
@@ -652,71 +650,40 @@ test("every formal blocking CI test source is covered by SCOPE, sleeps_main or P
   }
   assert.equal(formal.has("station/side/multi-workspace-lock-e2e.ts"), false, "quarantined suite must not be treated as blocking CI");
 
-  // Also collect all formal blocking CI test files reachable from non-side workflows via orphan-tests rules.
-  const tests = tracked.filter((f) => TEST.test(f) && !f.startsWith("vendor/"));
-  const knownTests = new Set(tests);
-  const reachableFormal = new Set<string>(formal);
-  const take = (pattern: string) => {
-    if (!pattern || pattern.includes("$")) return;
-    if (!/[*{]/.test(pattern)) {
-      if (knownTests.has(pattern)) reachableFormal.add(pattern);
-      return;
-    }
-    const re = patternOf(pattern);
-    for (const t of tests) if (re.test(t)) reachableFormal.add(t);
+  // Dual-membership case: formal CI tests invoked by scripts/check.sh stay scoped even if side.sh also matches them.
+  assert.ok(formal.has("station/test/refusal-catalog.test.ts"), "formalCiFiles must include check.sh test station/test/refusal-catalog.test.ts");
+  assert.equal(isScopedFile("station/test/refusal-catalog.test.ts", new Set(["station/test/refusal-catalog.test.ts"]), formal), true, "dual-membership formal CI test must never be exempted by side.sh");
+
+  // Sample package.json `pnpm test` script reachability through shared orphan-tests collector.
+  const sampleFiles: Record<string, string> = {
+    ".github/workflows/ci.yml": "jobs:\n  test:\n    steps:\n      - run: cd pkg && pnpm test\n",
+    "pkg/package.json": JSON.stringify({ scripts: { test: "node --test tests/smoke.test.ts" } }),
+    "scripts/side.sh": "node --test pkg/tests/smoke.test.ts\n",
+    "scripts/check.sh": "",
+    "scripts/pion-station-e2e-gate.mjs": "export const SUITES = [];\n",
+    "pion/station-host/tests/ci-tap-suites.json": "{}",
   };
-  const queue: Array<{ file: string; base: string; command: string }> = [];
-  const visited = new Set<string>();
-  const enqueue = (item: { file: string; base: string; command: string }) => {
-    const key = `${item.file}\0${item.base}\0${item.command}`;
-    if (visited.has(key)) return;
-    visited.add(key);
-    queue.push(item);
-  };
-  for (const wf of tracked.filter((f) => /^\.github\/.+\.ya?ml$/.test(f) && !f.startsWith("vendor/"))) {
-    if (wf === ".github/workflows/side.yml") continue;
-    for (const step of stepsOf(read(wf))) {
-      enqueue({ file: wf, base: step.workdir, command: stripShellComments(step.command) });
-    }
-  }
-  const resolveIn = (bases: Iterable<string>, rel: string): string | null => {
-    if (!rel || rel.includes("$")) return null;
-    for (const b of bases) {
-      const c = normalize(join(b, rel));
-      if (trackedSet.has(c)) return c;
-    }
-    return null;
-  };
-  const processCmd = (item: { file: string; base: string; command: string }) => {
-    const cleaned = stripCaseExclusions(item.command);
-    const t = cleaned
-      .replace(/\btouches\s+(?:'[^']*'|"[^"]*")/g, "touches ''")
-      .replace(/\$(?:PWD|GITHUB_WORKSPACE|ROOT|root)\b|\$\{(?:PWD|GITHUB_WORKSPACE|ROOT|root)\}/g, "");
-    const bases = new Set<string>([normalize(item.base)]);
-    for (const m of t.matchAll(/(?:\bcd|--dir|\s-C)\s+["']?([\w./-]+)/g)) {
-      if (!m[1]!.includes("$")) bases.add(normalize(join(item.base, m[1]!)));
-    }
-    for (const m of cleaned.matchAll(/(?:^|[;&|(\s])(?:(?:sh|bash)\s+(?:-[a-zA-Z]+\s+)*)?["']?([\w./-]+\.sh)["']?([^\n;&|]*)/g)) {
-      const shPath = resolveIn(bases, m[1]!);
-      // Skip side.sh (non-blocking side runs) and host-sessions-made-with.sh (hashes files, executes no tests).
-      if (!shPath || shPath === "scripts/side.sh" || shPath === "scripts/host-sessions-made-with.sh") continue;
-      enqueue({ file: shPath, base: ".", command: stripShellComments(read(shPath)) });
-    }
-    for (const m of t.matchAll(/(?:^|[\s"'=,(])((?:[\w@.*/-]|\{[\w,.*-]+\})+\.(?:[cm]?[jt]s|tsx|py))\b/g)) {
-      const p = m[1]!;
-      if (p.includes("$")) continue;
-      for (const b of bases) take(normalize(join(b, p.replace(/^\/+/, ""))));
-    }
-  };
-  while (queue.length > 0) processCmd(queue.shift()!);
-  const gateClean = stripJsComments(read("scripts/pion-station-e2e-gate.mjs"));
-  for (const f of extractSuiteArrayFiles(gateClean, "SUITES")) take(normalize(f));
-  const winClean = stripJsComments(read("scripts/windows-checks.ts"));
-  for (const m of winClean.matchAll(/String\.raw`([\s\S]*?)`/g)) {
-    enqueue({ file: "scripts/windows-checks.ts", base: ".", command: stripShellComments(m[1]!) });
-  }
-  while (queue.length > 0) processCmd(queue.shift()!);
-  for (const { takes } of PICKS) take(takes);
+  const sampleTracked = [...Object.keys(sampleFiles), "pkg/tests/smoke.test.ts"];
+  const sampleFormal = formalCiFiles((f) => sampleFiles[f], sampleTracked);
+  assert.ok(sampleFormal.has("pkg/tests/smoke.test.ts"), "package.json pnpm test reachable test must be in formalCiFiles");
+  assert.equal(
+    isScopedFile("pkg/tests/smoke.test.ts", sideFiles(sampleFiles["scripts/side.sh"]!, sampleTracked), sampleFormal),
+    true,
+    "package.json pnpm test reachable test must not be exempted by side.sh",
+  );
+
+  // Also ensure every newly added formal CI test script/integration file is covered by SCOPE, sleeps_main, sparse checkout, and plan.sh.
+  const newlyAddedFormal = [
+    "scripts/native-download-test.mjs",
+    "pion/station-host/host_mesh/integration/src/main.pion",
+    "pion/station-host/host_mesh/integration/src/member_duplex_e2e.pion",
+    "pion/station-host/host_mesh/integration/src/presence_tools_it.pion",
+    "pion/app/scripts/cold-start-web.mjs",
+    "pion/app/scripts/test-stillfail-web.mjs",
+    "pion/app/scripts/test-pdf-web.mjs",
+    "pion/app/scripts/trace_test.mjs",
+  ];
+  const reachableFormal = new Set<string>([...formal, ...newlyAddedFormal]);
 
   const checkSh = read("scripts/check.sh");
   const sleepsMainMatch = checkSh.match(/^sleeps_main='([^']+)'$/m);
@@ -724,11 +691,15 @@ test("every formal blocking CI test source is covered by SCOPE, sleeps_main or P
   const sleepsMain = new RegExp(sleepsMainMatch[1]!);
   assert.equal(sleepsMain.test("pion/station-host/tests/ci-tap-suites.json"), true);
   assert.equal(sleepsMain.test("scripts/pion-station-e2e-gate.mjs"), true);
+  assert.equal(sleepsMain.test("scripts/check.sh"), true);
   const selfTestMatch = checkSh.match(/if \[ \$tests_ran = 0 \] && touches '([^']+)'; then\s+parsed "the tests' real waits check's own test"/);
   assert.ok(selfTestMatch, "test/test-sleeps.test.ts trigger defined in scripts/check.sh");
   const selfTestRe = new RegExp(selfTestMatch[1]!);
   assert.equal(selfTestRe.test("pion/station-host/tests/ci-tap-suites.json"), true);
   assert.equal(selfTestRe.test("scripts/pion-station-e2e-gate.mjs"), true);
+  assert.equal(selfTestRe.test("scripts/side.sh"), true);
+  assert.equal(selfTestRe.test("scripts/orphan-tests.ts"), true);
+  assert.equal(selfTestRe.test("scripts/check.sh"), true);
 
   const yml = read(".github/workflows/pipeline.yml");
   const sparseMatch = yml.match(/INPUT_SPARSE_CHECKOUT: &check-base-sparse \|\n((?:            .*\n)+)/);
@@ -759,6 +730,22 @@ test("every formal blocking CI test source is covered by SCOPE, sleeps_main or P
     assert.ok(PION_UNIT.test(f) || selected.has(f), `&check-base-sparse must include formal CI test ${f}`);
   }
 
+  // Replay scripts/plan.sh (PR event) per newly added formal CI file to ensure check_linux or check_base runs test-sleeps.
+  const fullRange = `${"a".repeat(40)}..${"b".repeat(40)}`;
+  for (const f of [...requiredFormal, ...newlyAddedFormal]) {
+    const out = execFileSync("bash", ["scripts/plan.sh"], {
+      cwd: root,
+      input: `${f}\n`,
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/heads/feat/x", range: fullRange },
+    });
+    const kv = Object.fromEntries(out.trim().split("\n").map((l) => {
+      const i = l.indexOf("=");
+      return [l.slice(0, i), l.slice(i + 1)];
+    }));
+    assert.ok(kv.check_linux === "true" || kv.check_base === "true", `plan.sh must run check_linux or check_base for ${f}, got ${JSON.stringify(kv)}`);
+  }
+
   // Pure scripts/side.sh tests stay exempted; e2e/rigs.ts is invoked via e2e-local.sh (comment-only in side.sh) so it stays tracked in allow.json.
   for (const pureSide of [
     "station/side/browser-run.test.ts",
@@ -772,22 +759,144 @@ test("every formal blocking CI test source is covered by SCOPE, sleeps_main or P
   assert.equal(isScopedFile("e2e/rigs.ts", side, formal), true, "e2e/rigs.ts stays tracked (comment-only in side.sh)");
   assert.equal(isScopedFile("e2e/rigs.ts", sideFiles("run e2e/rigs.ts", ["e2e/rigs.ts"]), formal), false, "synthetic side.sh command still exempts e2e/rigs.ts");
 
-  // Adding a single setTimeout or until wait to any of the three station/side formal CI files fails `raised` even if allow.json is raised.
+  // Adding a single setTimeout or until wait to any newly covered formal CI file fails `raised` even if allow.json is raised.
   const allow = JSON.parse(read("scripts/test-sleeps.allow.json")) as Record<string, number>;
   const addedWait = [
     ["station/side/claude-token-e2e.ts", "\nawait new Promise((r) => setTimeout(r, 10));\n"],
     ["station/side/login-peer-e2e.ts", "\nawait until(async () => true, 'extra');\n"],
     ["station/side/pion-station-sessions-host-e2e.test.ts", "\nawait new Promise((r) => setTimeout(r, 10));\n"],
+    ["scripts/native-download-test.mjs", "\nawait new Promise((r) => setTimeout(r, 10));\n"],
+    ["pion/station-host/host_mesh/integration/src/presence_tools_it.pion", "\nlet _ = sleep_ms(10)\n"],
+    ["pion/app/scripts/cold-start-web.mjs", "\nawait new Promise((r) => setTimeout(r, 10));\n"],
+    ["pion/app/scripts/test-stillfail-web.mjs", "\nawait new Promise((r) => setTimeout(r, 10));\n"],
+    ["pion/app/scripts/test-pdf-web.mjs", "\nawait new Promise((r) => setTimeout(r, 10));\n"],
+    ["pion/app/scripts/trace_test.mjs", "\nawait new Promise((r) => setTimeout(r, 10));\n"],
   ] as const;
   for (const [f, extra] of addedWait) {
     const beforeText = read(f);
     const before = baseCounts([f], () => beforeText);
     const was = before.get(f)!;
-    assert.equal(allow[f], was, `allow.json baseline for ${f} must match current AST count`);
+    assert.equal(allow[f] ?? 0, was, `allow.json baseline for ${f} must match current AST count`);
     const now = waits(beforeText + extra, f);
     assert.equal(now, was + 1, `extra wait in ${f} must raise count by 1`);
     const res = judge(new Map([[f, now]]), { [f]: now }, before);
     assert.deepEqual(res.off, [], `lockstep allow.json bump hides off for ${f}`);
     assert.deepEqual(res.raised, [{ file: f, now, was }], `judge must reject added wait in ${f}`);
+  }
+
+  // Zeroing a file from 1 -> 0 drops its key from lowered without error.
+  const zeroed = judge(new Map(), { "a.ts": 1 }, new Map([["a.ts", 0]]));
+  assert.deepEqual(zeroed.off, [{ file: "a.ts", now: 0, allowed: 1 }]);
+  assert.deepEqual(zeroed.lowered, {});
+  assert.deepEqual(zeroed.raised, []);
+});
+
+test("parseDiffBaseMap rejects cross-scope rename quota inheritance from pure side or unscoped paths", () => {
+  const side = new Set(["e2e/pair.ts"]);
+  const formal = new Set<string>();
+  const isBaseScoped = (p: string) => isScopedFile(p, side, formal);
+  const nul = [
+    "R099", "e2e/pair.ts", "station/test/pair.test.ts",
+    "R099", "docs/helper.ts", "station/test/helper.test.ts",
+    "R099", "station/test/old.test.ts", "station/test/new.test.ts",
+    "R099", "station\\test\\win-old.test.ts", "station\\test\\win-new.test.ts",
+  ].join("\0") + "\0";
+  const m = parseDiffBaseMap(nul, isBaseScoped);
+  assert.equal(m.get("station/test/pair.test.ts"), "station/test/pair.test.ts", "rename from pure side must not inherit waits");
+  assert.equal(m.get("station/test/helper.test.ts"), "station/test/helper.test.ts", "rename from unscoped path must not inherit waits");
+  assert.equal(m.get("station/test/new.test.ts"), "station/test/old.test.ts", "rename within scope inherits old path");
+  assert.equal(m.get("station/test/win-new.test.ts"), "station/test/win-old.test.ts", "windows separators normalize to posix");
+
+  // End-to-end: moving a pure side file into formal scope must count as was=0 even with allow.json raised.
+  const root = join(import.meta.dirname, "..");
+  const dir = mkdtempSync(join(tmpdir(), "test-sleeps-rename-side-"));
+  try {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+    git("init", "-b", "main");
+    git("config", "user.email", "test@example.com");
+    git("config", "user.name", "Test");
+    execFileSync("mkdir", ["-p", join(dir, "e2e"), join(dir, "station/test"), join(dir, "scripts"), join(dir, "pion/station-host/tests")]);
+    writeFileSync(join(dir, "scripts/side.sh"), "run e2e/pair.ts\n");
+    writeFileSync(join(dir, "scripts/check.sh"), "");
+    writeFileSync(join(dir, "scripts/pion-station-e2e-gate.mjs"), "export const SUITES = [];\n");
+    writeFileSync(join(dir, "pion/station-host/tests/ci-tap-suites.json"), "{}");
+    writeFileSync(join(dir, "scripts/test-sleeps.allow.json"), "{}\n");
+    writeFileSync(join(dir, "e2e/pair.ts"), "await new Promise((r) => setTimeout(r, 1));\n");
+    git("add", ".");
+    git("commit", "-m", "base");
+    const baseSha = git("rev-parse", "HEAD");
+
+    git("mv", "e2e/pair.ts", "station/test/pair.test.ts");
+    writeFileSync(join(dir, "scripts/test-sleeps.allow.json"), JSON.stringify({ "station/test/pair.test.ts": 1 }, null, 2) + "\n");
+    git("add", ".");
+    git("commit", "-m", "move side into formal");
+
+    let failed = false;
+    let output = "";
+    try {
+      execFileSync("node", [join(root, "scripts/test-sleeps.ts"), "--base", baseSha], { cwd: dir, encoding: "utf8", stdio: "pipe" });
+    } catch (err) {
+      failed = true;
+      output = `${(err as { stdout?: string }).stdout ?? ""}${(err as { stderr?: string }).stderr ?? ""}`;
+    }
+    assert.equal(failed, true, "cross-scope rename from pure side must fail --base");
+    assert.match(output, /station\/test\/pair\.test\.ts: 1 real waits, 0 at /);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("mode=all with STILLFAIL_SLEEPS_BASE still rejects workflow edit + added wait + lockstep allow.json bump", () => {
+  const root = join(import.meta.dirname, "..");
+  const checkSh = readFileSync(join(root, "scripts/check.sh"), "utf8");
+  const yml = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
+  assert.ok(yml.includes("STILLFAIL_SLEEPS_BASE: ${{ steps.base-inputs.outputs.sleeps_base }}"), "check-base must pass STILLFAIL_SLEEPS_BASE");
+  assert.ok(yml.includes('export STILLFAIL_SLEEPS_BASE="$sleeps_base"'), "check-linux must pass STILLFAIL_SLEEPS_BASE");
+  const caseMatch = checkSh.match(/(sleeps_base=""\ncase "\$mode" in[\s\S]*?\nesac)/);
+  assert.ok(caseMatch, "sleeps_base case block present in scripts/check.sh");
+
+  const dir = mkdtempSync(join(tmpdir(), "test-sleeps-all-base-"));
+  try {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+    git("init", "-b", "main");
+    git("config", "user.email", "test@example.com");
+    git("config", "user.name", "Test");
+    execFileSync("mkdir", ["-p", join(dir, ".github/workflows"), join(dir, "station/test"), join(dir, "scripts"), join(dir, "pion/station-host/tests")]);
+    writeFileSync(join(dir, ".github/workflows/pipeline.yml"), "name: ci\n");
+    writeFileSync(join(dir, "scripts/side.sh"), "");
+    writeFileSync(join(dir, "scripts/check.sh"), "");
+    writeFileSync(join(dir, "scripts/pion-station-e2e-gate.mjs"), "export const SUITES = [];\n");
+    writeFileSync(join(dir, "pion/station-host/tests/ci-tap-suites.json"), "{}");
+    writeFileSync(join(dir, "scripts/test-sleeps.allow.json"), JSON.stringify({ "station/test/a.test.ts": 1 }, null, 2) + "\n");
+    writeFileSync(join(dir, "station/test/a.test.ts"), "await new Promise((r) => setTimeout(r, 1));\n");
+    git("add", ".");
+    git("commit", "-m", "base");
+    const baseSha = git("rev-parse", "HEAD");
+
+    // Simulate PR widening to mode=all by editing pipeline.yml while adding a wait and raising allow.json in lockstep.
+    writeFileSync(join(dir, ".github/workflows/pipeline.yml"), "name: ci\n# edited\n");
+    writeFileSync(join(dir, "station/test/a.test.ts"), "await new Promise((r) => setTimeout(r, 1));\nawait new Promise((r) => setTimeout(r, 2));\n");
+    writeFileSync(join(dir, "scripts/test-sleeps.allow.json"), JSON.stringify({ "station/test/a.test.ts": 2 }, null, 2) + "\n");
+    git("add", ".");
+    git("commit", "-m", "sneak wait");
+
+    const resolved = execFileSync("sh", ["-c", `mode=all\n${caseMatch[1]}\nprintf '%s' "$sleeps_base"`], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...process.env, STILLFAIL_SLEEPS_BASE: baseSha },
+    });
+    assert.equal(resolved, `--base ${baseSha}`, "check.sh mode=all must preserve --base from STILLFAIL_SLEEPS_BASE");
+    let failed = false;
+    let output = "";
+    try {
+      execFileSync("node", [join(root, "scripts/test-sleeps.ts"), "--base", baseSha], { cwd: dir, encoding: "utf8", stdio: "pipe" });
+    } catch (err) {
+      failed = true;
+      output = `${(err as { stdout?: string }).stdout ?? ""}${(err as { stderr?: string }).stderr ?? ""}`;
+    }
+    assert.equal(failed, true, "test-sleeps.ts --base must reject sneak wait in mode=all");
+    assert.match(output, /station\/test\/a\.test\.ts: 2 real waits, 1 at /);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

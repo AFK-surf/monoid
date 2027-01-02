@@ -2027,11 +2027,8 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
     "pion/app/scripts/test_ci_plan_pion_ui.py",
     "pion/app/scripts/mac-app.sh",
     "pion/app/scripts/mac-dmg-layout.py",
-    "pion/app/scripts/test-stillfail-web.mjs",
     "pion/app/scripts/trace.mjs",
-    "pion/app/scripts/trace_test.mjs",
     "pion/app/scripts/gen-carried.mjs",
-    "pion/app/scripts/cold-start-web.mjs",
     "pion/app/scripts/memory-idb.mjs",
     "pion/station/scripts/ci_plan_pion_station.py",
     "pion/station/scripts/test_ci_plan_pion_station.py",
@@ -2212,6 +2209,10 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
     "pion/client-core/test/core-alloc-budget.txt",
     "pion/client-core/test/scale-rpc-support.mjs",
     "pion/client-core/test/pion-scale-known.mjs",
+    "pion/app/scripts/test-stillfail-web.mjs",
+    "pion/app/scripts/cold-start-web.mjs",
+    "pion/app/scripts/test-pdf-web.mjs",
+    "pion/app/scripts/trace_test.mjs",
   ]) {
     for (const ev of ["pull_request", "merge_group"]) {
       checkPlan([p], { GITHUB_EVENT_NAME: ev }, (out) => {

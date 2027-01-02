@@ -1981,6 +1981,10 @@ jobs:
             /pion/**/test/**/*.c
             /pion/app/TOOLCHAIN*
             /pion/app/native
+            /pion/app/scripts/cold-start-web.mjs
+            /pion/app/scripts/test-pdf-web.mjs
+            /pion/app/scripts/test-stillfail-web.mjs
+            /pion/app/scripts/trace_test.mjs
             /pion/client-core/packages/core_abi/native
             /pion/client-core/packages/core_runtime/native
             /pion/station-host/host_mesh/integration/**
@@ -2075,8 +2079,18 @@ jobs:
             bash scripts/git-history.sh --undone main
           fi
       - id: base-inputs
+        env:
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
         run: |
           range='${{ needs.plan.outputs.range }}'
+          orig_range="$range"
+          sleeps_base=""
+          if [[ $orig_range =~ ^[0-9a-f]{40}\.\.[0-9a-f]{40}$ ]]; then
+            sleeps_base="${orig_range%%..*}"
+          elif [[ ${EVENT_BASE_SHA:-} =~ ^[0-9a-f]{40}$ ]]; then
+            sleeps_base="$EVENT_BASE_SHA"
+          fi
+          echo "sleeps_base=$sleeps_base" >> "$GITHUB_OUTPUT"
           # What this change touches is plan's range (all, or base..head: in the queue its own PR alone), not a diff
           # from merge-base origin/main, which there also holds the PRs queued ahead. Both ends are fetched, so two
           # dots need no history.
@@ -2124,6 +2138,7 @@ jobs:
         env:
           # check-base sparse-checks out pion/ without *_test.pion; scripts/check.sh runs --only-pion-unit inline in plan / check-linux.
           STILLFAIL_TEST_SLEEPS_WITHOUT_PION_UNIT: "1"
+          STILLFAIL_SLEEPS_BASE: ${{ steps.base-inputs.outputs.sleeps_base }}
         run: |
           range='${{ steps.base-inputs.outputs.range }}'
           test -n "$range"
@@ -2461,6 +2476,7 @@ jobs:
       - name: Full check (ts)
         env:
           PLAN_RANGE: ${{ needs.plan.outputs.range }}
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
         run: |
           # GitHub Actions stops background jobs at step exit, so overlap full git history with pnpm install here.
           # Bounded runs only need a ~1s shallow history check and may skip installing packages altogether.
@@ -2508,6 +2524,14 @@ jobs:
           rm -rf "$hist_log" "$pnpm_logs"
           trap - EXIT
           range='${{ needs.plan.outputs.range }}'
+          orig_range="$range"
+          sleeps_base=""
+          if [[ $orig_range =~ ^[0-9a-f]{40}\.\.[0-9a-f]{40}$ ]]; then
+            sleeps_base="${orig_range%%..*}"
+          elif [[ ${EVENT_BASE_SHA:-} =~ ^[0-9a-f]{40}$ ]]; then
+            sleeps_base="$EVENT_BASE_SHA"
+          fi
+          export STILLFAIL_SLEEPS_BASE="$sleeps_base"
           # What this change touches is plan's range (all, or base..head: in the queue its own PR alone), not a diff
           # from merge-base origin/main, which there also holds the PRs queued ahead. Both ends are fetched, so two
           # dots need no history.
