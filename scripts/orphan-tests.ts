@@ -729,6 +729,9 @@ export function extractWindowsCheckSpecs(cleanJs: string): { specs: WindowsCheck
       }
       specs.push({ files, command });
     } else {
+      if (files.length === 0) {
+        issues.push("node --test entry requires non-empty files");
+      }
       if (prefix !== undefined && /(?:^|\s)--test(?:\s|$)/.test(prefix)) {
         issues.push("prefix must not contain --test");
       }
@@ -981,11 +984,16 @@ export function collectReachable(
       for (const msg of parsed.issues) issues.push(`${file}: ${msg}`);
       for (const spec of parsed.specs) {
         for (const f of spec.files) {
-          const matched = /[*{]/.test(f)
-            ? tracked.some((t) => patternOf(f).test(t))
-            : has.has(norm(f));
+          const p = norm(f);
+          let matched: boolean;
+          if (/[*{]/.test(p)) {
+            const re = patternOf(p);
+            matched = tracked.some((t) => re.test(t));
+          } else {
+            matched = has.has(p);
+          }
           if (!matched) issues.push(`${file}: files entry ${JSON.stringify(f)} matches no tracked file`);
-          take(norm(f), Boolean(opts.formalOnly));
+          take(p, Boolean(opts.formalOnly));
         }
         const shellCmd = "command" in spec ? spec.command : (spec.prefix ?? "");
         if (shellCmd) enqueue({ file, base: ".", command: stripShellComments(shellCmd), matrix: {} });

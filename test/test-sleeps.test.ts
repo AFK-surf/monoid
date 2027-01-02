@@ -731,6 +731,24 @@ test("formalCoverageIssues enforces all 5 invariants with 0 real-repo issues, an
     { lists: LISTS, picks: PICKS },
   );
   assert.ok(winMissingIssues.some((i) => i.includes("matches no tracked file")), `zero-match files entry must fail: ${JSON.stringify(winMissingIssues)}`);
+  const winEmptyNodeTestIssues = formalCoverageIssues(
+    tracked,
+    withWindowsFixture(`  { name: "Side", cwd: "station/side", prefix: "cd station/side &&", files: [] },`),
+    { lists: LISTS, picks: PICKS },
+  );
+  assert.ok(winEmptyNodeTestIssues.some((i) => i.includes("node --test entry requires non-empty files")), `structured node --test with empty files must fail: ${JSON.stringify(winEmptyNodeTestIssues)}`);
+  assert.deepEqual(
+    formalCoverageIssues(tracked, withWindowsFixture(`  { name: "CmdEmpty", files: [], command: "echo ok" },`), { lists: LISTS, picks: PICKS }),
+    [],
+    "command entry with empty files remains valid",
+  );
+  const winRelGlobRead = withWindowsFixture(`  { name: "RelGlob", files: ["./cloud/test/install-move-windows*.ts"] },`);
+  assert.equal(
+    collectReachable(tracked, winRelGlobRead, { lists: LISTS, picks: PICKS }, { formalOnly: true, extraKnown: side }).run.has("cloud/test/install-move-windows.test.ts"),
+    true,
+    "normalized ./ glob must match cloud/test/install-move-windows.test.ts",
+  );
+  assert.deepEqual(formalCoverageIssues(tracked, winRelGlobRead, { lists: LISTS, picks: PICKS }), []);
   const reporterPath = "scripts/reporter.mjs";
   const winReporterRead = readWith(
     { [reporterPath]: "export {};\n" },

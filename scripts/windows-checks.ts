@@ -160,6 +160,9 @@ export const checks: Check[] = CHECK_SPECS.map((spec) => {
   if ("command" in spec) {
     return [spec.name, spec.command.replace("$FILES", () => renderedFiles.join(" "))];
   }
+  if (spec.files.length === 0) {
+    throw new Error(`CHECK_SPECS ${JSON.stringify(spec.name)}: node --test entry requires non-empty files`);
+  }
   return [
     spec.name,
     [spec.prefix, "node", ...(spec.nodeArgs ?? []), "--test", ...(spec.testArgs ?? []), ...renderedFiles].filter(Boolean).join(" "),
