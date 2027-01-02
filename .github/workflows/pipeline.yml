@@ -2127,6 +2127,8 @@ jobs:
         env:
           # check-base sparse-checks out pion/ without *_test.pion; scripts/check.sh runs --only-pion-unit inline in plan / check-linux.
           STILLFAIL_TEST_SLEEPS_WITHOUT_PION_UNIT: "1"
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           range='${{ steps.base-inputs.outputs.range }}'
           test -n "$range"
@@ -2149,10 +2151,14 @@ jobs:
             if [[ $plan_range =~ ^[0-9a-fA-F]{7,40}\.\.[0-9a-fA-F]{7,40}$ ]]; then
               sleeps_base="${plan_range%%..*}"
             else
-              sleeps_base='${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || "" }}'
+              sleeps_base="${EVENT_BASE_SHA:-}"
             fi
             if [ -n "$sleeps_base" ] && ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${sleeps_base}^{commit}" 2>/dev/null; then
-              git fetch --no-tags --depth=1 origin "$sleeps_base"
+              if [ -n "${GH_TOKEN:-}" ]; then
+                git -c "http.${GITHUB_SERVER_URL:-https://github.com}/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n\r')" fetch --no-tags --depth=1 origin "$sleeps_base"
+              else
+                git fetch --no-tags --depth=1 origin "$sleeps_base"
+              fi
             fi
           fi
           if [ "$range" = all ]; then STILLFAIL_SLEEPS_BASE="$sleeps_base" sh scripts/check.sh all & else sh scripts/check.sh full "$range" & fi
@@ -2476,6 +2482,8 @@ jobs:
       - name: Full check (ts)
         env:
           PLAN_RANGE: ${{ needs.plan.outputs.range }}
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           # GitHub Actions stops background jobs at step exit, so overlap full git history with pnpm install here.
           # Bounded runs only need a ~1s shallow history check and may skip installing packages altogether.
@@ -2538,10 +2546,14 @@ jobs:
             if [[ $plan_range =~ ^[0-9a-fA-F]{7,40}\.\.[0-9a-fA-F]{7,40}$ ]]; then
               sleeps_base="${plan_range%%..*}"
             else
-              sleeps_base='${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || "" }}'
+              sleeps_base="${EVENT_BASE_SHA:-}"
             fi
             if [ -n "$sleeps_base" ] && ! GIT_NO_LAZY_FETCH=1 git cat-file -e "${sleeps_base}^{commit}" 2>/dev/null; then
-              git fetch --no-tags --depth=1 origin "$sleeps_base"
+              if [ -n "${GH_TOKEN:-}" ]; then
+                git -c "http.${GITHUB_SERVER_URL:-https://github.com}/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n\r')" fetch --no-tags --depth=1 origin "$sleeps_base"
+              else
+                git fetch --no-tags --depth=1 origin "$sleeps_base"
+              fi
             fi
           fi
           if [ "$range" = all ]; then exec env STILLFAIL_SLEEPS_BASE="$sleeps_base" sh scripts/check.sh all; else exec sh scripts/check.sh full "$range"; fi

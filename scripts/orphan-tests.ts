@@ -862,7 +862,20 @@ if (import.meta.main) main();
 function main() {
   const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
   const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter((f) => f !== "");
-  const issues = orphans(tracked, (f) => readFileSync(join(root, f), "utf8"), { lists: LISTS, picks: PICKS, without: WITHOUT });
+  const indexCache = new Map<string, string>();
+  const read = (f: string): string => {
+    try {
+      return readFileSync(join(root, f), "utf8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+      const hit = indexCache.get(f);
+      if (hit !== undefined) return hit;
+      const text = execFileSync("git", ["show", `:${f}`], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 });
+      indexCache.set(f, text);
+      return text;
+    }
+  };
+  const issues = orphans(tracked, read, { lists: LISTS, picks: PICKS, without: WITHOUT });
   for (const i of issues) console.error(i);
   if (issues.length > 0) process.exit(1);
 }
