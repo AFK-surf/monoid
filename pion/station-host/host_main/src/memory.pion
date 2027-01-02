@@ -135,7 +135,7 @@ fn resolve_helper_children(
   }
 }
 
-fn trim_exporter_idle(w : World, exporter : ExporterHandle, memory_snap~ : () -> (Int, Int64) = fn() -> (Int, Int64) { (0, 0L) }) -> (Int64, Array[json::JsonValue]) {
+fn trim_exporter_idle(w : World, exporter : ExporterHandle, memory_snap~ : () -> (Int, Int64) = fn() -> (Int, Int64) { (0, 0L) }, stop~ : Option[host_runtime::CancelToken] = None) -> (Int64, Array[json::JsonValue]) {
   sql_db::release_all_memory()
   trim_process_idle(w)
   let exp_enabled = exporter.enabled.load() != 0
@@ -150,11 +150,15 @@ fn trim_exporter_idle(w : World, exporter : ExporterHandle, memory_snap~ : () ->
       programs.push(json::JsonValue::JInt(pid.to_int64()))
     }
   }
-  let released : Int64 = if exp_before > 0 && exp_after == exp_before {
-    let reply : Channel[Int] = Channel::new(1)
-    if exporter.cmds.send(ExporterCmd::Trim(reply)) {
-      match reply.recv_timeout(5000L) {
-        Ok(Some(n)) => n.to_int64()
+  let already_stopping = match stop {
+    Some(t) => host_runtime::cancelled(t)
+    None => false
+  }
+  let released : Int64 = if !already_stopping && exp_before > 0 && exp_after == exp_before {
+    let reply : host_runtime::WaitChan[Int] = host_runtime::WaitChan::new(1)
+    if exporter.cmds.try_send(ExporterCmd::Trim(reply)) is Ok(true) {
+      match reply.recv_until(stop.unwrap_or(host_runtime::CancelToken::new()), 5000L) {
+        Got(n) => n.to_int64()
         _ => 0L
       }
     } else {
@@ -393,6 +397,7 @@ fn register_memory(
   pressure : host_upkeep::MemoryWatch,
   run_dir : String,
   memory_snap~ : () -> (Int, Int64) = fn() -> (Int, Int64) { (0, 0L) },
+  stop~ : Option[host_runtime::CancelToken] = None,
 ) -> Unit {
   routes.add("POST","/parts/ask/memory.sample",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
     host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
@@ -410,7 +415,7 @@ fn register_memory(
   }))
   routes.add("POST","/parts/ask/memory.trimIdle",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
     host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply {
-      let (released, programs) = trim_exporter_idle(w, exporter, memory_snap=memory_snap)
+      let (released, programs) = trim_exporter_idle(w, exporter, memory_snap=memory_snap, stop=stop)
       host_http::Reply::{status:200,body:json::stringify(obj([json::field("readers",json::JsonValue::JInt(released)),json::field("programs",json::JsonValue::JArr(programs))]))}
     })
   }))
@@ -424,7 +429,7 @@ fn register_memory(
       if exporter.enabled.load() == 0 {
         return host_http::Reply::{status:503,body:json::stringify(obj([json::field("error",json::JsonValue::JStr("replica exporter unavailable"))]))}
       }
-      match ensure_exporter_running(exporter) {
+      match ensure_exporter_running(exporter, stop=stop) {
         Ok(pid) => host_http::Reply::{status:200,body:json::stringify(obj([json::field("ok",json::JsonValue::JBool(true)),json::field("pid",json::JsonValue::JInt(pid.to_int64()))]))}
         Err(e) => host_http::Reply::{status:500,body:json::stringify(obj([json::field("error",json::JsonValue::JStr(e))]))}
       }

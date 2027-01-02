@@ -96,3 +96,26 @@ test "ensure_stop_began and stop_started_mono_ms_from_word share one first-write
   adb_check(wb == 50_000_000L && watch_at[0] == 50_000_000L && watch_at[1] == 50_000_000L, "begin_shutdown_watch anchors stop_at")
   adb_check(host_runtime::cancelled(watch_tok), "begin_shutdown_watch cancels shutdown_started")
 }
+
+test "s3_close_remaining_ms clamps remaining S3 close budget within shared 10s deadline" (_w : World) {
+  let stop0 = 10_000_000L
+  adb_check(s3_close_remaining_ms(stop0, stop0) == 10_000L, "0s elapsed -> full 10s")
+  adb_check(s3_close_remaining_ms(stop0, stop0 + 1_500_000L) == 8_500L, "1.5s elapsed -> 8.5s")
+  adb_check(s3_close_remaining_ms(stop0, stop0 + 1_500_001L) == 8_500L, "partial ms rounds up")
+  adb_check(s3_close_remaining_ms(stop0, stop0 + 10_000_000L) == 0L, "exact 10s elapsed -> 0ms")
+  adb_check(s3_close_remaining_ms(stop0, stop0 + 12_000_000L) == 0L, "over 10s elapsed -> 0ms")
+  adb_check(s3_close_remaining_ms(stop0, stop0 - 500_000L) == 10_000L, "negative elapsed clamped to cap")
+  adb_check(s3_close_remaining_ms(stop0, stop0 + 1_500_000L, s3_dl_us=stop0 + 5_000_000L) == 3_500L, "earlier s3_dl wins")
+  adb_check(s3_close_remaining_ms(stop0, stop0 + 1_500_000L, s3_dl_us=stop0 + 15_000_000L) == 8_500L, "stop_at0 + 10s caps later s3_dl")
+  adb_check(s3_close_remaining_ms(0L, stop0 + 1_500_000L, s3_dl_us=stop0 + 4_000_000L) == 2_500L, "unset stop0 uses s3_dl")
+  adb_check(s3_close_remaining_ms(0L, stop0 + 1_500_000L) == 10_000L, "both unset -> full cap")
+  adb_check(s3_close_remaining_ms(stop0, stop0, cap_ms=0L) == 0L, "zero cap -> 0ms")
+  adb_check(s3_close_remaining_ms(stop0, stop0, cap_ms=-10L) == 0L, "negative cap -> 0ms")
+}
+
+test "cold stop keeps exports and exporter alive until S3 close settles while handover closes at once" (_w : World) {
+  adb_check(!should_close_exports_on_doors_exit(false), "cold stop keeps exports open on doors exit")
+  adb_check(should_close_exports_on_doors_exit(true), "handover closes exports on doors exit")
+  adb_check(!should_signal_exporter_in_service_loop(false), "cold stop defers exporter stop past S3 close")
+  adb_check(should_signal_exporter_in_service_loop(true), "handover signals exporter stop in service_loop")
+}
