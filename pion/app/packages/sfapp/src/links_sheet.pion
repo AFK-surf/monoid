@@ -334,7 +334,12 @@ fn login_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace) -> Un
   v.pick(fn() { login_link.target.get() }, fn(p, target) {
     guard target is Some((station, id)) else { return }
     let topic = fn() { src.topic("machineLogin", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("id", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) })).get() }
-    p.reacts(fn() { (settings::flag(topic().value, "active"), settings::text(topic().value, "state")) }, fn(k) {
+    p.reacts(fn() {
+      match sfbase::machine_login_view_of(topic().value) {
+        Some(lv) => (lv.active, lv.state)
+        Option::None => (false, "")
+      }
+    }, fn(k) {
       let (active, state) = k
       if active {
         login_link.seen_active = true
@@ -347,8 +352,7 @@ fn login_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace) -> Un
       let t = topic()
       match t.value {
         None => if t.error is Some(_) { 1 } else { 0 }
-        Some(.Object(_)) => 2
-        Some(_) => 3
+        Some(_) => if sfbase::machine_login_view_of(t.value) is Some(_) { 2 } else { 3 }
       }
     }, fn(b, what) {
       match what {

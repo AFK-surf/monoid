@@ -1278,7 +1278,10 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       Some((station, id)) => {
         let ask = sfbase::machine_login_ask(station, id)
         let l = src.topic(ask.0, ask.1).get().value
-        (Some((station, id)), l.is_some(), settings::text(l, "state"), settings::flag(l, "active"))
+        match sfbase::machine_login_view_of(l) {
+          Some(lv) => (Some((station, id)), l.is_some(), lv.state, lv.active)
+          Option::None => (Some((station, id)), l.is_some(), "", false)
+        }
       }
     }
   }, fn(now) {

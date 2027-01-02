@@ -3909,3 +3909,79 @@ test "CompactJson ToTree matches view_text byte-for-byte and strips composer pv"
   let cj = view_as_json_from(Some((core_bus::TypedView::Composer(c0), view_as_json(core_bus::TypedView::Composer(c0)))), core_bus::TypedView::Composer(c1))
   rv_must(!base_codec::json_stringify(cj).contains("\"pv\""), "composer pv stripped")
 }
+
+test "w46b router views: loginSessions, machineLogin, machineLoginScreen, stationSearch, letters unkeyed+keyed Value and Delta" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cases : Array[(String, Topic, String, String)] = [
+    (
+      "loginSessions",
+      Topic::{ name: "loginSessions", params: [("account", base_codec::json_str("u-a"))] },
+      "[{\"id\":\"s1\",\"name\":\"Mac\",\"created_at\":1797740800,\"expires_at\":1800332800,\"current\":true,\"big\":9007199254740992}]",
+      "[{\"id\":\"s1\",\"name\":\"Mac\",\"created_at\":1797740800,\"expires_at\":1800332800,\"current\":false,\"time\":null,\"big\":9007199254740993}]",
+    ),
+    (
+      "machineLogin",
+      Topic::{ name: "machineLogin", params: [("station", base_codec::json_str("ws1/st1")), ("id", base_codec::json_str("l1"))] },
+      "{\"id\":\"l1\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"name\":\"gh\",\"title\":\"Sign in gh\",\"command\":\"gh auth login\",\"state\":\"browser\",\"step\":\"open\",\"active\":true,\"url\":\"https://github.com/login\",\"domain\":\"github.com\",\"waiting\":false,\"listening\":false,\"statusText\":\"Waiting\",\"whenText\":\"now\",\"startedAt\":1700000000000,\"expiresAt\":1700000900000}",
+      "{\"id\":\"l1\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"name\":\"gh\",\"title\":\"Sign in gh\",\"command\":\"gh auth login\",\"state\":\"done\",\"active\":false,\"waiting\":false,\"listening\":false,\"statusText\":\"Done\",\"endedText\":\"Signed in\",\"whenText\":\"now\",\"startedAt\":1700000000000,\"expiresAt\":1700000900000,\"endedAt\":1700000100000}",
+    ),
+    (
+      "machineLoginScreen",
+      Topic::{ name: "machineLoginScreen", params: [("station", base_codec::json_str("ws1/st1")), ("id", base_codec::json_str("l1"))] },
+      "{\"rows\":[\"line-1\",\"line-2\",\"line-3\",\"line-4\",\"line-5\",\"line-6\",\"line-7\",\"line-8\",\"line-9\",\"line-10\",\"line-11\",\"line-12\"],\"cursorX\":1,\"cursorY\":5,\"echo\":true,\"live\":true}",
+      "{\"rows\":[\"line-1\",\"line-2\",\"line-3\",\"line-4\",\"line-5\",\"line-6\",\"line-7\",\"line-8\",\"line-9\",\"line-10\",\"line-11\",\"line-12\"],\"cursorX\":2,\"cursorY\":6,\"echo\":true,\"live\":false}",
+    ),
+    (
+      "stationSearch",
+      Topic::{ name: "stationSearch", params: [("station", base_codec::json_str("ws1/st1")), ("q", base_codec::json_str("hi"))] },
+      "{\"groups\":null,\"keep\":\"unchanged-padding-for-delta-size-check\",\"big\":9007199254740992}",
+      "{\"groups\":[{\"kind\":\"chat\",\"hits\":[{\"thread\":9007199254740993,\"score\":-0}]}],\"keep\":\"unchanged-padding-for-delta-size-check\",\"big\":9007199254740993}",
+    ),
+    (
+      "letters",
+      Topic::{ name: "letters", params: [("station", base_codec::json_str("ws1/st1")), ("thread", base_codec::json_int(1))] },
+      "{\"a\":null,\"b\":null,\"keep\":\"unchanged-padding-for-delta-size-check\",\"n\":9007199254740992}",
+      "{\"a\":\"ok\",\"b\":null,\"keep\":\"unchanged-padding-for-delta-size-check\",\"n\":9007199254740993,\"z\":-0}",
+    ),
+  ]
+  for i in 0..<cases.length() {
+    let (label, topic, raw0, raw1) = cases[i]
+    guard core_bus::view_read(label, raw0) is Some(v0) else { panic("bad v0 for " + label) }
+    guard core_bus::view_read(label, raw1) is Some(v1) else { panic("bad v1 for " + label) }
+    let want0 = rv_parse_json(raw0)
+    let want1 = rv_parse_json(raw1)
+    let cur : Array[core_bus::TypedView] = [v0]
+    r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] {
+      Some(CoreEvent::View(id, cur[0]))
+    })
+    let sub_u = (i * 2 + 1).to_int64()
+    match r.handle(CoreRequest::Subscribe(sub_u, topic, false, None, None, SubGen::none())) {
+      Some(CoreEvent::Value(id, v, None)) => rv_must(id == sub_u && json_equal(v, want0), label + " unkeyed frame 1 != want0")
+      _ => rv_must(false, "expected " + label + " unkeyed frame 1 Value")
+    }
+    cur[0] = v1
+    match r.refresh_sub(sub_u) {
+      Some(CoreEvent::Delta(id, ops, None, false)) => {
+        let got1 = apply_keyed(want0, ops)
+        rv_must(id == sub_u && json_equal(got1, want1), label + " unkeyed frame 2 Delta != want1")
+      }
+      _ => rv_must(false, "expected " + label + " unkeyed frame 2 Delta")
+    }
+    let sub_k = (i * 2 + 2).to_int64()
+    cur[0] = v0
+    match r.handle(CoreRequest::Subscribe(sub_k, topic, true, None, None, SubGen::none())) {
+      Some(CoreEvent::Value(id, v, None)) => rv_must(id == sub_k && json_equal(v, want0), label + " keyed frame 1 != want0")
+      _ => rv_must(false, "expected " + label + " keyed frame 1 Value")
+    }
+    cur[0] = v1
+    match r.refresh_sub(sub_k) {
+      Some(CoreEvent::Delta(id, ops, None, false)) => {
+        let got1 = apply_keyed(want0, ops)
+        rv_must(id == sub_k && json_equal(got1, want1), label + " keyed frame 2 Delta != want1")
+      }
+      _ => rv_must(false, "expected " + label + " keyed frame 2 Delta")
+    }
+  }
+}
