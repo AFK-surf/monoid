@@ -1115,43 +1115,33 @@ fn md_kept_gen(db : sql::Sql) -> Int64 {
 
 pub fn MdStore::older_readings_present(self : MdStore) -> Option[Array[Int]] {
   self.drain_evicted()
-  if self.db.verified_tables.get("md_kept") != Some(true) || !self.kept_there { return None }
+  let db = self.db
+  let st = self.station
+  if db.verified_tables.get("md_kept") != Some(true) || !self.kept_there { return None }
   let g = DbGuard::new(["md_kept"], require_trusted=false, allow_read_only=true)
-  if !(g.settle(self.db) is DbSettle::Reset) { return None }
+  if !(g.settle(db) is DbSettle::Reset) { return None }
   let gen = g.gens[0]
-  match self.older_readings {
-    Some(rs) => if self.older_readings_gen == gen && self.losses == g.losses { return Some(rs) }
-    None => ()
-  }
+  if self.older_readings is Some(rs) && self.older_readings_gen == gen && self.losses == g.losses { return Some(rs) }
   let out : Array[Int] = []
   let mut walked = 0
-  match self.db.query_each(sql_md_reading_prefixes(), [sql::SqlParam::Text(self.station)], fn(r : sql::SqlRow) -> Bool {
+  match db.query_each(sql_md_reading_prefixes(), [sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
     walked += 1
-    match parse_md_reading_prefix(r.col_text(0)) {
-      Some(v) => md_reading_noted(out, v)
-      None => ()
-    }
+    if parse_md_reading_prefix(r.col_text(0)) is Some(v) { md_reading_noted(out, v) }
     true
   }) {
     sql::SqlResult::Err(_) => return None
     sql::SqlResult::Ok(_) => ()
   }
-  if walked >= MD_READINGS_MOST {
+  if walked >= MD_READINGS_MOST || !physical_equal(self.db, db) || self.station != st || !g.is_current(db) {
     return None
   }
   for k in self.put_order {
     if self.puts.get(k).is_some() && !k.starts_with(MD_READING_DOT) {
-      match parse_md_reading_prefix(k) {
-        Some(v) => md_reading_noted(out, v)
-        None => ()
-      }
+      if parse_md_reading_prefix(k) is Some(v) { md_reading_noted(out, v) }
     }
   }
-  if g.is_current(self.db) {
-    self.older_readings = Some(out)
-    self.older_readings_gen = gen
-    self.losses = g.losses
-  }
+  self.older_readings = Some(out)
+  self.older_readings_gen = gen
   Some(out)
 }
 

@@ -1329,7 +1329,22 @@ pub fn prefs_mesh_dscp(db : sql::Sql) -> Option[Int] {
   }
 }
 
+fn prefs_write_step(db : sql::Sql, name : String, exact : Option[(Option[Int64], String)], run : () -> sql::SqlResult[Unit], cur_gen : Int64, ok : Bool, losses : Int64) -> sql::SqlResult[(Int64, Bool)] {
+  let skipped = match exact {
+    Some(_) => !db.is_closed() && row_cache_get_account_doc_exact(db, name) == exact
+    None => false
+  }
+  if run() is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  let next_gen = if skipped { cur_gen } else { cur_gen + 1L }
+  let clean = ok && account_doc_gen(db) == next_gen && db.soon_rollback_count() == losses
+  sql::SqlResult::Ok((next_gen, clean))
+}
+
 fn prefs_write_doc(db : sql::Sql, doc : base_codec::Json, read_gen : Int64, put : (String, String) -> sql::SqlResult[Unit], del : (String) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit] {
+  let g0 = DbGuard::new(["account_doc"])
+  let mut cur_gen = read_gen
+  let mut clean = g0.settle(db) is DbSettle::Reset && g0.gens[0] == read_gen
+  let losses = g0.losses
   let enabled = has_overview_fields(db)
   let mut target = PREFS_DOC_NAME
   let mut delta = ""
@@ -1338,23 +1353,44 @@ fn prefs_write_doc(db : sql::Sql, doc : base_codec::Json, read_gen : Int64, put 
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok((t, d)) => { target = t; delta = d }
     }
+    if !g0.is_current(db) { clean = false }
   }
   if target == PREFS_DOC_NAME {
     let raw = base_codec::json_stringify(doc)
-    if put(PREFS_DOC_NAME, raw) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-    if enabled && raw.to_bytes().length() >= PREFS_OVERLAY_MIN_BASE {
-      row_cache_put_account_doc_json(db, account_doc_gen(db), PREFS_BASE_CACHE_NAME, doc)
+    let (next_g, ok1) = match prefs_write_step(db, PREFS_DOC_NAME, Some((None, raw)), fn() { put(PREFS_DOC_NAME, raw) }, cur_gen, clean, losses) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(v) => v
+    }
+    cur_gen = next_g
+    clean = ok1
+    if clean && enabled && raw.to_bytes().length() >= PREFS_OVERLAY_MIN_BASE {
+      row_cache_put_account_doc_json(db, cur_gen, PREFS_BASE_CACHE_NAME, doc)
     }
   } else if delta != "" {
-    if put(target, delta) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    let (next_g, ok1) = match prefs_write_step(db, target, Some((None, delta)), fn() { put(target, delta) }, cur_gen, clean, losses) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(v) => v
+    }
+    cur_gen = next_g
+    clean = ok1
   }
   if enabled && (target == PREFS_DOC_NAME || delta == "") {
     match get_account_doc(db, PREFS_OVERLAY_DOC_NAME) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(Some(_)) => if del(PREFS_OVERLAY_DOC_NAME) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      sql::SqlResult::Ok(Some(_)) => {
+        if account_doc_gen(db) != cur_gen || db.soon_rollback_count() != losses { clean = false }
+        let (next_g, ok2) = match prefs_write_step(db, PREFS_OVERLAY_DOC_NAME, None, fn() { del(PREFS_OVERLAY_DOC_NAME) }, cur_gen, clean, losses) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(v) => v
+        }
+        cur_gen = next_g
+        clean = ok2
+      }
       _ => ()
     }
   }
-  row_cache_put_account_doc_json(db, account_doc_gen(db), PREFS_DOC_NAME, doc)
+  if clean && account_doc_gen(db) == cur_gen && db.soon_rollback_count() == losses {
+    row_cache_put_account_doc_json(db, cur_gen, PREFS_DOC_NAME, doc)
+  }
   sql::SqlResult::Ok(())
 }

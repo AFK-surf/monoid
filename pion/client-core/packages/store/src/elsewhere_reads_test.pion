@@ -134,8 +134,10 @@ test "W44C: store DbGuard helpers invalidate on write/rollback and respect trust
   let _ = unwrap_s(put_account_doc(db, PREFS_DOC_NAME, "{\"appearance\":\"light\"}"))
   db.invalidate_caches()
   // 1. account_doc_gen & get_device_prefs
+  let g_ad = DbGuard::new(["account_doc"])
+  let _ = g_ad.settle(db)
   let ag0 = account_doc_gen(db)
-  sdet_must(ag0 >= 0L, "account_doc_gen usable on trusted db")
+  sdet_must(ag0 == g_ad.gens[0], "account_doc_gen matches independent DbGuard")
   let prefs_sql = fn() -> (String, Int) {
     let n = [0]
     let res = db.with_read_trace(fn(_q : String) -> Unit { n[0] += 1 }, fn() -> sql::SqlResult[base_codec::Json] {
@@ -149,22 +151,78 @@ test "W44C: store DbGuard helpers invalidate on write/rollback and respect trust
   sdet_must(p1 == p0 && p1_n == 0, "get_device_prefs warm hit uses 0 SQL")
   rc.account_docs.set(PREFS_DOC_NAME, "{\"appearance\":\"dark\"}")
   let _ = unwrap_s(db.run("UPDATE account_doc SET json = json WHERE 0", []))
+  sdet_must(account_doc_gen(db) == ag0 + 1L, "account_doc_gen increments by exactly 1")
   let (p2, p2_n) = prefs_sql()
   sdet_must(p2.contains("dark") && p2_n > 0, "account_doc write invalidates get_device_prefs")
-  let _ = db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    b.run("UPDATE account_doc SET json = json WHERE 0", [])
+  // Warm cache BEFORE in_soon_tx, then write an UNRELATED table so only losses bump on rollback_soon invalidates.
+  let (p2_warm, p2_warm_n) = prefs_sql()
+  sdet_must(p2_warm.contains("dark") && p2_warm_n == 0, "get_device_prefs re-warmed before rollback_soon")
+  let ag_before_rb = account_doc_gen(db)
+  let rb_open = db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE workspace_pref SET json = ? WHERE workspace = ? AND key = ?", params=[
+      base_codec::json_str("\"x\""),
+      base_codec::json_str("ws1"),
+      base_codec::json_str("k"),
+    ])
   })
+  sdet_must(rb_open is sql::SqlResult::Ok(_) && db.has_soon_open(), "in_soon_tx opened before rollback_soon")
+  sdet_must(account_doc_gen(db) == ag_before_rb, "unrelated write left account_doc gen untouched")
   db.rollback_soon()
-  let (_, p3_n) = prefs_sql()
-  sdet_must(p3_n > 0, "rollback_soon invalidates get_device_prefs")
-  // 2. pref_table_gen, thread_gen_now, md_kept_gen allow read-only and fail closed when closed.
+  let (p3, p3_n) = prefs_sql()
+  sdet_must(p3.contains("dark") && p3_n > 0, "rollback_soon alone invalidates warm get_device_prefs")
+  // 2. Exact single-table increment checks for pref_table_gen, thread_gen_now, md_kept_gen, and JobGens.
+  let g_all = DbGuard::new(["workspace_pref", "thread", "md_kept", "session", "session_detail", "session_detail_jobs", "session_job", "session_job_meta", "job"])
+  let _ = g_all.settle(db)
   let pt0 = pref_table_gen(db)
   let th0 = thread_gen_now(db)
   let md0 = md_kept_gen(db)
   let jg0 = JobGens::of(db)
-  sdet_must(pt0 >= 0L && th0 >= 0L && md0 >= 0L && jg0.session >= 0L && jg0.detail >= 0L, "helpers usable on open trusted db")
+  sdet_must(
+    pt0 == g_all.gens[0] &&
+    th0 == g_all.gens[1] &&
+    md0 == g_all.gens[2] &&
+    jg0.session == g_all.gens[3] &&
+    jg0.detail == g_all.gens[4] &&
+    jg0.jobs == g_all.gens[4] + g_all.gens[5] + g_all.gens[6] + g_all.gens[7] + g_all.gens[8],
+    "initial helper gens match independent DbGuard exactly",
+  )
+  let _ = unwrap_s(db.run("UPDATE workspace_pref SET json = ? WHERE workspace = ? AND key = ?", params=[base_codec::json_str("\"y\""), base_codec::json_str("ws1"), base_codec::json_str("k")]))
+  sdet_must(pref_table_gen(db) == pt0 + 1L && thread_gen_now(db) == th0 && md_kept_gen(db) == md0, "workspace_pref write bumps only pref_table_gen")
+  let _ = unwrap_s(db.run("UPDATE thread SET id = id WHERE 0", []))
+  sdet_must(thread_gen_now(db) == th0 + 1L && md_kept_gen(db) == md0, "thread write bumps only thread_gen_now")
+  let _ = unwrap_s(db.run("UPDATE md_kept SET key = key WHERE 0", []))
+  sdet_must(md_kept_gen(db) == md0 + 1L, "md_kept write bumps md_kept_gen")
+  // JobGens: every tracked sub-table bumps the exact expected fields.
+  let _ = unwrap_s(db.run("UPDATE session SET key = key WHERE 0", []))
+  let jg1 = JobGens::of(db)
+  sdet_must(jg1.session == jg0.session + 1L && jg1.detail == jg0.detail && jg1.jobs == jg0.jobs, "session write bumps only JobGens.session")
+  let _ = unwrap_s(db.run("UPDATE session_detail SET key = key WHERE 0", []))
+  let jg2 = JobGens::of(db)
+  sdet_must(jg2.session == jg1.session && jg2.detail == jg1.detail + 1L && jg2.jobs == jg1.jobs + 1L, "session_detail write bumps detail and jobs by 1")
+  let mut jprev = jg2.jobs
+  for stmt in [
+    "UPDATE session_detail_jobs SET key = key WHERE 0",
+    "UPDATE session_job SET key = key WHERE 0",
+    "UPDATE session_job_meta SET key = key WHERE 0",
+    "UPDATE job SET id = id WHERE 0",
+  ] {
+    let _ = unwrap_s(db.run(stmt, []))
+    let jcur = JobGens::of(db)
+    sdet_must(jcur.session == jg2.session && jcur.detail == jg2.detail && jcur.jobs == jprev + 1L, "sub-table write bumps JobGens.jobs by 1: " + stmt)
+    jprev = jcur.jobs
+  }
+  // 3. Read-only handle matches independent allow_read_only DbGuard and still reads prefs via SQL.
   db.set_read_only(true)
-  sdet_must(pref_table_gen(db) >= 0L && thread_gen_now(db) >= 0L && md_kept_gen(db) >= 0L, "read-only allowed for pref/thread/md gens")
+  let g_ro = DbGuard::new(["workspace_pref", "thread", "md_kept"], require_trusted=false, allow_read_only=true)
+  sdet_must(g_ro.settle(db) is DbSettle::Reset, "independent ro guard usable")
+  sdet_must(
+    pref_table_gen(db) == g_ro.gens[0] &&
+    thread_gen_now(db) == g_ro.gens[1] &&
+    md_kept_gen(db) == g_ro.gens[2],
+    "read-only gens match independent allow_read_only DbGuard exactly",
+  )
+  let (p_ro, p_ro_n) = prefs_sql()
+  sdet_must(p_ro.contains("dark") && p_ro_n > 0, "read-only get_device_prefs reads live SQL without caching")
   sdet_must(account_doc_gen(db) == -1L && JobGens::of(db).session == -1L && JobGens::of(db).detail == -1L, "read-only rejected for account_doc_gen and JobGens")
   db.set_read_only(false)
   db.close()
@@ -177,9 +235,16 @@ test "W44C: store DbGuard helpers invalidate on write/rollback and respect trust
     history_sessions_to_read(db, "ws/s", ["k1"]).length() == 0,
     "closed db fails all W44C store helpers closed",
   )
-  // 3. Untrusted db keeps pref/thread/md usable while failing account_doc_gen and JobGens closed.
+  // 4. Untrusted db matches independent allow-untrusted DbGuard while failing trusted-only helpers closed.
   let ut = rc_open(rc, trusted=false)
-  sdet_must(pref_table_gen(ut) >= 0L && thread_gen_now(ut) >= 0L && md_kept_gen(ut) >= 0L, "untrusted allows pref/thread/md gens")
+  let g_ut = DbGuard::new(["workspace_pref", "thread", "md_kept"], require_trusted=false, allow_read_only=true)
+  sdet_must(g_ut.settle(ut) is DbSettle::Reset, "independent untrusted guard usable")
+  sdet_must(
+    pref_table_gen(ut) == g_ut.gens[0] &&
+    thread_gen_now(ut) == g_ut.gens[1] &&
+    md_kept_gen(ut) == g_ut.gens[2],
+    "untrusted gens match independent DbGuard exactly",
+  )
   sdet_must(account_doc_gen(ut) == -1L && JobGens::of(ut).session == -1L && JobGens::of(ut).detail == -1L, "untrusted fails account_doc_gen and JobGens closed")
   ut.close()
 }

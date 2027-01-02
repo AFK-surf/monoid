@@ -386,20 +386,34 @@ test "W44C: chats_view and group_focus DbGuard handle tag/moved writes, rollback
   w225v_must(listA.body_again(dbA, [st], marks, None, None).is_some(), "body_again hits dbA")
   w225v_must(listA.body_again(dbB, [st], marks, None, None).is_none(), "body_again rejects equal-id dbB")
   let _ = vB
-  // Tag write invalidates tag-filtered group_focus take_visible.
-  w225v_exec_one(dbA, "UPDATE chat SET json = json_set(json, '$.tags', json('[]')) WHERE station = 'ws/s0' AND id = 'c1'", what="delete chat_tag")
-  w225v_must(!pgA.take_visible(dbA, vA, bodyA, 1000L, hits, None, marks), "chat_tag write invalidates take_visible")
+  // Direct chat_tag write (without touching chat) invalidates tag-filtered group_focus take_visible.
+  let g_chat_tag = store::DbGuard::new(["chat"])
+  let _ = g_chat_tag.settle(dbA)
+  w225v_exec_one(dbA, "UPDATE chat_tag SET pinned_at = 1 WHERE station = 'ws/s0' AND id = 'c1' AND tag = 'vip'", what="direct chat_tag write")
+  w225v_must(g_chat_tag.is_current(dbA), "direct chat_tag write must not bump chat generation")
+  w225v_must(!pgA.take_visible(dbA, vA, bodyA, 1000L, hits, None, marks), "direct chat_tag write invalidates take_visible")
+  // Re-warm and verify direct moved write (without touching chat or chat_tag) invalidates take_visible.
+  let vA_mv = cab_ok(project_chats(dbA, "ws", briefs, 1000L, memoA, marks, filter=tag_filter, paging=Some(pg_init), lang="en"))
+  let pgA_mv = GroupPaging::{ ..pg_init, reads: Some(listA) }
+  let bodyA_mv = match pgA_mv.shown_body() { Some(b) => b; None => panic("w44c: missing bodyA_mv") }
+  w225v_must(pgA_mv.take_visible(dbA, vA_mv, bodyA_mv, 1000L, hits, None, marks), "take_visible warm before direct moved write")
+  let g_ct_mv = store::DbGuard::new(["chat", "chat_tag"])
+  let _ = g_ct_mv.settle(dbA)
+  w225v_exec_one(dbA, "INSERT INTO moved (station, session, there_station, came) VALUES ('ws/s0', 's-mv-w44c', 'ws/s0', 0)", what="direct moved write")
+  w225v_must(g_ct_mv.is_current(dbA), "direct moved write must not bump chat or chat_tag generations")
+  w225v_must(!pgA_mv.take_visible(dbA, vA_mv, bodyA_mv, 1000L, hits, None, marks), "direct moved write invalidates take_visible")
   // Re-warm and verify nested Burst::in_tx savepoint rollback does not corrupt outer dbB memo.
   let vA2 = cab_ok(project_chats(dbA, "ws", briefs, 1000L, memoA, marks, filter=tag_filter, paging=Some(pg_init), lang="en"))
   let pgA2 = GroupPaging::{ ..pg_init, reads: Some(listA) }
   let bodyA2 = match pgA2.shown_body() { Some(b) => b; None => panic("w44c: missing bodyA2") }
+  w225v_must(pgA2.take_visible(dbA, vA2, bodyA2, 1000L, hits, None, marks), "take_visible warm before savepoint test")
   let sched = fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
   let outer = dbA.in_soon_tx(sched, fn(_ : sql::Burst) -> sql::SqlResult[Unit] {
     let inner = sql::Burst::new(dbA).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       let _ = cab_ok(b.begin())
       w225v_must(dbA.in_savepoint(), "dbA must be inside real nested savepoint")
-      let _ = cab_ok(b.run("UPDATE chat SET json = json_set(json, '$.tags', json('[\"vip\"]')) WHERE station = 'ws/s0' AND id = 'c1'", []))
-      w225v_must(!pgA2.take_visible(dbA, vA2, bodyA2, 1000L, hits, None, marks), "in-savepoint chat_tag write invalidates take_visible")
+      let _ = cab_ok(b.run("UPDATE chat_tag SET archived = archived WHERE 0", []))
+      w225v_must(!pgA2.take_visible(dbA, vA2, bodyA2, 1000L, hits, None, marks), "in-savepoint direct chat_tag write invalidates take_visible")
       match b.run("INSERT INTO no_such_table_w44c VALUES (1)", []) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => panic("expected savepoint abort")
@@ -412,15 +426,20 @@ test "W44C: chats_view and group_focus DbGuard handle tag/moved writes, rollback
   })
   w225v_must(outer is sql::SqlResult::Ok(()), "outer soon_tx survived")
   let _ = cab_ok(dbA.flush_soon())
-  // Verify rollback_soon invalidates take_visible.
+  // Verify rollback_soon alone (unrelated table write) invalidates warm take_visible.
   let vA3 = cab_ok(project_chats(dbA, "ws", briefs, 1000L, memoA, marks, filter=tag_filter, paging=Some(pg_init), lang="en"))
   let pgA3 = GroupPaging::{ ..pg_init, reads: Some(listA) }
   let bodyA3 = match pgA3.shown_body() { Some(b) => b; None => panic("w44c: missing bodyA3") }
-  let _ = dbA.in_soon_tx(sched, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
-    tx.run("DELETE FROM chat_row WHERE 0", params=[])
+  w225v_must(pgA3.take_visible(dbA, vA3, bodyA3, 1000L, hits, None, marks), "take_visible warm before rollback_soon")
+  let g_rb = store::DbGuard::new(["chat", "chat_tag", "moved"])
+  let _ = g_rb.settle(dbA)
+  let rb_open = dbA.in_soon_tx(sched, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM station WHERE 0", params=[])
   })
+  w225v_must(rb_open is sql::SqlResult::Ok(_) && dbA.has_soon_open(), "in_soon_tx open before rollback_soon")
+  w225v_must(g_rb.is_current(dbA), "unrelated write left chat/chat_tag/moved gens untouched")
   dbA.rollback_soon()
-  w225v_must(!pgA3.take_visible(dbA, vA3, bodyA3, 1000L, hits, None, marks), "rollback_soon invalidates take_visible")
+  w225v_must(!pgA3.take_visible(dbA, vA3, bodyA3, 1000L, hits, None, marks), "rollback_soon alone invalidates warm take_visible")
   dbA.close()
   dbB.close()
   shA.dispose()
