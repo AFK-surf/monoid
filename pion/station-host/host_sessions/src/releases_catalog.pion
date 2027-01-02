@@ -754,15 +754,8 @@ fn compute_row_cost(w : World, data : String, model : String, inp : Double, cr :
 
 // Model catalog refresh, startup/refresh repricing, and new-model profile recheck live in `model_catalog.pion`.
 
-fn sleep_watch_ms(w : World, stop : host_runtime::CancelToken, ms : Int) -> Unit {
-  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
-  match opened {
-    Ok(r) => {
-      let _ = r.wait(w, ms)
-      r.close(w)
-    }
-    Err(_) => ()
-  }
+fn sleep_watch_ms(_w : World, stop : host_runtime::CancelToken, ms : Int) -> Unit {
+  let _ = stop.wait_ms(ms.to_int64())
 }
 
 struct RigWatchState {

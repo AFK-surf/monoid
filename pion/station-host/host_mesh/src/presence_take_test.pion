@@ -32,3 +32,82 @@ test "plane burst: a stop, a probe's wake or the inbox closing ends it at once; 
   let (e4, _) = take_burst(ch.recv_timeout(1L), fn() { ch.try_recv() }, take)
   debug_assert(e4 is InboxClosed, "closed")
 }
+
+test "plane burst: yield at 200 ms before popping another deferred message" {
+  let deferred : station_common::FifoQueue[PlaneMessage] = station_common::FifoQueue::new()
+  deferred.push(PlaneMessage::ReloadCloud(Channel::new(1)))
+  deferred.push(PlaneMessage::ReachSaid)
+  deferred.push(PlaneMessage::ReachShrunk)
+  let inbox = PlaneInbox::new()
+  debug_assert(inbox.input.try_send(PlaneMessage::NetworkChanged), "queued behind deferred messages")
+  let ready = fn() -> Result[Option[PlaneMessage], Unit] {
+    match deferred.pop() { Some(m) => Ok(Some(m)); None => inbox.burst_next() }
+  }
+  let seen : Array[String] = []
+  let mut now = 1000L
+  let take = fn(_ : Option[Scope], msg : PlaneMessage) -> Bool {
+    seen.push(plane_message_name(msg))
+    now += if msg is ReloadCloud(_) { 199L } else { 1L }
+    msg is ReloadCloud(_)
+  }
+  let start = now
+  let (first, looked) = take_burst(ready(), ready, take, elapsed_ms=fn() { now - start })
+  debug_assert(first is Drained && looked && now - start == 200L, "carry the disk look across the second message")
+  debug_assert(seen == ["ReloadCloud", "ReachSaid"] && deferred.length() == 1, "continue at 199 ms and leave the third message queued at 200 ms")
+  let next = now
+  let (second, looked_again) = take_burst(ready(), ready, take, elapsed_ms=fn() { now - next })
+  debug_assert(second is Drained && !looked_again, "the next round starts with a fresh disk look flag")
+  debug_assert(seen == ["ReloadCloud", "ReachSaid", "ReachShrunk", "NetworkChanged"], "resume deferred work before the inbox")
+}
+
+test "plane burst: a slow first message leaves ProbeWake and Stop for the next rounds" {
+  let inbox = PlaneInbox::new()
+  let done : Channel[Bool] = Channel::new(1)
+  debug_assert(inbox.input.try_send(PlaneMessage::ReachSaid), "slow message")
+  debug_assert(inbox.input.try_send(PlaneMessage::ProbeWake), "probe")
+  debug_assert(inbox.input.try_send(PlaneMessage::Stop(done)), "stop")
+  let ready = fn() { inbox.burst_next() }
+  let mut elapsed = 0L
+  let take = fn(_ : Option[Scope], msg : PlaneMessage) -> Bool {
+    debug_assert(msg is ReachSaid, "only the first message reaches the handler")
+    elapsed += 17479L
+    false
+  }
+  let (first, looked) = take_burst(ready(), ready, take, elapsed_ms=fn() { elapsed })
+  debug_assert(first is Drained && !looked && elapsed == 17479L, "finish one slow message intact")
+  let (probe, _) = take_burst(ready(), ready, take)
+  debug_assert(probe is ProbeWoke, "the probe is still first")
+  let (stop, _) = take_burst(ready(), ready, take)
+  match stop {
+    BurstStopped(reply) => { let _ = reply.try_send(true) }
+    _ => panic("lost the stop after the probe")
+  }
+  debug_assert(done.try_recv() is Ok(Some(true)), "the original stop can be acknowledged")
+}
+
+test "plane burst: 64 slow messages yield every two completions without reordering" {
+  let inbox = PlaneInbox::new()
+  for i in 0..<64 {
+    debug_assert(inbox.input.try_send(PlaneMessage::Completion(i.to_int64(), "", "{}", None)), "queued completion")
+  }
+  let ready = fn() { inbox.burst_next() }
+  let mut taken = 0
+  let mut now = 1000L
+  let take = fn(_ : Option[Scope], msg : PlaneMessage) -> Bool {
+    match msg {
+      Completion(id, _, _, _) => debug_assert(id == taken.to_int64(), "completion order")
+      _ => panic("expected a completion")
+    }
+    taken += 1
+    now += 100L
+    false
+  }
+  for _ in 0..<32 {
+    let before = taken
+    let start = now
+    let (end, _) = take_burst(ready(), ready, take, elapsed_ms=fn() { now - start })
+    debug_assert(end is Drained, "the round can run again")
+    debug_assert(taken - before == 2 && now - start == 200L, "expected 2 completions in 200 ms, got " + (taken - before).to_string() + " in " + (now - start).to_string() + " ms")
+  }
+  debug_assert(taken == 64 && now == 7400L && ready() is Err(_), "all 64 completions handled exactly once")
+}
