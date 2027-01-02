@@ -1,8 +1,12 @@
 import "base_codec"
+import "host_runtime"
 import "host_upkeep"
 import "station_common"
 
 let GROK_BUILD_LOGIN : String = "https://cursor.com/api/auth/login?"
+let GROK_CREDIT_GRANTS_ORIGIN : String = "https://api2.cursor.sh"
+let GROK_CREDIT_GRANTS_PATH : String = "/aiserver.v1.DashboardService/GetClientVisibleCreditGrants"
+let GROK_CREDIT_GRANTS_BODY : String = "{\"includeAllProducts\":true,\"includePersonalTeam\":true,\"excludePersonalGrants\":false}"
 
 fn grok_menu(s : String) -> Bool {
   s.contains("Choose a sign-in method") && s.contains("Sign in with Grok Build")
@@ -81,4 +85,145 @@ pub fn grok_usage_quota_of(said : base_codec::Json, words : host_upkeep::Words, 
     ])))
   }
   base_codec::json_obj(fs)
+}
+
+fn grok_opt_double(v : base_codec::Json) -> Option[Double] {
+  let x = match v {
+    Num(n, _) => Some(n)
+    Str(s) if s.trim() != "" => parse_double_str(s)
+    _ => None
+  }
+  match x {
+    Some(n) if n == n && n - n == 0.0 => Some(n)
+    _ => None
+  }
+}
+
+fn grok_epoch_ms(v : base_codec::Json) -> Option[Int64] {
+  match grok_opt_double(v) {
+    Some(n) if n > 0.0 => Some(if n > 1000000000000.0 { n.to_int64() } else { (n * 1000.0).to_int64() })
+    _ => quota_at(v)
+  }
+}
+
+fn grok_credit_grants_origin_ok(origin : String) -> Bool {
+  origin.starts_with("https://") || origin.starts_with("http://127.0.0.1") || origin.starts_with("http://localhost") || origin.starts_with("http://[::1]")
+}
+
+pub fn grok_credit_grants_url(auth : base_codec::Json) -> Option[(String, String)] {
+  let sess = prop(auth, "cursor::session")
+  if !(sess is Obj(_)) { return None }
+  let tok = field(sess, "key").trim()
+  if tok == "" { return None }
+  let raw_origin = field(sess, "api_origin").trim()
+  let mut origin = if raw_origin != "" { raw_origin } else { GROK_CREDIT_GRANTS_ORIGIN }
+  while origin.ends_with("/") { origin = origin.slice(0, origin.length() - 1) }
+  if !grok_credit_grants_origin_ok(origin) { return None }
+  Some((origin + GROK_CREDIT_GRANTS_PATH, tok))
+}
+
+fn grok_credit_grant_used(g : base_codec::Json) -> Option[Int] {
+  let pct = match grok_opt_double(prop(g, "percentUsed")) {
+    Some(n) => Some(n)
+    None => grok_opt_double(prop(g, "percent_used"))
+  }
+  match pct {
+    Some(n) => {
+      let r = quota_round_half_away(n)
+      return Some(if r < 0 { 0 } else if r > 100 { 100 } else { r })
+    }
+    None => ()
+  }
+  let total = match grok_opt_double(prop(g, "totalCents")) {
+    Some(n) => Some(n)
+    None => grok_opt_double(prop(g, "total_cents"))
+  }
+  let rem = match grok_opt_double(prop(g, "remainingCents")) {
+    Some(n) => Some(n)
+    None => grok_opt_double(prop(g, "remaining_cents"))
+  }
+  match (total, rem) {
+    (Some(t), Some(r)) if t > 0.0 => {
+      let u = quota_round_half_away(((t - r) / t) * 100.0)
+      Some(if u < 0 { 0 } else if u > 100 { 100 } else { u })
+    }
+    _ => None
+  }
+}
+
+pub fn grok_credit_grant_windows(body : base_codec::Json, now : Int64) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let grants = match prop(body, "grants") { Arr(xs) => xs; _ => return out }
+  for g in grants {
+    if !(g is Obj(_)) { continue }
+    let expires_at = match grok_epoch_ms(prop(g, "expiresAtMs")) {
+      Some(t) => Some(t)
+      None => grok_epoch_ms(prop(g, "expires_at_ms"))
+    }
+    match expires_at { Some(t) if t <= now => continue; _ => () }
+    let used = match grok_credit_grant_used(g) { Some(u) => u; None => continue }
+    let raw_name = field(g, "displayName").trim()
+    let name = if raw_name != "" { raw_name } else { field(g, "display_name").trim() }
+    let lower = station_common::ascii_lower(name)
+    if lower.contains("third-party") || lower.contains("third party") || lower.contains("3p") {
+      out.push(make_window("赠送 · 第三方", "bonus", "", used, expires_at, None, "grok-3p")) // non-ui: wire quota window label
+    } else {
+      let label = if name != "" { "赠送 · " + name } else { "赠送" } // non-ui: wire quota window label
+      out.push(make_window(label, "bonus", name, used, expires_at, None, ""))
+    }
+  }
+  out
+}
+
+pub fn grok_with_credit_grants(quota : base_codec::Json, grants_body : base_codec::Json, now : Int64) -> base_codec::Json {
+  if field(quota, "state") != "ok" { return quota }
+  let extra = grok_credit_grant_windows(grants_body, now)
+  if extra.length() == 0 { return quota }
+  let wins = match prop(quota, "windows") { Arr(xs) => xs.copy(); _ => [] }
+  for w in extra { wins.push(w) }
+  match quota {
+    Obj(fs) => {
+      let next : Array[(String, base_codec::Json)] = []
+      let mut put = false
+      for pair in fs {
+        if pair.0 == "windows" {
+          next.push(("windows", base_codec::json_arr(wins)))
+          put = true
+        } else {
+          next.push(pair)
+        }
+      }
+      if !put { next.push(("windows", base_codec::json_arr(wins))) }
+      base_codec::json_obj(next)
+    }
+    _ => quota
+  }
+}
+
+// Fail-open optional enrichment: appends active client-visible credit grants (e.g. Third-Party Model Credits)
+// without ever failing or delaying the primary Grok usage probe when grants are absent or unreachable.
+fn grok_credit_grants_fetch(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  auth_file : String,
+  profile_id : String,
+  quota : base_codec::Json,
+  now : Int64,
+) -> base_codec::Json {
+  if field(quota, "state") != "ok" || host_runtime::cancelled(stop) { return quota }
+  let auth = match disk_json(w, auth_file) { Ok(j) => j; Err(_) => return quota }
+  let (url, tok) = match grok_credit_grants_url(auth) { Some(pair) => pair; None => return quota }
+  let headers = [
+    ("Authorization", "Bearer " + tok),
+    ("Content-Type", "application/json"),
+    ("Connect-Protocol-Version", "1"),
+  ]
+  match profile_http_request(w, stop, data, "POST", url, headers, GROK_CREDIT_GRANTS_BODY, 10000, profile_id=profile_id) {
+    Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
+      Ok(j) => grok_with_credit_grants(quota, j, now)
+      Err(_) => quota
+    }
+    _ => quota
+  }
 }

@@ -1055,13 +1055,16 @@ fn grok_quota_probe(w : World, stop : host_runtime::CancelToken, data : String, 
     Err(why) => return quota_unanswered(why, now)
   }
   let reply = run_status_cmd(w, stop, ["grok", "usage", "--json"], env_map, unset, home)
-  match grok_usage_answer(reply, words, now) { Some(q) => return q; None => () }
+  match grok_usage_answer(reply, words, now) {
+    Some(q) => return grok_credit_grants_fetch(w, stop, data, auth_file, field(profile, "id"), q, now)
+    None => ()
+  }
   if host_runtime::cancelled(stop) { return quota_unreachable(words, now) }
   // (its input kept open: Grok Build ends at its input's end and drops a billing request still asking grok.com;
   // 30 s as quota.ts `grokBilling` waits)
   match run_status_cmd(w, stop, ["grok", "agent", "--no-leader", "stdio"], env_map, unset, home, stdin_str=reqs, stop_when=Some(fn(out : String, _err : String) -> Bool { grok_billing_answer_in(out).is_some() }), deadline_ms=30000L, keep_stdin=true) {
     Some((_, out, _)) => match grok_billing_answer_in(out) {
-      Some(answer) => grok_quota_answer(answer, words, now)
+      Some(answer) => grok_credit_grants_fetch(w, stop, data, auth_file, field(profile, "id"), grok_quota_answer(answer, words, now), now)
       None => quota_unanswered(words.tr("station.quota.planUnavailable", []), now)
     }
     None => quota_unreachable(words, now)
