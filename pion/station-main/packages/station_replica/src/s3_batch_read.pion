@@ -1,0 +1,420 @@
+// Bounded concurrent read helpers for S3/Broker HEAD and Range GET batches.
+// Signing, prefix/secret validation, and response verification stay on the caller thread;
+// only pre-validated HTTP requests execute in parallel through `send_batch`.
+import "station_common"
+
+pub let S3_READ_BATCH_CONCURRENCY : Int = 6
+
+fn parse_head_content_length(headers : Map[String, String]) -> Int64 {
+  match header_get_ci(headers, "content-length") {
+    Some(s) => {
+      let n = s3_decimal(station_common::trim_ascii(s))
+      if n < 0L { 0L } else { n }
+    }
+    None => 0L
+  }
+}
+
+fn parse_head_object_reply(res : S3HttpResponse) -> Result[Option[Int64], S3ErrorKind] {
+  if res.status == 404 { return Ok(None) }
+  if res.status >= 200 && res.status < 300 {
+    check_version_headers(res.headers)?
+    return Ok(Some(parse_head_content_length(res.headers)))
+  }
+  Err(s3_status_error(res.status, res.body))
+}
+
+fn build_range_headers(
+  offset : Option[Int64],
+  length : Int,
+  etag : Option[String],
+) -> Result[Map[String, String], S3ErrorKind] {
+  let invalid = S3ErrorKind::ProtocolError("Invalid S3 range")
+  if length <= 0 || length > s3_range_max { return Err(invalid) }
+  let n = length.to_int64()
+  let range = match offset {
+    None => "bytes=-" + length.to_string()
+    Some(at) => {
+      if at < 0L || at > s3_safe_int - n { return Err(invalid) }
+      "bytes=" + at.to_string() + "-" + (at + n - 1L).to_string()
+    }
+  }
+  let headers : Map[String, String] = Map::new()
+  headers.set("range", range)
+  headers.set("accept-encoding", "identity")
+  match etag {
+    Some(tag) => headers.set("if-match", strong_tag(tag)?)
+    None => ()
+  }
+  Ok(headers)
+}
+
+fn parse_get_range_reply(
+  res : S3HttpResponse,
+  offset : Option[Int64],
+  length : Int,
+  etag : Option[String],
+) -> Result[S3Range, S3ErrorKind] {
+  let invalid = S3ErrorKind::ProtocolError("Invalid S3 range")
+  if res.status != 206 { return Err(s3_status_error(res.status, res.body)) }
+  check_version_headers(res.headers)?
+  s3_check_body(res, length)?
+  let n = length.to_int64()
+  let cr = header_get_ci(res.headers, "content-range").unwrap_or("")
+  let slash = cr.index_of("/")
+  let dash = cr.index_of("-")
+  if !cr.starts_with("bytes ") || dash <= 6 || slash <= dash + 1 { return Err(invalid) }
+  let total = s3_decimal(cr.slice(slash + 1, cr.length()))
+  let start = offset.unwrap_or(if total > n { total - n } else { 0L })
+  let end = if offset is None { total - 1L } else { start + n - 1L }
+  if total <= 0L || total <= end || s3_decimal(cr.slice(6, dash)) != start ||
+  s3_decimal(cr.slice(dash + 1, slash)) != end || res.body.length().to_int64() != end - start + 1L {
+    return Err(invalid)
+  }
+  let answer = header_get_ci(res.headers, "etag")
+  if etag.is_some() && answer.is_none() { return Err(S3ErrorKind::ProtocolError(missing_range_tag)) }
+  if etag.is_some() && answer != etag { return Err(invalid) }
+  Ok(S3Range::{ status: 206, total: total, etag: answer.unwrap_or(""), body: res.body })
+}
+
+fn s3_batch_has_cancel(replies : Array[Result[S3HttpResponse, String]]) -> Bool {
+  for i in 0..<replies.length() {
+    if replies[i] is Err("S3 request cancelled") { return true }
+  }
+  false
+}
+
+/// Issues `HEAD` requests in bounded chunks (`<= S3_READ_BATCH_CONCURRENCY`) through
+/// `self.send_batch`, falling back to serial `s3_head_object` when unavailable.
+/// Retries retryable failures serially when not cancelled. Returns results in input order.
+pub fn S3Client::head_object_batch(
+  self : S3Client,
+  keys : Array[String],
+) -> Array[Result[Option[Int64], S3ErrorKind]] {
+  let n = keys.length()
+  let out : Array[Result[Option[Int64], S3ErrorKind]] = []
+  if n == 0 { return out }
+  let batch_send = match self.send_batch {
+    Some(f) if n > 1 => f
+    _ => {
+      for key in keys { out.push(s3_head_object(self, key)) }
+      return out
+    }
+  }
+  for _ in 0..<n { out.push(Err(S3ErrorKind::Offline)) }
+  let mut cancelled = false
+  let mut pos = 0
+  while pos < n {
+    let end = if pos + S3_READ_BATCH_CONCURRENCY < n { pos + S3_READ_BATCH_CONCURRENCY } else { n }
+    if cancelled {
+      for i in pos..<end { out[i] = Err(S3ErrorKind::Cancelled) }
+      pos = end
+      continue
+    }
+    if end - pos == 1 {
+      let r = s3_head_object(self, keys[pos])
+      if r is Err(S3ErrorKind::Cancelled) { cancelled = true }
+      out[pos] = r
+      pos = end
+      continue
+    }
+    let reqs : Array[(String, String, ImmArray[(String, String)], Bytes)] = []
+    for i in pos..<end {
+      let signed = sign_s3_request(self.target, "HEAD", keys[i], Map::new(), Bytes::new(0), Map::new(), (self.now_ms)())
+      reqs.push(("HEAD", signed.url, headers_to_imm(signed.headers), Bytes::new(0)))
+    }
+    let replies = batch_send(reqs)
+    if s3_batch_has_cancel(replies) { cancelled = true }
+    for j in 0..<(end - pos) {
+      let orig_i = pos + j
+      let key = keys[orig_i]
+      if j >= replies.length() {
+        out[orig_i] = Err(if cancelled { S3ErrorKind::Cancelled } else { S3ErrorKind::Offline })
+        continue
+      }
+      match replies[j] {
+        Ok(res) => {
+          if s3_is_retryable_status(res.status) && self.retry_max > 0 && self.can_retry_now() {
+            if cancelled {
+              out[orig_i] = Err(S3ErrorKind::Cancelled)
+            } else {
+              let retried = s3_head_object(self, key)
+              if retried is Err(S3ErrorKind::Cancelled) { cancelled = true }
+              out[orig_i] = retried
+            }
+          } else {
+            out[orig_i] = parse_head_object_reply(res)
+          }
+        }
+        Err(msg) => {
+          if msg == "S3 request cancelled" || cancelled {
+            out[orig_i] = Err(S3ErrorKind::Cancelled)
+          } else if self.retry_max > 0 && self.can_retry_now() {
+            let retried = s3_head_object(self, key)
+            if retried is Err(S3ErrorKind::Cancelled) { cancelled = true }
+            out[orig_i] = retried
+          } else {
+            out[orig_i] = Err(S3ErrorKind::Offline)
+          }
+        }
+      }
+    }
+    pos = end
+  }
+  out
+}
+
+/// Issues bounded concurrent byte-range `GET` requests (`<= S3_READ_BATCH_CONCURRENCY`)
+/// through `self.send_batch`, keeping exact `Content-Range`, size, and ETag validation.
+/// Each item is `(key, offset, length, etag)`. Returns results strictly in input order.
+pub fn S3Client::get_range_batch(
+  self : S3Client,
+  items : Array[(String, Option[Int64], Int, Option[String])],
+) -> Array[Result[S3Range, S3ErrorKind]] {
+  let n = items.length()
+  let out : Array[Result[S3Range, S3ErrorKind]] = []
+  if n == 0 { return out }
+  let batch_send = match self.send_batch {
+    Some(f) if n > 1 => f
+    _ => {
+      for item in items { out.push(self.get_range(item.0, item.1, item.2, etag=item.3)) }
+      return out
+    }
+  }
+  for _ in 0..<n { out.push(Err(S3ErrorKind::Offline)) }
+  let mut cancelled = false
+  let mut pos = 0
+  while pos < n {
+    let end = if pos + S3_READ_BATCH_CONCURRENCY < n { pos + S3_READ_BATCH_CONCURRENCY } else { n }
+    if cancelled {
+      for i in pos..<end { out[i] = Err(S3ErrorKind::Cancelled) }
+      pos = end
+      continue
+    }
+    let reqs : Array[(String, String, ImmArray[(String, String)], Bytes)] = []
+    let req_idx : Array[Int] = []
+    for i in pos..<end {
+      let (key, offset, length, etag) = items[i]
+      match build_range_headers(offset, length, etag) {
+        Ok(extra) => {
+          let signed = sign_s3_request(self.target, "GET", key, Map::new(), Bytes::new(0), extra, (self.now_ms)())
+          signed.headers.set(":response-limit", length.to_string())
+          reqs.push(("GET", signed.url, headers_to_imm(signed.headers), Bytes::new(0)))
+          req_idx.push(i)
+        }
+        Err(e) => out[i] = Err(e)
+      }
+    }
+    if reqs.length() == 0 {
+      pos = end
+      continue
+    }
+    if reqs.length() == 1 {
+      let orig_i = req_idx[0]
+      let (key, offset, length, etag) = items[orig_i]
+      let r = self.get_range(key, offset, length, etag=etag)
+      if r is Err(S3ErrorKind::Cancelled) { cancelled = true }
+      out[orig_i] = r
+      pos = end
+      continue
+    }
+    let replies = batch_send(reqs)
+    if s3_batch_has_cancel(replies) { cancelled = true }
+    for j in 0..<req_idx.length() {
+      let orig_i = req_idx[j]
+      let (key, offset, length, etag) = items[orig_i]
+      if j >= replies.length() {
+        out[orig_i] = Err(if cancelled { S3ErrorKind::Cancelled } else { S3ErrorKind::Offline })
+        continue
+      }
+      match replies[j] {
+        Ok(res) => {
+          if s3_is_retryable_status(res.status) && self.retry_max > 0 && self.can_retry_now() {
+            if cancelled {
+              out[orig_i] = Err(S3ErrorKind::Cancelled)
+            } else {
+              let retried = self.get_range(key, offset, length, etag=etag)
+              if retried is Err(S3ErrorKind::Cancelled) { cancelled = true }
+              out[orig_i] = retried
+            }
+          } else {
+            out[orig_i] = parse_get_range_reply(res, offset, length, etag)
+          }
+        }
+        Err(msg) => {
+          if msg == "S3 request cancelled" || cancelled {
+            out[orig_i] = Err(S3ErrorKind::Cancelled)
+          } else if self.retry_max > 0 && self.can_retry_now() {
+            let retried = self.get_range(key, offset, length, etag=etag)
+            if retried is Err(S3ErrorKind::Cancelled) { cancelled = true }
+            out[orig_i] = retried
+          } else {
+            out[orig_i] = Err(S3ErrorKind::Offline)
+          }
+        }
+      }
+    }
+    pos = end
+  }
+  out
+}
+
+fn BrokerClient::is_aborted(self : BrokerClient) -> Bool {
+  match self.abort_send { Some(aborted) => aborted(); None => false }
+}
+
+/// Issues bounded concurrent `HEAD` requests (`<= S3_READ_BATCH_CONCURRENCY`) via Broker `send_batch`.
+pub fn BrokerClient::head_object_batch(
+  self : BrokerClient,
+  keys : Array[String],
+) -> Array[Result[Option[Int64], S3ErrorKind]] {
+  let n = keys.length()
+  let out : Array[Result[Option[Int64], S3ErrorKind]] = []
+  if n == 0 { return out }
+  let batch_send = match self.send_batch {
+    Some(f) if n > 1 => f
+    _ => {
+      for key in keys { out.push(self.head_object(key)) }
+      return out
+    }
+  }
+  for _ in 0..<n { out.push(Err(S3ErrorKind::Offline)) }
+  let mut cancelled = self.is_aborted()
+  let mut pos = 0
+  while pos < n {
+    let end = if pos + S3_READ_BATCH_CONCURRENCY < n { pos + S3_READ_BATCH_CONCURRENCY } else { n }
+    if cancelled || self.is_aborted() {
+      cancelled = true
+      for i in pos..<end { out[i] = Err(S3ErrorKind::Cancelled) }
+      pos = end
+      continue
+    }
+    let reqs : Array[(String, String, ImmArray[(String, String)], Bytes)] = []
+    let req_idx : Array[Int] = []
+    for i in pos..<end {
+      let key = keys[i]
+      match self.check_prefix(key) {
+        Err(e) => { out[i] = Err(e); continue }
+        Ok(()) => ()
+      }
+      let url = self.object_url(key)
+      if contains_secret_value(url, self.config.encryption_key) {
+        out[i] = Err(S3ErrorKind::ProtocolError("Refusing to send backup encryption key to broker"))
+        continue
+      }
+      let hdrs : Map[String, String] = Map::new()
+      hdrs.set("authorization", "Bearer " + self.config.auth_token)
+      reqs.push(("HEAD", url, headers_to_imm(hdrs), Bytes::new(0)))
+      req_idx.push(i)
+    }
+    if reqs.length() == 0 { pos = end; continue }
+    if reqs.length() == 1 {
+      let orig_i = req_idx[0]
+      let r = self.head_object(keys[orig_i])
+      if r is Err(S3ErrorKind::Cancelled) { cancelled = true }
+      out[orig_i] = r
+      pos = end
+      continue
+    }
+    let replies = batch_send(reqs)
+    if self.is_aborted() || s3_batch_has_cancel(replies) { cancelled = true }
+    for j in 0..<req_idx.length() {
+      let orig_i = req_idx[j]
+      if j >= replies.length() {
+        out[orig_i] = Err(if cancelled { S3ErrorKind::Cancelled } else { S3ErrorKind::Offline })
+        continue
+      }
+      out[orig_i] = match replies[j] {
+        Ok(res) => parse_head_object_reply(res)
+        Err(msg) => if msg == "S3 request cancelled" || cancelled { Err(S3ErrorKind::Cancelled) } else { Err(S3ErrorKind::Offline) }
+      }
+    }
+    pos = end
+  }
+  out
+}
+
+/// Issues bounded concurrent byte-range `GET` requests (`<= S3_READ_BATCH_CONCURRENCY`) via Broker `send_batch`.
+pub fn BrokerClient::get_range_batch(
+  self : BrokerClient,
+  items : Array[(String, Option[Int64], Int, Option[String])],
+) -> Array[Result[S3Range, S3ErrorKind]] {
+  let n = items.length()
+  let out : Array[Result[S3Range, S3ErrorKind]] = []
+  if n == 0 { return out }
+  let batch_send = match self.send_batch {
+    Some(f) if n > 1 => f
+    _ => {
+      for item in items { out.push(self.get_range(item.0, item.1, item.2, etag=item.3)) }
+      return out
+    }
+  }
+  for _ in 0..<n { out.push(Err(S3ErrorKind::Offline)) }
+  let mut cancelled = self.is_aborted()
+  let mut pos = 0
+  while pos < n {
+    let end = if pos + S3_READ_BATCH_CONCURRENCY < n { pos + S3_READ_BATCH_CONCURRENCY } else { n }
+    if cancelled || self.is_aborted() {
+      cancelled = true
+      for i in pos..<end { out[i] = Err(S3ErrorKind::Cancelled) }
+      pos = end
+      continue
+    }
+    let reqs : Array[(String, String, ImmArray[(String, String)], Bytes)] = []
+    let req_idx : Array[Int] = []
+    for i in pos..<end {
+      let (key, offset, length, etag) = items[i]
+      match self.check_prefix(key) {
+        Err(e) => { out[i] = Err(e); continue }
+        Ok(()) => ()
+      }
+      let hdrs = match build_range_headers(offset, length, etag) {
+        Ok(h) => h
+        Err(e) => { out[i] = Err(e); continue }
+      }
+      let url = self.object_url(key)
+      if contains_secret_value(url, self.config.encryption_key) {
+        out[i] = Err(S3ErrorKind::ProtocolError("Refusing to send backup encryption key to broker"))
+        continue
+      }
+      let mut bad_secret = false
+      for k in hdrs.keys() {
+        if contains_secret_value(hdrs.get(k).unwrap_or(""), self.config.encryption_key) { bad_secret = true; break }
+      }
+      if bad_secret {
+        out[i] = Err(S3ErrorKind::ProtocolError("Refusing to send backup encryption key to broker"))
+        continue
+      }
+      hdrs.set("authorization", "Bearer " + self.config.auth_token)
+      hdrs.set(":response-limit", length.to_string())
+      reqs.push(("GET", url, headers_to_imm(hdrs), Bytes::new(0)))
+      req_idx.push(i)
+    }
+    if reqs.length() == 0 { pos = end; continue }
+    if reqs.length() == 1 {
+      let orig_i = req_idx[0]
+      let (key, offset, length, etag) = items[orig_i]
+      let r = self.get_range(key, offset, length, etag=etag)
+      if r is Err(S3ErrorKind::Cancelled) { cancelled = true }
+      out[orig_i] = r
+      pos = end
+      continue
+    }
+    let replies = batch_send(reqs)
+    if self.is_aborted() || s3_batch_has_cancel(replies) { cancelled = true }
+    for j in 0..<req_idx.length() {
+      let orig_i = req_idx[j]
+      let (_, offset, length, etag) = items[orig_i]
+      if j >= replies.length() {
+        out[orig_i] = Err(if cancelled { S3ErrorKind::Cancelled } else { S3ErrorKind::Offline })
+        continue
+      }
+      out[orig_i] = match replies[j] {
+        Ok(res) => parse_get_range_reply(res, offset, length, etag)
+        Err(msg) => if msg == "S3 request cancelled" || cancelled { Err(S3ErrorKind::Cancelled) } else { Err(S3ErrorKind::Offline) }
+      }
+    }
+    pos = end
+  }
+  out
+}

@@ -595,8 +595,16 @@ pub fn BrokerClient::to_sink(self : BrokerClient) -> ReplicaSink {
     now_ms: c.now_ms,
     get_versioned: fn(key : String, max_bytes : Int) -> Result[S3Range, S3ErrorKind] { c.get_versioned(key, max_bytes) },
     get_range: fn(key : String, offset : Option[Int64], length : Int, etag : Option[String]) -> Result[S3Range, S3ErrorKind] { c.get_range(key, offset, length, etag=etag) },
+    get_range_batch: match c.send_batch {
+      Some(_) => Some(fn(items : Array[(String, Option[Int64], Int, Option[String])]) -> Array[Result[S3Range, S3ErrorKind]] { c.get_range_batch(items) })
+      None => None
+    },
     head_version: fn(key : String, etag : String) -> Result[Option[S3Version], S3ErrorKind] { c.head_version(key, etag) },
     head_object: fn(key : String) -> Result[Option[Int64], S3ErrorKind] { c.head_object(key) },
+    head_object_batch: match c.send_batch {
+      Some(_) => Some(fn(keys : Array[String]) -> Array[Result[Option[Int64], S3ErrorKind]] { c.head_object_batch(keys) })
+      None => None
+    },
     list_prefix: fn(prefix : String, start_after : String, token : Option[String]) -> Result[Bytes, S3ErrorKind] { c.list_prefix(prefix, start_after, token) },
     put_immutable: fn(key : String, body : Bytes) -> Result[S3Write, S3ErrorKind] { c.put_immutable(key, body) },
     put_immutable_batch: match c.send_batch {

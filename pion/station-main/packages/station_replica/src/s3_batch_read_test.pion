@@ -1,0 +1,240 @@
+// Deterministic zero-sleep tests for `S3Client::{head_object_batch, get_range_batch}`
+// and `BrokerClient::{head_object_batch, get_range_batch}`.
+
+test "S3Client::head_object_batch chunks <=6, handles 404/size=0/cancel, and matches serial" {
+  let target = sbp_target()
+  let mut batch_calls = 0
+  let mut max_batch_len = 0
+  let mut serial_calls = 0
+  let client = S3Client::new(
+    target,
+    fn() -> Int64 { 1000L },
+    fn(m : String, url : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      debug_assert(m == "HEAD", "serial retry uses HEAD")
+      serial_calls += 1
+      let h : Map[String, String] = Map::new()
+      h.set("content-length", "42")
+      let _ = url
+      Ok(S3HttpResponse::{ status: 200, headers: h, body: Bytes::new(0) })
+    },
+    retry_sleep=Some(fn(_ms : Int) -> Bool { true }),
+    send_batch=Some(fn(reqs) {
+      batch_calls += 1
+      if reqs.length() > max_batch_len { max_batch_len = reqs.length() }
+      debug_assert(reqs.length() <= S3_READ_BATCH_CONCURRENCY, "head batch capped at 6")
+      let out : Array[Result[S3HttpResponse, String]] = []
+      for i in 0..<reqs.length() {
+        debug_assert(reqs[i].0 == "HEAD", "batch method HEAD")
+        let h : Map[String, String] = Map::new()
+        if batch_calls == 1 && i == 1 {
+          out.push(Ok(S3HttpResponse::{ status: 404, headers: h, body: Bytes::new(0) }))
+        } else if batch_calls == 1 && i == 2 {
+          h.set("content-length", "0")
+          out.push(Ok(S3HttpResponse::{ status: 200, headers: h, body: Bytes::new(0) }))
+        } else if batch_calls == 1 && i == 3 {
+          out.push(Ok(S3HttpResponse::{ status: 503, headers: h, body: Bytes::new(0) }))
+        } else {
+          h.set("content-length", (100 + batch_calls * 10 + i).to_string())
+          out.push(Ok(S3HttpResponse::{ status: 200, headers: h, body: Bytes::new(0) }))
+        }
+      }
+      out
+    }),
+  )
+  let keys = ["p/0", "p/1", "p/2", "p/3", "p/4", "p/5", "p/6", "p/7"]
+  let res = client.head_object_batch(keys)
+  debug_assert(batch_calls == 2 && max_batch_len == 6, "8 keys chunked into 6+2")
+  debug_assert(serial_calls == 1, "only 503 retried serially")
+  debug_assert(res.length() == 8, "all 8 results returned")
+  debug_assert(res[0] is Ok(Some(110L)), "idx 0 present")
+  debug_assert(res[1] is Ok(None), "idx 1 404 -> None")
+  debug_assert(res[2] is Ok(Some(0L)), "idx 2 size 0 preserved")
+  debug_assert(res[3] is Ok(Some(42L)), "idx 3 retried ok")
+  debug_assert(res[6] is Ok(Some(120L)), "idx 6 second batch")
+
+  // Cancel stops retries and subsequent batches immediately.
+  let mut cancel_batches = 0
+  let mut cancel_serial = 0
+  let cancel_client = S3Client::new(
+    target,
+    fn() -> Int64 { 1000L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      cancel_serial += 1
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
+    },
+    send_batch=Some(fn(reqs) {
+      cancel_batches += 1
+      let out : Array[Result[S3HttpResponse, String]] = []
+      for i in 0..<reqs.length() {
+        if i == 1 { out.push(Err("S3 request cancelled")) }
+        else if i == 2 { out.push(Ok(S3HttpResponse::{ status: 503, headers: Map::new(), body: Bytes::new(0) })) }
+        else {
+          let h : Map[String, String] = Map::new()
+          h.set("content-length", "7")
+          out.push(Ok(S3HttpResponse::{ status: 200, headers: h, body: Bytes::new(0) }))
+        }
+      }
+      out
+    }),
+  )
+  let cres = cancel_client.head_object_batch(keys)
+  debug_assert(cancel_batches == 1 && cancel_serial == 0, "cancel prevents batch 2 and serial retry")
+  debug_assert(cres[0] is Ok(Some(7L)), "completed ok preserved")
+  debug_assert(cres[1] is Err(S3ErrorKind::Cancelled), "cancelled stays Cancelled")
+  debug_assert(cres[2] is Err(S3ErrorKind::Cancelled), "503 turns Cancelled after batch cancel")
+  debug_assert(cres[7] is Err(S3ErrorKind::Cancelled), "chunk 2 cancelled")
+
+  // Serial fallback when send_batch is None matches results.
+  let serial_only = S3Client::new(
+    target,
+    fn() -> Int64 { 1000L },
+    fn(_m : String, u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if u.ends_with("/p/miss") { Ok(S3HttpResponse::{ status: 404, headers: Map::new(), body: Bytes::new(0) }) }
+      else {
+        let h : Map[String, String] = Map::new()
+        h.set("content-length", "9")
+        Ok(S3HttpResponse::{ status: 200, headers: h, body: Bytes::new(0) })
+      }
+    },
+  )
+  let sres = serial_only.head_object_batch(["p/ok", "p/miss"])
+  debug_assert(sres[0] is Ok(Some(9L)) && sres[1] is Ok(None), "serial fallback parity")
+}
+
+test "S3Client::get_range_batch validates Content-Range/ETag/cancel and chunks <=6" {
+  let target = sbp_target()
+  let mut batch_calls = 0
+  let mut max_batch_len = 0
+  let client = S3Client::new(
+    target,
+    fn() -> Int64 { 1000L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      Err("unexpected serial call")
+    },
+    send_batch=Some(fn(reqs) {
+      batch_calls += 1
+      if reqs.length() > max_batch_len { max_batch_len = reqs.length() }
+      debug_assert(reqs.length() <= S3_READ_BATCH_CONCURRENCY, "range batch capped at 6")
+      let out : Array[Result[S3HttpResponse, String]] = []
+      for i in 0..<reqs.length() {
+        let h : Map[String, String] = Map::new()
+        if batch_calls == 1 && i == 0 {
+          // Valid offset range with matching ETag.
+          h.set("content-range", "bytes 2-5/10")
+          h.set("content-length", "4")
+          h.set("etag", "\"tag-a\"")
+          out.push(Ok(S3HttpResponse::{ status: 206, headers: h, body: "cdef".to_bytes() }))
+        } else if batch_calls == 1 && i == 1 {
+          // 404.
+          out.push(Ok(S3HttpResponse::{ status: 404, headers: h, body: Bytes::new(0) }))
+        } else if batch_calls == 1 && i == 2 {
+          // ETag mismatch -> ProtocolError.
+          h.set("content-range", "bytes 0-1/4")
+          h.set("content-length", "2")
+          h.set("etag", "\"wrong\"")
+          out.push(Ok(S3HttpResponse::{ status: 206, headers: h, body: "ab".to_bytes() }))
+        } else if batch_calls == 1 && i == 3 {
+          // Missing ETag when caller requested ETag -> missing_range_tag.
+          h.set("content-range", "bytes 0-1/4")
+          h.set("content-length", "2")
+          out.push(Ok(S3HttpResponse::{ status: 206, headers: h, body: "ab".to_bytes() }))
+        } else if batch_calls == 1 && i == 4 {
+          // Invalid Content-Range -> ProtocolError.
+          h.set("content-range", "bytes 0-2/4")
+          h.set("content-length", "2")
+          out.push(Ok(S3HttpResponse::{ status: 206, headers: h, body: "ab".to_bytes() }))
+        } else {
+          // Valid suffix range.
+          h.set("content-range", "bytes 8-9/10")
+          h.set("content-length", "2")
+          h.set("etag", "\"suf\"")
+          out.push(Ok(S3HttpResponse::{ status: 206, headers: h, body: "ij".to_bytes() }))
+        }
+      }
+      out
+    }),
+  )
+  let items : Array[(String, Option[Int64], Int, Option[String])] = [
+    ("p/0", Some(2L), 4, Some("\"tag-a\"")),
+    ("p/1", Some(0L), 2, None),
+    ("p/2", Some(0L), 2, Some("\"want\"")),
+    ("p/3", Some(0L), 2, Some("\"want\"")),
+    ("p/4", Some(0L), 2, None),
+    ("p/5", None, 2, None),
+    ("p/6", None, 2, None),
+    ("p/7", None, 2, None),
+  ]
+  let res = client.get_range_batch(items)
+  debug_assert(batch_calls == 2 && max_batch_len == 6, "8 range items chunked into 6+2")
+  debug_assert(match res[0] { Ok(r) => r.body.to_string() == "cdef" && r.total == 10L && r.etag == "\"tag-a\""; _ => false }, "idx 0 valid")
+  debug_assert(res[1] is Err(S3ErrorKind::NotFound), "idx 1 404")
+  debug_assert(match res[2] { Err(S3ErrorKind::ProtocolError(m)) => m == "Invalid S3 range"; _ => false }, "idx 2 etag mismatch")
+  debug_assert(match res[3] { Err(e) => is_s3_missing_etag(e); _ => false }, "idx 3 missing etag")
+  debug_assert(match res[4] { Err(S3ErrorKind::ProtocolError(m)) => m == "Invalid S3 range"; _ => false }, "idx 4 bad content-range")
+  debug_assert(match res[5] { Ok(r) => r.body.to_string() == "ij" && r.total == 10L; _ => false }, "idx 5 suffix valid")
+  debug_assert(match res[6] { Ok(r) => r.body.to_string() == "ij" && r.total == 10L; _ => false }, "idx 6 chunk 2 valid")
+  debug_assert(match res[7] { Ok(r) => r.body.to_string() == "ij" && r.total == 10L; _ => false }, "idx 7 chunk 2 valid")
+}
+
+test "BrokerClient::{head_object_batch, get_range_batch} enforce prefix, auth header, and cancel" {
+  let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let cfg = match BrokerConfig::new("http://127.0.0.1:9000", "dom.example", "pfx", "tok", key_hex) {
+    Ok(c) => c
+    Err(e) => panic("bad broker cfg: " + e)
+  }
+  let mut aborted = false
+  let mut saw_auth = true
+  let mut head_batches = 0
+  let mut range_batches = 0
+  let client = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { 1000L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      Err("unexpected serial call")
+    },
+    abort_send=Some(fn() -> Bool { aborted }),
+    send_batch=Some(fn(reqs) {
+      let method = reqs[0].0
+      if method == "HEAD" { head_batches += 1 } else { range_batches += 1 }
+      let out : Array[Result[S3HttpResponse, String]] = []
+      for req in reqs {
+        let mut has_bearer = false
+        for pair in req.2 {
+          if pair.0 == "authorization" && pair.1 == "Bearer tok" { has_bearer = true }
+        }
+        if !has_bearer { saw_auth = false }
+        let h : Map[String, String] = Map::new()
+        if method == "HEAD" {
+          h.set("content-length", "12")
+          out.push(Ok(S3HttpResponse::{ status: 200, headers: h, body: Bytes::new(0) }))
+        } else {
+          h.set("content-range", "bytes 0-3/12")
+          h.set("content-length", "4")
+          out.push(Ok(S3HttpResponse::{ status: 206, headers: h, body: "wxyz".to_bytes() }))
+        }
+      }
+      out
+    }),
+  )
+  let hres = client.head_object_batch(["pfx/ws/a", "other/bad", "pfx/ws/b"])
+  debug_assert(head_batches == 1 && saw_auth, "broker head batched with Bearer auth")
+  debug_assert(hres[0] is Ok(Some(12L)), "valid prefix 0")
+  debug_assert(hres[1] is Err(S3ErrorKind::ProtocolError(_)), "outside prefix rejected")
+  debug_assert(hres[2] is Ok(Some(12L)), "valid prefix 2")
+
+  let rres = client.get_range_batch([
+    ("pfx/ws/a", Some(0L), 4, None),
+    ("pfx/ws/b", Some(0L), 4, None),
+  ])
+  debug_assert(range_batches == 1 && saw_auth, "broker range batched with Bearer auth")
+  debug_assert(match rres[0] { Ok(r) => r.body.to_string() == "wxyz"; _ => false }, "range 0 ok")
+  debug_assert(match rres[1] { Ok(r) => r.body.to_string() == "wxyz"; _ => false }, "range 1 ok")
+
+  aborted = true
+  let cres = client.get_range_batch([
+    ("pfx/ws/a", Some(0L), 4, None),
+    ("pfx/ws/b", Some(0L), 4, None),
+  ])
+  debug_assert(range_batches == 1, "aborted batch never dispatched")
+  debug_assert(cres[0] is Err(S3ErrorKind::Cancelled) && cres[1] is Err(S3ErrorKind::Cancelled), "aborted returns Cancelled")
+}

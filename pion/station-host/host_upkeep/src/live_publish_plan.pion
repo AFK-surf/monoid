@@ -163,6 +163,7 @@ fn live_build_plan(
   let mut base : Option[LiveHead] = None
   let mut heads : Map[String, LiveHead] = Map::new()
   let mut head_attempts = 0
+  let t_heads0 = clock_monotonic_us() / 1000L
   while true {
     if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
     let prev_res : Result[Option[LiveHead], String] = if !retire && pass == 0 {
@@ -192,6 +193,7 @@ fn live_build_plan(
       Err(e) => return Err(e)
     }
   }
+  if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_heads0; ss.plan_heads_ms += if dt > 0L { dt } else { 0L } }
   let single = heads.length() == 0 || (heads.length() == 1 && heads.contains(gen) && !heads[gen].legacy)
   let gens : Array[station_replica::Holding] = []
   let legacy : Array[LiveHead] = []

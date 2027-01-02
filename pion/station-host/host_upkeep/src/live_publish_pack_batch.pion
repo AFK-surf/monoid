@@ -1,0 +1,244 @@
+// Bounded concurrent bundle-TOC prefetch and verification for `live_inventory_verified`.
+// Reuses `ReplicaSink.get_range_batch` (`<= S3_READ_BATCH_CONCURRENCY`) and
+// `station_replica::open_bundle` without duplicating bundle framing or verification logic.
+import "host_runtime"
+import "station_replica"
+
+struct LivePackPrefetchItem {
+  locator : String
+  path : String
+  id : String
+  size : Int64
+  toc : Int
+}
+
+fn live_parse_pack_locator(base : String, locator : String) -> Result[LivePackPrefetchItem, String] {
+  let fields = locator.split(" ")
+  if fields.length() != 4 || !station_replica::is_hash(fields[0]) || !station_replica::is_hash(fields[1]) {
+    return Err(catalog_bad)
+  }
+  let size = base_codec::parse_int64_str(fields[2]).unwrap_or(-1L)
+  let toc = base_codec::parse_int64_str(fields[3]).unwrap_or(-1L)
+  if size < 0L || size >= 16777216L || toc <= 0L || toc > 196608L {
+    return Err(catalog_bad)
+  }
+  Ok(LivePackPrefetchItem::{
+    locator: locator,
+    path: base + "/objects/bundle/" + fields[0] + ".enc",
+    id: fields[1],
+    size: size,
+    toc: toc.to_int(),
+  })
+}
+
+fn live_finish_verified_pack(
+  locator : String,
+  hashes : Array[String],
+  dir : station_replica::BundleDirectory,
+  st : LiveInvState,
+  verified_packs : Option[LiveVerifiedPacks],
+  now_mono_ms : () -> Int64,
+  active_locators : Option[Map[String, Bool]],
+) -> Result[Int, String] {
+  let verified_entries : Map[String, Bool] = Map::new()
+  let missing : Map[String, Bool] = Map::new()
+  for hash in hashes { missing.set("b:s:" + hash, true) }
+  for e in dir.entries {
+    let k = catalog_logical(e.hash, e.stored)
+    if k.starts_with("b:s:") { verified_entries.set(k, true) }
+    let _ = missing.remove(k)
+  }
+  if missing.length() != 0 {
+    if let Some(vp) = verified_packs { vp.remove(locator) }
+    return Err(catalog_bad)
+  }
+  for hash in hashes { st.verified_small.set(hash, locator) }
+  if let Some(vp) = verified_packs {
+    if vp.record(locator, verified_entries, now_mono_ms(), active_locators=active_locators) {
+      return Ok(1)
+    }
+  }
+  Ok(0)
+}
+
+fn live_verify_pack_open_err(
+  locator : String,
+  e : String,
+  verified_packs : Option[LiveVerifiedPacks],
+) -> String {
+  if live_adopt_prior_pack_missing_or_corrupt(e) || e == "Invalid S3 object size" {
+    if let Some(vp) = verified_packs { vp.remove(locator) }
+  }
+  e
+}
+
+/// Verifies a batch of uncached bundle locators (`<= S3_READ_BATCH_CONCURRENCY`).
+/// Prefetches tail TOC bytes in one `get_range_batch` call when `batch_locs.length() > 1`
+/// and the sink provides `get_range_batch`, then delegates parsing/auth to `open_bundle`.
+fn live_verify_pack_batch(
+  snap : LiveSnapshot,
+  batch_locs : Array[String],
+  groups : Map[String, Array[String]],
+  st : LiveInvState,
+  verified_packs : Option[LiveVerifiedPacks],
+  now_mono_ms : () -> Int64,
+  active_locators : Map[String, Bool],
+) -> Array[Result[Int, String]] {
+  let n = batch_locs.length()
+  let out : Array[Result[Int, String]] = []
+  let get_batch_opt = snap.cat.sink.get_range_batch
+  let use_batch = n > 1 && get_batch_opt.is_some()
+  if !use_batch {
+    for locator in batch_locs {
+      if host_runtime::cancelled(snap.level.stop) {
+        out.push(Err(S3_STOPPED))
+        continue
+      }
+      let hashes = groups[locator]
+      match snap.cat.open_pack(locator) {
+        Ok(pack) => out.push(live_finish_verified_pack(locator, hashes, pack.dir, st, verified_packs, now_mono_ms, Some(active_locators)))
+        Err(e) => out.push(Err(live_verify_pack_open_err(locator, e, verified_packs)))
+      }
+    }
+    return out
+  }
+  let get_batch = match get_batch_opt { Some(f) => f; None => return out }
+  let parsed : Array[Option[LivePackPrefetchItem]] = []
+  let parse_errs : Array[String] = []
+  let reqs : Array[(String, Option[Int64], Int, Option[String])] = []
+  let req_idx : Array[Int] = []
+  for i in 0..<n {
+    let locator = batch_locs[i]
+    if snap.cat.opened.contains(locator) {
+      parsed.push(None)
+      parse_errs.push("")
+      continue
+    }
+    match live_parse_pack_locator(snap.cat.base, locator) {
+      Ok(item) => {
+        let offset = item.size - item.toc.to_int64()
+        if offset < 0L {
+          parsed.push(None)
+          parse_errs.push(catalog_bad)
+        } else {
+          parsed.push(Some(item))
+          parse_errs.push("")
+          reqs.push((item.path, Some(offset), item.toc, None))
+          req_idx.push(i)
+        }
+      }
+      Err(e) => {
+        parsed.push(None)
+        parse_errs.push(e)
+      }
+    }
+  }
+  let replies : Array[Result[station_replica::S3Range, station_replica::S3ErrorKind]] =
+  if reqs.length() > 1 { get_batch(reqs) } else { [] }
+  let mut batch_cancelled = host_runtime::cancelled(snap.level.stop)
+  if !batch_cancelled {
+    for r in replies {
+      if r is Err(station_replica::S3ErrorKind::Cancelled) {
+        batch_cancelled = true
+        break
+      }
+    }
+  }
+  let reply_by_slot : Map[Int, Result[station_replica::S3Range, station_replica::S3ErrorKind]] = Map::new()
+  if reqs.length() > 1 {
+    for j in 0..<req_idx.length() {
+      if j < replies.length() {
+        reply_by_slot.set(req_idx[j], replies[j])
+      } else {
+        reply_by_slot.set(req_idx[j], Err(if batch_cancelled { station_replica::S3ErrorKind::Cancelled } else { station_replica::S3ErrorKind::Offline }))
+      }
+    }
+  }
+  for i in 0..<n {
+    let locator = batch_locs[i]
+    if batch_cancelled || host_runtime::cancelled(snap.level.stop) {
+      batch_cancelled = true
+      out.push(Err(S3_STOPPED))
+      continue
+    }
+    if parse_errs[i] != "" {
+      out.push(Err(live_verify_pack_open_err(locator, parse_errs[i], verified_packs)))
+      continue
+    }
+    let hashes = groups[locator]
+    match parsed[i] {
+      None => {
+        // Already present in `snap.cat.opened`.
+        match snap.cat.open_pack(locator) {
+          Ok(pack) => out.push(live_finish_verified_pack(locator, hashes, pack.dir, st, verified_packs, now_mono_ms, Some(active_locators)))
+          Err(e) => out.push(Err(live_verify_pack_open_err(locator, e, verified_packs)))
+        }
+      }
+      Some(item) => {
+        match reply_by_slot.get(i) {
+          Some(reply) => {
+            let prefetched = match catalog_s3(reply) {
+              Ok(r) => if r.total != item.size { Err(catalog_bad) } else { Ok(r.body) }
+              Err(e) => Err(e)
+            }
+            match prefetched {
+              Err(e) => out.push(Err(live_verify_pack_open_err(locator, e, verified_packs)))
+              Ok(toc_bytes) => {
+                let want_off = (item.size - item.toc.to_int64()).to_int()
+                let want_len = item.toc
+                let fallback_range = catalog_pack_range(snap.cat.sink, item.path, item.size)
+                let range_cb = fn(off : Int, len : Int) -> Result[Bytes, String] {
+                  if off == want_off && len == want_len { Ok(toc_bytes) } else { fallback_range(off, len) }
+                }
+                let descriptor = station_replica::BundleRef::{
+                  id: item.id,
+                  size: item.size.to_int(),
+                  toc_bytes: Some(item.toc),
+                }
+                match station_replica::open_bundle(snap.cat.key, snap.cat.ctx("bundles/v1"), descriptor, range_cb) {
+                  Ok(dir) => out.push(live_finish_verified_pack(locator, hashes, dir, st, verified_packs, now_mono_ms, Some(active_locators)))
+                  Err(e) => out.push(Err(live_verify_pack_open_err(locator, e, verified_packs)))
+                }
+              }
+            }
+          }
+          None => {
+            match snap.cat.open_pack(locator) {
+              Ok(pack) => out.push(live_finish_verified_pack(locator, hashes, pack.dir, st, verified_packs, now_mono_ms, Some(active_locators)))
+              Err(e) => out.push(Err(live_verify_pack_open_err(locator, e, verified_packs)))
+            }
+          }
+        }
+      }
+    }
+  }
+  out
+}
+
+/// Checks object existence via bounded `head_object_batch` (`<= S3_READ_BATCH_CONCURRENCY`),
+/// matching `live_exists_sink` semantics (`Some(0L)` fails with `"Invalid S3 object size"`).
+fn live_objects_head_batch(
+  head_batch : (Array[String]) -> Array[Result[Option[Int64], station_replica::S3ErrorKind]],
+  pkeys : Array[String],
+  held : Map[String, Bool],
+) -> Result[Unit, String] {
+  let mut pos = 0
+  while pos < pkeys.length() {
+    let end = if pos + station_replica::S3_READ_BATCH_CONCURRENCY < pkeys.length() {
+      pos + station_replica::S3_READ_BATCH_CONCURRENCY
+    } else { pkeys.length() }
+    let chunk : Array[String] = []
+    for i in pos..<end { chunk.push(pkeys[i]) }
+    let replies = head_batch(chunk)
+    for j in 0..<chunk.length() {
+      let r = if j < replies.length() { replies[j] } else { Err(station_replica::S3ErrorKind::Offline) }
+      match catalog_s3(r)? {
+        Some(n) if n > 0L => held.set(chunk[j], true)
+        Some(_) => return Err("Invalid S3 object size")
+        None => ()
+      }
+    }
+    pos = end
+  }
+  Ok(())
+}

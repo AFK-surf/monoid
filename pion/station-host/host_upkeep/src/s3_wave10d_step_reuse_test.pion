@@ -176,13 +176,13 @@ test "s3_wave10d: step reuse skips cold B-leaf scan across LIVE_STEP_YIELDED and
   debug_assert(vp.step.pin != "" && vp.step.verified_at_mono_ms == 1000L, "step 2 kept non-sliding timestamp")
   known_roots.set(w10d_root_id(plain_level.client), true)
 
-  // Step 3: final !partial commit clears vp.step to zero memory and verifies full restore.
+  // Step 3: final !partial commit succeeds and retains vp.step for the next sync while keeping non-sliding TTL.
   in_step = 3
   saw_put = false
   debug_assert(live_ok(live_publish(level, rig.root, next_head2, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     step_ms=60000L, step_staged=16777216L, has_newer_head=fn() { false }, verified_packs=Some(vp), now_mono_ms=fn() { 3000L })) == 0,
   "step 3 final commit succeeds")
-  debug_assert(vp.step.pin == "" && vp.step.present.length() == 0 && vp.step.absent.length() == 0, "final commit must clear vp.step")
+  debug_assert(vp.step.pin != "" && vp.step.present.length() > 0 && vp.step.verified_at_mono_ms == 1000L, "final ok commit retains vp.step with anchored timestamp")
   lpu_verify_all(plain_level.client, next_head2)
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   brd_rm_rf(rig.root)
@@ -247,7 +247,7 @@ test "s3_wave10d: single-bucket pin change hits hit:partial and adopts newly rep
   debug_assert(ss2.step_reuse == "hit:partial", "single-bucket pin change expected step_reuse=hit:partial, got " + ss2.step_reuse)
   debug_assert(missing == 0, "step 2 must adopt concurrently repaired object, got missing=" + missing.to_string())
   debug_assert(step2_leaf_gets <= 4, "single-bucket pin change must only rescan rotated bucket, got " + step2_leaf_gets.to_string())
-  debug_assert(vp.step.pin == "" && vp.step.present.length() == 0 && vp.step.absent.length() == 0, "final commit cleared vp.step")
+  debug_assert(vp.step.pin != "" && vp.step.present.length() > 0, "final ok commit retains vp.step for next sync")
   debug_assert(live_ok(open_cat().get("c:" + target_h)) == Some(repaired_rel), "repaired binding preserved")
   brd_rm_rf(rig.root)
 }
@@ -379,7 +379,7 @@ test "s3_wave10d: step reuse TTL does not slide and expires at exact boundary" (
   "step 3 finishes after TTL expiry")
   debug_assert(ss3.step_reuse == "miss:ttl", "TTL expiry expected step_reuse=miss:ttl, got " + ss3.step_reuse)
   debug_assert(plan_leaf_gets[3] >= 25, "TTL expiry must trigger cold rescan, got " + plan_leaf_gets[3].to_string())
-  debug_assert(vp.step.pin == "" && vp.step.present.length() == 0 && vp.step.absent.length() == 0, "final commit cleared vp.step")
+  debug_assert(vp.step.pin != "" && vp.step.present.length() > 0 && vp.step.verified_at_mono_ms == t2, "final ok commit retains vp.step with fresh post-TTL timestamp")
   brd_rm_rf(rig.root)
 }
 

@@ -289,11 +289,17 @@ test "P1-3: hot LiveReceipt does not renew expired LiveVerifiedPacks and monoton
   debug_assert(lpv_ok(live_sync_with(rig.db, rig.root, level, test_head(4L, [b0], packs.files.copy()), stamp, w8h_backup_fn(rig.target), lpv_sources(packs.paths), fn(_) {}, fn(_) {}, None, remember, verified_packs=Some(vp), now_mono_ms=now_mono)) == 0, "seed h1")
   debug_assert(pack_gets == 3 && vp.packs.length() == 3 && receipt.is_some(), "warmed 3 packs and receipt")
 
-  // Just before monotonic TTL expiry: cold sync (prior=None) reuses all 3 packs.
-  mono_ref[0] = 1000L + LIVE_VERIFIED_PACKS_TTL_MS - 1L
+  // Just before the earliest jittered monotonic TTL expiry: cold sync (prior=None) reuses all 3 packs.
+  let mut min_exp = 1000L + LIVE_VERIFIED_PACKS_TTL_MS
+  for k in vp.packs.keys() {
+    let e = vp.packs[k].expires_at_mono_ms
+    debug_assert(e >= 1000L + LIVE_VERIFIED_PACKS_TTL_MS / 2L && e <= 1000L + LIVE_VERIFIED_PACKS_TTL_MS, "jittered pack TTL in [TTL/2, TTL]")
+    if e < min_exp { min_exp = e }
+  }
+  mono_ref[0] = min_exp - 1L
   pack_gets = 0
   debug_assert(lpv_ok(live_sync_with(rig.db, rig.root, level, test_head(5L, [b0], packs.files.copy()), stamp, w8h_backup_fn(rig.target), lpv_sources(packs.paths), fn(_) {}, fn(_) {}, None, remember, verified_packs=Some(vp), now_mono_ms=now_mono)) == 0, "within TTL")
-  debug_assert(pack_gets == 0, "within monotonic TTL does 0 open_pack GETs")
+  debug_assert(pack_gets == 0, "within jittered monotonic TTL does 0 open_pack GETs")
 
   // At TTL boundary: hot live_append commit succeeds via LiveReceipt but must NOT renew expired vp entries.
   mono_ref[0] = 1000L + LIVE_VERIFIED_PACKS_TTL_MS
@@ -568,19 +574,21 @@ test "LiveVerifiedPacks fail-closed invalidation matrix, partial-cache sweep, an
       debug_assert(sw_vp.sweep_seq == catalog_sweep_seq(rig.target, "w1", ORIGIN), "sw_vp synced to new sweep_seq")
     }
 
-    // (g) max_packs eviction + full-capacity anti-livelock.
+    // (g) max_packs oldest-entry eviction + full-capacity anti-livelock.
     let cap_vp = LiveVerifiedPacks::new()
     let e_map : Map[String, Bool] = Map::new()
     e_map.set("b:s:x", true)
     debug_assert(cap_vp.record("old-1", e_map, 100L, max_packs=2), "slot 1")
     debug_assert(cap_vp.record("fresh-2", e_map, 100L + LIVE_VERIFIED_PACKS_TTL_MS - 10L, max_packs=2), "slot 2")
-    debug_assert(!cap_vp.record("over-3", e_map, 100L + LIVE_VERIFIED_PACKS_TTL_MS - 10L, max_packs=2), "full live cache refuses new entry")
-    debug_assert(cap_vp.record("evict-3", e_map, 100L + LIVE_VERIFIED_PACKS_TTL_MS, max_packs=2) && !cap_vp.packs.contains("old-1"), "expired entry evicted before insert")
+    debug_assert(cap_vp.record("evict-3", e_map, 100L + LIVE_VERIFIED_PACKS_TTL_MS - 10L, max_packs=2), "full live cache evicts oldest entry")
+    debug_assert(!cap_vp.packs.contains("old-1") && cap_vp.packs.contains("fresh-2") && cap_vp.packs.contains("evict-3"), "oldest entry evicted before insert")
+    debug_assert(cap_vp.record("evict-4", e_map, 100L + LIVE_VERIFIED_PACKS_TTL_MS, max_packs=2) && cap_vp.packs.length() == 2, "bounded at max_packs")
 
     let full_vp = LiveVerifiedPacks::new()
     full_vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
     for i in 0..<LIVE_VERIFIED_PACKS_MAX {
       full_vp.packs.set("dummy-" + i.to_string(), LiveVerifiedPack::{ entries: e_map, expires_at_mono_ms: 1000L + LIVE_VERIFIED_PACKS_TTL_MS, expires_at_wall_ms: 0L })
+      full_vp.total_entries += e_map.length()
     }
     let full_client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, send)
     let full_level = S3Level::{ ..rig.level, client: full_client }
@@ -589,12 +597,18 @@ test "LiveVerifiedPacks fail-closed invalidation matrix, partial-cache sweep, an
       Catalog::open(full_client, "w1", ORIGIN, Some(access))
     }
     pack_gets = 0
-    let full_res = live_publish(
-      full_level, rig.root, test_head(14L, [b0], packs.files.copy()),
-      open_full, lpv_sources(packs.paths), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
-      step_ms=0L, has_newer_head=fn() { true }, verified_packs=Some(full_vp), now_mono_ms=fn() { 1000L },
-    )
-    debug_assert(live_ok(full_res) == 0 && pack_gets == 3 && full_vp.packs.length() == LIVE_VERIFIED_PACKS_MAX, "full cache never livelocks when has_newer_head is true")
+    let mut full_res : Result[Int, String] = Err(LIVE_STEP_YIELDED)
+    let mut full_rounds = 0
+    while full_res == Err(LIVE_STEP_YIELDED) && full_rounds < 5 {
+      full_rounds += 1
+      full_res = live_publish(
+        full_level, rig.root, test_head(14L, [b0], packs.files.copy()),
+        open_full, lpv_sources(packs.paths), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+        step_ms=0L, has_newer_head=fn() { true }, verified_packs=Some(full_vp), now_mono_ms=fn() { 1000L },
+      )
+    }
+    debug_assert(live_ok(full_res) == 0 && pack_gets == 3 && full_vp.packs.length() == LIVE_VERIFIED_PACKS_MAX && full_rounds <= 4,
+      "full cache converges without livelock: rounds=" + full_rounds.to_string() + " gets=" + pack_gets.to_string() + " packs=" + full_vp.packs.length().to_string())
     exports.close()
   })
   rig.close()
@@ -742,16 +756,22 @@ test "P2-2: LiveVerifiedPacks skips b:r: entries and enforces max_entries withou
   let snap = LiveSnapshot::{ cat: cat2, view: view, mod_seq: 0, level: rig.level, ws: "w1", origin: ORIGIN, open_catalog: fn() { Ok(rig.open()) }, open_plan: None }
   let vp = LiveVerifiedPacks::new()
   vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
-  debug_assert(live_ok(live_verify_pack_cached(snap, loc, [s_h], LiveInvState::new(), Some(vp), fn() { 100L })) == 1, "cached mixed pack")
+  let groups : Map[String, Array[String]] = Map::new()
+  groups.set(loc, [s_h])
+  let active : Map[String, Bool] = Map::new()
+  active.set(loc, true)
+  debug_assert(live_ok(live_verify_pack_batch(snap, [loc], groups, LiveInvState::new(), Some(vp), fn() { 100L }, active)[0]) == 1, "cached mixed pack")
   debug_assert(vp.packs[loc].entries.contains("b:s:" + s_h) && !vp.packs[loc].entries.contains("b:r:" + r_h) && vp.total_entries == 1, "only b:s: stored and counted")
 
-  // max_entries refuses new pack while unexpired, evicts expired pack once TTL passes, and never livelocks when full.
+  // max_entries evicts oldest pack to admit new pack while keeping total_entries bounded; single oversized pack still fails closed.
   let cap = LiveVerifiedPacks::new()
   let e2 : Map[String, Bool] = Map::new()
   e2.set("b:s:1", true); e2.set("b:s:2", true)
+  let e4 : Map[String, Bool] = Map::new()
+  e4.set("b:s:1", true); e4.set("b:s:2", true); e4.set("b:s:3", true); e4.set("b:s:4", true)
   debug_assert(cap.record("p1", e2, 100L, max_entries=3) && cap.total_entries == 2, "entry cap slot 1")
-  debug_assert(!cap.record("p2", e2, 200L, max_entries=3) && cap.total_entries == 2, "entry cap refuses unexpired overflow")
-  debug_assert(cap.record("p2", e2, 100L + LIVE_VERIFIED_PACKS_TTL_MS, max_entries=3) && !cap.packs.contains("p1") && cap.total_entries == 2, "expired pack evicted for entry cap")
+  debug_assert(!cap.record("too-big", e4, 150L, max_entries=3) && cap.total_entries == 2, "single pack exceeding max_entries fails closed")
+  debug_assert(cap.record("p2", e2, 200L, max_entries=3) && !cap.packs.contains("p1") && cap.packs.contains("p2") && cap.total_entries == 2, "entry cap evicts oldest pack")
 
   let full = LiveVerifiedPacks::new()
   full.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
@@ -774,8 +794,8 @@ test "P2-2: LiveVerifiedPacks skips b:r: entries and enforces max_entries withou
     p22_not_replayed = !c.replayed
     Ok(c)
   }
-  let res = live_publish(rig.level, rig.root, test_head(2L, [b0], files), open_p22, p22_src, fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, step_ms=0L, has_newer_head=fn() { true }, verified_packs=Some(full), now_mono_ms=fn() { 1000L })
-  debug_assert(p22_not_replayed && live_ok(res) == 0 && full.total_entries == LIVE_VERIFIED_PACKS_MAX_ENTRIES, "max_entries full cache never livelocks")
+  let res = live_publish(rig.level, rig.root, test_head(2L, [b0], files), open_p22, p22_src, fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, step_ms=0L, has_newer_head=fn() { true }, verified_packs=Some(full), now_mono_ms=fn() { 1000L }, allow_inv_yield=false)
+  debug_assert(p22_not_replayed && live_ok(res) == 0 && full.total_entries == 1, "max_entries full cache evicts dummy pack and never livelocks, got total=" + full.total_entries.to_string())
   let (_, p22_held) = rig.held()
   debug_assert(p22_held.meta[s_h].stored_sha256 == s_h, "p22 stored_sha256 matches raw s_h (incompressible)")
   rig.close()

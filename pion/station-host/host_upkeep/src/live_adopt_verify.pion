@@ -631,8 +631,8 @@ fn live_try_commit_prepared(
     if inv.present.contains(m.stored_sha256) { plan.meta.set(hash, m) }
   }
   let sweep_skip = obj_swept || cat.replayed
-  let keep_step = is_stepped || stager.files_left || plan.partial || stager.stepped
-  let notify_landed = is_stepped || keep_step || wire_partial
+  let keep_step = is_stepped || stager.files_left || plan.partial || stager.stepped || (!sweep_skip && plan.legacy.length() == 0)
+  let notify_landed = is_stepped || stager.files_left || plan.partial || stager.stepped || wire_partial
   let carry_mode = if is_stepped { 1 } else if stager.files_left { 2 } else { 0 }
   live_run_or_defer(post_commit_out, fn() {
     if let Some(ch) = cached_heads { live_replace_cached_heads(ch, heads) }

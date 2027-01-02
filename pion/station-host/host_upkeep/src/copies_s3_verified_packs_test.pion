@@ -373,15 +373,19 @@ test "verified_packs security 4-5: TTL expiry, clock rollback, negative mono_ms,
 
   let gate = RetryGate::load(rig.root, wall0)
 
+  let loc_syn = vpt_make_locator(vpt_hex64("pack-syn"), vpt_hex64("dir-syn"), 100, 10)
+  let ttl_old = vp_ttl_for_locator(loc_old)
+  let ttl_new = vp_ttl_for_locator(loc_new)
+  let ttl_syn = vp_ttl_for_locator(loc_syn)
+  let min_ns_ttl = if ttl_new < ttl_syn { ttl_new } else { ttl_syn }
   let st = s3_keeping_new(gate, "w1", target, "id-ttl", wall0, mono0)
   let e_old : Map[String, Bool] = Map::new(); e_old.set("b:s:" + h_old, true)
   let e_new : Map[String, Bool] = Map::new(); e_new.set("b:s:" + h_new, true)
   let e_syn : Map[String, Bool] = Map::new(); e_syn.set("b:s:synthetic-key", true)
-  // Pack old verified long ago (100ms remaining at save time); pack new verified now (full TTL remaining).
+  // Pack old verified long ago (100ms remaining at save time); pack new verified now (full jittered TTL remaining).
   debug_assert(st.verified_packs.record(loc_old, e_old, mono0), "record old")
-  let save_mono = mono0 + LIVE_VERIFIED_PACKS_TTL_MS - 100L
+  let save_mono = mono0 + ttl_old - 100L
   debug_assert(st.verified_packs.record(loc_new, e_new, save_mono), "record new")
-  let loc_syn = vpt_make_locator(vpt_hex64("pack-syn"), vpt_hex64("dir-syn"), 100, 10)
   debug_assert(st.verified_packs.record(loc_syn, e_syn, save_mono), "record synthetic")
   s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, save_mono, st.verified_packs, boot_id=None, proc_id="proc-s1")
   debug_assert(station_sys::entry_info(path).kind == 1, "saved ttl fixture")
@@ -394,11 +398,11 @@ test "verified_packs security 4-5: TTL expiry, clock rollback, negative mono_ms,
   debug_assert(st_after.verified_packs.packs.contains(loc_new), "fresh pack retained")
   debug_assert(st_after.verified_packs.packs.contains(loc_syn), "synthetic non-sha256 key round-tripped")
   debug_assert(st_after.verified_packs.total_entries == 2, "total_entries exact: " + st_after.verified_packs.total_entries.to_string())
-  debug_assert(st_after.verified_packs.earliest_expires_at_mono_ms == 50L + LIVE_VERIFIED_PACKS_TTL_MS - 200L, "clamped earliest_expires_at_mono_ms preserved: " + st_after.verified_packs.earliest_expires_at_mono_ms.to_string())
-  debug_assert(st_after.verified_packs.earliest_expires_at_wall_ms == wall0 + LIVE_VERIFIED_PACKS_TTL_MS, "earliest_expires_at_wall_ms preserved")
+  debug_assert(st_after.verified_packs.earliest_expires_at_mono_ms == 50L + min_ns_ttl - 200L, "clamped earliest_expires_at_mono_ms preserved: " + st_after.verified_packs.earliest_expires_at_mono_ms.to_string())
+  debug_assert(st_after.verified_packs.earliest_expires_at_wall_ms == wall0 + min_ns_ttl, "earliest_expires_at_wall_ms preserved")
   debug_assert(!st_after.verified_packs.disk_dirty, "hydrate rewrite cleared disk_dirty")
   debug_assert(st_after.verified_packs.covers(loc_new, [h_new], 50L), "covers before expiry")
-  debug_assert(!st_after.verified_packs.covers(loc_new, [h_new], 50L + LIVE_VERIFIED_PACKS_TTL_MS - 200L), "expires at exact remaining TTL")
+  debug_assert(!st_after.verified_packs.covers(loc_new, [h_new], 50L + ttl_new - 200L), "expires at exact remaining TTL")
 
   // Resurrection regression: re-hydrating at wall0 + 50L (< rewritten saved_at_wall_ms = wall0 + 200L) rejects & clears disk.
   let st_res = s3_keeping_new(gate, "w1", target, "id-res", wall0 + 50L, 100L)
@@ -417,22 +421,22 @@ test "verified_packs security 4-5: TTL expiry, clock rollback, negative mono_ms,
   let st_r2 = s3_keeping_new(gate, "w1", target, "id-r2", wall0 + 250L, 90L)
   s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 250L, 90L, st_r2, boot_id=None, proc_id="proc-r2")
   debug_assert(!st_r2.verified_packs.packs.contains(loc_old) && st_r2.verified_packs.packs.contains(loc_new), "old pack never resurrects")
-  debug_assert(!st_r2.verified_packs.covers(loc_new, [h_new], 90L + LIVE_VERIFIED_PACKS_TTL_MS - 250L), "remaining TTL strictly decreased after rewrite")
+  debug_assert(!st_r2.verified_packs.covers(loc_new, [h_new], 90L + ttl_new - 250L), "remaining TTL strictly decreased after rewrite")
 
   // P1 regression: half-old pack (5m remaining) with 30m wall-clock rollback is rejected & cleared.
   vp_wm_reset(rig.root, rel)
   let st_half = s3_keeping_new(gate, "w1", target, "id-half", wall0, save_mono)
-  let verified_near_expiry = save_mono - (LIVE_VERIFIED_PACKS_TTL_MS - 300000L)
+  let verified_near_expiry = save_mono - (ttl_old - 300000L)
   debug_assert(st_half.verified_packs.record(loc_old, e_old, verified_near_expiry), "record near-expiry pack")
   s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, save_mono, st_half.verified_packs, boot_id=None, proc_id="proc-h0")
   let st_half_rb = s3_keeping_new(gate, "w1", target, "id-half-rb", wall0 - 1800000L, 1000L)
   s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 - 1800000L, 1000L, st_half_rb, boot_id=None, proc_id="proc-h1")
   debug_assert(st_half_rb.verified_packs.packs.length() == 0 && station_sys::entry_info(path).kind == 0, "half-old pack rejected on 30m rollback")
 
-  // Double-restart non-extension for mixed-age packs (5m left and TTL-10m left).
+  // Double-restart non-extension for mixed-age packs (5m left and ttl_new-10m left).
   vp_wm_reset(rig.root, rel)
   let st_m0 = s3_keeping_new(gate, "w1", target, "id-m0", wall0, save_mono)
-  debug_assert(st_m0.verified_packs.record(loc_old, e_old, save_mono - (LIVE_VERIFIED_PACKS_TTL_MS - 300000L)), "m0 5m left")
+  debug_assert(st_m0.verified_packs.record(loc_old, e_old, save_mono - (ttl_old - 300000L)), "m0 5m left")
   debug_assert(st_m0.verified_packs.record(loc_new, e_new, save_mono - 600000L), "m0 TTL-10m left")
   s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, save_mono, st_m0.verified_packs, boot_id=None, proc_id="proc-m0")
   let st_m1 = s3_keeping_new(gate, "w1", target, "id-m1", wall0 + 60000L, 5000L)
@@ -443,20 +447,20 @@ test "verified_packs security 4-5: TTL expiry, clock rollback, negative mono_ms,
   s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 180000L, 1000L, st_m2, boot_id=None, proc_id="proc-m2")
   debug_assert(st_m2.verified_packs.covers(loc_old, [h_old], 1000L + 119999L), "old pack still valid 1ms before 2m remaining")
   debug_assert(!st_m2.verified_packs.covers(loc_old, [h_old], 1000L + 120000L), "old pack expires at exact original deadline (2m left)")
-  let new_rem = LIVE_VERIFIED_PACKS_TTL_MS - 600000L - 180000L
+  let new_rem = ttl_new - 600000L - 180000L
   debug_assert(st_m2.verified_packs.covers(loc_new, [h_new], 1000L + new_rem - 1L), "new pack still valid 1ms before remaining")
   debug_assert(!st_m2.verified_packs.covers(loc_new, [h_new], 1000L + new_rem), "new pack expires at exact original deadline")
 
-  // R3 P1: full-hit double-restart rollback (NO manual disk_dirty): 0 -> TTL-5m (0 dropped) -> TTL/2 rejected & cleared.
+  // R3 P1: full-hit double-restart rollback (NO manual disk_dirty): 0 -> ttl_new-5m (0 dropped) -> ttl_new/2 rejected & cleared.
   vp_wm_reset(rig.root, rel)
   let st_fh0 = s3_keeping_new(gate, "w1", target, "id-fh0", wall0, save_mono)
   debug_assert(st_fh0.verified_packs.record(loc_new, e_new, save_mono), "fh0 record")
   s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, save_mono, st_fh0.verified_packs, boot_id=None, proc_id="proc-fh0")
-  let st_fh1 = s3_keeping_new(gate, "w1", target, "id-fh1", wall0 + LIVE_VERIFIED_PACKS_TTL_MS - 300000L, 1000L)
-  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + LIVE_VERIFIED_PACKS_TTL_MS - 300000L, 1000L, st_fh1, boot_id=None, proc_id="proc-fh1")
+  let st_fh1 = s3_keeping_new(gate, "w1", target, "id-fh1", wall0 + ttl_new - 300000L, 1000L)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + ttl_new - 300000L, 1000L, st_fh1, boot_id=None, proc_id="proc-fh1")
   debug_assert(st_fh1.verified_packs.packs.length() == 1 && !st_fh1.verified_packs.disk_dirty, "fh1 full hit advanced & cleared disk_dirty")
-  let st_fh2 = s3_keeping_new(gate, "w1", target, "id-fh2", wall0 + LIVE_VERIFIED_PACKS_TTL_MS / 2L, 2000L)
-  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + LIVE_VERIFIED_PACKS_TTL_MS / 2L, 2000L, st_fh2, boot_id=None, proc_id="proc-fh2")
+  let st_fh2 = s3_keeping_new(gate, "w1", target, "id-fh2", wall0 + ttl_new / 2L, 2000L)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + ttl_new / 2L, 2000L, st_fh2, boot_id=None, proc_id="proc-fh2")
   debug_assert(st_fh2.verified_packs.packs.length() == 0 && station_sys::entry_info(path).kind == 0, "full-hit double-restart rollback rejected & cleared")
 
   // R3 P1: boot_id + monotonic clock scenarios (same boot mono-only advance, mono rollback, cross-boot reboot x3).
@@ -466,7 +470,7 @@ test "verified_packs security 4-5: TTL expiry, clock rollback, negative mono_ms,
   s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, 10000L, st_b0.verified_packs, boot_id=Some("boot-a"), proc_id="proc-b0")
   let st_b1 = s3_keeping_new(gate, "w1", target, "id-b1", wall0, 10000L + 1800000L)
   s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0, 10000L + 1800000L, st_b1, boot_id=Some("boot-a"), proc_id="proc-b1")
-  let mono_rem = LIVE_VERIFIED_PACKS_TTL_MS - 1800000L
+  let mono_rem = ttl_new - 1800000L
   debug_assert(st_b1.verified_packs.packs.length() == 1, "same boot mono advance kept pack")
   debug_assert(st_b1.verified_packs.covers(loc_new, [h_new], 10000L + 1800000L + mono_rem - 1L), "mono advance left TTL minus 30m minus 1ms")
   debug_assert(!st_b1.verified_packs.covers(loc_new, [h_new], 10000L + 1800000L + mono_rem), "mono advance subtracted exact 30m")
@@ -483,8 +487,8 @@ test "verified_packs security 4-5: TTL expiry, clock rollback, negative mono_ms,
   let st_b_chg = s3_keeping_new(gate, "w1", target, "id-b-chg", wall0 + 1000L, 500L)
   s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 1000L, 500L, st_b_chg, boot_id=Some("boot-b"), proc_id="proc-bb")
   debug_assert(st_b_chg.verified_packs.packs.length() == 1 && !st_b_chg.verified_packs.disk_dirty, "boot_id change survived and rewrote watermark")
-  debug_assert(st_b_chg.verified_packs.covers(loc_new, [h_new], 500L + LIVE_VERIFIED_PACKS_TTL_MS - 1001L), "boot_id change kept exact remaining TTL - 1ms")
-  debug_assert(!st_b_chg.verified_packs.covers(loc_new, [h_new], 500L + LIVE_VERIFIED_PACKS_TTL_MS - 1000L), "boot_id change expired at exact original wall deadline")
+  debug_assert(st_b_chg.verified_packs.covers(loc_new, [h_new], 500L + ttl_new - 1001L), "boot_id change kept exact remaining TTL - 1ms")
+  debug_assert(!st_b_chg.verified_packs.covers(loc_new, [h_new], 500L + ttl_new - 1000L), "boot_id change expired at exact original wall deadline")
   let st_b_chg_rb = s3_keeping_new(gate, "w1", target, "id-b-chg-rb", wall0 + 1000L, 499L)
   s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 1000L, 499L, st_b_chg_rb, boot_id=Some("boot-b"), proc_id="proc-bb2")
   debug_assert(st_b_chg_rb.verified_packs.packs.length() == 0 && station_sys::entry_info(path).kind == 0, "new boot mono rollback still rejected & cleared")
@@ -503,8 +507,8 @@ test "verified_packs security 4-5: TTL expiry, clock rollback, negative mono_ms,
   let st_b4 = s3_keeping_new(gate, "w1", target, "id-b4", wall0, 10000L)
   debug_assert(st_b4.verified_packs.record(loc_new, e_new, 10000L), "b4 record")
   s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, 10000L, st_b4.verified_packs, boot_id=Some("boot-a"), proc_id="proc-ba4")
-  let st_b_exp = s3_keeping_new(gate, "w1", target, "id-b-exp", wall0 + LIVE_VERIFIED_PACKS_TTL_MS, 500L)
-  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + LIVE_VERIFIED_PACKS_TTL_MS, 500L, st_b_exp, boot_id=Some("boot-b"), proc_id="proc-bb4")
+  let st_b_exp = s3_keeping_new(gate, "w1", target, "id-b-exp", wall0 + ttl_new, 500L)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + ttl_new, 500L, st_b_exp, boot_id=Some("boot-b"), proc_id="proc-bb4")
   debug_assert(st_b_exp.verified_packs.packs.length() == 0 && station_sys::entry_info(path).kind == 0, "boot_id change past expiry cleared disk")
 
   // Encode overflow / negative-mono guards.

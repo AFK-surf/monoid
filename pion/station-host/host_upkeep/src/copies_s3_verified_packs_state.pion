@@ -485,6 +485,57 @@ fn LiveVerifiedPacks::covers(
   true
 }
 
+fn vp_hex_nibble(c : Int) -> Int64 {
+  if c >= 48 && c <= 57 { (c - 48).to_int64() }
+  else if c >= 97 && c <= 102 { (c - 87).to_int64() }
+  else if c >= 65 && c <= 70 { (c - 55).to_int64() }
+  else { 0L }
+}
+
+// Deterministic per-locator TTL in [TTL/2, TTL] (12h..24h) to avoid synchronized 24h expiry storms
+// while never exceeding `LIVE_VERIFIED_PACKS_TTL_MS`.
+fn vp_ttl_for_locator(locator : String) -> Int64 {
+  let half = LIVE_VERIFIED_PACKS_TTL_MS / 2L
+  let span = LIVE_VERIFIED_PACKS_TTL_MS - half
+  if span <= 0L { return LIVE_VERIFIED_PACKS_TTL_MS }
+  let digest = host_shim::sha256_hex(locator.to_bytes())
+  let mut x = 0L
+  let limit = if digest.length() < 8 { digest.length() } else { 8 }
+  for i in 0..<limit {
+    x = (x << 4) | vp_hex_nibble(digest.code_unit_at(i))
+  }
+  half + ((x * (span + 1L)) >> 32)
+}
+
+fn vp_evict_less(
+  a_active : Bool, a_exp : Int64, a_key : String,
+  b_active : Bool, b_exp : Int64, b_key : String,
+) -> Bool {
+  if a_active != b_active { return !a_active }
+  if a_exp != b_exp { return a_exp < b_exp }
+  a_key < b_key
+}
+
+fn vp_sort_evict_cands(arr : Array[(Bool, Int64, String)], lo : Int, hi : Int) -> Unit {
+  if lo >= hi { return }
+  let mut i = lo
+  let mut j = hi
+  let mid = arr[lo + (hi - lo) / 2]
+  while i <= j {
+    while vp_evict_less(arr[i].0, arr[i].1, arr[i].2, mid.0, mid.1, mid.2) { i += 1 }
+    while vp_evict_less(mid.0, mid.1, mid.2, arr[j].0, arr[j].1, arr[j].2) { j -= 1 }
+    if i <= j {
+      let tmp = arr[i]
+      arr[i] = arr[j]
+      arr[j] = tmp
+      i += 1
+      j -= 1
+    }
+  }
+  if lo < j { vp_sort_evict_cands(arr, lo, j) }
+  if i < hi { vp_sort_evict_cands(arr, i, hi) }
+}
+
 fn LiveVerifiedPacks::record(
   self : LiveVerifiedPacks,
   locator : String,
@@ -493,34 +544,71 @@ fn LiveVerifiedPacks::record(
   max_packs : Int = LIVE_VERIFIED_PACKS_MAX,
   max_entries : Int = LIVE_VERIFIED_PACKS_MAX_ENTRIES,
   now_wall_ms~ : Int64 = 0L,
+  active_locators : Option[Map[String, Bool]] = None,
 ) -> Bool {
   let wall_opt = self.wall_opt(if now_wall_ms > 0L { Some(now_wall_ms) } else { None })
   if self.check_clock_rollback(now_mono_ms, wall_opt) { return false }
+  if max_packs <= 0 || entries.length() > max_entries { return false }
   let wall_ms = wall_opt.unwrap_or(0L)
   let prev_len = match self.packs.get(locator) { Some(p) => p.entries.length(); None => 0 }
   let adding_pack = !self.packs.contains(locator)
   let next_total = self.total_entries - prev_len + entries.length()
-  let over_packs = adding_pack && self.packs.length() >= max_packs
-  let over_entries = next_total > max_entries
-  if over_packs || over_entries {
+  let mut evicted = false
+  if (adding_pack && self.packs.length() >= max_packs) || next_total > max_entries {
     let may_have_expired = self.packs.length() > 0 && (
       now_mono_ms >= self.earliest_expires_at_mono_ms ||
       (wall_ms > 0L && self.earliest_expires_at_wall_ms > 0L && wall_ms >= self.earliest_expires_at_wall_ms)
     )
-    if !may_have_expired { return false }
-    self.tighten_and_prune(now_mono_ms, wall_ms)
+    if may_have_expired {
+      self.tighten_and_prune(now_mono_ms, wall_ms)
+    }
     let prev_after = match self.packs.get(locator) { Some(p) => p.entries.length(); None => 0 }
     let adding_after = !self.packs.contains(locator)
     if (adding_after && self.packs.length() >= max_packs) ||
     self.total_entries - prev_after + entries.length() > max_entries {
-      return false
+      let cands : Array[(Bool, Int64, String)] = []
+      let has_active_set = active_locators.is_some()
+      for k in self.packs.keys() {
+        if k == locator { continue }
+        let vp = self.packs[k]
+        let is_act = match active_locators { Some(act) => act.contains(k); None => false }
+        // Never evict an entry belonging to the current scan's active set;
+        // otherwise a cache smaller than the active set thrashes and can livelock inv_yield.
+        if has_active_set && is_act { continue }
+        cands.push((is_act, vp.expires_at_mono_ms, k))
+      }
+      if cands.length() > 1 { vp_sort_evict_cands(cands, 0, cands.length() - 1) }
+      let mut idx = 0
+      while idx < cands.length() && (
+        (adding_after && self.packs.length() >= max_packs) ||
+        self.total_entries - prev_after + entries.length() > max_entries
+      ) {
+        let drop_k = cands[idx].2
+        if let Some(dvp) = self.packs.get(drop_k) {
+          self.total_entries -= dvp.entries.length()
+          let _ = self.packs.remove(drop_k)
+          evicted = true
+        }
+        idx += 1
+      }
+      if (adding_after && self.packs.length() >= max_packs) ||
+      self.total_entries - prev_after + entries.length() > max_entries {
+        if evicted { self.recompute_bounds(); self.disk_dirty = true }
+        return false
+      }
     }
     self.total_entries = self.total_entries - prev_after + entries.length()
   } else {
     self.total_entries = next_total
   }
-  let exp_mono = vp_add_clamped(now_mono_ms, LIVE_VERIFIED_PACKS_TTL_MS)
-  let exp_wall = if wall_ms > 0L { vp_add_clamped(wall_ms, LIVE_VERIFIED_PACKS_TTL_MS) } else { 0L }
+  let ttl = vp_ttl_for_locator(locator)
+  let exp_mono = vp_add_clamped(now_mono_ms, ttl)
+  let exp_wall = if wall_ms > 0L { vp_add_clamped(wall_ms, ttl) } else { 0L }
+  let replaced_earliest = match self.packs.get(locator) {
+    Some(old) => old.expires_at_mono_ms == self.earliest_expires_at_mono_ms ||
+    (old.expires_at_wall_ms > 0L && old.expires_at_wall_ms == self.earliest_expires_at_wall_ms)
+    None => false
+  }
   if self.packs.length() == 0 || exp_mono < self.earliest_expires_at_mono_ms {
     self.earliest_expires_at_mono_ms = exp_mono
   }
@@ -532,6 +620,7 @@ fn LiveVerifiedPacks::record(
     expires_at_mono_ms: exp_mono,
     expires_at_wall_ms: exp_wall,
   })
+  if evicted || replaced_earliest { self.recompute_bounds() }
   self.disk_dirty = true
   true
 }

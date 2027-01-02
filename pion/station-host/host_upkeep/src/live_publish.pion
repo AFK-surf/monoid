@@ -167,7 +167,14 @@ fn live_objects_sink(sink : station_replica::ReplicaSink, prefix : String, paths
     }))?
     if complete { return Ok(held) }
   }
-  for path in pending.keys() { if live_exists_sink(sink,path)? { held.set(path,true) } }
+  let pkeys = pending.keys()
+  if pkeys.length() > 1 {
+    if let Some(head_batch) = sink.head_object_batch {
+      live_objects_head_batch(head_batch, pkeys, held)?
+      return Ok(held)
+    }
+  }
+  for path in pkeys { if live_exists_sink(sink,path)? { held.set(path,true) } }
   Ok(held)
 }
 
@@ -568,7 +575,10 @@ fn live_publish(
     if let Some(vp) = verified_packs { if vp.pending_clear { vp.clear_disk_unlocked() } }
     let t_plan0 = clock_monotonic_us() / 1000L
     let note_plan = fn() -> Unit { if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_plan0; ss.plan_ms += if dt > 0L { dt } else { 0L } } }
-    let init = match live_open_and_drain_init(level,ws,head.origin,open_catalog,open_plan,verified_packs,step_stats,carry) {
+    let t_open0 = clock_monotonic_us() / 1000L
+    let init_res = live_open_and_drain_init(level,ws,head.origin,open_catalog,open_plan,verified_packs,step_stats,carry)
+    if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_open0; ss.plan_open_ms += if dt > 0L { dt } else { 0L } }
+    let init = match init_res {
       Ok(Some(v)) => v
       Ok(None) => {
         note_plan(); proven.clear(); if let Some(vp) = verified_packs { vp.step.clear() }

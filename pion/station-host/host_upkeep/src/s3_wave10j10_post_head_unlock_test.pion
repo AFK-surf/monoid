@@ -256,7 +256,7 @@ test "s3_wave10j10: Committed on_released unlocked and post_head_ms/lock_commit_
     allow_inv_yield=false,
   )) == 0, "commit h2 releasing c_drop")
   debug_assert(rel_locked == 0 && rel_saw_drop, "Committed on_released must run unlocked with released chunk")
-  debug_assert(vp.step.pin == "", "whole Committed pass clears vp.step")
+  debug_assert(vp.step.pin != "" && vp.step.verified_at_mono_ms == 1000L, "whole Committed pass keeps vp.step")
 
   // Slow on_landed spin (60ms, zero sleep) stays outside lock_commit_ms via live_publish.
   let files_spin = rig.parts("w10j10-spin", 3)
@@ -363,8 +363,8 @@ test "s3_wave10j10: Retry and Err defer vp.step.clear until lock release" (w : W
     verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss), allow_inv_yield=false,
   )
   sweep_once.store(0)
-  debug_assert(sw_res == Ok(0) && ss.vp_clear_reason == "" && vp.step.pin == "" && vp.packs.contains(keep_loc),
-    "sweep retry succeeded, kept keep_loc in vp.packs, and cleared vp.step")
+  debug_assert(sw_res == Ok(0) && ss.vp_clear_reason == "" && vp.step.pin != "" && vp.step.pin != "armed-sweep" && vp.packs.contains(keep_loc),
+    "sweep retry succeeded, kept keep_loc in vp.packs, and replaced stale armed-sweep with new committed vp.step")
 
   // 3) Direct deferral proof for Err, Retry(true), and RetryKeepPacks.
   let h_d = lps_head(5L, rig.parts("w10j10-re-d", 1), Map::new())
