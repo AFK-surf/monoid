@@ -546,8 +546,8 @@ test "notices: the mark of a name may come before its message: what was told bef
 
 /// What Maple tells of a chat (`/events`): a mark of the viewer's own at message `n` (`read`, `mentioned`, `mute`, `unmute`,
 /// `dismiss`, `undismiss`), or the chat's row as everyone is told it, its last message `n` by Bo (`bo`) or by its agent, at
-/// work (`run`), asking in words (`asks`), or Lin with a card (`card`), or by Maple where it failed beside a card in the
-/// message before (`failed`). `mine`: Lin takes part, else Bo alone.
+/// work (`run`), asking in words (`asks`), or Lin with a card (`card`), or beside a card in the message before (`more`, and
+/// `failed` where Maple says it failed). `mine`: Lin takes part, else Bo alone.
 fn nr_event(id : String, thread : Int, mine : Bool, name : String, n : Int) -> (String, String) {
   let (th, seq) = (thread.to_string(), n.to_string())
   if name.ends_with("mute") { return ("muted", "{\"thread\":" + th + ",\"muted\":" + (name == "mute").to_string() + "}") }
@@ -555,8 +555,9 @@ fn nr_event(id : String, thread : Int, mine : Bool, name : String, n : Int) -> (
   let failed = name == "failed"
   let (kind, by) = if name == "bo" { ("person", "bo@example.com") } else if failed { ("station", "station") } else { ("agent", "agent") }
   let row = nr_row(id, thread, if name.starts_with("run") { "run" } else if name == "asks" { "block" } else { "" }, n, false, by, (if failed { "⚠️ " } else { "" }) + "Words of " + seq, need_seq=if name.ends_with("asks") { n } else { 0 })
-  let asks = (if failed { n - 1 } else { n }).to_string()
-  let card = if name == "card" || failed { ",\"card\":{\"seq\":" + asks + ",\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"A\"}]},\"message\":{\"seq\":" + asks + ",\"text\":\"Words of " + asks + "\"}}" } else { "" }
+  let beside = failed || name.ends_with("more")
+  let asks = (if beside { n - 1 } else { n }).to_string()
+  let card = if name == "card" || beside { ",\"card\":{\"seq\":" + asks + ",\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"A\"}]},\"message\":{\"seq\":" + asks + ",\"text\":\"Words of " + asks + "\"}}" } else { "" }
   let whose = ",\"named\":{},\"mineOf\":[{\"email\":\"" + (if mine { "lin@example.com" } else { "bo@example.com" }) + "\"}]"
   let said = ",\"said\":{\"n\":" + seq + ",\"other\":" + seq + ",\"authorKind\":\"" + kind + "\",\"author\":\"" + by + "\"}}"
   ("chat-shared", row.slice(0, row.length() - 1).replace("\"mine\":true", "\"mine\":false") + card + whose + said)
@@ -629,29 +630,51 @@ test "notices: what shows of a chat is taken off as it is read as far, or as wha
   let sh = sqlite_shell::SqliteShell::new(rt)
   let db = sd_db(sh, DK_ACCT)
   let core = nr_begun(ch_core_db(rt, ChStation::new(), db))
-  let _ = core.events.apply_marks_to_db(nr_json("{\"reads\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"mentioned\":{},\"pins\":{},\"selves\":[\"lin@example.com\"],\"dismissed\":[]}"), true)
-  // (each: what comes a batch after another, and what is taken off after the last: the chat's words, or what it asks alone)
-  let ways : Array[(String, Array[Array[(String, Int)]], String)] = [
-    ("read as far as its turn's end", [[("run", 2)], [("", 2)], [("read", 2)]], "chat;"),
-    ("read short of it", [[("run", 2)], [("", 3)], [("read", 2)]], ""),
-    ("read, and more said then", [[("run", 2)], [("", 2)], [("read", 2)], [("", 3)]], "chat;"),
-    ("more said, and read only so far", [[("run", 2)], [("", 2)], [("", 3), ("read", 2)]], ""),
-    ("its card read", [[("card", 3)], [("read", 3)]], "chat;"),
-    ("its card let go of", [[("card", 3)], [("dismiss", 3)]], "asks;"),
-    ("its card answered", [[("card", 3)], [("run", 4)]], "asks;"),
-    ("the card before the one it asks with let go of", [[("card", 3)], [("card", 4)], [("dismiss", 3)]], ""),
-    ("its card answered, and its agent failed since", [[("card", 3)], [("failed", 4)], [("run", 4)]], ""),
-    ("what it asks in words let go of", [[("run asks", 3)], [("asks", 3)], [("dismiss", 3)]], "asks;"),
-    ("what it asks in words answered", [[("run asks", 3)], [("asks", 3)], [("run", 4)]], "asks;"),
+  // (all marks as they stand, read whole as this device is back: the chat `th` read as far as `n`)
+  let back = fn(th : Int, n : Int) -> Unit {
+    let _ = core.events.apply_marks_to_db(nr_json("{\"reads\":{\"" + th.to_string() + "\":" + n.to_string() + "},\"kept\":[],\"hidden\":[],\"muted\":[],\"mentioned\":{},\"pins\":{},\"selves\":[\"lin@example.com\"],\"dismissed\":[]}"), true)
+  }
+  back(7, 3)
+  let kinds = core.notify_kinds
+  // (each: what comes a batch after another, the kind this device does not show, and what is taken off, in order: all that
+  // shows of the chat, or what it asks alone; `gone`: its failure of then let go of in the inbox)
+  let ways : Array[(String, Array[Array[(String, Int)]], String, String)] = [
+    ("read as far as its turn's end", [[("run", 2)], [("", 2)], [("read", 2)]], "", "chat;"),
+    ("read as this device was away", [[("run", 2)], [("", 2)], [("back", 2)]], "", "chat;"),
+    ("read short of it", [[("run", 2)], [("", 3)], [("read", 2)]], "", ""),
+    ("read, and more said then", [[("run", 2)], [("", 2)], [("read", 2)], [("", 3)]], "", "chat;"),
+    ("more said, and read only so far", [[("run", 2)], [("", 2)], [("", 3), ("read", 2)]], "", ""),
+    ("its card read, then what it said since", [[("card", 3)], [("run more", 4)], [("more", 4)], [("read", 3)], [("read", 4)]], "", "asks;chat;"),
+    ("what it said before its card read, then the card", [[("run", 2)], [("", 2)], [("card", 3)], [("read", 2)], [("dismiss", 3)]], "", "asks;"),
+    ("its card let go of", [[("card", 3)], [("dismiss", 3)]], "", "asks;"),
+    ("its card answered", [[("card", 3)], [("run", 4)]], "", "asks;"),
+    ("the card before the one it asks with let go of", [[("card", 3)], [("card", 4)], [("dismiss", 3)]], "", ""),
+    ("its card answered, and its agent failed since", [[("card", 3)], [("failed", 4)], [("run", 4)]], "", ""),
+    ("the same, and no failure shows here", [[("card", 3)], [("failed", 4)], [("run", 4)]], "failed", "asks;"),
+    ("its agent failed, and a card that does not show here let go of since", [[("card", 3)], [("failed", 4)], [("card", 5)], [("dismiss", 5)]], "wait", ""),
+    ("what it asks in words let go of", [[("run asks", 3)], [("asks", 3)], [("dismiss", 3)]], "", "asks;"),
+    ("what it asks in words answered", [[("run asks", 3)], [("asks", 3)], [("run", 4)]], "", "asks;"),
+    ("its failure let go of", [[("card", 3)], [("failed", 4)], [("gone", 0)]], "", "asks;"),
+    ("another failure of it let go of", [[("card", 3)], [("failed", 4)], [("gone", 1)]], "", ""),
+    ("its failure let go of before this device hears of it", [[("card", 3)], [("gone", 0)], [("failed", 4)]], "", ""),
   ]
   let mut th = 20
   let mut wrong = ""
   for w in ways {
     th += 1
     let id = "r" + th.to_string()
+    core.notify_kinds = views::NotifyKindsInput::{ ..kinds, wait: w.2 != "wait", failed: w.2 != "failed" }
     for batch in w.1 {
       let events : Array[(String, String)] = []
-      for e in batch { events.push(nr_event(id, th, true, e.0, e.1)) }
+      for e in batch {
+        if e.0 == "back" {
+          back(th, e.1)
+        } else if e.0 == "gone" {
+          imt_ok(core, 100 + th, "inbox.dismiss", "{\"workspace\":\"" + CH_WS + "\",\"key\":\"fail:" + ch_st("st1") + "/" + id + "@" + e.1.to_string() + "\"}")
+        } else {
+          events.push(nr_event(id, th, true, e.0, e.1))
+        }
+      }
       nr_told(core, events)
     }
     let mut off = ""
@@ -659,9 +682,10 @@ test "notices: what shows of a chat is taken off as it is read as far, or as wha
       let at = ch_st("st1") + "/" + id
       off += if t == at { "chat;" } else if t == at + "#urgent" { "asks;" } else { "" }
     }
-    if off != w.2 { wrong += w.0 + ": " + off + "\n" }
+    if off != w.3 { wrong += w.0 + ": " + off + "\n" }
   }
   ch_must(wrong == "", wrong)
+  ch_must(!nr_shown(core).contains("failed:r" + th.to_string() + ";"), "a failure let go of already is not shown: " + nr_shown(core))
   db.close()
   sh.dispose()
 }

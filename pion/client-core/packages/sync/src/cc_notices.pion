@@ -34,6 +34,8 @@ pub struct NotifyShown {
 pub struct NoticesRun {
   heard : present::NoticesHeard
   pub show : Array[NotifyShown]
+  /// The notice last given a page to show under each tag, which this device may show still, till it is taken off.
+  given : Map[String, views::NoticeItemInput]
   windows : Map[Int64, FocusWindow]
   hydrated : Map[String, Bool]
   mut hydrated_all : Bool
@@ -55,6 +57,7 @@ pub fn NoticesRun::new() -> NoticesRun {
   NoticesRun::{
     heard: present::NoticesHeard::new(),
     show: [],
+    given: Map::new(),
     windows: Map::new(),
     hydrated: Map::new(),
     hydrated_all: false,
@@ -391,6 +394,9 @@ pub fn ClientCore::notices_drop_workspace(self : ClientCore, ws : String) -> Uni
   if self.notices.dirty_ws.length() == 0 {
     self.notices_timer_let_go()
   }
+  for tag in self.notices.given.keys() {
+    if tag.starts_with(prefix) { self.notices.given.remove(tag) }
+  }
   let kept : Array[NotifyShown] = []
   for s in self.notices.show {
     if s.notice.workspace != ws {
@@ -407,6 +413,7 @@ pub fn ClientCore::notices_drop_workspace(self : ClientCore, ws : String) -> Uni
 pub fn ClientCore::notices_clear_account(self : ClientCore) -> Unit {
   self.notices.heard.clear()
   self.notices.show.clear()
+  self.notices.given.clear()
   self.notices.hydrated.clear()
   self.notices.hydrated_all = false
   self.notices.backup_stopped_clean.clear()
@@ -563,7 +570,9 @@ fn ClientCore::notice_noticed(self : ClientCore, added : Array[views::NoticeItem
   let before = fresh.length()
   let shown = present::attend_noticed_in(added, true, true, self.notify_muted, self.notify_kinds, self.focus_in_front(), self.focus_front_chats())
   for n in shown {
+    if self.notice_failure_gone(n) { continue }
     fresh.push(NotifyShown::{ notice: n, at: now })
+    self.notices.given.set(n.tag, n)
   }
   self.notices.show.clear()
   for s in fresh {

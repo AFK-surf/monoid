@@ -38,7 +38,8 @@ test "a chat read, archived or put aside is said to be taken off, the latest 16 
   let w = present::cj_at(nr_notify(core), "withdraw")
   ch_must(ch_s(w, "seq") == "22", "counted: " + base_codec::json_stringify(w))
   let tags = present::cj_arr(w, "tags")
-  ch_must(tags.length() == 16 && base_codec::json_stringify(tags[15]) == "\"ws/st/s19\"", "the latest 16: " + base_codec::json_stringify(w))
+  // (said twice, there twice: the app takes off as many of the last as the count moved)
+  ch_must(tags.length() == 16 && base_codec::json_stringify(tags[14]) == "\"ws/st/s19\"" && base_codec::json_stringify(tags[15]) == "\"ws/st/s19\"", "the latest 16: " + base_codec::json_stringify(w))
 }
 
 test "a wait or a failure keeps a slot of its own (notices.ts chatTag) and a read or an archive takes a chat off (withdrawn)" {

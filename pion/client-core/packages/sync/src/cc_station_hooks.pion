@@ -281,6 +281,7 @@ fn ClientCore::wire_station_hooks(
     scoped_threads : Array[Int64],
   ) -> Unit {
     self.sync_viewer_marks_from_payload(station, payload, is_whole, affected, scoped_sessions, scoped_threads, from_db=true)
+    self.notify_read_off(station)
   })
   events.set_marks_dirty_hook(fn(ev_name : String, payload : base_codec::Json) -> Unit {
     if ev_name == "pin" {
@@ -399,7 +400,7 @@ fn ClientCore::wire_station_hooks(
     self.mark_thread_rows_dirty_i64(station, th)
     let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
     self.push_read_affected_subs_i64(station, ws, thread=th)
-    self.notify_thread_read(station, th, db_rn)
+    self.notify_read_off(station)
   }
   // (read to its middle on another device: its summary read again, as a read here to its middle is: `putRead`)
   events.set_read_partial_hook(fn(th : Int) -> Unit {
