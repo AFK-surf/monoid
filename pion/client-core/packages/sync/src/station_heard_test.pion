@@ -306,8 +306,8 @@ test "station_heard: any order of writes, reads afresh, rollbacks, older apps an
   sh.dispose()
 }
 
-test "station_heard: 19 stations' positions add at most two pages to a commit" {
-  let (core, s, _, path) = irt_wal_open(effect::Runtime::new(), 1, 1)
+test "station_heard: 19 stations' positions add at most two pages to a commit" (world : World) {
+  let (core, s, _, path) = irt_wal_open(world, effect::Runtime::new(), 1, 1)
   let db = core.db
   let address = fn(i : Int) -> String { "ws/station-" + i.to_string() }
   // (a workspace's preferences of a real size between the stations' keys)

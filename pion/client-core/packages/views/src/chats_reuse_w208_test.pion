@@ -78,7 +78,7 @@ fn w208_count_row(ord : Double, latest : Int64, project : Option[String] = None,
   }
 }
 
-test "w208 R16-1: cross-workspace complete count_commit advances window_gen, group_window.gen and made.gens[0] for 0-SQL body_again" {
+test "w208 R16-1: cross-workspace complete count_commit advances window_gen, group_window.gen and made.gens[0] for 0-SQL body_again" (world : World) {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   let db = pic_open(sh, "w208-r16-1")
   w208_seed(db, "w/s0", 6, project="alpha")
@@ -130,7 +130,7 @@ test "w208 R16-1: cross-workspace complete count_commit advances window_gen, gro
   sh.dispose()
 }
 
-test "w208 R16-2: cross-workspace commit touching opener_keys advances window_gen/group_window but drops body" {
+test "w208 R16-2: cross-workspace commit touching opener_keys advances window_gen/group_window but drops body" (world : World) {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   let db = pic_open(sh, "w208-r16-2")
   w208_seed(db, "w/s0", 3)
@@ -175,7 +175,7 @@ test "w208 R16-2: cross-workspace commit touching opener_keys advances window_ge
   sh.dispose()
 }
 
-test "w208 R16-3: cross-workspace incomplete count_commit skips made.gens[0] when opener_keys non-empty, advances all when empty" {
+test "w208 R16-3: cross-workspace incomplete count_commit skips made.gens[0] when opener_keys non-empty, advances all when empty" (world : World) {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   let db = pic_open(sh, "w208-r16-3")
   w208_seed(db, "w/s0", 3)
@@ -237,7 +237,7 @@ test "w208 R16-3: cross-workspace incomplete count_commit skips made.gens[0] whe
   sh.dispose()
 }
 
-test "w208 R16-4: same-station off-window tail_blocks keeps body (unless open_extra), clears group_window, and allows growing_window" {
+test "w208 R16-4: same-station off-window tail_blocks keeps body (unless open_extra), clears group_window, and allows growing_window" (world : World) {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   let db = pic_open(sh, "w208-r16-4")
   w208_seed(db, "w/s0", 8, base_last=1000L)
@@ -294,7 +294,7 @@ test "w208 R16-4: same-station off-window tail_blocks keeps body (unless open_ex
   sh.dispose()
 }
 
-test "w208 R16-5: same-station row_told clears group_window and keeps clear_window invariant + commit_restore_delete" {
+test "w208 R16-5: same-station row_told clears group_window and keeps clear_window invariant + commit_restore_delete" (world : World) {
   let memo = RowsMemo::new()
   let list = memo.list_for("g")
   let q = store::ChatWindowQuery::{ stations: ["w/s0"], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 4 }
@@ -377,8 +377,8 @@ test "w208 R16-5: same-station row_told clears group_window and keeps clear_wind
   sh.dispose()
 }
 
-test "w208 R16-6: soon_tx rollback, outer BEGIN IMMEDIATE rollback, handle switch and untracked write fail closed" {
-  let (db, sh, dir, path) = w200_wal_open("w208-r16-6")
+test "w208 R16-6: soon_tx rollback, outer BEGIN IMMEDIATE rollback, handle switch and untracked write fail closed" (world : World) {
+  let (db, sh, dir, path) = w200_wal_open(world, "w208-r16-6")
   w208_seed(db, "w/s0", 6, project="alpha")
   let st0 = [make_station("w/s0", "s0", "Main")]
   let marks = ViewerMarks::new("lin@example.com")
@@ -450,7 +450,7 @@ test "w208 R16-6: soon_tx rollback, outer BEGIN IMMEDIATE rollback, handle switc
   w200_wal_cleanup(dir, path)
 }
 
-test "w208 R16-7: growing_window reuses prefix with historical moved when sides.apart==0 and refuses when sides.apart>0" {
+test "w208 R16-7: growing_window reuses prefix with historical moved when sides.apart==0 and refuses when sides.apart>0" (world : World) {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   let db = pic_open(sh, "w208-r16-7")
   w208_seed(db, "w/s0", 180, base_last=10000L)
@@ -503,7 +503,7 @@ test "w208 R16-7: growing_window reuses prefix with historical moved when sides.
   sh.dispose()
 }
 
-test "w208 R16-8: listed_key 16 combinations byte-parity and warm MemoEntry ov_thread invalidation" {
+test "w208 R16-8: listed_key 16 combinations byte-parity and warm MemoEntry ov_thread invalidation" (world : World) {
   let prefix = store::LISTED_CHAT_KEY_PREFIX + "en/{\"name\":\"Main\""
   let wr = store::ChatWindowRow::{ station: "w/s0", id: "c1", archived: 0, ord: 0.0, pinned_at: None, last_active: 100L }
   for has_pin in [false, true] {
@@ -565,7 +565,7 @@ test "w208 R16-8: listed_key 16 combinations byte-parity and warm MemoEntry ov_t
   sh.dispose()
 }
 
-test "w208 R16-9: archived touch_row preserves active list caches, opener touch keeps window, cross-ws invalidate_station preserves w/s0, and body_again clears told" {
+test "w208 R16-9: archived touch_row preserves active list caches, opener touch keeps window, cross-ws invalidate_station preserves w/s0, and body_again clears told" (world : World) {
   let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   let db = pic_open(sh, "w208-r16-9")
   w208_seed(db, "w/s0", 6, base_last=1000L)
@@ -635,7 +635,7 @@ test "w208 R16-9: archived touch_row preserves active list caches, opener touch 
   sh.dispose()
 }
 
-test "w208 R16-10: direct SQL DELETE FROM moved + chat insert with stale list.moved invalidates growing_window and held" {
+test "w208 R16-10: direct SQL DELETE FROM moved + chat insert with stale list.moved invalidates growing_window and held" (world : World) {
   let st0 = [make_station("w/s0", "s0", "Main")]
   let marks = ViewerMarks::new("lin@example.com")
   let gone_doc = w208_chat_json("gone-0", 20000L, "ReturnedGone0")

@@ -34,10 +34,10 @@ fn cep_read(db : sql::Sql, first : Int, last : Int) -> String {
   out.join(" ")
 }
 
-test "the edits past a page are searched by entry_edit, at one cost however long the thread" {
+test "the edits past a page are searched by entry_edit, at one cost however long the thread" (world : World) {
   let steps : Array[Int64] = []
   for count in [400, 4000] {
-    let (s, db, dir, path) = w204_wal_open("cep")
+    let (s, db, dir, path) = w204_wal_open(world, "cep")
     // (in the page, past it, of others before and after it)
     cep_seed(db, count, [(140, 120), (350, 120), (360, 101), (370, 120), (380, 99), (390, 151)])
     let _ = w204_steps(db)

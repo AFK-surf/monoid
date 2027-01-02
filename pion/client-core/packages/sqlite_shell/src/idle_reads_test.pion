@@ -29,48 +29,46 @@ fn ir_exec(db : sql::Sql, q : String) -> Unit {
 }
 
 test "a read asked again is the one kept, the least used let go of past the most, none left as connections close" {
-  let before = sqlite_ffi::table_use()
   let s = SqliteShell::new(effect::Runtime::new())
   let db = kernel_db(s)
   let c = match s.conns.get(db.id) { Some(c) => c; None => panic("no connection") }
+  let raw = c.db
   let q = fn(i : Int) -> String { "SELECT count(*) + " + i.to_string() + " FROM t" }
   let _ = ir_rows(db, q(0))
-  must(c.idle.length() == 1, "the read kept")
-  let handle = c.idle[0].stmt.handle
-  must(sql::col_int(ir_rows(db, q(0))[0], 0) == 0 && c.idle.length() == 1 && c.idle[0].stmt.handle == handle, "asked again: the same statement")
+  must(c.idle.length() == 1 && raw.open_statement_count() == 1, "the read kept")
+  must(sql::col_int(ir_rows(db, q(0))[0], 0) == 0 && c.idle.length() == 1 && raw.open_statement_count() == 1 && c.idle[0].sql == q(0), "asked again: the same statement")
   for i in 1..<IDLE_MOST {
     let _ = ir_rows(db, q(i))
   }
-  must(c.idle.length() == IDLE_MOST && sqlite_ffi::table_use().2 == before.2 + IDLE_MOST.to_int64(), "the most kept")
+  must(c.idle.length() == IDLE_MOST && raw.open_statement_count() == IDLE_MOST, "the most kept")
   // (q(0), the least used, let go of for the next; q(1) used again moves behind the rest)
   let _ = ir_rows(db, q(1))
   let _ = ir_rows(db, q(IDLE_MOST))
-  must(c.idle.length() == IDLE_MOST && sqlite_ffi::table_use().2 == before.2 + IDLE_MOST.to_int64(), "still the most: " + c.idle.length().to_string())
+  must(c.idle.length() == IDLE_MOST && raw.open_statement_count() == IDLE_MOST, "still the most: " + c.idle.length().to_string())
   must(c.idle_index(q(0)) < 0 && c.idle_index(q(1)) >= 0 && c.idle_index(q(2)) == 0, "the least used went first")
   must(sql::col_int(ir_rows(db, q(IDLE_MOST))[0], 0) == IDLE_MOST, "a kept read answers its own")
   // (reads and ordinary writes share the most a connection keeps)
   one_write(db, "INSERT INTO t VALUES (?, 1)", [base_codec::json_str("w")])
-  must(c.idle.length() == IDLE_MOST && sqlite_ffi::table_use().2 == before.2 + IDLE_MOST.to_int64(), "a write takes the least used's place")
+  must(c.idle.length() == IDLE_MOST && raw.open_statement_count() == IDLE_MOST, "a write takes the least used's place")
   must(s.idle_of(db.id) == IDLE_MOST && s.idle_of(db.id + 100) == 0, "idle_of says it")
   db.close()
-  must(sqlite_ffi::table_use().2 == before.2, "close let every statement go")
-  // (more connections opened, read on and closed than FFI's 4096 slots hold, each keeping its most)
+  must(s.idle_of(db.id) == 0 && raw.open_statement_count() == 0 && total_open_stmts(s) == 0, "close let every statement go")
   for n in 0..<600 {
     let d = match sql::Sql::open(s.sh, "kernel") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+    let d_raw = match s.conns.get(d.id) { Some(dc) => dc.db; None => panic("no connection") }
     for i in 0..<IDLE_MOST {
       let _ = ir_rows(d, q(i + n % 3))
     }
-    must(s.idle_of(d.id) == IDLE_MOST, "kept on connection " + n.to_string())
+    must(s.idle_of(d.id) == IDLE_MOST && d_raw.open_statement_count() == IDLE_MOST, "kept on connection " + n.to_string())
     d.close()
+    must(d_raw.open_statement_count() == 0, "closed connection " + n.to_string())
   }
-  must(sqlite_ffi::table_use().2 == before.2, "no slot left behind")
+  must(total_open_stmts(s) == 0, "no statement left behind")
   s.dispose()
-  let after = sqlite_ffi::table_use()
-  must(after.0 == before.0 && after.2 == before.2, "dispose let the keeper go")
+  must(s.kept.length() == 0 && total_open_stmts(s) == 0, "dispose let the keeper go")
 }
 
 test "a kept read reads the schema as it is now, whichever connection changed it" {
-  let before = sqlite_ffi::table_use().2
   let s = SqliteShell::new(effect::Runtime::new())
   let db = kernel_db(s)
   let other = match sql::Sql::open(s.sh, "kernel") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
@@ -98,9 +96,11 @@ test "a kept read reads the schema as it is now, whichever connection changed it
   let _ = ir_rows(db, "SELECT 1; SELECT 2")
   must(s.idle_of(db.id) == 1, "reads by their first word alone: " + s.idle_of(db.id).to_string())
   let _ = ir_rows(db, "UPDATE t SET n = n + 1 RETURNING n")
-  must(s.idle_of(db.id) == 0, "a write through all let them go")
+  must(s.idle_of(db.id) == 0 && total_open_stmts(s) == 0, "a write through all let them go")
+  let raw_db = match s.conns.get(db.id) { Some(c) => c.db; None => panic("no db") }
+  let raw_other = match s.conns.get(other.id) { Some(c) => c.db; None => panic("no other") }
   s.dispose()
-  must(sqlite_ffi::table_use().2 == before, "dispose let them go")
+  must(raw_db.open_statement_count() == 0 && raw_other.open_statement_count() == 0 && total_open_stmts(s) == 0, "dispose let them go")
 }
 
 test "a kept read is counted run by run as one prepared afresh: the same rows, steps and statements asked" {
@@ -132,7 +132,7 @@ test "a kept read is counted run by run as one prepared afresh: the same rows, s
     }
     must(steps.length() == 5, "each run asked once: " + steps.length().to_string())
     let m = match sql::meter(s.sh, take=true) { sql::SqlResult::Ok(j) => j; sql::SqlResult::Err(e) => panic(e.message) }
-    let fp = sqlite_ffi::print_of(q).fp
+    let fp = print_of(q).fp
     let mut calls = ""
     match base_codec::json_get(m, "entries") {
       Some(base_codec::Json::Arr(es)) => {

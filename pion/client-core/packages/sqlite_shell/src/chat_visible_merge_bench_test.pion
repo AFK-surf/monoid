@@ -104,11 +104,11 @@ fn w199b_steps(db : sql::Sql) -> Int64 {
   steps
 }
 
-fn w199b_open_wal(name : String, dir : String, label : String) -> (SqliteShell, sql::Sql, String) {
+fn w199b_open_wal(world : World, name : String, dir : String, label : String) -> (SqliteShell, sql::Sql, String) {
   let path = dir + "/w199-" + name + "-" + label + ".db"
   w199b_unlink_db(path)
   let s = SqliteShell::new(effect::Runtime::new())
-  s.keep_wal_file(name, path)
+  s.keep_wal_file(name, path, world=Some(world))
   let db = w199b_ok(store::open_account_db(s.sh, name)).db
   let ps = sql::col_int(w199b_ok(db.all("PRAGMA page_size"))[0], 0)
   let jm = sql::col_text(w199b_ok(db.all("PRAGMA journal_mode"))[0], 0)
@@ -167,7 +167,7 @@ fn w199b_stations(n : Int) -> Array[String] {
   out
 }
 
-test "w199_bench: real 4KiB WAL dual-binary benchmark (W199_BENCH_BIN)" {
+test "w199_bench: real 4KiB WAL dual-binary benchmark (W199_BENCH_BIN)" (world : World) {
   let label = w199b_env("W199_BENCH_BIN")
   if label.length() == 0 { return }
   let dir = w199b_env("W199_BENCH_DIR")
@@ -176,7 +176,7 @@ test "w199_bench: real 4KiB WAL dual-binary benchmark (W199_BENCH_BIN)" {
   let f = store::chat_list_filter_none()
 
   // S1: mine=false, apart=false, 12 stations x 200 rows (2,400 rows), limit=40, sparse=true
-  let (s1, db1, p1) = w199b_open_wal("s1", dir, label + "-r" + round)
+  let (s1, db1, p1) = w199b_open_wal(world, "s1", dir, label + "-r" + round)
   w199b_ok(db1.exec(
     "WITH RECURSIVE st(k) AS (VALUES(0) UNION ALL SELECT k+1 FROM st WHERE k<11), " +
     "seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<199) " +
@@ -195,7 +195,7 @@ test "w199_bench: real 4KiB WAL dual-binary benchmark (W199_BENCH_BIN)" {
   w199b_unlink_db(p1)
 
   // S2: mine=false, apart=true (30 threads + 60 sessions), 12 stations (1 hot 300 newest + 11 x 150), limit=80, sparse=true
-  let (s2, db2, p2) = w199b_open_wal("s2", dir, label + "-r" + round)
+  let (s2, db2, p2) = w199b_open_wal(world, "s2", dir, label + "-r" + round)
   w199b_ok(db2.exec(
     "WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<299) " +
     "INSERT INTO chat(station,id,archived,ord,thread,session,pinned_at,last_active,mine,json) " +
@@ -220,7 +220,7 @@ test "w199_bench: real 4KiB WAL dual-binary benchmark (W199_BENCH_BIN)" {
   w199b_unlink_db(p2)
 
   // S3: mine=true, apart=true (40 threads + 80 sessions), 8 stations x 300 rows, warm=false, limit=80
-  let (s3, db3, p3) = w199b_open_wal("s3", dir, label + "-r" + round)
+  let (s3, db3, p3) = w199b_open_wal(world, "s3", dir, label + "-r" + round)
   w199b_ok(db3.exec(
     "WITH RECURSIVE st(k) AS (VALUES(0) UNION ALL SELECT k+1 FROM st WHERE k<7), " +
     "seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<299) " +
@@ -247,7 +247,7 @@ test "w199_bench: real 4KiB WAL dual-binary benchmark (W199_BENCH_BIN)" {
 
   // S3b: same as S3 (mine=true, apart=true 40t+80s, 8x300, warm=false, limit=80),
   // with 20 distinct exclusions hitting the newest 80 rows (25% top-screen hit rate).
-  let (s3b, db3b, p3b) = w199b_open_wal("s3b", dir, label + "-r" + round)
+  let (s3b, db3b, p3b) = w199b_open_wal(world, "s3b", dir, label + "-r" + round)
   w199b_ok(db3b.exec(
     "WITH RECURSIVE st(k) AS (VALUES(0) UNION ALL SELECT k+1 FROM st WHERE k<7), " +
     "seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<299) " +

@@ -7,7 +7,6 @@ import "base_codec"
 import "effect"
 import "protocol"
 import "sql"
-import "sqlite_ffi"
 import "sqlite_shell"
 import "store"
 
@@ -125,8 +124,8 @@ test "transcript anew drain sync: 1,200 rows yields across turns, bounds per-tur
   let at = r.waits_one("anew 1,200 -> 200")
 
   // Answer Latest without running all follow-up turns so we observe mid-drain state after chunk 1.
-  let old_strict = sqlite_ffi::meter_strict()
-  sqlite_ffi::set_meter_strict(100000000L)
+  let old_strict = sqlite_shell::meter_strict()
+  sqlite_shell::set_meter_strict(100000000L)
   r.sh.ran.clear()
   r.sh.ran_steps.clear()
   r.makes(at)
@@ -158,7 +157,7 @@ test "transcript anew drain sync: 1,200 rows yields across turns, bounds per-tur
   tr_must(r.core.transcripts.anew_waiters.get(tkey).unwrap_or([]).length() == 1, "waiter queued on anew_waiters")
 
   let (more_turns, max_more) = tads_drain_turns(r)
-  sqlite_ffi::set_meter_strict(old_strict)
+  sqlite_shell::set_meter_strict(old_strict)
   let mut max_steps = if steps0 > max_more { steps0 } else { max_more }
   if steps_w0 > max_steps { max_steps = steps_w0 }
   if steps_w1 > max_steps { max_steps = steps_w1 }

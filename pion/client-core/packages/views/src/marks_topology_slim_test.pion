@@ -47,13 +47,13 @@ fn mts_cleanup_dir(dir : String) -> Unit {
   let _ = unsafe { mts_rmdir(str_data_ptr(d)) }
 }
 
-fn mts_open_wal(name : String) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql, String) {
+fn mts_open_wal(world : World, name : String) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql, String) {
   let dir = mts_temp_dir()
   let path = dir + "/account.db"
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file(name, path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file(name, path, world=Some(world))
   let db = mts_ok(store::open_account_db(sh.sh, name)).db
   let _ = mts_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
   (rt, sh, db, dir)
@@ -302,8 +302,8 @@ fn mts_seed_matrix(db : sql::Sql) -> Unit {
   mts_put_raw_part(db, "ws-b/b-esc-flag", "{\"id\":\"b-ef\",\"name\":\"EscFlag\",\"\\u0073chedulingEnforced\":true,\"completionReview\":false}", Some(1L))
 }
 
-test "marks slim path: EQP, zero unused SQL functions, no enforcing cache, and legacy index no temp B-tree" {
-  let (_rt, sh, db, dir) = mts_open_wal("mts-eqp")
+test "marks slim path: EQP, zero unused SQL functions, no enforcing cache, and legacy index no temp B-tree" (world : World) {
+  let (_rt, sh, db, dir) = mts_open_wal(world, "mts-eqp")
   mts_seed_matrix(db)
   let _ = mts_ok(db.exec("DELETE FROM station_part WHERE address = 'ws-a/s-bad-json'"))
   let _ = mts_ok(db.exec("DELETE FROM station_part WHERE address = 'ws-a/s-arr-json'"))
@@ -376,8 +376,8 @@ test "marks slim path: EQP, zero unused SQL functions, no enforcing cache, and l
   mts_cleanup_dir(dir)
 }
 
-test "marks slim path: full parity vs brief across edge cases, old layouts, read-only sort, and rename fallback" {
-  let (_rt, sh, db, dir) = mts_open_wal("mts-parity")
+test "marks slim path: full parity vs brief across edge cases, old layouts, read-only sort, and rename fallback" (world : World) {
+  let (_rt, sh, db, dir) = mts_open_wal(world, "mts-parity")
   mts_seed_matrix(db)
 
   for ws in ["", "ws-a", "ws-b"] {
@@ -477,8 +477,8 @@ test "marks slim path: full parity vs brief across edge cases, old layouts, read
   mts_cleanup_dir(dir)
 }
 
-test "marks slim path: cache reuse, PAGE_CACHES preserve/commit, rollback safety, and parsed memo stability" {
-  let (_rt, sh, db, dir) = mts_open_wal("mts-cache")
+test "marks slim path: cache reuse, PAGE_CACHES preserve/commit, rollback safety, and parsed memo stability" (world : World) {
+  let (_rt, sh, db, dir) = mts_open_wal(world, "mts-cache")
   mts_seed_ws(db, "ws-c", "{\"name\":\"Cache\"}", 1L)
   mts_seed_station(db, "ws-c/st-1", "{\"id\":\"s1\",\"name\":\"One\",\"online\":true,\"running\":1}", 10L)
   mts_seed_station(db, "ws-c/st-2", "{\"id\":\"s2\",\"name\":\"Two\",\"online\":false,\"running\":0}", 20L)
@@ -570,8 +570,8 @@ test "marks slim path: cache reuse, PAGE_CACHES preserve/commit, rollback safety
   mts_cleanup_dir(dir)
 }
 
-test "marks slim path: read-only ignores stale/corrupt station_part in 1 SQL" {
-  let (_rt, sh, db, dir) = mts_open_wal("mts-ro-stale")
+test "marks slim path: read-only ignores stale/corrupt station_part in 1 SQL" (world : World) {
+  let (_rt, sh, db, dir) = mts_open_wal(world, "mts-ro-stale")
   mts_seed_ws(db, "w", "{\"name\":\"W\"}", 1L)
   mts_seed_station(db, "w/a", "{\"id\":\"a\",\"name\":\"New\"}", 10L)
   mts_seed_station(db, "w/b", "{broken-json", 11L)
@@ -600,10 +600,10 @@ test "marks slim path: read-only ignores stale/corrupt station_part in 1 SQL" {
   mts_cleanup_dir(dir)
 }
 
-test "marks slim path: shared WAL read-only marks is atomic in 1 SQL" {
+test "marks slim path: shared WAL read-only marks is atomic in 1 SQL" (world : World) {
   // Shared disk WAL handle test: w/a has station_part, w/b lacks station_part.
   // A concurrent single-tx DELETE of both rows triggered before any Pass 2 query must never yield a torn {w/a}.
-  let (_rt, sh, db, dir) = mts_open_wal("mts-wal-seed")
+  let (_rt, sh, db, dir) = mts_open_wal(world, "mts-wal-seed")
   let path = dir + "/account.db"
   mts_seed_ws(db, "w", "{\"name\":\"W\"}", 1L)
   db.close()
@@ -611,14 +611,14 @@ test "marks slim path: shared WAL read-only marks is atomic in 1 SQL" {
 
   let rt_w = effect::Runtime::new()
   let sh_w = sqlite_shell::SqliteShell::new(rt_w)
-  sh_w.keep_wal_file("mts-wal-w", path)
+  sh_w.keep_wal_file("mts-wal-w", path, world=Some(world))
   let db_w = mts_ok(store::open_account_db(sh_w.sh, "mts-wal-w")).db
   let _ = mts_ok(db_w.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0; DELETE FROM station; DELETE FROM station_part;"))
   mts_seed_station(db_w, "w/a", "{\"id\":\"a\",\"name\":\"A\"}", 20L)
   mts_seed_station(db_w, "w/b", "{\"id\":\"b\",\"name\":\"B\"}", 21L)
   let rt_ro = effect::Runtime::new()
   let sh_ro = sqlite_shell::SqliteShell::new(rt_ro)
-  sh_ro.keep_wal_file("mts-wal-ro", path)
+  sh_ro.keep_wal_file("mts-wal-ro", path, world=Some(world))
   let db_ro = mts_ok(store::open_account_db(sh_ro.sh, "mts-wal-ro")).db
   // Delete w/b from station_part AFTER both handles are open so open_account_db cannot backfill it.
   let _ = mts_ok(db_w.run_typed("DELETE FROM station_part WHERE address = ?", params=[sql::SqlParam::Text("w/b")]))
@@ -650,8 +650,8 @@ test "marks slim path: shared WAL read-only marks is atomic in 1 SQL" {
   mts_cleanup_dir(dir)
 }
 
-test "marks slim path: 513-depth icon stays consistent between cold marks and warm brief" {
-  let (_rt, sh, db, dir) = mts_open_wal("mts-depth513")
+test "marks slim path: 513-depth icon stays consistent between cold marks and warm brief" (world : World) {
+  let (_rt, sh, db, dir) = mts_open_wal(world, "mts-depth513")
   mts_seed_ws(db, "w", "{\"name\":\"W\"}", 1L)
   // SQLite allows depth 513 while base_codec::json caps nesting at 512.
   let deep = "{\"id\":\"a\",\"name\":\"New\",\"icon\":" + mts_nested_arrays(512) + "}"
@@ -681,7 +681,7 @@ test "marks slim path: 513-depth icon stays consistent between cold marks and wa
 test "marks slim path: real SQLite ABBA benchmark across N=1,10,50,100 and legacy index" (world : World) {
   let pad = mts_pad_kb(16)
   for n in [1, 10, 50, 100] {
-    let (_rt, sh, db, dir) = mts_open_wal("mts-bench-" + n.to_string())
+    let (_rt, sh, db, dir) = mts_open_wal(world, "mts-bench-" + n.to_string())
     let _ = mts_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       for i in 0..<n {
         let addr = "ws-" + (i % 4).to_string() + "/st-" + i.to_string()

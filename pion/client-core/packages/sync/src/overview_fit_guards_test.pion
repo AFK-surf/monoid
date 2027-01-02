@@ -26,11 +26,11 @@ fn ofg_open(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String,
   sto_ok(store::open_account_db(guarded, name)).db
 }
 
-test "station_page_documents: the disk full under its masks ends a host's transaction, whose writes are not read" {
+test "station_page_documents: the disk full under its masks ends a host's transaction, whose writes are not read" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/ofg-full-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db, cold) = sto_open_disk_wal(rt, sh, "ofg-full", path)
+  let (db, cold) = sto_open_disk_wal(world, rt, sh, "ofg-full", path)
   spd_seed_stations(db, "ws", 400, "x")
   let _ = sto_ok(db.run_typed("DELETE FROM station_fit"))
   sto_ok(db.flush_soon())

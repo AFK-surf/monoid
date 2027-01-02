@@ -54,7 +54,7 @@ fn w192_pad_json(tag : String, target_len : Int) -> String {
   "\"" + s.slice(0, target_len - 2) + "\""
 }
 
-test "w192 R16 churn bound and privacy allowlist on real SQLite" {
+test "w192 R16 churn bound and privacy allowlist on real SQLite" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let c = or_core(rt, sh, "w192-churn")
@@ -84,7 +84,7 @@ test "w192 R16 churn bound and privacy allowlist on real SQLite" {
   sh.dispose()
 }
 
-test "w192 R16 outer soon_tx rollback leaves no dirty pref_pending and skips failed SQL accounting" {
+test "w192 R16 outer soon_tx rollback leaves no dirty pref_pending and skips failed SQL accounting" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let c = or_core(rt, sh, "w192-rollback")
@@ -121,7 +121,7 @@ test "w192 R16 outer soon_tx rollback leaves no dirty pref_pending and skips fai
   sh.dispose()
 }
 
-test "w192 R16 real ClientCore refs_opened writes workspace_chat_ref in 1 soon_tx batch with 0 workspace_pref writes" {
+test "w192 R16 real ClientCore refs_opened writes workspace_chat_ref in 1 soon_tx batch with 0 workspace_pref writes" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let c = or_core(rt, sh, "w192-refs")
@@ -157,7 +157,7 @@ test "w192 R16 real ClientCore refs_opened writes workspace_chat_ref in 1 soon_t
   sh.dispose()
 }
 
-test "w192 ways and workspaceSettings stage/coalesce into 1 multi-row SQL; searchHistory stays savepoint-isolated" {
+test "w192 ways and workspaceSettings stage/coalesce into 1 multi-row SQL; searchHistory stays savepoint-isolated" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let c = or_core(rt, sh, "w192-three")
@@ -189,7 +189,7 @@ test "w192 ways and workspaceSettings stage/coalesce into 1 multi-row SQL; searc
   sh.dispose()
 }
 
-test "w192 P1-1 refs_opened and searchHistory invalidate caches after INSERT and COMMIT failures" {
+test "w192 P1-1 refs_opened and searchHistory invalidate caches after INSERT and COMMIT failures" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let fail_insert = [false]
@@ -257,7 +257,7 @@ test "w192 P1-1 refs_opened and searchHistory invalidate caches after INSERT and
   sh.dispose()
 }
 
-test "w192 P1-3 real SQLite Ok(0), mixed chunk, partial chunk failure, and COMMIT failure attribution" {
+test "w192 P1-3 real SQLite Ok(0), mixed chunk, partial chunk failure, and COMMIT failure attribution" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let seed = css_real_db(sh, "w192-p13")
@@ -325,7 +325,7 @@ test "w192 P1-3 real SQLite Ok(0), mixed chunk, partial chunk failure, and COMMI
   sh.dispose()
 }
 
-test "w192 r3 direct put_workspace_pref attributes on auto flush_soon COMMIT failure without double-counting" {
+test "w192 r3 direct put_workspace_pref attributes on auto flush_soon COMMIT failure without double-counting" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let fail_insert = [false]
@@ -376,12 +376,12 @@ test "w192 r3 direct put_workspace_pref attributes on auto flush_soon COMMIT fai
   sh.dispose()
 }
 
-fn w192_open_wal(tag : String) -> (effect::Runtime, sqlite_shell::SqliteShell, ClientCore, Array[Int64], Array[Int64], String) {
+fn w192_open_wal(world : World, tag : String) -> (effect::Runtime, sqlite_shell::SqliteShell, ClientCore, Array[Int64], Array[Int64], String) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/w192-" + tag + "-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("w192", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("w192", path, world=Some(world))
   let sql_n = [0L]
   let bound = [0L]
   let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
@@ -443,9 +443,9 @@ fn w192_ref_state_digest(opened : Array[(String, String)], frec : Map[String, (I
 
 // Baseline: 50 opened + 100 frecency seeded (realistic Android production size), then 20 chat.open calls
 // either coalesced in 1 soon_tx or committed separately (matching Android >2s real spacing).
-fn w192_refs_arm(new_arm : Bool, round : Int, separate_commits : Bool) -> (Int64, Int64, Int64, Int64, Int64, Int64, Int, String) {
+fn w192_refs_arm(world : World, new_arm : Bool, round : Int, separate_commits : Bool) -> (Int64, Int64, Int64, Int64, Int64, Int64, Int, String) {
   let tag = (if separate_commits { "s1b-" } else { "s1a-" }) + (if new_arm { "new-" } else { "old-" }) + round.to_string()
-  let (rt, sh, c, sql_n, bound, path) = w192_open_wal(tag)
+  let (rt, sh, c, sql_n, bound, path) = w192_open_wal(world, tag)
   let db = c.db
   let st = pcs_address(1)
   let seed_o : Array[(String, String)] = []
@@ -516,7 +516,7 @@ fn w192_refs_arm(new_arm : Bool, round : Int, separate_commits : Bool) -> (Int64
   (fg_us, total_us, sql_n[0], bound[0], wal_bytes, frames, row_bytes, digest)
 }
 
-test "w191 real SQLite migration, caps, dead-row GC, column preservation, savepoint rollback, and membership drop" {
+test "w191 real SQLite migration, caps, dead-row GC, column preservation, savepoint rollback, and membership drop" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let c = or_core(rt, sh, "w191-regress")
@@ -607,7 +607,7 @@ test "w191 real SQLite migration, caps, dead-row GC, column preservation, savepo
   sh.dispose()
 }
 
-test "w191 frecency eviction keeps newly opened chat on clock rollback and same-ms smaller key" {
+test "w191 frecency eviction keeps newly opened chat on clock rollback and same-ms smaller key" (world : World) {
   for case_i in 0..<2 {
     let rt = effect::Runtime::new()
     let sh = sqlite_shell::SqliteShell::new(rt)
@@ -647,9 +647,9 @@ test "w191 frecency eviction keeps newly opened chat on clock rollback and same-
   }
 }
 
-fn w192_batch16_arm(new_arm : Bool, round : Int) -> (Int64, Int64, Int64, Int64, Int64, Int64, Int, String) {
+fn w192_batch16_arm(world : World, new_arm : Bool, round : Int) -> (Int64, Int64, Int64, Int64, Int64, Int64, Int, String) {
   let tag = (if new_arm { "r2b-" } else { "r2a-" }) + round.to_string()
-  let (_, sh, c, sql_n, bound, path) = w192_open_wal(tag)
+  let (_, sh, c, sql_n, bound, path) = w192_open_wal(world, tag)
   let db = c.db
   let keys = [
     "inboxState", "presetRecords", "boardDrafts", "opened", "frecency", "links", "ways", "workspaceSettings",
@@ -682,7 +682,7 @@ fn w192_batch16_arm(new_arm : Bool, round : Int) -> (Int64, Int64, Int64, Int64,
   (flush_us, tot_us, sql_n[0], bound[0], wal_bytes, frames, row_bytes, digest)
 }
 
-test "w192 dual-arm 5-round AB/BA physical WAL benchmark" {
+test "w192 dual-arm 5-round AB/BA physical WAL benchmark" (world : World) {
   let enabled = unsafe { cw_getenv(str_data_ptr("W192_BENCH\u{0}")) }
   if ptr_is_null(enabled) || (unsafe { cstr_to_str(enabled) }) != "1" { return }
   let mut ref_bytes = -1
@@ -690,7 +690,7 @@ test "w192 dual-arm 5-round AB/BA physical WAL benchmark" {
   for r in 0..<5 {
     let order = if r % 2 == 0 { [false, true] } else { [true, false] }
     for is_new in order {
-      let (fg, tot, stmts, bbytes, wal_b, frames, rb, h) = w192_refs_arm(is_new, r, false)
+      let (fg, tot, stmts, bbytes, wal_b, frames, rb, h) = w192_refs_arm(world, is_new, r, false)
       if ref_bytes < 0 { ref_bytes = rb; ref_hash = h }
       wpk_must(rb == ref_bytes && h == ref_hash, "S1 parity mismatch round=" + r.to_string())
       let arm = if is_new { "NEW" } else { "OLD" }
@@ -702,7 +702,7 @@ test "w192 dual-arm 5-round AB/BA physical WAL benchmark" {
   for r in 0..<5 {
     let order = if r % 2 == 0 { [false, true] } else { [true, false] }
     for is_new in order {
-      let (fg, tot, stmts, bbytes, wal_b, frames, rb, h) = w192_refs_arm(is_new, r, true)
+      let (fg, tot, stmts, bbytes, wal_b, frames, rb, h) = w192_refs_arm(world, is_new, r, true)
       if sep_bytes < 0 { sep_bytes = rb; sep_hash = h }
       wpk_must(rb == sep_bytes && h == sep_hash, "S1b parity mismatch round=" + r.to_string())
       let arm = if is_new { "NEW" } else { "OLD" }
@@ -714,7 +714,7 @@ test "w192 dual-arm 5-round AB/BA physical WAL benchmark" {
   for r in 0..<5 {
     let order = if r % 2 == 0 { [false, true] } else { [true, false] }
     for is_new in order {
-      let (fl, tot, stmts, bbytes, wal_b, frames, rb, h) = w192_batch16_arm(is_new, r)
+      let (fl, tot, stmts, bbytes, wal_b, frames, rb, h) = w192_batch16_arm(world, is_new, r)
       if b16_bytes < 0 { b16_bytes = rb; b16_hash = h }
       wpk_must(rb == b16_bytes && h == b16_hash, "S2 parity mismatch round=" + r.to_string())
       let arm = if is_new { "NEW" } else { "OLD" }

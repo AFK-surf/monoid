@@ -123,7 +123,7 @@ fn rsio_run_read_checks(db : sql::Sql, label : String) -> Unit {
   rsio_must(things.length() == 1 && things[0].0 == 1, label + ": entry_things_rows returned entry 1")
 }
 
-test "read-only reopen: foreign-table and mixed-case indexes defer cleanly, reads succeed, and 7->1 index query" {
+test "read-only reopen: foreign-table and mixed-case indexes defer cleanly, reads succeed, and 7->1 index query" (world : World) {
   let cases : Array[(String, String, String, Bool)] = [
     ("chat_session", "chat_session", "(a)", true),
     ("ChAt_sEsSiOn", "chat_session", "(a)", true),
@@ -143,7 +143,7 @@ test "read-only reopen: foreign-table and mixed-case indexes defer cleanly, read
   for c in cases {
     let (actual_name, canon, tail, checks_later) = c
     let db_name = "rsio-" + actual_name
-    let (_rt, sh, db0, dir) = ior_mk_wal(db_name)
+    let (_rt, sh, db0, dir) = ior_mk_wal(world, db_name)
     let _ = rsio_ok(db0.exec("CREATE TABLE other_tbl (a TEXT, led INTEGER);"))
     rsio_seed_sample(db0)
     let _ = rsio_ok(db0.exec(
@@ -178,7 +178,7 @@ test "read-only reopen: foreign-table and mixed-case indexes defer cleanly, read
   }
 }
 
-test "read-only reopen: narrowed WHERE, wrong WHERE, and COLLATE NOCASE indexes defer cleanly on user_version=2 and query_only=ON" {
+test "read-only reopen: narrowed WHERE, wrong WHERE, and COLLATE NOCASE indexes defer cleanly on user_version=2 and query_only=ON" (world : World) {
   let bad_cases : Array[(String, String, String, Bool)] = [
     ("ChAt_ReCeNt-arch1", "chat_recent", "CREATE INDEX ChAt_ReCeNt ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 1", true),
     ("ChAt_ReCeNt-mine1", "chat_recent", "CREATE INDEX ChAt_ReCeNt ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0 AND mine = 1", true),
@@ -198,7 +198,7 @@ test "read-only reopen: narrowed WHERE, wrong WHERE, and COLLATE NOCASE indexes 
     for c in bad_cases {
       let (label_id, canon, ddl, checks_later) = c
       let label = mode + "/" + label_id
-      let (_rt, sh, db0, dir) = ior_mk_wal("rsio-bad-" + mode + "-" + label_id)
+      let (_rt, sh, db0, dir) = ior_mk_wal(world, "rsio-bad-" + mode + "-" + label_id)
       rsio_seed_sample(db0)
       let tail = if query_only { "" } else { "; PRAGMA user_version = 2" }
       let _ = rsio_ok(db0.exec("DROP INDEX IF EXISTS main." + canon + "; " + ddl + tail))
@@ -245,7 +245,7 @@ test "read-only reopen: narrowed WHERE, wrong WHERE, and COLLATE NOCASE indexes 
       let (label_id, canon, ddl) = c
       let label = mode + "/" + label_id
       let name = "rsio-qnull-" + mode + "-" + label_id
-      let (_rt, sh, db0, dir) = ior_mk_wal(name)
+      let (_rt, sh, db0, dir) = ior_mk_wal(world, name)
       rsio_seed_sample(db0)
       let tail = if query_only { "" } else { "; PRAGMA user_version = 2" }
       let _ = rsio_ok(db0.exec("ALTER TABLE chat ADD COLUMN \"NULL\" TEXT; DROP INDEX IF EXISTS main." + canon + "; " + ddl + tail))
@@ -263,9 +263,9 @@ test "read-only reopen: narrowed WHERE, wrong WHERE, and COLLATE NOCASE indexes 
   }
 }
 
-test "read-only reopen: valid main indexes verify, pre-open TEMP shadowing is ignored, and CONNECT_SCHEMA isolates connect_names" {
+test "read-only reopen: valid main indexes verify, pre-open TEMP shadowing is ignored, and CONNECT_SCHEMA isolates connect_names" (world : World) {
   // 1) Pre-open TEMP shadowing on the exact connection passed to `store::open_account_db`.
-  let (_rt, sh, db0, dir) = ior_mk_wal("rsio-temp-preopen")
+  let (_rt, sh, db0, dir) = ior_mk_wal(world, "rsio-temp-preopen")
   rsio_seed_sample(db0)
   let _ = rsio_ok(db0.exec(
     "CREATE TABLE other_tbl (a TEXT);" +
@@ -315,7 +315,7 @@ test "read-only reopen: valid main indexes verify, pre-open TEMP shadowing is ig
   wc_remove_file(dir)
 
   // 2) CONNECT_SCHEMA isolation under v1 + PRAGMA query_only=ON: foreign `session_connect_active` never leaks from `names`.
-  let (_rt2, sh2, db2_0, dir2) = ior_mk_wal("rsio-connect-leak")
+  let (_rt2, sh2, db2_0, dir2) = ior_mk_wal(world, "rsio-connect-leak")
   let _ = rsio_ok(db2_0.exec(
     "CREATE TABLE other_sess (station TEXT, summary TEXT, ord REAL, key TEXT, listed INTEGER);" +
     "DROP INDEX IF EXISTS main.session_connect_active;" +
@@ -331,7 +331,7 @@ test "read-only reopen: valid main indexes verify, pre-open TEMP shadowing is ig
   // 3) Valid mixed-case SeSsIoN_listed_key and SeSsIoN_connect_active hit CONNECT_SCHEMA on both v2 and query_only=ON.
   for query_only in [false, true] {
     let mode = if query_only { "qo" } else { "v2" }
-    let (_rtm, shm, dbm_0, dirm) = ior_mk_wal("rsio-connect-mixed-" + mode)
+    let (_rtm, shm, dbm_0, dirm) = ior_mk_wal(world, "rsio-connect-mixed-" + mode)
     let tail = if query_only { "" } else { "; PRAGMA user_version = 2" }
     let _ = rsio_ok(dbm_0.exec(
       "DROP INDEX IF EXISTS main.session_listed_key;" +
@@ -349,7 +349,7 @@ test "read-only reopen: valid main indexes verify, pre-open TEMP shadowing is ig
   }
 
   // 4) Valid user_version=2 verifies chat_marks and thread_unread.
-  let (_rt3, sh3, db3_0, dir3) = ior_mk_wal("rsio-valid")
+  let (_rt3, sh3, db3_0, dir3) = ior_mk_wal(world, "rsio-valid")
   rsio_seed_sample(db3_0)
   let _ = rsio_ok(db3_0.exec("PRAGMA user_version = 2;"))
   db3_0.close()
@@ -366,9 +366,9 @@ test "read-only reopen: valid main indexes verify, pre-open TEMP shadowing is ig
   wc_remove_file(dir3)
 }
 
-test "writable reopen: standalone mixed-case ChAt_RuNnInG / ChAt_DeSk retire atomically in tx and resist concurrent swap" {
+test "writable reopen: standalone mixed-case ChAt_RuNnInG / ChAt_DeSk retire atomically in tx and resist concurrent swap" (world : World) {
   // Case 1: standalone mixed-case legacy indexes on `chat` retire on reopen without migration.
-  let (_rt1, sh1, db1_0, dir1) = ior_mk_wal("rsio-leg-standalone")
+  let (_rt1, sh1, db1_0, dir1) = ior_mk_wal(world, "rsio-leg-standalone")
   let _ = rsio_ok(db1_0.exec("CREATE INDEX ChAt_RuNnInG ON chat (station, running); CREATE INDEX ChAt_DeSk ON chat (station, id);"))
   db1_0.close()
   let db1 = ior_reopen(sh1, "rsio-leg-standalone")
@@ -380,7 +380,7 @@ test "writable reopen: standalone mixed-case ChAt_RuNnInG / ChAt_DeSk retire ato
 
   // Case 2: direct `ensure_chat_tag(db)` retires standalone mixed-case legacy indexes on `chat`
   // and leaves `other_tbl` UNIQUE indexes untouched.
-  let (_rt2, sh2, db2, dir2) = ior_mk_wal("rsio-leg-direct")
+  let (_rt2, sh2, db2, dir2) = ior_mk_wal(world, "rsio-leg-direct")
   let _ = rsio_ok(db2.exec(
     "CREATE TABLE other_tbl (b TEXT);" +
     "CREATE INDEX ChAt_RuNnInG ON chat (station, running);" +
@@ -397,7 +397,7 @@ test "writable reopen: standalone mixed-case ChAt_RuNnInG / ChAt_DeSk retire ato
 
   // Case 3: concurrent swap between SCHEMA_OBJECTS_SQL scan and ensure_chat_tag_from tx
   // must NOT drop the newly created `other_tbl` UNIQUE index.
-  let (_rt3, sh3, db3_0, dir3) = ior_mk_wal("rsio-leg-race")
+  let (_rt3, sh3, db3_0, dir3) = ior_mk_wal(world, "rsio-leg-race")
   let _ = rsio_ok(db3_0.exec(
     "CREATE TABLE other_tbl (a TEXT);" +
     "CREATE INDEX ChAt_DeSk ON chat (station, id);" +
@@ -415,7 +415,7 @@ test "writable reopen: standalone mixed-case ChAt_RuNnInG / ChAt_DeSk retire ato
           Some(base_codec::Json::Str(q)) if q == store::schema_objects_sql() => {
             swapped[0] = true
             let side = sqlite_shell::SqliteShell::new(effect::Runtime::new())
-            side.keep_wal_file("side", dir3 + "/account.db")
+            side.keep_wal_file("side", dir3 + "/account.db", world=Some(world))
             let sdb = rsio_ok(sql::Sql::open(side.sh, "side"))
             let _ = rsio_ok(sdb.exec("DROP INDEX main.\"ChAt_DeSk\"; CREATE UNIQUE INDEX main.\"ChAt_DeSk\" ON other_tbl (a);"))
             sdb.close()
@@ -438,7 +438,7 @@ test "writable reopen: standalone mixed-case ChAt_RuNnInG / ChAt_DeSk retire ato
 
   // Case 4: verify `b.begin()` already holds the SQLite write lock during owner re-checks for both
   // `chat_tag.pion` (`chat_running`/`chat_desk`) and `schema_open.pion` (`chat_session_order`).
-  let (_rt3b, sh3b, db3b_0, dir3b) = ior_mk_wal("rsio-leg-txlock")
+  let (_rt3b, sh3b, db3b_0, dir3b) = ior_mk_wal(world, "rsio-leg-txlock")
   let _ = rsio_ok(db3b_0.exec(
     "CREATE TABLE other_tbl (a TEXT);" +
     "CREATE INDEX ChAt_DeSk ON chat (station, id);" +
@@ -448,7 +448,7 @@ test "writable reopen: standalone mixed-case ChAt_RuNnInG / ChAt_DeSk retire ato
   // Open the side handle before `open_account_db` acquires any write lock so `keep_wal_file`'s
   // `PRAGMA journal_mode = WAL` cannot contend before the `BEGIN IMMEDIATE` probe.
   let side_lock = sqlite_shell::SqliteShell::new(effect::Runtime::new())
-  side_lock.keep_wal_file("side-lock", dir3b + "/account.db")
+  side_lock.keep_wal_file("side-lock", dir3b + "/account.db", world=Some(world))
   let saw_desk_lock = [false]
   let saw_order_lock = [false]
   let lock_sh = shell::Shell::stood_in(
@@ -494,7 +494,7 @@ test "writable reopen: standalone mixed-case ChAt_RuNnInG / ChAt_DeSk retire ato
   wc_remove_file(dir3b)
 
   // Case 5: concurrent swap of `chat_session_order` to `other_tbl` UNIQUE before lock preserves it.
-  let (_rt3c, sh3c, db3c_0, dir3c) = ior_mk_wal("rsio-order-race")
+  let (_rt3c, sh3c, db3c_0, dir3c) = ior_mk_wal(world, "rsio-order-race")
   let _ = rsio_ok(db3c_0.exec(
     "CREATE TABLE other_tbl (a TEXT);" +
     "CREATE INDEX chat_session_order ON chat (station, session);" +
@@ -512,7 +512,7 @@ test "writable reopen: standalone mixed-case ChAt_RuNnInG / ChAt_DeSk retire ato
           Some(base_codec::Json::Str(q)) if q == store::schema_objects_sql() => {
             swapped_order[0] = true
             let side = sqlite_shell::SqliteShell::new(effect::Runtime::new())
-            side.keep_wal_file("side-order", dir3c + "/account.db")
+            side.keep_wal_file("side-order", dir3c + "/account.db", world=Some(world))
             let sdb = rsio_ok(sql::Sql::open(side.sh, "side-order"))
             let _ = rsio_ok(sdb.exec("DROP INDEX main.chat_session_order; CREATE UNIQUE INDEX main.chat_session_order ON other_tbl (a);"))
             sdb.close()
@@ -534,7 +534,7 @@ test "writable reopen: standalone mixed-case ChAt_RuNnInG / ChAt_DeSk retire ato
   wc_remove_file(dir3c)
 
   // Case 6: narrow `TEMP TABLE chat` does not hijack or drop `main.ChAt_RuNnInG` on rollback.
-  let (_rt4, sh4, db4, dir4) = ior_mk_wal("rsio-leg-temp-tbl")
+  let (_rt4, sh4, db4, dir4) = ior_mk_wal(world, "rsio-leg-temp-tbl")
   let _ = rsio_ok(db4.exec(
     "CREATE INDEX main.ChAt_RuNnInG ON chat (station, running);" +
     "CREATE TEMP TABLE chat (x INT);"
@@ -550,11 +550,11 @@ test "writable reopen: standalone mixed-case ChAt_RuNnInG / ChAt_DeSk retire ato
   wc_remove_file(dir4)
 }
 
-test "physical 0400 read-only v1 file with standalone ChAt_RuNnInG / ChAt_DeSk opens read_only, missing pending_station fails" {
+test "physical 0400 read-only v1 file with standalone ChAt_RuNnInG / ChAt_DeSk opens read_only, missing pending_station fails" (world : World) {
   // Case A: complete v1 DB + standalone mixed-case legacy indexes + chmod 0400 -> opens with read_only == true.
   // Reuse `sh1` (already registered via `keep_wal_file` before `chmod 0400`) because `keep_wal_file` executes
   // `PRAGMA journal_mode = WAL`; `connect()` opens a fresh fd after `chmod 0400`, which Linux opens read-only.
-  let (_rt1, sh1, db1_0, dir1) = ior_mk_wal("rsio-0400-ok")
+  let (_rt1, sh1, db1_0, dir1) = ior_mk_wal(world, "rsio-0400-ok")
   rsio_seed_sample(db1_0)
   let _ = rsio_ok(db1_0.exec(
     "CREATE INDEX ChAt_RuNnInG ON chat (station, running);" +
@@ -606,7 +606,7 @@ test "physical 0400 read-only v1 file with standalone ChAt_RuNnInG / ChAt_DeSk o
   wc_remove_file(dir1)
 
   // Case B: 0400 v1 DB missing required `pending_station` must still fail with readonly error.
-  let (_rt2, sh2, db2_0, dir2) = ior_mk_wal("rsio-0400-miss")
+  let (_rt2, sh2, db2_0, dir2) = ior_mk_wal(world, "rsio-0400-miss")
   let _ = rsio_ok(db2_0.exec(
     "DROP INDEX main.pending_station;" +
     "PRAGMA wal_checkpoint(TRUNCATE);" +
@@ -631,7 +631,7 @@ test "physical 0400 read-only v1 file with standalone ChAt_RuNnInG / ChAt_DeSk o
 
   // Case C: 0400 v1 DB + `ChAt_DeSk` + foreign `thread_unread` / `entry_things` / `session_connect_active`
   // must clear write-phase `verified_tables` before `!writable` rebuild so reads never hit foreign indexes.
-  let (_rt3, sh3, db3_0, dir3) = ior_mk_wal("rsio-0400-foreign")
+  let (_rt3, sh3, db3_0, dir3) = ior_mk_wal(world, "rsio-0400-foreign")
   rsio_seed_sample(db3_0)
   let _ = rsio_ok(db3_0.exec(
     "CREATE TABLE other_tbl (station TEXT, id INTEGER, listed INTEGER, unread INTEGER, thread INTEGER, n INTEGER, summary TEXT, ord REAL, key TEXT);" +
@@ -669,7 +669,7 @@ test "physical 0400 read-only v1 file with standalone ChAt_RuNnInG / ChAt_DeSk o
   wc_remove_file(dir3)
 
   // Case D: 0400 v1 DB + `ChAt_DeSk` missing post-chat required `session_active_list` must fail readonly.
-  let (_rt4, sh4, db4_0, dir4) = ior_mk_wal("rsio-0400-miss-active")
+  let (_rt4, sh4, db4_0, dir4) = ior_mk_wal(world, "rsio-0400-miss-active")
   let _ = rsio_ok(db4_0.exec(
     "CREATE INDEX ChAt_DeSk ON chat (station, id);" +
     "DROP INDEX main.session_active_list;" +
@@ -694,7 +694,7 @@ test "physical 0400 read-only v1 file with standalone ChAt_RuNnInG / ChAt_DeSk o
   wc_remove_file(dir4)
 
   // Case E: 0400 v1 DB + `ChAt_DeSk` missing post-chat required `chat_opened` must fail readonly.
-  let (_rt5, sh5, db5_0, dir5) = ior_mk_wal("rsio-0400-miss-opened")
+  let (_rt5, sh5, db5_0, dir5) = ior_mk_wal(world, "rsio-0400-miss-opened")
   let _ = rsio_ok(db5_0.exec(
     "CREATE INDEX ChAt_DeSk ON chat (station, id);" +
     "DROP TABLE main.chat_opened;" +
@@ -737,9 +737,9 @@ fn rsio_count_batch_prefix(s : sqlite_shell::SqliteShell, from : Int, prefixes :
   n
 }
 
-test "ensure_chat_index_on_open: dual-WAL race protects foreign UNIQUE index and concurrent chat insert under write lock" {
+test "ensure_chat_index_on_open: dual-WAL race protects foreign UNIQUE index and concurrent chat insert under write lock" (world : World) {
   // Race 1: another connection swaps chat_recent to a UNIQUE index on other_tbl right after fast-path empty check.
-  let (_rt1, sh1, db1_0, dir1) = ior_mk_wal("rsio-recent-race-owner")
+  let (_rt1, sh1, db1_0, dir1) = ior_mk_wal(world, "rsio-recent-race-owner")
   let _ = rsio_ok(db1_0.exec(
     "CREATE TABLE other_tbl (a TEXT);" +
     "DROP INDEX main.chat_recent;" +
@@ -748,7 +748,7 @@ test "ensure_chat_index_on_open: dual-WAL race protects foreign UNIQUE index and
   ))
   db1_0.close()
   let side1 = sqlite_shell::SqliteShell::new(effect::Runtime::new())
-  side1.keep_wal_file("side-owner", dir1 + "/account.db")
+  side1.keep_wal_file("side-owner", dir1 + "/account.db", world=Some(world))
   let swapped = [false]
   let race_sh1 = shell::Shell::stood_in(
     effect::Runtime::new(),
@@ -781,14 +781,14 @@ test "ensure_chat_index_on_open: dual-WAL race protects foreign UNIQUE index and
   wc_remove_file(dir1)
 
   // Race 2: another connection inserts a row into main.chat right after fast-path empty check.
-  let (_rt2, sh2, db2_0, dir2) = ior_mk_wal("rsio-recent-race-ins")
+  let (_rt2, sh2, db2_0, dir2) = ior_mk_wal(world, "rsio-recent-race-ins")
   let _ = rsio_ok(db2_0.exec(
     "DROP INDEX main.chat_recent;" +
     "CREATE INDEX main.\"ChAt_ReCeNt\" ON chat (archived, pinned_at DESC, last_active DESC);"
   ))
   db2_0.close()
   let side2 = sqlite_shell::SqliteShell::new(effect::Runtime::new())
-  side2.keep_wal_file("side-ins", dir2 + "/account.db")
+  side2.keep_wal_file("side-ins", dir2 + "/account.db", world=Some(world))
   let inserted = [false]
   let race_sh2 = shell::Shell::stood_in(
     effect::Runtime::new(),
@@ -821,14 +821,14 @@ test "ensure_chat_index_on_open: dual-WAL race protects foreign UNIQUE index and
   wc_remove_file(dir2)
 
   // Write-lock proof: `b.begin()` already holds BEGIN IMMEDIATE when `ensure_chat_index_on_open` rechecks owner.
-  let (_rt3, sh3, db3_0, dir3) = ior_mk_wal("rsio-recent-txlock")
+  let (_rt3, sh3, db3_0, dir3) = ior_mk_wal(world, "rsio-recent-txlock")
   let _ = rsio_ok(db3_0.exec(
     "DROP INDEX main.chat_recent;" +
     "CREATE INDEX main.\"ChAt_ReCeNt\" ON chat (archived, pinned_at DESC, last_active DESC);"
   ))
   db3_0.close()
   let side3 = sqlite_shell::SqliteShell::new(effect::Runtime::new())
-  side3.keep_wal_file("side-lock-rec", dir3 + "/account.db")
+  side3.keep_wal_file("side-lock-rec", dir3 + "/account.db", world=Some(world))
   let saw_lock = [false]
   let lock_sh = shell::Shell::stood_in(
     effect::Runtime::new(),
@@ -862,12 +862,12 @@ test "ensure_chat_index_on_open: dual-WAL race protects foreign UNIQUE index and
   wc_remove_file(dir3)
 }
 
-test "open_checked_account_db: populated legacy cold open emits 0 index DDL (incl. chat_marked), SQLITE_FULL rolls back cleanly, and populated user_version=0 defers legacy chat indexes" {
+test "open_checked_account_db: populated legacy cold open emits 0 index DDL (incl. chat_marked), SQLITE_FULL rolls back cleanly, and populated user_version=0 defers legacy chat indexes" (world : World) {
   // Case 1: Populated legacy DB via open_checked_account_db emits 0 DROP/CREATE INDEX (including 0 DROP chat_marked)
   // both when chat_marks is outdated and when chat_marks is canonical with lingering chat_marked.
   for canonical_marks in [false, true] {
     let tag = if canonical_marks { "rsio-pop-cm-ok" } else { "rsio-pop-cm-old" }
-    let (_rt, sh, db0, dir) = ior_mk_wal(tag)
+    let (_rt, sh, db0, dir) = ior_mk_wal(world, tag)
     let _ = rsio_ok(db0.exec(
       "INSERT INTO chat (station, id, archived, ord, json) VALUES ('ws/a', 'c1', 0, 1.0, '{}');" +
       "DROP INDEX main.chat_recent;" +
@@ -897,7 +897,7 @@ test "open_checked_account_db: populated legacy cold open emits 0 index DDL (inc
   }
 
   // Case 2: SQLITE_FULL during empty-table atomic replace rolls back DROP INDEX and defers to indexes_later.
-  let (_rt_f, sh_f, db_f0, dir_f) = ior_mk_wal("rsio-recent-full")
+  let (_rt_f, sh_f, db_f0, dir_f) = ior_mk_wal(world, "rsio-recent-full")
   let _ = rsio_ok(db_f0.exec(
     "DROP INDEX main.chat_recent;" +
     "CREATE INDEX main.\"ChAt_ReCeNt\" ON chat (archived, pinned_at DESC, last_active DESC);"
@@ -937,7 +937,7 @@ test "open_checked_account_db: populated legacy cold open emits 0 index DDL (inc
   // zero DROP INDEX, zero retired chat_running/chat_desk, zero legacy chat_recent/chat_marked created synchronously.
   for via_runtime in [false, true] {
     let tag = if via_runtime { "rsio-uv0-pop-rt" } else { "rsio-uv0-pop-st" }
-    let (_rt_v0, sh_v0, db_v0_init, dir_v0) = ior_mk_wal(tag)
+    let (_rt_v0, sh_v0, db_v0_init, dir_v0) = ior_mk_wal(world, tag)
     let _ = rsio_ok(db_v0_init.exec(
       "DROP INDEX main.chat_recent;" +
       "DROP INDEX IF EXISTS main.chat_marks;" +
@@ -981,11 +981,11 @@ test "open_checked_account_db: populated legacy cold open emits 0 index DDL (inc
   }
 }
 
-test "keep_if_populated dual-WAL race revokes verified_tables for chat_marks and maint_chat_index skips rebuilding canonical chat_marks" {
+test "keep_if_populated dual-WAL race revokes verified_tables for chat_marks and maint_chat_index skips rebuilding canonical chat_marks" (world : World) {
   // P1-1: Between A's fast-path probe and BEGIN IMMEDIATE, B swaps main.chat_marks to a UNIQUE index on
   // other_tbl(a) AND inserts a row into main.chat in one transaction. A must preserve other_tbl UNIQUE,
   // revoke verified_tables["chat_marks"], queue indexes_later["chat_marks"], and query_personal_folder_rows succeeds.
-  let (_rt, sh, db0, dir) = ior_mk_wal("rsio-cm-race")
+  let (_rt, sh, db0, dir) = ior_mk_wal(world, "rsio-cm-race")
   let _ = rsio_ok(db0.exec(
     "CREATE TABLE other_tbl (a TEXT);" +
     "INSERT INTO other_tbl VALUES ('keep');" +
@@ -993,7 +993,7 @@ test "keep_if_populated dual-WAL race revokes verified_tables for chat_marks and
   ))
   db0.close()
   let side = sqlite_shell::SqliteShell::new(effect::Runtime::new())
-  side.keep_wal_file("side-cm", dir + "/account.db")
+  side.keep_wal_file("side-cm", dir + "/account.db", world=Some(world))
   let swapped = [false]
   let race_sh = shell::Shell::stood_in(
     effect::Runtime::new(),
@@ -1041,7 +1041,7 @@ test "keep_if_populated dual-WAL race revokes verified_tables for chat_marks and
 
   // P2-1: Real SQLite maint_chat_index(db, None, "chat_marks") with canonical chat_marks + redundant chat_marked
   // drops only chat_marked without dropping or recreating chat_marks.
-  let (_rt2, sh2, db2_0, dir2) = ior_mk_wal("rsio-cm-retire-only")
+  let (_rt2, sh2, db2_0, dir2) = ior_mk_wal(world, "rsio-cm-retire-only")
   let _ = rsio_ok(db2_0.exec(
     "INSERT INTO chat (station, id, archived, ord, json) VALUES ('ws/a', 'c1', 0, 1.0, '{}');" +
     "CREATE INDEX main.chat_marked ON chat (station) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);"
@@ -1076,7 +1076,7 @@ test "keep_if_populated dual-WAL race revokes verified_tables for chat_marks and
 
   // R4 P1: Non-transient SQLITE_ERROR on in-lock owner_sql after dual-WAL swap+insert must still
   // revoke verified_tables["chat_marks"], set indexes_later["chat_marks"], and set tasks_later["chat.index:chat_marks"].
-  let (_rt3, sh3, db3_0, dir3) = ior_mk_wal("rsio-cm-owner-err")
+  let (_rt3, sh3, db3_0, dir3) = ior_mk_wal(world, "rsio-cm-owner-err")
   let _ = rsio_ok(db3_0.exec(
     "CREATE TABLE other_tbl (a TEXT);" +
     "INSERT INTO other_tbl VALUES ('keep');" +
@@ -1084,7 +1084,7 @@ test "keep_if_populated dual-WAL race revokes verified_tables for chat_marks and
   ))
   db3_0.close()
   let side3 = sqlite_shell::SqliteShell::new(effect::Runtime::new())
-  side3.keep_wal_file("side-cm-err", dir3 + "/account.db")
+  side3.keep_wal_file("side-cm-err", dir3 + "/account.db", world=Some(world))
   let swapped3 = [false]
   let err_hit3 = [false]
   let err_sh3 = shell::Shell::stood_in(

@@ -13,16 +13,9 @@ present = { workspace = true }
 protocol = { workspace = true }
 shell = { workspace = true }
 sql = { workspace = true }
-sqlite_ffi = { workspace = true }
+sqlite = { workspace = true }
 store = { workspace = true }
 sync = { workspace = true }
 vault_core = { workspace = true }
 wire = { workspace = true }
 
-[link.linux]
-c_sources = ["native/sql_phys_meter.c"]
-libs = ["pthread", "sqlite3"]
-
-[link.macos]
-c_sources = ["native/sql_phys_meter.c"]
-libs = ["pthread", "sqlite3"]

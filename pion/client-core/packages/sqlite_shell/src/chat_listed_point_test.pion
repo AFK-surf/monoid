@@ -6,7 +6,7 @@ import "shell"
 import "sql"
 import "store"
 
-fn clp_open(tag : String) -> (SqliteShell, sql::Sql, String, String) {
+fn clp_open(world : World, tag : String) -> (SqliteShell, sql::Sql, String, String) {
   let tmp = unsafe { po_getenv("TMPDIR".as_cstr()) }
   let mut root = if ptr_is_null(tmp) || (unsafe { cstr_to_str(tmp) }) == "" { "/tmp" } else { unsafe { cstr_to_str(tmp) } }
   while root.ends_with("/") { root = root.slice(0, root.length() - 1) }
@@ -15,8 +15,8 @@ fn clp_open(tag : String) -> (SqliteShell, sql::Sql, String, String) {
   let dir = unsafe { bytes_from_ptr(bytes_data_ptr(tmpl), tmpl.length() - 1) }.to_string()
   let path = dir + "/account"
   let sh = SqliteShell::new(effect::Runtime::new())
-  seed_empty_account_file(path)
-  sh.keep_wal_file(tag, path)
+  seed_empty_account_file(world, path)
+  sh.keep_wal_file(tag, path, world=Some(world))
   let db = cor_ok(store::open_account_db(sh.sh, tag)).db
   (sh, db, dir, path)
 }
@@ -28,8 +28,8 @@ fn clp_plan(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -> S
   parts.join(" | ")
 }
 
-test "listed point 2-stmt: semantics, all-hit 1 SQL, deferred fallback, and ANALYZE EQP" {
-  let (sh, db, dir, path) = clp_open("clp-2stmt")
+test "listed point 2-stmt: semantics, all-hit 1 SQL, deferred fallback, and ANALYZE EQP" (world : World) {
+  let (sh, db, dir, path) = clp_open(world, "clp-2stmt")
   cor_ok(db.exec("BEGIN IMMEDIATE"))
   // Direct id row (`ws/a`, `c-direct`, self session)
   cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','c-direct','c-direct','Direct',1,0,1.0,0,'{\"id\":\"c-direct\",\"session\":\"c-direct\",\"title\":\"Direct\",\"opener\":{\"led\":true}}',NULL,1,8)"))
@@ -159,8 +159,8 @@ test "listed point 2-stmt: semantics, all-hit 1 SQL, deferred fallback, and ANAL
   let _ = unsafe { po_rmdir((dir + "\u{0}").as_cstr()) }
 }
 
-test "listed point UNION ALL: direct active hit skips 4,100 same-session aliases (ready and deferred)" {
-  let (sh, db, dir, path) = clp_open("clp-skip4100")
+test "listed point UNION ALL: direct active hit skips 4,100 same-session aliases (ready and deferred)" (world : World) {
+  let (sh, db, dir, path) = clp_open(world, "clp-skip4100")
   cor_ok(db.exec("BEGIN IMMEDIATE"))
   cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','other','other','DirectOther',1,0,99.0,0,'{\"id\":\"other\",\"session\":\"other\",\"title\":\"DirectOther\",\"opener\":{\"led\":true}}',NULL,1,8)"))
   cor_ok(db.exec(
@@ -223,8 +223,8 @@ test "listed point UNION ALL: direct active hit skips 4,100 same-session aliases
   let _ = unsafe { po_rmdir((dir + "\u{0}").as_cstr()) }
 }
 
-test "listed cover scan: large active negative control, mixed multi-station, semantics, EQP, and fallbacks" {
-  let (sh, db, dir, path) = clp_open("clp-cover-matrix")
+test "listed cover scan: large active negative control, mixed multi-station, semantics, EQP, and fallbacks" (world : World) {
+  let (sh, db, dir, path) = clp_open(world, "clp-cover-matrix")
   cor_ok(db.exec("BEGIN IMMEDIATE"))
   // Station ws/a: 10 active rows (mixed direct, alias collision, tie-break by ord/id) + 200 archived rows.
   // Direct id 'coll' beats lower-ord alias 'coll-alias' (session='coll').
@@ -381,10 +381,10 @@ fn clp_cleanup(dir : String, path : String) -> Unit {
   let _ = unsafe { po_rmdir((dir + "\u{0}").as_cstr()) }
 }
 
-test "listed cover scan snapshot consistency: dual WAL adversarial races and fallbacks" {
-  let (sh, db, dir, path) = clp_open("clp-snap-race")
+test "listed cover scan snapshot consistency: dual WAL adversarial races and fallbacks" (world : World) {
+  let (sh, db, dir, path) = clp_open(world, "clp-snap-race")
   let sh_w = SqliteShell::new(effect::Runtime::new())
-  sh_w.keep_wal_file("clp-snap-writer", path)
+  sh_w.keep_wal_file("clp-snap-writer", path, world=Some(world))
   let writer = cor_ok(store::open_account_db(sh_w.sh, "clp-snap-writer")).db
 
   cor_ok(db.exec("BEGIN IMMEDIATE"))
@@ -585,7 +585,7 @@ test "listed cover scan snapshot consistency: dual WAL adversarial races and fal
   cor_must(cor_ok(store::chat_opened_summary_active(writer, [("ws/b", "b-outer-tx")])).contains(store::listed_target_key("ws/b", "b-outer-tx")), "outer tx commits cleanly after listed lookup")
 
   // (7a) RELEASE succeeds, but sql.inTransaction probe fails: close/isolate immediately so in_soon_tx never borrows ghost tx.
-  let (sh_tp, db_tp, dir_tp, path_tp) = clp_open("clp-txprobe-fail")
+  let (sh_tp, db_tp, dir_tp, path_tp) = clp_open(world, "clp-txprobe-fail")
   cor_ok(db_tp.exec("BEGIN IMMEDIATE"))
   for i in 0..<80 {
     clb_put(db_tp, "ws/a", "tp-" + i.to_string(), Some("tps-" + i.to_string()), if i == 0 { 0 } else { 1 }, i.to_double(), true, false, "tp", i)
@@ -614,7 +614,7 @@ test "listed cover scan snapshot consistency: dual WAL adversarial races and fal
   // (7b) RELEASE fails while sql.inTransaction returns unknown payloads (null, "false"): fallback on open & isolate on close.
   for mode in ["null", "str"] {
     let tag_u = "clp-txunk-" + mode
-    let (sh_u, _db_unused, dir_u, path_u) = clp_open(tag_u)
+    let (sh_u, _db_unused, dir_u, path_u) = clp_open(world, tag_u)
     let bad_tx = [""]
     let proxy_sh = shell::Shell::stood_in(
       effect::Runtime::new(),
@@ -664,7 +664,7 @@ test "listed cover scan snapshot consistency: dual WAL adversarial races and fal
   }
 
   // (7c) Permanent RELEASE failure isolates handle by closing it so leaked snapshot cannot persist.
-  let (sh_iso, db_iso, dir_iso, path_iso) = clp_open("clp-rel-iso")
+  let (sh_iso, db_iso, dir_iso, path_iso) = clp_open(world, "clp-rel-iso")
   cor_ok(db_iso.exec("BEGIN IMMEDIATE"))
   for i in 0..<80 {
     clb_put(db_iso, "ws/a", "iso-" + i.to_string(), Some("isos-" + i.to_string()), if i == 0 { 0 } else { 1 }, i.to_double(), true, false, "iso", i)
@@ -740,7 +740,7 @@ test "listed cover scan snapshot consistency: dual WAL adversarial races and fal
   cor_must(!db.indexes_later.contains("chat_listed_id"), "chat_listed_id$backup must not match chat_listed_id")
 
   // P2-3: Dual missing index (`chat_listed_id` + `chat_listed_session`) recovers cleanly via listed_run_point.
-  let (sh_d, db_d, dir_d, path_d) = clp_open("clp-drop-dual-idx")
+  let (sh_d, db_d, dir_d, path_d) = clp_open(world, "clp-drop-dual-idx")
   cor_ok(db_d.exec("BEGIN IMMEDIATE"))
   for i in 0..<10 {
     clb_put(db_d, "ws/a", "d-" + i.to_string(), Some("ds-" + i.to_string()), 0, i.to_double(), true, false, "td", i)
@@ -758,7 +758,7 @@ test "listed cover scan snapshot consistency: dual WAL adversarial races and fal
   clp_cleanup(dir_d, path_d)
 
   // P2-1: Real DROP INDEX chat_listed_id with chat_counts present exercises probe/scan fallback.
-  let (sh_p, db_p, dir_p, path_p) = clp_open("clp-drop-idx-probe")
+  let (sh_p, db_p, dir_p, path_p) = clp_open(world, "clp-drop-idx-probe")
   cor_ok(db_p.exec("BEGIN IMMEDIATE"))
   for i in 0..<80 {
     clb_put(db_p, "ws/a", "p-" + i.to_string(), Some("ps-" + i.to_string()), if i == 0 { 0 } else { 1 }, i.to_double(), true, false, "tp", i)
@@ -796,8 +796,8 @@ test "listed cover scan snapshot consistency: dual WAL adversarial races and fal
   clp_cleanup(dir, path)
 }
 
-test "listed cover scan hydrate byte-budget chunking handles long active IDs" {
-  let (sh, db, dir, path) = clp_open("clp-hyd-chunk")
+test "listed cover scan hydrate byte-budget chunking handles long active IDs" (world : World) {
+  let (sh, db, dir, path) = clp_open(world, "clp-hyd-chunk")
   let mut pad = ""
   for _ in 0..<1100 { pad = pad + "x" }
   cor_ok(db.exec("BEGIN IMMEDIATE"))

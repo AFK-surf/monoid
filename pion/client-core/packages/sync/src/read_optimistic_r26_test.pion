@@ -528,9 +528,9 @@ fn r26_5op_count_text(view : base_codec::Json, needle : String) -> (Int, Int) {
   (msgs, outs)
 }
 
-fn r26_5op_open_wal(rt : effect::Runtime, acct : String, path : String) -> (sqlite_shell::SqliteShell, sql::Sql) {
+fn r26_5op_open_wal(world : World, rt : effect::Runtime, acct : String, path : String) -> (sqlite_shell::SqliteShell, sql::Sql) {
   let sq = sqlite_shell::SqliteShell::new(rt)
-  sq.keep_wal_file(acct, path)
+  sq.keep_wal_file(acct, path, world=Some(world))
   let db = match store::open_account_db(sq.sh, acct) {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
@@ -538,13 +538,13 @@ fn r26_5op_open_wal(rt : effect::Runtime, acct : String, path : String) -> (sqli
   (sq, db)
 }
 
-test "optimistic 5-op E2E gate: chat.rename, project.rename, project.merge rollback, chat.read persist, chat.send converge" {
+test "optimistic 5-op E2E gate: chat.rename, project.rename, project.merge rollback, chat.read persist, chat.send converge" (world : World) {
   let rt = effect::Runtime::new()
   let ws = CH_WS
   let st_addr = ch_st("st1")
   let path = wci_tmpdir() + "/r26-5op-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  let (sq, db) = r26_5op_open_wal(rt, "rop-5op-e2e", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  let (sq, db) = r26_5op_open_wal(world, rt, "rop-5op-e2e", path)
   let remote = ChStation::new()
   let tr = remote.transport()
   let core = ClientCore::new(ws, st_addr, rt, db, tr, fn() -> Unit {})
@@ -676,7 +676,7 @@ test "optimistic 5-op E2E gate: chat.rename, project.rename, project.merge rollb
   let row_pend = r26_5op_chats_row_required(core, ws, "7", "[4] pending")
   rop_must(!present::cj_true(row_pend, "unread"), "[4] wire chat.read clears unread immediately")
   // Observe live WAL state from an independent second SQLite connection while PUT is pending.
-  let (sq_obs, db_obs) = r26_5op_open_wal(rt, "rop-5op-obs", path)
+  let (sq_obs, db_obs) = r26_5op_open_wal(world, rt, "rop-5op-obs", path)
   rop_must(rop_count(db_obs, "SELECT unread FROM chat WHERE station='" + st_addr + "' AND id='k1'") == 0, "[4] second WAL conn sees chat.unread=0")
   rop_must(rop_count(db_obs, "SELECT read FROM thread WHERE station='" + st_addr + "' AND id=7") == 2, "[4] second WAL conn sees thread.read=2 while PUT pending")
   let ra_key = read_asked_key(st_addr, 7L)
@@ -698,7 +698,7 @@ test "optimistic 5-op E2E gate: chat.rename, project.rename, project.merge rollb
   core.stop()
   db.close()
   sq.dispose()
-  let (sq2, db2) = r26_5op_open_wal(rt, "rop-5op-reopen", path)
+  let (sq2, db2) = r26_5op_open_wal(world, rt, "rop-5op-reopen", path)
   let remote2 = ChStation::new()
   let core2 = ClientCore::new(ws, st_addr, rt, db2, remote2.transport(), fn() -> Unit {})
   let _ = core2.set_db_account_sub("u-alice")
@@ -819,7 +819,7 @@ test "optimistic 5-op E2E gate: chat.rename, project.rename, project.merge rollb
   db2.close()
   sq2.dispose()
   // Reopen DB on a third connection and verify entry/outbox state on disk.
-  let (sq3, db3) = r26_5op_open_wal(rt, "rop-5op-verify", path)
+  let (sq3, db3) = r26_5op_open_wal(world, rt, "rop-5op-verify", path)
   rop_must(rop_count(db3, "SELECT count(*) FROM entry WHERE station='" + st_addr + "' AND thread=7 AND n IN (6,7)") == 2, "[5] disk entry table contains n=6 and n=7 exactly once each")
   rop_must(rop_count(db3, "SELECT count(*) FROM outbox WHERE station='" + st_addr + "' AND thread=7") == 0, "[5] disk outbox table is empty after convergence")
   db3.close()

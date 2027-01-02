@@ -11,7 +11,7 @@ fn w174_text(n : Int) -> String {
   "\"" + s.slice(0, n - 2) + "\""
 }
 
-test "w174 immediate overwrite displaces only its own staged key" {
+test "w174 immediate overwrite displaces only its own staged key" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let c = or_core(rt, sh, "direct")
@@ -34,7 +34,7 @@ test "w174 immediate overwrite displaces only its own staged key" {
   sh.dispose()
 }
 
-test "w174 only matching lists materialize pending records" {
+test "w174 only matching lists materialize pending records" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let c = or_core(rt, sh, "range")
@@ -53,7 +53,7 @@ test "w174 only matching lists materialize pending records" {
   sh.dispose()
 }
 
-test "w174 lazy and nested rollbacks restore the staged preference without prewriting" {
+test "w174 lazy and nested rollbacks restore the staged preference without prewriting" (world : World) {
   for name in ["lazy", "nested"] {
     let rt = effect::Runtime::new()
     let sh = sqlite_shell::SqliteShell::new(rt)
@@ -77,7 +77,7 @@ test "w174 lazy and nested rollbacks restore the staged preference without prewr
   }
 }
 
-test "w174 handled memo follows staged overwrites and returns to committed items on rollback" {
+test "w174 handled memo follows staged overwrites and returns to committed items on rollback" (world : World) {
   let rt = effect::Runtime::new()
   let (c, sh) = pcs_open(rt, 1)
   let sub = c.progress_who(OPS_WS).unwrap_or("")
@@ -108,7 +108,7 @@ test "w174 handled memo follows staged overwrites and returns to committed items
   sh.dispose()
 }
 
-test "w174 SQLite BINARY and staged range checks agree across Unicode planes" {
+test "w174 SQLite BINARY and staged range checks agree across Unicode planes" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let c = or_core(rt, sh, "planes")
@@ -127,7 +127,7 @@ test "w174 SQLite BINARY and staged range checks agree across Unicode planes" {
   sh.dispose()
 }
 
-test "w174 heard cursors survive lazy and nested savepoint rollback and commit" {
+test "w174 heard cursors survive lazy and nested savepoint rollback and commit" (world : World) {
   for mode in ["lazy", "release inner", "release outer", "commit both"] {
     let nested = mode != "lazy"
     let ops = if mode == "commit both" { ["put", "delete"] } else { ["put", "delete", "heard", "workspace", "prefs-only"] }
@@ -225,12 +225,12 @@ fn w174_all(db : sql::Sql) -> Array[String] {
   out
 }
 
-fn w174_scene(bench : Bool) -> Unit {
+fn w174_scene(world : World, bench : Bool) -> Unit {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/w174-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("w174", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("w174", path, world=Some(world))
   let bytes = [0L]
   let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
     if op == "sql.run" && j_str(args, "sql") == store::sql_pref_put() {
@@ -314,11 +314,11 @@ fn w174_scene(bench : Bool) -> Unit {
   }
 }
 
-test "w174 ten stations keep notices and chats across reopen" {
-  w174_scene(false)
+test "w174 ten stations keep notices and chats across reopen" (world : World) {
+  w174_scene(world, false)
 }
 
-test "w174 physical WAL benchmark" {
+test "w174 physical WAL benchmark" (world : World) {
   let enabled = unsafe { cw_getenv(str_data_ptr("W174_BENCH\u{0}")) }
-  if !ptr_is_null(enabled) && (unsafe { cstr_to_str(enabled) }) == "1" { w174_scene(true) }
+  if !ptr_is_null(enabled) && (unsafe { cstr_to_str(enabled) }) == "1" { w174_scene(world, true) }
 }

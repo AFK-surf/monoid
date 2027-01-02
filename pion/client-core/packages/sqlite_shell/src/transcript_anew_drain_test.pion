@@ -60,7 +60,7 @@ fn tad_log_bytes_rows(db : sql::Sql, st : String, key : String) -> Int64 {
   tad_int(db, "SELECT count(*) FROM log_bytes WHERE tbl = 'transcript' AND station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_str(key)])
 }
 
-test "transcript_anew_needs_drain: boundary 0/256/257 and covering index plan" {
+test "transcript_anew_needs_drain: boundary 0/256/257 and covering index plan" (world : World) {
   let s = SqliteShell::new(effect::Runtime::new())
   s.seed_empty_account("tad-boundary")
   let db = tad_ok(store::open_account_db(s.sh, "tad-boundary")).db
@@ -135,8 +135,8 @@ test "transcript_anew_drop_chunk: 5,000 rows w/ 4 KiB payload cuts max single-tx
   tad_must(store::transcript_bytes(db_base, TAD_ST, TAD_KEY) == base_bytes, "baseline log_bytes matches")
   s_base.ran.clear()
   s_base.ran_steps.clear()
-  let old_strict = sqlite_ffi::meter_strict()
-  sqlite_ffi::set_meter_strict(100000000L)
+  let old_strict = meter_strict()
+  set_meter_strict(100000000L)
   let t0_base = clock_monotonic_us()
   let gone_base = tad_ok(db_base.run(
     "DELETE FROM transcript WHERE station = ? AND session = ?",
@@ -145,7 +145,7 @@ test "transcript_anew_drop_chunk: 5,000 rows w/ 4 KiB payload cuts max single-tx
   let base_us = clock_monotonic_us() - t0_base
   let mut base_steps = 0L
   for stp in s_base.ran_steps { base_steps += stp }
-  sqlite_ffi::set_meter_strict(old_strict)
+  set_meter_strict(old_strict)
   tad_must(gone_base == rows_n, "baseline deleted all 5,000 rows")
   tad_must(store::transcript_bytes(db_base, TAD_ST, TAD_KEY) == 0L, "baseline log_bytes zero")
   db_base.close()
@@ -159,8 +159,8 @@ test "transcript_anew_drop_chunk: 5,000 rows w/ 4 KiB payload cuts max single-tx
   tad_must(seeded_bytes == base_bytes, "same payload bytes")
   tad_must(tad_ok(store::transcript_anew_needs_drain(db_new, TAD_ST, TAD_KEY)), "5,000 rows needs drain")
 
-  let old_strict2 = sqlite_ffi::meter_strict()
-  sqlite_ffi::set_meter_strict(100000000L)
+  let old_strict2 = meter_strict()
+  set_meter_strict(100000000L)
   let mut chunks = 0
   let mut total_deleted = 0
   let mut max_chunk_steps = 0L
@@ -187,7 +187,7 @@ test "transcript_anew_drop_chunk: 5,000 rows w/ 4 KiB payload cuts max single-tx
     tad_must(deleted <= store::TRANSCRIPT_ANEW_CHUNK, "chunk deleted > 256: " + deleted.to_string())
     tad_must(store::is_transcript_evicted(db_new, TAD_ST, TAD_KEY), "evicted=1 held throughout drain")
   }
-  sqlite_ffi::set_meter_strict(old_strict2)
+  set_meter_strict(old_strict2)
 
   tad_must(total_deleted == rows_n, "chunked drain deleted all 5,000 rows")
   tad_must(chunks == (rows_n + store::TRANSCRIPT_ANEW_CHUNK - 1) / store::TRANSCRIPT_ANEW_CHUNK, "chunk count: " + chunks.to_string())
@@ -226,7 +226,7 @@ test "transcript_anew_drop_chunk: 5,000 rows w/ 4 KiB payload cuts max single-tx
   s_new.dispose()
 }
 
-test "transcript_anew_drop_chunk: crash after 1 chunk leaves evicted=1 and stale anew_held on reopen, and rolls back cleanly on SQL error" {
+test "transcript_anew_drop_chunk: crash after 1 chunk leaves evicted=1 and stale anew_held on reopen, and rolls back cleanly on SQL error" (world : World) {
   let s = SqliteShell::new(effect::Runtime::new())
   s.seed_empty_account("tad-crash")
   let db = tad_ok(store::open_account_db(s.sh, "tad-crash")).db
@@ -277,7 +277,7 @@ test "transcript_anew_drop_chunk: crash after 1 chunk leaves evicted=1 and stale
   s.dispose()
 }
 
-test "transcript_anew_drop_chunk: non-STRICT BLOB, 1e999, and invalid UTF-8 keys drain in 2 chunks with no loop" {
+test "transcript_anew_drop_chunk: non-STRICT BLOB, 1e999, and invalid UTF-8 keys drain in 2 chunks with no loop" (world : World) {
   let s = SqliteShell::new(effect::Runtime::new())
   s.seed_empty_account("tad-nonstrict")
   let db = tad_ok(store::open_account_db(s.sh, "tad-nonstrict")).db
@@ -313,7 +313,7 @@ test "transcript_anew_drop_chunk: non-STRICT BLOB, 1e999, and invalid UTF-8 keys
   s.dispose()
 }
 
-test "transcript_anew_drop_chunk_step: budget shape, tight step Out rollback, None flush_soon, and read_only refusal" {
+test "transcript_anew_drop_chunk_step: budget shape, tight step Out rollback, None flush_soon, and read_only refusal" (world : World) {
   let nb = store::transcript_anew_budget(false)
   tad_must(store::TRANSCRIPT_ANEW_STEP_MS == 8L, "step budget is 8ms")
   tad_must(nb.steps == Some(store::MAINT_STEP_STEPS) && nb.ms == Some(8L) && nb.give_way, "native budget gives way at 8ms")
@@ -323,8 +323,8 @@ test "transcript_anew_drop_chunk_step: budget shape, tight step Out rollback, No
   let dir = clb_mk_wal_dir("tad-step")
   let path = dir + "/account"
   let s = SqliteShell::new(effect::Runtime::new())
-  seed_empty_account_file(path)
-  s.keep_wal_file("tad-step", path)
+  seed_empty_account_file(world, path)
+  s.keep_wal_file("tad-step", path, world=Some(world))
   let db = tad_ok(store::open_account_db(s.sh, "tad-step")).db
   let bytes0 = tad_seed(db, TAD_ST, "s-step", 300, 64)
   tad_must(store::transcript_bytes(db, TAD_ST, "s-step") == bytes0, "initial log_bytes exact")
@@ -400,7 +400,7 @@ test "transcript_anew_drop_chunk_step: budget shape, tight step Out rollback, No
   }
   let rc_before = st_before.step()
   let _ = st_before.finalize()
-  tad_must(rc_before == 101, "run_soon write not yet visible on independent reader before None step, rc=" + rc_before.to_string())
+  tad_must(rc_before is Ok(sqlite::StepResult::Done), "run_soon write not yet visible on independent reader before None step")
   match store::transcript_anew_drop_chunk_step(db, None, TAD_ST, "s-step", 3000L, limit=rem.to_int()) {
     sql::Within::Done((d, m)) => tad_must(d == rem.to_int() && !m, "None budget drains remaining rows")
     _ => panic("transcript_anew_drain_test failed: None budget should succeed")
@@ -412,7 +412,7 @@ test "transcript_anew_drop_chunk_step: budget shape, tight step Out rollback, No
   let rc_after = st_after.step()
   let _ = st_after.finalize()
   let _ = beside.close()
-  tad_must(rc_after == 100, "pending soon write committed and visible on independent reader after None step, rc=" + rc_after.to_string())
+  tad_must(rc_after is Ok(sqlite::StepResult::Row), "pending soon write committed and visible on independent reader after None step")
   tad_must(tad_ok(store::get_meta(db, "tad_soon_k")) == Some("flushed"), "pending soon write readable on main handle")
   tad_must(tad_count(db, TAD_ST, "s-step") == 0L, "0 rows left after None step")
   tad_must(store::transcript_bytes(db, TAD_ST, "s-step") == 0L, "log_bytes zero after None step")
@@ -422,7 +422,7 @@ test "transcript_anew_drop_chunk_step: budget shape, tight step Out rollback, No
   clb_rm_wal(dir, path)
 }
 
-test "transcript_anew_drop_chunk_step: 512 rows x 16 KiB completes under 8ms adaptive halving with log_bytes zeroed" {
+test "transcript_anew_drop_chunk_step: 512 rows x 16 KiB completes under 8ms adaptive halving with log_bytes zeroed" (world : World) {
   let s = SqliteShell::new(effect::Runtime::new())
   s.seed_empty_account("tad-big-rows")
   let db = tad_ok(store::open_account_db(s.sh, "tad-big-rows")).db

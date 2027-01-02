@@ -4675,16 +4675,15 @@ function checkJsonEachJoins(files, read, most = R29_JSON_EACH_JOIN_MOST) {
 const R25_DRIVER = "packages/sql_native/src/sql_native.pion";
 const R25_MANIFEST = "packages/sql_native/pion.toml";
 const R25_ENGINE = {
-  deps: ["base_codec", "shell", "shell_native", "sql", "sqlite_ffi", "wire"],
+  deps: ["base_codec", "shell", "shell_native", "sql", "sqlite", "wire"],
   links: [
-    "-DSTQ_USE_SF_SQLITE3", "-I../../../base/packages/shell/native", "../../../station/packages/sqlite_ffi/native/station_sqlite.c",
-    "native/sql_native_os.c", "native/sql_native_wal_worker.c",
+    "native/sql_native_os.c", "native/sql_native_wal_thread.c", "pthread",
   ],
   sqlite: "0.39.1",
   // (`…`: a value the driver works out)
   pragmas: [
     "auto_vacuum = INCREMENTAL", "busy_timeout = …", "cache_size = -16384", "journal_mode = WAL", "journal_size_limit = 33554432",
-    "locking_mode = EXCLUSIVE", "locking_mode = NORMAL", "recursive_triggers = OFF", "synchronous = NORMAL", "temp_store = MEMORY",
+    "locking_mode = EXCLUSIVE", "recursive_triggers = OFF", "synchronous = NORMAL", "temp_store = MEMORY",
     "wal_autocheckpoint = …",
   ],
 };
@@ -5832,8 +5831,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     const [toml, driver] = [read(R25_MANIFEST), read(R25_DRIVER)];
     const engine = (t, d, l) => checkEngine(t, d, l).map((e) => /\(`(\w+)`/.exec(e)[1]).join();
     assert(engine(toml, driver, lock) === "", "rule 25: the engine as it stands passes");
-    assert(engine(toml.replace("sqlite_ffi =", "sqlite ="), driver, lock) === "deps", "rule 25: another SQLite package fails");
-    assert(engine(toml.replace("-DSTQ_USE_SF_SQLITE3", "-DOTHER").replaceAll("-DSTQ_USE_SF_SQLITE3", "-DOTHER"), driver, lock) === "links", "rule 25: other C linked fails");
+    assert(engine(toml.replace("sqlite =", "sqlite_ffi ="), driver, lock) === "deps", "rule 25: another SQLite package fails");
+    assert(engine(toml.replace("native/sql_native_wal_thread.c", "native/other.c").replaceAll("native/sql_native_wal_thread.c", "native/other.c"), driver, lock) === "links", "rule 25: other C linked fails");
     assert(engine(toml.replace(/\[link\.test\.linux\][^[]*\[/, "["), driver, lock) === "", "rule 25: a test's link is not the apps'");
     assert(engine(toml, driver.replace("cache_size = -16384", "cache_size = -2000"), lock) === "pragmas", "rule 25: another PRAGMA value fails");
     assert(engine(toml, driver + "\n// PRAGMA mmap_size = 1;\n", lock) === "", "rule 25: a comment sets no PRAGMA");

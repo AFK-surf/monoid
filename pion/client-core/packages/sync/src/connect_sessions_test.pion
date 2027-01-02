@@ -48,8 +48,13 @@ fn csp_hosts_plan(db : sql::Sql, stmt : String, probe : String) -> Unit {
   let steps : Array[String] = []
   for row in mt_rows_p(db, "EXPLAIN QUERY PLAN " + stmt, [base_codec::json_str("[\"s\"]"), base_codec::json_str("[\"a\"]")]) { steps.push(sql::col_text(row, 3)) }
   let mut found = false
-  for step in steps { if step.starts_with("SEARCH") && step.ends_with(probe) { found = true } }
-  mt_must(steps.length() == 3 && found, "one probe a station: " + steps.join("; "))
+  let mut full_scan = false
+  for step in steps {
+    if step.starts_with("SEARCH") && step.ends_with(probe) { found = true }
+    if step.starts_with("SCAN ") && !step.contains("VIRTUAL TABLE") { full_scan = true }
+  }
+  // Allow optional `CORRELATED SCALAR SUBQUERY 1` header line emitted by pure-Pion SQLite EQP.
+  mt_must((steps.length() == 3 || steps.length() == 4) && found && !full_scan, "one probe a station: " + steps.join("; "))
 }
 
 test "connect pages count each running session once and keep the bound session outside the latest dozen" {

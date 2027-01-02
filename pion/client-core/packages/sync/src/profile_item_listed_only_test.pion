@@ -79,9 +79,9 @@ test "profile_item_listed_only migrates v6 slots and preserves topics, bindings 
 // POSIX clock() counts process CPU in microseconds. Measure one cold read after truncating a real WAL.
 extern "C" fn pil_cpu() -> Int64 = "clock"
 
-fn pil_sample(compact : Bool) -> (Int64, Int, Int64) {
+fn pil_sample(world : World, compact : Bool) -> (Int64, Int, Int64) {
   let rt = effect::Runtime::new()
-  let s = wci_shell(rt)
+  let s = wci_shell(world, rt)
   let core = wci_core(rt, s)
   let db = core.db
   for i in 1..<26 {
@@ -101,19 +101,19 @@ fn pil_sample(compact : Bool) -> (Int64, Int, Int64) {
   (elapsed, size, frames)
 }
 
-test "profile_item_listed_only reduces stored bytes and physical WAL frames" {
-  let (_, full_bytes, full_frames) = pil_sample(false)
-  let (_, listed_bytes, listed_frames) = pil_sample(true)
+test "profile_item_listed_only reduces stored bytes and physical WAL frames" (world : World) {
+  let (_, full_bytes, full_frames) = pil_sample(world, false)
+  let (_, listed_bytes, listed_frames) = pil_sample(world, true)
   pir_must(listed_bytes * 100 <= full_bytes * 55, "at least 45% fewer profile bytes")
   pir_must(listed_frames * 100L <= full_frames * 65L, "at least 35% fewer WAL frames")
 }
 
-test "profile_item_listed_only disk WAL ABBA" {
+test "profile_item_listed_only disk WAL ABBA" (world : World) {
   if !fsb_on("PROFILE_ITEM_ABBA") { return }
   let samples : Array[Array[Int64]] = [[], []]
   for round in 0..<5 {
     for i in [0, 1, 1, 0] {
-      let (cpu, size, frames) = pil_sample(i == 1)
+      let (cpu, size, frames) = pil_sample(world, i == 1)
       samples[i].push(cpu)
       fsb_say("ABBA " + round.to_string() + " " + (if i == 0 { "A" } else { "B" }) + " cpu_us=" + cpu.to_string() + " bytes=" + size.to_string() + " wal_frames=" + frames.to_string())
     }

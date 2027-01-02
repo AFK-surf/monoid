@@ -21,7 +21,7 @@ See the root `AGENTS.md` for references to client/core-ts. Follow the local rule
 - Standalone native C hosts build `core_runtime_direct` so they link `sql_native`. Keep `core_runtime` independent of that driver for the WebAssembly worker and tests with `sqlite_shell`.
 - `core_abi`: Pion-side bridge types and `packages/core_abi/native/core_pion.c`.
 - `core_bus`: frames handed to a native app's UI as `Send` values (`core_runtime`'s `bus_out.pion`), never changed after.
-- `sql_native`: an app's own SQLite (`sql`'s driver on `sqlite_ffi`), installed by each host. Hot reads take columns where they stand (`Sql::query_each`).
+- `sql_native`: an app's own SQLite (`sql`'s driver on pure-Pion `sqlite`), installed by each host. Hot reads take columns where they stand (`Sql::query_each`).
 - `vault` (package `vault_core`, `packages/vault/AGENTS.md`) and `passwords` (package `passwords_core`, `packages/passwords/AGENTS.md`): the vault's and a third-party password manager's cryptography as pure steps. No IO in either; every secret and derived key in hand is wiped.
 - Test drivers only: `core_gate`, `live_shell_smoke`, `alloc_gate` (`--profile=alloc,rc`).
 

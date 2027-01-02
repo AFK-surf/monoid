@@ -1038,7 +1038,7 @@ fn safp_wal_stats(s : sqlite_shell::SqliteShell, r0 : Int) -> (Int, Int64, Int, 
   (sql_n, steps, writes, commits, del_pref)
 }
 
-test "station_autodial_focus_perf: told_soon and runtime_reread_workspace_k 4KiB WAL prune and noop" {
+test "station_autodial_focus_perf: told_soon and runtime_reread_workspace_k 4KiB WAL prune and noop" (world : World) {
   let ws3 = safp_ulid(3)
   let ws1_ids : Array[String] = []
   let ws2_ids : Array[String] = []
@@ -1050,8 +1050,8 @@ test "station_autodial_focus_perf: told_soon and runtime_reread_workspace_k 4KiB
   let path = dir + "/account.db"
   let base = Harness::new()
   let s = sqlite_shell::SqliteShell::new(base.rt)
-  sqlite_shell::seed_empty_account_file(path)
-  s.keep_wal_file("account-u-a", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  s.keep_wal_file("account-u-a", path, world=Some(world))
   let log = SafpSqlLog::new()
   let ref_sh : Array[shell::Shell] = []
   let sql_sh = shell::Shell::stood_in(base.rt, fn(id, op, a, b) {

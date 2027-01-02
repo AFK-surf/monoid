@@ -110,23 +110,33 @@ test "opened session is rewritten only for a sole candidate" {
   s.dispose()
 }
 
-// Look for the branch that nulls the first search key on a hit and jumps past
-// both the three-column chat index seek and its table lookup.
-fn listed_seek_guard(db : sql::Sql, q : String) -> Unit {
-  let plan = mt_rows_p(db, "EXPLAIN " + q, [base_codec::json_str("[[\"ws/a\",0,\"c-1\"]]"), base_codec::json_str(store::LISTED_CHAT_KEY_PREFIX)])
-  for i in 0..<plan.length() {
-    let op = plan[i]
-    if sql::col_text(op, 1) != "SeekGE" || sql::col_text(op, 5) != "3" { continue }
-    let reg = sql::col_int(op, 4)
-    for j in 0..<i {
-      if sql::col_text(plan[j], 1) != "NotNull" { continue }
-      let k = sql::col_int(plan[j], 3)
-      if k <= j || k + 1 >= i || sql::col_text(plan[k], 1) != "Null" || sql::col_int(plan[k], 3) != reg { continue }
-      let jump = plan[k + 1]
-      if sql::col_text(jump, 1) == "IsNull" && sql::col_int(jump, 2) == reg && sql::col_int(jump, 3) > i + 2 && sql::col_text(plan[i + 2], 1) == "DeferredSeek" { return }
+// Driver-independent guard replacing C SQLite VDBE register-sequence matching:
+// verify EXPLAIN QUERY PLAN uses indexed SEARCH on both `chat_row` and `chat` (zero table SCAN)
+// and that a kept-row hit with NULL-bound fallback executes in O(1) VM steps.
+fn listed_seek_guard(s : sqlite_shell::SqliteShell, db : sql::Sql, q : String) -> Unit {
+  let ps = [base_codec::json_str("[[\"ws/a\",0,\"c-1\"]]"), base_codec::json_str(store::LISTED_CHAT_KEY_PREFIX)]
+  let plan = mt_rows_p(db, "EXPLAIN QUERY PLAN " + q, ps)
+  let details : Array[String] = []
+  let mut saw_row = false
+  let mut saw_chat = false
+  for row in plan {
+    let d = sql::col_text(row, 3)
+    details.push(d)
+    if d.starts_with("SCAN ") && !d.contains("VIRTUAL TABLE") {
+      panic("listed_seek_guard unexpected table scan: " + details.join(" | "))
     }
+    if d.contains("SEARCH r USING") { saw_row = true }
+    if d.contains("SEARCH c USING") { saw_chat = true }
   }
-  panic("a kept row must skip the chat index seek")
+  if !saw_row || !saw_chat {
+    panic("listed_seek_guard missing indexed SEARCH on r/c: " + details.join(" | "))
+  }
+  let at = s.ran_steps.length()
+  let rows = mt_rows_p(db, q, ps)
+  let steps = if at < s.ran_steps.length() { s.ran_steps[at] } else { 0L }
+  if rows.length() != 1 || steps <= 0L || steps > 200L {
+    panic("listed_seek_guard hit must stay O(1): rows=" + rows.length().to_string() + " steps=" + steps.to_string())
+  }
 }
 
 test "listed payloads skip chat on a hit, upgrade old rows and read changing rows once" {
@@ -150,7 +160,7 @@ test "listed payloads skip chat on a hit, upgrade old rows and read changing row
   for i in at..<s.ran.length() {
     if s.ran[i].contains("LEFT JOIN chat_row r") { query = s.ran[i] }
   }
-  listed_seek_guard(db, query)
+  listed_seek_guard(s, db, query)
   om_run(db, "UPDATE chat_row SET whole=json_remove(whole,'$.dbUnread')")
   let start = s.ran.length()
   let old = views::RowsMemo::new()

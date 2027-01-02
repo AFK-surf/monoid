@@ -39,7 +39,7 @@ fn po_fixture() -> base_codec::Json {
 
 fn po_read(db : sql::Sql, name : String) -> Option[String] { ur_ok(store::get_account_doc(db, name)) }
 
-test "prefs_overlay small, explicit null, revert, compaction and foreign writes" {
+test "prefs_overlay small, explicit null, revert, compaction and foreign writes" (world : World) {
   let sh = SqliteShell::new(effect::Runtime::new())
   sh.seed_empty_account("prefs-func")
   let db = ur_ok(store::open_account_db(sh.sh, "prefs-func")).db
@@ -117,7 +117,7 @@ fn po_saved(r : Result[base_codec::Json, String]) -> base_codec::Json {
   match r { Ok(doc) => doc; Err(e) => panic(e) }
 }
 
-test "prefs_overlay sorted set_device_prefs inserts first keys without writing the primary" {
+test "prefs_overlay sorted set_device_prefs inserts first keys without writing the primary" (world : World) {
   let sh = SqliteShell::new(effect::Runtime::new())
   let meter = PrefsWriteMeter::{ primary: 0, overlay: 0, bytes: 0 }
   sh.seed_empty_account("prefs-sorted")
@@ -153,7 +153,7 @@ test "prefs_overlay sorted set_device_prefs inserts first keys without writing t
   sh.dispose()
 }
 
-test "prefs_overlay sorts a changed key order even with no value edits" {
+test "prefs_overlay sorts a changed key order even with no value edits" (world : World) {
   let sh = SqliteShell::new(effect::Runtime::new())
   sh.seed_empty_account("prefs-order-only")
   let db = ur_ok(store::open_account_db(sh.sh, "prefs-order-only")).db
@@ -178,7 +178,7 @@ test "prefs_overlay sorts a changed key order even with no value edits" {
   sh.dispose()
 }
 
-test "prefs_overlay real WAL ABBA across twenty independent commits" {
+test "prefs_overlay real WAL ABBA across twenty independent commits" (world : World) {
   let tmp = unsafe { po_getenv("TMPDIR".as_cstr()) }
   let root = if ptr_is_null(tmp) || (unsafe { cstr_to_str(tmp) }) == "" { "/tmp" } else { unsafe { cstr_to_str(tmp) } }
   let template = (root + "/prefs-overlay-XXXXXX\u{0}").to_bytes()
@@ -194,8 +194,8 @@ test "prefs_overlay real WAL ABBA across twenty independent commits" {
   let results = []
   for arm in ["A1", "B1", "B2", "A2"] {
     let path = dir + "/" + arm
-    seed_empty_account_file(path)
-    sh.keep_wal_file(arm, path)
+    seed_empty_account_file(world, path)
+    sh.keep_wal_file(arm, path, world=Some(world))
     let meter = PrefsWriteMeter::{ primary: 0, overlay: 0, bytes: 0 }
     let db = ur_ok(store::open_account_db(po_metered(sh, meter), arm)).db
     must(ur_count(db, "PRAGMA page_size") == 4096, "4 KB pages")
@@ -248,7 +248,7 @@ test "prefs_overlay real WAL ABBA across twenty independent commits" {
   must(frames[1]*10 <= frames[0] && frames[2]*10 <= frames[3], "90% fewer physical frames")
 }
 
-test "prefs_overlay device startup sync clears an overlay after restoring original bytes" {
+test "prefs_overlay device startup sync clears an overlay after restoring original bytes" (world : World) {
   let sh = SqliteShell::new(effect::Runtime::new())
   let base = po_fixture()
   sh.seed_empty_account("prefs-restore")
@@ -274,7 +274,7 @@ test "prefs_overlay device startup sync clears an overlay after restoring origin
   must(base_codec::json_eq(found, base), "old overlay resurrected after legacy restore")
 }
 
-test "prefs_overlay map edits, malformed overlay, ratio cap and compacting rollback" {
+test "prefs_overlay map edits, malformed overlay, ratio cap and compacting rollback" (world : World) {
   let sh = SqliteShell::new(effect::Runtime::new())
   sh.seed_empty_account("prefs-shapes")
   let db = ur_ok(store::open_account_db(sh.sh, "prefs-shapes")).db

@@ -116,11 +116,11 @@ fn spd_measure_page(
   (old_steps, new_steps, old_us, new_us)
 }
 
-test "station_page_docs: covering index EQP and clean mask helper" {
+test "station_page_docs: covering index EQP and clean mask helper" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/spd-eqp-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db, cold) = sto_open_disk_wal(rt, sh, "spd-eqp", path)
+  let (db, cold) = sto_open_disk_wal(world, rt, sh, "spd-eqp", path)
   spd_seed_stations(db, "ws-eqp", 5, "x")
 
   // Capture the actual Pass 1 SQL executed by `station_page_documents` rather than hand-copying SQL.
@@ -162,11 +162,11 @@ test "station_page_docs: covering index EQP and clean mask helper" {
   sto_cleanup_disk_db(path)
 }
 
-test "station_page_docs: formerly matrix, zero-write proof, raw SQL invalidation, in-tx backfill & rename fallback" {
+test "station_page_docs: formerly matrix, zero-write proof, raw SQL invalidation, in-tx backfill & rename fallback" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/spd-mat-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db, cold) = sto_open_disk_wal(rt, sh, "spd-mat", path)
+  let (db, cold) = sto_open_disk_wal(world, rt, sh, "spd-mat", path)
 
   let put_ov = fn(addr : String, json : String, conf : Option[Int64]) -> Unit {
     match base_codec::json_parse(json) {
@@ -285,11 +285,11 @@ test "station_page_docs: formerly matrix, zero-write proof, raw SQL invalidation
   sto_cleanup_disk_db(path)
 }
 
-test "station_page_docs: soon-batch backfill stays open with 0 commits, rollback leaves no phantom cache, and keep_missing_overview_fits writes page/clean/1" {
+test "station_page_docs: soon-batch backfill stays open with 0 commits, rollback leaves no phantom cache, and keep_missing_overview_fits writes page/clean/1" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/spd-soon-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db, cold) = sto_open_disk_wal(rt, sh, "spd-soon", path)
+  let (db, cold) = sto_open_disk_wal(world, rt, sh, "spd-soon", path)
 
   let seed_json = "{\"id\":\"s1\",\"name\":\"Base\",\"online\":true,\"updates\":[{\"id\":\"station\",\"version\":\"1.0\"}]}"
   let seed_v = match base_codec::json_parse(seed_json) { base_codec::JsonParseResult::Ok(j) => j; _ => panic("bad json") }
@@ -359,7 +359,7 @@ test "station_page_docs: soon-batch backfill stays open with 0 commits, rollback
   sto_cleanup_disk_db(path)
 }
 
-test "station_page_docs: 5/15/50 x 200KB fast path touches 0 s.json and 200KB->600KB stays O(1)" {
+test "station_page_docs: 5/15/50 x 200KB fast path touches 0 s.json and 200KB->600KB stays O(1)" (world : World) {
   let pad200 = spd_pad_kb(200)
   let mut sw_steps_200 = 0L
   let mut fm_steps_200 = 0L
@@ -367,7 +367,7 @@ test "station_page_docs: 5/15/50 x 200KB fast path touches 0 s.json and 200KB->6
     let rt = effect::Runtime::new()
     let sh = sqlite_shell::SqliteShell::new(rt)
     let path = wci_tmpdir() + "/spd-scale-" + n.to_string() + "-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-    let (db, cold) = sto_open_disk_wal(rt, sh, "spd-scale-" + n.to_string(), path)
+    let (db, cold) = sto_open_disk_wal(world, rt, sh, "spd-scale-" + n.to_string(), path)
     spd_seed_stations(db, "ws-pd", n, pad200)
     // Backfill page/clean/1 once via software read.
     let _ = sto_ok(store::station_page_documents(db, "ws-pd", "software"))
@@ -396,7 +396,7 @@ test "station_page_docs: 5/15/50 x 200KB fast path touches 0 s.json and 200KB->6
   let rt6 = effect::Runtime::new()
   let sh6 = sqlite_shell::SqliteShell::new(rt6)
   let path6 = wci_tmpdir() + "/spd-scale-600-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db6, cold6) = sto_open_disk_wal(rt6, sh6, "spd-scale-600", path6)
+  let (db6, cold6) = sto_open_disk_wal(world, rt6, sh6, "spd-scale-600", path6)
   spd_seed_stations(db6, "ws-pd", 50, pad600)
   let _ = sto_ok(store::station_page_documents(db6, "ws-pd", "software"))
   for page in ["software", "formerly"] {
@@ -470,11 +470,11 @@ fn spd_assert_dual_fit_eqp(db : sql::Sql, stmt : String, params : Array[base_cod
   plan
 }
 
-test "station_page_docs: upgraded DB lacking page/clean/1 is backfilled by keep_missing_overview_fits and cuts formerly + read_station_now to 0 Pass-2" {
+test "station_page_docs: upgraded DB lacking page/clean/1 is backfilled by keep_missing_overview_fits and cuts formerly + read_station_now to 0 Pass-2" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/spd-upg-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db, cold) = sto_open_disk_wal(rt, sh, "spd-upg", path)
+  let (db, cold) = sto_open_disk_wal(world, rt, sh, "spd-upg", path)
   let pad = spd_pad_kb(64)
   for i in 0..<50 {
     let idx = if i < 10 { "0" + i.to_string() } else { i.to_string() }
@@ -646,11 +646,11 @@ fn spd_nested_arrays(depth : Int) -> String {
   sb.to_string()
 }
 
-test "station_page_docs: SQLite clean-only backfill mask matrix, depth boundaries, and zero s.json reads" {
+test "station_page_docs: SQLite clean-only backfill mask matrix, depth boundaries, and zero s.json reads" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/spd-mask-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db, cold) = sto_open_disk_wal(rt, sh, "spd-mask", path)
+  let (db, cold) = sto_open_disk_wal(world, rt, sh, "spd-mask", path)
   let cases : Array[(String, String, Option[Int64])] = [
     ("ws-m/clean", "{\"id\":\"s1\"}", Some(3L)),
     ("ws-m/clean-esc-val", "{\"id\":\"s1\",\"note\":\"a\\u0020b\"}", Some(3L)),
@@ -739,11 +739,11 @@ fn spd_query_old_profiles(db : sql::Sql, ws : String) -> Array[store::StationDoc
   ))
 }
 
-test "station_page_docs: profiles page parity with baseline read, zero writes, and read-only handle" {
+test "station_page_docs: profiles page parity with baseline read, zero writes, and read-only handle" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/spd-prof-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db, cold) = sto_open_disk_wal(rt, sh, "spd-prof", path)
+  let (db, cold) = sto_open_disk_wal(world, rt, sh, "spd-prof", path)
   let put_raw = fn(addr : String, json : String, conf : Int64) -> Unit {
     let _ = sto_ok(db.run_typed(
       "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, ?)",

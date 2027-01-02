@@ -74,7 +74,7 @@ fn psd_quiet(core : ClientCore, s : sqlite_shell::SqliteShell, start : Int, dirt
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == dirty, "marked until read")
 }
 
-test "pc_settle_demand hidden with a reader resumes on show" {
+test "pc_settle_demand hidden with a reader resumes on show" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = psd_open(rt, s)
@@ -101,7 +101,7 @@ test "pc_settle_demand hidden with a reader resumes on show" {
   s.dispose()
 }
 
-test "pc_settle_demand first subscription while hidden resumes even without dirty stations" {
+test "pc_settle_demand first subscription while hidden resumes even without dirty stations" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = psd_seed(rt, s)
@@ -119,7 +119,7 @@ test "pc_settle_demand first subscription while hidden resumes even without dirt
   s.dispose()
 }
 
-test "pc_settle_demand unsubscribe and reopen a stale window" {
+test "pc_settle_demand unsubscribe and reopen a stale window" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = psd_open(rt, s)
@@ -147,7 +147,7 @@ test "pc_settle_demand unsubscribe and reopen a stale window" {
   s.dispose()
 }
 
-test "pc_settle_demand a pending delete keeps settling after unsubscribe" {
+test "pc_settle_demand a pending delete keeps settling after unsubscribe" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let st = ChStation::new()
@@ -185,12 +185,12 @@ fn psd_bytes(path : String) -> Int64 {
 }
 
 // Both runs write the same five overviews per turn. A forces all five one-station slices, B reopens once.
-fn psd_measure(eager : Bool) -> (Int64, (String, String)) {
+fn psd_measure(world : World, eager : Bool) -> (Int64, (String, String)) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/psd-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  s.keep_wal_file(DK_ACCT, path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  s.keep_wal_file(DK_ACCT, path, world=Some(world))
   let core = psd_open(rt, s)
   psd_drop(core)
   mt_exec(core.db, "PRAGMA wal_autocheckpoint=0")
@@ -229,16 +229,16 @@ fn psd_measure(eager : Bool) -> (Int64, (String, String)) {
   (frames, views)
 }
 
-test "pc_settle_demand physical WAL ABBA" {
-  let a = psd_measure(true)
-  let b = psd_measure(false)
-  let c = psd_measure(false)
-  let d = psd_measure(true)
+test "pc_settle_demand physical WAL ABBA" (world : World) {
+  let a = psd_measure(world, true)
+  let b = psd_measure(world, false)
+  let c = psd_measure(world, false)
+  let d = psd_measure(world, true)
   pcs_must(a.1 == b.1 && b.1 == c.1 && c.1 == d.1, "byte-identical list and detail")
   pcs_must(b.0 * 10L <= a.0 * 7L && c.0 * 10L <= d.0 * 7L, "at least 30 percent fewer frames")
 }
 
-test "pc_settle_demand resume a changed roster without dirty stations" {
+test "pc_settle_demand resume a changed roster without dirty stations" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = psd_open(rt, s)
@@ -257,7 +257,7 @@ test "pc_settle_demand resume a changed roster without dirty stations" {
   s.dispose()
 }
 
-test "pc_dirty_batch pc_standing_part flushes 48 moved stations in one batched soon_tx insert" {
+test "pc_dirty_batch pc_standing_part flushes 48 moved stations in one batched soon_tx insert" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let st = FileStation::new()
@@ -308,7 +308,7 @@ test "pc_dirty_batch pc_standing_part flushes 48 moved stations in one batched s
   s.dispose()
 }
 
-test "pc_dirty_batch single-station callers use soon_tx and rollback_soon re-marks dirty" {
+test "pc_dirty_batch single-station callers use soon_tx and rollback_soon re-marks dirty" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let st = FileStation::new()
@@ -337,7 +337,7 @@ test "pc_dirty_batch single-station callers use soon_tx and rollback_soon re-mar
   s.dispose()
 }
 
-test "pc_dirty_batch failed batch write returns stale and retries all 48 stations" {
+test "pc_dirty_batch failed batch write returns stale and retries all 48 stations" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let st = FileStation::new()
@@ -375,7 +375,7 @@ test "pc_dirty_batch failed batch write returns stale and retries all 48 station
   s.dispose()
 }
 
-test "pc_dirty_batch failed rollback recovery keeps dirty_retry and recovers on next sync" {
+test "pc_dirty_batch failed rollback recovery keeps dirty_retry and recovers on next sync" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let st = FileStation::new()
@@ -404,7 +404,7 @@ test "pc_dirty_batch failed rollback recovery keeps dirty_retry and recovers on 
   s.dispose()
 }
 
-test "pc_dirty_batch SQLITE_FULL during retry preserves earlier dirty_soon and retry sets" {
+test "pc_dirty_batch SQLITE_FULL during retry preserves earlier dirty_soon and retry sets" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let st = FileStation::new()
@@ -437,7 +437,7 @@ test "pc_dirty_batch SQLITE_FULL during retry preserves earlier dirty_soon and r
   s.dispose()
 }
 
-test "pc_dirty_batch read_only skips clearing dirty_retry" {
+test "pc_dirty_batch read_only skips clearing dirty_retry" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let st = FileStation::new()
@@ -466,7 +466,7 @@ test "pc_dirty_batch read_only skips clearing dirty_retry" {
   s.dispose()
 }
 
-test "pc_dirty_batch persistent refusal stays stale with bounded scheduling" {
+test "pc_dirty_batch persistent refusal stays stale with bounded scheduling" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let st = FileStation::new()

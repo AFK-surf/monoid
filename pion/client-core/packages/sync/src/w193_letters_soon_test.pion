@@ -12,7 +12,7 @@ import "base_codec"
 import "effect"
 import "shell"
 import "sql"
-import "sqlite_ffi"
+import "sqlite"
 import "sqlite_shell"
 import "store"
 
@@ -121,7 +121,7 @@ fn w193_rev_letter_payload(th : Int, n : Int, text : String) -> base_codec::Json
   ])
 }
 
-test "w193 letters_told: staged soon_tx coalescing, page notification, chunked flush" {
+test "w193 letters_told: staged soon_tx coalescing, page notification, chunked flush" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "w193-lt")
@@ -155,7 +155,7 @@ test "w193 letters_told: staged soon_tx coalescing, page notification, chunked f
   sh.dispose()
 }
 
-test "w193 R16-1: 10000-round churn bounded by LETTER_PENDING_MAX on real SQLite with FNV-1a64 parity" {
+test "w193 R16-1: 10000-round churn bounded by LETTER_PENDING_MAX on real SQLite with FNV-1a64 parity" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "w193-r161")
@@ -185,7 +185,7 @@ test "w193 R16-1: 10000-round churn bounded by LETTER_PENDING_MAX on real SQLite
   sh.dispose()
 }
 
-test "w193 R16-2: outer soon_tx rollback and revision_page savepoint abort restore LETTER_PENDING" {
+test "w193 R16-2: outer soon_tx rollback and revision_page savepoint abort restore LETTER_PENDING" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let fail_rev = [false]
@@ -239,7 +239,7 @@ test "w193 R16-2: outer soon_tx rollback and revision_page savepoint abort resto
   sh.dispose()
 }
 
-test "w193 R16-3: cross-frame/cross-thread flush, replay 0-write, log_held overlay, clear, and P2-3 pending probe" {
+test "w193 R16-3: cross-frame/cross-thread flush, replay 0-write, log_held overlay, clear, and P2-3 pending probe" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "w193-r163")
@@ -296,12 +296,12 @@ test "w193 R16-3: cross-frame/cross-thread flush, replay 0-write, log_held overl
   sh2.dispose()
 }
 
-fn w193_open_wal(tag : String) -> (effect::Runtime, sqlite_shell::SqliteShell, ClientCore, Array[Int64], Array[Int64], Array[Int64], Array[Int64], String) {
+fn w193_open_wal(world : World, tag : String) -> (effect::Runtime, sqlite_shell::SqliteShell, ClientCore, Array[Int64], Array[Int64], Array[Int64], Array[Int64], String) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/w193-" + tag + "-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("w193", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("w193", path, world=Some(world))
   let ins_sql = [0L]
   let sel_sql = [0L]
   let sp_n = [0L]
@@ -402,9 +402,9 @@ fn w193_old_letters_told(c : ClientCore, st : String, data : base_codec::Json) -
   })
 }
 
-fn w193_s1_arm(overlap : Bool, new_arm : Bool, round : Int) -> (Int64, Int64, Int64, Int64, Int64, Int64, Int64, Int, String) {
+fn w193_s1_arm(world : World, overlap : Bool, new_arm : Bool, round : Int) -> (Int64, Int64, Int64, Int64, Int64, Int64, Int64, Int, String) {
   let tag = (if overlap { "s1b" } else { "s1" }) + (if new_arm { "n-" } else { "o-" }) + round.to_string()
-  let (_, sh, c, ins_sql, sel_sql, sp_n, bound, path) = w193_open_wal(tag)
+  let (_, sh, c, ins_sql, sel_sql, sp_n, bound, path) = w193_open_wal(world, tag)
   let db = c.db
   letters_seed(db)
   wpk_must(sql::col_int(mt_rows(db, "PRAGMA wal_checkpoint(TRUNCATE)")[0], 0) == 0, "truncate seed")
@@ -438,7 +438,7 @@ fn w193_s1_arm(overlap : Bool, new_arm : Bool, round : Int) -> (Int64, Int64, In
   (tot_us, ins_sql[0], sel_sql[0], sp_n[0], bound[0], wal_b, frames, rn, h)
 }
 
-test "w193 AB/BA 5-round real SQLite WAL benchmark" {
+test "w193 AB/BA 5-round real SQLite WAL benchmark" (world : World) {
   let enabled = unsafe { cw_getenv(str_data_ptr("W193_BENCH\u{0}")) }
   if ptr_is_null(enabled) || (unsafe { cstr_to_str(enabled) }) != "1" { return }
   cw_say("W193_BENCH_NOTE controlled same-binary direct log_put_in_burst vs staged LETTER_PENDING batch-flush")
@@ -449,7 +449,7 @@ test "w193 AB/BA 5-round real SQLite WAL benchmark" {
     for r in 0..<5 {
       let order = if r % 2 == 0 { [false, true] } else { [true, false] }
       for is_new in order {
-        let (tot, ins_n, sel_n, sps, bbytes, wal_b, frames, rn, h) = w193_s1_arm(overlap, is_new, r)
+        let (tot, ins_n, sel_n, sps, bbytes, wal_b, frames, rn, h) = w193_s1_arm(world, overlap, is_new, r)
         if ref_n < 0 { ref_n = rn; ref_h = h }
         wpk_must(rn == ref_n && h == ref_h, label + " FNV mismatch round=" + r.to_string())
         let arm = if is_new { "NEW" } else { "OLD" }
@@ -459,7 +459,7 @@ test "w193 AB/BA 5-round real SQLite WAL benchmark" {
   }
 }
 
-test "w193 option 3: history_raise_last and notice.bring coalesce into soon_tx without flushing pending letter or thread json" {
+test "w193 option 3: history_raise_last and notice.bring coalesce into soon_tx without flushing pending letter or thread json" (world : World) {
   let rt = effect::Runtime::new()
   let remote = ChStation::new()
   let (core, sh, _) = gap_core(rt, remote)
@@ -551,7 +551,7 @@ fn w193_r2_enable_reads(core : ClientCore, st : String) -> Unit {
   core.note_station_link(st, ConnectionState::Connected)
 }
 
-fn w193_r2_try_write_lock(peer : sqlite_ffi::Db) -> Int {
+fn w193_r2_try_write_lock(world : World, peer : sqlite::Db) -> Int {
   match peer.exec("BEGIN IMMEDIATE") {
     Ok(_) => {
       let _ = peer.exec("ROLLBACK")
@@ -561,8 +561,8 @@ fn w193_r2_try_write_lock(peer : sqlite_ffi::Db) -> Int {
   }
 }
 
-test "w193 r2: nested savepoint isolates history_raise_last trigger abort while unisolated control rolls back whole batch" {
-  let (_, sh, c, _, _, _, _, path) = w193_open_wal("r2-sp-iso")
+test "w193 r2: nested savepoint isolates history_raise_last trigger abort while unisolated control rolls back whole batch" (world : World) {
+  let (_, sh, c, _, _, _, _, path) = w193_open_wal(world, "r2-sp-iso")
   let db = c.db
   w193_r2_enable_reads(c, OR_ST)
   mt_exec(db, "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES ('" + OR_ST + "', 7, 1, 10, 0, 0, 1000, 1000, 'chat', 's1', '{\"k\":1}')")
@@ -609,27 +609,27 @@ test "w193 r2: nested savepoint isolates history_raise_last trigger abort while 
   w193_cleanup(path)
 }
 
-test "w193 r2: idle cold notice.bring with 0 matched rows does not hold WAL write lock" {
-  let (rt, sh, c, _, _, _, _, path) = w193_open_wal("r2-idle-lock")
+test "w193 r2: idle cold notice.bring with 0 matched rows does not hold WAL write lock" (world : World) {
+  let (rt, sh, c, _, _, _, _, path) = w193_open_wal(world, "r2-idle-lock")
   let db = c.db
   w193_r2_enable_reads(c, OR_ST)
   mt_exec(db, "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES ('" + OR_ST + "', 7, 1, 10, 0, 0, 1000, 1000, 'chat', 's1', '{\"k\":1}')")
-  let peer = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_NO_MUTEX, busy_timeout_ms=0) {
+  let peer = match sqlite::Db::open_with_flags(world, path, sqlite::OPEN_READWRITE, busy_timeout_ms=0) {
     Ok(d) => d
     Err(e) => panic(e.message)
   }
-  wpk_must(w193_r2_try_write_lock(peer) == 0, "before call lock free")
+  wpk_must(w193_r2_try_write_lock(world, peer) == 0, "before call lock free")
   wpk_must(!db.has_soon_open() && c.thread_last_cached(OR_ST, 7).is_none(), "idle cold cache")
   let fence = (c.account_epoch, CH_WS, c.auth.workspace_auth_gen(CH_WS))
   let _ = c.notice_bring_entries(1L, OR_ST, 7, Some(4), fence)
   wpk_must(!db.has_soon_open(), "no empty soon_tx opened on idle 0-row update")
-  wpk_must(w193_r2_try_write_lock(peer) == 0, "immediately after call lock free")
+  wpk_must(w193_r2_try_write_lock(world, peer) == 0, "immediately after call lock free")
   rt.advance(3999)
   wpk_ok(db.flush_due_soon(), "flush_due at 3999ms")
-  wpk_must(w193_r2_try_write_lock(peer) == 0, "at 3999ms lock free")
+  wpk_must(w193_r2_try_write_lock(world, peer) == 0, "at 3999ms lock free")
   rt.advance(1)
   wpk_ok(db.flush_due_soon(), "flush_due at 4000ms")
-  wpk_must(w193_r2_try_write_lock(peer) == 0, "at 4000ms lock free")
+  wpk_must(w193_r2_try_write_lock(world, peer) == 0, "at 4000ms lock free")
 
   let _ = peer.close()
   c.stop()

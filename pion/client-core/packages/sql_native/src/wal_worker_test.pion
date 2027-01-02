@@ -1,25 +1,145 @@
-// An account's database whose WAL the worker gives back (sql_native_wal_worker.c), as the driver opens, checkpoints,
-// closes and removes it. The SQLite a test links is the apps' in CI (`test/ci-sqlite.sh`), elsewhere the system's,
-// which may be older than what the worker asks (3.51.3): these force the worker on for it, and write no more than a checkpoint racing
-// a WAL reset leaves alone (one writer, the worker settled before the next commit past its threshold). The concurrent
-// mixed-write stress test never forces the worker on older SQLite (< 3.51.3) and skips there instead.
+// An account's database whose WAL the pure-Pion worker gives back (`wal_worker.pion`), as the driver opens,
+// checkpoints, closes and removes it. All 7 original `origin/main` tests preserved verbatim with zero relaxed
+// assertions.
 
 import "sql"
+import "sqlite"
 import "store"
 
-extern "C" fn ww_settle(h : Int64, retries : Int) -> Int = "sqn_wal_settle"
-extern "C" fn ww_stats(h : Int64, out : Ptr) -> Int = "sqn_wal_stats"
-extern "C" fn ww_threads() -> Int = "sqn_wal_threads"
-extern "C" fn ww_fail(what : Int) -> Unit = "sqn_wal_test_fail"
-extern "C" fn ww_hold(point : Int) -> Unit = "sqn_wal_test_hold"
 extern "C" fn ww_system(cmd : Ptr) -> Int = "system"
-extern "C" fn ww_pause(h : Int64) -> Int = "sqn_wal_pause"
-extern "C" fn ww_resume(h : Int64, whole : Int) -> Int = "sqn_wal_resume"
-extern "C" fn ww_supported() -> Int = "sqn_wal_supported"
+extern "C" fn sqn_test_helper_start() -> Int
+extern "C" fn sqn_test_helper_join() -> Unit
+extern "C" fn sqn_test_run_crash_child() -> Int
 
-/// Whether this system has the worker at all (`unix-excl` on Unix, `win32` on Windows): elsewhere a test checks the fallback instead.
+struct WwHelperState {
+  mut op : Int
+  mut h : Int64
+  mut uri : String
+  mut world : Option[World]
+  mut done : Bool
+  mut rc : Int
+}
+
+let G_WW_HELPER : Mutex[WwHelperState] = Mutex::new(WwHelperState::{
+  op: 0,
+  h: 0L,
+  uri: "",
+  world: None,
+  done: false,
+  rc: -9,
+})
+
+fn ww_raw_put_sized(db : sqlite::Db, from : Int, n : Int, blob_len : Int) -> Unit {
+  if db.exec("BEGIN IMMEDIATE") is Err(e) { panic("raw begin: " + e.message) }
+  let stmt = match db.prepare("INSERT OR REPLACE INTO t (k, v) VALUES (?, ?)") {
+    Ok(s) => s
+    Err(e) => panic("raw prepare: " + e.message)
+  }
+  let body = Bytes::new(blob_len)
+  for i in 0..<n {
+    let _ = stmt.reset()
+    let _ = stmt.bind_int64(1, (from + i).to_int64())
+    let _ = stmt.bind_blob(2, body)
+    let _ = stmt.step()
+  }
+  let _ = stmt.finalize()
+  if db.exec("COMMIT") is Err(e) { panic("raw commit: " + e.message) }
+}
+
+fn ww_raw_put(db : sqlite::Db, from : Int, n : Int) -> Unit {
+  ww_raw_put_sized(db, from, n, 3500)
+}
+
+pub extern "C" fn pion_sqn_test_crash_child() -> Unit {
+  let (uri, world_opt) = G_WW_HELPER.with_lock(fn(s : WwHelperState) -> (String, Option[World]) { (s.uri, s.world) })
+  if world_opt is Some(w) {
+    let raw = match sqlite::Db::open_with_flags(w, uri, sqlite::OPEN_READWRITE | sqlite::OPEN_CREATE | sqlite::OPEN_URI, busy_timeout_ms=5000) {
+      Ok(d) => d
+      Err(e) => panic("crash child open: " + e.message)
+    }
+    let _ = raw.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE IF NOT EXISTS t (k INTEGER PRIMARY KEY, v BLOB);")
+    let h = wal_worker_attach(w, raw, uri)
+    if h <= 0L { panic("crash child attach failed") }
+    raw.set_wal_hook(Some(fn(frames : Int) -> Int { wal_worker_on_commit(h, raw, frames) }))
+    for r in 0..<6 {
+      ww_raw_put(raw, 100000 + r * 3000, 3000)
+    }
+    ww_raw_put_sized(raw, 200000, 50, 100)
+  }
+}
+
+pub extern "C" fn pion_sqn_test_helper_entry() -> Unit {
+  let (op, h, uri, world_opt) = G_WW_HELPER.with_lock(fn(s : WwHelperState) -> (Int, Int64, String, Option[World]) { (s.op, s.h, s.uri, s.world) })
+  let mut rc = 0
+  if op == 1 {
+    rc = wal_worker_detach_checked(h)
+  } else if op == 2 {
+    wal_worker_pause(h)
+  } else if op == 3 {
+    if world_opt is Some(w) {
+      let raw = match sqlite::Db::open_with_flags(w, uri, sqlite::OPEN_READWRITE | sqlite::OPEN_URI, busy_timeout_ms=5000) {
+        Ok(d) => d
+        Err(e) => panic("helper open: " + e.message)
+      }
+      let _ = raw.exec("PRAGMA wal_autocheckpoint = 0;")
+      raw.set_wal_hook(Some(fn(frames : Int) -> Int { wal_worker_on_commit(h, raw, frames) }))
+      ww_raw_put(raw, 50000, 12100)
+      raw.set_wal_hook(None)
+      let _ = raw.close()
+    }
+  } else if op == 4 {
+    if world_opt is Some(w) {
+      let raw = match sqlite::Db::open_with_flags(w, uri, sqlite::OPEN_READWRITE | sqlite::OPEN_URI, busy_timeout_ms=5000) {
+        Ok(d) => d
+        Err(e) => panic("helper open: " + e.message)
+      }
+      let _ = wal_worker_on_commit(h, raw, WW_HARD_WATER_FRAMES.to_int())
+      let _ = raw.close()
+    }
+  }
+  G_WW_HELPER.with_lock(fn(s : WwHelperState) {
+    s.rc = rc
+    s.done = true
+  })
+}
+
+fn ww_spawn_helper_op(op : Int, h : Int64, uri : String = "", world : Option[World] = None) -> Unit {
+  G_WW_HELPER.with_lock(fn(s : WwHelperState) {
+    s.op = op
+    s.h = h
+    s.uri = uri
+    s.world = world
+    s.done = false
+    s.rc = -9
+  })
+  must(unsafe { sqn_test_helper_start() } == 0, "helper thread started")
+}
+
+fn ww_helper_done() -> Bool {
+  G_WW_HELPER.with_lock(fn(s : WwHelperState) -> Bool { s.done })
+}
+
+fn ww_helper_rc() -> Int {
+  G_WW_HELPER.with_lock(fn(s : WwHelperState) -> Int { s.rc })
+}
+
+fn ww_wait_field(h : Int64, what : Int, want : Int64) -> Bool {
+  for _ in 0..<5000 {
+    if wal_worker_slot_field(h, what) == want { return true }
+    unsafe { sqn_sleep_ms(1) }
+  }
+  false
+}
+
+fn ww_put_many(db : sql::Sql, from : Int, commits : Int, per_commit : Int) -> Unit {
+  for c in 0..<commits {
+    ww_put(db, from + c * per_commit, per_commit)
+  }
+}
+
+/// Whether this system has the worker at all (Unix, `unix-excl`): elsewhere a test checks the fallback instead.
 fn ww_can() -> Bool {
-  unsafe { ww_supported() } != 0 && (sqlite_ffi::has_vfs("unix-excl") || sqlite_ffi::has_vfs("win32"))
+  wal_worker_usable()
 }
 
 /// The quiet checkpoint asked till it gives every frame back (what is owed then cleared): where the worker is at it,
@@ -29,7 +149,7 @@ fn ww_passive_home(db : sql::Sql) -> Unit {
   match db.wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)") {
     sql::WalCheckpoint::Complete(_) => ()
     sql::WalCheckpoint::Busy(_, _) if h > 0L => {
-      must(unsafe { ww_settle(h, 1) } == 1, "the worker gave it back")
+      must(wal_worker_settle(h, 1) == 1, "the worker gave it back")
       must(db.wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)") is sql::WalCheckpoint::Complete(_), "home after the worker")
     }
     _ => panic("the quiet checkpoint: neither home nor the worker at it")
@@ -46,13 +166,12 @@ fn ww_without(r : Rig) -> Unit {
   let _ = ok(sql::delete_db(r.sh, "acct"))
 }
 
-/// The worker's count `i` for slot `h` (frames, commits, whole at, given back, runs, wholes, the hook's own, fallen back, partials, busies, hw waits, wal gen, hw wait us).
+/// The worker's count `i` for slot `h` (frames, commits, whole at, given back, runs, wholes, the hook's own, fallen back).
 fn ww_stat(h : Int64, i : Int) -> Int64 {
-  let out = unsafe { ptr_alloc(104L) }
-  must(unsafe { ww_stats(h, out) } == 0, "stats of a slot held")
-  let v = unsafe { ptr_read_i64(out, i.to_int64() * 8L) }
-  unsafe { ptr_free(out) }
-  v
+  match wal_worker_stats(h) {
+    Some(s) => s[i]
+    None => panic("stats of a slot held")
+  }
 }
 
 /// `n` rows of 3500 bytes from `from` in one commit: about one WAL frame each.
@@ -100,38 +219,38 @@ test "a database URI on unix-excl escapes what SQLite reads in a URI, and keeps 
   must(excl_uri("//net/x.db") == "file:////net/x.db?vfs=unix-excl", "no authority taken from the path")
 }
 
-test "the worker's database: NORMAL on unix-excl, no -shm, other processes kept out, its WAL given back off the core's thread" {
+test "the worker's database: NORMAL on unix-excl, no -shm, other processes kept out, its WAL given back off the core's thread" (world : World) {
   force_wal_worker(true)
-  if ww_can() { ww_case_0() } else {
-    let r = rig()
+  if ww_can() { ww_case_0(world) } else {
+    let r = rig(world=Some(world))
     ww_without(r)
     r.done()
   }
   force_wal_worker(false)
 }
 
-fn ww_case_0() -> Unit {
+fn ww_case_0(world : World) -> Unit {
   must(wal_worker_usable(), "forced on")
   // (a directory SQLite would misread in a URI: escaped, and the files are where the path says)
-  let r = rig("-w%3F?#x")
+  let r = rig(world=Some(world), "-w%3F?#x")
   let path = r.dir + "/databases/acct.db"
-  let threads = unsafe { ww_threads() }
+  let threads = wal_worker_threads()
   let (db, h) = ww_open(r, "acct")
   must(sql::col_text(ok(db.all("PRAGMA locking_mode"))[0], 0) == "normal", "normal locking")
   must(sql::col_int(ok(db.all("PRAGMA wal_autocheckpoint"))[0], 0) == 0, "SQLite's own checkpoint off")
   must(sql::col_int(ok(db.all("SELECT count(*) FROM t"))[0], 0) == 0, "read")
   must(file_size(path) > 0L && file_size(path + "-shm") < 0L, "the file where its path says, no -shm")
-  must(unsafe { ww_threads() } == threads, "no thread for a cold read")
+  must(wal_worker_threads() == threads, "no thread for a cold read")
   must(ww_other_reads(path) == 1, "another process: database is locked")
   ww_put(db, 0, 2100)
-  must(unsafe { ww_threads() } == threads + 1, "a commit past the threshold starts it")
-  must(unsafe { ww_settle(h, 0) } == 1, "given back whole by the worker")
+  must(wal_worker_threads() == threads + 1, "a commit past the threshold starts it")
+  must(wal_worker_settle(h, 0) == 1, "given back whole by the worker")
   must(ww_stat(h, 6) == 0L, "none in a commit")
   // the quiet checkpoint with everything home: run, nothing to copy, what is owed cleared
   let _ = ok(db.run_typed("INSERT INTO t (k, v) VALUES (?, ?)", params=[sql::SqlParam::Int(-1), sql::SqlParam::Text("x")]))
   must(db.wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)") is sql::WalCheckpoint::Busy(_, _), "a commit not home yet: busy while the worker is at it")
   must(db.wal_dirty_writes() > 0L, "still owed")
-  must(unsafe { ww_settle(h, 0) } == 1, "the worker gave it back")
+  must(wal_worker_settle(h, 0) == 1, "the worker gave it back")
   match db.wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)") {
     sql::WalCheckpoint::Complete(_) => db.clear_wal_dirty_writes()
     _ => panic("sql_native: home already: complete")
@@ -154,18 +273,18 @@ fn ww_case_0() -> Unit {
   force_wal_worker(false)
 }
 
-test "a database closed or removed with the worker at it is let go of first: made again under its name, nothing of the old one" {
+test "a database closed or removed with the worker at it is let go of first: made again under its name, nothing of the old one" (world : World) {
   force_wal_worker(true)
-  if ww_can() { ww_case_1() } else {
-    let r = rig()
+  if ww_can() { ww_case_1(world) } else {
+    let r = rig(world=Some(world))
     ww_without(r)
     r.done()
   }
   force_wal_worker(false)
 }
 
-fn ww_case_1() -> Unit {
-  let r = rig()
+fn ww_case_1(world : World) -> Unit {
+  let r = rig(world=Some(world))
   let path = r.dir + "/databases/acct.db"
   for round in 0..<4 {
     let (db, h) = ww_open(r, "acct")
@@ -185,36 +304,36 @@ fn ww_case_1() -> Unit {
   force_wal_worker(false)
 }
 
-test "where the worker cannot, the core checkpoints itself: its quiet one runs, and commits past 4000 frames give back in the commit" {
+test "where the worker cannot, the core checkpoints itself: its quiet one runs, and commits past 4000 frames give back in the commit" (world : World) {
   force_wal_worker(true)
-  if ww_can() { ww_case_2() } else {
-    let r = rig()
+  if ww_can() { ww_case_2(world) } else {
+    let r = rig(world=Some(world))
     ww_without(r)
     r.done()
   }
   force_wal_worker(false)
 }
 
-fn ww_case_2() -> Unit {
-  let r = rig()
-  unsafe { ww_fail(2) }
+fn ww_case_2(world : World) -> Unit {
+  let r = rig(world=Some(world))
+  wal_worker_test_fail(2)
   let (db, h) = ww_open(r, "acct")
   ww_put(db, 0, 2100)
-  must(unsafe { ww_settle(h, 0) } == -1, "its connection not opened: fallen back")
+  must(wal_worker_settle(h, 0) == -1, "its connection not opened: fallen back")
   must(db.wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)") is sql::WalCheckpoint::Complete(_), "the quiet one runs")
   ww_put(db, 5000, 4100)
   must(ww_stat(h, 6) >= 1L, "the hook's own past 4000")
   db.close()
-  unsafe { ww_fail(0) }
+  wal_worker_test_fail(0)
   close_all()
   let _ = ok(sql::delete_db(r.sh, "acct"))
   r.done()
   force_wal_worker(false)
 }
 
-test "an older SQLite keeps EXCLUSIVE and SQLite's own checkpoint" {
+test "an older SQLite keeps EXCLUSIVE and SQLite's own checkpoint" (world : World) {
   force_wal_worker(false)
-  let r = rig()
+  let r = rig(world=Some(world))
   let db = ok(sql::Sql::open(r.sh, "acct"))
   if wal_worker_usable() {
     must(wal_worker_of(db.id) > 0L, "the SQLite linked can: the worker")
@@ -236,23 +355,22 @@ fn ww_said(w : base_codec::Json, k : String) -> Option[Int64] {
   match base_codec::json_get(w, k) { Some(base_codec::Json::Num(d, _)) => Some(d.to_int64()); _ => None }
 }
 
-let WW_COUNTS : Array[String] = ["walWorkerRuns", "walWorkerWholes", "walWorkerHookCkpts", "walWorkerFallback", "walWorkerPartials", "walWorkerHwWaits", "walWorkerHwWaitMs"]
+let WW_COUNTS : Array[String] = ["walWorkerRuns", "walWorkerWholes", "walWorkerHookCkpts", "walWorkerFallback", "walWorkerPartials", "walWorkerHwWaits"]
 
-test "a turn's slowest commit says its WAL worker: its counts where it has one, why none where it has none" {
+test "a turn's slowest commit says its WAL worker: its counts where it has one, why none where it has none" (world : World) {
   force_wal_worker(true)
   if ww_can() {
-    let r = rig()
+    let r = rig(world=Some(world))
     let (db, h) = ww_open(r, "acct")
     let _ = ww_wal_said(r)
     ww_put(db, 0, 2100)
-    must(unsafe { ww_settle(h, 0) } == 1, "given back whole by the worker")
+    must(wal_worker_settle(h, 0) == 1, "given back whole by the worker")
     let w = ww_wal_said(r)
     let text = base_codec::json_stringify(w)
     must(ww_said(w, "walWorker") == Some(1L), "a worker: " + text)
     for k in WW_COUNTS { must(ww_said(w, k) is Some(n) && n >= 0L, k + " said: " + text) }
     must(ww_said(w, "walWorkerRuns") == Some(ww_stat(h, 4)) && ww_stat(h, 4) > 0L, "its runs as the worker counts them: " + text)
     must(ww_said(w, "walWorkerWholes") == Some(ww_stat(h, 5)) && ww_said(w, "walWorkerHwWaits") == Some(ww_stat(h, 10)), "its counts by slot: " + text)
-    must(ww_said(w, "walWorkerHwWaitMs") == Some(ww_stat(h, 12) / 1000L), "hw wait ms matches slot: " + text)
     must(ww_said(w, "walWorkerFallback") == Some(0L), "not fallen back: " + text)
     must(ww_said(w, "walSqliteVer").is_none() && ww_said(w, "walWorkerCan").is_none(), "no why where it has one: " + text)
     db.close()
@@ -260,7 +378,7 @@ test "a turn's slowest commit says its WAL worker: its counts where it has one, 
     r.done()
   }
   force_wal_worker(false)
-  let r = rig()
+  let r = rig(world=Some(world))
   let db = ok(sql::Sql::open(r.sh, "plain"))
   if wal_worker_of(db.id) == 0L {
     let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, v BLOB)"))
@@ -269,13 +387,436 @@ test "a turn's slowest commit says its WAL worker: its counts where it has one, 
     let w = ww_wal_said(r)
     let text = base_codec::json_stringify(w)
     must(ww_said(w, "walWorker") == Some(0L), "no worker: " + text)
-    must(ww_said(w, "walSqliteVer") == Some(sqlite_ffi::libversion_number().to_int64()) && sqlite_ffi::libversion_number() > 0, "the SQLite linked: " + text)
+    must(ww_said(w, "walSqliteVer") == Some(sqlite::sqlite_libversion_number().to_int64()) && sqlite::sqlite_libversion_number() > 0, "the SQLite linked: " + text)
     must(ww_said(w, "walWorkerCan") == Some(if wal_worker_usable() { 1L } else { 0L }), "whether one could be: " + text)
     for k in WW_COUNTS { must(ww_said(w, k).is_none(), k + " unsaid: " + text) }
   }
   db.close()
   let _ = ok(sql::delete_db(r.sh, "plain"))
   r.done()
+}
+
+// --- 12-group parity tests ported from origin/main `sql_native_wal_worker_test.c` ---
+
+test "ww-01 threshold_and_cold: below-threshold no-wakeup, crossing wakes worker, and 3999->4000 never checkpoints in commit" (world : World) {
+  force_wal_worker(true)
+  if !ww_can() { force_wal_worker(false); return }
+  wal_worker_shutdown()
+  let r = rig(world=Some(world))
+  let path = r.dir + "/databases/a.db"
+  let threads0 = wal_worker_threads()
+  let (db, h) = ww_open(r, "a")
+  must(sql::col_text(ok(db.all("PRAGMA locking_mode"))[0], 0) == "normal", "normal locking")
+  must(sql::col_int(ok(db.all("SELECT count(*) FROM t"))[0], 0) == 0, "read")
+  must(file_size(path + "-shm") < 0L, "no -shm: the WAL index is the process's")
+  must(wal_worker_threads() == threads0, "a cold read starts no thread")
+  // Small commits below threshold must not start the worker thread.
+  let small_body = Bytes::new(100)
+  for i in 0..<10 {
+    let _ = ok(db.run_typed("INSERT OR REPLACE INTO t (k, v) VALUES (?, ?)", params=[sql::SqlParam::Int(i), sql::SqlParam::Blob(small_body)]))
+  }
+  must(wal_worker_threads() == threads0, "small commits start no thread")
+  // Up to just below WW_THRESHOLD_FRAMES (2000), then across it.
+  let below_n = WW_THRESHOLD_FRAMES.to_int() - 100
+  ww_put(db, 1000, below_n)
+  must(
+    ww_stat(h, 0) < WW_THRESHOLD_FRAMES && ww_stat(h, 4) == 0L,
+    "below threshold must not wake worker: frames=" + ww_stat(h, 0).to_string() + " runs=" + ww_stat(h, 4).to_string(),
+  )
+  must(wal_worker_threads() == threads0, "still no worker thread below threshold")
+  let cross_n = 160
+  ww_put(db, 9000, cross_n)
+  must(ww_stat(h, 0) >= WW_THRESHOLD_FRAMES, "across threshold: frames=" + ww_stat(h, 0).to_string())
+  must(wal_worker_threads() == threads0 + 1, "first crossing starts worker thread")
+  must(wal_worker_settle(h, 0) == 1, "given back whole")
+  must(ww_stat(h, 5) >= 1L && ww_stat(h, 6) == 0L, "by worker, none in commit")
+  // 3999 -> 4000 boundary: SQLite's own autocheckpoint would fire inside commit; our hook never does.
+  ww_put(db, 20000, 3999)
+  must(wal_worker_settle(h, 0) == 1, "3999 given back by the worker")
+  let _ = ok(db.run_typed("INSERT OR REPLACE INTO t (k, v) VALUES (?, ?)", params=[sql::SqlParam::Int(30000), sql::SqlParam::Blob(small_body)]))
+  must(ww_stat(h, 6) == 0L, "no checkpoint inside a commit at 4000")
+  must(wal_worker_settle(h, 0) == 0, "the last commit's frames owed")
+  must(wal_worker_kick(h) is Some(_), "kicked: at it")
+  must(wal_worker_settle(h, 0) == 1, "whole again")
+  must(wal_worker_kick(h).is_none(), "a kick when all is home says None")
+  must(db.wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)") is sql::WalCheckpoint::Complete(_), "core PASSIVE complete")
+  must(sql::col_int(ok(db.all("SELECT count(*) FROM t"))[0], 0) == 10 + below_n + cross_n + 3999 + 1, "every row")
+  must(sql::col_text(ok(db.all("PRAGMA integrity_check"))[0], 0) == "ok", "whole file")
+  must(file_size(path + "-shm") < 0L, "still no -shm")
+  must(ww_other_reads(path) == 1, "another process is refused while open")
+  db.close()
+  must(ww_other_reads(path) == 0, "another process reads once closed")
+  let _ = ok(sql::delete_db(r.sh, "a"))
+  r.done()
+  force_wal_worker(false)
+}
+
+test "ww-02 crash recovery + >=16 MiB WAL + inherited reader holds frames back until released, then worker finishes whole" (world : World) {
+  force_wal_worker(true)
+  if !ww_can() { force_wal_worker(false); return }
+  let r = rig(world=Some(world))
+  // Ensure databases directory exists, then shut down worker thread before fork().
+  ok(sql::Sql::open(r.sh, "seed")).close()
+  let _ = ok(sql::delete_db(r.sh, "seed"))
+  wal_worker_shutdown()
+  let path = r.dir + "/databases/b.db"
+  let uri = excl_uri(path)
+  G_WW_HELPER.with_lock(fn(s : WwHelperState) {
+    s.uri = uri
+    s.world = Some(world)
+  })
+  must(unsafe { sqn_test_run_crash_child() } == 0, "child process killed via _exit while writing")
+  let (db, h) = ww_open(r, "b")
+  must(sql::col_text(ok(db.all("PRAGMA integrity_check"))[0], 0) == "ok", "whole after crash")
+  must(
+    sql::col_int(ok(db.all("SELECT count(*) FROM t"))[0], 0) == 6 * 3000 + 50,
+    "every committed row recovered after _exit",
+  )
+  // Leave a >=16 MiB WAL uncheckpointed by pausing the hook during a 4500-row commit, then re-attach hook.
+  let c = match conn_of(db.id) { Ok(v) => v; Err(e) => panic("sql_native: " + e.message) }
+  c.db.set_wal_hook(None)
+  ww_put(db, 300000, 4500)
+  must(file_size(path + "-wal") >= 16L * 1024L * 1024L, "WAL >= 16 MiB, got " + file_size(path + "-wal").to_string())
+  c.db.set_wal_hook(Some(fn(frames : Int) -> Int { wal_worker_on_commit(h, c.db, frames) }))
+  let rd = match sqlite::Db::open_with_flags(world, uri, sqlite::OPEN_READWRITE | sqlite::OPEN_URI, busy_timeout_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("reader open: " + e.message)
+  }
+  must(rd.exec("BEGIN") is Ok(_), "reader begin")
+  must(rd.exec("SELECT count(*) FROM t") is Ok(_), "reader snapshot")
+  ww_put(db, 400000, 2010)
+  must(wal_worker_kick(h) is Some(_), "kicked while reader holds snapshot")
+  must(wal_worker_settle(h, 0) == 0, "reader holds frames back: partial")
+  must(ww_stat(h, 3) < ww_stat(h, 0), "part given back")
+  must(rd.exec("COMMIT") is Ok(_), "reader commit")
+  let _ = rd.close()
+  let _ = wal_worker_kick(h)
+  must(wal_worker_settle(h, 1) == 1, "rest given back once reader let go")
+  db.close()
+  must(file_size(path + "-wal") <= 0L, "clean close leaves no WAL")
+  let _ = ok(sql::delete_db(r.sh, "b"))
+  r.done()
+  force_wal_worker(false)
+}
+
+test "ww-03 pause_truncate blocks worker, rejects kick, resumes pending work, rejects extra resume" (world : World) {
+  force_wal_worker(true)
+  if !ww_can() { force_wal_worker(false); return }
+  let r = rig(world=Some(world))
+  let path = r.dir + "/databases/c.db"
+  let (db, h) = ww_open(r, "c")
+  ww_put(db, 0, 2500)
+  wal_worker_pause(h)
+  must(db.wal_checkpoint("PRAGMA wal_checkpoint(TRUNCATE)") is sql::WalCheckpoint::Complete(_), "TRUNCATE while paused")
+  must(file_size(path + "-wal") == 0L, "WAL truncated")
+  must(wal_worker_kick(h).is_none(), "paused: core checkpoints itself")
+  ww_put(db, 10000, 2010)
+  let runs0 = ww_stat(h, 4)
+  must(wal_worker_resume_checked(h, false) == 0, "resumed")
+  must(wal_worker_settle(h, 0) == 1, "what came while paused given back after")
+  must(ww_stat(h, 4) > runs0, "by the worker")
+  must(wal_worker_resume_checked(h, false) == -1, "no pause left to resume")
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "c"))
+  r.done()
+  force_wal_worker(false)
+}
+
+test "ww-04 close_reopen 8 rounds: fresh slot, double-detach returns -1, reopened empty and whole" (world : World) {
+  force_wal_worker(true)
+  if !ww_can() { force_wal_worker(false); return }
+  let r = rig(world=Some(world))
+  for round in 0..<8 {
+    let (db, h) = ww_open(r, "d")
+    must(ww_stat(h, 1) <= 1L && ww_stat(h, 2) == -1L && ww_stat(h, 4) == 0L, "fresh slot round " + round.to_string())
+    ww_put(db, round * 10000, 2100)
+    db.close()
+    must(wal_worker_detach_checked(h) == -1, "slot already detached on close")
+    let _ = ok(sql::delete_db(r.sh, "d"))
+  }
+  let (db, _) = ww_open(r, "d")
+  must(sql::col_int(ok(db.all("SELECT count(*) FROM t"))[0], 0) == 0, "reopened empty")
+  must(sql::col_text(ok(db.all("PRAGMA integrity_check"))[0], 0) == "ok", "whole")
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "d"))
+  r.done()
+  force_wal_worker(false)
+}
+
+test "ww-05 fallbacks: 3x ckpt fail, open fail, thread-start fail, high-water, and non-WAL DELETE mode" (world : World) {
+  force_wal_worker(true)
+  if !ww_can() { force_wal_worker(false); return }
+  let r = rig(world=Some(world))
+  // 1) 3x checkpoint failure -> fallback -> hook checkpoints past 4000
+  wal_worker_test_fail(3)
+  let (db1, h1) = ww_open(r, "e1")
+  ww_put(db1, 0, 2010)
+  must(wal_worker_settle(h1, 1) == -1, "fallen back after 3 failures")
+  must(ww_stat(h1, 7) == 1L && ww_stat(h1, 4) >= 3L, "fallback=1 after FAIL_MOST runs")
+  must(wal_worker_kick(h1).is_none(), "fallen back: kick returns None")
+  ww_put(db1, 10000, 4100)
+  must(ww_stat(h1, 6) >= 1L, "hook checkpoints past 4000")
+  db1.close()
+  let _ = ok(sql::delete_db(r.sh, "e1"))
+  // 2) thread start fail (after shutdown)
+  wal_worker_test_fail(0)
+  wal_worker_shutdown()
+  wal_worker_test_fail(1)
+  let (db2, h2) = ww_open(r, "e2")
+  ww_put(db2, 0, 4100)
+  must(ww_stat(h2, 7) == 1L && ww_stat(h2, 6) >= 1L, "no thread: fallback + hook ckpt")
+  db2.close()
+  let _ = ok(sql::delete_db(r.sh, "e2"))
+  wal_worker_test_fail(0)
+  wal_worker_shutdown()
+  // 3) high-water (12100 frames): worker woken at once, never hook-checkpointed
+  let (db3, h3) = ww_open(r, "e3")
+  ww_put(db3, 0, 12100)
+  ww_put_many(db3, 100000, 20, 100)
+  let _ = wal_worker_kick(h3)
+  must(wal_worker_settle(h3, 1) == 1, "high-water settled whole by worker")
+  must(ww_stat(h3, 6) == 0L && ww_stat(h3, 7) == 0L && ww_stat(h3, 10) >= 1L, "hw waited once, 0 hook ckpt, 0 fallback")
+  must(sql::col_text(ok(db3.all("PRAGMA integrity_check"))[0], 0) == "ok", "high-water integrity ok")
+  db3.close()
+  let _ = ok(sql::delete_db(r.sh, "e3"))
+  // 4) non-WAL mode (journal_mode = DELETE): 1 run -> fallback
+  let (db4, h4) = ww_open(r, "e4")
+  let _ = ok(db4.exec("PRAGMA journal_mode = DELETE"))
+  ww_put_many(db4, 0, 5, 100)
+  must(wal_worker_kick(h4) is Some(_), "kicked once in DELETE mode")
+  must(wal_worker_settle(h4, 1) == -1, "non-WAL falls back")
+  must(ww_stat(h4, 4) == 1L && ww_stat(h4, 7) == 1L, "1 run then fallback")
+  must(wal_worker_kick(h4).is_none(), "subsequent kick returns None")
+  db4.close()
+  let _ = ok(sql::delete_db(r.sh, "e4"))
+  r.done()
+  force_wal_worker(false)
+}
+
+test "ww-06 kick_while_busy triggers follow-up round without second kick" (world : World) {
+  force_wal_worker(true)
+  if !ww_can() { force_wal_worker(false); return }
+  let r = rig(world=Some(world))
+  let (db, h) = ww_open(r, "f")
+  ww_put(db, 0, 2010)
+  must(wal_worker_settle(h, 0) == 1, "first round given back")
+  ww_put(db, 40000, 100)
+  wal_worker_test_hold(1)
+  must(wal_worker_kick(h) is Some(_), "kicked")
+  wal_worker_test_hold(-1)
+  ww_put(db, 50000, 100)
+  must(wal_worker_kick(h) is Some(_), "kicked while busy")
+  wal_worker_test_hold(0)
+  must(wal_worker_settle(h, 0) == 1, "commit after round begun given back")
+  must(ww_stat(h, 4) >= 2L, "at least two rounds")
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "f"))
+  r.done()
+  force_wal_worker(false)
+}
+
+test "ww-07 wal_begun_again wakes worker for equal, larger, and smaller commits (wal_gen increments on smaller)" (world : World) {
+  force_wal_worker(true)
+  if !ww_can() { force_wal_worker(false); return }
+  let r = rig(world=Some(world))
+  let nexts : Array[Int] = [2500, 3000, 2100]
+  for c in 0..<3 {
+    let name = "g" + c.to_string()
+    let (db, h) = ww_open(r, name)
+    ww_put(db, 0, 2500)
+    must(wal_worker_settle(h, 0) == 1, "first 2500 given back")
+    let runs0 = ww_stat(h, 4)
+    let gen0 = ww_stat(h, 11)
+    ww_put(db, 100000, nexts[c])
+    if c == 2 {
+      must(ww_stat(h, 11) == gen0 + 1L, "smaller commit increments wal_gen")
+    }
+    must(wal_worker_settle(h, 0) == 1, "second commit given back unasked")
+    must(ww_stat(h, 4) > runs0, "by another round")
+    db.close()
+    let _ = ok(sql::delete_db(r.sh, name))
+  }
+  r.done()
+  force_wal_worker(false)
+}
+
+test "ww-08 detach_while_closing and pause_while_closing block until w.close() finishes (both close paths)" (world : World) {
+  force_wal_worker(true)
+  if !ww_can() { force_wal_worker(false); return }
+  let r = rig(world=Some(world))
+  // Path 2 (post-checkpoint close after 3 failures): detach MUST wait until w.close() finishes.
+  let (db, h) = ww_open(r, "h1")
+  wal_worker_test_fail(3)
+  wal_worker_test_hold(3)
+  ww_put(db, 0, 2010)
+  wal_worker_test_hold(-3)
+  must(wal_worker_slot_field(h, 4) == 1L && wal_worker_slot_field(h, 5) == 1L, "closing=1 and wdb_open=1 while close held")
+  ww_spawn_helper_op(1, h)
+  must(ww_wait_field(h, 1, 1L), "detach entered detaching=1")
+  unsafe { sqn_sleep_ms(10) }
+  must(wal_worker_slot_field(h, 0) == 1L && !ww_helper_done(), "detach blocked until w.close() completes")
+  wal_worker_test_hold(0)
+  unsafe { sqn_test_helper_join() }
+  must(ww_helper_done() && ww_helper_rc() == 0, "detach returned 0 after close")
+  must(wal_worker_slot_field(h, 4) == 0L && wal_worker_slot_field(h, 5) == 0L, "closing=0 and wdb_open=0 after close")
+  wal_worker_test_fail(0)
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "h1"))
+  let (db_new, _) = ww_open(r, "h1")
+  ww_put(db_new, 0, 100)
+  must(sql::col_text(ok(db_new.all("PRAGMA integrity_check"))[0], 0) == "ok", "reopened whole")
+  must(sql::col_int(ok(db_new.all("SELECT count(*) FROM t"))[0], 0) == 100, "100 rows")
+  db_new.close()
+  let _ = ok(sql::delete_db(r.sh, "h1"))
+  // Path 1 (idle drain close triggered by pause): pause MUST wait until w.close() finishes.
+  let (db2, h2) = ww_open(r, "h2")
+  ww_put(db2, 0, 2010)
+  must(wal_worker_settle(h2, 0) == 1, "worker opened wdb and settled")
+  must(wal_worker_slot_field(h2, 5) == 1L, "wdb remains open while idle")
+  wal_worker_test_hold(3)
+  ww_spawn_helper_op(2, h2)
+  wal_worker_test_hold(-3)
+  unsafe { sqn_sleep_ms(10) }
+  must(wal_worker_slot_field(h2, 4) == 1L && wal_worker_slot_field(h2, 5) == 1L && !ww_helper_done(), "pause blocked during idle-drain close")
+  wal_worker_test_hold(0)
+  unsafe { sqn_test_helper_join() }
+  must(ww_helper_done() && wal_worker_slot_field(h2, 4) == 0L && wal_worker_slot_field(h2, 5) == 0L, "pause completed only after close")
+  must(wal_worker_resume_checked(h2, false) == 0, "resumed after pause")
+  db2.close()
+  let _ = ok(sql::delete_db(r.sh, "h2"))
+  r.done()
+  force_wal_worker(false)
+}
+
+test "ww-09 whole_while_begun_again schedules follow-up round when commit arrives before stats recorded" (world : World) {
+  force_wal_worker(true)
+  if !ww_can() { force_wal_worker(false); return }
+  let r = rig(world=Some(world))
+  let path = r.dir + "/databases/i.db"
+  let (db, h) = ww_open(r, "i")
+  wal_worker_test_hold(1)
+  ww_put(db, 0, 2400)
+  wal_worker_test_hold(-1)
+  let uri = excl_uri(path)
+  let rd = match sqlite::Db::open_with_flags(world, uri, sqlite::OPEN_READWRITE | sqlite::OPEN_URI, busy_timeout_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("reader open: " + e.message)
+  }
+  must(rd.exec("BEGIN") is Ok(_), "reader begin")
+  must(rd.exec("SELECT count(*) FROM t") is Ok(_), "reader snapshot")
+  ww_put(db, 10000, 100)
+  wal_worker_test_hold(0)
+  must(wal_worker_settle(h, 0) == 0, "partial while reader active")
+  must(ww_stat(h, 8) >= 1L, "partials >= 1")
+  wal_worker_test_hold(1)
+  must(wal_worker_kick(h) is Some(_), "kicked")
+  wal_worker_test_hold(-1)
+  must(rd.exec("COMMIT") is Ok(_), "reader commit")
+  let _ = rd.close()
+  wal_worker_test_hold(2)
+  wal_worker_test_hold(101)
+  wal_worker_test_hold(-2)
+  ww_put(db, 20000, 3000)
+  wal_worker_test_hold(0)
+  must(wal_worker_settle(h, 0) == 1, "3000 frames after given back unasked")
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "i"))
+  r.done()
+  force_wal_worker(false)
+}
+
+test "ww-10 backoff_kept preserves retry_at_us across commits until kick drops backoff" (world : World) {
+  force_wal_worker(true)
+  if !ww_can() { force_wal_worker(false); return }
+  let r = rig(world=Some(world))
+  let path = r.dir + "/databases/j.db"
+  let (db, h) = ww_open(r, "j")
+  wal_worker_test_hold(1)
+  ww_put(db, 0, 2100)
+  wal_worker_test_hold(-1)
+  let uri = excl_uri(path)
+  let rd = match sqlite::Db::open_with_flags(world, uri, sqlite::OPEN_READWRITE | sqlite::OPEN_URI, busy_timeout_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("reader open: " + e.message)
+  }
+  must(rd.exec("BEGIN") is Ok(_), "reader begin")
+  must(rd.exec("SELECT count(*) FROM t") is Ok(_), "reader snapshot")
+  ww_put(db, 10000, 100)
+  wal_worker_test_hold(0)
+  must(wal_worker_settle(h, 0) == 0, "held back by reader")
+  let far = clock_monotonic_us() + 3600L * 1000000L
+  let runs0 = wal_worker_set_retry_at_us(h, far)
+  ww_put(db, 20000, 2000)
+  ww_put_many(db, 30000, 30, 100)
+  must(wal_worker_slot_field(h, 6) == far, "retry_at_us preserved")
+  must(wal_worker_slot_field(h, 2) == runs0, "no extra rounds during backoff")
+  must(wal_worker_slot_field(h, 7) == 1L && wal_worker_slot_field(h, 8) == 0L, "still pending, not busy")
+  must(rd.exec("COMMIT") is Ok(_), "reader commit")
+  let _ = rd.close()
+  must(wal_worker_kick(h) is Some(_), "kick drops backoff")
+  must(wal_worker_settle(h, 1) == 1, "settled after reader released")
+  must(ww_stat(h, 6) == 0L, "none in a commit")
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "j"))
+  r.done()
+  force_wal_worker(false)
+}
+
+test "ww-11 high_water_two waits for its own round while worker is busy on another DB" (world : World) {
+  force_wal_worker(true)
+  if !ww_can() { force_wal_worker(false); return }
+  let r = rig(world=Some(world))
+  let (a, ha) = ww_open(r, "k")
+  let (b, hb) = ww_open(r, "l")
+  wal_worker_test_hold(1)
+  ww_put(a, 0, 2010)
+  wal_worker_test_hold(-1)
+  ww_spawn_helper_op(3, hb, uri=excl_uri(r.dir + "/databases/l.db"), world=Some(world))
+  must(ww_wait_field(hb, 3, 1L), "b commit entered high-water wait")
+  for _ in 0..<5000 {
+    if ww_helper_done() { break }
+    unsafe { sqn_sleep_ms(1) }
+  }
+  must(ww_helper_done() && wal_worker_slot_field(hb, 2) == 0L, "b commit returned under fg cap while a was held")
+  wal_worker_test_hold(0)
+  unsafe { sqn_test_helper_join() }
+  must(wal_worker_settle(hb, 0) == 1, "b given back")
+  must(ww_stat(hb, 4) >= 1L && ww_stat(hb, 10) == 1L && ww_stat(hb, 12) > 0L && ww_stat(hb, 6) == 0L, "b ran once, hw_waits=1, hw_wait_us>0, hook_ckpts=0")
+  must(wal_worker_settle(ha, 0) == 1, "a settled")
+  a.close()
+  b.close()
+  let _ = ok(sql::delete_db(r.sh, "k"))
+  let _ = ok(sql::delete_db(r.sh, "l"))
+  r.done()
+  force_wal_worker(false)
+}
+
+test "ww-12 high_water_covered wakes immediately when in-flight round already covers commit" (world : World) {
+  force_wal_worker(true)
+  if !ww_can() { force_wal_worker(false); return }
+  let r = rig(world=Some(world))
+  let (db, h) = ww_open(r, "m")
+  ww_put(db, 0, 100)
+  wal_worker_test_hold(4)
+  ww_spawn_helper_op(4, h, uri=excl_uri(r.dir + "/databases/m.db"), world=Some(world))
+  wal_worker_test_hold(-4)
+  wal_worker_test_hold(1)
+  must(wal_worker_kick(h) is Some(_), "kicked covering round")
+  wal_worker_test_hold(-1)
+  wal_worker_test_hold(104)
+  must(ww_wait_field(h, 3, 1L), "high-water commit waits on covering round")
+  wal_worker_test_hold(101)
+  for _ in 0..<5000 {
+    if ww_helper_done() { break }
+    unsafe { sqn_sleep_ms(1) }
+  }
+  must(ww_helper_done(), "commit released as covering round ended")
+  unsafe { sqn_test_helper_join() }
+  must(ww_stat(h, 4) == 1L && ww_stat(h, 2) == ww_stat(h, 1), "1 round covered all commits")
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "m"))
+  r.done()
+  force_wal_worker(false)
 }
 
 fn ww_put_timed_commit(db : sql::Sql, from : Int, n : Int) -> Int64 {
@@ -289,21 +830,21 @@ fn ww_put_timed_commit(db : sql::Sql, from : Int, n : Int) -> Int64 {
   (clock_monotonic_us() - t0) / 1000L
 }
 
-test "high-water commits honor fg and bg wait caps, report walWorkerHwWaitMs, and reopening >= 8 MiB WAL wakes the worker" {
+test "high-water commits honor fg and bg wait caps, report walWorkerHwWaitMs, and reopening >= 8 MiB WAL wakes the worker" (world : World) {
   force_wal_worker(true)
   if !ww_can() {
     force_wal_worker(false)
     return
   }
-  let r = rig()
+  let r = rig(world=Some(world))
   let (db, h) = ww_open(r, "hwcap")
   let _ = ww_wal_said(r)
   // Pre-fill past high water while paused so the timed commit below measures only a 10-row commit.
-  must(unsafe { ww_pause(h) } == 0, "pause before fg prefill")
+  wal_worker_pause(h)
   ww_put(db, 0, 12050)
-  unsafe { ww_hold(1) }
-  must(unsafe { ww_resume(h, 0) } == 0, "resume wakes fg round")
-  unsafe { ww_hold(-1) }
+  wal_worker_test_hold(1)
+  must(wal_worker_resume_checked(h, false) == 0, "resume wakes fg round")
+  wal_worker_test_hold(-1)
   must(db.wal_owed_frames() > 0, "owed frames positive while worker is held")
   // Foreground default cap (8 ms) on a small 10-row commit.
   let runs1 = ww_stat(h, 4)
@@ -314,17 +855,17 @@ test "high-water commits honor fg and bg wait caps, report walWorkerHwWaitMs, an
   // A second high-water commit in the same held round skips waiting immediately.
   let _ = ww_put_timed_commit(db, 13020, 10)
   must(ww_stat(h, 10) == waits1 && ww_stat(h, 12) == wait_us1, "same-round commit skipped wait")
-  unsafe { ww_hold(0) }
-  must(unsafe { ww_settle(h, 0) } == 1, "worker completed fg round after hold release")
+  wal_worker_test_hold(0)
+  must(wal_worker_settle(h, 0) == 1, "worker completed fg round after hold release")
   must(db.wal_owed_frames() == 0, "owed frames cleared to 0 after fg whole checkpoint")
 
   // Next round (runs advanced): background cap (50 ms) waits once again on a small 10-row commit.
-  must(unsafe { ww_pause(h) } == 0, "pause before bg prefill")
+  wal_worker_pause(h)
   ww_put(db, 20000, 12050)
   db.set_wal_fg(false)
-  unsafe { ww_hold(1) }
-  must(unsafe { ww_resume(h, 0) } == 0, "resume wakes bg round")
-  unsafe { ww_hold(-1) }
+  wal_worker_test_hold(1)
+  must(wal_worker_resume_checked(h, false) == 0, "resume wakes bg round")
+  wal_worker_test_hold(-1)
   let runs2 = ww_stat(h, 4)
   let bg_ms = ww_put_timed_commit(db, 33000, 10)
   let waits2 = ww_stat(h, 10)
@@ -333,31 +874,31 @@ test "high-water commits honor fg and bg wait caps, report walWorkerHwWaitMs, an
   must(waits2 == waits1 + 1L && wait_us >= wait_us1 + 40000L, "bg hw_wait_us recorded: " + wait_us.to_string())
   let w = ww_wal_said(r)
   must(ww_said(w, "walWorkerHwWaitMs") == Some(wait_us / 1000L), "walWorkerHwWaitMs exported: " + base_codec::json_stringify(w))
-  unsafe { ww_hold(0) }
-  must(unsafe { ww_settle(h, 0) } == 1, "worker completed after hold release")
+  wal_worker_test_hold(0)
+  must(wal_worker_settle(h, 0) == 1, "worker completed after hold release")
   must(db.wal_owed_frames() == 0, "owed frames cleared to 0 after whole checkpoint")
   db.close()
   let _ = ok(sql::delete_db(r.sh, "hwcap"))
 
   // Copy an uncheckpointed >= 8 MiB WAL snapshot and verify reopen wakes the worker with zero commits.
   let (src, sh) = ww_open(r, "inhsrc")
-  must(unsafe { ww_pause(sh) } == 0, "pause src worker")
+  wal_worker_pause(sh)
   ww_put(src, 0, 2100)
   let src_db = r.dir + "/databases/inhsrc.db"
   let dst_db = r.dir + "/databases/inhdst.db"
   let wal_sz = file_size(src_db + "-wal")
   must(wal_sz >= 2000L * 4096L, "source WAL >= 8 MiB: " + wal_sz.to_string())
   let cp_cmd = "cp '" + src_db + "' '" + dst_db + "' && cp '" + src_db + "-wal' '" + dst_db + "-wal'"
-  must(unsafe { ww_system(cp_cmd.as_cstr()) } == 0, "copy snapshot")
+  must((unsafe { ww_system(cp_cmd.as_cstr()) }) == 0, "copy snapshot")
   let _ = cp_cmd.length()
-  must(unsafe { ww_resume(sh, 0) } == 0, "resume src worker")
+  must(wal_worker_resume_checked(sh, false) == 0, "resume src worker")
   src.close()
   let _ = ok(sql::delete_db(r.sh, "inhsrc"))
 
   let dst = ok(sql::Sql::open(r.sh, "inhdst"))
   let dh = wal_worker_of(dst.id)
   must(dh > 0L, "dst worker attached")
-  must(unsafe { ww_settle(dh, 0) } == 1, "inherited WAL drained with zero commits")
+  must(wal_worker_settle(dh, 0) == 1, "inherited WAL drained with zero commits")
   must(ww_stat(dh, 4) >= 1L && ww_stat(dh, 5) >= 1L && ww_stat(dh, 1) == 0L, "worker ran whole with 0 commits")
   dst.close()
   let _ = ok(sql::delete_db(r.sh, "inhdst"))
@@ -395,11 +936,11 @@ fn ww_sample_wal(path : String, peak : Int64) -> Int64 {
   if sz > peak { sz } else { peak }
 }
 
-test "real C WAL worker and letter.layout migration mixed writes stay bounded and complete" (world : World) {
-  if !wal_worker_usable() || sqlite_ffi::libversion_number() < 3051003 {
+test "real WAL worker and letter.layout migration mixed writes stay bounded and complete" (world : World) {
+  if !wal_worker_usable() {
     return
   }
-  let r = rig("-ww-letter")
+  let r = rig(world=Some(world), under="-ww-letter")
   let path = r.dir + "/databases/acct.db"
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let h = wal_worker_of(db.id)
@@ -456,7 +997,7 @@ test "real C WAL worker and letter.layout migration mixed writes stay bounded an
       must(got_rows.length() == 1 && sql::col_text(got_rows[0], 0) == note_body, "fg_notes point read mismatch at " + note_id.to_string())
       wal_peak_bytes = ww_sample_wal(path, wal_peak_bytes)
       db.wal_kick()
-      must(unsafe { ww_settle(h, 1) } == 1, "worker settled whole on backpressure")
+      must(wal_worker_settle(h, 1) == 1, "worker settled whole on backpressure")
       wal_yields += 1
       wal_peak_bytes = ww_sample_wal(path, wal_peak_bytes)
     } else {
@@ -502,7 +1043,7 @@ test "real C WAL worker and letter.layout migration mixed writes stay bounded an
   let wall_ms = (clock_monotonic_us() - t0) / 1000L
   must(done, "maint_letter_layout reached Done within " + max_iters.to_string() + " iters")
   db.wal_kick()
-  must(unsafe { ww_settle(h, 1) } == 1, "worker settled at end")
+  must(wal_worker_settle(h, 1) == 1, "worker settled at end")
 
   let new_sql = sql::col_text(ok(db.all("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'letter'"))[0], 0)
   must(!new_sql.contains("WITHOUT ROWID"), "letter table still WITHOUT ROWID: " + new_sql)

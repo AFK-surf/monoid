@@ -11,13 +11,13 @@ fn ofb_must(cond : Bool, msg : String) -> Unit {
   if !cond { panic("overview_fit_backfill_test: " + msg) }
 }
 
-test "ofb: dual-connection data_version guard blocks stale write" {
+test "ofb: dual-connection data_version guard blocks stale write" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/ofb-race-dv-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("ofb-dv-a", path)
-  sh.keep_wal_file("ofb-dv-b", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("ofb-dv-a", path, world=Some(world))
+  sh.keep_wal_file("ofb-dv-b", path, world=Some(world))
   let seen_read = [false]
   let fired = [false]
   let conn_b = pcb_ok(store::open_account_db(sh.sh, "ofb-dv-b")).db
@@ -63,7 +63,7 @@ test "ofb: dual-connection data_version guard blocks stale write" {
   sto_cleanup_disk_db(path)
 }
 
-test "ofb: same-connection DbGuard blocks stale write" {
+test "ofb: same-connection DbGuard blocks stale write" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   sh.seed_empty_account("ofb-same")
@@ -108,7 +108,7 @@ test "ofb: same-connection DbGuard blocks stale write" {
   sh.dispose()
 }
 
-test "ofb: stale guard inside outer soon_tx preserves outer transaction" {
+test "ofb: stale guard inside outer soon_tx preserves outer transaction" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   sh.seed_empty_account("ofb-outer")
@@ -159,13 +159,13 @@ test "ofb: stale guard inside outer soon_tx preserves outer transaction" {
   sh.dispose()
 }
 
-test "ofb: P1 concurrent fit delete before data_version cannot lock fits_checked" {
+test "ofb: P1 concurrent fit delete before data_version cannot lock fits_checked" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/ofb-race-p1-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("ofb-p1-a", path)
-  sh.keep_wal_file("ofb-p1-b", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("ofb-p1-a", path, world=Some(world))
+  sh.keep_wal_file("ofb-p1-b", path, world=Some(world))
   let fired = [false]
   let conn_b = pcb_ok(store::open_account_db(sh.sh, "ofb-p1-b")).db
   mt_exec(conn_b, "PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL")
@@ -212,7 +212,7 @@ test "ofb: P1 concurrent fit delete before data_version cannot lock fits_checked
   sto_cleanup_disk_db(path)
 }
 
-test "ofb: null PRAGMA data_version fails closed without writing" {
+test "ofb: null PRAGMA data_version fails closed without writing" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   sh.seed_empty_account("ofb-null-dv")
@@ -243,13 +243,13 @@ test "ofb: null PRAGMA data_version fails closed without writing" {
   sh.dispose()
 }
 
-test "ofb: empty read after concurrent delete and sibling update does not lock fits_checked" {
+test "ofb: empty read after concurrent delete and sibling update does not lock fits_checked" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/ofb-empty-race-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("ofb-emp-a", path)
-  sh.keep_wal_file("ofb-emp-b", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("ofb-emp-a", path, world=Some(world))
+  sh.keep_wal_file("ofb-emp-b", path, world=Some(world))
   let fired = [false]
   let conn_b = pcb_ok(store::open_account_db(sh.sh, "ofb-emp-b")).db
   mt_exec(conn_b, "PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL")

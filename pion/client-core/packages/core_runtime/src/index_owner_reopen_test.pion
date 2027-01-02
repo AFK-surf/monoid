@@ -28,7 +28,7 @@ fn ior_reopen(sh : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
   }
 }
 
-fn ior_mk_wal(name : String) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql, String) {
+fn ior_mk_wal(world : World, name : String) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql, String) {
   let tmp = unsafe { wc_getenv("TMPDIR".as_cstr()) }
   let root = if ptr_is_null(tmp) || (unsafe { wc_strlen(tmp) }) == 0L { "/tmp" } else { unsafe { bytes_from_ptr(tmp, wc_strlen(tmp).to_int()) }.to_string() }
   let template = (root + "/core-ior-XXXXXX\u{0}").to_bytes()
@@ -39,8 +39,8 @@ fn ior_mk_wal(name : String) -> (effect::Runtime, sqlite_shell::SqliteShell, sql
   let path = dir + "/account.db"
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file(name, path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file(name, path, world=Some(world))
   let db = ior_reopen(sh, name)
   (rt, sh, db, dir)
 }
@@ -55,7 +55,7 @@ fn ior_index_sql(db : sql::Sql, schema : String, name : String) -> String {
   if rows.length() == 0 { "" } else { sql::col_text(rows[0], 0) }
 }
 
-test "reopen: empty chat with chat_session / ChAt_sEsSiOn on other_tbl or chat_tag preserves indexes and falls back cleanly" {
+test "reopen: empty chat with chat_session / ChAt_sEsSiOn on other_tbl or chat_tag preserves indexes and falls back cleanly" (world : World) {
   let cases : Array[(String, String)] = [
     ("chat_session", "other_tbl"),
     ("ChAt_sEsSiOn", "other_tbl"),
@@ -64,7 +64,7 @@ test "reopen: empty chat with chat_session / ChAt_sEsSiOn on other_tbl or chat_t
   for case_item in cases {
     let (conflict_name, owner_tbl) = case_item
     let label = conflict_name + "@" + owner_tbl
-    let (_rt, sh, db0, dir) = ior_mk_wal("ior-sess-" + label)
+    let (_rt, sh, db0, dir) = ior_mk_wal(world, "ior-sess-" + label)
     let _ = ior_ok(db0.exec("CREATE TABLE other_tbl (a TEXT)"))
     let _ = ior_ok(db0.exec("DROP INDEX IF EXISTS main.chat_session"))
     let col = if owner_tbl == "chat_tag" { "tag" } else { "a" }
@@ -95,9 +95,9 @@ test "reopen: empty chat with chat_session / ChAt_sEsSiOn on other_tbl or chat_t
   }
 }
 
-test "reopen: chat_agent_row stolen by other_tbl (empty chat) or chat (populated chat) defers cleanly" {
+test "reopen: chat_agent_row stolen by other_tbl (empty chat) or chat (populated chat) defers cleanly" (world : World) {
   // Case 1: empty chat, other_tbl owns chat_agent_row.
-  let (_rt1, sh1, db1_0, dir1) = ior_mk_wal("ior-agent-empty")
+  let (_rt1, sh1, db1_0, dir1) = ior_mk_wal(world, "ior-agent-empty")
   let _ = ior_ok(db1_0.exec("CREATE TABLE other_tbl (a TEXT)"))
   let _ = ior_ok(db1_0.exec("DROP INDEX IF EXISTS main.chat_agent_row"))
   let _ = ior_ok(db1_0.exec("CREATE INDEX chat_agent_row ON other_tbl (a)"))
@@ -115,7 +115,7 @@ test "reopen: chat_agent_row stolen by other_tbl (empty chat) or chat (populated
   wc_remove_file(dir1)
 
   // Case 2: populated chat, managed table `chat` owns chat_agent_row.
-  let (_rt2, sh2, db2_0, dir2) = ior_mk_wal("ior-agent-chat")
+  let (_rt2, sh2, db2_0, dir2) = ior_mk_wal(world, "ior-agent-chat")
   let _ = ior_ok(db2_0.exec("INSERT INTO chat(station,archived,id,ord,session,thread,json) VALUES ('st-a',0,'c-1',1,'sess-1',1,'{}')"))
   let _ = ior_ok(db2_0.exec("INSERT INTO chat_agent VALUES ('st-a','agent-1',0,'c-1')"))
   let _ = ior_ok(db2_0.exec("DROP INDEX IF EXISTS main.chat_agent_row"))
@@ -132,8 +132,8 @@ test "reopen: chat_agent_row stolen by other_tbl (empty chat) or chat (populated
   wc_remove_file(dir2)
 }
 
-test "reopen: replica table indexes for chat_recent/chat_marks/chat_client and foreign chat_marked/chat_session_order are never trusted or dropped" {
-  let (_rt, sh, db0, dir) = ior_mk_wal("ior-replica")
+test "reopen: replica table indexes for chat_recent/chat_marks/chat_client and foreign chat_marked/chat_session_order are never trusted or dropped" (world : World) {
+  let (_rt, sh, db0, dir) = ior_mk_wal(world, "ior-replica")
   let _ = ior_ok(db0.exec(
     "CREATE TABLE chat_copy (station TEXT, archived INTEGER, id TEXT, tone TEXT, asks INTEGER, led INTEGER, client_key TEXT);" +
     "CREATE TABLE other_tbl (a TEXT);" +
@@ -164,8 +164,8 @@ test "reopen: replica table indexes for chat_recent/chat_marks/chat_client and f
   wc_remove_file(dir)
 }
 
-test "unregistered index lexer forms and non-ASCII table names refuse cross-table drops" {
-  let (_rt, sh, db, dir) = ior_mk_wal("ior-lexer")
+test "unregistered index lexer forms and non-ASCII table names refuse cross-table drops" (world : World) {
+  let (_rt, sh, db, dir) = ior_mk_wal(world, "ior-lexer")
   let _ = ior_ok(db.exec(
     "CREATE TABLE other_tbl (id TEXT);" +
     "CREATE TABLE \"chat log\" (id TEXT);" +
@@ -198,8 +198,8 @@ test "unregistered index lexer forms and non-ASCII table names refuse cross-tabl
   wc_remove_file(dir)
 }
 
-test "TEMP same-name index shadows neither lookup nor DROP INDEX on main" {
-  let (_rt, sh, db, dir) = ior_mk_wal("ior-temp")
+test "TEMP same-name index shadows neither lookup nor DROP INDEX on main" (world : World) {
+  let (_rt, sh, db, dir) = ior_mk_wal(world, "ior-temp")
   let _ = ior_ok(db.exec("DROP INDEX IF EXISTS main.chat_session"))
   let _ = ior_ok(db.exec("CREATE INDEX ChAt_Session ON chat (station, session, archived, id)"))
   let _ = ior_ok(db.exec("CREATE TEMP TABLE tmp_t (a TEXT)"))
@@ -217,11 +217,11 @@ test "TEMP same-name index shadows neither lookup nor DROP INDEX on main" {
   wc_remove_file(dir)
 }
 
-test "reopen: other_tbl UNIQUE chat_running / ChAt_DeSk survive rebuild while chat legacy indexes retire" {
+test "reopen: other_tbl UNIQUE chat_running / ChAt_DeSk survive rebuild while chat legacy indexes retire" (world : World) {
   // Empty and populated `chat` with missing `chat_agent_row` forcing `ensure_chat_tag_from` into its tx.
   for populated in [false, true] {
     let label = if populated { "populated" } else { "empty" }
-    let (_rt, sh, db0, dir) = ior_mk_wal("ior-leg-other-" + label)
+    let (_rt, sh, db0, dir) = ior_mk_wal(world, "ior-leg-other-" + label)
     if populated {
       let _ = ior_ok(db0.exec("INSERT INTO chat(station,archived,id,ord,session,thread,json) VALUES ('st-a',0,'c-1',1,'sess-1',1,'{}')"))
     }
@@ -247,7 +247,7 @@ test "reopen: other_tbl UNIQUE chat_running / ChAt_DeSk survive rebuild while ch
   }
 
   // Positive control: legacy `chat_running` and `ChAt_DeSk` owned by `chat` ARE retired on rebuild reopen.
-  let (_rt_c, sh_c, db_c0, dir_c) = ior_mk_wal("ior-leg-chat")
+  let (_rt_c, sh_c, db_c0, dir_c) = ior_mk_wal(world, "ior-leg-chat")
   let _ = ior_ok(db_c0.exec(
     "CREATE INDEX chat_running ON chat (station) WHERE archived = 0;" +
     "CREATE INDEX ChAt_DeSk ON chat (station) WHERE archived = 0;" +
@@ -262,8 +262,8 @@ test "reopen: other_tbl UNIQUE chat_running / ChAt_DeSk survive rebuild while ch
   wc_remove_file(dir_c)
 }
 
-test "TEMP TABLE chat does not capture CREATE INDEX main.chat_session" {
-  let (_rt, sh, db, dir) = ior_mk_wal("ior-temp-tbl")
+test "TEMP TABLE chat does not capture CREATE INDEX main.chat_session" (world : World) {
+  let (_rt, sh, db, dir) = ior_mk_wal(world, "ior-temp-tbl")
   let _ = ior_ok(db.exec(
     "INSERT INTO chat(station,archived,id,ord,session,thread,json) VALUES ('st-a',0,'c-1',1,'sess-1',1,'{}');" +
     "DROP INDEX IF EXISTS main.chat_session;" +
@@ -291,8 +291,8 @@ test "TEMP TABLE chat does not capture CREATE INDEX main.chat_session" {
   wc_remove_file(dir)
 }
 
-test "unregistered index with empty quoted table or unparseable ON refuses dropping chat index" {
-  let (_rt, sh, db, dir) = ior_mk_wal("ior-empty-on")
+test "unregistered index with empty quoted table or unparseable ON refuses dropping chat index" (world : World) {
+  let (_rt, sh, db, dir) = ior_mk_wal(world, "ior-empty-on")
   let _ = ior_ok(db.exec(
     "INSERT INTO chat(station,archived,id,ord,session,thread,json) VALUES ('st-a',0,'c-1',1,'sess-1',1,'{}');" +
     "CREATE UNIQUE INDEX br_empty ON chat (id);"

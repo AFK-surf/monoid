@@ -109,15 +109,15 @@ fn uob_configure_wal(db : sql::Sql) -> Unit {
   uob_must(uob_int(db, "PRAGMA cache_size") == -16384, "cache_size must be -16384")
 }
 
-test "upgrade budget gate: 4 KiB WAL open avoids entry_media backfill and chat_opened_named/pack DROP TABLE storms" {
+test "upgrade budget gate: 4 KiB WAL open avoids entry_media backfill and chat_opened_named/pack DROP TABLE storms" (world : World) {
   let pre_put = "CREATE TRIGGER entry_media_put AFTER INSERT ON entry BEGIN DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n) SELECT new.station, new.thread, new.n WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(new.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(new.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.text') = 'text'); END"
   let pre_set = "CREATE TRIGGER entry_media_set AFTER UPDATE OF station, thread, n, json ON entry BEGIN DELETE FROM entry_media WHERE station = old.station AND thread = old.thread AND n = old.n; DELETE FROM entry_media WHERE station = new.station AND thread = new.thread AND n = new.n; INSERT OR IGNORE INTO entry_media (station, thread, n) SELECT new.station, new.thread, new.n WHERE (json_array_length(new.json, '$.attachments') > 0 AND new.json ->> '$.kind' = 'message' AND json_type(new.json, '$.letter') IS NOT 'object' AND new.json ->> '$.authorKind' IS NOT 'station' AND new.json ->> '$.authorKind' IS NOT 'ember' AND new.json ->> '$.authorKind' IS NOT 'stillfail' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(new.json ->> '$.attachments[0].name'), -5) || '|') > 0 OR (json_type(new.json, '$.attachments[1]') IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(new.json, '$.attachments') AS a WHERE a.type = 'object' AND (instr('|.png|.jpg|.gif|.svg|.bmp|.ico|', '|' || substr(lower(a.value ->> '$.name'), -4) || '|') > 0 OR instr('|.jpeg|.webp|.avif|', '|' || substr(lower(a.value ->> '$.name'), -5) || '|') > 0))))) OR (new.json ->> '$.kind' = 'edit' AND json_type(new.json, '$.text') = 'text'); END"
   let dir = clb_mk_wal_dir("uob-wal")
   let path = dir + "/account.db"
   let wal_path = path + "-wal"
   let s_seed = SqliteShell::new(effect::Runtime::new())
-  seed_empty_account_file(path)
-  s_seed.keep_wal_file("uob-seed", path)
+  seed_empty_account_file(world, path)
+  s_seed.keep_wal_file("uob-seed", path, world=Some(world))
   let seed = uob_ok(store::open_account_db(uob_prod_shell(s_seed, false), "uob-seed"), "seed open").db
   uob_configure_wal(seed)
 
@@ -168,7 +168,7 @@ test "upgrade budget gate: 4 KiB WAL open avoids entry_media backfill and chat_o
 
   // Cold open on the real 4 KiB WAL file with production connection PRAGMAs and params guard.
   let s_open = SqliteShell::new(effect::Runtime::new())
-  s_open.keep_wal_file("uob-open", path)
+  s_open.keep_wal_file("uob-open", path, world=Some(world))
   let t0 = clock_monotonic_us()
   let db = uob_ok(store::open_account_db(uob_prod_shell(s_open, true), "uob-open"), "cold upgrade open").db
   let open_us = clock_monotonic_us() - t0
@@ -288,7 +288,7 @@ test "upgrade budget gate: 4 KiB WAL open avoids entry_media backfill and chat_o
 
   // Second cold open does zero DDL and zero row writes.
   let s_two = SqliteShell::new(effect::Runtime::new())
-  s_two.keep_wal_file("uob-two", path)
+  s_two.keep_wal_file("uob-two", path, world=Some(world))
   let t2 = clock_monotonic_us()
   let db2 = uob_ok(store::open_account_db(uob_prod_shell(s_two, true), "uob-two"), "second cold open").db
   let open2_ms = (clock_monotonic_us() - t2) / 1000L
@@ -303,10 +303,10 @@ test "upgrade budget gate: 4 KiB WAL open avoids entry_media backfill and chat_o
   uob_log("UPGRADE_OPEN_BUDGET open_ms=" + open_ms.to_string() + " open_sqls=" + open_sql_count.to_string() + " open_top_stmts=" + open_top_stmts.to_string() + " open_changes=" + open_changes.to_string() + " wal_open_kb=" + (wal_open_bytes / 1024L).to_string() + " open2_ms=" + open2_ms.to_string() + " freelist_open=" + freelist_after_open.to_string() + " drain_steps=" + steps.to_string() + " drain_ms=" + drain_ms.to_string() + " max_step_ms=" + (max_step_us / 1000L).to_string() + " max_delta=" + max_named_delta.to_string() + "/" + max_pack_delta.to_string() + "/" + max_edge_delta.to_string() + " freelist_drain=" + freelist_after_drain.to_string())
 }
 
-fn uob_seed_legacy_wal(path : String, named_n : Int, pack_n : Int, edge_n : Int, include_ext_refs : Bool) -> Unit {
+fn uob_seed_legacy_wal(world : World, path : String, named_n : Int, pack_n : Int, edge_n : Int, include_ext_refs : Bool) -> Unit {
   let s_seed = SqliteShell::new(effect::Runtime::new())
-  seed_empty_account_file(path)
-  s_seed.keep_wal_file("uob-scale-seed", path)
+  seed_empty_account_file(world, path)
+  s_seed.keep_wal_file("uob-scale-seed", path, world=Some(world))
   let seed = uob_ok(store::open_account_db(uob_prod_shell(s_seed, false), "uob-scale-seed"), "seed open").db
   uob_configure_wal(seed)
   uob_ok(seed.exec("DROP TABLE IF EXISTS chat_opened_named"), "drop named")
@@ -363,15 +363,15 @@ fn uob_count_top_stmts(s : SqliteShell) -> Int {
   total
 }
 
-fn uob_run_park_scale(label : String, named_n : Int, pack_n : Int, edge_n : Int, drain_all : Bool) -> (Int64, Int, Int, Int64, Int64, Int64) {
+fn uob_run_park_scale(world : World, label : String, named_n : Int, pack_n : Int, edge_n : Int, drain_all : Bool) -> (Int64, Int, Int, Int64, Int64, Int64) {
   let dir = clb_mk_wal_dir("uob-scale-" + label)
   let path = dir + "/account.db"
   let wal_path = path + "-wal"
-  uob_seed_legacy_wal(path, named_n, pack_n, edge_n, true)
+  uob_seed_legacy_wal(world, path, named_n, pack_n, edge_n, true)
   let wal_before = uob_file_bytes(wal_path, false)
 
   let s_open = SqliteShell::new(effect::Runtime::new())
-  s_open.keep_wal_file("uob-" + label, path)
+  s_open.keep_wal_file("uob-" + label, path, world=Some(world))
   let mut exec_steps = 0L
   let mut meter_exec = true
   let mut open_cid = -1
@@ -382,10 +382,14 @@ fn uob_run_park_scale(label : String, named_n : Int, pack_n : Int, edge_n : Int,
       if op == "sql.exec" && meter_exec && open_cid >= 0 {
         match s_open.db_of(open_cid) {
           Some(conn) => {
-            let _ = conn.budget_arm(10_000_000L, -1L, false)
+            let step_box = [0L]
+            conn.set_progress_handler(1, Some(fn() -> Bool {
+              step_box[0] += 1L
+              false
+            }))
             let res = s_open.answer(op, args)
-            exec_steps += conn.budget_steps()
-            let _ = conn.budget_disarm()
+            exec_steps += step_box[0]
+            conn.set_progress_handler(0, None)
             return res
           }
           None => ()
@@ -476,15 +480,15 @@ fn uob_run_park_scale(label : String, named_n : Int, pack_n : Int, edge_n : Int,
   (open_ms, open_sql_count, open_top_stmts, open_steps, exec_steps, wal_open_bytes)
 }
 
-test "upgrade budget gate: empty legacy WITHOUT ROWID tables drop directly without *_was or legacy_alter_table" {
+test "upgrade budget gate: empty legacy WITHOUT ROWID tables drop directly without *_was or legacy_alter_table" (world : World) {
   let dir = clb_mk_wal_dir("uob-empty")
   let path = dir + "/account.db"
   let wal_path = path + "-wal"
-  uob_seed_legacy_wal(path, 0, 0, 0, true)
+  uob_seed_legacy_wal(world, path, 0, 0, 0, true)
   let wal_before = uob_file_bytes(wal_path, false)
 
   let s_open = SqliteShell::new(effect::Runtime::new())
-  s_open.keep_wal_file("uob-empty", path)
+  s_open.keep_wal_file("uob-empty", path, world=Some(world))
   let mut empty_lat_before = -1
   let mut empty_ran_from = 0
   let empty_sh = shell::Shell::stood_in(
@@ -558,9 +562,9 @@ test "upgrade budget gate: empty legacy WITHOUT ROWID tables drop directly witho
   uob_log("UPGRADE_OPEN_EMPTY open_ms=" + open_ms.to_string() + " open_sqls=" + open_sql_count.to_string() + " open_top_stmts=" + open_top_stmts.to_string() + " open_steps=" + open_steps.to_string() + " wal_kb=" + (wal_open_bytes / 1024L).to_string() + " freelist=" + freelist.to_string())
 }
 
-test "upgrade budget gate: 10k vs 100k non-empty 4 KiB WAL park stays O(1) and drains cleanly" {
-  let r10k = uob_run_park_scale("10k", 4900, 200, 4900, true)
-  let r100k = uob_run_park_scale("100k", 49000, 2000, 49000, true)
+test "upgrade budget gate: 10k vs 100k non-empty 4 KiB WAL park stays O(1) and drains cleanly" (world : World) {
+  let r10k = uob_run_park_scale(world, "10k", 4900, 200, 4900, true)
+  let r100k = uob_run_park_scale(world, "100k", 49000, 2000, 49000, true)
   // Deterministic O(1) parity across 10x row growth (wall-clock open_ms is logged diagnostically only).
   uob_must(r100k.1 == r10k.1, "sql count must stay O(1): 10k=" + r10k.1.to_string() + " 100k=" + r100k.1.to_string())
   uob_must(r100k.2 == r10k.2, "top stmts must stay O(1): 10k=" + r10k.2.to_string() + " 100k=" + r100k.2.to_string())
@@ -579,13 +583,13 @@ fn uob_conn_legacy_flag(s : SqliteShell, conn_id : Int) -> Int {
   }
 }
 
-test "upgrade budget gate: mid-rename ROLLBACK unconditionally resets PRAGMA legacy_alter_table to 0" {
+test "upgrade budget gate: mid-rename ROLLBACK unconditionally resets PRAGMA legacy_alter_table to 0" (world : World) {
   let dir = clb_mk_wal_dir("uob-rollback")
   let path = dir + "/account.db"
-  uob_seed_legacy_wal(path, 5, 2, 5, true)
+  uob_seed_legacy_wal(world, path, 5, 2, 5, true)
 
   let s = SqliteShell::new(effect::Runtime::new())
-  s.keep_wal_file("uob-rb", path)
+  s.keep_wal_file("uob-rb", path, world=Some(world))
   let mut fired = false
   let mut conn_id = -1
   let mut legacy_initial = -1
@@ -669,7 +673,7 @@ test "upgrade budget gate: mid-rename ROLLBACK unconditionally resets PRAGMA leg
 
   // Read-only open emits zero writes and zero PRAGMA legacy_alter_table.
   let s_ro = SqliteShell::new(effect::Runtime::new())
-  s_ro.keep_wal_file("uob-ro", path)
+  s_ro.keep_wal_file("uob-ro", path, world=Some(world))
   let ro = uob_ok(store::open_account_db(oru_query_only_shell(s_ro), "uob-ro"), "read-only open").db
   for i in 0..<s_ro.ran.length() {
     let q = s_ro.ran[i]
@@ -684,13 +688,13 @@ test "upgrade budget gate: mid-rename ROLLBACK unconditionally resets PRAGMA leg
   clb_rm_wal(dir, path)
 }
 
-test "upgrade budget gate: double transient lock on RENAME and legacy_alter_table reset fails closed" {
+test "upgrade budget gate: double transient lock on RENAME and legacy_alter_table reset fails closed" (world : World) {
   let dir = clb_mk_wal_dir("uob-double-fault")
   let path = dir + "/account.db"
-  uob_seed_legacy_wal(path, 3, 1, 3, false)
+  uob_seed_legacy_wal(world, path, 3, 1, 3, false)
 
   let s = SqliteShell::new(effect::Runtime::new())
-  s.keep_wal_file("uob-df", path)
+  s.keep_wal_file("uob-df", path, world=Some(world))
   let mut rename_failed = false
   let mut reset_failed = false
   let mut closed = false
@@ -760,13 +764,13 @@ test "upgrade budget gate: double transient lock on RENAME and legacy_alter_tabl
   clb_rm_wal(dir, path)
 }
 
-test "upgrade budget gate: mixed empty and non-empty legacy tables drop empty and park only non-empty" {
+test "upgrade budget gate: mixed empty and non-empty legacy tables drop empty and park only non-empty" (world : World) {
   let dir = clb_mk_wal_dir("uob-mixed")
   let path = dir + "/account.db"
-  uob_seed_legacy_wal(path, 5, 0, 0, true)
+  uob_seed_legacy_wal(world, path, 5, 0, 0, true)
 
   let s_open = SqliteShell::new(effect::Runtime::new())
-  s_open.keep_wal_file("uob-mixed", path)
+  s_open.keep_wal_file("uob-mixed", path, world=Some(world))
   let db = uob_ok(store::open_account_db(uob_prod_shell(s_open, true), "uob-mixed"), "mixed open").db
   uob_must(oru_has_obj(db, "table", "chat_opened_named_was"), "named_was parked")
   uob_must(uob_int(db, "SELECT count(*) FROM chat_opened_named_was") == 5, "named_was 5 rows")
@@ -782,13 +786,13 @@ test "upgrade budget gate: mixed empty and non-empty legacy tables drop empty an
   clb_rm_wal(dir, path)
 }
 
-test "upgrade budget gate: concurrent upgrade with old drop_upd trigger never fails or drops new live rows" {
+test "upgrade budget gate: concurrent upgrade with old drop_upd trigger never fails or drops new live rows" (world : World) {
   let dir = clb_mk_wal_dir("uob-conc")
   let path = dir + "/account.db"
-  uob_seed_legacy_wal(path, 0, 0, 0, false)
+  uob_seed_legacy_wal(world, path, 0, 0, 0, false)
   // Install legacy `chat_opened_named_drop_upd` trigger name before concurrent upgrade.
   let s_prep = SqliteShell::new(effect::Runtime::new())
-  s_prep.keep_wal_file("uob-conc-prep", path)
+  s_prep.keep_wal_file("uob-conc-prep", path, world=Some(world))
   let prep = uob_ok(store::open_account_db(s_prep.sh, "uob-conc-prep"), "prep").db
   uob_ok(prep.exec(
     "DROP TRIGGER IF EXISTS chat_opened_named_drop_upd_v2;" +
@@ -801,7 +805,7 @@ test "upgrade budget gate: concurrent upgrade with old drop_upd trigger never fa
   s_prep.dispose()
 
   let s_a = SqliteShell::new(effect::Runtime::new())
-  s_a.keep_wal_file("uob-conc-a", path)
+  s_a.keep_wal_file("uob-conc-a", path, world=Some(world))
   let mut b_ran = false
   let sh_a = shell::Shell::stood_in(
     effect::Runtime::new(),
@@ -811,7 +815,7 @@ test "upgrade budget gate: concurrent upgrade with old drop_upd trigger never fa
         b_ran = true
         // Connection B finishes full upgrade (drops old drop_upd, installs ROWID named + drop_upd_v2) and writes a live row.
         let s_b = SqliteShell::new(effect::Runtime::new())
-        s_b.keep_wal_file("uob-conc-b", path)
+        s_b.keep_wal_file("uob-conc-b", path, world=Some(world))
         let db_b = uob_ok(store::open_account_db(uob_prod_shell(s_b, true), "uob-conc-b"), "conn B upgrade").db
         uob_ok(db_b.exec("INSERT INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) VALUES ('ws/b', 'live-1', 1, 0, 'c-b', 'B', 1, 0, 1, '{}')"), "seed B live row")
         db_b.close()
@@ -830,12 +834,12 @@ test "upgrade budget gate: concurrent upgrade with old drop_upd trigger never fa
   clb_rm_wal(dir, path)
 }
 
-test "upgrade budget gate: tampered moved trigger is rebuilt canonically and bumps meta.moved_ver" {
+test "upgrade budget gate: tampered moved trigger is rebuilt canonically and bumps meta.moved_ver" (world : World) {
   let dir = clb_mk_wal_dir("uob-moved-tamper")
   let path = dir + "/account.db"
-  uob_seed_legacy_wal(path, 0, 0, 0, false)
+  uob_seed_legacy_wal(world, path, 0, 0, 0, false)
   let s_prep = SqliteShell::new(effect::Runtime::new())
-  s_prep.keep_wal_file("uob-mt-prep", path)
+  s_prep.keep_wal_file("uob-mt-prep", path, world=Some(world))
   let prep = uob_ok(store::open_account_db(s_prep.sh, "uob-mt-prep"), "prep").db
   uob_ok(prep.exec(
     "DROP TRIGGER IF EXISTS chat_opened_pack_edge_del;" +
@@ -847,7 +851,7 @@ test "upgrade budget gate: tampered moved trigger is rebuilt canonically and bum
   s_prep.dispose()
 
   let s_open = SqliteShell::new(effect::Runtime::new())
-  s_open.keep_wal_file("uob-mt-open", path)
+  s_open.keep_wal_file("uob-mt-open", path, world=Some(world))
   let db = uob_ok(store::open_account_db(uob_prod_shell(s_open, true), "uob-mt-open"), "reopen tampered moved").db
   uob_must(oru_has_obj(db, "trigger", "chat_opened_pack_edge_del"), "edge_del restored")
   let trig_sql = uob_text(db, "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'chat_opened_pack_moved_ins'")
@@ -861,12 +865,12 @@ test "upgrade budget gate: tampered moved trigger is rebuilt canonically and bum
   clb_rm_wal(dir, path)
 }
 
-test "upgrade budget gate: uppercase tampered CHAT_OPENED_PACK_MOVED_INS is caught and rebuilt" {
+test "upgrade budget gate: uppercase tampered CHAT_OPENED_PACK_MOVED_INS is caught and rebuilt" (world : World) {
   let dir = clb_mk_wal_dir("uob-moved-upper")
   let path = dir + "/account.db"
-  uob_seed_legacy_wal(path, 0, 0, 0, false)
+  uob_seed_legacy_wal(world, path, 0, 0, 0, false)
   let s_prep = SqliteShell::new(effect::Runtime::new())
-  s_prep.keep_wal_file("uob-mu-prep", path)
+  s_prep.keep_wal_file("uob-mu-prep", path, world=Some(world))
   let prep = uob_ok(store::open_account_db(s_prep.sh, "uob-mu-prep"), "prep").db
   uob_ok(prep.exec(
     "DROP TRIGGER IF EXISTS chat_opened_pack_moved_ins;" +
@@ -877,7 +881,7 @@ test "upgrade budget gate: uppercase tampered CHAT_OPENED_PACK_MOVED_INS is caug
   s_prep.dispose()
 
   let s_open = SqliteShell::new(effect::Runtime::new())
-  s_open.keep_wal_file("uob-mu-open", path)
+  s_open.keep_wal_file("uob-mu-open", path, world=Some(world))
   let db = uob_ok(store::open_account_db(uob_prod_shell(s_open, true), "uob-mu-open"), "reopen upper tampered moved").db
   let trig_sql = uob_text(db, "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name COLLATE NOCASE = 'chat_opened_pack_moved_ins'")
   uob_must(trig_sql.contains("moved_ver"), "uppercase tampered trigger rebuilt canonically: " + trig_sql)
@@ -890,12 +894,12 @@ test "upgrade budget gate: uppercase tampered CHAT_OPENED_PACK_MOVED_INS is caug
   clb_rm_wal(dir, path)
 }
 
-test "upgrade budget gate: concurrent repair before drop_bad keeps live edge triggers intact" {
+test "upgrade budget gate: concurrent repair before drop_bad keeps live edge triggers intact" (world : World) {
   let dir = clb_mk_wal_dir("uob-drop-bad-conc")
   let path = dir + "/account.db"
-  uob_seed_legacy_wal(path, 0, 0, 0, false)
+  uob_seed_legacy_wal(world, path, 0, 0, 0, false)
   let s_prep = SqliteShell::new(effect::Runtime::new())
-  s_prep.keep_wal_file("uob-dbc-prep", path)
+  s_prep.keep_wal_file("uob-dbc-prep", path, world=Some(world))
   let prep = uob_ok(store::open_account_db(s_prep.sh, "uob-dbc-prep"), "prep").db
   oru_downgrade_table(prep, false, false, true)
   uob_ok(prep.exec(
@@ -906,7 +910,7 @@ test "upgrade budget gate: concurrent repair before drop_bad keeps live edge tri
   s_prep.dispose()
 
   let s_a = SqliteShell::new(effect::Runtime::new())
-  s_a.keep_wal_file("uob-dbc-a", path)
+  s_a.keep_wal_file("uob-dbc-a", path, world=Some(world))
   let mut b_ran = false
   let mut a_dropped_trig = false
   let sh_a = shell::Shell::stood_in(
@@ -917,7 +921,7 @@ test "upgrade budget gate: concurrent repair before drop_bad keeps live edge tri
         if !b_ran && str_arg(args, "sql") == Some("BEGIN IMMEDIATE") {
           b_ran = true
           let s_b = SqliteShell::new(effect::Runtime::new())
-          s_b.keep_wal_file("uob-dbc-b", path)
+          s_b.keep_wal_file("uob-dbc-b", path, world=Some(world))
           let db_b = uob_ok(store::open_account_db(uob_prod_shell(s_b, true), "uob-dbc-b"), "conn B repair").db
           db_b.close()
           s_b.dispose()
@@ -941,19 +945,19 @@ test "upgrade budget gate: concurrent repair before drop_bad keeps live edge tri
   clb_rm_wal(dir, path)
 }
 
-test "upgrade budget gate: concurrent repair of missing chat_opened_pack never parks edge alone" {
+test "upgrade budget gate: concurrent repair of missing chat_opened_pack never parks edge alone" (world : World) {
   let dir = clb_mk_wal_dir("uob-missing-pack-conc")
   let path = dir + "/account.db"
-  uob_seed_legacy_wal(path, 0, 0, 0, false)
+  uob_seed_legacy_wal(world, path, 0, 0, 0, false)
   let s_prep = SqliteShell::new(effect::Runtime::new())
-  s_prep.keep_wal_file("uob-mpc-prep", path)
+  s_prep.keep_wal_file("uob-mpc-prep", path, world=Some(world))
   let prep = uob_ok(store::open_account_db(s_prep.sh, "uob-mpc-prep"), "prep").db
   uob_ok(prep.exec("DROP TABLE chat_opened_pack;"), "drop pack leaving empty edge and full triggers")
   prep.close()
   s_prep.dispose()
 
   let s_a = SqliteShell::new(effect::Runtime::new())
-  s_a.keep_wal_file("uob-mpc-a", path)
+  s_a.keep_wal_file("uob-mpc-a", path, world=Some(world))
   let mut b_ran = false
   let sh_a = shell::Shell::stood_in(
     effect::Runtime::new(),
@@ -962,7 +966,7 @@ test "upgrade budget gate: concurrent repair of missing chat_opened_pack never p
       if op == "sql.exec" && !b_ran && str_arg(args, "sql") == Some("BEGIN IMMEDIATE") {
         b_ran = true
         let s_b = SqliteShell::new(effect::Runtime::new())
-        s_b.keep_wal_file("uob-mpc-b", path)
+        s_b.keep_wal_file("uob-mpc-b", path, world=Some(world))
         let db_b = uob_ok(store::open_account_db(uob_prod_shell(s_b, true), "uob-mpc-b"), "conn B repair").db
         oru_seed_state(db_b)
         db_b.close()
@@ -982,19 +986,19 @@ test "upgrade budget gate: concurrent repair of missing chat_opened_pack never p
   clb_rm_wal(dir, path)
 }
 
-test "upgrade budget gate: concurrent repair of missing drop_key trigger keeps B live rows" {
+test "upgrade budget gate: concurrent repair of missing drop_key trigger keeps B live rows" (world : World) {
   let dir = clb_mk_wal_dir("uob-drop-key-conc")
   let path = dir + "/account.db"
-  uob_seed_legacy_wal(path, 0, 0, 0, false)
+  uob_seed_legacy_wal(world, path, 0, 0, 0, false)
   let s_prep = SqliteShell::new(effect::Runtime::new())
-  s_prep.keep_wal_file("uob-dkc-prep", path)
+  s_prep.keep_wal_file("uob-dkc-prep", path, world=Some(world))
   let prep = uob_ok(store::open_account_db(s_prep.sh, "uob-dkc-prep"), "prep").db
   uob_ok(prep.exec("DROP TRIGGER chat_opened_named_drop_key;"), "drop drop_key trigger")
   prep.close()
   s_prep.dispose()
 
   let s_a = SqliteShell::new(effect::Runtime::new())
-  s_a.keep_wal_file("uob-dkc-a", path)
+  s_a.keep_wal_file("uob-dkc-a", path, world=Some(world))
   let mut b_ran = false
   let sh_a = shell::Shell::stood_in(
     effect::Runtime::new(),
@@ -1003,7 +1007,7 @@ test "upgrade budget gate: concurrent repair of missing drop_key trigger keeps B
       if op == "sql.exec" && !b_ran && str_arg(args, "sql") == Some("BEGIN IMMEDIATE") {
         b_ran = true
         let s_b = SqliteShell::new(effect::Runtime::new())
-        s_b.keep_wal_file("uob-dkc-b", path)
+        s_b.keep_wal_file("uob-dkc-b", path, world=Some(world))
         let db_b = uob_ok(store::open_account_db(uob_prod_shell(s_b, true), "uob-dkc-b"), "conn B repair").db
         uob_ok(db_b.exec("INSERT INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) VALUES ('ws/b', 'live-1', 1, 0, 'c-b', 'B', 1, 0, 1, '{}')"), "seed B live-1")
         db_b.close()
@@ -1022,12 +1026,12 @@ test "upgrade budget gate: concurrent repair of missing drop_key trigger keeps B
   clb_rm_wal(dir, path)
 }
 
-test "upgrade budget gate: uppercase view named CHAT_OPENED_NAMED_WAS blocks park without failing open" {
+test "upgrade budget gate: uppercase view named CHAT_OPENED_NAMED_WAS blocks park without failing open" (world : World) {
   let dir = clb_mk_wal_dir("uob-was-view")
   let path = dir + "/account.db"
-  uob_seed_legacy_wal(path, 3, 0, 0, false)
+  uob_seed_legacy_wal(world, path, 3, 0, 0, false)
   let s_prep = SqliteShell::new(effect::Runtime::new())
-  s_prep.keep_wal_file("uob-wv-prep", path)
+  s_prep.keep_wal_file("uob-wv-prep", path, world=Some(world))
   let prep = s_prep.open_beside("uob-wv-prep")
   let p_db = match prep {
     Ok(d) => d
@@ -1040,7 +1044,7 @@ test "upgrade budget gate: uppercase view named CHAT_OPENED_NAMED_WAS blocks par
   s_prep.dispose()
 
   let s_open = SqliteShell::new(effect::Runtime::new())
-  s_open.keep_wal_file("uob-wv-open", path)
+  s_open.keep_wal_file("uob-wv-open", path, world=Some(world))
   let db = uob_ok(store::open_account_db(uob_prod_shell(s_open, true), "uob-wv-open"), "open with uppercase *_was view").db
   uob_must(oru_has_obj(db, "view", "CHAT_OPENED_NAMED_WAS"), "view untouched")
   uob_must(uob_int(db, "SELECT count(*) FROM chat_opened_named") == 3, "legacy rows untouched")
@@ -1050,12 +1054,12 @@ test "upgrade budget gate: uppercase view named CHAT_OPENED_NAMED_WAS blocks par
   clb_rm_wal(dir, path)
 }
 
-test "upgrade budget gate: concurrent replacement with external WITHOUT ROWID table is never parked or dropped" {
+test "upgrade budget gate: concurrent replacement with external WITHOUT ROWID table is never parked or dropped" (world : World) {
   let dir = clb_mk_wal_dir("uob-ext-replace")
   let path = dir + "/account.db"
-  uob_seed_legacy_wal(path, 0, 0, 0, false)
+  uob_seed_legacy_wal(world, path, 0, 0, 0, false)
   let s_a = SqliteShell::new(effect::Runtime::new())
-  s_a.keep_wal_file("uob-er-a", path)
+  s_a.keep_wal_file("uob-er-a", path, world=Some(world))
   let mut b_ran = false
   let sh_a = shell::Shell::stood_in(
     effect::Runtime::new(),
@@ -1064,7 +1068,7 @@ test "upgrade budget gate: concurrent replacement with external WITHOUT ROWID ta
       if op == "sql.exec" && !b_ran && str_arg(args, "sql") == Some("BEGIN IMMEDIATE") {
         b_ran = true
         let s_b = SqliteShell::new(effect::Runtime::new())
-        s_b.keep_wal_file("uob-er-b", path)
+        s_b.keep_wal_file("uob-er-b", path, world=Some(world))
         let db_b = uob_ok(store::open_account_db(s_b.sh, "uob-er-b"), "conn B").db
         uob_ok(db_b.exec(
           "DROP TABLE chat_opened_named;" +
@@ -1080,7 +1084,7 @@ test "upgrade budget gate: concurrent replacement with external WITHOUT ROWID ta
   )
   // First prepare legacy named so A enters exec_retire_opened_tables.
   let s_prep = SqliteShell::new(effect::Runtime::new())
-  s_prep.keep_wal_file("uob-er-prep", path)
+  s_prep.keep_wal_file("uob-er-prep", path, world=Some(world))
   let prep = uob_ok(store::open_account_db(s_prep.sh, "uob-er-prep"), "prep").db
   oru_downgrade_table(prep, false, true, false)
   prep.close()

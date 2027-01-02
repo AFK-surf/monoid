@@ -107,7 +107,7 @@ fn main(world : World) -> Unit {
     Err(e) => must(e == "sql_native driver not installed before shell_native::open", e)
     Ok(_) => panic("native shell opened without the SQLite driver")
   }
-  sql_native::install()
+  sql_native::install(world)
   let sh = match shell_native::open(rt, base_dir) {
     Ok(s) => s
     Err(e) => panic("shell_native::open failed: " + e)

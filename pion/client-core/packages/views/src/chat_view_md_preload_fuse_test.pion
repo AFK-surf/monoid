@@ -57,7 +57,7 @@ fn cmf_ok[T](r : sql::SqlResult[T], msg : String) -> T {
   }
 }
 
-fn cmf_wal_open(tag : String) -> (sqlite_shell::SqliteShell, sql::Sql, String, String, String) {
+fn cmf_wal_open(world : World, tag : String) -> (sqlite_shell::SqliteShell, sql::Sql, String, String, String) {
   let mut root = cmf_env("TMPDIR")
   if root == "" { root = "/tmp" }
   while root.ends_with("/") { root = root.slice(0, root.length() - 1) }
@@ -66,8 +66,8 @@ fn cmf_wal_open(tag : String) -> (sqlite_shell::SqliteShell, sql::Sql, String, S
   let dir = unsafe { bytes_from_ptr(bytes_data_ptr(tmpl), tmpl.length() - 1) }.to_string()
   let path = dir + "/account.db"
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
-  sqlite_shell::seed_empty_account_file(path)
-  s.keep_wal_file(tag, path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  s.keep_wal_file(tag, path, world=Some(world))
   let db = cmf_ok(store::open_account_db(s.sh, tag), "open").db
   let _ = cmf_ok(store::ensure_md_kept_counted(db), "ensure md_kept")
   let _ = cmf_ok(db.exec("PRAGMA mmap_size = 0"), "mmap_size=0")
@@ -420,9 +420,9 @@ fn cmf_stale_cb() -> Option[(String, Int, String, String, String) -> Unit] {
   Some(fn(_st : String, _th : Int, _text : String, _key : String, _old : String) -> Unit {})
 }
 
-test "chat:make fuses msg, notice, and card context md_preload into 1 sql_md_many (cold & warm md_kept)" {
-  let (s, db, dir, path, ver) = cmf_wal_open("cmf-fuse")
-  let (s_ref, db_ref, dir_ref, path_ref, _) = cmf_wal_open("cmf-ref")
+test "chat:make fuses msg, notice, and card context md_preload into 1 sql_md_many (cold & warm md_kept)" (world : World) {
+  let (s, db, dir, path, ver) = cmf_wal_open(world, "cmf-fuse")
+  let (s_ref, db_ref, dir_ref, path_ref, _) = cmf_wal_open(world, "cmf-ref")
   let st = "ws/a"
   let (entries, seed_texts) = cmf_build_rich_page()
 
@@ -570,8 +570,8 @@ test "chat:make fuses msg, notice, and card context md_preload into 1 sql_md_man
   cmf_wal_close(s, db, dir, path)
 }
 
-test "chat:make keeps 0 extra sql_md_many with no cards, empty/whitespace contexts, older readings, >200 msgs, >512 keys, and MdTrees LRU eviction" {
-  let (s, db, dir, path, _) = cmf_wal_open("cmf-edge")
+test "chat:make keeps 0 extra sql_md_many with no cards, empty/whitespace contexts, older readings, >200 msgs, >512 keys, and MdTrees LRU eviction" (world : World) {
+  let (s, db, dir, path, _) = cmf_wal_open(world, "cmf-edge")
   let st = "ws/a"
 
   // 1. No cards and empty/whitespace contexts: 1 batch with md_later, 0 batches when md_later empty.
@@ -751,8 +751,8 @@ fn cmf_first_many_key_count(s : sqlite_shell::SqliteShell, from : Int) -> Int {
   -1
 }
 
-test "chat:make does not preload notices or cards dropped by without_passed or blocked_under" {
-  let (s, db, dir, path, _) = cmf_wal_open("cmf-dropped")
+test "chat:make does not preload notices or cards dropped by without_passed or blocked_under" (world : World) {
+  let (s, db, dir, path, _) = cmf_wal_open(world, "cmf-dropped")
   let st = "ws/a"
 
   let person_msg = fn(n : Int, text : String, waiting : Bool) -> (Int, base_codec::Json) {
@@ -925,8 +925,8 @@ test "chat:make does not preload notices or cards dropped by without_passed or b
   cmf_wal_close(s, db, dir, path)
 }
 
-test "chat:make stepped mode caps fused preload at PROJECT_CHAT_MD_PRELOAD_BATCH (200 keys)" {
-  let (s, db, dir, path, _) = cmf_wal_open("cmf-step-cap")
+test "chat:make stepped mode caps fused preload at PROJECT_CHAT_MD_PRELOAD_BATCH (200 keys)" (world : World) {
+  let (s, db, dir, path, _) = cmf_wal_open(world, "cmf-step-cap")
   let st = "ws/a"
   let always_yield = fn() -> Bool { true }
 
@@ -1043,11 +1043,11 @@ fn cmf_bench_one(
   )
 }
 
-test "chat:make fuse md preload bench (CHAT_FUSE_MD_BENCH=1)" {
+test "chat:make fuse md preload bench (CHAT_FUSE_MD_BENCH=1)" (world : World) {
   let dump = cmf_env("CHAT_FUSE_MD_DUMP")
   let bench = cmf_env("CHAT_FUSE_MD_BENCH") == "1"
   if dump == "" && !bench { return }
-  let (s, db, dir, path, ver) = cmf_wal_open("cmf-bench")
+  let (s, db, dir, path, ver) = cmf_wal_open(world, "cmf-bench")
   let st = "ws/a"
   let (rich, rich_seed) = cmf_build_rich_page()
   let (qheavy, qheavy_seed) = cmf_build_questions_heavy_page()

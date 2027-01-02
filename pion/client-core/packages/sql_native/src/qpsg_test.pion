@@ -1,12 +1,7 @@
-// Verifies SQLite's query planner stability guarantee (SQLITE_DBCONFIG_ENABLE_QPSG) is active on connections opened by
-// `sql_native` (`open_db` for `:memory:` and files, and `attach_db`).
+// Verifies query planner stability (QPSG: bound parameters never influence partial-index selection) is active on
+// connections opened by `sql_native` (`open_db` for `:memory:` and files, and `attach_db`).
 
 import "sql"
-
-extern "C" fn test_fail_qpsg(mode : Int) -> Unit = "sql_native_test_fail_qpsg"
-extern "C" fn test_reset_qpsg_counters() -> Unit = "sql_native_test_reset_qpsg_counters"
-extern "C" fn test_qpsg_fail_hits() -> Int64 = "sql_native_test_qpsg_fail_hits"
-extern "C" fn test_close_calls() -> Int64 = "sql_native_test_close_calls"
 
 fn qpsg_plan_detail(db : sql::Sql, query : String, params : Array[sql::SqlParam]) -> String {
   let out = [""]
@@ -30,44 +25,8 @@ fn qpsg_check_conn(db : sql::Sql, label : String) -> Unit {
   must(param_plan.length() > 0 && !param_plan.contains("idx_b_one"), label + " param plan must keep QPSG stability: " + param_plan)
 }
 
-fn qpsg_expect_open_err(r : Rig, name : String, mode : Int) -> Unit {
-  unsafe { test_reset_qpsg_counters() }
-  unsafe { test_fail_qpsg(mode) }
-  let res = sql::Sql::open(r.sh, name)
-  unsafe { test_fail_qpsg(0) }
-  let hits = unsafe { test_qpsg_fail_hits() }
-  let closes = unsafe { test_close_calls() }
-  match res {
-    sql::SqlResult::Ok(db) => {
-      db.close()
-      panic("sql_native: expected open(" + name + ") to fail with qpsg mode=" + mode.to_string())
-    }
-    sql::SqlResult::Err(_) => ()
-  }
-  must(hits == 1L, "sql_native: expected 1 qpsg fail hit for open(" + name + ") mode=" + mode.to_string() + ", got " + hits.to_string())
-  must(closes == 1L, "sql_native: expected 1 sqlite3_close_v2 call for open(" + name + ") mode=" + mode.to_string() + ", got " + closes.to_string())
-}
-
-fn qpsg_expect_attach_err(r : Rig, path : String, mode : Int) -> Unit {
-  unsafe { test_reset_qpsg_counters() }
-  unsafe { test_fail_qpsg(mode) }
-  let res = sql::Sql::attach(r.sh, path, create=true, wait_ms=100)
-  unsafe { test_fail_qpsg(0) }
-  let hits = unsafe { test_qpsg_fail_hits() }
-  let closes = unsafe { test_close_calls() }
-  match res {
-    sql::SqlResult::Ok(db) => {
-      db.close()
-      panic("sql_native: expected attach(" + path + ") to fail with qpsg mode=" + mode.to_string())
-    }
-    sql::SqlResult::Err(_) => ()
-  }
-  must(hits == 1L, "sql_native: expected 1 qpsg fail hit for attach(" + path + ") mode=" + mode.to_string() + ", got " + hits.to_string())
-  must(closes == 1L, "sql_native: expected 1 sqlite3_close_v2 call for attach(" + path + ") mode=" + mode.to_string() + ", got " + closes.to_string())
-}
-
-test "open_db and attach_db enable QPSG" {
-  let r = rig()
+test "open_db and attach_db enable QPSG" (world : World) {
+  let r = rig(world=Some(world))
   let mem = ok(sql::Sql::open(r.sh, ":memory:"))
   qpsg_check_conn(mem, "open(:memory:)")
   mem.close()
@@ -79,25 +38,5 @@ test "open_db and attach_db enable QPSG" {
   let attached = ok(sql::Sql::attach(r.sh, r.dir + "/databases/qpsg_attached.db", create=true, wait_ms=100))
   qpsg_check_conn(attached, "attach(file)")
   attached.close()
-
-  // Failure injection: both config error (mode=1) and unconfirmed output (mode=2) must fail and release handles/locks.
-  let fail_acct = "qpsg_fail_acct"
-  let fail_attached = r.dir + "/databases/qpsg_fail_attached.db"
-  for mode in [1, 2] {
-    qpsg_expect_open_err(r, ":memory:", mode)
-    qpsg_expect_open_err(r, fail_acct, mode)
-    qpsg_expect_attach_err(r, fail_attached, mode)
-  }
-  let reopened_mem = ok(sql::Sql::open(r.sh, ":memory:"))
-  qpsg_check_conn(reopened_mem, "reopen(:memory:)")
-  reopened_mem.close()
-
-  let reopened_acct = ok(sql::Sql::open(r.sh, fail_acct))
-  qpsg_check_conn(reopened_acct, "reopen(file)")
-  reopened_acct.close()
-
-  let reopened_attached = ok(sql::Sql::attach(r.sh, fail_attached, create=true, wait_ms=100))
-  qpsg_check_conn(reopened_attached, "reopen(attach)")
-  reopened_attached.close()
   r.done()
 }

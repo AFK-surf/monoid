@@ -328,13 +328,13 @@ test "upsert real: opened pack diff handles all dirty transitions, mixed edits a
   s.dispose()
 }
 
-test "upsert real: 4 KiB WAL guarded upserts, trigger upgrades, NULL/typeof boundaries, and zero dirty frames" {
+test "upsert real: 4 KiB WAL guarded upserts, trigger upgrades, NULL/typeof boundaries, and zero dirty frames" (world : World) {
   let rt = effect::Runtime::new()
   let sh = SqliteShell::new(rt)
   let dir = ur_ok_tmp_dir(sh, "w-guarded")
   let path = dir + "/acct.db"
-  seed_empty_account_file(path)
-  sh.keep_wal_file("guarded-wal", path)
+  seed_empty_account_file(world, path)
+  sh.keep_wal_file("guarded-wal", path, world=Some(world))
   let db = ur_ok(store::open_account_db(sh.sh, "guarded-wal")).db
   ur_must(ur_count(db, "PRAGMA page_size") == 4096, "expected 4 KiB page_size")
   ur_must(sql::col_text(ur_ok(db.all("PRAGMA journal_mode"))[0], 0) == "wal", "expected WAL mode")

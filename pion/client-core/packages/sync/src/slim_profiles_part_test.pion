@@ -86,7 +86,7 @@ fn spp_machine_profile(i : Int) -> base_codec::Json {
   }
 }
 
-test "slim profiles part: kept slim, read as the whole part reads, by every reader and each profile" {
+test "slim profiles part: kept slim, read as the whole part reads, by every reader and each profile" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let (core, ps) = sab_station(rt, sh, "spp-slim")
@@ -150,7 +150,7 @@ test "slim profiles part: kept slim, read as the whole part reads, by every read
   sh.dispose()
 }
 
-test "slim profiles part: the accounts' rows let go of as a profile moves, kept as nothing of them does" {
+test "slim profiles part: the accounts' rows let go of as a profile moves, kept as nothing of them does" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let (core, ps) = sab_station(rt, sh, "spp-rows")
@@ -182,7 +182,7 @@ fn spp_two(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String) 
   core
 }
 
-test "slim profiles part: a slot gone or not JSON is read of the overview, never half of it, never an error" {
+test "slim profiles part: a slot gone or not JSON is read of the overview, never half of it, never an error" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   for broken in ["DELETE FROM station_profile WHERE address = 'ws/a' AND ord = 1", "UPDATE station_profile SET json = '{' WHERE address = 'ws/a' AND ord = 1", "UPDATE station_profile SET json = '{' WHERE address = 'ws/a' AND ord = 0"] {
@@ -221,7 +221,7 @@ test "slim profiles part: a slot gone or not JSON is read of the overview, never
   sh.dispose()
 }
 
-test "slim profiles part: a slot written outside the writer lets the accounts' rows go, one rolled back keeps them" {
+test "slim profiles part: a slot written outside the writer lets the accounts' rows go, one rolled back keeps them" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let (core, _) = sab_station(rt, sh, "spp-slot-rows")
@@ -278,7 +278,7 @@ fn spp_gpu_steps(n : Int, machines : Bool) -> Int64 {
   steps
 }
 
-test "slim profiles part: chatGpus reads ten times the profiles in at most twelve times the steps" {
+test "slim profiles part: chatGpus reads ten times the profiles in at most twelve times the steps" (world : World) {
   ignore(spp_gpu_steps(0, false))
   for machines in [false, true] {
     let small = spp_gpu_steps(10, machines)
@@ -287,7 +287,7 @@ test "slim profiles part: chatGpus reads ten times the profiles in at most twelv
   }
 }
 
-test "slim profiles part: chatGpus keeps duplicate ids in order and reads escaped names" {
+test "slim profiles part: chatGpus keeps duplicate ids in order and reads escaped names" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "spp-duplicate")
@@ -369,7 +369,7 @@ fn spp_row(core : ClientCore, address : String) -> String {
   }
 }
 
-test "slim profiles part: the accounts' rows made again of parts kept slim read none of their overviews" {
+test "slim profiles part: the accounts' rows made again of parts kept slim read none of their overviews" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let (core, _) = sab_station(rt, sh, "spp-cold")
@@ -418,7 +418,7 @@ test "slim profiles part: the accounts' rows made again of parts kept slim read 
   sh.dispose()
 }
 
-test "slim profiles part: a part kept slim of explicit empty profiles caches profile_row and falls back when absent" {
+test "slim profiles part: a part kept slim of explicit empty profiles caches profile_row and falls back when absent" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "spp-none")
@@ -444,13 +444,13 @@ test "slim profiles part: a part kept slim of explicit empty profiles caches pro
   sh.dispose()
 }
 
-test "slim profiles part: dual-connection data_version invalidation and brief half-NULL with present::logins_offered" {
+test "slim profiles part: dual-connection data_version invalidation and brief half-NULL with present::logins_offered" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/spp-dv-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("spp-dv-a", path)
-  sh.keep_wal_file("spp-dv-b", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("spp-dv-a", path, world=Some(world))
+  sh.keep_wal_file("spp-dv-b", path, world=Some(world))
   let conn_a = pcb_ok(store::open_account_db(sh.sh, "spp-dv-a")).db
   let conn_b = pcb_ok(store::open_account_db(sh.sh, "spp-dv-b")).db
   mt_exec(conn_a, "PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL")
@@ -548,7 +548,7 @@ test "slim profiles part: dual-connection data_version invalidation and brief ha
   sto_cleanup_disk_db(path)
 }
 
-test "slim profiles part: slots that cannot all be read make the accounts' rows of the overview, never of half, never an error" {
+test "slim profiles part: slots that cannot all be read make the accounts' rows of the overview, never of half, never an error" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let mut n = 0
