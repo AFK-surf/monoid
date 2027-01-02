@@ -17,6 +17,7 @@ fn marks_ws_summary(summary : Bool, summary_need_items : Option[(String) -> Bool
 }
 
 struct MarksTopology {
+  db : sql::Sql
   guard_ : store::DbGuard
   rows : Array[MarksWorkspaceInfo]
 }
@@ -94,7 +95,7 @@ fn marks_topology_station(prior : Map[String, (String, String)], next : Map[Stri
 fn MarksMemo::marks_topology(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[MarksTopology] {
   self.sync_rollback_losses(db)
   match self.topology {
-    Some(t) if t.guard_.is_current(db) => return sql::SqlResult::Ok(t)
+    Some(t) if physical_equal(db, t.db) && t.guard_.is_current(db) => return sql::SqlResult::Ok(t)
     _ => ()
   }
   let guard_ = store::DbGuard::new(["workspace", "station"], require_trusted=false)
@@ -119,7 +120,7 @@ fn MarksMemo::marks_topology(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[
     }
     rows.push(MarksWorkspaceInfo::{ id: wr.id, name, emoji, icon, stations })
   }
-  let t = MarksTopology::{ guard_, rows }
+  let t = MarksTopology::{ db, guard_, rows }
   if guard_.is_current(db) {
     self.topology = Some(t)
     kept.workspaces = ws_next

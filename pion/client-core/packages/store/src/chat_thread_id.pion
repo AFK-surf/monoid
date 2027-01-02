@@ -119,15 +119,13 @@ pub struct OpenChatRead {
 }
 
 pub fn open_chat_record(db : sql::Sql, station : String, thread : Int, held : Array[OpenChatRead]) -> sql::SqlResult[Option[ChatRecord]] {
-  let g = DbGuard::new(["chat"])
-  let ok = g.settle(db) is DbSettle::Reset
-  if ok {
-    for r in held {
-      if r.station == station && r.thread == thread && physical_equal(db, r.db) && r.guard_.is_current(db) {
-        return sql::SqlResult::Ok(r.row)
-      }
+  for r in held {
+    if r.station == station && r.thread == thread && physical_equal(db, r.db) && r.guard_.is_current(db) {
+      return sql::SqlResult::Ok(r.row)
     }
   }
+  let g = DbGuard::new(["chat"])
+  let ok = g.settle(db) is DbSettle::Reset
   let result = get_chat_by_thread(db, station, thread)
   match result {
     sql::SqlResult::Ok(row) if ok && g.is_current(db) => {

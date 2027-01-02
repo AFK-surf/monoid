@@ -182,9 +182,12 @@ pub fn MarksMemo::changing_changed(
 }
 
 fn MarksMemo::changing_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[Map[String, MarksChanging]] {
+  self.bind_db(db)
   if self.changing_guard.is_current(db) {
     return sql::SqlResult::Ok(self.changing_by_station)
   }
+  let next_guard = store::DbGuard::new(["changing"], require_trusted=false, allow_read_only=true)
+  let settled = next_guard.settle(db) is store::DbSettle::Reset
   let rows = match store::list_all_changing(db) {
     sql::SqlResult::Err(e) => {
       self.clear_projection()
@@ -223,7 +226,12 @@ fn MarksMemo::changing_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[Ma
     }
   }
   self.db_id = db.id
-  let _ = self.changing_guard.settle(db)
+  self.db_ref = Some(db)
+  if settled && next_guard.is_current(db) {
+    self.changing_guard = next_guard
+  } else {
+    self.changing_guard.clear()
+  }
   sql::SqlResult::Ok(self.changing_by_station)
 }
 

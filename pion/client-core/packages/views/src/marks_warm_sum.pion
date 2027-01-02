@@ -31,6 +31,7 @@ fn MarksMemo::marks_sum_viewer_key(self : MarksMemo) -> String {
 /// Drop all DB-derived projection state and queued writes after an outer `soon_tx` or inner savepoint rollback
 /// while keeping local overlays (`sent_in_*`, `ask_settled*`) and self-validating `said_after`.
 fn MarksMemo::sync_rollback_losses(self : MarksMemo, db : sql::Sql) -> Unit {
+  self.bind_db(db)
   let losses = db.soon_rollback_count()
   if self.db_losses != losses {
     if self.db_losses >= 0L {
@@ -41,9 +42,9 @@ fn MarksMemo::sync_rollback_losses(self : MarksMemo, db : sql::Sql) -> Unit {
     self.db_losses = losses
   }
   if db.in_savepoint() {
-    let target_db = db.id
+    let bound = self.bind_seq
     db.on_savepoint_rollback(fn() -> Unit {
-      if self.db_id == target_db {
+      if self.bind_seq == bound {
         self.marks_pending.clear()
         self.kept_pending.clear()
         self.clear_projection()

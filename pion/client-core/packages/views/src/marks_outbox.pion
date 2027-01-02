@@ -29,9 +29,9 @@ struct MarksUnsentRaw {
 /// Per-station incremental cache of failed-outbox thread chat metadata (`store::get_chat_by_thread`),
 /// avoiding O(F) point lookups, O(F) `changing` reloads, and O(F) JSON fingerprint serialization.
 struct MarksUnsentStation {
-  outbox_guard : store::DbGuard
+  mut outbox_guard : store::DbGuard
   mut changing_rev : Int
-  chat_guard : store::DbGuard
+  mut chat_guard : store::DbGuard
   dirty_ids : Map[String, Bool]
   dirty_summary_threads : Map[Int, Bool]
   raw_by_thread : Map[Int, MarksUnsentRaw]
@@ -223,7 +223,12 @@ fn MarksMemo::unsent_chats_for(
       }
       // 2. Outbox delta: O(Δ) single-thread refresh when incrementally notified; full diff only on full reload.
       if !cached.outbox_guard.is_current(db) {
-        if !self.outbox_full_reloaded_stations.contains(st) {
+        let next_ob = store::DbGuard::new(["outbox"], require_trusted=false)
+        let ob_settled = next_ob.settle(db) is store::DbSettle::Reset
+        let next_ob_chat = store::DbGuard::new(["chat"], require_trusted=false)
+        let ob_chat_settled = next_ob_chat.settle(db) is store::DbSettle::Reset
+        let full_reload = self.outbox_full_reloaded_stations.contains(st)
+        if !full_reload {
           match self.dirty_unsent_outbox_threads.get(st) {
             Some(delta_ths) => {
               for th in delta_ths.keys() {
@@ -253,13 +258,10 @@ fn MarksMemo::unsent_chats_for(
                   }
                 }
               }
-              self.dirty_unsent_outbox_threads.remove(st)
             }
             None => ()
           }
         } else {
-          self.outbox_full_reloaded_stations.remove(st)
-          self.dirty_unsent_outbox_threads.remove(st)
           for th in cached.tracked_threads.keys() {
             if !st_unsent.contains(th) {
               cached.tracked_threads.remove(th)
@@ -288,39 +290,57 @@ fn MarksMemo::unsent_chats_for(
             }
           }
         }
-        let _ = cached.outbox_guard.settle(db)
+        if ob_settled && next_ob.is_current(db) {
+          self.outbox_full_reloaded_stations.remove(st)
+          self.dirty_unsent_outbox_threads.remove(st)
+          cached.outbox_guard = next_ob
+        } else {
+          self.outbox_full_reloaded_stations.set(st, true)
+          cached.outbox_guard.clear()
+        }
+        if !ob_chat_settled || !next_ob_chat.is_current(db) {
+          cached.chat_guard.clear()
+        }
       }
-      // 3. Chat delta: O(Δ) single-row refresh for notified dirty ids on this station.
-      if cached.dirty_ids.length() > 0 {
+      // 3. Chat delta: O(Δ) single-row refresh for notified dirty ids, or fail-closed refresh of all
+      // tracked failed-outbox threads when an unnotified chat write invalidated `chat_guard`.
+      let chat_stale = !cached.chat_guard.is_current(db)
+      if cached.dirty_ids.length() > 0 || chat_stale {
+        let next_chat = store::DbGuard::new(["chat"], require_trusted=false)
+        let chat_settled = next_chat.settle(db) is store::DbSettle::Reset
         let threads_to_refresh : Map[Int, Bool] = Map::new()
-        for cid in cached.dirty_ids.keys() {
-          match cached.raw_by_chat_id.get(cid) {
-            Some(th) => threads_to_refresh.set(th, true)
-            None => {
-              if cached.by_thread.length() < cached.tracked_threads.length() {
-                let rec = match store::get_chat_by_key(db, st, 0, cid) {
-                  sql::SqlResult::Err(e) => {
-                    self.unsent_chats_by_station.remove(st)
-                    self.outbox_summary_by_station.remove(st)
-                    return sql::SqlResult::Err(e)
-                  }
-                  sql::SqlResult::Ok(r) => r
-                }
-                match rec {
-                  Some(r) => {
-                    let parsed = parse_json_or_null(r.json)
-                    match j_opt_int(parsed, "thread") {
-                      Some(th) if cached.tracked_threads.contains(th) => {
-                        let raw = marks_unsent_raw_of(Some(r), th)
-                        cached.set_raw(th, Some(raw))
-                        if cached.set_thread(th, marks_unsent_eval_raw(raw, st_changing)) {
-                          changed = true
-                        }
-                      }
-                      _ => ()
+        if cached.dirty_ids.length() == 0 && chat_stale {
+          for th in cached.tracked_threads.keys() { threads_to_refresh.set(th, true) }
+        } else {
+          for cid in cached.dirty_ids.keys() {
+            match cached.raw_by_chat_id.get(cid) {
+              Some(th) => threads_to_refresh.set(th, true)
+              None => {
+                if cached.by_thread.length() < cached.tracked_threads.length() {
+                  let rec = match store::get_chat_by_key(db, st, 0, cid) {
+                    sql::SqlResult::Err(e) => {
+                      self.unsent_chats_by_station.remove(st)
+                      self.outbox_summary_by_station.remove(st)
+                      return sql::SqlResult::Err(e)
                     }
+                    sql::SqlResult::Ok(r) => r
                   }
-                  None => ()
+                  match rec {
+                    Some(r) => {
+                      let parsed = parse_json_or_null(r.json)
+                      match j_opt_int(parsed, "thread") {
+                        Some(th) if cached.tracked_threads.contains(th) => {
+                          let raw = marks_unsent_raw_of(Some(r), th)
+                          cached.set_raw(th, Some(raw))
+                          if cached.set_thread(th, marks_unsent_eval_raw(raw, st_changing)) {
+                            changed = true
+                          }
+                        }
+                        _ => ()
+                      }
+                    }
+                    None => ()
+                  }
                 }
               }
             }
@@ -341,9 +361,13 @@ fn MarksMemo::unsent_chats_for(
             changed = true
           }
         }
-        cached.dirty_ids.clear()
+        if chat_settled && next_chat.is_current(db) {
+          cached.dirty_ids.clear()
+          cached.chat_guard = next_chat
+        } else {
+          cached.chat_guard.clear()
+        }
       }
-      let _ = cached.chat_guard.settle(db)
       if changed {
         self.next_rev += 1
         cached.rev = self.next_rev
@@ -353,9 +377,9 @@ fn MarksMemo::unsent_chats_for(
     None => {
       st_changing.unsent.clear()
       let outbox_guard = store::DbGuard::new(["outbox"], require_trusted=false)
-      let _ = outbox_guard.settle(db)
+      let ob_settled = outbox_guard.settle(db) is store::DbSettle::Reset
       let chat_guard = store::DbGuard::new(["chat"], require_trusted=false)
-      let _ = chat_guard.settle(db)
+      let chat_settled = chat_guard.settle(db) is store::DbSettle::Reset
       let fresh = MarksUnsentStation::{
         outbox_guard,
         changing_rev: st_changing.rev,
@@ -387,11 +411,16 @@ fn MarksMemo::unsent_chats_for(
       }
       // (the outbox summary kept for the station stays: only the threads read here are made again in it)
       for th in st_unsent.keys() { fresh.dirty_summary_threads.set(th, true) }
-      self.dirty_unsent_outbox_threads.remove(st)
-      self.outbox_full_reloaded_stations.remove(st)
       self.next_rev += 1
       fresh.rev = self.next_rev
-      self.unsent_chats_by_station.set(st, fresh)
+      if ob_settled && chat_settled && fresh.outbox_guard.is_current(db) && fresh.chat_guard.is_current(db) {
+        self.dirty_unsent_outbox_threads.remove(st)
+        self.outbox_full_reloaded_stations.remove(st)
+        self.unsent_chats_by_station.set(st, fresh)
+      } else {
+        fresh.outbox_guard.clear()
+        fresh.chat_guard.clear()
+      }
       sql::SqlResult::Ok((fresh.by_thread, fresh.rev))
     }
   }

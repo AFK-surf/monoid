@@ -92,10 +92,12 @@ test "R23 marks DbGuard caches invalidate on savepoint rollback, table write, an
   // Warm MarksTopology, changing_guard, outbox_guard, outbox_notified_guard, and MarksUnsentStation.
   let topo0 = match memo.marks_topology(db) { sql::SqlResult::Ok(t) => t; sql::SqlResult::Err(e) => panic(e.message) }
   w200_must(topo0.guard_.is_current(db), "MarksTopology guard current after load")
-  let _ = w200_ok(memo.changing_map(db))
+  let ch0 = w200_ok(memo.changing_map(db))
   w200_must(memo.changing_guard.is_current(db), "changing_guard current after load")
   let ob0 = w200_ok(memo.failed_outbox_map(db))
   w200_must(ob0.get(st).is_some() && memo.outbox_guard.is_current(db) && memo.outbox_notified_guard.is_current(db), "outbox guards current after load")
+  let (uc0, _) = w200_ok(memo.unsent_chats_for(db, st, ob0.get(st).unwrap_or(Map::new()), ch0.get(st).unwrap_or(marks_changing_none())))
+  w200_must(uc0.get(10).is_some(), "MarksUnsentStation warmed with thread 10")
   // Direct table write invalidates MarksTopology, changing_guard, outbox_guard.
   let _ = w200_ok(db.run("UPDATE station SET json = json WHERE 0"))
   w200_must(!topo0.guard_.is_current(db), "station write invalidates MarksTopology.guard_")
@@ -105,8 +107,9 @@ test "R23 marks DbGuard caches invalidate on savepoint rollback, table write, an
   w200_must(!memo.outbox_guard.is_current(db), "outbox write invalidates outbox_guard")
   // Reload and verify deferred rollback invalidates all guards.
   let topo1 = match memo.marks_topology(db) { sql::SqlResult::Ok(t) => t; sql::SqlResult::Err(e) => panic(e.message) }
-  let _ = w200_ok(memo.changing_map(db))
-  let _ = w200_ok(memo.failed_outbox_map(db))
+  let ch1 = w200_ok(memo.changing_map(db))
+  let ob1 = w200_ok(memo.failed_outbox_map(db))
+  let _ = w200_ok(memo.unsent_chats_for(db, st, ob1.get(st).unwrap_or(Map::new()), ch1.get(st).unwrap_or(marks_changing_none())))
   let _ = db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
     b.run("UPDATE outbox SET json = json WHERE 0")
   })
@@ -115,29 +118,38 @@ test "R23 marks DbGuard caches invalidate on savepoint rollback, table write, an
   w200_must(!memo.changing_guard.is_current(db), "rollback_soon invalidates changing_guard")
   w200_must(!memo.outbox_guard.is_current(db), "rollback_soon invalidates outbox_guard")
   w200_must(!memo.outbox_notified_guard.is_current(db), "rollback_soon invalidates outbox_notified_guard")
-  // Real SQLite savepoint rollback inside Burst::in_tx never leaves dirty rows or stale guards.
+  // Real nested Burst::in_tx savepoint rollback inside an outer soon_tx never leaves dirty rows or stale guards.
   let topo2 = match memo.marks_topology(db) { sql::SqlResult::Ok(t) => t; sql::SqlResult::Err(e) => panic(e.message) }
-  let _ = db.run("SAVEPOINT r23_sp")
-  let _ = w200_ok(db.run("DELETE FROM outbox WHERE station = ? AND thread = 10", params=[base_codec::json_str(st)]))
-  let _ = db.run("ROLLBACK TO SAVEPOINT r23_sp")
-  let _ = db.run("RELEASE SAVEPOINT r23_sp")
-  let ob_after_sp = w200_ok(memo.failed_outbox_map(db))
-  w200_must(ob_after_sp.get(st).is_some(), "savepoint rollback preserves outbox row and reloads cleanly")
-  // DB switch to db2 invalidates every guard (zero stale hits across handles).
-  w200_must(!topo2.guard_.is_current(db2), "db switch invalidates MarksTopology.guard_")
   let _ = w200_ok(memo.changing_map(db))
-  let _ = w200_ok(memo.failed_outbox_map(db))
-  w200_must(!memo.changing_guard.is_current(db2), "db switch invalidates changing_guard")
-  w200_must(!memo.outbox_guard.is_current(db2), "db switch invalidates outbox_guard")
+  let ob_pre_sp = w200_ok(memo.failed_outbox_map(db))
+  w200_must(ob_pre_sp.get(st).is_some(), "outbox seeded before nested savepoint")
+  let outer_sp = db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(_ : sql::Burst) -> sql::SqlResult[Unit] {
+    let inner_sp = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      let _ = w200_ok(b.run("DELETE FROM outbox WHERE station = ? AND thread = 10", params=[base_codec::json_str(st)]))
+      let _ = w200_ok(memo.failed_outbox_map(db))
+      match b.run("INSERT INTO no_such_table_r23 VALUES (1)") {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => panic("expected inner savepoint abort")
+      }
+    })
+    w200_must(inner_sp is sql::SqlResult::Err(_), "inner savepoint rolled back")
+    sql::SqlResult::Ok(())
+  })
+  w200_must(outer_sp is sql::SqlResult::Ok(()), "outer soon_tx survived inner savepoint rollback")
+  let ob_after_sp = w200_ok(memo.failed_outbox_map(db))
+  w200_must(ob_after_sp.get(st).is_some(), "nested savepoint rollback preserves outbox row and reloads cleanly")
+  // DB switch to db2 (same db.id == 1!) invalidates every guard and clears projection cleanly.
+  w200_must(db.id == db2.id, "two independent WAL shells share db.id == 1")
+  w200_must(!topo2.guard_.is_current(db2) || !physical_equal(db, topo2.db), "db2 does not match db1 MarksTopology handle")
   let ob2 = w200_ok(memo.failed_outbox_map(db2))
   w200_must(ob2.get(st).is_none(), "db2 sees empty outbox (no stale hit from db1)")
-  // MarksSumSnapshot.chat_guard invalidates on chat write, rollback_soon, and db2.
+  // MarksSumSnapshot checks both physical handle and chat_guard.
   let cg = store::DbGuard::new(["chat"], require_trusted=false)
   let _ = cg.settle(db)
-  let snap = MarksSumSnapshot::{ chat_guard: cg, losses: db.soon_rollback_count(), waits_gens: [], ids: Map::new(), fails_ok: true, zero_nonwait: false }
+  let snap = MarksSumSnapshot::{ db, chat_guard: cg, losses: db.soon_rollback_count(), waits_gens: [], ids: Map::new(), fails_ok: true, zero_nonwait: false }
   let want = MarksSumWant::{ ids: [], fails: false }
   w200_must(snap.holds(db, st, want), "MarksSumSnapshot holds before mutation")
-  w200_must(!snap.holds(db2, st, want), "MarksSumSnapshot rejects db2")
+  w200_must(!snap.holds(db2, st, want), "MarksSumSnapshot rejects db2 even with equal db.id")
   let _ = w200_ok(db.run("UPDATE chat SET id = id WHERE 0"))
   w200_must(!snap.holds(db, st, want), "MarksSumSnapshot rejects chat write")
   db.close()
@@ -146,4 +158,113 @@ test "R23 marks DbGuard caches invalidate on savepoint rollback, table write, an
   sh2.dispose()
   w200_wal_cleanup(dir, path)
   w200_wal_cleanup(dir2, path2)
+}
+
+test "R23 P1-1: equal db.id and equal table generations across two WAL shells never cross-read or falsely clear memo" {
+  let (dbA, shA, dirA, pathA) = w200_wal_open("r23-p11-a")
+  let (dbB, shB, dirB, pathB) = w200_wal_open("r23-p11-b")
+  w200_must(dbA.id == dbB.id, "independent shells collide on db.id")
+  w200_roster(dbA, 1)
+  w200_roster(dbB, 1)
+  let st = w200_st(1)
+  w200_put_chat(dbA, st, "c1", 10, 2, "AlphaTitle", "[]")
+  w200_put_chat(dbB, st, "c1", 10, 2, "BetaTitle", "[]")
+  let _ = w200_ok(dbA.run("INSERT OR REPLACE INTO outbox (station, thread, json) VALUES (?, 10, '[{\"id\":\"m1\",\"state\":\"failed\",\"text\":\"errA\"}]')", params=[base_codec::json_str(st)]))
+  let _ = w200_ok(dbB.run("INSERT OR REPLACE INTO outbox (station, thread, json) VALUES (?, 10, '[{\"id\":\"m2\",\"state\":\"failed\",\"text\":\"errB\"}]')", params=[base_codec::json_str(st)]))
+  let _ = w200_ok(dbA.run("INSERT OR REPLACE INTO changing (station, id, json) VALUES (?, 1, '{\"kind\":\"archive\",\"thread\":10,\"archived\":true}')", params=[base_codec::json_str(st)]))
+  let _ = w200_ok(dbB.run("INSERT OR REPLACE INTO changing (station, id, json) VALUES (?, 2, '{\"kind\":\"rename\",\"thread\":10}')", params=[base_codec::json_str(st)]))
+  let _ = w200_ok(dbA.run("UPDATE workspace SET json = json_set(json, '$.name', 'WorkspaceAlpha', '$.stations[0].name', 'StationAlpha') WHERE id = ?", params=[base_codec::json_str(W200_WS)]))
+  let _ = w200_ok(dbB.run("UPDATE workspace SET json = json_set(json, '$.name', 'WorkspaceBeta', '$.stations[0].name', 'StationBeta') WHERE id = ?", params=[base_codec::json_str(W200_WS)]))
+  let _ = w200_ok(dbA.flush_soon())
+  let _ = w200_ok(dbB.flush_soon())
+  let memo = MarksMemo::new()
+  // Warm memo on dbA inside an open savepoint so A registers an on_savepoint_rollback callback.
+  let _ = dbA.run("SAVEPOINT sp_a")
+  let _ = w200_ok(memo.marks_topology(dbA))
+  let chA = w200_ok(memo.changing_map(dbA))
+  let obA = w200_ok(memo.failed_outbox_map(dbA))
+  w200_must(chA.get(st).is_some() && obA.get(st).is_some(), "dbA warmed")
+  let obA_str = match obA.get(st) { Some(m) => match m.get(10) { Some(j) => base_codec::json_stringify(j); None => "" }; None => "" }
+  w200_must(obA_str.contains("errA"), "dbA sees errA")
+  // Switch same memo to dbB (equal db.id and equal table generations!) and compare against fresh MarksMemo.
+  let topoB = w200_ok(memo.marks_topology(dbB))
+  let topoB_fresh = w200_ok(MarksMemo::new().marks_topology(dbB))
+  w200_must(topoB.rows[0].name == topoB_fresh.rows[0].name && topoB.rows[0].name == "WorkspaceBeta" && topoB.rows[0].stations[0].name == "StationBeta", "topology matches dbB without cross-read: " + topoB.rows[0].name + "/" + topoB.rows[0].stations[0].name)
+  let obB = w200_ok(memo.failed_outbox_map(dbB))
+  let obB_str = match obB.get(st) { Some(m) => match m.get(10) { Some(j) => base_codec::json_stringify(j); None => "" }; None => "" }
+  w200_must(obB_str.contains("errB") && !obB_str.contains("errA"), "outbox matches dbB without cross-read")
+  let chB = w200_ok(memo.changing_map(dbB))
+  w200_must(match chB.get(st) { Some(c) => c.by_thread.get(10L).is_none(); None => true }, "changing matches dbB (no archive from dbA)")
+  let _ = w200_ok(memo.marks_topology(dbB))
+  // Trigger dbA's delayed savepoint rollback: must NOT clear dbB's memo!
+  let _ = dbA.run("ROLLBACK TO SAVEPOINT sp_a")
+  let _ = dbA.run("RELEASE SAVEPOINT sp_a")
+  w200_must(memo.outbox_guard.is_current(dbB) && memo.changing_guard.is_current(dbB), "dbA delayed rollback did not clear dbB memo")
+  w200_must(match memo.topology { Some(t) => physical_equal(t.db, dbB) && t.guard_.is_current(dbB); None => false }, "dbB topology survived dbA rollback")
+  dbA.close()
+  dbB.close()
+  shA.dispose()
+  shB.dispose()
+  w200_wal_cleanup(dirA, pathA)
+  w200_wal_cleanup(dirB, pathB)
+}
+
+test "R23 P1-2 & P1-3: concurrent outbox write during incremental read is never swallowed and unnotified chat write refreshes failed outbox chat" {
+  let (db, sh, dir, path) = w200_wal_open("r23-p12-p13")
+  w200_roster(db, 2)
+  let st1 = w200_st(1)
+  let st2 = w200_st(2)
+  w200_put_chat(db, st1, "c1", 10, 2, "OldTitle", "[]")
+  w200_put_chat(db, st2, "c2", 20, 2, "St2Title", "[]")
+  let _ = w200_ok(db.run("INSERT OR REPLACE INTO outbox (station, thread, json) VALUES (?, 10, '[{\"id\":\"m1\",\"state\":\"failed\",\"text\":\"f1\"}]')", params=[base_codec::json_str(st1)]))
+  let _ = w200_ok(db.run("INSERT OR REPLACE INTO outbox (station, thread, json) VALUES (?, 20, '[{\"id\":\"m2\",\"state\":\"failed\",\"text\":\"f2\"}]')", params=[base_codec::json_str(st2)]))
+  let _ = w200_ok(db.flush_soon())
+  let memo = MarksMemo::new()
+  // P1-3: warm MarksUnsentStation for st1, then perform an unnotified chat title update and unnotified archive.
+  let ch0 = w200_ok(memo.changing_map(db))
+  let ob0 = w200_ok(memo.failed_outbox_map(db))
+  let (uc0, _) = w200_ok(memo.unsent_chats_for(db, st1, ob0.get(st1).unwrap_or(Map::new()), ch0.get(st1).unwrap_or(marks_changing_none())))
+  w200_must(match uc0.get(10) { Some(u) => u.title == "OldTitle"; None => false }, "initial failed outbox chat title OldTitle")
+  let _ = w200_ok(db.run("UPDATE chat SET json = json_set(json, '$.title', 'NewTitle') WHERE station = ? AND id = 'c1'", params=[base_codec::json_str(st1)]))
+  let (uc1, _) = w200_ok(memo.unsent_chats_for(db, st1, ob0.get(st1).unwrap_or(Map::new()), ch0.get(st1).unwrap_or(marks_changing_none())))
+  w200_must(match uc1.get(10) { Some(u) => u.title == "NewTitle"; None => false }, "unnotified chat title write refreshed MarksUnsentStation")
+  let _ = w200_ok(db.run("UPDATE chat SET archived = 1, json = json_set(json, '$.archived', json('true')) WHERE station = ? AND id = 'c1'", params=[base_codec::json_str(st1)]))
+  let (uc2, _) = w200_ok(memo.unsent_chats_for(db, st1, ob0.get(st1).unwrap_or(Map::new()), ch0.get(st1).unwrap_or(marks_changing_none())))
+  w200_must(uc2.get(10).is_none(), "unnotified chat archive removed failed outbox chat")
+  // P1-2: notify both st1 and st2 outbox writes, then inject a concurrent st1 outbox write while reading st2 via with_read_trace.
+  let ob_gen = fn() -> Int64 {
+    let g = store::DbGuard::new(["outbox"], require_trusted=false)
+    let _ = g.settle(db)
+    g.gen_at(0)
+  }
+  let g0 = ob_gen()
+  let _ = w200_ok(db.run("UPDATE outbox SET json = '[{\"id\":\"m1\",\"state\":\"failed\",\"text\":\"f1b\"}]' WHERE station = ? AND thread = 10", params=[base_codec::json_str(st1)]))
+  let g1 = ob_gen()
+  memo.outbox_changed(st1, 10, g0, g1)
+  let _ = w200_ok(db.run("UPDATE outbox SET json = '[{\"id\":\"m2\",\"state\":\"failed\",\"text\":\"f2b\"}]' WHERE station = ? AND thread = 20", params=[base_codec::json_str(st2)]))
+  let g2 = ob_gen()
+  memo.outbox_changed(st2, 20, g1, g2)
+  let one_hits = [0]
+  let injected = [false]
+  let ob_race = w200_ok(db.with_read_trace(fn(q : String) -> Unit {
+    if q.contains("FROM outbox WHERE station") {
+      one_hits[0] += 1
+      if one_hits[0] == 2 && !injected[0] {
+        injected[0] = true
+        let ga = ob_gen()
+        let _ = w200_ok(db.run("UPDATE outbox SET json = '[{\"id\":\"m1\",\"state\":\"sending\",\"text\":\"f1c\"}]' WHERE station = ? AND thread = 10", params=[base_codec::json_str(st1)]))
+        let gb = ob_gen()
+        memo.outbox_changed(st1, 10, ga, gb)
+      }
+    }
+  }, fn() -> sql::SqlResult[Map[String, Map[Int, base_codec::Json]]] {
+    memo.failed_outbox_map(db)
+  }))
+  w200_must(injected[0], "with_read_trace injected concurrent write during second get_outbox")
+  w200_must(ob_race.get(st1).is_none(), "concurrent st1 outbox change was not swallowed")
+  let ob_after = w200_ok(memo.failed_outbox_map(db))
+  w200_must(ob_after.get(st1).is_none() && ob_after.get(st2).is_some(), "subsequent read agrees st1 cleared and st2 remains failed")
+  db.close()
+  sh.dispose()
+  w200_wal_cleanup(dir, path)
 }

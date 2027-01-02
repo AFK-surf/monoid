@@ -116,7 +116,7 @@ pub fn MarksMemo::advance_over_chat_writes(self : MarksMemo, db : sql::Sql, stat
   gen_before : Int64, gen_after : Int64, drop_station_all : Bool = false, archived_only : Bool = false, extra_stations : Array[String] = [],
   marks_noop : Bool = false) -> Unit {
   self.marks_pending.advance_over_chat_writes(db, station, touched_keys, gen_before, gen_after, drop_station_all~, archived_only~, extra_stations~, marks_noop~)
-  if (station.length() == 0 && extra_stations.length() == 0) || gen_before < 0L || gen_after <= gen_before || self.db_id != db.id { return }
+  if (station.length() == 0 && extra_stations.length() == 0) || gen_before < 0L || gen_after <= gen_before || !self.same_db(db) { return }
   let losses = db.soon_rollback_count()
   let station_noop = station.length() > 0 && marks_noop && !drop_station_all && !extra_stations.contains(station)
   for addr in self.stations.keys() {
@@ -132,7 +132,7 @@ pub fn MarksMemo::advance_over_chat_writes(self : MarksMemo, db : sql::Sql, stat
             }
             if hit { continue }
           }
-          if snap.chat_guard.same_db(db) && snap.losses == losses { let _ = snap.chat_guard.expect_span(gen_before, gen_after) }
+          if physical_equal(db, snap.db) && snap.chat_guard.same_db(db) && snap.losses == losses { let _ = snap.chat_guard.expect_span(gen_before, gen_after) }
         }
         None => ()
       }
@@ -198,7 +198,7 @@ fn MarksMemo::cold_rows(self : MarksMemo, db : sql::Sql, arg : String, many : Bo
     _ => ()
   }
   if slots.length() == 0 { return Some(rows) }
-  let g = store::DbGuard::new(["chat"], require_trusted=false)
+  let g = store::DbGuard::new(["chat"], require_trusted=false, allow_read_only=true)
   let guarded = g.settle(db) is store::DbSettle::Reset
   let params = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(missing)))]
   let found = [0]
@@ -338,6 +338,7 @@ struct MarksSumWant {
 /// the entries and threads its waiting rows were settled against (none where it names none waiting), the chats read by
 /// key (found or not), and whether its counts hold all that alerts.
 struct MarksSumSnapshot {
+  db : sql::Sql
   chat_guard : store::DbGuard
   losses : Int64
   waits_gens : Array[(Int, Int64, Int64)]
@@ -350,7 +351,7 @@ struct MarksSumSnapshot {
 /// was read with it (non-wait rows skipped when `zero_nonwait`: `sum_want` rules out local overlays, so none can alert,
 /// wait, count unread or list in `summary_inbox_items`).
 fn MarksSumSnapshot::holds(self : MarksSumSnapshot, db : sql::Sql, station : String, want : MarksSumWant) -> Bool {
-  if !self.chat_guard.is_current(db) { return false }
+  if !physical_equal(db, self.db) || !self.chat_guard.is_current(db) { return false }
   for g in self.waits_gens {
     if !answer_stands(db, station, g.0, self.losses, g.1, g.2) { return false }
   }
@@ -571,6 +572,7 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
     if !ok[i] { continue }
     let (_, base, _) = hit
     let kept = MarksSumSnapshot::{
+      db,
       chat_guard: chat_guard.copy(),
       losses,
       waits_gens: waits_gens[i],

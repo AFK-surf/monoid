@@ -1568,23 +1568,38 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   omr_must(core.read_recovery.asked.get(rr_thread_key(OMR_ST, 7)).is_some(), "swap preserved read_recovery.asked")
   omr_must(core.events.woke.reads_asked.get(7L) == Some(5L), "swap preserved woke.reads_asked")
   omr_must(omr_count_thread_read(core) == 0, "swap emitted no ThreadReadChanged")
-  // Verify workspace_marks stayed clean against db_b (no cross-handle `workspace_marks.changed` call).
-  let r_marks0 = sh_b.ran.length()
+  // Verify workspace_marks stayed clean on db_a (no `workspace_marks.changed` call during aborted swap),
+  // and that projecting against colliding-id db_b misses db_a's cached projection (never cross-reads).
+  let r_marks0 = sh_a.ran.length()
   let _ = omr_ok(
     views::project_workspace_marks(
-      db_b,
+      db_a,
       "lin@example.com",
       viewer_id="u-lin",
       lang="zh",
       memo=Some(core.workspace_marks),
       summary=true,
     ),
-    "check db_b marks not dirtied",
+    "check db_a marks not dirtied",
   )
-  omr_must(omr_ran_count(sh_b, r_marks0, "FROM chat") + omr_ran_count(sh_b, r_marks0, "JOIN chat") == 0, "swap did not dirty workspace_marks on db_b")
-  // Sensitivity check: once we explicitly dirty `workspace_marks`, projecting on `db_b` DOES scan `chat`.
+  omr_must(omr_ran_count(sh_a, r_marks0, "FROM chat") + omr_ran_count(sh_a, r_marks0, "JOIN chat") == 0, "swap did not dirty workspace_marks on db_a")
+  // Sensitivity check: once we explicitly dirty `workspace_marks`, projecting on `db_a` DOES scan `chat`.
   core.workspace_marks.changed(OMR_ST, ["p2"])
-  let r_marks1 = sh_b.ran.length()
+  let r_marks1 = sh_a.ran.length()
+  let _ = omr_ok(
+    views::project_workspace_marks(
+      db_a,
+      "lin@example.com",
+      viewer_id="u-lin",
+      lang="zh",
+      memo=Some(core.workspace_marks),
+      summary=true,
+    ),
+    "check db_a marks scans once dirtied",
+  )
+  omr_must(omr_ran_count(sh_a, r_marks1, "FROM chat") + omr_ran_count(sh_a, r_marks1, "JOIN chat") >= 1, "sensitivity: explicit dirty triggers chat scan on db_a")
+  // Cross-handle check: projecting on colliding db.id handle db_b must miss db_a's cache and scan db_b.
+  let r_marks_b = sh_b.ran.length()
   let _ = omr_ok(
     views::project_workspace_marks(
       db_b,
@@ -1594,9 +1609,9 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
       memo=Some(core.workspace_marks),
       summary=true,
     ),
-    "check db_b marks scans once dirtied",
+    "check db_b misses db_a cache",
   )
-  omr_must(omr_ran_count(sh_b, r_marks1, "FROM chat") + omr_ran_count(sh_b, r_marks1, "JOIN chat") >= 1, "sensitivity: explicit dirty triggers chat scan on db_b")
+  omr_must(omr_ran_count(sh_b, r_marks_b, "FROM chat") + omr_ran_count(sh_b, r_marks_b, "JOIN chat") >= 1, "colliding db.id handle db_b does not reuse db_a workspace_marks cache")
   core.db = db_a
 
   // 6. Mid-write read-only toggle during show_read_asked_ids skips opened_over_unread, note_read_asked, and ThreadReadChanged

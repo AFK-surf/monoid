@@ -86,9 +86,28 @@ test "R23 DbGuard caches invalidate on table write, deferred rollback, and db sw
   sdet_must(sg2 != sg1 && dg2 != dg1, "rollback_soon bumps session and session_detail gens")
   // 4. moved.pion guards: get_moved_i64 caches on trusted db and invalidates on moved write & rollback.
   let mv_db = rc_open(rc)
-  let _ = unwrap_s(get_moved_i64(mv_db, st, "c1"))
+  let mv_sql = fn() -> (Option[MovedToI64], Int) {
+    let n = [0]
+    let res = mv_db.with_read_trace(fn(_q : String) -> Unit { n[0] += 1 }, fn() -> sql::SqlResult[Option[MovedToI64]] {
+      get_moved_i64(mv_db, st, "c1")
+    })
+    (unwrap_s(res), n[0])
+  }
+  let (mv0, mv0_n) = mv_sql()
+  sdet_must(mv0.is_none() && mv0_n > 0, "get_moved_i64 cold read hits SQL")
+  let (mv1, mv1_n) = mv_sql()
+  sdet_must(mv1.is_none() && mv1_n == 0, "get_moved_i64 warm hit uses 0 SQL")
   let _ = unwrap_s(mv_db.run("UPDATE moved SET session = session WHERE 0", []))
-  sdet_must(mv_db.table_generation("moved") > 0L, "moved write bumped gen")
+  let (mv2, mv2_n) = mv_sql()
+  sdet_must(mv2.is_none() && mv2_n > 0, "moved write invalidates get_moved_i64 cache")
+  let (_, mv_hit2_n) = mv_sql()
+  sdet_must(mv_hit2_n == 0, "get_moved_i64 re-warmed hit uses 0 SQL")
+  let _ = mv_db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE moved SET session = session WHERE 0", [])
+  })
+  mv_db.rollback_soon()
+  let (mv3, mv3_n) = mv_sql()
+  sdet_must(mv3.is_none() && mv3_n > 0, "rollback_soon invalidates get_moved_i64 cache")
   mv_db.close()
   rdb.close()
   // 5. Closed handle fails closed for elsewhere_thread_read and session_detail_gens.
