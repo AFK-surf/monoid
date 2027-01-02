@@ -4,7 +4,7 @@ import "fs"
 import "host_runtime"
 import "jscase"
 
-enum FileSidecarDarwinTry { Hit(Array[String], Array[VerifiedFileHit], Bool, Bool, Bool); Skip }
+enum FileSidecarDarwinTry { Hit(Array[String], Array[VerifiedFileHit], Bool, Bool, Bool); Skip(String) }
 
 fn file_sidecar_match_vroot(path : String, vroots : Array[VerifiedRoot]) -> Option[(VerifiedRoot, String)] {
   let canon_p = strip_apfs_data_prefix(path)
@@ -56,8 +56,8 @@ fn file_sidecar_verify_darwin_hit(
 fn file_search_try_darwin_sidecar(
   w : World, home : String, protect : Array[String], words : Array[String], limit : Int, writer : Bool, eff_lv : (String, String) -> Bool, walk_left : () -> Int64, now_fn : () -> Int64, eff_tok : host_runtime::CancelToken, mode : SpotModeDecision, spot_deps : Option[SpotProbeDeps],
 ) -> FileSidecarDarwinTry {
-  let (db_path, live_ov, live_cap, _) = match GLOBAL_FILE_SIDECAR_LIVE.acquire_reader() { Some(x) => x; None => return FileSidecarDarwinTry::Skip }
-  let home_id = match mode.privacy_home_id { Some(id) => id; None => { GLOBAL_FILE_SIDECAR_LIVE.release_reader(); return FileSidecarDarwinTry::Skip } }
+  let (db_path, live_ov, live_cap, _) = match GLOBAL_FILE_SIDECAR_LIVE.acquire_reader() { Some(x) => x; None => return FileSidecarDarwinTry::Skip("darwin_not_ready") }
+  let home_id = match mode.privacy_home_id { Some(id) => id; None => { GLOBAL_FILE_SIDECAR_LIVE.release_reader(); return FileSidecarDarwinTry::Skip("darwin_no_home_id") } }
   let (uh, ruh) = (mode.privacy_home, mode.resolved_privacy_home); let walk_protect = file_search_darwin_walk_protect(uh, ruh, protect)
   let init_left = walk_left(); let dl = now_fn() + (if init_left * 3L / 4L < FILE_SIDECAR_MAX_QUERY_MS { if init_left > 0L { init_left * 3L / 4L } else { 0L } } else { FILE_SIDECAR_MAX_QUERY_MS })
   let is_cut = fn() -> Bool { host_runtime::cancelled(eff_tok) || walk_left() <= 0L || now_fn() >= dl }
@@ -69,10 +69,10 @@ fn file_search_try_darwin_sidecar(
   } else { for vr in mode.safe_open_pinned { vroots.push(vr) } }
   let q_roots : Array[String] = []
   for vr in vroots {
-    if file_sidecar_path_is_remote(vr.orig) || file_sidecar_path_is_remote(vr.canon) { GLOBAL_FILE_SIDECAR_LIVE.release_reader(); return FileSidecarDarwinTry::Skip }
+    if file_sidecar_path_is_remote(vr.orig) || file_sidecar_path_is_remote(vr.canon) { GLOBAL_FILE_SIDECAR_LIVE.release_reader(); return FileSidecarDarwinTry::Skip("darwin_remote_root") }
     if !file_search_is_tcc_protected_path(vr.orig, uh, ruh) && !file_search_is_tcc_protected_path(vr.canon, uh, ruh) && !q_roots.contains(vr.orig) { q_roots.push(vr.orig) }
   }
-  if q_roots.length() == 0 { GLOBAL_FILE_SIDECAR_LIVE.release_reader(); return FileSidecarDarwinTry::Skip }
+  if q_roots.length() == 0 { GLOBAL_FILE_SIDECAR_LIVE.release_reader(); return FileSidecarDarwinTry::Skip("darwin_no_roots") }
   let hits_by_path : Map[String, VerifiedFileHit] = Map::new()
   let verify_fn = fn(p : String, lws : Array[String]) -> Bool { match file_sidecar_verify_darwin_hit(w, vroots, walk_protect, uh, ruh, home_id, p, lws, is_cut) { Some(h) if eff_lv(h.path, h.canon) => { hits_by_path.set(p, h); true }; _ => false } }
   let list_fn = fn(p : String) -> Bool { !file_search_is_tcc_protected_path(p, uh, ruh) && !under_protected_root(p, walk_protect) && !file_search_is_go_cache_path(p) }
@@ -87,8 +87,8 @@ fn file_search_try_darwin_sidecar(
         let vh = match hits_by_path.get(p) { Some(h) => Some(h); None => match file_sidecar_verify_darwin_hit(w, vroots, walk_protect, uh, ruh, home_id, p, lws, is_cut) { Some(h) if eff_lv(h.path, h.canon) => Some(h); _ => None } }
         match vh { Some(h) => { out_p.push(p); out_h.push(h) }; None => eff_left = true }
       }
-      if out_p.length() == 0 && (cut || paths.length() > 0 || src_inc) && !(!is_cut() && !live_ov && !live_cap && only_meta_cap == [true] && GLOBAL_FILE_SIDECAR_LIVE.is_meta_cap_ok()) { FileSidecarDarwinTry::Skip } else { FileSidecarDarwinTry::Hit(out_p, out_h, eff_left, cut, src_inc) }
+      if out_p.length() == 0 && (cut || paths.length() > 0 || src_inc) && !(!is_cut() && !live_ov && !live_cap && only_meta_cap == [true] && GLOBAL_FILE_SIDECAR_LIVE.is_meta_cap_ok()) { FileSidecarDarwinTry::Skip(if live_ov { "darwin_watch_overflow" } else if live_cap { "darwin_watch_capped" } else { "darwin_empty_incomplete" }) } else { FileSidecarDarwinTry::Hit(out_p, out_h, eff_left, cut, src_inc) }
     }
-    builders_search::FileSidecarLookup::Fallback(reason) => { if reason == "corrupt_posting" { GLOBAL_FILE_SIDECAR_LIVE.request_rebuild() }; FileSidecarDarwinTry::Skip }
+    builders_search::FileSidecarLookup::Fallback(reason) => { if reason == "corrupt_posting" { GLOBAL_FILE_SIDECAR_LIVE.request_rebuild() }; FileSidecarDarwinTry::Skip("darwin_" + reason) }
   }
 }
