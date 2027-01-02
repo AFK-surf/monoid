@@ -181,11 +181,9 @@ fn ClientCore::notify_taken_off(self : ClientCore, tag : String) -> Unit {
 }
 
 /// What `over` says is over by now is not shown, and is taken off where it shows, each under its own tag. (What a chat says
-/// goes with what it asks, so it stays while that is not over.) On a desktop alone: nothing shows there but what its page
-/// took, where a phone's or a browser's pushes put what is newer under the same tag.
+/// goes with what it asks, so it stays while that is not over.)
 fn ClientCore::notify_over(self : ClientCore, over : (NotifyShown) -> Bool) -> Unit {
   if self.notify_unshow(over) { self.push_topic_changes("notify") }
-  if self.device_app != "desktop" { return }
   for tag in self.notices.given.keys() {
     match self.notices.given.get(tag) {
       Some(s) if over(s) && !(self.notices.given.get(tag + "#urgent") is Some(asks) && !over(asks)) => self.notify_taken_off(tag)
@@ -199,14 +197,10 @@ fn ClientCore::notify_read_to(self : ClientCore, n : views::NoticeItemInput) -> 
   match n.thread { Some(th) => views::viewer_read_of_i64(self.viewer_marks, n.station, th.to_string()).unwrap_or(0L); None => 0L }
 }
 
-/// `station`'s chats were read, here or on another device: what is read since it was noticed is over. (A read tells no row, so
+/// `station`'s chats were read, here or on another device: what was seen by it is over. (A read tells no row, so
 /// `notice_row_withdrawn` never hears of it: `note_unread_cleared`.)
 fn ClientCore::notify_read_off(self : ClientCore, station : String) -> Unit {
-  self.notify_over(fn(s : NotifyShown) -> Bool {
-    if s.notice.station != station { return false }
-    let to = self.notify_read_to(s.notice)
-    s.notice.seq is Some(seq) && seq <= to && s.read < to
-  })
+  self.notify_over(fn(s : NotifyShown) -> Bool { s.notice.station == station && s.until > 0L && self.notify_read_to(s.notice) >= s.until })
 }
 
 /// The message `ask` (a row's card, or what it asks in words) is in, 0 for none.
@@ -238,16 +232,25 @@ fn ClientCore::notify_row_of(self : ClientCore, n : views::NoticeItemInput) -> O
 }
 
 /// Notice `n` as it is noticed at `at` (`NotifyShown`). A card's names the message it asks with; one in words, as a failure's,
-/// names its chat's last, and its row says the rest.
+/// names its chat's last, and its row says the rest. Either came to be after that message, as its agent stopped, so only a read
+/// past it tells that it was seen: one of it may be from before, in whatever order this device hears of the two.
 fn ClientCore::notify_noticed(self : ClientCore, n : views::NoticeItemInput, at : Int64) -> NotifyShown {
-  let row = if n.kind == "block" || n.kind == "failed" { self.notify_row_of(n) } else { None }
+  let stopped = n.kind == "block" || n.kind == "failed"
+  let row = if stopped { self.notify_row_of(n) } else { None }
   let (asks, failure) = match (n.kind, row, n.seq) {
     ("wait", _, Some(seq)) => (seq, "")
     ("block", Some(r), _) => (notify_ask_seq(base_codec::json_get(r, "need")), "")
     ("failed", Some(r), Some(seq)) => (0L, views::failure_key_told(n.station, r, seq.to_int()))
     _ => (0L, "")
   }
-  NotifyShown::{ notice: n, at, read: self.notify_read_to(n), asks, failure }
+  let until = match n.seq {
+    Some(seq) => {
+      let (from, read) = (if stopped { seq + 1L } else { seq }, self.notify_read_to(n))
+      if read >= from { read + 1L } else { from }
+    }
+    None => 0L
+  }
+  NotifyShown::{ notice: n, at, until, asks, failure }
 }
 
 /// Whether the failure `s` tells was let go of in the inbox, here or on another device.

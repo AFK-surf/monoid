@@ -23,12 +23,12 @@ let notice_show_for_ms : Int64 = 30000L
 /// (aligned with `PACE_KEEP_MS` = 60s; flushed immediately on app hide and `ClientCore::stop()`).
 pub let NOTICES_SAVE_COALESCE_MS : Int = 60000
 
-/// A notice `noticed` chose to show (`attend.ts` `#show`): it, and when; and what says if it is over by now: how far its chat
-/// was read then, the message it asks with, and the key of the failure it tells (0, "" for none).
+/// A notice `noticed` chose to show (`attend.ts` `#show`): it, and when; and what says if it is over by now: the message its
+/// chat is read as far as once it was seen, the message it asks with, and the key of the failure it tells (0, "" for none).
 pub struct NotifyShown {
   pub notice : views::NoticeItemInput
   pub at : Int64
-  read : Int64
+  until : Int64
   asks : Int64
   failure : String
 }
@@ -38,7 +38,8 @@ pub struct NotifyShown {
 pub struct NoticesRun {
   heard : present::NoticesHeard
   pub show : Array[NotifyShown]
-  /// What a page of this device took to show under each tag, till it is taken off.
+  /// What a page of this desktop took to show under each tag, till it is taken off. (None elsewhere: a phone's or a browser's
+  /// pushes put what is newer under the same tag.)
   given : Map[String, NotifyShown]
   windows : Map[Int64, FocusWindow]
   hydrated : Map[String, Bool]
@@ -584,7 +585,7 @@ pub fn ClientCore::notify_set_shown(self : ClientCore) -> Unit {
 /// `attend.ts` `claim`: a page takes a notice to show, the first to ask; whether it took it.
 pub fn ClientCore::notice_claim(self : ClientCore, id : String) -> Bool {
   for s in self.notices.show {
-    if s.notice.id == id { self.notices.given.set(s.notice.tag, s) }
+    if s.notice.id == id && self.device_app == "desktop" { self.notices.given.set(s.notice.tag, s) }
   }
   self.notify_unshow(fn(s : NotifyShown) -> Bool { s.notice.id == id })
 }
@@ -603,7 +604,7 @@ fn ClientCore::notify_unshow(self : ClientCore, gone : (NotifyShown) -> Bool) ->
 
 /// A notice shown now as a page would have it from `noticed` (tests, and a notice made elsewhere: `billed-fallback`).
 pub fn ClientCore::notify_show_now(self : ClientCore, n : views::NoticeItemInput) -> Unit {
-  self.notices.show.push(NotifyShown::{ notice: n, at: self.choose_now(), read: 0L, asks: 0L, failure: "" })
+  self.notices.show.push(NotifyShown::{ notice: n, at: self.choose_now(), until: 0L, asks: 0L, failure: "" })
 }
 
 /// The `notify` topic's `show` (`attend.ts` `value`): what was shown within `SHOW_FOR_MS`, each titled as a page

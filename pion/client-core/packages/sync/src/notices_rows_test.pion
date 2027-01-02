@@ -648,6 +648,9 @@ test "notices: what shows of a chat is taken off as it is read as far, or as wha
     let _ = core.events.apply_marks_to_db(nr_json("{\"reads\":{\"" + th.to_string() + "\":" + n.to_string() + "},\"kept\":[],\"hidden\":[],\"muted\":[],\"mentioned\":{},\"pins\":{},\"selves\":[\"lin@example.com\"],\"dismissed\":[]}"), true)
   }
   back(7, 3)
+  // (one made elsewhere, of no message: no read says that it was seen)
+  core.notify_show_now(views::NoticeItemInput::{ ..nc_notice("made", CH_WS), station: ch_st("st1"), seq: None })
+  ch_must(core.notice_claim("made"), "taken")
   let kinds = core.notify_kinds
   // (each: what comes a batch after another, and what this device shows and takes off of it, in order: `-chat`, all that shows
   // of the chat; `-asks`, what it asks or how it failed alone. `gone`, its failure at `n` seconds let go of in the inbox;
@@ -679,11 +682,16 @@ test "notices: what shows of a chat is taken off as it is read as far, or as wha
     ("its agent failed, and a card that does not show here let go of since", [[("failed", 4)], [("card", 5), ("unshown", 0)], [("dismiss", 5)]], "+failed:4 "),
     ("what it asks in words let go of", [[("run asks", 3)], [("asks", 3)], [("dismiss", 3)]], "+block:3 -asks "),
     ("what it asks in words, and says more after, let go of", [[("run asks2", 3)], [("asks2", 3)], [("dismiss", 2)]], "+block:3 -asks "),
-    ("what it asks in words read", [[("run asks", 3)], [("asks", 3)], [("read", 3)]], "+block:3 -asks "),
+    ("what it asks in words read, then its answer", [[("run asks", 3)], [("asks", 3)], [("read", 3)], [("run", 4)], [("read", 4)]], "+block:3 -asks "),
+    ("what it asks in words asked still, its message read", [[("run asks", 3)], [("asks", 3)], [("read", 3)]], "+block:3 "),
+    ("what it asks in words as its message is read, which was there before", [[("run", 3)], [("read", 3), ("asks", 3)]], "+block:3 "),
     ("what it asks in words asked still, as a job wakes its agent", [[("run asks", 3)], [("asks", 3)], [("run", 3)], [("asks", 3)]], "+block:3 "),
     ("what it asks in words asked still, as Bo answers a card since", [[("run asks2", 3)], [("asks2", 3)], [("asks2 bo", 4)], [("asks2", 4)]], "+block:3 +done:4 "),
     ("what it asks in words read before it stops, and another chat read then", [[("run", 3)], [("read", 3)], [("asks", 3), ("beside read", 1)]], "+block:3 "),
     ("the same, and all marks read whole", [[("run", 3)], [("read", 3)], [("asks", 3)], [("back", 3)]], "+block:3 "),
+    ("a card in a message read before this device hears of it, and another chat read then", [[("run", 2)], [("read", 3)], [("card", 3), ("beside read", 1)]], "+wait:3 "),
+    ("its failure read, then what it said since", [[("failed", 4)], [("read", 4)], [("run", 5)], [("read", 5)]], "+failed:4 -asks "),
+    ("its failure there still, its message read", [[("failed", 4)], [("read", 4)]], "+failed:4 "),
     ("its failure let go of", [[("failed", 4)], [("gone", 4)]], "+failed:4 -asks "),
     ("another failure of it let go of", [[("failed", 4)], [("gone", 3)]], "+failed:4 "),
     ("its failure let go of before this device hears of it", [[("run", 3)], [("gone", 4)], [("failed", 4)]], ""),
@@ -693,8 +701,9 @@ test "notices: what shows of a chat is taken off as it is read as far, or as wha
     ("another agent's failure, which does not show here, let go of", [[("failed", 4)], [("failed too", 6), ("unshown", 0)], [("gone", 6)]], "+failed:4 "),
     ("the first agent's let go of, the other's not shown", [[("failed", 4)], [("failed too", 6), ("unshown", 0)], [("gone", 4)]], "+failed:4 -asks "),
     ("the later failure let go of, whose words are not the last", [[("run", 3)], [("failed both", 5)], [("gone", 6)]], "+failed:5 "),
-    ("the earlier let go of, whose words are", [[("run", 3)], [("failed both", 5)], [("gone", 5)]], "+failed:5 -asks "),
+    ("the earlier let go of, whose words are", [[("run", 3)], [("failed both", 5)], [("gone", 5)]], "+failed:5 "),
     ("one of two agents' failures at the same time let go of", [[("run", 3)], [("failed same", 5)], [("gone", 5)]], "+failed:5 "),
+    ("one of two at the same time let go of, which failed anew before this device hears of it", [[("run", 3)], [("gone", 5)], [("failed both", 5)]], "+failed:5 "),
     ("read, where this device is a phone", [[("phone", 0), ("run", 2)], [("", 2)], [("read", 2)]], "+done:2 "),
     ("a phone's card let go of", [[("phone", 0), ("card", 3)], [("dismiss", 3)]], "+wait:3 "),
     ("the same, before its page takes it", [[("phone", 0), ("card", 3), ("unheard", 0)], [("dismiss", 3)]], ""),
@@ -743,6 +752,7 @@ test "notices: what shows of a chat is taken off as it is read as far, or as wha
     let _ = core.focus_window_said(nr_json("{\"closed\":true}"))
   }
   ch_must(wrong == "", wrong)
+  ch_must(core.notices.given.contains(nc_notice("made", CH_WS).tag), "the one made elsewhere shows still")
   db.close()
   sh.dispose()
 }
