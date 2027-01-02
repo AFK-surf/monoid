@@ -310,7 +310,6 @@ fn exit_if_fs_fence_timed_out(fs_fenced : Bool, on_timeout_exit : () -> Unit) ->
 fn begin_shutdown_watch(shutdown_began : Int64, stop_at : Array[Int64], shutdown_started : host_runtime::CancelToken, now_fn~ : () -> Int64 = fn() -> Int64 { clock_monotonic_us() }) -> Int64 {
   let began = ensure_stop_began_with(shutdown_began, stop_at, fn(b : Int64) -> Unit {
     host_mesh::owner_threads().mark_shutdown(b)
-    host_mesh::loose_threads().mark_shutdown(b)
   }, now_fn=now_fn)
   if stop_at.length() > 1 && stop_at[1] <= 0L { stop_at[1] = began }
   host_runtime::cancel(shutdown_started)
@@ -1399,6 +1398,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
           failed.store(1)
         }
         tell_sessions_stop(shutdown_began, session_stop, startup_db_stop_id, at_us=stop_at[0])
+        leavable.mark_shutdown(clock_monotonic_us())
         host_runtime::cancel(token)
         // Cold stop keeps `exports` open until `copies.finish_s3_close` completes (`exports_forward` runs on `owners`).
         if should_close_exports_on_doors_exit(control.handover.load() != 0) { exports.close() }
@@ -1409,11 +1409,13 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     } else if ready_res == None {
       let began = begin_shutdown_watch(shutdown_began, stop_at, shutdown_started)
       tell_sessions_stop(shutdown_began, session_stop, startup_db_stop_id, at_us=began)
+      leavable.mark_shutdown(clock_monotonic_us())
       host_runtime::cancel(token)
     } else {
       let began = begin_shutdown_watch(shutdown_began, stop_at, shutdown_started)
       tell_sessions_stop(shutdown_began, session_stop, startup_db_stop_id, at_us=began)
       failed.store(1)
+      leavable.mark_shutdown(clock_monotonic_us())
       host_runtime::cancel(token)
     }
     if !sessions_gate_sent { let _ = sessions_ready_gate.send(None) }
@@ -1490,7 +1492,8 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     }
     let stop_began_us = begin_shutdown_watch(shutdown_began, stop_at, shutdown_started)
     tell_sessions_stop(shutdown_began, session_stop, startup_db_stop_id, at_us=stop_began_us)
-    // (each of those a stop may leave was told above, or by `token`: the second they get begins here, loose.pion)
+    // (each of those a stop may leave was told above, or by `token`: `mark_shutdown` ran when `token` was cancelled,
+    // kept here only as a fallback; `loose_told` still anchors the second they get to `stop_began_us`, loose.pion)
     leavable.mark_shutdown(stop_began_us)
     loose_told.told_at_us(stop_began_us)
   }, shutdown_began=shutdown_began)
