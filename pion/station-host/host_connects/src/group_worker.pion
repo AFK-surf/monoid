@@ -198,20 +198,19 @@ fn execute_post_with_refs(
   }
 }
 
-pub fn run_group_worker(
+fn run_registered_group_worker(
   w : World,
   data : String,
-  initial_cfg : LiveConnectConfig,
+  id : String,
   handle : ConnectsHandle,
   bridge : GroupBridge,
   transport : GroupShellTransport,
   on_change : host_runtime::BoundedChan[Bool],
   stop : host_runtime::CancelToken,
+  out_ch : host_runtime::BoundedChan[GroupOutboundCmd],
+  worker_stop : host_runtime::CancelToken,
+  worker_ended : Channel[Bool],
 ) -> Unit {
-  let out_ch : host_runtime::BoundedChan[GroupOutboundCmd] = host_runtime::BoundedChan::new(64)
-  let worker_stop = host_runtime::CancelToken::new()
-  let worker_ended : Channel[Bool] = Channel::new(1)
-  if !bridge.register_worker(initial_cfg.id, out_ch, worker_stop, worker_ended) { return }
   let wait_stop = host_runtime::CancelToken::any(stop, worker_stop)
   let mut backoff = INITIAL_BACKOFF_MS
   let mut cfg_err_backoff = 100L
@@ -220,7 +219,7 @@ pub fn run_group_worker(
   let stale_iv = group_stale_ms(w)
   let live_iv = group_live_again_ms(w)
   while !host_runtime::cancelled(stop) && !host_runtime::cancelled(worker_stop) {
-    let cfg = match find_live_group_cfg_strict(data, initial_cfg.id) {
+    let cfg = match find_live_group_cfg_strict(data, id) {
       Ok(Some(c)) if c.enabled && group_has_credentials(c) => {
         cfg_err_backoff = 100L
         cfg_err_logged = false
@@ -228,7 +227,7 @@ pub fn run_group_worker(
       }
       Err(e) => {
         if !cfg_err_logged {
-          io_eprintln(w, "group: config.json unreadable; retrying (" + initial_cfg.id + "): " + e)
+          io_eprintln(w, "group: config.json unreadable; retrying (" + id + "): " + e)
           cfg_err_logged = true
         }
         // timer: backoff on persistent unreadable config.json
@@ -788,10 +787,10 @@ pub fn run_group_worker(
     sleep_cancellable(w, wait_stop, backoff)
     backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }
   }
-  bridge.close_and_unregister_worker(initial_cfg.id)
+  bridge.close_and_unregister_worker(id)
   drain_fail_group_out(out_ch, "group worker stopped")
-  if bridge.take_pending_delete(initial_cfg.id) {
-    drop_group_threads_for(bridge, data, initial_cfg.id)
+  if bridge.take_pending_delete(id) {
+    drop_group_threads_for(bridge, data, id)
   }
   let _ = worker_ended.send(true)
   bridge.reconcile_connects()

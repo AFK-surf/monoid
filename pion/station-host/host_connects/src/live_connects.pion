@@ -404,17 +404,8 @@ pub fn start_live_connects(
                 sup_b.clear_auth_failed(id)
                 continue
               }
-              // A live worker follows config changes itself. Registering again would reset its status.
-              if c.comma_server == "" || c.comma_token == "" || sup_b.has_worker(id) { continue }
-              if sup_b.is_auth_failed(id, comma_scope_signature(data, c)) { continue }
-              sup_h.register_channel(id, connects_proto::ConnectKind::Comma, c.enabled, c.comma_token, c.comma_server)
-              let wh = sup_h.clone()
-              let wb = sup_b.clone()
-              let whi = sup_hi
-              let wc = c.snapshot()
-              spawn(inner, fn() -> Unit { host_upkeep::sessions_thread(inner, "connect:comma", fn(inner : Scope) -> Unit {
-                run_comma_worker(w, data, wc.local(), move whi, move wh, move wb, on_change, stop)
-              }) })
+              if !connect_has_credentials(c) { continue }
+              start_comma_worker(w, inner, data, c, sup_hi, sup_h, sup_b, on_change, stop)
             }
           }
         })
@@ -464,13 +455,12 @@ pub fn start_live_connects(
                 sup_h.register_group_status(c)
                 seen_state.set(c.id, state_key)
               }
-              if !sup_gb.has_worker(c.id) {
+              if let Some((out_ch, worker_stop, worker_ended)) = sup_gb.claim_worker(id) {
                 let wh = sup_h.clone()
                 let wb = sup_gb.clone()
                 let wtr = sup_gs.clone()
-                let wc = c.snapshot()
                 spawn(inner, fn() -> Unit { host_upkeep::sessions_thread(inner, "connect:group", fn(inner : Scope) -> Unit {
-                  run_group_worker(w, data, wc.local(), move wh, move wb, move wtr, on_change, stop)
+                  run_registered_group_worker(w, data, id, move wh, move wb, move wtr, on_change, stop, out_ch, worker_stop, worker_ended)
                 }) })
               }
             }
@@ -571,6 +561,7 @@ fn run_connects(
     Ok(s) => (s.station, s.workspace)
     Err(_) => ("", "")
   }
+  let comma_ids : Array[String] = []
   for cfg in configs {
     // (one whose move to another station is not settled yet takes nothing here: that one may hold it already, and calls
     // for it end at once, as for a connect that does not run)
@@ -581,7 +572,20 @@ fn run_connects(
     }
     if running.contains(cfg.id) || paused.contains(cfg.id) || away.contains(cfg.id) { continue }
     if cfg.kind == "group" || cfg.kind == "plugin" { continue }
-    if cfg.kind == "comma" && comma is None { continue }
+    if cfg.kind == "comma" {
+      let run = match comma { Some(run) => run; None => continue }
+      // The worker reads the first entry for this id, even if it is disabled or lacks credentials.
+      if comma_ids.contains(cfg.id) { continue }
+      comma_ids.push(cfg.id)
+      if cfg.enabled && connect_has_credentials(cfg) {
+        if let Some(bridge) = run.bridge {
+          start_comma_worker(w, s, data, cfg, run.host.unwrap_or(CommaHostInfo::default()), handle, bridge, on_change, run.stop)
+          continue
+        }
+      }
+      handle.register_channel(cfg.id, connects_proto::ConnectKind::Comma, cfg.enabled, cfg.comma_token, cfg.comma_server)
+      continue
+    }
     if cfg.enabled && (cfg.kind == "slack" || cfg.kind == "feishu" || cfg.kind == "telegram" || cfg.kind == "weixin") {
       match host_upkeep::connect_local_activation_blocked(data, here_id, home_ws, cfg.id) {
         Some(why) => {
@@ -594,15 +598,12 @@ fn run_connects(
     let kind_enum = match cfg.kind {
       "slack" => connects_proto::ConnectKind::Slack
       "feishu" => connects_proto::ConnectKind::Feishu
-      "group" => connects_proto::ConnectKind::Group
       "weixin" => connects_proto::ConnectKind::Weixin
       "telegram" => connects_proto::ConnectKind::Telegram
-      _ => connects_proto::ConnectKind::Comma
+      _ => continue
     }
     let tok = if cfg.kind == "slack" {
       cfg.slack_bot_token
-    } else if cfg.kind == "comma" {
-      cfg.comma_token
     } else if cfg.kind == "weixin" {
       cfg.weixin_bot_token
     } else if cfg.kind == "telegram" {
@@ -612,8 +613,6 @@ fn run_connects(
     }
     let base = if cfg.kind == "slack" {
       slack_base_url(w)
-    } else if cfg.kind == "comma" {
-      cfg.comma_server
     } else if cfg.kind == "telegram" {
       telegram_api_base()
     } else if cfg.kind == "weixin" {
@@ -634,8 +633,7 @@ fn run_connects(
     let telegram_want = cfg.enabled && cfg.kind == "telegram" && cfg.telegram_bot_token != "" && cfg.telegram_bot_id != "" && tg_in_scope
     let telegram = telegram_want && !plugin_handled_kinds.contains("telegram")
     let ended : Option[Channel[Bool]] = if slack || feishu || weixin || telegram { Some(Channel::new(1)) } else { None }
-    // Comma follows changes in its own worker. A placeholder here would lose its status on reload.
-    if cfg.kind != "comma" { running.set(cfg.id, Worker::{stop:own,ended:ended,fingerprint:fp}) }
+    running.set(cfg.id, Worker::{stop:own,ended:ended,fingerprint:fp})
     if cfg.kind == "telegram" {
       // (calls made outside the worker run under this stop: one for a connect that does not run ends at once)
       if !telegram_want { host_runtime::cancel(own) }
@@ -662,25 +660,6 @@ fn run_connects(
       }
       None => ()
     }
-    // (a Comma connect runs for as long as the station does: a whole move takes none)
-    if cfg.enabled && cfg.kind == "comma" && cfg.comma_server != "" && cfg.comma_token != "" {
-      match comma {
-        Some(run) => match run.bridge {
-          Some(bridge) => {
-            let h = handle.clone()
-            let c = cfg.snapshot()
-            let b = bridge.clone()
-            let hi = run.host.unwrap_or(CommaHostInfo::default())
-            let stop = run.stop
-            spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "connect:comma", fn(s : Scope) -> Unit {
-              run_comma_worker(w, data, c.local(), move hi, move h, move b, on_change, stop)
-            }) })
-          }
-          None => ()
-        }
-        None => ()
-      }
-    }
   }
 }
 
@@ -689,4 +668,87 @@ struct CommaRun {
   bridge : Option[CommaBridge]
   host : Option[CommaHostInfo]
   stop : host_runtime::CancelToken
+}
+
+fn CommaBridge::claim_worker(self : CommaBridge, id : String) -> Option[host_runtime::BoundedChan[CommaOutboundCmd]] {
+  let out_ch : host_runtime::BoundedChan[CommaOutboundCmd] = host_runtime::BoundedChan::new(64)
+  if self.register_worker(id, out_ch) { Some(out_ch) } else { None }
+}
+
+fn GroupBridge::claim_worker(
+  self : GroupBridge,
+  id : String,
+) -> Option[(host_runtime::BoundedChan[GroupOutboundCmd], host_runtime::CancelToken, Channel[Bool])] {
+  if self.has_worker(id) { return None }
+  let out_ch : host_runtime::BoundedChan[GroupOutboundCmd] = host_runtime::BoundedChan::new(64)
+  let stop = host_runtime::CancelToken::new()
+  let ended : Channel[Bool] = Channel::new(1)
+  if self.register_worker(id, out_ch, stop, ended) { Some((out_ch, stop, ended)) } else { None }
+}
+
+// Startup finishes before the supervisor can start workers. Once the old worker has left,
+// its last refusal is final for this configuration. Only the new owner can reset its status.
+fn prepare_comma_worker(
+  data : String,
+  cfg : LiveConnectConfig,
+  handle : ConnectsHandle,
+  bridge : CommaBridge,
+) -> Option[host_runtime::BoundedChan[CommaOutboundCmd]] {
+  if bridge.has_worker(cfg.id) || bridge.is_auth_failed(cfg.id, comma_scope_signature(data, cfg)) { return None }
+  let out_ch = match bridge.claim_worker(cfg.id) { Some(ch) => ch; None => return None }
+  handle.register_channel(cfg.id, connects_proto::ConnectKind::Comma, cfg.enabled, cfg.comma_token, cfg.comma_server)
+  Some(out_ch)
+}
+
+fn start_comma_worker(
+  w : World,
+  s : Scope,
+  data : String,
+  cfg : LiveConnectConfig,
+  host : CommaHostInfo,
+  handle : ConnectsHandle,
+  bridge : CommaBridge,
+  on_change : host_runtime::BoundedChan[Bool],
+  stop : host_runtime::CancelToken,
+) -> Unit {
+  if let Some(out_ch) = prepare_comma_worker(data, cfg, handle, bridge) {
+    let id = cfg.id
+    let hi = host
+    let wh = handle.clone()
+    let wb = bridge.clone()
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "connect:comma", fn(s : Scope) -> Unit {
+      run_registered_comma_worker(w, data, id, move hi, move wh, move wb, on_change, stop, out_ch)
+    }) })
+  }
+}
+
+// Direct callers register their own worker and run it on the calling thread.
+pub fn run_comma_worker(
+  w : World,
+  data : String,
+  initial_cfg : LiveConnectConfig,
+  host : CommaHostInfo,
+  handle : ConnectsHandle,
+  bridge : CommaBridge,
+  on_change : host_runtime::BoundedChan[Bool],
+  stop : host_runtime::CancelToken,
+) -> Unit {
+  if let Some(out_ch) = bridge.claim_worker(initial_cfg.id) {
+    run_registered_comma_worker(w, data, initial_cfg.id, host, handle, bridge, on_change, stop, out_ch)
+  }
+}
+
+pub fn run_group_worker(
+  w : World,
+  data : String,
+  initial_cfg : LiveConnectConfig,
+  handle : ConnectsHandle,
+  bridge : GroupBridge,
+  transport : GroupShellTransport,
+  on_change : host_runtime::BoundedChan[Bool],
+  stop : host_runtime::CancelToken,
+) -> Unit {
+  if let Some((out_ch, worker_stop, worker_ended)) = bridge.claim_worker(initial_cfg.id) {
+    run_registered_group_worker(w, data, initial_cfg.id, handle, bridge, transport, on_change, stop, out_ch, worker_stop, worker_ended)
+  }
 }
