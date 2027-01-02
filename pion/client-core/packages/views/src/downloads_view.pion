@@ -611,7 +611,9 @@ pub fn project_downloads(rows : Array[DownloadRow], keeping : Array[core_bus::Ty
 /// Where a file was opened, as what opened it said it (`KeptFrom`); None where it is not of that shape: then it is left
 /// out.
 pub fn conform_kept_from(raw : base_codec::Json) -> Option[core_bus::TypedKeptFrom] {
-  kept_from_read(base_codec::json_stringify(raw))
+  let r : Result[core_bus::TypedKeptFrom, json::DecodeError] = json::from_tree(raw)
+  guard r is Ok(from) else { return None }
+  Some(from)
 }
 
 /// `conform_kept_from` of its JSON text, also as `json::to_string` wrote it down.

@@ -1,0 +1,122 @@
+import "json"
+
+fn jt_assert_eq[T : json::FromJson + Eq](j : Json, label : String) -> Option[T] {
+  let via_tree : Result[T, json::DecodeError] = json::from_tree(j)
+  let via_str : Result[T, json::DecodeError] = json::from_str(json_stringify(j))
+  match (via_tree, via_str) {
+    (Ok(a), Ok(b)) => {
+      if a != b { panic("mismatch for " + label) }
+      Some(a)
+    }
+    (Err(ea), Err(eb)) => {
+      if ea.kind != eb.kind || ea.path() != eb.path() {
+        panic("err mismatch for " + label + ": tree=" + ea.reason + " str=" + eb.reason)
+      }
+      None
+    }
+    _ => panic("ok/err mismatch for " + label)
+  }
+}
+
+fn jt_assert_eq_f64(j : Json, label : String) -> Unit {
+  let via_tree : Result[Double, json::DecodeError] = json::from_tree(j)
+  let via_str : Result[Double, json::DecodeError] = json::from_str(json_stringify(j))
+  match (via_tree, via_str) {
+    (Ok(a), Ok(b)) => if a.to_bits() != b.to_bits() { panic("Double mismatch: " + label) }
+    (Err(ea), Err(eb)) => if ea.kind != eb.kind || ea.path() != eb.path() { panic("Double err: " + label) }
+    _ => panic("Double ok/err mismatch: " + label)
+  }
+}
+
+fn jt_assert_eq_jv(j : Json, label : String) -> Unit {
+  let via_tree : Result[json::JsonValue, json::DecodeError] = json::from_tree(j)
+  let via_str : Result[json::JsonValue, json::DecodeError] = json::from_str(json_stringify(j))
+  match (via_tree, via_str) {
+    (Ok(a), Ok(b)) => if json::stringify(a) != json::stringify(b) { panic("JsonValue mismatch: " + label) }
+    (Err(ea), Err(eb)) => if ea.kind != eb.kind || ea.path() != eb.path() { panic("JsonValue err: " + label) }
+    _ => panic("JsonValue ok/err mismatch: " + label)
+  }
+}
+
+#derive(Eq, Json)
+struct JtPair {
+  a : Int64
+  b : Option[String]
+}
+
+test "JsonTree matches from_str(json_stringify) on numeric boundaries" {
+  let nums : Array[(String, Json)] = [
+    ("zero", Json::Num(0.0, "")), ("neg_zero_bare", Json::Num(-0.0, "")),
+    ("neg_zero_repr", Json::Num(-0.0, "-0")), ("one_bare", Json::Num(1.0, "")),
+    ("one_dot_zero", Json::Num(1.0, "1.0")), ("frac_bare", Json::Num(1.5, "")),
+    ("frac_repr", Json::Num(1.5, "1.5")), ("exp_repr", Json::Num(100000.0, "1e5")),
+    ("safe_max", Json::Num(9007199254740991.0, "")), ("safe_min", Json::Num(-9007199254740991.0, "")),
+    ("gt_safe_bare", Json::Num(9007199254740992.0, "")),
+    ("gt_safe_repr_odd", Json::Num(9007199254740992.0, "9007199254740993")),
+    ("neg_gt_safe_repr", Json::Num(-9007199254740992.0, "-9007199254740993")),
+    ("i64_max", Json::Num(9223372036854775807.0, "9223372036854775807")),
+    ("i64_max_plus_1", Json::Num(9223372036854775808.0, "9223372036854775808")),
+    ("i64_min", Json::Num(-9223372036854775808.0, "-9223372036854775808")),
+    ("i64_min_bare", Json::Num(-9223372036854775808.0, "")),
+    ("i64_min_minus_1", Json::Num(-9223372036854775808.0, "-9223372036854775809")),
+    ("u64_max", Json::Num(18446744073709551615.0, "18446744073709551615")),
+    ("u64_overflow", Json::Num(18446744073709551616.0, "18446744073709551616")),
+    ("nan_bare", Json::Num(0.0 / 0.0, "")), ("pos_inf_bare", Json::Num(1.0 / 0.0, "")),
+    ("neg_inf_bare", Json::Num(-1.0 / 0.0, "")), ("exp_overflow", Json::Num(1.0 / 0.0, "1e500")),
+    ("exp_underflow", Json::Num(0.0, "1e-500")), ("null", Json::Null),
+    ("bool_true", Json::Bool(true)), ("str_num", Json::Str("1")),
+  ]
+  for item in nums {
+    let _ : Option[Int64] = jt_assert_eq(item.1, item.0)
+    let _ : Option[UInt64] = jt_assert_eq(item.1, item.0)
+    jt_assert_eq_f64(item.1, item.0)
+    jt_assert_eq_jv(item.1, item.0)
+  }
+  // Non-RFC-8259 raw `repr` strings (unreachable from `json_parse`): both paths reject them;
+  // `from_tree` scans `repr` first (`Syntax`), whereas `from_str` reports `Type`.
+  for bad_repr in [Json::Num(0.0 / 0.0, "NaN"), Json::Num(1.0 / 0.0, "Infinity")] {
+    let ti : Result[Int64, json::DecodeError] = json::from_tree(bad_repr)
+    let si : Result[Int64, json::DecodeError] = json::from_str(json_stringify(bad_repr))
+    let tu : Result[UInt64, json::DecodeError] = json::from_tree(bad_repr)
+    let su : Result[UInt64, json::DecodeError] = json::from_str(json_stringify(bad_repr))
+    let td : Result[Double, json::DecodeError] = json::from_tree(bad_repr)
+    let sd : Result[Double, json::DecodeError] = json::from_str(json_stringify(bad_repr))
+    let tj : Result[json::JsonValue, json::DecodeError] = json::from_tree(bad_repr)
+    let sj : Result[json::JsonValue, json::DecodeError] = json::from_str(json_stringify(bad_repr))
+    guard ti is Err(_) && si is Err(_) && tu is Err(_) && su is Err(_) && td is Err(_) && sd is Err(_) && tj is Err(_) && sj is Err(_) else {
+      panic("expected both paths to reject non-RFC repr")
+    }
+  }
+}
+
+test "JsonTree matches from_str on objects, duplicate keys, deep nesting, and documents UTF-8 delta" {
+  let pairs : Array[(String, Json)] = [
+    ("valid", Json::Obj([("a", json_int(1)), ("b", json_str("x"))])),
+    ("null_opt", Json::Obj([("a", json_int(1)), ("b", Json::Null)])),
+    ("missing_a", Json::Obj([("b", json_str("x"))])),
+    ("wrong_type", Json::Obj([("a", json_str("bad"))])),
+    ("dup_key", Json::Obj([("a", json_int(1)), ("a", json_int(2))])),
+    ("dup_extra", Json::Obj([("a", json_int(1)), ("extra", json_int(1)), ("extra", json_int(2))])),
+  ]
+  for p in pairs {
+    let _ : Option[JtPair] = jt_assert_eq(p.1, p.0)
+  }
+  jt_assert_eq_jv(Json::Obj([("k", json_int(1)), ("k", json_int(2))]), "dup_key_jv")
+
+  let mut d128 = Json::Null
+  for _ in 0..<128 { d128 = Json::Arr([d128]) }
+  jt_assert_eq_jv(d128, "depth_128")
+  jt_assert_eq_jv(Json::Arr([d128]), "depth_129")
+
+  // Documented delta: `json_write_string_to` passes bytes >= 0x80 through so `from_str` rejects invalid
+  // UTF-8 with `DecodeErrorKind::Utf8`, while `JsonTree::as_str` returns `Json::Str` bytes directly.
+  let sb = StringBuilder::new()
+  sb.write_byte(0xff as Byte)
+  sb.write_byte(0xfe as Byte)
+  let bad_str = sb.to_string()
+  let bad_j = Json::Str(bad_str)
+  let via_str : Result[String, json::DecodeError] = json::from_str(json_stringify(bad_j))
+  let via_tree : Result[String, json::DecodeError] = json::from_tree(bad_j)
+  guard via_str is Err(e) && e.kind == json::DecodeErrorKind::Utf8 else { panic("expected Utf8 error") }
+  guard via_tree is Ok(s) && s == bad_str else { panic("expected raw pass-through") }
+}

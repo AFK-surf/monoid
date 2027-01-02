@@ -375,7 +375,6 @@ const R28_JSON_ROUNDTRIP_MOST = {
   "pion/app/packages/core/src/bus_wire.pion": 1,
   "pion/app/packages/sfbase/src/view_typed.pion": 1,
   "pion/client-core/packages/protocol/src/router_views.pion": 1,
-  "pion/client-core/packages/views/src/chat_typed_io.pion": 1,
 };
 const R28_SER = /(?:\.stringify\(|\bjson_stringify\(|\bjson::to_string\(|(?<!\bfn\s+)[A-Za-z0-9_]*_to_json\()/;
 const R28_PARSE = /(?:\bjson::from_str|\bjson::array_from_str|\bbase_codec::json_parse|\bcodec::parse_json|\bparse_json_or_str|\bstation_row_read|\bsoftware_version_read)\s*\(/;
@@ -385,7 +384,7 @@ const R22_BRIDGE_MOST = 0;
 // Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).
 const R22_CB_JSON_FN_MOST = 2;
 const R22_CB_PUB_BRIDGE_MOST = 0;
-const R22_TV_DECODE_MOST = 7;
+const R22_TV_DECODE_MOST = 0;
 const R22_APP_ROUNDTRIP_MOST = 1;
 const R22_CB_JSON_FN = /^\s*(?:pub )?fn [A-Za-z0-9_]+.*base_codec::Json/;
 const R22_CB_PUB_RET = /-> (?:Typed|Option\[Typed|Rows\[Typed|Array\[Typed)/;

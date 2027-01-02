@@ -7,22 +7,6 @@ import "json"
 
 let TV_I54_MOST : Double = 9007199254740991.0
 
-/// Decode a `base_codec::Json` sub-object into a `#derive(Json)` `core_bus` struct.
-pub fn tv_decode[T : json::FromJson](j : base_codec::Json) -> Option[T] {
-  let res : Result[T, json::DecodeError] = json::from_str(base_codec::json_stringify(j))
-  match res { Ok(v) => Some(v); Err(_) => None }
-}
-
-/// Decode each valid element of `xs` into a `Rows[T]`.
-pub fn tv_decode_rows[T : json::FromJson](xs : Array[base_codec::Json]) -> core_bus::Rows[T] {
-  let out : Array[T] = []
-  for x in xs {
-    let dec : Option[T] = tv_decode(x)
-    if dec is Some(v) { out.push(v) }
-  }
-  core_bus::Rows::of(out)
-}
-
 pub fn tv_i64_of(j : base_codec::Json) -> Option[Int64] {
   match j {
     base_codec::Json::Num(n, repr) => {
@@ -55,13 +39,6 @@ pub fn tv_u32(j : base_codec::Json, k : String) -> Option[Int64] {
   }
 }
 
-pub fn tv_f64(j : base_codec::Json, k : String) -> Option[Double] {
-  match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Num(n, _)) if n == n && n - n == 0.0 => Some(n)
-    _ => None
-  }
-}
-
 pub fn tv_str(j : base_codec::Json, k : String) -> Option[String] {
   match base_codec::json_get(j, k) {
     Some(base_codec::Json::Str(s)) => Some(s)
@@ -77,19 +54,10 @@ pub fn tv_bool(j : base_codec::Json, k : String) -> Option[Bool] {
 }
 
 pub fn tv_rows_str(v : Option[base_codec::Json]) -> Option[core_bus::Rows[String]] {
-  match v {
-    Some(base_codec::Json::Arr(xs)) => {
-      let out : Array[String] = []
-      for x in xs {
-        match x {
-          base_codec::Json::Str(s) => out.push(s)
-          _ => return None
-        }
-      }
-      Some(core_bus::Rows::of(out))
-    }
-    _ => None
-  }
+  guard v is Some(j) else { return None }
+  let r : Result[core_bus::StringList, json::DecodeError] = json::from_tree(j)
+  guard r is Ok(s) else { return None }
+  Some(core_bus::Rows::{ items: s.items })
 }
 
 pub fn tv_rows_str_lossy(v : Option[base_codec::Json]) -> core_bus::Rows[String] {
@@ -106,19 +74,8 @@ pub fn tv_rows_str_lossy(v : Option[base_codec::Json]) -> core_bus::Rows[String]
 }
 
 pub fn tv_said_at_map(v : Option[base_codec::Json]) -> Option[core_bus::Fields[core_bus::TypedSaidAtEntry]] {
-  match v {
-    Some(base_codec::Json::Obj(fs)) => {
-      let out : Array[core_bus::TypedSaidAtEntry] = []
-      for f in fs {
-        match (tv_str(f.1, "ago"), tv_str(f.1, "full")) {
-          (Some(ago), Some(full)) => out.push(core_bus::TypedSaidAtEntry::{ key: f.0, at: core_bus::TypedSaidAt::{ ago, full } })
-          _ => return None
-        }
-      }
-      Some(core_bus::Fields::of(out))
-    }
-    _ => None
-  }
+  guard v is Some(j) && core_bus::Fields::read_json(json::reader_from_tree(j)) is Ok(f) else { return None }
+  Some(f)
 }
 
 pub fn tv_said_at_one(key : String, ago : String, full : String) -> core_bus::Fields[core_bus::TypedSaidAtEntry] {
@@ -126,19 +83,8 @@ pub fn tv_said_at_one(key : String, ago : String, full : String) -> core_bus::Fi
 }
 
 pub fn tv_stamp_map(v : Option[base_codec::Json]) -> Option[core_bus::Fields[core_bus::TypedStampEntry]] {
-  match v {
-    Some(base_codec::Json::Obj(fs)) => {
-      let out : Array[core_bus::TypedStampEntry] = []
-      for f in fs {
-        match (tv_f64(f.1, "at"), tv_str(f.1, "ago"), tv_str(f.1, "full"), tv_str(f.1, "until"), tv_bool(f.1, "past")) {
-          (Some(at), Some(ago), Some(full), Some(until), Some(past)) => out.push(core_bus::TypedStampEntry::{ key: f.0, stamp: core_bus::TypedStamp::{ at, ago, full, until, past } })
-          _ => return None
-        }
-      }
-      Some(core_bus::Fields::of(out))
-    }
-    _ => None
-  }
+  guard v is Some(j) && core_bus::Fields::read_json(json::reader_from_tree(j)) is Ok(f) else { return None }
+  Some(f)
 }
 
 pub fn tv_attachment(att : base_codec::Json) -> core_bus::TypedChatAttachment {
@@ -185,7 +131,9 @@ pub fn tv_quotes(xs : Array[base_codec::Json]) -> core_bus::Rows[core_bus::Typed
 }
 
 pub fn tv_proposal(v : base_codec::Json) -> Option[core_bus::TypedMessageProposal] {
-  tv_decode(v)
+  let r : Result[core_bus::TypedMessageProposal, json::DecodeError] = json::from_tree(v)
+  guard r is Ok(p) else { return None }
+  Some(p)
 }
 
 pub fn tv_message_by(j : base_codec::Json) -> core_bus::TypedMessageBy {
@@ -204,7 +152,9 @@ pub fn tv_message_by(j : base_codec::Json) -> core_bus::TypedMessageBy {
 }
 
 pub fn tv_job(j : base_codec::Json) -> Option[core_bus::TypedJob] {
-  tv_decode(j)
+  let r : Result[core_bus::TypedJob, json::DecodeError] = json::from_tree(j)
+  guard r is Ok(v) else { return None }
+  Some(v)
 }
 
 pub fn tv_has_job(xs : Array[base_codec::Json]) -> Bool {
@@ -218,7 +168,11 @@ pub fn tv_has_job(xs : Array[base_codec::Json]) -> Bool {
 }
 
 pub fn tv_jobs(xs : Array[base_codec::Json]) -> core_bus::Rows[core_bus::TypedJob] {
-  tv_decode_rows(xs)
+  let out : Array[core_bus::TypedJob] = []
+  for x in xs {
+    if tv_job(x) is Some(v) { out.push(v) }
+  }
+  core_bus::Rows::of(out)
 }
 
 pub fn tv_card_set_vault_ask(card : core_bus::TypedMessageCard, ask : Option[core_bus::TypedVaultAsk]) -> core_bus::TypedMessageCard {

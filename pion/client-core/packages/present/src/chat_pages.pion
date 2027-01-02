@@ -9,6 +9,7 @@
 import "base_codec"
 import "core_bus"
 import "i18n"
+import "json"
 import "views"
 
 /// Who a chat's page shows its messages for and by (`views.ts` `#peopleOf`): the viewer, the Slack people who are the
@@ -737,7 +738,8 @@ fn cp_typed_letter_msg(m : base_codec::Json, lang : String) -> Option[core_bus::
   if !(cj_get(stripped, "authorKind") is Some(base_codec::Json::Str(_))) { stripped = cj_with(stripped, "authorKind", base_codec::json_str("")) }
   if !(cj_get(stripped, "author") is Some(base_codec::Json::Str(_))) { stripped = cj_with(stripped, "author", base_codec::json_str("")) }
   if !(cj_get(stripped, "createdAt") is Some(base_codec::Json::Num(_, _))) { stripped = cj_with(stripped, "createdAt", base_codec::json_int(0)) }
-  let base : core_bus::TypedChatMessage = views::tv_decode(stripped)?
+  let r : Result[core_bus::TypedChatMessage, json::DecodeError] = json::from_tree(stripped)
+  guard r is Ok(base) else { return None }
   let options = match opts_from_card { Some(o) => Some(o); None => base.options }
   Some(core_bus::TypedChatMessage::{ ..base, notice: None, decision: None, card, options })
 }

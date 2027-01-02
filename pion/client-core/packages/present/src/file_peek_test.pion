@@ -147,4 +147,25 @@ test "file_peek_typed time field parity: invalid time[], preserved valid time.mt
   // Also invalid stamp entry inside time when mtime=0 -> None.
   let bad_entry = "{\"kind\":\"dir\",\"path\":\"/w\",\"name\":\"w\",\"size\":0,\"mtime\":0,\"type\":\"\",\"time\":{\"other\":{}}}"
   if file_peek_typed(parse(bad_entry), c) is Some(_) { panic("invalid time entry must return None") }
+
+  // Exact-integer float/exponent forms (1.0, 1e2) remain accepted via parse_exact_json_i64.
+  let exact_exp = "{\"kind\":\"text\",\"path\":\"/w/e\",\"name\":\"e\",\"size\":1.0,\"mtime\":0,\"type\":\"\",\"lines\":{\"start\":1e2,\"text\":[\"a\"]}}"
+  guard file_peek_typed(parse(exact_exp), c) is Some(ev) && ev.size == 1L else { panic("expected size 1.0 -> 1L") }
+  guard ev.lines is Some(el) && el.start == 100L else { panic("expected lines.start 1e2 -> 100L") }
+
+  // Nested image rejects duplicate keys via JsonTree strictly.
+  let dup_img = base_codec::json_obj([
+    ("kind", base_codec::json_str("image")),
+    ("path", base_codec::json_str("/w/a.png")),
+    ("name", base_codec::json_str("a.png")),
+    ("size", base_codec::json_int(1)),
+    ("mtime", base_codec::json_int(0)),
+    ("type", base_codec::json_str("image/png")),
+    ("image", base_codec::Json::Obj([
+      ("type", base_codec::json_str("image/png")),
+      ("type", base_codec::json_str("image/jpeg")),
+      ("picture", base_codec::json_str("tok")),
+    ])),
+  ])
+  if file_peek_typed(dup_img, c) is Some(_) { panic("duplicate key in image must return None") }
 }

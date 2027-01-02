@@ -156,6 +156,10 @@ pub fn json_write_string_to(sb : StringBuilder, s : String) -> Unit {
   sb.write_byte(34 as Byte)
 }
 
+fn json_is_safe_int(n : Double) -> Bool {
+  !is_nan_or_inf(n) && n >= JSON_SAFE_INT_MIN_F64 && n <= JSON_SAFE_INT_MAX_F64 && n.to_int64().to_double() == n
+}
+
 /// Canonical text representation of a `Json::Num(n, repr)`: preserves non-empty `repr`,
 /// formats non-finite values as `"null"`, `-0.0` as `"0"`, safe integers without `.0`,
 /// and other finite doubles via `n.to_string()`.
@@ -166,13 +170,8 @@ pub fn json_num_repr(n : Double, repr : String) -> String {
     "null"
   } else if n == 0.0 {
     "0"
-  } else if n >= JSON_SAFE_INT_MIN_F64 && n <= JSON_SAFE_INT_MAX_F64 {
-    let iv = n.to_int64()
-    if iv.to_double() == n {
-      iv.to_string()
-    } else {
-      n.to_string()
-    }
+  } else if json_is_safe_int(n) {
+    n.to_int64().to_string()
   } else {
     n.to_string()
   }
@@ -206,7 +205,7 @@ fn write_json(sb : StringBuilder, j : Json) -> Unit {
       sb.write_string("null")
     } else if n == 0.0 {
       sb.write_byte(48 as Byte)
-    } else if n >= JSON_SAFE_INT_MIN_F64 && n <= JSON_SAFE_INT_MAX_F64 && n.to_int64().to_double() == n {
+    } else if json_is_safe_int(n) {
       write_json_int64(sb, n.to_int64())
     } else {
       sb.write_string(n.to_string())
@@ -1223,5 +1222,80 @@ pub impl json::TreeBuild for SanitizedCompactJson {
     let out : Array[(String, Json)] = Array::with_capacity(fields.length())
     for f in fields { if !(f.1.j is Json::Null) { out.push((f.0, f.1.j)) } }
     SanitizedCompactJson::{ j: Json::Obj(out) }
+  }
+}
+
+/// Strict in-memory decoding adapter for `std/json::from_tree`. Preserves object key order and
+/// duplicates (so `Duplicate` errors match `from_str`), passes `Json::Num` `repr` (and unboxed
+/// doubles beyond safe-int range) through `as_number_raw`, maps bare non-finite numbers to `Null`,
+/// and normalizes bare `-0.0` to `0` to match `json_stringify`. `Json::Str` bytes are returned
+/// directly without UTF-8 rejection (unlike `from_str` after `json_stringify`).
+pub impl json::JsonTree for Json {
+  fn kind(self : Json) -> json::ValueKind {
+    match self {
+      Json::Null => json::ValueKind::Null
+      Json::Bool(_) => json::ValueKind::Bool
+      Json::Num(n, r) => if r.length() > 0 || !is_nan_or_inf(n) { json::ValueKind::Number } else { json::ValueKind::Null }
+      Json::Str(_) => json::ValueKind::String
+      Json::Arr(_) => json::ValueKind::Array
+      Json::Obj(_) => json::ValueKind::Object
+    }
+  }
+  fn places(self : Json) -> Int {
+    match self {
+      Json::Obj(fs) => fs.length()
+      Json::Arr(xs) => xs.length()
+      _ => 0
+    }
+  }
+  fn has_place(self : Json, i : Int) -> Bool {
+    match self {
+      Json::Obj(fs) => i >= 0 && i < fs.length()
+      _ => false
+    }
+  }
+  fn key_at(self : Json, i : Int) -> String {
+    match self {
+      Json::Obj(fs) => fs[i].0
+      _ => ""
+    }
+  }
+  fn node_at(self : Json, i : Int) -> Json {
+    match self {
+      Json::Obj(fs) => fs[i].1
+      Json::Arr(xs) => xs[i]
+      _ => Json::Null
+    }
+  }
+  fn as_str(self : Json) -> String {
+    match self {
+      Json::Str(s) => s
+      _ => ""
+    }
+  }
+  fn as_bool(self : Json) -> Bool {
+    match self {
+      Json::Bool(b) => b
+      _ => false
+    }
+  }
+  fn as_int64(self : Json) -> Option[Int64] {
+    match self {
+      Json::Num(n, r) if r.length() == 0 && json_is_safe_int(n) => Some(n.to_int64())
+      _ => None
+    }
+  }
+  fn as_double(self : Json) -> Option[Double] {
+    match self {
+      Json::Num(n, r) if r.length() == 0 && !is_nan_or_inf(n) => Some(if n == 0.0 { 0.0 } else { n })
+      _ => None
+    }
+  }
+  fn as_number_raw(self : Json) -> Option[String] {
+    match self {
+      Json::Num(_, r) if r.length() > 0 => Some(r)
+      Json::Num(n, _) if !is_nan_or_inf(n) && (n < JSON_SAFE_INT_MIN_F64 || n > JSON_SAFE_INT_MAX_F64) => Some(n.to_string())
+      _ => None
+    }
   }
 }

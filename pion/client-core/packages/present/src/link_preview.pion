@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "core_bus"
+import "json"
 
 fn lp_opt_str(obj : base_codec::Json, key : String) -> (Bool, Option[String]) {
   match base_codec::json_get(obj, key) {
@@ -28,14 +29,8 @@ fn lp_opt_person(obj : base_codec::Json, key : String) -> (Bool, Option[core_bus
   match base_codec::json_get(obj, key) {
     None | Some(base_codec::Json::Null) => (true, None)
     Some(po) => {
-      match po {
-        base_codec::Json::Obj(_) => ()
-        _ => return (false, None)
-      }
-      let login = match fp_req_str(po, "login") { Some(s) => s; None => return (false, None) }
-      let (av_ok, avatar) = lp_opt_str(po, "avatar")
-      if !av_ok { return (false, None) }
-      (true, Some(core_bus::TypedLinkPerson::{ login, avatar }))
+      guard core_bus::TypedLinkPerson::read_json(json::reader_from_tree(po)) is Ok(p) else { return (false, None) }
+      (true, Some(p))
     }
   }
 }
@@ -86,21 +81,11 @@ fn lp_opt_counts(obj : base_codec::Json, key : String) -> (Bool, Option[core_bus
 fn lp_opt_jobs(obj : base_codec::Json, key : String) -> (Bool, Option[core_bus::Rows[core_bus::TypedRunJobPreview]]) {
   match base_codec::json_get(obj, key) {
     None | Some(base_codec::Json::Null) => (true, None)
-    Some(base_codec::Json::Arr(xs)) => {
-      let out : Array[core_bus::TypedRunJobPreview] = []
-      for item in xs {
-        match item {
-          base_codec::Json::Obj(_) => ()
-          _ => return (false, None)
-        }
-        let name = match fp_req_str(item, "name") { Some(s) => s; None => return (false, None) }
-        let step = match fp_req_str(item, "step") { Some(s) => s; None => return (false, None) }
-        let url = match fp_req_str(item, "url") { Some(s) => s; None => return (false, None) }
-        out.push(core_bus::TypedRunJobPreview::{ name, step, url })
-      }
-      (true, Some(core_bus::Rows::of(out)))
+    Some(v) => {
+      let r : Result[Array[core_bus::TypedRunJobPreview], json::DecodeError] = json::read_array(json::reader_from_tree(v))
+      guard r is Ok(xs) else { return (false, None) }
+      (true, Some(core_bus::Rows::of(xs)))
     }
-    _ => (false, None)
   }
 }
 

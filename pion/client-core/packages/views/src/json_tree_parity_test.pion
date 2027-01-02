@@ -1,0 +1,148 @@
+import "base_codec"
+import "core_bus"
+import "json"
+
+fn jtp_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad json: " + e)
+  }
+}
+
+fn jtp_check[T : json::FromJson + Eq](j : base_codec::Json, label : String) -> Option[T] {
+  let via_tree : Result[T, json::DecodeError] = json::from_tree(j)
+  let via_str : Result[T, json::DecodeError] = json::from_str(base_codec::json_stringify(j))
+  match (via_tree, via_str) {
+    (Ok(a), Ok(b)) => {
+      if a != b { panic("mismatch: " + label) }
+      Some(a)
+    }
+    (Err(a), Err(b)) => {
+      if a.kind != b.kind || a.path() != b.path() { panic("err mismatch: " + label) }
+      None
+    }
+    _ => panic("ok/err mismatch: " + label)
+  }
+}
+
+test "from_tree matches from_str(json_stringify) across all 11 target types" {
+  let dup = fn(k : String, v1 : base_codec::Json, v2 : base_codec::Json) -> base_codec::Json {
+    base_codec::Json::Obj([(k, v1), (k, v2)])
+  }
+  let s = fn(x : String) -> base_codec::Json { base_codec::json_str(x) }
+  for item in [
+    ("ok", jtp_parse("{\"id\":\"p1\",\"name\":\"n\",\"status\":\"open\",\"resolvedAt\":1700000000000}")),
+    ("big_i64", jtp_parse("{\"id\":\"p1\",\"name\":\"n\",\"status\":\"open\",\"resolvedAt\":9007199254740993}")),
+    ("missing", jtp_parse("{\"id\":\"p1\"}")),
+    ("bad_type", jtp_parse("{\"id\":\"p1\",\"name\":\"n\",\"status\":1}")),
+    ("dup", dup("id", s("a"), s("b"))),
+  ] { let _ : Option[core_bus::TypedMessageProposal] = jtp_check(item.1, "proposal:" + item.0) }
+  for item in [
+    ("ok", jtp_parse("{\"id\":\"j1\",\"name\":\"build\",\"state\":\"run\",\"restarts\":2}")),
+    ("i64_max", jtp_parse("{\"id\":\"j1\",\"name\":\"build\",\"state\":\"run\",\"port\":9223372036854775807}")),
+    ("bad_restarts", jtp_parse("{\"id\":\"j1\",\"name\":\"build\",\"state\":\"run\",\"restarts\":1.5}")),
+    ("missing", jtp_parse("{\"id\":\"j1\"}")),
+    ("dup", base_codec::Json::Obj([("id", s("1")), ("name", s("n")), ("state", s("run")), ("state", s("ok"))])),
+  ] { let _ : Option[core_bus::TypedJob] = jtp_check(item.1, "job:" + item.0) }
+  for item in [
+    ("ok", jtp_parse("{\"request\":\"r1\",\"reason\":\"auth\",\"mode\":\"use\",\"hosts\":[\"example.com\"]}")),
+    ("overflow", jtp_parse("{\"request\":\"r1\",\"reason\":\"auth\",\"mode\":\"use\",\"timeoutSeconds\":9223372036854775808}")),
+    ("missing", jtp_parse("{\"request\":\"r1\"}")),
+    ("dup", dup("mode", s("use"), s("save"))),
+  ] { let _ : Option[core_bus::TypedPasswordAsk] = jtp_check(item.1, "pwd:" + item.0) }
+  for item in [
+    ("ok", jtp_parse("{\"id\":\"s1\",\"site\":\"example.com\",\"reason\":\"login\",\"screen\":\"sc1\"}")),
+    ("bad_bool", jtp_parse("{\"id\":\"s1\",\"site\":\"example.com\",\"reason\":\"login\",\"screen\":\"sc1\",\"keep\":\"yes\"}")),
+    ("missing", jtp_parse("{\"id\":\"s1\"}")),
+    ("dup", dup("id", s("a"), s("b"))),
+  ] { let _ : Option[core_bus::TypedSignInAsk] = jtp_check(item.1, "signin:" + item.0) }
+  for item in [
+    ("ok", jtp_parse("{\"request\":\"ph1\",\"reason\":\"verify\"}")),
+    ("bad_type", jtp_parse("{\"request\":1,\"reason\":\"verify\"}")),
+    ("missing", jtp_parse("{}")),
+    ("dup", dup("request", s("a"), s("b"))),
+  ] { let _ : Option[core_bus::TypedPhoneAsk] = jtp_check(item.1, "phone:" + item.0) }
+  let rig_head = "{\"request\":\"rg1\",\"rig\":\"r\",\"name\":\"n\",\"owner\":\"o\",\"reason\":\"rs\",\"timeoutKind\":\"s\""
+  let rig_tail = ",\"session\":\"s\",\"chat\":\"c\",\"title\":\"t\",\"by\":\"u\"}"
+  for item in [
+    ("ok", jtp_parse(rig_head + ",\"timeoutSeconds\":30" + rig_tail)),
+    ("neg_zero", jtp_parse(rig_head + ",\"timeoutSeconds\":-0.0" + rig_tail)),
+    ("nan", base_codec::Json::Obj([("request", s("rg1")), ("rig", s("r")), ("name", s("n")), ("owner", s("o")), ("reason", s("rs")), ("timeoutKind", s("s")), ("timeoutSeconds", base_codec::Json::Num(0.0 / 0.0, "")), ("session", s("s")), ("chat", s("c")), ("title", s("t")), ("by", s("u"))])),
+    ("missing", jtp_parse("{\"request\":\"rg1\"}")),
+    ("dup", dup("rig", s("a"), s("b"))),
+  ] { let _ : Option[core_bus::TypedRigAsk] = jtp_check(item.1, "rig:" + item.0) }
+  for item in [
+    ("ok", jtp_parse("{\"request\":\"pl1\",\"ws\":\"w\",\"kind\":\"k\",\"pluginId\":\"p\",\"version\":\"1.0\",\"name\":\"n\",\"wasmSize\":4096}")),
+    ("bad_type", jtp_parse("{\"request\":\"pl1\",\"ws\":\"w\",\"kind\":\"k\",\"pluginId\":\"p\",\"version\":\"1.0\",\"name\":\"n\",\"wasmSize\":\"4096\"}")),
+    ("missing", jtp_parse("{}")),
+    ("dup", dup("ws", s("a"), s("b"))),
+  ] { let _ : Option[core_bus::TypedPluginAsk] = jtp_check(item.1, "plugin:" + item.0) }
+  for item in [
+    ("ok", jtp_parse("{\"request\":\"e1\",\"ws\":\"w\",\"name\":\"n\",\"mode\":\"m\",\"reason\":\"r\"}")),
+    ("bad_type", jtp_parse("{\"request\":\"e1\",\"ws\":\"w\",\"name\":1,\"mode\":\"m\",\"reason\":\"r\"}")),
+    ("missing", jtp_parse("{}")),
+    ("dup", dup("mode", s("a"), s("b"))),
+  ] { let _ : Option[core_bus::TypedEnrollAsk] = jtp_check(item.1, "enroll:" + item.0) }
+  for item in [
+    ("ok", jtp_parse("{\"request\":\"f1\",\"ws\":\"w\",\"reason\":\"r\",\"createCount\":1,\"updateCount\":2,\"deleteCount\":3,\"moveCount\":4}")),
+    ("exp", jtp_parse("{\"request\":\"f1\",\"ws\":\"w\",\"reason\":\"r\",\"createCount\":1e5,\"updateCount\":2,\"deleteCount\":3,\"moveCount\":4}")),
+    ("missing", jtp_parse("{}")),
+    ("dup", dup("ws", s("a"), s("b"))),
+  ] { let _ : Option[core_bus::TypedFolderOrganizeAsk] = jtp_check(item.1, "folder:" + item.0) }
+  for item in [
+    ("ok", jtp_parse("{\"name\":\"tok\",\"reason\":\"api\",\"mode\":\"use\",\"hosts\":[\"example.com\"],\"timeoutSeconds\":60}")),
+    ("bad_host", jtp_parse("{\"name\":\"tok\",\"reason\":\"api\",\"mode\":\"use\",\"hosts\":[1]}")),
+    ("missing", jtp_parse("{}")),
+    ("dup", dup("name", s("a"), s("b"))),
+  ] { let _ : Option[core_bus::TypedVaultAsk] = jtp_check(item.1, "vault:" + item.0) }
+  let msg_ok = "{\"seq\":1,\"thread\":0,\"ts\":\"1.0\",\"authorKind\":\"user\",\"author\":\"lin\",\"text\":\"hi\",\"attachments\":[],\"quotes\":[],\"createdAt\":1700000000000,\"mine\":true,\"system\":false,\"by\":{\"name\":\"lin\"},\"waiting\":false,\"md\":{\"t\":\"doc\",\"v\":[1,1.5,-0.0,9007199254740993]}}"
+  for item in [
+    ("ok", jtp_parse(msg_ok)),
+    ("missing", jtp_parse("{\"seq\":1}")),
+    ("bad_type", jtp_parse("{\"seq\":\"bad\"}")),
+    ("dup", dup("seq", base_codec::json_int(1), base_codec::json_int(2))),
+  ] { let _ : Option[core_bus::TypedChatMessage] = jtp_check(item.1, "msg:" + item.0) }
+}
+
+test "from_tree matches from_str(json_stringify) on BusJson and TypedMd numeric fallbacks" {
+  let samples : Array[(String, base_codec::Json)] = [
+    ("zero", base_codec::Json::Num(0.0, "")), ("neg_five", base_codec::Json::Num(-5.0, "")),
+    ("neg_zero_bare", base_codec::Json::Num(-0.0, "")), ("neg_zero_repr", base_codec::Json::Num(-0.0, "-0")),
+    ("pos_int", base_codec::Json::Num(42.0, "")), ("frac", base_codec::Json::Num(1.5, "")),
+    ("one_dot_zero", base_codec::Json::Num(1.0, "1.0")), ("exp", base_codec::Json::Num(100000.0, "1e5")),
+    ("gt_safe", base_codec::Json::Num(9007199254740992.0, "9007199254740993")),
+    ("i64_max", base_codec::Json::Num(9223372036854775807.0, "9223372036854775807")),
+    ("i64_min", base_codec::Json::Num(-9223372036854775808.0, "-9223372036854775808")),
+    ("gt_i64_max", base_codec::Json::Num(9223372036854775808.0, "9223372036854775808")),
+    ("nan_bare", base_codec::Json::Num(0.0 / 0.0, "")), ("inf_bare", base_codec::Json::Num(1.0 / 0.0, "")),
+    ("exp_overflow", base_codec::Json::Num(1.0 / 0.0, "1e500")), ("nan_repr", base_codec::Json::Num(0.0 / 0.0, "NaN")),
+    ("nested", jtp_parse("{\"a\":[1,-5,1.5,9007199254740993,true,null,\"s\"]}")),
+  ]
+  for item in samples {
+    let _ : Option[core_bus::BusJson] = jtp_check(item.1, "bus:" + item.0)
+    let _ : Option[core_bus::TypedMd] = jtp_check(item.1, "md:" + item.0)
+  }
+}
+
+test "tv_rows_str, tv_stamp_map, conform_kept_from match legacy roundtrip" {
+  guard tv_rows_str(Some(jtp_parse("[\"ok\", 1]"))) is None else { panic("tv_rows_str must reject mixed array") }
+  guard tv_rows_str(Some(jtp_parse("[\"a\",\"b\"]"))) is Some(rs) && rs.items == ["a", "b"] else { panic("tv_rows_str valid") }
+  let dup_stamp = base_codec::Json::Obj([
+    ("a", jtp_parse("{\"at\":1,\"ago\":\"1s\",\"full\":\"1\",\"until\":\"\",\"past\":true}")),
+    ("a", jtp_parse("{\"at\":2,\"ago\":\"2s\",\"full\":\"2\",\"until\":\"\",\"past\":true}")),
+  ])
+  let dup_s = base_codec::json_stringify(dup_stamp)
+  let sr : Result[core_bus::Fields[core_bus::TypedStampEntry], json::DecodeError] = core_bus::Fields::read_json(json::reader(dup_s))
+  let stamp_old = match sr {
+    Ok(f) => Some(f)
+    Err(_) => None
+  }
+  if tv_stamp_map(Some(dup_stamp)) != stamp_old { panic("tv_stamp_map dup parity mismatch") }
+  guard tv_stamp_map(Some(jtp_parse("{\"a\":{\"at\":1,\"ago\":\"1s\",\"full\":\"1\",\"until\":\"\",\"past\":true}}"))) is Some(sm) && sm.items.length() == 1 else {
+    panic("tv_stamp_map valid")
+  }
+  let kept_raw = jtp_parse("{\"station\":\"s1\",\"at\":123}")
+  if conform_kept_from(kept_raw) != kept_from_read(base_codec::json_stringify(kept_raw)) { panic("kept_from mismatch") }
+  let kept_bad = base_codec::Json::Obj([("station", base_codec::json_str("s1")), ("station", base_codec::json_str("s2"))])
+  if conform_kept_from(kept_bad) != kept_from_read(base_codec::json_stringify(kept_bad)) { panic("kept_from dup mismatch") }
+}

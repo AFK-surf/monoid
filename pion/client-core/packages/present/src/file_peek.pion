@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "core_bus"
+import "json"
 
 fn fp_req_str(obj : base_codec::Json, key : String) -> Option[String] {
   match base_codec::json_get(obj, key) {
@@ -46,19 +47,8 @@ fn fp_opt_i64(obj : base_codec::Json, key : String) -> (Bool, Option[Int64]) {
 }
 
 fn fp_req_str_rows(v : base_codec::Json) -> Option[core_bus::Rows[String]] {
-  match v {
-    base_codec::Json::Arr(xs) => {
-      let out : Array[String] = []
-      for item in xs {
-        match item {
-          base_codec::Json::Str(s) => out.push(s)
-          _ => return None
-        }
-      }
-      Some(core_bus::Rows::of(out))
-    }
-    _ => None
-  }
+  guard core_bus::StringList::read_json(json::reader_from_tree(v)) is Ok(s) else { return None }
+  Some(core_bus::Rows::{ items: s.items })
 }
 
 fn fp_stamp_set(entries : Array[core_bus::TypedStampEntry], key : String, stamp : core_bus::TypedStamp) -> Unit {
@@ -72,22 +62,8 @@ fn fp_stamp_set(entries : Array[core_bus::TypedStampEntry], key : String, stamp 
 }
 
 fn fp_parse_stamp_obj(v : base_codec::Json) -> Option[core_bus::TypedStamp] {
-  match v {
-    base_codec::Json::Obj(_) => ()
-    _ => return None
-  }
-  let at = match base_codec::json_get(v, "at") {
-    Some(base_codec::Json::Num(n, _)) => if n.is_finite() { n } else { return None }
-    _ => return None
-  }
-  let ago = match fp_req_str(v, "ago") { Some(s) => s; None => return None }
-  let full = match fp_req_str(v, "full") { Some(s) => s; None => return None }
-  let until = match fp_req_str(v, "until") { Some(s) => s; None => return None }
-  let past = match base_codec::json_get(v, "past") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => return None
-  }
-  Some(core_bus::TypedStamp::{ at, ago, full, until, past })
+  guard core_bus::TypedStamp::read_json(json::reader_from_tree(v)) is Ok(s) else { return None }
+  Some(s)
 }
 
 fn fp_json_pair_set(entries : Array[(String, base_codec::Json)], key : String, item : base_codec::Json) -> Unit {
@@ -227,13 +203,8 @@ pub fn file_peek_typed(shown : base_codec::Json, c : PresentClock) -> Option[cor
   let image = match base_codec::json_get(shown, "image") {
     None | Some(base_codec::Json::Null) => None
     Some(io) => {
-      match io {
-        base_codec::Json::Obj(_) => ()
-        _ => return None
-      }
-      let im_type = match fp_req_str(io, "type") { Some(s) => s; None => return None }
-      let picture = match fp_req_str(io, "picture") { Some(s) => s; None => return None }
-      Some(core_bus::TypedFilePeekImage::{ mime_type: im_type, picture })
+      guard core_bus::TypedFilePeekImage::read_json(json::reader_from_tree(io)) is Ok(v) else { return None }
+      Some(v)
     }
   }
   let entries = match base_codec::json_get(shown, "entries") {
