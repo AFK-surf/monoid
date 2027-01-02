@@ -536,3 +536,206 @@ test "voice call settings page renders codex shared account and gemini fallback 
   settings::reset()
   sfbase::reset()
 }
+
+fn vc_sem_rect(t : ui::Tester, role : view::Role, label : String) -> Option[(Double, Double, Double, Double)] {
+  let matches = collections::arr_filter(t.semantics(), fn(s) { !s.hidden && s.role == role && s.label == label })
+  if matches.is_empty() {
+    Option::None
+  } else {
+    Some(matches[0].rect)
+  }
+}
+
+fn vc_assert_in_viewport(rect : (Double, Double, Double, Double), ww : Double, wh : Double, what : String) -> Unit {
+  let (x, y, w, h) = rect
+  if x < 7.5 || y < 7.5 || x + w > ww - 7.5 || y + h > wh - 7.5 {
+    panic(what + " out of viewport " + ww.to_string() + "x" + wh.to_string() + ": x=" + x.to_string() + " y=" + y.to_string() + " w=" + w.to_string() + " h=" + h.to_string())
+  }
+}
+
+test "voice call minimized pill dragged to bottom-left expands inside viewport with zero dead zone" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  sf::set_comma_look(true)
+  let src = sffixture::fixture("chat")
+  let r = sfbase::chat_ref("ws1/dev-station", "sess-voice-clamp-1")
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    voice_call_card_node(root, src)
+  }, w=1280.0, h=800.0, dark=false, platform=0)
+  sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+    ..sfbase::voice_call_default_state(),
+    session_id: "vs-clamp-1",
+    provider: "codex",
+    ws: "ws1",
+    station: r.station,
+    session: r.session,
+    chat_key: sfbase::voice_call_chat_key(r),
+    chat_title: "Release check",
+    phase: "listening",
+    started_ms: 1000.0,
+    user_transcript: "帮我检查最近的构建状态并汇报所有异常结果",
+  })
+  sfbase::app.nav.push(.Chat(r))
+  voice_call_card_set_minimized(true)
+  t.draw()
+  t.run_for(160.0)
+
+  // Drag minimized pill far to bottom-left, top-left, bottom-right, then end at bottom-left.
+  let corners = [(8.0, 790.0), (8.0, 10.0), (1270.0, 790.0), (-200.0, 1100.0)]
+  for corner in corners {
+    let pr = match vc_sem_rect(t, view::Role::Button, sf::t("web-pages.voiceCall.expand")) {
+      Some(b) => b
+      Option::None => panic("missing minimized pill button")
+    }
+    t.drag(pr.0 + pr.2 / 2.0, pr.1 + pr.3 / 2.0, corner.0, corner.1, steps=12)
+    t.draw()
+    let moved_pr = match vc_sem_rect(t, view::Role::Button, sf::t("web-pages.voiceCall.expand")) {
+      Some(b) => b
+      Option::None => panic("missing minimized pill after drag")
+    }
+    vc_assert_in_viewport(moved_pr, 1280.0, 800.0, "minimized pill")
+  }
+
+  // Expand from bottom-left: entire expanded card AND hangup button must stay strictly inside viewport.
+  voice_call_card_set_minimized(false)
+  t.draw()
+  t.run_for(160.0)
+  let card_r = match vc_sem_rect(t, view::Role::Region, sf::t("web-pages.voiceCall.title")) {
+    Some(b) => b
+    Option::None => panic("missing expanded card region after expand from bottom-left")
+  }
+  vc_assert_in_viewport(card_r, 1280.0, 800.0, "expanded card after pill expand from bottom-left")
+  let hang_r = match vc_sem_rect(t, view::Role::Button, sf::t("web-pages.voiceCall.hangup")) {
+    Some(b) => b
+    Option::None => panic("missing hangup button after expand from bottom-left")
+  }
+  vc_assert_in_viewport(hang_r, 1280.0, 800.0, "hangup button after pill expand from bottom-left")
+
+  // Dragging right from clamped edge (directly on title/status area) must respond immediately with zero dead zone.
+  let sx = card_r.0 + card_r.2 / 2.0
+  let sy = card_r.1 + card_r.3 / 2.0
+  t.drag(sx, sy, sx + 40.0, sy, steps=8)
+  t.draw()
+  let moved_card = match vc_sem_rect(t, view::Role::Region, sf::t("web-pages.voiceCall.title")) {
+    Some(b) => b
+    Option::None => panic("missing expanded card after right nudge")
+  }
+  if moved_card.0 < card_r.0 + 30.0 {
+    panic("expected immediate rightward drag with no dead zone: before x=" + card_r.0.to_string() + ", after x=" + moved_card.0.to_string())
+  }
+
+  // Mobile pill dragged far to bottom-left stays inside viewport on-chat and off-chat.
+  voice_call_card_set_minimized(true)
+  t.resize(390.0, 844.0)
+  t.draw()
+  t.run_for(160.0)
+  let mpr = match vc_sem_rect(t, view::Role::Button, sf::t("web-pages.voiceCall.expand")) {
+    Some(b) => b
+    Option::None => panic("missing mobile minimized pill")
+  }
+  t.drag(mpr.0 + mpr.2 / 2.0, mpr.1 + mpr.3 / 2.0, -50.0, 1000.0, steps=10)
+  t.draw()
+  let mpr_chat = match vc_sem_rect(t, view::Role::Button, sf::t("web-pages.voiceCall.expand")) {
+    Some(b) => b
+    Option::None => panic("missing mobile on-chat pill after drag")
+  }
+  vc_assert_in_viewport(mpr_chat, 390.0, 844.0, "mobile on-chat pill")
+  sfbase::app.nav.push(.Settings)
+  t.draw()
+  let mpr_off = match vc_sem_rect(t, view::Role::Button, sf::t("web-pages.voiceCall.expand")) {
+    Some(b) => b
+    Option::None => panic("missing mobile off-chat pill")
+  }
+  vc_assert_in_viewport(mpr_off, 390.0, 844.0, "mobile off-chat pill")
+
+  voice_call_card_set_minimized(false)
+  sfbase::voice_call_reset()
+  sf::set_comma_look(false)
+  settings::reset()
+  sfbase::reset()
+}
+
+test "voice call expanded card dragged to bottom-left stays inside viewport and clickable after window shrink" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  sf::set_comma_look(true)
+  let src = sffixture::fixture("chat")
+  let r = sfbase::chat_ref("ws1/dev-station", "sess-voice-clamp-2")
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    voice_call_card_node(root, src)
+  }, w=1280.0, h=800.0, dark=false, platform=0)
+  sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+    ..sfbase::voice_call_default_state(),
+    session_id: "vs-clamp-2",
+    provider: "codex",
+    ws: "ws1",
+    station: r.station,
+    session: r.session,
+    chat_key: sfbase::voice_call_chat_key(r),
+    chat_title: "Release check",
+    phase: "listening",
+    started_ms: 1000.0,
+    user_transcript: "帮我检查最近的构建状态并汇报所有异常结果",
+  })
+  sfbase::app.nav.push(.Chat(r))
+  voice_call_card_set_minimized(false)
+  t.draw()
+  t.run_for(160.0)
+
+  let start_r = match vc_sem_rect(t, view::Role::Region, sf::t("web-pages.voiceCall.title")) {
+    Some(b) => b
+    Option::None => panic("missing expanded card region")
+  }
+  // Drag expanded card to bottom-left corner of 1280x800.
+  t.drag(start_r.0 + 40.0, start_r.1 + start_r.3 - 10.0, -100.0, 900.0, steps=12)
+  t.draw()
+  let bl_r = match vc_sem_rect(t, view::Role::Region, sf::t("web-pages.voiceCall.title")) {
+    Some(b) => b
+    Option::None => panic("missing expanded card after drag to bottom-left")
+  }
+  vc_assert_in_viewport(bl_r, 1280.0, 800.0, "expanded card at bottom-left 1280x800")
+
+  // Shrink window to 760x540: card and hangup button must re-clamp inside new viewport.
+  t.resize(760.0, 540.0)
+  t.draw()
+  t.run_for(160.0)
+  let small_r = match vc_sem_rect(t, view::Role::Region, sf::t("web-pages.voiceCall.title")) {
+    Some(b) => b
+    Option::None => panic("missing expanded card after resize to 760x540")
+  }
+  vc_assert_in_viewport(small_r, 760.0, 540.0, "expanded card after resize to 760x540")
+  let hang_r = match vc_sem_rect(t, view::Role::Button, sf::t("web-pages.voiceCall.hangup")) {
+    Some(b) => b
+    Option::None => panic("missing hangup button after resize to 760x540")
+  }
+  vc_assert_in_viewport(hang_r, 760.0, 540.0, "hangup button after resize to 760x540")
+
+  // Confirm hangup button is actually clickable and ends the call.
+  t.tap(hang_r.0 + hang_r.2 / 2.0, hang_r.1 + hang_r.3 / 2.0)
+  t.draw()
+  if sfbase::voice_call_is_active(sfbase::voice_call_state.untracked()) {
+    panic("expected tapping hangup button after resize to end the voice call")
+  }
+
+  voice_call_card_set_minimized(false)
+  sfbase::voice_call_reset()
+  sf::set_comma_look(false)
+  settings::reset()
+  sfbase::reset()
+}

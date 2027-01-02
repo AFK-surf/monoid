@@ -553,12 +553,7 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
     let tick = signals::signal(signals::untracked(src.now))
     vc_start_timer(layer, src, tick)
 
-    layer
-    .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
-    .points(.Is(false))
-    .lines_up(.By(fn() { Some(if narrow() && !minimized() { view::Along::Middle } else { view::Along::End }) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-    .lies_along(.By(fn() { if off_chat_mobile_min() { view::Lies::End } else { view::Lies::Start } }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-    .padding(.By(fn() {
+    let pad_for = fn() -> (Double, Double, Double, Double) {
       let (top_safe, right_safe, foot_safe, left_safe) = root.clear()
       if narrow() {
         if minimized() && !on_call_chat() {
@@ -572,18 +567,110 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
         let top_bar_h = sf::wide_bar_h() + sf::window_keys_bar_over_now()
         (comma_tokens::space_xl + left_safe, top_bar_h + comma_tokens::space_md + top_safe, comma_tokens::space_lg + right_safe, 0.0)
       }
-    }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+    }
+
+    // Track actual measured card height / pill width (reset on content/phase change) so
+    // viewport clamping is both reactive on resize/expand and pixel-exact during drag.
+    let card_h_obs : signals::Signal[Double] = signals::signal(0.0)
+    let pill_w_obs : signals::Signal[Double] = signals::signal(0.0)
+    layer.reacts(fn() { vc_transcript_preview(s()) }, at_start=false, fn(_) {
+      card_h_obs.set(0.0)
+    })
+    layer.reacts(fn() { s().phase == "error" }, at_start=false, fn(_) {
+      pill_w_obs.set(0.0)
+    })
+
+    let clamp_in_viewport = fn(raw : (Double, Double), bx : Double, by : Double, w : Double, h : Double) -> (Double, Double) {
+      let ww = root.window_w()
+      let wh = root.window_h()
+      let (top_safe, right_safe, foot_safe, left_safe) = root.clear()
+      let edge = comma_tokens::space_md
+      let clamp = fn(v : Double, lo : Double, hi : Double) -> Double {
+        if hi < lo { lo } else if v < lo { lo } else if v > hi { hi } else { v }
+      }
+      let nx = clamp(raw.0, edge + left_safe - bx, ww - w - edge - right_safe - bx)
+      let ny = clamp(raw.1, edge + top_safe - by, wh - h - edge - foot_safe - by)
+      (nx, ny)
+    }
+
+    let expanded_card_w = fn() -> Double {
+      let (_, right_safe, _, left_safe) = root.clear()
+      if narrow() {
+        sf::dmax(0.0, root.window_w() - 24.0 - left_safe - right_safe)
+      } else {
+        sf::dmin(320.0, sf::dmax(240.0, root.window_w() - 32.0 - left_safe - right_safe))
+      }
+    }
+
+    let clamp_expanded_off = fn(raw : (Double, Double)) -> (Double, Double) {
+      if narrow() {
+        return (0.0, 0.0)
+      }
+      let ww = root.window_w()
+      let (_, pad_t, pad_r, _) = pad_for()
+      let w = expanded_card_w()
+      let obs = card_h_obs.get()
+      let h = if obs > 0.0 {
+        obs
+      } else if vc_transcript_preview(s()) != "" {
+        108.0
+      } else {
+        60.0
+      }
+      clamp_in_viewport(raw, ww - pad_r - w, pad_t, w, h)
+    }
+
+    let clamp_pill_off = fn(raw : (Double, Double)) -> (Double, Double) {
+      let ww = root.window_w()
+      let wh = root.window_h()
+      let (_, pad_t, pad_r, pad_b) = pad_for()
+      let obs = pill_w_obs.get()
+      let w = if obs > 0.0 {
+        obs
+      } else if s().phase == "error" {
+        116.0
+      } else {
+        96.0
+      }
+      let h = if narrow() { 44.0 } else { 32.0 }
+      let by = if narrow() && !on_call_chat() { wh - pad_b - h } else { pad_t }
+      clamp_in_viewport(raw, ww - pad_r - w, by, w, h)
+    }
+
+    layer
+    .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+    .points(.Is(false))
+    .lines_up(.By(fn() { Some(if narrow() && !minimized() { view::Along::Middle } else { view::Along::End }) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+    .lies_along(.By(fn() { if off_chat_mobile_min() { view::Lies::End } else { view::Lies::Start } }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+    .padding(.By(pad_for), loc="src/sfpages/voice_call_bar.pion@stillfail")
     |> ignore
 
-    let drag_with = fn(target : view::View, off : signals::Signal[(Double, Double)], allow_narrow : Bool, on_tap : () -> Unit, has_tap : Bool) -> (view::Drag) -> Unit {
+    let drag_with = fn(
+      target : view::View,
+      off : signals::Signal[(Double, Double)],
+      clamp_off : ((Double, Double)) -> (Double, Double),
+      size_obs : signals::Signal[Double],
+      track_width : Bool,
+      allow_narrow : Bool,
+    ) -> (view::Drag) -> Unit {
       fn(d : view::Drag) -> Unit {
         if !allow_narrow && signals::untracked(narrow) {
           return
         }
         match d.kind {
           view::DragIs::Down => {
-            let (dx, dy) = signals::untracked(fn() { off.get() })
-            drag_from.v = Some((d.wx, d.wy, dx, dy, target.rect()))
+            // Read the currently rendered clamped offset BEFORE updating size_obs so
+            // anchor (rx - ox, ry - oy) matches target.rect() exactly with zero dead zone.
+            let raw = signals::untracked(fn() { off.get() })
+            let (dx, dy) = signals::untracked(fn() { clamp_off(raw) })
+            let r = target.rect()
+            if r.2 > 0.0 && r.3 > 0.0 {
+              let sz = if track_width { r.2 } else { r.3 }
+              if (signals::untracked(fn() { size_obs.get() }) - sz).abs() > 0.5 {
+                size_obs.set(sz)
+              }
+            }
+            drag_from.v = Some((d.wx, d.wy, dx, dy, r))
           }
           view::DragIs::Moved =>
           match drag_from.v {
@@ -602,19 +689,7 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
             }
             Option::None => ()
           }
-          view::DragIs::Up => {
-            if has_tap {
-              match drag_from.v {
-                Some((sx, sy, _, _, _)) => {
-                  if (d.wx - sx).abs() < 5.0 && (d.wy - sy).abs() < 5.0 {
-                    on_tap()
-                  }
-                }
-                Option::None => on_tap()
-              }
-            }
-            drag_from.v = Option::None
-          }
+          view::DragIs::Up => drag_from.v = Option::None
           view::DragIs::Off => drag_from.v = Option::None
         }
       }
@@ -638,13 +713,14 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
         .focusable(.Is(true))
         .alpha(.By(pill_alpha), loc="src/sfpages/voice_call_bar.pion@stillfail")
         .cursor(.By(fn() { if narrow() { Option::None } else { Some(view::Cursor::Grab) } }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-        .offset(.By(fn() { active_off().get() }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+        .offset(.By(fn() { clamp_pill_off(active_off().get()) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
         .on_drag(fn(d : view::Drag) {
           let off = signals::untracked(active_off)
+          let handle_drag = drag_with(hit, off, clamp_pill_off, pill_w_obs, true, true)
           match d.kind {
             view::DragIs::Down => {
               pill_dragged.v = false
-              drag_with(hit, off, true, fn() { }, false)(d)
+              handle_drag(d)
             }
             view::DragIs::Moved => {
               match drag_from.v {
@@ -655,18 +731,18 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
                 }
                 Option::None => ()
               }
-              drag_with(hit, off, true, fn() { }, false)(d)
+              handle_drag(d)
             }
             view::DragIs::Up => {
               if !pill_dragged.v {
                 voice_card_ui.minimized.set(false)
               }
               pill_dragged.v = false
-              drag_with(hit, off, true, fn() { }, false)(d)
+              handle_drag(d)
             }
             view::DragIs::Off => {
               pill_dragged.v = false
-              drag_with(hit, off, true, fn() { }, false)(d)
+              handle_drag(d)
             }
           }
         })
@@ -741,23 +817,18 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
       }
       let hit_h = fn() { if narrow() { 44.0 } else { 32.0 } }
       let min_hit_h = fn() { if narrow() { 44.0 } else { 28.0 } }
+      let copy_dragged = signals::ref_new(false)
       exp_slot.box(fn(card) {
+        let drag_card = drag_with(card, dragged, clamp_expanded_off, card_h_obs, false, false)
         card
-        .width(.By(fn() {
-          let (_, right_safe, _, left_safe) = root.clear()
-          if narrow() {
-            Some(sf::dmax(0.0, root.window_w() - 24.0 - left_safe - right_safe))
-          } else {
-            Some(sf::dmin(320.0, sf::dmax(240.0, root.window_w() - 32.0 - left_safe - right_safe)))
-          }
-        }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+        .width(.By(fn() { Some(expanded_card_w()) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
         .padding(.Is((comma_tokens::space_lg, comma_tokens::space_lg, comma_tokens::space_lg, comma_tokens::space_lg)), loc="src/sfpages/voice_call_bar.pion@stillfail")
         .gap(.Is(comma_tokens::space_md), loc="src/sfpages/voice_call_bar.pion@stillfail")
         .points(.Is(true))
         .alpha(.By(card_alpha), loc="src/sfpages/voice_call_bar.pion@stillfail")
         .cursor(.By(fn() { if narrow() { Option::None } else { Some(view::Cursor::Grab) } }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-        .offset(.By(fn() { if narrow() { (0.0, 0.0) } else { dragged.get() } }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-        .on_drag(drag_with(card, dragged, false, fn() { }, false))
+        .offset(.By(fn() { clamp_expanded_off(dragged.get()) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+        .on_drag(drag_card)
         .says(.By(fn() { Some(view::said(view::Role::Region, label=sf::t("web-pages.voiceCall.title"))) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
         |> ignore
         comma_ui::face(
@@ -806,11 +877,48 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
                 Option::None
               }
             }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-            .on_press(fn() {
-              let cur = signals::untracked(s)
-              if !vc_is_on_call_chat(cur) && cur.station != "" {
-                sfbase::open_page(.Chat(sfbase::voice_call_chat_ref(cur)))
+            .on_drag(fn(d : view::Drag) {
+              let off_chat = !signals::untracked(on_call_chat)
+              match d.kind {
+                view::DragIs::Down => {
+                  copy_dragged.v = false
+                  drag_card(d)
+                }
+                view::DragIs::Moved => {
+                  match drag_from.v {
+                    Some((sx, sy, _, _, _)) => {
+                      if (d.wx - sx).abs() >= 5.0 || (d.wy - sy).abs() >= 5.0 {
+                        copy_dragged.v = true
+                      }
+                    }
+                    Option::None => ()
+                  }
+                  drag_card(d)
+                }
+                view::DragIs::Up => {
+                  if off_chat && !copy_dragged.v {
+                    let cur = signals::untracked(s)
+                    if cur.station != "" {
+                      sfbase::open_page(.Chat(sfbase::voice_call_chat_ref(cur)))
+                    }
+                  }
+                  copy_dragged.v = false
+                  drag_card(d)
+                }
+                view::DragIs::Off => {
+                  copy_dragged.v = false
+                  drag_card(d)
+                }
               }
+            })
+            .on_press(fn() {
+              if !copy_dragged.v {
+                let cur = signals::untracked(s)
+                if !vc_is_on_call_chat(cur) && cur.station != "" {
+                  sfbase::open_page(.Chat(sfbase::voice_call_chat_ref(cur)))
+                }
+              }
+              copy_dragged.v = false
             })
             |> ignore
             // Line 1: title (left, flex 1, ellipsis) + tabular timer (right, fixed)
