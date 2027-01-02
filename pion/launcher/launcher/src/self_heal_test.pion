@@ -337,6 +337,7 @@ test "a breaker an older launcher latched at Node heals itself, whatever engine 
     heal_tick(w, s, due)
     let a = s.current
     debug_assert(a.id > 1 && a.heal_trial && a.engine.kind == "pion" && a.engine.version == "0.1.7", named + ": the release's Pion is tried")
+    debug_assert(a.by - a.started == s.times.ready_max, named + ": cold spawn uses ready_max")
     debug_assert(read(w, file) == record, named + ": the record stands through the trial")
     a.version = a.engine.version
     a.ready = due
