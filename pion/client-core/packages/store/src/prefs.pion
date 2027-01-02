@@ -1170,10 +1170,17 @@ pub fn apply_prefs_patch_checked(
   Ok(map_to_sorted_obj(prefs))
 }
 
+fn account_doc_gen(db : sql::Sql) -> Int64 {
+  let g = DbGuard::new(["account_doc"])
+  if g.settle(db) is DbSettle::Unusable { return -1L }
+  g.gens[0]
+}
+
 /// Read the merged preferences once per cache generation. Callers share the result and must not mutate it.
 pub fn get_device_prefs(db : sql::Sql) -> sql::SqlResult[base_codec::Json] {
   if row_cache_get_account_doc_json(db, PREFS_DOC_NAME) is Some(j) { return sql::SqlResult::Ok(j) }
-  let read_gen = db.table_generation("account_doc")
+  let g = DbGuard::new(["account_doc"])
+  let read_gen = if g.settle(db) is DbSettle::Reset { g.gens[0] } else { -1L }
   let parsed = match get_account_doc(db, PREFS_DOC_NAME) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(None) => base_codec::json_obj([])
@@ -1188,18 +1195,20 @@ pub fn get_device_prefs(db : sql::Sql) -> sql::SqlResult[base_codec::Json] {
     glass_frost_forward(fields)
     map_to_sorted_obj(fields)
   } else { parsed }
-  row_cache_put_account_doc_json(db, read_gen, PREFS_DOC_NAME, parsed)
+  if g.is_current(db) {
+    row_cache_put_account_doc_json(db, read_gen, PREFS_DOC_NAME, parsed)
+  }
   sql::SqlResult::Ok(parsed)
 }
 
 /// Persist the effective prefs and keep the parsed value for the next read.
 pub fn put_device_prefs_doc(db : sql::Sql, doc : base_codec::Json) -> sql::SqlResult[Unit] {
-  prefs_write_doc(db, doc, db.table_generation("account_doc"), fn(n, v) { put_account_doc(db, n, v) }, fn(n) { delete_account_doc(db, n) })
+  prefs_write_doc(db, doc, account_doc_gen(db), fn(n, v) { put_account_doc(db, n, v) }, fn(n) { delete_account_doc(db, n) })
 }
 
 /// Write in the burst's transaction; rollback invalidates the cached document.
 pub fn put_device_prefs_doc_in_burst(b : sql::Burst, doc : base_codec::Json) -> sql::SqlResult[Unit] {
-  prefs_write_doc(b.db, doc, b.db.table_generation("account_doc"), fn(n, v) { put_account_doc_in_burst(b, n, v) }, fn(n) { delete_account_doc_in_burst(b, n) })
+  prefs_write_doc(b.db, doc, account_doc_gen(b.db), fn(n, v) { put_account_doc_in_burst(b, n, v) }, fn(n) { delete_account_doc_in_burst(b, n) })
 }
 
 /// `prefs.ts archiveHintOf`: a missing or old value uses the default behavior (`reviewed`, the archive review's, gone
@@ -1334,7 +1343,7 @@ fn prefs_write_doc(db : sql::Sql, doc : base_codec::Json, read_gen : Int64, put 
     let raw = base_codec::json_stringify(doc)
     if put(PREFS_DOC_NAME, raw) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     if enabled && raw.to_bytes().length() >= PREFS_OVERLAY_MIN_BASE {
-      row_cache_put_account_doc_json(db, db.table_generation("account_doc"), PREFS_BASE_CACHE_NAME, doc)
+      row_cache_put_account_doc_json(db, account_doc_gen(db), PREFS_BASE_CACHE_NAME, doc)
     }
   } else if delta != "" {
     if put(target, delta) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
@@ -1346,6 +1355,6 @@ fn prefs_write_doc(db : sql::Sql, doc : base_codec::Json, read_gen : Int64, put 
       _ => ()
     }
   }
-  row_cache_put_account_doc_json(db, db.table_generation("account_doc"), PREFS_DOC_NAME, doc)
+  row_cache_put_account_doc_json(db, account_doc_gen(db), PREFS_DOC_NAME, doc)
   sql::SqlResult::Ok(())
 }

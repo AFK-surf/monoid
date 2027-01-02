@@ -272,7 +272,9 @@ fn replaces_json(kind : String, stmt : String) -> Bool {
 }
 
 fn thread_gen_now(db : sql::Sql) -> Int64 {
-  db.table_generation("thread")
+  let g = DbGuard::new(["thread"], require_trusted=false, allow_read_only=true)
+  if g.settle(db) is DbSettle::Unusable { return -1L }
+  g.gens[0]
 }
 
 fn run_thread_sql(b : sql::Burst, statement : String, params : Array[base_codec::Json]) -> (Int64, sql::SqlResult[Int]) {

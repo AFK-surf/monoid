@@ -46,12 +46,14 @@ pub fn GroupPaging::take_visible(self : GroupPaging, db : sql::Sql, value : core
   let held = match list.body { Some(v) => v; None => return false }
   let q = match list.query { Some(q) => q; None => return false }
   if !physical_equal(body, held) || !reuse_trusted(db) || list.shape_paging != Some(self.key) ||
-  list.window_gen != db.table_generation("chat") || (list.filter.tag.is_some() && list.tag_gen != db.table_generation("chat_tag")) ||
   list.open_injected || list.open_extra || list.has_pending || list.changing_blocks_reuse() || list.had_outbox ||
-  list.open_chat_thread.is_some() || list.count_gen != db.table_generation("chat") ||
+  list.open_chat_thread.is_some() ||
   (list.expires != 0L && now >= list.expires) || list.told.length() > 0 || list.told_overflow { return false }
   let made = match list.made { Some(m) => m; None => return false }
-  if !physical_equal(db, made.db) || !made.guard_.is_current(db) || !list.shared_mark_holds(db, marks, q.stations) || made.opener_in.length() > 0 { return false }
+  if !physical_equal(db, made.db) || !made.guard_.is_current(db) ||
+  list.window_gen != made.guard_.gen_at(0) || list.count_gen != made.guard_.gen_at(0) ||
+  (list.filter.tag.is_some() && list.tag_gen != made.guard_.gen_at(1)) ||
+  !list.shared_mark_holds(db, marks, q.stations) || made.opener_in.length() > 0 { return false }
   if rows_marks(made.rows, marks) != made.marks { return false }
   let (station, key) = open.unwrap_or(("", ""))
   if !list.natural(hits, value, station, key) || !list.natural(hits, value, list.open_chat_station, list.open_chat_session.unwrap_or("")) { return false }

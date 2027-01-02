@@ -473,7 +473,11 @@ struct JobGens {
 }
 
 fn JobGens::of(db : sql::Sql) -> JobGens {
-  JobGens::{ session: db.table_generation("session"), detail: db.table_generation("session_detail"), jobs: jobs_generation(db) }
+  let g = DbGuard::new(["session", "session_detail", "session_detail_jobs", "session_job", "session_job_meta", "job"])
+  if g.settle(db) is DbSettle::Unusable {
+    return JobGens::{ session: -1L, detail: -1L, jobs: 0L }
+  }
+  JobGens::{ session: g.gens[0], detail: g.gens[1], jobs: g.gens[1] + g.gens[2] + g.gens[3] + g.gens[4] + g.gens[5] }
 }
 
 // `n` statements ran, touching only session `key`'s jobs.
@@ -526,6 +530,8 @@ fn apply_split_jobs(
     }
     _ => None
   }
+  let no_jobs_g = DbGuard::new(["session", "session_detail"])
+  let no_jobs_ok = no_jobs_g.settle(b.db) is DbSettle::Reset
   let (hit, raw) = match row_typed(b.db, JOBS_EDIT_READ, tr_params_typed(st, key), fn(r : sql::SqlRow) -> (Bool, Option[String]) {
     (r.col_int(0) == 1, r.col_opt_text(1))
   }) {
@@ -538,7 +544,9 @@ fn apply_split_jobs(
   let jobs = match parsed_opt(raw) {
     Some(base_codec::Json::Arr(xs)) => xs
     _ => {
-      if !hit { session_detail_no_jobs_note(b.db, b.db.table_generation("session"), b.db.table_generation("session_detail"), st, key) }
+      if !hit && no_jobs_ok && no_jobs_g.is_current(b.db) {
+        session_detail_no_jobs_note(b.db, no_jobs_g.gens[0], no_jobs_g.gens[1], st, key)
+      }
       return sql::SqlResult::Ok((false, 0L))
     }
   }

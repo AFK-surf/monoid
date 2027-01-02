@@ -433,7 +433,9 @@ let PREF_PENDING : String = "pref_pending"
 let PREF_BEFORE_COMMIT : String = "soon_prefs"
 
 fn pref_table_gen(db : sql::Sql) -> Int64 {
-  db.table_generation("workspace_pref")
+  let g = DbGuard::new(["workspace_pref"], require_trusted=false, allow_read_only=true)
+  if g.settle(db) is DbSettle::Unusable { return -1L }
+  g.gens[0]
 }
 
 pub fn pref_pending_get(db : sql::Sql, workspace : String, key : String) -> Option[String] {

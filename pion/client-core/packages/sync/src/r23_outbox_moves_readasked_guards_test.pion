@@ -2217,3 +2217,108 @@ test "read-only open handle SSE replay: reconciles persisted outbox and empty-qu
   db.close()
   sh.dispose()
 }
+
+test "W44C: real SQLite regression for prefs, md older_readings, history_reads, and sync gen helpers" {
+  let rt = effect::Runtime::new()
+  let shA = sqlite_shell::SqliteShell::new(rt)
+  let shB = sqlite_shell::SqliteShell::new(rt)
+  let coreA = co_open(rt, shA, "w44c-sync-a", 0)
+  let coreB = co_open(rt, shB, "w44c-sync-b", 0)
+  let dbA = coreA.db
+  let dbB = coreB.db
+  let _ = omr_ok(store::ensure_md_kept(dbA), "ensure_md_kept A")
+  let _ = omr_ok(store::ensure_md_kept(dbB), "ensure_md_kept B")
+  let _ = omr_ok(dbA.run("INSERT OR REPLACE INTO account_doc (name, json) VALUES ('prefs', '{\"appearance\":\"light\"}')", []), "prefs A")
+  let _ = omr_ok(dbB.run("INSERT OR REPLACE INTO account_doc (name, json) VALUES ('prefs', '{\"appearance\":\"dark\"}')", []), "prefs B")
+  dbA.invalidate_caches()
+  dbB.invalidate_caches()
+  let st = "ws/st-w44c"
+  let msA = coreA.md_stores.for_station(st)
+  let msB = coreB.md_stores.for_station(st)
+  msA.put_prepared("15.k1", "{\"t\":\"p\"}", "chat", 1000L)
+  msB.put_prepared("14.k1", "{\"t\":\"p\"}", "chat", 1000L)
+  let _ = omr_ok(coreA.md_stores.flush_stations([st], allow_evict=false), "flush md A")
+  let _ = omr_ok(coreB.md_stores.flush_stations([st], allow_evict=false), "flush md B")
+  // Precondition: independent shells share db.id and equal table generations while holding different rows.
+  let gA = store::DbGuard::new(["account_doc", "md_kept", "chat", "chat_agent", "chat_opened", "chat_opened_delta"])
+  let _ = gA.settle(dbA)
+  omr_must(dbA.id == dbB.id && gA.is_current(dbB), "equal db.id and equal generations across independent shells")
+  // 1. prefs: cold >0 SQL, warm 0 SQL, dual-shell isolation, direct write invalidation.
+  let prefs_trace = fn(db : sql::Sql) -> (String, Int) {
+    let n = [0]
+    let res = db.with_read_trace(fn(_q : String) -> Unit { n[0] += 1 }, fn() -> sql::SqlResult[base_codec::Json] {
+      store::get_device_prefs(db)
+    })
+    (base_codec::json_stringify(omr_ok(res, "get_device_prefs")), n[0])
+  }
+  let (pa0, pa0_n) = prefs_trace(dbA)
+  let (pb0, pb0_n) = prefs_trace(dbB)
+  omr_must(pa0.contains("light") && pa0_n > 0 && pb0.contains("dark") && pb0_n > 0, "prefs isolated cold reads")
+  let (pa1, pa1_n) = prefs_trace(dbA)
+  let (pb1, pb1_n) = prefs_trace(dbB)
+  omr_must(pa1.contains("light") && pa1_n == 0 && pb1.contains("dark") && pb1_n == 0, "prefs warm hits use 0 SQL")
+  let _ = omr_ok(dbA.run("UPDATE account_doc SET json = '{\"appearance\":\"solar\"}' WHERE name = 'prefs'", []), "update prefs A")
+  let (pa2, pa2_n) = prefs_trace(dbA)
+  omr_must(pa2.contains("solar") && pa2_n > 0, "account_doc write invalidates prefs cache")
+  // 2. md older_readings_present: cold >0 SQL, warm 0 SQL, dual-shell isolation, direct write invalidation.
+  let md_trace = fn(ms : store::MdStore) -> (Option[Array[Int]], Int) {
+    let from = if physical_equal(ms.db, dbA) { shA.ran.length() } else { shB.ran.length() }
+    let r = ms.older_readings_present()
+    let end = if physical_equal(ms.db, dbA) { shA.ran.length() } else { shB.ran.length() }
+    (r, end - from)
+  }
+  let (ma0, ma0_n) = md_trace(msA)
+  let (mb0, mb0_n) = md_trace(msB)
+  omr_must(ma0 == Some([15]) && ma0_n > 0 && mb0 == Some([14]) && mb0_n > 0, "older_readings isolated cold reads")
+  let (ma1, ma1_n) = md_trace(msA)
+  omr_must(ma1 == Some([15]) && ma1_n == 0, "older_readings warm hit uses 0 SQL")
+  let _ = omr_ok(dbA.run("INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES ('ws/st-w44c', '16.k2', 'chat', 9, 1001, '{\"t\":\"p\"}')", []), "insert md_kept 16")
+  let (ma2, ma2_n) = md_trace(msA)
+  omr_must(ma2 == Some([16, 15]) && ma2_n > 0, "md_kept write invalidates older_readings cache")
+  // 3. Nested Burst::in_tx savepoint rollback (asserting db.in_savepoint()) + rollback_soon.
+  let sched = fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let outer = dbA.in_soon_tx(sched, fn(_ : sql::Burst) -> sql::SqlResult[Unit] {
+    let inner = sql::Burst::new(dbA).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      let _ = omr_ok(b.begin(), "begin nested savepoint")
+      omr_must(dbA.in_savepoint(), "dbA must be inside real nested savepoint")
+      let _ = omr_ok(b.run("UPDATE account_doc SET json = '{\"appearance\":\"aborted\"}' WHERE name = 'prefs'", []), "sp update prefs")
+      let _ = omr_ok(b.run("INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES ('ws/st-w44c', '17.k3', 'chat', 9, 1002, '{\"t\":\"p\"}')", []), "sp insert 17")
+      match b.run("INSERT INTO no_such_table_w44c_sync VALUES (1)", []) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => panic("expected savepoint abort")
+      }
+    })
+    omr_must(inner is sql::SqlResult::Err(_), "nested savepoint rolled back")
+    omr_must(dbA.has_soon_open() && !dbA.in_savepoint(), "outer soon_tx open after savepoint rollback")
+    sql::SqlResult::Ok(())
+  })
+  omr_must(outer is sql::SqlResult::Ok(()), "outer soon_tx completed")
+  let _ = omr_ok(dbA.flush_soon(), "flush soon A")
+  let (pa_after_sp, _) = prefs_trace(dbA)
+  let (ma_after_sp, _) = md_trace(msA)
+  omr_must(pa_after_sp.contains("solar") && !pa_after_sp.contains("aborted"), "aborted savepoint did not pollute prefs")
+  omr_must(ma_after_sp == Some([16, 15]), "aborted savepoint did not pollute older_readings")
+  // rollback_soon invalidates both caches.
+  let _ = dbA.in_soon_tx(sched, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM account_doc WHERE 0", [])
+  })
+  dbA.rollback_soon()
+  let (_, pa_rb_n) = prefs_trace(dbA)
+  let (_, ma_rb_n) = md_trace(msA)
+  omr_must(pa_rb_n > 0 && ma_rb_n > 0, "rollback_soon invalidates prefs and older_readings caches")
+  // 4. sync gen helpers allow read-only and fail closed when closed.
+  let ca0 = chat_agent_gen(dbA)
+  let ot0 = opened_table_gen(dbA)
+  let oc0 = opened_chat_gen(dbA)
+  omr_must(ca0 >= 0L && ot0 >= 0L && oc0 >= 0L, "sync gen helpers usable on open db")
+  dbA.set_read_only(true)
+  omr_must(chat_agent_gen(dbA) >= 0L && opened_table_gen(dbA) >= 0L && opened_chat_gen(dbA) >= 0L, "sync gen helpers allow read-only")
+  dbA.set_read_only(false)
+  coreA.stop()
+  coreB.stop()
+  dbA.close()
+  dbB.close()
+  omr_must(chat_agent_gen(dbA) == -1L && opened_table_gen(dbA) == -1L && opened_chat_gen(dbA) == -1L, "sync gen helpers fail closed on closed db")
+  shA.dispose()
+  shB.dispose()
+}

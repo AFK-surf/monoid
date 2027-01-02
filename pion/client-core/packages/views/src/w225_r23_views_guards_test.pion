@@ -350,3 +350,79 @@ test "w225 ListMade: body_again, moved_gen_matches, advance_committed_span, take
   dbm.close()
   shm.dispose()
 }
+
+test "W44C: chats_view and group_focus DbGuard handle tag/moved writes, rollback_soon, savepoint rollback, and equal-id dual shells" {
+  let rt = effect::Runtime::new()
+  let shA = sqlite_shell::SqliteShell::new(rt)
+  let shB = sqlite_shell::SqliteShell::new(rt)
+  let dbA = pic_open(shA, "w44c-views-a")
+  let dbB = pic_open(shB, "w44c-views-b")
+  let st = "ws/s0"
+  w225v_seed_chats(dbA, st, "alpha")
+  w225v_seed_chats(dbB, st, "beta")
+  w225v_exec_one(dbA, "UPDATE chat SET json = json_set(json, '$.tags', json('[\"vip\"]')) WHERE station = 'ws/s0' AND id = 'c1'", what="tag dbA")
+  w225v_exec_one(dbB, "UPDATE chat SET json = json_set(json, '$.tags', json('[\"other\"]')) WHERE station = 'ws/s0' AND id = 'c1'", what="tag dbB")
+  let _ = cab_ok(dbA.flush_soon())
+  let _ = cab_ok(dbB.flush_soon())
+  // Explicit precondition: equal db.id and equal chat/chat_tag/moved generations across independent shells.
+  let gA = store::DbGuard::new(["chat", "chat_tag", "moved"])
+  let _ = gA.settle(dbA)
+  w225v_must(dbA.id == dbB.id && gA.is_current(dbB), "equal db.id and equal chat/chat_tag/moved gens precondition")
+  let briefs = [make_station(st, "s0", "s0")]
+  let marks = ViewerMarks::new("lin@example.com")
+  let tag_filter = ChatFilter::{ ..chat_filter_none(), group_by_project: true, tag: Some("vip") }
+  let pg_init = group_paging_of("", None, Map::new())
+  let memoA = RowsMemo::new()
+  let memoB = RowsMemo::new()
+  let vA = cab_ok(project_chats(dbA, "ws", briefs, 1000L, memoA, marks, filter=tag_filter, paging=Some(pg_init), lang="en"))
+  let vB = cab_ok(project_chats(dbB, "ws", briefs, 1000L, memoB, marks, filter=tag_filter, paging=Some(pg_init), lang="en"))
+  let listA = match memoA.lists.get(memoA.list_keys[0]) { Some(l) => l; None => panic("w44c: missing listA") }
+  let listB = match memoB.lists.get(memoB.list_keys[0]) { Some(l) => l; None => panic("w44c: missing listB") }
+  let pgA = GroupPaging::{ ..pg_init, reads: Some(listA) }
+  let bodyA = match pgA.shown_body() { Some(b) => b; None => panic("w44c: missing bodyA") }
+  let hits : Array[(String, String, String, Int)] = []
+  w225v_must(pgA.take_visible(dbA, vA, bodyA, 1000L, hits, None, marks), "take_visible hits on dbA")
+  w225v_must(!pgA.take_visible(dbB, vA, bodyA, 1000L, hits, None, marks), "take_visible rejects equal-id dbB")
+  w225v_must(listA.body_again(dbA, [st], marks, None, None).is_some(), "body_again hits dbA")
+  w225v_must(listA.body_again(dbB, [st], marks, None, None).is_none(), "body_again rejects equal-id dbB")
+  let _ = vB
+  // Tag write invalidates tag-filtered group_focus take_visible.
+  w225v_exec_one(dbA, "UPDATE chat SET json = json_set(json, '$.tags', json('[]')) WHERE station = 'ws/s0' AND id = 'c1'", what="delete chat_tag")
+  w225v_must(!pgA.take_visible(dbA, vA, bodyA, 1000L, hits, None, marks), "chat_tag write invalidates take_visible")
+  // Re-warm and verify nested Burst::in_tx savepoint rollback does not corrupt outer dbB memo.
+  let vA2 = cab_ok(project_chats(dbA, "ws", briefs, 1000L, memoA, marks, filter=tag_filter, paging=Some(pg_init), lang="en"))
+  let pgA2 = GroupPaging::{ ..pg_init, reads: Some(listA) }
+  let bodyA2 = match pgA2.shown_body() { Some(b) => b; None => panic("w44c: missing bodyA2") }
+  let sched = fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let outer = dbA.in_soon_tx(sched, fn(_ : sql::Burst) -> sql::SqlResult[Unit] {
+    let inner = sql::Burst::new(dbA).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      let _ = cab_ok(b.begin())
+      w225v_must(dbA.in_savepoint(), "dbA must be inside real nested savepoint")
+      let _ = cab_ok(b.run("UPDATE chat SET json = json_set(json, '$.tags', json('[\"vip\"]')) WHERE station = 'ws/s0' AND id = 'c1'", []))
+      w225v_must(!pgA2.take_visible(dbA, vA2, bodyA2, 1000L, hits, None, marks), "in-savepoint chat_tag write invalidates take_visible")
+      match b.run("INSERT INTO no_such_table_w44c VALUES (1)", []) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => panic("expected savepoint abort")
+      }
+    })
+    w225v_must(inner is sql::SqlResult::Err(_), "nested savepoint rolled back")
+    w225v_must(dbA.has_soon_open() && !dbA.in_savepoint(), "outer soon_tx intact after nested savepoint rollback")
+    w225v_must(listB.body_again(dbB, [st], marks, None, None).is_some(), "dbB memo survived dbA savepoint rollback")
+    sql::SqlResult::Ok(())
+  })
+  w225v_must(outer is sql::SqlResult::Ok(()), "outer soon_tx survived")
+  let _ = cab_ok(dbA.flush_soon())
+  // Verify rollback_soon invalidates take_visible.
+  let vA3 = cab_ok(project_chats(dbA, "ws", briefs, 1000L, memoA, marks, filter=tag_filter, paging=Some(pg_init), lang="en"))
+  let pgA3 = GroupPaging::{ ..pg_init, reads: Some(listA) }
+  let bodyA3 = match pgA3.shown_body() { Some(b) => b; None => panic("w44c: missing bodyA3") }
+  let _ = dbA.in_soon_tx(sched, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  dbA.rollback_soon()
+  w225v_must(!pgA3.take_visible(dbA, vA3, bodyA3, 1000L, hits, None, marks), "rollback_soon invalidates take_visible")
+  dbA.close()
+  dbB.close()
+  shA.dispose()
+  shB.dispose()
+}

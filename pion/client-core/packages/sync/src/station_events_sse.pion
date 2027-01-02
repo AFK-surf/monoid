@@ -874,7 +874,8 @@ fn StationEvents::write_overview_as(
       _ => false
     }
   } else { false }
-  let st_gen_before = b.db.table_generation("station")
+  let row_gens_before = store::DbGuard::new(["station", "station_profile"], require_trusted=false, allow_read_only=true)
+  let st_gen_before = if row_gens_before.settle(b.db) is store::DbSettle::Reset { row_gens_before.gens[0] } else { -1L }
   let rows_before = rows_tables_of(b.db)
   // A full event has no patch base. Reuse a warm one only while this station's generation still matches.
   let prior_fields = match (prev_fields, self.rd.kept) {
@@ -886,7 +887,7 @@ fn StationEvents::write_overview_as(
   let sp_gen_before = store::station_part_row_gen_sync(b.db, self.station, false)
   let split = overview_split_count(b.db, value)
   let previous = self.overview_json_kept(b.db)
-  let profiles_gen = b.db.table_generation("station_profile")
+  let profiles_gen = row_gens_before.gen_at(1)
   let fields_gen = store::overview_fields_gen(b.db)
   let skip_primary = hold_readings && self.station_row_holds(b.db, split)
   let (json_text, json_fields, json_index, json_profiles) = match value {
