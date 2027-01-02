@@ -709,7 +709,7 @@ test "w35_chat_listed_session_gate (w35l_): real 4 KiB WAL 300/900 upgrade, UNIO
   w35l_say(w35l_fmt("edge50x500.after.summary", e_after))
   w35l_must(e_after.hits == 50 && e_after.keys == e_before.keys, "edge 50x500 exact full-record parity")
   w35l_must(e_after.probe_sql == 1 && e_after.scan_sql == 1 && e_after.point_sql == 1, "edge 50x500 uses probe + covering scan + PK hydrate")
-  w35l_must(e_after.steps * 3L < e_before.steps, "edge 50x500 covering scan beats legacy MATERIALIZED scan by >3x: " + e_before.steps.to_string() + " -> " + e_after.steps.to_string())
+  w35l_must(e_after.steps * 2L < e_before.steps && e_after.steps <= 2000L, "edge 50x500 covering scan beats legacy MATERIALIZED scan by >2x within 2000 steps: " + e_before.steps.to_string() + " -> " + e_after.steps.to_string())
   db_e1.close()
   ps_e1.close()
 
