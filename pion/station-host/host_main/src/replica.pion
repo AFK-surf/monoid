@@ -668,18 +668,17 @@ fn finish_exporter_shutdown(
 }
 
 fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, exporter : ExporterHandle, copies : host_upkeep::CopiesHandle, shutdown_started : Option[host_runtime::CancelToken] = None, plane : Option[host_mesh::PlaneInbox] = None, stop_began : Array[Int64] = [], power : AtomicInt = AtomicInt::new(-1), monitor : Option[HealthMonitor] = None, shutdown_began : Option[Int64] = None, exporter_async_dl : Option[Array[Int64]] = None, s3_async_dl : Option[Array[Int64]] = None) -> Result[Unit,String] {
-  let begin_stop = fn() -> (Int64, Int64, Bool, Int64) {
-    // (the stop begins: each of its steps says how long it took, host_upkeep stop_step.pion)
-    let began = clock_monotonic_us()
-    if stop_began.length() > 0 { stop_began[0] = began }
-    if let Some(word) = shutdown_began { mark_stop_began(word, began) }
-    // Start the watchdog's total shutdown budget immediately after supervise returns so the 20 s limit
-    // covers exporter teardown, plane.stop, sessions stop, and all worker joins end-to-end.
-    // (marked here, not once the watch looks: a thread ending before that is counted from the stop's beginning too)
-    host_mesh::owner_threads().mark_shutdown(began)
-    host_mesh::loose_threads().mark_shutdown(began)
+  let mark_began = fn() -> Int64 {
+    // Anchor the shared stop origin once (first writer wins) when stop arrives, before supervise tears down
+    // health_writes or requests, so STOP_MOST_MS cannot slip past the launcher's 30 s kill deadline.
+    let began = ensure_stop_began(shutdown_began.unwrap_or(0L), stop_began)
     host_sessions::renewals_leave(began)
     match shutdown_started { Some(t) => host_runtime::cancel(t); None => () }
+    began
+  }
+  let begin_stop = fn() -> (Int64, Int64, Bool, Int64) {
+    // (the stop begins: each of its steps says how long it took, host_upkeep stop_step.pion)
+    let began = mark_began()
     let handover = control.handover.load() == 1
     let (drain, grace_ms) = copies_stop_plan(handover)
     let drain_began = clock_monotonic_us()
@@ -699,7 +698,7 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
   }
   match exporter_async_dl {
     Some(dl) => {
-      let result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events,plane=plane,power=power,monitor=monitor)
+      let result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events,plane=plane,power=power,monitor=monitor,on_stop_began=fn() -> Unit { let _ = mark_began() })
       let (began, grace, handover, s3_dl) = begin_stop()
       // Cold stop keeps exporter/exports alive until `copies.finish_s3_close` completes in main.pion.
       if should_signal_exporter_in_service_loop(handover) { dl[0] = signal_exporter_stop(exporter, grace, clock_monotonic_us()) }
@@ -730,7 +729,7 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
     let close_grace_ms = exporter.close_grace_ms
     // (the export starts beside the station, never before it: a stop while it is told where the station is ends it)
     spawn(s, fn() -> Unit { run_exporter_actor(w, move argv, pid, stopping, close_grace_ms, cmds, ended) })
-    result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events,plane=plane,power=power,monitor=monitor)
+    result = supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events,plane=plane,power=power,monitor=monitor,on_stop_began=fn() -> Unit { let _ = mark_began() })
     let (began, grace, handover, s3_dl) = begin_stop()
     copies.finish_s3_close(wait_ms=if handover { 0L } else { s3_close_remaining_ms(began, clock_monotonic_us(), s3_dl_us=s3_dl) })
     let dl = signal_exporter_stop(exporter, grace, clock_monotonic_us())

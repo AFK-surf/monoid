@@ -1,0 +1,78 @@
+import "station_ops"
+
+// Once told to stop: how long it may take to begin stopping (a healthy actor begins within a round, woken as it is
+// told), and how long its stop may go on (each of its waits bounded: runners settled in 5 s, archive reads in 5 s), before
+// the process ends without it, so the station after it takes over at once instead of after the launcher's 30 s and a
+// SIGKILL (2026-12-04, a canary that stalled and was handed back so).
+let STOP_BEGIN_MS : Int64 = 8000L
+let STOP_MOST_MS : Int64 = 20000L
+
+// Whether Linux PSI shows extreme host IO starvation across `elapsed_ms`: at least 75% `io_some` wait and 50% `io_full`
+// stall. Logic deadlocks and platforms/kernels without PSI never match.
+fn io_starved(delta : Option[station_ops::PressureDelta], elapsed_ms : Int64) -> Bool {
+  if elapsed_ms <= 0L { return false }
+  match delta {
+    Some(d) => match (d.window_io_wait_ms, d.window_io_stall_ms) {
+      (Some(wait), Some(stall)) => wait * 4L >= elapsed_ms * 3L && stall * 2L >= elapsed_ms
+      _ => false
+    }
+    None => false
+  }
+}
+
+// Grants at most one stall-window renewal under host IO starvation, sharing `renewed` with sleep-wake renewals so a
+// stuck round is capped at 2 * STALL_END_MS. Shutdown (`stop_overdue`) never uses this renewal; cold-stop
+// `STOP_BEGIN_MS` uses `should_extend_stop_begin` and still enforces `STOP_MOST_MS`.
+fn io_grace(since : Int64, renewed : Bool, delta : Option[station_ops::PressureDelta], now : Int64) -> (Int64, Bool, Bool) {
+  if !renewed && io_starved(delta, now - since) { (now, true, true) } else { (since, renewed, false) }
+}
+
+// Whether a watch tick should sample host PSI as the cold-stop `STOP_BEGIN_MS` baseline.
+// Hot handovers, ticks already in `STEP_STOPPING`, and ticks at/past `STOP_MOST_MS` skip `/proc/pressure/*`.
+fn needs_cold_begin_io_baseline(is_handover : Bool, step : Int, shutdown_ms : Int64) -> Bool {
+  !is_handover && step != STEP_STOPPING && shutdown_ms < STOP_MOST_MS
+}
+
+// Whether a watch tick should read host PSI to evaluate cold-stop `STOP_BEGIN_MS` grace.
+// Hot handovers, ticks before `STOP_BEGIN_MS`, ticks already in `STEP_STOPPING`, and ticks at/past `STOP_MOST_MS`
+// return false so healthy ticks and hot handovers do not read `/proc/pressure/io`.
+fn needs_cold_begin_io_check(is_handover : Bool, step : Int, shutdown_ms : Int64, enter_ms : Int64) -> Bool {
+  needs_cold_begin_io_baseline(is_handover, step, shutdown_ms) && enter_ms >= STOP_BEGIN_MS
+}
+
+// Pure cold-stop `STOP_BEGIN_MS` grace and once-only log gating: returns `(extend, should_log, next_logged)`.
+// If IO recovers so cumulative PSI drops below the starvation threshold, `extend` becomes false again and
+// `stop_overdue` ends the process normally.
+fn should_extend_stop_begin(is_handover : Bool, step : Int, shutdown_ms : Int64, enter_ms : Int64, enter_delta : Option[station_ops::PressureDelta], already_logged : Bool) -> (Bool, Bool, Bool) {
+  let extend = needs_cold_begin_io_check(is_handover, step, shutdown_ms, enter_ms) && io_starved(enter_delta, enter_ms)
+  let should_log = extend && !already_logged
+  (extend, should_log, already_logged || should_log)
+}
+
+// Shutdown started `shutdown_ms` ago (`shutdown_started` or `stop`, whichever came first) and `stop` itself was
+// signalled `enter_ms` ago (-1 if not yet): why the process is to end without the actor, if it is.
+// `shutdown_ms` enforces the single 20 s total cap (`STOP_MOST_MS`) across exporter teardown, `plane.stop`,
+// sessions stop, and worker join; `enter_ms` enforces the 8 s `STOP_BEGIN_MS` cap only once `session_stop` is sent.
+// Cold stop (`!handover`) under extreme Linux PSI IO starvation may pass `cold_begin_io_starved=true` to defer
+// `STOP_BEGIN_MS` without ever extending `STOP_MOST_MS`; hot handover keeps it `false`.
+fn stop_overdue(step : Int, shutdown_ms : Int64, enter_ms : Int64, cold_begin_io_starved~ : Bool = false) -> Option[String] {
+  if shutdown_ms >= STOP_MOST_MS {
+    Some("still stopping after " + (shutdown_ms / 1000L).to_string() + " s")
+  } else if enter_ms >= STOP_BEGIN_MS && step != STEP_STOPPING && !cold_begin_io_starved {
+    Some("not begun stopping " + (enter_ms / 1000L).to_string() + " s after it was told to")
+  } else {
+    None
+  }
+}
+
+// Anchors ActorWatch shutdown elapsed calculation to the shared monotonic stop origin when set,
+// preventing drift when polling observes cancellation late.
+fn anchor_shutdown_start_ms(prev_ms : Int64, triggered : Bool, stop_started_mono_ms : Int64, now_ms : Int64) -> Int64 {
+  if prev_ms >= 0L {
+    if stop_started_mono_ms > 0L && stop_started_mono_ms < prev_ms { stop_started_mono_ms } else { prev_ms }
+  } else if triggered {
+    if stop_started_mono_ms > 0L && stop_started_mono_ms <= now_ms { stop_started_mono_ms } else { now_ms }
+  } else {
+    -1L
+  }
+}

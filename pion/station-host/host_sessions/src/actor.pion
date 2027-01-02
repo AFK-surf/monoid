@@ -339,7 +339,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       None => ()
     }
-    spawn(outer, fn() -> Unit { watch.run(w, data, version, stop, shutdown_started=shutdown_started, shutdown_began=shutdown_began) })
+    spawn(outer, fn() -> Unit { watch.run(w, data, version, stop, shutdown_started=shutdown_started, shutdown_began=shutdown_began, handover_flag=handover_flag) })
     starting.to(SUB_START_OPEN)
     let total_mem = match upkeep { Some(u) => u.memory.total_bytes(); None => 0L }
     let (count,grace) = warm_policy(w,data,total_bytes=total_mem)
