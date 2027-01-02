@@ -345,6 +345,18 @@ pub fn resolve_chat_now(
   }
 }
 
+fn distinct_moved_pairs(targets : Array[(String, String)]) -> Array[(String, String)] {
+  let pairs : Array[(String, String)] = []
+  let asked : Map[String, Bool] = Map::new()
+  for pair in targets {
+    let k = pair.0 + "\u{1}" + pair.1
+    if asked.contains(k) { continue }
+    asked.set(k, true)
+    pairs.push(pair)
+  }
+  pairs
+}
+
 /// Resolve the stations of the opened chats together. UNION visits each station
 /// once per starting pair. A cycle has no terminal station, as in resolve_chat_now.
 /// The walk starts at each pair's first move (`moved` by its key), so a pair never moved, as most are, costs one
@@ -354,15 +366,7 @@ pub fn resolve_chat_now(
 pub fn moved_stations_for(db : sql::Sql, targets : Array[(String, String)]) -> sql::SqlResult[Map[String, String]] {
   let out : Map[String, String] = Map::new()
   if targets.length() == 0 { return sql::SqlResult::Ok(out) }
-  let pairs : Array[(String, String)] = []
-  let asked : Map[String, Bool] = Map::new()
-  for pair in targets {
-    let k = pair.0 + "\u{1}" + pair.1
-    if asked.contains(k) { continue }
-    asked.set(k, true)
-    pairs.push(pair)
-  }
-  let (single, params) = opened_key_params(pairs)
+  let (single, params) = opened_key_params(distinct_moved_pairs(targets))
   let stmt = if single { sql_moved_stations_for_station() } else { sql_moved_stations_for() }
   match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
     out.set(r.col_text(0) + "\u{1}" + r.col_text(1), r.col_text(2))
@@ -674,6 +678,27 @@ pub fn moved_station_snapshots(db : sql::Sql, stations : Array[String]) -> sql::
     out.set(st, if of.length() > MOVED_STATION_MOST { None } else { Some(of) })
   }
   sql::SqlResult::Ok(out)
+}
+
+/// Non-recursive 1-hop lookup returning `(result, sql_count)`. On any multi-hop/cycle row, discards `out` and re-runs
+/// `moved_stations_for` over the original distinct `pairs` for single-snapshot consistency.
+pub fn moved_stations_flat(db : sql::Sql, targets : Array[(String, String)]) -> (sql::SqlResult[Map[String, String]], Int) {
+  let out : Map[String, String] = Map::new()
+  if targets.length() == 0 { return (sql::SqlResult::Ok(out), 0) }
+  let pairs = distinct_moved_pairs(targets)
+  let (single, params) = opened_key_params(pairs)
+  let stmt = if single {
+    "SELECT m.station, m.session, m.there_station, EXISTS(SELECT 1 FROM moved n WHERE n.station = m.there_station AND n.session = m.session) FROM json_each(?2) AS k CROSS JOIN moved AS m WHERE m.station = ?1 AND m.session = k.value"
+  } else {
+    "SELECT m.station, m.session, m.there_station, EXISTS(SELECT 1 FROM moved n WHERE n.station = m.there_station AND n.session = m.session) FROM json_each(?1) AS k CROSS JOIN moved AS m WHERE m.station = k.value ->> 0 AND m.session = k.value ->> 1"
+  }
+  let mut need_chain = false
+  let res = db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+    if r.col_int(3) != 0 { need_chain = true } else { out.set(r.col_text(0) + "\u{1}" + r.col_text(1), r.col_text(2)) }
+    !need_chain
+  })
+  if res is sql::SqlResult::Err(e) { return (sql::SqlResult::Err(e), 1) }
+  if !need_chain { (sql::SqlResult::Ok(out), 1) } else { (moved_stations_for(db, pairs), 2) }
 }
 
 /// Nonempty, distinct misses. Only mixed batches need a station on every key.

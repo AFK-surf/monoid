@@ -25,6 +25,9 @@ let MOVED_STATIONS_HELD : Int = 64
 /// snapshot memory bounded below ~1–2 MB even when several stations sit near `store::MOVED_STATION_MOST`.
 let MOVED_SNAPSHOT_ROWS_MAX : Int = 8192
 
+/// Distinct-key miss count that promotes a lazy station to a full `store::MOVED_STATION_MOST` snapshot.
+let MOVED_LAZY_PROMOTE : Int = 64
+
 struct MovedStationsCache {
   guard_ : store::DbGuard
   /// `station + "\u{1}" + session` → where it is now, `None` where it never moved (or its walk ends nowhere).
@@ -36,6 +39,8 @@ struct MovedStationsCache {
   mut station_order : Array[String]
   /// Cached sum of row counts across all `Some(of)` entries in `stations`.
   mut cached_rows : Int
+  /// Distinct missed keys seen per uncached station on `lazy=true` paths before full snapshot promotion.
+  mut large_misses : Map[String, Int]
 }
 
 fn MovedStationsCache::station_rows(self : MovedStationsCache) -> Int {
@@ -138,13 +143,15 @@ fn MovedStationsCache::evict_lru_except(self : MovedStationsCache, protected : M
 }
 
 fn MovedStationsCache::new() -> MovedStationsCache {
-  MovedStationsCache::{ guard_: store::DbGuard::new(["moved"], require_trusted=false), resolved: Map::new(), stations: Map::new(), station_order: [], cached_rows: 0 }
+  let guard_ = store::DbGuard::new(["moved"], require_trusted=false)
+  MovedStationsCache::{ guard_, resolved: Map::new(), stations: Map::new(), station_order: [], cached_rows: 0, large_misses: Map::new() }
 }
 
 fn MovedStationsCache::clear(self : MovedStationsCache) -> Unit {
   self.guard_.clear()
   self.resolved = Map::new()
   self.clear_stations()
+  self.large_misses = Map::new()
 }
 
 /// What is held let go of where it no longer stands on `db` (another database, `moved` written or rolled back, a
@@ -153,6 +160,7 @@ fn MovedStationsCache::settle(self : MovedStationsCache, db : sql::Sql) -> Unit 
   if self.guard_.settle(db) is store::DbSettle::Kept { return }
   self.resolved = Map::new()
   self.clear_stations()
+  self.large_misses = Map::new()
 }
 
 /// Where `session` of `station` is now, of the stations held whole: `Some(None)` where it never moved or its walk
@@ -239,7 +247,10 @@ fn ClientCore::moved_stations_uncached(self : ClientCore, origins : Array[(Strin
 /// `store::moved_stations_for(self.db, origins)`'s answer (each origin `station + "\u{1}" + session` that moved, to
 /// where it is now), of what is held where `moved` stands as it was read and the rest asked by key; `failed[0]` set
 /// where it could not be read.
-fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String, String)], failed : Option[Array[Bool]] = None, extra_stations~ : Array[String] = [], sql_stats : Option[Array[Int]] = None) -> Map[String, String] {
+fn ClientCore::moved_stations_cached(
+  self : ClientCore, origins : Array[(String, String)], failed : Option[Array[Bool]] = None,
+  extra_stations~ : Array[String] = [], sql_stats : Option[Array[Int]] = None, lazy~ : Bool = false,
+) -> Map[String, String] {
   if origins.length() == 0 {
     return Map::new()
   }
@@ -282,8 +293,14 @@ fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String,
       continue
     }
     match cache.resolved.get(k) {
-      Some(Some(at)) => out.set(k, at)
-      Some(None) => ()
+      Some(res) => {
+        if res is Some(at) { out.set(k, at) }
+        if cache.stations.contains(pair.0) {
+          cache.touch_station(pair.0)
+          walked_protected.set(pair.0, true)
+          let _ = cache.walk(pair.0, pair.1, protected=Some(walked_protected))
+        }
+      }
       None => if !asked.contains(k) {
         asked.set(k, true)
         missing.push(pair)
@@ -318,7 +335,16 @@ fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String,
       to_read.push(pair)
     }
     if to_read.length() > 0 {
-      if !self.moved_snapshots_read(to_read, extra_stations~, extra_protected=Some(walked_protected), sql_stats=sql_stats) {
+      let snap_sts : Array[String] = []
+      if lazy {
+        let counts : Map[String, Int] = Map::new()
+        for p in to_read { if !cache.stations.contains(p.0) { counts.set(p.0, counts.get(p.0).unwrap_or(0) + 1) } }
+        for st in counts.keys() {
+          if cache.large_misses.get(st).unwrap_or(0) + counts.get(st).unwrap_or(0) >= MOVED_LAZY_PROMOTE { snap_sts.push(st) }
+        }
+      } else { for p in to_read { snap_sts.push(p.0) } }
+      if snap_sts.length() > 0 &&
+      !self.moved_snapshots_read_stations(snap_sts, extra_stations~, extra_protected=Some(walked_protected), sql_stats=sql_stats) {
         moved_failed(failed)
         return Map::new()
       }
@@ -346,22 +372,29 @@ fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String,
     for pair in missing { by_key.push(pair) }
   }
   if by_key.length() > 0 {
-    if sql_stats is Some(st) { st[1] += 1 }
-    match store::moved_stations_for(self.db, by_key) {
+    let mut idx = 1
+    let (res, n) = if lazy {
+      idx = 2
+      for p in by_key { if cache.stations.get(p.0) is Some(None) { idx = 1 } }
+      store::moved_stations_flat(self.db, by_key)
+    } else { (store::moved_stations_for(self.db, by_key), 1) }
+    if sql_stats is Some(st) && idx < st.length() { st[idx] += n }
+    match res {
       sql::SqlResult::Ok(v) => {
         // Only cache pairs that fell through to `by_key`; snapshot-walked pairs are already answered in O(1)
         // memory from `cache.stations` and must not thrash `cache.resolved`.
         if cache.resolved.length() + by_key.length() > store::MOVED_CACHE_LIMIT {
           cache.resolved = Map::new()
+          cache.large_misses = Map::new()
         }
         for pair in by_key {
           let k = pair.0 + "\u{1}" + pair.1
           let at = v.get(k)
-          match at {
-            Some(st) => out.set(k, st)
-            None => ()
-          }
+          if at is Some(st) { out.set(k, st) }
           if cache.resolved.length() < store::MOVED_CACHE_LIMIT {
+            if lazy && trusted && !cache.stations.contains(pair.0) && !cache.resolved.contains(k) {
+              cache.large_misses.set(pair.0, cache.large_misses.get(pair.0).unwrap_or(0) + 1)
+            }
             cache.resolved.set(k, at)
           }
         }
@@ -373,19 +406,6 @@ fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String,
     }
   }
   out
-}
-
-/// The stations of `pairs` not held yet read whole where they hold few moves (adding `extra_stations` only while
-/// remaining capacity fits `MOVED_STATIONS_HELD`); falls back to `pairs`' stations alone if a widened read fails.
-fn ClientCore::moved_snapshots_read(self : ClientCore, pairs : Array[(String, String)], extra_stations~ : Array[String] = [], extra_protected~ : Option[Map[String, Bool]] = None, sql_stats : Option[Array[Int]] = None) -> Bool {
-  let req : Array[String] = []
-  let seen : Map[String, Bool] = Map::new()
-  for pair in pairs {
-    if seen.contains(pair.0) { continue }
-    seen.set(pair.0, true)
-    req.push(pair.0)
-  }
-  self.moved_snapshots_read_stations(req, extra_stations~, extra_protected~, sql_stats=sql_stats)
 }
 
 /// The stations of `stations` not held yet read whole where they hold at most `store::MOVED_STATION_MOST`, bounded
@@ -426,6 +446,7 @@ fn ClientCore::moved_snapshots_read_stations(self : ClientCore, stations : Array
   }
   for st in saved_ask {
     if cache.stations.contains(st) { cache.remove_station(st) }
+    cache.large_misses.remove(st)
     match got.get(st).unwrap_or(None) {
       Some(of) => {
         let n = of.length()
