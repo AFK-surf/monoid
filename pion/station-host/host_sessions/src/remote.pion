@@ -277,7 +277,8 @@ fn open_remoting_opt(w : Option[World], engine : SessionEngine, data : String, a
   let jobs_host = station_sessions_host::JobsHost::new(actors,r.jobs_ports(),clock_now=Some(now_fn))
   let bulk = station_sessions_host::RemoteBulkQueue::new(now_fn=Some(now_fn))
   let disk_persist = host_upkeep::DiskLowPersist::load(data)
-  let disk_gate = station_ops::DiskLowGate::new(probe_disk, fn() -> Int64 { host_shim::now_ms() }, persist=Some(fn(space) { disk_persist.step(space) }))
+  let readonly_probe : Option[() -> Bool] = if disk_fn.is_some() { None } else { Some(fn() -> Bool { station_ops::is_disk_readonly(data) }) }
+  let disk_gate = station_ops::DiskLowGate::new(probe_disk, fn() -> Int64 { host_shim::now_ms() }, persist=Some(fn(space) { disk_persist.step(space) }), readonly_probe=readonly_probe)
   disk_gate.paused = disk_persist.is_paused()
   let remote = station_sessions_host::RemoteHost::new(actors,r.remote_ports(),r.places(),bulk,clock_now=Some(now_fn),os=station_sys::os_name(),landing_root=data+"/run/landing",pid=host_shim::pid(),disk_gate=Some(disk_gate),on_wrote=fn(p : String) -> Unit { r.invalidate_room_path(p) })
   actors.attach_transport()

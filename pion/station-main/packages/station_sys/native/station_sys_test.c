@@ -1429,6 +1429,12 @@ static void test_machine_and_os_info(void) {
     int fd = mkstemp(path);
     assert(fd >= 0);
     assert_disk_space(path);
+    {
+        char *rw_disk = (char *)sts_disk_of(path, &len);
+        assert(rw_disk != NULL && len > 0);
+        assert(!contains_substr(rw_disk, (size_t)len, "\"readonly\":"));
+        sts_free(rw_disk);
+    }
     assert(close(fd) == 0);
     assert(sts_sync_dir(path, 0) == 0);
     assert(unlink(path) == 0);
