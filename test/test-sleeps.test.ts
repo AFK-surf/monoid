@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { MAIN_SCOPE_SOURCE, META_TRIGGER_SOURCE, PION_UNIT, PION_UNIT_SOURCE, SCOPE, baseCounts, createTrackedReader, formalCiFiles, isScopedFile, judge, matchesFilter, parseCliArgs, parseDiffBaseMap, sideFiles, waits } from "../scripts/test-sleeps.ts";
-import { LISTS, PICKS, formalCoverageIssues, orphans, parseSparseRules } from "../scripts/orphan-tests.ts";
+import { LISTS, PICKS, collectReachableTests, formalCoverageIssues, orphans, parseSparseRules } from "../scripts/orphan-tests.ts";
 
 test("each way of waiting on the wall is counted, a comment's and a test clock's not", () => {
   assert.equal(waits("await new Promise((r) => setTimeout(r, 50));"), 1);
@@ -1469,4 +1469,114 @@ test("extractExplicitNodeTests handles direct/wrapped invocations, real check.sh
     injectedIssues.some((i) => i.startsWith(`${target}:`) && i.includes("SCOPE")),
     `expected SCOPE coverage error for ${target}, got ${JSON.stringify(injectedIssues.filter((i) => i.startsWith(`${target}:`)))}`,
   );
+});
+
+test("R7: if/while/until conditions, bash <<'SH' heredocs, G3 ./side normalization, and echo/printf run filtering", () => {
+  const root = join(import.meta.dirname, "..");
+  const baseTracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter(Boolean);
+  const realRead = createTrackedReader(root);
+  const checkSh = realRead("scripts/check.sh");
+
+  // 1. P1-1: direct vs `if ! node --test` vs `bash <<'SH'` heredoc in pion-ui.yml.
+  const extraWeb = "pion/app/scripts/test-extra-web.mjs";
+  const webTracked = [...baseTracked, extraWeb];
+  for (const [label, runBlock] of [
+    ["direct", `      - run: node --test ${extraWeb}\n`],
+    ["if condition", `      - run: |\n          if ! node --test ${extraWeb}; then exit 1; fi\n`],
+    ["while condition", `      - run: |\n          while node --test ${extraWeb}; do break; done\n`],
+    ["until condition", `      - run: |\n          until node --test ${extraWeb}; do break; done\n`],
+    ["bash heredoc", `      - run: |\n          bash -euo pipefail <<'SH'\n          node --test ${extraWeb}\n          SH\n`],
+  ] as const) {
+    const patchedRead = (f: string): string => {
+      if (f === extraWeb) return "export {};\n";
+      if (f === ".github/workflows/pion-ui.yml") return `${realRead(f)}\n  extra-r7:\n    steps:\n${runBlock}`;
+      return realRead(f);
+    };
+    const formal = formalCiFiles(patchedRead, webTracked);
+    assert.ok(formal.has(extraWeb), `${label}: ${extraWeb} must enter formalCiFiles`);
+    const issues = formalCoverageIssues(webTracked, patchedRead, { lists: LISTS, picks: PICKS }).filter((i) => i.startsWith(`${extraWeb}:`));
+    assert.ok(issues.some((i) => i.includes("SCOPE")), `${label}: expected SCOPE failure for ${extraWeb}, got ${JSON.stringify(issues)}`);
+  }
+
+  // Temp git repo confirms `--formal-added` catches both `if ! node --test` and `bash <<'SH'`.
+  const dir = mkdtempSync(join(tmpdir(), "test-sleeps-r7-"));
+  try {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+    git("init", "-b", "main");
+    git("config", "user.email", "test@example.com");
+    git("config", "user.name", "Test");
+    mkdirSync(join(dir, ".github/workflows"), { recursive: true });
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "pion/app/scripts"), { recursive: true });
+    mkdirSync(join(dir, "pion/station-host/tests/e2e"), { recursive: true });
+    writeFileSync(join(dir, "scripts/orphan-tests.ts"), readFileSync(join(root, "scripts/orphan-tests.ts")));
+    writeFileSync(join(dir, "scripts/check.sh"), "");
+    writeFileSync(join(dir, "scripts/side.sh"), "");
+    writeFileSync(join(dir, "scripts/pion-station-e2e-gate.mjs"), "export const SUITES = [];\n");
+    writeFileSync(join(dir, "scripts/windows-checks.ts"), "export const CHECKS = [];\n");
+    writeFileSync(join(dir, "pion/station-host/tests/ci-tap-suites.json"), "{}\n");
+    writeFileSync(join(dir, extraWeb), "export {};\n");
+    writeFileSync(join(dir, "pion/station-host/tests/e2e/weixin-worker.test.ts"), "export {};\n");
+    writeFileSync(join(dir, ".github/workflows/pion-ui.yml"), "jobs:\n  web:\n    steps:\n      - run: true\n");
+    git("add", ".");
+    git("commit", "--quiet", "-m", "base");
+    const baseSha = git("rev-parse", "HEAD");
+
+    for (const [label, step] of [
+      ["if condition", `if ! node --test ${extraWeb}; then exit 1; fi`],
+      ["bash heredoc", `bash <<'SH'\n          node --test ${extraWeb}\n          SH`],
+    ] as const) {
+      writeFileSync(join(dir, ".github/workflows/pion-ui.yml"), `jobs:\n  web:\n    steps:\n      - run: |\n          ${step}\n`);
+      const added = execFileSync("node", ["scripts/orphan-tests.ts", "--formal-added", baseSha], { cwd: dir, encoding: "utf8" }).trim();
+      assert.equal(added, extraWeb, `${label}: --formal-added must report ${extraWeb}`);
+    }
+
+    // 3. P2-3: echo/printf mentioning a standard *.test.ts name must stay out of run, explicitTests, and --formal-added.
+    const stdTest = "pion/station-host/tests/e2e/weixin-worker.test.ts";
+    writeFileSync(
+      join(dir, ".github/workflows/pion-ui.yml"),
+      [
+        "jobs:",
+        "  web:",
+        "    steps:",
+        "      - run: |",
+        `          echo node --test ${stdTest}`,
+        `          printf '%s\\n' "node --test ${stdTest}"`,
+        "",
+      ].join("\n"),
+    );
+    const echoAdded = execFileSync("node", ["scripts/orphan-tests.ts", "--formal-added", baseSha], { cwd: dir, encoding: "utf8" }).trim();
+    assert.equal(echoAdded, "", "echo/printf of a standard *.test.ts file must not trigger --formal-added");
+    const echoTracked = [stdTest, ".github/workflows/pion-ui.yml", "scripts/check.sh", "scripts/side.sh", "scripts/pion-station-e2e-gate.mjs", "scripts/windows-checks.ts", "pion/station-host/tests/ci-tap-suites.json"];
+    const echoRead = createTrackedReader(dir);
+    const reached = collectReachableTests(echoTracked, echoRead, { lists: LISTS, picks: PICKS });
+    assert.equal(reached.run.has(stdTest), false, "echo/printf must not add standard *.test.ts to run");
+    assert.equal(reached.explicitTests.has(stdTest), false, "echo/printf must not add standard *.test.ts to explicitTests");
+    assert.equal(formalCiFiles(echoRead, echoTracked).has(stdTest), false, "echo/printf must not add standard *.test.ts to formalCiFiles");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 2. P1-2: G3 line in real scripts/check.sh treats `./side/test-extra.ts` and `side/test-extra.ts` identically.
+  const g3Extra = "station/side/test-extra.ts";
+  const g3Tracked = [...baseTracked, g3Extra];
+  const g3Results: string[][] = [];
+  for (const arg of ["./side/test-extra.ts", "side/test-extra.ts"]) {
+    const patchedRead = (f: string): string => {
+      if (f === g3Extra) return "export {};\n";
+      if (f === "scripts/check.sh") {
+        return checkSh.replace(
+          "--test-timeout=15000 side/pion-station-sessions-host-e2e.test.ts",
+          `--test-timeout=15000 side/pion-station-sessions-host-e2e.test.ts ${arg}`,
+        );
+      }
+      return realRead(f);
+    };
+    const formal = formalCiFiles(patchedRead, g3Tracked);
+    assert.ok(formal.has(g3Extra), `G3 arg ${arg} must normalize to ${g3Extra} in formalCiFiles`);
+    const issues = formalCoverageIssues(g3Tracked, patchedRead, { lists: LISTS, picks: PICKS }).filter((i) => i.startsWith(`${g3Extra}:`));
+    assert.ok(issues.length > 0, `G3 arg ${arg} must trigger coverage error for ${g3Extra}`);
+    g3Results.push(issues);
+  }
+  assert.deepEqual(g3Results[0], g3Results[1], "./side/test-extra.ts and side/test-extra.ts must produce identical coverage issues");
 });

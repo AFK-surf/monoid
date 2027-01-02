@@ -79,8 +79,45 @@ export type ReachableOptions = {
   skipMissing?: boolean | undefined;
 };
 
+/// Checks whether the command prefix opening a heredoc is a pure shell interpreter reading commands from stdin
+/// (e.g. `bash <<'SH'`, `sh -euo pipefail <<'SH'`), as opposed to a data consumer (`cat`, `python3 -`, `sh file.sh`).
+function isPureShellHeredocOpener(beforeHeredoc: string): boolean {
+  // Take only the last simple command segment before the heredoc redirection.
+  let segStart = 0;
+  let sq = false;
+  let dq = false;
+  for (let i = 0; i < beforeHeredoc.length; i++) {
+    const ch = beforeHeredoc[i]!;
+    if (ch === "\\" && !sq) {
+      i++;
+      continue;
+    }
+    if (ch === "'" && !dq) sq = !sq;
+    else if (ch === '"' && !sq) dq = !dq;
+    else if (!sq && !dq && (ch === ";" || ch === "|" || ch === "&" || ch === "(")) segStart = i + 1;
+  }
+  const tokens = tokenizeShell(beforeHeredoc.slice(segStart));
+  const idx = skipShellCommandPrefixes(tokens, 0);
+  if (idx >= tokens.length) return false;
+  const tok = tokens[idx]!;
+  if (tok !== "sh" && tok !== "bash" && !tok.endsWith("/sh") && !tok.endsWith("/bash")) return false;
+  for (let j = idx + 1; j < tokens.length; j++) {
+    const t = tokens[j]!;
+    if (t === "-c" || /^-[a-zA-Z]*c$/.test(t)) return false;
+    if (/^[-+][a-zA-Z]*[oO]$/.test(t)) {
+      j++;
+      continue;
+    }
+    if (t === "--" || t === "-s") return true;
+    if (t.startsWith("-") || t.startsWith("+")) continue;
+    return false;
+  }
+  return true;
+}
+
 /// Strips POSIX heredoc bodies (`<<TAG`, `<<'TAG'`, `<<"TAG"`, `<<-TAG`) while preserving the command line
-/// that opens each heredoc and ignoring `<<<` here-strings, quoted `<<`, and comments.
+/// that opens each heredoc (and keeping the body when opened by a pure `sh`/`bash` interpreter),
+/// ignoring `<<<` here-strings, quoted `<<`, and comments.
 export function stripShellHeredocs(text: string): string {
   const lines = text.split("\n");
   // YAML `run: |` blocks preserve uniform leading indentation across lines; strip it only when matching delimiters.
@@ -93,14 +130,18 @@ export function stripShellHeredocs(text: string): string {
   }
   const dedent = Number.isFinite(baseIndent) ? baseIndent : 0;
   const out: string[] = [];
-  const pending: Array<{ tag: string; stripTabs: boolean }> = [];
+  const pending: Array<{ tag: string; stripTabs: boolean; keepBody: boolean }> = [];
   for (const line of lines) {
     if (pending.length > 0) {
       const cur = pending[0]!;
       const shifted = dedent > 0 && line.startsWith(" ".repeat(dedent)) ? line.slice(dedent) : line;
       const cmp = cur.stripTabs ? shifted.replace(/^\t+/, "") : shifted;
-      if (cmp === cur.tag) pending.shift();
-      out.push("");
+      if (cmp === cur.tag) {
+        pending.shift();
+        out.push("");
+      } else {
+        out.push(cur.keepBody ? line : "");
+      }
       continue;
     }
     let outLine = line;
@@ -153,7 +194,7 @@ export function stripShellHeredocs(text: string): string {
           j++;
         }
         if (tag) {
-          pending.push({ tag, stripTabs });
+          pending.push({ tag, stripTabs, keepBody: isPureShellHeredocOpener(line.slice(0, i)) });
           removals.push([i, j]);
         }
         i = j - 1;
@@ -664,10 +705,113 @@ function tokenizeShell(cmd: string): string[] {
   return tokens;
 }
 
-const SHELL_PREFIX_KEYWORDS = new Set(["then", "do", "else", "elif", "!", "{", "time", "exec", "command", "nohup"]);
+const SHELL_PREFIX_KEYWORDS = new Set(["if", "then", "do", "else", "elif", "while", "until", "!", "{", "time", "exec", "command", "nohup"]);
+
+/// Advances past leading env assignments, `${...}` expansions, shell keywords, and known wrappers
+/// (`nice`, `env`, `timeout`, `with-timeout.sh`, `check.sh`'s `step`/`parsed`/`remembered`).
+function skipShellCommandPrefixes(tokens: readonly string[], startIdx: number): number {
+  let idx = startIdx;
+  while (idx < tokens.length) {
+    const tok = tokens[idx]!;
+    if (
+      /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok) ||
+      (tok.startsWith("${") && tok.endsWith("}")) ||
+      SHELL_PREFIX_KEYWORDS.has(tok)
+    ) {
+      idx++;
+      continue;
+    }
+    if (tok === "nice") {
+      idx++;
+      if (idx < tokens.length && (tokens[idx] === "-n" || tokens[idx] === "--adjustment")) idx += 2;
+      else if (idx < tokens.length && tokens[idx]!.startsWith("--adjustment=")) idx++;
+      continue;
+    }
+    if (tok === "env") {
+      idx++;
+      while (idx < tokens.length) {
+        const t = tokens[idx]!;
+        if (t === "-u" || t === "-C" || t === "-S" || t === "--unset" || t === "--chdir" || t === "--split-string") {
+          idx += 2;
+          continue;
+        }
+        if (t.startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) {
+          idx++;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    if (tok === "timeout" || tok.endsWith("/timeout")) {
+      idx++;
+      while (idx < tokens.length) {
+        const t = tokens[idx]!;
+        if (t === "-k" || t === "-s" || t === "--kill-after" || t === "--signal") {
+          idx += 2;
+          continue;
+        }
+        if (t.startsWith("-")) {
+          idx++;
+          continue;
+        }
+        // Skip the duration argument.
+        idx++;
+        break;
+      }
+      continue;
+    }
+    if (tok === "scripts/with-timeout.sh" || tok.endsWith("/with-timeout.sh")) {
+      idx += 2;
+      continue;
+    }
+    if (tok === "step") {
+      idx++;
+      while (idx < tokens.length && tokens[idx]!.startsWith("-")) idx++;
+      // Title.
+      if (idx < tokens.length) idx++;
+      while (idx < tokens.length) {
+        if (tokens[idx] === "index") idx++;
+        else if (tokens[idx] === "after" && idx + 1 < tokens.length) idx += 2;
+        else break;
+      }
+      continue;
+    }
+    if (tok === "parsed") {
+      idx++;
+      // Title.
+      if (idx < tokens.length) idx++;
+      if (idx < tokens.length && tokens[idx] === "index") idx++;
+      continue;
+    }
+    if (tok === "remembered") {
+      idx++;
+      // Title and inputs.
+      idx += 2;
+      while (idx < tokens.length && tokens[idx] === "after" && idx + 1 < tokens.length) idx += 2;
+      continue;
+    }
+    break;
+  }
+  return idx;
+}
+
+/// Filters out simple shell commands whose main command (after skipping assignments/keywords/wrappers) is `echo` or `printf`,
+/// so non-executing log lines cannot contribute files to `run` path scanning.
+export function stripOutputCommands(command: string): string {
+  const kept: string[] = [];
+  for (const part of splitShellCommands(command)) {
+    const tokens = tokenizeShell(part);
+    const idx = skipShellCommandPrefixes(tokens, 0);
+    const cmd = tokens[idx];
+    if (cmd && (cmd === "echo" || cmd === "printf" || cmd.endsWith("/echo") || cmd.endsWith("/printf"))) continue;
+    kept.push(part);
+  }
+  return kept.join("\n");
+}
 
 /// Extracts explicit file/glob arguments passed to `node ... --test <args>` from command position only
-/// (through known wrappers: `env`, `timeout`, `with-timeout.sh`, `check.sh`'s `step`/`parsed`/`remembered`,
+/// (through known wrappers: `env`, `timeout`, `with-timeout.sh`, `sh`/`bash -c`, `check.sh`'s `step`/`parsed`/`remembered`,
 /// and `node <script> ... -- node --test ...`), never matching arguments to commands like `echo`/`printf`.
 function extractExplicitNodeTests(command: string): string[] {
   const args: string[] = [];
@@ -686,93 +830,40 @@ function extractExplicitNodeTests(command: string): string[] {
   const scanCommand = (tokens: readonly string[], startIdx: number) => {
     let idx = startIdx;
     while (idx < tokens.length) {
+      idx = skipShellCommandPrefixes(tokens, idx);
+      if (idx >= tokens.length) return;
       const tok = tokens[idx]!;
-      if (
-        /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok) ||
-        (tok.startsWith("${") && tok.endsWith("}")) ||
-        SHELL_PREFIX_KEYWORDS.has(tok)
-      ) {
-        idx++;
-        continue;
-      }
-      if (tok === "nice") {
-        idx++;
-        if (idx < tokens.length && (tokens[idx] === "-n" || tokens[idx] === "--adjustment")) idx += 2;
-        else if (idx < tokens.length && tokens[idx]!.startsWith("--adjustment=")) idx++;
-        continue;
-      }
-      if (tok === "env") {
-        idx++;
-        while (idx < tokens.length) {
-          const t = tokens[idx]!;
-          if (t === "-u" || t === "-C" || t === "-S" || t === "--unset" || t === "--chdir" || t === "--split-string") {
-            idx += 2;
-            continue;
-          }
-          if (t.startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) {
-            idx++;
-            continue;
-          }
-          break;
-        }
-        continue;
-      }
-      if (tok === "timeout" || tok.endsWith("/timeout")) {
-        idx++;
-        while (idx < tokens.length) {
-          const t = tokens[idx]!;
-          if (t === "-k" || t === "-s" || t === "--kill-after" || t === "--signal") {
-            idx += 2;
-            continue;
-          }
-          if (t.startsWith("-")) {
-            idx++;
-            continue;
-          }
-          // Skip the duration argument.
-          idx++;
-          break;
-        }
-        continue;
-      }
       if (tok === "sh" || tok === "bash" || tok.endsWith("/sh") || tok.endsWith("/bash")) {
         let j = idx + 1;
-        while (j < tokens.length && tokens[j]!.startsWith("-")) j++;
+        let isInlineCmd = false;
+        while (j < tokens.length) {
+          const t = tokens[j]!;
+          if (t === "-c" || /^-[a-zA-Z]*c$/.test(t)) {
+            isInlineCmd = true;
+            j++;
+            break;
+          }
+          if (/^[-+][a-zA-Z]*[oO]$/.test(t)) {
+            j += 2;
+            continue;
+          }
+          if (t.startsWith("-") || t.startsWith("+")) {
+            j++;
+            continue;
+          }
+          break;
+        }
+        if (isInlineCmd && j < tokens.length) {
+          for (const inner of splitShellCommands(tokens[j]!)) {
+            scanCommand(tokenizeShell(inner), 0);
+          }
+          return;
+        }
         if (j + 1 < tokens.length && (tokens[j] === "scripts/with-timeout.sh" || tokens[j]!.endsWith("/with-timeout.sh"))) {
           idx = j + 2;
           continue;
         }
         return;
-      }
-      if (tok === "scripts/with-timeout.sh" || tok.endsWith("/with-timeout.sh")) {
-        idx += 2;
-        continue;
-      }
-      if (tok === "step") {
-        idx++;
-        while (idx < tokens.length && tokens[idx]!.startsWith("-")) idx++;
-        // Title.
-        if (idx < tokens.length) idx++;
-        while (idx < tokens.length) {
-          if (tokens[idx] === "index") idx++;
-          else if (tokens[idx] === "after" && idx + 1 < tokens.length) idx += 2;
-          else break;
-        }
-        continue;
-      }
-      if (tok === "parsed") {
-        idx++;
-        // Title.
-        if (idx < tokens.length) idx++;
-        if (idx < tokens.length && tokens[idx] === "index") idx++;
-        continue;
-      }
-      if (tok === "remembered") {
-        idx++;
-        // Title and inputs.
-        idx += 2;
-        while (idx < tokens.length && tokens[idx] === "after" && idx + 1 < tokens.length) idx += 2;
-        continue;
       }
       if (tok === "node" || tok.endsWith("/node")) {
         let j = idx + 1;
@@ -960,12 +1051,13 @@ export function collectReachableTests(
       }
     }
 
-    // 3. Extract test file paths and globs directly executed by this command (ignoring paths with unknown `$VAR`).
+    // 3. Extract test file paths and globs directly executed by this command (ignoring output-only echo/printf and unknown `$VAR`).
+    const execOnly = stripOutputCommands(t);
     const paths: string[] = [];
-    for (const m of t.matchAll(/(?:^|[\s"'=,(])((?:[\w@.*/-]|\{[\w,.*-]+\})+\.(?:[cm]?[jt]s|tsx|py))\b/g)) {
+    for (const m of execOnly.matchAll(/(?:^|[\s"'=,(])((?:[\w@.*/-]|\{[\w,.*-]+\})+\.(?:[cm]?[jt]s|tsx|py))\b/g)) {
       paths.push(m[1]!);
     }
-    for (const m of t.matchAll(/unittest discover -s (\S+) -p ['"]([^'"]+)['"]/g)) {
+    for (const m of execOnly.matchAll(/unittest discover -s (\S+) -p ['"]([^'"]+)['"]/g)) {
       paths.push(`${m[1]}/${m[2]}`);
     }
     for (const p of new Set(paths)) {
@@ -1297,9 +1389,9 @@ function collectFormalCiWithDeps(
     const g3Line = checkSh.split("\n").find((l) => l.includes('remembered "tests: Pion station sessions host (G3)"'));
     if (g3Line) {
       const base = /\bcd station\b/.test(g3Line) ? "station" : ".";
-      for (const m of g3Line.matchAll(/(?:^|[\s"'=])((?:station\/)?side\/[\w./-]+\.(?:[cm]?[jt]s))(?=$|[\s"';)|&>])/g)) {
-        const rel = m[1]!;
-        out.add(norm(rel.startsWith("station/") ? rel : posix.join(base, rel)));
+      for (const arg of extractExplicitNodeTests(g3Line)) {
+        const rel = norm(arg.replace(/^\/+/, ""));
+        out.add(rel.startsWith("station/") ? rel : norm(posix.join(base, rel)));
       }
     }
   }
