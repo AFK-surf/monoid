@@ -659,9 +659,10 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
     start_stuck_part(w, owners, loose)
     admin_pool.start(w, owners, data, sessions, upkeep, drive_state, ui_ctx, token, spawner=Some((main_spawner, main_slot_admin)))
     // Bind plane helpers that do not depend on `sessions_ready` and start `presence` before the rest
-    // of `setup_ms` so `CloudStore::open` and `ways` overlap both `setup_ms` and `sessions` startup;
-    // `hub_on_change` / `hub_load_durable_cursor` wait until after `sessions_ready_gate` releases so
-    // presence never contends with `host_sessions` on the SQLite write lock. `inbox.input` stays
+    // of `setup_ms` so `CloudStore::open`, `ways`, and a strictly zero-write read-only preload
+    // (`hub_preload_before_gate`, `HubInboxStore` + `DeviceBuilds`) overlap `setup_ms` and `sessions`
+    // startup without taking SQLite write locks or writing cursor files; `hub_on_change` and any
+    // write/reconcile work wait until after `sessions_ready_gate` releases. `inbox.input` stays
     // unopened until post-gate initialization finishes.
     let duplex_queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen] = host_mesh::DuplexQueue::new(64, 32)
     let _ = plane.member_duplex(duplex_queue)

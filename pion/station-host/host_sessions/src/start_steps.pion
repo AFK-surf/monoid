@@ -41,7 +41,8 @@ fn StartSteps::to_handover_steps(self : StartSteps) -> host_mesh::HandoverStartS
   let (t, x) = (self.took, self.extra)
   host_mesh::HandoverStartSteps::{
     start_pre_ms: self.start_pre_ms,
-    pre_attach_ms: lookup_step_ms(x, "pre_attach"), pre_notices_ms: lookup_step_ms(x, "pre_notices"),
+    pre_attach_ms: lookup_step_ms(x, "pre_attach"),
+    pre_notices_ms: lookup_step_ms(x, "pre_notices"),
     pre_jobs_ms: lookup_step_ms(x, "pre_jobs"), pre_remoting_ms: lookup_step_ms(x, "pre_remoting"),
     pre_schemas_ms: lookup_step_ms(x, "pre_schemas"),
     start_open_ms: lookup_step_ms(t, "open"), start_recover_ms: lookup_step_ms(t, "recover"),
@@ -50,6 +51,7 @@ fn StartSteps::to_handover_steps(self : StartSteps) -> host_mesh::HandoverStartS
     start_waits_ms: lookup_step_ms(t, "waits"), start_workers_ms: lookup_step_ms(t, "workers"),
     wrk_perms_ms: lookup_step_ms(x, "wrk_perms"), wrk_read_lane_ms: lookup_step_ms(x, "wrk_read_lane"),
     wrk_handoff_ms: lookup_step_ms(x, "wrk_handoff"), wrk_connects_ms: lookup_step_ms(x, "wrk_connects"),
+    attach_shell_ms: lookup_step_ms(x, "attach_shell"), attach_db_ms: lookup_step_ms(x, "attach_db"),
   }
 }
 

@@ -21,6 +21,7 @@ pub struct HandoverStartSteps {
   pub start_open_ms : Int64; pub start_recover_ms : Int64; pub start_runners_ms : Int64; pub start_transcripts_ms : Int64
   pub start_accounts_ms : Int64; pub start_turns_ms : Int64; pub start_waits_ms : Int64; pub start_workers_ms : Int64
   pub wrk_perms_ms : Int64; pub wrk_read_lane_ms : Int64; pub wrk_handoff_ms : Int64; pub wrk_connects_ms : Int64
+  pub attach_shell_ms : Int64; pub attach_db_ms : Int64
 }
 
 pub fn HandoverStartSteps::none() -> HandoverStartSteps {
@@ -29,6 +30,7 @@ pub fn HandoverStartSteps::none() -> HandoverStartSteps {
     start_open_ms: -1L, start_recover_ms: -1L, start_runners_ms: -1L, start_transcripts_ms: -1L,
     start_accounts_ms: -1L, start_turns_ms: -1L, start_waits_ms: -1L, start_workers_ms: -1L,
     wrk_perms_ms: -1L, wrk_read_lane_ms: -1L, wrk_handoff_ms: -1L, wrk_connects_ms: -1L,
+    attach_shell_ms: -1L, attach_db_ms: -1L,
   }
 }
 
@@ -47,6 +49,7 @@ fn build_handover_trace_payload(
   ways_ms : Int64 = 0L,
   hub_change_ms : Int64 = 0L,
   inbox_db_ms : Int64 = 0L,
+  hub_preload_ms : Int64 = 0L,
 ) -> String {
   let start_ms = clamp_nonneg_ms(st.start_wall_ms)
   let total = clamp_nonneg_ms(total_ms)
@@ -75,6 +78,7 @@ fn build_handover_trace_payload(
       ("stillfail.ways_ms", base_codec::json_int64(clamp_nonneg_ms(ways_ms))),
       ("stillfail.hub_change_ms", base_codec::json_int64(clamp_nonneg_ms(hub_change_ms))),
       ("stillfail.inbox_db_ms", base_codec::json_int64(clamp_nonneg_ms(inbox_db_ms))),
+      ("stillfail.hub_preload_ms", base_codec::json_int64(clamp_nonneg_ms(hub_preload_ms))),
     ])),
   ]))
 }
@@ -120,6 +124,7 @@ pub fn build_handover_availability_payload(
       ("stillfail.start_waits_ms", ss.start_waits_ms), ("stillfail.start_workers_ms", ss.start_workers_ms),
       ("stillfail.wrk_perms_ms", ss.wrk_perms_ms), ("stillfail.wrk_read_lane_ms", ss.wrk_read_lane_ms),
       ("stillfail.wrk_handoff_ms", ss.wrk_handoff_ms), ("stillfail.wrk_connects_ms", ss.wrk_connects_ms),
+      ("stillfail.attach_shell_ms", ss.attach_shell_ms), ("stillfail.attach_db_ms", ss.attach_db_ms),
     ] { let (k, ms) = item; push_nonneg_step_attr(attrs, k, ms) }
   }
   base_codec::json_stringify(base_codec::json_obj([

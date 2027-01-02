@@ -56,6 +56,7 @@ test "handover_trace: handover_trace_attrs keeps all valid fields and drops inva
     ("stillfail.ways_ms", base_codec::json_int64(85L)),
     ("stillfail.hub_change_ms", base_codec::json_int64(120L)),
     ("stillfail.inbox_db_ms", base_codec::json_int64(60L)),
+    ("stillfail.hub_preload_ms", base_codec::json_int64(35L)),
     // Invalid types, negatives, fractional, out-of-range, and PII fields:
     ("stillfail.email", base_codec::json_str("lin@example.com")),
     ("stillfail.path", base_codec::json_str("/Users/lin/secret")),
@@ -71,7 +72,7 @@ test "handover_trace: handover_trace_attrs keeps all valid fields and drops inva
     ("stillfail.counts_ready", base_codec::json_str("true")),
   ])
   let attrs = handover_trace_attrs(valid_and_invalid)
-  debug_assert(attrs.length() == 16, "expected exactly 16 allowlisted attrs, got " + attrs.length().to_string())
+  debug_assert(attrs.length() == 17, "expected exactly 17 allowlisted attrs, got " + attrs.length().to_string())
   let mut saw_handover = false
   let mut saw_fresh = false
   let mut saw_counts = false
@@ -80,6 +81,7 @@ test "handover_trace: handover_trace_attrs keeps all valid fields and drops inva
   let mut saw_ways = false
   let mut saw_hub_change = false
   let mut saw_inbox_db = false
+  let mut saw_hub_preload = false
   for kv in attrs {
     match (kv.0, kv.1) {
       ("stillfail.handover", BoolAttr(b)) => { debug_assert(b, "first handover bool wins"); saw_handover = true }
@@ -98,10 +100,11 @@ test "handover_trace: handover_trace_attrs keeps all valid fields and drops inva
       ("stillfail.ways_ms", IntAttr(n)) => { debug_assert(n == 85L, "ways_ms"); saw_ways = true }
       ("stillfail.hub_change_ms", IntAttr(n)) => { debug_assert(n == 120L, "hub_change_ms"); saw_hub_change = true }
       ("stillfail.inbox_db_ms", IntAttr(n)) => { debug_assert(n == 60L, "inbox_db_ms"); saw_inbox_db = true }
+      ("stillfail.hub_preload_ms", IntAttr(n)) => { debug_assert(n == 35L, "hub_preload_ms"); saw_hub_preload = true }
       _ => debug_assert(false, "unexpected attribute kept: " + kv.0)
     }
   }
-  debug_assert(saw_handover && saw_fresh && saw_counts && saw_total && saw_hub && saw_ways && saw_hub_change && saw_inbox_db, "all checked attrs present")
+  debug_assert(saw_handover && saw_fresh && saw_counts && saw_total && saw_hub && saw_ways && saw_hub_change && saw_inbox_db && saw_hub_preload, "all checked attrs present")
 
   // Rejected invalid values must not survive even without a prior valid duplicate.
   let bad_only = base_codec::json_obj([
@@ -269,6 +272,8 @@ test "handover_trace: start_*_ms fields pass allowlist and omit negative entries
   let steps = HandoverStartSteps::{
     ..HandoverStartSteps::none(),
     start_pre_ms: 12L,
+    attach_shell_ms: 5L,
+    attach_db_ms: 7L,
     start_open_ms: 34L,
     start_recover_ms: 56L,
     start_runners_ms: -1L,
@@ -285,6 +290,8 @@ test "handover_trace: start_*_ms fields pass allowlist and omit negative entries
   debug_assert(tr.spans.length() == 1, "recorded span")
   let span = tr.spans[0]
   debug_assert(ht_attr_int(span, "stillfail.start_pre_ms") is Some(12L), "start_pre_ms")
+  debug_assert(ht_attr_int(span, "stillfail.attach_shell_ms") is Some(5L), "attach_shell_ms")
+  debug_assert(ht_attr_int(span, "stillfail.attach_db_ms") is Some(7L), "attach_db_ms")
   debug_assert(ht_attr_int(span, "stillfail.start_open_ms") is Some(34L), "start_open_ms")
   debug_assert(ht_attr_int(span, "stillfail.start_recover_ms") is Some(56L), "start_recover_ms")
   debug_assert(ht_attr_int(span, "stillfail.start_runners_ms") is None, "negative start_runners_ms omitted")
@@ -297,10 +304,13 @@ test "handover_trace: start_*_ms fields pass allowlist and omit negative entries
 
   let bad = base_codec::json_obj([
     ("stillfail.start_pre_ms", base_codec::json_num(-5.0)),
+    ("stillfail.attach_shell_ms", base_codec::json_num(-1.0)),
+    ("stillfail.attach_db_ms", base_codec::json_num(2.5)),
+    ("stillfail.hub_preload_ms", base_codec::json_num(-2.0)),
     ("stillfail.start_open_ms", base_codec::json_num(1.5)),
     ("stillfail.start_turns_ms", base_codec::json_str("100")),
   ])
-  debug_assert(handover_trace_attrs(bad).length() == 0, "invalid start_*_ms dropped")
+  debug_assert(handover_trace_attrs(bad).length() == 0, "invalid start_*_ms, attach_*_ms, and hub_preload_ms dropped")
 }
 
 test "actor_slow_round: allowlist rejects unknown keys, PII, and <1000ms spans" (w : World) {
