@@ -8,10 +8,11 @@ import esbuild from "esbuild";
 import { exportPKCS8, generateKeyPair } from "jose";
 import type { PushDevice, PushRegistration } from "../src/directory/types.ts";
 import type { Env } from "../src/env.ts";
+import type { PushHooks, PushNotifyOutcome } from "../src/push.ts";
 import { harness, type OutboundRequest } from "./harness.ts";
 
 interface PushBundle {
-  stationNotify: (request: Request, env: Env) => Promise<Response>;
+  stationNotify: (request: Request, env: Env, ctx?: Pick<ExecutionContext, "waitUntil">, hooks?: PushHooks) => Promise<Response>;
 }
 
 let cachedPushBundle: Promise<PushBundle> | null = null;
@@ -334,4 +335,81 @@ test("stationNotify handles repeated gone responses for one device in a single b
   assert.equal(second.status, 200);
   assert.deepEqual(await second.json(), { sent: 0 });
   assert.equal(apnsCalls, 3, "gone device must have been dropped on the first batch");
+});
+
+test("stationNotify without hooks logs each service's failures; with them, onDeliveryFailed and onNotifyDone are told instead", async (t) => {
+  const { apns } = await makePushCreds();
+  const origin = "https://app.still.fail";
+  const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+  const stationId = hex((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
+  const sign = async (msg: string) => hex(await crypto.subtle.sign("Ed25519", pair.privateKey, encoder.encode(msg)));
+  const okToken = "a1".repeat(32);
+  const failingToken = "b2".repeat(32);
+  const device = (id: string, token: string): PushRegistration => ({ id, lang: "en", shows: null, sub: "u_alice", sid: "s_1", kind: "apns", token, sandbox: false });
+  const env = {
+    PUBLIC_ORIGIN: origin,
+    APNS_KEY: apns,
+    DIRECTORY: {
+      getByName: () => ({
+        pushTargets: async () => ({ workspace: "01ARZ3NDEKTSV4RRFFQ69G5FAV", devices: { "alice@example.test": [device("01ARZ3NDEKTSV4RRFFQ69G5FB1", okToken), device("01ARZ3NDEKTSV4RRFFQ69G5FB2", failingToken)] } }),
+        advanceActivities: async () => [],
+        dropPush: async () => {},
+        pushApps: async () => {},
+      }),
+    },
+    STATIONS: { getByName: () => ({ isStation: async () => true }) },
+    ACCOUNTS: { getByName: () => ({ activePresence: async () => [] }) },
+  } as unknown as Env;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.endsWith(`/${okToken}`)) return new Response("", { status: 200 });
+    if (url.endsWith(`/${failingToken}`)) return new Response(JSON.stringify({ reason: "InternalServerError" }), { status: 500 });
+    throw new Error(`unexpected fetch: ${url}`);
+  }) as typeof fetch;
+  const origWarn = console.warn;
+  const warned: string[] = [];
+  console.warn = (...args: unknown[]) => void warned.push(args.map(String).join(" "));
+  t.after(() => {
+    globalThis.fetch = origFetch;
+    console.warn = origWarn;
+  });
+  const notifyRequest = async () => {
+    const ts = Math.floor(Date.now() / 1000);
+    const body = JSON.stringify({ workspace: "01ARZ3NDEKTSV4RRFFQ69G5FAV", notices: [{ to: ["alice@example.test"], kind: "done", session: "c-1", title: "T", text: "one", at: ts * 1000 }] });
+    const digest = hex(await crypto.subtle.digest("SHA-256", encoder.encode(body)));
+    return new Request(`${origin}/v1/stations/notify`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-stillfail-station": stationId, "x-stillfail-ts": String(ts), "x-stillfail-signature": await sign(`stillfail-station-notify-v1:${origin}:${stationId}:${ts}:${digest}`) },
+      body,
+    });
+  };
+  const { stationNotify } = await loadPushBundle();
+
+  const plain = await stationNotify(await notifyRequest(), env);
+  assert.deepEqual([plain.status, await plain.json()], [200, { sent: 1 }]);
+  const failedLines = warned.filter((line) => line.startsWith("push delivery failed:"));
+  assert.equal(failedLines.length, 1);
+  assert.deepEqual(JSON.parse(failedLines[0]!.slice("push delivery failed:".length)), { provider: "apns", status: 500, error: "InternalServerError", count: 1 });
+
+  warned.length = 0;
+  const failures: unknown[] = [];
+  const outcomes: PushNotifyOutcome[] = [];
+  const hooked = await stationNotify(await notifyRequest(), env, undefined, {
+    onDeliveryFailed: async (list) => void failures.push(list),
+    onNotifyDone: async (outcome, response) => {
+      outcomes.push(outcome);
+      assert.deepEqual(await response.clone().json(), { sent: 1 });
+      return new Response(response.body, { status: response.status, headers: { ...Object.fromEntries(response.headers), "x-told": "yes" } });
+    },
+  });
+  assert.deepEqual([hooked.status, hooked.headers.get("x-told"), await hooked.json()], [200, "yes", { sent: 1 }]);
+  assert.deepEqual(warned.filter((line) => line.startsWith("push delivery failed:")), []);
+  assert.deepEqual(failures, [[{ provider: "apns", status: 500, error: "InternalServerError", count: 1 }]]);
+  assert.equal(outcomes.length, 1);
+  const [outcome] = outcomes;
+  assert.deepEqual({ ...outcome!, startedAt: 0, endedAt: 0, counts: {} }, { startedAt: 0, endedAt: 0, notices: 1, dismiss: 0, sent: 1, failed: 1, presenceTimedOut: false, counts: {} });
+  assert.ok(outcome!.endedAt >= outcome!.startedAt);
+  assert.equal(outcome!.counts["stillfail.push.apns_failed"], 1);
+  assert.equal(outcome!.counts["stillfail.push.sent"], 1);
 });

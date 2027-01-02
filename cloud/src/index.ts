@@ -393,7 +393,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       return reply({ error: "invalid_request" }, 400);
     }
   }
-  if (path === "/v1/auth/password" && request.method === "POST") return passwordSignIn(env, request);
+  if (path === "/v1/auth/password" && request.method === "POST") return passwordSignIn(env, request, (asked) => consumeLoginRate(env, asked));
   if ((path === "/v1/auth/refresh" || path === "/v1/auth/logout") && request.method === "POST") {
     const token = bearerToken(request);
     const claims = token ? await verifyToken(env, token, "refresh") : null;

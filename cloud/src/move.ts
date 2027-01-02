@@ -10,8 +10,20 @@
 //   PUT  /v1/admin/move/icons/<name>    one put in this one's bucket
 //   POST /v1/admin/move/import          the export, in place of all this one has
 import { bearerToken, denied, digest, reply } from "./auth";
-import type { Env } from "./env";
+import type { DirectoryCalls, EnvBase } from "./env";
 import { retryRead, unavailable } from "./releases";
+
+/** What moving needs of the Env: its Directory's moving calls alone, so another Directory class with them passes. */
+export type MoveEnv = EnvBase & { DIRECTORY: DirectoryCalls<"moveAccounts" | "moveExport" | "moveImport"> };
+
+/**
+ * What a cloud running this may add, each optional: `onDenied`, told of a refused call in place of the console line;
+ * `onExported`, told how many accounts an export held before it is answered.
+ */
+export type MoveHooks = {
+  onDenied?(info: { path: string; method: string; status: number; reason: string }): void;
+  onExported?(accountCount: number): Promise<void> | void;
+};
 
 type Moved = { directory: Record<string, Record<string, unknown>[]>; accounts: Record<string, Record<string, unknown>> };
 
@@ -53,10 +65,12 @@ export const moving = () => reply({ error: "moving", message: "Moving to a new h
 
 const ICON_NAME = /^[0-9a-f]{32}\.(png|webp|jpeg|gif)$/;
 
-export async function moveApi(request: Request, env: Env, path: string): Promise<Response> {
+export async function moveApi(request: Request, env: MoveEnv, path: string, hooks: MoveHooks = {}): Promise<Response> {
   const supplied = bearerToken(request);
   if (!env.ADMIN_TOKEN || env.ADMIN_TOKEN.length < 43 || !supplied || (await digest(supplied)) !== (await digest(env.ADMIN_TOKEN))) {
-    console.warn("move denied:", JSON.stringify({ path, method: request.method, status: 401, reason: "invalid_admin_token" }));
+    const info = { path, method: request.method, status: 401, reason: "invalid_admin_token" };
+    if (hooks.onDenied) hooks.onDenied(info);
+    else console.warn("move denied:", JSON.stringify(info));
     return denied();
   }
   const directory = env.DIRECTORY.getByName("primary");
@@ -66,6 +80,7 @@ export async function moveApi(request: Request, env: Env, path: string): Promise
     const accounts: Moved["accounts"] = {};
     for (const sub of await directory.moveAccounts()) accounts[sub] = await env.ACCOUNTS.getByName(sub).moveExport();
     const exported = { directory: await directory.moveExport(), accounts } satisfies Moved;
+    if (hooks.onExported) await hooks.onExported(Object.keys(accounts).length);
     return reply(exported);
   }
   if (path === "/v1/admin/move/import" && request.method === "POST") {

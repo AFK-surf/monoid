@@ -145,3 +145,9 @@ export interface Env {
  * Directory class (one with more methods, so not this one's type) passes to them as it is.
  */
 export type EnvBase = Omit<Env, "DIRECTORY">;
+
+/**
+ * The Directory binding as a module calls it: the named methods of its objects alone, so an Env whose Directory is
+ * another class with those methods passes as it is.
+ */
+export type DirectoryCalls<K extends keyof DurableObjectStub<Directory>> = { getByName(name: string): Pick<DurableObjectStub<Directory>, K> };
