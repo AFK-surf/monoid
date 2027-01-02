@@ -22,6 +22,11 @@ uint64_t pion_cur_tid(void) { return 0; }
 void pion_pkg_0L21_core_uruntime_udirect_init_consts(void) {}
 void pion_sql_native_install(void) {}
 int mb_core_started_for_push(void) { return 0; }
+void pion_core_runtime_set_droppass_config(
+    const char *url, int64_t url_len, const char *vault_id, int64_t vault_id_len,
+    const char *bearer, int64_t bearer_len) {
+    (void)url; (void)url_len; (void)vault_id; (void)vault_id_len; (void)bearer; (void)bearer_len;
+}
 int32_t pion_core_runtime_start(
     const char *data_dir, int64_t data_dir_len, const char *cloud_origin, int64_t cloud_origin_len, int32_t beta) {
     (void)data_dir; (void)data_dir_len; (void)cloud_origin; (void)cloud_origin_len; (void)beta;

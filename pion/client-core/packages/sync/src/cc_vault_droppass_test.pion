@@ -66,6 +66,8 @@ test "droppass hook AlreadyDecided settles card without invoking vault_send_gran
       k(DroppassDecisionVerdict::AlreadyDecided(settled_outcome))
     },
     commit: fn(_ws : String, _rid : String, _ok : Bool) -> Unit {},
+    register_request: fn(_ws : String, _req : base_codec::Json) -> Unit {},
+    poll_decision: fn(_ws : String, _rid : String, k : (Option[base_codec::Json]) -> Unit) -> Unit { k(None) },
   }))
   let secret = "sensitive_secret_bytes".to_bytes()
   let req = base_codec::json_obj([("id", base_codec::json_str("req_race_1"))])
@@ -118,6 +120,8 @@ test "droppass hook Rejected wipes secret and returns error without granting" {
       k(DroppassDecisionVerdict::Rejected(protocol::CoreError::{ code: "droppass_request_expired", message: "expired" }))
     },
     commit: fn(_ws : String, _rid : String, _ok : Bool) -> Unit {},
+    register_request: fn(_ws : String, _req : base_codec::Json) -> Unit {},
+    poll_decision: fn(_ws : String, _rid : String, k : (Option[base_codec::Json]) -> Unit) -> Unit { k(None) },
   }))
   let secret = "wipe_me_on_reject".to_bytes()
   let req = base_codec::json_obj([("id", base_codec::json_str("req_exp_1"))])
@@ -197,6 +201,8 @@ test "droppass hook vault.approve losing 409 settles card without posting /vault
       ])))
     },
     commit: fn(_ws : String, _rid : String, _ok : Bool) -> Unit {},
+    register_request: fn(_ws : String, _req : base_codec::Json) -> Unit {},
+    poll_decision: fn(_ws : String, _rid : String, k : (Option[base_codec::Json]) -> Unit) -> Unit { k(None) },
   }))
   let res = vt_ok(vt_call(core, 82, "vault.approve", args + ",\"request\":\"r_dp_race\",\"scope\":\"once\"}"))
   vdp_must(count_grants() == grants_before, "409 must NOT post /vault/grants to station")
@@ -229,6 +235,8 @@ test "P1-1 droppass hook commits OfflineFallback only when local grant delivery 
     commit: fn(_ws : String, _rid : String, ok : Bool) -> Unit {
       commits.push(ok)
     },
+    register_request: fn(_ws : String, _req : base_codec::Json) -> Unit {},
+    poll_decision: fn(_ws : String, _rid : String, k : (Option[base_codec::Json]) -> Unit) -> Unit { k(None) },
   }))
   let req = base_codec::json_obj([("id", base_codec::json_str("req_commit_fail"))])
   // Case 1: ok() == false must invoke commit(false) and NOT lock req_id.
@@ -318,6 +326,8 @@ test "P2-3 droppass hook gates before browser renewal writeback leaving zero sta
       ])))
     },
     commit: fn(_ws : String, _rid : String, _ok : Bool) -> Unit {},
+    register_request: fn(_ws : String, _req : base_codec::Json) -> Unit {},
+    poll_decision: fn(_ws : String, _rid : String, k : (Option[base_codec::Json]) -> Unit) -> Unit { k(None) },
   }))
   let res = vt_ok(vt_call(core, 92, "vault.approve", args + ",\"request\":\"r_dp_renew_409\",\"scope\":\"once\"}"))
   vdp_must(saw_renewed_payload[0], "hook receives renewed browser plaintext before writeback")
@@ -340,6 +350,8 @@ test "droppass account B cannot use A's routes or stale decision hook" {
   core.set_droppass_hook(Some(DroppassApprovalHook::{
     decide: fn(_, _, _, _, _, _, k) { k(.Rejected(protocol::CoreError::{ code: "auth_stale", message: "stale" })) },
     commit: fn(_, _, _) { panic("old commit callback") },
+    register_request: fn(_, _) { panic("old register callback") },
+    poll_decision: fn(_, _, _) { panic("old poll callback") },
   }))
   vdp_must(core.droppass_active("ws", "id") is Ok(true), "A mounted")
   core.vault_let_go_account()
@@ -361,6 +373,8 @@ test "station leases replace only local env or proxy grants and wipe both buffer
     core.set_droppass_hook(Some(DroppassApprovalHook::{
       decide: fn(_,_,_,_,_,_,k) { k(.ProceedWithPayload(lease)) },
       commit: fn(_,_,ok) { commits.push(ok) },
+      register_request: fn(_,_) {},
+      poll_decision: fn(_,_,k) { k(None) },
     }))
     let mode = if variant == "cookie" || variant == "proxy" { variant } else { "env" }
     let fields = [("mode",base_codec::json_str(mode)),("id",base_codec::json_str("request"))]

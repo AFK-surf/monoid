@@ -533,10 +533,7 @@ fn ClientCore::vault_unwritten(self : ClientCore) -> protocol::CoreError {
 
 /// A vault's items as kept (`items`): none where none are; Err where they are kept and cannot be read.
 fn ClientCore::vault_items(self : ClientCore, ws : String, vault_id : String) -> Result[Array[(String, base_codec::Json)], protocol::CoreError] {
-  let raw = match store::get_workspace_pref(self.db, ws, "vaultItems:" + vault_id) {
-    sql::SqlResult::Ok(r) => r
-    sql::SqlResult::Err(e) => return Err(vault_err("sql_error", e.to_string()))
-  }
+  let raw = self.vault_droppass_items_raw(ws, vault_id)?
   match vault_core::items_of(ws, vault_id, raw) {
     Ok(xs) => Ok(xs)
     Err(e) => Err(vault_err("vault_disk_unreadable", e.to_string()))

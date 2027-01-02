@@ -62,6 +62,10 @@ pub struct DroppassApprovalBridge {
   pub active_requests : Map[String, ApprovalRecordDto]
   /// Optional per-request signing context for `sync::DroppassApprovalHook` integration.
   pub hook_contexts : Map[String, HookApprovalContext]
+  /// Human-readable lease labels keyed by `req_id` (displayed on mobile/desktop approvers).
+  pub lease_labels : Map[String, String]
+  /// Registered and verified long-term plugin standing grants for this account bridge.
+  pub plugin_grants : PluginGrantStore
 }
 
 pub struct HookApprovalContext {
@@ -88,8 +92,45 @@ pub fn set_hook_context(bridge : DroppassApprovalBridge, req_id : String, ctx : 
   bridge.hook_contexts.set(req_id, HookApprovalContext::{ ..ctx, approver_sign_sk: sk_copy })
 }
 
+pub fn set_lease_label(bridge : DroppassApprovalBridge, req_id : String, label : String) -> Unit {
+  let clean = sanitize_label_part(label)
+  bridge.lease_labels.set(req_id, if clean == "" { format_lease_label("", "", req_id) } else { clean })
+}
+
+pub fn lease_label_for(bridge : DroppassApprovalBridge, req_id : String) -> String {
+  match bridge.lease_labels.get(req_id) {
+    Some(l) if l != "" => l
+    _ => format_lease_label("", "Monoid", req_id)
+  }
+}
+
+fn json_text_field(j : base_codec::Json, keys : Array[String]) -> String {
+  for k in keys {
+    if let Some(base_codec::Json::Str(s)) = base_codec::json_get(j, k) {
+      let clean = sanitize_label_part(s)
+      if clean != "" { return clean }
+    }
+  }
+  ""
+}
+
+fn record_label_from_request_json(bridge : DroppassApprovalBridge, req_id : String, req : base_codec::Json) -> String {
+  let station = json_text_field(req, ["stationName", "station_name", "station"])
+  let caller = json_text_field(req, ["caller", "requester", "from", "session"])
+  let mut item = json_text_field(req, ["itemName", "item_name", "name", "item"])
+  if item == "" {
+    if let Some(listing) = base_codec::json_get(req, "listing") {
+      item = json_text_field(listing, ["name", "itemName"])
+    }
+  }
+  let label = format_lease_label(station, caller, if item != "" { item } else { req_id })
+  set_lease_label(bridge, req_id, label)
+  label
+}
+
 fn evict_terminal_state(bridge : DroppassApprovalBridge, req_id : String) -> Unit {
   bridge.active_requests.remove(req_id)
+  bridge.lease_labels.remove(req_id)
   if let Some(ctx) = bridge.hook_contexts.get(req_id) {
     zero_hook_approval_context(ctx)
     bridge.hook_contexts.remove(req_id)
@@ -112,6 +153,8 @@ pub fn new_unconfigured_bridge(clock : BridgeClock, rng : BridgeRng) -> Droppass
     pending_local_decisions: Map::new(),
     active_requests: Map::new(),
     hook_contexts: Map::new(),
+    lease_labels: Map::new(),
+    plugin_grants: new_plugin_grant_store(),
   }
 }
 
@@ -136,6 +179,8 @@ pub fn new_approval_bridge(
     pending_local_decisions: Map::new(),
     active_requests: Map::new(),
     hook_contexts: Map::new(),
+    lease_labels: Map::new(),
+    plugin_grants: new_plugin_grant_store(),
   })
 }
 
@@ -844,9 +889,90 @@ pub fn terminal_record_to_monoid_outcome(terminal : ApprovalRecordDto) -> base_c
   base_codec::json_obj(fs)
 }
 
+/// Registers a Monoid chat approval request with DropPass (`source = "monoid_chat"`),
+/// binds its `HookApprovalContext`, and stores a human-readable lease label (`<station> · <item>`).
+pub fn register_and_bind_chat_request(
+  bridge : DroppassApprovalBridge,
+  caller_token : String,
+  req_id : String,
+  vault_id : String,
+  caller_id : String,
+  caller_disk_pk : Bytes,
+  caller_sign_sk : Bytes,
+  approver_enc_pk : Bytes,
+  grant_kind : p4::GrantKindP4,
+  station_name : String,
+  item_name : String,
+  fields : Array[String],
+  device_desc : String,
+  ttl_secs : UInt64,
+  hook_ctx : HookApprovalContext,
+) -> Result[PendingChatApproval, BridgeError] {
+  let field_json : Array[base_codec::Json] = []
+  for f in fields { field_json.push(base_codec::json_str(f)) }
+  let prompt = base_codec::json_stringify(base_codec::json_obj([
+    ("source", base_codec::json_str("monoid_chat")),
+    ("req_id", base_codec::json_str(req_id)),
+    ("item_name", base_codec::json_str(item_name)),
+    ("fields", base_codec::json_arr(field_json)),
+    ("station_name", base_codec::json_str(station_name)),
+    ("device_desc", base_codec::json_str(device_desc)),
+  ])).to_bytes()
+  let pending = register_chat_request(
+    bridge,
+    caller_token,
+    req_id,
+    vault_id,
+    caller_id,
+    caller_disk_pk,
+    caller_sign_sk,
+    approver_enc_pk,
+    grant_kind,
+    prompt,
+    ttl_secs,
+  )?
+  set_lease_label(bridge, req_id, format_lease_label(station_name, caller_id, item_name))
+  set_hook_context(bridge, req_id, HookApprovalContext::{ ..hook_ctx, approval: pending.record })
+  Ok(pending)
+}
+
+/// Polls DropPass for a remote decision on `req_id`. When resolved and cryptographically verified
+/// against pinned manifest keys, commits the terminal record locally (single commit point), evicts
+/// pending signing context, and returns `Ok(Some((dto, monoid_outcome)))`.
+pub fn poll_and_settle_decision(
+  bridge : DroppassApprovalBridge,
+  req_id : String,
+  caller_token : Option[String],
+  ctx : HookApprovalContext,
+  now_unix : UInt64,
+) -> Result[Option[(ApprovalRecordDto, base_codec::Json)], BridgeError] {
+  let dto = fetch_approval(bridge, req_id, caller_token)?
+  if dto.status != "resolved" {
+    return Ok(None)
+  }
+  let (term_dec, term_by) = verify_terminal_approval_record(
+    ctx.approval,
+    dto,
+    ctx.manifest,
+    ctx.pins,
+    ctx.caller_cred,
+    now_unix,
+  )?
+  if bridge.local_decisions.get(req_id).is_none() {
+    record_local_terminal(bridge, req_id, term_dec, term_by, now_unix, false, dto.blob_ref)
+  }
+  evict_terminal_state(bridge, req_id)
+  Ok(Some((dto, terminal_record_to_monoid_outcome(dto))))
+}
+
 /// Builds a `sync::DroppassApprovalHook` so `ClientCore::set_droppass_hook` delegates bridged
 /// chat approvals to this Profile 4 CAS bridge while leaving unbridged requests 100% untouched.
-pub fn bridge_as_sync_hook(bridge : DroppassApprovalBridge, current : () -> Bool = fn() -> Bool { true }, lease_issuer : Option[DroppassLeaseIssuer] = None) -> sync::DroppassApprovalHook {
+pub fn bridge_as_sync_hook(
+  bridge : DroppassApprovalBridge,
+  current : () -> Bool = fn() -> Bool { true },
+  lease_issuer : Option[DroppassLeaseIssuer] = None,
+  on_register : Option[(String, base_codec::Json) -> Unit] = None,
+) -> sync::DroppassApprovalHook {
   let pending : Map[String,String] = Map::new()
   sync::DroppassApprovalHook::{
     decide: fn(
@@ -878,10 +1004,11 @@ pub fn bridge_as_sync_hook(bridge : DroppassApprovalBridge, current : () -> Bool
         guard lease_value(payload) is Some(value) else { k(lease_unavailable()); return }
         Some((issuer,meta.exp_secs,value))
       } else { None }
+      let label = lease_label_for(bridge, req_id)
       let proceed = fn() -> Unit {
         guard grant is Some((issuer,secs,value)) else { k(.Proceed); return }
         if !current() { k(lease_unavailable()); return }
-        match issue_station_grant(issuer,secs,value,pending,key) {
+        match issue_station_grant(issuer,secs,label,value,pending,key) {
           Ok(b) => k(.ProceedWithPayload(b))
           Err(_) => {
             commit_hook_decision(bridge, req_id, false)
@@ -918,7 +1045,25 @@ pub fn bridge_as_sync_hook(bridge : DroppassApprovalBridge, current : () -> Bool
         effective_payload,
         defer_local_record=true,
       ) {
-        Ok(.Won(_)) => proceed()
+        Ok(.Won(_)) => {
+          if decision == .Approved && ctx.approval.grant_kind == "plugin_standing" {
+            if let Some(pg) = ctx.plugin_grant {
+              let now = (bridge.clock.now_secs)()
+              let _ = issue_plugin_standing_grant(
+                bridge.plugin_grants,
+                pg.grant_id,
+                pg.vault_id,
+                pg.plugin_id,
+                pg.grant_scope,
+                ctx.decided_by,
+                ctx.approver_sign_sk,
+                now,
+                false,
+              )
+            }
+          }
+          proceed()
+        }
         Ok(.OfflineFallback(_, _)) => if timed {
           commit_hook_decision(bridge, req_id, false)
           k(lease_unavailable())
@@ -943,6 +1088,32 @@ pub fn bridge_as_sync_hook(bridge : DroppassApprovalBridge, current : () -> Bool
         }
       }
       commit_hook_decision(bridge, req_id, succeeded)
+    },
+    register_request: fn(ws : String, req : base_codec::Json) -> Unit {
+      if !current() { return }
+      if let Some(base_codec::Json::Str(rid)) = base_codec::json_get(req, "id") {
+        if rid != "" {
+          let _ = record_label_from_request_json(bridge, rid, req)
+        }
+      }
+      if let Some(cb) = on_register {
+        cb(ws, req)
+      }
+    },
+    poll_decision: fn(_ws : String, req_id : String, k : (Option[base_codec::Json]) -> Unit) -> Unit {
+      if !current() || bridge.config.is_none() {
+        k(None)
+        return
+      }
+      if let Some(ctx) = bridge.hook_contexts.get(req_id) {
+        let now = (bridge.clock.now_secs)()
+        match poll_and_settle_decision(bridge, req_id, None, ctx, now) {
+          Ok(Some((_, outcome))) => k(Some(outcome))
+          _ => k(None)
+        }
+      } else {
+        k(None)
+      }
     },
   }
 }
