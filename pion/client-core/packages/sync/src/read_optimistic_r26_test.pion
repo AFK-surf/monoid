@@ -462,3 +462,366 @@ test "resolve_one_fp_in_burst: edit candidate scan LIMIT 33 overflow fails close
   rop_must(match r33 { sql::SqlResult::Ok(FpResolve::Unmappable) => true; _ => false }, "33 edit candidates with string target '40' must return Unmappable")
   sq.dispose()
 }
+
+fn r26_5op_find_in_chats_val(v : base_codec::Json, id_or_th : String) -> Option[base_codec::Json] {
+  for d in present::cj_arr(v, "days") {
+    for item in present::cj_arr(d, "items") {
+      let id_s = match base_codec::json_get(item, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+      let th_s = match base_codec::json_get(item, "thread") { Some(base_codec::Json::Num(n, _)) => n.to_int().to_string(); _ => "" }
+      if id_s == id_or_th || th_s == id_or_th { return Some(item) }
+    }
+  }
+  for item in present::cj_arr(v, "pinned") {
+    let id_s = match base_codec::json_get(item, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    let th_s = match base_codec::json_get(item, "thread") { Some(base_codec::Json::Num(n, _)) => n.to_int().to_string(); _ => "" }
+    if id_s == id_or_th || th_s == id_or_th { return Some(item) }
+  }
+  None
+}
+
+fn r26_5op_chats_row_required(core : ClientCore, ws : String, id_or_th : String, label : String) -> base_codec::Json {
+  let sub = match core.handle_wire("{\"id\":991,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + ws + "\"}}") {
+    Some((txt, _)) => txt
+    None => panic(label + ": missing chats topic reply")
+  }
+  let _ = core.handle_wire("{\"id\":991,\"unsubscribe\":true}")
+  let parsed = rop_parse_json(sub)
+  let v = match base_codec::json_get(parsed, "value") {
+    Some(x) => x
+    None => panic(label + ": missing chats topic value")
+  }
+  match r26_5op_find_in_chats_val(v, id_or_th) {
+    Some(r) => r
+    None => panic(label + ": target chat row missing for " + id_or_th)
+  }
+}
+
+fn r26_5op_drain_chats_sub(core : ClientCore, sub_id : Int, prev : base_codec::Json) -> (base_codec::Json, Int) {
+  let mut cur = prev
+  let mut updates = 0
+  for event in core.drain_pending_wire_events() {
+    let frame = rop_parse_json(event.0)
+    let id = match base_codec::json_get(frame, "id") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => -1
+    }
+    if id != sub_id { continue }
+    match (base_codec::json_get(frame, "value"), base_codec::json_get(frame, "delta")) {
+      (Some(v), None) => { cur = v; updates += 1 }
+      (None, Some(base_codec::Json::Arr(ops))) => { cur = protocol::apply_keyed(cur, ops); updates += 1 }
+      _ => ()
+    }
+  }
+  (cur, updates)
+}
+
+fn r26_5op_title_of(row : base_codec::Json) -> String {
+  match base_codec::json_get(row, "title") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+}
+
+fn r26_5op_count_text(view : base_codec::Json, needle : String) -> (Int, Int) {
+  let mut msgs = 0
+  for m in present::cj_arr(view, "messages") {
+    if j_str(m, "text") == needle { msgs += 1 }
+  }
+  let outs = present::cj_arr(view, "outbox").length()
+  (msgs, outs)
+}
+
+fn r26_5op_open_wal(rt : effect::Runtime, acct : String, path : String) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let sq = sqlite_shell::SqliteShell::new(rt)
+  sq.keep_wal_file(acct, path)
+  let db = match store::open_account_db(sq.sh, acct) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
+  }
+  (sq, db)
+}
+
+test "optimistic 5-op E2E gate: chat.rename, project.rename, project.merge rollback, chat.read persist, chat.send converge" {
+  let rt = effect::Runtime::new()
+  let ws = CH_WS
+  let st_addr = ch_st("st1")
+  let path = wci_tmpdir() + "/r26-5op-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  let (sq, db) = r26_5op_open_wal(rt, "rop-5op-e2e", path)
+  let remote = ChStation::new()
+  let tr = remote.transport()
+  let core = ClientCore::new(ws, st_addr, rt, db, tr, fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [(ws, "Core", "owner")]), req_seq=1L)
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner", device_id="dev-1")
+  let _ = store::upsert_workspace(
+    db,
+    ws,
+    "{\"id\":\"" + ws + "\",\"name\":\"Core\",\"role\":\"owner\",\"rev\":1,\"members\":[{\"id\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st1\",\"name\":\"studio\",\"online\":true}]}",
+    confirmed=Some(1000L),
+  )
+  core.set_online(true)
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  core.note_station_link(st_addr, ConnectionState::Connected)
+  ch_overview(core, "st1", pj_ov())
+  rop_seed_chat_and_thread(db, st_addr, "k1", 7, 5, 2, true)
+  let _ = db.run("UPDATE chat SET json = json_set(json, '$.title', 'Original') WHERE station = ? AND id = 'k1'", params=[base_codec::json_str(st_addr)])
+  let _ = db.run("UPDATE thread SET json = json_set(json, '$.title', 'Original') WHERE station = ? AND id = 7", params=[base_codec::json_str(st_addr)])
+  // Seed distinct real chats in P (2 chats, 1 running) and Q (1 chat, 1 running) for P2-1 (k1 is the 1 unclassified chat).
+  let _ = db.run(
+    "INSERT INTO chat(station,id,archived,ord,last_active,project,state,running,json) VALUES " +
+    "('" + st_addr + "','p1',0,1,50,'P','run',1,'{\"project\":\"P\"}')," +
+    "('" + st_addr + "','p2',0,2,20,'P',NULL,0,'{\"project\":\"P\"}')," +
+    "('" + st_addr + "','q1',0,3,30,'Q','run',1,'{\"project\":\"Q\"}')",
+  )
+  let _ = db.flush_soon()
+  core.start()
+  core.note_station_link(st_addr, ConnectionState::Connected)
+  core.station_stream_opened(st_addr)
+  let _ = rt.run_ready()
+  remote.answer("GET", "/projects/info", 200, "{\"projects\":{\"P\":{\"note\":\"OldP\"},\"Q\":{\"note\":\"OldQ\"}}}")
+  let _ = rt.run_ready()
+
+  // 1. chat.rename (P2-2): keep one chats subscription open, verify optimistic -> 500 rollback -> real stream reconnect + Server V2 replay + changing cleared.
+  let chats_sub_txt = match core.handle_wire("{\"id\":100,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + ws + "\"}}") {
+    Some((txt, _)) => txt
+    None => panic("[1] missing initial chats subscription reply")
+  }
+  let mut chats_val = match base_codec::json_get(rop_parse_json(chats_sub_txt), "value") {
+    Some(v) => v
+    None => panic("[1] missing initial chats value")
+  }
+  let _ = r26_5op_drain_chats_sub(core, 100, chats_val)
+  let _ = core.handle_wire("{\"id\":101,\"call\":\"chat.rename\",\"params\":{\"station\":\"" + st_addr + "\",\"session\":\"k1\",\"thread\":7,\"title\":\"Optimistic Title\"}}")
+  let _ = rt.run_ready()
+  let (cv1, u1) = r26_5op_drain_chats_sub(core, 100, chats_val)
+  chats_val = cv1
+  let r_opt = match r26_5op_find_in_chats_val(chats_val, "7") { Some(r) => r; None => panic("[1] missing row 7 in live sub") }
+  rop_must(u1 >= 1 && r26_5op_title_of(r_opt) == "Optimistic Title", "[1] chat.rename immediate optimistic title on live sub")
+  rop_must(rop_count(db, "SELECT count(*) FROM changing WHERE station='" + st_addr + "'") >= 1, "[1] changing populated while rename PUT is pending")
+  remote.answer("PUT", "/threads/7/title", 500, "{\"error\":\"boom\"}")
+  let _ = rt.run_ready()
+  let (cv2, u2) = r26_5op_drain_chats_sub(core, 100, chats_val)
+  chats_val = cv2
+  let r_rb = match r26_5op_find_in_chats_val(chats_val, "7") { Some(r) => r; None => panic("[1] missing row 7 after rollback") }
+  rop_must(u2 >= 1 && r26_5op_title_of(r_rb) == "Original", "[1] chat.rename 500 rolls back live sub to Original")
+  rop_must(rop_count(db, "SELECT count(*) FROM changing WHERE station='" + st_addr + "'") == 0, "[1] changing cleared after rename 500 rollback")
+  // Real stream disconnect & reopen with distinguishable Server V2 replay and intermediate frame.
+  core.note_station_link(st_addr, ConnectionState::Disconnected("network reset"))
+  match core.station_events(st_addr) { Some(ev) => ev.link.opened(); None => () }
+  core.note_station_link(st_addr, ConnectionState::Connected)
+  core.station_stream_opened(st_addr)
+  let _ = core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "thread", data: "{\"id\":7,\"title\":\"Original\",\"last\":5,\"read\":2}" },
+    wire::Event::{ id: None, name: "chat-shared", data: "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"title\":\"Original\",\"mine\":true,\"unread\":true,\"last\":{\"seq\":5,\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"hi\",\"createdAt\":3},\"lastActiveAt\":1795460000000}" },
+  ])
+  let _ = rt.run_ready()
+  let (cv_mid, _) = r26_5op_drain_chats_sub(core, 100, chats_val)
+  chats_val = cv_mid
+  let r_mid = match r26_5op_find_in_chats_val(chats_val, "7") { Some(r) => r; None => panic("[1] missing row 7 on reconnect intermediate frame") }
+  rop_must(r26_5op_title_of(r_mid) == "Original", "[1] reconnect intermediate frame keeps Original without flicker: " + r26_5op_title_of(r_mid))
+  let _ = core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "thread", data: "{\"id\":7,\"title\":\"Server V2\",\"last\":5,\"read\":2}" },
+    wire::Event::{ id: None, name: "chat-shared", data: "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"title\":\"Server V2\",\"mine\":true,\"unread\":true,\"last\":{\"seq\":5,\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"hi\",\"createdAt\":3},\"lastActiveAt\":1795460000000}" },
+  ])
+  let _ = rt.run_ready()
+  let (cv3, u3) = r26_5op_drain_chats_sub(core, 100, chats_val)
+  chats_val = cv3
+  let r_v2 = match r26_5op_find_in_chats_val(chats_val, "7") { Some(r) => r; None => panic("[1] missing row 7 after reconnect") }
+  rop_must(u3 >= 1 && r26_5op_title_of(r_v2) == "Server V2", "[1] chat.rename reconnect replay renders Server V2 without flicker: " + r26_5op_title_of(r_v2))
+  let _ = core.handle_wire("{\"id\":100,\"unsubscribe\":true}")
+  let _ = core.drain_pending_wire_events()
+
+  // 2 & 3. project.rename / project.merge (P2-1): verify P/Q details, projects list counts, 500 error replies, and SQLite assignments.
+  let wire = PjWire::new()
+  wire.drain(core)
+  let p_init = wire.detail(core, 201, "P")
+  let q_init = wire.detail(core, 202, "Q")
+  let page_init = wire.keyed(core, 205, "{\"topic\":\"projects\",\"scope\":\"" + ws + "\"}")
+  pj_stats(p_init, "P", 2, 1, 50)
+  pj_stats(q_init, "Q", 1, 1, 30)
+  pj_page_counts(page_init, "P")
+  rop_must(ch_s(p_init, "note") == "OldP" && ch_s(q_init, "note") == "OldQ", "[2] seeded P/Q info before rename")
+  wire.drain(core)
+  pj_move(core, 203, "project.rename", "P", "P2")
+  wire.drain(core)
+  rop_must(wire.changed.contains(201), "[2] expected detail update 201")
+  let p_opt = wire.update(201)
+  rop_must(ch_s(p_opt, "name") == "P2" && ch_s(p_opt, "note") == "OldP", "[2] project.rename immediate optimistic name P2")
+  pj_page_counts(wire.update(205), "P2")
+  let _ = rt.run_ready()
+  remote.answer("POST", "/projects/rename", 500, "{\"error\":\"boom\"}")
+  let _ = rt.run_ready()
+  wire.drain(core)
+  rop_must(err_code(Some(wire.reply(203))) == "http_500", "[2] project.rename reply reports http_500")
+  rop_must(protocol::json_equal(wire.update(201), p_init) && protocol::json_equal(wire.update(205), page_init), "[2] project.rename 500 restores detail and list counts")
+  rop_must(rop_count(db, "SELECT count(*) FROM chat WHERE station='" + st_addr + "' AND ((id IN ('p1','p2') AND project='P') OR (id='q1' AND project='Q') OR (id='k1' AND project IS NULL))") == 4, "[2] chat assignments untouched after rename 500")
+
+  pj_move(core, 204, "project.merge", "P", "Q")
+  wire.drain(core)
+  let p_merged = wire.update(201)
+  rop_must(ch_s(p_merged, "name") == "Q" && ch_s(p_merged, "note") == "OldQ", "[3] project.merge immediate merged view into Q")
+  pj_stats(p_merged, "Q", 3, 2, 50)
+  pj_page_counts(wire.update(205), "Q")
+  let _ = rt.run_ready()
+  remote.answer("POST", "/projects/merge", 500, "{\"error\":\"boom\"}")
+  let _ = rt.run_ready()
+  wire.drain(core)
+  rop_must(err_code(Some(wire.reply(204))) == "http_500", "[3] project.merge reply reports http_500")
+  rop_must(protocol::json_equal(wire.update(201), p_init) && protocol::json_equal(wire.current(202), q_init) && protocol::json_equal(wire.update(205), page_init), "[3] project.merge 500 restores P/Q details and list counts")
+  rop_must(rop_count(db, "SELECT count(*) FROM chat WHERE station='" + st_addr + "' AND ((id IN ('p1','p2') AND project='P') OR (id='q1' AND project='Q') OR (id='k1' AND project IS NULL))") == 4, "[3] chat assignments untouched after merge 500")
+
+  // 4. chat.read (P1-4): row exists & starts unread=true; real wire call; second WAL conn observes pending state; 403 restores unread=true; reopen on new conn persists no bounce + 200 ACK clears pending.
+  let row_init = r26_5op_chats_row_required(core, ws, "7", "[4] initial")
+  rop_must(present::cj_true(row_init, "unread"), "[4] target row k1 starts unread=true")
+  let _ = core.handle_wire("{\"id\":401,\"call\":\"chat.read\",\"params\":{\"station\":\"" + st_addr + "\",\"thread\":7,\"seq\":5}}")
+  rhr_pump(rt, 10)
+  let row_pend = r26_5op_chats_row_required(core, ws, "7", "[4] pending")
+  rop_must(!present::cj_true(row_pend, "unread"), "[4] wire chat.read clears unread immediately")
+  // Observe live WAL state from an independent second SQLite connection while PUT is pending.
+  let (sq_obs, db_obs) = r26_5op_open_wal(rt, "rop-5op-obs", path)
+  rop_must(rop_count(db_obs, "SELECT unread FROM chat WHERE station='" + st_addr + "' AND id='k1'") == 0, "[4] second WAL conn sees chat.unread=0")
+  rop_must(rop_count(db_obs, "SELECT read FROM thread WHERE station='" + st_addr + "' AND id=7") == 2, "[4] second WAL conn sees thread.read=2 while PUT pending")
+  let ra_key = read_asked_key(st_addr, 7L)
+  let ra_obs = rop_meta_val(db_obs, ra_key).unwrap_or("")
+  rop_must(ra_obs.contains("\"p\":5"), "[4] second WAL conn sees pending seq 5 in meta: " + ra_obs)
+  // Refuse PUT with 403 -> restores unread=true.
+  rop_must(remote.count("PUT", "/threads/7/read") == 1, "[4] PUT /threads/7/read sent on first wire chat.read, got " + remote.count("PUT", "/threads/7/read").to_string())
+  remote.answer("PUT", "/threads/7/read", 403, "{\"error\":\"forbidden\"}")
+  rhr_pump(rt, 20)
+  let row_refused = r26_5op_chats_row_required(core, ws, "7", "[4] after 403")
+  rop_must(present::cj_true(row_refused, "unread"), "[4] 403 refusal restores unread=true")
+  rop_must(rop_count(db_obs, "SELECT read FROM thread WHERE station='" + st_addr + "' AND id=7") == 2, "[4] thread.read stays 2 after 403")
+  // Re-issue wire chat.read, disconnect & reopen core2 on a brand-new SQLite connection.
+  let _ = core.handle_wire("{\"id\":402,\"call\":\"chat.read\",\"params\":{\"station\":\"" + st_addr + "\",\"thread\":7,\"seq\":5}}")
+  rhr_pump(rt, 10)
+  rop_must(!present::cj_true(r26_5op_chats_row_required(core, ws, "7", "[4] re-read pending"), "unread"), "[4] second chat.read clears unread")
+  let _ = db.flush_soon()
+  core.note_station_link(st_addr, ConnectionState::Disconnected("network reset"))
+  core.stop()
+  db.close()
+  sq.dispose()
+  let (sq2, db2) = r26_5op_open_wal(rt, "rop-5op-reopen", path)
+  let remote2 = ChStation::new()
+  let core2 = ClientCore::new(ws, st_addr, rt, db2, remote2.transport(), fn() -> Unit {})
+  let _ = core2.set_db_account_sub("u-alice")
+  let _ = core2.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [(ws, "Core", "owner")]), req_seq=2L)
+  core2.set_viewer("alice@example.com", sub="u-alice", role="owner", device_id="dev-1")
+  core2.set_online(true)
+  core2.attach_station_transport(st_addr, remote2.transport(), workspace=ws)
+  core2.start()
+  rhr_pump(rt, 20)
+  let row_reopen = r26_5op_chats_row_required(core2, ws, "7", "[4] reopen")
+  rop_must(!present::cj_true(row_reopen, "unread"), "[4] chat.read does not bounce unread on fresh connection")
+  rop_must(views::viewer_read_of_i64(core2.viewer_marks, st_addr, "7") == Some(5L), "[4] chat.read preserves cursor=5 across reopen")
+  match core2.station_events(st_addr) { Some(ev) => ev.link.opened(); None => () }
+  core2.note_station_link(st_addr, ConnectionState::Connected)
+  core2.station_stream_opened(st_addr)
+  rhr_pump(rt, 20)
+  rop_must(remote2.count("PUT", "/threads/7/read") == 1, "[4] PUT /threads/7/read replayed on reopen, got " + remote2.count("PUT", "/threads/7/read").to_string())
+  remote2.answer("PUT", "/threads/7/read", 200, "{\"read\":5}")
+  rhr_pump(rt, 20)
+  let _ = db2.flush_soon()
+  rop_must(rop_count(db_obs, "SELECT read FROM thread WHERE station='" + st_addr + "' AND id=7") == 5, "[4] 200 ACK advances thread.read=5")
+  rop_must(rop_meta_val(db_obs, ra_key).is_none(), "[4] 200 ACK clears pending read-asked meta row")
+  db_obs.close()
+  sq_obs.dispose()
+
+  // 5a. chat.send auto-resend (P1-5): disconnect drop -> reconnect auto-resends WITHOUT chat.retry/flush_offline -> echo before ACK shows 1 msg/0 outbox -> ACK keeps 1 msg/0 outbox.
+  let _ = ch_topic(core2, 501, "{\"topic\":\"chat\",\"station\":\"" + st_addr + "\",\"thread\":7}")
+  let _ = ch_ok(core2, 502, "chat.send", "{\"station\":\"" + st_addr + "\",\"thread\":7,\"text\":\"auto msg\",\"clientKey\":\"ck-auto-1\"}")
+  let _ = rt.run_ready()
+  let (ma_opt, oa_opt) = r26_5op_count_text(ch_topic(core2, 503, "{\"topic\":\"chat\",\"station\":\"" + st_addr + "\",\"thread\":7}"), "auto msg")
+  rop_must(ma_opt == 0 && oa_opt == 1, "[5a] auto chat.send shows local outbox immediately")
+  rop_must(remote2.count("POST", "/threads/7/messages") == 1, "[5a] initial POST #1 sent")
+  oe_drop(remote2, "/threads/7/messages")
+  let _ = rt.run_ready()
+  let ob_auto = match core2.local_outbox.outbox_entry(st_addr, 7, "ck-auto-1") {
+    Some(m) => m
+    None => panic("[5a] lost outbox entry after drop")
+  }
+  rop_must(ob_auto.state == "failed" && !ob_auto.final_failed && ob_auto.unreached, "[5a] drop keeps unreached retryable failed state")
+  core2.set_online(false)
+  match core2.station_events(st_addr) { Some(ev) => ev.link.opened(); None => () }
+  core2.note_station_link(st_addr, ConnectionState::Connected)
+  core2.set_online(true)
+  let _ = rt.run_ready()
+  rop_must(remote2.count("POST", "/threads/7/messages") == 2, "[5a] reconnect auto-resends POST #2 without manual retry")
+  let echo_a = "{\"id\":7,\"entries\":[{\"n\":6,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"text\":\"auto msg\",\"at\":1006}]}"
+  let _ = core2.events.apply_sse_batch([wire::Event::{ id: None, name: "thread", data: echo_a }])
+  let _ = rt.run_ready()
+  let (ma_mid, oa_mid) = r26_5op_count_text(ch_topic(core2, 504, "{\"topic\":\"chat\",\"station\":\"" + st_addr + "\",\"thread\":7}"), "auto msg")
+  rop_must(ma_mid == 1 && oa_mid == 0, "[5a] after echo and BEFORE ack: exactly 1 msg and 0 outbox rows")
+  remote2.answer("POST", "/threads/7/messages", 200, "{\"n\":6}")
+  let _ = rt.run_ready()
+  let (ma_end, oa_end) = r26_5op_count_text(ch_topic(core2, 505, "{\"topic\":\"chat\",\"station\":\"" + st_addr + "\",\"thread\":7}"), "auto msg")
+  rop_must(ma_end == 1 && oa_end == 0, "[5a] after ack: exactly 1 msg and 0 outbox rows")
+
+  // 5b. chat.send 500 refusal + manual chat.retry (P1-5): reached 5xx does NOT auto-resend on reconnect; manual chat.retry returns ok and converges without duplicate before/after ACK.
+  // (HTTP 400 is permanent `final_failed=true` per `local_outbox_refusal.pion:265`, covered in 5c below.)
+  let _ = ch_ok(core2, 506, "chat.send", "{\"station\":\"" + st_addr + "\",\"thread\":7,\"text\":\"manual msg\",\"clientKey\":\"ck-manual-2\"}")
+  let _ = rt.run_ready()
+  let (mm_opt, om_opt) = r26_5op_count_text(ch_topic(core2, 507, "{\"topic\":\"chat\",\"station\":\"" + st_addr + "\",\"thread\":7}"), "manual msg")
+  rop_must(mm_opt == 0 && om_opt == 1, "[5b] manual chat.send shows local outbox immediately")
+  rop_must(remote2.count("POST", "/threads/7/messages") == 3, "[5b] manual msg POST #1 sent")
+  remote2.answer("POST", "/threads/7/messages", 500, "{\"error\":\"internal\"}")
+  let _ = rt.run_ready()
+  let ob_man = match core2.local_outbox.outbox_entry(st_addr, 7, "ck-manual-2") {
+    Some(m) => m
+    None => panic("[5b] lost outbox entry after 500 refusal")
+  }
+  rop_must(ob_man.state == "failed" && !ob_man.final_failed && !ob_man.unreached, "[5b] 500 refusal keeps retryable reached failed state")
+  core2.set_online(false)
+  match core2.station_events(st_addr) { Some(ev) => ev.link.opened(); None => () }
+  core2.note_station_link(st_addr, ConnectionState::Connected)
+  core2.set_online(true)
+  let _ = rt.run_ready()
+  rop_must(remote2.count("POST", "/threads/7/messages") == 3, "[5b] 500 refusal must NOT auto-resend on reconnect")
+  let retry_reply = match core2.handle_wire("{\"id\":508,\"call\":\"chat.retry\",\"params\":{\"station\":\"" + st_addr + "\",\"thread\":7,\"id\":\"ck-manual-2\"}}") {
+    Some((txt, _)) => txt
+    None => panic("[5b] missing chat.retry reply")
+  }
+  rop_must(retry_reply.contains("\"ok\":null") && !retry_reply.contains("\"error\""), "[5b] chat.retry reply ok: " + retry_reply)
+  let _ = rt.run_ready()
+  rop_must(remote2.count("POST", "/threads/7/messages") == 4, "[5b] manual chat.retry sent POST #2")
+  let echo_m = "{\"id\":7,\"entries\":[{\"n\":7,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"text\":\"manual msg\",\"at\":1007}]}"
+  let _ = core2.events.apply_sse_batch([wire::Event::{ id: None, name: "thread", data: echo_m }])
+  let _ = rt.run_ready()
+  let (mm_mid, om_mid) = r26_5op_count_text(ch_topic(core2, 509, "{\"topic\":\"chat\",\"station\":\"" + st_addr + "\",\"thread\":7}"), "manual msg")
+  rop_must(mm_mid == 1 && om_mid == 0, "[5b] after echo and BEFORE ack: exactly 1 msg and 0 outbox rows")
+  remote2.answer("POST", "/threads/7/messages", 200, "{\"n\":7}")
+  let _ = rt.run_ready()
+  let (mm_end, om_end) = r26_5op_count_text(ch_topic(core2, 510, "{\"topic\":\"chat\",\"station\":\"" + st_addr + "\",\"thread\":7}"), "manual msg")
+  rop_must(mm_end == 1 && om_end == 0, "[5b] after ack: exactly 1 msg and 0 outbox rows")
+  // 5c. HTTP 400 permanent refusal: no auto-resend, chat.retry returns refused_for_good, discard clears outbox.
+  let _ = ch_ok(core2, 511, "chat.send", "{\"station\":\"" + st_addr + "\",\"thread\":7,\"text\":\"bad msg\",\"clientKey\":\"ck-400-3\"}")
+  let _ = rt.run_ready()
+  rop_must(remote2.count("POST", "/threads/7/messages") == 5, "[5c] 400 msg POST #1 sent")
+  remote2.answer("POST", "/threads/7/messages", 400, "{\"error\":\"bad_request\"}")
+  let _ = rt.run_ready()
+  let ob_400 = match core2.local_outbox.outbox_entry(st_addr, 7, "ck-400-3") {
+    Some(m) => m
+    None => panic("[5c] lost outbox entry after 400 refusal")
+  }
+  rop_must(ob_400.state == "failed" && ob_400.final_failed && !ob_400.unreached, "[5c] 400 sets permanent final_failed state")
+  core2.set_online(false)
+  match core2.station_events(st_addr) { Some(ev) => ev.link.opened(); None => () }
+  core2.note_station_link(st_addr, ConnectionState::Connected)
+  core2.set_online(true)
+  let _ = rt.run_ready()
+  rop_must(remote2.count("POST", "/threads/7/messages") == 5, "[5c] 400 must NOT auto-resend on reconnect")
+  let retry_400 = match core2.handle_wire("{\"id\":512,\"call\":\"chat.retry\",\"params\":{\"station\":\"" + st_addr + "\",\"thread\":7,\"id\":\"ck-400-3\"}}") {
+    Some((txt, _)) => txt
+    None => panic("[5c] missing chat.retry reply for 400")
+  }
+  rop_must(err_code(Some(rop_parse_json(retry_400))) == "invalid_params", "[5c] chat.retry refuses final_failed 400: " + retry_400)
+  let _ = ch_ok(core2, 513, "chat.discard", "{\"station\":\"" + st_addr + "\",\"thread\":7,\"id\":\"ck-400-3\"}")
+  let _ = rt.run_ready()
+  let _ = db2.flush_soon()
+  core2.stop()
+  db2.close()
+  sq2.dispose()
+  // Reopen DB on a third connection and verify entry/outbox state on disk.
+  let (sq3, db3) = r26_5op_open_wal(rt, "rop-5op-verify", path)
+  rop_must(rop_count(db3, "SELECT count(*) FROM entry WHERE station='" + st_addr + "' AND thread=7 AND n IN (6,7)") == 2, "[5] disk entry table contains n=6 and n=7 exactly once each")
+  rop_must(rop_count(db3, "SELECT count(*) FROM outbox WHERE station='" + st_addr + "' AND thread=7") == 0, "[5] disk outbox table is empty after convergence")
+  db3.close()
+  irt_wal_end(sq3, path)
+}

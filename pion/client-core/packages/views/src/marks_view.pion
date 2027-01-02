@@ -598,7 +598,7 @@ pub fn project_workspace_marks(
   let me_json = marks_viewer(viewer_email, viewer_id)
 
   let kept = if db.is_read_only() { MarksMemo::new() } else { memo.unwrap_or(MarksMemo::new()) }
-  kept.set_db_and_viewer(db.id, viewer_id, viewer_email, lang)
+  kept.set_db_and_viewer(db, viewer_id, viewer_email, lang)
   kept.viewer_marks = viewer_marks
   let topology = match kept.marks_topology(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

@@ -116,7 +116,7 @@ pub fn MarksMemo::advance_over_chat_writes(self : MarksMemo, db : sql::Sql, stat
   gen_before : Int64, gen_after : Int64, drop_station_all : Bool = false, archived_only : Bool = false, extra_stations : Array[String] = [],
   marks_noop : Bool = false) -> Unit {
   self.marks_pending.advance_over_chat_writes(db, station, touched_keys, gen_before, gen_after, drop_station_all~, archived_only~, extra_stations~, marks_noop~)
-  if (station.length() == 0 && extra_stations.length() == 0) || gen_before < 0L || gen_after <= gen_before || self.db_id != db.id { return }
+  if (station.length() == 0 && extra_stations.length() == 0) || gen_before < 0L || gen_after <= gen_before || !self.same_db(db) { return }
   let losses = db.soon_rollback_count()
   let station_noop = station.length() > 0 && marks_noop && !drop_station_all && !extra_stations.contains(station)
   for addr in self.stations.keys() {
@@ -132,7 +132,7 @@ pub fn MarksMemo::advance_over_chat_writes(self : MarksMemo, db : sql::Sql, stat
             }
             if hit { continue }
           }
-          if snap.chat_gen == gen_before && snap.losses == losses { snap.chat_gen = gen_after }
+          if physical_equal(db, snap.db) && snap.chat_guard.same_db(db) && snap.losses == losses { let _ = snap.chat_guard.expect_span(gen_before, gen_after) }
         }
         None => ()
       }
@@ -198,8 +198,8 @@ fn MarksMemo::cold_rows(self : MarksMemo, db : sql::Sql, arg : String, many : Bo
     _ => ()
   }
   if slots.length() == 0 { return Some(rows) }
-  let gen = db.table_generation("chat")
-  let losses = db.soon_rollback_count()
+  let g = store::DbGuard::new(["chat"], require_trusted=false, allow_read_only=true)
+  let guarded = g.settle(db) is store::DbSettle::Reset
   let params = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(missing)))]
   let found = [0]
   match db.query_each(MARKS_MISSES, params, fn(r : sql::SqlRow) -> Bool {
@@ -216,7 +216,7 @@ fn MarksMemo::cold_rows(self : MarksMemo, db : sql::Sql, arg : String, many : Bo
     sql::SqlResult::Err(_) => return None
     _ => ()
   }
-  if found[0] != slots.length() || gen != db.table_generation("chat") || losses != db.soon_rollback_count() { return None }
+  if found[0] != slots.length() || (if guarded { !g.is_current(db) } else { !db.is_read_only() }) { return None }
   if !db.is_read_only() {
     for slot in slots {
       let row = rows[slot]
@@ -338,7 +338,8 @@ struct MarksSumWant {
 /// the entries and threads its waiting rows were settled against (none where it names none waiting), the chats read by
 /// key (found or not), and whether its counts hold all that alerts.
 struct MarksSumSnapshot {
-  mut chat_gen : Int64
+  db : sql::Sql
+  chat_guard : store::DbGuard
   losses : Int64
   waits_gens : Array[(Int, Int64, Int64)]
   ids : Map[String, Bool]
@@ -350,7 +351,7 @@ struct MarksSumSnapshot {
 /// was read with it (non-wait rows skipped when `zero_nonwait`: `sum_want` rules out local overlays, so none can alert,
 /// wait, count unread or list in `summary_inbox_items`).
 fn MarksSumSnapshot::holds(self : MarksSumSnapshot, db : sql::Sql, station : String, want : MarksSumWant) -> Bool {
-  if self.chat_gen != db.table_generation("chat") || self.losses != db.soon_rollback_count() { return false }
+  if !physical_equal(db, self.db) || !self.chat_guard.is_current(db) { return false }
   for g in self.waits_gens {
     if !answer_stands(db, station, g.0, self.losses, g.1, g.2) { return false }
   }
@@ -388,7 +389,8 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
     sql::SqlResult::Err(_) => return
     _ => ()
   }
-  let gen = db.table_generation("chat")
+  let chat_guard = store::DbGuard::new(["chat"], require_trusted=false)
+  let guarded = chat_guard.settle(db) is store::DbSettle::Reset
   let losses = db.soon_rollback_count()
   let waits_gens : Array[Array[(Int, Int64, Int64)]] = []
   let ok : Array[Bool] = []
@@ -505,7 +507,7 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
       _ => ()
     }
   }
-  if (wait_keys.length() > 0 || other_keys.length() > 0) && (gen != db.table_generation("chat") || losses != db.soon_rollback_count()) { return }
+  if (wait_keys.length() > 0 || other_keys.length() > 0) && (if guarded { !chat_guard.is_current(db) } else { !db.is_read_only() }) { return }
   // Queue backfill for every row read from `chat` (`missed == true`) regardless of per-station
   // summary validation (`ok[p.hit]`), so a single stale/mismatched wait never drops the whole station's cache fill.
   if !db.is_read_only() {
@@ -570,7 +572,8 @@ fn MarksMemo::read_sums(self : MarksMemo, db : sql::Sql, stations : Array[String
     if !ok[i] { continue }
     let (_, base, _) = hit
     let kept = MarksSumSnapshot::{
-      chat_gen: gen,
+      db,
+      chat_guard: chat_guard.copy(),
       losses,
       waits_gens: waits_gens[i],
       ids: ids.get(i).unwrap_or(Map::new()),
