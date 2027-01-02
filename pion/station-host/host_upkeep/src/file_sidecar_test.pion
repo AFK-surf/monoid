@@ -779,3 +779,18 @@ test "file_sidecar R3 P0-1 build backoff, P1-1 refresh err overflow, P0-3 >256Ki
 
   fst_rm_tree(w, root)
 }
+test "file_sidecar stop right after cold build keeps old pointer and unlinks new db family" (w : World) {
+  let os = station_sys::os_name(); if os != "linux" && os != "darwin" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "stoppost"); let home = root + "/home"; let data = root + "/data"; let _ = station_sys::mkdir_p(home); let _ = station_sys::mkdir_p(data)
+  if file_sidecar_low_disk(data) { fst_rm_tree(w, root); return }
+  let _ = station_sys::write_file_atomic(home + "/a.txt", "stoppostneedle\n".to_bytes()); fst_write_cfg(data, [home]); let g1 = builders_search::file_sidecar_gen_path(data, 1L); let g2 = builders_search::file_sidecar_gen_path(data, 2L)
+  let _ = file_sidecar_build_once(w, g1, [home], [data], host_runtime::CancelToken::new(), fn() { false }, yield_on_slice=false, check_disk=false); let _ = station_sys::write_file_atomic(builders_search::file_sidecar_current_pointer(data), "files-v1-1.db\n".to_bytes())
+  let st = Mutex::new(FstInjectCell::{ calls: 0, now_ms: 1000L, fail: false }); let stop = host_runtime::CancelToken::new(); let done : Channel[Bool] = Channel::new(1)
+  let open_cb = fn(p : String, wf : Int, cf : Bool) -> Result[sql_db::Db, sql_db::SqlError] { if cf && p.ends_with("files-v1-2.db") { st.with_lock(fn(c) { c.calls = 1 }) }; if cf { sql_db::Db::create_isolated(p, wf) } else { sql_db::Db::attach_isolated(p, wf) } }
+  let now_cb = fn() -> Int64 { let mut rdy = false; if st.with_lock(fn(c) { c.calls == 1 }) && sql_db::file_stat_of(g2).is_some() { match builders_search::open_file_sidecar_reader(g2) { Ok(rdb) => { rdy = builders_search::file_sidecar_read_meta(rdb).unwrap_or(Map::new()).get("ready") == Some("1"); rdb.close() }; Err(_) => () } }; if rdy { st.with_lock(fn(c) { c.calls = 2 }); host_runtime::cancel(stop) }; st.with_lock(fn(c) { c.now_ms }) }
+  GLOBAL_FILE_SIDECAR_LIVE.request_rebuild()
+  scope(w, fn(s : Scope) -> Unit { spawn(s, fn() -> Unit { run_file_sidecar_worker(w, data, stop, active_search=fn() { false }, home_override=Some(home), now_ms_fn=now_cb, open_db=Some(open_cb), spot_probe_override=Some(fn(_ms : Int) -> Result[String, String] { Ok("/:\n\tIndexing disabled.\n") }), apps_override=Some([])); let _ = done.send(true) }); match done.recv_timeout(10000L) { Ok(Some(true)) => (); _ => { host_runtime::cancel(stop); let _ = done.recv(); panic("post-build cancel worker timed out") } } })
+  debug_assert(st.with_lock(fn(c) { c.calls == 2 }) && builders_search::file_sidecar_active_path(data) == Some(g1) && sql_db::file_stat_of(g2).is_none() && sql_db::file_stat_of(g2 + "-wal").is_none() && sql_db::file_stat_of(g2 + "-shm").is_none(), "post-build cancel keeps gen1 pointer and deletes gen2 db/wal/shm")
+  fst_rm_tree(w, root)
+}
