@@ -79,9 +79,100 @@ export type ReachableOptions = {
   skipMissing?: boolean | undefined;
 };
 
-/// Strips `#` comments from shell lines (ignoring `#` inside single/double quotes).
+/// Strips POSIX heredoc bodies (`<<TAG`, `<<'TAG'`, `<<"TAG"`, `<<-TAG`) while preserving the command line
+/// that opens each heredoc and ignoring `<<<` here-strings, quoted `<<`, and comments.
+export function stripShellHeredocs(text: string): string {
+  const lines = text.split("\n");
+  // YAML `run: |` blocks preserve uniform leading indentation across lines; strip it only when matching delimiters.
+  let baseIndent = Infinity;
+  for (const l of lines) {
+    if (l.trim().length === 0) continue;
+    let n = 0;
+    while (n < l.length && l[n] === " ") n++;
+    if (n < baseIndent) baseIndent = n;
+  }
+  const dedent = Number.isFinite(baseIndent) ? baseIndent : 0;
+  const out: string[] = [];
+  const pending: Array<{ tag: string; stripTabs: boolean }> = [];
+  for (const line of lines) {
+    if (pending.length > 0) {
+      const cur = pending[0]!;
+      const shifted = dedent > 0 && line.startsWith(" ".repeat(dedent)) ? line.slice(dedent) : line;
+      const cmp = cur.stripTabs ? shifted.replace(/^\t+/, "") : shifted;
+      if (cmp === cur.tag) pending.shift();
+      out.push("");
+      continue;
+    }
+    let outLine = line;
+    const removals: Array<[number, number]> = [];
+    let sq = false;
+    let dq = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i]!;
+      if (ch === "\\" && !sq) {
+        i++;
+        continue;
+      }
+      if (ch === "'" && !dq) sq = !sq;
+      else if (ch === '"' && !sq) dq = !dq;
+      else if (ch === "#" && !sq && !dq && (i === 0 || /\s/.test(line[i - 1]!))) break;
+      else if (!sq && !dq && ch === "<" && line[i + 1] === "<") {
+        if (line[i + 2] === "<") {
+          i += 2;
+          continue;
+        }
+        let j = i + 2;
+        let stripTabs = false;
+        if (line[j] === "-") {
+          stripTabs = true;
+          j++;
+        }
+        while (j < line.length && (line[j] === " " || line[j] === "\t")) j++;
+        let tag = "";
+        let tsq = false;
+        let tdq = false;
+        while (j < line.length) {
+          const c = line[j]!;
+          if (c === "\\" && !tsq && j + 1 < line.length) {
+            tag += line[j + 1]!;
+            j += 2;
+            continue;
+          }
+          if (c === "'" && !tdq) {
+            tsq = !tsq;
+            j++;
+            continue;
+          }
+          if (c === '"' && !tsq) {
+            tdq = !tdq;
+            j++;
+            continue;
+          }
+          if (!tsq && !tdq && /[\s;&|<>()]/.test(c)) break;
+          tag += c;
+          j++;
+        }
+        if (tag) {
+          pending.push({ tag, stripTabs });
+          removals.push([i, j]);
+        }
+        i = j - 1;
+      }
+    }
+    if (removals.length > 0) {
+      for (let k = removals.length - 1; k >= 0; k--) {
+        const [s, e] = removals[k]!;
+        outLine = outLine.slice(0, s) + " " + outLine.slice(e);
+      }
+    }
+    out.push(outLine);
+  }
+  return out.join("\n");
+}
+
+/// Strips `#` comments from shell lines (ignoring `#` inside single/double quotes and stripping heredoc bodies first).
 export function stripShellComments(text: string): string {
-  return text
+  return stripShellHeredocs(text)
     .split("\n")
     .map((line) => {
       let sq = false;
@@ -495,7 +586,7 @@ const NODE_TEST_VALUE_FLAGS = new Set([
 
 /// Splits a shell snippet into simple commands on unquoted newlines, `;`, `&&`, `||`, `|`, `(`, `)`.
 function splitShellCommands(text: string): string[] {
-  const joined = text.replace(/\\\r?\n/g, " ");
+  const joined = stripShellHeredocs(text).replace(/\\\r?\n/g, " ");
   const out: string[] = [];
   let cur = "";
   let sq = false;
@@ -573,57 +664,148 @@ function tokenizeShell(cmd: string): string[] {
   return tokens;
 }
 
-/// Extracts explicit file/glob arguments passed to `node ... --test <args>`, independent of TEST naming.
-/// Scans every `node` token left-to-right so wrappers (`timeout`, `env`, `node scripts/native.ts run cli -- node --test ...`) are caught.
+const SHELL_PREFIX_KEYWORDS = new Set(["then", "do", "else", "elif", "!", "{", "time", "exec", "command", "nohup"]);
+
+/// Extracts explicit file/glob arguments passed to `node ... --test <args>` from command position only
+/// (through known wrappers: `env`, `timeout`, `with-timeout.sh`, `check.sh`'s `step`/`parsed`/`remembered`,
+/// and `node <script> ... -- node --test ...`), never matching arguments to commands like `echo`/`printf`.
 function extractExplicitNodeTests(command: string): string[] {
   const args: string[] = [];
-  for (const part of splitShellCommands(command)) {
-    const tokens = tokenizeShell(part);
-    for (let start = 0; start < tokens.length; start++) {
-      const bin = tokens[start]!;
-      if (bin !== "node" && !bin.endsWith("/node")) continue;
-      let idx = start + 1;
-      let sawTestFlag = false;
-      while (idx < tokens.length) {
-        const tok = tokens[idx]!;
-        if (tok === "--test") {
-          sawTestFlag = true;
+  const collectArgs = (tokens: readonly string[], startIdx: number) => {
+    for (let idx = startIdx; idx < tokens.length; idx++) {
+      const tok = tokens[idx]!;
+      if (/^(?:\d*[<>]|&>)/.test(tok)) break;
+      if (NODE_TEST_VALUE_FLAGS.has(tok)) {
+        idx++;
+        continue;
+      }
+      if (tok.startsWith("-") || tok.includes("$")) continue;
+      args.push(tok);
+    }
+  };
+  const scanCommand = (tokens: readonly string[], startIdx: number) => {
+    let idx = startIdx;
+    while (idx < tokens.length) {
+      const tok = tokens[idx]!;
+      if (
+        /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok) ||
+        (tok.startsWith("${") && tok.endsWith("}")) ||
+        SHELL_PREFIX_KEYWORDS.has(tok)
+      ) {
+        idx++;
+        continue;
+      }
+      if (tok === "nice") {
+        idx++;
+        if (idx < tokens.length && (tokens[idx] === "-n" || tokens[idx] === "--adjustment")) idx += 2;
+        else if (idx < tokens.length && tokens[idx]!.startsWith("--adjustment=")) idx++;
+        continue;
+      }
+      if (tok === "env") {
+        idx++;
+        while (idx < tokens.length) {
+          const t = tokens[idx]!;
+          if (t === "-u" || t === "-C" || t === "-S" || t === "--unset" || t === "--chdir" || t === "--split-string") {
+            idx += 2;
+            continue;
+          }
+          if (t.startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) {
+            idx++;
+            continue;
+          }
+          break;
+        }
+        continue;
+      }
+      if (tok === "timeout" || tok.endsWith("/timeout")) {
+        idx++;
+        while (idx < tokens.length) {
+          const t = tokens[idx]!;
+          if (t === "-k" || t === "-s" || t === "--kill-after" || t === "--signal") {
+            idx += 2;
+            continue;
+          }
+          if (t.startsWith("-")) {
+            idx++;
+            continue;
+          }
+          // Skip the duration argument.
           idx++;
           break;
         }
-        if (tok === "--") break;
-        if (NODE_TEST_VALUE_FLAGS.has(tok)) {
-          idx += 2;
-          continue;
-        }
-        if (tok.startsWith("-")) {
-          idx++;
-          continue;
-        }
-        // First non-flag positional token before `--test` is a script path; keep scanning past it for nested `node --test`.
-        break;
+        continue;
       }
-      if (!sawTestFlag) continue;
-      while (idx < tokens.length) {
-        const tok = tokens[idx]!;
-        if (/^(?:\d*[<>]|&>)/.test(tok)) break;
-        if (NODE_TEST_VALUE_FLAGS.has(tok)) {
-          idx += 2;
+      if (tok === "sh" || tok === "bash" || tok.endsWith("/sh") || tok.endsWith("/bash")) {
+        let j = idx + 1;
+        while (j < tokens.length && tokens[j]!.startsWith("-")) j++;
+        if (j + 1 < tokens.length && (tokens[j] === "scripts/with-timeout.sh" || tokens[j]!.endsWith("/with-timeout.sh"))) {
+          idx = j + 2;
           continue;
         }
-        if (tok.startsWith("-")) {
-          idx++;
-          continue;
-        }
-        if (tok.includes("$")) {
-          idx++;
-          continue;
-        }
-        args.push(tok);
+        return;
+      }
+      if (tok === "scripts/with-timeout.sh" || tok.endsWith("/with-timeout.sh")) {
+        idx += 2;
+        continue;
+      }
+      if (tok === "step") {
         idx++;
+        while (idx < tokens.length && tokens[idx]!.startsWith("-")) idx++;
+        // Title.
+        if (idx < tokens.length) idx++;
+        while (idx < tokens.length) {
+          if (tokens[idx] === "index") idx++;
+          else if (tokens[idx] === "after" && idx + 1 < tokens.length) idx += 2;
+          else break;
+        }
+        continue;
       }
-      start = idx - 1;
+      if (tok === "parsed") {
+        idx++;
+        // Title.
+        if (idx < tokens.length) idx++;
+        if (idx < tokens.length && tokens[idx] === "index") idx++;
+        continue;
+      }
+      if (tok === "remembered") {
+        idx++;
+        // Title and inputs.
+        idx += 2;
+        while (idx < tokens.length && tokens[idx] === "after" && idx + 1 < tokens.length) idx += 2;
+        continue;
+      }
+      if (tok === "node" || tok.endsWith("/node")) {
+        let j = idx + 1;
+        while (j < tokens.length) {
+          const t = tokens[j]!;
+          if (t === "--test") {
+            collectArgs(tokens, j + 1);
+            return;
+          }
+          if (t === "--") {
+            scanCommand(tokens, j + 1);
+            return;
+          }
+          if (NODE_TEST_VALUE_FLAGS.has(t)) {
+            j += 2;
+            continue;
+          }
+          if (t.startsWith("-")) {
+            j++;
+            continue;
+          }
+          // Non-flag positional script path: only follow an inner command after `--`.
+          const dashDash = tokens.indexOf("--", j + 1);
+          if (dashDash >= 0) scanCommand(tokens, dashDash + 1);
+          return;
+        }
+        return;
+      }
+      return;
     }
+  };
+  for (const part of splitShellCommands(command)) {
+    scanCommand(tokenizeShell(part), 0);
   }
   return args;
 }
@@ -635,7 +817,7 @@ export function collectReachableTests(
   read: (file: string) => string | undefined,
   rules: { lists: readonly string[]; picks: readonly Pick[] },
   opts: ReachableOptions = {},
-): { run: Set<string>; explicitTests: Set<string>; issues: string[] } {
+): { run: Set<string>; explicitTests: Set<string>; deps: Set<string>; issues: string[] } {
   const norm = (p: string) => posix.normalize(p.replace(/\\/g, "/"));
   const tests = tracked.filter((f) => TEST.test(f) && !f.startsWith("vendor/"));
   const sourceFiles = tracked.filter((f) => TEST_SLEEPS_SOURCE.test(f) && !f.startsWith("vendor/"));
@@ -644,6 +826,7 @@ export function collectReachableTests(
   const has = new Set(tracked);
   const run = new Set<string>();
   const explicitTests = new Set<string>();
+  const deps = new Set<string>();
   const issues: string[] = [];
 
   const readText = (file: string): string | undefined => {
@@ -689,6 +872,7 @@ export function collectReachableTests(
 
   const workflows = tracked.filter((f) => WORKFLOWS.test(f) && !f.startsWith("vendor/") && !opts.excludeWorkflows?.has(f));
   for (const wf of workflows) {
+    deps.add(wf);
     const text = readText(wf);
     if (text === undefined) continue;
     for (const step of stepsOf(text)) {
@@ -740,6 +924,7 @@ export function collectReachableTests(
     for (const m of cleaned.matchAll(/(?:^|[;&|(\s])(?:(?:sh|bash)\s+(?:-[a-zA-Z]+\s+)*)?["']?([\w./-]+\.sh)["']?([^\n;&|]*)/g)) {
       const shPath = resolveIn(bases, m[1]!);
       if (!shPath || opts.excludeScripts?.has(shPath)) continue;
+      deps.add(shPath);
       const shText = readText(shPath);
       if (shText === undefined) continue;
       const argsRaw = (m[2] ?? "").trim();
@@ -767,6 +952,7 @@ export function collectReachableTests(
       for (const b of searchBases) {
         const pkgPath = norm(posix.join(b, "package.json"));
         if (!has.has(pkgPath)) continue;
+        deps.add(pkgPath);
         const scriptCmd = readPkgScripts(pkgPath)[scriptName];
         if (scriptCmd) {
           enqueue({ file: pkgPath, base: posix.dirname(pkgPath), command: stripShellComments(scriptCmd), matrix: item.matrix });
@@ -809,6 +995,7 @@ export function collectReachableTests(
       issues.push(`${file}: a LISTS entry with no such file: take it out`);
       continue;
     }
+    deps.add(file);
     if (file.endsWith(".json")) {
       const helper = file.replace(/\.json$/, ".mjs");
       // Check if helper is invoked directly or via `load_suite` (when workflow defines helper in TAP_SUITES).
@@ -896,6 +1083,7 @@ export function collectReachableTests(
     if (!has.has(by)) issues.push(`${by}: a PICKS entry with no such file: take it out`);
     else if (!isReached(by)) issues.push(`${by}: a PICKS entry no command runs: take it out, or run it`);
     else {
+      deps.add(by);
       const byText = readText(by);
       if (byText === undefined) continue;
       if (!stripJsComments(byText).includes(says)) issues.push(`${by}: no longer says ${JSON.stringify(says)}: correct what PICKS has it take`);
@@ -903,7 +1091,7 @@ export function collectReachableTests(
     }
   }
 
-  return { run, explicitTests, issues };
+  return { run, explicitTests, deps, issues };
 }
 
 /// A shell script's commands: each line up to a `#` that begins a word outside quotes (a comment), the rest gone.
@@ -956,7 +1144,63 @@ const SPARSE_READ_CANDIDATE = new Set<string>([
 ]);
 
 function isSparseReadCandidate(path: string): boolean {
+  if (path.startsWith("vendor/")) return false;
   return SPARSE_READ_CANDIDATE.has(path) || WORKFLOWS.test(path) || path.endsWith(".sh") || path.endsWith("package.json");
+}
+
+/// In partial clones (promisor remote), batch-fetches any missing object IDs in one `git fetch`
+/// so `git cat-file --batch` avoids one network round-trip per object.
+function prefetchMissingPromisorObjects(root: string, paths: readonly string[]): void {
+  if (paths.length === 0) return;
+  let isPromisor = false;
+  try {
+    const out = execFileSync("git", ["config", "--get-regexp", "^remote\\..*\\.promisor$"], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    isPromisor = out.trim().length > 0;
+  } catch {
+    return;
+  }
+  if (!isPromisor) return;
+  try {
+    const lsOut = execFileSync("git", ["ls-files", "-s", "-z", "--", ...paths], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 1 << 28,
+    });
+    const oids = new Set<string>();
+    for (const entry of lsOut.split("\0")) {
+      if (!entry) continue;
+      const oid = entry.split(/\s+/)[1];
+      if (oid && /^[0-9a-f]{40}$/.test(oid)) oids.add(oid);
+    }
+    if (oids.size === 0) return;
+    const checkBuf = execFileSync("git", ["cat-file", "--batch-check"], {
+      cwd: root,
+      input: `${[...oids].join("\n")}\n`,
+      stdio: ["pipe", "pipe", "ignore"],
+      env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+      maxBuffer: 1 << 28,
+    });
+    const missing: string[] = [];
+    for (const line of checkBuf.toString("utf8").split("\n")) {
+      if (line.endsWith(" missing")) {
+        const oid = line.slice(0, line.indexOf(" "));
+        if (/^[0-9a-f]{40}$/.test(oid)) missing.push(oid);
+      }
+    }
+    if (missing.length > 0) {
+      execFileSync("git", ["fetch", "--no-tags", "--no-write-fetch-head", "origin", ...missing], {
+        cwd: root,
+        stdio: "ignore",
+      });
+    }
+  } catch {
+    // Smoothly fall back to `cat-file --batch` lazy fetch if prefetch fails.
+  }
 }
 
 /// Reads a tracked file from the worktree, falling back to the git index with an in-memory cache
@@ -983,6 +1227,7 @@ export function createTrackedReader(root: string): (file: string) => string {
       paths.push(p);
     }
     if (specs.length === 0) return;
+    prefetchMissingPromisorObjects(root, paths);
     const loaded = catFileBatch(root, specs);
     for (let i = 0; i < paths.length; i++) {
       const text = loaded.get(specs[i]!);
@@ -1015,11 +1260,12 @@ export function createTrackedReader(root: string): (file: string) => string {
 /// Formal blocking CI test files declared in manifests outside default directory scopes or TEST pattern,
 /// combined with all tests reachable from non-`side.yml` workflows (excluding `side.sh` and `host-sessions-made-with.sh`)
 /// plus every tracked file matching EXTRA_FORMAL_CI_RE.
-export function collectFormalCiFiles(
+/// Collects formal CI files along with the exact set of entry/config files read to compute them.
+function collectFormalCiWithDeps(
   read: (file: string) => string | undefined,
   tracked: readonly string[] = [],
   opts: { skipMissing?: boolean | undefined; rules?: { lists: readonly string[]; picks: readonly Pick[] } } = {},
-): Set<string> {
+): { formal: Set<string>; deps: Set<string> } {
   const norm = (p: string) => posix.normalize(p.replace(/\\/g, "/"));
   const readText = (file: string): string | undefined => {
     try {
@@ -1030,7 +1276,9 @@ export function collectFormalCiFiles(
     }
   };
   const out = new Set<string>();
+  const deps = new Set<string>();
   const tapText = readText("pion/station-host/tests/ci-tap-suites.json");
+  if (tapText !== undefined) deps.add("pion/station-host/tests/ci-tap-suites.json");
   if (tapText !== undefined && tapText !== "") {
     const tap = JSON.parse(tapText) as Record<string, { files?: string[] }>;
     for (const def of Object.values(tap)) {
@@ -1038,11 +1286,13 @@ export function collectFormalCiFiles(
     }
   }
   const gateText = readText("scripts/pion-station-e2e-gate.mjs");
+  if (gateText !== undefined) deps.add("scripts/pion-station-e2e-gate.mjs");
   if (gateText !== undefined && gateText !== "") {
     const gate = stripJsComments(gateText);
     for (const f of extractSuiteArrayFiles(gate, "SUITES")) out.add(norm(f));
   }
   const checkSh = readText("scripts/check.sh");
+  if (checkSh !== undefined) deps.add("scripts/check.sh");
   if (checkSh !== undefined && checkSh !== "") {
     const g3Line = checkSh.split("\n").find((l) => l.includes('remembered "tests: Pion station sessions host (G3)"'));
     if (g3Line) {
@@ -1055,11 +1305,12 @@ export function collectFormalCiFiles(
   }
   if (tracked.length > 0) {
     const rules = opts.rules ?? { lists: LISTS, picks: PICKS };
-    const { run, explicitTests } = collectReachableTests(tracked, readText, rules, {
+    const { run, explicitTests, deps: reachDeps } = collectReachableTests(tracked, readText, rules, {
       excludeWorkflows: new Set([".github/workflows/side.yml"]),
       excludeScripts: new Set(["scripts/side.sh", "scripts/host-sessions-made-with.sh"]),
       skipMissing: opts.skipMissing,
     });
+    for (const d of reachDeps) deps.add(d);
     for (const f of run) out.add(norm(f));
     for (const f of explicitTests) out.add(norm(f));
     for (const f of tracked) {
@@ -1067,7 +1318,15 @@ export function collectFormalCiFiles(
       if (TEST_SLEEPS_SOURCE.test(fn) && EXTRA_FORMAL_CI_RE.test(fn)) out.add(fn);
     }
   }
-  return out;
+  return { formal: out, deps };
+}
+
+export function collectFormalCiFiles(
+  read: (file: string) => string | undefined,
+  tracked: readonly string[] = [],
+  opts: { skipMissing?: boolean | undefined; rules?: { lists: readonly string[]; picks: readonly Pick[] } } = {},
+): Set<string> {
+  return collectFormalCiWithDeps(read, tracked, opts).formal;
 }
 
 /// Parses `pure_safe`, `pure_excl`, `base_safe`, `linux_safe`, and `linux_excl` from `scripts/plan.sh`.
@@ -1238,7 +1497,11 @@ function main() {
       console.error("usage: node scripts/orphan-tests.ts --formal-added <baseRef>");
       process.exit(2);
     }
-    execFileSync("git", ["cat-file", "-e", `${baseRef}^{commit}`], { cwd: root, stdio: "ignore" });
+    execFileSync("git", ["cat-file", "-e", `${baseRef}^{commit}`], {
+      cwd: root,
+      stdio: "ignore",
+      env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+    });
     const changed = execFileSync("git", ["diff", "--no-renames", "--name-only", "-z", baseRef], {
       cwd: root,
       encoding: "utf8",
@@ -1257,7 +1520,9 @@ function main() {
       curCache.set(key, text);
       return text;
     };
-    const curFormal = collectFormalCiFiles(curRead, curTracked);
+    const { formal: curFormal, deps: curDeps } = collectFormalCiWithDeps(curRead, curTracked);
+    const touchesDep = [...changedSet].some((f) => curDeps.has(f) || WORKFLOWS.test(f) || EXTRA_FORMAL_CI_RE.test(f));
+    if (!touchesDep) return;
     const baseTracked = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", baseRef], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter((f) => f !== "");
     const baseHas = new Set(baseTracked);
     const baseSpecs = [...changedSet].filter((f) => baseHas.has(f)).map((f) => `${baseRef}:${f}`);

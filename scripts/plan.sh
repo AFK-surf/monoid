@@ -343,20 +343,6 @@ decide() {
       local linux_excl="${pure_excl}|^pion/station-main/packages/station_cli/src/release_keys|^pion/tui/|^pion/client-core/scripts/gen-pc-scale-fixture\.mjs$|^pion/app/scripts/(test-stillfail-web|cold-start-web|test-pdf-web|trace_test)\.mjs$|^pion/station-host/host_mesh/integration/|^pion/(.+/)?tests?/"
       if [ "$station_tests" = false ] && only_safe "$base_safe" "$pure_excl"; then check_base=false; fi
       if only_safe "$linux_safe" "$linux_excl"; then check_linux=false; fi
-      if [ "$check_linux" = false ] && has '^\.github/workflows/(pion-ui|pion-station|pion-station-main)\.yml$' &&
-         [[ ${range:-} =~ ^[0-9a-f]{7,40}\.\.[0-9a-f]{7,40}$ ]]; then
-        local _plan_base="${range%%..*}"
-        local _plan_orphan_tests="${BASH_SOURCE[0]%/*}/orphan-tests.ts"
-        if [[ ${BASH_SOURCE[0]} != */* ]]; then _plan_orphan_tests=./orphan-tests.ts; fi
-        if git cat-file -e "${_plan_base}^{commit}" 2>/dev/null; then
-          local _formal_added
-          if _formal_added=$(node "$_plan_orphan_tests" --formal-added "$_plan_base"); then
-            if [ -n "$_formal_added" ]; then check_linux=true; fi
-          else
-            check_linux=true
-          fi
-        fi
-      fi
     fi
   fi
   # Pipeline PRs and queue runs provide both full SHAs. A missing or symbolic range is not proof.
@@ -366,6 +352,30 @@ decide() {
      [[ ${GITHUB_EVENT_NAME:-} = pull_request || ${GITHUB_EVENT_NAME:-} = merge_group ]] &&
      [[ ${range:-} =~ ^[0-9a-f]{40}\.\.[0-9a-f]{40}$ ]]; then
     linux_plan "$raw_changed"
+  fi
+  # Single SSOT guard after both only_safe and linux_plan: if any changed entry/config file promotes a new
+  # formal blocking CI test source, force check_linux=true so test-sleeps.ts --base runs against it.
+  if [ "$check_linux" = false ] && [ "${GITHUB_REF:-}" != refs/heads/main ] &&
+     [ "${GITHUB_EVENT_NAME:-}" != workflow_dispatch ] && [ "${range:-}" != all ] &&
+     has '\.(yml|yaml|sh|json|mjs|cjs|js|ts|mts|cts)$' &&
+     [[ ${range:-} =~ ^[0-9a-f]{7,40}\.\.[0-9a-f]{7,40}$ ]]; then
+    local _plan_base="${range%%..*}"
+    local _plan_orphan_tests="${BASH_SOURCE[0]%/*}/orphan-tests.ts"
+    if [[ ${BASH_SOURCE[0]} != */* ]]; then _plan_orphan_tests=./orphan-tests.ts; fi
+    if GIT_NO_LAZY_FETCH=1 git cat-file -e "${_plan_base}^{commit}" 2>/dev/null; then
+      local _formal_added
+      if _formal_added=$(node "$_plan_orphan_tests" --formal-added "$_plan_base"); then
+        if [ -n "$_formal_added" ]; then
+          check_linux=true
+          check_linux_bounded=false
+          check_linux_cache=false
+        fi
+      else
+        check_linux=true
+        check_linux_bounded=false
+        check_linux_cache=false
+      fi
+    fi
   fi
   # Decide after Linux: an inline Linux check can delegate parser gates to the base job.
   # With no base steps, plan already runs stable selection, undone and changelog.

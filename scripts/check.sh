@@ -612,13 +612,22 @@ case "$mode" in
     ;;
 esac
 sleeps_main='^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^client/(shell|iroh-wasm)/src/.+\.rs$|^client/shell/tests/.+\.rs$|^libs/mesh-transport/(src|tests)/.+\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\.rs$|^station/native/rescue/tests/.+\.rs$|^pion/station-host/host_mesh/integration/.+\.pion$|^pion/station-test-harness/packages/.+\.(pion|c)$|^pion/app/scripts/(test-stillfail-web|cold-start-web|test-pdf-web|trace_test)\.mjs$|^pion/station/scripts/smoke-stdio(-test)?\.mjs$|^station/side/(claude-token-e2e\.ts|login-peer-e2e\.ts|pion-station-sessions-host-e2e\.test\.ts)$|^pion/station-main/scripts/verify-native-diff\.test\.ts$|^scripts/native-download-test\.mjs$|^scripts/[^/]+\.test\.[cm]?[jt]s$|^web/test/prefs\.test\.mjs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts|orphan-tests\.ts|pion-station-e2e-gate\.mjs|windows-checks\.ts|check\.sh)$|^pion/station-host/tests/ci-tap-suites\.json$'
-sleeps_wf_trigger='^\.github/workflows/(pion-ui|pion-station|pion-station-main)\.yml$'
-sleeps_wf_active=0
-if [ -z "${STILLFAIL_NO_PREP:-}" ] && touches "$sleeps_wf_trigger"; then sleeps_wf_active=1; fi
+sleeps_formal_added=0
+if [ -z "${STILLFAIL_NO_PREP:-}" ] && [ "$delegate" != true ] && [ -n "$sleeps_base" ] && ! touches "$sleeps_main" &&
+   touches '\.(yml|yaml|sh|json|mjs|cjs|js|ts|mts|cts)$'; then
+  _sleeps_base_ref="${sleeps_base#--base }"
+  if GIT_NO_LAZY_FETCH=1 git cat-file -e "${_sleeps_base_ref}^{commit}" 2>/dev/null; then
+    if _formal_added=$(node scripts/orphan-tests.ts --formal-added "$_sleeps_base_ref"); then
+      if [ -n "$_formal_added" ]; then sleeps_formal_added=1; fi
+    else
+      sleeps_formal_added=1
+    fi
+  fi
+fi
 parser_gates() {
   if [ "$delegate" = true ]; then return 0; fi
   # The tests wait on nothing real (AGENTS.md): what waits on the wall in them only falls (scripts/test-sleeps.ts).
-  if touches "$sleeps_main" || [ "$sleeps_wf_active" = 1 ]; then
+  if touches "$sleeps_main" || [ "$sleeps_formal_added" = 1 ]; then
     # (against the list as it was where the change starts: the commit before, the range's start; `all` has none)
     sleeps_filter=""
     if [ "${STILLFAIL_TEST_SLEEPS_WITHOUT_PION_UNIT:-}" = 1 ]; then sleeps_filter="--without-pion-unit"; fi
@@ -752,7 +761,7 @@ if part ts; then
   if touches '^pion/app/scripts/(film-pairs|test_film_pairs)\.py$'; then
     step --inline "film-pairs script's own test" python3 pion/app/scripts/test_film_pairs.py
   fi
-  if [ $tests_ran = 0 ] && { touches '^scripts/(test-sleeps\.ts|check\.sh|side\.sh|orphan-tests\.ts|pion-station-e2e-gate\.mjs|windows-checks\.ts)$|^test/test-sleeps\.test\.ts$|^pion/station-host/tests/ci-tap-suites\.json$' || [ "$sleeps_wf_active" = 1 ]; }; then
+  if [ $tests_ran = 0 ] && { touches '^scripts/(test-sleeps\.ts|check\.sh|side\.sh|orphan-tests\.ts|pion-station-e2e-gate\.mjs|windows-checks\.ts)$|^test/test-sleeps\.test\.ts$|^pion/station-host/tests/ci-tap-suites\.json$' || [ "$sleeps_formal_added" = 1 ]; }; then
     parsed "the tests' real waits check's own test" node --test test/test-sleeps.test.ts
   fi
   # Every production native Rust TLS/QUIC endpoint uses official rustls aws-lc-rs with prefer-post-quantum (X25519MLKEM768).
