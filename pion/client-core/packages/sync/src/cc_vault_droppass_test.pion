@@ -70,7 +70,7 @@ test "droppass hook AlreadyDecided settles card without invoking vault_send_gran
   let secret = "sensitive_secret_bytes".to_bytes()
   let req = base_codec::json_obj([("id", base_codec::json_str("req_race_1"))])
   let make_called = [false]
-  let make = fn(_b : String) -> Result[base_codec::Json, protocol::CoreError] {
+  let make = fn(_b : String, _payload : Bytes) -> Result[base_codec::Json, protocol::CoreError] {
     make_called[0] = true
     Err(protocol::CoreError::{ code: "should_not_call", message: "boom" })
   }
@@ -129,7 +129,7 @@ test "droppass hook Rejected wipes secret and returns error without granting" {
     "once",
     None,
     secret,
-    fn(_b : String) -> Result[base_codec::Json, protocol::CoreError] {
+    fn(_b : String, _payload : Bytes) -> Result[base_codec::Json, protocol::CoreError] {
       panic("must not build grant on rejection")
     },
     fn() -> Bool { true },
@@ -188,7 +188,7 @@ test "droppass hook vault.approve losing 409 settles card without posting /vault
     ) -> Unit {
       vdp_must(rid == "r_dp_race", "hook received exact req_id")
       match kind {
-        DroppassDecisionKind::Approve => ()
+        DroppassDecisionKind::Approve | DroppassDecisionKind::Grant(_) => ()
         _ => panic("expected Approve kind")
       }
       k(DroppassDecisionVerdict::AlreadyDecided(base_codec::json_obj([
@@ -235,7 +235,7 @@ test "P1-1 droppass hook commits OfflineFallback only when local grant delivery 
   let secret1 = "secret_stale".to_bytes()
   core.vault_droppass_grant_k(
     "ws_test", req, vt_addr(), "once", None, secret1,
-    fn(_b : String) -> Result[base_codec::Json, protocol::CoreError] { panic("should not call make") },
+    fn(_b : String, _payload : Bytes) -> Result[base_codec::Json, protocol::CoreError] { panic("should not call make") },
     fn() -> Bool { false },
     fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { vdp_must(r.is_err(), "stale returns err") },
   )
@@ -245,7 +245,7 @@ test "P1-1 droppass hook commits OfflineFallback only when local grant delivery 
   let secret2 = "secret_make_err".to_bytes()
   core.vault_droppass_grant_k(
     "ws_test", req, vt_addr(), "once", None, secret2,
-    fn(_b : String) -> Result[base_codec::Json, protocol::CoreError] {
+    fn(_b : String, _payload : Bytes) -> Result[base_codec::Json, protocol::CoreError] {
       Err(protocol::CoreError::{ code: "station_down", message: "down" })
     },
     fn() -> Bool { true },
@@ -350,4 +350,33 @@ test "droppass account B cannot use A's routes or stale decision hook" {
     done[0] = v is .Proceed
   })
   vdp_must(done[0], "B can approve")
+}
+
+test "station leases replace only local env or proxy grants and wipe both buffers" {
+  let core = vt_core(effect::Runtime::new(), "lease", VtStation::new(), VtHost::new(), box_ready=false)
+  for variant in ["env","proxy","mine","runOn","cross","cookie","stale"] {
+    let plain = "secret".to_bytes()
+    let lease = "lease".to_bytes()
+    let commits : Array[Bool] = []
+    core.set_droppass_hook(Some(DroppassApprovalHook::{
+      decide: fn(_,_,_,_,_,_,k) { k(.ProceedWithPayload(lease)) },
+      commit: fn(_,_,ok) { commits.push(ok) },
+    }))
+    let mode = if variant == "cookie" || variant == "proxy" { variant } else { "env" }
+    let fields = [("mode",base_codec::json_str(mode)),("id",base_codec::json_str("request"))]
+    if variant == "runOn" { fields.push(("runOn",base_codec::json_obj([]))) }
+    let made = [false]
+    core.vault_droppass_grant_k("ws",base_codec::json_obj(fields),vt_addr(),"hour",None,plain,
+      fn(_,b) {
+        vdp_must(vdp_all_zero(plain) && b.to_string() == "lease","replacement")
+        made[0] = true
+        Err(vault_err("test","test"))
+      },
+      fn() { variant != "stale" },
+      fn(result) { vdp_must(result.is_err(),"failure") },
+      mine=variant == "mine",cross_ws=variant == "cross",
+    )
+    vdp_must(made[0] == (variant == "env" || variant == "proxy"),"eligibility")
+    vdp_must(commits.length() == 1 && !commits[0] && vdp_all_zero(plain) && vdp_all_zero(lease),"cleanup")
+  }
 }

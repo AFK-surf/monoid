@@ -1,6 +1,6 @@
 // Runtime startup (`pion_core_runtime_start`), one phase per function, and the in-instance retry that
 // mounts the persisted account once a failed startup `<dir>` fsync succeeds.
-
+import "droppass_bridge" as dp
 import "base_codec"
 import "effect"
 import "i18n"
@@ -11,7 +11,6 @@ import "sql"
 import "store"
 import "sync"
 import "views"
-
 /// Acquire `<dir>/.core.lock` and open `<dir>/logs/core.log` only after ownership succeeds.
 /// Returns handle >= 1 on success, or 0 after emitting a fatal frame.
 fn acquire_runtime_dir_and_log(dir : String) -> Int64 {
@@ -29,7 +28,7 @@ fn acquire_runtime_dir_and_log(dir : String) -> Int64 {
 }
 
 /// Start the Pion `ClientCore` + real Rust `stillfail-shell` on `dir`; `1` when started, `0` after a fatal frame.
-fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Option[CommaOptions] = None, push_only : Bool = false, droppass : Option[DroppassRuntime] = None) -> Int {
+fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Option[CommaOptions] = None, push_only : Bool = false, droppass : Option[DroppassRuntime] = None, lease_issuer : Option[dp::DroppassLeaseIssuer] = None) -> Int {
   if dir.length() == 0 {
     emit_fatal("missing data_dir")
     return 0
@@ -63,7 +62,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   start_runtime_on_shell(dir, origin, beta, comma, began, owner_lock, rt, sh,
     fn(done : () -> Bool, ms : Int64) -> Bool { shell_native::drain_until(sh, done, timeout_ms=ms) },
     fn() -> Unit { shell_native::stop() },
-    push_only=push_only, droppass=droppass,
+    push_only=push_only, droppass=droppass, lease_issuer=lease_issuer,
   )
 }
 
@@ -81,6 +80,7 @@ fn start_runtime_on_shell(
   on_stop : () -> Unit,
   push_only : Bool = false,
   droppass : Option[DroppassRuntime] = None,
+  lease_issuer : Option[dp::DroppassLeaseIssuer] = None,
 ) -> Int {
   let shell_opened = rt.now()
   // Bootstrap `secure/v2` identity (and Windows Electron fallback gate) strictly before `accounts`,
@@ -204,7 +204,7 @@ fn start_runtime_on_shell(
     conn_seq=Some(device_conn_seq),
   )
   if !(comma.is_none() && is_loopback_http_url(origin)) && default_st == "st-local" { core.set_default_placeholder(true) }
-  mount_droppass_runtime(core, active_sub, active_session, droppass)
+  mount_droppass_runtime(core, active_sub, active_session, droppass, lease_issuer=lease_issuer)
   core.set_vault_warning(log_runtime_warn)
   wire_process_auth_epoch_tx(core)
   core.push_only = push_only

@@ -657,6 +657,7 @@ fn ClientCore::vault_deny_k(self : ClientCore, ws : String, id : String, k : (Re
             }
             k(Ok(base_codec::json_obj([("request", base_codec::json_str(id)), ("alreadyDecided", base_codec::json_bool(true)), ("outcome", outcome)])))
           }
+          DroppassDecisionVerdict::ProceedWithPayload(b) => k(Err(self.reject_lease(ws, id, b)))
           DroppassDecisionVerdict::Rejected(err) => k(Err(err))
           DroppassDecisionVerdict::Proceed | DroppassDecisionVerdict::OfflineFallback => {
             if !ok() {

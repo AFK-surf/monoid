@@ -8,12 +8,14 @@ import "vault_core"
 
 pub enum DroppassDecisionKind {
   Approve
+  Grant(DroppassGrant)
   Deny
 }
 
 pub enum DroppassDecisionVerdict {
   /// Proceed with normal station grant/denial (CAS won `200`, or request is not bridged).
   Proceed
+  ProceedWithPayload(Bytes)
   /// Remote relay unreachable/timed out: fall back to Mesh path with `req_id` idempotency guard.
   OfflineFallback
   /// Lost CAS race (`409 already_decided`): never post a duplicate grant; settle card with `outcome`.
@@ -73,26 +75,30 @@ fn ClientCore::vault_droppass_send_grant_k(
   grant_scope : String,
   timeout : Option[base_codec::Json],
   bytes : Bytes,
-  make : (String) -> Result[base_codec::Json, protocol::CoreError],
+  make : (String, Bytes) -> Result[base_codec::Json, protocol::CoreError],
   ok : () -> Bool,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
 ) -> Unit {
   let rid = vj_text(r, "id")
-  if !ok() {
+  // A sign-out can detach the account hook while the station reply is in flight.
+  let original_hook = self.vault.droppass_hook
+  let finish = fn(success : Bool) -> Unit {
     vault_core::zero_bytes(bytes)
-    self.vault_droppass_commit(ws, rid, false)
+    if let Some(hook) = original_hook { (hook.commit)(ws, rid, success) }
+  }
+  if !ok() {
+    finish(false)
     k(Err(self.vault_stale()))
     return
   }
-  self.vault_send_grant_k(ws, r, station, make, ok, fn(g : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    vault_core::zero_bytes(bytes)
+  self.vault_send_grant_k(ws, r, station, fn(key : String) { make(key, bytes) }, ok, fn(g : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     match g {
       Err(e) => {
-        self.vault_droppass_commit(ws, rid, false)
+        finish(false)
         k(Err(e))
       }
       Ok(grant) => {
-        self.vault_droppass_commit(ws, rid, true)
+        finish(true)
         if ok() {
           self.vault_settled(ws, rid, vault_outcome_of("granted", Some(grant_scope), timeout))
         }
@@ -106,6 +112,24 @@ fn ClientCore::vault_droppass_send_grant_k(
   })
 }
 
+pub struct DroppassGrant {
+  pub mode : String
+  pub mine : Bool
+  pub run_on : Bool
+  pub cross_ws : Bool
+  pub exp_secs : Int64
+}
+
+pub fn DroppassGrant::allows_lease(self : DroppassGrant) -> Bool {
+  (self.mode == "env" || self.mode == "proxy") && !self.mine && !self.run_on && !self.cross_ws
+}
+
+fn ClientCore::reject_lease(self : ClientCore, ws : String, rid : String, lease : Bytes) -> protocol::CoreError {
+  vault_core::zero_bytes(lease)
+  self.vault_droppass_commit(ws, rid, false)
+  vault_err("droppass_lease_unavailable", "droppass_lease_unavailable")
+}
+
 fn ClientCore::vault_droppass_grant_k(
   self : ClientCore,
   ws : String,
@@ -114,20 +138,35 @@ fn ClientCore::vault_droppass_grant_k(
   grant_scope : String,
   timeout : Option[base_codec::Json],
   bytes : Bytes,
-  make : (String) -> Result[base_codec::Json, protocol::CoreError],
+  make : (String, Bytes) -> Result[base_codec::Json, protocol::CoreError],
   ok : () -> Bool,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  mine : Bool = false,
+  cross_ws : Bool = false,
 ) -> Unit {
+  let meta = DroppassGrant::{
+    mode: vj_text(r, "mode"), mine, cross_ws,
+    run_on: base_codec::json_get(r, "runOn").is_some(),
+    exp_secs: match timeout { Some(t) => vj_num(t, "seconds"); None => vault_core::grant_secs(grant_scope) },
+  }
   let rid = vj_text(r, "id")
   self.vault_droppass_decide_k(
     ws,
     rid,
-    DroppassDecisionKind::Approve,
+    DroppassDecisionKind::Grant(meta),
     Some(grant_scope),
     timeout,
     bytes,
     fn(verdict : DroppassDecisionVerdict) -> Unit {
       match verdict {
+        DroppassDecisionVerdict::ProceedWithPayload(lease) => {
+          vault_core::zero_bytes(bytes)
+          if !meta.allows_lease() {
+            k(Err(self.reject_lease(ws, rid, lease)))
+          } else {
+            self.vault_droppass_send_grant_k(ws, r, station, grant_scope, timeout, lease, make, ok, k)
+          }
+        }
         DroppassDecisionVerdict::AlreadyDecided(outcome) => {
           vault_core::zero_bytes(bytes)
           if ok() {

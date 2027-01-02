@@ -1,6 +1,9 @@
+import "base_codec"
 import "sync"
 import "crypto"
 test "lease claims once per delivery and refuses stale or unreachable shares" {
+  let offline = [false]
+  let puts = [0]
   let now = [10UL]
   let share = [""]
   let verifier = [""]
@@ -31,6 +34,8 @@ test "lease claims once per delivery and refuses stale or unreachable shares" {
       let j = json_parse_bytes(req.body)?
       expiry[0] = lease_expiry(j_opt_u64(j,"expires")?)
       if req.method == "PUT" {
+        puts[0] += 1
+        if offline[0] { return Err(.TransportError("offline")) }
         share[0] = j_req_str(j,"share")?
         verifier[0] = j_req_str(j,"verifier")?
         code = 201
@@ -51,6 +56,10 @@ test "lease claims once per delivery and refuses stale or unreachable shares" {
   let e = match issue_lease(client,make_rng(7),v,id,"test","label",Some(100UL),"sample".to_bytes()) {
     Ok(x) => x
     Err(_) => panic("issue")
+  }
+  must(encode_station_lease_grant(LeaseEnvelope::{..e,origin:"https://[::1]"}).is_ok(),"IPv6 default port")
+  for origin in ["https://[::1]:0","https://example.com/path","https://example.com\\path"] {
+    must(encode_station_lease_grant(LeaseEnvelope::{..e,origin}).is_err(),"invalid origin")
   }
   must(list_leases(client,v,"test").is_ok(),"list")
   for bad in [LeaseEnvelope::{ ..e, local_half: Bytes::new(31) }, LeaseEnvelope::{ ..e, nonce: Bytes::new(16) }, LeaseEnvelope::{ ..e, ciphertext: Bytes::new(15) }] {
@@ -75,6 +84,63 @@ test "lease claims once per delivery and refuses stale or unreachable shares" {
   must(delete_lease(client,v,v,"test").is_ok(),"delete")
   must(open_lease_once(client,plugin,deliver).is_err(),"revoked")
   must(deliveries[0] == 2 && count[0] == 7,"no fallback")
+  let rng = make_rng(44)
+  guard new_approval_bridge(client.origin,Some("test"),client.transport,rng,client.clock) is Ok(bridge) else { panic("bridge") }
+  let issuer = DroppassLeaseIssuer::{
+    client,vault:v,bearer:fn() { Ok("test") },
+    random_bytes:fn(n) { match (rng.fill)(n) { Ok(b) => b; _ => panic("rng") } },
+  }
+  let hook = bridge_as_sync_hook(bridge,lease_issuer=Some(issuer))
+  let meta = sync::DroppassGrant::{mode:"env",mine:false,run_on:false,cross_ws:false,exp_secs:60L}
+  let payload = "{\"fields\":{\"value\":\"sample\"}}"
+  let reject = fn(m : sync::DroppassGrant, raw : String) -> Unit {
+    let refused = [false]
+    (hook.decide)("w","r",.Grant(m),Some("hour"),None,raw.to_bytes(),fn(verdict) {
+      guard verdict is .Rejected(e) else { panic("unsafe lease") }
+      refused[0] = e.code == "droppass_lease_unavailable"
+    })
+    must(refused[0],"fail closed")
+  }
+  let before = puts[0]
+  for bad in [sync::DroppassGrant::{..meta,mine:true},sync::DroppassGrant::{..meta,run_on:true},sync::DroppassGrant::{..meta,cross_ws:true},sync::DroppassGrant::{..meta,mode:"cookie"},sync::DroppassGrant::{..meta,exp_secs:0L},sync::DroppassGrant::{..meta,exp_secs:86401L}] {
+    reject(bad,payload)
+  }
+  for raw in ["{\"kind\":\"login\",\"fields\":{\"password\":\"sample\"}}","{\"kind\":\"file\",\"fields\":{\"content\":\"sample\"}}","{\"kind\":\"ssh_key\",\"fields\":{\"private_key\":\"sample\"}}"] {
+    must(lease_value(raw.to_bytes()) is Some("sample"),"station field")
+  }
+  for bad in ["{\"fields\":{\"note\":\"sample\"}}","{\"kind\":\"browser\",\"fields\":{\"cookies\":\"sample\"}}","{\"kind\":\"browser\",\"fields\":{\"value\":\"sample\"}}","{\"kind\":\"login\",\"fields\":{\"value\":\"sample\"}}","bad","{\"fields\":{\"value\":\"\"}}","{\"fields\":{\"value\":\"a\\u0000\"}}","{\"fields\":{\"value\":\"a\",\"b\":\"b\"}}"] {
+    reject(meta,bad)
+  }
+  must(puts[0] == before,"validation before PUT")
+  offline[0] = true
+  reject(meta,payload)
+  offline[0] = false
+  for mode in ["env","proxy"] {
+    let m = sync::DroppassGrant::{..meta,mode}
+    (hook.decide)("w","r",.Grant(m),Some("hour"),None,payload.to_bytes(),fn(verdict) {
+      guard verdict is .ProceedWithPayload(raw) else { panic("grant") }
+      guard json_parse_bytes(raw) is Ok(Obj(top)) else { panic("object") }
+      must(top.length() == 1 && top[0].0 == "lease","only lease")
+      let j = top[0].1
+      guard j is Obj(entries) else { panic("lease") }
+      must(entries.length() == 7 && expiry[0] == "80","contract")
+      guard decode_test_lease(j) is Ok(env) else { panic("fields") }
+      must(env.origin == client.origin && env.vault == v && lease_id_ok(env.id),"address")
+      must(open_lease_once(client,env,deliver).is_ok(),"station claim")
+    })
+    (hook.commit)("w","r",mode == "proxy")
+    (hook.commit)("w","r",false)
+    must((share[0] == "") == (mode == "env"),"revoke only failed delivery")
+  }
+  must(puts[0] == before + 3 && deliveries[0] == 4,"two issued and one offline")
+}
+
+fn decode_test_lease(j : base_codec::Json) -> Result[LeaseEnvelope,BridgeError] {
+  Ok(LeaseEnvelope::{
+    origin:j_req_str(j,"origin")?, vault:j_req_str(j,"vault")?, id:j_req_str(j,"id")?,
+    local_half:j_req_b64url(j,"local_half")?, token:j_req_b64url(j,"token")?,
+    nonce:j_req_b64url(j,"nonce")?, ciphertext:j_req_b64url(j,"ciphertext")?,
+  })
 }
 
 test "configured timed approvals without a lease context cannot fall back to Mesh" {
