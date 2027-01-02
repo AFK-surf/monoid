@@ -469,14 +469,6 @@ pub fn chat_item_to_json(row : TypedChatItem) -> String {
   strip_null_fields_keeping(json::to_string(row), [], [])
 }
 
-pub fn chat_moving_to_json(m : TypedChatMoving) -> String {
-  strip_null_fields_keeping(json::to_string(m), [], [])
-}
-
-pub fn move_failed_to_json(f : TypedMoveFailed) -> String {
-  strip_null_fields_keeping(json::to_string(f), [], [])
-}
-
 /// Decode a `TypedChatItem` directly from JSON text (SQLite `chat_row.sent`), without building a `base_codec::Json` tree.
 pub fn chat_item_from_json(text : String) -> Option[TypedChatItem] {
   let got : Result[TypedChatItem, json::DecodeError] = json::from_str(text)

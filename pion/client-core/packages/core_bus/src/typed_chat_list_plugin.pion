@@ -117,7 +117,3 @@ pub fn clp_tag_wire_bytes(t : String) -> Int {
 pub fn clp_page_wire_bytes(p : TypedClpPage) -> Int {
   strip_null_fields(json::to_string(p)).to_bytes().length()
 }
-
-pub fn clp_summary_wire_bytes(s : TypedClpSummary) -> Int {
-  strip_null_fields(json::to_string(s)).to_bytes().length()
-}

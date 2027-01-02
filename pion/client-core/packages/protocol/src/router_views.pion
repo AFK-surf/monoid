@@ -537,7 +537,11 @@ pub fn view_as_json_from(prev : Option[(core_bus::TypedView, base_codec::Json)],
           base_codec::Json::Arr(rv_share_by_key(
             ps.items, pja, ns.items,
             fn(x) { x.station }, fn(a, b) { physical_equal(a, b) || a == b },
-            fn(_o, _oj, _n) { None }, fn(n) { parse_json_or_str(core_bus::station_row_to_json(n)) },
+            fn(_o, _oj, _n) { None },
+            fn(n) {
+              let t : base_codec::SanitizedCompactJson = n.to_tree()
+              t.j
+            },
           ))
         } else {
           view_as_json(now)

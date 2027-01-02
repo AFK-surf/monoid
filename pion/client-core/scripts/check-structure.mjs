@@ -378,7 +378,7 @@ const R28_JSON_ROUNDTRIP_MOST = {
   "pion/app/packages/core/src/bus_wire.pion": 1,
   "pion/app/packages/sfbase/src/view_typed.pion": 1,
   "pion/client-core/packages/present/src/chat_pages.pion": 1,
-  "pion/client-core/packages/protocol/src/router_views.pion": 2,
+  "pion/client-core/packages/protocol/src/router_views.pion": 1,
   "pion/client-core/packages/views/src/chat_typed_io.pion": 1,
 };
 const R28_SER = /(?:\.stringify\(|\bjson_stringify\(|\bjson::to_string\(|(?<!\bfn\s+)[A-Za-z0-9_]*_to_json\()/;
