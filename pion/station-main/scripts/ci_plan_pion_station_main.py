@@ -732,6 +732,8 @@ def plan_paths(
 
         if p.startswith("pion/station-test-harness/"):
             out["test_harness"] = True
+            if not is_test_source(p):
+                out["host_unit"] = True
             continue
 
         if p.startswith(SHELL_NATIVE_PREFIXES) or p in SHELL_NATIVE_EXACT:

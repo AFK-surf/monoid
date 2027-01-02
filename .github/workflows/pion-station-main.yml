@@ -709,7 +709,46 @@ jobs:
           unit_env=()
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
           at "phase 1 started"
-          env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host ${reach_args[@]+"${reach_args[@]}"} & p_test=$!
+          (
+            set -o pipefail
+            rc_t=0
+            env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects --exclude host_static_guards pion/station-host ${reach_args[@]+"${reach_args[@]}"} || rc_t=$?
+            # host_static_guards has zero Pion import edges and scans sibling .pion/.c trees via fs;
+            # run it unfiltered outside --affected-from so incremental reach never skips it.
+            rc_g=0
+            env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_static_guards pion/station-host --jobs 4 \
+              > "$RUNNER_TEMP/static-guards.out" 2>&1 || rc_g=$?
+            if [ "$rc_g" -ne 0 ]; then
+              echo "[static-guards] FAILED rc=$rc_g"
+              tail -n 60 "$RUNNER_TEMP/static-guards.out"
+            else
+              python3 - "$RUNNER_TEMP/static-guards.out" <<'PY' || { echo "[static-guards] INVALID JSON OR INCOMPLETE GUARD RUN"; tail -n 60 "$RUNNER_TEMP/static-guards.out"; rc_g=1; }
+          import json, sys
+          found = False
+          for line in reversed(open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()):
+              if line.startswith('{"ok":'):
+                  d = json.loads(line)
+                  assert isinstance(d, dict), "summary is not an object"
+                  assert d.get("ok") is True, f"ok={d.get('ok')!r}"
+                  sel = d.get("selection")
+                  assert sel is None or (isinstance(sel, dict) and sel.get("mode") != "affected"), f"unexpected selection={sel!r}"
+                  total, passed, failed = d.get("total"), d.get("passed"), d.get("failed")
+                  assert isinstance(total, int) and not isinstance(total, bool) and total >= 1, f"bad total={total!r}"
+                  assert isinstance(passed, int) and not isinstance(passed, bool) and passed == total, f"bad passed={passed!r}/{total!r}"
+                  assert isinstance(failed, int) and not isinstance(failed, bool) and failed == 0, f"bad failed={failed!r}"
+                  t = d.get("timings") or {}
+                  print(f"[static-guards] ok={d.get('ok')} passed={passed}/{total} build_ms={t.get('build_ms')} run_ms={t.get('run_ms')}")
+                  found = True
+                  break
+          assert found, "missing JSON summary line"
+          PY
+            fi
+            if [ "$rc_t" -ne 0 ] || [ "$rc_g" -ne 0 ]; then
+              rm -f "$reach_out"
+              [ "$rc_t" -ne 0 ] && exit "$rc_t"
+              exit "$rc_g"
+            fi
+          ) & p_test=$!
           binary="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           env PION_NO_PROVENANCE=1 ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           (
@@ -3734,7 +3773,6 @@ jobs:
             echo "reach mode: incremental (${label}, prev=${prev_key:-unknown})"
           }
           upkeep_reach_args=()
-          upkeep_use_aff=0
           upkeep_reach_dir="$HOME/.cache/pion-reach/station-host-upkeep-linux-x64"
           upkeep_reach_out="$RUNNER_TEMP/host-upkeep-reach.json"
           upkeep_ext_out="$RUNNER_TEMP/host-upkeep-ext.sha256"
@@ -3742,7 +3780,6 @@ jobs:
           if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ github.event_name }}" = "merge_group" ]; then
             select_reach_args "host_upkeep" "$upkeep_reach_dir/host_upkeep.json" "$upkeep_reach_dir/ext.sha256" "$upkeep_ext_now" "${PREV_REACH_KEY:-}"
             upkeep_reach_args=(${selected_reach_args[@]+"${selected_reach_args[@]}"})
-            [ "${#upkeep_reach_args[@]}" -eq 0 ] || upkeep_use_aff=1
           elif [ "${{ github.ref }}" = "refs/heads/main" ] && { [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; }; then
             toolchain_rev=$(cat "$PION_TOOLCHAIN_FILE")
             [ "${#toolchain_rev}" -eq 40 ] || { echo "::error::invalid host toolchain rev '$toolchain_rev'"; exit 1; }
@@ -3752,7 +3789,6 @@ jobs:
             rm -f "$upkeep_reach_out" "$upkeep_ext_out"
             printf '%s\n' "$upkeep_ext_now" > "$upkeep_ext_out"
             select_reach_args "host_upkeep" "$upkeep_reach_dir/host_upkeep.json" "$upkeep_reach_dir/ext.sha256" "$upkeep_ext_now" "${PREV_REACH_KEY:-}"
-            [ "${#selected_reach_args[@]}" -eq 0 ] || upkeep_use_aff=1
             upkeep_reach_args=(${selected_reach_args[@]+"${selected_reach_args[@]}"} --write-reach "$upkeep_reach_out")
           fi
           rc=0
@@ -3763,32 +3799,6 @@ jobs:
               bash scripts/with-timeout.sh "$deadline" env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_upkeep pion/station-host --jobs 4 ${upkeep_reach_args[@]+"${upkeep_reach_args[@]}"} \
               > "$RUNNER_TEMP/upkeep-unit.out" 2>&1 || rc_u=$?
             [ "$rc_u" -eq 0 ] || rm -f "$upkeep_reach_out" "$upkeep_ext_out"
-            # Static upkeep source guards live in zero-dependency host_static_guards and walk sibling .pion trees outside host_upkeep;
-            # always run them on affected PR / merge_group runs.
-            if [ "$rc_u" -eq 0 ] && [ "$upkeep_use_aff" -eq 1 ]; then
-              rc_ug=0
-              bash scripts/with-timeout.sh "$deadline" env PION_NO_PROVENANCE=1 ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --package host_static_guards pion/station-host --jobs 4 --filter "each periodic step has one caller" --filter "parity(storage-classes): every top-level name" \
-                > "$RUNNER_TEMP/upkeep-unit-guards.out" 2>&1 || rc_ug=$?
-              if [ "$rc_ug" -ne 0 ]; then
-                echo "[unit-guards] FAILED rc=$rc_ug"
-                tail -n 40 "$RUNNER_TEMP/upkeep-unit-guards.out"
-                rc_u="$rc_ug"
-              else
-                python3 - "$RUNNER_TEMP/upkeep-unit-guards.out" <<'PY' || { echo "[unit-guards] INVALID JSON OR MISSING GUARD TESTS"; rc_u=1; }
-          import json, sys
-          found = False
-          for line in reversed(open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()):
-              if line.startswith('{"ok":'):
-                  d = json.loads(line)
-                  assert d.get("ok") is True and d.get("total", 0) >= 2, f"bad guard result: ok={d.get('ok')!r} total={d.get('total')!r}"
-                  t = d.get("timings") or {}
-                  print(f"[unit-guards] ok={d.get('ok')} passed={d.get('passed')}/{d.get('total')} build_ms={t.get('build_ms')} run_ms={t.get('run_ms')}")
-                  found = True
-                  break
-          assert found, "missing JSON summary line"
-          PY
-              fi
-            fi
             python3 - "$RUNNER_TEMP/upkeep-unit.out" "$rc_u" <<'PY'
           import json, sys
           path, rc = sys.argv[1], int(sys.argv[2])

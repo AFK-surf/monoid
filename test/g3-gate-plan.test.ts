@@ -2933,12 +2933,15 @@ test("pion-station-main Linux reach writers refresh incrementally with fail-clos
     }
     const helperUses = script.split(job.helperMarker).length - 1;
     assert.equal(helperUses, 2, `${job.name}: select_reach_args must guard both PR/MQ and main push/dispatch`);
-    if (job.name === "station-host-upkeep") {
+    if (job.name === "station-host") {
       assert.match(
         script,
-        /select_reach_args "host_upkeep"[\s\S]*?\[ "\$\{#selected_reach_args\[@\]\}" -eq 0 \] \|\| upkeep_use_aff=1/,
-        "station-host-upkeep: main incremental runs must set upkeep_use_aff=1 for sibling-tree guards",
+        /pionc test --json --timings --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects --exclude host_static_guards pion\/station-host \$\{reach_args\[@\]\+"\$\{reach_args\[@\]\}"\}/,
+        "station-host: incremental reach run must exclude host_static_guards",
       );
+      const guardLine = script.match(/pionc test --json --timings --package host_static_guards pion\/station-host --jobs 4[^\n\\]*/)?.[0];
+      assert.ok(guardLine, "station-host: must run full host_static_guards unconditionally");
+      assert.doesNotMatch(guardLine, /--filter|--affected-from|reach_args/, "station-host: host_static_guards must run unfiltered and outside reach");
     }
   }
 

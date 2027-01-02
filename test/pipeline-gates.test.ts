@@ -2208,12 +2208,14 @@ test("pion-station-main: station-host-sessions, station-host-upkeep, and station
   for (const [name, re] of suites) {
     assert.equal(count(sessions, re) + count(upkeep, re) + count(connects, re), 1, `${name} runs in exactly one of the three jobs`);
   }
-  const upkeepGuard = /pionc test --json --timings --package host_static_guards pion\/station-host --jobs 4 --filter "each periodic step has one caller" --filter "parity\(storage-classes\): every top-level name"/;
-  assert.equal(count(sessions, upkeepGuard), 0, "host_upkeep reach guard is not station-host-sessions'");
-  assert.equal(count(connects, upkeepGuard), 0, "host_upkeep reach guard is not station-host-connects'");
-  assert.equal(count(upkeep, upkeepGuard), 1, "host_upkeep reach guard runs once in station-host-upkeep");
-  const guardAt = upkeep.search(upkeepGuard);
-  assert.ok(upkeep.slice(Math.max(0, guardAt - 400), guardAt).includes('if [ "$rc_u" -eq 0 ] && [ "$upkeep_use_aff" -eq 1 ]; then'), "host_upkeep reach guard only runs when affected-from is used");
+  const stationHost = jobBlock(stationMain, "station-host");
+  const staticGuards = /pionc test --json --timings --package host_static_guards pion\/station-host\b/;
+  assert.equal(count(sessions, staticGuards), 0, "host_static_guards is not station-host-sessions'");
+  assert.equal(count(upkeep, staticGuards), 0, "host_static_guards is not station-host-upkeep'");
+  assert.equal(count(connects, staticGuards), 0, "host_static_guards is not station-host-connects'");
+  assert.equal(count(stationHost, staticGuards), 1, "host_static_guards runs once in station-host");
+  const guardLine = stationHost.split("\n").find((l) => staticGuards.test(l))!;
+  assert.doesNotMatch(guardLine, /--filter|--affected-from|reach_args/, "host_static_guards runs unfiltered outside incremental reach");
   for (const flag of ["--core-part-a", "--core-part-b --without-feishu-r2-profile", "--feishu-wsr", "--r2-parity", "--account-profile", "--linux-desktop-media-portal", "--linux-desktop-media-rest", "--comma-ws", "--tail-only --without-x11", "--x11-desktop-e2e", "--read-lane-skills", "--wave7b"]) {
     assert.equal(count(connects, new RegExp(`"\\$hc_bin" ${flag}( |$)`)), 1, `host_connects tests ${flag} in station-host-connects`);
   }
