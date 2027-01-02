@@ -250,15 +250,18 @@ fn vcs_switch_provider(
   next_provider : String,
   on_error : (String) -> Unit,
 ) -> Unit {
-  // Atomic `prefs.set` with `voiceProvider` and cleared incompatible `voiceConfig` in one call.
+  // Atomic `prefs.set` with explicit `null` removals because `voiceConfig` is merged per key in `store/src/prefs.pion`.
   let pairs : Array[(String, codec::Json)] = [("voiceProvider", settings::str(next_provider))]
   let cur_voice = sfbase::voice_name_of(prefs)
   let cur_model = sfbase::voice_model_of(prefs)
   let keep_voice = if cur_voice != "" && sfbase::voice_valid_for(next_provider, cur_voice) != "" { cur_voice } else { "" }
   if cur_voice != keep_voice || cur_model != "" {
     let cfg_pairs : Array[(String, codec::Json)] = []
-    if keep_voice != "" {
-      cfg_pairs.push(("voice", settings::str(keep_voice)))
+    if cur_voice != keep_voice {
+      cfg_pairs.push(("voice", codec::Json::Null))
+    }
+    if cur_model != "" {
+      cfg_pairs.push(("model", codec::Json::Null))
     }
     pairs.push(("voiceConfig", settings::obj(cfg_pairs)))
   }

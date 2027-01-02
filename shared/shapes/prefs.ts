@@ -95,6 +95,11 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["handoff", "bool", { default: true, doc: "An item's link from outside is offered to the desktop app first (a computer's browser)." }],
     ["locale", opt("String"), { default: true, skipNone: true, doc: "The device's language as its host says (`zh-CN`, `en-US`, …); none until told." }],
   ], { doc: "What this device is, as its host told the core at start (`client.device`), and what follows from it.", keepNone: true }),
+  VoiceCodexProfile: struct([
+    ["station", "String"],
+    ["id", "String"],
+    ["label", opt("String")],
+  ], { doc: "Selected workspace Codex subscription Profile shared with voice calls across desktop and mobile." }),
   PrefsView: struct([
     ["onlyMine", "bool", { default: true, doc: "The lists show only the chats and connects the viewer takes part in." }],
     ["onlyWatching", "bool", { default: true, doc: "The chat list shows only the watching chats (监控中); never with `only_mine`." }],
@@ -163,8 +168,9 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["speechStation", opt("String"), { doc: "The station (its address) a `station` `speechMode` runs `speechPlugin` on." }],
     ["speechPorts", opt("String"), { doc: "The local ports a `device` speech plugin may reach at `127.0.0.1` on this device, comma-separated (eight at\nmost); none, no local service." }],
     ["speechConfig", map("String"), { default: true, doc: "The choices each speech-to-text plugin is given on this device (a built-in provider's region or model), by\n`<plugin id>.<name>`: each a string of at most 128 bytes, 32 at most." }],
-    ["voiceProvider", opt("String"), { doc: "The full-duplex voice call provider selected on this device: `codex`, `gemini`, `\"\"` (unset), or absent." }],
+    ["voiceProvider", opt("String"), { doc: "The full-duplex voice call provider selected on this device: `codex`, `gemini`, `off`, `\"\"` (unset), or absent." }],
     ["voiceConfig", map("Value"), { default: true, doc: "Flat settings passed to the selected voice call provider (for example `voice`, `model`): up to 32 keys\nmatching `[a-z0-9._-]{1,80}`, each a string (up to 128 UTF-8 bytes), boolean, or safe integer, up to 2048\nserialized UTF-8 bytes total; rejects credential-like key names containing `key`, `token`, `secret`, `password`,\nor `auth`." }],
+    ["voiceCodexProfile", opt("VoiceCodexProfile"), { doc: "Workspace Codex subscription Profile selected for voice calls (shared with Skydive across desktop and mobile)." }],
     ["sendKey", opt("String"), { doc: "How the composer sends on this device (快捷键): `mod`, ⌘Enter (Ctrl+Enter elsewhere), Enter and ⇧Enter a new\nline; or (none) Enter, ⇧Enter a new line. A screen's keyboard's Enter is a new line whatever this says." }],
     ["reports", opt("String"), { doc: "Device trace preference: `off`, or absent for on." }],
     ["archiveHint", opt("String"), { doc: "When a done chat is offered to archive (drawn faded): `off`, never; (none) `done`, whenever nothing is\nleft in it (`reviewed`, which a device from before kept, is read as `done`). Archiving with one tap is there whatever\nthis says." }],

@@ -161,3 +161,31 @@ test "voiceCodexProfile round-trips through prefs.set/get and rejects invalid sh
   vp_must(vp_wire(core, "{\"id\":21,\"call\":\"prefs.set\",\"params\":{\"voiceCodexProfile\":null}}").contains("\"ok\""), "null clears profile")
   vp_must(!vp_wire(core, "{\"id\":22,\"call\":\"prefs.get\",\"params\":{}}").contains("\"voiceCodexProfile\""), "cleared")
 }
+
+test "voiceCodexProfile projects through real prefs subscription PrefsView and P2-1 explicit nulls clear model while preserving other keys" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-voice-sub-proj") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let station = SimStation::new(rt)
+  let core = ClientCore::new("ws-vps", "ws-vps/st1", rt, db, station.transport(), fn() -> Unit {})
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+
+  // Persist profile BEFORE subscribing (simulates mobile cold start reading `prefs` topic).
+  vp_must(vp_wire(core, "{\"id\":1,\"call\":\"prefs.set\",\"params\":{\"voiceProvider\":\"gemini\",\"voiceConfig\":{\"voice\":\"Puck\",\"model\":\"gemini-2.5-flash\",\"barge.in\":true},\"voiceCodexProfile\":{\"station\":\"ws-vps/st1\",\"id\":\"prof-2\",\"label\":\"kai@example.com\"}}}").contains("\"ok\""), "seed prefs ok")
+  let initial = vp_wire(core, "{\"id\":2,\"subscribe\":{\"topic\":\"prefs\"}}")
+  vp_must(initial.contains("\"voiceCodexProfile\"") && initial.contains("\"prof-2\"") && initial.contains("\"kai@example.com\""), "initial prefs topic projection includes voiceCodexProfile: " + initial)
+
+  // Live update pushes updated profile through PrefsView.
+  let updated = vp_wire(core, "{\"id\":3,\"call\":\"prefs.set\",\"params\":{\"voiceCodexProfile\":{\"station\":\"ws-vps/st1\",\"id\":\"prof-3\",\"label\":\"lin@example.com\"}}}")
+  vp_must(updated.contains("\"prof-3\"") && updated.contains("\"lin@example.com\""), "live prefs topic push includes updated voiceCodexProfile: " + updated)
+
+  // P2-1: Switching provider with explicit nulls clears old voice and model while keeping unrelated keys.
+  vp_must(vp_wire(core, "{\"id\":4,\"call\":\"prefs.set\",\"params\":{\"voiceProvider\":\"codex\",\"voiceConfig\":{\"voice\":null,\"model\":null}}}").contains("\"ok\""), "atomic switch ok")
+  let after = vp_wire(core, "{\"id\":5,\"call\":\"prefs.get\",\"params\":{}}")
+  vp_must(after.contains("\"voiceProvider\":\"codex\""), "provider updated to codex: " + after)
+  vp_must(!after.contains("\"voice\":\"Puck\"") && !after.contains("\"model\":\"gemini-2.5-flash\""), "old voice and model removed: " + after)
+  vp_must(after.contains("\"barge.in\":true"), "unrelated voiceConfig key preserved: " + after)
+}

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "settings"
 
 fn vc_app_must(ok : Bool, msg : String) -> Unit {
@@ -476,9 +477,18 @@ test "voice_call Round 4 regressions: revoke, preflight race, 401/audio race, sy
   voice_rt.delegation_dispatched = "del-r"
   voice_set_delegation_awaiting(true)
   voice_complete_delegation(src_retry, "del-r", "hello")
-  vc_app_must(del_attempts == 3 && !voice_rt.delegation_awaiting_reply && voice_rt.delegation_pending_id == "", "initial + 2 retries then clean closeout")
+  let exhausted = voice_call_state.untracked()
+  vc_app_must(del_attempts == 3 && !voice_rt.delegation_awaiting_reply && voice_rt.delegation_pending_id == "" && exhausted.phase == "error" && exhausted.error_code == "delegation_failed", "initial + 2 retries then stop call with delegation_failed")
 
-  // Snapshot removing pending delegation clears awaiting
+  // Snapshot removing pending delegation clears awaiting (on a fresh active call)
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    session_id: "vs-del",
+    provider: "gemini",
+    ws: "ws-1",
+    phase: "delegating",
+    delegation_id: "del-gone",
+  })
   voice_set_delegation_awaiting(true)
   voice_rt.delegation_pending_id = "del-gone"
   let snap_cleared = settings::obj([
@@ -524,5 +534,334 @@ test "voice_call Round 4 regressions: revoke, preflight race, 401/audio race, sy
   voice_start_capture()
   vc_app_must(!voice_rt.capture_on && speech_told.is_empty(), "capture must not start while session_id is empty")
   speech_record.v = false
+  voice_call_reset()
+}
+
+test "voice_call Round 5 regressions: auto-preflight mute preserved, delegation echo correlation, stop retry/reset, delegation exhaustion, owner-scoped revoke" {
+  // 1. P1-1: Real auto-dial voice_call_start preflight preserves manual mute toggled before secretStatus resolves
+  voice_call_reset()
+  let h = hostapi::host()
+  let prev_said = h.app_said
+  h.app_said = fn(name) {
+    if name == "speech.capabilities" { "{\"native\":true,\"pcm\":true,\"device\":true}" } else { "" }
+  }
+  let calls : Array[(String, codec::Json)] = []
+  let mut secret_cb : Option[(Result[codec::Json, codec::Json]) -> Unit] = Option::None
+  let src_auto = made_source(
+    topic=fn(name, _) {
+      if name == "prefs" { Some(settings::obj([("voiceProvider", settings::str(""))])) } else { Option::None }
+    },
+    call=fn(name, params, cb) {
+      calls.push((name, params))
+      if name == "voice.secretStatus" {
+        secret_cb = Some(cb)
+      } else if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-preflight"))])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  speech_record.v = true
+  speech_told.clear()
+  voice_call_start(src_auto, "ws-1", "ws-1/st-1", "k-auto", "Auto", 1.0, session="s-auto")
+  vc_app_must(voice_call_state.untracked().phase == "connecting", "auto-dial enters connecting before secretStatus")
+  // User toggles mute DURING preflight
+  voice_call_toggle_mute(src_auto)
+  vc_app_must(voice_call_state.untracked().user_muted, "mute toggled during preflight")
+  match secret_cb {
+    Some(cb) => cb(Ok(settings::obj([("configured", codec::Json::True), ("source", settings::str("voice"))])))
+    Option::None => panic("expected voice.secretStatus callback")
+  }
+  let mut saw_speech_start = false
+  for t in speech_told {
+    if t.starts_with("speech.start") { saw_speech_start = true }
+  }
+  let mut saw_muted_true = false
+  for c in calls {
+    if c.0 == "voice.mute" && settings::flag(Some(c.1), "muted") { saw_muted_true = true }
+  }
+  vc_app_must(!saw_speech_start && !voice_rt.capture_on && saw_muted_true && voice_call_state.untracked().user_muted, "preflight mute must suppress speech.start and send voice.mute=true")
+  speech_record.v = false
+  h.app_said = prev_said
+
+  // 2. P1-2: Full delegation timeline (unloaded -> historical seq=5 -> clientKey ack -> echo seq=10 -> reply seq=11), NO hand-set baseline
+  voice_call_reset()
+  kept_reset()
+  let mut chat_json : Option[codec::Json] = Option::None
+  let chat_rev = signals::signal(0)
+  let mut send_cb : Option[(Result[codec::Json, codec::Json]) -> Unit] = Option::None
+  calls.clear()
+  let src_del = made_source(
+    topic=fn(name, _) {
+      if name == "chat" {
+        chat_rev.get() |> ignore
+        chat_json
+      } else {
+        Option::None
+      }
+    },
+    call=fn(name, params, cb) {
+      calls.push((name, params))
+      if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-del-r5"))])))
+      } else if name == "chat.send" {
+        send_cb = Some(cb)
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  let r_del = chat_ref("ws-1/st-1", "s-del")
+  let ck_del = voice_call_chat_key(r_del)
+  let set_chat = fn(j : Option[codec::Json]) -> Unit {
+    chat_json = j
+    chat_rev.set(chat_rev.untracked() + 1)
+    chat_reads_forget_from(src_del, r_del)
+  }
+  voice_begin_with_provider(src_del, "gemini", "ws-1", "ws-1/st-1", ck_del, "Del", 1.0, "s-del", "", "")
+  let snap_del = settings::obj([
+    ("sessionId", settings::str("vs-del-r5")),
+    ("provider", settings::str("gemini")),
+    ("chatKey", settings::str(ck_del)),
+    ("phase", settings::str("delegating")),
+    ("muted", codec::Json::False),
+    ("userTranscript", settings::str("")),
+    ("assistantTranscript", settings::str("")),
+    ("pendingDelegation", settings::obj([("id", settings::str("del-echo")), ("prompt", settings::str("run check"))])),
+    ("stopAgentSeq", codec::Json::Number(0.0, Option::None)),
+    ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+    ("errorCode", settings::str("")),
+    ("errorMessage", settings::str("")),
+  ])
+  voice_sync_session(src_del, Some(snap_del))
+  // chat.send acknowledges with clientKey "ck-echo-1"
+  match send_cb {
+    Some(cb) => cb(Ok(settings::obj([("clientKey", settings::str("ck-echo-1"))])))
+    Option::None => panic("expected chat.send callback")
+  }
+  // Step A: chat unloaded
+  let obs0 = voice_chat_observe(src_del, r_del)
+  voice_on_agent_state(src_del, ck_del, obs0.1, obs0.3, obs0.4, loaded=obs0.0, matched_user_seq=obs0.2)
+  // Step B: chat loaded with historical agent reply seq=5, user message NOT echoed yet
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([
+        ("seq", codec::Json::Number(5.0, Option::None)),
+        ("authorKind", settings::str("agent")),
+        ("text", settings::str("OLD HISTORY")),
+      ]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  let obs1 = voice_chat_observe(src_del, r_del)
+  vc_app_must(obs1.0 && obs1.2 == 0L && obs1.3 == 0L, "unmatched clientKey must not surface historical seq=5 (loaded=" + obs1.0.to_string() + ", matched=" + obs1.2.to_string() + ", reply=" + obs1.3.to_string() + ")")
+  voice_on_agent_state(src_del, ck_del, obs1.1, obs1.3, obs1.4, loaded=obs1.0, matched_user_seq=obs1.2)
+  let mut any_res = false
+  for c in calls { if c.0 == "voice.delegationResult" { any_res = true } }
+  vc_app_must(!any_res, "historical reply must not be reported")
+  // Step C: user message echoed at seq=10 (still idle, no new agent reply yet)
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([
+        ("seq", codec::Json::Number(5.0, Option::None)),
+        ("authorKind", settings::str("agent")),
+        ("text", settings::str("OLD HISTORY")),
+      ]),
+      settings::obj([
+        ("seq", codec::Json::Number(10.0, Option::None)),
+        ("authorKind", settings::str("user")),
+        ("mine", codec::Json::True),
+        ("outgoing", settings::str("ck-echo-1")),
+        ("text", settings::str("run check")),
+      ]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  let obs2 = voice_chat_observe(src_del, r_del)
+  vc_app_must(obs2.0 && obs2.2 == 10L && obs2.3 == 0L, "echoed user seq=10 recorded, old seq=5 excluded")
+  voice_on_agent_state(src_del, ck_del, obs2.1, obs2.3, obs2.4, loaded=obs2.0, matched_user_seq=obs2.2)
+  for c in calls { if c.0 == "voice.delegationResult" { any_res = true } }
+  vc_app_must(!any_res, "still waits for target agent reply after user echo")
+  // Step D: target agent reply arrives at seq=11
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([
+        ("seq", codec::Json::Number(5.0, Option::None)),
+        ("authorKind", settings::str("agent")),
+        ("text", settings::str("OLD HISTORY")),
+      ]),
+      settings::obj([
+        ("seq", codec::Json::Number(10.0, Option::None)),
+        ("authorKind", settings::str("user")),
+        ("mine", codec::Json::True),
+        ("outgoing", settings::str("ck-echo-1")),
+        ("text", settings::str("run check")),
+      ]),
+      settings::obj([
+        ("seq", codec::Json::Number(11.0, Option::None)),
+        ("authorKind", settings::str("agent")),
+        ("text", settings::str("NEW REPLY 11")),
+      ]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  let obs3 = voice_chat_observe(src_del, r_del)
+  voice_on_agent_state(src_del, ck_del, obs3.1, obs3.3, obs3.4, loaded=obs3.0, matched_user_seq=obs3.2)
+  let mut got_11 = false
+  for c in calls {
+    if c.0 == "voice.delegationResult" && settings::text(Some(c.1), "output") == "NEW REPLY 11" { got_11 = true }
+  }
+  vc_app_must(got_11, "target reply seq=11 reported")
+
+  // 3. P1-3a & P1-3b: stopAgentSeq retries on session.stop error and resets cleanly across new calls
+  voice_call_reset()
+  let mut stop_calls = 0
+  let stop_chat = settings::obj([
+    ("messages", codec::Json::Array([])),
+    ("agents", codec::Json::Array([
+      settings::obj([
+        ("status", settings::str("running")),
+        ("session", settings::obj([("key", settings::str("ag-1"))])),
+      ]),
+    ])),
+  ])
+  let src_stop = made_source(
+    topic=fn(name, _) {
+      if name == "chat" { Some(stop_chat) } else { Option::None }
+    },
+    call=fn(name, _, cb) {
+      if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-stop-1"))])))
+      } else if name == "session.stop" {
+        stop_calls += 1
+        if stop_calls == 1 {
+          cb(Err(settings::obj([("code", settings::str("transient"))])))
+        } else {
+          cb(Ok(settings::obj([])))
+        }
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  voice_begin_with_provider(src_stop, "gemini", "ws-1", "ws-1/st-1", "k-st", "Stop", 1.0, "s-st", "", "")
+  let snap_stop1 = settings::obj([
+    ("sessionId", settings::str("vs-stop-1")),
+    ("provider", settings::str("gemini")),
+    ("chatKey", settings::str("k-st")),
+    ("phase", settings::str("listening")),
+    ("muted", codec::Json::False),
+    ("userTranscript", settings::str("")),
+    ("assistantTranscript", settings::str("")),
+    ("stopAgentSeq", codec::Json::Number(1.0, Option::None)),
+    ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+    ("errorCode", settings::str("")),
+    ("errorMessage", settings::str("")),
+  ])
+  voice_sync_session(src_stop, Some(snap_stop1))
+  vc_app_must(stop_calls == 2 && voice_rt.stop_seq_seen == 1L && !voice_pending_stop_sig.untracked(), "session.stop retries once on error and consumes seq on success")
+  // New call resets stop_seq_seen back to 0 so seq=1 on call B is NOT skipped (P1-3b)
+  voice_begin_with_provider(src_stop, "gemini", "ws-1", "ws-1/st-1", "k-st-2", "Stop2", 2.0, "s-st", "", "")
+  vc_app_must(voice_rt.stop_seq_seen == 0L, "new call resets stop_seq_seen")
+  // Stale expected_gen snapshot is ignored (P1-A defense in depth)
+  voice_sync_session(src_stop, Some(snap_stop1), expected_gen=voice_rt.start_gen - 1L)
+  vc_app_must(stop_calls == 2, "stale expected_gen snapshot ignored")
+
+  // 4. P1-4: Cancel before late chat.send Err suppresses delegationResult; 3x failure ends call cleanly
+  voice_call_reset()
+  calls.clear()
+  let mut err_send_cb : Option[(Result[codec::Json, codec::Json]) -> Unit] = Option::None
+  let src_p14 = made_source(call=fn(name, params, cb) {
+    calls.push((name, params))
+    if name == "voice.start" {
+      cb(Ok(settings::obj([("sessionId", settings::str("vs-p14"))])))
+    } else if name == "chat.send" {
+      err_send_cb = Some(cb)
+    } else if name == "voice.delegationResult" {
+      cb(Err(settings::obj([("code", settings::str("net")), ("message", settings::str("boom"))])))
+    } else {
+      cb(Ok(settings::obj([])))
+    }
+  })
+  voice_begin_with_provider(src_p14, "gemini", "ws-1", "ws-1/st-1", "k-p14", "P14", 1.0, "s-p14", "", "")
+  let snap_p14 = settings::obj([
+    ("sessionId", settings::str("vs-p14")),
+    ("provider", settings::str("gemini")),
+    ("chatKey", settings::str("k-p14")),
+    ("phase", settings::str("delegating")),
+    ("muted", codec::Json::False),
+    ("userTranscript", settings::str("")),
+    ("assistantTranscript", settings::str("")),
+    ("pendingDelegation", settings::obj([("id", settings::str("del-cancel")), ("prompt", settings::str("x"))])),
+    ("stopAgentSeq", codec::Json::Number(0.0, Option::None)),
+    ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+    ("errorCode", settings::str("")),
+    ("errorMessage", settings::str("")),
+  ])
+  voice_sync_session(src_p14, Some(snap_p14))
+  // Snapshot clears delegation BEFORE chat.send Err arrives
+  let snap_p14_clr = settings::obj([
+    ("sessionId", settings::str("vs-p14")),
+    ("provider", settings::str("gemini")),
+    ("chatKey", settings::str("k-p14")),
+    ("phase", settings::str("listening")),
+    ("muted", codec::Json::False),
+    ("userTranscript", settings::str("")),
+    ("assistantTranscript", settings::str("")),
+    ("stopAgentSeq", codec::Json::Number(0.0, Option::None)),
+    ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+    ("errorCode", settings::str("")),
+    ("errorMessage", settings::str("")),
+  ])
+  voice_sync_session(src_p14, Some(snap_p14_clr))
+  match err_send_cb {
+    Some(cb) => cb(Err(settings::obj([("code", settings::str("fail")), ("message", settings::str("late err"))])))
+    Option::None => panic("expected chat.send callback")
+  }
+  let mut dr_count = 0
+  for c in calls { if c.0 == "voice.delegationResult" { dr_count += 1 } }
+  vc_app_must(dr_count == 0, "late chat.send Err after cancel must not send delegationResult")
+  // Exhausting 3 delegationResult retries calls voice.stop and transitions UI to error (Core won't hang in delegating)
+  let snap_p14_2 = settings::obj([
+    ("sessionId", settings::str("vs-p14")),
+    ("provider", settings::str("gemini")),
+    ("chatKey", settings::str("k-p14")),
+    ("phase", settings::str("delegating")),
+    ("muted", codec::Json::False),
+    ("userTranscript", settings::str("")),
+    ("assistantTranscript", settings::str("")),
+    ("pendingDelegation", settings::obj([("id", settings::str("del-exhaust")), ("prompt", settings::str("y"))])),
+    ("stopAgentSeq", codec::Json::Number(0.0, Option::None)),
+    ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+    ("errorCode", settings::str("")),
+    ("errorMessage", settings::str("")),
+  ])
+  voice_sync_session(src_p14, Some(snap_p14_2))
+  voice_complete_delegation(src_p14, "del-exhaust", "result payload")
+  let mut dr_exhaust = 0
+  let mut stopped_on_exhaust = false
+  for c in calls {
+    if c.0 == "voice.delegationResult" && settings::text(Some(c.1), "delegationId") == "del-exhaust" { dr_exhaust += 1 }
+    if c.0 == "voice.stop" && settings::text(Some(c.1), "sessionId") == "vs-p14" { stopped_on_exhaust = true }
+  }
+  let end_p14 = voice_call_state.untracked()
+  vc_app_must(dr_exhaust == 3 && stopped_on_exhaust && end_p14.phase == "error" && end_p14.error_code == "delegation_failed", "exhausted delegationResult stops remote call and reports error")
+
+  // 5. P1-5: Signing out unrelated account B keeps A's call running; signing out A stops even while muted
+  voice_call_reset()
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    session_id: "vs-owner-a",
+    provider: "gemini",
+    ws: "ws-a",
+    phase: "listening",
+    user_muted: true,
+    owner_sub: "acct-a",
+  })
+  voice_on_owner_revoked("acct-b", "")
+  vc_app_must(voice_call_state.untracked().session_id == "vs-owner-a" && voice_call_active_untracked(), "signing out unrelated account B keeps A's call running")
+  voice_on_owner_revoked("acct-a", "")
+  vc_app_must(!voice_call_active_untracked() && voice_call_state.untracked().phase == "ended", "signing out owner account A stops muted call")
   voice_call_reset()
 }
