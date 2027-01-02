@@ -113,6 +113,9 @@ fn is_rig_station(w : World, data : String) -> Bool {
 }
 
 let EXPIRE_ARCHIVED_PAGE_SIZE : Int = 64
+let EXPIRE_ARCHIVED_CMFT_PER_STEP : Int = 4
+let EXPIRE_ARCHIVED_CMFT_BUDGET_MS : Int64 = 50L
+let EXPIRE_ARCHIVED_CMFT_SLICE_MS : Int64 = 200L
 let EXPIRE_ARCHIVED_MAX_WAIT_MS : Int64 = 3600000L
 
 fn next_expire_archived_at(now : Int64, due : Option[Int64]) -> Int64 {
@@ -128,10 +131,11 @@ fn next_expire_archived_at(now : Int64, due : Option[Int64]) -> Int64 {
 struct ExpireArchivedCursor {
   mut retention_at : Int64
   mut retention_key : String
+  mut archive_next_at : Int64
 }
 
 fn ExpireArchivedCursor::new() -> ExpireArchivedCursor {
-  ExpireArchivedCursor::{ retention_at: 0L, retention_key: "" }
+  ExpireArchivedCursor::{ retention_at: 0L, retention_key: "", archive_next_at: 0L }
 }
 
 fn expire_archived_workspaces(
@@ -143,20 +147,60 @@ fn expire_archived_workspaces(
   now : Int64,
   cursor : ExpireArchivedCursor,
   waits : WaitPool,
+  clock_ms~ : Option[() -> Int64] = None,
 ) -> Option[Int64] {
-  expire_archived_step(Some(w), db, jobs, owner, now, cursor, waits, fn() -> Option[Int64] { archive_policy_age(data) })
+  expire_archived_step(Some(w), db, jobs, owner, now, cursor, waits, fn() -> Option[Int64] { archive_policy_age(data) }, clock_ms=clock_ms)
+}
+
+fn earlier_due(a : Option[Int64], b : Option[Int64]) -> Option[Int64] {
+  match (a, b) { (Some(x), Some(y)) => Some(if x < y { x } else { y }); (Some(x), None) => Some(x); (None, y) => y }
 }
 
 fn expire_archived_step(
   world : Option[World], db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner,
   now : Int64, cursor : ExpireArchivedCursor, waits : WaitPool, policy : () -> Option[Int64],
+  clock_ms~ : Option[() -> Int64] = None,
 ) -> Option[Int64] {
-  for key in cmft_due(db,now,cursor) {
-    if !waits.has_room() { break }
-    if owner.active.contains(key) || owner.waiting.contains(key) || owner.cmft.has_settling(key) || has_auth_recheck_waiter(owner, key) || owner.rooms.held(key) { continue }
-    let _ = delete_session_deferred_at(world,now,db,jobs,owner,key,None,None,owner.copies,CloseWaiter::Retention,waits=Some(waits))
+  let rows = cmft_due_page(db, now, cursor)
+  let mut cmft_retry : Option[Int64] = None
+  if rows.length() > 0 {
+    let at = sql_db::int64_to_json(now)
+    let now_mono = match clock_ms { Some(f) => f; None => fn() -> Int64 { clock_monotonic_us() / 1000L } }
+    let began_ms = now_mono()
+    let mut processed = 0
+    let mut hit_budget = false
+    let mut has_last = false
+    let mut last_at = cursor.retention_at
+    let mut last_key = cursor.retention_key
+    for row in rows {
+      let (key, row_due) = row
+      if !waits.has_room() || processed >= EXPIRE_ARCHIVED_CMFT_PER_STEP || (processed > 0 && now_mono() - began_ms >= EXPIRE_ARCHIVED_CMFT_BUDGET_MS) {
+        hit_budget = true
+        break
+      }
+      has_last = true
+      last_at = row_due
+      last_key = key
+      if !(db.first(station_store::CMFT_READY, [base_codec::json_str(key), at]) is Ok(Some(_))) { continue }
+      if owner.active.contains(key) || owner.waiting.contains(key) || owner.cmft.has_settling(key) || has_auth_recheck_waiter(owner, key) || owner.rooms.held(key) { continue }
+      let _ = delete_session_deferred_at(world,now,db,jobs,owner,key,None,None,owner.copies,CloseWaiter::Retention,waits=Some(waits))
+      processed = processed + 1
+    }
+    if hit_budget {
+      if has_last {
+        cursor.retention_at = last_at
+        cursor.retention_key = last_key
+      }
+      cmft_retry = Some(now + EXPIRE_ARCHIVED_CMFT_SLICE_MS)
+    } else if rows.length() == EXPIRE_ARCHIVED_PAGE_SIZE {
+      cursor.retention_at = last_at
+      cursor.retention_key = last_key
+    } else {
+      cursor.retention_at = 0L
+      cursor.retention_key = ""
+    }
   }
-  if waits.empty_inflight.load() != 0 { return None }
+  if waits.empty_inflight.load() != 0 { return cmft_retry }
   if waits.empty_finished.load() != 0 {
     waits.empty_finished.store(0)
     let step = waits.archive.with_lock(fn(p) {
@@ -165,23 +209,34 @@ fn expire_archived_step(
       step
     })
     match step {
-      Some(Done(due)) => return due
-      Some(Retry) => return Some(now + ARCHIVE_RETRY_MS)
+      Some(Done(due)) => {
+        cursor.archive_next_at = next_expire_archived_at(now, due)
+        return earlier_due(cmft_retry, due)
+      }
+      Some(Retry) => {
+        let retry_at = now + ARCHIVE_RETRY_MS
+        cursor.archive_next_at = retry_at
+        return earlier_due(cmft_retry, Some(retry_at))
+      }
       _ => ()
     }
   }
   // (a policy that cannot be read empties nothing)
-  let age = match policy() { Some(v) => v; None => return None }
+  let age = match policy() { Some(v) => v; None => return cmft_retry }
   if age <= 0L {
+    cursor.archive_next_at = 0L
     waits.archive.with_lock(fn(p) {
       p.scan = None
       p.cleared_after = None
       p.cleared_age = 0L
       p.cleared_reconciled_ms = -1L
     })
-    return None
+    return cmft_retry
   }
-  if waits.try_submit_archive(owner, now, age) { None } else { Some(now + ARCHIVE_RETRY_MS) }
+  if cursor.archive_next_at > now {
+    return earlier_due(cmft_retry, Some(cursor.archive_next_at))
+  }
+  if waits.try_submit_archive(owner, now, age) { cmft_retry } else { earlier_due(cmft_retry, Some(now + ARCHIVE_RETRY_MS)) }
 }
 
 // A shell completion can wake the actor thousands of times during a remote sweep.

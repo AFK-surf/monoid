@@ -6,6 +6,7 @@
 // pool is full, is kept and goes together in the next.
 
 import "base_codec"
+import "host_mesh"
 import "host_runtime"
 import "sql_db"
 import "station_common"
@@ -46,9 +47,9 @@ fn IdentityLooks::ask(self : IdentityLooks, ws : String, member : Option[MemberL
 }
 
 /// The emails of the members who asked and were not taken out of the workspace since.
-fn FoundPlatformUsers::still_members(self : FoundPlatformUsers, w : World, data : String, now_ms : Int64) -> Array[String] {
+fn FoundPlatformUsers::still_members(self : FoundPlatformUsers, w : World, data : String, now_ms : Int64, plane~ : Option[host_mesh::PlaneInbox] = None) -> Array[String] {
   let out : Array[String] = []
-  for m in self.members { if member_revoked_at(w, data, self.ws, m.sub, now_ms) <= m.revoked_at { out.push(m.email) } }
+  for m in self.members { if member_revoked_at(w, data, self.ws, m.sub, now_ms, plane=plane) <= m.revoked_at { out.push(m.email) } }
   out
 }
 

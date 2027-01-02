@@ -118,6 +118,17 @@ test "identity looks: a member asking for the first time, whom nothing else tell
   il_end(dir, db)
 }
 
+test "identity looks: member_revoked_at uses plane snapshot and falls back when unset" (w : World) {
+  station_sys::set_world(w)
+  let dir = ai_make_dir("rev-snap")
+  ai_write_cloud_and_seen(dir, "ws-il", "[]", revocations_json="[{\"kind\":\"sub\",\"id\":\"sub-bob\",\"at\":10}]")
+  let inbox = host_mesh::PlaneInbox::new()
+  debug_assert(member_revoked_at(w, dir, "ws-il", "sub-bob", 50000L, plane=Some(inbox)) == 10L, "unset falls back to disk")
+  inbox.set_revocations([("ws-il", [("sub-bob", 42L)].to_imm())].to_imm())
+  debug_assert(member_revoked_at(w, dir, "ws-il", "sub-bob", 50000L, plane=Some(inbox)) == 42L, "prefers snapshot")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
 test "identity looks: a member taken out while the job looks is not bound" (w : World) {
   station_sys::set_world(w)
   let (dir, db, owner) = il_setup("removed")

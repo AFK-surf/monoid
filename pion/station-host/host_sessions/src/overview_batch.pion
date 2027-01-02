@@ -423,3 +423,40 @@ fn batch_copies(w : World, data : String, copies : host_upkeep::CopiesHandle, ws
   match batch { Some(b) => b.copies.set(key, c); None => () }
   c
 }
+
+// Mirrors `station_workspaces_of(data)` directly from `batch.cloud` with zero extra disk reads.
+fn station_workspaces_of_cloud(cloud : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match home_workspace_of_cloud(cloud) { Some(h) => out.push(h); None => () }
+  match prop(cloud, "joined") {
+    Arr(members) => {
+      for m in members {
+        let ws = field(m, "workspace")
+        if ws != "" && prop(m, "rig") is Null && !out.contains(ws) { out.push(ws) }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn batch_all_ws(data : String, batch : Option[OverviewBatch]) -> Array[String] {
+  match batch {
+    Some(b) => match b.all_ws { Some(ws) => ws; None => { let ws = station_workspaces_of_cloud(b.cloud); b.all_ws = Some(ws); ws } }
+    None => station_workspaces_of(data)
+  }
+}
+
+fn batch_team_limits(db : sql_db::Db, batch : Option[OverviewBatch]) -> Map[String, Array[(String, Int64)]] {
+  match batch {
+    Some(b) => match b.team_limits { Some(m) => m; None => { let m = team_limits_kept(db); b.team_limits = Some(m); m } }
+    None => team_limits_kept(db)
+  }
+}
+
+fn batch_active_spent(db : sql_db::Db, now_ms : Int64, batch : Option[OverviewBatch]) -> Map[String, Array[(String, Int64, Int64)]] {
+  match batch {
+    Some(b) => match b.active_spent { Some(m) => m; None => { let m = active_spent_kept(db, now_ms); b.active_spent = Some(m); m } }
+    None => active_spent_kept(db, now_ms)
+  }
+}

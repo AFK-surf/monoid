@@ -63,13 +63,14 @@ fn expiry_pass_cases(w : World, actor_world : Option[World], paged : Bool) -> Un
   let cursor = ExpireArchivedCursor::new()
   let pool = WaitPool::new(1, 8)
   let sweep = fn(now : Int64, expected : String, id : String) -> Unit {
+    let frozen = Some(fn() -> Int64 { 0L })
     match actor_world {
       Some(w) => {
-        debug_assert(expire_archived_workspaces(w, db, jobs, owner, dir, now, cursor, pool).is_none(), "workspace expiry off")
+        debug_assert(expire_archived_workspaces(w, db, jobs, owner, dir, now, cursor, pool, clock_ms=frozen).is_none(), "workspace expiry off")
       }
       None => {
         debug_assert(expire_archived_step(None, db, jobs, owner, now, cursor, pool,
-          fn() -> Option[Int64] { Some(0L) }).is_none(), "workspace expiry off")
+          fn() -> Option[Int64] { Some(0L) }, clock_ms=frozen).is_none(), "workspace expiry off")
       }
     }
     if expected != "" {
@@ -146,4 +147,68 @@ fn expiry_pass_cases(w : World, actor_world : Option[World], paged : Bool) -> Un
 test "CMFT maintenance keeps shown and touched workers and passes a full busy page with workspace expiry off" (w : World) {
   expiry_pass_cases(w, None, false)
   expiry_pass_cases(w, None, true)
+}
+
+test "CMFT maintenance slices deletes by count and clock budget without skipping" (w : World) {
+  let dir = lw_temp_dir(w, "cmft-slice")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  debug_assert(station_store::init_schema(db).is_ok() && cmft_ensure_tables(db).is_ok() && db.exec(station_store::CLOUD_ARCHIVE_DDL).is_ok(), "schema")
+  let cfg = match base_codec::json_parse("{\"archivedWorkspaceDays\":0,\"connects\":[{\"kind\":\"comma\",\"id\":\"hidden\",\"defaultVisibility\":\"hide\"}]}") { Ok(v) => v; Err(_) => panic("cfg") }
+  let (owner, jobs, cursor, pool) = (wt_test_owner(dir), abp_jobs(dir), ExpireArchivedCursor::new(), WaitPool::new(1, 8))
+  let keys : Array[String] = []
+  for i in 0..<6 { keys.push(expiry_worker(db, dir, "slice" + eab_pad3(i), cfg)) }
+  let due = 20L + 7L * 86400000L
+  let drained : Array[String] = []
+  let drain = fn() -> Int {
+    let mut n = 0
+    while let Ok(Some(Job::DeleteSessionFiles(job))) = pool.queue.try_recv() { job.run(); let _ = pool.held.fetch_add(-1); n += 1 }
+    while let Ok(Some(Request::DeleteSessionDone(op, key, reply))) = owner.box.try_recv() { drained.push(key); finish_delete_session_done(owner, op, key, reply) }
+    n
+  }
+  let frozen = Some(fn() -> Int64 { 0L })
+  let ticks = [0L]
+  let clock = Some(fn() -> Int64 { let v = ticks[0]; ticks[0] = v + 55L; v })
+  let _ = pool.held.fetch_add(8)
+  debug_assert(expire_archived_step(None, db, jobs, owner, due, cursor, pool, fn() -> Option[Int64] { Some(0L) }, clock_ms=frozen) == Some(due + 200L) && cursor.retention_at == 0L && cursor.retention_key == "" && drain() == 0, "no room leaves cursor")
+  let _ = pool.held.fetch_add(-8)
+  pool.archive.with_lock(fn(p) { p.step = Some(ArchiveStep::Done(Some(due + 50L))) })
+  pool.empty_finished.store(1)
+  debug_assert(expire_archived_step(None, db, jobs, owner, due, cursor, pool, fn() -> Option[Int64] { Some(0L) }, clock_ms=frozen) == Some(due + 50L) && pool.empty_finished.load() == 0 && drain() == 4, "count slice 4 consumes empty_finished")
+  debug_assert(expire_archived_step(None, db, jobs, owner, due, cursor, pool, fn() -> Option[Int64] { Some(0L) }, clock_ms=clock) == Some(due + 200L) && drain() == 1, "clock slice 1")
+  debug_assert(expire_archived_step(None, db, jobs, owner, due, cursor, pool, fn() -> Option[Int64] { Some(0L) }, clock_ms=frozen).is_none() && drain() == 1, "final 1")
+  debug_assert(drained.length() == 6, "no skip or dup")
+  for key in keys { debug_assert(drained.contains(key) && db.first("SELECT 1 FROM sessions WHERE key=?1", [base_codec::json_str(key)]) is Ok(None), "deleted " + key) }
+  pool.stop(); db.close(); lw_rm(dir)
+}
+
+test "CMFT maintenance keeps far archive schedule across truncated slices" (w : World) {
+  let dir = lw_temp_dir(w, "cmft-archive-next")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  debug_assert(station_store::init_schema(db).is_ok() && cmft_ensure_tables(db).is_ok() && db.exec(station_store::CLOUD_ARCHIVE_DDL).is_ok(), "schema")
+  let cfg = match base_codec::json_parse("{\"archivedWorkspaceDays\":1,\"connects\":[{\"kind\":\"comma\",\"id\":\"hidden\",\"defaultVisibility\":\"hide\"}]}") { Ok(v) => v; Err(_) => panic("cfg") }
+  let (owner, jobs, cursor, pool) = (wt_test_owner(dir), abp_jobs(dir), ExpireArchivedCursor::new(), WaitPool::new(1, 8))
+  for i in 0..<9 { let _ = expiry_worker(db, dir, "keep" + eab_pad3(i), cfg) }
+  let due = 20L + 7L * 86400000L
+  let far = due + 60000L
+  let frozen = Some(fn() -> Int64 { 0L })
+  let age_on = fn() -> Option[Int64] { Some(86400000L) }
+  let drain_deletes = fn() -> Int {
+    let mut n = 0
+    while let Ok(Some(job)) = pool.queue.try_recv() {
+      match job {
+        Job::DeleteSessionFiles(j) => { j.run(); let _ = pool.held.fetch_add(-1); n += 1 }
+        _ => panic("unexpected archive job submitted before far schedule")
+      }
+    }
+    while let Ok(Some(Request::DeleteSessionDone(op, key, reply))) = owner.box.try_recv() { finish_delete_session_done(owner, op, key, reply) }
+    n
+  }
+  pool.archive.with_lock(fn(p) { p.step = Some(ArchiveStep::Done(Some(far))) })
+  pool.empty_finished.store(1)
+  debug_assert(expire_archived_step(None, db, jobs, owner, due, cursor, pool, age_on, clock_ms=frozen) == Some(due + 200L) && pool.empty_inflight.load() == 0 && drain_deletes() == 4, "slice 1")
+  debug_assert(expire_archived_step(None, db, jobs, owner, due + 200L, cursor, pool, age_on, clock_ms=frozen) == Some(due + 400L) && pool.empty_inflight.load() == 0 && drain_deletes() == 4, "slice 2 keeps far")
+  debug_assert(expire_archived_step(None, db, jobs, owner, due + 400L, cursor, pool, age_on, clock_ms=frozen) == Some(far) && pool.empty_inflight.load() == 0 && drain_deletes() == 1, "final restores far")
+  pool.stop(); db.close(); lw_rm(dir)
 }
