@@ -656,7 +656,8 @@ test "connect.call pre-expired deadline_ms and req_cancelled never begin or send
   ]))
   let plane_inbox = host_mesh::PlaneInbox::new()
   let stale_ask = host_mesh::PeerRequest::{ ..host_mesh::PeerRequest::local(ws, "st_b", call_body, plane_inbox), received_ms: clock_monotonic_us() / 1000L - PEER_CONNECT_CALL_WAIT_MS - 10L }
-  let stale_base = if stale_ask.received_ms > 0L { stale_ask.received_ms } else { clock_monotonic_us() / 1000L }
+  let stale_deadline = peer_connect_call_deadline_ms(stale_ask)
+  pcv2_ck(stale_deadline <= clock_monotonic_us() / 1000L, "peer_connect_call_deadline_ms honors expired received_ms")
   let stale_job = PeerConnectCall::{
     feishu_ticket: None,
     ask: stale_ask,
@@ -664,7 +665,7 @@ test "connect.call pre-expired deadline_ms and req_cancelled never begin or send
     here,
     home: Some(ws),
     stop: host_runtime::CancelToken::new(),
-    deadline_ms: stale_base + PEER_CONNECT_CALL_WAIT_MS,
+    deadline_ms: stale_deadline,
     uploads: Mutex::new(Map::new()),
     stands: Mutex::new(Map::new()),
     slack_answered: SlackAnswered::new(),

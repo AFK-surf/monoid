@@ -669,7 +669,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
       q.deadline = now + HANDLE_MS
       q.req_cancelled = Some(req_cancelled)
       self.net.waiting.set(token, q)
-      self.pool_watch_stream_stopped(q.stream, req_cancelled=Some(req_cancelled))
+      self.pool_watch_stream_stopped(q.stream, token=token)
       return
     }
     Busy => {

@@ -166,8 +166,8 @@ fn Plane::pool_inbound_closed(self : Plane, conn : Int64, reason : String) -> Un
   }
 }
 
-fn Plane::pool_watch_stream_stopped(self : Plane, sid : Int64, req_cancelled~ : Option[AtomicInt] = None) -> Unit {
+fn Plane::pool_watch_stream_stopped(self : Plane, sid : Int64, token~ : Int64 = 0L) -> Unit {
   if sid < 0L { return }
   let cid = self.issue(mesh_door::direct_istream_stopped(sid))
-  self.net.pool.stop_watches.set(cid, (sid, req_cancelled))
+  self.net.pool.stop_watches.set(cid, (sid, token))
 }
