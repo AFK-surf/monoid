@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { before, test } from "node:test";
 import { execFileSync } from "node:child_process";
-import { closeSync, constants, openSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, constants, openSync, writeSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
@@ -173,30 +173,66 @@ test("a half-dead Hub socket is found out and the read asked meanwhile is answer
 });
 
 test("multi-account recap counts each signed-in member of a shared station once", { skip: off, timeout: 120_000 }, async () => {
-  const w = await coreAndStation(coreBin, undefined, { secondAccount: true });
-  const chat = await ask(w.door, "POST", "/sessions", { runtime: "claude", profile: "p", model: "claude-opus-5-5", title: "Recap" });
-  assert.equal(chat.status, 200, chat.text);
-  const { key, thread } = chat.json;
-  // Only Lin and Kai are signed in. Different counts expose a missing or reused identity.
-  const db = new DatabaseSync(join(w.data, "stillfail.db"), { timeout: 5000 });
-  try {
-    const insert = db.prepare(`
-      INSERT INTO usage (id, at, session, turn, thread, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls, context, context_window)
-      VALUES (?, ?, ?, ?, ?, ?, 'p', 'claude', 'claude-opus-5-5', 0, 0, 1200, 0, 0, 0, 400, ?, 1000, 200000)
-    `);
-    for (const [person, calls] of [["lin", 3], ["kai", 7], ["pat", 19]] as const) {
-      insert.run("usage-" + person, Date.UTC(2026, 5, 15, 12), key, "turn-" + person, typeof thread === "number" ? thread : thread?.id ?? null, person + "@example.com", calls);
+  let step = "coreAndStation";
+  let w: Awaited<ReturnType<typeof coreAndStation>> | null = null;
+  const onHang = () => {
+    let detail = "";
+    try {
+      const msgs = (w?.core.messages ?? []).slice(-25).map((m) => JSON.stringify(m).slice(0, 240));
+      detail = "  detail: " + [
+        `step=${step}`,
+        `cloud.reqs (${w?.cloud.reqs.length ?? 0}):\n${(w?.cloud.reqs ?? []).join("\n")}`,
+        `view(11)=${JSON.stringify(w?.core.view(11))}`,
+        `view(12)=${JSON.stringify(w?.core.view(12))}`,
+        `core.messages (${w?.core.messages.length ?? 0}, last 25):\n${msgs.join("\n")}`,
+        `core.stderr:\n${(w?.core.stderr ?? "").slice(-1024)}`,
+        `station.stderr:\n${(w?.station.err() ?? "").slice(-1024)}`,
+      ].join("\n").replace(/\n/g, "\n    ") + "\n";
+    } catch (e) {
+      detail = `  detail error: ${e instanceof Error ? e.message : String(e)}\n`;
     }
+    try {
+      const dir = process.env.STILLFAIL_TEST_HUNG;
+      // setup-env.mjs writes the test and handles first.
+      if (dir) appendFileSync(join(dir, String(process.pid)), detail);
+      else process.stderr.write(detail);
+    } catch { /* best-effort hang diagnostic */ }
+  };
+  process.on("SIGUSR2", onHang);
+  try {
+    w = await coreAndStation(coreBin, undefined, { secondAccount: true });
+    step = "post-sessions";
+    const chat = await ask(w.door, "POST", "/sessions", { runtime: "claude", profile: "p", model: "claude-opus-5-5", title: "Recap" });
+    assert.equal(chat.status, 200, chat.text);
+    const { key, thread } = chat.json;
+    // Only Lin and Kai are signed in. Different counts expose a missing or reused identity.
+    step = "insert-usage";
+    const db = new DatabaseSync(join(w.data, "stillfail.db"), { timeout: 5000 });
+    try {
+      const insert = db.prepare(`
+        INSERT INTO usage (id, at, session, turn, thread, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls, context, context_window)
+        VALUES (?, ?, ?, ?, ?, ?, 'p', 'claude', 'claude-opus-5-5', 0, 0, 1200, 0, 0, 0, 400, ?, 1000, 200000)
+      `);
+      for (const [person, calls] of [["lin", 3], ["kai", 7], ["pat", 19]] as const) {
+        insert.run("usage-" + person, Date.UTC(2026, 5, 15, 12), key, "turn-" + person, typeof thread === "number" ? thread : thread?.id ?? null, person + "@example.com", calls);
+      }
+    } finally {
+      db.close();
+    }
+    step = "wait-stations";
+    w.core.send({ id: 11, subscribe: { topic: "stations", scope: WS } });
+    await w.core.shown(11, (v) => v?.[0]?.online === true);
+    step = "wait-calls-10";
+    w.core.send({ id: 12, subscribe: { topic: "usageRecap", scope: WS, year: 2026 } });
+    const calls = (n: number) => w!.core.shown(12, (v) => parseInt(v?.callsText, 10) === n && !v.reading && !v.partial);
+    await calls(10);
+    assert.equal(w.core.view(12).activeDays, 1);
+    step = "signOut";
+    const out = await w.core.call(13, "auth.signOut", { account: "user-kai" });
+    assert.ok(!out.error, JSON.stringify(out));
+    step = "wait-calls-3";
+    await calls(3);
   } finally {
-    db.close();
+    process.off("SIGUSR2", onHang);
   }
-  w.core.send({ id: 11, subscribe: { topic: "stations", scope: WS } });
-  await w.core.shown(11, (v) => v?.[0]?.online === true);
-  w.core.send({ id: 12, subscribe: { topic: "usageRecap", scope: WS, year: 2026 } });
-  const calls = (n: number) => w.core.shown(12, (v) => parseInt(v?.callsText, 10) === n && !v.reading && !v.partial);
-  await calls(10);
-  assert.equal(w.core.view(12).activeDays, 1);
-  const out = await w.core.call(13, "auth.signOut", { account: "user-kai" });
-  assert.ok(!out.error, JSON.stringify(out));
-  await calls(3);
 });

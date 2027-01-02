@@ -1018,6 +1018,7 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     self.read_profile_pace_if_shown(st, force=false)
     self.usage_event_told(st, data)
     self.refresh_station_recaps_shown(st)
+    self.refresh_peer_station_recaps_shown(st)
   } else if name == "chat-moved" {
     self.chat_move_told(st, data)
   } else if name == "session-came" {
