@@ -1827,10 +1827,43 @@ jobs:
           MACOS_DEVELOPER_ID_KEYCHAIN_B64_1: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_1 }}
           MACOS_DEVELOPER_ID_KEYCHAIN_B64_2: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_2 }}
           KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
+          # Windows Authenticode signing via Azure Artifact Signing (.github/sign-station-win.sh), opt-in until the
+          # production environment's Azure vars/secrets are provisioned (fail-closed with STILLFAIL_REQUIRE_WIN_SIGN=1).
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          AZURE_TRUSTED_SIGNING_ACCOUNT: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          AZURE_TRUSTED_SIGNING_CERT_PROFILE: ${{ vars.AZURE_TRUSTED_SIGNING_CERT_PROFILE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          STILLFAIL_REQUIRE_WIN_SIGN: ${{ vars.STILLFAIL_REQUIRE_WIN_SIGN }}
           # The key the release is signed with (scripts/release-sign.ts): none is an error.
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           RELEASE_DIR: ${{ runner.temp }}/release
-        run: sh .github/release.sh --stable station
+          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "${STILLFAIL_REQUIRE_WIN_SIGN:-}" ] && [ ! -f .github/sign-station-win.sh ]; then
+            echo "STILLFAIL_REQUIRE_WIN_SIGN is set, but checked-out revision ${RELEASE_SHA} lacks .github/sign-station-win.sh" >&2
+            exit 1
+          fi
+          sh .github/release.sh --stable station
+          # Enforce Windows Authenticode signatures from this workflow's own revision so an older checked-out SHA
+          # cannot bypass STILLFAIL_REQUIRE_WIN_SIGN.
+          if [ -n "${STILLFAIL_REQUIRE_WIN_SIGN:-}" ]; then
+            vdir=""
+            trap 'rm -rf "$vdir" "$RUNNER_TEMP/native-check.mts"' EXIT
+            git cat-file -e "$GITHUB_SHA:scripts/native.ts" 2>/dev/null || git fetch --depth=1 --filter=blob:none origin "$GITHUB_SHA"
+            git show "$GITHUB_SHA:scripts/native.ts" > "$RUNNER_TEMP/native-check.mts"
+            for wp in win32-x64 win32-arm64; do
+              z="$RUNNER_TEMP/release/stillfail-station-$wp.zip"
+              [ -f "$z" ] || { echo "STILLFAIL_REQUIRE_WIN_SIGN is set, but missing staged archive $z" >&2; exit 1; }
+              vdir=$(mktemp -d "$RUNNER_TEMP/win-sign-verify-$wp.XXXXXX")
+              unzip -q "$z" -d "$vdir"
+              node "$RUNNER_TEMP/native-check.mts" check-win "$vdir" "$wp" --redist agent-desktop.exe --signed
+              rm -rf "$vdir"
+              vdir=""
+            done
+          fi
       # (this workflow's release-put.sh: the checkout is the release's, which can be older)
       - name: Stage its files in the bucket
         env:

@@ -603,6 +603,16 @@ for platform in $platforms; do
         if [ "$rp" = darwin-arm64 ] && [ -n "${STILLFAIL_SIGN_STATION:-}" ]; then
           sh "$root/.github/sign-station.sh" "$rlocal" fail.still.rescue >&2 || { echo "release.sh: failed to sign $rlocal" >&2; exit 1; }
         fi
+        case $rp in
+          win32-*)
+            if [ -n "${STILLFAIL_SIGN_WIN_STATION:-}" ]; then
+              node "$root/scripts/native.ts" sign-win "$rlocal" "$root/.github/sign-station-win.sh" >&2 || { echo "release.sh: failed to sign $rlocal" >&2; exit 1; }
+              if [ -z "${STILLFAIL_SIGN_WIN_RECORD:-}" ]; then
+                node "$root/scripts/native.ts" check-win "$rlocal" "$rp" --signed >&2
+              fi
+            fi
+            ;;
+        esac
         rkey="rescue/stillfail-rescue-0.1.$build-$rp$rext"
         rtype=application/octet-stream; case $rp in win32-*) rtype=application/vnd.microsoft.portable-executable ;; esac
         put "$rlocal" "$rkey" "$rtype"
