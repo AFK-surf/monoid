@@ -1,0 +1,213 @@
+// Compact sorted/deduplicated 32-byte hash and non-hex suffix helpers for `LiveVerifiedPack`.
+// Keeps `copies_s3_verified_packs_state.pion` and `copies_s3_verified_packs.pion` under 800 lines.
+import "base_codec"
+import "station_replica"
+
+fn vp_hash32_cmp(buf : Bytes, a_idx : Int, b_idx : Int) -> Int {
+  let ao = a_idx * 32
+  let bo = b_idx * 32
+  let mut k = 0
+  while k < 32 {
+    let av = buf[ao + k].to_int() & 0xFF
+    let bv = buf[bo + k].to_int() & 0xFF
+    if av < bv { return -1 }
+    if av > bv { return 1 }
+    k += 1
+  }
+  0
+}
+
+fn vp_hash32_cmp_key(buf : Bytes, idx : Int, key : Bytes) -> Int {
+  let ao = idx * 32
+  let mut k = 0
+  while k < 32 {
+    let av = buf[ao + k].to_int() & 0xFF
+    let bv = key[k].to_int() & 0xFF
+    if av < bv { return -1 }
+    if av > bv { return 1 }
+    k += 1
+  }
+  0
+}
+
+fn vp_copy32(dst : Bytes, dst_idx : Int, src : Bytes, src_idx : Int) -> Unit {
+  let d = dst_idx * 32
+  let s = src_idx * 32
+  let mut k = 0
+  while k < 32 {
+    dst[d + k] = src[s + k]
+    k += 1
+  }
+}
+
+fn vp_hashes32_contains(buf : Bytes, key : Bytes) -> Bool {
+  if key.length() != 32 { return false }
+  let n = buf.length() / 32
+  if n == 0 { return false }
+  let mut lo = 0
+  let mut hi = n - 1
+  while lo <= hi {
+    let mid = lo + (hi - lo) / 2
+    let c = vp_hash32_cmp_key(buf, mid, key)
+    if c == 0 { return true }
+    if c < 0 { lo = mid + 1 } else { hi = mid - 1 }
+  }
+  false
+}
+
+fn vp_others_contains(others : Array[String], key : String) -> Bool {
+  let n = others.length()
+  if n == 0 { return false }
+  let mut lo = 0
+  let mut hi = n - 1
+  while lo <= hi {
+    let mid = lo + (hi - lo) / 2
+    let cur = others[mid]
+    if cur == key { return true }
+    if cur < key { lo = mid + 1 } else { hi = mid - 1 }
+  }
+  false
+}
+
+// O(N) fast-path check; falls back to iterative bottom-up merge sort (single scratch buffer,
+// O(N log N) worst case) and linear in-place deduplication.
+fn vp_hashes32_sort_dedup(raw : Bytes) -> Bytes {
+  let n = raw.length() / 32
+  if n <= 1 {
+    return if raw.length() == n * 32 { raw } else { raw.slice(0, n * 32) }
+  }
+  let mut strict_sorted = true
+  let mut si = 1
+  while si < n {
+    if vp_hash32_cmp(raw, si - 1, si) >= 0 {
+      strict_sorted = false
+      break
+    }
+    si += 1
+  }
+  if strict_sorted {
+    return if raw.length() == n * 32 { raw } else { raw.slice(0, n * 32) }
+  }
+  let mut src = raw.slice(0, n * 32)
+  let mut dst = Bytes::new(n * 32)
+  let mut width = 1
+  while width < n {
+    let mut left = 0
+    while left < n {
+      let mid = if left + width < n { left + width } else { n }
+      let right = if left + width * 2 < n { left + width * 2 } else { n }
+      let mut i = left
+      let mut j = mid
+      let mut out_idx = left
+      while i < mid && j < right {
+        if vp_hash32_cmp(src, i, j) <= 0 {
+          vp_copy32(dst, out_idx, src, i); i += 1
+        } else {
+          vp_copy32(dst, out_idx, src, j); j += 1
+        }
+        out_idx += 1
+      }
+      while i < mid { vp_copy32(dst, out_idx, src, i); i += 1; out_idx += 1 }
+      while j < right { vp_copy32(dst, out_idx, src, j); j += 1; out_idx += 1 }
+      left += width * 2
+    }
+    let tmp = src
+    src = dst
+    dst = tmp
+    width = width * 2
+  }
+  let mut unique = 1
+  let mut di = 1
+  while di < n {
+    if vp_hash32_cmp(src, unique - 1, di) != 0 {
+      if unique != di { vp_copy32(src, unique, src, di) }
+      unique += 1
+    }
+    di += 1
+  }
+  if unique == n { src } else { src.slice(0, unique * 32) }
+}
+
+fn vp_others_sort_dedup(items : Array[String]) -> Array[String] {
+  let n = items.length()
+  if n <= 1 { return items }
+  let mut strict_sorted = true
+  let mut si = 1
+  while si < n {
+    if !(items[si - 1] < items[si]) {
+      strict_sorted = false
+      break
+    }
+    si += 1
+  }
+  if strict_sorted { return items }
+  let mut src = items.copy()
+  let mut dst = items.copy()
+  let mut width = 1
+  while width < n {
+    let mut left = 0
+    while left < n {
+      let mid = if left + width < n { left + width } else { n }
+      let right = if left + width * 2 < n { left + width * 2 } else { n }
+      let mut i = left
+      let mut j = mid
+      let mut out_idx = left
+      while i < mid && j < right {
+        if src[i] <= src[j] {
+          dst[out_idx] = src[i]; i += 1
+        } else {
+          dst[out_idx] = src[j]; j += 1
+        }
+        out_idx += 1
+      }
+      while i < mid { dst[out_idx] = src[i]; i += 1; out_idx += 1 }
+      while j < right { dst[out_idx] = src[j]; j += 1; out_idx += 1 }
+      left += width * 2
+    }
+    let tmp = src
+    src = dst
+    dst = tmp
+    width = width * 2
+  }
+  let mut unique = 1
+  let mut di = 1
+  while di < n {
+    if src[unique - 1] != src[di] {
+      if unique != di { src[unique] = src[di] }
+      unique += 1
+    }
+    di += 1
+  }
+  if unique == n {
+    src
+  } else {
+    let out : Array[String] = []
+    for k in 0..<unique { out.push(src[k]) }
+    out
+  }
+}
+
+fn vp_pack_parts_from_entries(entries : Map[String, Bool]) -> (Bytes, Array[String]) {
+  let hash_chunks : Array[Bytes] = []
+  let other_strs : Array[String] = []
+  for k in entries.keys() {
+    if !k.starts_with("b:s:") { continue }
+    let h = k.slice(4, k.length())
+    if h == "" { continue }
+    if station_replica::is_hash(h) {
+      match base_codec::hex_decode(h) {
+        Some(raw) if raw.length() == 32 => hash_chunks.push(raw)
+        _ => continue
+      }
+    } else {
+      other_strs.push(h)
+    }
+  }
+  let packed = Bytes::new(hash_chunks.length() * 32)
+  let mut i = 0
+  while i < hash_chunks.length() {
+    vp_copy32(packed, i, hash_chunks[i], 0)
+    i += 1
+  }
+  (vp_hashes32_sort_dedup(packed), vp_others_sort_dedup(other_strs))
+}

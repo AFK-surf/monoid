@@ -137,10 +137,10 @@ test "s3_cold_tail: P2-3 FIFO eviction order ignores inverted jittered TTL deadl
   let wall_d = 1700000000000L
   let ed : Map[String, Bool] = Map::new(); ed.set("b:s:d", true)
   let ee : Map[String, Bool] = Map::new(); ee.set("b:s:e", true)
-  vpd.packs.set("A", LiveVerifiedPack::{ entries: ma, expires_at_mono_ms: 2000L, expires_at_wall_ms: wall_d + 2000L, recorded_seq: 1L })
-  vpd.packs.set("C", LiveVerifiedPack::{ entries: mc, expires_at_mono_ms: 2000L, expires_at_wall_ms: wall_d + 2000L, recorded_seq: 2L })
+  vpd.packs.set("A", LiveVerifiedPack::from_entries(ma, 2000L, wall_d + 2000L, 1L))
+  vpd.packs.set("C", LiveVerifiedPack::from_entries(mc, 2000L, wall_d + 2000L, 2L))
   // B has 1000ms mono left but only 300ms wall left -> tighten_and_prune shortens B mono to 300ms.
-  vpd.packs.set("B", LiveVerifiedPack::{ entries: mb, expires_at_mono_ms: 1000L, expires_at_wall_ms: wall_d + 300L, recorded_seq: 3L })
+  vpd.packs.set("B", LiveVerifiedPack::from_entries(mb, 1000L, wall_d + 300L, 3L))
   vpd.total_entries = 3
   vpd.next_record_seq = 3L
   vpd.earliest_expires_at_mono_ms = 1000L
