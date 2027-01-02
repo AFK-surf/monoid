@@ -1,0 +1,313 @@
+// Deterministic zero-sleep unit tests for in-memory `lastFullRelieveAt` cooldown in
+// `relieve_low_disk_full` and multi-round `relieve_if_low` when `upkeep-state.json` cannot be
+// written or read (ENOSPC / EROFS / corrupt or directory-blocked state file).
+
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_common"
+import "station_jobs"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+let RC_MIN : Int64 = 60000L
+let RC_GIB : Int64 = 1073741824L
+
+fn rc_mktemp(name : String) -> (String, String, String) {
+  let root = station_sys::tmpdir() + "/sf-rc-" + name + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let data = root + "/data"
+  let db_dir = root + "/db"
+  debug_assert(station_sys::mkdir_p(data + "/run"), "mkdir data/run")
+  debug_assert(station_sys::mkdir_p(db_dir), "mkdir db")
+  (root, data, db_dir)
+}
+
+fn rc_cleanup(root : String, data : String) -> Unit {
+  if station_sys::os_name() != "win32" {
+    let _ = station_sys::chmod(data, 448)
+    let _ = station_sys::chmod(data + "/upkeep-state.json", 384)
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+fn rc_state_field(data : String, key : String) -> Option[Int64] {
+  match station_sys::read_file_strict(data + "/upkeep-state.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(doc) => station_common::json_int64_field(doc, key)
+      Err(_) => None
+    }
+    Err(_) => None
+  }
+}
+
+fn rc_owner() -> SessionMaintenance {
+  SessionMaintenance::{
+    with_idle: fn(_db : sql_db::Db, _k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] {
+      f()?
+      Ok(true)
+    },
+    with_archived: fn(_db : sql_db::Db, _k : String, _at : Int64, f : () -> Result[Unit, String]) -> Result[Bool, String] {
+      f()?
+      Ok(true)
+    },
+    pack_history: fn(_k : String, _t : host_runtime::CancelToken) -> Result[Unit, String] { Ok(()) },
+  }
+}
+
+fn rc_patrol(errors : Array[String]) -> Patrol {
+  Patrol::{
+    sessions: Some(PatrolSessions::{
+      orphan_lease: fn(_room : String, f : () -> Result[Unit, String]) -> Result[Bool, String] {
+        f()?
+        Ok(true)
+      },
+      maintenance: rc_owner(),
+    }),
+    jobs: fn() -> Unit { () },
+    remote: fn(task : RemoteMaintenance) -> Unit {
+      task.finish(true)
+    },
+    error: fn(e : String) -> Unit { errors.push(e) },
+  }
+}
+
+fn rc_count_prefix(items : Array[String], prefix : String) -> Int {
+  let mut n = 0
+  for s in items {
+    if s.starts_with(prefix) { n += 1 }
+  }
+  n
+}
+
+test "relieve-cooldown: read-only data dir arms in-memory cooldown before save_field failure and retries only after 30m" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" || station_sys::geteuid() == 0 { return }
+  let now = 1800000000000L
+  let (root, data, db_dir) = rc_mktemp("ro-dir")
+  let store = match station_store::Store::open(db_dir + "/stillfail.db") {
+    Ok(s) => s
+    Err(e) => panic("Store::open: " + e.message)
+  }
+  debug_assert(station_sys::write_file_atomic(data + "/upkeep-state.json", "{}".to_bytes(), 384), "seed upkeep-state.json")
+  debug_assert(station_sys::chmod(data, 365), "chmod data 0555")
+
+  let stop = host_runtime::CancelToken::new()
+  let lock = Mutex::new(0)
+  let owner = rc_owner()
+  let mem = DedicatedCacheState::new()
+  let extra_calls = [0]
+  let clones_calls = [0]
+  let free_calls = [0]
+  let step_errors : Array[String] = []
+  let finished_at = now + 5000L
+  let run_at = fn(at : Int64, target_mem : DedicatedCacheState, end_at : Int64) -> Result[Bool, String] {
+    relieve_low_disk_full(
+      w, stop, store.db, data, at,
+      fn() -> Option[Int64] { free_calls[0] = free_calls[0] + 1; Some(100L) },
+      1000L, owner, lock,
+      step_extra=Some(fn() -> Result[Unit, String] { extra_calls[0] = extra_calls[0] + 1; Ok(()) }),
+      on_error=fn(e : String) -> Unit { step_errors.push(e) },
+      now_end=Some(fn() -> Int64 { end_at }),
+      clones_active=fn() -> Bool { clones_calls[0] = clones_calls[0] + 1; true },
+      last_full_mem=Some(target_mem),
+    )
+  }
+
+  // 1) First call executes all steps, arms mem with finished_at, then returns Err from save_field.
+  let r1 = run_at(now, mem, finished_at)
+  debug_assert(r1.is_err(), "first call on read-only data dir must return save_field Err")
+  debug_assert(extra_calls[0] == 1 && clones_calls[0] == 1 && free_calls[0] == 1, "first call ran steps once")
+  let step_errs_1 = step_errors.length()
+  debug_assert(rc_count_prefix(step_errors, "relieve_low_disk_full(idle):") == step_errs_1, "unexpected step error on ro dir: " + step_errors.join(" | "))
+
+  // 2) +30s and +10m and +29m after finished_at: skipped in memory without probing free_bytes or steps.
+  let r2 = run_at(now + 30000L, mem, now + 35000L)
+  let r3 = run_at(now + 10L * RC_MIN, mem, now + 10L * RC_MIN + 5000L)
+  let r4 = run_at(finished_at + 29L * RC_MIN, mem, finished_at + 29L * RC_MIN + 5000L)
+  debug_assert(r2 == Ok(false) && r3 == Ok(false) && r4 == Ok(false), "calls within 30m return Ok(false)")
+  debug_assert(extra_calls[0] == 1 && clones_calls[0] == 1 && free_calls[0] == 1, "cooldown prevents re-running steps")
+  debug_assert(step_errors.length() == step_errs_1, "cooldown produces no new step errors: " + step_errors.join(" | "))
+
+  // 3) Separate DedicatedCacheState instance is isolated (zero global mutable state).
+  let other_mem = DedicatedCacheState::new()
+  let r_other = run_at(now + 30000L, other_mem, now + 35000L)
+  debug_assert(r_other.is_err(), "independent state instance is not blocked by mem")
+  debug_assert(extra_calls[0] == 2 && clones_calls[0] == 2 && free_calls[0] == 2, "independent state ran once")
+
+  // 4) >= RELIEVE_FULL_EVERY_MS after finished_at: retries once and returns Err again.
+  let r5 = run_at(finished_at + RELIEVE_FULL_EVERY_MS, mem, finished_at + RELIEVE_FULL_EVERY_MS + 1000L)
+  debug_assert(r5.is_err(), "after 30m retries and surfaces save_field Err once")
+  debug_assert(extra_calls[0] == 3 && clones_calls[0] == 3 && free_calls[0] == 3, "retried exactly once after 30m")
+  debug_assert(rc_count_prefix(step_errors, "relieve_low_disk_full(idle):") == step_errors.length(), "only expected idle step errors on ro dir: " + step_errors.join(" | "))
+
+  store.db.close()
+  rc_cleanup(root, data)
+}
+
+test "relieve-cooldown: unreadable state file still falls back to in-memory cooldown and preserves legacy None behavior" (w : World) {
+  station_sys::set_world(w)
+  let now = 1800000000000L
+  let (root, data, db_dir) = rc_mktemp("dir-state")
+  let store = match station_store::Store::open(db_dir + "/stillfail.db") {
+    Ok(s) => s
+    Err(e) => panic("Store::open: " + e.message)
+  }
+  // A non-empty directory at upkeep-state.json forces both read and atomic rename to fail on all OS/uids.
+  debug_assert(station_sys::mkdir_p(data + "/upkeep-state.json"), "mkdir upkeep-state.json blocker")
+  debug_assert(station_sys::write_file_atomic(data + "/upkeep-state.json/keep", "x".to_bytes(), 384), "seed blocker")
+
+  let stop = host_runtime::CancelToken::new()
+  let lock = Mutex::new(0)
+  let owner = rc_owner()
+  let mem = DedicatedCacheState::new()
+  let extra_calls = [0]
+  let clones_calls = [0]
+  let errors : Array[String] = []
+  let run_with = fn(at : Int64, opt_mem : Option[DedicatedCacheState]) -> Result[Bool, String] {
+    relieve_low_disk_full(
+      w, stop, store.db, data, at,
+      fn() -> Option[Int64] { Some(100L) },
+      1000L, owner, lock,
+      step_extra=Some(fn() -> Result[Unit, String] { extra_calls[0] = extra_calls[0] + 1; Ok(()) }),
+      on_error=fn(e : String) -> Unit { errors.push(e) },
+      clones_active=fn() -> Bool { clones_calls[0] = clones_calls[0] + 1; true },
+      last_full_mem=opt_mem,
+    )
+  }
+
+  // Legacy None behavior still returns read error immediately without running steps.
+  let r_none = run_with(now, None)
+  debug_assert(r_none.is_err() && extra_calls[0] == 0 && clones_calls[0] == 0, "None keeps legacy read error return")
+
+  // With mem: reports state read error, runs steps once, arms mem, returns write error.
+  let r1 = run_with(now, Some(mem))
+  debug_assert(r1.is_err() && extra_calls[0] == 1 && clones_calls[0] == 1, "first run executes despite unreadable state file")
+  let errs_after_1 = errors.length()
+  debug_assert(rc_count_prefix(errors, "upkeep: read upkeep-state.json:") == 1, "state read error reported once, got: " + errors.join(" | "))
+
+  // +30s: early memory check returns Ok(false) before reading state_fields (no repeat error or steps).
+  let r2 = run_with(now + 30000L, Some(mem))
+  debug_assert(r2 == Ok(false) && extra_calls[0] == 1 && clones_calls[0] == 1 && errors.length() == errs_after_1, "mem blocks retry before state_fields read")
+
+  // +30m: retries once.
+  let r3 = run_with(now + RELIEVE_FULL_EVERY_MS, Some(mem))
+  debug_assert(r3.is_err() && extra_calls[0] == 2 && clones_calls[0] == 2, "retries after cooldown elapses")
+  debug_assert(rc_count_prefix(errors, "upkeep: read upkeep-state.json:") == 2, "state read error reported once per 30m, got: " + errors.join(" | "))
+
+  store.db.close()
+  rc_cleanup(root, data)
+}
+
+test "relieve-cooldown: writable disk persists lastFullRelieveAt across restart and honors max(mem, disk)" (w : World) {
+  station_sys::set_world(w)
+  let now = 1800000000000L
+  let (root, data, db_dir) = rc_mktemp("writable")
+  let store = match station_store::Store::open(db_dir + "/stillfail.db") {
+    Ok(s) => s
+    Err(e) => panic("Store::open: " + e.message)
+  }
+  let stop = host_runtime::CancelToken::new()
+  let lock = Mutex::new(0)
+  let owner = rc_owner()
+  let mem1 = DedicatedCacheState::new()
+  let extra_calls = [0]
+  let finished_at = now + 4000L
+
+  let r1 = relieve_low_disk_full(
+    w, stop, store.db, data, now,
+    fn() -> Option[Int64] { Some(100L) },
+    1000L, owner, lock,
+    step_extra=Some(fn() -> Result[Unit, String] { extra_calls[0] = extra_calls[0] + 1; Ok(()) }),
+    now_end=Some(fn() -> Int64 { finished_at }),
+    last_full_mem=Some(mem1),
+  )
+  debug_assert(r1 == Ok(true) && extra_calls[0] == 1, "first writable call succeeds")
+  debug_assert(rc_state_field(data, "lastFullRelieveAt") == Some(finished_at), "lastFullRelieveAt persisted on disk")
+
+  // Fresh instance simulates process restart and honors persisted disk timestamp.
+  let mem_restarted = DedicatedCacheState::new()
+  let r2 = relieve_low_disk_full(
+    w, stop, store.db, data, finished_at + 10L * RC_MIN,
+    fn() -> Option[Int64] { Some(100L) },
+    1000L, owner, lock,
+    step_extra=Some(fn() -> Result[Unit, String] { extra_calls[0] = extra_calls[0] + 1; Ok(()) }),
+    last_full_mem=Some(mem_restarted),
+  )
+  debug_assert(r2 == Ok(false) && extra_calls[0] == 1, "restarted instance honors persisted cooldown")
+
+  // Newer disk timestamp takes precedence via max(mem, disk) even after mem1's cooldown elapsed.
+  let newer_disk = finished_at + 50L * RC_MIN
+  debug_assert(
+    station_sys::write_file_atomic(data + "/upkeep-state.json", ("{\"lastFullRelieveAt\":" + newer_disk.to_string() + "}").to_bytes(), 384),
+    "seed newer lastFullRelieveAt",
+  )
+  let r3 = relieve_low_disk_full(
+    w, stop, store.db, data, finished_at + 35L * RC_MIN,
+    fn() -> Option[Int64] { Some(100L) },
+    1000L, owner, lock,
+    step_extra=Some(fn() -> Result[Unit, String] { extra_calls[0] = extra_calls[0] + 1; Ok(()) }),
+    last_full_mem=Some(mem1),
+  )
+  debug_assert(r3 == Ok(false) && extra_calls[0] == 1, "max(mem, disk) honors newer disk timestamp")
+
+  store.db.close()
+  rc_cleanup(root, data)
+}
+
+test "relieve-cooldown: relieve_if_low does not re-enter relieve_low_disk_full on consecutive 30s rounds when state write fails" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" || station_sys::geteuid() == 0 { return }
+  let now = 1800000000000L
+  let (root, data, db_dir) = rc_mktemp("patrol-loop")
+  let store = match station_store::Store::open(db_dir + "/stillfail.db") {
+    Ok(s) => s
+    Err(e) => panic("Store::open: " + e.message)
+  }
+  debug_assert(station_sys::write_file_atomic(data + "/upkeep-state.json", "{}".to_bytes(), 384), "seed upkeep-state.json")
+  debug_assert(station_sys::chmod(data, 365), "chmod data 0555")
+
+  let stop = host_runtime::CancelToken::new()
+  let lock = Mutex::new(0)
+  let dedicated = DedicatedCacheState::new()
+  let errors : Array[String] = []
+  let p = rc_patrol(errors)
+  let clock = [now]
+  let clones_calls = [0]
+  let world = PatrolWorld::{
+    now: fn() -> Int64 { clock[0] },
+    mono_now: fn() -> Int64 { clock[0] },
+    disk: fn() -> Option[(Int64, Int64)] { Some((5L * RC_GIB, 1000L * RC_GIB)) },
+  }
+  let sample = fn() -> Int64 {
+    relieve_if_low(
+      w, stop, store.db, data, p, lock, world,
+      clones_active=fn() -> Bool { clones_calls[0] = clones_calls[0] + 1; true },
+      dedicated=Some(dedicated),
+    )
+  }
+
+  // Round 1 at now: enters relieve_low_disk_full once and reports save_field failure.
+  let d1 = sample()
+  debug_assert(d1 == 30000L, "low disk delay stays 30s")
+  debug_assert(clones_calls[0] == 1, "round 1 ran relieve_low_disk_full once")
+  debug_assert(rc_count_prefix(errors, "upkeep: the disk not relieved:") == 1, "round 1 reported write failure once")
+
+  // Round 2 at +30s and Round 3 at +10m: must NOT re-enter relieve_low_disk_full or re-report error.
+  clock[0] = now + 30000L
+  let _ = sample()
+  clock[0] = now + 10L * RC_MIN
+  let _ = sample()
+  debug_assert(clones_calls[0] == 1, "consecutive rounds within 30m do not re-enter relieve_low_disk_full")
+  debug_assert(rc_count_prefix(errors, "upkeep: the disk not relieved:") == 1, "write failure not spammed every 30s")
+
+  // Round 4 at +30m: retries once.
+  clock[0] = now + RELIEVE_FULL_EVERY_MS
+  let _ = sample()
+  debug_assert(clones_calls[0] == 2, "round after 30m retries relieve_low_disk_full once")
+  debug_assert(rc_count_prefix(errors, "upkeep: the disk not relieved:") == 2, "write failure reported once per 30m")
+
+  store.db.close()
+  rc_cleanup(root, data)
+}
