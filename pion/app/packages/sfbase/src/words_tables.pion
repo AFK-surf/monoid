@@ -2777,6 +2777,7 @@ let words_keys : String =
 "web-main.switcher.broadenArchived\u{1e}" +
 "web-main.switcher.broadenClearFilters\u{1e}" +
 "web-main.switcher.broadenEverywhere\u{1e}" +
+"web-main.switcher.broadenSubchats\u{1e}" +
 "web-main.switcher.chats\u{1e}" +
 "web-main.switcher.clearRecent\u{1e}" +
 "web-main.switcher.filterSummary\u{1e}" +
@@ -2785,6 +2786,7 @@ let words_keys : String =
 "web-main.switcher.group.settings\u{1e}" +
 "web-main.switcher.group.workspace\u{1e}" +
 "web-main.switcher.hideArchived\u{1e}" +
+"web-main.switcher.hideSubchats\u{1e}" +
 "web-main.switcher.hintClear\u{1e}" +
 "web-main.switcher.hintMove\u{1e}" +
 "web-main.switcher.hintOpen\u{1e}" +
@@ -8920,6 +8922,7 @@ let zh_packed : String =
 "包含已归档对话\u{1e}" +
 "清除全部筛选条件\u{1e}" +
 "包含其他工作区\u{1e}" +
+"包含子会话\u{1e}" +
 "对话\u{1e}" +
 "清除最近搜索\u{1e}" +
 "筛选：{named}\u{1e}" +
@@ -8928,6 +8931,7 @@ let zh_packed : String =
 "设置\u{1e}" +
 "切换工作区\u{1e}" +
 "不含已归档\u{1e}" +
+"不含子会话\u{1e}" +
 "清空\u{1e}" +
 "移动\u{1e}" +
 "打开\u{1e}" +
@@ -15063,6 +15067,7 @@ let zh_tw_packed : String =
 "包含已封存對話\u{1e}" +
 "清除全部篩選條件\u{1e}" +
 "包含其他工作區\u{1e}" +
+"包含子對話\u{1e}" +
 "對話\u{1e}" +
 "清除最近搜尋\u{1e}" +
 "篩選：{named}\u{1e}" +
@@ -15071,6 +15076,7 @@ let zh_tw_packed : String =
 "設定\u{1e}" +
 "切換工作區\u{1e}" +
 "不含已封存\u{1e}" +
+"不含子對話\u{1e}" +
 "清空\u{1e}" +
 "移動\u{1e}" +
 "開啟\u{1e}" +
@@ -21206,6 +21212,7 @@ let en_packed : String =
 "Include archived chats\u{1e}" +
 "Clear all filters\u{1e}" +
 "Include other workspaces\u{1e}" +
+"Include sub-chats\u{1e}" +
 "Chats\u{1e}" +
 "Clear recent searches\u{1e}" +
 "Filters: {named}\u{1e}" +
@@ -21214,6 +21221,7 @@ let en_packed : String =
 "Settings\u{1e}" +
 "Switch workspace\u{1e}" +
 "Hide archived\u{1e}" +
+"Hide sub-chats\u{1e}" +
 "Clear\u{1e}" +
 "Move\u{1e}" +
 "Open\u{1e}" +
@@ -27349,6 +27357,7 @@ let ja_packed : String =
 "アーカイブ済みを含める\u{1e}" +
 "すべてのフィルターを解除\u{1e}" +
 "他のワークスペースを含める\u{1e}" +
+"サブチャットを含める\u{1e}" +
 "チャット\u{1e}" +
 "最近の検索をクリア\u{1e}" +
 "絞り込み：{named}\u{1e}" +
@@ -27357,6 +27366,7 @@ let ja_packed : String =
 "設定\u{1e}" +
 "ワークスペースを切り替え\u{1e}" +
 "アーカイブを除く\u{1e}" +
+"サブチャットを除く\u{1e}" +
 "クリア\u{1e}" +
 "移動\u{1e}" +
 "開く\u{1e}" +
@@ -33492,6 +33502,7 @@ let ko_packed : String =
 "보관된 대화 포함\u{1e}" +
 "모든 필터 지우기\u{1e}" +
 "다른 워크스페이스 포함\u{1e}" +
+"하위 채팅 포함\u{1e}" +
 "대화\u{1e}" +
 "최근 검색 지우기\u{1e}" +
 "필터: {named}\u{1e}" +
@@ -33500,6 +33511,7 @@ let ko_packed : String =
 "설정\u{1e}" +
 "워크스페이스 전환\u{1e}" +
 "보관 제외\u{1e}" +
+"하위 채팅 제외\u{1e}" +
 "지우기\u{1e}" +
 "이동\u{1e}" +
 "열기\u{1e}" +

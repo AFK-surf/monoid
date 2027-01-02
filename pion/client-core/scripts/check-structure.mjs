@@ -364,12 +364,9 @@ const R21_WIDE_WITHOUT_ROWID = new Set([
 ]);
 // Rule 22: the topics that go on the core bus as untyped JSON, no `core_bus::TypedView` of theirs, which only fall.
 const R22_UNTYPED_TOPICS = new Set([
-  "jobs", "link",
   "newChat",
   "overview", "pick", "prefs", "profile",
   "profileDetail", "profiles",
-  "session", "sessions",
-  "thread",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
 // Rule 28: cross-line `stringify`/`to_string`/`_to_json` -> `parse`/`from_str` roundtrips across `client-core` and
@@ -378,12 +375,12 @@ const R28_JSON_ROUNDTRIP_MOST = {
   "pion/app/packages/core/src/bus_wire.pion": 1,
   "pion/app/packages/sfbase/src/view_typed.pion": 1,
   "pion/client-core/packages/present/src/chat_pages.pion": 1,
-  "pion/client-core/packages/protocol/src/router_views.pion": 2,
+  "pion/client-core/packages/protocol/src/router_views.pion": 1,
   "pion/client-core/packages/views/src/chat_typed_io.pion": 1,
 };
 const R28_SER = /(?:\.stringify\(|\bjson_stringify\(|\bjson::to_string\(|(?<!\bfn\s+)[A-Za-z0-9_]*_to_json\()/;
 const R28_PARSE = /(?:\bjson::from_str|\bjson::array_from_str|\bbase_codec::json_parse|\bcodec::parse_json|\bparse_json_or_str|\bstation_row_read|\bsoftware_version_read)\s*\(/;
-const R22_UNTYPED_MOST = 12;
+const R22_UNTYPED_MOST = 7;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
 const R22_BRIDGE_MOST = 0;
 // Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).

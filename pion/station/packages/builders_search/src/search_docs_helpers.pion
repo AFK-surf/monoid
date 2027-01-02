@@ -939,6 +939,41 @@ fn ReadingStepper::has_handed_over(self : ReadingStepper, db : sql_db::Db) -> Re
   }
 }
 
+fn ReadingStepper::has_opened_chats(self : ReadingStepper, db : sql_db::Db) -> Result[Bool, String] {
+  match self.has_opened_chats_table {
+    Some(v) => Ok(v)
+    None => {
+      let cols = match db.has_columns([
+        ("opened_chats", "child_station"),
+        ("opened_chats", "child"),
+        ("opened_chats", "led"),
+      ]) {
+        Ok(fields) => fields
+        Err(e) => return Err(e.message)
+      }
+      let v = cols[0] && cols[1] && cols[2]
+      self.has_opened_chats_table = Some(v)
+      Ok(v)
+    }
+  }
+}
+
+fn thread_home_session_key(row : ThreadRow, sessions : Array[ThreadMember]) -> Option[String] {
+  match json_text_of(row.home) {
+    Some(h) if h != "" => Some(h)
+    _ => {
+      if sessions.length() > 0 {
+        match json_text_of(sessions[0].key) {
+          Some(k) if k != "" => Some(k)
+          _ => None
+        }
+      } else {
+        None
+      }
+    }
+  }
+}
+
 fn ReadingStepper::session_visible(
   self : ReadingStepper,
   db : sql_db::Db,
@@ -968,6 +1003,7 @@ struct ThreadSeen {
   sessions : Array[ThreadMember]
   ws : Option[String]
   archived : Bool
+  mut led : Bool
 }
 
 /// Mark `keys` broken by a swallowed error (as each thread's own read would have been), or fail on any other.
@@ -1139,8 +1175,60 @@ fn ReadingStepper::read_thread_window(
     if self.archived && !archived {
       continue
     }
-    seen.push(ThreadSeen::{ id: wids[i], key: k, row: row, sessions: sessions, ws: ws, archived: archived })
+    seen.push(ThreadSeen::{ id: wids[i], key: k, row: row, sessions: sessions, ws: ws, archived: archived, led: false })
   }
+  let home_keys : Array[base_codec::Json] = []
+  let home_seen : Map[String, Bool] = Map::new()
+  for i in 0..<seen.length() {
+    match thread_home_session_key(seen[i].row, seen[i].sessions) {
+      Some(hk) if !home_seen.contains(hk) => {
+        home_seen.set(hk, true)
+        home_keys.push(base_codec::json_str(hk))
+      }
+      _ => ()
+    }
+  }
+  if home_keys.length() > 0 {
+    let has_oc = match self.has_opened_chats(db) {
+      Ok(v) => v
+      Err(e) => {
+        window_broken(win, wkeys, e)?
+        return Ok(win)
+      }
+    }
+    if has_oc {
+      let led_map : Map[String, Bool] = Map::new()
+      let (omarks, oparams) = in_list(home_keys)
+      let sql = "SELECT child FROM opened_chats WHERE child_station = '' AND led = 1 AND child IN (" + omarks + ")"
+      match db.each_row(sql, oparams, fn(c : sql_db::RowCursor) -> Unit {
+        match c.opt_str(0) {
+          Some(ch) if ch != "" => led_map.set(ch, true)
+          _ => ()
+        }
+      }) {
+        Ok(_) => {
+          for i in 0..<seen.length() {
+            match thread_home_session_key(seen[i].row, seen[i].sessions) {
+              Some(hk) if led_map.contains(hk) => seen[i].led = true
+              _ => ()
+            }
+          }
+        }
+        Err(e) => {
+          window_broken(win, wkeys, e.message)?
+          return Ok(win)
+        }
+      }
+    }
+  }
+  let filtered_seen : Array[ThreadSeen] = []
+  for i in 0..<seen.length() {
+    if self.exclude_subchats && seen[i].led {
+      continue
+    }
+    filtered_seen.push(seen[i])
+  }
+  let seen = filtered_seen
   let text_ids : Array[base_codec::Json] = []
   let text_keys : Array[String] = []
   for i in 0..<seen.length() {
@@ -1229,6 +1317,9 @@ fn ReadingStepper::read_thread_window(
       ("surface", base_codec::json_str(surface)),
       ("archived", base_codec::json_bool(t.archived)),
     ]
+    if t.led {
+      refs.push(("led", base_codec::json_bool(true)))
+    }
     if handed {
       refs.push(("handedOver", base_codec::json_bool(true)))
     }
@@ -1244,6 +1335,7 @@ fn ReadingStepper::read_thread_window(
         sessions: t.sessions,
         ws: t.ws,
         archived: t.archived,
+        led: t.led,
         surface: surface,
         title: title,
         requested_messages: wants_messages,

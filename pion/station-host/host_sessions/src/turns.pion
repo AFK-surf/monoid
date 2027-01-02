@@ -725,6 +725,7 @@ fn start_runner_from_login_inner(w : World, s : Scope, e : SessionEngine, db : s
   }
   let steerable = base_steerable || plugin_steerable || direct_steerable
   let _ = owner.failover.turn_ends.changed_runs.remove(key)
+  let _ = owner.failover.turn_ends.actual_models.remove(key)
   let base_q = steer_queue(text_column(row, "runtime"), asked=calls_before(db, owner, turn))
   let q = SteerQueue::{ ..base_q, numbered: base_q.numbered || plugin_steerable || direct_steerable, id: mark_name(st.mark) }
   let made = Running::{queue: q,progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true,direct_ack:0,compact:compact}

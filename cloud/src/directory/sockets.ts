@@ -12,14 +12,14 @@ import type { AccountEvent, Role, StationEvent } from "../types";
 import { isSocketOpen, sendIfOpen } from "../ws-send";
 import { stationDueFrom } from "../station-due";
 import { DirectoryOutbox, type Target } from "./outbox";
-import type { DirectoryDb, DirectoryHost } from "./db";
+import type { DirectoryDb, DirectoryHost, DirectorySql } from "./db";
 import { CLOSE, EVENTS_PROTOCOLS, LIST, MANAGERS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type OutboxKind, type PersonLockAsk, type ScopedFrame } from "./types";
 
 // ── notifications, deliveries, sockets, and presence ────────────────────
 
 const STALE_LIVE_BATCH = 64;
 const PERSON_LOCK_RETRY_MS = [100, 300];
-const PRIVILEGED_VIEW_KEYS = ["invitations", "added"] as const;
+export const PRIVILEGED_VIEW_KEYS = ["invitations", "added"] as const;
 
 export function eventMentionsKey(ev: Record<string, unknown>, key: string): boolean {
   for (const bag of [ev.put, ev.gone, ev.set]) {
@@ -45,6 +45,48 @@ export function sanitizeAccountFrame(raw: string): string {
     // Non-JSON frame; leave untouched.
   }
   return raw;
+}
+
+/**
+ * Re-checks queued account frames against the account's current workspace role at delivery time so a patch serialized
+ * before a demotion or removal never leaks stale privileged data on retry, and unconditionally strips
+ * `station_memberships` from any frame (including pre-deploy outbox rows) by downgrading to a plain refresh hint.
+ * `dbOne` reads one row of the Directory's SQL (`DirectorySql["one"]`).
+ */
+export function authorizeAccountFrames(dbOne: DirectorySql["one"], sub: string, frames: string[]): string[] {
+  if (frames.length === 0) return frames;
+  const roles = new Map<string, Role | null>();
+  const roleIn = (workspace: string): Role | null => {
+    if (roles.has(workspace)) return roles.get(workspace)!;
+    const row = dbOne("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
+    const role = (row?.role as Role | undefined) ?? null;
+    roles.set(workspace, role);
+    return role;
+  };
+  const hasPrivileged = (ev: Record<string, unknown>): boolean => PRIVILEGED_VIEW_KEYS.some((k) => eventMentionsKey(ev, k));
+  return frames.map((raw) => {
+    const sanitized = sanitizeAccountFrame(raw);
+    let ev: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(sanitized);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return sanitized;
+      ev = parsed as Record<string, unknown>;
+    } catch {
+      return sanitized;
+    }
+    if (ev.type === "workspace" && typeof ev.id === "string") {
+      const role = roleIn(ev.id);
+      if (role === null) return JSON.stringify({ type: "workspace", id: ev.id });
+      if (!MANAGERS.includes(role) && hasPrivileged(ev)) return JSON.stringify({ type: "workspace", id: ev.id });
+    } else if (ev.type === "workspaces" && ev.entry && typeof ev.entry === "object" && !Array.isArray(ev.entry)) {
+      const entry = ev.entry as Record<string, unknown>;
+      if (typeof entry.id === "string") {
+        const role = roleIn(entry.id);
+        if (role === null || role !== entry.role) return JSON.stringify(LIST);
+      }
+    }
+    return sanitized;
+  });
 }
 
 function serializeAccountEvent(event: AccountEvent): string {
@@ -353,45 +395,9 @@ export class DirectorySockets {
     }
   }
 
-  /**
-   * Re-checks queued account frames against the account's current workspace role at delivery time so a patch serialized
-   * before a demotion or removal never leaks stale privileged data on retry, and unconditionally strips
-   * `station_memberships` from any frame (including pre-deploy outbox rows) by downgrading to a plain refresh hint.
-   */
+  /** Queued account frames re-checked at delivery (`authorizeAccountFrames`). */
   #authorizeAccountFrames(sub: string, frames: string[]): string[] {
-    if (frames.length === 0) return frames;
-    const roles = new Map<string, Role | null>();
-    const roleIn = (workspace: string): Role | null => {
-      if (roles.has(workspace)) return roles.get(workspace)!;
-      const row = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
-      const role = (row?.role as Role | undefined) ?? null;
-      roles.set(workspace, role);
-      return role;
-    };
-    const hasPrivileged = (ev: Record<string, unknown>): boolean => PRIVILEGED_VIEW_KEYS.some((k) => eventMentionsKey(ev, k));
-    return frames.map((raw) => {
-      const sanitized = sanitizeAccountFrame(raw);
-      let ev: Record<string, unknown>;
-      try {
-        const parsed = JSON.parse(sanitized);
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return sanitized;
-        ev = parsed as Record<string, unknown>;
-      } catch {
-        return sanitized;
-      }
-      if (ev.type === "workspace" && typeof ev.id === "string") {
-        const role = roleIn(ev.id);
-        if (role === null) return JSON.stringify({ type: "workspace", id: ev.id });
-        if (!MANAGERS.includes(role) && hasPrivileged(ev)) return JSON.stringify({ type: "workspace", id: ev.id });
-      } else if (ev.type === "workspaces" && ev.entry && typeof ev.entry === "object" && !Array.isArray(ev.entry)) {
-        const entry = ev.entry as Record<string, unknown>;
-        if (typeof entry.id === "string") {
-          const role = roleIn(entry.id);
-          if (role === null || role !== entry.role) return JSON.stringify(LIST);
-        }
-      }
-      return sanitized;
-    });
+    return authorizeAccountFrames((query, ...args) => this.#db.one(query, ...args), sub, frames);
   }
 
   /**

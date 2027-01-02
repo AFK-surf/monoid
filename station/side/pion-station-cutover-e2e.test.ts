@@ -774,7 +774,7 @@ exit 0
   const runnerMeta = JSON.parse(readFileSync(join(runnersDir, `${runnerId}.json`), "utf8"));
   if (typeof runnerMeta.runner === "number") extraPids.push(runnerMeta.runner);
   if (typeof runnerMeta.pgid === "number") extraPids.push(runnerMeta.pgid);
-  const dbBefore = new DatabaseSync(join(dataDir, "stillfail.db"));
+  const dbBefore = new DatabaseSync(join(dataDir, "stillfail.db"), { timeout: 5000 });
   const nowMs = Date.now();
   dbBefore.exec("PRAGMA busy_timeout=5000;");
   dbBefore
@@ -1137,7 +1137,7 @@ test("W17A.3: SQLite devices + unified 404 + serial probe + own-port loopback gu
 
   // Dynamically add 2 own-port loopback alias devices (`127.0.0.2:<adminPort>` & `0.0.0.0:<adminPort>`)
   // into live SQLite `stillfail.db` without restarting Pion!
-  const liveDb = new DatabaseSync(join(dataDir, "stillfail.db"));
+  const liveDb = new DatabaseSync(join(dataDir, "stillfail.db"), { timeout: 5000 });
   liveDb.exec("PRAGMA busy_timeout=5000;");
   const liveAt = Date.now();
   const ownAlias1 = attachDevice(liveDb, "ws-edge", by, { name: "own-127-2", kind: "tcp", target: `127.0.0.2:${adminPort}` }, liveAt);
@@ -1218,7 +1218,7 @@ test("W17A.3: SQLite devices + unified 404 + serial probe + own-port loopback gu
       const extra = loopbackListenerPorts(pionPid).filter((p) => p !== adminPort && p !== mcpPort);
       return extra.length === 1 ? extra[0] : null;
     });
-    const db = new DatabaseSync(join(dataDir, "stillfail.db"));
+    const db = new DatabaseSync(join(dataDir, "stillfail.db"), { timeout: 5000 });
     try {
       const row = db.prepare("SELECT token FROM sessions WHERE key = ?").get(sessionKey);
       assert.ok(typeof row?.token === "string");
@@ -1567,7 +1567,7 @@ test("W17A.4: Offline / cloud-unreachable resilience (MCP + Drive + PEER_HTTP + 
   assert.equal(createSess.status, 200, createSess.body.toString("utf8"));
   const createdOff = JSON.parse(createSess.body.toString("utf8")) as { key?: string };
   const offKey = createdOff.key ?? "sess-offline-1";
-  const tokDb = new DatabaseSync(join(dataDir, "stillfail.db"), { readOnly: true });
+  const tokDb = new DatabaseSync(join(dataDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
   const tokRow = tokDb.prepare("SELECT token FROM sessions WHERE key = ?").get(offKey) as { token: string } | undefined;
   tokDb.close();
   const mcpToken = tokRow?.token ?? "";
@@ -1776,7 +1776,7 @@ rl.on("line", async (line) => {
 
     const got = await until("sess-live split UTF-8 stdout decoded into station notice without U+FFFD", () => {
       try {
-        const db = new DatabaseSync(join(dataDir, "stillfail.db"), { open: true, readOnly: true });
+        const db = new DatabaseSync(join(dataDir, "stillfail.db"), { open: true, readOnly: true, timeout: 5000 });
         try {
           const entry = db.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'station' ORDER BY n DESC LIMIT 1").get(tid) as { text: string } | undefined;
           const turn = db.prepare("SELECT outcome, detail FROM turns WHERE session_key = ? ORDER BY started_at DESC LIMIT 1").get(liveKey) as { outcome: string | null; detail: string | null } | undefined;
@@ -2181,7 +2181,7 @@ test("W17B-5.7 S1: Pure Pion native external connects (Slack + Comma inbound/out
     // Call /mcp chat_post using the created Slack session token -> verify outbound Slack chat.postMessage!
     const mcpPort = await until("W17B-5 mcp port", () => readMcpPort(dataDir) || null, 10_000);
     const slackSessRow = await until("Slack session row in stillfail.db", () => {
-      const ro = new DatabaseSync(join(dataDir, "stillfail.db"), { readOnly: true });
+      const ro = new DatabaseSync(join(dataDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
       try {
         return ro.prepare("SELECT key, token FROM sessions WHERE connect = ? LIMIT 1").get("slack-b5") as { key: string; token: string } | undefined;
       } finally {
@@ -2191,7 +2191,7 @@ test("W17B-5.7 S1: Pure Pion native external connects (Slack + Comma inbound/out
     // Wait until the passive runner drains inbound Slack deliveries so `chat_post`'s held-post
     // concurrency guard does not hold the test's direct `/mcp` post.
     await until("Slack session inbound deliveries drained", () => {
-      const ro = new DatabaseSync(join(dataDir, "stillfail.db"), { readOnly: true });
+      const ro = new DatabaseSync(join(dataDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
       try {
         const row = ro.prepare(
           "SELECT COUNT(*) AS total, SUM(CASE WHEN delivered_at IS NULL THEN 1 ELSE 0 END) AS pending FROM deliveries WHERE session = ?",
@@ -2278,7 +2278,7 @@ test("W17B-5.7 S1: Pure Pion native external connects (Slack + Comma inbound/out
       slackPosted.some((b) => b.includes("ApproveCard")) ? true : null,
     10_000);
     {
-      const roCard = new DatabaseSync(join(dataDir, "stillfail.db"), { open: true, readOnly: true });
+      const roCard = new DatabaseSync(join(dataDir, "stillfail.db"), { open: true, readOnly: true, timeout: 5000 });
       const cardRow = roCard.prepare("SELECT card FROM entries WHERE card LIKE '%ApproveCard%' ORDER BY n DESC LIMIT 1").get() as { card: string | null } | undefined;
       roCard.close();
       assert.ok(cardRow?.card && cardRow.card.includes("ApproveCard"), `P1-C card must be persisted in entries.card, got: ${JSON.stringify(cardRow)}`);
@@ -2570,7 +2570,7 @@ test("W17B-5.7 S2/S4: Cross-station connect.event + remote-connects.json + comma
 
     // A chat here posts in that thread: the post goes back through the connect's station (`connect.call` `post`).
     const remoteSess = await until("Scenario 2 session of the remote connect's thread", () => {
-      const ro = new DatabaseSync(join(dataDir, "stillfail.db"), { readOnly: true });
+      const ro = new DatabaseSync(join(dataDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
       try {
         return ro.prepare("SELECT s.key, s.token FROM sessions s JOIN thread_sessions m ON m.session=s.key JOIN threads t ON t.id=m.thread WHERE t.channel='C_REM' AND t.thread_ts='500.001'").get() as { key: string; token: string } | undefined;
       } finally {
@@ -2965,7 +2965,7 @@ test("W17C-1 S1: Live stillfail-runner Web/Hub MCP turn loop (system prompt + ch
       try {
         await until("W17C-1 S1 live reply & all_done turn in SQLite", () => {
           try {
-            const db = new DatabaseSync(join(dataDir, "stillfail.db"), { open: true, readOnly: true });
+            const db = new DatabaseSync(join(dataDir, "stillfail.db"), { open: true, readOnly: true, timeout: 5000 });
             try {
               const entries = db.prepare("SELECT author_kind, text FROM entries WHERE thread = ?").all(threadId);
               const entry = db.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' AND text = 'hello from live pion runner'").get(threadId) as { text: string } | undefined;
@@ -3270,7 +3270,7 @@ test("W17C-1 S3: Live stillfail-runner graceful SIGUSR2 handover preserves warm 
       writeFileSync(releaseFlag, "go");
       await until("W17C-1 S3 turn1 completed on successor", () => {
         try {
-          const db = new DatabaseSync(join(dataDir, "stillfail.db"), { open: true, readOnly: true });
+          const db = new DatabaseSync(join(dataDir, "stillfail.db"), { open: true, readOnly: true, timeout: 5000 });
           try {
             const entry = db.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' AND text = 'turn1 finished on successor'").get(threadId) as { text: string } | undefined;
             const turn = db.prepare("SELECT outcome, declared, ended_at FROM turns WHERE session_key = ? ORDER BY started_at DESC LIMIT 1").get(sessionKey) as { outcome: string | null; declared: string | null; ended_at: number | null } | undefined;
@@ -3299,7 +3299,7 @@ test("W17C-1 S3: Live stillfail-runner graceful SIGUSR2 handover preserves warm 
 
       await until("W17C-1 S3 turn2 completed on reused runner", () => {
         try {
-          const db = new DatabaseSync(join(dataDir, "stillfail.db"), { open: true, readOnly: true });
+          const db = new DatabaseSync(join(dataDir, "stillfail.db"), { open: true, readOnly: true, timeout: 5000 });
           try {
             const entry = db.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' AND text LIKE 'turn2 reused runner%'").get(threadId) as { text: string } | undefined;
             const sess = db.prepare("SELECT running FROM sessions WHERE key = ?").get(sessionKey) as { running: number } | undefined;

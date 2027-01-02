@@ -75,7 +75,7 @@ fn Ctx::count_refusal(self : Ctx, code : String) -> Unit {
   code == "QUEUE_HEAD" {
     self.spill_capacity = true
   }
-  if code == "CIRCUIT_OPEN" {
+  if code == "CIRCUIT_OPEN" || code == "QUOTA_EXHAUSTED" {
     self.spill_circuit = true
   }
 }

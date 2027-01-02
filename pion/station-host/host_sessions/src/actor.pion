@@ -501,6 +501,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     remoting.vault = match runs { Some(r) => Some((r,grants)); None => None }
     remoting.passwords = passwords; remoting.decisions = Some(decisions)
     remoting.install_waits(waits); remoting.on_usage_count = fn(k : String) -> Unit { counter.changed(k) }
+    remoting.wire_live_identity(db, owner)
     let awake = AwakeHolder::new()
     let profile_logins = open_profile_logins(data, share=share, connects=connects, pool=Some(waits), box=Some(box), stop=Some(stop), assets=assets)
     let machine_logins : Option[host_upkeep::MachineLogins] = match moves { Some(m) => Some(m.logins); None => None }
@@ -722,6 +723,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (this process told to stop before it was through: that stop is the next one's to look back at, as it was kept)
       let unseen = !looked_back && last_stop.is_some() && owner.leaving()
       take_up_changed_runs(owner,handed.changed_runs)
+      take_up_actual_models(owner,handed.actual_models)
       starting.to(SUB_START_WAITS)
       settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms(),owed=Some(engine.owed),db_stop=startup_db_stop)
       starting.to(SUB_START_INBOX)
@@ -2624,6 +2626,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(ExitWords(key,turn,words)) => heard_exit_words(owner,key,turn,words)
               Some(Worked(key,turn)) => { owner.failover.worked.set(key,turn); ledger_note_worked(owner,key,turn) }
               Some(OverloadNotice(key,turn)) => overloaded_mid_turn(w,db,owner,key,turn)
+              Some(ModelDowngraded(key,turn,requested,actual)) => model_downgraded_mid_turn(db,owner,key,turn,requested,actual)
+              Some(ModelRecovered(key,turn,requested,actual)) => model_recovered_mid_turn(db,owner,key,turn,requested,actual)
               Some(Compacted(key,turn)) => {
                 let now_ms = owner.wall_ms(w)
                 match builders_core::record_session_compaction_in_db(db, key, now_ms, None) {
@@ -3016,7 +3020,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       finish_remaining_active_stopping(w,engine,db,owner,left_turns)
       let _ = host_upkeep::stop_step(w, "sessions hand over and close", settled)
       // (every turn is settled and told: the hooks tying the owner, the profiles door and remoting together go;
-      // remoting's own, its events' rows and usage counts, went as it closed)
+      // remoting's own, its events' rows, usage counts and `#live` identities, went as it closed)
       if handed_leases { owner.failover.account_leases.clear_for_handover() } else { owner.failover.account_leases.release_all(owner.borrow.share) }
       unwire_failover_profile_hooks(owner, profiles)
       owner.clear_hooks()

@@ -2027,11 +2027,8 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
     "pion/app/scripts/test_ci_plan_pion_ui.py",
     "pion/app/scripts/mac-app.sh",
     "pion/app/scripts/mac-dmg-layout.py",
-    "pion/app/scripts/test-stillfail-web.mjs",
     "pion/app/scripts/trace.mjs",
-    "pion/app/scripts/trace_test.mjs",
     "pion/app/scripts/gen-carried.mjs",
-    "pion/app/scripts/cold-start-web.mjs",
     "pion/app/scripts/memory-idb.mjs",
     "pion/station/scripts/ci_plan_pion_station.py",
     "pion/station/scripts/test_ci_plan_pion_station.py",
@@ -2110,6 +2107,19 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
       assert.equal(mainSrc.check_base, "true");
       assert.equal(mainSrc.check_linux, "false");
     });
+    for (const p of [
+      "pion/app/scripts/test-stillfail-web.mjs",
+      "pion/app/scripts/cold-start-web.mjs",
+      "pion/app/scripts/test-pdf-web.mjs",
+      "pion/app/scripts/trace_test.mjs",
+    ]) {
+      checkPlan([p], { GITHUB_EVENT_NAME: "pull_request" }, (pr) => {
+        assert.equal(pr.check_linux, "true", `PR check_linux true for ${p}`);
+      });
+      checkPlan([p], {}, (mq) => {
+        assert.equal(mq.check_linux, "true", `merge_group check_linux true for ${p}`);
+      });
+    }
     for (const p of [
       "pion/station/packages/sql_db/src/sql_db.pion",
       "pion/rules/packages/lock/src/lock.pion",

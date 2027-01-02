@@ -305,6 +305,9 @@ fn station_search_path(topic : protocol::Topic, again : Bool) -> String {
   if topic.param_bool("archived") == Some(true) {
     params.push("archived=1")
   }
+  if topic.param_bool("subchats") == Some(false) {
+    params.push("subchats=0")
+  }
   if again {
     params.push("again=1")
   }
