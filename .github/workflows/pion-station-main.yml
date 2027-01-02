@@ -76,6 +76,7 @@ on:
       - "scripts/acquire-shell-station.sh"
       - "scripts/acquire-pipeline-natives.sh"
       - "scripts/last-node-release.sh"
+      - "scripts/last-pion-release.sh"
       - "scripts/wait-shell.sh"
       - "scripts/check.sh"
       - "scripts/mesh-base.ts"
@@ -4463,11 +4464,21 @@ jobs:
           set -euo pipefail
           gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}
           unset GH_TOKEN PION_TOKEN
-          p_pnpm="" p_other="" p_old="" unit_tmp=""
+          p_pnpm="" p_other="" p_old="" p_prev_pion="" unit_tmp=""
           pids=()
-          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_pnpm:-} ${p_other:-} ${p_old:-} ${pids[@]+"${pids[@]}"}' EXIT
+          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_pnpm:-} ${p_other:-} ${p_old:-} ${p_prev_pion:-} ${pids[@]+"${pids[@]}"}' EXIT
           pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           bash scripts/last-node-release.sh "$RUNNER_TEMP/last-node" > "$RUNNER_TEMP/last-node.path" 2> "$RUNNER_TEMP/last-node.log" & p_old=$!
+          # Old PR heads checked out here predate engines:prev-pion and scripts/last-pion-release.sh
+          helper=pion/station-host/tests/ci-tap-suites.mjs
+          need_prev_pion=0
+          if [ -f "$helper" ]; then
+            node "$helper" list engines: > "$RUNNER_TEMP/engines-list"
+            if grep -qx 'engines:prev-pion' "$RUNNER_TEMP/engines-list"; then
+              need_prev_pion=1
+              bash scripts/last-pion-release.sh "$RUNNER_TEMP/prev-pion" > "$RUNNER_TEMP/prev-pion.path" 2> "$RUNNER_TEMP/prev-pion.log" & p_prev_pion=$!
+            fi
+          fi
           # launcher, mesh and runner are acquired and ensured beside pnpm install; host_bin comes from station-host-linux-bin.
           (
             set -euo pipefail
@@ -4490,6 +4501,11 @@ jobs:
           wait "$p_old" || { p_old=""; cat "$RUNNER_TEMP/last-node.log"; exit 1; }
           p_old=""
           at "last release on Node ready"
+          if [ "$need_prev_pion" -eq 1 ]; then
+            wait "$p_prev_pion" || { p_prev_pion=""; cat "$RUNNER_TEMP/prev-pion.log"; exit 1; }
+            p_prev_pion=""
+            at "previous stable Pion release ready"
+          fi
           export STILLFAIL_MB_STATION_BIN="$host_bin"
           export STILLFAIL_LAUNCHER="$(node scripts/native.ts file launcher linux-x64)"
           export STILLFAIL_MESH_NATIVE="$(node scripts/native.ts file mesh linux-x64)"
@@ -4499,6 +4515,10 @@ jobs:
           export STILLFAIL_STAGED_BIN_DIR="${unit_tmp:-$RUNNER_TEMP}/bin-stage"
           STILLFAIL_LAST_NODE_RELEASE="$(cat "$RUNNER_TEMP/last-node.path")"
           export STILLFAIL_LAST_NODE_RELEASE
+          if [ "$need_prev_pion" -eq 1 ]; then
+            STILLFAIL_PREV_PION_RELEASE="$(cat "$RUNNER_TEMP/prev-pion.path")"
+            export STILLFAIL_PREV_PION_RELEASE
+          fi
           # Compile it once. Each station still starts a fresh process.
           node "$STILLFAIL_LAST_NODE_RELEASE/station/main.js" status --data "$NODE_COMPILE_CACHE/empty-station" > /dev/null
           unit_env=()

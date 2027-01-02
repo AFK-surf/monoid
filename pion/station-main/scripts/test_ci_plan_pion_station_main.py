@@ -702,6 +702,13 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             self.assertTrue(res["host_rows_parity"], pr)
             self.assertFalse(res["host_e2e"], pr)
 
+    def test_last_pion_release_runs_host_engines(self) -> None:
+        for pr in (False, True):
+            res = planner.plan_paths(["scripts/last-pion-release.sh"], pr=pr)
+            self.assertTrue(res["host_engines"], pr)
+            self.assertFalse(res["host_rows_parity"], pr)
+            self.assertFalse(res["host_e2e"], pr)
+
     def test_runner_runs_host_runtime(self) -> None:
         res = planner.plan_paths(["pion/runner/packages/stillfail_runner/src/main.pion"])
         for key in planner.HOST_RUNTIME_KEYS:
