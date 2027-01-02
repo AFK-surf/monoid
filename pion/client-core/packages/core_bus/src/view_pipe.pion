@@ -7,6 +7,7 @@
 // makes a view keeps them out. One that is kept has nothing of a
 // login's or a secret (`KeptValues`); the forms carry what a person types, and are never kept (`topic_policy.pion`).
 
+import "base_codec"
 import "json"
 
 /// Whether topic `name`'s value is such a struct (`connectCandidates` of the Hub, and the `null` of a `connect`, a
@@ -516,7 +517,7 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     }
     "memory" => match read_as_norm(text, fn(v : TypedStationMemory) -> TypedView { TypedView::Memory(v) }, unread) {
       Some(TypedView::Memory(v)) => if typed_memory_valid(v) {
-        Some(TypedView::Memory(v))
+        Some(TypedView::Memory(sync_mem_nums(v, text)))
       } else {
         unread("memory: invalid numeric field")
         None
@@ -525,16 +526,246 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     }
     "stationResources" => match read_as(text, fn(v : TypedStationResourcesView) -> TypedView { TypedView::StationResources(v) }, unread) {
       Some(TypedView::StationResources(v)) => if typed_station_resources_valid(v) {
-        Some(TypedView::StationResources(v))
+        Some(TypedView::StationResources(sync_sr_nums(v, text)))
       } else {
         unread("stationResources: invalid numeric field")
         None
       }
       _ => None
     }
-    "workspace" => read_as(text, fn(v : TypedWorkspaceView) -> TypedView { TypedView::Workspace(v) }, unread)
+    "workspace" => match read_as(text, fn(v : TypedWorkspaceView) -> TypedView { TypedView::Workspace(v) }, unread) {
+      Some(TypedView::Workspace(v)) => Some(TypedView::Workspace(sync_ws_nums(v, text)))
+      _ => None
+    }
     _ => None
   }
+}
+
+fn text_may_round_num(text : String) -> Bool {
+  let n = text.length()
+  let mut in_str = false
+  let mut esc = false
+  let mut digits = 0
+  let mut i = 0
+  while i < n {
+    let c = text.code_unit_at(i)
+    if in_str {
+      if esc { esc = false } else if c == 92 { esc = true } else if c == 34 { in_str = false }
+    } else if c == 34 {
+      in_str = true
+      digits = 0
+    } else if c >= 48 && c <= 57 {
+      digits += 1
+      if digits >= 16 { return true }
+    } else if c == 46 || ((c == 101 || c == 69) && digits > 0) {
+      return true
+    } else if c == 45 && i + 1 < n && text.code_unit_at(i + 1) == 48 {
+      return true
+    } else {
+      digits = 0
+    }
+    i += 1
+  }
+  false
+}
+
+fn bj_copy_nums(dst : BusJson, src : BusJson) -> BusJson {
+  match (dst, src) {
+    (BusJson::Num(d, dr), BusJson::Num(sd, sr)) => if sr.length() > 0 { BusJson::Num(sd, sr) } else { BusJson::Num(d, dr) }
+    (BusJson::Arr(da), BusJson::Arr(sa)) if da.length() == sa.length() => {
+      let out : Array[BusJson] = Array::with_capacity(da.length())
+      for i in 0..<da.length() { out.push(bj_copy_nums(da[i], sa[i])) }
+      BusJson::Arr(out.take_imm())
+    }
+    (BusJson::Obj(df), BusJson::Obj(sf)) if df.length() == sf.length() => {
+      let out : Array[(String, BusJson)] = Array::with_capacity(df.length())
+      for i in 0..<df.length() {
+        if df[i].0 == sf[i].0 {
+          out.push((df[i].0, bj_copy_nums(df[i].1, sf[i].1)))
+        } else {
+          out.push(df[i])
+        }
+      }
+      BusJson::Obj(out.take_imm())
+    }
+    _ => dst
+  }
+}
+
+fn bj_find_field(src : BusJson, key : String) -> Option[BusJson] {
+  match src {
+    BusJson::Obj(fs) => {
+      for f in fs { if f.0 == key { return Some(f.1) } }
+      None
+    }
+    _ => None
+  }
+}
+
+fn sync_extra_nums(extra : Rows[TypedBusField], src : BusJson) -> Rows[TypedBusField] {
+  if extra.items.length() == 0 { return extra }
+  let out : Array[TypedBusField] = Array::with_capacity(extra.items.length())
+  for e in extra.items {
+    let v = match bj_find_field(src, e.key) {
+      Some(sv) => bj_copy_nums(e.value, sv)
+      None => e.value
+    }
+    out.push(TypedBusField::{ key: e.key, value: v })
+  }
+  Rows::of(out)
+}
+
+fn sync_opt_bj_field(dst : Option[BusJson], src : BusJson, key : String) -> Option[BusJson] {
+  match (dst, bj_find_field(src, key)) {
+    (Some(dv), Some(sv)) => Some(bj_copy_nums(dv, sv))
+    _ => dst
+  }
+}
+
+fn sync_opt_rows_bj(dst : Option[Rows[BusJson]], src : BusJson, key : String) -> Option[Rows[BusJson]] {
+  match (dst, bj_find_field(src, key)) {
+    (Some(dr), Some(BusJson::Arr(sa))) if dr.items.length() == sa.length() => {
+      let out : Array[BusJson] = Array::with_capacity(dr.items.length())
+      for i in 0..<dr.items.length() { out.push(bj_copy_nums(dr.items[i], sa[i])) }
+      Some(Rows::of(out))
+    }
+    _ => dst
+  }
+}
+
+fn sync_ws_nums(v : TypedWorkspaceView, text : String) -> TypedWorkspaceView {
+  if !text_may_round_num(text) { return v }
+  let raw = match base_codec::json_parse_strict(text) {
+    base_codec::JsonParseResult::Ok(j) => from_base(j)
+    _ => return v
+  }
+  TypedWorkspaceView::{
+    ..v,
+    relays: sync_opt_rows_bj(v.relays, raw, "relays"),
+    members: sync_opt_rows_bj(v.members, raw, "members"),
+    stations: sync_opt_rows_bj(v.stations, raw, "stations"),
+    rigs: sync_opt_rows_bj(v.rigs, raw, "rigs"),
+    added: sync_opt_rows_bj(v.added, raw, "added"),
+    invitations: sync_opt_rows_bj(v.invitations, raw, "invitations"),
+    managed: sync_opt_rows_bj(v.managed, raw, "managed"),
+    provision_keys: sync_opt_rows_bj(v.provision_keys, raw, "provision_keys"),
+    l4es: sync_opt_bj_field(v.l4es, raw, "l4es"),
+    garden: sync_opt_bj_field(v.garden, raw, "garden"),
+    org: sync_opt_bj_field(v.org, raw, "org"),
+    station_memberships: sync_opt_bj_field(v.station_memberships, raw, "station_memberships"),
+    extra: sync_extra_nums(v.extra, raw),
+  }
+}
+
+fn sync_sr_nums(v : TypedStationResourcesView, text : String) -> TypedStationResourcesView {
+  if !text_may_round_num(text) { return v }
+  let raw = match base_codec::json_parse_strict(text) {
+    base_codec::JsonParseResult::Ok(j) => from_base(j)
+    _ => return v
+  }
+  let machine = match (v.machine, bj_find_field(raw, "machine")) {
+    (Some(m), Some(sm)) => Some(TypedStationResourceMachine::{ ..m, extra: sync_extra_nums(m.extra, sm) })
+    _ => v.machine
+  }
+  let total = match (v.total, bj_find_field(raw, "total")) {
+    (Some(t), Some(st)) => Some(TypedStationResourceTotal::{ ..t, extra: sync_extra_nums(t.extra, st) })
+    _ => v.total
+  }
+  let history = match (v.history_null, bj_find_field(raw, "history")) {
+    (false, Some(BusJson::Arr(ha))) if v.history.items.length() == ha.length() => {
+      let out : Array[BusJson] = Array::with_capacity(v.history.items.length())
+      for i in 0..<v.history.items.length() { out.push(bj_copy_nums(v.history.items[i], ha[i])) }
+      Rows::of(out)
+    }
+    _ => v.history
+  }
+  let groups = match bj_find_field(raw, "groups") {
+    Some(BusJson::Arr(ga)) if v.groups.items.length() == ga.length() => {
+      let gout : Array[TypedStationResourceGroup] = Array::with_capacity(v.groups.items.length())
+      for i in 0..<v.groups.items.length() {
+        let g = v.groups.items[i]
+        let sg = ga[i]
+        let procs = match bj_find_field(sg, "processes") {
+          Some(BusJson::Arr(pa)) if g.processes.items.length() == pa.length() => {
+            let pout : Array[TypedStationResourceProcess] = Array::with_capacity(g.processes.items.length())
+            for j in 0..<g.processes.items.length() {
+              let p = g.processes.items[j]
+              pout.push(TypedStationResourceProcess::{ ..p, extra: sync_extra_nums(p.extra, pa[j]) })
+            }
+            Rows::of(pout)
+          }
+          _ => g.processes
+        }
+        gout.push(TypedStationResourceGroup::{ ..g, processes: procs, extra: sync_extra_nums(g.extra, sg) })
+      }
+      Rows::of(gout)
+    }
+    _ => v.groups
+  }
+  TypedStationResourcesView::{
+    ..v,
+    machine,
+    total,
+    chats: sync_opt_bj_field(v.chats, raw, "chats"),
+    groups,
+    history,
+    extra: sync_extra_nums(v.extra, raw),
+  }
+}
+
+fn sync_mem_nums(v : TypedStationMemory, text : String) -> TypedStationMemory {
+  if !text_may_round_num(text) { return v }
+  let raw = match base_codec::json_parse_strict(text) {
+    base_codec::JsonParseResult::Ok(j) => from_base(j)
+    _ => return v
+  }
+  let global = match (v.global, bj_find_field(raw, "global")) {
+    (Some(g), Some(sg)) => {
+      let secs = match bj_find_field(sg, "sections") {
+        Some(BusJson::Arr(sa)) if g.sections.items.length() == sa.length() => {
+          let out : Array[TypedMemorySection] = Array::with_capacity(g.sections.items.length())
+          for i in 0..<g.sections.items.length() {
+            let s = g.sections.items[i]
+            out.push(TypedMemorySection::{ ..s, extra: sync_extra_nums(s.extra, sa[i]) })
+          }
+          Rows::of(out)
+        }
+        _ => g.sections
+      }
+      Some(TypedMemoryFile::{ ..g, sections: secs, extra: sync_extra_nums(g.extra, sg) })
+    }
+    _ => v.global
+  }
+  let skills = match bj_find_field(raw, "skills") {
+    Some(BusJson::Arr(ska)) if v.skills.items.length() == ska.length() => {
+      let out : Array[TypedSkillFile] = Array::with_capacity(v.skills.items.length())
+      for i in 0..<v.skills.items.length() {
+        let k = v.skills.items[i]
+        let sk = ska[i]
+        let share = match (k.share, bj_find_field(sk, "share")) {
+          (Some(sh), Some(ssh)) => {
+            let missing = match bj_find_field(ssh, "missing") {
+              Some(BusJson::Arr(ma)) if sh.missing.items.length() == ma.length() => {
+                let mout : Array[TypedSkillShareMissing] = Array::with_capacity(sh.missing.items.length())
+                for j in 0..<sh.missing.items.length() {
+                  let m = sh.missing.items[j]
+                  mout.push(TypedSkillShareMissing::{ ..m, extra: sync_extra_nums(m.extra, ma[j]) })
+                }
+                Rows::of(mout)
+              }
+              _ => sh.missing
+            }
+            Some(TypedSkillShare::{ ..sh, missing, extra: sync_extra_nums(sh.extra, ssh) })
+          }
+          _ => k.share
+        }
+        out.push(TypedSkillFile::{ ..k, share, extra: sync_extra_nums(k.extra, sk) })
+      }
+      Rows::of(out)
+    }
+    _ => v.skills
+  }
+  TypedStationMemory::{ global, skills, extra: sync_extra_nums(v.extra, raw) }
 }
 
 /// Omits a single literal `null` field named `target` at root level while preserving every other byte verbatim.

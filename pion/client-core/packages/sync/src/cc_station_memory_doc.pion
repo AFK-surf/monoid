@@ -148,7 +148,10 @@ fn ClientCore::evaluate_memory_doc_topic(self : ClientCore, id : Int64, topic : 
     match (d.said, d.refused) {
       (Some(said), _) => {
         let shaped = shape_station_answer(self.lang, "GET", "/memory", self.puts_memory_shown(st, said), self.rt.now(), self.utc_offset_min)
-        return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Memory(memory_view_typed(shaped))))
+        match memory_view_typed(shaped) {
+          Some(v) => return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Memory(v)))
+          None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_shape", message: "invalid memory shape" }))
+        }
       }
       (None, Some(e)) => return Some(protocol::CoreEvent::Err(id, e))
       _ => ()
@@ -164,212 +167,453 @@ fn ClientCore::evaluate_memory_doc_topic(self : ClientCore, id : Int64, topic : 
   Some(protocol::CoreEvent::Waiting(id))
 }
 
-fn mem_opt_str(j : base_codec::Json, k : String) -> Option[String] {
-  match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-}
-
-fn mem_opt_i64(j : base_codec::Json, k : String) -> Option[Int64] {
-  match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Num(n, _)) if n.is_finite() => Some(n.to_int64())
-    _ => None
-  }
-}
-
-fn mem_bool(j : base_codec::Json, k : String) -> Bool {
-  match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
-}
-
-fn mem_str_rows(v : Option[base_codec::Json]) -> core_bus::Rows[String] {
-  let out : Array[String] = []
+fn mem_read_opt_str(v : base_codec::Json) -> Result[Option[String], Unit] {
   match v {
-    Some(base_codec::Json::Arr(xs)) => {
+    base_codec::Json::Str(s) => Ok(Some(s))
+    base_codec::Json::Null => Ok(None)
+    _ => Err(())
+  }
+}
+
+fn mem_read_opt_i54(v : base_codec::Json) -> Result[(Option[Int64], Bool), Unit] {
+  match v {
+    base_codec::Json::Num(n, _) => if core_bus::cb_is_i54_double(n) { Ok((Some(n.to_int64()), false)) } else { Err(()) }
+    base_codec::Json::Null => Ok((None, true))
+    _ => Err(())
+  }
+}
+
+fn mem_read_str_rows(v : base_codec::Json) -> Result[core_bus::Rows[String], Unit] {
+  match v {
+    base_codec::Json::Arr(xs) => {
+      let out : Array[String] = []
       for x in xs {
-        if x is base_codec::Json::Str(s) { out.push(s) }
-      }
-    }
-    _ => ()
-  }
-  core_bus::Rows::of(out)
-}
-
-fn mem_diff_rows(v : Option[base_codec::Json]) -> core_bus::Rows[core_bus::StringList] {
-  let out : Array[core_bus::StringList] = []
-  match v {
-    Some(base_codec::Json::Arr(xs)) => {
-      for row in xs {
-        let cells : Array[String] = []
-        if row is base_codec::Json::Arr(rs) {
-          for x in rs {
-            if x is base_codec::Json::Str(s) { cells.push(s) }
-          }
+        match x {
+          base_codec::Json::Str(s) => out.push(s)
+          _ => return Err(())
         }
-        out.push(core_bus::StringList::of(cells))
       }
+      Ok(core_bus::Rows::of(out))
     }
-    _ => ()
-  }
-  core_bus::Rows::of(out)
-}
-
-fn mem_opt_diff(j : base_codec::Json, k : String) -> Option[core_bus::Rows[core_bus::StringList]] {
-  match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Arr(xs)) => Some(mem_diff_rows(Some(base_codec::Json::Arr(xs))))
-    _ => None
+    _ => Err(())
   }
 }
 
-fn mem_share_typed(j : base_codec::Json) -> core_bus::TypedSkillShare {
-  let missing : Array[core_bus::TypedSkillShareMissing] = []
-  match base_codec::json_get(j, "missing") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for m in xs {
-        missing.push(core_bus::TypedSkillShareMissing::{
-          station: mem_opt_str(m, "station"),
-          why: mem_opt_str(m, "why").unwrap_or(""),
-          why_text: mem_opt_str(m, "whyText").unwrap_or(""),
-        })
+fn mem_read_diff_rows(v : base_codec::Json) -> Result[core_bus::Rows[core_bus::StringList], Unit] {
+  match v {
+    base_codec::Json::Arr(xs) => {
+      let out : Array[core_bus::StringList] = []
+      for row in xs {
+        match row {
+          base_codec::Json::Arr(rs) => {
+            let cells : Array[String] = []
+            for x in rs {
+              match x {
+                base_codec::Json::Str(s) => cells.push(s)
+                _ => return Err(())
+              }
+            }
+            out.push(core_bus::StringList::of(cells))
+          }
+          _ => return Err(())
+        }
       }
+      Ok(core_bus::Rows::of(out))
     }
-    _ => ()
-  }
-  let allow = match base_codec::json_get(j, "allow") {
-    Some(base_codec::Json::Arr(xs)) => Some(mem_str_rows(Some(base_codec::Json::Arr(xs))))
-    _ => None
-  }
-  core_bus::TypedSkillShare::{
-    id: mem_opt_str(j, "id"),
-    role: mem_opt_str(j, "role"),
-    host: mem_opt_str(j, "host"),
-    allow,
-    conflicts: mem_str_rows(base_codec::json_get(j, "conflicts")),
-    users: mem_str_rows(base_codec::json_get(j, "users")),
-    missing: core_bus::Rows::of(missing),
-    unread: mem_opt_str(j, "unread"),
-    unread_text: mem_opt_str(j, "unreadText"),
+    _ => Err(())
   }
 }
 
-fn memory_view_typed(raw : base_codec::Json) -> core_bus::TypedStationMemory {
-  let global : Option[core_bus::TypedMemoryFile] = match base_codec::json_get(raw, "global") {
-    Some(base_codec::Json::Obj(fs)) => {
-      let g = base_codec::Json::Obj(fs)
-      let secs : Array[core_bus::TypedMemorySection] = []
-      match base_codec::json_get(g, "sections") {
-        Some(base_codec::Json::Arr(xs)) => {
-          for s in xs {
-            secs.push(core_bus::TypedMemorySection::{
-              title: mem_opt_str(s, "title").unwrap_or(""),
-              text: mem_opt_str(s, "text").unwrap_or(""),
-              note: mem_opt_str(s, "note").unwrap_or(""),
-              when_changed: mem_opt_str(s, "whenChanged"),
-              diff: mem_opt_diff(s, "diff"),
+fn mem_share_typed(j : base_codec::Json) -> Option[core_bus::TypedSkillShare] {
+  let fs = match j {
+    base_codec::Json::Obj(fs) => fs
+    _ => return None
+  }
+  let mut id : Option[String] = None
+  let mut role : Option[String] = None
+  let mut host : Option[String] = None
+  let mut allow : Option[core_bus::Rows[String]] = None
+  let mut allow_null = false
+  let mut conflicts : core_bus::Rows[String] = core_bus::Rows::of([])
+  let mut has_conflicts = false
+  let mut users : core_bus::Rows[String] = core_bus::Rows::of([])
+  let mut has_users = false
+  let mut missing : Array[core_bus::TypedSkillShareMissing] = []
+  let mut has_missing = false
+  let mut unread : Option[String] = None
+  let mut unread_text : Option[String] = None
+  let extra : Array[core_bus::TypedBusField] = []
+  for kv in fs {
+    match kv.0 {
+      "id" => match mem_read_opt_str(kv.1) { Ok(v) => id = v; Err(_) => return None }
+      "role" => match mem_read_opt_str(kv.1) { Ok(v) => role = v; Err(_) => return None }
+      "host" => match mem_read_opt_str(kv.1) { Ok(v) => host = v; Err(_) => return None }
+      "allow" => match kv.1 {
+        base_codec::Json::Null => { allow = None; allow_null = true }
+        other => match mem_read_str_rows(other) { Ok(v) => { allow = Some(v); allow_null = false }; Err(_) => return None }
+      }
+      "conflicts" => match mem_read_str_rows(kv.1) { Ok(v) => { conflicts = v; has_conflicts = true }; Err(_) => return None }
+      "users" => match mem_read_str_rows(kv.1) { Ok(v) => { users = v; has_users = true }; Err(_) => return None }
+      "missing" => match kv.1 {
+        base_codec::Json::Arr(xs) => {
+          has_missing = true
+          missing = []
+          for m in xs {
+            let mfs = match m { base_codec::Json::Obj(mfs) => mfs; _ => return None }
+            let mut m_station : Option[String] = None
+            let mut m_why : Option[String] = None
+            let mut m_why_text = ""
+            let mut m_has_why_text = false
+            let m_extra : Array[core_bus::TypedBusField] = []
+            for mkv in mfs {
+              match mkv.0 {
+                "station" => match mem_read_opt_str(mkv.1) { Ok(v) => m_station = v; Err(_) => return None }
+                "why" => match mkv.1 { base_codec::Json::Str(s) => m_why = Some(s); _ => return None }
+                "whyText" => match mkv.1 { base_codec::Json::Str(s) => { m_why_text = s; m_has_why_text = true }; _ => return None }
+                _ => m_extra.push(core_bus::TypedBusField::{ key: mkv.0, value: core_bus::from_base(mkv.1) })
+              }
+            }
+            let why = match m_why { Some(w) => w; None => return None }
+            missing.push(core_bus::TypedSkillShareMissing::{
+              station: m_station,
+              why,
+              why_text: m_why_text,
+              has_why_text: m_has_why_text,
+              extra: core_bus::Rows::of(m_extra),
             })
           }
         }
-        _ => ()
+        _ => return None
       }
-      Some(core_bus::TypedMemoryFile::{
-        path: mem_opt_str(g, "path"),
-        text: mem_opt_str(g, "text").unwrap_or(""),
-        hash: mem_opt_str(g, "hash"),
-        at: mem_opt_i64(g, "at"),
-        by: mem_opt_str(g, "by"),
-        prev: mem_opt_str(g, "prev"),
-        when_changed: mem_opt_str(g, "whenChanged"),
-        diff: mem_opt_diff(g, "diff"),
-        sections: core_bus::Rows::of(secs),
-        size: mem_opt_str(g, "size"),
-      })
+      "unread" => match mem_read_opt_str(kv.1) { Ok(v) => unread = v; Err(_) => return None }
+      "unreadText" => match mem_read_opt_str(kv.1) { Ok(v) => unread_text = v; Err(_) => return None }
+      _ => extra.push(core_bus::TypedBusField::{ key: kv.0, value: core_bus::from_base(kv.1) })
     }
-    _ => None
   }
+  Some(core_bus::TypedSkillShare::{
+    id,
+    role,
+    host,
+    allow,
+    allow_null,
+    conflicts,
+    has_conflicts,
+    users,
+    has_users,
+    missing: core_bus::Rows::of(missing),
+    has_missing,
+    unread,
+    unread_text,
+    extra: core_bus::Rows::of(extra),
+  })
+}
+
+fn mem_section_typed(j : base_codec::Json) -> Option[core_bus::TypedMemorySection] {
+  let fs = match j { base_codec::Json::Obj(fs) => fs; _ => return None }
+  let mut title : Option[String] = None
+  let mut text : Option[String] = None
+  let mut note : Option[String] = None
+  let mut when_changed : Option[String] = None
+  let mut diff : Option[core_bus::Rows[core_bus::StringList]] = None
+  let extra : Array[core_bus::TypedBusField] = []
+  for kv in fs {
+    match kv.0 {
+      "title" => match kv.1 { base_codec::Json::Str(s) => title = Some(s); _ => return None }
+      "text" => match kv.1 { base_codec::Json::Str(s) => text = Some(s); _ => return None }
+      "note" => match kv.1 { base_codec::Json::Str(s) => note = Some(s); _ => return None }
+      "whenChanged" => match mem_read_opt_str(kv.1) { Ok(v) => when_changed = v; Err(_) => return None }
+      "diff" => match kv.1 {
+        base_codec::Json::Null => diff = None
+        other => match mem_read_diff_rows(other) { Ok(v) => diff = Some(v); Err(_) => return None }
+      }
+      _ => extra.push(core_bus::TypedBusField::{ key: kv.0, value: core_bus::from_base(kv.1) })
+    }
+  }
+  Some(core_bus::TypedMemorySection::{
+    title: match title { Some(v) => v; None => return None },
+    text: match text { Some(v) => v; None => return None },
+    note: match note { Some(v) => v; None => return None },
+    when_changed,
+    diff,
+    extra: core_bus::Rows::of(extra),
+  })
+}
+
+fn mem_global_typed(j : base_codec::Json) -> Option[core_bus::TypedMemoryFile] {
+  let fs = match j { base_codec::Json::Obj(fs) => fs; _ => return None }
+  let mut path : Option[String] = None
+  let mut text : Option[String] = None
+  let mut hash : Option[String] = None
+  let mut at : Option[Int64] = None
+  let mut at_null = false
+  let mut by : Option[String] = None
+  let mut prev : Option[String] = None
+  let mut when_changed : Option[String] = None
+  let mut diff : Option[core_bus::Rows[core_bus::StringList]] = None
+  let secs : Array[core_bus::TypedMemorySection] = []
+  let mut has_sections = false
+  let mut size : Option[String] = None
+  let extra : Array[core_bus::TypedBusField] = []
+  for kv in fs {
+    match kv.0 {
+      "path" => match mem_read_opt_str(kv.1) { Ok(v) => path = v; Err(_) => return None }
+      "text" => match kv.1 { base_codec::Json::Str(s) => text = Some(s); _ => return None }
+      "hash" => match mem_read_opt_str(kv.1) { Ok(v) => hash = v; Err(_) => return None }
+      "at" => match mem_read_opt_i54(kv.1) { Ok((v, is_null)) => { at = v; at_null = is_null }; Err(_) => return None }
+      "by" => match mem_read_opt_str(kv.1) { Ok(v) => by = v; Err(_) => return None }
+      "prev" => match mem_read_opt_str(kv.1) { Ok(v) => prev = v; Err(_) => return None }
+      "whenChanged" => match mem_read_opt_str(kv.1) { Ok(v) => when_changed = v; Err(_) => return None }
+      "diff" => match kv.1 {
+        base_codec::Json::Null => diff = None
+        other => match mem_read_diff_rows(other) { Ok(v) => diff = Some(v); Err(_) => return None }
+      }
+      "sections" => match kv.1 {
+        base_codec::Json::Arr(xs) => {
+          has_sections = true
+          for s in xs {
+            match mem_section_typed(s) { Some(sec) => secs.push(sec); None => return None }
+          }
+        }
+        _ => return None
+      }
+      "size" => match mem_read_opt_str(kv.1) { Ok(v) => size = v; Err(_) => return None }
+      _ => extra.push(core_bus::TypedBusField::{ key: kv.0, value: core_bus::from_base(kv.1) })
+    }
+  }
+  Some(core_bus::TypedMemoryFile::{
+    path,
+    text: match text { Some(v) => v; None => return None },
+    hash,
+    at,
+    at_null,
+    by,
+    prev,
+    when_changed,
+    diff,
+    sections: core_bus::Rows::of(secs),
+    has_sections,
+    size,
+    extra: core_bus::Rows::of(extra),
+  })
+}
+
+fn mem_skill_typed(j : base_codec::Json) -> Option[core_bus::TypedSkillFile] {
+  let fs = match j { base_codec::Json::Obj(fs) => fs; _ => return None }
+  let mut name : Option[String] = None
+  let mut description = ""
+  let mut project = false
+  let mut builtin = false
+  let mut text = ""
+  let mut hash : Option[String] = None
+  let mut at : Option[Int64] = None
+  let mut at_null = false
+  let mut by : Option[String] = None
+  let mut prev : Option[String] = None
+  let mut when_changed : Option[String] = None
+  let mut diff : Option[core_bus::Rows[core_bus::StringList]] = None
+  let mut body : Option[String] = None
+  let mut about : Option[String] = None
+  let mut brief : Option[String] = None
+  let mut size : Option[String] = None
+  let files : Array[core_bus::TypedSkillDoc] = []
+  let mut has_files = false
+  let mut share : Option[core_bus::TypedSkillShare] = None
+  let mut share_null = false
+  let mut kind_text = ""
+  let mut group = ""
+  let mut when_text = ""
+  let mut line = ""
+  let pages : Array[core_bus::TypedMemoryPage] = []
+  let mut conflicts : Option[core_bus::Rows[core_bus::TypedSkillConflict]] = None
+  let extra : Array[core_bus::TypedBusField] = []
+  for kv in fs {
+    match kv.0 {
+      "name" => match kv.1 { base_codec::Json::Str(s) => name = Some(s); _ => return None }
+      "description" => match kv.1 { base_codec::Json::Str(s) => description = s; _ => return None }
+      "project" => match kv.1 { base_codec::Json::Bool(b) => project = b; _ => return None }
+      "builtin" => match kv.1 { base_codec::Json::Bool(b) => builtin = b; _ => return None }
+      "text" => match kv.1 { base_codec::Json::Str(s) => text = s; _ => return None }
+      "hash" => match mem_read_opt_str(kv.1) { Ok(v) => hash = v; Err(_) => return None }
+      "at" => match mem_read_opt_i54(kv.1) { Ok((v, is_null)) => { at = v; at_null = is_null }; Err(_) => return None }
+      "by" => match mem_read_opt_str(kv.1) { Ok(v) => by = v; Err(_) => return None }
+      "prev" => match mem_read_opt_str(kv.1) { Ok(v) => prev = v; Err(_) => return None }
+      "whenChanged" => match mem_read_opt_str(kv.1) { Ok(v) => when_changed = v; Err(_) => return None }
+      "diff" => match kv.1 {
+        base_codec::Json::Null => diff = None
+        other => match mem_read_diff_rows(other) { Ok(v) => diff = Some(v); Err(_) => return None }
+      }
+      "body" => match mem_read_opt_str(kv.1) { Ok(v) => body = v; Err(_) => return None }
+      "about" => match mem_read_opt_str(kv.1) { Ok(v) => about = v; Err(_) => return None }
+      "brief" => match mem_read_opt_str(kv.1) { Ok(v) => brief = v; Err(_) => return None }
+      "size" => match mem_read_opt_str(kv.1) { Ok(v) => size = v; Err(_) => return None }
+      "files" => match kv.1 {
+        base_codec::Json::Arr(xs) => {
+          has_files = true
+          for f in xs {
+            let ffs = match f { base_codec::Json::Obj(ffs) => ffs; _ => return None }
+            let mut fnm : Option[String] = None
+            let mut ftxt : Option[String] = None
+            let mut flbl : Option[String] = None
+            let mut fsz : Option[String] = None
+            let fextra : Array[core_bus::TypedBusField] = []
+            for fkv in ffs {
+              match fkv.0 {
+                "name" => match fkv.1 { base_codec::Json::Str(s) => fnm = Some(s); _ => return None }
+                "text" => match fkv.1 { base_codec::Json::Str(s) => ftxt = Some(s); _ => return None }
+                "label" => match mem_read_opt_str(fkv.1) { Ok(v) => flbl = v; Err(_) => return None }
+                "size" => match mem_read_opt_str(fkv.1) { Ok(v) => fsz = v; Err(_) => return None }
+                _ => fextra.push(core_bus::TypedBusField::{ key: fkv.0, value: core_bus::from_base(fkv.1) })
+              }
+            }
+            files.push(core_bus::TypedSkillDoc::{
+              name: match fnm { Some(v) => v; None => return None },
+              text: match ftxt { Some(v) => v; None => return None },
+              label: flbl,
+              size: fsz,
+              extra: core_bus::Rows::of(fextra),
+            })
+          }
+        }
+        _ => return None
+      }
+      "share" => match kv.1 {
+        base_codec::Json::Null => { share = None; share_null = true }
+        other => match mem_share_typed(other) { Some(sh) => { share = Some(sh); share_null = false }; None => return None }
+      }
+      "kindText" => match kv.1 { base_codec::Json::Str(s) => kind_text = s; _ => return None }
+      "group" => match kv.1 { base_codec::Json::Str(s) => group = s; _ => return None }
+      "whenText" => match kv.1 { base_codec::Json::Str(s) => when_text = s; _ => return None }
+      "line" => match kv.1 { base_codec::Json::Str(s) => line = s; _ => return None }
+      "pages" => match kv.1 {
+        base_codec::Json::Arr(ps) => {
+          for p in ps {
+            let pfs = match p { base_codec::Json::Obj(pfs) => pfs; _ => return None }
+            let mut pkey : Option[String] = None
+            let mut plbl : Option[String] = None
+            let mut psz : Option[String] = None
+            let mut ptxt : Option[String] = None
+            let pextra : Array[core_bus::TypedBusField] = []
+            for pkv in pfs {
+              match pkv.0 {
+                "key" => match pkv.1 { base_codec::Json::Str(s) => pkey = Some(s); _ => return None }
+                "label" => match pkv.1 { base_codec::Json::Str(s) => plbl = Some(s); _ => return None }
+                "size" => match mem_read_opt_str(pkv.1) { Ok(v) => psz = v; Err(_) => return None }
+                "text" => match pkv.1 { base_codec::Json::Str(s) => ptxt = Some(s); _ => return None }
+                _ => pextra.push(core_bus::TypedBusField::{ key: pkv.0, value: core_bus::from_base(pkv.1) })
+              }
+            }
+            pages.push(core_bus::TypedMemoryPage::{
+              key: match pkey { Some(v) => v; None => return None },
+              label: match plbl { Some(v) => v; None => return None },
+              size: psz,
+              text: match ptxt { Some(v) => v; None => return None },
+              extra: core_bus::Rows::of(pextra),
+            })
+          }
+        }
+        _ => return None
+      }
+      "conflicts" => match kv.1 {
+        base_codec::Json::Null => conflicts = None
+        base_codec::Json::Arr(cs) => {
+          let out : Array[core_bus::TypedSkillConflict] = []
+          for c in cs {
+            let cfs = match c { base_codec::Json::Obj(cfs) => cfs; _ => return None }
+            let mut cname : Option[String] = None
+            let mut ctext : Option[String] = None
+            let mut csource = ""
+            let mut chas_source = false
+            let mut csize = ""
+            let mut chas_size = false
+            let mut cdiff : core_bus::Rows[core_bus::StringList] = core_bus::Rows::of([])
+            let mut chas_diff = false
+            let mut cbody = ""
+            let mut chas_body = false
+            let cextra : Array[core_bus::TypedBusField] = []
+            for ckv in cfs {
+              match ckv.0 {
+                "name" => match ckv.1 { base_codec::Json::Str(s) => cname = Some(s); _ => return None }
+                "text" => match ckv.1 { base_codec::Json::Str(s) => ctext = Some(s); _ => return None }
+                "source" => match ckv.1 { base_codec::Json::Str(s) => { csource = s; chas_source = true }; _ => return None }
+                "size" => match ckv.1 { base_codec::Json::Str(s) => { csize = s; chas_size = true }; _ => return None }
+                "diff" => match mem_read_diff_rows(ckv.1) { Ok(v) => { cdiff = v; chas_diff = true }; Err(_) => return None }
+                "body" => match ckv.1 { base_codec::Json::Str(s) => { cbody = s; chas_body = true }; _ => return None }
+                _ => cextra.push(core_bus::TypedBusField::{ key: ckv.0, value: core_bus::from_base(ckv.1) })
+              }
+            }
+            out.push(core_bus::TypedSkillConflict::{
+              name: match cname { Some(v) => v; None => return None },
+              text: match ctext { Some(v) => v; None => return None },
+              source: csource,
+              has_source: chas_source,
+              size: csize,
+              has_size: chas_size,
+              diff: cdiff,
+              has_diff: chas_diff,
+              body: cbody,
+              has_body: chas_body,
+              extra: core_bus::Rows::of(cextra),
+            })
+          }
+          conflicts = Some(core_bus::Rows::of(out))
+        }
+        _ => return None
+      }
+      _ => extra.push(core_bus::TypedBusField::{ key: kv.0, value: core_bus::from_base(kv.1) })
+    }
+  }
+  Some(core_bus::TypedSkillFile::{
+    name: match name { Some(v) => v; None => return None },
+    description,
+    project,
+    builtin,
+    text,
+    hash,
+    at,
+    at_null,
+    by,
+    prev,
+    when_changed,
+    diff,
+    body,
+    about,
+    brief,
+    size,
+    files: core_bus::Rows::of(files),
+    has_files,
+    share,
+    share_null,
+    kind_text,
+    group,
+    when_text,
+    line,
+    pages: core_bus::Rows::of(pages),
+    conflicts,
+    extra: core_bus::Rows::of(extra),
+  })
+}
+
+fn memory_view_typed(raw : base_codec::Json) -> Option[core_bus::TypedStationMemory] {
+  let fs = match raw { base_codec::Json::Obj(fs) => fs; _ => return None }
+  let mut global : Option[core_bus::TypedMemoryFile] = None
   let skills : Array[core_bus::TypedSkillFile] = []
-  match base_codec::json_get(raw, "skills") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for k in xs {
-        let files : Array[core_bus::TypedSkillDoc] = []
-        match base_codec::json_get(k, "files") {
-          Some(base_codec::Json::Arr(fs)) => {
-            for f in fs {
-              files.push(core_bus::TypedSkillDoc::{
-                name: mem_opt_str(f, "name").unwrap_or(""),
-                text: mem_opt_str(f, "text").unwrap_or(""),
-                label: mem_opt_str(f, "label"),
-                size: mem_opt_str(f, "size"),
-              })
-            }
-          }
-          _ => ()
-        }
-        let pages : Array[core_bus::TypedMemoryPage] = []
-        match base_codec::json_get(k, "pages") {
-          Some(base_codec::Json::Arr(ps)) => {
-            for p in ps {
-              pages.push(core_bus::TypedMemoryPage::{
-                key: mem_opt_str(p, "key").unwrap_or(""),
-                label: mem_opt_str(p, "label").unwrap_or(""),
-                size: mem_opt_str(p, "size"),
-                text: mem_opt_str(p, "text").unwrap_or(""),
-              })
-            }
-          }
-          _ => ()
-        }
-        let conflicts : Option[core_bus::Rows[core_bus::TypedSkillConflict]] = match base_codec::json_get(k, "conflicts") {
-          Some(base_codec::Json::Arr(cs)) if cs.length() > 0 => {
-            let out : Array[core_bus::TypedSkillConflict] = []
-            for c in cs {
-              out.push(core_bus::TypedSkillConflict::{
-                name: mem_opt_str(c, "name").unwrap_or(""),
-                text: mem_opt_str(c, "text").unwrap_or(""),
-                source: mem_opt_str(c, "source").unwrap_or(""),
-                size: mem_opt_str(c, "size").unwrap_or(""),
-                diff: mem_diff_rows(base_codec::json_get(c, "diff")),
-                body: mem_opt_str(c, "body").unwrap_or(""),
-              })
-            }
-            Some(core_bus::Rows::of(out))
-          }
-          _ => None
-        }
-        let share = match base_codec::json_get(k, "share") {
-          Some(base_codec::Json::Obj(sf)) => Some(mem_share_typed(base_codec::Json::Obj(sf)))
-          _ => None
-        }
-        skills.push(core_bus::TypedSkillFile::{
-          name: mem_opt_str(k, "name").unwrap_or(""),
-          description: mem_opt_str(k, "description").unwrap_or(""),
-          project: mem_bool(k, "project"),
-          builtin: mem_bool(k, "builtin"),
-          text: mem_opt_str(k, "text").unwrap_or(""),
-          hash: mem_opt_str(k, "hash"),
-          at: mem_opt_i64(k, "at"),
-          by: mem_opt_str(k, "by"),
-          prev: mem_opt_str(k, "prev"),
-          when_changed: mem_opt_str(k, "whenChanged"),
-          diff: mem_opt_diff(k, "diff"),
-          body: mem_opt_str(k, "body"),
-          about: mem_opt_str(k, "about"),
-          brief: mem_opt_str(k, "brief"),
-          size: mem_opt_str(k, "size"),
-          files: core_bus::Rows::of(files),
-          share,
-          kind_text: mem_opt_str(k, "kindText").unwrap_or(""),
-          group: mem_opt_str(k, "group").unwrap_or(""),
-          when_text: mem_opt_str(k, "whenText").unwrap_or(""),
-          line: mem_opt_str(k, "line").unwrap_or(""),
-          pages: core_bus::Rows::of(pages),
-          conflicts,
-        })
+  let extra : Array[core_bus::TypedBusField] = []
+  for kv in fs {
+    match kv.0 {
+      "global" => match kv.1 {
+        base_codec::Json::Null => global = None
+        other => match mem_global_typed(other) { Some(g) => global = Some(g); None => return None }
       }
+      "skills" => match kv.1 {
+        base_codec::Json::Arr(xs) => {
+          for k in xs {
+            match mem_skill_typed(k) { Some(sk) => skills.push(sk); None => return None }
+          }
+        }
+        _ => return None
+      }
+      _ => extra.push(core_bus::TypedBusField::{ key: kv.0, value: core_bus::from_base(kv.1) })
     }
-    _ => ()
   }
-  core_bus::TypedStationMemory::{ global, skills: core_bus::Rows::of(skills) }
+  Some(core_bus::TypedStationMemory::{ global, skills: core_bus::Rows::of(skills), extra: core_bus::Rows::of(extra) })
 }

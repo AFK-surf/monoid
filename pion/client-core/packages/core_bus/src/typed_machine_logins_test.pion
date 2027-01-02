@@ -18,6 +18,15 @@ test "machineLogins typed view: roundtrip, sensitivity, exact ints, and same_vie
   guard view_read("machineLogins", min) is Some(TypedView::MachineLogins(mv)) else { panic("min machineLogins rejected") }
   if view_text(TypedView::MachineLogins(mv)).1 != min { panic("min machineLogins wire mismatch: " + view_text(TypedView::MachineLogins(mv)).1) }
 
+  // Tool record omitting optional mark/chat/chatTitle must omit them (never emit null) while keeping failed:false and tries:[].
+  let min_tool = "{\"supported\":true,\"loaded\":true,\"canLogin\":true,\"canRelay\":false,\"logins\":[],\"tools\":[{\"name\":\"x\",\"summaryText\":\"ok\",\"failed\":false,\"countText\":\"1\",\"tries\":[]}]}"
+  guard view_read("machineLogins", min_tool) is Some(TypedView::MachineLogins(tv)) else { panic("min_tool rejected") }
+  let (_, min_tool_wire) = view_text(TypedView::MachineLogins(tv))
+  if min_tool_wire != min_tool { panic("min_tool wire mismatch: " + min_tool_wire) }
+  if min_tool_wire.contains("\"mark\"") || min_tool_wire.contains("\"chat\"") || min_tool_wire.contains("\"chatTitle\"") {
+    panic("min_tool leaked null optional fields: " + min_tool_wire)
+  }
+
   // Invalid shapes, fractional/string/out-of-range exact ints rejected.
   let bad_port = "{\"supported\":true,\"loaded\":true,\"canLogin\":true,\"canRelay\":false,\"logins\":[{\"id\":\"ml1\",\"station\":\"ws1/st1\",\"stationName\":\"Mini\",\"name\":\"gh\",\"title\":\"GitHub\",\"command\":\"gh\",\"state\":\"waiting\",\"active\":true,\"port\":4294967296,\"waiting\":true,\"listening\":true,\"statusText\":\"W\",\"whenText\":\"now\",\"startedAt\":1,\"expiresAt\":2}],\"tools\":[]}"
   let bad_frac = "{\"supported\":true,\"loaded\":true,\"canLogin\":true,\"canRelay\":false,\"logins\":[{\"id\":\"ml1\",\"station\":\"ws1/st1\",\"stationName\":\"Mini\",\"name\":\"gh\",\"title\":\"GitHub\",\"command\":\"gh\",\"state\":\"waiting\",\"active\":true,\"waiting\":true,\"listening\":true,\"statusText\":\"W\",\"whenText\":\"now\",\"startedAt\":1.5,\"expiresAt\":2}],\"tools\":[]}"

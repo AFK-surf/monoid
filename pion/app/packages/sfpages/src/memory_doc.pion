@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -186,7 +187,7 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
     }
     b.pick(fn() { mem() is Option::None || waits_made() }, fn(p, reading) {
       if reading {
-        sf::waiting_node(p, fn(s) { doc_body_node(s, "sample", skill, at, fn() { settings::memory_typed(Some(doc_sample(skill))) }) }, error=fn() {
+        sf::waiting_node(p, fn(s) { doc_body_node(s, "sample", skill, at, fn() { Some(doc_sample(skill)) }) }, error=fn() {
           let e = read().error
           if e == "" {
             ""
@@ -237,7 +238,7 @@ fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m :
     // its pages: the global memory's parts, or the skill's (its SKILL.md, then each other file)
     let pages = fn() -> Array[(String, String, String)] {
       if skill == "" {
-        settings::sections_of(m())
+        collections::arr_map(settings::sections_of(m()), fn(x) { (x.0, x.2, x.1) })
       } else {
         match kv() {
           Some(k) => collections::arr_map(k.pages.items.to_array(), fn(x) { (x.label, x.size.unwrap_or(""), x.text) })
@@ -404,10 +405,74 @@ fn md_page_at(k : String) -> Int {
 ///|
 /// A memory made up, for what its page shows while it is read (doc_page in its bones): the global memory's parts, or
 /// skill `skill`'s pages, each of a few paragraphs.
-fn doc_sample(skill : String) -> codec::Json {
+fn doc_sample(skill : String) -> core_bus::TypedStationMemory {
   let words = collections::arr_map([24, 40, 16, 32], sf::sample_words).join("\n\n")
-  let parts = codec::Json::Array(collections::arr_map([4, 6, 5], fn(n) {
-    codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("title", codec::Json::String(sf::sample_words(n))), ("label", codec::Json::String(sf::sample_words(n))), ("note", codec::Json::String(sf::sample_words(3))), ("size", codec::Json::String(sf::sample_words(3))), ("text", codec::Json::String(words))]; collections::ordered_map_from_array(pairs) }))
-  }))
-  codec::Json::Object(collections::ordered_map_from_array([("global", codec::Json::Object(collections::ordered_map_from_array([("size", codec::Json::String(sf::sample_words(3))), ("sections", parts)]))), ("skills", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(skill)), ("kindText", codec::Json::String(sf::sample_words(4))), ("whenText", codec::Json::String(sf::sample_words(16))), ("pages", parts)]))]))]))
+  let secs = collections::arr_map([4, 6, 5], fn(n) {
+    core_bus::TypedMemorySection::{
+      title: sf::sample_words(n),
+      text: words,
+      note: sf::sample_words(3),
+      when_changed: Option::None,
+      diff: Option::None,
+      extra: core_bus::Rows::of([]),
+    }
+  })
+  let pgs = collections::arr_map([4, 6, 5], fn(n) {
+    core_bus::TypedMemoryPage::{
+      key: sf::sample_words(n),
+      label: sf::sample_words(n),
+      size: Some(sf::sample_words(3)),
+      text: words,
+      extra: core_bus::Rows::of([]),
+    }
+  })
+  core_bus::TypedStationMemory::{
+    global: Some(core_bus::TypedMemoryFile::{
+      path: Option::None,
+      text: "",
+      hash: Option::None,
+      at: Option::None,
+      at_null: false,
+      by: Option::None,
+      prev: Option::None,
+      when_changed: Option::None,
+      diff: Option::None,
+      sections: core_bus::Rows::of(secs),
+      has_sections: true,
+      size: Some(sf::sample_words(3)),
+      extra: core_bus::Rows::of([]),
+    }),
+    skills: core_bus::Rows::of([
+      core_bus::TypedSkillFile::{
+        name: skill,
+        description: "",
+        project: false,
+        builtin: false,
+        text: "",
+        hash: Option::None,
+        at: Option::None,
+        at_null: false,
+        by: Option::None,
+        prev: Option::None,
+        when_changed: Option::None,
+        diff: Option::None,
+        body: Option::None,
+        about: Option::None,
+        brief: Option::None,
+        size: Option::None,
+        files: core_bus::Rows::of([]),
+        has_files: false,
+        share: Option::None,
+        share_null: false,
+        kind_text: sf::sample_words(4),
+        group: "",
+        when_text: sf::sample_words(16),
+        line: "",
+        pages: core_bus::Rows::of(pgs),
+        conflicts: Option::None,
+        extra: core_bus::Rows::of([]),
+      },
+    ]),
+    extra: core_bus::Rows::of([]),
+  }
 }

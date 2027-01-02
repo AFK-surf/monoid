@@ -24,11 +24,28 @@ test "stationResources typed view: roundtrip, omit vs null, history presence, ex
     panic("omitted vs explicit null must differ")
   }
 
-  // Invalid exact ints rejected.
+  // P1 #10: machine/total extra keys, explicit nulls (total.cpu/chats/history), and open number precision.
+  let extras = "{\"machine\":{\"cores\":8,\"memory\":1024,\"arch\":\"arm\"},\"total\":{\"cpu\":1,\"gpu\":2},\"groups\":[],\"big\":9007199254740993}"
+  let extras2 = "{\"machine\":{\"cores\":8,\"memory\":1024,\"arch\":\"arm\"},\"total\":{\"cpu\":1,\"gpu\":3},\"groups\":[],\"big\":9007199254740993}"
+  guard view_read("stationResources", extras) is Some(TypedView::StationResources(xv1)) else { panic("extras rejected") }
+  guard view_read("stationResources", extras2) is Some(TypedView::StationResources(xv2)) else { panic("extras2 rejected") }
+  if view_text(TypedView::StationResources(xv1)).1 != extras { panic("extras wire mismatch: " + view_text(TypedView::StationResources(xv1)).1) }
+  if same_view(Some(TypedView::StationResources(xv1)), Some(TypedView::StationResources(xv2))) {
+    panic("total.gpu change must not compare equal")
+  }
+  let nulls_all = "{\"at\":null,\"total\":{\"cpu\":null},\"chats\":null,\"groups\":[{\"key\":\"g\",\"session\":null,\"processes\":[]}],\"history\":null}"
+  guard view_read("stationResources", nulls_all) is Some(TypedView::StationResources(nav)) else { panic("nulls_all rejected") }
+  if view_text(TypedView::StationResources(nav)).1 != nulls_all { panic("nulls_all wire mismatch: " + view_text(TypedView::StationResources(nav)).1) }
+
+  // Invalid exact ints and malformed arrays rejected.
   let bad_at = "{\"at\":1700000000000.5,\"groups\":[]}"
+  let bad_at_i54 = "{\"at\":9007199254740992,\"groups\":[]}"
   let bad_cores = "{\"machine\":{\"cores\":\"8\",\"memory\":1024},\"groups\":[]}"
   let bad_mem = "{\"machine\":{\"cores\":8,\"memory\":9007199254740992},\"groups\":[]}"
-  for item in [("at fractional", bad_at), ("cores string", bad_cores), ("memory > I54", bad_mem)] {
+  let bad_groups_null = "{\"groups\":[null]}"
+  let bad_procs_null = "{\"groups\":[{\"key\":\"g\",\"processes\":[null]}]}"
+  let missing_groups = "{\"at\":1}"
+  for item in [("at fractional", bad_at), ("at > I54", bad_at_i54), ("cores string", bad_cores), ("memory > I54", bad_mem), ("groups[null]", bad_groups_null), ("processes[null]", bad_procs_null), ("missing groups", missing_groups)] {
     let (why, raw) = item
     if view_read("stationResources", raw).is_some() { panic("stationResources accepted invalid case: " + why) }
   }

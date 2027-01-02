@@ -375,9 +375,14 @@ fn ws_people_row_node(row : view::View, core : settings::Core, here : () -> sett
       }, fn() { if email() != "" { email() } else { sf::t("android-settings.members.anyone") } }, fn() {
         let r = match pv() { Some(x) => core_bus::bus_obj_str(x, "role"), None => "" }
         let until = match pv() {
-          Some(x) => {
-            let u = core_bus::bus_obj_str(x, "until")
-            if u != "" { u } else { settings::short_date_time(core_bus::bus_obj_num(x, "expires_at") * 1000.0) }
+          Some(x) =>
+          match core_bus::bus_obj_get(x, "time") {
+            Some(t) =>
+            match core_bus::bus_obj_get(t, "expires_at") {
+              Some(ea) => core_bus::bus_obj_str(ea, "until")
+              None => ""
+            }
+            None => ""
           }
           None => ""
         }

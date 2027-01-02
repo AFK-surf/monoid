@@ -26,4 +26,16 @@ test "workspace typed view: roundtrip, strips member tokens, preserves extra, an
     Some(l) => if bus_obj_num(l, "updated_at") != 1700000000.0 { panic("bus_obj_num failed") }
     None => panic("l4es missing")
   }
+
+  // P1 #11: explicit garden:null vs omitted, relays:[null,"r"], and open number precision (9007199254740993).
+  let ws_omit = "{\"id\":\"w\",\"name\":\"W\"}"
+  let ws_null = "{\"id\":\"w\",\"name\":\"W\",\"garden\":null,\"x\":null}"
+  let ws_relays = "{\"id\":\"w\",\"name\":\"W\",\"relays\":[null,\"r\"],\"future\":9007199254740993}"
+  guard view_read("workspace", ws_omit) is Some(TypedView::Workspace(wo)) else { panic("ws_omit rejected") }
+  guard view_read("workspace", ws_null) is Some(TypedView::Workspace(wn)) else { panic("ws_null rejected") }
+  guard view_read("workspace", ws_relays) is Some(TypedView::Workspace(wr)) else { panic("ws_relays rejected") }
+  if view_text(TypedView::Workspace(wo)).1 != ws_omit { panic("ws_omit mismatch: " + view_text(TypedView::Workspace(wo)).1) }
+  if view_text(TypedView::Workspace(wn)).1 != ws_null { panic("ws_null mismatch: " + view_text(TypedView::Workspace(wn)).1) }
+  if same_view(Some(TypedView::Workspace(wo)), Some(TypedView::Workspace(wn))) { panic("omit vs garden:null must differ") }
+  if view_text(TypedView::Workspace(wr)).1 != ws_relays { panic("ws_relays/open num mismatch: " + view_text(TypedView::Workspace(wr)).1) }
 }

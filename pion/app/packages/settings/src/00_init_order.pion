@@ -1927,6 +1927,12 @@ pub let stations_view_read : signals::Ref[(Option[codec::Json]) -> Option[ImmArr
 /// A station's screens (`screens`), read typed from native bus or JSON wire/fixture.
 pub let screens_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedScreensView]] = signals::ref_new(fn(_) { Option::None })
 
+/// Existing typed `screens` view without JSON parsing (native `view_mark` or `last_said` only).
+pub let screens_typed_only : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedScreensView]] = signals::ref_new(fn(_) { Option::None })
+
+/// A station's logins (`machineLogins`), read typed from native bus or JSON wire/fixture.
+pub let machine_logins_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedMachineLoginsView]] = signals::ref_new(fn(_) { Option::None })
+
 /// A station's agents' memory (`memory`), read typed from native bus or JSON wire/fixture.
 pub let memory_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedStationMemory]] = signals::ref_new(fn(_) { Option::None })
 

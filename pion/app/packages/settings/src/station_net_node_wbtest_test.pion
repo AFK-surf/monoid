@@ -424,6 +424,18 @@ test "a station's own page keeps how it goes, its round trip and where it leaves
 
 ///|
 test "peek_screen_items puts 打开浏览器 before agent browser tabs and formats chat title and agent role" {
+  let ws_read_was = workspace_view_read.v
+  let screens_read_was = screens_view_read.v
+  screens_view_read.v = fn(v : Option[codec::Json]) -> Option[core_bus::TypedScreensView] {
+    match v {
+      Some(j) =>
+      match core_bus::view_read("screens", j.stringify()) {
+        Some(core_bus::TypedView::Screens(sv)) => Some(sv)
+        _ => Option::None
+      }
+      Option::None => Option::None
+    }
+  }
   let core = first_core(["ws1/st1"], "member")
   let screens = Some(obj([
     ("known", codec::Json::True),
@@ -432,29 +444,43 @@ test "peek_screen_items puts 打开浏览器 before agent browser tabs and forma
     ("control", codec::Json::True),
     ("browser", codec::Json::True),
     ("screens", codec::Json::Array([
-      obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕"))]),
+      obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕")), ("width", codec::Json::Number(0.0, Option::None)), ("height", codec::Json::Number(0.0, Option::None)), ("line", str("")), ("link", str(""))]),
       obj([
         ("id", str("browser:a1")),
         ("kind", str("browser")),
         ("title", str("新标签页")),
+        ("width", codec::Json::Number(0.0, Option::None)),
+        ("height", codec::Json::Number(0.0, Option::None)),
+        ("line", str("")),
+        ("link", str("")),
         ("agent", codec::Json::True),
-        ("chat", obj([("title", str("整理发布清单"))])),
+        ("chat", obj([("id", str("c1")), ("title", str("整理发布清单")), ("link", str(""))])),
       ]),
       obj([
         ("id", str("browser:a2")),
         ("kind", str("browser")),
         ("title", str("Sign in")),
+        ("width", codec::Json::Number(0.0, Option::None)),
+        ("height", codec::Json::Number(0.0, Option::None)),
+        ("line", str("")),
+        ("link", str("")),
         ("agent", codec::Json::True),
       ]),
       obj([
         ("id", str("browser:a3")),
         ("kind", str("browser")),
         ("title", str("Docs")),
-        ("chat", obj([("title", str("调研文档"))])),
+        ("width", codec::Json::Number(0.0, Option::None)),
+        ("height", codec::Json::Number(0.0, Option::None)),
+        ("line", str("")),
+        ("link", str("")),
+        ("chat", obj([("id", str("c2")), ("title", str("调研文档")), ("link", str(""))])),
       ]),
     ])),
   ]))
   let out = peek_screen_items(core, "ws1/st1", Read::{ value: screens, error: Option::None, version: 1 }, Option::None, fn() { })
+  screens_view_read.v = screens_read_was
+  workspace_view_read.v = ws_read_was
   let labels : Array[String] = []
   for entry in out {
     match entry {

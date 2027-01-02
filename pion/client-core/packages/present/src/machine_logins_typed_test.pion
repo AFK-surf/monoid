@@ -1,0 +1,38 @@
+import "base_codec"
+import "core_bus"
+
+fn mlt_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("invalid json: " + e)
+  }
+}
+
+test "machine_logins_typed_value: direct builder omits optional tool fields and matches legacy failure semantics" {
+  let no_relay = fn(_ : String) -> (Bool, Option[String]) { (false, None) }
+  // An ended unknown tool without a chat must omit mark/chat/chatTitle while keeping failed:false and tries:[...].
+  let ended = mlt_parse("{\"id\":\"l1\",\"name\":\"customcli\",\"command\":\"customcli login\",\"state\":\"done\",\"startedAt\":1700000000000,\"expiresAt\":1700000600000,\"endedAt\":1700000100000}")
+  let held = LoginsHeld::{ supported: Some(true), logins: [ended] }
+  guard machine_logins_typed_value("en", held, "ws1/st1", "Box", true, 1700000200000L, 0, false, no_relay) is Some(tv) else {
+    panic("expected Some(TypedMachineLoginsView)")
+  }
+  let (_, wire) = core_bus::view_text(core_bus::TypedView::MachineLogins(tv))
+  if wire.contains("\"mark\"") || wire.contains("\"chat\"") || wire.contains("\"chatTitle\"") {
+    panic("tool leaked null optional fields: " + wire)
+  }
+  if !wire.contains("\"failed\":false") || !wire.contains("\"tries\":[") {
+    panic("tool missing required failed/tries: " + wire)
+  }
+
+  // Fractional startedAt and out-of-I54 startedAt must return None (matching legacy shape failure / wire check).
+  let bad_frac = mlt_parse("{\"id\":\"l2\",\"name\":\"gh\",\"command\":\"gh auth login\",\"state\":\"waiting\",\"startedAt\":1.5,\"expiresAt\":2000}")
+  let bad_i54 = mlt_parse("{\"id\":\"l3\",\"name\":\"gh\",\"command\":\"gh auth login\",\"state\":\"waiting\",\"startedAt\":9007199254740992,\"expiresAt\":2000}")
+  let bad_port = mlt_parse("{\"id\":\"l4\",\"name\":\"gh\",\"command\":\"gh auth login\",\"state\":\"waiting\",\"startedAt\":1000,\"expiresAt\":2000,\"callback\":{\"port\":4294967296}}")
+  for item in [("startedAt=1.5", bad_frac), ("startedAt=2^53", bad_i54), ("port=2^32", bad_port)] {
+    let (why, rec) = item
+    let h = LoginsHeld::{ supported: Some(true), logins: [rec] }
+    if machine_logins_typed_value("en", h, "ws1/st1", "Box", true, 3000L, 0, false, no_relay).is_some() {
+      panic("machine_logins_typed_value accepted invalid " + why)
+    }
+  }
+}

@@ -159,8 +159,12 @@ pub fn dv_rights(src : Source, ws : String, s : Option[DvStation]) -> DvRights {
     Option::None => ""
   }
   let wr = match w { Some(v) => v.role.unwrap_or(""); None => "" }
+  let mgr_ext = match w {
+    Some(v) => core_bus::typed_workspace_extra(v, "manager") == Some(core_bus::BusJson::Bool(true))
+    None => false
+  }
   DvRights::{
-    manage: wr == "owner" || wr == "admin",
+    manage: mgr_ext || wr == "owner" || wr == "admin",
     write: role != "viewer" && wr != "viewer",
     trash: match s {
       Some(st) => st.trash

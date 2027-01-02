@@ -45,7 +45,8 @@ fn bind_rigs_read() -> Unit {
   }
 }
 
-fn bind_workspace_read() -> Unit {
+fn bind_workspace_read() -> (Option[codec::Json]) -> Option[core_bus::TypedWorkspaceView] {
+  let prev = workspace_view_read.v
   workspace_view_read.v = fn(v : Option[codec::Json]) -> Option[core_bus::TypedWorkspaceView] {
     match v {
       Some(j) =>
@@ -56,6 +57,7 @@ fn bind_workspace_read() -> Unit {
       Option::None => Option::None
     }
   }
+  prev
 }
 
 fn join_item_typed(j : codec::Json) -> core_bus::TypedJoinableStation {
@@ -180,7 +182,7 @@ test "a profile made from a new chat goes back to it once, another station's or 
 /// station of another workspace offered to join where `offered`.
 fn first_core(stations : Array[String], role : String, offered? : Bool) -> Core {
   bind_joinable_read()
-  bind_workspace_read()
+  let _ = bind_workspace_read()
   let offered = offered.unwrap_or(false)
   let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
   let read = fn(v : codec::Json) {
@@ -624,7 +626,7 @@ test "place_action profiles filters console_only stations and station_console_on
 ///|
 fn join_ux_core(ws_doc : codec::Json, joinable_items : Array[codec::Json], events : Array[String]) -> Core {
   bind_joinable_read()
-  bind_workspace_read()
+  let _ = bind_workspace_read()
   let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
   let ws_read = signals::computed(fn(_) { Read::{ value: Some(ws_doc), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
   let join_read = signals::computed(fn(_) {
@@ -1671,7 +1673,7 @@ test "FB-287 full_capped: waiting shows code, note and other ways; asking locks 
 ///|
 test "joined_is_windows uses typed rig host in tasks mode on non-Windows clients" {
   bind_rigs_read()
-  bind_workspace_read()
+  let ws_read_was = bind_workspace_read()
   let here = Here::{ workspace: "ws-win", name: "WS Win", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
   let rigs_sig = signals::signal(codec::Json::Null)
   let ws_sig = signals::signal(obj([("rigs", codec::Json::Array([obj([("id", str("r-win"))])]))]))
@@ -1703,4 +1705,5 @@ test "joined_is_windows uses typed rig host in tasks mode on non-Windows clients
   if !joined_is_windows(core, here, flow, Option::None) { panic("Windows host identity via token must show Git note") }
   rigs_sig.set(mk_rigs("Ubuntu 24.04", "linux-x86_64"))
   if joined_is_windows(core, here, flow, Option::None) { panic("Linux rig via token must not show Git note") }
+  workspace_view_read.v = ws_read_was
 }

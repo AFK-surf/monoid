@@ -79,6 +79,21 @@ pub struct TypedScreenChat {
 }
 
 #derive(Eq, Json)
+pub struct TypedScreenAccess {
+  pub capture : Bool
+  pub control : Bool
+  pub message : Option[String]
+  pub app : Option[String]
+  pub path : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedScreenDrop {
+  pub folder : String
+  pub reveal : Bool
+}
+
+#derive(Eq, Json)
 pub struct TypedWaitingPhone {
   pub state : String
   pub name : String
@@ -102,10 +117,10 @@ pub struct TypedScreenItem {
   pub agent : Bool
   #json(default = Rows::of([]))
   pub views : Rows[TypedScreenPresence]
-  pub access : Option[BusJson]
+  pub access : Option[TypedScreenAccess]
   #json(default = Rows::of([]))
   pub clipboard : Rows[String]
-  pub drop : Option[BusJson]
+  pub drop : Option[TypedScreenDrop]
   #json(default = false)
   pub peek : Bool
   pub user_tab : Option[Bool]

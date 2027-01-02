@@ -1,6 +1,6 @@
 // One station's raw resource usage snapshot (`stationResources`, station-host `GET /resources`).
-// Preserves exact field presence (omitted vs explicit `null` for `at`/`session`), open `chats` map, `history`,
-// and any extra unknown keys from older or newer station builds.
+// Preserves exact field presence (omitted vs explicit `null` for `at`/`session`/`chats`/`history`/`total.*`),
+// open `chats` map, `history`, and any extra unknown keys on root, machine, total, groups, and processes.
 
 import "json"
 
@@ -20,9 +20,53 @@ fn sr_write_fields(sb : StringBuilder, fs : Rows[TypedBusField]) -> Unit {
 }
 
 #derive(Eq)
+pub enum SrOptNum {
+  Absent
+  NullVal
+  Val(Double)
+}
+
+fn sr_write_opt_num_field(sb : StringBuilder, first : Bool, k : String, v : SrOptNum) -> Bool {
+  match v {
+    SrOptNum::Absent => first
+    SrOptNum::NullVal => {
+      if !first { sb.write_char(',') }
+      sb.write_char('"')
+      sb.write_string(k)
+      sb.write_string("\":null")
+      false
+    }
+    SrOptNum::Val(d) => {
+      if !first { sb.write_char(',') }
+      sb.write_char('"')
+      sb.write_string(k)
+      sb.write_string("\":")
+      tf_write_double(sb, d)
+      false
+    }
+  }
+}
+
+fn sr_read_opt_num_field(r : json::Reader, k : String) -> Result[SrOptNum, json::DecodeError] {
+  if r.take_null() {
+    Ok(SrOptNum::NullVal)
+  } else {
+    Ok(SrOptNum::Val(json::at_key(r.read_double(), k)?))
+  }
+}
+
+fn sr_opt_num_finite(v : SrOptNum) -> Bool {
+  match v {
+    SrOptNum::Val(d) => d.is_finite()
+    _ => true
+  }
+}
+
+#derive(Eq)
 pub struct TypedStationResourceMachine {
   pub cores : Int64
   pub memory : Int64
+  pub extra : Rows[TypedBusField]
 }
 
 pub impl json::WriteJson for TypedStationResourceMachine {
@@ -31,6 +75,7 @@ pub impl json::WriteJson for TypedStationResourceMachine {
     sb.write_string(self.cores.to_string())
     sb.write_string(",\"memory\":")
     sb.write_string(self.memory.to_string())
+    sr_write_fields(sb, self.extra)
     sb.write_char('}')
   }
 }
@@ -40,16 +85,19 @@ pub impl json::FromJson for TypedStationResourceMachine {
     r.begin_object()?
     let mut cores : Option[Int64] = None
     let mut memory : Option[Int64] = None
+    let extra : Array[TypedBusField] = []
     while r.next_key()? {
-      match r.key() {
+      let k = r.key()
+      match k {
         "cores" => cores = Some(read_exact_i64_key(r, "cores")?)
         "memory" => memory = Some(read_exact_i64_key(r, "memory")?)
-        _ => r.skip_value()?
+        _ => extra.push(TypedBusField::{ key: k, value: json::at_key(BusJson::read_json(r), k)? })
       }
     }
     Ok(TypedStationResourceMachine::{
       cores: match cores { Some(v) => v; None => return Err(r.missing_key("cores")) },
       memory: match memory { Some(v) => v; None => return Err(r.missing_key("memory")) },
+      extra: Rows::of(extra),
     })
   }
 }
@@ -234,34 +282,32 @@ pub impl json::FromJson for TypedStationResourceGroup {
 
 #derive(Eq)
 pub struct TypedStationResourceTotal {
-  pub cpu : Option[Double]
-  pub memory : Option[Double]
-  pub net_in : Option[Double]
-  pub net_out : Option[Double]
-  pub disk_read : Option[Double]
-  pub disk_write : Option[Double]
+  pub cpu : SrOptNum
+  pub memory : SrOptNum
+  pub net_in : SrOptNum
+  pub net_out : SrOptNum
+  pub disk_read : SrOptNum
+  pub disk_write : SrOptNum
+  pub extra : Rows[TypedBusField]
 }
 
 pub impl json::WriteJson for TypedStationResourceTotal {
   fn write_json(self : TypedStationResourceTotal, sb : StringBuilder) -> Unit {
     sb.write_char('{')
     let mut first = true
-    let put = fn(k : String, v : Option[Double]) -> Unit {
-      if v is Some(d) {
-        if !first { sb.write_char(',') }
-        first = false
-        sb.write_char('"')
-        sb.write_string(k)
-        sb.write_string("\":")
-        tf_write_double(sb, d)
-      }
+    first = sr_write_opt_num_field(sb, first, "cpu", self.cpu)
+    first = sr_write_opt_num_field(sb, first, "memory", self.memory)
+    first = sr_write_opt_num_field(sb, first, "netIn", self.net_in)
+    first = sr_write_opt_num_field(sb, first, "netOut", self.net_out)
+    first = sr_write_opt_num_field(sb, first, "diskRead", self.disk_read)
+    first = sr_write_opt_num_field(sb, first, "diskWrite", self.disk_write)
+    for f in self.extra.items {
+      if !first { sb.write_char(',') }
+      first = false
+      json::write_json_string(sb, f.key)
+      sb.write_char(':')
+      f.value.write_json(sb)
     }
-    put("cpu", self.cpu)
-    put("memory", self.memory)
-    put("netIn", self.net_in)
-    put("netOut", self.net_out)
-    put("diskRead", self.disk_read)
-    put("diskWrite", self.disk_write)
     sb.write_char('}')
   }
 }
@@ -269,24 +315,26 @@ pub impl json::WriteJson for TypedStationResourceTotal {
 pub impl json::FromJson for TypedStationResourceTotal {
   fn read_json(r : json::Reader) -> Result[TypedStationResourceTotal, json::DecodeError] {
     r.begin_object()?
-    let mut cpu : Option[Double] = None
-    let mut memory : Option[Double] = None
-    let mut net_in : Option[Double] = None
-    let mut net_out : Option[Double] = None
-    let mut disk_read : Option[Double] = None
-    let mut disk_write : Option[Double] = None
+    let mut cpu = SrOptNum::Absent
+    let mut memory = SrOptNum::Absent
+    let mut net_in = SrOptNum::Absent
+    let mut net_out = SrOptNum::Absent
+    let mut disk_read = SrOptNum::Absent
+    let mut disk_write = SrOptNum::Absent
+    let extra : Array[TypedBusField] = []
     while r.next_key()? {
-      match r.key() {
-        "cpu" => cpu = if r.take_null() { None } else { Some(json::at_key(r.read_double(), "cpu")?) }
-        "memory" => memory = if r.take_null() { None } else { Some(json::at_key(r.read_double(), "memory")?) }
-        "netIn" => net_in = if r.take_null() { None } else { Some(json::at_key(r.read_double(), "netIn")?) }
-        "netOut" => net_out = if r.take_null() { None } else { Some(json::at_key(r.read_double(), "netOut")?) }
-        "diskRead" => disk_read = if r.take_null() { None } else { Some(json::at_key(r.read_double(), "diskRead")?) }
-        "diskWrite" => disk_write = if r.take_null() { None } else { Some(json::at_key(r.read_double(), "diskWrite")?) }
-        _ => r.skip_value()?
+      let k = r.key()
+      match k {
+        "cpu" => cpu = sr_read_opt_num_field(r, "cpu")?
+        "memory" => memory = sr_read_opt_num_field(r, "memory")?
+        "netIn" => net_in = sr_read_opt_num_field(r, "netIn")?
+        "netOut" => net_out = sr_read_opt_num_field(r, "netOut")?
+        "diskRead" => disk_read = sr_read_opt_num_field(r, "diskRead")?
+        "diskWrite" => disk_write = sr_read_opt_num_field(r, "diskWrite")?
+        _ => extra.push(TypedBusField::{ key: k, value: json::at_key(BusJson::read_json(r), k)? })
       }
     }
-    Ok(TypedStationResourceTotal::{ cpu, memory, net_in, net_out, disk_read, disk_write })
+    Ok(TypedStationResourceTotal::{ cpu, memory, net_in, net_out, disk_read, disk_write, extra: Rows::of(extra) })
   }
 }
 
@@ -304,6 +352,7 @@ pub struct TypedStationResourcesView {
   pub groups : Rows[TypedStationResourceGroup]
   pub history : Rows[BusJson]
   pub has_history : Bool
+  pub history_null : Bool
   pub extra : Rows[TypedBusField]
 }
 
@@ -329,7 +378,10 @@ pub impl json::WriteJson for TypedStationResourcesView {
     sep()
     sb.write_string("\"groups\":")
     self.groups.write_json(sb)
-    if self.has_history || self.history.items.length() > 0 {
+    if self.history_null {
+      sep()
+      sb.write_string("\"history\":null")
+    } else if self.has_history || self.history.items.length() > 0 {
       sep()
       sb.write_string("\"history\":")
       self.history.write_json(sb)
@@ -357,8 +409,9 @@ pub impl json::FromJson for TypedStationResourcesView {
     let mut total : Option[TypedStationResourceTotal] = None
     let mut chats : Option[BusJson] = None
     let mut groups : Option[Rows[TypedStationResourceGroup]] = None
-    let mut history : Option[Rows[BusJson]] = None
+    let mut history : Rows[BusJson] = Rows::of([])
     let mut has_history = false
+    let mut history_null = false
     let extra : Array[TypedBusField] = []
     while r.next_key()? {
       let k = r.key()
@@ -370,9 +423,17 @@ pub impl json::FromJson for TypedStationResourcesView {
         "disk" => disk = if r.take_null() { None } else { Some(json::at_key(r.read_bool(), "disk")?) }
         "machine" => machine = if r.take_null() { None } else { Some(json::at_key(TypedStationResourceMachine::read_json(r), "machine")?) }
         "total" => total = if r.take_null() { None } else { Some(json::at_key(TypedStationResourceTotal::read_json(r), "total")?) }
-        "chats" => chats = if r.take_null() { None } else { Some(json::at_key(BusJson::read_json(r), "chats")?) }
+        "chats" => chats = Some(json::at_key(BusJson::read_json(r), "chats")?)
         "groups" => groups = Some(json::at_key(Rows::read_json(r), "groups")?)
-        "history" => { history = Some(json::at_key(Rows::read_json(r), "history")?); has_history = true }
+        "history" => if r.take_null() {
+          history = Rows::of([])
+          has_history = true
+          history_null = true
+        } else {
+          history = json::at_key(Rows::read_json(r), "history")?
+          has_history = true
+          history_null = false
+        }
         _ => extra.push(TypedBusField::{ key: k, value: json::at_key(BusJson::read_json(r), k)? })
       }
     }
@@ -386,9 +447,10 @@ pub impl json::FromJson for TypedStationResourcesView {
       machine,
       total,
       chats,
-      groups: match groups { Some(v) => v; None => Rows::of([]) },
-      history: match history { Some(v) => v; None => Rows::of([]) },
+      groups: match groups { Some(v) => v; None => return Err(r.missing_key("groups")) },
+      history,
       has_history,
+      history_null,
       extra: Rows::of(extra),
     })
   }
@@ -405,7 +467,7 @@ pub fn typed_station_resources_valid(v : TypedStationResourcesView) -> Bool {
   if v.machine is Some(m) && (!cb_is_i54(m.cores) || !cb_is_i54(m.memory)) {
     return false
   }
-  if v.total is Some(t) && (!sr_opt_d_finite(t.cpu) || !sr_opt_d_finite(t.memory) || !sr_opt_d_finite(t.net_in) || !sr_opt_d_finite(t.net_out) || !sr_opt_d_finite(t.disk_read) || !sr_opt_d_finite(t.disk_write)) {
+  if v.total is Some(t) && (!sr_opt_num_finite(t.cpu) || !sr_opt_num_finite(t.memory) || !sr_opt_num_finite(t.net_in) || !sr_opt_num_finite(t.net_out) || !sr_opt_num_finite(t.disk_read) || !sr_opt_num_finite(t.disk_write)) {
     return false
   }
   for g in v.groups.items {

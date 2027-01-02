@@ -423,18 +423,20 @@ fn wv_opt_bj_rows(v : base_codec::Json) -> Option[core_bus::Rows[core_bus::BusJs
   }
 }
 
-/// Convert a projected `workspace` JSON object into `core_bus::TypedWorkspaceView`, stripping member credentials
-/// and preserving all extra cloud fields verbatim.
+/// Convert a projected `workspace` JSON object into `core_bus::TypedWorkspaceView`, stripping member credentials,
+/// preserving explicit `null` vs omitted keys, preserving `relays` items verbatim, and keeping all extra cloud fields.
 pub fn workspace_view_typed(raw : base_codec::Json) -> core_bus::TypedWorkspaceView {
   let mut id = ""
+  let mut has_id = false
   let mut name = ""
+  let mut has_name = false
   let mut emoji : Option[String] = None
   let mut icon : Option[String] = None
   let mut role : Option[String] = None
   let mut locked : Option[Bool] = None
   let mut removed : Option[Bool] = None
   let mut l4es_allowed : Option[Bool] = None
-  let mut relays : Option[core_bus::Rows[String]] = None
+  let mut relays : Option[core_bus::Rows[core_bus::BusJson]] = None
   let mut members : Option[core_bus::Rows[core_bus::BusJson]] = None
   let mut stations : Option[core_bus::Rows[core_bus::BusJson]] = None
   let mut rigs : Option[core_bus::Rows[core_bus::BusJson]] = None
@@ -446,38 +448,46 @@ pub fn workspace_view_typed(raw : base_codec::Json) -> core_bus::TypedWorkspaceV
   let mut garden : Option[core_bus::BusJson] = None
   let mut org : Option[core_bus::BusJson] = None
   let mut station_memberships : Option[core_bus::BusJson] = None
+  let null_keys : Array[String] = []
   let extra : Array[core_bus::TypedBusField] = []
   match raw {
     base_codec::Json::Obj(fs) => {
       for kv in fs {
         match kv.0 {
-          "id" => if kv.1 is base_codec::Json::Str(s) { id = s }
-          "name" => if kv.1 is base_codec::Json::Str(s) { name = s }
-          "emoji" => if kv.1 is base_codec::Json::Str(s) { emoji = Some(s) }
-          "icon" => if kv.1 is base_codec::Json::Str(s) { icon = Some(s) }
-          "role" => if kv.1 is base_codec::Json::Str(s) { role = Some(s) }
-          "locked" => if kv.1 is base_codec::Json::Bool(b) { locked = Some(b) }
-          "removed" => if kv.1 is base_codec::Json::Bool(b) { removed = Some(b) }
-          "l4es_allowed" => if kv.1 is base_codec::Json::Bool(b) { l4es_allowed = Some(b) }
-          "relays" => match kv.1 {
-            base_codec::Json::Arr(xs) => {
-              let rs : Array[String] = []
-              for x in xs { if x is base_codec::Json::Str(s) { rs.push(s) } }
-              relays = Some(core_bus::Rows::of(rs))
+          "id" => {
+            has_id = true
+            match kv.1 {
+              base_codec::Json::Str(s) => id = s
+              base_codec::Json::Null => null_keys.push("id")
+              _ => ()
             }
-            _ => ()
           }
-          "members" => members = wv_opt_bj_rows(without_member_secrets(kv.1))
-          "stations" => stations = wv_opt_bj_rows(kv.1)
-          "rigs" => rigs = wv_opt_bj_rows(kv.1)
-          "added" => added = wv_opt_bj_rows(kv.1)
-          "invitations" => invitations = wv_opt_bj_rows(kv.1)
-          "managed" => managed = wv_opt_bj_rows(kv.1)
-          "provision_keys" => provision_keys = wv_opt_bj_rows(kv.1)
-          "l4es" => if !(kv.1 is base_codec::Json::Null) { l4es = Some(core_bus::from_base(kv.1)) }
-          "garden" => if !(kv.1 is base_codec::Json::Null) { garden = Some(core_bus::from_base(kv.1)) }
-          "org" => if !(kv.1 is base_codec::Json::Null) { org = Some(core_bus::from_base(kv.1)) }
-          "station_memberships" => if !(kv.1 is base_codec::Json::Null) { station_memberships = Some(core_bus::from_base(kv.1)) }
+          "name" => {
+            has_name = true
+            match kv.1 {
+              base_codec::Json::Str(s) => name = s
+              base_codec::Json::Null => null_keys.push("name")
+              _ => ()
+            }
+          }
+          "emoji" => match kv.1 { base_codec::Json::Str(s) => emoji = Some(s); base_codec::Json::Null => null_keys.push("emoji"); _ => () }
+          "icon" => match kv.1 { base_codec::Json::Str(s) => icon = Some(s); base_codec::Json::Null => null_keys.push("icon"); _ => () }
+          "role" => match kv.1 { base_codec::Json::Str(s) => role = Some(s); base_codec::Json::Null => null_keys.push("role"); _ => () }
+          "locked" => match kv.1 { base_codec::Json::Bool(b) => locked = Some(b); base_codec::Json::Null => null_keys.push("locked"); _ => () }
+          "removed" => match kv.1 { base_codec::Json::Bool(b) => removed = Some(b); base_codec::Json::Null => null_keys.push("removed"); _ => () }
+          "l4es_allowed" => match kv.1 { base_codec::Json::Bool(b) => l4es_allowed = Some(b); base_codec::Json::Null => null_keys.push("l4es_allowed"); _ => () }
+          "relays" => if kv.1 is base_codec::Json::Null { null_keys.push("relays") } else { relays = wv_opt_bj_rows(kv.1) }
+          "members" => if kv.1 is base_codec::Json::Null { null_keys.push("members") } else { members = wv_opt_bj_rows(without_member_secrets(kv.1)) }
+          "stations" => if kv.1 is base_codec::Json::Null { null_keys.push("stations") } else { stations = wv_opt_bj_rows(kv.1) }
+          "rigs" => if kv.1 is base_codec::Json::Null { null_keys.push("rigs") } else { rigs = wv_opt_bj_rows(kv.1) }
+          "added" => if kv.1 is base_codec::Json::Null { null_keys.push("added") } else { added = wv_opt_bj_rows(kv.1) }
+          "invitations" => if kv.1 is base_codec::Json::Null { null_keys.push("invitations") } else { invitations = wv_opt_bj_rows(kv.1) }
+          "managed" => if kv.1 is base_codec::Json::Null { null_keys.push("managed") } else { managed = wv_opt_bj_rows(kv.1) }
+          "provision_keys" => if kv.1 is base_codec::Json::Null { null_keys.push("provision_keys") } else { provision_keys = wv_opt_bj_rows(kv.1) }
+          "l4es" => l4es = Some(core_bus::from_base(kv.1))
+          "garden" => garden = Some(core_bus::from_base(kv.1))
+          "org" => org = Some(core_bus::from_base(kv.1))
+          "station_memberships" => station_memberships = Some(core_bus::from_base(kv.1))
           _ => extra.push(core_bus::TypedBusField::{ key: kv.0, value: core_bus::from_base(kv.1) })
         }
       }
@@ -486,7 +496,9 @@ pub fn workspace_view_typed(raw : base_codec::Json) -> core_bus::TypedWorkspaceV
   }
   core_bus::TypedWorkspaceView::{
     id,
+    has_id,
     name,
+    has_name,
     emoji,
     icon,
     role,
@@ -505,6 +517,7 @@ pub fn workspace_view_typed(raw : base_codec::Json) -> core_bus::TypedWorkspaceV
     garden,
     org,
     station_memberships,
+    null_keys: core_bus::Rows::of(null_keys),
     extra: core_bus::Rows::of(extra),
   }
 }

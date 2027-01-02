@@ -38,7 +38,31 @@ test "the global memory's page, at each width and with either hand: when it is r
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     if !(t.find("全局记忆") is Some(_)) { panic("assertion failed at memory_doc_wbtest.mbt:27: " + at) }
     if !(t.find("习惯") is Some(_)) { panic("assertion failed at memory_doc_wbtest.mbt:28: \{at}: its parts' pills") }
+    t.click(view::Role::Tab, label="习惯")
+    t.draw()
+    if !(collections::arr_any(t.words(), fn(wd) { wd.0.contains("提交前先跑测试") })) {
+      panic("expected global memory section body text, got: " + t.drawn_text())
+    }
     if !(t.squeeze_faults() == []) { panic("assert_eq failed at memory_doc_wbtest.mbt:29: " + at) }
+  }
+}
+
+test "memory_sample and doc_sample produce valid typed skeleton views while waiting" {
+  let ms = memory_sample()
+  guard ms.global is Some(mg) && mg.sections.items.length() == 3 else { panic("memory_sample global sections mismatch") }
+  if ms.skills.items.length() != 3 { panic("memory_sample skills count mismatch") }
+  let dg = doc_sample("")
+  guard dg.global is Some(dgg) && dgg.sections.items.length() == 3 && dgg.sections.items[0].text != "" else {
+    panic("doc_sample global sections mismatch")
+  }
+  let ds = doc_sample("demo")
+  if ds.skills.items.length() != 1 || ds.skills.items[0].pages.items.length() != 3 || ds.skills.items[0].pages.items[0].text == "" {
+    panic("doc_sample skill pages mismatch")
+  }
+  let (_, mwire) = core_bus::view_text(core_bus::TypedView::Memory(ms))
+  let (_, dwire) = core_bus::view_text(core_bus::TypedView::Memory(ds))
+  if core_bus::view_read("memory", mwire).is_none() || core_bus::view_read("memory", dwire).is_none() {
+    panic("sample views must roundtrip through core_bus::view_read")
   }
 }
 

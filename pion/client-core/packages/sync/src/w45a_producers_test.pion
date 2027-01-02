@@ -1,0 +1,67 @@
+import "base_codec"
+import "core_bus"
+import "views"
+
+fn w45_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("invalid json: " + e)
+  }
+}
+
+test "memory_view_typed: preserves null/empty/extra and rejects invalid at" {
+  let raw = w45_parse("{\"global\":{\"text\":\"hi\",\"sections\":[],\"gExtra\":\"x\"},\"skills\":[{\"name\":\"builtin\",\"description\":\"\",\"project\":false,\"builtin\":true,\"text\":\"\",\"share\":null,\"kindText\":\"\",\"group\":\"builtin\",\"whenText\":\"\",\"line\":\"\",\"pages\":[],\"conflicts\":[]},{\"name\":\"borrowed\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"share\":{\"id\":\"s\",\"role\":\"user\",\"host\":\"a\",\"allow\":null,\"conflicts\":[]},\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[]}]}")
+  guard memory_view_typed(raw) is Some(mv) else { panic("expected Some(TypedStationMemory)") }
+  let (_, wire) = core_bus::view_text(core_bus::TypedView::Memory(mv))
+  if !wire.contains("\"share\":null") || !wire.contains("\"allow\":null") || !wire.contains("\"conflicts\":[]") || !wire.contains("\"gExtra\":\"x\"") {
+    panic("memory wire lost null/empty/extra: " + wire)
+  }
+  if wire.contains("\"users\"") || wire.contains("\"missing\"") {
+    panic("memory invented users/missing: " + wire)
+  }
+  for bad in [
+    "{\"global\":{\"text\":\"hi\",\"at\":1.5,\"sections\":[]},\"skills\":[]}",
+    "{\"global\":{\"text\":\"hi\",\"at\":9007199254740992,\"sections\":[]},\"skills\":[]}",
+  ] {
+    if memory_view_typed(w45_parse(bad)).is_some() { panic("memory_view_typed accepted invalid at: " + bad) }
+  }
+}
+
+test "station_resources_typed: preserves machine/total extras and nulls, rejects malformed arrays and bad ints" {
+  let raw1 = w45_parse("{\"groups\":[],\"machine\":{\"cores\":8,\"memory\":1024,\"arch\":\"arm\"},\"total\":{\"cpu\":1,\"gpu\":2}}")
+  let raw2 = w45_parse("{\"groups\":[],\"machine\":{\"cores\":8,\"memory\":1024,\"arch\":\"arm\"},\"total\":{\"cpu\":1,\"gpu\":3}}")
+  guard station_resources_typed(raw1) is Some(v1) else { panic("raw1 rejected") }
+  guard station_resources_typed(raw2) is Some(v2) else { panic("raw2 rejected") }
+  let (_, w1) = core_bus::view_text(core_bus::TypedView::StationResources(v1))
+  if !w1.contains("\"arch\":\"arm\"") || !w1.contains("\"gpu\":2") { panic("lost machine/total extras: " + w1) }
+  if core_bus::same_view(Some(core_bus::TypedView::StationResources(v1)), Some(core_bus::TypedView::StationResources(v2))) {
+    panic("total.gpu delta dropped")
+  }
+  let nulls = w45_parse("{\"at\":null,\"total\":{\"cpu\":null},\"chats\":null,\"groups\":[{\"key\":\"g\",\"session\":null}],\"history\":null}")
+  guard station_resources_typed(nulls) is Some(vn) else { panic("nulls rejected") }
+  let (_, wn) = core_bus::view_text(core_bus::TypedView::StationResources(vn))
+  if !wn.contains("\"at\":null") || !wn.contains("\"cpu\":null") || !wn.contains("\"chats\":null") || !wn.contains("\"history\":null") {
+    panic("stationResources lost explicit nulls: " + wn)
+  }
+  for bad in [
+    "{\"at\":1.5,\"groups\":[]}",
+    "{\"at\":9007199254740992,\"groups\":[]}",
+    "{\"groups\":[null]}",
+    "{\"groups\":[{\"key\":\"g\",\"processes\":[null]}]}",
+    "{\"at\":1}",
+  ] {
+    if station_resources_typed(w45_parse(bad)).is_some() { panic("station_resources_typed accepted invalid: " + bad) }
+  }
+}
+
+test "workspace_view_typed: preserves garden:null, relays:[null,\"r\"], and strips member tokens" {
+  let raw = w45_parse("{\"id\":\"w\",\"name\":\"W\",\"garden\":null,\"relays\":[null,\"r\"],\"members\":[{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"accessToken\":\"sec\"}],\"x\":null}")
+  let wv = views::workspace_view_typed(raw)
+  let (_, wire) = core_bus::view_text(core_bus::TypedView::Workspace(wv))
+  if !wire.contains("\"garden\":null") || !wire.contains("\"relays\":[null,\"r\"]") || !wire.contains("\"x\":null") {
+    panic("workspace lost null/relays: " + wire)
+  }
+  if wire.contains("sec") || wire.contains("accessToken") {
+    panic("workspace leaked member secret: " + wire)
+  }
+}

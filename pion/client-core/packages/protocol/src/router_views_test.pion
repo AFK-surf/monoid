@@ -3747,7 +3747,7 @@ test "router views: way, draft, linkPreview, resources, and net normalize off-bu
   }
 }
 
-test "router views: machineLogins, screens, memory, stationResources, and workspace normalize off-bus and emit delta" {
+test "router views: machineLogins, screens, memory, stationResources, and workspace match frozen wire JSON in unkeyed and keyed Subscribe(true)" {
   for name in ["machineLogins", "screens", "memory", "stationResources", "workspace"] {
     rv_must(wire_delta_view(name, false), "unkeyed wire_delta_view must be true for " + name)
     rv_must(wire_delta_view(name, true), "keyed wire_delta_view must be true for " + name)
@@ -3755,57 +3755,76 @@ test "router views: machineLogins, screens, memory, stationResources, and worksp
   let fake = ProtoFakeDb::new()
   let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
   let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  // Frozen expected JSON strings (independent of view_text) covering omitted tool options,
+  // screen access without help, memory share:null/allow:null/conflicts:[], stationResources
+  // machine.arch/total.gpu/nulls, and workspace garden:null/relays:[null,"r"]/open 9007199254740993.
   let cases : Array[(String, Topic, String, String)] = [
     (
       "machineLogins",
       Topic::{ name: "machineLogins", params: [("station", base_codec::json_str("ws1/st1"))] },
-      "{\"supported\":true,\"loaded\":true,\"canLogin\":true,\"canRelay\":false,\"logins\":[],\"tools\":[]}",
-      "{\"supported\":true,\"loaded\":true,\"canLogin\":false,\"canRelay\":true,\"logins\":[],\"tools\":[]}",
+      "{\"supported\":true,\"loaded\":true,\"canLogin\":true,\"canRelay\":false,\"logins\":[],\"tools\":[{\"name\":\"x\",\"summaryText\":\"ok\",\"failed\":false,\"countText\":\"1\",\"tries\":[]}]}",
+      "{\"supported\":true,\"loaded\":true,\"canLogin\":false,\"canRelay\":true,\"logins\":[],\"tools\":[{\"name\":\"x\",\"summaryText\":\"done\",\"failed\":false,\"countText\":\"1\",\"tries\":[]}]}",
     ),
     (
       "screens",
       Topic::{ name: "screens", params: [("station", base_codec::json_str("ws1/st1"))] },
-      "{\"screens\":[],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":false}",
-      "{\"screens\":[],\"outdated\":false,\"control\":true,\"known\":true,\"confirmed\":true}",
+      "{\"screens\":[{\"id\":\"desktop\",\"kind\":\"desktop\",\"title\":\"D\",\"width\":1280,\"height\":720,\"viewers\":[],\"controlledBy\":[],\"agent\":false,\"views\":[],\"access\":{\"capture\":false,\"control\":true},\"clipboard\":[],\"peek\":false,\"closable\":false,\"debug\":false,\"install\":\"\",\"poses\":false,\"panels\":[],\"chrome\":[],\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":false}",
+      "{\"screens\":[{\"id\":\"desktop\",\"kind\":\"desktop\",\"title\":\"D\",\"width\":1280,\"height\":720,\"viewers\":[],\"controlledBy\":[],\"agent\":false,\"views\":[],\"access\":{\"capture\":true,\"control\":true},\"clipboard\":[],\"peek\":false,\"closable\":false,\"debug\":false,\"install\":\"\",\"poses\":false,\"panels\":[],\"chrome\":[],\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":true,\"known\":true,\"confirmed\":true}",
     ),
     (
       "memory",
       Topic::{ name: "memory", params: [("station", base_codec::json_str("ws1/st1"))] },
-      "{\"global\":{\"text\":\"a\",\"sections\":[]},\"skills\":[]}",
-      "{\"global\":{\"text\":\"b\",\"sections\":[]},\"skills\":[]}",
+      "{\"global\":{\"text\":\"Longer shared memory body preserved across updates so incremental delta stays smaller than the full view.\",\"sections\":[]},\"skills\":[{\"name\":\"s1\",\"description\":\"Shared skill description preserved across incremental updates.\",\"project\":false,\"builtin\":true,\"text\":\"\",\"share\":null,\"kindText\":\"\",\"group\":\"builtin\",\"whenText\":\"\",\"line\":\"\",\"pages\":[],\"conflicts\":[]}]}",
+      "{\"global\":{\"text\":\"Longer shared memory body preserved across updates so incremental delta stays smaller than the full view.\",\"sections\":[]},\"skills\":[{\"name\":\"s1\",\"description\":\"Shared skill description preserved across incremental updates.\",\"project\":false,\"builtin\":false,\"text\":\"\",\"share\":{\"id\":\"sh\",\"role\":\"user\",\"host\":\"a\",\"allow\":null,\"conflicts\":[]},\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[]}]}",
     ),
     (
       "stationResources",
       Topic::{ name: "stationResources", params: [("station", base_codec::json_str("ws1/st1"))] },
-      "{\"at\":1000,\"groups\":[{\"key\":\"g1\",\"processes\":[]}]}",
-      "{\"at\":2000,\"groups\":[{\"key\":\"g1\",\"session\":null,\"processes\":[]}]}",
+      "{\"at\":null,\"machine\":{\"cores\":8,\"memory\":1024,\"arch\":\"arm\"},\"total\":{\"cpu\":null,\"gpu\":2},\"chats\":null,\"groups\":[{\"key\":\"g1\",\"session\":null,\"processes\":[]}],\"history\":null}",
+      "{\"at\":2000,\"machine\":{\"cores\":8,\"memory\":1024,\"arch\":\"arm\"},\"total\":{\"cpu\":1,\"gpu\":3},\"chats\":null,\"groups\":[{\"key\":\"g1\",\"session\":null,\"processes\":[]}],\"history\":[]}",
     ),
     (
       "workspace",
       Topic::{ name: "workspace", params: [("workspace", base_codec::json_str("ws1"))] },
-      "{\"id\":\"ws1\",\"name\":\"One\",\"role\":\"owner\",\"members\":[]}",
-      "{\"id\":\"ws1\",\"name\":\"Two\",\"role\":\"owner\",\"members\":[]}",
+      "{\"id\":\"ws1\",\"name\":\"One\",\"role\":\"owner\",\"relays\":[null,\"r\"],\"members\":[],\"garden\":null,\"future\":9007199254740993}",
+      "{\"id\":\"ws1\",\"name\":\"Two\",\"role\":\"owner\",\"relays\":[null,\"r\"],\"members\":[],\"future\":9007199254740993}",
     ),
   ]
   for i in 0..<cases.length() {
-    let (label, topic, raw0, raw1) = cases[i]
-    let v0 = match core_bus::view_read(label, raw0) { Some(v) => v; None => panic(label + " v0") }
-    let v1 = match core_bus::view_read(label, raw1) { Some(v) => v; None => panic(label + " v1") }
+    let (label, topic, frozen0, frozen1) = cases[i]
+    let v0 = match core_bus::view_read(label, frozen0) { Some(v) => v; None => panic(label + " v0") }
+    let v1 = match core_bus::view_read(label, frozen1) { Some(v) => v; None => panic(label + " v1") }
     let cur = [v0]
-    let sub_id = (i + 1).to_int64()
+    let want0 = rv_parse_json(frozen0)
+    let want1 = rv_parse_json(frozen1)
     r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
-    let before_json = rv_parse_json(core_bus::view_text(v0).1)
-    match r.handle(CoreRequest::Subscribe(sub_id, topic, false, None, None, SubGen::none())) {
-      Some(CoreEvent::Value(id, v, None)) => rv_must(id == sub_id && json_equal(v, before_json), label + " frame 1 Value")
-      _ => rv_must(false, "expected " + label + " frame 1 Value")
+    // Unkeyed subscription: first frame Value equals frozen0; delta applies to frozen1.
+    let sub_unkeyed = (i * 2 + 1).to_int64()
+    cur[0] = v0
+    match r.handle(CoreRequest::Subscribe(sub_unkeyed, topic, false, None, None, SubGen::none())) {
+      Some(CoreEvent::Value(id, v, None)) => rv_must(id == sub_unkeyed && json_equal(v, want0), label + " unkeyed frame 1 != frozen0")
+      _ => rv_must(false, "expected " + label + " unkeyed frame 1 Value")
     }
     cur[0] = v1
-    let after_json = rv_parse_json(core_bus::view_text(v1).1)
-    match r.refresh_sub(sub_id) {
+    match r.refresh_sub(sub_unkeyed) {
       Some(CoreEvent::Delta(id, ops, None, false)) => {
-        rv_must(id == sub_id && json_equal(apply_keyed(before_json, ops), after_json), label + " frame 2 Delta matches")
+        rv_must(id == sub_unkeyed && json_equal(apply_keyed(want0, ops), want1), label + " unkeyed frame 2 Delta != frozen1")
       }
-      _ => rv_must(false, "expected " + label + " frame 2 Delta")
+      _ => rv_must(false, "expected " + label + " unkeyed frame 2 Delta")
+    }
+    // Real keyed Subscribe(true): first frame Value equals frozen0; delta applies to frozen1.
+    let sub_keyed = (i * 2 + 2).to_int64()
+    cur[0] = v0
+    match r.handle(CoreRequest::Subscribe(sub_keyed, topic, true, None, None, SubGen::none())) {
+      Some(CoreEvent::Value(id, v, None)) => rv_must(id == sub_keyed && json_equal(v, want0), label + " keyed frame 1 != frozen0")
+      _ => rv_must(false, "expected " + label + " keyed frame 1 Value")
+    }
+    cur[0] = v1
+    match r.refresh_sub(sub_keyed) {
+      Some(CoreEvent::Delta(id, ops, None, false)) => {
+        rv_must(id == sub_keyed && json_equal(apply_keyed(want0, ops), want1), label + " keyed frame 2 Delta != frozen1")
+      }
+      _ => rv_must(false, "expected " + label + " keyed frame 2 Delta")
     }
   }
 }

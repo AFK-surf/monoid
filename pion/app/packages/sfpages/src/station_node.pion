@@ -742,11 +742,12 @@ fn station_part_then(_address : String, _s : Option[core_bus::TypedStationView],
 }
 
 ///|
-fn station_logins_shown(view : Option[codec::Json], online : Bool) -> Array[String] {
-  if !online || !settings::flag(view, "supported") {
-    return []
+fn station_logins_shown(view : Option[core_bus::TypedMachineLoginsView], online : Bool) -> Array[String] {
+  match view {
+    Some(v) if online && v.supported =>
+    collections::arr_map(collections::arr_filter(v.logins.items.to_array(), fn(l) { l.active }), fn(l) { l.id })
+    _ => []
   }
-  collections::arr_map(collections::arr_filter(settings::items(view, "logins"), fn(l) { settings::flag(Some(l), "active") }), fn(l) { settings::text(Some(l), "id") })
 }
 
 ///|
@@ -1455,12 +1456,8 @@ fn screen_access_lacks(sv : Option[core_bus::TypedScreenItem]) -> Bool {
   match sv {
     Some(s) =>
     match s.access {
-      Some(acc) => match acc {
-        core_bus::BusJson::Obj(_) =>
-        !core_bus::bus_obj_bool(acc, "capture") || !core_bus::bus_obj_bool(acc, "control")
-        _ => false
-      }
-      _ => false
+      Some(acc) => !acc.capture || !acc.control
+      None => false
     }
     None => false
   }
@@ -1968,10 +1965,10 @@ impl collections::MapKey for LoginRowKey {
 /// which chat, and how many tries, pressed open to them. Nothing when there are none. Away (`online` false), no card of
 /// one under way: it can be neither done nor cancelled until it is back.
 fn station_logins_node(b : view::View, core : settings::Core, station : String, online : () -> Bool) -> Unit {
-  let view = fn() { station_part_read(core, station, logins_ask(station)).value }
+  let view = fn() { sfbase::machine_logins_view_of(station_part_read(core, station, logins_ask(station)).value) }
   let active = fn() { station_logins_shown(view(), online()) }
-  let tools = fn() { settings::items(view(), "tools") }
-  b.show(fn() { settings::flag(view(), "supported") && active().length() + tools().length() > 0 }, fn(p) {
+  let tools = fn() { match view() { Some(v) => v.tools.items.to_array(); None => [] } }
+  b.show(fn() { (match view() { Some(v) => v.supported; None => false }) && active().length() + tools().length() > 0 }, fn(p) {
     st_section_node(p, fn() { sf::t("web-main.logins.title") }, note=fn() { sf::t("web-main.logins.lead") }, fn(sec) {
       sec.show(fn() { active().length() > 0 }, fn(cards) {
         sf::style_node(cards, fn() { lg_cards() }, loc="src/sfpages/station_node.pion@stillfail")
@@ -1985,23 +1982,28 @@ fn station_logins_node(b : view::View, core : settings::Core, station : String, 
           let rows = fn() {
             let out : Array[(String, Int)] = []
             for tool in tools() {
-              let name = settings::text(Some(tool), "name")
+              let name = tool.name
               out.push((name, -1))
               if st_logins_open.get(station) == Some(name) {
-                for i, _ in settings::items(Some(tool), "tries") {
+                for i, _ in tool.tries.items {
                   out.push((name, i))
                 }
               }
             }
             out
           }
-          let tool_of = fn(name : String) { collections::arr_iter(tools()).find_first(fn(t) { settings::text(Some(t), "name") == name }) }
+          let tool_of = fn(name : String) { collections::arr_iter(tools()).find_first(fn(t) { t.name == name }) }
           g.each(rows, fn(r) { ({ let v : LoginRowKey = LoginRowKey::{ name: r.0, at: r.1 }; v }) }, fn(row, r) {
             let (name, at) = r.untracked()
             if at < 0 {
               login_tool_row_node(row, station, name, fn() { tool_of(name) })
             } else {
-              login_try_row_node(row, fn() { collections::arr_get(settings::items(tool_of(name), "tries"), at) })
+              login_try_row_node(row, fn() {
+                match tool_of(name) {
+                  Some(t) => collections::arr_get(t.tries.items.to_array(), at)
+                  None => None
+                }
+              })
             }
           }, loc="src/sfpages/station_node.pion@stillfail")
         }, loc="src/sfpages/station_node.pion@stillfail")
@@ -2013,37 +2015,51 @@ fn station_logins_node(b : view::View, core : settings::Core, station : String, 
 ///|
 /// A program's row (station_logins'): its maker's mark, bare; its name; who last logged in to it, from which chat (in
 /// red where none went through and the latest failed); how many tries at its end; pressed, its tries open or shut.
-fn login_tool_row_node(row : view::View, station : String, name : String, tool : () -> Option[codec::Json]) -> Unit {
+fn login_tool_row_node(row : view::View, station : String, name : String, tool : () -> Option[core_bus::TypedMachineLoginTool]) -> Unit {
   let said = fn() {
-    let chat = match settings::text(tool(), "chatTitle") {
-      "" => ""
-      title => sf::t("core-views.quoted", args=[("text", title)])
+    match tool() {
+      Some(t) => {
+        let chat = match t.chat_title.unwrap_or("") {
+          "" => ""
+          title => sf::t("core-views.quoted", args=[("text", title)])
+        }
+        settings::join(collections::arr_filter([t.summary_text, chat], fn(w) { w != "" }), " · ")
+      }
+      None => ""
     }
-    settings::join(collections::arr_filter([settings::text(tool(), "summaryText"), chat], fn(w) { w != "" }), " · ")
   }
   let open = fn() { st_logins_open.get(station) == Some(name) }
-  sf::link_row_node(row, fn() { name }, fn() { st_logins_open.put(station, if signals::untracked(open) { "" } else { name }) }, note=fn() { if settings::flag(tool(), "failed") { "" } else { said() } }, trouble=fn() { if settings::flag(tool(), "failed") { said() } else { "" } }, folds=open, lead=.LeadMade(fn(l) {
+  let failed = fn() { match tool() { Some(t) => t.failed; None => false } }
+  sf::link_row_node(row, fn() { name }, fn() { st_logins_open.put(station, if signals::untracked(open) { "" } else { name }) }, note=fn() { if failed() { "" } else { said() } }, trouble=fn() { if failed() { said() } else { "" } }, folds=open, lead=.LeadMade(fn(l) {
     l.box(fn(m) {
       sf::style_node(m, fn() { lg_mark() }, loc="src/sfpages/station_node.pion@stillfail")
-      sf::tool_mark_node(m, settings::text(signals::untracked(tool), "mark"), lg_mark_glyph, loc="src/sfpages/station_node.pion@stillfail")
+      sf::tool_mark_node(m, match signals::untracked(tool) { Some(t) => t.mark.unwrap_or(""); None => "" }, lg_mark_glyph, loc="src/sfpages/station_node.pion@stillfail")
     }, loc="src/sfpages/station_node.pion@stillfail")
     |> ignore
-  }), tail=fn(t) { sf::words_node(t, fn() { settings::text(tool(), "countText") }, fn() { lg_count }, loc="src/sfpages/station_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_node.pion@stillfail")
+  }), tail=fn(t) { sf::words_node(t, fn() { match tool() { Some(t) => t.count_text; None => "" } }, fn() { lg_count }, loc="src/sfpages/station_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_node.pion@stillfail")
 }
 
 ///|
 /// A try under its program's row (station_logins'): when, how it ended (who ended it says so: 张三 取消; else the status:
 /// 已取消), in red where it failed, from which chat; its words where the program's name is.
-fn login_try_row_node(row : view::View, l : () -> Option[codec::Json]) -> Unit {
-  sf::link_row_node(row, fn() { settings::text(l(), "whenText") }, fn() { }, value=fn() {
-    match settings::text(l(), "doneByText") {
-      "" => settings::text(l(), "statusText")
-      by => by
+fn login_try_row_node(row : view::View, l : () -> Option[core_bus::TypedMachineLoginShown]) -> Unit {
+  sf::link_row_node(row, fn() { match l() { Some(v) => v.when_text; None => "" } }, fn() { }, value=fn() {
+    match l() {
+      Some(v) =>
+      match v.done_by_text.unwrap_or("") {
+        "" => v.status_text
+        by => by
+      }
+      None => ""
     }
-  }, value_bad=fn() { settings::text(l(), "state") == "failed" }, note=fn() {
-    match settings::text(l(), "chatTitle") {
-      "" => ""
-      title => sf::t("core-views.quoted", args=[("text", title)])
+  }, value_bad=fn() { match l() { Some(v) => v.state == "failed"; None => false } }, note=fn() {
+    match l() {
+      Some(v) =>
+      match v.chat_title.unwrap_or("") {
+        "" => ""
+        title => sf::t("core-views.quoted", args=[("text", title)])
+      }
+      None => ""
     }
   }, goes=false, lead=.LeadMade(fn(m) { sf::style_node(m, fn() { lg_no_mark() }, loc="src/sfpages/station_node.pion@stillfail") }), loc="src/sfpages/station_node.pion@stillfail")
 }

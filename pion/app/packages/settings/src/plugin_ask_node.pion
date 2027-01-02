@@ -68,8 +68,8 @@ enum PluginStanding {
 /// trusted device alone). Fails closed: nothing approves while either is unread or could not be read.
 fn plugin_viewer(core : Core, ws : String, station : String) -> PluginStanding {
   let w = (core.topic)("workspace", ws_params(ws)).get()
-  match w.value {
-    Some(_) if text(w.value, "role") == "owner" || text(w.value, "role") == "admin" => ()
+  match workspace_typed(w.value) {
+    Some(wv) if wv.role == Some("owner") || wv.role == Some("admin") => ()
     Some(_) => return PluginStanding::NotManager
     Option::None => return if w.error is Some(_) { PluginStanding::NotManager } else { PluginStanding::Unknown }
   }

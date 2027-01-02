@@ -1286,7 +1286,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     // screen it did not know is left out this once, there as it opens again; what may be done here (新建终端, 只看,
     // 结束会话) stands in its place from the start, quiet until the answer lets it, and stays so where it does not)
     let at_open = screens_topic.untracked()
-    let screens_known = settings::flag(at_open.value, "known")
+    let screens_known = match sfbase::screens_view_of(at_open.value) { Some(sv) => sv.known; None => false }
     let tab_at_open = sfbase::new_tab_offered(at_open)
     let terms_at_open = listed.untracked()
     let terms_known = match sfbase::terminals_view(terms_at_open.value) {

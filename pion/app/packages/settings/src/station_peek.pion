@@ -168,26 +168,50 @@ pub fn new_browser_tab(call : (String, codec::Json, (Result[codec::Json, codec::
 /// that it has no browser, to be installed first.
 pub fn station_wait_words(stations : Option[codec::Json], address : String, now : Read) -> String {
   let tv = (terminals_typed_only.v)(now.value)
+  let sv = match tv { Some(_) => None; None => (screens_typed_only.v)(now.value) }
   let answered = now.is_confirmed() && match tv {
     Some(t) => t.known && t.confirmed
-    None => flag(now.value, "known") && flag(now.value, "confirmed")
+    None =>
+    match sv {
+      Some(s) => s.known && s.confirmed
+      None => flag(now.value, "known") && flag(now.value, "confirmed")
+    }
   }
   let outdated = now.is_confirmed() && match tv {
     Some(t) => t.outdated
-    None => flag(now.value, "outdated")
+    None =>
+    match sv {
+      Some(s) => s.outdated
+      None => flag(now.value, "outdated")
+    }
   }
   let denied = now.is_confirmed() && match tv {
     Some(t) => t.denied == Some(true)
-    None => flag(now.value, "denied")
+    None =>
+    match sv {
+      Some(s) => s.denied == Some(true)
+      None => flag(now.value, "denied")
+    }
   }
   // (what the person's role lets them do: a screen's `control`, a terminal's `open`)
   let can = now.is_confirmed() && match tv {
     Some(t) => t.open
-    None => flag(now.value, "control") || flag(now.value, "open")
+    None =>
+    match sv {
+      Some(s) => s.control
+      None => flag(now.value, "control") || flag(now.value, "open")
+    }
   }
   let refused = now.error is Some(_) || denied || (answered && !outdated && !can)
   if !refused && answered && outdated {
-    let note = match tv { Some(_) => ""; None => text(now.value, "note") }
+    let note = match tv {
+      Some(_) => ""
+      None =>
+      match sv {
+        Some(s) => s.note.unwrap_or("")
+        None => text(now.value, "note")
+      }
+    }
     return if note != "" { note } else { sf::t("web-pages.remote.why.outdated") }
   }
   let name = peek_name_of(stations, address)
@@ -283,22 +307,23 @@ pub fn browser_tab_to_open(address : String, listed : Array[String]) -> Option[S
 /// One pressed opens as it is listed, as itself, whether the station answered in this run or this is what it said last:
 /// the core asks the station what is there before it shows any of it, and the page says it where it has gone since.
 fn peek_screen_items(core : Core, address : String, screens_read : Read, terminals_read : Option[Read], close : () -> Unit) -> Array[Option[sf::MenuItem]] {
-  let screens = screens_read.value
+  let sv = screens_view(screens_read.value)
   let screen_items : Array[Option[sf::MenuItem]] = []
-  let user_tabs : Array[codec::Json] = []
-  let agent_tabs : Array[codec::Json] = []
-  let other_screens : Array[codec::Json] = []
-  for screen in items(screens, "screens") {
-    let sc = Some(screen)
-    if flag(sc, "userTab") || text(sc, "id").starts_with("browser:u_") {
-      user_tabs.push(screen)
-    } else if text(sc, "kind") == "browser" {
-      agent_tabs.push(screen)
-    } else {
-      other_screens.push(screen)
+  let user_tabs : Array[core_bus::TypedScreenItem] = []
+  let agent_tabs : Array[core_bus::TypedScreenItem] = []
+  let other_screens : Array[core_bus::TypedScreenItem] = []
+  if sv is Some(sview) {
+    for screen in sview.screens.items {
+      if screen.user_tab.unwrap_or(false) || screen.id.starts_with("browser:u_") {
+        user_tabs.push(screen)
+      } else if screen.kind == "browser" {
+        agent_tabs.push(screen)
+      } else {
+        other_screens.push(screen)
+      }
     }
   }
-  let can_open = flag(screens, "browser") && flag(screens, "control")
+  let can_open = match sv { Some(sview) => sview.browser.unwrap_or(false) && sview.control; None => false }
   let has_user = !user_tabs.is_empty() || can_open
   // (its browser one part, as a chat's 远程 menu has it: the pages an agent drives in it and the way to its own tabs,
   // under 浏览器. Headed only while an agent drives pages, which need it said what they are: else each part is one kind
@@ -309,10 +334,9 @@ fn peek_screen_items(core : Core, address : String, screens_read : Read, termina
       screen_items.push(Some(sf::menu_item_of(tr("android-misc.screen.section"), heading=true, fn() { })))
     }
     for screen in other_screens {
-      let sc = Some(screen)
-      let sid = text(sc, "id")
-      let icon = if text(sc, "kind") == "simulator" { "phone" } else { "monitor" }
-      let title = text(sc, "title")
+      let sid = screen.id
+      let icon = if screen.kind == "simulator" { "phone" } else { "monitor" }
+      let title = screen.title
       screen_items.push(Some(sf::menu_item_of(title, icon=icon, fn() {
         close()
         (open_screen_of.v)(address, sid, title)
@@ -334,15 +358,14 @@ fn peek_screen_items(core : Core, address : String, screens_read : Read, termina
       })))
     }
     for screen in agent_tabs {
-      let sc = Some(screen)
-      let sid = text(sc, "id")
-      let title = text(sc, "title")
+      let sid = screen.id
+      let title = screen.title
       let parts : Array[String] = [title]
-      let chat_title = text(field(sc, "chat"), "title")
+      let chat_title = match screen.chat { Some(c) => c.title; None => "" }
       if chat_title != "" {
         parts.push(chat_title)
       }
-      if flag(sc, "agent") {
+      if screen.agent {
         parts.push(tr("web-pages.chat.screenAgent"))
       }
       let label = parts.join(" · ")
@@ -389,7 +412,11 @@ fn peek_screen_items(core : Core, address : String, screens_read : Read, termina
       if r.error is Some(_) { return true }
       match (terminals_typed_only.v)(r.value) {
         Some(tv) => !tv.known || tv.outdated
-        None => !flag(r.value, "known") || flag(r.value, "outdated")
+        None =>
+        match (screens_typed_only.v)(r.value) {
+          Some(sview) => !sview.known || sview.outdated
+          None => !flag(r.value, "known") || flag(r.value, "outdated")
+        }
       }
     }) {
       Some(r) => station_waits(core, address, r)

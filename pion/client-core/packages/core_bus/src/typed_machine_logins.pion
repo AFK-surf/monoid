@@ -244,10 +244,13 @@ pub impl json::FromJson for TypedMachineLoginShown {
 #json(rename_all = "camelCase")
 pub struct TypedMachineLoginTool {
   pub name : String
+  #json(omit_default)
   pub mark : Option[String]
   pub summary_text : String
   pub failed : Bool
+  #json(omit_default)
   pub chat : Option[String]
+  #json(omit_default)
   pub chat_title : Option[String]
   pub count_text : String
   pub tries : Rows[TypedMachineLoginShown]

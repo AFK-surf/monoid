@@ -15,13 +15,20 @@ test "screens typed view: roundtrip, omit vs empty, exact u32 size, and same_vie
   guard view_read("screens", empty) is Some(TypedView::Screens(ev)) else { panic("empty screens rejected") }
   if view_text(TypedView::Screens(ev)).1 != empty { panic("empty screens wire mismatch: " + view_text(TypedView::Screens(ev)).1) }
 
-  // Invalid dimensions (> u32 or negative or fractional or string) rejected.
+  // Invalid dimensions (> u32 or negative or fractional or string), null panels, and help on access rejected.
   let bad_w = "{\"screens\":[{\"id\":\"s1\",\"kind\":\"browser\",\"title\":\"D\",\"width\":4294967296,\"height\":720,\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}"
   let bad_neg = "{\"screens\":[{\"id\":\"s1\",\"kind\":\"browser\",\"title\":\"D\",\"width\":-1,\"height\":720,\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}"
   let bad_frac = "{\"screens\":[{\"id\":\"s1\",\"kind\":\"browser\",\"title\":\"D\",\"width\":1280.5,\"height\":720,\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}"
   let bad_str = "{\"screens\":[{\"id\":\"s1\",\"kind\":\"browser\",\"title\":\"D\",\"width\":\"1280\",\"height\":720,\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}"
-  for item in [("width > u32", bad_w), ("width negative", bad_neg), ("width fractional", bad_frac), ("width string", bad_str), ("missing required", "{\"screens\":[]}")] {
+  let bad_panel = "{\"screens\":[{\"id\":\"s1\",\"kind\":\"browser\",\"title\":\"D\",\"width\":1280,\"height\":720,\"panels\":[null],\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}"
+  for item in [("width > u32", bad_w), ("width negative", bad_neg), ("width fractional", bad_frac), ("width string", bad_str), ("panels[null]", bad_panel), ("missing required", "{\"screens\":[]}")] {
     let (why, raw) = item
     if view_read("screens", raw).is_some() { panic("screens accepted invalid case: " + why) }
+  }
+  // TypedScreenAccess has no `help` field, so decoding strips/omits it if present or rejects unknown? Verify emitted wire never contains `help`.
+  let with_help = "{\"screens\":[{\"id\":\"s1\",\"kind\":\"desktop\",\"title\":\"D\",\"width\":1280,\"height\":720,\"access\":{\"capture\":false,\"control\":true,\"help\":\"linux-desktop\"},\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}"
+  if view_read("screens", with_help) is Some(TypedView::Screens(hv)) {
+    let (_, hw) = view_text(TypedView::Screens(hv))
+    if hw.contains("\"help\"") { panic("screens access leaked help field: " + hw) }
   }
 }

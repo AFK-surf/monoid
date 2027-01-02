@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "signals"
@@ -479,7 +480,7 @@ fn memory_page_node(v : view::View, core : settings::Core, title : () -> String,
   sf::page_node(v, title, on_back=on_back, frame=frame, lead?=lead, about?=about, said?=said, width?=width, tips?=tips, actions=actions, fn() { model.get().keys }, fn(b, key) {
     match key {
       "waiting" =>
-      sf::waiting_node(b, fn(s) { memory_body_node(s, core.quiet(), fn() { "sample" }, fn() { settings::memory_typed(Some(memory_sample())) }) }, error=error, loc="src/sfpages/memory.pion@stillfail")
+      sf::waiting_node(b, fn(s) { memory_body_node(s, core.quiet(), fn() { "sample" }, fn() { Some(memory_sample()) }) }, error=error, loc="src/sfpages/memory.pion@stillfail")
       // (none yet: who may write it starts it here, its page opening to be written)
       // (none yet: who may write it starts it here, its page opening to be written)
       "global_empty" =>
@@ -848,9 +849,65 @@ fn memory_row_node(parent : view::View, title : () -> String, sub : () -> String
 ///|
 /// A memory made up, for what is shown while it is read (memory_body_node in its bones): a few parts of the global
 /// memory, a project's skill and two others.
-fn memory_sample() -> codec::Json {
-  let row = fn(name : Int, line : Int, group : String) -> codec::Json {
-    codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(sf::sample_words(name))), ("line", codec::Json::String(sf::sample_words(line))), ("size", codec::Json::String(sf::sample_words(3))), ("group", codec::Json::String(group))]))
+fn memory_sample() -> core_bus::TypedStationMemory {
+  let row = fn(name : Int, line : Int, group : String) -> core_bus::TypedSkillFile {
+    core_bus::TypedSkillFile::{
+      name: sf::sample_words(name),
+      description: "",
+      project: group == "project",
+      builtin: false,
+      text: "",
+      hash: Option::None,
+      at: Option::None,
+      at_null: false,
+      by: Option::None,
+      prev: Option::None,
+      when_changed: Option::None,
+      diff: Option::None,
+      body: Option::None,
+      about: Option::None,
+      brief: Option::None,
+      size: Some(sf::sample_words(3)),
+      files: core_bus::Rows::of([]),
+      has_files: false,
+      share: Option::None,
+      share_null: false,
+      kind_text: "",
+      group,
+      when_text: "",
+      line: sf::sample_words(line),
+      pages: core_bus::Rows::of([]),
+      conflicts: Option::None,
+      extra: core_bus::Rows::of([]),
+    }
   }
-  codec::Json::Object(collections::ordered_map_from_array([("global", codec::Json::Object(collections::ordered_map_from_array([("size", codec::Json::String(sf::sample_words(3))), ("sections", codec::Json::Array(collections::arr_map([4, 6, 5], fn(n) { codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("title", codec::Json::String(sf::sample_words(n))), ("note", codec::Json::String(sf::sample_words(3)))]; collections::ordered_map_from_array(pairs) })) })))]))), ("skills", codec::Json::Array([row(6, 18, "project"), row(5, 14, "skill"), row(8, 20, "skill")]))]))
+  let secs = collections::arr_map([4, 6, 5], fn(n) {
+    core_bus::TypedMemorySection::{
+      title: sf::sample_words(n),
+      text: "",
+      note: sf::sample_words(3),
+      when_changed: Option::None,
+      diff: Option::None,
+      extra: core_bus::Rows::of([]),
+    }
+  })
+  core_bus::TypedStationMemory::{
+    global: Some(core_bus::TypedMemoryFile::{
+      path: Option::None,
+      text: "",
+      hash: Option::None,
+      at: Option::None,
+      at_null: false,
+      by: Option::None,
+      prev: Option::None,
+      when_changed: Option::None,
+      diff: Option::None,
+      sections: core_bus::Rows::of(secs),
+      has_sections: true,
+      size: Some(sf::sample_words(3)),
+      extra: core_bus::Rows::of([]),
+    }),
+    skills: core_bus::Rows::of([row(6, 18, "project"), row(5, 14, "skill"), row(8, 20, "skill")]),
+    extra: core_bus::Rows::of([]),
+  }
 }

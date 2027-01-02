@@ -465,7 +465,10 @@ fn ClientCore::evaluate_station_memory_topic(self : ClientCore, id : Int64, topi
     None => None
   }
   let online = self.station_transport_of(st).is_some()
-  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Screens(views::project_screens_typed(self.screens_env(st, h), h, online, confirmed, denied))))
+  match views::project_screens_typed(self.screens_env(st, h), h, online, confirmed, denied) {
+    Some(v) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::Screens(v)))
+    None => Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
+  }
 }
 
 struct ScreenChat {

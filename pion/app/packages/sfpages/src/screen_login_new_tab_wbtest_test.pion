@@ -143,7 +143,7 @@ test "new_tab_from on an agent tab (even before s.state arrives) does not send f
     ])),
   ])
   let r = screen_rig(w=1280.0, h=800.0, platform=0, screen=agent_id, screens=screens_doc)
-  // s.state has not arrived with openedBy yet; cur_listed.openedBy must still prevent sending `from`.
+  // s.state has not arrived with a chat yet; the projected chat on screens must still prevent sending `from`.
   r.state("live", more=collections::ordered_map_from_array([
     ("kind", codec::Json::String("browser")),
     ("title", codec::Json::String("Agent Page")),

@@ -114,7 +114,7 @@ pub fn place_action(core : Core, here : Here, place : String) -> Option[(sf::Bes
       Some(ids) if manager_of(core, here) == Some(true) => Some(fn(from) { open_add_station(core, here, ids, from=from.anchor()) })
       // (a member adds one that only runs tasks, theirs: no whole station, none of another workspace's)
       // (a member adds one that only runs tasks, theirs: no whole station, none of another workspace's)
-      Some(ids) if text(workspace_view(core, here).value, "role") == "member" => Some(fn(from) { open_add_station(core, here, ids, tasks=true, from=from.anchor()) })
+      Some(ids) if ws_role(workspace_typed_of(core, here)) == "member" => Some(fn(from) { open_add_station(core, here, ids, tasks=true, from=from.anchor()) })
       _ => Option::None
     }
     // a profile is added on a station online (the only one, without asking)
