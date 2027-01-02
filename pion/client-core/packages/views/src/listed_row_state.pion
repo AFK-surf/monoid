@@ -338,11 +338,13 @@ fn lr_other_decider(row : base_codec::Json, card : base_codec::Json, me : base_c
 
 /// What a chat waits on another for, `asked`, in words: the chat that leads it, or the person who decides it, which what the
 /// station itself asks (a sign-in, a device) always is, or the admins where it waits on them (`waits_on_managers`) or nobody
-/// is known to decide it and the viewer may not. None where that is the viewer, or nobody is known to.
+/// is known to decide it and the viewer may not. None where that is the viewer, an admin of these too, or nobody is known to.
 fn waits_on_other(row : base_codec::Json, me : base_codec::Json, members : () -> Members, asked : String, lang : String) -> Option[String] {
   let (card, by_lead) = asked_card_of_row(row)
   if by_lead { return Some(i18n::tr(lang, "core-views.waits_on_lead", args=[("text", asked)])) }
-  if waits_on_managers(row, members) { return Some(i18n::tr(lang, "core-views.waits_on_admins", args=[("text", asked)])) }
+  if waits_on_managers(row, members) {
+    return if is_plain_viewer(me, members()) { Some(i18n::tr(lang, "core-views.waits_on_admins", args=[("text", asked)])) } else { None }
+  }
   match lr_other_decider(row, card, me, members) {
     Some(name) => Some(i18n::tr(lang, "core-views.waits_on", args=[("name", name), ("text", asked)]))
     None => if asks_viewer(row, me, members) { None } else { Some(i18n::tr(lang, "core-views.waits_on_admins", args=[("text", asked)])) }
@@ -403,7 +405,7 @@ fn lr_ask_text(row : base_codec::Json, d : base_codec::Json, lang : String) -> S
 }
 
 /// `chat-stage.ts` `lineForViewer`: where it asks a colleague, 等 X 处理：… in place of what asks the viewer; 等管理员处理：… where
-/// admins alone may answer, to the viewer who began the chat too.
+/// admins alone may answer, to the viewer who began the chat too, and to an admin what asks them.
 pub fn line_for_viewer(line : Option[RowLine], row : base_codec::Json, me : base_codec::Json, members : Members, lang : String) -> Option[RowLine] {
   let l = match line {
     Some(l) => l

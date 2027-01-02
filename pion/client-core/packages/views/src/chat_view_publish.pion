@@ -1172,8 +1172,7 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
   let ask_back = if store::station_has_capability(self.notice_ctx.overview, "undismiss") {
     match decision {
       Some(d) if asks_me => Some(d.seq)
-      Some(_) => if earlier.length() > 0 { Some(earlier[0]) } else { None }
-      None => need.asked
+      _ => if earlier.length() > 0 { Some(earlier[0]) } else { need.asked }
     }
   } else { None }
   let ask_clear = finish_chat_asks(need, asks, ask_back, shown_messages, outbox_out.length() > 0, self.newer, self.lang)

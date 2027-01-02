@@ -23,12 +23,12 @@ fn cal_row(agents : Array[String], author~ : String = "a", card~ : String = "", 
   "\"last\":{\"seq\":3,\"authorKind\":\"agent\",\"author\":\"" + author + "\",\"text\":\"Is the new list right?\"}}"
 }
 
-/// What the record `text` says is asked to Lin, whose part in the workspace is `role`: in the list, in 待处理, among the
-/// chats another leads, and in its notice.
-fn cal_said(text : String, role~ : String = "owner") -> String {
+/// What the record `text` says is asked to Lin, whose part in the workspace is `role`, and Wu's `wu`: in the list, in 待处理,
+/// among the chats another leads, and in its notice.
+fn cal_said(text : String, role~ : String = "owner", wu~ : String = "") -> String {
   let lang = "zh"
   let raw = nr_json(text)
-  let members = views::Members::of(match nr_json(cd_members(role)) { base_codec::Json::Arr(list) => list; _ => [] })
+  let members = views::Members::of(match nr_json(cd_members(role, wu~)) { base_codec::Json::Arr(list) => list; _ => [] })
   let marks = views::ViewerMarks::new("lin@example.com").with_sub("u-alice").with_member_index(members)
   let brief = views::StationBrief::{ address: "ws/st", id: "ws/st", name: "Maple", emoji: None, icon: None, online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 }
   let slim = match store::chat_marks_slim_parsed(text) { Some(j) => j; None => panic("no record: " + text) }
@@ -65,23 +65,28 @@ test "a chat's ask is said in the words of the agent that asks it wherever its r
   ch_must(wrong.length() == 0, wrong.join("\n"))
 }
 
-test "a request admins alone answer waits on them to any other member, and asks nothing of them: but of who began the chat, told of it in the same words" {
+test "a request admins alone answer waits on them to any other member, and asks nothing of them: but of who began the chat, told of it in the same words; it asks an admin, in a member's chat too, which tells them nothing" {
   let (admins, mine) = ("等管理员处理：", "需要你处理：")
-  // (who began the chat, where known, and Lin's part in the workspace: the line in the list, and the notice)
+  // (who began the chat, where known, Lin's part in the workspace and Wu's: the line in the list, and the notice)
   for c in [
-    ("", "member", admins, "-"),
-    ("", "viewer", admins, "-"),
-    ("", "admin", mine, "待你决定 · "),
-    ("", "owner", mine, "待你决定 · "),
-    (CD_LIN, "member", admins, admins),
-    (CD_LIN, "viewer", admins, admins),
-    (CD_LIN, "admin", mine, "待你决定 · "),
+    ("", "member", "", admins, "-"),
+    ("", "viewer", "", admins, "-"),
+    ("", "admin", "", mine, "待你决定 · "),
+    ("", "owner", "", mine, "待你决定 · "),
+    (CD_LIN, "member", "", admins, admins),
+    (CD_LIN, "viewer", "", admins, admins),
+    (CD_LIN, "admin", "", mine, "待你决定 · "),
+    (CD_WU, "member", "member", admins, "-"),
+    (CD_WU, "admin", "member", mine, "-"),
+    (CD_WU, "owner", "viewer", mine, "-"),
+    (CD_WU, "member", "admin", "等 Wu 处理：", "-"),
+    (CD_WU, "admin", "admin", "等 Wu 处理：", "-"),
   ] {
-    let (whose, role, line, notice) = c
+    let (whose, role, wu, line, notice) = c
     for card in [CD_PLUGIN, cd_request("", mode="full")] {
-      let said = cal_said(cal_row([cal_agent("a", "Try the new list", 3)], card~, whose~), role~).split(" | ")
+      let said = cal_said(cal_row([cal_agent("a", "Try the new list", 3)], card~, whose~), role~, wu~).split(" | ")
       let told = if notice == "-" { notice } else { notice + "Is the new list right?" }
-      ch_must(said[0] == line + "Try the new list" && said[3] == told, whose + " " + role + " " + card + ": " + said[0] + " | " + said[3])
+      ch_must(said[0] == line + "Try the new list" && said[3] == told, whose + " " + role + " " + wu + " " + card + ": " + said[0] + " | " + said[3])
     }
   }
 }

@@ -604,8 +604,9 @@ pub fn login_card_node(p : view::View, core : settings::Core, station : String, 
       }, loc="src/sfpages/login_card.pion@stillfail")
       2 =>
       sfbase::login_step_card_node(x, title, in_sheet=in_sheet, glass=glass, marked=marked, cancel=(fn() { login_cancelling(core, station, shown_id()) }, fn() {
-        // (ended meanwhile, as it was asked: nothing is left to call off)
-        before_cancel(fn() { if signals::untracked(fn() { settings::flag(l(), "active") }) { login_cancel_now(core, station, signals::untracked(shown_id)) } })
+        // (ended as it was asked, or another begun in its place: nothing is left to call off)
+        let at = signals::untracked(shown_id)
+        before_cancel(fn() { if signals::untracked(fn() { shown_id() == at && settings::flag(l(), "active") }) { login_cancel_now(core, station, at) } })
       }), fn(card) { login_active_node(card, core, station, l, fn() { match all() { Some(v) => v.can_relay; None => false } }, place, now) }, loc="src/sfpages/login_card.pion@stillfail")
       4 =>
       sfbase::login_step_card_node(x, title, in_sheet=in_sheet, glass=glass, marked=marked, fn(card) {

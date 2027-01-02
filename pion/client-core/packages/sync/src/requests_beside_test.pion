@@ -21,14 +21,15 @@ fn rb_row(whose : String, n : Int, card : String, gone~ : Bool = false) -> Strin
 }
 
 /// Chat 7 of Maple, whose agent asks with `cards` from its message 3 on, and waits on message `row` of them; `gone`: the
-/// viewer let go of that; `role`: their part in the workspace; `able`: whether the station can ask again what was let go of;
-/// `archived`: the chat is.
+/// viewer let go of that; `still`: that one as the row says it yet, answered since; `role`: their part in the workspace;
+/// `able`: whether the station can ask again what was let go of; `archived`: the chat is.
 fn rb_core(
   station : ChStation,
   cards : Array[String],
   whose~ : String = CD_LIN,
   row~ : Int = 4,
   gone~ : Bool = false,
+  still~ : String = "",
   role~ : String = "owner",
   able~ : Bool = true,
   archived~ : Bool = false,
@@ -45,7 +46,7 @@ fn rb_core(
     let seq = (3 + i).to_string()
     db.put_entry_row(addr, 7, 3 + i, "{\"kind\":\"message\",\"seq\":" + seq + ",\"thread\":7,\"ts\":\"9.00000" + seq + "\",\"authorKind\":\"agent\",\"author\":\"k1\",\"authorName\":\"Example\",\"text\":\"May I?\",\"card\":" + card + ",\"attachments\":[],\"quotes\":[],\"createdAt\":1}")
   }
-  flow_decision_row(core, addr, rb_row(whose, row, cards[row - 3], gone~))
+  flow_decision_row(core, addr, rb_row(whose, row, if still == "" { cards[row - 3] } else { still }, gone~))
   (core, db)
 }
 
@@ -104,6 +105,8 @@ test "a request beside a newer one is asked of whom it asks, and let go of, as i
     ("the first the admins' alone, to a member", rb_core(ChStation::new(), [full, secret], whose=CD_WU, role="member"), true, "3 waits | 4 asked | back 4"),
     ("the same, to who began the chat", rb_core(ChStation::new(), [full, secret], role="member"), true, "3 let go | 4 asked | back 4"),
     ("the first answered", rb_core(ChStation::new(), [rb_secret("", over=true), machine]), true, "3 over | 4 asked | back 4"),
+    ("the newer answered, its row not said anew", rb_core(ChStation::new(), [secret, cd_request("", over=true)], still=machine), false, "3 asked | 4 over | back 3"),
+    ("the same, the first let go of", rb_core(ChStation::new(), [secret, cd_request("", over=true)], still=machine), true, "3 let go | 4 over | back 3"),
     ("the same request again", rb_core(ChStation::new(), [secret, secret]), true, "3 over | 4 asked | back 4"),
     ("a station that cannot ask again", rb_core(ChStation::new(), [secret, machine], able=false), true, "3 let go | 4 asked | back absent"),
     ("a card of its agent's before it", rb_core(ChStation::new(), [CD_OPTIONS, machine]), true, "3 over | 4 asked | back 4"),
