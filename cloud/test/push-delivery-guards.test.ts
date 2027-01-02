@@ -415,7 +415,7 @@ test("stationNotify without hooks logs each service's failures; with them, onDel
   assert.equal(outcome!.counts["stillfail.push.sent"], 1);
 });
 
-test("stationNotify shows a device the words redactDevice gives instead of the notice, and without the hook keeps the sign-in words", async (t) => {
+test("stationNotify shows a device the words redactDevice gives instead of the notice, and without the hook the notice to every device", async (t) => {
   const { apns } = await makePushCreds();
   const origin = "https://app.still.fail";
   const workspace = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -464,15 +464,13 @@ test("stationNotify shows a device the words redactDevice gives instead of the n
   };
   const { stationNotify } = await loadPushBundle();
 
-  // No hook: the device marked sso_required is shown the sign-in words, the other the notice.
+  // No hook: every device is shown the notice, the one a downstream cloud marked too.
   assert.deepEqual(await (await stationNotify(await notifyRequest(), env)).json(), { sent: 2 });
   assert.match(pushed.get(plainToken)!, /secret words/);
-  assert.doesNotMatch(pushed.get(markedToken)!, /secret/i);
-  assert.match(pushed.get(markedToken)!, /Company verification required/);
-  assert.match(pushed.get(markedToken)!, new RegExp(`/w/${workspace}`));
+  assert.match(pushed.get(markedToken)!, /secret words/);
 
   // The hook decides for every device: its words for the one it names (no chat words, opening the workspace), the
-  // notice for the others, the device marked sso_required too.
+  // notice for the others, the device marked too.
   pushed.clear();
   const asked: string[] = [];
   const hooks: PushHooks = {

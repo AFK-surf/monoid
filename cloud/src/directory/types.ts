@@ -262,19 +262,13 @@ export function viewTold(before: AlikeView, now: AlikeView, manager: boolean, ui
   return Object.fromEntries(Object.entries(told).filter(([, v]) => (Array.isArray(v) ? v.length > 0 : Object.keys(v).length > 0))) as ViewTold;
 }
 
-/** The switches the operator's console turns in a workspace's `ui_config` (`validateUiConfigPatch`). */
+/** The switches the operator's console turns in a workspace's `ui_config`. */
 export const UI_CONFIG_KEYS = ["chats_mine_only"] as const;
 /** The most departments and accounts one feature's audience names. */
 export const AUDIENCE_TEAMS_MAX = 200;
 export const AUDIENCE_USERS_MAX = 500;
 
 export type FeatureRule = ClientFeatureRule;
-/** Make the standalone defaults explicit before the workspace starts inheriting the org defaults. */
-export function preserveUiPolicyForOrg(current: WorkspaceUiPolicy | null): WorkspaceUiPolicy | null {
-  const features = { ...current?.features };
-  for (const key of ORG_MANAGED_FEATURES) features[key] ??= "all";
-  return orgPolicyOf({ chats_mine_only: current?.chats_mine_only === true, features });
-}
 
 const ORG_MANAGED: ReadonlySet<ClientFeatureKey> = new Set(ORG_MANAGED_FEATURES);
 
@@ -411,36 +405,11 @@ export function policyOfView(view: AlikeView | null | undefined): WorkspaceUiPol
   return kept.ui_policy ?? kept.ui_config ?? null;
 }
 
-/** The operator's change to a workspace's switches merged into what it has: a plain object of known switches only,
- * each `true` (on), `false` (off) or `null` (the workspace's default: off, an org's on), kept only where it differs from
- * that default; anything else refused. What the org's console keeps (`features`) stays. Null when nothing is left. */
-export function validateUiConfigPatch(input: unknown, current: WorkspaceUiPolicy | null, org = false): WorkspaceUiPolicy | null {
-  if (!isPlain(input)) fail(400, "invalid_request");
-  const entries = Object.entries(input as Record<string, unknown>);
-  if (entries.length === 0) fail(400, "invalid_request");
-  const next: WorkspaceUiPolicy = { ...(current ?? {}) };
-  for (const [key, value] of entries) {
-    if (!(UI_CONFIG_KEYS as readonly string[]).includes(key)) fail(400, "invalid_request");
-    mineOnlyInto(next, value, org);
-  }
-  return Object.keys(next).length > 0 ? next : null;
-}
-
 /** `chats_mine_only` set to `value` (`null` its default, `fallback`) in `next`, kept only where it differs from the default. */
 export function mineOnlyInto(next: WorkspaceUiPolicy, value: unknown, fallback: boolean): void {
   if (value !== true && value !== false && value !== null) fail(400, "invalid_request");
   if (value === null || value === fallback) delete next.chats_mine_only;
   else next.chats_mine_only = value as boolean;
-}
-
-/** A workspace's policy as an org's keeps it once taken into one: what now matches the org's defaults (its members to
- * their own chats, a feature as `defaultFeatureRule` has it) kept as nothing; null when nothing else is left. */
-export function orgPolicyOf(policy: WorkspaceUiPolicy | null): WorkspaceUiPolicy | null {
-  if (!policy) return null;
-  const { chats_mine_only, features } = policy;
-  const kept = Object.entries(features ?? {}).filter(([key, rule]) => rule !== defaultFeatureRule(key as ClientFeatureKey, true));
-  const next: WorkspaceUiPolicy = { ...(chats_mine_only === false ? { chats_mine_only } : {}), ...(kept.length > 0 ? { features: Object.fromEntries(kept) } : {}) };
-  return Object.keys(next).length > 0 ? next : null;
 }
 
 /** A policy (an org's workspace's) with departments or accounts taken out of every audience naming them (they are
@@ -462,13 +431,6 @@ export function policyWithout(policy: WorkspaceUiPolicy | null, list: "teams" | 
   const next: WorkspaceUiPolicy = { ...rest, ...(Object.keys(features).length > 0 ? { features } : {}) };
   return Object.keys(next).length > 0 ? next : null;
 }
-
-/** `policyWithout` a department deleted. */
-export const policyWithoutTeam = (policy: WorkspaceUiPolicy | null, team: string) => policyWithout(policy, "teams", new Set([team]));
-/** `policyWithout` accounts gone from the workspace (guests let go) or from the org (offboarded, or their account deleted). */
-export const policyWithoutUsers = (policy: WorkspaceUiPolicy | null, subs: ReadonlySet<string>) => policyWithout(policy, "users", subs);
-/** `policyWithoutUsers` of one account. */
-export const policyWithoutUser = (policy: WorkspaceUiPolicy | null, sub: string) => policyWithoutUsers(policy, new Set([sub]));
 
 /** A workspace's emoji and icon as its views carry them: each only when set (clients from before them know neither). */
 export function marks(emoji: unknown, icon: unknown): { emoji?: string; icon?: string } {

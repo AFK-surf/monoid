@@ -87,21 +87,3 @@ export function noticeBodyFor(shows: Shows | null, kind: string, text: string, b
   const what = kind === "block" || kind === "wait" || kind === "approve" ? "wait" : kind === "failed" || kind === "message" || kind === "garden_social" || kind === "billed" ? kind : "done";
   return tr(lang, `cloud.notice.hidden.${what}`);
 }
-
-/** Generic reminder title when a device's session owes org SSO verification (never carries chat title/body). */
-export function ssoRequiredPushTitle(lang: Lang = "zh"): string {
-  if (lang === "en") return "Company verification required";
-  if (lang === "zh-TW") return "需要用公司帳號驗證";
-  if (lang === "ja") return "会社アカウントでの確認が必要です";
-  if (lang === "ko") return "회사 계정 확인이 필요합니다";
-  return "需要用公司账号验证";
-}
-
-/** Generic reminder body when a device's session owes org SSO verification (never carries chat content). */
-export function ssoRequiredPushBody(lang: Lang = "zh"): string {
-  if (lang === "en") return "Open the app and verify with your company account to view new activity.";
-  if (lang === "zh-TW") return "打開應用並使用公司帳號驗證後即可查看新動態。";
-  if (lang === "ja") return "アプリを開いて会社アカウントで確認すると、新しい内容を表示できます。";
-  if (lang === "ko") return "앱을 열고 회사 계정으로 확인하면 새 활동을 볼 수 있습니다.";
-  return "打开应用并用公司账号验证后即可查看新动态。";
-}

@@ -18,7 +18,7 @@ import { isLang, langOf, requestLang, tr, type Lang } from "./i18n.ts";
 import { productOf } from "../../client/i18n/brand.ts";
 import { pushNoticeCode } from "./pushCode.ts";
 import { supersededBy } from "./pushProduct.ts";
-import { chatTag, kindsOk, line, noticeBodyFor, shown, showsOf, ssoRequiredPushBody, ssoRequiredPushTitle, type Shows } from "./noticeText";
+import { chatTag, kindsOk, line, noticeBodyFor, shown, showsOf, type Shows } from "./noticeText";
 import type { ActivePresence } from "./account";
 import { errorText, validAuthSecret, validPoint, webPush, type Outcome, type PushFailure, type Vapid } from "./webpush";
 
@@ -53,15 +53,13 @@ export type PushHooks = {
   onDeliveryFailed?(failures: readonly DeliveryFailure[]): Promise<void> | void;
   onNotifyDone?(outcome: PushNotifyOutcome, response: Response): Response | Promise<Response>;
   /** Words a device is shown instead of a notice's own, or null for the notice: with them it carries none of the
-   * chat's words and opens the workspace. Without this hook a device marked `sso_required` is shown the sign-in words
-   * (kept for a downstream cloud until it passes this hook). */
+   * chat's words and opens the workspace. */
   redactDevice?(device: PushRegistration): { title: string; body: string } | null;
 };
 
 /** What `device` is shown instead of a notice (PushHooks `redactDevice`), or null. */
 function redacted(hooks: PushHooks, device: PushRegistration): { title: string; body: string } | null {
-  if (hooks.redactDevice) return hooks.redactDevice(device);
-  return device.sso_required ? { title: ssoRequiredPushTitle(device.lang), body: ssoRequiredPushBody(device.lang) } : null;
+  return hooks.redactDevice?.(device) ?? null;
 }
 
 /** The station that signed `body` (over `tag`, or one of the `former` ones), if it is enrolled now; else null. */
