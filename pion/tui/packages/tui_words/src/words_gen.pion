@@ -453,6 +453,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.route.vaultGrants" => "当前授权"
       "tui.ui.route.vaultItem" => "密钥库条目"
       "tui.ui.route.vaultItems" => "密钥库条目"
+      "tui.ui.route.voiceCall" => "语音通话"
       "tui.ui.route.workspace" => "工作区"
       "tui.ui.route.workspacePluginView" => "插件视图"
       "tui.ui.route.wsPlugins" => "工作区插件"
@@ -496,6 +497,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.docs.permissions" => "请在要授予操作系统权限的设备上，使用 Monoid 桌面端或移动端应用。"
       "tui.ui.settings.docs.pluginView" => "插件的视图以图形方式绘制，请在 Monoid 桌面端、移动端或网页端打开。"
       "tui.ui.settings.docs.skydive" => "Skydive 屏幕控制仅在 macOS 和 Windows 桌面版 Monoid 中可用。"
+      "tui.ui.settings.docs.voiceCall" => "语音通话仅在 Monoid 桌面版和手机版应用中可用。"
       "tui.ui.settings.docs.waitingForStation" => "等待 {station} 发送此文档。"
       "tui.ui.settings.docs.waitingReleaseNotes" => "正在等待更新说明…"
       "tui.ui.settings.forms.acceptOthers" => "接受其他 Station 的备份"
@@ -1192,6 +1194,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.route.vaultGrants" => "目前授權"
       "tui.ui.route.vaultItem" => "金鑰庫項目"
       "tui.ui.route.vaultItems" => "金鑰庫項目"
+      "tui.ui.route.voiceCall" => "語音通話"
       "tui.ui.route.workspace" => "工作區"
       "tui.ui.route.workspacePluginView" => "外掛檢視"
       "tui.ui.route.wsPlugins" => "工作區外掛"
@@ -1235,6 +1238,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.docs.permissions" => "請在要授予作業系統權限的裝置上，使用 Monoid 桌面版或行動版應用程式。"
       "tui.ui.settings.docs.pluginView" => "外掛的檢視以圖形繪製，請在 Monoid 桌面版、行動版或網頁版開啟。"
       "tui.ui.settings.docs.skydive" => "Skydive 螢幕控制僅在 macOS 與 Windows 桌面版 Monoid 中可用。"
+      "tui.ui.settings.docs.voiceCall" => "語音通話僅在 Monoid 桌面版與手機版應用程式中可用。"
       "tui.ui.settings.docs.waitingForStation" => "等待 {station} 傳送此文件。"
       "tui.ui.settings.docs.waitingReleaseNotes" => "正在等待版本說明…"
       "tui.ui.settings.forms.acceptOthers" => "接受其他 Station 的備份"
@@ -1931,6 +1935,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.route.vaultGrants" => "現在の許可"
       "tui.ui.route.vaultItem" => "キー保管庫の項目"
       "tui.ui.route.vaultItems" => "キー保管庫の項目"
+      "tui.ui.route.voiceCall" => "音声通話"
       "tui.ui.route.workspace" => "ワークスペース"
       "tui.ui.route.workspacePluginView" => "プラグインビュー"
       "tui.ui.route.wsPlugins" => "ワークスペースのプラグイン"
@@ -1974,6 +1979,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.docs.permissions" => "オペレーティングシステムの権限を付与したいデバイスで、Monoid のデスクトップ版またはモバイル版アプリを使用してください。"
       "tui.ui.settings.docs.pluginView" => "プラグインの画面はグラフィックで描画されます。Monoid のデスクトップ版、モバイル版、または Web 版で開いてください。"
       "tui.ui.settings.docs.skydive" => "Skydive 画面操作は macOS と Windows の Monoid デスクトップアプリでのみ利用できます。"
+      "tui.ui.settings.docs.voiceCall" => "音声通話は Monoid のデスクトップおよびモバイルアプリでのみ利用できます。"
       "tui.ui.settings.docs.waitingForStation" => "{station} がこのドキュメントを送信するのを待っています。"
       "tui.ui.settings.docs.waitingReleaseNotes" => "リリースノートを待っています…"
       "tui.ui.settings.forms.acceptOthers" => "他の Station のバックアップを受け入れる"
@@ -2670,6 +2676,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.route.vaultGrants" => "현재 권한 부여"
       "tui.ui.route.vaultItem" => "키 보관함 항목"
       "tui.ui.route.vaultItems" => "키 보관함 항목"
+      "tui.ui.route.voiceCall" => "음성 통화"
       "tui.ui.route.workspace" => "워크스페이스"
       "tui.ui.route.workspacePluginView" => "플러그인 보기"
       "tui.ui.route.wsPlugins" => "워크스페이스 플러그인"
@@ -2713,6 +2720,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.docs.permissions" => "운영 체제 권한을 부여하려는 기기에서 Monoid 데스크톱 또는 모바일 앱을 사용하세요."
       "tui.ui.settings.docs.pluginView" => "플러그인 화면은 그래픽으로 그려집니다. Monoid 데스크톱, 모바일 또는 웹에서 여세요."
       "tui.ui.settings.docs.skydive" => "Skydive 화면 제어는 macOS 및 Windows용 Monoid 데스크톱 앱에서만 사용할 수 있습니다."
+      "tui.ui.settings.docs.voiceCall" => "음성 통화는 Monoid 데스크톱 및 모바일 앱에서만 사용할 수 있습니다."
       "tui.ui.settings.docs.waitingForStation" => "{station}에서 이 문서를 보내기를 기다리는 중입니다."
       "tui.ui.settings.docs.waitingReleaseNotes" => "릴리스 노트를 기다리는 중…"
       "tui.ui.settings.forms.acceptOthers" => "다른 Station의 백업 허용"
@@ -3409,6 +3417,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.route.vaultGrants" => "Current grants"
       "tui.ui.route.vaultItem" => "Vault item"
       "tui.ui.route.vaultItems" => "Vault items"
+      "tui.ui.route.voiceCall" => "Voice call"
       "tui.ui.route.workspace" => "Workspace"
       "tui.ui.route.workspacePluginView" => "Plugin view"
       "tui.ui.route.wsPlugins" => "Workspace plugins"
@@ -3452,6 +3461,7 @@ fn word(lang : String, key : String) -> String {
       "tui.ui.settings.docs.permissions" => "Use the Monoid desktop or mobile app on the device where you want to grant operating system permissions."
       "tui.ui.settings.docs.pluginView" => "A plugin's view is drawn with graphics. Open it in Monoid desktop, mobile or web."
       "tui.ui.settings.docs.skydive" => "Skydive screen control is only available in the Monoid desktop app on macOS and Windows."
+      "tui.ui.settings.docs.voiceCall" => "Voice calls are only available in the Monoid desktop and mobile apps."
       "tui.ui.settings.docs.waitingForStation" => "Waiting for {station} to send this document."
       "tui.ui.settings.docs.waitingReleaseNotes" => "Waiting for release notes…"
       "tui.ui.settings.forms.acceptOthers" => "Accept other stations' backups"
@@ -4153,6 +4163,7 @@ fn all_keys() -> Array[String] {
     "tui.ui.route.vaultGrants",
     "tui.ui.route.vaultItem",
     "tui.ui.route.vaultItems",
+    "tui.ui.route.voiceCall",
     "tui.ui.route.workspace",
     "tui.ui.route.workspacePluginView",
     "tui.ui.route.wsPlugins",
@@ -4196,6 +4207,7 @@ fn all_keys() -> Array[String] {
     "tui.ui.settings.docs.permissions",
     "tui.ui.settings.docs.pluginView",
     "tui.ui.settings.docs.skydive",
+    "tui.ui.settings.docs.voiceCall",
     "tui.ui.settings.docs.waitingForStation",
     "tui.ui.settings.docs.waitingReleaseNotes",
     "tui.ui.settings.forms.acceptOthers",

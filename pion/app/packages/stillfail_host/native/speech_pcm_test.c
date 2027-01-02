@@ -108,6 +108,33 @@ int main(void) {
   sf_speech_arg_text(arg, 10, "locale", none_said, sizeof none_said);
   CHECK(strcmp(mode, "native") == 0 && strcmp(locale, "zh-CN") == 0, "keys read");
   CHECK(none_said[0] == 0, "nothing read past its length");
+
+  // (20 ms voice-call framing and arg parsing; default stays 100 ms / 1600 samples)
+  const char varg[] = "{\"mode\":\"pcm\",\"voiceCall\":true,\"pieceMs\":20,\"gen\":42}XXXX";
+  CHECK(sf_speech_arg_bool(varg, sizeof varg - 5, "voiceCall") == 1, "voiceCall bool parsed");
+  CHECK(sf_speech_arg_bool(arg, sizeof arg - 5, "voiceCall") == 0, "missing voiceCall defaults to 0");
+  CHECK(sf_speech_arg_int(varg, sizeof varg - 5, "pieceMs", 0) == 20, "pieceMs int parsed");
+  CHECK(sf_speech_arg_u64(varg, sizeof varg - 5, "gen") == 42ULL, "gen u64 parsed");
+  CHECK(sf_speech_arg_u64(arg, sizeof arg - 5, "gen") == 0ULL, "missing gen defaults to 0");
+  n = sf_speech_json_event_gen(buf, sizeof buf, "ended", 42ULL);
+  CHECK(n > 0 && strcmp(buf, "{\"event\":\"ended\",\"gen\":42}") == 0, "ended with gen");
+  n = sf_speech_json_pcm_gen(buf, sizeof buf, 0.25, 20, 42ULL);
+  CHECK(n > 0 && strcmp(buf, "{\"event\":\"pcm\",\"gen\":42,\"rms\":0.250,\"ms\":20}") == 0, "pcm with gen");
+  n = sf_speech_json_error_gen(buf, sizeof buf, "denied", "no", 2, 42ULL);
+  CHECK(n > 0 && strcmp(buf, "{\"event\":\"error\",\"gen\":42,\"code\":\"denied\",\"message\":\"no\"}") == 0, "error with gen");
+  CHECK(sf_speech_piece_len_for(0, 0) == SF_SPEECH_PIECE, "dictation default stays 1600");
+  CHECK(sf_speech_piece_len_for(1, 0) == SF_SPEECH_VOICE_PIECE, "voiceCall default is 320 (20 ms)");
+  CHECK(sf_speech_piece_len_for(1, 20) == 320, "pieceMs 20 is 320 samples");
+  CHECK(sf_speech_piece_len_for(0, 999) == SF_SPEECH_PIECE, "out-of-range pieceMs falls back to 1600");
+  sf_speech_framer fv;
+  sf_speech_framer_reset(&fv, 48000.0);
+  sf_speech_framer_set_piece_len(&fv, SF_SPEECH_VOICE_PIECE);
+  said sv = {0, 0, 0.0, 0};
+  float x48[4800];
+  for (int i = 0; i < 4800; i++) x48[i] = 0.25f * sinf((float)(2.0 * 3.141592653589793 * 440.0 * i / 48000.0));
+  sf_speech_framer_push_f32(&fv, x48, 4800, take, &sv);
+  CHECK(sv.pieces == 5 || sv.pieces == 4, "100 ms at 48 kHz yields ~5 pieces of 20 ms");
+  CHECK(sv.samples == sv.pieces * SF_SPEECH_VOICE_PIECE && sv.level > 0.0, "20 ms voice pieces are exact 320 samples");
   // (one voice input at a time: a stop before its permission is answered keeps the microphone shut after it)
   sf_speech_gate gate = {0, 0, 0, 0};
   CHECK(sf_speech_gate_stop(&gate, 1, 0) == SF_SPEECH_STOP_NOTHING, "nothing begun: nothing to stop");

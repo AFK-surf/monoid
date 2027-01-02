@@ -1,0 +1,288 @@
+// Native `sync::VoiceWebrtcPort` implementation backed by `shell::Shell`'s `webrtc.*` bindings (`str0m` in `client/shell`).
+// Privacy policy: never passes implicit third-party STUN servers (`stun_servers=None`).
+// Lifecycle: registers `on_audio_out` / `on_closed` before `create_offer_k`, starts the sequential `webrtc_next_event_k`
+// pump only after `set_answer_k` succeeds, bounds concurrent `webrtc_audio_in_k` calls, and guarantees idempotent
+// single-close cleanup across explicit `close`, cancel-in-flight, remote `Closed`, and event-stream errors.
+
+import "effect"
+import "shell"
+import "sync"
+
+let voice_webrtc_audio_inflight_most : Int = 32
+
+struct VoiceWebrtcEntry {
+  sid : String
+  mut gen : Int64
+  mut handle : Option[Int64]
+  mut answered : Bool
+  mut closed : Bool
+  mut closed_notified : Bool
+  mut closed_sent : Bool
+  audio_queue : Array[(Bytes, Int)]
+  mut audio_sending : Bool
+  mut audio_cb : (Bytes) -> Unit
+  mut closed_cb : (String) -> Unit
+}
+
+struct VoiceWebrtcState {
+  sh : shell::Shell
+  entries : Map[String, VoiceWebrtcEntry]
+  mut next_gen : Int64
+}
+
+fn vw_new_entry(state : VoiceWebrtcState, sid : String) -> VoiceWebrtcEntry {
+  state.next_gen += 1L
+  VoiceWebrtcEntry::{
+    sid,
+    gen: state.next_gen,
+    handle: None,
+    answered: false,
+    closed: false,
+    closed_notified: false,
+    closed_sent: false,
+    audio_queue: [],
+    audio_sending: false,
+    audio_cb: fn(_pcm) { () },
+    closed_cb: fn(_reason) { () },
+  }
+}
+
+fn vw_ensure_entry(state : VoiceWebrtcState, sid : String) -> VoiceWebrtcEntry {
+  match state.entries.get(sid) {
+    Some(e) if !e.closed => e
+    _ => {
+      let e = vw_new_entry(state, sid)
+      state.entries.set(sid, e)
+      e
+    }
+  }
+}
+
+fn vw_is_current(state : VoiceWebrtcState, entry : VoiceWebrtcEntry, gen : Int64) -> Bool {
+  if entry.closed || entry.gen != gen {
+    return false
+  }
+  match state.entries.get(entry.sid) {
+    Some(cur) => cur.gen == gen && !cur.closed
+    None => false
+  }
+}
+
+fn vw_close_handle_once(sh : shell::Shell, entry : VoiceWebrtcEntry) -> Unit {
+  if entry.closed_sent {
+    return
+  }
+  match entry.handle {
+    Some(hid) => {
+      entry.closed_sent = true
+      entry.handle = None
+      sh.webrtc_close(hid)
+    }
+    None => ()
+  }
+}
+
+fn vw_finish(state : VoiceWebrtcState, entry : VoiceWebrtcEntry, gen : Int64, reason : String, notify : Bool) -> Unit {
+  if entry.gen != gen {
+    return
+  }
+  let cb = entry.closed_cb
+  let should_notify = notify && !entry.closed_notified
+  entry.closed = true
+  entry.answered = false
+  entry.audio_queue.clear()
+  entry.audio_sending = false
+  entry.audio_cb = fn(_pcm) { () }
+  entry.closed_cb = fn(_reason) { () }
+  if should_notify {
+    entry.closed_notified = true
+  }
+  match state.entries.get(entry.sid) {
+    Some(cur) if cur.gen == gen => state.entries.remove(entry.sid)
+    _ => ()
+  }
+  vw_close_handle_once(state.sh, entry)
+  if should_notify {
+    cb(reason)
+  }
+}
+
+fn vw_pump_events(state : VoiceWebrtcState, entry : VoiceWebrtcEntry, gen : Int64, hid : Int64) -> Unit {
+  if !vw_is_current(state, entry, gen) {
+    return
+  }
+  voice_task(state.sh, fn(end) {
+    if !vw_is_current(state, entry, gen) {
+      end()
+      return
+    }
+    state.sh.webrtc_next_event_k(hid, fn(ex : effect::Exit[shell::WebRtcEvent]) -> Unit {
+      end()
+      if !vw_is_current(state, entry, gen) {
+        return
+      }
+      match ex {
+        effect::Exit::Succeeded(shell::WebRtcEvent::Connected) =>
+        vw_pump_events(state, entry, gen, hid)
+        effect::Exit::Succeeded(shell::WebRtcEvent::AudioOut(pcm, _sr)) => {
+          if pcm.length() > 0 {
+            (entry.audio_cb)(pcm)
+          }
+          vw_pump_events(state, entry, gen, hid)
+        }
+        effect::Exit::Succeeded(shell::WebRtcEvent::Closed(reason)) =>
+        vw_finish(state, entry, gen, if reason.length() > 0 { reason } else { "closed" }, true)
+        effect::Exit::Failed(e) =>
+        vw_finish(state, entry, gen, sn_failed(e), true)
+        effect::Exit::Interrupted =>
+        vw_finish(state, entry, gen, "closed", true)
+      }
+    })
+  })
+}
+
+fn vw_drain_audio(state : VoiceWebrtcState, entry : VoiceWebrtcEntry, gen : Int64) -> Unit {
+  if entry.audio_sending || !vw_is_current(state, entry, gen) || entry.audio_queue.is_empty() {
+    return
+  }
+  let hid = match entry.handle {
+    Some(h) => h
+    None => return
+  }
+  let (pcm, sample_rate) = entry.audio_queue.remove(0)
+  entry.audio_sending = true
+  voice_task(state.sh, fn(end) {
+    if !vw_is_current(state, entry, gen) {
+      entry.audio_sending = false
+      entry.audio_queue.clear()
+      end()
+      return
+    }
+    state.sh.webrtc_audio_in_k(hid, pcm, sample_rate, fn(ex : effect::Exit[Unit]) -> Unit {
+      end()
+      entry.audio_sending = false
+      match ex {
+        effect::Exit::Failed(e) =>
+        if vw_is_current(state, entry, gen) {
+          vw_finish(state, entry, gen, sn_failed(e), true)
+        }
+        _ =>
+        if vw_is_current(state, entry, gen) {
+          vw_drain_audio(state, entry, gen)
+        }
+      }
+    })
+  })
+}
+
+/// Builds a `sync::VoiceWebrtcPort` backed by `shell::Shell` WebRTC bindings (`stun_servers=None`).
+fn voice_webrtc_shell_of(sh : shell::Shell) -> sync::VoiceWebrtcPort {
+  let state = VoiceWebrtcState::{
+    sh,
+    entries: Map::new(),
+    next_gen: 0L,
+  }
+  sync::VoiceWebrtcPort::{
+    create_offer_k: fn(sid, cb) {
+      let entry = vw_ensure_entry(state, sid)
+      let gen = entry.gen
+      voice_task(state.sh, fn(end) {
+        if !vw_is_current(state, entry, gen) {
+          end()
+          return cb(Err(("webrtc_closed", "session stopped")))
+        }
+        state.sh.webrtc_offer_k(fn(ex : effect::Exit[(Int64, String)]) -> Unit {
+          end()
+          match ex {
+            effect::Exit::Succeeded((hid, sdp)) => {
+              if !vw_is_current(state, entry, gen) {
+                state.sh.webrtc_close(hid)
+                return cb(Err(("webrtc_closed", "session stopped")))
+              }
+              entry.handle = Some(hid)
+              cb(Ok(sdp))
+            }
+            effect::Exit::Failed(e) => {
+              vw_finish(state, entry, gen, sn_failed(e), false)
+              cb(Err(("webrtc_offer_failed", sn_failed(e))))
+            }
+            effect::Exit::Interrupted => {
+              vw_finish(state, entry, gen, "closed", false)
+              cb(Err(("webrtc_closed", "offer cancelled")))
+            }
+          }
+        }, stun_servers=None)
+      })
+    },
+    set_answer_k: fn(sid, sdp, cb) {
+      let entry = match state.entries.get(sid) {
+        Some(e) if !e.closed => e
+        _ => return cb(Err(("webrtc_closed", "no active offer")))
+      }
+      let gen = entry.gen
+      let hid = match entry.handle {
+        Some(h) => h
+        None => return cb(Err(("webrtc_closed", "no active offer")))
+      }
+      voice_task(state.sh, fn(end) {
+        if !vw_is_current(state, entry, gen) {
+          end()
+          return cb(Err(("webrtc_closed", "session stopped")))
+        }
+        state.sh.webrtc_answer_k(hid, sdp, fn(ex : effect::Exit[Unit]) -> Unit {
+          end()
+          if !vw_is_current(state, entry, gen) {
+            return cb(Err(("webrtc_closed", "session stopped")))
+          }
+          match ex {
+            effect::Exit::Succeeded(_) => {
+              entry.answered = true
+              cb(Ok(()))
+              vw_pump_events(state, entry, gen, hid)
+            }
+            effect::Exit::Failed(e) => {
+              vw_finish(state, entry, gen, sn_failed(e), false)
+              cb(Err(("webrtc_answer_failed", sn_failed(e))))
+            }
+            effect::Exit::Interrupted => {
+              vw_finish(state, entry, gen, "closed", false)
+              cb(Err(("webrtc_closed", "answer cancelled")))
+            }
+          }
+        })
+      })
+    },
+    send_audio: fn(sid, pcm, sample_rate) {
+      let entry = match state.entries.get(sid) {
+        Some(e) if !e.closed && e.answered => e
+        _ => return false
+      }
+      if entry.handle is None {
+        return false
+      }
+      if pcm.length() == 0 || pcm.length() % 2 != 0 {
+        return false
+      }
+      if entry.audio_queue.length() >= voice_webrtc_audio_inflight_most {
+        return false
+      }
+      entry.audio_queue.push((pcm, sample_rate))
+      vw_drain_audio(state, entry, entry.gen)
+      true
+    },
+    close: fn(sid) {
+      match state.entries.get(sid) {
+        Some(entry) => vw_finish(state, entry, entry.gen, "closed", false)
+        None => ()
+      }
+    },
+    on_audio_out: fn(sid, cb) {
+      let entry = vw_ensure_entry(state, sid)
+      entry.audio_cb = cb
+    },
+    on_closed: fn(sid, cb) {
+      let entry = vw_ensure_entry(state, sid)
+      entry.closed_cb = cb
+    },
+  }
+}

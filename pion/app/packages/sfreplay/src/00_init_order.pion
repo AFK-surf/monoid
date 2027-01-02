@@ -80,7 +80,11 @@ let pace_splits_known : collections::OrderedMap[String, Array[Int]] = collection
   // The trace before kept no frames (frames_unrecorded_known).
   "appearance-kept", [7]), (// 7 fps: step 1 `icon:settings` not drawn yet at ~1226 ms when the recorded press arrives (120 fps matches strict).
   // The trace before kept no frames (frames_unrecorded_known).
-  "settings-vault-item", [7])])
+  "settings-vault-item", [7]), (// 7 fps: step 11 unsub composer | strict unsub chat (same 6 unsubs during pop exit after opening the "…" menu
+  // to tap =归档; at 60/120 fps `chat` is already unwatched when `retire_if_unused` runs, while on the 7 fps frame grid
+  // `composer` is released before `chat` loses its last watcher so `watch_retirement` defers `chat` to `after_flush`.
+  // Unframed trace in `frames_unrecorded_known`; pinned below in `pace_split_pins`).
+  "bar-archive", [7])])
 
 // origin: pace_known.mbt:84:1:54:73
 let pace_splits_untraced : collections::OrderedMap[String, Array[Int]] = collections::ordered_map_new()
@@ -92,6 +96,15 @@ let pace_split_pins : collections::OrderedMap[String, Array[(Int, String)]] = co
   ("settings-appearance", [(7, "step 2: failed: icon:settings not where the strict pass pressed it")]),
   ("appearance-kept", [(7, "step 2: failed: icon:settings not where the strict pass pressed it")]),
   ("settings-vault-item", [(7, "step 1: failed: icon:settings not where the strict pass pressed it")]),
+  (
+    "bar-archive",
+    [
+      (
+        7,
+        "step 11 (gone =从栏上归档 085454): message #28: unsub {\"key\":\"01M708EXAKNXH00C9MCHM2D1NK/53b818bada8795bf8a86b130dad5e235d1de81f375835cf4576dddf79f0e96aa:chat:c-f3648dabeee05ba921b1cab9c0b276b1\",\"topic\":\"composer\"} | strict unsub {\"topic\":\"chat\",\"compact\":true,\"session\":\"chat:c-f3648dabeee05ba921b1cab9c0b276b1\",\"station\":\"01M708EXAKNXH00C9MCHM2D1NK/53b818bada8795bf8a86b130dad5e235d1de81f375835cf4576dddf79f0e96aa\"}",
+      ),
+    ],
+  ),
   (
     "video-frames",
     [

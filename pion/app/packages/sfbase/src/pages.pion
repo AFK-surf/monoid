@@ -1330,6 +1330,7 @@ fn setting_kind(r : settings::Route) -> String {
     settings::Route::Network => "Network"
     .LocalStation => "LocalStation"
     .Skydive => "Skydive"
+    .VoiceCall => "VoiceCall"
     .Notifications => "Notifications"
     .Permissions => "Permissions"
     .Progress => "Progress"
@@ -1823,6 +1824,7 @@ pub struct DriveAt {
 /// As at the start: Home alone on the stack, nothing chosen here yet, nothing said, no page left (the app's reset; a
 /// toast's count goes on, as before it was here).
 pub fn reset() -> Unit {
+  voice_call_reset()
   local_space_reset()
   reset_ambiguous_chat_sessions()
   surfaces.clear()

@@ -1369,7 +1369,8 @@ test "an iPhone Duo on its side: another chat opened, its view read a while late
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
   t.run_for(ui::move_most_ms)
   let before = t.nav_said()
-  if !(nav_icon_of(t, "page/chat/archive") is Some(_)) { panic("assertion failed at duo_wbtest.mbt:1298: " + before) }
+  if !(nav_icon_of(t, "page/chat/info") is Some(_)) { panic("assertion failed at duo_wbtest.mbt:1298: " + before) }
+  if !(nav_icon_of(t, "page/chat/archive") is Option::None) { panic("top bar archive button must be removed: " + before) }
   sffixture::fix_later(other_chat_read_ms, fn() { read.set(true) })
   t.tap_text("首页的列表改成按天分组")
   // (each frame till it is read: the same bars handed, the system's buttons left as they are)
@@ -1379,7 +1380,7 @@ test "an iPhone Duo on its side: another chat opened, its view read a while late
       if !(t.nav_said() == before) { panic("assert_eq failed at duo_wbtest.mbt:1305") }
     }
   }
-  // (read: its own, the archive gone where it has nothing to archive)
+  // (read: its own, info and history stay and archive is gone)
   t.run_for(ui::move_most_ms)
   if !(nav_icon_of(t, "page/chat/info") is Some(_)) { panic("assertion failed at duo_wbtest.mbt:1310: " + t.nav_said()) }
   if !(nav_icon_of(t, "page/chat/history") is Some(_)) { panic("assertion failed at duo_wbtest.mbt:1311: " + t.nav_said()) }

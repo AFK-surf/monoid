@@ -150,6 +150,11 @@ pub fn speech_offered(choice : SpeechChoice, can : SpeechCan, enabled~ : Option[
     Some(false) => true
     _ => false
   }
+  match choice.mode {
+    SpeechMode::Off => return false
+    SpeechMode::System => return can.native
+    _ => ()
+  }
   if speech_is_builtin(choice) {
     return can.pcm && can.device
   }
@@ -159,10 +164,19 @@ pub fn speech_offered(choice : SpeechChoice, can : SpeechCan, enabled~ : Option[
   }
   let named = choice.plugin != "" && choice.station != "" && !off
   match choice.mode {
-    SpeechMode::Off => false
-    SpeechMode::System => can.native
     SpeechMode::Device => can.pcm && can.device && named
     SpeechMode::Station => can.pcm && named
+    _ => false
+  }
+}
+
+///|
+/// Whether the microphone is actively capturing speech (`Starting` or `Listening`).
+/// `Committing` has already stopped capture and is only waiting for final transcription text.
+pub fn speech_is_capturing() -> Bool {
+  match speech_phase.untracked() {
+    SpeechPhase::Starting | SpeechPhase::Listening => true
+    _ => false
   }
 }
 
@@ -178,10 +192,15 @@ struct SpeechRun {
   mut seq : Int64
   held : Array[(Bytes, Int64)]
   mut held_bytes : Int
+  mut held_dropped : Bool
   mut ending : String
   mut src : Option[Source]
   mut done : (String) -> Unit
   mut gen : Int
+  /// Shared monotonic capture generation passed to native `speech.start` across dictation and voice calls.
+  mut next_cap_gen : Int64
+  /// Active dictation capture generation (`0L` when no dictation capture is running).
+  mut capture_gen : Int64
   /// The plugin takes WAV, not raw PCM: the recording kept till its end (`speech_wav_most` at most).
   mut wav : Bool
   pcm : Array[Bytes]
@@ -213,13 +232,26 @@ let speech_run : SpeechRun = SpeechRun::{
   seq: 0L,
   held: [],
   held_bytes: 0,
+  held_dropped: false,
   ending: "",
   src: Option::None,
   done: fn(_) { },
   gen: 0,
+  next_cap_gen: 0L,
+  capture_gen: 0L,
   wav: false,
   pcm: [],
   pcm_bytes: 0,
+}
+
+/// Allocate a process-wide monotonic microphone capture generation shared between dictation and voice calls.
+pub fn speech_next_gen() -> Int64 {
+  speech_run.next_cap_gen += 1L
+  speech_run.next_cap_gen
+}
+
+fn speech_capture_gen_now() -> Int64 {
+  speech_run.capture_gen
 }
 
 ///|
@@ -293,6 +325,9 @@ pub fn speech_begin(
     SpeechPhase::Starting | SpeechPhase::Listening | SpeechPhase::Committing => speech_finish(src, false)
     _ => ()
   }
+  if !voice_on_dictation_start() {
+    return
+  }
   let r = speech_run
   r.gen += 1
   r.draft = draft
@@ -301,6 +336,7 @@ pub fn speech_begin(
   r.seq = 0L
   r.held.clear()
   r.held_bytes = 0
+  r.held_dropped = false
   r.ending = ""
   r.src = Some(src)
   r.done = done
@@ -328,7 +364,9 @@ pub fn speech_begin(
     if !can.native {
       return speech_fail(if can.pcm { "no_dictation" } else { "unavailable" }, "")
     }
-    speech_tell("speech.start", settings::obj([("mode", settings::str("native")), ("locale", settings::str(locale))]))
+    let cgen = speech_next_gen()
+    r.capture_gen = cgen
+    speech_tell("speech.start", settings::obj([("mode", settings::str("native")), ("locale", settings::str(locale)), ("gen", codec::Json::Number(cgen.to_double(), Option::None))]))
     return
   }
   if !can.pcm {
@@ -345,7 +383,9 @@ pub fn speech_begin(
     return speech_fail("unsupported_format", "")
   }
   r.wav = encoding == "wav"
-  speech_tell("speech.start", settings::obj([("mode", settings::str("pcm")), ("locale", settings::str(locale))]))
+  let cgen = speech_next_gen()
+  r.capture_gen = cgen
+  speech_tell("speech.start", settings::obj([("mode", settings::str("pcm")), ("locale", settings::str(locale)), ("gen", codec::Json::Number(cgen.to_double(), Option::None))]))
   let gen = r.gen
   let device = choice.mode == SpeechMode::Device
   let params : Array[(String, codec::Json)] = [
@@ -383,6 +423,7 @@ pub fn speech_begin(
         let held = r.held.copy()
         r.held.clear()
         r.held_bytes = 0
+        r.held_dropped = false
         for h in held {
           speech_plugin_audio(src, h.0, h.1)
         }
@@ -561,11 +602,13 @@ pub fn speech_holds(draft : String) -> Bool {
 /// Nothing running any more: what was heard and shown let go of.
 fn speech_let_go() -> Unit {
   speech_run.gen += 1
+  speech_run.capture_gen = 0L
   speech_run.session = ""
   speech_run.ending = ""
   speech_run.src = Option::None
   speech_run.held.clear()
   speech_run.held_bytes = 0
+  speech_run.held_dropped = false
   speech_run.pcm.clear()
   speech_run.pcm_bytes = 0
   speech_level.set(0.0)
@@ -573,16 +616,19 @@ fn speech_let_go() -> Unit {
   speech_native_partial.set("")
   speech_session.set(("", "", ""))
   speech_phase.set(SpeechPhase::Idle)
+  voice_on_dictation_end()
 }
 
 ///|
 fn speech_fail(code : String, words : String) -> Unit {
   speech_run.gen += 1
+  speech_run.capture_gen = 0L
   speech_run.session = ""
   speech_run.ending = ""
   speech_run.src = Option::None
   speech_run.held.clear()
   speech_run.held_bytes = 0
+  speech_run.held_dropped = false
   speech_run.pcm.clear()
   speech_run.pcm_bytes = 0
   speech_level.set(0.0)
@@ -591,6 +637,7 @@ fn speech_fail(code : String, words : String) -> Unit {
   speech_session.set(("", "", ""))
   speech_failure.set((if code == "" { "failed" } else { code }, words))
   speech_phase.set(SpeechPhase::Failed)
+  voice_on_dictation_end()
 }
 
 ///|
@@ -670,6 +717,17 @@ pub fn speech_heard(json : String, bytes : Option[Bytes]) -> Unit {
   let v = match codec::parse_json(json) {
     Ok(v) => Some(v)
     Err(_) => return
+  }
+  if voice_speech_intercept(v, bytes) {
+    return
+  }
+  let has_gen = match settings::field(v, "gen") {
+    Some(codec::Json::Number(_, _)) => true
+    _ => false
+  }
+  let ev_gen = if has_gen { settings::number(v, "gen").to_int64() } else { 0L }
+  if has_gen && ev_gen > 0L && ev_gen != speech_run.capture_gen {
+    return
   }
   let phase = speech_phase.untracked()
   let live = phase == SpeechPhase::Starting || phase == SpeechPhase::Listening || phase == SpeechPhase::Committing
@@ -764,14 +822,11 @@ fn speech_clamp(x : Double) -> Double {
 /// The microphone's audio for a plugin's session: handed on, or held till it is begun.
 fn speech_pcm(b : Bytes, ms : Int64) -> Unit {
   let r = speech_run
-  if r.mode == SpeechMode::System {
+  if r.mode == SpeechMode::System || speech_phase.untracked() == SpeechPhase::Committing {
     return
   }
   // (a WAV-taking plugin's: kept till its end, given whole; full, ended as a commit)
   if r.wav {
-    if speech_phase.untracked() == SpeechPhase::Committing {
-      return
-    }
     if r.pcm_bytes + b.length() > speech_wav_most {
       match speech_source() {
         Some(src) => speech_finish(src, true)
@@ -789,6 +844,10 @@ fn speech_pcm(b : Bytes, ms : Int64) -> Unit {
     while r.held_bytes > speech_held_most && r.held.length() > 1 {
       r.held_bytes -= r.held[0].0.length()
       r.held.remove(0) |> ignore
+      if !r.held_dropped {
+        r.held_dropped = true
+        toast_later(sf::t("web-main.composer.speech.truncated"))
+      }
     }
     return
   }

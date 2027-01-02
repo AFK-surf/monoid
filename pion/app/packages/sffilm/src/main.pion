@@ -283,6 +283,246 @@ fn main(world : World) -> Unit {
       })
       root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
       sfpages::skydive_capsule_node(root)
+    } else if native_env("STILLFAIL_FIXTURE").starts_with("voice-call-") {
+      let fix = native_env("STILLFAIL_FIXTURE")
+      // Provide native speech/voice capabilities so the composer voice button renders in fixtures/films.
+      let base_said = h.app_said
+      h.app_said = fn(name) {
+        if name == "speech.capabilities" {
+          "{\"native\":true,\"pcm\":true,\"device\":true}"
+        } else {
+          base_said(name)
+        }
+      }
+      sfapp::app_looks_told(root, src)
+      sf::set_words(sfbase::fill)
+      ui::set_tree_theme(sf::ui_theme_now)
+      let r = sfbase::chat_ref("ws1/dev-station", "sess-voice-demo")
+      let ws = sfbase::Workspace::{ id: "ws1", name: "Studio", emoji: "", icon: "", email: "" }
+      let core = sfbase::settings_core(src, ws)
+      let make_vc_core = fn(base_src : sfbase::Source) {
+        let vc_stations = settings::obj([
+          ("items", codec::Json::Array([
+            settings::obj([
+              ("station", settings::str("ws1/dev-station")),
+              ("name", settings::str("dev-station")),
+              ("online", codec::Json::True),
+            ]),
+          ])),
+        ])
+        let vc_profiles = settings::obj([
+          ("items", codec::Json::Array([
+            settings::obj([
+              ("key", settings::str("sub:codex:lin@example.com")),
+              ("station", settings::str("ws1/dev-station")),
+              ("usable", codec::Json::True),
+              ("profile", settings::obj([
+                ("id", settings::str("cx-demo")),
+                ("name", settings::str("Codex Pro")),
+                ("email", settings::str("lin@example.com")),
+                ("runtime", settings::str("codex")),
+                ("planText", settings::str("Pro")),
+                ("access", settings::obj([("kind", settings::str("subscription"))])),
+              ])),
+              ("members", codec::Json::Array([
+                settings::obj([("station", settings::str("ws1/dev-station")), ("stationName", settings::str("dev-station")), ("profileId", settings::str("cx-demo")), ("role", settings::str("host")), ("usable", codec::Json::True), ("online", codec::Json::True)]),
+              ])),
+              ("places", codec::Json::Array([
+                settings::obj([("station", settings::str("ws1/dev-station")), ("stationName", settings::str("dev-station")), ("profileId", settings::str("cx-demo")), ("usable", codec::Json::True), ("online", codec::Json::True)]),
+              ])),
+            ]),
+            settings::obj([
+              ("key", settings::str("sub:codex:kai@example.com")),
+              ("station", settings::str("ws1/dev-station")),
+              ("usable", codec::Json::True),
+              ("profile", settings::obj([
+                ("id", settings::str("cx-demo-2")),
+                ("name", settings::str("Codex Plus")),
+                ("email", settings::str("kai@example.com")),
+                ("runtime", settings::str("codex")),
+                ("planText", settings::str("Plus")),
+                ("access", settings::obj([("kind", settings::str("subscription"))])),
+              ])),
+              ("members", codec::Json::Array([
+                settings::obj([("station", settings::str("ws1/dev-station")), ("stationName", settings::str("dev-station")), ("profileId", settings::str("cx-demo-2")), ("role", settings::str("host")), ("usable", codec::Json::True), ("online", codec::Json::True)]),
+              ])),
+              ("places", codec::Json::Array([
+                settings::obj([("station", settings::str("ws1/dev-station")), ("stationName", settings::str("dev-station")), ("profileId", settings::str("cx-demo-2")), ("usable", codec::Json::True), ("online", codec::Json::True)]),
+              ])),
+            ]),
+          ])),
+        ])
+        let vc_src = sfbase::Source::{
+          ..base_src,
+          topic_read: fn(name, params) {
+            let got = base_src.topic(name, params).get().snapshot()
+            if name == "profiles" {
+              sfbase::Topic::{ ..got, value: Some(vc_profiles), error: Option::None }
+            } else if name == "stations" {
+              sfbase::Topic::{ ..got, value: Some(vc_stations), error: Option::None }
+            } else {
+              got
+            }
+          },
+        }
+        sfbase::settings_core(vc_src, ws)
+      }
+      if fix == "voice-call-settings-codex" || fix == "voice-call-settings-gemini" {
+        let is_gemini = fix == "voice-call-settings-gemini"
+        (src.call)("prefs.set", settings::obj([("voiceProvider", settings::str(if is_gemini { "gemini" } else { "codex" }))]), fn(_) { })
+        let vc_core = make_vc_core(src)
+        let vc_here = fn() { settings::here_of(vc_core, ws.id, ws.name) }
+        settings::skydive_set_state(settings::SkydiveUiState::{
+          ..settings::skydive_default_state(),
+          supported: true,
+          available: true,
+          auth_source: "profile",
+          auth_profile_station: "ws1/dev-station",
+          auth_profile_id: "cx-demo",
+          auth_profile_label: "lin@example.com (Pro)",
+        })
+        sfbase::voice_gemini_secret_info.set((is_gemini, is_gemini))
+        root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
+        root.ground(.By(fn() { sf::theme().p.bg }), loc="src/sffilm/main.pion@stillfail") |> ignore
+        sfpages::voice_call_settings_node(root, vc_core, vc_here, on_back=fn() { }, frame=fn() { sf::no_frame })
+      } else if fix == "voice-call-mini-capsule" {
+        (src.call)("prefs.set", settings::obj([("voiceProvider", settings::str("codex"))]), fn(_) { })
+        let vc_core = make_vc_core(src)
+        let vc_here = fn() { settings::here_of(vc_core, ws.id, ws.name) }
+        settings::skydive_set_state(settings::SkydiveUiState::{
+          ..settings::skydive_default_state(),
+          supported: true,
+          available: true,
+          running: true,
+          auth_status: "signed_in",
+          auth_email: "lin@example.com",
+          auth_source: "profile",
+          auth_profile_station: "ws1/dev-station",
+          auth_profile_id: "cx-demo",
+          auth_profile_label: "lin@example.com (Pro)",
+          capsule_open: true,
+          phase: "listening",
+          mic_on: true,
+          level: 0.32,
+          online: true,
+        })
+        sfbase::voice_mic_level.set(0.55)
+        sfbase::voice_out_level.set(0.55)
+        sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+          ..sfbase::voice_call_default_state(),
+          session_id: "vs-demo",
+          provider: "codex",
+          ws: "ws1",
+          station: r.station,
+          session: r.session,
+          chat_key: sfbase::voice_call_chat_key(r),
+          chat_title: "Release check",
+          phase: "listening",
+          paused_by_skydive: true,
+          started_ms: 0.0,
+        })
+        sfbase::app.nav.push(.Settings)
+        let film_src = sfbase::Source::{ ..src, now: fn() { 42000.0 } }
+        root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
+        root.ground(.By(fn() { sf::theme().p.bg }), loc="src/sffilm/main.pion@stillfail") |> ignore
+        sfpages::voice_call_settings_node(root, vc_core, vc_here, on_back=fn() { }, frame=fn() { sf::no_frame })
+        sfpages::voice_call_card_node(root, film_src)
+      } else if fix == "voice-call-flow" {
+        // Real-speed interactive timeline driven by `ui::after` (not non-reactive `src.now`).
+        let flow_ms = signals::signal(0.0)
+        let film_src = sfbase::Source::{ ..src, now: fn() { flow_ms.get() } }
+        root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
+        root.ground(.By(fn() { sf::theme().p.bg }), loc="src/sffilm/main.pion@stillfail") |> ignore
+        root.lies_along(.Is(.End), loc="src/sffilm/main.pion@stillfail") |> ignore
+        let base = sfbase::voice_call_default_state()
+        let active = fn(phase : String, lv : Double, user_t : String, asst_t : String, muted : Bool, sk_paused : Bool) {
+          sfbase::voice_mic_level.set(if phase == "speaking" { 0.0 } else { lv })
+          sfbase::voice_out_level.set(if phase == "speaking" { lv } else { 0.0 })
+          sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+            ..base, session_id: "vs-flow", provider: "codex", ws: "ws1",
+            station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
+            phase: phase, started_ms: 700.0,
+            user_transcript: user_t, assistant_transcript: asst_t,
+            user_muted: muted, paused_by_skydive: sk_paused,
+          })
+        }
+        sfbase::voice_call_state.set(base)
+        let at_flow = fn(delay : Double, f : () -> Unit) {
+          ui::after(root, delay, f, later=true) |> ignore
+        }
+        // 0.7s - 1.4s: connecting
+        at_flow(700.0, fn() { flow_ms.set(700.0); active("connecting", 0.15, "", "", false, false) })
+        // 1.4s - 2.8s: listening + animated waveform + live user transcript
+        at_flow(1400.0, fn() { flow_ms.set(1400.0); active("listening", 0.42, "帮我检查最近的构建状态并汇报", "", false, false) })
+        // 2.8s - 4.0s: speaking + animated waveform + assistant transcript
+        at_flow(2800.0, fn() { flow_ms.set(2800.0); active("speaking", 0.78, "", "好的，正在查看 CI 检查项和最近的提交结果", false, false) })
+        // 4.0s - 5.0s: manual mute (warning tint + mic_off)
+        at_flow(4000.0, fn() { flow_ms.set(4000.0); active("listening", 0.0, "", "", true, false) })
+        // 5.0s - 6.2s: paused by Skydive (call stays connected)
+        at_flow(5000.0, fn() { flow_ms.set(5000.0); active("listening", 0.0, "", "", false, true) })
+        // 6.2s - 7.2s: auto-resumed after Skydive and delegating to chat agent
+        at_flow(6200.0, fn() { flow_ms.set(6200.0); active("delegating", 0.66, "", "已委派给当前对话助手运行回归测试", false, false) })
+        // 7.2s - 7.8s: hangup back to idle composer
+        at_flow(7200.0, fn() { flow_ms.set(7200.0); sfbase::voice_call_state.set(base) })
+        // Pulse waveform levels and advance clock smoothly every 120ms for live video playback.
+        for let mut t = 1520.0; t < 7180.0; t += 120.0 {
+          let cur_t = t
+          let idx = (cur_t / 120.0).to_int() % 4
+          let lv = match idx { 0 => 0.35, 1 => 0.88, 2 => 0.56, _ => 0.94 }
+          at_flow(cur_t, fn() {
+            flow_ms.set(cur_t)
+            let s = sfbase::voice_call_state.untracked()
+            if !s.user_muted && !s.paused_by_skydive && (s.phase == "listening" || s.phase == "speaking" || s.phase == "delegating") {
+              if s.phase == "speaking" {
+                sfbase::voice_out_level.set(lv)
+              } else {
+                sfbase::voice_mic_level.set(lv)
+              }
+            }
+          })
+        }
+        sfpages::chat_composer_node(root, film_src, r, shows=fn() { true }, tips=sf::window_tips())
+      } else {
+        // voice-call-composer, voice-call-bar-listening, voice-call-bar-delegating, voice-call-bar-skydive-paused
+        let film_src = sfbase::Source::{ ..src, now: fn() { 42000.0 } }
+        root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
+        root.ground(.By(fn() { sf::theme().p.bg }), loc="src/sffilm/main.pion@stillfail") |> ignore
+        root.lies_along(.Is(.End), loc="src/sffilm/main.pion@stillfail") |> ignore
+        let base = sfbase::voice_call_default_state()
+        match fix {
+          "voice-call-bar-listening" => {
+            sfbase::voice_mic_level.set(0.72)
+            sfbase::voice_out_level.set(0.0)
+            sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+              ..base, session_id: "vs-demo", provider: "codex", ws: "ws1",
+              station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
+              phase: "listening", started_ms: 0.0,
+              user_transcript: "帮我检查最近的构建日志和失败原因",
+            })
+          }
+          "voice-call-bar-delegating" => {
+            sfbase::voice_mic_level.set(0.58)
+            sfbase::voice_out_level.set(0.0)
+            sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+              ..base, session_id: "vs-demo", provider: "codex", ws: "ws1",
+              station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
+              phase: "delegating", started_ms: 0.0,
+              assistant_transcript: "已委派给当前对话助手处理 PR 检查",
+            })
+          }
+          "voice-call-bar-skydive-paused" => {
+            sfbase::voice_mic_level.set(0.0)
+            sfbase::voice_out_level.set(0.0)
+            sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+              ..base, session_id: "vs-demo", provider: "codex", ws: "ws1",
+              station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
+              phase: "listening", paused_by_skydive: true, started_ms: 0.0,
+            })
+          }
+          _ => sfbase::voice_call_state.set(base)
+        }
+        sfpages::chat_composer_node(root, film_src, r, shows=fn() { true }, tips=sf::window_tips())
+      }
     } else if native_env("STILLFAIL_FIXTURE").starts_with("team-onboarding-") {
       team_onboarding_film(root, src, native_env("STILLFAIL_FIXTURE"))
     } else if at > 0 {
@@ -294,6 +534,17 @@ fn main(world : World) -> Unit {
       sfdesk::chat_window_node(root, src, r, 1)
     } else {
       let fix = native_env("STILLFAIL_FIXTURE")
+      let vc_demo = native_env("STILLFAIL_VOICE_CALL_DEMO")
+      if vc_demo != "" {
+        let base_said = h.app_said
+        h.app_said = fn(name) {
+          if name == "speech.capabilities" {
+            "{\"native\":true,\"pcm\":true,\"device\":true}"
+          } else {
+            base_said(name)
+          }
+        }
+      }
       if fix == "settings-skydive" || fix == "settings-skydive-dialog" || fix == "settings-skydive-standalone" || fix == "settings-skydive-picker-many" {
         let use_standalone = fix == "settings-skydive-standalone"
         let is_many = fix == "settings-skydive-picker-many"
@@ -319,7 +570,177 @@ fn main(world : World) -> Unit {
           unrestricted_dialog_open: fix == "settings-skydive-dialog",
         })
       }
-      (sfapp::app_tree(src))(root)
+      if vc_demo != "" {
+        let base_now = (src.now)()
+        let flow_ms = signals::signal(0.0)
+        let film_src = sfbase::Source::{ ..src, now: fn() { base_now + flow_ms.get() } }
+        (sfapp::app_tree(film_src))(root)
+        let apply_demo = fn() {
+          let cur_ref = match sfbase::app.nav.top() {
+            sfbase::Page::Chat(cr) => cr
+            _ => sfbase::chat_ref("ws1/dev-station", "s-c1")
+          }
+          let title = if cur_ref.title != "" { cur_ref.title } else { "整理发布清单" }
+          let base = sfbase::voice_call_default_state()
+          let active_state = fn(phase : String, lv : Double, user_t : String, asst_t : String, muted : Bool, sk_paused : Bool, started_offset : Double) {
+            sfbase::voice_mic_level.set(if phase == "speaking" { 0.0 } else { lv })
+            sfbase::voice_out_level.set(if phase == "speaking" { lv } else { 0.0 })
+            sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+              ..base,
+              session_id: "vs-demo",
+              provider: "codex",
+              ws: "ws1",
+              station: cur_ref.station,
+              session: cur_ref.session,
+              chat_key: sfbase::voice_call_chat_key(cur_ref),
+              chat_title: title,
+              phase: phase,
+              started_ms: base_now - started_offset,
+              user_transcript: user_t,
+              assistant_transcript: asst_t,
+              user_muted: muted,
+              paused_by_skydive: sk_paused,
+            })
+          }
+          match vc_demo {
+            "idle" | "mobile-idle" => sfbase::voice_call_state.set(base)
+            "dark" => {
+              flow_ms.set(42000.0)
+              active_state("listening", 0.62, "", "", false, false, 0.0)
+              sfpages::voice_call_card_set_minimized(false)
+            }
+            "minimized-dark" => {
+              flow_ms.set(42000.0)
+              active_state("listening", 0.62, "帮我检查最近的构建状态并汇报", "", false, false, 0.0)
+              sfpages::voice_call_card_set_minimized(true)
+              ui::after(root, 60.0, fn() { sfpages::voice_call_card_set_minimized(true) }, later=true) |> ignore
+            }
+            "light" => {
+              flow_ms.set(78000.0)
+              active_state("speaking", 0.78, "", "好的，正在查看 CI 检查项和最近的提交结果", false, false, 0.0)
+              sfpages::voice_call_card_set_minimized(false)
+            }
+            "mobile-light" => {
+              flow_ms.set(42000.0)
+              active_state("listening", 0.68, "帮我检查最近的构建状态并汇报", "", false, false, 0.0)
+              sfpages::voice_call_card_set_minimized(false)
+            }
+            "mobile-minimized-light" => {
+              flow_ms.set(42000.0)
+              active_state("listening", 0.68, "帮我检查最近的构建状态并汇报", "", false, false, 0.0)
+              sfpages::voice_call_card_set_minimized(true)
+              ui::after(root, 60.0, fn() { sfpages::voice_call_card_set_minimized(true) }, later=true) |> ignore
+            }
+            "mobile-offchat" => {
+              flow_ms.set(42000.0)
+              active_state("listening", 0.52, "", "", false, false, 0.0)
+              sfpages::voice_call_card_set_minimized(false)
+            }
+            "mobile-offchat-minimized" => {
+              flow_ms.set(42000.0)
+              active_state("listening", 0.52, "", "", false, false, 0.0)
+              sfpages::voice_call_card_set_minimized(true)
+              ui::after(root, 60.0, fn() { sfpages::voice_call_card_set_minimized(true) }, later=true) |> ignore
+            }
+            "skydive" => {
+              flow_ms.set(42000.0)
+              settings::skydive_set_state(settings::SkydiveUiState::{
+                ..settings::skydive_default_state(),
+                supported: true,
+                available: true,
+                running: true,
+                auth_status: "signed_in",
+                auth_email: "lin@example.com",
+                auth_source: "profile",
+                auth_profile_station: "ws1/dev-station",
+                auth_profile_id: "cx-demo",
+                auth_profile_label: "lin@example.com (Pro)",
+                capsule_open: true,
+                session_gen: 1,
+                phase: "listening",
+                mic_on: true,
+                level: 0.36,
+                online: true,
+              })
+              sfpages::skydive_capsule_node(root)
+              active_state("listening", 0.0, "", "", false, true, 0.0)
+              sfpages::voice_call_card_set_minimized(false)
+              // Re-assert after frame 1's initial `vc_last_sk` reaction settles so fixture state shows
+              // the Skydive-preempted amber UI (`paused_by_skydive=true`) without touching backend arbiter code.
+              ui::after(root, 120.0, fn() {
+                active_state("listening", 0.0, "", "", false, true, 0.0)
+                sfpages::voice_call_card_set_minimized(false)
+              }, later=true) |> ignore
+            }
+            "flow" => {
+              sfbase::voice_call_state.set(base)
+              sfpages::voice_call_card_set_minimized(false)
+              let at_flow = fn(delay : Double, f : () -> Unit) {
+                ui::after(root, delay, f, later=true) |> ignore
+              }
+              let set_skydive = fn(on : Bool) {
+                settings::skydive_set_state(settings::SkydiveUiState::{
+                  ..settings::skydive_default_state(),
+                  supported: true,
+                  available: true,
+                  running: on,
+                  auth_status: "signed_in",
+                  auth_email: "lin@example.com",
+                  auth_source: "profile",
+                  auth_profile_station: "ws1/dev-station",
+                  auth_profile_id: "cx-demo",
+                  auth_profile_label: "lin@example.com (Pro)",
+                  capsule_open: on,
+                  session_gen: 1,
+                  phase: if on { "listening" } else { "idle" },
+                  mic_on: on,
+                  level: if on { 0.38 } else { 0.0 },
+                  online: true,
+                })
+              }
+              sfpages::skydive_capsule_node(root)
+              // 0.7s: connecting (expanded card)
+              at_flow(700.0, fn() { flow_ms.set(700.0); active_state("connecting", 0.15, "", "", false, false, -700.0); sfpages::voice_call_card_set_minimized(false) })
+              // 1.2s: listening + live user transcript (expanded card)
+              at_flow(1200.0, fn() { flow_ms.set(1200.0); active_state("listening", 0.42, "帮我检查最近的构建状态并汇报", "", false, false, -700.0); sfpages::voice_call_card_set_minimized(false) })
+              // 2.4s: minimize to compact top-right mini pill
+              at_flow(2400.0, fn() { flow_ms.set(2400.0); sfpages::voice_call_card_set_minimized(true) })
+              // 3.2s: expand back + speaking + assistant transcript
+              at_flow(3200.0, fn() { flow_ms.set(3200.0); sfpages::voice_call_card_set_minimized(false); active_state("speaking", 0.78, "", "好的，正在查看 CI 检查项和最近的提交结果", false, false, -700.0) })
+              // 4.2s: manual mute
+              at_flow(4200.0, fn() { flow_ms.set(4200.0); active_state("listening", 0.0, "", "", true, false, -700.0) })
+              // 5.0s: paused by Skydive + bottom-center QCC capsule appears
+              at_flow(5000.0, fn() { flow_ms.set(5000.0); set_skydive(true); active_state("listening", 0.0, "", "", false, true, -700.0) })
+              at_flow(5040.0, fn() { active_state("listening", 0.0, "", "", false, true, -700.0) })
+              // 6.2s: auto-resumed and delegating
+              at_flow(6200.0, fn() { flow_ms.set(6200.0); set_skydive(false); active_state("delegating", 0.66, "", "已委派给当前对话助手运行回归测试", false, false, -700.0) })
+              // 7.2s: hangup back to idle
+              at_flow(7200.0, fn() { flow_ms.set(7200.0); sfpages::voice_call_card_set_minimized(false); sfbase::voice_call_state.set(base) })
+              // Pulse waveform levels and advance clock smoothly.
+              for let mut t = 1320.0; t < 7180.0; t += 120.0 {
+                let cur_t = t
+                let idx = (cur_t / 120.0).to_int() % 4
+                let lv = match idx { 0 => 0.35, 1 => 0.88, 2 => 0.56, _ => 0.94 }
+                at_flow(cur_t, fn() {
+                  flow_ms.set(cur_t)
+                  let st = sfbase::voice_call_state.untracked()
+                  if !st.user_muted && !st.paused_by_skydive && (st.phase == "listening" || st.phase == "speaking" || st.phase == "delegating") {
+                    if st.phase == "speaking" {
+                      sfbase::voice_out_level.set(lv)
+                    } else {
+                      sfbase::voice_mic_level.set(lv)
+                    }
+                  }
+                })
+              }
+            }
+            _ => ()
+          }
+        }
+        apply_demo()
+      } else {
+        (sfapp::app_tree(src))(root)
+      }
     }
     // (STILLFAIL_FILM_DETACHED=<ws>: with STILLFAIL_FILM_WINDOWS_HERE=1, that workspace sent to a window of its own as the run
     // begins: what the first window shows of it, its rail's mark and, all of them so, its card)

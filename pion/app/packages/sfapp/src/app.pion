@@ -1121,6 +1121,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     // (what its viewers ask of the page, said before any page of nodes is made: a text a reader of nodes reads as it is
     // made read by the core, viewer_host.mbt)
     sf::set_viewer_host(viewer_host_of(src))
+    // Wire full-duplex voice audio output (24 kHz mono -> 48 kHz stereo ui::Stream + instant barge-in flush).
+    core::set_voice_audio_handler(Some(sfbase::voice_audio_receive))
     // Wire QCC Profile subscription leasing and clock here so background refresh works even when Settings is closed.
     settings::skydive_set_now_ms(fn() { signals::untracked(src.now).to_int64() })
     settings::skydive_set_profile_lease_requester(fn(station : String, id : String, _label : String, force_refresh : Bool) {
@@ -1193,6 +1195,88 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     })
   }
   sfbase::menu_bar_follow(root, src, wid)
+  // Single host reaction for voice call coordination (Skydive mic arbitration, voiceSession sync,
+  // workspace/account revocation, and delegation completion only while awaiting a delegation).
+  let vc_last_sk : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
+  let vc_last_ws : signals::Ref[Option[String]] = signals::ref_new(Option::None)
+  let vc_last_del : signals::Ref[(String, String, Bool, Bool, Int64, Int64, String, String, Bool, String, Int64, Int64, String, Bool, Int64)] = signals::ref_new(("", "", false, false, 0L, 0L, "", "", false, "", 0L, 0L, "", false, 0L))
+  host_reacts(root, wid, fn() {
+    let sk = settings::skydive_state()
+    let sk_holds = sfbase::mic_skydive_holds(sk.capsule_open, sk.mic_on, sk.paused)
+    let ws_now = match sfbase::workspace_in_view(src).0 {
+      Some(w) => w.id
+      Option::None => ""
+    }
+    let s = sfbase::voice_call_state.get()
+    let obs_gen = sfbase::voice_call_gen()
+    let raw = if s.session_id == "" || s.ws == "" {
+      Option::None
+    } else {
+      let asked = collections::ordered_map_from_array([
+        ("workspace", settings::str(s.ws)),
+        ("id", settings::str(s.session_id)),
+      ])
+      src.topic("voiceSession", asked).get().value
+    }
+    let want_chat = (sfbase::voice_delegation_awaiting() || sfbase::voice_stop_pending()) &&
+    sfbase::voice_call_is_active(s) &&
+    s.station != "" &&
+    (s.session != "" || s.thread > 0.0)
+    let (del_obs, stop_obs) = if !want_chat {
+      (("", "", false, false, false, 0L, 0L, "", "", false, "", 0L, 0L, "", false, 0L), (false, false))
+    } else {
+      let r = sfbase::voice_call_chat_ref(s)
+      let obs = sfbase::voice_chat_observe(src, r)
+      let so = if sfbase::voice_stop_pending() { (obs.head_loaded, obs.stop_actionable) } else { (false, false) }
+      ((s.chat_key, s.delegation_id, sfbase::voice_stop_pending(), obs.loaded, obs.running, obs.matched_user_seq, obs.reply_seq, obs.reply_text, obs.outbox_state, obs.outbox_unsure, obs.outbox_error, obs.last_entry_seq, obs.next_user_seq, obs.terminal_status, obs.turn_ended, obs.latest_agent_seq), so)
+    }
+    (sk_holds, ws_now, obs_gen, raw, del_obs, stop_obs, wid)
+  }, fn(st) {
+    let (sk_holds, ws_now, obs_gen, raw, del_obs, _, host_wid) = st
+    sfbase::voice_rebind_timers_host(src, host_wid)
+    if vc_last_sk.v != Some(sk_holds) {
+      vc_last_sk.v = Some(sk_holds)
+      sfbase::voice_reconcile_skydive(src, settings::skydive_state_untracked())
+    }
+    if vc_last_ws.v != Some(ws_now) {
+      vc_last_ws.v = Some(ws_now)
+      if sfbase::voice_on_account_revoked(src, ws_now) {
+        vc_last_del.v = ("", "", false, false, 0L, 0L, "", "", false, "", 0L, 0L, "", false, 0L)
+        return
+      }
+    }
+    if raw is Some(_) {
+      sfbase::voice_sync_session(src, raw, expected_gen=obs_gen)
+    }
+    if sfbase::voice_stop_pending() {
+      sfbase::voice_try_flush_pending_stop(src)
+    }
+    let cur_del = (del_obs.0, del_obs.1, del_obs.3, del_obs.4, del_obs.5, del_obs.6, del_obs.7, del_obs.8, del_obs.9, del_obs.10, del_obs.11, del_obs.12, del_obs.13, del_obs.14, del_obs.15)
+    if cur_del.0 != "" && vc_last_del.v != cur_del {
+      vc_last_del.v = cur_del
+      sfbase::voice_on_agent_state(
+        src,
+        cur_del.0,
+        cur_del.3,
+        cur_del.5,
+        cur_del.6,
+        loaded=cur_del.2,
+        matched_user_seq=cur_del.4,
+        expected_gen=obs_gen,
+        observed_del_id=cur_del.1,
+        outbox_state=cur_del.7,
+        outbox_unsure=cur_del.8,
+        outbox_error=cur_del.9,
+        last_entry_seq=cur_del.10,
+        next_user_seq=cur_del.11,
+        terminal_status=cur_del.12,
+        turn_ended=cur_del.13,
+        latest_agent_seq=cur_del.14,
+      )
+    } else if cur_del.0 == "" {
+      vc_last_del.v = cur_del
+    }
+  })
   // QCC's token asked again as its account's station comes up, whichever workspace is in view.
   host_reacts(root, wid, fn() {
     let s = settings::skydive_state()
@@ -1316,16 +1400,19 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     let p = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value })
     sfbase::features_from_prefs(p)
   })
-  // (QCC's settings on this device: put back as the prefs come, kept in them as they change; a desktop's alone)
+  // (QCC's settings & shared voice Codex profile: restored in strict order from the same prefs snapshot so
+  // desktop QCC dryRun/keys/reasoning are never overwritten by defaults before `skydive_keep` runs)
   host_reacts(root, wid, fn() {
-    if !settings::skydive_desktop_here() {
-      return (false, Option::None, [])
-    }
     let p = src.topic("prefs", collections::ordered_map_new()).get().value
-    (p.is_some(), settings::field(p, "qcc"), settings::skydive_kept_of(settings::skydive_state()))
+    let vp = settings::field(p, "voiceCodexProfile")
+    if !settings::skydive_desktop_here() {
+      return (p.is_some(), Option::None, vp, [])
+    }
+    (p.is_some(), settings::field(p, "qcc"), vp, settings::skydive_kept_of(settings::skydive_state()))
   }, fn(now) {
     if now.0 {
-      settings::skydive_keep(now.1, src.call)
+      let p = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value })
+      sfbase::voice_restore_prefs_in_order(p, src.call)
     }
   })
   // (a workspace's plugins turned off for everyone in it: its views stop)
@@ -1591,6 +1678,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       }
     })
   }
+  // Unified floating voice call card (desktop top-right below bar; mobile full-width below top bar).
+  sfpages::voice_call_card_node(root, src, wid=wid)
   // the library's confirms in the middle of the window, each at its place in the window's stack of layers among what
   // else is presented (src/sf presented_node.mbt)
   sf::presented_nodes(root, loc="src/sfapp/app.pion@stillfail")
@@ -2149,6 +2238,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       Some(.SideTab(_)) => viewer_layer_node(root, src)
       _ => ()
     }
+    sfpages::voice_call_card_node(root, src, wid=wid, lone=true)
     sf::presented_nodes(root, loc="src/sfapp/app.pion@stillfail")
     sfdesk::context_menu_node(root)
     ui::field_menu_bar(root) |> ignore

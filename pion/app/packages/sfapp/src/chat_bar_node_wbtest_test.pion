@@ -282,8 +282,8 @@ test "小屏顶栏：放得下 3 字+省略号的长标题点击平滑展开到�
 ///|
 test "小屏顶栏：放不下 3 字+省略号时默认直接展开到第 2 行，且不可点收起" {
   let tight_title = "极窄标题测试：当第 1 行连三个汉字加省略号都放不下时自动展开"
-  // w=230 with archivable + info + more leaves < width("一二三…") on Row 1
-  let (t, _) = chat_bar_node_tester(tight_title, extra_agents=0, archivable=true, has_jobs=false, w=230.0, msg_count=1)
+  // w=190 with info + more (archive removed from top bar) leaves < width("一二三…") on Row 1
+  let (t, _) = chat_bar_node_tester(tight_title, extra_agents=0, archivable=true, has_jobs=false, w=190.0, msg_count=1)
   let bar_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: tight_title, station_name: "Willow", chat_id: "" }
   if !(bar_extra_target(bar_ref) > 30.0) { panic("assertion failed at chat_bar_node_wbtest.mbt:248: must auto-expand on mount") }
   let row2_hits = collections::arr_filter(t.words(), fn(w) { w.2 >= 48.0 && w.0 == tight_title && w.5 > 0.5 })
@@ -363,7 +363,7 @@ test "小屏活动条：对话有 Web 服务时，打开它们的胶囊位于 co
 ///|
 test "小屏顶栏：放不下而直接展开到第 2 行的对话，打开在上次离开的消息：那条消息整条在展开后的顶栏下，不被第 2 行盖住" {
   let tight_title = "极窄标题测试：当第 1 行连三个汉字加省略号都放不下时自动展开"
-  let (t, _) = chat_bar_node_tester(tight_title, archivable=true, w=230.0, msg_count=14, at=14.0)
+  let (t, _) = chat_bar_node_tester(tight_title, archivable=true, w=190.0, msg_count=14, at=14.0)
   let bar_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: tight_title, station_name: "Willow", chat_id: "" }
   t.run_for(ui::move_most_ms)
   let extra = bar_extra_target(bar_ref)
@@ -376,103 +376,6 @@ test "小屏顶栏：放不下而直接展开到第 2 行的对话，打开在�
   if !(at[0] < foot + 60.0) { panic("assertion failed at chat_bar_node_wbtest.mbt:328: its first line at \{dmath::format_double_shortest(at[0])}, the bar's foot at \{dmath::format_double_shortest(foot)}") }
 }
 
-test "小屏顶栏：归档键出现使人头栈刚好放不下时，人头在那一刻一步离开、消失时一步回来，全过程零 audit 告警" {
-  let archivable = signals::signal(false)
-  let (t0, _) = chat_bar_node_tester("梳理发布清单", people=1, archivable_on=signals::signal(false))
-  match bar_button_x(t0, sfbase::tr("android-chat.info.title")) {
-    Some(end0) => {
-
-      let people_rects = collections::arr_filter(t0.drawn_rects(), fn(r) { r.1 < 60.0 && (r.2 - 19.0).abs() < 0.5 && (r.3 - 19.0).abs() < 0.5 })
-      if !(people_rects.length() > 0) { panic("assertion failed at chat_bar_node_wbtest.mbt:336: person drawn at 390") }
-      let p_end = people_rects[0].0 + people_rects[0].2
-      let left = end0 - 8.0 - p_end
-      let w = 390.0 - left + 16.0
-      let (t, _) = chat_bar_node_tester("梳理发布清单", people=1, archivable_on=archivable, w=w)
-      if !(bar_people_drawn(t)) { panic("assertion failed at chat_bar_node_wbtest.mbt:341: at \{dmath::format_double_shortest(w)}: person drawn while there is room") }
-      archivable.set(true)
-      t.run_for(ui::move_most_ms)
-      if !(!bar_people_drawn(t)) { panic("assertion failed at chat_bar_node_wbtest.mbt:344: at \{dmath::format_double_shortest(w)}: person left short of room") }
-      archivable.set(false)
-      t.run_for(ui::move_most_ms)
-      if !(bar_people_drawn(t)) { panic("assertion failed at chat_bar_node_wbtest.mbt:347: at \{dmath::format_double_shortest(w)}: person back when room returns") }
-      if !(bar_node_audit(t) == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:348") }
-    }
-    _ => { { panic("abort: fail at chat_bar_node_wbtest.mbt:334: no 对话信息 in the bar") } }
-  }
-}
-
-///|
-/// Whether the chat's people are drawn in the bar (their faces' rings, 19 across).
-fn bar_people_drawn(t : ui::Tester) -> Bool {
-  collections::arr_iter(t.drawn_rects()).any(fn(r) { r.1 < 60.0 && (r.2 - 19.0).abs() < 0.5 && (r.3 - 19.0).abs() < 0.5 })
-}
-
-///|
-/// Where the bar's button said `label` stands across (its left), as laid out now.
-fn bar_button_x(t : ui::Tester, label : String) -> Option[Double] {
-  for s in t.semantics() {
-    if s.role == view::Role::Button && s.label == label && s.rect.1 < 60.0 {
-      return Some(s.rect.0)
-    }
-  }
-  Option::None
-}
-
-///|
-/// How the bar's second row shows on each frame a host draws through `ms` after `change` (its title's words there:
-/// how opaque, 0 not drawn), the frame before it first.
-fn bar_row2_way(t : ui::Tester, title : String, change : () -> Unit, ms : Double) -> Array[Double] {
-  let now = fn() {
-    collections::arr_fold(collections::arr_filter(t.words(), fn(w) { w.0 == title && w.2 >= 48.0 }), 0.0, fn(a, w) { if w.5 > a { w.5 } else { a } })
-  }
-  let seen = [now()]
-  t.each_frame(Some(fn() { seen.push(now()) }))
-  change()
-  t.run_shown(ms)
-  t.each_frame(Option::None)
-  seen
-}
-
-///|
-test "小屏顶栏：归档键出现使标题放不下 3 字时，实时出现则第 2 行平滑展开；作为订阅首次应答出现则在其布局那一帧直接展开，不在页面横滑中途做展开动画" {
-  let title = "极窄标题测试：当第 1 行连三个汉字加省略号都放不下时自动展开"
-  let bar_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: title, station_name: "Willow", chat_id: "" }
-  // (the widest bar where 归档 leaves the title less than 3 characters, found once: without it, more)
-  let mut lo = 180.0
-  let mut hi = 360.0
-  while hi - lo > 1.0 {
-    let mid = (lo + hi) / 2.0
-    chat_bar_node_tester(title, archivable_on=signals::signal(true), w=mid, msg_count=1) |> ignore
-    let open = bar_extra_target(bar_ref) > 30.0
-    if open {
-      lo = mid
-    } else {
-      hi = mid
-    }
-  }
-  let w = lo.floor()
-  let archivable = signals::signal(false)
-  let (t, _) = chat_bar_node_tester(title, archivable_on=archivable, w=w, msg_count=1)
-  if !(bar_extra_target(bar_ref) < 0.5) { panic("assertion failed at chat_bar_node_wbtest.mbt:403: at \{dmath::format_double_shortest(w)}: its second row open without archive key") }
-  // live: on its way
-  let came = bar_row2_way(t, title, fn() { archivable.set(true) }, ui::move_most_ms)
-  if !(bar_extra_target(bar_ref) > 30.0) { panic("assertion failed at chat_bar_node_wbtest.mbt:406: at \{dmath::format_double_shortest(w)}: its second row not opened by archive key") }
-  let between = collections::arr_filter(came, fn(a) { a > 0.0 && a < 0.99 })
-  if !(between.length() > 3) { panic("assertion failed at chat_bar_node_wbtest.mbt:408: at \{dmath::format_double_shortest(w)}: live, not on its way: \{repr_array(collections::arr_map(came, fn(x) { dmath::format_double_shortest(x) }))}") }
-  if !(bar_node_audit(t) == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:409") }
-  // told as an answer (first value as chat opens again): open at once, as it is laid out
-  let archivable = signals::signal(false)
-  let (t, _) = chat_bar_node_tester(title, archivable_on=archivable, w=w, msg_count=1)
-  if !(bar_extra_target(bar_ref) < 0.5) { panic("assertion failed at chat_bar_node_wbtest.mbt:413: at \{dmath::format_double_shortest(w)}: its second row open without archive key") }
-  let told = bar_row2_way(t, title, fn() { view::answering(fn() { archivable.set(true) }) }, ui::move_most_ms)
-  if !(bar_extra_target(bar_ref) > 30.0) { panic("assertion failed at chat_bar_node_wbtest.mbt:415: at \{dmath::format_double_shortest(w)}: its second row not opened by answer") }
-  let between = collections::arr_filter(told, fn(a) { a > 0.0 && a < 0.99 })
-  if !(between == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:417: at \{dmath::format_double_shortest(w)}: an answer's on its way: \{repr_array(collections::arr_map(told, fn(x) { dmath::format_double_shortest(x) }))}") }
-  if !(told[told.length() - 1] >= 0.99) { panic("assertion failed at chat_bar_node_wbtest.mbt:418: at \{dmath::format_double_shortest(w)}: \{repr_array(collections::arr_map(told, fn(x) { dmath::format_double_shortest(x) }))}") }
-  if !(bar_node_audit(t) == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:419") }
-}
-
-///|
 test "小屏输入框上方胶囊：station 有图标（glyph、emoji，1.0x 与 1.3x 字号）时状态点在图标右下角，无图标时退回名字前的行内圆点；有 agent 与无 agent 两种胶囊皆然，状态点随连接方式变色；未说时图标角上不画、行内圆点画成灰色并占位，站名不因连接方式晚到而横移，零 audit 告警" {
   let cases : Array[(String, String, Bool)] = [("glyph:desktop", "", true), ("", "🍁", true), ("", "", false)]
   for c in cases {
@@ -1019,14 +922,17 @@ test "小屏顶栏：没有更早消息时，短标题和自动展开的标题�
     full.set("more", codec::Json::False)
     sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(full)) }
   }
-  for sample in [(390.0, "短标题"), (230.0, "极窄标题测试：当第 1 行连三个汉字加省略号都放不下时自动展开")] {
+  for sample in [(390.0, "短标题"), (190.0, "极窄标题测试：当第 1 行连三个汉字加省略号都放不下时自动展开")] {
     let (width, title) = sample
     let (t, _) = chat_bar_node_tester(title, archivable=true, w=width, msg_count=14, at=14.0, over=no_older)
+    t.run_for(ui::move_most_ms)
     t.move_to(width / 2.0, 400.0)
+    // At w=190 wrapped messages exceed 10,000pt; two wheel steps reach the top.
+    t.wheel(width / 2.0, 400.0, -10000.0)
     t.wheel(width / 2.0, 400.0, -10000.0)
     t.run_for(ui::move_most_ms)
     let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: title, station_name: "Willow", chat_id: "" }
-    if width == 230.0 {
+    if width == 190.0 {
       if !(bar_extra_target(r) > 30.0) { panic("expected the title on the second row") }
     } else if bar_extra_target(r) != 0.0 { panic("expected a single title row") }
     let first = collections::opt_unwrap(t.rect_of("第1条："))
@@ -1111,10 +1017,10 @@ test "小屏顶栏：长标题展开到第 2 行时，底色渐隐随第 2 行�
 ///|
 test "小屏顶栏：放不下 3 字而自动展开到第 2 行时，第 2 行标题底边处仍在渐隐带内，零 audit 告警" {
   let tight_title = "极窄标题测试：当第 1 行连三个汉字加省略号都放不下时自动展开"
-  let (t, _) = chat_bar_node_tester(tight_title, archivable=true, w=230.0, msg_count=14, at=14.0)
+  let (t, _) = chat_bar_node_tester(tight_title, archivable=true, w=190.0, msg_count=14, at=14.0)
   t.run_for(ui::move_most_ms)
-  t.move_to(115.0, 400.0)
-  t.wheel(115.0, 400.0, -10000.0)
+  t.move_to(95.0, 400.0)
+  t.wheel(95.0, 400.0, -10000.0)
   t.run_for(ui::move_most_ms)
   let bar_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: tight_title, station_name: "Willow", chat_id: "" }
   let extra = bar_extra_target(bar_ref)

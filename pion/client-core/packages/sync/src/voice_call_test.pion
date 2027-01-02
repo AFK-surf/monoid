@@ -71,7 +71,8 @@ fn mock_voice_host(st : MockVoiceState) -> VoiceHost {
       true
     },
     secret_status: fn(account, provider, k) {
-      k(Ok(st.secrets.contains(account + ":" + provider)))
+      let ok = st.secrets.contains(account + ":" + provider)
+      k(Ok((ok, if ok { "voice" } else { "" })))
     },
     set_secret: fn(account, provider, value, k) {
       st.secrets.set(account + ":" + provider, value)
@@ -165,7 +166,7 @@ test "voice lifecycle, barge-in, delegation, idempotent mute, and secret safety"
   let set_ok = vc_wire(core, "{\"id\":3,\"call\":\"voice.setSecret\",\"params\":{\"workspace\":\"ws-vc\",\"provider\":\"gemini\",\"value\":\"sk-demo-secret-1234\"}}")
   vc_must(set_ok.contains("\"ok\"") && !set_ok.contains("sk-demo-secret-1234"), "setSecret ok without echo")
   let status_ok = vc_wire(core, "{\"id\":4,\"call\":\"voice.secretStatus\",\"params\":{\"workspace\":\"ws-vc\",\"provider\":\"gemini\"}}")
-  vc_must(status_ok.contains("\"configured\":true"), "secretStatus true: " + status_ok)
+  vc_must(status_ok.contains("\"configured\":true") && status_ok.contains("\"source\":\"voice\""), "secretStatus true with source=voice: " + status_ok)
 
   let _ = vc_wire(core, "{\"id\":5,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-vc\",\"id\":\"\"}}")
   let started = vc_wire(core, "{\"id\":6,\"call\":\"voice.start\",\"params\":{\"workspace\":\"ws-vc\",\"provider\":\"codex\",\"chatKey\":\"ws-vc/chat1\",\"accessToken\":\"tok-mem-only-xyz\",\"accountId\":\"acct-1\",\"threadId\":\"th-1\"}}")
@@ -396,6 +397,26 @@ test "voice delegationResult: safe rollback, terminal non-rollback, cancel clear
   (ev2.on_error)("sk_raw_secret_code", "leak secret sk-raw-9999")
   let err_snap = vc_wire(core2, "{\"id\":5,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-vc\",\"id\":\"\"}}")
   vc_must(err_snap.contains("\"phase\":\"error\"") && err_snap.contains("\"errorCode\":\"voice_error\"") && !err_snap.contains("sk_raw_secret_code") && !err_snap.contains("sk-raw-9999"), "unknown code mapped to voice_error without leak: " + err_snap)
+}
+
+test "voice.audio returns voice_session_ended when host.audio ends session synchronously" {
+  let core = vc_core("acct-voice-audio-end")
+  let st = MockVoiceState::{ next_id: 0, opened: [], events: Map::new(), stopped: [], cancelled_pending: [], audio_sent: [], texts: [], delegation_results: [], mutes: [], secrets: Map::new() }
+  let drop_audio_host = VoiceHost::{
+    ..mock_voice_host(st),
+    audio: fn(sid, _b, _ms) {
+      match st.events.get(sid) {
+        Some(ev) => (ev.on_ended)("remote_closed")
+        None => ()
+      }
+      false
+    },
+  }
+  core.set_voice_host(drop_audio_host)
+  let _ = vc_wire(core, "{\"id\":1,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-vc\",\"id\":\"\"}}")
+  let _ = vc_wire(core, "{\"id\":2,\"call\":\"voice.start\",\"params\":{\"workspace\":\"ws-vc\",\"provider\":\"gemini\"}}")
+  let resp = vc_wire(core, "{\"id\":3,\"call\":\"voice.audio\",\"params\":{\"workspace\":\"ws-vc\",\"sessionId\":\"voice-test-1\",\"seq\":1,\"durationMs\":20,\"audioBase64\":\"AAAAAA==\"}}")
+  vc_must(resp.contains("\"code\":\"voice_session_ended\""), "synchronous end during host.audio reports voice_session_ended: " + resp)
 }
 
 test "voice VoiceEarly go_live drains re-entrant callbacks in order" {

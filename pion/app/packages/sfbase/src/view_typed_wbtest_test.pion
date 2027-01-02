@@ -181,6 +181,34 @@ test "stt_session_of is sensitive and non-lasting, decodes wire JSON, reads nati
 }
 
 ///|
+test "voice_session_of is sensitive and non-lasting, decodes wire JSON, reads native mark, and rejects invalid shapes" {
+  let raw = "{\"sessionId\":\"vs-0123456789abcdef\",\"provider\":\"codex\",\"chatKey\":\"ws1/dev-station:sess-1\",\"phase\":\"delegating\",\"muted\":false,\"userTranscript\":\"hi\",\"assistantTranscript\":\"checking\",\"pendingDelegation\":{\"id\":\"d1\",\"prompt\":\"check ci\"},\"stopAgentSeq\":2,\"bargeInSeq\":1,\"errorCode\":\"\",\"errorMessage\":\"\"}"
+  guard voice_session_of(Some(tt_codec(raw))) is Some(s) else { panic("wire voiceSession not decoded") }
+  if s.session_id != "vs-0123456789abcdef" || s.provider != "codex" || s.phase != "delegating" || s.stop_agent_seq != 2L || s.barge_in_seq != 1L {
+    panic("decoded voiceSession fields wrong")
+  }
+  guard s.pending_delegation is Some(d) && d.id == "d1" && d.prompt == "check ci" else { panic("pendingDelegation wrong") }
+  let empty = ordered_none()
+  let params = codec::Json::Object(empty)
+  for policy in [true, false] {
+    if !topic_policy_sensitive("voiceSession", params) || topic_policy_lasting_by("voiceSession", params, policy) || topic_policy_keep_by("voiceSession", params, true, policy) != 0 || topic_policy_show_kept_by("voiceSession", params, true, policy) {
+      panic("voiceSession policy kept")
+    }
+  }
+  let mark = codec::Json::String("voiceSession mark 1")
+  guard core_bus::view_read("voiceSession", raw) is Some(view) else { panic("voiceSession view_read") }
+  guard dl_marked(mark, view, fn() { voice_session_of(Some(mark)) }) == Some(s) else { panic("native mark mismatch") }
+  let src : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() { read_topic_state(src, "voiceSession", empty) |> ignore })
+  if last_said.v.length() != 0 { panic("sensitive voiceSession kept in last_said") }
+  last_said_set([])
+  if voice_session_of(Some(mark)) is Some(_) { panic("sensitive voiceSession leaked after release") }
+  if voice_session_of(Some(tt_codec("{}"))) is Some(_) { panic("incomplete voiceSession accepted") }
+  if voice_session_of(Option::None) is Some(_) || voice_session_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
 test "profile_places_of reads native mark, last_said, and wire JSON (notReady and full page with labels and cursor)" {
   let raw = "{\"v\":1,\"state\":\"fresh\",\"items\":[{\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"allowed\":true,\"acceptAutoChats\":false,\"tasksOnly\":false,\"labels\":{\"env\":\"prod\"}}],\"total\":2,\"cursor\":\"c1\"}"
   guard profile_places_of(Some(tt_codec(raw))) is Some(a) else { panic("wire profilePlaces not decoded") }

@@ -1,0 +1,3227 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "settings"
+import "ui"
+
+fn vc_app_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("voice_call_test: " + msg)
+  }
+}
+
+test "voice_upsample_24k_mono_to_48k_stereo expands 4x with linear midpoint" {
+  let pcm = Bytes::new(4)
+  // sample 0 = 0, sample 1 = 1000
+  pcm[0] = 0.to_byte()
+  pcm[1] = 0.to_byte()
+  pcm[2] = (1000 & 0xFF).to_byte()
+  pcm[3] = ((1000 >> 8) & 0xFF).to_byte()
+  let (out, last) = voice_upsample_24k_mono_to_48k_stereo(pcm, 0, true)
+  vc_app_must(out.length() == 16 && last == 1000, "2 mono samples -> 4 stereo frames (16 bytes)")
+  let s0 = (out[0].to_int() & 0xFF) | ((out[1].to_int() & 0xFF) << 8)
+  let s1 = (out[4].to_int() & 0xFF) | ((out[5].to_int() & 0xFF) << 8)
+  let s2 = (out[8].to_int() & 0xFF) | ((out[9].to_int() & 0xFF) << 8)
+  let s3 = (out[12].to_int() & 0xFF) | ((out[13].to_int() & 0xFF) << 8)
+  vc_app_must(s0 == 0 && s1 == 0 && s2 == 500 && s3 == 1000, "linear interpolation midpoint == 500")
+  vc_app_must(out[8] == out[10] && out[9] == out[11], "L/R channels identical")
+}
+
+test "voice_pick_codex_account prioritizes Skydive selection then online profile" {
+  let base = settings::skydive_default_state()
+  let choice = settings::SkydiveProfileChoice::{
+    key: "k1",
+    station: "ws-1/st-1",
+    id: "prof-1",
+    label: "lin@example.com (Pro)",
+    email: "lin@example.com",
+    plan: "Pro",
+    station_name: "dev-station",
+    workspace_name: "Team",
+    role: "owner",
+    quota: Option::None,
+    reauth_text: "",
+  }
+  // 1. Explicitly chosen Skydive Profile that IS in candidates
+  let sk_prof_ok = settings::SkydiveUiState::{
+    ..base,
+    auth_source: "profile",
+    auth_profile_station: "ws-1/st-1",
+    auth_profile_id: "prof-1",
+    auth_profile_label: "lin@example.com (Pro)",
+  }
+  vc_app_must(voice_pick_codex_account(sk_prof_ok, [choice]) == VoiceCodexSource::Profile("ws-1/st-1", "prof-1", "lin@example.com (Pro)"), "prefers selected valid profile")
+  // 1b. Explicitly chosen Profile that was REMOVED/DISABLED from candidates -> returns NoAccount (never silently switches)
+  let sk_prof_gone = settings::SkydiveUiState::{
+    ..base,
+    auth_source: "profile",
+    auth_profile_station: "ws-1/st-2",
+    auth_profile_id: "prof-2",
+    auth_profile_label: "kai@example.com",
+  }
+  vc_app_must(voice_pick_codex_account(sk_prof_gone, [choice]) == VoiceCodexSource::NoAccount, "removed selected profile returns NoAccount instead of silently switching")
+  vc_app_must(voice_pick_codex_account(sk_prof_gone, []) == VoiceCodexSource::NoAccount, "removed selected profile with empty candidates returns NoAccount")
+  // 2. Desktop-only standalone is NOT reported as ready (no fake-ready) -> returns NoAccount
+  let sk_sa = settings::SkydiveUiState::{ ..base, auth_source: "standalone", standalone_status: "signed_in", standalone_email: "me@example.com" }
+  vc_app_must(voice_pick_codex_account(sk_sa, [choice]) == VoiceCodexSource::NoAccount, "standalone returns NoAccount instead of silently switching")
+  vc_app_must(voice_pick_codex_account(sk_sa, []) == VoiceCodexSource::NoAccount, "standalone without workspace profile returns NoAccount")
+  // 3. No explicit selection -> auto-picks first online workspace Codex Profile
+  vc_app_must(voice_pick_codex_account(base, [choice]) == VoiceCodexSource::Profile("ws-1/st-1", "prof-1", "lin@example.com"), "auto-picks workspace profile")
+  // 4. Empty -> NoAccount
+  vc_app_must(voice_pick_codex_account(base, []) == VoiceCodexSource::NoAccount, "none returns NoAccount")
+  // 5. Cross-provider voice validation & Gemini default "Puck" (P2-3)
+  vc_app_must(voice_default_for("gemini") == "Puck", "gemini default voice is Puck")
+  vc_app_must(voice_valid_for("codex", "alloy") == "alloy", "codex accepts alloy")
+  vc_app_must(voice_valid_for("codex", "Kore") == "", "codex rejects gemini voice Kore")
+  vc_app_must(voice_valid_for("gemini", "Kore") == "Kore", "gemini accepts Kore")
+  vc_app_must(voice_valid_for("gemini", "alloy") == "", "gemini rejects codex voice alloy")
+}
+
+test "voice_audio_framer packs exact 3840-byte 48kHz stereo frames across 10+10ms, 40ms, and barge-in reset" {
+  let f = voice_audio_framer_new()
+  // 10 ms at 24 kHz mono s16le = 240 samples = 480 bytes -> 1920 bytes @ 48kHz stereo (half a 3840 frame)
+  let p1 = voice_audio_framer_push(f, Bytes::new(480))
+  vc_app_must(p1.is_empty(), "first 10 ms buffers remainder (no undersized packet)")
+  let p2 = voice_audio_framer_push(f, Bytes::new(480))
+  vc_app_must(p2.length() == 1 && p2[0].length() == voice_audio_frame_bytes, "10+10 ms emits one exact 3840-byte frame")
+  // 40 ms = 960 samples = 1920 bytes -> 2 exact 3840-byte frames
+  let p40 = voice_audio_framer_push(f, Bytes::new(1920))
+  vc_app_must(p40.length() == 2 && p40[0].length() == 3840 && p40[1].length() == 3840, "40 ms emits two exact 3840-byte frames")
+  // Half frame followed by barge-in reset clears remainder
+  let _ = voice_audio_framer_push(f, Bytes::new(480))
+  voice_audio_framer_reset(f)
+  let after_reset = voice_audio_framer_push(f, Bytes::new(480))
+  vc_app_must(after_reset.is_empty(), "barge-in reset drops previous partial remainder")
+}
+
+test "voice_call delegation, stopAgentSeq, auth_expired single retry, and Skydive preemption" {
+  voice_call_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let profiles_json = settings::obj([
+    ("items", codec::Json::Array([
+      settings::obj([
+        ("station", settings::str("ws-1/st-1")),
+        ("profile", settings::obj([
+          ("id", settings::str("prof-1")),
+          ("runtime", settings::str("codex")),
+          ("email", settings::str("lin@example.com")),
+          ("access", settings::obj([("kind", settings::str("subscription"))])),
+        ])),
+        ("members", codec::Json::Array([
+          settings::obj([
+            ("station", settings::str("ws-1/st-1")),
+            ("profileId", settings::str("prof-1")),
+            ("usable", codec::Json::True),
+            ("online", codec::Json::True),
+            ("enabled", codec::Json::True),
+            ("serves", codec::Json::True),
+          ]),
+        ])),
+      ]),
+    ])),
+  ])
+  let src = made_source(
+    topic=fn(name, _) {
+      if name == "profiles" {
+        Some(profiles_json)
+      } else if name == "chat" {
+        Some(settings::obj([("messages", codec::Json::Array([])), ("agents", codec::Json::Array([]))]))
+      } else {
+        Option::None
+      }
+    },
+    call=fn(name, params, cb) {
+      calls.push((name, params))
+      if name == "profile.codexToken" {
+        cb(Ok(settings::obj([("access_token", settings::str("tok-fresh")), ("account_id", settings::str("acct-1"))])))
+      } else if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-1"))])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  let sk = settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    auth_source: "profile",
+    auth_profile_station: "ws-1/st-1",
+    auth_profile_id: "prof-1",
+    auth_profile_label: "lin@example.com",
+  }
+  settings::skydive_set_state(sk)
+  let r = chat_ref("ws-1/st-1", "chat-1")
+  voice_begin_with_provider(src, "codex", "ws-1", "ws-1/st-1", voice_call_chat_key(r), "Demo", 42.0, "chat-1", "", "")
+  vc_app_must(voice_call_state.untracked().session_id == "vs-1", "session started")
+  vc_app_must(voice_rt.capture_on, "20ms mic capture active")
+
+  // Skydive grabs mic -> call stays active, muted & paused_by_skydive
+  let sk_hold = settings::SkydiveUiState::{ ..sk, capsule_open: true, mic_on: true, paused: false }
+  voice_reconcile_skydive(src, sk_hold)
+  let paused_st = voice_call_state.untracked()
+  vc_app_must(paused_st.session_id == "vs-1" && paused_st.paused_by_skydive && !voice_rt.capture_on, "Skydive preempts mic without dropping call")
+
+  // Skydive releases mic -> auto-resumes capture
+  voice_reconcile_skydive(src, settings::SkydiveUiState::{ ..sk_hold, paused: true })
+  vc_app_must(!voice_call_state.untracked().paused_by_skydive && voice_rt.capture_on, "auto-resumes after Skydive releases")
+
+  // Delegation triggers chat.send
+  let snap_del = settings::obj([
+    ("sessionId", settings::str("vs-1")),
+    ("provider", settings::str("codex")),
+    ("chatKey", settings::str(voice_call_chat_key(r))),
+    ("phase", settings::str("delegating")),
+    ("muted", codec::Json::False),
+    ("userTranscript", settings::str("")),
+    ("assistantTranscript", settings::str("")),
+    ("pendingDelegation", settings::obj([("id", settings::str("del-1")), ("prompt", settings::str("check build"))])),
+    ("stopAgentSeq", codec::Json::Number(0.0, Option::None)),
+    ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+    ("errorCode", settings::str("")),
+    ("errorMessage", settings::str("")),
+  ])
+  voice_sync_session(src, Some(snap_del))
+  let mut saw_send = false
+  for c in calls {
+    if c.0 == "chat.send" { saw_send = true }
+  }
+  vc_app_must(saw_send, "delegation dispatched chat.send")
+
+  // Stale reply (seq == baseline 5) must NOT echo old reply text; unloaded view emits nothing.
+  // After ACK, running -> idle uses bounded idle grace timer instead of prematurely emitting "no new message".
+  let ckey = voice_call_chat_key(r)
+  voice_rt.delegation_send_ack = true
+  voice_rt.delegation_baseline_seq = 5L
+  voice_on_agent_state(src, ckey, false, 5L, "stale old reply", loaded=false)
+  voice_on_agent_state(src, ckey, true, 5L, "stale old reply", loaded=true)
+  voice_on_agent_state(src, ckey, false, 5L, "stale old reply", loaded=true)
+  let mut stale_res = ""
+  for c in calls {
+    if c.0 == "voice.delegationResult" { stale_res = settings::text(Some(c.1), "output") }
+  }
+  vc_app_must(stale_res == "", "running -> idle must wait for idle grace before reporting no new message")
+  voice_on_delegation_idle_timeout(src, voice_rt.start_gen, "del-1")
+  for c in calls {
+    if c.0 == "voice.delegationResult" { stale_res = settings::text(Some(c.1), "output") }
+  }
+  vc_app_must(stale_res != "stale old reply" && stale_res != "", "stale reply must not be echoed: " + stale_res)
+
+  // Fast task (idle -> idle) with new reply (seq > baseline) forwards exact new reply text (P1-8)
+  voice_rt.delegation_reported = false
+  voice_set_delegation_awaiting(true)
+  voice_rt.delegation_seen_running = false
+  voice_rt.delegation_baseline_seq = 5L
+  voice_on_agent_state(src, ckey, false, 6L, "All tests passed.", loaded=true)
+  let mut saw_result = false
+  for c in calls {
+    if c.0 == "voice.delegationResult" && settings::text(Some(c.1), "output") == "All tests passed." {
+      saw_result = true
+    }
+  }
+  vc_app_must(saw_result, "new reply seq > baseline forwarded voice.delegationResult")
+
+  // auth_expired retries silently ONCE with forceRefresh: true
+  let snap_401 = settings::obj([
+    ("sessionId", settings::str("vs-1")),
+    ("provider", settings::str("codex")),
+    ("chatKey", settings::str(ckey)),
+    ("phase", settings::str("error")),
+    ("muted", codec::Json::False),
+    ("userTranscript", settings::str("")),
+    ("assistantTranscript", settings::str("")),
+    ("stopAgentSeq", codec::Json::Number(0.0, Option::None)),
+    ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+    ("errorCode", settings::str("auth_expired")),
+    ("errorMessage", settings::str("")),
+  ])
+  let before_calls = calls.length()
+  voice_sync_session(src, Some(snap_401))
+  let mut forced = false
+  for i in before_calls..<calls.length() {
+    if calls[i].0 == "profile.codexToken" && settings::flag(Some(calls[i].1), "forceRefresh") {
+      forced = true
+    }
+  }
+  vc_app_must(forced && voice_call_state.untracked().auth_retried, "401 triggers single forceRefresh retry")
+
+  // Second 401 does NOT retry again
+  let after_first_retry = calls.length()
+  voice_sync_session(src, Some(snap_401))
+  vc_app_must(calls.length() == after_first_retry, "no second retry after auth_retried=true")
+  voice_call_reset()
+}
+
+test "voice_speech_intercept rounds durationMs to int, guards stale ended, stops call on mic error, and reads secretStatus source" {
+  voice_call_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let src = made_source(call=fn(name, params, cb) {
+    calls.push((name, params))
+    if name == "voice.secretStatus" {
+      cb(Ok(settings::obj([("configured", codec::Json::True), ("source", settings::str("stt_fallback"))])))
+    } else {
+      cb(Ok(settings::obj([])))
+    }
+  })
+  voice_rt.bound_src = Some(src)
+  voice_rt.capture_on = true
+  voice_rt.capture_started = true
+  voice_rt.capture_gen = 2L
+  voice_rt.capture_stopping_pending = 1
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    session_id: "vs-pcm",
+    provider: "gemini",
+    ws: "ws-1",
+    phase: "listening",
+  })
+  // Stale ended from gen 1 must NOT turn off capture gen 2 (P1-2)
+  let stale_ended = settings::obj([("event", settings::str("ended")), ("gen", codec::Json::Number(1.0, Option::None))])
+  vc_app_must(voice_speech_intercept(Some(stale_ended), Option::None), "stale ended intercepted")
+  vc_app_must(voice_rt.capture_on, "capture gen 2 stays active after stale ended from gen 1")
+
+  // Fractional ms 19.6 -> rounds to integer 20
+  let ev_pcm = settings::obj([("event", settings::str("pcm")), ("ms", codec::Json::Number(19.6, Option::None)), ("rms", codec::Json::Number(0.3, Option::None))])
+  vc_app_must(voice_speech_intercept(Some(ev_pcm), Some(Bytes::new(64))), "pcm intercepted")
+  let mut saw_dur = -1.0
+  for c in calls {
+    if c.0 == "voice.audio" { saw_dur = settings::number(Some(c.1), "durationMs") }
+  }
+  vc_app_must(saw_dur == 20.0, "durationMs rounded to 20.0, got " + saw_dur.to_string())
+
+  // Terminal voice.audio error stops call cleanly (P1-10)
+  let cur_gen = voice_rt.start_gen
+  voice_on_audio_error(src, cur_gen, "vs-pcm", "voice_session_ended", "ended")
+  vc_app_must(voice_call_state.untracked().phase == "error" && !voice_rt.capture_on, "terminal audio error stops call")
+
+  // Mic error transitions phase to error and invokes voice.stop
+  voice_rt.capture_on = true
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    session_id: "vs-pcm-2",
+    provider: "gemini",
+    ws: "ws-1",
+    phase: "listening",
+  })
+  let ev_err = settings::obj([("event", settings::str("error")), ("code", settings::str("denied")), ("message", settings::str("mic denied"))])
+  vc_app_must(voice_speech_intercept(Some(ev_err), Option::None), "error intercepted")
+  let err_st = voice_call_state.untracked()
+  vc_app_must(err_st.phase == "error" && err_st.error_code == "denied" && err_st.session_id == "" && !voice_rt.capture_on, "mic error transitions to error phase")
+  let mut saw_stop = false
+  for c in calls {
+    if c.0 == "voice.stop" { saw_stop = true }
+  }
+  vc_app_must(saw_stop, "mic error invokes voice.stop")
+
+  // Single voice.secretStatus RPC reads source="stt_fallback" without calling plugin.stt.device.secretStatus
+  calls.clear()
+  voice_refresh_gemini_secret_status(src, "ws-1")
+  vc_app_must(calls.length() == 1 && calls[0].0 == "voice.secretStatus", "single voice.secretStatus call")
+  let (cfg, reused) = match voice_gemini_secret_cached("ws-1") {
+    Some(pair) => pair
+    Option::None => (false, false)
+  }
+  vc_app_must(cfg && reused, "stt_fallback sets (configured=true, reused=true)")
+
+  // UTF-8 truncation respects multibyte boundary and stays under max_bytes (P1-9)
+  let mut big = ""
+  for _ in 0..<2000 { big = big + "中" }
+  let tr = voice_truncate_utf8(big, 120)
+  vc_app_must(tr.contains("truncated"), "long string truncated with marker")
+  voice_call_reset()
+}
+
+test "voice_call stops leaked session on stale voice.start and preserves mute toggle during connecting" {
+  voice_call_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let mut start_cb : Option[(Result[codec::Json, codec::Json]) -> Unit] = Option::None
+  let src = made_source(call=fn(name, params, cb) {
+    calls.push((name, params))
+    if name == "voice.start" {
+      start_cb = Some(cb)
+    } else {
+      cb(Ok(settings::obj([])))
+    }
+  })
+  voice_begin_with_provider(src, "gemini", "ws-1", "ws-1/st-1", "k1", "Demo", 1.0, "s1", "", "")
+  // User mutes while connecting (before sid returns) (P1-3)
+  voice_call_toggle_mute(src)
+  vc_app_must(voice_call_state.untracked().user_muted, "mute intent recorded while connecting")
+  // User hangs up before voice.start resolves
+  voice_call_stop(src)
+  // Stale voice.start succeeds with sid -> targeted voice.stop sent (P1-4)
+  match start_cb {
+    Some(cb) => cb(Ok(settings::obj([("sessionId", settings::str("vs-leaked"))])))
+    Option::None => panic("expected pending voice.start callback")
+  }
+  let mut stopped_leaked = false
+  for c in calls {
+    if c.0 == "voice.stop" && settings::text(Some(c.1), "sessionId") == "vs-leaked" {
+      stopped_leaked = true
+    }
+  }
+  vc_app_must(stopped_leaked, "stale voice.start success sends targeted voice.stop")
+  voice_call_reset()
+}
+
+test "voice_call Round 4 regressions: revoke, preflight race, 401/audio race, sync text bind, delegation retry, terminal codes, turn finish" {
+  // 1. P1-A: workspace revoke stops once and does NOT replay delegation snapshot
+  voice_call_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let src = made_source(call=fn(name, params, cb) {
+    calls.push((name, params))
+    if name == "voice.start" {
+      cb(Ok(settings::obj([("sessionId", settings::str("vs-rev"))])))
+    } else {
+      cb(Ok(settings::obj([])))
+    }
+  })
+  voice_begin_with_provider(src, "gemini", "ws-1", "ws-1/st-1", "k1", "Demo", 1.0, "s1", "", "")
+  let revoked = voice_on_account_revoked(src, "ws-2")
+  vc_app_must(revoked && !voice_call_active_untracked(), "workspace revoke stops active call and returns true")
+  let snap_del = settings::obj([
+    ("sessionId", settings::str("vs-rev")),
+    ("provider", settings::str("gemini")),
+    ("chatKey", settings::str("k1")),
+    ("phase", settings::str("delegating")),
+    ("muted", codec::Json::False),
+    ("userTranscript", settings::str("")),
+    ("assistantTranscript", settings::str("")),
+    ("pendingDelegation", settings::obj([("id", settings::str("del-after-rev")), ("prompt", settings::str("do not run"))])),
+    ("stopAgentSeq", codec::Json::Number(0.0, Option::None)),
+    ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+    ("errorCode", settings::str("")),
+    ("errorMessage", settings::str("")),
+  ])
+  voice_sync_session(src, Some(snap_del))
+  let mut send_after_rev = 0
+  let mut stop_count = 0
+  for c in calls {
+    if c.0 == "chat.send" { send_after_rev += 1 }
+    if c.0 == "voice.stop" { stop_count += 1 }
+  }
+  vc_app_must(send_after_rev == 0 && stop_count == 1, "revoke must stop once and never replay delegation")
+
+  // 2. P1-B: auto-dial preflight race (A superseded by B -> stale A reply ignored)
+  voice_call_reset()
+  calls.clear()
+  let mut preflight_cb_a : Option[(Result[codec::Json, codec::Json]) -> Unit] = Option::None
+  let src_pf = made_source(
+    topic=fn(name, _) {
+      if name == "prefs" { Some(settings::obj([("voiceProvider", settings::str(""))])) } else { Option::None }
+    },
+    call=fn(name, params, cb) {
+      calls.push((name, params))
+      if name == "voice.secretStatus" {
+        preflight_cb_a = Some(cb)
+      } else if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-b"))])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  speech_record.v = true
+  speech_told.clear()
+  // Force native capability true via direct preflight call simulation
+  voice_rt.start_gen += 1L
+  let gen_a = voice_rt.start_gen
+  voice_rt.bound_src = Some(src_pf)
+  voice_call_state.set(VoiceCallState::{ ..voice_call_default_state(), provider: "gemini", ws: "ws-1", phase: "connecting" })
+  (src_pf.call)("voice.secretStatus", settings::obj([("workspace", settings::str("ws-1"))]), fn(res) {
+    if gen_a != voice_rt.start_gen { return }
+    match res {
+      Ok(_) => voice_gemini_secret_info.set((true, false))
+      Err(_) => ()
+    }
+  })
+  // User starts call B while A's secretStatus is still in flight
+  voice_begin_with_provider(src_pf, "gemini", "ws-1", "ws-1/st-1", "k-b", "B", 2.0, "s-b", "", "")
+  match preflight_cb_a {
+    Some(cb) => cb(Ok(settings::obj([("configured", codec::Json::True), ("source", settings::str("voice"))])))
+    Option::None => panic("expected preflight callback")
+  }
+  vc_app_must(!voice_gemini_secret_info.untracked().0 && voice_call_state.untracked().chat_key == "k-b", "stale preflight A does not overwrite cache or dial over B")
+  speech_record.v = false
+
+  // 3. P1-3: Codex voice_session_ended stops capture without clearing sid/gen so auth_expired retries once
+  voice_call_reset()
+  calls.clear()
+  voice_rt.bound_src = Some(src)
+  voice_rt.capture_on = true
+  let gen_c = voice_rt.start_gen
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    session_id: "vs-codex",
+    provider: "codex",
+    ws: "ws-1",
+    phase: "listening",
+    auth_retried: false,
+    codex_station: "ws-1/st-1",
+    codex_profile_id: "prof-1",
+  })
+  voice_on_audio_error(src, gen_c, "vs-codex", "voice_session_ended", "ended")
+  let mid = voice_call_state.untracked()
+  vc_app_must(!voice_rt.capture_on && mid.session_id == "vs-codex" && voice_rt.start_gen == gen_c && mid.phase == "listening", "codex voice_session_ended holds sid/gen for upcoming 401 snapshot")
+
+  // 4. P1-6: text forwarding requires non-empty matching expected_sid and expected_gen
+  voice_call_state.set(VoiceCallState::{ ..mid, chat_key: "k-sync" })
+  voice_rt.mic = mic_on_voice_connect(voice_rt.mic)
+  calls.clear()
+  voice_on_chat_text_sent(src, "k-sync", "skip empty sid", expected_sid="", expected_gen=gen_c)
+  voice_on_chat_text_sent(src, "k-sync", "skip wrong gen", expected_sid="vs-codex", expected_gen=gen_c + 1L)
+  vc_app_must(calls.is_empty(), "empty sid or mismatched gen must not forward voice.text")
+  voice_on_chat_text_sent(src, "k-sync", "deliver match", expected_sid="vs-codex", expected_gen=gen_c)
+  vc_app_must(calls.length() == 1 && calls[0].0 == "voice.text", "matching sid and gen forwards voice.text")
+
+  // 5. P1-9: bounded retry (<=2) on voice.delegationResult failure and snapshot removal clears awaiting
+  voice_call_reset()
+  let mut del_attempts = 0
+  let src_retry = made_source(call=fn(name, _, cb) {
+    if name == "voice.delegationResult" {
+      del_attempts += 1
+      cb(Err(settings::obj([("code", settings::str("net"))])))
+    } else {
+      cb(Ok(settings::obj([])))
+    }
+  })
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    session_id: "vs-del",
+    provider: "gemini",
+    ws: "ws-1",
+    phase: "delegating",
+    delegation_id: "del-r",
+  })
+  voice_rt.delegation_dispatched = "del-r"
+  voice_set_delegation_awaiting(true)
+  voice_complete_delegation(src_retry, "del-r", "hello")
+  let exhausted = voice_call_state.untracked()
+  vc_app_must(del_attempts == 3 && !voice_rt.delegation_awaiting_reply && voice_rt.delegation_pending_id == "" && exhausted.phase == "error" && exhausted.error_code == "delegation_failed", "initial + 2 retries then stop call with delegation_failed")
+
+  // Snapshot removing pending delegation clears awaiting (on a fresh active call)
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    session_id: "vs-del",
+    provider: "gemini",
+    ws: "ws-1",
+    phase: "delegating",
+    delegation_id: "del-gone",
+  })
+  voice_set_delegation_awaiting(true)
+  voice_rt.delegation_pending_id = "del-gone"
+  let snap_cleared = settings::obj([
+    ("sessionId", settings::str("vs-del")),
+    ("provider", settings::str("gemini")),
+    ("chatKey", settings::str("k-del")),
+    ("phase", settings::str("listening")),
+    ("muted", codec::Json::False),
+    ("userTranscript", settings::str("")),
+    ("assistantTranscript", settings::str("")),
+    ("stopAgentSeq", codec::Json::Number(0.0, Option::None)),
+    ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+    ("errorCode", settings::str("")),
+    ("errorMessage", settings::str("")),
+  ])
+  voice_sync_session(src_retry, Some(snap_cleared))
+  vc_app_must(!voice_rt.delegation_awaiting_reply && voice_rt.delegation_pending_id == "", "snapshot removing delegation clears awaiting")
+
+  // 6. P1-10: auth_stale and voice_session_not_found are terminal error codes
+  vc_app_must(voice_is_terminal_audio_error("auth_stale") && voice_is_terminal_audio_error("voice_session_not_found"), "auth_stale and voice_session_not_found are terminal")
+
+  // 7. Downlink RMS + normal turn tail flush (zero-pads partial remainder and resets interpolation)
+  let silent = Bytes::new(480)
+  let loud = Bytes::new(480)
+  for i in 0..<240 {
+    loud[i * 2] = 0x00.to_byte()
+    loud[i * 2 + 1] = 0x40.to_byte() // +16384 (~ -6 dBFS)
+  }
+  vc_app_must(voice_pcm_level(silent) == 0.0 && voice_pcm_level(loud) > 0.8, "voice_pcm_level monotonic 0..1")
+  let fr = voice_audio_framer_new()
+  let _ = voice_audio_framer_push(fr, Bytes::new(480)) // 1920 bytes staged
+  match voice_audio_framer_finish(fr) {
+    Some(pkt) => vc_app_must(pkt.length() == voice_audio_frame_bytes && !fr.has_last && fr.stage_len == 0, "finish zero-pads partial tail to 3840 and resets history")
+    Option::None => panic("expected padded tail frame")
+  }
+  vc_app_must(voice_audio_framer_finish(fr) is Option::None, "second finish on empty framer emits None")
+
+  // 8. P1-5: capture never starts before session_id != ""
+  voice_call_reset()
+  speech_record.v = true
+  speech_told.clear()
+  voice_call_state.set(VoiceCallState::{ ..voice_call_default_state(), provider: "gemini", ws: "ws-1", phase: "connecting", session_id: "" })
+  voice_start_capture()
+  vc_app_must(!voice_rt.capture_on && speech_told.is_empty(), "capture must not start while session_id is empty")
+  speech_record.v = false
+  voice_call_reset()
+}
+
+test "voice_call Round 5 regressions: auto-preflight mute preserved, delegation echo correlation, stop retry/reset, delegation exhaustion, owner-scoped revoke" {
+  // 1. P1-1: Real auto-dial voice_call_start preflight preserves manual mute toggled before secretStatus resolves
+  voice_call_reset()
+  let h = hostapi::host()
+  let prev_said = h.app_said
+  h.app_said = fn(name) {
+    if name == "speech.capabilities" { "{\"native\":true,\"pcm\":true,\"device\":true}" } else { "" }
+  }
+  let calls : Array[(String, codec::Json)] = []
+  let mut secret_cb : Option[(Result[codec::Json, codec::Json]) -> Unit] = Option::None
+  let src_auto = made_source(
+    topic=fn(name, _) {
+      if name == "prefs" { Some(settings::obj([("voiceProvider", settings::str(""))])) } else { Option::None }
+    },
+    call=fn(name, params, cb) {
+      calls.push((name, params))
+      if name == "voice.secretStatus" {
+        secret_cb = Some(cb)
+      } else if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-preflight"))])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  speech_record.v = true
+  speech_told.clear()
+  voice_call_start(src_auto, "ws-1", "ws-1/st-1", "k-auto", "Auto", 1.0, session="s-auto")
+  vc_app_must(voice_call_state.untracked().phase == "idle", "auto-dial runs secretStatus preflight before initializing call slot")
+  match secret_cb {
+    Some(cb) => cb(Ok(settings::obj([("configured", codec::Json::True), ("source", settings::str("voice"))])))
+    Option::None => panic("expected voice.secretStatus callback")
+  }
+  vc_app_must(voice_call_state.untracked().phase == "connecting" || voice_call_state.untracked().session_id == "vs-preflight", "configured secretStatus launches Gemini call")
+  // User toggles mute before/after session starts
+  voice_call_toggle_mute(src_auto)
+  vc_app_must(voice_call_state.untracked().user_muted, "mute toggled on call")
+  let mut saw_muted_true = false
+  for c in calls {
+    if c.0 == "voice.mute" && settings::flag(Some(c.1), "muted") { saw_muted_true = true }
+  }
+  vc_app_must(saw_muted_true && voice_call_state.untracked().user_muted && !voice_rt.capture_on, "mute suppresses capture and sends voice.mute=true")
+  speech_record.v = false
+  h.app_said = prev_said
+
+  // 2. P1-2: Full delegation timeline (unloaded -> historical seq=5 -> clientKey ack -> echo seq=10 -> reply seq=11), NO hand-set baseline
+  voice_call_reset()
+  kept_reset()
+  let mut chat_json : Option[codec::Json] = Option::None
+  let chat_rev = signals::signal(0)
+  let mut send_cb : Option[(Result[codec::Json, codec::Json]) -> Unit] = Option::None
+  calls.clear()
+  let src_del = made_source(
+    topic=fn(name, _) {
+      if name == "chat" {
+        chat_rev.get() |> ignore
+        chat_json
+      } else {
+        Option::None
+      }
+    },
+    call=fn(name, params, cb) {
+      calls.push((name, params))
+      if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-del-r5"))])))
+      } else if name == "chat.send" {
+        send_cb = Some(cb)
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  let r_del = chat_ref("ws-1/st-1", "s-del")
+  let ck_del = voice_call_chat_key(r_del)
+  let set_chat = fn(j : Option[codec::Json]) -> Unit {
+    chat_json = j
+    chat_rev.set(chat_rev.untracked() + 1)
+    chat_reads_forget_from(src_del, r_del)
+  }
+  voice_begin_with_provider(src_del, "gemini", "ws-1", "ws-1/st-1", ck_del, "Del", 1.0, "s-del", "", "")
+  let snap_del = settings::obj([
+    ("sessionId", settings::str("vs-del-r5")),
+    ("provider", settings::str("gemini")),
+    ("chatKey", settings::str(ck_del)),
+    ("phase", settings::str("delegating")),
+    ("muted", codec::Json::False),
+    ("userTranscript", settings::str("")),
+    ("assistantTranscript", settings::str("")),
+    ("pendingDelegation", settings::obj([("id", settings::str("del-echo")), ("prompt", settings::str("run check"))])),
+    ("stopAgentSeq", codec::Json::Number(0.0, Option::None)),
+    ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+    ("errorCode", settings::str("")),
+    ("errorMessage", settings::str("")),
+  ])
+  voice_sync_session(src_del, Some(snap_del))
+  // chat.send acknowledges with clientKey "ck-echo-1"
+  match send_cb {
+    Some(cb) => cb(Ok(settings::obj([("clientKey", settings::str("ck-echo-1"))])))
+    Option::None => panic("expected chat.send callback")
+  }
+  // Step A: chat unloaded
+  let obs0 = voice_chat_observe(src_del, r_del)
+  voice_on_agent_state(src_del, ck_del, obs0.running, obs0.reply_seq, obs0.reply_text, loaded=obs0.loaded, matched_user_seq=obs0.matched_user_seq)
+  // Step B: chat loaded with historical agent reply seq=5, user message NOT echoed yet
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([
+        ("seq", codec::Json::Number(5.0, Option::None)),
+        ("authorKind", settings::str("agent")),
+        ("text", settings::str("OLD HISTORY")),
+      ]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  let obs1 = voice_chat_observe(src_del, r_del)
+  vc_app_must(obs1.loaded && obs1.matched_user_seq == 0L && obs1.reply_seq == 0L, "unmatched clientKey must not surface historical seq=5 (loaded=" + obs1.loaded.to_string() + ", matched=" + obs1.matched_user_seq.to_string() + ", reply=" + obs1.reply_seq.to_string() + ")")
+  voice_on_agent_state(src_del, ck_del, obs1.running, obs1.reply_seq, obs1.reply_text, loaded=obs1.loaded, matched_user_seq=obs1.matched_user_seq)
+  let mut any_res = false
+  for c in calls { if c.0 == "voice.delegationResult" { any_res = true } }
+  vc_app_must(!any_res, "historical reply must not be reported")
+  // Step C: user message echoed at seq=10 (still idle, no new agent reply yet)
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([
+        ("seq", codec::Json::Number(5.0, Option::None)),
+        ("authorKind", settings::str("agent")),
+        ("text", settings::str("OLD HISTORY")),
+      ]),
+      settings::obj([
+        ("seq", codec::Json::Number(10.0, Option::None)),
+        ("authorKind", settings::str("user")),
+        ("mine", codec::Json::True),
+        ("outgoing", settings::str("ck-echo-1")),
+        ("text", settings::str("run check")),
+      ]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  let obs2 = voice_chat_observe(src_del, r_del)
+  vc_app_must(obs2.loaded && obs2.matched_user_seq == 10L && obs2.reply_seq == 0L, "echoed user seq=10 recorded, old seq=5 excluded")
+  voice_on_agent_state(src_del, ck_del, obs2.running, obs2.reply_seq, obs2.reply_text, loaded=obs2.loaded, matched_user_seq=obs2.matched_user_seq)
+  for c in calls { if c.0 == "voice.delegationResult" { any_res = true } }
+  vc_app_must(!any_res, "still waits for target agent reply after user echo")
+  // Step D: target agent reply arrives at seq=11
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([
+        ("seq", codec::Json::Number(5.0, Option::None)),
+        ("authorKind", settings::str("agent")),
+        ("text", settings::str("OLD HISTORY")),
+      ]),
+      settings::obj([
+        ("seq", codec::Json::Number(10.0, Option::None)),
+        ("authorKind", settings::str("user")),
+        ("mine", codec::Json::True),
+        ("outgoing", settings::str("ck-echo-1")),
+        ("text", settings::str("run check")),
+      ]),
+      settings::obj([
+        ("seq", codec::Json::Number(11.0, Option::None)),
+        ("authorKind", settings::str("agent")),
+        ("text", settings::str("NEW REPLY 11")),
+      ]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  let obs3 = voice_chat_observe(src_del, r_del)
+  voice_on_agent_state(src_del, ck_del, obs3.running, obs3.reply_seq, obs3.reply_text, loaded=obs3.loaded, matched_user_seq=obs3.matched_user_seq)
+  let mut got_11 = false
+  for c in calls {
+    if c.0 == "voice.delegationResult" && settings::text(Some(c.1), "output") == "NEW REPLY 11" { got_11 = true }
+  }
+  vc_app_must(got_11, "target reply seq=11 reported")
+
+  // 3. Single-shot stopAgentSeq (no retry on Err) and resets cleanly across new calls
+  voice_call_reset()
+  let mut stop_calls = 0
+  let stop_chat = settings::obj([
+    ("messages", codec::Json::Array([])),
+    ("agents", codec::Json::Array([
+      settings::obj([
+        ("status", settings::str("running")),
+        ("session", settings::obj([("key", settings::str("ag-1"))])),
+      ]),
+    ])),
+  ])
+  let src_stop = made_source(
+    topic=fn(name, _) {
+      if name == "chat" { Some(stop_chat) } else { Option::None }
+    },
+    call=fn(name, _, cb) {
+      if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-stop-1"))])))
+      } else if name == "session.stop" {
+        stop_calls += 1
+        cb(Err(settings::obj([("code", settings::str("transient"))])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  voice_begin_with_provider(src_stop, "gemini", "ws-1", "ws-1/st-1", "k-st", "Stop", 1.0, "s-st", "", "")
+  let snap_stop1 = settings::obj([
+    ("sessionId", settings::str("vs-stop-1")),
+    ("provider", settings::str("gemini")),
+    ("chatKey", settings::str("k-st")),
+    ("phase", settings::str("listening")),
+    ("muted", codec::Json::False),
+    ("userTranscript", settings::str("")),
+    ("assistantTranscript", settings::str("")),
+    ("stopAgentSeq", codec::Json::Number(1.0, Option::None)),
+    ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+    ("errorCode", settings::str("")),
+    ("errorMessage", settings::str("")),
+  ])
+  voice_sync_session(src_stop, Some(snap_stop1))
+  vc_app_must(stop_calls == 1 && voice_rt.stop_seen_seq == 1L && !voice_rt.stop_pending && !voice_pending_stop_sig.untracked(), "session.stop fires once with no background retry")
+  // New call resets stop_seen_seq back to 0 so seq=1 on call B is NOT skipped
+  voice_begin_with_provider(src_stop, "gemini", "ws-1", "ws-1/st-1", "k-st-2", "Stop2", 2.0, "s-st", "", "")
+  vc_app_must(voice_rt.stop_seen_seq == 0L && !voice_rt.stop_pending, "new call resets stop_seen_seq")
+  // Stale expected_gen snapshot is ignored (P1-A defense in depth)
+  voice_sync_session(src_stop, Some(snap_stop1), expected_gen=voice_rt.start_gen - 1L)
+  vc_app_must(stop_calls == 1, "stale expected_gen snapshot ignored")
+
+  // 4. P1-4: Cancel before late chat.send Err suppresses delegationResult; 3x failure ends call cleanly
+  voice_call_reset()
+  calls.clear()
+  let mut err_send_cb : Option[(Result[codec::Json, codec::Json]) -> Unit] = Option::None
+  let src_p14 = made_source(call=fn(name, params, cb) {
+    calls.push((name, params))
+    if name == "voice.start" {
+      cb(Ok(settings::obj([("sessionId", settings::str("vs-p14"))])))
+    } else if name == "chat.send" {
+      err_send_cb = Some(cb)
+    } else if name == "voice.delegationResult" {
+      cb(Err(settings::obj([("code", settings::str("net")), ("message", settings::str("boom"))])))
+    } else {
+      cb(Ok(settings::obj([])))
+    }
+  })
+  voice_begin_with_provider(src_p14, "gemini", "ws-1", "ws-1/st-1", "k-p14", "P14", 1.0, "s-p14", "", "")
+  let snap_p14 = settings::obj([
+    ("sessionId", settings::str("vs-p14")),
+    ("provider", settings::str("gemini")),
+    ("chatKey", settings::str("k-p14")),
+    ("phase", settings::str("delegating")),
+    ("muted", codec::Json::False),
+    ("userTranscript", settings::str("")),
+    ("assistantTranscript", settings::str("")),
+    ("pendingDelegation", settings::obj([("id", settings::str("del-cancel")), ("prompt", settings::str("x"))])),
+    ("stopAgentSeq", codec::Json::Number(0.0, Option::None)),
+    ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+    ("errorCode", settings::str("")),
+    ("errorMessage", settings::str("")),
+  ])
+  voice_sync_session(src_p14, Some(snap_p14))
+  // Snapshot clears delegation BEFORE chat.send Err arrives
+  let snap_p14_clr = settings::obj([
+    ("sessionId", settings::str("vs-p14")),
+    ("provider", settings::str("gemini")),
+    ("chatKey", settings::str("k-p14")),
+    ("phase", settings::str("listening")),
+    ("muted", codec::Json::False),
+    ("userTranscript", settings::str("")),
+    ("assistantTranscript", settings::str("")),
+    ("stopAgentSeq", codec::Json::Number(0.0, Option::None)),
+    ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+    ("errorCode", settings::str("")),
+    ("errorMessage", settings::str("")),
+  ])
+  voice_sync_session(src_p14, Some(snap_p14_clr))
+  match err_send_cb {
+    Some(cb) => cb(Err(settings::obj([("code", settings::str("fail")), ("message", settings::str("late err"))])))
+    Option::None => panic("expected chat.send callback")
+  }
+  let mut dr_count = 0
+  for c in calls { if c.0 == "voice.delegationResult" { dr_count += 1 } }
+  vc_app_must(dr_count == 0, "late chat.send Err after cancel must not send delegationResult")
+  // Exhausting 3 delegationResult retries calls voice.stop and transitions UI to error (Core won't hang in delegating)
+  let snap_p14_2 = settings::obj([
+    ("sessionId", settings::str("vs-p14")),
+    ("provider", settings::str("gemini")),
+    ("chatKey", settings::str("k-p14")),
+    ("phase", settings::str("delegating")),
+    ("muted", codec::Json::False),
+    ("userTranscript", settings::str("")),
+    ("assistantTranscript", settings::str("")),
+    ("pendingDelegation", settings::obj([("id", settings::str("del-exhaust")), ("prompt", settings::str("y"))])),
+    ("stopAgentSeq", codec::Json::Number(0.0, Option::None)),
+    ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+    ("errorCode", settings::str("")),
+    ("errorMessage", settings::str("")),
+  ])
+  voice_sync_session(src_p14, Some(snap_p14_2))
+  voice_complete_delegation(src_p14, "del-exhaust", "result payload")
+  let mut dr_exhaust = 0
+  let mut stopped_on_exhaust = false
+  for c in calls {
+    if c.0 == "voice.delegationResult" && settings::text(Some(c.1), "delegationId") == "del-exhaust" { dr_exhaust += 1 }
+    if c.0 == "voice.stop" && settings::text(Some(c.1), "sessionId") == "vs-p14" { stopped_on_exhaust = true }
+  }
+  let end_p14 = voice_call_state.untracked()
+  vc_app_must(dr_exhaust == 3 && stopped_on_exhaust && end_p14.phase == "error" && end_p14.error_code == "delegation_failed", "exhausted delegationResult stops remote call and reports error")
+
+  // 5. P1-5: Signing out unrelated account B keeps A's call running; signing out A stops even while muted
+  voice_call_reset()
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    session_id: "vs-owner-a",
+    provider: "gemini",
+    ws: "ws-a",
+    phase: "listening",
+    user_muted: true,
+    owner_sub: "acct-a",
+  })
+  voice_on_owner_revoked("acct-b", "")
+  vc_app_must(voice_call_state.untracked().session_id == "vs-owner-a" && voice_call_active_untracked(), "signing out unrelated account B keeps A's call running")
+  voice_on_owner_revoked("acct-a", "")
+  vc_app_must(!voice_call_active_untracked() && voice_call_state.untracked().phase == "ended", "signing out owner account A stops muted call")
+  voice_call_reset()
+}
+
+fn vc_r6_snap(sid : String, ck : String, phase : String, stop_seq : Double, del_id : String, del_prompt : String) -> codec::Json {
+  let pairs : Array[(String, codec::Json)] = [
+    ("sessionId", settings::str(sid)),
+    ("provider", settings::str("gemini")),
+    ("chatKey", settings::str(ck)),
+    ("phase", settings::str(phase)),
+    ("muted", codec::Json::False),
+    ("userTranscript", settings::str("")),
+    ("assistantTranscript", settings::str("")),
+    ("stopAgentSeq", codec::Json::Number(stop_seq, Option::None)),
+    ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+    ("errorCode", settings::str("")),
+    ("errorMessage", settings::str("")),
+  ]
+  if del_id != "" {
+    pairs.push(("pendingDelegation", settings::obj([("id", settings::str(del_id)), ("prompt", settings::str(del_prompt))])))
+  }
+  settings::obj(pairs)
+}
+
+fn vc_r6_agent_chat(keys : Array[String]) -> codec::Json {
+  let agents : Array[codec::Json] = []
+  for k in keys {
+    agents.push(settings::obj([
+      ("status", settings::str("running")),
+      ("session", settings::obj([("key", settings::str(k))])),
+    ]))
+  }
+  settings::obj([
+    ("messages", codec::Json::Array([])),
+    ("agents", codec::Json::Array(agents)),
+  ])
+}
+
+test "voice_call Round 6 regressions: ACK gate, idle grace, outbox failed/unsure, desktop prefs order" {
+  let r_st = chat_ref("ws-1/st-1", "s-r6-stop")
+  let ck_st = voice_call_chat_key(r_st)
+  // 5. ACK gate (baseline 5, unrelated reply 6 ignored before ACK) + ACK triggers immediate recheck (echo 10 + reply 11)
+  voice_call_reset()
+  kept_reset()
+  let mut ack_cb : Option[(Result[codec::Json, codec::Json]) -> Unit] = Option::None
+  let mut r6_results : Array[String] = []
+  let mut ack_chat_j : Option[codec::Json] = Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(5.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("BASE 5"))]),
+      settings::obj([("seq", codec::Json::Number(6.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("UNRELATED 6"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ]))
+  let src_ack = made_source(
+    topic=fn(name, _) { if name == "chat" { ack_chat_j } else { Option::None } },
+    call=fn(name, params, cb) {
+      if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-r6-ack"))])))
+      } else if name == "chat.send" {
+        ack_cb = Some(cb)
+      } else if name == "voice.delegationResult" {
+        r6_results.push(settings::text(Some(params), "output"))
+        cb(Ok(settings::obj([])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  let set_ack_chat = fn(j : Option[codec::Json]) -> Unit {
+    ack_chat_j = j
+    chat_inputs_left_from(src_ack, r_st)
+  }
+  voice_begin_with_provider(src_ack, "gemini", "ws-1", "ws-1/st-1", ck_st, "Ack", 1.0, "s-r6-stop", "", "")
+  voice_sync_session(src_ack, Some(vc_r6_snap("vs-r6-ack", ck_st, "delegating", 0.0, "del-ack", "go")))
+  let obs_pre = voice_chat_observe(src_ack, r_st)
+  voice_on_agent_state(src_ack, ck_st, obs_pre.running, obs_pre.reply_seq, obs_pre.reply_text, loaded=obs_pre.loaded, matched_user_seq=obs_pre.matched_user_seq, expected_gen=voice_rt.start_gen, observed_del_id="del-ack")
+  vc_app_must(r6_results.is_empty(), "unrelated reply seq=6 before ACK must be ignored even with baseline=5")
+  // Echo 10 + reply 11 already arrived before ACK -> ACK triggers immediate recheck
+  set_ack_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(5.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("BASE 5"))]),
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("user")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-ack")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("REAL ANSWER 11"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  match ack_cb {
+    Some(cb) => cb(Ok(settings::obj([("clientKey", settings::str("ck-ack"))])))
+    Option::None => panic("expected chat.send callback")
+  }
+  vc_app_must(r6_results.length() == 1 && r6_results[0] == "REAL ANSWER 11", "ACK immediate recheck delivers reply 11")
+
+  // 6. echo(10) + running -> idle -> reply(11) never prematurely emits "no new message"; true no-output settles via idle timeout
+  voice_call_reset()
+  kept_reset()
+  r6_results = []
+  ack_cb = Option::None
+  set_ack_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("user")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-grace")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([settings::obj([("status", settings::str("running")), ("session", settings::obj([("key", settings::str("ag-g"))]))])])),
+  ])))
+  voice_begin_with_provider(src_ack, "gemini", "ws-1", "ws-1/st-1", ck_st, "Grace", 1.0, "s-r6-stop", "", "")
+  voice_sync_session(src_ack, Some(vc_r6_snap("vs-r6-ack", ck_st, "delegating", 0.0, "del-grace", "go")))
+  match ack_cb {
+    Some(cb) => cb(Ok(settings::obj([("clientKey", settings::str("ck-grace"))])))
+    Option::None => panic("expected chat.send callback")
+  }
+  vc_app_must(voice_rt.delegation_seen_running && r6_results.is_empty(), "running observed after echo 10")
+  // Streaming/interim reply while agent is still running must NOT complete early
+  set_ack_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("user")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-grace")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("PARTIAL 11"))]),
+    ])),
+    ("agents", codec::Json::Array([settings::obj([("status", settings::str("running")), ("session", settings::obj([("key", settings::str("ag-g"))]))])])),
+  ])))
+  let obs_stream = voice_chat_observe(src_ack, r_st)
+  voice_on_agent_state(src_ack, ck_st, obs_stream.running, obs_stream.reply_seq, obs_stream.reply_text, loaded=obs_stream.loaded, matched_user_seq=obs_stream.matched_user_seq, expected_gen=voice_rt.start_gen, observed_del_id="del-grace")
+  vc_app_must(r6_results.is_empty() && voice_rt.delegation_awaiting_reply, "interim text while running=true must NOT report early")
+  // First idle snapshot arrives BEFORE reply 11
+  set_ack_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("user")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-grace")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  let obs_idle = voice_chat_observe(src_ack, r_st)
+  voice_on_agent_state(src_ack, ck_st, obs_idle.running, obs_idle.reply_seq, obs_idle.reply_text, loaded=obs_idle.loaded, matched_user_seq=obs_idle.matched_user_seq, expected_gen=voice_rt.start_gen, observed_del_id="del-grace")
+  vc_app_must(r6_results.is_empty() && voice_rt.delegation_awaiting_reply, "first idle snapshot must NOT report no new message")
+  // Reply 11 lands during grace -> delivers real answer
+  set_ack_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("user")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-grace")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("LATE REPLY 11"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  let obs_late = voice_chat_observe(src_ack, r_st)
+  voice_on_agent_state(src_ack, ck_st, obs_late.running, obs_late.reply_seq, obs_late.reply_text, loaded=obs_late.loaded, matched_user_seq=obs_late.matched_user_seq, expected_gen=voice_rt.start_gen, observed_del_id="del-grace")
+  vc_app_must(r6_results.length() == 1 && r6_results[0] == "LATE REPLY 11", "late reply during grace delivered")
+  // True no-output settles via voice_on_delegation_idle_timeout
+  r6_results = []
+  ack_cb = Option::None
+  set_ack_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(20.0, Option::None)), ("authorKind", settings::str("user")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-none")), ("text", settings::str("silent"))]),
+    ])),
+    ("agents", codec::Json::Array([settings::obj([("status", settings::str("running")), ("session", settings::obj([("key", settings::str("ag-g2"))]))])])),
+  ])))
+  voice_sync_session(src_ack, Some(vc_r6_snap("vs-r6-ack", ck_st, "delegating", 0.0, "del-none", "silent")))
+  match ack_cb {
+    Some(cb) => cb(Ok(settings::obj([("clientKey", settings::str("ck-none"))])))
+    Option::None => panic("expected chat.send callback")
+  }
+  set_ack_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(20.0, Option::None)), ("authorKind", settings::str("user")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-none")), ("text", settings::str("silent"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  voice_on_delegation_idle_timeout(src_ack, voice_rt.start_gen, "del-none")
+  vc_app_must(r6_results.length() == 1 && r6_results[0] == "Agent finished with no new message.", "idle timeout reports no new message when truly empty")
+
+  // 7. Outbox terminal failure (!unsure) reports immediately; unsure/offline settles via delivery timeout
+  voice_call_reset()
+  kept_reset()
+  r6_results = []
+  ack_cb = Option::None
+  set_ack_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([])),
+    ("agents", codec::Json::Array([])),
+    ("outbox", codec::Json::Array([
+      settings::obj([
+        ("id", settings::str("ck-rej")),
+        ("text", settings::str("hi")),
+        ("state", settings::str("failed")),
+        ("error", settings::str("HTTP 403")),
+        ("unsure", codec::Json::False),
+      ]),
+    ])),
+  ])))
+  voice_begin_with_provider(src_ack, "gemini", "ws-1", "ws-1/st-1", ck_st, "Outbox", 1.0, "s-r6-stop", "", "")
+  voice_sync_session(src_ack, Some(vc_r6_snap("vs-r6-ack", ck_st, "delegating", 0.0, "del-rej", "hi")))
+  match ack_cb {
+    Some(cb) => cb(Ok(settings::obj([("clientKey", settings::str("ck-rej"))])))
+    Option::None => panic("expected chat.send callback")
+  }
+  vc_app_must(r6_results.length() == 1 && r6_results[0].contains("HTTP 403") && !voice_rt.delegation_awaiting_reply, "terminal outbox failure reports once immediately")
+  // Unsure/offline waits and settles via delivery timeout
+  r6_results = []
+  ack_cb = Option::None
+  set_ack_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([])),
+    ("agents", codec::Json::Array([])),
+    ("outbox", codec::Json::Array([
+      settings::obj([
+        ("id", settings::str("ck-unsure")),
+        ("text", settings::str("hi")),
+        ("state", settings::str("failed")),
+        ("error", settings::str("offline")),
+        ("unsure", codec::Json::True),
+      ]),
+    ])),
+  ])))
+  voice_sync_session(src_ack, Some(vc_r6_snap("vs-r6-ack", ck_st, "delegating", 0.0, "del-unsure", "hi")))
+  match ack_cb {
+    Some(cb) => cb(Ok(settings::obj([("clientKey", settings::str("ck-unsure"))])))
+    Option::None => panic("expected chat.send callback")
+  }
+  vc_app_must(r6_results.is_empty() && voice_rt.delegation_awaiting_reply, "unsure outbox waits for delivery timeout")
+  voice_on_delegation_delivery_timeout(src_ack, voice_rt.start_gen, "del-unsure")
+  vc_app_must(r6_results.length() == 1 && r6_results[0].contains("timed out"), "delivery timeout distinguishes undelivered message")
+
+  // 8. voice_restore_prefs_in_order preserves QCC dryRun/keys/reasoning with zero dryRun:null/keys:null
+  if settings::skydive_desktop_here() {
+    voice_call_reset()
+    settings::reset()
+    settings::skydive_reset()
+    let mut pref_writes : Array[codec::Json] = []
+    let prefs_no_src = settings::obj([
+      ("voiceCodexProfile", settings::obj([
+        ("station", settings::str("ws-1/st-1")),
+        ("id", settings::str("pf-voice")),
+        ("label", settings::str("Voice")),
+      ])),
+      ("qcc", settings::obj([
+        ("dryRun", settings::str("1")),
+        ("keys", settings::str("Ctrl+K")),
+        ("reasoning", settings::str("high")),
+      ])),
+    ])
+    voice_restore_prefs_in_order(Some(prefs_no_src), fn(name, params, cb) {
+      if name == "prefs.set" { pref_writes.push(params) }
+      cb(Ok(settings::obj([])))
+    })
+    // Simulate a second `host_reacts` pass with the same prefs snapshot
+    voice_restore_prefs_in_order(Some(prefs_no_src), fn(name, params, cb) {
+      if name == "prefs.set" { pref_writes.push(params) }
+      cb(Ok(settings::obj([])))
+    })
+    let sk_after = settings::skydive_state_untracked()
+    let mut clobbered = false
+    for pw in pref_writes {
+      let qcc_w = settings::field(Some(pw), "qcc")
+      if settings::field(qcc_w, "dryRun") is Some(codec::Json::Null) || settings::field(qcc_w, "keys") is Some(codec::Json::Null) {
+        clobbered = true
+      }
+    }
+    vc_app_must(sk_after.dry_run && sk_after.hotkey_accel == "Ctrl+K" && sk_after.reasoning == "high" && !clobbered, "ordered restore keeps dryRun/keys/reasoning without null writes")
+    vc_app_must(sk_after.auth_source == "profile" && sk_after.auth_profile_id == "pf-voice", "ordered restore backfills missing Codex source")
+    // Explicit QCC source is retained and never overwritten by voiceCodexProfile
+    voice_call_reset()
+    settings::reset()
+    settings::skydive_reset()
+    let prefs_with_src = settings::obj([
+      ("voiceCodexProfile", settings::obj([
+        ("station", settings::str("ws-1/st-1")),
+        ("id", settings::str("pf-voice")),
+        ("label", settings::str("Voice")),
+      ])),
+      ("qcc", settings::obj([
+        ("source", settings::str("profile")),
+        ("station", settings::str("ws-1/st-1")),
+        ("profile", settings::str("pf-qcc")),
+        ("label", settings::str("QCC")),
+      ])),
+    ])
+    voice_restore_prefs_in_order(Some(prefs_with_src), fn(_, _, cb) { cb(Ok(settings::obj([]))) })
+    vc_app_must(settings::skydive_state_untracked().auth_profile_id == "pf-qcc", "explicit QCC profile is preserved")
+    settings::skydive_reset()
+  }
+  voice_call_reset()
+}
+
+fn vc_r7_agent(key : String, status : String, last_turn~ : String = "", about~ : Option[Double] = Option::None) -> codec::Json {
+  let sess_pairs : Array[(String, codec::Json)] = [("key", settings::str(key))]
+  if last_turn != "" || about is Some(_) {
+    let lt_pairs : Array[(String, codec::Json)] = []
+    if last_turn != "" {
+      lt_pairs.push(("id", settings::str(last_turn)))
+    }
+    match about {
+      Some(ab) => lt_pairs.push(("about", settings::obj([("seq", codec::Json::Number(ab, Option::None))])))
+      Option::None => ()
+    }
+    sess_pairs.push(("lastTurn", settings::obj(lt_pairs)))
+  }
+  settings::obj([
+    ("status", settings::str(status)),
+    ("session", settings::obj(sess_pairs)),
+  ])
+}
+
+test "voice_call Round 7 frame-clock timers, cancel tokens, turn isolation, progress hold, and anchored 8s grace" {
+  let t = ui::Tester::new(fn(_) { }, tree=fn(_) { }, loc="src/sfbase/voice_call_test.pion@stillfail")
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let r_st = ChatRef::{ station: "ws-1/st-1", session: "s-r7", title: "R7", station_name: "Mac", chat_id: "" }
+  let ck_st = voice_call_chat_key(r_st)
+  let wall_now = fn() -> Double { 1790000000000.0 }
+  let mut chat_j : Option[codec::Json] = Option::None
+  let mut send_cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let mut stop_keys : Array[String] = []
+  let mut stop_cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let mut results : Array[String] = []
+  let base_src = made_source(
+    topic=fn(name, _) { if name == "chat" { chat_j } else { Option::None } },
+    call=fn(name, params, cb) {
+      if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-r7"))])))
+      } else if name == "chat.send" {
+        send_cbs.push(cb)
+      } else if name == "session.stop" {
+        stop_keys.push(settings::text(Some(params), "key"))
+        stop_cbs.push(cb)
+      } else if name == "voice.delegationResult" {
+        results.push(settings::text(Some(params), "output"))
+        cb(Ok(settings::obj([])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  let src = Source::{ ..base_src, now: wall_now }
+  let set_chat = fn(j : Option[codec::Json]) -> Unit {
+    chat_j = j
+    chat_inputs_left_from(src, r_st)
+  }
+  let reset_r7 = fn() -> Unit {
+    voice_call_reset()
+    kept_reset()
+    chat_j = Option::None
+    chat_inputs_left_from(src, r_st)
+    send_cbs = []
+    stop_keys = []
+    stop_cbs = []
+    results = []
+    voice_begin_with_provider(src, "gemini", "ws-1", "ws-1/st-1", ck_st, "R7", 1.0, "s-r7", "", "")
+  }
+  let drive_obs = fn(del_id : String) -> Unit {
+    let obs = voice_chat_observe(src, r_st)
+    voice_on_agent_state(
+      src,
+      ck_st,
+      obs.running,
+      obs.reply_seq,
+      obs.reply_text,
+      loaded=obs.loaded,
+      matched_user_seq=obs.matched_user_seq,
+      expected_gen=voice_rt.start_gen,
+      observed_del_id=del_id,
+      outbox_state=obs.outbox_state,
+      outbox_unsure=obs.outbox_unsure,
+      outbox_error=obs.outbox_error,
+      last_entry_seq=obs.last_entry_seq,
+      next_user_seq=obs.next_user_seq,
+      terminal_status=obs.terminal_status,
+      turn_ended=obs.turn_ended,
+    )
+  }
+  let advance = fn(ms : Double) -> Unit {
+    t.run_for(ms)
+  }
+  // Ensure frame clock starts well below wall clock (1790000000000.0).
+  vc_app_must(tree.root().logic_at() < 1000000.0, "frame clock must be separated from Unix wall clock")
+
+  // 1a. Unloaded chat: cancel 10 s timer arms eagerly and fires on frame clock (despite src.now = 1790000000000.0).
+  reset_r7()
+  voice_sync_session(src, Some(vc_r6_snap("vs-r7", ck_st, "delegating", 0.0, "del-u1", "go")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r7", ck_st, "listening", 1.0, "", "")))
+  vc_app_must(voice_rt.stop_pending && voice_rt.stop_cancel_timer is Some(_), "unloaded cancel arms 10s timer eagerly")
+  advance(9900.0)
+  vc_app_must(voice_rt.stop_pending, "cancel not settled before 10s")
+  advance(200.0)
+  vc_app_must(!voice_rt.stop_pending && voice_rt.stop_cancel_timer is Option::None, "unloaded cancel settles at 10s frame clock")
+
+  // 1b. Unloaded chat: delivery 15 s timer arms eagerly inside chat.send ACK and fires on frame clock.
+  reset_r7()
+  voice_sync_session(src, Some(vc_r6_snap("vs-r7", ck_st, "delegating", 0.0, "del-u2", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-u2"))])))
+  vc_app_must(results.is_empty() && voice_rt.delegation_delivery_timer is Some(_), "unloaded ACK arms 15s delivery timer eagerly")
+  advance(14900.0)
+  vc_app_must(results.is_empty(), "delivery not timed out before 15s")
+  advance(200.0)
+  vc_app_must(results.length() == 1 && results[0].contains("timed out"), "unloaded delivery settles at 15s frame clock")
+
+  // 1c. Snapshot removing delegation clears delivery timer WITHOUT touching independent stop_cancel_timer.
+  reset_r7()
+  voice_sync_session(src, Some(vc_r6_snap("vs-r7", ck_st, "delegating", 0.0, "del-u3", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-u3"))])))
+  vc_app_must(voice_rt.delegation_delivery_timer is Some(_), "delivery timer armed")
+  voice_sync_session(src, Some(vc_r6_snap("vs-r7", ck_st, "listening", 1.0, "", "")))
+  vc_app_must(voice_rt.delegation_delivery_timer is Option::None && voice_rt.stop_cancel_timer is Some(_), "del_id==empty clears delivery timer and keeps stop cancel timer")
+  advance(10100.0)
+  vc_app_must(!voice_rt.stop_pending && results.is_empty(), "stop cancel fires cleanly with zero stray delivery result")
+
+  // 2. Coalesced cancel(seq=1) -> stop(seq=2) shares original 10s deadline; LATE-B never stopped.
+  reset_r7()
+  set_chat(Some(vc_r6_agent_chat([])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r7", ck_st, "delegating", 0.0, "del-c", "go")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r7", ck_st, "listening", 1.0, "", "")))
+  let tok1 = voice_rt.stop_cancel_token
+  advance(5000.0)
+  voice_sync_session(src, Some(vc_r6_snap("vs-r7", ck_st, "listening", 2.0, "", "")))
+  vc_app_must(voice_rt.stop_cancel_token == tok1 && voice_rt.stop_seen_seq == 2L && voice_rt.stop_pending, "coalesced seq=2 keeps original cancel token")
+  advance(4900.0)
+  vc_app_must(voice_rt.stop_pending, "still pending at 9.9s")
+  advance(200.0)
+  vc_app_must(!voice_rt.stop_pending && voice_rt.stop_cancel_timer is Option::None && !voice_pending_stop_sig.untracked(), "coalesced stop completes seq=2 at original 10s deadline")
+  set_chat(Some(vc_r6_agent_chat(["LATE-B"])))
+  voice_try_flush_pending_stop(src)
+  vc_app_must(stop_keys.is_empty(), "LATE-B after completed coalesced cancel is never stopped")
+
+  // 4a. Terminal statuses failed / aborted / final after echo with NO running seen close via 2s grace.
+  let term_cases : Array[(String, String)] = [
+    ("failed", "Agent failed without a reply."),
+    ("aborted", "Agent aborted without a reply."),
+    ("final", "Agent finished with no new message."),
+  ]
+  for tc in term_cases {
+    reset_r7()
+    set_chat(Some(settings::obj([
+      ("messages", codec::Json::Array([
+        settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-" + tc.0)), ("text", settings::str("go"))]),
+      ])),
+      ("agents", codec::Json::Array([vc_r7_agent("ag-t", tc.0)])),
+    ])))
+    voice_sync_session(src, Some(vc_r6_snap("vs-r7", ck_st, "delegating", 0.0, "del-" + tc.0, "go")))
+    send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-" + tc.0))])))
+    vc_app_must(results.is_empty() && voice_rt.delegation_idle_timer is Some(_), tc.0 + " enters 2s idle grace")
+    advance(2100.0)
+    vc_app_must(results.length() == 1 && results[0] == tc.1, tc.0 + " settles with expected message (got " + (if results.is_empty() { "none" } else { results[0] }) + ")")
+  }
+
+  // 4b. Next user msg 11 + reply 12 is strictly isolated from old delegation (echo 10).
+  reset_r7()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-iso")), ("text", settings::str("old"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("text", settings::str("next user"))]),
+      settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("OTHER-REPLY"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  let (iso_loaded, iso_m, iso_next, iso_r, iso_txt) = voice_latest_agent_reply_turn(src, r_st, client_key="ck-iso")
+  vc_app_must(iso_loaded && iso_m == 10L && iso_next == 11L && iso_r == 0L && iso_txt == "", "turn boundary blocks reply 12 past user 11")
+  voice_sync_session(src, Some(vc_r6_snap("vs-r7", ck_st, "delegating", 0.0, "del-iso", "old")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-iso"))])))
+  vc_app_must(results.length() == 1 && results[0] == "Agent finished with no new message.", "never steals OTHER-REPLY seq=12")
+
+  // 4c. Quiet-turn 30s closes when !running and no terminal/turn-end marker arrived.
+  reset_r7()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-q")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r7", ck_st, "delegating", 0.0, "del-q", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-q"))])))
+  vc_app_must(results.is_empty() && voice_rt.delegation_quiet_timer is Some(_), "quiet turn arms 30s timer")
+  advance(29900.0)
+  vc_app_must(results.is_empty(), "quiet turn still waiting before 30s")
+  advance(200.0)
+  vc_app_must(results.length() == 1 && results[0] == "Agent did not respond in time.", "quiet turn settles at 30s frame clock")
+
+  // 5. Progress 11 seen while running stays held at first idle snapshot; final 12 at +100ms wins.
+  reset_r7()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-p")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-p", "running")])),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r7", ck_st, "delegating", 0.0, "del-p", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-p"))])))
+  vc_app_must(voice_rt.delegation_seen_running && voice_rt.delegation_running_reply_seq == 11L && results.is_empty(), "recorded running progress 11")
+  // State flips to idle while progress11 is still in messages
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-p")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  drive_obs("del-p")
+  vc_app_must(results.is_empty() && voice_rt.delegation_idle_timer is Some(_), "unchanged progress11 held during idle grace")
+  advance(100.0)
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-p")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+      settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("final12"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  drive_obs("del-p")
+  vc_app_must(results.length() == 1 && results[0] == "final12", "final12 at +100ms supersedes progress11")
+
+  // 6. idle(t=0, lastEntry=10) -> t=1s lastEntry=11 -> t=3s body11 extends to idle_start+8s and delivers body11.
+  reset_r7()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-ext")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-e", "running")])),
+    ("lastEntry", codec::Json::Number(10.0, Option::None)),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r7", ck_st, "delegating", 0.0, "del-ext", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-ext"))])))
+  // Enter idle at t=0 with lastEntry=10 (2s grace)
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-ext")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(10.0, Option::None)),
+  ])))
+  drive_obs("del-ext")
+  vc_app_must(!voice_rt.delegation_idle_extended && voice_rt.delegation_idle_timer is Some(_), "starts with 2s grace")
+  advance(1000.0)
+  // t=1s: lastEntry advances to 11 (body not yet arrived) -> extends to idle_start + 8000ms
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-ext")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(11.0, Option::None)),
+  ])))
+  drive_obs("del-ext")
+  vc_app_must(voice_rt.delegation_idle_extended, "grace extended when lastEntry advances to 11")
+  advance(1500.0)
+  vc_app_must(results.is_empty(), "still waiting past original 2s grace at t=2.5s")
+  advance(500.0)
+  // t=3s: body11 arrives -> delivered cleanly!
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-ext")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("body11"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(11.0, Option::None)),
+  ])))
+  drive_obs("del-ext")
+  vc_app_must(results.length() == 1 && results[0] == "body11", "body11 arriving at t=3s delivered under anchored 8s grace")
+
+  // 6b. Fixed 8s cap: further lastEntry=12 at t=5s does NOT extend beyond idle_start + 8s.
+  reset_r7()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-cap")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-cap", "running")])),
+    ("lastEntry", codec::Json::Number(10.0, Option::None)),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r7", ck_st, "delegating", 0.0, "del-cap", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-cap"))])))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-cap")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(10.0, Option::None)),
+  ])))
+  drive_obs("del-cap")
+  advance(1000.0)
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-cap")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(11.0, Option::None)),
+  ])))
+  drive_obs("del-cap")
+  advance(4000.0)
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-cap")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(12.0, Option::None)),
+  ])))
+  drive_obs("del-cap")
+  advance(2900.0)
+  vc_app_must(results.is_empty(), "cap timer still pending at t=7.9s")
+  advance(200.0)
+  vc_app_must(results.length() == 1 && results[0] == "Timed out waiting for agent reply.", "cap timer fires at anchored t=8.0s")
+
+  voice_call_reset()
+}
+
+test "voice_call Round 8 regressions: next_user priority, stale about veto, window handoff, progress fallback, empty placeholder" {
+  let t = ui::Tester::tree(fn(_) { () }, w=900.0, h=640.0, windows_beside=true, platform=3, loc="src/sfbase/voice_call_test.pion:r8@stillfail")
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  let r_st = ChatRef::{ station: "ws-1/st-1", session: "s-r8", title: "R8", station_name: "Mac", chat_id: "" }
+  let ck_st = voice_call_chat_key(r_st)
+  let mut chat_j : Option[codec::Json] = Option::None
+  let mut send_cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let mut results : Array[String] = []
+  let base_src = made_source(
+    topic=fn(name, _) { if name == "chat" { chat_j } else { Option::None } },
+    call=fn(name, params, cb) {
+      if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-r8"))])))
+      } else if name == "chat.send" {
+        send_cbs.push(cb)
+      } else if name == "voice.delegationResult" {
+        results.push(settings::text(Some(params), "output"))
+        cb(Ok(settings::obj([])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  let src = Source::{ ..base_src, now: fn() -> Double { 1790000000000.0 } }
+  let set_chat = fn(j : Option[codec::Json]) -> Unit {
+    chat_j = j
+    chat_inputs_left_from(src, r_st)
+  }
+  let reset_r8 = fn() -> Unit {
+    voice_call_reset()
+    kept_reset()
+    chat_j = Option::None
+    chat_inputs_left_from(src, r_st)
+    send_cbs = []
+    results = []
+    voice_begin_with_provider(src, "gemini", "ws-1", "ws-1/st-1", ck_st, "R8", 1.0, "s-r8", "", "")
+  }
+  let drive_obs = fn(del_id : String) -> Unit {
+    let obs = voice_chat_observe(src, r_st)
+    voice_on_agent_state(
+      src,
+      ck_st,
+      obs.running,
+      obs.reply_seq,
+      obs.reply_text,
+      loaded=obs.loaded,
+      matched_user_seq=obs.matched_user_seq,
+      expected_gen=voice_rt.start_gen,
+      observed_del_id=del_id,
+      outbox_state=obs.outbox_state,
+      outbox_unsure=obs.outbox_unsure,
+      outbox_error=obs.outbox_error,
+      last_entry_seq=obs.last_entry_seq,
+      next_user_seq=obs.next_user_seq,
+      terminal_status=obs.terminal_status,
+      turn_ended=obs.turn_ended,
+    )
+  }
+
+  // 3. Report #3a: next_user_seq=13 takes priority over running/queued (both no-reply and reply=12).
+  let next_cases : Array[(String, String, Bool, String)] = [
+    ("running", "running", false, "Agent finished with no new message."),
+    ("queued", "queued", false, "Agent finished with no new message."),
+    ("runningwithreply", "running", true, "FINAL 12"),
+  ]
+  for nc in next_cases {
+    reset_r8()
+    let msgs : Array[codec::Json] = [
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-" + nc.0)), ("text", settings::str("old"))]),
+    ]
+    if nc.2 {
+      msgs.push(settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("FINAL 12"))]))
+    }
+    msgs.push(settings::obj([("seq", codec::Json::Number(13.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("text", settings::str("next"))]))
+    msgs.push(settings::obj([("seq", codec::Json::Number(14.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("OTHER 14"))]))
+    set_chat(Some(settings::obj([
+      ("messages", codec::Json::Array(msgs)),
+      ("agents", codec::Json::Array([vc_r7_agent("ag-n", nc.1)])),
+    ])))
+    voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 0.0, "del-" + nc.0, "old")))
+    send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-" + nc.0))])))
+    vc_app_must(results.length() == 1 && results[0] == nc.3, nc.0 + " closes immediately instead of hanging (got " + (if results.is_empty() { "none" } else { results[0] }) + ")")
+  }
+
+  // 4. Report #3b: stale about=9 (< echo 10) vetoes turn_changed even when baseline unloaded or t8->t9, and preserves progress grace.
+  // 4a: unloaded baseline
+  reset_r8()
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 0.0, "del-st1", "go")))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-st1")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-s", "final", last_turn="t9", about=Some(9.0))])),
+  ])))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-st1"))])))
+  let obs_st1 = voice_chat_observe(src, r_st)
+  vc_app_must(!obs_st1.turn_ended && obs_st1.terminal_status == "" && results.is_empty(), "unloaded baseline + stale about=9 vetoes turn_ended")
+  t.run_for(3000.0)
+  vc_app_must(results.is_empty(), "stale about=9 must NOT close at 2s")
+
+  // 4b: loaded baseline t8 -> t9 with stale about=9 + running progress 11 does not bypass idle grace
+  reset_r8()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-st2")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-s", "running", last_turn="t8")])),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 0.0, "del-st2", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-st2"))])))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-st2")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-s", "final", last_turn="t9", about=Some(9.0))])),
+  ])))
+  drive_obs("del-st2")
+  vc_app_must(results.is_empty(), "stale about=9 must hold progress11 in idle grace")
+  t.run_for(100.0)
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-st2")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+      settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("final12"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-s", "final", last_turn="t9", about=Some(9.0))])),
+  ])))
+  drive_obs("del-st2")
+  vc_app_must(results.length() == 1 && results[0] == "final12", "final12 at +100ms supersedes progress11 despite stale about=9")
+
+  // 5. Report #4a: cross-window timer handoff preserves 10s cancel and 15s delivery deadlines when child closes.
+  reset_r8()
+  let child_c = ui::window_open_here("r8-cancel")
+  vc_app_must(child_c > 0, "opened child window for cancel")
+  t.in_window(child_c, fn() {
+    voice_rebind_timers_host(src, child_c)
+    voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 0.0, "del-wc", "go")))
+    voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "listening", 1.0, "", "")))
+  })
+  vc_app_must(voice_rt.stop_cancel_timer is Some(_) && voice_rt.stop_cancel_due_at >= 0.0, "cancel armed on child")
+  t.run_for(500.0)
+  t.close_window_beside(child_c)
+  voice_rebind_timers_host(src, 0)
+  t.run_for(10000.0)
+  vc_app_must(!voice_rt.stop_pending && voice_rt.stop_seen_seq == 1L && voice_rt.stop_cancel_timer is Option::None, "cancel timer survives child close and fires on main window")
+
+  reset_r8()
+  let child_d = ui::window_open_here("r8-ack")
+  vc_app_must(child_d > 0, "opened child window for ack")
+  t.in_window(child_d, fn() {
+    voice_rebind_timers_host(src, child_d)
+    voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 0.0, "del-wd", "go")))
+    send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-wd"))])))
+  })
+  vc_app_must(voice_rt.delegation_delivery_timer is Some(_) && voice_rt.delegation_delivery_due_at >= 0.0, "delivery armed on child")
+  t.run_for(500.0)
+  t.close_window_beside(child_d)
+  voice_rebind_timers_host(src, 0)
+  t.run_for(15000.0)
+  vc_app_must(results.length() == 1 && results[0].contains("timed out"), "delivery timer survives child close and fires on main window")
+
+  // 6a. K09/K12 tightened contract: provisional running-time progress11 is NOT returned as final when view unloads or message vanishes during idle grace.
+  reset_r8()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-pf1")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-pf", "running")])),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 0.0, "del-pf1", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-pf1"))])))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-pf1")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  drive_obs("del-pf1")
+  t.run_for(500.0)
+  set_chat(Option::None)
+  t.run_for(1700.0)
+  vc_app_must(results.length() == 1 && results[0] == "Agent finished with no new message.", "unloaded view does not promote provisional running-time progress11")
+
+  reset_r8()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-pf2")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-pf", "running")])),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 0.0, "del-pf2", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-pf2"))])))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-pf2")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  drive_obs("del-pf2")
+  t.run_for(500.0)
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-pf2")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  t.run_for(1700.0)
+  vc_app_must(results.length() == 1 && results[0] == "Agent finished with no new message.", "vanished message does not promote provisional running-time progress11")
+
+  // 6b. Report #4c (body_empty): empty placeholder row seq=11 does not occupy reply_seq so lastEntry=11 extends grace to 8s.
+  reset_r8()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-be")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-be", "running")])),
+    ("lastEntry", codec::Json::Number(10.0, Option::None)),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 0.0, "del-be", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-be"))])))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-be")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(10.0, Option::None)),
+  ])))
+  drive_obs("del-be")
+  t.run_for(1000.0)
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-be")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str(""))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(11.0, Option::None)),
+  ])))
+  drive_obs("del-be")
+  vc_app_must(voice_rt.delegation_idle_extended && results.is_empty(), "empty placeholder seq=11 extends grace to 8s")
+  t.run_for(2000.0)
+  vc_app_must(results.is_empty(), "still waiting at t=3s")
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-be")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("REAL BODY 11"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(11.0, Option::None)),
+  ])))
+  drive_obs("del-be")
+  vc_app_must(results.length() == 1 && results[0] == "REAL BODY 11", "real body filling seq=11 at t=3s is delivered")
+
+  voice_call_reset()
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  t.dispose()
+}
+
+test "voice_call Round 9 regressions: empty newer agent placeholder and row_two fallback" {
+  let t = ui::Tester::tree(fn(_) { () }, w=900.0, h=640.0, windows_beside=true, platform=3, loc="src/sfbase/voice_call_test.pion:r9@stillfail")
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  let r_st = ChatRef::{ station: "ws-1/st-1", session: "s-r9", title: "R9", station_name: "Mac", chat_id: "" }
+  let ck_st = voice_call_chat_key(r_st)
+  let mut chat_j : Option[codec::Json] = Option::None
+  let mut send_cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let mut results : Array[String] = []
+  let base_src = made_source(
+    topic=fn(name, _) { if name == "chat" { chat_j } else { Option::None } },
+    call=fn(name, params, cb) {
+      if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-r9"))])))
+      } else if name == "chat.send" {
+        send_cbs.push(cb)
+      } else if name == "voice.delegationResult" {
+        results.push(settings::text(Some(params), "output"))
+        cb(Ok(settings::obj([])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  let src = Source::{ ..base_src, now: fn() -> Double { 1790000000000.0 } }
+  let set_chat = fn(j : Option[codec::Json]) -> Unit {
+    chat_j = j
+    chat_inputs_left_from(src, r_st)
+  }
+  let reset_r9 = fn() -> Unit {
+    voice_call_reset()
+    kept_reset()
+    chat_j = Option::None
+    chat_inputs_left_from(src, r_st)
+    send_cbs = []
+    results = []
+    voice_begin_with_provider(src, "gemini", "ws-1", "ws-1/st-1", ck_st, "R9", 1.0, "s-r9", "", "")
+  }
+  let drive_obs = fn(del_id : String) -> Unit {
+    let obs = voice_chat_observe(src, r_st)
+    voice_on_agent_state(
+      src,
+      ck_st,
+      obs.running,
+      obs.reply_seq,
+      obs.reply_text,
+      loaded=obs.loaded,
+      matched_user_seq=obs.matched_user_seq,
+      expected_gen=voice_rt.start_gen,
+      observed_del_id=del_id,
+      outbox_state=obs.outbox_state,
+      outbox_unsure=obs.outbox_unsure,
+      outbox_error=obs.outbox_error,
+      last_entry_seq=obs.last_entry_seq,
+      next_user_seq=obs.next_user_seq,
+      terminal_status=obs.terminal_status,
+      turn_ended=obs.turn_ended,
+      latest_agent_seq=obs.latest_agent_seq,
+    )
+  }
+
+  // 3. P1-3: row_new, row_new_early, row_new_space, row_seen_terminal, row_two all hold progress11 and deliver final12 (or fallback 12).
+  let row_cases : Array[(String, String, Bool, Bool)] = [
+    ("row_new", "", false, false),
+    ("row_new_early", "", true, false),
+    ("row_new_space", "   ", false, false),
+    ("row_seen_terminal", "", false, true),
+  ]
+  for rc in row_cases {
+    reset_r9()
+    let base_msgs : Array[codec::Json] = [
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-" + rc.0)), ("text", settings::str("go"))]),
+    ]
+    if rc.3 {
+      base_msgs.push(settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]))
+    }
+    set_chat(Some(settings::obj([
+      ("messages", codec::Json::Array(base_msgs)),
+      ("agents", codec::Json::Array([vc_r7_agent("ag-r", "running")])),
+      ("lastEntry", codec::Json::Number(if rc.3 { 11.0 } else { 10.0 }, Option::None)),
+    ])))
+    voice_sync_session(src, Some(vc_r6_snap("vs-r9", ck_st, "delegating", 0.0, "del-" + rc.0, "go")))
+    send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-" + rc.0))])))
+    if !rc.2 {
+      // First go idle cleanly, wait 500ms, then receive progress11 + empty/space row 12
+      set_chat(Some(settings::obj([
+        ("messages", codec::Json::Array(base_msgs)),
+        ("agents", codec::Json::Array([])),
+        ("lastEntry", codec::Json::Number(if rc.3 { 11.0 } else { 10.0 }, Option::None)),
+      ])))
+      drive_obs("del-" + rc.0)
+      t.run_for(500.0)
+    }
+    set_chat(Some(settings::obj([
+      ("messages", codec::Json::Array([
+        settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-" + rc.0)), ("text", settings::str("go"))]),
+        settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+        settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str(rc.1))]),
+      ])),
+      ("agents", codec::Json::Array(if rc.3 { [vc_r7_agent("ag-r", "final", about=Some(10.0))] } else { [] })),
+      ("lastEntry", codec::Json::Number(12.0, Option::None)),
+    ])))
+    drive_obs("del-" + rc.0)
+    vc_app_must(results.is_empty() && voice_rt.delegation_idle_extended, rc.0 + " MUST hold progress11 and extend grace to 8s")
+    t.run_for(100.0)
+    set_chat(Some(settings::obj([
+      ("messages", codec::Json::Array([
+        settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-" + rc.0)), ("text", settings::str("go"))]),
+        settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+        settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("FINAL12"))]),
+      ])),
+      ("agents", codec::Json::Array([])),
+      ("lastEntry", codec::Json::Number(12.0, Option::None)),
+    ])))
+    drive_obs("del-" + rc.0)
+    vc_app_must(results.length() == 1 && results[0] == "FINAL12", rc.0 + " delivers FINAL12 (got " + (if results.is_empty() { "none" } else { results[0] }) + ")")
+  }
+
+  // 3b. row_two: running saw progress12, idle sees progress11 + empty row 12 -> holds; under R21 K09 contract,
+  // timeout does not downgrade to 11 nor report unconfirmed running-time progress12.
+  reset_r9()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-rtwo")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+      settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress12"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-r2", "running")])),
+    ("lastEntry", codec::Json::Number(12.0, Option::None)),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r9", ck_st, "delegating", 0.0, "del-rtwo", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-rtwo"))])))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-rtwo")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+      settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str(""))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(12.0, Option::None)),
+  ])))
+  drive_obs("del-rtwo")
+  vc_app_must(results.is_empty() && voice_rt.delegation_idle_extended, "row_two holds progress11 and waits 8s for seq=12")
+  t.run_for(8100.0)
+  vc_app_must(results.length() == 1 && results[0] == "Timed out waiting for agent reply.", "row_two timeout does not leak unconfirmed progress12 or downgrade to 11")
+
+  voice_call_reset()
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  t.dispose()
+}
+
+test "voice_call Round 10 regressions: monotonic progress & pending row" {
+  let t = ui::Tester::tree(fn(_) { () }, w=900.0, h=640.0, windows_beside=true, platform=3, loc="src/sfbase/voice_call_test.pion:r10@stillfail")
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  let r_st = ChatRef::{ station: "ws-1/st-1", session: "s-r10", title: "R10", station_name: "Mac", chat_id: "" }
+  let ck_st = voice_call_chat_key(r_st)
+  let chat_sig : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let mut send_cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let mut results : Array[String] = []
+  let base_src = made_source(
+    topic=fn(name, _) { if name == "chat" { chat_sig.get() } else { Option::None } },
+    call=fn(name, params, cb) {
+      if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-r10"))])))
+      } else if name == "chat.send" {
+        send_cbs.push(cb)
+      } else if name == "voice.delegationResult" {
+        results.push(settings::text(Some(params), "output"))
+        cb(Ok(settings::obj([])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  let src = Source::{ ..base_src, now: fn() -> Double { 1790000000000.0 } }
+  let set_chat = fn(j : Option[codec::Json]) -> Unit {
+    chat_sig.set(j)
+    chat_inputs_left_from(src, r_st)
+  }
+  let reset_r10 = fn() -> Unit {
+    voice_call_reset()
+    kept_reset()
+    chat_sig.set(Option::None)
+    chat_inputs_left_from(src, r_st)
+    send_cbs = []
+    results = []
+    voice_begin_with_provider(src, "gemini", "ws-1", "ws-1/st-1", ck_st, "R10", 1.0, "s-r10", "", "")
+  }
+  let drive_obs = fn(del_id : String) -> Unit {
+    let obs = voice_chat_observe(src, r_st)
+    voice_on_agent_state(
+      src,
+      ck_st,
+      obs.running,
+      obs.reply_seq,
+      obs.reply_text,
+      loaded=obs.loaded,
+      matched_user_seq=obs.matched_user_seq,
+      expected_gen=voice_rt.start_gen,
+      observed_del_id=del_id,
+      outbox_state=obs.outbox_state,
+      outbox_unsure=obs.outbox_unsure,
+      outbox_error=obs.outbox_error,
+      last_entry_seq=obs.last_entry_seq,
+      next_user_seq=obs.next_user_seq,
+      terminal_status=obs.terminal_status,
+      turn_ended=obs.turn_ended,
+      latest_agent_seq=obs.latest_agent_seq,
+    )
+  }
+
+  // 3a. P1-3: p12_back_blank_timeout, p12_back_timeout, p12_back_bound: running saw 12=progress12, then 12 turns blank/space while still running -> NEVER downgrades to 11.
+  let p12_cases : Array[(String, String, Bool)] = [
+    ("p12_back_blank_timeout", "", false),
+    ("p12_back_timeout", "   ", false),
+    ("p12_back_bound", "", true),
+  ]
+  for pc in p12_cases {
+    let name = pc.0
+    let blank_text = pc.1
+    let with_bound = pc.2
+    reset_r10()
+    set_chat(Some(settings::obj([
+      ("messages", codec::Json::Array([
+        settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-" + name)), ("text", settings::str("go"))]),
+        settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+        settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress12"))]),
+      ])),
+      ("agents", codec::Json::Array([vc_r7_agent("ag-p12", "running")])),
+      ("lastEntry", codec::Json::Number(12.0, Option::None)),
+    ])))
+    voice_sync_session(src, Some(vc_r6_snap("vs-r10", ck_st, "delegating", 0.0, "del-" + name, "go")))
+    send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-" + name))])))
+    vc_app_must(voice_rt.delegation_running_reply_seq == 12L, name + ": saved seq=12")
+    // Still running, seq=12 becomes blank/space while seq=11 remains
+    set_chat(Some(settings::obj([
+      ("messages", codec::Json::Array([
+        settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-" + name)), ("text", settings::str("go"))]),
+        settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+        settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str(blank_text))]),
+      ])),
+      ("agents", codec::Json::Array([vc_r7_agent("ag-p12", "running")])),
+      ("lastEntry", codec::Json::Number(12.0, Option::None)),
+    ])))
+    drive_obs("del-" + name)
+    vc_app_must(voice_rt.delegation_running_reply_seq == 12L && voice_rt.delegation_running_reply_text == "progress12", name + ": NEVER downgrades saved 12 to 11")
+    t.run_for(100.0)
+    // Go idle with blank 12
+    set_chat(Some(settings::obj([
+      ("messages", codec::Json::Array([
+        settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-" + name)), ("text", settings::str("go"))]),
+        settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+        settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str(blank_text))]),
+      ])),
+      ("agents", codec::Json::Array([])),
+      ("lastEntry", codec::Json::Number(12.0, Option::None)),
+    ])))
+    drive_obs("del-" + name)
+    vc_app_must(results.is_empty(), name + ": no premature delivery")
+    if with_bound {
+      t.run_for(200.0)
+      set_chat(Some(settings::obj([
+        ("messages", codec::Json::Array([
+          settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-" + name)), ("text", settings::str("go"))]),
+          settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+          settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str(blank_text))]),
+          settings::obj([("seq", codec::Json::Number(13.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("text", settings::str("next"))]),
+          settings::obj([("seq", codec::Json::Number(14.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("reply14"))]),
+        ])),
+        ("agents", codec::Json::Array([vc_r7_agent("ag-p12", "running")])),
+        ("lastEntry", codec::Json::Number(14.0, Option::None)),
+      ])))
+      drive_obs("del-" + name)
+    } else {
+      t.run_for(8100.0)
+    }
+    let expected = if with_bound { "Agent finished with no new message." } else { "Timed out waiting for agent reply." }
+    vc_app_must(results.length() == 1 && results[0] == expected, name + ": expected R21 unconfirmed-running outcome (got " + (if results.is_empty() { "none" } else { results[0] }) + ")")
+  }
+
+  // 3b. P1-3: new_hide_refill: idle saw 11=progress11 + 12="  ", then 12 briefly disappears from messages -> holds until FINAL12.
+  reset_r10()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-nhr")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(10.0, Option::None)),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r10", ck_st, "delegating", 0.0, "del-nhr", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-nhr"))])))
+  // Go idle via running->idle with no text
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-nhr")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-nhr", "running")])),
+    ("lastEntry", codec::Json::Number(10.0, Option::None)),
+  ])))
+  drive_obs("del-nhr")
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-nhr")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(10.0, Option::None)),
+  ])))
+  drive_obs("del-nhr")
+  t.run_for(500.0)
+  // Now 11=progress11 and 12="  " arrive
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-nhr")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+      settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("  "))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(12.0, Option::None)),
+  ])))
+  drive_obs("del-nhr")
+  vc_app_must(results.is_empty() && voice_rt.delegation_idle_extended && voice_rt.delegation_pending_row_seq == 12L, "new_hide_refill: extended with pending_row_seq=12")
+  t.run_for(200.0)
+  // Row 12 briefly disappears from messages
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-nhr")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(12.0, Option::None)),
+  ])))
+  drive_obs("del-nhr")
+  vc_app_must(results.is_empty(), "new_hide_refill: MUST NOT prematurely deliver progress11 while row 12 is temporarily hidden")
+  // Row 12 returns with FINAL12
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-nhr")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+      settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("FINAL12"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(12.0, Option::None)),
+  ])))
+  drive_obs("del-nhr")
+  vc_app_must(results.length() == 1 && results[0] == "FINAL12", "new_hide_refill: delivers FINAL12")
+
+  // 3c. P1-3: new_detached: idle saw 11=progress11 + 12="  ", then view unloads -> timeout falls back to progress11.
+  reset_r10()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-ndet")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-ndet", "running")])),
+    ("lastEntry", codec::Json::Number(10.0, Option::None)),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r10", ck_st, "delegating", 0.0, "del-ndet", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-ndet"))])))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-ndet")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(10.0, Option::None)),
+  ])))
+  drive_obs("del-ndet")
+  t.run_for(500.0)
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-ndet")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+      settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("  "))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(12.0, Option::None)),
+  ])))
+  drive_obs("del-ndet")
+  vc_app_must(results.is_empty() && voice_rt.delegation_best_seen_seq == 11L, "new_detached: captured best_seen seq=11 during idle")
+  set_chat(Option::None)
+  t.run_for(8000.0)
+  vc_app_must(results.length() == 1 && results[0] == "progress11", "new_detached: timeout falls back to progress11 (got " + (if results.is_empty() { "none" } else { results[0] }) + ")")
+
+  voice_call_reset()
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  t.dispose()
+}
+
+test "voice_call Round 11 regressions: same-seq revision and delivery latest_agent_seq" {
+  let t = ui::Tester::tree(fn(_) { () }, w=900.0, h=640.0, windows_beside=true, platform=3, loc="src/sfbase/voice_call_test.pion:r11@stillfail")
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  let r_st = ChatRef::{ station: "ws-1/st-1", session: "s-r11", title: "R11", station_name: "Mac", chat_id: "" }
+  let ck_st = voice_call_chat_key(r_st)
+  let chat_sig : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let mut send_cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let mut results : Array[String] = []
+  let base_src = made_source(
+    topic=fn(name, _) { if name == "chat" { chat_sig.get() } else { Option::None } },
+    call=fn(name, params, cb) {
+      if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-r11"))])))
+      } else if name == "chat.send" {
+        send_cbs.push(cb)
+      } else if name == "voice.delegationResult" {
+        results.push(settings::text(Some(params), "output"))
+        cb(Ok(settings::obj([])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  let src = Source::{ ..base_src, now: fn() -> Double { 1790000000000.0 } }
+  let reset_r11 = fn() -> Unit {
+    voice_call_reset()
+    kept_reset()
+    chat_sig.set(Option::None)
+    chat_inputs_left_from(src, r_st)
+    send_cbs = []
+    results = []
+    voice_begin_with_provider(src, "gemini", "ws-1", "ws-1/st-1", ck_st, "R11", 1.0, "s-r11", "", "")
+  }
+  let drive_obs = fn(del_id : String) -> Unit {
+    let obs = voice_chat_observe(src, r_st)
+    voice_on_agent_state(
+      src,
+      ck_st,
+      obs.running,
+      obs.reply_seq,
+      obs.reply_text,
+      loaded=obs.loaded,
+      matched_user_seq=obs.matched_user_seq,
+      expected_gen=voice_rt.start_gen,
+      observed_del_id=del_id,
+      outbox_state=obs.outbox_state,
+      outbox_unsure=obs.outbox_unsure,
+      outbox_error=obs.outbox_error,
+      last_entry_seq=obs.last_entry_seq,
+      next_user_seq=obs.next_user_seq,
+      terminal_status=obs.terminal_status,
+      turn_ended=obs.turn_ended,
+      latest_agent_seq=obs.latest_agent_seq,
+    )
+  }
+
+  // 2. P1-3: update_lost & update_bound (same-seq body revision in idle wins over older running draft).
+  for with_bound in [false, true] {
+    let name = if with_bound { "update_bound" } else { "update_lost" }
+    reset_r11()
+    chat_sig.set(Some(settings::obj([
+      ("messages", codec::Json::Array([
+        settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-" + name)), ("text", settings::str("go"))]),
+        settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("draft11"))]),
+      ])),
+      ("agents", codec::Json::Array([vc_r7_agent("ag-u", "running")])),
+      ("lastEntry", codec::Json::Number(11.0, Option::None)),
+    ])))
+    chat_inputs_left_from(src, r_st)
+    voice_sync_session(src, Some(vc_r6_snap("vs-r11", ck_st, "delegating", 0.0, "del-" + name, "go")))
+    send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-" + name))])))
+    // First idle updates seq=11 from draft11 to revised11 alongside blank row 12.
+    chat_sig.set(Some(settings::obj([
+      ("messages", codec::Json::Array([
+        settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-" + name)), ("text", settings::str("go"))]),
+        settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("revised11"))]),
+        settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("   "))]),
+      ])),
+      ("agents", codec::Json::Array([])),
+      ("lastEntry", codec::Json::Number(12.0, Option::None)),
+    ])))
+    chat_inputs_left_from(src, r_st)
+    drive_obs("del-" + name)
+    vc_app_must(results.is_empty() && voice_rt.delegation_best_seen_text == "revised11", name + ": captured revised11")
+    t.run_for(250.0)
+    if with_bound {
+      chat_sig.set(Some(settings::obj([
+        ("messages", codec::Json::Array([
+          settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-" + name)), ("text", settings::str("go"))]),
+          settings::obj([("seq", codec::Json::Number(13.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("text", settings::str("next"))]),
+          settings::obj([("seq", codec::Json::Number(14.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("reply14"))]),
+        ])),
+        ("agents", codec::Json::Array([vc_r7_agent("ag-u", "running")])),
+        ("lastEntry", codec::Json::Number(14.0, Option::None)),
+      ])))
+      chat_inputs_left_from(src, r_st)
+      drive_obs("del-" + name)
+    } else {
+      chat_sig.set(Option::None)
+      chat_inputs_left_from(src, r_st)
+      t.run_for(8000.0)
+    }
+    vc_app_must(results.length() == 1 && results[0] == "revised11", name + ": falls back to revised11 (got " + (if results.is_empty() { "none" } else { results[0] }) + ")")
+  }
+
+  // 3. P2: delivery timeout first observes echoed user + progress11 + blank row 12 -> preserves latest_agent_seq=12 and waits for FINAL12.
+  reset_r11()
+  voice_sync_session(src, Some(vc_r6_snap("vs-r11", ck_st, "delegating", 0.0, "del-dl", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-dl"))])))
+  chat_sig.set(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-dl")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+      settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("   "))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(12.0, Option::None)),
+  ])))
+  chat_inputs_left_from(src, r_st)
+  // Fire delivery timeout directly without any prior drive_obs.
+  t.run_for(15100.0)
+  vc_app_must(results.is_empty() && voice_rt.delegation_pending_row_seq == 12L, "deadline: preserved latest_agent_seq=12 and held progress11")
+  chat_sig.set(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-dl")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+      settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("FINAL12"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(12.0, Option::None)),
+  ])))
+  chat_inputs_left_from(src, r_st)
+  drive_obs("del-dl")
+  vc_app_must(results.length() == 1 && results[0] == "FINAL12", "deadline: delivered FINAL12 (got " + (if results.is_empty() { "none" } else { results[0] }) + ")")
+
+  voice_call_reset()
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  t.dispose()
+}
+
+test "voice_call minimal single-shot stop contract" {
+  let t = ui::Tester::tree(fn(_) { () }, w=900.0, h=640.0, windows_beside=true, platform=3, loc="src/sfbase/voice_call_test.pion:stop@stillfail")
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  let r_st = ChatRef::{ station: "ws-1/st-1", session: "s-stop", title: "Stop", station_name: "Mac", chat_id: "" }
+  let ck_st = voice_call_chat_key(r_st)
+  let mut chat_j : Option[codec::Json] = Option::None
+  let mut send_cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let mut stop_calls : Array[(String, String)] = []
+  let mut stop_err = false
+  let base_src = made_source(
+    topic=fn(name, _) { if name == "chat" { chat_j } else { Option::None } },
+    call=fn(name, params, cb) {
+      if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-stop"))])))
+      } else if name == "chat.send" {
+        send_cbs.push(cb)
+      } else if name == "session.stop" {
+        stop_calls.push((settings::text(Some(params), "station"), settings::text(Some(params), "key")))
+        if stop_err {
+          cb(Err(settings::obj([("code", settings::str("transient"))])))
+        } else {
+          cb(Ok(settings::obj([])))
+        }
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  let src = Source::{ ..base_src, now: fn() -> Double { 1790000000000.0 } }
+  let set_chat = fn(j : Option[codec::Json]) -> Unit {
+    chat_j = j
+    chat_inputs_left_from(src, r_st)
+  }
+  let reset_s = fn() -> Unit {
+    voice_call_reset()
+    kept_reset()
+    chat_j = Option::None
+    chat_inputs_left_from(src, r_st)
+    send_cbs = []
+    stop_calls = []
+    stop_err = false
+    voice_begin_with_provider(src, "gemini", "ws-1", "ws-1/st-1", ck_st, "Stop", 1.0, "s-stop", "", "")
+  }
+
+  // 1. Single/multi running & queued agents: dedup by (station, key), no retry on Err, same seq ignored, higher seq fires again.
+  reset_s()
+  stop_err = true
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([])),
+    ("agents", codec::Json::Array([
+      vc_r7_agent("ag-a", "running"),
+      vc_r7_agent("ag-a", "running"),
+      vc_r7_agent("ag-b", "queued"),
+      vc_r7_agent("ag-done", "final"),
+    ])),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "listening", 1.0, "", "")))
+  vc_app_must(stop_calls == [("ws-1/st-1", "ag-a"), ("ws-1/st-1", "ag-b")] && !voice_stop_pending(), "single-shot dedup stops running/queued once even on Err")
+  // Same stop_seq replay is ignored.
+  voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "listening", 1.0, "", "")))
+  vc_app_must(stop_calls.length() == 2, "same stop_seq does not re-send")
+  // Higher stop_seq fires again.
+  voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "listening", 2.0, "", "")))
+  vc_app_must(stop_calls.length() == 4 && !voice_stop_pending(), "higher stop_seq triggers fresh single-shot stops")
+
+  // 2. Unloaded chat stays pending, stops once loaded; never-loaded clears at 10 s timeout.
+  reset_s()
+  voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "listening", 1.0, "", "")))
+  vc_app_must(stop_calls.is_empty() && voice_stop_pending() && voice_rt.stop_cancel_timer is Some(_), "unloaded chat keeps stop pending")
+  set_chat(Some(vc_r6_agent_chat(["ag-loaded"])))
+  voice_try_flush_pending_stop(src)
+  vc_app_must(stop_calls == [("ws-1/st-1", "ag-loaded")] && !voice_stop_pending(), "stops once loaded")
+  voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "listening", 2.0, "", "")))
+  set_chat(Option::None)
+  voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "listening", 3.0, "", "")))
+  vc_app_must(voice_stop_pending(), "never-loaded stop pending before timeout")
+  t.run_for(10100.0)
+  vc_app_must(!voice_stop_pending() && voice_rt.stop_cancel_timer is Option::None, "never-loaded stop clears at 10s")
+
+  // 3a. Cancel right after dispatch (provider clears del_id) waits for running/queued agent and stops once.
+  reset_s()
+  set_chat(Some(vc_r6_agent_chat([])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "delegating", 0.0, "del-1", "go")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "listening", 1.0, "", "")))
+  vc_app_must(stop_calls.is_empty() && voice_stop_pending() && voice_rt.stop_wait_for_start && voice_rt.stop_wait_del_id == "del-1", "cancel after dispatch survives cleared del_id")
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-1"))])))
+  vc_app_must(voice_stop_pending() && voice_rt.stop_client_key == "ck-1", "still waiting after ACK until agent starts")
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-1")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-1", "queued")])),
+  ])))
+  voice_try_flush_pending_stop(src)
+  vc_app_must(stop_calls == [("ws-1/st-1", "ag-1")] && !voice_stop_pending(), "stops queued agent once echoed and started")
+
+  // 3b. chat.send Err clears waiting stop immediately.
+  reset_s()
+  set_chat(Some(vc_r6_agent_chat([])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "delegating", 0.0, "del-err", "go")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "listening", 1.0, "", "")))
+  vc_app_must(voice_stop_pending(), "waiting before send Err")
+  send_cbs[0](Err(settings::obj([("message", settings::str("offline"))])))
+  vc_app_must(!voice_stop_pending() && voice_rt.stop_cancel_timer is Option::None, "chat.send Err clears waiting stop")
+
+  // 3c. Outbox failed && !unsure clears waiting stop immediately.
+  reset_s()
+  set_chat(Some(vc_r6_agent_chat([])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "delegating", 0.0, "del-ob", "go")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "listening", 1.0, "", "")))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([])),
+    ("agents", codec::Json::Array([])),
+    ("outbox", codec::Json::Array([
+      settings::obj([("id", settings::str("ck-ob")), ("text", settings::str("go")), ("state", settings::str("failed")), ("unsure", codec::Json::False)]),
+    ])),
+  ])))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-ob"))])))
+  vc_app_must(!voice_stop_pending() && voice_rt.stop_cancel_timer is Option::None, "definitive outbox failure clears waiting stop")
+
+  // 3d. Waiting stop clears at 10 s timeout when agent never starts.
+  reset_s()
+  set_chat(Some(vc_r6_agent_chat([])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "delegating", 0.0, "del-to", "go")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "listening", 1.0, "", "")))
+  t.run_for(10100.0)
+  set_chat(Some(vc_r6_agent_chat(["ag-late"])))
+  voice_try_flush_pending_stop(src)
+  vc_app_must(stop_calls.is_empty() && !voice_stop_pending(), "10s timeout clears waiting stop so late agent is not killed")
+
+  // 4. New delegation dispatch clears old pending cancel wait so new task is never killed.
+  reset_s()
+  set_chat(Some(vc_r6_agent_chat([])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "delegating", 0.0, "del-old", "old")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "listening", 1.0, "", "")))
+  vc_app_must(voice_stop_pending(), "old cancel waiting")
+  voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "delegating", 1.0, "del-new", "new")))
+  vc_app_must(!voice_stop_pending() && voice_rt.stop_cancel_timer is Option::None, "new delegation clears pending cancel wait")
+  set_chat(Some(vc_r6_agent_chat(["ag-new"])))
+  voice_try_flush_pending_stop(src)
+  vc_app_must(stop_calls.is_empty(), "new task is never stopped by superseded cancel")
+
+  // 5. cv.moving is Some(_) clears stop without sending session.stop.
+  reset_s()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-mv", "running")])),
+    ("moving", settings::obj([("to", settings::str("ws-1/st-2")), ("phase", settings::str("copying"))])),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "listening", 1.0, "", "")))
+  vc_app_must(stop_calls.is_empty() && !voice_stop_pending(), "moving chat clears stop without calling session.stop")
+
+  // 6. Cross-window close rebinds 10 s stop_cancel_timer onto main window and converges cleanly.
+  reset_s()
+  let child = ui::window_open_here("stop-child")
+  vc_app_must(child > 0, "opened child window")
+  t.in_window(child, fn() {
+    voice_rebind_timers_host(src, child)
+    voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "delegating", 0.0, "del-win", "go")))
+    voice_sync_session(src, Some(vc_r6_snap("vs-stop", ck_st, "listening", 1.0, "", "")))
+  })
+  vc_app_must(voice_stop_pending() && voice_rt.stop_cancel_timer is Some(_), "stop cancel timer armed on child window")
+  t.run_for(500.0)
+  t.close_window_beside(child)
+  voice_rebind_timers_host(src, 0)
+  t.run_for(9400.0)
+  vc_app_must(voice_stop_pending(), "rebound timer respects original remaining deadline")
+  t.run_for(200.0)
+  vc_app_must(!voice_stop_pending() && voice_rt.stop_cancel_timer is Option::None, "rebound timer fires cleanly on main window")
+
+  voice_call_reset()
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  t.dispose()
+}
+
+test "voice_call reactive stop host: seen_running idle grace, moving cancels stop, empty-to-keyed agent stops once" {
+  let t = ui::Tester::tree(fn(_) { () }, w=900.0, h=640.0, windows_beside=true, platform=3, loc="src/sfbase/voice_call_test.pion:stop-reactive@stillfail")
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  let r_st = ChatRef::{ station: "ws-1/st-1", session: "s-sr", title: "SR", station_name: "Mac", chat_id: "" }
+  let ck_st = voice_call_chat_key(r_st)
+  let chat_sig : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let mut send_cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let mut stop_calls : Array[(String, String)] = []
+  let base_src = made_source(
+    topic=fn(name, _) { if name == "chat" { chat_sig.get() } else { Option::None } },
+    call=fn(name, params, cb) {
+      if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-sr"))])))
+      } else if name == "chat.send" {
+        send_cbs.push(cb)
+      } else if name == "session.stop" {
+        stop_calls.push((settings::text(Some(params), "station"), settings::text(Some(params), "key")))
+        cb(Ok(settings::obj([])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  let src = Source::{ ..base_src, now: fn() -> Double { 1790000000000.0 } }
+  let mount_host = fn() -> () -> Unit {
+    let last_stop : signals::Ref[(Bool, Bool)] = signals::ref_new((false, false))
+    signals::effect(fn() {
+      let s = voice_call_state.get()
+      let want = (voice_delegation_awaiting() || voice_stop_pending()) &&
+      voice_call_is_active(s) &&
+      s.station != "" &&
+      (s.session != "" || s.thread > 0.0)
+      let (del_obs, stop_obs) = if !want {
+        (("", "", false, false, 0L, 0L, ""), (false, false))
+      } else {
+        let obs = voice_chat_observe(src, voice_call_chat_ref(s))
+        let so = if voice_stop_pending() { (obs.head_loaded, obs.stop_actionable) } else { (false, false) }
+        ((s.chat_key, s.delegation_id, obs.loaded, obs.running, obs.matched_user_seq, obs.reply_seq, obs.reply_text), so)
+      }
+      if voice_stop_pending() && last_stop.v != stop_obs {
+        last_stop.v = stop_obs
+        voice_try_flush_pending_stop(src)
+      } else if !voice_stop_pending() {
+        last_stop.v = (false, false)
+      }
+      if del_obs.0 != "" {
+        voice_on_agent_state(
+          src,
+          del_obs.0,
+          del_obs.3,
+          del_obs.5,
+          del_obs.6,
+          loaded=del_obs.2,
+          matched_user_seq=del_obs.4,
+          expected_gen=voice_rt.start_gen,
+          observed_del_id=del_obs.1,
+        )
+      }
+    })
+  }
+  let reset_sr = fn() -> Unit {
+    voice_call_reset()
+    kept_reset()
+    chat_sig.set(Option::None)
+    chat_inputs_left_from(src, r_st)
+    send_cbs = []
+    stop_calls = []
+    voice_begin_with_provider(src, "gemini", "ws-1", "ws-1/st-1", ck_st, "SR", 1.0, "s-sr", "", "")
+  }
+
+  // (a) Delegation already ran and entered idle grace (`delegation_seen_running == true`):
+  //     canceling with no running agent clears immediately and never stops a later normal user task.
+  reset_sr()
+  let dispose_a = mount_host()
+  chat_sig.set(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-a")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-a", "running")])),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-sr", ck_st, "delegating", 0.0, "del-a", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-a"))])))
+  t.run_for(32.0)
+  vc_app_must(voice_rt.delegation_seen_running, "(a) observed running state")
+  chat_sig.set(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-a")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  t.run_for(32.0)
+  voice_sync_session(src, Some(vc_r6_snap("vs-sr", ck_st, "listening", 1.0, "", "")))
+  vc_app_must(!voice_stop_pending() && stop_calls.is_empty(), "(a) idle grace after running clears stop immediately")
+  // Later ordinary user message launches a new agent -> must NOT be stopped.
+  chat_sig.set(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-a")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("text", settings::str("later"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-later", "running")])),
+  ])))
+  t.run_for(64.0)
+  vc_app_must(stop_calls.is_empty(), "(a) later normal task is never stopped")
+  dispose_a()
+
+  // (b) While stop_pending waits for delegation start, switching ONLY cv.moving to Some(...)
+  //     reactively clears the pending stop so a post-move/rollback task is never stopped.
+  reset_sr()
+  let dispose_b = mount_host()
+  chat_sig.set(Some(vc_r6_agent_chat([])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-sr", ck_st, "delegating", 0.0, "del-b", "go")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-sr", ck_st, "listening", 1.0, "", "")))
+  t.run_for(32.0)
+  vc_app_must(voice_stop_pending(), "(b) waiting before moving")
+  chat_sig.set(Some(settings::obj([
+    ("messages", codec::Json::Array([])),
+    ("agents", codec::Json::Array([])),
+    ("moving", settings::obj([("to", settings::str("ws-1/st-2")), ("phase", settings::str("copying"))])),
+  ])))
+  t.run_for(32.0)
+  vc_app_must(!voice_stop_pending() && stop_calls.is_empty(), "(b) moving reactively clears pending stop")
+  // After move completes or rolls back, a new running task is never stopped.
+  chat_sig.set(Some(vc_r6_agent_chat(["ag-after-move"])))
+  t.run_for(64.0)
+  vc_app_must(stop_calls.is_empty(), "(b) post-move/rollback task is never stopped")
+  dispose_b()
+
+  // (c) While stop_pending waits, an empty-key running agent does not trigger stop;
+  //     once the agent fills in a non-empty key, reactive host automatically sends one session.stop.
+  reset_sr()
+  let dispose_c = mount_host()
+  chat_sig.set(Some(vc_r6_agent_chat([])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-sr", ck_st, "delegating", 0.0, "del-c", "go")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-sr", ck_st, "listening", 1.0, "", "")))
+  t.run_for(32.0)
+  chat_sig.set(Some(settings::obj([
+    ("messages", codec::Json::Array([])),
+    ("agents", codec::Json::Array([vc_r7_agent("", "running")])),
+  ])))
+  t.run_for(32.0)
+  vc_app_must(voice_stop_pending() && stop_calls.is_empty(), "(c) empty-key running agent waits")
+  chat_sig.set(Some(settings::obj([
+    ("messages", codec::Json::Array([])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-keyed", "running")])),
+  ])))
+  t.run_for(32.0)
+  vc_app_must(!voice_stop_pending() && stop_calls == [("ws-1/st-1", "ag-keyed")], "(c) keyed running agent stopped once reactively")
+  dispose_c()
+
+  voice_call_reset()
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  t.dispose()
+}
+
+test "voice call R20: I03 dictation stop, M20 preflight preserves A, D09 playback unavailable, D10 mic ended, O07 grace timeout, B13 rollback" {
+  // 1. I03: entering connecting synchronously cancels active dictation and rejects old frames
+  voice_call_reset()
+  speech_phase.set(SpeechPhase::Listening)
+  speech_run.capture_gen = 99L
+  let old_dict_gen = speech_capture_gen_now()
+  let src_i03 = made_source(call=fn(name, _, cb) {
+    if name == "voice.start" {
+      cb(Ok(settings::obj([("sessionId", settings::str("vs-i03"))])))
+    } else {
+      cb(Ok(settings::obj([])))
+    }
+  })
+  let _ = voice_init_call_slot(src_i03, "gemini", "ws-1", "ws-1/st-1", "k-i03", "I03", 1.0, "s-i03", "", "")
+  vc_app_must(speech_phase.untracked() == SpeechPhase::Idle, "I03: dictation stopped synchronously before connecting")
+  vc_app_must(old_dict_gen == 99L && speech_capture_gen_now() == 0L, "I03: dictation capture_gen invalidated")
+
+  // 2. M20: auto A->B uncached Gemini preflight failure leaves active call A intact
+  let h_r20 = hostapi::host()
+  let prev_said_r20 = h_r20.app_said
+  h_r20.app_said = fn(name) {
+    if name == "speech.capabilities" { "{\"native\":true,\"pcm\":true,\"device\":true}" } else { "" }
+  }
+  voice_call_reset()
+  voice_clear_gemini_secret_cache()
+  let mut secret_cb : Option[(Result[codec::Json, codec::Json]) -> Unit] = Option::None
+  let mut stop_calls = 0
+  let src_m20 = made_source(
+    topic=fn(name, _) {
+      if name == "prefs" {
+        Some(settings::obj([("voiceProvider", settings::str(""))]))
+      } else if name == "profiles" {
+        Some(settings::obj([("items", codec::Json::Array([]))]))
+      } else {
+        Option::None
+      }
+    },
+    call=fn(name, _, cb) {
+      if name == "voice.secretStatus" {
+        secret_cb = Some(cb)
+      } else if name == "voice.stop" {
+        stop_calls += 1
+        cb(Ok(settings::obj([])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    session_id: "vs-call-a",
+    provider: "codex",
+    ws: "ws-1",
+    station: "ws-1/st-1",
+    session: "s-a",
+    chat_key: "ws-1/st-1:s-a",
+    phase: "listening",
+  })
+  voice_call_start(src_m20, "ws-1", "ws-1/st-1", "ws-1/st-1:s-b", "B", 2.0, session="s-b")
+  vc_app_must(voice_call_state.untracked().session_id == "vs-call-a" && stop_calls == 0, "M20: preflight does not disturb active call A")
+  match secret_cb {
+    Some(cb) => cb(Ok(settings::obj([("configured", codec::Json::False), ("source", settings::str("none"))])))
+    Option::None => panic("M20: expected voice.secretStatus callback")
+  }
+  vc_app_must(voice_call_state.untracked().session_id == "vs-call-a" && voice_call_state.untracked().phase == "listening" && stop_calls == 0, "M20: missing Gemini key keeps call A live")
+
+  // 2b. Stale preflight callback after hanging up call A must not start a new call
+  voice_clear_gemini_secret_cache()
+  secret_cb = Option::None
+  let mut start_calls = 0
+  let src_m20b = made_source(
+    topic=fn(name, _) {
+      if name == "prefs" {
+        Some(settings::obj([("voiceProvider", settings::str(""))]))
+      } else if name == "profiles" {
+        Some(settings::obj([("items", codec::Json::Array([]))]))
+      } else {
+        Option::None
+      }
+    },
+    call=fn(name, _, cb) {
+      if name == "voice.secretStatus" {
+        secret_cb = Some(cb)
+      } else if name == "voice.start" {
+        start_calls += 1
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-stale"))])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  voice_call_start(src_m20b, "ws-1", "ws-1/st-1", "k-b2", "B2", 2.0, session="s-b2")
+  voice_call_stop(src_m20b)
+  match secret_cb {
+    Some(cb) => cb(Ok(settings::obj([("configured", codec::Json::True), ("source", settings::str("voice"))])))
+    Option::None => panic("M20b: expected voice.secretStatus callback")
+  }
+  vc_app_must(start_calls == 0 && !voice_call_active_untracked(), "M20b: stale preflight dropped after hangup")
+
+  // 3. D09: voice_audio_receive when !ui::stream_audio_here() does not raise voice_out_level and fails with playback_unavailable
+  voice_call_reset()
+  let mut d09_stopped = false
+  let src_d09 = made_source(call=fn(name, _, cb) {
+    if name == "voice.stop" { d09_stopped = true }
+    cb(Ok(settings::obj([])))
+  })
+  voice_rt.bound_src = Some(src_d09)
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    session_id: "vs-d09",
+    provider: "gemini",
+    ws: "ws-1",
+    station: "ws-1/st-1",
+    session: "s-d09",
+    chat_key: "k-d09",
+    phase: "listening",
+  })
+  voice_audio_bind_session("vs-d09")
+  if !ui::stream_audio_here() {
+    let pcm = Bytes::new(960)
+    for i in 0..<480 { pcm[2 * i + 1] = 40.to_byte() }
+    voice_audio_receive("vs-d09", "pcm", Some(pcm))
+    let st_d09 = voice_call_state.untracked()
+    vc_app_must(voice_out_level.untracked() == 0.0 && st_d09.phase == "error" && st_d09.error_code == "playback_unavailable" && d09_stopped, "D09: unsupported output fails cleanly without raising meter")
+  }
+
+  // 4. D10: unexpected mic `ended` fails active unmuted/unpaused call with mic_ended
+  voice_call_reset()
+  let src_d10 = made_source(call=fn(_, _, cb) { cb(Ok(settings::obj([]))) })
+  voice_rt.bound_src = Some(src_d10)
+  voice_rt.capture_on = true
+  voice_rt.capture_started = true
+  voice_rt.capture_gen = 42L
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    session_id: "vs-d10",
+    provider: "gemini",
+    ws: "ws-1",
+    phase: "listening",
+    user_muted: false,
+    paused_by_skydive: false,
+  })
+  let consumed = voice_speech_intercept(Some(settings::obj([("event", settings::str("ended")), ("gen", codec::Json::Number(42.0, Option::None))])), Option::None)
+  let st_d10 = voice_call_state.untracked()
+  vc_app_must(consumed && st_d10.phase == "error" && st_d10.error_code == "mic_ended", "D10: unexpected capture end transitions active call to mic_ended")
+
+  // 5. O07: Codex voice_session_ended arms 3s grace timer; timeout ends call; auth_expired cancels cleanly
+  voice_call_reset()
+  let src_o07 = made_source(call=fn(_, _, cb) { cb(Ok(settings::obj([]))) })
+  let t = ui::Tester::new(fn(_) { }, w=800.0, h=600.0)
+  voice_rebind_timers_host(src_o07, 0)
+  voice_rt.bound_src = Some(src_o07)
+  voice_rt.start_gen = 7L
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    session_id: "vs-o07",
+    provider: "codex",
+    ws: "ws-1",
+    phase: "listening",
+  })
+  voice_on_audio_error(src_o07, 7L, "vs-o07", "voice_session_ended", "")
+  vc_app_must(voice_call_state.untracked().phase == "listening" && voice_rt.ended_grace_due_at >= 0.0, "O07: grace timer armed while keeping session for auth_expired")
+  t.run_for(3500.0)
+  let st_o07 = voice_call_state.untracked()
+  vc_app_must(st_o07.phase == "error" && st_o07.error_code == "voice_session_ended", "O07: grace timeout ends call if no terminal snapshot arrives")
+  t.dispose()
+
+  // 6. B13: voice_persist_codex_profile rolls back on prefs.set Err and ignores stale Err
+  voice_call_reset()
+  settings::skydive_select_profile("ws-1/st-1", "prof-1", "one@example.com")
+  let cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let errs : Array[String] = []
+  let fake_call = fn(name : String, _p : codec::Json, cb : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
+    if name == "prefs.set" { cbs.push(cb) }
+  }
+  voice_persist_codex_profile(fake_call, "ws-1/st-2", "prof-2", "two@example.com", on_error=fn(e) { errs.push(e) })
+  vc_app_must(settings::skydive_state_untracked().auth_profile_id == "prof-2", "B13: optimistic selection applied")
+  cbs[0](Err(settings::obj([("message", settings::str("offline"))])))
+  let sk_after_err = settings::skydive_state_untracked()
+  vc_app_must(sk_after_err.auth_profile_station == "ws-1/st-1" && sk_after_err.auth_profile_id == "prof-1" && errs == ["offline"], "B13: Err rolls back shared selection and reports error")
+  // Stale Err after a newer selection must not roll back the newer selection
+  voice_persist_codex_profile(fake_call, "ws-1/st-2", "prof-2", "two@example.com")
+  voice_persist_codex_profile(fake_call, "ws-1/st-3", "prof-3", "three@example.com")
+  cbs[1](Err(settings::obj([("message", settings::str("stale"))])))
+  vc_app_must(settings::skydive_state_untracked().auth_profile_id == "prof-3", "B13: stale Err must not revert newer selection")
+  h_r20.app_said = prev_said_r20
+  voice_call_reset()
+}
+
+test "voice_call R21 regressions: K05 seen set, K14 atomic terminal, K09/K12 provisional, L03 echo guard, L05 stop error, M16 writability, M07 process RPC" {
+  let t = ui::Tester::tree(fn(_) { () }, w=900.0, h=640.0, windows_beside=true, platform=0, loc="src/sfbase/voice_call_test.pion:r21@stillfail")
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  let r_st = ChatRef::{ station: "ws-1/st-1", session: "s-r21", title: "R21", station_name: "Mac", chat_id: "" }
+  let ck_st = voice_call_chat_key(r_st)
+  let chat_sig : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let chat_err_sig : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let mut sends = 0
+  let mut send_cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let mut stop_calls : Array[(String, String)] = []
+  let mut stop_cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let mut results : Array[String] = []
+  let mut texts : Array[String] = []
+  let mut rpc_process_flags : Array[(String, Bool)] = []
+  let mut fail_del_result = false
+  let base_src = made_source(
+    topic=fn(name, _) {
+      if name == "chat" {
+        chat_sig.get()
+      } else {
+        Option::None
+      }
+    },
+    call=fn(name, params, cb) {
+      rpc_process_flags.push((name, settings::answer_process.v))
+      if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-r21"))])))
+      } else if name == "chat.send" {
+        sends += 1
+        send_cbs.push(cb)
+      } else if name == "session.stop" {
+        stop_calls.push((settings::text(Some(params), "station"), settings::text(Some(params), "key")))
+        stop_cbs.push(cb)
+      } else if name == "voice.delegationResult" {
+        if fail_del_result {
+          cb(Err(settings::obj([("message", settings::str("offline"))])))
+        } else {
+          results.push(settings::text(Some(params), "output"))
+          cb(Ok(settings::obj([])))
+        }
+      } else if name == "voice.text" {
+        texts.push(settings::text(Some(params), "text"))
+        cb(Ok(settings::obj([])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  let topic_wrapped = fn(name : String, params : collections::OrderedMap[String, codec::Json]) -> Topic {
+    if name == "chat" && chat_err_sig.get() is Some(err) {
+      Topic::{ value: Option::None, error: Some(err), version: 1 }
+    } else {
+      (base_src.topic_read)(name, params)
+    }
+  }
+  let src = Source::{ ..base_src, topic_read: topic_wrapped, now: fn() -> Double { 1790000000000.0 } }
+  let set_chat = fn(j : Option[codec::Json]) -> Unit {
+    chat_err_sig.set(Option::None)
+    chat_sig.set(j)
+    chat_inputs_left_from(src, r_st)
+  }
+  let reset_r21 = fn() -> Unit {
+    voice_call_reset()
+    kept_reset()
+    chat_err_sig.set(Option::None)
+    chat_sig.set(Option::None)
+    chat_inputs_left_from(src, r_st)
+    sends = 0
+    send_cbs = []
+    stop_calls = []
+    stop_cbs = []
+    results = []
+    texts = []
+    rpc_process_flags = []
+    fail_del_result = false
+    voice_begin_with_provider(src, "gemini", "ws-1", "ws-1/st-1", ck_st, "R21", 1.0, "s-r21", "", "")
+    voice_rebind_timers_host(src, 0)
+  }
+  let drive_obs = fn(del_id : String) -> Unit {
+    let obs = voice_chat_observe(src, r_st)
+    voice_on_agent_state(
+      src,
+      ck_st,
+      obs.running,
+      obs.reply_seq,
+      obs.reply_text,
+      loaded=obs.loaded,
+      matched_user_seq=obs.matched_user_seq,
+      expected_gen=voice_rt.start_gen,
+      observed_del_id=del_id,
+      outbox_state=obs.outbox_state,
+      outbox_unsure=obs.outbox_unsure,
+      outbox_error=obs.outbox_error,
+      last_entry_seq=obs.last_entry_seq,
+      next_user_seq=obs.next_user_seq,
+      terminal_status=obs.terminal_status,
+      turn_ended=obs.turn_ended,
+      latest_agent_seq=obs.latest_agent_seq,
+    )
+  }
+
+  // 1. K05: d1 -> d2 -> re-emitted d1 does NOT dispatch a 3rd chat.send.
+  reset_r21()
+  set_chat(Some(vc_r6_agent_chat([])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d1", "first")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "listening", 0.0, "", "")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d2", "second")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "listening", 0.0, "", "")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d1", "first")))
+  vc_app_must(sends == 2, "K05: d1, d2, d1 must dispatch only 2 chat.send calls (got " + sends.to_string() + ")")
+
+  // 2. K14/M13: non-batched terminal stop publishes terminal phase BEFORE clearing awaiting_sig.
+  reset_r21()
+  let mut observed_phase_on_await_change = ""
+  let dispose_k14 = signals::effect(fn() {
+    let awaiting = voice_delegation_awaiting()
+    if !awaiting {
+      observed_phase_on_await_change = voice_call_state.untracked().phase
+    }
+  }, loc="src/sfbase/voice_call_test.pion:k14@stillfail")
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d-k14", "job")))
+  vc_app_must(voice_delegation_awaiting(), "K14: awaiting set true after dispatch")
+  voice_call_stop(src)
+  vc_app_must(observed_phase_on_await_change == "ended" && sends == 1, "K14: terminal phase published before awaiting_sig cleared")
+  dispose_k14()
+
+  // Exhausted voice.delegationResult also publishes error phase atomically before clearing awaiting_sig.
+  reset_r21()
+  observed_phase_on_await_change = ""
+  let dispose_k14b = signals::effect(fn() {
+    if !voice_delegation_awaiting() {
+      observed_phase_on_await_change = voice_call_state.untracked().phase
+    }
+  }, loc="src/sfbase/voice_call_test.pion:k14b@stillfail")
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-k14")), ("text", settings::str("job"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("done"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d-k14b", "job")))
+  fail_del_result = true
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-k14"))])))
+  vc_app_must(voice_call_state.untracked().error_code == "delegation_failed" && observed_phase_on_await_change == "error", "K14: exhausted retry publishes error phase atomically")
+  dispose_k14b()
+
+  // 3. K09: running-time provisional text is not returned after idle grace timeout.
+  reset_r21()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-k09")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("checking, not final"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-k09", "running")])),
+    ("lastEntry", codec::Json::Number(11.0, Option::None)),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d-k09", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-k09"))])))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-k09")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("checking, not final"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(11.0, Option::None)),
+  ])))
+  drive_obs("d-k09")
+  t.run_for(8100.0)
+  vc_app_must(results == ["Timed out waiting for agent reply."], "K09: must not leak provisional running reply")
+
+  // 4. K12: next user message after running-time progress does not report provisional text.
+  reset_r21()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-k12")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("checking"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-k12", "running")])),
+    ("lastEntry", codec::Json::Number(11.0, Option::None)),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d-k12", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-k12"))])))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-k12")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("checking"))]),
+      settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("other")), ("text", settings::str("next"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(12.0, Option::None)),
+  ])))
+  drive_obs("d-k12")
+  vc_app_must(results == ["Agent finished with no new message."], "K12: must not leak provisional progress on next_user_seq")
+
+  // 5. L03: pending stop with stop_client_key ignores unrelated running worker before our echo.
+  reset_r21()
+  set_chat(Some(vc_r6_agent_chat([])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d-l03", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-l03"))])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "listening", 1.0, "", "")))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(6.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("other-client")), ("text", settings::str("other"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("unrelated", "running")])),
+  ])))
+  voice_try_flush_pending_stop(src)
+  vc_app_must(stop_calls.is_empty() && voice_stop_pending(), "L03: must not stop unrelated worker before echo")
+
+  // 6. L05: failed session.stop surfaces error_code, error_message, toast, and backend progress.
+  reset_r21()
+  set_chat(Some(vc_r6_agent_chat(["ag-l05"])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "listening", 2.0, "", "")))
+  vc_app_must(stop_calls == [("ws-1/st-1", "ag-l05")], "L05: stop issued")
+  stop_cbs[0](Err(settings::obj([("message", settings::str("stop-offline"))])))
+  let st_l05 = voice_call_state.untracked()
+  vc_app_must(st_l05.error_code == "stop_failed" && st_l05.error_message == "stop-offline" && toast_words() == "stop-offline" && !texts.is_empty(), "L05: stop failure must be surfaced visibly")
+
+  // 7. M16: archived, moving, no_chat, and read_only refuse chat.send and report error.
+  reset_r21()
+  set_chat(Some(settings::obj([("messages", codec::Json::Array([])), ("agents", codec::Json::Array([])), ("archived", codec::Json::True)])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d-arch", "go")))
+  vc_app_must(sends == 0 && results == ["Chat is archived."], "M16: archived chat refuses chat.send")
+
+  reset_r21()
+  set_chat(Some(settings::obj([("messages", codec::Json::Array([])), ("agents", codec::Json::Array([])), ("moving", settings::obj([("to", settings::str("ws-1/st-2")), ("text", settings::str("moving")), ("held", codec::Json::False)]))])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d-mov", "go")))
+  vc_app_must(sends == 0 && results == ["Chat is moving; try again once complete."], "M16: moving chat refuses chat.send")
+
+  reset_r21()
+  chat_err_sig.set(Some(settings::obj([("code", settings::str("no_chat")), ("message", settings::str("No chat"))])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d-gone", "go")))
+  vc_app_must(sends == 0 && results == ["No chat"], "M16: no_chat error refuses chat.send")
+
+  reset_r21()
+  let ro_src = Source::{ ..src, read_only: true }
+  voice_sync_session(ro_src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d-ro", "go")))
+  vc_app_must(sends == 0 && results == ["Chat is read-only."], "M16: read-only source refuses chat.send")
+
+  // 8. M07: process-level RPCs execute with settings::answer_process.v = true.
+  reset_r21()
+  let mut saw_start_proc = false
+  for entry in rpc_process_flags {
+    if entry.0 == "voice.start" && entry.1 { saw_start_proc = true }
+  }
+  vc_app_must(saw_start_proc && !settings::answer_process.v, "M07: voice.start runs with answer_process=true and restores flag")
+
+  // 9. F12: silent Codex 401 retry preserves original started_ms & started_mono_ms.
+  voice_call_reset()
+  let f12_wall = signals::ref_new(1790000000000.0)
+  let f12_src = Source::{
+    ..src,
+    now: fn() -> Double { f12_wall.v },
+    call: fn(name, _params, cb) {
+      if name == "profile.codexToken" {
+        cb(Ok(settings::obj([("access_token", settings::str("tok-new")), ("account_id", settings::str("acct-1"))])))
+      } else if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-codex-2"))])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  }
+  let orig_started = f12_wall.v
+  let orig_mono = ui::clock_now()
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    provider: "codex",
+    ws: "ws-1",
+    station: "ws-1/st-1",
+    chat_key: ck_st,
+    chat_title: "F12",
+    session_id: "vs-codex-1",
+    phase: "listening",
+    started_ms: orig_started,
+    started_mono_ms: orig_mono,
+    codex_station: "ws-1/st-1",
+    codex_profile_id: "prof-1",
+    codex_label: "Work",
+  })
+  f12_wall.v = orig_started + 76000.0
+  voice_sync_session(f12_src, Some(settings::obj([
+    ("sessionId", settings::str("vs-codex-1")),
+    ("provider", settings::str("codex")),
+    ("chatKey", settings::str(ck_st)),
+    ("phase", settings::str("error")),
+    ("muted", codec::Json::False),
+    ("userTranscript", settings::str("")),
+    ("assistantTranscript", settings::str("")),
+    ("stopAgentSeq", codec::Json::Number(0.0, Option::None)),
+    ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+    ("errorCode", settings::str("auth_expired")),
+    ("errorMessage", settings::str("")),
+  ])))
+  let after_retry = voice_call_state.untracked()
+  vc_app_must(after_retry.started_ms == orig_started && after_retry.started_mono_ms == orig_mono && after_retry.auth_retried, "F12: silent 401 retry preserves started_ms and started_mono_ms")
+
+  // 10. B01: auto mode cold start with no Codex account and secretStatus error preserves error for Settings.
+  voice_call_reset()
+  settings::skydive_set_state(settings::skydive_default_state())
+  let h_b01 = hostapi::host()
+  let prev_said_b01 = h_b01.app_said
+  h_b01.app_said = fn(name) {
+    if name == "speech.capabilities" { "{\"native\":true,\"pcm\":true,\"device\":true}" } else { "" }
+  }
+  let prev_speech_b01 = speech_record.v
+  speech_record.v = true
+  let mut b01_starts = 0
+  let b01_src = Source::{
+    ..src,
+    call: fn(name, _params, cb) {
+      if name == "voice.secretStatus" {
+        cb(Err(settings::obj([("message", settings::str("Keyring unavailable"))])))
+      } else if name == "voice.start" {
+        b01_starts += 1
+        cb(Ok(settings::obj([])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  }
+  voice_call_start(b01_src, "ws-1", "ws-1/st-1", ck_st, "B01", 0.0)
+  let b01_host = voice_host_available()
+  let b01_err = voice_gemini_secret_error("ws-1")
+  speech_record.v = prev_speech_b01
+  h_b01.app_said = prev_said_b01
+  vc_app_must(b01_starts == 0 && b01_err == "Keyring unavailable", "B01: host=" + b01_host.to_string() + " starts=" + b01_starts.to_string() + " err=" + b01_err)
+
+  voice_call_reset()
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  t.dispose()
+}
+
+test "voice_call R22: I02 preserves Committing dictation while cancelling Starting/Listening, and O12 health warnings" {
+  let told : Array[String] = []
+  let prev_speech = speech_record.v
+  speech_record.v = true
+  let t = ui::Tester::new(fn(_) { }, tree=fn(_) { }, w=120.0, h=80.0, platform=0)
+  let h = hostapi::host()
+  let prev_said = h.app_said
+  let prev_tell = h.app_tell
+  h.app_said = fn(name) {
+    if name == "speech.capabilities" { "{\"native\":true,\"pcm\":true,\"device\":true}" } else { "" }
+  }
+  h.app_tell = fn(name, arg) { told.push(name + " " + arg) }
+  let (src, pending_audio) = {
+    let pend : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let s = made_source(call=fn(name, _params, cb) {
+      if name == "voice.audio" {
+        pend.push(cb)
+      } else if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-r22"))])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    })
+    (s, pend)
+  }
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    auth_source: "standalone",
+    auth_status: "signed_in",
+    auth_email: "lin@example.com",
+  })
+
+  // I02: Committing dictation is NOT cancelled when voice call starts and settles into draft once.
+  voice_call_reset()
+  speech_let_go()
+  let put : Array[String] = []
+  speech_begin(src, "d-i02-vc", SpeechChoice::{ mode: SpeechMode::System, plugin: "", station: "", ports: "" }, "en", "", [], fn(w) { put.push(w) })
+  let g_dict = speech_capture_gen_now()
+  speech_heard("{\"event\":\"partial\",\"text\":\"kept\",\"gen\":" + g_dict.to_string() + "}", Option::None)
+  speech_finish(src, true)
+  vc_app_must(speech_phase.untracked() == SpeechPhase::Committing && !speech_is_capturing(), "I02: dictation entered Committing")
+  told.clear()
+  let ck = voice_call_chat_key(ChatRef::{ station: "ws-1/st-1", session: "s-r22", title: "R22", station_name: "dev", chat_id: "" })
+  let _ = voice_init_call_slot(src, "codex", "ws-1", "ws-1/st-1", ck, "R22", 0.0, "s-r22", "", "dev")
+  vc_app_must(speech_phase.untracked() == SpeechPhase::Committing, "I02: voice call start leaves Committing dictation intact")
+  let mut saw_cancel = false
+  for msg in told {
+    if msg.contains("reason\":\"cancel\"") { saw_cancel = true }
+  }
+  vc_app_must(!saw_cancel, "I02: voice call start must not send cancel for Committing dictation")
+  speech_heard("{\"event\":\"final\",\"text\":\"kept\",\"gen\":" + g_dict.to_string() + "}", Option::None)
+  speech_heard("{\"event\":\"ended\",\"gen\":" + g_dict.to_string() + "}", Option::None)
+  vc_app_must(put == ["kept"], "I02: Committing dictation settled once into draft")
+
+  // I01/I03 regression: Listening dictation IS cancelled synchronously on voice call start.
+  voice_call_reset()
+  speech_begin(src, "d-i03-vc", SpeechChoice::{ mode: SpeechMode::System, plugin: "", station: "", ports: "" }, "en", "", [], fn(_) { })
+  let g_live = speech_capture_gen_now()
+  speech_heard("{\"event\":\"partial\",\"text\":\"live\",\"gen\":" + g_live.to_string() + "}", Option::None)
+  vc_app_must(speech_is_capturing(), "I03: dictation is capturing")
+  told.clear()
+  let _ = voice_init_call_slot(src, "codex", "ws-1", "ws-1/st-1", ck, "R22", 0.0, "s-r22", "", "dev")
+  vc_app_must(!speech_is_capturing() && speech_phase.untracked() == SpeechPhase::Idle, "I03: Listening dictation cancelled on call start")
+
+  // O12: 4 scenarios (pure silence, 1 silent turn, 2 silent turns + PCM recovery, 15 in-flight + Ok recovery)
+  let mk_snap = fn(phase : String, at : String) -> Option[codec::Json] {
+    Some(settings::obj([
+      ("sessionId", settings::str("vs-r22")),
+      ("provider", settings::str("codex")),
+      ("chatKey", settings::str(ck)),
+      ("phase", settings::str(phase)),
+      ("muted", codec::Json::False),
+      ("userTranscript", settings::str("")),
+      ("assistantTranscript", settings::str(at)),
+      ("stopAgentSeq", codec::Json::Number(0.0, Option::None)),
+      ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+      ("errorCode", settings::str("")),
+      ("errorMessage", settings::str("")),
+    ]))
+  }
+  let g_call = voice_rt.start_gen
+  voice_call_state.set(VoiceCallState::{ ..voice_call_state.untracked(), session_id: "vs-r22", phase: "listening" })
+  // 1) Pure silence never warns
+  voice_sync_session(src, mk_snap("listening", ""), expected_gen=g_call)
+  vc_app_must(voice_call_state.untracked().audio_warning == "", "O12: pure silence must not warn")
+  // 2) Single silent turn does not warn yet
+  voice_sync_session(src, mk_snap("speaking", "hello"), expected_gen=g_call)
+  voice_sync_session(src, mk_snap("listening", "hello"), expected_gen=g_call)
+  vc_app_must(voice_call_state.untracked().audio_warning == "", "O12: single silent turn must not warn")
+  // 3) Second consecutive silent turn warns no_downlink, PCM recovers
+  voice_sync_session(src, mk_snap("speaking", "hello again"), expected_gen=g_call)
+  voice_finish_downlink_turn()
+  vc_app_must(voice_call_state.untracked().audio_warning == "no_downlink", "O12: 2 silent turns trigger no_downlink")
+  voice_on_downlink_pcm()
+  vc_app_must(voice_call_state.untracked().audio_warning == "", "O12: downlink PCM clears no_downlink")
+  // 4) 15 in-flight voice.audio frames trigger uplink_stalled, Ok recovers
+  voice_rt.capture_on = true
+  voice_rt.capture_started = true
+  voice_rt.capture_gen = 99L
+  let pcm = Bytes::new(640)
+  let mut i = 0
+  while i < 14 {
+    let _ = voice_speech_intercept(Some(settings::obj([("event", settings::str("pcm")), ("gen", codec::Json::Number(99.0, Option::None)), ("rms", codec::Json::Number(0.2, Option::None)), ("ms", codec::Json::Number(20.0, Option::None))])), Some(pcm))
+    i += 1
+  }
+  vc_app_must(voice_call_state.untracked().audio_warning == "", "O12: 14 in-flight frames do not warn")
+  let _ = voice_speech_intercept(Some(settings::obj([("event", settings::str("pcm")), ("gen", codec::Json::Number(99.0, Option::None)), ("rms", codec::Json::Number(0.2, Option::None)), ("ms", codec::Json::Number(20.0, Option::None))])), Some(pcm))
+  vc_app_must(voice_call_state.untracked().audio_warning == "uplink_stalled", "O12: 15 in-flight frames trigger uplink_stalled")
+  (pending_audio[0])(Ok(settings::obj([])))
+  vc_app_must(voice_call_state.untracked().audio_warning == "", "O12: Ok callback dropping in-flight < 15 clears uplink_stalled")
+
+  // Reset clears warning and counters
+  voice_call_reset()
+  vc_app_must(voice_call_state.untracked().audio_warning == "" && voice_rt.audio_in_flight == 0 && voice_rt.downlink_silent_turns == 0, "O12: reset clears warning and counters")
+
+  speech_record.v = prev_speech
+  h.app_said = prev_said
+  h.app_tell = prev_tell
+  t.dispose()
+}

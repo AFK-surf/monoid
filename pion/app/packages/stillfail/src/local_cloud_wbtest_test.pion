@@ -1,3 +1,5 @@
+import "codec"
+
 ///|
 test "a trace only for a cloud whose host is this machine's" {
   if !(local_cloud("http://127.0.0.1:18900")) { panic("assertion failed at local_cloud_wbtest.mbt:3: expected true") }
@@ -8,4 +10,33 @@ test "a trace only for a cloud whose host is this machine's" {
   if local_cloud("http://127.0.0.1@cloud.example.com/") { panic("assertion failed at local_cloud_wbtest.mbt:8: expected false") }
   if local_cloud("https://still.fail") { panic("assertion failed at local_cloud_wbtest.mbt:9: expected false") }
   if local_cloud("") { panic("assertion failed at local_cloud_wbtest.mbt:10: expected false") }
+}
+
+///|
+test "call logger redacts voice tokens, audio, transcripts, and voice/STT text payloads" {
+  let visible : Array[String] = []
+  let cases = [
+    ("voice.setSecret", "value"),
+    ("voice.start", "accessToken"),
+    ("profile.codexToken", "access_token"),
+    ("voice.audio", "audioBase64"),
+    ("plugin.stt.device.audio", "audioBase64"),
+    ("voice.text", "text"),
+    ("voice.delegationResult", "output"),
+    ("voice.session", "userTranscript"),
+    ("voice.session", "assistantTranscript"),
+    ("plugin.stt.device.final", "transcript"),
+  ]
+  for item in cases {
+    let j = match codec::parse_json("{\"\{item.1}\":\"r20-FAKE-MARKER\"}") {
+      Ok(v) => v
+      Err(_) => panic("parse")
+    }
+    if logged(item.0, j).contains("r20-FAKE-MARKER") {
+      visible.push(item.0 + "." + item.1)
+    }
+  }
+  if !visible.is_empty() {
+    panic("logged() retained sensitive markers in: " + visible.join(","))
+  }
 }

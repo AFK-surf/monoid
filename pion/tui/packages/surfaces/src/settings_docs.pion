@@ -105,6 +105,9 @@ fn Settings::rebuild_doc(self : Settings) -> Unit {
     Route::Skydive => {
       lines.push(tui_words::tr("tui.ui.settings.docs.skydive"))
     }
+    Route::VoiceCall => {
+      lines.push(tui_words::tr("tui.ui.settings.docs.voiceCall"))
+    }
     _ => ()
   }
   let content = lines.join("\n")

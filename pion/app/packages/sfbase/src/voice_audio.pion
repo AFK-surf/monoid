@@ -1,0 +1,254 @@
+// Full-duplex voice call playback: receives 24 kHz mono s16le PCM from `core::set_voice_audio_handler`,
+// upsamples smoothly to 48 kHz stereo s16le, frames strictly into 3,840-byte (20 ms) packets for `ui::Stream`,
+// flushes queued audio and remainder bytes immediately on `barge_in`, and closes the stream on reset/hangup.
+
+import "dmath"
+import "ui"
+
+/// Exact packet size accepted by Invar `ui::Stream` (20 ms at 48 kHz stereo s16le).
+pub let voice_audio_frame_bytes : Int = 3840
+
+pub struct VoiceAudioFramer {
+  stage : Bytes
+  mut stage_len : Int
+  mut last_sample : Int
+  mut has_last : Bool
+}
+
+pub fn voice_audio_framer_new() -> VoiceAudioFramer {
+  VoiceAudioFramer::{
+    stage: Bytes::new(voice_audio_frame_bytes),
+    stage_len: 0,
+    last_sample: 0,
+    has_last: false,
+  }
+}
+
+pub fn voice_audio_framer_reset(f : VoiceAudioFramer) -> Unit {
+  f.stage_len = 0
+  f.last_sample = 0
+  f.has_last = false
+}
+
+struct VoiceAudioOutState {
+  mut session_id : String
+  mut stream : Option[ui::Stream]
+  framer : VoiceAudioFramer
+  mut level_samples_since_emit : Int
+}
+
+// monoid-process-global: one voice call audio output stream per app process, reset by `voice_audio_reset()`.
+let voice_audio_state : VoiceAudioOutState = VoiceAudioOutState::{
+  session_id: "",
+  stream: Option::None,
+  framer: voice_audio_framer_new(),
+  level_samples_since_emit: 0,
+}
+
+/// Compute normalized speech loudness (0..1) for 24 kHz mono s16le PCM (`-50 dBFS` silent, `-10 dBFS` full).
+pub fn voice_pcm_level(pcm : Bytes) -> Double {
+  let n = pcm.length() / 2
+  if n <= 0 {
+    return 0.0
+  }
+  let mut sumsq = 0.0
+  for i in 0..<n {
+    let s = s16_read_le(pcm, i * 2).to_double() / 32768.0
+    sumsq += s * s
+  }
+  let rms = (sumsq / n.to_double()).sqrt()
+  if rms <= 0.0 {
+    return 0.0
+  }
+  let db = 20.0 * dmath::log10(rms)
+  let l = (db + 50.0) / 40.0
+  if l < 0.0 { 0.0 } else if l > 1.0 { 1.0 } else { l }
+}
+
+fn s16_read_le(b : Bytes, at : Int) -> Int {
+  let lo = b[at].to_int() & 0xFF
+  let hi = b[at + 1].to_int() & 0xFF
+  let v = lo | (hi << 8)
+  if v >= 32768 { v - 65536 } else { v }
+}
+
+fn s16_clamp(v : Int) -> Int {
+  if v > 32767 {
+    32767
+  } else if v < -32768 {
+    -32768
+  } else {
+    v
+  }
+}
+
+fn s16_write_stereo_le(out : Bytes, at : Int, sample : Int) -> Unit {
+  let s = s16_clamp(sample) & 0xFFFF
+  let lo = (s & 0xFF).to_byte()
+  let hi = ((s >> 8) & 0xFF).to_byte()
+  out[at] = lo
+  out[at + 1] = hi
+  out[at + 2] = lo
+  out[at + 3] = hi
+}
+
+/// Linearly upsamples 24 kHz mono s16le PCM to 48 kHz stereo s16le PCM (exact 4x byte expansion).
+pub fn voice_upsample_24k_mono_to_48k_stereo(pcm : Bytes, prev_sample : Int, has_prev : Bool) -> (Bytes, Int) {
+  let n = pcm.length() / 2
+  if n <= 0 {
+    return (Bytes::new(0), prev_sample)
+  }
+  let out = Bytes::new(n * 8)
+  let mut last = prev_sample
+  let mut primed = has_prev
+  for i in 0..<n {
+    let cur = s16_read_le(pcm, i * 2)
+    let mid = if primed { (last + cur) / 2 } else { cur }
+    let off = i * 8
+    s16_write_stereo_le(out, off, mid)
+    s16_write_stereo_le(out, off + 4, cur)
+    last = cur
+    primed = true
+  }
+  (out, last)
+}
+
+/// Upsample a 24 kHz mono s16le chunk and emit zero or more exact 3,840-byte 48 kHz stereo frames.
+/// Remainder bytes and the last sample are retained across calls until `voice_audio_framer_reset`.
+pub fn voice_audio_framer_push(f : VoiceAudioFramer, pcm : Bytes) -> Array[Bytes] {
+  let frames : Array[Bytes] = []
+  if pcm.length() < 2 {
+    return frames
+  }
+  let (out, last) = voice_upsample_24k_mono_to_48k_stereo(pcm, f.last_sample, f.has_last)
+  f.last_sample = last
+  f.has_last = true
+  let total = out.length()
+  let mut off = 0
+  while off < total {
+    let need = voice_audio_frame_bytes - f.stage_len
+    let avail = total - off
+    let take = if avail < need { avail } else { need }
+    out.blit_to(f.stage, off, f.stage_len, take)
+    f.stage_len += take
+    off += take
+    if f.stage_len == voice_audio_frame_bytes {
+      let pkt = Bytes::new(voice_audio_frame_bytes)
+      f.stage.blit_to(pkt, 0, 0, voice_audio_frame_bytes)
+      frames.push(pkt)
+      f.stage_len = 0
+    }
+  }
+  frames
+}
+
+/// Pad any trailing partial bytes in `f` to a full 3,840-byte frame and reset interpolation history.
+/// Used on normal assistant turn completion so the tail of turn N never bleeds into the start of turn N+1.
+pub fn voice_audio_framer_finish(f : VoiceAudioFramer) -> Option[Bytes] {
+  if f.stage_len <= 0 {
+    voice_audio_framer_reset(f)
+    return Option::None
+  }
+  let pkt = Bytes::new(voice_audio_frame_bytes)
+  f.stage.blit_to(pkt, 0, 0, f.stage_len)
+  voice_audio_framer_reset(f)
+  Some(pkt)
+}
+
+/// Bind playback to the active voice call session ID; resets sample history and remainder when the session changes.
+pub fn voice_audio_bind_session(session_id : String) -> Unit {
+  if voice_audio_state.session_id == session_id {
+    return
+  }
+  voice_audio_flush()
+  voice_audio_state.session_id = session_id
+  voice_audio_framer_reset(voice_audio_state.framer)
+}
+
+/// Immediately flush any queued playback audio (`Bytes::new(0)`) and drop partial remainder for instant barge-in.
+pub fn voice_audio_flush() -> Unit {
+  voice_audio_framer_reset(voice_audio_state.framer)
+  voice_audio_state.level_samples_since_emit = 0
+  voice_out_level.set(0.0)
+  match voice_audio_state.stream {
+    Some(st) => st.audio(Bytes::new(0))
+    Option::None => ()
+  }
+}
+
+/// Emit any padded partial tail frame on normal turn completion, reset interpolation state, and zero output level.
+pub fn voice_audio_finish_turn() -> Unit {
+  let tail = voice_audio_framer_finish(voice_audio_state.framer)
+  voice_audio_state.level_samples_since_emit = 0
+  voice_out_level.set(0.0)
+  match (voice_audio_state.stream, tail) {
+    (Some(st), Some(pkt)) => st.audio(pkt)
+    _ => ()
+  }
+}
+
+/// Stop, flush, and explicitly close the playback stream cleanly.
+pub fn voice_audio_reset() -> Unit {
+  voice_audio_flush()
+  voice_reset_audio_health()
+  voice_audio_state.session_id = ""
+  match voice_audio_state.stream {
+    Some(st) => {
+      st.close()
+      voice_audio_state.stream = Option::None
+    }
+    Option::None => ()
+  }
+}
+
+/// Handle an out-of-band `voiceAudio` frame delivered by `core::set_voice_audio_handler`.
+pub fn voice_audio_receive(session_id : String, kind : String, bytes : Option[Bytes]) -> Unit {
+  let active = voice_audio_state.session_id
+  if active == "" || (session_id != "" && session_id != active) {
+    return
+  }
+  if kind == "barge_in" {
+    voice_audio_flush()
+    return
+  }
+  if kind == "turn_end" {
+    voice_audio_finish_turn()
+    voice_finish_downlink_turn()
+    return
+  }
+  if kind != "pcm" {
+    return
+  }
+  match bytes {
+    Some(pcm) if pcm.length() >= 2 => {
+      if !ui::stream_audio_here() {
+        voice_on_playback_unavailable(active, "playback_unavailable", "")
+        return
+      }
+      voice_on_downlink_pcm()
+      let st = match voice_audio_state.stream {
+        Some(s) => s
+        Option::None => {
+          let bound_sid = active
+          let s = ui::Stream::new(shown=fn(_) { }, broken=fn() {
+            if voice_audio_state.session_id == bound_sid {
+              voice_on_playback_unavailable(bound_sid, "playback_unavailable", "")
+            }
+          })
+          voice_audio_state.stream = Some(s)
+          s
+        }
+      }
+      let frames = voice_audio_framer_push(voice_audio_state.framer, pcm)
+      for pkt in frames {
+        st.audio(pkt)
+      }
+      voice_audio_state.level_samples_since_emit += pcm.length() / 2
+      if voice_audio_state.level_samples_since_emit >= 480 {
+        voice_audio_state.level_samples_since_emit = 0
+        voice_out_level.set(voice_pcm_level(pcm))
+      }
+    }
+    _ => ()
+  }
+}

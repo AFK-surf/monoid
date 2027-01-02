@@ -359,7 +359,7 @@ fn chat_bar_handed_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
       nav_page_for(page)
       chat_bar_hand(src, w, r, sfbase::chat_view_now(src, r), sfbase::chat_head_raw(src, r), fn(_) {
         bar_menu_from_node(v)
-      })
+      }, holder=v)
     })
   })
 }
@@ -367,12 +367,14 @@ fn chat_bar_handed_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
 ///|
 /// What chat_bar_hand reads of chat `r` (`top` its page on top), as a value: changed, what it hands changes. Its head
 /// alone (sfbase's chat_view_now, chat_head_raw): a message patched in place reads none of it again.
-fn chat_bar_said(src : sfbase::Source, r : sfbase::ChatRef, top : Bool) -> (Bool, (Bool, Bool, Bool), Option[(String, Option[Double], Bool, Bool, Bool, String, String, Int, String)], (Option[core_bus::TypedChatView], Option[codec::Json], Option[codec::Json])) {
+fn chat_bar_said(src : sfbase::Source, r : sfbase::ChatRef, top : Bool) -> (Bool, (Bool, Bool, Bool, Bool, Bool), Option[(String, Option[Double], Bool, Bool, Bool, String, String, Int, String)], (Option[core_bus::TypedChatView], Option[codec::Json], Option[codec::Json])) {
   let whole = sfbase::chat_whole_held(src, r)
   let view = sfbase::chat_view_now(src, r)
   let chat = sfbase::chat_head_raw(src, r)
   let jobs = src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value
-  (top, (sf::native_on(), column_short.get(), sfpages::find_chat() == sfpages::chat_key(r)), collections::opt_map(view, fn(v) {
+  let voice_shown = sfpages::voice_call_bar_button_shown(src, r, fn() { view })
+  let voice_active = sfpages::voice_call_bar_active(r)
+  (top, (sf::native_on(), column_short.get(), sfpages::find_chat() == sfpages::chat_key(r), voice_shown, voice_active), collections::opt_map(view, fn(v) {
     (v.title, v.thread, v.archivable && v.moving is Option::None && !sfbase::chat_move_asked(r.station, r.session), v.archived, v.offline, collections::arr_map(v.agents, fn(a) { a.key }).join(" "), collections::arr_map(v.screens, fn(s) { s.id + (if s.agent { "*" } else { "" }) }).join(" "), v.led_subchats_count(), v.opened_summary_tone())
   }), (chat, whole.value, jobs))
 }
@@ -380,7 +382,7 @@ fn chat_bar_said(src : sfbase::Source, r : sfbase::ChatRef, top : Bool) -> (Bool
 ///|
 /// chat_bar_handed's, what opens from its "…" and its screens beside where `beside` says (given the page's own id's key
 /// for it).
-fn chat_bar_hand(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v : Option[sfbase::ChatView], chat : Option[core_bus::TypedChatView], beside : (String) -> (sf::Beside, view::Along)) -> Unit {
+fn chat_bar_hand(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v : Option[sfbase::ChatView], chat : Option[core_bus::TypedChatView], beside : (String) -> (sf::Beside, view::Along), holder? : view::View) -> Unit {
   let own_ = own_here()
   // (its "…" is its chat's whole row's: held while its page is open, asked as it opens, @sfpages.chat_menu_of)
   sfbase::chat_whole_held(src, r) |> ignore
@@ -389,8 +391,6 @@ fn chat_bar_hand(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRe
     // (a chat's ⌘F bar in place of the buttons: nothing of them handed)
     Some(view) if sfpages::find_chat() == sfpages::chat_key(r) && view.thread is Some(_) => ()
     Some(view) => {
-      let archivable = view.archivable && !view.archived && view.moving is Option::None && !sfbase::chat_move_asked(r.station, r.session)
-      let archive = fn() { archive_asked(src, w, r, view, chat) }
       let info = fn() { own_.info_open.set(!own_.info_open.untracked()) }
       let extra = sfpages::chat_extra_items(src, r, chat)
       let more = fn() {
@@ -441,7 +441,15 @@ fn chat_bar_hand(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRe
       } else {
         rows
       }
-      bar_chat(src, r, view.agents, info, rows, more, jobs, screen, if archivable { Some(archive) } else { Option::None })
+      let voice = if sfpages::voice_call_bar_button_shown(src, r, fn() { v }) {
+        Some((
+          fn() { sfpages::voice_call_bar_press(src, r, fn() { sfbase::chat_view_now(src, r) }, holder?=holder) },
+          sfpages::voice_call_bar_active(r),
+        ))
+      } else {
+        None
+      }
+      bar_chat(src, r, view.agents, info, rows, more, jobs, screen, voice=voice)
       |> ignore
     }
     // (not read yet: the actions of the chat before it kept in the system's bars till its own come)

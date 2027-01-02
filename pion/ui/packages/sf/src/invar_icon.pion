@@ -258,6 +258,13 @@ fn shapes_moved(shapes : Array[paint::Shape], off : (Double, Double), k : Double
 }
 
 ///|
+/// An `invar_icons::Icon` rendered as `icon_data`'s text (24 grid strokes), for native host toolbar controls.
+pub fn invar_icon_path(icon : invar_icons::Icon) -> String {
+  let shapes = invar_shapes(icon, false, 24.0, 0x000000FFL, part=-1)
+  numbers_text(shapes_numbers(shapes))
+}
+
+///|
 /// An icon of Invar's as shapes_numbers writes it.
 fn invar_icon_numbers(name : String) -> Option[Array[Double]] {
   guard invar_icon_shapes(name, 24.0, 0x000000FFL) is Some(shapes) else { return None }

@@ -25,7 +25,7 @@ pub enum SettingsScope {
 
 ///|
 // monoid-process-global: immutable.
-let settings_device_keys : Array[String] = ["general", "appearance", "notifications", "permissions", "bars", "shortcuts", "plugins"]
+let settings_device_keys : Array[String] = ["general", "appearance", "notifications", "permissions", "bars", "shortcuts", "voice-call", "plugins"]
 
 ///|
 // monoid-process-global: immutable.
@@ -92,6 +92,7 @@ fn settings_mine_key(route : settings::Route) -> String {
     .Progress => "progress"
     .Classic => "classic"
     .Skydive => "skydive"
+    .VoiceCall => "voice-call"
     .LocalStation => "local-station"
     .AdbShare(_) => "adb"
     .Network => "network"

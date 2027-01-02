@@ -73,7 +73,7 @@ pub struct VoiceHost {
   pub delegation_result : (String, String, String) -> Bool
   pub mute : (String, Bool) -> Bool
   pub stop : (String) -> Bool
-  pub secret_status : (String, String, (Result[Bool, String]) -> Unit) -> Unit
+  pub secret_status : (String, String, (Result[(Bool, String), String]) -> Unit) -> Unit
   pub set_secret : (String, String, Bytes, (Result[Unit, String]) -> Unit) -> Unit
   pub clear_secret : (String, String, (Result[Unit, String]) -> Unit) -> Unit
 }
@@ -549,7 +549,13 @@ fn ClientCore::call_voice(self : ClientCore, id : Int64, name : String, params :
         self.plugins.voice.last_seq = seq
         Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
       } else {
-        refused(plugins_err("voice_buffer_full", voice_error_message(self.lang, "voice_buffer_full")))
+        // Re-check session state: a synchronous close/end inside `host.audio` must report `voice_session_ended`, not retryable `voice_buffer_full`.
+        let ended = match self.plugins.voice.active {
+          Some(cur) if cur.ws == ws && cur.session_id == session_id => voice_is_terminal(cur.phase)
+          _ => true
+        }
+        let code = if ended { "voice_session_ended" } else { "voice_buffer_full" }
+        refused(plugins_err(code, voice_error_message(self.lang, code)))
       }
     }
     "voice.text" => {
@@ -900,7 +906,10 @@ fn ClientCore::call_voice_secret(self : ClientCore, id : Int64, name : String, w
     "voice.secretStatus" => (host.secret_status)(sub, provider, fn(r) {
       if stale() { return stale_err() }
       match r {
-        Ok(configured) => self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("configured", base_codec::json_bool(configured))]), None))
+        Ok((configured, source)) => self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([
+          ("configured", base_codec::json_bool(configured)),
+          ("source", base_codec::json_str(source)),
+        ]), None))
         Err(why) => failed(why)
       }
     })

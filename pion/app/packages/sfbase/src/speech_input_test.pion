@@ -77,7 +77,7 @@ test "speech: the system's dictation, its guesses shown, its words put in as it 
   let (src, _) = spi_core()
   let put : Array[String] = []
   speech_begin(src, "d1", spi_choice(SpeechMode::System), "zh-CN", "", [], fn(w) { put.push(w) })
-  spi_must(told == ["speech.start {\"mode\":\"native\",\"locale\":\"zh-CN\"}"], "asked the host: " + told.join(","))
+  spi_must(told.length() == 1 && told[0].starts_with("speech.start {\"mode\":\"native\",\"locale\":\"zh-CN\",\"gen\":"), "asked the host: " + told.join(","))
   spi_must(speech_phase.untracked() == SpeechPhase::Starting && speech_draft.untracked() == "d1", "starting for its draft")
   speech_heard("{\"event\":\"level\",\"level\":0.4}", Option::None)
   speech_heard("{\"event\":\"partial\",\"text\":\"帮我看\"}", Option::None)
@@ -116,7 +116,7 @@ test "speech: a plugin on a station: audio held till its session is begun, then 
   speech_source_set(src)
   let put : Array[String] = []
   speech_begin(src, "d2", spi_choice(SpeechMode::Station), "", "", [], fn(w) { put.push(w) })
-  spi_must(told == ["speech.start {\"mode\":\"pcm\",\"locale\":\"\"}"], "the microphone asked: " + told.join(","))
+  spi_must(told.length() == 1 && told[0].starts_with("speech.start {\"mode\":\"pcm\",\"locale\":\"\",\"gen\":"), "the microphone asked: " + told.join(","))
   spi_must(core.calls.length() == 1 && core.calls[0].0 == "plugin.stt.start", "its session asked")
   spi_must(settings::text(Some(core.calls[0].1), "workspace") == "ws-1" && settings::text(Some(core.calls[0].1), "station") == "st-1", "of the station chosen")
   let pcm = Bytes::new(3200)
@@ -452,4 +452,74 @@ test "speech: unexpected host ended cancels plugin session before commit, while 
   core3.topics.set("stt-commit-ok", codec::parse_json("{\"sessionId\":\"stt-commit-ok\",\"segments\":[{\"segment\":0,\"text\":\"ok\",\"final\":true}],\"ended\":{\"reason\":\"commit\",\"code\":\"\",\"message\":\"\"}}") |> spi_json)
   speech_settle(src3)
   spi_must(put == ["ok"] && speech_phase.untracked() == SpeechPhase::Idle, "settled commit words")
+}
+
+test "speech: capture_gen drops stale ended events from older captures without killing fresh dictation" {
+  spi_reset()
+  let _ = spi_host("{\"native\":true,\"pcm\":true}")
+  let (src, _) = spi_core()
+  let put : Array[String] = []
+  speech_begin(src, "d12", spi_choice(SpeechMode::System), "zh-CN", "", [], fn(w) { put.push(w) })
+  let g1 = speech_capture_gen_now()
+  spi_must(g1 > 0L, "dictation allocated positive capture_gen")
+  speech_heard("{\"event\":\"partial\",\"text\":\"live\",\"gen\":" + g1.to_string() + "}", Option::None)
+  spi_must(speech_phase.untracked() == SpeechPhase::Listening && speech_words(src).1 == "live", "matching gen accepted")
+  // Stale ended from an older capture (g1 - 1) must be dropped cleanly
+  let stale_g = g1 - 1L
+  speech_heard("{\"event\":\"ended\",\"gen\":" + (if stale_g > 0L { stale_g } else { 99999L }).to_string() + "}", Option::None)
+  spi_must(speech_phase.untracked() == SpeechPhase::Listening && speech_words(src).1 == "live", "stale ended dropped")
+  // Matching final + ended settles normally
+  speech_finish(src, true)
+  speech_heard("{\"event\":\"final\",\"text\":\"done\",\"gen\":" + g1.to_string() + "}", Option::None)
+  speech_heard("{\"event\":\"ended\",\"gen\":" + g1.to_string() + "}", Option::None)
+  spi_must(put == ["done"] && speech_phase.untracked() == SpeechPhase::Idle, "matching ended settles dictation")
+}
+
+test "speech: G01/G02 Off and System ignore stale builtin station preference" {
+  let stale_sys = SpeechChoice::{ mode: SpeechMode::System, plugin: "monoid.stt.gemini", station: speech_builtin_station, ports: "" }
+  let stale_off = SpeechChoice::{ mode: SpeechMode::Off, plugin: "monoid.stt.gemini", station: speech_builtin_station, ports: "" }
+  let can_native = SpeechCan::{ native: true, pcm: false, device: false }
+  let can_none = SpeechCan::{ native: false, pcm: true, device: true }
+  spi_must(speech_offered(stale_sys, can_native, enabled=Some(false)), "System with stale builtin station stays offered when native is available")
+  spi_must(!speech_offered(stale_sys, can_none), "System requires native capability")
+  spi_must(!speech_offered(stale_off, can_native), "Off stays hidden even with stale builtin station")
+}
+
+test "speech: G11 slow-start held buffer truncation toasts once" {
+  spi_reset()
+  reset()
+  let _ = spi_host("{\"native\":false,\"pcm\":true,\"device\":true}")
+  let (src, core) = spi_core()
+  speech_begin(src, "d-trunc", spi_choice(SpeechMode::Station), "", "", [], fn(_) { })
+  let chunk = Bytes::new(160000)
+  speech_pcm(chunk, 100L)
+  speech_pcm(chunk, 200L)
+  spi_must(toast_words() == "", "not truncated yet at 320000 bytes")
+  speech_pcm(chunk, 300L)
+  let first_toast = toast_words()
+  let first_n = app.toast.untracked().n
+  spi_must(first_toast != "" && speech_run.held_dropped, "first drop sets held_dropped and shows toast")
+  speech_pcm(chunk, 400L)
+  spi_must(app.toast.untracked().n == first_n, "subsequent drops do not repeat truncation toast")
+  (core.pending[0])(Ok(settings::obj([("sessionId", settings::str("stt-trunc")), ("mode", settings::str("stream"))])))
+  spi_must(!speech_run.held_dropped, "held_dropped clears after session starts")
+  speech_finish(src, false)
+  reset()
+}
+
+test "speech: I02 speech_is_capturing is false in Committing and speech_pcm drops late frames" {
+  spi_reset()
+  let _ = spi_host("{\"native\":false,\"pcm\":true,\"device\":true}")
+  let (src, core) = spi_core()
+  speech_begin(src, "d-i02", spi_choice(SpeechMode::Station), "", "", [], fn(_) { })
+  spi_must(speech_is_capturing(), "Starting is capturing")
+  (core.pending[0])(Ok(settings::obj([("sessionId", settings::str("stt-i02")), ("mode", settings::str("stream"))])))
+  spi_must(speech_is_capturing(), "Listening is capturing")
+  speech_finish(src, true)
+  spi_must(speech_phase.untracked() == SpeechPhase::Committing && !speech_is_capturing(), "Committing is not capturing")
+  let before_audio = spi_named(core.calls, "plugin.stt.audio").length()
+  speech_pcm(Bytes::new(640), 500L)
+  let after_audio = spi_named(core.calls, "plugin.stt.audio").length()
+  spi_must(after_audio == before_audio, "late PCM dropped during Committing")
+  speech_let_go()
 }

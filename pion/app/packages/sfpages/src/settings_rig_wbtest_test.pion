@@ -132,6 +132,7 @@ fn setting_made(p : view::View, src : sfbase::Source, route : settings::Route, w
     .Classic => classic_node(p, core, here, on_back=core.pop, frame=frame, width=width)
     .LocalStation => local_station_node(p, core, on_back=core.pop, frame=frame, width=width)
     .Skydive => skydive_node(p, core, here, on_back=core.pop, frame=frame, width=width)
+    .VoiceCall => voice_call_settings_node(p, core, here, on_back=core.pop, frame=frame, width=width)
     .Permissions => permissions_node(p, core, here, on_back=core.pop, frame=frame, width=width)
     .Security => security_node(p, core, here, on_back=core.pop, frame=frame, width=width)
     .SecurityOpen => security_open_node(p, core, here, on_back=core.pop, frame=frame, width=width)

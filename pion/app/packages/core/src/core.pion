@@ -407,7 +407,43 @@ pub fn fatal() -> Option[String] {
 /// in the order it came; so what came is seen whole at a frame's boundary, never part-way through one, and how much a
 /// frame sees depends on frames, not on when the core's thread answered. A kept conversation given again (replay.mbt)
 /// comes this way too.
+pub fn set_voice_audio_handler(f : Option[(String, String, Option[Bytes]) -> Unit]) -> Unit {
+  voice_audio_handler.v = f
+}
+
+fn handle_voice_audio_wire(text : String, bytes : Option[Bytes]) -> Bool {
+  if !text.starts_with("{\"voiceAudio\":") {
+    return false
+  }
+  match voice_audio_handler.v {
+    Some(f) =>
+    match parse_wire_json(text) {
+      Some(codec::Json::Object(m)) =>
+      match collections::ordered_map_get_mapkey(m, "voiceAudio") {
+        Some(codec::Json::Object(va)) => {
+          let sid = match collections::ordered_map_get_mapkey(va, "id") {
+            Some(codec::Json::String(s)) => s
+            _ => ""
+          }
+          let kind = match collections::ordered_map_get_mapkey(va, "kind") {
+            Some(codec::Json::String(s)) => s
+            _ => ""
+          }
+          f(sid, kind, bytes)
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+    Option::None => ()
+  }
+  true
+}
+
 pub fn receive(text : String, bytes : Option[Bytes]) -> Unit {
+  if handle_voice_audio_wire(text, bytes) {
+    return
+  }
   // (one receive_said read and left here was offered to be let be and to wait there, unheld and drag_defer_try: read
   // already, it is taken as it was read; a frame of the core's bus it read is off the bus, so never kept unread again)
   let left = match parsed_left.v {
@@ -1027,6 +1063,7 @@ pub fn receive_supersede(came : Array[Option[(String, Option[Bytes])]]) -> Array
   let whole_after : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   for let mut k = n - 1; k >= 0; k = k - 1 {
     match came[k] {
+      Some((text, _)) if text.starts_with("{\"voiceAudio\":") => ()
       Some((text, None)) =>
       match head_of(text) {
         Some((id, whole)) if client.reads_no_other(id) =>
@@ -1049,6 +1086,9 @@ pub fn receive_supersede(came : Array[Option[(String, Option[Bytes])]]) -> Array
 ///|
 /// receive_said's, of a message not let be.
 fn receive_said_now(text : String, bytes : Option[Bytes]) -> Bool {
+  if handle_voice_audio_wire(text, bytes) {
+    return true
+  }
   // (for an id nothing holds: taken as it comes, unread, nothing built for it; for one let go of, kept unread)
   if unheld(text, bytes) {
     return true

@@ -23,7 +23,7 @@ import "view"
 /// its calls kept in `calls` and answered with nothing, those named `unanswered` not at all; each topic as `over` makes
 /// it; `inset`: a Windows 11 window's (its corners 8, its own buttons the app's, in its top row); `nodes`: the chat's
 /// page made with its inside nodes.
-fn wide_bar_at(calls : Array[Made], mode? : String, over? : (String, sfbase::Topic) -> sfbase::Topic, w? : Double, h? : Double, platform? : Int, able? : Bool, room? : String, inset? : Bool, unanswered? : String) -> ui::Tester {
+fn wide_bar_at(calls : Array[Made], mode? : String, over? : (String, sfbase::Topic) -> sfbase::Topic, w? : Double, h? : Double, platform? : Int, able? : Bool, room? : String, inset? : Bool, unanswered? : String, speech? : Bool) -> ui::Tester {
   let mode = match mode { Some(v) => v, None => "chat" }
   let over = match over { Some(v) => v, None => fn(_, t) { t } }
   let w = match w { Some(v) => v, None => 1280.0 }
@@ -32,6 +32,7 @@ fn wide_bar_at(calls : Array[Made], mode? : String, over? : (String, sfbase::Top
   let able = match able { Some(v) => v, None => false }
   let room = match room { Some(v) => v, None => "" }
   let inset = match inset { Some(v) => v, None => false }
+  let speech = match speech { Some(v) => v, None => false }
 
   new_run()
   let base = sffixture::fixture(mode)
@@ -40,10 +41,28 @@ fn wide_bar_at(calls : Array[Made], mode? : String, over? : (String, sfbase::Top
     if name != unanswered.unwrap_or("") { done(Ok(codec::Json::Object(collections::ordered_map_new()))) }
   }, topic_read: fn(name, params) { over(name, base.topic(name, params).get().snapshot()) } }
   open_fixture_over(mode, src)
+  let enable_speech = fn() {
+    if speech {
+      let h = hostapi::host()
+      let cur = h.app_said
+      h.app_said = fn(name) {
+        if name == "speech.capabilities" {
+          "{\"native\":true,\"pcm\":true,\"device\":true}"
+        } else {
+          cur(name)
+        }
+      }
+    }
+  }
+  let base_tree = app_tree(src)
+  let tree = fn(root : view::View) {
+    enable_speech()
+    base_tree(root)
+  }
   let t = if inset {
-    ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, nav_able=able, window_corner=8.0, window_inset=true, loc="src/sfapp/chat_bar_wide_wbtest.mbt:32:5-32:136@stillfail")
+    ui::Tester::new(fn(c) { view(c, src) }, tree=tree, w=w, h=h, platform=platform, nav_able=able, window_corner=8.0, window_inset=true, loc="src/sfapp/chat_bar_wide_wbtest.mbt:32:5-32:136@stillfail")
   } else {
-    ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, nav_able=able, loc="src/sfapp/chat_bar_wide_wbtest.mbt:34:5-34:98@stillfail")
+    ui::Tester::new(fn(c) { view(c, src) }, tree=tree, w=w, h=h, platform=platform, nav_able=able, loc="src/sfapp/chat_bar_wide_wbtest.mbt:34:5-34:98@stillfail")
   }
   if able {
     t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
@@ -253,9 +272,12 @@ fn wide_bar_large(calls : Array[Made]) -> Array[(String, () -> ui::Tester)] {
     wide_bar_point(t, label=sf::t("web-pages.chat.info"))
     t
   }), // (each button's tip shown: its words, then its keys where it has any)
-  ("TIP-ARCHIVE", fn() {
-    let t = wide_bar_at(calls, over=wide_bar_chat_field("archivable", fn(_) { codec::Json::True }))
-    wide_bar_tip(t, sf::t("web-pages.chat.archive"))
+  ("TIP-VOICE", fn() {
+    let t = wide_bar_at(calls, over=wide_bar_chat_field("archivable", fn(_) { codec::Json::True }), speech=true)
+    if wide_bar_button(t, sf::t("web-pages.chat.archive")) is Some(_) {
+      panic("standalone archive button must be removed from wide chat bar")
+    }
+    wide_bar_tip(t, sf::t("web-pages.voiceCall.start"))
     t
   }), ("TIP-JOBS", fn() {
     let t = wide_bar_at(calls, over=wide_bar_jobs("fail"))
@@ -293,9 +315,12 @@ fn wide_bar_medium(calls : Array[Made]) -> Array[(String, () -> ui::Tester)] {
     let t = wide_bar_at(calls, w=720.0)
     wide_bar_point(t, agent=true)
     t
-  }), ("M-TIP-ARCHIVE", fn() {
-    let t = wide_bar_at(calls, w=720.0, over=wide_bar_chat_field("archivable", fn(_) { codec::Json::True }))
-    wide_bar_tip(t, sf::t("web-pages.chat.archive"))
+  }), ("M-TIP-VOICE", fn() {
+    let t = wide_bar_at(calls, w=720.0, over=wide_bar_chat_field("archivable", fn(_) { codec::Json::True }), speech=true)
+    if wide_bar_button(t, sf::t("web-pages.chat.archive")) is Some(_) {
+      panic("standalone archive button must be removed from medium chat bar")
+    }
+    wide_bar_tip(t, sf::t("web-pages.voiceCall.start"))
     t
   }), ("M-TIP-PANEL", fn() {
     let t = wide_bar_at(calls, w=720.0)
@@ -326,7 +351,7 @@ fn wide_bar_held(states : Array[(String, () -> ui::Tester)]) -> Array[String] {
     // (the bar's own: its agents' marks and its buttons, by what they are called, none as tall as a panel (中屏's side
     // panel off the tape, said 打开侧栏))
     let own = [
-      sf::t("web-pages.chat.archive"),
+      sf::t("web-pages.voiceCall.start"),
       sf::t("web-main.jobs.services"),
       sf::t("web-pages.chat.screen"),
       sf::t("web-pages.chat.info"),
@@ -509,17 +534,21 @@ test "大屏, 中屏: the bar's \"…\" opens the chat's menu beside it; its sid
 }
 
 ///|
-test "大屏, 中屏: 归档 on a chat with nothing left in it puts it in the archive (chat.archive)" {
+test "大屏, 中屏: 归档 via more menu on a chat with nothing left in it puts it in the archive (chat.archive)" {
   for win in wide_bar_windows {
     let calls : Array[Made] = []
     let t = wide_bar_at(calls, w=win.1, over=wide_bar_chat_field("archivable", fn(_) { codec::Json::True }))
-    match wide_bar_button(t, sf::t("web-pages.chat.archive")) {
-      Some(a) => {
-
-        wide_bar_tap(t, a)
+    if !(wide_bar_button(t, sf::t("web-pages.chat.archive")) is Option::None) {
+      panic("top bar must not show standalone archive button: \{win.0}")
+    }
+    match wide_bar_button(t, sf::t("common.more")) {
+      Some(m) => {
+        wide_bar_tap(t, m)
+        t.click(.MenuItem, label=sf::t("web-pages.chat.archive"))
+        t.run_for(ui::move_most_ms)
         if !(collections::arr_iter(calls).any(fn(c) { c.name == "chat.archive" })) { panic("assertion failed at chat_bar_wide_wbtest.mbt:558: \{win.0}: \{repr_array(collections::arr_map(collections::arr_map(calls, fn(c) { c.name }), fn(x) { utf16::debug_quote(x) }))}") }
       }
-      _ => { { panic("abort: fail at chat_bar_wide_wbtest.mbt:556: \{win.0}: no 归档") } }
+      _ => { { panic("abort: fail at chat_bar_wide_wbtest.mbt:556: \{win.0}: no 更多") } }
     }
   }
 }
@@ -547,7 +576,6 @@ test "大屏, 中屏: a button of the bar says its keys in its tip after its wor
   for win in wide_bar_windows {
     let calls : Array[Made] = []
     let tips = [
-      ("web-pages.chat.archive", "chat.archive"),
       ("web-main.jobs.services", "chat.jobs"),
       ("web-pages.chat.screen", "chat.screen"),
       ("web-pages.chat.openPanel", "chat.history"),
@@ -924,16 +952,18 @@ test "大屏, 中屏: the window's own buttons in its top row (Windows) pressed 
 }
 
 ///|
-test "大屏, 中屏: 归档 on a chat keeping watch, asked, and 归档 in the question: the cursor in the next chat's composer, in the window, what is typed its; every frame built whole past the moment a composer let go would let go" {
+test "大屏, 中屏: 归档 via more menu on a chat keeping watch, asked, and 归档 in the question: the cursor in the next chat's composer, in the window, what is typed its; every frame built whole past the moment a composer let go would let go" {
   for win in wide_bar_windows {
     let calls : Array[Made] = []
     let t = wide_bar_at(calls, w=win.1, over=wide_bar_both(wide_bar_chat_field("archivable", fn(_) { codec::Json::True }), wide_bar_chat_field("watch", fn(_) { codec::Json::Object(collections::ordered_map_from_array([("ask", codec::Json::String("它还在盯着 CI，归档后就不盯了。"))])) })))
     sf::presenters_reset()
-    match wide_bar_button(t, sf::t("web-pages.chat.archive")) {
-      Some(a) => {
+    match wide_bar_button(t, sf::t("common.more")) {
+      Some(m) => {
 
         // (pressed by a pointer: the composer keeps the cursor till the question takes it)
-        wide_bar_tap(t, a)
+        wide_bar_tap(t, m)
+        t.click(.MenuItem, label=sf::t("web-pages.chat.archive"))
+        t.run_for(ui::move_most_ms)
         if !(sf::presenting()) { panic("assertion failed at chat_bar_wide_wbtest.mbt:888: \{win.0}: asked") }
         match ({ let xs = collections::arr_filter(t.all(.Button), fn(b) { b.label == sf::t("web-pages.chat.archive") && b.rect.1 > 90.0 }); if xs.length() >= 1 { let yes = xs[0]; Option::Some({
 
@@ -1020,30 +1050,30 @@ test "大屏, 中屏: a button of the bar coming or going settles at once outsid
         no_agents(n, tp)
       }
     }))
-    let archive = sf::t("web-pages.chat.archive")
-    let x0 = match wide_bar_button(t, archive) {
+    let anchor = sf::t("web-pages.chat.info")
+    let x0 = match wide_bar_button(t, anchor) {
       Some(r) => r.0
-      Option::None => { panic("abort: fail at chat_bar_wide_wbtest.mbt:984: \{win.0}: no 归档") }
+      Option::None => { panic("abort: fail at chat_bar_wide_wbtest.mbt:984: \{win.0}: no info") }
     }
     // background panel-open button change (outside a transition): settles at once, never sliding unprompted
-    let (plain_in, _) = wide_bar_way(t, archive, fn() { panel_on.set(true) }, ui::move_most_ms)
+    let (plain_in, _) = wide_bar_way(t, anchor, fn() { panel_on.set(true) }, ui::move_most_ms)
     let x1 = plain_in[plain_in.length() - 1]
-    if !(x0 - x1 >= 20.0) { panic("assertion failed at chat_bar_wide_wbtest.mbt:989: \{win.0}: 归档 made room for the panel-open button: \{dmath::format_double_shortest(x0)} → \{dmath::format_double_shortest(x1)}") }
+    if !(x0 - x1 >= 20.0) { panic("assertion failed at chat_bar_wide_wbtest.mbt:989: \{win.0}: info made room for the panel-open button: \{dmath::format_double_shortest(x0)} → \{dmath::format_double_shortest(x1)}") }
     if !(plain_in.length() >= 2) { panic("assertion failed at chat_bar_wide_wbtest.mbt:990: " + win.0) }
     if !(plain_in[1] == x1) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:991: \{win.0}: outside a transition, button settles at once: \{repr_array(collections::arr_map(plain_in, fn(x) { dmath::format_double_shortest(x) }))}") }
-    let (plain_out, _) = wide_bar_way(t, archive, fn() { panel_on.set(false) }, ui::move_most_ms)
+    let (plain_out, _) = wide_bar_way(t, anchor, fn() { panel_on.set(false) }, ui::move_most_ms)
     if !(plain_out.length() >= 2) { panic("assertion failed at chat_bar_wide_wbtest.mbt:993: " + win.0) }
     if !(plain_out[1] == x0) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:994: \{win.0}: outside a transition, leaving button settles at once: \{repr_array(collections::arr_map(plain_out, fn(x) { dmath::format_double_shortest(x) }))}") }
     // inside an explicit transition: moves those beside it along the row, never 8 in a frame
-    let (came, came_steps) = wide_bar_way(t, archive, fn() { view::transition(fn() { panel_on.set(true) }) }, ui::move_most_ms)
+    let (came, came_steps) = wide_bar_way(t, anchor, fn() { view::transition(fn() { panel_on.set(true) }) }, ui::move_most_ms)
     if !(came[came.length() - 1] == x1) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:997: " + win.0) }
     if !(came.length() > 3) { panic("assertion failed at chat_bar_wide_wbtest.mbt:998: \{win.0}: drawn on its way: \{repr_array(collections::arr_map(came, fn(x) { dmath::format_double_shortest(x) }))}") }
     if !(came_steps == []) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:999: \{win.0}: its way in: \{repr_array(collections::arr_map(came, fn(x) { dmath::format_double_shortest(x) }))}") }
-    let (went, went_steps) = wide_bar_way(t, archive, fn() { view::transition(fn() { panel_on.set(false) }) }, ui::move_most_ms)
+    let (went, went_steps) = wide_bar_way(t, anchor, fn() { view::transition(fn() { panel_on.set(false) }) }, ui::move_most_ms)
     if !(went[went.length() - 1] == x0) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1001: " + win.0) }
     if !(went_steps == []) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1002: \{win.0}: its way out: \{repr_array(collections::arr_map(went, fn(x) { dmath::format_double_shortest(x) }))}") }
     // told as an answer (the topic's first value): at once, no way
-    let (told, _) = wide_bar_way(t, archive, fn() { view::answering(fn() { panel_on.set(true) }) }, ui::move_most_ms)
+    let (told, _) = wide_bar_way(t, anchor, fn() { view::answering(fn() { panel_on.set(true) }) }, ui::move_most_ms)
     if !(told.length() >= 2) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1005: " + win.0) }
     if !(told[1] == x1) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1006: \{win.0}: an answer's button in its place at once: \{repr_array(collections::arr_map(told, fn(x) { dmath::format_double_shortest(x) }))}") }
   }
@@ -1055,27 +1085,27 @@ test "大屏, the chat's page made as nodes: the side panel's switch pressed, th
   let (t, src) = chat_nodes_calling(1280.0, 800.0, 0, calls)
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
   sfdesk::tab_place_set(sfdesk::tabs_key(r), Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
-  let archive = sf::t("web-pages.chat.archive")
-  match wide_bar_button(t, archive) {
+  let anchor = sf::t("web-pages.chat.info")
+  match wide_bar_button(t, anchor) {
     Some(_) => {
 
       match wide_bar_button(t, sf::t("web-pages.chat.openPanel")) {
         Some(_) => {
 
-          let (xs, _) = wide_bar_way(t, archive, fn() { sfdesk::side_change(src, r, "open", Some("files")) }, ui::move_most_ms + 200.0)
+          let (xs, _) = wide_bar_way(t, anchor, fn() { sfdesk::side_change(src, r, "open", Some("files")) }, ui::move_most_ms + 200.0)
           let back = []
           for i in 1..<xs.length() {
             if xs[i] - xs[i - 1] > 0.5 {
               back.push("frame \{i}: \{dmath::format_double_shortest(xs[i - 1])} → \{dmath::format_double_shortest(xs[i])}")
             }
           }
-          if !(xs.length() > 3 && xs[xs.length() - 1] < xs[0]) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1031: 归档 gone left with the panel: \{repr_array(collections::arr_map(xs, fn(x) { dmath::format_double_shortest(x) }))}") }
-          if !(back == []) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1032: 归档 stepped right on the way: \{repr_array(collections::arr_map(xs, fn(x) { dmath::format_double_shortest(x) }))}") }
+          if !(xs.length() > 3 && xs[xs.length() - 1] < xs[0]) { panic("assertion failed at chat_bar_wide_wbtest.mbt:1031: info gone left with the panel: \{repr_array(collections::arr_map(xs, fn(x) { dmath::format_double_shortest(x) }))}") }
+          if !(back == []) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1032: info stepped right on the way: \{repr_array(collections::arr_map(xs, fn(x) { dmath::format_double_shortest(x) }))}") }
         }
         _ => { { panic("abort: fail at chat_bar_wide_wbtest.mbt:1018: no switch of the side panel") } }
       }
     }
-    _ => { { panic("abort: fail at chat_bar_wide_wbtest.mbt:1017: no 归档") } }
+    _ => { { panic("abort: fail at chat_bar_wide_wbtest.mbt:1017: no info") } }
   }
 }
 

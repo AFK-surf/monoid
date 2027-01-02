@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "comma_tokens"
 import "hostapi"
+import "invar_icons"
 import "settings"
 import "sf"
 import "sfbase"
@@ -25,6 +26,7 @@ import "view"
 #derive(Eq)
 pub enum SettingsLead {
   Icon(String)
+  InvarPhone
   Person
   Space(String, String)
 }
@@ -178,6 +180,24 @@ fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, 
       sf::t("web-pages.skydive.account.rowValueOff")
     }, words=settings_words_skydive))
   }
+  let vp = sfbase::voice_provider_of(prefs)
+  let vc_value = match vp {
+    "codex" => sf::t("web-pages.voiceCall.row.codex")
+    "gemini" => sf::t("web-pages.voiceCall.row.gemini")
+    "off" => sf::t("web-pages.voiceCall.status.off")
+    _ => sf::t("web-pages.voiceCall.provider.auto")
+  }
+  device.push(SettingsRow::{
+    route: .VoiceCall,
+    key: "voice-call",
+    lead: SettingsLead::InvarPhone,
+    title: sf::t("web-pages.voiceCall.title"),
+    line: "",
+    value: vc_value,
+    bad: false,
+    dot: false,
+    words: settings_words_voice_call,
+  })
   rows.extend(device)
   // where its agents run: its stations, the chats' ways in, the agents' accounts (as many as their list has, those
   // that need a look as the core counts them)
@@ -432,7 +452,7 @@ pub fn settings_everywhere(core : settings::Core, here : settings::Here, project
 /// The order ⌘K offers the settings in (settings_everywhere's).
 // monoid-process-global: immutable.
 let settings_everywhere_order : Array[String] = [
-  "me", "workspace", "members", "security", "vault", "ws-vault", "stations", "connects", "profiles", "tags", "presets", "progress", "memory", "mcp", "ws-plugins", "jobs", "plugins", "archiving", "backup", "usage", "general", "appearance", "notifications", "permissions", "bars", "shortcuts", "classic", "local-station", "skydive", "adb", "network", "files", "experimental", "about",
+  "me", "workspace", "members", "security", "vault", "ws-vault", "stations", "connects", "profiles", "tags", "presets", "progress", "memory", "mcp", "ws-plugins", "jobs", "plugins", "archiving", "backup", "usage", "general", "appearance", "notifications", "permissions", "bars", "shortcuts", "voice-call", "classic", "local-station", "skydive", "adb", "network", "files", "experimental", "about",
 ]
 
 ///|
@@ -1240,6 +1260,7 @@ fn settings_side_row_node(parent : view::View, core : settings::Core, here : () 
     // page's list has them, a little larger than an icon round the column's middle)
     match collections::opt_map(signals::untracked(row), fn(x) { x.lead }) {
       Some(Icon(name)) => sf::icon_node(r, name, settings_side_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+      Some(SettingsLead::InvarPhone) => sf::invar_glyph_node(r, invar_icons::phone(), settings_side_mark, fn() { sf::theme().p.muted }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
       Some(SettingsLead::Person) =>
       settings_side_identity_node(r, fn(m) {
         sf::avatar_node(m, fn() { here().email }, said(fn(x) { x.title }), fn() {
@@ -1567,9 +1588,12 @@ fn settings_row_node(v : view::View, core : settings::Core, here : () -> setting
   let said = fn(f : (SettingsRow) -> String) { fn() { collections::opt_map(row(), f).unwrap_or("") } }
   let shown = signals::untracked(row)
   let comma = sf::comma_look_now()
-  let identity = collections::opt_map(shown, fn(r) { !(r.lead is Icon(_)) }).unwrap_or(false)
+  let identity = collections::opt_map(shown, fn(r) { !(r.lead is Icon(_)) && !(r.lead is SettingsLead::InvarPhone) }).unwrap_or(false)
   let lead : sf::RowLead = match collections::opt_map(shown, fn(r) { r.lead }) {
     Some(Icon(name)) => .LeadIcon(name)
+    Some(SettingsLead::InvarPhone) => .LeadMade(fn(l) {
+      sf::invar_glyph_node(l, invar_icons::phone(), 18.0, fn() { sf::theme().p.muted }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+    })
     Some(SettingsLead::Person) =>
     .LeadMade(fn(l) {
       sf::avatar_node(l, fn() { here().email }, said(fn(r) { r.title }), fn() {

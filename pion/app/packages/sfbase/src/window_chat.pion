@@ -49,6 +49,21 @@ pub fn window_has_chat(station : String, session : String) -> Bool {
   chat_window_of(station, session) is Some(_)
 }
 
+///|
+/// Whether a window of this run beside its first shows the exact chat row `r` (distinguishing rows sharing
+/// `(station, session)` by `chat_id`).
+pub fn window_has_chat_exact(r : ChatRef) -> Bool {
+  windows_here_version.get() |> ignore
+  let target_key = chat_ref_key(r)
+  for wid in windows_here_show.keys() {
+    match windows_here_show.get(wid) {
+      Some(.Chat(shown)) if chat_ref_key(shown) == target_key => return true
+      _ => ()
+    }
+  }
+  false
+}
+
 fn chat_window_named(r : ChatRef) -> Bool {
   r.station != "" && r.session != ""
 }

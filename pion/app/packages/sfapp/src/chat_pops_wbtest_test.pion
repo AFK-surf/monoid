@@ -261,7 +261,9 @@ test "大屏, 中屏: 归档 on a chat keeping watch asks first, in the core's w
     let calls : Array[Made] = []
     let t = wide_bar_at(calls, w=win.1, over=wide_bar_both(wide_bar_chat_field("archivable", fn(_) { codec::Json::True }), wide_bar_chat_field("watch", fn(_) { codec::Json::Object(collections::ordered_map_from_array([("ask", codec::Json::String("它还在盯着 CI，归档后就不盯了。"))])) })))
     for say in ["取消", "归档"] {
-      pops_open(t, sf::t("web-pages.chat.archive")) |> ignore
+      pops_open(t, sf::t("common.more")) |> ignore
+      t.click(.MenuItem, label=sf::t("web-pages.chat.archive"))
+      t.run_for(ui::move_most_ms)
       if !(t.find("它还在盯着 CI，归档后就不盯了。") is Some(_)) { panic("assertion failed at chat_pops_wbtest.mbt:244: " + win.0) }
       if !(t.find("归档对话") is Some(_) && t.find("整理发布清单") is Some(_)) { panic("assertion failed at chat_pops_wbtest.mbt:245: " + win.0) }
       if !(named(calls, "chat.archive").length() == 0) { panic("assert_eq failed at chat_pops_wbtest.mbt:246") }

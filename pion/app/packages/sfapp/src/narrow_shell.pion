@@ -854,6 +854,8 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     made("local-station", fn(p, core, _here, frame, _stint, _acts) { sfpages::local_station_node(p, core, on_back=core.pop, frame=frame) })
     .Setting(.Skydive) =>
     made("skydive", fn(p, core, here, frame, _stint, _acts) { sfpages::skydive_node(p, core, here, on_back=core.pop, frame=frame) })
+    .Setting(.VoiceCall) =>
+    made("voice-call", fn(p, core, here, frame, _stint, _acts) { sfpages::voice_call_settings_node(p, core, here, on_back=core.pop, frame=frame) })
     .Setting(.Permissions) =>
     made("permissions", fn(p, core, here, frame, _stint, _acts) { sfpages::permissions_node(p, core, here, on_back=core.pop, frame=frame) })
     .Setting(.Me) =>

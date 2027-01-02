@@ -75,10 +75,6 @@ test "a key of an icon, what it does on its way (a chat's 归档 on a phone, its
     }
   }
   let cases : Array[(String, (Array[Made]) -> (ui::Tester, () -> ui::SemNode, () -> Unit))] = [
-    ("a chat's 归档", fn(_) {
-      let (t, _) = chat_bar_node_tester("整理发布清单", archivable=true)
-      (t, named(t, sfbase::tr("android-chat.archive")), held("archive/ws1/st1/s-c1"))
-    }),
     ("its agent's stop, 大屏", agent_stop(1280.0)),
     ("its agent's stop, 中屏", agent_stop(720.0)),
     ("a job's stop", fn(calls) {

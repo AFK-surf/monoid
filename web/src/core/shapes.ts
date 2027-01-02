@@ -247,6 +247,13 @@ export interface LoneWindow {
 	what: string;
 }
 
+/** Selected workspace Codex subscription Profile shared with voice calls across desktop and mobile. */
+export interface VoiceCodexProfile {
+	station: string;
+	id: string;
+	label?: string;
+}
+
 /** What the badge counts (`prefs.set {badgeKinds}`, always whole): each kind of chat that wants them, on or off. */
 export interface BadgeKinds {
 	/** The badge shown at all. */
@@ -788,7 +795,7 @@ export interface PrefsView {
 	 * `<plugin id>.<name>`: each a string of at most 128 bytes, 32 at most.
 	 */
 	speechConfig?: Record<string, string>;
-	/** The full-duplex voice call provider selected on this device: `codex`, `gemini`, `""` (unset), or absent. */
+	/** The full-duplex voice call provider selected on this device: `codex`, `gemini`, `off`, `""` (unset), or absent. */
 	voiceProvider?: string;
 	/**
 	 * Flat settings passed to the selected voice call provider (for example `voice`, `model`): up to 32 keys
@@ -797,6 +804,8 @@ export interface PrefsView {
 	 * or `auth`.
 	 */
 	voiceConfig?: Record<string, unknown>;
+	/** Workspace Codex subscription Profile selected for voice calls (shared with Skydive across desktop and mobile). */
+	voiceCodexProfile?: VoiceCodexProfile;
 	/**
 	 * How the composer sends on this device (快捷键): `mod`, ⌘Enter (Ctrl+Enter elsewhere), Enter and ⇧Enter a new
 	 * line; or (none) Enter, ⇧Enter a new line. A screen's keyboard's Enter is a new line whatever this says.
