@@ -38,6 +38,14 @@ test("each refresh's outcome is told, the answer unchanged: rotated, retried, re
       { ...who, presentedGeneration: 0, outcome: "reused", generation: 2, rotatedAgo: 0 },
       { ...who, presentedGeneration: 2, outcome: "no_session", gone: { why: "reused", endedAgo: 0 } },
     ]);
+
+    // Endings kept in a shape this cloud never writes are passed over: still a 401, the session's end unknown.
+    const account = await h.object("ACCOUNTS", tokens.subject);
+    for (const ended of ["garbage", [null, 7, { id: tokens.session_id }, { id: tokens.session_id, at: "now" }]]) {
+      await account.setEnded(ended);
+      assert.equal((await refresh(h, two.refresh_token, "01J0000000000000000000000E")).status, 401);
+      assert.deepEqual(((await account.refreshOutcomes()) as any[]).at(-1), { ...who, presentedGeneration: 2, outcome: "no_session", gone: { why: "unknown" } });
+    }
   } finally {
     await h.close();
   }

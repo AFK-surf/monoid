@@ -1234,6 +1234,12 @@ export class Account extends ProductionAccount {
   refreshOutcomes() {
     return this.#refreshOutcomes;
   }
+  /** Puts `ended` in its store as one moved in from elsewhere might hold it. */
+  setEnded(ended: unknown): void {
+    const data = this.ctx.storage.kv.get<Record<string, unknown>>("account")!;
+    data.ended = ended;
+    this.ctx.storage.kv.put("account", data);
+  }
   protected override onRefreshOutcome(response: Response, outcome: RefreshOutcome): Response {
     this.#refreshOutcomes.push(outcome);
     return super.onRefreshOutcome(response, outcome);

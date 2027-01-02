@@ -33,11 +33,12 @@ export type Check = { id: string; found: Found };
 export type StatusEnv = EnvBase & { DIRECTORY: DirectoryCalls<"relaysNow" | "tellAll"> };
 
 /**
- * What a cloud running `receiveReleased` may add, each optional: `onChangelogCleared`, once the kept changelog is
- * cleared; `onBetaWarmed`, once the beta channel's is built again, before anyone is told.
+ * What a cloud running `receiveReleased` may add, each optional: `beforeChangelogInvalidation`, once the call is
+ * believed and before the kept changelog is cleared (what it holds of it itself goes first); `onBetaWarmed`, once the
+ * beta channel's is built again, before anyone is told.
  */
 export type ReleaseHooks = {
-  onChangelogCleared?(): void;
+  beforeChangelogInvalidation?(): void;
   onBetaWarmed?(status: DurableObjectStub<ServiceStatus>, ttl: number): Promise<void>;
 };
 
@@ -636,8 +637,8 @@ export async function receiveReleased(request: Request, env: StatusEnv, hooks: R
   if (claims === "unavailable") return reply({ error: "jwks_unavailable" }, 503);
   if (!claims || !RELEASING.some((file) => claims.workflow_ref === `${claims.repository}/.github/workflows/${file}@refs/heads/main`)) return denied();
   const status = env.SERVICE_STATUS.getByName("primary");
+  hooks.beforeChangelogInvalidation?.();
   await status.invalidateChangelog().catch((error) => console.error("changelog cache invalidate failed:", error));
-  hooks.onChangelogCleared?.();
   // Every device told reads its channel's changelog at once: built here first, they all find it kept.
   const ttl = changelogCacheSeconds(env);
   let betaWarmed = false;

@@ -168,7 +168,7 @@ test("a check round: without checkRelay the own relay's budget alone is said; wi
   assert.deepEqual(checked.kept, [[{ url: "https://one.example", name: "r0" }, { url: "https://two.example", name: "r1" }]]);
 });
 
-test("a release out: the changelog cleared, then built again, then everyone told; the hooks in between when given", async (t) => {
+test("a release out: the changelog cleared, then built again, then everyone told; the hooks before and between when given", async (t) => {
   const { receiveReleased } = await modules;
   const { publicKey, privateKey } = await generateKeyPair("RS256", { extractable: true });
   const jwk = { ...(await exportJWK(publicKey)), kid: "actions", alg: "RS256", use: "sig" };
@@ -198,13 +198,13 @@ test("a release out: the changelog cleared, then built again, then everyone told
   assert.deepEqual(plain.steps.filter((s) => !s.startsWith("warmed")), ["cleared", "told"]);
   let given: unknown[] = [];
   const hooked = await run((steps) => ({
-    onChangelogCleared: () => void steps.push("onChangelogCleared"),
+    beforeChangelogInvalidation: () => void steps.push("beforeChangelogInvalidation"),
     onBetaWarmed: async (status: unknown, ttl: number) => {
       given = [status, ttl];
       steps.push("onBetaWarmed");
     },
   }));
-  assert.deepEqual(hooked.steps.filter((s) => !s.startsWith("warmed")), ["cleared", "onChangelogCleared", "onBetaWarmed", "told"]);
+  assert.deepEqual(hooked.steps.filter((s) => !s.startsWith("warmed")), ["beforeChangelogInvalidation", "cleared", "onBetaWarmed", "told"]);
   assert.ok(hooked.steps.indexOf("warmed beta") < hooked.steps.indexOf("onBetaWarmed"));
   assert.deepEqual(given, [hooked.status, 300]);
 });

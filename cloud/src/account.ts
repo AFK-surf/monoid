@@ -787,14 +787,17 @@ export class Account extends DurableObject<AccountEnv> {
     if (!claims || !validId(requestId)) return denied();
     const hash = await digest(token);
     const who = { account: claims.sub, session: claims.sid, presentedGeneration: claims.gen ?? -1 };
-    const outcome = (response: Response, what: RefreshOutcome["outcome"], more: Partial<RefreshOutcome> = {}) => this.onRefreshOutcome(response, { ...who, outcome: what, ...more });
+    // (made only for a subclass that is told: the default answers as it is, with nothing more read)
+    const told = this.onRefreshOutcome !== Account.prototype.onRefreshOutcome;
+    const outcome = (response: Response, what: RefreshOutcome["outcome"], more: () => Partial<RefreshOutcome> = () => ({})) => (told ? this.onRefreshOutcome(response, { ...who, outcome: what, ...more() }) : response);
     return this.ctx.blockConcurrencyWhile(async () => {
       const data = this.data();
       const session = this.session(data, claims);
-      if (!session || !data) return outcome(denied(), "no_session", { gone: this.refreshGone(data, claims) });
+      if (!session || !data) return outcome(denied(), "no_session", () => ({ gone: this.refreshGone(data, claims) }));
       if (!this.charge()) return outcome(limited(minuteLeft()), "limited");
       const now = nowSeconds();
-      const rotated = session.rotated === undefined ? {} : { rotatedAgo: now - session.rotated };
+      const rotatedAt = session.rotated;
+      const rotated = () => (rotatedAt === undefined ? {} : { rotatedAgo: now - rotatedAt });
       // The credential that just rotated, while what it rotated to has not been used (that would have rotated again and
       // replaced this retry): an interrupted rotation, or another client of the same device (a second tab's core, say)
       // racing this one. Both get the same new credentials; not reuse. Later than the retry window too: a phone that
@@ -815,7 +818,7 @@ export class Account extends DurableObject<AccountEnv> {
         // evidence of reuse. Revoke the family, including its access credentials.
         await this.revoke(data, session.id, "reused");
         await this.schedule();
-        return outcome(reply({ error: "refresh_reused" }, 401), "reused", { generation: session.generation, ...rotated });
+        return outcome(reply({ error: "refresh_reused" }, 401), "reused", () => ({ generation: session.generation, ...rotated() }));
       }
       session.generation++;
       session.rotated = now;
@@ -833,7 +836,7 @@ export class Account extends DurableObject<AccountEnv> {
       session.refreshHash = await digest(tokens.refresh_token);
       this.save(data);
       await this.schedule();
-      return outcome(reply(tokens), "rotated", { generation: session.generation, ...rotated });
+      return outcome(reply(tokens), "rotated", () => ({ generation: session.generation, ...rotated() }));
     });
   }
 
@@ -847,7 +850,9 @@ export class Account extends DurableObject<AccountEnv> {
     if (!data) return { why: "no_account" };
     if (data.blocked) return { why: "blocked" };
     const now = nowSeconds();
-    const ended = [...(data.ended ?? [])].reverse().find((e) => e.id === claims.sid);
+    // (kept endings read with care: a store moved in from elsewhere may hold anything there)
+    const endings = Array.isArray(data.ended) ? data.ended.filter((e): e is Ended => typeof e === "object" && e !== null && typeof e.id === "string" && typeof e.at === "number") : [];
+    const ended = endings.reverse().find((e) => e.id === claims.sid);
     if (ended) return { why: ended.why, endedAgo: now - ended.at };
     const session = data.sessions.find((s) => s.id === claims.sid);
     if (session) return { why: session.expires <= now ? "expired" : "idle" };

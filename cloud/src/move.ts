@@ -80,7 +80,7 @@ export async function moveApi(request: Request, env: MoveEnv, path: string, hook
     const accounts: Moved["accounts"] = {};
     for (const sub of await directory.moveAccounts()) accounts[sub] = await env.ACCOUNTS.getByName(sub).moveExport();
     const exported = { directory: await directory.moveExport(), accounts } satisfies Moved;
-    await hooks.onExported?.(Object.keys(accounts).length);
+    if (hooks.onExported) await hooks.onExported(Object.keys(accounts).length);
     return reply(exported);
   }
   if (path === "/v1/admin/move/import" && request.method === "POST") {
