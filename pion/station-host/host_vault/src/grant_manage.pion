@@ -281,7 +281,11 @@ fn VaultActor::take_back(self : VaultActor, db : sql_db::Db, l : Listed, by : St
     }
     had
   })
-  if !had { return }
+  if !had {
+    let _ = self.revoke_standing_plugin_grant_by_id(l.ws, l.lease.vault, l.id)
+    return
+  }
+  let _ = self.revoke_standing_plugin_grant_by_id(l.ws, l.lease.vault, l.id)
   taken.push(l.id)
   audit_change(db, l, now, "revoked", "by " + by)
 }
@@ -327,7 +331,10 @@ fn VaultActor::revoke_kind(self : VaultActor, db : sql_db::Db, l : Listed, all :
   if kind == "grant" {
     self.take_back(db, l, by, now, taken)
   } else if kind == "pool" {
-    if self.take_pool(l) { audit_change(db, l, now, "revoked", "shared grant, by " + by) }
+    if self.take_pool(l) {
+      let _ = self.revoke_standing_plugin_grant_by_id(l.ws, l.lease.vault, l.id)
+      audit_change(db, l, now, "revoked", "shared grant, by " + by)
+    }
     if cascade {
       for c in all {
         if !c.pool && c.lease.reused == l.id && grant_access(db, c, v).1 { self.take_back(db, c, by, now, taken) }
