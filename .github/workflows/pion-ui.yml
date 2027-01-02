@@ -2688,6 +2688,9 @@ jobs:
             /pion/app/**
             /pion/client-core/**
             !/pion/client-core/test/**
+            /pion/client-core/test/wasm-host.test.mjs
+            /pion/client-core/test/wasm-budget.mjs
+            /pion/client-core/test/wasm-db.mjs
             /pion/station/packages/sqlite_ffi/**
             /pion/plugin_registry/packages/plugin_registry/**
             /pion/plugin_sdk/packages/plugin_proto/**
@@ -2932,8 +2935,8 @@ jobs:
               exit 1
             fi
           done
-          # Run test-stillfail-web.mjs, cold-start-web.mjs, the gzip/brotli size table, and read-only merge_group packing
-          # in parallel: all four only read $RUNNER_TEMP/web.
+          # Run test-stillfail-web.mjs, cold-start-web.mjs, wasm-host.test.mjs, the gzip/brotli size table, and read-only merge_group packing
+          # in parallel: all only read $RUNNER_TEMP/web.
           (
             set -euo pipefail
             tt="$(date +%s)"
@@ -2948,6 +2951,17 @@ jobs:
             echo "cold-start-web.mjs: $(( $(date +%s) - tc ))s"
           ) > "$RUNNER_TEMP/web-cold-start.log" 2>&1 &
           PID_COLD_START=$!
+          (
+            set -euo pipefail
+            tw="$(date +%s)"
+            core_dir="$(mktemp -d)"
+            trap 'rm -rf "$core_dir"' EXIT
+            cp "$RUNNER_TEMP/web/pion_wasm_rt.mjs" "$RUNNER_TEMP/web/core.wasm" "$core_dir/"
+            cp "$RUNNER_TEMP/web/core.wasm" "$core_dir/core.opt.wasm"
+            PION_CORE_WASM_DIR="$core_dir" node --test pion/client-core/test/wasm-host.test.mjs
+            echo "wasm-host.test.mjs: $(( $(date +%s) - tw ))s"
+          ) > "$RUNNER_TEMP/web-wasm-host.log" 2>&1 &
+          PID_WASM_HOST=$!
           PID_PDF_TEST=""
           if [ "$PDF_HIT" -eq 0 ]; then
             (
@@ -3009,9 +3023,10 @@ jobs:
               echo "Skipping merge_group web artifact upload (${left}s left, 20s reserve required)"
             fi
           fi
-          RC_WEB_TEST=0; RC_COLD_START=0; RC_PDF_TEST=0; RC_WEB_SIZES=0; RC_MQ_PACK=0
+          RC_WEB_TEST=0; RC_COLD_START=0; RC_WASM_HOST=0; RC_PDF_TEST=0; RC_WEB_SIZES=0; RC_MQ_PACK=0
           wait "$PID_WEB_TEST" || RC_WEB_TEST=$?
           wait "$PID_COLD_START" || RC_COLD_START=$?
+          wait "$PID_WASM_HOST" || RC_WASM_HOST=$?
           if [ -n "$PID_PDF_TEST" ]; then
             wait "$PID_PDF_TEST" || RC_PDF_TEST=$?
           fi
@@ -3020,14 +3035,15 @@ jobs:
             wait "$PID_MQ_PACK" || RC_MQ_PACK=$?
           fi
           T2="$(date +%s)"
-          echo "== web-test.log + web-cold-start.log + web-pdf-test.log + web-sizes.log"
-          cat "$RUNNER_TEMP/web-test.log" "$RUNNER_TEMP/web-cold-start.log" "$RUNNER_TEMP/web-pdf-test.log" "$RUNNER_TEMP/web-sizes.log" 2>/dev/null || true
+          echo "== web-test.log + web-cold-start.log + web-wasm-host.log + web-pdf-test.log + web-sizes.log"
+          cat "$RUNNER_TEMP/web-test.log" "$RUNNER_TEMP/web-cold-start.log" "$RUNNER_TEMP/web-wasm-host.log" "$RUNNER_TEMP/web-pdf-test.log" "$RUNNER_TEMP/web-sizes.log" 2>/dev/null || true
           if [ -n "$PID_MQ_PACK" ]; then
             cat "$RUNNER_TEMP/mq-web-pack.log" 2>/dev/null || true
           fi
-          echo "Phase build-stillfail.sh web: $((T1 - T0))s, post-build (test || cold-start || pdf-test || sizes || mq-pack): $((T2 - T1))s, total: $((T2 - T0))s"
+          echo "Phase build-stillfail.sh web: $((T1 - T0))s, post-build (test || cold-start || wasm-host || pdf-test || sizes || mq-pack): $((T2 - T1))s, total: $((T2 - T0))s"
           test "$RC_WEB_TEST" -eq 0
           test "$RC_COLD_START" -eq 0
+          test "$RC_WASM_HOST" -eq 0
           test "$RC_PDF_TEST" -eq 0
           test "$RC_WEB_SIZES" -eq 0
           test "$RC_MQ_PACK" -eq 0

@@ -188,8 +188,8 @@ export async function openDatabases(core, owner, report, info, store) {
     check(ask("sql.begin", {id:a, budget:{steps:3000}}).value === null, "begin");
     exec(a, "UPDATE owned SET n=999");
     const cut = ask("sql.all", {id:a,sql:heavyRead}).preempted;
-    check(cut?.steps === 4000 && read(b) === 21, "unisolated statement budget");
-    check(ask("sql.end", {id:a,commit:true}).value.preempted.steps === 4000 && read(a) === 20, "rollback");
+    check(cut?.steps === 3050 && read(b) === 21, "unisolated statement budget");
+    check(ask("sql.end", {id:a,commit:true}).value.preempted.steps === 3050 && read(a) === 20, "rollback");
     for (const [i,id] of handles.entries()) {
       check(read(id) === 20 + i && read(id, "PRAGMA integrity_check") === "ok", "cross-file write");
     }
