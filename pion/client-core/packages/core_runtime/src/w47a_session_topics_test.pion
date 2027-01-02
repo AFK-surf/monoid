@@ -120,4 +120,6 @@ test "w47a runtime: session and sessions emit Typed on native bus, Value/Delta w
 
   core_bus::disable()
   w47a_rt_must(core_bus::active_gen() == 0, "bus must remain disabled at test end")
+  set_current_session(None)
+  w47a_rt_must(current_session().is_none(), "current_session must be cleared at test end")
 }

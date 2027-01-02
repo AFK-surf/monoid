@@ -231,5 +231,54 @@ test "w47a time parity: non-positive timestamps omitted, valid existing time pre
       _ => panic("expected legacy Value fallback for invalid sessions time: " + bad_time)
     }
   }
+
+  // (d) Fractional `time.*.at` (< 2^53) stays a typed View; `>= 2^53` integer raw texts fall back
+  // to legacy CoreEvent::Value preserving raw distinction under `protocol::json_equal`.
+  let s_frac = "{\"key\":\"s-t\",\"runtime\":\"claude\",\"context\":128,\"createdAt\":0,\"lastActiveAt\":0,\"process\":\"idle\",\"pending\":0,\"title\":\"Frac\",\"time\":{\"custom\":{\"at\":1700000000000.5,\"ago\":\"1d\",\"full\":\"2023-11-14 22:13\",\"until\":\"now\",\"past\":true}}}"
+  let d_frac = w47a_sync_parse("{\"session\":" + s_frac + ",\"threads\":[],\"turns\":[]}")
+  store::sessions_put(core.db, st, [w47a_sync_parse(s_frac)])
+  w47a_sync_must(store::session_detail_put(core.db, st, "s-t", d_frac), "seed frac detail")
+  match core.evaluate_session_topic(16L, session_topic) {
+    Some(protocol::CoreEvent::View(16L, core_bus::TypedView::Session(v))) => {
+      let (_, wire) = core_bus::view_text(core_bus::TypedView::Session(v))
+      w47a_sync_must(wire.contains("1700000000000.5"), "fractional at must be preserved in View: " + wire)
+    }
+    _ => panic("expected View(Session) for fractional time.custom.at")
+  }
+  let s_base = "{\"key\":\"s-t\",\"runtime\":\"claude\",\"context\":128,\"createdAt\":0,\"lastActiveAt\":0,\"process\":\"idle\",\"pending\":0,\"title\":\"BigAt\"}"
+  let th_big = fn(raw_at : String) -> String {
+    "{\"id\":9,\"surface\":\"web\",\"channel\":\"c1\",\"threadTs\":\"1\",\"title\":\"K\",\"createdAt\":0,\"sessions\":[],\"last\":1,\"read\":1,\"unread\":0,\"people\":[],\"time\":{\"custom\":{\"at\":" + raw_at + ",\"ago\":\"1d\",\"full\":\"2023-11-14 22:13\",\"until\":\"now\",\"past\":true}}}"
+  }
+  let d_big_a = w47a_sync_parse("{\"session\":" + s_base + ",\"threads\":[" + th_big("9007199254740992") + "],\"turns\":[]}")
+  let d_big_b = w47a_sync_parse("{\"session\":" + s_base + ",\"threads\":[" + th_big("9007199254740993") + "],\"turns\":[]}")
+  let legacy_big_a = present::as_shaped("SessionDetail", present::present_times(present::cj_with(d_big_a, "session", core.session_shown_of(w47a_sync_parse(s_base), c, profile)), c))
+  let legacy_big_b = present::as_shaped("SessionDetail", present::present_times(present::cj_with(d_big_b, "session", core.session_shown_of(w47a_sync_parse(s_base), c, profile)), c))
+  store::sessions_put(core.db, st, [w47a_sync_parse(s_base)])
+  w47a_sync_must(core.session_detail_threads_put(st, d_big_a), "seed big_a thread")
+  w47a_sync_must(store::session_detail_put(core.db, st, "s-t", d_big_a), "seed big_a detail")
+  let got_big_a = match core.evaluate_session_topic(17L, session_topic) {
+    Some(protocol::CoreEvent::Value(17L, got, None)) => got
+    _ => panic("expected legacy Value fallback for 9007199254740992 time.custom.at")
+  }
+  w47a_sync_must(w47a_json_eq(got_big_a, legacy_big_a), "big_a fallback != legacy as_shaped")
+  w47a_sync_must(core.session_detail_threads_put(st, d_big_b), "seed big_b thread")
+  let got_big_b = match core.evaluate_session_topic(18L, session_topic) {
+    Some(protocol::CoreEvent::Value(18L, got, None)) => got
+    _ => panic("expected legacy Value fallback for 9007199254740993 time.custom.at")
+  }
+  w47a_sync_must(w47a_json_eq(got_big_b, legacy_big_b), "big_b fallback != legacy as_shaped")
+  w47a_sync_must(!w47a_json_eq(got_big_a, got_big_b), "9007199254740992 vs 9007199254740993 must differ under json_equal")
+
+  // (e) Extra positive extended time field (`lastActiveAt` on ChatThread) falls back to legacy Value
+  // matching `present_times` -> `as_shaped` 1:1.
+  let th_ext = "{\"id\":9,\"surface\":\"web\",\"channel\":\"c1\",\"threadTs\":\"1\",\"title\":\"Ext\",\"createdAt\":0,\"lastActiveAt\":1700000001000,\"sessions\":[],\"last\":1,\"read\":1,\"unread\":0,\"people\":[]}"
+  let d_ext = w47a_sync_parse("{\"session\":" + s_base + ",\"threads\":[" + th_ext + "],\"turns\":[]}")
+  let legacy_ext = present::as_shaped("SessionDetail", present::present_times(present::cj_with(d_ext, "session", core.session_shown_of(w47a_sync_parse(s_base), c, profile)), c))
+  w47a_sync_must(core.session_detail_threads_put(st, d_ext), "seed ext thread")
+  match core.evaluate_session_topic(19L, session_topic) {
+    Some(protocol::CoreEvent::Value(19L, got, None)) =>
+    w47a_sync_must(w47a_json_eq(got, legacy_ext), "extra positive time field fallback != legacy as_shaped")
+    _ => panic("expected legacy Value fallback for ChatThread with positive lastActiveAt")
+  }
   core.stop()
 }

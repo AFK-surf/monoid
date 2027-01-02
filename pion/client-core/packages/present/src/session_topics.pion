@@ -25,10 +25,41 @@ fn st_put_stamp(entries : Array[core_bus::TypedStampEntry], entry : core_bus::Ty
   entries.push(entry)
 }
 
+fn st_has_extra_pos_time(j : base_codec::Json, allow_last_active : Bool) -> Bool {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      for i in 0..<fs.length() {
+        let k = fs[i].0
+        if k == "createdAt" || (allow_last_active && k == "lastActiveAt") {
+          continue
+        }
+        if pt_time_kind(k) != 0 {
+          if fs[i].1 is base_codec::Json::Num(num, _) && num > 0.0 {
+            return true
+          }
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
 fn st_stamp_entry_of(k : String, v : base_codec::Json) -> Option[core_bus::TypedStampEntry] {
   guard v is base_codec::Json::Obj(_) else { return None }
   let at = match base_codec::json_get(v, "at") {
-    Some(base_codec::Json::Num(n, _)) if n.is_finite() => n
+    Some(base_codec::Json::Num(n, raw)) => {
+      if !n.is_finite() || n >= 9007199254740992.0 || n <= -9007199254740992.0 {
+        return None
+      }
+      if raw.length() > 0 {
+        match base_codec::json_parse(n.to_string()) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Num(rt, _)) if rt == n => ()
+          _ => return None
+        }
+      }
+      n
+    }
     _ => return None
   }
   guard st_req_str(v, "ago") is Some(ago) else { return None }
@@ -218,6 +249,9 @@ fn st_membership(j : base_codec::Json) -> Option[core_bus::TypedThreadMembership
 
 fn st_message(j : base_codec::Json, c : PresentClock) -> Option[core_bus::TypedThreadMessage] {
   guard j is base_codec::Json::Obj(_) else { return None }
+  if st_has_extra_pos_time(j, false) {
+    return None
+  }
   guard st_req_i54(j, "seq") is Some(seq) else { return None }
   guard st_req_i54(j, "thread") is Some(thread) else { return None }
   guard st_req_str(j, "ts") is Some(ts) else { return None }
@@ -254,6 +288,9 @@ fn st_message(j : base_codec::Json, c : PresentClock) -> Option[core_bus::TypedT
 /// Convert a raw `ChatThread` JSON object directly into `core_bus::TypedChatThread` with stamped `time`.
 pub fn chat_thread_typed_of(j : base_codec::Json, c : PresentClock) -> Option[core_bus::TypedChatThread] {
   guard j is base_codec::Json::Obj(_) else { return None }
+  if st_has_extra_pos_time(j, false) {
+    return None
+  }
   guard st_req_i54(j, "id") is Some(id) else { return None }
   guard st_req_str(j, "surface") is Some(surface) else { return None }
   guard st_req_str(j, "channel") is Some(channel) else { return None }
@@ -370,7 +407,7 @@ pub fn session_typed_of(
   reads : views::ChatReads,
 ) -> Option[core_bus::TypedSession] {
   guard raw is base_codec::Json::Obj(_) else { return None }
-  if !st_check_raw_session_nums(raw) {
+  if !st_check_raw_session_nums(raw) || st_has_extra_pos_time(raw, true) {
     return None
   }
   guard st_stamp_map_of(raw) is Ok(existing_time) else { return None }
