@@ -13,8 +13,8 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
   host                 pion-app-host-build (Linux sffilm + stillfail_host + the Pion core's Linux link + Android arm64)
   host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host's x64 and ARM64 links)
   web_build            pion-app-web-build (`build-stillfail.sh web`: stillfail_web.wasm over pion/ui and pion/app, core.wasm
-                       over the client core's production sources, then test-stillfail-web.mjs and cold-start-web.mjs;
-                       merge_group packs it for pipeline.yml's app-web, `ci_mq_artifact.py`'s `web`)
+                       over the client core's production sources, then test-stillfail-web.mjs, cold-start-web.mjs and
+                       wasm-host.test.mjs; merge_group packs it for pipeline.yml's app-web, `ci_mq_artifact.py`'s `web`)
   client_core_test     pion-client-core-test (pion/client-core's format and tests, the structure gate, the generators'
                        checks (math font included) and the secure natives)
   rules_sched          pion-rules-sched (pion/rules and pion/sched, amd64 and arm64)
@@ -293,6 +293,9 @@ _WEB_BUILD_PR_DIRECT_EXACT = frozenset({
     "pion/app/packages/sfbase/src/preview_fetched.pion",
     "pion/app/scripts/test-pdf-web.mjs",
     "pion/app/scripts/test-stillfail-web.mjs",
+    "pion/client-core/test/wasm-host.test.mjs",
+    "pion/client-core/test/wasm-budget.mjs",
+    "pion/client-core/test/wasm-db.mjs",
     "pion/app/scripts/web-words.mjs",
     "pion/app/scripts/word-tables.mjs",
     "pion/app/packages/settings/src/words_fetched.pion",
@@ -722,6 +725,8 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             if p == "pion/client-core/test/shell-contract-parity.test.mjs" or p.startswith("pion/client-core/test/live-contract-"):
                 # (the second: `test_ci_plan_pion_ui.py` holds this workflow to the station sources the live contract reads)
                 out["ui_check"] = True
+            if p in _WEB_BUILD_PR_DIRECT_EXACT:
+                out["web_build"] = True
         elif p.startswith("pion/station/packages/sqlite_ffi/"):
             # (linked by every app host through `sql_native` (the core's SQLite in the process), by core_gate and
             # sqlite_shell in client_core_test/client_core_contract, and by pion/fullstack; the web's core.wasm reads

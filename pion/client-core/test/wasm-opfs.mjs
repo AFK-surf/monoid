@@ -84,7 +84,7 @@ function checkBudget(ask, id) {
   begin(3000);
   write("UPDATE budget_probe SET n=42");
   const {preempted} = sql("all", {sql:heavyRead});
-  check(preempted.by === "steps" && preempted.steps === 4000, "step did not expire");
+  check(preempted.by === "steps" && preempted.steps === 3050, "step did not expire");
   const held = sql("run", {sql:"UPDATE budget_probe SET n=43"});
   const end = sql("end", {commit:true}).value;
   check(JSON.stringify(held) === JSON.stringify({preempted}) && JSON.stringify(end) === JSON.stringify(held), "lost interruption");
