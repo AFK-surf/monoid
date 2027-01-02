@@ -241,7 +241,7 @@ export async function verifiedClaims(env: EnvBase, token: string, required: stri
   }
 }
 
-export async function verifyToken(env: EnvBase, token: string, type: "access" | "refresh"): Promise<Claims | null> {
+export async function verifyToken(env: Pick<EnvBase, "AUTH_SIGNING_KEY" | "PUBLIC_ORIGIN" | "PUBLIC_ORIGIN_ALIASES" | "GUESTS">, token: string, type: "access" | "refresh"): Promise<Claims | null> {
   try {
     if (!env.AUTH_SIGNING_KEY || token.length > 4096) return null;
     const { payload } = await jwtVerify(token, encoder.encode(env.AUTH_SIGNING_KEY), {

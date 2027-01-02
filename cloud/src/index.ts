@@ -25,14 +25,15 @@ import { requestLang, setCloud, tr } from "./i18n.ts";
 import { lookupIdentityClient } from "./grants.ts";
 import { cachedRelease, serveRelease } from "./releases.ts";
 import { assetLinks, onLongOrigin, serveInstallOrRelease, toPublic } from "./worker-routes.ts";
+import { handleDeviceLoginRoutes, handlePublicAuthRoutes } from "./auth-routes.ts";
 import { afkConfigured } from "./afk";
 import { appleConfigured } from "./apple";
-import { authConfigured, bearerToken, clock, denied, digest, nowSeconds, readJson, readText, reply, validId, validSecret, verifyToken, providerConfigured } from "./auth";
+import { authConfigured, bearerToken, clock, denied, digest, nowSeconds, readJson, reply, validId, verifyToken, providerConfigured } from "./auth";
 import { devicePage, googleStart, consumeLoginRate, signedInPage } from "./login";
 import { CHECK_ICON, escape, identityPage } from "./page";
 import { mailConfigured } from "./mail";
 import { privacyPage } from "./privacy";
-import { passwordAccounts, passwordSignIn } from "./password";
+import { passwordAccounts } from "./password";
 import { adminOrigins, betaOrigin, errorMessage, header, onceMore, publicOrigins } from "./compat";
 import { asOrigin, forward, guestOrigins, served } from "./guests";
 import { reachedAt } from "./changelog";
@@ -231,80 +232,11 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
   if (device && (request.method === "GET" || request.method === "POST")) {
     return env.LOGINS.getByName(device[1]).authorizeDevice(device[1], request);
   }
-  if ((path === "/v1/auth/device" || path === "/v1/auth/device/token" || path === "/v1/auth/device/cancel") && request.method === "POST") {
-    try {
-      const body = await readJson(request);
-      if (!validSecret(body.id)) return reply({ error: "invalid_login" }, 400);
-      if (path.endsWith("/token") || path.endsWith("/cancel")) {
-        if (!validSecret(body.code_verifier)) return reply({ error: "invalid_grant" }, 401);
-        return path.endsWith("/cancel") ? env.LOGINS.getByName(body.id).cancelDevice(body.code_verifier) : env.LOGINS.getByName(body.id).pollDevice(body.code_verifier);
-      }
-      if (!validSecret(body.code_challenge) || typeof body.name !== "string") return reply({ error: "invalid_login" }, 400);
-      let identity: { clientId: string; nonce: string } | undefined;
-      if (body.client_id !== undefined || body.nonce !== undefined) {
-        const client = lookupIdentityClient(body.client_id);
-        if (!client || !validSecret(body.nonce)) return reply({ error: "invalid_login" }, 400);
-        identity = { clientId: client.id, nonce: body.nonce };
-      }
-      if (body.handover !== undefined && typeof body.handover !== "boolean") return reply({ error: "invalid_login" }, 400);
-      if (!(await consumeLoginRate(env, request))) return reply({ error: "rate_limited" }, 429, { "retry-after": "60" });
-      return env.LOGINS.getByName(body.id).startDevice(body.id, body.code_challenge, body.name, env.PUBLIC_ORIGIN, identity, body.handover === true);
-    } catch {
-      return reply({ error: "invalid_request" }, 400);
-    }
-  }
-  // A device let in by another app of the person's, with that app's own session (login.ts `approveDevice`). The two may
-  // be on different origins of this cloud (guests.ts): the attempt keeps the one it began on.
-  if ((path === "/v1/auth/device/approve" || path === "/v1/auth/device/approve/revoke") && request.method === "POST") {
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch {
-      return reply({ error: "invalid_request" }, 400);
-    }
-    if (!validSecret(body.id) || !validSecret(body.code_challenge)) return reply({ error: "invalid_login" }, 400);
-    if (!(await consumeLoginRate(env, request))) return reply({ error: "rate_limited" }, 429, { "retry-after": "60" });
-    const token = bearerToken(request);
-    const claims = token ? await verifyToken(env, token, "refresh") : null;
-    if (!token || !claims) return denied();
-    const login = env.LOGINS.getByName(body.id);
-    return path.endsWith("/revoke") ? login.revokeApproval(body.code_challenge, token, claims.sub) : login.approveDevice(body.code_challenge, token, claims.sub);
-  }
-  if ((path === "/v1/auth/google/callback" || path === "/v1/auth/afk/callback") && request.method === "GET") {
-    const state = url.searchParams.get("state");
-    if (!validSecret(state)) return reply({ error: "invalid_login_state" }, 400);
-    return env.LOGINS.getByName(state).callback(state, request, path === "/v1/auth/afk/callback" ? "afk" : undefined);
-  }
-  if (path === "/v1/auth/apple/callback" && request.method === "POST") {
-    if (!appleConfigured(env)) return reply({ error: "apple_login_not_configured" }, 503);
-    try {
-      if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/x-www-form-urlencoded") return reply({ error: "invalid_login_state" }, 400);
-      const form = new URLSearchParams(await readText(request, 8192));
-      const state = form.get("state");
-      if (!validSecret(state)) return reply({ error: "invalid_login_state" }, 400);
-      return env.LOGINS.getByName(state).applePosted(state, { code: form.get("code"), error: form.has("error"), user: form.get("user") }, env.PUBLIC_ORIGIN);
-    } catch {
-      return reply({ error: "invalid_login_state" }, 400);
-    }
-  }
-  if (path === "/v1/auth/apple/callback" && request.method === "GET") {
-    if (!appleConfigured(env)) return reply({ error: "apple_login_not_configured" }, 503);
-    const state = url.searchParams.get("state");
-    if (!validSecret(state)) return reply({ error: "invalid_login_state" }, 400);
-    return env.LOGINS.getByName(state).appleCallback(state, request);
-  }
-  if (path === "/v1/auth/token" && request.method === "POST") {
-    try {
-      const body = await readJson(request);
-      if (typeof body.code !== "string") return denied();
-      const [id, secret, extra] = body.code.split(".");
-      if (!validSecret(id) || !validSecret(secret) || extra !== undefined || !validSecret(body.code_verifier) || typeof body.redirect_uri !== "string") return denied();
-      return env.LOGINS.getByName(id).exchange(secret, body.code_verifier, body.redirect_uri);
-    } catch {
-      return reply({ error: "invalid_request" }, 400);
-    }
-  }
-  if (path === "/v1/auth/password" && request.method === "POST") return passwordSignIn(env, request, (asked) => consumeLoginRate(env, asked));
+  const consumeRate = (asked: Request) => consumeLoginRate(env, asked);
+  const deviceLogin = await handleDeviceLoginRoutes(request, env, path, consumeRate);
+  if (deviceLogin) return deviceLogin;
+  const publicAuth = await handlePublicAuthRoutes(request, env, url, path, consumeRate);
+  if (publicAuth) return publicAuth;
   if ((path === "/v1/auth/refresh" || path === "/v1/auth/logout") && request.method === "POST") {
     const token = bearerToken(request);
     const claims = token ? await verifyToken(env, token, "refresh") : null;

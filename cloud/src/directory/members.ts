@@ -38,6 +38,32 @@ export function deletingInvariantOk(
   return true;
 }
 
+/**
+ * Who of those just added is told so by mail (api.ts sends it): each email once a day in a workspace at most, so
+ * taking someone out and adding them again cannot send the cloud's address to anyone over and over. Noted as sent
+ * here; one that could not be sent waits separately (`mailFailed`), so adding them again tries again even when
+ * they are already a member and the day's records have gone. It waits only while that member or added email stays.
+ */
+export function addedMailTo(db: Pick<DirectorySql, "one" | "run">, by: string, workspace: string, joined: string[], added: string[], already: string[], reportsSent: boolean): AddedMail {
+  const now = nowSeconds();
+  db.run("DELETE FROM added_mails WHERE at <= ?", now - ADDED_MAIL_EVERY_SEC);
+  const waiting = (email: string) => db.one("SELECT 1 AS x FROM added_mail_retries WHERE workspace = ? AND email = ?", workspace, email);
+  const retry = reportsSent ? already.filter(waiting) : [];
+  const to: { email: string; joined: boolean }[] = [];
+  for (const [emails, isJoined] of [[[...joined, ...retry], true], [added, false]] as const) {
+    for (const email of emails) {
+      // An older API reports only failures: it cannot acknowledge and clear a pending retry after success.
+      if (!reportsSent && waiting(email)) continue;
+      if (db.one("SELECT 1 AS x FROM added_mails WHERE workspace = ? AND email = ?", workspace, email)) continue;
+      db.run("INSERT INTO added_mails (workspace, email, at) VALUES (?, ?, ?)", workspace, email, now);
+      to.push({ email, joined: isJoined });
+    }
+  }
+  const inviter = db.one("SELECT COALESCE(NULLIF(name, ''), email) AS n FROM users WHERE sub = ?", by)?.n as string | undefined;
+  const name = db.one("SELECT name FROM workspaces WHERE id = ?", workspace)?.name as string | undefined;
+  return { to, inviter: inviter ?? "", workspace: name ?? "" };
+}
+
 export class DirectoryMembers {
   #db: DirectoryDb;
   #host: DirectoryHost;
@@ -72,30 +98,9 @@ export class DirectoryMembers {
     if (came.some((r) => !seen.includes(r.station))) fail(409, "stations_changed");
   }
 
-  /**
-   * Who of those just added is told so by mail (api.ts sends it): each email once a day in a workspace at most, so
-   * taking someone out and adding them again cannot send the cloud's address to anyone over and over. Noted as sent
-   * here; one that could not be sent waits separately (`mailFailed`), so adding them again tries again even when
-   * they are already a member and the day's records have gone. It waits only while that member or added email stays.
-   */
+  /** Who of those just added is told so by mail (`addedMailTo`). */
   toMail(by: string, workspace: string, joined: string[], added: string[], already: string[], reportsSent: boolean): AddedMail {
-    const now = nowSeconds();
-    this.#db.run("DELETE FROM added_mails WHERE at <= ?", now - ADDED_MAIL_EVERY_SEC);
-    const waiting = (email: string) => this.#db.one("SELECT 1 AS x FROM added_mail_retries WHERE workspace = ? AND email = ?", workspace, email);
-    const retry = reportsSent ? already.filter(waiting) : [];
-    const to: { email: string; joined: boolean }[] = [];
-    for (const [emails, isJoined] of [[[...joined, ...retry], true], [added, false]] as const) {
-      for (const email of emails) {
-        // An older API reports only failures: it cannot acknowledge and clear a pending retry after success.
-        if (!reportsSent && waiting(email)) continue;
-        if (this.#db.one("SELECT 1 AS x FROM added_mails WHERE workspace = ? AND email = ?", workspace, email)) continue;
-        this.#db.run("INSERT INTO added_mails (workspace, email, at) VALUES (?, ?, ?)", workspace, email, now);
-        to.push({ email, joined: isJoined });
-      }
-    }
-    const inviter = this.#db.one("SELECT COALESCE(NULLIF(name, ''), email) AS n FROM users WHERE sub = ?", by)?.n as string | undefined;
-    const name = this.#db.one("SELECT name FROM workspaces WHERE id = ?", workspace)?.name as string | undefined;
-    return { to, inviter: inviter ?? "", workspace: name ?? "" };
+    return addedMailTo(this.#db, by, workspace, joined, added, already, reportsSent);
   }
 
   /**
