@@ -172,7 +172,7 @@ pub fn quota_pool_expiry_used_pct(quota : Option[ProfileQuota], now_ms : Int64) 
 }
 
 fn window_effective_used_for(q : ProfileQuota, w : QuotaWindow, pool_pct : Option[Int], now_ms : Int64) -> Int {
-  if !q.non_recurring && account_rules::window_reset_ms(w.resets_at, now_ms) {
+  if !q.non_recurring && w.model_scope != Some("grok-3p") && account_rules::window_reset_ms(w.resets_at, now_ms) {
     return 0
   }
   match pool_pct {

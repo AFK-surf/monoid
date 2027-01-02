@@ -79,6 +79,9 @@ test "a pool lends a subscription to its targets alone, a key never, and a targe
   debug_assert(pool_health(base_codec::json_null(), base_codec::json_null()) == "unknown", "nothing found: unknown")
   debug_assert(pool_health(share_json("{\"state\":\"ok\"}"), share_json("{\"state\":\"blocked\",\"windows\":[]}")) == "restricted", "restricted")
   debug_assert(pool_health(share_json("{\"state\":\"ok\"}"), share_json("{\"windows\":[{\"usedPercent\":100}]}")) == "quota_exhausted", "used up")
+  let grok_3p_spent = share_json("{\"state\":\"ok\",\"windows\":[{\"kind\":\"weekly\",\"usedPercent\":12,\"resetsAt\":1799385773081},{\"kind\":\"bonus\",\"scope\":\"grok-3p\",\"usedPercent\":100,\"resetsAt\":1801440000000}]}")
+  debug_assert(pool_health(share_json("{\"state\":\"ok\"}"), grok_3p_spent) == "ok", "spent grok-3p bonus never exhausts healthy Grok account in pool")
+  debug_assert(jget(pool_quota_summary(grok_3p_spent), "used_pct") is Num(n, _) && n == 12.0, "pool summary reports primary weekly usage over grok-3p bonus")
   debug_assert(pool_health(share_json("{\"state\":\"failed\"}"), base_codec::json_null()) == "error", "error")
   debug_assert(!base_codec::json_stringify(put).contains("sk-made-up"), "no key in the state")
   // Lent to its target alone: a station of the pool's own workspace is refused, as is another of the customer's.

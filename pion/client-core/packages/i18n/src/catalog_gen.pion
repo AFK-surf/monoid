@@ -137,6 +137,8 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-logic.format.window.limit" => return Some(LangEntries::{ zh: CatalogEntry::Plain("限额"), zh_tw: CatalogEntry::Plain("限額"), en: CatalogEntry::Plain("Limit"), ja: CatalogEntry::Plain("上限"), ko: CatalogEntry::Plain("한도") })
     "core-logic.format.window.monthly" => return Some(LangEntries::{ zh: CatalogEntry::Plain("每月"), zh_tw: CatalogEntry::Plain("每月"), en: CatalogEntry::Plain("Monthly"), ja: CatalogEntry::Plain("毎月"), ko: CatalogEntry::Plain("매월") })
     "core-logic.format.window.premium" => return Some(LangEntries::{ zh: CatalogEntry::Plain("高级请求"), zh_tw: CatalogEntry::Plain("進階請求"), en: CatalogEntry::Plain("Premium requests"), ja: CatalogEntry::Plain("プレミアムリクエスト"), ko: CatalogEntry::Plain("프리미엄 요청") })
+    "core-logic.format.window.thirdPartyBonus" => return Some(LangEntries::{ zh: CatalogEntry::Plain("第三方赠送"), zh_tw: CatalogEntry::Plain("第三方贈送"), en: CatalogEntry::Plain("Third-Party Bonus"), ja: CatalogEntry::Plain("サードパーティ特典"), ko: CatalogEntry::Plain("서드파티 보너스") })
+    "core-logic.format.window.thirdPartyMark" => return Some(LangEntries::{ zh: CatalogEntry::Plain("第三方"), zh_tw: CatalogEntry::Plain("第三方"), en: CatalogEntry::Plain("3P"), ja: CatalogEntry::Plain("3P"), ko: CatalogEntry::Plain("3P") })
     "core-logic.format.window.trial" => return Some(LangEntries::{ zh: CatalogEntry::Plain("试用"), zh_tw: CatalogEntry::Plain("試用"), en: CatalogEntry::Plain("Trial"), ja: CatalogEntry::Plain("トライアル"), ko: CatalogEntry::Plain("체험") })
     "core-logic.format.window.weekly" => return Some(LangEntries::{ zh: CatalogEntry::Plain("每周"), zh_tw: CatalogEntry::Plain("每週"), en: CatalogEntry::Plain("Weekly"), ja: CatalogEntry::Plain("毎週"), ko: CatalogEntry::Plain("매주") })
     _ => ()

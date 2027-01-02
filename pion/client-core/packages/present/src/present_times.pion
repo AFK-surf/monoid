@@ -168,12 +168,22 @@ pub fn reauth_short(reauth_at : Double, c : PresentClock) -> String {
   }
 }
 
+/// Localized expiry text for an active one-shot bonus window (`kind == "bonus"` with remaining balance and future `resetsAt`).
+fn pt_bonus_expiry(w : base_codec::Json, left : Int64, at : Double, c : PresentClock) -> base_codec::Json {
+  if cj_string(w, "kind") == Some("bonus") && left > 0L && at > c.now.to_double() {
+    base_codec::json_str(i18n::tr1(c.lang, "core-views.present.resets_expire", "when", precise_time_until(at, c.now, c.lang)))
+  } else {
+    base_codec::Json::Null
+  }
+}
+
 /// `refillsOf`: the live part of a window already named and marked in a kept profile row.
 pub fn kept_window_refills(w : base_codec::Json, c : PresentClock) -> base_codec::Json {
   match cj_num(w, "resetsAt") {
     Some(at) =>
     if quota_window_non_recurring(w) {
-      cj_with(w, "refills", base_codec::Json::Null)
+      let left = match cj_num(w, "left") { Some(l) => l.to_int64(); None => 0L }
+      cj_with(w, "refills", pt_bonus_expiry(w, left, at, c))
     } else {
       let out = cj_with(w, "refills", base_codec::json_str(refills_in(at, c.now, c.lang)))
       if cj_num(w, "left") == Some(0.0) { cj_with(out, "refillShort", base_codec::json_str(refill_short(at, c.now))) }
@@ -243,7 +253,9 @@ fn pt_windows(list : Array[base_codec::Json], c : PresentClock) -> Array[base_co
     let mut short_val = base_codec::Json::Null
     match cj_num(w, "resetsAt") {
       Some(at) => {
-        if !quota_window_non_recurring(w) {
+        if quota_window_non_recurring(w) {
+          refills_val = pt_bonus_expiry(w, left, at, c)
+        } else {
           refills_val = base_codec::json_str(refills_in(at, c.now, c.lang))
           if left == 0L {
             set_short = true
