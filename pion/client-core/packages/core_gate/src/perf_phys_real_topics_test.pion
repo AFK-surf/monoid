@@ -723,6 +723,7 @@ test "profile: child-chat scale ladder 30/300/3000 (99% archived, real App param
   gate_session::gate_sql_set_world(world)
   let dir = phys_test_dir()
   let st = "ws/s0"
+  let ladder_steps : Array[Int64] = []
   for total in [30, 300, 3000] {
     let active = if total / 100 > 0 { total / 100 } else { 1 }
     let path = dir + "/child_ladder_" + total.to_string() + ".db"
@@ -757,12 +758,16 @@ test "profile: child-chat scale ladder 30/300/3000 (99% archived, real App param
     let opened_us = core.spent_part_us("chat.opened")
     let elsewhere_us = core.spent_part_us("chat.project.elsewhere")
     let mut lp_n = 0; let mut lp_steps = 0L; let mut lp_ops = 0L; let mut lp_bytes = 0L; let mut lp_us = 0L
+    let mut cs_n = 0; let mut cs_steps = 0L; let mut cs_ops = 0L; let mut cs_bytes = 0L; let mut cs_us = 0L
     let mut ew_n = 0; let mut ew_steps = 0L; let mut ew_ops = 0L; let mut ew_bytes = 0L; let mut ew_us = 0L
     let mut top_steps = 0L; let mut top_sql = ""
     for e in tp.logs {
       if e.steps > top_steps { top_steps = e.steps; top_sql = e.sql }
       if e.sql.starts_with("SELECT c.station, c.id, c.id") || (e.sql.contains("UNION ALL") && (e.sql.contains("chat_listed_id") || e.sql.contains("chat_listed_session"))) {
         lp_n += 1; lp_steps += e.steps; lp_ops += e.read_ops; lp_bytes += e.read_bytes; lp_us += e.us
+      }
+      if e.sql.contains("INDEXED BY chat_listed_id WHERE c.station = ?1") || (e.sql.starts_with("SELECT c.station, c.id, ") && e.sql.contains("JOIN chat AS c ON c.station = s.key AND c.archived = 0 AND c.id = k.value")) {
+        cs_n += 1; cs_steps += e.steps; cs_ops += e.read_ops; cs_bytes += e.read_bytes; cs_us += e.us
       }
       if e.sql.contains("thread_member") || e.sql.contains("chat_agent") {
         ew_n += 1; ew_steps += e.steps; ew_ops += e.read_ops; ew_bytes += e.read_bytes; ew_us += e.us
@@ -798,8 +803,23 @@ test "profile: child-chat scale ladder 30/300/3000 (99% archived, real App param
       + "|steps=" + total_steps.to_string()
       + "|outB=" + out_b.to_string()
       + "|lp_4348e3c7(n=" + lp_n.to_string() + ",steps=" + lp_steps.to_string() + ",ops=" + lp_ops.to_string() + ",B=" + lp_bytes.to_string() + ",us=" + lp_us.to_string() + ")"
+      + "|cover_hyd(n=" + cs_n.to_string() + ",steps=" + cs_steps.to_string() + ",ops=" + cs_ops.to_string() + ",B=" + cs_bytes.to_string() + ",us=" + cs_us.to_string() + ")"
       + "|elsewhere_sql(n=" + ew_n.to_string() + ",steps=" + ew_steps.to_string() + ",ops=" + ew_ops.to_string() + ",B=" + ew_bytes.to_string() + ",us=" + ew_us.to_string() + ")"
     )
+    // Hard gate: Wave 43A baseline N=3000 was total_steps=70244 (lp_4348e3c7=69662, 99.17%).
+    // Require >=90% drop at N=3000 (tight ceiling <= 3000 steps), zero lp_4348e3c7 executions at N>=300,
+    // and sublinear scaling against total archived children.
+    if total == 300 {
+      rt_must(lp_n == 0, "child ladder N=300 must not hit lp_4348e3c7, got n=" + lp_n.to_string())
+      rt_must(total_steps <= 1500L, "child ladder N=300 steps ceiling exceeded: " + total_steps.to_string())
+    }
+    if total == 3000 {
+      rt_must(lp_n == 0, "child ladder N=3000 must not hit lp_4348e3c7, got n=" + lp_n.to_string())
+      rt_must(total_steps <= 3000L, "child ladder N=3000 steps ceiling exceeded (baseline 70244): " + total_steps.to_string())
+    }
+    ladder_steps.push(total_steps)
   }
+  rt_must(ladder_steps.length() == 3 && ladder_steps[1] <= ladder_steps[0] && ladder_steps[2] <= ladder_steps[0] * 2L,
+    "child ladder steps must not scale linearly with archived children: 30=" + ladder_steps[0].to_string() + ", 300=" + ladder_steps[1].to_string() + ", 3000=" + ladder_steps[2].to_string())
   phys_test_gone(dir)
 }

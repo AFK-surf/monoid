@@ -221,3 +221,138 @@ test "listed point UNION ALL: direct active hit skips 4,100 same-session aliases
   let _ = unsafe { po_unlink((path + "-shm\u{0}").as_cstr()) }
   let _ = unsafe { po_rmdir((dir + "\u{0}").as_cstr()) }
 }
+
+test "listed cover scan: large active negative control, mixed multi-station, semantics, EQP, and fallbacks" {
+  let (sh, db, dir, path) = clp_open("clp-cover-matrix")
+  cor_ok(db.exec("BEGIN IMMEDIATE"))
+  // Station ws/a: 10 active rows (mixed direct, alias collision, tie-break by ord/id) + 200 archived rows.
+  // Direct id 'coll' beats lower-ord alias 'coll-alias' (session='coll').
+  cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','coll','coll','DirectColl',1,0,50.0,0,'{\"id\":\"coll\",\"session\":\"coll\",\"title\":\"DirectColl\",\"opener\":{\"led\":true}}',NULL,1,8)"))
+  cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','coll-alias','coll','AliasColl',2,0,1.0,0,'{\"id\":\"coll-alias\",\"session\":\"coll\",\"title\":\"AliasColl\",\"opener\":{\"led\":true}}',NULL,1,8)"))
+  // Multi-alias ord tie-break: 'z-ord1' (ord=2.0) beats 'a-ord2' (ord=3.0).
+  cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','z-ord1','s-ord','Z1',3,0,2.0,0,'{\"id\":\"z-ord1\",\"session\":\"s-ord\",\"title\":\"Z1\",\"opener\":{\"led\":true},\"state\":\"run\"}','run',1,8)"))
+  cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','a-ord2','s-ord','A2',4,0,3.0,0,'{\"id\":\"a-ord2\",\"session\":\"s-ord\",\"title\":\"A2\",\"opener\":{\"led\":true}}',NULL,1,8)"))
+  // Multi-alias id tie-break (same ord=4.0): 'tie-a' beats 'tie-b'.
+  cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','tie-b','s-tie','TB',5,0,4.0,0,'{\"id\":\"tie-b\",\"session\":\"s-tie\",\"title\":\"TB\",\"opener\":{\"led\":true}}',NULL,1,8)"))
+  cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','tie-a','s-tie','TA',6,0,4.0,0,'{\"id\":\"tie-a\",\"session\":\"s-tie\",\"title\":\"TA\",\"opener\":{\"led\":true}}',NULL,1,8)"))
+  // Archived id 'arch-hit' with active alias 'live-arch' (session='arch-hit'), plus archived-only 'arch-dead'.
+  cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','arch-hit','arch-hit','OldH',7,1,1.0,0,'{\"id\":\"arch-hit\",\"session\":\"arch-hit\",\"archived\":{\"at\":1}}',NULL,1,8)"))
+  cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','live-arch','arch-hit','LiveH',8,0,5.0,0,'{\"id\":\"live-arch\",\"session\":\"arch-hit\",\"opener\":{\"led\":true}}',NULL,1,8)"))
+  cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','arch-dead','arch-dead','Dead',9,1,1.0,0,'{\"id\":\"arch-dead\",\"archived\":{\"at\":1}}',NULL,1,8)"))
+  // Station ws/a filler: 3 more active (total active = 10) + 198 archived.
+  cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','a-f1','a-sf1','F1',10,0,6.0,0,'{\"id\":\"a-f1\",\"session\":\"a-sf1\",\"opener\":{\"led\":true}}',NULL,1,8)"))
+  cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','a-f2','a-f2','F2',11,0,7.0,0,'{\"id\":\"a-f2\",\"session\":\"a-f2\",\"opener\":{\"led\":true}}',NULL,1,8)"))
+  cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','a-f3','a-f3','F3',12,0,8.0,0,'{\"id\":\"a-f3\",\"session\":\"a-f3\",\"opener\":{\"led\":true}}',NULL,1,8)"))
+  cor_ok(db.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 198) " +
+    "INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) " +
+    "SELECT 'ws/a','a-arch-'||i,'a-arch-'||i,'Old',100+i,1,CAST(100+i AS REAL),0,'{\"id\":\"a-arch-'||i||'\",\"archived\":{\"at\":1}}',NULL,1,8 FROM r"
+  ))
+  // Station ws/b: 2,000 active chats (all led=1 so chat_counts undercounts!).
+  cor_ok(db.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 2000) " +
+    "INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) " +
+    "SELECT 'ws/b','b-'||i,'bs-'||i,'B'||i,1000+i,0,CAST(i AS REAL),0," +
+    "json_object('id','b-'||i,'session','bs-'||i,'title','B'||i,'opener',json_object('led',json('true'))),NULL,1,8 FROM r"
+  ))
+  // Station ws/c: 5 active chats (for multi-station cover-scan EQP check).
+  cor_ok(db.exec(
+    "WITH RECURSIVE r(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM r WHERE i < 5) " +
+    "INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) " +
+    "SELECT 'ws/c','c-'||i,'cs-'||i,'C'||i,5000+i,0,CAST(i AS REAL),0," +
+    "json_object('id','c-'||i,'session','cs-'||i,'title','C'||i,'opener',json_object('led',json('true'))),NULL,1,8 FROM r"
+  ))
+  cor_must(!cor_ok(store::derive_chat_step_in(db, 3000)), "all rows derived")
+  cor_ok(db.exec("COMMIT"))
+  cor_must(ur_count(db, "SELECT count(*) FROM chat WHERE station='ws/a' AND archived=0") == 10, "ws/a active=10")
+  cor_must(ur_count(db, "SELECT count(*) FROM chat WHERE station='ws/b' AND archived=0") == 2000, "ws/b active=2000")
+  cor_must(ur_count(db, "SELECT coalesce(sum(n), 0) FROM chat_counts WHERE station='ws/b'") == 0, "ws/b chat_counts undercounts led=1 rows")
+
+  // (a) Large active station negative control: 2,000 active chats, ask 20, 40, and 100 -> NEVER scans!
+  for k in [20, 40, 100] {
+    let ask_b : Array[(String, String)] = []
+    for i in 1..=k { ask_b.push(("ws/b", "bs-" + i.to_string())) }
+    let st_b = store::SummaryQueryStats::new()
+    let got_b = cor_ok(store::chat_opened_summary_active(db, ask_b, stats=Some(st_b)))
+    cor_must(got_b.length() == k, "large active b k=" + k.to_string() + " hits")
+    cor_must(st_b.scan_sql == 0 && st_b.point_sql == 1, "large active b k=" + k.to_string() + " must route to point: scan=" + st_b.scan_sql.to_string() + " point=" + st_b.point_sql.to_string())
+    cor_must(st_b.probe_sql == (if k < 64 { 0 } else { 1 }), "large active b k=" + k.to_string() + " probe=" + st_b.probe_sql.to_string())
+  }
+
+  // (b) Mixed multi-station: ws/a (10 active / 100 req -> cover scan) + ws/b (2,000 active / 40 req -> point) in one call.
+  let ask_a : Array[(String, String)] = [("ws/a", "coll"), ("ws/a", "s-ord"), ("ws/a", "s-tie"), ("ws/a", "arch-hit"), ("ws/a", "arch-dead"), ("ws/a", "a-sf1"), ("ws/a", "a-f2"), ("ws/a", "a-f3")]
+  for i in 1..=92 { ask_a.push(("ws/a", "a-arch-" + i.to_string())) }
+  cor_must(ask_a.length() == 100, "ask_a length 100")
+  let mixed_ab : Array[(String, String)] = []
+  for t in ask_a { mixed_ab.push(t) }
+  for i in 1..=40 { mixed_ab.push(("ws/b", "bs-" + i.to_string())) }
+
+  let s_mix = sh.ran.length()
+  let st_ab = store::SummaryQueryStats::new()
+  let got_ab = cor_ok(store::chat_opened_summary_active(db, mixed_ab, stats=Some(st_ab)))
+  cor_must(st_ab.probe_sql == 1 && st_ab.scan_sql == 1 && st_ab.point_sql == 2, "mixed A(scan+hydrate) + B(point): probe=1 scan=1 point=2, got " + st_ab.probe_sql.to_string() + "/" + st_ab.scan_sql.to_string() + "/" + st_ab.point_sql.to_string())
+  // Verify cover scan SQL carries only station name (no json_each targets) and uses COVERING INDEX chat_listed_id.
+  let scan_sql_ab = sh.ran[s_mix + 1]
+  let hyd_sql_ab = sh.ran[s_mix + 2]
+  cor_must(!scan_sql_ab.contains("json_each") && scan_sql_ab.contains("INDEXED BY chat_listed_id"), "single-station cover scan avoids json_each: " + scan_sql_ab)
+  let eqp_scan_ab = clp_plan(db, scan_sql_ab, sh.ran_params[s_mix + 1])
+  let eqp_hyd_ab = clp_plan(db, hyd_sql_ab, sh.ran_params[s_mix + 2])
+  cor_must(eqp_scan_ab.contains("COVERING INDEX chat_listed_id (station=?)") && !eqp_scan_ab.contains("SCAN c"), "single-station cover scan EQP: " + eqp_scan_ab)
+  cor_must(eqp_hyd_ab.contains("SCAN s") && eqp_hyd_ab.contains("SCAN k") && eqp_hyd_ab.contains("sqlite_autoindex_chat_1") && !eqp_hyd_ab.contains("SCAN c"), "hydrate PK EQP: " + eqp_hyd_ab)
+
+  // (c1) Semantics equivalence on cover-scan winners.
+  cor_must(got_ab.length() == 47, "7 active A + 40 active B = 47, got " + got_ab.length().to_string())
+  cor_must(got_ab.get(store::listed_target_key("ws/a", "coll")) is Some(c1) && c1.id == "coll", "direct id beats lower-ord alias")
+  cor_must(got_ab.get(store::listed_target_key("ws/a", "s-ord")) is Some(c2) && c2.id == "z-ord1", "lower ord wins alias tie-break")
+  cor_must(got_ab.get(store::listed_target_key("ws/a", "s-tie")) is Some(c3) && c3.id == "tie-a", "lexicographic id wins equal-ord tie-break")
+  cor_must(got_ab.get(store::listed_target_key("ws/a", "arch-hit")) is Some(c4) && c4.id == "live-arch", "archived id falls back to active alias")
+  cor_must(!got_ab.contains(store::listed_target_key("ws/a", "arch-dead")), "archived-only excluded")
+  cor_must(got_ab.get(store::listed_target_key("ws/a", "a-sf1")) is Some(c5) && c5.id == "a-f1", "alias hit")
+  cor_must(got_ab.get(store::listed_target_key("ws/b", "bs-40")) is Some(c6) && c6.id == "b-40", "ws/b point hit")
+
+  // (c2) Multi-station cover-scan with_summary == false -> 0 hydrate SQL, covering index EQP.
+  let ask_c : Array[(String, String)] = []
+  for i in 1..=64 { ask_c.push(("ws/c", "cs-" + i.to_string())) }
+  let ask_ac : Array[(String, String)] = []
+  for t in ask_a { ask_ac.push(t) }
+  for t in ask_c { ask_ac.push(t) }
+  let s_ac = sh.ran.length()
+  let mat_ac = cor_ok(store::chat_listed_active_matches(db, ask_ac))
+  cor_must(sh.ran.length() - s_ac == 2, "multi-station matches cover scan runs probe + scan only (0 hydrate): " + (sh.ran.length() - s_ac).to_string())
+  let eqp_ac = clp_plan(db, sh.ran[s_ac + 1], sh.ran_params[s_ac + 1])
+  cor_must(eqp_ac.contains("SCAN s") && eqp_ac.contains("COVERING INDEX chat_listed_id (station=?)") && !eqp_ac.contains("SCAN c"), "multi-station cover scan EQP: " + eqp_ac)
+  cor_must(mat_ac.length() == 12, "7 active A + 5 active C = 12, got " + mat_ac.length().to_string())
+
+  // (c3) 0 active matches (K == 0) -> 0 hydrate SQL!
+  let miss_a : Array[(String, String)] = []
+  for i in 1..=100 { miss_a.push(("ws/a", "a-arch-" + i.to_string())) }
+  let st_miss = store::SummaryQueryStats::new()
+  let s_m = sh.ran.length()
+  let got_miss = cor_ok(store::chat_opened_summary_active(db, miss_a, stats=Some(st_miss)))
+  cor_must(got_miss.length() == 0, "0 active matches")
+  cor_must(st_miss.probe_sql == 1 && st_miss.scan_sql == 1 && st_miss.point_sql == 0, "K=0 skips hydrate: " + st_miss.probe_sql.to_string() + "/" + st_miss.scan_sql.to_string() + "/" + st_miss.point_sql.to_string())
+  cor_must(sh.ran.length() - s_m == 2, "K=0 runs exactly probe + cover scan")
+
+  // (c4) Missing chat_counts table flag still returns exact results (asks >= 128).
+  let ask_a130 : Array[(String, String)] = []
+  for t in ask_a { ask_a130.push(t) }
+  for i in 93..=122 { ask_a130.push(("ws/a", "a-arch-" + i.to_string())) }
+  db.verified_tables.remove("chat_counts")
+  let st_nc = store::SummaryQueryStats::new()
+  let got_nc = cor_ok(store::chat_opened_summary_active(db, ask_a130, stats=Some(st_nc)))
+  cor_must(got_nc.length() == 7 && st_nc.scan_sql == 1 && st_nc.point_sql == 1, "missing chat_counts still cover-scans cleanly")
+  db.verified_tables.set("chat_counts", true)
+
+  // (c5) Deferred chat_listed_id falls back cleanly with exact parity.
+  db.indexes_later.set("chat_listed_id", true)
+  let got_def = cor_ok(store::chat_opened_summary_active(db, mixed_ab))
+  cor_must(got_def.length() == 47 && got_def.get(store::listed_target_key("ws/a", "coll")) is Some(dc) && dc.id == "coll", "deferred chat_listed_id fallback parity")
+  db.indexes_later.remove("chat_listed_id")
+
+  db.close()
+  sh.dispose()
+  let _ = unsafe { po_unlink((path + "\u{0}").as_cstr()) }
+  let _ = unsafe { po_unlink((path + "-wal\u{0}").as_cstr()) }
+  let _ = unsafe { po_unlink((path + "-shm\u{0}").as_cstr()) }
+  let _ = unsafe { po_rmdir((dir + "\u{0}").as_cstr()) }
+}

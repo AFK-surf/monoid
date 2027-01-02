@@ -90,3 +90,71 @@ pub fn chat_summary_plain_match_ids(
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }
+
+/// Minimum unique targets on a single station before the ready path probes for a covering-index scan.
+/// Below this, one `UNION ALL` point lookup avoids probe/hydrate round-trips for small batches.
+let LISTED_READY_STATION_MIN : Int = 64
+
+/// Ready-path active-count cap: scan `chat_listed_id` only when active rows <= `req_count / 2`.
+/// Bounds both the `LIMIT 1 OFFSET cap` probe (when `chat_counts` undercounts `led = 1`) and the scan itself.
+fn listed_scan_cap_ready(req_count : Int) -> Int {
+  req_count / 2
+}
+
+/// Covering-index-only scan over `chat_listed_id (station, id, session, ord) WHERE archived = 0`.
+/// Sends only station name(s) (never target keys in `json_each`) and performs zero table lookups.
+fn listed_cover_scan_query(scan_stations : Array[String], with_summary : Bool) -> (String, Array[sql::SqlParam]) {
+  let cols = if with_summary { "c.station, c.id, c.session, c.ord" } else { "c.station, c.id, c.session" }
+  if scan_stations.length() == 1 {
+    let stmt = "SELECT " + cols + " FROM chat AS c INDEXED BY chat_listed_id WHERE c.station = ?1 AND c.archived = 0"
+    return (stmt, [sql::SqlParam::Text(scan_stations[0])])
+  }
+  let stations : Array[base_codec::Json] = []
+  for st in scan_stations { stations.push(base_codec::json_str(st)) }
+  let stmt = "SELECT " + cols + " FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY chat_listed_id WHERE c.station = s.value AND c.archived = 0"
+  (stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(stations)))])
+}
+
+/// One primary-key batch hydrate reading `summary_record_sql(db)` only for active winners matched by a cover scan.
+fn listed_summary_hydrate_query(db : sql::Sql, pairs : Array[(String, String)]) -> (String, Array[sql::SqlParam]) {
+  let stmt = "SELECT c.station, c.id, " + summary_record_sql(db) + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c ON c.station = s.key AND c.archived = 0 AND c.id = k.value"
+  (stmt, [sql::SqlParam::Text(grouped_station_keys_json(pairs))])
+}
+
+struct PendingSummaryWin {
+  st : String
+  req : String
+  id : String
+  ord : Double
+}
+
+fn listed_pending_better(req : String, actual : String, ord : Double, old : PendingSummaryWin) -> Bool {
+  if (actual == req) != (old.id == req) { actual == req }
+  else if ord != old.ord { ord < old.ord }
+  else { actual < old.id }
+}
+
+fn listed_scan_cap(req_count : Int) -> Int {
+  if req_count > 268435455 { 2147483647 } else { req_count * 8 }
+}
+
+let LISTED_PROBE_CHUNK : Int = 16
+
+fn listed_scan_probe_sql(index : String, count : Int, with_counts : Bool) -> String {
+  let mut out = ""
+  for i in 0..<count {
+    if i > 0 { out = out + " UNION ALL " }
+    let st_p = "?" + (i * 2 + 1).to_string()
+    let cap_p = "?" + (i * 2 + 2).to_string()
+    let over = "EXISTS (SELECT 1 FROM chat AS c INDEXED BY " + index + " WHERE c.station = " + st_p + " AND c.archived = 0 LIMIT 1 OFFSET " + cap_p + ")"
+    let body = if with_counts {
+      // Keep `LIMIT ?p2 + 1` so `chat_counts` short-circuits cliff-free across every bucket count 1..cap+1
+      // while binding `cc.station = ?p1` directly without `json_each`.
+      "CASE WHEN (SELECT coalesce(sum(n), 0) FROM (SELECT cc.n FROM chat_counts AS cc WHERE cc.station = " + st_p + " AND cc.n > 0 LIMIT " + cap_p + " + 1)) > " + cap_p + " THEN 0 WHEN " + over + " THEN 0 ELSE 1 END"
+    } else {
+      "NOT " + over
+    }
+    out = out + "SELECT " + i.to_string() + ", " + body
+  }
+  out
+}

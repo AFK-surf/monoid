@@ -1158,34 +1158,10 @@ fn scan_ord_sql(db : sql::Sql, index : String) -> String {
   } else { "c.ord" }
 }
 
-fn listed_scan_cap(req_count : Int) -> Int {
-  if req_count > 268435455 { 2147483647 } else { req_count * 8 }
-}
-
-let LISTED_PROBE_CHUNK : Int = 16
-
 struct ListedQuerySpec {
   scan : Option[(String, Array[sql::SqlParam])]
+  scan_cover : Bool
   point : Option[Array[(String, String)]]
-}
-
-fn listed_scan_probe_sql(index : String, count : Int, with_counts : Bool) -> String {
-  let mut out = ""
-  for i in 0..<count {
-    if i > 0 { out = out + " UNION ALL " }
-    let st_p = "?" + (i * 2 + 1).to_string()
-    let cap_p = "?" + (i * 2 + 2).to_string()
-    let over = "EXISTS (SELECT 1 FROM chat AS c INDEXED BY " + index + " WHERE c.station = " + st_p + " AND c.archived = 0 LIMIT 1 OFFSET " + cap_p + ")"
-    let body = if with_counts {
-      // Keep `LIMIT ?p2 + 1` so `chat_counts` short-circuits cliff-free across every bucket count 1..cap+1
-      // while binding `cc.station = ?p1` directly without `json_each`.
-      "CASE WHEN (SELECT coalesce(sum(n), 0) FROM (SELECT cc.n FROM chat_counts AS cc WHERE cc.station = " + st_p + " AND cc.n > 0 LIMIT " + cap_p + " + 1)) > " + cap_p + " THEN 0 WHEN " + over + " THEN 0 ELSE 1 END"
-    } else {
-      "NOT " + over
-    }
-    out = out + "SELECT " + i.to_string() + ", " + body
-  }
-  out
 }
 
 fn listed_scan_query(db : sql::Sql, index : String, scan_stations : Array[String], scan_targets : Array[(String, String)], with_summary : Bool) -> (String, Array[sql::SqlParam]) {
@@ -1257,11 +1233,9 @@ fn listed_point_stmt(db : sql::Sql, targets : Array[(String, String)], with_summ
 }
 
 fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summary : Bool, stats : Option[SummaryQueryStats] = None) -> sql::SqlResult[ListedQuerySpec] {
-  if chat_listed_session_ready(db) && !db.indexes_later.contains("chat_listed_id") {
-    return sql::SqlResult::Ok(ListedQuerySpec::{ scan: None, point: Some(unique) })
-  }
+  let ready_cover = chat_listed_session_ready(db) && !db.indexes_later.contains("chat_listed_id")
   let index = listed_scan_index(db)
-  if unique.length() >= 32 && db.verified_tables.contains("chat_creator") && index != "" {
+  if unique.length() >= 32 && index != "" && (ready_cover || db.verified_tables.contains("chat_creator")) {
     let per_station : Map[String, Array[(String, String)]] = Map::new()
     let station_order : Array[String] = []
     for t in unique {
@@ -1276,7 +1250,7 @@ fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summa
     let has_counts = db.verified_tables.contains("chat_counts")
     // Keep main's whole-batch bounded probe while legacy `chat_named_id`/`chat_session` replacements are deferred:
     // splitting a station to point reads drops `INDEXED BY` and can scan archived rows or repeat `chat_listed_id`.
-    if !job_creator_ready(db) {
+    if !ready_cover && !job_creator_ready(db) {
       let mut max_req = 0
       for st in station_order {
         let req = match per_station.get(st) { Some(rows) => rows.length(); None => 0 }
@@ -1301,18 +1275,22 @@ fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summa
         }
       }
       if scan {
-        return sql::SqlResult::Ok(ListedQuerySpec::{ scan: Some(listed_scan_query(db, index, station_order, unique, with_summary)), point: None })
+        return sql::SqlResult::Ok(ListedQuerySpec::{ scan: Some(listed_scan_query(db, index, station_order, unique, with_summary)), scan_cover: false, point: None })
       }
-      return sql::SqlResult::Ok(ListedQuerySpec::{ scan: None, point: Some(unique) })
+      return sql::SqlResult::Ok(ListedQuerySpec::{ scan: None, scan_cover: false, point: Some(unique) })
     }
     // Probe each dense station independently (`req >= 16`) so a huge `led = 1` station never forces a compact
     // station back to point reads, and a sparse station never gets scanned or probed. Chunk at 16 branches to stay
     // well below `SQLITE_MAX_COMPOUND_SELECT`.
     let candidates : Array[(String, Int)] = []
+    let min_req = if ready_cover { LISTED_READY_STATION_MIN } else { 16 }
     if has_counts || unique.length() >= 128 {
       for st in station_order {
         let req = match per_station.get(st) { Some(rows) => rows.length(); None => 0 }
-        if req >= 16 { candidates.push((st, listed_scan_cap(req))) }
+        if req >= min_req {
+          let cap = if ready_cover { listed_scan_cap_ready(req) } else { listed_scan_cap(req) }
+          candidates.push((st, cap))
+        }
       }
     }
     let scan_set : Map[String, Bool] = Map::new()
@@ -1354,10 +1332,15 @@ fn listed_query_spec(db : sql::Sql, unique : Array[(String, String)], with_summa
         }
       }
       let point = if point_targets.length() > 0 { Some(point_targets) } else { None }
-      return sql::SqlResult::Ok(ListedQuerySpec::{ scan: Some(listed_scan_query(db, index, scan_stations, scan_targets, with_summary)), point })
+      let scan_q = if ready_cover {
+        listed_cover_scan_query(scan_stations, with_summary)
+      } else {
+        listed_scan_query(db, index, scan_stations, scan_targets, with_summary)
+      }
+      return sql::SqlResult::Ok(ListedQuerySpec::{ scan: Some(scan_q), scan_cover: ready_cover, point })
     }
   }
-  sql::SqlResult::Ok(ListedQuerySpec::{ scan: None, point: Some(unique) })
+  sql::SqlResult::Ok(ListedQuerySpec::{ scan: None, scan_cover: false, point: Some(unique) })
 }
 
 /// Bijective composite key for `(station, name)` without a delimiter collision.
@@ -1444,13 +1427,55 @@ pub fn chat_opened_summary_active(db : sql::Sql, targets : Array[(String, String
   }
   if spec.scan is Some(pair) {
     if stats is Some(st) { st.scan_sql += 1 }
-    if db.query_each(pair.0, pair.1, fn(r : sql::SqlRow) -> Bool {
-      let (st, id, ord) = (r.col_text(0), r.col_text(1), r.col_double(3))
-      let (loaded, rec) : (Array[Bool], Array[Option[String]]) = ([false], [None])
-      take(st, id, id, ord, r, loaded, rec)
-      if r.col_opt_text(2) is Some(session) && session != id { take(st, session, id, ord, r, loaded, rec) }
-      true
-    }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    if spec.scan_cover {
+      let pending : Map[String, PendingSummaryWin] = Map::new()
+      let take_win = fn(st : String, req : String, actual : String, ord : Double) -> Unit {
+        let key = listed_target_key(st, req)
+        if !wanted.contains(key) { return }
+        match pending.get(key) {
+          Some(old) if !listed_pending_better(req, actual, ord, old) => return
+          _ => ()
+        }
+        pending.set(key, PendingSummaryWin::{ st, req, id: actual, ord })
+      }
+      if db.query_each(pair.0, pair.1, fn(r : sql::SqlRow) -> Bool {
+        let (st, id, ord) = (r.col_text(0), r.col_text(1), r.col_double(3))
+        take_win(st, id, id, ord)
+        if r.col_opt_text(2) is Some(session) && session != id { take_win(st, session, id, ord) }
+        true
+      }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      if pending.length() > 0 {
+        let hydrate_pairs : Array[(String, String)] = []
+        let seen_hyd : Map[String, Bool] = Map::new()
+        for k in pending.keys() {
+          guard pending.get(k) is Some(w) else { continue }
+          let pk = listed_target_key(w.st, w.id)
+          if seen_hyd.contains(pk) { continue }
+          seen_hyd.set(pk, true)
+          hydrate_pairs.push((w.st, w.id))
+        }
+        let records : Map[String, Option[String]] = Map::new()
+        let (h_stmt, h_params) = listed_summary_hydrate_query(db, hydrate_pairs)
+        if stats is Some(st) { st.point_sql += 1 }
+        if db.query_each(h_stmt, h_params, fn(r : sql::SqlRow) -> Bool {
+          records.set(listed_target_key(r.col_text(0), r.col_text(1)), r.col_opt_text(2))
+          true
+        }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+        for key in pending.keys() {
+          if pending.get(key) is Some(w) && records.get(listed_target_key(w.st, w.id)) is Some(rec) {
+            out.set(key, SummaryChild::{ id: w.id, record: rec })
+          }
+        }
+      }
+    } else {
+      if db.query_each(pair.0, pair.1, fn(r : sql::SqlRow) -> Bool {
+        let (st, id, ord) = (r.col_text(0), r.col_text(1), r.col_double(3))
+        let (loaded, rec) : (Array[Bool], Array[Option[String]]) = ([false], [None])
+        take(st, id, id, ord, r, loaded, rec)
+        if r.col_opt_text(2) is Some(session) && session != id { take(st, session, id, ord, r, loaded, rec) }
+        true
+      }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    }
   }
   if spec.point is Some(targets) {
     if stats is Some(st) { st.point_sql += 1 }
