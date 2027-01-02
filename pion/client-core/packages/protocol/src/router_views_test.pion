@@ -3746,3 +3746,66 @@ test "router views: way, draft, linkPreview, resources, and net normalize off-bu
     _ => rv_must(false, "expected net off-bus frame 2 Delta")
   }
 }
+
+test "router views: machineLogins, screens, memory, stationResources, and workspace normalize off-bus and emit delta" {
+  for name in ["machineLogins", "screens", "memory", "stationResources", "workspace"] {
+    rv_must(wire_delta_view(name, false), "unkeyed wire_delta_view must be true for " + name)
+    rv_must(wire_delta_view(name, true), "keyed wire_delta_view must be true for " + name)
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cases : Array[(String, Topic, String, String)] = [
+    (
+      "machineLogins",
+      Topic::{ name: "machineLogins", params: [("station", base_codec::json_str("ws1/st1"))] },
+      "{\"supported\":true,\"loaded\":true,\"canLogin\":true,\"canRelay\":false,\"logins\":[],\"tools\":[]}",
+      "{\"supported\":true,\"loaded\":true,\"canLogin\":false,\"canRelay\":true,\"logins\":[],\"tools\":[]}",
+    ),
+    (
+      "screens",
+      Topic::{ name: "screens", params: [("station", base_codec::json_str("ws1/st1"))] },
+      "{\"screens\":[],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":false}",
+      "{\"screens\":[],\"outdated\":false,\"control\":true,\"known\":true,\"confirmed\":true}",
+    ),
+    (
+      "memory",
+      Topic::{ name: "memory", params: [("station", base_codec::json_str("ws1/st1"))] },
+      "{\"global\":{\"text\":\"a\",\"sections\":[]},\"skills\":[]}",
+      "{\"global\":{\"text\":\"b\",\"sections\":[]},\"skills\":[]}",
+    ),
+    (
+      "stationResources",
+      Topic::{ name: "stationResources", params: [("station", base_codec::json_str("ws1/st1"))] },
+      "{\"at\":1000,\"groups\":[{\"key\":\"g1\",\"processes\":[]}]}",
+      "{\"at\":2000,\"groups\":[{\"key\":\"g1\",\"session\":null,\"processes\":[]}]}",
+    ),
+    (
+      "workspace",
+      Topic::{ name: "workspace", params: [("workspace", base_codec::json_str("ws1"))] },
+      "{\"id\":\"ws1\",\"name\":\"One\",\"role\":\"owner\",\"members\":[]}",
+      "{\"id\":\"ws1\",\"name\":\"Two\",\"role\":\"owner\",\"members\":[]}",
+    ),
+  ]
+  for i in 0..<cases.length() {
+    let (label, topic, raw0, raw1) = cases[i]
+    let v0 = match core_bus::view_read(label, raw0) { Some(v) => v; None => panic(label + " v0") }
+    let v1 = match core_bus::view_read(label, raw1) { Some(v) => v; None => panic(label + " v1") }
+    let cur = [v0]
+    let sub_id = (i + 1).to_int64()
+    r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+    let before_json = rv_parse_json(core_bus::view_text(v0).1)
+    match r.handle(CoreRequest::Subscribe(sub_id, topic, false, None, None, SubGen::none())) {
+      Some(CoreEvent::Value(id, v, None)) => rv_must(id == sub_id && json_equal(v, before_json), label + " frame 1 Value")
+      _ => rv_must(false, "expected " + label + " frame 1 Value")
+    }
+    cur[0] = v1
+    let after_json = rv_parse_json(core_bus::view_text(v1).1)
+    match r.refresh_sub(sub_id) {
+      Some(CoreEvent::Delta(id, ops, None, false)) => {
+        rv_must(id == sub_id && json_equal(apply_keyed(before_json, ops), after_json), label + " frame 2 Delta matches")
+      }
+      _ => rv_must(false, "expected " + label + " frame 2 Delta")
+    }
+  }
+}

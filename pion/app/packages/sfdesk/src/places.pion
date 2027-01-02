@@ -99,8 +99,14 @@ fn place_route(src : sfbase::Source, w : sfbase::Workspace, place : String) -> O
 /// Whether the workspace's view lists `address` among its rigs (a station made one a moment ago, before the rigs'
 /// topic, which the station page reads, first answers).
 fn workspace_lists_rig(src : sfbase::Source, w : sfbase::Workspace, address : String) -> Bool {
-  let v = src.topic("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) })).get().value
-  collections::arr_iter(settings::items(v, "rigs")).any(fn(r) { w.id + "/" + settings::text(Some(r), "id") == address })
+  match sfbase::workspace_view_of(src.topic("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) })).get().value) {
+    Some(ws) =>
+    match ws.rigs {
+      Some(rs) => collections::arr_iter(rs.items.to_array()).any(fn(r) { w.id + "/" + core_bus::bus_obj_str(r, "id") == address })
+      None => false
+    }
+    None => false
+  }
 }
 
 ///|

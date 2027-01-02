@@ -4,7 +4,11 @@ import "core_bus"
 // A station that only runs tasks (`rigs`), typed as `core_bus::TypedRigRow`.
 
 pub fn rigs_listed(core : Core, here : Here) -> Array[core_bus::TypedRigRow] {
-  if items(workspace_view(core, here).value, "rigs").length() == 0 { return [] }
+  let has_rigs = match workspace_typed_of(core, here) {
+    Some(w) => match w.rigs { Some(rs) => rs.items.length() > 0; None => false }
+    None => false
+  }
+  if !has_rigs { return [] }
   match rigs_view_now(core, here) { Some(v) => v.rigs.items.to_array(); None => [] }
 }
 

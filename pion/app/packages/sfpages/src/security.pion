@@ -18,9 +18,11 @@ import "view"
 // their words included); confirming a device, taking a station in and turning it off asked first (the presenters).
 // Turning it on is a page of its own (SecurityOpen).
 
-fn security_org_name(w : Option[codec::Json], ws : String) -> String {
-  if w is None { return sfbase::workspace_org_name(ws) }
-  settings::text(settings::field(w, "org"), "name")
+fn security_org_name(w : Option[core_bus::TypedWorkspaceView], ws : String) -> String {
+  match w {
+    Some(v) => match v.org { Some(o) => core_bus::bus_obj_str(o, "name"); None => "" }
+    None => sfbase::workspace_org_name(ws)
+  }
 }
 
 fn security_org_node(b : view::View, org : () -> String) -> Unit {
@@ -66,7 +68,7 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
       }
     }
   }
-  let org = fn() { security_org_name(settings::workspace_view(core, here()).value, ws()) }
+  let org = fn() { security_org_name(settings::workspace_typed_of(core, here()), ws()) }
   sf::page_node(v, fn() { sf::t("web-pages.security.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.security.lead") }, fn() {
     lock_live(core, ws())
     let out : Array[String] = []
@@ -1065,7 +1067,7 @@ pub fn security_open_node(v : view::View, core : settings::Core, here : () -> se
   let topic = fn() { (core.topic)("lockDraft", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get() }
   let draft = fn() { sfbase::lock_draft_view(topic().value) }
   let read = fn() { match draft() { Some(d) => !d.loading; None => false } }
-  let org = fn() { security_org_name(settings::workspace_view(core, here()).value, ws()) }
+  let org = fn() { security_org_name(settings::workspace_typed_of(core, here()), ws()) }
   sf::page_node(v, fn() { if org() != "" { sf::t("web-pages.security.title") } else { sf::t("web-pages.security.openTitle") } }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { if org() != "" { sf::t("web-pages.security.lead") } else { sf::t("web-pages.security.openLead") } }, fn() {
     if org() != "" { return ["org"] }
     lock_live(core, ws())

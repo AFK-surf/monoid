@@ -42,11 +42,11 @@ struct MemoryDiffLine {
 }
 
 ///|
-fn parse_memory_diff(raw : Array[codec::Json]) -> Array[MemoryDiffLine] {
+fn parse_memory_diff(raw : ImmArray[core_bus::StringList]) -> Array[MemoryDiffLine] {
   let pairs : Array[(String, String)] = []
   for r in raw {
-    match r {
-      j => match j { codec::Json::Array(xs) => if xs.length() == 2 { let el = xs[0]; let item = xs[1]; match (el, item) { (codec::Json::String(mark0), codec::Json::String(line0)) => { let mark = mark0; let line = line0; pairs.push((mark, line)) }, _ => match j { _ => () } } } else { match j { _ => () } }, _ => match j { _ => () } }
+    if r.items.length() == 2 {
+      pairs.push((r.items[0], r.items[1]))
     }
   }
   let n = pairs.length()
@@ -184,19 +184,25 @@ struct MemoryPageModel {
 }
 
 ///|
-fn memory_skill_row(k : codec::Json) -> (String, MemoryRow) {
-  let kv = Some(k)
-  let name = settings::text(kv, "name")
-  let n = settings::items(kv, "conflicts").length()
+fn memory_skill_row(k : core_bus::TypedSkillFile) -> (String, MemoryRow) {
+  let name = k.name
+  let n = match k.conflicts { Some(cs) => cs.items.length(); None => 0 }
   let conflict = if n > 0 { sf::t("web-main.memory.conflict.count", args=[("n", n.to_string())]) } else { "" }
   // (a row with copies beside it says so in its badge, its recent change on its page)
-  let diff = if n > 0 { [] } else { prepare_memory_list_diff(parse_memory_diff(settings::items(kv, "diff"))) }
+  let diff = if n > 0 {
+    []
+  } else {
+    match k.diff {
+      Some(d) => prepare_memory_list_diff(parse_memory_diff(d.items))
+      None => []
+    }
+  }
   (name, MemoryRow::{
     conflict: conflict,
     title: name,
-    sub: if diff.length() > 0 { "" } else { settings::text(kv, "line") },
-    value: settings::text(kv, "size"),
-    changed: settings::text(kv, "whenChanged"),
+    sub: if diff.length() > 0 { "" } else { k.line },
+    value: k.size.unwrap_or(""),
+    changed: k.when_changed.unwrap_or(""),
     diff: diff,
     skill: name,
     section_idx: 0,
@@ -205,7 +211,7 @@ fn memory_skill_row(k : codec::Json) -> (String, MemoryRow) {
 }
 
 ///|
-fn parse_memory_value(m : Option[codec::Json]) -> MemoryParsed {
+fn parse_memory_value(m : Option[core_bus::TypedStationMemory]) -> MemoryParsed {
   match m {
     Option::None =>
     MemoryParsed::{
@@ -218,36 +224,35 @@ fn parse_memory_value(m : Option[codec::Json]) -> MemoryParsed {
       builtin_names: [],
       conflict_rows: [],
     }
-    Some(_) => {
-      let global = settings::field(m, "global")
-      let global_size = settings::text(global, "size")
-      let global_sections = settings::items(global, "sections")
+    Some(mem) => {
+      let global_size = match mem.global { Some(g) => g.size.unwrap_or(""); None => "" }
+      let global_sections = match mem.global { Some(g) => g.sections.items.to_array(); None => [] }
+      let global_diff : ImmArray[core_bus::StringList] = match mem.global { Some(g) => match g.diff { Some(d) => d.items; None => ImmArray::new() }; None => ImmArray::new() }
+      let global_when = match mem.global { Some(g) => g.when_changed.unwrap_or(""); None => "" }
       let g_total = global_sections.length()
       let global_rows : Array[(String, MemoryRow)] = []
       for i, sec in global_sections {
-        let sec_json = Some(sec)
-        let d = settings::items(sec_json, "diff")
+        let d : ImmArray[core_bus::StringList] = match sec.diff { Some(ds) => ds.items; None => ImmArray::new() }
         let diff = prepare_memory_list_diff(parse_memory_diff(if d.length() > 0 {
           d
         } else if i == 0 {
-          settings::items(global, "diff")
+          global_diff
         } else {
-          []
+          ImmArray::new()
         }))
-        let c = settings::text(sec_json, "whenChanged")
+        let c = sec.when_changed.unwrap_or("")
         let changed = if c != "" {
           c
         } else if i == 0 {
-          settings::text(global, "whenChanged")
+          global_when
         } else {
           ""
         }
-        let words = settings::text(sec_json, "text")
         let g_prefix = if diff.is_empty() { "g/" } else { "gd/" }
         global_rows.push((g_prefix + i.to_string(), MemoryRow::{
-          title: settings::text(sec_json, "title"),
-          sub: if diff.length() > 0 { "" } else { section_line(words) },
-          value: settings::text(sec_json, "note"),
+          title: sec.title,
+          sub: if diff.length() > 0 { "" } else { section_line(sec.text) },
+          value: sec.note,
           changed: changed,
           diff: diff,
           skill: "",
@@ -284,8 +289,8 @@ fn parse_memory_value(m : Option[codec::Json]) -> MemoryParsed {
       }
       // (a row's key says how it is made: `c` with its badge, `d` with its recent change, neither plain)
       let prefix = fn(group : String, row : MemoryRow) { group + (if row.conflict != "" { "c/" } else if row.diff.is_empty() { "/" } else { "d/" }) }
-      for k in settings::items(m, "skills") {
-        let grp = settings::text(Some(k), "group")
+      for k in mem.skills.items {
+        let grp = k.group
         if grp == "project" {
           let (name, row) = memory_skill_row(k)
           proj_raw.push((unique_key(seen_p, prefix("p", row), name), row))
@@ -434,7 +439,7 @@ fn memory_virtual_row_node(b : view::View, core : settings::Core, address : () -
 /// row (`@sf.card_piece_node`), with off-screen row block reuse (`reused` / `make_reused`) so workspaces with dozens
 /// of skills and inline diffs open in O(viewport) time instead of laying out every skill synchronously.
 fn memory_page_node(v : view::View, core : settings::Core, title : () -> String, address : () -> String, read : () -> settings::MemoryRead, error : () -> String, writable : () -> Bool, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, lead? : () -> String, about? : () -> String, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
-  let parsed = signals::computed(fn(_) { parse_memory_value(read().value) }, loc="src/sfpages/memory.pion@stillfail")
+  let parsed = signals::computed(fn(_) { parse_memory_value(settings::memory_typed(read().value)) }, loc="src/sfpages/memory.pion@stillfail")
   let model = signals::computed(fn(_) {
     let p = parsed.get()
     let open = if p.loaded && !p.builtin_skills.is_empty() {
@@ -447,7 +452,10 @@ fn memory_page_node(v : view::View, core : settings::Core, title : () -> String,
   // 新建 Skill where the viewer may write the memory: its page opened once made
   let create = fn() {
     let a = signals::untracked(address)
-    let names = collections::arr_map(settings::items(signals::untracked(fn() { read().value }), "skills"), fn(k) { settings::text(Some(k), "name") })
+    let names = match signals::untracked(fn() { settings::memory_typed(read().value) }) {
+      Some(mem) => collections::arr_map(mem.skills.items.to_array(), fn(k) { k.name })
+      None => []
+    }
     memory_create_open(core, a, names, fn(name) {
       // (its page waits for the memory read again with it, never saying it is gone meanwhile)
       memory_made_open.v = Some("memory-doc/" + a + "/" + name)
@@ -471,7 +479,7 @@ fn memory_page_node(v : view::View, core : settings::Core, title : () -> String,
   sf::page_node(v, title, on_back=on_back, frame=frame, lead?=lead, about?=about, said?=said, width?=width, tips?=tips, actions=actions, fn() { model.get().keys }, fn(b, key) {
     match key {
       "waiting" =>
-      sf::waiting_node(b, fn(s) { memory_body_node(s, core.quiet(), fn() { "sample" }, fn() { Some(memory_sample()) }) }, error=error, loc="src/sfpages/memory.pion@stillfail")
+      sf::waiting_node(b, fn(s) { memory_body_node(s, core.quiet(), fn() { "sample" }, fn() { settings::memory_typed(Some(memory_sample())) }) }, error=error, loc="src/sfpages/memory.pion@stillfail")
       // (none yet: who may write it starts it here, its page opening to be written)
       // (none yet: who may write it starts it here, its page opening to be written)
       "global_empty" =>
@@ -589,16 +597,20 @@ pub fn memory_node(v : view::View, core : settings::Core, here : () -> settings:
 
 ///|
 /// The waiting-skeleton body for `waiting_node` (renders `memory_sample()` in its bones: no diffs or live changes).
-fn memory_body_node(v : view::View, core : settings::Core, address : () -> String, m : () -> Option[codec::Json]) -> Unit {
-  let skills = fn(group : String) { collections::arr_filter(settings::items(m(), "skills"), fn(k) { settings::text(Some(k), "group") == group }) }
-  let skill_rows = fn(g : view::View, group : () -> Array[codec::Json]) {
-    g.each(group, fn(k) { settings::text(Some(k), "name") }, fn(row, k) {
-      let kv = fn() { Some(k.get()) }
-      memory_row_node(row, fn() { settings::text(kv(), "name") }, fn() { settings::text(kv(), "line") }, fn() { settings::text(kv(), "size") }, fn() { (core.push)(.MemoryDoc(signals::untracked(address), settings::text(kv(), "name"), 0)) })
+fn memory_body_node(v : view::View, core : settings::Core, address : () -> String, m : () -> Option[core_bus::TypedStationMemory]) -> Unit {
+  let skills = fn(group : String) -> Array[core_bus::TypedSkillFile] {
+    match m() {
+      Some(mem) => collections::arr_filter(mem.skills.items.to_array(), fn(k) { k.group == group })
+      None => []
+    }
+  }
+  let skill_rows = fn(g : view::View, group : () -> Array[core_bus::TypedSkillFile]) {
+    g.each(group, fn(k) { k.name }, fn(row, k) {
+      memory_row_node(row, fn() { k.get().name }, fn() { k.get().line }, fn() { k.get().size.unwrap_or("") }, fn() { (core.push)(.MemoryDoc(signals::untracked(address), k.get().name, 0)) })
     }, loc="src/sfpages/memory.pion@stillfail")
   }
-  let global = fn() { settings::field(m(), "global") }
-  sf::section_node(v, fn() { sf::t("web-main.memory.global") }, note=fn() { settings::join([sf::t("web-main.memory.global.when"), settings::text(global(), "size")], " · ") }, fn(s) {
+  let global_size = fn() { match m() { Some(mem) => match mem.global { Some(g) => g.size.unwrap_or(""); None => "" }; None => "" } }
+  sf::section_node(v, fn() { sf::t("web-main.memory.global") }, note=fn() { settings::join([sf::t("web-main.memory.global.when"), global_size()], " · ") }, fn(s) {
     sf::group_node(s, fn(g) {
       g.each(fn() { collections::arr_mapi(settings::sections_of(m()), fn(i, x) { (i, x) }) }, fn(x) { x.0.to_string() }, fn(row, x) {
         let i = signals::untracked(fn() { x.get().0 })

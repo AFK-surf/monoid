@@ -791,3 +791,212 @@ pub fn terminal_card_typed(held : Option[TerminalsHeld], online : Bool, id : Str
     cwd: "",
   }
 }
+
+fn sv_opt_bool(j : base_codec::Json, k : String) -> Option[Bool] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+fn sv_dbl_arr(v : Option[base_codec::Json]) -> core_bus::Rows[Double] {
+  let out : Array[Double] = []
+  match v {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Num(n, _) if n.is_finite() => out.push(n)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  core_bus::Rows::of(out)
+}
+
+fn sv_chrome_rect(j : base_codec::Json) -> core_bus::TypedScreenChromeRect {
+  core_bus::TypedScreenChromeRect::{
+    x: sv_finite(j, "x").unwrap_or(0.0),
+    y: sv_finite(j, "y").unwrap_or(0.0),
+    width: sv_finite(j, "width").unwrap_or(0.0),
+    height: sv_finite(j, "height").unwrap_or(0.0),
+  }
+}
+
+fn sv_panels_typed(v : Option[base_codec::Json]) -> core_bus::Rows[core_bus::TypedScreenPanel] {
+  let out : Array[core_bus::TypedScreenPanel] = []
+  match v {
+    Some(base_codec::Json::Arr(xs)) => {
+      for p in xs {
+        out.push(core_bus::TypedScreenPanel::{
+          width: sv_finite(p, "width").unwrap_or(0.0),
+          height: sv_finite(p, "height").unwrap_or(0.0),
+          corners: sv_dbl_arr(base_codec::json_get(p, "corners")),
+        })
+      }
+    }
+    _ => ()
+  }
+  core_bus::Rows::of(out)
+}
+
+fn sv_chrome_typed(v : Option[base_codec::Json]) -> core_bus::Rows[core_bus::TypedScreenChrome] {
+  let out : Array[core_bus::TypedScreenChrome] = []
+  match v {
+    Some(base_codec::Json::Arr(xs)) => {
+      for ch in xs {
+        let frame = match base_codec::json_get(ch, "frame") {
+          Some(f) => core_bus::TypedScreenChromeSize::{ width: sv_finite(f, "width").unwrap_or(0.0), height: sv_finite(f, "height").unwrap_or(0.0) }
+          None => core_bus::TypedScreenChromeSize::{ width: 0.0, height: 0.0 }
+        }
+        let body = match base_codec::json_get(ch, "body") {
+          Some(base_codec::Json::Obj(fs)) => Some(sv_chrome_rect(base_codec::Json::Obj(fs)))
+          _ => None
+        }
+        let screen = match base_codec::json_get(ch, "screen") {
+          Some(sc) => sv_chrome_rect(sc)
+          None => core_bus::TypedScreenChromeRect::{ x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+        }
+        let buttons : Array[core_bus::TypedScreenChromeButton] = []
+        match base_codec::json_get(ch, "buttons") {
+          Some(base_codec::Json::Arr(bs)) => {
+            for b in bs {
+              buttons.push(core_bus::TypedScreenChromeButton::{
+                name: sv_str(b, "name").unwrap_or(""),
+                x: sv_finite(b, "x").unwrap_or(0.0),
+                y: sv_finite(b, "y").unwrap_or(0.0),
+                width: sv_finite(b, "width").unwrap_or(0.0),
+                height: sv_finite(b, "height").unwrap_or(0.0),
+                dx: sv_finite(b, "dx").unwrap_or(0.0),
+                dy: sv_finite(b, "dy").unwrap_or(0.0),
+                front: sv_true(b, "front"),
+                page: sv_finite(b, "page"),
+                usage: sv_finite(b, "usage"),
+              })
+            }
+          }
+          _ => ()
+        }
+        out.push(core_bus::TypedScreenChrome::{
+          key: sv_str(ch, "key").unwrap_or(""),
+          width: sv_finite(ch, "width").unwrap_or(0.0),
+          height: sv_finite(ch, "height").unwrap_or(0.0),
+          frame,
+          body,
+          screen,
+          corners: sv_dbl_arr(base_codec::json_get(ch, "corners")),
+          buttons: core_bus::Rows::of(buttons),
+        })
+      }
+    }
+    _ => ()
+  }
+  core_bus::Rows::of(out)
+}
+
+fn sv_views_typed(v : Option[base_codec::Json]) -> core_bus::Rows[core_bus::TypedScreenPresence] {
+  let out : Array[core_bus::TypedScreenPresence] = []
+  match v {
+    Some(base_codec::Json::Arr(xs)) => {
+      for w in xs {
+        out.push(core_bus::TypedScreenPresence::{
+          id: sv_str(w, "id").unwrap_or(""),
+          name: sv_str(w, "name").unwrap_or(""),
+          device: sv_str(w, "device").unwrap_or(""),
+          app: sv_str(w, "app").unwrap_or(""),
+          at: sv_finite(w, "at").unwrap_or(0.0),
+          ago: sv_str(w, "ago").unwrap_or(""),
+          control: sv_true(w, "control"),
+          here: sv_true(w, "here"),
+          agent: sv_true(w, "agent"),
+          may: sv_true(w, "may"),
+          mine: sv_opt_bool(w, "mine"),
+        })
+      }
+    }
+    _ => ()
+  }
+  core_bus::Rows::of(out)
+}
+
+/// The `screens` topic's value as a strongly typed `core_bus::TypedScreensView`, matching `ScreensView` defaults 1:1.
+pub fn project_screens_typed(env : ScreensEnv, held : Option[ScreensHeld], online : Bool, confirmed : Bool, denied : Bool) -> core_bus::TypedScreensView {
+  let raw = project_screens(env, held, online, confirmed, denied)
+  let items : Array[core_bus::TypedScreenItem] = []
+  match base_codec::json_get(raw, "screens") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for s in xs {
+        let chat = match base_codec::json_get(s, "chat") {
+          Some(base_codec::Json::Obj(fs)) => {
+            let cj = base_codec::Json::Obj(fs)
+            Some(core_bus::TypedScreenChat::{
+              id: sv_str(cj, "id").unwrap_or(""),
+              title: sv_str(cj, "title").unwrap_or(""),
+              link: sv_str(cj, "link").unwrap_or(""),
+            })
+          }
+          _ => None
+        }
+        items.push(core_bus::TypedScreenItem::{
+          id: sv_str(s, "id").unwrap_or(""),
+          kind: sv_str(s, "kind").unwrap_or(""),
+          title: sv_str(s, "title").unwrap_or(""),
+          model: sv_str(s, "model"),
+          width: sv_size(s, "width"),
+          height: sv_size(s, "height"),
+          viewers: core_bus::Rows::of(sv_names(base_codec::json_get(s, "viewers"))),
+          controlled_by: core_bus::Rows::of(sv_names(base_codec::json_get(s, "controlledBy"))),
+          agent: sv_true(s, "agent"),
+          views: sv_views_typed(base_codec::json_get(s, "views")),
+          access: match base_codec::json_get(s, "access") { Some(a) => Some(core_bus::from_base(a)); None => None },
+          clipboard: core_bus::Rows::of(sv_names(base_codec::json_get(s, "clipboard"))),
+          drop: match base_codec::json_get(s, "drop") { Some(d) => Some(core_bus::from_base(d)); None => None },
+          peek: sv_true(s, "peek"),
+          user_tab: sv_opt_bool(s, "userTab"),
+          opening: sv_opt_bool(s, "opening"),
+          farview: sv_opt_bool(s, "farview"),
+          sleeping: sv_opt_bool(s, "sleeping"),
+          site: sv_str(s, "site"),
+          closable: sv_true(s, "closable"),
+          debug: sv_true(s, "debug"),
+          open_url: sv_opt_bool(s, "openUrl"),
+          install: sv_str(s, "install").unwrap_or(""),
+          poses: sv_true(s, "poses"),
+          panels: sv_panels_typed(base_codec::json_get(s, "panels")),
+          chrome: sv_chrome_typed(base_codec::json_get(s, "chrome")),
+          chat,
+          since: sv_finite(s, "since"),
+          line: sv_str(s, "line").unwrap_or(""),
+          link: sv_str(s, "link").unwrap_or(""),
+        })
+      }
+    }
+    _ => ()
+  }
+  let phones : Option[core_bus::Rows[core_bus::TypedWaitingPhone]] = match base_codec::json_get(raw, "phones") {
+    Some(base_codec::Json::Arr(ps)) => {
+      let out : Array[core_bus::TypedWaitingPhone] = []
+      for p in ps {
+        out.push(core_bus::TypedWaitingPhone::{
+          state: sv_str(p, "state").unwrap_or(""),
+          name: sv_str(p, "name").unwrap_or(""),
+          line: sv_str(p, "line").unwrap_or(""),
+        })
+      }
+      Some(core_bus::Rows::of(out))
+    }
+    _ => None
+  }
+  core_bus::TypedScreensView::{
+    screens: core_bus::Rows::of(items),
+    phones,
+    browser: sv_opt_bool(raw, "browser"),
+    outdated: sv_true(raw, "outdated"),
+    control: sv_true(raw, "control"),
+    known: sv_true(raw, "known"),
+    confirmed: sv_true(raw, "confirmed"),
+    denied: sv_opt_bool(raw, "denied"),
+    note: sv_str(raw, "note"),
+  }
+}

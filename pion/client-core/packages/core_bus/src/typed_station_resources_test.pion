@@ -1,0 +1,35 @@
+test "stationResources typed view: roundtrip, omit vs null, history presence, exact ints, and same_view" {
+  let full = "{\"at\":1700000000000,\"everyMs\":2000,\"counted\":true,\"net\":true,\"disk\":false,\"machine\":{\"cores\":8,\"memory\":17179869184},\"total\":{\"cpu\":12.5,\"memory\":256,\"netIn\":1,\"netOut\":2,\"diskRead\":3,\"diskWrite\":4},\"chats\":{\"c1\":\"Demo\"},\"groups\":[{\"key\":\"g1\",\"kind\":\"chat\",\"session\":\"c1\",\"cpu\":5.5,\"memory\":128,\"processes\":[{\"pid\":42,\"name\":\"node\",\"endable\":true,\"cpu\":5.5,\"memory\":128,\"extraNote\":\"ok\"}]},{\"key\":\"g2\",\"kind\":\"sys\",\"session\":null,\"processes\":[]}],\"history\":[{\"at\":1699999998000,\"cpu\":10}],\"futureFlag\":true}"
+  guard view_read("stationResources", full) is Some(TypedView::StationResources(v)) else { panic("full stationResources rejected") }
+  if !is_view_topic("stationResources") || view_is_sensitive(TypedView::StationResources(v)) {
+    panic("stationResources topic/sensitivity")
+  }
+  let (name, wire) = view_text(TypedView::StationResources(v))
+  if name != "stationResources" || wire != full { panic("stationResources wire mismatch: " + wire) }
+  guard view_read("stationResources", wire) is Some(v2) && same_view(Some(TypedView::StationResources(v)), Some(v2)) else {
+    panic("stationResources roundtrip mismatch")
+  }
+  if same_view(Some(TypedView::StationResources(v)), Some(TypedView::StationResources(TypedStationResourcesView::{ ..v, net: Some(false) }))) {
+    panic("stationResources net diff failed")
+  }
+
+  // Omitted `at`/`session`/`history` vs explicit `at: null`/`session: null`/`history: []`.
+  let omitted = "{\"groups\":[{\"key\":\"g1\",\"processes\":[]}]}"
+  let explicit_nulls = "{\"at\":null,\"groups\":[{\"key\":\"g1\",\"session\":null,\"processes\":[]}],\"history\":[]}"
+  guard view_read("stationResources", omitted) is Some(TypedView::StationResources(ov)) else { panic("omitted rejected") }
+  guard view_read("stationResources", explicit_nulls) is Some(TypedView::StationResources(nv)) else { panic("explicit_nulls rejected") }
+  if view_text(TypedView::StationResources(ov)).1 != omitted { panic("omitted wire mismatch: " + view_text(TypedView::StationResources(ov)).1) }
+  if view_text(TypedView::StationResources(nv)).1 != explicit_nulls { panic("explicit_nulls wire mismatch: " + view_text(TypedView::StationResources(nv)).1) }
+  if same_view(Some(TypedView::StationResources(ov)), Some(TypedView::StationResources(nv))) {
+    panic("omitted vs explicit null must differ")
+  }
+
+  // Invalid exact ints rejected.
+  let bad_at = "{\"at\":1700000000000.5,\"groups\":[]}"
+  let bad_cores = "{\"machine\":{\"cores\":\"8\",\"memory\":1024},\"groups\":[]}"
+  let bad_mem = "{\"machine\":{\"cores\":8,\"memory\":9007199254740992},\"groups\":[]}"
+  for item in [("at fractional", bad_at), ("cores string", bad_cores), ("memory > I54", bad_mem)] {
+    let (why, raw) = item
+    if view_read("stationResources", raw).is_some() { panic("stationResources accepted invalid case: " + why) }
+  }
+}

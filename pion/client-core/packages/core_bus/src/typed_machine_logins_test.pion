@@ -1,0 +1,30 @@
+test "machineLogins typed view: roundtrip, sensitivity, exact ints, and same_view" {
+  let login = "{\"id\":\"ml1\",\"station\":\"ws1/st1\",\"stationName\":\"Mini\",\"name\":\"gh\",\"title\":\"GitHub\",\"command\":\"gh auth login\",\"state\":\"waiting\",\"step\":\"code\",\"active\":true,\"url\":\"https://github.com/login/device\",\"domain\":\"github.com\",\"code\":\"ABCD-1234\",\"codeUrl\":\"https://github.com/login/device?user_code=ABCD-1234\",\"port\":8080,\"browser\":true,\"screen\":\"s1\",\"browserText\":\"Open\",\"waiting\":true,\"stationOnly\":false,\"paste\":true,\"listening\":true,\"relayText\":\"Relay\",\"statusText\":\"Waiting\",\"byText\":\"ana\",\"chat\":\"c1\",\"chatTitle\":\"Demo\",\"whenText\":\"now\",\"startedAt\":1700000000000,\"expiresAt\":1700000600000,\"again\":\"retry\",\"byCode\":true,\"canAgain\":true}"
+  let full = "{\"supported\":true,\"loaded\":true,\"canLogin\":true,\"canRelay\":false,\"logins\":[" + login + "],\"tools\":[{\"name\":\"gh\",\"mark\":\"GH\",\"summaryText\":\"Signed out\",\"failed\":false,\"chat\":\"c1\",\"chatTitle\":\"Demo\",\"countText\":\"1\",\"tries\":[" + login + "]}]}"
+  guard view_read("machineLogins", full) is Some(TypedView::MachineLogins(v)) else { panic("full machineLogins rejected") }
+  if !is_view_topic("machineLogins") { panic("machineLogins not a view topic") }
+  if !view_is_sensitive(TypedView::MachineLogins(v)) { panic("machineLogins MUST be sensitive") }
+  let (name, wire) = view_text(TypedView::MachineLogins(v))
+  if name != "machineLogins" || wire != full { panic("machineLogins wire mismatch: " + wire) }
+  guard view_read("machineLogins", wire) is Some(v2) && same_view(Some(TypedView::MachineLogins(v)), Some(v2)) else {
+    panic("machineLogins roundtrip mismatch")
+  }
+  if same_view(Some(TypedView::MachineLogins(v)), Some(TypedView::MachineLogins(TypedMachineLoginsView::{ ..v, can_relay: true }))) {
+    panic("machineLogins can_relay diff failed")
+  }
+
+  // Optional fields omitted stay omitted; empty arrays preserved.
+  let min = "{\"supported\":true,\"loaded\":true,\"canLogin\":false,\"canRelay\":false,\"logins\":[],\"tools\":[]}"
+  guard view_read("machineLogins", min) is Some(TypedView::MachineLogins(mv)) else { panic("min machineLogins rejected") }
+  if view_text(TypedView::MachineLogins(mv)).1 != min { panic("min machineLogins wire mismatch: " + view_text(TypedView::MachineLogins(mv)).1) }
+
+  // Invalid shapes, fractional/string/out-of-range exact ints rejected.
+  let bad_port = "{\"supported\":true,\"loaded\":true,\"canLogin\":true,\"canRelay\":false,\"logins\":[{\"id\":\"ml1\",\"station\":\"ws1/st1\",\"stationName\":\"Mini\",\"name\":\"gh\",\"title\":\"GitHub\",\"command\":\"gh\",\"state\":\"waiting\",\"active\":true,\"port\":4294967296,\"waiting\":true,\"listening\":true,\"statusText\":\"W\",\"whenText\":\"now\",\"startedAt\":1,\"expiresAt\":2}],\"tools\":[]}"
+  let bad_frac = "{\"supported\":true,\"loaded\":true,\"canLogin\":true,\"canRelay\":false,\"logins\":[{\"id\":\"ml1\",\"station\":\"ws1/st1\",\"stationName\":\"Mini\",\"name\":\"gh\",\"title\":\"GitHub\",\"command\":\"gh\",\"state\":\"waiting\",\"active\":true,\"waiting\":true,\"listening\":true,\"statusText\":\"W\",\"whenText\":\"now\",\"startedAt\":1.5,\"expiresAt\":2}],\"tools\":[]}"
+  let bad_str = "{\"supported\":true,\"loaded\":true,\"canLogin\":true,\"canRelay\":false,\"logins\":[{\"id\":\"ml1\",\"station\":\"ws1/st1\",\"stationName\":\"Mini\",\"name\":\"gh\",\"title\":\"GitHub\",\"command\":\"gh\",\"state\":\"waiting\",\"active\":true,\"waiting\":true,\"listening\":true,\"statusText\":\"W\",\"whenText\":\"now\",\"startedAt\":\"1\",\"expiresAt\":2}],\"tools\":[]}"
+  let bad_i54 = "{\"supported\":true,\"loaded\":true,\"canLogin\":true,\"canRelay\":false,\"logins\":[{\"id\":\"ml1\",\"station\":\"ws1/st1\",\"stationName\":\"Mini\",\"name\":\"gh\",\"title\":\"GitHub\",\"command\":\"gh\",\"state\":\"waiting\",\"active\":true,\"waiting\":true,\"listening\":true,\"statusText\":\"W\",\"whenText\":\"now\",\"startedAt\":9007199254740992,\"expiresAt\":2}],\"tools\":[]}"
+  for item in [("port > u32", bad_port), ("startedAt fractional", bad_frac), ("startedAt string", bad_str), ("startedAt > I54", bad_i54), ("missing required", "{\"supported\":true}")] {
+    let (why, raw) = item
+    if view_read("machineLogins", raw).is_some() { panic("machineLogins accepted invalid case: " + why) }
+  }
+}

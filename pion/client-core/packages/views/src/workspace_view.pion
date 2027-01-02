@@ -411,3 +411,100 @@ fn kept_station_os_glyph_wv(db : sql::Sql, workspace_id : String, station_id : S
     None => None
   }
 }
+
+fn wv_opt_bj_rows(v : base_codec::Json) -> Option[core_bus::Rows[core_bus::BusJson]] {
+  match v {
+    base_codec::Json::Arr(xs) => {
+      let out : Array[core_bus::BusJson] = Array::with_capacity(xs.length())
+      for x in xs { out.push(core_bus::from_base(x)) }
+      Some(core_bus::Rows::of(out))
+    }
+    _ => None
+  }
+}
+
+/// Convert a projected `workspace` JSON object into `core_bus::TypedWorkspaceView`, stripping member credentials
+/// and preserving all extra cloud fields verbatim.
+pub fn workspace_view_typed(raw : base_codec::Json) -> core_bus::TypedWorkspaceView {
+  let mut id = ""
+  let mut name = ""
+  let mut emoji : Option[String] = None
+  let mut icon : Option[String] = None
+  let mut role : Option[String] = None
+  let mut locked : Option[Bool] = None
+  let mut removed : Option[Bool] = None
+  let mut l4es_allowed : Option[Bool] = None
+  let mut relays : Option[core_bus::Rows[String]] = None
+  let mut members : Option[core_bus::Rows[core_bus::BusJson]] = None
+  let mut stations : Option[core_bus::Rows[core_bus::BusJson]] = None
+  let mut rigs : Option[core_bus::Rows[core_bus::BusJson]] = None
+  let mut added : Option[core_bus::Rows[core_bus::BusJson]] = None
+  let mut invitations : Option[core_bus::Rows[core_bus::BusJson]] = None
+  let mut managed : Option[core_bus::Rows[core_bus::BusJson]] = None
+  let mut provision_keys : Option[core_bus::Rows[core_bus::BusJson]] = None
+  let mut l4es : Option[core_bus::BusJson] = None
+  let mut garden : Option[core_bus::BusJson] = None
+  let mut org : Option[core_bus::BusJson] = None
+  let mut station_memberships : Option[core_bus::BusJson] = None
+  let extra : Array[core_bus::TypedBusField] = []
+  match raw {
+    base_codec::Json::Obj(fs) => {
+      for kv in fs {
+        match kv.0 {
+          "id" => if kv.1 is base_codec::Json::Str(s) { id = s }
+          "name" => if kv.1 is base_codec::Json::Str(s) { name = s }
+          "emoji" => if kv.1 is base_codec::Json::Str(s) { emoji = Some(s) }
+          "icon" => if kv.1 is base_codec::Json::Str(s) { icon = Some(s) }
+          "role" => if kv.1 is base_codec::Json::Str(s) { role = Some(s) }
+          "locked" => if kv.1 is base_codec::Json::Bool(b) { locked = Some(b) }
+          "removed" => if kv.1 is base_codec::Json::Bool(b) { removed = Some(b) }
+          "l4es_allowed" => if kv.1 is base_codec::Json::Bool(b) { l4es_allowed = Some(b) }
+          "relays" => match kv.1 {
+            base_codec::Json::Arr(xs) => {
+              let rs : Array[String] = []
+              for x in xs { if x is base_codec::Json::Str(s) { rs.push(s) } }
+              relays = Some(core_bus::Rows::of(rs))
+            }
+            _ => ()
+          }
+          "members" => members = wv_opt_bj_rows(without_member_secrets(kv.1))
+          "stations" => stations = wv_opt_bj_rows(kv.1)
+          "rigs" => rigs = wv_opt_bj_rows(kv.1)
+          "added" => added = wv_opt_bj_rows(kv.1)
+          "invitations" => invitations = wv_opt_bj_rows(kv.1)
+          "managed" => managed = wv_opt_bj_rows(kv.1)
+          "provision_keys" => provision_keys = wv_opt_bj_rows(kv.1)
+          "l4es" => if !(kv.1 is base_codec::Json::Null) { l4es = Some(core_bus::from_base(kv.1)) }
+          "garden" => if !(kv.1 is base_codec::Json::Null) { garden = Some(core_bus::from_base(kv.1)) }
+          "org" => if !(kv.1 is base_codec::Json::Null) { org = Some(core_bus::from_base(kv.1)) }
+          "station_memberships" => if !(kv.1 is base_codec::Json::Null) { station_memberships = Some(core_bus::from_base(kv.1)) }
+          _ => extra.push(core_bus::TypedBusField::{ key: kv.0, value: core_bus::from_base(kv.1) })
+        }
+      }
+    }
+    _ => ()
+  }
+  core_bus::TypedWorkspaceView::{
+    id,
+    name,
+    emoji,
+    icon,
+    role,
+    locked,
+    removed,
+    l4es_allowed,
+    relays,
+    members,
+    stations,
+    rigs,
+    added,
+    invitations,
+    managed,
+    provision_keys,
+    l4es,
+    garden,
+    org,
+    station_memberships,
+    extra: core_bus::Rows::of(extra),
+  }
+}

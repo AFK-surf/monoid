@@ -1924,6 +1924,15 @@ pub let workspaces_view_read : signals::Ref[(Option[codec::Json]) -> Option[core
 /// A workspace's station rows (`stations`), read typed from native bus or JSON wire/fixture.
 pub let stations_view_read : signals::Ref[(Option[codec::Json]) -> Option[ImmArray[core_bus::TypedStationRow]]] = signals::ref_new(fn(_) { Option::None })
 
+/// A station's screens (`screens`), read typed from native bus or JSON wire/fixture.
+pub let screens_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedScreensView]] = signals::ref_new(fn(_) { Option::None })
+
+/// A station's agents' memory (`memory`), read typed from native bus or JSON wire/fixture.
+pub let memory_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedStationMemory]] = signals::ref_new(fn(_) { Option::None })
+
+/// One workspace's detail view (`workspace`), read typed from native bus or JSON wire/fixture.
+pub let workspace_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedWorkspaceView]] = signals::ref_new(fn(_) { Option::None })
+
 /// Stations that could be added to a workspace (`joinable`), read so too (sensitive).
 pub let joinable_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedJoinableView]] = signals::ref_new(fn(_) { Option::None })
 

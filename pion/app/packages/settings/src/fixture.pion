@@ -6597,7 +6597,7 @@ fn fixture_sheet(core : Core, here : Here) -> Unit {
       let s = Some(fx_station("ws1/st1"))
       open_mark_pick(core, text(s, "name"), text(s, "emoji"), text(s, "icon"), "", fn(_, _, _) { })
     }
-    "add-people" => open_add_people(core, here, workspace_view(core, here).value)
+    "add-people" => open_add_people(core, here, workspace_typed_of(core, here))
     "workspace-mark" => open_mark_pick(core, "星火工作室", "", "glyph:rocket:orange", "", fn(_, _, _) { })
     "add" | "add-ways" | "add-existing" | "add-command" => {
       let made = if what == "add-command" {

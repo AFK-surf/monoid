@@ -1,0 +1,264 @@
+// One workspace detail view (`workspace`): cloud workspace object overlaid with station marks, pending renames,
+// cross-workspace `station_memberships`, and `present_times` stamps, with member credentials stripped.
+// Open cloud fields are preserved in `extra` so wire JSON stays lossless across cloud schema additions.
+
+import "json"
+
+#derive(Eq)
+pub struct TypedWorkspaceView {
+  pub id : String
+  pub name : String
+  pub emoji : Option[String]
+  pub icon : Option[String]
+  pub role : Option[String]
+  pub locked : Option[Bool]
+  pub removed : Option[Bool]
+  pub l4es_allowed : Option[Bool]
+  pub relays : Option[Rows[String]]
+  pub members : Option[Rows[BusJson]]
+  pub stations : Option[Rows[BusJson]]
+  pub rigs : Option[Rows[BusJson]]
+  pub added : Option[Rows[BusJson]]
+  pub invitations : Option[Rows[BusJson]]
+  pub managed : Option[Rows[BusJson]]
+  pub provision_keys : Option[Rows[BusJson]]
+  pub l4es : Option[BusJson]
+  pub garden : Option[BusJson]
+  pub org : Option[BusJson]
+  pub station_memberships : Option[BusJson]
+  pub extra : Rows[TypedBusField]
+}
+
+fn ws_write_opt_str(sb : StringBuilder, key : String, v : Option[String]) -> Unit {
+  if v is Some(s) {
+    sb.write_string(",\"")
+    sb.write_string(key)
+    sb.write_string("\":")
+    json::write_json_string(sb, s)
+  }
+}
+
+fn ws_write_opt_bool(sb : StringBuilder, key : String, v : Option[Bool]) -> Unit {
+  if v is Some(b) {
+    sb.write_string(",\"")
+    sb.write_string(key)
+    sb.write_string(if b { "\":true" } else { "\":false" })
+  }
+}
+
+fn ws_write_opt_rows_bj(sb : StringBuilder, key : String, v : Option[Rows[BusJson]]) -> Unit {
+  if v is Some(rs) {
+    sb.write_string(",\"")
+    sb.write_string(key)
+    sb.write_string("\":[")
+    for i in 0..<rs.items.length() {
+      if i > 0 { sb.write_char(',') }
+      rs.items[i].write_json(sb)
+    }
+    sb.write_char(']')
+  }
+}
+
+fn ws_write_opt_bj(sb : StringBuilder, key : String, v : Option[BusJson]) -> Unit {
+  if v is Some(b) {
+    sb.write_string(",\"")
+    sb.write_string(key)
+    sb.write_string("\":")
+    b.write_json(sb)
+  }
+}
+
+fn ws_strip_member_secrets(m : BusJson) -> BusJson {
+  match m {
+    BusJson::Obj(fs) => {
+      let mut drop = false
+      for f in fs {
+        if f.0 == "accessToken" || f.0 == "refreshToken" { drop = true; break }
+      }
+      if !drop { return m }
+      let out : Array[(String, BusJson)] = []
+      for f in fs {
+        if f.0 != "accessToken" && f.0 != "refreshToken" { out.push(f) }
+      }
+      BusJson::Obj(out.take_imm())
+    }
+    other => other
+  }
+}
+
+pub impl json::WriteJson for TypedWorkspaceView {
+  fn write_json(self : TypedWorkspaceView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"id\":")
+    json::write_json_string(sb, self.id)
+    sb.write_string(",\"name\":")
+    json::write_json_string(sb, self.name)
+    ws_write_opt_str(sb, "emoji", self.emoji)
+    ws_write_opt_str(sb, "icon", self.icon)
+    ws_write_opt_str(sb, "role", self.role)
+    ws_write_opt_bool(sb, "locked", self.locked)
+    ws_write_opt_bool(sb, "removed", self.removed)
+    ws_write_opt_bool(sb, "l4es_allowed", self.l4es_allowed)
+    if self.relays is Some(rs) {
+      sb.write_string(",\"relays\":")
+      rs.write_json(sb)
+    }
+    ws_write_opt_rows_bj(sb, "members", self.members)
+    ws_write_opt_rows_bj(sb, "stations", self.stations)
+    ws_write_opt_rows_bj(sb, "rigs", self.rigs)
+    ws_write_opt_rows_bj(sb, "added", self.added)
+    ws_write_opt_rows_bj(sb, "invitations", self.invitations)
+    ws_write_opt_rows_bj(sb, "managed", self.managed)
+    ws_write_opt_rows_bj(sb, "provision_keys", self.provision_keys)
+    ws_write_opt_bj(sb, "l4es", self.l4es)
+    ws_write_opt_bj(sb, "garden", self.garden)
+    ws_write_opt_bj(sb, "org", self.org)
+    ws_write_opt_bj(sb, "station_memberships", self.station_memberships)
+    sr_write_fields(sb, self.extra)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedWorkspaceView {
+  fn read_json(r : json::Reader) -> Result[TypedWorkspaceView, json::DecodeError] {
+    r.begin_object()?
+    let mut id = ""
+    let mut name = ""
+    let mut emoji : Option[String] = None
+    let mut icon : Option[String] = None
+    let mut role : Option[String] = None
+    let mut locked : Option[Bool] = None
+    let mut removed : Option[Bool] = None
+    let mut l4es_allowed : Option[Bool] = None
+    let mut relays : Option[Rows[String]] = None
+    let mut members : Option[Rows[BusJson]] = None
+    let mut stations : Option[Rows[BusJson]] = None
+    let mut rigs : Option[Rows[BusJson]] = None
+    let mut added : Option[Rows[BusJson]] = None
+    let mut invitations : Option[Rows[BusJson]] = None
+    let mut managed : Option[Rows[BusJson]] = None
+    let mut provision_keys : Option[Rows[BusJson]] = None
+    let mut l4es : Option[BusJson] = None
+    let mut garden : Option[BusJson] = None
+    let mut org : Option[BusJson] = None
+    let mut station_memberships : Option[BusJson] = None
+    let extra : Array[TypedBusField] = []
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "id" => id = json::at_key(r.read_string(), "id")?
+        "name" => name = json::at_key(r.read_string(), "name")?
+        "emoji" => emoji = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "emoji")?) }
+        "icon" => icon = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "icon")?) }
+        "role" => role = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "role")?) }
+        "locked" => locked = if r.take_null() { None } else { Some(json::at_key(r.read_bool(), "locked")?) }
+        "removed" => removed = if r.take_null() { None } else { Some(json::at_key(r.read_bool(), "removed")?) }
+        "l4es_allowed" => l4es_allowed = if r.take_null() { None } else { Some(json::at_key(r.read_bool(), "l4es_allowed")?) }
+        "relays" => relays = if r.take_null() { None } else { Some(json::at_key(Rows::read_json(r), "relays")?) }
+        "members" => members = if r.take_null() { None } else {
+          let rs : Rows[BusJson] = json::at_key(Rows::read_json(r), "members")?
+          let clean : Array[BusJson] = Array::with_capacity(rs.items.length())
+          for m in rs.items { clean.push(ws_strip_member_secrets(m)) }
+          Some(Rows::of(clean))
+        }
+        "stations" => stations = if r.take_null() { None } else { Some(json::at_key(Rows::read_json(r), "stations")?) }
+        "rigs" => rigs = if r.take_null() { None } else { Some(json::at_key(Rows::read_json(r), "rigs")?) }
+        "added" => added = if r.take_null() { None } else { Some(json::at_key(Rows::read_json(r), "added")?) }
+        "invitations" => invitations = if r.take_null() { None } else { Some(json::at_key(Rows::read_json(r), "invitations")?) }
+        "managed" => managed = if r.take_null() { None } else { Some(json::at_key(Rows::read_json(r), "managed")?) }
+        "provision_keys" => provision_keys = if r.take_null() { None } else { Some(json::at_key(Rows::read_json(r), "provision_keys")?) }
+        "l4es" => l4es = if r.take_null() { None } else { Some(json::at_key(BusJson::read_json(r), "l4es")?) }
+        "garden" => garden = if r.take_null() { None } else { Some(json::at_key(BusJson::read_json(r), "garden")?) }
+        "org" => org = if r.take_null() { None } else { Some(json::at_key(BusJson::read_json(r), "org")?) }
+        "station_memberships" => station_memberships = if r.take_null() { None } else { Some(json::at_key(BusJson::read_json(r), "station_memberships")?) }
+        _ => extra.push(TypedBusField::{ key: k, value: json::at_key(BusJson::read_json(r), k)? })
+      }
+    }
+    Ok(TypedWorkspaceView::{
+      id,
+      name,
+      emoji,
+      icon,
+      role,
+      locked,
+      removed,
+      l4es_allowed,
+      relays,
+      members,
+      stations,
+      rigs,
+      added,
+      invitations,
+      managed,
+      provision_keys,
+      l4es,
+      garden,
+      org,
+      station_memberships,
+      extra: Rows::of(extra),
+    })
+  }
+}
+
+/// Convert a `BusJson` object field into a `String` if it is a JSON string.
+pub fn bus_obj_str(b : BusJson, key : String) -> String {
+  match b {
+    BusJson::Obj(fs) => {
+      for f in fs {
+        if f.0 == key {
+          return match f.1 { BusJson::Str(s) => s; _ => "" }
+        }
+      }
+      ""
+    }
+    _ => ""
+  }
+}
+
+/// Read an optional `BusJson` field from a `BusJson` object.
+pub fn bus_obj_get(b : BusJson, key : String) -> Option[BusJson] {
+  match b {
+    BusJson::Obj(fs) => {
+      for f in fs {
+        if f.0 == key {
+          return Some(f.1)
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+/// Read a `Bool` field from a `BusJson` object (`false` when absent or non-bool).
+pub fn bus_obj_bool(b : BusJson, key : String) -> Bool {
+  match bus_obj_get(b, key) {
+    Some(BusJson::Bool(v)) => v
+    _ => false
+  }
+}
+
+/// Read a `Rows[BusJson]` field as an `ImmArray[BusJson]` (empty when absent or non-array).
+pub fn bus_obj_arr(b : BusJson, key : String) -> ImmArray[BusJson] {
+  match bus_obj_get(b, key) {
+    Some(BusJson::Arr(xs)) => xs
+    _ => []
+  }
+}
+
+/// Read a numeric field from a `BusJson` object (`0.0` when absent or non-number).
+pub fn bus_obj_num(b : BusJson, key : String) -> Double {
+  match bus_obj_get(b, key) {
+    Some(BusJson::Num(n, _)) => n
+    _ => 0.0
+  }
+}
+
+/// Read a `BusJson` field from `TypedWorkspaceView` by key (used for open cloud fields).
+pub fn typed_workspace_extra(v : TypedWorkspaceView, key : String) -> Option[BusJson] {
+  for f in v.extra.items {
+    if f.key == key {
+      return Some(f.value)
+    }
+  }
+  None
+}

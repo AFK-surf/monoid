@@ -39,7 +39,7 @@ fn add_people_link_tester(w : Double, platform : Int, role : String, asked : Arr
   if org {
     fields.push(("org", settings::obj([("id", settings::str("o1")), ("name", settings::str("星火实验室"))])))
   }
-  settings::open_add_people(core, here, Some(settings::obj(fields)))
+  settings::open_add_people(core, here, settings::workspace_typed(Some(settings::obj(fields))))
   t.run_for(ui::move_most_ms)
   t
 }
@@ -212,7 +212,7 @@ fn add_people_org_tester(org : codec::Json) -> ui::Tester {
   t.run_for(ui::move_most_ms)
   let core = sfbase::settings_core(collections::opt_unwrap(made.v), rig_workspace)
   let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
-  settings::open_add_people(core, here, Some(settings::obj([("role", settings::str("owner")), ("org", org), ("members", codec::Json::Array([])), ("added", codec::Json::Array([]))])))
+  settings::open_add_people(core, here, settings::workspace_typed(Some(settings::obj([("role", settings::str("owner")), ("org", org), ("members", codec::Json::Array([])), ("added", codec::Json::Array([]))]))))
   t.run_for(ui::move_most_ms)
   t
 }
@@ -280,7 +280,7 @@ fn add_people_carried_tester(w : Double, platform : Int, calls : Array[(String, 
   let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
   let people : Array[codec::Json] = [settings::obj([("email", settings::str("lin@example.com"))])]
   if members == Some(2) { people.push(settings::obj([("email", settings::str("bob@example.com"))])) }
-  settings::open_add_people(core, here, Some(settings::obj([("role", settings::str("owner")), ("members", codec::Json::Array(people)), ("added", codec::Json::Array([]))])))
+  settings::open_add_people(core, here, settings::workspace_typed(Some(settings::obj([("role", settings::str("owner")), ("members", codec::Json::Array(people)), ("added", codec::Json::Array([]))]))))
   t.run_for(ui::move_most_ms)
   t
 }
@@ -470,7 +470,7 @@ test "add_people segmented layout keeps zero audit/squeeze faults across desktop
     t.run_for(ui::move_most_ms)
     let core = sfbase::settings_core(collections::opt_unwrap(made.v), rig_workspace)
     let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
-    settings::open_add_people(core, here, Some(settings::obj([("role", settings::str("owner")), ("name", settings::str("星火工作室")), ("members", codec::Json::Array([])), ("added", codec::Json::Array([]))])))
+    settings::open_add_people(core, here, settings::workspace_typed(Some(settings::obj([("role", settings::str("owner")), ("name", settings::str("星火工作室")), ("members", codec::Json::Array([])), ("added", codec::Json::Array([]))]))))
     t.run_for(ui::move_most_ms)
     t
   }

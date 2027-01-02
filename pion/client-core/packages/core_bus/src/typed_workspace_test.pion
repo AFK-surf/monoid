@@ -1,0 +1,29 @@
+test "workspace typed view: roundtrip, strips member tokens, preserves extra, and same_view" {
+  let raw_with_secrets = "{\"id\":\"ws1\",\"name\":\"Acme\",\"emoji\":\"🚀\",\"icon\":\"\",\"role\":\"owner\",\"locked\":false,\"removed\":false,\"l4es_allowed\":true,\"relays\":[\"https://r1.example.com\"],\"members\":[{\"sub\":\"u1\",\"email\":\"ana@example.com\",\"name\":\"Ana\",\"role\":\"owner\",\"accessToken\":\"secret-a\",\"refreshToken\":\"secret-r\"}],\"stations\":[{\"id\":\"st1\",\"name\":\"Mini\"}],\"added\":[],\"invitations\":[],\"managed\":[{\"id\":\"m1\",\"name\":\"Box\",\"station\":\"st1\",\"failed\":false}],\"provision_keys\":[],\"l4es\":{\"org_name\":\"acme-org\",\"updated_at\":1700000000},\"garden\":{\"tenant_slug\":\"acme\"},\"org\":{\"name\":\"Acme Corp\",\"allow_guests\":true},\"station_memberships\":{\"st1\":[\"ws1\"]},\"customCloudField\":\"keep\"}"
+  let want_clean = "{\"id\":\"ws1\",\"name\":\"Acme\",\"emoji\":\"🚀\",\"icon\":\"\",\"role\":\"owner\",\"locked\":false,\"removed\":false,\"l4es_allowed\":true,\"relays\":[\"https://r1.example.com\"],\"members\":[{\"sub\":\"u1\",\"email\":\"ana@example.com\",\"name\":\"Ana\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st1\",\"name\":\"Mini\"}],\"added\":[],\"invitations\":[],\"managed\":[{\"id\":\"m1\",\"name\":\"Box\",\"station\":\"st1\",\"failed\":false}],\"provision_keys\":[],\"l4es\":{\"org_name\":\"acme-org\",\"updated_at\":1700000000},\"garden\":{\"tenant_slug\":\"acme\"},\"org\":{\"name\":\"Acme Corp\",\"allow_guests\":true},\"station_memberships\":{\"st1\":[\"ws1\"]},\"customCloudField\":\"keep\"}"
+  guard view_read("workspace", raw_with_secrets) is Some(TypedView::Workspace(v)) else { panic("workspace rejected") }
+  if !is_view_topic("workspace") || view_is_sensitive(TypedView::Workspace(v)) { panic("workspace topic/sensitivity") }
+  let (name, wire) = view_text(TypedView::Workspace(v))
+  if name != "workspace" || wire != want_clean { panic("workspace wire mismatch: " + wire) }
+  if wire.contains("secret-a") || wire.contains("secret-r") { panic("workspace leaked member tokens") }
+  guard view_read("workspace", wire) is Some(v2) && same_view(Some(TypedView::Workspace(v)), Some(v2)) else {
+    panic("workspace roundtrip mismatch")
+  }
+  if same_view(Some(TypedView::Workspace(v)), Some(TypedView::Workspace(TypedWorkspaceView::{ ..v, name: "Other" }))) {
+    panic("workspace name diff failed")
+  }
+  if typed_workspace_extra(v, "customCloudField") != Some(BusJson::Str("keep")) {
+    panic("workspace extra field lost")
+  }
+  match v.members {
+    Some(ms) => {
+      if bus_obj_str(ms.items[0], "email") != "ana@example.com" { panic("bus_obj_str failed") }
+      if bus_obj_get(ms.items[0], "accessToken").is_some() { panic("accessToken retained") }
+    }
+    None => panic("members missing")
+  }
+  match v.l4es {
+    Some(l) => if bus_obj_num(l, "updated_at") != 1700000000.0 { panic("bus_obj_num failed") }
+    None => panic("l4es missing")
+  }
+}

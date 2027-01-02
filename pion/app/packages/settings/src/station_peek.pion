@@ -195,12 +195,21 @@ pub fn station_wait_words(stations : Option[codec::Json], address : String, now 
 }
 
 ///|
+/// A station's screens (`screens`) parsed as its typed struct (`TypedScreensView`), from native bus, `last_said`, or JSON wire/fixture.
+pub fn screens_view(v : Option[codec::Json]) -> Option[core_bus::TypedScreensView] {
+  (screens_view_read.v)(v)
+}
+
+///|
 /// The person's own tabs of a station's browser among its `screens`, by their ids, none still being made.
-pub fn user_browser_ids(screens : Option[codec::Json]) -> Array[String] {
-  collections::arr_map(collections::arr_filter(items(screens, "screens"), fn(sc) {
-    let sv = Some(sc)
-    !flag(sv, "opening") && (flag(sv, "userTab") || text(sv, "id").starts_with("browser:u_"))
-  }), fn(sc) { text(Some(sc), "id") })
+pub fn user_browser_ids(screens : Option[core_bus::TypedScreensView]) -> Array[String] {
+  match screens {
+    Some(sv) =>
+    collections::arr_map(collections::arr_filter(sv.screens.items.to_array(), fn(sc) {
+      !sc.opening.unwrap_or(false) && (sc.user_tab.unwrap_or(false) || sc.id.starts_with("browser:u_"))
+    }), fn(sc) { sc.id })
+    None => []
+  }
 }
 
 ///|
@@ -208,10 +217,14 @@ pub fn user_browser_ids(screens : Option[codec::Json]) -> Array[String] {
 /// last, else its newest, as they are listed, whether the station answered in this run (`answered`) or this is what it
 /// said last (the tab's page says it where it has gone since); else a new one, asked of the station (`done` told how
 /// that went) once it has answered that the person may have one. None: it has not yet, or they may not, said by `wait`.
-pub fn browser_screen_to_open(call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit, address : String, screens : Option[codec::Json], answered~ : Bool, wait~ : () -> Unit, done : (Result[codec::Json, codec::Json]) -> Unit) -> Option[String] {
+pub fn browser_screen_to_open(call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit, address : String, screens : Option[core_bus::TypedScreensView], answered~ : Bool, wait~ : () -> Unit, done : (Result[codec::Json, codec::Json]) -> Unit) -> Option[String] {
   let listed = user_browser_ids(screens)
   if browser_tab_to_open(address, listed) is Some(screen) { return Some(screen) }
-  guard answered && flag(screens, "browser") && flag(screens, "control") else {
+  let can_new = match screens {
+    Some(sv) => answered && sv.browser.unwrap_or(false) && sv.control
+    None => false
+  }
+  guard can_new else {
     wait()
     return Option::None
   }
@@ -236,7 +249,7 @@ pub fn station_wait_said(core : Core, address : String, now : Read) -> Unit {
 /// browser_screen_to_open of station `address` from its page and its card.
 fn station_browser_screen(core : Core, address : String) -> Option[String] {
   let read = signals::untracked(fn() { (core.topic)("screens", collections::ordered_map_from_array([("station", str(address))])).get() })
-  browser_screen_to_open(core.call, address, read.value, answered=read.is_confirmed_known(), wait=fn() { station_wait_said(core, address, read) }, fn(r) {
+  browser_screen_to_open(core.call, address, screens_view(read.value), answered=read.is_confirmed_known(), wait=fn() { station_wait_said(core, address, read) }, fn(r) {
     if r is Err(e) {
       (core.say)(fill("android-misc.act.failed", [("what", tr("web-pages.screen.openBrowserWhat")), ("error", error_text(e))]))
     }

@@ -69,9 +69,8 @@ pub fn remote_hub_node(v : view::View, src : sfbase::Source, ws : () -> String, 
     let mut any_agent = false
     let by_station : Array[(String, Bool)] = []
     for st in remote_online_stations(src, cur_ws) {
-      let sval = src.topic("screens", collections::ordered_map_from_array([("station", settings::str(st.0))])).get().value
-      if sval is Some(_) {
-        let driven = collections::arr_any(settings::items(sval, "screens"), fn(sc) { settings::flag(Some(sc), "agent") })
+      if sfbase::screens_view_of(src.topic("screens", collections::ordered_map_from_array([("station", settings::str(st.0))])).get().value) is Some(sv) {
+        let driven = collections::arr_any(sv.screens.items.to_array(), fn(sc) { sc.agent })
         by_station.push((st.0, driven))
         if driven {
           any_agent = true
@@ -358,12 +357,16 @@ pub fn watch_remote_screens_gone(v : view::View, src : sfbase::Source) -> Unit {
           continue
         }
         let mut live = false
-        for sc in settings::items(sr.value, "screens") {
-          let sv = Some(sc)
-          if settings::text(sv, "id") == at.screen && !settings::flag(sv, "opening") {
-            live = true
-            break
+        match sfbase::screens_view_of(sr.value) {
+          Some(sv) => {
+            for sc in sv.screens.items {
+              if sc.id == at.screen && !sc.opening.unwrap_or(false) {
+                live = true
+                break
+              }
+            }
           }
+          None => ()
         }
         if live {
           seen_live.set(key, true)

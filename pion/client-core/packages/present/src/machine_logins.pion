@@ -6,6 +6,7 @@
 // (`listening`) and why it could not the last time it was opened here (`relayText`), `sync`'s `cc_login_relay.pion`.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "regex"
 
@@ -740,4 +741,119 @@ pub fn machine_login_value(
     }
   }
   None
+}
+
+fn ml_opt_bool(j : base_codec::Json, k : String) -> Option[Bool] {
+  match ml_get(j, k) {
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+fn ml_opt_i64(j : base_codec::Json, k : String) -> Option[Int64] {
+  match ml_get(j, k) {
+    Some(base_codec::Json::Num(n, _)) if n.is_finite() => Some(n.to_int64())
+    _ => None
+  }
+}
+
+fn ml_login_shown_typed(j : base_codec::Json) -> core_bus::TypedMachineLoginShown {
+  core_bus::TypedMachineLoginShown::{
+    id: ml_str(ml_get(j, "id")).unwrap_or(""),
+    station: ml_str(ml_get(j, "station")).unwrap_or(""),
+    station_name: ml_str(ml_get(j, "stationName")).unwrap_or(""),
+    name: ml_str(ml_get(j, "name")).unwrap_or(""),
+    title: ml_str(ml_get(j, "title")).unwrap_or(""),
+    command: ml_str(ml_get(j, "command")).unwrap_or(""),
+    state: ml_str(ml_get(j, "state")).unwrap_or(""),
+    step: ml_str(ml_get(j, "step")),
+    active: ml_true(ml_get(j, "active")),
+    url: ml_str(ml_get(j, "url")),
+    domain: ml_str(ml_get(j, "domain")),
+    code: ml_str(ml_get(j, "code")),
+    code_url: ml_str(ml_get(j, "codeUrl")),
+    port: ml_opt_i64(j, "port"),
+    browser: ml_opt_bool(j, "browser"),
+    screen: ml_str(ml_get(j, "screen")),
+    browser_text: ml_str(ml_get(j, "browserText")),
+    waiting: ml_true(ml_get(j, "waiting")),
+    station_only: ml_opt_bool(j, "stationOnly"),
+    paste: ml_opt_bool(j, "paste"),
+    listening: ml_true(ml_get(j, "listening")),
+    relay_text: ml_str(ml_get(j, "relayText")),
+    status_text: ml_str(ml_get(j, "statusText")).unwrap_or(""),
+    error: ml_str(ml_get(j, "error")),
+    by_text: ml_str(ml_get(j, "byText")),
+    chat: ml_str(ml_get(j, "chat")),
+    chat_title: ml_str(ml_get(j, "chatTitle")),
+    done_by_text: ml_str(ml_get(j, "doneByText")),
+    ended_text: ml_str(ml_get(j, "endedText")),
+    when_text: ml_str(ml_get(j, "whenText")).unwrap_or(""),
+    started_at: ml_opt_i64(j, "startedAt").unwrap_or(0L),
+    expires_at: ml_opt_i64(j, "expiresAt").unwrap_or(0L),
+    ended_at: ml_opt_i64(j, "endedAt"),
+    again: ml_str(ml_get(j, "again")),
+    by_code: ml_opt_bool(j, "byCode"),
+    can_again: ml_opt_bool(j, "canAgain"),
+  }
+}
+
+/// The `machineLogins` topic's value as a strongly typed `core_bus::TypedMachineLoginsView`, matching
+/// `machine_logins_value` 1:1.
+pub fn machine_logins_typed_value(
+  lang : String,
+  held : LoginsHeld,
+  station : String,
+  station_name : String,
+  can_login : Bool,
+  now : Int64,
+  offset_min : Int,
+  can_relay : Bool,
+  relay : (String) -> (Bool, Option[String]),
+) -> core_bus::TypedMachineLoginsView {
+  let raw = machine_logins_value(lang, held, station, station_name, can_login, now, offset_min, can_relay, relay)
+  let logins : Array[core_bus::TypedMachineLoginShown] = []
+  match ml_get(raw, "logins") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        logins.push(ml_login_shown_typed(x))
+      }
+    }
+    _ => ()
+  }
+  let tools : Array[core_bus::TypedMachineLoginTool] = []
+  match ml_get(raw, "tools") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for t in xs {
+        let tries : Array[core_bus::TypedMachineLoginShown] = []
+        match ml_get(t, "tries") {
+          Some(base_codec::Json::Arr(ts)) => {
+            for tr in ts {
+              tries.push(ml_login_shown_typed(tr))
+            }
+          }
+          _ => ()
+        }
+        tools.push(core_bus::TypedMachineLoginTool::{
+          name: ml_str(ml_get(t, "name")).unwrap_or(""),
+          mark: ml_str(ml_get(t, "mark")),
+          summary_text: ml_str(ml_get(t, "summaryText")).unwrap_or(""),
+          failed: ml_true(ml_get(t, "failed")),
+          chat: ml_str(ml_get(t, "chat")),
+          chat_title: ml_str(ml_get(t, "chatTitle")),
+          count_text: ml_str(ml_get(t, "countText")).unwrap_or(""),
+          tries: core_bus::Rows::of(tries),
+        })
+      }
+    }
+    _ => ()
+  }
+  core_bus::TypedMachineLoginsView::{
+    supported: ml_true(ml_get(raw, "supported")),
+    loaded: ml_true(ml_get(raw, "loaded")),
+    can_login: ml_true(ml_get(raw, "canLogin")),
+    can_relay: ml_true(ml_get(raw, "canRelay")),
+    logins: core_bus::Rows::of(logins),
+    tools: core_bus::Rows::of(tools),
+  }
 }

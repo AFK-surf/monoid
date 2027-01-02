@@ -184,17 +184,26 @@ fn plugin_station_up(rows : Array[core_bus::TypedStationRow], station : String) 
 /// The member of the workspace whose account is `sub` (a plugin's `installedBy`), by their name, else their email;
 /// `sub` where the workspace lists no such member.
 fn plugin_member_name(core : settings::Core, here : settings::Here, sub : String) -> String {
-  for m in settings::items(settings::workspace_view(core, here).value, "members") {
-    if settings::text(Some(m), "sub") == sub {
-      return match settings::text(Some(m), "name") {
-        "" =>
-        match settings::text(Some(m), "email") {
-          "" => sub
-          e => e
+  match settings::workspace_typed_of(core, here) {
+    Some(w) =>
+    match w.members {
+      Some(ms) => {
+        for m in ms.items {
+          if core_bus::bus_obj_str(m, "sub") == sub {
+            return match core_bus::bus_obj_str(m, "name") {
+              "" =>
+              match core_bus::bus_obj_str(m, "email") {
+                "" => sub
+                e => e
+              }
+              n => n
+            }
+          }
         }
-        n => n
       }
+      None => ()
     }
+    None => ()
   }
   sub
 }

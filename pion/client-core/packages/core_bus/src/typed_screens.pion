@@ -1,0 +1,198 @@
+// A station's screens (`screens`, `shared/shapes/devices.ts` `ScreensView`, `ScreenItem`, `ScreenPresence`,
+// `ScreenPanel`, `ScreenChrome`, `ScreenChat`, `WaitingPhone`).
+
+import "json"
+
+#derive(Eq, Json)
+pub struct TypedScreenPresence {
+  pub id : String
+  pub name : String
+  pub device : String
+  #json(default = "")
+  pub app : String
+  pub at : Double
+  pub ago : String
+  pub control : Bool
+  #json(default = false)
+  pub here : Bool
+  #json(default = false)
+  pub agent : Bool
+  #json(default = false)
+  pub may : Bool
+  pub mine : Option[Bool]
+}
+
+#derive(Eq, Json)
+pub struct TypedScreenPanel {
+  pub width : Double
+  pub height : Double
+  pub corners : Rows[Double]
+}
+
+#derive(Eq, Json)
+pub struct TypedScreenChromeSize {
+  pub width : Double
+  pub height : Double
+}
+
+#derive(Eq, Json)
+pub struct TypedScreenChromeRect {
+  pub x : Double
+  pub y : Double
+  pub width : Double
+  pub height : Double
+}
+
+#derive(Eq, Json)
+pub struct TypedScreenChromeButton {
+  pub name : String
+  pub x : Double
+  pub y : Double
+  pub width : Double
+  pub height : Double
+  pub dx : Double
+  pub dy : Double
+  #json(default = false)
+  pub front : Bool
+  pub page : Option[Double]
+  pub usage : Option[Double]
+}
+
+#derive(Eq, Json)
+pub struct TypedScreenChrome {
+  pub key : String
+  pub width : Double
+  pub height : Double
+  pub frame : TypedScreenChromeSize
+  pub body : Option[TypedScreenChromeRect]
+  pub screen : TypedScreenChromeRect
+  #json(default = Rows::of([]))
+  pub corners : Rows[Double]
+  pub buttons : Rows[TypedScreenChromeButton]
+}
+
+#derive(Eq, Json)
+pub struct TypedScreenChat {
+  pub id : String
+  pub title : String
+  pub link : String
+}
+
+#derive(Eq, Json)
+pub struct TypedWaitingPhone {
+  pub state : String
+  pub name : String
+  pub line : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedScreenItem {
+  pub id : String
+  pub kind : String
+  pub title : String
+  pub model : Option[String]
+  pub width : Int64
+  pub height : Int64
+  #json(default = Rows::of([]))
+  pub viewers : Rows[String]
+  #json(default = Rows::of([]))
+  pub controlled_by : Rows[String]
+  #json(default = false)
+  pub agent : Bool
+  #json(default = Rows::of([]))
+  pub views : Rows[TypedScreenPresence]
+  pub access : Option[BusJson]
+  #json(default = Rows::of([]))
+  pub clipboard : Rows[String]
+  pub drop : Option[BusJson]
+  #json(default = false)
+  pub peek : Bool
+  pub user_tab : Option[Bool]
+  pub opening : Option[Bool]
+  pub farview : Option[Bool]
+  pub sleeping : Option[Bool]
+  pub site : Option[String]
+  #json(default = false)
+  pub closable : Bool
+  #json(default = false)
+  pub debug : Bool
+  pub open_url : Option[Bool]
+  #json(default = "")
+  pub install : String
+  #json(default = false)
+  pub poses : Bool
+  #json(default = Rows::of([]))
+  pub panels : Rows[TypedScreenPanel]
+  #json(default = Rows::of([]))
+  pub chrome : Rows[TypedScreenChrome]
+  pub chat : Option[TypedScreenChat]
+  pub since : Option[Double]
+  pub line : String
+  pub link : String
+}
+
+#derive(Eq, Json)
+pub struct TypedScreensView {
+  pub screens : Rows[TypedScreenItem]
+  pub phones : Option[Rows[TypedWaitingPhone]]
+  pub browser : Option[Bool]
+  pub outdated : Bool
+  pub control : Bool
+  pub known : Bool
+  pub confirmed : Bool
+  pub denied : Option[Bool]
+  pub note : Option[String]
+}
+
+fn sv_opt_finite(v : Option[Double]) -> Bool {
+  match v { Some(d) => d.is_finite(); None => true }
+}
+
+fn sv_rect_valid(r : TypedScreenChromeRect) -> Bool {
+  r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite()
+}
+
+pub fn typed_screens_valid(v : TypedScreensView) -> Bool {
+  for s in v.screens.items {
+    if !sc_is_u32(s.width) || !sc_is_u32(s.height) || !sv_opt_finite(s.since) {
+      return false
+    }
+    for w in s.views.items {
+      if !w.at.is_finite() {
+        return false
+      }
+    }
+    for p in s.panels.items {
+      if !p.width.is_finite() || !p.height.is_finite() {
+        return false
+      }
+      for c in p.corners.items {
+        if !c.is_finite() { return false }
+      }
+    }
+    for ch in s.chrome.items {
+      if !ch.width.is_finite() || !ch.height.is_finite() || !ch.frame.width.is_finite() || !ch.frame.height.is_finite() || !sv_rect_valid(ch.screen) {
+        return false
+      }
+      if ch.body is Some(b) && !sv_rect_valid(b) {
+        return false
+      }
+      for c in ch.corners.items {
+        if !c.is_finite() { return false }
+      }
+      for btn in ch.buttons.items {
+        if !btn.x.is_finite() || !btn.y.is_finite() || !btn.width.is_finite() || !btn.height.is_finite() ||
+        !btn.dx.is_finite() || !btn.dy.is_finite() || !sv_opt_finite(btn.page) || !sv_opt_finite(btn.usage) {
+          return false
+        }
+      }
+    }
+  }
+  true
+}
+
+/// Wire JSON for `screens`: omits `None` fields and formats whole-number floats without `.0`.
+pub fn screens_view_to_json(v : TypedScreensView) -> String {
+  strip_null_fields(normalize_exact_json_ints(json::to_string(v), i54_only=true))
+}

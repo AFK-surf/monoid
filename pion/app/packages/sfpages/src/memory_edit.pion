@@ -26,59 +26,62 @@ import "view"
 /// global memory; else the skill's SKILL.md on its 总览, or the Markdown page in view of its others, `key` and `at`
 /// memory_doc's) and its whole text. None for what is not a person's to write here: a station's built-in skill,
 /// another station's shared one (a copy: edited where it is kept), a page that is not Markdown.
-fn memory_edit_target(m : Option[codec::Json], key : String, skill : String, at : Int) -> Option[(String, String)] {
-  guard m is Some(_) else { return Option::None }
+fn memory_edit_target(m : Option[core_bus::TypedStationMemory], key : String, skill : String, at : Int) -> Option[(String, String)] {
+  guard m is Some(mem) else { return Option::None }
   if skill == "" {
-    return Some(("MEMORY.md", settings::text(settings::field(m, "global"), "text")))
+    return Some(("MEMORY.md", match mem.global { Some(g) => g.text; None => "" }))
   }
-  let all = settings::items(m, "skills")
-  let kv = match collections::arr_search_by(all, fn(x) { settings::text(Some(x), "name") == skill }) {
-    Some(i) => Some(all[i])
-    None => return Option::None
+  let mut found : Option[core_bus::TypedSkillFile] = Option::None
+  for x in mem.skills.items {
+    if x.name == skill { found = Some(x); break }
   }
-  guard !settings::flag(kv, "builtin") && settings::text(settings::field(kv, "share"), "role") != "user" else { return Option::None }
-  let pages = settings::items(kv, "pages")
-  let page = settings::text(collections::arr_get(pages, doc_shown_at(key, at, pages.length())), "key")
+  guard found is Some(kv) else { return Option::None }
+  guard !kv.builtin && (match kv.share { Some(s) => s.role.unwrap_or("") != "user"; None => true }) else { return Option::None }
+  let pages = kv.pages.items
+  let idx = doc_shown_at(key, at, pages.length())
+  let page = if idx >= 0 && idx < pages.length() { pages[idx].key } else { "" }
   if page == "" {
-    return Some(("skills/" + skill + "/SKILL.md", settings::text(kv, "text")))
+    return Some(("skills/" + skill + "/SKILL.md", kv.text))
   }
   guard page.ends_with(".md") && !page.contains("/") && !page.starts_with("SKILL.conflict-") else { return Option::None }
-  let files = settings::items(kv, "files")
-  match collections::arr_search_by(files, fn(x) { settings::text(Some(x), "name") == page }) {
-    Some(i) => Some(("skills/" + skill + "/" + page, settings::text(Some(files[i]), "text")))
-    None => Option::None
+  for f in kv.files.items {
+    if f.name == page {
+      return Some(("skills/" + skill + "/" + page, f.text))
+    }
   }
+  Option::None
 }
 
 ///|
 /// The file at `path` (memory_edit_target's) in `m` as the station says it now, and its whole text; None where it is
 /// gone.
-fn memory_edit_by_path(m : Option[codec::Json], path : String) -> Option[(String, String)] {
-  guard m is Some(_) else { return Option::None }
+fn memory_edit_by_path(m : Option[core_bus::TypedStationMemory], path : String) -> Option[(String, String)] {
+  guard m is Some(mem) else { return Option::None }
   if path == "MEMORY.md" {
-    return Some((path, settings::text(settings::field(m, "global"), "text")))
+    return Some((path, match mem.global { Some(g) => g.text; None => "" }))
   }
   let parts = (collections::arr_map(path.split("/"), fn(p) { p }))
   guard parts.length() == 3 else { return Option::None }
-  let skills = settings::items(m, "skills")
-  let kv = match collections::arr_search_by(skills, fn(x) { settings::text(Some(x), "name") == parts[1] }) {
-    Some(i) => Some(skills[i])
-    None => return Option::None
+  let mut found : Option[core_bus::TypedSkillFile] = Option::None
+  for x in mem.skills.items {
+    if x.name == parts[1] { found = Some(x); break }
   }
+  guard found is Some(kv) else { return Option::None }
   if parts[2] == "SKILL.md" {
-    return Some((path, settings::text(kv, "text")))
+    return Some((path, kv.text))
   }
-  let files = settings::items(kv, "files")
-  match collections::arr_search_by(files, fn(x) { settings::text(Some(x), "name") == parts[2] }) {
-    Some(i) => Some((path, settings::text(Some(files[i]), "text")))
-    None => Option::None
+  for f in kv.files.items {
+    if f.name == parts[2] {
+      return Some((path, f.text))
+    }
   }
+  Option::None
 }
 
 ///|
 /// Whether the viewer may write the memory kept on `address`: not a read-only member, and that station online.
 fn memory_writable(core : settings::Core, here : () -> settings::Here, address : String) -> Bool {
-  let role = settings::text(settings::workspace_view(core, here()).value, "role")
+  let role = settings::ws_role(settings::workspace_typed_of(core, here()))
   guard role != "" && role != "viewer" else { return false }
   match settings::stations_rows_of(core, here()) {
     Some(rows) =>
@@ -255,7 +258,7 @@ fn MemoryEdit::reload(self : MemoryEdit, core : settings::Core, address : String
       // (the file being edited, by its path: what the page shows may have moved meanwhile)
       // (the file being edited, by its path: what the page shows may have moved meanwhile)
       Ok(v) =>
-      match memory_edit_by_path(Some(v), self.path.untracked()) {
+      match memory_edit_by_path(settings::memory_typed(Some(v)), self.path.untracked()) {
         Some(t) => {
           self.start(t)
           // (what the page reads now, newer or not yet: its next change is what tells of another)

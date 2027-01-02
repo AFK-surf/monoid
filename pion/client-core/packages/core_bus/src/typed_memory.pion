@@ -1,0 +1,148 @@
+// The agents' memory of a station (`memory`, `shared/shapes/presets.ts` `StationMemory`, `MemoryFile`,
+// `MemorySection`, `SkillDoc`, `SkillFile`, `SkillConflict`, `MemoryPage`, `SkillShare`, `SkillShareMissing`).
+
+import "json"
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedMemorySection {
+  pub title : String
+  pub text : String
+  pub note : String
+  pub when_changed : Option[String]
+  pub diff : Option[Rows[StringList]]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedMemoryFile {
+  pub path : Option[String]
+  pub text : String
+  pub hash : Option[String]
+  pub at : Option[Int64]
+  pub by : Option[String]
+  pub prev : Option[String]
+  pub when_changed : Option[String]
+  pub diff : Option[Rows[StringList]]
+  #json(default = Rows::of([]))
+  pub sections : Rows[TypedMemorySection]
+  pub size : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedSkillDoc {
+  pub name : String
+  pub text : String
+  pub label : Option[String]
+  pub size : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedSkillConflict {
+  pub name : String
+  pub text : String
+  #json(default = "")
+  pub source : String
+  #json(default = "")
+  pub size : String
+  #json(default = Rows::of([]))
+  pub diff : Rows[StringList]
+  #json(default = "")
+  pub body : String
+}
+
+#derive(Eq, Json)
+pub struct TypedMemoryPage {
+  pub key : String
+  pub label : String
+  pub size : Option[String]
+  pub text : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedSkillShareMissing {
+  pub station : Option[String]
+  pub why : String
+  #json(default = "")
+  pub why_text : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedSkillShare {
+  pub id : Option[String]
+  pub role : Option[String]
+  pub host : Option[String]
+  pub allow : Option[Rows[String]]
+  #json(default = Rows::of([]))
+  pub conflicts : Rows[String]
+  #json(default = Rows::of([]))
+  pub users : Rows[String]
+  #json(default = Rows::of([]))
+  pub missing : Rows[TypedSkillShareMissing]
+  pub unread : Option[String]
+  pub unread_text : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedSkillFile {
+  pub name : String
+  #json(default = "")
+  pub description : String
+  #json(default = false)
+  pub project : Bool
+  #json(default = false)
+  pub builtin : Bool
+  #json(default = "")
+  pub text : String
+  pub hash : Option[String]
+  pub at : Option[Int64]
+  pub by : Option[String]
+  pub prev : Option[String]
+  pub when_changed : Option[String]
+  pub diff : Option[Rows[StringList]]
+  pub body : Option[String]
+  pub about : Option[String]
+  pub brief : Option[String]
+  pub size : Option[String]
+  #json(default = Rows::of([]))
+  pub files : Rows[TypedSkillDoc]
+  pub share : Option[TypedSkillShare]
+  #json(default = "")
+  pub kind_text : String
+  #json(default = "")
+  pub group : String
+  #json(default = "")
+  pub when_text : String
+  #json(default = "")
+  pub line : String
+  #json(default = Rows::of([]))
+  pub pages : Rows[TypedMemoryPage]
+  pub conflicts : Option[Rows[TypedSkillConflict]]
+}
+
+#derive(Eq, Json)
+pub struct TypedStationMemory {
+  pub global : Option[TypedMemoryFile]
+  #json(default = Rows::of([]))
+  pub skills : Rows[TypedSkillFile]
+}
+
+pub fn typed_memory_valid(v : TypedStationMemory) -> Bool {
+  if v.global is Some(g) && !cb_opt_i54(g.at) {
+    return false
+  }
+  for s in v.skills.items {
+    if !cb_opt_i54(s.at) {
+      return false
+    }
+  }
+  true
+}
+
+/// Wire JSON for `memory`: omits `None` fields and formats whole-number `Int64` timestamps without `.0`.
+pub fn memory_view_to_json(v : TypedStationMemory) -> String {
+  strip_null_fields(json::to_string(v))
+}

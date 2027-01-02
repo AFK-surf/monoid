@@ -23,7 +23,8 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "notices" || name == "archive" ||
   name == "changelog" || name == "linkRooms" || name == "pluginChats" || name == "chatListPluginData" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants" ||
   name == "drive" || name == "handover" || name == "memberships" || name == "chatThings" || name == "chatOutline" || name == "jobLog" || name == "stationPart" ||
-  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "stations" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "voiceSession" || name == "chatSubchats" || name == "terminalCard" || name == "adbCard" || name == "adbShare" || name == "status" || name == "imageNear" || name == "screenCard" || name == "connection" || name == "boardDrafts" || name == "messagePeek" || name == "filePeek" || name == "linkPreview" || name == "workspaceWays" || name == "folders" || name == "folder" || name == "chatRow" || name == "chatPeek" || name == "terminals" || name == "projects" || name == "project" || name == "live" || name == "filesTabs" || name == "drivePlace" || name == "fonts" || name == "settings" || name == "driveBrowse" || name == "lockDraft" || name == "lockLive" || name == "shareIn" || name == "notify" || name == "lockPrompts" || name == "stationRates" || name == "slackApp" || name == "agentCard" || name == "accounts" || name == "job" || name == "chatJobs" || name == "longJobs" || name == "workspaceMarks" || name == "rigs" || name == "devices" || name == "passwords" || name == "composer" || name == "draft" || name == "vaults" || name == "lock" || name == "plugins" || name == "plugin" || name == "way" || name == "resources" || name == "net"
+  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "stations" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "voiceSession" || name == "chatSubchats" || name == "terminalCard" || name == "adbCard" || name == "adbShare" || name == "status" || name == "imageNear" || name == "screenCard" || name == "connection" || name == "boardDrafts" || name == "messagePeek" || name == "filePeek" || name == "linkPreview" || name == "workspaceWays" || name == "folders" || name == "folder" || name == "chatRow" || name == "chatPeek" || name == "terminals" || name == "projects" || name == "project" || name == "live" || name == "filesTabs" || name == "drivePlace" || name == "fonts" || name == "settings" || name == "driveBrowse" || name == "lockDraft" || name == "lockLive" || name == "shareIn" || name == "notify" || name == "lockPrompts" || name == "stationRates" || name == "slackApp" || name == "agentCard" || name == "accounts" || name == "job" || name == "chatJobs" || name == "longJobs" || name == "workspaceMarks" || name == "rigs" || name == "devices" || name == "passwords" || name == "composer" || name == "draft" || name == "vaults" || name == "lock" || name == "plugins" || name == "plugin" || name == "way" || name == "resources" || name == "net" ||
+  name == "machineLogins" || name == "screens" || name == "memory" || name == "stationResources" || name == "workspace"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -155,6 +156,11 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::LinkPreview(v) => ("linkPreview", strip_null_fields(json::to_string(v)))
     TypedView::Resources(v) => ("resources", json::to_string(v))
     TypedView::Net(v) => ("net", json::to_string(v))
+    TypedView::MachineLogins(v) => ("machineLogins", json::to_string(v))
+    TypedView::Screens(v) => ("screens", screens_view_to_json(v))
+    TypedView::Memory(v) => ("memory", memory_view_to_json(v))
+    TypedView::StationResources(v) => ("stationResources", json::to_string(v))
+    TypedView::Workspace(v) => ("workspace", json::to_string(v))
     _ => ("", "")
   }
 }
@@ -490,6 +496,43 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
       }
       _ => None
     }
+    "machineLogins" => match read_as_norm(text, fn(v : TypedMachineLoginsView) -> TypedView { TypedView::MachineLogins(v) }, unread) {
+      Some(TypedView::MachineLogins(v)) => if typed_machine_logins_valid(v) {
+        Some(TypedView::MachineLogins(v))
+      } else {
+        unread("machineLogins: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "screens" => match read_as_norm(text, fn(v : TypedScreensView) -> TypedView { TypedView::Screens(v) }, unread) {
+      Some(TypedView::Screens(v)) => if typed_screens_valid(v) {
+        Some(TypedView::Screens(v))
+      } else {
+        unread("screens: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "memory" => match read_as_norm(text, fn(v : TypedStationMemory) -> TypedView { TypedView::Memory(v) }, unread) {
+      Some(TypedView::Memory(v)) => if typed_memory_valid(v) {
+        Some(TypedView::Memory(v))
+      } else {
+        unread("memory: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "stationResources" => match read_as(text, fn(v : TypedStationResourcesView) -> TypedView { TypedView::StationResources(v) }, unread) {
+      Some(TypedView::StationResources(v)) => if typed_station_resources_valid(v) {
+        Some(TypedView::StationResources(v))
+      } else {
+        unread("stationResources: invalid numeric field")
+        None
+      }
+      _ => None
+    }
+    "workspace" => read_as(text, fn(v : TypedWorkspaceView) -> TypedView { TypedView::Workspace(v) }, unread)
     _ => None
   }
 }

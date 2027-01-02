@@ -1826,7 +1826,12 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
   let sub_t = sfbase::hold(s.src, scope_, "terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(s.station))]; collections::ordered_map_from_array(pairs) }))
   let sub_s = sfbase::hold(s.src, scope_, "screens", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(s.station))]; collections::ordered_map_from_array(pairs) }))
   let in_browser = fn() { s.screen.starts_with("browser:") || settings::text(s.state, "kind") == "browser" }
-  let displays = fn(said : Option[codec::Json]) { collections::arr_filter(settings::items(said, "screens"), fn(sc) { settings::text(Some(sc), "kind") != "browser" }) }
+  let displays = fn(said : Option[core_bus::TypedScreensView]) -> Array[core_bus::TypedScreenItem] {
+    match said {
+      Some(sv) => collections::arr_filter(sv.screens.items.to_array(), fn(sc) { sc.kind != "browser" })
+      None => []
+    }
+  }
   let running = fn(said : Option[core_bus::TypedTerminalsView]) {
     match said {
       Some(tv) => collections::arr_filter(tv.terminals.items.to_array(), fn(t) { !t.ended })
@@ -1845,7 +1850,7 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
     let can_term_now = match tval { Some(tv) => tv.open, None => false }
     can_term_now || !running(tval).is_empty() || sfbase::new_tab_offered(sub_s.get()) ||
     (!in_browser() && !settings::user_browser_ids(sval).is_empty()) ||
-    collections::arr_any(displays(sval), fn(sc) { settings::text(Some(sc), "id") != s.screen })
+    collections::arr_any(displays(sval), fn(sc) { sc.id != s.screen })
   }
   let let_go = fn() { sfbase::let_go(s.src, scope_) }
   let show = fn() {
@@ -1890,10 +1895,10 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
     let can_browse = sfbase::new_tab_offered(sub_s.untracked())
     let menu_items : Array[Option[sf::MenuItem]] = []
     for sc in others {
-      let sid = settings::text(Some(sc), "id")
-      let title = settings::text(Some(sc), "title")
+      let sid = sc.id
+      let title = sc.title
       let here = sid == s.screen
-      let icon = if here { "check" } else if settings::text(Some(sc), "kind") == "simulator" { "phone" } else { "monitor" }
+      let icon = if here { "check" } else if sc.kind == "simulator" { "phone" } else { "monitor" }
       menu_items.push(Some(sf::menu_item_of(title, icon=icon, fn() {
         release_once()
         if !here { go_page(.Screen(sfbase::ScreenAt::{ station: s.station, screen: sid, title: sfbase::screen_explicit_title(sid, title), until_gone: false })) }

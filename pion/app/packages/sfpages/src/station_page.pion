@@ -241,7 +241,7 @@ fn station_remove_ask(core : settings::Core, here : settings::Here, s : Option[c
 ///|
 /// The viewer's role in the workspace in view.
 fn role_of(core : settings::Core, here : settings::Here) -> String {
-  settings::text(settings::workspace_view(core, here).value, "role")
+  settings::ws_role(settings::workspace_typed_of(core, here))
 }
 
 ///|

@@ -45,10 +45,11 @@ fn memory_doc_reset() -> Unit {
 /// (an agent's, another station's) is shown, never written over unasked (`memory.put`, share/memory.ts `edit`).
 pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> settings::Here, address : String, skill : String, at : Int, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   let read = fn() { settings::memory_of(core, address) }
+  let mem = fn() { settings::memory_typed(read().value) }
   let title = fn() { if skill == "" { sf::t("web-main.memory.global") } else { skill } }
   let key = "memory-doc/" + address + "/" + skill
   // (what in view a person may edit: its path and what it says now; None where it is not theirs to write here)
-  let target = fn() { memory_edit_target(read().value, key, skill, at) }
+  let target = fn() { memory_edit_target(mem(), key, skill, at) }
   let writable = fn() { memory_writable(core, here, address) }
   let edit = match collections::ordered_map_get_mapkey(doc_edits, key) {
     // (one left as it is saved too: refused, it is edited again)
@@ -60,7 +61,7 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
     }
   }
   // (the file being edited, by its path: a page added or gone beside it moves where it is among them)
-  let edited = fn() { memory_edit_by_path(read().value, edit.path.get()) }
+  let edited = fn() { memory_edit_by_path(mem(), edit.path.get()) }
   edit.watch(v, edited)
   edit.shown.v += 1
   v.owns(fn() { edit.shown.v -= 1 }) |> ignore
@@ -87,22 +88,26 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
   })
   // (and the stack's own back and its edge's swipe while it holds it, the system's: asked here first)
   v.show(holding, fn(b) { b.takes_back(fn() { leave(on_back) }) |> ignore }, loc="src/sfpages/memory_doc.pion@stillfail")
-  let editable = fn() { !edit.editing.get() && !edit.saving.get() && read().value is Some(_) && target() is Some(_) && writable() }
+  let editable = fn() { !edit.editing.get() && !edit.saving.get() && mem() is Some(_) && target() is Some(_) && writable() }
   // (the skill as the station says it now: none for the global memory, a skill gone)
-  let skill_kv = fn() -> Option[codec::Json] {
+  let skill_kv = fn() -> Option[core_bus::TypedSkillFile] {
     if skill == "" {
       return Option::None
     }
-    let all = settings::items(read().value, "skills")
-    match collections::arr_search_by(all, fn(x) { settings::text(Some(x), "name") == skill }) {
-      Some(i) => Some(all[i])
+    match mem() {
+      Some(m) => {
+        for x in m.skills.items {
+          if x.name == skill { return Some(x) }
+        }
+        Option::None
+      }
       None => Option::None
     }
   }
   // (a team skill of this workspace the viewer may write: not the station's own, not another station's copy)
   let own_skill = fn() {
     match skill_kv() {
-      Some(k) => !settings::flag(Some(k), "builtin") && settings::text(settings::field(Some(k), "share"), "role") != "user"
+      Some(k) => !k.builtin && (match k.share { Some(s) => s.role.unwrap_or("") != "user"; None => true })
       None => false
     }
   }
@@ -170,15 +175,18 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
     // (read, or a skill just made not yet in what was read: its bones, never that it is gone)
     let waits_made = fn() {
       guard memory_made_open.v == Some(key) else { return false }
-      let has = collections::arr_iter(settings::items(read().value, "skills")).any(fn(k) { settings::text(Some(k), "name") == skill })
+      let has = match mem() {
+        Some(m) => collections::arr_iter(m.skills.items.to_array()).any(fn(k) { k.name == skill })
+        None => false
+      }
       if has {
         memory_made_open.v = Option::None
       }
       !has
     }
-    b.pick(fn() { read().value is Option::None || waits_made() }, fn(p, reading) {
+    b.pick(fn() { mem() is Option::None || waits_made() }, fn(p, reading) {
       if reading {
-        sf::waiting_node(p, fn(s) { doc_body_node(s, "sample", skill, at, fn() { Some(doc_sample(skill)) }) }, error=fn() {
+        sf::waiting_node(p, fn(s) { doc_body_node(s, "sample", skill, at, fn() { settings::memory_typed(Some(doc_sample(skill))) }) }, error=fn() {
           let e = read().error
           if e == "" {
             ""
@@ -187,9 +195,9 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
           }
         }, loc="src/sfpages/memory_doc.pion@stillfail")
       } else {
-        doc_body_node(p, address, skill, at, fn() { read().value }, conflicts=fn(c, kv) {
+        doc_body_node(p, address, skill, at, mem, conflicts=fn(c, kv) {
           memory_conflicts_node(c, core, address, skill, kv, fn() { !edit.saving.get() && own_skill() && writable() }, conflicts, fn(copy, from, diff) {
-            match signals::untracked(fn() { memory_edit_by_path(read().value, "skills/" + skill + "/SKILL.md") }) {
+            match signals::untracked(fn() { memory_edit_by_path(mem(), "skills/" + skill + "/SKILL.md") }) {
               Some(t) => edit.start_resolving(t, copy, from, diff)
               Option::None => ()
             }
@@ -204,15 +212,19 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
 /// A memory's page's body (`m`, as the core reads it, as it changes) in node `v`: `skill` "" the global memory, `at` the
 /// part first shown. Its head, its pills and its text: the layers of one document, one block of the page, 16 under its
 /// head and 20 under its pills; a skill no longer there, said so.
-fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m : () -> Option[codec::Json], conflicts? : (view::View, () -> Option[codec::Json]) -> Unit) -> Unit {
+fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m : () -> Option[core_bus::TypedStationMemory], conflicts? : (view::View, () -> Option[core_bus::TypedSkillFile]) -> Unit) -> Unit {
   let key = "memory-doc/" + address + "/" + skill
-  let kv = fn() -> Option[codec::Json] {
+  let kv = fn() -> Option[core_bus::TypedSkillFile] {
     if skill == "" {
       Option::None
     } else {
-      let all = settings::items(m(), "skills")
-      match collections::arr_search_by(all, fn(x) { settings::text(Some(x), "name") == skill }) {
-        Some(i) => Some(all[i])
+      match m() {
+        Some(mem) => {
+          for x in mem.skills.items {
+            if x.name == skill { return Some(x) }
+          }
+          Option::None
+        }
         None => Option::None
       }
     }
@@ -223,11 +235,14 @@ fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m :
       return
     }
     // its pages: the global memory's parts, or the skill's (its SKILL.md, then each other file)
-    let pages = fn() {
+    let pages = fn() -> Array[(String, String, String)] {
       if skill == "" {
-        collections::arr_map(settings::items(settings::field(m(), "global"), "sections"), fn(x) { (settings::text(Some(x), "title"), settings::text(Some(x), "note"), settings::text(Some(x), "text")) })
+        settings::sections_of(m())
       } else {
-        collections::arr_map(settings::items(kv(), "pages"), fn(x) { (settings::text(Some(x), "label"), settings::text(Some(x), "size"), settings::text(Some(x), "text")) })
+        match kv() {
+          Some(k) => collections::arr_map(k.pages.items.to_array(), fn(x) { (x.label, x.size.unwrap_or(""), x.text) })
+          None => []
+        }
       }
     }
     let shown_at = fn() { doc_shown_at(key, at, pages().length()) }
@@ -236,10 +251,17 @@ fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m :
       l.box(fn(h) {
         sf::style_node(h, fn() { md_under_head() }, loc="src/sfpages/memory_doc.pion@stillfail")
         if skill == "" {
-          let global = fn() { settings::field(m(), "global") }
-          sf::words_node(h, fn() {
-            settings::join([sf::t("web-main.memory.global.when"), settings::text(global(), "size"), settings::text(global(), "whenChanged")], " · ")
-          }, fn() { md_when }, loc="src/sfpages/memory_doc.pion@stillfail")
+          let global_note = fn() {
+            match m() {
+              Some(mem) =>
+              match mem.global {
+                Some(g) => settings::join([sf::t("web-main.memory.global.when"), g.size.unwrap_or(""), g.when_changed.unwrap_or("")], " · ")
+                None => sf::t("web-main.memory.global.when")
+              }
+              None => sf::t("web-main.memory.global.when")
+            }
+          }
+          sf::words_node(h, global_note, fn() { md_when }, loc="src/sfpages/memory_doc.pion@stillfail")
           |> ignore
         } else {
           // what kind it is and when it is read: a card, alone where it is one of the layers (narrow), as the page's
@@ -306,11 +328,11 @@ fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m :
 
 ///|
 /// A skill's card (memory_doc's head): what kind it is and when it is read, as `kv` says it now.
-fn doc_skill_card_node(k : view::View, kv : () -> Option[codec::Json]) -> Unit {
+fn doc_skill_card_node(k : view::View, kv : () -> Option[core_bus::TypedSkillFile]) -> Unit {
   k.box(fn(w) {
     sf::style_node(w, fn() { md_when_box() }, loc="src/sfpages/memory_doc.pion@stillfail")
-    sf::words_node(w, fn() { settings::text(kv(), "kindText") + " · " + sf::t("web-main.memory.when") }, fn() { md_when_head }, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
-    sf::words_node(w, fn() { settings::text(kv(), "whenText") }, fn() { md_when }, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
+    sf::words_node(w, fn() { (match kv() { Some(x) => x.kind_text; None => "" }) + " · " + sf::t("web-main.memory.when") }, fn() { md_when_head }, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
+    sf::words_node(w, fn() { match kv() { Some(x) => x.when_text; None => "" } }, fn() { md_when }, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
   }, loc="src/sfpages/memory_doc.pion@stillfail")
   |> ignore
 }

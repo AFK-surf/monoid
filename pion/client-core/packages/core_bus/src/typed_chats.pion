@@ -127,6 +127,11 @@ pub enum TypedView {
   LinkPreview(TypedLinkPreviewView)
   Resources(TypedResourcesView)
   Net(TypedNetView)
+  MachineLogins(TypedMachineLoginsView)
+  Screens(TypedScreensView)
+  Memory(TypedStationMemory)
+  StationResources(TypedStationResourcesView)
+  Workspace(TypedWorkspaceView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -708,6 +713,11 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::LinkPreview(x), TypedView::LinkPreview(y)) => x == y
     (TypedView::Resources(x), TypedView::Resources(y)) => x == y
     (TypedView::Net(x), TypedView::Net(y)) => x == y
+    (TypedView::MachineLogins(x), TypedView::MachineLogins(y)) => x == y
+    (TypedView::Screens(x), TypedView::Screens(y)) => x == y
+    (TypedView::Memory(x), TypedView::Memory(y)) => x == y
+    (TypedView::StationResources(x), TypedView::StationResources(y)) => x == y
+    (TypedView::Workspace(x), TypedView::Workspace(y)) => x == y
     _ => false
   }
 }

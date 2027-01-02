@@ -8,6 +8,7 @@
 // in the `authGen` it was said in, the account's, a station's let go of with its workspace.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -348,7 +349,178 @@ fn ClientCore::evaluate_station_resources_topic(self : ClientCore, id : Int64, t
     _ => ()
   }
   let value = self.kept_observation(st, resources_key(st))
-  Some(if present::cj_none(value) { protocol::CoreEvent::Waiting(id) } else { protocol::CoreEvent::Value(id, value, None) })
+  Some(if present::cj_none(value) { protocol::CoreEvent::Waiting(id) } else { protocol::CoreEvent::View(id, core_bus::TypedView::StationResources(station_resources_typed(value))) })
+}
+
+fn sr_opt_d(j : base_codec::Json, k : String) -> Option[Double] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Num(n, _)) if n.is_finite() => Some(n)
+    _ => None
+  }
+}
+
+fn sr_proc_typed(j : base_codec::Json) -> core_bus::TypedStationResourceProcess {
+  let mut pid = 0.0
+  let mut name = ""
+  let mut endable : Option[Bool] = None
+  let mut cpu : Option[Double] = None
+  let mut memory : Option[Double] = None
+  let mut net_in : Option[Double] = None
+  let mut net_out : Option[Double] = None
+  let mut disk_read : Option[Double] = None
+  let mut disk_write : Option[Double] = None
+  let extra : Array[core_bus::TypedBusField] = []
+  match j {
+    base_codec::Json::Obj(fs) => {
+      for kv in fs {
+        match kv.0 {
+          "pid" => if kv.1 is base_codec::Json::Num(n, _) && n.is_finite() { pid = n }
+          "name" => if kv.1 is base_codec::Json::Str(s) { name = s }
+          "endable" => if kv.1 is base_codec::Json::Bool(b) { endable = Some(b) }
+          "cpu" => if kv.1 is base_codec::Json::Num(n, _) && n.is_finite() { cpu = Some(n) }
+          "memory" => if kv.1 is base_codec::Json::Num(n, _) && n.is_finite() { memory = Some(n) }
+          "netIn" => if kv.1 is base_codec::Json::Num(n, _) && n.is_finite() { net_in = Some(n) }
+          "netOut" => if kv.1 is base_codec::Json::Num(n, _) && n.is_finite() { net_out = Some(n) }
+          "diskRead" => if kv.1 is base_codec::Json::Num(n, _) && n.is_finite() { disk_read = Some(n) }
+          "diskWrite" => if kv.1 is base_codec::Json::Num(n, _) && n.is_finite() { disk_write = Some(n) }
+          _ => extra.push(core_bus::TypedBusField::{ key: kv.0, value: core_bus::from_base(kv.1) })
+        }
+      }
+    }
+    _ => ()
+  }
+  core_bus::TypedStationResourceProcess::{ pid, name, endable, cpu, memory, net_in, net_out, disk_read, disk_write, extra: core_bus::Rows::of(extra) }
+}
+
+fn sr_group_typed(j : base_codec::Json) -> core_bus::TypedStationResourceGroup {
+  let mut key = ""
+  let mut kind : Option[String] = None
+  let mut session : Option[String] = None
+  let mut session_null = false
+  let mut cpu : Option[Double] = None
+  let mut memory : Option[Double] = None
+  let mut net_in : Option[Double] = None
+  let mut net_out : Option[Double] = None
+  let mut disk_read : Option[Double] = None
+  let mut disk_write : Option[Double] = None
+  let procs : Array[core_bus::TypedStationResourceProcess] = []
+  let extra : Array[core_bus::TypedBusField] = []
+  match j {
+    base_codec::Json::Obj(fs) => {
+      for kv in fs {
+        match kv.0 {
+          "key" => if kv.1 is base_codec::Json::Str(s) { key = s }
+          "kind" => if kv.1 is base_codec::Json::Str(s) { kind = Some(s) }
+          "session" => match kv.1 {
+            base_codec::Json::Str(s) => { session = Some(s); session_null = false }
+            base_codec::Json::Null => { session = None; session_null = true }
+            _ => ()
+          }
+          "cpu" => if kv.1 is base_codec::Json::Num(n, _) && n.is_finite() { cpu = Some(n) }
+          "memory" => if kv.1 is base_codec::Json::Num(n, _) && n.is_finite() { memory = Some(n) }
+          "netIn" => if kv.1 is base_codec::Json::Num(n, _) && n.is_finite() { net_in = Some(n) }
+          "netOut" => if kv.1 is base_codec::Json::Num(n, _) && n.is_finite() { net_out = Some(n) }
+          "diskRead" => if kv.1 is base_codec::Json::Num(n, _) && n.is_finite() { disk_read = Some(n) }
+          "diskWrite" => if kv.1 is base_codec::Json::Num(n, _) && n.is_finite() { disk_write = Some(n) }
+          "processes" => if kv.1 is base_codec::Json::Arr(ps) {
+            for p in ps { procs.push(sr_proc_typed(p)) }
+          }
+          _ => extra.push(core_bus::TypedBusField::{ key: kv.0, value: core_bus::from_base(kv.1) })
+        }
+      }
+    }
+    _ => ()
+  }
+  core_bus::TypedStationResourceGroup::{
+    key,
+    kind,
+    session,
+    session_null,
+    cpu,
+    memory,
+    net_in,
+    net_out,
+    disk_read,
+    disk_write,
+    processes: core_bus::Rows::of(procs),
+    extra: core_bus::Rows::of(extra),
+  }
+}
+
+fn station_resources_typed(raw : base_codec::Json) -> core_bus::TypedStationResourcesView {
+  let mut at : Option[Int64] = None
+  let mut at_null = false
+  let mut every_ms : Option[Double] = None
+  let mut counted : Option[Bool] = None
+  let mut net : Option[Bool] = None
+  let mut disk : Option[Bool] = None
+  let mut machine : Option[core_bus::TypedStationResourceMachine] = None
+  let mut total : Option[core_bus::TypedStationResourceTotal] = None
+  let mut chats : Option[core_bus::BusJson] = None
+  let groups : Array[core_bus::TypedStationResourceGroup] = []
+  let history : Array[core_bus::BusJson] = []
+  let mut has_history = false
+  let extra : Array[core_bus::TypedBusField] = []
+  match raw {
+    base_codec::Json::Obj(fs) => {
+      for kv in fs {
+        match kv.0 {
+          "at" => match kv.1 {
+            base_codec::Json::Num(n, _) if n.is_finite() => { at = Some(n.to_int64()); at_null = false }
+            base_codec::Json::Null => { at = None; at_null = true }
+            _ => ()
+          }
+          "everyMs" => if kv.1 is base_codec::Json::Num(n, _) && n.is_finite() { every_ms = Some(n) }
+          "counted" => if kv.1 is base_codec::Json::Bool(b) { counted = Some(b) }
+          "net" => if kv.1 is base_codec::Json::Bool(b) { net = Some(b) }
+          "disk" => if kv.1 is base_codec::Json::Bool(b) { disk = Some(b) }
+          "machine" => if kv.1 is base_codec::Json::Obj(_) {
+            machine = Some(core_bus::TypedStationResourceMachine::{
+              cores: match base_codec::json_get(kv.1, "cores") { Some(base_codec::Json::Num(n, _)) if n.is_finite() => n.to_int64(); _ => 0L },
+              memory: match base_codec::json_get(kv.1, "memory") { Some(base_codec::Json::Num(n, _)) if n.is_finite() => n.to_int64(); _ => 0L },
+            })
+          }
+          "total" => if kv.1 is base_codec::Json::Obj(_) {
+            total = Some(core_bus::TypedStationResourceTotal::{
+              cpu: sr_opt_d(kv.1, "cpu"),
+              memory: sr_opt_d(kv.1, "memory"),
+              net_in: sr_opt_d(kv.1, "netIn"),
+              net_out: sr_opt_d(kv.1, "netOut"),
+              disk_read: sr_opt_d(kv.1, "diskRead"),
+              disk_write: sr_opt_d(kv.1, "diskWrite"),
+            })
+          }
+          "chats" => if !(kv.1 is base_codec::Json::Null) { chats = Some(core_bus::from_base(kv.1)) }
+          "groups" => if kv.1 is base_codec::Json::Arr(gs) {
+            for g in gs { groups.push(sr_group_typed(g)) }
+          }
+          "history" => {
+            has_history = true
+            if kv.1 is base_codec::Json::Arr(hs) {
+              for h in hs { history.push(core_bus::from_base(h)) }
+            }
+          }
+          _ => extra.push(core_bus::TypedBusField::{ key: kv.0, value: core_bus::from_base(kv.1) })
+        }
+      }
+    }
+    _ => ()
+  }
+  core_bus::TypedStationResourcesView::{
+    at,
+    at_null,
+    every_ms,
+    counted,
+    net,
+    disk,
+    machine,
+    total,
+    chats,
+    groups: core_bus::Rows::of(groups),
+    history: core_bus::Rows::of(history),
+    has_history,
+    extra: core_bus::Rows::of(extra),
+  }
 }
 
 /// The `resources` topic: the scope's stations (or the one it names), each as it said its use in this authorization.

@@ -16,7 +16,7 @@ import "view"
 
 ///|
 fn garden_manager(core : settings::Core, here : settings::Here) -> Bool {
-  let role = settings::text(settings::workspace_view(core, here).value, "role")
+  let role = settings::ws_role(settings::workspace_typed_of(core, here))
   role == "owner" || role == "admin"
 }
 
@@ -27,8 +27,8 @@ fn garden_params(here : settings::Here) -> codec::Json {
 
 ///|
 /// Whether the workspace's chats' files are kept in its Garden (`binding`): only once a manager said so.
-fn files_on(binding : codec::Json) -> Bool {
-  settings::field(Some(binding), "files") is Some(codec::Json::True)
+fn files_on(binding : core_bus::BusJson) -> Bool {
+  core_bus::bus_obj_bool(binding, "files")
 }
 
 ///|
@@ -53,12 +53,13 @@ pub fn ws_garden_panel(
   from : sf::Anchor,
   initial_pending? : (String, String),
 ) -> Unit {
-  let view = fn() { settings::workspace_view(core, here).value }
+  let view = fn() { settings::workspace_typed_of(core, here) }
   let lock = fn() { settings::lock_view_of(core, here.workspace) }
-  let binding = fn() { settings::field(view(), "garden") }
+  let binding = fn() -> Option[core_bus::BusJson] { match view() { Some(w) => w.garden; None => None } }
+  let bstr = fn(k : String) { match binding() { Some(g) => core_bus::bus_obj_str(g, k); None => "" } }
   // (what the person chose for themselves, and whether this Garden workspace offers suggestions)
   let person = fn() { (core.topic)("settings", collections::ordered_map_from_array([("scope", settings::str(here.workspace))])).get().value }
-  let bound = fn() { settings::text(binding(), "tenant_slug") != "" }
+  let bound = fn() { bstr("tenant_slug") != "" }
   let manager = fn() { garden_manager(core, here) }
 
   let (init_code, init_uri) = match initial_pending {
@@ -129,7 +130,7 @@ pub fn ws_garden_panel(
   let disconnect_ask = fn() {
     if signals::untracked(deleting) { return }
     let remove = sf::t("web-pages.settings.garden.remove")
-    let slug = signals::untracked(fn() { settings::text(binding(), "tenant_slug") })
+    let slug = signals::untracked(fn() { bstr("tenant_slug") })
     settings::confirm(
       remove,
       sf::t("web-pages.settings.garden.removeConfirm"),
@@ -169,9 +170,9 @@ pub fn ws_garden_panel(
         sf::style_node(code_box, fn() { sf::panel_words_in_node(code_box).then(ui::style(gap=.S2)) }, loc="src/sfpages/workspace_garden.pion@stillfail")
         sf::code_display_node(code_box, fn() { pending_code.get() }, groups=[], loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
         sf::words_node(code_box, fn() { sf::t("web-pages.settings.garden.pendingLead") }, fn() { pf_muted }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
-        code_box.show(fn() { bound() && settings::text(binding(), "handle") != "" }, fn(rh) {
+        code_box.show(fn() { bound() && bstr("handle") != "" }, fn(rh) {
           sf::words_node(rh, fn() {
-            sf::t("web-pages.settings.garden.reconnectPendingHint", args=[("handle", settings::text(binding(), "handle"))])
+            sf::t("web-pages.settings.garden.reconnectPendingHint", args=[("handle", bstr("handle"))])
           }, fn() { pf_muted }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
         }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
         code_box.show(fn() { pending_hint.get() != "" }, fn(h) {
@@ -214,9 +215,9 @@ pub fn ws_garden_panel(
         match binding() { Some(value) => [value]; None => [] }
       }, fn(card, value) {
         sf::dialog_facts_card_node(card, [
-          (sf::t("web-pages.settings.garden.origin"), settings::text(Some(value), "origin")),
-          (sf::t("web-pages.settings.garden.workspace"), settings::text(Some(value), "tenant_slug")),
-          (sf::t("web-pages.settings.garden.handle"), settings::text(Some(value), "handle")),
+          (sf::t("web-pages.settings.garden.origin"), core_bus::bus_obj_str(value, "origin")),
+          (sf::t("web-pages.settings.garden.workspace"), core_bus::bus_obj_str(value, "tenant_slug")),
+          (sf::t("web-pages.settings.garden.handle"), core_bus::bus_obj_str(value, "handle")),
           // (a manager has its switch, below)
           (sf::t("web-pages.settings.garden.files.title"), if manager() {
             ""
@@ -275,7 +276,7 @@ pub fn ws_garden_panel(
               sf::t("web-pages.settings.garden.replySuggest.description"),
               sf::t("web-pages.settings.garden.replySuggest.offNote"),
             ]
-            if garden_suggests(person(), settings::text(binding(), "origin"), settings::text(binding(), "tenant_slug")) == Some(false) {
+            if garden_suggests(person(), bstr("origin"), bstr("tenant_slug")) == Some(false) {
               said.insert(0, sf::t("web-pages.settings.garden.replySuggest.gardenOff"))
             }
             said.join("\n")
@@ -285,8 +286,7 @@ pub fn ws_garden_panel(
       }, loc="src/sfpages/workspace_garden.pion@stillfail")
       sf::dialog_group_node(body, fn(rows) {
         sf::link_row_node(rows, fn() { sf::t("web-pages.settings.garden.openGarden") }, fn() {
-          let b = signals::untracked(binding)
-          let url = garden_workspace_url(settings::text(b, "origin"), settings::text(b, "tenant_slug"))
+          let url = garden_workspace_url(signals::untracked(fn() { bstr("origin") }), signals::untracked(fn() { bstr("tenant_slug") }))
           if url != "" && !ui::open_url(url) {
             (core.say)(sf::t("web-pages.settings.garden.openFailed"))
           }

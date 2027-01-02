@@ -366,14 +366,13 @@ const R21_WIDE_WITHOUT_ROWID = new Set([
 // Rule 22: the topics that go on the core bus as untyped JSON, no `core_bus::TypedView` of theirs, which only fall.
 const R22_UNTYPED_TOPICS = new Set([
   "jobs", "letters", "link",
-  "loginSessions", "machineLogin", "machineLoginScreen", "machineLogins",
-  "memory", "newChat",
+  "loginSessions", "machineLogin", "machineLoginScreen",
+  "newChat",
   "overview", "pick", "prefs", "profile",
   "profileDetail", "profiles",
-  "screens", "session", "sessions",
-  "stationResources", "stationSearch",
+  "session", "sessions",
+  "stationSearch",
   "thread",
-  "workspace",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
 // Rule 28: cross-line `stringify`/`to_string`/`_to_json` -> `parse`/`from_str` roundtrips across `client-core` and
@@ -390,7 +389,7 @@ const R28_JSON_ROUNDTRIP_MOST = {
 };
 const R28_SER = /(?:\.stringify\(|\bjson_stringify\(|\bjson::to_string\(|(?<!\bfn\s+)[A-Za-z0-9_]*_to_json\()/;
 const R28_PARSE = /(?:\bjson::from_str|\bjson::array_from_str|\bbase_codec::json_parse|\bcodec::parse_json|\bparse_json_or_str|\bstation_row_read|\bsoftware_version_read)\s*\(/;
-const R22_UNTYPED_MOST = 22;
+const R22_UNTYPED_MOST = 17;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
 const R22_BRIDGE_MOST = 0;
 // Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).
