@@ -333,8 +333,20 @@ pub fn login_step_node(p : view::View, s : () -> LoginStep) -> Unit {
 ///|
 /// The foot of a login's card that waits under an agent's message, in Comma's look: its step's button where the words
 /// start, the other ways of doing it in a ⋯ beside it, and `way` (what calls the login off) in words at its end, there
-/// for as long as the login may be called off, a step to do or none.
+/// for as long as the login may be called off, a step to do or none; where it may not, 忽略 there, if its chat lends it.
 fn login_foot_node(p : view::View, step : () -> Option[LoginStep], way : Option[(() -> Bool, () -> Unit)]) -> Unit {
+  login_answers_node(p, fn(p) { login_foot_row_node(p, step, way) })
+}
+
+///|
+/// What answers a login in such a card, made by `made`: its foot, and the field over it where it has one. Let go of, the
+/// line that says so has its foot's place (settings::ask_answers_node).
+fn login_answers_node(p : view::View, made : (view::View) -> Unit) -> Unit {
+  settings::ask_answers_node(p, high=signals::untracked(sf::compact_button_height), pad=ui::Space::S2_5.px(), made)
+}
+
+///|
+fn login_foot_row_node(p : view::View, step : () -> Option[LoginStep], way : Option[(() -> Bool, () -> Unit)]) -> Unit {
   let s = fn() { step().unwrap_or(login_step_none) }
   p.box(fn(r) {
     sf::style_node(r, fn() { lc_waits_foot }, loc="src/sfbase/login_step_card_node.pion@stillfail")
@@ -365,6 +377,12 @@ fn login_foot_node(p : view::View, step : () -> Option[LoginStep], way : Option[
     }, loc="src/sfbase/login_step_card_node.pion@stillfail")
     if way is Some((busy, cancel)) {
       away_end_node(r, fn() { sf::t("android-misc.signin.cancel") }, fn(_) { cancel() }, busy=busy, loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
+    } else if r.lent(settings::ask_let_go_lent) is Some(_) {
+      r.box(fn(end) {
+        end.row(.Is(true), loc="src/sfbase/login_step_card_node.pion@stillfail").grow(.Is(1.0), loc="src/sfbase/login_step_card_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
+        settings::ask_ignore_node(end)
+      }, loc="src/sfbase/login_step_card_node.pion@stillfail")
+      |> ignore
     }
   }, loc="src/sfbase/login_step_card_node.pion@stillfail")
   |> ignore
@@ -377,12 +395,24 @@ fn login_foot_node(p : view::View, step : () -> Option[LoginStep], way : Option[
 /// foot, under the field.
 
 pub fn login_paste_node(x : view::View, said : () -> Array[LoginSaid], step : () -> LoginStep, field : ui::Field, busy : () -> Bool, send : (String) -> Unit, loc~ : String = "") -> Unit {
-  let words = fn() { utf16::trim(field.composed_said(), chars=" \n") }
-  let way = x.lent(lc_way_out_lent)
   login_said_lines_node(x, said)
-  if way is Option::None {
+  guard x.lent(lc_way_out_lent) is Some(way) else {
     login_step_node(x, step)
+    return login_code_field_node(x, field, busy, send, loc)
   }
+  login_answers_node(x, fn(at) {
+    // (as far apart as the card's own: login_active_node)
+    at.gap(.Is(ui::Space::S0_5.px()), loc="src/sfbase/login_step_card_node.pion@stillfail") |> ignore
+    login_code_field_node(at, field, busy, send, loc)
+    login_foot_row_node(at, fn() { Some(step()) }, way)
+  })
+}
+
+///|
+/// The field of a code to paste back, in `x` (login_paste_node's).
+fn login_code_field_node(x : view::View, field : ui::Field, busy : () -> Bool, send : (String) -> Unit, loc : String) -> Unit {
+  let words = fn() { utf16::trim(field.composed_said(), chars=" \n") }
+  let waits = x.lent(lc_way_out_lent) is Some(_)
   let comma_made = sf::comma_look_now()
   // sent, nothing is left to type: the keyboard goes (the code stays in the field as it is checked)
   let sent = fn(code : String) {
@@ -393,7 +423,7 @@ pub fn login_paste_node(x : view::View, said : () -> Array[LoginSaid], step : ()
   x.box(made_for=loc, fn(b) {
     let in_sheet = b.lent(lc_in_sheet_lent).unwrap_or(false)
     sf::style_node(b, fn() {
-      if way is Some(_) { lc_waits_paste } else if in_sheet { login_paste.then(lc_paste_sheet()) } else if comma_made { login_paste.then(ui::style(mx=sf::room_of(0.0), mb=sf::room_of(0.0))) } else { login_paste }
+      if waits { lc_waits_paste } else if in_sheet { login_paste.then(lc_paste_sheet()) } else if comma_made { login_paste.then(ui::style(mx=sf::room_of(0.0), mb=sf::room_of(0.0))) } else { login_paste }
     }, loc="src/sfbase/login_step_card_node.pion@stillfail")
     let corner = fn() {
       if comma_made {
@@ -441,9 +471,6 @@ pub fn login_paste_node(x : view::View, said : () -> Array[LoginSaid], step : ()
     }, loc="src/sfbase/login_step_card_node.pion@stillfail")
   }, loc="src/sfbase/login_step_card_node.pion@stillfail")
   |> ignore
-  if way is Some(way) {
-    login_foot_node(x, fn() { Some(step()) }, way)
-  }
 }
 
 ///|

@@ -16,8 +16,9 @@ struct ChatNeedState {
 }
 
 /// What an agent needs, said at the end of its chat, but under its post while another is at work and this page has that:
-/// asked of the viewer (`need`), let go of by them (`dismissed`), or what the chat waits on another for (`wait`). What a
-/// card asks the viewer is said with the card, and what was sent since an agent's last turn answers it.
+/// asked of the viewer (`need`), let go of by them (`dismissed`), or what the chat waits on another for (`wait`), as it does
+/// on the admins where they alone may answer a card of the viewer's. What any other card asks the viewer, or one let go of,
+/// is said with the card, and what was sent since an agent's last turn answers it.
 fn chat_need_state(
   row : base_codec::Json,
   me : base_codec::Json,
@@ -41,7 +42,8 @@ fn chat_need_state(
     Some(n) => n
     None => return none_state
   }
-  let mine = asks_viewer(row, me, members)
+  let let_go = is_dismissed_card(need)
+  let mine = asks_viewer(row, me, members) && (let_go || !waits_on_managers(row, members) || !is_plain_viewer(me, members()))
   if mine && card_of_row(row).is_some() { return none_state }
   let mut blocked = false
   let mut latest_turn = 0L
@@ -60,7 +62,6 @@ fn chat_need_state(
   for message in messages {
     if message.outgoing.is_some() && message.created_at > latest_turn { return none_state }
   }
-  let let_go = is_dismissed_card(need)
   let quiet = ChatNeedState::{ ..none_state, asked: if mine && (let_go || !answered(seq.to_int())) { Some(seq) } else { None } }
   if !blocked { return quiet }
   // (a post whose card is over says how that went and no more)
@@ -128,7 +129,7 @@ fn finish_chat_asks(
     if ask.card || Some(seq) != state_ask {
       if post_at(messages, seq) is Some(i) { messages[i] = core_bus::TypedChatMessage::{ ..messages[i], asked: Some(true) } }
     }
-    if newer || (Some(seq) != state_ask && (Some(seq) != last_seq || queued || need.state_text.is_some())) {
+    if newer || (Some(seq) != state_ask && (Some(seq) != last_seq || queued)) {
       clear = true
     }
   }

@@ -1,0 +1,192 @@
+// The requests of a chat's station that wait beside each other. Its row names the newest alone; on its page each is asked
+// of whom it asks till it is over itself, let go of and asked again by itself, here or on another device.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "wire"
+
+/// A request to use the vault's item `gh`, of `who` alone, and with "" of whoever has it; `over`: answered.
+fn rb_secret(who : String, over~ : Bool = false) -> String {
+  "{\"type\":\"options\"," + (if who == "" { "" } else { "\"assignee\":\"" + who + "\"," }) + "\"options\":[],\"vault\":{\"request\":\"r1\",\"name\":\"gh\",\"reason\":\"deploy\",\"mode\":\"proxy\",\"hosts\":[\"api.github.com\"]" +
+  (if over { ",\"outcome\":{\"status\":\"granted\"}" } else { "" }) + "}}"
+}
+
+/// The record of chat 7, which waits on `card`, at its message `n`; `gone`: the viewer let go of that.
+fn rb_row(whose : String, n : Int, card : String, gone~ : Bool = false) -> String {
+  let seq = n.to_string()
+  "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7," + whose + ",\"card\":{\"seq\":" + seq + ",\"card\":" + card + (if gone { ",\"dismissed\":true" } else { "" }) +
+  ",\"message\":{\"seq\":" + seq + ",\"ts\":\"9.00000" + seq + "\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"May I?\"},\"before\":[]}}"
+}
+
+/// Chat 7 of Maple, whose agent asks with `cards` from its message 3 on, and waits on message `row` of them; `gone`: the
+/// viewer let go of that; `still`: that one as the row says it yet, answered since; `role`: their part in the workspace;
+/// `able`: whether the station can ask again what was let go of; `archived`: the chat is.
+fn rb_core(
+  station : ChStation,
+  cards : Array[String],
+  whose~ : String = CD_LIN,
+  row~ : Int = 4,
+  gone~ : Bool = false,
+  still~ : String = "",
+  role~ : String = "owner",
+  able~ : Bool = true,
+  archived~ : Bool = false,
+) -> (ClientCore, SimAccountDb) {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ch_core(rt, station, backing=Some(db))
+  let ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"" + role + "\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}],\"members\":" + cd_members(role) + "}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(ws), base_codec::json_int64(1000L)])
+  ch_overview(core, "st1", if able { "{\"features\":[\"undismiss\"]}" } else { "{\"features\":[]}" })
+  let addr = ch_st("st1")
+  db.threads.set(addr + ":7", "{\"id\":7,\"session\":\"k1\"," + whose + ",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Example\",\"last\":" + (2 + cards.length()).to_string() + (if archived { ",\"hiddenAt\":1" } else { "" }) + ",\"read\":0}")
+  for i, card in cards {
+    let seq = (3 + i).to_string()
+    db.put_entry_row(addr, 7, 3 + i, "{\"kind\":\"message\",\"seq\":" + seq + ",\"thread\":7,\"ts\":\"9.00000" + seq + "\",\"authorKind\":\"agent\",\"author\":\"k1\",\"authorName\":\"Example\",\"text\":\"May I?\",\"card\":" + card + ",\"attachments\":[],\"quotes\":[],\"createdAt\":1}")
+  }
+  flow_decision_row(core, addr, rb_row(whose, row, if still == "" { cards[row - 3] } else { still }, gone~))
+  (core, db)
+}
+
+/// The same chat asked for two things at once, on real SQLite: what its station tells of it is written there.
+fn rb_kept(station : ChStation, cards : Array[String]) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let rt = effect::Runtime::new()
+  let (db, sh) = oe_db(rt)
+  let core = ch_core_db(rt, station, db)
+  ch_overview(core, "st1", "{\"features\":[\"undismiss\"]}")
+  let said : Array[String] = []
+  for i, card in cards {
+    let n = (3 + i).to_string()
+    said.push("{\"n\":" + n + ",\"kind\":\"message\",\"ts\":\"9.00000" + n + "\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"May I?\",\"card\":" + card + ",\"at\":1}")
+  }
+  ac_thread(core, "chat", 2 + cards.length(), said)
+  flow_decision_row(core, ch_st("st1"), rb_row(CD_LIN, 2 + cards.length(), cards[cards.length() - 1]))
+  (core, sh)
+}
+
+/// What the page of chat 7 says of each of its cards: asked of the viewer, let go of by them, waiting on another, or over;
+/// and the one it says can be taken back.
+fn rb_said(core : ClientCore, id : Int) -> String {
+  let page = ch_topic(core, id, "{\"topic\":\"chat\",\"station\":\"" + ch_st("st1") + "\",\"thread\":7}")
+  let posts = match base_codec::json_get(page, "messages") { Some(base_codec::Json::Arr(items)) => items; _ => [] }
+  let said : Array[String] = []
+  for post in posts {
+    let how = ch_at(post, ["decision"])
+    let now = if ch_s(how, "resolved") == "true" { "over" } else if ch_s(how, "dismissed") == "true" { "let go" } else if ch_s(post, "asked") == "true" { "asked" } else { "waits" }
+    if ch_s(post, "asked") == "true" && now != "asked" { said.push("asked, and") }
+    said.push(ch_s(post, "seq") + " " + now)
+  }
+  said.join(" | ") + " | back " + ch_s(page, "askBack")
+}
+
+/// What chat 7's open page is read again for, of what its core told since it was last asked; "" where it is not.
+fn rb_read_again(core : ClientCore) -> String {
+  let told = core.drain_frame()
+  let t = overlay_test_take(core, told)
+  if t.chat && (t.chat_all || t.threads.contains(chat_thread_key(ch_st("st1"), 7))) { "read" } else if told.length() > 0 { "told " + told.length().to_string() } else { "" }
+}
+
+test "a request beside a newer one is asked of whom it asks, and let go of, as it was before that came" {
+  let (secret, machine) = (rb_secret(""), cd_request(""))
+  let (full, wu) = (cd_request("", mode="full"), cd_request("wu@example.com"))
+  // (the cards, the message the row names and whether the viewer let go of that, the one before it kept as let go of, and
+  // what the page says)
+  let cases : Array[(String, (ClientCore, SimAccountDb), Bool, String)] = [
+    ("both asked", rb_core(ChStation::new(), [secret, machine]), false, "3 asked | 4 asked | back 4"),
+    ("the first let go of", rb_core(ChStation::new(), [secret, machine]), true, "3 let go | 4 asked | back 4"),
+    ("the newer let go of", rb_core(ChStation::new(), [secret, machine], gone=true), false, "3 asked | 4 let go | back 4"),
+    ("both let go of", rb_core(ChStation::new(), [secret, machine], gone=true), true, "3 let go | 4 let go | back 4"),
+    ("the newer a colleague's", rb_core(ChStation::new(), [secret, wu]), false, "3 asked | 4 waits | back 3"),
+    ("the newer a colleague's, the first let go of", rb_core(ChStation::new(), [secret, wu]), true, "3 let go | 4 waits | back 3"),
+    ("the first a colleague's", rb_core(ChStation::new(), [rb_secret("wu@example.com"), machine]), false, "3 waits | 4 asked | back 4"),
+    ("both a colleague's, whatever an app from before let go of", rb_core(ChStation::new(), [rb_secret("wu@example.com"), wu]), true, "3 waits | 4 waits | back absent"),
+    ("the first the admins' alone, to a member", rb_core(ChStation::new(), [full, secret], whose=CD_WU, role="member"), true, "3 waits | 4 asked | back 4"),
+    ("the same, to who began the chat", rb_core(ChStation::new(), [full, secret], role="member"), true, "3 let go | 4 asked | back 4"),
+    ("the first answered", rb_core(ChStation::new(), [rb_secret("", over=true), machine]), true, "3 over | 4 asked | back 4"),
+    ("the newer answered, its row not said anew", rb_core(ChStation::new(), [secret, cd_request("", over=true)], still=machine), false, "3 asked | 4 over | back 3"),
+    ("the same, the first let go of", rb_core(ChStation::new(), [secret, cd_request("", over=true)], still=machine), true, "3 let go | 4 over | back 3"),
+    ("the same request again", rb_core(ChStation::new(), [secret, secret]), true, "3 over | 4 asked | back 4"),
+    ("the same request again, on a page after this one", rb_core(ChStation::new(), [secret], row=9, still=secret), false, "3 over | back 9"),
+    ("the same, the first let go of", rb_core(ChStation::new(), [secret], row=9, still=secret), true, "3 over | back 9"),
+    ("another request on a page after this one", rb_core(ChStation::new(), [secret], row=9, still=machine), false, "3 asked | back 9"),
+    ("a station that cannot ask again", rb_core(ChStation::new(), [secret, machine], able=false), true, "3 let go | 4 asked | back absent"),
+    ("a card of its agent's before it", rb_core(ChStation::new(), [CD_OPTIONS, machine]), true, "3 over | 4 asked | back 4"),
+    ("a card of its agent's after it", rb_core(ChStation::new(), [secret, CD_OPTIONS], row=3), false, "4 over | 3 asked | back 3"),
+    ("both asked, the chat archived", rb_core(ChStation::new(), [secret, machine], archived=true), false, "3 waits | 4 waits | back 4"),
+    ("the first let go of, the chat archived", rb_core(ChStation::new(), [secret, machine], archived=true), true, "3 let go | 4 waits | back 4"),
+    ("three", rb_core(ChStation::new(), [secret, CD_PLUGIN, machine], row=5), true, "3 let go | 4 asked | 5 asked | back 5"),
+  ]
+  let wrong : Array[String] = []
+  for c in cases {
+    let (core, db) = c.1
+    if c.2 { db.shared_marks.set(ch_st("st1") + ":dismissed:7:3", "1") }
+    let got = rb_said(core, 1)
+    if got != c.3 { wrong.push(c.0 + ": " + got) }
+  }
+  ch_must(wrong.length() == 0, wrong.join("\n"))
+}
+
+test "a request beside a newer one is let go of and asked again at once, as it was where that is refused, and as another device did it" {
+  let station = ChStation::new()
+  let (core, sh) = rb_kept(station, [rb_secret(""), cd_request("")])
+  let (path, both, gone) = ("/threads/7/dismissed", "3 asked | 4 asked | back 4", "3 let go | 4 asked | back 4")
+  let must = fn(id : Int, want : String, what : String) -> Unit { let got = rb_said(core, id); ch_must(got == want, what + ": " + got) }
+  let press = fn(id : Int, undo : Bool) -> Unit {
+    ch_start(core, id, "decision.dismiss", "{\"station\":\"" + ch_st("st1") + "\",\"thread\":7,\"seq\":3" + (if undo { ",\"undo\":true}" } else { "}" }))
+    let _ = core.rt.run_ready()
+  }
+  let told = fn(name : String, at : Int) -> Unit {
+    match core.events.apply_sse_batch([wire::Event::{ id: Some("abcd." + at.to_string()), name, data: "{\"thread\":7,\"n\":3}" }]) {
+      sql::SqlResult::Ok(n) => ch_must(n == 1, name + " heard: " + n.to_string())
+      sql::SqlResult::Err(e) => panic(name + " not written: " + e.to_string())
+    }
+    // (written down as heard: what a press waits for)
+    core.local_outbox.settle_event_cursor(ch_st("st1"), "abcd." + at.to_string())
+    let _ = core.rt.run_ready()
+  }
+  let answer = fn(method : String, status : Int, at : Int) -> Unit {
+    station.answer(method, path, status, "{}", headers=[("stillfail-event", "abcd." + at.to_string())])
+    let _ = core.rt.run_ready()
+  }
+  must(1, both, "asked")
+  press(10, false)
+  ch_must(station.body_of("PUT", path) == "{\"n\":3}", "let go of on the station")
+  must(2, gone, "before the station answers")
+  answer("PUT", 403, 1)
+  must(3, both, "refused")
+
+  press(11, false)
+  answer("PUT", 200, 2)
+  must(4, gone, "answered, the station's word of it still on its way")
+  told("dismiss", 2)
+  ch_must(flow_decision_overlays(core, ch_st("st1")) == 0, "its word came")
+  must(5, gone, "once its word came")
+
+  press(12, true)
+  ch_must(station.body_of("DELETE", path) == "{\"n\":3}", "asked again of the station")
+  must(6, both, "asked again before the station answers")
+  told("undismiss", 3)
+  answer("DELETE", 200, 3)
+  ch_must(flow_decision_overlays(core, ch_st("st1")) == 0, "its word came first")
+  must(7, both, "asked again")
+
+  // (each page that is open hears of what another device does with it)
+  let _ = rb_read_again(core)
+  ch_must(rb_read_again(core) == "", "nothing new")
+  told("dismiss", 4)
+  let again = rb_read_again(core)
+  ch_must(again == "read", "the open page is read again: " + again)
+  must(8, gone, "let go of on another device")
+  told("undismiss", 5)
+  must(9, both, "asked again on another device")
+
+  // (the newer one over, the row names the first again, as its station says it stands)
+  told("dismiss", 6)
+  flow_decision_row(core, ch_st("st1"), rb_row(CD_LIN, 3, rb_secret(""), gone=true))
+  let alone = rb_said(core, 13)
+  ch_must(alone.starts_with("3 let go | ") && alone.ends_with(" | back 3"), "the first alone: " + alone)
+  core.stop()
+  sh.dispose()
+}

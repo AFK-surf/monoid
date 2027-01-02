@@ -57,40 +57,48 @@ pub let comma_ask_btn_pad_x : Double = 12.0
 pub let comma_ask_btn_min_w : Double = 56.0
 
 ///|
+/// What answers a request, a row alone (comma_ask_row): the line that it was let go of in its place once it is.
+pub fn comma_ask_foot(v : view::View, choice : Option[(view::View) -> Unit], actions : (view::View) -> Unit) -> Unit {
+  ask_answers_node(v, fn(v) { comma_ask_row(v, choice, actions) })
+}
+
+///|
 /// Keep a request's chooser and actions together when they fit. On separate lines the
 /// chooser aligns with the body text, and the actions stay against the tray's end.
-pub fn comma_ask_foot(v : view::View, choice : Option[(view::View) -> Unit], actions : (view::View) -> Unit) -> Unit {
+/// 忽略 goes before them, 12 from the first, where a chat lends it; on a line of its own over them where that has not
+/// the room, its end where theirs is.
+pub fn comma_ask_row(v : view::View, choice : Option[(view::View) -> Unit], actions : (view::View) -> Unit) -> Unit {
   let loc = "src/sfapp/settings/vault_ask_node.pion@stillfail"
   let actions_row = fn(parent : view::View, whole : Bool) {
     parent.box(fn(row) {
-      sf::style_node(row, fn() { ui::css(if whole { "w=Full row gap=S1 align=ACenter justify=JEnd" } else { "row gap=S1 align=ACenter justify=JEnd" }) }, in_row=!whole, loc=loc)
-      if whole {
-        row.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), loc=loc) |> ignore
-      }
-      actions(row)
+      sf::style_node(row, fn() { ui::css(if whole { "w=Full row gap=S3 align=ACenter justify=JEnd" } else { "row gap=S3 align=ACenter justify=JEnd" }) }, in_row=!whole, loc=loc)
+      let in_lines = fn(r : view::View) { if whole { r.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), loc=loc) |> ignore } }
+      in_lines(row)
+      // (at the end, a chooser beside them or none now)
+      if !whole { row.grow(.Is(1.0), loc=loc) |> ignore }
+      ask_ignore_node(row)
+      row.box(fn(keys) {
+        sf::style_node(keys, fn() { ui::css("row gap=S1 align=ACenter justify=JEnd") }, in_row=true, loc=loc)
+        keys.shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
+        in_lines(keys)
+        actions(keys)
+      }, loc=loc) |> ignore
     }, loc=loc) |> ignore
   }
-  match choice {
-    None => actions_row(v, true)
-    Some(chooser) => {
-      v.box(fn(r) {
-        r.width_share(.Is(1.0), loc=loc).row(.Is(true), loc=loc).one_of(.Is(true), loc=loc) |> ignore
-        r.box(fn(f) {
-          sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full justify=JBetween")) }, in_row=true, loc=loc)
-          chooser(f)
-          actions_row(f, false)
-        }, loc=loc) |> ignore
-        r.box(fn(f) {
-          f.width_share(.Is(1.0), loc=loc) |> ignore
-          f.box(fn(o) {
-            sf::style_node(o, fn() { ui::css("row pb=S2") }, loc=loc)
-            chooser(o)
-          }, loc=loc) |> ignore
-          actions_row(f, true)
-        }, loc=loc) |> ignore
-      }, loc=loc) |> ignore
-    }
-  }
+  guard choice is Some(chooser) else { return actions_row(v, true) }
+  v.box(fn(r) {
+    r.width_share(.Is(1.0), loc=loc).row(.Is(true), loc=loc).one_of(.Is(true), loc=loc) |> ignore
+    r.box(fn(f) {
+      sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full justify=JBetween")) }, in_row=true, loc=loc)
+      chooser(f)
+      actions_row(f, false)
+    }, loc=loc) |> ignore
+    r.box(fn(f) {
+      f.width_share(.Is(1.0), loc=loc).lines_up(.Is(Some(.Start)), loc=loc).gap(.Is(ui::Space::S2.px()), loc=loc) |> ignore
+      chooser(f)
+      actions_row(f, true)
+    }, loc=loc) |> ignore
+  }, loc=loc) |> ignore
 }
 
 ///|
@@ -835,10 +843,10 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
               }
             }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
             |> ignore
-          } else if !two {
+          } else if !two && (!comma || extra is Some(_)) {
             foot_row(r, false)
           } else if comma {
-            comma_ask_foot(r, Some(choice), fn(f) {
+            comma_ask_row(r, if two { Some(choice) } else { Option::None }, fn(f) {
               match extra { Some(x) => x(f), Option::None => () }
               acts(f, true)
             })
@@ -879,26 +887,30 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
   }
   // (the zone there only while it holds the field or the answer: a card that has neither no taller for it)
   if comma {
-    v.show(fn() { typing() is Some(_) || has_foot_row() }, fn(z) {
-      z
+    v.show(fn() { typing() is Some(_) || has_foot_row() }, fn(s) {
+      s
       .width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
-      .row(.By(fn() { !zone_stacked() }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
-      .wraps(.By(fn() { if zone_stacked() { Option::None } else { Some(vault_comma_zone_gap) } }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
-      .gap(.Is(vault_comma_zone_gap), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
-      .lines_up(.By(fn() { if zone_stacked() { Option::None } else { Some(.Middle) } }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
       .margin(.By(fn() { if typing() is Some(_) { vault_comma_zone_room } else { (0.0, 0.0, 0.0, 0.0) } }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
       |> ignore
-      // (the line where a field would be, its words on the words' rail: as wide as its words on one line, so where
-      // they and the buttons have not the room together the buttons go under them, kept in the card's foot corner,
-      // never beside words broken over two lines)
-      z.show(line_in_zone, fn(s) {
-        s
-        .grow(.Is(vault_comma_field_grow), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+      ask_answers_node(s, on=has_foot_row, fn(z) {
+        z
+        .row(.By(fn() { !zone_stacked() }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+        .wraps(.By(fn() { if zone_stacked() { Option::None } else { Some(vault_comma_zone_gap) } }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+        .gap(.Is(vault_comma_zone_gap), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+        .lines_up(.By(fn() { if zone_stacked() { Option::None } else { Some(.Middle) } }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
         |> ignore
-        sf::words_node(s, card_line, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
-      }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
-      field_part(z)
-      answer_part(z)
+        // (the line where a field would be, its words on the words' rail: as wide as its words on one line, so where
+        // they and the buttons have not the room together the buttons go under them, kept in the card's foot corner,
+        // never beside words broken over two lines)
+        z.show(line_in_zone, fn(s) {
+          s
+          .grow(.Is(vault_comma_field_grow), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+          |> ignore
+          sf::words_node(s, card_line, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+        }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+        field_part(z)
+        answer_part(z)
+      })
     }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
   } else {
     field_part(v)

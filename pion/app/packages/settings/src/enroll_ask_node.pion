@@ -355,8 +355,8 @@ fn enroll_foot_node(v : view::View, core : Core, station : String, card : () -> 
     s.width_share(.Is(1.0), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
     ask_tray_note_node(s, note, standalone=fn() { !has_buttons() }, words_in=comma)
   }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
-  v.show(has_buttons, fn(act) {
-    act.width_share(.Is(1.0), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+  // (the name typed in for it goes with its buttons)
+  let answers = fn(act : view::View) {
     act.pick(fn() { viewer() == EnrollStanding::Approves }, fn(p, approves) {
       p.width_share(.Is(1.0), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail").gap(.Is(10.0), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
       if approves {
@@ -401,7 +401,7 @@ fn enroll_foot_node(v : view::View, core : Core, station : String, card : () -> 
         }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
       }
       if comma {
-        comma_ask_foot(p, Option::None, fn(g) {
+        comma_ask_row(p, Option::None, fn(g) {
           sf::button_node(g, fn() { tr("android-settings.vault.act.deny") }, fn() { enroll_decide(core, station, card, false) }, tone=.Plain, busy=fn() { pending() == Some(false) }, disabled=under, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
           |> ignore
           if approves {
@@ -427,6 +427,10 @@ fn enroll_foot_node(v : view::View, core : Core, station : String, card : () -> 
       }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
+  }
+  v.show(has_buttons, fn(act) {
+    act.width_share(.Is(1.0), loc="src/sfapp/settings/enroll_ask_node.pion@stillfail") |> ignore
+    ask_answers_node(act, answers)
   }, loc="src/sfapp/settings/enroll_ask_node.pion@stillfail")
 }
 

@@ -489,19 +489,16 @@ fn plugin_foot_node(v : view::View, core : Core, card : () -> PluginCard, viewer
       s.width_share(.Is(1.0), loc="src/sfapp/settings/plugin_ask_node.pion@stillfail") |> ignore
       ask_tray_note_node(s, fn() { fill("web-pages.plugins.ask.seeAll", [("n", count().to_string())]) }, words_in=comma)
     }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
-    act.box(fn(f) {
-      if comma {
-        sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full justify=JEnd")) }, in_row=true, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
-        f.box(fn(g) {
-          sf::style_node(g, fn() { ui::css("row gap=S1 align=ACenter") }, in_row=true, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
-          sf::button_node(g, fn() { tr("android-settings.vault.act.deny") }, fn() { plugin_decide(core, card, false) }, tone=.Plain, busy=fn() { pending() == Some(false) }, disabled=under, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
-          |> ignore
-          sf::button_node(g, fn() { tr("android-settings.vault.act.allow") }, fn() { plugin_decide(core, card, true) }, tone=.Primary, busy=fn() { pending() == Some(true) }, disabled=fn() { under() || !ready() }, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
-          |> ignore
-        }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
+    if comma {
+      comma_ask_foot(act, Option::None, fn(g) {
+        sf::button_node(g, fn() { tr("android-settings.vault.act.deny") }, fn() { plugin_decide(core, card, false) }, tone=.Plain, busy=fn() { pending() == Some(false) }, disabled=under, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
         |> ignore
-        return
-      }
+        sf::button_node(g, fn() { tr("android-settings.vault.act.allow") }, fn() { plugin_decide(core, card, true) }, tone=.Primary, busy=fn() { pending() == Some(true) }, disabled=fn() { under() || !ready() }, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
+        |> ignore
+      })
+      return
+    }
+    act.box(fn(f) {
       sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full")) }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
       f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail") |> ignore
       sf::button_node(f, fn() { tr("android-settings.vault.act.allow") }, fn() { plugin_decide(core, card, true) }, tone=.Primary, busy=fn() { pending() == Some(true) }, disabled=fn() { under() || !ready() }, card_words=true, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")

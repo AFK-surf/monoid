@@ -343,8 +343,9 @@ pub fn typed_job_shown(j : base_codec::Json, c : PresentClock) -> Option[core_bu
 
 /// Who decides a card, in words (`decisions.ts` `labelAssignee`, `decider`), and whether that is another than the viewer
 /// (`views::is_another_decider`). `system`: it is the station's own (a sign-in, a device), which a person alone decides, in
-/// a chat that another one leads too; a `login` is one anyone here may go through with.
-fn label_assignee(assignee : Option[String], system : Bool, login : Bool, p : PagePeople, lang : String) -> (String, Bool) {
+/// a chat that another one leads too; a `login` is one anyone here may go through with; `managers`: one owners and admins
+/// alone decide, which waits on them where it would on a member who may not, and on nobody where it names one.
+fn label_assignee(assignee : Option[String], system : Bool, login : Bool, managers : Bool, p : PagePeople, lang : String) -> (String, Bool) {
   if p.led && !system { return (i18n::tr(lang, "core-logic.decisions.assignee.lead"), false) }
   let trimmed = match assignee {
     Some(s) => {
@@ -358,6 +359,13 @@ fn label_assignee(assignee : Option[String], system : Bool, login : Bool, p : Pa
     None => match cp_trimmed(p.creator, "email") {
       Some(w) => Some(w)
       None => cp_trimmed(p.creator, "id")
+    }
+  }
+  if managers && views::cannot_decide(who, p.members) {
+    return if trimmed is Some(_) {
+      (i18n::tr(lang, "core-logic.decisions.assignee.unable"), true)
+    } else {
+      (i18n::tr(lang, "core-logic.decisions.assignee.admins"), views::is_plain_viewer(p.viewer, p.members))
     }
   }
   match who {
@@ -381,12 +389,12 @@ fn label_assignee(assignee : Option[String], system : Bool, login : Bool, p : Pa
 
 /// `card` with who decides it (`label_assignee`).
 pub fn card_with_decider(card : core_bus::TypedMessageCard, p : PagePeople, lang : String) -> core_bus::TypedMessageCard {
-  let (text, other) = label_assignee(card.assignee, views::is_shown_system_card(card), card.card_type == "login", p, lang)
+  let (text, other) = label_assignee(card.assignee, views::is_shown_system_card(card), card.card_type == "login", views::managers_decide_shown(card), p, lang)
   core_bus::TypedMessageCard::{ ..card, assignee_text: Some(text), assignee_other: if other { Some(true) } else { None } }
 }
 
 fn cp_label_assignee(card : base_codec::Json, p : PagePeople, lang : String) -> base_codec::Json {
-  let (text, other) = label_assignee(cj_text(card, "assignee"), views::is_system_card(card), cj_text(card, "type") == Some("login"), p, lang)
+  let (text, other) = label_assignee(cj_text(card, "assignee"), views::is_system_card(card), cj_text(card, "type") == Some("login"), views::managers_decide(card), p, lang)
   let named = cj_with(card, "assigneeText", base_codec::json_str(text))
   if other { cj_with(named, "assigneeOther", base_codec::json_bool(true)) } else { named }
 }

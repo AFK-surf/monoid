@@ -489,7 +489,7 @@ test "a login's card under its post: its × cancels it on the card's station (an
 }
 
 ///|
-test "a login's card under its post, in Comma's look: 取消登录 alone puts away one finished here; any other has 待你决策 and 忽略 on its last line, 16 in, and one ended them under its line; a colleague's, whom it waits for alone; one that names the viewer another way is theirs" {
+test "a login's card under its post, in Comma's look: 取消登录 alone puts away one finished here; one to begin again has 忽略 at the end of that key's row, one finished elsewhere 待你决策 and 忽略 on its last line, 16 in, one ended them under its line; a colleague's says whom it waits for over its row; one that names the viewer another way is theirs; let go of, 已忽略 and 撤销 have its row's place, a pasted code's field gone with it, and there as it was once it is asked again" {
   let more = fn(pairs : Array[(String, codec::Json)]) { collections::ordered_map_from_array(pairs) }
   let here = card_login(true, "browser")
   let again = card_login(false, "failed", more=more([("canAgain", codec::Json::True), ("statusText", codec::Json::String("超时了，没等到浏览器回来"))]))
@@ -499,19 +499,44 @@ test "a login's card under its post, in Comma's look: 取消登录 alone puts aw
   let theirs = sfbase::Message::{ ..theirs, card: collections::opt_map(theirs.card, fn(c) { sfbase::Card::{ ..c, assignee_other: true } }) }
   // (named by another id or address of the viewer's: whose it is is the core's to say)
   let named = sfbase::Message::{ ..mine, card: collections::opt_map(mine.card, fn(c) { sfbase::Card::{ ..c, assignee: "u_lin" } }) }
-  for c in [("finished here", here, true, mine), ("named another way", here, true, named), ("not here", here, false, mine), ("again", again, true, mine), ("over", over, true, mine), ("a colleague's", here, true, theirs)] {
+  let gone = sfbase::Message::{ ..mine, asked: false, decision: bluedot_post("{\"type\":\"options\"}", false, decision="{\"dismissed\":true}").decision }
+  let paste = card_login(true, "paste", more=more([("paste", codec::Json::True), ("url", codec::Json::String("https://login.example.com"))]))
+  for c in [
+    ("finished here", here, true, mine),
+    ("named another way", here, true, named),
+    ("not here", here, false, mine),
+    ("again", again, true, mine),
+    ("over", over, true, mine),
+    ("a colleague's", here, true, theirs),
+    ("finished here, let go of", here, true, gone),
+    ("again, let go of", again, true, gone),
+    ("a code to paste, let go of", paste, true, gone),
+  ] {
     let (name, login, can, m) = c
     rows_reset()
     let calls : Array[(String, codec::Json)] = []
     let src = card_login_src(Some(login), can=can, calls=calls)
-    let t = card_new(390.0, src, fn() { m }, body=Some(fn(b, here, core) { message_decision_node(b, src, here, fn() { m }, core=core) }), begun=fn() { sf::set_comma_look(true) })
+    let t = card_new(390.0, src, fn() { m }, body=Some(fn(b, here, core) { message_decision_node(b, src, MessageNodeHere::{ ..here, view: dec_still(back=9.0) }, fn() { m }, core=core) }), begun=fn() { sf::set_comma_look(true) })
     t.run_for(ui::move_most_ms)
-    if card_has(t, "取消登录") != (can && name != "again" && name != "over") { panic(name + ": 取消登录, or none") }
+    if card_has(t, "取消登录") != ["finished here", "named another way", "a colleague's"].contains(name) { panic(name + ": 取消登录, or none") }
+    let keys = lgu_keys(t)
+    let (_, foot, ends) = lgu_card_at(t)
+    // (how high the middle of a row with a button is over the card's foot; and whether all there is to press is `up` over it)
+    let row = 16.0 + signals::untracked(sf::compact_button_height) / 2.0
+    let level = fn(up : Double) { collections::arr_iter(keys).all(fn(k) { (k.3 - up).abs() < 0.6 }) }
     let wrong = match name {
-      "finished here" | "named another way" => if lgu_says(t) { "two ways to put it away" } else { "" }
+      "finished here" | "named another way" => if lgu_says(t) || !level(keys[0].3) { "two ways to put it away" } else { "" }
       "over" => if t.find("待你决策") is Some(_) && lgu_offers(t, "忽略") { "" } else { "nothing puts it away" }
-      "a colleague's" => if t.find("待 周明 决策") is Some(_) && !lgu_says(t) { "" } else { "not whom it waits for alone" }
-      _ => lgu_last_line(t, "待你决策", "忽略")
+      "not here" => lgu_last_line(t, "待你决策", "忽略")
+      "again" => {
+        let last = keys[keys.length() - 1]
+        if last.0 == "忽略" && keys.length() > 1 && level(row) && (ends - last.1 - last.2 - 16.0).abs() < 0.6 && t.find("待你决策") is Option::None { "" } else { "忽略 stands elsewhere, or 待你决策 is said: " + lgu_keys_said(keys) + "; the card ends at \{ends}" }
+      }
+      "a colleague's" => match t.rect_of("待 周明 决策") {
+        Some(at) if !lgu_says(t) && level(keys[0].3) && at.1 + at.3 < foot - keys[0].3 => ""
+        _ => "not whom it waits for alone, over its row: " + lgu_keys_said(keys)
+      }
+      _ => if keys.length() == 1 && t.query(.TextField) is Option::None { lgu_gone_line(t, row) } else { "more to press than 撤销: " + lgu_keys_said(keys) }
     }
     if wrong != "" { panic(name + ": " + wrong) }
     if name == "not here" {
@@ -519,7 +544,77 @@ test "a login's card under its post, in Comma's look: 取消登录 alone puts aw
       if lgu_calls(calls).length() != 1 { panic(name + ": 忽略 lets nothing go") }
     }
   }
+  rows_reset()
+  let m = signals::signal(mine)
+  let src = card_login_src(Some(paste))
+  let t = card_new(390.0, src, fn() { m.get() }, body=Some(fn(b, here, core) { message_decision_node(b, src, MessageNodeHere::{ ..here, view: dec_still(back=9.0) }, fn() { m.get() }, core=core) }), begun=fn() { sf::set_comma_look(true) })
+  t.run_for(ui::move_most_ms)
+  let code = fn() {
+    guard t.query(.TextField) is Some(f) else { return "no field" }
+    t.tap(f.rect.0 + f.rect.2 / 2.0, f.rect.1 + f.rect.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    t.field_words()
+  }
+  let was = code()
+  t.type_text("xyz-789")
+  for now in [(mine, was + "xyz-789"), (gone, "no field"), (mine, was + "xyz-789")] {
+    m.set(now.0)
+    t.run_for(msg_part_leave_ms + ui::move_most_ms)
+    if code() != now.1 { panic("a code to paste: " + code() + ", not " + now.1) }
+  }
+  logins_here.fields.clear()
   sf::set_comma_look(false)
+  rows_reset()
+}
+
+///|
+test "a login's card called off: a colleague's asks first, saying whom it waits for, and goes once at 停止登录; the viewer's own at once; ended as it is asked, or begun again since, nothing is left to call off" {
+  let whose = card_login_post(who="待 周明 决策")
+  let theirs = sfbase::Message::{ ..whose, card: collections::opt_map(whose.card, fn(c) { sfbase::Card::{ ..c, assignee_other: true } }) }
+  for comma in [true, false] {
+    // (its post; what is pressed as it is asked, "" where it is not; what it is meanwhile; how often it is called off)
+    let waits = card_login(true, "browser")
+    let again = card_login(false, "failed", more=collections::ordered_map_from_array([("again", codec::Json::String("login-2"))]))
+    for c in [
+      ("the viewer's own", card_login_post(who="待你决策", asked=true), "", waits, 1),
+      ("a colleague's", theirs, "停止登录", waits, 1),
+      ("a colleague's, left as it is", theirs, "取消", waits, 0),
+      ("a colleague's, over by then", theirs, "停止登录", card_login(false, "done"), 0),
+      ("a colleague's, begun again by then", theirs, "停止登录", again, 0),
+    ] {
+      let (name, m, press, then, times) = c
+      let at = (if comma { "Comma's look, " } else { "the old look, " }) + name
+      sf::presenters_reset()
+      rows_reset()
+      let calls : Array[(String, codec::Json)] = []
+      let login = signals::signal(waits)
+      let base = card_login_src(Option::None, calls=calls)
+      let src = sfbase::Source::{ ..base, topic_read: fn(topic, params) {
+        if topic != "machineLogin" { return (base.topic_read)(topic, params) }
+        let of = if settings::text(Some(codec::Json::Object(params)), "id") == "login-2" {
+          card_login(true, "browser", more=collections::ordered_map_from_array([("id", codec::Json::String("login-2"))]))
+        } else {
+          login.get()
+        }
+        sfbase::Topic::{ value: Some(of), error: Option::None, version: 1 }
+      } }
+      let t = card_new(390.0, src, fn() { m }, body=Some(fn(b, here, core) { message_decision_node(b, src, here, fn() { m }, core=core) }), begun=fn() { sf::set_comma_look(comma) })
+      let made = fn() { collections::arr_filter(calls, fn(c) { c.0 == "machineLogin.cancel" }).length() }
+      t.run_for(ui::move_most_ms)
+      t.click(.Button, label="取消登录")
+      t.run_for(ui::move_most_ms)
+      if press != "" {
+        if made() != 0 { panic(at + ": called off before it is asked") }
+        if t.find("停止这次登录？") is Option::None || t.find("待 周明 决策。停止后要再登录，得让 agent 重新发起。") is Option::None { panic(at + ": not asked, or not whom it waits for") }
+        login.set(then)
+        t.click(.Button, label=press)
+        t.run_for(ui::move_most_ms)
+      }
+      if made() != times { panic(at + ": called off " + made().to_string() + " times") }
+    }
+  }
+  sf::set_comma_look(false)
+  sf::presenters_reset()
   rows_reset()
 }
 

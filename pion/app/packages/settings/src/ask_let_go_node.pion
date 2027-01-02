@@ -1,0 +1,63 @@
+import "sf"
+import "signals"
+import "view"
+
+// A request's answers in a chat (Comma's look), where the request can be let go of: 忽略 stands in their row, and what
+// says that it was let go of has that row's place. Nothing is under the buttons, and the card is no taller for either.
+
+///|
+/// What a chat lends a request's card to be let go of by: `act` makes 忽略 in a row, there while the card has a row of
+/// answers; once it is let go of (`gone`), `line` says so, with the way back beside it; `rows`, how many such rows it has
+/// now. With none, the card's last line says all that (sf::ask_foot_lent).
+pub struct AskLetGo {
+  act : (view::View) -> Unit
+  gone : () -> Bool
+  line : (view::View) -> Unit
+  rows : signals::Signal[Int]
+}
+
+///|
+pub let ask_let_go_lent : view::Lent[AskLetGo] = view::Lent::new()
+
+///|
+/// What answers a request in `v`, made by `made`: its buttons, and what is chosen or typed in for them. Once it is let go
+/// of, the line that says so in their place, `high` as a row of them is and laid out `pad` in as they are. `on`: while
+/// there is something to press among them.
+pub fn ask_answers_node(v : view::View, made : (view::View) -> Unit, on~ : () -> Bool = fn() { true }, high~ : Double = sf::button_height(), pad~ : Double = 0.0) -> Unit {
+  let loc = "src/sfapp/settings/ask_let_go_node.pion@stillfail"
+  guard v.lent(ask_let_go_lent) is Some(let_go) else { return made(v) }
+  let counted = signals::ref_new(false)
+  let count = fn(now : Bool) {
+    if now != counted.v {
+      counted.v = now
+      let_go.rows.set(let_go.rows.untracked() + (if now { 1 } else { -1 }))
+    }
+  }
+  v.reacts(on, count, at_start=true)
+  v.owns(fn() { count(false) }) |> ignore
+  v.pick(fn() { on() && (let_go.gone)() }, leave=sf::leave_ms, fn(at, gone) {
+    at.width_share(.Is(1.0), loc=loc) |> ignore
+    if !gone { return made(at) }
+    at.padding(.Is((pad, pad, pad, pad)), loc=loc) |> ignore
+    at.box(fn(line) {
+      line.row(.Is(true), loc=loc).lines_up(.Is(Some(.Middle)), loc=loc).min_height(.Is(Some(high)), loc=loc) |> ignore
+      (let_go.line)(line)
+    }, loc=loc)
+    |> ignore
+  }, loc=loc)
+}
+
+///|
+/// Whether the request whose card `v` is in was let go of, as its chat says; never where no chat lends it.
+pub fn ask_gone(v : view::View) -> () -> Bool {
+  match v.lent(ask_let_go_lent) {
+    Some(let_go) => let_go.gone
+    None => fn() { false }
+  }
+}
+
+///|
+/// 忽略 in `row`, among a request's answers; nothing where no chat lends it.
+pub fn ask_ignore_node(row : view::View) -> Unit {
+  if row.lent(ask_let_go_lent) is Some(let_go) { (let_go.act)(row) }
+}

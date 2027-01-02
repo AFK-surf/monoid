@@ -646,7 +646,8 @@ fn enroll_ask_node(v : view::View, here : MessageNodeHere, core : Option[setting
         name: a.name,
         mode: if a.mode == "tasks" { "tasks" } else { "full" },
         reason: a.reason,
-        mine: mine_to_node(m.card),
+        // (a member it names who may not answer it is told why, its last line whom to ask)
+        mine: mine_to_node(m.card) || decision_asked(here, m) || decision_let_go(here, m),
         who,
         status: a.status.unwrap_or(""),
         by: a.by.unwrap_or(""),

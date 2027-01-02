@@ -302,37 +302,74 @@ pub fn is_another_decider(who : String, request~ : Bool, named~ : Bool, me : bas
   members().of_email_ascii(who) is Some(_) || members().of_id_ascii(who) is Some(_)
 }
 
-/// Whether owners and admins alone decide the request `card` where it names nobody: a plugin's, a whole station's.
-fn managers_decide(card : base_codec::Json) -> Bool {
+/// Whether owners and admins alone decide the request `card`: a plugin's, a whole station's.
+pub fn managers_decide(card : base_codec::Json) -> Bool {
   let enroll = base_codec::json_get(card, "enroll")
   j_is_obj(base_codec::json_get(card, "plugin")) || (j_is_obj(enroll) && !(j_opt_str(enroll.unwrap_or(base_codec::json_null()), "mode") == Some("tasks")))
 }
 
-/// Whether the viewer `me` is known here as a member who is neither an owner nor an admin.
-fn is_plain_member(me : base_codec::Json, members : Members) -> Bool {
-  let email = j_str(me, "email")
-  let role = match members.of_id_ascii(j_str(me, "id")) {
+/// `managers_decide` of a card as its page shows it.
+pub fn managers_decide_shown(card : core_bus::TypedMessageCard) -> Bool {
+  card.plugin_ask is Some(_) || (card.enroll_ask is Some(a) && a.mode != "tasks")
+}
+
+/// Whether the member whose id or else e-mail these are is known here as neither an owner nor an admin.
+fn is_plain_member(id : String, email : String, members : Members) -> Bool {
+  let role = match members.of_id_ascii(id) {
     Some(m) => j_str(m, "role")
     None => match members.of_email_ascii(email) { Some(m) if email != "" => j_str(m, "role"); _ => "" }
   }
   role != "" && role != "owner" && role != "admin"
 }
 
-/// Whether what the row asks is the viewer's to decide, asked still or let go of: what its page offers 忽略 and 撤销 for.
-/// What nobody known here decides is anyone's, but what owners and admins alone do (`managers_decide`) no other member's,
-/// unless they began the chat: it is among what waits on them, to be let go of there.
+/// Whether the viewer `me` is one.
+pub fn is_plain_viewer(me : base_codec::Json, members : Members) -> Bool {
+  is_plain_member(j_str(me, "id"), j_str(me, "email"), members)
+}
+
+/// Whether `who`, whom a request owners and admins alone decide would wait on (`decider_of`), is known here to be neither.
+pub fn cannot_decide(who : Option[String], members : Members) -> Bool {
+  match who { Some(w) => is_plain_member(w, w, members); None => false }
+}
+
+/// Whether what the row asks is for owners and admins alone to decide (`managers_decide`), while whom it waits on, named or
+/// who began the chat, is known here to be neither: told of it still, to be let go of (`asks_viewer`).
+pub fn waits_on_managers(row : base_codec::Json, members : () -> Members) -> Bool {
+  let (card, _) = asked_card_of_row(row)
+  managers_decide(card) && cannot_decide(decider_of(card, base_codec::json_get(row, "creator").unwrap_or(base_codec::json_null())), members())
+}
+
+/// That in words, of what it asks (`asked`): it waits on them, whoever they are; one that names somebody who may not is
+/// nobody's to answer, and its agent's to ask anew.
+pub fn waits_on_managers_text(row : base_codec::Json, asked : String, lang : String) -> String {
+  if j_trimmed(base_codec::json_get(asked_card_of_row(row).0, "assignee")) is Some(_) { return i18n::tr(lang, "core-logic.decisions.assignee.unable") }
+  i18n::tr(lang, "core-views.waits_on_admins", args=[("text", asked)])
+}
+
+/// Whether what the chat `row` asks is the viewer's to decide, asked still or let go of: what its page offers 忽略 and 撤销
+/// for. `card` is what it asks with. What nobody known here decides is anyone's, but what owners and admins alone do
+/// (`managers`) no other member's, unless they began the chat: it is among what waits on them, to be let go of there.
+fn card_asks_viewer(card : base_codec::Json, row : base_codec::Json, request~ : Bool, managers~ : Bool, me : base_codec::Json, members : () -> Members) -> Bool {
+  let who = decider_of(card, base_codec::json_get(row, "creator").unwrap_or(base_codec::json_null()))
+  if who is Some(w) && is_viewer_match(me, w) { return true }
+  if managers && is_plain_viewer(me, members()) { return false }
+  match who {
+    Some(w) => !is_another_decider(w, request~, named=j_trimmed(base_codec::json_get(card, "assignee")) is Some(_), me, members)
+    None => true
+  }
+}
+
+/// `card_asks_viewer` of what the row says it asks.
 pub fn asks_viewer(row : base_codec::Json, me : base_codec::Json, members : () -> Members) -> Bool {
   let (card, by_lead) = asked_card_of_row(row)
   if by_lead || !(card is base_codec::Json::Obj(_)) { return false }
-  let request = is_system_card(card) && j_str(card, "type") != "login"
-  let named = j_trimmed(base_codec::json_get(card, "assignee")) is Some(_)
-  let who = decider_of(card, base_codec::json_get(row, "creator").unwrap_or(base_codec::json_null()))
-  if who is Some(w) && is_viewer_match(me, w) { return true }
-  if managers_decide(card) && is_plain_member(me, members()) { return false }
-  match who {
-    Some(w) => !is_another_decider(w, request~, named~, me, members)
-    None => true
-  }
+  card_asks_viewer(card, row, request=is_system_card(card) && j_str(card, "type") != "login", managers=managers_decide(card), me, members)
+}
+
+/// `card_asks_viewer` of a request of the station's own as the chat's page shows it: its row says the newest alone.
+fn request_asks_viewer(card : core_bus::TypedMessageCard, row : base_codec::Json, me : base_codec::Json, members : () -> Members) -> Bool {
+  let named = match card.assignee { Some(a) => base_codec::json_obj([("assignee", base_codec::json_str(a))]); None => base_codec::json_null() }
+  card_asks_viewer(named, row, request=true, managers=managers_decide_shown(card), me, members)
 }
 
 /// Whether a `need_human` chat row waits on the viewer `me`: uses `asks_viewer` when an asked card, decision,
@@ -345,11 +382,7 @@ pub fn chat_needs_viewer(row : base_codec::Json, me : base_codec::Json, members 
   if is_led_subchat(row) {
     return false
   }
-  let creator = base_codec::json_get(row, "creator").unwrap_or(base_codec::json_null())
-  match decider_of(base_codec::json_null(), creator) {
-    Some(who) => !is_another_decider(who, request=false, named=false, me, members)
-    None => true
-  }
+  card_asks_viewer(base_codec::json_null(), row, request=false, managers=false, me, members)
 }
 
 fn opt_str_is_cv(o : Option[String], s : String) -> Bool {
