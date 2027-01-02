@@ -1099,6 +1099,17 @@ test "voice_call Round 6 regressions: stop batch overlap/duplicate/target-lock/e
     Option::None => panic("expected chat.send callback")
   }
   vc_app_must(voice_rt.delegation_seen_running && r6_results.is_empty(), "running observed after echo 10")
+  // Streaming/interim reply while agent is still running must NOT complete early
+  set_ack_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("user")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-grace")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("PARTIAL 11"))]),
+    ])),
+    ("agents", codec::Json::Array([settings::obj([("status", settings::str("running")), ("session", settings::obj([("key", settings::str("ag-g"))]))])])),
+  ])))
+  let obs_stream = voice_chat_observe(src_ack, r_st)
+  voice_on_agent_state(src_ack, ck_st, obs_stream.running, obs_stream.reply_seq, obs_stream.reply_text, loaded=obs_stream.loaded, matched_user_seq=obs_stream.matched_user_seq, expected_gen=voice_rt.start_gen, observed_del_id="del-grace")
+  vc_app_must(r6_results.is_empty() && voice_rt.delegation_awaiting_reply, "interim text while running=true must NOT report early")
   // First idle snapshot arrives BEFORE reply 11
   set_ack_chat(Some(settings::obj([
     ("messages", codec::Json::Array([
@@ -1211,6 +1222,11 @@ test "voice_call Round 6 regressions: stop batch overlap/duplicate/target-lock/e
         ("reasoning", settings::str("high")),
       ])),
     ])
+    voice_restore_prefs_in_order(Some(prefs_no_src), fn(name, params, cb) {
+      if name == "prefs.set" { pref_writes.push(params) }
+      cb(Ok(settings::obj([])))
+    })
+    // Simulate a second `host_reacts` pass with the same prefs snapshot
     voice_restore_prefs_in_order(Some(prefs_no_src), fn(name, params, cb) {
       if name == "prefs.set" { pref_writes.push(params) }
       cb(Ok(settings::obj([])))

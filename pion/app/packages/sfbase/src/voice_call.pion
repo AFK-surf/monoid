@@ -2016,6 +2016,7 @@ pub fn voice_on_delegation_idle_timeout(src : Source, gen : Int64, del_id : Stri
     let r = voice_call_chat_ref(cur)
     let obs = signals::untracked(fn() { voice_chat_observe(src, r) })
     if !obs.loaded {
+      voice_complete_delegation(src, del_id, "Agent finished with no new message.")
       return
     }
     if obs.running {
@@ -2089,13 +2090,11 @@ pub fn voice_on_agent_state(
         voice_complete_delegation(src, cur.delegation_id, "Failed to send message to chat: " + reason)
         return
       }
-      if outbox_state == "queued" || outbox_state == "sending" || (outbox_state == "failed" && outbox_unsure) {
-        if voice_rt.delegation_delivery_timer is Option::None {
-          let del_id = cur.delegation_id
-          voice_rt.delegation_delivery_timer = voice_schedule_after(src, voice_delegation_delivery_timeout_ms, fn() {
-            voice_on_delegation_delivery_timeout(src, req_gen, del_id)
-          })
-        }
+      if voice_rt.delegation_delivery_timer is Option::None {
+        let del_id = cur.delegation_id
+        voice_rt.delegation_delivery_timer = voice_schedule_after(src, voice_delegation_delivery_timeout_ms, fn() {
+          voice_on_delegation_delivery_timeout(src, req_gen, del_id)
+        })
       }
       return
     }
@@ -2107,16 +2106,16 @@ pub fn voice_on_agent_state(
   } else {
     voice_rt.delegation_baseline_seq
   }
+  if running {
+    voice_rt.delegation_seen_running = true
+    voice_cancel_idle_timer()
+    return
+  }
   let has_new_reply = reply_seq > effective_min && reply_text.trim() != ""
   if has_new_reply {
     voice_cancel_delivery_timer()
     voice_cancel_idle_timer()
     voice_complete_delegation(src, cur.delegation_id, reply_text)
-    return
-  }
-  if running {
-    voice_rt.delegation_seen_running = true
-    voice_cancel_idle_timer()
     return
   }
   if !voice_rt.delegation_seen_running {
