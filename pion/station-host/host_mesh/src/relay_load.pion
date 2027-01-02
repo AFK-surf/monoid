@@ -1,4 +1,5 @@
 import "base_codec"
+import "front_wire"
 import "host_shim"
 import "mesh_door"
 import "station_common"
@@ -522,7 +523,7 @@ fn Plane::finish_relay_probe(
               self.said.push("launcher channel write failed for restartFront; closing front endpoint")
             }
             // Front without a usable launcher control channel: close the front's wedged endpoint so it rebinds cleanly.
-            self.front_ask(0L, "close", [])
+            self.front_ask(0L, front_wire::shutdown_client())
           }
         } else if self.net.endpoint >= 0L {
           let _ = self.issue(mesh_door::direct_iroh_close(self.net.endpoint))

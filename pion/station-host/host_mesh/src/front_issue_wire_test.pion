@@ -1,0 +1,323 @@
+// Covers `Plane::front_issue`, `front_give_up_dial`, and `Asked.conn` via typed `front_wire::FrontAsk`,
+// verifying exact NDJSON wire framing and `front_wire::decode_ask` / `encode_ask_line` round-trips.
+
+import "base_codec"
+import "front_wire"
+import "mesh_door"
+import "station_common"
+
+fn fiw_roundtrip(line : String, expected_conn : Int64) -> (String, front_wire::FrontAsk) {
+  let trimmed = line.trim()
+  let parsed = match base_codec::json_parse(trimmed) {
+    Ok(v) => v
+    Err(e) => panic("parse emitted front line failed: " + e + " raw=" + trimmed)
+  }
+  let ask = match front_wire::decode_ask(parsed) {
+    Ok(a) => a
+    Err(e) => panic("decode_ask failed: " + e + " raw=" + trimmed)
+  }
+  let id = base_codec::json_get(parsed, "id").unwrap_or(base_codec::json_null())
+  let reencoded = front_wire::encode_ask_line(id, ask)
+  debug_assert(reencoded == trimmed, "round-trip mismatch:\n  got:  " + reencoded + "\n  want: " + trimmed)
+  let _ = expected_conn
+  let wire_conn = station_common::json_int64_field(parsed, "conn").unwrap_or(-1L)
+  debug_assert(wire_conn == expected_conn, "wire conn mismatch: got " + wire_conn.to_string() + " want " + expected_conn.to_string() + " raw=" + trimmed)
+  (trimmed, ask)
+}
+
+fn fiw_check_asked(f : FrontLink, ask_id : Int64, serial : Int64, op : String, conn : Int64) -> Unit {
+  match f.asks.get(ask_id) {
+    Some(a) => {
+      debug_assert(a.serial == serial, "ask " + ask_id.to_string() + " serial mismatch")
+      debug_assert(a.op == op, "ask " + ask_id.to_string() + " op mismatch: got " + a.op + " want " + op)
+      debug_assert(a.conn == conn, "ask " + ask_id.to_string() + " conn mismatch: got " + a.conn.to_string() + " want " + conn.to_string())
+    }
+    None => panic("missing ask entry for id " + ask_id.to_string())
+  }
+}
+
+fn fiw_hex(hex : String) -> Bytes {
+  match base_codec::hex_decode(hex) {
+    Some(b) => b
+    None => panic("hex_decode failed: " + hex)
+  }
+}
+
+test "front_issue encodes all control ops via front_wire with round-trip and Asked.conn parity" {
+  let f = FrontLink::new("/tmp/fiw-test.sock", 1)
+  f.control = 1L
+  f.writing = true
+  let plane = wr_plane(wr_cloud(""), front=Some(f))
+
+  // Seed connection metadata and a stream socket so conn.close and istream.reset side effects are verified.
+  f.remotes.set(42L, "peer-42")
+  f.alpns.set(42L, "stillfail/station/2")
+  f.vias.set(42L, "direct")
+  f.socks.set(77L, Sock::{
+    handle: 900L,
+    conn: 99L,
+    chunks: [],
+    head: Bytes::new(0),
+    left: 0,
+    over: false,
+    end_flushed: false,
+    eof_delivered: false,
+    failed: "",
+    reading: false,
+    waiting: 0L,
+  })
+  f.closed_whys.set(55L, base_codec::json_obj([("reason", base_codec::json_str("cached"))]))
+
+  // 1. iroh.bind
+  plane.front_issue(1L, mesh_door::ShellEnvelope::{
+    op: "iroh.bind",
+    args: base_codec::json_obj([("discovery", base_codec::json_bool(true))]),
+    bytes: Some(fiw_hex("0a0b")),
+  })
+  // 2. iroh.accept
+  plane.front_issue(2L, mesh_door::ShellEnvelope::{ op: "iroh.accept", args: base_codec::json_obj([]), bytes: None })
+  // 3. iroh.relayStatus
+  plane.front_issue(3L, mesh_door::ShellEnvelope::{ op: "iroh.relayStatus", args: base_codec::json_obj([]), bytes: None })
+  // 4. iroh.probeRelay
+  plane.front_issue(4L, mesh_door::ShellEnvelope::{
+    op: "iroh.probeRelay",
+    args: base_codec::json_obj([("url", base_codec::json_str("https://relay.example"))]),
+    bytes: None,
+  })
+  // 5. iroh.insertRelay with token
+  plane.front_issue(5L, mesh_door::ShellEnvelope::{
+    op: "iroh.insertRelay",
+    args: base_codec::json_obj([
+      ("id", base_codec::json_int64(1L)),
+      ("url", base_codec::json_str("https://r1.example")),
+      ("token", base_codec::json_str("tok-1")),
+    ]),
+    bytes: None,
+  })
+  // 6. iroh.insertRelay without token (omits token key)
+  plane.front_issue(6L, mesh_door::ShellEnvelope::{
+    op: "iroh.insertRelay",
+    args: base_codec::json_obj([
+      ("id", base_codec::json_int64(1L)),
+      ("url", base_codec::json_str("https://r2.example")),
+      ("token", base_codec::json_str("")),
+    ]),
+    bytes: None,
+  })
+  // 7. iroh.removeRelay
+  plane.front_issue(7L, mesh_door::ShellEnvelope::{
+    op: "iroh.removeRelay",
+    args: base_codec::json_obj([("url", base_codec::json_str("https://r2.example"))]),
+    bytes: None,
+  })
+  // 8. iroh.setCongestion (default bbr)
+  plane.front_issue(8L, mesh_door::ShellEnvelope::{ op: "iroh.setCongestion", args: base_codec::json_obj([]), bytes: None })
+  // 9. iroh.meshConfigure (strips id)
+  plane.front_issue(9L, mesh_door::ShellEnvelope::{
+    op: "iroh.meshConfigure",
+    args: base_codec::json_obj([("id", base_codec::json_int64(1L)), ("scope", base_codec::json_str("ws-1"))]),
+    bytes: None,
+  })
+  // 10. iroh.meshRemove (strips id)
+  plane.front_issue(10L, mesh_door::ShellEnvelope::{
+    op: "iroh.meshRemove",
+    args: base_codec::json_obj([("id", base_codec::json_int64(1L)), ("scope", base_codec::json_str("ws-1"))]),
+    bytes: None,
+  })
+  // 11. iroh.meshAttachLeaf (strips id)
+  plane.front_issue(11L, mesh_door::ShellEnvelope::{
+    op: "iroh.meshAttachLeaf",
+    args: base_codec::json_obj([
+      ("id", base_codec::json_int64(1L)),
+      ("scope", base_codec::json_str("ws-1")),
+      ("connection", base_codec::json_int64(42L)),
+    ]),
+    bytes: None,
+  })
+  // 12. iroh.meshDetachLeaf (strips id)
+  plane.front_issue(12L, mesh_door::ShellEnvelope::{
+    op: "iroh.meshDetachLeaf",
+    args: base_codec::json_obj([
+      ("id", base_codec::json_int64(1L)),
+      ("scope", base_codec::json_str("ws-1")),
+      ("attachmentId", base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(2)])),
+    ]),
+    bytes: None,
+  })
+  // 13. iroh.keep
+  plane.front_issue(13L, mesh_door::ShellEnvelope::{
+    op: "iroh.keep",
+    args: base_codec::json_obj([("urls", base_codec::json_arr([base_codec::json_str("https://r1.example")]))]),
+    bytes: None,
+  })
+  // 14. iroh.publicRelays (default false)
+  plane.front_issue(14L, mesh_door::ShellEnvelope::{ op: "iroh.publicRelays", args: base_codec::json_obj([]), bytes: None })
+  // 15. iroh.setRelayEntries (default [])
+  plane.front_issue(15L, mesh_door::ShellEnvelope::{ op: "iroh.setRelayEntries", args: base_codec::json_obj([]), bytes: None })
+  // 16. iroh.disabledRelays
+  plane.front_issue(16L, mesh_door::ShellEnvelope::{
+    op: "iroh.disabledRelays",
+    args: base_codec::json_obj([
+      ("peer", base_codec::json_str("peer-1")),
+      ("relays", base_codec::json_arr([base_codec::json_str("https://r1.example")])),
+      ("public", base_codec::json_bool(true)),
+    ]),
+    bytes: None,
+  })
+  // 17. iroh.connect (default additional: [])
+  plane.front_issue(17L, mesh_door::ShellEnvelope::{
+    op: "iroh.connect",
+    args: base_codec::json_obj([
+      ("id", base_codec::json_int64(1L)),
+      ("addr", base_codec::json_obj([("id", base_codec::json_str("peer-1"))])),
+    ]),
+    bytes: Some(fiw_hex("6162")),
+  })
+  // 18. giveUp targeting the in-flight connect (ask id 17)
+  plane.front_give_up_dial(17L)
+  // 19. conn.openBi
+  plane.front_issue(19L, mesh_door::ShellEnvelope::{
+    op: "conn.openBi",
+    args: base_codec::json_obj([("id", base_codec::json_int64(42L))]),
+    bytes: None,
+  })
+  // 20. conn.closed (uncached -> sent over wire)
+  plane.front_issue(20L, mesh_door::ShellEnvelope::{
+    op: "conn.closed",
+    args: base_codec::json_obj([("id", base_codec::json_int64(42L))]),
+    bytes: None,
+  })
+  // Cached conn.closed must deliver immediately without queueing another frame.
+  let q_before_cached = f.queue.length()
+  let r_before_cached = f.ready.length()
+  plane.front_issue(200L, mesh_door::ShellEnvelope::{
+    op: "conn.closed",
+    args: base_codec::json_obj([("id", base_codec::json_int64(55L))]),
+    bytes: None,
+  })
+  debug_assert(f.queue.length() == q_before_cached && f.ready.length() == r_before_cached + 1, "cached conn.closed delivers locally")
+  // 21. conn.answers (default within = POOL_HEARD_MS)
+  plane.front_issue(21L, mesh_door::ShellEnvelope::{
+    op: "conn.answers",
+    args: base_codec::json_obj([("id", base_codec::json_int64(42L))]),
+    bytes: None,
+  })
+  // 22. conn.paths -> conn.seen
+  plane.front_issue(22L, mesh_door::ShellEnvelope::{
+    op: "conn.paths",
+    args: base_codec::json_obj([("id", base_codec::json_int64(42L))]),
+    bytes: None,
+  })
+  // 23. conn.stats -> conn.seen
+  plane.front_issue(23L, mesh_door::ShellEnvelope::{
+    op: "conn.stats",
+    args: base_codec::json_obj([("id", base_codec::json_int64(42L))]),
+    bytes: None,
+  })
+  // 24. conn.close (with non-Int64 code JSON value preserved + front_forget side effect)
+  plane.front_issue(24L, mesh_door::ShellEnvelope::{
+    op: "conn.close",
+    args: base_codec::json_obj([
+      ("id", base_codec::json_int64(42L)),
+      ("code", base_codec::json_str("9")),
+      ("reason", base_codec::json_str("bye")),
+    ]),
+    bytes: None,
+  })
+  debug_assert(f.forgotten.contains(42L), "conn.close calls front_forget")
+  debug_assert(f.remotes.get(42L).is_none() && f.alpns.get(42L).is_none() && f.vias.get(42L).is_none(), "front_forget clears conn metadata")
+  // 25. istream.mediaDatagrams
+  plane.front_issue(25L, mesh_door::ShellEnvelope::{
+    op: "istream.mediaDatagrams",
+    args: base_codec::json_obj([("id", base_codec::json_int64(77L)), ("token", base_codec::json_int64(99L))]),
+    bytes: None,
+  })
+  // 26. istream.stopped
+  plane.front_issue(26L, mesh_door::ShellEnvelope::{
+    op: "istream.stopped",
+    args: base_codec::json_obj([("id", base_codec::json_int64(77L))]),
+    bytes: None,
+  })
+  // 27. istream.reset (closes local sock)
+  plane.front_issue(27L, mesh_door::ShellEnvelope::{
+    op: "istream.reset",
+    args: base_codec::json_obj([("id", base_codec::json_int64(77L)), ("code", base_codec::json_int(2))]),
+    bytes: None,
+  })
+  debug_assert(f.socks.get(77L).is_none(), "istream.reset closes local sock")
+  // 28. iroh.close while connected -> ShutdownClient without conn
+  plane.front_issue(28L, mesh_door::ShellEnvelope::{
+    op: "iroh.close",
+    args: base_codec::json_obj([("id", base_codec::json_int64(1L))]),
+    bytes: None,
+  })
+
+  debug_assert(f.queue.length() == 28, "expected 28 frames, got " + f.queue.length().to_string())
+
+  let wants = [
+    (1L, 1L, "bind", -1L, "{\"id\":1,\"op\":\"bind\",\"streams\":\"" + f.streams + "\",\"key\":\"0a0b\",\"options\":{\"discovery\":true}}"),
+    (2L, 2L, "accept", -1L, "{\"id\":2,\"op\":\"accept\"}"),
+    (3L, 3L, "relayStatus", -1L, "{\"id\":3,\"op\":\"relayStatus\"}"),
+    (4L, 4L, "probeRelay", -1L, "{\"id\":4,\"op\":\"probeRelay\",\"args\":{\"url\":\"https://relay.example\"}}"),
+    (5L, 5L, "insertRelay", -1L, "{\"id\":5,\"op\":\"insertRelay\",\"args\":{\"url\":\"https://r1.example\",\"token\":\"tok-1\"}}"),
+    (6L, 6L, "insertRelay", -1L, "{\"id\":6,\"op\":\"insertRelay\",\"args\":{\"url\":\"https://r2.example\"}}"),
+    (7L, 7L, "removeRelay", -1L, "{\"id\":7,\"op\":\"removeRelay\",\"args\":{\"url\":\"https://r2.example\"}}"),
+    (8L, 8L, "setCongestion", -1L, "{\"id\":8,\"op\":\"setCongestion\",\"args\":{\"congestion\":\"bbr\"}}"),
+    (9L, 9L, "meshConfigure", -1L, "{\"id\":9,\"op\":\"meshConfigure\",\"args\":{\"scope\":\"ws-1\"}}"),
+    (10L, 10L, "meshRemove", -1L, "{\"id\":10,\"op\":\"meshRemove\",\"args\":{\"scope\":\"ws-1\"}}"),
+    (11L, 11L, "meshAttachLeaf", -1L, "{\"id\":11,\"op\":\"meshAttachLeaf\",\"args\":{\"scope\":\"ws-1\",\"connection\":42}}"),
+    (12L, 12L, "meshDetachLeaf", -1L, "{\"id\":12,\"op\":\"meshDetachLeaf\",\"args\":{\"scope\":\"ws-1\",\"attachmentId\":[1,2]}}"),
+    (13L, 13L, "keep", -1L, "{\"id\":13,\"op\":\"keep\",\"args\":{\"urls\":[\"https://r1.example\"]}}"),
+    (14L, 14L, "publicRelays", -1L, "{\"id\":14,\"op\":\"publicRelays\",\"args\":{\"on\":false}}"),
+    (15L, 15L, "setRelayEntries", -1L, "{\"id\":15,\"op\":\"setRelayEntries\",\"args\":{\"entries\":[]}}"),
+    (16L, 16L, "disabledRelays", -1L, "{\"id\":16,\"op\":\"disabledRelays\",\"args\":{\"peer\":\"peer-1\",\"relays\":[\"https://r1.example\"],\"public\":true}}"),
+    (17L, 17L, "connect", -1L, "{\"id\":17,\"op\":\"connect\",\"addr\":{\"id\":\"peer-1\"},\"alpn\":\"6162\",\"additional\":[]}"),
+    (18L, 0L, "giveUp", -1L, "{\"id\":18,\"op\":\"giveUp\",\"of\":17}"),
+    (19L, 19L, "openBi", 42L, "{\"id\":19,\"op\":\"openBi\",\"conn\":42}"),
+    (20L, 20L, "conn.closed", 42L, "{\"id\":20,\"op\":\"conn.closed\",\"conn\":42}"),
+    (21L, 21L, "conn.answers", 42L, "{\"id\":21,\"op\":\"conn.answers\",\"conn\":42,\"within\":" + POOL_HEARD_MS.to_string() + "}"),
+    (22L, 22L, "conn.seen", 42L, "{\"id\":22,\"op\":\"conn.seen\",\"conn\":42}"),
+    (23L, 23L, "conn.seen", 42L, "{\"id\":23,\"op\":\"conn.seen\",\"conn\":42}"),
+    (24L, 24L, "conn.close", 42L, "{\"id\":24,\"op\":\"conn.close\",\"conn\":42,\"code\":\"9\",\"reason\":\"bye\"}"),
+    (25L, 25L, "mediaDatagrams", -1L, "{\"id\":25,\"op\":\"mediaDatagrams\",\"stream\":77,\"token\":99}"),
+    (26L, 26L, "stopped", -1L, "{\"id\":26,\"op\":\"stopped\",\"stream\":77}"),
+    (27L, 27L, "reset", -1L, "{\"id\":27,\"op\":\"reset\",\"stream\":77,\"code\":2}"),
+    (28L, 28L, "close", -1L, "{\"id\":28,\"op\":\"close\"}"),
+  ]
+
+  for i in 0..<wants.length() {
+    let (ask_id, serial, op, conn, want_wire) = wants[i]
+    let (got, decoded) = fiw_roundtrip(f.queue[i], conn)
+    debug_assert(got == want_wire, "frame " + ask_id.to_string() + " mismatch:\n  got:  " + got + "\n  want: " + want_wire)
+    debug_assert(front_wire::op_name(decoded) == op, "decoded op mismatch for " + ask_id.to_string())
+    fiw_check_asked(f, ask_id, serial, op, conn)
+  }
+
+  // Disconnected iroh.close must never emit or hold `close`, and must deliver immediately.
+  f.control = -1L
+  let held_before = f.held.length()
+  let ready_before = f.ready.length()
+  plane.front_issue(29L, mesh_door::ShellEnvelope::{
+    op: "iroh.close",
+    args: base_codec::json_obj([("id", base_codec::json_int64(1L))]),
+    bytes: None,
+  })
+  debug_assert(f.held.length() == held_before, "disconnected iroh.close must not hold")
+  debug_assert(f.ready.length() == ready_before + 1, "disconnected iroh.close delivers immediately")
+
+  // Verify OpenUni and non-integer conn extraction parity with station_common::json_int64_field.
+  plane.front_ask(30L, front_wire::open_uni_ask(base_codec::json_int64(64L)))
+  let (uni_wire, _) = fiw_roundtrip(f.held[f.held.length() - 1], 64L)
+  debug_assert(uni_wire == "{\"id\":29,\"op\":\"openUni\",\"conn\":64}", "openUni wire: " + uni_wire)
+  fiw_check_asked(f, 29L, 30L, "openUni", 64L)
+
+  plane.front_ask(31L, front_wire::conn_seen_ask(base_codec::json_str("not-an-int")))
+  fiw_check_asked(f, 30L, 31L, "conn.seen", -1L)
+
+  let frac_conn = match base_codec::json_parse("12.9") {
+    Ok(v) => v
+    Err(e) => panic("parse float: " + e)
+  }
+  plane.front_ask(32L, front_wire::conn_seen_ask(frac_conn))
+  fiw_check_asked(f, 31L, 32L, "conn.seen", 12L)
+}
