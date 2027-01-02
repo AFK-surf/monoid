@@ -602,24 +602,23 @@ pub fn file_sidecar_refresh_dirs(
     }
     Ok(cleared_pending)
   }
+  let flush_batch = fn(update_cap : Bool) -> Result[Unit, String] {
+    if batch.flush(db, db_path, max_files, max_db_bytes)? && update_cap { content_capped = true }
+    Ok(())
+  }
+  let process_paths = fn(paths : Array[String]) -> Result[Unit, String] {
+    if paths.length() == 0 { return Ok(()) }
+    builders_search::file_sidecar_mark_dirs_pending_by_paths(db, paths)?
+    for d in builders_search::file_sidecar_load_dirs_by_paths(db, paths)? {
+      if aborted { break }
+      let _ = process_dir(d, true)?
+    }
+    Ok(())
+  }
 
   match only_paths {
     Some(paths) => {
-      let clean_paths = file_sidecar_dedup_paths(paths)
-      if clean_paths.length() > 0 {
-        match builders_search::file_sidecar_mark_dirs_pending_by_paths(db, clean_paths) {
-          Ok(_) => ()
-          Err(e) => { db.close(); return Err(e) }
-        }
-        let rows = match builders_search::file_sidecar_load_dirs_by_paths(db, clean_paths) {
-          Ok(rs) => rs
-          Err(e) => { db.close(); return Err(e) }
-        }
-        for d in rows {
-          if aborted { break }
-          match process_dir(d, true) { Ok(_) => (); Err(e) => { db.close(); return Err(e) } }
-        }
-      }
+      match process_paths(file_sidecar_dedup_paths(paths)) { Ok(_) => (); Err(e) => { db.close(); return Err(e) } }
     }
     None => {
       let mut dir_cursor = 0L
@@ -634,30 +633,22 @@ pub fn file_sidecar_refresh_dirs(
           dir_cursor = d.dir_id
           if aborted { break }
           if indexed_files >= FILE_SIDECAR_DELETE_REBUILD_MIN && total_deleted_est * 10L > indexed_files * 3L {
-            match batch.flush(db, db_path, max_files, max_db_bytes) {
-              Ok(_) => ()
-              Err(e) => { db.close(); return Err(e) }
-            }
+            match flush_batch(false) { Ok(_) => (); Err(e) => { db.close(); return Err(e) } }
             db.close()
             return Ok((FileSidecarRefreshStats::{ dirs_checked, dirs_rescanned, files_updated, files_deleted, bytes_read, needs_rebuild: true, format_upgrade, early_stop: true, has_pending: false, pending_count: 0, pending_first_id: 0L, pending_first_path: "", aborted: false }, new_dirs, removed_dirs, root_changed))
           }
           match process_dir(d, false) { Ok(_) => (); Err(e) => { db.close(); return Err(e) } }
         }
         if aborted { break }
-        match batch.flush(db, db_path, max_files, max_db_bytes) {
-          Ok(cc) => if cc { content_capped = true }
-          Err(e) => { db.close(); return Err(e) }
-        }
+        match flush_batch(true) { Ok(_) => (); Err(e) => { db.close(); return Err(e) } }
         match ws {
           Some(wset) => {
             let (d_now, c_now, o_now, f_now) = file_sidecar_drain_all(wset)
             match drain_flags { Some(fl) => { fl.cfg_dirty = fl.cfg_dirty || c_now; fl.q_ov = fl.q_ov || o_now; fl.fatal = fl.fatal || f_now; for p in d_now { fl.dirty.push(p) } }; None => () }
             if o_now || f_now { GLOBAL_FILE_SIDECAR_LIVE.set_unwatched([], ready=false); aborted = true; break }
             if d_now.length() > 0 {
-              match builders_search::file_sidecar_mark_dirs_pending_by_paths(db, d_now) { Ok(_) => (); Err(e) => { db.close(); return Err(e) } }
-              let d_rows = match builders_search::file_sidecar_load_dirs_by_paths(db, d_now) { Ok(rs) => rs; Err(e) => { db.close(); return Err(e) } }
-              for dd in d_rows { if aborted { break }; match process_dir(dd, true) { Ok(_) => (); Err(e) => { db.close(); return Err(e) } } }
-              if !aborted { match batch.flush(db, db_path, max_files, max_db_bytes) { Ok(cc) => if cc { content_capped = true }; Err(e) => { db.close(); return Err(e) } } }
+              match process_paths(d_now) { Ok(_) => (); Err(e) => { db.close(); return Err(e) } }
+              if !aborted { match flush_batch(true) { Ok(_) => (); Err(e) => { db.close(); return Err(e) } } }
             }
             for ni in nd_b..<new_dirs.length() { if !wset.is_watching(new_dirs[ni]) { GLOBAL_FILE_SIDECAR_LIVE.note_unwatched(new_dirs[ni]) } }
           }
@@ -668,10 +659,7 @@ pub fn file_sidecar_refresh_dirs(
       }
     }
   }
-  match batch.flush(db, db_path, max_files, max_db_bytes) {
-    Ok(_) => ()
-    Err(e) => { db.close(); return Err(e) }
-  }
+  match flush_batch(false) { Ok(_) => (); Err(e) => { db.close(); return Err(e) } }
   // P0-A: drain newly pending dirs using cursor pagination so each `dir_id` is tried at most once per pass.
   let mut cursor = 0L
   while !aborted {
@@ -689,10 +677,7 @@ pub fn file_sidecar_refresh_dirs(
         Err(e) => { db.close(); return Err(e) }
       }
     }
-    match batch.flush(db, db_path, max_files, max_db_bytes) {
-      Ok(_) => ()
-      Err(e) => { db.close(); return Err(e) }
-    }
+    match flush_batch(false) { Ok(_) => (); Err(e) => { db.close(); return Err(e) } }
     if !progressed && pend.length() < FILE_SIDECAR_SLICE_DIRS { break }
   }
   let mut pending_count = 0
@@ -806,21 +791,29 @@ fn file_search_try_sidecar(
     }
   }
   let (live_ov, live_cap, uw_imm, uw_ov, uw_ready) = if live_ready_override.is_some() { (false, false, ImmArray::from_array([]), false, false) } else { GLOBAL_FILE_SIDECAR_LIVE.query_snapshot() }
+  let only_meta_cap : Array[Bool] = []
   match builders_search::query_file_sidecar(
     sidecar_db, words, query_roots, true, is_cut, verify,
     limit~, listable=eff_listable, watch_overflow=live_ov, watch_capped=live_cap,
+    only_meta_capped=Some(only_meta_cap),
   ) {
     builders_search::FileSidecarLookup::Hits(paths, left, cut, source_incomplete) => {
       if cut && paths.length() == 0 {
-        if live_cap && !source_incomplete && !is_cut() && uw_ready && !uw_ov {
-          let uw_arr = uw_imm.to_array()
-          let targets : Array[String] = []
-          for d in uw_arr { if file_sidecar_root_covered(d, query_roots) { targets.push(d) } }
-          for qr in query_roots { if !file_sidecar_root_covered(qr, targets) && file_sidecar_root_covered(qr, uw_arr) { targets.push(qr) } }
-          if targets.length() == 0 { return FileSidecarTry::Used([], false, false, false) }
-          let walked = walk_files(targets, words, protect, 1000, walk_left(), now, eff_tok, enough_named=if targets.length() == 1 { Some(limit + 1) } else { None }, kept=Some(eff_listable), resolve=resolve_dir, skip_content_if_named=if limit > 0 { Some(limit + 1) } else { None })
-          let w_cut = walked.cut || walked.hit_visit_cap
-          return FileSidecarTry::UsedWalked(walked.paths, walked.left || w_cut, w_cut, false, walked)
+        if !is_cut() && !live_ov && !uw_ov {
+          if only_meta_cap.length() > 0 && only_meta_cap[0] && (!live_cap || uw_ready) {
+            if live_ready_override.is_none() && !GLOBAL_FILE_SIDECAR_LIVE.is_meta_cap_ok() { return FileSidecarTry::FellBack("empty_incomplete") }
+            return FileSidecarTry::Used(paths, left, cut, source_incomplete)
+          }
+          if live_cap && !source_incomplete && uw_ready {
+            let uw_arr = uw_imm.to_array()
+            let targets : Array[String] = []
+            for d in uw_arr { if file_sidecar_root_covered(d, query_roots) { targets.push(d) } }
+            for qr in query_roots { if !file_sidecar_root_covered(qr, targets) && file_sidecar_root_covered(qr, uw_arr) { targets.push(qr) } }
+            if targets.length() == 0 { return FileSidecarTry::Used([], false, false, false) }
+            let walked = walk_files(targets, words, protect, 1000, walk_left(), now, eff_tok, enough_named=if targets.length() == 1 { Some(limit + 1) } else { None }, kept=Some(eff_listable), resolve=resolve_dir, skip_content_if_named=if limit > 0 { Some(limit + 1) } else { None })
+            let w_cut = walked.cut || walked.hit_visit_cap
+            return FileSidecarTry::UsedWalked(walked.paths, walked.left || w_cut, w_cut, false, walked)
+          }
         }
         FileSidecarTry::FellBack("empty_incomplete")
       } else {

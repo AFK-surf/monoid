@@ -104,6 +104,10 @@ pub fn FileSidecarLiveState::query_snapshot(self : FileSidecarLiveState) -> (Boo
   self.cell.with_lock(fn(c) { (c.watch_overflow, c.watch_capped, c.unwatched_dirs, c.unwatched_overflow, c.unwatched_ready) })
 }
 
+pub fn FileSidecarLiveState::is_meta_cap_ok(self : FileSidecarLiveState) -> Bool {
+  self.cell.with_lock(fn(c) { c.ready && !c.watch_overflow && !c.unwatched_overflow && (!c.watch_capped || c.unwatched_ready) })
+}
+
 pub fn FileSidecarLiveState::is_ready(self : FileSidecarLiveState) -> Bool {
   self.cell.with_lock(fn(c) { c.ready })
 }
