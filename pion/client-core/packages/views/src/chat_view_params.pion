@@ -374,6 +374,28 @@ pub fn thread_chat_holds(db : sql::Sql, read : ThreadChatRead, station : String,
   read.station == station && read.thread == thread && physical_equal(read.db, db) && read.guard_.is_current(db)
 }
 
+/// SQL checking whether `(station, sess)` resolves to >1 active chat row (`id = ?2` vs alias `session = ?2`,
+/// `archived = 0`). Disjoint `UNION ALL` arms hit covering partial indexes `chat_listed_id` / `chat_listed_session`
+/// when ready (else PK `(station, archived, id)` and `chat_session` without `INDEXED BY`), stopping at `LIMIT 2`
+/// with zero JSON parsing and zero full-station scan.
+pub fn ambig_active_chat_count_sql(db : sql::Sql) -> String {
+  let listed_sess_ok = store::chat_listed_session_ready(db)
+  let id_idx = if listed_sess_ok && !db.indexes_later.contains("chat_listed_id") {
+    " INDEXED BY chat_listed_id"
+  } else {
+    ""
+  }
+  let sess_idx = if listed_sess_ok {
+    " INDEXED BY chat_listed_session"
+  } else {
+    ""
+  }
+  "SELECT id FROM chat" + id_idx + " WHERE station = ?1 AND archived = 0 AND id = ?2" +
+  " UNION ALL " +
+  "SELECT id FROM chat" + sess_idx + " WHERE station = ?1 AND archived = 0 AND session IS NOT NULL AND session = ?2 AND id <> session" +
+  " LIMIT 2"
+}
+
 /// Project `chat` topic from `{ station, thread?, session?, compact? }` params with
 /// transparent multi-hop `moved` resolution (`store::resolve_chat_now` / `resolve_chat_now_by_thread`,
 /// with cycle detection), `conversationOf` multi-agent resolution, and `compact` mode (`output.ts compactChat`).
@@ -506,7 +528,7 @@ pub fn project_chat_by_params(
           if sess.length() > 0 {
             let ambig_cnt = match store::rows_typed(
               db,
-              "SELECT id FROM chat WHERE station = ?1 AND archived = 0 AND (id = ?2 OR session = ?2 OR (json_valid(json) AND json_extract(json, '$.session') = ?2)) LIMIT 2",
+              ambig_active_chat_count_sql(db),
               [sql::SqlParam::Text(eff_station), sql::SqlParam::Text(sess)],
               fn(r : sql::SqlRow) -> String { r.col_text(0) },
             ) {

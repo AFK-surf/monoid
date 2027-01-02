@@ -5,6 +5,9 @@
 import "base_codec"
 import "sql"
 import "store"
+import "sync"
+import "views"
+import "wire"
 
 extern "C" fn rt_test_puts(line : Ptr) -> Int = "puts"
 
@@ -225,4 +228,449 @@ test "real-topic cold reads and 1x/3x scale stay within hard gates and drop-only
   if errs.length() > 0 {
     panic("real-topic gate failed:\n" + errs.join("\n"))
   }
+}
+
+fn rt_build_ambig_scale_db(path : String, bystanders : Int) -> Result[Unit, String] {
+  let ws = "ws"
+  let st = "ws/s0"
+  let (ps, core) = rt_open_core(path, ws, st, [(ws, ["s0"])])?
+  let db = core.db
+  let base_ts = 1_789_900_000_000L
+  match core.events.apply_snapshot(base_codec::json_obj([("overview", base_codec::json_obj([
+    ("id", base_codec::json_str("s0")), ("name", base_codec::json_str("Station s0")),
+    ("online", base_codec::json_bool(true)), ("slackUsers", base_codec::json_arr([])),
+  ]))])) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("overview: " + e.to_string()) }
+  }
+  let threads : Array[base_codec::Json] = [
+    base_codec::json_obj([("id", base_codec::json_int(1001)), ("last", base_codec::json_int(10)), ("read", base_codec::json_int(10)), ("unread", base_codec::json_int(0))]),
+  ]
+  let chats : Array[base_codec::Json] = [
+    base_codec::json_obj([
+      ("id", base_codec::json_str("target-chat")), ("ord", base_codec::json_int(1)),
+      ("thread", base_codec::json_int(1001)), ("session", base_codec::json_str("target-alias")),
+      ("title", base_codec::json_str("Target Alias Chat")),
+      ("lastActiveAt", base_codec::json_int64(base_ts + 900_000L)),
+      ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+      ("agents", base_codec::json_arr([base_codec::json_obj([
+        ("key", base_codec::json_str("ag-t")), ("name", base_codec::json_str("Claude")),
+        ("runtime", base_codec::json_str("claude")), ("process", base_codec::json_str("warm")),
+      ])])),
+    ]),
+  ]
+  let note = perf_repeat_char("b", 1024)
+  for ci in 1..=bystanders {
+    let bid = "by-" + ci.to_string()
+    let bth = 2000 + ci
+    threads.push(base_codec::json_obj([
+      ("id", base_codec::json_int(bth)), ("last", base_codec::json_int(1)),
+      ("read", base_codec::json_int(1)), ("unread", base_codec::json_int(0)),
+    ]))
+    chats.push(base_codec::json_obj([
+      ("id", base_codec::json_str(bid)), ("ord", base_codec::json_int(10 + ci)),
+      ("thread", base_codec::json_int(bth)), ("session", base_codec::json_str("bs-" + ci.to_string())),
+      ("title", base_codec::json_str("Bystander " + ci.to_string())),
+      ("lastActiveAt", base_codec::json_int64(base_ts + ci.to_int64() * 1000L)),
+      ("mine", base_codec::json_bool(false)), ("unread", base_codec::json_bool(false)),
+      ("note", base_codec::json_str(note)),
+    ]))
+  }
+  let _ = core.events.put_threads_listed(threads)
+  match core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(chats))])) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("chats: " + e.to_string()) }
+  }
+  let entries : Array[(Int, String)] = []
+  for n in 1..=10 {
+    entries.push((n, base_codec::json_stringify(base_codec::json_obj([
+      ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(1001)),
+      ("kind", base_codec::json_str("message")),
+      ("authorKind", base_codec::json_str(if n % 2 == 1 { "person" } else { "agent" })),
+      ("author", base_codec::json_str(if n % 2 == 1 { "lin@example.com" } else { "ag-t" })),
+      ("text", base_codec::json_str("hello target " + n.to_string())),
+      ("at", base_codec::json_int64(base_ts + n.to_int64() * 1000L)),
+    ]))))
+  }
+  match store::log_put(db, "entry", st, 1001, entries) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("log_put: " + e.to_string()) }
+  }
+  rt_flush_all(db)?
+  let _ = ps.checkpoint_truncate()?
+  core.stop()
+  ps.close()
+  Ok(())
+}
+
+fn rt_eqp_text(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -> String {
+  match db.all("EXPLAIN QUERY PLAN " + stmt, params=params) {
+    sql::SqlResult::Ok(rs) => {
+      let xs : Array[String] = []
+      for r in rs { xs.push(sql::col_text(r, 3)) }
+      xs.join(" | ")
+    }
+    sql::SqlResult::Err(e) => "ERR:" + e.to_string()
+  }
+}
+
+test "gate: chat_view_params:509 ambig_cnt 300->900 scale, negative control, and semantics" (world : World) {
+  gate_session::gate_sql_set_world(world)
+  let dir = phys_test_dir()
+  let st = "ws/s0"
+  let old_sql = "SELECT id FROM chat WHERE station = ?1 AND archived = 0 AND (id = ?2 OR session = ?2 OR (json_valid(json) AND json_extract(json, '$.session') = ?2)) LIMIT 2"
+  let line576_sql = "SELECT archived, json FROM chat WHERE station = ?1 AND thread = ?2 AND archived = 0 AND (id = ?3 OR session = ?3 OR (json_valid(json) AND json_extract(json, '$.session') = ?3)) LIMIT 2"
+
+  let p300 = dir + "/ambig_300.db"
+  let p900 = dir + "/ambig_900.db"
+  match rt_build_ambig_scale_db(p300, 300) { Ok(_) => (); Err(e) => rt_fail(dir, "build ambig 300", e) }
+  match rt_build_ambig_scale_db(p900, 900) { Ok(_) => (); Err(e) => rt_fail(dir, "build ambig 900", e) }
+
+  let neg_steps : Array[Int64] = []
+  let neg_bytes : Array[Int64] = []
+  let proj_ops : Array[Int64] = []
+  let proj_bytes : Array[Int64] = []
+  let proj_steps : Array[Int64] = []
+  let sub_ops : Array[Int64] = []
+  let sub_bytes : Array[Int64] = []
+  let sub_steps : Array[Int64] = []
+
+  for n in [300, 900] {
+    let path = if n == 300 { p300 } else { p900 }
+    // Negative control: old json_extract SQL must scan the whole station linearly.
+    let (psn, coren) = match rt_open_core(path, "ws", st, [("ws", ["s0"])]) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic("open neg: " + e) } }
+    if n == 300 {
+      rt_say("AMBIG_EQP|old|" + rt_eqp_text(coren.db, old_sql, [base_codec::json_str(st), base_codec::json_str("target-alias")]))
+      rt_say("AMBIG_EQP|new|" + rt_eqp_text(coren.db, views::ambig_active_chat_count_sql(coren.db), [base_codec::json_str(st), base_codec::json_str("target-alias")]))
+      rt_say("AMBIG_EQP|line576|" + rt_eqp_text(coren.db, line576_sql, [base_codec::json_str(st), base_codec::json_int(1001), base_codec::json_str("target-alias")]))
+    }
+    psn.reset_meter()
+    let neg_res = store::rows_typed(
+      coren.db,
+      old_sql,
+      [sql::SqlParam::Text(st), sql::SqlParam::Text("target-alias")],
+      fn(r : sql::SqlRow) -> String { r.col_text(0) },
+    )
+    let no = psn.read_ops()
+    let nb = psn.read_bytes()
+    let ns = psn.take_vm_steps()
+    coren.stop(); psn.close()
+    match neg_res {
+      sql::SqlResult::Ok(xs) => rt_must(xs.length() == 1 && xs[0] == "target-chat", "neg ctrl hit target-chat")
+      sql::SqlResult::Err(e) => { phys_test_gone(dir); panic("neg ctrl err: " + e.to_string()) }
+    }
+    neg_steps.push(ns)
+    neg_bytes.push(nb)
+    rt_say("AMBIG_NEG|N=" + n.to_string() + "|ops=" + no.to_string() + "|bytes=" + nb.to_string() + "|steps=" + ns.to_string())
+
+    // Cold `project_chat_by_params` with `thread=None, session=Some("target-alias")` (hits chat_view_params:509).
+    let (psp, corep) = match rt_open_core(path, "ws", st, [("ws", ["s0"])]) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic("open proj: " + e) } }
+    psp.reset_meter()
+    let pr = views::project_chat_by_params(corep.db, st, None, Some("target-alias"), true, "lin@example.com", 1_790_000_000_000L)
+    let po = psp.read_ops()
+    let pb = psp.read_bytes()
+    let pm = psp.cache_misses()
+    let ps_ = psp.take_vm_steps()
+    corep.stop(); psp.close()
+    match pr {
+      sql::SqlResult::Ok(cv) => rt_must(cv.chat_id == Some("target-chat"), "project_chat_by_params target-alias must resolve chat_id=target-chat, got " + cv.chat_id.unwrap_or("none"))
+      sql::SqlResult::Err(e) => { phys_test_gone(dir); panic("project_chat_by_params err: " + e.to_string()) }
+    }
+    proj_ops.push(po); proj_bytes.push(pb); proj_steps.push(ps_)
+    rt_say("AMBIG_PROJ|N=" + n.to_string() + "|ops=" + po.to_string() + "|bytes=" + pb.to_string() + "|miss=" + pm.to_string() + "|steps=" + ps_.to_string())
+
+    // Cold real-App wire `subscribe:chat` with `{station, session, compact:true, openedSummary:true}`.
+    let (pss, cores) = match rt_open_core(path, "ws", st, [("ws", ["s0"])]) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic("open sub: " + e) } }
+    pss.reset_meter()
+    let (resp, out_b) = match rt_wire_must(cores, "{\"id\":10,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"session\":\"target-alias\",\"compact\":true,\"openedSummary\":true},\"keyed\":true}", "ambig_sub_" + n.to_string()) {
+      Ok(v) => v
+      Err(e) => { cores.stop(); pss.close(); phys_test_gone(dir); panic(e) }
+    }
+    let so = pss.read_ops()
+    let sb = pss.read_bytes()
+    let sm = pss.cache_misses()
+    let ss = pss.take_vm_steps()
+    cores.stop(); pss.close()
+    rt_must(resp.contains("\"chatId\":\"target-chat\""), "subscribe:chat {station,session} must emit chatId=target-chat")
+    sub_ops.push(so); sub_bytes.push(sb); sub_steps.push(ss)
+    rt_say("AMBIG_SUB|N=" + n.to_string() + "|ops=" + so.to_string() + "|bytes=" + sb.to_string() + "|miss=" + sm.to_string() + "|steps=" + ss.to_string() + "|outB=" + out_b.to_string())
+  }
+
+  rt_say("AMBIG_GROW|neg_old|bytes=" + rt_growth_str(neg_bytes[0], neg_bytes[1]) + "|steps=" + rt_growth_str(neg_steps[0], neg_steps[1]))
+  rt_say("AMBIG_GROW|proj|ops=" + rt_growth_str(proj_ops[0], proj_ops[1]) + "|bytes=" + rt_growth_str(proj_bytes[0], proj_bytes[1]) + "|steps=" + rt_growth_str(proj_steps[0], proj_steps[1]))
+  rt_say("AMBIG_GROW|sub|ops=" + rt_growth_str(sub_ops[0], sub_ops[1]) + "|bytes=" + rt_growth_str(sub_bytes[0], sub_bytes[1]) + "|steps=" + rt_growth_str(sub_steps[0], sub_steps[1]))
+
+  // Negative control must prove the old json_extract SQL really blows up >= 2x across 300->900.
+  rt_must(neg_steps[1] * 100L >= neg_steps[0] * 200L && neg_bytes[1] * 100L >= neg_bytes[0] * 200L, "negative control old json_extract SQL must scale linearly (>=2x): steps=" + neg_steps[0].to_string() + "->" + neg_steps[1].to_string() + " bytes=" + neg_bytes[0].to_string() + "->" + neg_bytes[1].to_string())
+
+  // Semantics matrix (fresh 4 KiB WAL DB with exact edge cases).
+  let psem = dir + "/ambig_sem.db"
+  let (psx, corex) = match rt_open_core(psem, "ws", st, [("ws", ["s0"])]) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic("open sem: " + e) } }
+  let dbx = corex.db
+  let seed_chat = fn(id : String, arch : Int, ord : Int, sess_sql : String, th : Int) -> Unit {
+    let sess_j = if sess_sql == "NULL" { "" } else { ",\"session\":\"" + sess_sql + "\"" }
+    let sess_v = if sess_sql == "NULL" { "NULL" } else { "'" + sess_sql + "'" }
+    let j = "{\"id\":\"" + id + "\"" + sess_j + ",\"thread\":" + th.to_string() + ",\"mine\":true}"
+    match dbx.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, json) VALUES (?1, ?2, ?3, ?4, " + sess_v + ", ?5, 0, 1, ?6)", params=[
+      base_codec::json_str(st), base_codec::json_int(arch), base_codec::json_str(id), base_codec::json_int(ord), base_codec::json_int(th), base_codec::json_str(j),
+    ]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => { corex.stop(); psx.close(); phys_test_gone(dir); panic("seed chat: " + e.to_string()) }
+    }
+  }
+  // 1. Ambiguous id + alias (ambig_cnt == 2 -> suppress_chat_id = true)
+  seed_chat("B", 0, 1, "B", 101)
+  seed_chat("X", 0, 2, "B", 101)
+  // 2. Ambiguous two aliases, no matching id (ambig_cnt == 2 -> suppress_chat_id = true)
+  seed_chat("X2", 0, 3, "B2", 102)
+  seed_chat("Y2", 0, 4, "B2", 102)
+  // 3. Single self-ref id == session (must NOT double count -> ambig_cnt == 1)
+  seed_chat("S1", 0, 5, "S1", 103)
+  // 4. Single alias hit id != session (ambig_cnt == 1)
+  seed_chat("A1", 0, 6, "S_ALIAS", 104)
+  // 5. Archived alias row excluded (active id='B3' only -> ambig_cnt == 1)
+  seed_chat("B3", 0, 7, "B3", 105)
+  seed_chat("X3", 1, 8, "B3", 105)
+  // 6. Archived self-ref excluded (active alias 'X4' only -> ambig_cnt == 1)
+  seed_chat("B4", 1, 9, "B4", 106)
+  seed_chat("X4", 0, 10, "B4", 106)
+  // 7. session IS NULL matched by Arm 0 id == ?2
+  seed_chat("N1", 0, 11, "NULL", 107)
+  // 8. Three alias rows (LIMIT 2 caps at 2, still suppresses)
+  seed_chat("T1", 0, 12, "B5", 108)
+  seed_chat("T2", 0, 13, "B5", 108)
+  seed_chat("T3", 0, 14, "B5", 108)
+  let _ = rt_flush_all(dbx)
+
+  let check_sem = fn(label : String, sess : String, want : Option[String]) -> Unit {
+    match views::project_chat_by_params(dbx, st, None, Some(sess), true, "lin@example.com", 1_790_000_000_000L) {
+      sql::SqlResult::Ok(cv) => {
+        if cv.chat_id != want {
+          corex.stop(); psx.close(); phys_test_gone(dir)
+          panic("sem " + label + " (" + sess + "): want=" + want.unwrap_or("None") + " got=" + cv.chat_id.unwrap_or("None"))
+        }
+      }
+      sql::SqlResult::Err(e) => { corex.stop(); psx.close(); phys_test_gone(dir); panic("sem " + label + " err: " + e.to_string()) }
+    }
+  }
+  check_sem("ambig_id_plus_alias", "B", None)
+  check_sem("ambig_two_aliases", "B2", None)
+  check_sem("single_self_ref", "S1", Some("S1"))
+  check_sem("single_alias", "S_ALIAS", Some("A1"))
+  check_sem("archived_alias_excluded", "B3", Some("B3"))
+  check_sem("archived_self_excluded", "B4", Some("X4"))
+  check_sem("null_session_id_hit", "N1", Some("N1"))
+  check_sem("three_aliases_limit2", "B5", None)
+
+  // Deferred/legacy fallback path (without `chat_listed_session` / `chat_listed_id` ready).
+  dbx.indexes_later.set("chat_listed_session", true)
+  dbx.verified_tables.remove("chat_listed_session")
+  rt_say("AMBIG_EQP|legacy|" + rt_eqp_text(dbx, views::ambig_active_chat_count_sql(dbx), [base_codec::json_str(st), base_codec::json_str("B")]))
+  check_sem("legacy_ambig_id_plus_alias", "B", None)
+  check_sem("legacy_ambig_two_aliases", "B2", None)
+  check_sem("legacy_single_self_ref", "S1", Some("S1"))
+  check_sem("legacy_single_alias", "S_ALIAS", Some("A1"))
+  check_sem("legacy_archived_alias_excluded", "B3", Some("B3"))
+  check_sem("legacy_archived_self_excluded", "B4", Some("X4"))
+  check_sem("legacy_null_session_id_hit", "N1", Some("N1"))
+  check_sem("legacy_three_aliases_limit2", "B5", None)
+  corex.stop(); psx.close()
+
+  // Also test legacy fallback on real 300->900 DB with `chat_listed_session` dropped on disk (no `no such index`).
+  let leg_steps : Array[Int64] = []
+  let leg_bytes : Array[Int64] = []
+  for n in [300, 900] {
+    let path = if n == 300 { p300 } else { p900 }
+    let (psl, corel) = match rt_open_core(path, "ws", st, [("ws", ["s0"])]) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic("open leg: " + e) } }
+    let _ = corel.db.exec("DROP INDEX IF EXISTS chat_listed_session")
+    corel.db.indexes_later.set("chat_listed_session", true)
+    corel.db.verified_tables.remove("chat_listed_session")
+    psl.reset_meter()
+    let lr = views::project_chat_by_params(corel.db, st, None, Some("target-alias"), true, "lin@example.com", 1_790_000_000_000L)
+    let lb = psl.read_bytes()
+    let ls = psl.take_vm_steps()
+    corel.stop(); psl.close()
+    match lr {
+      sql::SqlResult::Ok(cv) => rt_must(cv.chat_id == Some("target-chat"), "legacy dropped-index target-alias hit")
+      sql::SqlResult::Err(e) => { phys_test_gone(dir); panic("legacy err: " + e.to_string()) }
+    }
+    leg_steps.push(ls); leg_bytes.push(lb)
+  }
+  rt_say("AMBIG_GROW|legacy_dropped|bytes=" + rt_growth_str(leg_bytes[0], leg_bytes[1]) + "|steps=" + rt_growth_str(leg_steps[0], leg_steps[1]))
+
+  // Hard O(1) gate for 300->900 after fix (ops/bytes/steps <= +10%).
+  let errs : Array[String] = []
+  if !rt_growth_ok(proj_ops[0], proj_ops[1], 10L) || !rt_growth_ok(proj_bytes[0], proj_bytes[1], 10L) || !rt_growth_ok(proj_steps[0], proj_steps[1], 10L) {
+    errs.push("project_chat_by_params {station,session} exceeded +10% across 300->900: ops=" + rt_growth_str(proj_ops[0], proj_ops[1]) + " bytes=" + rt_growth_str(proj_bytes[0], proj_bytes[1]) + " steps=" + rt_growth_str(proj_steps[0], proj_steps[1]))
+  }
+  if !rt_growth_ok(sub_ops[0], sub_ops[1], 10L) || !rt_growth_ok(sub_bytes[0], sub_bytes[1], 10L) || !rt_growth_ok(sub_steps[0], sub_steps[1], 10L) {
+    errs.push("subscribe:chat {station,session,compact,openedSummary} exceeded +10% across 300->900: ops=" + rt_growth_str(sub_ops[0], sub_ops[1]) + " bytes=" + rt_growth_str(sub_bytes[0], sub_bytes[1]) + " steps=" + rt_growth_str(sub_steps[0], sub_steps[1]))
+  }
+  phys_test_gone(dir)
+  if errs.length() > 0 {
+    panic("chat_view_params:509 gate failed:\n" + errs.join("\n"))
+  }
+}
+
+fn rt_build_child_ladder_db(path : String, total_children : Int) -> Result[Unit, String] {
+  let ws = "ws"
+  let st = "ws/s0"
+  let (ps, core) = rt_open_core(path, ws, st, [(ws, ["s0"])])?
+  let db = core.db
+  let base_ts = 1_789_900_000_000L
+  let active = if total_children / 100 > 0 { total_children / 100 } else { 1 }
+  match core.events.apply_snapshot(base_codec::json_obj([("overview", base_codec::json_obj([
+    ("id", base_codec::json_str("s0")), ("name", base_codec::json_str("Station s0")),
+    ("online", base_codec::json_bool(true)), ("slackUsers", base_codec::json_arr([])),
+  ]))])) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("overview: " + e.to_string()) }
+  }
+  let opened_refs : Array[base_codec::Json] = []
+  for i in 0..<total_children {
+    opened_refs.push(base_codec::json_obj([
+      ("station", base_codec::json_str("s0")),
+      ("session", base_codec::json_str("child-" + i.to_string())),
+      ("title", base_codec::json_str("Child " + i.to_string())),
+      ("led", base_codec::json_bool(true)),
+    ]))
+  }
+  let _ = core.events.put_threads_listed([
+    base_codec::json_obj([("id", base_codec::json_int(1001)), ("last", base_codec::json_int(30)), ("read", base_codec::json_int(30)), ("unread", base_codec::json_int(0))]),
+  ])
+  match core.events.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr([
+    base_codec::json_obj([
+      ("id", base_codec::json_str("parent-chat")), ("ord", base_codec::json_int(1)),
+      ("thread", base_codec::json_int(1001)), ("session", base_codec::json_str("parent-alias")),
+      ("title", base_codec::json_str("Parent Ladder")),
+      ("lastActiveAt", base_codec::json_int64(base_ts + 900_000L)),
+      ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+      ("opened", base_codec::json_arr(opened_refs)),
+      ("agents", base_codec::json_arr([base_codec::json_obj([
+        ("key", base_codec::json_str("ag-parent")), ("name", base_codec::json_str("Claude")),
+        ("runtime", base_codec::json_str("claude")), ("process", base_codec::json_str("warm")),
+      ])])),
+    ]),
+  ]))])) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("parent chat: " + e.to_string()) }
+  }
+  // Bulk seed total_children rows (99% archived, 1% active), all led=1, using WITH RECURSIVE for fast deterministic setup.
+  match db.run(
+    "WITH RECURSIVE cnt(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM cnt WHERE i < ?1) " +
+    "INSERT INTO chat (station, archived, id, ord, thread, session, title, led, archived_mark, archived_at, last_active, mine, json) " +
+    "SELECT ?2, CASE WHEN i < ?3 THEN 0 ELSE 1 END, 'child-' || i, 100 + i, 5000 + i, 'child-' || i, 'Child ' || i, 1, " +
+    "CASE WHEN i < ?3 THEN 0 ELSE 1 END, CASE WHEN i < ?3 THEN NULL ELSE ?4 - i * 1000 END, ?4 - i * 1000, 1, " +
+    "'{\"id\":\"child-' || i || '\",\"session\":\"child-' || i || '\",\"thread\":' || (5000 + i) || ',\"title\":\"Child ' || i || '\",\"led\":true,\"mine\":true,\"opener\":{\"station\":\"s0\",\"session\":\"parent-alias\"}}' " +
+    "FROM cnt",
+    params=[
+      base_codec::json_int(total_children - 1),
+      base_codec::json_str(st),
+      base_codec::json_int(active),
+      base_codec::json_int64(base_ts),
+    ],
+  ) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("seed children: " + e.to_string()) }
+  }
+  let entries : Array[(Int, String)] = []
+  for n in 1..=30 {
+    entries.push((n, base_codec::json_stringify(base_codec::json_obj([
+      ("n", base_codec::json_int(n)), ("thread", base_codec::json_int(1001)),
+      ("kind", base_codec::json_str("message")),
+      ("authorKind", base_codec::json_str(if n % 2 == 1 { "person" } else { "agent" })),
+      ("author", base_codec::json_str(if n % 2 == 1 { "lin@example.com" } else { "ag-parent" })),
+      ("text", base_codec::json_str("ladder msg " + n.to_string())),
+      ("at", base_codec::json_int64(base_ts + n.to_int64() * 1000L)),
+    ]))))
+  }
+  match store::log_put(db, "entry", st, 1001, entries) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { core.stop(); ps.close(); return Err("log_put: " + e.to_string()) }
+  }
+  rt_flush_all(db)?
+  let _ = ps.checkpoint_truncate()?
+  core.stop()
+  ps.close()
+  Ok(())
+}
+
+test "profile: child-chat scale ladder 30/300/3000 (99% archived, real App params, 4 KiB WAL)" (world : World) {
+  gate_session::gate_sql_set_world(world)
+  let dir = phys_test_dir()
+  let st = "ws/s0"
+  for total in [30, 300, 3000] {
+    let active = if total / 100 > 0 { total / 100 } else { 1 }
+    let path = dir + "/child_ladder_" + total.to_string() + ".db"
+    match rt_build_child_ladder_db(path, total) {
+      Ok(_) => ()
+      Err(e) => rt_fail(dir, "build child ladder " + total.to_string(), e)
+    }
+    let (tp, core) = match cp_open_traced(path, "ws", st, [("ws", ["s0"])]) {
+      Ok(v) => v
+      Err(e) => { phys_test_gone(dir); panic("open child ladder: " + e) }
+    }
+    tp.logs.clear()
+    tp.enabled = true
+    tp.phase = "open"
+    tp.ps.reset_meter()
+    let t0 = store::md_now_us()
+    let (resp, out_b) = match rt_wire_must(
+      core,
+      "{\"id\":10,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"session\":\"parent-alias\",\"compact\":true,\"openedSummary\":true},\"keyed\":true}",
+      "ladder_" + total.to_string(),
+    ) {
+      Ok(v) => v
+      Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) }
+    }
+    let total_us = store::md_now_us() - t0
+    tp.enabled = false
+    let total_ops = tp.ps.read_ops()
+    let total_bytes = tp.ps.read_bytes()
+    let cache_miss = tp.ps.cache_misses()
+    let total_steps = tp.ps.take_vm_steps()
+    let proj_us = core.spent_part_us("chat.project")
+    let opened_us = core.spent_part_us("chat.opened")
+    let elsewhere_us = core.spent_part_us("chat.project.elsewhere")
+    let mut lp_n = 0; let mut lp_steps = 0L; let mut lp_ops = 0L; let mut lp_bytes = 0L; let mut lp_us = 0L
+    let mut ew_n = 0; let mut ew_steps = 0L; let mut ew_ops = 0L; let mut ew_bytes = 0L; let mut ew_us = 0L
+    let mut top_steps = 0L; let mut top_sql = ""
+    for e in tp.logs {
+      if e.steps > top_steps { top_steps = e.steps; top_sql = e.sql }
+      if e.sql.starts_with("SELECT c.station, c.id, c.id") || (e.sql.contains("UNION ALL") && (e.sql.contains("chat_listed_id") || e.sql.contains("chat_listed_session"))) {
+        lp_n += 1; lp_steps += e.steps; lp_ops += e.read_ops; lp_bytes += e.read_bytes; lp_us += e.us
+      }
+      if e.sql.contains("thread_member") || e.sql.contains("chat_agent") {
+        ew_n += 1; ew_steps += e.steps; ew_ops += e.read_ops; ew_bytes += e.read_bytes; ew_us += e.us
+      }
+    }
+    if total == 3000 {
+      rt_say("CHILD_LADDER_TOP|steps=" + top_steps.to_string() + "|sql=" + top_sql)
+    }
+    let j = match rt_parse_json(resp, "ladder_resp_" + total.to_string()) {
+      Ok(v) => v
+      Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) }
+    }
+    let sum_cnt = j_i(j_get(j_get(j, "value"), "openedSummary"), "count")
+    core.stop(); tp.ps.close()
+    rt_must(sum_cnt == total, "child ladder " + total.to_string() + ": expected openedSummary.count=" + total.to_string() + ", got " + sum_cnt.to_string())
+    rt_say(
+      "CHILD_LADDER|N=" + total.to_string()
+      + "|active=" + active.to_string()
+      + "|archived=" + (total - active).to_string()
+      + "|total_us=" + total_us.to_string()
+      + "|chat.project_us=" + proj_us.to_string()
+      + "|chat.opened_us=" + opened_us.to_string()
+      + "|elsewhere_us=" + elsewhere_us.to_string()
+      + "|sql_n=" + tp.logs.length().to_string()
+      + "|ops=" + total_ops.to_string()
+      + "|bytes=" + total_bytes.to_string()
+      + "|miss=" + cache_miss.to_string()
+      + "|steps=" + total_steps.to_string()
+      + "|outB=" + out_b.to_string()
+      + "|lp_4348e3c7(n=" + lp_n.to_string() + ",steps=" + lp_steps.to_string() + ",ops=" + lp_ops.to_string() + ",B=" + lp_bytes.to_string() + ",us=" + lp_us.to_string() + ")"
+      + "|elsewhere_sql(n=" + ew_n.to_string() + ",steps=" + ew_steps.to_string() + ",ops=" + ew_ops.to_string() + ",B=" + ew_bytes.to_string() + ",us=" + ew_us.to_string() + ")"
+    )
+  }
+  phys_test_gone(dir)
 }

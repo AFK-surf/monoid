@@ -1349,3 +1349,181 @@ test "regression: cross-page decision/approval order/ask_clear, tail-trim delete
 
   phys_test_gone(dir)
 }
+
+test "profile+gate: real App wire params ({station, session}, compact, openedSummary, rows/before) cold/hot/older on 4 KiB WAL" (world : World) {
+  gate_session::gate_sql_set_world(world)
+  let dir = phys_test_dir()
+  let path = dir + "/real_app_wire.db"
+  let primary = "ws/s0"
+  match cp_build_rich_chat_db(path, 500, true, with_sessions=true, include_cross_delete=true) {
+    Ok(_) => ()
+    Err(e) => rt_fail(dir, "build real_app_wire", e)
+  }
+
+  // 1. Cold open with exact pion/app wire params (`{station, session}`, `compact:true, openedSummary:true`).
+  let (tp, core) = match cp_open_traced(path, "ws", primary, [("ws", ["s0"])]) {
+    Ok(v) => v
+    Err(e) => { phys_test_gone(dir); panic("open real_app_wire: " + e) }
+  }
+  tp.logs.clear(); tp.enabled = true; tp.phase = "cold_open"
+  tp.ps.reset_meter()
+  let t0 = store::md_now_us()
+  let (cold_resp, cold_out_b) = match rt_wire_must(
+    core,
+    "{\"id\":10,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"rich-chat\",\"compact\":true,\"openedSummary\":true},\"keyed\":true}",
+    "real_app_cold_open",
+  ) {
+    Ok(v) => v
+    Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) }
+  }
+  let cold_us = store::md_now_us() - t0
+  tp.enabled = false
+  let cold_ops = tp.ps.read_ops()
+  let cold_bytes = tp.ps.read_bytes()
+  let cold_miss = tp.ps.cache_misses()
+  let cold_steps = tp.ps.take_vm_steps()
+  let cold_q = tp.logs.length()
+  let cold_proj_us = core.spent_part_us("chat.project")
+  let cold_open_us = core.spent_part_us("chat.opened")
+  let cold_j = match rt_parse_json(cold_resp, "real_app_cold_json") {
+    Ok(v) => v
+    Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) }
+  }
+  let cold_val = j_get(cold_j, "value")
+  let cold_first = j_i(cold_val, "firstEntry")
+  let cold_last = j_i(cold_val, "lastEntry")
+  let cold_sum = j_i(j_get(cold_val, "openedSummary"), "count")
+  if cold_sum != 1 || cold_last != 500 || cold_first <= 0 {
+    core.stop(); tp.ps.close(); phys_test_gone(dir)
+    panic("real_app_wire cold unexpected: sum=" + cold_sum.to_string() + " bounds=" + cold_first.to_string() + ".." + cold_last.to_string())
+  }
+  rt_say(
+    "REAL_APP|cold|q=" + cold_q.to_string()
+    + "|ops=" + cold_ops.to_string()
+    + "|bytes=" + cold_bytes.to_string()
+    + "|miss=" + cold_miss.to_string()
+    + "|steps=" + cold_steps.to_string()
+    + "|outB=" + cold_out_b.to_string()
+    + "|us=" + cold_us.to_string()
+    + "|project_us=" + cold_proj_us.to_string()
+    + "|opened_us=" + cold_open_us.to_string()
+    + "|bounds=" + cold_first.to_string() + ".." + cold_last.to_string()
+    + "|openedSum=" + cold_sum.to_string()
+  )
+
+  // 2. Hot open on same warm handle & core (`unsubscribe` then `subscribe` with identical real App wire params).
+  let _ = core.handle_wire("{\"id\":10,\"unsubscribe\":true}")
+  tp.logs.clear(); tp.enabled = true; tp.phase = "hot_open"
+  tp.ps.reset_meter()
+  let proj_before_hot = core.spent_part_us("chat.project")
+  let open_before_hot = core.spent_part_us("chat.opened")
+  let t1 = store::md_now_us()
+  let (hot_resp, hot_out_b) = match rt_wire_must(
+    core,
+    "{\"id\":12,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + primary + "\",\"session\":\"rich-chat\",\"compact\":true,\"openedSummary\":true},\"keyed\":true}",
+    "real_app_hot_open",
+  ) {
+    Ok(v) => v
+    Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) }
+  }
+  let hot_us = store::md_now_us() - t1
+  tp.enabled = false
+  let hot_ops = tp.ps.read_ops()
+  let hot_bytes = tp.ps.read_bytes()
+  let hot_miss = tp.ps.cache_misses()
+  let hot_steps = tp.ps.take_vm_steps()
+  let hot_q = tp.logs.length()
+  let hot_proj_us = core.spent_part_us("chat.project") - proj_before_hot
+  let hot_open_us = core.spent_part_us("chat.opened") - open_before_hot
+  let hot_j = match rt_parse_json(hot_resp, "real_app_hot_json") {
+    Ok(v) => v
+    Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) }
+  }
+  let hot_val = j_get(hot_j, "value")
+  if j_i(j_get(hot_val, "openedSummary"), "count") != 1 || j_i(hot_val, "lastEntry") != 500 {
+    core.stop(); tp.ps.close(); phys_test_gone(dir)
+    panic("real_app_wire hot unexpected")
+  }
+  rt_say(
+    "REAL_APP|hot|q=" + hot_q.to_string()
+    + "|ops=" + hot_ops.to_string()
+    + "|bytes=" + hot_bytes.to_string()
+    + "|miss=" + hot_miss.to_string()
+    + "|steps=" + hot_steps.to_string()
+    + "|outB=" + hot_out_b.to_string()
+    + "|us=" + hot_us.to_string()
+    + "|project_us=" + hot_proj_us.to_string()
+    + "|opened_us=" + hot_open_us.to_string()
+  )
+
+  // 3. `chat.older` with real App `rows` and conditional `before` (`chat_body_node.pion:2944-2947`).
+  let _ = core.outbox.take()
+  tp.logs.clear(); tp.enabled = true; tp.phase = "older_rpc"
+  tp.ps.reset_meter()
+  let t2 = store::md_now_us()
+  let (older_rpc, rpc_b) = match rt_wire_must(
+    core,
+    "{\"id\":20,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50,\"before\":" + cold_first.to_string() + "}}",
+    "real_app_older_rpc",
+  ) {
+    Ok(v) => v
+    Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) }
+  }
+  let t_older_rpc = store::md_now_us() - t2
+  tp.phase = "older_refresh"
+  let t3 = store::md_now_us()
+  let changes = core.refresh_topic_wire("chat")
+  let t_older_ref = store::md_now_us() - t3
+  tp.enabled = false
+  let older_ops = tp.ps.read_ops()
+  let older_bytes = tp.ps.read_bytes()
+  let older_miss = tp.ps.cache_misses()
+  let older_steps = tp.ps.take_vm_steps()
+  let mut older_rpc_q = 0; let mut older_ref_q = 0
+  for e in tp.logs {
+    if e.phase == "older_rpc" { older_rpc_q += 1 }
+    if e.phase == "older_refresh" { older_ref_q += 1 }
+  }
+  if changes.length() != 1 {
+    core.stop(); tp.ps.close(); phys_test_gone(dir)
+    panic("real_app_wire older expected 1 refresh frame, got " + changes.length().to_string())
+  }
+  let frame_s = changes[0].0
+  let frame_j = match rt_parse_json(frame_s, "real_app_older_frame") {
+    Ok(v) => v
+    Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) }
+  }
+  let upd = match base_codec::json_get(frame_j, "delta") {
+    Some(base_codec::Json::Arr(ops)) => protocol::apply_keyed(hot_val, ops)
+    _ => j_get(frame_j, "value")
+  }
+  let upd_first = j_i(upd, "firstEntry")
+  let upd_last = j_i(upd, "lastEntry")
+  let older_more = j_b(j_get(match rt_parse_json(older_rpc, "real_app_older_ok") { Ok(v) => v; Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) } }, "ok"), "more")
+  if !older_more || upd_first >= cold_first || upd_last != 500 {
+    core.stop(); tp.ps.close(); phys_test_gone(dir)
+    panic("real_app_wire older bounds unexpected: more=" + older_more.to_string() + " " + cold_first.to_string() + " -> " + upd_first.to_string() + ".." + upd_last.to_string())
+  }
+  rt_say(
+    "REAL_APP|older|rpc_q=" + older_rpc_q.to_string()
+    + "|ref_q=" + older_ref_q.to_string()
+    + "|ops=" + older_ops.to_string()
+    + "|bytes=" + older_bytes.to_string()
+    + "|miss=" + older_miss.to_string()
+    + "|steps=" + older_steps.to_string()
+    + "|rpcB=" + rpc_b.to_string()
+    + "|frameB=" + frame_s.to_bytes().length().to_string()
+    + "|rpc_us=" + t_older_rpc.to_string()
+    + "|ref_us=" + t_older_ref.to_string()
+    + "|bounds=" + upd_first.to_string() + ".." + upd_last.to_string()
+    + "|more=" + older_more.to_string()
+  )
+  // Stale `before` guard: asking with `before > current first` returns ok without crashing.
+  let _ = rt_wire_must(
+    core,
+    "{\"id\":21,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50,\"before\":" + cold_first.to_string() + "}}",
+    "real_app_older_stale_before",
+  )
+  core.stop(); tp.ps.close()
+  phys_test_gone(dir)
+}
