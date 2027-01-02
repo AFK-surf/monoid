@@ -2,6 +2,7 @@
 
 import "base_codec"
 import "effect"
+import "shell"
 import "sql"
 import "store"
 
@@ -510,7 +511,30 @@ test "listed cover scan snapshot consistency: dual WAL adversarial races and fal
   let got_grow_next = cor_ok(store::chat_opened_summary_active(db, [("ws/a", "grown-1")]))
   cor_must(got_grow_next.get(store::listed_target_key("ws/a", "grown-1")) is Some(gn) && gn.id == "grown-1", "race 4: next point read sees newly inserted grown-1")
 
-  // (5) RELEASE-only transient failure: ROLLBACK TO + RELEASE restores autocommit and keeps handle usable.
+  // (5a) RELEASE-only transient failure resolved by retry RELEASE: no ROLLBACK TO, write_generation() strictly unchanged.
+  // (Zero-invalidation guarantee holds for normal reads and retry-RELEASE recovery; ROLLBACK TO recovery bumps write_generation().)
+  let wg_r0 = db.write_generation()
+  let r_cnt = [0]
+  let saw_rb = [0]
+  let err_rel_retry = db.with_read_trace(fn(sql_text : String) -> Unit {
+    if sql_text == "RELEASE SAVEPOINT listed_snap" {
+      r_cnt[0] += 1
+      if r_cnt[0] == 1 {
+        sh.refuse.set("sql.all", "transient release retry")
+      } else {
+        sh.refuse.clear()
+      }
+    } else if sql_text == "ROLLBACK TO SAVEPOINT listed_snap" {
+      saw_rb[0] += 1
+    }
+  }, fn() -> sql::SqlResult[Map[String, store::SummaryChild]] {
+    store::chat_opened_summary_active(db, ask)
+  })
+  sh.refuse.clear()
+  cor_must(r_cnt[0] == 2 && saw_rb[0] == 0 && err_rel_retry is sql::SqlResult::Err(err_rt) && err_rt.message.contains("transient release retry"), "retry RELEASE recovered without ROLLBACK TO")
+  cor_must(db.write_generation() == wg_r0 && !db.is_closed() && db.confirmed_autocommit(), "retry RELEASE kept write_generation unchanged and exited tx")
+
+  // (5b) RELEASE fails twice: ROLLBACK TO + RELEASE restores autocommit and keeps handle usable.
   let rel_hit = [0]
   let err_rel1 = db.with_read_trace(fn(sql_text : String) -> Unit {
     if sql_text == "RELEASE SAVEPOINT listed_snap" && rel_hit[0] == 0 {
@@ -560,7 +584,86 @@ test "listed cover scan snapshot consistency: dual WAL adversarial races and fal
   cor_ok(db.exec("COMMIT"))
   cor_must(cor_ok(store::chat_opened_summary_active(writer, [("ws/b", "b-outer-tx")])).contains(store::listed_target_key("ws/b", "b-outer-tx")), "outer tx commits cleanly after listed lookup")
 
-  // (7) Permanent RELEASE failure isolates handle by closing it so leaked snapshot cannot persist.
+  // (7a) RELEASE succeeds, but sql.inTransaction probe fails: close/isolate immediately so in_soon_tx never borrows ghost tx.
+  let (sh_tp, db_tp, dir_tp, path_tp) = clp_open("clp-txprobe-fail")
+  cor_ok(db_tp.exec("BEGIN IMMEDIATE"))
+  for i in 0..<80 {
+    clb_put(db_tp, "ws/a", "tp-" + i.to_string(), Some("tps-" + i.to_string()), if i == 0 { 0 } else { 1 }, i.to_double(), true, false, "tp", i)
+  }
+  cor_must(!cor_ok(store::derive_chat_step_in(db_tp, 100)), "tp rows derived")
+  cor_ok(db_tp.exec("COMMIT"))
+  let ask_tp : Array[(String, String)] = []
+  for i in 0..<80 { ask_tp.push(("ws/a", "tps-" + i.to_string())) }
+  let tp_hit = [0]
+  let err_tp = db_tp.with_read_trace(fn(sql_text : String) -> Unit {
+    if sql_text == "RELEASE SAVEPOINT listed_snap" {
+      tp_hit[0] += 1
+      sh_tp.refuse.set("sql.inTransaction", "tx probe failed")
+    }
+  }, fn() -> sql::SqlResult[Map[String, store::SummaryChild]] {
+    store::chat_opened_summary_active(db_tp, ask_tp)
+  })
+  sh_tp.refuse.clear()
+  cor_must(tp_hit[0] == 1 && err_tp is sql::SqlResult::Err(etp) && etp.message.contains("confirm autocommit"), "RELEASE Ok with failed tx probe returns unconfirmed error")
+  cor_must(db_tp.is_closed(), "handle closed immediately when tx probe fails after RELEASE Ok")
+  let soon_after_tp = db_tp.in_soon_tx(fn(_flush : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(_b : sql::Burst) -> sql::SqlResult[Unit] { db_tp.exec("SELECT 1") })
+  cor_must(soon_after_tp is sql::SqlResult::Err(_), "subsequent in_soon_tx refuses closed handle rather than borrowing ghost tx")
+  sh_tp.dispose()
+  clp_cleanup(dir_tp, path_tp)
+
+  // (7b) RELEASE fails while sql.inTransaction returns unknown payloads (null, "false"): fallback on open & isolate on close.
+  for mode in ["null", "str"] {
+    let tag_u = "clp-txunk-" + mode
+    let (sh_u, _db_unused, dir_u, path_u) = clp_open(tag_u)
+    let bad_tx = [""]
+    let proxy_sh = shell::Shell::stood_in(
+      effect::Runtime::new(),
+      fn(_id : Int64, _op : String, _args : base_codec::Json, _b : Option[Bytes]) -> Unit {},
+      fn(op : String, args : base_codec::Json) -> shell::AskResult {
+        if op == "sql.inTransaction" && bad_tx[0] == "null" {
+          return shell::AskResult::Ok(base_codec::json_null())
+        }
+        if op == "sql.inTransaction" && bad_tx[0] == "str" {
+          return shell::AskResult::Ok(base_codec::json_str("false"))
+        }
+        sh_u.answer(op, args)
+      },
+      fn(n : Int) -> Bytes { Bytes::new(n) },
+    )
+    let db_u = cor_ok(store::open_account_db(proxy_sh, tag_u)).db
+    cor_ok(db_u.exec("BEGIN IMMEDIATE"))
+    for i in 0..<80 {
+      clb_put(db_u, "ws/a", "u-" + i.to_string(), Some("us-" + i.to_string()), if i == 0 { 0 } else { 1 }, i.to_double(), true, false, "u", i)
+    }
+    cor_must(!cor_ok(store::derive_chat_step_in(db_u, 100)), "u rows derived")
+    cor_ok(db_u.exec("COMMIT"))
+    let ask_u : Array[(String, String)] = []
+    for i in 0..<80 { ask_u.push(("ws/a", "us-" + i.to_string())) }
+    // Open guard: unknown tx state falls back to single-statement point lookup (no SAVEPOINT).
+    bad_tx[0] = mode
+    let s_uo = sh_u.ran.length()
+    let got_uo = cor_ok(store::chat_opened_summary_active(db_u, ask_u))
+    cor_must(sh_u.ran.length() - s_uo == 1 && !sh_u.ran[s_uo].contains("SAVEPOINT") && got_uo.contains(store::listed_target_key("ws/a", "us-0")), "unknown tx state on open falls back to single point: " + mode)
+    // Close guard: RELEASE fails + unknown tx state isolates handle via close().
+    bad_tx[0] = ""
+    let err_uc = db_u.with_read_trace(fn(sql_text : String) -> Unit {
+      if sql_text == "RELEASE SAVEPOINT listed_snap" {
+        bad_tx[0] = mode
+        sh_u.refuse.set("sql.all", "release fail unknown " + mode)
+      }
+    }, fn() -> sql::SqlResult[Map[String, store::SummaryChild]] {
+      store::chat_opened_summary_active(db_u, ask_u)
+    })
+    sh_u.refuse.clear()
+    bad_tx[0] = ""
+    cor_must(err_uc is sql::SqlResult::Err(euc) && euc.message.contains("release fail unknown " + mode), "unknown tx state close error surfaced: " + mode)
+    cor_must(db_u.is_closed(), "handle closed when RELEASE fails with unknown tx state: " + mode)
+    _db_unused.close()
+    sh_u.dispose()
+    clp_cleanup(dir_u, path_u)
+  }
+
+  // (7c) Permanent RELEASE failure isolates handle by closing it so leaked snapshot cannot persist.
   let (sh_iso, db_iso, dir_iso, path_iso) = clp_open("clp-rel-iso")
   cor_ok(db_iso.exec("BEGIN IMMEDIATE"))
   for i in 0..<80 {
@@ -629,6 +732,12 @@ test "listed cover scan snapshot consistency: dual WAL adversarial races and fal
   sh.refuse.clear()
   cor_must(err_pref2 is sql::SqlResult::Err(e) && e.message.contains("chat_listed_id_backup"), "same-prefix no such index error propagated")
   cor_must(!db.indexes_later.contains("chat_listed_id"), "no such index chat_listed_id_backup must not match chat_listed_id")
+
+  sh.refuse.set("sql.all", "cannot use index: chat_listed_id$backup")
+  let err_pref3 = store::chat_opened_summary_active(db, ask)
+  sh.refuse.clear()
+  cor_must(err_pref3 is sql::SqlResult::Err(e) && e.message.contains("chat_listed_id$backup"), "dollar-boundary cannot use index error propagated")
+  cor_must(!db.indexes_later.contains("chat_listed_id"), "chat_listed_id$backup must not match chat_listed_id")
 
   // P2-3: Dual missing index (`chat_listed_id` + `chat_listed_session`) recovers cleanly via listed_run_point.
   let (sh_d, db_d, dir_d, path_d) = clp_open("clp-drop-dual-idx")

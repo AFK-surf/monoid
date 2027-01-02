@@ -28,7 +28,7 @@ fn cp_classify_sql(sql : String) -> String {
     "lp_4348e3c7"
   } else if sql.starts_with("SELECT c.station, c.id, c.session") && sql.contains("INDEXED BY chat_listed_id") {
     "listed_scan"
-  } else if sql.starts_with("SELECT c.station, c.id, ") && sql.contains("JOIN chat AS c ON c.station = s.key AND c.archived = 0 AND c.id = k.value") {
+  } else if sql.starts_with("SELECT c.station, c.id, ") && (sql.contains("JOIN chat AS c ON c.station = s.key AND c.archived = 0 AND c.id = k.value") || sql.contains("WHERE c.station = ?1 AND c.archived = 0 AND c.id = ?2")) {
     "listed_hydrate"
   } else if sql.contains("thread_member") || sql.contains("chat_agent") {
     "elsewhere"
