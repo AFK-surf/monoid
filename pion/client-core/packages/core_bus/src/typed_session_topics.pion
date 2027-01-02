@@ -213,9 +213,32 @@ fn typed_stamps_valid(fs : Option[Fields[TypedStampEntry]]) -> Bool {
   }
 }
 
-/// Validate `I54`, `U32`, and finite timestamp bounds on `TypedSession`.
+fn typed_is_tone(s : String) -> Bool {
+  s == "accent" || s == "green" || s == "blue" || s == "red" || s == "amber" || s == "neutral"
+}
+
+fn typed_is_opt_badge(s : Option[String]) -> Bool {
+  match s {
+    None => true
+    Some(x) => x == "run" || x == "block" || x == "failed"
+  }
+}
+
+fn typed_is_opt_state_lead(s : Option[String]) -> Bool {
+  match s {
+    None => true
+    Some(x) => x == "need" || x == "done" || x == "wait" || x == "watch" || x == "decision" || x == "dismissed"
+  }
+}
+
+/// Validate `I54`, `U32`, finite timestamp bounds, closed enums (`tone`, `mark`, `status_lead`),
+/// and non-empty open `runtime` (`RuntimeKind` W1) on `TypedSession`.
 pub fn typed_session_valid(s : TypedSession) -> Bool {
-  if !cb_opt_u32(s.context) ||
+  if s.runtime.length() == 0 ||
+  !typed_is_tone(s.tone) ||
+  !typed_is_opt_badge(s.mark) ||
+  !typed_is_opt_state_lead(s.status_lead) ||
+  !cb_opt_u32(s.context) ||
   !cb_is_i54(s.pending) ||
   !cb_opt_i54(s.created_at) ||
   !cb_opt_i54(s.last_active_at) ||

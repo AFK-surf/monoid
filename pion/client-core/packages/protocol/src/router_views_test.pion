@@ -4151,14 +4151,14 @@ test "w47a router views: session, sessions, jobs, link, thread off-bus (unkeyed+
     ),
     (
       "link",
-      Topic::{ name: "link", params: [] },
+      Topic::{ name: "link", params: [("station", base_codec::json_str("ws1/st1"))] },
       "{\"state\":\"connecting\",\"message\":\"Reconnecting to the station over encrypted relay link\",\"retrying\":true,\"cause\":\"transient network reset during handover\"}",
       "{\"state\":\"online\",\"message\":\"Reconnecting to the station over encrypted relay link\",\"retrying\":false,\"cause\":\"transient network reset during handover\"}",
       false,
     ),
     (
       "thread",
-      Topic::{ name: "thread", params: [("station", base_codec::json_str("ws1/st1")), ("id", base_codec::json_int(42))] },
+      Topic::{ name: "thread", params: [("station", base_codec::json_str("ws1/st1")), ("thread", base_codec::json_int(42))] },
       th0,
       th1,
       false,
@@ -4167,6 +4167,19 @@ test "w47a router views: session, sessions, jobs, link, thread off-bus (unkeyed+
 
   for i in 0..<cases.length() {
     let (label, topic, raw0, raw1, expect_keyed_op) = cases[i]
+    let sub_fields : Array[(String, base_codec::Json)] = [("topic", base_codec::json_str(topic.name))]
+    for p in topic.params {
+      sub_fields.push(p)
+    }
+    let sub_req = base_codec::json_obj([
+      ("id", base_codec::json_int(i + 1)),
+      ("subscribe", base_codec::json_obj(sub_fields)),
+    ])
+    match parse_client_message(sub_req) {
+      ParseRequestResult::Ok(CoreRequest::Subscribe(_, parsed_t, _, _, _, _)) =>
+      rv_must(parsed_t.name == label && parsed_t.params.length() == topic.params.length(), label + " parse_client_message mismatch")
+      _ => rv_must(false, label + " failed parse_client_message")
+    }
     rv_must(wire_delta_view(label, false), label + " wire_delta_view(unkeyed) must be true")
     rv_must(wire_delta_view(label, true), label + " wire_delta_view(keyed) must be true")
     guard core_bus::view_read(label, raw0) is Some(v0) else { panic("bad v0 for " + label) }

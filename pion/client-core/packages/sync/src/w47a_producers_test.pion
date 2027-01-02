@@ -132,3 +132,104 @@ test "w47a evaluate_sessions_topic: waiting, valid View, and invalid Value fallb
   }
   core.stop()
 }
+
+fn w47a_json_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  protocol::json_equal(a, b)
+}
+
+test "w47a time parity: non-positive timestamps omitted, valid existing time preserved, invalid time falls back to Value" {
+  let rt = effect::Runtime::new()
+  let station = ChStation::new()
+  let core = ch_core(rt, station)
+  let st = ch_st("st1")
+  let c = core.station_clock()
+  let profile = core.chat_profile_reader(st)
+  let session_topic = protocol::Topic::{ name: "session", params: [("station", base_codec::json_str(st)), ("key", base_codec::json_str("s-t"))] }
+  let sessions_topic = protocol::Topic::{ name: "sessions", params: [("station", base_codec::json_str(st))] }
+  core.transcripts.sessions_listed.set(st, true)
+
+  // (a) createdAt: 0 / -1 and lastActiveAt: 0 must not emit time.createdAt / time.lastActiveAt.
+  let s_zero = "{\"key\":\"s-t\",\"runtime\":\"claude\",\"context\":128,\"createdAt\":0,\"lastActiveAt\":0,\"process\":\"idle\",\"pending\":0,\"title\":\"Zero\"}"
+  let s_neg = "{\"key\":\"s-t\",\"runtime\":\"claude\",\"context\":128,\"createdAt\":-1,\"lastActiveAt\":0,\"process\":\"idle\",\"pending\":0,\"title\":\"Neg\"}"
+  let th_zero = "{\"id\":9,\"surface\":\"web\",\"channel\":\"c1\",\"threadTs\":\"1\",\"title\":\"Z\",\"createdAt\":0,\"sessions\":[],\"last\":1,\"lastMessage\":{\"seq\":1,\"thread\":9,\"ts\":\"1\",\"authorKind\":\"person\",\"author\":\"u1\",\"text\":\"hi\",\"attachments\":[],\"quotes\":[],\"createdAt\":0},\"read\":1,\"unread\":0,\"people\":[]}"
+  for s_raw in [s_zero, s_neg] {
+    let detail_raw = "{\"session\":" + s_raw + ",\"threads\":[" + th_zero + "],\"turns\":[]}"
+    let d_doc = w47a_sync_parse(detail_raw)
+    let legacy_d = present::as_shaped("SessionDetail", present::present_times(present::cj_with(d_doc, "session", core.session_shown_of(w47a_sync_parse(s_raw), c, profile)), c))
+    w47a_sync_must(core.session_detail_threads_put(st, d_doc), "seed zero thread")
+    store::sessions_put(core.db, st, [w47a_sync_parse(s_raw)])
+    w47a_sync_must(store::session_detail_put(core.db, st, "s-t", d_doc), "seed zero detail")
+    match core.evaluate_session_topic(10L, session_topic) {
+      Some(protocol::CoreEvent::View(10L, core_bus::TypedView::Session(v))) => {
+        w47a_sync_must(v.session.time.is_none(), "zero/neg session must have time=None")
+        w47a_sync_must(v.threads.items.length() == 1 && v.threads.items[0].time.is_none(), "zero thread must have time=None")
+        match v.threads.items[0].last_message {
+          Some(m) => w47a_sync_must(m.time.is_none(), "zero message must have time=None")
+          None => panic("expected last_message")
+        }
+        let (_, wire) = core_bus::view_text(core_bus::TypedView::Session(v))
+        w47a_sync_must(w47a_json_eq(w47a_sync_parse(wire), legacy_d), "zero/neg session detail diff mismatch: " + wire + " vs " + base_codec::json_stringify(legacy_d))
+      }
+      _ => panic("expected View(Session) for zero/neg timestamps")
+    }
+    let legacy_s = base_codec::json_arr([present::as_shaped("Session", present::present_times(core.session_shown_of(w47a_sync_parse(s_raw), c, profile), c))])
+    match core.evaluate_sessions_topic(11L, sessions_topic) {
+      Some(protocol::CoreEvent::View(11L, core_bus::TypedView::Sessions(v))) => {
+        w47a_sync_must(v.items.items.length() == 1 && v.items.items[0].time.is_none(), "zero/neg sessions row must have time=None")
+        let (_, wire) = core_bus::view_text(core_bus::TypedView::Sessions(v))
+        w47a_sync_must(w47a_json_eq(w47a_sync_parse(wire), legacy_s), "zero/neg sessions diff mismatch")
+      }
+      _ => panic("expected View(Sessions) for zero/neg timestamps")
+    }
+  }
+
+  // (b) Existing valid `time` entries are preserved while `ms > 0L` keys update normally.
+  let kept_stamp = "{\"at\":1699999999000,\"ago\":\"1d\",\"full\":\"2023-11-14 22:13\",\"until\":\"now\",\"past\":true}"
+  let s_keep = "{\"key\":\"s-t\",\"runtime\":\"claude\",\"context\":128,\"createdAt\":0,\"lastActiveAt\":1700000001000,\"process\":\"idle\",\"pending\":0,\"title\":\"Keep\",\"time\":{\"custom\":" + kept_stamp + ",\"createdAt\":" + kept_stamp + "}}"
+  let th_keep = "{\"id\":9,\"surface\":\"web\",\"channel\":\"c1\",\"threadTs\":\"1\",\"title\":\"K\",\"createdAt\":0,\"sessions\":[],\"last\":1,\"lastMessage\":{\"seq\":1,\"thread\":9,\"ts\":\"1\",\"authorKind\":\"person\",\"author\":\"u1\",\"text\":\"hi\",\"attachments\":[],\"quotes\":[],\"createdAt\":0,\"time\":{\"custom\":" + kept_stamp + "}},\"read\":1,\"unread\":0,\"people\":[],\"time\":{\"custom\":" + kept_stamp + "}}"
+  let d_keep = w47a_sync_parse("{\"session\":" + s_keep + ",\"threads\":[" + th_keep + "],\"turns\":[]}")
+  let legacy_keep_d = present::as_shaped("SessionDetail", present::present_times(present::cj_with(d_keep, "session", core.session_shown_of(w47a_sync_parse(s_keep), c, profile)), c))
+  w47a_sync_must(core.session_detail_threads_put(st, d_keep), "seed keep thread")
+  store::sessions_put(core.db, st, [w47a_sync_parse(s_keep)])
+  w47a_sync_must(store::session_detail_put(core.db, st, "s-t", d_keep), "seed keep detail")
+  match core.evaluate_session_topic(12L, session_topic) {
+    Some(protocol::CoreEvent::View(12L, core_bus::TypedView::Session(v))) => {
+      let (_, wire) = core_bus::view_text(core_bus::TypedView::Session(v))
+      w47a_sync_must(wire.contains("\"custom\""), "existing custom stamp must be preserved")
+      w47a_sync_must(wire.contains("\"lastActiveAt\":{\"at\":1700000001000"), "positive lastActiveAt must be stamped")
+      w47a_sync_must(w47a_json_eq(w47a_sync_parse(wire), legacy_keep_d), "keep time session detail diff mismatch: " + wire + " vs " + base_codec::json_stringify(legacy_keep_d))
+    }
+    _ => panic("expected View(Session) with preserved valid time entries")
+  }
+  let legacy_keep_s = base_codec::json_arr([present::as_shaped("Session", present::present_times(core.session_shown_of(w47a_sync_parse(s_keep), c, profile), c))])
+  match core.evaluate_sessions_topic(13L, sessions_topic) {
+    Some(protocol::CoreEvent::View(13L, core_bus::TypedView::Sessions(v))) => {
+      let (_, wire) = core_bus::view_text(core_bus::TypedView::Sessions(v))
+      w47a_sync_must(w47a_json_eq(w47a_sync_parse(wire), legacy_keep_s), "keep time sessions diff mismatch")
+    }
+    _ => panic("expected View(Sessions) with preserved valid time entries")
+  }
+
+  // (c) Invalid `"time": {"x": 1}` or non-object `"time": 123` falls back to legacy CoreEvent::Value
+  // matching legacy `as_shaped` output verbatim.
+  for bad_time in ["{\"x\":1}", "123"] {
+    let s_bad_t = "{\"key\":\"s-t\",\"runtime\":\"claude\",\"context\":128,\"createdAt\":1700000000000,\"lastActiveAt\":1700000001000,\"process\":\"idle\",\"pending\":0,\"title\":\"Bad\",\"time\":" + bad_time + "}"
+    let d_bad_t = w47a_sync_parse("{\"session\":" + s_bad_t + ",\"threads\":[],\"turns\":[]}")
+    let legacy_bad_d = present::as_shaped("SessionDetail", present::present_times(present::cj_with(d_bad_t, "session", core.session_shown_of(w47a_sync_parse(s_bad_t), c, profile)), c))
+    store::sessions_put(core.db, st, [w47a_sync_parse(s_bad_t)])
+    w47a_sync_must(store::session_detail_put(core.db, st, "s-t", d_bad_t), "seed bad time detail")
+    match core.evaluate_session_topic(14L, session_topic) {
+      Some(protocol::CoreEvent::Value(14L, got, None)) =>
+      w47a_sync_must(w47a_json_eq(got, legacy_bad_d), "invalid time session fallback != legacy as_shaped")
+      _ => panic("expected legacy Value fallback for invalid session time: " + bad_time)
+    }
+    store::sessions_put(core.db, st, [w47a_sync_parse(s_bad_t)])
+    let legacy_bad_s = base_codec::json_arr([present::as_shaped("Session", present::present_times(core.session_shown_of(w47a_sync_parse(s_bad_t), c, profile), c))])
+    match core.evaluate_sessions_topic(15L, sessions_topic) {
+      Some(protocol::CoreEvent::Value(15L, got, None)) =>
+      w47a_sync_must(w47a_json_eq(got, legacy_bad_s), "invalid time sessions fallback != legacy as_shaped")
+      _ => panic("expected legacy Value fallback for invalid sessions time: " + bad_time)
+    }
+  }
+  core.stop()
+}

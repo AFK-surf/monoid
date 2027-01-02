@@ -59,7 +59,7 @@ test "w47a session: roundtrip, pv stripping, same_view, and numeric bounds" {
   let v_diff = w47a_read_ok("session", "{\"session\":" + w47a_sample_session_json("s2", 2048L) + ",\"threads\":[],\"turns\":[]}")
   w47a_must(!same_view(Some(v_clean), Some(v_diff)), "different sessions must not match")
 
-  // Reject invalid i54 / u32 / root shapes.
+  // Reject invalid i54 / u32 / root shapes / closed enums / empty runtime.
   for bad in [
     "[]",
     "{}",
@@ -68,9 +68,16 @@ test "w47a session: roundtrip, pv stripping, same_view, and numeric bounds" {
     "{\"session\":{\"key\":\"s1\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":1.5,\"statusText\":\"R\",\"tone\":\"accent\",\"titleText\":\"T\",\"agentText\":\"A\",\"runtimeText\":\"C\",\"efforts\":[]},\"threads\":[],\"turns\":[]}",
     "{\"session\":{\"key\":\"s1\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":9007199254740992,\"statusText\":\"R\",\"tone\":\"accent\",\"titleText\":\"T\",\"agentText\":\"A\",\"runtimeText\":\"C\",\"efforts\":[]},\"threads\":[],\"turns\":[]}",
     "{\"session\":" + w47a_sample_session_json("s1", 0L) + ",\"threads\":[],\"turns\":[{\"id\":\"t1\",\"kind\":\"user\",\"startedAt\":9007199254740992}]}",
+    "{\"session\":{\"key\":\"s1\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":0,\"statusText\":\"R\",\"tone\":\"purple\",\"titleText\":\"T\",\"agentText\":\"A\",\"runtimeText\":\"C\",\"efforts\":[]},\"threads\":[],\"turns\":[]}",
+    "{\"session\":{\"key\":\"s1\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":0,\"statusText\":\"R\",\"tone\":\"accent\",\"mark\":\"paused\",\"titleText\":\"T\",\"agentText\":\"A\",\"runtimeText\":\"C\",\"efforts\":[]},\"threads\":[],\"turns\":[]}",
+    "{\"session\":{\"key\":\"s1\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":0,\"statusText\":\"R\",\"tone\":\"accent\",\"statusLead\":\"unknown\",\"titleText\":\"T\",\"agentText\":\"A\",\"runtimeText\":\"C\",\"efforts\":[]},\"threads\":[],\"turns\":[]}",
+    "{\"session\":{\"key\":\"s1\",\"runtime\":\"\",\"process\":\"running\",\"pending\":0,\"statusText\":\"R\",\"tone\":\"accent\",\"titleText\":\"T\",\"agentText\":\"A\",\"runtimeText\":\"C\",\"efforts\":[]},\"threads\":[],\"turns\":[]}",
   ] {
     w47a_read_err("session", bad)
   }
+  // Open RuntimeKind (W1): custom non-empty runtime is accepted by core_bus.
+  let v_custom_rt = w47a_read_ok("session", "{\"session\":{\"key\":\"s1\",\"runtime\":\"custom_rt\",\"process\":\"running\",\"pending\":0,\"statusText\":\"R\",\"tone\":\"accent\",\"titleText\":\"T\",\"agentText\":\"A\",\"runtimeText\":\"Custom\",\"efforts\":[]},\"threads\":[],\"turns\":[]}")
+  w47a_must(view_text(v_custom_rt).1.contains("\"runtime\":\"custom_rt\""), "session must allow open non-empty runtime")
 }
 
 test "w47a sessions: array-rooted roundtrip, exact -0 normalization, same_view, invalid rejection" {
@@ -95,9 +102,16 @@ test "w47a sessions: array-rooted roundtrip, exact -0 normalization, same_view, 
     "[" + w47a_sample_session_json("s1", 4294967296L) + "]",
     "[{\"key\":\"s1\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":1.5,\"statusText\":\"R\",\"tone\":\"accent\",\"titleText\":\"T\",\"agentText\":\"A\",\"runtimeText\":\"C\",\"efforts\":[]}]",
     "[{\"key\":\"s1\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":9007199254740992,\"statusText\":\"R\",\"tone\":\"accent\",\"titleText\":\"T\",\"agentText\":\"A\",\"runtimeText\":\"C\",\"efforts\":[]}]",
+    "[{\"key\":\"s1\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":0,\"statusText\":\"R\",\"tone\":\"purple\",\"titleText\":\"T\",\"agentText\":\"A\",\"runtimeText\":\"C\",\"efforts\":[]}]",
+    "[{\"key\":\"s1\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":0,\"statusText\":\"R\",\"tone\":\"accent\",\"mark\":\"invalid\",\"titleText\":\"T\",\"agentText\":\"A\",\"runtimeText\":\"C\",\"efforts\":[]}]",
+    "[{\"key\":\"s1\",\"runtime\":\"claude\",\"process\":\"running\",\"pending\":0,\"statusText\":\"R\",\"tone\":\"accent\",\"statusLead\":\"nope\",\"titleText\":\"T\",\"agentText\":\"A\",\"runtimeText\":\"C\",\"efforts\":[]}]",
+    "[{\"key\":\"s1\",\"runtime\":\"\",\"process\":\"running\",\"pending\":0,\"statusText\":\"R\",\"tone\":\"accent\",\"titleText\":\"T\",\"agentText\":\"A\",\"runtimeText\":\"C\",\"efforts\":[]}]",
   ] {
     w47a_read_err("sessions", bad)
   }
+  // Open RuntimeKind (W1): custom non-empty runtime is accepted by core_bus.
+  let v_custom_rts = w47a_read_ok("sessions", "[{\"key\":\"s1\",\"runtime\":\"custom_rt\",\"process\":\"running\",\"pending\":0,\"statusText\":\"R\",\"tone\":\"green\",\"mark\":\"run\",\"statusLead\":\"wait\",\"titleText\":\"T\",\"agentText\":\"A\",\"runtimeText\":\"Custom\",\"efforts\":[]}]")
+  w47a_must(view_text(v_custom_rts).1.contains("\"runtime\":\"custom_rt\""), "sessions must allow open non-empty runtime")
 }
 
 test "w47a jobs: array-rooted roundtrip, defaults, same_view, invalid rejection" {

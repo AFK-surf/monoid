@@ -7,28 +7,84 @@ import "core_bus"
 import "session_state"
 import "views"
 
+// Open `RuntimeKind` (W1 15): core_bus allows any non-empty string for forward compatibility, while
+// `present::session_typed_of` enforces the 15 built-in values to match strict `as_shaped` fallback.
 fn st_is_runtime(s : String) -> Bool {
   s == "claude" || s == "codex" || s == "dsh" || s == "grok" || s == "cursor" || s == "devin" ||
   s == "hermes" || s == "agy" || s == "pi" || s == "copilot" || s == "kiro" || s == "fx" ||
   s == "vibe" || s == "acp" || s == "mar"
 }
 
-fn st_is_tone(s : String) -> Bool {
-  s == "accent" || s == "green" || s == "blue" || s == "red" || s == "amber" || s == "neutral"
+fn st_put_stamp(entries : Array[core_bus::TypedStampEntry], entry : core_bus::TypedStampEntry) -> Unit {
+  for i in 0..<entries.length() {
+    if entries[i].key == entry.key {
+      entries[i] = entry
+      return
+    }
+  }
+  entries.push(entry)
 }
 
-fn st_is_opt_badge(s : Option[String]) -> Bool {
-  match s {
-    None => true
-    Some(x) => x == "run" || x == "block" || x == "failed"
+fn st_stamp_entry_of(k : String, v : base_codec::Json) -> Option[core_bus::TypedStampEntry] {
+  guard v is base_codec::Json::Obj(_) else { return None }
+  let at = match base_codec::json_get(v, "at") {
+    Some(base_codec::Json::Num(n, _)) if n.is_finite() => n
+    _ => return None
+  }
+  guard st_req_str(v, "ago") is Some(ago) else { return None }
+  guard st_req_str(v, "full") is Some(full) else { return None }
+  guard st_req_str(v, "until") is Some(until) else { return None }
+  guard st_req_bool(v, "past") is Some(past) else { return None }
+  Some(core_bus::TypedStampEntry::{ key: k, stamp: core_bus::TypedStamp::{ at, ago, full, until, past } })
+}
+
+/// Validate an optional existing `"time"` map on raw JSON before merging generated stamps.
+/// Returns `Err(())` on invalid entries or non-object types so callers fall back to legacy `Value`.
+fn st_stamp_map_of(j : base_codec::Json) -> Result[Option[Array[core_bus::TypedStampEntry]], Unit] {
+  match base_codec::json_get(j, "time") {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(base_codec::Json::Obj(fs)) => {
+      let out : Array[core_bus::TypedStampEntry] = Array::with_capacity(fs.length())
+      for i in 0..<fs.length() {
+        match st_stamp_entry_of(fs[i].0, fs[i].1) {
+          Some(entry) => st_put_stamp(out, entry)
+          None => return Err(())
+        }
+      }
+      Ok(Some(out))
+    }
+    _ => Err(())
   }
 }
 
-fn st_is_opt_state_lead(s : Option[String]) -> Bool {
-  match s {
-    None => true
-    Some(x) => x == "need" || x == "done" || x == "wait" || x == "watch" || x == "decision" || x == "dismissed"
+/// Merge `ms > 0L` timestamps into an existing validated `time` map (matching `present_times`).
+fn st_merge_time(
+  existing : Option[Array[core_bus::TypedStampEntry]],
+  targets : Array[(String, Int64)],
+  c : PresentClock,
+) -> Option[core_bus::Fields[core_bus::TypedStampEntry]] {
+  let mut has_pos = false
+  for t in targets {
+    if t.1 > 0L {
+      has_pos = true
+      break
+    }
   }
+  let out = match existing {
+    Some(arr) => arr
+    None => {
+      if !has_pos {
+        return None
+      }
+      []
+    }
+  }
+  for t in targets {
+    if t.1 > 0L {
+      st_put_stamp(out, stamp_entry_typed(t.0, t.1, c))
+    }
+  }
+  Some(core_bus::Fields::of(out))
 }
 
 fn st_req_str(j : base_codec::Json, k : String) -> Option[String] {
@@ -186,7 +242,8 @@ fn st_message(j : base_codec::Json, c : PresentClock) -> Option[core_bus::TypedT
   guard st_opt_str(j, "ending") is Ok(ending) else { return None }
   guard st_req_i54(j, "createdAt") is Some(created_at) else { return None }
   guard st_opt_i54(j, "editedAt") is Ok(edited_at) else { return None }
-  let time = Some(core_bus::Fields::of([stamp_entry_typed("createdAt", created_at, c)]))
+  guard st_stamp_map_of(j) is Ok(existing_time) else { return None }
+  let time = st_merge_time(existing_time, [("createdAt", created_at)], c)
   Some(core_bus::TypedThreadMessage::{
     seq, thread, ts, author_kind, author, author_name, author_picture, author_model, author_runtime,
     text, attachments: core_bus::Rows::of(atts), quotes: core_bus::Rows::of(qs),
@@ -224,7 +281,8 @@ pub fn chat_thread_typed_of(j : base_codec::Json, c : PresentClock) -> Option[co
     match st_creator(p) { Some(tp) => people.push(tp); None => return None }
   }
   guard st_opt_str(j, "firstText") is Ok(first_text) else { return None }
-  let time = Some(core_bus::Fields::of([stamp_entry_typed("createdAt", created_at, c)]))
+  guard st_stamp_map_of(j) is Ok(existing_time) else { return None }
+  let time = st_merge_time(existing_time, [("createdAt", created_at)], c)
   Some(core_bus::TypedChatThread::{
     id, surface, channel, channel_name, thread_ts, title, created_by, creator,
     created_at, sessions: core_bus::Rows::of(sessions), last, last_message,
@@ -315,14 +373,20 @@ pub fn session_typed_of(
   if !st_check_raw_session_nums(raw) {
     return None
   }
+  guard st_stamp_map_of(raw) is Ok(existing_time) else { return None }
   let shown = views::session_shown(session_state::raw_session(raw), None, reads, lang=lang).as_typed()
-  if !st_is_runtime(shown.runtime) ||
-  !st_is_tone(shown.tone) ||
-  !st_is_opt_badge(shown.mark) ||
-  !st_is_opt_state_lead(shown.status_lead) {
+  if !st_is_runtime(shown.runtime) {
     return None
   }
-  let stamped = stamp_session_typed(shown, c)
+  let targets : Array[(String, Int64)] = []
+  if shown.created_at is Some(ms) && ms > 0L {
+    targets.push(("createdAt", ms))
+  }
+  if shown.last_active_at is Some(ms) && ms > 0L {
+    targets.push(("lastActiveAt", ms))
+  }
+  let time = st_merge_time(existing_time, targets, c)
+  let stamped = core_bus::TypedSession::{ ..shown, time }
   if !core_bus::typed_session_valid(stamped) {
     return None
   }
