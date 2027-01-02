@@ -836,6 +836,10 @@ if part ts; then
   if touches '^scripts/pion-fetch-retry'; then
     step "CI: pionc fetch timeout and retries" node --test scripts/pion-fetch-retry.test.mjs
   fi
+  # Previous stable pure-Pion release fetch, cache hit, rotation retry, and fail-closed SHA check.
+  if touches '^scripts/last-pion-release'; then
+    step "CI: last stable Pion release fetch and rotation retry" node --test scripts/last-pion-release.test.mjs
+  fi
   if touches '^scripts/(check\.sh|workflow-guards\.test\.mjs)$'; then
     step "CI: workflow-only guards" node --test scripts/workflow-guards.test.mjs
   fi
