@@ -193,6 +193,7 @@ test "a request asked with again, a newer one over, is told of where they never 
   let quiet = fn(row : String) -> String { row.replace("\"mine\":true,", "\"mine\":true,\"muted\":true,") }
   let cases : Array[(String, String, String)] = [
     ("theirs to answer since", cal_told("member", mail, [first, newer, over, still], then=("admin", 2)), "wait:4;wait:3;"),
+    ("the same, and under one more", cal_told("member", mail, [first, newer, over, cal_heard(true, cal_asks(CD_PLUGIN, at=5), 5), cal_heard(true, plugin, 5)], then=("admin", 2)), "wait:4;wait:3;wait:5;"),
     ("theirs as it came", cal_told("admin", mail, [first, newer, over, still]), "wait:3;wait:4;"),
     ("muted as it came", cal_told("admin", mail, [quiet(first), newer, over, still]), "wait:4;wait:3;"),
     ("muted, and they are named in it", cal_told("admin", mail, [quiet(first).replace("\"unread\":true,", "\"unread\":true,\"mentionedSeq\":3,"), newer, over, still]), "message:3;wait:4;"),
@@ -211,6 +212,16 @@ test "of many requests that wait in one chat, the latest eight they were told of
   for down in 1..=9 { rows.push(row(12 - down, 12)) }
   let got = cal_told("admin", "lin@example.com", rows)
   ch_must(got == "wait:3;wait:4;wait:5;wait:6;wait:7;wait:8;wait:9;wait:10;wait:11;wait:12;wait:4;wait:3;", got)
+}
+
+test "a request that waits on is told of once, however many newer ones come and are over one after the other" {
+  let rows : Array[String] = [cal_heard(true, cal_asks(CD_PLUGIN), 3)]
+  for at in 4..=14 {
+    rows.push(cal_heard(true, cal_asks(CD_PLUGIN, at~), at))
+    rows.push(cal_heard(true, cal_asks(CD_PLUGIN), at))
+  }
+  let got = cal_told("admin", "lin@example.com", rows)
+  ch_must(got == "wait:3;wait:4;wait:5;wait:6;wait:7;wait:8;wait:9;wait:10;wait:11;wait:12;wait:13;wait:14;", got)
 }
 
 test "what is asked in words of somebody else is told to none of the rest, what is said after it is, as any message: till it is answered too" {
