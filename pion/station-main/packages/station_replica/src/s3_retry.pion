@@ -53,6 +53,7 @@ fn S3Client::send_with_retry(
   limit : Int,
   on_first_send~ : Option[() -> Result[Unit, S3ErrorKind]] = None,
   first_reply~ : Option[Result[S3HttpResponse, String]] = None,
+  batch_cancelled~ : Bool = false,
 ) -> Result[S3HttpResponse, S3ErrorKind] {
   let max_retries = if self.retry_max > 0 && s3_is_idempotent_request(method_name, hdrs) {
     self.retry_max
@@ -79,7 +80,7 @@ fn S3Client::send_with_retry(
     match reply {
       Ok(res) => {
         if attempt < max_retries && s3_is_retryable_status(res.status) && self.can_retry_now() {
-          if !self.sleep_before_retry(attempt) {
+          if batch_cancelled || !self.sleep_before_retry(attempt) {
             return Err(S3ErrorKind::Cancelled)
           }
           attempt = attempt + 1
@@ -93,7 +94,7 @@ fn S3Client::send_with_retry(
           return Err(S3ErrorKind::Cancelled)
         }
         if attempt < max_retries && self.can_retry_now() {
-          if !self.sleep_before_retry(attempt) {
+          if batch_cancelled || !self.sleep_before_retry(attempt) {
             return Err(S3ErrorKind::Cancelled)
           }
           attempt = attempt + 1

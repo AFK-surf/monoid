@@ -75,7 +75,8 @@ test "s3_cold_tail: LiveVerifiedPacks::record evicts inactive oldest first with 
     "refuses to evict active entry")
 }
 
-test "s3_cold_tail: P2-3 FIFO eviction order ignores inverted jittered TTL deadlines" {
+test "s3_cold_tail: P2-3 FIFO eviction order ignores inverted jittered TTL deadlines" (w : World) {
+  station_sys::set_world(w)
   let mut p1 = ""
   let mut p2 = ""
   for i in 0..<64 {
@@ -98,6 +99,59 @@ test "s3_cold_tail: P2-3 FIFO eviction order ignores inverted jittered TTL deadl
   debug_assert(vp.record(p3, m3, 300L, max_packs=2, max_entries=10), "record p3 at t=300")
   debug_assert(!vp.packs.contains(p1) && vp.packs.contains(p2) && vp.packs.contains(p3),
     "older-recorded p1 evicted before newer-recorded p2 despite inverted TTL")
+
+  // P2-2: shared cursor skips a pack re-verified (new recorded_seq) after cursor build.
+  let vpc = LiveVerifiedPacks::new()
+  let ma : Map[String, Bool] = Map::new(); ma.set("b:s:a", true)
+  let mb : Map[String, Bool] = Map::new(); mb.set("b:s:b", true)
+  let mc : Map[String, Bool] = Map::new(); mc.set("b:s:c", true)
+  let md : Map[String, Bool] = Map::new(); md.set("b:s:d", true)
+  let me : Map[String, Bool] = Map::new(); me.set("b:s:e", true)
+  debug_assert(vpc.record("A", ma, 100L, max_packs=3, max_entries=10), "seed A")
+  debug_assert(vpc.record("B", mb, 200L, max_packs=3, max_entries=10), "seed B")
+  debug_assert(vpc.record("C", mc, 300L, max_packs=3, max_entries=10), "seed C")
+  let cur_abc = VpEvictCursor::new(None)
+  debug_assert(vpc.record("D", md, 400L, max_packs=3, max_entries=10, evict_cursor=Some(cur_abc)), "D evicts A")
+  debug_assert(!vpc.packs.contains("A") && vpc.packs.contains("B") && vpc.packs.contains("C"), "A evicted first")
+  // Re-verify B so it gets a newer recorded_seq than C while cur_abc still holds old (seq_B, "B").
+  debug_assert(vpc.record("B", mb, 450L, max_packs=3, max_entries=10, evict_cursor=Some(cur_abc)), "re-verify B")
+  debug_assert(vpc.record("E", me, 500L, max_packs=3, max_entries=10, evict_cursor=Some(cur_abc)), "E skips re-verified B and evicts C")
+  debug_assert(vpc.packs.contains("B") && vpc.packs.contains("D") && vpc.packs.contains("E") && !vpc.packs.contains("C"),
+    "re-verified B preserved and C evicted")
+
+  // P2-2: VP02 encode + decode preserves FIFO recorded_seq order across restart even with inverted TTLs.
+  let vp_ser = LiveVerifiedPacks::new()
+  let wall0 = 1700000000000L
+  debug_assert(vp_ser.record(p1, m1, 100L, max_packs=2, max_entries=10, now_wall_ms=wall0), "ser p1")
+  debug_assert(vp_ser.record(p2, m2, 200L, max_packs=2, max_entries=10, now_wall_ms=wall0), "ser p2")
+  let wire = match s3_verified_packs_encode(vp_ser.packs, wall0, 200L) { Some(b) => b; None => panic("encode fifo vp02") }
+  let vp_dec = LiveVerifiedPacks::new()
+  let _ = live_ok(s3_verified_packs_decode(wire, wall0 + 100L, 300L, vp_dec))
+  debug_assert(vp_dec.packs[p1].recorded_seq < vp_dec.packs[p2].recorded_seq, "decoded FIFO seq preserves p1 < p2")
+  debug_assert(vp_dec.record(p3, m3, 400L, max_packs=2, max_entries=10, now_wall_ms=wall0 + 200L), "evict after decode")
+  debug_assert(!vp_dec.packs.contains(p1) && vp_dec.packs.contains(p2) && vp_dec.packs.contains(p3),
+    "after VP02 round-trip, older p1 still evicted before newer p2")
+
+  // P2-3: dual-clock tightening without cursor deadline copy evicts expired B before valid C.
+  let vpd = LiveVerifiedPacks::new()
+  let wall_d = 1700000000000L
+  let ed : Map[String, Bool] = Map::new(); ed.set("b:s:d", true)
+  let ee : Map[String, Bool] = Map::new(); ee.set("b:s:e", true)
+  vpd.packs.set("A", LiveVerifiedPack::{ entries: ma, expires_at_mono_ms: 2000L, expires_at_wall_ms: wall_d + 2000L, recorded_seq: 1L })
+  vpd.packs.set("C", LiveVerifiedPack::{ entries: mc, expires_at_mono_ms: 2000L, expires_at_wall_ms: wall_d + 2000L, recorded_seq: 2L })
+  // B has 1000ms mono left but only 300ms wall left -> tighten_and_prune shortens B mono to 300ms.
+  vpd.packs.set("B", LiveVerifiedPack::{ entries: mb, expires_at_mono_ms: 1000L, expires_at_wall_ms: wall_d + 300L, recorded_seq: 3L })
+  vpd.total_entries = 3
+  vpd.next_record_seq = 3L
+  vpd.earliest_expires_at_mono_ms = 1000L
+  vpd.earliest_expires_at_wall_ms = wall_d + 300L
+  let cur_d = VpEvictCursor::new(None)
+  debug_assert(vpd.record("D", ed, 0L, max_packs=3, max_entries=10, now_wall_ms=wall_d, evict_cursor=Some(cur_d)), "D evicts A")
+  vpd.tighten_and_prune(0L, wall_d)
+  debug_assert(vpd.packs["B"].expires_at_mono_ms == 300L && vpd.earliest_expires_at_mono_ms == 300L, "B tightened to 300ms")
+  debug_assert(vpd.record("E", ee, 400L, max_packs=3, max_entries=10, now_wall_ms=wall_d + 400L, evict_cursor=Some(cur_d)), "E prunes expired B")
+  debug_assert(!vpd.packs.contains("B") && vpd.packs.contains("C") && vpd.packs.contains("D") && vpd.packs.contains("E"),
+    "expired B pruned, valid C preserved")
 }
 
 test "s3_cold_tail: live_objects_sink batches HEAD <=6 and preserves size=0 failure" (w : World) {
@@ -499,5 +553,98 @@ test "s3_cold_tail: real live_publish emits plan sub-phase logs, accurate mid-yi
   debug_assert(w_st is VerifiedPacksWriteStatus::Written && station_sys::stat_raw(vp_file).is_some(), "vp02 persisted before 412")
   s3_verified_packs_on_cancel(rig.root, "w1", rig.target, ORIGIN, 1700000034000L, 2000L, keeping, false, Err(s3_failed(err_b)))
   debug_assert(station_sys::stat_raw(vp_file).is_none(), "412 from mixed batch clears persisted VP02 file on cancel path")
+
+  // P1-1 R4: TOC [403, 412, Cancelled] returns 412 (not 403) and clears persisted VP02.
+  let mix_403_412_batch = fn(reqs : Array[(String, String, ImmArray[(String, String)], Bytes)]) -> Array[Result[station_replica::S3HttpResponse, String]] {
+    let out : Array[Result[station_replica::S3HttpResponse, String]] = []
+    for r in reqs {
+      if r.0 == "GET" && r.1.contains(p3_paths[0]) {
+        out.push(Ok(station_replica::S3HttpResponse::{ status: 403, headers: Map::new(), body: Bytes::new(0) }))
+      } else if r.0 == "GET" && r.1.contains(p3_paths[1]) {
+        out.push(Ok(station_replica::S3HttpResponse::{ status: 412, headers: Map::new(), body: Bytes::new(0) }))
+      } else if r.0 == "GET" && r.1.contains(p3_paths[2]) {
+        out.push(Err("S3 request cancelled"))
+      } else {
+        let hdrs : Map[String, String] = Map::new()
+        for p in r.2 { hdrs.set(p.0, p.1) }
+        out.push(base_send(r.0, r.1, hdrs, r.3))
+      }
+    }
+    out
+  }
+  let c403 = station_replica::S3Client::new(rig.target, fn() { 1700000035000L }, base_send, send_batch=Some(mix_403_412_batch))
+  let o403 = fn() -> Result[Catalog, String] { Ok(lpu_open(c403)) }
+  let cat403 = live_ok(o403())
+  let snap403 = LiveSnapshot::{ cat: cat403, view: live_ok(LiveView::new(c403, "w1", ORIGIN, cat403)), mod_seq: catalog_mod_seq(rig.target, "w1", ORIGIN), level: S3Level::{ ..seed_level, client: c403 }, ws: "w1", origin: ORIGIN, open_catalog: o403, open_plan: None }
+  let res403 = live_inventory_verified(snap403, w3, Some(LiveVerifiedPacks::new()), catalog_sweep_seq(rig.target, "w1", ORIGIN), 60000L, fn() { false }, fn() { 8000L })
+  let err403 = match res403 { Err(e) => e; Ok(_) => "" }
+  debug_assert(err403.contains("412"), "[403, 412, Cancelled] prioritizes 412 over 403, got: " + err403)
+  let keeping2 = S3Keeping::{
+    live: None, identity: "id2", known: None, done: "", tries: 0, again: -1L, to: 0L, at: None, reason: "",
+    local_change_head: "", local_change_tries: 0, local_change_streak: 0, step_yields: 0, zero_progress_yields: 0,
+    step_window_start_mono_ms: -1L, committed_since_boot: false, hard_evicts_seen: 0,
+    landed_chunks: Map::new(), landed_gen: "", pin_ticket: S3PinTicket::NotSent,
+    retained_logs: Map::new(), retained_logs_needs_verify: false,
+    verified_packs: LiveVerifiedPacks::new(), conditions_checked: Map::new(),
+  }
+  debug_assert(keeping2.verified_packs.record(small_locs[small_hashes[0]], seed_e, 1000L, now_wall_ms=1700000035000L), "seed keeping2")
+  debug_assert(s3_verified_packs_save_if_dirty(rig.root, "w1", rig.target, ORIGIN, 1700000035000L, 1000L, keeping2.verified_packs) is VerifiedPacksWriteStatus::Written, "vp02 saved")
+  s3_verified_packs_on_cancel(rig.root, "w1", rig.target, ORIGIN, 1700000036000L, 2000L, keeping2, false, Err(s3_failed(err403)))
+  debug_assert(station_sys::stat_raw(vp_file).is_none(), "412 from [403, 412, Cancelled] clears VP02 on disk")
+
+  // P1-1 R4: TOC [stale 404, Cancelled] (stop token unset) returns S3_STOPPED with 0 refresh / 0 extra GETs.
+  let w2 : Map[String, Bool] = Map::new()
+  w2.set(small_hashes[0], true)
+  w2.set(small_hashes[1], true)
+  let mut stale_mut = false
+  let mut stale_refreshes = 0
+  let mut stale_extra_gets = 0
+  let stale_cancel_batch = fn(reqs : Array[(String, String, ImmArray[(String, String)], Bytes)]) -> Array[Result[station_replica::S3HttpResponse, String]] {
+    let out : Array[Result[station_replica::S3HttpResponse, String]] = []
+    for r in reqs {
+      if r.0 == "GET" && r.1.contains(p3_paths[0]) {
+        if !stale_mut {
+          stale_mut = true
+          let c_other = lpu_open(seed_level.client)
+          let nb = "stale-cancel-marker".to_bytes()
+          let nh = crypto::sha256_hex(nb)
+          let _ = live_ok(c_other.stage_small(nh, nb.length(), "", fn() { Ok(nb) }))
+          live_ok(c_other.commit([], 1700000037000L))
+        }
+        out.push(Ok(station_replica::S3HttpResponse::{ status: 404, headers: Map::new(), body: Bytes::new(0) }))
+      } else if r.0 == "GET" && r.1.contains(p3_paths[1]) {
+        out.push(Err("S3 request cancelled"))
+      } else {
+        let hdrs : Map[String, String] = Map::new()
+        for p in r.2 { hdrs.set(p.0, p.1) }
+        out.push(base_send(r.0, r.1, hdrs, r.3))
+      }
+    }
+    out
+  }
+  let stale_serial = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if m == "GET" && u.contains("/objects/bundle/") { stale_extra_gets += 1 }
+    base_send(m, u, hs, b)
+  }
+  let csc = station_replica::S3Client::new(rig.target, fn() { 1700000038000L }, stale_serial, send_batch=Some(stale_cancel_batch))
+  let osc = fn() -> Result[Catalog, String] { stale_refreshes += 1; Ok(lpu_open(csc)) }
+  let catsc = live_ok(Catalog::open(csc, "w1", ORIGIN, None))
+  let snapsc = LiveSnapshot::{ cat: catsc, view: live_ok(LiveView::new(csc, "w1", ORIGIN, catsc)), mod_seq: catalog_mod_seq(rig.target, "w1", ORIGIN), level: S3Level::{ ..seed_level, client: csc }, ws: "w1", origin: ORIGIN, open_catalog: osc, open_plan: None }
+  let ressc = live_inventory_verified(snapsc, w2, Some(LiveVerifiedPacks::new()), catalog_sweep_seq(rig.target, "w1", ORIGIN), 60000L, fn() { false }, fn() { 9000L })
+  debug_assert(stale_mut && (match ressc { Err(e) => e == S3_STOPPED; Ok(_) => false }), "[stale 404, Cancelled] returns S3_STOPPED")
+  debug_assert(stale_refreshes == 0 && stale_extra_gets == 0, "[stale 404, Cancelled] issues 0 refresh and 0 extra GETs")
+
+  // P1-1 R4: HEAD [Cancelled, 412] returns 412; HEAD [Cancelled, Some(0)] returns Invalid S3 object size.
+  let held_h : Map[String, Bool] = Map::new()
+  let h_412 = live_objects_head_batch(
+    fn(_ks) { [Err(station_replica::S3ErrorKind::Cancelled), Err(station_replica::S3ErrorKind::HttpError(412, "PreconditionFailed"))] },
+    ["k0", "k1"], held_h,
+  )
+  debug_assert(match h_412 { Err(e) => e.contains("412"); Ok(_) => false }, "HEAD [Cancelled, 412] returns 412")
+  let h_zero = live_objects_head_batch(
+    fn(_ks) { [Err(station_replica::S3ErrorKind::Cancelled), Ok(Some(0L))] },
+    ["k0", "k1"], held_h,
+  )
+  debug_assert(match h_zero { Err(e) => e == "Invalid S3 object size"; Ok(_) => false }, "HEAD [Cancelled, Some(0)] returns Invalid S3 object size")
   brd_rm_rf(rig.root)
 }

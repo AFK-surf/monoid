@@ -464,3 +464,56 @@ test "P2-1: without retry budget batch preserves 503/Offline over sibling cancel
   debug_assert(sbr_head_tag(bh[0]) == "offline" && sbr_head_tag(bh[1]) == "cancelled", "Broker HEAD keeps Offline over sibling cancel")
   debug_assert(sbr_err_tag(br[0]) == "offline" && sbr_err_tag(br[1]) == "cancelled", "Broker RANGE keeps Offline over sibling cancel")
 }
+
+test "P2-1 R4: send_with_retry batch_cancelled checks can_retry_now exactly once and 0 times on 2xx" {
+  let target = sbp_target()
+  let mut dyn_calls = 0
+  let mut serial_resends = 0
+  let dyn_c = S3Client::new(
+    target,
+    fn() { 1000L },
+    fn(_m : String, _u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      serial_resends += 1
+      Ok(S3HttpResponse::{ status: 503, headers: Map::new(), body: Bytes::new(0) })
+    },
+    retry_max=1,
+    can_retry=Some(fn() {
+      dyn_calls += 1
+      // First call returns false, second would return true (must never be called!).
+      dyn_calls >= 2
+    }),
+    send_batch=Some(fn(reqs) {
+      let out : Array[Result[S3HttpResponse, String]] = []
+      for r in reqs {
+        if r.1.ends_with("/p/c") { out.push(Err("S3 request cancelled")) }
+        else { out.push(Ok(S3HttpResponse::{ status: 503, headers: Map::new(), body: Bytes::new(0) })) }
+      }
+      out
+    }),
+  )
+  let r_mix = dyn_c.get_range_batch([("p/a", Some(0L), 4, None), ("p/c", Some(0L), 4, None)])
+  debug_assert(dyn_calls == 1 && serial_resends == 0, "can_retry_now called strictly once, 0 resends: calls=" + dyn_calls.to_string())
+  debug_assert(sbr_err_tag(r_mix[0]) == "http:503" && sbr_err_tag(r_mix[1]) == "cancelled", "keeps 503 over sibling cancel when first can_retry=false")
+
+  let mut ok_can_retry = 0
+  let ok_h : Map[String, String] = Map::new()
+  ok_h.set("content-range", "bytes 0-3/10")
+  ok_h.set("content-length", "4")
+  let ok_c = S3Client::new(
+    target,
+    fn() { 1000L },
+    fn(_m : String, _u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      Ok(S3HttpResponse::{ status: 206, headers: ok_h, body: "abcd".to_bytes() })
+    },
+    retry_max=3,
+    can_retry=Some(fn() { ok_can_retry += 1; true }),
+    send_batch=Some(fn(reqs) {
+      let out : Array[Result[S3HttpResponse, String]] = []
+      for _ in reqs { out.push(Ok(S3HttpResponse::{ status: 206, headers: ok_h, body: "abcd".to_bytes() })) }
+      out
+    }),
+  )
+  let r_ok = ok_c.get_range_batch([("p/a", Some(0L), 4, None), ("p/b", Some(0L), 4, None)])
+  debug_assert(ok_can_retry == 0 && sbr_err_tag(r_ok[0]).starts_with("ok:") && sbr_err_tag(r_ok[1]).starts_with("ok:"),
+    "2xx batch never calls can_retry_now")
+}

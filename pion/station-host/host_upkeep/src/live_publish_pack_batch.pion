@@ -195,14 +195,30 @@ fn live_objects_head_batch(
     let chunk : Array[String] = []
     for i in pos..<end { chunk.push(pkeys[i]) }
     let replies = head_batch(chunk)
+    let mut force_clear_err = ""
+    let mut first_fatal = ""
+    let mut saw_stopped = false
     for j in 0..<chunk.length() {
       let r = if j < replies.length() { replies[j] } else { Err(station_replica::S3ErrorKind::Offline) }
-      match catalog_s3(r)? {
-        Some(n) if n > 0L => held.set(chunk[j], true)
-        Some(_) => return Err("Invalid S3 object size")
-        None => ()
+      match r {
+        Ok(Some(n)) if n > 0L => held.set(chunk[j], true)
+        Ok(Some(_)) => {
+          let e = "Invalid S3 object size"
+          if force_clear_err == "" { force_clear_err = e }
+          if first_fatal == "" { first_fatal = e }
+        }
+        Ok(None) => ()
+        Err(station_replica::S3ErrorKind::Cancelled) => saw_stopped = true
+        Err(k) => {
+          let e = s3_error_text(k)
+          if s3_error_clears_verified_packs(e) && force_clear_err == "" { force_clear_err = e }
+          if first_fatal == "" { first_fatal = e }
+        }
       }
     }
+    if force_clear_err != "" { return Err(force_clear_err) }
+    if first_fatal != "" { return Err(first_fatal) }
+    if saw_stopped { return Err(S3_STOPPED) }
     pos = end
   }
   Ok(())

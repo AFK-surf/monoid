@@ -53,21 +53,12 @@ struct LiveVerifiedPacks {
 struct VpEvictCursor {
   mut built : Bool
   active_locators : Option[Map[String, Bool]]
-  keys : Array[String]
+  keys : Array[(Int64, String)]
   mut idx : Int
-  mut pruned_mono_ms : Int64
-  mut pruned_wall_ms : Int64
 }
 
 fn VpEvictCursor::new(active_locators : Option[Map[String, Bool]]) -> VpEvictCursor {
-  VpEvictCursor::{
-    built: false,
-    active_locators: active_locators,
-    keys: [],
-    idx: 0,
-    pruned_mono_ms: -1L,
-    pruned_wall_ms: 0L,
-  }
+  VpEvictCursor::{ built: false, active_locators: active_locators, keys: [], idx: 0 }
 }
 
 struct VpWatermark {
@@ -155,6 +146,7 @@ fn vp_pending_has(real : String, rel : String) -> Bool {
 struct VerifiedPackRecord {
   locator : String
   expires_at_wall_ms : Int64
+  recorded_seq : Int64
   hash32s : Array[Bytes]
   others : Array[Bytes]
   wire_len : Int
@@ -235,6 +227,39 @@ fn vp_sort_records_desc(items : Array[VerifiedPackRecord]) -> Array[VerifiedPack
           dst.push(src[i]); i += 1
         } else {
           dst.push(src[j]); j += 1
+        }
+      }
+      while i < mid { dst.push(src[i]); i += 1 }
+      while j < right { dst.push(src[j]); j += 1 }
+      left += width * 2
+    }
+    src = dst
+    width = width * 2
+  }
+  src
+}
+
+// Bottom-up merge sort by `(recorded_seq, locator)` ascending so VP02 preserves FIFO order across restart.
+fn vp_sort_records_fifo(items : Array[VerifiedPackRecord]) -> Array[VerifiedPackRecord] {
+  let n = items.length()
+  if n <= 1 { return items }
+  let mut src = items
+  let mut width = 1
+  while width < n {
+    let dst : Array[VerifiedPackRecord] = []
+    let mut left = 0
+    while left < n {
+      let mid = if left + width < n { left + width } else { n }
+      let right = if left + width * 2 < n { left + width * 2 } else { n }
+      let mut i = left
+      let mut j = mid
+      while i < mid && j < right {
+        let a = src[i]
+        let b = src[j]
+        if a.recorded_seq < b.recorded_seq || (a.recorded_seq == b.recorded_seq && a.locator <= b.locator) {
+          dst.push(a); i += 1
+        } else {
+          dst.push(b); j += 1
         }
       }
       while i < mid { dst.push(src[i]); i += 1 }
@@ -579,7 +604,7 @@ fn vp_sort_evict_cands(arr : Array[(Int64, String)], lo : Int, hi : Int) -> Unit
 fn LiveVerifiedPacks::ensure_evict_cursor(self : LiveVerifiedPacks, cursor : VpEvictCursor) -> Unit {
   if cursor.built { return }
   let has_active_set = cursor.active_locators.is_some()
-  let cands : Array[(Int64, String)] = []
+  cursor.keys.clear()
   for k in self.packs.keys() {
     if has_active_set {
       if let Some(act) = cursor.active_locators {
@@ -587,11 +612,9 @@ fn LiveVerifiedPacks::ensure_evict_cursor(self : LiveVerifiedPacks, cursor : VpE
       }
     }
     // Evict inactive packs in verification write order (FIFO), ignoring jittered TTL inversion.
-    cands.push((self.packs[k].recorded_seq, k))
+    cursor.keys.push((self.packs[k].recorded_seq, k))
   }
-  if cands.length() > 1 { vp_sort_evict_cands(cands, 0, cands.length() - 1) }
-  cursor.keys.clear()
-  for c in cands { cursor.keys.push(c.1) }
+  if cursor.keys.length() > 1 { vp_sort_evict_cands(cursor.keys, 0, cursor.keys.length() - 1) }
   cursor.idx = 0
   cursor.built = true
 }
@@ -615,48 +638,35 @@ fn LiveVerifiedPacks::record(
   let adding_pack = !self.packs.contains(locator)
   let next_total = self.total_entries - prev_len + entries.length()
   let mut evicted = false
-  let mut used_cursor : Option[VpEvictCursor] = None
   if (adding_pack && self.packs.length() >= max_packs) || next_total > max_entries {
     // Do NOT call ensure_bounds() here: evictions only make earliest_expires_at_* conservatively
     // smaller, avoiding O(N^2) rescans on consecutive full-capacity replacements.
-    let cursor = match evict_cursor {
-      Some(c) => c
-      None => VpEvictCursor::new(active_locators)
-    }
-    used_cursor = Some(cursor)
-    let mono_safe = cursor.built && cursor.pruned_mono_ms >= 0L && now_mono_ms < cursor.pruned_mono_ms
-    let wall_safe = wall_ms <= 0L || cursor.pruned_wall_ms <= 0L || wall_ms < cursor.pruned_wall_ms
-    if !(mono_safe && wall_safe) {
-      let may_have_expired = self.packs.length() > 0 && (
-        now_mono_ms >= self.earliest_expires_at_mono_ms ||
-        (wall_ms > 0L && self.earliest_expires_at_wall_ms > 0L && wall_ms >= self.earliest_expires_at_wall_ms)
-      )
-      if may_have_expired {
-        self.tighten_and_prune(now_mono_ms, wall_ms)
-      }
-      if cursor.built {
-        cursor.pruned_mono_ms = if self.packs.length() > 0 { self.earliest_expires_at_mono_ms } else { -1L }
-        cursor.pruned_wall_ms = if self.packs.length() > 0 { self.earliest_expires_at_wall_ms } else { 0L }
-      }
+    let may_have_expired = self.packs.length() > 0 && (
+      now_mono_ms >= self.earliest_expires_at_mono_ms ||
+      (wall_ms > 0L && self.earliest_expires_at_wall_ms > 0L && wall_ms >= self.earliest_expires_at_wall_ms)
+    )
+    if may_have_expired {
+      self.tighten_and_prune(now_mono_ms, wall_ms)
     }
     let prev_after = match self.packs.get(locator) { Some(p) => p.entries.length(); None => 0 }
     let adding_after = !self.packs.contains(locator)
     if (adding_after && self.packs.length() >= max_packs) ||
     self.total_entries - prev_after + entries.length() > max_entries {
-      let was_built = cursor.built
-      self.ensure_evict_cursor(cursor)
-      if !was_built {
-        cursor.pruned_mono_ms = if self.packs.length() > 0 { self.earliest_expires_at_mono_ms } else { -1L }
-        cursor.pruned_wall_ms = if self.packs.length() > 0 { self.earliest_expires_at_wall_ms } else { 0L }
+      let cursor = match evict_cursor {
+        Some(c) => c
+        None => VpEvictCursor::new(active_locators)
       }
+      self.ensure_evict_cursor(cursor)
       while cursor.idx < cursor.keys.length() && (
         (adding_after && self.packs.length() >= max_packs) ||
         self.total_entries - prev_after + entries.length() > max_entries
       ) {
-        let drop_k = cursor.keys[cursor.idx]
+        let (cand_seq, drop_k) = cursor.keys[cursor.idx]
         cursor.idx += 1
         if drop_k == locator { continue }
         if let Some(dvp) = self.packs.get(drop_k) {
+          // Skip packs re-verified (new recorded_seq) after this cursor was built.
+          if dvp.recorded_seq != cand_seq { continue }
           self.total_entries -= dvp.entries.length()
           let _ = self.packs.remove(drop_k)
           evicted = true
@@ -685,12 +695,6 @@ fn LiveVerifiedPacks::record(
   }
   if exp_wall > 0L && (self.earliest_expires_at_wall_ms == 0L || exp_wall < self.earliest_expires_at_wall_ms) {
     self.earliest_expires_at_wall_ms = exp_wall
-  }
-  if let Some(cursor) = used_cursor {
-    if cursor.built {
-      if cursor.pruned_mono_ms < 0L || exp_mono < cursor.pruned_mono_ms { cursor.pruned_mono_ms = exp_mono }
-      if exp_wall > 0L && (cursor.pruned_wall_ms <= 0L || exp_wall < cursor.pruned_wall_ms) { cursor.pruned_wall_ms = exp_wall }
-    }
   }
   self.next_record_seq += 1L
   self.packs.set(locator, LiveVerifiedPack::{

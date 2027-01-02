@@ -62,15 +62,7 @@ pub fn S3Client::head_object_batch(
         continue
       }
       let first = replies[j]
-      let will_retry = self.retry_max > 0 && self.can_retry_now() && match first {
-        Ok(res) => s3_is_retryable_status(res.status)
-        Err(msg) => msg != "S3 request cancelled"
-      }
-      if cancelled && will_retry {
-        out[orig_i] = Err(S3ErrorKind::Cancelled)
-        continue
-      }
-      let r = match self.send_with_retry("HEAD", key, Map::new(), Bytes::new(0), Map::new(), 0, first_reply=Some(first)) {
+      let r = match self.send_with_retry("HEAD", key, Map::new(), Bytes::new(0), Map::new(), 0, first_reply=Some(first), batch_cancelled=cancelled) {
         Ok(res) => parse_head_object_reply(res)
         Err(e) => Err(e)
       }
@@ -145,15 +137,7 @@ pub fn S3Client::get_range_batch(
         continue
       }
       let first = replies[j]
-      let will_retry = self.retry_max > 0 && self.can_retry_now() && match first {
-        Ok(res) => s3_is_retryable_status(res.status)
-        Err(msg) => msg != "S3 request cancelled"
-      }
-      if cancelled && will_retry {
-        out[orig_i] = Err(S3ErrorKind::Cancelled)
-        continue
-      }
-      let r = match self.send_with_retry("GET", key, Map::new(), Bytes::new(0), req_hdrs[j], length, first_reply=Some(first)) {
+      let r = match self.send_with_retry("GET", key, Map::new(), Bytes::new(0), req_hdrs[j], length, first_reply=Some(first), batch_cancelled=cancelled) {
         Ok(res) => parse_get_range_reply(res, offset, length, etag)
         Err(e) => Err(e)
       }

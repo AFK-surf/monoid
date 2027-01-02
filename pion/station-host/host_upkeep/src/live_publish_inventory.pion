@@ -453,61 +453,69 @@ fn live_inventory_verified_inner(
     }
     if let Some(ss) = step_stats { ss.plan_pack_misses += batch_locs.length() }
     let batch_res = live_verify_pack_batch(snap, batch_locs, groups, st, verified_packs, now_mono_ms, active_locs, evict_cursor=Some(evict_cursor))
-    let mut saw_stopped = false
+    // Phase 1: classify all slots without issuing network rechecks.
+    let mut force_clear_err = ""
     let mut first_fatal = ""
+    let mut saw_stopped = false
+    let mut batch_added = 0
+    let stale_404_indices : Array[Int] = []
     for j in 0..<batch_locs.length() {
-      let locator = batch_locs[j]
-      let hashes = groups[locator]
+      let hashes = groups[batch_locs[j]]
       match batch_res[j] {
-        Ok(added) => {
-          packs_added += added
-          if added > 0 {
-            packs_since_flush += added
-            if packs_since_flush >= S3_VERIFIED_PACKS_FLUSH_MIN_PACKS {
-              let now_m = now_mono_ms()
-              if now_m - last_flush_mono_ms >= S3_VERIFIED_PACKS_FLUSH_INTERVAL_MS {
-                let flushed = match verified_packs { Some(vp) => vp.flush_disk(); None => false }
-                if flushed {
-                  packs_since_flush = 0
-                  last_flush_mono_ms = now_m
-                }
-              }
-            }
-          }
-        }
+        Ok(added) => batch_added += added
         Err(e) if e == S3_STOPPED => saw_stopped = true
         Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) => {
           let mut stale = snap.has_changed()
           if !stale {
             for hash in hashes { if b_seq.get(hash).unwrap_or(start_mod_seq) != snap.mod_seq { stale = true; break } }
           }
-          if !stale {
+          if stale {
+            stale_404_indices.push(j)
+          } else {
+            if s3_error_clears_verified_packs(e) && force_clear_err == "" { force_clear_err = e }
             if first_fatal == "" { first_fatal = e }
-          } else if !saw_stopped && first_fatal == "" {
-            if snap.has_changed() {
-              match snap.refresh() {
-                Ok(()) => ()
-                Err(re) if re == S3_STOPPED => { saw_stopped = true; continue }
-                Err(re) => { first_fatal = re; continue }
-              }
-            }
-            for hash in hashes {
-              match live_recheck_entry(snap, hash, st, verified_packs=verified_packs) {
-                Ok(()) => ()
-                Err(re) if re == S3_STOPPED => { saw_stopped = true; break }
-                Err(re) => { first_fatal = re; break }
-              }
-            }
-            if !saw_stopped && first_fatal == "" {
-              last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
-            }
           }
         }
-        Err(e) => if first_fatal == "" { first_fatal = e }
+        Err(e) => {
+          if s3_error_clears_verified_packs(e) && force_clear_err == "" { force_clear_err = e }
+          if first_fatal == "" { first_fatal = e }
+        }
       }
     }
+    // Phase 2: strict order-independent priority: force-clear > fatal > stopped > stale recheck.
+    if force_clear_err != "" { note_pack_ms(); return Err(force_clear_err) }
     if first_fatal != "" { note_pack_ms(); return Err(first_fatal) }
     if saw_stopped { note_pack_ms(); return Err(S3_STOPPED) }
+    if batch_added > 0 {
+      packs_added += batch_added
+      packs_since_flush += batch_added
+      if packs_since_flush >= S3_VERIFIED_PACKS_FLUSH_MIN_PACKS {
+        let now_m = now_mono_ms()
+        if now_m - last_flush_mono_ms >= S3_VERIFIED_PACKS_FLUSH_INTERVAL_MS {
+          let flushed = match verified_packs { Some(vp) => vp.flush_disk(); None => false }
+          if flushed {
+            packs_since_flush = 0
+            last_flush_mono_ms = now_m
+          }
+        }
+      }
+    }
+    for j in stale_404_indices {
+      let hashes = groups[batch_locs[j]]
+      if snap.has_changed() {
+        match snap.refresh() {
+          Ok(()) => ()
+          Err(re) => { note_pack_ms(); return Err(re) }
+        }
+      }
+      for hash in hashes {
+        match live_recheck_entry(snap, hash, st, verified_packs=verified_packs) {
+          Ok(()) => ()
+          Err(re) => { note_pack_ms(); return Err(re) }
+        }
+      }
+      last_mod_seq = live_sync_if_refreshed(snap, st, last_mod_seq)
+    }
     upos = uend
   }
   groups.clear(); b_seq.clear()
