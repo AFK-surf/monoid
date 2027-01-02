@@ -1034,8 +1034,8 @@ jobs:
           STATIC_C: ${{ needs.plan.outputs.static_c }}
         run: |
           set -euo pipefail
-          rm -f "$RUNNER_TEMP/early-static-bg.pid" "$RUNNER_TEMP/early-static-bg.status" "$RUNNER_TEMP/early-static-bg.status.tmp" "$RUNNER_TEMP/early-static-fail.txt" \
-            "$RUNNER_TEMP/early-py-bg.pid" "$RUNNER_TEMP/early-py-bg.status" "$RUNNER_TEMP/early-py-bg.status.tmp" "$RUNNER_TEMP/early-py-fail.txt" \
+          rm -f "$RUNNER_TEMP/early-static-bg.pid" "$RUNNER_TEMP/early-static-bg.status" "$RUNNER_TEMP/early-static-bg.status.tmp" "$RUNNER_TEMP/early-static-fail.txt" "$RUNNER_TEMP/early-static-done.fifo" \
+            "$RUNNER_TEMP/early-py-bg.pid" "$RUNNER_TEMP/early-py-bg.status" "$RUNNER_TEMP/early-py-bg.status.tmp" "$RUNNER_TEMP/early-py-fail.txt" "$RUNNER_TEMP/early-py-done.fifo" \
             "$RUNNER_TEMP/early-logs-printed" \
             "$RUNNER_TEMP/win_warm.log" "$RUNNER_TEMP/static_a.log" "$RUNNER_TEMP/static_struct_self.log" "$RUNNER_TEMP/static_struct.log" \
             "$RUNNER_TEMP/static_hermes.log" "$RUNNER_TEMP/static_b.log" "$RUNNER_TEMP/static_c.log" \
@@ -1051,6 +1051,13 @@ jobs:
             PID_STATIC_A=""; PID_STATIC_STRUCT_SELF=""; PID_STATIC_STRUCT=""; PID_STATIC_HERMES=""
             PID_STATIC_B=""; PID_STATIC_C=""
             PENDING=0
+            ev_fifo="$rtmp/early-static-done.fifo"
+            rm -f "$ev_fifo"
+            mkfifo "$ev_fifo"
+            # Hold O_RDWR briefly so opening pure O_RDONLY fd 8 never blocks, then drop fd 9 so EOF fires if every writer dies (e.g. SIGKILL).
+            exec 9<>"$ev_fifo"
+            exec 8<"$ev_fifo"
+            exec 9>&-
             kill_all() {
               local p
               for p in "$PID_WIN_WARM" "$PID_STATIC_A" "$PID_STATIC_STRUCT_SELF" "$PID_STATIC_STRUCT" "$PID_STATIC_HERMES" "$PID_STATIC_B" "$PID_STATIC_C"; do
@@ -1066,20 +1073,48 @@ jobs:
             }
             finish() {
               local frc="$1"
+              exec 8>&- 2>/dev/null || true
+              rm -f "$ev_fifo"
               printf "%s\n" "$frc" > "$rtmp/early-static-bg.status.tmp"
               mv "$rtmp/early-static-bg.status.tmp" "$rtmp/early-static-bg.status"
               exit "$frc"
             }
+            lane_wrap() {
+              set +e
+              _lw_child=""
+              _lw_done() {
+                local _frc="$1"
+                trap - TERM INT
+                printf "%s %d\n" "$BASHPID" "$_frc" >&7 2>/dev/null || true
+                exec 7>&-
+                exit "$_frc"
+              }
+              trap "[ -n \"\$_lw_child\" ] && kill \"\$_lw_child\" 2>/dev/null || true; [ -n \"\$_lw_child\" ] && wait \"\$_lw_child\" 2>/dev/null || true; _lw_done 143" TERM INT
+              "$@" 7>&- 8>&- &
+              _lw_child=$!
+              wait "$_lw_child"
+              _lw_done "$?"
+            }
+            spawn_static() {
+              exec 7>"$ev_fifo"
+              lane_wrap "$1" 8>&- &
+              LAST_PID=$!
+              exec 7>&-
+              PENDING=$((PENDING + 1))
+            }
             trap "trap - TERM; kill_all; finish 143" TERM
+            _run_win_warm() {
             (
               set -euo pipefail
               t="$(date +%s)"
               python3 -m unittest discover -s .github -p "test_win_warm.py" > "$rtmp/win_warm.log" 2>&1
               echo "win_warm: $(( $(date +%s) - t ))s" > "$rtmp/t_win_warm.txt"
-            ) &
-            PID_WIN_WARM=$!
-            PENDING=$((PENDING + 1))
+            )
+            }
+            spawn_static _run_win_warm
+            PID_WIN_WARM="$LAST_PID"
 
+            _run_static_a() {
             (
               set -euo pipefail
               t="$(date +%s)"
@@ -1093,36 +1128,44 @@ jobs:
               # (every network op arguments as the Pion side and bridge.ts send them, against what client/shell reads)
               node --test pion/client-core/test/shell-contract-parity.test.mjs
               echo "static_a: $(( $(date +%s) - t ))s" > "$rtmp/t_static_a.txt"
-            ) > "$rtmp/static_a.log" 2>&1 &
-            PID_STATIC_A=$!
-            PENDING=$((PENDING + 1))
+            ) > "$rtmp/static_a.log" 2>&1
+            }
+            spawn_static _run_static_a
+            PID_STATIC_A="$LAST_PID"
 
+            _run_static_struct_self() {
             (
               set -euo pipefail
               node pion/client-core/scripts/check-structure.mjs --self-test
-            ) > "$rtmp/static_struct_self.log" 2>&1 &
-            PID_STATIC_STRUCT_SELF=$!
-            PENDING=$((PENDING + 1))
+            ) > "$rtmp/static_struct_self.log" 2>&1
+            }
+            spawn_static _run_static_struct_self
+            PID_STATIC_STRUCT_SELF="$LAST_PID"
 
+            _run_static_struct() {
             (
               set -euo pipefail
               node pion/client-core/scripts/check-structure.mjs
-            ) > "$rtmp/static_struct.log" 2>&1 &
-            PID_STATIC_STRUCT=$!
-            PENDING=$((PENDING + 1))
+            ) > "$rtmp/static_struct.log" 2>&1
+            }
+            spawn_static _run_static_struct
+            PID_STATIC_STRUCT="$LAST_PID"
 
+            _run_static_hermes() {
             (
               set -euo pipefail
               # the STILLFAIL_CORE=pion apps zero-Hermes gate, fail-closed, on this runner ELF programs
               sh pion/app/scripts/check-zero-hermes-test.sh
-            ) > "$rtmp/static_hermes.log" 2>&1 &
-            PID_STATIC_HERMES=$!
-            PENDING=$((PENDING + 1))
+            ) > "$rtmp/static_hermes.log" 2>&1
+            }
+            spawn_static _run_static_hermes
+            PID_STATIC_HERMES="$LAST_PID"
 
             if [ "${STATIC_B:-true}" = "false" ]; then
               echo "static_b: skipped (unchanged inputs)" > "$rtmp/static_b.log"
               echo "static_b: skipped" > "$rtmp/t_static_b.txt"
             else
+              _run_static_b() {
               (
                 set -euo pipefail
                 t="$(date +%s)"
@@ -1144,15 +1187,17 @@ jobs:
                 "$rtmp/stillfail_host_android_test"
                 cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
                 echo "static_b: $(( $(date +%s) - t ))s" > "$rtmp/t_static_b.txt"
-              ) > "$rtmp/static_b.log" 2>&1 &
-              PID_STATIC_B=$!
-              PENDING=$((PENDING + 1))
+              ) > "$rtmp/static_b.log" 2>&1
+              }
+              spawn_static _run_static_b
+              PID_STATIC_B="$LAST_PID"
             fi
 
             if [ "${STATIC_C:-true}" = "false" ]; then
               echo "static_c: skipped (unchanged inputs)" > "$rtmp/static_c.log"
               echo "static_c: skipped" > "$rtmp/t_static_c.txt"
             else
+              _run_static_c() {
               (
                 set -euo pipefail
                 t="$(date +%s)"
@@ -1191,20 +1236,50 @@ jobs:
                 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/setup_lang_test.c -o "$rtmp/setup_lang_test"
                 "$rtmp/setup_lang_test"
                 echo "static_c: $(( $(date +%s) - t ))s" > "$rtmp/t_static_c.txt"
-              ) > "$rtmp/static_c.log" 2>&1 &
-              PID_STATIC_C=$!
-              PENDING=$((PENDING + 1))
+              ) > "$rtmp/static_c.log" 2>&1
+              }
+              spawn_static _run_static_c
+              PID_STATIC_C="$LAST_PID"
             fi
 
             while [ "$PENDING" -gt 0 ]; do
               done_pid=""
-              rc=0
-              wait -n -p done_pid || rc=$?
-              if [ -z "$done_pid" ]; then
-                echo "wait -n returned empty pid (rc=$rc)" > "$rtmp/early-static-fail.txt"
+              rc=""
+              if ! read -r done_pid rc <&8; then
+                fail_msg=""
+                fail_rc=1
+                for p in "$PID_WIN_WARM" "$PID_STATIC_A" "$PID_STATIC_STRUCT_SELF" "$PID_STATIC_STRUCT" "$PID_STATIC_HERMES" "$PID_STATIC_B" "$PID_STATIC_C"; do
+                  [ -n "$p" ] && [ "$p" -gt 1 ] || continue
+                  wrc=0
+                  wait "$p" || wrc=$?
+                  [ "$wrc" -ne 0 ] || wrc=1
+                  if [ -z "$fail_msg" ]; then
+                    case "$p" in
+                      "$PID_WIN_WARM") name="win_warm" ;;
+                      "$PID_STATIC_A") name="static_a" ;;
+                      "$PID_STATIC_STRUCT_SELF") name="static_struct_self" ;;
+                      "$PID_STATIC_STRUCT") name="static_struct" ;;
+                      "$PID_STATIC_HERMES") name="static_hermes" ;;
+                      "$PID_STATIC_B") name="static_b" ;;
+                      "$PID_STATIC_C") name="static_c" ;;
+                      *) name="unknown($p)" ;;
+                    esac
+                    fail_msg="$name (exit $wrc without completion event)"
+                    fail_rc="$wrc"
+                  fi
+                done
+                echo "${fail_msg:-completion fifo closed with $PENDING pending}" > "$rtmp/early-static-fail.txt"
+                kill_all
+                finish "$fail_rc"
+              fi
+              if ! [[ "$done_pid" =~ ^[0-9]+$ && "$rc" =~ ^[0-9]+$ ]]; then
+                echo "completion fifo returned malformed event ($done_pid $rc)" > "$rtmp/early-static-fail.txt"
                 kill_all
                 finish 1
               fi
+              wrc=0
+              wait "$done_pid" || wrc=$?
+              if [ "$rc" -eq 0 ] && [ "$wrc" -ne 0 ]; then rc="$wrc"; fi
               PENDING=$((PENDING - 1))
               case "$done_pid" in
                 "$PID_WIN_WARM") PID_WIN_WARM=""; name="win_warm" ;;
@@ -1214,7 +1289,11 @@ jobs:
                 "$PID_STATIC_HERMES") PID_STATIC_HERMES=""; name="static_hermes" ;;
                 "$PID_STATIC_B") PID_STATIC_B=""; name="static_b" ;;
                 "$PID_STATIC_C") PID_STATIC_C=""; name="static_c" ;;
-                *) name="unknown($done_pid)" ;;
+                *)
+                  echo "unexpected completion pid=$done_pid (rc=$rc)" > "$rtmp/early-static-fail.txt"
+                  kill_all
+                  finish 1
+                  ;;
               esac
               if [ "$rc" -ne 0 ]; then
                 echo "$name (exit $rc)" > "$rtmp/early-static-fail.txt"
@@ -1275,8 +1354,17 @@ jobs:
                   ;;
               esac
             }
+            ev_fifo="$rtmp/early-py-done.fifo"
+            rm -f "$ev_fifo"
+            mkfifo "$ev_fifo"
+            # Hold O_RDWR briefly so opening pure O_RDONLY fd 8 never blocks, then drop fd 9 so EOF fires if every writer dies (e.g. SIGKILL).
+            exec 9<>"$ev_fifo"
+            exec 8<"$ev_fifo"
+            exec 9>&-
             finish() {
               local rc="$1" pid
+              exec 8>&- 2>/dev/null || true
+              rm -f "$ev_fifo"
               for pid in "${!running[@]}"; do kill "$pid" 2>/dev/null || true; done
               wait || true
               if [ "${PY_GIT_MQ:-true}" != "false" ]; then
@@ -1293,6 +1381,33 @@ jobs:
               mv "$rtmp/early-py-bg.status.tmp" "$rtmp/early-py-bg.status"
               exit "$rc"
             }
+            spawn_py() {
+              local tname="$1"
+              exec 7>"$ev_fifo"
+              (
+                set +e
+                _lw_child=""
+                _lw_done() {
+                  local _frc="$1"
+                  trap - TERM INT
+                  printf "%s %d\n" "$BASHPID" "$_frc" >&7 2>/dev/null || true
+                  exec 7>&-
+                  exit "$_frc"
+                }
+                trap "[ -n \"\$_lw_child\" ] && kill \"\$_lw_child\" 2>/dev/null || true; [ -n \"\$_lw_child\" ] && wait \"\$_lw_child\" 2>/dev/null || true; _lw_done 143" TERM INT
+                (
+                  set -e
+                  start=$SECONDS
+                  run_test "$tname"
+                  echo "$tname: $((SECONDS - start))s" > "$rtmp/t_$tname.txt"
+                ) 7>&- 8>&- > "$rtmp/$tname.log" 2>&1 &
+                _lw_child=$!
+                wait "$_lw_child"
+                _lw_done "$?"
+              ) 8>&- &
+              running[$!]="$tname"
+              exec 7>&-
+            }
             trap "trap - TERM; finish 143" TERM
             next=0
             mq_done=0
@@ -1300,18 +1415,38 @@ jobs:
               while (( next < ${#queue[@]} && ${#running[@]} < 2 )); do
                 name="${queue[next++]}"
                 case "$name" in py_git_mq_*) : "${mq_start:=$SECONDS}" ;; esac
-                (
-                  set -e
-                  start=$SECONDS
-                  run_test "$name"
-                  echo "$name: $((SECONDS - start))s" > "$rtmp/t_$name.txt"
-                ) > "$rtmp/$name.log" 2>&1 &
-                running[$!]="$name"
+                spawn_py "$name"
               done
-              rc=0
-              wait -n -p pid || rc=$?
-              if [ -z "${pid:-}" ]; then
-                echo "wait -n returned empty pid (rc=$rc)" > "$rtmp/early-py-fail.txt"
+              pid=""
+              rc=""
+              if ! read -r pid rc <&8; then
+                fail_msg=""
+                fail_rc=1
+                for p in "${!running[@]}"; do
+                  wrc=0
+                  wait "$p" || wrc=$?
+                  [ "$wrc" -ne 0 ] || wrc=1
+                  name="${running[$p]}"
+                  group="$name"
+                  case "$name" in py_git_mq_*) group=py_git_mq ;; esac
+                  unset "running[$p]"
+                  if [ -z "$fail_msg" ]; then
+                    fail_msg="$group (exit $wrc without completion event)"
+                    fail_rc="$wrc"
+                  fi
+                done
+                echo "${fail_msg:-completion fifo closed with ${#running[@]} running}" > "$rtmp/early-py-fail.txt"
+                finish "$fail_rc"
+              fi
+              if ! [[ "$pid" =~ ^[0-9]+$ && "$rc" =~ ^[0-9]+$ ]]; then
+                echo "completion fifo returned malformed event ($pid $rc)" > "$rtmp/early-py-fail.txt"
+                finish 1
+              fi
+              wrc=0
+              wait "$pid" || wrc=$?
+              if [ "$rc" -eq 0 ] && [ "$wrc" -ne 0 ]; then rc="$wrc"; fi
+              if [ -z "${running[$pid]+x}" ]; then
+                echo "unexpected completion pid=$pid (rc=$rc)" > "$rtmp/early-py-fail.txt"
                 finish 1
               fi
               name="${running[$pid]}"
@@ -1519,6 +1654,31 @@ jobs:
           RC_SF=0; RC_APP=0; RC_UI_OTHER=0; RC_WASM_UI=0; RC_WASM_CORE=0
           RC_PY_SHARDED=0
           PENDING=0
+          EV_FIFO="$RUNNER_TEMP/pion-ui-lanes.fifo"
+          rm -f "$EV_FIFO"
+          mkfifo "$EV_FIFO"
+          # Hold O_RDWR briefly so opening pure O_RDONLY fd 8 never blocks, then drop fd 9 so EOF fires if every writer dies (e.g. SIGKILL).
+          exec 9<>"$EV_FIFO"
+          exec 8<"$EV_FIFO"
+          exec 9>&-
+          trap 'exec 8>&- 2>/dev/null || true; rm -f "$EV_FIFO"' EXIT
+
+          lane_wrap() {
+            set +e
+            _lw_child=""
+            _lw_done() {
+              local _frc="$1"
+              trap - TERM INT
+              printf '%s %d\n' "$BASHPID" "$_frc" >&7 2>/dev/null || true
+              exec 7>&-
+              exit "$_frc"
+            }
+            trap '[ -n "$_lw_child" ] && kill "$_lw_child" 2>/dev/null || true; [ -n "$_lw_child" ] && wait "$_lw_child" 2>/dev/null || true; _lw_done 143' TERM INT
+            "$@" 7>&- 8>&- &
+            _lw_child=$!
+            wait "$_lw_child"
+            _lw_done "$?"
+          }
 
           kill_bg() {
             local prefix spid
@@ -1631,43 +1791,58 @@ jobs:
             fi
             if [ "$native_slot" -eq 1 ] && [ "$UI_OK" -eq 1 ] && [ "$UI_OTHER_DONE" -eq 0 ]; then
               AUX_CUR="ui_other"
-              (
-                set -euo pipefail
-                t="$(date +%s)"
-                ui_other_args=()
-                if [ "$REACH_USE_AFFECTED" -eq 1 ] && [ -s "$REACH_IN/ui_other4.json" ]; then
-                  ui_other_args+=(--affected-from "$REACH_IN/ui_other4.json")
-                fi
-                if [ "$REACH_WRITE" -eq 1 ]; then
-                  ui_other_args+=(--write-reach "$REACH_OUT/ui_other4.json")
-                fi
-                nice -n 3 "$PIONC" test --release --json "${ui_other_args[@]}" pion/ui \
-                  -p sf_assets_data -p sf_assets_native -p sf_assets_web -p sf_test > "$RUNNER_TEMP/test_ui_other.json" 2>&1
-                echo "ui_other4: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_ui_other.txt"
-              ) &
+              _run_ui_other() {
+                (
+                  set -euo pipefail
+                  t="$(date +%s)"
+                  ui_other_args=()
+                  if [ "$REACH_USE_AFFECTED" -eq 1 ] && [ -s "$REACH_IN/ui_other4.json" ]; then
+                    ui_other_args+=(--affected-from "$REACH_IN/ui_other4.json")
+                  fi
+                  if [ "$REACH_WRITE" -eq 1 ]; then
+                    ui_other_args+=(--write-reach "$REACH_OUT/ui_other4.json")
+                  fi
+                  nice -n 3 "$PIONC" test --release --json "${ui_other_args[@]}" pion/ui \
+                    -p sf_assets_data -p sf_assets_native -p sf_assets_web -p sf_test > "$RUNNER_TEMP/test_ui_other.json" 2>&1
+                  echo "ui_other4: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_ui_other.txt"
+                )
+              }
+              exec 7>"$EV_FIFO"
+              lane_wrap _run_ui_other 8>&- &
               PID_AUX=$!
+              exec 7>&-
               PENDING=$((PENDING + 1))
             elif [ "$UI_OK" -eq 1 ] && [ "$WASM_UI_DONE" -eq 0 ]; then
               AUX_CUR="wasm_ui"
-              (
-                set -euo pipefail
-                t="$(date +%s)"
-                nice -n 5 env PION_CACHE_DIR="$HOME/.cache/pion/cas-wasm" PION_GIT_CACHE_DIR="$HOME/.cache/pion/git" \
+              _run_wasm_ui() {
+                (
+                  set -euo pipefail
+                  t="$(date +%s)"
+                  nice -n 5 env PION_CACHE_DIR="$HOME/.cache/pion/cas-wasm" PION_GIT_CACHE_DIR="$HOME/.cache/pion/git" \
                   "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" > "$RUNNER_TEMP/wasm_ui.log" 2>&1
-                echo "wasm_ui: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_wasm_ui.txt"
-              ) &
+                  echo "wasm_ui: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_wasm_ui.txt"
+                )
+              }
+              exec 7>"$EV_FIFO"
+              lane_wrap _run_wasm_ui 8>&- &
               PID_AUX=$!
+              exec 7>&-
               PENDING=$((PENDING + 1))
             elif [ "$APP_OK" -eq 1 ] && [ "$WASM_CORE_DONE" -eq 0 ]; then
               AUX_CUR="wasm_core"
-              (
-                set -euo pipefail
-                t="$(date +%s)"
-                nice -n 5 env PION_CACHE_DIR="$HOME/.cache/pion/cas-wasm" PION_GIT_CACHE_DIR="$HOME/.cache/pion/git" \
+              _run_wasm_core() {
+                (
+                  set -euo pipefail
+                  t="$(date +%s)"
+                  nice -n 5 env PION_CACHE_DIR="$HOME/.cache/pion/cas-wasm" PION_GIT_CACHE_DIR="$HOME/.cache/pion/git" \
                   "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm" > "$RUNNER_TEMP/wasm_core.log" 2>&1
-                echo "wasm_core: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_wasm_core.txt"
-              ) &
+                  echo "wasm_core: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_wasm_core.txt"
+                )
+              }
+              exec 7>"$EV_FIFO"
+              lane_wrap _run_wasm_core 8>&- &
               PID_AUX=$!
+              exec 7>&-
               PENDING=$((PENDING + 1))
             fi
           }
@@ -1694,50 +1869,70 @@ jobs:
               echo "py_sharded: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_sharded.log"
               echo "py_sharded: skipped" > "$RUNNER_TEMP/t_py_sharded.txt"
             else
-              (
-                t="$(date +%s)"
-                nice -n 10 python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1
-                echo "py_sharded: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_sharded.txt"
-              ) &
+              _run_py_sharded() {
+                (
+                  t="$(date +%s)"
+                  nice -n 10 python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1
+                  echo "py_sharded: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_sharded.txt"
+                )
+              }
+              exec 7>"$EV_FIFO"
+              lane_wrap _run_py_sharded 8>&- &
               PID_PY_SHARDED=$!
+              exec 7>&-
               PENDING=$((PENDING + 1))
             fi
-            "$PIONC" fmt --check pion/ui pion/app > "$RUNNER_TEMP/fmt.log" 2>&1 &
+            _run_fmt() {
+              "$PIONC" fmt --check pion/ui pion/app > "$RUNNER_TEMP/fmt.log" 2>&1
+            }
+            exec 7>"$EV_FIFO"
+            lane_wrap _run_fmt 8>&- &
             PID_FMT=$!
+            exec 7>&-
             PENDING=$((PENDING + 1))
-            (
-              set -euo pipefail
-              t="$(date +%s)"
-              bash scripts/pion-fetch-retry.sh "$PIONC" --json pion/app > "$RUNNER_TEMP/app-fetch.json" || { cat "$RUNNER_TEMP/app-fetch.json"; exit 1; }
-              bash scripts/pion-fetch-retry.sh "$PIONC" pion/ui >/dev/null
-              echo "fetch_deps: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_fetch_deps.txt"
-            ) > "$RUNNER_TEMP/fetch_deps.log" 2>&1 &
+            _run_fetch_deps() {
+              (
+                set -euo pipefail
+                t="$(date +%s)"
+                bash scripts/pion-fetch-retry.sh "$PIONC" --json pion/app > "$RUNNER_TEMP/app-fetch.json" || { cat "$RUNNER_TEMP/app-fetch.json"; exit 1; }
+                bash scripts/pion-fetch-retry.sh "$PIONC" pion/ui >/dev/null
+                echo "fetch_deps: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_fetch_deps.txt"
+              ) > "$RUNNER_TEMP/fetch_deps.log" 2>&1
+            }
+            exec 7>"$EV_FIFO"
+            lane_wrap _run_fetch_deps 8>&- &
             PID_FETCH_DEPS=$!
+            exec 7>&-
             PENDING=$((PENDING + 1))
           }
 
           # Fail fast if any early background gate already failed during cache restores.
           check_early_nonblock
 
-          (
-            set -euo pipefail
-            access_pids=""
-            for repo in pion pion-packages invar; do
-              (
-                if ! GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "https://github.com/AFK-surf/${repo}.git" HEAD >/dev/null 2>&1; then
-                  echo "::error::Cannot reach https://github.com/AFK-surf/${repo}.git (check PION_TOKEN secret scope)."
-                  exit 1
-                fi
-              ) &
-              access_pids="$access_pids $!"
-            done
-            rc_acc=0
-            for pid in $access_pids; do
-              wait "$pid" || rc_acc=1
-            done
-            exit "$rc_acc"
-          ) > "$RUNNER_TEMP/access.log" 2>&1 &
+          _run_access() {
+            (
+              set -euo pipefail
+              access_pids=""
+              for repo in pion pion-packages invar; do
+                (
+                  if ! GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "https://github.com/AFK-surf/${repo}.git" HEAD >/dev/null 2>&1; then
+                    echo "::error::Cannot reach https://github.com/AFK-surf/${repo}.git (check PION_TOKEN secret scope)."
+                    exit 1
+                  fi
+                ) &
+                access_pids="$access_pids $!"
+              done
+              rc_acc=0
+              for pid in $access_pids; do
+                wait "$pid" || rc_acc=1
+              done
+              exit "$rc_acc"
+            ) > "$RUNNER_TEMP/access.log" 2>&1
+          }
+          exec 7>"$EV_FIFO"
+          lane_wrap _run_access 8>&- &
           PID_ACCESS=$!
+          exec 7>&-
           PENDING=$((PENDING + 1))
 
           # On warm hit, start all $PIONC-dependent work immediately; on cold miss, wait for PID_BUILD first.
@@ -1747,24 +1942,29 @@ jobs:
             if [ "${TC_CACHE_HIT:-}" = "true" ]; then
               echo "::warning::toolchain cache reported hit but $PREFIX is incomplete; rebuilding"
             fi
-            (
-              set -eu
-              t="$(date +%s)"
-              PION_SRC="$RUNNER_TEMP/pion-src"
-              mkdir -p "$PION_SRC"
-              git -C "$PION_SRC" init -q
-              git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
-              git -C "$PION_SRC" fetch --depth 1 origin "$PION_SHA"
-              git -C "$PION_SRC" checkout -q FETCH_HEAD
-              SEED_FLAG=""
-              if [ "${USE_SEED:-}" = "true" ]; then
-                SEED_FLAG="--use-seed"
-              fi
-              sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
-              rm -rf "$PION_SRC"
-              echo "build: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_build.txt"
-            ) > "$RUNNER_TEMP/build.log" 2>&1 &
+            _run_build() {
+              (
+                set -eu
+                t="$(date +%s)"
+                PION_SRC="$RUNNER_TEMP/pion-src"
+                mkdir -p "$PION_SRC"
+                git -C "$PION_SRC" init -q
+                git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
+                git -C "$PION_SRC" fetch --depth 1 origin "$PION_SHA"
+                git -C "$PION_SRC" checkout -q FETCH_HEAD
+                SEED_FLAG=""
+                if [ "${USE_SEED:-}" = "true" ]; then
+                  SEED_FLAG="--use-seed"
+                fi
+                sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+                rm -rf "$PION_SRC"
+                echo "build: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_build.txt"
+              ) > "$RUNNER_TEMP/build.log" 2>&1
+            }
+            exec 7>"$EV_FIFO"
+            lane_wrap _run_build 8>&- &
             PID_BUILD=$!
+            exec 7>&-
             PENDING=$((PENDING + 1))
           fi
 
@@ -1772,18 +1972,34 @@ jobs:
           #   fetch_deps (+ synchronous prune on main/dispatch cache miss) -> core_app_calls + check_ui + check_app
           #   check_ui  -> sf+motion (Lane 1) + ui_other4 & wasm_ui (queued on Lane 3)
           #   check_app -> 13_core_app (Lane 2) + wasm_core (queued on Lane 3)
+          # Completion arrives over the dedicated FIFO (fd 8; no `wait -n` on bash 5.2.21).
           # Any prerequisite/check failure kills all active children immediately (fail-fast).
           while [ "$PENDING" -gt 0 ]; do
             check_early_nonblock
             done_pid=""
-            rc=0
-            wait -n -p done_pid || rc=$?
-            if [ -z "$done_pid" ]; then
-              echo "::error::wait -n returned empty pid (rc=$rc, pending=$PENDING)"
+            rc=""
+            if ! read -r done_pid rc <&8; then
+              for p in "$PID_ACCESS" \
+                       "$PID_BUILD" "$PID_FMT" "$PID_FETCH_DEPS" "$PID_CORE_CALLS" \
+                       "$PID_CHK_UI" "$PID_CHK_APP" "$PID_SF" "$PID_APP" "$PID_AUX" "$PID_PY_SHARDED"; do
+                [ -n "$p" ] && [ "$p" -gt 1 ] || continue
+                wrc=0
+                wait "$p" || wrc=$?
+                echo "::error::lane pid=$p exited without completion event (rc=$wrc, pending=$PENDING)"
+              done
               kill_active
               dump_logs
               exit 1
             fi
+            if ! [[ "$done_pid" =~ ^[0-9]+$ && "$rc" =~ ^[0-9]+$ ]]; then
+              echo "::error::completion fifo returned malformed event ($done_pid $rc, pending=$PENDING)"
+              kill_active
+              dump_logs
+              exit 1
+            fi
+            wrc=0
+            wait "$done_pid" || wrc=$?
+            if [ "$rc" -eq 0 ] && [ "$wrc" -ne 0 ]; then rc="$wrc"; fi
             PENDING=$((PENDING - 1))
             case "$done_pid" in
               "$PID_ACCESS")
@@ -1837,98 +2053,118 @@ jobs:
                   echo "core_calls: skipped (unchanged inputs)" > "$RUNNER_TEMP/core_calls.log"
                   echo "core_calls: skipped" > "$RUNNER_TEMP/t_core_calls.txt"
                 else
-                  (
-                    set -euo pipefail
-                    t="$(date +%s)"
-                    printf 'leak:mb_listen_open\n' > "$RUNNER_TEMP/lsan.supp"
-                    printf 'race:accept_main\n' > "$RUNNER_TEMP/tsan.supp"
-                    export LSAN_OPTIONS="suppressions=$RUNNER_TEMP/lsan.supp" TSAN_OPTIONS="suppressions=$RUNNER_TEMP/tsan.supp"
-                    # Use the host directory pionc resolved, including sparse checkouts. Failed attempts also write JSON.
-                    HOST_DIR="$(jq -ers 'map(select(.ok)) | last | .packages[] | select(.name == "host") | .dir' "$RUNNER_TEMP/app-fetch.json")" || {
-                      echo "::error::pionc fetch returned no host directory for pion/app"
-                      exit 1
-                    }
-                    LISTEN="$HOST_DIR/native/linux_listen.c"
-                    test -f "$LISTEN" || { echo "::error::Missing $LISTEN"; exit 1; }
-                    sans() {
-                      T="$1"; SAN="$2"
-                      cc -std=gnu11 -Wall -Wextra -Werror $SAN -Ipion/client-core/packages/core_abi/native pion/client-core/packages/core_runtime/native/core_app_calls_test.c \
-                        "$LISTEN" -lpthread -o "$RUNNER_TEMP/core_app_calls_test_$T"
-                      "$RUNNER_TEMP/core_app_calls_test_$T"
-                      cc -std=gnu11 -Wall -Wextra -Werror $SAN -Ipion/client-core/packages/core_abi/native pion/client-core/packages/core_runtime/native/core_app_calls_open_test.c \
-                        -lpthread -o "$RUNNER_TEMP/core_app_calls_open_test_$T"
-                      "$RUNNER_TEMP/core_app_calls_open_test_$T"
-                      cc -std=c11 -Wall -Wextra -Werror $SAN pion/client-core/packages/core_runtime/native/core_worker_slot_test.c \
-                        -lpthread -o "$RUNNER_TEMP/core_worker_slot_test_$T"
-                      "$RUNNER_TEMP/core_worker_slot_test_$T"
-                    }
-                    ( set -euo pipefail; sans plain "" ) &
-                    PID_PLAIN=$!
-                    ( set -euo pipefail; sans asan "-fsanitize=address,undefined" ) &
-                    PID_ASAN=$!
-                    ( set -euo pipefail; sans tsan "-fsanitize=thread" ) &
-                    PID_TSAN=$!
-                    # core_turn_watch.h reads a stopped thread's registers in each machine's own way; pion-client-core-test
-                    # runs its test on arm64, so run it here on x86_64 in parallel with the other core_calls lanes.
+                  _run_core_calls() {
                     (
                       set -euo pipefail
-                      TIMEFORMAT="core_turn_watch_test on $(uname -m): %3R s"
-                      time {
-                        cc -O2 -Wall -Wextra -Werror -Ipion/client-core/packages/core_abi/native -std=gnu11 -fno-omit-frame-pointer \
-                          -fsanitize=address,undefined pion/client-core/packages/core_runtime/native/core_turn_watch_test.c \
-                          -lpthread -o "$RUNNER_TEMP/core_turn_watch_test" &&
-                          "$RUNNER_TEMP/core_turn_watch_test"
+                      t="$(date +%s)"
+                      printf 'leak:mb_listen_open\n' > "$RUNNER_TEMP/lsan.supp"
+                      printf 'race:accept_main\n' > "$RUNNER_TEMP/tsan.supp"
+                      export LSAN_OPTIONS="suppressions=$RUNNER_TEMP/lsan.supp" TSAN_OPTIONS="suppressions=$RUNNER_TEMP/tsan.supp"
+                      # Use the host directory pionc resolved, including sparse checkouts. Failed attempts also write JSON.
+                      HOST_DIR="$(jq -ers 'map(select(.ok)) | last | .packages[] | select(.name == "host") | .dir' "$RUNNER_TEMP/app-fetch.json")" || {
+                        echo "::error::pionc fetch returned no host directory for pion/app"
+                        exit 1
                       }
-                    ) > "$RUNNER_TEMP/turn-watch.log" 2>&1 &
-                    PID_TURN_WATCH=$!
-                    RC_PLAIN=0; RC_ASAN=0; RC_TSAN=0; RC_TURN_WATCH=0
-                    wait "$PID_PLAIN" || RC_PLAIN=$?
-                    wait "$PID_ASAN" || RC_ASAN=$?
-                    wait "$PID_TSAN" || RC_TSAN=$?
-                    wait "$PID_TURN_WATCH" || RC_TURN_WATCH=$?
-                    cat "$RUNNER_TEMP/turn-watch.log" 2>/dev/null || true
-                    test "$RC_PLAIN" -eq 0
-                    test "$RC_ASAN" -eq 0
-                    test "$RC_TSAN" -eq 0
-                    test "$RC_TURN_WATCH" -eq 0
-                    echo "core_calls: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_core_calls.txt"
-                  ) > "$RUNNER_TEMP/core_calls.log" 2>&1 &
+                      LISTEN="$HOST_DIR/native/linux_listen.c"
+                      test -f "$LISTEN" || { echo "::error::Missing $LISTEN"; exit 1; }
+                      sans() {
+                        T="$1"; SAN="$2"
+                        cc -std=gnu11 -Wall -Wextra -Werror $SAN -Ipion/client-core/packages/core_abi/native pion/client-core/packages/core_runtime/native/core_app_calls_test.c \
+                          "$LISTEN" -lpthread -o "$RUNNER_TEMP/core_app_calls_test_$T"
+                        "$RUNNER_TEMP/core_app_calls_test_$T"
+                        cc -std=gnu11 -Wall -Wextra -Werror $SAN -Ipion/client-core/packages/core_abi/native pion/client-core/packages/core_runtime/native/core_app_calls_open_test.c \
+                          -lpthread -o "$RUNNER_TEMP/core_app_calls_open_test_$T"
+                        "$RUNNER_TEMP/core_app_calls_open_test_$T"
+                        cc -std=c11 -Wall -Wextra -Werror $SAN pion/client-core/packages/core_runtime/native/core_worker_slot_test.c \
+                          -lpthread -o "$RUNNER_TEMP/core_worker_slot_test_$T"
+                        "$RUNNER_TEMP/core_worker_slot_test_$T"
+                      }
+                      ( set -euo pipefail; sans plain "" ) &
+                      PID_PLAIN=$!
+                      ( set -euo pipefail; sans asan "-fsanitize=address,undefined" ) &
+                      PID_ASAN=$!
+                      ( set -euo pipefail; sans tsan "-fsanitize=thread" ) &
+                      PID_TSAN=$!
+                      # core_turn_watch.h reads a stopped thread's registers in each machine's own way; pion-client-core-test
+                      # runs its test on arm64, so run it here on x86_64 in parallel with the other core_calls lanes.
+                      (
+                        set -euo pipefail
+                        TIMEFORMAT="core_turn_watch_test on $(uname -m): %3R s"
+                        time {
+                          cc -O2 -Wall -Wextra -Werror -Ipion/client-core/packages/core_abi/native -std=gnu11 -fno-omit-frame-pointer \
+                            -fsanitize=address,undefined pion/client-core/packages/core_runtime/native/core_turn_watch_test.c \
+                            -lpthread -o "$RUNNER_TEMP/core_turn_watch_test" &&
+                            "$RUNNER_TEMP/core_turn_watch_test"
+                        }
+                      ) > "$RUNNER_TEMP/turn-watch.log" 2>&1 &
+                      PID_TURN_WATCH=$!
+                      RC_PLAIN=0; RC_ASAN=0; RC_TSAN=0; RC_TURN_WATCH=0
+                      wait "$PID_PLAIN" || RC_PLAIN=$?
+                      wait "$PID_ASAN" || RC_ASAN=$?
+                      wait "$PID_TSAN" || RC_TSAN=$?
+                      wait "$PID_TURN_WATCH" || RC_TURN_WATCH=$?
+                      cat "$RUNNER_TEMP/turn-watch.log" 2>/dev/null || true
+                      test "$RC_PLAIN" -eq 0
+                      test "$RC_ASAN" -eq 0
+                      test "$RC_TSAN" -eq 0
+                      test "$RC_TURN_WATCH" -eq 0
+                      echo "core_calls: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_core_calls.txt"
+                    ) > "$RUNNER_TEMP/core_calls.log" 2>&1
+                  }
+                  exec 7>"$EV_FIFO"
+                  lane_wrap _run_core_calls 8>&- &
                   PID_CORE_CALLS=$!
+                  exec 7>&-
                   PENDING=$((PENDING + 1))
                 fi
                 T_CHK0="$(date +%s)"
-                (
-                  t="$(date +%s)"
-                  "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json"
-                  echo "$(( $(date +%s) - t ))" > "$RUNNER_TEMP/t_chk_ui.txt"
-                ) &
+                _run_chk_ui() {
+                  (
+                    t="$(date +%s)"
+                    "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json"
+                    echo "$(( $(date +%s) - t ))" > "$RUNNER_TEMP/t_chk_ui.txt"
+                  )
+                }
+                exec 7>"$EV_FIFO"
+                lane_wrap _run_chk_ui 8>&- &
                 PID_CHK_UI=$!
+                exec 7>&-
                 PENDING=$((PENDING + 1))
-                (
-                  t="$(date +%s)"
-                  "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json"
-                  echo "$(( $(date +%s) - t ))" > "$RUNNER_TEMP/t_chk_app.txt"
-                ) &
+                _run_chk_app() {
+                  (
+                    t="$(date +%s)"
+                    "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json"
+                    echo "$(( $(date +%s) - t ))" > "$RUNNER_TEMP/t_chk_app.txt"
+                  )
+                }
+                exec 7>"$EV_FIFO"
+                lane_wrap _run_chk_app 8>&- &
                 PID_CHK_APP=$!
+                exec 7>&-
                 PENDING=$((PENDING + 1))
-                (
-                  set -euo pipefail
-                  t="$(date +%s)"
-                  app_reach_args=()
-                  if [ "$REACH_USE_AFFECTED" -eq 1 ] && [ -s "$REACH_IN/app16.json" ]; then
-                    app_reach_args+=(--affected-from "$REACH_IN/app16.json")
-                  fi
-                  if [ "$REACH_WRITE" -eq 1 ]; then
-                    app_reach_args+=(--write-reach "$REACH_OUT/app16.json")
-                  fi
-                  GLIBC_TUNABLES=glibc.malloc.top_pad=2097152:glibc.malloc.trim_threshold=8388608:glibc.malloc.mmap_threshold=8388608 \
-                    PION_CAS_TRACE=1 "$PIONC" test --release --json "${app_reach_args[@]}" pion/app \
-                    -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
-                    -p app_state -p settings -p sfgraphic -p sfnoel -p sffixture -p sfreplay \
-                    -p sfdesk -p sf_smoke -p sfkept -p sfnoel_threep -p sflink_native
-                  echo "13_core_app: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_app.txt"
-                ) > "$RUNNER_TEMP/test_app.json" 2>&1 &
+                _run_app() {
+                  (
+                    set -euo pipefail
+                    t="$(date +%s)"
+                    app_reach_args=()
+                    if [ "$REACH_USE_AFFECTED" -eq 1 ] && [ -s "$REACH_IN/app16.json" ]; then
+                      app_reach_args+=(--affected-from "$REACH_IN/app16.json")
+                    fi
+                    if [ "$REACH_WRITE" -eq 1 ]; then
+                      app_reach_args+=(--write-reach "$REACH_OUT/app16.json")
+                    fi
+                    GLIBC_TUNABLES=glibc.malloc.top_pad=2097152:glibc.malloc.trim_threshold=8388608:glibc.malloc.mmap_threshold=8388608 \
+                      PION_CAS_TRACE=1 "$PIONC" test --release --json "${app_reach_args[@]}" pion/app \
+                      -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
+                      -p app_state -p settings -p sfgraphic -p sfnoel -p sffixture -p sfreplay \
+                      -p sfdesk -p sf_smoke -p sfkept -p sfnoel_threep -p sflink_native
+                    echo "13_core_app: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_app.txt"
+                  ) > "$RUNNER_TEMP/test_app.json" 2>&1
+                }
+                exec 7>"$EV_FIFO"
+                lane_wrap _run_app 8>&- &
                 PID_APP=$!
+                exec 7>&-
                 PENDING=$((PENDING + 1))
                 ;;
               "$PID_CORE_CALLS")
@@ -1946,31 +2182,36 @@ jobs:
                   exit 1
                 fi
                 UI_OK=1
-                (
-                  set -euo pipefail
-                  t="$(date +%s)"
-                  sf_reach_args=()
-                  if [ "$REACH_USE_AFFECTED" -eq 1 ] && [ -d "$REACH_IN/sf" ]; then
-                    sf_reach_args+=(--affected-from-dir "$REACH_IN/sf")
-                  fi
-                  if [ "$REACH_WRITE" -eq 1 ]; then
-                    sf_reach_args+=(--write-reach-dir "$REACH_OUT/sf")
-                  fi
-                  env -u STILLFAIL_APP_MOD python3 pion/app/scripts/ci_run_sharded_tests.py pion/ui/packages/sf \
-                    --shard 1/1 \
-                    --motion-fps 60,120 \
-                    --motion-include-file-substr button_reshape \
-                    --motion-include-file-substr menu_node_beside \
-                    --motion-include-file-substr panel_live_motion \
-                    --motion-include-file-substr panel_steps_motion \
-                    --motion-include-file edge_look_node_wbtest_test.pion \
-                    --motion-include-file key_pad_bar_node_wbtest_test.pion \
-                    --motion-include-file progress_node_wbtest_test.pion \
-                    --motion-include-file-substr switch_node_wbtest \
-                    --chunk-size 32 --motion-chunk-size 4 --jobs 4 "${sf_reach_args[@]}" > "$RUNNER_TEMP/sf_and_motion.log" 2>&1
-                  echo "sf+motion: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sf.txt"
-                ) &
+                _run_sf() {
+                  (
+                    set -euo pipefail
+                    t="$(date +%s)"
+                    sf_reach_args=()
+                    if [ "$REACH_USE_AFFECTED" -eq 1 ] && [ -d "$REACH_IN/sf" ]; then
+                      sf_reach_args+=(--affected-from-dir "$REACH_IN/sf")
+                    fi
+                    if [ "$REACH_WRITE" -eq 1 ]; then
+                      sf_reach_args+=(--write-reach-dir "$REACH_OUT/sf")
+                    fi
+                    env -u STILLFAIL_APP_MOD python3 pion/app/scripts/ci_run_sharded_tests.py pion/ui/packages/sf \
+                      --shard 1/1 \
+                      --motion-fps 60,120 \
+                      --motion-include-file-substr button_reshape \
+                      --motion-include-file-substr menu_node_beside \
+                      --motion-include-file-substr panel_live_motion \
+                      --motion-include-file-substr panel_steps_motion \
+                      --motion-include-file edge_look_node_wbtest_test.pion \
+                      --motion-include-file key_pad_bar_node_wbtest_test.pion \
+                      --motion-include-file progress_node_wbtest_test.pion \
+                      --motion-include-file-substr switch_node_wbtest \
+                      --chunk-size 32 --motion-chunk-size 4 --jobs 4 "${sf_reach_args[@]}" > "$RUNNER_TEMP/sf_and_motion.log" 2>&1
+                    echo "sf+motion: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sf.txt"
+                  )
+                }
+                exec 7>"$EV_FIFO"
+                lane_wrap _run_sf 8>&- &
                 PID_SF=$!
+                exec 7>&-
                 PENDING=$((PENDING + 1))
                 maybe_start_aux
                 ;;
@@ -2010,8 +2251,16 @@ jobs:
                 PID_PY_SHARDED=""
                 RC_PY_SHARDED=$rc
                 ;;
+              *)
+                echo "::error::unexpected completion pid=$done_pid (rc=$rc, pending=$PENDING)"
+                kill_active
+                dump_logs
+                exit 1
+                ;;
             esac
           done
+          exec 8>&- 2>/dev/null || true
+          rm -f "$EV_FIFO"
 
           RC_EARLY_STATIC=0
           wait_bg early-static-bg "early static gates" || RC_EARLY_STATIC=$?
