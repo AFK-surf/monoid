@@ -453,13 +453,21 @@ export class Station extends DurableObject<StationEnv> {
       }
       await this.#clearScheduleDue(cleared);
     }
+    const liveOnly = body.liveOnly === true;
     // One opening is told as it opens, and is a socket already to the Directory, which would else stop telling it.
-    if (this.#opening > 0) {
+    // `liveOnly` deliveries never queue into `#framesMeanwhile` or claim live while still opening.
+    if (this.#opening > 0 && !liveOnly) {
       if (body.state) this.#toldMeanwhile = true;
       this.#framesMeanwhile.push(...(body.frames ?? []));
     }
     if (body.state && !(await this.#sendState(station, body.frame))) return { live: false };
-    for (const frame of body.frames ?? []) this.#send(frame);
+    let sentAny = false;
+    for (const frame of body.frames ?? []) {
+      if (this.#send(frame)) sentAny = true;
+    }
+    if (liveOnly) {
+      return { live: (body.frames?.length ?? 0) > 0 ? sentAny : this.#open().length > 0 };
+    }
     return { live: this.#open().length > 0 || this.#opening > 0 };
   }
 
@@ -541,7 +549,7 @@ export class Station extends DurableObject<StationEnv> {
       if (!sendIfOpen(ws, frame)) {
         clearTimeout(timer);
         this.#pendingRpcs.delete(id);
-        resolve({ ok: false, status: 503, error: "station_disconnected" });
+        resolve({ ok: false, status: 503, error: "station_offline" });
       }
     });
   }
@@ -613,8 +621,12 @@ export class Station extends DurableObject<StationEnv> {
     for (const ws of this.#open()) this.#drop(ws, CLOSE.removed, "station_removed");
   }
 
-  #send(frame: string): void {
-    for (const ws of this.#open()) sendIfOpen(ws, framed(frame, (ws.deserializeAttachment() as Attachment).origin));
+  #send(frame: string): boolean {
+    let sent = false;
+    for (const ws of this.#open()) {
+      if (sendIfOpen(ws, framed(frame, (ws.deserializeAttachment() as Attachment).origin))) sent = true;
+    }
+    return sent;
   }
 
   /** The open presence sockets (at most one, but a replaced one may linger). */

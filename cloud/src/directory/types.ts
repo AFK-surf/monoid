@@ -73,7 +73,7 @@ export const sockets = { where: (env: Pick<Env, "DIRECTORY_SOCKETS">): "objects"
  * (`live`).
  */
 export type ScopedFrame = { frame: string; sids: string[] };
-export type Delivery = { frames?: string[]; scopedFrames?: ScopedFrame[]; beta?: boolean; state?: true; capsChanged?: true; clearScheduleDueThrough?: number; frame?: string | null; audit?: OrgAuditEvent[] };
+export type Delivery = { frames?: string[]; scopedFrames?: ScopedFrame[]; beta?: boolean; state?: true; capsChanged?: true; clearScheduleDueThrough?: number; frame?: string | null; audit?: OrgAuditEvent[]; liveOnly?: boolean };
 /** Who an outbox delivers to: an account's object, a station's, or an org's audit log (org-audit.ts, `audit` alone). */
 export type OutboxKind = "account" | "station" | "org_audit";
 /** The longest wait before a delivery that failed is tried again (from 2 s, doubling). */
