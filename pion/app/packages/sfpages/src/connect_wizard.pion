@@ -317,6 +317,8 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
       None => station
     }
   }
+  // (this wizard dialog's presented serial, so closing never pops an overlay stacked above it)
+  let dialog_serial : signals::Ref[Int] = signals::ref_new(0)
   // (where it runs chosen: the Hub's steps, or the station's wizard on the platform's own first step)
   let enter = fn(place : String, p : String, plugin_meta : Option[codec::Json]) {
     if place == "hub" {
@@ -324,9 +326,10 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
     } else {
       drop()
       let f = nc_flow_new(place, "")
+      f.dialog_serial = dialog_serial.v
       flow.v = Some(f)
       let view = nc_view_of(core, f)
-      let close = fn() { nc_close(core, f, fn() { sf::close_presented() }) }
+      let close = fn() { nc_close(core, f, fn() { if dialog_serial.v > 0 { sf::close_presented_of(dialog_serial.v) } }) }
       // (back from its first step: the core says it is closed, and the dialog goes back to where it was chosen)
       let out = fn() {
         nc_drop(core, f)
@@ -402,14 +405,14 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
       }, live=fn() { (sf::t("web-pages.connects.wizard.place"), "", sf::t(if places[0] == "hub" { "web-pages.connects.wizard.placeLead" } else { "web-pages.connects.wizard.placeLeadStations" })) })
     }
   }
-  open_dialog_nodes(sf::t("web-pages.connects.wizard.platform"), wide=true, steps=true, live=fn() { (sf::t("web-pages.connects.wizard.platform"), "", sf::t("web-pages.connects.wizard.platformLead")) }, fn(v, _) {
+  open_dialog_nodes(sf::t("web-pages.connects.wizard.platform"), wide=true, steps=true, live=fn() { (sf::t("web-pages.connects.wizard.platform"), "", sf::t("web-pages.connects.wizard.platformLead")) }, fn(v, shut) {
     // Single-station cold start: once loading confirms 0 ready+verifiable plugins, fall through to the station's own wizard.
     if targets.length() == 1 && !hub {
       v.reacts(at_start=true, fn() { plugins_now.get() }, fn(st) {
         let (loaded, pls) = st
         if loaded && pls.length() == 0 && !moved.v {
           moved.v = true
-          sf::close_presented()
+          shut()
           new_connect_dialog(src, core, here, targets[0].station)
         }
       })
@@ -431,6 +434,7 @@ fn connect_wizard_dialog(src : sfbase::Source, core : settings::Core, here : set
   }, fn(v, shut) {
     cw_foot_node(v, shut, fn() { places_of(platform.get()).length() == 0 }, on_from_platform)
   }, on_gone=gone)
+  dialog_serial.v = sf::last_presented()
 }
 
 ///|

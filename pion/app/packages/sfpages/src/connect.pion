@@ -865,17 +865,11 @@ fn cd_plugin_node(b : view::View, core : settings::Core, here : () -> settings::
       return Some(sf::t("web-pages.connect.plugin.credentialsSet"))
     }
     if !cw_plugins_allowed(here().workspace) {
+      // Backend `secretKeys` lists currently stored keys (empty `[]` after clearing credentials), not declared manifest keys.
       if info() is Some(p) && p.secret_ref.unwrap_or("") != "" {
-        return Some(sf::t("web-pages.connect.plugin.credentialsSet"))
-      }
-      match info() {
-        Some(p) =>
-        match p.secret_keys {
-          Some(ks) if ks.items.length() == 0 => Some(sf::t("web-pages.connect.plugin.noSecrets"))
-          Some(_) => Some(sf::t("web-pages.connect.plugin.credentialsMissing"))
-          Option::None => Option::None
-        }
-        Option::None => Option::None
+        Some(sf::t("web-pages.connect.plugin.credentialsSet"))
+      } else {
+        Option::None
       }
     } else {
       let (loaded, cc_opt) = lookup()
@@ -981,7 +975,7 @@ fn cd_plugin_secret_dialog(core : settings::Core, here : settings::Here, station
     settings::obj(pairs)
   }
   open_dialog_nodes(sf::t("web-pages.connect.plugin.replace"), description=sf::t("web-pages.connect.plugin.replaceLead"), on_gone=cancel, fn(v, shut) {
-    v.reacts(at_start=false, fn() { cw_plugins_allowed(here.workspace) }, fn(on) {
+    v.reacts(at_start=true, fn() { cw_plugins_allowed(here.workspace) }, fn(on) {
       if !on && !closed.v {
         cancel()
         shut()
@@ -1055,7 +1049,7 @@ fn cd_plugin_secret_dialog(core : settings::Core, here : settings::Here, station
             let v_bot_name = utf16::trim(settings::text(Some(res), "botName"), chars=" \t\n")
             if old_bot_id != "" && v_bot_id != "" && v_bot_id != old_bot_id {
               verifying.set(false)
-              error.set(sf::t("web-pages.connect.plugin.verifyFailed"))
+              error.set(sf::t("web-pages.connect.plugin.botMismatch"))
               return
             }
             if !cw_plugins_allowed(here.workspace) {
