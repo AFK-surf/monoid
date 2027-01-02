@@ -34,6 +34,7 @@ let FILE_SIDECAR_ERR_EPERM : Int = -1
 let FILE_SIDECAR_FLAG_DIRTY : Int = 1
 let FILE_SIDECAR_FLAG_IGNORED : Int = 2
 let FILE_SIDECAR_FLAG_ROOT_CHANGED : Int = 4
+let FILE_SIDECAR_FLAG_SUBTREE : Int = 8
 let FILE_SIDECAR_PATHS_CAP : Int = 65536
 let FILE_SIDECAR_UNWATCHED_CAP : Int = 4096
 
@@ -67,6 +68,10 @@ pub fn FileSidecarLiveState::set_active_db(self : FileSidecarLiveState, db : Str
     c.ready = ready
     if !ready { c.unwatched_dirs = ImmArray::from_array([]); c.unwatched_overflow = false; c.unwatched_ready = false }
   })
+}
+
+pub fn FileSidecarLiveState::bump_switch_if_active(self : FileSidecarLiveState, db : String) -> Unit {
+  self.cell.with_lock(fn(c) { if c.ready && c.active_db == db { c.switch_gen = c.switch_gen + 1 } })
 }
 
 pub fn FileSidecarLiveState::acquire_reader(self : FileSidecarLiveState) -> Option[(String, Bool, Bool, Int)] {
@@ -456,9 +461,9 @@ pub fn FileSidecarWatchSet::drain(self : FileSidecarWatchSet) -> (Array[String],
   (dirty, cfg_dirty, q_ov, false)
 }
 
-/// Drain recursive root-mode events: `(dirty_root_rel, root_changed, cfg_dirty, q_overflow, fatal)`.
-pub fn FileSidecarWatchSet::drain_paths(self : FileSidecarWatchSet) -> (Array[(String, String)], Array[String], Bool, Bool, Bool) {
-  let dirty : Array[(String, String)] = []
+/// Drain recursive root-mode events: `(dirty_root_rel_subtree, root_changed, cfg_dirty, q_overflow, fatal)`.
+pub fn FileSidecarWatchSet::drain_paths(self : FileSidecarWatchSet) -> (Array[(String, String, Bool)], Array[String], Bool, Bool, Bool) {
+  let dirty : Array[(String, String, Bool)] = []
   let root_changed : Array[String] = []
   if self.fd < 0 { return (dirty, root_changed, false, false, true) }
   let wds = Bytes::new(FILE_SIDECAR_DRAIN_CAP * 4)
@@ -480,7 +485,7 @@ pub fn FileSidecarWatchSet::drain_paths(self : FileSidecarWatchSet) -> (Array[(S
     match self.wd_to_path.get(wd) {
       Some(root) => if flag == FILE_SIDECAR_FLAG_ROOT_CHANGED {
         if !root_changed.contains(root) { root_changed.push(root) }
-      } else if self.data_wd >= 0 && wd == self.data_wd { cfg_dirty = true } else if flag == FILE_SIDECAR_FLAG_DIRTY { dirty.push((root, rel)) }
+      } else if self.data_wd >= 0 && wd == self.data_wd { cfg_dirty = true } else if flag == FILE_SIDECAR_FLAG_DIRTY || flag == FILE_SIDECAR_FLAG_SUBTREE { dirty.push((root, rel, flag == FILE_SIDECAR_FLAG_SUBTREE)) }
       None => ()
     }
   }

@@ -575,6 +575,19 @@ pub fn file_sidecar_mark_dirs_pending_by_paths(db : sql_db::Db, paths : Array[St
   }, fs_sql_msg)
 }
 
+pub fn file_sidecar_mark_subtrees_pending(db : sql_db::Db, prefixes : Array[String]) -> Result[Unit, String] {
+  if prefixes.length() == 0 { return Ok(()) }
+  db.tx_err(fn(tx : sql_db::Db) -> Result[Unit, String] {
+    for raw in prefixes {
+      let mut p = raw
+      while p.length() > 1 && p.ends_with("/") { p = p.slice(0, p.length() - 1) }
+      if p == "" || p == "/" { continue }
+      match tx.run_args("UPDATE dirs SET mtime_ns = 0 WHERE path >= ?1 AND path < ?2", [fs_str(p + "/"), fs_str(p + "0")]) { Ok(_) => (); Err(e) => return Err(e.message) }
+    }
+    Ok(())
+  }, fs_sql_msg)
+}
+
 fn merge_sorted_unique_ints(base : Array[Int], add : Array[Int]) -> Array[Int] {
   let out : Array[Int] = []
   let mut i = 0
@@ -669,9 +682,10 @@ pub fn file_sidecar_commit_slice(
   update_dirs~ : Array[(Int64, Int64)] = [],
   add_pending_dirs~ : Array[(String, Int)] = [],
   delete_path_prefixes~ : Array[String] = [],
+  file_changed_out~ : Option[Array[Bool]] = None,
 ) -> Result[(Bool, Bool), String] {
   let content_capped = db_path != "" && max_db_bytes > 0L && file_sidecar_db_bytes(db_path) >= max_db_bytes
-  db.tx_err(fn(tx : sql_db::Db) -> Result[(Bool, Bool), String] {
+  let tx_res = db.tx_err(fn(tx : sql_db::Db) -> Result[(Bool, Bool, Bool), String] {
     let meta = meta_get_all(tx)?
     let mut live_count = match meta.get("indexed_files") {
       Some(s) => parse_nonneg_i64(s).unwrap_or(0L)
@@ -681,6 +695,10 @@ pub fn file_sidecar_commit_slice(
       Some(s) => parse_nonneg_i64(s).unwrap_or(0L)
       None => 0L
     }
+    let mut row_changed = false
+    for pair in add_pending_dirs {
+      match tx.run_args("INSERT OR IGNORE INTO dirs(path, mtime_ns, depth) VALUES(?1, 0, ?2)", [fs_str(pair.0), fs_i64(pair.1.to_int64())]) { Ok(_) => (); Err(e) => return Err(e.message) }
+    }
     for pfx in delete_path_prefixes {
       if pfx == "" || pfx == "/" { continue }
       let slash = pfx + "/"
@@ -689,6 +707,7 @@ pub fn file_sidecar_commit_slice(
           let n64 = n.to_int64()
           deleted_total = deleted_total + n64
           live_count = if live_count >= n64 { live_count - n64 } else { 0L }
+          row_changed = true
         }
         Err(e) => return Err(e.message)
       }
@@ -703,6 +722,7 @@ pub fn file_sidecar_commit_slice(
           let n64 = n.to_int64()
           deleted_total = deleted_total + n64
           live_count = if live_count >= n64 { live_count - n64 } else { 0L }
+          row_changed = true
         }
         Err(e) => return Err(e.message)
       }
@@ -717,11 +737,15 @@ pub fn file_sidecar_commit_slice(
     let posting_adds : Map[Int64, Array[Int]] = Map::new()
     for item in upserts {
       let mut existing_id : Option[Int64] = None
-      match tx.each_row_args("SELECT file_id FROM files WHERE path = ?1", [fs_str(item.path)], fn(cur : sql_db::RowCursor) -> Unit {
-        existing_id = Some(cur.raw_i64(0))
-      }) {
-        Ok(_) => ()
-        Err(e) => return Err(e.message)
+      let mut prev_dir_id = 0L; let mut prev_size = 0L; let mut prev_mtime = 0L; let mut prev_is_dir = 0L
+      match tx.each_row_args("SELECT file_id, dir_id, size, mtime_ns, is_dir FROM files WHERE path = ?1", [fs_str(item.path)], fn(cur : sql_db::RowCursor) -> Unit {
+        existing_id = Some(cur.raw_i64(0)); prev_dir_id = cur.raw_i64(1); prev_size = cur.raw_i64(2); prev_mtime = cur.raw_i64(3); prev_is_dir = cur.raw_i64(4)
+      }) { Ok(_) => (); Err(e) => return Err(e.message) }
+      if content_capped && !item.is_dir && prev_is_dir == 0L && prev_size == item.size && prev_mtime == item.mtime_ns {
+        match existing_id {
+          Some(eid) => { if prev_dir_id != item.dir_id { match tx.run_args("UPDATE files SET dir_id = ?1 WHERE file_id = ?2", [fs_i64(item.dir_id), fs_i64(eid)]) { Ok(_) => row_changed = true; Err(e) => return Err(e.message) } }; continue }
+          None => ()
+        }
       }
       match existing_id {
         Some(eid) => match tx.run_args("DELETE FROM files WHERE file_id = ?1", [fs_i64(eid)]) {
@@ -729,6 +753,7 @@ pub fn file_sidecar_commit_slice(
             let n64 = n.to_int64()
             deleted_total = deleted_total + n64
             live_count = if live_count >= n64 { live_count - n64 } else { 0L }
+            row_changed = true
           }
           Err(e) => return Err(e.message)
         }
@@ -744,7 +769,7 @@ pub fn file_sidecar_commit_slice(
         "INSERT INTO files(dir_id, path, name_lower, size, mtime_ns, has_content, is_dir) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         [fs_i64(item.dir_id), fs_str(item.path), fs_str(item.name_lower), fs_i64(item.size), fs_i64(item.mtime_ns), fs_i64(eff_hc.to_int64()), fs_i64(is_dir_int)],
       ) {
-        Ok(_) => ()
+        Ok(_) => row_changed = true
         Err(e) => return Err(e.message)
       }
       let mut file_id = 0L
@@ -787,23 +812,17 @@ pub fn file_sidecar_commit_slice(
         Err(e) => return Err(e.message)
       }
     }
-    for pair in add_pending_dirs {
-      match tx.run_args("INSERT OR IGNORE INTO dirs(path, mtime_ns, depth) VALUES(?1, 0, ?2)", [fs_str(pair.0), fs_i64(pair.1.to_int64())]) {
-        Ok(_) => ()
-        Err(e) => return Err(e.message)
-      }
-    }
     for pair in update_dirs {
-      match tx.run_args("UPDATE dirs SET mtime_ns = ?1 WHERE dir_id = ?2", [fs_i64(pair.1), fs_i64(pair.0)]) {
-        Ok(_) => ()
-        Err(e) => return Err(e.message)
-      }
+      match tx.run_args("UPDATE dirs SET mtime_ns = ?1 WHERE dir_id = ?2", [fs_i64(pair.1), fs_i64(pair.0)]) { Ok(_) => (); Err(e) => return Err(e.message) }
     }
     meta_put(tx, "indexed_files", live_count.to_string())?
     meta_put(tx, "deleted_files", deleted_total.to_string())?
     if files_capped || content_capped {
+      if files_capped && meta.get("capped") != Some("1") { row_changed = true }
       meta_put(tx, "capped", "1")?
     }
-    Ok((files_capped, content_capped))
-  }, fs_sql_msg)
+    Ok((files_capped, content_capped, row_changed))
+  }, fs_sql_msg)?
+  match file_changed_out { Some(out) if tx_res.2 => out.push(true); _ => () }
+  Ok((tx_res.0, tx_res.1))
 }

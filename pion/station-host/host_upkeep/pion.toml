@@ -69,10 +69,10 @@ c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "n
 libs = ["ws2_32", "iphlpapi"]
 
 [link.test.linux]
-c_sources = ["../tmpdir_guard_test.c", "native/sensors_test.c"]
+c_sources = ["../tmpdir_guard_test.c", "native/sensors_test.c", "native/memory_watch_mac_test.c"]
 
 [link.test.macos]
-c_sources = ["../tmpdir_guard_test.c", "native/sensors_test.c"]
+c_sources = ["../tmpdir_guard_test.c", "native/sensors_test.c", "native/memory_watch_mac_test.c"]
 
 [link.test.windows]
-c_sources = ["native/sensors_test.c"]
+c_sources = ["native/sensors_test.c", "native/memory_watch_mac_test.c"]

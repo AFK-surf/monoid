@@ -565,18 +565,18 @@ fn file_search_preflight_with(
         for p in sp { raw_paths.push(p) }
       }
       FileSidecarTry::FellBack(reason) => {
-        sidecar_fallback = reason
         let listable_verified = file_search_make_listable_verified(home, protect, norm_protect, pinned, personal_on, writer)
         let d_try = if mode.darwin_spot_fallback {
           file_search_try_darwin_sidecar(w, home, protect, words, limit, writer, listable_verified, walk_left, now_fn, eff_tok, mode, Some(eff_spot_deps))
-        } else { FileSidecarDarwinTry::Skip }
+        } else { FileSidecarDarwinTry::Skip(reason) }
         match d_try {
           FileSidecarDarwinTry::Hit(sp, sh, sl, sc, s_inc) => {
             searched = true; sidecar_used = true; sidecar_source_incomplete = s_inc; left = sl; if sc { cut = true }
             for p in sp { raw_paths.push(p) }
             for h in sh { verified_hits.push(h) }
           }
-          FileSidecarDarwinTry::Skip => {
+          FileSidecarDarwinTry::Skip(r) => {
+            sidecar_fallback = r
             let walked = file_search_walk_fallback(
               home, protect, pinned, words, limit, writer, listable, walk_left, now_fn, eff_tok, mode, Some(eff_spot_deps),
               world=Some(w), listable_verified=Some(listable_verified),
