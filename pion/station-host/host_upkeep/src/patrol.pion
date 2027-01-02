@@ -174,11 +174,12 @@ struct DedicatedCacheInner {
   mut last_external_caches_at : Option[Int64]
   mut last_pnpm_store_at : Option[Int64]
   mut last_code_sign_clone_at : Option[Int64]
+  mut last_full_relieve_at : Option[Int64]
   external_no_gain_until : Array[Int64]
 }
 
-/// Shared dedicated-host external cache eviction state serialized across the patrol worker
-/// (`upkeep_round`) and the low-disk relief worker (`relieve_if_low`).
+/// Shared dedicated-host external cache eviction and low-disk relief cooldown state serialized
+/// across the patrol worker (`upkeep_round`) and the low-disk relief worker (`relieve_if_low`).
 pub struct DedicatedCacheState {
   scan_lock : Mutex[Int]
   inner : Mutex[DedicatedCacheInner]
@@ -192,6 +193,7 @@ pub fn DedicatedCacheState::new() -> DedicatedCacheState {
       last_external_caches_at: None,
       last_pnpm_store_at: None,
       last_code_sign_clone_at: None,
+      last_full_relieve_at: None,
       external_no_gain_until: [0L],
     }),
   }
@@ -669,7 +671,7 @@ pub fn relieve_if_low(
     Some((bytes, size)) if size > 0L && bytes >= 0L && bytes < low => bytes
     _ => return delay
   }
-  match relieve_low_disk_full(w, t, db, data, (world.now)(), fn() -> Option[Int64] { Some(fresh) }, low, sessions.maintenance, lock, on_error=p.error, now_end=Some(world.now), clones_active=clones_active, steps=steps) {
+  match relieve_low_disk_full(w, t, db, data, (world.now)(), fn() -> Option[Int64] { Some(fresh) }, low, sessions.maintenance, lock, on_error=p.error, now_end=Some(world.now), clones_active=clones_active, steps=steps, last_full_mem=Some(ded_state)) {
     Err(e) => (p.error)("upkeep: the disk not relieved: " + e)
     Ok(_) => ()
   }

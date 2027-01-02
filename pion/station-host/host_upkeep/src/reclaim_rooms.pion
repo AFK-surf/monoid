@@ -626,9 +626,10 @@ pub let RELIEVE_FULL_EVERY_MS : Int64 = 1800000L
 
 /// Full low-disk relief pass (`station/src/ops/reclaim.ts` `relieveLowDiskFull`):
 /// respects a 30m `RELIEVE_FULL_EVERY_MS` cooldown via `lastFullRelieveAt` in `upkeep-state.json`
-/// (shared byte-for-byte with Node `station/src/ops/upkeep-state.ts`), runs all steps without
-/// stopping early if free space rises above `low_bytes` mid-pass, isolates errors per step, and
-/// records the completion timestamp (`now_end`, defaulting to `now`).
+/// (shared byte-for-byte with Node `station/src/ops/upkeep-state.ts`) plus optional in-memory
+/// fallback `last_full_mem` so ENOSPC/read-only state failures cannot trigger a 30s loop, runs all
+/// steps without stopping early if free space rises above `low_bytes` mid-pass, isolates errors per
+/// step, and records the completion timestamp (`now_end`, defaulting to `now`).
 /// Note: archived-session relief (`relieveArchived`) runs independently on the sessions actor.
 pub fn relieve_low_disk_full(
   w : World,
@@ -645,14 +646,31 @@ pub fn relieve_low_disk_full(
   now_end : Option[() -> Int64] = None,
   clones_active : () -> Bool = fn() -> Bool { false },
   steps : PatrolSteps = PatrolSteps::unnamed(),
+  last_full_mem : Option[DedicatedCacheState] = None,
 ) -> Result[Bool, String] {
+  if let Some(mem) = last_full_mem {
+    let mem_last = mem.inner.with_lock(fn(f) { f.last_full_relieve_at })
+    if let Some(at) = mem_last {
+      if now - at < RELIEVE_FULL_EVERY_MS { return Ok(false) }
+    }
+  }
   let _ = lock.lock()
   let fields_res = state_fields(w, data)
   lock.unlock()
-  let state = base_codec::json_obj(fields_res?)
-  let last_full = station_common::json_int64_field(state, "lastFullRelieveAt").unwrap_or(-RELIEVE_FULL_EVERY_MS)
-  if now - last_full < RELIEVE_FULL_EVERY_MS {
-    return Ok(false)
+  let disk_last = match (fields_res, last_full_mem) {
+    (Ok(fs), _) => station_common::json_int64_field(base_codec::json_obj(fs), "lastFullRelieveAt")
+    (Err(e), Some(_)) => { on_error("upkeep: " + e); None }
+    (Err(e), None) => return Err(e)
+  }
+  let last_full = match last_full_mem {
+    Some(mem) => mem.inner.with_lock(fn(f) {
+      f.last_full_relieve_at = merge_newer_ts(disk_last, f.last_full_relieve_at)
+      f.last_full_relieve_at
+    })
+    None => disk_last
+  }
+  if let Some(at) = last_full {
+    if now - at < RELIEVE_FULL_EVERY_MS { return Ok(false) }
   }
   match free_bytes() {
     Some(free) if free >= 0L && free < low_bytes && !host_runtime::cancelled(t) => ()
@@ -684,6 +702,11 @@ pub fn relieve_low_disk_full(
   let finished_at = match now_end {
     Some(f) => f()
     None => now
+  }
+  if let Some(mem) = last_full_mem {
+    mem.inner.with_lock(fn(f) {
+      f.last_full_relieve_at = merge_newer_ts(Some(finished_at), f.last_full_relieve_at)
+    })
   }
   let _ = lock.lock()
   let saved = save_field(w, data, "lastFullRelieveAt", base_codec::json_int64(finished_at))
