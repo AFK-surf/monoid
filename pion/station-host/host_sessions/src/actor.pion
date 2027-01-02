@@ -2775,6 +2775,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 noted.close()
               }
               Some(FailedOn(key,turn,run)) => owner.failover.turn_ends.failed_on.set(key,(turn,run))
+              Some(RanModel(key,turn,model)) => model_told(owner,key,turn,model)
               Some(Written(key,turn)) => {
                 let at_ms = clock_now_ms(w)
                 match handle_turn_written(db,owner,key,turn,at_ms) {

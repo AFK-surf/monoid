@@ -242,6 +242,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     o.waiting = acp_ask(p.owner,"session/prompt",base_codec::json_null())
     kept.session.turn.busy = true
     if spec.runtime is Devin { devin_seed_usage(run, p, kept)? }
+    if spec.runtime is Agy { p.tells_model(input) }
   }
   let work = p.warm.grok_work
   if prompt != "" { work.prompted() }
