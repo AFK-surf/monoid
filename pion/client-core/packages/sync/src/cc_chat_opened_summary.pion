@@ -165,10 +165,11 @@ fn ClientCore::summary_moves_same(self : ClientCore, h : OpenedSummaryHeld) -> B
   let gen = self.station_searches.moved_table_gen.gen
   if h.moved_gen == gen { return true }
   let failed = [false]
-  let moved_sql = [0, 0]
-  let moved = self.moved_stations_cached(h.origins, failed=Some(failed), sql_stats=Some(moved_sql))
+  let moved_sql = [0, 0, 0]
+  let moved = self.moved_stations_cached(h.origins, failed=Some(failed), sql_stats=Some(moved_sql), lazy=true)
   self.spent_add("chat.opened_sql.moved_snap", moved_sql[0].to_int64())
   self.spent_add("chat.opened_sql.moved_over", moved_sql[1].to_int64())
+  self.spent_add("chat.opened_sql.moved_lazy", moved_sql[2].to_int64())
   if failed[0] { return false }
   for i in 0..<h.origins.length() {
     let (named, req) = h.origins[i]
@@ -329,10 +330,11 @@ fn ClientCore::chat_opened_summary(
     led.push(o)
   }
   if led.length() == 0 { return (valid, 0, "") }
-  let moved_sql = [0, 0]
-  let moved = self.moved_stations_cached(origins, Some(failed), sql_stats=Some(moved_sql))
+  let moved_sql = [0, 0, 0]
+  let moved = self.moved_stations_cached(origins, Some(failed), sql_stats=Some(moved_sql), lazy=true)
   self.spent_add("chat.opened_sql.moved_snap", moved_sql[0].to_int64())
   self.spent_add("chat.opened_sql.moved_over", moved_sql[1].to_int64())
+  self.spent_add("chat.opened_sql.moved_lazy", moved_sql[2].to_int64())
   let no_moves = moved.length() == 0
   let pairs : Array[(String, String)] = []
   let source : Map[String, base_codec::Json] = Map::new()

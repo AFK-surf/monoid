@@ -318,10 +318,17 @@ test "w216 chat.open span reports scan, plain_fb, and moved_over summary_mode" {
   db.verified_tables.remove("chat_listed_session")
   let sb = StringBuilder::new()
   sb.write_string("[")
-  for i in 0..<32 {
-    if i > 0 { sb.write_string(",") }
+  let sb64 = StringBuilder::new()
+  sb64.write_string("[")
+  for i in 0..<64 {
+    if i > 0 { sb64.write_string(",") }
     let sid = "sc-" + i.to_string()
-    sb.write_string("{\"session\":\"" + sid + "\",\"title\":\"S" + i.to_string() + "\",\"led\":true}")
+    let item = "{\"session\":\"" + sid + "\",\"title\":\"S" + i.to_string() + "\",\"led\":true}"
+    sb64.write_string(item)
+    if i < 32 {
+      if i > 0 { sb.write_string(",") }
+      sb.write_string(item)
+    }
     let row_json = if i == 0 {
       "{\"id\":\"" + sid + "\",\"session\":\"" + sid + "\",\"title\":\"\\u0041\",\"agents\":[{\"key\":\"a\",\"runtime\":\"unknown_rt\"}],\"led\":true}"
     } else {
@@ -330,7 +337,9 @@ test "w216 chat.open span reports scan, plain_fb, and moved_over summary_mode" {
     mg_exec(db, "INSERT INTO chat(station,id,archived,ord,session,last_active,json,state,led,made) VALUES ('" + st + "','" + sid + "',0," + (i + 2).to_string() + ".0,'" + sid + "',90,'" + row_json + "',NULL,1,8)")
   }
   sb.write_string("]")
+  sb64.write_string("]")
   let opened_json = sb.to_string()
+  let opened_64 = sb64.to_string()
   let parent_scan = "{\"id\":\"parent-scan\",\"session\":\"parent-scan\",\"thread\":20,\"title\":\"Scan Parent\",\"agents\":[],\"opened\":" + opened_json + "}"
   mg_exec(db, "INSERT INTO chat(station,id,archived,ord,thread,session,last_active,json,state,led,made) VALUES ('" + st + "','parent-scan',0,1.0,20,'parent-scan',100,'" + parent_scan + "',NULL,0,8)")
   mg_exec(db, "INSERT INTO thread(station,id,listed,last,read,unread,surface,json) VALUES ('" + st + "',20,1,1,1,0,'chat','{\"id\":20,\"title\":\"Scan Parent\",\"surface\":\"chat\"}')")
@@ -341,15 +350,18 @@ test "w216 chat.open span reports scan, plain_fb, and moved_over summary_mode" {
   let scan_span = ct_named(ct_body(scan_fetch), "chat.open")
   h.reply(scan_fetch, 200, "{}")
   w216_expect_str(scan_span, "summary_mode", "scan")
-  w216_expect(scan_span, "n.chat.opened_sql.moved_snap", "1")
+  w216_expect(scan_span, "n.chat.opened_sql.moved_lazy", "1")
+  w216_expect_no_prefix(scan_span, "stillfail.n.chat.opened_sql.moved_snap")
+  w216_expect_no_prefix(scan_span, "stillfail.n.chat.opened_sql.moved_over")
   w216_expect(scan_span, "n.chat.opened_sql.probe", "1")
   w216_expect(scan_span, "n.chat.opened_sql.scan", "1")
   w216_expect(scan_span, "n.chat.opened_sql.plain_fb", "1")
   w216_expect(scan_span, "n.chat.opened_stats.plain_fb_rows", "1")
   w216_expect(scan_span, "n.chat.opened_stats.nonplain", "1")
 
-  // Ready-state counterpart: with `chat_listed_session` verified, the same 32 led children use single atomic UNION ALL point lookup.
+  // Ready-state counterpart: clear moved cache so 32 children exercise lazy=true with point lookup.
   send(h, sess, "{\"id\":20,\"unsubscribe\":true}")
+  core.clear_account_scoped_runtime_state()
   db.verified_tables.set("chat_listed_session", true)
   let parent_pt = "{\"id\":\"parent-pt\",\"session\":\"parent-pt\",\"thread\":22,\"title\":\"Point Parent\",\"agents\":[],\"opened\":" + opened_json + "}"
   mg_exec(db, "INSERT INTO chat(station,id,archived,ord,thread,session,last_active,json,state,led,made) VALUES ('" + st + "','parent-pt',0,1.2,22,'parent-pt',100,'" + parent_pt + "',NULL,0,8)")
@@ -360,6 +372,9 @@ test "w216 chat.open span reports scan, plain_fb, and moved_over summary_mode" {
   let pt_span = ct_named(ct_body(pt_fetch), "chat.open")
   h.reply(pt_fetch, 200, "{}")
   w216_expect_str(pt_span, "summary_mode", "point")
+  w216_expect(pt_span, "n.chat.opened_sql.moved_lazy", "1")
+  w216_expect_no_prefix(pt_span, "stillfail.n.chat.opened_sql.moved_snap")
+  w216_expect_no_prefix(pt_span, "stillfail.n.chat.opened_sql.moved_over")
   w216_expect(pt_span, "n.chat.opened_sql.point", "1")
   w216_expect_no_prefix(pt_span, "stillfail.n.chat.opened_sql.probe")
   w216_expect_no_prefix(pt_span, "stillfail.n.chat.opened_sql.scan")
@@ -367,15 +382,30 @@ test "w216 chat.open span reports scan, plain_fb, and moved_over summary_mode" {
   w216_expect(pt_span, "n.chat.opened_stats.plain_fb_rows", "1")
   w216_expect(pt_span, "n.chat.opened_stats.nonplain", "1")
 
-  // Overflow `moved` past MOVED_STATION_MOST to exercise `moved_over`.
+  // 64 led children promote the station snapshot without setting `moved_over`.
   send(h, sess, "{\"id\":22,\"unsubscribe\":true}")
+  let p_pr = "{\"id\":\"parent-pr\",\"session\":\"parent-pr\",\"thread\":23,\"title\":\"Promo\",\"agents\":[],\"opened\":" + opened_64 + "}"
+  mg_exec(db, "INSERT INTO chat(station,id,archived,ord,thread,session,last_active,json,state,led,made) VALUES ('" + st + "','parent-pr',0,1.4,23,'parent-pr',100,'" + p_pr + "',NULL,0,8)")
+  mg_exec(db, "INSERT INTO thread(station,id,listed,last,read,unread,surface,json) VALUES ('" + st + "',23,1,1,1,0,'chat','{\"id\":23,\"title\":\"Promo\",\"surface\":\"chat\"}')")
+  send(h, sess, "{\"id\":23,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":23,\"openedSummary\":true}}")
+  ct_pass(h, sess, 3000)
+  let pr_fetch = ct_take(h, CT_EXPORT)
+  let pr_span = ct_named(ct_body(pr_fetch), "chat.open")
+  h.reply(pr_fetch, 200, "{}")
+  w216_expect_str(pr_span, "summary_mode", "point")
+  w216_expect(pr_span, "n.chat.opened_sql.moved_snap", "1")
+  w216_expect_no_prefix(pr_span, "stillfail.n.chat.opened_sql.moved_over")
+
+  // Overflow `moved` past MOVED_STATION_MOST with 64 children to trigger promotion overflow and `moved_over`.
+  send(h, sess, "{\"id\":23,\"unsubscribe\":true}")
   mg_exec(
     db,
     "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < " +
     (store::MOVED_STATION_MOST + 1).to_string() +
     ") INSERT INTO moved(station,session,there_station,at) SELECT '" + st + "','mv-' || i,'" + IT_WS1 + "/other',1 FROM n",
   )
-  let parent_mv = "{\"id\":\"parent-mv\",\"session\":\"parent-mv\",\"thread\":21,\"title\":\"Moved Parent\",\"agents\":[],\"opened\":[{\"session\":\"sc-1\",\"title\":\"S1\",\"led\":true}]}"
+  let parent_mv = "{\"id\":\"parent-mv\",\"session\":\"parent-mv\",\"thread\":21,\"title\":\"Moved Parent\",\"agents\":[],\"opened\":" +
+  opened_64 + "}"
   mg_exec(db, "INSERT INTO chat(station,id,archived,ord,thread,session,last_active,json,state,led,made) VALUES ('" + st + "','parent-mv',0,1.5,21,'parent-mv',101,'" + parent_mv + "',NULL,0,8)")
   mg_exec(db, "INSERT INTO thread(station,id,listed,last,read,unread,surface,json) VALUES ('" + st + "',21,1,1,1,0,'chat','{\"id\":21,\"title\":\"Moved Parent\",\"surface\":\"chat\"}')")
   send(h, sess, "{\"id\":21,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":21,\"openedSummary\":true}}")
@@ -384,6 +414,7 @@ test "w216 chat.open span reports scan, plain_fb, and moved_over summary_mode" {
   let mv_span = ct_named(ct_body(mv_fetch), "chat.open")
   h.reply(mv_fetch, 200, "{}")
   w216_expect_str(mv_span, "summary_mode", "moved_over")
+  w216_expect(mv_span, "n.chat.opened_sql.moved_snap", "1")
   w216_expect(mv_span, "n.chat.opened_sql.moved_over", "1")
   sqlite.dispose()
 }
