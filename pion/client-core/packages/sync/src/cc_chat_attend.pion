@@ -643,9 +643,6 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
       }
       (rs, th_final, rse)
     }
-    if !open_slot_stations.contains(eff_st) && !(explicit_focused_true && self.read_recovery.attend_failed.length() > 0) {
-      continue
-    }
     match eff_th {
       Some(th) => {
         if explicit_focused_true {

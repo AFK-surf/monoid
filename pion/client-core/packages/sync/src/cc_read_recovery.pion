@@ -103,8 +103,8 @@ pub struct ReadRecoveryState {
   soon_read : SoonConfirmedSigsBox
   /// Generation-guarded cache for session-only focus lookups across all 5 participating tables (`chat`, `thread`, `chat_agent`, `session`, `session_detail`).
   mut focus_session_cache : Option[(store::DbGuard, Map[String, Option[Int64]])]
-  /// Generation-guarded cache for pure `moved` table lookups on focus (`DbGuard(["moved"], require_trusted=false)`).
-  mut focus_moved_cache : Option[(store::DbGuard, Map[String, Option[store::ChatLocationI64]])]
+  focus_moved_cache : store::DbKeyedCache[Option[store::ChatLocationI64]]
+  mut focus_moved_db : Option[sql::Sql]
   /// R21 P1-7: per-thread preserved `row_target`, `auto`, and `keep` for `chat-moved` migration.
   pending_row_target : Map[String, ReadRowTarget]
   pending_auto : Map[String, Bool]
@@ -178,7 +178,8 @@ pub fn ReadRecoveryState::new() -> ReadRecoveryState {
     confirmed_reads_checked_absent,
     soon_read,
     focus_session_cache: None,
-    focus_moved_cache: None,
+    focus_moved_cache: store::DbKeyedCache::new(["moved"], max_entries=256, require_trusted=false),
+    focus_moved_db: None,
     pending_row_target: Map::new(),
     pending_auto: Map::new(),
     pending_keep: Map::new(),
@@ -255,7 +256,8 @@ pub fn ReadRecoveryState::clear(self : ReadRecoveryState) -> Unit {
   self.confirmed_reads_checked_absent.clear()
   self.soon_read.clear()
   self.focus_session_cache = None
-  self.focus_moved_cache = None
+  self.focus_moved_cache.clear()
+  self.focus_moved_db = None
   self.pending_local_only_persist.clear()
   self.pending_row_target.clear()
   self.pending_auto.clear()
@@ -354,7 +356,8 @@ pub fn ReadRecoveryState::drop_stations(self : ReadRecoveryState, stations : Arr
     self.soon_read.drop_station(st)
     self.clear_station_rm_state(st)
     self.focus_session_cache = None
-    self.focus_moved_cache = None
+    self.focus_moved_cache.clear()
+    self.focus_moved_db = None
     drop_pref(self.pending_local_only_persist, rk_pref)
     drop_pref(self.local_only_reads, rk_pref)
     for key in self.asked.keys() {
@@ -649,10 +652,6 @@ pub fn ClientCore::effective_read_position_i64_seq(
     }
     _ => store::get_chat_id_by_thread_i64(self.db, station, thread) is sql::SqlResult::Ok(Some(_))
   }
-  let opt_target = self.optimistic_read_target(rk)
-  let _ = opt_target
-  let mk_unused = mk
-  let _ = mk_unused
   match self.trusted_read_cursor(station, thread.to_int64(), db_read, has_shared=Some(has_shared)) {
     Some(v) => Some(v.to_int64())
     None => None

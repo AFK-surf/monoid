@@ -1055,3 +1055,160 @@ test "w41 read sub fanout: exact thread/session targeting, SQL merge, and fail-o
   frhp_must(w41_count_hits(hits, 100) == 1 && w41_count_hits(hits, 111) == 1 && w41_count_hits(hits, 211) == 1, "thread=0L known_ids=None keeps station fail-open")
   sh.dispose()
 }
+
+test "focus_moved_cache matrix: 255/256/257 FIFO eviction, negative hit, savepoint/outer-tx bypass, moved invalidation, colliding DB switch" {
+  let rt = effect::Runtime::new()
+  let sh1 = sqlite_shell::SqliteShell::new(rt)
+  let sh2 = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh1, "acct-fmv-1", 0)
+  let db1 = core.db
+  let db2 = co_open(rt, sh2, "acct-fmv-2", 0).db
+  let st = OR_ST
+  let count_moved_sql = fn(sh : sqlite_shell::SqliteShell, start : Int) -> Int {
+    let mut n = 0
+    for i in start..<sh.ran.length() {
+      if sh.ran[i].contains("FROM moved") { n += 1 }
+    }
+    n
+  }
+
+  // Seed 257 moved rows on db1 before warming so table_generation stays constant across reads.
+  for i in 1..=257 {
+    let _ = store::put_moved_i64(db1, st, "mv-" + i.to_string(), Some(store::MovedToI64::{ station: "ws/dst", thread: Some(i.to_int64()), there: Some((1000 + i).to_int64()), at: Some(i.to_int64()), came: false }))
+  }
+  let _ = db1.flush_soon()
+
+  // (1) 255 / 256 / 257 FIFO ring eviction and reread.
+  for i in 1..=255 {
+    let (rs, rth, _) = core.resolve_moved_chat_target_i64(st, Some(i.to_int64()), Some("mv-" + i.to_string()))
+    frhp_must(rs == "ws/dst" && rth == Some((1000 + i).to_int64()), "warm 255 item " + i.to_string())
+  }
+  frhp_must(core.read_recovery.focus_moved_cache.length() == 255, "cache holds 255 entries")
+  let (rs256, rth256, _) = core.resolve_moved_chat_target_i64(st, Some(256L), Some("mv-256"))
+  frhp_must(rs256 == "ws/dst" && rth256 == Some(1256L), "warm 256")
+  frhp_must(core.read_recovery.focus_moved_cache.length() == 256, "cache holds 256 entries")
+  let s_warm = sh1.ran.length()
+  let _ = core.resolve_moved_chat_target_i64(st, Some(1L), Some("mv-1"))
+  let _ = core.resolve_moved_chat_target_i64(st, Some(256L), Some("mv-256"))
+  frhp_must(count_moved_sql(sh1, s_warm) == 0, "keys 1 and 256 hit with 0 SQL at capacity 256")
+
+  let (rs257, rth257, _) = core.resolve_moved_chat_target_i64(st, Some(257L), Some("mv-257"))
+  frhp_must(rs257 == "ws/dst" && rth257 == Some(1257L), "insert 257")
+  frhp_must(core.read_recovery.focus_moved_cache.length() == 256, "cache stays bounded at 256")
+  frhp_must(core.read_recovery.focus_moved_cache.get("s\u{01}" + st + "\u{01}mv-1").is_none(), "FIFO evicted key 1 from focus_moved_cache")
+  frhp_must(core.read_recovery.focus_moved_cache.get("s\u{01}" + st + "\u{01}mv-2").is_some(), "FIFO kept key 2 in focus_moved_cache")
+  frhp_must(core.read_recovery.focus_moved_cache.get("s\u{01}" + st + "\u{01}mv-257").is_some(), "FIFO kept key 257 in focus_moved_cache")
+  // Drop store's inner moved row cache so a miss in focus_moved_cache visibly reloads from SQLite.
+  db1.row_caches.clear()
+  let s_after_evict = sh1.ran.length()
+  let _ = core.resolve_moved_chat_target_i64(st, Some(2L), Some("mv-2"))
+  let _ = core.resolve_moved_chat_target_i64(st, Some(257L), Some("mv-257"))
+  frhp_must(count_moved_sql(sh1, s_after_evict) == 0, "FIFO keeps key 2 and 257 warm with 0 SQL")
+  let s_reread = sh1.ran.length()
+  let (rr1, rrth1, _) = core.resolve_moved_chat_target_i64(st, Some(1L), Some("mv-1"))
+  frhp_must(rr1 == "ws/dst" && rrth1 == Some(1001L) && count_moved_sql(sh1, s_reread) > 0, "evicted key 1 reloads from DB")
+  frhp_must(core.read_recovery.focus_moved_cache.get("s\u{01}" + st + "\u{01}mv-1").is_some(), "reloaded key 1 re-cached")
+  frhp_must(core.read_recovery.focus_moved_cache.get("s\u{01}" + st + "\u{01}mv-2").is_none(), "re-inserting key 1 evicted key 2")
+
+  // (2) Negative hit (Some(None)) served with 0 SQL.
+  let _ = core.resolve_moved_chat_target_i64(st, Some(999L), Some("mv-absent"))
+  let s_neg = sh1.ran.length()
+  let (ns, nth, _) = core.resolve_moved_chat_target_i64(st, Some(999L), Some("mv-absent"))
+  frhp_must(ns == st && nth == Some(999L) && count_moved_sql(sh1, s_neg) == 0, "negative hit serves Some(None) with 0 SQL")
+
+  // (3) Rollback and savepoint/outer-tx bypass.
+  let entered_sp = [false]
+  let _ = db1.in_soon_tx(fn(_f : () -> Unit) -> (() -> Unit) { fn() { () } }, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    entered_sp[0] = true
+    let _ = b.run("DELETE FROM moved WHERE station = '" + st + "' AND session = 'mv-2'")
+    let (rs_sp, _, _) = core.resolve_moved_chat_target_i64(st, Some(2L), Some("mv-2"))
+    frhp_must(rs_sp == st, "savepoint bypass sees uncommitted delete")
+    let (rn_sp, _, _) = core.resolve_moved_chat_target_i64(st, Some(999L), Some("mv-absent"))
+    frhp_must(rn_sp == st, "savepoint bypass does not fail negative row")
+    let _ = b.run("INSERT OR REPLACE INTO moved(station, session, there_station, thread, there, at, came) VALUES ('" + st + "', 'mv-absent', 'ws/tmp', 77, 777, 1, 0)")
+    let (rn_sp2, rnth_sp2, _) = core.resolve_moved_chat_target_i64(st, Some(999L), Some("mv-absent"))
+    frhp_must(rn_sp2 == "ws/tmp" && rnth_sp2 == Some(777L), "savepoint bypass sees uncommitted insert over cached negative hit")
+    sql::SqlResult::Err(shell::ShellError::{ message: "fmv_rb" })
+  })
+  frhp_must(entered_sp[0], "savepoint ran")
+  let (rs_rb, rth_rb, _) = core.resolve_moved_chat_target_i64(st, Some(2L), Some("mv-2"))
+  frhp_must(rs_rb == "ws/dst" && rth_rb == Some(1002L), "after rollback sees mv-2 restored")
+  let (rn_rb, rnth_rb, _) = core.resolve_moved_chat_target_i64(st, Some(999L), Some("mv-absent"))
+  frhp_must(rn_rb == st && rnth_rb == Some(999L), "after rollback uncommitted insert did not leak into cache")
+
+  // (4) Parent `moved` table write invalidation (update + delete + insert).
+  let _ = store::put_moved_i64(db1, st, "mv-2", Some(store::MovedToI64::{ station: "ws/u2", thread: Some(2L), there: Some(2002L), at: Some(2L), came: false }))
+  let _ = db1.flush_soon()
+  let (ru, rthu, _) = core.resolve_moved_chat_target_i64(st, Some(2L), Some("mv-2"))
+  frhp_must(ru == "ws/u2" && rthu == Some(2002L), "invalidated on moved update")
+  let _ = store::put_moved_i64(db1, st, "mv-2", None)
+  let _ = db1.flush_soon()
+  let (rd, rthd, _) = core.resolve_moved_chat_target_i64(st, Some(2L), Some("mv-2"))
+  frhp_must(rd == st && rthd == Some(2L), "invalidated on moved delete")
+
+  // (5) Cross-DB switch with colliding db.id (`db1.id == db2.id && !physical_equal(db1, db2)`).
+  let _ = store::put_moved_i64(db1, st, "mv-col", Some(store::MovedToI64::{ station: "ws/one", thread: Some(5L), there: Some(501L), at: Some(1L), came: false }))
+  let _ = db1.flush_soon()
+  let _ = store::put_moved_i64(db2, st, "mv-col", Some(store::MovedToI64::{ station: "ws/two", thread: Some(5L), there: Some(502L), at: Some(2L), came: false }))
+  let _ = db2.flush_soon()
+  frhp_must(db1.id == db2.id && !physical_equal(db1, db2), "independent shells collide on db.id")
+  let (c1, ct1, _) = core.resolve_moved_chat_target_i64(st, Some(5L), Some("mv-col"))
+  frhp_must(c1 == "ws/one" && ct1 == Some(501L), "db1 cached ws/one:501")
+  core.db = db2
+  let (c2, ct2, _) = core.resolve_moved_chat_target_i64(st, Some(5L), Some("mv-col"))
+  frhp_must(c2 == "ws/two" && ct2 == Some(502L), "db2 bypasses colliding db1 cache and returns ws/two:502")
+  core.db = db1
+  let (c1b, ct1b, _) = core.resolve_moved_chat_target_i64(st, Some(5L), Some("mv-col"))
+  frhp_must(c1b == "ws/one" && ct1b == Some(501L), "switching back to db1 reads ws/one:501")
+  sh2.dispose()
+  sh1.dispose()
+}
+
+test "stale_unread_ids_with_shared: 0 shared_meta reads on empty or all-read shared rows, 1 read on unread shared row" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "su-lazy-meta")
+  let db = core.db
+  let st = OR_ST
+  let count_meta = fn(start : Int) -> Int {
+    let mut n = 0
+    for i in start..<sh.ran.length() {
+      if sh.ran[i].contains("FROM shared_meta") { n += 1 }
+    }
+    n
+  }
+
+  prb_exec(db, "INSERT OR REPLACE INTO shared_meta (station, me, selves, lang, hidden_known, muted_known) VALUES ('" + st + "', 'alice@example.com', '[]', 'en', 0, 0)")
+
+  // (a) Empty shared rows: 0 reads of shared_meta.
+  let s0 = sh.ran.length()
+  let (ids0, blank0) = match core.stale_unread_ids_with_shared(st, 10L, 10L) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("empty shared rows failed: " + e.message)
+  }
+  frhp_must(ids0.length() == 0 && !blank0 && count_meta(s0) == 0, "empty shared rows must issue 0 shared_meta reads, got " + count_meta(s0).to_string())
+
+  // (b) Shared row present, already read (unread = 0): 0 reads of shared_meta.
+  prb_exec(db, "INSERT INTO chat (station, id, archived, ord, thread, session, unread, json) VALUES ('" + st + "', 'sh-read', 0, 1, 11, 's11', 0, '{\"id\":\"sh-read\",\"unread\":false}')")
+  prb_exec(db, "INSERT INTO shared_sidecar (station, id, digest, said, named, quoted_only, local_admin) VALUES ('" + st + "', 'sh-read', 'd1', '{\"n\":5,\"authorKind\":\"agent\",\"author\":\"k1\",\"other\":5}', NULL, 0, 0)")
+  let s1 = sh.ran.length()
+  let (ids1, blank1) = match core.stale_unread_ids_with_shared(st, 11L, 10L) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("all-read shared rows failed: " + e.message)
+  }
+  frhp_must(ids1.length() == 0 && !blank1 && count_meta(s1) == 0, "all-read shared rows must issue 0 shared_meta reads, got " + count_meta(s1).to_string())
+
+  // (c) Unread shared row present (unread = 1, said.n=6 <= heal_seq=10): 1 read of shared_meta, exact ID returned.
+  prb_exec(db, "INSERT INTO chat (station, id, archived, ord, thread, session, unread, json) VALUES ('" + st + "', 'sh-u1', 0, 2, 12, 's12', 1, '{\"id\":\"sh-u1\",\"unread\":true}')")
+  prb_exec(db, "INSERT INTO shared_sidecar (station, id, digest, said, named, quoted_only, local_admin) VALUES ('" + st + "', 'sh-u1', 'd2', '{\"n\":6,\"authorKind\":\"agent\",\"author\":\"k1\",\"other\":6}', NULL, 0, 0)")
+  prb_exec(db, "INSERT INTO chat (station, id, archived, ord, thread, session, unread, json) VALUES ('" + st + "', 'sh-u2', 0, 3, 12, 's12', 1, '{\"id\":\"sh-u2\",\"unread\":true}')")
+  prb_exec(db, "INSERT INTO shared_sidecar (station, id, digest, said, named, quoted_only, local_admin) VALUES ('" + st + "', 'sh-u2', 'd3', '{\"n\":7,\"authorKind\":\"agent\",\"author\":\"k1\",\"other\":7}', NULL, 0, 0)")
+  let s2 = sh.ran.length()
+  let (ids2, blank2) = match core.stale_unread_ids_with_shared(st, 12L, 10L) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("unread shared rows failed: " + e.message)
+  }
+  frhp_must(ids2.length() == 2 && ids2.contains("sh-u1") && ids2.contains("sh-u2") && !blank2, "unread shared rows must return sh-u1 and sh-u2")
+  frhp_must(count_meta(s2) == 1, "multiple unread shared rows must read shared_meta exactly once, got " + count_meta(s2).to_string())
+  sh.dispose()
+}

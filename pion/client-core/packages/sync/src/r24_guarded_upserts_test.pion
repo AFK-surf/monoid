@@ -339,3 +339,70 @@ test "r24 guarded upsert: log_use sql_note_opened, transcript_note_opened and tr
   r24_must(r24_total_changes(db) == tc5, "transcript_note_opened replay after clear changes=0")
   s.dispose()
 }
+
+test "r20 guarded upsert: letter, download (rowid preserved), and sql_chat_tag_refill skip unchanged writes" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-r20-guarded", 0)
+  let db = core.db
+
+  // 1. letter single-row and multi-row chunk guarded upsert.
+  let put_letter = fn(n : Int, json : String) -> Int {
+    r24_run(db, store::sql_log_put("letter"), params=[
+      base_codec::json_str("ws/r20"),
+      base_codec::json_int(7),
+      base_codec::json_int(n),
+      base_codec::json_str(json),
+    ])
+  }
+  let tc_l0 = r24_total_changes(db)
+  let w_l0 = db.wal_dirty_writes()
+  r24_must(put_letter(1, "{\"v\":1}") == 1, "letter first insert changes=1")
+  r24_must(r24_total_changes(db) - tc_l0 == 1 && db.wal_dirty_writes() - w_l0 == 1L, "letter insert bumps total_changes and wal_dirty_writes")
+  let tc_l1 = r24_total_changes(db)
+  let w_l1 = db.wal_dirty_writes()
+  r24_must(put_letter(1, "{\"v\":1}") == 0, "letter identical replay changes=0")
+  r24_must(r24_total_changes(db) == tc_l1 && db.wal_dirty_writes() == w_l1, "letter replay 0 dirty writes")
+  r24_must(put_letter(1, "{\"v\":2}") == 1, "letter value change updates")
+  r24_must(r24_text(db, "SELECT json FROM letter WHERE station='ws/r20' AND thread=7 AND n=1") == "{\"v\":2}", "letter updated value")
+  let tc_l2 = r24_total_changes(db)
+  let w_l2 = db.wal_dirty_writes()
+  let c2 = store::sql_log_put_chunk("letter", 2)
+  r24_must(r24_run(db, c2, params=[
+    base_codec::json_str("ws/r20"), base_codec::json_int(7), base_codec::json_int(1), base_codec::json_str("{\"v\":2}"),
+    base_codec::json_str("ws/r20"), base_codec::json_int(7), base_codec::json_int(2), base_codec::json_str("{\"v\":20}"),
+  ]) == 1, "letter chunk-2 skips unchanged n=1 and inserts n=2")
+  r24_must(r24_total_changes(db) - tc_l2 == 1 && db.wal_dirty_writes() - w_l2 == 1L, "letter chunk-2 single dirty write")
+
+  // 2. download guarded upsert preserves rowid and writes 0 pages on replay.
+  let _ = r24_run(db, "CREATE TABLE IF NOT EXISTS download (id TEXT PRIMARY KEY, json TEXT NOT NULL)")
+  let tc_d0 = r24_total_changes(db)
+  let w_d0 = db.wal_dirty_writes()
+  r24_must(r24_run(db, KEPT_DOWNLOAD_PUT, params=[base_codec::json_str("d1"), base_codec::json_str("{\"p\":1}")]) == 1, "download d1 insert")
+  r24_must(r24_run(db, KEPT_DOWNLOAD_PUT, params=[base_codec::json_str("d2"), base_codec::json_str("{\"p\":2}")]) == 1, "download d2 insert")
+  r24_must(r24_total_changes(db) - tc_d0 == 2 && db.wal_dirty_writes() - w_d0 == 2L, "download inserts count")
+  let rid1 = r24_int(db, "SELECT rowid FROM download WHERE id='d1'")
+  let tc_d1 = r24_total_changes(db)
+  let w_d1 = db.wal_dirty_writes()
+  r24_must(r24_run(db, KEPT_DOWNLOAD_PUT, params=[base_codec::json_str("d1"), base_codec::json_str("{\"p\":1}")]) == 0, "download replay changes=0")
+  r24_must(r24_total_changes(db) == tc_d1 && db.wal_dirty_writes() == w_d1, "download replay 0 dirty writes")
+  r24_must(r24_run(db, KEPT_DOWNLOAD_PUT, params=[base_codec::json_str("d1"), base_codec::json_str("{\"p\":9}")]) == 1, "download update changes=1")
+  r24_must(r24_int(db, "SELECT rowid FROM download WHERE id='d1'") == rid1, "download update preserves rowid")
+  r24_must(r24_text(db, "SELECT json FROM download WHERE id='d1'") == "{\"p\":9}", "download updated json")
+
+  // 3. sql_chat_tag_refill guarded upsert executes on real SQLite and skips unchanged rows.
+  let _ = r24_run(db, "INSERT INTO chat(station,id,archived,ord,session,json) VALUES ('ws/r20','c-t1',0,1,'s1','{\"tags\":[\"alpha\"]}')")
+  let refill = store::sql_chat_tag_refill()
+  let tc_t0 = r24_total_changes(db)
+  let w_t0 = db.wal_dirty_writes()
+  let _ = r24_run(db, refill)
+  r24_must(r24_total_changes(db) == tc_t0 && db.wal_dirty_writes() == w_t0, "sql_chat_tag_refill on already-synced chat_tag does 0 writes")
+  // Mutate chat_tag.ord directly to simulate stale projection row; refill must fix exactly that row.
+  let _ = r24_run(db, "UPDATE chat_tag SET ord = 99 WHERE station='ws/r20' AND id='c-t1' AND tag='alpha'")
+  let tc_t1 = r24_total_changes(db)
+  let w_t1 = db.wal_dirty_writes()
+  let _ = r24_run(db, refill)
+  r24_must(r24_total_changes(db) - tc_t1 == 1 && db.wal_dirty_writes() - w_t1 == 1L, "sql_chat_tag_refill updates only stale row")
+  r24_must(r24_int(db, "SELECT ord FROM chat_tag WHERE station='ws/r20' AND id='c-t1' AND tag='alpha'") == 1, "sql_chat_tag_refill restored ord=1")
+  s.dispose()
+}
