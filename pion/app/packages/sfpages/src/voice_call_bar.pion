@@ -157,7 +157,7 @@ fn vc_window_owns_card(src : sfbase::Source, s : sfbase::VoiceCallState, wid : I
     }
   }
   // When the call chat is detached into a lone window, that window owns the card exclusively.
-  if s.station != "" && s.session != "" && sfbase::window_has_chat(s.station, s.session) {
+  if s.station != "" && s.session != "" && sfbase::window_has_chat_exact(sfbase::voice_call_chat_ref(s)) {
     return false
   }
   match sfbase::workspace_in_view(src).0 {
@@ -175,8 +175,36 @@ fn vc_is_on_call_chat(s : sfbase::VoiceCallState, wid : Int, lone : Bool) -> Boo
   }
   match sfbase::app.nav.top() {
     sfbase::Page::Chat(r) =>
-    sfbase::voice_call_chat_key(r) == s.chat_key && !sfbase::window_has_chat(r.station, r.session)
+    sfbase::voice_call_chat_key(r) == s.chat_key && !sfbase::window_has_chat_exact(r)
     _ => false
+  }
+}
+
+/// Narrow-screen minimized pill docking mode:
+/// - 0: any chat page (`Chat(_)` or `NewChat`) -> top-right below top bar (never covers composer/send/keyboard).
+/// - 1: root tab-bar page (`Home` / `Files` / `RemoteConnect` / `Place(_)` / `Archived`, depth <= 1) -> above tab bar.
+/// - 2: other non-chat pages without tab bar (e.g. Settings) -> bottom-right safe area.
+fn vc_narrow_min_dock(wid : Int, lone : Bool) -> Int {
+  if lone {
+    return match sfbase::window_here_page(wid) {
+      Some(.Chat(_)) | Some(.NewChat) => 0
+      _ => 2
+    }
+  }
+  match sfbase::app.nav.top() {
+    sfbase::Page::Chat(_) | sfbase::Page::NewChat => 0
+    sfbase::Page::Home | sfbase::Page::Files | sfbase::Page::RemoteConnect | sfbase::Page::Place(_) | sfbase::Page::Archived =>
+    if sfbase::app.nav.pages().length() <= 1 { 1 } else { 2 }
+    _ => 2
+  }
+}
+
+/// Matches `sfapp/src/bar.pion`'s `bar_track_at(win_w)` = `clamp(round((w - 44.0) / 6.0), 48.0, 62.0)`.
+fn vc_mobile_bar_track_at(win_w : Double) -> Double {
+  if win_w <= 0.0 {
+    62.0
+  } else {
+    sf::dclamp(((win_w - 44.0) / 6.0 + 0.5).floor(), 48.0, 62.0)
   }
 }
 
@@ -300,14 +328,57 @@ fn vc_two(n : Int) -> String {
   if n < 10 { "0" + n.to_string() } else { n.to_string() }
 }
 
-fn vc_duration_text(started_ms : Double, now_ms : Double) -> String {
-  let elapsed_s = if now_ms > started_ms && started_ms >= 0.0 { ((now_ms - started_ms) / 1000.0).floor().to_int() } else { 0 }
+struct VcTimerTrack {
+  mut last_started_ms : Double
+  mut last_mono_ms : Double
+  mut high_elapsed_ms : Double
+}
+
+fn vc_timer_track_new() -> VcTimerTrack {
+  VcTimerTrack::{ last_started_ms: -1.0, last_mono_ms: -1.0, high_elapsed_ms: 0.0 }
+}
+
+/// Computes monotonic call elapsed ms:
+/// - Resets only when `s.started_ms` changes (preserved across silent 401 token refresh retries).
+/// - Advances by monotonic `ui::clock_now()` delta so wall-clock rollback never moves the timer backwards.
+/// - Takes `dmax` with `wall_now - s.started_ms` so deterministic wall-clock jumps still reflect immediately.
+/// - Freezes while `s.phase == "error"`.
+fn vc_elapsed_ms(track : VcTimerTrack, s : sfbase::VoiceCallState, wall_now : Double, mono_now : Double) -> Double {
+  if s.started_ms <= 0.0 {
+    return 0.0
+  }
+  if s.started_ms != track.last_started_ms {
+    track.last_started_ms = s.started_ms
+    track.last_mono_ms = mono_now
+    let mono_el = if s.started_mono_ms >= 0.0 && mono_now >= s.started_mono_ms { mono_now - s.started_mono_ms } else { 0.0 }
+    let wall_el = if wall_now > s.started_ms { wall_now - s.started_ms } else { 0.0 }
+    track.high_elapsed_ms = sf::dmax(mono_el, wall_el)
+    return track.high_elapsed_ms
+  }
+  if s.phase == "error" {
+    return track.high_elapsed_ms
+  }
+  let mono_delta = if track.last_mono_ms >= 0.0 && mono_now > track.last_mono_ms { mono_now - track.last_mono_ms } else { 0.0 }
+  track.last_mono_ms = mono_now
+  let mono_el = if s.started_mono_ms >= 0.0 && mono_now >= s.started_mono_ms { mono_now - s.started_mono_ms } else { 0.0 }
+  let wall_el = if wall_now > s.started_ms { wall_now - s.started_ms } else { 0.0 }
+  track.high_elapsed_ms = sf::dmax(track.high_elapsed_ms + mono_delta, sf::dmax(mono_el, wall_el))
+  track.high_elapsed_ms
+}
+
+fn vc_duration_from_elapsed(elapsed_ms : Double) -> String {
+  let elapsed_s = if elapsed_ms > 0.0 { (elapsed_ms / 1000.0).floor().to_int() } else { 0 }
   let mins = elapsed_s / 60
   let secs = elapsed_s % 60
   vc_two(mins) + ":" + vc_two(secs)
 }
 
-fn vc_start_timer(host : view::View, src : sfbase::Source, tick : signals::Signal[Double], is_error : () -> Bool) -> Unit {
+fn vc_duration_text(started_ms : Double, now_ms : Double) -> String {
+  let elapsed_ms = if now_ms > started_ms && started_ms >= 0.0 { now_ms - started_ms } else { 0.0 }
+  vc_duration_from_elapsed(elapsed_ms)
+}
+
+fn vc_start_timer(host : view::View, tick : signals::Signal[Int], is_error : () -> Bool) -> Unit {
   let alive = signals::ref_new(true)
   host.owns(fn() { alive.v = false }) |> ignore
   let step : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
@@ -316,7 +387,7 @@ fn vc_start_timer(host : view::View, src : sfbase::Source, tick : signals::Signa
       return
     }
     if !signals::untracked(is_error) {
-      tick.set(signals::untracked(src.now))
+      tick.set(signals::untracked(fn() { tick.get() }) + 1)
     }
     ui::after(host, 1000.0, fn() { (step.v)() }, later=true) |> ignore
   }
@@ -659,19 +730,27 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source, ui : VoiceCardU
     let s = fn() { sfbase::voice_call_state.get() }
     let narrow = fn() { root.window_w() < 640.0 }
     let on_call_chat = fn() { vc_is_on_call_chat(s(), wid, lone) }
-    let off_chat_mobile_min = fn() { narrow() && minimized() && !on_call_chat() }
-    let tick = signals::signal(if signals::untracked(fn() { s().phase == "error" }) { 0.0 } else { signals::untracked(src.now) })
-    vc_start_timer(layer, src, tick, fn() { s().phase == "error" })
+    let narrow_dock = fn() { vc_narrow_min_dock(wid, lone) }
+    let bottom_dock_mobile_min = fn() { narrow() && minimized() && narrow_dock() != 0 }
+    let tick = signals::signal(0)
+    let timer_track = vc_timer_track_new()
+    vc_start_timer(layer, tick, fn() { s().phase == "error" })
 
     let pad_for = fn() -> (Double, Double, Double, Double) {
       let (top_safe, right_safe, foot_safe, left_safe) = root.clear()
       if narrow() {
-        if minimized() && !on_call_chat() {
-          // Non-chat mobile pages (e.g. Settings): dock bottom-right clear of top search bar and account card.
-          (comma_tokens::space_xl + left_safe, 0.0, comma_tokens::space_xl + right_safe, comma_tokens::space_2xl + foot_safe)
+        let dock = narrow_dock()
+        if minimized() && dock != 0 {
+          // Root tab-bar pages dock above the floating tab bar; other non-chat pages dock in the bottom-right safe area.
+          let pad_b = if dock == 1 {
+            22.0 + vc_mobile_bar_track_at(root.window_w()) + comma_tokens::space_md + foot_safe
+          } else {
+            comma_tokens::space_2xl + foot_safe
+          }
+          (comma_tokens::space_xl + left_safe, 0.0, comma_tokens::space_xl + right_safe, pad_b)
         } else {
           let base_top = (if sf::touch_input() { 50.0 } else { sf::wide_bar_h() }) + top_safe
-          let bar_h = if on_call_chat() { sf::dmax(base_top, ui.mobile_bar_h.get()) } else { base_top }
+          let bar_h = if dock == 0 { sf::dmax(base_top, ui.mobile_bar_h.get()) } else { base_top }
           (comma_tokens::space_lg + left_safe, bar_h + comma_tokens::space_md, comma_tokens::space_lg + right_safe, 0.0)
         }
       } else {
@@ -744,7 +823,7 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source, ui : VoiceCardU
         96.0
       }
       let h = if narrow() { 44.0 } else { 32.0 }
-      let by = if narrow() && !on_call_chat() { wh - pad_b - h } else { pad_t }
+      let by = if narrow() && narrow_dock() != 0 { wh - pad_b - h } else { pad_t }
       clamp_in_viewport(raw, ww - pad_r - w, by, w, h)
     }
 
@@ -752,7 +831,7 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source, ui : VoiceCardU
     .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .points(.Is(false))
     .lines_up(.By(fn() { Some(if narrow() && !minimized() { view::Along::Middle } else { view::Along::End }) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-    .lies_along(.By(fn() { if off_chat_mobile_min() { view::Lies::End } else { view::Lies::Start } }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+    .lies_along(.By(fn() { if bottom_dock_mobile_min() { view::Lies::End } else { view::Lies::Start } }), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .padding(.By(pad_for), loc="src/sfpages/voice_call_bar.pion@stillfail")
     |> ignore
 
@@ -889,7 +968,7 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source, ui : VoiceCardU
                 sf::t("web-pages.voiceCall.status.error")
               } else {
                 let _ = tick.get()
-                vc_duration_text(cur.started_ms, (src.now)())
+                vc_duration_from_elapsed(vc_elapsed_ms(timer_track, cur, (src.now)(), ui::clock_now()))
               }
             }), loc="src/sfpages/voice_call_bar.pion@stillfail")
             .words_look(.Is(view::WordsLook::{ ..comma_ui::words_in(comma_tokens::type_mini, weight=comma_tokens::weight_medium, wrap=false, max_lines=1), tabular: Some(true) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
@@ -1052,7 +1131,7 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source, ui : VoiceCardU
                   .shrink(.Is(0.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
                   .words(.By(fn() {
                     let _ = tick.get()
-                    vc_duration_text(s().started_ms, (src.now)())
+                    vc_duration_from_elapsed(vc_elapsed_ms(timer_track, s(), (src.now)(), ui::clock_now()))
                   }), loc="src/sfpages/voice_call_bar.pion@stillfail")
                   .words_look(.Is(view::WordsLook::{ ..comma_ui::words_in(comma_tokens::type_mini, weight=comma_tokens::weight_regular, wrap=false, max_lines=1), tabular: Some(true) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
                   .ink(.By(fn() { comma_ui::colors().text_tertiary }), loc="src/sfpages/voice_call_bar.pion@stillfail")

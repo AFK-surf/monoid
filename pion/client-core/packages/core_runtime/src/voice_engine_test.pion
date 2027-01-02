@@ -298,6 +298,7 @@ test "voice gemini live: setup, early audio buffer cap, binary frames, audioOut,
   ve_must(rec.delegations.length() == 1 && rec.delegations[0].0 == "fc-1" && rec.delegations[0].1 == "check ci", "delegate_to_agent emitted")
   ve_must(rec.stop_agents == 1, "stop_agent emitted")
   ve_must(net_st.ws_sent[net_st.ws_sent.length() - 1].1.contains("\"name\":\"stop_agent\""), "stop_agent auto toolResponse sent")
+  ve_must(net_st.ws_sent[net_st.ws_sent.length() - 1].1.contains("requested"), "stop_agent reports requested before completion")
 
   ve_must((host.delegation_result)(sid, "fc-1", "CI is green"), "delegation_result sent")
   ve_must(net_st.ws_sent[net_st.ws_sent.length() - 1].1.contains("\"id\":\"fc-1\"") && net_st.ws_sent[net_st.ws_sent.length() - 1].1.contains("CI is green"), "delegate toolResponse sent")

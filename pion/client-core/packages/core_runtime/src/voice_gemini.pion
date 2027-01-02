@@ -441,7 +441,7 @@ fn GeminiVoiceState::handle_frame(self : GeminiVoiceState, conn : Int64, frame :
             }
           } else if fname == "stop_agent" {
             (self.ev.on_stop_agent)()
-            let _ = (self.net.ws_send_text)(conn, gemini_tool_response_frame(cid, "stop_agent", "ok"))
+            let _ = (self.net.ws_send_text)(conn, gemini_tool_response_frame(cid, "stop_agent", "requested"))
           }
         }
       }

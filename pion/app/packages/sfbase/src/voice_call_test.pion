@@ -315,7 +315,10 @@ test "voice_speech_intercept rounds durationMs to int, guards stale ended, stops
   calls.clear()
   voice_refresh_gemini_secret_status(src, "ws-1")
   vc_app_must(calls.length() == 1 && calls[0].0 == "voice.secretStatus", "single voice.secretStatus call")
-  let (cfg, reused) = voice_gemini_secret_info.untracked()
+  let (cfg, reused) = match voice_gemini_secret_cached("ws-1") {
+    Some(pair) => pair
+    Option::None => (false, false)
+  }
   vc_app_must(cfg && reused, "stt_fallback sets (configured=true, reused=true)")
 
   // UTF-8 truncation respects multibyte boundary and stays under max_bytes (P1-9)
@@ -1625,7 +1628,7 @@ test "voice_call Round 8 regressions: next_user priority, stale about veto, wind
   t.run_for(15000.0)
   vc_app_must(results.length() == 1 && results[0].contains("timed out"), "delivery timer survives child close and fires on main window")
 
-  // 6a. Report #4b: saved progress11 fallback when view unloads or message vanishes during idle grace.
+  // 6a. K09/K12 tightened contract: provisional running-time progress11 is NOT returned as final when view unloads or message vanishes during idle grace.
   reset_r8()
   set_chat(Some(settings::obj([
     ("messages", codec::Json::Array([
@@ -1647,7 +1650,7 @@ test "voice_call Round 8 regressions: next_user priority, stale about veto, wind
   t.run_for(500.0)
   set_chat(Option::None)
   t.run_for(1700.0)
-  vc_app_must(results.length() == 1 && results[0] == "progress11", "unloaded view falls back to saved progress11")
+  vc_app_must(results.length() == 1 && results[0] == "Agent finished with no new message.", "unloaded view does not promote provisional running-time progress11")
 
   reset_r8()
   set_chat(Some(settings::obj([
@@ -1675,7 +1678,7 @@ test "voice_call Round 8 regressions: next_user priority, stale about veto, wind
     ("agents", codec::Json::Array([])),
   ])))
   t.run_for(1700.0)
-  vc_app_must(results.length() == 1 && results[0] == "progress11", "vanished message falls back to saved progress11")
+  vc_app_must(results.length() == 1 && results[0] == "Agent finished with no new message.", "vanished message does not promote provisional running-time progress11")
 
   // 6b. Report #4c (body_empty): empty placeholder row seq=11 does not occupy reply_seq so lastEntry=11 extends grace to 8s.
   reset_r8()
@@ -1842,7 +1845,8 @@ test "voice_call Round 9 regressions: empty newer agent placeholder and row_two 
     vc_app_must(results.length() == 1 && results[0] == "FINAL12", rc.0 + " delivers FINAL12 (got " + (if results.is_empty() { "none" } else { results[0] }) + ")")
   }
 
-  // 3b. row_two: running saw progress12, idle sees progress11 + empty row 12 -> holds AND timeout falls back to higher-seq progress12!
+  // 3b. row_two: running saw progress12, idle sees progress11 + empty row 12 -> holds; under R21 K09 contract,
+  // timeout does not downgrade to 11 nor report unconfirmed running-time progress12.
   reset_r9()
   set_chat(Some(settings::obj([
     ("messages", codec::Json::Array([
@@ -1867,7 +1871,7 @@ test "voice_call Round 9 regressions: empty newer agent placeholder and row_two 
   drive_obs("del-rtwo")
   vc_app_must(results.is_empty() && voice_rt.delegation_idle_extended, "row_two holds progress11 and waits 8s for seq=12")
   t.run_for(8100.0)
-  vc_app_must(results.length() == 1 && results[0] == "progress12", "row_two timeout falls back to higher-seq progress12")
+  vc_app_must(results.length() == 1 && results[0] == "Timed out waiting for agent reply.", "row_two timeout does not leak unconfirmed progress12 or downgrade to 11")
 
   voice_call_reset()
   ui::set_window_tree(fn(_, _) { fn(_) { () } })
@@ -1999,7 +2003,8 @@ test "voice_call Round 10 regressions: monotonic progress & pending row" {
     } else {
       t.run_for(8100.0)
     }
-    vc_app_must(results.length() == 1 && results[0] == "progress12", name + ": delivered progress12 (got " + (if results.is_empty() { "none" } else { results[0] }) + ")")
+    let expected = if with_bound { "Agent finished with no new message." } else { "Timed out waiting for agent reply." }
+    vc_app_must(results.length() == 1 && results[0] == expected, name + ": expected R21 unconfirmed-running outcome (got " + (if results.is_empty() { "none" } else { results[0] }) + ")")
   }
 
   // 3b. P1-3: new_hide_refill: idle saw 11=progress11 + 12="  ", then 12 briefly disappears from messages -> holds until FINAL12.
@@ -2336,11 +2341,13 @@ test "voice_call minimal single-shot stop contract" {
   send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-1"))])))
   vc_app_must(voice_stop_pending() && voice_rt.stop_client_key == "ck-1", "still waiting after ACK until agent starts")
   set_chat(Some(settings::obj([
-    ("messages", codec::Json::Array([])),
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-1")), ("text", settings::str("go"))]),
+    ])),
     ("agents", codec::Json::Array([vc_r7_agent("ag-1", "queued")])),
   ])))
   voice_try_flush_pending_stop(src)
-  vc_app_must(stop_calls == [("ws-1/st-1", "ag-1")] && !voice_stop_pending(), "stops queued agent once it appears")
+  vc_app_must(stop_calls == [("ws-1/st-1", "ag-1")] && !voice_stop_pending(), "stops queued agent once echoed and started")
 
   // 3b. chat.send Err clears waiting stop immediately.
   reset_s()
@@ -2762,4 +2769,338 @@ test "voice call R20: I03 dictation stop, M20 preflight preserves A, D09 playbac
   vc_app_must(settings::skydive_state_untracked().auth_profile_id == "prof-3", "B13: stale Err must not revert newer selection")
   h_r20.app_said = prev_said_r20
   voice_call_reset()
+}
+
+test "voice_call R21 regressions: K05 seen set, K14 atomic terminal, K09/K12 provisional, L03 echo guard, L05 stop error, M16 writability, M07 process RPC" {
+  let t = ui::Tester::tree(fn(_) { () }, w=900.0, h=640.0, windows_beside=true, platform=0, loc="src/sfbase/voice_call_test.pion:r21@stillfail")
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  let r_st = ChatRef::{ station: "ws-1/st-1", session: "s-r21", title: "R21", station_name: "Mac", chat_id: "" }
+  let ck_st = voice_call_chat_key(r_st)
+  let chat_sig : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let chat_err_sig : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let mut sends = 0
+  let mut send_cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let mut stop_calls : Array[(String, String)] = []
+  let mut stop_cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let mut results : Array[String] = []
+  let mut texts : Array[String] = []
+  let mut rpc_process_flags : Array[(String, Bool)] = []
+  let mut fail_del_result = false
+  let base_src = made_source(
+    topic=fn(name, _) {
+      if name == "chat" {
+        chat_sig.get()
+      } else {
+        Option::None
+      }
+    },
+    call=fn(name, params, cb) {
+      rpc_process_flags.push((name, settings::answer_process.v))
+      if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-r21"))])))
+      } else if name == "chat.send" {
+        sends += 1
+        send_cbs.push(cb)
+      } else if name == "session.stop" {
+        stop_calls.push((settings::text(Some(params), "station"), settings::text(Some(params), "key")))
+        stop_cbs.push(cb)
+      } else if name == "voice.delegationResult" {
+        if fail_del_result {
+          cb(Err(settings::obj([("message", settings::str("offline"))])))
+        } else {
+          results.push(settings::text(Some(params), "output"))
+          cb(Ok(settings::obj([])))
+        }
+      } else if name == "voice.text" {
+        texts.push(settings::text(Some(params), "text"))
+        cb(Ok(settings::obj([])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  let topic_wrapped = fn(name : String, params : collections::OrderedMap[String, codec::Json]) -> Topic {
+    if name == "chat" && chat_err_sig.get() is Some(err) {
+      Topic::{ value: Option::None, error: Some(err), version: 1 }
+    } else {
+      (base_src.topic_read)(name, params)
+    }
+  }
+  let src = Source::{ ..base_src, topic_read: topic_wrapped, now: fn() -> Double { 1790000000000.0 } }
+  let set_chat = fn(j : Option[codec::Json]) -> Unit {
+    chat_err_sig.set(Option::None)
+    chat_sig.set(j)
+    chat_inputs_left_from(src, r_st)
+  }
+  let reset_r21 = fn() -> Unit {
+    voice_call_reset()
+    kept_reset()
+    chat_err_sig.set(Option::None)
+    chat_sig.set(Option::None)
+    chat_inputs_left_from(src, r_st)
+    sends = 0
+    send_cbs = []
+    stop_calls = []
+    stop_cbs = []
+    results = []
+    texts = []
+    rpc_process_flags = []
+    fail_del_result = false
+    voice_begin_with_provider(src, "gemini", "ws-1", "ws-1/st-1", ck_st, "R21", 1.0, "s-r21", "", "")
+    voice_rebind_timers_host(src, 0)
+  }
+  let drive_obs = fn(del_id : String) -> Unit {
+    let obs = voice_chat_observe(src, r_st)
+    voice_on_agent_state(
+      src,
+      ck_st,
+      obs.running,
+      obs.reply_seq,
+      obs.reply_text,
+      loaded=obs.loaded,
+      matched_user_seq=obs.matched_user_seq,
+      expected_gen=voice_rt.start_gen,
+      observed_del_id=del_id,
+      outbox_state=obs.outbox_state,
+      outbox_unsure=obs.outbox_unsure,
+      outbox_error=obs.outbox_error,
+      last_entry_seq=obs.last_entry_seq,
+      next_user_seq=obs.next_user_seq,
+      terminal_status=obs.terminal_status,
+      turn_ended=obs.turn_ended,
+      latest_agent_seq=obs.latest_agent_seq,
+    )
+  }
+
+  // 1. K05: d1 -> d2 -> re-emitted d1 does NOT dispatch a 3rd chat.send.
+  reset_r21()
+  set_chat(Some(vc_r6_agent_chat([])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d1", "first")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "listening", 0.0, "", "")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d2", "second")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "listening", 0.0, "", "")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d1", "first")))
+  vc_app_must(sends == 2, "K05: d1, d2, d1 must dispatch only 2 chat.send calls (got " + sends.to_string() + ")")
+
+  // 2. K14/M13: non-batched terminal stop publishes terminal phase BEFORE clearing awaiting_sig.
+  reset_r21()
+  let mut observed_phase_on_await_change = ""
+  let dispose_k14 = signals::effect(fn() {
+    let awaiting = voice_delegation_awaiting()
+    if !awaiting {
+      observed_phase_on_await_change = voice_call_state.untracked().phase
+    }
+  }, loc="src/sfbase/voice_call_test.pion:k14@stillfail")
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d-k14", "job")))
+  vc_app_must(voice_delegation_awaiting(), "K14: awaiting set true after dispatch")
+  voice_call_stop(src)
+  vc_app_must(observed_phase_on_await_change == "ended" && sends == 1, "K14: terminal phase published before awaiting_sig cleared")
+  dispose_k14()
+
+  // Exhausted voice.delegationResult also publishes error phase atomically before clearing awaiting_sig.
+  reset_r21()
+  observed_phase_on_await_change = ""
+  let dispose_k14b = signals::effect(fn() {
+    if !voice_delegation_awaiting() {
+      observed_phase_on_await_change = voice_call_state.untracked().phase
+    }
+  }, loc="src/sfbase/voice_call_test.pion:k14b@stillfail")
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-k14")), ("text", settings::str("job"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("done"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d-k14b", "job")))
+  fail_del_result = true
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-k14"))])))
+  vc_app_must(voice_call_state.untracked().error_code == "delegation_failed" && observed_phase_on_await_change == "error", "K14: exhausted retry publishes error phase atomically")
+  dispose_k14b()
+
+  // 3. K09: running-time provisional text is not returned after idle grace timeout.
+  reset_r21()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-k09")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("checking, not final"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-k09", "running")])),
+    ("lastEntry", codec::Json::Number(11.0, Option::None)),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d-k09", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-k09"))])))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-k09")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("checking, not final"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(11.0, Option::None)),
+  ])))
+  drive_obs("d-k09")
+  t.run_for(8100.0)
+  vc_app_must(results == ["Timed out waiting for agent reply."], "K09: must not leak provisional running reply")
+
+  // 4. K12: next user message after running-time progress does not report provisional text.
+  reset_r21()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-k12")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("checking"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-k12", "running")])),
+    ("lastEntry", codec::Json::Number(11.0, Option::None)),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d-k12", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-k12"))])))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-k12")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("checking"))]),
+      settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("other")), ("text", settings::str("next"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(12.0, Option::None)),
+  ])))
+  drive_obs("d-k12")
+  vc_app_must(results == ["Agent finished with no new message."], "K12: must not leak provisional progress on next_user_seq")
+
+  // 5. L03: pending stop with stop_client_key ignores unrelated running worker before our echo.
+  reset_r21()
+  set_chat(Some(vc_r6_agent_chat([])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d-l03", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-l03"))])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "listening", 1.0, "", "")))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(6.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("other-client")), ("text", settings::str("other"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("unrelated", "running")])),
+  ])))
+  voice_try_flush_pending_stop(src)
+  vc_app_must(stop_calls.is_empty() && voice_stop_pending(), "L03: must not stop unrelated worker before echo")
+
+  // 6. L05: failed session.stop surfaces error_code, error_message, toast, and backend progress.
+  reset_r21()
+  set_chat(Some(vc_r6_agent_chat(["ag-l05"])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "listening", 2.0, "", "")))
+  vc_app_must(stop_calls == [("ws-1/st-1", "ag-l05")], "L05: stop issued")
+  stop_cbs[0](Err(settings::obj([("message", settings::str("stop-offline"))])))
+  let st_l05 = voice_call_state.untracked()
+  vc_app_must(st_l05.error_code == "stop_failed" && st_l05.error_message == "stop-offline" && toast_words() == "stop-offline" && !texts.is_empty(), "L05: stop failure must be surfaced visibly")
+
+  // 7. M16: archived, moving, no_chat, and read_only refuse chat.send and report error.
+  reset_r21()
+  set_chat(Some(settings::obj([("messages", codec::Json::Array([])), ("agents", codec::Json::Array([])), ("archived", codec::Json::True)])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d-arch", "go")))
+  vc_app_must(sends == 0 && results == ["Chat is archived."], "M16: archived chat refuses chat.send")
+
+  reset_r21()
+  set_chat(Some(settings::obj([("messages", codec::Json::Array([])), ("agents", codec::Json::Array([])), ("moving", settings::obj([("to", settings::str("ws-1/st-2")), ("text", settings::str("moving")), ("held", codec::Json::False)]))])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d-mov", "go")))
+  vc_app_must(sends == 0 && results == ["Chat is moving; try again once complete."], "M16: moving chat refuses chat.send")
+
+  reset_r21()
+  chat_err_sig.set(Some(settings::obj([("code", settings::str("no_chat")), ("message", settings::str("No chat"))])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d-gone", "go")))
+  vc_app_must(sends == 0 && results == ["No chat"], "M16: no_chat error refuses chat.send")
+
+  reset_r21()
+  let ro_src = Source::{ ..src, read_only: true }
+  voice_sync_session(ro_src, Some(vc_r6_snap("vs-r21", ck_st, "delegating", 0.0, "d-ro", "go")))
+  vc_app_must(sends == 0 && results == ["Chat is read-only."], "M16: read-only source refuses chat.send")
+
+  // 8. M07: process-level RPCs execute with settings::answer_process.v = true.
+  reset_r21()
+  let mut saw_start_proc = false
+  for entry in rpc_process_flags {
+    if entry.0 == "voice.start" && entry.1 { saw_start_proc = true }
+  }
+  vc_app_must(saw_start_proc && !settings::answer_process.v, "M07: voice.start runs with answer_process=true and restores flag")
+
+  // 9. F12: silent Codex 401 retry preserves original started_ms & started_mono_ms.
+  voice_call_reset()
+  let f12_wall = signals::ref_new(1790000000000.0)
+  let f12_src = Source::{
+    ..src,
+    now: fn() -> Double { f12_wall.v },
+    call: fn(name, _params, cb) {
+      if name == "profile.codexToken" {
+        cb(Ok(settings::obj([("access_token", settings::str("tok-new")), ("account_id", settings::str("acct-1"))])))
+      } else if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-codex-2"))])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  }
+  let orig_started = f12_wall.v
+  let orig_mono = ui::clock_now()
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    provider: "codex",
+    ws: "ws-1",
+    station: "ws-1/st-1",
+    chat_key: ck_st,
+    chat_title: "F12",
+    session_id: "vs-codex-1",
+    phase: "listening",
+    started_ms: orig_started,
+    started_mono_ms: orig_mono,
+    codex_station: "ws-1/st-1",
+    codex_profile_id: "prof-1",
+    codex_label: "Work",
+  })
+  f12_wall.v = orig_started + 76000.0
+  voice_sync_session(f12_src, Some(settings::obj([
+    ("sessionId", settings::str("vs-codex-1")),
+    ("provider", settings::str("codex")),
+    ("chatKey", settings::str(ck_st)),
+    ("phase", settings::str("error")),
+    ("muted", codec::Json::False),
+    ("userTranscript", settings::str("")),
+    ("assistantTranscript", settings::str("")),
+    ("stopAgentSeq", codec::Json::Number(0.0, Option::None)),
+    ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+    ("errorCode", settings::str("auth_expired")),
+    ("errorMessage", settings::str("")),
+  ])))
+  let after_retry = voice_call_state.untracked()
+  vc_app_must(after_retry.started_ms == orig_started && after_retry.started_mono_ms == orig_mono && after_retry.auth_retried, "F12: silent 401 retry preserves started_ms and started_mono_ms")
+
+  // 10. B01: auto mode cold start with no Codex account and secretStatus error preserves error for Settings.
+  voice_call_reset()
+  settings::skydive_set_state(settings::skydive_default_state())
+  let h_b01 = hostapi::host()
+  let prev_said_b01 = h_b01.app_said
+  h_b01.app_said = fn(name) {
+    if name == "speech.capabilities" { "{\"native\":true,\"pcm\":true,\"device\":true}" } else { "" }
+  }
+  let prev_speech_b01 = speech_record.v
+  speech_record.v = true
+  let mut b01_starts = 0
+  let b01_src = Source::{
+    ..src,
+    call: fn(name, _params, cb) {
+      if name == "voice.secretStatus" {
+        cb(Err(settings::obj([("message", settings::str("Keyring unavailable"))])))
+      } else if name == "voice.start" {
+        b01_starts += 1
+        cb(Ok(settings::obj([])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  }
+  voice_call_start(b01_src, "ws-1", "ws-1/st-1", ck_st, "B01", 0.0)
+  let b01_host = voice_host_available()
+  let b01_err = voice_gemini_secret_error("ws-1")
+  speech_record.v = prev_speech_b01
+  h_b01.app_said = prev_said_b01
+  vc_app_must(b01_starts == 0 && b01_err == "Keyring unavailable", "B01: host=" + b01_host.to_string() + " starts=" + b01_starts.to_string() + " err=" + b01_err)
+
+  voice_call_reset()
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  t.dispose()
 }

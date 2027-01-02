@@ -477,11 +477,12 @@ test "voice call settings page renders codex shared account and gemini fallback 
     sf::set_words(sfbase::fill)
     sf::set_comma_look(true)
     let base_src = sffixture::fixture("settings")
+    let secret_mock : signals::Ref[(Bool, Bool)] = signals::ref_new((true, true))
     let src = sfbase::Source::{
       ..base_src,
       call: fn(name, params, cb) {
         if name == "voice.secretStatus" {
-          let (cfg, reused) = sfbase::voice_gemini_secret_info.untracked()
+          let (cfg, reused) = secret_mock.v
           let source = if cfg && reused { "stt_fallback" } else if cfg { "voice" } else { "" }
           cb(Ok(settings::obj([("configured", if cfg { codec::Json::True } else { codec::Json::False }), ("source", settings::str(source))])))
         } else {
@@ -532,7 +533,7 @@ test "voice call settings page renders codex shared account and gemini fallback 
       panic("voice call settings codex corner faults")
     }
     // 2. Gemini selected with auto-reused STT key
-    sfbase::voice_gemini_secret_info.set((true, true))
+    secret_mock.v = (true, true)
     (src.call)("prefs.set", settings::obj([("voiceProvider", settings::str("gemini"))]), fn(_) { })
     t.draw()
     if t.find(sf::t("web-pages.voiceCall.gemini.keyReusedStt")) is None {
@@ -1107,9 +1108,384 @@ test "voice call settings R20: C04/C05 stale secretStatus ignored and C07 Err sh
   t.draw()
   status_cbs[1](Ok(settings::obj([("configured", codec::Json::False), ("source", settings::str("none"))])))
   t.draw()
-  let (cfg, reused) = sfbase::voice_gemini_secret_info.untracked()
-  if !cfg || reused {
+  if t.find(sf::t("web-pages.voiceCall.gemini.keyConfigured")) is None || t.find(sf::t("web-pages.voiceCall.gemini.keyClear")) is None {
     panic("C04/C05: stale secretStatus overwrote newer ws2 result")
+  }
+  sfbase::voice_call_reset()
+  sf::set_comma_look(false)
+  settings::reset()
+  sfbase::reset()
+}
+
+test "M19: detaching sibling row-B keeps voice call card owned by main window for row-A" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  let t = ui::Tester::tree(fn(_) { () }, w=1280.0, h=800.0, windows_beside=true, platform=0, loc="src/sfpages/voice_call_ui_wbtest_test.pion:m19@stillfail")
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  let src = sffixture::fixture("chat")
+  let row_a = sfbase::ChatRef::{ station: "ws1/dev-station", session: "shared-sess", title: "Shared", station_name: "Mac", chat_id: "row-A" }
+  let row_b = sfbase::ChatRef::{ ..row_a, chat_id: "row-B" }
+  let s = sfbase::VoiceCallState::{
+    ..sfbase::voice_call_default_state(),
+    session_id: "vs-m19",
+    provider: "gemini",
+    ws: "ws1",
+    station: row_a.station,
+    session: row_a.session,
+    chat_id: row_a.chat_id,
+    chat_key: sfbase::voice_call_chat_key(row_a),
+    phase: "listening",
+  }
+  sfbase::voice_call_state.set(s)
+  if !sfbase::chat_window_open(src, row_b) {
+    panic("M19: failed to open detached window for row-B")
+  }
+  let wb = t.windows_beside()
+  if wb.length() != 1 {
+    panic("M19: expected 1 detached window for row-B")
+  }
+  let b_wid = wb[0].0
+  if !vc_window_owns_card(src, s, 0, false) {
+    panic("M19: detaching sibling row-B must NOT hide call card for row-A on main window")
+  }
+  if vc_window_owns_card(src, s, b_wid, true) {
+    panic("M19: detached sibling row-B window must NOT own call card for row-A")
+  }
+  if !sfbase::chat_window_open(src, row_a) {
+    panic("M19: failed to open detached window for row-A")
+  }
+  let wb2 = t.windows_beside()
+  if wb2.length() != 2 {
+    panic("M19: expected 2 detached windows after detaching row-A")
+  }
+  let a_wid = if wb2[0].0 == b_wid { wb2[1].0 } else { wb2[0].0 }
+  if vc_window_owns_card(src, s, 0, false) {
+    panic("M19: detaching row-A must hide call card on main window")
+  }
+  if !vc_window_owns_card(src, s, a_wid, true) {
+    panic("M19: detached row-A window must own call card")
+  }
+  t.close_window_beside(b_wid)
+  t.close_window_beside(a_wid)
+  sfbase::voice_call_reset()
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  t.dispose()
+  settings::reset()
+  sfbase::reset()
+}
+
+test "F06: narrow minimized pill docks top-right on other chats, above tab bar on root list, bottom-right on settings" {
+  let rects_overlap = fn(a : (Double, Double, Double, Double), b : (Double, Double, Double, Double)) -> Bool {
+    a.0 < b.0 + b.2 && a.0 + a.2 > b.0 && a.1 < b.1 + b.3 && a.1 + a.3 > b.1
+  }
+  let widths : Array[Double] = [320.0, 390.0, 430.0]
+  for w in widths {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::set_words(sfbase::fill)
+    sf::set_comma_look(true)
+    sfbase::voice_call_reset()
+    let row_a = sfbase::chat_ref("ws1/dev-station", "s-f06-a")
+    let row_b = sfbase::chat_ref("ws1/dev-station", "s-f06-b")
+    let src = sffixture::fixture("chat")
+    let composer_sends = signals::ref_new(0)
+    let root_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.grow(.Is(1.0)) |> ignore
+      voice_call_card_node(root, src)
+      // Simulated bottom composer send button on Chat B.
+      root.box(fn(send_btn) {
+        send_btn
+        .over(.Is(true), edges=(Option::None, Option::None, Some(18.0), Some(16.0)), loc="src/sfpages/voice_call_ui_wbtest_test.pion:f06@stillfail")
+        .width(.Is(Some(36.0)), loc="src/sfpages/voice_call_ui_wbtest_test.pion:f06@stillfail")
+        .height(.Is(Some(36.0)), loc="src/sfpages/voice_call_ui_wbtest_test.pion:f06@stillfail")
+        .points(.Is(true))
+        .on_press(fn() { composer_sends.v = composer_sends.v + 1 })
+        .says(.Is(Some(view::said(view::Role::Button, label="SendB"))), loc="src/sfpages/voice_call_ui_wbtest_test.pion:f06@stillfail")
+        |> ignore
+      }, loc="src/sfpages/voice_call_ui_wbtest_test.pion:f06@stillfail") |> ignore
+      // Simulated bottom tab bar button on Home root list.
+      root.box(fn(tab_btn) {
+        tab_btn
+        .over(.Is(true), edges=(Option::None, Option::None, Some(22.0), Some(22.0)), loc="src/sfpages/voice_call_ui_wbtest_test.pion:f06@stillfail")
+        .width(.Is(Some(60.0)), loc="src/sfpages/voice_call_ui_wbtest_test.pion:f06@stillfail")
+        .height(.Is(Some(vc_mobile_bar_track_at(w))), loc="src/sfpages/voice_call_ui_wbtest_test.pion:f06@stillfail")
+        .says(.Is(Some(view::said(view::Role::Button, label="TabMore"))), loc="src/sfpages/voice_call_ui_wbtest_test.pion:f06@stillfail")
+        |> ignore
+      }, loc="src/sfpages/voice_call_ui_wbtest_test.pion:f06@stillfail") |> ignore
+      root_ref.v = Some(root)
+    }, w=w, h=844.0, dark=false, platform=1, text="1.3")
+    match root_ref.v {
+      Some(v) => voice_call_set_mobile_bar_h(v, 96.0)
+      Option::None => panic("F06: missing root ref")
+    }
+    sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+      ..sfbase::voice_call_default_state(),
+      session_id: "vs-f06",
+      provider: "gemini",
+      ws: "ws1",
+      station: row_a.station,
+      session: row_a.session,
+      chat_key: sfbase::voice_call_chat_key(row_a),
+      chat_title: "Call A",
+      phase: "listening",
+      started_ms: 1790000000000.0,
+    })
+    voice_call_card_set_minimized(true)
+    // 1. Switch to Chat B (not call chat): pill stays top-right below top bar, clicking SendB hits SendB and does NOT expand A.
+    sfbase::app.nav.push(.Chat(row_b))
+    t.draw()
+    t.run_for(200.0)
+    let pill_b = match vc_sem_rect(t, view::Role::Button, sf::t("web-pages.voiceCall.expand")) {
+      Some(r) => r
+      Option::None => panic("F06 (" + w.to_string() + "pt): missing pill on chat B")
+    }
+    let send_r = match vc_sem_rect(t, view::Role::Button, "SendB") {
+      Some(r) => r
+      Option::None => panic("F06 (" + w.to_string() + "pt): missing SendB")
+    }
+    if pill_b.1 + pill_b.3 > 200.0 {
+      panic("F06 (" + w.to_string() + "pt): pill on chat B must stay near top-right, got y=" + pill_b.1.to_string())
+    }
+    if rects_overlap(pill_b, send_r) {
+      panic("F06 (" + w.to_string() + "pt): pill on chat B overlaps SendB")
+    }
+    t.click(view::Role::Button, label="SendB") |> ignore
+    t.run_for(100.0)
+    if composer_sends.v != 1 || vc_sem_rect(t, view::Role::Button, sf::t("web-pages.voiceCall.expand")) is Option::None {
+      panic("F06 (" + w.to_string() + "pt): clicking SendB must send and keep A minimized")
+    }
+    // 2. Switch to NewChat: also top-right.
+    sfbase::app.nav.push(.NewChat)
+    t.draw()
+    t.run_for(200.0)
+    let pill_nc = match vc_sem_rect(t, view::Role::Button, sf::t("web-pages.voiceCall.expand")) {
+      Some(r) => r
+      Option::None => panic("F06 (" + w.to_string() + "pt): missing pill on NewChat")
+    }
+    if pill_nc.1 + pill_nc.3 > 200.0 {
+      panic("F06 (" + w.to_string() + "pt): pill on NewChat must stay near top-right")
+    }
+    // 3. Root Home list (depth == 1): docks above floating tab bar and never overlaps TabMore.
+    sfbase::app.nav.pop_to(1) |> ignore
+    sfbase::app.nav.replace(sfbase::Page::Home)
+    t.draw()
+    t.run_for(200.0)
+    let pill_home = match vc_sem_rect(t, view::Role::Button, sf::t("web-pages.voiceCall.expand")) {
+      Some(r) => r
+      Option::None => panic("F06 (" + w.to_string() + "pt): missing pill on Home")
+    }
+    let tab_r = match vc_sem_rect(t, view::Role::Button, "TabMore") {
+      Some(r) => r
+      Option::None => panic("F06 (" + w.to_string() + "pt): missing TabMore")
+    }
+    let bar_top = 844.0 - 22.0 - vc_mobile_bar_track_at(w)
+    if pill_home.1 + pill_home.3 > bar_top + 0.5 {
+      panic("F06 (" + w.to_string() + "pt): pill on Home must sit above tab bar top=" + bar_top.to_string() + ", got bottom=" + (pill_home.1 + pill_home.3).to_string())
+    }
+    if rects_overlap(pill_home, tab_r) {
+      panic("F06 (" + w.to_string() + "pt): pill on Home overlaps TabMore")
+    }
+    // 4. Settings page: stays in bottom-right safe area.
+    sfbase::app.nav.pop_to(1) |> ignore
+    sfbase::app.nav.replace(sfbase::Page::Settings)
+    t.draw()
+    t.run_for(200.0)
+    let pill_set = match vc_sem_rect(t, view::Role::Button, sf::t("web-pages.voiceCall.expand")) {
+      Some(r) => r
+      Option::None => panic("F06 (" + w.to_string() + "pt): missing pill on Settings")
+    }
+    if pill_set.1 < 700.0 {
+      panic("F06 (" + w.to_string() + "pt): pill on Settings must dock bottom-right, got y=" + pill_set.1.to_string())
+    }
+    sfbase::voice_call_reset()
+    sf::set_comma_look(false)
+    settings::reset()
+    sfbase::reset()
+  }
+}
+
+test "F12: monotonic voice call timer survives silent 401 retry and wall-clock rollback" {
+  let track = vc_timer_track_new()
+  let s1 = sfbase::VoiceCallState::{
+    ..sfbase::voice_call_default_state(),
+    session_id: "vs-1",
+    phase: "listening",
+    started_ms: 1790000000000.0,
+    started_mono_ms: 1000.0,
+  }
+  let el1 = vc_elapsed_ms(track, s1, 1790000076000.0, 77000.0)
+  if vc_duration_from_elapsed(el1) != "01:16" {
+    panic("F12: expected 01:16 before retry, got " + vc_duration_from_elapsed(el1))
+  }
+  // Silent 401 retry preserves started_ms & started_mono_ms.
+  let s2 = sfbase::VoiceCallState::{ ..s1, session_id: "vs-2", auth_retried: true }
+  let el2 = vc_elapsed_ms(track, s2, 1790000078000.0, 79000.0)
+  if vc_duration_from_elapsed(el2) != "01:18" {
+    panic("F12: expected 01:18 after retry, got " + vc_duration_from_elapsed(el2))
+  }
+  // Jump to 100:01 then roll wall clock back to 00:59; timer must advance monotonically to 100:02.
+  let el3 = vc_elapsed_ms(track, s2, 1790006001000.0, 80000.0)
+  if vc_duration_from_elapsed(el3) != "100:01" {
+    panic("F12: expected 100:01, got " + vc_duration_from_elapsed(el3))
+  }
+  let el4 = vc_elapsed_ms(track, s2, 1790000059000.0, 81000.0)
+  if vc_duration_from_elapsed(el4) != "100:02" {
+    panic("F12: wall-clock rollback must not regress timer, got " + vc_duration_from_elapsed(el4))
+  }
+  // Error phase freezes timer.
+  let s_err = sfbase::VoiceCallState::{ ..s2, phase: "error" }
+  let el_err = vc_elapsed_ms(track, s_err, 1790009999000.0, 99000.0)
+  if vc_duration_from_elapsed(el_err) != "100:02" {
+    panic("F12: error phase must freeze timer, got " + vc_duration_from_elapsed(el_err))
+  }
+}
+
+test "C06: two Gemini settings views stay isolated under both secretStatus arrival orders" {
+  let orders : Array[Bool] = [true, false]
+  for a_first in orders {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::set_words(sfbase::fill)
+    sf::set_comma_look(true)
+    sfbase::voice_call_reset()
+    let base_src = sffixture::fixture("settings")
+    let cb_a : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+    let cb_b : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+    let src_a = sfbase::Source::{
+      ..base_src,
+      call: fn(name, params, cb) {
+        if name == "voice.secretStatus" {
+          cb_a.v = Some(cb)
+        } else {
+          (base_src.call)(name, params, cb)
+        }
+      },
+    }
+    let src_b = sfbase::Source::{
+      ..base_src,
+      call: fn(name, params, cb) {
+        if name == "voice.secretStatus" {
+          cb_b.v = Some(cb)
+        } else {
+          (base_src.call)(name, params, cb)
+        }
+      },
+    }
+    let ws_a = sfbase::Workspace::{ ..rig_workspace, id: "ws-a", name: "Workspace A" }
+    let ws_b = sfbase::Workspace::{ ..rig_workspace, id: "ws-b", name: "Workspace B" }
+    (src_a.call)("prefs.set", settings::obj([("voiceProvider", settings::str("gemini"))]), fn(_) { })
+    let core_a = sfbase::settings_core(src_a, ws_a)
+    let core_b = sfbase::settings_core(src_b, ws_b)
+    let here_a = fn() { settings::here_of(core_a, ws_a.id, ws_a.name) }
+    let here_b = fn() { settings::here_of(core_b, ws_b.id, ws_b.name) }
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.row(.Is(true), loc="src/sfpages/voice_call_ui_wbtest_test.pion:c06@stillfail").grow(.Is(1.0)) |> ignore
+      root.box(fn(pane_a) {
+        pane_a.grow(.Is(1.0), loc="src/sfpages/voice_call_ui_wbtest_test.pion:c06@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/voice_call_ui_wbtest_test.pion:c06@stillfail") |> ignore
+        voice_call_settings_node(pane_a, core_a, here_a, on_back=fn() { }, frame=fn() { sf::no_frame })
+      }, loc="src/sfpages/voice_call_ui_wbtest_test.pion:c06@stillfail") |> ignore
+      root.box(fn(pane_b) {
+        pane_b.grow(.Is(1.0), loc="src/sfpages/voice_call_ui_wbtest_test.pion:c06@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/voice_call_ui_wbtest_test.pion:c06@stillfail") |> ignore
+        voice_call_settings_node(pane_b, core_b, here_b, on_back=fn() { }, frame=fn() { sf::no_frame })
+      }, loc="src/sfpages/voice_call_ui_wbtest_test.pion:c06@stillfail") |> ignore
+    }, w=1400.0, h=700.0, dark=false, platform=0)
+    t.draw()
+    let reply_a = fn() {
+      match cb_a.v {
+        Some(f) => f(Ok(settings::obj([("configured", codec::Json::True), ("source", settings::str("voice"))])))
+        Option::None => panic("C06: missing cb_a")
+      }
+    }
+    let reply_b = fn() {
+      match cb_b.v {
+        Some(f) => f(Ok(settings::obj([("configured", codec::Json::False), ("source", settings::str("none"))])))
+        Option::None => panic("C06: missing cb_b")
+      }
+    }
+    if a_first {
+      reply_a()
+      reply_b()
+    } else {
+      reply_b()
+      reply_a()
+    }
+    t.draw()
+    let cfg_r = t.find(sf::t("web-pages.voiceCall.gemini.keyConfigured"))
+    let miss_r = t.find(sf::t("web-pages.voiceCall.gemini.keyMissing"))
+    let clear_r = t.find(sf::t("web-pages.voiceCall.gemini.keyClear"))
+    match (cfg_r, miss_r, clear_r) {
+      (Some((cx, _)), Some((mx, _)), Some((clx, _))) => {
+        if !(cx < 700.0 && clx < 700.0 && mx >= 700.0) {
+          panic("C06 (a_first=" + a_first.to_string() + "): wrong pane ownership cx=" + cx.to_string() + " clx=" + clx.to_string() + " mx=" + mx.to_string())
+        }
+      }
+      _ => panic("C06 (a_first=" + a_first.to_string() + "): expected A configured+clear and B missing")
+    }
+    sfbase::voice_call_reset()
+    sf::set_comma_look(false)
+    settings::reset()
+    sfbase::reset()
+  }
+}
+
+test "B01: auto mode settings page visibly shows secretStatus read error and retry button" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  sf::set_comma_look(true)
+  sfbase::voice_call_reset()
+  let base_src = sffixture::fixture("settings")
+  let calls = signals::ref_new(0)
+  let src = sfbase::Source::{
+    ..base_src,
+    call: fn(name, params, cb) {
+      if name == "voice.secretStatus" {
+        calls.v = calls.v + 1
+        cb(Err(settings::obj([("message", settings::str("Keyring unavailable"))])))
+      } else {
+        (base_src.call)(name, params, cb)
+      }
+    },
+  }
+  (src.call)("prefs.set", settings::obj([("voiceProvider", settings::str(""))]), fn(_) { })
+  let core = sfbase::settings_core(src, rig_workspace)
+  let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    voice_call_settings_node(root, core, here, on_back=fn() { }, frame=fn() { sf::no_frame })
+  }, w=900.0, h=700.0, dark=false, platform=0)
+  t.draw()
+  if t.find("Keyring unavailable") is None || t.find(sf::t("common.retry")) is None {
+    panic("B01: auto mode must visibly display credential read error and retry button")
+  }
+  match t.try_click(.Button, label=sf::t("common.retry")) {
+    Ok(_) => ()
+    Err(e) => panic("B01: failed to click retry: " + e.to_string())
+  }
+  t.draw()
+  if calls.v < 2 {
+    panic("B01: retry button must re-query voice.secretStatus")
   }
   sfbase::voice_call_reset()
   sf::set_comma_look(false)
