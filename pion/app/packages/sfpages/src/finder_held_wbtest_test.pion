@@ -345,6 +345,24 @@ test "finder filters 24 stations desktop in-place picker and mobile searchable s
   d.key(ui::key_escape)
   dsettle()
 
+  // (e) Typing alpha-24 then deleting back to alpha- resets active to alpha-01 to match the scrolled-to-top viewport.
+  finder_cleared()
+  d.click(.Button, label=label)
+  dsettle()
+  d.click(.Button, has=station_title + ", ")
+  dsettle()
+  d.type_text("alpha-24")
+  dsettle()
+  d.backspace()
+  d.backspace()
+  dsettle()
+  if d.find("alpha-01") is None { panic("Backspacing alpha-24 to alpha- did not scroll alpha-01 into view") }
+  d.enter()
+  dsettle()
+  if finder.v.station.get() != "st-alpha-01" && finder.v.station.get() != "w/st-alpha-01" { panic("Backspacing alpha-24 to alpha- + Enter did not select alpha-01: " + finder.v.station.get()) }
+  d.key(ui::key_escape)
+  dsettle()
+
   // (d) Dropping stations from 7 to 6 clears hidden search query so Escape goes back immediately and returning to 7 shows all rows.
   let count_sig = signals::signal(7)
   let dyn_src = sfbase::made_source(topic=fn(k, _) {

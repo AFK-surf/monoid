@@ -2328,6 +2328,79 @@ test "finder pages a single category in place and resets on edit" {
   if windows[windows.length()-1] != 0 || finder_stream_offset(t) > 0.5 { panic("edit kept the previous window") }
 }
 
+test "finder exposes LoadMore when legacy station filters out first page with more" {
+  new_run()
+  let base = sffixture::fixture("home")
+  let chat_limits : Array[Int] = []
+  let msg_limits : Array[Int] = []
+  let room = sffixture::login_chat("room","report",1)
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let args = Some(codec::Json::Object(params))
+    if name != "search" { return (base.topic_read)(name,params) }
+    let kind = settings::text(args,"kind")
+    let raw_limit = settings::number(args,"limit").to_int()
+    let limit = if raw_limit > 0 { raw_limit } else { 50 }
+    if settings::field(args,"subchats") != Some(.False) {
+      let empty = settings::obj([("items",codec::Json::Array([])),("chatsMore",codec::Json::False),("messages",codec::Json::Array([])),("messagesMore",codec::Json::False)])
+      return sfbase::Topic::{ value: Some(empty), version: 1, error: None }
+    }
+    if kind == "" {
+      let value = settings::obj([("items",codec::Json::Array([])),("chatsMore",codec::Json::True),("messages",codec::Json::Array([])),("messagesMore",codec::Json::True)])
+      return sfbase::Topic::{ value: Some(value), version: 2, error: None }
+    }
+    if kind == "chat" {
+      chat_limits.push(limit)
+      if limit < 100 {
+        return sfbase::Topic::{ value: Some(settings::obj([("items",codec::Json::Array([])),("chatsMore",codec::Json::True)])), version: 3, error: None }
+      }
+      let hits = [sffixture::login_chat("chat-51","report chat 51",51)]
+      return sfbase::Topic::{ value: Some(settings::obj([("items",codec::Json::Array(hits)),("chatsMore",codec::Json::False)])), version: 4, error: None }
+    }
+    if kind == "message" {
+      msg_limits.push(limit)
+      if limit < 100 {
+        return sfbase::Topic::{ value: Some(settings::obj([("messages",codec::Json::Array([])),("messagesMore",codec::Json::True)])), version: 5, error: None }
+      }
+      let hits = [sffixture::login_message(room,51,"Lin","report msg 51",51)]
+      return sfbase::Topic::{ value: Some(settings::obj([("messages",codec::Json::Array(hits)),("messagesMore",codec::Json::False)])), version: 6, error: None }
+    }
+    (base.topic_read)(name,params)
+  } }
+  let t = ui::Tester::new(fn(c) { view(c,src) },tree=app_tree(src),w=1280.0,h=800.0,platform=0)
+  t.draw()
+  t.key(ui::key_of_char('k'),mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  t.type_text("report")
+  t.run_for(ui::move_most_ms)
+  // Turn on "Hide sub-chats" (subchats: false).
+  t.click(.Button,label=sf::t("web-main.attention.filter"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Switch,label=sf::t("web-main.switcher.hideSubchats"))
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  let more_label = sf::t("web-main.switcher.more")
+  let chats_head = sf::t("web-main.switcher.chats")
+  let msgs_head = sf::t("web-main.switcher.messages")
+  if t.find(chats_head) is None || t.find(msgs_head) is None { panic("All tab hid empty groups that still have more") }
+  // First "more" row opens the chat tab. Auto-load must not advance limit when count == 0.
+  t.tap_text(more_label)
+  t.run_for(ui::move_most_ms)
+  if !chat_limits.contains(50) || chat_limits.contains(100) { panic("Chat tab auto-advanced or skipped page 1: " + collections::arr_map(chat_limits, fn(x) { x.to_string() }).join(",")) }
+  if t.find(more_label) is None { panic("Chat tab hid LoadMore when page 1 was filtered empty with chatsMore=true") }
+  t.tap_text(more_label)
+  t.run_for(ui::move_most_ms)
+  if !chat_limits.contains(100) || t.find("report chat 51") is None { panic("Manual LoadMore did not fetch chat 51") }
+  // Switch to messages tab and verify the same manual pagination flow.
+  t.click(.Tab,label=msgs_head)
+  t.run_for(ui::move_most_ms)
+  if !msg_limits.contains(50) || msg_limits.contains(100) { panic("Message tab auto-advanced or skipped page 1: " + collections::arr_map(msg_limits, fn(x) { x.to_string() }).join(",")) }
+  if t.find(more_label) is None { panic("Message tab hid LoadMore when page 1 was filtered empty with messagesMore=true") }
+  t.tap_text(more_label)
+  t.run_for(ui::move_most_ms)
+  if !msg_limits.contains(100) || t.find("report msg 51") is None { panic("Manual LoadMore did not fetch msg 51") }
+}
+
 test "finder retains the first 50 messages during an empty reading frame" {
   new_run()
   let base = sffixture::fixture("home")

@@ -649,7 +649,11 @@ fn lines_of(view : Option[sfbase::SearchView], query_words : Array[String], idle
     Some(v) if typed || idle_chats => v.chats
     _ => []
   }
-  if chats.length() > 0 && typed {
+  let chats_more_empty = match view {
+    Some(v) => typed && kind == "" && v.chats_more && chats.is_empty()
+    None => false
+  }
+  if (chats.length() > 0 || chats_more_empty) && typed {
     head(sf::t("web-main.switcher.chats"))
   } else if chats.length() > 0 {
     // (nothing typed: the latest chats, said so, never a blank page under the field)
@@ -659,7 +663,7 @@ fn lines_of(view : Option[sfbase::SearchView], query_words : Array[String], idle
     lines.push(FindLine::Chat(ch))
   }
   match view {
-    Some(v) if typed && kind == "" && v.chats_more && !chats.is_empty() => lines.push(FindLine::More("chat"))
+    Some(v) if typed && kind == "" && v.chats_more => lines.push(FindLine::More("chat"))
     _ => ()
   }
   if !typed {
@@ -667,13 +671,13 @@ fn lines_of(view : Option[sfbase::SearchView], query_words : Array[String], idle
   }
   match view {
     Some(v) if typed => {
-      if v.messages.length() > 0 {
+      if v.messages.length() > 0 || (kind == "" && v.messages_more) {
         head(sf::t("web-main.switcher.messages"))
       }
       for m in v.messages {
         lines.push(FindLine::Message(m))
       }
-      if kind == "" && v.messages_more && !v.messages.is_empty() {
+      if kind == "" && v.messages_more {
         lines.push(FindLine::More("message"))
       }
       for g in v.groups {
@@ -700,8 +704,7 @@ fn lines_of(view : Option[sfbase::SearchView], query_words : Array[String], idle
       for f in v.failing {
         lines.push(FindLine::Wait(f, true))
       }
-      let count = finder_more_count(v,kind)
-      if typed && count > 0 {
+      if typed && finder_has_more(v, kind) {
         let limit = finder.v.page_limit.get()
         if finder.v.kept_of.2 != limit || v.reading {
           if !v.reading { lines.push(.Said(sf::t("web-main.switcher.pageLoading"))) }
@@ -2672,9 +2675,9 @@ fn finder_station_picker_view(
           let q = utf16::to_lower(s.trim())
           query.set(q)
           let list = opts_c.untracked()
-          if q == "" {
+          if q == "" || list.is_empty() {
             active.set(no_active)
-          } else if !list.is_empty() && !collections::arr_iter(list).any(fn(o) { o.0 == active.untracked() }) {
+          } else {
             active.set(list[0].0)
           }
         },
@@ -3464,6 +3467,15 @@ fn finder_kind_len(v : sfbase::SearchView, kind : String) -> Int {
   0
 }
 
+fn finder_has_more(v : sfbase::SearchView, kind : String) -> Bool {
+  if kind == "chat" { return v.chats_more }
+  if kind == "message" { return v.messages_more }
+  if kind == "file" || kind == "job" {
+    for g in v.groups { if g.kind == kind { return g.more } }
+  }
+  false
+}
+
 fn finder_more_count(v : sfbase::SearchView, kind : String) -> Int {
   if kind == "chat" && v.chats_more { return v.chats.length() }
   if kind == "message" && v.messages_more { return v.messages.length() }
@@ -3478,8 +3490,10 @@ fn finder_load_more(auto : Bool = false) -> Unit {
   if limit >= 200 || finder.v.kept_of.2 != limit || finder_trim_query(finder.v.query) == "" { return }
   guard finder.v.kept.untracked() is Some(v) else { return }
   if v.reading || finder.v.kept_of.1 != signals::untracked(fn() { finder_filter_key(finder_trim_query(finder.v.query)) }) { return }
-  let count = finder_more_count(v,finder.v.kind.untracked())
-  if count == 0 || (auto && count <= finder.v.auto_count) { return }
+  let kind = finder.v.kind.untracked()
+  if !finder_has_more(v, kind) { return }
+  let count = finder_more_count(v, kind)
+  if auto && (count == 0 || count <= finder.v.auto_count) { return }
   finder.v.auto_count = count
   finder.v.page_limit.set(limit+50)
 }
