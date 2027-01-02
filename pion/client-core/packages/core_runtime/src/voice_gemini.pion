@@ -1,0 +1,537 @@
+// Google Gemini Live (`BidiGenerateContent`) full-duplex voice call engine.
+//
+// Wire protocol:
+//   WS URL: wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent
+//   Header: x-goog-api-key: <key>
+//   First frame: {"setup":{"model":"models/<slug>","generationConfig":{"responseModalities":["AUDIO"],"speechConfig":{"voiceConfig":{"prebuiltVoiceConfig":{"voiceName":"<voice>"}}}},"inputAudioTranscription":{},"outputAudioTranscription":{},"systemInstruction":{...},"tools":[...]}}
+//   Early audio before `setupComplete` is buffered in memory (bounded to 16 frames / 40 KB; new frames rejected when full).
+//   `send_text` and `send_delegation_result` before `setupComplete` are queued in a bounded FIFO (max 32 frames).
+//   After `setupComplete`, optional `clientContent` history is sent first, then buffered audio, then queued frames.
+//   Inbound frames may arrive as either Text or Binary UTF-8 JSON.
+
+import "base_codec"
+import "sync"
+
+let voice_gemini_ws_url : String = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+let voice_gemini_default_model : String = "gemini-2.5-flash-native-audio-preview-12-2025"
+let voice_gemini_default_voice : String = "Puck"
+let voice_gemini_held_frames : Int = 16
+let voice_gemini_held_bytes : Int = 40960
+let voice_gemini_pending_out_most : Int = 32
+
+let voice_gemini_system_instruction : String = "You are the voice interface for this chat. Talk naturally and concisely. When the user asks to perform tasks, read or write code, run commands, or look up information, call delegate_to_agent with a clear instruction. If the user wants to cancel the running agent turn, call stop_agent. Never refer to yourself as a backend. Do not read out large code blocks, tables, or diffs verbatim."
+
+struct GeminiHeldAudio {
+  b64 : String
+  rate : Int64
+}
+
+struct GeminiVoiceState {
+  net : VoiceNet
+  ev : sync::VoiceHostEvents
+  api_key : String
+  model : String
+  voice_name : String
+  default_rate : Int64
+  history : Array[sync::VoiceHistoryItem]
+  mut conn_id : Int64
+  mut setup_done : Bool
+  mut muted : Bool
+  mut closed : Bool
+  mut user_text : String
+  mut user_turn_done : Bool
+  mut assistant_text : String
+  mut assistant_turn_done : Bool
+  mut awaiting_stale_turn_complete : Bool
+  held : Array[GeminiHeldAudio]
+  mut held_bytes : Int
+  pending_out : Array[String]
+  mut active_delegation_id : String
+  delegation_queue : Array[(String, String)]
+}
+
+fn gemini_merge_transcript(prev : String, next : String, turn_done : Bool) -> String {
+  if turn_done || prev.length() == 0 || next.starts_with(prev) {
+    next
+  } else {
+    prev + next
+  }
+}
+
+fn gemini_model_of(config : base_codec::Json) -> String {
+  let raw = voice_json_str_or(config, "model", "")
+  let bare = if raw.starts_with("models/") { raw.slice(7, raw.length()) } else { raw }
+  "models/" + (if voice_slug_ok(bare) { bare } else { voice_gemini_default_model })
+}
+
+fn gemini_voice_of(config : base_codec::Json) -> String {
+  let raw = voice_json_str_or(config, "voice", "")
+  if voice_slug_ok(raw) { raw } else { voice_gemini_default_voice }
+}
+
+fn gemini_setup_frame(model : String, voice_name : String) -> String {
+  let delegate_tool = base_codec::json_obj([
+    ("name", base_codec::json_str("delegate_to_agent")),
+    ("description", base_codec::json_str("Delegate a user task or request to the chat's active coding/assistant agent.")),
+    ("parameters", base_codec::json_obj([
+      ("type", base_codec::json_str("OBJECT")),
+      ("properties", base_codec::json_obj([
+        ("prompt", base_codec::json_obj([
+          ("type", base_codec::json_str("STRING")),
+          ("description", base_codec::json_str("Clear instruction to send to the agent.")),
+        ])),
+      ])),
+      ("required", base_codec::json_arr([base_codec::json_str("prompt")])),
+    ])),
+  ])
+  let stop_tool = base_codec::json_obj([
+    ("name", base_codec::json_str("stop_agent")),
+    ("description", base_codec::json_str("Stop the currently running agent turn in this chat.")),
+    ("parameters", base_codec::json_obj([
+      ("type", base_codec::json_str("OBJECT")),
+      ("properties", base_codec::json_obj([])),
+    ])),
+  ])
+  base_codec::json_stringify(base_codec::json_obj([
+    ("setup", base_codec::json_obj([
+      ("model", base_codec::json_str(model)),
+      ("generationConfig", base_codec::json_obj([
+        ("responseModalities", base_codec::json_arr([base_codec::json_str("AUDIO")])),
+        ("speechConfig", base_codec::json_obj([
+          ("voiceConfig", base_codec::json_obj([
+            ("prebuiltVoiceConfig", base_codec::json_obj([
+              ("voiceName", base_codec::json_str(voice_name)),
+            ])),
+          ])),
+        ])),
+      ])),
+      ("inputAudioTranscription", base_codec::json_obj([])),
+      ("outputAudioTranscription", base_codec::json_obj([])),
+      ("systemInstruction", base_codec::json_obj([
+        ("parts", base_codec::json_arr([
+          base_codec::json_obj([("text", base_codec::json_str(voice_gemini_system_instruction))]),
+        ])),
+      ])),
+      ("tools", base_codec::json_arr([
+        base_codec::json_obj([("functionDeclarations", base_codec::json_arr([delegate_tool, stop_tool]))]),
+      ])),
+    ])),
+  ]))
+}
+
+fn gemini_audio_frame(rate : Int64, b64 : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("realtimeInput", base_codec::json_obj([
+      ("audio", base_codec::json_obj([
+        ("mimeType", base_codec::json_str("audio/pcm;rate=" + rate.to_string())),
+        ("data", base_codec::json_str(b64)),
+      ])),
+    ])),
+  ]))
+}
+
+fn gemini_history_frame(history : Array[sync::VoiceHistoryItem]) -> String {
+  let turns : Array[base_codec::Json] = []
+  for item in history {
+    let role = if item.role == "assistant" || item.role == "model" { "model" } else { "user" }
+    turns.push(base_codec::json_obj([
+      ("role", base_codec::json_str(role)),
+      ("parts", base_codec::json_arr([base_codec::json_obj([("text", base_codec::json_str(item.text))])])),
+    ]))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("clientContent", base_codec::json_obj([
+      ("turns", base_codec::json_arr(turns)),
+      ("turnComplete", base_codec::json_bool(false)),
+    ])),
+  ]))
+}
+
+fn gemini_text_frame(text : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("clientContent", base_codec::json_obj([
+      ("turns", base_codec::json_arr([
+        base_codec::json_obj([
+          ("role", base_codec::json_str("user")),
+          ("parts", base_codec::json_arr([base_codec::json_obj([("text", base_codec::json_str(text))])])),
+        ]),
+      ])),
+      ("turnComplete", base_codec::json_bool(true)),
+    ])),
+  ]))
+}
+
+fn gemini_tool_response_frame(call_id : String, name : String, output : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("toolResponse", base_codec::json_obj([
+      ("functionResponses", base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str(call_id)),
+          ("name", base_codec::json_str(name)),
+          ("response", base_codec::json_obj([("output", base_codec::json_str(output))])),
+        ]),
+      ])),
+    ])),
+  ]))
+}
+
+fn GeminiVoiceState::clear_buffers(self : GeminiVoiceState) -> Unit {
+  self.held.clear()
+  self.held_bytes = 0
+  self.pending_out.clear()
+  self.active_delegation_id = ""
+  self.delegation_queue.clear()
+}
+
+fn GeminiVoiceState::close_ws(self : GeminiVoiceState) -> Unit {
+  if self.conn_id >= 0L {
+    let cid = self.conn_id
+    self.conn_id = -1L
+    (self.net.ws_close)(cid)
+  }
+}
+
+fn GeminiVoiceState::fail(self : GeminiVoiceState, code : String) -> Unit {
+  if self.closed {
+    return
+  }
+  self.closed = true
+  self.clear_buffers()
+  self.close_ws()
+  (self.ev.on_error)(code, "")
+}
+
+fn GeminiVoiceState::send_or_queue(self : GeminiVoiceState, frame : String) -> Bool {
+  if self.closed {
+    return false
+  }
+  if !self.setup_done || self.conn_id < 0L {
+    if self.pending_out.length() >= voice_gemini_pending_out_most {
+      return false
+    }
+    self.pending_out.push(frame)
+    return true
+  }
+  match (self.net.ws_send_text)(self.conn_id, frame) {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
+fn GeminiVoiceState::promote_next_delegation(self : GeminiVoiceState) -> Unit {
+  if self.active_delegation_id != "" || self.delegation_queue.length() == 0 {
+    return
+  }
+  let next = self.delegation_queue[0]
+  let rest : Array[(String, String)] = []
+  for i in 1..<self.delegation_queue.length() {
+    rest.push(self.delegation_queue[i])
+  }
+  self.delegation_queue.clear()
+  for item in rest {
+    self.delegation_queue.push(item)
+  }
+  self.active_delegation_id = next.0
+  (self.ev.on_delegation)(next.0, next.1)
+}
+
+fn GeminiVoiceState::hold_audio(self : GeminiVoiceState, b64 : String, rate : Int64) -> Bool {
+  let sz = b64.to_bytes().length()
+  if sz > voice_gemini_held_bytes || self.held.length() >= voice_gemini_held_frames || self.held_bytes + sz > voice_gemini_held_bytes {
+    return false
+  }
+  self.held.push(GeminiHeldAudio::{ b64, rate })
+  self.held_bytes = self.held_bytes + sz
+  true
+}
+
+fn GeminiVoiceState::handle_frame(self : GeminiVoiceState, conn : Int64, frame : String, _binary : Bool) -> Unit {
+  if self.closed || self.conn_id != conn {
+    return
+  }
+  // Google frequently sends JSON payloads as Binary UTF-8 frames; parse both Text and Binary identically.
+  let j = match base_codec::json_parse(frame) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => return
+  }
+  match base_codec::json_get(j, "error") {
+    Some(_) => {
+      self.fail("gemini_error")
+      return
+    }
+    None => ()
+  }
+  if base_codec::json_get(j, "setupComplete") is Some(_) {
+    if !self.setup_done {
+      self.setup_done = true
+      if self.history.length() > 0 {
+        let _ = (self.net.ws_send_text)(conn, gemini_history_frame(self.history))
+      }
+      for item in self.held {
+        let _ = (self.net.ws_send_text)(conn, gemini_audio_frame(item.rate, item.b64))
+      }
+      self.held.clear()
+      self.held_bytes = 0
+      let queued : Array[String] = []
+      for p in self.pending_out {
+        queued.push(p)
+      }
+      self.pending_out.clear()
+      for p in queued {
+        let _ = (self.net.ws_send_text)(conn, p)
+      }
+      (self.ev.on_phase)("listening")
+    }
+    return
+  }
+  match base_codec::json_get(j, "serverContent") {
+    Some(sc) => {
+      let mut interrupted = false
+      match base_codec::json_get(sc, "interrupted") {
+        Some(base_codec::Json::Bool(true)) => {
+          interrupted = true
+          self.user_turn_done = true
+          self.assistant_turn_done = true
+          self.awaiting_stale_turn_complete = true
+          (self.ev.on_barge_in)()
+          (self.ev.on_phase)("listening")
+        }
+        _ => ()
+      }
+      match base_codec::json_get(sc, "inputTranscription") {
+        Some(t) => {
+          let s = voice_json_str_or(t, "text", "")
+          if s.length() > 0 {
+            self.user_text = voice_utf8_cap(gemini_merge_transcript(self.user_text, s, self.user_turn_done), voice_transcript_bytes_most)
+            self.user_turn_done = false
+            (self.ev.on_user_transcript)(self.user_text, true)
+          }
+        }
+        None => ()
+      }
+      match base_codec::json_get(sc, "outputTranscription") {
+        Some(t) => {
+          let s = voice_json_str_or(t, "text", "")
+          if s.length() > 0 {
+            self.assistant_text = voice_utf8_cap(gemini_merge_transcript(self.assistant_text, s, self.assistant_turn_done), voice_transcript_bytes_most)
+            self.assistant_turn_done = false
+            (self.ev.on_assistant_transcript)(self.assistant_text, true)
+          }
+        }
+        None => ()
+      }
+      // Do not play `modelTurn` audio carried in the same frame as `interrupted: true`.
+      if !interrupted {
+        match base_codec::json_get(sc, "modelTurn") {
+          Some(mt) =>
+          match base_codec::json_get(mt, "parts") {
+            Some(base_codec::Json::Arr(parts)) => {
+              for part in parts {
+                match base_codec::json_get(part, "inlineData") {
+                  Some(data_obj) => {
+                    let mime = voice_json_str_or(data_obj, "mimeType", "")
+                    if mime.starts_with("audio/pcm") {
+                      let b64 = voice_json_str_or(data_obj, "data", "")
+                      match voice_decode_pcm(b64) {
+                        Some(pcm) => {
+                          (self.ev.on_audio_out)(pcm)
+                          (self.ev.on_phase)("speaking")
+                        }
+                        None => ()
+                      }
+                    }
+                  }
+                  None => ()
+                }
+              }
+            }
+            _ => ()
+          }
+          None => ()
+        }
+      }
+      match base_codec::json_get(sc, "turnComplete") {
+        Some(base_codec::Json::Bool(true)) => {
+          self.assistant_turn_done = true
+          if self.awaiting_stale_turn_complete {
+            // A stale `turnComplete` following `interrupted` must not cut off a fresh user utterance already underway.
+            self.awaiting_stale_turn_complete = false
+          } else {
+            self.user_turn_done = true
+          }
+          (self.ev.on_phase)("listening")
+        }
+        _ => ()
+      }
+    }
+    None => ()
+  }
+  match base_codec::json_get(j, "toolCallCancellation") {
+    Some(cancel_obj) =>
+    match base_codec::json_get(cancel_obj, "ids") {
+      Some(base_codec::Json::Arr(ids)) => {
+        let cancelled_ids : Array[String] = []
+        for raw_id in ids {
+          match raw_id {
+            base_codec::Json::Str(cid) => {
+              let kept : Array[(String, String)] = []
+              for item in self.delegation_queue {
+                if item.0 != cid {
+                  kept.push(item)
+                }
+              }
+              self.delegation_queue.clear()
+              for item in kept {
+                self.delegation_queue.push(item)
+              }
+              if self.active_delegation_id == cid {
+                self.active_delegation_id = ""
+                cancelled_ids.push(cid)
+              }
+            }
+            _ => ()
+          }
+        }
+        if cancelled_ids.length() > 0 {
+          for cid in cancelled_ids {
+            (self.ev.on_delegation_cancelled)(cid)
+          }
+          self.promote_next_delegation()
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  match base_codec::json_get(j, "toolCall") {
+    Some(tc) =>
+    match base_codec::json_get(tc, "functionCalls") {
+      Some(base_codec::Json::Arr(calls)) => {
+        for fc in calls {
+          let fname = voice_json_str_or(fc, "name", "")
+          let cid = voice_json_str_or(fc, "id", "")
+          if fname == "delegate_to_agent" && cid.length() > 0 {
+            let prompt = match base_codec::json_get(fc, "args") {
+              Some(args) => voice_json_str_or(args, "prompt", "")
+              None => ""
+            }
+            if self.active_delegation_id == "" {
+              self.active_delegation_id = cid
+              (self.ev.on_delegation)(cid, prompt)
+            } else {
+              self.delegation_queue.push((cid, prompt))
+            }
+          } else if fname == "stop_agent" {
+            (self.ev.on_stop_agent)()
+            let _ = (self.net.ws_send_text)(conn, gemini_tool_response_frame(cid, "stop_agent", "ok"))
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+}
+
+/// Starts a Gemini Live session using `net` and `api_key`.
+fn voice_gemini_start(
+  ask : sync::VoiceStartAsk,
+  api_key : String,
+  net : VoiceNet,
+  ev : sync::VoiceHostEvents,
+) -> VoiceEngine {
+  let st = GeminiVoiceState::{
+    net,
+    ev,
+    api_key,
+    model: gemini_model_of(ask.config),
+    voice_name: gemini_voice_of(ask.config),
+    default_rate: if ask.sample_rate > 0L { ask.sample_rate } else { 16000L },
+    history: ask.history,
+    conn_id: -1L,
+    setup_done: false,
+    muted: false,
+    closed: false,
+    user_text: "",
+    user_turn_done: false,
+    assistant_text: "",
+    assistant_turn_done: false,
+    awaiting_stale_turn_complete: false,
+    held: [],
+    held_bytes: 0,
+    pending_out: [],
+    active_delegation_id: "",
+    delegation_queue: [],
+  }
+  let hs = [("x-goog-api-key", st.api_key)]
+  (st.net.ws_open)(voice_gemini_ws_url, hs, fn(r) {
+    if st.closed {
+      match r {
+        Ok(cid) => (st.net.ws_close)(cid)
+        Err(_) => ()
+      }
+      return
+    }
+    match r {
+      Err(_) => st.fail("gemini_connect_failed")
+      Ok(cid) => {
+        st.conn_id = cid
+        let _ = (st.net.ws_send_text)(cid, gemini_setup_frame(st.model, st.voice_name))
+      }
+    }
+  })
+  VoiceEngine::{
+    send_audio: fn(pcm, _ms) {
+      if st.closed {
+        return false
+      }
+      if st.muted {
+        return true
+      }
+      let b64 = base_codec::base64_encode(pcm)
+      if !st.setup_done || st.conn_id < 0L {
+        return st.hold_audio(b64, st.default_rate)
+      }
+      match (st.net.ws_send_text)(st.conn_id, gemini_audio_frame(st.default_rate, b64)) {
+        Ok(_) => true
+        Err(_) => false
+      }
+    },
+    send_text: fn(text) { st.send_or_queue(gemini_text_frame(text)) },
+    send_delegation_result: fn(call_id, output) {
+      if st.closed || st.active_delegation_id == "" || st.active_delegation_id != call_id {
+        return false
+      }
+      let ok = st.send_or_queue(gemini_tool_response_frame(call_id, "delegate_to_agent", output))
+      if ok {
+        st.active_delegation_id = ""
+        st.promote_next_delegation()
+      }
+      ok
+    },
+    mute: fn(m) {
+      st.muted = m
+      if m {
+        st.held.clear()
+        st.held_bytes = 0
+      }
+    },
+    stop: fn() {
+      if st.closed {
+        return
+      }
+      st.closed = true
+      st.clear_buffers()
+      st.close_ws()
+    },
+    on_ws_frame: fn(cid, frame, binary) { st.handle_frame(cid, frame, binary) },
+    on_ws_dropped: fn(cid) {
+      if !st.closed && st.conn_id == cid {
+        st.closed = true
+        st.clear_buffers()
+        st.close_ws()
+        (st.ev.on_ended)("disconnected")
+      }
+    },
+  }
+}

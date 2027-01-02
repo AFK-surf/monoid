@@ -120,6 +120,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::AgentRates(_)) => "agentRates;" + head.stringify()
     Some(core_bus::TypedView::Releases(_)) => "releases;" + head.stringify()
     Some(core_bus::TypedView::SttSession(_)) => "sttSession;" + head.stringify()
+    Some(core_bus::TypedView::VoiceSession(_)) => "voiceSession;" + head.stringify()
     Some(core_bus::TypedView::ChatSubchats(_)) => "chatSubchats;" + head.stringify()
     Some(core_bus::TypedView::TerminalCard(_)) => "terminalCard;" + head.stringify()
     Some(core_bus::TypedView::AdbCard(_)) => "adbCard;" + head.stringify()

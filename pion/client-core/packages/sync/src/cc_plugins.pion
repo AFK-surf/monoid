@@ -51,13 +51,16 @@ struct PluginsStore {
   net_flows : Map[String, String]
   /// The plugins built in that were asked for (cc_plugin_builtin.pion).
   builtin : Map[String, PlBuiltin]
+  /// The active full-duplex voice call state and host runner (cc_voice.pion).
+  voice : VoiceStore
 }
 
 fn PluginsStore::new() -> PluginsStore {
-  PluginsStore::{ held: Map::new(), reading: Map::new(), again: Map::new(), turn: Map::new(), epoch: 0L, stt: SttStore::new(), stt_device: None, stt_device_seq: Map::new(), net: None, net_flows: Map::new(), builtin: Map::new() }
+  PluginsStore::{ held: Map::new(), reading: Map::new(), again: Map::new(), turn: Map::new(), epoch: 0L, stt: SttStore::new(), stt_device: None, stt_device_seq: Map::new(), net: None, net_flows: Map::new(), builtin: Map::new(), voice: VoiceStore::new() }
 }
 
 fn PluginsStore::clear(self : PluginsStore) -> Unit {
+  self.voice.clear()
   // (a session on this device under way ends with the account's turn: cancelled, nothing more heard of it)
   match self.stt_device {
     Some(host) => {

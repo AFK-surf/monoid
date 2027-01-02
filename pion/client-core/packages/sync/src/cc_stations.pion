@@ -1160,6 +1160,8 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.local_outbox.rollback_staged_pending()
   // (what the password manager unlocked wiped as the session stops, nothing said)
   self.passwords_let_go(publish=false)
+  // (any pending or active voice call owned by this account is cancelled and stopped on shutdown)
+  self.voice_stop_for_shutdown()
   // (a preview's WebSockets let go of as the session stops, nothing said)
   self.preview_sockets_let_go()
   // (nor any begun that waited for its place)

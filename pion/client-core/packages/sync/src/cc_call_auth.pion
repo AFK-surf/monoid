@@ -258,14 +258,17 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
     return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
   }
   // (this person's keys of a plugin on this device: held to the workspace it names, the status a read)
-  if name == "plugin.stt.device.setSecret" || name == "plugin.stt.device.clearSecret" {
+  if name == "plugin.stt.device.setSecret" || name == "plugin.stt.device.clearSecret" || name == "voice.setSecret" || name == "voice.clearSecret" {
     return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
   }
   // (a plugin's view's own requests, and this person's sign-ins it asks for: `cc_plugin_view_net.pion`)
   if name == "plugin.view.http" || name == "plugin.view.signin.begin" || name == "plugin.view.signin.cancel" || name == "plugin.view.signin.out" {
     return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
   }
-  if name == "plugin.inspectAsk" || name == "plugin.module" || name == "plugin.stt.device.secretStatus" || name == "plugin.view.signin.status" || name == "plugin.view.signin.wait" {
+  if name == "voice.start" || name == "voice.audio" || name == "voice.text" || name == "voice.delegationResult" || name == "voice.mute" || name == "voice.stop" {
+    return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
+  }
+  if name == "plugin.inspectAsk" || name == "plugin.module" || name == "plugin.stt.device.secretStatus" || name == "voice.secretStatus" || name == "plugin.view.signin.status" || name == "plugin.view.signin.wait" {
     return call_target(false, Some(ca_str(params, "workspace").unwrap_or("")))
   }
   if name == "auth.signOut" || name == "auth.deleteAccount" {

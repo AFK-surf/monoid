@@ -143,6 +143,7 @@ fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : 
     "chatListPluginData" => self.evaluate_chat_list_plugin_topic(id, topic)
     "plugins" | "plugin" => self.evaluate_plugins_topic(id, topic)
     "sttSession" => self.evaluate_stt_topic(id, topic)
+    "voiceSession" => self.evaluate_voice_topic(id, topic)
     "machineLogins" => self.evaluate_machine_logins_topic(id, topic)
     "machineLogin" => self.evaluate_machine_logins_topic(id, topic)
     "machineLoginScreen" => self.evaluate_machine_logins_topic(id, topic)
