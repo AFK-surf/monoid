@@ -114,3 +114,47 @@ test "memory kept: evicting old link previews leaves a pending update to reach t
   dp_must(present::cj_text(read, "title") == Some("updated"), "the preview shows before the station replies: " + dp_s(read))
   cold.stop()
 }
+
+test "memory kept: raw text observation preserves throttle, clock rollback, discard, fence, forget, and cold restart" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  let st = OPS_WS + "/st1"
+  let wall = [300000L]
+  core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { wall[0] })
+  core.keep_observation_text(st, "net", "{\"rxBytes\":1}")
+  core.keep_observation_text(st, "net", "{\"rxBytes\":2}")
+  core.keep_observation_text(st, "net", "{\"rxBytes\":3}")
+  dp_must(core.read_kept_station_memory_text(st, "net") == Some("{\"rxBytes\":1}"), "first text write immediate, next two coalesced")
+  dp_must(core.kept_observation_text(st, "net") == Some("{\"rxBytes\":3}"), "in-memory text holds latest value")
+  wall[0] += 60000L
+  rt.advance(60000)
+  let _ = core.drain_frame()
+  dp_must(core.read_kept_station_memory_text(st, "net") == Some("{\"rxBytes\":3}"), "latest text saved after cadence")
+  core.keep_observation_text(st, "net", "{\"rxBytes\":4}")
+  wall[0] -= 10000L
+  core.keep_observation_text(st, "net", "{\"rxBytes\":5}")
+  dp_must(core.read_kept_station_memory_text(st, "net") == Some("{\"rxBytes\":5}"), "backward clock writes text immediately")
+  core.keep_observation_text(st, "net", "{\"rxBytes\":6}")
+  let _ = core.auth.bump_workspace(OPS_WS)
+  dp_must(core.kept_observation_text(st, "net").is_none(), "boundary discards in-memory text")
+  wall[0] += 120000L
+  rt.advance(120000)
+  let _ = core.drain_frame()
+  dp_must(core.read_kept_station_memory_text(st, "net") == Some("{\"rxBytes\":5}"), "old text timers cannot write after boundary")
+  core.stop()
+
+  let cold = ops_core(rt, db, HeldStation::new())
+  dp_must(cold.kept_observation_text(st, "net") == Some("{\"rxBytes\":5}"), "cold restart reads kept text from disk")
+  cold.discard_observations(fn(rec : StationObservation) -> Bool { rec.name == "net" }, false)
+  dp_must(cold.kept_observation_text(st, "net").is_none(), "discard_observations clears in-memory text")
+  cold.forget_observation(st, "net")
+  dp_must(cold.read_kept_station_memory_text(st, "net").is_none(), "forget_observation removes text from disk")
+  cold.stop()
+
+  let fenced = ops_core(rt, db, HeldStation::new())
+  let _ = store::upsert_station_doc(fenced.db, st, "memory\nnet", "{\"rxBytes\":99}", confirmed=Some(wall[0]))
+  fenced.fence_station_observations(Some(OPS_WS))
+  dp_must(fenced.kept_observation_text(st, "net").is_none(), "fence blocks reading raw disk text")
+  fenced.stop()
+}
