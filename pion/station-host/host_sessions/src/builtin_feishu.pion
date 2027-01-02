@@ -767,9 +767,17 @@ pub fn builtin_fs_edit(connect_id : String, channel : String, message_id : Strin
   }
   let posts = host_connects::feishu_text_posts(text)
   if posts.length() != 1 { return Some(Ok(false)) }
-  let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  cur_inbox.edit(channel, message_id, posts[0], reply, thread_id=thread_id)
-  match builtin_connect_wait_result(reply, run.stop, 30000L, "Feishu edit timed out", "Feishu connect stopped") {
+  match host_plugins::edit_owned(
+    cur_inbox,
+    channel,
+    message_id,
+    posts[0],
+    30000L,
+    thread_id=thread_id,
+    stop=Some(run.stop),
+    stopped_msg="Feishu connect stopped",
+    timeout_msg="Feishu edit timed out",
+  ) {
     Ok(_) => Some(Ok(true))
     Err(e) => Some(Err(e))
   }

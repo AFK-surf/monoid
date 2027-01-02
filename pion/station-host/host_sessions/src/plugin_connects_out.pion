@@ -260,17 +260,18 @@ fn plugin_connect_post_v2(
     card: send_card.unwrap_or(""),
     attachments: attachments.to_imm(),
   }
-  let reply : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
-  if staged_handles.length() > 0 {
-    run.inbox.post_v2_with_media(req, reply, run.media_dir, staged_handles.to_imm())
-  } else {
-    run.inbox.post_v2(req, reply)
-  }
-  match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
-    Ok(Some(Ok(res))) => Ok((res.message_id, res.thread_id))
-    Ok(Some(Err(e))) => Err(e)
-    // On timeout, `on_done` attached to the inbox item releases handles once the driver finishes or closes (P1-10).
-    _ => Err("the plugin " + pid + "'s connect did not answer in time")
+  match host_plugins::post_v2_owned(
+    run.inbox,
+    req,
+    run.media_dir,
+    staged_handles.to_imm(),
+    host_plugins::CONNECT_OP_MS + 5000L,
+    stop=Some(run.stop),
+    stopped_msg="the plugin " + pid + "'s connect stopped",
+    timeout_msg="the plugin " + pid + "'s connect did not answer in time",
+  ) {
+    Ok(res) => Ok((res.message_id, res.thread_id))
+    Err(e) => Err(e)
   }
 }
 
@@ -288,12 +289,17 @@ fn plugin_connect_edit(ws : String, connect_id : String, channel : String, messa
     return Err("capability_missing: connect does not declare `edit`")
   }
   let send_thread = if caps.contains("threads") { plugin_outbound_thread_id(channel, thread_id, false) } else { "" }
-  let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  run.inbox.edit(channel, message_id, text, reply, thread_id=send_thread)
-  match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
-    Ok(Some(r)) => r
-    _ => Err("the plugin " + pid + "'s connect did not answer in time")
-  }
+  host_plugins::edit_owned(
+    run.inbox,
+    channel,
+    message_id,
+    text,
+    host_plugins::CONNECT_OP_MS + 5000L,
+    thread_id=send_thread,
+    stop=Some(run.stop),
+    stopped_msg="the plugin " + pid + "'s connect stopped",
+    timeout_msg="the plugin " + pid + "'s connect did not answer in time",
+  )
 }
 
 fn plugin_connect_delete(ws : String, connect_id : String, channel : String, message_id : String, thread_id~ : String = "", data~ : String = "", surface~ : String = "") -> Result[Unit, String] {
@@ -310,12 +316,16 @@ fn plugin_connect_delete(ws : String, connect_id : String, channel : String, mes
     return Err("capability_missing: connect does not declare `delete`")
   }
   let send_thread = if caps.contains("threads") { plugin_outbound_thread_id(channel, thread_id, false) } else { "" }
-  let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  run.inbox.delete(channel, message_id, reply, thread_id=send_thread)
-  match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
-    Ok(Some(r)) => r
-    _ => Err("the plugin " + pid + "'s connect did not answer in time")
-  }
+  host_plugins::delete_owned(
+    run.inbox,
+    channel,
+    message_id,
+    host_plugins::CONNECT_OP_MS + 5000L,
+    thread_id=send_thread,
+    stop=Some(run.stop),
+    stopped_msg="the plugin " + pid + "'s connect stopped",
+    timeout_msg="the plugin " + pid + "'s connect did not answer in time",
+  )
 }
 
 fn plugin_connect_typing(ws : String, connect_id : String, channel : String, thread_id : String, message_id : String, status : String, data~ : String = "", surface~ : String = "") -> Result[Unit, String] {
@@ -341,11 +351,11 @@ fn plugin_connect_typing(ws : String, connect_id : String, channel : String, thr
   }
   let send_thread = plugin_outbound_thread_id(channel, thread_id, false)
   let req = host_plugins::ConnectTypingReq::{ channel, thread_id: send_thread, message_id: eff_message_id, status }
-  let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  run.inbox.typing(req, reply)
-  match reply.recv_timeout(5000L) {
-    Ok(Some(r)) => r
-    _ => Ok(())
+  let timeout_msg = "the plugin " + pid + "'s typing timed out"
+  let stopped_msg = "the plugin " + pid + "'s connect stopped"
+  match host_plugins::typing_owned(run.inbox, req, 5000L, stop=Some(run.stop), stopped_msg~, timeout_msg~) {
+    Ok(()) => Ok(())
+    Err(e) => if e == timeout_msg || e == stopped_msg { Ok(()) } else { Err(e) }
   }
 }
 
@@ -386,12 +396,14 @@ fn plugin_connect_card_v2(
   }
   let send_thread = plugin_outbound_thread_id(channel, thread_id, false)
   let req = host_plugins::ConnectCardReq::{ channel, thread_id: send_thread, message_id, action, card, choice, reason, by_name, body_text: "", body_v2: false }
-  let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  run.inbox.card_v2(req, reply)
-  match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
-    Ok(Some(r)) => r
-    _ => Err("the plugin " + pid + "'s connect did not answer in time")
-  }
+  host_plugins::card_v2_owned(
+    run.inbox,
+    req,
+    host_plugins::CONNECT_OP_MS + 5000L,
+    stop=Some(run.stop),
+    stopped_msg="the plugin " + pid + "'s connect stopped",
+    timeout_msg="the plugin " + pid + "'s connect did not answer in time",
+  )
 }
 
 // ---- secretRef merging helper (shared by verify and driver startup) ----
@@ -565,7 +577,7 @@ fn plugin_verify(w : World, job : MemberConnects, asker : Asker, input : base_co
   }
   let mut exists = false
   for f in tools.connect_plugins(ws, policy) {
-    if f.0 == plugin_id {
+    if f.id == plugin_id {
       exists = true
       break
     }

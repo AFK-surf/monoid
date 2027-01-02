@@ -564,13 +564,17 @@ test "C3b-2: plugin_connect_edit/delete and connect.call forward optional thread
         if !inbox.wake.wait() { break }
         for it in inbox.waiting() {
           match it {
-            host_plugins::InboxItem::Edit(ch, mid, txt, tid, reply) => {
-              seen.with_lock(fn(xs) { xs.push("edit|" + ch + "|" + mid + "|" + txt + "|" + tid) })
-              let _ = reply.send(Ok(()))
+            host_plugins::InboxItem::EditOwned(ch, mid, txt, tid, slot) => {
+              if slot.begin() {
+                seen.with_lock(fn(xs) { xs.push("edit|" + ch + "|" + mid + "|" + txt + "|" + tid) })
+                slot.deliver(Ok(()))
+              }
             }
-            host_plugins::InboxItem::Delete(ch, mid, tid, reply) => {
-              seen.with_lock(fn(xs) { xs.push("delete|" + ch + "|" + mid + "||" + tid) })
-              let _ = reply.send(Ok(()))
+            host_plugins::InboxItem::DeleteOwned(ch, mid, tid, slot) => {
+              if slot.begin() {
+                seen.with_lock(fn(xs) { xs.push("delete|" + ch + "|" + mid + "||" + tid) })
+                slot.deliver(Ok(()))
+              }
             }
             _ => ()
           }
@@ -634,21 +638,29 @@ test "C3b-2 R2: claimed synthetic thread_ts never leaks to plugin on post/edit/t
         if !inbox.wake.wait() { break }
         for it in inbox.waiting() {
           match it {
-            host_plugins::InboxItem::PostV2(req, reply) => {
-              seen.with_lock(fn(xs) { xs.push("post|" + req.channel + "|" + req.thread_id) })
-              let _ = reply.send(Ok(host_plugins::ConnectPostResult::{ message_id: "m-post", thread_id: "" }))
+            host_plugins::InboxItem::PostV2Owned(req, _, _, _, _, slot) => {
+              if slot.begin() {
+                seen.with_lock(fn(xs) { xs.push("post|" + req.channel + "|" + req.thread_id) })
+                slot.deliver(Ok(host_plugins::ConnectPostResult::{ message_id: "m-post", thread_id: "" }))
+              }
             }
-            host_plugins::InboxItem::Edit(ch, mid, txt, tid, reply) => {
-              seen.with_lock(fn(xs) { xs.push("edit|" + ch + "|" + mid + "|" + txt + "|" + tid) })
-              let _ = reply.send(Ok(()))
+            host_plugins::InboxItem::EditOwned(ch, mid, txt, tid, slot) => {
+              if slot.begin() {
+                seen.with_lock(fn(xs) { xs.push("edit|" + ch + "|" + mid + "|" + txt + "|" + tid) })
+                slot.deliver(Ok(()))
+              }
             }
-            host_plugins::InboxItem::Typing(req, reply) => {
-              seen.with_lock(fn(xs) { xs.push("typing|" + req.channel + "|" + req.thread_id) })
-              let _ = reply.send(Ok(()))
+            host_plugins::InboxItem::TypingOwned(req, slot) => {
+              if slot.begin() {
+                seen.with_lock(fn(xs) { xs.push("typing|" + req.channel + "|" + req.thread_id) })
+                slot.deliver(Ok(()))
+              }
             }
-            host_plugins::InboxItem::CardV2(req, reply) => {
-              seen.with_lock(fn(xs) { xs.push("card|" + req.channel + "|" + req.thread_id) })
-              let _ = reply.send(Ok(()))
+            host_plugins::InboxItem::CardV2Owned(req, slot) => {
+              if slot.begin() {
+                seen.with_lock(fn(xs) { xs.push("card|" + req.channel + "|" + req.thread_id) })
+                slot.deliver(Ok(()))
+              }
             }
             _ => ()
           }

@@ -123,7 +123,7 @@ fn builtin_tg_download(run : BuiltinConnectRun, inbox : host_plugins::ConnectInb
   let fjson = base_codec::json_stringify(base_codec::json_obj([("ref", base_codec::json_str(url)), ("name", base_codec::json_str(name))]))
   let mut waited = false
   while true {
-    match host_plugins::media_download_owned(inbox, fjson, station_connects::TG_MAX_DOWNLOAD_BYTES.to_string(), run.media_dir, 125000L) {
+    match host_plugins::media_download_owned(inbox, fjson, station_connects::TG_MAX_DOWNLOAD_BYTES.to_string(), run.media_dir, 125000L, stop=Some(stop), stopped_msg="Telegram connect stopped; cannot send") {
       Ok(res) if res.media_handle != "" && is_valid_media_handle(res.media_handle) => {
         let got = station_sys::read_file_strict_capped(run.media_dir + "/" + res.media_handle, station_connects::TG_MAX_DOWNLOAD_BYTES)
         release_staged_media_handles(run.media_dir, [res.media_handle])
@@ -234,9 +234,14 @@ fn builtin_tg_post(
 fn builtin_tg_working(run : BuiltinConnectRun, inbox : host_plugins::ConnectInbox, stop : host_runtime::CancelToken, channel : String, thread_ts : String, status : String, message_id~ : String = "") -> Unit {
   let _ = run
   if host_runtime::cancelled(stop) { return }
-  let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  inbox.typing(host_plugins::ConnectTypingReq::{ channel, thread_id: if thread_ts != channel { thread_ts } else { "" }, message_id, status: if status == "" { "idle" } else { "typing" } }, reply)
-  let _ = builtin_connect_wait_result(reply, stop, 5000L, "Telegram connect did not answer in time", "Telegram connect stopped; cannot send")
+  let _ = host_plugins::typing_owned(
+    inbox,
+    host_plugins::ConnectTypingReq::{ channel, thread_id: if thread_ts != channel { thread_ts } else { "" }, message_id, status: if status == "" { "idle" } else { "typing" } },
+    5000L,
+    stop=Some(stop),
+    stopped_msg="Telegram connect stopped; cannot send",
+    timeout_msg="Telegram connect did not answer in time",
+  )
 }
 
 fn builtin_tg_card_ended(
@@ -268,7 +273,12 @@ fn builtin_tg_card_ended(
   } else {
     ("", false)
   }
-  let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  inbox.card_v2(host_plugins::ConnectCardReq::{ channel, thread_id: if thread_ts != channel { thread_ts } else { "" }, message_id: ts, action: "ended", card: base_codec::json_stringify(card), choice: "", reason: ended_words, by_name, body_text, body_v2 }, reply)
-  builtin_connect_wait_result(reply, stop, host_plugins::CONNECT_OP_MS + 5000L, "Telegram connect did not answer in time", "Telegram connect stopped; cannot send")
+  host_plugins::card_v2_owned(
+    inbox,
+    host_plugins::ConnectCardReq::{ channel, thread_id: if thread_ts != channel { thread_ts } else { "" }, message_id: ts, action: "ended", card: base_codec::json_stringify(card), choice: "", reason: ended_words, by_name, body_text, body_v2 },
+    host_plugins::CONNECT_OP_MS + 5000L,
+    stop=Some(stop),
+    stopped_msg="Telegram connect stopped; cannot send",
+    timeout_msg="Telegram connect did not answer in time",
+  )
 }

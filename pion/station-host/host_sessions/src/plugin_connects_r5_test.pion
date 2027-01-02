@@ -317,15 +317,14 @@ test "R5 P1-10: shared media locator, exact single-lock quota sum, and PostV2Wit
   r5_ck(plugin_media_quota_reserve(mdir, 20L, 200L), "140+40+20 == 200 ok")
   plugin_media_quota_unreserve(mdir, 60L)
 
-  // PostV2WithMedia releases staged file immediately when inbox is already closed
+  // PostV2Owned releases staged file immediately when inbox is already closed
   let src = data + "/a.txt"
   r5_ck(station_sys::write_file_atomic(src, "hi".to_bytes(), 384), "src")
   let (_, handles) = match stage_outbound_media_tracked(mdir, [src]) { Ok(x) => x; Err(e) => panic(e) }
   let inbox = host_plugins::ConnectInbox::new()
   inbox.close()
-  let reply : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
   let req = host_plugins::ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "hi", card: "", attachments: [] }
-  inbox.post_v2_with_media(req, reply, mdir, handles.to_imm())
+  r5_ck(host_plugins::post_v2_owned(inbox, req, mdir, handles.to_imm(), 1000L) is Err(_), "closed inbox rejects post_v2_owned")
   r5_ck((station_jobs::sys_fs().stat)(mdir + "/" + handles[0]).is_none(), "closed inbox releases staged handle immediately")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
