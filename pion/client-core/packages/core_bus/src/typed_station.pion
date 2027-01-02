@@ -301,7 +301,7 @@ pub struct TypedSafeModeBlock {
   pub can_update : Option[Bool]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedMeter {
   #json(default = "")

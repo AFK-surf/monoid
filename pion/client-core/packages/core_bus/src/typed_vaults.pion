@@ -14,7 +14,7 @@ pub struct TypedDiscoverableVaultRow {
   pub requested_at_text : Option[String]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedVaultMember {
   pub sub : String
@@ -27,7 +27,7 @@ pub struct TypedVaultMember {
   pub pending_devices : Option[Int64]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedVaultJoinRequestRow {
   pub sub : String
@@ -42,7 +42,7 @@ pub struct TypedVaultJoinRequestRow {
   pub at_text : String
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedVaultDeviceRow {
   pub device : String
@@ -57,7 +57,7 @@ pub struct TypedVaultDeviceRow {
   pub at_text : String
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedVaultRow {
   pub id : String
@@ -87,7 +87,7 @@ pub struct TypedVaultRow {
   pub ask_fallback : Option[Bool]
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedVaultRequest {
   pub id : String
@@ -222,12 +222,4 @@ pub fn typed_vaults_valid(v : TypedVaultsView) -> Bool {
     }
   }
   true
-}
-
-pub fn vault_row_to_json(r : TypedVaultRow) -> String {
-  strip_null_fields(json::to_string(r))
-}
-
-pub fn vault_req_to_json(q : TypedVaultRequest) -> String {
-  strip_null_fields(json::to_string(q))
 }

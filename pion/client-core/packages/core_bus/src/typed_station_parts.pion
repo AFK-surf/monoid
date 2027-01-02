@@ -35,7 +35,7 @@ pub struct TypedArchivingView {
   pub mode_note : String
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedSoftwareVersion {
   pub id : String
