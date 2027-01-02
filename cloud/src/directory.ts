@@ -79,7 +79,6 @@ export class CoreDirectory extends DurableObject<Env> {
         this.#db.run("UPDATE users SET admitted = ? WHERE sub = ?", on ? "granted" : "free", sub);
         return { sub, may_create: on };
       },
-      inviteCodes: () => [],
       changed: (workspace, list, also, only, stations, membershipsChanged) => this.#workspaces.changed(workspace, list, also, only, stations, membershipsChanged),
       notifyStationPeers: (workspace, skip) => this.#workspaces.notifyStationPeers(workspace, skip),
       view: (sub, id, kept, includeMemberships) => this.#workspaces.view(sub, id, kept, includeMemberships),
@@ -266,8 +265,8 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#workspaces.linkApple(appleSub, userSub, email, refreshToken);
   }
 
-  upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string, onlyOrg?: string): { created: boolean; instanceId: string } {
-    return this.#workspaces.upsertUser(identity, proof, expectedInstanceId, onlyOrg);
+  upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string, scope?: string): { created: boolean; instanceId: string } {
+    return this.#workspaces.upsertUser(identity, proof, expectedInstanceId, scope);
   }
 
   setOwnPicture(sub: string, picture: unknown): { picture: string } {
