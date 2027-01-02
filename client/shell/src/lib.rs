@@ -38,6 +38,7 @@ mod storage;
 #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
 mod tar;
 mod tls;
+mod webrtc;
 mod work;
 mod zstd_ops;
 
@@ -127,6 +128,8 @@ pub(crate) enum Handle {
     Pack(Arc<Mutex<HashMap<String, (sha1::Sha1, u64)>>>),
     /// Work on files that may be told to stop (`work.open`).
     Work(Arc<work::Work>),
+    /// A single-audio-track WebRTC peer session (`webrtc.offer` / `webrtc.answer` / `webrtc.audio_in` / `webrtc.next_event`).
+    WebRtc(Arc<webrtc::WebRtcHandle>),
 }
 
 impl Handle {
@@ -157,6 +160,7 @@ impl Handle {
             Handle::Zstd(_) => "zstd",
             Handle::Pack(_) => "pack",
             Handle::Work(_) => "work",
+            Handle::WebRtc(_) => "webrtc",
         }
     }
 }
@@ -203,6 +207,10 @@ pub(crate) struct Inner {
     pub(crate) routed: Mutex<HashMap<String, Arc<istream::RoutedTable>>>,
     /// Bounded pool of reusable streaming zstd decoders (`zstd.open`/`zstd.close`).
     pub(crate) unzstd_pool: zstd_ops::UnzstdPool,
+    /// Lightweight bounded table of recently closed WebRTC session reasons (`(id, reason)`),
+    /// kept after removing the heavy handle from `handles` so one final `webrtc.next_event`
+    /// can observe `Closed(reason)`.
+    pub(crate) webrtc_closed: Mutex<std::collections::VecDeque<(u64, String)>>,
 }
 
 pub struct Shell {
@@ -357,6 +365,11 @@ impl Inner {
                 self.drop_handle(id_of(&a)?);
                 Ok(Answer::json(json!({})))
             }
+            "webrtc.offer"
+            | "webrtc.answer"
+            | "webrtc.audio_in"
+            | "webrtc.next_event"
+            | "webrtc.close" => self.run_webrtc(op, &a, bytes).await,
             "fetch"
             | "stream.open"
             | "stream.read"
@@ -555,6 +568,7 @@ impl Shell {
             demuxes: Mutex::default(),
             routed: Mutex::default(),
             unzstd_pool: Arc::new(Mutex::new(Vec::new())),
+            webrtc_closed: Mutex::default(),
         });
         STATS.lock().unwrap().shells.push(Arc::downgrade(&inner));
         Ok(Shell { runtime, inner })
@@ -578,7 +592,7 @@ impl Shell {
         // dial left going retransmitted its Initial for the connection's whole idle timeout: the station addon's `dial`,
         // station/native/mesh/src/lib.rs; a WebSocket's handshake left going held its socket until the other side spoke), and
         // an Android TV's TLS connection (atv.tls), whose only deadline is the station's.
-        let cancelled = if matches!(op.as_str(), "fetch" | "iroh.connect" | "ws.open" | "stream.open" | "stream.read" | "tcp.dial" | "tls.connect" | "tls.upgrade_server" | "atv.tls") {
+        let cancelled = if matches!(op.as_str(), "fetch" | "iroh.connect" | "ws.open" | "stream.open" | "stream.read" | "tcp.dial" | "tls.connect" | "tls.upgrade_server" | "atv.tls" | "webrtc.offer" | "webrtc.next_event") {
             let (cancel, cancelled) = tokio::sync::oneshot::channel();
             inner.fetches.lock().unwrap().insert(id, cancel);
             Some(cancelled)

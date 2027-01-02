@@ -25,7 +25,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 const read = (p) => fs.readFileSync(path.join(repoRoot, p), "utf8");
 
 /// The ops this gate holds: the shell's network, WebSocket and peer-mesh surface.
-const IN_SCOPE = /^(ws\.[A-Za-z]+|fetch|fetch\.cancel|stream\.[A-Za-z]+|iroh\.[A-Za-z]+|conn\.[A-Za-z]+|istream\.[A-Za-z]+)$/;
+const IN_SCOPE = /^(ws\.[A-Za-z]+|fetch|fetch\.cancel|stream\.[A-Za-z]+|iroh\.[A-Za-z]+|conn\.[A-Za-z]+|istream\.[A-Za-z]+|webrtc\.[A-Za-z_]+)$/;
 
 // ── Small source scanners ──
 
@@ -134,7 +134,12 @@ export function rustReads(body, v, fns, seen = new Set()) {
     const none = /\bNone\s*=>([\s\S]*)/.exec(arms);
     if (none) for (const r of none[1].matchAll(new RegExp(`\\bstr_of\\(${V},\\s*"(\\w+)"\\)`, "g"))) withoutBytes.add(r[1]);
   }
-  for (const m of body.matchAll(new RegExp(`\\b${v}\\s*\\.get\\(\\s*"(\\w+)"\\s*\\)`, "g"))) add(m[1], rustTypeOf(body.slice(m.index + m[0].length)), false);
+  for (const m of body.matchAll(new RegExp(`\\b${v}\\s*\\.get\\(\\s*"(\\w+)"\\s*\\)`, "g"))) {
+    const tail = body.slice(m.index + m[0].length);
+    const required = /^\s*(?:\.and_then\([^)]*\)\s*)*\.ok_or(?:_else)?\(/.test(tail);
+    add(m[1], rustTypeOf(tail), required);
+  }
+  if (/\bbytes\s*\.ok_or(?:_else)?\(/.test(body)) add("@bytes", null, true);
   for (const m of body.matchAll(new RegExp(`\\bstr_of\\(${V},\\s*"(\\w+)"\\)`, "g"))) add(m[1], "string", true, withoutBytes.has(m[1]));
   for (const m of body.matchAll(new RegExp(`\\bms_of\\(${V},\\s*"(\\w+)"\\)`, "g"))) add(m[1], "number", false);
   for (const m of body.matchAll(new RegExp(`\\btoken_of\\(${V},\\s*"(\\w+)"\\)`, "g"))) add(m[1], "string", false);
@@ -359,6 +364,10 @@ export function contractProblems({ rust, pion }) {
       }
     }
     for (const [k, r] of reads) {
+      if (k === "@bytes") {
+        if (r.required && !c.bytes) problems.push(`${where}: never sends bytes, which the shell requires for ${c.op}`);
+        continue;
+      }
       if ((r.required || (r.unlessBytes && !c.bytes)) && !sent.has(k)) problems.push(`${where}: never sends "${k}", which the shell requires for ${c.op}`);
     }
   }
@@ -412,7 +421,11 @@ test("the shell dispatches every network op the core sends, reading every field 
 });
 
 test("the gate refuses what drifted: a field the shell never reads, a wrong type, a missing required field, a field given another's value", () => {
-  const rust = rustContract([read("client/shell/src/net.rs"), read("client/shell/src/lib.rs")]);
+  const rust = rustContract([read("client/shell/src/net.rs"), read("client/shell/src/webrtc.rs"), read("client/shell/src/lib.rs")]);
+  assert.ok(rust.get("webrtc.audio_in").get("id").required);
+  assert.ok(rust.get("webrtc.audio_in").get("sampleRate").required);
+  assert.ok(rust.get("webrtc.audio_in").get("sampleRate").types.has("number"));
+  assert.ok(rust.get("webrtc.audio_in").get("@bytes").required);
   const pion = (body) => pionCalls("x.pion", `fn f(self : Shell) -> Unit {\n${body}\n}\n`);
   const bad = [
     // (the copy-paste of #11228: every binary socket made a duplex one)
@@ -421,6 +434,9 @@ test("the gate refuses what drifted: a field the shell never reads, a wrong type
     pion(`self.call_k("ws.open", base_codec::json_obj([("url", base_codec::json_str(url)), ("binary", base_codec::json_str(b))]), k)`),
     pion(`self.call_k("ws.send", base_codec::json_obj([("text", base_codec::json_str(t))]), k)`),
     pion(`self.call_k("ws.opened", base_codec::json_obj([("url", base_codec::json_str(url))]), k)`),
+    pion(`self.call_k("webrtc.audio_in", base_codec::json_obj([("id", base_codec::json_int64(id))]), k, bytes=Some(pcm))`),
+    pion(`self.call_k("webrtc.audio_in", base_codec::json_obj([("id", base_codec::json_int64(id)), ("sampleRate", base_codec::json_int(sr))]), k)`),
+    pion(`self.call_k("webrtc.audio_in", base_codec::json_obj([("id", base_codec::json_int64(id))]), k)`),
   ];
   const said = bad.map((calls) => contractProblems({ rust, pion: calls }));
   assert.match(said[0].join("\n"), /"duplex" is given binary, the value of "binary"/);
@@ -428,6 +444,10 @@ test("the gate refuses what drifted: a field the shell never reads, a wrong type
   assert.match(said[2].join("\n"), /sends "binary" as string, the shell reads it as bool/);
   assert.match(said[3].join("\n"), /never sends "id", which the shell requires/);
   assert.match(said[4].join("\n"), /the shell dispatches no ws\.opened/);
+  assert.match(said[5].join("\n"), /never sends "sampleRate", which the shell requires/);
+  assert.match(said[6].join("\n"), /never sends bytes, which the shell requires/);
+  assert.match(said[7].join("\n"), /never sends "sampleRate"/);
+  assert.match(said[7].join("\n"), /never sends bytes/);
   const good = pion(`let pairs = [("url", base_codec::json_str(url)), ("binary", base_codec::json_bool(binary)), ("duplex", base_codec::json_bool(duplex))]\n  self.call_k("ws.open", base_codec::json_obj(pairs), k)`);
   assert.deepEqual(contractProblems({ rust, pion: good }), []);
 });

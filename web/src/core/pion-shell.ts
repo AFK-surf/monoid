@@ -295,6 +295,11 @@ export function pionShell(
       case "stream.open":
       case "stream.read":
       case "stream.close":
+      case "webrtc.offer":
+      case "webrtc.answer":
+      case "webrtc.audio_in":
+      case "webrtc.next_event":
+      case "webrtc.close":
         return network.call(id, op, args, payload);
       case "storage.get": {
         const { sha256 } = args;
