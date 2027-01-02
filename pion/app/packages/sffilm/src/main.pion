@@ -426,7 +426,7 @@ fn main(world : World) -> Unit {
         root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
         root.ground(.By(fn() { sf::theme().p.bg }), loc="src/sffilm/main.pion@stillfail") |> ignore
         sfpages::voice_call_settings_node(root, vc_core, vc_here, on_back=fn() { }, frame=fn() { sf::no_frame })
-        sfpages::voice_call_mini_capsule_node(root, film_src)
+        sfpages::voice_call_card_node(root, film_src)
       } else if fix == "voice-call-flow" {
         // Real-speed interactive timeline driven by `ui::after` (not non-reactive `src.now`).
         let flow_ms = signals::signal(0.0)
@@ -534,6 +534,17 @@ fn main(world : World) -> Unit {
       sfdesk::chat_window_node(root, src, r, 1)
     } else {
       let fix = native_env("STILLFAIL_FIXTURE")
+      let vc_demo = native_env("STILLFAIL_VOICE_CALL_DEMO")
+      if vc_demo != "" {
+        let base_said = h.app_said
+        h.app_said = fn(name) {
+          if name == "speech.capabilities" {
+            "{\"native\":true,\"pcm\":true,\"device\":true}"
+          } else {
+            base_said(name)
+          }
+        }
+      }
       if fix == "settings-skydive" || fix == "settings-skydive-dialog" || fix == "settings-skydive-standalone" || fix == "settings-skydive-picker-many" {
         let use_standalone = fix == "settings-skydive-standalone"
         let is_many = fix == "settings-skydive-picker-many"
@@ -559,7 +570,150 @@ fn main(world : World) -> Unit {
           unrestricted_dialog_open: fix == "settings-skydive-dialog",
         })
       }
-      (sfapp::app_tree(src))(root)
+      if vc_demo != "" {
+        let base_now = (src.now)()
+        let flow_ms = signals::signal(0.0)
+        let film_src = sfbase::Source::{ ..src, now: fn() { base_now + flow_ms.get() } }
+        (sfapp::app_tree(film_src))(root)
+        let apply_demo = fn() {
+          let cur_ref = match sfbase::app.nav.top() {
+            sfbase::Page::Chat(cr) => cr
+            _ => sfbase::chat_ref("ws1/dev-station", "s-c1")
+          }
+          let title = if cur_ref.title != "" { cur_ref.title } else { "整理发布清单" }
+          let base = sfbase::voice_call_default_state()
+          let active_state = fn(phase : String, lv : Double, user_t : String, asst_t : String, muted : Bool, sk_paused : Bool, started_offset : Double) {
+            sfbase::voice_mic_level.set(if phase == "speaking" { 0.0 } else { lv })
+            sfbase::voice_out_level.set(if phase == "speaking" { lv } else { 0.0 })
+            sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+              ..base,
+              session_id: "vs-demo",
+              provider: "codex",
+              ws: "ws1",
+              station: cur_ref.station,
+              session: cur_ref.session,
+              chat_key: sfbase::voice_call_chat_key(cur_ref),
+              chat_title: title,
+              phase: phase,
+              started_ms: base_now - started_offset,
+              user_transcript: user_t,
+              assistant_transcript: asst_t,
+              user_muted: muted,
+              paused_by_skydive: sk_paused,
+            })
+          }
+          match vc_demo {
+            "idle" | "mobile-idle" => sfbase::voice_call_state.set(base)
+            "dark" => {
+              flow_ms.set(42000.0)
+              active_state("listening", 0.62, "", "", false, false, 0.0)
+            }
+            "light" => {
+              flow_ms.set(78000.0)
+              active_state("speaking", 0.78, "", "好的，正在查看 CI 检查项和最近的提交结果", false, false, 0.0)
+            }
+            "mobile-light" => {
+              flow_ms.set(42000.0)
+              active_state("listening", 0.68, "帮我检查最近的构建状态并汇报", "", false, false, 0.0)
+            }
+            "mobile-offchat" => {
+              flow_ms.set(42000.0)
+              active_state("listening", 0.52, "", "", false, false, 0.0)
+            }
+            "skydive" => {
+              flow_ms.set(42000.0)
+              settings::skydive_set_state(settings::SkydiveUiState::{
+                ..settings::skydive_default_state(),
+                supported: true,
+                available: true,
+                running: true,
+                auth_status: "signed_in",
+                auth_email: "lin@example.com",
+                auth_source: "profile",
+                auth_profile_station: "ws1/dev-station",
+                auth_profile_id: "cx-demo",
+                auth_profile_label: "lin@example.com (Pro)",
+                capsule_open: true,
+                session_gen: 1,
+                phase: "listening",
+                mic_on: true,
+                level: 0.36,
+                online: true,
+              })
+              sfpages::skydive_capsule_node(root)
+              active_state("listening", 0.0, "", "", false, true, 0.0)
+              // Re-assert after frame 1's initial `vc_last_sk` reaction settles so fixture state shows
+              // the Skydive-preempted amber UI (`paused_by_skydive=true`) without touching backend arbiter code.
+              ui::after(root, 120.0, fn() {
+                active_state("listening", 0.0, "", "", false, true, 0.0)
+              }, later=true) |> ignore
+            }
+            "flow" => {
+              sfbase::voice_call_state.set(base)
+              let at_flow = fn(delay : Double, f : () -> Unit) {
+                ui::after(root, delay, f, later=true) |> ignore
+              }
+              let set_skydive = fn(on : Bool) {
+                settings::skydive_set_state(settings::SkydiveUiState::{
+                  ..settings::skydive_default_state(),
+                  supported: true,
+                  available: true,
+                  running: on,
+                  auth_status: "signed_in",
+                  auth_email: "lin@example.com",
+                  auth_source: "profile",
+                  auth_profile_station: "ws1/dev-station",
+                  auth_profile_id: "cx-demo",
+                  auth_profile_label: "lin@example.com (Pro)",
+                  capsule_open: on,
+                  session_gen: 1,
+                  phase: if on { "listening" } else { "idle" },
+                  mic_on: on,
+                  level: if on { 0.38 } else { 0.0 },
+                  online: true,
+                })
+              }
+              sfpages::skydive_capsule_node(root)
+              // 0.7s: connecting
+              at_flow(700.0, fn() { flow_ms.set(700.0); active_state("connecting", 0.15, "", "", false, false, -700.0) })
+              // 1.4s: listening + live user transcript
+              at_flow(1400.0, fn() { flow_ms.set(1400.0); active_state("listening", 0.42, "帮我检查最近的构建状态并汇报", "", false, false, -700.0) })
+              // 2.8s: speaking + assistant transcript
+              at_flow(2800.0, fn() { flow_ms.set(2800.0); active_state("speaking", 0.78, "", "好的，正在查看 CI 检查项和最近的提交结果", false, false, -700.0) })
+              // 4.0s: manual mute
+              at_flow(4000.0, fn() { flow_ms.set(4000.0); active_state("listening", 0.0, "", "", true, false, -700.0) })
+              // 5.0s: paused by Skydive + bottom-center QCC capsule appears
+              at_flow(5000.0, fn() { flow_ms.set(5000.0); set_skydive(true); active_state("listening", 0.0, "", "", false, true, -700.0) })
+              at_flow(5040.0, fn() { active_state("listening", 0.0, "", "", false, true, -700.0) })
+              // 6.2s: auto-resumed and delegating
+              at_flow(6200.0, fn() { flow_ms.set(6200.0); set_skydive(false); active_state("delegating", 0.66, "", "已委派给当前对话助手运行回归测试", false, false, -700.0) })
+              // 7.2s: hangup back to idle
+              at_flow(7200.0, fn() { flow_ms.set(7200.0); sfbase::voice_call_state.set(base) })
+              // Pulse waveform levels and advance clock smoothly.
+              for let mut t = 1520.0; t < 7180.0; t += 120.0 {
+                let cur_t = t
+                let idx = (cur_t / 120.0).to_int() % 4
+                let lv = match idx { 0 => 0.35, 1 => 0.88, 2 => 0.56, _ => 0.94 }
+                at_flow(cur_t, fn() {
+                  flow_ms.set(cur_t)
+                  let st = sfbase::voice_call_state.untracked()
+                  if !st.user_muted && !st.paused_by_skydive && (st.phase == "listening" || st.phase == "speaking" || st.phase == "delegating") {
+                    if st.phase == "speaking" {
+                      sfbase::voice_out_level.set(lv)
+                    } else {
+                      sfbase::voice_mic_level.set(lv)
+                    }
+                  }
+                })
+              }
+            }
+            _ => ()
+          }
+        }
+        apply_demo()
+      } else {
+        (sfapp::app_tree(src))(root)
+      }
     }
     // (STILLFAIL_FILM_DETACHED=<ws>: with STILLFAIL_FILM_WINDOWS_HERE=1, that workspace sent to a window of its own as the run
     // begins: what the first window shows of it, its rail's mark and, all of them so, its card)

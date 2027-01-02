@@ -320,7 +320,7 @@ fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint 
         // (what moves in the row as 归档 or the services' key comes or goes: laid out at once where the change has
         // them, the people left out of it then or not at that moment alone, what is beside them drawn from where it
         // was to there on archive_tween; what an answer tells at once. The row's own, not the window's: bar_slides)
-        let slides = bar_slides(e, fn() { bar_keys_shown(r, view) })
+        let slides = bar_slides(e, fn() { bar_keys_shown(src, r, view) })
         let end_arriving = signals::ref_new(from_fresh && !signals::untracked(read))
         bar_middle_node(e, src, r, view, stint, state, expanded, can_toggle, mid_w_sig, slides)
         e.show(read, at_once=true, fn(end) {
@@ -609,11 +609,11 @@ fn bar_has_jobs(jobs : () -> Option[core_bus::TypedChatJobsView]) -> Bool {
 }
 
 ///|
-/// What of chat `r`'s bar's end is shown on Small screens: none before the view is read; once it is, 归档 while it is.
-fn bar_keys_shown(r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView]) -> (Bool, Bool) {
+/// What of chat `r`'s bar's end is shown on Small screens: none before the view is read; once it is, 归档 while it is and the voice call button while available.
+fn bar_keys_shown(src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView]) -> (Bool, Bool, Bool) {
   match view() {
-    Some(_) => (true, bar_archivable(r, view))
-    Option::None => (false, false)
+    Some(_) => (true, bar_archivable(r, view), sfpages::voice_call_bar_button_shown(src, r, view))
+    Option::None => (false, false, false)
   }
 }
 
@@ -668,6 +668,19 @@ fn bar_end_node(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view 
     |> ignore
   }, loc="src/sfapp/chat_bar_node.pion@stillfail")
   |> ignore
+  // standalone 40×40 liquid glass circle for voice call left of [info, more] (Comma mobile HomeTopBar phone button)
+  e.show(fn() { sfpages::voice_call_bar_button_shown(src, r, view) }, at_once=true, fn(b) {
+    b
+    .row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail")
+    .padding(.Is((0.0, 0.0, 6.0, 0.0)), loc="src/sfapp/chat_bar_node.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
+    |> ignore
+    slides(b)
+    sf::nav_pill_group_node(b, gap=0.0, adaptive=true, fn(call_pill) {
+      sfpages::voice_call_bar_button_node(call_pill, src, r, view, sf::nav_pill_key(), sf::nav_icon_size(touch_size=20.0), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
+    }, loc="src/sfapp/chat_bar_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfapp/chat_bar_node.pion@stillfail")
   // right liquid glass pill: info + more (active jobs, driven screen, and led subchats live in chat_composer_bar_node)
   sf::nav_pill_group_node(e, gap=2.0, adaptive=true, fn(pill) {
     // what it is (its info's sheet), then what is done with it ("…": the menu a row of the list has)

@@ -885,36 +885,6 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
         chat_moving_node(o, src, r, moving, fn() { stand.at(stand.composer_w) }, fn() { sf::composer_box_corner(stand.place().corner) })
       }, loc="src/sfpages/composer_node.pion@stillfail")
     }
-    if made is Option::None {
-      // Smooth composer column height when the call bar mounts/unmounts; zero permanent wrapper box while idle.
-      let vc_on = fn() {
-        let s = sfbase::voice_call_state.get()
-        let key = sfbase::voice_call_chat_key(r)
-        (sfbase::voice_call_is_active(s) || s.phase == "error") && s.chat_key == key
-      }
-      let vc_was = signals::ref_new(signals::untracked(vc_on))
-      foot.reacts(vc_on, fn(now) {
-        if now != vc_was.v {
-          vc_was.v = now
-          if foot.alive() && foot.was_placed() {
-            let change = fn() {
-              foot.resizes(foot=true, spec=(ui::move_ms(200.0), fn(p) { ui::Ease::Move.at(p) }), uncut=true, loc="src/sfpages/composer_node.pion@stillfail") |> ignore
-            }
-            if foot.allows_transition() {
-              change()
-            } else {
-              view::transition(within=foot.transitions_root(), change)
-            }
-          }
-        }
-      })
-      foot.show(vc_on, fn(vc_slot) {
-        vc_slot
-        .width(view::Live::By(fn() { Some(stand.at(stand.composer_w)) }), loc="src/sfpages/composer_node.pion@stillfail")
-        |> ignore
-        voice_call_bar_node(vc_slot, src, r, tips)
-      }, at_once=true, loc="src/sfpages/composer_node.pion@stillfail")
-    }
     composer_box_node(foot, src, r, station_at, w, tips, head, note, locked, stand, foot_shift, fn(f) {
       drawn_top.v = f
       drawn_top_said.set(drawn_top_said.untracked() + 1)
@@ -2199,9 +2169,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
         // (the microphone before send: what is said typed into the draft, composer_speech_node.pion; offered only while a
         // way of hearing is turned on in 设置 › 插件 that this device can take, hidden during an active voice call)
         composer_speech_node(tail, box, src, w, tips, fn() { one_line() + 2.0 * stand.place().capsule_pad }, box_radius, fn() { sf::composer_box_corner(stand.place().corner) })
-        // (full-duplex voice call trigger button in chat composer tail, hidden while a call is active)
         if spec.chat && spec.send is Option::None {
-          composer_voice_node(tail, src, r, head, locked, tips)
           sfnoel::noel_star_node(tail, w.key, tips)
         }
         let stoppable_agents = fn() -> Array[sfbase::Agent] {

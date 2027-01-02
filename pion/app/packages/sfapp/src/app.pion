@@ -1657,8 +1657,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       }
     })
   }
-  // Cross-page floating voice call mini capsule (avoids bottom-center Skydive QCC capsule).
-  sfpages::voice_call_mini_capsule_node(root, src)
+  // Unified floating voice call card (desktop top-right below bar; mobile full-width below top bar).
+  sfpages::voice_call_card_node(root, src)
   // the library's confirms in the middle of the window, each at its place in the window's stack of layers among what
   // else is presented (src/sf presented_node.mbt)
   sf::presented_nodes(root, loc="src/sfapp/app.pion@stillfail")

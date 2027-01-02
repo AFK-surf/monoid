@@ -227,19 +227,20 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // Station header labels are now clickable pills with a trailing `+` chip (on wide untagged stations, `+ 标签` sits beside `•••` in actions for 0pt extra height); settings and me-reading match byte for byte.
   // Wide untagged `+ 标签` action button matches `•••` at sf::icon_action_side() (32pt desktop / 44pt touch); empty chip padding normalized to 8/10 and gap to 4 for style_census (only the 4 station hashes change, same lengths 69443/92072/69143/91698).
   // Settings adds the cross-platform 语音通话 (VoiceCall) row in the device group (settings_list.pion); station wide and station-dark wide match byte for byte.
+  // VoiceCall settings row icon switches from InvarWaveform to InvarPhone (matching top-bar phone call entry): all 6 narrow lists and both wide station lists match byte for byte; the 4 wide settings/me-reading lists gain +2 bytes.
   inspect_eq((out.to_string()).to_string(), (
     #|settings narrow 28401:e53e0f22
     #|station narrow 69438:251a4ee6
     #|me-reading narrow 41290:f82b0c48
-    #|settings wide 77324:7e934713
+    #|settings wide 77326:e0eaadbd
     #|station wide 92072:a921baf9
-    #|me-reading wide 66519:fc1f7c7
+    #|me-reading wide 66521:7c01fee4
     #|settings-dark narrow 28688:db0fc8b5
     #|station-dark narrow 69137:f053cfb5
     #|me-reading-dark narrow 41335:4e6fd2cd
-    #|settings-dark wide 77155:7ea21f9a
+    #|settings-dark wide 77157:5124a913
     #|station-dark wide 91698:6b455343
-    #|me-reading-dark wide 66433:1eb2f396
+    #|me-reading-dark wide 66435:46312fab
     #|
 
   ), "style_ref_wbtest.mbt:186")

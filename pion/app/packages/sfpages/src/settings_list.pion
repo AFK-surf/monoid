@@ -26,7 +26,7 @@ import "view"
 #derive(Eq)
 pub enum SettingsLead {
   Icon(String)
-  InvarWaveform
+  InvarPhone
   Person
   Space(String, String)
 }
@@ -185,7 +185,7 @@ fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, 
   device.push(SettingsRow::{
     route: .VoiceCall,
     key: "voice-call",
-    lead: SettingsLead::InvarWaveform,
+    lead: SettingsLead::InvarPhone,
     title: sf::t("web-pages.voiceCall.title"),
     line: "",
     value: vc_value,
@@ -1251,7 +1251,7 @@ fn settings_side_row_node(parent : view::View, core : settings::Core, here : () 
     // page's list has them, a little larger than an icon round the column's middle)
     match collections::opt_map(signals::untracked(row), fn(x) { x.lead }) {
       Some(Icon(name)) => sf::icon_node(r, name, settings_side_mark, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
-      Some(SettingsLead::InvarWaveform) => sf::invar_glyph_node(r, invar_icons::waveform(), settings_side_mark, fn() { sf::theme().p.muted }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+      Some(SettingsLead::InvarPhone) => sf::invar_glyph_node(r, invar_icons::phone(), settings_side_mark, fn() { sf::theme().p.muted }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
       Some(SettingsLead::Person) =>
       settings_side_identity_node(r, fn(m) {
         sf::avatar_node(m, fn() { here().email }, said(fn(x) { x.title }), fn() {
@@ -1579,11 +1579,11 @@ fn settings_row_node(v : view::View, core : settings::Core, here : () -> setting
   let said = fn(f : (SettingsRow) -> String) { fn() { collections::opt_map(row(), f).unwrap_or("") } }
   let shown = signals::untracked(row)
   let comma = sf::comma_look_now()
-  let identity = collections::opt_map(shown, fn(r) { !(r.lead is Icon(_)) && !(r.lead is SettingsLead::InvarWaveform) }).unwrap_or(false)
+  let identity = collections::opt_map(shown, fn(r) { !(r.lead is Icon(_)) && !(r.lead is SettingsLead::InvarPhone) }).unwrap_or(false)
   let lead : sf::RowLead = match collections::opt_map(shown, fn(r) { r.lead }) {
     Some(Icon(name)) => .LeadIcon(name)
-    Some(SettingsLead::InvarWaveform) => .LeadMade(fn(l) {
-      sf::invar_glyph_node(l, invar_icons::waveform(), 18.0, fn() { sf::theme().p.muted }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+    Some(SettingsLead::InvarPhone) => .LeadMade(fn(l) {
+      sf::invar_glyph_node(l, invar_icons::phone(), 18.0, fn() { sf::theme().p.muted }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
     })
     Some(SettingsLead::Person) =>
     .LeadMade(fn(l) {

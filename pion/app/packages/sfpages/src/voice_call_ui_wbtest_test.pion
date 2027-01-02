@@ -1,11 +1,13 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
 import "signals"
 import "ui"
+import "view"
 
 fn vc_has_row(rows : Array[SettingsRow], key : String) -> Bool {
   collections::arr_iter(rows).any(fn(r) { r.key == key })
@@ -92,7 +94,7 @@ test "all web-pages.voiceCall.* i18n keys resolve via sf::t" {
   }
 }
 
-test "voice call bar and composer entry render cleanly across desktop/mobile and states" {
+test "composer stays free of voice call entry and bar across desktop/mobile and states" {
   let sizes = [(1280.0, 800.0), (390.0, 844.0)]
   let darks = [false, true]
   for sz in sizes {
@@ -117,10 +119,13 @@ test "voice call bar and composer entry render cleanly across desktop/mobile and
       if !(sfbase::voice_call_dictation_allowed()) {
         panic("dictation should be allowed when no voice call active")
       }
+      if t.find(sf::t("web-pages.voiceCall.start")) is Some(_) {
+        panic("composer must not contain voice call start button when idle")
+      }
       if !t.corner_faults().is_empty() {
         panic("composer idle corner faults")
       }
-      // Active listening state: dictation disallowed, call bar visible.
+      // Active listening state: dictation disallowed, composer still has NO call bar.
       sfbase::voice_mic_level.set(0.65)
       sfbase::voice_call_state.set(sfbase::VoiceCallState::{
         ..sfbase::voice_call_default_state(),
@@ -137,20 +142,166 @@ test "voice call bar and composer entry render cleanly across desktop/mobile and
       if sfbase::voice_call_dictation_allowed() {
         panic("dictation must be hidden/disallowed during active voice call")
       }
-      if t.find(sf::t("web-pages.voiceCall.status.listening")) is None {
-        panic("expected listening status text in call bar")
+      if t.find(sf::t("web-pages.voiceCall.status.listening")) is Some(_) {
+        panic("composer must not render voice call status bar during active call")
+      }
+      if t.find(sf::t("web-pages.voiceCall.hangup")) is Some(_) {
+        panic("composer must not render voice call hangup button during active call")
       }
       if !t.corner_faults().is_empty() {
-        panic("voice call bar listening corner faults")
+        panic("composer active-call corner faults")
       }
-      // Skydive preemption state: still active, paused_by_skydive=true.
+      sfbase::voice_call_reset()
+      t.draw()
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+test "top-bar voice call button keeps constant size and resets card offset when active" {
+  let sizes = [(1280.0, 800.0), (390.0, 844.0)]
+  for sz in sizes {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::set_words(sfbase::fill)
+    sf::set_comma_look(true)
+    let base_said = hostapi::host().app_said
+    hostapi::host().app_said = fn(name) {
+      if name == "speech.capabilities" {
+        "{\"native\":true,\"pcm\":true,\"device\":true}"
+      } else {
+        base_said(name)
+      }
+    }
+    let src = sffixture::fixture("chat")
+    let r = sfbase::chat_ref("ws1/dev-station", "sess-voice-btn")
+    let side = if sz.0 < 600.0 { sf::nav_pill_key() } else { sf::bar_key_side() }
+    let btn_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let shown = voice_call_bar_button_shown(src, r, fn() { Option::None })
+    if !shown {
+      panic("expected voice_call_bar_button_shown to be true when voice host is available")
+    }
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.grow(.Is(1.0)) |> ignore
+      let b = voice_call_bar_button_node(root, src, r, fn() { Option::None }, side, 16.0, tips=sf::window_tips())
+      btn_ref.v = Some(b)
+    }, w=sz.0, h=sz.1, dark=false, platform=if sz.0 < 600.0 { 1 } else { 0 })
+    t.draw()
+    let idle_rect = match btn_ref.v {
+      Some(b) => b.rect()
+      Option::None => panic("missing button ref")
+    }
+    if idle_rect.2 != side || idle_rect.3 != side {
+      panic("idle button size mismatch: expected " + side.to_string() + ", got " + idle_rect.2.to_string() + "x" + idle_rect.3.to_string())
+    }
+    if !t.corner_faults().is_empty() {
+      panic("top-bar button idle corner faults")
+    }
+    // Activate call on this chat: button keeps identical size, pressing resets offset without hanging up.
+    sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+      ..sfbase::voice_call_default_state(),
+      session_id: "vs-btn",
+      provider: "codex",
+      ws: "ws1",
+      station: r.station,
+      session: r.session,
+      chat_key: sfbase::voice_call_chat_key(r),
+      phase: "listening",
+    })
+    t.draw()
+    let active_rect = match btn_ref.v {
+      Some(b) => b.rect()
+      Option::None => panic("missing active button ref")
+    }
+    if active_rect.2 != idle_rect.2 || active_rect.3 != idle_rect.3 {
+      panic("top-bar button size jumped on active state")
+    }
+    let gen_before = voice_card_ui.reset_gen.untracked()
+    t.tap(active_rect.0 + active_rect.2 / 2.0, active_rect.1 + active_rect.3 / 2.0)
+    t.draw()
+    if voice_card_ui.reset_gen.untracked() != gen_before + 1 {
+      panic("pressing active top-bar phone button should reset card drag offset")
+    }
+    if !sfbase::voice_call_is_active(sfbase::voice_call_state.untracked()) {
+      panic("pressing active top-bar phone button must not hang up the call")
+    }
+    if !t.corner_faults().is_empty() {
+      panic("top-bar button active corner faults")
+    }
+    hostapi::host().app_said = base_said
+    sfbase::voice_call_reset()
+  }
+  sf::set_comma_look(false)
+}
+
+test "voice call floating card placement, states, off-chat return and corner audit" {
+  let sizes = [(1280.0, 800.0), (390.0, 844.0), (320.0, 568.0)]
+  for sz in sizes {
+    for dark in [false, true] {
+      sfbase::reset()
+      reset()
+      settings::reset()
+      sffixture::fixture_reset()
+      sf::set_words(sfbase::fill)
+      sf::set_comma_look(true)
+      let src = sffixture::fixture("chat")
+      let r = sfbase::chat_ref("ws1/dev-station", "sess-voice-2")
+      let t = ui::Tester::new(fn(c) {
+        sf::begin(c) |> ignore
+        c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+      }, tree=fn(root) {
+        ui::set_tree_theme(sf::ui_theme_now)
+        root.grow(.Is(1.0)) |> ignore
+        voice_call_card_node(root, src)
+      }, w=sz.0, h=sz.1, dark=dark, platform=if sz.0 < 600.0 { 1 } else { 0 })
+      sfbase::voice_mic_level.set(0.48)
+      sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+        ..sfbase::voice_call_default_state(),
+        session_id: "vs-2",
+        provider: "codex",
+        ws: "ws1",
+        station: r.station,
+        session: r.session,
+        chat_key: sfbase::voice_call_chat_key(r),
+        chat_title: "Release check",
+        phase: "listening",
+        started_ms: 1000.0,
+        user_transcript: "帮我检查最近的构建日志",
+      })
+      sfbase::app.nav.push(.Chat(r))
+      t.draw()
+      // Card stays visible on call chat AND on other pages.
+      match t.find(sf::t("web-pages.voiceCall.status.listening")) {
+        Some(b) => {
+          if sz.0 >= 640.0 {
+            if b.0 < sz.0 * 0.6 || b.1 < 40.0 || b.1 > sz.1 * 0.25 {
+              panic("desktop floating call card should sit top-right below bar, got x=" + b.0.to_string() + " y=" + b.1.to_string())
+            }
+          } else {
+            if b.1 < 48.0 || b.1 > sz.1 * 0.25 {
+              panic("mobile floating call card should sit below top bar, got x=" + b.0.to_string() + " y=" + b.1.to_string())
+            }
+          }
+        }
+        Option::None => panic("expected listening status in floating call card")
+      }
+      if !t.corner_faults().is_empty() {
+        panic("floating call card listening corner faults")
+      }
+      // Skydive preemption state.
       sfbase::voice_call_state.set(sfbase::VoiceCallState::{
         ..sfbase::voice_call_state.untracked(),
         paused_by_skydive: true,
       })
       t.draw()
       if t.find(sf::t("web-pages.voiceCall.status.pausedSkydive")) is None {
-        panic("expected Skydive paused status text in call bar")
+        panic("expected Skydive paused status text in floating call card")
       }
       // Delegating state.
       sfbase::voice_call_state.set(sfbase::VoiceCallState::{
@@ -161,73 +312,41 @@ test "voice call bar and composer entry render cleanly across desktop/mobile and
       })
       t.draw()
       if t.find(sf::t("web-pages.voiceCall.status.delegating")) is None {
-        panic("expected delegating status text in call bar")
+        panic("expected delegating status text in floating call card")
       }
-      sfbase::voice_call_reset()
+      // Navigate away to Settings: card stays visible and tapping its title returns to call chat.
+      sfbase::app.nav.push(.Settings)
       t.draw()
-    }
-  }
-  sf::set_comma_look(false)
-}
-
-test "voice call mini capsule hides on call chat and shows on other pages without center collision" {
-  let sizes = [(1280.0, 800.0), (390.0, 844.0)]
-  for sz in sizes {
-    sfbase::reset()
-    reset()
-    settings::reset()
-    sffixture::fixture_reset()
-    sf::set_words(sfbase::fill)
-    sf::set_comma_look(true)
-    let src = sffixture::fixture("chat")
-    let r = sfbase::chat_ref("ws1/dev-station", "sess-voice-2")
-    let t = ui::Tester::new(fn(c) {
-      sf::begin(c) |> ignore
-      c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
-    }, tree=fn(root) {
-      ui::set_tree_theme(sf::ui_theme_now)
-      root.grow(.Is(1.0)) |> ignore
-      voice_call_mini_capsule_node(root, src)
-    }, w=sz.0, h=sz.1, dark=false, platform=if sz.0 < 600.0 { 1 } else { 0 })
-    sfbase::voice_mic_level.set(0.48)
-    sfbase::voice_call_state.set(sfbase::VoiceCallState::{
-      ..sfbase::voice_call_default_state(),
-      session_id: "vs-2",
-      provider: "codex",
-      ws: "ws1",
-      station: r.station,
-      session: r.session,
-      chat_key: sfbase::voice_call_chat_key(r),
-      phase: "listening",
-      started_ms: 1000.0,
-    })
-    // Same chat: mini capsule hidden.
-    sfbase::app.nav.push(.Chat(r))
-    t.draw()
-    if t.find(sf::t("web-pages.voiceCall.hangup")) is Some(_) {
-      panic("mini capsule must be hidden when viewing the call's own chat")
-    }
-    // Navigate away to Settings: mini capsule shown.
-    sfbase::app.nav.push(.Settings)
-    t.draw()
-    match t.find("00:00") {
-      Some(b) => {
-        if sz.0 >= 1000.0 {
-          if b.0 < sz.0 * 0.6 || b.1 < sz.1 * 0.8 {
-            panic("desktop mini capsule should stay bottom-right clear of center Skydive capsule, got x=" + b.0.to_string() + " y=" + b.1.to_string())
-          }
-        } else {
-          if b.0 < sz.0 * 0.4 || b.1 < sz.1 * 0.8 {
-            panic("mobile mini capsule should stay bottom-right clear of header/cards, got x=" + b.0.to_string() + " y=" + b.1.to_string())
+      match t.find("Release check") {
+        Some(tb) => {
+          t.tap(tb.0 + 4.0, tb.1 + 4.0)
+          t.draw()
+          match sfbase::app.nav.top() {
+            sfbase::Page::Chat(back) => {
+              if sfbase::voice_call_chat_key(back) != sfbase::voice_call_chat_key(r) {
+                panic("expected tapping off-chat card to navigate back to call chat")
+              }
+            }
+            _ => panic("expected tapping off-chat card to open call chat")
           }
         }
+        Option::None => panic("expected card title on off-chat settings page")
       }
-      Option::None => panic("expected mini capsule duration text on other page")
+      // Error state shows Open Settings button + hangup.
+      sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+        ..sfbase::voice_call_state.untracked(),
+        phase: "error",
+        error_code: "no_codex_account",
+      })
+      t.draw()
+      if t.find(sf::t("web-pages.voiceCall.error.openSettings")) is None {
+        panic("expected openSettings button in error state")
+      }
+      if !t.corner_faults().is_empty() {
+        panic("floating call card error corner faults")
+      }
+      sfbase::voice_call_reset()
     }
-    if !t.corner_faults().is_empty() {
-      panic("mini capsule corner faults")
-    }
-    sfbase::voice_call_reset()
   }
   sf::set_comma_look(false)
 }

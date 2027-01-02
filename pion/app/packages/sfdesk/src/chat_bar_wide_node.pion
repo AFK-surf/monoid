@@ -1126,6 +1126,13 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
     if standalone is Some(wid) {
       window_center_keys(slot, src, wid, tips)
     }
+    // standalone phone call button left of [info, more] so toggling availability or active state never steps adjacent pills
+    slot.show(fn() { sfpages::voice_call_bar_button_shown(src, r, view) }, along_row=true, fn(b) {
+      sf::bar_pill_group_node(b, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=0.0, adaptive=true, fn(p) {
+        sfpages::voice_call_bar_button_node(p, src, r, view, sf::bar_key_side(), 16.0, tips=tips, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+      }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     // grouped action pill: main window [info, more], standalone [pin, more, window-dock]
     // (idle remote screens live in the Station peek card; active jobs, driven screen, and led subchats live in wide_composer_bar_node)
     let few = fn(v : view::View) { sfbase::chat_window_slim(v) || (standalone is Some(wid) && window_center_bar(src, wid)) }
