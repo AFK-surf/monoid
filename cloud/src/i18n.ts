@@ -17,7 +17,7 @@ import { productHere } from "./here.ts";
 
 export const LANGS = ["zh", "zh-TW", "en", "ja", "ko"] as const;
 export type Lang = (typeof LANGS)[number];
-type Words = Record<string, string | { one?: string; other: string }>;
+export type Words = Record<string, string | { one?: string; other: string }>;
 
 const CATALOG: Record<Lang, Words> = {
   zh: { ...zhCommon, ...zhCloud } as Words,
@@ -26,6 +26,14 @@ const CATALOG: Record<Lang, Words> = {
   ja: { ...jaCommon, ...jaCloud } as Words,
   ko: { ...koCommon, ...koCloud } as Words,
 };
+
+/**
+ * Adds a downstream cloud's own words to the catalog, in each language it has them: a key it names again takes its
+ * words (so adding the same words twice changes nothing), and `tr` reads them as the catalog's own.
+ */
+export function extendCatalog(extra: Partial<Record<Lang, Words>>): void {
+  for (const lang of LANGS) Object.assign(CATALOG[lang], extra[lang]);
+}
 
 export function isLang(v: unknown): v is Lang {
   return typeof v === "string" && (LANGS as readonly string[]).includes(v);

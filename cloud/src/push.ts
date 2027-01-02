@@ -50,7 +50,17 @@ export type PushNotifyOutcome = {
 export type PushHooks = {
   onDeliveryFailed?(failures: readonly DeliveryFailure[]): Promise<void> | void;
   onNotifyDone?(outcome: PushNotifyOutcome, response: Response): Response | Promise<Response>;
+  /** Words a device is shown instead of a notice's own, or null for the notice: with them it carries none of the
+   * chat's words and opens the workspace. Without this hook a device marked `sso_required` is shown the sign-in words
+   * (kept for a downstream cloud until it passes this hook). */
+  redactDevice?(device: PushRegistration): { title: string; body: string } | null;
 };
+
+/** What `device` is shown instead of a notice (PushHooks `redactDevice`), or null. */
+function redacted(hooks: PushHooks, device: PushRegistration): { title: string; body: string } | null {
+  if (hooks.redactDevice) return hooks.redactDevice(device);
+  return device.sso_required ? { title: ssoRequiredPushTitle(device.lang), body: ssoRequiredPushBody(device.lang) } : null;
+}
 
 /** The station that signed `body` (over `tag`, or one of the `former` ones), if it is enrolled now; else null. */
 export async function stationSender(request: Request, env: EnvBase & { DIRECTORY: DirectoryCalls<"isStation"> }, body: string, tag: string, former: readonly string[] = []): Promise<string | null> {
@@ -497,20 +507,22 @@ export async function stationNotify(request: Request, env: PushEnv, ctx?: Pick<E
       // (made only for those pushed: a burst past MAX_PUSHES makes no more of them, as before)
       else sends.push({
         device,
-        said: () =>
-          device.sso_required
+        said: () => {
+          const hidden = redacted(hooks, device);
+          return hidden
             ? {
                 type: "notice",
                 kind: n.kind,
-                title: ssoRequiredPushTitle(device.lang),
-                body: ssoRequiredPushBody(device.lang),
+                title: hidden.title,
+                body: hidden.body,
                 tag: opensProfiles ? `${base}/${n.session || "billed"}` : chatTag(groupTag, n.kind),
                 ...(opensProfiles ? {} : { groupTag }),
                 url: `/w/${targets.workspace}`,
                 workspace: targets.workspace,
                 at: String(n.at),
               }
-            : withCode(payload(device.lang, device.shows), n, device),
+            : withCode(payload(device.lang, device.shows), n, device);
+        },
       });
     }
   }
@@ -742,20 +754,15 @@ export async function pushStationMissedSchedule(env: PushEnv, station: string, d
     seen.add(key);
     sends.push({
       device,
-      said: () =>
-        device.sso_required
-          ? {
-              type: "notice", kind: "failed", workspace, at,
-              title: ssoRequiredPushTitle(device.lang),
-              body: ssoRequiredPushBody(device.lang),
-              tag: `${workspace}/${station}/schedule-due`, url: `/w/${workspace}`,
-            }
-          : {
-              type: "notice", kind: "failed", workspace, at,
-              title: tr(device.lang ?? "zh", "cloud.notice.stationScheduleTitle", { station: targets.stationName ?? station.slice(0, 8) }),
-              body: tr(device.lang ?? "zh", "cloud.notice.stationScheduleMissed"),
-              tag: `${workspace}/${station}/schedule-due`, url: `/w/${workspace}`,
-            },
+      said: () => {
+        const hidden = redacted(hooks, device);
+        return {
+          type: "notice", kind: "failed", workspace, at,
+          title: hidden?.title ?? tr(device.lang ?? "zh", "cloud.notice.stationScheduleTitle", { station: targets.stationName ?? station.slice(0, 8) }),
+          body: hidden?.body ?? tr(device.lang ?? "zh", "cloud.notice.stationScheduleMissed"),
+          tag: `${workspace}/${station}/schedule-due`, url: `/w/${workspace}`,
+        };
+      },
     });
   }
   const delivery = await deliver(env, dir, sends, hooks);

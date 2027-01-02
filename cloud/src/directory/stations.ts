@@ -1018,7 +1018,7 @@ export function activeProvisionKeys(db: DirectorySql, workspace: string): Provis
   ).map(provisionView);
 }
 
-function provisionView(r: Row): ProvisionKeyView {
+export function provisionView(r: Row): ProvisionKeyView {
   const email = typeof r.created_by_email === "string" ? r.created_by_email : "";
   return {
     id: r.id as string,

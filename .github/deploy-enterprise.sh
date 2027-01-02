@@ -332,6 +332,50 @@ fi
 
 umask "$old_umask"
 
+# main's head is assembled with this checkout, so a public change reaches the next deploy. A rollback (an older commit
+# of enterprise main) is assembled with the public commit it pins instead, which has what that version imports (this
+# checkout may have dropped it), and only when that commit is in this checkout's history.
+core_source=$core_root
+if [ "$target_sha" != "$main_sha" ]; then
+  pinned_core=$(git -C "$ent" ls-tree "$target_sha" monoid 2>>"$log" | awk '$1 == "160000" && $2 == "commit" { print $3 }')
+  if ! printf '%s\n' "$pinned_core" | grep -qE '^[0-9a-f]{40}$'; then
+    echo "enterprise-deploy: enterprise commit $target_sha pins no public commit" >&2
+    exit 1
+  fi
+  : > "$log"
+  rc=0
+  (
+    strip_deploy_secrets
+    cd "$core_root" &&
+    # Its files first, whole (a shallow fetch of one commit), then the history above it without files.
+    if ! git cat-file -e "$pinned_core^{commit}" 2>/dev/null; then
+      git fetch -q --no-tags --depth=1 origin "$pinned_core"
+    fi &&
+    if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+      bash scripts/git-history.sh
+    fi
+  ) >> "$log" 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fail_step "$part rollback public commit" "$rc"
+  fi
+  if ! git -C "$core_root" merge-base --is-ancestor "$pinned_core" HEAD >> "$log" 2>&1; then
+    echo "enterprise-deploy: public commit $pinned_core is not in this checkout's history" >&2
+    exit 1
+  fi
+  core_source="$work/core"
+  mkdir -p "$core_source"
+  rc=0
+  {
+    git -C "$core_root" archive --format=tar -o "$work/core.tar" "$pinned_core" &&
+    tar -xf "$work/core.tar" -C "$core_source" &&
+    rm -f "$work/core.tar"
+  } >> "$log" 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fail_step "$part rollback public commit" "$rc"
+  fi
+  echo "enterprise-deploy: rollback_core_commit=$pinned_core"
+fi
+
 # The enterprise checkout supplies its own API, console and Cloud toolchain.
 rm -rf "$ent/monoid"
 mkdir -p "$ent/monoid"
@@ -349,7 +393,7 @@ copy_entry() {
 # and side tests are the public ones as well. Only the directories present at checkout are copied.
 copy_cloud_sources() (
   strip_deploy_secrets
-  python3 - "$core_root/cloud" "$ent/monoid/cloud" <<'PY'
+  python3 - "$core_source/cloud" "$ent/monoid/cloud" <<'PY'
 import shutil, sys
 from pathlib import Path
 
@@ -361,7 +405,7 @@ for name in ("src", "relay", "selfhost", "migrations", "side"):
 PY
 )
 
-for entry in "$core_root"/* "$core_root"/.[!.]* "$core_root"/..?*; do
+for entry in "$core_source"/* "$core_source"/.[!.]* "$core_source"/..?*; do
   [ -e "$entry" ] || [ -L "$entry" ] || continue
   name=${entry##*/}
   case "$name" in
@@ -372,7 +416,8 @@ for entry in "$core_root"/* "$core_root"/.[!.]* "$core_root"/..?*; do
 done
 
 if [ "$part" = admin ]; then
-  if [ -d "$core_root/node_modules" ]; then
+  # A rollback's public commit reuses this checkout's install only when both lock the same packages.
+  if [ -d "$core_root/node_modules" ] && { [ "$core_source" = "$core_root" ] || cmp -s "$core_root/pnpm-lock.yaml" "$core_source/pnpm-lock.yaml"; }; then
     ln -s "$core_root/node_modules" "$ent/monoid/node_modules"
   else
     : > "$log"

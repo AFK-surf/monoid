@@ -263,12 +263,12 @@ export function viewTold(before: AlikeView, now: AlikeView, manager: boolean, ui
 }
 
 /** The switches the operator's console turns in a workspace's `ui_config` (`validateUiConfigPatch`). */
-const UI_CONFIG_KEYS = ["chats_mine_only"] as const;
+export const UI_CONFIG_KEYS = ["chats_mine_only"] as const;
 /** The most departments and accounts one feature's audience names. */
 export const AUDIENCE_TEAMS_MAX = 200;
 export const AUDIENCE_USERS_MAX = 500;
 
-type FeatureRule = ClientFeatureRule;
+export type FeatureRule = ClientFeatureRule;
 /** Make the standalone defaults explicit before the workspace starts inheriting the org defaults. */
 export function preserveUiPolicyForOrg(current: WorkspaceUiPolicy | null): WorkspaceUiPolicy | null {
   const features = { ...current?.features };
@@ -446,7 +446,7 @@ export function orgPolicyOf(policy: WorkspaceUiPolicy | null): WorkspaceUiPolicy
 /** A policy (an org's workspace's) with departments or accounts taken out of every audience naming them (they are
  * gone): an audience left naming no one becomes `off` or `managers`, kept as nothing where it is the feature's
  * default. Undefined for a policy that named none of them; null for one left with nothing apart from the defaults. */
-function policyWithout(policy: WorkspaceUiPolicy | null, list: "teams" | "users", ids: ReadonlySet<string>): WorkspaceUiPolicy | null | undefined {
+export function policyWithout(policy: WorkspaceUiPolicy | null, list: "teams" | "users", ids: ReadonlySet<string>): WorkspaceUiPolicy | null | undefined {
   if (!policy?.features) return undefined;
   let touched = false;
   const features: NonNullable<WorkspaceUiPolicy["features"]> = {};

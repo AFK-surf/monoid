@@ -6,7 +6,7 @@ import { ownRelay, type Relays } from "../relays";
 import type { AccountEvent, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
 import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type OutboxKind, type Row, type WorkspaceCaps } from "./types";
 
-function stationScope(workspace: string | readonly string[] | null) {
+export function stationScope(workspace: string | readonly string[] | null) {
   if (workspace === null) return { sql: "", args: [] };
   if (typeof workspace === "string") return { sql: " AND m.workspace = ?", args: [workspace] };
   return { sql: " AND m.workspace IN (SELECT value FROM json_each(?))", args: [JSON.stringify(workspace)] };
