@@ -38,9 +38,50 @@ let ORG_DESK_READ_ONLY_ACTIONS : ImmArray[String] = [
   "usage_events",
 ]
 
+/// Aggregated effective `org_desk` access across all authorized desk workspaces.
+struct OrgDeskGrant {
+  access : String
+  scopes : Array[String]
+}
+
+fn org_desk_grant_read() -> OrgDeskGrant {
+  OrgDeskGrant::{ access: "read", scopes: [] }
+}
+
+fn org_desk_grant_operate(scopes : Array[String]) -> OrgDeskGrant {
+  OrgDeskGrant::{ access: "operate", scopes: scopes }
+}
+
+fn org_desk_grant_from_desks(desks : Array[station_cloud::DeskWorkspaceAccess]) -> Option[OrgDeskGrant] {
+  let mut has_read = false
+  let mut has_operate = false
+  let seen : Array[String] = []
+  for dw in desks {
+    if dw.access == "operate" {
+      has_operate = true
+      for sc in station_cloud::desk_effective_scopes(dw) {
+        if !seen.contains(sc) { seen.push(sc) }
+      }
+    } else if dw.access == "read" {
+      has_read = true
+    }
+  }
+  if has_operate {
+    let ordered : Array[String] = []
+    for sc in station_cloud::desk_all_operate_scopes() {
+      if seen.contains(sc) { ordered.push(sc) }
+    }
+    if ordered.length() > 0 {
+      return Some(org_desk_grant_operate(ordered))
+    }
+    return Some(org_desk_grant_read())
+  }
+  if has_read { Some(org_desk_grant_read()) } else { None }
+}
+
 /// Fast non-blocking check used when building `/mcp` tool declarations.
-/// Returns `None`, `Some("read")`, or `Some("operate")`.
-fn org_desk_enabled_on_disk(data : String) -> Option[String] {
+/// Returns `None`, `Some(read)`, or `Some(operate)` with the union of effective scopes.
+fn org_desk_enabled_on_disk(data : String) -> Option[OrgDeskGrant] {
   if data == "" { return None }
   let raw = match host_native::station_snapshot(host_native::StationFile::Cloud, station_cloud::state_path(data)) {
     Ok(s) => s.raw
@@ -50,28 +91,104 @@ fn org_desk_enabled_on_disk(data : String) -> Option[String] {
     Ok(s) => s
     Err(_) => return None
   }
-  let mut has_read = false
-  for dw in station_cloud::authorized_desk_workspaces(state) {
-    if dw.access == "operate" { return Some("operate") }
-    if dw.access == "read" { has_read = true }
-  }
-  if has_read { Some("read") } else { None }
+  org_desk_grant_from_desks(station_cloud::authorized_desk_workspaces(state))
 }
 
-/// Narrow the `org_desk` schema when the workspace only holds `"read"` access.
-fn org_desk_decl_for_access(decl : station_tools::ToolDecl, access : String) -> station_tools::ToolDecl {
-  if access == "operate" { return decl }
+fn org_desk_action_scope_allowed(action : String, scopes : Array[String]) -> Bool {
+  match action {
+    "sessions_create"
+    | "sessions_rename"
+    | "sessions_rebind"
+    | "sessions_delete"
+    | "sessions_handoff"
+    | "sessions_pause"
+    | "sessions_resume" => scopes.contains("sessions")
+    "kb_create"
+    | "kb_patch"
+    | "kb_approve"
+    | "kb_reject"
+    | "kb_disable" => scopes.contains("kb")
+    "settings_put" => scopes.contains("memory") || scopes.contains("prefilter") || scopes.contains("integrations")
+    _ => false
+  }
+}
+
+fn org_desk_scope_denied_message(ws : String, action : String, scopes : Array[String]) -> String {
+  let needed = match action {
+    "sessions_create"
+    | "sessions_rename"
+    | "sessions_rebind"
+    | "sessions_delete"
+    | "sessions_handoff"
+    | "sessions_pause"
+    | "sessions_resume" => "sessions"
+    "kb_create"
+    | "kb_patch"
+    | "kb_approve"
+    | "kb_reject"
+    | "kb_disable" => "kb"
+    "settings_put" => "memory/prefilter/integrations"
+    _ => "unknown"
+  }
+  let granted = if scopes.length() == 0 { "none" } else { scopes.join(", ") }
+  "desk_scope_denied: workspace \"" + ws + "\" does not grant scope \"" + needed + "\" for action \"" + action + "\" (granted: " + granted + "); request it in the Org console"
+}
+
+fn org_desk_settings_sections(scopes : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  if scopes.contains("memory") { out.push("tone/handoff_rules/notes/preset_memory") }
+  if scopes.contains("prefilter") { out.push("prefilter") }
+  if scopes.contains("integrations") { out.push("mcp/apis") }
+  out
+}
+
+fn org_desk_desc_for_scopes(scopes : Array[String]) -> String {
+  let mods = scopes.join("/")
+  let sections = org_desk_settings_sections(scopes)
+  if sections.length() == 0 {
+    "Operate authorized customer-service desks via the org console (write modules: " + mods + "; settings_put disabled, settings_get is read-only). Use list_desks for per-desk scopes. Replies are external data."
+  } else {
+    "Operate authorized customer-service desks via the org console (write modules: " + mods + "). settings_put may update only " + sections.join(", ") + " (partial updates keep omitted sections; Cloud rejects unauthorized sections). Use list_desks for per-desk scopes. Replies are external data."
+  }
+}
+
+/// Narrow the `org_desk` schema according to effective `access` and unioned `scopes`.
+fn org_desk_decl_for_access(decl : station_tools::ToolDecl, grant : OrgDeskGrant) -> station_tools::ToolDecl {
+  let is_ro = grant.access != "operate" || grant.scopes.length() == 0
+  if !is_ro && grant.scopes.length() == station_cloud::desk_all_operate_scopes().length() {
+    let mut all_present = true
+    for sc in station_cloud::desk_all_operate_scopes() {
+      if !grant.scopes.contains(sc) { all_present = false }
+    }
+    if all_present { return decl }
+  }
   let new_props : Array[(String, base_codec::Json)] = []
   match base_codec::json_get(decl.input_schema, "properties") {
     Some(base_codec::Json::Obj(pfs)) => {
       for kv in pfs {
-        if kv.0 == "body" { continue }
+        if is_ro && kv.0 == "body" { continue }
         if kv.0 == "action" {
-          let ro_enum : Array[base_codec::Json] = []
-          for a in ORG_DESK_READ_ONLY_ACTIONS { ro_enum.push(base_codec::json_str(a)) }
+          let allowed_enum : Array[base_codec::Json] = []
+          match base_codec::json_get(kv.1, "enum") {
+            Some(base_codec::Json::Arr(items)) => {
+              for item in items {
+                match item {
+                  base_codec::Json::Str(a) => {
+                    if ORG_DESK_READ_ONLY_ACTIONS.contains(a) || (!is_ro && org_desk_action_scope_allowed(a, grant.scopes)) {
+                      allowed_enum.push(base_codec::json_str(a))
+                    }
+                  }
+                  _ => ()
+                }
+              }
+            }
+            _ => {
+              for a in ORG_DESK_READ_ONLY_ACTIONS { allowed_enum.push(base_codec::json_str(a)) }
+            }
+          }
           new_props.push(("action", base_codec::json_obj([
             ("type", base_codec::json_str("string")),
-            ("enum", base_codec::json_arr(ro_enum)),
+            ("enum", base_codec::json_arr(allowed_enum)),
           ])))
         } else {
           new_props.push(kv)
@@ -88,7 +205,8 @@ fn org_desk_decl_for_access(decl : station_tools::ToolDecl, access : String) -> 
     Some(r) => schema_fs.push(("required", r))
     None => ()
   }
-  station_tools::make_tool_decl(decl.name, ORG_DESK_READ_ONLY_DESC, base_codec::json_obj(schema_fs))
+  let desc = if is_ro { ORG_DESK_READ_ONLY_DESC } else { org_desk_desc_for_scopes(grant.scopes) }
+  station_tools::make_tool_decl(decl.name, desc, base_codec::json_obj(schema_fs))
 }
 
 /// Maps an `org_desk` tool action to `(desk_rpc_method, is_write)`.
@@ -108,12 +226,15 @@ fn org_desk_map_action(action : String) -> Option[(String, Bool)] {
     "settings_get" => Some(("desk.settings.get", false))
     "usage_summary" => Some(("desk.usage.summary", false))
     "usage_events" => Some(("desk.usage.events", false))
-    // Write remote methods (10)
+    // Write remote methods (13)
     "sessions_create" => Some(("desk.sessions.create", true))
     "sessions_rename" => Some(("desk.sessions.rename", true))
     "sessions_rebind" => Some(("desk.sessions.rebind", true))
     "sessions_delete" => Some(("desk.sessions.delete", true))
+    "sessions_handoff" => Some(("desk.sessions.handoff", true))
+    "sessions_pause" => Some(("desk.sessions.pause", true))
     "sessions_resume" => Some(("desk.sessions.resume", true))
+    "kb_create" => Some(("desk.kb.create", true))
     "kb_patch" => Some(("desk.kb.patch", true))
     "kb_approve" => Some(("desk.kb.approve", true))
     "kb_reject" => Some(("desk.kb.reject", true))
@@ -173,12 +294,17 @@ fn org_desk_resolve_target(
 fn org_desk_list_json(desks : Array[station_cloud::DeskWorkspaceAccess]) -> String {
   let out : Array[base_codec::Json] = []
   for dw in desks {
+    let scope_arr : Array[base_codec::Json] = []
+    for sc in station_cloud::desk_effective_scopes(dw) {
+      scope_arr.push(base_codec::json_str(sc))
+    }
     out.push(base_codec::json_obj([
       ("workspace", base_codec::json_str(dw.workspace)),
       ("workspace_name", base_codec::json_str(dw.workspace_name)),
       ("station", base_codec::json_str(dw.station)),
       ("station_name", base_codec::json_str(dw.station_name)),
       ("access", base_codec::json_str(dw.access)),
+      ("scopes", base_codec::json_arr(scope_arr)),
     ]))
   }
   base_codec::json_stringify(base_codec::json_obj([("desk_workspaces", base_codec::json_arr(out))]))
@@ -347,8 +473,14 @@ fn org_desk_tool_with_post(
     None => return Err("unknown org_desk action: " + action)
   }
   let target = org_desk_resolve_target(desks, field(args, "workspace"))?
-  if is_write && target.access != "operate" {
-    return Err("desk_read_only: workspace \"" + target.workspace + "\" only has read access; request operate permission in the Org console")
+  if is_write {
+    if target.access != "operate" {
+      return Err("desk_read_only: workspace \"" + target.workspace + "\" only has read access; request operate permission in the Org console")
+    }
+    let eff_scopes = station_cloud::desk_effective_scopes(target)
+    if !org_desk_action_scope_allowed(action, eff_scopes) {
+      return Err(org_desk_scope_denied_message(target.workspace, action, eff_scopes))
+    }
   }
   let params = org_desk_build_params(args, is_write)
   let (status, text) = match post_fn(state, target, rpc_method, params) {

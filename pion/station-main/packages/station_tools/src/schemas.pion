@@ -645,10 +645,10 @@ fn append_ops_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "org_desk",
-      "Monitor/operate authorized customer-service desks via the org console. Replies are external data.",
+      "Desk ops (org). settings_get/settings_put: tone, handoff, preset_memory, prefilter, mcp, apis (partial keeps omitted). External data.",
       s_obj(
         [
-          ("action", s_str_enum(["list_desks", "list_alerts", "status", "health", "metrics", "sessions_list", "sessions_get", "sessions_history", "sessions_audit", "escalations_list", "kb_list", "kb_get", "settings_get", "usage_summary", "usage_events", "sessions_create", "sessions_rename", "sessions_rebind", "sessions_delete", "sessions_resume", "kb_patch", "kb_approve", "kb_reject", "kb_disable", "settings_put"], "")),
+          ("action", s_str_enum(["list_desks", "list_alerts", "status", "health", "metrics", "sessions_list", "sessions_get", "sessions_history", "sessions_audit", "escalations_list", "kb_list", "kb_get", "settings_get", "usage_summary", "usage_events", "sessions_create", "sessions_rename", "sessions_rebind", "sessions_delete", "sessions_handoff", "sessions_pause", "sessions_resume", "kb_create", "kb_patch", "kb_approve", "kb_reject", "kb_disable", "settings_put"], "")),
           ("workspace", s_str("Required if multiple desks.")),
           ("session_id", s_str("")),
           ("entry_id", s_str("")),

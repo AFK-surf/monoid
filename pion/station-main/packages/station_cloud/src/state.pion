@@ -302,6 +302,27 @@ pub struct DeskWorkspaceAccess {
   pub station : String
   pub station_name : String
   pub access : String
+  pub scopes : Array[String]
+}
+
+pub fn desk_all_operate_scopes() -> Array[String] {
+  ["sessions", "kb", "memory", "prefilter", "integrations"]
+}
+
+fn normalize_desk_scope_list(raw_items : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for sc in desk_all_operate_scopes() {
+    if raw_items.contains(sc) {
+      out.push(sc)
+    }
+  }
+  out
+}
+
+pub fn desk_effective_scopes(dw : DeskWorkspaceAccess) -> Array[String] {
+  if dw.access != "operate" { return [] }
+  if dw.scopes.length() == 0 { return desk_all_operate_scopes() }
+  normalize_desk_scope_list(dw.scopes)
 }
 
 pub fn authorized_desk_workspaces(state : CloudState) -> Array[DeskWorkspaceAccess] {
@@ -1255,15 +1276,45 @@ fn parse_desk_workspaces(raw : Option[base_codec::Json]) -> Array[DeskWorkspaceA
       for item in items {
         let ws = json_str_or(base_codec::json_get(item, "workspace"), "")
         let station = json_str_or(base_codec::json_get(item, "station"), "")
-        let access = json_str_or(base_codec::json_get(item, "access"), "")
+        let mut access = json_str_or(base_codec::json_get(item, "access"), "")
         if ws == "" || station == "" { continue }
         if access != "read" && access != "operate" { continue }
+        let mut scopes : Array[String] = []
+        if access == "operate" {
+          match base_codec::json_get(item, "scopes") {
+            None | Some(base_codec::Json::Null) => {
+              scopes = desk_all_operate_scopes()
+            }
+            Some(base_codec::Json::Arr(sitems)) if sitems.length() == 0 => {
+              scopes = desk_all_operate_scopes()
+            }
+            Some(base_codec::Json::Arr(sitems)) => {
+              let parsed : Array[String] = []
+              for si in sitems {
+                match si {
+                  base_codec::Json::Str(s) => parsed.push(s)
+                  _ => ()
+                }
+              }
+              scopes = normalize_desk_scope_list(parsed)
+              // Fail closed: non-empty scopes containing no recognized module downgrade to read-only.
+              if scopes.length() == 0 {
+                access = "read"
+              }
+            }
+            Some(_) => {
+              // Fail closed: malformed non-array scopes downgrade to read-only.
+              access = "read"
+            }
+          }
+        }
         out.push(DeskWorkspaceAccess::{
           workspace: ws,
           workspace_name: json_str_or(base_codec::json_get(item, "workspace_name"), ""),
           station: station,
           station_name: json_str_or(base_codec::json_get(item, "station_name"), ""),
           access: access,
+          scopes: scopes,
         })
       }
     }
@@ -1275,13 +1326,17 @@ fn parse_desk_workspaces(raw : Option[base_codec::Json]) -> Array[DeskWorkspaceA
 fn desk_workspaces_to_json(xs : Array[DeskWorkspaceAccess]) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
   for dw in xs {
-    out.push(base_codec::json_obj([
+    let fields : Array[(String, base_codec::Json)] = [
       ("workspace", base_codec::json_str(dw.workspace)),
       ("workspace_name", base_codec::json_str(dw.workspace_name)),
       ("station", base_codec::json_str(dw.station)),
       ("station_name", base_codec::json_str(dw.station_name)),
       ("access", base_codec::json_str(dw.access)),
-    ]))
+    ]
+    if dw.scopes.length() > 0 {
+      fields.push(("scopes", str_arr_to_json(dw.scopes)))
+    }
+    out.push(base_codec::json_obj(fields))
   }
   base_codec::json_arr(out)
 }

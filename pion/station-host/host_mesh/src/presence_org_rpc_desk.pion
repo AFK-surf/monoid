@@ -233,10 +233,19 @@ fn desk_rpc_plan(method : String, params_raw : Option[base_codec::Json]) -> Desk
       None => DeskRpcPlan::Refuse(400, "invalid_session_id")
       Some(id) => DeskRpcPlan::Call("DELETE", "/v1/sessions/" + pt_url_encode_segment(id), base_codec::json_null())
     }
+    "desk.sessions.handoff" => match desk_safe_id(base_codec::json_get(params, "session_id")) {
+      None => DeskRpcPlan::Refuse(400, "invalid_session_id")
+      Some(id) => DeskRpcPlan::Call("POST", "/v1/sessions/" + pt_url_encode_segment(id) + "/handoff", org_rpc_obj_or_empty(base_codec::json_get(params, "body")))
+    }
+    "desk.sessions.pause" => match desk_safe_id(base_codec::json_get(params, "session_id")) {
+      None => DeskRpcPlan::Refuse(400, "invalid_session_id")
+      Some(id) => DeskRpcPlan::Call("POST", "/v1/sessions/" + pt_url_encode_segment(id) + "/pause", org_rpc_obj_or_empty(base_codec::json_get(params, "body")))
+    }
     "desk.sessions.resume" => match desk_safe_id(base_codec::json_get(params, "session_id")) {
       None => DeskRpcPlan::Refuse(400, "invalid_session_id")
       Some(id) => DeskRpcPlan::Call("POST", "/v1/sessions/" + pt_url_encode_segment(id) + "/resume", org_rpc_obj_or_empty(base_codec::json_get(params, "body")))
     }
+    "desk.kb.create" => DeskRpcPlan::Call("POST", "/v1/kb/entries", org_rpc_obj_or_empty(base_codec::json_get(params, "body")))
     "desk.kb.patch" => match desk_safe_id(base_codec::json_get(params, "entry_id")) {
       None => DeskRpcPlan::Refuse(400, "invalid_entry_id")
       Some(id) => DeskRpcPlan::Call("PATCH", "/v1/kb/entries/" + pt_url_encode_segment(id), org_rpc_obj_or_empty(base_codec::json_get(params, "body")))
