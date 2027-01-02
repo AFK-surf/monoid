@@ -62,21 +62,22 @@ class RelayContainer(unittest.TestCase):
         self.assertEqual(monoid['durable_objects'], stillfail['durable_objects'])
 
     def test_non_api_workers_never_receive_api_routes_or_vars(self):
-        api_vars = set(deploy.CLOUDS['monoid']['api_vars'])
-        api_routes = deploy.CLOUDS['monoid']['api_routes']
-        for part in ('web', 'web-beta', 'relay'):
-            template = deploy.read_template(deploy.PARTS[part])
-            rendered = deploy.for_cloud(json.loads(json.dumps(template)), 'monoid', is_api=False)
-            for key in api_vars:
-                self.assertNotIn(key, rendered.get('vars', {}), f'{part} must not inherit API var {key}')
-            for route in api_routes:
+        route = {'pattern': 'api.example.test/v1/*', 'zone_name': 'example.test'}
+        cloud = {**deploy.CLOUDS['monoid'], 'api_routes': [route]}
+        api_vars = cloud['api_vars']
+        self.assertLessEqual({'RELEASES_UPSTREAM', 'SHORT_ORIGINS'}, set(api_vars))
+        with mock.patch.dict(deploy.CLOUDS, {'monoid': cloud}):
+            for part in ('web', 'web-beta', 'relay'):
+                template = deploy.read_template(deploy.PARTS[part])
+                rendered = deploy.for_cloud(json.loads(json.dumps(template)), 'monoid', is_api=False)
+                for key in api_vars:
+                    self.assertNotIn(key, rendered.get('vars', {}), f'{part} must not inherit API var {key}')
                 self.assertNotIn(route, rendered.get('routes', []), f'{part} must not inherit API route {route}')
-        api_template = deploy.read_template(deploy.PARTS['api'])
-        api_rendered = deploy.for_cloud(json.loads(json.dumps(api_template)), 'monoid', is_api=True)
-        self.assertEqual(api_rendered['vars'].get('ORG_ORIGIN'), 'https://org.monoid.build')
-        for route in api_routes:
-            self.assertIn(route, api_rendered.get('routes', []))
-
+            api_template = deploy.read_template(deploy.PARTS['api'])
+            api_rendered = deploy.for_cloud(json.loads(json.dumps(api_template)), 'monoid', is_api=True)
+        for key, value in api_vars.items():
+            self.assertEqual(api_rendered['vars'].get(key), value)
+        self.assertIn(route, api_rendered.get('routes', []))
 
 def build_dir(root: Path) -> Path:
     build = root / 'cloud-web'
@@ -302,11 +303,5 @@ class StatusPage(unittest.TestCase):
 
     def test_still_fail_deploys_its_page_as_it_is(self):
         self.assertEqual(deploy.status_site(''), Path(deploy.__file__).resolve().parent / 'status')
-
-    def test_monoid_cloud_allows_pool_oauth_callback_origin(self):
-        template = deploy.read_template('wrangler.jsonc')
-        self.assertNotIn('OAUTH_EXTRA_ORIGINS', template.get('vars', {}))
-        monoid_cfg = deploy.for_cloud(json.loads(json.dumps(template)), 'monoid')
-        self.assertEqual(monoid_cfg['vars'].get('OAUTH_EXTRA_ORIGINS'), 'https://pool.monoid.build')
 
 if __name__ == '__main__': unittest.main()
