@@ -312,7 +312,25 @@ pub fn plugin_tier_of_grant(key : String, params : Array[String]) -> String {
   }
 }
 
-fn pv_permissions_of(all : Array[bc::Json]) -> (cb::Rows[cb::TypedPluginPermission], Int) {
+/// Extracts `json_body` `path` / `jsonField` from the plugin manifest for a `secret.inject` grant without altering `granted_caps`.
+fn pv_secret_inject_detail(m : Option[proto::Manifest], key : String) -> (String, String) {
+  let manifest = match m {
+    Some(x) => x
+    None => return ("", "")
+  }
+  for s in manifest.capabilities.secrets {
+    if s.key == key {
+      match s.inject {
+        Some(i) if i.location == "json_body" && (i.path != "" || i.json_field != "") =>
+        return (i.path, i.json_field)
+        _ => return ("", "")
+      }
+    }
+  }
+  ("", "")
+}
+
+fn pv_permissions_of(all : Array[bc::Json], manifest : Option[proto::Manifest]) -> (cb::Rows[cb::TypedPluginPermission], Int) {
   let mut left = PLUGIN_PARAMS_BUDGET
   let out : Array[cb::TypedPluginPermission] = []
   for g in all {
@@ -324,10 +342,23 @@ fn pv_permissions_of(all : Array[bc::Json]) -> (cb::Rows[cb::TypedPluginPermissi
     } else {
       ("", [])
     }
+    let shown_raw = if key == "secret.inject" && raw.length() == 3 {
+      let (path, json_field) = pv_secret_inject_detail(manifest, raw[0])
+      if path != "" || json_field != "" {
+        let next = raw.copy()
+        next.push(path)
+        if json_field != "" { next.push(json_field) }
+        next
+      } else {
+        raw
+      }
+    } else {
+      raw
+    }
     let params : Array[String] = []
     let ckey = plugins_cut(key, PLUGIN_KEY_BYTES)
     let mut truncated = ckey != key
-    for p in raw {
+    for p in shown_raw {
       if params.length() >= PLUGIN_MOST_PARAMS { truncated = true; break }
       let (c, n) = plugins_cut_cost(p, PLUGIN_PARAM_BYTES, true)
       if n > left { truncated = true; break }
@@ -486,7 +517,8 @@ pub fn plugin_value(station : String, read : PluginsRead, viewer : PluginsViewer
   }
   let e = match found { Some(e) => e; None => return None }
   let (row, summary, granted) = pv_row_parts(read, e)
-  let (permissions, permissions_total) = pv_permissions_of(granted)
+  let manifest = match proto::parse_manifest(e.manifest_json) { Ok(m) => Some(m); Err(_) => None }
+  let (permissions, permissions_total) = pv_permissions_of(granted, manifest)
   let why = match read.states.get(id) { Some(s) => s.1; None => "" }
   let quarantine = match read.quarantines.get(id) {
     Some(q) => Some(cb::TypedPluginQuarantine::{ reason: plugins_cut(q.0, PLUGIN_REASON_BYTES), trap_count: q.1, at_ms: q.2 })

@@ -32,3 +32,27 @@ test "ui.actions: workspace grant note and approval copy render without raw plac
   }
   sf::set_language(Option::None)
 }
+
+test "secret.inject: json_body displays path and jsonField while 3-tuple stays compatible across all 5 locales" {
+  sf::set_words(sfbase::fill)
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    sf::set_language(Some(lang))
+    let plain = plugin_grant_note("secret.inject", ["app_secret", "App Secret", "api.example.com"])
+    if plain.contains("/auth/token") || plain.contains(" (") {
+      panic("plain 3-tuple secret.inject unexpectedly decorated in " + lang + ": " + plain)
+    }
+    let both = plugin_grant_note("secret.inject", ["app_secret", "App Secret", "api.example.com", "/auth/token", "app_secret"])
+    if !both.contains("/auth/token") || !both.contains("app_secret") || !both.contains("api.example.com") {
+      panic("json_body secret.inject missing path or jsonField in " + lang + ": " + both)
+    }
+    let path_only = plugin_grant_note("secret.inject", ["app_secret", "App Secret", "api.example.com", "/auth/token"])
+    if !path_only.contains("(/auth/token)") {
+      panic("json_body path-only secret.inject wrong in " + lang + ": " + path_only)
+    }
+    let field_only = plugin_grant_note("secret.inject", ["app_secret", "App Secret", "api.example.com", "", "app_secret"])
+    if !field_only.contains("(app_secret)") {
+      panic("json_body field-only secret.inject wrong in " + lang + ": " + field_only)
+    }
+  }
+  sf::set_language(Option::None)
+}

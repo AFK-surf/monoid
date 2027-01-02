@@ -3384,6 +3384,7 @@ let words_keys : String =
 "web-pages.connect.ownerLead\u{1e}" +
 "web-pages.connect.person\u{1e}" +
 "web-pages.connect.plugin.bot\u{1e}" +
+"web-pages.connect.plugin.botMismatch\u{1e}" +
 "web-pages.connect.plugin.credentials\u{1e}" +
 "web-pages.connect.plugin.credentialsMissing\u{1e}" +
 "web-pages.connect.plugin.credentialsSet\u{1e}" +
@@ -9526,6 +9527,7 @@ let zh_packed : String =
 "连接的所属用户决定它出现在谁的「我的」列表中。仅 owner、管理员和当前所属用户可以更改。\u{1e}" +
 "{name}（{email}）\u{1e}" +
 "机器人\u{1e}" +
+"这些凭据属于另一个机器人，请使用当前连接的机器人凭据。\u{1e}" +
 "凭据\u{1e}" +
 "未配置\u{1e}" +
 "已配置\u{1e}" +
@@ -15668,6 +15670,7 @@ let zh_tw_packed : String =
 "連線的所屬使用者決定它出現在誰的「我的」清單中。僅 owner、管理員與目前所屬使用者可以變更。\u{1e}" +
 "{name}（{email}）\u{1e}" +
 "機器人\u{1e}" +
+"這些憑據屬於另一個機器人，請使用目前連線的機器人憑據。\u{1e}" +
 "憑據\u{1e}" +
 "未設定\u{1e}" +
 "已設定\u{1e}" +
@@ -21810,6 +21813,7 @@ let en_packed : String =
 "The owner decides whose “Created by me” list it appears in. Workspace owners, admins and the current owner can change it.\u{1e}" +
 "{name} ({email})\u{1e}" +
 "Bot\u{1e}" +
+"These credentials belong to a different bot. Use the credentials for the connected bot.\u{1e}" +
 "Credentials\u{1e}" +
 "Not set\u{1e}" +
 "Configured\u{1e}" +
@@ -27952,6 +27956,7 @@ let ja_packed : String =
 "接続の所有者によって、誰の「自分が作成」リストに表示されるかが決まります。ワークスペースのオーナー、管理者、および現在の所有者のみ変更できます。\u{1e}" +
 "{name}（{email}）\u{1e}" +
 "ボット\u{1e}" +
+"この認証情報は別のボットのものです。現在接続しているボットの認証情報を使用してください。\u{1e}" +
 "認証情報\u{1e}" +
 "未設定\u{1e}" +
 "設定済み\u{1e}" +
@@ -34094,6 +34099,7 @@ let ko_packed : String =
 "연결의 소유자에 따라 누구의 ‘내가 만든 항목’ 목록에 표시될지 결정됩니다. 워크스페이스 소유자, 관리자 및 현재 소유자만 변경할 수 있습니다.\u{1e}" +
 "{name} ({email})\u{1e}" +
 "봇\u{1e}" +
+"이 자격 증명은 다른 봇의 것입니다. 현재 연결된 봇의 자격 증명을 사용하세요.\u{1e}" +
 "자격 증명\u{1e}" +
 "미설정\u{1e}" +
 "구성됨\u{1e}" +
