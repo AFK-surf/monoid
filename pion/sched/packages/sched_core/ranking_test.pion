@@ -165,3 +165,37 @@ test "turn_account_route default scorers break ties by fewer globalActiveSession
   ))
   sched_must(path_str(equal_load, "decision.selected.accountId") == "acct-a", "equal active sessions fall back to id order")
 }
+
+test "quota_exhausted counts as circuit_open spillover" {
+  let out = decide_json(parse(
+    "{\"policy\":{\"version\":1,\"pools\":[{\"name\":\"p0\",\"members\":[\"edge-east-1\"]},{\"name\":\"p1\",\"members\":[\"edge-west-1\"]}]," +
+    "\"rules\":[{\"id\":\"r\",\"match\":{\"kind\":[\"chat_placement\"]},\"tiers\":[{\"name\":\"t0\",\"pool\":\"p0\"},{\"name\":\"t1\",\"pool\":\"p1\"}],\"spilloverOn\":[\"capacity\",\"circuit_open\"]}]}," +
+    "\"world\":{\"targets\":[{\"id\":\"edge-east-1\",\"cpus\":4},{\"id\":\"edge-west-1\",\"cpus\":4}],\"accounts\":[" +
+    "{\"id\":\"acct-0\",\"hostStationId\":\"edge-east-1\",\"runtime\":\"claude\",\"health\":{\"circuit\":\"closed\",\"quotaExhausted\":true}}," +
+    "{\"id\":\"acct-1\",\"hostStationId\":\"edge-west-1\",\"runtime\":\"claude\",\"health\":{\"circuit\":\"closed\",\"quotaExhausted\":false}}]}," +
+    "\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\"}}",
+  ))
+  sched_must(path_str(out, "decision.action") == "admit_now", form::json_stringify(out))
+  sched_must(path_str(out, "decision.selected.targetId") == "edge-west-1", form::json_stringify(out))
+  sched_must(path_str(out, "trace.evaluatedTiers.0.spilloverReason") == "circuit_open", form::json_stringify(out))
+}
+
+test "affinity_hrw is deterministic, neutral when empty, works in strictScorerOrder, and stays out of match" {
+  let world = "{\"targets\":[{\"id\":\"edge-a\",\"cpus\":4},{\"id\":\"edge-b\",\"cpus\":4},{\"id\":\"edge-c\",\"cpus\":4}],\"accounts\":[]}"
+  let policy_w = "{\"version\":1,\"rules\":[{\"id\":\"r\",\"stationOnly\":true,\"scorers\":[{\"name\":\"affinity_hrw\",\"weight\":100}]}]}"
+  let policy_s = "{\"version\":1,\"rules\":[{\"id\":\"r\",\"stationOnly\":true,\"strictScorerOrder\":true,\"scorers\":[{\"name\":\"affinity_hrw\",\"weight\":1}]}]}"
+  let empty = decide_json(parse("{\"policy\":" + policy_w + ",\"world\":" + world + ",\"request\":{\"kind\":\"chat_placement\"}}"))
+  sched_must(path_str(empty, "decision.selected.targetId") == "edge-a", "empty affinityKey ties to id order: " + form::json_stringify(empty))
+  sched_must(path_str(empty, "trace.scored.0.breakdown.affinity_hrw") == "0", form::json_stringify(empty))
+  let w1 = hrw_weight("thread-alpha", "edge-a")
+  let w2 = hrw_weight("thread-alpha", "edge-b")
+  let w3 = hrw_weight("thread-alpha", "edge-c")
+  sched_must(w1 >= 0.0 && w1 <= 1.0 && w2 >= 0.0 && w2 <= 1.0 && w3 >= 0.0 && w3 <= 1.0, "hrw weights in [0, 1]")
+  let want = if w1 >= w2 && w1 >= w3 { "edge-a" } else if w2 >= w3 { "edge-b" } else { "edge-c" }
+  let weighted = decide_json(parse("{\"policy\":" + policy_w + ",\"world\":" + world + ",\"request\":{\"kind\":\"chat_placement\",\"prefer\":{\"affinityKey\":\"thread-alpha\"}}}"))
+  sched_must(path_str(weighted, "decision.selected.targetId") == want, form::json_stringify(weighted))
+  let strict = decide_json(parse("{\"policy\":" + policy_s + ",\"world\":" + world + ",\"request\":{\"kind\":\"chat_placement\",\"prefer\":{\"affinityKey\":\"thread-alpha\"}}}"))
+  sched_must(path_str(strict, "decision.selected.targetId") == want, form::json_stringify(strict))
+  let bad = validate_policy_json(parse("{\"version\":1,\"rules\":[{\"id\":\"r\",\"match\":{\"affinityKey\":[\"x\"]}}]}"))
+  sched_must(jbool(bad, "ok", true) == false, "affinityKey must not be accepted in rule.match: " + form::json_stringify(bad))
+}

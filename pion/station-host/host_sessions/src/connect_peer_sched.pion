@@ -149,12 +149,12 @@ fn connect_row(station : String, described : base_codec::Json, here : String, in
 }
 
 // What is asked of the policy for a connect's new chat (`key`: what a weighted split hashes, the thread's own).
-fn connect_placement_request(connect_id : String, key : String, channel : String, runtime : String, model : String) -> base_codec::Json {
+fn connect_placement_request(connect_id : String, key : String, channel : String, runtime : String, model : String, requester~ : String = "") -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [
     ("kind", base_codec::json_str("chat_placement")), ("event", base_codec::json_str("place")), ("source", base_codec::json_str("connect")),
     ("connectId", base_codec::json_str(connect_id)), ("key", base_codec::json_str(key)),
   ]
-  for kv in [("channel", channel), ("runtime", runtime), ("model", model)] {
+  for kv in [("channel", channel), ("runtime", runtime), ("model", model), ("requester", requester)] {
     if kv.1 != "" { fields.push((kv.0, base_codec::json_str(kv.1))) }
   }
   base_codec::json_obj(fields)
@@ -234,7 +234,7 @@ fn PeerConnectRouteJob::place_among(
 ) -> Unit {
   let excluded = excluded_in.copy()
   let mut left = given
-  let request = connect_placement_request(self.connect_id, self.connect_id + "/" + self.ev.channel + "/" + self.ev.thread_ts, self.ev.channel, self.runtime, self.model)
+  let request = connect_placement_request(self.connect_id, self.connect_id + "/" + self.ev.channel + "/" + self.ev.thread_ts, self.ev.channel, self.runtime, self.model, requester=self.ev.author.trim())
   let mut refused = "placement exhausted"
   let mut iters = 0
   while iters < left.length() + 1 {
@@ -288,4 +288,65 @@ fn PeerConnectRouteJob::place_among(
     self.told(false, false)
   }
   self.settle(None, self.drop_of(), None)
+}
+
+// Evaluates a connect fresh placement under a `shadow` policy using the same `described` snapshot already gathered for
+// legacy routing, recording `actual` vs `shadow` in `self.shadow` without ever altering or blocking the legacy route.
+fn PeerConnectRouteJob::observe_shadow(
+  self : PeerConnectRouteJob,
+  w : World,
+  policy : base_codec::Json,
+  among : Array[String],
+  described : Map[Int, base_codec::Json],
+  actual : String,
+  cache : host_plugins::CompiledSchedCache,
+) -> Unit {
+  let rows : Array[base_codec::Json] = []
+  for idx in 0..<among.length() {
+    let station = among[idx]
+    match described.get(idx) {
+      Some(desc) => if parse_station_load_candidate(station, idx, desc, self.auto_mode).is_some() {
+        rows.push(connect_row(station, desc, self.here, inflight_get(self.connect_id, station)))
+      }
+      None => rows.push(connect_row(station, connect_offline(self.ws, station), self.here, inflight_get(self.connect_id, station)))
+    }
+  }
+  if rows.length() == 0 { return }
+  let request = connect_placement_request(
+    self.connect_id,
+    self.connect_id + "/" + self.ev.channel + "/" + self.ev.thread_ts,
+    self.ev.channel,
+    self.runtime,
+    self.model,
+    requester=self.ev.author.trim(),
+  )
+  let input : Array[(String, base_codec::Json)] = [
+    ("stations", base_codec::json_arr(rows)),
+    ("fullAccountStations", base_codec::json_arr([])),
+    ("allowLegacyFallback", base_codec::json_bool(true)),
+  ]
+  let world = sched_projected(base_codec::json_obj(input), runtime=field(request, "runtime"))
+  let now_ms = clock_now_ms(w)
+  let plugins = sched_plugins_live(w, self.plugins, self.ws, cache)
+  let given : Array[(String, form::Json)] = [
+    ("policy", station_rules_bridge::base_to_form(policy)),
+    ("world", station_rules_bridge::base_to_form(world)),
+    ("nowMs", station_rules_bridge::base_to_form(base_codec::json_int64(now_ms))),
+  ]
+  let out = sched_decide_with_plugins(plugins, true, given, request)
+  let live_world = sched_live_world(world, match plugins { Some(p) => p.soft; None => [] })
+  sched_plugins_done(w, plugins)
+  if !(prop(out, "ok") is Bool(true)) { return }
+  let decision = prop(out, "decision")
+  let shadow_target = field(prop(decision, "selected"), "targetId")
+  self.shadow.record(
+    self.ws,
+    self.policy.mark(),
+    "connect",
+    now_ms,
+    actual,
+    shadow_target,
+    sched_shadow_reason(decision),
+    judged=Some((live_world, request)),
+  )
 }

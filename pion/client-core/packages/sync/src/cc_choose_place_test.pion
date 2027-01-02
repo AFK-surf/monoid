@@ -1116,3 +1116,22 @@ test "async place: stickyStation, avoidStation, and stationOrder use send-time s
   ch_must(asked1.contains("\"avoidStation\":\"st2\""), "retry avoidStation kept send-time snapshot: " + asked1)
   ch_must(asked1.contains("\"stationOrder\":" + snap_order_json), "retry stationOrder kept send-time snapshot " + snap_order_json + ": " + asked1)
 }
+
+test "newChat.place and async newChat.create send selected project in /scheduling/place request" {
+  let rt = effect::Runtime::new()
+  let (core, _, oak) = cp_core(rt, ChStation::new())
+  let page = ch_new_chat(core, 1)
+  let k1 = ch_s(page, "next")
+  // 1) Explicit newChat.place with project forwards trimmed project.
+  ch_must(ch_call(core, 2, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:proj1\",\"project\":\"  formal-proofs  \"}").is_none(), "asked with project")
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/scheduling/place") == 1, "one place call")
+  ch_must(oak.asked[0].2.contains("\"project\":\"formal-proofs\""), "newChat.place sends project: " + oak.asked[0].2)
+  oak.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  // 2) Async newChat.create with project forwards project from snapshot.
+  let _ = ch_ok_whole(core, 3, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"" + k1 + "\",\"place\":true,\"project\":\"pool-fe\"}")
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/scheduling/place") == 2, "second place call from async create")
+  ch_must(oak.asked[1].2.contains("\"project\":\"pool-fe\""), "async newChat.create sends project: " + oak.asked[1].2)
+}

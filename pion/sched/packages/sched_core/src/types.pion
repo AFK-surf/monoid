@@ -221,6 +221,32 @@ pub fn fnv1a32(s : String) -> Int64 {
   h
 }
 
+///| Deterministic HRW (Rendezvous) weight in [0.0, 1.0] over `key + "\0" + target_id`,
+///| using 32-bit FNV-1a followed by Murmur3 fmix32 in unsigned 32-bit arithmetic.
+pub fn hrw_weight(key : String, target_id : String) -> Double {
+  let mut h : UInt = 2166136261U
+  let mut i = 0
+  while i < key.length() {
+    h = h ^ key.code_unit_at(i).to_uint()
+    h = h * 16777619U
+    i = i + 1
+  }
+  h = h ^ 0U
+  h = h * 16777619U
+  i = 0
+  while i < target_id.length() {
+    h = h ^ target_id.code_unit_at(i).to_uint()
+    h = h * 16777619U
+    i = i + 1
+  }
+  h = h ^ (h >> 16U)
+  h = h * 0x85ebca6bU
+  h = h ^ (h >> 13U)
+  h = h * 0xc2b2ae35U
+  h = h ^ (h >> 16U)
+  h.to_double() / 4294967295.0
+}
+
 // ── Taints and tolerations ────────────────────────────────────────────────────────────────────────────────────────
 
 pub struct Taint {
@@ -693,6 +719,8 @@ pub struct Request {
   avoid_station : String
   ///| `prefer.stationOrder`: the order the caller would take stations in last of all (`station_order`).
   station_order : Array[String]
+  ///| `prefer.affinityKey`: soft-affinity key hashed with target id (`affinity_hrw`).
+  affinity_key : String
 }
 
 pub fn request_of(v : form::Json) -> Request {
@@ -738,6 +766,7 @@ pub fn request_of(v : form::Json) -> Request {
       Some(form::Json::Arr(_)) => jstrs(prefer, "stationOrder")
       _ => []
     },
+    affinity_key: jstr(prefer, "affinityKey", ""),
   }
 }
 

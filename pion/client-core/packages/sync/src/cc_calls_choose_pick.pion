@@ -1262,7 +1262,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
           Err(e) => protocol::CoreEvent::Err(id, e)
         }
         if later[0] { self.reply_later(ev) } else { now.push(ev) }
-      }, ahead=present::cj_true(params, "ahead"))
+      }, ahead=present::cj_true(params, "ahead"), project=present::cj_text(params, "project"))
       later[0] = true
       if now.length() > 0 { Some(now[0]) } else { None }
     }

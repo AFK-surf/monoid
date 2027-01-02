@@ -238,7 +238,7 @@ fn ClientCore::choose_create_async_commit(self : ClientCore, id : Int64, station
 /// `k` told the station it is to be made on and its name. Not automatic assignment: `station` as it is, nothing asked.
 /// `ahead`: asked as the page's first words or files are put in, before they are sent, to learn the route alone (None
 /// told).
-fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[Option[(String, Option[String])], protocol::CoreError]) -> Unit, ahead? : Bool) -> Unit {
+fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[Option[(String, Option[String])], protocol::CoreError]) -> Unit, ahead? : Bool, project~ : Option[String] = None) -> Unit {
   let ahead = ahead.unwrap_or(false)
   self.new_chat_read_once_k(fn(deliver : (Result[Option[(String, Option[String])], protocol::CoreError]) -> Unit) -> Unit {
     if of_name != "new" {
@@ -315,7 +315,7 @@ fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : 
       return
     }
     if ahead {
-      self.choose_place_decide(scope_ws, station, key, of_name, fn(_) -> Unit { deliver(Ok(None)) }, ahead=true)
+      self.choose_place_decide(scope_ws, station, key, of_name, fn(_) -> Unit { deliver(Ok(None)) }, ahead=true, project=project)
       return
     }
     self.choose_place_decide(scope_ws, station, key, of_name, fn(got : Result[ChoosePlacement, protocol::CoreError]) -> Unit {
@@ -326,7 +326,7 @@ fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : 
         }
         Err(e) => deliver(Err(e))
       }
-    })
+    }, project=project)
   }, k)
 }
 
@@ -446,7 +446,7 @@ fn push_place_prefs(fields : Array[(String, base_codec::Json)], sticky : Option[
 
 /// `decide`: `POST /scheduling/place` asked of the station shown, else of any of the workspace's up (an empty
 /// allowlist leaves the policy its say), and its answer read strictly.
-fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[ChoosePlacement, protocol::CoreError]) -> Unit, ahead? : Bool) -> Unit {
+fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[ChoosePlacement, protocol::CoreError]) -> Unit, ahead? : Bool, project~ : Option[String] = None) -> Unit {
   let ahead = ahead.unwrap_or(false)
   let shown = if station.length() == 0 { None } else { self.choose_up_in(scope_ws, Some(present::choose_station_id(station))) }
   let asked = self.choose_place_candidate(scope_ws, shown)
@@ -484,7 +484,7 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
       Ok(p) => k(Ok(p))
       Err((e, _, _)) => k(Err(e))
     }
-  }, ahead=ahead, frozen_target=Some(effective_target), effective_auto=effective_auto, explicit_target=Some(explicit_target))
+  }, ahead=ahead, frozen_target=Some(effective_target), effective_auto=effective_auto, explicit_target=Some(explicit_target), project=project)
 }
 
 fn ClientCore::choose_place_candidate(self : ClientCore, scope_ws : String, shown : Option[base_codec::Json]) -> Option[base_codec::Json] {
@@ -608,6 +608,7 @@ fn ClientCore::choose_place_decide_with_snapshot(
   frozen_target? : Option[present::StationTarget] = None,
   effective_auto : Bool = true,
   explicit_target? : Option[Bool] = None,
+  project~ : Option[String] = None,
 ) -> Unit {
   let ahead = ahead.unwrap_or(false)
   let lang = self.lang
@@ -688,6 +689,20 @@ fn ClientCore::choose_place_decide_with_snapshot(
     None => present::cj_text(present::cj_at(preview, "presetCopy"), "id")
   }
   match preset { Some(p) => fields.push(("presetId", base_codec::json_str(p))); None => () }
+  let place_project = match project {
+    Some(p) if p.trim() != "" => Some(p.trim())
+    _ => match present::cj_text(picked, "project") {
+      Some(p) if p.trim() != "" => Some(p.trim())
+      _ => match present::cj_text(preview, "project") {
+        Some(p) if p.trim() != "" => Some(p.trim())
+        _ => None
+      }
+    }
+  }
+  match place_project {
+    Some(p) => fields.push(("project", base_codec::json_str(p)))
+    None => ()
+  }
   // Only send hard target constraints when the user explicitly chose one; implicit cold-start default
   // lets an enforcing workspace policy place onto any station it selects.
   if explicit_now {
@@ -1274,7 +1289,7 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
   })
   let explicit_target : Option[Bool] = present::cj_bool(pa, "explicitTarget")
   self.new_chat_read_once_k(fn(deliver : (Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])]) -> Unit) -> Unit {
-    self.choose_place_decide_with_snapshot(scope_ws, shown_st, op.client_key, of_name, preview, picked, bound_model, sticky, avoid, station_order, deliver, frozen_target=frozen_target, effective_auto=auto_mode, explicit_target=explicit_target)
+    self.choose_place_decide_with_snapshot(scope_ws, shown_st, op.client_key, of_name, preview, picked, bound_model, sticky, avoid, station_order, deliver, frozen_target=frozen_target, effective_auto=auto_mode, explicit_target=explicit_target, project=project)
   }, fn(got : Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])]) -> Unit {
     if settled[0] { return }
     settled[0] = true

@@ -419,7 +419,7 @@ fn ChatHolds::hold(self : ChatHolds, key : String, station : String, account : S
   self.holds = kept
 }
 
-// One placement of `kind` ("chat" or "task") judged in workspace `ws` by its policy in shadow (`mark`): `actual` where it goes
+// One placement of `kind` ("chat", "connect", or "task") judged in workspace `ws` by its policy in shadow (`mark`): `actual` where it goes
 // (as it would with no policy), `shadow` where the policy would have put it ("": nowhere), `reason` pion/sched's word
 // for that; `judged` the world and the request it was judged over, kept as a sample.
 fn SchedShadow::record(self : SchedShadow, ws : String, mark : String, kind : String, at_ms : Int64, actual : String, shadow : String, reason : String, judged~ : Option[(base_codec::Json,base_codec::Json)] = None) -> Unit {
@@ -533,7 +533,7 @@ fn sample_kept(j : base_codec::Json, keys : Array[String]) -> Array[(String,base
 fn SchedShadow::sample_request(self : SchedShadow, request : base_codec::Json) -> base_codec::Json {
   let out = sample_kept(self.renamed(request,["requester","key","currentAccountId"]),["kind","key","source","connectId","presetId","project","channel","requester","runtime","model","speed","taskClass","currentAccountId"])
   match prop(request,"require") { Obj(_) => out.push(("require",base_codec::json_obj(sample_kept(prop(request,"require"),["os","arch","gpu","cpus","minMemGiB","minDiskGiB","labels","screen"])))); _ => () }
-  match prop(request,"prefer") { Obj(_) => out.push(("prefer",base_codec::json_obj(sample_kept(self.renamed(prop(request,"prefer"),["cacheRepo"]),["stickyStation","avoidStation","stationOrder","cacheRepo"])))); _ => () }
+  match prop(request,"prefer") { Obj(_) => out.push(("prefer",base_codec::json_obj(sample_kept(self.renamed(prop(request,"prefer"),["cacheRepo","affinityKey"]),["stickyStation","avoidStation","stationOrder","cacheRepo","affinityKey"])))); _ => () }
   base_codec::json_obj(out)
 }
 

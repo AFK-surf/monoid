@@ -47,6 +47,7 @@ fn sched_place_kept(p : SchedPolicy, mode : String, more : Array[(String,base_co
 // `avoidStation`, and `stationOrder` (deduped, capped) are forwarded into `prefer`.
 let SCHED_PLACE_STATION_ORDER_MOST : Int = 256
 let SCHED_PLACE_STATIONS_MOST : Int = 64
+let SCHED_PLACE_AFFINITY_KEY_MOST : Int = 128
 fn sched_place_request(body : base_codec::Json, v : host_mesh::Viewer) -> Result[base_codec::Json,String] {
   let asked = match prop(body,"request") { Obj(_) => prop(body,"request"); Null => base_codec::json_obj([]); _ => return Err("expected {request}") }
   match prop(asked,"kind") {
@@ -108,6 +109,20 @@ fn sched_place_request(body : base_codec::Json, v : host_mesh::Viewer) -> Result
       Str(s) if s != "" => prefer.push((pf,base_codec::json_str(s)))
       _ => ()
     }
+  }
+  let affinity_raw = match prop(prop(asked,"prefer"),"affinityKey") {
+    Str(s) => s
+    _ => match prop(asked,"affinityKey") {
+      Str(s) => s
+      _ => ""
+    }
+  }
+  let affinity = affinity_raw.trim()
+  if affinity != "" {
+    if affinity.to_bytes().length() > SCHED_PLACE_AFFINITY_KEY_MOST {
+      return Err("prefer.affinityKey: at most " + SCHED_PLACE_AFFINITY_KEY_MOST.to_string() + " bytes")
+    }
+    prefer.push(("affinityKey",base_codec::json_str(affinity)))
   }
   match prop(asked,"stationOrder") {
     Arr(items) => {

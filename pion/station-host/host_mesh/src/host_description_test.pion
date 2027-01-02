@@ -26,7 +26,8 @@ test "a station's scheduling is said in its description, raises the generation a
   hd_must(inbox.description_generation.load() == g1, "the same again does not")
   let said : Array[(String, base_codec::Json)] = []
   inbox.add_host_description(said, "w1")
-  hd_must(base_codec::json_stringify(base_codec::json_obj_get(said, "scheduling").unwrap_or(none)) == base_codec::json_stringify(sched), "describe says it")
+  let said_sched = base_codec::json_obj_get(said, "scheduling").unwrap_or(none)
+  hd_must(base_codec::json_stringify(said_sched) == "{\"labels\":{\"pool\":\"edge\"},\"taskCpuSlots\":8,\"capabilities\":[\"affinity_hrw\"]}", "describe says it: " + base_codec::json_stringify(said_sched))
   inbox.set_host_scheduling(hd_j("{\"taskCpuSlots\":0}"))
   hd_must(inbox.description_generation.load() == g1 + 1 && base_codec::json_stringify(inbox.host_scheduling()) == "{\"taskCpuSlots\":0}", "said at once as it is changed")
   inbox.set_host_scheduling(hd_j("{\"taskCpuSlots\":0}"))
