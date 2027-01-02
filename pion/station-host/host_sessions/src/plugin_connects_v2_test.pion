@@ -564,13 +564,17 @@ test "C3b-2: plugin_connect_edit/delete and connect.call forward optional thread
         if !inbox.wake.wait() { break }
         for it in inbox.waiting() {
           match it {
-            host_plugins::InboxItem::Edit(ch, mid, txt, tid, reply) => {
-              seen.with_lock(fn(xs) { xs.push("edit|" + ch + "|" + mid + "|" + txt + "|" + tid) })
-              let _ = reply.send(Ok(()))
+            host_plugins::InboxItem::EditOwned(ch, mid, txt, tid, slot) => {
+              if slot.begin() {
+                seen.with_lock(fn(xs) { xs.push("edit|" + ch + "|" + mid + "|" + txt + "|" + tid) })
+                slot.deliver(Ok(()))
+              }
             }
-            host_plugins::InboxItem::Delete(ch, mid, tid, reply) => {
-              seen.with_lock(fn(xs) { xs.push("delete|" + ch + "|" + mid + "||" + tid) })
-              let _ = reply.send(Ok(()))
+            host_plugins::InboxItem::DeleteOwned(ch, mid, tid, slot) => {
+              if slot.begin() {
+                seen.with_lock(fn(xs) { xs.push("delete|" + ch + "|" + mid + "||" + tid) })
+                slot.deliver(Ok(()))
+              }
             }
             _ => ()
           }
@@ -599,6 +603,96 @@ test "C3b-2: plugin_connect_edit/delete and connect.call forward optional thread
   let got = seen.with_lock(fn(xs) { xs.join(";") })
   let want = "edit|ch-parent|m-1|new|th-disc-99;delete|ch-parent|m-2||th-disc-88;edit|ch-parent|m-3|ts|th-ts-77;delete|ch-parent|m-4||;edit|ch-parent|m-5|none|;edit|ch-parent|m-6|dir|th-dir;delete|ch-parent|m-7||;edit|ch-parent|m-8|nocap|;delete|ch-parent|m-9||"
   pcv2_ck(got == want, "unexpected threadId forwarding:\n got:  " + got + "\n want: " + want)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "connect.call pre-expired deadline_ms and req_cancelled never begin or send" (w : World) {
+  station_sys::set_world(w)
+  let data = pcv2_mkdata("peer-deadline")
+  let ws = "ws_dl"
+  let pid = "acme.dl"
+  let here = "st_a"
+  pcv2_ck(host_upkeep::plugin_connect_claim(data, here, ws, pid).is_ok(), "claim singleton")
+  let inbox = host_plugins::ConnectInbox::new()
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  let run = PluginConnectRun::{
+    serial,
+    ws,
+    plugin_id: pid,
+    instance_id: "",
+    media_dir: data + "/media",
+    inbox,
+    stop: host_runtime::CancelToken::new(),
+    hard: host_runtime::CancelToken::new(),
+    ended: Channel::new(1),
+  }
+  plugin_connect_meta_set(serial, true, ["edit", "delete", "threads", "cards.options", "cards.close", "attachments_in", "attachments_out"])
+  let k = plugin_connect_key(ws, pid, "s1")
+  PLUGIN_CONNECTS.with_lock(fn(m) { m.set(k, run) })
+  let call_req = fn(op : String, target_fields : Array[(String, base_codec::Json)], extra : Array[base_codec::Json]) -> base_codec::Json {
+    let args : Array[base_codec::Json] = [base_codec::json_obj(target_fields)]
+    for x in extra { args.push(x) }
+    base_codec::json_obj([("op", base_codec::json_str(op)), ("args", base_codec::json_arr(args))])
+  }
+  let expired = clock_monotonic_us() / 1000L - 10L
+  let opt_card = base_codec::json_obj([("type", base_codec::json_str("options")), ("options", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("ok"))])]))])
+  let t0 = clock_monotonic_us() / 1000L
+  pcv2_ck(plugin_connect_call(data, here, ws, pid, call_req("post", [("channel", base_codec::json_str("c1"))], [base_codec::json_str("hi")]), deadline_ms=expired) is Err(e1) && e1.contains("time"), "expired post rejected immediately")
+  pcv2_ck(plugin_connect_call(data, here, ws, pid, call_req("edit", [("channel", base_codec::json_str("c1")), ("ts", base_codec::json_str("m1"))], [base_codec::json_str("x")]), deadline_ms=expired) is Err(e2) && e2.contains("time"), "expired edit rejected immediately")
+  pcv2_ck(plugin_connect_call(data, here, ws, pid, call_req("delete", [("channel", base_codec::json_str("c1")), ("ts", base_codec::json_str("m1"))], []), deadline_ms=expired) is Err(e3) && e3.contains("time"), "expired delete rejected immediately")
+  pcv2_ck(plugin_connect_call(data, here, ws, pid, call_req("card", [("channel", base_codec::json_str("c1")), ("ts", base_codec::json_str("m1"))], [base_codec::json_str("ok"), base_codec::json_null(), opt_card]), deadline_ms=expired) is Err(e4) && e4.contains("time"), "expired card rejected immediately")
+  pcv2_ck(plugin_connect_call(data, here, ws, pid, call_req("download", [("id", base_codec::json_str("f1"))], []), deadline_ms=expired) is Err(e5) && e5.contains("time"), "expired download rejected immediately")
+  pcv2_ck(plugin_connect_post_v2(ws, "plugin:" + pid, "c1", "", "", "direct", None, [], deadline_ms=expired) is Err(e6) && e6.contains("time"), "direct post_v2 expired deadline rejected immediately")
+  let req_flag = AtomicInt::new(1)
+  pcv2_ck(plugin_connect_call(data, here, ws, pid, call_req("post", [("channel", base_codec::json_str("c1"))], [base_codec::json_str("hi")]), req_cancelled=Some(req_flag)) is Err(e7) && e7.contains("stopped"), "req_cancelled post rejected immediately")
+  pcv2_ck(plugin_connect_call(data, here, ws, pid, call_req("download", [("id", base_codec::json_str("f1"))], []), req_cancelled=Some(req_flag)) is Err(e8) && e8.contains("stopped"), "req_cancelled download rejected immediately")
+  let elapsed = clock_monotonic_us() / 1000L - t0
+  pcv2_ck(elapsed < 1000L, "expired/cancelled checks returned without falling back to 35s wait: " + elapsed.to_string() + "ms")
+  // Also cover PeerConnectCall::run with expired received_ms and with cancel_flag set to 1.
+  let call_body = base_codec::json_stringify(base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str(pid)), ("origin", base_codec::json_str(PLUGIN_ORIGIN))])),
+    ("op", base_codec::json_str("post")),
+    ("args", base_codec::json_arr([base_codec::json_obj([("channel", base_codec::json_str("c1"))]), base_codec::json_str("via-pool")])),
+  ]))
+  let plane_inbox = host_mesh::PlaneInbox::new()
+  let stale_ask = host_mesh::PeerRequest::{ ..host_mesh::PeerRequest::local(ws, "st_b", call_body, plane_inbox), received_ms: clock_monotonic_us() / 1000L - PEER_CONNECT_CALL_WAIT_MS - 10L }
+  let stale_deadline = peer_connect_call_deadline_ms(stale_ask)
+  pcv2_ck(stale_deadline <= clock_monotonic_us() / 1000L, "peer_connect_call_deadline_ms honors expired received_ms")
+  let stale_job = PeerConnectCall::{
+    feishu_ticket: None,
+    ask: stale_ask,
+    data,
+    here,
+    home: Some(ws),
+    stop: host_runtime::CancelToken::new(),
+    deadline_ms: stale_deadline,
+    uploads: Mutex::new(Map::new()),
+    stands: Mutex::new(Map::new()),
+    slack_answered: SlackAnswered::new(),
+    groups: host_connects::GroupBridge::new(),
+  }
+  stale_job.run(w)
+  let canc_ask = host_mesh::PeerRequest::local(ws, "st_b", call_body, plane_inbox)
+  canc_ask.cancel_flag().store(1)
+  let canc_job = PeerConnectCall::{
+    feishu_ticket: None,
+    ask: canc_ask,
+    data,
+    here,
+    home: Some(ws),
+    stop: host_runtime::CancelToken::new(),
+    deadline_ms: clock_monotonic_us() / 1000L + PEER_CONNECT_CALL_WAIT_MS,
+    uploads: Mutex::new(Map::new()),
+    stands: Mutex::new(Map::new()),
+    slack_answered: SlackAnswered::new(),
+    groups: host_connects::GroupBridge::new(),
+  }
+  canc_job.run(w)
+  // Confirm zero items were even enqueued (nothing could call begin() or send).
+  let queued = inbox.waiting()
+  pcv2_ck(queued.length() == 0, "expected zero enqueued items, got " + queued.length().to_string())
+  plugin_connect_ended(k, run)
+  inbox.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
@@ -634,21 +728,29 @@ test "C3b-2 R2: claimed synthetic thread_ts never leaks to plugin on post/edit/t
         if !inbox.wake.wait() { break }
         for it in inbox.waiting() {
           match it {
-            host_plugins::InboxItem::PostV2(req, reply) => {
-              seen.with_lock(fn(xs) { xs.push("post|" + req.channel + "|" + req.thread_id) })
-              let _ = reply.send(Ok(host_plugins::ConnectPostResult::{ message_id: "m-post", thread_id: "" }))
+            host_plugins::InboxItem::PostV2Owned(req, _, _, _, _, slot) => {
+              if slot.begin() {
+                seen.with_lock(fn(xs) { xs.push("post|" + req.channel + "|" + req.thread_id) })
+                slot.deliver(Ok(host_plugins::ConnectPostResult::{ message_id: "m-post", thread_id: "" }))
+              }
             }
-            host_plugins::InboxItem::Edit(ch, mid, txt, tid, reply) => {
-              seen.with_lock(fn(xs) { xs.push("edit|" + ch + "|" + mid + "|" + txt + "|" + tid) })
-              let _ = reply.send(Ok(()))
+            host_plugins::InboxItem::EditOwned(ch, mid, txt, tid, slot) => {
+              if slot.begin() {
+                seen.with_lock(fn(xs) { xs.push("edit|" + ch + "|" + mid + "|" + txt + "|" + tid) })
+                slot.deliver(Ok(()))
+              }
             }
-            host_plugins::InboxItem::Typing(req, reply) => {
-              seen.with_lock(fn(xs) { xs.push("typing|" + req.channel + "|" + req.thread_id) })
-              let _ = reply.send(Ok(()))
+            host_plugins::InboxItem::TypingOwned(req, slot) => {
+              if slot.begin() {
+                seen.with_lock(fn(xs) { xs.push("typing|" + req.channel + "|" + req.thread_id) })
+                slot.deliver(Ok(()))
+              }
             }
-            host_plugins::InboxItem::CardV2(req, reply) => {
-              seen.with_lock(fn(xs) { xs.push("card|" + req.channel + "|" + req.thread_id) })
-              let _ = reply.send(Ok(()))
+            host_plugins::InboxItem::CardV2Owned(req, slot) => {
+              if slot.begin() {
+                seen.with_lock(fn(xs) { xs.push("card|" + req.channel + "|" + req.thread_id) })
+                slot.deliver(Ok(()))
+              }
             }
             _ => ()
           }

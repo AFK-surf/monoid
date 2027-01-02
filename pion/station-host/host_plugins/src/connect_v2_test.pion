@@ -2579,3 +2579,245 @@ test "connect v2 (16): R4 dynamic secret active check, redirect via(), 303 retry
   }
   host_runtime::unsubscribe(w, r_stop, r_wake)
 }
+
+test "connect v2 (17): #19336 abandon-before-start, wait-after-start, and stop for all owned outbound ops" (w : World) {
+  station_sys::set_world(w)
+  let ok_net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(_ask, _ms) { Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"], fn() { () })) },
+  }
+  let http_eff = fn(tag : String) -> String {
+    "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"POST\",\"url\":\"https://api.example.com/" + tag + "\",\"headers\":[],\"body\":\"{}\",\"secretRef\":\"\",\"timeoutMs\":5000}],\"state\":\"s-" + tag + "\"}"
+  }
+  let wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"ws_connect\",\"url\":\"wss://echo.example.com/socket\",\"secretRef\":\"\"}],\"state\":\"s1\"}"),
+    (proto::OP_CONNECT_POST, http_eff("post")),
+    (proto::OP_CONNECT_EDIT, http_eff("edit")),
+    (proto::OP_CONNECT_DELETE, http_eff("delete")),
+    (proto::OP_CONNECT_TYPING, http_eff("typing")),
+    (proto::OP_CONNECT_CARD, http_eff("card")),
+    (proto::OP_CONNECT_MEDIA_DOWNLOAD, http_eff("media")),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{\"messageId\":\"m-ok\",\"mediaHandle\":\"dl-ok\",\"size\":3,\"sha256\":\"\",\"contentType\":\"application/octet-stream\"}}"),
+  ])
+  let sha = crypto::sha256_hex(wasm)
+  let m = cv2_parse_manifest(cv2_manifest_json(sha))
+  let mdir = temp_data("cv2-19336")
+  let f_post = mdir + "/stage-post.bin"
+  ck(station_sys::write_file_atomic(f_post, "img".to_bytes(), mode=384), "write stage-post")
+
+  // (a) Slow active outbound occupies the single slot while queued post/edit/delete/typing/card/media timeout.
+  let ch : Channel[AsyncHttpJob] = Channel::new(8)
+  let inbox = ConnectInbox::new()
+  let d = ConnectDriver::new(PluginTools::new(temp_data("cv2-19336-drv"), SyncBox::new()), WS, CV2_ID, m, sha, wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(ch), media_dir=mdir)
+  d.async_inbox = Some(inbox)
+  ck(d.start() is Ok(_) && d.conns().length() == 1, "driver started")
+
+  let active_slot = PostSlot::new()
+  d.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "slow-active", card: "", attachments: [].to_imm() }, mdir, [].to_imm(), None, false, active_slot), None)
+  let j_active = match ch.try_recv() { Ok(Some(j)) => j; _ => panic("expected active outbound job") }
+
+  // Enqueue 3P post (with staged media), edit, delete, typing, card, and media_download while slot is busy.
+  let post_res = post_v2_owned(inbox, ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "queued-3p", card: "", attachments: [].to_imm() }, mdir, ["stage-post.bin"].to_imm(), 15L)
+  let edit_res = edit_owned(inbox, "c1", "m1", "new text", 15L)
+  let del_res = delete_owned(inbox, "c1", "m1", 15L)
+  let typ_res = typing_owned(inbox, ConnectTypingReq::{ channel: "c1", thread_id: "", message_id: "m1", status: "typing" }, 15L)
+  let card_res = card_v2_owned(inbox, ConnectCardReq::{ channel: "c1", thread_id: "", message_id: "m1", action: "ended", card: "{}", choice: "", reason: "done", by_name: "", body_text: "", body_v2: false }, 15L)
+  let dl_res = media_download_owned(inbox, "{\"id\":\"f1\"}", "1024", mdir, 15L)
+  ck(post_res is Err(_) && edit_res is Err(_) && del_res is Err(_) && typ_res is Err(_) && card_res is Err(_) && dl_res is Err(_), "all timed-out queued ops returned Err")
+  // Staged file stays until the driver dequeues and releases it strictly once.
+  ck(station_sys::read_file_strict(f_post) is Ok(_), "staged file still present before driver dequeues")
+  for it in inbox.waiting() { d.take_with_bg(it, None) }
+  ck(d.outbound_queue.length() == 6, "all 6 items queued behind active outbound")
+
+  // Finish slow active outbound -> pump skips ALL 6 abandoned items without dispatching any HTTP job.
+  finish_async_http_job(j_active, [proto::AsyncResult::HttpResponse(j_active.requests[0].id, 200, [], "{}")], [].to_imm())
+  for it in inbox.waiting() { d.take_with_bg(it, None) }
+  ck(active_slot.recv_timeout(0L) is Ok(r) && r.message_id == "m-ok", "active post got real result")
+  ck(d.active_outbound.is_none() && d.outbound_queue.length() == 0, "queue drained cleanly")
+  ck(ch.try_recv() is Err(_), "zero HTTP jobs dispatched for abandoned queued items")
+  ck(station_sys::read_file_strict(f_post) is Err(_), "abandoned post staged file released once")
+  ck(d.inflight_outbound_async == 0, "inflight_outbound_async back to 0")
+
+  // (b) Once begin() returned true, caller timeout expires while in flight -> waits for real result.
+  // Use the emitted AsyncHttpJob as the deterministic start barrier (no entered+sleep race).
+  let verify_waits = fn(label : String, kind : Int) {
+    let done : Channel[Result[Bool, String]] = Channel::new(1)
+    scope(w, fn(sc : Scope) -> Unit {
+      spawn(sc, fn() -> Unit {
+        let r : Result[Bool, String] = match kind {
+          0 => match edit_owned(inbox, "c1", "m2", "u", 200L) { Ok(_) => Ok(true); Err(e) => Err(e) }
+          1 => match delete_owned(inbox, "c1", "m2", 200L) { Ok(_) => Ok(true); Err(e) => Err(e) }
+          2 => match card_v2_owned(inbox, ConnectCardReq::{ channel: "c1", thread_id: "", message_id: "m2", action: "ended", card: "{}", choice: "", reason: "r", by_name: "", body_text: "", body_v2: false }, 200L) { Ok(_) => Ok(true); Err(e) => Err(e) }
+          3 => match typing_owned(inbox, ConnectTypingReq::{ channel: "c1", thread_id: "", message_id: "m2", status: "typing" }, 200L) { Ok(_) => Ok(true); Err(e) => Err(e) }
+          _ => match media_download_owned(inbox, "{\"id\":\"f2\"}", "1024", mdir, 200L) { Ok(mr) => Ok(mr.media_handle == "dl-ok"); Err(e) => Err(e) }
+        }
+        let _ = done.send(r)
+      })
+      let mut got_job : Option[AsyncHttpJob] = None
+      let deadline = clock_monotonic_us() / 1000L + 5000L
+      while got_job.is_none() && clock_monotonic_us() / 1000L < deadline {
+        for it in inbox.waiting() { d.take_with_bg(it, None) }
+        match ch.try_recv() {
+          Ok(Some(j)) => got_job = Some(j)
+          _ => { let wc : Channel[Bool] = Channel::new(1); let _ = wc.recv_timeout(2L) }
+        }
+      }
+      let j = match got_job { Some(x) => x; None => panic(label + ": missing async job") }
+      ck(done.recv_timeout(320L) is Err(_), label + ": caller waits past timeout once started")
+      finish_async_http_job(j, [proto::AsyncResult::HttpResponse(j.requests[0].id, 200, [], "{}")], [].to_imm())
+      for it in inbox.waiting() { d.take_with_bg(it, None) }
+      match done.recv_timeout(5000L) {
+        Ok(Some(Ok(true))) => ()
+        _ => panic(label + ": expected real Ok result after start")
+      }
+    })
+  }
+  verify_waits("edit_owned", 0)
+  verify_waits("delete_owned", 1)
+  verify_waits("card_v2_owned", 2)
+  verify_waits("typing_owned", 3)
+  verify_waits("media_download_owned", 4)
+
+  // (b2) Atomic begin() check rejects expired or cancelled slot even before recv_timeout enters its loop.
+  let f_exp = mdir + "/stage-expired.bin"
+  ck(station_sys::write_file_atomic(f_exp, "exp".to_bytes(), mode=384), "write stage-expired")
+  let past_ms = clock_monotonic_us() / 1000L - 10L
+  let s_exp = PostSlot::new(deadline_ms=past_ms)
+  d.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "exp", card: "", attachments: [].to_imm() }, mdir, ["stage-expired.bin"].to_imm(), None, false, s_exp), None)
+  ck(ch.try_recv() is Err(_), "expired slot rejected atomically by begin() without dispatching HTTP")
+  ck(station_sys::read_file_strict(f_exp) is Err(_), "expired slot staged media released once")
+  ck(s_exp.recv_timeout(5000L) is Err(ee) && ee.contains("time"), "expired slot wakes recv_timeout immediately with timeout error")
+
+  let slice_stop = host_runtime::CancelToken::new()
+  let f_slc = mdir + "/stage-slice-cancel.bin"
+  ck(station_sys::write_file_atomic(f_slc, "slc".to_bytes(), mode=384), "write stage-slice-cancel")
+  let s_slc = PostSlot::new(deadline_ms=clock_monotonic_us() / 1000L + 5000L, stop=Some(slice_stop))
+  host_runtime::cancel(slice_stop)
+  d.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "slc", card: "", attachments: [].to_imm() }, mdir, ["stage-slice-cancel.bin"].to_imm(), None, false, s_slc), None)
+  ck(ch.try_recv() is Err(_), "cancelled slot rejected atomically by begin() without dispatching HTTP")
+  ck(station_sys::read_file_strict(f_slc) is Err(_), "cancelled slot staged media released once")
+  ck(s_slc.recv_timeout(5000L) is Err(es) && es.contains("stopped"), "cancelled slot wakes recv_timeout immediately with stopped error")
+
+  let req_flag = AtomicInt::new(0)
+  let f_reqc = mdir + "/stage-req-cancel.bin"
+  ck(station_sys::write_file_atomic(f_reqc, "rc".to_bytes(), mode=384), "write stage-req-cancel")
+  let s_reqc = PostSlot::new(deadline_ms=clock_monotonic_us() / 1000L + 5000L, req_cancelled=Some(req_flag))
+  req_flag.store(1)
+  d.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "rc", card: "", attachments: [].to_imm() }, mdir, ["stage-req-cancel.bin"].to_imm(), None, false, s_reqc), None)
+  ck(ch.try_recv() is Err(_), "req_cancelled slot rejected atomically by begin() without dispatching HTTP")
+  ck(station_sys::read_file_strict(f_reqc) is Err(_), "req_cancelled slot staged media released once")
+  ck(s_reqc.recv_timeout(5000L) is Err(er) && er.contains("stopped"), "req_cancelled slot wakes recv_timeout immediately with stopped error")
+
+  // (b3) MediaDownloadSlot::abandon and take_or_abandon after begin() are no-ops (never swallow deliver or delete staged file).
+  let f_kept = mdir + "/dl-started-keep.bin"
+  ck(station_sys::write_file_atomic(f_kept, "ok".to_bytes(), mode=384), "write dl-started-keep")
+  let s_dl_started = MediaDownloadSlot::new(mdir)
+  ck(s_dl_started.begin(), "media slot begins")
+  s_dl_started.abandon()
+  ck(s_dl_started.take_or_abandon() is None, "take_or_abandon after begin with no result returns None")
+  s_dl_started.deliver(Ok(ConnectMediaResult::{ media_handle: "dl-started-keep.bin", size: 2L, sha256: "", content_type: "application/octet-stream" }))
+  ck(s_dl_started.recv_timeout(0L) is Ok(mr) && mr.media_handle == "dl-started-keep.bin", "abandon/take_or_abandon after begin does not swallow delivered result")
+  ck(station_sys::read_file_strict(f_kept) is Ok(_), "abandon/take_or_abandon after begin does not delete staged file")
+
+  // (c) Driver stop mid-flight wakes both active and queued owned ops with Err (zero deadlock) and frees media.
+  let f_stop = mdir + "/stage-stop.bin"
+  ck(station_sys::write_file_atomic(f_stop, "stop".to_bytes(), mode=384), "write stage-stop")
+  let stop_tok = host_runtime::CancelToken::new()
+  d.run_stop = Some(stop_tok)
+  let s_act : OutboundSlot[Unit] = OutboundSlot::new()
+  let s_q_edit : OutboundSlot[Unit] = OutboundSlot::new()
+  let s_q_del : OutboundSlot[Unit] = OutboundSlot::new()
+  let s_q_card : OutboundSlot[Unit] = OutboundSlot::new()
+  let s_q_post = PostSlot::new()
+  let s_q_dl = MediaDownloadSlot::new(mdir)
+  d.take_with_bg(InboxItem::EditOwned("c1", "m3", "act", "", s_act), None)
+  d.take_with_bg(InboxItem::EditOwned("c1", "m3", "q", "", s_q_edit), None)
+  d.take_with_bg(InboxItem::DeleteOwned("c1", "m3", "", s_q_del), None)
+  d.take_with_bg(InboxItem::CardV2Owned(ConnectCardReq::{ channel: "c1", thread_id: "", message_id: "m3", action: "ended", card: "{}", choice: "", reason: "", by_name: "", body_text: "", body_v2: false }, s_q_card), None)
+  d.take_with_bg(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "q", card: "", attachments: [].to_imm() }, mdir, ["stage-stop.bin"].to_imm(), None, false, s_q_post), None)
+  d.take_with_bg(InboxItem::MediaDownloadOwned("{\"id\":\"f3\"}", "1024", s_q_dl), None)
+  host_runtime::cancel(stop_tok)
+  d.abort_all_outbound("the plugin's connect stopped")
+  ck(s_act.recv_timeout(0L) is Err(e1) && e1.contains("stopped"), "active edit aborted on stop")
+  ck(s_q_edit.recv_timeout(0L) is Err(e2) && e2.contains("stopped"), "queued edit aborted on stop")
+  ck(s_q_del.recv_timeout(0L) is Err(e3) && e3.contains("stopped"), "queued delete aborted on stop")
+  ck(s_q_card.recv_timeout(0L) is Err(e4) && e4.contains("stopped"), "queued card aborted on stop")
+  ck(s_q_post.recv_timeout(0L) is Err(e5) && e5.contains("stopped"), "queued post aborted on stop")
+  ck(s_q_dl.recv_timeout(0L) is Err(e6) && e6.contains("stopped"), "queued media_download aborted on stop")
+  ck(station_sys::read_file_strict(f_stop) is Err(_), "queued post media freed on abort_all_outbound")
+  // Verify stop token also immediately aborts a waiter on an unstarted slot before dequeue.
+  let f_cancel = mdir + "/stage-cancel.bin"
+  ck(station_sys::write_file_atomic(f_cancel, "c".to_bytes(), mode=384), "write stage-cancel")
+  let inbox2 = ConnectInbox::new()
+  let ctok = host_runtime::CancelToken::new()
+  host_runtime::cancel(ctok)
+  ck(post_v2_owned(inbox2, ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "x", card: "", attachments: [].to_imm() }, mdir, ["stage-cancel.bin"].to_imm(), 5000L, stop=Some(ctok)) is Err(_), "cancelled post_v2_owned returns Err immediately")
+  ck(media_download_owned(inbox2, "{\"id\":\"f4\"}", "1024", mdir, 5000L, stop=Some(ctok)) is Err(_), "cancelled media_download_owned returns Err immediately")
+  inbox2.close()
+  ck(station_sys::read_file_strict(f_cancel) is Err(_), "inbox.close releases cancelled staged media once")
+
+  // (d) Real ConnectDriver::run exits promptly, wakes both active and queued waiters, and frees staged media on:
+  //     (d1) standalone inbox.close() (without cancelling stop), and
+  //     (d2) cancel(run_stop) + inbox.nudge() (without closing inbox first).
+  let run_exit_case = fn(label : String, use_close : Bool, staged_name : String) -> Unit {
+    let staged_path = mdir + "/" + staged_name
+    ck(station_sys::write_file_atomic(staged_path, "q".to_bytes(), mode=384), label + " write staged")
+    let run_tools = PluginTools::new(temp_data("cv2-19336-" + label), SyncBox::new())
+    let run_inbox = ConnectInbox::new()
+    let run_stop = host_runtime::CancelToken::new()
+    let run_ch : Channel[AsyncHttpJob] = Channel::new(4)
+    let drained : Channel[String] = Channel::new(1)
+    let active_res : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+    let queued_res : Channel[Result[ConnectPostResult, String]] = Channel::new(1)
+    scope(w, fn(sc : Scope) -> Unit {
+      spawn(sc, fn() -> Unit {
+        let run_wasm = cv2_wasm([
+          (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"ws_connect\",\"url\":\"wss://echo.example.com/socket\",\"secretRef\":\"\"}],\"state\":\"s1\"}"),
+          (proto::OP_CONNECT_POST, http_eff("post")),
+          (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{\"messageId\":\"m-ok\"}}"),
+        ])
+        let run_sha = crypto::sha256_hex(run_wasm)
+        let run_m = cv2_parse_manifest(cv2_manifest_json(run_sha))
+        let run_net = Net::{
+          via: fn(_u) { "" },
+          resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+          send: fn(_ask, _ms) { Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"], fn() { () })) },
+        }
+        let d_run = ConnectDriver::new(run_tools, WS, CV2_ID, run_m, run_sha, run_wasm, FakeWire::new().wire(), cv2_env(run_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(run_ch), media_dir=mdir)
+        d_run.run(run_inbox, run_stop, drained)
+      })
+      let active_slot = PostSlot::new()
+      ck(run_inbox.put(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "act", card: "", attachments: [].to_imm() }, mdir, [].to_imm(), None, false, active_slot)), label + " enqueue active")
+      spawn(sc, fn() -> Unit {
+        let _ = active_res.send(active_slot.recv_timeout(5000L))
+      })
+      let _ = match run_ch.recv_timeout(2000L) {
+        Ok(Some(j)) => j
+        _ => panic(label + " expected real active AsyncHttpJob from ConnectDriver::run")
+      }
+      let queued_slot = PostSlot::new()
+      ck(run_inbox.put(InboxItem::PostV2Owned(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "q", card: "", attachments: [].to_imm() }, mdir, [staged_name].to_imm(), None, false, queued_slot)), label + " enqueue queued")
+      spawn(sc, fn() -> Unit {
+        let _ = queued_res.send(queued_slot.recv_timeout(5000L))
+      })
+      // Barrier: wait for driver to process queued_slot into its internal outbound_queue before triggering close/stop.
+      let (barrier_ok, _) = run_inbox.async_preflight(0L, "", deadline_ms=clock_monotonic_us() / 1000L + 2000L, stop=Some(run_stop))
+      ck(barrier_ok, label + " driver barrier confirms queued_slot entered outbound_queue")
+      if use_close {
+        run_inbox.close()
+      } else {
+        host_runtime::cancel(run_stop)
+        run_inbox.nudge()
+      }
+      ck(active_res.recv_timeout(2000L) is Ok(Some(Err(_))), label + " active waiter failed promptly")
+      ck(queued_res.recv_timeout(2000L) is Ok(Some(Err(_))), label + " queued waiter failed promptly")
+      ck(drained.recv_timeout(2000L) is Ok(Some(id)) && id == CV2_ID, label + " ConnectDriver::run exited and drained")
+      ck(station_sys::read_file_strict(staged_path) is Err(_), label + " queued staged file released")
+    })
+    run_inbox.close()
+  }
+  run_exit_case("inbox-close", true, "stage-close-q.bin")
+  run_exit_case("run-stop", false, "stage-stop-q.bin")
+  inbox.close()
+}

@@ -214,6 +214,8 @@ pub struct PeerRequest {
   // Set to 1 by the plane when this request times out or the station stops while queued, so a stalled consumer
   // skips stale work on recovery instead of executing an already-timed-out request.
   cancelled : AtomicInt
+  // Monotonic timestamp (ms) when the plane received this request (0 when constructed locally/in tests).
+  pub received_ms : Int64
 }
 
 pub fn PeerRequest::with_request(self : PeerRequest, request : String) -> PeerRequest {
@@ -230,12 +232,16 @@ pub fn PeerRequest::is_cancelled(self : PeerRequest) -> Bool {
   self.cancelled.load() != 0
 }
 
+pub fn PeerRequest::cancel_flag(self : PeerRequest) -> AtomicInt {
+  self.cancelled
+}
+
 pub fn PeerRequest::cancel(self : PeerRequest) -> Unit {
   self.cancelled.store(1)
 }
 
 pub fn PeerRequest::local(workspace : String, peer : String, request : String, inbox : PlaneInbox, spool : Option[Spooled] = None) -> PeerRequest {
-  PeerRequest::{ workspace: workspace, peer: peer, request: request, raw: None, spool: spool, allow_rig: false, bootstrap_peer: false, outside: false, inbound_controller: false, hub_inbox_scope: None, hub_inbox_required: false, token: 0L, inbox: inbox, cancelled: AtomicInt::new(0) }
+  PeerRequest::{ workspace: workspace, peer: peer, request: request, raw: None, spool: spool, allow_rig: false, bootstrap_peer: false, outside: false, inbound_controller: false, hub_inbox_scope: None, hub_inbox_required: false, token: 0L, inbox: inbox, cancelled: AtomicInt::new(0) , received_ms: 0L}
 }
 
 // Removes any spooled file owned by an expired or dropped request.

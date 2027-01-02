@@ -782,7 +782,7 @@ test "C5 P1-7: plan_plugin_connects and plugin_connect_may_run suppress singleto
     Ok((true, Some(_))) => ()
     _ => panic("st_b failed to claim singleton")
   }
-  let (found_before, _) = plan_plugin_connects(data_b, ws, ws, [(C5_TG_ID, "sha1", false, false)], [], Map::new())
+  let (found_before, _) = plan_plugin_connects(data_b, ws, ws, [host_plugins::ConnectPluginEntry::{ id: C5_TG_ID, run_sha: "sha1", signals_alone: false, requires_explicit: false }], [], Map::new())
   c5_ck(found_before.length() == 1 && !host_upkeep::plugin_has_explicit_instance(data_b, ws, C5_TG_ID), "singleton allowed before explicit claim")
   c5_ck(plugin_connect_may_run(data_b, "st_b", ws, C5_TG_ID, false, [], instance_id=""), "singleton may run before explicit claim")
 
@@ -796,7 +796,7 @@ test "C5 P1-7: plan_plugin_connects and plugin_connect_may_run suppress singleto
   c5_ck(field(claim_a, "pluginId") == C5_TG_ID, "claim_of_entry persisted pluginId")
   match host_upkeep::directory_merge(w, data_b, [claim_a]) { Ok(_) => (); Err(e) => panic("directory_merge failed: " + e) }
 
-  let (found_after, _) = plan_plugin_connects(data_b, ws, ws, [(C5_TG_ID, "sha1", false, false)], [], Map::new())
+  let (found_after, _) = plan_plugin_connects(data_b, ws, ws, [host_plugins::ConnectPluginEntry::{ id: C5_TG_ID, run_sha: "sha1", signals_alone: false, requires_explicit: false }], [], Map::new())
   c5_ck(found_after.length() == 0, "plan_plugin_connects suppressed singleton cross-station")
   c5_ck(host_upkeep::plugin_has_explicit_instance(data_b, ws, C5_TG_ID), "explicit instance detected cross-station")
   c5_ck(!plugin_connect_may_run(data_b, "st_b", ws, C5_TG_ID, false, [], instance_id=""), "legacy singleton suppressed on station B")
@@ -812,10 +812,10 @@ test "connect v1.0/v1alpha2 never plan a legacy workspace singleton" (w : World)
   let data = c5_mkdata("v2-no-singleton")
   let sig_id = "monoid.example.provider-sig"
   let v1_id = "monoid.example.connect-v1"
-  let plugins : Array[(String, String, Bool, Bool)] = [
-    (C5_DISC_ID, "sha-disc", false, true),
-    (v1_id, "sha-v1", false, false),
-    (sig_id, "sha-sig", true, false),
+  let plugins : Array[host_plugins::ConnectPluginEntry] = [
+    host_plugins::ConnectPluginEntry::{ id: C5_DISC_ID, run_sha: "sha-disc", signals_alone: false, requires_explicit: true },
+    host_plugins::ConnectPluginEntry::{ id: v1_id, run_sha: "sha-v1", signals_alone: false, requires_explicit: false },
+    host_plugins::ConnectPluginEntry::{ id: sig_id, run_sha: "sha-sig", signals_alone: true, requires_explicit: false },
   ]
 
   // 1) Even with a pre-existing directory singleton claim and 0 explicit connections:
@@ -1127,7 +1127,11 @@ test "connect v1.0 TOCTOU singleton guard and stale singleton move spool policy"
   plugin_connect_state_begin(serial)
   PLUGIN_CONNECTS.with_lock(fn(items) { items.set(run_key, run) })
   let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
-  run_plugin_connect(w, tools, run_key, ws, C5_DISC_ID, run, inbound, None, fn() { true }, instance_id="", data=data, home=ws)
+  let pre_policy = match tools.policy(w, ws) { Some(p) => p; None => panic("expected workspace policy before run_plugin_connect") }
+  c5_ck(tools.connect_module(ws, pre_policy, C5_DISC_ID) is Ok(_), "connect_module must succeed so run_plugin_connect hits the v1.0 singleton guard")
+  let may_run_calls = AtomicInt::new(0)
+  run_plugin_connect(w, tools, run_key, ws, C5_DISC_ID, run, inbound, None, fn() { let _ = may_run_calls.fetch_add(1); true }, instance_id="", data=data, home=ws)
+  c5_ck(may_run_calls.load() == 0, "may_run sentinel must not be invoked for rejected singleton v1.0")
   c5_ck(run.ended.recv_timeout(1000L) is Ok(None), "singleton v1.0 exited immediately")
   c5_ck(plugin_connect_status_get(ws, C5_DISC_ID, is_singleton=true) is None, "no singleton status published")
   c5_ck(plugin_connect_run(ws, C5_DISC_ID, instance_id="") is None, "singleton removed from running map")

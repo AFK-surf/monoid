@@ -90,7 +90,7 @@ struct PeerPool {
   dialing : Map[String, DialState]
   dials_by_call : Map[Int64, DialState]
   inbound : Map[Int64, InboundConn]
-  stop_watches : Map[Int64, Int64]
+  stop_watches : Map[Int64, (Int64, Int64)]
   busy_replies : Map[Int64, Int64]
   busy_finishes : Map[Int64, Int64]
   draining_reads : Map[Int64, DrainRead]
@@ -638,7 +638,7 @@ fn Plane::pool_completed(self : Plane, d : host_shim::ShellDone, now : Int64, se
     None => ()
   }
   match self.net.pool.stop_watches.get(d.id) {
-    Some(sid) => {
+    Some((sid, token)) => {
       let _ = self.net.pool.stop_watches.remove(d.id)
       if d.error == "" {
         let reset = match value {
@@ -646,7 +646,31 @@ fn Plane::pool_completed(self : Plane, d : host_shim::ShellDone, now : Int64, se
           Obj(_) => base_codec::json_get(value, "code") is Some(Num(_, _)) || base_codec::json_get(value, "value") is Some(Num(_, _))
           _ => false
         }
-        if reset { let _ = self.issue(mesh_door::direct_istream_reset(sid, STREAM_STOPPED)) }
+        if reset {
+          if token != 0L {
+            match self.net.waiting.get(token) {
+              Some(q) if q.stage is Handle && q.frame.spool.is_none() => {
+                let _ = self.net.waiting.remove(token)
+                match q.req_cancelled {
+                  Some(f) => f.store(1)
+                  None => ()
+                }
+                // Release the inbound slot once without pool_drain_recv, reply writes, or touching handed-off spool.
+                q.stream = -1L
+                q.stage = End
+                if !self.pool_release_inbound(q, now) && q.connection >= 0L {
+                  if !q.background { self.inbox.busy.note_activity() }
+                  self.inbox.peer_rtts.on_conn_close(q.connection)
+                  self.release_accepted_conn(q.connection)
+                  let _ = self.issue(mesh_door::direct_conn_close(q.connection, 0, "request cancelled"))
+                  q.connection = -1L
+                }
+              }
+              _ => ()
+            }
+          }
+          let _ = self.issue(mesh_door::direct_istream_reset(sid, STREAM_STOPPED))
+        }
       }
       return true
     }
