@@ -2260,6 +2260,14 @@ class WorkflowTableTest(unittest.TestCase):
                 label,
             )
 
+        start_early_flags = (
+            "PY_JAVA", "PY_PLAN", "PY_GIT_MQ", "PY_GIT_CO", "PY_GIT_SH",
+            "STATIC_B", "STATIC_C",
+        )
+
+        def clean_env() -> dict[str, str]:
+            return {k: v for k, v in os.environ.items() if k not in start_early_flags}
+
         with tempfile.TemporaryDirectory(prefix="pion-ui-fifo-") as tmp:
             # --- early-py-bg ---
             py_fn_pat = re.compile(r"  run_test\(\) \{[\s\S]*?\n  \}\n")
@@ -2276,7 +2284,7 @@ class WorkflowTableTest(unittest.TestCase):
                         f'    if [ "$tname" = "{hook_outer_kill}" ]; then kill -KILL "$_wpid"; fi',
                         1,
                     )
-                res = subprocess.run(["bash", "-c", script, "_", rtmp], text=True, capture_output=True, timeout=15)
+                res = subprocess.run(["bash", "-c", script, "_", rtmp], env=clean_env(), text=True, capture_output=True, timeout=15)
                 status_path = os.path.join(rtmp, "early-py-bg.status")
                 fail_path = os.path.join(rtmp, "early-py-fail.txt")
                 self.assertTrue(os.path.isfile(status_path), f"{name}: missing status file ({res.stderr})")
@@ -2351,7 +2359,7 @@ class WorkflowTableTest(unittest.TestCase):
                         '    PENDING=$((PENDING + 1))\n  }',
                         1,
                     )
-                res = subprocess.run(["bash", "-c", script, "_", rtmp], text=True, capture_output=True, timeout=15)
+                res = subprocess.run(["bash", "-c", script, "_", rtmp], env=clean_env(), text=True, capture_output=True, timeout=15)
                 status_path = os.path.join(rtmp, "early-static-bg.status")
                 fail_path = os.path.join(rtmp, "early-static-fail.txt")
                 self.assertTrue(os.path.isfile(status_path), f"{name}: missing status file ({res.stderr})")
@@ -2372,6 +2380,21 @@ class WorkflowTableTest(unittest.TestCase):
             rc, status, fail = run_static_case("outer-sigkill", {}, hook_outer_kill="_run_static_a")
             self.assertEqual((rc, status), (137, "137"))
             self.assertEqual(fail, "static_a (exit 137 without completion event)")
+
+            # Ensure inherited start-early skip switches from the CI environment cannot suppress subtests.
+            with unittest.mock.patch.dict(os.environ, {k: "false" for k in start_early_flags}):
+                rc, status, fail = run_py_case("polluted-env", '    echo "OK $1"')
+                self.assertEqual((rc, status, fail), (0, "0", ""))
+                with open(os.path.join(tmp, "py-polluted-env", "py_git_mq.log"), encoding="utf-8") as fh:
+                    polluted_mq_log = fh.read()
+                for part in ("core", "mac", "reach", "artifact"):
+                    self.assertIn(f"OK py_git_mq_{part}", polluted_mq_log)
+                rc, status, fail = run_static_case("polluted-env", {})
+                self.assertEqual((rc, status, fail), (0, "0", ""))
+                with open(os.path.join(tmp, "static-polluted-env", "static_b.log"), encoding="utf-8") as fh:
+                    self.assertIn("OK _run_static_b", fh.read())
+                with open(os.path.join(tmp, "static-polluted-env", "static_c.log"), encoding="utf-8") as fh:
+                    self.assertIn("OK _run_static_c", fh.read())
 
             # --- git-prune lane_wrap ---
             lw_match = re.search(r"(lane_wrap\(\) \{[\s\S]*?\n\})", prune_script)
