@@ -251,12 +251,17 @@ test "subscribe:chat chatId: chat_ident isolation, dual-sub hide safety, no-thre
   rop_must(id_x != id_y && id_x != id_omit && id_y != id_omit, "distinct chatIds must have distinct chat_idents")
   rop_must(chat_ident(t_sess_x) != chat_ident(t_cid_x), "session=X and chatId=X must not collide")
   rop_must(chat_ident(t_wide).contains("4294967297"), "chat_ident must preserve lossless Int64 thread id")
+  let t_ctrl_sess = mk_t([("station", base_codec::json_str(st1)), ("session", base_codec::json_str("a\u{1}b"))])
+  let t_ctrl_split = mk_t([("station", base_codec::json_str(st1)), ("session", base_codec::json_str("a")), ("chatId", base_codec::json_str("b"))])
+  rop_must(chat_ident(t_ctrl_sess) != chat_ident(t_ctrl_split), "length-prefixed chat_ident must prevent \\u0001 delimiter collision")
 
-  // 2. Dual subscription isolation: hiding X keeps Y's chat_reads/chat_agents/chat_accounts alive.
+  // 2. Dual subscription isolation: hiding X keeps Y's chat_reads/chat_agents/chat_accounts.shown alive.
   core.holders.adjust(t_x, 1)
   core.holders.adjust(t_y, 1)
   core.transcripts.chat_agents.set(id_x, [(st1, "ag-x")])
   core.transcripts.chat_agents.set(id_y, [(st1, "ag-y")])
+  core.transcripts.chat_accounts.shown.set(id_x, ["acct-x"])
+  core.transcripts.chat_accounts.shown.set(id_y, ["acct-y"])
   core.chat_reads_now(id_x, [(st1, "ag-x")])
   core.chat_reads_now(id_y, [(st1, "ag-y")])
   rop_must(core.chat_reads_touched(t_x, [(st1, "ag-x")], [], Map::new()), "t_x touched by ag-x")
@@ -264,21 +269,22 @@ test "subscribe:chat chatId: chat_ident isolation, dual-sub hide safety, no-thre
   rop_must(core.chat_reads_touched(t_cid_x, [(st1, "X")], [], Map::new()), "no-thread chatId=X touched before chat_agents populated")
   core.holders.adjust(t_x, -1)
   core.chat_reads_hidden(t_x)
-  rop_must(core.transcripts.chat_reads.get(id_x).is_none() && !core.transcripts.chat_agents.contains(id_x), "X cleaned up on hide")
-  rop_must(core.transcripts.chat_reads.get(id_y).is_some() && core.transcripts.chat_agents.contains(id_y), "Y preserved when X hidden")
+  rop_must(core.transcripts.chat_reads.get(id_x).is_none() && !core.transcripts.chat_agents.contains(id_x) && !core.transcripts.chat_accounts.shown.contains(id_x), "X cleaned up on hide")
+  rop_must(core.transcripts.chat_reads.get(id_y).is_some() && core.transcripts.chat_agents.contains(id_y) && core.transcripts.chat_accounts.shown.contains(id_y), "Y preserved when X hidden")
   core.holders.adjust(t_y, -1)
   core.chat_reads_hidden(t_y)
 
-  // 3. No-thread chatId gating: missing waits, local hit succeeds, stub session mismatch errors.
+  // 3. No-thread chatId gating: missing waits, stub session mismatch errors (even when moved(st1, wrong-s) exists).
   let host = core.own_topic_host()
   match core.answer_chat_topic(10L, mk_t([("station", base_codec::json_str(st1)), ("chatId", base_codec::json_str("no-such"))]), host) {
     Some(protocol::CoreEvent::Waiting(_)) => ()
     _ => panic("missing chatId without thread must wait")
   }
   let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'stub-x', 1, 'real-s', 0, 0, 1, 'done', '{\"id\":\"stub-x\",\"session\":\"real-s\",\"mine\":true}')", params=[base_codec::json_str(st1)])
+  let _ = store::put_moved_i64(db, st1, "wrong-s", Some(store::MovedToI64::{ station: st2, thread: Some(2130L), there: Some(3130L), at: None, came: false }))
   let _ = db.flush_soon()
   match core.answer_chat_topic(11L, mk_t([("station", base_codec::json_str(st1)), ("session", base_codec::json_str("wrong-s")), ("chatId", base_codec::json_str("stub-x"))]), host) {
-    Some(protocol::CoreEvent::Err(_, e)) => rop_must(e.code == "chat_selector_mismatch", "expected chat_selector_mismatch for stub row, got " + e.code)
+    Some(protocol::CoreEvent::Err(_, e)) => rop_must(e.code == "chat_selector_mismatch", "expected chat_selector_mismatch for stub row even with moved(st1, wrong-s), got " + e.code)
     _ => panic("expected chat_selector_mismatch for stub row with conflicting session")
   }
 
@@ -299,6 +305,33 @@ test "subscribe:chat chatId: chat_ident isolation, dual-sub hide safety, no-thre
     Some(protocol::CoreEvent::Err(_, e)) => panic("moved ambiguous dest must not fail: " + e.code + ": " + e.message)
     _ => panic("expected moved chat view")
   }
+  // P1-1: moved(st1, Bm-t) -> st2/3130 where st2 has B/3130 and X-other/3131 MUST reject (never fall back to B/3130).
+  let _ = store::put_moved_i64(db, st1, "Bm-t", Some(store::MovedToI64::{ station: st2, thread: Some(2130L), there: Some(3130L), at: None, came: false }))
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'B-at-3130', 3, 'Bm-t', 3130, 1, 1, 'done', '{\"id\":\"B-at-3130\",\"session\":\"Bm-t\",\"mine\":true}')", params=[base_codec::json_str(st2)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'X-at-3131', 4, 'Bm-t', 3131, 1, 1, 'done', '{\"id\":\"X-at-3131\",\"session\":\"Bm-t\",\"mine\":true}')", params=[base_codec::json_str(st2)])
+  let _ = db.flush_soon()
+  match core.answer_chat_topic(15L, mk_t([("station", base_codec::json_str(st1)), ("session", base_codec::json_str("Bm-t")), ("chatId", base_codec::json_str("X-at-3131"))]), host) {
+    Some(protocol::CoreEvent::Err(_, e)) => rop_must(e.code == "chat_selector_mismatch", "P1-1 thread contradiction must reject, got " + e.code)
+    _ => panic("P1-1: must NOT downgrade X-at-3131 to B-at-3130")
+  }
+  // P1-1: missing chatId on destination MUST wait with chat_id_missing (never fall back to B-at-3130).
+  match core.answer_chat_topic(16L, mk_t([("station", base_codec::json_str(st1)), ("session", base_codec::json_str("Bm-t")), ("chatId", base_codec::json_str("X-absent"))]), host) {
+    Some(protocol::CoreEvent::Waiting(_)) => {
+      let reason = core.take_chat_wait_reason()
+      rop_must(reason == "chat_id_missing", "P1-1 absent dest chatId must wait chat_id_missing, got " + reason)
+    }
+    _ => panic("P1-1: absent dest chatId must NOT fall back to B-at-3130")
+  }
+  // P1-1: stub chatId on destination (thread=0) MUST wait with chat_id_missing (never fall back to B-at-3130).
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'X-dest-stub', 5, 'Bm-t', 0, 1, 1, 'done', '{\"id\":\"X-dest-stub\",\"session\":\"Bm-t\",\"mine\":true}')", params=[base_codec::json_str(st2)])
+  let _ = db.flush_soon()
+  match core.answer_chat_topic(17L, mk_t([("station", base_codec::json_str(st1)), ("session", base_codec::json_str("Bm-t")), ("chatId", base_codec::json_str("X-dest-stub"))]), host) {
+    Some(protocol::CoreEvent::Waiting(_)) => {
+      let reason = core.take_chat_wait_reason()
+      rop_must(reason == "chat_id_missing", "P1-1 stub dest chatId must wait chat_id_missing, got " + reason)
+    }
+    _ => panic("P1-1: stub dest chatId must NOT fall back to B-at-3130")
+  }
   // Moved chatId with conflicting session on readable destination MUST reject.
   let _ = store::put_moved_i64(db, st1, "BadS", Some(store::MovedToI64::{ station: st2, thread: Some(2130L), there: Some(3130L), at: None, came: false }))
   let _ = db.flush_soon()
@@ -317,6 +350,37 @@ test "subscribe:chat chatId: chat_ident isolation, dual-sub hide safety, no-thre
     }
     _ => panic("moved chatId to unreadable destination must wait")
   }
+  // P1-2 + P1-3: chatId-only with id != session across real multi-hop move (st1 -> st_mid -> st2),
+  // plus focus refresh, destination disconnect/link-surface match, and chat_reads_touched match.
+  let st_mid = "ws/st-mid"
+  let st_other = "ws/st-other"
+  let _ = store::put_moved_i64(db, st1, "hop-s", Some(store::MovedToI64::{ station: st_mid, thread: Some(10L), there: Some(20L), at: None, came: false }))
+  let _ = store::put_moved_i64(db, st_mid, "hop-s", Some(store::MovedToI64::{ station: st2, thread: Some(20L), there: Some(3132L), at: None, came: false }))
+  let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, 3132, 1, 2, 0, 1, 1002, 1002, 'ember', 'hop-s', '{\"id\":3132,\"surface\":\"ember\",\"last\":2,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')", params=[base_codec::json_str(st2)])
+  let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES (?, 0, 'hop-x', 6, 'hop-s', 3132, 1, 1, 'done', '{\"id\":\"hop-x\",\"session\":\"hop-s\",\"mine\":true}')", params=[base_codec::json_str(st2)])
+  let _ = db.flush_soon()
+  let t_hop = mk_t([("station", base_codec::json_str(st1)), ("chatId", base_codec::json_str("hop-x"))])
+  match core.answer_chat_topic(18L, t_hop, host) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(cv))) => {
+      let tid = match cv.thread { Some(th) => th.id; None => -1L }
+      rop_must(tid == 3132L, "P1-2 multi-hop chatId-only must resolve thread 3132, got " + tid.to_string())
+      rop_must(cv.chat_id == Some("hop-x"), "P1-2 multi-hop chatId-only must preserve chatId=hop-x")
+      rop_must(cv.thread_station == Some(st2), "P1-2 multi-hop chatId-only must report dest station")
+    }
+    Some(protocol::CoreEvent::Err(_, e)) => panic("P1-2 multi-hop chatId-only failed: " + e.code + ": " + e.message)
+    _ => panic("P1-2: expected view for multi-hop chatId-only")
+  }
+  rop_must(core.chat_topic_matches_focus_targets(t_hop, [(st2, Some(3132), None)]), "P1-3 focus target on dest thread must match chatId-only topic")
+  rop_must(!core.chat_topic_matches_focus_targets(t_hop, [(st2, Some(9999), None)]), "P1-3 unrelated focus target must NOT match chatId-only topic")
+  rop_must(core.chat_topic_at(t_hop, st2), "P1-3 chat_topic_at must match moved dest station for chatId-only topic")
+  rop_must(!core.chat_topic_at(t_hop, st_other), "P1-3 chat_topic_at must NOT match unrelated station")
+  let link_preds = core.link_surface_refresh_many([st2])
+  let mut matched_chat_link = false
+  for lp in link_preds {
+    if lp.0 == "chat" && (lp.1)(t_hop) { matched_chat_link = true }
+  }
+  rop_must(matched_chat_link, "P1-3 link_surface_refresh_many([dest]) must refresh moved chatId-only topic")
+  rop_must(core.chat_reads_touched(t_hop, [(st2, "hop-x")], [], Map::new()), "P1-3 chat_reads_touched must match moved dest for chatId-only topic")
 
   core.stop()
   sq.dispose()

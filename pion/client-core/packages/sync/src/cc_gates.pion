@@ -359,8 +359,37 @@ enum ExplicitChatIdCheck {
   Mismatch(String)
 }
 
-/// R23b P1-2 + R24 P1-3: verify an explicit `chatId` against `chat(station, id)` BEFORE any `session` fallback lookup.
-/// If the row is absent locally, check whether the session (or chat id) already moved to another station.
+fn chat_row_by_id_active_first(
+  db : sql::Sql,
+  st : String,
+  cid : String,
+) -> sql::SqlResult[Option[(Int64, String)]] {
+  match store::row_typed(
+    db,
+    "SELECT thread, json FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 LIMIT 1",
+    [sql::SqlParam::Text(st), sql::SqlParam::Text(cid)],
+    fn(r : sql::SqlRow) -> (Int64, String) { (r.col_int64(0), r.col_text(1)) },
+  ) {
+    sql::SqlResult::Ok(Some(row)) => sql::SqlResult::Ok(Some(row))
+    sql::SqlResult::Ok(None) => store::row_typed(
+      db,
+      "SELECT thread, json FROM chat WHERE station = ?1 AND archived = 1 AND id = ?2 LIMIT 1",
+      [sql::SqlParam::Text(st), sql::SqlParam::Text(cid)],
+      fn(r : sql::SqlRow) -> (Int64, String) { (r.col_int64(0), r.col_text(1)) },
+    )
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+fn chat_id_json_session(raw : String) -> Option[String] {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(rj) => j_opt_str(rj, "session")
+    _ => None
+  }
+}
+
+/// R23b P1-2 + R24 P1-3: verify an explicit `chatId` against `chat(station, archived, id)` BEFORE any `session` fallback lookup.
+/// If the row is absent locally, follow `moved` (never downgrading an explicit `chatId` back to a sibling sharing `session`).
 fn ClientCore::resolve_explicit_chat_id_thread(
   self : ClientCore,
   st : String,
@@ -370,84 +399,120 @@ fn ClientCore::resolve_explicit_chat_id_thread(
 ) -> ExplicitChatIdCheck {
   let cid = match chat_id { Some(c) if c.length() > 0 => c; _ => return ExplicitChatIdCheck::NotGiven }
   if !self.can_read_station(st) { return ExplicitChatIdCheck::Missing }
-  let rows = match store::rows_typed(
-    self.db,
-    "SELECT thread, json FROM chat WHERE station = ?1 AND id = ?2 ORDER BY archived ASC LIMIT 1",
-    [sql::SqlParam::Text(st), sql::SqlParam::Text(cid)],
-    fn(r : sql::SqlRow) -> (Int64, String) { (r.col_int64(0), r.col_text(1)) },
-  ) {
-    sql::SqlResult::Ok(rs) => rs
+  let local_row = match chat_row_by_id_active_first(self.db, st, cid) {
+    sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(_) => return ExplicitChatIdCheck::Missing
   }
-  if rows.length() != 1 || rows[0].0 <= 0L {
-    if th_i64_opt.is_none() {
-      let keys : Array[String] = []
-      if let Some(sk) = sess_opt { if sk.length() > 0 { keys.push(sk) } }
-      if !keys.contains(cid) { keys.push(cid) }
-      for mk in keys {
-        if let sql::SqlResult::Ok(Some(loc)) = store::resolve_chat_now_i64(self.db, st, mk) {
-          if loc.station != st {
-            if !self.can_read_station(loc.station) {
-              return ExplicitChatIdCheck::Moved(loc.station, loc.thread, None)
-            }
-            let (eff_dst_th, keep_cid) = match store::row_typed(
-              self.db,
-              "SELECT thread, json FROM chat WHERE station = ?1 AND id = ?2 ORDER BY archived ASC LIMIT 1",
-              [sql::SqlParam::Text(loc.station), sql::SqlParam::Text(cid)],
-              fn(r : sql::SqlRow) -> (Int64, String) { (r.col_int64(0), r.col_text(1)) },
-            ) {
-              sql::SqlResult::Ok(Some((dst_th, dst_raw))) if dst_th > 0L => {
-                if let Some(sk) = sess_opt {
-                  if sk.length() > 0 && cid != sk {
-                    let row_sess = match base_codec::json_parse(dst_raw) {
-                      base_codec::JsonParseResult::Ok(rj) => j_opt_str(rj, "session")
-                      _ => None
-                    }
-                    if row_sess != Some(sk) { return ExplicitChatIdCheck::Mismatch("session does not match chatId") }
-                  }
-                }
-                match loc.thread {
-                  Some(lt) if lt == dst_th => (Some(dst_th), Some(cid))
-                  Some(lt) => (Some(lt), None)
-                  None => (Some(dst_th), Some(cid))
-                }
-              }
-              _ => (loc.thread, None)
-            }
-            return ExplicitChatIdCheck::Moved(loc.station, eff_dst_th, keep_cid)
+  match local_row {
+    Some((row_th, row_raw)) if row_th > 0L => {
+      if let Some(t) = th_i64_opt {
+        if t != row_th { return ExplicitChatIdCheck::Mismatch("chatId belongs to a different thread") }
+      }
+      if let Some(sk) = sess_opt {
+        if sk.length() > 0 && cid != sk {
+          if chat_id_json_session(row_raw) != Some(sk) {
+            return ExplicitChatIdCheck::Mismatch("session does not match chatId")
           }
         }
       }
+      return ExplicitChatIdCheck::Verified(row_th)
     }
-    if rows.length() == 1 {
+    Some((_, row_raw)) => {
+      // Check local stub row conflict BEFORE following moved(st, session) so a stub mismatch is never bypassed.
       if let Some(sk) = sess_opt {
         if sk.length() > 0 && cid != sk {
-          let row_sess = match base_codec::json_parse(rows[0].1) {
-            base_codec::JsonParseResult::Ok(rj) => j_opt_str(rj, "session")
-            _ => None
-          }
-          if let Some(rs) = row_sess {
+          if let Some(rs) = chat_id_json_session(row_raw) {
             if rs != sk { return ExplicitChatIdCheck::Mismatch("session does not match chatId") }
           }
         }
       }
     }
-    return ExplicitChatIdCheck::Missing
+    None => ()
   }
-  let (row_th, row_raw) = rows[0]
-  if let Some(t) = th_i64_opt {
-    if t != row_th { return ExplicitChatIdCheck::Mismatch("chatId belongs to a different thread") }
-  }
-  if let Some(sk) = sess_opt {
-    if sk.length() > 0 && cid != sk {
-      let row_sess = match base_codec::json_parse(row_raw) {
-        base_codec::JsonParseResult::Ok(rj) => j_opt_str(rj, "session")
-        _ => None
+  if th_i64_opt.is_none() {
+    let keys : Array[String] = []
+    if let Some(sk) = sess_opt { if sk.length() > 0 { keys.push(sk) } }
+    if !keys.contains(cid) { keys.push(cid) }
+    for mk in keys {
+      if let sql::SqlResult::Ok(Some(loc)) = store::resolve_chat_now_i64(self.db, st, mk) {
+        if loc.station != st {
+          if !self.can_read_station(loc.station) {
+            return ExplicitChatIdCheck::Moved(loc.station, loc.thread, None)
+          }
+          match chat_row_by_id_active_first(self.db, loc.station, cid) {
+            sql::SqlResult::Ok(Some((dst_th, dst_raw))) if dst_th > 0L => {
+              if let Some(sk) = sess_opt {
+                if sk.length() > 0 && cid != sk {
+                  if chat_id_json_session(dst_raw) != Some(sk) {
+                    return ExplicitChatIdCheck::Mismatch("session does not match chatId")
+                  }
+                }
+              }
+              match loc.thread {
+                Some(lt) if lt != dst_th => return ExplicitChatIdCheck::Mismatch("chatId belongs to a different thread")
+                _ => return ExplicitChatIdCheck::Moved(loc.station, Some(dst_th), Some(cid))
+              }
+            }
+            sql::SqlResult::Ok(Some((_, dst_raw))) => {
+              if let Some(sk) = sess_opt {
+                if sk.length() > 0 && cid != sk {
+                  if let Some(rs) = chat_id_json_session(dst_raw) {
+                    if rs != sk { return ExplicitChatIdCheck::Mismatch("session does not match chatId") }
+                  }
+                }
+              }
+              return ExplicitChatIdCheck::Missing
+            }
+            sql::SqlResult::Ok(None) => return ExplicitChatIdCheck::Missing
+            sql::SqlResult::Err(_) => return ExplicitChatIdCheck::Missing
+          }
+        }
       }
-      if row_sess != Some(sk) { return ExplicitChatIdCheck::Mismatch("session does not match chatId") }
+    }
+    // P1-2: when no `session` was given and `chatId != session`, walk `moved` PK-prefix destinations
+    // (0 rows / 0 extra reads when `st` has no outgoing moves) and verify the hit row's `(st, d_session)` move chain.
+    let no_sess = match sess_opt { Some(sk) => sk.length() == 0; None => true }
+    if no_sess {
+      let queue : Array[String] = [st]
+      let seen : Array[String] = [st]
+      let mut qi = 0
+      while qi < queue.length() {
+        let cur = queue[qi]
+        qi += 1
+        let dests = match store::rows_typed(
+          self.db,
+          "SELECT DISTINCT there_station FROM moved WHERE station = ?1",
+          [sql::SqlParam::Text(cur)],
+          fn(r : sql::SqlRow) -> String { r.col_text(0) },
+        ) {
+          sql::SqlResult::Ok(ds) => ds
+          sql::SqlResult::Err(_) => []
+        }
+        for dst in dests {
+          if dst.length() == 0 || seen.contains(dst) { continue }
+          if seen.length() >= 64 { break }
+          seen.push(dst)
+          queue.push(dst)
+          if dst == st || !self.can_read_station(dst) { continue }
+          match chat_row_by_id_active_first(self.db, dst, cid) {
+            sql::SqlResult::Ok(Some((dst_th, dst_raw))) if dst_th > 0L => {
+              if let Some(ds) = chat_id_json_session(dst_raw) {
+                if ds.length() > 0 {
+                  if let sql::SqlResult::Ok(Some(loc)) = store::resolve_chat_now_i64(self.db, st, ds) {
+                    if loc.station == dst && (loc.thread.is_none() || loc.thread == Some(dst_th)) {
+                      return ExplicitChatIdCheck::Moved(dst, Some(dst_th), Some(cid))
+                    }
+                  }
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+      }
     }
   }
-  ExplicitChatIdCheck::Verified(row_th)
+  ExplicitChatIdCheck::Missing
 }
 
 fn ClientCore::resolve_moved_chat_target_with_miss(

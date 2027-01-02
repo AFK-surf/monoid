@@ -1083,8 +1083,8 @@ test "wire_subscribe_chat_chatid_disambiguates_skips_union_normalizes_empty_move
   let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES ('ws/s0', 3002, 1, 1, 0, 1, 1001, 1001, 'ember', 'amb-s', '{\"id\":3002,\"surface\":\"ember\",\"last\":1,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')")
   let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES ('ws/s0', 0, 'amb-a', 1, 'amb-s', 3001, 1, 1, 'done', '{\"id\":\"amb-a\",\"session\":\"amb-s\",\"thread\":3001,\"title\":\"Ambiguous A\",\"mine\":true}')")
   let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES ('ws/s0', 0, 'amb-b', 2, 'amb-s', 3002, 1, 1, 'done', '{\"id\":\"amb-b\",\"session\":\"amb-s\",\"thread\":3002,\"title\":\"Ambiguous B\",\"mine\":true}')")
-  // Moved chat reachable by {station, chatId} only (no thread, no session).
-  let _ = store::put_moved_i64(db, "ws/s0", "mv-x", Some(store::MovedToI64::{ station: "ws/s1", thread: Some(3003L), there: Some(3003L), at: None, came: false }))
+  // Moved chat reachable by {station, chatId} only (real production move shape: keyed by session='mv-s' != id='mv-x').
+  let _ = store::put_moved_i64(db, "ws/s0", "mv-s", Some(store::MovedToI64::{ station: "ws/s1", thread: Some(3003L), there: Some(3003L), at: None, came: false }))
   let _ = db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES ('ws/s1', 3003, 1, 1, 0, 1, 1002, 1002, 'ember', 'mv-s', '{\"id\":3003,\"surface\":\"ember\",\"last\":1,\"read\":0,\"unread\":1,\"createdAt\":1,\"updatedAt\":1,\"people\":[]}')")
   let _ = db.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, tone, json) VALUES ('ws/s1', 0, 'mv-x', 1, 'mv-s', 3003, 1, 1, 'done', '{\"id\":\"mv-x\",\"session\":\"mv-s\",\"thread\":3003,\"title\":\"Moved Chat X\",\"mine\":true}')")
   let _ = db.flush_soon()
@@ -1095,14 +1095,21 @@ test "wire_subscribe_chat_chatid_disambiguates_skips_union_normalizes_empty_move
     }
     false
   }
+  let saw_order_archived = fn(logs : Array[SqlLogEntry]) -> Bool {
+    for l in logs {
+      if l.sql.contains("ORDER BY archived") { return true }
+    }
+    false
+  }
 
-  // 1. Explicit chatId='amb-b' disambiguates session='amb-s' and SKIPS UNION ALL ambiguity query.
+  // 1. Explicit chatId='amb-b' disambiguates session='amb-s', SKIPS UNION ALL, and uses exact PK lookup (no ORDER BY archived).
   tp.logs.clear(); tp.enabled = true
   let out_b = w35_ok_wire(rt_wire_must(core, "{\"id\":1,\"subscribe\":{\"topic\":\"chat\",\"station\":\"ws/s0\",\"session\":\"amb-s\",\"chatId\":\"amb-b\"}}", "sub amb-b"), "sub amb-b")
   tp.enabled = false
   w35_must(out_b.contains("\"title\":\"Ambiguous B\""), "expected Ambiguous B, got: " + out_b)
   w35_must(out_b.contains("\"chatId\":\"amb-b\""), "expected chatId=amb-b, got: " + out_b)
   w35_must(!saw_union(tp.logs), "explicit chatId=amb-b must skip UNION ALL ambiguity query")
+  w35_must(!saw_order_archived(tp.logs), "explicit chatId lookup must use exact (station, archived, id) PK lookup, not ORDER BY archived")
 
   // 2. Explicit chatId='amb-a' hits the sibling on the same session and also SKIPS UNION ALL.
   tp.logs.clear(); tp.enabled = true

@@ -518,15 +518,26 @@ pub fn project_chat_by_params(
     let mut picked_explicit = false
     if let Some(cid) = chat_id {
       if cid.length() > 0 {
-        match store::rows_typed(
+        let hit_0 = store::row_typed(
           db,
-          "SELECT archived, json FROM chat WHERE station = ?1 AND id = ?2 ORDER BY archived ASC LIMIT 1",
+          "SELECT archived, json FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 LIMIT 1",
           [sql::SqlParam::Text(eff_station), sql::SqlParam::Text(cid)],
           fn(r : sql::SqlRow) -> (Int, String) { (r.col_int(0), r.col_text(1)) },
-        ) {
-          sql::SqlResult::Ok(rs) if rs.length() == 1 => {
-            let rec_j = parse_json_or_null(rs[0].1)
-            eff_archived = rs[0].0 != 0 || json_is_archived(rec_j)
+        )
+        let hit = match hit_0 {
+          sql::SqlResult::Ok(Some(r)) => sql::SqlResult::Ok(Some(r))
+          sql::SqlResult::Ok(None) => store::row_typed(
+            db,
+            "SELECT archived, json FROM chat WHERE station = ?1 AND archived = 1 AND id = ?2 LIMIT 1",
+            [sql::SqlParam::Text(eff_station), sql::SqlParam::Text(cid)],
+            fn(r : sql::SqlRow) -> (Int, String) { (r.col_int(0), r.col_text(1)) },
+          )
+          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        }
+        match hit {
+          sql::SqlResult::Ok(Some(row_pair)) => {
+            let rec_j = parse_json_or_null(row_pair.1)
+            eff_archived = row_pair.0 != 0 || json_is_archived(rec_j)
             if eff_meta.is_none() { eff_meta = Some(rec_j) }
             eff_thread = j_opt_int(rec_j, "thread")
             suppress_chat_id = false
@@ -609,15 +620,26 @@ pub fn project_chat_by_params(
         let chat_guard0_ok = !(chat_guard0.settle(db) is store::DbSettle::Unusable)
         if let Some(cid) = chat_id {
           if cid.length() > 0 {
-            match store::rows_typed(
+            let hit_0 = store::row_typed(
               db,
-              "SELECT archived, json FROM chat WHERE station = ?1 AND id = ?2 AND thread = ?3 LIMIT 1",
+              "SELECT archived, json FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2 AND thread = ?3 LIMIT 1",
               [sql::SqlParam::Text(eff_station), sql::SqlParam::Text(cid), sql::SqlParam::Int(th)],
               fn(r : sql::SqlRow) -> (Int, String) { (r.col_int(0), r.col_text(1)) },
-            ) {
-              sql::SqlResult::Ok(rs) if rs.length() == 1 => {
-                eff_archived = rs[0].0 != 0
-                let row = parse_json_or_null(rs[0].1)
+            )
+            let hit = match hit_0 {
+              sql::SqlResult::Ok(Some(r)) => sql::SqlResult::Ok(Some(r))
+              sql::SqlResult::Ok(None) => store::row_typed(
+                db,
+                "SELECT archived, json FROM chat WHERE station = ?1 AND archived = 1 AND id = ?2 AND thread = ?3 LIMIT 1",
+                [sql::SqlParam::Text(eff_station), sql::SqlParam::Text(cid), sql::SqlParam::Int(th)],
+                fn(r : sql::SqlRow) -> (Int, String) { (r.col_int(0), r.col_text(1)) },
+              )
+              sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+            }
+            match hit {
+              sql::SqlResult::Ok(Some(row_pair)) => {
+                eff_archived = row_pair.0 != 0
+                let row = parse_json_or_null(row_pair.1)
                 eff_meta = Some(row)
                 suppress_chat_id = false
                 picked_meta = true

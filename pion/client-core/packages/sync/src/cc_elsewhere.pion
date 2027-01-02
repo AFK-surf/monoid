@@ -245,7 +245,9 @@ fn chat_connect_bots(agents : Array[views::ShownChatAgent], overview : base_code
 }
 
 /// What a chat topic is known by among those shown (`station`, `thread`, `session` / `key`, optional `chatId`).
+/// Length-prefixed so control characters inside `station`, `session`, or `chatId` can never collide.
 pub fn chat_ident(topic : protocol::Topic) -> String {
+  let st = topic_text(topic, "station")
   let th = match topic.param_int64("thread") {
     Some(n) => n.to_string()
     None => match topic.param_num("thread") {
@@ -257,11 +259,8 @@ pub fn chat_ident(topic : protocol::Topic) -> String {
     Some(s) => s
     None => topic.param_str("key").unwrap_or("")
   }
-  let base = topic_text(topic, "station") + "\u{1}" + th + "\u{1}" + sess
-  match topic.param_nonempty_str("chatId") {
-    Some(cid) => base + "\u{1}" + cid
-    None => base
-  }
+  let cid = topic.param_nonempty_str("chatId").unwrap_or("")
+  st.length().to_string() + ":" + st + "|" + th + "|" + sess.length().to_string() + ":" + sess + "|" + cid.length().to_string() + ":" + cid
 }
 
 /// The transcripts the chats shown read what was said in Slack of (`$slack-said`, `#sources`' `live`), each once.
@@ -731,8 +730,18 @@ pub fn ClientCore::chat_reads_touched(
       }
     }
     if tcid.length() > 0 {
+      let moved_dst = match self.resolve_explicit_chat_id_thread(norm_tst, Some(tcid), None, if tsess.length() > 0 { Some(tsess) } else { None }) {
+        ExplicitChatIdCheck::Moved(dst, _, _) => Some(dst)
+        _ => None
+      }
+      let norm_dst = match moved_dst { Some(d) => Some(self.page_station(d)); None => None }
       for pair in sessions {
-        if pair.1 == tcid && (pair.0 == tst || pair.0 == norm_tst || self.page_station(pair.0) == norm_tst) { return true }
+        let on_origin = pair.0 == tst || pair.0 == norm_tst || self.page_station(pair.0) == norm_tst
+        let on_dst = match (moved_dst, norm_dst) {
+          (Some(d), Some(nd)) => pair.0 == d || pair.0 == nd || self.page_station(pair.0) == nd
+          _ => false
+        }
+        if (on_origin || on_dst) && (pair.1 == tcid || (tsess.length() > 0 && pair.1 == tsess)) { return true }
       }
     }
   }
