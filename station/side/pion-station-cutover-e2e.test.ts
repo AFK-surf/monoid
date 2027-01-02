@@ -3404,26 +3404,32 @@ test("W17C-1 R2 (P0-6): Native --internal-replica-restore safety matrix (6c-6j: 
     }
   }
 
-  // (6d-io-fail-atomic-retry) Empty 0-table v13 DB + RLIMIT_FSIZE -> fails cleanly, 0 tables, then retry succeeds!
-  {
-    const dir = freshDir("r2-6d-fsize");
+  // (6d-io-fail-atomic-retry) Empty 0-table v13 DB + RLIMIT_FSIZE -> fails cleanly, no hot journal, 0 tables, then retry succeeds!
+  for (const fsizeLimit of [304, 16] as const) {
+    const dir = freshDir(`r2-6d-fsize-${fsizeLimit}`);
     const dataDir = join(dir, "data");
     stageRestore(dataDir);
     const dbPath = join(dataDir, "stillfail.db");
     const emptyDb = new DatabaseSync(dbPath);
-    emptyDb.exec("PRAGMA user_version = 13;");
+    emptyDb.exec("PRAGMA journal_mode = DELETE; PRAGMA user_version = 13;");
     emptyDb.close();
-    const failRes = runInternalRestore(dataDir, dbPath, 'trap "" XFSZ; ulimit -f 304;');
-    assert.notEqual(failRes.status, 0, `6d-fsize must fail under ulimit -f 304`);
-    assert.equal(existsSync(join(dataDir, "restore", "ready.json")), true, "6d-fsize preserves restore/ready.json");
+    const inoBefore = statSync(dbPath).ino;
+    const failRes = runInternalRestore(dataDir, dbPath, `trap "" XFSZ; ulimit -f ${fsizeLimit};`);
+    assert.notEqual(failRes.status, 0, `6d-fsize must fail under ulimit -f ${fsizeLimit}`);
+    assert.equal(existsSync(join(dataDir, "restore", "ready.json")), true, `6d-fsize(${fsizeLimit}) preserves restore/ready.json`);
+    assert.equal(existsSync(`${dbPath}-journal`), false, `6d-fsize(${fsizeLimit}) must not leave hot rollback journal`);
+    assert.equal(statSync(dbPath).ino, inoBefore, `6d-fsize(${fsizeLimit}) preserves inode`);
     const chk0 = new DatabaseSync(dbPath, { readOnly: true });
     const t0 = (chk0.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").get() as { n: number }).n;
+    const jm0 = (chk0.prepare("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode;
     chk0.close();
-    assert.equal(t0, 0, "6d-fsize leaves 0 tables after rollback");
+    assert.equal(t0, 0, `6d-fsize(${fsizeLimit}) leaves 0 tables after rollback`);
+    assert.equal(jm0, "delete", `6d-fsize(${fsizeLimit}) preserves journal_mode`);
 
     const okRes = runInternalRestore(dataDir, dbPath);
-    assert.equal(okRes.status, 0, `6d-retry must succeed: ${okRes.stdout}\n${okRes.stderr}`);
-    assert.equal(existsSync(join(dataDir, "restore")), false, "6d-retry cleans restore/");
+    assert.equal(okRes.status, 0, `6d-retry(${fsizeLimit}) must succeed: ${okRes.stdout}\n${okRes.stderr}`);
+    assert.equal(existsSync(join(dataDir, "restore")), false, `6d-retry(${fsizeLimit}) cleans restore/`);
+    assert.equal(statSync(dbPath).ino, inoBefore, `6d-retry(${fsizeLimit}) preserves inode`);
   }
 
   // (6e-higher-user-version) user_version=99 -> exits non-zero, preserves DB bytes + restore/
