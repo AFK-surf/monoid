@@ -437,3 +437,123 @@ test "sql lock diag: streaming RETURNING writes omit sameProcess in autocommit a
   a.close()
   lock_diag_cleanup(path)
 }
+
+fn make_lock_win(lock_count : Int, events : Array[sql_db::SqlLockEvent]) -> sql_db::SqlQueryWindow {
+  sql_db::SqlQueryWindow::{
+    count: 0,
+    total_ms: 0L,
+    max_ms: 0L,
+    slow_count: 0,
+    slow_events: [],
+    lock_count,
+    lock_events: events,
+    by: Map::new(),
+  }
+}
+
+test "sql_lock_log: aggregates transient zero-timeout conflicts to info and keeps warn for waiting or slow" {
+  // 1. Nine same-source transient events (busy_timeout_ms == 0 && ms < 50) -> 0 WARN, 1 INFO (count=9).
+  let burst : Array[sql_db::SqlLockEvent] = []
+  for i in 0..<9 {
+    let hms : Int64 = if i == 5 { 42L } else { (i + 1).to_int64() }
+    let hsql = if i == 5 { "UPDATE t SET peak=?" } else { "BEGIN IMMEDIATE" }
+    let ev_ms : Int64 = if i == 2 { 12L } else { 0L }
+    burst.push(sql_db::SqlLockEvent::{
+      sql: "INSERT INTO meta_idx VALUES (?)",
+      ms: ev_ms,
+      busy_timeout_ms: 0,
+      ext_code: 5,
+      by: "prewarm_session_counts",
+      holder_by: Some("writer_a"),
+      holder_ms: Some(hms),
+      holder_sql: Some(hsql),
+    })
+  }
+  let warns1 : Array[String] = []
+  let infos1 : Array[String] = []
+  emit_sql_lock_events_with(
+    make_lock_win(9, burst),
+    fn(fields : Array[(String, base_codec::Json)]) -> Unit { warns1.push(base_codec::json_stringify(base_codec::json_obj(fields))) },
+    emit_info=Some(fn(fields : Array[(String, base_codec::Json)]) -> Unit { infos1.push(base_codec::json_stringify(base_codec::json_obj(fields))) }),
+  )
+  debug_assert(warns1.length() == 0, "transient burst must emit 0 warnings, got " + warns1.length().to_string())
+  debug_assert(infos1.length() == 1, "transient burst must emit 1 info, got " + infos1.length().to_string())
+  debug_assert(infos1[0].contains("\"count\":9"), "expected count=9: " + infos1[0])
+  debug_assert(infos1[0].contains("\"maxMs\":12"), "expected maxMs=12: " + infos1[0])
+  debug_assert(infos1[0].contains("\"holderBy\":\"writer_a\""), "expected holderBy: " + infos1[0])
+  debug_assert(infos1[0].contains("\"holderMs\":42"), "expected max holderMs=42: " + infos1[0])
+  debug_assert(infos1[0].contains("\"holderSql\":\"UPDATE t SET peak=?\""), "expected peak holderSql: " + infos1[0])
+
+  // 2. busy_timeout_ms == 100, ms == 201 -> emits WARNING normally.
+  let waiting_ev = sql_db::SqlLockEvent::{
+    sql: "UPDATE t SET x=?",
+    ms: 201L,
+    busy_timeout_ms: 100,
+    ext_code: 5,
+    by: "caller_wait",
+    holder_by: Some("writer_b"),
+    holder_ms: Some(250L),
+    holder_sql: Some("UPDATE t SET y=?"),
+  }
+  let warns2 : Array[String] = []
+  let infos2 : Array[String] = []
+  emit_sql_lock_events_with(
+    make_lock_win(1, [waiting_ev]),
+    fn(fields : Array[(String, base_codec::Json)]) -> Unit { warns2.push(base_codec::json_stringify(base_codec::json_obj(fields))) },
+    emit_info=Some(fn(fields : Array[(String, base_codec::Json)]) -> Unit { infos2.push(base_codec::json_stringify(base_codec::json_obj(fields))) }),
+  )
+  debug_assert(warns2.length() == 1 && infos2.length() == 0, "waiting event must warn")
+  debug_assert(warns2[0].contains("\"busyTimeoutMs\":100") && warns2[0].contains("\"ms\":201"), "waiting fields: " + warns2[0])
+  debug_assert(warns2[0].contains("\"holderBy\":\"writer_b\"") && !warns2[0].contains("\"count\""), "waiting keeps warn format: " + warns2[0])
+
+  // 3. busy_timeout_ms == 0, ms == 50 -> emits WARNING normally (boundary).
+  let slow_ev = sql_db::SqlLockEvent::{
+    sql: "DELETE FROM t WHERE id=?",
+    ms: 50L,
+    busy_timeout_ms: 0,
+    ext_code: 5,
+    by: "caller_slow",
+    holder_by: Some("writer_c"),
+    holder_ms: Some(60L),
+    holder_sql: Some("COMMIT"),
+  }
+  let warns3 : Array[String] = []
+  let infos3 : Array[String] = []
+  emit_sql_lock_events_with(
+    make_lock_win(1, [slow_ev]),
+    fn(fields : Array[(String, base_codec::Json)]) -> Unit { warns3.push(base_codec::json_stringify(base_codec::json_obj(fields))) },
+    emit_info=Some(fn(fields : Array[(String, base_codec::Json)]) -> Unit { infos3.push(base_codec::json_stringify(base_codec::json_obj(fields))) }),
+  )
+  debug_assert(warns3.length() == 1 && infos3.length() == 0, "ms==50 zero-timeout event must warn")
+  debug_assert(warns3[0].contains("\"ms\":50") && warns3[0].contains("\"holderBy\":\"writer_c\""), "slow fields: " + warns3[0])
+
+  // 4. Separate groups for distinct holder_by (including None -> Some(0L) upgrade) and droppedLockEvents placement.
+  let mixed : Array[sql_db::SqlLockEvent] = [
+    sql_db::SqlLockEvent::{ sql: "S1", ms: 1L, busy_timeout_ms: 0, ext_code: 5, by: "prewarm", holder_by: None, holder_ms: None, holder_sql: None },
+    sql_db::SqlLockEvent::{ sql: "S2", ms: 2L, busy_timeout_ms: 0, ext_code: 5, by: "prewarm", holder_by: None, holder_ms: Some(0L), holder_sql: Some("H0") },
+    sql_db::SqlLockEvent::{ sql: "S3", ms: 3L, busy_timeout_ms: 0, ext_code: 5, by: "prewarm", holder_by: Some("w1"), holder_ms: Some(5L), holder_sql: Some("H1") },
+    waiting_ev,
+  ]
+  let warns4 : Array[String] = []
+  let infos4 : Array[String] = []
+  emit_sql_lock_events_with(
+    make_lock_win(7, mixed),
+    fn(fields : Array[(String, base_codec::Json)]) -> Unit { warns4.push(base_codec::json_stringify(base_codec::json_obj(fields))) },
+    emit_info=Some(fn(fields : Array[(String, base_codec::Json)]) -> Unit { infos4.push(base_codec::json_stringify(base_codec::json_obj(fields))) }),
+  )
+  debug_assert(infos4.length() == 2 && warns4.length() == 1, "expected 2 info groups and 1 warn")
+  debug_assert(infos4[0].contains("\"count\":2") && infos4[0].contains("\"holderMs\":0") && infos4[0].contains("\"holderSql\":\"H0\""), "group 0: " + infos4[0])
+  debug_assert(!infos4[0].contains("droppedLockEvents") && !infos4[1].contains("droppedLockEvents"), "infos omit dropped when warn exists")
+  debug_assert(warns4[0].contains("\"droppedLockEvents\":3"), "warn carries dropped=3: " + warns4[0])
+
+  // 5. Transient-only overflow attaches droppedLockEvents to the last INFO group.
+  let warns5 : Array[String] = []
+  let infos5 : Array[String] = []
+  emit_sql_lock_events_with(
+    make_lock_win(12, burst),
+    fn(fields : Array[(String, base_codec::Json)]) -> Unit { warns5.push(base_codec::json_stringify(base_codec::json_obj(fields))) },
+    emit_info=Some(fn(fields : Array[(String, base_codec::Json)]) -> Unit { infos5.push(base_codec::json_stringify(base_codec::json_obj(fields))) }),
+  )
+  debug_assert(warns5.length() == 0 && infos5.length() == 1, "transient overflow emits 1 info")
+  debug_assert(infos5[0].contains("\"count\":9") && infos5[0].contains("\"droppedLockEvents\":3"), "transient overflow dropped=3: " + infos5[0])
+}
