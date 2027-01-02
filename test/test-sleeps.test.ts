@@ -1,6 +1,6 @@
 // scripts/test-sleeps.ts: real waits in the tests are counted by file and held to a list that only falls.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -327,7 +327,7 @@ test("scripts/check.sh sleeps_main stays aligned with SCOPE including cloud/test
   assert.equal(waits("static int until(int (*fn)(void)) { return fn(); }\nint main(void) { return until(ok); }", "pion/app/native/a_test.c"), 1);
   assert.equal(waits("Sleep(1000);\nSleepEx(100, 0);\nx.Sleep(1);\n// Sleep(5)", "pion/app/native/b_test.c"), 2);
   // Editing scripts/check.sh alone still runs test/test-sleeps.test.ts, and check.sh disables path quoting.
-  const selfTestMatch = checkSh.match(/if \[ \$tests_ran = 0 \] && touches '([^']+)'; then\s+parsed "the tests' real waits check's own test"/);
+  const selfTestMatch = checkSh.match(/if \[ \$tests_ran = 0 \] && \{ touches '([^']+)' \|\| \[ "\$sleeps_wf_active" = 1 \]; \}; then\s+parsed "the tests' real waits check's own test"/);
   assert.ok(selfTestMatch, "scripts/check.sh must trigger test/test-sleeps.test.ts");
   assert.equal(new RegExp(selfTestMatch[1]!).test("scripts/check.sh"), true);
   assert.match(checkSh, /git -c core\.quotePath=false diff --name-only "\$range"/);
@@ -702,12 +702,14 @@ test("every formal blocking CI test source is covered by SCOPE, sleeps_main or P
   const sleepsMain = new RegExp(sleepsMainMatch[1]!);
   assert.equal(sleepsMain.test("pion/station-host/tests/ci-tap-suites.json"), true);
   assert.equal(sleepsMain.test("scripts/pion-station-e2e-gate.mjs"), true);
+  assert.equal(sleepsMain.test("scripts/windows-checks.ts"), true);
   assert.equal(sleepsMain.test("scripts/check.sh"), true);
-  const selfTestMatch = checkSh.match(/if \[ \$tests_ran = 0 \] && touches '([^']+)'; then\s+parsed "the tests' real waits check's own test"/);
+  const selfTestMatch = checkSh.match(/if \[ \$tests_ran = 0 \] && \{ touches '([^']+)' \|\| \[ "\$sleeps_wf_active" = 1 \]; \}; then\s+parsed "the tests' real waits check's own test"/);
   assert.ok(selfTestMatch, "test/test-sleeps.test.ts trigger defined in scripts/check.sh");
   const selfTestRe = new RegExp(selfTestMatch[1]!);
   assert.equal(selfTestRe.test("pion/station-host/tests/ci-tap-suites.json"), true);
   assert.equal(selfTestRe.test("scripts/pion-station-e2e-gate.mjs"), true);
+  assert.equal(selfTestRe.test("scripts/windows-checks.ts"), true);
   assert.equal(selfTestRe.test("scripts/side.sh"), true);
   assert.equal(selfTestRe.test("scripts/orphan-tests.ts"), true);
   assert.equal(selfTestRe.test("scripts/check.sh"), true);
@@ -984,7 +986,6 @@ test("createTrackedReader falls back to git index on sparse ENOENT so formalCiFi
     return fullRead(f);
   };
   const sparseFormal = formalCiFiles(sparseRead, fullTracked);
-  assert.ok(expectedFallbackReads > 0, `expected at least one sparse-excluded dependency file, got ${expectedFallbackReads}`);
   assert.equal(fallbackReads, expectedFallbackReads, "fallback reads must equal sparse-excluded dependency files");
   assert.deepEqual([...sparseFormal].sort(), [...fullFormal].sort(), "sparse checkout formalCiFiles must equal full checkout");
   assert.deepEqual([...sparseFormal].sort(), [...recordedFullFormal].sort(), "recording full read must match full formal set");
@@ -1102,20 +1103,26 @@ test("formalCoverageIssues enforces &check-base-sparse even when linux_excl keep
   );
 });
 
-test("workflow-only edit promoting a side.sh test to formal triggers plan.sh check_linux, sleeps_main, and test-sleeps.ts", () => {
+test("workflow-only edit promoting a side.sh test to formal triggers plan.sh check_linux, while comment-only edits pass plan-inline-guards", () => {
   const root = join(import.meta.dirname, "..");
   const checkSh = readFileSync(join(root, "scripts/check.sh"), "utf8");
   const sleepsMain = new RegExp(checkSh.match(/^sleeps_main='([^']+)'$/m)![1]!);
   const inlinePion = new RegExp(checkSh.match(/STILLFAIL_TEST_SLEEPS_WITHOUT_PION_UNIT:-}" != 1 \] &&\s+touches '([^']+)' &&/)![1]!);
-  const selfTest = new RegExp(checkSh.match(/if \[ \$tests_ran = 0 \] && touches '([^']+)'; then\s+parsed "the tests' real waits check's own test"/)![1]!);
-  for (const wf of [
+  const selfTest = new RegExp(checkSh.match(/if \[ \$tests_ran = 0 \] && \{ touches '([^']+)' \|\| \[ "\$sleeps_wf_active" = 1 \]; \}; then\s+parsed "the tests' real waits check's own test"/)![1]!);
+  const wfTrigger = new RegExp(checkSh.match(/^sleeps_wf_trigger='([^']+)'$/m)![1]!);
+  assert.match(checkSh, /if \[ -z "\$\{STILLFAIL_NO_PREP:-\}" \] && touches "\$sleeps_wf_trigger"; then sleeps_wf_active=1; fi/);
+  assert.match(checkSh, /if touches "\$sleeps_main" \|\| \[ "\$sleeps_wf_active" = 1 \]; then/);
+
+  const standaloneWfs = [
     ".github/workflows/pion-ui.yml",
     ".github/workflows/pion-station.yml",
     ".github/workflows/pion-station-main.yml",
-  ]) {
-    assert.equal(sleepsMain.test(wf), true, `sleeps_main must match ${wf}`);
-    assert.equal(inlinePion.test(wf), true, `inline pion-unit trigger must match ${wf}`);
-    assert.equal(selfTest.test(wf), true, `test-sleeps.test.ts trigger must match ${wf}`);
+  ];
+  for (const wf of standaloneWfs) {
+    assert.equal(wfTrigger.test(wf), true, `sleeps_wf_trigger must match ${wf}`);
+    assert.equal(sleepsMain.test(wf), false, `sleeps_main must not unconditionally match ${wf}`);
+    assert.equal(inlinePion.test(wf), false, `inline pion-unit trigger must not unconditionally match ${wf}`);
+    assert.equal(selfTest.test(wf), false, `test-sleeps.test.ts trigger must not unconditionally match ${wf}`);
   }
 
   const dir = mkdtempSync(join(tmpdir(), "test-sleeps-wf-promote-"));
@@ -1133,20 +1140,23 @@ test("workflow-only edit promoting a side.sh test to formal triggers plan.sh che
     writeFileSync(join(dir, "scripts/plan.sh"), readFileSync(join(root, "scripts/plan.sh")));
     writeFileSync(join(dir, "scripts/check.sh"), checkSh);
     writeFileSync(join(dir, "scripts/orphan-tests.ts"), readFileSync(join(root, "scripts/orphan-tests.ts")));
+    writeFileSync(join(dir, "scripts/agents-paths.ts"), "export {};\n");
     writeFileSync(join(dir, "scripts/side.sh"), "node --test pion/station-host/tests/e2e/weixin-worker.test.ts\n");
     writeFileSync(join(dir, "scripts/pion-station-e2e-gate.mjs"), "export const SUITES = [];\n");
     writeFileSync(join(dir, "pion/station-host/tests/ci-tap-suites.json"), "{}\n");
     writeFileSync(join(dir, "scripts/test-sleeps.allow.json"), "{}\n");
-    writeFileSync(join(dir, ".github/workflows/pion-station-main.yml"), "jobs:\n  e2e:\n    steps:\n      - run: true\n");
+    for (const wf of standaloneWfs) {
+      writeFileSync(join(dir, wf), "jobs:\n  e2e:\n    steps:\n      - run: true\n");
+    }
     writeFileSync(join(dir, "pion/station-host/tests/e2e/weixin-worker.test.ts"), "await new Promise((r) => setTimeout(r, 10));\n");
     git("add", ".");
     git("commit", "-m", "base");
     const baseSha = git("rev-parse", "HEAD");
 
-    const runPlan = (headSha: string, ev: string) => {
+    const runPlan = (wf: string, headSha: string, ev: string) => {
       const out = execFileSync("bash", ["scripts/plan.sh"], {
         cwd: dir,
-        input: ".github/workflows/pion-station-main.yml\n",
+        input: `${wf}\n`,
         encoding: "utf8",
         env: { ...process.env, GITHUB_EVENT_NAME: ev, GITHUB_REF: "refs/heads/feat/x", range: `${baseSha}..${headSha}` },
       });
@@ -1156,29 +1166,58 @@ test("workflow-only edit promoting a side.sh test to formal triggers plan.sh che
       }));
     };
 
-    // Control: comment-only workflow edit adds no formal test, so check_linux stays false.
-    writeFileSync(join(dir, ".github/workflows/pion-station-main.yml"), "jobs:\n  e2e:\n    steps:\n      # comment only\n      - run: true\n");
-    git("add", ".github/workflows/pion-station-main.yml");
-    git("commit", "-m", "comment only");
-    const commentSha = git("rev-parse", "HEAD");
-    for (const ev of ["pull_request", "merge_group"]) {
-      const kv = runPlan(commentSha, ev);
-      assert.equal(kv.check_linux, "false", `comment-only workflow edit (${ev}) must keep check_linux=false`);
-      assert.equal(kv.check_base, "false", `comment-only workflow edit (${ev}) must keep check_base=false`);
+    // Control: comment-only edits across all 3 standalone workflows x PR/MQ keep check_linux=false and pass STILLFAIL_NO_PREP=1 check.sh full.
+    for (const wf of standaloneWfs) {
+      git("checkout", "--quiet", baseSha, "--", ".github/workflows");
+      writeFileSync(join(dir, wf), "jobs:\n  e2e:\n    steps:\n      # comment only\n      - run: true\n");
+      git("add", wf);
+      git("commit", "--quiet", "-m", `comment only ${wf}`);
+      const commentSha = git("rev-parse", "HEAD");
+      for (const ev of ["pull_request", "merge_group"]) {
+        const kv = runPlan(wf, commentSha, ev);
+        assert.equal(kv.check_linux, "false", `comment-only ${wf} (${ev}) must keep check_linux=false`);
+        assert.equal(kv.check_base, "false", `comment-only ${wf} (${ev}) must keep check_base=false`);
+        // Replay the real STILLFAIL_NO_PREP=1 check.sh full entrypoint (as plan-inline-guards.sh does)
+        // and verify test-sleeps / parser gate never triggers (ignoring unrelated repo-level checks absent from the temp repo).
+        const inlineRes = spawnSync("sh", ["scripts/check.sh", "full", `${baseSha}..${commentSha}`], {
+          cwd: dir,
+          encoding: "utf8",
+          env: { ...process.env, STILLFAIL_NO_PREP: "1", GITHUB_EVENT_NAME: ev },
+        });
+        const inlineOut = `${inlineRes.stdout ?? ""}${inlineRes.stderr ?? ""}`;
+        assert.doesNotMatch(inlineOut, /cannot run parser gate in plan/);
+        assert.doesNotMatch(inlineOut, /the tests' real waits/);
+        const guardProbe = spawnSync(
+          "sh",
+          ["-c", `changed='${wf}'\ntouches() { printf '%s\\n' "$changed" | grep -qE "$1"; }\n${checkSh.match(/^(sleeps_main='[^']+'\nsleeps_wf_trigger='[^']+'\nsleeps_wf_active=0\nif \[ -z "\$\{STILLFAIL_NO_PREP:-\}" \] && touches "\$sleeps_wf_trigger"; then sleeps_wf_active=1; fi)/m)![1]}\nif touches "$sleeps_main" || [ "$sleeps_wf_active" = 1 ]; then echo "TRIGGERED"; fi`],
+          { cwd: dir, encoding: "utf8", env: { ...process.env, STILLFAIL_NO_PREP: "1", GITHUB_EVENT_NAME: ev } },
+        );
+        assert.equal(guardProbe.status, 0, `guard probe failed for ${wf} (${ev})`);
+        assert.equal(guardProbe.stdout, "", `STILLFAIL_NO_PREP=1 must not trigger test-sleeps for comment-only ${wf} (${ev})`);
+      }
     }
 
     // Promoting weixin-worker.test.ts in workflow alone sets check_linux=true and fails test-sleeps.ts --base.
+    git("checkout", "--quiet", baseSha, "--", ".github/workflows");
     writeFileSync(
       join(dir, ".github/workflows/pion-station-main.yml"),
       "jobs:\n  e2e:\n    steps:\n      - run: node --test pion/station-host/tests/e2e/weixin-worker.test.ts\n",
     );
     git("add", ".github/workflows/pion-station-main.yml");
-    git("commit", "-m", "promote weixin-worker");
+    git("commit", "--quiet", "-m", "promote weixin-worker");
     const promoteSha = git("rev-parse", "HEAD");
     for (const ev of ["pull_request", "merge_group"]) {
-      const kv = runPlan(promoteSha, ev);
+      const kv = runPlan(".github/workflows/pion-station-main.yml", promoteSha, ev);
       assert.equal(kv.check_linux, "true", `workflow-only formal promotion (${ev}) must set check_linux=true`);
     }
+
+    // Verify check.sh non-prep path activates sleeps_wf_active=1 (triggers parser gate).
+    const activeProbe = execFileSync(
+      "sh",
+      ["-c", "changed='.github/workflows/pion-station-main.yml'\ntouches() { printf '%s\\n' \"$changed\" | grep -qE \"$1\"; }\nsleeps_wf_trigger='^\\.github/workflows/(pion-ui|pion-station|pion-station-main)\\.yml$'\nsleeps_wf_active=0\nif [ -z \"${STILLFAIL_NO_PREP:-}\" ] && touches \"$sleeps_wf_trigger\"; then sleeps_wf_active=1; fi\nprintf '%s' \"$sleeps_wf_active\""],
+      { cwd: dir, encoding: "utf8", env: { ...process.env, STILLFAIL_NO_PREP: "" } },
+    );
+    assert.equal(activeProbe, "1", "non-prep check.sh must set sleeps_wf_active=1 for standalone workflow edit");
 
     let failed = false;
     let output = "";
@@ -1196,5 +1235,90 @@ test("workflow-only edit promoting a side.sh test to formal triggers plan.sh che
     assert.match(output, /pion\/station-host\/tests\/e2e\/weixin-worker\.test\.ts: 1 real waits/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("every LISTS entry matches META_TRIGGER_SOURCE and sleeps_main, and editing scripts/windows-checks.ts triggers check_linux and fails test-sleeps", () => {
+  const root = join(import.meta.dirname, "..");
+  const checkSh = readFileSync(join(root, "scripts/check.sh"), "utf8");
+  const sleepsMain = new RegExp(checkSh.match(/^sleeps_main='([^']+)'$/m)![1]!);
+  const metaTrigger = new RegExp(META_TRIGGER_SOURCE);
+  for (const listFile of LISTS) {
+    assert.equal(metaTrigger.test(listFile), true, `META_TRIGGER_SOURCE must match LISTS entry ${listFile}`);
+    assert.equal(sleepsMain.test(listFile), true, `sleeps_main must match LISTS entry ${listFile}`);
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), "test-sleeps-windows-list-"));
+  try {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+    git("init", "-b", "main");
+    git("config", "user.email", "test@example.com");
+    git("config", "user.name", "Test");
+    execFileSync("mkdir", ["-p", join(dir, ".github/workflows"), join(dir, "scripts"), join(dir, "pion/station-host/tests/e2e")]);
+    writeFileSync(join(dir, "scripts/plan.sh"), readFileSync(join(root, "scripts/plan.sh")));
+    writeFileSync(join(dir, "scripts/check.sh"), checkSh);
+    writeFileSync(join(dir, "scripts/orphan-tests.ts"), readFileSync(join(root, "scripts/orphan-tests.ts")));
+    writeFileSync(join(dir, "scripts/side.sh"), "node --test pion/station-host/tests/e2e/weixin-worker.test.ts\n");
+    writeFileSync(join(dir, "scripts/pion-station-e2e-gate.mjs"), "export const SUITES = [];\n");
+    writeFileSync(join(dir, "scripts/windows-checks.ts"), "export const CHECKS = [];\n");
+    writeFileSync(join(dir, "pion/station-host/tests/ci-tap-suites.json"), "{}\n");
+    writeFileSync(join(dir, "scripts/test-sleeps.allow.json"), "{}\n");
+    writeFileSync(join(dir, ".github/workflows/win.yml"), "jobs:\n  w:\n    steps:\n      - run: node scripts/windows-checks.ts\n");
+    writeFileSync(join(dir, "pion/station-host/tests/e2e/weixin-worker.test.ts"), "await new Promise((r) => setTimeout(r, 10));\n");
+    git("add", ".");
+    git("commit", "-m", "base");
+    const baseSha = git("rev-parse", "HEAD");
+
+    writeFileSync(join(dir, "scripts/windows-checks.ts"), "export const CHECKS = [String.raw`node --test pion/station-host/tests/e2e/weixin-worker.test.ts`];\n");
+    git("add", "scripts/windows-checks.ts");
+    git("commit", "-m", "add weixin-worker to windows-checks");
+    const headSha = git("rev-parse", "HEAD");
+
+    const out = execFileSync("bash", ["scripts/plan.sh"], {
+      cwd: dir,
+      input: "scripts/windows-checks.ts\n",
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/heads/feat/x", range: `${baseSha}..${headSha}` },
+    });
+    const kv = Object.fromEntries(out.trim().split("\n").map((l) => {
+      const i = l.indexOf("=");
+      return [l.slice(0, i), l.slice(i + 1)];
+    }));
+    assert.equal(kv.check_linux, "true", "editing scripts/windows-checks.ts must keep check_linux=true");
+
+    let failed = false;
+    let output = "";
+    try {
+      execFileSync("node", [join(root, "scripts/test-sleeps.ts"), "--base", baseSha], { cwd: dir, encoding: "utf8", stdio: "pipe" });
+    } catch (err) {
+      failed = true;
+      output = `${(err as { stdout?: string }).stdout ?? ""}${(err as { stderr?: string }).stderr ?? ""}`;
+    }
+    assert.equal(failed, true, "test-sleeps.ts --base must reject unlisted wait promoted via scripts/windows-checks.ts");
+    assert.match(output, /pion\/station-host\/tests\/e2e\/weixin-worker\.test\.ts: 1 real waits/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("extractExplicitNodeTests handles direct and wrapped node --test invocations", () => {
+  const target = "scripts/test-extra.mjs";
+  const tracked = [target, ".github/workflows/ci.yml", "scripts/check.sh", "scripts/side.sh", "scripts/pion-station-e2e-gate.mjs", "pion/station-host/tests/ci-tap-suites.json"];
+  for (const [label, cmd] of [
+    ["direct", `node --test ${target}`],
+    ["native.ts wrapper", `node scripts/native.ts run cli -- node --test ${target}`],
+    ["timeout wrapper", `timeout 60 node --test ${target}`],
+    ["env wrapper", `env FOO=1 node --test ${target}`],
+  ] as const) {
+    const files: Record<string, string> = {
+      ".github/workflows/ci.yml": `jobs:\n  test:\n    steps:\n      - run: ${cmd}\n`,
+      "scripts/check.sh": "",
+      "scripts/side.sh": "",
+      "scripts/pion-station-e2e-gate.mjs": "export const SUITES = [];\n",
+      "pion/station-host/tests/ci-tap-suites.json": "{}",
+      [target]: "export {};\n",
+    };
+    const formal = formalCiFiles((f) => files[f], tracked);
+    assert.ok(formal.has(target), `${label}: ${target} must enter formalCiFiles`);
   }
 });

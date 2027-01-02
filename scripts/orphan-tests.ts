@@ -34,7 +34,7 @@ export const EXTRA_FORMAL_CI_RE = new RegExp(EXTRA_FORMAL_CI_SOURCES.join("|"));
 export const MAIN_SCOPE_SOURCE =
   `^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^client/(shell|iroh-wasm)/src/.+\\.rs$|^client/shell/tests/.+\\.rs$|^libs/mesh-transport/(src|tests)/.+\\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\\.rs$|^station/native/rescue/tests/.+\\.rs$|${EXTRA_FORMAL_CI_SOURCES.join("|")}|^scripts/[^/]+\\.test\\.[cm]?[jt]s$|^web/test/prefs\\.test\\.mjs$`;
 export const META_TRIGGER_SOURCE =
-  "^scripts/(test-sleeps\\.(ts|allow\\.json)|side\\.sh|lex\\.ts|orphan-tests\\.ts|pion-station-e2e-gate\\.mjs|check\\.sh)$|^pion/station-host/tests/ci-tap-suites\\.json$|^\\.github/workflows/(pion-ui|pion-station|pion-station-main)\\.yml$";
+  "^scripts/(test-sleeps\\.(ts|allow\\.json)|side\\.sh|lex\\.ts|orphan-tests\\.ts|pion-station-e2e-gate\\.mjs|windows-checks\\.ts|check\\.sh)$|^pion/station-host/tests/ci-tap-suites\\.json$";
 export const SCOPE = new RegExp(`(?:${MAIN_SCOPE_SOURCE})|(?:${PION_UNIT_SOURCE})`);
 
 /// Files a runner reads its tests' paths from.
@@ -574,54 +574,55 @@ function tokenizeShell(cmd: string): string[] {
 }
 
 /// Extracts explicit file/glob arguments passed to `node ... --test <args>`, independent of TEST naming.
+/// Scans every `node` token left-to-right so wrappers (`timeout`, `env`, `node scripts/native.ts run cli -- node --test ...`) are caught.
 function extractExplicitNodeTests(command: string): string[] {
   const args: string[] = [];
   for (const part of splitShellCommands(command)) {
     const tokens = tokenizeShell(part);
-    let idx = 0;
-    while (idx < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]!) || tokens[idx] === "exec")) idx++;
-    if (idx >= tokens.length) continue;
-    const bin = tokens[idx]!;
-    if (bin !== "node" && !bin.endsWith("/node")) continue;
-    idx++;
-    let sawTestFlag = false;
-    while (idx < tokens.length) {
-      const tok = tokens[idx]!;
-      if (tok === "--test") {
-        sawTestFlag = true;
-        idx++;
+    for (let start = 0; start < tokens.length; start++) {
+      const bin = tokens[start]!;
+      if (bin !== "node" && !bin.endsWith("/node")) continue;
+      let idx = start + 1;
+      let sawTestFlag = false;
+      while (idx < tokens.length) {
+        const tok = tokens[idx]!;
+        if (tok === "--test") {
+          sawTestFlag = true;
+          idx++;
+          break;
+        }
+        if (tok === "--") break;
+        if (NODE_TEST_VALUE_FLAGS.has(tok)) {
+          idx += 2;
+          continue;
+        }
+        if (tok.startsWith("-")) {
+          idx++;
+          continue;
+        }
+        // First non-flag positional token before `--test` is a script path; keep scanning past it for nested `node --test`.
         break;
       }
-      if (tok === "--") break;
-      if (NODE_TEST_VALUE_FLAGS.has(tok)) {
-        idx += 2;
-        continue;
-      }
-      if (tok.startsWith("-")) {
+      if (!sawTestFlag) continue;
+      while (idx < tokens.length) {
+        const tok = tokens[idx]!;
+        if (/^(?:\d*[<>]|&>)/.test(tok)) break;
+        if (NODE_TEST_VALUE_FLAGS.has(tok)) {
+          idx += 2;
+          continue;
+        }
+        if (tok.startsWith("-")) {
+          idx++;
+          continue;
+        }
+        if (tok.includes("$")) {
+          idx++;
+          continue;
+        }
+        args.push(tok);
         idx++;
-        continue;
       }
-      // First non-flag positional token before `--test` is a script path, not `node --test`.
-      break;
-    }
-    if (!sawTestFlag) continue;
-    while (idx < tokens.length) {
-      const tok = tokens[idx]!;
-      if (/^(?:\d*[<>]|&>)/.test(tok)) break;
-      if (NODE_TEST_VALUE_FLAGS.has(tok)) {
-        idx += 2;
-        continue;
-      }
-      if (tok.startsWith("-")) {
-        idx++;
-        continue;
-      }
-      if (tok.includes("$")) {
-        idx++;
-        continue;
-      }
-      args.push(tok);
-      idx++;
+      start = idx - 1;
     }
   }
   return args;
@@ -919,10 +920,75 @@ export function sideFiles(sideSh: string, tracked: readonly string[]): Set<strin
   return out;
 }
 
-/// Reads a tracked file from the worktree, falling back to the git index (`git show :<path>`)
-/// with an in-memory cache when sparse checkout has not materialized it on disk.
+/// Reads multiple git object specs (e.g. `:path` or `<rev>:path`) in one `git cat-file --batch` call.
+function catFileBatch(root: string, specs: readonly string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  if (specs.length === 0) return out;
+  const buf = execFileSync("git", ["cat-file", "--batch"], {
+    cwd: root,
+    input: `${specs.join("\n")}\n`,
+    stdio: ["pipe", "pipe", "pipe"],
+    maxBuffer: 1 << 28,
+  });
+  let offset = 0;
+  for (const spec of specs) {
+    const nl = buf.indexOf(10, offset);
+    if (nl < 0) break;
+    const header = buf.toString("utf8", offset, nl);
+    offset = nl + 1;
+    if (header.endsWith(" missing")) continue;
+    const sp1 = header.indexOf(" ");
+    const sp2 = header.indexOf(" ", sp1 + 1);
+    const size = sp2 >= 0 ? Number(header.slice(sp2 + 1)) : Number.NaN;
+    if (!Number.isFinite(size) || size < 0) continue;
+    out.set(spec, buf.toString("utf8", offset, offset + size));
+    offset += size + 1;
+  }
+  return out;
+}
+
+const SPARSE_READ_CANDIDATE = new Set<string>([
+  "scripts/check.sh",
+  "scripts/plan.sh",
+  "scripts/side.sh",
+  ...LISTS,
+  ...PICKS.map((p) => p.by),
+]);
+
+function isSparseReadCandidate(path: string): boolean {
+  return SPARSE_READ_CANDIDATE.has(path) || WORKFLOWS.test(path) || path.endsWith(".sh") || path.endsWith("package.json");
+}
+
+/// Reads a tracked file from the worktree, falling back to the git index with an in-memory cache
+/// when sparse checkout has not materialized it on disk (batch-loading skip-worktree candidates once).
 export function createTrackedReader(root: string): (file: string) => string {
   const indexCache = new Map<string, string>();
+  let skipLoaded = false;
+  const loadSkipWorktreeBatch = () => {
+    if (skipLoaded) return;
+    skipLoaded = true;
+    const entries = execFileSync("git", ["ls-files", "-v", "-z"], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 1 << 28,
+    }).split("\0");
+    const specs: string[] = [];
+    const paths: string[] = [];
+    for (const entry of entries) {
+      if (entry.length < 3 || (entry[0] !== "S" && entry[0] !== "s") || entry[1] !== " ") continue;
+      const p = posix.normalize(entry.slice(2).replace(/\\/g, "/"));
+      if (!isSparseReadCandidate(p) || indexCache.has(p)) continue;
+      specs.push(`:${p}`);
+      paths.push(p);
+    }
+    if (specs.length === 0) return;
+    const loaded = catFileBatch(root, specs);
+    for (let i = 0; i < paths.length; i++) {
+      const text = loaded.get(specs[i]!);
+      if (text !== undefined) indexCache.set(paths[i]!, text);
+    }
+  };
   return (file: string): string => {
     const key = posix.normalize(file.replace(/\\/g, "/"));
     try {
@@ -931,6 +997,9 @@ export function createTrackedReader(root: string): (file: string) => string {
       if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
       const cached = indexCache.get(key);
       if (cached !== undefined) return cached;
+      loadSkipWorktreeBatch();
+      const batched = indexCache.get(key);
+      if (batched !== undefined) return batched;
       const text = execFileSync("git", ["show", `:${key}`], {
         cwd: root,
         encoding: "utf8",
@@ -1091,6 +1160,15 @@ export function formalCoverageIssues(
   const sleepsMainMatch = checkSh.match(/^sleeps_main='([^']+)'$/m);
   if (!sleepsMainMatch) return ["scripts/check.sh: missing sleeps_main"];
   const sleepsMain = new RegExp(sleepsMainMatch[1]!);
+  const metaTrigger = new RegExp(META_TRIGGER_SOURCE);
+  for (const listFile of rules.lists) {
+    if (!metaTrigger.test(listFile)) {
+      issues.push(`${listFile}: LISTS entry is not matched by META_TRIGGER_SOURCE`);
+    }
+    if (!sleepsMain.test(listFile)) {
+      issues.push(`${listFile}: LISTS entry is not matched by scripts/check.sh sleeps_main`);
+    }
+  }
 
   let planRules: ReturnType<typeof parsePlanRules>;
   let sparseIncludes: (path: string) => boolean;
@@ -1161,24 +1239,34 @@ function main() {
       process.exit(2);
     }
     execFileSync("git", ["cat-file", "-e", `${baseRef}^{commit}`], { cwd: root, stdio: "ignore" });
+    const changed = execFileSync("git", ["diff", "--no-renames", "--name-only", "-z", baseRef], {
+      cwd: root,
+      encoding: "utf8",
+      maxBuffer: 1 << 28,
+    }).split("\0").filter((f) => f !== "");
+    if (changed.length === 0) return;
+    const changedSet = new Set(changed.map((f) => posix.normalize(f.replace(/\\/g, "/"))));
     const curTracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter((f) => f !== "");
-    const curFormal = collectFormalCiFiles(createTrackedReader(root), curTracked);
+    const rawCurRead = createTrackedReader(root);
+    const curCache = new Map<string, string>();
+    const curRead = (file: string): string => {
+      const key = posix.normalize(file.replace(/\\/g, "/"));
+      const cached = curCache.get(key);
+      if (cached !== undefined) return cached;
+      const text = rawCurRead(key);
+      curCache.set(key, text);
+      return text;
+    };
+    const curFormal = collectFormalCiFiles(curRead, curTracked);
     const baseTracked = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", baseRef], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter((f) => f !== "");
     const baseHas = new Set(baseTracked);
-    const baseCache = new Map<string, string>();
+    const baseSpecs = [...changedSet].filter((f) => baseHas.has(f)).map((f) => `${baseRef}:${f}`);
+    const baseBatch = catFileBatch(root, baseSpecs);
     const baseRead = (file: string): string | undefined => {
       const key = posix.normalize(file.replace(/\\/g, "/"));
       if (!baseHas.has(key)) return undefined;
-      const cached = baseCache.get(key);
-      if (cached !== undefined) return cached;
-      const text = execFileSync("git", ["show", `${baseRef}:${key}`], {
-        cwd: root,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        maxBuffer: 1 << 28,
-      });
-      baseCache.set(key, text);
-      return text;
+      if (changedSet.has(key)) return baseBatch.get(`${baseRef}:${key}`);
+      return curRead(key);
     };
     const baseFormal = collectFormalCiFiles(baseRead, baseTracked, { skipMissing: true });
     const added = [...curFormal].filter((f) => TEST_SLEEPS_SOURCE.test(f) && !baseFormal.has(f)).sort();
