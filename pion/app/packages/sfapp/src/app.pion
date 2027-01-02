@@ -1211,9 +1211,10 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       let obs = sfbase::voice_chat_observe(src, r)
       (s.chat_key, s.delegation_id, sfbase::voice_stop_pending(), obs.loaded, obs.running, obs.matched_user_seq, obs.reply_seq, obs.reply_text, obs.outbox_state, obs.outbox_unsure, obs.outbox_error, obs.last_entry_seq, obs.next_user_seq, obs.terminal_status, obs.turn_ended)
     }
-    (sk_holds, ws_now, obs_gen, raw, del_obs)
+    (sk_holds, ws_now, obs_gen, raw, del_obs, wid)
   }, fn(st) {
-    let (sk_holds, ws_now, obs_gen, raw, del_obs) = st
+    let (sk_holds, ws_now, obs_gen, raw, del_obs, host_wid) = st
+    sfbase::voice_rebind_timers_host(src, host_wid)
     if vc_last_sk.v != Some(sk_holds) {
       vc_last_sk.v = Some(sk_holds)
       sfbase::voice_reconcile_skydive(src, settings::skydive_state_untracked())
@@ -1228,7 +1229,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     if raw is Some(_) {
       sfbase::voice_sync_session(src, raw, expected_gen=obs_gen)
     }
-    if del_obs.2 && del_obs.3 {
+    if sfbase::voice_stop_pending() && del_obs.3 {
       sfbase::voice_try_flush_pending_stop(src)
     }
     let cur_del = (del_obs.0, del_obs.1, del_obs.3, del_obs.4, del_obs.5, del_obs.6, del_obs.7, del_obs.8, del_obs.9, del_obs.10, del_obs.11, del_obs.12, del_obs.13, del_obs.14)

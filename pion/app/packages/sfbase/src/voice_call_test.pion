@@ -1596,3 +1596,319 @@ test "voice_call Round 7 frame-clock timers, cancel tokens, turn isolation, prog
 
   voice_call_reset()
 }
+
+test "voice_call Round 8 regressions: in-flight stop protection, supersede on Err/timeout, next_user priority, stale about veto, window handoff, progress fallback, empty placeholder" {
+  let t = ui::Tester::tree(fn(_) { () }, w=900.0, h=640.0, windows_beside=true, platform=3, loc="src/sfbase/voice_call_test.pion:r8@stillfail")
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  let r_st = ChatRef::{ station: "ws-1/st-1", session: "s-r8", title: "R8", station_name: "Mac", chat_id: "" }
+  let ck_st = voice_call_chat_key(r_st)
+  let mut chat_j : Option[codec::Json] = Option::None
+  let mut send_cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let mut stop_keys : Array[String] = []
+  let mut stop_cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let mut results : Array[String] = []
+  let base_src = made_source(
+    topic=fn(name, _) { if name == "chat" { chat_j } else { Option::None } },
+    call=fn(name, params, cb) {
+      if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-r8"))])))
+      } else if name == "chat.send" {
+        send_cbs.push(cb)
+      } else if name == "session.stop" {
+        stop_keys.push(settings::text(Some(params), "key"))
+        stop_cbs.push(cb)
+      } else if name == "voice.delegationResult" {
+        results.push(settings::text(Some(params), "output"))
+        cb(Ok(settings::obj([])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  let src = Source::{ ..base_src, now: fn() -> Double { 1790000000000.0 } }
+  let set_chat = fn(j : Option[codec::Json]) -> Unit {
+    chat_j = j
+    chat_inputs_left_from(src, r_st)
+  }
+  let reset_r8 = fn() -> Unit {
+    voice_call_reset()
+    kept_reset()
+    chat_j = Option::None
+    chat_inputs_left_from(src, r_st)
+    send_cbs = []
+    stop_keys = []
+    stop_cbs = []
+    results = []
+    voice_begin_with_provider(src, "gemini", "ws-1", "ws-1/st-1", ck_st, "R8", 1.0, "s-r8", "", "")
+  }
+  let drive_obs = fn(del_id : String) -> Unit {
+    let obs = voice_chat_observe(src, r_st)
+    voice_on_agent_state(
+      src,
+      ck_st,
+      obs.running,
+      obs.reply_seq,
+      obs.reply_text,
+      loaded=obs.loaded,
+      matched_user_seq=obs.matched_user_seq,
+      expected_gen=voice_rt.start_gen,
+      observed_del_id=del_id,
+      outbox_state=obs.outbox_state,
+      outbox_unsure=obs.outbox_unsure,
+      outbox_error=obs.outbox_error,
+      last_entry_seq=obs.last_entry_seq,
+      next_user_seq=obs.next_user_seq,
+      terminal_status=obs.terminal_status,
+      turn_ended=obs.turn_ended,
+    )
+  }
+
+  // 1. Report #2 (host_flush): app calls voice_try_flush_pending_stop right after voice_sync_session(del-b) -> batch A MUST stay alive and retry A.
+  reset_r8()
+  set_chat(Some(vc_r6_agent_chat(["ag-a"])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 0.0, "del-a", "run A")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "listening", 1.0, "", "")))
+  let batch_before = voice_rt.stop_active_batch_id
+  vc_app_must(batch_before > 0L && stop_keys == ["ag-a"], "batch A active")
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "listening", 2.0, "", "")))
+  set_chat(Some(vc_r6_agent_chat(["ag-b"])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 2.0, "del-b", "run B")))
+  // Simulate app.pion calling flush using stale pre-sync pending=true && loaded=true
+  voice_try_flush_pending_stop(src)
+  vc_app_must(voice_rt.stop_active_batch_id == batch_before, "flush after supersede MUST NOT clear active batch A")
+  stop_cbs[0](Err(settings::obj([("code", settings::str("transient"))])))
+  vc_app_must(stop_keys == ["ag-a", "ag-a"], "active batch A retries ONLY ag-a after Err")
+  stop_cbs[1](Ok(settings::obj([])))
+  vc_app_must(voice_rt.stop_active_batch_id == 0L && stop_keys == ["ag-a", "ag-a"], "ag-b is never stopped")
+
+  // 2a. Report #1 (late_err): unloaded chat, cancel seq=1, chat.send(A) fails late -> settles seq=1 immediately so LATE-B is never stopped.
+  reset_r8()
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 0.0, "del-le", "go")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "listening", 1.0, "", "")))
+  vc_app_must(voice_rt.stop_cancel_timer is Some(_), "10s cancel timer armed on unloaded chat")
+  send_cbs[0](Err(settings::obj([("message", settings::str("offline"))])))
+  vc_app_must(voice_rt.stop_completed_seq == 1L && !voice_pending_stop_sig.untracked() && voice_rt.stop_cancel_timer is Option::None, "late Err settles unstarted stop seq=1 immediately")
+  t.run_for(20000.0)
+  set_chat(Some(vc_r6_agent_chat(["LATE-B"])))
+  voice_try_flush_pending_stop(src)
+  vc_app_must(stop_keys.is_empty(), "LATE-B is never stopped after late chat.send Err")
+
+  // 2b. Report #1 (active_then_new_cancel): A in flight (seq=1), view unloaded, B canceled (seq=2), 10s expires -> settles seq=2; A ACK later never stops C.
+  reset_r8()
+  set_chat(Some(vc_r6_agent_chat(["ag-a"])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 0.0, "del-a1", "A")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "listening", 1.0, "", "")))
+  vc_app_must(stop_keys == ["ag-a"] && voice_rt.stop_active_batch_id > 0L, "A stop in flight")
+  set_chat(Option::None)
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 1.0, "del-b1", "B")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "listening", 2.0, "", "")))
+  vc_app_must(voice_rt.stop_cancel_timer is Some(_), "B cancel timer armed while A in flight")
+  t.run_for(10100.0)
+  vc_app_must(voice_rt.stop_completed_seq == 2L && !voice_pending_stop_sig.untracked() && voice_rt.stop_active_batch_id > 0L, "timeout settles seq=2 without disturbing in-flight A")
+  set_chat(Some(vc_r6_agent_chat(["unrelated-C"])))
+  stop_cbs[0](Ok(settings::obj([])))
+  vc_app_must(stop_keys == ["ag-a"] && voice_rt.stop_active_batch_id == 0L, "unrelated-C is never stopped after A ACKs")
+
+  // 3. Report #3a: next_user_seq=13 takes priority over running/queued (both no-reply and reply=12).
+  let next_cases : Array[(String, String, Bool, String)] = [
+    ("running", "running", false, "Agent finished with no new message."),
+    ("queued", "queued", false, "Agent finished with no new message."),
+    ("runningwithreply", "running", true, "FINAL 12"),
+  ]
+  for nc in next_cases {
+    reset_r8()
+    let msgs : Array[codec::Json] = [
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-" + nc.0)), ("text", settings::str("old"))]),
+    ]
+    if nc.2 {
+      msgs.push(settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("FINAL 12"))]))
+    }
+    msgs.push(settings::obj([("seq", codec::Json::Number(13.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("text", settings::str("next"))]))
+    msgs.push(settings::obj([("seq", codec::Json::Number(14.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("OTHER 14"))]))
+    set_chat(Some(settings::obj([
+      ("messages", codec::Json::Array(msgs)),
+      ("agents", codec::Json::Array([vc_r7_agent("ag-n", nc.1)])),
+    ])))
+    voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 0.0, "del-" + nc.0, "old")))
+    send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-" + nc.0))])))
+    vc_app_must(results.length() == 1 && results[0] == nc.3, nc.0 + " closes immediately instead of hanging (got " + (if results.is_empty() { "none" } else { results[0] }) + ")")
+  }
+
+  // 4. Report #3b: stale about=9 (< echo 10) vetoes turn_changed even when baseline unloaded or t8->t9, and preserves progress grace.
+  // 4a: unloaded baseline
+  reset_r8()
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 0.0, "del-st1", "go")))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-st1")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-s", "final", last_turn="t9", about=Some(9.0))])),
+  ])))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-st1"))])))
+  let obs_st1 = voice_chat_observe(src, r_st)
+  vc_app_must(!obs_st1.turn_ended && obs_st1.terminal_status == "" && results.is_empty(), "unloaded baseline + stale about=9 vetoes turn_ended")
+  t.run_for(3000.0)
+  vc_app_must(results.is_empty(), "stale about=9 must NOT close at 2s")
+
+  // 4b: loaded baseline t8 -> t9 with stale about=9 + running progress 11 does not bypass idle grace
+  reset_r8()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-st2")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-s", "running", last_turn="t8")])),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 0.0, "del-st2", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-st2"))])))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-st2")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-s", "final", last_turn="t9", about=Some(9.0))])),
+  ])))
+  drive_obs("del-st2")
+  vc_app_must(results.is_empty(), "stale about=9 must hold progress11 in idle grace")
+  t.run_for(100.0)
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-st2")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+      settings::obj([("seq", codec::Json::Number(12.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("final12"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-s", "final", last_turn="t9", about=Some(9.0))])),
+  ])))
+  drive_obs("del-st2")
+  vc_app_must(results.length() == 1 && results[0] == "final12", "final12 at +100ms supersedes progress11 despite stale about=9")
+
+  // 5. Report #4a: cross-window timer handoff preserves 10s cancel and 15s delivery deadlines when child closes.
+  reset_r8()
+  let child_c = ui::window_open_here("r8-cancel")
+  vc_app_must(child_c > 0, "opened child window for cancel")
+  t.in_window(child_c, fn() {
+    voice_rebind_timers_host(src, child_c)
+    voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 0.0, "del-wc", "go")))
+    voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "listening", 1.0, "", "")))
+  })
+  vc_app_must(voice_rt.stop_cancel_timer is Some(_) && voice_rt.stop_cancel_due_at >= 0.0, "cancel armed on child")
+  t.run_for(500.0)
+  t.close_window_beside(child_c)
+  voice_rebind_timers_host(src, 0)
+  t.run_for(10000.0)
+  vc_app_must(voice_rt.stop_completed_seq == 1L && voice_rt.stop_cancel_timer is Option::None, "cancel timer survives child close and fires on main window")
+
+  reset_r8()
+  let child_d = ui::window_open_here("r8-ack")
+  vc_app_must(child_d > 0, "opened child window for ack")
+  t.in_window(child_d, fn() {
+    voice_rebind_timers_host(src, child_d)
+    voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 0.0, "del-wd", "go")))
+    send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-wd"))])))
+  })
+  vc_app_must(voice_rt.delegation_delivery_timer is Some(_) && voice_rt.delegation_delivery_due_at >= 0.0, "delivery armed on child")
+  t.run_for(500.0)
+  t.close_window_beside(child_d)
+  voice_rebind_timers_host(src, 0)
+  t.run_for(15000.0)
+  vc_app_must(results.length() == 1 && results[0].contains("timed out"), "delivery timer survives child close and fires on main window")
+
+  // 6a. Report #4b: saved progress11 fallback when view unloads or message vanishes during idle grace.
+  reset_r8()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-pf1")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-pf", "running")])),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 0.0, "del-pf1", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-pf1"))])))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-pf1")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  drive_obs("del-pf1")
+  t.run_for(500.0)
+  set_chat(Option::None)
+  t.run_for(1700.0)
+  vc_app_must(results.length() == 1 && results[0] == "progress11", "unloaded view falls back to saved progress11")
+
+  reset_r8()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-pf2")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-pf", "running")])),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 0.0, "del-pf2", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-pf2"))])))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-pf2")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("progress11"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  drive_obs("del-pf2")
+  t.run_for(500.0)
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-pf2")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  t.run_for(1700.0)
+  vc_app_must(results.length() == 1 && results[0] == "progress11", "vanished message falls back to saved progress11")
+
+  // 6b. Report #4c (body_empty): empty placeholder row seq=11 does not occupy reply_seq so lastEntry=11 extends grace to 8s.
+  reset_r8()
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-be")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-be", "running")])),
+    ("lastEntry", codec::Json::Number(10.0, Option::None)),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-r8", ck_st, "delegating", 0.0, "del-be", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-be"))])))
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-be")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(10.0, Option::None)),
+  ])))
+  drive_obs("del-be")
+  t.run_for(1000.0)
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-be")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str(""))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(11.0, Option::None)),
+  ])))
+  drive_obs("del-be")
+  vc_app_must(voice_rt.delegation_idle_extended && results.is_empty(), "empty placeholder seq=11 extends grace to 8s")
+  t.run_for(2000.0)
+  vc_app_must(results.is_empty(), "still waiting at t=3s")
+  set_chat(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-be")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("agent")), ("text", settings::str("REAL BODY 11"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+    ("lastEntry", codec::Json::Number(11.0, Option::None)),
+  ])))
+  drive_obs("del-be")
+  vc_app_must(results.length() == 1 && results[0] == "REAL BODY 11", "real body filling seq=11 at t=3s is delivered")
+
+  voice_call_reset()
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  t.dispose()
+}
