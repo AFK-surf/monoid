@@ -196,6 +196,67 @@ test "a Grok Build session is not found through a link on its way" (w : World) {
   debug_assert(grok_session_dir(home, "g-3") is None, "the linked directory is not followed")
 }
 
+test "Grok 2.0 session dir is preferred, resumable, writes usage, stays symlink-safe, and keeps legacy fallback" (w : World) {
+  station_sys::set_world(w)
+  let home = scratch("acp-grok-v2")
+  let v2_dir = home + "/grok/agent-host/sessions/g-v2"
+  let both_v2 = home + "/grok/agent-host/sessions/g-both"
+  let both_legacy = home + "/grok/sessions/-work/g-both"
+  let legacy_dir = home + "/grok/sessions/-work/g-leg"
+  debug_assert(station_sys::mkdir_p(v2_dir) && station_sys::mkdir_p(both_v2) && station_sys::mkdir_p(both_legacy) && station_sys::mkdir_p(legacy_dir), "made")
+
+  // 1. Grok 2.0 directory lookup, resumable, and stillfail-usage.jsonl write.
+  debug_assert(grok_session_dir(home, "g-v2") == Some(v2_dir), "finds Grok 2.0 dir")
+  let run = acp_run_for("grok", home, "", "", "")
+  let input = warm_input("")
+  debug_assert(run.resumable(input, "g-v2"), "Grok 2.0 session is resumable")
+  let answer = json_of("{\"result\":{\"stopReason\":\"end_turn\",\"_meta\":{\"promptId\":\"pv2\",\"modelId\":\"grok-5\",\"totalTokens\":120,\"usage\":{\"inputTokens\":100,\"cachedReadTokens\":20,\"cacheCreationTokens\":0,\"outputTokens\":10,\"modelCalls\":1}}}}")
+  run.answered(KeptTranscript::new(home, "grok"), "prompt:v2", answer, "g-v2")
+  let usage_text = station_sys::read_file_strict(v2_dir + "/stillfail-usage.jsonl").unwrap_or(Bytes::new(0)).to_string()
+  debug_assert(usage_text.split("\n").length() == 2 && usage_text.contains("\"id\":\"pv2\""), "usage appended to Grok 2.0 dir: " + usage_text)
+
+  // 2. Grok 2.0 takes precedence over legacy when both exist for the same sid.
+  debug_assert(grok_session_dir(home, "g-both") == Some(both_v2), "prefers Grok 2.0 dir over legacy")
+  run.answered(KeptTranscript::new(home, "grok"), "prompt:both", answer, "g-both")
+  debug_assert(station_sys::read_file_strict(both_v2 + "/stillfail-usage.jsonl").is_ok(), "usage written to Grok 2.0 dir")
+  debug_assert(station_sys::read_file_strict(both_legacy + "/stillfail-usage.jsonl").is_err(), "legacy dir untouched when Grok 2.0 wins")
+
+  // 3. Legacy fallback works (including when grok/sessions itself is a symlink to shared transcripts).
+  debug_assert(grok_session_dir(home, "g-leg") == Some(legacy_dir), "falls back to legacy dir")
+  let leg_home = scratch("acp-grok-v2-leglink")
+  let shared = leg_home + "/shared-grok"
+  debug_assert(station_sys::mkdir_p(shared + "/-work/g-shared") && station_sys::mkdir_p(leg_home + "/grok"), "made shared")
+  debug_assert(station_sys::symlink(shared, leg_home + "/grok/sessions", is_dir=true), "linked sessions")
+  debug_assert(grok_session_dir(leg_home, "g-shared") == Some(leg_home + "/grok/sessions/-work/g-shared"), "legacy symlinked sessions root stays compatible")
+
+  // 4. Symlink defense on every Grok 2.0 path segment.
+  let l1 = scratch("acp-grok-v2-l1")
+  debug_assert(station_sys::mkdir_p(l1 + "/real-grok/agent-host/sessions/g-s1"), "l1 target")
+  debug_assert(station_sys::symlink(l1 + "/real-grok", l1 + "/grok", is_dir=true), "l1 link")
+  debug_assert(grok_session_dir(l1, "g-s1") is None, "linked grok dir refused")
+
+  let l2 = scratch("acp-grok-v2-l2")
+  debug_assert(station_sys::mkdir_p(l2 + "/real-host/sessions/g-s2") && station_sys::mkdir_p(l2 + "/grok"), "l2 target")
+  debug_assert(station_sys::symlink(l2 + "/real-host", l2 + "/grok/agent-host", is_dir=true), "l2 link")
+  debug_assert(grok_session_dir(l2, "g-s2") is None, "linked agent-host refused")
+
+  let l3 = scratch("acp-grok-v2-l3")
+  debug_assert(station_sys::mkdir_p(l3 + "/real-sessions/g-s3") && station_sys::mkdir_p(l3 + "/grok/agent-host"), "l3 target")
+  debug_assert(station_sys::symlink(l3 + "/real-sessions", l3 + "/grok/agent-host/sessions", is_dir=true), "l3 link")
+  debug_assert(grok_session_dir(l3, "g-s3") is None, "linked agent-host/sessions refused")
+
+  let l4 = scratch("acp-grok-v2-l4")
+  debug_assert(station_sys::mkdir_p(l4 + "/real-sid") && station_sys::mkdir_p(l4 + "/grok/agent-host/sessions"), "l4 target")
+  debug_assert(station_sys::symlink(l4 + "/real-sid", l4 + "/grok/agent-host/sessions/g-s4", is_dir=true), "l4 link")
+  debug_assert(grok_session_dir(l4, "g-s4") is None, "linked sid dir refused")
+
+  // 5. Invalid session ids are rejected.
+  debug_assert(grok_session_dir(home, "") is None, "empty sid rejected")
+  debug_assert(grok_session_dir(home, "../g-1") is None, "parent traversal sid rejected")
+  debug_assert(grok_session_dir(home, "a/b") is None, "slash sid rejected")
+  debug_assert(!run.resumable(input, "../g-v2"), "invalid sid not resumable")
+}
+
 test "Antigravity CLI opened returns model_unsupported when non-empty catalog omits requested model, but connection failed on empty catalog" {
   let missing = acp_run_for("agy", "/h", "claude-opus-5-5", "", "")
   let offered = json_of("{\"models\":{\"currentModelId\":\"gemini-4-neon-medium\",\"availableModels\":[{\"modelId\":\"gemini-4-neon-medium\"},{\"modelId\":\"gemini-4-neon-high\"}]}}")

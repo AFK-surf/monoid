@@ -269,10 +269,22 @@ fn hermes_header(home : String, runtime : String, resume : Option[String]) -> Op
   }
 }
 
-// Grok Build keeps a session at `<home>/grok/sessions/<working directory, escaped>/<id>/` (grok.ts `sessionAt`).
+// Grok Build keeps a session at `<home>/grok/agent-host/sessions/<id>/` (2.0+) or legacy
+// `<home>/grok/sessions/<working directory, escaped>/<id>/` (grok.ts `sessionAt`).
 fn grok_session_dir(home : String, sid : String) -> Option[String] {
   if !kept_sid_valid(sid) { return None }
-  let root = home + "/grok/sessions"
+  let grok = home + "/grok"
+  let v2_host = grok + "/agent-host"
+  let v2_root = v2_host + "/sessions"
+  let v2_dir = v2_root + "/" + sid
+  // (each step a directory of its own, none a link elsewhere)
+  if host_upkeep::kind_of(grok) == "dir"
+  && host_upkeep::kind_of(v2_host) == "dir"
+  && host_upkeep::kind_of(v2_root) == "dir"
+  && host_upkeep::kind_of(v2_dir) == "dir" {
+    return Some(v2_dir)
+  }
+  let root = grok + "/sessions"
   let dirs = match station_sys::read_dir(root) { Some(d) => d; None => return None }
   for d in dirs {
     // (each step a directory of its own, none a link elsewhere)

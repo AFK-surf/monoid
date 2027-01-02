@@ -575,6 +575,10 @@ test "parity(grok): live stillfail-runner session/cancel, retune, interject, too
   // Warm identity & grok_session_dir parity for Devin & Grok.
   debug_assert(grok_session_dir(home, "grok-warm-1").is_some(), "Grok session dir exists")
   debug_assert(grok_session_dir(home, "missing").is_none(), "Grok missing session dir is none")
+  let v2_home = dir + "/home-v2"
+  debug_assert(station_sys::mkdir_p(v2_home + "/grok/agent-host/sessions/grok-warm-2"), "mkdir grok 2.0 session")
+  debug_assert(grok_session_dir(v2_home, "grok-warm-2") == Some(v2_home + "/grok/agent-host/sessions/grok-warm-2"), "Grok 2.0 session dir exists")
+  debug_assert(grok_session_dir(v2_home, "missing").is_none(), "Grok 2.0 missing session dir is none")
   let id_vars_dv = identity_vars(station_drivers::RuntimeKind::Devin)
   let id_vars_gk = identity_vars(station_drivers::RuntimeKind::Grok)
   debug_assert(id_vars_dv.contains("DEVIN_SESSIONS_DIR") && id_vars_gk.contains("XAI_API_KEY"), "identity_vars match Devin & Grok")
