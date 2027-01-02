@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
+import "station_store"
 
 // The agents' tools that ask another station (`ToolStep` `ToolAsked`) or several at once (`ToolGathers`, tool_gather.pion).
 // A pool's worker does what comes before it and is free as the request goes: `ToolAsks` keeps the call until the mesh
@@ -77,7 +78,7 @@ fn ToolAsk::told(self : ToolAsk, got : Result[host_mesh::PeerAnswer,String], rea
     }
     AnswerSent(to,key,sending) => {
       match self.call.xshare { Some(x) => x.sent(sending,got.is_ok(),stop=self.call.stop); None => () }
-      match got { Ok(a) => { letter_kept(self.call,to,key,a.json()); Ok("Sent to "+to+".") }; Err(e) => Err(asked_unheard(e)) }
+      match got { Ok(a) => { let said = a.json(); letter_kept(self.call,to,key,said); Ok(letter_sent(to,station_store::json_i64(prop(said,"readAt")))) }; Err(e) => Err(asked_unheard(e)) }
     }
     AnswerFirst(opening,made) => match got { Ok(_) => Ok(opening.told(tool_json(made))); Err(e) => Err(opening.unsent(tool_json(made),e)) }
     AnswerOpened(_) => Err(got?.result)

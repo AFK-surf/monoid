@@ -102,7 +102,7 @@ fn waits_looked_after(db : sql_db::Db, owner : TurnOwner) -> Unit {
     match own_turn(db, owner, key) {
       OwnTurn::May(_, _) => {
         keep_own_try(db, owner, key)
-        // (one that memory alone knows of, kept_ask.pion)
+        // (one beside what its turn asks: kept_ask.pion)
         if seconds > 0L && !goes_on_here(owner, key) && standing_turn(db, key) is Ok(Some(last)) && owner.failover.turn_ends.kept_waits.get(key) == Some(text_column(last, "id")) {
           owner.waiting.set(key, WaitingTimer::{ due_mono_ms: owner.mono_ms() + CAP_LOOK_MS, seconds })
         }

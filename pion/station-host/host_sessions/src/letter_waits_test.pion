@@ -1,0 +1,110 @@
+// What the sender of a letter hears where whom it went to is out of quota (letter_waits.pion): when its agent reads it.
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+// 2027-01-03T06:00:00Z.
+let LW_BACK : Int64 = 1798956000000L
+
+/// The last turn of chat `key`, cut short by its account's limit at `at`, which its station tries again at `back` (0: it
+/// does not know when).
+fn lw_spent(db : sql_db::Db, key : String, at : Int64, back : Int64) -> Unit {
+  let detail = "rate_limit: You've hit your weekly limit" + (if back > 0L { "\n[sf-meta:{\"retryAt\":" + back.to_string() + "}]" } else { "" })
+  let _ = da_ok(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail) VALUES('spent-'||?1,?1,'input',?2,?2,'failed',?3)", [base_codec::json_str(key), sql_db::int64_to_json(at), base_codec::json_str(detail)]), "spent " + key)
+}
+
+/// What who wrote to chat b hears where its agent is out of quota: `when` that reads it.
+fn lw_held(when : String) -> String {
+  "Sent to b. Its agent is out of quota" + when + ". Do not wait for its answer: go on without it, or have another chat do it and tell this one that it is taken, for it still reads this letter once it is back."
+}
+
+let LW_UNKNOWN : String = ", and it is not known when it reads this"
+
+test "letter waits: who writes to a chat out of quota hears when it is read, and that it can go on without it" (w : World) {
+  station_sys::set_world(w)
+  let goes_on = "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome) VALUES('again','b','input',150,160,'completed')"
+  // (when its station tries again, what came after, when the letter comes, what its sender hears)
+  for row in [
+    (LW_BACK, "", 200L, lw_held(" and is not expected to read this before 2027-01-03T06:00:00.000Z")),
+    // (its limit names no time, or one that is past by then)
+    (0L, "", 200L, lw_held(LW_UNKNOWN)),
+    (LW_BACK, "", LW_BACK, lw_held(LW_UNKNOWN)),
+    // (its person had it go on since)
+    (LW_BACK, goes_on, 200L, "Sent to b."),
+  ] {
+    let (back, since, now, want) = row
+    let db = da_store()
+    lw_spent(db, "b", 100L, back)
+    if since != "" { let _ = da_ok(db.run(since, []), "since") }
+    let said = da_ok(letter_here(db, "a", "b", "please look at the lock", now, base_codec::json_null()), "sent")
+    debug_assert(said == want, since + now.to_string() + ": " + said)
+    debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM letters WHERE thread=2") == 1, "kept for it either way")
+    db.close()
+  }
+}
+
+test "letter waits: it is kept from its agent where its sender hears that it is not known when that reads it" (w : World) {
+  station_sys::set_world(w)
+  let now = 1700001000000L
+  // (its limit names no time, or this one, its allowance not back: tried again and put off, in memory alone)
+  for back in [0L, now] {
+    let (db, dir) = (da_store(), scratch("letter-held"))
+    let owner = wt_test_owner(dir)
+    jno_must_run(db, "UPDATE sessions SET running=0,model='m' WHERE key='b'", [])
+    lw_spent(db, "b", now - 60000L, back)
+    match (db.first("SELECT * FROM sessions WHERE key='b'", []), before_pause(db, "b")) {
+      (Ok(Some(chat)), Ok(Some(last))) => {
+        let goes_on = resolve_due_refill(db, app_json("{\"profiles\":[{\"id\":\"p\",\"runtime\":\"claude\"}]}"), owner, "b", chat, last, now, 20000L)
+        debug_assert(goes_on is None && owner.waiting.contains("b"), "put off: " + back.to_string())
+      }
+      _ => panic("no turn")
+    }
+    let said = da_ok(letter_here(db, "a", "b", "please look at the lock", now + 100L, base_codec::json_null()), "sent")
+    let held = match waiting_batch(db, owner, "b") { Ok(Some(batch)) => retry_wait_holds_batch(db, owner, "b", batch); _ => panic("no letter") }
+    debug_assert(held && said == lw_held(LW_UNKNOWN), back.to_string() + ": " + said)
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}
+
+test "letter waits: with several agents in a chat, the first to read it counts" (w : World) {
+  station_sys::set_world(w)
+  // (when each is back, -1 one that reads it at once; what the sender hears)
+  for row in [
+    (LW_BACK, -1L, "Sent to b."),
+    (LW_BACK, LW_BACK - 3600000L, lw_held(" and is not expected to read this before 2027-01-03T05:00:00.000Z")),
+    (0L, LW_BACK, lw_held(" and is not expected to read this before 2027-01-03T06:00:00.000Z")),
+    (LW_BACK, 0L, lw_held(" and is not expected to read this before 2027-01-03T06:00:00.000Z")),
+    (0L, 0L, lw_held(LW_UNKNOWN)),
+  ] {
+    let db = da_store()
+    lb_join(db, "c", 2L, "ws1", None)
+    lw_spent(db, "b", 100L, row.0)
+    if row.1 >= 0L { lw_spent(db, "c", 100L, row.1) }
+    let said = da_ok(letter_here(db, "a", "b", "please look at the lock", 200L, base_codec::json_null()), "sent")
+    debug_assert(said == row.2, row.0.to_string() + " " + row.1.to_string() + ": " + said)
+    db.close()
+  }
+}
+
+test "letter waits: a sender on another station is told the time with the answer" (w : World) {
+  station_sys::set_world(w)
+  let data = dhi_dir("letter-waits")
+  let db = dhi_init_db(data, LB_WS, "chat-target")
+  let send = fn() -> base_codec::Json {
+    let req = host_mesh::PeerRequest::local(LB_WS, "st-peer", dhi_letter_body(LB_WS, "chat-target", "s-1", "please look at the lock"), host_mesh::PlaneInbox::new())
+    match letter_from_peer_local(w, data, LB_WS, req) { Answered(Ok(said)) => said; _ => panic("not taken") }
+  }
+  debug_assert(prop(send(), "readAt") is Null, "read at once: nothing said")
+  // (the year 2100: a letter from another station comes by the clock on the wall)
+  lw_spent(db, "chat-target", 100L, 4102444800000L)
+  debug_assert(station_store::json_i64(prop(send(), "readAt")) == Some(4102444800000L), "the time")
+  jno_must_run(db, "UPDATE turns SET detail='rate_limit: no time named' WHERE id='spent-chat-target'", [])
+  let unknown = station_store::json_i64(prop(send(), "readAt"))
+  debug_assert(unknown == Some(0L) && letter_sent("b", unknown) == lw_held(LW_UNKNOWN), "not known: as said here")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

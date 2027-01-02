@@ -187,7 +187,7 @@ test "parity(turns-about-null): connect chat_post all_done or waiting without ab
   // (the thread's card posts made, as the station's builder makes them in the background)
   let prep_stop = host_runtime::CancelToken::new()
   debug_assert(prepare_card_posts_off_actor(dir, 1L, prep_stop, prep_stop).is_ok(), "card posts made")
-  let card = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}"
+  let card = "{\"type\":\"text\",\"placeholder\":\"yes\"}"
   let c4 = commit(make_job("turn-h", "need_human", "need_help", None, Some(card)), "1700.5", 1008L)
   debug_assert(c4.state_recorded, "need_human with card recorded: " + c4.text)
   debug_assert(tan_about_is(db, "turn-h", 1L, 5L, "1700.5"), "connect need_human with a card points at its card")

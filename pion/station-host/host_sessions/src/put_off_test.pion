@@ -1,0 +1,799 @@
+// What an agent said that the station put off (open_choice.pion, `turns.put_off`): told to go on with a choice open, or given word of a
+// pick alone, one that says no more stands by it still, as its turn ends, goes on in another or moves to another station.
+import "base_codec"
+import "host_link"
+import "host_runtime"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+/// How a turn is told what it is given: by the numbers of what its runner wrote, also in one taken up from a process before, which notes each part
+/// of that by itself, or, where that has none, as it says "written" and then "read", or the other way round.
+let PO_WAYS : ImmArray[String] = ["numbered", "taken up", "written first", "read first"]
+
+/// What happens in the chat of `base`, of three threads, whose agent is at work, word by word, `step` ms each ("+": none, at the same time as the word before),
+/// and what came of it.
+/// Its agent puts up a card, in the place of the one before in its thread: "A" has people choose, in the first thread, "D" too, in the third, "B" asks for a
+/// value to type, in the second, "C" too, in the first. "text": it posts no card, in the first. It says that it "needs" a person, "needs=A" about the last
+/// card A, or that it "waits" ten minutes: then what comes of that, "told" to go on or "stands". "done": that it is done. "takes=B": it takes the last card B
+/// back. "leaves": it leaves the second thread.
+/// "asks=B": it puts up a card B and says with it that it needs a person.
+/// "speaks": it writes what it posts nowhere.
+/// "pick": a person closes the last card A with an answer that sends no message, "pick=D" the last card D. "message": they say something. "letter": another
+/// chat's agent does. "job": a job ended. "moved": its chat moved here, "widget": somebody picks in a widget of its own, and it is told so with what comes next. "paused":
+/// what is to begin waits at its account's cap.
+/// "reads": its agent reads all that waits for it, in a turn that this begins where none is under way. "reads=late": the store takes that only as it is tried
+/// again. "opens": it reads that as its turn begins, and the station hears of it at "heard", after what the agent does in between.
+/// "ends": its turn ends with nothing more said, and what it is told in the one that follows, by the mark of its card, "asked" for its state alone or
+/// of its "tools", or "over": none follows. "later": so it ends as its station stops, and what it is asked for then the next process asks. "lost": it lost its tools.
+/// "locked": so it ends, and the store takes nothing of that, nor of what would be asked next, till five seconds later, or "locked=next" till the next
+/// process has it. "locked=stop": a person stops what it waits for meanwhile, "locked=pick": closes the last card A as "pick" does, "over, told" where its agent is told so at
+/// once, "locked=stop,pick", "locked=next,pick" and so on: one after the other. "locked=first": only as it is looked at what that turn ends by.
+/// "toolless": so it ends, in a process that reached the station's tools no more than the two before it, and no other is tried.
+/// "cut": a restart cuts its turn off, and it goes on in another. "cut=account", "cut=codex": so it is tried again with its account put right, or its Codex updated.
+/// "cut=failed": its model is not reached, and the station tries it again. "cut=unread": so it fails as it begins, and what it was given waits. "cut=stopped": a person
+/// stops the station from trying that again, and has its chat go on after all. "cut=limit": its account has nothing left, and nothing tries it again. "itself": a person stops its turn, and its runtime begins another by itself.
+/// "updates": the next process takes its turn up as that goes on, and knows nothing of what this one had in mind. "room": its monoid.link room has news.
+/// "restarts": the next process takes up what its chat waits for. "crashes": so it does with nothing handed to it. "returns": its chat alone is taken up
+/// again. "stops": a person stops what it waits for. "wakes": its wait is over, which begins a turn. "old": its store is one from before. "led": another
+/// chat's agent leads it.
+/// Last, what its chat stands by: the state, which card or message it is about, its seconds and, where that is not over, why, and the seconds left of a wait
+/// "beside" that.
+fn po_plays(w : World, base : AgentPostFixture, way : String, most : Int, story : String, step~ : Int64 = 10000L) -> String {
+  let clock = ActorClock::new(100000L, 100000L)
+  let f = AgentPostFixture::{ ..base, owner: br_clock_owner(base.owner, clock) }
+  let (db, owner, key) = (f.db, f.owner, f.key)
+  // (nobody listens to what it publishes, nor does it wait for one to)
+  owner.events.stop()
+  // (the second thread of the fixture is one of still.fail too, and it has a third)
+  for sql in [
+    "UPDATE threads SET surface='chat',channel='CHAT' WHERE id=2",
+    "UPDATE thread_sessions SET connect='ember' WHERE thread=2",
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(3,'chat','CHAT','2700.1',0)",
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT 3,key,'ember',0 FROM sessions",
+  ] { jno_must_run(db, sql, []) }
+  debug_assert(owner.notices.keep_in(db).is_ok() && db.set_busy_timeout_ms(0).is_ok(), "its notices")
+  debug_assert(station_sys::write_file_mode(f.dir + "/config.json", ("{\"language\":\"en\",\"maxNudges\":" + most.to_string() + "}").to_bytes()), "config")
+  let out : Array[String] = []
+  let mut turns = 1
+  let begun = fn(run : Running) -> Running {
+    let queue = steer_queue(match way { "numbered" => "claude"; "taken up" => "devin"; _ => "agy" }, asked=calls_before(db, owner, run.turn))
+    if way == "taken up" { ledger_mark_adopted(owner, key, run.turn) }
+    let r = Running::{ ..run, steerable: true, queue }
+    owner.active.set(key, r)
+    r
+  }
+  let _ = begun(r2_make_run("cc", "turn-1", ["cc"]))
+  // (its turn is over, and none goes on with it: `actor_handle_ended_with`)
+  let mut engine = owe_no_wait(r2_test_engine(f.dir, owner.events))
+  owner.failover.owed = engine.owed
+  let finishes = fn(r : Running, now : Int64) -> Unit {
+    let _ = owner.active.remove(key)
+    debug_assert(!complete_turn_after_settle(None, None, engine, db, owner, key, r, None, TurnFailKind::Other, false, "", None, f.dir, now, now), "it goes on")
+  }
+  let begins_by = fn(kind : String, by : base_codec::Json, pending : Option[PendingInput]) -> Running {
+    turns += 1
+    let id = "turn-" + turns.to_string()
+    disarm_waiting(owner, key)
+    debug_assert(keep_turn_start(db, [base_codec::json_str(id), base_codec::json_str(key), base_codec::json_str(kind), by, base_codec::json_bool(true), base_codec::json_null(), base_codec::json_bool(true)], sql_db::int64_to_json(clock.now_wall())).is_ok(), "begins")
+    begun(Running::{ ..r2_make_run("cc", id, ["cc"]), opening: pending.is_some(), pending })
+  }
+  let begins = fn(kind : String) -> Running { begins_by(kind, app_json("{\"profile\":\"cc\",\"thread\":1}"), None) }
+  // (the last entry of thread `id` by its agent, a card or none)
+  let last = fn(id : String, card : Bool, what : String) -> String {
+    chr_text(db, "SELECT CAST(" + what + " AS TEXT) AS v FROM entries WHERE thread=" + id + " AND author_kind='agent' AND (card IS NOT NULL)=" + (if card { "1" } else { "0" }) + " ORDER BY n DESC LIMIT 1", [])
+  }
+  // (a person closes the last card of thread `id` with an answer that sends no message)
+  let picks = fn(id : String) -> Unit {
+    let rep = close_card(w, db, id, "{\"n\":" + last(id, true, "n") + ",\"option\":\"stop \\\"here\\\"\"}", "ada@example.com", owner=Some(owner))
+    debug_assert(rep.status == 200, rep.body)
+  }
+  // (its process is gone, with all that it knew: what it hands to the next)
+  let forgets = fn(hands : Bool, now : Int64) -> Map[String, (Int64, Int64)] {
+    let handed : Map[String, (Int64, Int64)] = Map::new()
+    if hands && owner.waiting.get(key) is Some(t) { handed.set(key, (t.due_mono_ms - now, t.seconds)) }
+    let _ = owner.waiting.remove(key)
+    let _ = owner.failover.turn_ends.kept_waits.remove(key)
+    let _ = owner.nudging.remove(key)
+    let _ = owner.said_turns.remove(key)
+    owner.failover.turn_ends.calls = 0L
+    handed
+  }
+  for each in story.split(" ") {
+    let at_once = each.starts_with("+")
+    if !at_once { clock.advance(step) }
+    let word = if at_once { each.slice(1, each.length()) } else { each }
+    let now = clock.now_wall()
+    let run = owner.active.get(key)
+    let says = fn(args : base_codec::Json) -> String {
+      match run { Some(r) => owner.called(r.queue); None => () }
+      match post_state_core(db, Some(owner), f.dir, key, args, !(prop(args, "to") is Null), now, now_mono_ms=now, asked=call_of(owner, key)) { Ok(body) => base_codec::json_stringify(body); Err(e) => e }
+    }
+    let posts = fn(args : base_codec::Json) -> String {
+      let said = says(args)
+      debug_assert(said.contains("Posted to CHAT/"), word + ": " + said)
+      for id in [1L, 2L, 3L] { oc_card_posts(f, id) }
+      said
+    }
+    let states = fn(said : String) -> Unit {
+      debug_assert(said.contains("ecorded state ") != said.contains("not recorded: your card asks"), word + ": " + said)
+      if !word.starts_with("done") { out.push(if said.contains("ecorded state ") { "stands" } else { "told" }) }
+    }
+    let over = fn(id : String, outcome : String) -> Unit {
+      let row = match db.first("SELECT declared,wait_seconds FROM turns WHERE id=?1", [base_codec::json_str(id)]) { Ok(Some(r)) => r; _ => panic(id) }
+      let none = base_codec::json_null()
+      debug_assert(keep_turn_end(db, [base_codec::json_str(id), base_codec::json_str(outcome), none, sql_db::row_val(row, "declared"), sql_db::row_val(row, "wait_seconds"), base_codec::json_str(key), base_codec::json_bool(true), none], sql_db::int64_to_json(now)).is_ok(), "ends")
+      let _ = owner.active.remove(key)
+    }
+    match word {
+      "old" => jno_must_run(db, "ALTER TABLE turns DROP COLUMN put_off", [])
+      "led" => jno_must_run(db, OC_LED, [])
+      "A" => { let _ = posts(oc_post(OC_ASKS, "")) }
+      "B" | "C" | "D" | "asks=B" => {
+        let thread = match word { "C" => "100.1"; "D" => "2700.1"; _ => "1700.1" }
+        let more = if word == "asks=B" { ",\"kind\":\"need_human\",\"need\":\"asks=B\"" } else { "" }
+        let said = posts(app_json("{\"to\":\"CHAT/" + thread + "\",\"text\":\"Which key?\",\"card\":" + (if word == "D" { OC_ASKS } else { OC_TYPED }) + more + "}"))
+        if more != "" { states(said) }
+      }
+      "text" => { let _ = posts(oc_post("", "")) }
+      "waits" => states(says(app_json("{\"kind\":\"waiting\",\"for\":\"the build\",\"seconds\":600}")))
+      "done" => states(says(app_json("{\"kind\":\"all_done\",\"done\":\"merged\"}")))
+      // (a login that the station asks for with a card of its own, which waits on whatever card goes up there, till its person has signed in)
+      "L" => jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) SELECT 1,COALESCE(MAX(n),0)+1,'message','1900.1','agent',?1,'Sign in','{\"type\":\"login\",\"login\":\"x\"}',?2 FROM entries WHERE thread=1", [base_codec::json_str(key), sql_db::int64_to_json(now)])
+      "L=over" => jno_must_run(db, "INSERT INTO closed_cards(thread,n,viewer,at) SELECT thread,n,'ada@example.com',?1 FROM entries WHERE ts='1900.1'", [sql_db::int64_to_json(now)])
+      "needs" | "needs=A" | "needs=B" | "needs=C" | "needs=D" | "needs=L" | "needs=text" => {
+        let about = match word {
+          "needs" => ""
+          "needs=B" => last("2", true, "ts")
+          "needs=D" => last("3", true, "ts")
+          "needs=L" => "1900.1"
+          _ => last("1", word != "needs=text", "ts")
+        }
+        states(says(app_json("{\"kind\":\"need_human\",\"need\":\"" + word + "\"" + (if about == "" { "" } else { ",\"about\":\"" + about + "\"" }) + "}")))
+      }
+      "takes=A" | "takes=B" => {
+        let thread = if word == "takes=A" { "1" } else { "2" }
+        let said = says(app_json("{\"to\":\"CHAT/" + (if thread == "1" { "100.1" } else { "1700.1" }) + "\",\"withdraw\":\"" + last(thread, true, "ts") + "\"}"))
+        debug_assert(said.contains("Card withdrawn."), word + ": " + said)
+      }
+      "leaves" => jno_must_run(db, "UPDATE thread_sessions SET left_at=?1 WHERE thread=2", [sql_db::int64_to_json(now)])
+      "speaks" => {
+        note_live_said(owner, key, live_text_start(key, "said-" + now.to_string()))
+        note_live_said(owner, key, live_text_delta(key, "said-" + now.to_string(), "It is merged."))
+      }
+      "pick" | "pick=D" => picks(if word == "pick" { "1" } else { "3" })
+      "message" => {
+        jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT 1,COALESCE(MAX(n),0)+1,'message','m-'||?1,'person','ada@example.com','and this?',?1 FROM entries WHERE thread=1", [sql_db::int64_to_json(now)])
+        jno_must_run(db, "INSERT INTO deliveries(thread,n,session) SELECT 1,MAX(n),?1 FROM entries WHERE thread=1", [base_codec::json_str(key)])
+      }
+      "letter" => {
+        jno_must_run(db, "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) SELECT 1,COALESCE(MAX(n),0)+1,'l-'||?1,'agent','chat:other','take this on',?1,'{\"way\":\"in\",\"title\":\"x\"}' FROM letters", [sql_db::int64_to_json(now)])
+        jno_must_run(db, "INSERT INTO letter_deliveries(thread,n,session) SELECT 1,MAX(n),?1 FROM letters", [base_codec::json_str(key)])
+      }
+      "job" => debug_assert(tell_agent(db, owner, key, "the build ended"), "told")
+      "moved" => debug_assert(station_store::set_moved_note(db, key, "<chat-moved>moved here</chat-moved>").is_ok(), "moved")
+      "widget" => {
+        debug_assert(station_store::install_widget_sources(db).is_ok(), "widgets")
+        for id in [1L, 2L, 3L] { let _ = ws_test_step_all(db, id) }
+        jno_must_run(db, "INSERT INTO widget_states(session,path,state,model,updated_at) VALUES(?1,'/w/pick.html','{}','blue',?2)", [base_codec::json_str(key), sql_db::int64_to_json(now)])
+      }
+      "paused" => jno_must_run(db, "INSERT INTO turns(id,session_key,thread,kind,outcome,detail,started_at,ended_at,profile) VALUES('cap:'||?1,?2,1,'message','failed','other: session_cap',?1,?1,'cc')", [sql_db::int64_to_json(now), base_codec::json_str(key)])
+      "heard" => {
+        let r = match run { Some(r) if r.opening => r; _ => panic("heard of already") }
+        debug_assert(handle_turn_written(db, owner, key, r.turn, now).is_ok() && r.pending.is_none(), "heard")
+      }
+      "reads" | "reads=late" | "opens" => {
+        let started = [false]
+        let gives = deliver_pending_with_bare(
+          w, db, owner, Some([key]), fn(_, _, _) {}, fn(_) { true }, fn(_) { None }, fn(_, _, _, _, _) { true }, fn(_) {},
+          fn(batch, row, _, _, _, _, pending, _) {
+            let (kind, by) = batch.begins(owner, key, row, pending)
+            let r = begins_by(kind, by, Some(pending))
+            // (one that anything else begins has nothing from before, as of its very start)
+            debug_assert(only_picks(pending, owner.notices.snapshot_through(key, pending.notices_upto), link_wakes(owner, key)) != Some(false) || !has_put_off(db, r.turn), "it stands by nothing")
+            started[0] = true
+            Ok(true)
+          },
+          now,
+        )
+        let r = match owner.active.get(key) { Some(r) if gives.is_ok() && r.pending.is_some() => r; _ => panic(story + " (" + way + "): given " + (match gives { Ok(_) => "nothing"; Err(e) => e })) }
+        while r.input.try_recv() is Ok(Some(_)) {}
+        if word == "opens" { debug_assert(started[0], "it is at work"); continue }
+        // (the last of those is the one that the store is to take)
+        let heard = fn(last : Bool, kind : OwedAckKind, tells : () -> Result[Bool, sql_db::SqlError]) -> Unit {
+          if last && word == "reads=late" {
+            owe_locked(db, fn() -> Unit { debug_assert(tells().is_err(), "the store is locked") })
+            owner.failover.owed_acks.owe(key, r.turn, kind, now, now)
+            let _ = settle_owed_acks(None, db, owner, now, all=true)
+            debug_assert(owner.failover.owed_acks.by.length() == 0, "taken since")
+          } else { debug_assert(tells().is_ok(), "heard") }
+        }
+        let written = fn(last : Bool) -> Unit { heard(last, OwedAckKind::Written, fn() { handle_turn_written(db, owner, key, r.turn, now) }) }
+        if started[0] { written(true) } else if r.queue.numbered {
+          heard(false, OwedAckKind::SteerPrefix, fn() { batch_receipt(db, owner, key, r.turn, r.queue.seq, BatchReceipt::Wrote, now) })
+          heard(true, OwedAckKind::SteerPrefix, fn() { batch_receipt(db, owner, key, r.turn, r.queue.seq, BatchReceipt::Echo, now) })
+        } else {
+          if way == "written first" { written(false) }
+          heard(way == "written first", OwedAckKind::Read, fn() { handle_turn_read(db, owner, key, r.turn, at_ms=now) })
+          if way == "read first" { written(true) }
+        }
+        debug_assert(r.pending.is_none() && !r.unread && !has_pending_delivery(db, key, notices=Some(owner.notices)), "all of it")
+      }
+      "lost" => match run { Some(r) => heard_tools_lost(owner, key, r.turn, "unreachable"); None => panic("no turn") }
+      "cut" | "cut=account" | "cut=codex" | "cut=failed" | "cut=unread" | "cut=stopped" => {
+        let turn = match run { Some(r) => r.turn; None => panic("no turn") }
+        if word == "cut" || word == "cut=account" || word == "cut=codex" {
+          debug_assert(end_cut_off_in_db(db, key, turn, now, bind_notice=false, goes_on=Some(false)) is Ok(true), "cut off")
+        } else {
+          // (as `net_retry_wait` ends it)
+          waits_to_retry(db, key, turn, "no network")
+          let (waits, none) = (base_codec::json_str("waiting"), base_codec::json_null())
+          debug_assert(keep_turn_end(db, [base_codec::json_str(turn), base_codec::json_str("failed"), base_codec::json_str("network: down"), waits, base_codec::json_int(60), base_codec::json_str(key), base_codec::json_bool(true), none], sql_db::int64_to_json(now)).is_ok(), "failed")
+          let _ = owner.active.remove(key)
+          if word == "cut=stopped" { debug_assert(stop_waits(db, owner, key, held=true) is Ok(true), "stopped") }
+        }
+        let _ = owner.nudging.remove(key)
+        if word != "cut=unread" { let _ = begins(match word { "cut=account" => "auth_retry"; "cut=codex" => CODEX_RETRY; _ => "resume" }) }
+      }
+      "cut=limit" => match run { Some(r) => over(r.turn, "failed"); None => panic("no turn") }
+      "updates" => {
+        let turn = match run { Some(r) => r.turn; None => panic("no turn") }
+        let _ = forgets(false, now)
+        let _ = begun(r2_make_run("cc", turn, ["cc"]))
+      }
+      "room" => {
+        if !owner.link.rooms.contains(key) { owner.link.rooms.set(key, LinkRoom::{ session: key, request: "r", person: "ada@example.com", workspace: "", lang: "en", task: "", title: "", inviter: false, queued: false, stands: host_link::Standing::Connected, channel: "", status: None, at: 0L, line: None, wake_turn: "" }) }
+        debug_assert(tell_agent(db, owner, key, host_link::news_words("en")), "told")
+      }
+      "restarts" | "crashes" | "returns" => {
+        let handed = forgets(word == "restarts", now)
+        if word == "returns" { restore_wait_of(db, owner, key, now, now) } else { restore_waiting_timers(db, owner, handed, now, now) }
+      }
+      "stops" => debug_assert(stop_waits(db, owner, key) is Ok(true) && !owner.waiting.contains(key), "it waited")
+      "itself" => {
+        match run { Some(r) => over(r.turn, "aborted"); None => panic("no turn") }
+        let _ = begins("input")
+      }
+      "wakes" => { let _ = begins("nudge") }
+      "ends" => {
+        let r = match run { Some(r) => r; None => panic("no turn") }
+        match state_owed(w, db, owner, key, r) {
+          Some((_, n, _)) => {
+            let (kind, words) = nudge_words(n, n.lost && n.posted)
+            over(r.turn, "completed")
+            let next = begins(kind)
+            let (what, says) = match n.choice {
+              Some(open) => { debug_assert(open.mark_told(db, next.turn).is_ok(), "noted"); (open.mark, "Your turn ended without a state: " + open_choice_words(app_json(OC_ASKS), waits=open.mark.starts_with("choice_wait"))) }
+              None => if kind == "resume" { ("tools", station_drivers::TOOLS_LOST) } else { ("asked", station_drivers::NUDGE) }
+            }
+            debug_assert(words == says, what + ": " + words)
+            out.push(what)
+          }
+          None => { finishes(r, now); out.push("over") }
+        }
+      }
+      "toolless" => {
+        let r = match run { Some(r) => r; None => panic("no turn") }
+        owner.failover.tools.note_process_opened(key, session_runtime_of(db, key))
+        owner.failover.tools.restarts.set(key, 2)
+        // (there is no other account for it)
+        jno_must_run(db, "UPDATE sessions SET profile_pinned=1", [])
+        debug_assert(!actor_handle_ended_with(None, None, engine, db, owner, key, r.turn, None, f.dir, now, now) && !owner.active.contains(key), "another is tried")
+        out.push("over")
+      }
+      "locked" | "locked=next" | "locked=stop" | "locked=pick" | "locked=stop,pick" | "locked=next,pick" | "locked=next,stop,pick" | "locked=stop,next,pick" | "locked=first" => {
+        let r = match run { Some(r) => r; None => panic("no turn") }
+        if word == "locked=first" {
+          owe_locked(db, fn() -> Unit { debug_assert(state_owed(w, db, owner, key, r) is None, "asked") })
+          let _ = actor_handle_ended_with(None, None, engine, db, owner, key, r.turn, None, f.dir, now, now)
+        } else {
+          owe_locked(db, fn() -> Unit {
+            scope(w, fn(s : Scope) -> Unit { let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, key, r.turn, None, f.dir, now, now) })
+          })
+        }
+        debug_assert(engine.owed.by.contains(key) == (word != "locked=first") && !owner.active.contains(key) && owner.failover.turn_ends.refused.length() == 0, "its end is owed")
+        for what in word.replace("=", ",").split(",") {
+          if what == "stop" { debug_assert(stop_waits(db, owner, key).is_ok(), "stopped") } else if what == "pick" { picks("1") }
+          if what != "next" { continue }
+          let next = owe_no_wait(r2_test_engine(f.dir, owner.events))
+          next.owed.take_up(engine.owed.hand_on())
+          engine.close()
+          engine = next
+          owner.failover.owed = engine.owed
+          restore_waiting_timers(db, owner, forgets(true, now), now, now, owed=Some(engine.owed))
+        }
+        clock.advance(5000L)
+        settle_owed_ends(Some(w), engine, db, owner, clock.now_mono())
+        debug_assert(engine.owed.by.length() == 0, "it is written")
+        out.push(if owner.notices.rouses(key) { "over, told" } else { "over" })
+      }
+      "later" => {
+        let r = match run { Some(r) => r; None => panic("no turn") }
+        debug_assert(state_owed(w, db, owner, key, r, now=false) is None, "asked as it stops")
+        finishes(r, now)
+        let last = match standing_turn(db, key) { Ok(Some(last)) => last; _ => panic("no turn") }
+        match owner.waiting.get(key) {
+          Some(t) if woken_with(owner, key, Map::new(), last, t.seconds) is Some((kind, _)) => {
+            let _ = begins(kind)
+            owner.nudging.set(key, Nudging::asked_later(db, key, last))
+            out.push("asked")
+          }
+          _ => out.push("over")
+        }
+      }
+      _ => panic(word)
+    }
+  }
+  // (what one that is over needed is said where that is not the choice)
+  let stands = chr_text(db, "SELECT COALESCE(declared,'none')||COALESCE(' '||about_thread||'_'||about_n,'')||COALESCE(' '||wait_seconds,'')||CASE declared WHEN 'final' THEN CASE WHEN need LIKE 'Chose %' THEN '' ELSE ' '||COALESCE(need,'-') END WHEN 'waiting' THEN COALESCE(' '||wait_for,'') ELSE COALESCE(' '||need,'') END AS v FROM turns ORDER BY started_at DESC,rowid DESC LIMIT 1", [])
+  // (one that asks a person is not put away)
+  if owner.active.get(key) is None { debug_assert(autoarchive_turn_blocks(db, base_codec::json_str(key)) is Ok(kept) && kept == stands.starts_with("need_help"), "put away: " + stands) }
+  out.push(stands)
+  if kept_wait_stands(owner, key) {
+    // (and that it waits for that is shown beside what it asks)
+    debug_assert(chr_text(db, "SELECT wait_for AS v FROM turns ORDER BY started_at DESC,rowid DESC LIMIT 1", []) == "the build", "what it waits for")
+    out.push("beside " + ((owner.waiting[key].due_mono_ms - clock.now_mono()) / 1000L).to_string())
+  }
+  engine.close()
+  out.join(" ")
+}
+
+/// Each story comes to what it says, however its runner says what it read.
+fn po_stories(w : World, most : Int, rows : Array[(String, String)]) -> Unit {
+  let wrong : Array[String] = []
+  for row in rows { for way in PO_WAYS {
+    let f = app_fixture(w, "put-off")
+    let came = po_plays(w, f, way, most, row.0)
+    f.end()
+    if came != row.1 { wrong.push(row.0 + " (" + way + "): " + came + ", not " + row.1) }
+  } }
+  debug_assert(wrong.length() == 0, "\n" + wrong.join("\n"))
+}
+
+test "put off: word of a pick takes nothing from what its agent said, and anything else that it is given does" (w : World) {
+  po_stories(w, 2, [
+    // (the value it asked for is asked for still, whatever it posts after the pick)
+    ("A B needs=B needs=B pick reads ends", "told stands over need_help 2_1 needs=B"),
+    ("A B needs=B needs=B pick reads text ends", "told stands over need_help 2_1 needs=B"),
+    ("B A needs=B needs=B pick reads ends", "told stands over need_help 2_1 needs=B"),
+    ("A B needs=B pick reads ends", "told over need_help 2_1 needs=B"),
+    // (so is a choice that it named, with a later one picked, and it is told of that again)
+    ("D A needs=D pick reads ends ends", "told choice3_1 over need_help 3_1 needs=D"),
+    ("D A needs=D needs=D pick reads ends ends", "told stands choice3_1 over need_help 3_1 needs=D"),
+    // (and a value that it asked for with that very card, though the two went up at the same time)
+    ("A +asks=B pick reads ends", "told over need_help 2_1 asks=B"),
+    // (what it asked with the card that was picked is answered, and it asked with no other)
+    ("B A needs=A needs=A pick reads ends", "told stands over final 1_1"),
+    ("A needs pick reads ends", "told over final 1_1"),
+    // (so it is where it put another in the place of that card and that one was picked, whatever it needed then, but not with a login that it asked for)
+    ("A needs=A A pick reads ends", "told over final 1_2 -"),
+    ("C needs=C A pick reads ends", "stands over final 1_2 -"),
+    ("L needs=L A pick reads ends", "stands over need_help 1_1 needs=L"),
+    // (but where it asked for a value since, whatever else it put up after that: then it needs that)
+    ("A needs=A needs=A B pick reads ends", "told stands over need_help 2_1"),
+    ("A needs=A needs=A B D pick reads ends ends", "told stands choice3_1 over need_help 2_1"),
+    ("A D B needs=B needs=B pick reads ends ends", "told stands choice3_1 over need_help 2_1 needs=B"),
+    // (a question that has no card is answered by none)
+    ("A text needs=text needs=text pick reads ends", "told stands over need_help 1_2 needs=text"),
+    // (the last state it said, and that it is done is one)
+    ("A needs waits pick reads ends", "told told over waiting 600 the build"),
+    ("A waits waits needs pick reads ends", "told stands told over final 1_1"),
+    ("A done pick reads ends", "over all_done merged"),
+    ("A needs done pick reads ends", "told over all_done merged"),
+    ("A done pick reads cut ends", "over all_done merged"),
+    // (that it is done is judged as ever: it is asked for that again where it posted since, or answered where nobody hears it)
+    ("A done pick reads text ends ends", "asked over all_done merged"),
+    ("D ends ends message reads done speaks pick=D reads ends ends", "choice3_1 over asked asked none"),
+    ("A done pick reads A ends ends", "choice1_2 over need_help 1_2"),
+    // (that its chat moved goes along with what it is given, as does what somebody picked in a widget, and answers nothing)
+    ("A B needs=B needs=B pick moved reads ends", "told stands over need_help 2_1 needs=B"),
+    ("A B needs=B needs=B pick widget reads ends", "told stands over need_help 2_1 needs=B"),
+    // (so it is where the store takes what it read only later)
+    ("A B needs=B needs=B pick reads=late ends", "told stands over need_help 2_1 needs=B"),
+    ("D B needs=B needs=B message reads=late ends ends", "told stands choice3_1 over need_help 2_1"),
+    // (a message, a letter or a job's end may be what it asked for, whichever comes first)
+    ("A B ends ends job reads needs=B needs=B pick reads message reads ends", "choice1_1 over told stands asked none"),
+    ("A B ends ends job reads needs=B needs=B job reads pick reads ends", "choice1_1 over told stands asked none"),
+    ("A B ends ends job reads needs=B needs=B pick message reads ends", "choice1_1 over told stands asked none"),
+    ("A B ends ends job reads needs=B needs=B pick letter reads ends", "choice1_1 over told stands asked none"),
+    ("A B ends ends job reads needs=B needs=B pick job reads ends", "choice1_1 over told stands asked none"),
+    ("A needs job reads ends ends", "told choice1_1 over need_help 1_1"),
+  ])
+}
+
+test "put off: what an agent read before it said its state takes nothing from that, however late the station hears of it" (w : World) {
+  let f = app_fixture(w, "put-off-late")
+  // (that it was told to go on since, that it read word of a pick alone, and the number of that, its state having 6: what it stands by, and
+  // what is put off)
+  for row in [
+    (false, true, 5L, "need_help none"), (false, true, 7L, "none need_help"), (false, false, 5L, "need_help none"), (false, false, 7L, "none none"),
+    (true, true, 5L, "none need_help"), (true, true, 7L, "none need_help"), (true, false, 5L, "none need_help"), (true, false, 7L, "none none"),
+  ] {
+    jno_must_run(f.db, "UPDATE turns SET declared=NULL,put_off=NULL,state_seq=NULL,read_seq=NULL", [])
+    debug_assert(says_state_in_tx(f.db, f.key, "turn-1", said_state("need_help"), 6L) is Ok(Stands(_, _)), "said")
+    if row.0 { debug_assert(puts_off(f.db, f.key, "turn-1").is_ok(), "told to go on") }
+    debug_assert(read_in_tx(f.db, f.key, "turn-1", row.2, picks=Some(row.1)).is_ok(), "heard of")
+    let stands = chr_text(f.db, "SELECT COALESCE(declared,'none')||' '||COALESCE(json_extract(put_off,'$.declared'),'none') AS v FROM turns", [])
+    debug_assert(stands == row.3, "told to go on " + row.0.to_string() + ", a pick " + row.1.to_string() + ", read " + row.2.to_string() + ": " + stands)
+  }
+  f.end()
+}
+
+test "put off: told to go on, an agent that says nothing more in its turn and in the next stands by what it said, or by a card that it put up since" (w : World) {
+  po_stories(w, 2, [
+    ("A ends ends", "choice1_1 over need_help 1_1"),
+    ("B ends", "over need_help 2_1"),
+    // (the value to type of several cards, else the last of them)
+    ("B A ends ends", "choice1_1 over need_help 2_1"),
+    ("A B D ends ends", "choice3_1 over need_help 2_1"),
+    ("A D ends ends", "choice3_1 over need_help 3_1"),
+    ("A needs ends ends", "told choice1_1 over need_help 1_1 needs"),
+    ("old A ends ends", "choice1_1 over need_help 1_1"),
+    ("old A needs ends ends", "told choice1_1 over need_help 1_1 needs"),
+    ("A needs waits ends ends", "told told choice_wait1_1 over waiting 590 the build"),
+    // (a wait that it said before the card was up too, and it goes on from the end of that turn)
+    ("waits A ends ends", "stands choice_wait1_1 over waiting 590 the build"),
+    ("waits A ends text text ends", "stands choice_wait1_1 over waiting 570 the build"),
+    ("waits old A ends ends", "stands choice_wait1_1 over waiting 590 the build"),
+    ("waits B ends", "stands over waiting 600 the build"),
+    // (a value asked for since is its last word where it named a choice, as is any card once what it named is answered, taken back or replaced)
+    ("A needs=A B ends ends", "told choice1_1 over need_help 2_1"),
+    ("A needs=A B D ends ends", "told choice3_1 over need_help 2_1"),
+    ("A needs=A D ends ends", "told choice3_1 over need_help 3_1"),
+    ("A +needs=A +B ends ends", "told choice1_1 over need_help 2_1"),
+    ("A waits B ends ends", "told choice_wait1_1 over waiting 590 the build"),
+    ("B needs=B A needs=B A ends ends", "stands told choice1_2 over need_help 2_1 needs=B"),
+    ("A needs=A takes=A A ends ends", "told choice1_2 over need_help 1_2"),
+    ("A B needs=B takes=B ends ends", "told choice1_1 over final 2_1 needs=B"),
+    ("A needs=A A takes=A ends", "told over final 1_2 -"),
+    ("D C needs=C L L=over ends ends", "told choice3_1 over need_help 1_1 needs=C"),
+    ("A B needs=B C ends", "told over need_help 2_1 needs=B"),
+    ("A B needs=B B ends ends", "told choice1_1 over need_help 2_2"),
+    // (or is in a chat that it left since, where it hears of no answer)
+    ("A B needs=B leaves C ends", "told over need_help 1_2"),
+    // (the next turn that goes on with it has it, however it came to that: its tools lost count as no word of the card)
+    ("A ends ends job reads needs lost ends ends ends", "choice1_1 over told tools choice1_1 over need_help 1_1 needs"),
+    ("A waits cut ends ends", "told choice_wait1_1 over waiting 580 the build"),
+    ("A waits cut=account ends ends", "told choice_wait1_1 over waiting 580 the build"),
+    ("A waits cut=failed ends ends", "told choice_wait1_1 over waiting 580 the build"),
+    // (a wait that a person stopped is none any more, and what it asks a person is asked still)
+    ("A waits cut=stopped ends ends", "told choice1_1 over need_help 1_1"),
+    ("A B needs=B cut=stopped ends ends", "told choice1_1 over need_help 2_1 needs=B"),
+    ("A B needs=B ends cut ends ends", "told choice1_1 choice1_1 over need_help 2_1 needs=B"),
+    ("A B needs=B needs=B pick reads cut ends", "told stands over need_help 2_1 needs=B"),
+    // (not one that a message begins: that is asked for its state alone where it puts up no card and says nothing)
+    ("A B needs=B ends ends message reads ends", "told choice1_1 over asked none"),
+    ("A B needs=B itself ends", "told asked none"),
+    // (a wait that is over brings it back once)
+    ("A waits ends ends wakes ends", "told choice_wait1_1 over asked none"),
+    ("A ends ends job reads needs ends ends", "choice1_1 over told choice1_1 over need_help 1_1 needs"),
+    // (where it cannot be asked now it ends by that at once: none of it is left for the next process to know. But what it posted after is asked then)
+    ("A later", "over need_help 1_1"),
+    ("A needs later", "told over need_help 1_1 needs"),
+    ("A waits later", "told over waiting 600 the build"),
+    ("waits A later", "stands over waiting 600 the build"),
+    ("D A waits waits takes=A later", "told stands over waiting 600 the build"),
+    ("B needs=B ends job reads C needs=C text later ends", "stands over stands asked over need_help 1_1 needs=C"),
+    // (what it says in the turn that it is asked in is its last word, and a card that it puts up after that is put up since, as ever)
+    ("A ends needs=A B ends pick", "choice1_1 stands over need_help 2_1"),
+    ("D ends needs=D C ends pick=D", "choice3_1 stands over need_help 1_1"),
+    ("A ends needs=A needs=A B pick reads ends", "choice1_1 stands stands over need_help 2_1"),
+    ("A ends done B ends", "choice1_1 over need_help 2_1"),
+    ("A ends needs=A D ends ends", "choice1_1 stands choice3_1 over need_help 3_1"),
+    ("A ends waits B ends", "choice1_1 told over waiting 600 the build"),
+    ("B ends job reads text ends needs=B A ends ends", "over asked stands choice1_2 over need_help 2_1 needs=B"),
+    ("A text needs=A needs=A text ends ends", "told stands choice1_1 over need_help 1_1 needs=A"),
+    // (cut off before it says any, it is asked about what it put up since its work began, in whichever of the turns)
+    ("A B ends cut ends ends pick", "choice1_1 choice1_1 over need_help 2_1"),
+    ("B A ends cut ends ends pick", "choice1_1 choice1_1 over need_help 2_1"),
+    ("A ends cut ends ends", "choice1_1 choice1_1 over need_help 1_1"),
+    ("A ends cut=account ends ends", "choice1_1 choice1_1 over need_help 1_1"),
+    ("B A ends cut=codex ends ends", "choice1_1 choice1_1 over need_help 2_1"),
+    ("B A ends cut=failed ends ends", "choice1_1 choice1_1 over need_help 2_1"),
+    ("B waits cut=failed ends", "stands over need_help 2_1"),
+    // (whatever waited at its account's cap between the two)
+    ("A paused ends ends", "choice1_1 over need_help 1_1"),
+    ("A ends B cut ends ends", "choice1_1 choice1_1 over need_help 2_1"),
+    ("A ends cut B ends ends", "choice1_1 choice1_1 over need_help 2_1"),
+    ("A B cut ends cut ends ends", "choice1_1 choice1_1 over need_help 2_1"),
+    ("A B ends cut later", "choice1_1 over need_help 2_1"),
+    // (but not about a card from before what it was given last)
+    ("B ends job reads cut ends ends ends", "over asked asked over none"),
+    // (so it is where the next process took its turn up and does not know that it put up a card since it said that)
+    ("A done B updates ends", "over need_help 2_1"),
+    ("A needs=A needs=A B updates ends ends", "told stands choice1_1 over need_help 2_1"),
+    // (and in a turn that its room alone began, which leaves its chat as it was where it says nothing and puts up no card)
+    ("B needs=B ends room reads ends", "stands over over need_help 2_1 needs=B"),
+    ("B needs=B ends room reads A needs=A ends ends", "stands over told choice1_1 over need_help 1_1 needs=A"),
+    ("done ends room reads B ends", "over over need_help 2_1"),
+    // (so it is where the turn that asks cannot say any, for it reaches no tools)
+    ("A ends toolless", "choice1_1 over need_help 1_1"),
+    ("A B ends toolless", "choice1_1 over need_help 2_1"),
+    ("A needs=A B ends toolless", "told choice1_1 over need_help 2_1"),
+    ("A waits ends toolless", "told choice_wait1_1 over waiting 590 the build"),
+    ("B ends job reads toolless", "over over none"),
+  ])
+  // (asked for nothing more, it stands at once)
+  po_stories(w, 0, [
+    ("A ends", "over need_help 1_1"),
+    ("A needs ends", "told over need_help 1_1 needs"),
+    ("A B needs=B ends", "told over need_help 2_1 needs=B"),
+    ("waits A ends", "stands over waiting 600 the build"),
+    ("B needs=B ends job reads ends job reads waits ends", "stands over over stands over waiting 600 the build"),
+  ])
+}
+
+test "put off: with a value to type asked for too, a chat stands by the card that its agent named, else by the last one, and picking the other takes nothing from that" (w : World) {
+  po_stories(w, 2, [
+    ("A B needs needs ends pick", "told stands over need_help 2_1 needs"),
+    ("A B needs=A needs=A ends pick", "told stands over final 1_1"),
+    ("B A needs needs ends pick", "told stands over final 1_1"),
+    ("B A needs=B needs=B ends pick", "told stands over need_help 2_1 needs=B"),
+    ("A B needs ends ends pick", "told choice1_1 over need_help 2_1 needs"),
+    ("A B needs=A ends ends pick", "told choice1_1 over final 1_1"),
+    ("B A needs ends ends pick", "told choice1_1 over final 1_1"),
+    ("B A needs=B ends ends pick", "told choice1_1 over need_help 2_1 needs=B"),
+    ("L needs=L A ends ends pick", "stands choice1_2 over need_help 1_1 needs=L"),
+    ("A B ends ends pick", "choice1_1 over need_help 2_1"),
+    ("B A ends ends pick", "choice1_1 over need_help 2_1"),
+    ("A B waits ends ends pick", "told choice_wait1_1 over waiting 590 the build"),
+    // (where another agent leads the chat a choice stops it too, and is picked with no word to it all the same)
+    ("led A needs=A B ends pick", "stands over need_help 2_1"),
+    ("led B needs=B A ends pick", "stands over need_help 2_1 needs=B"),
+    ("led B A needs=A ends pick", "stands over final 1_1"),
+    ("led B A ends pick", "over need_help 2_1"),
+    ("led A needs=A B D updates ends pick=D", "stands over need_help 2_1"),
+  ])
+}
+
+test "put off: a turn that word of a pick began stands by what its chat stood by before" (w : World) {
+  po_stories(w, 2, [
+    ("A waits waits ends pick reads ends", "told stands over over waiting 570 the build"),
+    ("A waits waits ends pick reads B ends", "told stands over over waiting 560 the build"),
+    ("A waits waits ends pick reads A ends ends", "told stands over choice_wait1_2 over waiting 550 the build"),
+    ("A waits waits ends pick reads cut ends", "told stands over over waiting 560 the build"),
+    // (so it does where it said that but once, in that turn or in the one that goes on with it)
+    ("A waits ends ends pick reads ends", "told choice_wait1_1 over over waiting 560 the build"),
+    ("A ends waits ends pick reads ends", "choice1_1 told over over waiting 570 the build"),
+    ("A waits waits ends pick message reads ends", "told stands over asked none"),
+    // (done as the pick came, it is done, but where it asks anew)
+    ("A done pick ends reads ends", "over over all_done merged"),
+    ("A done pick ends reads text ends", "over over all_done merged"),
+    ("A done pick ends reads A ends ends", "over choice1_2 over need_help 1_2"),
+    ("A B needs=B needs=B pick ends reads ends", "told stands over over need_help 2_1 needs=B"),
+    // (so it is where the store takes only later that it read that, and where the station hears of it after what the agent did since)
+    ("A waits waits ends pick reads=late ends", "told stands over over waiting 570 the build"),
+    ("A B needs=B needs=B pick ends reads=late ends", "told stands over over need_help 2_1 needs=B"),
+    ("A done pick ends opens heard ends", "over over all_done merged"),
+    ("A done pick ends opens B heard ends", "over over need_help 2_1"),
+    ("A done pick ends opens asks=B heard ends", "over stands over need_help 2_1 asks=B"),
+    ("A done pick ends opens A heard ends ends", "over choice1_2 over need_help 1_2"),
+    ("A done pick ends opens A needs heard ends ends", "over told choice1_2 over need_help 1_2 needs"),
+    ("A D waits waits ends pick opens needs heard ends ends", "told stands over told choice3_1 over need_help 3_1 needs"),
+    // (that it waits at its account's cap before that, that its chat moved, and that it has to begin once more, change nothing)
+    ("A waits waits ends pick paused reads ends", "told stands over over waiting 560 the build"),
+    ("A waits waits ends pick opens cut=unread reads ends", "told stands over over waiting 550 the build"),
+    ("A waits waits ends pick moved reads ends", "told stands over over waiting 560 the build"),
+    // (nor does a store from before)
+    ("A waits waits ends old pick reads ends", "told stands over over waiting 560 the build"),
+  ])
+  // (a wait is over when it was to be, however often a card is picked meanwhile)
+  let f = app_fixture(w, "put-off")
+  let came = po_plays(w, f, "numbered", 2, "A waits waits ends pick reads A ends ends pick reads A ends ends pick reads ends", step=7999L)
+  f.end()
+  debug_assert(came == "told stands over choice_wait1_2 over choice_wait1_3 over over waiting 497 the build", came)
+}
+
+test "put off: a wait beside what a chat asks runs on as another card is picked, and is over when it was to be" (w : World) {
+  let asks = "A B needs=B needs=B ends job reads "
+  let waits = asks + "waits waits ends "
+  let kept = "told stands over told stands over "
+  po_stories(w, 2, [
+    (waits + "pick reads ends", kept + "over need_help 2_1 needs=B beside 570"),
+    (waits + "pick reads A ends ends pick reads ends", kept + "choice1_2 over over need_help 2_1 needs=B beside 520"),
+    (waits + "pick reads A later", kept + "over need_help 2_1 needs=B beside 560"),
+    (waits + "pick paused reads ends", kept + "over need_help 2_1 needs=B beside 560"),
+    // (nor does a turn that its room alone began change anything of that)
+    (waits + "room reads ends", kept + "over need_help 2_1 needs=B beside 570"),
+    (waits + "pick reads ends room reads ends room reads ends", kept + "over over over need_help 2_1 needs=B beside 510"),
+    (waits + "room paused reads ends", kept + "over need_help 2_1 needs=B beside 560"),
+    (waits + "stops room reads ends", kept + "over need_help 2_1 needs=B"),
+    (waits + "pick reads cut=failed ends", kept + "over need_help 2_1 needs=B beside 560"),
+    (waits + "pick opens cut=unread reads ends", kept + "over need_help 2_1 needs=B beside 550"),
+    // (what it asked with the card that was picked is answered, and the wait goes on)
+    ("A needs=A needs=A ends job reads waits waits ends pick reads ends", kept + "over final 1_1 beside 570"),
+    // (it asks with another since)
+    ("A needs=A needs=A ends job reads waits waits ends pick reads B ends", kept + "over need_help 2_1 beside 560"),
+    // (it says anew that it waits: what it asked stands, where that is not answered)
+    (waits + "pick reads waits ends", kept + "stands over need_help 2_1 needs=B beside 600"),
+    (waits + "pick paused reads waits ends", kept + "stands over need_help 2_1 needs=B beside 600"),
+    (waits + "pick opens cut=unread reads waits ends", kept + "stands over need_help 2_1 needs=B beside 600"),
+    (asks + "cut=unread job opens cut=unread reads waits waits ends", kept + "need_help 2_1 needs=B beside 600"),
+    ("A B needs=B needs=B ends job paused reads waits waits ends", kept + "need_help 2_1 needs=B beside 600"),
+    (asks + "cut=limit job reads waits waits ends", kept + "need_help 2_1 needs=B beside 600"),
+    ("D B needs=B needs=B ends job reads needs=D needs=D cut=limit job reads waits waits ends", "told stands over told stands told stands over need_help 3_1 needs=D beside 600"),
+    ("A needs=A needs=A ends job reads waits waits ends pick reads waits ends", kept + "stands over waiting 600 the build"),
+    // (or that it needs something: that is what it said last. Or somebody says something: then it is asked)
+    (waits + "pick reads needs=B ends", kept + "stands over need_help 2_1 needs=B"),
+    (waits + "pick message reads ends", kept + "asked none"),
+    // (said but once, it says no more in the turn that tells it to go on, or says it again there)
+    (asks + "waits ends ends", "told stands over told choice_wait1_1 over need_help 2_1 needs=B beside 590"),
+    (asks + "waits ends waits ends", "told stands over told choice_wait1_1 stands over need_help 2_1 needs=B beside 600"),
+    (asks + "waits later", "told stands over told over need_help 2_1 needs=B beside 600"),
+    (asks + "B A later", "told stands over over need_help 2_2"),
+    (asks + "waits cut=failed ends ends", "told stands over told choice_wait1_1 over need_help 2_1 needs=B beside 580"),
+    (asks + "waits ends ends pick reads ends", "told stands over told choice_wait1_1 over over need_help 2_1 needs=B beside 560"),
+    // (stopped, it is over, however its chat is taken up)
+    (waits + "stops", kept + "need_help 2_1 needs=B"),
+    (waits + "stops pick", kept + "need_help 2_1 needs=B"),
+    (waits + "stops restarts", kept + "need_help 2_1 needs=B"),
+    (waits + "stops crashes", kept + "need_help 2_1 needs=B"),
+    (waits + "stops returns", kept + "need_help 2_1 needs=B"),
+    ("A needs=A needs=A ends job reads waits D ends ends pick stops reads ends ends", "told stands over told choice_wait3_1 over choice3_1 over need_help 3_1"),
+    // (not where somebody was heard meanwhile)
+    ("D B needs=B needs=B ends job reads message reads waits ends ends", "told stands over told choice_wait3_1 over waiting 590 the build"),
+    ("D B needs=B needs=B ends job reads letter reads waits ends ends", "told stands over told choice_wait3_1 over waiting 590 the build"),
+    ("D B needs=B needs=B ends job reads message reads cut=unread job reads waits waits ends", kept + "waiting 600 the build"),
+  ])
+}
+
+test "put off: a wait beside what a chat asks is taken up by the next process to the same time, whatever that was handed" (w : World) {
+  let asks = "A B needs=B needs=B ends job reads "
+  let waits = asks + "waits waits ends "
+  let kept = "told stands over told stands over "
+  for how in ["restarts", "crashes", "returns"] {
+    po_stories(w, 2, [
+      (waits + how, kept + "need_help 2_1 needs=B beside 590"),
+      (waits + "pick reads ends " + how, kept + "over need_help 2_1 needs=B beside 560"),
+      (waits + how + " pick reads ends", kept + "over need_help 2_1 needs=B beside 560"),
+      (waits + how + " room reads ends " + how, kept + "over need_help 2_1 needs=B beside 550"),
+      (waits + how + " " + how + " pick reads ends " + how, kept + "over need_help 2_1 needs=B beside 540"),
+      (asks + "waits ends ends " + how, "told stands over told choice_wait1_1 over need_help 2_1 needs=B beside 580"),
+      // (the choice put up in that very turn, and picked before its end)
+      ("B needs=B ends job reads A waits pick reads ends " + how, "stands over told over need_help 2_1 needs=B beside 590"),
+      ("B needs=B ends job reads A waits waits pick reads ends " + how, "stands over told stands over need_help 2_1 needs=B beside 590"),
+      // (what it asked is answered, and it waits on. And one that waits alone waits beside nothing)
+      ("A needs=A needs=A ends job reads waits waits ends pick reads ends " + how, kept + "over final 1_1 beside 560"),
+      ("A waits waits ends " + how, "told stands over waiting 600 the build"),
+      // (what is to begin waits at its account's cap meanwhile)
+      (waits + "pick paused " + how + " reads ends", kept + "over need_help 2_1 needs=B beside 550"),
+    ])
+    // (one whose time went by while no process ran is over at once)
+    let f = app_fixture(w, "put-off")
+    let came = po_plays(w, f, "numbered", 2, waits + how, step=700000L)
+    f.end()
+    debug_assert(came == kept + "need_help 2_1 needs=B beside 0", how + ": " + came)
+  }
+}
+
+test "put off: where the store does not take the end of a turn till later, its chat stands by the same as it would" (w : World) {
+  let asks = "A B needs=B needs=B ends job reads "
+  for how in ["locked", "locked=next", "locked=first"] {
+    po_stories(w, 2, [
+      ("A ends " + how, "choice1_1 over need_help 1_1"),
+      ("A B ends " + how, "choice1_1 over need_help 2_1"),
+      ("A ends B " + how, "choice1_1 over need_help 2_1"),
+      ("A ends needs=A B " + how, "choice1_1 stands over need_help 2_1"),
+      ("A B needs=B ends " + how, "told choice1_1 over need_help 2_1 needs=B"),
+      ("A needs=A B ends " + how, "told choice1_1 over need_help 2_1"),
+      ("A waits ends " + how, "told choice_wait1_1 over waiting 590 the build"),
+      ("A needs=A ends pick reads B " + how, "told choice1_1 over need_help 2_1"),
+      ("A needs=A needs=A B " + how, "told stands over need_help 2_1"),
+      ("A done pick reads " + how, "over all_done merged"),
+      ("text ends " + how, "asked over all_done"),
+      // (and the wait beside what it asks is over when it was to be)
+      (asks + "waits ends " + how, "told stands over told choice_wait1_1 over need_help 2_1 needs=B beside 585"),
+      (asks + "waits waits " + how, "told stands over told stands over need_help 2_1 needs=B beside 595"),
+      (asks + "waits waits ends pick reads " + how, "told stands over told stands over over need_help 2_1 needs=B beside 565"),
+      (asks + "waits waits ends room reads " + how, "told stands over told stands over over need_help 2_1 needs=B beside 565"),
+      ("waits ends room reads " + how, "stands over over waiting 570 the build"),
+    ])
+    // (one that was to be asked ends by what it said too)
+    if how != "locked=first" { po_stories(w, 2, [
+      ("A " + how, "over need_help 1_1"),
+      ("A needs=A " + how, "told over need_help 1_1 needs=A"),
+      ("A needs=A B " + how, "told over need_help 2_1"),
+      ("A waits " + how, "told over waiting 600 the build"),
+      (asks + "waits " + how, "told stands over told over need_help 2_1 needs=B beside 595"),
+    ]) }
+  }
+  // (stopped before that is written, it waits no more, and asks still. And the next turn that says nothing is the first one asked)
+  po_stories(w, 2, [
+    ("A locked message reads ends ends ends", "over asked asked over none"),
+    ("A waits ends locked=stop", "told choice_wait1_1 over none"),
+    (asks + "waits ends locked=stop", "told stands over told choice_wait1_1 over need_help 2_1 needs=B"),
+    (asks + "waits waits locked=stop", "told stands over told stands over need_help 2_1 needs=B"),
+  ])
+  // (picked before that is written, what it needed is the choice, and a card that stops is asked with as before)
+  po_stories(w, 2, [
+    ("A needs=A ends locked=pick", "told choice1_1 over final 1_1"),
+    ("A needs=A needs=A locked=pick", "told stands over final 1_1"),
+    ("A ends locked=pick", "choice1_1 over final 1_1"),
+    ("A needs=A needs=A ends job reads waits waits locked=pick", "told stands over told stands over, told final 1_1 beside 595"),
+    ("A B needs=B ends locked=pick", "told choice1_1 over need_help 2_1 needs=B"),
+  ])
+}
+
+/// The chat goes from `from` to `to` with all that the store has of it, its turn `cut` off at `now`.
+fn po_goes_whole(from : LrStation, to : LrStation, now : Int64, cut : String) -> Unit {
+  debug_assert(end_cut_off_in_db(from.db, LR_KEY, cut, now, bind_notice=false, goes_on=Some(false)) is Ok(true), "cut off")
+  let mut state = station_store::HandoverImportState::new(from.id, from.dir, to.dir, "coming:ws-1", here_station=Some(to.id))
+  let thread = lr_one(from, "SELECT CAST(id AS TEXT) AS v FROM threads WHERE home=?1")
+  for table in ["sessions", "threads", "thread_sessions", "entries", "turns"] {
+    let id = if table == "sessions" || table == "turns" { base_codec::json_str(LR_KEY) } else { app_json(thread) }
+    let rows = match station_store::chat_page(from.db, table, id, keys=[LR_KEY]) { Ok(r) => r; Err(e) => panic(table + ": " + e.message) }
+    state = match station_store::import_rows_tx(to.db, state, table, rows) { Ok(r) => r.1; Err(e) => panic(table + ": " + e.message) }
+  }
+  lr_run(to, "UPDATE sessions SET ws='ws-1' WHERE key=?1")
+}
+
+test "put off: a chat that moves with its turn cut off goes on there by what its agent said here, which is about the message of its thread there" (w : World) {
+  station_sys::set_world(w)
+  // (what it said before it was told to go on, and what its chat stands by there, in the turn that goes on with that one)
+  for row in [
+    ("declared='need_help',need='which key'", "need_help which key"),
+    ("declared='waiting',wait_for='CI',wait_seconds=600", "waiting CI 590"),
+  ] { for whole in [false, true] { for before in [false, true] {
+    let (a, b) = (hsb_first("put-off", "ended_at=NULL," + row.0), hsb_other("put-off", 19000L))
+    host_runtime::cancel(b.owner.stop)
+    debug_assert(puts_off(a.db, LR_KEY, "t-1").is_ok(), "told to go on")
+    // (also to a store from before, which could not gain room for that as it was opened)
+    if before { jno_must_run(b.db, "ALTER TABLE turns DROP COLUMN put_off", []) }
+    if whole { po_goes_whole(a, b, 9000L, "t-1") } else { hsb_goes(w, a, b, 9000L, cut="t-1", reason="rate_limit") }
+    let run = r2_make_run("cc", "t-2", ["cc"])
+    let args = [base_codec::json_str("t-2"), base_codec::json_str(LR_KEY), base_codec::json_str("resume"), app_json("{\"profile\":\"cc\"}"), base_codec::json_bool(true)]
+    debug_assert(keep_turn_start(b.db, args, base_codec::json_int(19000)).is_ok(), "goes on")
+    b.owner.active.set(LR_KEY, run)
+    let how = row.0 + ", whole " + whole.to_string() + ", before " + before.to_string() + ": "
+    debug_assert(state_owed(w, b.db, b.owner, LR_KEY, run) is None, how + "asked there")
+    let here = fn(s : LrStation) -> String { lr_one(s, "SELECT CAST(id AS TEXT) AS v FROM threads WHERE home=?1") }
+    let stands = lr_one(b, "SELECT declared||' '||COALESCE(need,wait_for)||COALESCE(' '||wait_seconds,'')||' '||about_thread||'_'||about_n AS v FROM turns WHERE session_key=?1 AND id='t-2'")
+    debug_assert(here(a) != here(b) && stands == row.1 + " " + here(b) + "_2", how + stands)
+    a.db.close()
+    b.db.close()
+  } } }
+}
+
+test "put off: where the store takes nothing as a turn ends, what that turn had put off is written with its end" (w : World) {
+  station_sys::set_world(w)
+  // (what it said before it was told to go on, what its turn ended by, and what its leader is told of that)
+  for row in [
+    ("declared='need_help',need='which key'", "completed/need_help/61000 which key", "t:need_human"),
+    ("declared='waiting',wait_for='CI',wait_seconds=600", "completed/waiting/61000 CI 600", ""),
+  ] { for how in ["it takes that later", "another turn begins", "the next process does"] {
+    let r = owe_rig("put-off-owed")
+    jno_must_run(r.db, "UPDATE turns SET " + row.0 + " WHERE id='t'", [])
+    debug_assert(puts_off(r.db, "s", "t").is_ok(), "told to go on")
+    // (nor is it asked for its state)
+    owe_locked(r.db, fn() -> Unit { debug_assert(state_owed(w, r.db, r.owner, "s", r.owner.active["s"]) is None && !r.owner.nudging.contains("s"), "asked") })
+    r.ends(None, 61000L)
+    debug_assert(r.turn("t") == "//open" && !r.owner.active.contains("s") && r.told.length() == 0, "the store was locked: " + r.turn("t"))
+    debug_assert(!r.owner.failover.turn_ends.kept_waits.contains("s"), "it waits beside nothing")
+    let mut last = r
+    match how {
+      "it takes that later" => settle_owed_ends(None, r.engine, r.db, r.owner, 11000L)
+      "another turn begins" => {
+        debug_assert(r.engine.start_turn_for(70000L, "t2", base_codec::json_str("s"), "input", base_codec::json_null()).is_ok(), "begins")
+        debug_assert(r.turn("t2") == "//open" && !has_put_off(r.db, "t2"), "it stands by nothing")
+        settle_owed_ends(None, r.engine, r.db, r.owner, 11000L)
+      }
+      _ => {
+        owe_locked(r.db, fn() -> Unit {
+          let (left, told) = settle_for_handover_at(None, r.engine, r.db, r.owner, r.owner.box, fn() -> Int64 { 70000L }, wait_ms=0L)
+          let _ = hand_over(w, r.data, r.db, r.owner, left, told, owed_ends=r.engine.owed.hand_on())
+        })
+        debug_assert(r.turn("t") == "//open" && r.told.length() == 0, "locked still: " + r.turn("t"))
+        r.engine.close()
+        last = owe_station(r.data, r.db)
+        let (handed, _) = claim_handover_file(r.data + "/run")
+        last.engine.owed.take_up(handed.owed_ends)
+        settle_owed_ends(None, last.engine, last.db, last.owner, 5L)
+      }
+    }
+    let of = ot_turn(last.db, "s", "t")
+    let stands = last.turn("t") + " " + text_column(of, "need") + text_column(of, "wait_for") + (if int_column(of, "wait_seconds") > 0L { " " + int_column(of, "wait_seconds").to_string() } else { "" })
+    debug_assert(stands == row.1 && last.told.join(",") == row.2, row.0 + ", " + how + ": " + stands + ", told " + last.told.join(","))
+    last.close()
+  } }
+}

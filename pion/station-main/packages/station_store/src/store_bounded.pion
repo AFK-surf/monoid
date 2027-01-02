@@ -226,10 +226,10 @@ pub let PAUSE_REFUSED : String = "refused"
 /// O(1) column migration, on existing v13 databases created by Node or earlier Pion releases (mirrors `ensure_job_ran_at_column`), for
 /// what is known of the order in a turn: what its agent said and read, and where it posted (`turns.state_seq`, `end_seq`, `read_seq`,
 /// `posted`, which tells too whether the station that notes this began it and ended it), how often it was heard (`progress_seq`), which
-/// turn a message was given to and after what (`deliveries.turn`, `turn_seq`; a letter alike, `letter_deliveries`), and whether a person
-/// let the turn be (`turns.let_be`).
+/// turn a message was given to and after what (`deliveries.turn`, `turn_seq`; a letter alike, `letter_deliveries`), whether a person
+/// let the turn be (`turns.let_be`), and what its agent said that the station put off (`turns.put_off`: host_sessions' open_choice.pion).
 pub fn ensure_turn_seq_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  let turns = ["state_seq INTEGER", "progress_seq INTEGER", "end_seq INTEGER", "let_be INTEGER", "read_seq INTEGER", "posted TEXT"]
+  let turns = ["state_seq INTEGER", "progress_seq INTEGER", "end_seq INTEGER", "let_be INTEGER", "read_seq INTEGER", "posted TEXT", "put_off TEXT"]
   let given = ["turn TEXT", "turn_seq INTEGER"]
   for its in [("turns", turns), ("deliveries", given), ("letter_deliveries", given)] {
     if !db.has_schema("table", its.0)? { continue }

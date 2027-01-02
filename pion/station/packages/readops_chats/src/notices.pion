@@ -555,7 +555,8 @@ pub fn js_blank(s : String) -> Bool {
   jscase::trim(s) == ""
 }
 
-/// `notices.ts` `turnNotice`: what a turn's end is worth telling its chat, `(kind, text)`.
+/// `notices.ts` `turnNotice`: what a turn's end is worth telling its chat, `(kind, text)`. One that asks may ask what a turn
+/// before it said: a turn that ended with no state is asked for it in another.
 pub fn turn_notice(
   turn : base_codec::Json,
   last : base_codec::Json,
@@ -563,11 +564,10 @@ pub fn turn_notice(
   file : String,
   fresh : Bool,
 ) -> Option[(String, String)] {
-  let theirs : Option[base_codec::Json] = match last {
+  let own : Option[base_codec::Json] = match last {
     base_codec::Json::Obj(_) => {
       if base_codec::json_eq(readops_core::json_val_or_null(last, "authorKind"), base_codec::json_str("agent")) &&
-      base_codec::json_eq(readops_core::json_val_or_null(last, "author"), base_codec::json_str(key)) &&
-      readops_core::num(readops_core::json_val_or_null(last, "createdAt")) >= readops_core::num(readops_core::json_val_or_null(turn, "startedAt")) {
+      base_codec::json_eq(readops_core::json_val_or_null(last, "author"), base_codec::json_str(key)) {
         Some(last)
       } else {
         None
@@ -575,7 +575,7 @@ pub fn turn_notice(
     }
     _ => None
   }
-  let text : Option[String] = match theirs {
+  let text : Option[String] = match own {
     Some(m) => {
       match readops_core::json_val(m, "text") {
         Some(base_codec::Json::Str(t)) => if !js_blank(t) { Some(t) } else { None }
@@ -604,15 +604,15 @@ pub fn turn_notice(
   }
   if base_codec::json_eq(declared, base_codec::json_str("final")) ||
   base_codec::json_eq(declared, base_codec::json_str("block")) {
-    return match theirs {
-      Some(_) => {
+    return match own {
+      Some(m) if readops_core::num(readops_core::json_val_or_null(m, "createdAt")) >= readops_core::num(readops_core::json_val_or_null(turn, "startedAt")) => {
         let body = match text {
           Some(t) => t
           None => file
         }
         Some(("done", body))
       }
-      None => None
+      _ => None
     }
   }
   None
@@ -1014,6 +1014,28 @@ fn starter_of(
   Ok(None)
 }
 
+/// Whom `card` of chat `t` asks: its assignee, else who began the chat.
+fn card_asks(known : readops_core::Known, t : Map[String, base_codec::Json], card : base_codec::Json) -> Result[Option[String], readops_core::ReadError] {
+  match readops_core::json_val(card, "assignee") {
+    Some(base_codec::Json::Str(a)) if a.contains("@") => Ok(Some(a))
+    _ => starter_of(known, t)
+  }
+}
+
+/// Whether message `m` is a card of `key`'s that has people choose, posted since `since`: told as it was posted
+/// (`said_notices`), for its agent goes on with its work meanwhile, so the turn whose last word it is tells nothing more.
+fn told_as_posted(db : sql_db::Db, thread : base_codec::Json, m : base_codec::Json, key : String, since : Double) -> Result[Bool, readops_core::ReadError] {
+  let row = readops_core::one(
+    db,
+    "SELECT card FROM entries WHERE thread = ? AND n = ? AND author_kind = 'agent' AND author = ? AND at >= ? AND card IS NOT NULL",
+    [thread, readops_core::json_val_or_null(m, "n"), base_codec::json_str(key), base_codec::json_num(since)],
+  )?
+  match row {
+    Some(r) => Ok(readops_core::is_choice_card(readops_core::card_of(readops_core::field(r, "card"), base_codec::json_null()).unwrap_or(base_codec::json_null())))
+    None => Ok(false)
+  }
+}
+
 fn asked_of(
   db : sql_db::Db,
   known : readops_core::Known,
@@ -1031,15 +1053,7 @@ fn asked_of(
       match readops_core::card_at(db, id, n) {
         Ok(base_codec::Json::Arr(xs)) => {
           if xs.length() == 2 {
-            match readops_core::json_val(xs[1], "assignee") {
-              Some(base_codec::Json::Str(a)) => {
-                if a.contains("@") {
-                  return Ok(Some(a))
-                }
-                return starter_of(known, t)
-              }
-              _ => return starter_of(known, t)
-            }
+            return card_asks(known, t, xs[1])
           }
         }
         Ok(_) => ()
@@ -1157,6 +1171,7 @@ pub fn turn_notices(
   for i in 0..<found.length() {
     let (t, last) = found[i]
     let id = readops_core::field(t, "id")
+    if told_as_posted(db, id, last, key, since)? { continue }
     let fresh = if base_codec::json_eq(readops_core::json_val_or_null(turn, "declared"), base_codec::json_str("block")) {
       match blocked_fresh(db, id, key, turn) {
         Ok(b) => b
@@ -1237,7 +1252,7 @@ pub fn said_notices(
   let mut last_person : Option[(base_codec::Json, Array[String])] = None
   let person_mentions : Array[(base_codec::Json, Array[String])] = []
   let mut wrong : Option[(base_codec::Json, String, Option[base_codec::Json])] = None
-  let agent_mentions : Array[(base_codec::Json, Array[String])] = []
+  let agent_said : Array[(base_codec::Json, Array[String])] = []
   for i in 0..<entries.length() {
     let e = entries[i]
     if base_codec::json_eq(readops_core::json_val_or_null(e, "kind"), base_codec::json_str("message")) &&
@@ -1268,22 +1283,16 @@ pub fn said_notices(
           _ => ()
         }
       } else if base_codec::json_eq(ak, base_codec::json_str("agent")) {
-        match readops_core::json_val(e, "text") {
-          Some(base_codec::Json::Str(t)) => {
-            let ms = member_mentions_in(t)
-            if ms.length() > 0 {
-              agent_mentions.push((e, ms))
-            }
-          }
-          _ => ()
+        let ms = match readops_core::json_val(e, "text") { Some(base_codec::Json::Str(t)) => member_mentions_in(t); _ => [] }
+        if ms.length() > 0 || readops_core::is_choice_card(readops_core::json_val_or_null(e, "card")) {
+          agent_said.push((e, ms))
         }
       }
     }
   }
   let no_person = last_person is None
   let no_wrong = wrong is None
-  let no_agent_mention = agent_mentions.length() == 0
-  if no_person && no_wrong && no_agent_mention {
+  if no_person && no_wrong && agent_said.length() == 0 {
     return Ok(base_codec::json_arr([]))
   }
   let t = match readops_core::one(db, "SELECT * FROM threads WHERE id = ?", [id]) {
@@ -1396,12 +1405,12 @@ pub fn said_notices(
     }
     None => ()
   }
-  if agent_mentions.length() > 0 {
+  if agent_said.length() > 0 {
     let names = match known.author_names(db, id) {
       Ok(ns) => ns
       Err(e) => return Err(e)
     }
-    for am in agent_mentions {
+    for am in agent_said {
       let a = am.0
       let mentioned = am.1
       let author = readops_core::js_text(readops_core::json_val_or_null(a, "author"))
@@ -1414,6 +1423,14 @@ pub fn said_notices(
         Some(base_codec::Json::Str(s)) => s
         _ => ""
       }
+      // (a card that has people choose is told whom it asks as it is posted, in its agent's own chat: `told_as_posted`)
+      let card = readops_core::json_val_or_null(a, "card")
+      if readops_core::is_choice_card(card) && !is_led(db, base_codec::json_str(author))? {
+        let asks = match readops_core::json_val(card, "title") { Some(base_codec::Json::Str(s)) if !js_blank(s) => s; _ => raw_text }
+        if let Some(x) = notice(db, known, untitled, id, readops_core::json_val_or_null(a, "n"), base_codec::json_str(author), "block", by, asks, None, only=card_asks(known, t, card)?, mentioned=mentioned)? { out.push(x) }
+        continue
+      }
+      if mentioned.length() == 0 { continue }
       match notice(
         db,
         known,

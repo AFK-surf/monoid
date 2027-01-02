@@ -200,7 +200,7 @@ fn v13_seed_legacy_turns_db(path : String) -> Unit {
   db.close()
 }
 
-let V13_TURN_SEQ_COLS : ImmArray[String] = ["state_seq", "progress_seq", "end_seq", "let_be", "read_seq", "posted"]
+let V13_TURN_SEQ_COLS : ImmArray[String] = ["state_seq", "progress_seq", "end_seq", "let_be", "read_seq", "posted", "put_off"]
 
 fn v13_has_turn_col(db : sql_db::Db, col : String) -> Bool {
   match db.first("SELECT 1 AS x FROM pragma_table_info('turns') WHERE name = '" + col + "' LIMIT 1", []) {

@@ -231,7 +231,7 @@ fn suite_store_wave2(w : World) -> Unit {
         ])),
       ])),
     ]))
-    t1.complete()
+    rig.ends_on_its_card(t1)
     rig.wait_idle(key)
 
     let db = rig.db()

@@ -280,6 +280,8 @@ rl.on("close", () => clearInterval(timer));
   const fBound = await given("B gets Feishu start", () => rows<{ key: string; token: string; id: number }>(b.data, "SELECT s.key, s.token, t.id FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.channel=?", fCh)[0], () => "Feishu start missing");
   await given("A created Feishu working CardKit entity in main chat for flat DM", () => fakeFeishu.seen.some((s) => s.method === "POST" && s.path === "/open-apis/cardkit/v1/cards") && fakeFeishu.seen.some((s) => s.method === "POST" && s.path === "/open-apis/im/v1/messages" && s.body?.msg_type === "interactive" && JSON.parse(s.body.content)?.type === "card"), () => JSON.stringify(fakeFeishu.seen.map((s) => [s.method, s.path])));
   await mcpCall(stations[1]!.door, fBound.token, "chat_post", { to: `${fCh}/${fRoot}`, text: "Review?", card: { type: "options", options: [{ label: "Accept" }] }, kind: "need_human", need: "choose" });
+  // (a choice stops nothing: its agent is told to go on first, and said again the state stands)
+  await mcpCall(stations[1]!.door, fBound.token, "chat_state", { kind: "need_human", need: "choose" });
   const fOut = fakeFeishu.seen.find((s) => s.method === "POST" && s.body?.msg_type === "interactive" && Array.isArray(JSON.parse(s.body.content)?.body?.elements));
   assert.ok(fOut, "Feishu options card posted");
   // Finish B's real Slack and Feishu turns -> A receives Slack `active` and Feishu `PUT /open-apis/cardkit/v1/cards/...` (since B spoke).
@@ -324,6 +326,7 @@ rl.on("close", () => clearInterval(timer));
   () => "COFFLINE pending");
   const bound2 = rows<{ key: string; token: string }>(b.data, "SELECT s.key, s.token FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.channel='COFFLINE'")[0]!;
   const post2Res = await mcpCall(stations[1]!.door, bound2.token, "chat_post", { to: `COFFLINE/${root2}`, text: "Offline choice?", card: { type: "options", options: [{ label: "Accept" }, { label: "Wait" }] }, kind: "need_human", need: "choose" });
+  await mcpCall(stations[1]!.door, bound2.token, "chat_state", { kind: "need_human", need: "choose" });
   const cardPost2 = calls.find((c) => c.url.endsWith("chat.postMessage") && c.form.get("text") === "Offline choice?");
   assert.ok(cardPost2?.ts, `post2Res=${JSON.stringify(post2Res)}`);
   const cardBlocks2 = JSON.parse(cardPost2.form.get("blocks")!);

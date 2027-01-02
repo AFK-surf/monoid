@@ -622,6 +622,58 @@ test "what its computer slept through is time gone by for what waits, not for wh
   }
 }
 
+test "what its computer slept through is time gone by for a wait beside what its chat asks too" (w : World) {
+  wpo_run(w, "wpo-slept-beside", ["s1"], fn(s, r) {
+    wpo_waits(r, ["s1"], 60L, detail="")
+    jno_must_run(r.db, "UPDATE turns SET outcome='completed',detail=NULL,declared='need_help',wait_seconds=NULL,put_off='{\"wait_seconds\":60}' WHERE id='t-s1'", [])
+    r.owner.failover.turn_ends.kept_waits.set("s1", "t-s1")
+    wpo_is((r.after)(s, 10_000L), "", "awake")
+    wpo_sleeps(r, 45_000L)
+    wpo_is((r.after)(s, 4_000L), "", "a second left")
+    wpo_is((r.after)(s, 1_000L), "s1", "at the time it was told")
+    // (the turn that this began is not reached: what its chat waits for is to try that again, and no more once that fails for good)
+    wpo_ends(r, "s1")
+    debug_assert(kept_wait_stands(r.owner, "s1"), "the mark of the one before")
+    wpo_sleeps(r, 29_000L)
+    wpo_is((r.after)(s, 1_000L), "s1", "tried at the time it was told")
+    let _ = actor_handle_ended_with(None, None, r.engine, r.db, r.owner, "s1", r.owner.active["s1"].turn, Some("no such model"), r.owner.data, r.clock.now_wall(), r.clock.now_mono(), fail_kind=TurnFailKind::Other)
+    debug_assert(!r.owner.failover.turn_ends.kept_waits.contains("s1"), "it waits beside nothing")
+  })
+}
+
+test "what an agent had said, and the station put off, goes along as the turn after that fails and is tried again" (w : World) {
+  wpo_run(w, "wpo-said", ["s1"], fn(s, r) {
+    wpo_begins(r, "s1", "nudged")
+    jno_must_run(r.db, "UPDATE turns SET kind='nudge',put_off='{\"declared\":\"need_help\",\"need\":\"a key\"}' WHERE id='nudged'", [])
+    for after in [30_000L, 60_000L] {
+      wpo_ends(r, "s1")
+      wpo_is((r.after)(s, after), "s1", "tried again")
+      let last = ma_row(r.db, "SELECT kind||' '||COALESCE(json_extract(put_off,'$.need'),'-') AS v FROM turns WHERE id='" + r.owner.active["s1"].turn + "'")
+      wpo_is(text_column(last, "v"), "resume a key", "with what it needs")
+    }
+  })
+}
+
+test "put off: however often its model is not reached, a chat stands by what it asked for before that" (w : World) {
+  let mut fails = ""
+  let mut asked = ""
+  for _ in 0..<NET_RETRY_MOST { fails = fails + " cut=failed" }
+  for _ in 0..<NUDGES_MOST { asked = asked + " A ends" }
+  for row in [
+    (2, "A B needs=B needs=B ends job reads waits" + fails + " ends ends", "told stands over told choice_wait1_1 over need_help 2_1 needs=B beside 585"),
+    (2, "B waits" + fails + " ends", "stands over need_help 2_1"),
+    // (and then is asked as often as a station may be told to, of another card each time)
+    (NUDGES_MOST, "A B needs=B needs=B ends job reads waits" + fails + asked + " ends", "told stands over told over need_help 2_1 needs=B beside 565"),
+  ] {
+    let f = app_fixture(w, "put-off-fails")
+    let came = po_plays(w, f, "numbered", row.0, row.1, step=100L)
+    f.end()
+    let said : Array[String] = []
+    for word in came.split(" ") { if row.0 == 2 || !word.starts_with("choice") { said.push(word) } }
+    debug_assert(said.join(" ") == row.2 && (row.0 == 2 || came.split(" ").length() - said.length() == NUDGES_MOST), came)
+  }
+}
+
 test "a wait that begins as its computer woke is as long as told; one a start took up before its computer slept is not" (w : World) {
   wpo_run(w, "wpo-woke", ["s1"], fn(s, r) {
     wpo_begins(r, "s1", "lost")

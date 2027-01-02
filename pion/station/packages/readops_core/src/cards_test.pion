@@ -1,0 +1,24 @@
+// Whose a card that has people choose is (cards.pion): an agent's, or one of the station's own.
+import "base_codec"
+
+test "readops_core: an agent's card with options or questions is a choice card, and no other is" {
+  // (the card, whether it is one)
+  for row in [
+    ("{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}", true),
+    ("{\"type\":\"questions\",\"questions\":[{\"question\":\"Which?\",\"options\":[]}]}", true),
+    ("{\"type\":\"options\",\"options\":[],\"assignee\":\"lin@example.com\",\"title\":\"t\",\"multiple\":true,\"context\":\"c\",\"quote\":{\"ts\":\"1.1\"}}", true),
+    ("{\"type\":\"text\",\"placeholder\":\"yes\"}", false),
+    ("{\"type\":\"login\",\"login\":\"l1\"}", false),
+    ("{\"options\":[{\"label\":\"Yes\"}]}", false),
+    ("[]", false),
+    ("null", false),
+    // (the station's own say what they are for as an object)
+    ("{\"type\":\"options\",\"options\":[],\"vault\":{\"request\":\"r\"}}", false),
+    ("{\"signin\":{\"site\":\"example.com\"},\"type\":\"options\",\"options\":[]}", false),
+    ("{\"type\":\"options\",\"quote\":{\"ts\":\"1.1\"},\"options\":[],\"schedulingPolicy\":{\"id\":\"p\"}}", false),
+  ] {
+    let (text, chooses) = row
+    let card = match base_codec::json_parse(text) { Ok(v) => v; _ => panic("fixture") }
+    assert(is_choice_card(card) == chooses)
+  }
+}

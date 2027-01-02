@@ -509,7 +509,7 @@ fn handle_undeclared_end(
   }
   match handle_tools_unheard_turn_end(w_opt, s_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start) {
     ToolsHandled => true
-    ToolsGiveUp => false
+    ToolsGiveUp => { ends_unasked(db, owner, key, run.turn, now_ms); false }
     ToolsNotUnheard => match (w_opt, s_opt) {
       (Some(w), Some(s)) => nudge_undeclared(w, s, engine, db, owner, key, run)
       _ => false

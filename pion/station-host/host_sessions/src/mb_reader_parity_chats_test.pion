@@ -216,7 +216,10 @@ test "mb-reader-notices: turnNotices and saidNotices cover done/block/failed/mut
   debug_assert(done_after.contains("\"notices\":[]"), "ended before since returns empty notices: " + done_after)
 
   let card_en = mb_c_read_ok(db, dir, "turnNotices", base_codec::json_obj([("key", base_codec::json_str("card")), ("since", base_codec::json_int(0)), ("ended", base_codec::json_null()), ("lang", base_codec::json_str("en"))]), "en")
-  debug_assert(card_en.contains("\"kind\":\"block\"") && card_en.contains("\"to\":[\"q@x\"]"), "card block & thread creator: " + card_en)
+  // (a card that has people choose is told as it is posted, and its turn's end tells no more of it)
+  debug_assert(card_en.contains("\"notices\":[]"), "its card told it: " + card_en)
+  let card_put = mb_c_read_ok(db, dir, "saidNotices", base_codec::json_obj([("thread", base_codec::json_int(2)), ("entries", base_codec::json_arr([base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("agent")), ("author", base_codec::json_str("card")), ("text", base_codec::json_str("pick")), ("card", base_codec::json_obj([("type", base_codec::json_str("options"))])), ("at", base_codec::json_int(2100))])])), ("since", base_codec::json_int(0)), ("lang", base_codec::json_str("en"))]), "en")
+  debug_assert(card_put.contains("\"kind\":\"block\"") && card_put.contains("\"to\":[\"q@x\"]"), "card block & thread creator: " + card_put)
   let card_said = mb_c_read_ok(db, dir, "saidNotices", base_codec::json_obj([("thread", base_codec::json_int(2)), ("entries", base_codec::json_arr([base_codec::json_obj([("n", base_codec::json_int(2)), ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("person")), ("author", base_codec::json_str("r@x")), ("text", base_codec::json_str("a word")), ("at", base_codec::json_int(3000))])])), ("since", base_codec::json_int(0)), ("lang", base_codec::json_str("en"))]), "en")
   debug_assert(card_said.contains("una@x"), "saidNotices resolves Slack session creator email una@x: " + card_said)
 

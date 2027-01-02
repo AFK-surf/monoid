@@ -149,7 +149,7 @@ fn awake_needs_hold_on_db(
 /// that cannot be read holds.
 pub fn store_needs_hold(data : String, now_ms : Int64) -> Bool {
   let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(_) => return true }
-  let held = match station_store::list_adoptable_jobs(db) {
+  let mut held = match station_store::list_adoptable_jobs(db) {
     Ok(rows) => {
       let jobs : Array[station_jobs::JobRecord] = []
       for r in rows { jobs.push(stored_job(r)) }
@@ -157,6 +157,8 @@ pub fn store_needs_hold(data : String, now_ms : Int64) -> Bool {
     }
     Err(_) => true
   }
+  // (a wait beside what its chat asks is no state of its turn: kept_ask.pion)
+  for row in waits_beside(db) { if station_store::awake_wait_row_active(sql_db::row_val(row, "ended_at"), sql_db::row_val(row, "wait_seconds"), now_ms, AWAKE_LINGER_MS) { held = true } }
   db.close()
   held
 }
@@ -169,6 +171,8 @@ fn AwakeHolder::needs_hold_at_result(
   db~ : Option[sql_db::Db] = None,
 ) -> Result[Bool, sql_db::SqlError] {
   if owner.active.length() > 0 { return Ok(true) }
+  // (as `store_needs_hold`)
+  for key in owner.failover.turn_ends.kept_waits.keys() { if kept_wait_stands(owner, key) { return Ok(true) } }
   if let Some(conn) = db {
     return awake_needs_hold_on_db(conn, 0, fn() -> Array[station_jobs::JobRecord] { jobs.up_jobs() }, now_ms)
   }

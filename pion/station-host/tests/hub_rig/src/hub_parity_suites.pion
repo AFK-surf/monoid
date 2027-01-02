@@ -139,7 +139,8 @@ fn suite_hub_tools_cards_live(w : World) -> Unit {
     rig_assert(host_sessions::read_indexes(init_db).is_ok(), "read_indexes")
     init_db.close()
 
-    // 1) Undeclared turn ending with pending card -> auto need_help on card, zero nudge (deterministic count).
+    // 1) A turn that ends with no state on its card is told once to go on; the turn that says so, ending so too, ends
+    //    need_help on the card (deterministic count).
     let (k1, tid1) = rig.open_chat(runtime="claude", title="card-autoneed")
     rig_assert(rig.send_message(tid1, "pick one").status == 200, "say k1")
     let t1 = rig.wait_turn()
@@ -157,8 +158,12 @@ fn suite_hub_tools_cards_live(w : World) -> Unit {
       ])),
     ]))
     t1.complete()
+    let told = rig.wait_turn()
+    rig_assert(told.key == k1 && told.prompt.contains("Your turn ended without a state: your card asks a person to choose, and that stops nothing"), "told to go on: " + told.prompt)
+    told.mark_written()
+    told.complete()
     rig.wait_idle(k1)
-    rig_assert(hps_count_turns(rig, k1) == 1 && hps_count_pending_deliveries(rig, k1) == 0, "not nudged when pending card remains")
+    rig_assert(hps_count_turns(rig, k1) == 2 && hps_count_pending_deliveries(rig, k1) == 0, "told once, and the card stands")
     let db = rig.db()
     let t1_row = match db.first("SELECT declared, about_n, about_ts FROM turns WHERE session_key=?1 ORDER BY rowid DESC LIMIT 1", [base_codec::json_str(k1)]) {
       Ok(Some(r)) => r
@@ -204,7 +209,7 @@ fn suite_hub_tools_cards_live(w : World) -> Unit {
       "{\"n\":" + t1_about_n.to_string() + ",\"option\":\"B\",\"viewer\":\"lin@example.com\"}",
     ))
     rig_assert(close_rep.status == 200, "CloseCard 200")
-    rig_assert(hps_count_turns(rig, k1) == 1 && !rig.is_running(k1), "CloseCard wakes nothing")
+    rig_assert(hps_count_turns(rig, k1) == 2 && !rig.is_running(k1), "CloseCard wakes nothing")
 
     rig_assert(rig.send_message(tid1, "also check logs").status == 200, "say next msg")
     let t2 = rig.wait_turn()
@@ -262,7 +267,7 @@ fn suite_hub_tools_cards_live(w : World) -> Unit {
         ])),
       ])),
     ]))
-    t3.complete()
+    rig.ends_on_its_card(t3)
     rig.wait_idle(k1)
     let db_r = rig.db()
     let ship_row = match db_r.first("SELECT about_n, about_ts FROM turns WHERE session_key=?1 ORDER BY rowid DESC LIMIT 1", [base_codec::json_str(k1)]) {

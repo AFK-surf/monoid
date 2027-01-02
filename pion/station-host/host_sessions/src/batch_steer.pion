@@ -121,7 +121,7 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
     // (once for all the parts of a write)
     let named = if b.id == name { Ok(()) } else { owed_read_named(db, owner.notices, key, r.turn, b.id, at, numbered=!q.exact, with_it=own) }
     name = b.id
-    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=q.exact, after~, name=if q.exact { b.id } else { "" }, read_at=q.read_at(b.seq), in_tx=taken_up) {
+    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=q.exact, after~, name=if q.exact { b.id } else { "" }, read_at=q.read_at(b.seq), in_tx=taken_up, is_wake=link_wakes(owner, key)) {
       Ok(v) => v
       Err(e) => {
         if taken_up && !store_shut(e) { owes = Some(e) } else { failure = Some(e) }
@@ -308,6 +308,8 @@ fn steers_read(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, at
 // declared something, which may have gone as what was read was noted.
 fn undeclare_read(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, stood~ : Bool) -> Unit {
   let at = r.queue.given_at()
-  let done = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { read_in_tx(t, key, r.turn, at) })
+  // (read before its runner said that it was written, which a queue that numbers them never is: it is what the turn has pending)
+  let picks = match r.pending { Some(p) if !r.queue.numbered => only_picks(p, owner.notices.snapshot_through(key, p.notices_upto, after=r.queue.notices_after), link_wakes(owner, key)); _ => None }
+  let done = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { read_in_tx(t, key, r.turn, at, picks~) })
   if stood && (done.is_err() || !turn_said_state(db, key, r.turn)) { cancel_mid_turn_wait(owner, key); told_rows(owner, [comma_session_row(key)]) }
 }

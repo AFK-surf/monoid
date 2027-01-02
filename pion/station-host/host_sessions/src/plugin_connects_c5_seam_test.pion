@@ -728,6 +728,7 @@ test "C5 P1-6: handle_plugin_card_event settles claimed card with isolation and 
   c5_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s_lin','" + inst + "','s_lin','lin@example.com','claude','cc','/w','" + ws + "','tk',0,0)", []) is Ok(_), "session")
   c5_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s_lin','" + inst + "',0)", []) is Ok(_), "join")
   let _ = c5_insert_card(db, 1L, "s_lin", "777", card_json, now + 1L)
+  c5_ck(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('t_lin','s_lin',1,'input',?1)", [sql_db::int64_to_json(now)]) is Ok(_), "its agent at work")
 
   let mk_card_ev = fn(ev_ws : String, ev_inst : String, uid : String, mid : String, ans : String, ack : Option[Channel[host_connects::InboundAck]]) -> host_connects::ConnectInboundEvent {
     host_connects::ConnectInboundEvent::{
@@ -747,13 +748,14 @@ test "C5 P1-6: handle_plugin_card_event settles claimed card with isolation and 
     c5_ck(!handle_plugin_card_event(w, db, data, owner, remoting, None, None, pool, pool, stop, mk_card_ev(bad.0, bad.1, bad.2, "777", "Approve", Some(a))), "unmatched must not press")
     c5_ck(a.try_recv() is Ok(Some(host_connects::InboundAck::Dropped)), "unmatched card press returns Dropped (no false check)")
   }
-  c5_ck(c5_count(db, "SELECT COUNT(*) AS n FROM closed_cards") == 0L, "isolation kept closed_cards empty")
+  c5_ck(c5_count(db, "SELECT COUNT(*) AS n FROM closed_cards") == 0L && !owner.notices.waits_for("s_lin"), "isolation kept closed_cards empty")
 
   // Right user/instance/workspace through REAL `handle_plugin_card_event` closes 1 row and returns true.
   let ok_ack : Channel[host_connects::InboundAck] = Channel::new(1)
   let pressed = handle_plugin_card_event(w, db, data, owner, remoting, None, None, pool, pool, stop, mk_card_ev(ws, inst, "9001", "777", "Approve", Some(ok_ack)))
   c5_ck(ok_ack.try_recv() is Ok(Some(host_connects::InboundAck::Taken)) && pressed, "claimed card settled through handle_plugin_card_event")
   c5_ck(c5_count(db, "SELECT COUNT(*) AS n FROM closed_cards") == 1L, "exactly 1 closed_cards row")
+  c5_ck(owner.notices.waits_for("s_lin"), "its agent, at work, is told of the choice")
 
   // SQLite error on second card -> `handle_plugin_card_event` MUST ack `false` (never silently drop).
   let _ = c5_insert_card(db, 1L, "s_lin", "779", card_json, now + 15L)

@@ -1,0 +1,371 @@
+// A card that has people choose (options, questions) stops nothing: it stays open, and the answer reaches its agent
+// whenever it comes. So with one up, an agent that says that it needs a person, or that it waits, is told to go on with all
+// that does not depend on the answer, whatever the state is about. Said again in that turn, it stands. `turns.posted` keeps which
+// cards a turn was told of, and as it said which state (turn_order.pion).
+// Whether work of its own runs on that brings it back is its agent's to know: no call tells it, for one may be refused, begin
+// nothing new, or be of work that ended since. An agent that has such work says again that it waits.
+// A wait said before the card was up is judged with it as the turn ends.
+// An answer that closes its card with no message (an option's `action: close`) reaches an agent at work too, as it is picked,
+// whatever it said by then: what it is at may be what that answer is against. So none begins a turn that it was not told of one
+// before, whatever begins that (`picks_caught_up`).
+// Neither of the two takes anything from what its agent said: the state is put off (`turns.put_off`) till that says another, or is
+// given anything else, which may answer it. (That its room or a plugin has news is none: `link_wakes`.)
+// Every turn is judged as it ends, the one that the station asks too, by what its agent
+// said last, put off or not, and the cards that it put up since (`ends_with`): it has one more where there is a card to tell of, or
+// where it is to say its state (nudge.pion `state_owed`), and else, or where it can have none now, ends by that state or on one of
+// those cards (`ends_by`). One that only word of a pick began, or of such news, stands by what its chat stood by before it, and a wait
+// beside that runs on (kept_ask.pion). Each of these is in the very write that begins the turn, notes what was read or ends it.
+// Any other card waits for its person as it is: a value to type, a login, what the station asks itself (a secret, a device,
+// a proposal). So does one in a chat that an agent leads, who answers at once as it hears of it, and in a host-isolated
+// one, whose owner's instructions are all it has.
+// Whom the card asks is told as it is posted, for no turn's end may tell of it for hours (`cloud_notify_agent_tells`).
+// Why: agents put up a choice with going on among its answers, and stood still for hours till somebody pressed it.
+import "base_codec"
+import "readops_core"
+import "sql_db"
+import "station_store"
+
+/// How often a turn is told of its cards. One that puts up another at each answer would never end.
+let CHOICES_TOLD_MOST : Int = 3
+
+/// How often the turn `?1`, under way, was told of its cards.
+let CHOICES_TOLD_SQL : String = "SELECT (SELECT COUNT(*) FROM json_each(posted) WHERE key LIKE 'choice%') AS told FROM turns WHERE id=?1 AND ended_at IS NULL"
+
+/// That a turn has no state of its agent: none, or a wait of the station's, which is for nothing (`afresh`, `ask_later`) or to try a turn again that failed
+/// (net_retry.pion `waits_to_retry`), that one or one before it (`again`: waiting_state.pion `stands_as`). One that its agent said is over with a turn that
+/// failed too, as with one that a restart cut off.
+let SAID_NONE : String = "(declared IS NULL OR declared='waiting' AND (wait_for IS NULL OR outcome IS 'failed' OR json_extract(put_off,'$.again') IS NOT NULL))"
+
+/// How a thread `t` is named at each station that has it.
+let THREAD_NAME : String = "t.channel||'/'||t.thread_ts"
+
+/// What a turn had put off, as the one after it has that: with the end of the turn that said it, from where a wait goes on.
+let PUT_OFF_BEFORE : String = "CASE WHEN json_extract(put_off,'$.declared') IS NOT NULL THEN json_set(json_remove(put_off,'$.again'),'$.ended_at',COALESCE(json_extract(put_off,'$.ended_at'),ended_at)) END"
+
+/// The state of a turn, as `put_off` keeps it. Its chat may move on to a station with numbers of its own: the message it is about goes by its `ts` and the name
+/// of its thread, and so do the cards that were up as its agent said it (`cards_up`). Those and its wait are as `put_off` has them by then, where it does: as they
+/// were as it was said (`says_state_in_tx`), and as the wait began that a turn before this one said, or that runs beside what this one asks (kept_ask.pion). (It
+/// has no end of a wait that this very turn said: that goes on from the end of this one.) `?3`: the cards that are up now.
+let SAID_LAST : String = "json_object('wait_seconds',COALESCE(json_extract(put_off,'$.wait_seconds'),CASE declared WHEN 'waiting' THEN wait_seconds END)," +
+"'ended_at',COALESCE(json_extract(put_off,'$.ended_at'),ended_at),'cards',json(COALESCE(json_extract(put_off,'$.cards'),?3))," +
+"'declared',declared,'need',need,'about_ts',about_ts,'about_in',(SELECT " + THREAD_NAME + " FROM threads t WHERE t.id=about_thread),'wait_for',wait_for,'wait_watch',wait_watch)"
+
+/// What the agent of a turn said last, be that the turn's state or put off. `?3` as above.
+let SAID : String = "CASE WHEN " + SAID_NONE + " THEN " + PUT_OFF_BEFORE + " ELSE " + SAID_LAST + " END"
+
+/// Puts off the state of turn `?1` of session `?2`, where its agent said that before the number `?4` (0: whenever).
+let PUTS_OFF_SQL : String = "UPDATE turns SET put_off=" + SAID_LAST + ",declared=NULL,need=NULL,about_thread=NULL,about_n=NULL,about_ts=NULL,wait_seconds=NULL,wait_for=NULL,wait_watch=NULL" +
+" WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND NOT " + SAID_NONE + " AND (?4=0 OR COALESCE(state_seq,0)<?4)"
+
+/// The message that a state of the agent ?1 is about: the one of the `ts` ?2, in the thread named ?3. A card that its agent put others in the place of asks for nothing: once
+/// one of those is answered or taken back it is about the last that was, an `other` one.
+let ABOUT_SQL : String = "SELECT e.thread AS about_thread,e.n AS about_n,e.ts AS about_ts,e.card,e.n!=a.n AS other FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN entries a ON a.thread=m.thread AND a.ts=?2" +
+" JOIN entries e ON e.thread=a.thread AND e.n=COALESCE((SELECT c.n FROM closed_cards c JOIN entries o ON o.thread=c.thread AND o.n=c.n WHERE c.thread=a.thread AND c.n>=a.n AND o.author=a.author AND a.card IS NOT NULL" +
+" AND NOT " + station_store::system_card_sql("a.card") + " AND NOT " + station_store::system_card_sql("o.card") + " ORDER BY c.n=a.n DESC,c.n DESC LIMIT 1),a.n)" +
+" WHERE m.session=?1 AND " + THREAD_NAME + "=?3 ORDER BY m.left_at IS NOT NULL LIMIT 1"
+
+/// Whether `card`, in the chat of session `key`, has people choose and so stops nothing.
+fn card_stops_nothing(db : sql_db::Db, key : String, card : base_codec::Json) -> Bool {
+  readops_core::is_choice_card(card) && !cloud_notify_is_led(db, key) && !cmft_host_isolated(db, key)
+}
+
+/// A card that stops nothing, by how `turns.posted` names it, whether the turn was told so already (of this one, or as often as
+/// it is told), and what its agent is told.
+struct OpenChoice { mark : String; told : Bool; words : String }
+
+/// That the agent of `turn` is told, in the write `t`.
+fn OpenChoice::mark_told(self : OpenChoice, t : sql_db::Db, turn : String) -> Result[Unit, sql_db::SqlError] { turn_says_in_tx(t, turn, self.mark) }
+
+fn choice_mark(how : String, card : Map[String, base_codec::Json]) -> String {
+  how + base_codec::json_stringify(sql_db::row_val(card, "thread")) + "_" + base_codec::json_stringify(sql_db::row_val(card, "n"))
+}
+
+/// The cards that the agent of `key` put up and that still wait for their answer, the last one first, each with its thread's name (`inside`).
+fn cards_up(db : sql_db::Db, key : String) -> Array[Map[String, base_codec::Json]] {
+  // (a store from before keeps no card as waiting)
+  db.all("SELECT e.thread,e.n,e.ts,e.at,e.card," + THREAD_NAME + " AS inside FROM thread_sessions m JOIN pending_cards c ON c.thread=m.thread JOIN entries e ON e.thread=c.thread AND e.n=c.n JOIN threads t ON t.id=c.thread" +
+    " WHERE m.session=?1 AND m.left_at IS NULL AND e.author_kind='agent' AND e.author=?1 ORDER BY e.at DESC,e.rowid DESC", [base_codec::json_str(key)]).unwrap_or([])
+}
+
+/// What `card` asks, as its entry has it.
+fn asked_by(card : Map[String, base_codec::Json]) -> base_codec::Json {
+  match base_codec::json_parse(text_column(card, "card")) { Ok(asks) => asks; Err(_) => base_codec::json_null() }
+}
+
+/// Whether the card that the agent of `key` asks with by the state `said` still waits for its answer: one of its own, or of the station's (a login).
+fn asks_with_one_up(db : sql_db::Db, key : String, said : Map[String, base_codec::Json]) -> Bool {
+  let sql = "SELECT 1 FROM thread_sessions WHERE session=?1 AND thread=?2 AND left_at IS NULL AND (EXISTS (SELECT 1 FROM pending_cards WHERE thread=?2 AND n=?3) OR EXISTS (SELECT 1 FROM pending_system_cards WHERE thread=?2 AND n=?3))"
+  db.first(sql, [base_codec::json_str(key), sql_db::row_val(said, "about_thread"), sql_db::row_val(said, "about_n")]) is Ok(Some(_))
+}
+
+/// How `put_off` names `card`: its `ts` alone may be that of one in another thread too.
+fn card_name(card : Map[String, base_codec::Json]) -> String { text_column(card, "inside") + "/" + text_column(card, "ts") }
+
+/// The cards `up`, as `put_off` names them.
+fn cards_named(up : Array[Map[String, base_codec::Json]]) -> base_codec::Json {
+  let names : Array[base_codec::Json] = []
+  for card in up { names.push(base_codec::json_str(card_name(card))) }
+  base_codec::json_arr(names)
+}
+
+/// How an agent would stop that says the state `declared`, and that it waits for `wait_for`: `choice` as it needs a person, `choice_wait` as it
+/// waits, "" not at all.
+fn stops_how(declared : base_codec::Json, wait_for : base_codec::Json) -> String {
+  match declared {
+    Str("need_help") | Str("block") => "choice"
+    Str("waiting") if wait_for is Str(_) => "choice_wait"
+    _ => ""
+  }
+}
+
+/// The first of `cards` that stops nothing, where the agent of `turn` would stop (`how`) and is to go on instead.
+fn choice_up(db : sql_db::Db, key : String, turn : String, how : String, cards : Array[Map[String, base_codec::Json]]) -> Result[Option[OpenChoice], sql_db::SqlError] {
+  // (a turn that began on a station from before keeps nothing of what it is told)
+  if how == "" || cards.length() == 0 || !db.has_column("turns", "posted")? { return Ok(None) }
+  let told = match db.first(CHOICES_TOLD_SQL, [base_codec::json_str(turn)])? {
+    Some(row) => sql_db::row_int(row, "told")
+    None => return Ok(None)
+  }
+  for card in cards {
+    let asks = asked_by(card)
+    if !card_stops_nothing(db, key, asks) { continue }
+    let mark = choice_mark(how, card)
+    return Ok(Some(OpenChoice::{ mark, told: told >= CHOICES_TOLD_MOST || turn_says(db, turn, mark)?, words: open_choice_words(asks, waits=how == "choice_wait") }))
+  }
+  Ok(None)
+}
+
+/// The card that the agent of `turn` would stop with up as it says that state: the last one of `up` that stops nothing.
+fn stops_on_choice(db : sql_db::Db, key : String, turn : String, declared : base_codec::Json, wait_for : base_codec::Json, up : Array[Map[String, base_codec::Json]]) -> Result[Option[OpenChoice], sql_db::SqlError] {
+  choice_up(db, key, turn, stops_how(declared, wait_for), up)
+}
+
+/// The card that stops nothing of which the agent of `turn` is told as that ends: where it would stop by what it said last, the last one that is up, else
+/// the last one that it put up since.
+fn choice_owed(db : sql_db::Db, key : String, turn : String, it : EndsWith) -> Option[OpenChoice] {
+  let stops = match it.said { Some(said) => stops_how(sql_db::row_val(said, "declared"), sql_db::row_val(said, "wait_for")); None => "" }
+  (if stops == "" { choice_up(db, key, turn, "choice", it.since) } else { choice_up(db, key, turn, stops, it.up) }).unwrap_or(None)
+}
+
+/// A store from before has no room for what a turn puts off till it is made.
+fn can_put_off(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { if t.has_column("turns", "put_off")? { Ok(()) } else { station_store::ensure_turn_seq_columns(t) } }
+
+/// Puts off the state that the agent of `turn` said, in the write `t` that tells it to go on, or that its card was picked: then one that it said
+/// `before` it read that.
+fn puts_off(t : sql_db::Db, key : String, turn : String, before~ : Int64 = 0L) -> Result[Unit, sql_db::SqlError] {
+  let _ = t.run_outflow_session(PUTS_OFF_SQL, [base_codec::json_str(turn), base_codec::json_str(key), base_codec::json_str(base_codec::json_stringify(cards_named(cards_up(t, key)))), sql_db::int64_to_json(before)], key)?
+  Ok(())
+}
+
+/// The card `n` of `thread`, which the agent `key` put up, is closed with a choice, in the words `chosen`: those are the need of what its agent put off and asks with that,
+/// as they are of a state that stands (cards.pion `close_card_in_tx_db_matched`).
+fn put_off_chosen(t : sql_db::Db, key : base_codec::Json, thread : base_codec::Json, n : base_codec::Json, chosen : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
+  if !t.has_column("turns", "put_off")? { return Ok(()) }
+  let asks = "SELECT 1 FROM entries e JOIN threads t ON t.id=e.thread WHERE e.thread=?2 AND e.n=?3 AND e.ts=json_extract(put_off,'$.about_ts') AND " + THREAD_NAME + "=json_extract(put_off,'$.about_in')"
+  let _ = t.run("UPDATE turns SET put_off=json_set(put_off,'$.need',?4) WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC LIMIT 1) AND EXISTS (" + asks + ")", [key, thread, n, chosen])?
+  Ok(())
+}
+
+fn has_put_off(db : sql_db::Db, turn : String) -> Bool {
+  db.first("SELECT 1 FROM turns WHERE id=?1 AND json_extract(put_off,'$.declared') IS NOT NULL", [base_codec::json_str(turn)]) is Ok(Some(_))
+}
+
+/// What a turn is to end by: the state that its agent said `last`, as the row of a turn that ended by it, with the `card` of the message it is about, and
+/// whether the turn has that as its own (`recorded`) or put it off. The cards that are `up`, and those of them that it put up `since` it said that; where it
+/// said none, since the first of the turns that go on with one another.
+struct EndsWith { said : Option[Map[String, base_codec::Json]]; recorded : Bool; up : Array[Map[String, base_codec::Json]]; since : Array[Map[String, base_codec::Json]] }
+
+/// Whether its agent said that in this very turn. (What a turn before it said has the end of that one.)
+fn EndsWith::said_here(self : EndsWith) -> Bool { self.said is Some(said) && matches_null(sql_db::row_val(said, "ended_at")) }
+
+/// Whether its agent said in that very turn that it is done, before it read word of a pick: then that stands as it was said.
+fn EndsWith::done_again(self : EndsWith) -> Bool {
+  self.said is Some(said) && !self.recorded && text_column(said, "declared") == "all_done" && self.said_here()
+}
+
+/// Whether that very turn, which began at `at`, says nothing of its chat: its agent said no state in it, nor did it put up a card.
+fn EndsWith::silent(self : EndsWith, at : Int64) -> Bool {
+  if self.said_here() { return false }
+  for card in self.up { if int_column(card, "at") >= at { return false } }
+  true
+}
+
+/// Whether a turn of `kind` goes on with the one before it.
+fn follows_on(kind : String) -> Bool { kind == "nudge" || kind == "resume" || kind == "auth_retry" || kind == CODEX_RETRY }
+
+/// The state that `kept` has, as a row.
+fn state_row(kept : base_codec::Json) -> Map[String, base_codec::Json] {
+  let row : Map[String, base_codec::Json] = Map::new()
+  if kept is Obj(fields) { for f in fields { row.set(f.0, f.1) } }
+  row
+}
+
+/// What `turn` of `key`, the last one of its chat, is to end by.
+fn ends_with(db : sql_db::Db, key : String, turn : String) -> EndsWith {
+  let _ = can_put_off(db)
+  let (k, up) = (base_codec::json_str(key), cards_up(db, key))
+  let since : Array[Map[String, base_codec::Json]] = []
+  let row = match db.first("SELECT " + SAID + " AS said,NOT " + SAID_NONE + " AS recorded FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), k, base_codec::json_str(base_codec::json_stringify(cards_named(up)))]) {
+    Ok(Some(r)) => r
+    _ => return EndsWith::{ said: None, recorded: false, up, since }
+  }
+  let said = state_row(match base_codec::json_parse(text_column(row, "said")) { Ok(kept) => kept; Err(_) => base_codec::json_null() })
+  if text_column(said, "declared") == "" { return EndsWith::{ said: None, recorded: false, up, since: cards_since(db, key, up) } }
+  let known : Map[String, Bool] = Map::new()
+  for name in values(sql_db::row_val(said, "cards")) { if name is Str(n) { known.set(n, true) } }
+  for card in up { if !known.contains(card_name(card)) { since.push(card) } }
+  let about = db.first(ABOUT_SQL, [k, sql_db::row_val(said, "about_ts"), sql_db::row_val(said, "about_in")]).unwrap_or(None).unwrap_or(Map::new())
+  for name in ["about_thread", "about_n", "about_ts", "card"] { said.set(name, sql_db::row_val(about, name)) }
+  // (what it needed was for the card before)
+  if sql_db::row_int(about, "other") == 1 { said.set("need", base_codec::json_null()) }
+  EndsWith::{ said: Some(said), recorded: sql_db::row_int(row, "recorded") == 1, up, since }
+}
+
+/// When the first of the last turns of `key`, but for the turn `but`, began that go on with one another and whose agent said no state, one that was cut off
+/// among them too.
+fn began_with(db : sql_db::Db, key : String, but : String) -> Int64 {
+  let turns = db.all("SELECT kind,started_at," + SAID_NONE + " AS none FROM turns WHERE session_key=?1 AND id!=?3 AND " + STOOD_SQL + " LIMIT ?2", [base_codec::json_str(key), base_codec::json_int(TURNS_BACK), base_codec::json_str(but)]).unwrap_or([])
+  let mut first = 0
+  while first + 1 < turns.length() && follows_on(text_column(turns[first], "kind")) && sql_db::row_int(turns[first + 1], "none") == 1 { first += 1 }
+  if turns.length() == 0 { 0L } else { int_column(turns[first], "started_at") }
+}
+
+/// Those of the cards `up` that the last turn of `key`, but for the turn `but`, put up, or one that it goes on with, none of which said a state.
+fn cards_since(db : sql_db::Db, key : String, up : Array[Map[String, base_codec::Json]], but~ : String = "") -> Array[Map[String, base_codec::Json]] {
+  let since : Array[Map[String, base_codec::Json]] = []
+  if up.length() > 0 { let began = began_with(db, key, but); for card in up { if int_column(card, "at") >= began { since.push(card) } } }
+  since
+}
+
+/// In the write `t` that begins `turn`: one that goes on with the turn before it has what that one put off and its agent said no more to. One that begins with
+/// nothing that answers what its chat `stood` by has that too, whatever it was.
+fn carries_put_off(t : sql_db::Db, key : String, turn : String, kind : String, stood : Bool) -> Result[Unit, sql_db::SqlError] {
+  if !stood && !follows_on(kind) { return Ok(()) }
+  can_put_off(t)?
+  let args = [base_codec::json_str(turn), base_codec::json_str(key)]
+  let up = if stood { cards_up(t, key) } else { [] }
+  if stood { args.push(base_codec::json_str(base_codec::json_stringify(cards_named(up)))) }
+  let had = if stood { SAID } else { "CASE WHEN " + SAID_NONE + " THEN " + PUT_OFF_BEFORE + " END" }
+  let _ = t.run("UPDATE turns SET put_off=(SELECT " + had + " FROM turns WHERE session_key=?2 AND id!=?1 AND " + STOOD_SQL + " LIMIT 1) WHERE id=?1", args)?
+  if up.length() == 0 || has_put_off(t, turn) { return Ok(()) }
+  // (one that was to be tried again, and whose agent had said no state, would have ended on a card that it put up)
+  match before_pause(t, key, but=turn)? {
+    Some(before) if text_column(before, "outcome") == "failed" && text_column(before, "declared") == "waiting" => match ends_on(cards_since(t, key, up, but=turn)) {
+      Some(card) => {
+        let asks = [args[0], sql_db::row_val(card, "ts"), sql_db::row_val(card, "inside"), args[2], sql_db::row_val(before, "ended_at")]
+        let _ = t.run("UPDATE turns SET put_off=json_object('declared','need_help','about_ts',?2,'about_in',?3,'cards',json(?4),'ended_at',?5) WHERE id=?1", asks)?
+        ()
+      }
+      None => ()
+    }
+    _ => ()
+  }
+  Ok(())
+}
+
+/// Whether what an agent is given, `pending` and `notes`, is word of picks alone, whatever goes along with it: that its chat moved, how a widget was left, that
+/// its room or a plugin has news (`is_wake`: link_rooms.pion `link_wakes`) is no answer. None: it is given no more than that.
+fn only_picks(pending : PendingInput, notes : Array[InboxNotice], is_wake : (String) -> Bool) -> Option[Bool] {
+  let mut picks = pending.choices.length() > 0
+  for note in notes { if note.text == PICKED { picks = true } else if !is_wake(note.text) { return Some(false) } }
+  if pending.deliveries.length() > 0 { return Some(false) }
+  if picks { Some(true) } else { None }
+}
+
+/// The kind of the turn that `self` begins, given as `pending`, and whom that is by (`start_turn_for`).
+fn InputBatch::begins(self : InputBatch, owner : TurnOwner, key : String, row : Map[String, base_codec::Json], pending : PendingInput) -> (String, base_codec::Json) {
+  // (news alone is no answer either)
+  let stood = only_picks(pending, owner.notices.snapshot_through(key, pending.notices_upto), link_wakes(owner, key)) != Some(false)
+  let by : Array[(String, base_codec::Json)] = [("profile", sql_db::row_val(row, "profile")), ("thread", self.trigger), ("stood", base_codec::json_bool(stood))]
+  match self.person { Some(p) => by.push(("person", base_codec::json_str(p))); None => () }
+  // (what the station alone tells it, its background work's end: Node's `job`, whose end may keep an ask, kept_ask.pion)
+  (if self.person.is_some() { "message" } else if self.deliveries.length() == 0 { "job" } else { "input" }, base_codec::json_obj(by))
+}
+
+/// Whether the state `said` stands beside any card that its agent put up after it said that. A wait does. What asks a person does too, but for a choice,
+/// which may be picked with no word to its agent, in whatever chat, and for a card that is up no more.
+fn stands_beside(db : sql_db::Db, key : String, said : Map[String, base_codec::Json]) -> Bool {
+  let asks = asked_by(said)
+  match text_column(said, "declared") {
+    "waiting" => true
+    "need_help" | "block" => asks is Null || !readops_core::is_choice_card(asks) && asks_with_one_up(db, key, said)
+    _ => false
+  }
+}
+
+/// The card that a turn ends on, of those that it put up `since`: the last one that is no choice, or the last one where each is: a choice that is picked may
+/// leave the others with nobody asked for them, where an agent leads the chat too.
+fn ends_on(since : Array[Map[String, base_codec::Json]]) -> Option[Map[String, base_codec::Json]] {
+  for card in since { if !readops_core::is_choice_card(asked_by(card)) { return Some(card) } }
+  if since.length() > 0 { Some(since[0]) } else { None }
+}
+
+/// What a turn ends by that has no other after it: the state that its agent said last, else that it asks with a card that it put up since (`ends_on`).
+fn ends_by(db : sql_db::Db, key : String, it : EndsWith) -> Option[Map[String, base_codec::Json]] {
+  let last = match ends_on(it.since) { Some(card) => card; None => return it.said }
+  if it.said is Some(said) && stands_beside(db, key, said) { return it.said }
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("declared", base_codec::json_str("need_help"))
+  for name in ["thread", "n", "ts"] { row.set("about_" + name, sql_db::row_val(last, name)) }
+  // (and the wait beside that goes on: kept_ask.pion)
+  if let Some(said) = it.said && has_wait_beside(said) { for name in ["wait_for", "wait_watch"] { row.set(name, sql_db::row_val(said, name)) } }
+  Some(row)
+}
+
+fn open_choice_words(card : base_codec::Json, waits~ : Bool = false) -> String {
+  let labels : Array[String] = []
+  for o in values(prop(card, "options")) { labels.push(base_codec::json_stringify(base_codec::json_str(field(o, "label")))) }
+  let offered = if labels.length() > 0 { " You offered " + labels.join(", ") + "." } else { "" }
+  let begin = if waits { " If work of your own runs on and will bring you back (a job, a task, a subagent, a chat that you gave work to), say waiting again with chat_state: then it stands. Else begin" } else { " Begin" }
+  "your card asks a person to choose, and that stops nothing: it stays open, and their answer reaches you as soon as it comes." + offered + begin +
+  " now, in this turn, on the answer that keeps the work going: they can still pick another, and idle hours cannot be had back. Where none does, do all that does not depend on their answer. An open card gives you no leave that you did not have: what needs theirs or cannot be taken back waits for them, as deleting, spending money, using what is others', merging, releasing, how something looks in the end, calling the work done with something missing. Not knowing their answer is no reason to stop, nor to wait: end with chat_state waiting only while work of your own runs on, and need_human only when every step left needs something they alone can give, and name it in need."
+}
+
+/// What goes along with the answer itself, which is told before it as an earlier one (`prepare_and_format_choices`). It names none by its place there: an
+/// answer whose input was not read is told again after a later one that was.
+let PICKED : String = "Each choice above was made on your card while you went on without it. Follow it from here: stop what goes against it, and tell those you handed such work to. Where two choices go against each other, the one made later (see at) holds, whichever you are told first."
+
+/// The cards `picked` (thread, number) closed with an answer that sends no message. Its agent is told where it is at work, or waits
+/// for its own. Any other hears it as its next turn begins. `chosen`: the words of a choice, as the store has them (cards.pion `close_card_in_tx_db_matched`).
+fn picks_told(db : sql_db::Db, owner : TurnOwner, picked : Array[(Int64, Int64)], chosen~ : (String) -> String = fn(label : String) -> String { label }) -> Unit {
+  for p in picked {
+    let row = match db.first("SELECT c.session,c.option,e.card FROM card_choices c JOIN entries e ON e.thread=c.thread AND e.n=c.n WHERE c.thread=?1 AND c.n=?2", [sql_db::int64_to_json(p.0), sql_db::int64_to_json(p.1)]) { Ok(Some(r)) => r; _ => continue }
+    let key = text_column(row, "session")
+    owner.failover.owed.chosen(key, p, chosen(text_column(row, "option")))
+    // (what the station asks itself it tells the answer of itself)
+    if readops_core::is_choice_card(asked_by(row)) && !cmft_host_isolated(db, key) && goes_on(db, owner, key) { let _ = tell_agent(db, owner, key, PICKED) }
+  }
+}
+
+/// A turn of `key` begins, with what `given` has: its agent is told of any other choice that it was not told of as that was made, for it
+/// neither worked nor waited then, or this station did not know that it did. The station begins turns too, as a wait or a limit is over, after
+/// a restart or for a person's 重试, and so may its agent: with no input that the choice would go along with.
+fn picks_caught_up(db : sql_db::Db, owner : TurnOwner, key : String, given : Option[PendingInput]) -> Unit {
+  let left = choices_untold(db, base_codec::json_str(key)).unwrap_or([])
+  if left.length() == 0 || cmft_host_isolated(db, key) { return }
+  // (told already, in a turn that never took it: it is given still)
+  for note in owner.notices.pending.get(key).unwrap_or([]) { if note.text == PICKED { return } }
+  for row in left {
+    let at = [sql_db::row_val(row, "thread"), sql_db::row_val(row, "n")]
+    let mut had = false
+    if given is Some(input) { for choice in input.choices { if same_input_row(choice, at[0], at[1]) { had = true } } }
+    if had { continue }
+    let card = db.first("SELECT card FROM entries WHERE thread=?1 AND n=?2", at).unwrap_or(None).unwrap_or(Map::new())
+    if readops_core::is_choice_card(asked_by(card)) { let _ = tell_agent(db, owner, key, PICKED); return }
+  }
+}
+
+/// Whether the agent of `key` is at work, or waits for work of its own. (Whatever it said that it needs, till its turn is over it may
+/// be at what an answer is against.)
+fn goes_on(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  let last = match standing_turn(db, key) { Ok(Some(last)) => last; _ => return false }
+  match owner.failover.owed.by.get(key) {
+    // (one whose end the store has yet to take is over: by that it waits, or no more, where a person stopped it since)
+    Some(end) if end.turn == text_column(last, "id") => {
+      if end.beside { return true }
+      last.set("declared", end.declared)
+    }
+    _ => if matches_null(sql_db::row_val(last, "ended_at")) { return true }
+  }
+  still_waits(owner, key, last)
+}

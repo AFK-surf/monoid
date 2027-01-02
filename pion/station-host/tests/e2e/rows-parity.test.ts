@@ -58,8 +58,9 @@ test("rows parity: an app chat, a Slack thread, a chat moved to another account 
 
 
     // ④ a card in the app chat, chosen by the person (an option closing it: no turn), then the person's next message,
-    // which tells the agent the choice
-    writeFileSync(join(pair.twins.scripts, "ask.sh"), script([["post", mcp(1, "chat_post", { to: "$TO", text: "go on?", kind: "need_human", need: "say yes or no", card: { type: "options", options: [{ label: "yes", action: "close" }, { label: "no" }] } })]]));
+    // which tells the agent the choice (the agent says twice that it needs the person: this host has it go on first, as a
+    // choice stops nothing, and lets the state stand as it is said again)
+    writeFileSync(join(pair.twins.scripts, "ask.sh"), script([["post", mcp(1, "chat_post", { to: "$TO", text: "go on?", kind: "need_human", need: "say yes or no", card: { type: "options", options: [{ label: "yes", action: "close" }, { label: "no" }] } })], ["state", mcp(2, "chat_state", { kind: "need_human", need: "say yes or no" })]]));
     await pair.say("card", made, "do: ask card");
     await pair.each("card-chosen", async (s, i) => {
       const chose = await s.ask("PUT", `/threads/${made[i]!.thread}/closed-card`, { n: cardOf(s, made[i]!), option: "yes" });

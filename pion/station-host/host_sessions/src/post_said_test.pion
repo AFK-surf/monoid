@@ -25,7 +25,7 @@ fn AgentPostFixture::card_ts(self : AgentPostFixture, thread : Int) -> String {
 test "chat_post tells its agent how people answer the options it put up, as the card numbers them, and the card's ts" (w : World) {
   let f = app_fixture(w, "said-options")
   let one = f.local_post("{\"type\":\"options\",\"options\":[{\"label\":\"By day\",\"recommended\":true},{\"label\":\"By week\"},{\"label\":\"Not now\",\"action\":\"close\"}],\"assignee\":\"lin@example.com\"}")
-  let said = " People can pick, numbered as the card shows them: 1. By week; 2. Not now; 3. By day (recommended); a reply option reaches you as their message quoting this one with the option's label (action=close ends the wait silently: you are told the choice with what you are next handed)." + POST_SAID_CLOSED + " Card message ts: " + f.card_ts(1) + "."
+  let said = " People can pick, numbered as the card shows them: 1. By week; 2. Not now; 3. By day (recommended); a reply option reaches you as their message quoting this one with the option's label (action=close sends none: you are told the choice at once while you go on, else with what you are next handed)." + POST_SAID_CLOSED + " Card message ts: " + f.card_ts(1) + "."
   debug_assert(one == "Posted to CHAT/100.1." + said, "one choice: " + one)
   let many = f.local_post("{\"type\":\"options\",\"multiple\":true,\"options\":[{\"label\":\"Web\",\"recommended\":true},{\"label\":\"Phone\"}],\"assignee\":\"lin@example.com\"}")
   let said = " People can pick one or more, numbered as the card shows them: 1. Web (recommended); 2. Phone; their reply reaches you as their message quoting this one with the chosen option labels." + POST_SAID_CLOSED + " Card message ts: " + f.card_ts(1) + "."

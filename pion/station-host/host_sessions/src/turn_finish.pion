@@ -85,6 +85,11 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
     Ok(None) => return Ok(None)
     Err(err) => return Err(err.message)
   }
+  // (the state it ends by, where the store did not take that yet: written with its end)
+  let state = match owner {
+    Some(o) if !keep_running => { let refused = refused_of(o,key,turn,row,now_ms); let _ = o.failover.turn_ends.refused.remove(key); match refused { Some(s) => handoff_row_to_json(s); None => base_codec::json_null() } }
+    _ => base_codec::json_null()
+  }
   let mut unsaid : Option[(String, station_store::EntryNotice)] = None
   match error {
     Some(msg) => {
@@ -122,11 +127,12 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
     (Some(own), Some((state, words))) if !keep_running => e.owed.tells(key, turn, state, own.unwrap_or(words), now_ms)
     _ => ()
   }
-  match finish_with_length(lengths,db,key,clock_monotonic_us()/1000L,w_opt,fn() -> Result[Unit,String] { e.end_turn(turn, status, detail, sql_db::row_val(row,"declared"), sql_db::row_val(row,"wait_seconds"), stop_key~, quiet=keep_running && quiet) }) {
+  match finish_with_length(lengths,db,key,clock_monotonic_us()/1000L,w_opt,fn() -> Result[Unit,String] { e.end_turn(turn, status, detail, sql_db::row_val(row,"declared"), sql_db::row_val(row,"wait_seconds"), stop_key~, quiet=keep_running && quiet, state~) }) {
     Ok(_) => ()
     Err(why) => {
       if owe {
-        e.owed.owe(OwedEnd::{ key, turn, status, detail, declared: sql_db::row_val(row,"declared"), wait_seconds: sql_db::row_val(row,"wait_seconds"), at: now_ms, error, notice: match unsaid { Some((text, coded)) => Some(OwedNotice::Failed(text, coded)); None => None }, quiet: false, opener: None, due_mono_ms: 0L, tries: 0 })
+        let beside = owner is Some(o) && o.failover.turn_ends.kept_waits.get(key) == Some(turn)
+        e.owed.owe(OwedEnd::{ key, turn, status, detail, declared: sql_db::row_val(row,"declared"), wait_seconds: sql_db::row_val(row,"wait_seconds"), state, beside, at: now_ms, error, notice: match unsaid { Some((text, coded)) => Some(OwedNotice::Failed(text, coded)); None => None }, quiet: false, opener: None, due_mono_ms: 0L, tries: 0 })
       } else {
         let _ = e.owed.telling.remove(turn)
       }

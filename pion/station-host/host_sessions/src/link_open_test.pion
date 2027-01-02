@@ -597,6 +597,61 @@ test "link room: a turn the room alone woke with nothing to stand on ends done, 
   s.over(w)
 }
 
+test "put off: that its room has news takes nothing from what an agent said, and the turn that it begins stands by that, whatever comes of it" (w : World) {
+  let asks = "A B needs=B needs=B ends job reads "
+  po_stories(w, 2, [
+    // (it puts up a card in that turn: what it waits for brings it back still, and a value that it asked for is asked for still)
+    ("waits ends room reads B ends", "stands over over waiting 560 the build"),
+    ("B needs=B ends room reads D ends ends pick=D", "stands over choice3_1 over need_help 2_1 needs=B"),
+    (asks + "waits waits ends room reads D ends ends", "told stands over told stands over choice3_1 over need_help 2_1 needs=B beside 550"),
+    // (it is given word of a pick in that turn, or along with the news)
+    ("A waits waits ends room reads pick reads ends", "told stands over over waiting 550 the build"),
+    ("A waits waits ends pick room reads ends", "told stands over over waiting 560 the build"),
+    ("A B needs=B needs=B ends room reads pick reads ends", "told stands over over need_help 2_1 needs=B"),
+    // (the news comes in the turn that asks for its state)
+    ("A waits ends room reads ends", "told choice_wait1_1 over waiting 570 the build"),
+    ("A needs=A ends room reads ends", "told choice1_1 over need_help 1_1 needs=A"),
+    // (what it says in that turn stands, put off as well, though it puts up no card)
+    ("A needs=A ends ends room reads waits ends ends", "told choice1_1 over told choice_wait1_1 over need_help 1_1 needs=A beside 590"),
+    ("A waits waits ends room reads needs=A ends ends", "told stands over told choice1_1 over need_help 1_1 needs=A"),
+    // (a state that the turn has as its own is to be said again, as with whatever it is given)
+    ("waits room reads ends", "stands asked none"),
+    // (nor does what its agent says in that turn, or anything else that it is given there, leave it standing)
+    ("waits ends room reads done ends", "stands over over all_done merged"),
+    ("waits ends room reads message reads ends", "stands over asked none"),
+  ])
+}
+
+test "put off: a turn in the place of one that was to be tried again goes on with what that one knew" (w : World) {
+  po_stories(w, 2, [
+    // (the cards that it put up, though it said no state)
+    ("A B cut=unread pick reads ends", "over need_help 2_1"),
+    ("A D cut=unread pick reads ends ends", "choice3_1 over need_help 3_1"),
+    ("A D ends cut=unread pick reads ends ends", "choice3_1 choice3_1 over need_help 3_1"),
+    // (not where nothing tries that one again)
+    ("A B cut=limit room reads pick reads ends", "asked none"),
+    // (and what its chat asked before its work began it, beside the wait that it said, but where somebody was heard in it)
+    ("B needs=B ends job reads A waits ends cut=unread pick reads ends", "stands over told choice_wait1_1 over need_help 2_1 needs=B beside 560"),
+    ("B needs=B ends job reads message reads A waits ends cut=unread pick reads ends", "stands over told choice_wait1_2 over waiting 560 the build"),
+    // (one that its room alone began, and that says nothing, leaves its chat waiting for that one to be tried again, which is none of its agent's words)
+    ("A B cut=unread room reads ends", "over waiting 30 no network"),
+    ("A B cut=unread room reads ends wakes ends ends", "over choice1_1 over need_help 2_1"),
+    ("waits ends room reads cut=unread room reads ends wakes ends", "stands over over over waiting 520 the build"),
+    ("waits ends room reads cut=unread room reads ends room reads ends wakes ends", "stands over over over over waiting 490 the build"),
+    ("cut=unread room reads ends room reads B ends", "over over need_help 2_1"),
+    ("B needs=B ends job reads A waits ends cut=unread room reads ends wakes ends ends", "stands over told choice_wait1_1 over choice_wait1_1 over need_help 2_1 needs=B beside 530"),
+  ])
+  // (at its time, whatever its chat waits for beside what it asks, which goes on after that)
+  let waits = "B needs=B ends job reads waits ends room reads cut=unread room reads "
+  for row in [("ends", "520", "510"), ("locked", "515", "505"), ("locked=next", "515", "505")] {
+    po_stories(w, 2, [
+      (waits + row.0, "stands over stands over over waiting 30 no network"),
+      (waits + row.0 + " wakes ends", "stands over stands over over over need_help 2_1 needs=B beside " + row.1),
+      (waits + row.0 + " returns wakes ends", "stands over stands over over over need_help 2_1 needs=B beside " + row.2),
+    ])
+  }
+}
+
 test "link room: after a restart a room goes on where it stood; one out, handed on, archived or deleted does not" (w : World) {
   let s = lk_station(w, "restart")
   let keys : Map[String, String] = Map::new()

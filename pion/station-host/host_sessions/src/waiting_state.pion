@@ -6,6 +6,9 @@ import "station_store"
 // (name_untitled.pion), over well and waiting for nothing.
 let STANDS_SQL : String = "(kind!='title' OR COALESCE(outcome,'')!='completed' OR declared='waiting')"
 
+// Those turns of a chat, the last one first, whatever pause at its account's cap it was told of since.
+let STOOD_SQL : String = STANDS_SQL + " AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC,rowid DESC"
+
 // How a turn ended that is to go on at another station, its account being gone here and no other left (fb44_revoked.pion).
 let GOES_ELSEWHERE : String = "handoff: profile unavailable locally"
 
@@ -23,8 +26,9 @@ let SAID_SEQ_SQL : String = "CASE WHEN ?10>0 THEN ?10 ELSE MAX(COALESCE(read_seq
 // The state ?1 that the agent of turn ?9, under way, says, where it read nothing and said no other since it asked for that with its
 // call ?10 (`says_state_in_tx`). `state_seq`: the number of the last one; `end_seq`: of the last one to end in. That settles what it was
 // given till then, though it reads something since and the state is let go of for it (`read_in_tx`): a move to another station goes by
-// it (handoff_owed.pion).
-let SAYS_STATE_SQL : String = "UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8,state_seq=" + SAID_SEQ_SQL + ",end_seq=CASE ?1 WHEN 'waiting' THEN end_seq ELSE " + SAID_SEQ_SQL + " END,progress_seq=COALESCE(progress_seq,0)+1 WHERE id=?9 AND ended_at IS NULL AND (?10=0 OR ?10>=MAX(COALESCE(read_seq,0),COALESCE(state_seq,0))) RETURNING state_seq,progress_seq"
+// it (handoff_owed.pion). ?11: it is to go on instead, which settles nothing. What was put off of what it said before (`put_off`:
+// open_choice.pion) gives way to it, and to ?12, which cards were up as it was said.
+let SAYS_STATE_SQL : String = "UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8,state_seq=" + SAID_SEQ_SQL + ",end_seq=CASE WHEN ?1='waiting' OR ?11 THEN end_seq ELSE " + SAID_SEQ_SQL + " END,progress_seq=COALESCE(progress_seq,0)+1,put_off=?12 WHERE id=?9 AND ended_at IS NULL AND (?10=0 OR ?10>=MAX(COALESCE(read_seq,0),COALESCE(state_seq,0))) RETURNING state_seq,progress_seq"
 
 // That state of turn ?1 of session ?2, under way, is let go of: its agent was given something since.
 let UNDECLARE_SQL : String = "UPDATE turns SET declared=NULL, wait_seconds=NULL, need=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL"
@@ -37,7 +41,7 @@ fn standing_turn(db : sql_db::Db, key : String) -> Result[Option[Map[String, bas
 // The turn a pause at its account's cap is for: the last one that is no such pause. What a timer of `key` waits for is
 // this one's: a pause told since changes nothing of it. `but`: nor does that turn.
 fn before_pause(db : sql_db::Db, key : String, but~ : String = "") -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
-  db.first("SELECT * FROM turns WHERE session_key=?1 AND id!=?2 AND " + STANDS_SQL + " AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key), base_codec::json_str(but)])
+  db.first("SELECT * FROM turns WHERE session_key=?1 AND id!=?2 AND " + STOOD_SQL + " LIMIT 1", [base_codec::json_str(key), base_codec::json_str(but)])
 }
 
 // The pause at its account's cap `key` stands by, where it does: its last turn, but for those that only name the chat.
@@ -76,6 +80,59 @@ fn wait_seconds_of(row : Map[String, base_codec::Json]) -> Int64 {
   match sql_db::row_val(row, "wait_seconds") {
     Num(w, _) if w > 0.0 => clamp_wait_seconds(w)
     _ => if is_wait_watch(sql_db::row_val(row, "wait_watch")) { WATCH_WAIT_SECONDS } else { 0L }
+  }
+}
+
+// What is left at `now_ms` of the wait that the turn `before` ended with, in seconds: one at least.
+fn seconds_left(before : Map[String, base_codec::Json], now_ms : Int64) -> Int64 {
+  let ms = int_column(before, "ended_at") + wait_seconds_of(before) * 1000L - now_ms
+  if ms <= 1000L { 1L } else { (ms + 999L) / 1000L }
+}
+
+// The seconds of a turn that stands at `now_ms` by the state that the turn `before` ended by: of a wait what is left of it since (all of it
+// where that turn is not over: it is this one). One beside what it asks is no state of it: kept_ask.pion.
+fn stands_for(before : Map[String, base_codec::Json], now_ms : Int64) -> base_codec::Json {
+  if text_column(before, "declared") != "waiting" { return base_codec::json_null() }
+  if wait_seconds_of(before) <= 0L || matches_null(sql_db::row_val(before, "ended_at")) { return sql_db::row_val(before, "wait_seconds") }
+  sql_db::int64_to_json(seconds_left(before, now_ms))
+}
+
+// Turn `turn` of `key`, under way, stands by the state that the turn `before` ended by, and by the wait beside that (kept_ask.pion), which goes on as it
+// was. How many turns it changed.
+fn stands_as(db : sql_db::Db, key : String, turn : String, before : Map[String, base_codec::Json], now_ms : Int64) -> Result[Int, sql_db::SqlError] {
+  let col = fn(name : String) -> base_codec::Json { sql_db::row_val(before, name) }
+  // (a new conversation it asked for is that turn's own to ask)
+  let need = if text_column(before, "declared") == "waiting" && needs_afresh(before) { base_codec::json_null() } else { col("need") }
+  let row = [base_codec::json_str(turn), base_codec::json_str(key), col("declared"), need, col("about_thread"), col("about_n"), col("about_ts"), stands_for(before, now_ms), col("wait_for"), col("wait_watch")]
+  let beside = if has_wait_beside(before) {
+    for name in ["wait_seconds", "ended_at"] { row.push(col(name)) }
+    ",put_off=json_insert(COALESCE(put_off,'{}'),'$.wait_seconds',?11,'$.ended_at',?12)"
+  } else if text_column(before, "declared") == "waiting" && failed_or_as_one(before) {
+    // (to try that one again, which is no word of its agent: open_choice.pion `SAID_NONE`)
+    ",put_off=json_set(COALESCE(put_off,'{}'),'$.again',1)"
+  } else { "" }
+  db.run_outflow_session("UPDATE turns SET declared=?3,need=?4,about_thread=?5,about_n=?6,about_ts=?7,wait_seconds=?8,wait_for=?9,wait_watch=?10" + beside + " WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", row, key)
+}
+
+// Ends `turn` of `key` by `state`, in that as `stands_as`: written now, or where the store takes nothing now with the turn's end, whenever it takes that
+// (`refused_of`). Whether the turn is under way.
+fn ends_as(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, state : Map[String, base_codec::Json], now_ms : Int64) -> Bool {
+  let refused = owner.failover.turn_ends.refused
+  match stands_as(db, key, turn, state, now_ms) {
+    Ok(changed) => { let _ = refused.remove(key); changed > 0 }
+    Err(_) => { refused.set(key, (turn, state)); true }
+  }
+}
+
+// What `turn` of `key` is to end by and the store did not take yet, laid over its `row`.
+fn refused_of(owner : TurnOwner, key : String, turn : String, row : Map[String, base_codec::Json], now_ms : Int64) -> Option[Map[String, base_codec::Json]] {
+  match owner.failover.turn_ends.refused.get(key) {
+    Some((of, state)) if of == turn => {
+      for name in ["declared", "need", "about_thread", "about_n", "about_ts", "wait_for", "wait_watch"] { row.set(name, sql_db::row_val(state, name)) }
+      row.set("wait_seconds", stands_for(state, now_ms))
+      Some(state)
+    }
+    _ => None
   }
 }
 

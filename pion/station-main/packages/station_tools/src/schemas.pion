@@ -224,7 +224,7 @@ fn chat_post_decl() -> ToolDecl {
       (
         "description",
         base_codec::json_str(
-          "Card in chat and 待处理: options, questions, text or login. End turn need_human; newer card or reply closes it.", // non-ui: tool schema for agents
+          "Card in chat and 待处理: options, questions, text or login. A choice stops nothing; newer card or reply closes it.", // non-ui: tool schema for agents
         ),
       ),
       (
@@ -291,7 +291,7 @@ fn chat_post_decl() -> ToolDecl {
           "kind",
           s_str_enum(
             ["all_done", "need_human", "waiting"],
-            "Omit for progress. all_done: nothing left (give done). waiting: own work brings you back (give for, seconds, watch). need_human: person must act or answer a card (give need).",
+            "Omit for progress. all_done: nothing left (give done). waiting: own work brings you back (give for, seconds, watch). need_human: no work left till a person acts (give need).",
           ),
         ),
         ("need", s_str("For need_human (req): what person must give/do/decide in one sentence in their language (要 Stripe 测试 key); verify/running work.")), // non-ui: tool schema for agents

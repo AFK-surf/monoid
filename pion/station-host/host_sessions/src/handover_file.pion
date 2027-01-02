@@ -1604,7 +1604,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
     }
     // (one that said no state is asked for it by the next process: nudge.pion)
     if error.is_none() && w_opt is Some(w) && !is_no_mcp_runtime_turn(owner, key, run.turn) { let _ = state_owed(w, db, owner, key, run, now=false) }
-    if error.is_none() { match keep_ask(db, owner, key, run) { Some(seconds) => kept_asks.set(key, seconds); None => () } }
+    if error.is_none() { match keep_ask(db, owner, key, run, wall_now()) { Some(seconds) => kept_asks.set(key, seconds); None => () } }
     // (what the leader of a chat whose turn was over is told is kept with its end, and told by the next station: nothing of
     // one that asks as before)
     let opener = if was_over && !kept_asks.contains(key) { Some(fn(_ : String, _ : String, _ : String, _ : String) -> Unit { () }) } else { None }

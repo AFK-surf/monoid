@@ -532,7 +532,7 @@ test "handoff_owed: what was given and is not settled goes along, with what wait
   // (a store that could not gain the counts as it was opened, and no turn began since: all goes by when, and by how its turns ended)
   for row in [("1 old( )done 2 old( 3 read )failed 4", "2 3 4"), ("1@ old( )done 2@ old( )failed 3c", "3c 2@"), ("1 old( )failed 2b old( says )silent", "1"), ("1 old( )waits", "1"), ("1 old( )failed 2 stop 3", "3"), ("1 old( )cut old=dismissed 2", "2"), ("1 old( )cut old=dismissed old(resume )failed", "1")] {
     let (dir, store) = ho_store("without", mem=true)
-    let columns = ["deliveries turn", "deliveries turn_seq", "letter_deliveries turn", "letter_deliveries turn_seq", "turns read_seq", "turns posted", "turns end_seq", "turns let_be"]
+    let columns = ["deliveries turn", "deliveries turn_seq", "letter_deliveries turn", "letter_deliveries turn_seq", "turns read_seq", "turns posted", "turns put_off", "turns end_seq", "turns let_be"]
     for column in columns { jno_must_run(store.db, "ALTER TABLE " + column.replace(" ", " DROP COLUMN "), []) }
     ho_happens(store.db, wt_test_owner(dir), row.0)
     let got = ho_owed(store.db)

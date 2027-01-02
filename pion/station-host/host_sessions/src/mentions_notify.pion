@@ -49,7 +49,7 @@ fn forward_mentioned_to_copies(copies : Option[host_upkeep::CopiesHandle], rows 
 }
 
 /// Handles `SharesChanged(raw)` on the sessions actor: forwards thread changes to connected clients
-/// and admin listeners, then dispatches agent `@`-mention cloud pushes.
+/// and admin listeners, then dispatches the cloud pushes of agents' posts.
 fn actor_handle_shares_changed(
   w : World,
   db : sql_db::Db,
@@ -68,8 +68,8 @@ fn actor_handle_shares_changed(
   }
 }
 
-/// Dispatches `cloud_notify_said_entries` for agent `chat_post` entries containing `[@` mentions
-/// from `post.pion` (on-actor) or `SharesChanged` (off-actor `StateWriteRetryJob`).
+/// Dispatches `cloud_notify_said_entries` for agent `chat_post` entries that tell a person as they are posted
+/// (`cloud_notify_agent_tells`) from `post.pion` (on-actor) or `SharesChanged` (off-actor `StateWriteRetryJob`).
 /// Ignores non-agent entries so person messages (`delivery.pion`) are never notified twice.
 fn cloud_notify_agent_posted(
   w_opt : Option[World],
@@ -86,14 +86,14 @@ fn cloud_notify_agent_posted(
     if tid <= 0L { continue }
     match prop(c, "entries") {
       Arr(xs) => {
-        let agent_mentions : Array[base_codec::Json] = []
+        let telling : Array[base_codec::Json] = []
         for e in xs {
-          if field(e, "kind") == "message" && field(e, "authorKind") == "agent" && field(e, "text").contains("[@") {
-            agent_mentions.push(e)
+          if field(e, "kind") == "message" && field(e, "authorKind") == "agent" && cloud_notify_agent_tells(e) {
+            telling.push(e)
           }
         }
-        if agent_mentions.length() > 0 {
-          cloud_notify_said_entries(w_opt, db, data, owner, tid, agent_mentions, now_ms)
+        if telling.length() > 0 {
+          cloud_notify_said_entries(w_opt, db, data, owner, tid, telling, now_ms)
         }
       }
       _ => ()

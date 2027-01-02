@@ -134,12 +134,14 @@ test "comma-router-once: idempotent key, closeCard silent close, reply-action de
   // Mismatched label for closeCard fails stale_card.
   let bad_close = comma_router_say_in_db(db, root, "home", 1L, "cm", "st1/cm", "Proceed", "cm:cas-close-bad", "Router", true, Some(10L), "", 2002L)
   debug_assert(match bad_close { Err(e) => e.contains("stale_card"); Ok(_) => false }, "non-close label fails stale_card")
-  // Matching closeCard silently closes card 10 without waking agent.
-  let closed = match comma_router_say_in_db(db, root, "home", 1L, "cm", "st1/cm", "Skip deploy", "cm:cas-close-ok", "Router", true, Some(10L), "", 2003L) { Ok(v) => v; Err(e) => panic(e) }
+  // Matching closeCard silently closes card 10 without waking agent, and says which it closed (`picks_told`).
+  let picked : Array[(Int64, Int64)] = []
+  let closed = match comma_router_say_in_db(db, root, "home", 1L, "cm", "st1/cm", "Skip deploy", "cm:cas-close-ok", "Router", true, Some(10L), "", 2003L, closed=picked) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(closed.0 == 10L && !closed.1, "silent close returns card seq 10 and does not wake agent")
   // Retrying same key returns 10 idempotently even after card closed.
-  let closed_retry = match comma_router_say_in_db(db, root, "home", 1L, "cm", "st1/cm", "Skip deploy", "cm:cas-close-ok", "Router", true, Some(10L), "", 2004L) { Ok(v) => v; Err(e) => panic(e) }
+  let closed_retry = match comma_router_say_in_db(db, root, "home", 1L, "cm", "st1/cm", "Skip deploy", "cm:cas-close-ok", "Router", true, Some(10L), "", 2004L, closed=picked) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(closed_retry.0 == 10L, "idempotent retry of closed card")
+  debug_assert(picked.length() == 1 && picked[0] == (1L, 10L), "closed once, said once")
   // New key targeting already-closed card 10 fails stale_card.
   let after_close = comma_router_say_in_db(db, root, "home", 1L, "cm", "st1/cm", "Skip deploy", "cm:cas-close-after", "Router", true, Some(10L), "", 2005L)
   debug_assert(match after_close { Err(e) => e.contains("stale_card"); Ok(_) => false }, "new request against closed card fails stale_card")

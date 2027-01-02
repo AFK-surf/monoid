@@ -92,9 +92,12 @@ async function fixture() {
 }
 
 test("a close option finalizes the ended turn which posted the card", async () => {
-  const { db, thread, turnId, request, post, turn } = await fixture();
+  const { db, thread, turnId, request, post, call, turn } = await fixture();
   await post({ text: "Deploy?", kind: "need_human", need: "decision",
     card: { type: "options", options: [{ label: "Close", action: "close" }] } });
+  // (a choice stops nothing: its agent is told to go on first, and said again the state stands)
+  assert.equal(turn().declared, null);
+  await call("chat_state", { kind: "need_human", need: "decision" });
   const entry = db.prepare("SELECT n,ts FROM entries WHERE thread=? AND text=?").get(thread, "Deploy?");
   db.prepare("UPDATE turns SET ended_at=? WHERE id=?").run(Date.now(), turnId);
   await request(`/admin-api/threads/${thread}/closed-card`, "PUT", { n: entry.n, option: "Close" });
