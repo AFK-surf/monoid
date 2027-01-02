@@ -895,7 +895,12 @@ fn vault_requests_in(h : VaultHeldEdit, station : String, requests : Array[base_
 
 fn ClientCore::vault_take_requests(self : ClientCore, ws : String, station : String, requests : Array[base_codec::Json]) -> Unit {
   let settled = self.vault.settled
-  let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit { vault_requests_in(h, station, requests, settled) })
+  let prev_ids : Map[String, Bool] = Map::new()
+  let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
+    if self.vault.droppass_hook.is_some() { for f in h.map("requests") { prev_ids.set(f.0, true) } }
+    vault_requests_in(h, station, requests, settled)
+  })
+  self.vault_droppass_sync_requests(ws, prev_ids, requests)
 }
 
 /// Whether `sid` in `ws` currently carries a pending HTTP-200 local save failure in memory or on disk.
@@ -1156,6 +1161,8 @@ fn ClientCore::vault_read_items_r_k(
       }
     }
     match on_raw { Some(f) => f(all); None => () }
+    // Verify DropPass cutover state before merging station items; fail closed on stale/unreadable route.
+    match self.droppass_active(ws, id) { Ok(true) => { end_with(Ok(())); return }; Err(e) => { end_with(Err(e)); return }; Ok(false) => () }
     // (what came not written down here is no read: a failure, never taken as read)
     if !self.vault_take_items(ws, id, all) || !self.vault_settle_before(ws, id) {
       end_with(Err(self.vault_unwritten()))

@@ -81,9 +81,13 @@ mod cursor;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod cursor_image;
 #[cfg(windows)]
+mod desktop;
+#[cfg(windows)]
 mod display;
 #[cfg(windows)]
 mod encode;
+#[cfg(windows)]
+mod fallback_capture;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod hdr;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -105,12 +109,16 @@ mod mic;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mouse;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod nv12;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod region;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod resolution;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod reveal;
 mod scale;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod session;
 #[cfg(windows)]
 mod shade;
 #[cfg(windows)]
@@ -179,8 +187,15 @@ pub fn request_line(input: &mut impl Read) -> Option<serde_json::Value> {
 
 #[cfg(windows)]
 fn main() {
+    session::maybe_relaunch_in_active_session();
     view::dpi_aware();
-    match std::env::args().nth(1).as_deref() {
+    let subcmd = std::env::args().nth(1);
+    let _desk = if matches!(subcmd.as_deref(), Some("status" | "scale" | "resolution")) && session::is_local_system() {
+        desktop::attach_input_desktop().map(|(h, _)| desktop::DeskGuard(h))
+    } else {
+        None
+    };
+    match subcmd.as_deref() {
         Some("status") => println!("{}", view::status()),
         // The main display's scale; with a percent, set to it first.
         Some("scale") => match std::env::args().nth(2) {

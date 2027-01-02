@@ -11746,7 +11746,7 @@ let zh_packed : String =
 "申请「{name}」\u{1e}" +
 "权限\u{1e}" +
 "等待允许\u{1e}" +
-"still.fail 的桌面 App、station 和 agent 跑的程序在这台电脑上用了多少 CPU、内存和网络流量，按对话分开看。只在打开这一页时统计，macOS 和 Linux 能统计，Linux 不统计网络流量。\u{1e}" +
+"still.fail 的桌面 App、station 和 agent 跑的程序在这台电脑上用了多少 CPU、内存和网络流量，按对话分开看。只在打开这一页时统计；按进程的网络流量只在 macOS 上统计。\u{1e}" +
 "station 离线，看不到进程\u{1e}" +
 "离线前快照\u{1e}" +
 "离线前快照\u{1e}" +
@@ -17891,7 +17891,7 @@ let zh_tw_packed : String =
 "申請「{name}」\u{1e}" +
 "權限\u{1e}" +
 "等待允許\u{1e}" +
-"still.fail 的桌面 App、station 和 agent 執行的程式在這台電腦上用了多少 CPU、記憶體和網路流量，依對話分開顯示。僅在開啟這一頁時統計，macOS 和 Linux 可統計，Linux 不統計網路流量。\u{1e}" +
+"still.fail 的桌面 App、station 和 agent 執行的程式在這台電腦上用了多少 CPU、記憶體和網路流量，依對話分開顯示。僅在開啟這一頁時統計；依程序的網路流量僅在 macOS 上統計。\u{1e}" +
 "station 離線，看不到處理程序\u{1e}" +
 "離線前快照\u{1e}" +
 "離線前快照\u{1e}" +
@@ -24036,7 +24036,7 @@ let en_packed : String =
 "request {name}\u{1e}" +
 "Permissions\u{1e}" +
 "Waiting\u{1e}" +
-"How much CPU, memory and network still.fail's desktop app, the station and the programs agents run use on this computer, by chat. Counted only while this page is open, on macOS and Linux (Linux without the network).\u{1e}" +
+"How much CPU, memory and network still.fail's desktop app, the station and the programs agents run use on this computer, by chat. Counted only while this page is open; per-process network is macOS only.\u{1e}" +
 "The station is offline, so its processes can't be read\u{1e}" +
 "Snapshot before offline\u{1e}" +
 "Snapshot before offline\u{1e}" +
@@ -30181,7 +30181,7 @@ let ja_packed : String =
 "「{name}」のリクエスト\u{1e}" +
 "権限\u{1e}" +
 "許可待ち\u{1e}" +
-"still.fail のデスクトップアプリ、station、および agent が実行するプログラムがこのコンピュータ上で使用している CPU・メモリ・ネットワーク通信量をチャット別に表示します。このページを開いている間のみ集計され、macOS と Linux に対応しています（Linux ではネットワーク通信量は集計されません）。\u{1e}" +
+"still.fail のデスクトップアプリ、station、および agent が実行するプログラムがこのコンピュータ上で使用している CPU・メモリ・ネットワーク通信量をチャット別に表示します。このページを開いている間のみ集計され、プロセスごとのネットワーク通信量は macOS のみ対応しています。\u{1e}" +
 "station がオフラインのため、プロセスを表示できません\u{1e}" +
 "オフライン前のスナップショット\u{1e}" +
 "オフライン前のスナップショット\u{1e}" +
@@ -36326,7 +36326,7 @@ let ko_packed : String =
 "‘{name}’ 요청\u{1e}" +
 "권한\u{1e}" +
 "허용 대기 중\u{1e}" +
-"이 컴퓨터에서 still.fail 데스크톱 앱, station 및 agent가 실행한 프로그램이 사용하는 CPU, 메모리, 네트워크 사용량을 대화별로 보여줍니다. 이 페이지가 열려 있을 때만 집계되며 macOS와 Linux에서 지원됩니다(Linux는 네트워크 제외).\u{1e}" +
+"이 컴퓨터에서 still.fail 데스크톱 앱, station 및 agent가 실행한 프로그램이 사용하는 CPU, 메모리, 네트워크 사용량을 대화별로 보여줍니다. 이 페이지가 열려 있을 때만 집계되며, 프로세스별 네트워크 사용량은 macOS에서만 지원됩니다.\u{1e}" +
 "station이 오프라인 상태여서 프로세스를 확인할 수 없습니다\u{1e}" +
 "오프라인 전환 전 스냅샷\u{1e}" +
 "오프라인 전환 전 스냅샷\u{1e}" +

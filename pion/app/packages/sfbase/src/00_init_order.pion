@@ -2747,6 +2747,10 @@ let live_watch_texts_lang : signals::Ref[String] = signals::ref_new("")
 let push_texts_lang : signals::Ref[String] = signals::ref_new("")
 // monoid-process-global: a test's switch for push_texts_sync, one host for the process
 let push_texts_forced : signals::Ref[Bool] = signals::ref_new(false)
+// monoid-process-global: the language Android's host was last told 共享调试's notification words in (notices.pion adb_texts_sync), one host for the process
+let adb_texts_lang : signals::Ref[String] = signals::ref_new("")
+// monoid-process-global: a test's switch for adb_texts_sync, one host for the process
+let adb_texts_forced : signals::Ref[Bool] = signals::ref_new(false)
 // monoid-process-global: what iOS's host was last told of the person's language (notices.pion push_lang_sync), one host for the process
 let push_lang_told : signals::Ref[String] = signals::ref_new("")
 // monoid-process-global: a test's switch for push_lang_sync, one host for the process
@@ -2762,11 +2766,9 @@ let init_app_frame : Unit = {
   ui::on_message(web_page_channel, fn(json, _) { web_tab_said(json) })
   // (the host's own say of the same move, @webpage.history_channel: the page tells it with its entry's number)
   ui::on_message("history", fn(_, _) { () })
-  // what the phone has for 共享调试, as its host says by itself (the app's Android: AdbShare.java)
+  // what the phone has for 共享调试, as its host says by itself (the app's Android: AdbShare.java); its notification
+  // words are sent by adb_texts_sync() once sf::set_words(sfbase::fill) is installed (never during package init).
   ui::on_message("native:adb.phone", fn(json, _) { settings::adb_phone_said(json) })
-  // its notifications' words, for a share a chat's grant starts with no page shown (AdbShare.java `adb.texts`): on
-  // Android alone, the one host that answers it (adb_texts_android.pion; adb_texts_other.pion elsewhere says nothing)
-  adb_texts_said()
   // watched-chat live notification state (LiveWatch.java); localized words are sent by live_watch_sync_texts() once
   // sf::set_words(sfbase::fill) is installed (never during package init before catalog tables are ready).
   ui::on_message("chatActivity", fn(json, _) { activity_said(json) })

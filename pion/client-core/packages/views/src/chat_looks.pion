@@ -77,7 +77,6 @@ fn cl_without(j : base_codec::Json, keys : Array[String]) -> base_codec::Json {
 
 // ── a link down ──
 
-/// The minutes a link of cause `update_late` has not been reached for (its `late`), in digits.
 fn link_late(link : base_codec::Json) -> String {
   match cl_get(link, "late") {
     Some(base_codec::Json::Num(n, _)) => n.to_int().to_string()
@@ -90,41 +89,43 @@ fn link_late(link : base_codec::Json) -> String {
 /// station being out of reach is said as what it is: its update under way (`cause: "updating"`, busy), one side too
 /// old for the other (`old`, a 426), the workspace's safe mode not letting this device in (`cause: "lock"`, with the
 /// station's own words of it).
-pub fn link_shown(link : base_codec::Json, name : String, lang : String) -> Option[core_bus::TypedLinkShown] {
-  let state = cl_str(link, "state")
-  let cause = cl_str(link, "cause")
-  let old = cl_str(link, "old")
+pub fn link_shown(link : core_bus::TypedLink, name : String, lang : String,
+  late~ : Option[Int] = None, last~ : Option[String] = None) -> Option[core_bus::TypedLinkShown] {
+  let state = link.state
+  let cause = link.cause
+  let old = link.old
   // (a side too old before an update under way: the 426 is what the person acts on, and stands either way)
-  if state == Some("error") && old == Some("app") {
+  if state == "error" && old == Some("app") {
     let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.oldApp") } else { i18n::tr(lang, "core-logic.looks.link.oldApp.named", [("name", name)]) }
     return Some(core_bus::TypedLinkShown::{ tone: "trouble", text, detail: None })
   }
-  if state == Some("error") && old == Some("station") {
+  if state == "error" && old == Some("station") {
     let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.oldStation") } else { i18n::tr(lang, "core-logic.looks.link.oldStation.named", [("name", name)]) }
     return Some(core_bus::TypedLinkShown::{ tone: "trouble", text, detail: None })
   }
-  if state != Some("online") && cause == Some("updating") {
+  if state != "online" && cause == Some("updating") {
     let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.updating") } else { i18n::tr(lang, "core-logic.looks.link.updating.named", [("name", name)]) }
     return Some(core_bus::TypedLinkShown::{ tone: "busy", text, detail: None })
   }
-  if state != Some("online") && cause == Some("update_late") {
-    let n = link_late(link)
+  if state != "online" && cause == Some("update_late") {
+    let n = late.unwrap_or(1).to_string()
     let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.updateLate", [("n", n)]) } else { i18n::tr(lang, "core-logic.looks.link.updateLate.named", [("name", name), ("n", n)]) }
     return Some(core_bus::TypedLinkShown::{ tone: "trouble", text, detail: None })
   }
-  if (state == Some("offline") || state == Some("error")) && cause == Some("lock") {
+  if (state == "offline" || state == "error") && cause == Some("lock") {
     let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.lock") } else { i18n::tr(lang, "core-logic.looks.link.lock.named", [("name", name)]) }
-    let detail = match cl_str(link, "message") {
-      Some(m) if m != "" => Some(m)
-      _ => None
+    let detail = match link.message {
+      Some("") => None
+      Some(m) => Some(m)
+      None => None
     }
     return Some(core_bus::TypedLinkShown::{ tone: "trouble", text, detail })
   }
   let said = fn(key : String, named : String) -> String {
     if name == "" { i18n::tr(lang, key) } else { i18n::tr(lang, named, [("name", name)]) }
   }
-  if state == Some("offline") || state == Some("error") {
-    let m = match cl_str(link, "message") { Some(s) => s; None => "" }
+  if state == "offline" || state == "error" {
+    let m = link.message.unwrap_or("")
     let mut why : Option[String] = None
     if m != "" {
       let cut = fn(sep : String) -> Option[(String, String)] {
@@ -158,8 +159,8 @@ pub fn link_shown(link : base_codec::Json, name : String, lang : String) -> Opti
     })
   }
   // (one being opened that missed within its grace (its miss said, not found down): coming back, quietly)
-  let missed = state == Some("connecting") && cl_str(link, "message") is Some(_) && cl_str(link, "last") != Some("offline")
-  if state == Some("reconnecting") || cl_is_true(link, "retrying") || missed {
+  let missed = state == "connecting" && link.message is Some(_) && last != Some("offline")
+  if state == "reconnecting" || link.retrying == Some(true) || missed {
     return Some(core_bus::TypedLinkShown::{
       tone: "busy",
       text: said("core-logic.looks.link.reconnecting", "core-logic.looks.link.reconnecting.named"),
@@ -172,11 +173,11 @@ pub fn link_shown(link : base_codec::Json, name : String, lang : String) -> Opti
 // ── the station's update ──
 
 /// `stationUpdate`: the station's update over a chat (`overview.updates`' `station`), as its link and outbox stand
-/// (`link`, `outbox`), a version let be (`dismissed`), its notice open, the viewer an owner or admin (`manager`) and the
+/// (`offline`, `outbox`), a version let be (`dismissed`), its notice open, the viewer an owner or admin (`manager`) and the
 /// station's name as its workspace has it; `None` where nothing is to be said. Its `dismissible` is the core's own.
 pub fn station_update(
   overview : base_codec::Json,
-  link : base_codec::Json,
+  offline : Bool,
   outbox : Array[core_bus::TypedOutgoing],
   dismissed : Option[String],
   open : Bool,
@@ -195,10 +196,6 @@ pub fn station_update(
   let u = match update {
     Some(u) => u
     None => return None
-  }
-  let offline = match cl_get(link, "state") {
-    Some(base_codec::Json::Str(s)) => s != "online"
-    _ => false
   }
   let station = if name != "" { name } else { "station" }
   let from = cl_str(u, "version")
@@ -455,16 +452,17 @@ pub fn outbox_held(outbox : Array[core_bus::TypedOutgoing], kept : OutboxKept, l
 /// `offlineNote`: the line over a chat's composer while its station is taken for down: why, and that what is sent goes
 /// once it is reached. `cached=false` avoids claiming previously loaded content when no thread row is cached locally.
 /// Not back since its update, it says for how long and what to look at alone: the composer under it says the rest.
-pub fn offline_note(link : base_codec::Json, name : String, lang : String, cached : Bool = true) -> String {
-  let cause = cl_str(link, "cause")
+pub fn offline_note(link : core_bus::TypedLink, name : String, lang : String, cached : Bool = true, late~ : Option[Int] = None) -> String {
+  let cause = link.cause
   if cause == Some("lock") {
-    match cl_str(link, "message") {
+    match link.message {
       Some(m) => return i18n::tr(lang, "core-logic.looks.offline.lock", [("name", if name == "" { "station" } else { name }), ("reason", m)])
       None => ()
     }
   }
   if cause == Some("update_late") {
-    return i18n::tr(lang, "core-logic.looks.link.updateLate.named", [("name", if name == "" { "station" } else { name }), ("n", link_late(link))])
+    let args = [("name", if name == "" { "station" } else { name }), ("n", late.unwrap_or(1).to_string())]
+    return i18n::tr(lang, "core-logic.looks.link.updateLate.named", args)
   }
   let key = if cached {
     match cause {

@@ -310,6 +310,67 @@ const LOCK_BODY = 256 * 1024;
 const PERSONAL_LOCK_BODY = 2 * 1024 * 1024;
 const LOCK_WRITE_ROUTE = /^\/v1\/(me\/personal-lock|workspaces\/[^/]+\/lock)$/;
 
+/**
+ * An account's own settings, each kept on its Account object, for `sub` whose request the caller let in and whose body
+ * it read (`input`), what changed told to the caller's Directory (`dir`): its lock (personal-lock.ts: read, or appended
+ * to by linear CAS, waking its workspaces' stations), and its Classic and Experimental switches. Null for any other
+ * path or method.
+ */
+export async function accountSettings(env: Pick<EnvBase, "ACCOUNTS" | "DIRECTORY_SOCKETS">, dir: ReturnType<DirectoryCalls<"personalLockChanged" | "userClassicChanged">["getByName"]>, method: string, url: URL, path: string, sub: string, input: Record<string, unknown>): Promise<Response | null> {
+  // The account's own lock (personal-lock.ts): read it, or append to it by linear CAS, waking its workspaces' stations.
+  if (path === "/v1/me/personal-lock") {
+    if (method === "GET") {
+      const root = url.searchParams.get("root") ?? undefined;
+      const state = await onceMore(() => env.ACCOUNTS.getByName(sub).personalLockState(root));
+      return reply({ ...state, serves: ["person-retire"] });
+    }
+    if (method === "POST") {
+      const lock = env.ACCOUNTS.getByName(sub);
+      const replace = typeof input.replace === "string" ? input.replace : undefined;
+      const root = typeof input.root === "string" ? input.root : undefined;
+      const said = await lock.appendPersonalLock(sub, input.entries, { replace, root, reconcile: input.reconcile === true });
+      if ("refused" in said) {
+        return said.current
+          ? reply({ error: said.refused, head: said.current.head, entries: said.current.entries }, said.status)
+          : reply({ error: said.refused }, said.status);
+      }
+      // Both locks always enforce linear CAS. Only foreground personal writes set cas: true to heal a
+      // missed station wakeup on an idempotent retry. Routine mirrors wake stations only on change.
+      if (said.head !== null && (said.changed || input.cas === true)) {
+        await dir.personalLockChanged(sub, said.head, said.changed);
+      }
+      return reply({ head: said.head, entries: said.entries });
+    }
+  }
+  // Account-level Classic mode switches, synced across all devices of this account.
+  if (path === "/v1/me/classic") {
+    if (method === "GET") {
+      return reply(await onceMore(() => env.ACCOUNTS.getByName(sub).classicState()));
+    }
+    if (method === "PATCH") {
+      const res = await env.ACCOUNTS.getByName(sub).patchClassic(input.classic, input.ops);
+      if (!res.ok) return reply({ error: res.error }, 400);
+      const notifyPrimary = res.changed && sockets.where(env) === "primary";
+      if (res.changed || res.rev > 0) {
+        await onceMore(() => dir.userClassicChanged(sub, res.classic, res.rev, notifyPrimary)).catch(() => undefined);
+      }
+      return reply({ classic: res.classic, rev: res.rev });
+    }
+  }
+  // Account-level Experimental switches, synced across devices on the Account DO alone (no Directory columns).
+  if (path === "/v1/me/experimental") {
+    if (method === "GET") {
+      return reply(await onceMore(() => env.ACCOUNTS.getByName(sub).experimentalState()));
+    }
+    if (method === "PATCH") {
+      const res = await env.ACCOUNTS.getByName(sub).patchExperimental(input.experimental, input.ops);
+      if (!res.ok) return reply({ error: res.error }, 400);
+      return reply({ experimental: res.experimental, rev: res.rev });
+    }
+  }
+  return null;
+}
+
 export async function api(request: Request, env: Env, url: URL, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response | null> {
   const path = url.pathname;
   const method = request.method;
@@ -558,57 +619,8 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       };
     });
   }
-  // The account's own lock (personal-lock.ts): read it, or append to it by linear CAS, waking its workspaces' stations.
-  if (path === "/v1/me/personal-lock") {
-    if (method === "GET") {
-      const root = url.searchParams.get("root") ?? undefined;
-      const state = await onceMore(() => env.ACCOUNTS.getByName(sub).personalLockState(root));
-      return reply({ ...state, serves: ["person-retire"] });
-    }
-    if (method === "POST") {
-      const lock = env.ACCOUNTS.getByName(sub);
-      const replace = typeof input.replace === "string" ? input.replace : undefined;
-      const root = typeof input.root === "string" ? input.root : undefined;
-      const said = await lock.appendPersonalLock(sub, input.entries, { replace, root, reconcile: input.reconcile === true });
-      if ("refused" in said) {
-        return said.current
-          ? reply({ error: said.refused, head: said.current.head, entries: said.current.entries }, said.status)
-          : reply({ error: said.refused }, said.status);
-      }
-      // Both locks always enforce linear CAS. Only foreground personal writes set cas: true to heal a
-      // missed station wakeup on an idempotent retry. Routine mirrors wake stations only on change.
-      if (said.head !== null && (said.changed || input.cas === true)) {
-        await dir.personalLockChanged(sub, said.head, said.changed);
-      }
-      return reply({ head: said.head, entries: said.entries });
-    }
-  }
-  // Account-level Classic mode switches, synced across all devices of this account.
-  if (path === "/v1/me/classic") {
-    if (method === "GET") {
-      return reply(await onceMore(() => env.ACCOUNTS.getByName(sub).classicState()));
-    }
-    if (method === "PATCH") {
-      const res = await env.ACCOUNTS.getByName(sub).patchClassic(input.classic, input.ops);
-      if (!res.ok) return reply({ error: res.error }, 400);
-      const notifyPrimary = res.changed && sockets.where(env) === "primary";
-      if (res.changed || res.rev > 0) {
-        await onceMore(() => dir.userClassicChanged(sub, res.classic, res.rev, notifyPrimary)).catch(() => undefined);
-      }
-      return reply({ classic: res.classic, rev: res.rev });
-    }
-  }
-  // Account-level Experimental switches, synced across devices on the Account DO alone (no Directory columns or telemetry).
-  if (path === "/v1/me/experimental") {
-    if (method === "GET") {
-      return reply(await onceMore(() => env.ACCOUNTS.getByName(sub).experimentalState()));
-    }
-    if (method === "PATCH") {
-      const res = await env.ACCOUNTS.getByName(sub).patchExperimental(input.experimental, input.ops);
-      if (!res.ok) return reply({ error: res.error }, 400);
-      return reply({ experimental: res.experimental, rev: res.rev });
-    }
-  }
+  const settings = await accountSettings(env, dir, method, url, path, sub, input);
+  if (settings) return settings;
   // The picture the account puts up for itself, sent as a data URL and kept in the bucket as icons are (icons.ts), or
   // taken away (its sign-in's shown again).
   if (path === "/v1/me/picture") {

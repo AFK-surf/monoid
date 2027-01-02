@@ -434,7 +434,7 @@ fn test_wave10b_ways_live_plane_relays_add(w : World, base : String) -> Result[U
 
   let mut outcome : Result[Unit, String] = Ok(())
   scope(w, fn(s : Scope) -> Unit {
-    // Fake valid iroh relay server: /ping -> 200 (twice), /relay -> 426.
+    // Fake valid iroh relay server: /ping -> 200, /relay -> 426.
     spawn(s, fn() -> Unit {
       while srv_stop.load() == 0 {
         let cfd = tcp_accept(w, ok_fd)
@@ -492,7 +492,7 @@ fn test_wave10b_ways_live_plane_relays_add(w : World, base : String) -> Result[U
         }
       }
 
-      // 1. Live `relays` tool `action="add"` probes real HTTP relay (2x /ping + 1x /relay) & syncs through running Plane thread!
+      // 1. Live `relays` tool `action="add"` probes real HTTP relay (2x /ping + 1x /relay) & syncs through running Plane thread (which also probes /ping and /relay in the background after #19491).
       match call_relays(1, "{\"action\":\"add\",\"url\":\"" + ok_url + "/\"}") {
         Ok(body) => {
           if !body.contains(ok_url) || !body.contains("round_trip_ms") || body.contains("\"isError\":true") {
@@ -573,8 +573,8 @@ fn test_wave10b_ways_live_plane_relays_add(w : World, base : String) -> Result[U
   })
 
   match outcome { Err(e) => return Err(e); Ok(_) => () }
-  if pings.load() != 2 || relays.load() < 1 {
-    return Err("expected 2 /ping + >=1 /relay probes, got pings=" + pings.load().to_string() + " relays=" + relays.load().to_string())
+  if pings.load() < 2 || relays.load() < 1 {
+    return Err("expected >=2 /ping + >=1 /relay probes, got pings=" + pings.load().to_string() + " relays=" + relays.load().to_string())
   }
   Ok(())
 }

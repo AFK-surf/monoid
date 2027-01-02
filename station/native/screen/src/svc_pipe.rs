@@ -183,10 +183,13 @@ impl Read for PipeReader {
             return Ok(0);
         }
         let mut ov = OVERLAPPED { hEvent: self.event, ..Default::default() };
-        let mut got = 0u32;
-        let ok = unsafe { ReadFile(self.handle.raw(), Some(buf), Some(&mut got), Some(&mut ov)) };
+        let ok = unsafe { ReadFile(self.handle.raw(), Some(buf), None, Some(&mut ov)) };
         match ok {
-            Ok(()) => Ok(got as usize),
+            Ok(()) => {
+                let mut transferred = 0u32;
+                unsafe { GetOverlappedResult(self.handle.raw(), &ov, &mut transferred, true) }.map_err(win_err)?;
+                Ok(transferred as usize)
+            }
             Err(e) if (e.code().0 as u32 & 0xFFFF) == ERROR_IO_PENDING.0 => {
                 let mut transferred = 0u32;
                 unsafe { GetOverlappedResult(self.handle.raw(), &ov, &mut transferred, true) }.map_err(win_err)?;
@@ -203,10 +206,13 @@ impl Write for PipeWriter {
             return Ok(0);
         }
         let mut ov = OVERLAPPED { hEvent: self.event, ..Default::default() };
-        let mut written = 0u32;
-        let ok = unsafe { WriteFile(self.handle.raw(), Some(buf), Some(&mut written), Some(&mut ov)) };
+        let ok = unsafe { WriteFile(self.handle.raw(), Some(buf), None, Some(&mut ov)) };
         match ok {
-            Ok(()) => Ok(written as usize),
+            Ok(()) => {
+                let mut transferred = 0u32;
+                unsafe { GetOverlappedResult(self.handle.raw(), &ov, &mut transferred, true) }.map_err(win_err)?;
+                Ok(transferred as usize)
+            }
             Err(e) if (e.code().0 as u32 & 0xFFFF) == ERROR_IO_PENDING.0 => {
                 let mut transferred = 0u32;
                 unsafe { GetOverlappedResult(self.handle.raw(), &ov, &mut transferred, true) }.map_err(win_err)?;

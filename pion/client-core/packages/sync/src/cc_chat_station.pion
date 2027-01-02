@@ -197,33 +197,26 @@ fn ClientCore::with_chat_station(
   let ws = choose_scope_of(station)
   let host_up = host_link_up(host, station)
   let opening = self.station_link_told(station).is_none() && self.station_link_shown(station, host_up).state == "connecting"
-  let link = match self.station_link_json(station, untold=opening) {
-    Some(l) => l
+  let seen = if opening { self.station_links.get(station) } else { self.station_link_told(station) }
+  let (shaped_link, late, last) = match seen {
+    Some(s) => (s.to_typed_link(s.retrying), if s.late > 0 { Some(s.late) } else { None }, s.last)
     None => {
-      let said_link = present::typed_to_json(v.link)
-      match self.station_links.get(station) {
-        Some(seen) => {
-          let caused = match seen.cause {
-            Some(c) => present::cj_with(present::cj_with(said_link, "cause", base_codec::json_str(c)), "late", base_codec::json_int(seen.late))
-            None => said_link
-          }
-          match seen.old {
-            Some(o) => present::cj_with(caused, "old", base_codec::json_str(o))
-            None => caused
-          }
-        }
-        None => said_link
+      let l = v.link
+      let cu = base_codec::compact_utf8
+      let cuo = fn(o : Option[String]) -> Option[String] { if o is Some(x) { Some(cu(x)) } else { None } }
+      let retrying = if l.retrying == Some(true) { Some(true) } else { None }
+      let (cause, old, late) = match self.station_links.get(station) {
+        Some(s) => (
+          if s.cause.is_some() { s.cause } else { cuo(l.cause) },
+          if s.old.is_some() { s.old } else { cuo(l.old) },
+          if s.cause.is_some() { Some(s.late) } else { None },
+        )
+        None => (cuo(l.cause), cuo(l.old), None)
       }
+      (core_bus::TypedLink::{ state: cu(l.state), message: cuo(l.message), retrying, old, cause }, late, None)
     }
   }
-  let shaped_link = core_bus::TypedLink::{
-    state: cj_string(link, "state").unwrap_or("connecting"),
-    message: cj_string(link, "message"),
-    retrying: if present::cj_true(link, "retrying") { Some(true) } else { None },
-    old: cj_string(link, "old"),
-    cause: cj_string(link, "cause"),
-  }
-  let connection : Option[core_bus::TypedLinkShown] = views::link_shown(link, name, lang)
+  let connection = views::link_shown(shaped_link, name, lang, late=late, last=last)
   let role = self.ws_view_role(ws, false)
   let manager = role == "owner" || role == "admin"
   let dismissed = match self.current_prefs_doc() {
@@ -231,9 +224,9 @@ fn ClientCore::with_chat_station(
     sql::SqlResult::Err(_) => None
   }
   let open = self.device_pages.notices_open.get(station).is_some()
-  let mut outbox : Array[core_bus::TypedOutgoing] = if v.outbox.items.length() > 0 { v.outbox.items.to_array() } else { [] }
-  let station_update : Option[core_bus::TypedStationUpdateNotice] = views::station_update(
-    overview, link, outbox, dismissed, open, manager, name, lang, kept=kept,
+  let mut outbox = if v.outbox.items.length() > 0 { v.outbox.items.to_array() } else { [] }
+  let station_update = views::station_update(
+    overview, shaped_link.state != "online", outbox, dismissed, open, manager, name, lang, kept=kept,
   )
   if outbox.length() > 0 {
     outbox = views::outbox_worded(views::outbox_waits(views::outbox_shown(outbox, kept), station_update, kept, lang), kept, lang)
@@ -244,8 +237,8 @@ fn ClientCore::with_chat_station(
     Some(protocol::CoreEvent::View(_, core_bus::TypedView::Screens(sv))) => Some(sv)
     _ => None
   }
-  let screens : Array[core_bus::TypedChatScreen] = []
-  let can_browser : Option[Bool] = match screens_held {
+  let screens = []
+  let can_browser = match screens_held {
     Some(sv) => {
       for s in sv.screens.items {
         screens.push(core_bus::TypedChatScreen::{ id: s.id, kind: s.kind, title: s.title, line: s.line, agent: s.agent })
@@ -255,27 +248,27 @@ fn ClientCore::with_chat_station(
     None => v.can_browser
   }
   let terminal = store::station_has_capability(overview, "terminal")
-  let folders : Option[Bool] = if store::station_has_capability(overview, "folders") { Some(true) } else { v.folders }
+  let folders = if store::station_has_capability(overview, "folders") { Some(true) } else { v.folders }
   let projects_flag = store::station_has_capability(overview, "projects")
-  let can_terminal : Option[Bool] = if usable && terminal && role != "viewer" { Some(true) } else { v.can_terminal }
-  let projects : Option[Bool] = if projects_flag { Some(true) } else { v.projects }
-  let projects_writable : Option[Bool] = if usable && projects_flag && role != "viewer" { Some(true) } else { v.projects_writable }
+  let can_terminal = if usable && terminal && role != "viewer" { Some(true) } else { v.can_terminal }
+  let projects = if projects_flag { Some(true) } else { v.projects }
+  let projects_writable = if usable && projects_flag && role != "viewer" { Some(true) } else { v.projects_writable }
   let has_thread = v.thread.is_some()
-  let publish : Option[core_bus::TypedChatPublish] = if has_thread { Some(core_bus::TypedChatPublish::{ may: role != "viewer" }) } else { v.publish }
-  let unread_above : Option[Bool] = if has_thread && v.unread_above.is_none() { Some(false) } else { v.unread_above }
+  let publish = if has_thread { Some(core_bus::TypedChatPublish::{ may: role != "viewer" }) } else { v.publish }
+  let unread_above = if has_thread && v.unread_above.is_none() { Some(false) } else { v.unread_above }
   let mut offline_note = v.offline_note
   let mut updating = v.updating
   if offline {
     let cached = has_thread || v.pending
-    offline_note = Some(views::offline_note(link, name, lang, cached=cached))
-    if cj_string(link, "cause") == Some("updating") {
+    offline_note = Some(views::offline_note(shaped_link, name, lang, cached=cached, late=late))
+    if shaped_link.cause == Some("updating") {
       updating = Some(true)
     }
     if outbox.length() > 0 {
       outbox = views::outbox_held(outbox, kept, lang)
     }
   }
-  let outbox_rows : core_bus::Rows[core_bus::TypedOutgoing] = if outbox.length() == 0 {
+  let outbox_rows = if outbox.length() == 0 {
     v.outbox
   } else {
     core_bus::Rows::of(outbox)

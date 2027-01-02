@@ -1,6 +1,203 @@
+import "base_codec"
 import "droppass_bridge" as dp
-import "sync"
+import "effect"
 import "protocol"
+import "shell"
+import "sql"
+import "store"
+import "sync"
+
+pub let DROPPASS_CONFIG_DOC_KEY : String = "droppass-v4/config"
+
+/// Declarative DropPass startup configuration passed by native/Web host env or persisted in `account_doc`.
+pub struct DroppassStartupConfig {
+  pub base_url : String
+  pub vault_id : String
+  pub bearer_token : Option[String]
+}
+
+let pending_droppass_config : Array[Option[DroppassStartupConfig]] = [None]
+let pending_migration_jobs : Array[Map[String, dp::ShadowMigration]] = [Map::new()]
+
+/// Sets or clears the pending startup DropPass config (called by C/Wasm host before `start_runtime`).
+pub fn set_startup_droppass_config(cfg : Option[DroppassStartupConfig]) -> Unit {
+  pending_droppass_config[0] = match cfg {
+    None => None
+    Some(c) => {
+      if c.base_url == "" {
+        None
+      } else {
+        match dp::normalize_origin(c.base_url) {
+          Ok(origin) => Some(DroppassStartupConfig::{ base_url: origin, vault_id: c.vault_id, bearer_token: c.bearer_token })
+          Err(_) => None
+        }
+      }
+    }
+  }
+}
+
+pub fn clear_startup_droppass_config() -> Unit {
+  pending_droppass_config[0] = None
+  pending_migration_jobs[0].clear()
+}
+
+/// Registers a prepared shadow migration snapshot for `(ws, source_vault_id)` so unlocking
+/// that vault automatically executes the 7-step migration using SQLite durable readback.
+pub fn register_droppass_migration_job(ws : String, source_vault_id : String, job : dp::ShadowMigration) -> Unit {
+  pending_migration_jobs[0].set(ws + "\n" + source_vault_id, job)
+}
+
+fn read_persisted_droppass_config(db : sql::Sql) -> Option[DroppassStartupConfig] {
+  let raw = match store::get_account_doc(db, DROPPASS_CONFIG_DOC_KEY) {
+    sql::SqlResult::Ok(Some(s)) => s
+    _ => return None
+  }
+  let j = match base_codec::json_parse_strict(raw) {
+    Ok(v) => v
+    Err(_) => return None
+  }
+  let raw_url = match base_codec::json_get(j, "base_url") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => return None
+  }
+  let origin = match dp::normalize_origin(raw_url) {
+    Ok(o) => o
+    Err(_) => return None
+  }
+  let vault_id = match base_codec::json_get(j, "vault_id") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let bearer_token = match base_codec::json_get(j, "bearer_token") {
+    Some(base_codec::Json::Str(s)) if s != "" => Some(s)
+    _ => None
+  }
+  Some(DroppassStartupConfig::{ base_url: origin, vault_id, bearer_token })
+}
+
+fn dp_is_hex32_lower(s : String) -> Bool {
+  let b = s.to_bytes()
+  if b.length() != 32 { return false }
+  for i in 0..<32 {
+    let c = b[i].to_int()
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false }
+  }
+  true
+}
+
+fn make_shell_bridge_transport(
+  sh : shell::Shell,
+  drain_until : (() -> Bool, Int64) -> Bool,
+) -> dp::BridgeTransport {
+  let in_flight = [false]
+  dp::BridgeTransport::{
+    send: fn(req : dp::BridgeHttpRequest) -> Result[dp::BridgeHttpResponse, dp::BridgeError] {
+      if in_flight[0] {
+        return Err(.TransportError("droppass_transport_busy"))
+      }
+      in_flight[0] = true
+      let done = [false]
+      let out : Array[Result[dp::BridgeHttpResponse, dp::BridgeError]] = [Err(.TransportError("droppass_timeout"))]
+      let headers : Array[(String, String)] = []
+      for h in req.headers {
+        headers.push((h.name, h.value))
+      }
+      let body : Option[Bytes] = if req.body.length() > 0 { Some(req.body) } else { None }
+      let timeout_ms : Int64 = if req.timeout_ms > 0 { req.timeout_ms.to_int64() } else { dp::BRIDGE_HTTP_TIMEOUT_MS.to_int64() }
+      let _ = sh.rt.fork_quiet_named("droppass:fetch", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        sh.fetch_k(req.method, req.url, headers, body, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
+          fk(effect::Exit::Succeeded(()))
+          match ex {
+            effect::Exit::Succeeded(r) => {
+              let resp_headers : Array[dp::BridgeHeader] = []
+              for h in r.headers {
+                resp_headers.push(dp::BridgeHeader::{ name: h.0, value: h.1 })
+              }
+              out[0] = Ok(dp::BridgeHttpResponse::{ status: r.status, headers: resp_headers, body: r.body })
+            }
+            effect::Exit::Failed(e) => out[0] = Err(.TransportError(effect_err_msg(e)))
+            effect::Exit::Interrupted => out[0] = Err(.TransportError("interrupted"))
+          }
+          done[0] = true
+        }, timeout_ms=Some(timeout_ms), stall_ms=Some(timeout_ms))
+      })
+      let _ = drain_until(fn() -> Bool { done[0] }, timeout_ms)
+      in_flight[0] = false
+      out[0]
+    },
+  }
+}
+
+/// Resolves formal startup DropPass runtime and lease issuer from pending host config or
+/// persisted `droppass-v4/config`. Returns `(None, None)` when unconfigured (zero regression).
+fn resolve_startup_droppass_runtime(
+  db : sql::Sql,
+  sub : String,
+  session : String,
+  sh : shell::Shell,
+  drain_until : (() -> Bool, Int64) -> Bool,
+  active : () -> Bool,
+) -> (Option[DroppassRuntime], Option[dp::DroppassLeaseIssuer]) {
+  if sub == "" || session == "" || !active() {
+    return (None, None)
+  }
+  let cfg = match pending_droppass_config[0] {
+    Some(c) => c
+    None => match read_persisted_droppass_config(db) {
+      Some(c) => c
+      None => return (None, None)
+    }
+  }
+  if !cfg.base_url.starts_with("https://") {
+    return (None, None)
+  }
+  let clock = dp::BridgeClock::{
+    now_secs: fn() -> UInt64 {
+      let ms = sh.rt.now()
+      if ms > 0L { (ms / 1000L) as UInt64 } else { 0UL }
+    },
+  }
+  let rng = dp::BridgeRng::{
+    fill: fn(n : Int) -> Result[Bytes, dp::BridgeError] {
+      let b = sh.random(n)
+      if b.length() != n { Err(.CryptoFailed) } else { Ok(b) }
+    },
+  }
+  let transport = make_shell_bridge_transport(sh, drain_until)
+  let bridge = match dp::new_approval_bridge(cfg.base_url, cfg.bearer_token, transport, rng, clock) {
+    Ok(b) => b
+    Err(_) => return (None, None)
+  }
+  let lease_issuer : Option[dp::DroppassLeaseIssuer] = match cfg.bearer_token {
+    Some(tok) if tok != "" && dp_is_hex32_lower(cfg.vault_id) => Some(dp::DroppassLeaseIssuer::{
+      client: dp::LeaseClaimClient::{ origin: cfg.base_url, transport, clock },
+      vault: cfg.vault_id,
+      bearer: fn() -> Result[String, dp::BridgeError] { Ok(tok) },
+      random_bytes: fn(n : Int) -> Bytes { sh.random(n) },
+    })
+    _ => None
+  }
+  let runtime = DroppassRuntime::{
+    sub,
+    bridge,
+    current: active,
+    schedule: fn(ws : String, id : String, run : (dp::ShadowMigration) -> Result[Bool, dp::BridgeError]) -> Unit {
+      if !active() { return }
+      let key = ws + "\n" + id
+      if let Some(prepared) = pending_migration_jobs[0].get(key) {
+        let with_sqlite = dp::ShadowMigration::{
+          ..prepared,
+          persist_and_read: dp::make_sqlite_shadow_persist_and_read(db, ws, id),
+        }
+        let res = run(with_sqlite)
+        if res is Ok(true) {
+          pending_migration_jobs[0].remove(key)
+        }
+      }
+    },
+  }
+  (Some(runtime), lease_issuer)
+}
 
 // The host supplies an account-bound transport and schedules work outside
 // the unlock turn. The job borrows secrets only for its synchronous callback.
@@ -15,6 +212,25 @@ pub struct DroppassRuntime {
 /// continue to start without an external vault.
 pub fn start_with_droppass(dir : String, origin : String, config : DroppassRuntime, beta : Bool = false, lease_issuer : Option[dp::DroppassLeaseIssuer] = None) -> Int {
   start_runtime(dir, origin, beta=beta, droppass=Some(config), lease_issuer=lease_issuer)
+}
+
+fn mount_startup_droppass(
+  core : sync::ClientCore,
+  db : sql::Sql,
+  sub : String,
+  session : String,
+  sh : shell::Shell,
+  drain_until : (() -> Bool, Int64) -> Bool,
+  droppass : Option[DroppassRuntime],
+  lease_issuer : Option[dp::DroppassLeaseIssuer],
+) -> Unit {
+  let (eff_droppass, eff_lease_issuer) = match droppass {
+    Some(_) => (droppass, lease_issuer)
+    None => resolve_startup_droppass_runtime(db, sub, session, sh, drain_until, fn() -> Bool {
+      !core.db.is_closed()
+    })
+  }
+  mount_droppass_runtime(core, sub, session, eff_droppass, lease_issuer=eff_lease_issuer)
 }
 
 fn mount_droppass_runtime(core : sync::ClientCore, sub : String, session : String, runtime : Option[DroppassRuntime], lease_issuer : Option[dp::DroppassLeaseIssuer] = None) -> Unit {
@@ -38,8 +254,14 @@ fn mount_droppass_runtime(core : sync::ClientCore, sub : String, session : Strin
       (r.schedule)(ws, id, fn(job : dp::ShadowMigration) -> Result[Bool, dp::BridgeError] {
         if !(r.current)() || job.source.ws != ws || job.source.vault_id != id { return Err(.InvalidTransition) }
         let current = job.source_still_current
+        let persist = dp::make_sqlite_shadow_persist_and_read(db, ws, id)
         dp::maybe_run_droppass_shadow_migration(db, r.bridge, dp::ShadowMigration::{
-          ..job, source_still_current: fn() -> Bool { (r.current)() && current() },
+          ..job,
+          persist_and_read: fn(s : dp::ShadowVaultStore) -> Result[dp::ShadowVaultStore, dp::BridgeError] {
+            let _ = persist(s)?
+            (job.persist_and_read)(s)
+          },
+          source_still_current: fn() -> Bool { (r.current)() && current() },
         })
       })
     },

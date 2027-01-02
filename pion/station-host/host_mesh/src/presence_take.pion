@@ -6,6 +6,8 @@ import "station_sys"
 
 // The most messages taken one after another before the plane's round (its disk look, ticks and presence) runs again.
 let PLANE_BURST : Int = 64
+// Use the same interval for disk checks, the maximum inbox wait and a busy burst.
+let PRESENCE_DISK_POLL_MS : Int64 = 200L
 
 let PRE_TICK_CTRL_CAP : Int = 64
 
@@ -43,14 +45,14 @@ fn PlaneInbox::burst_next(self : PlaneInbox) -> Result[Option[PlaneMessage], Uni
   }
 }
 
-// `first` and what is ready after it, up to `PLANE_BURST` messages, each handed to `take` (true where it looked at
-// the mesh files itself; given `proc_scope`, which a tool's process starts in); stopped by a stop, a probe's wake (the round looks at the disk for it) or the inbox
-// closing, never waiting for more. Says how it ended and whether a message looked at the disk.
+// Handle ready messages without waiting, up to the count or time limit. Return early on
+// stop, probe wake or close. Remember if any handler already checked the mesh files.
 fn take_burst(
   first : Result[Option[PlaneMessage], Unit],
   ready : () -> Result[Option[PlaneMessage], Unit],
   take : (Option[Scope], PlaneMessage) -> Bool,
   proc_scope : Option[Scope] = None,
+  elapsed_ms~ : () -> Int64 = fn() { 0L },
 ) -> (BurstEnd, Bool) {
   let mut next = first
   let mut taken = 0
@@ -64,8 +66,8 @@ fn take_burst(
       Ok(Some(msg)) => if take(proc_scope, msg) { looked = true }
     }
     taken += 1
-    // (nothing is taken off the inbox past the burst: it would be lost)
-    if taken >= PLANE_BURST { break }
+    // Finish the current message before yielding. Calling ready() would consume the next one.
+    if taken >= PLANE_BURST || elapsed_ms() >= PRESENCE_DISK_POLL_MS { break }
     next = ready()
   }
   (BurstEnd::Drained, looked)

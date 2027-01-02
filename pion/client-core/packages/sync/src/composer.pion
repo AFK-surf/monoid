@@ -361,7 +361,7 @@ fn ComposerManager::draft_json(self : ComposerManager, s : ComposerState, storag
         ("station", base_codec::json_str(pstation)),
       ]
       match f.done {
-        Some(d) => pf.push(("done", present::tmj_attachment(d)))
+        Some(d) => pf.push(("done", present::tmj_raw(d.to_tree())))
         None => if f.done_raw is Some(raw) { pf.push(("done", raw)) }
       }
       // (its drive location kept too: switched to a file after a restart, it still goes up, `#sources`)

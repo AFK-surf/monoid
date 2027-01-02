@@ -40,6 +40,16 @@ fn clt_out_s(o : core_bus::TypedOutgoing) -> String {
   core_bus::strip_null_fields(json::to_string(o))
 }
 
+fn clt_link(
+  state : String,
+  message : Option[String] = None,
+  retrying : Option[Bool] = None,
+  old : Option[String] = None,
+  cause : Option[String] = None,
+) -> core_bus::TypedLink {
+  core_bus::TypedLink::{ state, message, retrying, old, cause }
+}
+
 fn clt_link_s(v : Option[core_bus::TypedLinkShown]) -> String {
   match v {
     Some(x) => core_bus::strip_null_fields(json::to_string(x))
@@ -55,61 +65,92 @@ fn clt_upd_s(v : Option[core_bus::TypedStationUpdateNotice]) -> String {
 }
 
 test "chat looks: linkShown says why a link is down, past the station's own words of it" {
-  clt_must(clt_link_s(link_shown(clt_j("{\"state\":\"online\"}"), "S", "en")) == "none", "up")
-  clt_must(clt_link_s(link_shown(clt_j("{\"state\":\"offline\",\"message\":\"无法连接此 station：超时\"}"), "S", "zh")) == "{\"tone\":\"trouble\",\"text\":\"无法连接「S」\",\"detail\":\"超时\"}", "the reason after the colon")
-  clt_must(clt_link_s(link_shown(clt_j("{\"state\":\"error\",\"message\":\"Couldn't reach it\"}"), "", "en")).contains("\"tone\":\"trouble\"") && !clt_link_s(link_shown(clt_j("{\"state\":\"error\",\"message\":\"Couldn't reach it\"}"), "", "en")).contains("detail"), "no more than the line says")
-  clt_must(clt_link_s(link_shown(clt_j("{\"state\":\"connecting\",\"retrying\":true}"), "S", "zh")) == "{\"tone\":\"busy\",\"text\":\"正在重新连接「S」\"}", "coming back: " + clt_link_s(link_shown(clt_j("{\"state\":\"connecting\",\"retrying\":true}"), "S", "zh")))
+  clt_must(clt_link_s(link_shown(clt_link("online"), "S", "en")) == "none", "up")
+  let off = clt_link_s(link_shown(clt_link("offline", message=Some("无法连接此 station：超时")), "S", "zh"))
+  clt_must(off == "{\"tone\":\"trouble\",\"text\":\"无法连接「S」\",\"detail\":\"超时\"}", "the reason after the colon")
+  let err = clt_link_s(link_shown(clt_link("error", message=Some("Couldn't reach it")), "", "en"))
+  clt_must(err.contains("\"tone\":\"trouble\"") && !err.contains("detail"), "no more than the line says")
+  let back = clt_link_s(link_shown(clt_link("connecting", retrying=Some(true)), "S", "zh"))
+  clt_must(back == "{\"tone\":\"busy\",\"text\":\"正在重新连接「S」\"}", "coming back: " + back)
 }
 
 test "chat looks: linkShown says an update, a side too old and safe mode's refusal as what they are" {
-  let said = fn(link : String, name : String) -> String { clt_link_s(link_shown(clt_j(link), name, "zh")) }
-  clt_must(said("{\"state\":\"offline\",\"message\":\"无法连接此 station\",\"cause\":\"updating\"}", "S") == "{\"tone\":\"busy\",\"text\":\"「S」正在更新，完成后自动重连\"}", "updating, busy: " + said("{\"state\":\"offline\",\"cause\":\"updating\"}", "S"))
-  clt_must(said("{\"state\":\"connecting\",\"retrying\":true,\"cause\":\"updating\"}", "") == "{\"tone\":\"busy\",\"text\":\"station 正在更新，完成后自动重连\"}", "updating while it comes back")
-  clt_must(said("{\"state\":\"online\",\"cause\":\"updating\"}", "S") == "none", "up")
-  clt_must(said("{\"state\":\"error\",\"message\":\"x\",\"old\":\"app\"}", "S") == "{\"tone\":\"trouble\",\"text\":\"此 app 版本过旧，请更新后再连接「S」\"}", "the app too old")
-  clt_must(said("{\"state\":\"error\",\"message\":\"x\",\"old\":\"station\"}", "") == "{\"tone\":\"trouble\",\"text\":\"station 版本过旧，请先更新 station\"}", "the station too old")
-  clt_must(said("{\"state\":\"error\",\"message\":\"x\",\"old\":\"app\",\"cause\":\"updating\"}", "S").contains("此 app 版本过旧"), "too old and updating at once: the one the person acts on")
-  clt_must(said("{\"state\":\"offline\",\"message\":\"未获准\",\"cause\":\"lock\"}", "S") == "{\"tone\":\"trouble\",\"text\":\"安全模式未放行此设备访问「S」\",\"detail\":\"未获准\"}", "the lock's refusal, the station's words whole")
-  clt_must(said("{\"state\":\"offline\",\"message\":\"无法连接此 station：超时\",\"cause\":\"network\"}", "S").contains("无法连接「S」"), "out of reach as before")
+  let said = fn(link : core_bus::TypedLink, name : String) -> String { clt_link_s(link_shown(link, name, "zh")) }
+  let upd = said(clt_link("offline", message=Some("无法连接此 station"), cause=Some("updating")), "S")
+  clt_must(
+    upd == "{\"tone\":\"busy\",\"text\":\"「S」正在更新，完成后自动重连\"}",
+    "updating, busy: " + said(clt_link("offline", cause=Some("updating")), "S"),
+  )
+  let upd_back = said(clt_link("connecting", retrying=Some(true), cause=Some("updating")), "")
+  clt_must(
+    upd_back == "{\"tone\":\"busy\",\"text\":\"station 正在更新，完成后自动重连\"}",
+    "updating while it comes back",
+  )
+  clt_must(said(clt_link("online", cause=Some("updating")), "S") == "none", "up")
+  let old_app = said(clt_link("error", message=Some("x"), old=Some("app")), "S")
+  clt_must(old_app == "{\"tone\":\"trouble\",\"text\":\"此 app 版本过旧，请更新后再连接「S」\"}", "the app too old")
+  let old_st = said(clt_link("error", message=Some("x"), old=Some("station")), "")
+  clt_must(old_st == "{\"tone\":\"trouble\",\"text\":\"station 版本过旧，请先更新 station\"}", "the station too old")
+  let old_upd = said(clt_link("error", message=Some("x"), old=Some("app"), cause=Some("updating")), "S")
+  clt_must(old_upd.contains("此 app 版本过旧"), "too old and updating at once: the one the person acts on")
+  let locked = said(clt_link("offline", message=Some("未获准"), cause=Some("lock")), "S")
+  clt_must(
+    locked == "{\"tone\":\"trouble\",\"text\":\"安全模式未放行此设备访问「S」\",\"detail\":\"未获准\"}",
+    "the lock's refusal, the station's words whole",
+  )
+  let net = said(clt_link("offline", message=Some("无法连接此 station：超时"), cause=Some("network")), "S")
+  clt_must(net.contains("无法连接「S」"), "out of reach as before")
 }
 
 test "chat looks: offlineNote by why the station is down" {
-  clt_must(offline_note(clt_j("{\"cause\":\"updating\"}"), "S", "en").starts_with("\u{201c}S\u{201d} is updating."), "updating")
-  clt_must(offline_note(clt_j("{\"cause\":\"other\"}"), "", "en").starts_with("\u{201c}station\u{201d} is offline."), "any other, the station unnamed")
-  clt_must(offline_note(clt_j("{\"cause\":\"lock\",\"message\":\"未批准\"}"), "", "zh").contains("未批准"), "a lock's refusal, its reason")
-  clt_must(offline_note(clt_j("{\"cause\":\"lock\"}"), "S", "zh") == offline_note(clt_j("{}"), "S", "zh"), "a lock with no reason: as any")
-  clt_must(offline_note(clt_j("{\"cause\":\"network\"}"), "S", "en") != offline_note(clt_j("{\"cause\":\"unreached\"}"), "S", "en"), "network and unreached apart")
+  let upd = offline_note(clt_link("offline", cause=Some("updating")), "S", "en")
+  clt_must(upd.starts_with("\u{201c}S\u{201d} is updating."), "updating")
+  let other = offline_note(clt_link("offline", cause=Some("other")), "", "en")
+  clt_must(other.starts_with("\u{201c}station\u{201d} is offline."), "any other, the station unnamed")
+  let locked = offline_note(clt_link("offline", message=Some("未批准"), cause=Some("lock")), "", "zh")
+  clt_must(locked.contains("未批准"), "a lock's refusal, its reason")
+  let lock_bare = offline_note(clt_link("offline", cause=Some("lock")), "S", "zh")
+  clt_must(lock_bare == offline_note(clt_link("offline"), "S", "zh"), "a lock with no reason: as any")
+  let net = offline_note(clt_link("offline", cause=Some("network")), "S", "en")
+  let unreached = offline_note(clt_link("offline", cause=Some("unreached")), "S", "en")
+  clt_must(net != unreached, "network and unreached apart")
 }
 
 test "chat looks: stationUpdate of an update under way, failed or offered" {
   let ov = fn(u : String) -> base_codec::Json { clt_j("{\"updates\":[{\"id\":\"app\"}," + u + "]}") }
-  let link = clt_j("{\"state\":\"online\"}")
   let outbox = [clt_out("a", "sending")]
-  let going = station_update(ov("{\"id\":\"station\",\"state\":\"updating\",\"version\":\"1\",\"latest\":\"2\",\"percent\":130}"), link, outbox, None, true, true, "S", "zh")
+  let going_u = "{\"id\":\"station\",\"state\":\"updating\",\"version\":\"1\",\"latest\":\"2\",\"percent\":130}"
+  let going = station_update(ov(going_u), false, outbox, None, true, true, "S", "zh")
   clt_must(clt_upd_s(going).contains("\"tone\":\"busy\"") && clt_upd_s(going).contains("\"percent\":100") && clt_upd_s(going).contains("\"canUpdate\":false") && clt_upd_s(going).contains("\"from\":\"1\",\"to\":\"2\""), "under way: " + clt_upd_s(going))
-  let off = station_update(ov("{\"id\":\"station\",\"state\":\"updating\",\"percent\":40}"), clt_j("{\"state\":\"offline\"}"), [], None, false, true, "", "zh")
+  let off = station_update(ov("{\"id\":\"station\",\"state\":\"updating\",\"percent\":40}"), true, [], None, false, true, "", "zh")
   clt_must(!clt_upd_s(off).contains("percent") && clt_upd_s(off).contains("\"station\":\"station\""), "offline: no percent, the station unnamed: " + clt_upd_s(off))
-  let failed = station_update(ov("{\"id\":\"station\",\"state\":\"failed\",\"updatable\":true,\"message\":\"disk full\"}"), link, outbox, None, false, true, "S", "en")
+  let failed_u = "{\"id\":\"station\",\"state\":\"failed\",\"updatable\":true,\"message\":\"disk full\"}"
+  let failed = station_update(ov(failed_u), false, outbox, None, false, true, "S", "en")
   clt_must(clt_upd_s(failed).contains("\"tone\":\"trouble\"") && clt_upd_s(failed).contains("\"detail\":\"disk full\"") && clt_upd_s(failed).contains("\"canUpdate\":true"), "failed: " + clt_upd_s(failed))
   let offered = "{\"id\":\"station\",\"newer\":true,\"updatable\":true,\"latest\":\"2\",\"channel\":\"beta\"}"
-  clt_must(clt_upd_s(station_update(ov(offered), link, outbox, None, false, false, "S", "en")).contains("\"version\":\"beta:2\""), "offered")
-  clt_must(station_update(ov(offered), link, outbox, Some("beta:2"), false, true, "S", "en").is_none(), "that version let be")
+  let off_upd = station_update(ov(offered), false, outbox, None, false, false, "S", "en")
+  clt_must(clt_upd_s(off_upd).contains("\"version\":\"beta:2\""), "offered")
+  clt_must(station_update(ov(offered), false, outbox, Some("beta:2"), false, true, "S", "en").is_none(), "that version let be")
   let local = "{\"id\":\"station\",\"newer\":true,\"updatable\":true,\"overridden\":true"
-  clt_must(station_update(ov(local + "}"), link, outbox, None, false, true, "S", "en").is_none(), "a local replacement has no notice")
-  let restoring = station_update(ov(local + ",\"state\":\"updating\"}"), link, outbox, None, false, true, "S", "en")
+  clt_must(station_update(ov(local + "}"), false, outbox, None, false, true, "S", "en").is_none(), "a local replacement has no notice")
+  let restoring = station_update(ov(local + ",\"state\":\"updating\"}"), false, outbox, None, false, true, "S", "en")
   clt_must(clt_upd_s(restoring).contains("\"tone\":\"busy\""), "show restore progress")
-  let error = station_update(ov(local + ",\"state\":\"failed\",\"message\":\"disk full\"}"), link, outbox, None, false, true, "S", "en")
+  let error = station_update(ov(local + ",\"state\":\"failed\",\"message\":\"disk full\"}"), false, outbox, None, false, true, "S", "en")
   clt_must(clt_upd_s(error).contains("\"detail\":\"disk full\"") && clt_upd_s(error).contains("\"canUpdate\":false"), "no retry from chat")
-  clt_must(station_update(ov("{\"id\":\"station\",\"newer\":true}"), link, outbox, None, false, true, "S", "en").is_none(), "not updatable from here")
+  let no_upd = station_update(ov("{\"id\":\"station\",\"newer\":true}"), false, outbox, None, false, true, "S", "en")
+  clt_must(no_upd.is_none(), "not updatable from here")
   // (waiting on conditions of its own before it updates itself: no newer release offered, its progress and error still)
   let waiting = "{\"id\":\"station\",\"newer\":true,\"updatable\":true,\"auto\":false,\"latest\":\"2\",\"channel\":\"beta\",\"autoWhen\":[\"until 2026-12-14T08:20:00Z\"]"
-  clt_must(station_update(ov(waiting + "}"), link, outbox, None, false, true, "S", "en").is_none(), "waiting: no newer release")
-  clt_must(clt_upd_s(station_update(ov(waiting + ",\"state\":\"updating\"}"), link, outbox, None, false, true, "S", "en")).contains("\"tone\":\"busy\""), "waiting: progress")
-  let waiting_failed = station_update(ov(waiting + ",\"state\":\"failed\",\"message\":\"disk full\"}"), link, outbox, None, false, true, "S", "en")
+  clt_must(station_update(ov(waiting + "}"), false, outbox, None, false, true, "S", "en").is_none(), "waiting: no newer release")
+  let wait_go = station_update(ov(waiting + ",\"state\":\"updating\"}"), false, outbox, None, false, true, "S", "en")
+  clt_must(clt_upd_s(wait_go).contains("\"tone\":\"busy\""), "waiting: progress")
+  let wait_fail = waiting + ",\"state\":\"failed\",\"message\":\"disk full\"}"
+  let waiting_failed = station_update(ov(wait_fail), false, outbox, None, false, true, "S", "en")
   clt_must(clt_upd_s(waiting_failed).contains("\"tone\":\"trouble\"") && clt_upd_s(waiting_failed).contains("\"canUpdate\":true"), "waiting: error")
   let none_waited = "{\"id\":\"station\",\"newer\":true,\"updatable\":true,\"latest\":\"2\",\"channel\":\"beta\",\"autoWhen\":[\"\"]}"
-  clt_must(clt_upd_s(station_update(ov(none_waited), link, outbox, None, false, true, "S", "en")).contains("\"tone\":\"notice\""), "blank autoWhen: offered")
-  clt_must(station_update(clt_j("{}"), link, outbox, None, false, true, "S", "en").is_none(), "none said")
+  let nw_upd = station_update(ov(none_waited), false, outbox, None, false, true, "S", "en")
+  clt_must(clt_upd_s(nw_upd).contains("\"tone\":\"notice\""), "blank autoWhen: offered")
+  clt_must(station_update(clt_j("{}"), false, outbox, None, false, true, "S", "en").is_none(), "none said")
 }
 
 test "chat looks: the outbox while the station updates or is down" {
@@ -205,15 +246,15 @@ test "chat looks: a move under way, and the latest failed one not let be" {
 
 test "chat looks: a station's update offered to a manager alone, a version let be never" {
   let ov = clt_j("{\"updates\":[{\"id\":\"station\",\"installed\":true,\"version\":\"0.1.100\",\"latest\":\"0.1.120\",\"newer\":true,\"channel\":\"stable\",\"auto\":false,\"updatable\":true,\"state\":\"idle\"}]}")
-  let manager = station_update(ov, clt_j("{}"), [], None, true, true, "alpha", "en")
+  let manager = station_update(ov, false, [], None, true, true, "alpha", "en")
   match manager {
     Some(u) => clt_must(u.to == Some("0.1.120") && u.can_update, "a manager offered it to update: " + clt_upd_s(manager))
     None => clt_must(false, "a manager offered it")
   }
-  let member = station_update(ov, clt_j("{}"), [], None, true, false, "alpha", "en")
+  let member = station_update(ov, false, [], None, true, false, "alpha", "en")
   match member {
     Some(u) => clt_must(!u.can_update && u.detail == Some("Ask an admin to update"), "a member cannot update it: " + clt_upd_s(member))
     None => clt_must(false, "a member told of it")
   }
-  clt_must(station_update(ov, clt_j("{}"), [], Some("stable:0.1.120"), true, true, "alpha", "en").is_none(), "the version let be")
+  clt_must(station_update(ov, false, [], Some("stable:0.1.120"), true, true, "alpha", "en").is_none(), "the version let be")
 }

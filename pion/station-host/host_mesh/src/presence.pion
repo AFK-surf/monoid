@@ -1198,7 +1198,6 @@ fn Plane::front_drain_timed(self : Plane, w : World, clock_ms : () -> Int64) -> 
   stat
 }
 
-let PRESENCE_DISK_POLL_MS : Int64 = 200L
 let PRESENCE_SLOW_ROUND_MS : Int64 = 500L
 
 fn slow_plane_round_fields(
@@ -1356,6 +1355,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   let mut last_disk_poll_ms : Int64 = -1L
   let trim_pace = host_runtime::TrimPace::new(host_runtime::trim_clock_ms())
   let mut last_mesh_gen : Int = -1
+  let mut reloaded_in_burst = false // ReloadCloud counts as a poll even if only the pending lock changed.
   let started_ms = clock_ms()
   match (eff_startup, on_trace) {
     (Some(st), Some(send)) => {
@@ -1393,7 +1393,8 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     let now=clock_ms()
     let secs=clock_now_ms(w)/1000L
     let cur_mesh_gen = mesh_gen()
-    if should_poll_mesh_disk(last_disk_poll_ms, now, last_mesh_gen, cur_mesh_gen) {
+    let poll_disk = should_poll_mesh_disk(last_disk_poll_ms, now, last_mesh_gen, cur_mesh_gen)
+    if poll_disk {
       let _ = p.reload_cloud_state(now, secs, true)
       let relocked=store.reload_lock_if_changed(secs.to_double())
       if relocked { p.lock_reloaded(clock_ms(),secs) }
@@ -1417,7 +1418,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     let mesh_stat_box : Array[SlowItemStat] = [SlowItemStat::new()]
     let (hub_stat, hub_pre_ms, mesh_tick_ms, mesh_t1) = run_plane_round_ticks(
       sync_t1,
-      fn() -> SlowItemStat { p.hub_tick_timed(sync_t1, secs, clock_ms) },
+      fn() -> SlowItemStat { p.hub_tick_timed(sync_t1, secs, clock_ms, disk_polled=poll_disk || reloaded_in_burst) },
       fn() -> Unit { mesh_stat_box[0] = p.mesh_tick_timed(w, now, clock_ms) },
       clock_ms,
     )
@@ -1446,21 +1447,22 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     let delay=if p.opening!=0L { station_cloud::CONNECT_TIMEOUT_MS.to_int64() } else { p.next-now }
     let first=match pre_tick_deferred.pop() {
       Some(m) => Ok(Some(m))
-      None => inbox.recv_next(if delay<=0L { 1L } else if delay>200L { 200L } else { delay })
+      None => inbox.recv_next(if delay<=0L { 1L } else if delay>PRESENCE_DISK_POLL_MS { PRESENCE_DISK_POLL_MS } else { delay })
     }
     let has_burst=first is Ok(Some(_))
     let burst_t0=if has_burst { clock_ms() } else { 0L }
     let burst_stat = SlowItemStat::new()
-    let mut burst_count=0
+    let mut msg_t1 = burst_t0
     p.in_burst = true
     let (ended, looked)=take_burst(first, fn() { match pre_tick_deferred.pop() { Some(m) => Ok(Some(m)); None => inbox.burst_next() } }, fn(procs : Option[Scope], msg : PlaneMessage) -> Bool {
-      burst_count += 1
       let msg_t0 = clock_ms()
       let (looked_msg, msg_kind) = p.take_message_kind(w,store,msg,msg_t0,clock_now_ms(w)/1000L,proc_scope=procs)
-      burst_stat.record(msg_kind, clock_ms() - msg_t0)
+      msg_t1 = clock_ms()
+      burst_stat.record(msg_kind, msg_t1 - msg_t0)
       looked_msg
-    }, proc_scope=Some(proc_scope))
+    }, proc_scope=Some(proc_scope), elapsed_ms=fn() { msg_t1 - burst_t0 })
     p.in_burst = false
+    let burst_count = burst_stat.count
     let flush_now = clock_ms()
     let flush_secs = clock_now_ms(w) / 1000L
     let fp_dirty = p.presence_frame_dirty || p.client.store.pending_save_state || p.client.store.pending_person_chains_save
@@ -1494,10 +1496,8 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       }
       None => ()
     }
-    if looked {
-      last_disk_poll_ms = clock_ms()
-      last_mesh_gen = mesh_gen()
-    }
+    reloaded_in_burst = looked
+    if looked { last_disk_poll_ms = clock_ms(); last_mesh_gen = mesh_gen() }
     match ended {
       BurstEnd::InboxClosed => break
       BurstEnd::BurstStopped(done) => { stopping = Some(done); break }

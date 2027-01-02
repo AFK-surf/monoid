@@ -529,10 +529,15 @@ static void hu_mac_cb(ConstFSEventStreamRef ref, void *info, size_t num, void *e
     if (must_scan && s->is_data) { sig |= hu_mac_push_ev(h, s->wd, 1, "config.json", 11); continue; }
     const char *p = paths[i]; if (!p) continue;
     const char *pn = (!strncmp(p, "/System/Volumes/Data/", 21) && hu_mac_is_firmlink(p + 20)) ? p + 20 : p;
-    if (!strncmp(p, "/System/Volumes/Data/", 21) && strncmp(s->dir, "/System/Volumes/Data/", 21) && hu_mac_is_firmlink(p + 20)) p += 20;
     if (!s->is_data && h->data_dir_len > 0 && !strncmp(pn, h->data_dir, h->data_dir_len) && (!pn[h->data_dir_len] || pn[h->data_dir_len] == '/')) continue;
-    const char *rel = (s->dir_len == 1 && s->dir[0] == '/') ? (p[0] == '/' ? p + 1 : NULL)
+    const char *rel = (s->dir_len == 1 && s->dir[0] == '/') ? (pn[0] == '/' ? pn + 1 : NULL)
                     : !strncmp(p, s->dir, s->dir_len) ? (p[s->dir_len] == '/' ? p + s->dir_len + 1 : (!p[s->dir_len] ? "" : NULL)) : NULL;
+    if (!rel) {
+      const char *dn = (!strncmp(s->dir, "/System/Volumes/Data/", 21) && hu_mac_is_firmlink(s->dir + 20)) ? s->dir + 20 : s->dir;
+      size_t dnl = (dn == s->dir) ? s->dir_len : strlen(dn);
+      if (pn != p || dn != s->dir)
+        rel = !strncmp(pn, dn, dnl) ? (pn[dnl] == '/' ? pn + dnl + 1 : (!pn[dnl] ? "" : NULL)) : NULL;
+    }
     if (!rel) continue;
     size_t rlen = strlen(rel); while (rlen > 0 && rel[rlen - 1] == '/') rlen--;
     if (s->is_data) {
@@ -540,7 +545,10 @@ static void hu_mac_cb(ConstFSEventStreamRef ref, void *info, size_t num, void *e
       continue;
     }
     if (rlen > 0 && (hu_mac_is_go_cache(pn) || hu_mac_skip_rel(rel, rlen, s->is_home, must_scan))) continue;
-    if (must_scan) { h->overflow = 1; sig = 1; continue; }
+    if (must_scan) {
+      if (rlen == 0) { h->overflow = 1; sig = 1; } else sig |= hu_mac_push_ev(h, s->wd, 8, rel, rlen);
+      continue;
+    }
     sig |= hu_mac_push_ev(h, s->wd, 1, rel, rlen);
   }
   if (sig && !h->closing && h->wr >= 0) hu_mac_send(h->wr);

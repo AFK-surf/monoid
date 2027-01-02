@@ -187,7 +187,7 @@ test "chat_opened_incremental: one sub-chat archived reads that one alone; anoth
   }
   let mut oi_was = ""
   for item in first.items {
-    if item.session == "sub-9" { oi_was = base_codec::json_stringify(present::typed_to_json(item)) }
+    if item.session == "sub-9" { oi_was = base_codec::json_stringify(st_json(item)) }
   }
   let entry = oi_entry(core)
   oi_must(!entry.dirty, "not made again whole")
@@ -203,7 +203,7 @@ test "chat_opened_incremental: one sub-chat archived reads that one alone; anoth
   oi_must(steps * 20L < cold_steps, "steps " + steps.to_string() + " vs cold " + cold_steps.to_string())
   let mut shown = false
   for item in after.items {
-    if item.session == "sub-9" { shown = base_codec::json_stringify(present::typed_to_json(item)) != oi_was }
+    if item.session == "sub-9" { shown = base_codec::json_stringify(st_json(item)) != oi_was }
   }
   oi_must(shown, "sub-9 as archived")
   oi_must(oi_text(after) == oi_cold(core, parent), "archived: as made cold")

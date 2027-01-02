@@ -122,6 +122,27 @@ pub enum GroupOutboundCmd {
   LookupName(Bool, String, Channel[Result[Option[String], String]])
 }
 
+fn group_ping_ms(w : World) -> Int64 {
+  match env_get(w, "STILLFAIL_GROUP_PING_MS") {
+    Some(s) => match base_codec::parse_int64_str(s.trim()) { Some(v) if v >= 100L => v; _ => GROUP_DEFAULT_PING_MS }
+    None => GROUP_DEFAULT_PING_MS
+  }
+}
+
+fn group_stale_ms(w : World) -> Int64 {
+  match env_get(w, "STILLFAIL_GROUP_STALE_MS") {
+    Some(s) => match base_codec::parse_int64_str(s.trim()) { Some(v) if v >= 200L => v; _ => GROUP_DEFAULT_STALE_MS }
+    None => GROUP_DEFAULT_STALE_MS
+  }
+}
+
+fn group_live_again_ms(w : World) -> Int64 {
+  match env_get(w, "STILLFAIL_GROUP_LIVE_MS") {
+    Some(s) => match base_codec::parse_int64_str(s.trim()) { Some(v) if v >= 100L => v; _ => 60000L }
+    None => 60000L
+  }
+}
+
 pub fn group_post_timeout_ms(w : World) -> Int64 {
   match env_get(w, "STILLFAIL_GROUP_POST_TIMEOUT_MS") {
     Some(s) => match base_codec::parse_int64_str(s.trim()) { Some(v) if v >= 500L => v; _ => 60000L }
@@ -145,11 +166,10 @@ pub struct GroupInboundRpc {
 
 pub struct GroupBridge {
   pub rpc_in : Channel[GroupInboundRpc]
-  pub reconcile_ver : AtomicInt
+  pub reconcile : host_runtime::WaitChan[Unit]
   pub threads_lock : Mutex[Int]
-  workers : Mutex[Map[String, host_runtime::BoundedChan[GroupOutboundCmd]]]
-  worker_stops : Mutex[Map[String, host_runtime::CancelToken]]
-  worker_ended : Mutex[Map[String, Channel[Bool]]]
+  // The queue, stop and completion belong to the same run, even across a concurrent restart.
+  workers : Mutex[Map[String, (host_runtime::BoundedChan[GroupOutboundCmd], host_runtime::CancelToken, Channel[Bool])]]
   auth_failed : Mutex[Map[String, String]]
   live_pending : Mutex[Map[String, String]]
   card_pending : Mutex[Map[String, String]]
@@ -159,11 +179,9 @@ pub struct GroupBridge {
 pub fn GroupBridge::new() -> GroupBridge {
   GroupBridge::{
     rpc_in: Channel::new(128),
-    reconcile_ver: AtomicInt::new(0),
+    reconcile: host_runtime::WaitChan::new(1),
     threads_lock: Mutex::new(0),
     workers: Mutex::new(Map::new()),
-    worker_stops: Mutex::new(Map::new()),
-    worker_ended: Mutex::new(Map::new()),
     auth_failed: Mutex::new(Map::new()),
     live_pending: Mutex::new(Map::new()),
     card_pending: Mutex::new(Map::new()),
@@ -174,11 +192,9 @@ pub fn GroupBridge::new() -> GroupBridge {
 pub fn GroupBridge::clone(self : GroupBridge) -> GroupBridge {
   GroupBridge::{
     rpc_in: self.rpc_in,
-    reconcile_ver: self.reconcile_ver,
+    reconcile: self.reconcile,
     threads_lock: self.threads_lock,
     workers: self.workers,
-    worker_stops: self.worker_stops,
-    worker_ended: self.worker_ended,
     auth_failed: self.auth_failed,
     live_pending: self.live_pending,
     card_pending: self.card_pending,
@@ -207,7 +223,7 @@ pub fn GroupBridge::is_auth_failed(self : GroupBridge, connect_id : String, sig 
 }
 
 pub fn GroupBridge::reconcile_connects(self : GroupBridge) -> Unit {
-  let _ = self.reconcile_ver.fetch_add(1)
+  let _ = self.reconcile.try_send(())
 }
 
 pub fn GroupBridge::register_worker(
@@ -216,22 +232,19 @@ pub fn GroupBridge::register_worker(
   ch : host_runtime::BoundedChan[GroupOutboundCmd],
   stop : host_runtime::CancelToken,
   ended : Channel[Bool],
-) -> Unit {
-  self.worker_stops.with_lock(fn(ms) { ms.set(connect_id, stop) })
-  self.worker_ended.with_lock(fn(me) { me.set(connect_id, ended) })
-  self.workers.with_lock(fn(m) { m.set(connect_id, ch) })
+) -> Bool {
+  self.workers.with_lock(fn(m) {
+    if m.contains(connect_id) { return false }
+    m.set(connect_id, (ch, stop, ended))
+    true
+  })
 }
 
-// P1-6: clear stop/ended maps first while `has_worker` is still true, then atomically remove
-// the worker and close its outbound channel under the same lock so no caller can enqueue late
-// and a respawned worker's `ended` channel can never be clobbered.
+// Close before another run can claim the id, including for senders that already took the old queue.
 pub fn GroupBridge::close_and_unregister_worker(self : GroupBridge, connect_id : String) -> Unit {
-  self.worker_stops.with_lock(fn(ms) { let _ = ms.remove(connect_id) })
-  self.worker_ended.with_lock(fn(me) { let _ = me.remove(connect_id) })
   self.workers.with_lock(fn(m) {
-    let ch_opt = m.get(connect_id)
+    if let Some((ch, _, _)) = m.get(connect_id) { ch.close() }
     let _ = m.remove(connect_id)
-    match ch_opt { Some(ch) => ch.close(); None => () }
   })
 }
 
@@ -245,44 +258,26 @@ fn group_cfg_matches(data : String, id : String, sig : String) -> Bool {
 }
 
 pub fn GroupBridge::begin_disconnect(self : GroupBridge, connect_id : String) -> Option[Channel[Bool]] {
-  let st_opt = self.worker_stops.with_lock(fn(ms) {
-    let st_opt = ms.get(connect_id)
-    st_opt
-  })
-  let ended_opt = self.worker_ended.with_lock(fn(me) {
-    let ended_opt = me.get(connect_id)
-    ended_opt
-  })
-  match st_opt { Some(st) => host_runtime::cancel(st); None => () }
-  ended_opt
+  match self.workers.with_lock(fn(m) { m.get(connect_id) }) {
+    Some((_, stop, ended)) => { host_runtime::cancel(stop); Some(ended) }
+    None => None
+  }
 }
 
 pub fn GroupBridge::has_worker(self : GroupBridge, connect_id : String) -> Bool {
-  let ok = self.workers.with_lock(fn(m) {
-    let ok = m.get(connect_id).is_some()
-    ok
-  })
-  ok
+  self.workers.with_lock(fn(m) { m.contains(connect_id) })
 }
 
 pub fn GroupBridge::send_outbound(self : GroupBridge, connect_id : String, cmd : GroupOutboundCmd) -> Bool {
-  let ch_opt = self.workers.with_lock(fn(m) {
-    let ch_opt = m.get(connect_id)
-    ch_opt
-  })
-  match ch_opt {
-    Some(ch) => ch.send(move cmd)
+  match self.workers.with_lock(fn(m) { m.get(connect_id) }) {
+    Some((ch, _, _)) => ch.send(move cmd)
     None => false
   }
 }
 
 pub fn GroupBridge::try_send_outbound(self : GroupBridge, connect_id : String, cmd : GroupOutboundCmd) -> Bool {
-  let ch_opt = self.workers.with_lock(fn(m) {
-    let ch_opt = m.get(connect_id)
-    ch_opt
-  })
-  match ch_opt {
-    Some(ch) => ch.try_send(move cmd)
+  match self.workers.with_lock(fn(m) { m.get(connect_id) }) {
+    Some((ch, _, _)) => ch.try_send(move cmd)
     None => false
   }
 }

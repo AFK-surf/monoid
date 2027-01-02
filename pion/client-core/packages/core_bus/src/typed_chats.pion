@@ -349,7 +349,7 @@ pub struct TypedMoveFailed {
   pub at : Int64
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedDecisionOption {
   pub label : String
   pub detail : Option[String]

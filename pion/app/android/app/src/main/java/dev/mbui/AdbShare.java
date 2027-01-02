@@ -71,13 +71,38 @@ final class AdbShare {
     private static final Map<String, String> texts = new HashMap<>();
 
     static String t(String key, String... vars) {
-        String s;
         synchronized (texts) {
-            s = texts.get(key);
+            return AdbShareTexts.format(texts, key, vars);
         }
-        if (s == null) s = key;
-        for (int i = 0; i + 1 < vars.length; i += 2) s = s.replace("{" + vars[i] + "}", vars[i + 1]);
-        return s;
+    }
+
+    /** Merges usable localized strings into {@code texts} and returns a clean JSON snapshot for prefs, or null if empty. */
+    private static JSONObject mergeTexts(JSONObject words, boolean overwrite) {
+        if (words == null) return null;
+        JSONObject kept = new JSONObject();
+        synchronized (texts) {
+            for (java.util.Iterator<String> it = words.keys(); it.hasNext(); ) {
+                String k = it.next();
+                String v = words.isNull(k) ? "" : words.optString(k, "");
+                AdbShareTexts.putUsable(texts, k, v, overwrite);
+            }
+            for (Map.Entry<String, String> e : texts.entrySet()) {
+                try {
+                    kept.put(e.getKey(), e.getValue());
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return kept.length() > 0 ? kept : null;
+    }
+
+    private static void restoreTexts(Context c, String prefKey) {
+        String raw = kept(c).getString(prefKey, "");
+        if (raw == null || raw.isEmpty()) return;
+        try {
+            mergeTexts(new JSONObject(raw), false);
+        } catch (Exception ignored) {
+        }
     }
 
     /** Wireless debugging is Android 11's. */
@@ -183,6 +208,7 @@ final class AdbShare {
     /** The native calls put for the app, and the phone said again as it changes; once, as the app starts. */
     static void install(Application app) {
         Context c = app.getApplicationContext();
+        restoreTexts(c, GRANT_TEXTS);
         Natives.put("adb.phone", (params, reply) -> reply.ok(phone(c).toString()));
         Natives.put("adb.open", (params, reply) -> {
             try {
@@ -204,15 +230,7 @@ final class AdbShare {
         Natives.put("adb.start", (params, reply) -> {
             try {
                 JSONObject p = new JSONObject(params);
-                JSONObject words = p.optJSONObject("texts");
-                if (words != null) {
-                    synchronized (texts) {
-                        for (java.util.Iterator<String> it = words.keys(); it.hasNext(); ) {
-                            String k = it.next();
-                            texts.put(k, words.optString(k));
-                        }
-                    }
-                }
+                JSONObject keptWords = mergeTexts(p.optJSONObject("texts"), true);
                 String station = p.optString("station");
                 if (station == null || station.isEmpty()) {
                     reply.fail("missing station");
@@ -232,7 +250,7 @@ final class AdbShare {
                     return;
                 }
                 kept(c).edit().putString(STATION, station).putString(NAME, name)
-                        .putString(TEXTS, words != null ? words.toString() : "{}")
+                        .putString(TEXTS, keptWords != null ? keptWords.toString() : "{}")
                         .putLong(UNTIL, System.currentTimeMillis() + 60 * 60_000L).apply();
                 reply.ok("{}");
             } catch (Exception e) {
@@ -242,15 +260,12 @@ final class AdbShare {
         });
         Natives.put("adb.texts", (params, reply) -> {
             try {
-                JSONObject words = new JSONObject(params);
-                synchronized (texts) {
-                    for (java.util.Iterator<String> it = words.keys(); it.hasNext(); ) {
-                        String k = it.next();
-                        texts.put(k, words.optString(k));
-                    }
-                }
+                JSONObject keptWords = mergeTexts(new JSONObject(params), true);
                 // (kept for a start with no app shown: the phone started again, lent for the grants before the app is)
-                kept(c).edit().putString(GRANT_TEXTS, words.toString()).apply();
+                if (keptWords != null) {
+                    kept(c).edit().putString(GRANT_TEXTS, keptWords.toString()).apply();
+                    AdbShareService.onTextsUpdated();
+                }
                 reply.ok("{}");
             } catch (Exception e) {
                 reply.fail(String.valueOf(e));
@@ -265,16 +280,6 @@ final class AdbShare {
             android.content.SharedPreferences was = kept(c);
             boolean on = was.contains(ON) ? was.getBoolean(ON, false) : was.getLong(GRANTS_UNTIL, 0) > System.currentTimeMillis();
             if (on) {
-                try {
-                    JSONObject words = new JSONObject(kept(c).getString(GRANT_TEXTS, "{}"));
-                    synchronized (texts) {
-                        for (java.util.Iterator<String> it = words.keys(); it.hasNext(); ) {
-                            String k = it.next();
-                            if (!texts.containsKey(k)) texts.put(k, words.optString(k));
-                        }
-                    }
-                } catch (Exception ignored) {
-                }
                 StillfailApp.startAheadHidden(c);
             }
             followSwitch(c, System.currentTimeMillis() + 60_000);
@@ -475,16 +480,7 @@ final class AdbShare {
             letGo(c);
             return;
         }
-        try {
-            JSONObject words = new JSONObject(k.getString(TEXTS, "{}"));
-            synchronized (texts) {
-                for (java.util.Iterator<String> it = words.keys(); it.hasNext(); ) {
-                    String key = it.next();
-                    texts.put(key, words.optString(key));
-                }
-            }
-        } catch (Exception ignored) {
-        }
+        restoreTexts(c, TEXTS);
         JSONObject offer = offer(c, station, null, null);
         try {
             offer.put("minutes", (int) (left / 60_000));

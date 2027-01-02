@@ -64,6 +64,22 @@ export function addedMailTo(db: Pick<DirectorySql, "one" | "run">, by: string, w
   return { to, inviter: inviter ?? "", workspace: name ?? "" };
 }
 
+/** What an invitation leads to, for the page that asks to accept it. */
+export type InvitationPreview = { workspace: string; name: string; role: Role; inviter: string; email: string | null };
+
+/** What the open invitation `token` leads to, for the page that asks to accept it: whoever sent it named only to
+ * its recipient (`viewerEmail`) where they have no name; 404 where none is open. */
+export async function previewInvitation(db: Pick<DirectorySql, "one">, token: string, viewerEmail?: string): Promise<InvitationPreview> {
+  const row = db.one(`SELECT i.workspace, w.name, i.role, i.email, COALESCE(u.name, '') AS inviter_name, COALESCE(u.email, '') AS inviter_email FROM invitations i
+    JOIN workspaces w ON w.id = i.workspace LEFT JOIN users u ON u.sub = i.created_by WHERE i.token_hash = ? AND i.expires_at > ?`, await digest(token), nowSeconds());
+  if (!row) fail(404, "invitation_not_found");
+  const email = (row!.email as string | null) ?? null;
+  const inviterName = row!.inviter_name as string;
+  const isRecipient = email !== null && typeof viewerEmail === "string" && email === viewerEmail.toLowerCase();
+  const inviter = inviterName || (isRecipient ? (row!.inviter_email as string) : "");
+  return { workspace: row!.workspace as string, name: row!.name as string, role: row!.role as Role, inviter, email };
+}
+
 export class DirectoryMembers {
   #db: DirectoryDb;
   #host: DirectoryHost;
@@ -250,16 +266,9 @@ export class DirectoryMembers {
     return { token, id, expires_at: expires };
   }
 
-  /** What an invitation leads to, for the page that asks to accept it. */
-  async previewInvitation(token: string, viewerEmail?: string): Promise<{ workspace: string; name: string; role: Role; inviter: string; email: string | null }> {
-    const row = this.#db.one(`SELECT i.workspace, w.name, i.role, i.email, COALESCE(u.name, '') AS inviter_name, COALESCE(u.email, '') AS inviter_email FROM invitations i
-      JOIN workspaces w ON w.id = i.workspace LEFT JOIN users u ON u.sub = i.created_by WHERE i.token_hash = ? AND i.expires_at > ?`, await digest(token), nowSeconds());
-    if (!row) fail(404, "invitation_not_found");
-    const email = (row!.email as string | null) ?? null;
-    const inviterName = row!.inviter_name as string;
-    const isRecipient = email !== null && typeof viewerEmail === "string" && email === viewerEmail.toLowerCase();
-    const inviter = inviterName || (isRecipient ? (row!.inviter_email as string) : "");
-    return { workspace: row!.workspace as string, name: row!.name as string, role: row!.role as Role, inviter, email };
+  /** `previewInvitation` of this Directory. */
+  previewInvitation(token: string, viewerEmail?: string): Promise<InvitationPreview> {
+    return previewInvitation(this.#db, token, viewerEmail);
   }
 
   async acceptInvitation(sub: string, email: string, token: string): Promise<WorkspaceView> {

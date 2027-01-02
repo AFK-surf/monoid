@@ -201,7 +201,10 @@ fn DesktopFrames::metadata(self : DesktopFrames, bytes : Bytes) -> Result[Unit,S
   let doc = desktop_meta(bytes)?
   let kind = station_common::json_str_field(doc,"type").unwrap_or("")
   if let Some(e) = station_common::json_str_field(doc,"error") {
-    return Err(match station_common::json_str_field(doc,"code") { Some("restart") => restarting_said(station_common::json_int64_field(doc,"pid").unwrap_or(0L)); Some("capture") => HELPER_NO_CAPTURE; _ => e })
+    if self.wire is Helper {
+      return Err(match station_common::json_str_field(doc,"code") { Some("restart") => restarting_said(station_common::json_int64_field(doc,"pid").unwrap_or(0L)); Some("capture") => HELPER_NO_CAPTURE; _ => e })
+    }
+    return Err(e)
   }
   if kind == "error" || kind == "input_error" {
     if let Some(msg) = station_common::json_str_field(doc,"message") { return Err(msg) }

@@ -314,9 +314,9 @@ test "file_sidecar_darwin VerifiedFileHit, TCC readable zero-access, P1-3/P1-4/P
   debug_assert(match tcc_hits { builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps.length() == 0; _ => false }, "readable TCC dirs and bundles completely skipped")
 
   // P0-1 layer 2: expand_dirty drops data/.git/node_modules/Library/TCC events without climbing to $HOME.
-  let (drop_exp, drop_tgt, drop_nf) = file_sidecar_darwin_expand_dirty(
+  let (drop_exp, drop_tgt, _, drop_nf) = file_sidecar_darwin_expand_dirty(
     db_path,
-    [(home, ".stillfail/files-v1-1.db-wal"), (home, ".git/HEAD"), (home, "node_modules/x/a.js"), (home, "Documents/secretmacneedle.txt"), (home, "Library/Caches/z")],
+    [(home, ".stillfail/files-v1-1.db-wal", false), (home, ".git/HEAD", false), (home, "node_modules/x/a.js", false), (home, "Documents/secretmacneedle.txt", false), (home, "Library/Caches/z", false)],
     protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
   )
   debug_assert(drop_exp.length() == 0 && drop_tgt.length() == 0 && !drop_nf, "P0-1 expand_dirty drops noise/TCC without climbing to home")
@@ -332,25 +332,28 @@ test "file_sidecar_darwin VerifiedFileHit, TCC readable zero-access, P1-3/P1-4/P
     file_search_query(st, home, [data], [], true, qwords, asker, 10, stop, fn() { 1000L }, world=Some(w), auto_spotlight=true, spot_deps=Some(sd))
   }
   let (sn_res, sn_st) = run_serial(["macnameonlyneedle"], sdeps_off)
-  debug_assert(sn_st.sidecar_used && match sn_res { Some(j) => base_codec::json_stringify(j).contains("macnameonlyneedle.txt"); None => false }, "serial VerifiedFileHit returns filename-only hit")
+  debug_assert(sn_st.sidecar_used && sn_st.sidecar_fallback == "" && match sn_res { Some(j) => base_codec::json_stringify(j).contains("macnameonlyneedle.txt"); None => false }, "serial VerifiedFileHit returns filename-only hit with empty fallback")
   let (sb_res, sb_st) = run_serial(["macbodyonlyneedle"], sdeps_off)
-  debug_assert(sb_st.sidecar_used && match sb_res { Some(j) => base_codec::json_stringify(j).contains("plain.txt"); None => false }, "serial VerifiedFileHit returns content hit")
+  debug_assert(sb_st.sidecar_used && sb_st.sidecar_fallback == "" && match sb_res { Some(j) => base_codec::json_stringify(j).contains("plain.txt"); None => false }, "serial VerifiedFileHit returns content hit with empty fallback")
   let (_, ss_st) = run_serial(["ab"], sdeps_off)
-  debug_assert(!ss_st.sidecar_used, "short word falls back transparently to walk")
+  debug_assert(!ss_st.sidecar_used && ss_st.sidecar_fallback == "darwin_short_query", "short word falls back with darwin_short_query")
   let st_on = FileSearchState::new()
   let (_, on_st) = file_search_query(st_on, home, [data], [], true, ["macnameonlyneedle"], asker, 10, stop, fn() { 1000L }, spotlight=Some(fn(_h, _w, _l, _t) { [] }), world=Some(w), auto_spotlight=true, spot_deps=Some(sdeps_on))
-  debug_assert(!on_st.sidecar_used, "Spotlight ON does not use Darwin sidecar")
+  debug_assert(!on_st.sidecar_used && on_st.sidecar_fallback == "", "Spotlight ON leaves sidecar_fallback empty")
 
   let pst = FileSearchState::new()
   let gate : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
   let dl_now = clock_monotonic_us() / 1000L + 5000L
   let pre_n = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["macnameonlyneedle"]), 10, stop, dl_now, None, true, gate, state=pst, home_override=Some(home), spot_deps=Some(sdeps_off))
   let (pn_res, _, pn_st) = file_search_finish_preflight(pre_n, [], false, stop, dl_now, fn() { clock_monotonic_us() / 1000L }, state=pst)
-  debug_assert(pn_st.sidecar_used && match pn_res { Some(j) => base_codec::json_stringify(j).contains("macnameonlyneedle.txt"); None => false }, "parallel VerifiedFileHit returns filename-only hit")
+  debug_assert(pn_st.sidecar_used && pn_st.sidecar_fallback == "" && match pn_res { Some(j) => base_codec::json_stringify(j).contains("macnameonlyneedle.txt"); None => false }, "parallel VerifiedFileHit returns filename-only hit with empty fallback")
   let gate2 : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
   let pre_b = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["macbodyonlyneedle"]), 10, stop, dl_now, None, true, gate2, state=pst, home_override=Some(home), spot_deps=Some(sdeps_off))
   let (pb_res, _, pb_st) = file_search_finish_preflight(pre_b, [], false, stop, dl_now, fn() { clock_monotonic_us() / 1000L }, state=pst)
-  debug_assert(pb_st.sidecar_used && match pb_res { Some(j) => base_codec::json_stringify(j).contains("plain.txt"); None => false }, "parallel VerifiedFileHit returns content hit")
+  debug_assert(pb_st.sidecar_used && pb_st.sidecar_fallback == "" && match pb_res { Some(j) => base_codec::json_stringify(j).contains("plain.txt"); None => false }, "parallel VerifiedFileHit returns content hit with empty fallback")
+  let gate3 : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let pre_s = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["ab"]), 10, stop, dl_now, None, true, gate3, state=pst, home_override=Some(home), spot_deps=Some(sdeps_off))
+  debug_assert(!pre_s.sidecar_used && pre_s.sidecar_fallback == "darwin_short_query", "parallel short word reports darwin_short_query")
 
   let ckey = file_search_cache_key(["macnameonlyneedle"], asker, true, 1, true, [], [data])
   let c_full = base_codec::json_obj([("kind", base_codec::json_str("files"))])
@@ -358,6 +361,45 @@ test "file_sidecar_darwin VerifiedFileHit, TCC readable zero-access, P1-3/P1-4/P
   GLOBAL_FILE_SIDECAR_LIVE.set_active_db(db_path, true, bump_switch=true)
   let (_, _, hit_after_sw) = file_search_lookup_cache(pst, ckey, 1001L, asker, [data], [data], req_seq=11L, watch_capped=false, cap_gen=0, sw_gen=GLOBAL_FILE_SIDECAR_LIVE.switch_gen())
   debug_assert(!hit_after_sw, "full-page cache does not hit across switch_gen bump")
+
+  // End-to-end again-cache invalidation on same FileSearchState with shared deterministic clock.
+  let ag_st = FileSearchState::new()
+  let ag_cfg = match host_native::station_text(w, data + "/config.json") { Ok(t) => Some(t); Err(_) => None }
+  let ag_pin = drive_roots_for_viewer_from(ag_cfg, viewer)
+  let ag_prot = protected_search_dirs_from(data, ag_cfg)
+  let ag_pers = search_personal_enabled_from(ag_cfg)
+  let ag_clk = FileSearchClock::new(1000L)
+  let ag_now_fn = fn() -> Int64 { ag_clk.get() }
+  let (ag_s0, ag_ss0) = file_search_query(ag_st, home, ag_prot, ag_pin, ag_pers, ["BrandNewSer.app"], asker, 10, stop, ag_now_fn, world=Some(w), auto_spotlight=true, spot_deps=Some(sdeps_off))
+  debug_assert(ag_ss0.sidecar_used && !ag_ss0.from_cache && match ag_s0 { Some(j) => !base_codec::json_stringify(j).contains("BrandNewSer.app"); None => true }, "serial initial BrandNewSer.app miss populates cache")
+  let ag_g0 : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let ag_p0 = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["BrandNewPar.app"]), 10, stop, ag_clk.get() + 5000L, None, true, ag_g0, state=ag_st, clock=Some(ag_clk), home_override=Some(home), spot_deps=Some(sdeps_off))
+  let (ag_pr0, _, ag_ps0) = file_search_finish_preflight(ag_p0, [], false, stop, ag_clk.get() + 5000L, ag_now_fn, state=ag_st)
+  debug_assert(ag_ps0.sidecar_used && !ag_ps0.from_cache && match ag_pr0 { Some(j) => !base_codec::json_stringify(j).contains("BrandNewPar.app"); None => true }, "parallel initial BrandNewPar.app miss populates cache")
+  ag_clk.set(1500L)
+  let (_, ag_ss0h) = file_search_query(ag_st, home, ag_prot, ag_pin, ag_pers, ["BrandNewSer.app"], asker, 10, stop, ag_now_fn, world=Some(w), auto_spotlight=true, spot_deps=Some(sdeps_off))
+  let ag_g0h : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let ag_p0h = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["BrandNewPar.app"]), 10, stop, ag_clk.get() + 5000L, None, true, ag_g0h, state=ag_st, clock=Some(ag_clk), home_override=Some(home), spot_deps=Some(sdeps_off))
+  let (_, _, ag_ps0h) = file_search_finish_preflight(ag_p0h, [], false, stop, ag_clk.get() + 5000L, ag_now_fn, state=ag_st)
+  debug_assert(ag_ss0h.from_cache && ag_ps0h.from_cache, "serial and parallel both hit empty again cache at 1500ms")
+  let ag_sg0 = GLOBAL_FILE_SIDECAR_LIVE.switch_gen()
+  debug_assert(station_sys::mkdir_p(apps + "/BrandNewSer.app/Contents") && station_sys::write_file_atomic(apps + "/BrandNewSer.app/Contents/Info.plist", "x\n".to_bytes()), "create BrandNewSer.app")
+  debug_assert(station_sys::mkdir_p(apps + "/BrandNewPar.app/Contents") && station_sys::write_file_atomic(apps + "/BrandNewPar.app/Contents/Info.plist", "x\n".to_bytes()), "create BrandNewPar.app")
+  debug_assert(file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some([apps]), darwin_ctx=Some(dctx)).is_ok(), "refresh apps for BrandNew*.app")
+  debug_assert(GLOBAL_FILE_SIDECAR_LIVE.switch_gen() > ag_sg0, "RefreshBatch::flush bumped switch_gen for BrandNew*.app")
+  ag_clk.set(2000L)
+  let (ag_s1, ag_ss1) = file_search_query(ag_st, home, ag_prot, ag_pin, ag_pers, ["BrandNewSer.app"], asker, 10, stop, ag_now_fn, world=Some(w), auto_spotlight=true, spot_deps=Some(sdeps_off))
+  debug_assert(ag_ss1.sidecar_used && !ag_ss1.from_cache && match ag_s1 { Some(j) => base_codec::json_stringify(j).contains("BrandNewSer.app"); None => false }, "serial hits BrandNewSer.app inside 60s window after switch_gen bump")
+  let ag_g1 : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let ag_p1 = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["BrandNewPar.app"]), 10, stop, ag_clk.get() + 5000L, None, true, ag_g1, state=ag_st, clock=Some(ag_clk), home_override=Some(home), spot_deps=Some(sdeps_off))
+  let (ag_pr1, _, ag_ps1) = file_search_finish_preflight(ag_p1, [], false, stop, ag_clk.get() + 5000L, ag_now_fn, state=ag_st)
+  debug_assert(ag_ps1.sidecar_used && !ag_ps1.from_cache && match ag_pr1 { Some(j) => base_codec::json_stringify(j).contains("BrandNewPar.app"); None => false }, "parallel hits BrandNewPar.app inside 60s window after switch_gen bump")
+  ag_clk.set(2500L)
+  let (_, ag_ss2) = file_search_query(ag_st, home, ag_prot, ag_pin, ag_pers, ["BrandNewSer.app"], asker, 10, stop, ag_now_fn, world=Some(w), auto_spotlight=true, spot_deps=Some(sdeps_off))
+  let ag_g2 : Channel[Option[FileSearchHelperGate]] = Channel::new(1)
+  let ag_p2 = file_search_preflight_with(w, data, viewer, ImmArray::from_array(["BrandNewPar.app"]), 10, stop, ag_clk.get() + 5000L, None, true, ag_g2, state=ag_st, clock=Some(ag_clk), home_override=Some(home), spot_deps=Some(sdeps_off))
+  let (_, _, ag_ps2) = file_search_finish_preflight(ag_p2, [], false, stop, ag_clk.get() + 5000L, ag_now_fn, state=ag_st)
+  debug_assert(ag_ss2.from_cache && ag_ps2.from_cache, "serial and parallel both reuse fresh cache entries at 2500ms")
 
   // P1-4: DarwinOpenDir classifies Denied (keeps DB row), Aborted (no delete), and Gone (drops subtree).
   let denied_dir = home + "/denied_sub"
@@ -396,13 +438,13 @@ test "file_sidecar_darwin VerifiedFileHit, TCC readable zero-access, P1-3/P1-4/P
   let _ = fs::rename(w, proj_new, proj)
   let _ = builders_replica::c_utimes(proj + "/inner", fixed_sec)
   let _ = builders_replica::c_utimes(proj, fixed_sec)
-  let (expanded, targets, need_full) = file_sidecar_darwin_expand_dirty(
+  let (expanded, targets, _, need_full) = file_sidecar_darwin_expand_dirty(
     db_path,
-    [(home, "a/b/c/deep.txt"), (home, "dir1/movedneedle.txt"), (home, "dir2/movedneedle.txt"), (home, "work/same.txt"), (home, "work/foo.txt"), (home, "work/Foo.txt"), (home, "work/case_foo"), (home, "work/case_Foo"), (home, "proj")],
+    [(home, "a/b/c/deep.txt", false), (home, "dir1/movedneedle.txt", false), (home, "dir2/movedneedle.txt", false), (home, "work/same.txt", false), (home, "work/foo.txt", false), (home, "work/Foo.txt", false), (home, "work/case_foo", false), (home, "work/case_Foo", false), (home, "proj", false)],
     protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
   )
   debug_assert(!need_full && expanded.contains(home) && expanded.contains(home + "/work") && expanded.contains(home + "/dir1") && expanded.contains(home + "/dir2"), "expand_dirty walks up to nearest indexed parent")
-  let (root_exp, _, need_full_root) = file_sidecar_darwin_expand_dirty(db_path, [(home, "")])
+  let (root_exp, _, _, need_full_root) = file_sidecar_darwin_expand_dirty(db_path, [(home, "", false)])
   debug_assert(!need_full_root && root_exp == [home], "indexed root empty rel refreshes root only")
   let tmap : Map[String, Bool] = Map::new(); for tp in targets { tmap.set(tp, true) }
   let _ = file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some(expanded), darwin_ctx=Some(dctx), force_reread=true, force_paths=Some(tmap))
@@ -438,28 +480,25 @@ test "file_sidecar_darwin VerifiedFileHit, TCC readable zero-access, P1-3/P1-4/P
   debug_assert(t_mc_ok is FileSidecarDarwinTry::Hit(_, _, true, true, true), "P1-3 pure meta_capped empty hit stays Hit")
   GLOBAL_FILE_SIDECAR_LIVE.set(true, true, watch_capped=false)
   let t_mc_ov = file_search_try_darwin_sidecar(w, home, [data], ["zzznomatch999"], 10, true, fn(_a, _b) { true }, fn() { 1000L }, fn() { 0L }, stop, mode_d, Some(sdeps_off))
-  debug_assert(t_mc_ov is FileSidecarDarwinTry::Skip, "P1-3 watch_overflow returns Skip on empty meta_capped")
+  debug_assert(t_mc_ov is FileSidecarDarwinTry::Skip("darwin_watch_overflow"), "P1-3 watch_overflow returns darwin_watch_overflow")
+  let (_, ov_st) = run_serial(["zzznomatch999"], sdeps_off)
+  debug_assert(!ov_st.sidecar_used && ov_st.sidecar_fallback == "darwin_watch_overflow", "serial reports darwin_watch_overflow")
   GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=true)
   let t_mc_cap = file_search_try_darwin_sidecar(w, home, [data], ["zzznomatch999"], 10, true, fn(_a, _b) { true }, fn() { 1000L }, fn() { 0L }, stop, mode_d, Some(sdeps_off))
-  debug_assert(t_mc_cap is FileSidecarDarwinTry::Skip, "P1-3 watch_capped returns Skip on empty meta_capped")
+  debug_assert(t_mc_cap is FileSidecarDarwinTry::Skip("darwin_watch_capped"), "P1-3 watch_capped returns darwin_watch_capped")
   GLOBAL_FILE_SIDECAR_LIVE.set(true, false, watch_capped=false)
-  // P1-7: remote root returns Skip and releases reader refcount back to 0.
   let vol_mode = SpotModeDecision::{
-    use_spot: mode_d.use_spot,
-    darwin_spot_fallback: mode_d.darwin_spot_fallback,
-    aborted: mode_d.aborted,
-    hit_deadline: mode_d.hit_deadline,
-    privacy_home: mode_d.privacy_home,
-    resolved_privacy_home: mode_d.resolved_privacy_home,
-    privacy_home_base_segs: mode_d.privacy_home_base_segs,
-    privacy_home_alias_links: mode_d.privacy_home_alias_links,
-    privacy_home_id: mode_d.privacy_home_id,
-    safe_open_pinned: [VerifiedRoot::{ orig: "/Volumes/NetShare", canon: "/Volumes/NetShare", base_segs: ["Volumes", "NetShare"], base_id: (1L, 1L), alias_links: [], rel_segs: [], dir_id: (1L, 1L) }],
+    use_spot: mode_d.use_spot, darwin_spot_fallback: mode_d.darwin_spot_fallback, aborted: mode_d.aborted, hit_deadline: mode_d.hit_deadline,
+    privacy_home: mode_d.privacy_home, resolved_privacy_home: mode_d.resolved_privacy_home, privacy_home_base_segs: mode_d.privacy_home_base_segs,
+    privacy_home_alias_links: mode_d.privacy_home_alias_links, privacy_home_id: mode_d.privacy_home_id,
+    safe_open_pinned: [VerifiedRoot::{ orig: "/dev", canon: "/dev", base_segs: ["dev"], base_id: (1L, 1L), alias_links: [], rel_segs: [], dir_id: (1L, 1L) }],
   }
   let t_rem = file_search_try_darwin_sidecar(w, home, [data], ["zzznomatch999"], 10, false, fn(_a, _b) { true }, fn() { 1000L }, fn() { 0L }, stop, vol_mode, Some(sdeps_off))
-  debug_assert(t_rem is FileSidecarDarwinTry::Skip && GLOBAL_FILE_SIDECAR_LIVE.reader_count() == 0, "P1-7 remote root returns Skip and releases reader")
+  debug_assert(t_rem is FileSidecarDarwinTry::Skip("darwin_remote_root") && GLOBAL_FILE_SIDECAR_LIVE.reader_count() == 0, "P1-7 remote root returns darwin_remote_root and releases reader")
 
   GLOBAL_FILE_SIDECAR_LIVE.set_active_db("", false)
+  let t_nr = file_search_try_darwin_sidecar(w, home, [data], ["macnameonlyneedle"], 10, true, fn(_a, _b) { true }, fn() { 1000L }, fn() { 0L }, stop, mode_d, Some(sdeps_off))
+  debug_assert(t_nr is FileSidecarDarwinTry::Skip("darwin_not_ready"), "not ready returns darwin_not_ready")
   fst_rm_tree(w, root)
 }
 
@@ -523,7 +562,7 @@ test "file_sidecar_darwin spotlight three-state switching, reader-drained cleanu
     match builders_search::file_sidecar_active_path(data) {
       Some(p) => match builders_search::open_file_sidecar_reader(p) {
         Ok(db) => {
-          let meta = builders_search::file_sidecar_read_meta(db).unwrap_or(Map::new())
+          let meta = match builders_search::file_sidecar_read_meta(db) { Ok(m) => m; Err(e) => panic(e) }
           db.close()
           debug_assert(meta.get("deleted_files").unwrap_or("0") == "0", "P0-1 deleted_files stays 0 while idle")
         }

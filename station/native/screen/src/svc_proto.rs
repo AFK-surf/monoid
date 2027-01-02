@@ -45,6 +45,17 @@ pub const KIND_DESKTOP: u8 = 3;
 pub const KIND_FRAME_REQ: u8 = 4;
 pub const KIND_FRAME: u8 = 5;
 pub const KIND_CURSOR: u8 = 6;
+/// LocalSystem-only Session 0 -> Session N trampoline:
+///   7 EXEC      C->W: {"args":[str...]}
+///   8 EXEC_IN   C->W: raw stdin bytes (0 bytes = close child stdin EOF)
+///   9 EXEC_OUT  W->C: raw stdout bytes
+///  10 EXEC_ERR  W->C: raw stderr bytes
+///  11 EXEC_EXIT W->C: {"code":i32}
+pub const KIND_EXEC: u8 = 7;
+pub const KIND_EXEC_IN: u8 = 8;
+pub const KIND_EXEC_OUT: u8 = 9;
+pub const KIND_EXEC_ERR: u8 = 10;
+pub const KIND_EXEC_EXIT: u8 = 11;
 
 pub fn write_msg(w: &mut impl Write, kind: u8, payload: &[u8]) -> io::Result<()> {
     if payload.len() > MAX_MSG_BYTES {
@@ -141,6 +152,84 @@ pub fn dir_sddl() -> &'static str {
 pub fn is_allowed_client_exe(path: &str) -> bool {
     let base = path.rsplit(['\\', '/']).next().unwrap_or("");
     base.eq_ignore_ascii_case("stillfail-screen.exe") || base.eq_ignore_ascii_case("stillfail-screen-svc.exe")
+}
+
+/// Whether the connecting LocalSystem executable is `stillfail-screen.exe` (allowed to request `KIND_EXEC`).
+pub fn is_screen_client_exe(path: &str) -> bool {
+    path.rsplit(['\\', '/']).next().unwrap_or("").eq_ignore_ascii_case("stillfail-screen.exe")
+}
+
+/// Selects the target interactive session given the active console session ID and a list of `(session_id, is_active)`
+/// pairs from `WTSEnumerateSessionsW`.
+///
+/// Priority:
+/// 1. Active console session when it is itself `WTSActive` (or when `wts_sessions` is unavailable).
+/// 2. Any non-zero `WTSActive` session (e.g. an active RDP session while the physical console is disconnected/locked).
+/// 3. Active console session (`!= 0` and `!= 0xFFFF_FFFF`) even if not `WTSActive` yet (e.g. console at login screen).
+///
+/// On multi-session Windows Server where both the console and an RDP session are `WTSActive`, the console session wins.
+pub fn pick_interactive_session(console_id: u32, wts_sessions: &[(u32, bool)]) -> Option<u32> {
+    let valid_console = console_id != 0xFFFF_FFFF && console_id != 0;
+    if valid_console && (wts_sessions.is_empty() || wts_sessions.iter().any(|&(id, active)| id == console_id && active)) {
+        return Some(console_id);
+    }
+    if let Some(&(id, _)) = wts_sessions.iter().find(|&&(id, active)| active && id != 0) {
+        return Some(id);
+    }
+    valid_console.then_some(console_id)
+}
+
+/// Validates and extracts string arguments from a `KIND_EXEC` JSON request.
+/// Rejects missing/non-array `args`, excessive counts (>64), or any non-string element instead of silently dropping.
+pub fn parse_exec_args(req: &serde_json::Value) -> Result<Vec<String>, &'static str> {
+    let Some(arr) = req.get("args").and_then(|v| v.as_array()) else {
+        return Err("exec request missing args array");
+    };
+    if arr.len() > 64 {
+        return Err("exec request has too many args");
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(s) = item.as_str() else {
+            return Err("exec request args must all be strings");
+        };
+        out.push(s.to_string());
+    }
+    Ok(out)
+}
+
+/// Escapes a single argument according to Windows `CommandLineToArgvW` / MSVCRT rules.
+pub fn quote_win_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.bytes().any(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'"')) {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
 }
 
 /// Packs a BGRA frame into KIND_FRAME's payload: [width:4][height:4][ts_us:8][bgra].
@@ -250,6 +339,44 @@ mod tests {
         assert!(is_allowed_client_exe(r"C:\Program Files\still.fail\screen-service\STILLFAIL-SCREEN-SVC.EXE"));
         assert!(!is_allowed_client_exe(r"C:\Windows\System32\cmd.exe"));
         assert!(!is_allowed_client_exe(r"C:\evil\fake-stillfail-screen.exe"));
+        assert!(is_screen_client_exe(r"C:\WINDOWS\system32\config\systemprofile\.monoid\app\station\stillfail-screen.exe"));
+        assert!(!is_screen_client_exe(r"C:\Program Files\still.fail\screen-service\stillfail-screen-svc.exe"));
+    }
+
+    #[test]
+    fn prefers_active_console_session_and_falls_back_to_active_wts() {
+        // Active console wins when console itself is WTSActive.
+        assert_eq!(pick_interactive_session(1, &[(0, false), (1, true), (2, true)]), Some(1));
+        // When console is disconnected/inactive (e.g. RDP user connected on Win11), pick the active RDP session.
+        assert_eq!(pick_interactive_session(1, &[(0, false), (1, false), (2, true)]), Some(2));
+        // When console is at lock/login screen and no RDP session is active, still return the console session.
+        assert_eq!(pick_interactive_session(1, &[(0, false), (1, false)]), Some(1));
+        // Enumeration unavailable: still honor valid console ID.
+        assert_eq!(pick_interactive_session(1, &[]), Some(1));
+        // No console session: fall back to any active non-zero WTS session.
+        assert_eq!(pick_interactive_session(0xFFFF_FFFF, &[(0, true), (2, false), (3, true)]), Some(3));
+        assert_eq!(pick_interactive_session(0, &[(0, true), (4, true)]), Some(4));
+        assert_eq!(pick_interactive_session(0xFFFF_FFFF, &[(0, true), (1, false)]), None);
+    }
+
+    #[test]
+    fn validates_exec_args_strictly() {
+        assert_eq!(parse_exec_args(&serde_json::json!({ "args": ["view", "--agent"] })), Ok(vec!["view".into(), "--agent".into()]));
+        assert_eq!(parse_exec_args(&serde_json::json!({ "args": [] })), Ok(vec![]));
+        assert!(parse_exec_args(&serde_json::json!({})).is_err());
+        assert!(parse_exec_args(&serde_json::json!({ "args": "view" })).is_err());
+        assert!(parse_exec_args(&serde_json::json!({ "args": ["view", 123] })).is_err());
+        let too_many: Vec<&str> = vec!["a"; 65];
+        assert!(parse_exec_args(&serde_json::json!({ "args": too_many })).is_err());
+    }
+
+    #[test]
+    fn quotes_windows_command_line_args() {
+        assert_eq!(quote_win_arg("status"), "status");
+        assert_eq!(quote_win_arg(""), "\"\"");
+        assert_eq!(quote_win_arg(r"C:\Program Files\app\bin.exe"), "\"C:\\Program Files\\app\\bin.exe\"");
+        assert_eq!(quote_win_arg(r#"a"b"#), r#""a\"b""#);
+        assert_eq!(quote_win_arg(r"C:\dir with space\"), "\"C:\\dir with space\\\\\"");
     }
 
     #[test]

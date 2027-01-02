@@ -120,7 +120,20 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
   Ok(())
 }
 
-// A process taken over after a crash may have no record of its prompt id.
-fn AcpOpening::expects(self : AcpOpening, id : String) -> Bool {
-  id == self.waiting.id || (self.waiting.id == "" && self.stage == 4 && (id.starts_with("prompt:") || id.starts_with("steer:")))
+// A process taken over after a crash may have no record of its prompt id: then whichever prompt's answer. What a message
+// put into the turn is sent as is a prompt too for Antigravity and Devin alone (parse_acp `ends_turn`).
+fn AcpOpening::expects(self : AcpOpening, runtime : station_drivers::RuntimeKind, id : String) -> Bool {
+  let steers = runtime is Agy || runtime is Devin
+  id == self.waiting.id || (self.waiting.id == "" && self.stage == 4 && (id.starts_with("prompt:") || (steers && id.starts_with("steer:"))))
+}
+
+// From that answer on its id is known: a turn may go on after it.
+fn AcpOpening::learn(self : AcpOpening, p : AcpProcess, runtime : station_drivers::RuntimeKind, frame : base_codec::Json) -> Unit {
+  match prop(frame,"id") {
+    Str(id) if self.waiting.id == "" && field(frame,"method") == "" && self.expects(runtime,id) => {
+      self.waiting = AcpAsk::{ ..self.waiting, id: id }
+      p.owner = id
+    }
+    _ => ()
+  }
 }

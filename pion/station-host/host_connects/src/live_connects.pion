@@ -59,20 +59,8 @@ fn ws_write_bytes(handle : Int64, opcode : Int, data : Bytes) -> Bool {
   unsafe { hc_ws_write_frame(handle, opcode, s.as_cstr(), data.length()) } == 0
 }
 
-fn sleep_cancellable(w : World, stop : host_runtime::CancelToken, ms : Int64) -> Unit {
-  let end = clock_monotonic_us() + ms * 1000L
-  while !host_runtime::cancelled(stop) && clock_monotonic_us() < end {
-    let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
-    match opened {
-      Ok(r) => {
-        let left = (end - clock_monotonic_us()) / 1000L
-        let wait = if left > 100L { 100 } else if left < 1L { 1 } else { left.to_int() }
-        let _ = r.wait(w, wait)
-        r.close(w)
-      }
-      Err(_) => break
-    }
-  }
+fn sleep_cancellable(_w : World, stop : host_runtime::CancelToken, ms : Int64) -> Unit {
+  if ms > 0L { let _ = stop.wait_ms(ms) }
 }
 
 fn run_slack_worker(w : World, s : Scope, data : String, cfg : LiveConnectConfig, handle : ConnectsHandle, inbound : Channel[ConnectInboundEvent], on_change : host_runtime::BoundedChan[Bool], stop : host_runtime::CancelToken) -> Unit {
@@ -205,6 +193,37 @@ pub enum ConnectsCtl {
 // How long a paused connect's worker is waited for to end (its socket closed, nothing more taken).
 let PAUSE_WAIT_MS : Int64 = 15000L
 
+// Take the request before reading so a change during this pass stays queued for the next.
+// A failed read keeps the workers and retries this same request without waiting for another.
+fn next_supervisor_config(
+  w : World,
+  data : String,
+  kind : String,
+  wake : host_runtime::WaitChan[Unit],
+  stop : host_runtime::CancelToken,
+) -> Option[Map[String, LiveConnectConfig]] {
+  if !(wake.recv_unless(stop) is Got(_)) { return None }
+  let mut backoff = 100L
+  while !host_runtime::cancelled(stop) {
+    match read_connects_config_path_strict(data) {
+      Ok(xs) => {
+        // Workers reread the first matching id. A later duplicate must never restart a stopped one.
+        let configs : Map[String, LiveConnectConfig] = Map::new()
+        for c in xs {
+          if c.kind == kind && !configs.contains(c.id) { configs.set(c.id, c) }
+        }
+        return Some(configs)
+      }
+      Err(e) => {
+        if backoff == 100L { io_eprintln(w, kind + " supervisor: config.json unreadable; retrying: " + e) }
+        sleep_cancellable(w, stop, backoff)
+        backoff = if backoff * 2L <= 5000L { backoff * 2L } else { 5000L }
+      }
+    }
+  }
+  None
+}
+
 // This station's connects, each run by a worker of its own, run again as config.json says as told (`ConnectsCtl`).
 // Ends, its workers with it, as the station stops (`stop`) or `ctl` is closed.
 pub fn start_live_connects(
@@ -328,10 +347,11 @@ pub fn start_live_connects(
               host_runtime::cancel(wk.stop)
               match wk.ended { Some(ch) => { let _ = ch.recv_timeout(PAUSE_WAIT_MS) }; None => () }
               let _ = kept.remove(id)
+              // Only the run we just stopped loses its status. The bridges own their runs.
+              handle.unregister_channel(id)
             }
             None => ()
           }
-          handle.unregister_channel(id)
           // (the ended run stays recorded until the reload has made the next: a call in between is stopped, not unlimited)
           // (only a reload that read config.json, and a connect neither running nor moving away, is gone)
           if reload(s, false) && !kept.contains(id) && !moving_away(w, data).contains(id) { connect_run_gone(data, id) }
@@ -376,57 +396,17 @@ pub fn start_live_connects(
       let sup_hi = comma_host.unwrap_or(CommaHostInfo::default())
       spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "comma_supervisor", fn(s : Scope) -> Unit {
         wait_for_start()
-        if host_runtime::cancelled(stop) { return }
-        let mut seen_ver = sup_b.reconcile_ver.load()
-        let mut cfg_err_backoff = 100L
-        let mut cfg_err_logged = false
         scope(w, fn(inner : Scope) -> Unit {
-          while !host_runtime::cancelled(stop) {
-            let cur_ver = sup_b.reconcile_ver.load()
-            if cur_ver != seen_ver {
-              let latest = match read_connects_config_path_strict(data) {
-                Ok(xs) => {
-                  cfg_err_backoff = 100L
-                  cfg_err_logged = false
-                  xs
-                }
-                Err(e) => {
-                  if !cfg_err_logged {
-                    io_eprintln(w, "comma supervisor: config.json unreadable; retrying: " + e)
-                    cfg_err_logged = true
-                  }
-                  // timer: backoff on persistent unreadable config.json
-                  sleep_cancellable(w, stop, cfg_err_backoff)
-                  cfg_err_backoff = if cfg_err_backoff * 2L <= 5000L { cfg_err_backoff * 2L } else { 5000L }
-                  continue
-                }
+          while let Some(latest) = next_supervisor_config(w, data, "comma", sup_b.reconcile, stop) {
+            for id in latest.keys() {
+              let c = latest[id]
+              if !c.enabled {
+                sup_b.clear_auth_failed(id)
+                continue
               }
-              seen_ver = cur_ver
-              for c in latest {
-                if c.kind == "comma" && !c.enabled {
-                  // P2-1: disabling a connect clears its 401/403 signature so re-enabling later can retry.
-                  sup_b.clear_auth_failed(c.id)
-                  continue
-                }
-                if c.kind == "comma" && c.enabled && c.comma_server != "" && c.comma_token != "" {
-                  let sig = comma_scope_signature(data, c)
-                  // P1-1: never spin-respawn a connect whose exact config signature failed with 401/403.
-                  if sup_b.is_auth_failed(c.id, sig) { continue }
-                  sup_b.clear_auth_failed(c.id)
-                  sup_h.register_channel(c.id, connects_proto::ConnectKind::Comma, c.enabled, c.comma_token, c.comma_server)
-                  if !sup_b.has_worker(c.id) {
-                    let wh = sup_h.clone()
-                    let wb = sup_b.clone()
-                    let whi = sup_hi
-                    let wc = c.snapshot()
-                    spawn(inner, fn() -> Unit { host_upkeep::sessions_thread(inner, "connect:comma", fn(inner : Scope) -> Unit {
-                      run_comma_worker(w, data, wc.local(), move whi, move wh, move wb, on_change, stop)
-                    }) })
-                  }
-                }
-              }
+              if !connect_has_credentials(c) { continue }
+              start_comma_worker(w, inner, data, c, sup_hi, sup_h, sup_b, on_change, stop)
             }
-            sleep_cancellable(w, stop, 100L)
           }
         })
       }) })
@@ -439,87 +419,59 @@ pub fn start_live_connects(
       let sup_gb = gbridge.clone()
       let sup_gs = gshell.clone()
       spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "group_supervisor", fn(s : Scope) -> Unit {
-        // Start with seen_ver = -1 so initial connects are reconciled immediately on startup,
-        // and track per-connect `(enabled, sig)` so unchanged connects keep their live state (P2-1).
-        let mut seen_ver = -1
-        let mut cfg_err_backoff = 100L
-        let mut cfg_err_logged = false
+        // Group owns its first pass. Comma's was done by run_connects before started_done.
+        sup_gb.reconcile_connects()
         let seen_state : Map[String, String] = Map::new()
         scope(w, fn(inner : Scope) -> Unit {
-          while !host_runtime::cancelled(stop) {
-            let cur_ver = sup_gb.reconcile_ver.load()
-            if cur_ver != seen_ver {
-              let latest = match read_connects_config_path_strict(data) {
-                Ok(xs) => {
-                  cfg_err_backoff = 100L
-                  cfg_err_logged = false
-                  xs
-                }
-                Err(e) => {
-                  if !cfg_err_logged {
-                    io_eprintln(w, "group supervisor: config.json unreadable; retrying: " + e)
-                    cfg_err_logged = true
-                  }
-                  // timer: backoff on persistent unreadable config.json
-                  sleep_cancellable(w, stop, cfg_err_backoff)
-                  cfg_err_backoff = if cfg_err_backoff * 2L <= 5000L { cfg_err_backoff * 2L } else { 5000L }
-                  continue
-                }
-              }
-              seen_ver = cur_ver
-              let present : Map[String, Bool] = Map::new()
-              for c in latest {
-                if c.kind != "group" { continue }
-                present.set(c.id, true)
-                let sig = group_scope_signature(data, c)
-                let state_key = (if c.enabled { "1:" } else { "0:" }) + sig
-                let changed = seen_state.get(c.id) != Some(state_key)
-                if !c.enabled {
-                  if changed {
-                    sup_gb.clear_auth_failed(c.id)
-                    sup_gb.disconnect_worker(c.id, "connect disabled")
-                    sup_h.register_channel(c.id, connects_proto::ConnectKind::Group, false, c.group_key, c.group_server)
-                    seen_state.set(c.id, state_key)
-                  }
-                  continue
-                }
-                if !group_has_credentials(c) {
-                  if changed {
-                    sup_h.register_channel(c.id, connects_proto::ConnectKind::Group, true, "", c.group_server)
-                    seen_state.set(c.id, state_key)
-                  }
-                  continue
-                }
-                if sup_gb.is_auth_failed(c.id, sig) {
-                  if changed { seen_state.set(c.id, state_key) }
-                  continue
-                }
+          while let Some(latest) = next_supervisor_config(w, data, "group", sup_gb.reconcile, stop) {
+            for id in latest.keys() {
+              let c = latest[id]
+              let sig = group_scope_signature(data, c)
+              let state_key = (if c.enabled { "1:" } else { "0:" }) + sig
+              let changed = seen_state.get(c.id) != Some(state_key)
+              if !c.enabled {
                 if changed {
                   sup_gb.clear_auth_failed(c.id)
-                  let _ = sup_gb.begin_disconnect(c.id)
-                  sup_h.register_group_status(c)
+                  sup_gb.disconnect_worker(c.id, "connect disabled")
+                  sup_h.register_channel(c.id, connects_proto::ConnectKind::Group, false, c.group_key, c.group_server)
                   seen_state.set(c.id, state_key)
                 }
-                if !sup_gb.has_worker(c.id) {
-                  let wh = sup_h.clone()
-                  let wb = sup_gb.clone()
-                  let wtr = sup_gs.clone()
-                  let wc = c.snapshot()
-                  spawn(inner, fn() -> Unit { host_upkeep::sessions_thread(inner, "connect:group", fn(inner : Scope) -> Unit {
-                    run_group_worker(w, data, wc.local(), move wh, move wb, move wtr, on_change, stop)
-                  }) })
-                }
+                continue
               }
-              for old_id in seen_state.keys() {
-                if present.get(old_id).is_none() {
-                  sup_gb.clear_auth_failed(old_id)
-                  sup_gb.disconnect_worker(old_id, "connect removed")
-                  sup_h.unregister_channel(old_id)
-                  let _ = seen_state.remove(old_id)
+              if !group_has_credentials(c) {
+                if changed {
+                  sup_h.register_channel(c.id, connects_proto::ConnectKind::Group, true, "", c.group_server)
+                  seen_state.set(c.id, state_key)
                 }
+                continue
+              }
+              if sup_gb.is_auth_failed(c.id, sig) {
+                if changed { seen_state.set(c.id, state_key) }
+                continue
+              }
+              if changed {
+                sup_gb.clear_auth_failed(c.id)
+                let _ = sup_gb.begin_disconnect(c.id)
+                sup_h.register_group_status(c)
+                seen_state.set(c.id, state_key)
+              }
+              if let Some((out_ch, worker_stop, worker_ended)) = sup_gb.claim_worker(id) {
+                let wh = sup_h.clone()
+                let wb = sup_gb.clone()
+                let wtr = sup_gs.clone()
+                spawn(inner, fn() -> Unit { host_upkeep::sessions_thread(inner, "connect:group", fn(inner : Scope) -> Unit {
+                  run_group_worker(w, data, id, move wh, move wb, move wtr, on_change, stop, out_ch, worker_stop, worker_ended)
+                }) })
               }
             }
-            sleep_cancellable(w, stop, 100L)
+            for old_id in seen_state.keys() {
+              if !latest.contains(old_id) {
+                sup_gb.clear_auth_failed(old_id)
+                sup_gb.disconnect_worker(old_id, "connect removed")
+                sup_h.unregister_channel(old_id)
+                let _ = seen_state.remove(old_id)
+              }
+            }
           }
         })
       }) })
@@ -609,6 +561,7 @@ fn run_connects(
     Ok(s) => (s.station, s.workspace)
     Err(_) => ("", "")
   }
+  let comma_ids : Array[String] = []
   for cfg in configs {
     // (one whose move to another station is not settled yet takes nothing here: that one may hold it already, and calls
     // for it end at once, as for a connect that does not run)
@@ -619,7 +572,20 @@ fn run_connects(
     }
     if running.contains(cfg.id) || paused.contains(cfg.id) || away.contains(cfg.id) { continue }
     if cfg.kind == "group" || cfg.kind == "plugin" { continue }
-    if cfg.kind == "comma" && comma is None { continue }
+    if cfg.kind == "comma" {
+      let run = match comma { Some(run) => run; None => continue }
+      // The worker reads the first entry for this id, even if it is disabled or lacks credentials.
+      if comma_ids.contains(cfg.id) { continue }
+      comma_ids.push(cfg.id)
+      if cfg.enabled && connect_has_credentials(cfg) {
+        if let Some(bridge) = run.bridge {
+          start_comma_worker(w, s, data, cfg, run.host.unwrap_or(CommaHostInfo::default()), handle, bridge, on_change, run.stop)
+          continue
+        }
+      }
+      handle.register_channel(cfg.id, connects_proto::ConnectKind::Comma, cfg.enabled, cfg.comma_token, cfg.comma_server)
+      continue
+    }
     if cfg.enabled && (cfg.kind == "slack" || cfg.kind == "feishu" || cfg.kind == "telegram" || cfg.kind == "weixin") {
       match host_upkeep::connect_local_activation_blocked(data, here_id, home_ws, cfg.id) {
         Some(why) => {
@@ -632,15 +598,12 @@ fn run_connects(
     let kind_enum = match cfg.kind {
       "slack" => connects_proto::ConnectKind::Slack
       "feishu" => connects_proto::ConnectKind::Feishu
-      "group" => connects_proto::ConnectKind::Group
       "weixin" => connects_proto::ConnectKind::Weixin
       "telegram" => connects_proto::ConnectKind::Telegram
-      _ => connects_proto::ConnectKind::Comma
+      _ => continue
     }
     let tok = if cfg.kind == "slack" {
       cfg.slack_bot_token
-    } else if cfg.kind == "comma" {
-      cfg.comma_token
     } else if cfg.kind == "weixin" {
       cfg.weixin_bot_token
     } else if cfg.kind == "telegram" {
@@ -650,8 +613,6 @@ fn run_connects(
     }
     let base = if cfg.kind == "slack" {
       slack_base_url(w)
-    } else if cfg.kind == "comma" {
-      cfg.comma_server
     } else if cfg.kind == "telegram" {
       telegram_api_base()
     } else if cfg.kind == "weixin" {
@@ -699,25 +660,6 @@ fn run_connects(
       }
       None => ()
     }
-    // (a Comma connect runs for as long as the station does: a whole move takes none)
-    if cfg.enabled && cfg.kind == "comma" && cfg.comma_server != "" && cfg.comma_token != "" {
-      match comma {
-        Some(run) => match run.bridge {
-          Some(bridge) => {
-            let h = handle.clone()
-            let c = cfg.snapshot()
-            let b = bridge.clone()
-            let hi = run.host.unwrap_or(CommaHostInfo::default())
-            let stop = run.stop
-            spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "connect:comma", fn(s : Scope) -> Unit {
-              run_comma_worker(w, data, c.local(), move hi, move h, move b, on_change, stop)
-            }) })
-          }
-          None => ()
-        }
-        None => ()
-      }
-    }
   }
 }
 
@@ -726,4 +668,56 @@ struct CommaRun {
   bridge : Option[CommaBridge]
   host : Option[CommaHostInfo]
   stop : host_runtime::CancelToken
+}
+
+pub fn CommaBridge::claim_worker(self : CommaBridge, id : String) -> Option[host_runtime::BoundedChan[CommaOutboundCmd]] {
+  let out_ch : host_runtime::BoundedChan[CommaOutboundCmd] = host_runtime::BoundedChan::new(64)
+  if self.register_worker(id, out_ch) { Some(out_ch) } else { None }
+}
+
+pub fn GroupBridge::claim_worker(
+  self : GroupBridge,
+  id : String,
+) -> Option[(host_runtime::BoundedChan[GroupOutboundCmd], host_runtime::CancelToken, Channel[Bool])] {
+  if self.has_worker(id) { return None }
+  let out_ch : host_runtime::BoundedChan[GroupOutboundCmd] = host_runtime::BoundedChan::new(64)
+  let stop = host_runtime::CancelToken::new()
+  let ended : Channel[Bool] = Channel::new(1)
+  if self.register_worker(id, out_ch, stop, ended) { Some((out_ch, stop, ended)) } else { None }
+}
+
+// Startup finishes before the supervisor can start workers. Once the old worker has left,
+// its last refusal is final for this configuration. Only the new owner can reset its status.
+fn prepare_comma_worker(
+  data : String,
+  cfg : LiveConnectConfig,
+  handle : ConnectsHandle,
+  bridge : CommaBridge,
+) -> Option[host_runtime::BoundedChan[CommaOutboundCmd]] {
+  if bridge.has_worker(cfg.id) || bridge.is_auth_failed(cfg.id, comma_scope_signature(data, cfg)) { return None }
+  let out_ch = match bridge.claim_worker(cfg.id) { Some(ch) => ch; None => return None }
+  handle.register_channel(cfg.id, connects_proto::ConnectKind::Comma, cfg.enabled, cfg.comma_token, cfg.comma_server)
+  Some(out_ch)
+}
+
+fn start_comma_worker(
+  w : World,
+  s : Scope,
+  data : String,
+  cfg : LiveConnectConfig,
+  host : CommaHostInfo,
+  handle : ConnectsHandle,
+  bridge : CommaBridge,
+  on_change : host_runtime::BoundedChan[Bool],
+  stop : host_runtime::CancelToken,
+) -> Unit {
+  if let Some(out_ch) = prepare_comma_worker(data, cfg, handle, bridge) {
+    let id = cfg.id
+    let hi = host
+    let wh = handle.clone()
+    let wb = bridge.clone()
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "connect:comma", fn(s : Scope) -> Unit {
+      run_comma_worker(w, data, id, move hi, move wh, move wb, on_change, stop, out_ch)
+    }) })
+  }
 }

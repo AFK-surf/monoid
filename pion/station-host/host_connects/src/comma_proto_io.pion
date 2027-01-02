@@ -88,6 +88,25 @@ pub enum CommaOutboundCmd {
   Ask(String, String, String, Int64, Channel[Result[String, String]])
 }
 
+fn cmd_timeout_ms(cmd : CommaOutboundCmd) -> Int64 {
+  match cmd {
+    PostTask(_, _, _, _, _, _, _, files, _) => if files.length() > 0 { COMMA_FILE_POST_TIMEOUT_MS } else { COMMA_ASK_TIMEOUT_MS }
+    DownloadFile(_, _, _, _, _, _, _, _, _) => COMMA_ASK_TIMEOUT_MS
+    Ask(_, _, _, ms, _) => ms
+    Disconnect(_) => COMMA_ASK_TIMEOUT_MS
+    Notify(method, params) => comma_notice_timeout_ms(method, params)
+  }
+}
+
+fn cmd_workspace(cmd : CommaOutboundCmd) -> String {
+  match cmd {
+    PostTask(ws, _, _, _, _, _, _, _, _) => ws
+    DownloadFile(ws, _, _, _, _, _, _, _, _) => ws
+    Ask(ws, _, _, _, _) => ws
+    Disconnect(_) | Notify(_, _) => ""
+  }
+}
+
 // What a relayed connect's sessions here ask of Comma (`<connect>@<station>`, comma/relayed.ts): no socket of its own,
 // it goes through the connect's station (host_sessions `comma_relay.pion`).
 pub struct CommaRelayedOut {
@@ -100,7 +119,7 @@ pub struct CommaBridge {
   data : String
   pub rpc_in : Channel[CommaInboundRpc]
   pub meta_ver : AtomicInt
-  pub reconcile_ver : AtomicInt
+  pub reconcile : host_runtime::WaitChan[Unit]
   // What is asked of the index keeper (comma_index_io.pion), and a count raised each time an index changed.
   pub index_in : Channel[CommaIndexAsk]
   pub index_ver : AtomicInt
@@ -123,7 +142,7 @@ pub fn CommaBridge::new(data~ : String = "") -> CommaBridge {
     data: data,
     rpc_in: Channel::new(64),
     meta_ver: AtomicInt::new(0),
-    reconcile_ver: AtomicInt::new(0),
+    reconcile: host_runtime::WaitChan::new(1),
     index_in: Channel::new(256),
     index_ver: AtomicInt::new(0),
     index_kept: AtomicInt::new(0),
@@ -141,7 +160,7 @@ pub fn CommaBridge::clone(self : CommaBridge) -> CommaBridge {
     data: self.data,
     rpc_in: self.rpc_in,
     meta_ver: self.meta_ver,
-    reconcile_ver: self.reconcile_ver,
+    reconcile: self.reconcile,
     index_in: self.index_in,
     index_ver: self.index_ver,
     index_kept: self.index_kept,

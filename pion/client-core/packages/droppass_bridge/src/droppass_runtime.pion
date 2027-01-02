@@ -20,24 +20,353 @@ fn binding_key(ws : String,vault : String) -> String {
   "droppass-v4/" + b64url_encode(ws.to_bytes()) + "/" + vault
 }
 
-pub fn read_droppass_binding(db : sql::Sql,ws : String,vault : String,origin : String,target : Option[String] = None) -> Result[Bool,BridgeError] {
+fn shadow_store_key(ws : String,vault : String) -> String {
+  "droppass-v4-shadow/" + b64url_encode(ws.to_bytes()) + "/" + vault
+}
+
+fn shadow_blob_key(ws : String,vault : String,blob_ref : String) -> String {
+  "droppass-v4-blob/" + b64url_encode(ws.to_bytes()) + "/" + vault + "/" + blob_ref
+}
+
+/// Returns `Ok(Some(target_vault_id))` when `ws/vault` has cut over to DropPass for `origin`,
+/// `Ok(None)` when no binding exists, or `Err` when the stored binding is invalid or mismatched.
+pub fn read_droppass_binding_target(db : sql::Sql,ws : String,vault : String,origin : String) -> Result[Option[String],BridgeError] {
   match store::get_account_doc(db,binding_key(ws,vault)) {
-    .Ok(None) => Ok(false)
+    .Ok(None) => Ok(None)
     .Ok(Some(raw)) => {
       let j = json_parse_bytes(raw.to_bytes())?
       let active = j_req_str(j,"active_source")?
       let id = j_req_str(j,"source_vault_id")?
       let dest = j_req_str(j,"target_vault_id")?
       if !lease_id_ok(dest) { return Err(.InvalidTransition) }
-      if let Some(expected) = target {
-        if dest != expected { return Err(.InvalidTransition) }
-      }
       let url = j_req_str(j,"sync_url")?
       let _ = j_req_u64(j,"migrated_at")?
       if active != "droppass_v4" || id != vault || url != origin { return Err(.InvalidTransition) }
-      Ok(true)
+      Ok(Some(dest))
     }
     .Err(_) => Err(.InvalidTransition)
+  }
+}
+
+pub fn read_droppass_binding(db : sql::Sql,ws : String,vault : String,origin : String,target : Option[String] = None) -> Result[Bool,BridgeError] {
+  match read_droppass_binding_target(db,ws,vault,origin)? {
+    None => Ok(false)
+    Some(dest) => {
+      if let Some(expected) = target {
+        if dest != expected { return Err(.InvalidTransition) }
+      }
+      Ok(true)
+    }
+  }
+}
+
+fn encode_member_json(m : p4::VaultMember) -> base_codec::Json {
+  base_codec::json_obj([
+    ("sub",base_codec::json_str(m.sub)),
+    ("role",base_codec::json_str(p4::role_text(m.role))),
+    ("user_enc_pk",base_codec::json_str(b64url_encode(m.user_enc_pk))),
+    ("user_sign_pk",base_codec::json_str(b64url_encode(m.user_sign_pk))),
+    ("pinned_enc_hash",base_codec::json_str(m.pinned_enc_hash)),
+    ("pinned_sign_hash",base_codec::json_str(m.pinned_sign_hash)),
+    ("pinned_recovery_hash",base_codec::json_str(m.pinned_recovery_hash)),
+    ("key_version",base_codec::json_int64(m.key_version as Int64)),
+  ])
+}
+
+fn decode_member_json(j : base_codec::Json) -> Result[p4::VaultMember,BridgeError] {
+  let role = match p4::role_from_text(j_req_str(j,"role")?) {
+    Ok(r) => r
+    Err(e) => return Err(map_p4_error(e))
+  }
+  Ok(p4::VaultMember::{
+    sub: j_req_str(j,"sub")?,
+    role,
+    user_enc_pk: j_req_b64url(j,"user_enc_pk")?,
+    user_sign_pk: j_req_b64url(j,"user_sign_pk")?,
+    pinned_enc_hash: j_req_str(j,"pinned_enc_hash")?,
+    pinned_sign_hash: j_req_str(j,"pinned_sign_hash")?,
+    pinned_recovery_hash: j_req_str(j,"pinned_recovery_hash")?,
+    key_version: j_req_u64(j,"key_version")?,
+  })
+}
+
+fn encode_wrapped_key_json(k : p4::WrappedEpochKey) -> Result[base_codec::Json,BridgeError] {
+  let box_bytes = match p4::p4_cbor_encode(p4::hybrid_box_value(k.boxed)) {
+    Ok(b) => b
+    Err(e) => return Err(map_p4_error(e))
+  }
+  Ok(base_codec::json_obj([
+    ("sub",base_codec::json_str(k.sub)),
+    ("epoch",base_codec::json_int64(k.epoch as Int64)),
+    ("boxed",base_codec::json_str(b64url_encode(box_bytes))),
+  ]))
+}
+
+fn decode_wrapped_key_json(j : base_codec::Json) -> Result[p4::WrappedEpochKey,BridgeError] {
+  let box_bytes = j_req_b64url(j,"boxed")?
+  let decoded = match p4::p4_cbor_decode(box_bytes) {
+    Ok(v) => v
+    Err(e) => return Err(map_p4_error(e))
+  }
+  let boxed = match p4::hybrid_box_from_value(decoded) {
+    Ok(b) => b
+    Err(e) => return Err(map_p4_error(e))
+  }
+  Ok(p4::WrappedEpochKey::{
+    sub: j_req_str(j,"sub")?,
+    epoch: j_req_u64(j,"epoch")?,
+    boxed,
+  })
+}
+
+fn encode_manifest_json(m : p4::VaultManifest) -> Result[base_codec::Json,BridgeError] {
+  let members : Array[base_codec::Json] = []
+  for mem in m.members { members.push(encode_member_json(mem)) }
+  let keys : Array[base_codec::Json] = []
+  for k in m.epoch_keys { keys.push(encode_wrapped_key_json(k)?) }
+  let fields : Array[(String,base_codec::Json)] = [
+    ("version",base_codec::json_int64(m.version as Int64)),
+    ("vault_nonce",base_codec::json_str(m.vault_nonce)),
+    ("manifest_rev",base_codec::json_int64(m.manifest_rev as Int64)),
+    ("key_epoch",base_codec::json_int64(m.key_epoch as Int64)),
+    ("creator_sub",base_codec::json_str(m.creator_sub)),
+    ("members",base_codec::json_arr(members)),
+    ("epoch_keys",base_codec::json_arr(keys)),
+  ]
+  if let Some(org) = m.org_id {
+    fields.push(("org_id",base_codec::json_str(org)))
+  }
+  Ok(base_codec::json_obj(fields))
+}
+
+fn decode_manifest_json(j : base_codec::Json) -> Result[p4::VaultManifest,BridgeError] {
+  let member_arr = match base_codec::json_get(j,"members") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return Err(.InvalidFormat("missing_manifest_members"))
+  }
+  let members : Array[p4::VaultMember] = []
+  for item in member_arr { members.push(decode_member_json(item)?) }
+  let key_arr = match base_codec::json_get(j,"epoch_keys") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return Err(.InvalidFormat("missing_manifest_epoch_keys"))
+  }
+  let epoch_keys : Array[p4::WrappedEpochKey] = []
+  for item in key_arr { epoch_keys.push(decode_wrapped_key_json(item)?) }
+  Ok(p4::VaultManifest::{
+    version: j_req_u64(j,"version")?,
+    vault_nonce: j_req_str(j,"vault_nonce")?,
+    org_id: j_opt_str(j,"org_id")?,
+    manifest_rev: j_req_u64(j,"manifest_rev")?,
+    key_epoch: j_req_u64(j,"key_epoch")?,
+    creator_sub: j_req_str(j,"creator_sub")?,
+    members,
+    epoch_keys,
+  })
+}
+
+fn encode_head_json(h : p4::VaultHeadP4) -> base_codec::Json {
+  base_codec::json_obj([
+    ("vault_id",base_codec::json_str(h.vault_id)),
+    ("seq",base_codec::json_int64(h.seq as Int64)),
+    ("epoch",base_codec::json_int64(h.epoch as Int64)),
+    ("manifest_rev",base_codec::json_int64(h.manifest_rev as Int64)),
+    ("manifest_hash",base_codec::json_str(h.manifest_hash)),
+    ("generation",base_codec::json_str(h.generation)),
+    ("log_refs_hash",base_codec::json_str(h.log_refs_hash)),
+  ])
+}
+
+fn decode_head_json(j : base_codec::Json) -> Result[p4::VaultHeadP4,BridgeError] {
+  Ok(p4::VaultHeadP4::{
+    vault_id: j_req_str(j,"vault_id")?,
+    seq: j_req_u64(j,"seq")?,
+    epoch: j_req_u64(j,"epoch")?,
+    manifest_rev: j_req_u64(j,"manifest_rev")?,
+    manifest_hash: j_req_str(j,"manifest_hash")?,
+    generation: j_req_str(j,"generation")?,
+    log_refs_hash: j_req_str(j,"log_refs_hash")?,
+  })
+}
+
+fn encode_pin_json(p : p4::PinnedMemberKey) -> base_codec::Json {
+  base_codec::json_obj([
+    ("sub",base_codec::json_str(p.sub)),
+    ("enc_pk_hash",base_codec::json_str(p.enc_pk_hash)),
+    ("sign_pk_hash",base_codec::json_str(p.sign_pk_hash)),
+    ("recovery_sign_pk_hash",base_codec::json_str(p.recovery_sign_pk_hash)),
+    ("key_version",base_codec::json_int64(p.key_version as Int64)),
+  ])
+}
+
+fn decode_pin_json(j : base_codec::Json) -> Result[p4::PinnedMemberKey,BridgeError] {
+  Ok(p4::PinnedMemberKey::{
+    sub: j_req_str(j,"sub")?,
+    enc_pk_hash: j_req_str(j,"enc_pk_hash")?,
+    sign_pk_hash: j_req_str(j,"sign_pk_hash")?,
+    recovery_sign_pk_hash: j_req_str(j,"recovery_sign_pk_hash")?,
+    key_version: j_req_u64(j,"key_version")?,
+  })
+}
+
+fn encode_standing_grant_json(entry : PluginStandingGrant) -> base_codec::Json {
+  let g = entry.grant
+  base_codec::json_obj([
+    ("grant_id",base_codec::json_str(g.grant_id)),
+    ("vault_id",base_codec::json_str(g.vault_id)),
+    ("plugin_id",base_codec::json_str(g.plugin_id)),
+    ("grant_scope",base_codec::json_str(g.grant_scope)),
+    ("granted_by",base_codec::json_str(g.granted_by)),
+    ("author_signature",base_codec::json_str(b64url_encode(g.author_signature))),
+    ("revoked",base_codec::json_bool(entry.revoked)),
+    ("created_at",base_codec::json_int64(entry.created_at as Int64)),
+  ])
+}
+
+fn decode_standing_grant_json(j : base_codec::Json) -> Result[PluginStandingGrant,BridgeError] {
+  let grant = p4::PluginGrantP4::{
+    grant_id: j_req_str(j,"grant_id")?,
+    vault_id: j_req_str(j,"vault_id")?,
+    plugin_id: j_req_str(j,"plugin_id")?,
+    grant_scope: j_req_str(j,"grant_scope")?,
+    granted_by: j_req_str(j,"granted_by")?,
+    author_signature: j_req_b64url(j,"author_signature")?,
+  }
+  Ok(PluginStandingGrant::{
+    grant,
+    revoked: j_req_bool(j,"revoked")?,
+    created_at: j_req_u64(j,"created_at")?,
+  })
+}
+
+fn encode_shadow_record_json(r : ShadowEncryptedRecord) -> base_codec::Json {
+  let fields : Array[(String,base_codec::Json)] = [
+    ("p4_item_id",base_codec::json_str(r.p4_item_id)),
+    ("old_item_id",base_codec::json_str(r.old_item_id)),
+    ("ver",base_codec::json_int64(r.ver as Int64)),
+    ("is_tombstone",base_codec::json_bool(r.is_tombstone)),
+    ("nonce",base_codec::json_str(b64url_encode(r.nonce))),
+    ("ciphertext",base_codec::json_str(b64url_encode(r.ciphertext))),
+    ("plain_size",base_codec::json_int64(r.plain_size as Int64)),
+  ]
+  if let Some(bref) = r.blob_ref { fields.push(("blob_ref",base_codec::json_str(bref))) }
+  if let Some(sha) = r.blob_sha256 { fields.push(("blob_sha256",base_codec::json_str(sha))) }
+  base_codec::json_obj(fields)
+}
+
+fn decode_shadow_record_json(j : base_codec::Json) -> Result[ShadowEncryptedRecord,BridgeError] {
+  Ok(ShadowEncryptedRecord::{
+    p4_item_id: j_req_str(j,"p4_item_id")?,
+    old_item_id: j_req_str(j,"old_item_id")?,
+    ver: j_req_u64(j,"ver")?,
+    is_tombstone: j_req_bool(j,"is_tombstone")?,
+    nonce: j_req_b64url(j,"nonce")?,
+    ciphertext: j_req_b64url(j,"ciphertext")?,
+    blob_ref: j_opt_str(j,"blob_ref")?,
+    blob_sha256: j_opt_str(j,"blob_sha256")?,
+    plain_size: (j_req_u64(j,"plain_size")?) as Int,
+  })
+}
+
+/// Formal zero-plaintext SQLite persistence + durable readback callback for 7-step shadow migration.
+/// Stores only AEAD ciphertexts, encrypted overflow blobs, manifest/head/pins, and standing grants
+/// in `account_doc`, then reads every record back into a fresh `ShadowVaultStore` for parity verification.
+pub fn sqlite_shadow_persist_and_read(db : sql::Sql,ws : String,source_vault_id : String,shadow : ShadowVaultStore) -> Result[ShadowVaultStore,BridgeError] {
+  guard shadow.migrated_manifest is Some(manifest) else { return Err(.InvalidTransition) }
+  guard shadow.migrated_head is Some(head) else { return Err(.InvalidTransition) }
+  if !lease_id_ok(shadow.vault_id) { return Err(.InvalidInput("target_vault_id")) }
+  let blob_refs : Array[base_codec::Json] = []
+  for bref in shadow.blobs.keys() {
+    if !p4::p4_is_safe_ident(bref) { return Err(.InvalidInput("blob_ref")) }
+    guard shadow.blobs.get(bref) is Some(raw_blob) else { return Err(.InvalidTransition) }
+    match store::put_account_doc(db,shadow_blob_key(ws,source_vault_id,bref),b64url_encode(raw_blob)) {
+      .Ok(_) => blob_refs.push(base_codec::json_str(bref))
+      .Err(_) => return Err(.InvalidTransition)
+    }
+  }
+  let records : Array[base_codec::Json] = []
+  for pid in shadow.records.keys() {
+    guard shadow.records.get(pid) is Some(rec) else { return Err(.InvalidTransition) }
+    records.push(encode_shadow_record_json(rec))
+  }
+  let pins : Array[base_codec::Json] = []
+  for p in shadow.migrated_pins { pins.push(encode_pin_json(p)) }
+  let grants : Array[base_codec::Json] = []
+  for key in shadow.migrated_grants.grants.keys() {
+    guard shadow.migrated_grants.grants.get(key) is Some(entry) else { return Err(.InvalidTransition) }
+    grants.push(encode_standing_grant_json(entry))
+  }
+  let revoked : Array[base_codec::Json] = []
+  for rid in shadow.migrated_grants.revoked_ids { revoked.push(base_codec::json_str(rid)) }
+  let doc = base_codec::json_obj([
+    ("vault_id",base_codec::json_str(shadow.vault_id)),
+    ("reused_recovery_pub",base_codec::json_str(shadow.reused_recovery_pub)),
+    ("manifest",encode_manifest_json(manifest)?),
+    ("head",encode_head_json(head)),
+    ("pins",base_codec::json_arr(pins)),
+    ("grants",base_codec::json_arr(grants)),
+    ("revoked_ids",base_codec::json_arr(revoked)),
+    ("records",base_codec::json_arr(records)),
+    ("blob_refs",base_codec::json_arr(blob_refs)),
+  ])
+  match store::put_account_doc(db,shadow_store_key(ws,source_vault_id),base_codec::json_stringify(doc)) {
+    .Ok(_) => ()
+    .Err(_) => return Err(.InvalidTransition)
+  }
+  read_shadow_store_sqlite(db,ws,source_vault_id)
+}
+
+/// Loads a persisted zero-plaintext `ShadowVaultStore` from SQLite `account_doc`.
+pub fn read_shadow_store_sqlite(db : sql::Sql,ws : String,source_vault_id : String) -> Result[ShadowVaultStore,BridgeError] {
+  let raw = match store::get_account_doc(db,shadow_store_key(ws,source_vault_id)) {
+    .Ok(Some(s)) => s
+    .Ok(None) => return Err(.NotFound)
+    .Err(_) => return Err(.InvalidTransition)
+  }
+  let j = json_parse_bytes(raw.to_bytes())?
+  let vault_id = j_req_str(j,"vault_id")?
+  let out = new_shadow_vault_store(vault_id)
+  out.reused_recovery_pub = j_req_str(j,"reused_recovery_pub")?
+  out.migrated_manifest = Some(decode_manifest_json(match base_codec::json_get(j,"manifest") { Some(v) => v; None => return Err(.InvalidFormat("missing_manifest")) })?)
+  out.migrated_head = Some(decode_head_json(match base_codec::json_get(j,"head") { Some(v) => v; None => return Err(.InvalidFormat("missing_head")) })?)
+  let pin_arr = match base_codec::json_get(j,"pins") { Some(base_codec::Json::Arr(xs)) => xs; _ => return Err(.InvalidFormat("missing_pins")) }
+  for item in pin_arr { out.migrated_pins.push(decode_pin_json(item)?) }
+  let grant_arr = match base_codec::json_get(j,"grants") { Some(base_codec::Json::Arr(xs)) => xs; _ => return Err(.InvalidFormat("missing_grants")) }
+  for item in grant_arr {
+    let entry = decode_standing_grant_json(item)?
+    out.migrated_grants.grants.set(grant_store_key(entry.grant.vault_id,entry.grant.grant_id),entry)
+  }
+  let rev_arr = match base_codec::json_get(j,"revoked_ids") { Some(base_codec::Json::Arr(xs)) => xs; _ => return Err(.InvalidFormat("missing_revoked_ids")) }
+  for item in rev_arr {
+    match item {
+      base_codec::Json::Str(s) => out.migrated_grants.revoked_ids.push(s)
+      _ => return Err(.InvalidFormat("invalid_revoked_id"))
+    }
+  }
+  let rec_arr = match base_codec::json_get(j,"records") { Some(base_codec::Json::Arr(xs)) => xs; _ => return Err(.InvalidFormat("missing_records")) }
+  for item in rec_arr {
+    let rec = decode_shadow_record_json(item)?
+    out.records.set(rec.p4_item_id,rec)
+  }
+  let bref_arr = match base_codec::json_get(j,"blob_refs") { Some(base_codec::Json::Arr(xs)) => xs; _ => return Err(.InvalidFormat("missing_blob_refs")) }
+  for item in bref_arr {
+    let bref = match item {
+      base_codec::Json::Str(s) => s
+      _ => return Err(.InvalidFormat("invalid_blob_ref"))
+    }
+    let blob_b64 = match store::get_account_doc(db,shadow_blob_key(ws,source_vault_id,bref)) {
+      .Ok(Some(s)) => s
+      .Ok(None) => return Err(.NotFound)
+      .Err(_) => return Err(.InvalidTransition)
+    }
+    out.blobs.set(bref,b64url_decode(blob_b64)?)
+  }
+  Ok(out)
+}
+
+/// Returns a reusable `ShadowMigration.persist_and_read` host callback bound to `db`.
+pub fn make_sqlite_shadow_persist_and_read(db : sql::Sql,ws : String,source_vault_id : String) -> (ShadowVaultStore) -> Result[ShadowVaultStore,BridgeError] {
+  fn(shadow : ShadowVaultStore) -> Result[ShadowVaultStore,BridgeError] {
+    sqlite_shadow_persist_and_read(db,ws,source_vault_id,shadow)
   }
 }
 

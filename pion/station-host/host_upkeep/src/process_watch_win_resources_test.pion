@@ -1,0 +1,143 @@
+import "base_codec"
+import "station_sys"
+
+// Windows per-process resource attribution, PID-reuse protection for station/app roots,
+// Windows desktop app detection, and snapshot accounting with disk + machine-wide network.
+
+test "windows seen_of attributes stillfail launcher case-insensitively and ignores unrelated parent" (w : World) {
+  station_sys::set_world(w)
+  let (parent, root) = cp3_tmp_dir("pw-win-launcher")
+  let table = [
+    wp(100, 1, 100, "C:\\Windows\\System32\\services.exe"),
+    wp(200, 100, 200, "C:\\Program Files\\still.fail\\STILLFAIL-STATION.EXE"),
+    wp(201, 200, 201, "C:\\Program Files\\still.fail\\station\\stillfail-station-pion.exe"),
+    wp(202, 201, 202, "C:\\Windows\\System32\\conhost.exe"),
+    wp(203, 200, 203, "C:\\Windows\\System32\\conhost.exe"),
+    wp(900, 100, 900, "C:\\Windows\\System32\\svchost.exe"),
+  ]
+  let starts : Map[Int, Int64] = Map::new()
+  starts.set(200, 1000L)
+  starts.set(201, 1500L)
+  starts.set(202, 1600L)
+  starts.set(203, 1200L)
+  let start_ms = fn(pid : Int) -> Option[Int64] { starts.get(pid) }
+  let seen = seen_of(
+    w,
+    root,
+    table,
+    [],
+    fn() -> Map[Int, String] { Map::new() },
+    start_ms,
+    windows=true,
+    self_pid=201,
+    self_ppid=200,
+  )
+  debug_assert(key_of(seen.whose, 200) == "station", "launcher attributed to station")
+  debug_assert(key_of(seen.whose, 201) == "station", "station host attributed to station")
+  debug_assert(key_of(seen.whose, 202) == "station", "station child attributed to station")
+  debug_assert(key_of(seen.whose, 203) == "station", "launcher child attributed to station")
+  debug_assert(key_of(seen.whose, 100) == "" && key_of(seen.whose, 900) == "", "system processes not attributed")
+
+  // When parent is not a stillfail launcher (e.g. services.exe), parent and siblings stay unattributed.
+  let direct = seen_of(
+    w,
+    root,
+    table,
+    [],
+    fn() -> Map[Int, String] { Map::new() },
+    start_ms,
+    windows=true,
+    self_pid=201,
+    self_ppid=100,
+  )
+  debug_assert(key_of(direct.whose, 201) == "station" && key_of(direct.whose, 202) == "station", "self and child")
+  debug_assert(key_of(direct.whose, 100) == "" && key_of(direct.whose, 900) == "", "non-stillfail parent ignored")
+  let _ = remove_tree_under_root(parent, root)
+}
+
+test "windows check_windows_parents detaches recycled-PID children under station and desktop app roots" (w : World) {
+  station_sys::set_world(w)
+  let (parent, root) = cp3_tmp_dir("pw-win-pid-reuse")
+  let table = [
+    wp(300, 1, 300, "C:\\Program Files\\still.fail\\stillfail-station.exe"),
+    wp(301, 300, 301, "C:\\Program Files\\still.fail\\station\\stillfail-station-pion.exe"),
+    wp(302, 301, 302, "C:\\Windows\\System32\\conhost.exe"),
+    // Older unrelated process whose exited creator happened to share PID 301.
+    wp(303, 301, 303, "C:\\Windows\\System32\\unrelated-old.exe"),
+    wp(400, 1, 400, "C:\\Users\\lin\\AppData\\Local\\Monoid\\Monoid.exe"),
+    wp(401, 400, 401, "C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\msedgewebview2.exe"),
+    // Older unrelated process whose exited creator happened to share PID 400.
+    wp(402, 400, 402, "C:\\Windows\\System32\\unrelated-older.exe"),
+  ]
+  let starts : Map[Int, Int64] = Map::new()
+  starts.set(300, 50000L)
+  starts.set(301, 51000L)
+  starts.set(302, 52000L)
+  starts.set(303, 10000L)
+  starts.set(400, 60000L)
+  starts.set(401, 61000L)
+  starts.set(402, 20000L)
+  let is_app = fn(cmd : String) -> Bool {
+    is_win_desktop_app_with(cmd, fn(p : String) -> Bool { p == "C:\\Users\\lin\\AppData\\Local\\Monoid\\stillfail_shell.dll" })
+  }
+  let seen = seen_of(
+    w,
+    root,
+    table,
+    [],
+    fn() -> Map[Int, String] { Map::new() },
+    fn(pid : Int) -> Option[Int64] { starts.get(pid) },
+    windows=true,
+    is_app=is_app,
+    self_pid=301,
+    self_ppid=300,
+  )
+  debug_assert(key_of(seen.whose, 300) == "station" && key_of(seen.whose, 301) == "station" && key_of(seen.whose, 302) == "station", "real station tree kept")
+  debug_assert(key_of(seen.whose, 303) == "", "older recycled-PID process detached from station")
+  debug_assert(key_of(seen.whose, 400) == "app" && key_of(seen.whose, 401) == "app", "desktop app and its WebView child attributed")
+  debug_assert(key_of(seen.whose, 402) == "", "older recycled-PID process detached from desktop app")
+  let _ = remove_tree_under_root(parent, root)
+}
+
+test "is_win_desktop_app_with matches the six desktop app binaries only beside stillfail_shell.dll" {
+  let has_dll = fn(p : String) -> Bool { p == "C:\\Apps\\Monoid\\stillfail_shell.dll" || p == "D:/Apps/stillfail_shell.dll" }
+  for name in ["still.fail.exe", "youdid.wtf.exe", "monoid.exe", "Monoid.Zone.exe", "STILLFAIL.EXE", "stillfail-mbui.exe"] {
+    debug_assert(is_win_desktop_app_with("C:\\Apps\\Monoid\\" + name, has_dll), "matched " + name)
+  }
+  debug_assert(is_win_desktop_app_with("D:/Apps/monoid.exe", has_dll), "forward slash path matched")
+  debug_assert(!is_win_desktop_app_with("C:\\Apps\\Monoid\\stillfail-station.exe", has_dll), "station binary is not desktop app")
+  debug_assert(!is_win_desktop_app_with("C:\\Other\\monoid.exe", has_dll), "missing sibling stillfail_shell.dll")
+  debug_assert(!is_win_desktop_app_with("monoid.exe", has_dll), "bare filename without directory rejected")
+}
+
+test "windows look produces counted snapshot with disk and machine-wide network" {
+  let table = [
+    wp(201, 200, 201, "C:\\Program Files\\still.fail\\station\\stillfail-station-pion.exe"),
+    wp(400, 1, 400, "C:\\Users\\lin\\AppData\\Local\\Monoid\\monoid.exe"),
+    wp(700, 201, 700, "C:\\Program Files\\still.fail\\station\\stillfail-runner.exe"),
+    wp(701, 700, 701, "C:\\Program Files\\Git\\usr\\bin\\bash.exe"),
+  ]
+  let is_app = fn(cmd : String) -> Bool {
+    is_win_desktop_app_with(cmd, fn(p : String) -> Bool { p == "C:\\Users\\lin\\AppData\\Local\\Monoid\\stillfail_shell.dll" })
+  }
+  let whose = whose_of(table, [("s1", 700)], [], [201], [], Map::new(), is_app=is_app)
+  let own : Map[Int, Bool] = Map::new()
+  let watch = ProcessWatch::new()
+  let u = fn(cpu_s : Double, mem : Double, dr : Double, dw : Double) -> Option[ProcUse] {
+    Some(ProcUse::{ cpu_ns: cpu_s * 1.0e9, footprint: mem, disk_read: Some(dr), disk_written: Some(dw) })
+  }
+  watch.look(1000L, table, whose, own, table, [u(1.0, 50000000.0, 100.0, 50.0), u(2.0, 80000000.0, 200.0, 100.0), u(0.0, 2000000.0, 0.0, 0.0), u(0.5, 10000000.0, 500.0, 300.0)], Some((1000.0, 2000.0)), traffic=None)
+  watch.look(3000L, table, whose, own, table, [u(1.4, 52000000.0, 1100.0, 250.0), u(2.2, 84000000.0, 600.0, 500.0), u(0.0, 2000000.0, 0.0, 0.0), u(1.5, 12000000.0, 2500.0, 1300.0)], Some((5000.0, 4000.0)), traffic=None)
+  let snap = watch.snapshot()
+  let text = base_codec::json_stringify(snap)
+  debug_assert(text.contains("\"counted\":true") && text.contains("\"disk\":true") && text.contains("\"net\":true"), "counted/disk/net true: " + text)
+  let total = base_codec::json_get(snap, "total").unwrap_or(base_codec::json_null())
+  let total_s = base_codec::json_stringify(total)
+  debug_assert(total_s.contains("\"netIn\":2000") && total_s.contains("\"netOut\":1000"), "machine-wide net rate in total: " + total_s)
+  debug_assert(total_s.contains("\"diskRead\":1700") && total_s.contains("\"diskWrite\":800"), "disk rates summed: " + total_s)
+  let groups = match base_codec::json_get(snap, "groups") { Some(Arr(gs)) => gs; _ => [] }
+  debug_assert(groups.length() == 3, "chat, station, app groups: " + text)
+  debug_assert(base_codec::json_stringify(groups[0]).starts_with("{\"key\":\"chat:s1\""), "busiest group first")
+  debug_assert(base_codec::json_stringify(groups[0]).contains("\"name\":\"bash.exe\"") && base_codec::json_stringify(groups[0]).contains("\"endable\":true"), "chat job process endable")
+  debug_assert(text.contains("\"key\":\"app\"") && text.contains("\"key\":\"station\""), "app and station groups present")
+}

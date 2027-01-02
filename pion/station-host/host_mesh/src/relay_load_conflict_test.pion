@@ -648,8 +648,9 @@ test "relay_watch_tick probes GET /ping and accepts only 2xx responses" {
 
   let mut redir_conn = -1L
   let mut iroh_conn = -1L
-  let mut redir_read = -1L
-  let mut iroh_read = -1L
+  // Use zero until each read starts. CtSeq IDs are positive and fetch IDs are negative.
+  let mut redir_read = 0L
+  let mut iroh_read = 0L
   let mut redir_req = ""
   let mut iroh_req = ""
   let mut redir_replied = false

@@ -612,6 +612,8 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   }
   sess.core.auth.set_auth_epoch_tx(None, None)
   sess.core.clear_all_md_stores()
+  sess.core.vault_clear_droppass()
+  clear_startup_droppass_config()
   accounts_io_clear(sess)
   let _ = sess.core.rt.run_ready()
   sess.core.stop()

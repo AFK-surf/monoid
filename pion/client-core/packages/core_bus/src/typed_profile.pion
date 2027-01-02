@@ -404,7 +404,7 @@ pub struct TypedProfileTrouble {
   pub label : String
 }
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedMaker {
   pub id : String
 }

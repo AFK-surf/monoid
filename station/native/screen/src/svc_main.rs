@@ -11,6 +11,8 @@
 //                                  (spawned by --service in the active console session as LocalSystem)
 
 #[cfg(windows)]
+mod desktop;
+#[cfg(windows)]
 mod display;
 #[allow(dead_code)]
 mod hdr;
@@ -22,6 +24,8 @@ mod input;
 mod mouse;
 #[allow(dead_code)]
 mod scale;
+#[cfg(windows)]
+mod shade;
 #[cfg(windows)]
 mod svc_install;
 #[cfg(windows)]
@@ -43,7 +47,6 @@ mod service_host {
         TOKEN_ADJUST_SESSIONID, TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_PRIVILEGES, TOKEN_QUERY,
         TokenPrimary, TokenSessionId,
     };
-    use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
     use windows::Win32::System::Services::{
         RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP,
         SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SESSIONCHANGE, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP,
@@ -193,21 +196,21 @@ mod service_host {
 
         let mut worker: Option<(u32, HANDLE)> = None;
         while !STOP.load(Ordering::SeqCst) {
-            let active = unsafe { WTSGetActiveConsoleSessionId() };
+            let active = super::desktop::active_interactive_session();
             let sid = svc_install::read_allowed_user_sid();
 
-            // Check whether existing worker is still alive and in the active console session.
+            // Check whether existing worker is still alive and in the active interactive session.
             if let Some((w_sess, h)) = worker {
                 let exited = unsafe { WaitForSingleObject(h, 0) } == WAIT_OBJECT_0;
-                if exited || active == 0xFFFF_FFFF || w_sess != active || sid.is_none() {
+                if exited || active != Some(w_sess) || sid.is_none() {
                     kill_worker(&mut worker);
                 }
             }
 
-            if worker.is_none() && active != 0xFFFF_FFFF {
-                if let Some(ref user_sid) = sid {
-                    if let Some(h) = spawn_session_worker(active, user_sid) {
-                        worker = Some((active, h));
+            if worker.is_none() {
+                if let (Some(sess), Some(user_sid)) = (active, sid.as_ref()) {
+                    if let Some(h) = spawn_session_worker(sess, user_sid) {
+                        worker = Some((sess, h));
                     }
                 }
             }

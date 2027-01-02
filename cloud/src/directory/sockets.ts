@@ -160,6 +160,51 @@ export function sendPartitionedToPrimary(list: WebSocket[], frames: string[], sc
   }
 }
 
+/**
+ * Parses and authorizes a station's `person_lock.get` frame synchronously against current workspace memberships,
+ * returning deduplicated asks (capped at 64) for either `Station` DO fan-out or direct `Directory` WebSockets.
+ */
+export function authorizePersonLockAsks(db: Pick<DirectoryDb, "memberships">, host: Pick<DirectoryHost, "stationSeesSub">, station: string, raw: string): PersonLockAsk[] {
+  let body: { type?: unknown; workspace?: unknown; asks?: unknown; sub?: unknown; root?: unknown; genesis?: unknown; after?: unknown };
+  try {
+    body = JSON.parse(raw) as typeof body;
+  } catch {
+    return [];
+  }
+  if (body.type !== "person_lock.get") return [];
+  const all = db.memberships(station);
+  if (all.length === 0) return [];
+  const named = typeof body.workspace === "string" ? body.workspace : null;
+  if (named !== null && !all.includes(named)) return [];
+  const rawAsks: Record<string, unknown>[] = Array.isArray(body.asks)
+    ? body.asks.slice(0, 64).filter((x): x is Record<string, unknown> => x !== null && typeof x === "object" && !Array.isArray(x))
+    : [body as Record<string, unknown>];
+  const sees = new Map<string, boolean>();
+  const seen = new Set<string>();
+  const valid: PersonLockAsk[] = [];
+  for (const item of rawAsks) {
+    const targetSub = typeof item.sub === "string" && item.sub.length > 0 && item.sub.length <= 200 ? item.sub : null;
+    if (targetSub === null) continue;
+    const itemNamed = typeof item.workspace === "string" ? item.workspace : named;
+    if (itemNamed !== null && !all.includes(itemNamed)) continue;
+    const seeKey = `${targetSub}\0${itemNamed ?? ""}`;
+    let allowed = sees.get(seeKey);
+    if (allowed === undefined) {
+      allowed = host.stationSeesSub(station, targetSub, itemNamed ?? undefined);
+      sees.set(seeKey, allowed);
+    }
+    if (!allowed) continue;
+    const root = typeof item.root === "string" && /^[0-9a-f]{64}$/.test(item.root) ? item.root : undefined;
+    const genesis = typeof item.genesis === "string" && /^[0-9a-f]{64}$/.test(item.genesis) ? item.genesis : undefined;
+    const after = Number.isSafeInteger(item.after) ? (item.after as number) : -1;
+    const dedupKey = `${targetSub}\0${root ?? ""}\0${genesis ?? ""}\0${after}\0${itemNamed ?? ""}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    valid.push({ sub: targetSub, root, genesis, after, named: itemNamed });
+  }
+  return valid;
+}
+
 export class DirectorySockets {
   #db: DirectoryDb;
   #host: DirectoryHost;
@@ -522,49 +567,9 @@ export class DirectorySockets {
     }
   }
 
-  /**
-   * Parses and authorizes a station's `person_lock.get` frame synchronously against current workspace memberships,
-   * returning deduplicated asks (capped at 64) for either `Station` DO fan-out or direct `Directory` WebSockets.
-   */
+  /** `authorizePersonLockAsks` against this Directory's memberships. */
   authorizePersonLockAsks(station: string, raw: string): PersonLockAsk[] {
-    let body: { type?: unknown; workspace?: unknown; asks?: unknown; sub?: unknown; root?: unknown; genesis?: unknown; after?: unknown };
-    try {
-      body = JSON.parse(raw) as typeof body;
-    } catch {
-      return [];
-    }
-    if (body.type !== "person_lock.get") return [];
-    const all = this.#db.memberships(station);
-    if (all.length === 0) return [];
-    const named = typeof body.workspace === "string" ? body.workspace : null;
-    if (named !== null && !all.includes(named)) return [];
-    const rawAsks: Record<string, unknown>[] = Array.isArray(body.asks)
-      ? body.asks.slice(0, 64).filter((x): x is Record<string, unknown> => x !== null && typeof x === "object" && !Array.isArray(x))
-      : [body as Record<string, unknown>];
-    const sees = new Map<string, boolean>();
-    const seen = new Set<string>();
-    const valid: PersonLockAsk[] = [];
-    for (const item of rawAsks) {
-      const targetSub = typeof item.sub === "string" && item.sub.length > 0 && item.sub.length <= 200 ? item.sub : null;
-      if (targetSub === null) continue;
-      const itemNamed = typeof item.workspace === "string" ? item.workspace : named;
-      if (itemNamed !== null && !all.includes(itemNamed)) continue;
-      const seeKey = `${targetSub}\0${itemNamed ?? ""}`;
-      let allowed = sees.get(seeKey);
-      if (allowed === undefined) {
-        allowed = this.#host.stationSeesSub(station, targetSub, itemNamed ?? undefined);
-        sees.set(seeKey, allowed);
-      }
-      if (!allowed) continue;
-      const root = typeof item.root === "string" && /^[0-9a-f]{64}$/.test(item.root) ? item.root : undefined;
-      const genesis = typeof item.genesis === "string" && /^[0-9a-f]{64}$/.test(item.genesis) ? item.genesis : undefined;
-      const after = Number.isSafeInteger(item.after) ? (item.after as number) : -1;
-      const dedupKey = `${targetSub}\0${root ?? ""}\0${genesis ?? ""}\0${after}\0${itemNamed ?? ""}`;
-      if (seen.has(dedupKey)) continue;
-      seen.add(dedupKey);
-      valid.push({ sub: targetSub, root, genesis, after, named: itemNamed });
-    }
-    return valid;
+    return authorizePersonLockAsks(this.#db, this.#host, station, raw);
   }
 
   /** Sends `event` only to primary-mode `/v1/events` sockets held directly on Directory for `sub`. */

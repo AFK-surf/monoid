@@ -36,8 +36,8 @@ export const CLIENT_FEATURE_KEYS = [
   "presets", "memory", "mcp", "jobs", "plugins", "tags", "archiving", "backup",
 ] as const;
 export type ClientFeatureKey = (typeof CLIENT_FEATURE_KEYS)[number];
-/** Who a feature is shown to beside none: the people of these departments (`org_teams.id`, each with every department
- * under it), these accounts, and with `managers` the workspace's owners and admins. */
+/** Who a feature is shown to beside none: the people of these groups (as a reader's `inGroup` tells them,
+ * `directory/types.ts` `UiReader`), these accounts, and with `managers` the workspace's owners and admins. */
 export interface ClientFeatureAudience { teams?: string[]; users?: string[]; managers?: boolean }
 /** `all` (everyone), `off` (no one), `managers` (its owners and admins alone), or an audience. Only what differs from
  * the workspace's default (`directory/types.ts` `UiDefaults`) is kept. */
@@ -130,14 +130,7 @@ export type AccountEvent =
   /** The account's sign-ins changed, one signed in or ended (GET /v1/auth/sessions): its list read again. */
   | { type: "login_sessions" }
   | { type: "release" }
-  | { type: "relays" }
-  /** An enterprise org's control plane changed (directory/orgs.ts): its owners, admins and auditors read `lists` again. */
-  | { type: "org"; id: string; lists: OrgList[] }
-  /** An org owner or admin let themselves into one of the account's workspaces (for a while, saying why, or by a team of theirs: directory/orgs.ts `addAccess`). */
-  | { type: "org_intervention"; org: string; workspace: string; by: string; reason: string; expires_at: number | null };
-
-/** What an org's console lists (AccountEvent `org`). */
-export type OrgList = "overview" | "teams" | "members" | "grants" | "roles" | "bindings" | "workspaces" | "access" | "pools" | "stations" | "audit";
+  | { type: "relays" };
 
 /**
  * A workspace's provisioning key (GET /v1/workspaces/{ws}/provision-keys): what a console holds to enroll the stations

@@ -107,6 +107,44 @@ pub fn issue_plugin_standing_grant(
   Ok(entry)
 }
 
+/// Issues a signed standing plugin grant, verifies it against `author_sign_pk`, and syncs it to
+/// DropPass when `bridge.config` is configured. Rolls back locally (revokes) on remote rejection.
+pub fn issue_and_sync_plugin_grant(
+  bridge : DroppassApprovalBridge,
+  store : PluginGrantStore,
+  grant_id : String,
+  vault_id : String,
+  plugin_id : String,
+  grant_scope : String,
+  granted_by : String,
+  author_sign_sk : Bytes,
+  author_sign_pk : Bytes,
+  created_at : UInt64,
+  safe_mode : Bool,
+) -> Result[PluginStandingGrant, BridgeError] {
+  let entry = issue_plugin_standing_grant(
+    store, grant_id, vault_id, plugin_id, grant_scope, granted_by, author_sign_sk, created_at, safe_mode,
+  )?
+  let _ = match authorize_plugin_standing(store, vault_id, grant_id, plugin_id, grant_scope, author_sign_pk, safe_mode) {
+    Ok(v) => v
+    Err(e) => {
+      mark_grant_revoked(store, vault_id, grant_id)
+      return Err(e)
+    }
+  }
+  if bridge.config.is_some() {
+    match sync_plugin_grant_remote(bridge, entry) {
+      Ok(_) => ()
+      Err(e) if is_definite_offline_error(e) => ()
+      Err(e) => {
+        mark_grant_revoked(store, vault_id, grant_id)
+        return Err(e)
+      }
+    }
+  }
+  Ok(entry)
+}
+
 /// Syncs a standing plugin grant to DropPass (`POST /v4/vaults/:vault_id/plugin-grants`).
 pub fn sync_plugin_grant_remote(
   bridge : DroppassApprovalBridge,

@@ -41,3 +41,273 @@ test "shadow migration persists only after readback and resumes after interrupti
   must(read_droppass_binding(h.db,"ws",source_id,url,target=Some(fx.head.vault_id)) is Ok(true),"binding")
   must(maybe_run_droppass_shadow_migration(h.db,on,job) is Ok(true) && calls[0] == 8,"idempotent")
 }
+
+test "P0-1 formal sqlite_shadow_persist_and_read persists zero plaintext, verifies blob overflow, and cuts over" {
+  let shell = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  shell.seed_empty_account("dp-sqlite-mig")
+  guard store::open_account_db(shell.sh, "dp-sqlite-mig") is .Ok(h) else { panic("open") }
+  let fx = build_fixture(Some("org_sqlite"))
+  guard vault_core::recovery_pair(fill_bytes(32, 709)) is Ok((rec, sk)) else { panic("recovery") }
+  vault_core::zero_bytes(sk)
+  let (clock, _) = make_clock(1700000100UL)
+  let rng = make_rng(301)
+  let off = new_unconfigured_bridge(clock, rng)
+  let url = "https://dp.example.com"
+  guard new_approval_bridge(url, Some("tok"), off.transport, rng, clock) is Ok(bridge) else { panic("bridge") }
+  let source_id = "v_01JXYZ0123456789ABCDEFGHJM"
+  let secret_inline = "SUPER_SECRET_INLINE_VALUE_DO_NOT_STORE_PLAIN"
+  let big_secret = Bytes::new(40000)
+  for i in 0..<big_secret.length() {
+    big_secret[i] = (65 + (i % 26)) as Byte
+  }
+  guard issue_plugin_standing_grant(new_plugin_grant_store(), "pg_sq_1", fx.head.vault_id, "plugin_ci", "ci:read", fx.owner_sub, fx.owner_sign_sk, 1700000000UL, false) is Ok(grant) else { panic("grant") }
+  let job = ShadowMigration::{
+    source: LegacyVaultSnapshot::{
+      ws: "ws_sq",
+      vault_id: source_id,
+      vault_kind: .Shared,
+      recovery_pub: rec,
+      items: [
+        LegacyVaultItem::{ old_item_id: "item_small", ver: 1UL, is_tombstone: false, plaintext: secret_inline.to_bytes() },
+        LegacyVaultItem::{ old_item_id: "item_big", ver: 2UL, is_tombstone: false, plaintext: big_secret },
+      ],
+      members: [],
+      plugin_grants: [grant],
+      read_only: false,
+      archive_until_unix: None,
+    },
+    manifest: fx.manifest,
+    head: fx.head,
+    pins: fx.pins,
+    admin: fx.owner_sub,
+    epoch_key: fx.epoch_key,
+    persist_and_read: make_sqlite_shadow_persist_and_read(h.db, "ws_sq", source_id),
+    source_still_current: fn() { true },
+  }
+  guard maybe_run_droppass_shadow_migration(h.db, bridge, job) is Ok(true) else { panic("sqlite migration") }
+  must(read_droppass_binding(h.db, "ws_sq", source_id, url, target=Some(fx.head.vault_id)) is Ok(true), "active binding written")
+  // Verify zero plaintext exists in the persisted SQLite shadow document.
+  match store::get_account_doc(h.db, shadow_store_key("ws_sq", source_id)) {
+    .Ok(Some(raw)) => {
+      must(!raw.contains(secret_inline), "inline plaintext must never hit SQLite")
+      must(!raw.contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), "blob plaintext must never hit SQLite")
+    }
+    _ => panic("missing persisted shadow store")
+  }
+  guard read_shadow_store_sqlite(h.db, "ws_sq", source_id) is Ok(reloaded) else { panic("reload") }
+  must(reloaded.records.length() == 2 && reloaded.blobs.length() == 1, "records and overflow blob persisted")
+  for bref in reloaded.blobs.keys() {
+    match store::get_account_doc(h.db, shadow_blob_key("ws_sq", source_id, bref)) {
+      .Ok(Some(blob_b64)) => must(!blob_b64.contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), "encrypted overflow blob must never contain plaintext")
+      _ => panic("missing persisted overflow blob")
+    }
+  }
+  // Re-running migration is idempotent.
+  must(maybe_run_droppass_shadow_migration(h.db, bridge, job) is Ok(true), "idempotent rerun")
+}
+
+test "P0-2 readable lease labels, register_and_bind, bidirectional CAS (Monoid wins / DropPass wins / 409)" {
+  // Label formatting invariants.
+  must(format_lease_label("dev-mac", "chat", "github_token") == "dev-mac · github_token", "station + item")
+  must(format_lease_label("", "bot\n\t1", "api_key") == "bot 1 · api_key", "caller fallback + sanitized")
+  must(format_lease_label("", "", "") == "Monoid secret", "never empty")
+  let long_buf = Bytes::new(200)
+  for i in 0..<200 { long_buf[i] = 97 as Byte }
+  let long_item = long_buf.to_string()
+  must(format_lease_label("st", "c", long_item).to_bytes().length() <= 120, "bounded label")
+
+  let fx = build_fixture(Some("org_cas"))
+  let (clock, now) = make_clock(1700001000UL)
+  let stored : Map[String, ApprovalRecordDto] = Map::new()
+  let seen_labels : Array[String] = []
+  let lease_puts = [0]
+  let transport = BridgeTransport::{
+    send: fn(req : BridgeHttpRequest) -> Result[BridgeHttpResponse, BridgeError] {
+      if req.method == "PUT" && req.url.contains("/v4/vaults/") && req.url.contains("/leases/") {
+        lease_puts[0] += 1
+        match json_parse_bytes(req.body) {
+          Ok(j) => match base_codec::json_get(j, "label") {
+            Some(base_codec::Json::Str(s)) => seen_labels.push(s)
+            _ => panic("lease PUT missing label")
+          }
+          Err(_) => panic("lease json")
+        }
+        return Ok(BridgeHttpResponse::{ status: 201, headers: [], body: "{}".to_bytes() })
+      }
+      if req.method == "PUT" && req.url.contains("/v4/approvals/") && !req.url.ends_with("/decision") {
+        let rid = req.url.slice(req.url.length() - 9, req.url.length())
+        let dto = make_pending_dto_from_submit(rid, fx, req.body)
+        stored.set(rid, dto)
+        return Ok(BridgeHttpResponse::{
+          status: 201,
+          headers: [],
+          body: base_codec::json_stringify(encode_approval_record_json(dto)).to_bytes(),
+        })
+      }
+      if req.method == "GET" && req.url.contains("/v4/approvals/") {
+        let rid = req.url.slice(req.url.length() - 9, req.url.length())
+        guard stored.get(rid) is Some(dto) else { return Ok(BridgeHttpResponse::{ status: 404, headers: [], body: "{}".to_bytes() }) }
+        return Ok(BridgeHttpResponse::{
+          status: 200,
+          headers: [],
+          body: base_codec::json_stringify(encode_approval_record_json(dto)).to_bytes(),
+        })
+      }
+      if req.method == "PUT" && req.url.ends_with("/decision") {
+        let prefix = req.url.slice(0, req.url.length() - 9)
+        let rid = prefix.slice(prefix.length() - 9, prefix.length())
+        guard stored.get(rid) is Some(base) else { return Ok(BridgeHttpResponse::{ status: 404, headers: [], body: "{}".to_bytes() }) }
+        if base.status == "resolved" {
+          let body = base_codec::json_stringify(base_codec::json_obj([
+            ("error", base_codec::json_str("already_decided")),
+            ("terminal", encode_approval_record_json(base)),
+          ])).to_bytes()
+          return Ok(BridgeHttpResponse::{ status: 409, headers: [], body })
+        }
+        let resolved = make_resolved_dto(base, fx.owner_sub, now[0], req.body)
+        stored.set(rid, resolved)
+        return Ok(BridgeHttpResponse::{
+          status: 200,
+          headers: [],
+          body: base_codec::json_stringify(encode_approval_record_json(resolved)).to_bytes(),
+        })
+      }
+      Err(.TransportError("unexpected: " + req.method + " " + req.url))
+    },
+  }
+  guard new_approval_bridge("https://relay.example.com", Some("sess_tok"), transport, make_rng(401), clock) is Ok(bridge) else {
+    panic("bridge")
+  }
+  let issuer = DroppassLeaseIssuer::{
+    client: LeaseClaimClient::{ origin: "https://relay.example.com", transport, clock },
+    vault: fx.head.vault_id,
+    bearer: fn() { Ok("sess_tok") },
+    random_bytes: fn(n : Int) { fill_bytes(n, 505) },
+  }
+  let hook = bridge_as_sync_hook(bridge, lease_issuer=Some(issuer))
+  let dummy_ctx = fn() -> HookApprovalContext {
+    HookApprovalContext::{
+      approval: ApprovalRecordDto::{
+        req_id: "", vault_id: fx.head.vault_id, caller_id: fx.caller_id, source: "monoid_chat",
+        grant_kind: "once", request_envelope: Bytes::new(0), created_at: now[0], ttl_secs: 600UL,
+        req_eph_pk_hash: "", req_eph_pk: Bytes::new(0), eph_is_memory_only: true,
+        caller_signature: Bytes::new(0), caller_sign_pk: fx.caller_sign_pk,
+        registered_by: fx.owner_sub, registration_sig: fx.caller_cred.registration_sig,
+        status: "pending", decision: None, decided_by: None, decided_at: None,
+        response_envelope: None, approver_signature: None, blob_ref: None,
+      },
+      caller_cred: fx.caller_cred, head: fx.head, manifest: fx.manifest, pins: fx.pins,
+      decided_by: fx.owner_sub, approver_sign_sk: fx.owner_sign_sk,
+      revoked_callers: [], revoked_grants: [], plugin_grant: None,
+    }
+  }
+
+  // Case 1: Monoid wins -> issues lease carrying exact human-readable label.
+  let rid1 = "req_cas_1"
+  guard register_and_bind_chat_request(
+    bridge, "caller_tok", rid1, fx.head.vault_id, fx.caller_id, fx.caller_disk_pk, fx.caller_sign_sk,
+    fx.owner_enc.share, .ShortLived(3600UL), "laptop-1", "GITHUB_TOKEN", ["value"], "macOS desktop", 600UL, dummy_ctx(),
+  ) is Ok(p1) else { panic("register 1") }
+  zero_pending_chat_approval(p1)
+  let got1 = [false]
+  let payload = "{\"kind\":\"token\",\"fields\":{\"value\":\"tok_example_secret\"}}".to_bytes()
+  (hook.decide)("ws", rid1, .Grant(sync::DroppassGrant::{ mode: "proxy", mine: false, run_on: false, cross_ws: false, exp_secs: 3600L }), Some("hour"), None, payload, fn(v) {
+    match v {
+      .ProceedWithPayload(b) => { got1[0] = b.length() > 0 }
+      _ => panic("expected ProceedWithPayload on Monoid win")
+    }
+  })
+  must(got1[0] && lease_puts[0] == 1, "Monoid win issued exactly 1 lease")
+  must(seen_labels.length() == 1 && seen_labels[0] == "laptop-1 · GITHUB_TOKEN", "readable non-empty lease label sent")
+
+  // Case 2: DropPass wins first -> poll_decision settles card and blocks duplicate Monoid decide!
+  let rid2 = "req_cas_2"
+  guard register_and_bind_chat_request(
+    bridge, "caller_tok", rid2, fx.head.vault_id, fx.caller_id, fx.caller_disk_pk, fx.caller_sign_sk,
+    fx.owner_enc.share, .Once, "dev-mac", "OPENAI_KEY", ["value"], "iPhone", 600UL, dummy_ctx(),
+  ) is Ok(p2) else { panic("register 2") }
+  // Simulate independent DropPass device committing approval remotely.
+  guard new_approval_bridge("https://relay.example.com", Some("dp_tok"), transport, make_rng(499), clock) is Ok(dp_app) else { panic("dp app") }
+  guard decide_approval_cas(
+    dp_app, p2.record, fx.caller_cred, fx.head, fx.manifest, fx.pins,
+    .Approved, fx.owner_sub, fx.owner_sign_sk, [], [], None, Bytes::new(0),
+  ) is Ok(.Won(_)) else { panic("droppass remote approve") }
+  zero_pending_chat_approval(p2)
+  let polled = [false]
+  (hook.poll_decision)("ws", rid2, fn(outcome_opt) {
+    if let Some(o) = outcome_opt {
+      polled[0] = json_is_str(base_codec::json_get(o, "status"), "granted") && json_is_str(base_codec::json_get(o, "source"), "droppass")
+    }
+  })
+  must(polled[0], "poll_decision settled DropPass-first approval")
+  must(bridge.local_decisions.get(rid2).is_some(), "single-commit-point recorded locally")
+
+  // Case 3: Concurrent double-approve (Monoid gets 409 already_decided) -> settles without duplicate lease!
+  let rid3 = "req_cas_3"
+  guard register_and_bind_chat_request(
+    bridge, "caller_tok", rid3, fx.head.vault_id, fx.caller_id, fx.caller_disk_pk, fx.caller_sign_sk,
+    fx.owner_enc.share, .ShortLived(3600UL), "build-mac", "STRIPE_KEY", ["value"], "laptop", 600UL, dummy_ctx(),
+  ) is Ok(p3) else { panic("register 3") }
+  guard decide_approval_cas(
+    dp_app, p3.record, fx.caller_cred, fx.head, fx.manifest, fx.pins,
+    .Denied, fx.owner_sub, fx.owner_sign_sk, [], [], None, Bytes::new(0),
+  ) is Ok(.Won(_)) else { panic("droppass race win") }
+  zero_pending_chat_approval(p3)
+  let leases_before = lease_puts[0]
+  let saw_already = [false]
+  (hook.decide)("ws", rid3, .Grant(sync::DroppassGrant::{ mode: "proxy", mine: false, run_on: false, cross_ws: false, exp_secs: 3600L }), Some("hour"), None, payload, fn(v) {
+    match v {
+      .AlreadyDecided(o) => {
+        saw_already[0] = json_is_str(base_codec::json_get(o, "status"), "denied")
+      }
+      _ => panic("expected AlreadyDecided on lost CAS race")
+    }
+  })
+  must(saw_already[0] && lease_puts[0] == leases_before, "lost CAS race never issues duplicate lease")
+}
+
+test "P0-4 issue_and_sync_plugin_grant issues, verifies, syncs, and rolls back on remote failure" {
+  let fx = build_fixture(Some("org_pg"))
+  let (clock, now) = make_clock(1700002000UL)
+  let remote_ok = [true]
+  let transport = BridgeTransport::{
+    send: fn(req : BridgeHttpRequest) -> Result[BridgeHttpResponse, BridgeError] {
+      if req.method == "POST" && req.url.ends_with("/plugin-grants") {
+        if !remote_ok[0] {
+          return Ok(BridgeHttpResponse::{ status: 403, headers: [], body: "{\"error\":\"forbidden\"}".to_bytes() })
+        }
+        let body = base_codec::json_stringify(base_codec::json_obj([
+          ("grant_id", base_codec::json_str("pg_sync_1")),
+          ("vault_id", base_codec::json_str(fx.head.vault_id)),
+          ("plugin_id", base_codec::json_str("plugin_connect_echo")),
+          ("scope", base_codec::json_str("proxy:api.echo.example")),
+          ("granted_by", base_codec::json_str(fx.owner_sub)),
+          ("author_signature", base_codec::json_str(b64url_encode(fill_bytes(64, 1)))),
+          ("revoked", base_codec::json_bool(false)),
+          ("created_at", base_codec::json_int64(now[0] as Int64)),
+        ])).to_bytes()
+        return Ok(BridgeHttpResponse::{ status: 201, headers: [], body })
+      }
+      Err(.TransportError("unexpected"))
+    },
+  }
+  guard new_approval_bridge("https://relay.example.com", Some("tok"), transport, make_rng(601), clock) is Ok(bridge) else { panic("bridge") }
+  let gs = new_plugin_grant_store()
+  match issue_and_sync_plugin_grant(
+    bridge, gs, "pg_sync_1", fx.head.vault_id, "plugin_connect_echo",
+    "proxy:api.echo.example", fx.owner_sub, fx.owner_sign_sk, fx.owner_sign_pk, now[0], true,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("issue and sync failed: " + bridge_error_message(e))
+  }
+  must(authorize_plugin_standing(gs, fx.head.vault_id, "pg_sync_1", "plugin_connect_echo", "proxy:api.echo.example", fx.owner_sign_pk, true).is_ok(), "authorized while active")
+  must(revoke_plugin_standing_grant(gs, fx.head.vault_id, "pg_sync_1").is_ok(), "revoke")
+  must(authorize_plugin_standing(gs, fx.head.vault_id, "pg_sync_1", "plugin_connect_echo", "proxy:api.echo.example", fx.owner_sign_pk, true).is_err(), "refused after revoke")
+  // Remote rejection rolls back locally (marks revoked).
+  remote_ok[0] = false
+  must(issue_and_sync_plugin_grant(
+    bridge, gs, "pg_sync_2", fx.head.vault_id, "plugin_connect_echo",
+    "proxy:api.echo.example", fx.owner_sub, fx.owner_sign_sk, fx.owner_sign_pk, now[0], true,
+  ).is_err(), "remote 403 rejected")
+  must(is_grant_revoked(gs, fx.head.vault_id, "pg_sync_2"), "rolled back as revoked")
+}

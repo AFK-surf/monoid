@@ -354,7 +354,7 @@ test "profile: chat.older 6 consecutive pages SQL and stage breakdown" (world : 
 
 fn cp_view_json(ev : Option[protocol::CoreEvent]) -> String {
   match ev {
-    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => base_codec::json_stringify(present::typed_to_json(v))
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => core_bus::view_text(core_bus::TypedView::Chat(v)).1
     other => panic("expected Chat view, got " + (match other { Some(_) => "other event"; None => "None" }))
   }
 }
