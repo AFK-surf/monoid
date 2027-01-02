@@ -927,31 +927,20 @@ fn MdStore::kept_one(self : MdStore, key : String) -> Option[Kept] {
 }
 
 fn MdStore::kept_many(self : MdStore, keys : Array[String]) -> Map[String, Kept] {
-  let out : Map[String, Kept] = Map::new()
-  if !self.kept_there || keys.length() == 0 {
-    return out
-  }
+  let out = Map::new()
+  let n = keys.length()
+  if !self.kept_there || n == 0 { return out }
   let from = md_now_us()
-  let seen : Map[String, Bool] = Map::new()
-  let unique : Array[String] = []
-  for k in keys {
-    if seen.get(k).is_none() {
-      seen.set(k, true)
-      unique.push(k)
-    }
-  }
   let mut count = 0
   let mut bytes = 0
   let mut max_tree = 0
   let mut i = 0
-  while i < unique.length() {
-    let end = if i + MD_MANY < unique.length() { i + MD_MANY } else { unique.length() }
+  while i < n {
+    let end = if i + MD_MANY < n { i + MD_MANY } else { n }
     let some : Array[base_codec::Json] = []
-    for j in i..<end {
-      some.push(base_codec::json_str(unique[j]))
-    }
+    for j in i..<end { some.push(base_codec::json_str(keys[j])) }
     let list = base_codec::json_stringify(base_codec::json_arr(some))
-    match self.db.query_each(sql_md_many(), [sql::SqlParam::Text(list), sql::SqlParam::Text(self.station)], fn(r : sql::SqlRow) -> Bool {
+    if self.db.query_each(sql_md_many(), [sql::SqlParam::Text(list), sql::SqlParam::Text(self.station)], fn(r : sql::SqlRow) -> Bool {
       let k = r.col_text(0)
       let used = r.col_int64(1)
       let json = r.col_text(2)
@@ -961,13 +950,10 @@ fn MdStore::kept_many(self : MdStore, keys : Array[String]) -> Map[String, Kept]
       bytes += len
       if len > max_tree { max_tree = len }
       true
-    }) {
-      sql::SqlResult::Err(_) => {
-        self.kept_there = false
-        out.clear()
-        return out
-      }
-      sql::SqlResult::Ok(_) => ()
+    }) is sql::SqlResult::Err(_) {
+      self.kept_there = false
+      out.clear()
+      return out
     }
     i = end
   }
@@ -982,17 +968,30 @@ pub fn MdStore::preload(self : MdStore, keys : Array[String], older : Bool = tru
   let replacing = self.pending_replaces_set()
   let rest : Array[String] = []
   let missed : Array[String] = []
+  let mut seen : Option[Map[String, Bool]] = None
   for k in keys {
     if self.puts.contains(k) { continue }
-    if replacing is Some(rs) && rs.contains(k) {
-      if older { missed.push(k) }
-      continue
+    let load = if replacing is Some(rs) && rs.contains(k) {
+      if !older { continue }
+      false
+    } else {
+      match self.read.get(k) {
+        None => true
+        Some(None) => if older { false } else { continue }
+        _ => continue
+      }
     }
-    match self.read.get(k) {
-      None => rest.push(k)
-      Some(None) => if older { missed.push(k) }
-      _ => ()
+    let m = match seen {
+      Some(s) => s
+      None => {
+        let s = Map::new()
+        seen = Some(s)
+        s
+      }
     }
+    if m.contains(k) { continue }
+    m.set(k, true)
+    if load { rest.push(k) } else { missed.push(k) }
   }
   if rest.length() > 0 {
     let found = self.kept_many(rest)
@@ -1004,34 +1003,27 @@ pub fn MdStore::preload(self : MdStore, keys : Array[String], older : Bool = tru
   }
   if missed.length() == 0 { return }
   let readings = self.older_readings_present()
-  match readings {
-    Some(rs) => if rs.length() == 0 { return }
-    None => ()
-  }
+  if readings is Some(rs) && rs.length() == 0 { return }
   let olders : Array[String] = []
-  let seen : Map[String, Bool] = Map::new()
+  let m = match seen {
+    Some(s) => s
+    None => return
+  }
   for k in missed {
-    if seen.contains(k) { continue }
-    seen.set(k, true)
     let cand = match readings {
       Some(rs) => older_md_keys_for(k, rs)
       None => older_md_keys(k)
     }
     for o in cand {
-      if !self.puts.contains(o) && !self.read.contains(o) {
-        let rep = match replacing { Some(rs) => rs.contains(o); None => false }
-        if !rep { olders.push(o) }
-      }
+      if self.puts.contains(o) || self.read.contains(o) || m.contains(o) { continue }
+      if replacing is Some(rs) && rs.contains(o) { continue }
+      m.set(o, true)
+      olders.push(o)
     }
   }
-  if olders.length() == 0 {
-    return
-  }
+  if olders.length() == 0 { return }
   let old = self.kept_many(olders)
-  for i in 0..<olders.length() {
-    let k = olders[i]
-    self.read.set(k, old.get(k))
-  }
+  for k in olders { self.read.set(k, old.get(k)) }
 }
 
 pub fn MdStore::has(self : MdStore, key : String) -> Bool {
