@@ -715,11 +715,13 @@ test "notices: what shows of a chat is taken off as what it says is read, or wha
     ("its failure, and Lin writes after it", [[("failed", 4)], [("run lin", 5)]], "+failed:4 "),
     ("its failure, and its agent done since", [[("failed", 4)], [("run", 4)], [("", 5)]], "+failed:4 -asks +done:5 "),
     ("what went wrong as its agent worked on, done since", [[("run", 3)], [("run warned", 4)], [("", 5)]], "+failed:4 +done:5 "),
-    ("the same, and read", [[("run", 3)], [("run warned", 4)], [("read", 4)]], "+failed:4 -asks "),
-    ("the same, and read short of it", [[("run", 3)], [("run warned", 4)], [("read", 3)]], "+failed:4 "),
+    ("the same, and read", [[("run", 3)], [("run warned", 4)], [("read", 4)]], "+failed:4 "),
     ("the same, and what it said since read, told with it", [[("run", 3)], [("run warned", 4)], [("run", 5), ("read", 5)]], "+failed:4 -says -asks "),
     ("what else went wrong as its agent stands failed, and all done since", [[("failed", 2)], [("failed2 warned", 4)], [("", 5)]], "+failed:2 +failed:4 +done:5 "),
-    ("the same, and read", [[("failed", 2)], [("failed2 warned", 4)], [("read", 4)]], "+failed:2 +failed:4 -asks "),
+    ("the same, and what it said since read, told with it", [[("failed", 2)], [("failed2 warned", 4)], [("run", 5), ("read", 5)]], "+failed:2 +failed:4 -says -asks "),
+    ("its failure as its agent is tried again, the same again then, and the first read", [[("run", 3)], [("failed", 4), ("run warned", 4)], [("failed again", 4)], [("read", 4)]], "+failed:4 "),
+    ("the same, the first read before that", [[("run", 3)], [("failed", 4), ("run warned", 4)], [("read", 4)], [("failed again", 4)]], "+failed:4 "),
+    ("the same, and the last let go of", [[("run", 3)], [("failed", 4), ("run warned", 4)], [("failed again", 4)], [("gone", 6)]], "+failed:4 -asks "),
     ("both its agents' failures, and all done since", [[("run", 3)], [("failed both", 5)], [("run", 5)], [("", 6)]], "+failed:5 -asks +done:6 "),
     ("its failure let go of", [[("failed", 4)], [("gone", 4)]], "+failed:4 -asks "),
     ("its failure let go of, and what it said before read", [[("run", 2)], [("", 2)], [("failed", 4)], [("read", 4)], [("gone", 4)]], "+done:2 +failed:4 -says -asks "),
@@ -742,7 +744,8 @@ test "notices: what shows of a chat is taken off as what it says is read, or wha
   let mut wrong = ""
   for w in ways {
     th += 1
-    let id = "r" + th.to_string()
+    // (an id may have an `@` of its own, as the key of its failure has after it)
+    let id = "r@" + th.to_string()
     nr_told(core, [nr_event("b" + id, 100 + th, true, "", 1)])
     let mut log = ""
     for batch in w.1 {

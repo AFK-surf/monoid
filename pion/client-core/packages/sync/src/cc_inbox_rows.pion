@@ -198,12 +198,23 @@ fn inbox_moved(sub : String, was : InboxHeld, now : InboxHeld) -> InboxMoved {
   out
 }
 
-/// Whether what it says of a failure moved: of any, or of chat `of` alone (`<station>/<id>`, which its key has before when).
-fn InboxMoved::failure_changed(self : InboxMoved, of : String = "") -> Bool {
-  let named = fn(kind : String, key : String) -> Bool { kind == "dismissed" && inbox_failure_key(key) && (of == "" || key.contains(of + "@")) }
-  for row in self.puts { if named(row.kind, row.key) { return true } }
-  for pair in self.drops { if named(pair.0, pair.1) { return true } }
+fn InboxMoved::failure_changed(self : InboxMoved) -> Bool {
+  for row in self.puts { if row.kind == "dismissed" && inbox_failure_key(row.key) { return true } }
+  for pair in self.drops { if pair.0 == "dismissed" && inbox_failure_key(pair.1) { return true } }
   false
+}
+
+/// The chats (`<station>/<id>`) of which it says a failure let go of: its key has the chat's before its last `@`, and when.
+fn InboxMoved::failures_gone(self : InboxMoved) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for row in self.puts {
+    if row.kind != "dismissed" || !inbox_failure_key(row.key) { continue }
+    let key = inbox_fail_root(row.key)
+    let mut at = key.length() - 1
+    while at > 0 && key.code_unit_at(at) != 64 { at -= 1 }
+    out.set(key.slice(0, at), true)
+  }
+  out
 }
 
 /// The record of `ws` for `sub` kept as `next`, the rows that moved alone, with what `beside` writes in the same
