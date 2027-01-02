@@ -290,6 +290,130 @@ test "dragging on the trackpad, another finger takes the drag over as the first 
 }
 
 ///|
+test "a scaled stage follows the hand during one-finger pans, two-finger pans and pinches" {
+  for gesture in ["pan", "two", "pinch"] {
+    let r = zoomed_rig(60.0, look=true)
+    let u = r.ui()
+    let stage = collections::opt_unwrap(u.stage_node)
+    stage.scale(.Is(0.5), loc="src/sfpages/screen_gestures_wbtest_test.pion:298") |> ignore
+    r.t.draw()
+    let (sx, sy, w, h) = stage.rect()
+    let (x, y) = (sx + w / 2.0, sy + h / 2.0)
+    let two = gesture != "pan"
+    let spread = gesture == "pinch"
+    let start = if spread { 30.0 } else { 40.0 }
+    r.t.touch(0, x, y - start)
+    if two { r.t.touch(4, x, y + start) }
+    let px = if spread { x } else { x + 20.0 }
+    r.t.touch(1, px, y - 40.0)
+    if two { r.t.touch(5, px, y + 40.0) }
+    let before = u.shown_at(r.t.time())
+    r.t.touch(1, px + 12.0, y - 40.0)
+    if two { r.t.touch(5, px + 12.0, y + 40.0) }
+    let after = u.shown_at(r.t.time())
+    let travel = (after.x - before.x) * stage.drawn_scale()
+    if (travel - 12.0).abs() > 0.5 { panic("\{gesture} moved \{travel} instead of 12") }
+    if two { r.t.touch(6, px + 12.0, y + 40.0) }
+    r.t.touch(2, px + 12.0, y - 40.0)
+    screen_done(r.t)
+  }
+}
+
+///|
+test "a scaled stage keeps the same trackpad speed for the same swipe" {
+  let swipe = fn(scale : Double) {
+    let r = pad_rig()
+    let stage = collections::opt_unwrap(r.ui().stage_node)
+    stage.scale(.Is(scale), loc="src/sfpages/screen_gestures_wbtest_test.pion:327") |> ignore
+    r.t.draw()
+    let (sx, sy, w, h) = stage.rect()
+    let (x, y) = (sx + w / 2.0, sy + h / 2.0)
+    let from = r.inputs().length()
+    r.t.touch(0, x, y)
+    r.t.run_for(20.0)
+    r.t.touch(1, x + 16.0, y)
+    r.t.run_for(35.0)
+    r.t.touch(2, x + 26.0, y)
+    let ps = r.pointer_since(from)
+    if ps.length() != 1 || ps[0].0 != "move" { panic("expected one pointer move") }
+    screen_done(r.t)
+    ps[0].2
+  }
+  let x = swipe(1.0)
+  if swipe(0.5) != x || swipe(1.5) != x { panic("stage scale changed the trackpad speed") }
+}
+
+///|
+test "a scaled stage at zero size ends a direct drag at the last valid point" {
+  let r = screen_rig(touch="direct")
+  desktop_live(r)
+  let (x, y) = r.at(0.5, 0.5)
+  let from = r.inputs().length()
+  r.t.touch(0, x, y)
+  r.t.touch(1, x + 24.0, y)
+  let stage = collections::opt_unwrap(r.ui().stage_node)
+  stage.scale(.Is(0.0), loc="src/sfpages/screen_gestures_wbtest_test.pion:355") |> ignore
+  r.t.draw()
+  r.t.touch(2, x + 40.0, y + 24.0)
+  let ps = r.ptr_xy_since(from)
+  if ps.length() != 3 || ps[1].0 != "move" || ps[2].0 != "up" || ps[2].2 != ps[1].2 || ps[2].3 != ps[1].3 {
+    panic("drop missed the last valid point")
+  }
+  screen_done(r.t)
+}
+
+///|
+test "a scaled stage at zero size cannot turn a two-finger scroll into a click" {
+  let r = pad_rig()
+  let (x, y) = r.at(0.5, 0.5)
+  let from = r.inputs().length()
+  r.t.touch(0, x, y)
+  r.t.touch(4, x + 40.0, y)
+  let stage = collections::opt_unwrap(r.ui().stage_node)
+  stage.scale(.Is(0.0), loc="src/sfpages/screen_gestures_wbtest_test.pion:373") |> ignore
+  r.t.draw()
+  r.t.touch(1, x, y + 32.0)
+  r.t.touch(5, x + 40.0, y + 32.0)
+  r.t.touch(6, x + 40.0, y + 32.0)
+  r.t.touch(2, x, y + 32.0)
+  if r.inputs().length() != from { panic("the collapsed stage sent input") }
+  screen_done(r.t)
+}
+
+///|
+test "a scaled stage at zero size ignores a pending hold even without a move" {
+  for kind in ["direct", "trackpad", "menu"] {
+    let r = if kind == "direct" { screen_rig(touch="direct") } else { pad_rig(hold_menu=kind == "menu") }
+    if kind == "direct" { desktop_live(r) }
+    let (x, y) = r.at(0.5, 0.5)
+    let from = r.inputs().length()
+    r.t.touch(0, x, y)
+    r.t.run_for(if kind == "menu" { screen_hold_ms + 50.0 } else { 75.0 })
+    let stage = collections::opt_unwrap(r.ui().stage_node)
+    stage.scale(.Is(0.0), loc="src/sfpages/screen_gestures_wbtest_test.pion:393") |> ignore
+    r.t.draw()
+    r.t.run_for(screen_menu_hold_ms)
+    r.t.touch(2, x, y)
+    if r.inputs().length() != from || r.ui().grab.untracked().0 { panic("hidden \{kind} hold sent input or kept the grab ring") }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "a double-tap drag that moves only on release leaves no grab ring" {
+  let r = pad_rig()
+  let (x, y) = r.at(0.5, 0.5)
+  r.t.tap(x, y)
+  let from = r.inputs().length()
+  r.t.touch(0, x, y)
+  r.t.touch(2, x + 40.0, y)
+  let presses = presses_of(r.pointer_since(from))
+  if presses != [("down", btn_primary), ("up", btn_primary)] { panic("missing drag") }
+  if r.ui().grab.untracked().0 { panic("grab ring stayed up after release") }
+  screen_done(r.t)
+}
+
+///|
 test "a second finger's quick tap while the first moves the pointer clicks where it points, the first moving on; down with the first, the two fingers' own (their right click)" {
   for fps in [60.0, 120.0, 24.0, 7.0] {
     let r = pad_rig(fps=fps)
