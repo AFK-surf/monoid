@@ -343,6 +343,20 @@ decide() {
       local linux_excl="${pure_excl}|^pion/station-main/packages/station_cli/src/release_keys|^pion/tui/|^pion/client-core/scripts/gen-pc-scale-fixture\.mjs$|^pion/app/scripts/(test-stillfail-web|cold-start-web|test-pdf-web|trace_test)\.mjs$|^pion/station-host/host_mesh/integration/|^pion/(.+/)?tests?/"
       if [ "$station_tests" = false ] && only_safe "$base_safe" "$pure_excl"; then check_base=false; fi
       if only_safe "$linux_safe" "$linux_excl"; then check_linux=false; fi
+      if [ "$check_linux" = false ] && has '^\.github/workflows/(pion-ui|pion-station|pion-station-main)\.yml$' &&
+         [[ ${range:-} =~ ^[0-9a-f]{7,40}\.\.[0-9a-f]{7,40}$ ]]; then
+        local _plan_base="${range%%..*}"
+        local _plan_orphan_tests="${BASH_SOURCE[0]%/*}/orphan-tests.ts"
+        if [[ ${BASH_SOURCE[0]} != */* ]]; then _plan_orphan_tests=./orphan-tests.ts; fi
+        if git cat-file -e "${_plan_base}^{commit}" 2>/dev/null; then
+          local _formal_added
+          if _formal_added=$(node "$_plan_orphan_tests" --formal-added "$_plan_base"); then
+            if [ -n "$_formal_added" ]; then check_linux=true; fi
+          else
+            check_linux=true
+          fi
+        fi
+      fi
     fi
   fi
   # Pipeline PRs and queue runs provide both full SHAs. A missing or symbolic range is not proof.

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MAIN_SCOPE_SOURCE, META_TRIGGER_SOURCE, PION_UNIT, PION_UNIT_SOURCE, SCOPE, baseCounts, createTrackedReader, formalCiFiles, isScopedFile, judge, matchesFilter, parseCliArgs, parseDiffBaseMap, sideFiles, waits } from "../scripts/test-sleeps.ts";
-import { parseSparseRules } from "../scripts/orphan-tests.ts";
+import { LISTS, PICKS, formalCoverageIssues, orphans, parseSparseRules } from "../scripts/orphan-tests.ts";
 
 test("each way of waiting on the wall is counted, a comment's and a test clock's not", () => {
   assert.equal(waits("await new Promise((r) => setTimeout(r, 50));"), 1);
@@ -963,6 +963,13 @@ test("createTrackedReader falls back to git index on sparse ENOENT so formalCiFi
   const fullFormal = formalCiFiles(fullRead, fullTracked);
 
   // Simulate sparse checkout by throwing ENOENT on every sparse-excluded file while serving it from index via git show.
+  const readFiles = new Set<string>();
+  const recordingFullRead = (f: string) => {
+    readFiles.add(f);
+    return fullRead(f);
+  };
+  const recordedFullFormal = formalCiFiles(recordingFullRead, fullTracked);
+  const expectedFallbackReads = [...readFiles].filter((f) => !sparseIncludes(f)).length;
   const indexCache = new Map<string, string>();
   let fallbackReads = 0;
   const sparseRead = (f: string): string => {
@@ -977,8 +984,30 @@ test("createTrackedReader falls back to git index on sparse ENOENT so formalCiFi
     return fullRead(f);
   };
   const sparseFormal = formalCiFiles(sparseRead, fullTracked);
-  assert.ok(fallbackReads >= 49, `expected >= 49 sparse-excluded index reads, got ${fallbackReads}`);
+  assert.ok(expectedFallbackReads > 0, `expected at least one sparse-excluded dependency file, got ${expectedFallbackReads}`);
+  assert.equal(fallbackReads, expectedFallbackReads, "fallback reads must equal sparse-excluded dependency files");
   assert.deepEqual([...sparseFormal].sort(), [...fullFormal].sort(), "sparse checkout formalCiFiles must equal full checkout");
+  assert.deepEqual([...sparseFormal].sort(), [...recordedFullFormal].sort(), "recording full read must match full formal set");
+
+  // Tiny deterministic fixture: index fallback + in-memory cache reuse (second read skips git show even after index changes).
+  const cacheDir = mkdtempSync(join(tmpdir(), "test-sleeps-reader-cache-"));
+  try {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: cacheDir, encoding: "utf8" }).trim();
+    git("init", "-b", "main");
+    git("config", "user.email", "test@example.com");
+    git("config", "user.name", "Test");
+    writeFileSync(join(cacheDir, "cached.txt"), "v1\n");
+    git("add", "cached.txt");
+    git("commit", "-m", "v1");
+    unlinkSync(join(cacheDir, "cached.txt"));
+    const reader = createTrackedReader(cacheDir);
+    assert.equal(reader("cached.txt"), "v1\n", "deleted worktree file must fall back to git index");
+    const v2Blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: cacheDir, input: "v2\n", encoding: "utf8" }).trim();
+    git("update-index", "--cacheinfo", `100644,${v2Blob},cached.txt`);
+    assert.equal(reader("cached.txt"), "v1\n", "second read must hit in-memory index cache");
+  } finally {
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
 
   // Real temp git repo: worktree deletes pion/app/scripts/web-app.sh, which calls steady/load.test.ts in the index.
   const dir = mkdtempSync(join(tmpdir(), "test-sleeps-sparse-index-"));
@@ -1006,6 +1035,165 @@ test("createTrackedReader falls back to git index on sparse ENOENT so formalCiFi
     const side = sideFiles(reader("scripts/side.sh"), tracked);
     assert.ok(formal.has("pion/station-host/tests/steady/load.test.ts"), "sparse-excluded script in index must keep load.test.ts in formalCiFiles");
     assert.equal(isScopedFile("pion/station-host/tests/steady/load.test.ts", side, formal), true, "load.test.ts must not be exempted when reached via sparse-excluded index script");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("explicit node --test arguments enter collectFormalCiFiles and formalCoverageIssues regardless of filename pattern", () => {
+  const root = join(import.meta.dirname, "..");
+  const baseTracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter(Boolean);
+  const realRead = createTrackedReader(root);
+  const extraNonTest = "pion/app/scripts/test-extra-web.mjs";
+  const extraTest = "pion/app/scripts/added.test.mjs";
+  const tracked = [...baseTracked, extraNonTest, extraTest];
+  const patchedRead = (f: string): string => {
+    if (f === extraNonTest || f === extraTest) return "import test from 'node:test';\n";
+    if (f === ".github/workflows/pion-ui.yml") {
+      return `${realRead(f)}\n  extra-node-tests:\n    steps:\n      - run: node --test ${extraNonTest}\n      - run: node --test ${extraTest}\n`;
+    }
+    return realRead(f);
+  };
+
+  const formal = formalCiFiles(patchedRead, tracked);
+  assert.ok(formal.has(extraNonTest), `explicit node --test arg ${extraNonTest} must enter collectFormalCiFiles`);
+  assert.ok(formal.has(extraTest), `explicit node --test arg ${extraTest} must enter collectFormalCiFiles`);
+
+  const issues = formalCoverageIssues(tracked, patchedRead, { lists: LISTS, picks: PICKS });
+  for (const f of [extraNonTest, extraTest]) {
+    const fileIssues = issues.filter((i) => i.startsWith(`${f}:`));
+    assert.ok(fileIssues.some((i) => i.includes("SCOPE")), `expected SCOPE failure for ${f}, got ${JSON.stringify(fileIssues)}`);
+    assert.ok(fileIssues.some((i) => i.includes("sleeps_main")), `expected sleeps_main failure for ${f}, got ${JSON.stringify(fileIssues)}`);
+    assert.ok(fileIssues.some((i) => i.includes("skipped by both check_base and check_linux")), `expected plan.sh skip failure for ${f}, got ${JSON.stringify(fileIssues)}`);
+    assert.ok(fileIssues.some((i) => i.includes("&check-base-sparse")), `expected sparse failure for ${f}, got ${JSON.stringify(fileIssues)}`);
+  }
+
+  // `orphans()` keeps its TEST-regex semantics on `run`: non-`*.test.*` file is not reported as an orphan test.
+  const orphanIssues = orphans(
+    [extraNonTest, extraTest, ".github/workflows/pion-ui.yml"],
+    (f) => f === ".github/workflows/pion-ui.yml" ? "jobs:\n  x:\n    steps:\n      - run: true\n" : "",
+    { lists: [], picks: [], without: {} },
+  );
+  assert.deepEqual(
+    orphanIssues.map((i) => i.split(":")[0]),
+    [extraTest],
+    "orphans() must only track TEST-pattern files in run",
+  );
+});
+
+test("formalCoverageIssues enforces &check-base-sparse even when linux_excl keeps check_linux enabled", () => {
+  const root = join(import.meta.dirname, "..");
+  const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter(Boolean);
+  const realRead = createTrackedReader(root);
+  const patchedRead = (f: string): string => {
+    const text = realRead(f);
+    if (f === ".github/workflows/pipeline.yml") {
+      return text.replace(
+        /(INPUT_SPARSE_CHECKOUT: &check-base-sparse \|\n(?:            .*\n)+)/,
+        "$1            !/pion/station-host/host_mesh/integration/**\n",
+      );
+    }
+    return text;
+  };
+  const issues = formalCoverageIssues(tracked, patchedRead, { lists: LISTS, picks: PICKS });
+  assert.ok(
+    issues.some((i) => i.startsWith("pion/station-host/host_mesh/integration/") && i.includes("&check-base-sparse")),
+    `removing host_mesh/integration from &check-base-sparse must fail formalCoverageIssues, got ${JSON.stringify(issues.filter((i) => i.includes("host_mesh/integration")))}`,
+  );
+});
+
+test("workflow-only edit promoting a side.sh test to formal triggers plan.sh check_linux, sleeps_main, and test-sleeps.ts", () => {
+  const root = join(import.meta.dirname, "..");
+  const checkSh = readFileSync(join(root, "scripts/check.sh"), "utf8");
+  const sleepsMain = new RegExp(checkSh.match(/^sleeps_main='([^']+)'$/m)![1]!);
+  const inlinePion = new RegExp(checkSh.match(/STILLFAIL_TEST_SLEEPS_WITHOUT_PION_UNIT:-}" != 1 \] &&\s+touches '([^']+)' &&/)![1]!);
+  const selfTest = new RegExp(checkSh.match(/if \[ \$tests_ran = 0 \] && touches '([^']+)'; then\s+parsed "the tests' real waits check's own test"/)![1]!);
+  for (const wf of [
+    ".github/workflows/pion-ui.yml",
+    ".github/workflows/pion-station.yml",
+    ".github/workflows/pion-station-main.yml",
+  ]) {
+    assert.equal(sleepsMain.test(wf), true, `sleeps_main must match ${wf}`);
+    assert.equal(inlinePion.test(wf), true, `inline pion-unit trigger must match ${wf}`);
+    assert.equal(selfTest.test(wf), true, `test-sleeps.test.ts trigger must match ${wf}`);
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), "test-sleeps-wf-promote-"));
+  try {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+    git("init", "-b", "main");
+    git("config", "user.email", "test@example.com");
+    git("config", "user.name", "Test");
+    execFileSync("mkdir", [
+      "-p",
+      join(dir, ".github/workflows"),
+      join(dir, "scripts"),
+      join(dir, "pion/station-host/tests/e2e"),
+    ]);
+    writeFileSync(join(dir, "scripts/plan.sh"), readFileSync(join(root, "scripts/plan.sh")));
+    writeFileSync(join(dir, "scripts/check.sh"), checkSh);
+    writeFileSync(join(dir, "scripts/orphan-tests.ts"), readFileSync(join(root, "scripts/orphan-tests.ts")));
+    writeFileSync(join(dir, "scripts/side.sh"), "node --test pion/station-host/tests/e2e/weixin-worker.test.ts\n");
+    writeFileSync(join(dir, "scripts/pion-station-e2e-gate.mjs"), "export const SUITES = [];\n");
+    writeFileSync(join(dir, "pion/station-host/tests/ci-tap-suites.json"), "{}\n");
+    writeFileSync(join(dir, "scripts/test-sleeps.allow.json"), "{}\n");
+    writeFileSync(join(dir, ".github/workflows/pion-station-main.yml"), "jobs:\n  e2e:\n    steps:\n      - run: true\n");
+    writeFileSync(join(dir, "pion/station-host/tests/e2e/weixin-worker.test.ts"), "await new Promise((r) => setTimeout(r, 10));\n");
+    git("add", ".");
+    git("commit", "-m", "base");
+    const baseSha = git("rev-parse", "HEAD");
+
+    const runPlan = (headSha: string, ev: string) => {
+      const out = execFileSync("bash", ["scripts/plan.sh"], {
+        cwd: dir,
+        input: ".github/workflows/pion-station-main.yml\n",
+        encoding: "utf8",
+        env: { ...process.env, GITHUB_EVENT_NAME: ev, GITHUB_REF: "refs/heads/feat/x", range: `${baseSha}..${headSha}` },
+      });
+      return Object.fromEntries(out.trim().split("\n").map((l) => {
+        const i = l.indexOf("=");
+        return [l.slice(0, i), l.slice(i + 1)];
+      }));
+    };
+
+    // Control: comment-only workflow edit adds no formal test, so check_linux stays false.
+    writeFileSync(join(dir, ".github/workflows/pion-station-main.yml"), "jobs:\n  e2e:\n    steps:\n      # comment only\n      - run: true\n");
+    git("add", ".github/workflows/pion-station-main.yml");
+    git("commit", "-m", "comment only");
+    const commentSha = git("rev-parse", "HEAD");
+    for (const ev of ["pull_request", "merge_group"]) {
+      const kv = runPlan(commentSha, ev);
+      assert.equal(kv.check_linux, "false", `comment-only workflow edit (${ev}) must keep check_linux=false`);
+      assert.equal(kv.check_base, "false", `comment-only workflow edit (${ev}) must keep check_base=false`);
+    }
+
+    // Promoting weixin-worker.test.ts in workflow alone sets check_linux=true and fails test-sleeps.ts --base.
+    writeFileSync(
+      join(dir, ".github/workflows/pion-station-main.yml"),
+      "jobs:\n  e2e:\n    steps:\n      - run: node --test pion/station-host/tests/e2e/weixin-worker.test.ts\n",
+    );
+    git("add", ".github/workflows/pion-station-main.yml");
+    git("commit", "-m", "promote weixin-worker");
+    const promoteSha = git("rev-parse", "HEAD");
+    for (const ev of ["pull_request", "merge_group"]) {
+      const kv = runPlan(promoteSha, ev);
+      assert.equal(kv.check_linux, "true", `workflow-only formal promotion (${ev}) must set check_linux=true`);
+    }
+
+    let failed = false;
+    let output = "";
+    try {
+      execFileSync("node", [join(root, "scripts/test-sleeps.ts"), "--base", baseSha], {
+        cwd: dir,
+        encoding: "utf8",
+        stdio: "pipe",
+      });
+    } catch (err) {
+      failed = true;
+      output = `${(err as { stdout?: string }).stdout ?? ""}${(err as { stderr?: string }).stderr ?? ""}`;
+    }
+    assert.equal(failed, true, "test-sleeps.ts --base must fail on newly promoted side test with unlisted waits");
+    assert.match(output, /pion\/station-host\/tests\/e2e\/weixin-worker\.test\.ts: 1 real waits/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

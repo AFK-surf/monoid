@@ -34,7 +34,7 @@ export const EXTRA_FORMAL_CI_RE = new RegExp(EXTRA_FORMAL_CI_SOURCES.join("|"));
 export const MAIN_SCOPE_SOURCE =
   `^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^client/(shell|iroh-wasm)/src/.+\\.rs$|^client/shell/tests/.+\\.rs$|^libs/mesh-transport/(src|tests)/.+\\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\\.rs$|^station/native/rescue/tests/.+\\.rs$|${EXTRA_FORMAL_CI_SOURCES.join("|")}|^scripts/[^/]+\\.test\\.[cm]?[jt]s$|^web/test/prefs\\.test\\.mjs$`;
 export const META_TRIGGER_SOURCE =
-  "^scripts/(test-sleeps\\.(ts|allow\\.json)|side\\.sh|lex\\.ts|orphan-tests\\.ts|pion-station-e2e-gate\\.mjs|check\\.sh)$|^pion/station-host/tests/ci-tap-suites\\.json$";
+  "^scripts/(test-sleeps\\.(ts|allow\\.json)|side\\.sh|lex\\.ts|orphan-tests\\.ts|pion-station-e2e-gate\\.mjs|check\\.sh)$|^pion/station-host/tests/ci-tap-suites\\.json$|^\\.github/workflows/(pion-ui|pion-station|pion-station-main)\\.yml$";
 export const SCOPE = new RegExp(`(?:${MAIN_SCOPE_SOURCE})|(?:${PION_UNIT_SOURCE})`);
 
 /// Files a runner reads its tests' paths from.
@@ -474,18 +474,175 @@ function extractRawTemplateCommands(cleanJs: string): string[] {
 
 type WorkItem = { file: string; base: string; command: string; matrix: Readonly<Record<string, readonly string[]>> };
 
+const NODE_TEST_VALUE_FLAGS = new Set([
+  "--test-name-pattern",
+  "--test-reporter",
+  "--test-reporter-destination",
+  "--test-concurrency",
+  "--test-shard",
+  "--test-timeout",
+  "--test-skip-pattern",
+  "--import",
+  "--loader",
+  "--require",
+  "--conditions",
+  "--env-file",
+  "--env-file-if-exists",
+  "--watch-path",
+  "-r",
+  "-C",
+]);
+
+/// Splits a shell snippet into simple commands on unquoted newlines, `;`, `&&`, `||`, `|`, `(`, `)`.
+function splitShellCommands(text: string): string[] {
+  const joined = text.replace(/\\\r?\n/g, " ");
+  const out: string[] = [];
+  let cur = "";
+  let sq = false;
+  let dq = false;
+  for (let i = 0; i < joined.length; i++) {
+    const ch = joined[i]!;
+    if (ch === "\\" && !sq && i + 1 < joined.length) {
+      cur += ch + joined[i + 1]!;
+      i++;
+      continue;
+    }
+    if (ch === "'" && !dq) sq = !sq;
+    else if (ch === '"' && !sq) dq = !dq;
+    else if (!sq && !dq) {
+      if (ch === "\n" || ch === ";" || ch === "(" || ch === ")") {
+        if (cur.trim()) out.push(cur);
+        cur = "";
+        continue;
+      }
+      if ((ch === "&" && joined[i + 1] === "&") || (ch === "|" && joined[i + 1] === "|")) {
+        if (cur.trim()) out.push(cur);
+        cur = "";
+        i++;
+        continue;
+      }
+      if (ch === "|") {
+        if (cur.trim()) out.push(cur);
+        cur = "";
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur);
+  return out;
+}
+
+/// Tokenizes a simple shell command respecting single/double quotes and backslash escapes.
+function tokenizeShell(cmd: string): string[] {
+  const tokens: string[] = [];
+  let cur = "";
+  let hasToken = false;
+  let sq = false;
+  let dq = false;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i]!;
+    if (ch === "\\" && !sq && i + 1 < cmd.length) {
+      cur += cmd[i + 1]!;
+      hasToken = true;
+      i++;
+      continue;
+    }
+    if (ch === "'" && !dq) {
+      sq = !sq;
+      hasToken = true;
+      continue;
+    }
+    if (ch === '"' && !sq) {
+      dq = !dq;
+      hasToken = true;
+      continue;
+    }
+    if (!sq && !dq && /\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(cur);
+        cur = "";
+        hasToken = false;
+      }
+      continue;
+    }
+    cur += ch;
+    hasToken = true;
+  }
+  if (hasToken) tokens.push(cur);
+  return tokens;
+}
+
+/// Extracts explicit file/glob arguments passed to `node ... --test <args>`, independent of TEST naming.
+function extractExplicitNodeTests(command: string): string[] {
+  const args: string[] = [];
+  for (const part of splitShellCommands(command)) {
+    const tokens = tokenizeShell(part);
+    let idx = 0;
+    while (idx < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]!) || tokens[idx] === "exec")) idx++;
+    if (idx >= tokens.length) continue;
+    const bin = tokens[idx]!;
+    if (bin !== "node" && !bin.endsWith("/node")) continue;
+    idx++;
+    let sawTestFlag = false;
+    while (idx < tokens.length) {
+      const tok = tokens[idx]!;
+      if (tok === "--test") {
+        sawTestFlag = true;
+        idx++;
+        break;
+      }
+      if (tok === "--") break;
+      if (NODE_TEST_VALUE_FLAGS.has(tok)) {
+        idx += 2;
+        continue;
+      }
+      if (tok.startsWith("-")) {
+        idx++;
+        continue;
+      }
+      // First non-flag positional token before `--test` is a script path, not `node --test`.
+      break;
+    }
+    if (!sawTestFlag) continue;
+    while (idx < tokens.length) {
+      const tok = tokens[idx]!;
+      if (/^(?:\d*[<>]|&>)/.test(tok)) break;
+      if (NODE_TEST_VALUE_FLAGS.has(tok)) {
+        idx += 2;
+        continue;
+      }
+      if (tok.startsWith("-")) {
+        idx++;
+        continue;
+      }
+      if (tok.includes("$")) {
+        idx++;
+        continue;
+      }
+      args.push(tok);
+      idx++;
+    }
+  }
+  return args;
+}
+
 /// Collects all test files reachable from CI workflows through called `.sh` scripts, `package.json` scripts, LISTS, and PICKS.
+/// Also returns `explicitTests`: tracked TEST_SLEEPS_SOURCE files passed directly to `node ... --test <args>`, regardless of TEST naming.
 export function collectReachableTests(
   tracked: readonly string[],
   read: (file: string) => string | undefined,
   rules: { lists: readonly string[]; picks: readonly Pick[] },
   opts: ReachableOptions = {},
-): { run: Set<string>; issues: string[] } {
+): { run: Set<string>; explicitTests: Set<string>; issues: string[] } {
   const norm = (p: string) => posix.normalize(p.replace(/\\/g, "/"));
   const tests = tracked.filter((f) => TEST.test(f) && !f.startsWith("vendor/"));
+  const sourceFiles = tracked.filter((f) => TEST_SLEEPS_SOURCE.test(f) && !f.startsWith("vendor/"));
   const known = new Set(tests);
+  const sourceSet = new Set(sourceFiles);
   const has = new Set(tracked);
   const run = new Set<string>();
+  const explicitTests = new Set<string>();
   const issues: string[] = [];
 
   const readText = (file: string): string | undefined => {
@@ -506,6 +663,17 @@ export function collectReachableTests(
     }
     const re = patternOf(pattern);
     for (const t of tests) if (re.test(t)) run.add(t);
+  };
+
+  const takeExplicit = (pattern: string) => {
+    if (!pattern || pattern.includes("$")) return;
+    if (!/[*{]/.test(pattern)) {
+      const p = norm(pattern);
+      if (sourceSet.has(p)) explicitTests.add(p);
+      return;
+    }
+    const re = patternOf(pattern);
+    for (const f of sourceFiles) if (re.test(f)) explicitTests.add(f);
   };
 
   // Seed worklist strictly from `.github/**/*.yml` executable `run:` steps.
@@ -618,6 +786,12 @@ export function collectReachableTests(
       const rel = p.replace(/^\/+/, "");
       for (const b of bases) take(norm(posix.join(b, rel)));
     }
+
+    // 4. Collect explicit `node ... --test <args>` targets regardless of TEST filename regex.
+    for (const arg of new Set(extractExplicitNodeTests(t))) {
+      const rel = arg.replace(/^\/+/, "");
+      for (const b of bases) takeExplicit(norm(posix.join(b, rel)));
+    }
   };
 
   while (queue.length > 0) processCommand(queue.shift()!);
@@ -728,7 +902,7 @@ export function collectReachableTests(
     }
   }
 
-  return { run, issues };
+  return { run, explicitTests, issues };
 }
 
 /// A shell script's commands: each line up to a `#` that begins a word outside quotes (a comment), the rest gone.
@@ -812,12 +986,13 @@ export function collectFormalCiFiles(
   }
   if (tracked.length > 0) {
     const rules = opts.rules ?? { lists: LISTS, picks: PICKS };
-    const { run } = collectReachableTests(tracked, readText, rules, {
+    const { run, explicitTests } = collectReachableTests(tracked, readText, rules, {
       excludeWorkflows: new Set([".github/workflows/side.yml"]),
       excludeScripts: new Set(["scripts/side.sh", "scripts/host-sessions-made-with.sh"]),
       skipMissing: opts.skipMissing,
     });
     for (const f of run) out.add(norm(f));
+    for (const f of explicitTests) out.add(norm(f));
     for (const f of tracked) {
       const fn = norm(f);
       if (TEST_SLEEPS_SOURCE.test(fn) && EXTRA_FORMAL_CI_RE.test(fn)) out.add(fn);
@@ -944,8 +1119,8 @@ export function formalCoverageIssues(
     if (baseSkipped && linuxSkipped) {
       issues.push(`${f}: formal CI test is skipped by both check_base and check_linux in scripts/plan.sh`);
     }
-    if (linuxSkipped && !PION_UNIT.test(f) && !sparseIncludes(f)) {
-      issues.push(`${f}: formal CI test skips check_linux and is excluded from &check-base-sparse`);
+    if (!PION_UNIT.test(f) && !sparseIncludes(f)) {
+      issues.push(`${f}: formal CI test is excluded from &check-base-sparse`);
     }
   }
   return issues;
@@ -977,7 +1152,39 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
 if (import.meta.main) main();
 
 function main() {
+  const args = process.argv.slice(2);
   const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
+  if (args[0] === "--formal-added") {
+    const baseRef = args[1];
+    if (!baseRef || baseRef.startsWith("-") || args.length !== 2) {
+      console.error("usage: node scripts/orphan-tests.ts --formal-added <baseRef>");
+      process.exit(2);
+    }
+    execFileSync("git", ["cat-file", "-e", `${baseRef}^{commit}`], { cwd: root, stdio: "ignore" });
+    const curTracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter((f) => f !== "");
+    const curFormal = collectFormalCiFiles(createTrackedReader(root), curTracked);
+    const baseTracked = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", baseRef], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter((f) => f !== "");
+    const baseHas = new Set(baseTracked);
+    const baseCache = new Map<string, string>();
+    const baseRead = (file: string): string | undefined => {
+      const key = posix.normalize(file.replace(/\\/g, "/"));
+      if (!baseHas.has(key)) return undefined;
+      const cached = baseCache.get(key);
+      if (cached !== undefined) return cached;
+      const text = execFileSync("git", ["show", `${baseRef}:${key}`], {
+        cwd: root,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        maxBuffer: 1 << 28,
+      });
+      baseCache.set(key, text);
+      return text;
+    };
+    const baseFormal = collectFormalCiFiles(baseRead, baseTracked, { skipMissing: true });
+    const added = [...curFormal].filter((f) => TEST_SLEEPS_SOURCE.test(f) && !baseFormal.has(f)).sort();
+    for (const f of added) console.log(f);
+    return;
+  }
   const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter((f) => f !== "");
   const issues = orphans(tracked, createTrackedReader(root), { lists: LISTS, picks: PICKS, without: WITHOUT });
   for (const i of issues) console.error(i);
