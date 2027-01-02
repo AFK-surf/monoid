@@ -1,5 +1,6 @@
 import "sfbase"
 import "signals"
+import "ui"
 import "view"
 
 // What the page's pane shows while a page put on top waits for what it shows, said at its causes by the node holding
@@ -79,7 +80,28 @@ fn PageWait::follow(self : PageWait, v : view::View, ready : (sfbase::Page) -> B
   self.reset()
   // Both reactions read the same tracked readiness. The first callback is untracked, so asking the source there
   // would briefly create and release its subscription before the second reaction could follow it.
-  let current = signals::computed(fn(_) { (sfbase::app.nav.top_stay(), ready(sfbase::app.nav.top())) }, loc="src/sfdesk/page_wait.pion@stillfail")
+  // Once the top stay is shown and a drawn frame has let the mounted page take over its topics, stop calling `ready`
+  // so subsequent chat updates do not re-run opening scans or drop subscriptions before mount.
+  let settled : signals::Signal[(Int, Int)] = signals::signal((-1, -1), same=fn(a, b) { a == b })
+  let current = signals::computed(fn(_) {
+    let stay = sfbase::app.nav.top_stay()
+    if self.shown.get() == stay && settled.get() == stay {
+      (stay, true)
+    } else {
+      (stay, ready(sfbase::app.nav.top()))
+    }
+  }, loc="src/sfdesk/page_wait.pion@stillfail")
+  v.reacts(fn() { self.shown.get() }, fn(stay) {
+    if stay.0 < 0 {
+      settled.set((-1, -1))
+    } else {
+      ui::after_drawn_frame(fn() {
+        if v.alive() && self.shown.get() == stay {
+          settled.set(stay)
+        }
+      })
+    }
+  })
   let tops : signals::Ref[Array[Int]] = signals::ref_new([])
   v.reacts(fn() { current.get().0 }, fn(stay) {
     (self.due)()

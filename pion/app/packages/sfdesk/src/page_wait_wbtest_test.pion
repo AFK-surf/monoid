@@ -1,0 +1,235 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+///|
+fn pw_test_topic_params(session : String) -> collections::OrderedMap[String, codec::Json] {
+  sfbase::chat_params(sfbase::ChatRef::{ station: "ws1/st1", session: session, title: session, station_name: "Willow", chat_id: "" })
+}
+
+///|
+fn pw_test_chat_json(session : String, text : String) -> codec::Json {
+  let msg = codec::Json::Object(collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(1.0, Option::None)),
+    ("thread", codec::Json::Number(1.0, Option::None)),
+    ("ts", codec::Json::String("1.1")),
+    ("authorKind", codec::Json::String("person")),
+    ("author", codec::Json::String("u1")),
+    ("text", codec::Json::String(text)),
+    ("attachments", codec::Json::Array([])),
+    ("quotes", codec::Json::Array([])),
+    ("createdAt", codec::Json::Number(1.0, Option::None)),
+    ("mine", codec::Json::False),
+    ("system", codec::Json::False),
+    ("by", codec::Json::Object(collections::ordered_map_from_array([
+      ("name", codec::Json::String("Lin")),
+      ("picture", codec::Json::String("pic-1")),
+    ]))),
+    ("waiting", codec::Json::False),
+  ]))
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("title", codec::Json::String(session)),
+    ("people", codec::Json::Array([])),
+    ("agents", codec::Json::Array([])),
+    ("messages", codec::Json::Array([msg])),
+    ("more", codec::Json::False),
+    ("outbox", codec::Json::Array([])),
+  ]))
+}
+
+///|
+test "PageWait::follow waits while unready without release, then stops calling ready once shown" {
+  wide_reset()
+  let chat_a = signals::signal(sfbase::TopicState::{ value: Some(pw_test_chat_json("s-a", "init-a")), error: Option::None, version: 1, waiting: false })
+  let chat_b = signals::signal(sfbase::TopicState::{ value: Option::None, error: Option::None, version: 0, waiting: false })
+  let chat_c = signals::signal(sfbase::TopicState::{ value: Option::None, error: Option::None, version: 0, waiting: false })
+  let rel_a = signals::ref_new(0)
+  let rel_b = signals::ref_new(0)
+  let rel_c = signals::ref_new(0)
+  let base = sfbase::made_source()
+  let src = sfbase::Source::{
+    ..base,
+    picture_waits: fn(_) { false },
+    topic_read: fn(name, params) {
+      if name == "chat" {
+        let sess = match collections::ordered_map_get_mapkey(params, "session") {
+          Some(codec::Json::String(s)) => s
+          _ => ""
+        }
+        let st = if sess == "s-a" {
+          chat_a.get()
+        } else if sess == "s-b" {
+          chat_b.get()
+        } else if sess == "s-c" {
+          chat_c.get()
+        } else {
+          sfbase::TopicState::{ value: Option::None, error: Option::None, version: 0, waiting: false }
+        }
+        return st.snapshot()
+      }
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    },
+    release: fn(name, params) {
+      if name == "chat" {
+        let sess = match collections::ordered_map_get_mapkey(params, "session") {
+          Some(codec::Json::String(s)) => s
+          _ => ""
+        }
+        if sess == "s-a" {
+          rel_a.v += 1
+        } else if sess == "s-b" {
+          rel_b.v += 1
+        } else if sess == "s-c" {
+          rel_c.v += 1
+        }
+      }
+    },
+  }
+  let ready_calls = signals::ref_new(0)
+  let pw = page_wait()
+  let page_a : sfbase::Page = .Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-a", title: "A", station_name: "Willow", chat_id: "" })
+  let page_b : sfbase::Page = .Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-b", title: "B", station_name: "Willow", chat_id: "" })
+  let page_c : sfbase::Page = .Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c", title: "C", station_name: "Willow", chat_id: "" })
+  let ready = fn(p : sfbase::Page) -> Bool {
+    ready_calls.v += 1
+    match p {
+      .Chat(r) => sfbase::chat_opens(r, sfbase::read_now(src), whole=false)
+      _ => true
+    }
+  }
+  sfbase::app.nav.replace(page_a)
+  let t = ui::Tester::new(
+    fn(c) { sf::begin(c) |> ignore },
+    tree=fn(root) {
+      pw.follow(root, ready, fn() { 1000.0 })
+      ui::nav_flat_view(
+        root,
+        sfbase::app.nav,
+        fn(_c, _p) { },
+        ready,
+        1000.0,
+        bg=fn() { 0L },
+        stacks=fn() { false },
+        made=fn(p) {
+          match p {
+            .Chat(r) => Some((
+              "chat/" + r.session,
+              fn(v, _page, _under, _stint, _k) {
+                // Mirror `chat_page_made` holding the chat topic once mounted.
+                let _ = v.reacts(fn() { src.topic("chat", pw_test_topic_params(r.session)).get().version }, fn(_) { })
+              },
+            ))
+            _ => Option::None
+          }
+        },
+        keeps_made=false,
+      ) |> ignore
+    },
+    w=692.0,
+    h=763.0,
+    platform=2,
+    scale=3.0,
+    loc="src/sfdesk/page_wait_wbtest_test.pion:1@stillfail",
+  )
+  t.draw()
+  t.frame_at(t.next_frame_time())
+  let stay_a = sfbase::app.nav.top_stay()
+  if pw.shown.get() != stay_a {
+    panic("expected initial ready page A to be shown immediately")
+  }
+  if rel_a.v != 0 || rel_b.v != 0 {
+    panic("expected 0 chat releases on ready page A mount, got a=\{rel_a.v} b=\{rel_b.v}")
+  }
+
+  // Push unready page B: must wait on `ready` and hold page A without releasing subscriptions.
+  sfbase::app.nav.replace(page_b)
+  t.frame_at(t.next_frame_time())
+  let stay_b = sfbase::app.nav.top_stay()
+  if pw.shown.get() != stay_a {
+    panic("expected unready page B to keep page A shown")
+  }
+  if !pw.draws(stay_a.0) || pw.is_shown(stay_b.0) {
+    panic("expected A drawn and B not yet in front while B waits")
+  }
+  let calls_waiting_b = ready_calls.v
+  if calls_waiting_b == 0 {
+    panic("expected ready called while page B waits")
+  }
+  // An unready topic bump (still None) still re-evaluates `ready` while waiting.
+  chat_b.set(sfbase::TopicState::{ value: Option::None, error: Option::None, version: 1, waiting: false })
+  t.frame_at(t.next_frame_time())
+  if ready_calls.v <= calls_waiting_b {
+    panic("expected ready re-checked while page B is unready")
+  }
+  if pw.shown.get() != stay_a {
+    panic("expected page B still waiting when value is None")
+  }
+  if rel_a.v != 0 || rel_b.v != 0 {
+    panic("expected 0 releases during unready wait transition, got a=\{rel_a.v} b=\{rel_b.v}")
+  }
+
+  // Answer page B: `shown` advances to `stay_b`, zero releases/resubs for B across flush + frames.
+  chat_b.set(sfbase::TopicState::{ value: Some(pw_test_chat_json("s-b", "b-v2")), error: Option::None, version: 2, waiting: false })
+  t.frame_at(t.next_frame_time())
+  t.frame_at(t.next_frame_time())
+  if pw.shown.get() != stay_b {
+    panic("expected page B shown once chat value arrives")
+  }
+  if !pw.is_shown(stay_b.0) {
+    panic("expected page B marked is_shown once ready")
+  }
+  if rel_b.v != 0 {
+    panic("expected 0 releases of page B when page B becomes shown, got \{rel_b.v}")
+  }
+
+  // Subsequent incremental chat updates on already-shown page B must trigger 0 `ready` calls.
+  let calls_after_shown = ready_calls.v
+  for i in 3..=7 {
+    chat_b.set(sfbase::TopicState::{ value: Some(pw_test_chat_json("s-b", "b-v" + i.to_string())), error: Option::None, version: i, waiting: false })
+    t.frame_at(t.next_frame_time())
+  }
+  if ready_calls.v != calls_after_shown {
+    panic("expected 0 ready calls on incremental updates after shown, got delta=\{ready_calls.v - calls_after_shown}")
+  }
+  if rel_b.v != 0 {
+    panic("expected 0 releases of page B during incremental updates, got \{rel_b.v}")
+  }
+
+  // Switching to a new unready page C resumes calling `ready` and holds B until C arrives.
+  let calls_before_c = ready_calls.v
+  sfbase::app.nav.replace(page_c)
+  t.frame_at(t.next_frame_time())
+  let stay_c = sfbase::app.nav.top_stay()
+  if pw.shown.get() != stay_b {
+    panic("expected unready page C to keep page B shown")
+  }
+  if ready_calls.v <= calls_before_c {
+    panic("expected ready called again for newly opened page C")
+  }
+  chat_c.set(sfbase::TopicState::{ value: Some(pw_test_chat_json("s-c", "c-v1")), error: Option::None, version: 1, waiting: false })
+  t.frame_at(t.next_frame_time())
+  t.frame_at(t.next_frame_time())
+  if pw.shown.get() != stay_c {
+    panic("expected page C shown once ready")
+  }
+  if rel_c.v != 0 {
+    panic("expected 0 releases of page C when page C becomes shown, got \{rel_c.v}")
+  }
+  let calls_c_shown = ready_calls.v
+  chat_c.set(sfbase::TopicState::{ value: Some(pw_test_chat_json("s-c", "c-v2")), error: Option::None, version: 2, waiting: false })
+  t.frame_at(t.next_frame_time())
+  if ready_calls.v != calls_c_shown {
+    panic("expected 0 ready calls after page C shown, got delta=\{ready_calls.v - calls_c_shown}")
+  }
+  if rel_c.v != 0 {
+    panic("expected 0 releases of page C during incremental updates, got \{rel_c.v}")
+  }
+
+  pw.reset()
+  t.dispose()
+  wide_reset()
+}
