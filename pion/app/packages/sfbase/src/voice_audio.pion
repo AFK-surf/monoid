@@ -190,6 +190,7 @@ pub fn voice_audio_finish_turn() -> Unit {
 /// Stop, flush, and explicitly close the playback stream cleanly.
 pub fn voice_audio_reset() -> Unit {
   voice_audio_flush()
+  voice_reset_audio_health()
   voice_audio_state.session_id = ""
   match voice_audio_state.stream {
     Some(st) => {
@@ -212,6 +213,7 @@ pub fn voice_audio_receive(session_id : String, kind : String, bytes : Option[By
   }
   if kind == "turn_end" {
     voice_audio_finish_turn()
+    voice_finish_downlink_turn()
     return
   }
   if kind != "pcm" {
@@ -223,6 +225,7 @@ pub fn voice_audio_receive(session_id : String, kind : String, bytes : Option[By
         voice_on_playback_unavailable(active, "playback_unavailable", "")
         return
       }
+      voice_on_downlink_pcm()
       let st = match voice_audio_state.stream {
         Some(s) => s
         Option::None => {

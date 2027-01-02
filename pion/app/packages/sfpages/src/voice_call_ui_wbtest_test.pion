@@ -1492,3 +1492,183 @@ test "B01: auto mode settings page visibly shows secretStatus read error and ret
   settings::reset()
   sfbase::reset()
 }
+
+test "R22: G13 hide cancels only started_here composer, Comma speech capsule has 0 corner faults at 1512x1100" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  sf::set_comma_look(true)
+  sfbase::voice_call_reset()
+  let base_src = sffixture::fixture("chat")
+  let prefs_topic = signals::signal(Some(settings::obj([("speechMode", settings::str("system"))])))
+  let src_g13 = sfbase::Source::{
+    ..base_src,
+    topic_read: fn(name, params) {
+      if name == "prefs" {
+        sfbase::Topic::{ value: prefs_topic.get(), error: Option::None, version: 1 }
+      } else {
+        (base_src.topic_read)(name, params)
+      }
+    },
+  }
+  let r = sfbase::chat_ref("ws1/dev-station", "sess-g13")
+  let show_a = signals::signal(true)
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    chat_composer_node(root, src_g13, r, shows=fn() { show_a.get() }, tips=sf::window_tips())
+  }, w=1512.0, h=1100.0, dark=false, platform=0)
+  let h = hostapi::host()
+  let prev_said = h.app_said
+  h.app_said = fn(name) {
+    if name == "speech.capabilities" { "{\"native\":true,\"pcm\":true,\"device\":true}" } else { "" }
+  }
+  prefs_topic.set(Some(settings::obj([("speechMode", settings::str("system")), ("voiceProvider", settings::str("off"))])))
+  t.draw()
+  // Start dictation on composer A (owner)
+  match t.try_click(.Button, label=sf::t("web-main.composer.speech.label")) {
+    Ok(_) => ()
+    Err(e) => panic("G13: click mic failed (offered=" + sfbase::speech_offered(sfbase::speech_choice_of(prefs_topic.untracked()), sfbase::speech_can()).to_string() + ", allowed=" + sfbase::voice_call_dictation_allowed().to_string() + "): " + e.to_string())
+  }
+  t.draw()
+  if !sfbase::speech_is_capturing() {
+    panic("G13: dictation must be capturing after mic click")
+  }
+  let draft_key = sfbase::speech_draft.untracked()
+  // Comma speech capsule strict corner audit at 1512x1100
+  let faults = t.corner_faults()
+  if faults != [] {
+    panic("Comma speech capsule corner faults at 1512x1100: " + faults.join("; "))
+  }
+  // Hiding composer A (which DID start dictation) MUST cancel immediately
+  show_a.set(false)
+  t.draw()
+  if sfbase::speech_is_capturing() || sfbase::speech_phase.untracked() != sfbase::SpeechPhase::Idle {
+    panic("G13: hiding owner composer A must stop capturing dictation")
+  }
+  t.dispose()
+
+  // Dual-window non-owner isolation: a second composer viewing the same draft that did NOT start
+  // the session (`started_here == false`) must NOT cancel it when hidden or disposed.
+  let show_b = signals::signal(true)
+  let t2 = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    chat_composer_node(root, base_src, r, shows=fn() { show_b.get() }, tips=sf::window_tips())
+  }, w=390.0, h=844.0, dark=false, platform=1)
+  t2.draw()
+  let h2 = hostapi::host()
+  h2.app_said = fn(name) {
+    if name == "speech.capabilities" { "{\"native\":true,\"pcm\":true,\"device\":true}" } else { "" }
+  }
+  sfbase::speech_begin(base_src, draft_key, sfbase::SpeechChoice::{ mode: sfbase::SpeechMode::System, plugin: "", station: "", ports: "" }, "en", "", [], fn(_) { })
+  if !sfbase::speech_is_capturing() {
+    panic("G13: external dictation on same draft must be capturing")
+  }
+  show_b.set(false)
+  t2.draw()
+  if !sfbase::speech_is_capturing() {
+    panic("G13: hiding non-owner composer B must not cancel external dictation")
+  }
+  t2.dispose()
+  if !sfbase::speech_is_capturing() {
+    panic("G13: disposing non-owner composer B must not cancel external dictation")
+  }
+  h.app_said = prev_said
+  h2.app_said = prev_said
+  sfbase::speech_finish(base_src, false)
+  sfbase::voice_call_reset()
+  sf::set_comma_look(false)
+  settings::reset()
+  sfbase::reset()
+}
+
+test "R22: O12 bar warning text, P08 disclosure, and C06 tail modal ws/owner guard" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  sf::set_comma_look(true)
+  sfbase::voice_call_reset()
+  let base_src = sffixture::fixture("settings")
+  let set_secret_calls = signals::ref_new(0)
+  let refresh_calls = signals::ref_new(0)
+  let src = sfbase::Source::{
+    ..base_src,
+    call: fn(name, params, cb) {
+      if name == "voice.setSecret" {
+        set_secret_calls.v = set_secret_calls.v + 1
+        cb(Ok(settings::obj([])))
+      } else if name == "voice.secretStatus" {
+        refresh_calls.v = refresh_calls.v + 1
+        cb(Ok(settings::obj([("configured", codec::Json::False), ("source", settings::str("none"))])))
+      } else {
+        (base_src.call)(name, params, cb)
+      }
+    },
+  }
+  (src.call)("prefs.set", settings::obj([("voiceProvider", settings::str("gemini"))]), fn(_) { })
+
+  // O12: status text reflects audio_warning when not in error phase
+  let s_dl = sfbase::VoiceCallState::{ ..sfbase::voice_call_default_state(), phase: "listening", audio_warning: "no_downlink" }
+  let s_ul = sfbase::VoiceCallState::{ ..sfbase::voice_call_default_state(), phase: "listening", audio_warning: "uplink_stalled" }
+  if vc_status_text(s_dl) != sf::t("web-pages.voiceCall.audioWarning.downlink") {
+    panic("O12: expected downlink warning text")
+  }
+  if vc_status_text(s_ul) != sf::t("web-pages.voiceCall.audioWarning.uplink") {
+    panic("O12: expected uplink warning text")
+  }
+  if vc_status_accent(s_dl) != comma_ui::colors().text_warning_primary {
+    panic("O12: expected warning accent color")
+  }
+
+  // P08 + C06 tail: Settings renders disclosure and rejects modal setSecret after ws change
+  let cur_ws = signals::signal(rig_workspace.id)
+  let core = sfbase::settings_core(src, rig_workspace)
+  let here = fn() { settings::here_of(core, cur_ws.get(), rig_workspace.name) }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    voice_call_settings_node(root, core, here, on_back=fn() { }, frame=fn() { sf::no_frame })
+  }, w=900.0, h=800.0, dark=false, platform=0)
+  t.draw()
+  if t.find(sf::t("web-pages.voiceCall.disclosure")) is None {
+    panic("P08: settings page must render voice call disclosure text")
+  }
+  let before_refresh = refresh_calls.v
+  // Open Gemini key modal in ws A
+  match t.try_click(.Button, label=sf::t("web-pages.voiceCall.gemini.keySet")) {
+    Ok(_) => ()
+    Err(e) => panic("C06 tail: open modal failed: " + e.to_string())
+  }
+  t.draw()
+  t.type_text("test-gemini-key")
+  // Switch workspace BEFORE confirming the modal
+  cur_ws.set("ws-other")
+  t.draw()
+  // Confirm modal
+  t.key(ui::key_code_enter)
+  t.draw()
+  if set_secret_calls.v != 0 {
+    panic("C06 tail: modal submit after workspace switch must NOT call voice.setSecret")
+  }
+  if refresh_calls.v <= before_refresh {
+    panic("C06 tail: rejected modal submit should refresh current workspace status")
+  }
+  sfbase::voice_call_reset()
+  sf::set_comma_look(false)
+  settings::reset()
+  sfbase::reset()
+}

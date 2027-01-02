@@ -44,6 +44,7 @@ pub struct VoiceCallState {
   pub started_mono_ms : Double
   pub error_code : String
   pub error_message : String
+  pub audio_warning : String
   pub auth_retried : Bool
   pub gemini_configured : Bool
   pub gemini_reused_stt : Bool
@@ -76,6 +77,7 @@ pub fn voice_call_default_state() -> VoiceCallState {
     started_mono_ms: -1.0,
     error_code: "",
     error_message: "",
+    audio_warning: "",
     auth_retried: false,
     gemini_configured: false,
     gemini_reused_stt: false,
@@ -109,6 +111,11 @@ struct VoiceCallRuntime {
   mut capture_gen : Int64
   mut capture_stopping_pending : Int
   mut audio_seq : Int64
+  mut audio_in_flight : Int
+  mut downlink_pcm_in_turn : Int
+  mut downlink_turn_active : Bool
+  mut downlink_silent_turns : Int
+  mut downlink_prev_assistant_t : String
   mut stop_seen_seq : Int64
   mut stop_pending : Bool
   mut stop_wait_for_start : Bool
@@ -187,6 +194,11 @@ let voice_rt : VoiceCallRuntime = VoiceCallRuntime::{
   capture_gen: 0L,
   capture_stopping_pending: 0,
   audio_seq: 0L,
+  audio_in_flight: 0,
+  downlink_pcm_in_turn: 0,
+  downlink_turn_active: false,
+  downlink_silent_turns: 0,
+  downlink_prev_assistant_t: "",
   stop_seen_seq: 0L,
   stop_pending: false,
   stop_wait_for_start: false,
@@ -435,7 +447,9 @@ fn voice_fail_active_call(expected_sid : String, code : String, msg : String) ->
       delegation_prompt: "",
       error_code: code,
       error_message: msg,
+      audio_warning: "",
     })
+    voice_reset_audio_health()
     voice_reset_stop_state()
     voice_clear_delegation_tracking()
     voice_mic_level.set(0.0)
@@ -723,6 +737,7 @@ pub fn voice_call_reset() -> Unit {
   voice_rt.capture_gen += 1L
   voice_rt.capture_stopping_pending = 0
   voice_rt.audio_seq = 0L
+  voice_reset_audio_health()
   voice_reset_stop_state()
   voice_clear_delegation_tracking()
   voice_rt.timer_host_wid = -1
@@ -1057,6 +1072,56 @@ fn voice_is_terminal_audio_error(code : String) -> Bool {
   }
 }
 
+fn voice_set_audio_warning(warning : String) -> Unit {
+  let cur = voice_call_state.untracked()
+  if cur.audio_warning != warning {
+    voice_call_state.set(VoiceCallState::{ ..cur, audio_warning: warning })
+  }
+}
+
+pub fn voice_reset_audio_health() -> Unit {
+  voice_rt.audio_in_flight = 0
+  voice_rt.downlink_pcm_in_turn = 0
+  voice_rt.downlink_turn_active = false
+  voice_rt.downlink_silent_turns = 0
+  voice_rt.downlink_prev_assistant_t = ""
+}
+
+/// Record a valid downlink PCM frame for O12 health monitoring and auto-clear `no_downlink`.
+pub fn voice_on_downlink_pcm() -> Unit {
+  if !voice_call_active_untracked() {
+    return
+  }
+  voice_rt.downlink_pcm_in_turn += 1
+  voice_rt.downlink_silent_turns = 0
+  if voice_call_state.untracked().audio_warning == "no_downlink" {
+    voice_set_audio_warning("")
+  }
+}
+
+/// Complete an active downlink assistant turn and warn after 2 consecutive silent turns.
+pub fn voice_finish_downlink_turn() -> Unit {
+  if !voice_call_active_untracked() || !voice_rt.downlink_turn_active {
+    return
+  }
+  voice_rt.downlink_turn_active = false
+  if voice_rt.downlink_pcm_in_turn == 0 {
+    voice_rt.downlink_silent_turns += 1
+    if voice_rt.downlink_silent_turns >= 2 {
+      let cur = voice_call_state.untracked()
+      if cur.audio_warning == "" {
+        voice_set_audio_warning("no_downlink")
+      }
+    }
+  } else {
+    voice_rt.downlink_silent_turns = 0
+    if voice_call_state.untracked().audio_warning == "no_downlink" {
+      voice_set_audio_warning("")
+    }
+  }
+  voice_rt.downlink_pcm_in_turn = 0
+}
+
 /// Handle a terminal error returned by `voice.audio` for the matching `(gen, sid)`.
 /// Ignores transient backpressure (`voice_buffer_full`) and pre-ready frames.
 /// On Codex `voice_session_ended` before any auth retry, stops capture immediately while keeping `sid`/`gen`
@@ -1093,7 +1158,9 @@ pub fn voice_on_audio_error(src : Source, expected_gen : Int64, expected_sid : S
       delegation_prompt: "",
       error_code: code,
       error_message: msg,
+      audio_warning: "",
     })
+    voice_reset_audio_health()
     voice_reset_stop_state()
     voice_clear_delegation_tracking()
     voice_mic_level.set(0.0)
@@ -1155,11 +1222,24 @@ pub fn voice_speech_intercept(v : Option[codec::Json], bytes : Option[Bytes]) ->
             ("audioBase64", settings::str(viz_base64_encode(pcm))),
             ("durationMs", codec::Json::Number(dur, Option::None)),
           ])
+          voice_rt.audio_in_flight += 1
+          if voice_rt.audio_in_flight >= 15 && cur.audio_warning != "uplink_stalled" {
+            voice_set_audio_warning("uplink_stalled")
+          }
           voice_call_process(src, "voice.audio", params, fn(res) {
-            match res {
-              Err(e) =>
-              voice_on_audio_error(src, cap_start_gen, cap_sid, settings::text(Some(e), "code"), settings::text(Some(e), "message"))
-              Ok(_) => ()
+            let cur_now = voice_call_state.untracked()
+            if cap_start_gen == voice_rt.start_gen && cur_now.session_id == cap_sid && cap_sid != "" {
+              if voice_rt.audio_in_flight > 0 {
+                voice_rt.audio_in_flight -= 1
+              }
+              match res {
+                Err(e) =>
+                voice_on_audio_error(src, cap_start_gen, cap_sid, settings::text(Some(e), "code"), settings::text(Some(e), "message"))
+                Ok(_) =>
+                if voice_rt.audio_in_flight < 15 && cur_now.audio_warning == "uplink_stalled" {
+                  voice_set_audio_warning("")
+                }
+              }
             }
           })
         }
@@ -1345,7 +1425,7 @@ fn voice_issue_start(
         let sk = settings::skydive_state_untracked()
         let cur_m = MicArbiterState::{
           ..voice_rt.mic,
-          dictation_active: speech_phase.untracked() != SpeechPhase::Idle,
+          dictation_active: speech_is_capturing(),
           skydive_holding_mic: mic_skydive_holds(sk.capsule_open, sk.mic_on, sk.paused),
         }
         // Preserve manual mute intent toggled before `sessionId` arrived or across a 401 retry.
@@ -1548,8 +1628,10 @@ fn voice_init_call_slot(
   let gen = voice_rt.start_gen
   voice_rt.bound_src = Some(src)
   voice_rt.audio_seq = 0L
-  // Terminate any active dictation synchronously before entering `connecting` so late frames never leak invisibly.
-  if speech_phase.untracked() != SpeechPhase::Idle {
+  voice_reset_audio_health()
+  // Terminate any active capturing dictation synchronously before entering `connecting` so late frames never leak invisibly.
+  // Dictation already in `Committing` has stopped its mic and must settle its final words into the draft.
+  if speech_is_capturing() {
     speech_finish(src, false)
   }
   voice_rt.mic = mic_on_voice_connect(voice_rt.mic, preserve_muted=false)
@@ -2816,6 +2898,7 @@ pub fn voice_sync_session(src : Source, raw : Option[codec::Json], expected_gen~
     Option::None => ("", "")
   }
   let cur = voice_call_state.untracked()
+  let prev_phase = cur.phase
   // Strict entry guard: ignore snapshots when call gen/ws/sid no longer match active call.
   if (expected_gen >= 0L && expected_gen != voice_rt.start_gen) || !voice_call_is_active(cur) || cur.ws == "" || cur.session_id == "" || sid == "" || sid != cur.session_id {
     return
@@ -2880,7 +2963,9 @@ pub fn voice_sync_session(src : Source, raw : Option[codec::Json], expected_gen~
         paused_by_skydive: false,
         delegation_id: "",
         delegation_prompt: "",
+        audio_warning: "",
       })
+      voice_reset_audio_health()
       voice_reset_stop_state()
       voice_clear_delegation_tracking()
       voice_mic_level.set(0.0)
@@ -2892,6 +2977,13 @@ pub fn voice_sync_session(src : Source, raw : Option[codec::Json], expected_gen~
   voice_call_state.set(next)
   if sid != "" {
     voice_audio_bind_session(sid)
+  }
+  if phase == "speaking" || (assistant_t != "" && assistant_t != voice_rt.downlink_prev_assistant_t) {
+    voice_rt.downlink_turn_active = true
+  }
+  voice_rt.downlink_prev_assistant_t = assistant_t
+  if prev_phase == "speaking" && phase == "listening" {
+    voice_finish_downlink_turn()
   }
   // Only a strictly newer `stop_agent_seq` starts a pending stop; repeated snapshots are ignored.
   if stop_seq > voice_rt.stop_seen_seq {

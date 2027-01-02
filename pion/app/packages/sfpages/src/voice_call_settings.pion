@@ -370,6 +370,7 @@ pub fn voice_call_settings_node(
       out.push("account:gemini")
       out.push("options:gemini")
     }
+    out.push("disclosure")
     out
   }
 
@@ -410,6 +411,14 @@ pub fn voice_call_settings_node(
             sfbase::voice_record_gemini_secret_error(ws, "")
             vcs_refresh_gemini(core, ws, here_ws, secret_req_gen, secret_info, secret_err)
           })
+        }, loc="src/sfpages/voice_call_settings.pion@stillfail") |> ignore
+        "disclosure" =>
+        b.box(fn(note) {
+          note
+          .padding(.Is((comma_tokens::space_xl, comma_tokens::space_2xl, comma_tokens::space_xl, comma_tokens::space_md)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+          |> ignore
+          vcs_words(note, fn() { sf::t("web-pages.voiceCall.disclosure") }, comma_tokens::type_mini, fn() { comma_ui::colors().text_quaternary }, wrap=true, max_lines=4) |> ignore
         }, loc="src/sfpages/voice_call_settings.pion@stillfail") |> ignore
         "provider" =>
         vcs_section(b, fn() { sf::t("web-pages.voiceCall.section.provider") }, fn(card) {
@@ -533,10 +542,16 @@ pub fn voice_call_settings_node(
                 }
                 vcs_action_button(ctrl, btn_label, fn() {
                   let ws = signals::untracked(here_ws)
+                  let owner = sfbase::workspace_owner_of(ws)
                   sf::ask(
                     sf::t("web-pages.voiceCall.gemini.keyTitle"),
                     sf::t("web-pages.voiceCall.gemini.keySet"),
                     fn(secret_text) {
+                      let cur_ws = signals::untracked(here_ws)
+                      if cur_ws != ws || sfbase::workspace_owner_of(ws) != owner {
+                        vcs_refresh_gemini(core, cur_ws, here_ws, secret_req_gen, secret_info, secret_err)
+                        return
+                      }
                       secret_req_gen.v += 1
                       let op_gen = secret_req_gen.v
                       secret_err.set("")
@@ -608,7 +623,7 @@ pub fn voice_call_settings_node(
           let voices_now = fn() -> Array[String] {
             sfbase::voice_choices_for(provider())
           }
-          card.each(voices_now, fn(opt) { provider() + ":" + opt }, fn(slot, item) {
+          card.each(voices_now, fn(opt) { key + ":" + opt }, fn(slot, item) {
             let opt = signals::untracked(fn() { item.get() })
             let active_voice = fn() {
               let p = provider()

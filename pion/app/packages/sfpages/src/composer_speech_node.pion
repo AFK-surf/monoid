@@ -80,7 +80,7 @@ let speech_heard_most : Int = 280
 /// A composer's voice input for draft `w` on `src`: its microphone a node of its foot (`tail`, before send), its
 /// recording over the composer's box `box` (a row `row_h` tall, as round as the box: `radius`; grown by what is heard, as round as the box opened: `open_corner`),
 /// its tip in `tips`.
-fn composer_speech_node(tail : view::View, box : view::View, src : sfbase::Source, w : sfbase::Writing, tips : sf::TipLayer, row_h : () -> Double, radius : () -> Double, open_corner : () -> Double) -> Unit {
+fn composer_speech_node(tail : view::View, box : view::View, src : sfbase::Source, w : sfbase::Writing, tips : sf::TipLayer, row_h : () -> Double, radius : () -> Double, open_corner : () -> Double, shows : () -> Bool) -> Unit {
   let draft = w.key
   let mine = fn() { sfbase::speech_draft.get() == draft }
   let phase = fn() { if mine() { sfbase::speech_phase.get() } else { sfbase::SpeechPhase::Idle } }
@@ -95,6 +95,9 @@ fn composer_speech_node(tail : view::View, box : view::View, src : sfbase::Sourc
   let armed : signals::Signal[Bool] = signals::signal(false)
   // (begun by this press: a tap then leaves it listening, a tap after ends it)
   let begun_now = signals::ref_new(false)
+  // (whether this composer instance started the current dictation session)
+  let started_here = signals::ref_new(false)
+  let was_shown = signals::ref_new(signals::untracked(shows))
   let choice = fn() { sfbase::speech_choice_of(src.topic("prefs", collections::ordered_map_new()).get().value) }
   // (the chosen plugin as its `plugin` topic says it: its module's hash, the audio it takes)
   let plugin = fn() {
@@ -124,7 +127,11 @@ fn composer_speech_node(tail : view::View, box : view::View, src : sfbase::Sourc
       Some(x) => x.id
       Option::None => ""
     }
+    started_here.v = true
     sfbase::speech_begin(src, draft, c, "", sha, formats, fn(words) { speech_put(src, w, words) }, ws_now~, config=sfbase::speech_config_of(prefs, c.plugin))
+    if sfbase::speech_draft.untracked() != draft || sfbase::speech_phase.untracked() == sfbase::SpeechPhase::Failed {
+      started_here.v = false
+    }
   }
   let finish = fn(commit : Bool) {
     held.set(false)
@@ -158,9 +165,25 @@ fn composer_speech_node(tail : view::View, box : view::View, src : sfbase::Sourc
     }
     sfbase::toast_later(speech_failure_words(f.0, f.1), action=sf::t("web-main.composer.speech.settings"), run=fn() { sfbase::open_page(.Setting(speech_plugin_page(c, here))) })
   }, at_start=false)
-  // (the composer left while it listens: what it heard let go of)
+  // (clear instance ownership once this composer no longer owns an active dictation)
+  tail.reacts(fn() { !mine() || phase() == sfbase::SpeechPhase::Idle || phase() == sfbase::SpeechPhase::Failed }, fn(done) {
+    if done {
+      started_here.v = false
+    }
+  })
+  // (hiding/switching away from the chat stops only a capturing dictation started by this composer instance)
+  tail.reacts(shows, fn(on) {
+    let prev = was_shown.v
+    was_shown.v = on
+    if prev && !on && started_here.v && sfbase::speech_draft.untracked() == draft && sfbase::speech_is_capturing() {
+      started_here.v = false
+      finish(false)
+    }
+  }, at_start=false)
+  // (the composer left while it listens: what it heard let go of, only if this instance started it)
   tail.owns(fn() {
-    if sfbase::speech_draft.untracked() == draft {
+    if started_here.v && sfbase::speech_draft.untracked() == draft {
+      started_here.v = false
       sfbase::speech_finish(src, false)
     }
   })
@@ -344,7 +367,7 @@ fn speech_capsule_node(rec : view::View, src : sfbase::Source, w : sfbase::Writi
     // (all of it faded as it is armed to be let go of: the round × over it the one thing clear)
     .alpha(.By(fn() { speech_faded(armed) }), loc="src/sfpages/composer_speech_node.pion@stillfail")
     |> ignore
-    sf::icon_button_node(row, "close", fn() { sf::t("web-main.composer.speech.cancel") }, fn() { finish(false) }, tips=tips, size=signals::untracked(side), loc="src/sfpages/composer_speech_node.pion@stillfail")
+    sf::icon_button_node(row, "close", fn() { sf::t("web-main.composer.speech.cancel") }, fn() { finish(false) }, tips=tips, size=signals::untracked(side), radius=fn() { side() / 2.0 }, loc="src/sfpages/composer_speech_node.pion@stillfail")
     |> ignore
     row.pick(fn() { if committing() { 1 } else { 0 } }, fn(mid, at) {
       match at {
@@ -392,8 +415,8 @@ fn speech_capsule_node(rec : view::View, src : sfbase::Source, w : sfbase::Writi
           b
           .width(.By(fn() { Some(side()) }), loc="src/sfpages/composer_speech_node.pion@stillfail")
           .height(.By(fn() { Some(side()) }), loc="src/sfpages/composer_speech_node.pion@stillfail")
-          // (round, or in Comma's look as its small controls are, as × is)
-          .radius(.By(fn() { if sf::comma_look() { 6.0 } else { side() / 2.0 } }), loc="src/sfpages/composer_speech_node.pion@stillfail")
+          // (concentric round with the capsule's foot corners, matching ×)
+          .radius(.By(fn() { side() / 2.0 }), loc="src/sfpages/composer_speech_node.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfpages/composer_speech_node.pion@stillfail")
           .lies_along(.Is(.Middle), loc="src/sfpages/composer_speech_node.pion@stillfail")
           .ground(.By(fn() { sf::theme().p.text }), loc="src/sfpages/composer_speech_node.pion@stillfail")

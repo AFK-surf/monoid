@@ -223,6 +223,12 @@ fn vc_status_text(s : sfbase::VoiceCallState) -> String {
   if s.paused_by_skydive {
     return sf::t("web-pages.voiceCall.status.pausedSkydive")
   }
+  if s.audio_warning == "no_downlink" {
+    return sf::t("web-pages.voiceCall.audioWarning.downlink")
+  }
+  if s.audio_warning == "uplink_stalled" {
+    return sf::t("web-pages.voiceCall.audioWarning.uplink")
+  }
   if s.user_muted {
     return sf::t("web-pages.voiceCall.status.muted")
   }
@@ -239,7 +245,7 @@ fn vc_status_accent(s : sfbase::VoiceCallState) -> Int64 {
   let k = comma_ui::colors()
   if s.phase == "error" {
     k.text_error_primary
-  } else if s.paused_by_skydive || s.user_muted {
+  } else if s.paused_by_skydive || s.user_muted || s.audio_warning != "" {
     k.text_warning_primary
   } else if s.phase == "speaking" || s.phase == "delegating" {
     if comma_ui::is_dark() { k.text_brand_primary } else { k.fg_brand_primary }
@@ -1161,7 +1167,7 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source, ui : VoiceCardU
                   let cur = s()
                   if cur.phase == "error" {
                     comma_ui::colors().text_error_primary
-                  } else if cur.paused_by_skydive || cur.user_muted {
+                  } else if cur.paused_by_skydive || cur.user_muted || cur.audio_warning != "" {
                     comma_ui::colors().text_warning_primary
                   } else {
                     comma_ui::colors().text_secondary

@@ -2338,10 +2338,13 @@ let words_keys : String =
 "web-pages.vault.waits.mine\u{1e}" +
 "web-pages.vault.waits.theirs\u{1e}" +
 "web-pages.vault.waits.title\u{1e}" +
+"web-pages.voiceCall.audioWarning.downlink\u{1e}" +
+"web-pages.voiceCall.audioWarning.uplink\u{1e}" +
 "web-pages.voiceCall.codex.autoSelected\u{1e}" +
 "web-pages.voiceCall.codex.noAccount\u{1e}" +
 "web-pages.voiceCall.codex.openSkydive\u{1e}" +
 "web-pages.voiceCall.codex.sharedLabel\u{1e}" +
+"web-pages.voiceCall.disclosure\u{1e}" +
 "web-pages.voiceCall.error.authExpired\u{1e}" +
 "web-pages.voiceCall.error.noAccount\u{1e}" +
 "web-pages.voiceCall.error.openSettings\u{1e}" +
@@ -4730,10 +4733,13 @@ let zh_packed : String =
 "有设备被移除。你的设备连上 station「{station}」后会自动换好；在这之前照常能查看和使用，不能修改\u{1e}" +
 "有设备被移除。{owner} 的设备连上 station「{station}」后会自动换好；在这之前照常能查看和使用，不能修改\u{1e}" +
 "等待换钥匙\u{1e}" +
+"未收到对方语音\u{1e}" +
+"语音上行受阻\u{1e}" +
 "未指定时自动使用工作区首个在线 Codex 账号\u{1e}" +
 "暂无可用 Codex 账号，可在 Skydive 选择或改用 Gemini\u{1e}" +
 "前往 Skydive 设置\u{1e}" +
 "共用 Skydive 账号\u{1e}" +
+"通话期间本聊天发出的文字会同步给语音模型（含静音时）；口头交办的任务会作为普通消息发送到当前聊天。\u{1e}" +
 "登录凭据已过期，请检查 Skydive 账号\u{1e}" +
 "未找到可用 Codex 账号，请前往设置 › 语音通话\u{1e}" +
 "打开语音设置\u{1e}" +
@@ -7122,10 +7128,13 @@ let zh_tw_packed : String =
 "有裝置被移除。你的裝置連上 station「{station}」後會自動換好；在這之前照常能檢視和使用，不能修改\u{1e}" +
 "有裝置被移除。{owner} 的裝置連上 station「{station}」後會自動換好；在這之前照常能檢視和使用，不能修改\u{1e}" +
 "等待更換鑰匙\u{1e}" +
+"未收到對方語音\u{1e}" +
+"語音上傳受阻\u{1e}" +
 "未指定時自動使用工作區首個線上 Codex 帳號\u{1e}" +
 "暫無可用 Codex 帳號，可在 Skydive 選擇或改用 Gemini\u{1e}" +
 "前往 Skydive 設定\u{1e}" +
 "共用 Skydive 帳號\u{1e}" +
+"通話期間本聊天傳送的文字會同步給語音模型（含靜音時）；口頭交辦的任務會作為一般訊息傳送到目前聊天。\u{1e}" +
 "登入憑證已過期，請檢查 Skydive 帳號\u{1e}" +
 "未找到可用 Codex 帳號，請前往設定 › 語音通話\u{1e}" +
 "開啟語音設定\u{1e}" +
@@ -9514,10 +9523,13 @@ let en_packed : String =
 "A device was taken out. One of your devices gives it new keys once it reaches the station “{station}”; until then it can be read and used, not changed\u{1e}" +
 "A device was taken out. One of {owner}'s devices gives it new keys once it reaches the station “{station}”; until then it can be read and used, not changed\u{1e}" +
 "Waiting for new keys\u{1e}" +
+"No reply audio received\u{1e}" +
+"Audio upload stalled\u{1e}" +
 "Auto-selects the first online workspace Codex account\u{1e}" +
 "No Codex account available. Choose one in Skydive or switch to Gemini.\u{1e}" +
 "Open Skydive settings\u{1e}" +
 "Shared Skydive account\u{1e}" +
+"Messages sent in this chat during a call sync to the voice model (even while muted). Spoken requests are posted as regular messages in this chat.\u{1e}" +
 "Session expired. Check your Skydive account.\u{1e}" +
 "No Codex account found. Open Settings › Voice Call.\u{1e}" +
 "Open Voice Call settings\u{1e}" +
@@ -11906,10 +11918,13 @@ let ja_packed : String =
 "削除されたデバイスがあります。あなたのデバイスが station「{station}」に接続すると自動で新しいキーに更新されます。それまでは閲覧と使用はできますが、変更はできません\u{1e}" +
 "削除されたデバイスがあります。{owner} のデバイスが station「{station}」に接続すると自動で新しいキーに更新されます。それまでは閲覧と使用はできますが、変更はできません\u{1e}" +
 "キーの更新待ち\u{1e}" +
+"応答音声が届いていません\u{1e}" +
+"音声送信が滞っています\u{1e}" +
 "未指定時はオンラインの Codex アカウントを自動選択\u{1e}" +
 "利用可能な Codex アカウントがありません。Skydive で選ぶか Gemini に切り替えてください。\u{1e}" +
 "Skydive 設定を開く\u{1e}" +
 "Skydive 共有アカウント\u{1e}" +
+"通話中にこのチャットで送信したテキストは音声モデルに同期されます（ミュート中を含む）。口頭で依頼したタスクは通常のメッセージとしてこのチャットに送信されます。\u{1e}" +
 "認証の有効期限が切れました。Skydive アカウントを確認してください。\u{1e}" +
 "Codex アカウントが見つかりません。設定 › 音声通話を開いてください。\u{1e}" +
 "音声通話設定を開く\u{1e}" +
@@ -14298,10 +14313,13 @@ let ko_packed : String =
 "제거된 기기가 있습니다. 내 기기가 station “{station}”에 연결되면 자동으로 새 키로 교체되며, 그전까지는 조회 및 사용만 가능하고 수정할 수 없습니다\u{1e}" +
 "제거된 기기가 있습니다. {owner}의 기기가 station “{station}”에 연결되면 자동으로 새 키로 교체되며, 그전까지는 조회 및 사용만 가능하고 수정할 수 없습니다\u{1e}" +
 "새 키 교체 대기 중\u{1e}" +
+"응답 음성을 받지 못하고 있습니다\u{1e}" +
+"음성 전송이 지연되고 있습니다\u{1e}" +
 "미지정 시 온라인 Codex 계정 자동 선택\u{1e}" +
 "사용 가능한 Codex 계정이 없습니다. Skydive에서 선택하거나 Gemini로 전환하세요.\u{1e}" +
 "Skydive 설정 열기\u{1e}" +
 "Skydive 공유 계정\u{1e}" +
+"통화 중 이 채팅에서 보낸 텍스트는 음성 모델에 동기화됩니다(음소거 중 포함). 말로 요청한 작업은 일반 메시지로 이 채팅에 전송됩니다.\u{1e}" +
 "인증이 만료되었습니다. Skydive 계정을 확인하세요.\u{1e}" +
 "Codex 계정을 찾을 수 없습니다. 설정 › 음성 통화로 이동하세요.\u{1e}" +
 "음성 통화 설정 열기\u{1e}" +

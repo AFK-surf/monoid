@@ -1108,3 +1108,42 @@ test "skydive asks again for a refused token once its station is up, without sta
   if cleared[0] != 1 { panic("a session waiting for the refused token must be let go of") }
   reset()
 }
+
+test "H07: skydive blocks confirm_allow after countdown expires and enforces confirm_id arg" {
+  reset()
+  let replies : Array[String] = []
+  skydive_set_actions(SkydiveUiActions::{
+    ..skydive_noop_actions(),
+    confirm_reply: fn(id, decision) { replies.push(id + ":" + decision) },
+  })
+  let live = SkydiveUiState::{
+    ..skydive_default_state(),
+    phase: "confirming",
+    confirm_id: "c-1",
+    confirm_action: "Delete file",
+    confirm_remaining_ms: 500,
+    confirm_total_ms: 10000,
+  }
+  if !skydive_confirm_can_allow(live) {
+    panic("active countdown must allow confirm")
+  }
+  skydive_set_state(live)
+  skydive_capsule_dispatch("confirm_allow", arg="stale-id")
+  if !replies.is_empty() || skydive_state_untracked().confirm_id != "c-1" {
+    panic("mismatched confirm_id must be ignored")
+  }
+  let expired = SkydiveUiState::{ ..live, confirm_remaining_ms: 0 }
+  if skydive_confirm_can_allow(expired) {
+    panic("expired countdown must forbid confirm_allow")
+  }
+  skydive_set_state(expired)
+  skydive_capsule_dispatch("confirm_allow", arg="c-1")
+  if !replies.is_empty() || skydive_state_untracked().confirm_id != "c-1" {
+    panic("expired confirm_allow must not invoke callback or reduce state")
+  }
+  skydive_capsule_dispatch("confirm_deny", arg="c-1")
+  if replies != ["c-1:deny"] || skydive_state_untracked().confirm_id != "" {
+    panic("expired confirm_deny must still cancel cleanly")
+  }
+  reset()
+}

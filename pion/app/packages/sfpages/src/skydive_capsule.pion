@@ -368,15 +368,19 @@ fn cua_speech_card(parent : view::View, speech : () -> String, hit : (view::View
   |> ignore
 }
 
-fn cua_control(row : view::View, label_key : String, icon : Option[comma_icons::Icon], click : () -> Unit, secondary~ : Bool = false) -> Unit {
+fn cua_control(row : view::View, label_key : String, icon : Option[comma_icons::Icon], click : () -> Unit, secondary~ : Bool = false, disabled? : () -> Bool) -> Unit {
   let label = fn() { sf::t(label_key) }
+  let is_off = match disabled {
+    Some(f) => f
+    Option::None => fn() { false }
+  }
   let btn_h = fn() {
     match icon {
       Some(_) => cua_button
       Option::None => cua_btn_h()
     }
   }
-  headless::button(row, label, fn(_) { click() }, fn(b : view::View, _button : headless::Button) -> Unit {
+  headless::button(row, label, fn(_) { if !signals::untracked(is_off) { click() } }, fn(b : view::View, _button : headless::Button) -> Unit {
     b
     .width(.By(fn() {
       Some(match icon {
@@ -389,14 +393,15 @@ fn cua_control(row : view::View, label_key : String, icon : Option[comma_icons::
     .radius(.By(fn() { btn_h() / 2.0 }), loc="src/sfpages/skydive_capsule.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive_capsule.pion@stillfail")
     .lies_along(.Is(.Middle), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    .alpha(.By(fn() { if is_off() { 0.45 } else { 1.0 } }), loc="src/sfpages/skydive_capsule.pion@stillfail")
     .ground(.By(fn() {
       let c = comma_ui::colors()
       if secondary {
-        if b.pointed_in() { c.bg_secondary } else { c.bg_primary }
+        if !is_off() && b.pointed_in() { c.bg_secondary } else { c.bg_primary }
       } else {
         match icon {
           Option::None => c.fg_primary
-          Some(_) => if b.pointed_in() { c.bg_tertiary } else { c.bg_secondary }
+          Some(_) => if !is_off() && b.pointed_in() { c.bg_tertiary } else { c.bg_secondary }
         }
       }
     }), loc="src/sfpages/skydive_capsule.pion@stillfail")
@@ -733,9 +738,9 @@ fn cua_confirm_card(parent : view::View, cid : String, action : String, total_ms
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive_capsule.pion@stillfail")
       .gap(.Is(comma_tokens::space_md), loc="src/sfpages/skydive_capsule.pion@stillfail")
       |> ignore
-      let _ = cid
-      cua_control(acts, "web-pages.skydive.capsule.confirmCancel", Option::None, fn() { settings::skydive_capsule_dispatch("confirm_deny") }, secondary=true)
-      cua_control(acts, "web-pages.skydive.capsule.confirmContinue", Option::None, fn() { settings::skydive_capsule_dispatch("confirm_allow") })
+      let expired = fn() { total_ms > 0 && remaining() <= 0 }
+      cua_control(acts, "web-pages.skydive.capsule.confirmCancel", Option::None, fn() { settings::skydive_capsule_dispatch("confirm_deny", arg=cid) }, secondary=true)
+      cua_control(acts, "web-pages.skydive.capsule.confirmContinue", Option::None, fn() { settings::skydive_capsule_dispatch("confirm_allow", arg=cid) }, disabled=expired)
     }, loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
   }, loc="src/sfpages/skydive_capsule.pion@stillfail")
   |> ignore
@@ -1227,11 +1232,13 @@ pub fn skydive_capsule_node(
       let cur = settings::skydive_state_untracked()
       if cur.confirm_id != "" {
         if k.code == ui::key_enter || k.code == ui::key_tab {
-          settings::skydive_capsule_dispatch("confirm_allow")
+          if settings::skydive_confirm_can_allow(cur) {
+            settings::skydive_capsule_dispatch("confirm_allow", arg=cur.confirm_id)
+          }
           return true
         }
         if k.code == ui::key_escape {
-          settings::skydive_capsule_dispatch("confirm_deny")
+          settings::skydive_capsule_dispatch("confirm_deny", arg=cur.confirm_id)
           return true
         }
       }

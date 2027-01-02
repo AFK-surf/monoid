@@ -3104,3 +3104,124 @@ test "voice_call R21 regressions: K05 seen set, K14 atomic terminal, K09/K12 pro
   ui::set_window_tree(fn(_, _) { fn(_) { () } })
   t.dispose()
 }
+
+test "voice_call R22: I02 preserves Committing dictation while cancelling Starting/Listening, and O12 health warnings" {
+  let told : Array[String] = []
+  let prev_speech = speech_record.v
+  speech_record.v = true
+  let t = ui::Tester::new(fn(_) { }, tree=fn(_) { }, w=120.0, h=80.0, platform=0)
+  let h = hostapi::host()
+  let prev_said = h.app_said
+  let prev_tell = h.app_tell
+  h.app_said = fn(name) {
+    if name == "speech.capabilities" { "{\"native\":true,\"pcm\":true,\"device\":true}" } else { "" }
+  }
+  h.app_tell = fn(name, arg) { told.push(name + " " + arg) }
+  let (src, pending_audio) = {
+    let pend : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let s = made_source(call=fn(name, _params, cb) {
+      if name == "voice.audio" {
+        pend.push(cb)
+      } else if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-r22"))])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    })
+    (s, pend)
+  }
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    auth_source: "standalone",
+    auth_status: "signed_in",
+    auth_email: "lin@example.com",
+  })
+
+  // I02: Committing dictation is NOT cancelled when voice call starts and settles into draft once.
+  voice_call_reset()
+  speech_let_go()
+  let put : Array[String] = []
+  speech_begin(src, "d-i02-vc", SpeechChoice::{ mode: SpeechMode::System, plugin: "", station: "", ports: "" }, "en", "", [], fn(w) { put.push(w) })
+  let g_dict = speech_capture_gen_now()
+  speech_heard("{\"event\":\"partial\",\"text\":\"kept\",\"gen\":" + g_dict.to_string() + "}", Option::None)
+  speech_finish(src, true)
+  vc_app_must(speech_phase.untracked() == SpeechPhase::Committing && !speech_is_capturing(), "I02: dictation entered Committing")
+  told.clear()
+  let ck = voice_call_chat_key(ChatRef::{ station: "ws-1/st-1", session: "s-r22", title: "R22", station_name: "dev", chat_id: "" })
+  let _ = voice_init_call_slot(src, "codex", "ws-1", "ws-1/st-1", ck, "R22", 0.0, "s-r22", "", "dev")
+  vc_app_must(speech_phase.untracked() == SpeechPhase::Committing, "I02: voice call start leaves Committing dictation intact")
+  let mut saw_cancel = false
+  for msg in told {
+    if msg.contains("reason\":\"cancel\"") { saw_cancel = true }
+  }
+  vc_app_must(!saw_cancel, "I02: voice call start must not send cancel for Committing dictation")
+  speech_heard("{\"event\":\"final\",\"text\":\"kept\",\"gen\":" + g_dict.to_string() + "}", Option::None)
+  speech_heard("{\"event\":\"ended\",\"gen\":" + g_dict.to_string() + "}", Option::None)
+  vc_app_must(put == ["kept"], "I02: Committing dictation settled once into draft")
+
+  // I01/I03 regression: Listening dictation IS cancelled synchronously on voice call start.
+  voice_call_reset()
+  speech_begin(src, "d-i03-vc", SpeechChoice::{ mode: SpeechMode::System, plugin: "", station: "", ports: "" }, "en", "", [], fn(_) { })
+  let g_live = speech_capture_gen_now()
+  speech_heard("{\"event\":\"partial\",\"text\":\"live\",\"gen\":" + g_live.to_string() + "}", Option::None)
+  vc_app_must(speech_is_capturing(), "I03: dictation is capturing")
+  told.clear()
+  let _ = voice_init_call_slot(src, "codex", "ws-1", "ws-1/st-1", ck, "R22", 0.0, "s-r22", "", "dev")
+  vc_app_must(!speech_is_capturing() && speech_phase.untracked() == SpeechPhase::Idle, "I03: Listening dictation cancelled on call start")
+
+  // O12: 4 scenarios (pure silence, 1 silent turn, 2 silent turns + PCM recovery, 15 in-flight + Ok recovery)
+  let mk_snap = fn(phase : String, at : String) -> Option[codec::Json] {
+    Some(settings::obj([
+      ("sessionId", settings::str("vs-r22")),
+      ("provider", settings::str("codex")),
+      ("chatKey", settings::str(ck)),
+      ("phase", settings::str(phase)),
+      ("muted", codec::Json::False),
+      ("userTranscript", settings::str("")),
+      ("assistantTranscript", settings::str(at)),
+      ("stopAgentSeq", codec::Json::Number(0.0, Option::None)),
+      ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+      ("errorCode", settings::str("")),
+      ("errorMessage", settings::str("")),
+    ]))
+  }
+  let g_call = voice_rt.start_gen
+  voice_call_state.set(VoiceCallState::{ ..voice_call_state.untracked(), session_id: "vs-r22", phase: "listening" })
+  // 1) Pure silence never warns
+  voice_sync_session(src, mk_snap("listening", ""), expected_gen=g_call)
+  vc_app_must(voice_call_state.untracked().audio_warning == "", "O12: pure silence must not warn")
+  // 2) Single silent turn does not warn yet
+  voice_sync_session(src, mk_snap("speaking", "hello"), expected_gen=g_call)
+  voice_sync_session(src, mk_snap("listening", "hello"), expected_gen=g_call)
+  vc_app_must(voice_call_state.untracked().audio_warning == "", "O12: single silent turn must not warn")
+  // 3) Second consecutive silent turn warns no_downlink, PCM recovers
+  voice_sync_session(src, mk_snap("speaking", "hello again"), expected_gen=g_call)
+  voice_finish_downlink_turn()
+  vc_app_must(voice_call_state.untracked().audio_warning == "no_downlink", "O12: 2 silent turns trigger no_downlink")
+  voice_on_downlink_pcm()
+  vc_app_must(voice_call_state.untracked().audio_warning == "", "O12: downlink PCM clears no_downlink")
+  // 4) 15 in-flight voice.audio frames trigger uplink_stalled, Ok recovers
+  voice_rt.capture_on = true
+  voice_rt.capture_started = true
+  voice_rt.capture_gen = 99L
+  let pcm = Bytes::new(640)
+  let mut i = 0
+  while i < 14 {
+    let _ = voice_speech_intercept(Some(settings::obj([("event", settings::str("pcm")), ("gen", codec::Json::Number(99.0, Option::None)), ("rms", codec::Json::Number(0.2, Option::None)), ("ms", codec::Json::Number(20.0, Option::None))])), Some(pcm))
+    i += 1
+  }
+  vc_app_must(voice_call_state.untracked().audio_warning == "", "O12: 14 in-flight frames do not warn")
+  let _ = voice_speech_intercept(Some(settings::obj([("event", settings::str("pcm")), ("gen", codec::Json::Number(99.0, Option::None)), ("rms", codec::Json::Number(0.2, Option::None)), ("ms", codec::Json::Number(20.0, Option::None))])), Some(pcm))
+  vc_app_must(voice_call_state.untracked().audio_warning == "uplink_stalled", "O12: 15 in-flight frames trigger uplink_stalled")
+  (pending_audio[0])(Ok(settings::obj([])))
+  vc_app_must(voice_call_state.untracked().audio_warning == "", "O12: Ok callback dropping in-flight < 15 clears uplink_stalled")
+
+  // Reset clears warning and counters
+  voice_call_reset()
+  vc_app_must(voice_call_state.untracked().audio_warning == "" && voice_rt.audio_in_flight == 0 && voice_rt.downlink_silent_turns == 0, "O12: reset clears warning and counters")
+
+  speech_record.v = prev_speech
+  h.app_said = prev_said
+  h.app_tell = prev_tell
+  t.dispose()
+}

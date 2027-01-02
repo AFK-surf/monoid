@@ -2177,3 +2177,52 @@ test "skydive capsule hides past step history and suppresses step bubbles duplic
   settings::reset()
   t.dispose()
 }
+
+test "H07: expired skydive confirm card blocks Continue click and Enter/Tab while Escape still denies" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  let replies : Array[String] = []
+  settings::skydive_set_actions(settings::SkydiveUiActions::{
+    ..settings::skydive_noop_actions(),
+    confirm_reply: fn(id, decision) { replies.push(id + ":" + decision) },
+  })
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    running: true,
+    capsule_open: true,
+    session_gen: 1,
+    phase: "confirming",
+    confirm_id: "c-exp",
+    confirm_action: "Confirm action",
+    confirm_remaining_ms: 0,
+    confirm_total_ms: 10000,
+    online: true,
+  })
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(root, hit_rects=fn(_) { })
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  match t.try_click(.Button, label=sf::t("web-pages.skydive.capsule.confirmContinue")) {
+    Ok(_) => ()
+    Err(_) => ()
+  }
+  t.key(ui::key_code_enter)
+  t.key(ui::key_tab)
+  t.draw()
+  if !replies.is_empty() || settings::skydive_state_untracked().confirm_id != "c-exp" {
+    panic("H07: expired confirm card must block click/Enter/Tab allow, got " + replies.join(","))
+  }
+  t.key(ui::key_escape)
+  t.draw()
+  if replies != ["c-exp:deny"] || settings::skydive_state_untracked().confirm_id != "" {
+    panic("H07: Escape must still deny expired confirm card, got " + replies.join(","))
+  }
+  settings::reset()
+  t.dispose()
+}

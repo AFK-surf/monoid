@@ -1061,7 +1061,7 @@ test "voice codex rtc and event delta deduplicate in all four arrival orders" {
     counts.push(rec.audio.length())
     let _ = (host.stop)(sid)
   }
-  ve_must(counts == [1, 1, 1, 1], "expected single PCM emit for rtc/delta/delta+rtc/rtc+delta, got \{counts[0]},\{counts[1]},\{counts[2]},\{counts[3]}")
+  ve_must(counts == [1, 1, 1, 1], "expected single PCM emit for rtc/delta/delta+rtc/rtc+delta, got " + counts[0].to_string() + "," + counts[1].to_string() + "," + counts[2].to_string() + "," + counts[3].to_string())
 }
 
 test "voice gemini setup timeout fails with connect_timeout and setupComplete cancels it" {

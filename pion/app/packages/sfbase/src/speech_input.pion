@@ -150,6 +150,11 @@ pub fn speech_offered(choice : SpeechChoice, can : SpeechCan, enabled~ : Option[
     Some(false) => true
     _ => false
   }
+  match choice.mode {
+    SpeechMode::Off => return false
+    SpeechMode::System => return can.native
+    _ => ()
+  }
   if speech_is_builtin(choice) {
     return can.pcm && can.device
   }
@@ -159,10 +164,19 @@ pub fn speech_offered(choice : SpeechChoice, can : SpeechCan, enabled~ : Option[
   }
   let named = choice.plugin != "" && choice.station != "" && !off
   match choice.mode {
-    SpeechMode::Off => false
-    SpeechMode::System => can.native
     SpeechMode::Device => can.pcm && can.device && named
     SpeechMode::Station => can.pcm && named
+    _ => false
+  }
+}
+
+///|
+/// Whether the microphone is actively capturing speech (`Starting` or `Listening`).
+/// `Committing` has already stopped capture and is only waiting for final transcription text.
+pub fn speech_is_capturing() -> Bool {
+  match speech_phase.untracked() {
+    SpeechPhase::Starting | SpeechPhase::Listening => true
+    _ => false
   }
 }
 
@@ -178,6 +192,7 @@ struct SpeechRun {
   mut seq : Int64
   held : Array[(Bytes, Int64)]
   mut held_bytes : Int
+  mut held_dropped : Bool
   mut ending : String
   mut src : Option[Source]
   mut done : (String) -> Unit
@@ -217,6 +232,7 @@ let speech_run : SpeechRun = SpeechRun::{
   seq: 0L,
   held: [],
   held_bytes: 0,
+  held_dropped: false,
   ending: "",
   src: Option::None,
   done: fn(_) { },
@@ -320,6 +336,7 @@ pub fn speech_begin(
   r.seq = 0L
   r.held.clear()
   r.held_bytes = 0
+  r.held_dropped = false
   r.ending = ""
   r.src = Some(src)
   r.done = done
@@ -406,6 +423,7 @@ pub fn speech_begin(
         let held = r.held.copy()
         r.held.clear()
         r.held_bytes = 0
+        r.held_dropped = false
         for h in held {
           speech_plugin_audio(src, h.0, h.1)
         }
@@ -590,6 +608,7 @@ fn speech_let_go() -> Unit {
   speech_run.src = Option::None
   speech_run.held.clear()
   speech_run.held_bytes = 0
+  speech_run.held_dropped = false
   speech_run.pcm.clear()
   speech_run.pcm_bytes = 0
   speech_level.set(0.0)
@@ -609,6 +628,7 @@ fn speech_fail(code : String, words : String) -> Unit {
   speech_run.src = Option::None
   speech_run.held.clear()
   speech_run.held_bytes = 0
+  speech_run.held_dropped = false
   speech_run.pcm.clear()
   speech_run.pcm_bytes = 0
   speech_level.set(0.0)
@@ -802,14 +822,11 @@ fn speech_clamp(x : Double) -> Double {
 /// The microphone's audio for a plugin's session: handed on, or held till it is begun.
 fn speech_pcm(b : Bytes, ms : Int64) -> Unit {
   let r = speech_run
-  if r.mode == SpeechMode::System {
+  if r.mode == SpeechMode::System || speech_phase.untracked() == SpeechPhase::Committing {
     return
   }
   // (a WAV-taking plugin's: kept till its end, given whole; full, ended as a commit)
   if r.wav {
-    if speech_phase.untracked() == SpeechPhase::Committing {
-      return
-    }
     if r.pcm_bytes + b.length() > speech_wav_most {
       match speech_source() {
         Some(src) => speech_finish(src, true)
@@ -827,6 +844,10 @@ fn speech_pcm(b : Bytes, ms : Int64) -> Unit {
     while r.held_bytes > speech_held_most && r.held.length() > 1 {
       r.held_bytes -= r.held[0].0.length()
       r.held.remove(0) |> ignore
+      if !r.held_dropped {
+        r.held_dropped = true
+        toast_later(sf::t("web-main.composer.speech.truncated"))
+      }
     }
     return
   }

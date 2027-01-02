@@ -1322,6 +1322,12 @@ pub fn skydive_error_words(raw : String) -> String {
 }
 
 ///|
+/// Whether a QCC confirmation card can still be allowed (present and countdown not expired).
+pub fn skydive_confirm_can_allow(s : SkydiveUiState) -> Bool {
+  s.confirm_id != "" && (s.confirm_total_ms <= 0 || s.confirm_remaining_ms > 0)
+}
+
+///|
 /// Dispatch a capsule button action (`pause`, `resume`, `stop`, `set_mic`, `confirm_allow`, `confirm_deny`, `close`).
 pub fn skydive_capsule_dispatch(action : String, arg~ : String = "") -> Unit {
   let cur = skydive_state_untracked()
@@ -1331,8 +1337,18 @@ pub fn skydive_capsule_dispatch(action : String, arg~ : String = "") -> Unit {
     "resume" => if skydive_capsule_can_resume(cur) { (acts.resume)() }
     "stop" => if skydive_capsule_can_stop(cur) { (acts.stop)() }
     "set_mic" => if !(acts.set_mic)(arg == "1") { return }
-    "confirm_allow" => if cur.confirm_id != "" { (acts.confirm_reply)(cur.confirm_id, "allow") }
-    "confirm_deny" => if cur.confirm_id != "" { (acts.confirm_reply)(cur.confirm_id, "deny") }
+    "confirm_allow" => {
+      if !skydive_confirm_can_allow(cur) || (arg != "" && arg != cur.confirm_id) {
+        return
+      }
+      (acts.confirm_reply)(cur.confirm_id, "allow")
+    }
+    "confirm_deny" => {
+      if cur.confirm_id == "" || (arg != "" && arg != cur.confirm_id) {
+        return
+      }
+      (acts.confirm_reply)(cur.confirm_id, "deny")
+    }
     "close" => (acts.close_capsule)()
     _ => ()
   }

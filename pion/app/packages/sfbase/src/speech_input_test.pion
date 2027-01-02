@@ -474,3 +474,52 @@ test "speech: capture_gen drops stale ended events from older captures without k
   speech_heard("{\"event\":\"ended\",\"gen\":" + g1.to_string() + "}", Option::None)
   spi_must(put == ["done"] && speech_phase.untracked() == SpeechPhase::Idle, "matching ended settles dictation")
 }
+
+test "speech: G01/G02 Off and System ignore stale builtin station preference" {
+  let stale_sys = SpeechChoice::{ mode: SpeechMode::System, plugin: "monoid.stt.gemini", station: speech_builtin_station, ports: "" }
+  let stale_off = SpeechChoice::{ mode: SpeechMode::Off, plugin: "monoid.stt.gemini", station: speech_builtin_station, ports: "" }
+  let can_native = SpeechCan::{ native: true, pcm: false, device: false }
+  let can_none = SpeechCan::{ native: false, pcm: true, device: true }
+  spi_must(speech_offered(stale_sys, can_native, enabled=Some(false)), "System with stale builtin station stays offered when native is available")
+  spi_must(!speech_offered(stale_sys, can_none), "System requires native capability")
+  spi_must(!speech_offered(stale_off, can_native), "Off stays hidden even with stale builtin station")
+}
+
+test "speech: G11 slow-start held buffer truncation toasts once" {
+  spi_reset()
+  reset()
+  let _ = spi_host("{\"native\":false,\"pcm\":true,\"device\":true}")
+  let (src, core) = spi_core()
+  speech_begin(src, "d-trunc", spi_choice(SpeechMode::Station), "", "", [], fn(_) { })
+  let chunk = Bytes::new(160000)
+  speech_pcm(chunk, 100L)
+  speech_pcm(chunk, 200L)
+  spi_must(toast_words() == "", "not truncated yet at 320000 bytes")
+  speech_pcm(chunk, 300L)
+  let first_toast = toast_words()
+  let first_n = app.toast.untracked().n
+  spi_must(first_toast != "" && speech_run.held_dropped, "first drop sets held_dropped and shows toast")
+  speech_pcm(chunk, 400L)
+  spi_must(app.toast.untracked().n == first_n, "subsequent drops do not repeat truncation toast")
+  (core.pending[0])(Ok(settings::obj([("sessionId", settings::str("stt-trunc")), ("mode", settings::str("stream"))])))
+  spi_must(!speech_run.held_dropped, "held_dropped clears after session starts")
+  speech_finish(src, false)
+  reset()
+}
+
+test "speech: I02 speech_is_capturing is false in Committing and speech_pcm drops late frames" {
+  spi_reset()
+  let _ = spi_host("{\"native\":false,\"pcm\":true,\"device\":true}")
+  let (src, core) = spi_core()
+  speech_begin(src, "d-i02", spi_choice(SpeechMode::Station), "", "", [], fn(_) { })
+  spi_must(speech_is_capturing(), "Starting is capturing")
+  (core.pending[0])(Ok(settings::obj([("sessionId", settings::str("stt-i02")), ("mode", settings::str("stream"))])))
+  spi_must(speech_is_capturing(), "Listening is capturing")
+  speech_finish(src, true)
+  spi_must(speech_phase.untracked() == SpeechPhase::Committing && !speech_is_capturing(), "Committing is not capturing")
+  let before_audio = spi_named(core.calls, "plugin.stt.audio").length()
+  speech_pcm(Bytes::new(640), 500L)
+  let after_audio = spi_named(core.calls, "plugin.stt.audio").length()
+  spi_must(after_audio == before_audio, "late PCM dropped during Committing")
+  speech_let_go()
+}
