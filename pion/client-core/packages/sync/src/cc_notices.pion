@@ -467,8 +467,11 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
   let changes : Array[present::NoticeRow] = []
   for r in rows {
     changes.push(present::NoticeRow::{ id: r.id, before: r.before, after: r.after })
-    // (`notices.ts` `changed`: a chat read or archived, its notifications taken off)
-    if !first && notice_row_withdrawn(r.before, r.after) { self.notify_withdrew(station + "/" + r.id, read=r.after is Some(_)) }
+    // (`notices.ts` `changed`: a chat read or archived, its notifications taken off. One archived, of a desktop alone: a phone's or
+    // a browser's push may have put what is newer under the same tag by the time its page takes it off)
+    if !first && notice_row_withdrawn(r.before, r.after) && (r.after is Some(_) || self.device_app == "desktop") {
+      self.notify_withdrew(station + "/" + r.id, read=r.after is Some(_))
+    }
   }
   let slack_users : Array[String] = []
   for u in present::cj_arr(self.chat_overview_warm(station).unwrap_or(base_codec::Json::Null), "slackUsers") {
