@@ -1,0 +1,108 @@
+// Tests that silently downgraded turns stamp per-message `agent_identity` (and `#live` identity) with the
+// actual responding model without mutating `sessions.model`, across repeated turns, recovery, mid-turn
+// reconfiguration, and station handover.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+
+test "downgraded turn stamps per-message agent_identity with actual model while keeping sessions.model" (w : World) {
+  let f = rch_fixture(w, "md-id")
+  debug_assert(
+    f.db.run("UPDATE sessions SET model='claude-opus-5-5', effort='high', runtime='claude' WHERE key=?1", [base_codec::json_str(f.key)]).is_ok(),
+    "seed opus 5.5",
+  )
+  let post = fn(text : String) -> String {
+    let out = post_state_at(f.db, f.owner, f.key, app_json("{\"to\":\"CHAT/100.1\",\"text\":\"" + text + "\"}"), true, 2100L)
+    debug_assert(!(prop(out, "isError") is Bool(true)), "posted: " + base_codec::json_stringify(out))
+    match f.db.first("SELECT agent_identity FROM entries WHERE thread=1 AND text=?1", [base_codec::json_str(text)]) {
+      Ok(Some(r)) => text_column(r, "agent_identity")
+      _ => panic("missing posted entry")
+    }
+  }
+
+  // Before downgrade: configured model.
+  debug_assert(post("before") == "{\"model\":\"claude-opus-5-5\",\"effort\":\"high\",\"runtime\":\"claude\"}", "before downgrade")
+
+  // Turn 1 silently downgraded to claude-opus-4-8.
+  model_downgraded_mid_turn(f.db, f.owner, f.key, "turn-1", "claude-opus-5-5", "claude-opus-4-8")
+  debug_assert(post("during-t1") == "{\"model\":\"claude-opus-4-8\",\"effort\":\"high\",\"runtime\":\"claude\"}", "turn 1 post uses actual downgraded model")
+  debug_assert(
+    posts_as_for(f.db, f.owner, f.key) == Some("{\"model\":\"claude-opus-4-8\",\"effort\":\"high\",\"runtime\":\"claude\"}"),
+    "posts_as_for reflects actual downgraded model for connects and async retries",
+  )
+  let saved_model = match f.db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(f.key)]) {
+    Ok(Some(r)) => text_column(r, "model")
+    _ => panic("missing session")
+  }
+  debug_assert(saved_model == "claude-opus-5-5", "sessions.model stays configured requested model")
+
+  // Turn 2 on the same downgraded session: its posts name the configured model until a reply shows 4-8 again.
+  f.owner.active_drop(f.key)
+  f.owner.active_put(f.key, hpa_make_run("turn-2", 2L))
+  debug_assert(post("t2-before-obs") == "{\"model\":\"claude-opus-5-5\",\"effort\":\"high\",\"runtime\":\"claude\"}", "fresh turn starts clean before observing downgrade")
+  model_downgraded_mid_turn(f.db, f.owner, f.key, "turn-2", "claude-opus-5-5", "claude-opus-4-8")
+  debug_assert(post("during-t2") == "{\"model\":\"claude-opus-4-8\",\"effort\":\"high\",\"runtime\":\"claude\"}", "turn 2 post still stamps actual downgraded model")
+
+  // Recovery clears actual_turn_model so subsequent posts return to configured model.
+  model_recovered_mid_turn(f.db, f.owner, f.key, "turn-2", "claude-opus-5-5", "claude-opus-5-5")
+  debug_assert(actual_turn_model(f.owner, f.key) is None, "recovery clears actual turn model")
+  debug_assert(post("after-recovery") == "{\"model\":\"claude-opus-5-5\",\"effort\":\"high\",\"runtime\":\"claude\"}", "post after recovery returns to configured model")
+
+  f.end()
+}
+
+test "downgraded agent_identity composes with mid-turn reconfiguration and preserves across handover" (w : World) {
+  let f = rch_fixture(w, "md-id-cfg")
+  debug_assert(
+    f.db.run("UPDATE sessions SET model='claude-opus-5-5', effort='high', runtime='claude' WHERE key=?1", [base_codec::json_str(f.key)]).is_ok(),
+    "seed opus 5.5",
+  )
+  // Order A: downgrade first, then reconfigure next turn to sonnet/low.
+  model_downgraded_mid_turn(f.db, f.owner, f.key, "turn-1", "claude-opus-5-5", "claude-opus-4-8")
+  f.configure("claude-sonnet-4-5", "low")
+  let out = post_state_at(f.db, f.owner, f.key, app_json("{\"to\":\"CHAT/100.1\",\"text\":\"after-cfg\"}"), true, 2150L)
+  debug_assert(!(prop(out, "isError") is Bool(true)), "post after mid-turn cfg")
+  let got = match f.db.first("SELECT agent_identity FROM entries WHERE thread=1 AND text='after-cfg'", []) {
+    Ok(Some(r)) => text_column(r, "agent_identity")
+    _ => panic("missing entry")
+  }
+  debug_assert(got == "{\"model\":\"claude-opus-4-8\",\"effort\":\"high\",\"runtime\":\"claude\"}", "keeps running effort/runtime with actual downgraded model: " + got)
+  debug_assert(posts_as_for(f.db, f.owner, f.key) == Some(got), "posts_as_for matches post_state_at")
+
+  // Handover without changed_runs preserves actualModel without setting stale/restart.
+  f.owner.active_drop(f.key)
+  let _ = f.owner.failover.turn_ends.changed_runs.remove(f.key)
+  let _ = f.owner.failover.turn_ends.actual_models.remove(f.key)
+  f.owner.active_put(f.key, hpa_make_run("turn-2", 2L))
+  note_actual_turn_model(f.owner, f.key, "turn-2", "claude-opus-4-8")
+  let snaps = with_actual_models(f.owner, with_changed_runs(f.owner, [left_snapshot(f.key, "claude", 0L, base_codec::json_obj([("id", base_codec::json_str("turn-2"))]), None)]))
+  debug_assert(field(snaps[0], "actualModel") == "claude-opus-4-8", "snapshot carries actualModel")
+  debug_assert(!(prop(snaps[0], "stale") is Bool(true)), "actualModel alone does not mark stale")
+  debug_assert(!(prop(snaps[0], "restart") is Bool(true)), "actualModel alone does not mark restart")
+
+  // Taking up handover restores actualModel only when turn id matches.
+  let owner2 = wt_test_owner(f.dir)
+  owner2.active_put(f.key, hpa_make_run("turn-2", 2L))
+  take_up_actual_models(owner2, handed_actual_models(snaps))
+  debug_assert(actual_turn_model(owner2, f.key) == Some("claude-opus-4-8"), "handover restores actualModel for matching turn")
+
+  let owner3 = wt_test_owner(f.dir)
+  owner3.active_put(f.key, hpa_make_run("turn-other", 2L))
+  take_up_actual_models(owner3, handed_actual_models(snaps))
+  debug_assert(actual_turn_model(owner3, f.key) is None, "handover ignores actualModel for mismatched turn")
+
+  // Order B: reconfigure first, then downgrade arrives on the running turn.
+  f.owner.active_drop(f.key)
+  f.owner.active_put(f.key, hpa_make_run("turn-3", 2L))
+  let _ = f.owner.failover.turn_ends.changed_runs.remove(f.key)
+  let _ = f.owner.failover.turn_ends.actual_models.remove(f.key)
+  f.configure("claude-haiku-4-5", "medium")
+  model_downgraded_mid_turn(f.db, f.owner, f.key, "turn-3", "claude-sonnet-4-5", "claude-haiku-4-5")
+  debug_assert(
+    posts_as_for(f.db, f.owner, f.key) == Some("{\"model\":\"claude-haiku-4-5\",\"effort\":\"low\",\"runtime\":\"claude\"}"),
+    "configure-then-downgrade still stamps actual downgraded model on running turn",
+  )
+
+  f.end()
+}

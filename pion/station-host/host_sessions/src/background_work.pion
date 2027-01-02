@@ -226,7 +226,7 @@ fn set_model_request(turn : String, model : String) -> String {
 // `expires`: when the login a process in a terminal holds runs out. None for one in print mode, whose token is renewed
 // as it runs: Node gives no turn to a process said to be about to run out, and starts only a terminal's again.
 // `names`: whether it says by name what it reads (claude_reads.pion), left out where it is not known to.
-fn claude_snapshot(id : String, runner : String, turn : parse_claude::Turn, expires : Option[Int64], names~ : Bool = false) -> String {
+fn claude_snapshot(id : String, runner : String, turn : parse_claude::Turn, expires : Option[Int64], names~ : Bool = false, warm_init~ : String = "") -> String {
   let tasks : Array[(String, base_codec::Json)] = []
   for item in turn.tasks.unwrap_or([]) {
     let (_, t) = item
@@ -250,10 +250,21 @@ fn claude_snapshot(id : String, runner : String, turn : parse_claude::Turn, expi
     ("live", base_codec::json_null()),
   ]
   if names { said.push(("names", base_codec::json_bool(true))) }
+  if is_concrete_model(warm_init) { said.push(("initModel", base_codec::json_str(warm_init.trim()))) }
   base_codec::json_stringify(base_codec::json_obj(said))
 }
 
 fn snapshot_names(snap : String) -> Bool { match base_codec::json_parse(snap) { Ok(said) => prop(said, "names") is Bool(true); Err(_) => false } }
+
+fn snapshot_init_model(snap : String) -> String {
+  match base_codec::json_parse(snap) {
+    Ok(said) => {
+      let m = field(said, "initModel").trim()
+      if is_concrete_model(m) { m } else { "" }
+    }
+    Err(_) => ""
+  }
+}
 
 // The tasks a snapshot of a Claude Code process says it runs.
 fn snapshot_tasks(snap : String) -> Array[(Array[Int], parse_claude::Task)] {

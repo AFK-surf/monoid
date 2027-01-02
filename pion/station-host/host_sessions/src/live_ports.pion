@@ -134,6 +134,7 @@ fn live_ports_for(
   on_live : (String, String) -> Unit,
   on_log_line : (String) -> Unit,
   on_count_cb : (String) -> Unit = fn(_ : String) -> Unit { () },
+  identity_of_cb : Option[(String) -> Option[base_codec::Json]] = None,
 ) -> station_sessions_host::LiveHostPorts {
   let reader = live_reader_state()
   station_sessions_host::LiveHostPorts::{
@@ -202,7 +203,9 @@ fn live_ports_for(
       let _ = load_catalog_prices_into_reader_state(pricing, data)
       live_session_usage(db, pricing, key)
     },
-    identity_of: fn(key : String) -> Option[base_codec::Json] { live_session_identity(db, key) },
+    identity_of: fn(key : String) -> Option[base_codec::Json] {
+      match identity_of_cb { Some(f) => f(key); None => live_session_identity(db, key) }
+    },
   }
 }
 
@@ -213,6 +216,9 @@ fn Remoting::live_ports(self : Remoting) -> station_sessions_host::LiveHostPorts
     fn(key : String, text : String) -> Unit { self.events.tell_live(key, text) },
     fn(line : String) -> Unit { io_eprintln(self.world(), line) },
     on_count_cb=fn(key : String) -> Unit { (self.on_usage_count)(key) },
+    identity_of_cb=Some(fn(key : String) -> Option[base_codec::Json] {
+      match self.live_identity_of { Some(f) => f(key); None => live_session_identity(self.db, key) }
+    }),
   )
 }
 
