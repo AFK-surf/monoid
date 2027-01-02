@@ -1,0 +1,294 @@
+import "base_codec"
+import "host_connects"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+fn btgdl_ck(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("builtin_telegram_deadline: " + msg) }
+}
+
+fn btgdl_dir(tag : String) -> String {
+  let d = "/tmp/sf-btgdl-" + tag + "-" + (clock_monotonic_us() / 1000L).to_string() + "-" + clock_monotonic_us().to_string()
+  btgdl_ck(station_sys::mkdir_p(d + "/media"), "mkdir " + d)
+  d
+}
+
+test "builtin_tg: queued deadline expiry and req_cancelled prevent send and release staged file once" (w : World) {
+  station_sys::set_world(w)
+  let d = btgdl_dir("queue")
+  let mdir = d + "/media"
+  let src_file = d + "/photo.bin"
+  btgdl_ck(station_sys::write_file_atomic(src_file, "img-bytes".to_bytes(), mode=384), "write src file")
+
+  // 1. Queued post expires while driver is blocked (inbox not drained): 0 sends, staged file released once.
+  let inbox1 = host_plugins::ConnectInbox::new()
+  let stop1 = host_runtime::CancelToken::new()
+  let run1 = mk_test_tg_run(1L, "tg-dl-1", mdir, inbox=Some(inbox1), stop=stop1)
+  let dl1 = clock_monotonic_us() / 1000L + 60L
+  let res1 = builtin_tg_post(run1, inbox1, stop1, "tg_1", "tg_1", "", "hello", None, [src_file], deadline_ms=dl1)
+  btgdl_ck(match res1 { Err(e) => e.text.contains("in time"); Ok(_) => false }, "expired queued post returns timeout error")
+  let items1 = inbox1.waiting()
+  btgdl_ck(items1.length() == 1, "expected 1 queued item in blocked inbox")
+  let mut sends1 = 0
+  let mut released1 = 0
+  for item in items1 {
+    match item {
+      host_plugins::InboxItem::PostV2Owned(_, md, handles, _, _, slot) => {
+        btgdl_ck(handles.length() == 1, "expected 1 staged handle")
+        let p = md + "/" + handles[0]
+        btgdl_ck(station_sys::read_file_strict(p) is Ok(_), "staged file present before driver drains")
+        if !slot.begin() {
+          host_plugins::release_staged_media(md, handles)
+          released1 = released1 + 1
+        } else {
+          sends1 = sends1 + 1
+        }
+        btgdl_ck(station_sys::read_file_strict(p) is Err(_), "staged file deleted after single release")
+      }
+      _ => panic("unexpected inbox item kind for case 1")
+    }
+  }
+  btgdl_ck(sends1 == 0 && released1 == 1, "deadline expiry skipped send and released staged file exactly once")
+
+  // 2. Queued post cancelled by req_cancelled while driver is blocked: 0 sends, staged file released once.
+  let inbox2 = host_plugins::ConnectInbox::new()
+  let stop2 = host_runtime::CancelToken::new()
+  let run2 = mk_test_tg_run(2L, "tg-dl-2", mdir, inbox=Some(inbox2), stop=stop2)
+  let req_c2 = AtomicInt::new(0)
+  let done2 : Channel[Result[String, host_connects::TgPostError]] = Channel::new(1)
+  let mut items2 : Array[host_plugins::InboxItem] = []
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let r = builtin_tg_post(
+        run2,
+        inbox2,
+        stop2,
+        "tg_2",
+        "tg_2",
+        "",
+        "hello-cancel",
+        None,
+        [src_file],
+        deadline_ms=clock_monotonic_us() / 1000L + 10000L,
+        req_cancelled=Some(req_c2),
+      )
+      let _ = done2.send(r)
+    })
+    // Wait until item is actually enqueued in the blocked inbox before flipping req_cancelled.
+    let spin_dl = clock_monotonic_us() / 1000L + 2000L
+    let sl : Channel[Bool] = Channel::new(1)
+    while items2.length() == 0 && clock_monotonic_us() / 1000L < spin_dl {
+      items2 = inbox2.waiting()
+      if items2.length() == 0 { let _ = sl.recv_timeout(5L) }
+    }
+    btgdl_ck(items2.length() == 1, "case 2 item enqueued in inbox")
+    req_c2.store(1)
+    match done2.recv_timeout(3000L) {
+      Ok(Some(Err(e))) => btgdl_ck(e.text.contains("stopped"), "cancelled queued post returns stopped error, got " + e.text)
+      _ => panic("expected cancelled error from queued post")
+    }
+  })
+  let mut sends2 = 0
+  let mut released2 = 0
+  for item in items2 {
+    match item {
+      host_plugins::InboxItem::PostV2Owned(_, md, handles, _, _, slot) => {
+        btgdl_ck(handles.length() == 1, "expected 1 staged handle for case 2")
+        let p = md + "/" + handles[0]
+        btgdl_ck(station_sys::read_file_strict(p) is Ok(_), "case 2 staged file present before driver drains")
+        if !slot.begin() {
+          host_plugins::release_staged_media(md, handles)
+          released2 = released2 + 1
+        } else {
+          sends2 = sends2 + 1
+        }
+        btgdl_ck(station_sys::read_file_strict(p) is Err(_), "case 2 staged file deleted after single release")
+      }
+      _ => panic("unexpected inbox item kind for case 2")
+    }
+  }
+  btgdl_ck(sends2 == 0 && released2 == 1, "req_cancelled skipped send and released staged file exactly once")
+
+  // Pre-expired and pre-cancelled posts enqueue nothing and stage no files.
+  let inbox_pre = host_plugins::ConnectInbox::new()
+  let run_pre = mk_test_tg_run(3L, "tg-dl-pre", mdir, inbox=Some(inbox_pre), stop=stop2)
+  let past_dl = clock_monotonic_us() / 1000L - 10L
+  btgdl_ck(builtin_tg_post(run_pre, inbox_pre, stop2, "tg_3", "tg_3", "", "late", None, [src_file], deadline_ms=past_dl) is Err(_), "pre-expired post rejected")
+  btgdl_ck(builtin_tg_post(run_pre, inbox_pre, stop2, "tg_3", "tg_3", "", "canc", None, [src_file], req_cancelled=Some(req_c2)) is Err(_), "pre-cancelled post rejected")
+  builtin_tg_working(run_pre, inbox_pre, stop2, "tg_3", "tg_3", "Working", deadline_ms=past_dl)
+  builtin_tg_working(run_pre, inbox_pre, stop2, "tg_3", "tg_3", "Working", req_cancelled=Some(req_c2))
+  btgdl_ck(inbox_pre.waiting().length() == 0, "pre-expired/pre-cancelled ops enqueue nothing")
+}
+
+test "builtin_tg: 429 retry_after honors deadline_ms and req_cancelled without empty sleep or retry" (w : World) {
+  station_sys::set_world(w)
+  let map_err = fn(e : String) -> host_connects::TgPostError {
+    host_connects::TgPostError::{ text: e, never: false }
+  }
+
+  // retry_after (5s) exceeds remaining deadline (500ms): exits immediately with 0 waits and 0 retry sends.
+  let stop1 = host_runtime::CancelToken::new()
+  let mut calls1 = 0
+  let waits1 : Array[Int64] = []
+  let res1 = builtin_tg_post_retry_loop(
+    stop1,
+    fn(_) {
+      calls1 = calls1 + 1
+      Err("rate_limited:5:1:0:100")
+    },
+    fn(ms) { waits1.push(ms) },
+    map_err,
+    deadline_ms=clock_monotonic_us() / 1000L + 500L,
+  )
+  btgdl_ck(match res1 { Err(e) => e.text.contains("in time"); Ok(_) => false }, "429 past deadline returned timeout")
+  btgdl_ck(calls1 == 1 && waits1.length() == 0, "429 past deadline performed 0 sleeps and 0 retries")
+
+  // req_cancelled set during 429 wait: 0 retry sends.
+  let stop2 = host_runtime::CancelToken::new()
+  let req_c2 = AtomicInt::new(0)
+  let mut calls2 = 0
+  let res2 = builtin_tg_post_retry_loop(
+    stop2,
+    fn(_) {
+      calls2 = calls2 + 1
+      Err("rate_limited:5:1:0:100")
+    },
+    fn(_) { req_c2.store(1) },
+    map_err,
+    deadline_ms=clock_monotonic_us() / 1000L + 10000L,
+    req_cancelled=Some(req_c2),
+  )
+  btgdl_ck(match res2 { Err(e) => e.text.contains("stopped"); Ok(_) => false }, "429 cancelled during wait returned stopped")
+  btgdl_ck(calls2 == 1, "429 cancelled during wait did not retry")
+
+  // Pre-expired and pre-cancelled loops make 0 attempts.
+  let mut calls_pre = 0
+  btgdl_ck(builtin_tg_post_retry_loop(stop1, fn(_) { calls_pre = calls_pre + 1; Ok("x") }, fn(_) { () }, map_err, deadline_ms=clock_monotonic_us() / 1000L - 5L) is Err(_), "pre-expired loop fails")
+  btgdl_ck(builtin_tg_post_retry_loop(stop1, fn(_) { calls_pre = calls_pre + 1; Ok("x") }, fn(_) { () }, map_err, req_cancelled=Some(req_c2)) is Err(_), "pre-cancelled loop fails")
+  btgdl_ck(calls_pre == 0, "pre-expired/pre-cancelled loop performed 0 attempts")
+
+  // Download 429 exceeding remaining deadline exits without sleeping or retrying.
+  let d = btgdl_dir("dl429")
+  let dl_inbox = host_plugins::ConnectInbox::new()
+  let dl_run = mk_test_tg_run(4L, "tg-dl-429", d + "/media", inbox=Some(dl_inbox), stop=stop1)
+  let words = host_upkeep::config_lang(w, d)
+  let dl_calls = AtomicInt::new(0)
+  let dl_stop_drv = host_runtime::CancelToken::new()
+  let dl_done : Channel[Result[String, String]] = Channel::new(1)
+  let t0 = clock_monotonic_us() / 1000L
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let r = match builtin_tg_download(dl_run, dl_inbox, "f.bin", "tg-file:F1", stop1, words, deadline_ms=clock_monotonic_us() / 1000L + 500L) {
+        Ok(b) => Ok(b.to_string())
+        Err(e) => Err(e)
+      }
+      let _ = dl_done.send(r)
+    })
+    let spin_dl = clock_monotonic_us() / 1000L + 2000L
+    let sl : Channel[Bool] = Channel::new(1)
+    let mut dl_items : Array[host_plugins::InboxItem] = []
+    while !host_runtime::cancelled(dl_stop_drv) && dl_items.length() == 0 && clock_monotonic_us() / 1000L < spin_dl {
+      dl_items = dl_inbox.waiting()
+      if dl_items.length() == 0 { let _ = sl.recv_timeout(5L) }
+    }
+    for item in dl_items {
+      match item {
+        host_plugins::InboxItem::MediaDownloadOwned(_, _, slot) => {
+          if slot.begin() {
+            let _ = dl_calls.fetch_add(1)
+            slot.deliver(Err("rate_limited:5:0:0:"))
+          }
+        }
+        _ => ()
+      }
+    }
+    match dl_done.recv_timeout(3000L) {
+      Ok(Some(Err(e))) => btgdl_ck(e.contains("in time"), "download 429 past deadline returned timeout, got " + e)
+      _ => panic("expected timeout error from download 429")
+    }
+  })
+  let elapsed = clock_monotonic_us() / 1000L - t0
+  btgdl_ck(dl_calls.load() == 1 && elapsed < 2000L, "download 429 past deadline skipped sleep and retry")
+
+  // builtin_tg_wait_retry wakes promptly when req_cancelled flips during a long 429 sleep.
+  let stop_w = host_runtime::CancelToken::new()
+  let req_w = AtomicInt::new(0)
+  let w_entered : Channel[Bool] = Channel::new(1)
+  let tw0 = clock_monotonic_us() / 1000L
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = w_entered.recv_timeout(2000L)
+      req_w.store(1)
+    })
+    let _ = w_entered.send(true)
+    builtin_tg_wait_retry(stop_w, Some(req_w), 30000L, deadline_ms=clock_monotonic_us() / 1000L + 35000L)
+  })
+  btgdl_ck(clock_monotonic_us() / 1000L - tw0 < 2000L, "builtin_tg_wait_retry woke promptly on req_cancelled")
+}
+
+test "builtin_tg: valid control post succeeds once and card_ended skips claim on expiry or cancel" (w : World) {
+  station_sys::set_world(w)
+  let d = btgdl_dir("ctrl")
+  let mdir = d + "/media"
+  let inbox = host_plugins::ConnectInbox::new()
+  let stop = host_runtime::CancelToken::new()
+  let run = mk_test_tg_run(5L, "tg-dl-ctrl", mdir, inbox=Some(inbox), stop=stop)
+  let req_ok = AtomicInt::new(0)
+  let post_done : Channel[Result[String, host_connects::TgPostError]] = Channel::new(1)
+  let post_calls = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let r = builtin_tg_post(
+        run,
+        inbox,
+        stop,
+        "tg_5",
+        "tg_5",
+        "",
+        "valid message",
+        None,
+        [],
+        deadline_ms=clock_monotonic_us() / 1000L + 5000L,
+        req_cancelled=Some(req_ok),
+      )
+      let _ = post_done.send(r)
+    })
+    let spin_dl = clock_monotonic_us() / 1000L + 2000L
+    let sl : Channel[Bool] = Channel::new(1)
+    let mut post_items : Array[host_plugins::InboxItem] = []
+    while post_items.length() == 0 && clock_monotonic_us() / 1000L < spin_dl {
+      post_items = inbox.waiting()
+      if post_items.length() == 0 { let _ = sl.recv_timeout(5L) }
+    }
+    for item in post_items {
+      match item {
+        host_plugins::InboxItem::PostV2Owned(_, _, _, _, _, slot) => {
+          if slot.begin() {
+            let _ = post_calls.fetch_add(1)
+            slot.deliver(Ok(host_plugins::ConnectPostResult::{ message_id: "tg-msg-1", thread_id: "" }))
+          }
+        }
+        _ => panic("unexpected inbox item in valid control post")
+      }
+    }
+    match post_done.recv_timeout(3000L) {
+      Ok(Some(Ok(id))) => btgdl_ck(id == "tg-msg-1", "valid control post returned message_id")
+      _ => panic("expected Ok from valid control post")
+    }
+  })
+  btgdl_ck(post_calls.load() == 1, "valid control post sent exactly once")
+
+  // card_ended: expired deadline_ms and set req_cancelled must NOT claim telegram_claim_answered.
+  let cid = "tg-card-dl-" + clock_monotonic_us().to_string()
+  let card_run = mk_test_tg_run(6L, cid, mdir, inbox=Some(inbox), stop=stop)
+  let card = base_codec::json_obj([("type", base_codec::json_str("options"))])
+  let past_dl = clock_monotonic_us() / 1000L - 5L
+  let req_canc = AtomicInt::new(1)
+  let ce_exp = builtin_tg_card_ended(card_run, inbox, stop, "tg_77", "tg_77", "901", card, "Ended", "", deadline_ms=past_dl)
+  btgdl_ck(match ce_exp { Err(e) => e.contains("in time"); Ok(_) => false }, "expired card_ended returned timeout")
+  let ce_canc = builtin_tg_card_ended(card_run, inbox, stop, "tg_77", "tg_77", "901", card, "Ended", "", req_cancelled=Some(req_canc))
+  btgdl_ck(match ce_canc { Err(e) => e.contains("stopped"); Ok(_) => false }, "cancelled card_ended returned stopped")
+  btgdl_ck(host_connects::telegram_claim_answered(cid, "77", "901"), "card_ended did not consume telegram_claim_answered on expiry or cancel")
+}
