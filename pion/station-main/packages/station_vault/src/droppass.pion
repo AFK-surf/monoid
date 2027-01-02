@@ -24,10 +24,12 @@ fn lease_url(j : base_codec::Json) -> Result[String,String] {
   let v = station_common::json_str_field(j,"vault").unwrap_or("")
   let id = station_common::json_str_field(j,"id").unwrap_or("")
   if !origin.starts_with("https://") || !is_lower_hex_exact(v,32) || !is_lower_hex_exact(id,32) { return Err("lease_unavailable") }
-  let a = origin.slice(8,origin.length())
-  if let Err(_) = parse_authority(if a.contains(":") { a } else { a + ":443" }) { return Err("lease_unavailable") }
+  let end = if origin.ends_with("/") && origin.length() > 8 { origin.length() - 1 } else { origin.length() }
+  let a = origin.slice(8,end)
+  let has_port = if a.starts_with("[") { a.contains("]:") } else { a.contains(":") }
+  if let Err(_) = parse_authority(if has_port { a } else { a + ":443" }) { return Err("lease_unavailable") }
   if a.trim() != a || a.ends_with(":") || lease_bytes_len(j,"local_half")? != 32 || lease_bytes_len(j,"token")? != 32 || lease_bytes_len(j,"nonce")? != 12 || lease_bytes_len(j,"ciphertext")? < 16 { return Err("lease_unavailable") }
-  Ok(origin + "/v4/vaults/" + v + "/leases/" + id + "/claim")
+  Ok("https://" + a + "/v4/vaults/" + v + "/leases/" + id + "/claim")
 }
 
 pub fn claim_value(j : base_codec::Json,post : (String,Bytes) -> Result[(Int,Bytes),String],now : () -> Int64) -> Result[String,String] {
