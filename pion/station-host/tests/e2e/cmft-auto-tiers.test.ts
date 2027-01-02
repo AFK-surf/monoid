@@ -221,7 +221,17 @@ test("a Comma connect's automatic run: answered at once, its first turn held for
   const db = () => new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
   const row = (key: string) => { const d = db(); try { return d.prepare("SELECT s.runtime, s.model, s.effort, c.meta_json FROM sessions s JOIN cloud_channel_sessions c ON c.chat_key=s.key WHERE s.key=?").get(key) as Json; } finally { d.close(); } };
   const inbound = (key: string) => { const d = db(); try { return (d.prepare("SELECT COUNT(*) n FROM cloud_channel_inbound WHERE chat_key=?").get(key) as Json).n; } finally { d.close(); } };
-  const ran = () => (existsSync(turns) ? readFileSync(turns, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const ran = (): Json[] => {
+    if (!existsSync(turns)) return [];
+    try {
+      const raw = readFileSync(turns, "utf8");
+      const end = raw.lastIndexOf("\n");
+      if (end < 0) return [];
+      return raw.slice(0, end).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    } catch {
+      return [];
+    }
+  };
   const frame = (thread: string, id: string, text: string) => ({
     id, thread_key: `cmft:worker:${thread}`, title: thread, sender: "Ada", text, context_rev: 1,
     metadata: { project_id: "p1", agent_id: "a1", cft_session_id: `s-${thread}`, role: "worker", conversation_id: `cv-${thread}`, source_message_id: `sm-${id}` },
@@ -229,7 +239,8 @@ test("a Comma connect's automatic run: answered at once, its first turn held for
   try {
     const mcpPort = await waitFor("mcp.json", () => {
       const p = join(data, "run", "mcp.json");
-      return existsSync(p) ? (JSON.parse(readFileSync(p, "utf8")).port as number) : null;
+      if (!existsSync(p)) return null;
+      try { return (JSON.parse(readFileSync(p, "utf8")).port as number) || null; } catch { return null; }
     });
     await waitFor("metadata", () => comma.frames.find((f) => f.type === "metadata"));
     // The station's own check verified the decision model (kept as a refresh keeps it).
