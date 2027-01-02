@@ -157,7 +157,7 @@ pub fn MarksMemo::changing_changed(
   before_gen : Int64,
   after_gen : Int64,
 ) -> Unit {
-  if !self.changing_loaded || self.changing_gen != before_gen || self.db_id != db_id { return }
+  if self.db_id != db_id || !self.changing_guard.expect_span(before_gen, after_gen) { return }
   for write in writes {
     let (st, id, next) = write
     let c = self.changing_station(st)
@@ -179,12 +179,10 @@ pub fn MarksMemo::changing_changed(
       c.rev = self.next_rev
     }
   }
-  self.changing_gen = after_gen
 }
 
 fn MarksMemo::changing_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[Map[String, MarksChanging]] {
-  let gen = db.table_generation("changing")
-  if self.changing_loaded && self.changing_gen == gen && self.db_id == db.id {
+  if self.changing_guard.is_current(db) {
     return sql::SqlResult::Ok(self.changing_by_station)
   }
   let rows = match store::list_all_changing(db) {
@@ -225,8 +223,7 @@ fn MarksMemo::changing_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[Ma
     }
   }
   self.db_id = db.id
-  self.changing_gen = gen
-  self.changing_loaded = true
+  let _ = self.changing_guard.settle(db)
   sql::SqlResult::Ok(self.changing_by_station)
 }
 

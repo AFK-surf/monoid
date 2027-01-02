@@ -78,3 +78,72 @@ test "workspaceMarks: full reads preserve pending keys for both summary caches a
   assert_eq(read(false), 3)
   assert_eq(read(true), 3)
 }
+
+test "R23 marks DbGuard caches invalidate on savepoint rollback, table write, and db switch" {
+  let (db, sh, dir, path) = w200_wal_open("r23-views-guards")
+  let (db2, sh2, dir2, path2) = w200_wal_open("r23-views-guards-2")
+  w200_roster(db, 1)
+  w200_roster(db2, 1)
+  let st = w200_st(1)
+  w200_put_chat(db, st, "c1", 10, 2, "Quiet", "[]")
+  let _ = w200_ok(db.run("INSERT OR REPLACE INTO outbox (station, thread, json) VALUES (?, 10, '[{\"id\":\"m1\",\"state\":\"failed\",\"text\":\"boom\"}]')", params=[base_codec::json_str(st)]))
+  let _ = w200_ok(db.run("INSERT OR REPLACE INTO changing (station, id, json) VALUES (?, 1, '{\"kind\":\"rename\",\"thread\":10}')", params=[base_codec::json_str(st)]))
+  let memo = MarksMemo::new()
+  // Warm MarksTopology, changing_guard, outbox_guard, outbox_notified_guard, and MarksUnsentStation.
+  let topo0 = match memo.marks_topology(db) { sql::SqlResult::Ok(t) => t; sql::SqlResult::Err(e) => panic(e.message) }
+  w200_must(topo0.guard_.is_current(db), "MarksTopology guard current after load")
+  let _ = w200_ok(memo.changing_map(db))
+  w200_must(memo.changing_guard.is_current(db), "changing_guard current after load")
+  let ob0 = w200_ok(memo.failed_outbox_map(db))
+  w200_must(ob0.get(st).is_some() && memo.outbox_guard.is_current(db) && memo.outbox_notified_guard.is_current(db), "outbox guards current after load")
+  // Direct table write invalidates MarksTopology, changing_guard, outbox_guard.
+  let _ = w200_ok(db.run("UPDATE station SET json = json WHERE 0"))
+  w200_must(!topo0.guard_.is_current(db), "station write invalidates MarksTopology.guard_")
+  let _ = w200_ok(db.run("UPDATE changing SET json = json WHERE 0"))
+  w200_must(!memo.changing_guard.is_current(db), "changing write invalidates changing_guard")
+  let _ = w200_ok(db.run("UPDATE outbox SET json = json WHERE 0"))
+  w200_must(!memo.outbox_guard.is_current(db), "outbox write invalidates outbox_guard")
+  // Reload and verify deferred rollback invalidates all guards.
+  let topo1 = match memo.marks_topology(db) { sql::SqlResult::Ok(t) => t; sql::SqlResult::Err(e) => panic(e.message) }
+  let _ = w200_ok(memo.changing_map(db))
+  let _ = w200_ok(memo.failed_outbox_map(db))
+  let _ = db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE outbox SET json = json WHERE 0")
+  })
+  db.rollback_soon()
+  w200_must(!topo1.guard_.is_current(db), "rollback_soon invalidates MarksTopology.guard_")
+  w200_must(!memo.changing_guard.is_current(db), "rollback_soon invalidates changing_guard")
+  w200_must(!memo.outbox_guard.is_current(db), "rollback_soon invalidates outbox_guard")
+  w200_must(!memo.outbox_notified_guard.is_current(db), "rollback_soon invalidates outbox_notified_guard")
+  // Real SQLite savepoint rollback inside Burst::in_tx never leaves dirty rows or stale guards.
+  let topo2 = match memo.marks_topology(db) { sql::SqlResult::Ok(t) => t; sql::SqlResult::Err(e) => panic(e.message) }
+  let _ = db.run("SAVEPOINT r23_sp")
+  let _ = w200_ok(db.run("DELETE FROM outbox WHERE station = ? AND thread = 10", params=[base_codec::json_str(st)]))
+  let _ = db.run("ROLLBACK TO SAVEPOINT r23_sp")
+  let _ = db.run("RELEASE SAVEPOINT r23_sp")
+  let ob_after_sp = w200_ok(memo.failed_outbox_map(db))
+  w200_must(ob_after_sp.get(st).is_some(), "savepoint rollback preserves outbox row and reloads cleanly")
+  // DB switch to db2 invalidates every guard (zero stale hits across handles).
+  w200_must(!topo2.guard_.is_current(db2), "db switch invalidates MarksTopology.guard_")
+  let _ = w200_ok(memo.changing_map(db))
+  let _ = w200_ok(memo.failed_outbox_map(db))
+  w200_must(!memo.changing_guard.is_current(db2), "db switch invalidates changing_guard")
+  w200_must(!memo.outbox_guard.is_current(db2), "db switch invalidates outbox_guard")
+  let ob2 = w200_ok(memo.failed_outbox_map(db2))
+  w200_must(ob2.get(st).is_none(), "db2 sees empty outbox (no stale hit from db1)")
+  // MarksSumSnapshot.chat_guard invalidates on chat write, rollback_soon, and db2.
+  let cg = store::DbGuard::new(["chat"], require_trusted=false)
+  let _ = cg.settle(db)
+  let snap = MarksSumSnapshot::{ chat_guard: cg, losses: db.soon_rollback_count(), waits_gens: [], ids: Map::new(), fails_ok: true, zero_nonwait: false }
+  let want = MarksSumWant::{ ids: [], fails: false }
+  w200_must(snap.holds(db, st, want), "MarksSumSnapshot holds before mutation")
+  w200_must(!snap.holds(db2, st, want), "MarksSumSnapshot rejects db2")
+  let _ = w200_ok(db.run("UPDATE chat SET id = id WHERE 0"))
+  w200_must(!snap.holds(db, st, want), "MarksSumSnapshot rejects chat write")
+  db.close()
+  db2.close()
+  sh.dispose()
+  sh2.dispose()
+  w200_wal_cleanup(dir, path)
+  w200_wal_cleanup(dir2, path2)
+}

@@ -191,11 +191,12 @@ fn cache_move(db : sql::Sql, gen : Int64, key : String, found : Option[MovedTo])
 pub fn get_moved_i64(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[MovedToI64]] {
   let key = open_reads_key(station, session)
   if cached_move_i64(db, key) is Some(hit) { return sql::SqlResult::Ok(hit) }
-  let gen = db.table_generation("moved")
+  let g = DbGuard::new(["moved"])
+  let gen = if g.settle(db) is DbSettle::Reset { g.gens[0] } else { -1L }
   let result = row_typed(db, sql_moved_get(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)], fn(r : sql::SqlRow) -> MovedToI64 {
     MovedToI64::{ station: r.col_text(0), thread: r.col_opt_int64(1), there: r.col_opt_int64(2), at: r.col_opt_int64(3), came: r.col_int(4) != 0 }
   })
-  if result is sql::SqlResult::Ok(found) {
+  if result is sql::SqlResult::Ok(found) && g.is_current(db) {
     cache_move_i64(db, gen, key, found)
   }
   result
@@ -740,15 +741,18 @@ fn move_sessions(db : sql::Sql, asks : Array[ChatLocation]) -> sql::SqlResult[Ar
     }
   }
   if pairs.length() > 0 {
-    let gen = db.table_generation("moved")
+    let g = DbGuard::new(["moved"])
+    let gen = if g.settle(db) is DbSettle::Reset { g.gens[0] } else { -1L }
     match db.query_each(sql_moved_threads_many(), move_pairs_param(pairs), fn(r : sql::SqlRow) -> Bool {
       sessions[indices[r.col_int(0)]] = r.col_opt_text(1)
       true
     }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
-        for j, key in keys {
-          row_cache_put_opt_str_read(db, CACHE_MOVED_BY_THREAD, "moved", gen, key, sessions[indices[j]])
+        if g.is_current(db) {
+          for j, key in keys {
+            row_cache_put_opt_str_read(db, CACHE_MOVED_BY_THREAD, "moved", gen, key, sessions[indices[j]])
+          }
         }
       }
     }
@@ -794,7 +798,8 @@ pub fn resolve_chats_now(db : sql::Sql, asks : Array[ChatLocation]) -> sql::SqlR
     }
   }
   if pending.length() == 0 { return sql::SqlResult::Ok(out) }
-  let gen = db.table_generation("moved")
+  let g = DbGuard::new(["moved"])
+  let gen = if g.settle(db) is DbSettle::Reset { g.gens[0] } else { -1L }
   let edges : Map[String, MovedTo] = Map::new()
   match db.query_each(sql_moved_edges(), move_pairs_param(pairs), fn(r : sql::SqlRow) -> Bool {
     edges.set(open_reads_key(r.col_text(0), r.col_text(1)), MovedTo::{

@@ -29,9 +29,9 @@ struct MarksUnsentRaw {
 /// Per-station incremental cache of failed-outbox thread chat metadata (`store::get_chat_by_thread`),
 /// avoiding O(F) point lookups, O(F) `changing` reloads, and O(F) JSON fingerprint serialization.
 struct MarksUnsentStation {
-  mut outbox_gen : Int64
+  outbox_guard : store::DbGuard
   mut changing_rev : Int
-  mut chat_gen : Int64
+  chat_guard : store::DbGuard
   dirty_ids : Map[String, Bool]
   dirty_summary_threads : Map[Int, Bool]
   raw_by_thread : Map[Int, MarksUnsentRaw]
@@ -168,7 +168,7 @@ fn MarksUnsentStation::set_thread(self : MarksUnsentStation, th : Int, next : Op
 
 /// Incremental per-station failed-outbox chat lookup cached inside `MarksMemo`:
 /// - `st_unsent.length() == 0`: drops cache and returns empty map + `rev = 0` (0 SQL).
-/// - Warm refresh (`outbox_gen`, `changing_gen`, `chat_gen` unchanged, no dirty ids): 0 SQL.
+/// - Warm refresh (`outbox_guard`, `changing_guard`, `chat_guard` unchanged, no dirty ids): 0 SQL.
 /// - `changing` overlay change: 0 SQL, O(Δ_changing) in-memory re-evaluation over cached raw rows.
 /// - Single-row chat change (`MarksMemo::changed(st, [id])`): O(Δ) single-thread refresh (0 `get_chat_by_thread` for unrelated chats).
 /// - Outbox delta: refreshes only added/removed threads.
@@ -187,8 +187,6 @@ fn MarksMemo::unsent_chats_for(
     self.outbox_full_reloaded_stations.remove(st)
     return sql::SqlResult::Ok((self.empty_unsent_chats, 0))
   }
-  let outbox_gen = db.table_generation("outbox")
-  let chat_gen = db.table_generation("chat")
   match self.unsent_chats_by_station.get(st) {
     Some(cached) => {
       let mut changed = false
@@ -224,7 +222,7 @@ fn MarksMemo::unsent_chats_for(
         cached.changing_rev = st_changing.rev
       }
       // 2. Outbox delta: O(Δ) single-thread refresh when incrementally notified; full diff only on full reload.
-      if cached.outbox_gen != outbox_gen {
+      if !cached.outbox_guard.is_current(db) {
         if !self.outbox_full_reloaded_stations.contains(st) {
           match self.dirty_unsent_outbox_threads.get(st) {
             Some(delta_ths) => {
@@ -290,7 +288,7 @@ fn MarksMemo::unsent_chats_for(
             }
           }
         }
-        cached.outbox_gen = outbox_gen
+        let _ = cached.outbox_guard.settle(db)
       }
       // 3. Chat delta: O(Δ) single-row refresh for notified dirty ids on this station.
       if cached.dirty_ids.length() > 0 {
@@ -345,7 +343,7 @@ fn MarksMemo::unsent_chats_for(
         }
         cached.dirty_ids.clear()
       }
-      cached.chat_gen = chat_gen
+      let _ = cached.chat_guard.settle(db)
       if changed {
         self.next_rev += 1
         cached.rev = self.next_rev
@@ -354,10 +352,14 @@ fn MarksMemo::unsent_chats_for(
     }
     None => {
       st_changing.unsent.clear()
+      let outbox_guard = store::DbGuard::new(["outbox"], require_trusted=false)
+      let _ = outbox_guard.settle(db)
+      let chat_guard = store::DbGuard::new(["chat"], require_trusted=false)
+      let _ = chat_guard.settle(db)
       let fresh = MarksUnsentStation::{
-        outbox_gen,
+        outbox_guard,
         changing_rev: st_changing.rev,
-        chat_gen,
+        chat_guard,
         dirty_ids: Map::new(),
         dirty_summary_threads: Map::new(),
         raw_by_thread: Map::new(),

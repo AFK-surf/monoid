@@ -17,8 +17,7 @@ fn marks_ws_summary(summary : Bool, summary_need_items : Option[(String) -> Bool
 }
 
 struct MarksTopology {
-  workspace_gen : Int64
-  station_gen : Int64
+  guard_ : store::DbGuard
   rows : Array[MarksWorkspaceInfo]
 }
 
@@ -94,12 +93,12 @@ fn marks_topology_station(prior : Map[String, (String, String)], next : Map[Stri
 /// Apply access checks and summary preferences on each read, including a cache hit.
 fn MarksMemo::marks_topology(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[MarksTopology] {
   self.sync_rollback_losses(db)
-  let workspace_gen = db.table_generation("workspace")
-  let station_gen = db.table_generation("station")
   match self.topology {
-    Some(t) if t.workspace_gen == workspace_gen && t.station_gen == station_gen => return sql::SqlResult::Ok(t)
+    Some(t) if t.guard_.is_current(db) => return sql::SqlResult::Ok(t)
     _ => ()
   }
+  let guard_ = store::DbGuard::new(["workspace", "station"], require_trusted=false)
+  let _ = guard_.settle(db)
   let ws_rows = match store::list_workspaces(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
@@ -120,8 +119,8 @@ fn MarksMemo::marks_topology(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[
     }
     rows.push(MarksWorkspaceInfo::{ id: wr.id, name, emoji, icon, stations })
   }
-  let t = MarksTopology::{ workspace_gen, station_gen, rows }
-  if !db.is_read_only() {
+  let t = MarksTopology::{ guard_, rows }
+  if guard_.is_current(db) {
     self.topology = Some(t)
     kept.workspaces = ws_next
     kept.stations = st_next

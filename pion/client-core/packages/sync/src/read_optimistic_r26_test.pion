@@ -462,3 +462,183 @@ test "resolve_one_fp_in_burst: edit candidate scan LIMIT 33 overflow fails close
   rop_must(match r33 { sql::SqlResult::Ok(FpResolve::Unmappable) => true; _ => false }, "33 edit candidates with string target '40' must return Unmappable")
   sq.dispose()
 }
+
+fn r26_5op_chat_row(core : ClientCore, ws : String, id_or_th : String) -> Option[base_codec::Json] {
+  let sub = match core.handle_wire("{\"id\":991,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + ws + "\"}}") {
+    Some((txt, _)) => txt
+    None => return None
+  }
+  let _ = core.handle_wire("{\"id\":991,\"unsubscribe\":true}")
+  let parsed = rop_parse_json(sub)
+  let v = match base_codec::json_get(parsed, "value") {
+    Some(x) => x
+    None => return None
+  }
+  for d in present::cj_arr(v, "days") {
+    for item in present::cj_arr(d, "items") {
+      let id_s = match base_codec::json_get(item, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+      let th_s = match base_codec::json_get(item, "thread") { Some(base_codec::Json::Num(n, _)) => n.to_int().to_string(); _ => "" }
+      if id_s == id_or_th || th_s == id_or_th { return Some(item) }
+    }
+  }
+  for item in present::cj_arr(v, "pinned") {
+    let id_s = match base_codec::json_get(item, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    let th_s = match base_codec::json_get(item, "thread") { Some(base_codec::Json::Num(n, _)) => n.to_int().to_string(); _ => "" }
+    if id_s == id_or_th || th_s == id_or_th { return Some(item) }
+  }
+  None
+}
+
+fn r26_5op_chat_title(core : ClientCore, ws : String, id_or_th : String) -> String {
+  match r26_5op_chat_row(core, ws, id_or_th) {
+    Some(r) => match base_codec::json_get(r, "title") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    None => ""
+  }
+}
+
+fn r26_5op_chat_unread(core : ClientCore, ws : String, id_or_th : String) -> Bool {
+  match r26_5op_chat_row(core, ws, id_or_th) {
+    Some(r) => present::cj_true(r, "unread")
+    None => false
+  }
+}
+
+fn r26_5op_count_text(view : base_codec::Json, needle : String) -> (Int, Int) {
+  let mut msgs = 0
+  for m in present::cj_arr(view, "messages") {
+    if j_str(m, "text") == needle { msgs += 1 }
+  }
+  let outs = present::cj_arr(view, "outbox").length()
+  (msgs, outs)
+}
+
+test "optimistic 5-op E2E gate: chat.rename, project.rename, project.merge rollback, chat.read persist, chat.send converge" {
+  let rt = effect::Runtime::new()
+  let ws = CH_WS
+  let st_addr = ch_st("st1")
+  let (sq, db) = rop_open_real_sqlite(rt, "rop-5op-e2e")
+  let remote = ChStation::new()
+  let tr = remote.transport()
+  let core = ClientCore::new(ws, st_addr, rt, db, tr, fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [(ws, "Core", "owner")]), req_seq=1L)
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner", device_id="dev-1")
+  let _ = store::upsert_workspace(
+    db,
+    ws,
+    "{\"id\":\"" + ws + "\",\"name\":\"Core\",\"role\":\"owner\",\"rev\":1,\"members\":[{\"id\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st1\",\"name\":\"studio\",\"online\":true}]}",
+    confirmed=Some(1000L),
+  )
+  core.set_online(true)
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  core.note_station_link(st_addr, ConnectionState::Connected)
+  ch_overview(core, "st1", pj_ov())
+  rop_seed_chat_and_thread(db, st_addr, "k1", 7, 5, 2, true)
+  let _ = db.run("UPDATE chat SET json = json_set(json, '$.title', 'Original') WHERE station = ? AND id = 'k1'", params=[base_codec::json_str(st_addr)])
+  let _ = db.run("UPDATE thread SET json = json_set(json, '$.title', 'Original') WHERE station = ? AND id = 7", params=[base_codec::json_str(st_addr)])
+  let _ = db.flush_soon()
+  core.start()
+  core.note_station_link(st_addr, ConnectionState::Connected)
+  core.station_stream_opened(st_addr)
+  let _ = rt.run_ready()
+  remote.answer("GET", "/projects/info", 200, "{\"projects\":{\"P\":{\"note\":\"OldP\"},\"Q\":{\"note\":\"OldQ\"}}}")
+  let _ = rt.run_ready()
+
+  // 1. chat.rename: optimistic title shown -> 500 rolls back precisely -> reconnect snapshot does not flicker back.
+  let _ = core.handle_wire("{\"id\":101,\"call\":\"chat.rename\",\"params\":{\"station\":\"" + st_addr + "\",\"session\":\"k1\",\"thread\":7,\"title\":\"Optimistic Title\"}}")
+  let _ = rt.run_ready()
+  rop_must(r26_5op_chat_title(core, ws, "7") == "Optimistic Title", "[1] chat.rename immediate optimistic title")
+  remote.answer("PUT", "/threads/7/title", 500, "{\"error\":\"boom\"}")
+  let _ = rt.run_ready()
+  rop_must(r26_5op_chat_title(core, ws, "7") == "Original", "[1] chat.rename 500 rolls back to Original")
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "thread", data: "{\"id\":7,\"title\":\"Original\",\"last\":5,\"read\":2}" }])
+  let _ = rt.run_ready()
+  rop_must(r26_5op_chat_title(core, ws, "7") == "Original", "[1] chat.rename reconnect snapshot does not flicker back")
+
+  // 2. project.rename: optimistic new name shown -> 500 rolls back precisely to P/OldP.
+  let wire = PjWire::new()
+  wire.drain(core)
+  let p_init = wire.detail(core, 201, "P")
+  let q_init = wire.detail(core, 202, "Q")
+  rop_must(ch_s(p_init, "note") == "OldP" && ch_s(q_init, "note") == "OldQ", "[2] seeded P/Q info before rename: p=" + base_codec::json_stringify(p_init) + " get_count=" + remote.count("GET", "/projects/info").to_string())
+  wire.drain(core)
+  pj_move(core, 203, "project.rename", "P", "P2")
+  wire.drain(core)
+  rop_must(wire.changed.contains(201), "[2] expected update 201, pend=" + core.station_confirm_pending(st_addr).to_string() + " reached=" + core.projects_reached(st_addr).to_string() + " enabled=" + core.projects_enabled(st_addr).unwrap_or(false).to_string() + " read_open=" + core.station_read_open(st_addr).to_string() + " r203=" + (match wire.replies.get(203) { Some(r) => base_codec::json_stringify(r); None => "none" }))
+  let p_opt = wire.update(201)
+  rop_must(ch_s(p_opt, "name") == "P2" && ch_s(p_opt, "note") == "OldP", "[2] project.rename immediate optimistic name P2")
+  let _ = rt.run_ready()
+  remote.answer("POST", "/projects/rename", 500, "{\"error\":\"boom\"}")
+  let _ = rt.run_ready()
+  wire.drain(core)
+  rop_must(protocol::json_equal(wire.update(201), p_init) && ch_s(wire.current(201), "name") == "P", "[2] project.rename 500 rolls back to P")
+
+  // 3. project.merge: optimistic merge into Q shown -> 500 rolls back precisely to original P/Q grouping.
+  pj_move(core, 204, "project.merge", "P", "Q")
+  wire.drain(core)
+  let p_merged = wire.update(201)
+  rop_must(ch_s(p_merged, "name") == "Q" && ch_s(p_merged, "note") == "OldQ", "[3] project.merge immediate merged view into Q")
+  let _ = rt.run_ready()
+  remote.answer("POST", "/projects/merge", 500, "{\"error\":\"boom\"}")
+  let _ = rt.run_ready()
+  wire.drain(core)
+  rop_must(protocol::json_equal(wire.update(201), p_init) && protocol::json_equal(wire.current(202), q_init), "[3] project.merge 500 rolls back to original P/Q grouping")
+
+  // 4. chat.read: optimistic unread cleared -> disconnect & reopen fresh core -> no bounce, cursor 5 kept.
+  let _ = core.read_thread_reconciled_i64_seq(st_addr, 7L, 5L, row_target=ReadRowTarget::ExplicitId("k1"))
+  rhr_pump(rt, 20)
+  rop_must(!r26_5op_chat_unread(core, ws, "7"), "[4] chat.read clears unread immediately")
+  rop_must(views::viewer_read_of_i64(core.viewer_marks, st_addr, "7") == Some(5L), "[4] chat.read sets cursor=5")
+  core.note_station_link(st_addr, ConnectionState::Disconnected("network reset"))
+  core.stop()
+  let remote2 = ChStation::new()
+  let core2 = ClientCore::new(ws, st_addr, rt, db, remote2.transport(), fn() -> Unit {})
+  let _ = core2.set_db_account_sub("u-alice")
+  let _ = core2.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [(ws, "Core", "owner")]), req_seq=2L)
+  core2.set_viewer("alice@example.com", sub="u-alice", role="owner", device_id="dev-1")
+  core2.set_online(true)
+  core2.start()
+  rhr_pump(rt, 20)
+  rop_must(!r26_5op_chat_unread(core2, ws, "7"), "[4] chat.read does not bounce unread after reconnect/reopen")
+  rop_must(views::viewer_read_of_i64(core2.viewer_marks, st_addr, "7") == Some(5L), "[4] chat.read preserves cursor=5 across reconnect")
+
+  // 5. chat.send: immediate local message -> failure keeps retryable state -> retry + echo + ack converges to exactly 1 msg.
+  core2.attach_station_transport(st_addr, remote2.transport(), workspace=ws)
+  core2.note_station_link(st_addr, ConnectionState::Connected)
+  let _ = ch_topic(core2, 501, "{\"topic\":\"chat\",\"station\":\"" + st_addr + "\",\"thread\":7}")
+  let _ = ch_ok(core2, 502, "chat.send", "{\"station\":\"" + st_addr + "\",\"thread\":7,\"text\":\"hello e2e\",\"clientKey\":\"ck-e2e-1\"}")
+  let _ = rt.run_ready()
+  let (m_opt, o_opt) = r26_5op_count_text(ch_topic(core2, 503, "{\"topic\":\"chat\",\"station\":\"" + st_addr + "\",\"thread\":7}"), "hello e2e")
+  rop_must(m_opt == 0 && o_opt == 1, "[5] chat.send shows local outbox message immediately")
+  let ob_state = match core2.local_outbox.outbox_entry(st_addr, 7, "ck-e2e-1") { Some(m) => base_codec::json_stringify(m.raw_json); None => "none" }
+  rop_must(remote2.count("POST", "/threads/7/messages") >= 1, "[5] expected POST sent, got count=" + remote2.count("POST", "/threads/7/messages").to_string() + " asked=" + remote2.asked.length().to_string() + " ob=" + ob_state)
+  // Fail first POST with connection error -> stays retryable in outbox.
+  oe_drop(remote2, "/threads/7/messages")
+  let _ = rt.run_ready()
+  let ob_failed = match core2.local_outbox.outbox_entry(st_addr, 7, "ck-e2e-1") {
+    Some(m) => m
+    None => panic("[5] chat.send lost outbox entry after failure")
+  }
+  rop_must(ob_failed.state == "failed" && !ob_failed.final_failed && ob_failed.unreached, "[5] chat.send keeps retryable unreached failed state after drop")
+  // Reconnect + retry + echo + POST ack -> converges to exactly 1 message, 0 outbox entries.
+  match core2.station_events(st_addr) { Some(ev) => ev.link.opened(); None => () }
+  core2.note_station_link(st_addr, ConnectionState::Connected)
+  core2.station_stream_opened(st_addr)
+  remote2.answer("PUT", "/threads/7/read", 200, "{\"read\":5}")
+  let _ = rt.run_ready()
+  let _ = core2.handle_wire("{\"id\":504,\"call\":\"chat.retry\",\"params\":{\"station\":\"" + st_addr + "\",\"thread\":7,\"id\":\"ck-e2e-1\"}}")
+  let _ = rt.run_ready()
+  core2.local_outbox.flush_offline(rt)
+  let _ = rt.run_ready()
+  let ob_retry_err = match core2.local_outbox.outbox_entry(st_addr, 7, "ck-e2e-1") { Some(m) => m.state + ":" + m.error.unwrap_or("none"); None => "missing" }
+  rop_must(remote2.count("POST", "/threads/7/messages") == 2, "[5] expected retry POST #2, retry=" + ob_retry_err + " down=" + core2.station_down(st_addr).to_string())
+  let echo = "{\"id\":7,\"entries\":[{\"n\":6,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"text\":\"hello e2e\",\"at\":1006}]}"
+  let _ = core2.events.apply_sse_batch([wire::Event::{ id: None, name: "thread", data: echo }])
+  let _ = rt.run_ready()
+  remote2.answer("POST", "/threads/7/messages", 200, "{\"n\":6}")
+  let _ = rt.run_ready()
+  let (m_end, o_end) = r26_5op_count_text(ch_topic(core2, 505, "{\"topic\":\"chat\",\"station\":\"" + st_addr + "\",\"thread\":7}"), "hello e2e")
+  rop_must(m_end == 1 && o_end == 0, "[5] chat.send converges to exactly 1 message and 0 outbox rows, got msgs=" + m_end.to_string() + " outbox=" + o_end.to_string())
+  core2.stop()
+  sq.dispose()
+}

@@ -96,11 +96,8 @@ pub fn get_chat_id_by_thread(db : sql::Sql, station : String, thread : Int) -> s
 /// Lossless `Int64` variant of `get_chat_id_by_thread`.
 pub fn get_chat_id_by_thread_i64(db : sql::Sql, station : String, thread : Int64) -> sql::SqlResult[Option[String]] {
   let key = station + "\u{0}" + thread.to_string()
-  match row_cache_get_opt_str(db, CACHE_CHAT_ID_BY_THREAD, "chat", key) {
-    Some(held) => return sql::SqlResult::Ok(held)
-    None => ()
-  }
-  let read_gen = db.table_generation("chat")
+  let (read_gen, held) = row_cache_lookup_opt_str(db, CACHE_CHAT_ID_BY_THREAD, "chat", key)
+  if held is Some((_, v)) { return sql::SqlResult::Ok(v) }
   match db.all(sql_chat_id_by_thread(), params=[base_codec::json_str(station), base_codec::json_int64(thread)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
@@ -115,35 +112,36 @@ pub fn get_chat_id_by_thread_i64(db : sql::Sql, station : String, thread : Int64
 // absent row, but only for this open and while the same handle still owns it.
 pub struct OpenChatRead {
   db : sql::Sql
+  guard_ : DbGuard
   station : String
   thread : Int
-  gen : Int64
   row : Option[ChatRecord]
 }
 
 pub fn open_chat_record(db : sql::Sql, station : String, thread : Int, held : Array[OpenChatRead]) -> sql::SqlResult[Option[ChatRecord]] {
-  let gen = db.table_generation("chat")
-  if !db.is_closed() && row_cache_trusted(db) {
+  let g = DbGuard::new(["chat"])
+  let ok = g.settle(db) is DbSettle::Reset
+  if ok {
     for r in held {
-      if physical_equal(db, r.db) && r.gen == gen && r.station == station && r.thread == thread {
+      if r.station == station && r.thread == thread && physical_equal(db, r.db) && r.guard_.is_current(db) {
         return sql::SqlResult::Ok(r.row)
       }
     }
   }
   let result = get_chat_by_thread(db, station, thread)
   match result {
-    sql::SqlResult::Ok(row) if !db.is_closed() && row_cache_trusted(db) && db.table_generation("chat") == gen => {
-      keep_open_chat(db, station, thread, held, gen, row)
+    sql::SqlResult::Ok(row) if ok && g.is_current(db) => {
+      keep_open_chat(db, station, thread, held, g, row)
     }
     _ => ()
   }
   result
 }
 
-fn keep_open_chat(db : sql::Sql, station : String, thread : Int, held : Array[OpenChatRead], gen : Int64, row : Option[ChatRecord]) -> Unit {
-  held.push(OpenChatRead::{ db, station, thread, gen, row })
+fn keep_open_chat(db : sql::Sql, station : String, thread : Int, held : Array[OpenChatRead], g : DbGuard, row : Option[ChatRecord]) -> Unit {
+  held.push(OpenChatRead::{ db, guard_: g, station, thread, row })
   let id = match row { Some(rec) => Some(rec.id); None => None }
-  row_cache_put_opt_str_read(db, CACHE_CHAT_ID_BY_THREAD, "chat", gen, station + "\u{0}" + thread.to_string(), id)
+  row_cache_put_opt_str_read(db, CACHE_CHAT_ID_BY_THREAD, "chat", g.gens[0], station + "\u{0}" + thread.to_string(), id)
 }
 
 // The listed chat binds ?1 and ?2 first. The seed keeps the other reads independent of
@@ -180,7 +178,7 @@ pub fn read_chat_open_head(db : sql::Sql, station : String, thread : Int, active
   })
   guard result is sql::SqlResult::Ok(Some((rec, n, row, pref))) else { return None }
   if !g.is_current(db) { return None }
-  keep_open_chat(db, station, thread, active, g.gens[2], row)
+  keep_open_chat(db, station, thread, active, g.for_table(2), row)
   if place { row_cache_put_workspace_pref_read(db, g.gens[3], place_ws, place_key, pref) }
   Some((ThreadRead::{ station, thread, gen: g.gens[0], rec }, n, g.for_table(1)))
 }

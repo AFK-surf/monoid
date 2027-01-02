@@ -746,11 +746,9 @@ pub struct MarksMemo {
   station_rank : Map[String, Map[String, Int]]
   mut db_id : Int
   mut db_losses : Int64
-  mut outbox_gen : Int64
-  mut outbox_notified_gen : Int64
-  mut outbox_loaded : Bool
-  mut changing_gen : Int64
-  mut changing_loaded : Bool
+  mut outbox_guard : store::DbGuard
+  outbox_notified_guard : store::DbGuard
+  changing_guard : store::DbGuard
   mut prefs_gen : Int64
   mut prefs_losses : Int64
   mut prefs_loaded : Bool
@@ -804,11 +802,9 @@ pub fn MarksMemo::new() -> MarksMemo {
     db_id: -1,
     viewer_marks: None,
     db_losses: -1L,
-    outbox_gen: -1L,
-    outbox_notified_gen: -1L,
-    outbox_loaded: false,
-    changing_gen: -1L,
-    changing_loaded: false,
+    outbox_guard: store::DbGuard::new(["outbox"], require_trusted=false),
+    outbox_notified_guard: store::DbGuard::new(["outbox"], require_trusted=false),
+    changing_guard: store::DbGuard::new(["changing"], require_trusted=false),
     prefs_gen: -1L,
     prefs_losses: -1L,
     prefs_loaded: false,
@@ -854,12 +850,10 @@ pub fn MarksMemo::clear_projection(self : MarksMemo) -> Unit {
   self.dirty_outbox_summary_threads.clear()
   self.dirty_unsent_outbox_threads.clear()
   self.outbox_full_reloaded_stations.clear()
-  self.outbox_gen = -1L
-  self.outbox_notified_gen = -1L
-  self.outbox_loaded = false
+  self.outbox_guard.clear()
+  self.outbox_notified_guard.clear()
   self.changing_by_station.clear()
-  self.changing_gen = -1L
-  self.changing_loaded = false
+  self.changing_guard.clear()
   self.unsent_chats_by_station.clear()
   self.outbox_summary_by_station.clear()
   self.station_names.clear()
@@ -925,7 +919,7 @@ pub fn MarksMemo::forget_workspace(self : MarksMemo, ws : String, stations : Arr
   let _ = marks_forget_stations(self.outbox_summary_by_station, st_prefix, stations)
   // (the notified generation spoke for this station's writes too: what it skipped is read again whole)
   if marks_forget_stations(self.dirty_outbox_threads, st_prefix, stations) {
-    self.outbox_notified_gen = -1L
+    self.outbox_notified_guard.clear()
   }
   let _ = marks_forget_stations(self.dirty_outbox_summary_threads, st_prefix, stations)
   let _ = marks_forget_stations(self.dirty_unsent_outbox_threads, st_prefix, stations)
@@ -944,17 +938,15 @@ pub fn MarksMemo::forget_workspace(self : MarksMemo, ws : String, stations : Arr
     for entry in kept_sent { self.sent_in_order.push(entry) }
   }
   let _ = marks_forget_stations(self.changing_by_station, st_prefix, stations)
-  self.changing_gen = -1L
-  self.changing_loaded = false
+  self.changing_guard.clear()
 }
 
 /// Record a committed single-thread `outbox` write so `failed_outbox_map` refreshes only `(st, th)` via
-/// `store::get_outbox` (0 `sql_outbox_all`). Unnotified bypass writes leave `outbox_notified_gen` behind and
+/// `store::get_outbox` (0 `sql_outbox_all`). Unnotified bypass writes leave `outbox_notified_guard` behind and
 /// automatically fail closed to a full `sql_outbox_all` reload.
 pub fn MarksMemo::outbox_changed(self : MarksMemo, st : String, th : Int, before_gen : Int64, after_gen : Int64) -> Unit {
-  if self.outbox_loaded && (self.outbox_notified_gen == before_gen || self.outbox_gen == before_gen) {
+  if self.outbox_guard.is_valid() && self.outbox_notified_guard.expect_span(before_gen, after_gen) {
     marks_map2_set(self.dirty_outbox_threads, st, th, true)
-    self.outbox_notified_gen = after_gen
   }
 }
 
@@ -1113,13 +1105,12 @@ fn marks_opt_json_eq(a : Option[base_codec::Json], b : Option[base_codec::Json])
 }
 
 fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[Map[String, Map[Int, base_codec::Json]]] {
-  let gen = db.table_generation("outbox")
-  if self.outbox_loaded && self.outbox_gen == gen && self.dirty_outbox_threads.length() == 0 && self.db_id == db.id {
+  if self.outbox_guard.is_current(db) && self.dirty_outbox_threads.length() == 0 {
     return sql::SqlResult::Ok(self.outbox_by_station)
   }
-  // Incremental O(Δ) path when all writes since `outbox_gen` were notified via `outbox_changed`:
+  // Incremental O(Δ) path when all writes since `outbox_guard` were notified via `outbox_changed`:
   // 0 `sql_outbox_all` scans, 1 primary-key lookup (`store::get_outbox`) per dirty `(station, thread)`.
-  if self.outbox_loaded && self.db_id == db.id && self.outbox_notified_gen == gen && self.dirty_outbox_threads.length() > 0 {
+  if self.outbox_guard.is_valid() && self.outbox_notified_guard.is_current(db) && self.dirty_outbox_threads.length() > 0 {
     for st in self.dirty_outbox_threads.keys() {
       match self.dirty_outbox_threads.get(st) {
         None => ()
@@ -1130,8 +1121,8 @@ fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResu
               sql::SqlResult::Err(e) => {
                 // (stations before this one may already have been rewritten: drop every derived outbox cache so
                 // the full reload that follows rebuilds all of them at once)
-                self.outbox_loaded = false
-                self.outbox_notified_gen = -1L
+                self.outbox_guard.clear()
+                self.outbox_notified_guard.clear()
                 self.dirty_outbox_threads.clear()
                 self.outbox_by_station.clear()
                 self.active_outbox_by_station.clear()
@@ -1191,11 +1182,16 @@ fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResu
       }
     }
     self.dirty_outbox_threads.clear()
-    self.outbox_gen = gen
+    self.outbox_guard = self.outbox_notified_guard.copy()
     return sql::SqlResult::Ok(self.outbox_by_station)
   }
+  let _ = self.outbox_guard.settle(db)
   let rows = match store::list_all_outbox(db) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Err(e) => {
+      self.outbox_guard.clear()
+      self.outbox_notified_guard.clear()
+      return sql::SqlResult::Err(e)
+    }
     sql::SqlResult::Ok(rs) => rs
   }
   let next_failed : Map[String, Map[Int, base_codec::Json]] = Map::new()
@@ -1259,9 +1255,7 @@ fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResu
   self.dirty_outbox_summary_threads.clear()
   self.dirty_unsent_outbox_threads.clear()
   self.db_id = db.id
-  self.outbox_gen = gen
-  self.outbox_notified_gen = gen
-  self.outbox_loaded = true
+  if self.outbox_guard.is_current(db) { let _ = self.outbox_notified_guard.settle(db) } else { self.outbox_guard.clear(); self.outbox_notified_guard.clear() }
   sql::SqlResult::Ok(self.outbox_by_station)
 }
 
