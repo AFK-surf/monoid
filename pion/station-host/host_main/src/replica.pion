@@ -592,7 +592,6 @@ fn ensure_stop_began_with(word : Int64, stop_at : Array[Int64], on_began : (Int6
 fn ensure_stop_began(word : Int64, stop_at : Array[Int64]) -> Int64 {
   ensure_stop_began_with(word, stop_at, fn(began : Int64) -> Unit {
     host_mesh::owner_threads().mark_shutdown(began)
-    host_mesh::loose_threads().mark_shutdown(began)
   })
 }
 
@@ -693,6 +692,7 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
     let exporter_grace = grace_ms - (clock_monotonic_us() - drain_began + 999L) / 1000L
     copies.stop(handover=handover, wait_s3=false)
     let s3_dl = if handover { 0L } else { clock_monotonic_us() + S3_CLOSE_CAP_MS * 1000L }
+    host_mesh::loose_threads().mark_shutdown(clock_monotonic_us())
     host_runtime::cancel(token)
     (began, if exporter_grace > 0L { exporter_grace } else { 0L }, handover, s3_dl)
   }
@@ -713,6 +713,7 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
     Ok(a) => a
     Err(e) => {
       copies.stop(handover=control.handover.load() == 1, wait_s3=false)
+      host_mesh::loose_threads().mark_shutdown(clock_monotonic_us())
       host_runtime::cancel(token)
       copies.finish_s3_close(wait_ms=0L)
       return Err(e)
