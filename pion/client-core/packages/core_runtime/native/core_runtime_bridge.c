@@ -1387,6 +1387,13 @@ extern void pion_pkg_0L21_core_uruntime_udirect_init_consts(void);
 extern void pion_sql_native_install(void);
 #endif
 extern int mb_core_started_for_push(void);
+extern void pion_core_runtime_set_droppass_config(
+    const char *url,
+    int64_t url_len,
+    const char *vault_id,
+    int64_t vault_id_len,
+    const char *bearer,
+    int64_t bearer_len);
 extern int32_t pion_core_runtime_start(
     const char *data_dir, int64_t data_dir_len, const char *cloud_origin, int64_t cloud_origin_len, int32_t beta);
 extern int32_t pion_core_runtime_start_mode(
@@ -1525,6 +1532,20 @@ static void bridge_on_start(const char *data_dir, const char *cloud_origin, int 
     atomic_store(&g_bridge_active, 1);
     int64_t dlen = data_dir != NULL ? (int64_t)strlen(data_dir) : 0;
     int64_t clen = cloud_origin != NULL ? (int64_t)strlen(cloud_origin) : 0;
+    const char *dp_url = getenv("DROPPASS_SYNC_URL");
+    const char *dp_vault = getenv("DROPPASS_VAULT_ID");
+    const char *dp_bearer = getenv("DROPPASS_BEARER_TOKEN");
+    if (dp_url != NULL && dp_url[0] != '\0') {
+        pion_core_runtime_set_droppass_config(
+            dp_url,
+            (int64_t)strlen(dp_url),
+            dp_vault != NULL ? dp_vault : "",
+            dp_vault != NULL ? (int64_t)strlen(dp_vault) : 0,
+            dp_bearer != NULL ? dp_bearer : "",
+            dp_bearer != NULL ? (int64_t)strlen(dp_bearer) : 0);
+    } else {
+        pion_core_runtime_set_droppass_config("", 0, "", 0, "", 0);
+    }
     int32_t ok = mb_core_started_for_push()
         ? pion_core_runtime_start_mode(data_dir, dlen, cloud_origin, clen, (int32_t)beta, 1)
         : pion_core_runtime_start(data_dir, dlen, cloud_origin, clen, (int32_t)beta);
@@ -1547,6 +1568,7 @@ static void bridge_on_stop(void *user_ctx) {
     bsh_on_media(NULL, NULL);
     bsh_on_say(NULL, NULL);
     bsh_on_wake(NULL, NULL);
+    pion_core_runtime_set_droppass_config("", 0, "", 0, "", 0);
     pion_core_runtime_stop();
 }
 

@@ -414,6 +414,27 @@ fn handle_runtime_subscribe(_sess : RuntimeSession, id : Int64, topic : protocol
   }
 }
 
+/// Configure optional DropPass v4 runtime settings before `pion_core_runtime_start*`.
+/// Passing an empty `url` clears any pending configuration (safe legacy fallback).
+pub extern "C" fn pion_core_runtime_set_droppass_config(
+  url : Ptr,
+  url_len : Int64,
+  vault_id : Ptr,
+  vault_id_len : Int64,
+  bearer : Ptr,
+  bearer_len : Int64,
+) -> Unit {
+  let u = unsafe { ptr_to_string(url, url_len) }
+  if u == "" {
+    clear_startup_droppass_config()
+    return
+  }
+  let v = unsafe { ptr_to_string(vault_id, vault_id_len) }
+  let b = unsafe { ptr_to_string(bearer, bearer_len) }
+  let bearer_opt : Option[String] = if b == "" { None } else { Some(b) }
+  set_startup_droppass_config(Some(DroppassStartupConfig::{ base_url: u, vault_id: v, bearer_token: bearer_opt }))
+}
+
 /// Start the Pion `ClientCore` + real Rust `stillfail-shell` on `data_dir` (called on core thread).
 /// `startup.pion` holds its phases.
 pub extern "C" fn pion_core_runtime_start(
@@ -685,7 +706,10 @@ fn auth_begin_asked(sess : RuntimeSession, fields : Array[(String, base_codec::J
 pub extern "C" fn pion_core_runtime_stop() -> Unit {
   match current_session() {
     Some(sess) => stop_runtime_session(sess)
-    None => clear_worker_root()
+    None => {
+      clear_startup_droppass_config()
+      clear_worker_root()
+    }
   }
 }
 

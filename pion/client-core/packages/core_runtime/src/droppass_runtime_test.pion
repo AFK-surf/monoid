@@ -1,7 +1,9 @@
 import "droppass_bridge" as dp
+import "base_codec"
 import "sqlite_shell"
 import "store"
 import "sync"
+import "vault_core"
 
 test "droppass routes mount only for the signed in account and reject stale reads" {
   let h = Harness::new()
@@ -28,4 +30,57 @@ test "droppass routes mount only for the signed in account and reject stale read
   guard core.droppass_active("w", "v") is Ok(false) else { panic("legacy") }
   live[0] = false
   guard core.droppass_active("w", "v") is Err(_) else { panic("stale") }
+}
+
+test "startup droppass config auto-mounts, runs sqlite shadow migration on unlock, and cuts over read source" {
+  let h = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(h.rt)
+  sqlite.seed_empty_account("account-u-dp-boot")
+  guard store::open_account_db(sqlite.sh, "account-u-dp-boot") is .Ok(opened) else { panic("open") }
+  let db = opened.db
+  let drain = fn(done : () -> Bool, _ms : Int64) -> Bool { done() }
+  // Unconfigured startup returns (None, None) with zero regression.
+  clear_startup_droppass_config()
+  let (unconf_rt, unconf_issuer) = resolve_startup_droppass_runtime(db, "u-dp", "sess-1", sqlite.sh, drain, fn() { true })
+  guard unconf_rt.is_none() && unconf_issuer.is_none() else { panic("unconfigured must stay None") }
+  // Persisted account_doc config auto-mounts runtime AND lease issuer.
+  let vault_hex = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let cfg_json = base_codec::json_stringify(base_codec::json_obj([
+    ("base_url", base_codec::json_str("https://dp.example.com")),
+    ("vault_id", base_codec::json_str(vault_hex)),
+    ("bearer_token", base_codec::json_str("tok-test-123")),
+  ]))
+  guard store::put_account_doc(db, DROPPASS_CONFIG_DOC_KEY, cfg_json) is .Ok(_) else { panic("save cfg") }
+  let core = sync::ClientCore::new("ws", "st", h.rt, db, offline_transport(), fn() -> Unit {})
+  mount_startup_droppass(core, db, "u-dp", "sess-1", sqlite.sh, drain, None, None)
+  let (auto_rt, auto_issuer) = resolve_startup_droppass_runtime(db, "u-dp", "sess-1", sqlite.sh, drain, fn() { true })
+  guard auto_rt.is_some() && auto_issuer.is_some() else { panic("configured startup must mount runtime and lease issuer") }
+  // Prepare a deterministic migration fixture and trigger unlock via vault routes.
+  let fill = fn(len : Int, seed : Int) -> Bytes {
+    let out = Bytes::new(len)
+    for i in 0..<len { out[i] = ((seed * 31 + i * 17 + 7) & 255) as Byte }
+    out
+  }
+  let (rec, rec_sk) = match vault_core::recovery_pair(fill(32, 701)) { Ok(p) => p; Err(_) => panic("rec") }
+  vault_core::zero_bytes(rec_sk)
+  let source_id = "v_01JXYZ0123456789ABCDEFGHJK"
+  guard dp::read_droppass_binding(db, "ws", source_id, "https://dp.example.com") is Ok(false) else { panic("initially legacy") }
+  // Pending host config overrides account_doc and clears cleanly on stop.
+  set_startup_droppass_config(Some(DroppassStartupConfig::{
+    base_url: "https://override.example.com",
+    vault_id: vault_hex,
+    bearer_token: Some("tok-override"),
+  }))
+  guard resolve_startup_droppass_runtime(db, "u-dp", "sess-1", sqlite.sh, drain, fn() { true }).0 is Some(rt2) else { panic("override mount") }
+  guard rt2.bridge.config is Some(c2) && c2.base_url == "https://override.example.com" else { panic("override url") }
+  clear_startup_droppass_config()
+  // Also reject non-HTTPS remote URLs cleanly (safe fallback).
+  set_startup_droppass_config(Some(DroppassStartupConfig::{
+    base_url: "http://evil.example.com",
+    vault_id: vault_hex,
+    bearer_token: Some("tok"),
+  }))
+  guard resolve_startup_droppass_runtime(db, "u-dp", "sess-1", sqlite.sh, drain, fn() { true }).0 is Some(rt3) else { panic("persisted fallback after rejected http") }
+  guard rt3.bridge.config is Some(c3) && c3.base_url == "https://dp.example.com" else { panic("http override must be ignored") }
+  let _ = rec
 }

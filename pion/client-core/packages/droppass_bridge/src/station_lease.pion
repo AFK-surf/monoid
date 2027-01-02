@@ -60,13 +60,72 @@ fn lease_unavailable() -> sync::DroppassDecisionVerdict {
   .Rejected(protocol::CoreError::{code:"droppass_lease_unavailable",message:"droppass_lease_unavailable"})
 }
 
-fn issue_station_grant(issuer : DroppassLeaseIssuer, secs : Int64, value : String, pending : Map[String,String], key : String) -> Result[Bytes,BridgeError] {
+fn sanitize_label_part(raw : String) -> String {
+  let bytes = raw.to_bytes()
+  let out : Array[Byte] = []
+  let mut last_space = true
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int()
+    if b < 32 || b == 127 {
+      if !last_space && out.length() > 0 {
+        out.push(32 as Byte)
+        last_space = true
+      }
+    } else if b == 32 {
+      if !last_space && out.length() > 0 {
+        out.push(32 as Byte)
+        last_space = true
+      }
+    } else {
+      out.push(bytes[i])
+      last_space = false
+    }
+  }
+  while out.length() > 0 && out[out.length() - 1].to_int() == 32 {
+    let _ = out.pop()
+  }
+  let res = Bytes::new(out.length())
+  for i in 0..<out.length() { res[i] = out[i] }
+  res.to_string()
+}
+
+/// Builds a human-readable, bounded, never-empty label for a 2-of-2 DropPass lease so mobile/desktop
+/// approvers see `<station> · <item>` or `<caller> · <item>` instead of a generic blank label.
+pub fn format_lease_label(station_name : String, caller : String, item_name : String) -> String {
+  let st = sanitize_label_part(station_name)
+  let cal = sanitize_label_part(caller)
+  let item = sanitize_label_part(item_name)
+  let prefix = if st != "" { st } else { cal }
+  let raw = if prefix != "" && item != "" {
+    prefix + " · " + item
+  } else if item != "" {
+    item
+  } else if prefix != "" {
+    prefix
+  } else {
+    "Monoid secret"
+  }
+  let bs = raw.to_bytes()
+  if bs.length() <= 120 { return raw }
+  // Avoid splitting a multi-byte UTF-8 sequence when truncating at 120 bytes.
+  let mut end = 120
+  while end > 0 && (bs[end].to_int() & 0xc0) == 0x80 {
+    end = end - 1
+  }
+  bs.slice(0, end).to_string()
+}
+
+fn issue_station_grant(issuer : DroppassLeaseIssuer, secs : Int64, label : String, value : String, pending : Map[String,String], key : String) -> Result[Bytes,BridgeError] {
   let rng = BridgeRng::{fill:fn(n : Int) -> Result[Bytes,BridgeError] { Ok((issuer.random_bytes)(n)) }}
   let bearer = (issuer.bearer)()?
   let id = next_random_hex(rng,16)?
   let expires = (issuer.client.clock.now_secs)() + (secs as UInt64)
+  let eff_label = {
+    let s = sanitize_label_part(label)
+    if s == "" { format_lease_label("", "", "") } else { s }
+  }
   let plain = value.to_bytes()
-  let result = issue_lease(issuer.client,rng,issuer.vault,id,bearer,"",Some(expires),plain)
+  let result = issue_lease(issuer.client,rng,issuer.vault,id,bearer,eff_label,Some(expires),plain)
   vault_core::zero_bytes(plain)
   let env = result?
   let encoded = encode_station_lease_grant(env)

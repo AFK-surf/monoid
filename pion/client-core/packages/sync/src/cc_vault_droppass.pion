@@ -38,6 +38,10 @@ pub struct DroppassApprovalHook {
   /// Notifies the bridge whether the subsequent local/station send succeeded (`true`) or failed
   /// (`false`), so `OfflineFallback` only commits `local_decisions` after durable local delivery.
   pub commit : (String, String, Bool) -> Unit
+  /// Registers an incoming pending Monoid chat approval request with DropPass (`/v4/approvals`).
+  pub register_request : (String, base_codec::Json) -> Unit
+  /// Polls DropPass for a remote decision on a pending `req_id`; yields `Some(outcome)` when settled.
+  pub poll_decision : (String, String, (Option[base_codec::Json]) -> Unit) -> Unit
 }
 
 /// Install or clear the optional DropPass dual-end approval hook for this core.
@@ -48,6 +52,60 @@ pub fn ClientCore::set_droppass_hook(self : ClientCore, hook : Option[DroppassAp
 fn ClientCore::vault_droppass_commit(self : ClientCore, ws : String, req_id : String, succeeded : Bool) -> Unit {
   if let Some(hook) = self.vault.droppass_hook {
     (hook.commit)(ws, req_id, succeeded)
+  }
+}
+
+fn ClientCore::vault_droppass_register(self : ClientCore, ws : String, req : base_codec::Json) -> Unit {
+  if let Some(hook) = self.vault.droppass_hook {
+    (hook.register_request)(ws, req)
+  }
+}
+
+/// Reconciles pending bridged chat requests against DropPass; settles cards on remote decisions.
+pub fn ClientCore::vault_droppass_poll_pending(self : ClientCore, ws : String, req_ids : Array[String]) -> Unit {
+  let hook = match self.vault.droppass_hook {
+    Some(h) => h
+    None => return
+  }
+  for rid in req_ids {
+    if self.vault.settled.contains(rid) {
+      continue
+    }
+    (hook.poll_decision)(ws, rid, fn(outcome_opt : Option[base_codec::Json]) -> Unit {
+      if let Some(outcome) = outcome_opt {
+        if !self.vault.settled.contains(rid) {
+          self.vault_settled(ws, rid, outcome)
+        }
+      }
+    })
+  }
+}
+
+fn ClientCore::vault_droppass_items_raw(self : ClientCore, ws : String, vault_id : String) -> Result[Option[String], protocol::CoreError] {
+  let _ = self.droppass_active(ws, vault_id)?
+  match store::get_workspace_pref(self.db, ws, "vaultItems:" + vault_id) {
+    sql::SqlResult::Ok(r) => Ok(r)
+    sql::SqlResult::Err(e) => Err(vault_err("sql_error", e.to_string()))
+  }
+}
+
+fn ClientCore::vault_droppass_sync_requests(self : ClientCore, ws : String, prev_ids : Map[String, Bool], requests : Array[base_codec::Json]) -> Unit {
+  if self.vault.droppass_hook.is_none() { return }
+  let settled = self.vault.settled
+  let active_ids : Array[String] = []
+  for r in requests {
+    if let Some(id) = vj_field(r, "id") {
+      if vj_field(r, "status") == Some("pending") && !settled.contains(id) {
+        if !prev_ids.contains(id) {
+          self.vault_droppass_register(ws, r)
+        } else {
+          active_ids.push(id)
+        }
+      }
+    }
+  }
+  if active_ids.length() > 0 {
+    self.vault_droppass_poll_pending(ws, active_ids)
   }
 }
 
@@ -213,7 +271,7 @@ pub fn ClientCore::droppass_active(self : ClientCore, ws : String, id : String) 
   }
 }
 
-fn ClientCore::vault_clear_droppass(self : ClientCore) -> Unit {
+pub fn ClientCore::vault_clear_droppass(self : ClientCore) -> Unit {
   self.vault.droppass_hook = None
   self.vault.droppass_routes = None
 }

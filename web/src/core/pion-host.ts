@@ -16,9 +16,16 @@ type PionRuntime = {
   bindExports(exports: WebAssembly.Exports): void;
 };
 
+export type DroppassRuntimeConfig = {
+  baseUrl: string;
+  vaultId?: string;
+  bearerToken?: string;
+};
+
 // core_runtime.pion's extern "C" functions. Even on wasm32, Pion passes a Ptr as an i64.
 type CoreExports = WebAssembly.Exports & {
   memory: WebAssembly.Memory;
+  pion_core_runtime_set_droppass_config?(url: bigint, ulen: bigint, vault: bigint, vlen: bigint, bearer: bigint, blen: bigint): void;
   pion_core_runtime_start(dir: bigint, dlen: bigint, origin: bigint, olen: bigint, beta: number): number;
   pion_core_runtime_send(json: bigint, len: bigint, bytes: bigint, blen: bigint): void;
   pion_core_runtime_on_wake(): bigint;
@@ -255,9 +262,18 @@ export async function loadPionCore(...args: Inputs) {
     try { return call() } finally { active = false }
   }
   return {
-    start(dir: string, origin: string, beta: boolean) {
-      return enter(() => borrowText(mem, dir, (d, dl) => borrowText(mem, origin, (o, ol) =>
-        core.pion_core_runtime_start(d, dl, o, ol, Number(beta)))));
+    start(dir: string, origin: string, beta: boolean, droppass?: DroppassRuntimeConfig) {
+      return enter(() => {
+        if (core.pion_core_runtime_set_droppass_config) {
+          const url = droppass?.baseUrl ?? "";
+          const vault = droppass?.vaultId ?? "";
+          const bearer = droppass?.bearerToken ?? "";
+          borrowText(mem, url, (u, ul) => borrowText(mem, vault, (v, vl) => borrowText(mem, bearer, (b, bl) =>
+            core.pion_core_runtime_set_droppass_config!(u, ul, v, vl, b, bl))));
+        }
+        return borrowText(mem, dir, (d, dl) => borrowText(mem, origin, (o, ol) =>
+          core.pion_core_runtime_start(d, dl, o, ol, Number(beta))));
+      });
     },
     send(json: string, bytes?: Uint8Array) {
       enter(() => borrowText(mem, json, (j, jl) =>

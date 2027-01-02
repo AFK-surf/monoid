@@ -21,6 +21,10 @@ uint64_t pion_cur_tid(void) { return 0; }
 void pion_pkg_0L21_core_uruntime_udirect_init_consts(void) {}
 void pion_sql_native_install(void) {}
 int mb_core_started_for_push(void) { return 0; }
+void pion_core_runtime_set_droppass_config(
+    const char *a, int64_t b, const char *c, int64_t d, const char *e, int64_t f) {
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
+}
 int32_t pion_core_runtime_start(const char *a, int64_t b, const char *c, int64_t d, int32_t e) {
     (void)a; (void)b; (void)c; (void)d; (void)e; return 0;
 }

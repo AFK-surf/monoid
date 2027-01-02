@@ -1,6 +1,7 @@
 // Comma's one host-owned account lives in the same RuntimeSession and database pool as still.fail accounts.
 
 import "base_codec"
+import "droppass_bridge" as dp
 import "effect"
 import "protocol"
 import "sync"
@@ -286,8 +287,8 @@ fn start_comma_session(sess : RuntimeSession, comma : CommaProvider) -> Unit {
 }
 
 /// Start the native runtime for a Pion embedding app with the app's Comma session options.
-pub fn start_comma_runtime(dir : String, cloud_origin : String, options : CommaOptions, beta : Bool = false) -> Int {
-  start_runtime(dir, cloud_origin, beta=beta, comma=Some(options))
+pub fn start_comma_runtime(dir : String, cloud_origin : String, options : CommaOptions, beta : Bool = false, droppass : Option[DroppassRuntime] = None, lease_issuer : Option[dp::DroppassLeaseIssuer] = None) -> Int {
+  start_runtime(dir, cloud_origin, beta=beta, comma=Some(options), droppass=droppass, lease_issuer=lease_issuer)
 }
 
 /// Tell the runtime the app's session changed. Call on the core thread.

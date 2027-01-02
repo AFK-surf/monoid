@@ -35,6 +35,8 @@ pub struct VaultHandover {
   // Certificates kept whose waiting saves could not be sealed to them (the store busy), and what wakes their retry.
   reboxes : Mutex[Map[String, ReboxLater]]
   rebox_wake : Channel[Bool]
+  // Approved DropPass standing plugin grants for background connects (keyed by `ws + "\n" + lower(name)`).
+  standing_plugin_grants : Mutex[Map[String, StandingPluginGrant]]
 }
 
 fn VaultHandover::new(previous_gone : Bool = true, settled : Bool = true, defer_recovery~ : Bool = false) -> VaultHandover {
@@ -65,6 +67,7 @@ fn VaultHandover::new(previous_gone : Bool = true, settled : Bool = true, defer_
     chains_json: Mutex::new([""]),
     reboxes: Mutex::new(Map::new()),
     rebox_wake: Channel::new(1),
+    standing_plugin_grants: Mutex::new(Map::new()),
   }
 }
 
