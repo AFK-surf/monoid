@@ -130,13 +130,13 @@ fn plugin_post_open(job : ConnectPostJob, staged_files~ : Array[String] = []) ->
     let local_cid = plugin_connect_id(id, iid)
     if plugin_connect_run(job.want_ws, id, instance_id=iid).is_some() {
       if let Some(edit_ts) = eff_edit_ts {
-        return match plugin_connect_edit(job.want_ws, local_cid, job.channel, edit_ts, job.text, thread_id=out_thread_id, surface=surf) {
+        return match plugin_connect_edit(job.want_ws, local_cid, job.channel, edit_ts, job.text, thread_id=out_thread_id, surface=surf, stop=Some(job.stop)) {
           Ok(_) => RemotePosted(Ok(remote_post_out_plain(job.edit_ts_opt.unwrap_or(edit_ts))))
           Err(e) => refused(e)
         }
       }
       let reply_to = eff_reply_to.unwrap_or("")
-      return match plugin_connect_post_v2(job.want_ws, local_cid, job.channel, out_thread_id, reply_to, job.text, card, staged_files, surface=surf) {
+      return match plugin_connect_post_v2(job.want_ws, local_cid, job.channel, out_thread_id, reply_to, job.text, card, staged_files, surface=surf, stop=Some(job.stop)) {
         Ok((ts, tid)) => RemotePosted(Ok(RemotePostOut::{ ts, begun: None, open_thread_id: "", message_position: "", thread_id: tid }))
         Err(e) => refused(e)
       }
@@ -157,13 +157,13 @@ fn plugin_post_open(job : ConnectPostJob, staged_files~ : Array[String] = []) ->
   if holder == "" { return refused("no station holds the plugin " + id + "'s connect now") }
   if holder == here {
     if let Some(edit_ts) = eff_edit_ts {
-      return match plugin_connect_edit(job.want_ws, job.connect_id, job.channel, edit_ts, job.text, thread_id=out_thread_id) {
+      return match plugin_connect_edit(job.want_ws, job.connect_id, job.channel, edit_ts, job.text, thread_id=out_thread_id, stop=Some(job.stop)) {
         Ok(_) => RemotePosted(Ok(remote_post_out_plain(job.edit_ts_opt.unwrap_or(edit_ts))))
         Err(e) => refused(e)
       }
     }
     let reply_to = eff_reply_to.unwrap_or("")
-    return match plugin_connect_post_v2(job.want_ws, job.connect_id, job.channel, out_thread_id, reply_to, job.text, card, staged_files) {
+    return match plugin_connect_post_v2(job.want_ws, job.connect_id, job.channel, out_thread_id, reply_to, job.text, card, staged_files, stop=Some(job.stop)) {
       Ok((ts, tid)) => RemotePosted(Ok(RemotePostOut::{ ts, begun: None, open_thread_id: "", message_position: "", thread_id: tid }))
       Err(e) => refused(e)
     }
@@ -175,9 +175,12 @@ fn plugin_post_open(job : ConnectPostJob, staged_files~ : Array[String] = []) ->
   }
 }
 
+/// Bounded start/wait budget for inbound `connect.call` RPCs (strictly below `peer_rpc` `ANSWER_MS = 30000L`).
+let PEER_CONNECT_CALL_WAIT_MS : Int64 = 25000L
+
 /// Another station's `connect.call` on plugin `id`'s connect of `ws`, held here (`post`, `edit`, `delete`, `typing`,
 /// `card`): nothing else of it is another station's to ask. `id` may be `<plugin_id>` or `<plugin_id>@<instance_id>`.
-fn plugin_connect_call(data : String, here : String, ws : String, id : String, request : base_codec::Json, home_ws~ : Option[String] = None, caller_station~ : String = "") -> Result[host_mesh::PeerAnswer, String] {
+fn plugin_connect_call(data : String, here : String, ws : String, id : String, request : base_codec::Json, home_ws~ : Option[String] = None, caller_station~ : String = "", stop~ : Option[host_runtime::CancelToken] = None) -> Result[host_mesh::PeerAnswer, String] {
   let (pid, iid) = match plugin_instance_of_connect("plugin:" + id) {
     Some(x) => x
     None => return Err("that connect does not run on this station")
@@ -220,7 +223,7 @@ fn plugin_connect_call(data : String, here : String, ws : String, id : String, r
       ("ref", base_codec::json_str(ref_val)),
       ("name", base_codec::json_str(field(dl, "name"))),
     ]))
-    return match host_plugins::media_download_owned(run.inbox, fjson, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_string(), run.media_dir, host_plugins::CONNECT_OP_MS + 5000L, stop=Some(run.stop)) {
+    return match host_plugins::media_download_owned(run.inbox, fjson, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_string(), run.media_dir, PEER_CONNECT_CALL_WAIT_MS, stop=Some(combine_plugin_stop(stop, run.stop))) {
       Ok(res) if res.media_handle != "" && is_valid_media_handle(res.media_handle) => {
         let got = station_sys::read_file_strict_capped(run.media_dir + "/" + res.media_handle, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64())
         release_staged_media_handles(run.media_dir, [res.media_handle])
@@ -248,7 +251,7 @@ fn plugin_connect_call(data : String, here : String, ws : String, id : String, r
       let raw_tid = if field(target, "threadId") != "" { field(target, "threadId") } else { field(target, "threadTs") }
       let thread_id = plugin_outbound_thread_id(channel, raw_tid, false)
       let reply_to = field(target, "replyTo")
-      let (ts, tid) = plugin_connect_post_v2(ws, cid, channel, thread_id, reply_to, field_or_str(arg(1)), card, [], surface=surf)?
+      let (ts, tid) = plugin_connect_post_v2(ws, cid, channel, thread_id, reply_to, field_or_str(arg(1)), card, [], surface=surf, stop=stop, wait_ms=PEER_CONNECT_CALL_WAIT_MS)?
       out_thread_id = tid
       if tid != "" && tid != raw_tid && caller_station != "" && data != "" {
         let route_id = if iid == "" { host_upkeep::plugin_route_id(ws, pid) } else { iid }
@@ -265,7 +268,7 @@ fn plugin_connect_call(data : String, here : String, ws : String, id : String, r
       if msg_id == "" { return Err("edit requires message ts") }
       let raw_tid = if field(target, "threadId") != "" { field(target, "threadId") } else { field(target, "threadTs") }
       let thread_id = plugin_outbound_thread_id(channel, raw_tid, false)
-      plugin_connect_edit(ws, cid, channel, msg_id, edit_text, thread_id=thread_id, surface=surf)?
+      plugin_connect_edit(ws, cid, channel, msg_id, edit_text, thread_id=thread_id, surface=surf, stop=stop, wait_ms=PEER_CONNECT_CALL_WAIT_MS)?
       base_codec::json_bool(true)
     }
     "delete" => {
@@ -273,12 +276,12 @@ fn plugin_connect_call(data : String, here : String, ws : String, id : String, r
       if msg_id == "" { return Err("delete requires message ts") }
       let raw_tid = if field(target, "threadId") != "" { field(target, "threadId") } else { field(target, "threadTs") }
       let thread_id = plugin_outbound_thread_id(channel, raw_tid, false)
-      plugin_connect_delete(ws, cid, channel, msg_id, thread_id=thread_id, surface=surf)?
+      plugin_connect_delete(ws, cid, channel, msg_id, thread_id=thread_id, surface=surf, stop=stop, wait_ms=PEER_CONNECT_CALL_WAIT_MS)?
       base_codec::json_bool(true)
     }
     "typing" => {
       let status = optional(field(target, "status")).unwrap_or("typing")
-      plugin_connect_typing(ws, cid, channel, field(target, "threadId"), field(target, "ts"), status, surface=surf)?
+      plugin_connect_typing(ws, cid, channel, field(target, "threadId"), field(target, "ts"), status, surface=surf, stop=stop)?
       base_codec::json_bool(true)
     }
     "working" => {
@@ -286,13 +289,13 @@ fn plugin_connect_call(data : String, here : String, ws : String, id : String, r
       let thread_id = plugin_outbound_thread_id(channel, raw_tid, false)
       let status_text = field_or_str(arg(2))
       let status = if status_text == "" { "idle" } else { "typing" }
-      plugin_connect_typing(ws, cid, channel, thread_id, field_or_str(arg(1)), status, surface=surf)?
+      plugin_connect_typing(ws, cid, channel, thread_id, field_or_str(arg(1)), status, surface=surf, stop=stop)?
       base_codec::json_bool(true)
     }
     "card" => match card {
       Some(c) => {
         let action = optional(field(target, "action")).unwrap_or("answered")
-        plugin_connect_card_v2(ws, cid, channel, field(target, "threadId"), field(target, "ts"), action, c, field_or_str(arg(1)), reason=field(target, "reason"), by_name=field(target, "byName"), surface=surf)?
+        plugin_connect_card_v2(ws, cid, channel, field(target, "threadId"), field(target, "ts"), action, c, field_or_str(arg(1)), reason=field(target, "reason"), by_name=field(target, "byName"), surface=surf, stop=stop, wait_ms=PEER_CONNECT_CALL_WAIT_MS)?
         base_codec::json_bool(true)
       }
       None => return Err("the plugin " + pid + "'s connect takes an options or text card alone")

@@ -53,22 +53,41 @@ pub struct MediaDownloadSlot {
   inner : Mutex[MediaDownloadSlotInner]
   media_dir : String
   notify : Channel[Unit]
+  until_ms : Int64
+  stop : Option[host_runtime::CancelToken]
 }
 
-pub fn MediaDownloadSlot::new(media_dir : String) -> MediaDownloadSlot {
+pub fn MediaDownloadSlot::new(
+  media_dir : String,
+  deadline_ms~ : Int64 = 0L,
+  stop~ : Option[host_runtime::CancelToken] = None,
+) -> MediaDownloadSlot {
   MediaDownloadSlot::{
     inner: Mutex::new(MediaDownloadSlotInner::{ abandoned: false, started: false, result: None }),
     media_dir,
     notify: Channel::new(1),
+    until_ms: deadline_ms,
+    stop,
   }
 }
 
 pub fn MediaDownloadSlot::begin(self : MediaDownloadSlot) -> Bool {
-  self.inner.with_lock(fn(st) {
-    if st.abandoned { return false }
+  let rejected = self.inner.with_lock(fn(st) {
+    if st.abandoned { return true }
+    let is_stopped = match self.stop { Some(s) => host_runtime::cancelled(s); None => false }
+    let is_expired = self.until_ms > 0L && clock_monotonic_us() / 1000L >= self.until_ms
+    if is_stopped || is_expired {
+      st.abandoned = true
+      return true
+    }
     st.started = true
-    true
+    false
   })
+  if rejected {
+    let _ = self.notify.try_send(())
+    return false
+  }
+  true
 }
 
 pub fn MediaDownloadSlot::deliver(self : MediaDownloadSlot, res : Result[ConnectMediaResult, String]) -> Unit {
@@ -114,7 +133,25 @@ pub fn MediaDownloadSlot::take_or_abandon(self : MediaDownloadSlot) -> Option[Re
 }
 
 pub fn MediaDownloadSlot::abandon(self : MediaDownloadSlot) -> Unit {
-  let _ = self.take_or_abandon()
+  let drop_handle = self.inner.with_lock(fn(st) {
+    // Once started, never abandon destructively or deliver() would swallow the result and hang the waiter.
+    if st.started { return None }
+    st.abandoned = true
+    match st.result {
+      Some(res) => {
+        st.result = None
+        match res {
+          Ok(r) if r.media_handle != "" => Some(r.media_handle)
+          _ => None
+        }
+      }
+      None => None
+    }
+  })
+  match drop_handle {
+    Some(h) => release_staged_media(self.media_dir, [h].to_imm())
+    None => ()
+  }
 }
 
 pub fn MediaDownloadSlot::recv_timeout(
@@ -124,9 +161,10 @@ pub fn MediaDownloadSlot::recv_timeout(
   stopped_msg~ : String = "plugin media download stopped",
   timeout_msg~ : String = "plugin media download failed or timed out",
 ) -> Result[ConnectMediaResult, String] {
-  let until = clock_monotonic_us() / 1000L + timeout_ms
+  let eff_stop = match stop { Some(s) => Some(s); None => self.stop }
+  let until = if self.until_ms > 0L { self.until_ms } else { clock_monotonic_us() / 1000L + timeout_ms }
   while true {
-    let cancelled = match stop { Some(s) => host_runtime::cancelled(s); None => false }
+    let cancelled = match eff_stop { Some(s) => host_runtime::cancelled(s); None => false }
     let left = until - clock_monotonic_us() / 1000L
     if cancelled || left <= 0L {
       let (ready, wait_started, drop_handle) = self.inner.with_lock(fn(st) {
@@ -178,15 +216,23 @@ pub fn MediaDownloadSlot::recv_timeout(
     let slice = if left > 100L { 100L } else { left }
     match self.notify.recv_timeout(slice) {
       Ok(Some(_)) => {
-        let got = self.inner.with_lock(fn(st) {
-          let out = st.result
-          st.result = None
-          st.abandoned = true
-          out
+        let (got, was_abandoned) = self.inner.with_lock(fn(st) {
+          match st.result {
+            Some(res) => {
+              st.result = None
+              st.abandoned = true
+              (Some(res), false)
+            }
+            None => (None, st.abandoned)
+          }
         })
         match got {
           Some(res) => return res
-          None => {
+          None =>
+          if was_abandoned {
+            let is_stopped = match eff_stop { Some(s) => host_runtime::cancelled(s); None => false }
+            return Err(if is_stopped { stopped_msg } else { timeout_msg })
+          } else {
             let _ = self.take_or_abandon()
             return Err(timeout_msg)
           }
@@ -453,21 +499,39 @@ struct OutboundSlotInner[T] {
 pub struct OutboundSlot[T] {
   inner : Mutex[OutboundSlotInner[T]]
   notify : Channel[Unit]
+  until_ms : Int64
+  stop : Option[host_runtime::CancelToken]
 }
 
-pub fn[T : Send] OutboundSlot::new() -> OutboundSlot[T] {
+pub fn[T : Send] OutboundSlot::new(
+  deadline_ms~ : Int64 = 0L,
+  stop~ : Option[host_runtime::CancelToken] = None,
+) -> OutboundSlot[T] {
   OutboundSlot::{
     inner: Mutex::new(OutboundSlotInner::{ abandoned: false, started: false, result: None }),
     notify: Channel::new(1),
+    until_ms: deadline_ms,
+    stop,
   }
 }
 
 pub fn[T : Send] OutboundSlot::begin(self : OutboundSlot[T]) -> Bool {
-  self.inner.with_lock(fn(st) {
-    if st.abandoned { return false }
+  let rejected = self.inner.with_lock(fn(st) {
+    if st.abandoned { return true }
+    let is_stopped = match self.stop { Some(s) => host_runtime::cancelled(s); None => false }
+    let is_expired = self.until_ms > 0L && clock_monotonic_us() / 1000L >= self.until_ms
+    if is_stopped || is_expired {
+      st.abandoned = true
+      return true
+    }
     st.started = true
-    true
+    false
   })
+  if rejected {
+    let _ = self.notify.try_send(())
+    return false
+  }
+  true
 }
 
 pub fn[T : Send] OutboundSlot::deliver(self : OutboundSlot[T], res : Result[T, String]) -> Unit {
@@ -484,9 +548,10 @@ pub fn[T : Send] OutboundSlot::recv_timeout(
   stopped_msg~ : String = "the plugin's connect stopped",
   timeout_msg~ : String = "the plugin's connect did not answer in time",
 ) -> Result[T, String] {
-  let until = clock_monotonic_us() / 1000L + timeout_ms
+  let eff_stop = match stop { Some(s) => Some(s); None => self.stop }
+  let until = if self.until_ms > 0L { self.until_ms } else { clock_monotonic_us() / 1000L + timeout_ms }
   while true {
-    let cancelled = match stop { Some(s) => host_runtime::cancelled(s); None => false }
+    let cancelled = match eff_stop { Some(s) => host_runtime::cancelled(s); None => false }
     let left = until - clock_monotonic_us() / 1000L
     if cancelled || left <= 0L {
       let (ready, wait_started) = self.inner.with_lock(fn(st) {
@@ -510,8 +575,22 @@ pub fn[T : Send] OutboundSlot::recv_timeout(
     let slice = if left > 100L { 100L } else { left }
     match self.notify.recv_timeout(slice) {
       Ok(Some(_)) => {
-        let done = self.inner.with_lock(fn(st) { let r = st.result; st.result = None; r })
-        return done.unwrap_or(Err(stopped_msg))
+        let (done, was_abandoned) = self.inner.with_lock(fn(st) {
+          match st.result {
+            Some(r) => { st.result = None; (Some(r), false) }
+            None => (None, st.abandoned)
+          }
+        })
+        match done {
+          Some(r) => return r
+          None =>
+          if was_abandoned {
+            let is_stopped = match eff_stop { Some(s) => host_runtime::cancelled(s); None => false }
+            return Err(if is_stopped { stopped_msg } else { timeout_msg })
+          } else {
+            return Err(stopped_msg)
+          }
+        }
       }
       Ok(None) => return Err(stopped_msg)
       Err(_) => ()
@@ -525,8 +604,11 @@ pub struct PostSlot {
   slot : OutboundSlot[ConnectPostResult]
 }
 
-pub fn PostSlot::new() -> PostSlot {
-  PostSlot::{ slot: OutboundSlot::new() }
+pub fn PostSlot::new(
+  deadline_ms~ : Int64 = 0L,
+  stop~ : Option[host_runtime::CancelToken] = None,
+) -> PostSlot {
+  PostSlot::{ slot: OutboundSlot::new(deadline_ms=deadline_ms, stop=stop) }
 }
 
 pub fn PostSlot::begin(self : PostSlot) -> Bool {
@@ -560,7 +642,8 @@ pub fn post_v2_owned(
   stopped_msg~ : String = "the plugin's connect stopped",
   timeout_msg~ : String = "the plugin's connect did not answer in time",
 ) -> Result[ConnectPostResult, String] {
-  let slot = PostSlot::new()
+  let until_ms = clock_monotonic_us() / 1000L + timeout_ms
+  let slot = PostSlot::new(deadline_ms=until_ms, stop=stop)
   if !inbox.put(InboxItem::PostV2Owned(req, media_dir, handles, resume, markdown_filtered, slot)) {
     release_staged_media(media_dir, handles)
     return Err("the plugin's connect is not running here")
@@ -603,7 +686,8 @@ pub fn edit_owned(
   stopped_msg~ : String = "the plugin's connect stopped",
   timeout_msg~ : String = "the plugin's connect did not answer in time",
 ) -> Result[Unit, String] {
-  let slot : OutboundSlot[Unit] = OutboundSlot::new()
+  let until_ms = clock_monotonic_us() / 1000L + timeout_ms
+  let slot : OutboundSlot[Unit] = OutboundSlot::new(deadline_ms=until_ms, stop=stop)
   if !inbox.put(InboxItem::EditOwned(channel, message_id, text, thread_id, slot)) {
     return Err("the plugin's connect is not running here")
   }
@@ -620,7 +704,8 @@ pub fn delete_owned(
   stopped_msg~ : String = "the plugin's connect stopped",
   timeout_msg~ : String = "the plugin's connect did not answer in time",
 ) -> Result[Unit, String] {
-  let slot : OutboundSlot[Unit] = OutboundSlot::new()
+  let until_ms = clock_monotonic_us() / 1000L + timeout_ms
+  let slot : OutboundSlot[Unit] = OutboundSlot::new(deadline_ms=until_ms, stop=stop)
   if !inbox.put(InboxItem::DeleteOwned(channel, message_id, thread_id, slot)) {
     return Err("the plugin's connect is not running here")
   }
@@ -635,7 +720,8 @@ pub fn typing_owned(
   stopped_msg~ : String = "the plugin's connect stopped",
   timeout_msg~ : String = "the plugin's connect did not answer in time",
 ) -> Result[Unit, String] {
-  let slot : OutboundSlot[Unit] = OutboundSlot::new()
+  let until_ms = clock_monotonic_us() / 1000L + timeout_ms
+  let slot : OutboundSlot[Unit] = OutboundSlot::new(deadline_ms=until_ms, stop=stop)
   if !inbox.put(InboxItem::TypingOwned(req, slot)) {
     return Err("the plugin's connect is not running here")
   }
@@ -650,7 +736,8 @@ pub fn card_v2_owned(
   stopped_msg~ : String = "the plugin's connect stopped",
   timeout_msg~ : String = "the plugin's connect did not answer in time",
 ) -> Result[Unit, String] {
-  let slot : OutboundSlot[Unit] = OutboundSlot::new()
+  let until_ms = clock_monotonic_us() / 1000L + timeout_ms
+  let slot : OutboundSlot[Unit] = OutboundSlot::new(deadline_ms=until_ms, stop=stop)
   if !inbox.put(InboxItem::CardV2Owned(req, slot)) {
     return Err("the plugin's connect is not running here")
   }
@@ -677,7 +764,8 @@ pub fn media_download_owned(
   stopped_msg~ : String = "plugin media download stopped",
   timeout_msg~ : String = "plugin media download failed or timed out",
 ) -> Result[ConnectMediaResult, String] {
-  let slot = MediaDownloadSlot::new(media_dir)
+  let until_ms = clock_monotonic_us() / 1000L + timeout_ms
+  let slot = MediaDownloadSlot::new(media_dir, deadline_ms=until_ms, stop=stop)
   if !inbox.put(InboxItem::MediaDownloadOwned(file_json, max_bytes, slot)) {
     return Err("the plugin's connect is not running here")
   }
@@ -757,6 +845,11 @@ fn reply_inbox_stopped(it : InboxItem) -> Unit {
     InboxItem::Ask(q) => chat_ask_refused(q)
     _ => ()
   }
+}
+
+/// Reports whether the inbox has been closed.
+pub fn ConnectInbox::is_closed(self : ConnectInbox) -> Bool {
+  self.closed.load() != 0
 }
 
 /// Closes the inbox: what still waits in it is answered as not taken.

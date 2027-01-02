@@ -137,7 +137,7 @@ fn ConnectDriver::run_loop(self : ConnectDriver, inbox : ConnectInbox, stop : ho
   }
   // (one quarantined here, by its own traps or another surface's, runs no more: it ends, so that once lifted a new
   // driver is started for it)
-  while !host_runtime::cancelled(stop) && !self.quarantined {
+  while !host_runtime::cancelled(stop) && !self.quarantined && !inbox.is_closed() {
     if is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
       self.quarantine()
       break
@@ -152,18 +152,18 @@ fn ConnectDriver::run_loop(self : ConnectDriver, inbox : ConnectInbox, stop : ho
       // timer: a connect plugin's own timer, or its reconnect's backoff (a deadline: the inbox wakes it for the rest)
       let _ = inbox.wake.wait_timeout(wait)
     }
-    if host_runtime::cancelled(stop) {
+    if host_runtime::cancelled(stop) || inbox.is_closed() {
       break
     }
     for it in inbox.waiting() {
-      // (nothing more taken once stopped: a post left is answered as not taken as the inbox closes)
-      if host_runtime::cancelled(stop) {
+      // (nothing more taken once stopped or closed: a post left is answered as not taken as the inbox closes)
+      if host_runtime::cancelled(stop) || inbox.is_closed() {
         reply_inbox_stopped(it)
         continue
       }
       self.take_with_bg(it, bg)
     }
-    if host_runtime::cancelled(stop) || self.quarantined {
+    if host_runtime::cancelled(stop) || self.quarantined || inbox.is_closed() {
       break
     }
     self.fire_due_with_bg(stop, bg)

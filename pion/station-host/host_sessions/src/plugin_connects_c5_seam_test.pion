@@ -1127,6 +1127,8 @@ test "connect v1.0 TOCTOU singleton guard and stale singleton move spool policy"
   plugin_connect_state_begin(serial)
   PLUGIN_CONNECTS.with_lock(fn(items) { items.set(run_key, run) })
   let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(8)
+  let pre_policy = match tools.policy(w, ws) { Some(p) => p; None => panic("expected workspace policy before run_plugin_connect") }
+  c5_ck(tools.connect_module(ws, pre_policy, C5_DISC_ID) is Ok(_), "connect_module must succeed so run_plugin_connect hits the v1.0 singleton guard")
   let may_run_calls = AtomicInt::new(0)
   run_plugin_connect(w, tools, run_key, ws, C5_DISC_ID, run, inbound, None, fn() { let _ = may_run_calls.fetch_add(1); true }, instance_id="", data=data, home=ws)
   c5_ck(may_run_calls.load() == 0, "may_run sentinel must not be invoked for rejected singleton v1.0")

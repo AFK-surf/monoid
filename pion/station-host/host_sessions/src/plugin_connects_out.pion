@@ -205,6 +205,13 @@ fn plugin_connect_notice_enqueue(
   Ok(())
 }
 
+fn combine_plugin_stop(outer : Option[host_runtime::CancelToken], inner : host_runtime::CancelToken) -> host_runtime::CancelToken {
+  match outer {
+    Some(s) => if physical_equal(s, inner) { inner } else { host_runtime::CancelToken::any(s, inner) }
+    None => inner
+  }
+}
+
 /// Dispatches an outbound post through a running plugin driver (v2 when `is_v2`, else v1alpha1 `inbox.post`).
 /// Returns `(message_id, thread_id)`.
 fn plugin_connect_post_v2(
@@ -218,6 +225,8 @@ fn plugin_connect_post_v2(
   staged_files : Array[String],
   data~ : String = "",
   surface~ : String = "",
+  stop~ : Option[host_runtime::CancelToken] = None,
+  wait_ms~ : Int64 = 0L,
 ) -> Result[(String, String), String] {
   let (pid, iid) = match (if surface != "" { plugin_target_of(surface, connect_id) } else { plugin_target_by_connect(data, ws, connect_id) }) {
     Some(x) => x
@@ -227,6 +236,8 @@ fn plugin_connect_post_v2(
     Some(r) => r
     None => return Err("the plugin " + pid + "'s connect is not running on this station")
   }
+  let eff_stop = combine_plugin_stop(stop, run.stop)
+  let eff_wait_ms = if wait_ms > 0L { wait_ms } else { host_plugins::CONNECT_OP_MS + 5000L }
   let (is_v2, caps) = plugin_connect_meta_wait(run)?
   let (send_text, send_card) = apply_plugin_card_fallback(text, card, is_v2, caps)
   if !is_v2 {
@@ -235,7 +246,7 @@ fn plugin_connect_post_v2(
     }
     let reply : Channel[Result[String, String]] = Channel::new(1)
     run.inbox.post(channel, send_text, send_card.unwrap_or(""), reply)
-    return match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
+    return match reply.recv_timeout(eff_wait_ms) {
       Ok(Some(Ok(ts))) => Ok((ts, ""))
       Ok(Some(Err(e))) => Err(e)
       _ => Err("the plugin " + pid + "'s connect did not answer in time")
@@ -265,8 +276,8 @@ fn plugin_connect_post_v2(
     req,
     run.media_dir,
     staged_handles.to_imm(),
-    host_plugins::CONNECT_OP_MS + 5000L,
-    stop=Some(run.stop),
+    eff_wait_ms,
+    stop=Some(eff_stop),
     stopped_msg="the plugin " + pid + "'s connect stopped",
     timeout_msg="the plugin " + pid + "'s connect did not answer in time",
   ) {
@@ -275,7 +286,7 @@ fn plugin_connect_post_v2(
   }
 }
 
-fn plugin_connect_edit(ws : String, connect_id : String, channel : String, message_id : String, text : String, thread_id~ : String = "", data~ : String = "", surface~ : String = "") -> Result[Unit, String] {
+fn plugin_connect_edit(ws : String, connect_id : String, channel : String, message_id : String, text : String, thread_id~ : String = "", data~ : String = "", surface~ : String = "", stop~ : Option[host_runtime::CancelToken] = None, wait_ms~ : Int64 = 0L) -> Result[Unit, String] {
   let (pid, iid) = match (if surface != "" { plugin_target_of(surface, connect_id) } else { plugin_target_by_connect(data, ws, connect_id) }) {
     Some(x) => x
     None => return Err("not a plugin's connect")
@@ -284,6 +295,8 @@ fn plugin_connect_edit(ws : String, connect_id : String, channel : String, messa
     Some(r) => r
     None => return Err("the plugin " + pid + "'s connect is not running on this station")
   }
+  let eff_stop = combine_plugin_stop(stop, run.stop)
+  let eff_wait_ms = if wait_ms > 0L { wait_ms } else { host_plugins::CONNECT_OP_MS + 5000L }
   let (is_v2, caps) = plugin_connect_meta_wait(run)?
   if !is_v2 || !caps.contains("edit") {
     return Err("capability_missing: connect does not declare `edit`")
@@ -294,15 +307,15 @@ fn plugin_connect_edit(ws : String, connect_id : String, channel : String, messa
     channel,
     message_id,
     text,
-    host_plugins::CONNECT_OP_MS + 5000L,
+    eff_wait_ms,
     thread_id=send_thread,
-    stop=Some(run.stop),
+    stop=Some(eff_stop),
     stopped_msg="the plugin " + pid + "'s connect stopped",
     timeout_msg="the plugin " + pid + "'s connect did not answer in time",
   )
 }
 
-fn plugin_connect_delete(ws : String, connect_id : String, channel : String, message_id : String, thread_id~ : String = "", data~ : String = "", surface~ : String = "") -> Result[Unit, String] {
+fn plugin_connect_delete(ws : String, connect_id : String, channel : String, message_id : String, thread_id~ : String = "", data~ : String = "", surface~ : String = "", stop~ : Option[host_runtime::CancelToken] = None, wait_ms~ : Int64 = 0L) -> Result[Unit, String] {
   let (pid, iid) = match (if surface != "" { plugin_target_of(surface, connect_id) } else { plugin_target_by_connect(data, ws, connect_id) }) {
     Some(x) => x
     None => return Err("not a plugin's connect")
@@ -311,6 +324,8 @@ fn plugin_connect_delete(ws : String, connect_id : String, channel : String, mes
     Some(r) => r
     None => return Err("the plugin " + pid + "'s connect is not running on this station")
   }
+  let eff_stop = combine_plugin_stop(stop, run.stop)
+  let eff_wait_ms = if wait_ms > 0L { wait_ms } else { host_plugins::CONNECT_OP_MS + 5000L }
   let (is_v2, caps) = plugin_connect_meta_wait(run)?
   if !is_v2 || !caps.contains("delete") {
     return Err("capability_missing: connect does not declare `delete`")
@@ -320,15 +335,15 @@ fn plugin_connect_delete(ws : String, connect_id : String, channel : String, mes
     run.inbox,
     channel,
     message_id,
-    host_plugins::CONNECT_OP_MS + 5000L,
+    eff_wait_ms,
     thread_id=send_thread,
-    stop=Some(run.stop),
+    stop=Some(eff_stop),
     stopped_msg="the plugin " + pid + "'s connect stopped",
     timeout_msg="the plugin " + pid + "'s connect did not answer in time",
   )
 }
 
-fn plugin_connect_typing(ws : String, connect_id : String, channel : String, thread_id : String, message_id : String, status : String, data~ : String = "", surface~ : String = "") -> Result[Unit, String] {
+fn plugin_connect_typing(ws : String, connect_id : String, channel : String, thread_id : String, message_id : String, status : String, data~ : String = "", surface~ : String = "", stop~ : Option[host_runtime::CancelToken] = None, wait_ms~ : Int64 = 0L) -> Result[Unit, String] {
   let (pid, iid) = match (if surface != "" { plugin_target_of(surface, connect_id) } else { plugin_target_by_connect(data, ws, connect_id) }) {
     Some(x) => x
     None => return Err("not a plugin's connect")
@@ -337,6 +352,8 @@ fn plugin_connect_typing(ws : String, connect_id : String, channel : String, thr
     Some(r) => r
     None => return Ok(())
   }
+  let eff_stop = combine_plugin_stop(stop, run.stop)
+  let eff_wait_ms = if wait_ms > 0L && wait_ms < 5000L { wait_ms } else { 5000L }
   let (is_v2, caps) = match plugin_connect_meta_wait(run, timeout_ms=2000L) {
     Ok(x) => x
     Err(_) => return Ok(())
@@ -353,7 +370,7 @@ fn plugin_connect_typing(ws : String, connect_id : String, channel : String, thr
   let req = host_plugins::ConnectTypingReq::{ channel, thread_id: send_thread, message_id: eff_message_id, status }
   let timeout_msg = "the plugin " + pid + "'s typing timed out"
   let stopped_msg = "the plugin " + pid + "'s connect stopped"
-  match host_plugins::typing_owned(run.inbox, req, 5000L, stop=Some(run.stop), stopped_msg~, timeout_msg~) {
+  match host_plugins::typing_owned(run.inbox, req, eff_wait_ms, stop=Some(eff_stop), stopped_msg~, timeout_msg~) {
     Ok(()) => Ok(())
     Err(e) => if e == timeout_msg || e == stopped_msg { Ok(()) } else { Err(e) }
   }
@@ -372,6 +389,8 @@ fn plugin_connect_card_v2(
   by_name~ : String = "",
   data~ : String = "",
   surface~ : String = "",
+  stop~ : Option[host_runtime::CancelToken] = None,
+  wait_ms~ : Int64 = 0L,
 ) -> Result[Unit, String] {
   let (pid, iid) = match (if surface != "" { plugin_target_of(surface, connect_id) } else { plugin_target_by_connect(data, ws, connect_id) }) {
     Some(x) => x
@@ -381,6 +400,8 @@ fn plugin_connect_card_v2(
     Some(r) => r
     None => return Err("the plugin " + pid + "'s connect is not running on this station")
   }
+  let eff_stop = combine_plugin_stop(stop, run.stop)
+  let eff_wait_ms = if wait_ms > 0L { wait_ms } else { host_plugins::CONNECT_OP_MS + 5000L }
   let (is_v2, caps) = plugin_connect_meta_wait(run)?
   if !plugin_card_supported(card, is_v2, caps) {
     return Ok(())
@@ -399,8 +420,8 @@ fn plugin_connect_card_v2(
   host_plugins::card_v2_owned(
     run.inbox,
     req,
-    host_plugins::CONNECT_OP_MS + 5000L,
-    stop=Some(run.stop),
+    eff_wait_ms,
+    stop=Some(eff_stop),
     stopped_msg="the plugin " + pid + "'s connect stopped",
     timeout_msg="the plugin " + pid + "'s connect did not answer in time",
   )
