@@ -551,7 +551,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       };
     });
   }
-  // Post-quantum ML-DSA-87 `monoid-hub+jwt` bound to the client's ML-DSA-87 public key (`pk_sha256`).
+  // The account's own lock (personal-lock.ts): read it, or append to it by linear CAS, waking its workspaces' stations.
   if (path === "/v1/me/personal-lock") {
     if (method === "GET") {
       const root = url.searchParams.get("root") ?? undefined;

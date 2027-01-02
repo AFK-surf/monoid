@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, decodeJwt, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
+import { createRemoteJWKSet, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
 import { afkConfigured } from "./afk";
 import { appleConfigured } from "./apple";
 import { adminOrigins, betaOrigin, extraOauthOrigins, orgOrigin, publicOrigins } from "./compat";
@@ -239,35 +239,6 @@ export async function verifiedClaims(env: EnvBase, token: string, required: stri
   } catch {
     return null;
   }
-}
-
-// Kept unchanged for a downstream cloud that still imports them until it keeps its own over `signClaims` and
-// `verifiedClaims`; nothing in this cloud uses them, and they go once it no longer does.
-export type SupportClaims = { sub: string; email: string; org: string; type: "org_support"; gen: number; iat: number; exp: number; audit_by?: string };
-export const ORG_ID = /^org_[0-9A-HJKMNP-TV-Z]{26}$/;
-
-// Only selects the verifier. A claim grants nothing until jwtVerify checks the signature.
-export function isSupportToken(token: string | null): token is string {
-  if (!token || token.length > 4096) return false;
-  try {
-    return decodeJwt(token).type === "org_support";
-  } catch {
-    return false;
-  }
-}
-
-export function signSupportToken(env: EnvBase, claims: SupportClaims): Promise<string> {
-  return signClaims(env, { ...claims, type: "org_support" });
-}
-
-export async function verifySupportToken(env: EnvBase, token: string): Promise<SupportClaims | null> {
-  const p = await verifiedClaims(env, token, ["sub", "email", "org", "gen", "iat", "exp", "type"]);
-  if (!p || p.type !== "org_support" || typeof p.org !== "string" || !ORG_ID.test(p.org)
-    || typeof p.gen !== "number" || !Number.isInteger(p.gen) || p.gen < 0
-    || typeof p.sub !== "string" || !p.sub.trim() || typeof p.email !== "string" || !p.email.trim()
-    || (p.audit_by !== undefined && typeof p.audit_by !== "string")
-    || typeof p.iat !== "number" || p.iat > nowSeconds() || typeof p.exp !== "number" || p.exp <= nowSeconds() || p.exp - p.iat > 1800) return null;
-  return p as SupportClaims;
 }
 
 export async function verifyToken(env: EnvBase, token: string, type: "access" | "refresh"): Promise<Claims | null> {

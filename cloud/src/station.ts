@@ -1,4 +1,4 @@
-import { CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, CAP_ORG_RPC, CAP_SCHEDULE_DUE, hasCap, requiresOneway, requiresOnewayCtrl } from "./station-caps";
+import { CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, CAP_SCHEDULE_DUE, hasCap, requiresOneway, requiresOnewayCtrl } from "./station-caps";
 // One station's own object, named by its key (hex): its presence socket (hibernatable, so an idle one costs nothing),
 // and whether it is enrolled, which every request it signs asks (push.ts stationSender). What it is told (where it
 // is, its peers, what is revoked: the `state` frame) stays the Directory's: this object reads it there as the socket
@@ -43,15 +43,6 @@ const RPC_MAX_TIMEOUT_MS = 30_000;
 const RPC_MAX_INFLIGHT = 16;
 const RPC_MAX_REQUEST_BYTES = 64 * 1024;
 const RPC_MAX_REPLY_BYTES = 1024 * 1024;
-
-// `rpc`, its request and its reply's type are kept unchanged for a downstream cloud that still calls them until its own
-// subclass asks through `ask`; nothing in this cloud sends them, and they go once it no longer does.
-export type StationRpcRequest = {
-  method: string;
-  params?: Record<string, unknown>;
-  actor?: { email?: string; sub?: string; readOnly?: boolean };
-};
-const RPC_REPLY = "org_rpc_reply";
 
 /** What a request `ask` sent the station came to: the station's reply (`data`, its `body`), or why there was none. */
 export type StationRpcResult =
@@ -513,9 +504,8 @@ export class Station extends DurableObject<StationEnv> {
     }
   }
 
-  /** The types of the station's frames that answer a request `ask` sent (`{ type, id, status, body }`): none here but
-   * `rpc`'s; a subclass asking the station something names its reply's type. Each is taken as such a reply and nothing
-   * else. */
+  /** The types of the station's frames that answer a request `ask` sent (`{ type, id, status, body }`): none here; a
+   * subclass asking the station something names its reply's type. Each is taken as such a reply and nothing else. */
   protected readonly replies: ReadonlySet<string> = new Set();
 
   /**
@@ -552,25 +542,6 @@ export class Station extends DurableObject<StationEnv> {
         resolve({ ok: false, status: 503, error: "station_offline" });
       }
     });
-  }
-
-  /** One bounded request-reply RPC over the station's live presence socket (`ask`, to a station with `CAP_ORG_RPC`). */
-  async rpc(station: string, request: StationRpcRequest, timeoutMs = RPC_DEFAULT_TIMEOUT_MS): Promise<StationRpcResult> {
-    if (typeof request?.method !== "string" || request.method.length === 0 || request.method.length > 64) {
-      return { ok: false, status: 400, error: "invalid_rpc_method" };
-    }
-    return await this.ask(station, CAP_ORG_RPC, {
-      type: "org_rpc",
-      method: request.method,
-      params: request.params ?? {},
-      ...(request.actor ? {
-        actor: {
-          ...(typeof request.actor.email === "string" ? { email: request.actor.email } : {}),
-          ...(typeof request.actor.sub === "string" ? { sub: request.actor.sub } : {}),
-          ...(request.actor.readOnly === true ? { readOnly: true } : {}),
-        },
-      } : {}),
-    }, timeoutMs);
   }
 
   #failPendingRpcs(ws: WebSocket | null, error: string): void {
@@ -721,7 +692,7 @@ export class Station extends DurableObject<StationEnv> {
       if (hasCap(caps, CAP_SCHEDULE_DUE) && !dropped && isSocketOpen(ws)) await this.stationScheduleDue(due, openedGen ?? 0);
       return;
     }
-    if (parsed !== null && typeof parsed === "object" && typeof parsed.type === "string" && (parsed.type === RPC_REPLY || this.replies.has(parsed.type))) {
+    if (parsed !== null && typeof parsed === "object" && typeof parsed.type === "string" && this.replies.has(parsed.type)) {
       this.#handleRpcReply(ws, message, parsed);
       return;
     }
