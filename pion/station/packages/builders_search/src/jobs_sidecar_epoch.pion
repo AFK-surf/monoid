@@ -83,7 +83,9 @@ pub fn has_jobs_sidecar_started_at_update_trigger(main_db : sql_db::Db) -> Resul
 /// builds; once the marker table exists, a missing token, missing/tampered `at_bumps` table, or
 /// legacy/tampered `UPDATE OF started_at` trigger migrates in place, rotates the token once, and
 /// bumps `epoch` once. Fast path performs zero writes.
-pub fn ensure_jobs_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit, String] {
+/// Read-only check verifying `search_jobs_sidecar_epoch`, all triggers, canonical `at_bumps`
+/// table (not shadowed by a view), valid hex marker token, and epoch row `id=1`.
+pub fn is_jobs_sidecar_epoch_installed_ro(main_db : sql_db::Db) -> Result[Bool, String] {
   match main_db.has_schemas([
     ("table", JOBS_SIDECAR_EPOCH_TABLE),
     ("trigger", JOBS_SIDECAR_EPOCH_DELETE_TRIGGER),
@@ -93,24 +95,24 @@ pub fn ensure_jobs_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit,
     ("trigger", JOBS_SIDECAR_EPOCH_STARTED_AT_UPDATE_TRIGGER),
   ]) {
     Ok(xs) if xs.length() == 6 && xs[0] && xs[1] && xs[2] && xs[3] && xs[4] && xs[5] => {
-      let trig_ok = match has_jobs_sidecar_started_at_update_trigger(main_db) {
-        Ok(v) => v
-        Err(_) => false
+      if !has_jobs_sidecar_started_at_update_trigger(main_db)? { return Ok(false) }
+      match read_jobs_started_at_installed_token(main_db) {
+        Ok(Some(_)) => ()
+        Ok(None) => return Ok(false)
+        Err(e) => return Err(e.message)
       }
-      let token_ok = match read_jobs_started_at_installed_token(main_db) {
-        Ok(Some(_)) => true
-        _ => false
-      }
-      if trig_ok && token_ok {
-        match read_jobs_sidecar_epoch_row(main_db) {
-          Ok(_) => return Ok(())
-          Err(_) => ()
-        }
+      match read_jobs_sidecar_epoch_row(main_db) {
+        Ok(_) => Ok(true)
+        Err(e) => if e == "epoch_not_installed" { Ok(false) } else { Err(e) }
       }
     }
-    Ok(_) => ()
-    Err(e) => return Err(e.message)
+    Ok(_) => Ok(false)
+    Err(e) => Err(e.message)
   }
+}
+
+pub fn ensure_jobs_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit, String] {
+  if is_jobs_sidecar_epoch_installed_ro(main_db)? { return Ok(()) }
   match main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let pre = tx.has_schemas([
       ("table", JOBS_SIDECAR_EPOCH_TABLE),
@@ -140,6 +142,9 @@ pub fn ensure_jobs_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit,
     )?;
     tx.exec(
       "INSERT OR IGNORE INTO search_jobs_sidecar_epoch(id, epoch) VALUES(1, MAX(2, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)))",
+    )?;
+    tx.exec(
+      "UPDATE search_jobs_sidecar_epoch SET epoch = MAX(2, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)) WHERE id = 1 AND (typeof(epoch) != 'integer' OR epoch < 1)",
     )?;
     tx.exec(
       "CREATE TRIGGER IF NOT EXISTS search_jobs_sidecar_epoch_jobs_delete AFTER DELETE ON jobs WHEN OLD.rowid >= (SELECT COALESCE(MAX(rowid), 0) FROM jobs) BEGIN UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1; END",
@@ -180,7 +185,7 @@ pub fn ensure_jobs_sidecar_epoch_installed(main_db : sql_db::Db) -> Result[Unit,
     }
     Ok(())
   }) {
-    Ok(_) => Ok(())
+    Ok(_) => if is_jobs_sidecar_epoch_installed_ro(main_db)? { Ok(()) } else { Err("epoch_repair_failed") }
     Err(e) => Err(e.message)
   }
 }

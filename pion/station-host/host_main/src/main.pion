@@ -1143,7 +1143,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
         leavable.leave("usage_maintenance")
       })
       let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, loose, data + "/stillfail.db", token, false, start_ready=Some(serving_bg_gate.pair()))
-      read_indexes_bg = Some(bg)
+      read_indexes_bg = Some(bg); let stop_sidecars = fn() -> Unit { bg.stop_sidecars() }
       if !fresh_schema {
         spawn(loose, fn() -> Unit {
           leavable.enter("remote_runs_backfill")
@@ -1349,7 +1349,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
               exporter.enabled.store(1)
               exporter_started.store(1)
               let _ = exporter_start.send(true)
-              match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started),plane=Some(plane),power=power,stop_began=stop_at,monitor=Some(health_monitor),shutdown_began=Some(shutdown_began),exporter_async_dl=Some(exporter_dl),s3_async_dl=Some(s3_dl)) {
+              match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started),plane=Some(plane),power=power,stop_began=stop_at,monitor=Some(health_monitor),shutdown_began=Some(shutdown_began),exporter_async_dl=Some(exporter_dl),s3_async_dl=Some(s3_dl),on_shutdown=Some(stop_sidecars)) {
                 Err(e) => { host_upkeep::station_log_error(w, "station", "service loop failed", [("error", base_codec::json_str(e))]); failed.store(1) }
                 Ok(_) => ()
               }
@@ -1363,7 +1363,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
           // (covers error paths where `service_loop` never ran, e.g. `exporter_argv` failure).
           let _ = ensure_stop_began(shutdown_began, stop_at)
           if control.handover.load() != 0 { sql_db::set_no_ckpt_on_close_all(true) }
-          host_runtime::cancel(shutdown_started)
+          host_runtime::cancel(shutdown_started); stop_sidecars()
           // (here, not after the agents' drain: the admin door is shut already, replica.pion service_loop, and the app
           // reads app.json again where refused; later only lengthens the window in which the next station's file is
           // there between this read and unlink)
@@ -1392,7 +1392,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
           stop_at[1] = host_upkeep::stop_step(w, "plane", drained)
           duplex_queue.close()
         } else {
-          let _ = begin_shutdown_watch(shutdown_began, stop_at, shutdown_started)
+          let _ = begin_shutdown_watch(shutdown_began, stop_at, shutdown_started); stop_sidecars()
           host_runtime::cancel(agents_token)
           duplex_queue.close()
           failed.store(1)
