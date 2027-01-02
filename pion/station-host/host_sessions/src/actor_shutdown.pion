@@ -166,6 +166,8 @@ fn drain_stopping_request(w : Option[World], db : sql_db::Db, owner : TurnOwner,
     // (said once in the room's life: handed on with the notices, never lost to a stop)
     LinkSaid(k, Wake(text)) => if owner.link.inside(k) { wake_stopping(owner, k, text, host_shim::wall_ms()) }
     PluginChatSaid(word) => plugin_chat_said_stopping(db, owner, word, host_shim::wall_ms())
+    ModelDowngraded(key, turn, requested, actual) => model_downgraded_mid_turn(db, owner, key, turn, requested, actual, draining_handover=true)
+    ModelRecovered(key, turn, requested, actual) => model_recovered_mid_turn(db, owner, key, turn, requested, actual, draining_handover=true)
     ReleaseStopped(k) => owner.rooms.end_stopped(k)
     CascadeDeleteDone(op_id, rep) => finish_cascade_delete_done(owner, op_id, rep)
     CascadeCommitShared(req) => if req.claimed.fetch_add(1) == 0 { let _ = req.answer.send(Err("station stopping")) }

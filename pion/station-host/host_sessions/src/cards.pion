@@ -229,7 +229,7 @@ fn dispatch_chat_post(
         on_rows=owner_rows_sink(owner),
         held_id=held_id.unwrap_or(""),
         active_turn_id=active_turn_id,
-        run_as=posts_as(owner, session),
+        run_as=posts_as_for(db, owner, session),
         asked=call_of(owner, session),
       ) {
         Some(Some(res)) => {
