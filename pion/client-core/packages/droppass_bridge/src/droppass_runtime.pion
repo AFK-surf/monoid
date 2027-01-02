@@ -1,0 +1,119 @@
+import "base_codec"
+import "droppass_profile4" as p4
+import "sql"
+import "store"
+import "sync"
+
+pub struct ShadowMigration {
+  pub source : LegacyVaultSnapshot
+  pub manifest : p4::VaultManifest
+  pub head : p4::VaultHeadP4
+  pub pins : Array[p4::PinnedMemberKey]
+  pub admin : String
+  pub epoch_key : Bytes
+  // Stage encrypted records idempotently and read them back from durable storage.
+  pub persist_and_read : (ShadowVaultStore) -> Result[ShadowVaultStore,BridgeError]
+  pub source_still_current : () -> Bool
+}
+
+fn binding_key(ws : String,vault : String) -> String {
+  "droppass-v4/" + b64url_encode(ws.to_bytes()) + "/" + vault
+}
+
+pub fn read_droppass_binding(db : sql::Sql,ws : String,vault : String,origin : String,target : Option[String] = None) -> Result[Bool,BridgeError] {
+  match store::get_account_doc(db,binding_key(ws,vault)) {
+    .Ok(None) => Ok(false)
+    .Ok(Some(raw)) => {
+      let j = json_parse_bytes(raw.to_bytes())?
+      let active = j_req_str(j,"active_source")?
+      let id = j_req_str(j,"source_vault_id")?
+      let dest = j_req_str(j,"target_vault_id")?
+      if !lease_id_ok(dest) { return Err(.InvalidTransition) }
+      if let Some(expected) = target {
+        if dest != expected { return Err(.InvalidTransition) }
+      }
+      let url = j_req_str(j,"sync_url")?
+      let _ = j_req_u64(j,"migrated_at")?
+      if active != "droppass_v4" || id != vault || url != origin { return Err(.InvalidTransition) }
+      Ok(true)
+    }
+    .Err(_) => Err(.InvalidTransition)
+  }
+}
+
+// Called under the account writer's unlock turn. No durable switch until
+// readback and final source generation check. Failed staging leaves legacy active.
+pub fn maybe_run_droppass_shadow_migration(db : sql::Sql,bridge : DroppassApprovalBridge,job : ShadowMigration) -> Result[Bool,BridgeError] {
+  guard bridge.config is Some(cfg) else { return Ok(false) }
+  let src = job.source
+  let id = src.vault_id
+  let target = job.head.vault_id
+  if !monoid_source_id(id) || !lease_id_ok(target) { return Err(.InvalidInput("vault_id")) }
+  if read_droppass_binding(db,src.ws,id,cfg.base_url,target=Some(target))? { return Ok(true) }
+  let ctx = new_migration_context(src.ws,target,source_id=Some(id))
+  let shadow = new_shadow_vault_store(target)
+  let locked = migrate_step1_lock_source(ctx,src,shadow=Some(shadow))?
+  let _ = migrate_step2_map_ids(ctx,locked)?
+  let _ = migrate_step3_write_shadow(ctx,locked,shadow,job.epoch_key,bridge.rng,0)?
+  let synced = migrate_step4_members_and_grants(ctx,locked,shadow,job.manifest,job.head,job.pins,job.admin,job.epoch_key,bridge.rng)?
+  // Freeze before IO. The adapter can mutate the very same maps and byte arrays.
+  let expected = shadow_metadata(ShadowVaultStore::{ ..shadow, migrated_head: Some(synced.head), migrated_manifest: Some(synced.manifest), migrated_pins: synced.pins })?
+  let saved = (job.persist_and_read)(shadow)?
+  if saved.vault_id != target || saved.reused_recovery_pub != locked.recovery_pub || saved.migrated_head.is_none() || saved.migrated_manifest.is_none() { return Err(.InvalidTransition) }
+  let actual = shadow_metadata(saved)?
+  if actual.length() != expected.length() { return Err(.InvalidTransition) }
+  for key in expected.keys() {
+    guard expected.get(key) is Some(value) else { return Err(.InvalidTransition) }
+    guard actual.get(key) is Some(found) else { return Err(.InvalidTransition) }
+    if value != found { return Err(.InvalidTransition) }
+  }
+  if !migrate_step5_verify_parity(ctx,locked,saved,job.epoch_key)? { return Err(.CryptoFailed) }
+  let _ = migrate_step6_atomic_cutover(ctx)?
+  let now = (bridge.clock.now_secs)()
+  let _ = migrate_step7_archive_source(ctx,locked,now,0UL)?
+  let binding = base_codec::json_obj([
+    ("active_source",base_codec::json_str("droppass_v4")),
+    ("source_vault_id",base_codec::json_str(id)),
+    ("target_vault_id",base_codec::json_str(target)),
+    ("sync_url",base_codec::json_str(cfg.base_url)),
+    ("migrated_at",base_codec::json_int64(now as Int64)),
+  ])
+  if !(job.source_still_current)() { return Err(.InvalidTransition) }
+  match store::put_account_doc(db,binding_key(src.ws,id),base_codec::json_stringify(binding)) {
+    .Ok(_) => Ok(true)
+    .Err(_) => Err(.InvalidTransition)
+  }
+}
+
+fn monoid_source_id(id : String) -> Bool {
+  id.length() == 28 && id.starts_with("v_") && sync::is_valid_ulid(id.slice(2, 28))
+}
+
+fn metadata_fields(fields : Array[String]) -> String {
+  let parts : Array[base_codec::Json] = []
+  for field in fields { parts.push(base_codec::json_str(field)) }
+  base_codec::json_stringify(base_codec::json_arr(parts))
+}
+
+fn shadow_metadata(s : ShadowVaultStore) -> Result[Map[String,String],BridgeError] {
+  guard s.migrated_head is Some(h) else { return Err(.InvalidTransition) }
+  guard s.migrated_manifest is Some(m) else { return Err(.InvalidTransition) }
+  guard p4::p4_manifest_hash(m) is Ok(hash) else { return Err(.InvalidTransition) }
+  let out : Map[String,String] = Map::new()
+  out.set("manifest", hash)
+  out.set("head", metadata_fields([h.vault_id, h.seq.to_string(), h.epoch.to_string(), h.manifest_rev.to_string(), h.manifest_hash, h.generation, h.log_refs_hash]))
+  for i in 0..<s.migrated_pins.length() {
+    let p = s.migrated_pins[i]
+    out.set("pin/" + i.to_string(), metadata_fields([p.sub, p.enc_pk_hash, p.sign_pk_hash, p.recovery_sign_pk_hash, p.key_version.to_string()]))
+  }
+  let grants = s.migrated_grants
+  for i in 0..<grants.revoked_ids.length() {
+    out.set("revoked/" + i.to_string(), grants.revoked_ids[i])
+  }
+  for key in grants.grants.keys() {
+    guard grants.grants.get(key) is Some(entry) else { return Err(.InvalidTransition) }
+    let g = entry.grant
+    out.set("grant/" + key, metadata_fields([g.grant_id, g.vault_id, g.plugin_id, g.grant_scope, g.granted_by, b64url_encode(g.author_signature), entry.created_at.to_string(), if entry.revoked { "1" } else { "0" }]))
+  }
+  Ok(out)
+}

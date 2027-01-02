@@ -403,7 +403,7 @@ fn j_opt_str(obj : base_codec::Json, key : String) -> Result[Option[String], Bri
 
 fn j_req_u64(obj : base_codec::Json, key : String) -> Result[UInt64, BridgeError] {
   match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Num(n, _)) if n >= 0.0 => Ok(n.to_int64() as UInt64)
+    Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.floor() == n => Ok(n.to_int64() as UInt64)
     Some(_) => Err(.InvalidFormat("expected_u64: " + key))
     None => Err(.InvalidFormat("missing_field: " + key))
   }
@@ -413,7 +413,7 @@ fn j_opt_u64(obj : base_codec::Json, key : String) -> Result[Option[UInt64], Bri
   match base_codec::json_get(obj, key) {
     None => Ok(None)
     Some(base_codec::Json::Null) => Ok(None)
-    Some(base_codec::Json::Num(n, _)) if n >= 0.0 => Ok(Some(n.to_int64() as UInt64))
+    Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.floor() == n => Ok(Some(n.to_int64() as UInt64))
     Some(_) => Err(.InvalidFormat("expected_opt_u64: " + key))
   }
 }

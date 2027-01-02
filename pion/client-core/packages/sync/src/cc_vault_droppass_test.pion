@@ -330,3 +330,24 @@ test "P2-3 droppass hook gates before browser renewal writeback leaving zero sta
   }
   vdp_must(is_already, "returns alreadyDecided=true")
 }
+
+test "droppass account B cannot use A's routes or stale decision hook" {
+  let core = vt_core(effect::Runtime::new(), "droppass-account-a", VtStation::new(), VtHost::new(), box_ready=false)
+  core.set_droppass_routes(Some(DroppassVaultRoutes::{
+    active: fn(_, _) { Ok(true) },
+    unlocked: fn(_, _) { panic("old unlock callback") },
+  }))
+  core.set_droppass_hook(Some(DroppassApprovalHook::{
+    decide: fn(_, _, _, _, _, _, k) { k(.Rejected(protocol::CoreError::{ code: "auth_stale", message: "stale" })) },
+    commit: fn(_, _, _) { panic("old commit callback") },
+  }))
+  vdp_must(core.droppass_active("ws", "id") is Ok(true), "A mounted")
+  core.vault_let_go_account()
+  core.droppass_unlocked("ws", "id")
+  vdp_must(core.droppass_active("ws", "id") is Ok(false), "B cannot read A")
+  let done = [false]
+  core.vault_droppass_decide_k("ws", "b", .Approve, Some("once"), None, Bytes::new(0), fn(v) {
+    done[0] = v is .Proceed
+  })
+  vdp_must(done[0], "B can approve")
+}

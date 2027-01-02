@@ -1,0 +1,31 @@
+import "droppass_bridge" as dp
+import "sqlite_shell"
+import "store"
+import "sync"
+
+test "droppass routes mount only for the signed in account and reject stale reads" {
+  let h = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(h.rt)
+  sqlite.seed_empty_account("account-u-a")
+  guard store::open_account_db(sqlite.sh, "account-u-a") is .Ok(opened) else { panic("open") }
+  let core = sync::ClientCore::new("", "", h.rt, opened.db, offline_transport(), fn() -> Unit {})
+  let clock = dp::BridgeClock::{ now_secs: fn() -> UInt64 { 1UL } }
+  let rng = dp::BridgeRng::{ fill: fn(_n : Int) -> Result[Bytes, dp::BridgeError] { Err(.CryptoFailed) } }
+  let off = dp::new_unconfigured_bridge(clock, rng)
+  guard dp::new_approval_bridge("https://example.com", Some("test"), off.transport, rng, clock) is Ok(bridge) else { panic("bridge") }
+  let live = [true]
+  let config = DroppassRuntime::{
+    bridge: bridge, sub: "a", current: fn() -> Bool { live[0] },
+    schedule: fn(_ws : String, _id : String, _run : (dp::ShadowMigration) -> Result[Bool, dp::BridgeError]) -> Unit { panic("unexpected migration") },
+  }
+  mount_droppass_runtime(core, "a", "session", None)
+  mount_droppass_runtime(core, "b", "session", Some(config))
+  mount_droppass_runtime(core, "a", "", Some(config))
+  live[0] = false
+  guard core.droppass_active("w", "v") is Ok(false) else { panic("unexpected mount") }
+  live[0] = true
+  mount_droppass_runtime(core, "a", "session", Some(config))
+  guard core.droppass_active("w", "v") is Ok(false) else { panic("legacy") }
+  live[0] = false
+  guard core.droppass_active("w", "v") is Err(_) else { panic("stale") }
+}
