@@ -9,6 +9,21 @@ import "station_sys"
 // The local admin door's connect writes, and what the overview shows of a connect beyond its config
 // (api/routes/connects.ts `shown`).
 
+// Only for one publication. A reconnect can reuse its OverviewBatch after these files change.
+struct OverviewRegistrations {
+  feishu : Array[base_codec::Json]
+  weixin : Array[base_codec::Json]
+  telegram : Array[host_connects::TgPairing]
+}
+
+fn OverviewRegistrations::read(w : World, data : String) -> OverviewRegistrations {
+  OverviewRegistrations::{
+    feishu: read_feishu_registrations(w, data),
+    weixin: read_weixin_registrations(data),
+    telegram: host_connects::telegram_pairings(data, clock_now_ms(w)),
+  }
+}
+
 fn admin_put_connect(
   w : World,
   db : sql_db::Db,

@@ -64,10 +64,10 @@ fn telegram_pairing_keep(data : String, id : String, asker : Asker, now : Int64)
 }
 
 /// The codes `by` has in `workspace` (the overview's `telegramPairings`: only their starter sees one).
-fn telegram_pairings_shown(w : World, data : String, by : String, workspace : String) -> base_codec::Json {
+fn telegram_pairings_shown(data : String, kept : Array[host_connects::TgPairing], by : String, workspace : String, now : Int64) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
-  for p in host_connects::telegram_pairings(data, clock_now_ms(w)) {
-    if p.by != by || p.workspace.unwrap_or("") != workspace { continue }
+  for p in kept {
+    if p.expires_at <= now || p.by != by || p.workspace.unwrap_or("") != workspace { continue }
     match tg_config_of(data, p.connect) {
       Some(c) => out.push(tg_pairing_shown(c.telegram_username, p))
       None => ()

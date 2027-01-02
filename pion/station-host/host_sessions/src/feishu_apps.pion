@@ -242,12 +242,17 @@ fn shown_registration(r : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj([("id",prop(r,"id")),("url",prop(r,"url")),("expiresAt",prop(r,"expiresAt")),("state",prop(r,"state")),("error",prop(r,"error")),("appId",app),("domain",prop(r,"domain"))])
 }
 
+fn read_feishu_registrations(w : World, data : String) -> Array[base_codec::Json] {
+  match fs_read(w, data + "/feishu-registrations.json") {
+    Ok(t) => match base_codec::json_parse(t) { Ok(Arr(xs)) => xs; _ => [] }
+    Err(_) => []
+  }
+}
+
 // Those of `by` in `ws` (`of`), as the overview lists them: a finished one past a day after its end, its app saved or
 // never had, no longer (`expireLater`).
-fn registrations_shown(w : World, data : String, by : String, ws : String) -> base_codec::Json {
+fn feishu_registrations_shown(kept : Array[base_codec::Json], by : String, ws : String, now : Double) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
-  let now = clock_now_ms(w).to_double()
-  let kept = match fs_read(w,data + "/feishu-registrations.json") { Ok(t) => match base_codec::json_parse(t) { Ok(Arr(xs)) => xs; _ => [] }; Err(_) => [] }
   for r in kept {
     if field(r,"by") != by || !(prop(r,"workspace") is Null || field(r,"workspace") == ws) { continue }
     if expired(r,now) { continue }
