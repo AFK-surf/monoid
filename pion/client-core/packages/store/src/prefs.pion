@@ -32,7 +32,7 @@ pub fn is_allowed_pref_field(f : String) -> Bool {
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" || f == "typography" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
   f == "failsGone" || f == "fillOff" || f == "fillMax" || f == "shareLook" ||
-  f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "speechMode" || f == "speechPlugin" || f == "speechStation" || f == "speechPorts" || f == "speechConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "qcc" || f == "teamOnboarding" || f == "experimental" || f == "classic" ||
+  f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "speechMode" || f == "speechPlugin" || f == "speechStation" || f == "speechPorts" || f == "speechConfig" || f == "voiceProvider" || f == "voiceConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "qcc" || f == "teamOnboarding" || f == "experimental" || f == "classic" ||
   f == "reports"
 }
 
@@ -56,7 +56,7 @@ fn is_map_pref_field(f : String) -> Bool {
   f == "driveFavorites" || f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "gardenAsksClosed" || f == "resume" ||
   f == "lockNotice" || f == "rails" || f == "barsBy" || f == "previewSizes" ||
   f == "sidebars" || f == "trouble" || f == "jobsSeen" || f == "failsGone" ||
-  f == "speechConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "qcc" || f == "teamOnboarding" || f == "experimental" || f == "classic"
+  f == "speechConfig" || f == "voiceConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "qcc" || f == "teamOnboarding" || f == "experimental" || f == "classic"
 }
 
 fn is_list_filter_value(s : String) -> Bool {
@@ -229,6 +229,37 @@ fn is_valid_speech_config(v : base_codec::Json) -> Bool {
     }
     match x {
       base_codec::Json::Str(t) => if t.to_bytes().length() > 128 { return false }
+      _ => return false
+    }
+  }
+  true
+}
+
+/// `voiceConfig`: flat object of choices for the selected voice call provider, up to 32 keys matching
+/// `[a-z0-9._-]{1,80}`, each a string (<= 128 UTF-8 bytes), boolean, or safe integer.
+fn is_valid_voice_config(v : base_codec::Json) -> Bool {
+  let fs = match v {
+    base_codec::Json::Obj(fs) => fs
+    _ => return false
+  }
+  if fs.length() > 32 {
+    return false
+  }
+  for f in fs {
+    let (k, x) = f
+    if k.length() == 0 || k.length() > 80 {
+      return false
+    }
+    for i in 0..<k.length() {
+      let c = k.code_unit_at(i)
+      if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 46 || c == 95 || c == 45) {
+        return false
+      }
+    }
+    match x {
+      base_codec::Json::Str(t) => if t.to_bytes().length() > 128 { return false }
+      base_codec::Json::Bool(_) => ()
+      base_codec::Json::Num(n, _) if n == n && n.floor() == n && n >= -9007199254740991.0 && n <= 9007199254740991.0 => ()
       _ => return false
     }
   }
@@ -579,6 +610,8 @@ fn prefs_field_valid(field : String, v : base_codec::Json) -> Bool {
     "speechPlugin" | "speechStation" => match v { base_codec::Json::Str(s) => is_valid_speech_name(s); _ => false }
     "speechPorts" => match v { base_codec::Json::Str(s) => is_valid_speech_ports(s); _ => false }
     "speechConfig" => is_valid_speech_config(v)
+    "voiceProvider" => pref_str_in(v, ["codex", "gemini", ""])
+    "voiceConfig" => is_valid_voice_config(v)
     "dropAs" => pref_str_in(v, ["file", "path"])
     "workspaceOrder" | "workspacePinned" | "workspaceWindows" => pref_str_arr(v)
     "cpuDial" => pref_str_in(v, ["busy"])
@@ -1090,7 +1123,7 @@ pub fn apply_prefs_patch_checked(
     "noticeWindowOnTop", "snoozeFor", "haptics", "swipeArchive", "dht",
     "meshDscp", "otherWorkspaces", "appUpdate", "windowZoom", "terminalZoom",
     "sendKey", "speechMode", "speechPlugin", "speechStation", "speechPorts",
-    "speechConfig", "reports", "dropAs", "profileProviderGroups",
+    "speechConfig", "voiceProvider", "voiceConfig", "reports", "dropAs", "profileProviderGroups",
     "workspaceOrder", "workspacePinned", "workspaceWindows", "cpuDial",
     "shareLook", "archiveHint", "screenTouch", "screenQuality", "screenBitrate",
     "screenChroma444", "screenGamepadMouse", "screenHoldMenu", "screenAutoFit",

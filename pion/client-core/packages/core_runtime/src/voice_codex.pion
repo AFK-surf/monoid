@@ -1,0 +1,407 @@
+// Codex subscription Realtime full-duplex voice call engine (FramelessBidi v3).
+//
+// Startup sequence:
+//   1. `webrtc.create_offer_k` -> local SDP offer.
+//   2. HTTP POST https://chatgpt.com/realtime/v1/voice/connections with Bearer accessToken & ChatGPT-Account-Id.
+//      Validates HTTP 401 (`auth_expired`), `transport.type == "webrtc"`, `call_id` matching `live_[A-Za-z0-9_-]+`,
+//      and non-empty `transport.sdp` <= 64 KiB.
+//   3. `webrtc.set_answer_k` completes the media transport.
+//   4. Sideband WS wss://chatgpt.com/backend-api/codex-voice/live/<call_id> with `openai-alpha: quicksilver=v2`.
+//   5. First outbound WS frame is always `session.history` (even when `items` is empty).
+//   6. Text and delegation results are chunked strictly on UTF-8 character boundaries into <= 500-byte pieces.
+
+import "base_codec"
+import "sync"
+
+let voice_codex_connections_url : String = "https://chatgpt.com/realtime/v1/voice/connections"
+let voice_codex_ws_base : String = "wss://chatgpt.com/backend-api/codex-voice/live/"
+let voice_codex_default_model : String = "gpt-live-1.1-codex"
+let voice_codex_sdp_bytes_most : Int = 65536
+let voice_codex_chunk_bytes : Int = 500
+
+struct CodexVoiceState {
+  session_id : String
+  net : VoiceNet
+  webrtc : sync::VoiceWebrtcPort
+  ev : sync::VoiceHostEvents
+  mut access_token : String
+  account_id : String
+  thread_id : String
+  model : String
+  history : Array[sync::VoiceHistoryItem]
+  mut call_id : String
+  mut conn_id : Int64
+  mut webrtc_open : Bool
+  mut muted : Bool
+  mut closed : Bool
+  mut user_text : String
+  mut assistant_text : String
+}
+
+fn codex_model_of(config : base_codec::Json) -> String {
+  let raw = voice_json_str_or(config, "model", "")
+  if voice_slug_ok(raw) { raw } else { voice_codex_default_model }
+}
+
+fn codex_call_id_ok(s : String) -> Bool {
+  if !s.starts_with("live_") || s.length() <= 5 || s.length() > 128 {
+    return false
+  }
+  for i in 5..<s.length() {
+    let c = s.code_unit_at(i)
+    if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95) {
+      return false
+    }
+  }
+  true
+}
+
+fn codex_history_frame(history : Array[sync::VoiceHistoryItem]) -> String {
+  let items : Array[base_codec::Json] = []
+  for item in history {
+    let role = if item.role == "model" { "assistant" } else { item.role }
+    items.push(base_codec::json_obj([
+      ("role", base_codec::json_str(role)),
+      ("content", base_codec::json_arr([
+        base_codec::json_obj([
+          ("type", base_codec::json_str("input_text")),
+          ("text", base_codec::json_str(item.text)),
+        ]),
+      ])),
+    ]))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("session.history")),
+    ("items", base_codec::json_arr(items)),
+  ]))
+}
+
+fn codex_context_append_frame(chunk : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("session.context.append")),
+    ("content", base_codec::json_arr([
+      base_codec::json_obj([
+        ("type", base_codec::json_str("input_text")),
+        ("text", base_codec::json_str(chunk)),
+      ]),
+    ])),
+  ]))
+}
+
+fn codex_delegation_append_frame(delegation_id : String, chunk : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("delegation.context.append")),
+    ("delegation_item_id", base_codec::json_str(delegation_id)),
+    ("content", base_codec::json_arr([
+      base_codec::json_obj([
+        ("type", base_codec::json_str("input_text")),
+        ("text", base_codec::json_str(chunk)),
+      ]),
+    ])),
+  ]))
+}
+
+fn CodexVoiceState::cleanup(self : CodexVoiceState) -> Unit {
+  if self.conn_id >= 0L {
+    let cid = self.conn_id
+    self.conn_id = -1L
+    (self.net.ws_close)(cid)
+  }
+  if self.webrtc_open {
+    self.webrtc_open = false
+    (self.webrtc.close)(self.session_id)
+  }
+  self.access_token = ""
+}
+
+fn CodexVoiceState::fail(self : CodexVoiceState, code : String, msg : String) -> Unit {
+  if self.closed {
+    return
+  }
+  self.closed = true
+  let clean = voice_redact_secret(msg, self.access_token)
+  self.cleanup()
+  (self.ev.on_error)(code, clean)
+}
+
+fn CodexVoiceState::open_sideband(self : CodexVoiceState) -> Unit {
+  let ws_url = voice_codex_ws_base + self.call_id
+  let hs = [
+    ("Authorization", "Bearer " + self.access_token),
+    ("ChatGPT-Account-Id", self.account_id),
+    ("openai-alpha", "quicksilver=v2"),
+  ]
+  (self.net.ws_open)(ws_url, hs, fn(r) {
+    if self.closed {
+      match r {
+        Ok(cid) => (self.net.ws_close)(cid)
+        Err(_) => ()
+      }
+      return
+    }
+    match r {
+      Err(e) => self.fail("codex_ws_failed", e)
+      Ok(cid) => {
+        self.conn_id = cid
+        let _ = (self.net.ws_send_text)(cid, codex_history_frame(self.history))
+      }
+    }
+  })
+}
+
+fn CodexVoiceState::handle_ws_frame(self : CodexVoiceState, cid : Int64, frame : String, _binary : Bool) -> Unit {
+  if self.closed || self.conn_id != cid {
+    return
+  }
+  let j = match base_codec::json_parse(frame) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => return
+  }
+  let kind = voice_json_str_or(j, "type", "")
+  match kind {
+    "session.started" | "session.updated" => (self.ev.on_phase)("listening")
+    "output_audio.delta" => {
+      let b64 = voice_json_str_or(j, "audio", "")
+      match base_codec::base64_decode(b64) {
+        Some(pcm) if pcm.length() > 0 => {
+          (self.ev.on_audio_out)(pcm)
+          (self.ev.on_phase)("speaking")
+        }
+        _ => ()
+      }
+    }
+    "input_transcript.added" =>
+    match base_codec::json_get(j, "item") {
+      Some(item) => {
+        let piece = voice_json_str_or(item, "text", "")
+        if piece.length() > 0 {
+          self.user_text = self.user_text + piece
+          (self.ev.on_user_transcript)(self.user_text, false)
+        }
+      }
+      None => ()
+    }
+    "output_transcript.added" =>
+    match base_codec::json_get(j, "item") {
+      Some(item) => {
+        let piece = voice_json_str_or(item, "text", "")
+        if piece.length() > 0 {
+          self.assistant_text = self.assistant_text + piece
+          (self.ev.on_assistant_transcript)(self.assistant_text, false)
+        }
+      }
+      None => ()
+    }
+    "turn.done" =>
+    match base_codec::json_get(j, "turn") {
+      Some(turn) => {
+        let role = voice_json_str_or(turn, "role", "")
+        let transcript = voice_json_str_or(turn, "transcript", "")
+        if role == "user" {
+          self.user_text = transcript
+          (self.ev.on_user_transcript)(transcript, true)
+        } else if role == "assistant" {
+          self.assistant_text = transcript
+          (self.ev.on_assistant_transcript)(transcript, true)
+          (self.ev.on_phase)("listening")
+        }
+      }
+      None => ()
+    }
+    "delegation.created" =>
+    match base_codec::json_get(j, "item") {
+      Some(item) => {
+        let itype = voice_json_str_or(item, "type", "")
+        let target = voice_json_str_or(item, "target", "")
+        if itype == "delegation" && target == "client" {
+          let did = voice_json_str_or(item, "id", "")
+          let sb = StringBuilder::new()
+          match base_codec::json_get(item, "content") {
+            Some(base_codec::Json::Arr(parts)) => {
+              for part in parts {
+                let t = voice_json_str_or(part, "text", "")
+                if t.length() > 0 {
+                  sb.write_string(t)
+                }
+              }
+            }
+            _ => ()
+          }
+          (self.ev.on_delegation)(did, sb.to_string())
+        }
+      }
+      None => ()
+    }
+    "error" => {
+      let msg = match base_codec::json_get(j, "error") {
+        Some(err_obj) => voice_json_str_or(err_obj, "message", "Codex Realtime error")
+        None => voice_json_str_or(j, "message", "Codex Realtime error")
+      }
+      self.fail("codex_error", msg)
+    }
+    _ => ()
+  }
+}
+
+/// Starts a Codex subscription Realtime session using `net` and `webrtc`.
+fn voice_codex_start(
+  session_id : String,
+  ask : sync::VoiceStartAsk,
+  net : VoiceNet,
+  webrtc : sync::VoiceWebrtcPort,
+  ev : sync::VoiceHostEvents,
+) -> VoiceEngine {
+  let st = CodexVoiceState::{
+    session_id,
+    net,
+    webrtc,
+    ev,
+    access_token: ask.access_token,
+    account_id: ask.account_id,
+    thread_id: ask.thread_id,
+    model: codex_model_of(ask.config),
+    history: ask.history,
+    call_id: "",
+    conn_id: -1L,
+    webrtc_open: true,
+    muted: false,
+    closed: false,
+    user_text: "",
+    assistant_text: "",
+  }
+  (st.webrtc.on_audio_out)(session_id, fn(pcm) {
+    if !st.closed && pcm.length() > 0 {
+      (st.ev.on_audio_out)(pcm)
+    }
+  })
+  (st.webrtc.create_offer_k)(session_id, fn(offer_res) {
+    if st.closed {
+      return
+    }
+    let offer_sdp = match offer_res {
+      Ok(s) if s.length() > 0 => s
+      Ok(_) => return st.fail("webrtc_offer_failed", "empty local SDP offer")
+      Err((c, m)) => return st.fail(c, m)
+    }
+    let body = base_codec::json_stringify(base_codec::json_obj([
+      ("app", base_codec::json_obj([
+        ("product", base_codec::json_str("codex")),
+        ("execution_variant", base_codec::json_str("local")),
+        ("thread_id", base_codec::json_str(st.thread_id)),
+        ("model", base_codec::json_str(st.model)),
+      ])),
+      ("transport", base_codec::json_obj([
+        ("type", base_codec::json_str("webrtc")),
+        ("sdp", base_codec::json_str(offer_sdp)),
+      ])),
+    ]))
+    let req = VoiceHttpReq::{
+      method: "POST",
+      url: voice_codex_connections_url,
+      headers: [
+        ("Authorization", "Bearer " + st.access_token),
+        ("ChatGPT-Account-Id", st.account_id),
+        ("Content-Type", "application/json"),
+      ],
+      body,
+    }
+    (st.net.http)(req, fn(http_res) {
+      if st.closed {
+        return
+      }
+      let (status, _hs, resp_body) = match http_res {
+        Ok(t) => t
+        Err(e) => return st.fail("codex_http_error", e)
+      }
+      if status == 401 {
+        return st.fail("auth_expired", "Codex authentication expired")
+      }
+      if status < 200 || status >= 300 {
+        return st.fail("codex_http_error", "Codex voice connection failed (HTTP " + status.to_string() + ")")
+      }
+      let j = match base_codec::json_parse(resp_body) {
+        base_codec::JsonParseResult::Ok(v) => v
+        base_codec::JsonParseResult::Err(_) => return st.fail("codex_bad_response", "invalid JSON from Codex voice endpoint")
+      }
+      let call_id = voice_json_str_or(j, "call_id", "")
+      if !codex_call_id_ok(call_id) {
+        return st.fail("codex_bad_response", "invalid call_id from Codex voice endpoint")
+      }
+      let tr = match base_codec::json_get(j, "transport") {
+        Some(t) => t
+        None => return st.fail("codex_bad_response", "missing transport from Codex voice endpoint")
+      }
+      if voice_json_str_or(tr, "type", "") != "webrtc" {
+        return st.fail("codex_bad_response", "unsupported transport type from Codex voice endpoint")
+      }
+      let answer_sdp = voice_json_str_or(tr, "sdp", "")
+      if answer_sdp.length() == 0 || answer_sdp.to_bytes().length() > voice_codex_sdp_bytes_most {
+        return st.fail("codex_bad_response", "invalid answer SDP from Codex voice endpoint")
+      }
+      st.call_id = call_id
+      (st.webrtc.set_answer_k)(session_id, answer_sdp, fn(ans_res) {
+        if st.closed {
+          return
+        }
+        match ans_res {
+          Ok(_) => st.open_sideband()
+          Err((c, m)) => st.fail(c, m)
+        }
+      })
+    })
+  })
+  VoiceEngine::{
+    send_audio: fn(pcm, _ms) {
+      if st.closed {
+        return false
+      }
+      if st.muted {
+        return true
+      }
+      (st.webrtc.send_audio)(st.session_id, pcm)
+    },
+    send_text: fn(text) {
+      if st.closed || st.conn_id < 0L {
+        return false
+      }
+      let chunks = voice_utf8_chunks(text, voice_codex_chunk_bytes)
+      for chunk in chunks {
+        match (st.net.ws_send_text)(st.conn_id, codex_context_append_frame(chunk)) {
+          Ok(_) => ()
+          Err(_) => return false
+        }
+      }
+      true
+    },
+    send_delegation_result: fn(delegation_id, output) {
+      if st.closed || st.conn_id < 0L {
+        return false
+      }
+      let chunks = voice_utf8_chunks(output, voice_codex_chunk_bytes)
+      for chunk in chunks {
+        match (st.net.ws_send_text)(st.conn_id, codex_delegation_append_frame(delegation_id, chunk)) {
+          Ok(_) => ()
+          Err(_) => return false
+        }
+      }
+      true
+    },
+    mute: fn(m) { st.muted = m },
+    stop: fn() {
+      if st.closed {
+        return
+      }
+      st.closed = true
+      st.cleanup()
+    },
+    on_ws_frame: fn(cid, frame, binary) { st.handle_ws_frame(cid, frame, binary) },
+    on_ws_dropped: fn(cid) {
+      if !st.closed && st.conn_id == cid {
+        st.closed = true
+        st.conn_id = -1L
+        st.cleanup()
+        (st.ev.on_ended)("disconnected")
+      }
+    },
+  }
+}

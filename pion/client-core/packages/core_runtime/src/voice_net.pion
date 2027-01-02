@@ -1,0 +1,295 @@
+// Network and text-framing helpers for full-duplex voice call providers (Gemini Live, Codex Realtime).
+// Uses the shell's own DNS-pinned HTTP streaming and WebSocket primitives (`stt_net_of_shell`-style), with no blocking
+// on the core thread and deterministic mock injection in tests via `VoiceNet`.
+
+import "base_codec"
+import "effect"
+import "plugin_proto" as proto
+import "shell"
+
+let voice_net_timeout_ms : Int64 = 15000L
+
+/// HTTP request passed through `VoiceNet`.
+struct VoiceHttpReq {
+  method : String
+  url : String
+  headers : Array[(String, String)]
+  body : String
+}
+
+/// Sans-IO network seam for voice providers: production uses `voice_net_of_shell`, tests supply deterministic mocks.
+struct VoiceNet {
+  http : (VoiceHttpReq, (Result[(Int, Array[(String, String)], String), String]) -> Unit) -> Unit
+  ws_open : (String, Array[(String, String)], (Result[Int64, String]) -> Unit) -> Unit
+  ws_send_text : (Int64, String) -> Result[Unit, String]
+  ws_close : (Int64) -> Unit
+}
+
+/// Common provider session handle managed by `voice_device.pion`.
+struct VoiceEngine {
+  send_audio : (Bytes, Int64) -> Bool
+  send_text : (String) -> Bool
+  send_delegation_result : (String, String) -> Bool
+  mute : (Bool) -> Unit
+  stop : () -> Unit
+  on_ws_frame : (Int64, String, Bool) -> Unit
+  on_ws_dropped : (Int64) -> Unit
+}
+
+/// Splits `s` into valid UTF-8 chunks, each strictly `<= max_bytes` bytes (never splitting a multibyte character).
+fn voice_utf8_chunks(s : String, max_bytes : Int) -> Array[String] {
+  let out : Array[String] = []
+  let b = s.to_bytes()
+  let n = b.length()
+  if n == 0 {
+    return out
+  }
+  let limit = if max_bytes < 4 { 4 } else { max_bytes }
+  let mut start = 0
+  while start < n {
+    let mut end = start
+    while end < n {
+      let lead = b[end].to_int() & 0xFF
+      let char_len = if lead < 0x80 {
+        1
+      } else if lead >= 0xC0 && lead < 0xE0 {
+        2
+      } else if lead >= 0xE0 && lead < 0xF0 {
+        3
+      } else if lead >= 0xF0 && lead < 0xF8 {
+        4
+      } else {
+        1
+      }
+      let next = if end + char_len <= n { end + char_len } else { n }
+      if next - start > limit && end > start {
+        break
+      }
+      end = next
+      if end - start >= limit {
+        break
+      }
+    }
+    let slice = Bytes::new(end - start)
+    for i in 0..<(end - start) {
+      slice[i] = b[start + i]
+    }
+    out.push(slice.to_string())
+    start = end
+  }
+  out
+}
+
+/// Replaces any occurrence of `secret` in `text` with `[redacted]` before surfacing errors or logs.
+fn voice_redact_secret(text : String, secret : String) -> String {
+  if secret.length() == 0 || !text.contains(secret) {
+    return text
+  }
+  let out = StringBuilder::new()
+  let mut pos = 0
+  let slen = secret.length()
+  while pos < text.length() {
+    let rem = text.slice(pos, text.length())
+    let idx = rem.index_of(secret)
+    if idx < 0 {
+      out.write_string(rem)
+      break
+    }
+    out.write_string(rem.slice(0, idx))
+    out.write_string("[redacted]")
+    pos = pos + idx + slen
+  }
+  out.to_string()
+}
+
+fn voice_slug_ok(t : String) -> Bool {
+  if t.length() == 0 || t.length() > 64 {
+    return false
+  }
+  for i in 0..<t.length() {
+    let c = t.code_unit_at(i)
+    if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 95) {
+      return false
+    }
+  }
+  true
+}
+
+fn voice_json_str_or(j : base_codec::Json, key : String, dflt : String) -> String {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => dflt
+  }
+}
+
+fn voice_task(sh : shell::Shell, go : (() -> Unit) -> Unit) -> Unit {
+  let _ = sh.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit { go(fn() { fk(effect::Exit::Succeeded(())) }) })
+}
+
+fn voice_ws_read(sh : shell::Shell, id : Int64, frame : (Int64, String, Bool) -> Unit, dropped : (Int64) -> Unit) -> Unit {
+  voice_task(sh, fn(end) { voice_ws_next(sh, id, frame, dropped, end) })
+}
+
+fn voice_ws_next(sh : shell::Shell, id : Int64, frame : (Int64, String, Bool) -> Unit, dropped : (Int64) -> Unit, end : () -> Unit) -> Unit {
+  sh.ws_next_k(id, fn(ex : effect::Exit[shell::WsMessage]) -> Unit {
+    end()
+    match ex {
+      effect::Exit::Succeeded(shell::WsMessage::Text(t)) => {
+        frame(id, t, false)
+        voice_ws_read(sh, id, frame, dropped)
+      }
+      effect::Exit::Succeeded(shell::WsMessage::Binary(b)) => {
+        frame(id, b.to_string(), true)
+        voice_ws_read(sh, id, frame, dropped)
+      }
+      effect::Exit::Succeeded(shell::WsMessage::Ping) | effect::Exit::Succeeded(shell::WsMessage::Pong) => voice_ws_read(sh, id, frame, dropped)
+      _ => dropped(id)
+    }
+  })
+}
+
+struct VoiceHttpBody {
+  id : Int64
+  status : Int
+  headers : Array[(String, String)]
+  chunks : Array[Bytes]
+  mut size : Int
+  done : (Result[(Int, Array[(String, String)], String), String]) -> Unit
+}
+
+fn voice_http_body_read(sh : shell::Shell, b : VoiceHttpBody) -> Unit {
+  voice_task(sh, fn(end) { voice_http_body_next(sh, b, end) })
+}
+
+fn voice_http_body_next(sh : shell::Shell, b : VoiceHttpBody, end : () -> Unit) -> Unit {
+  sh.stream_read_k(b.id, fn(ex : effect::Exit[Option[Bytes]]) -> Unit {
+    end()
+    match ex {
+      effect::Exit::Succeeded(Some(chunk)) => {
+        if b.size + chunk.length() > proto::MAX_HTTP_BODY {
+          sh.stream_close(b.id)
+          (b.done)(Err("response body exceeds limit"))
+          return
+        }
+        b.chunks.push(chunk)
+        b.size = b.size + chunk.length()
+        voice_http_body_read(sh, b)
+      }
+      effect::Exit::Succeeded(None) => {
+        sh.stream_close(b.id)
+        let body = Bytes::new(b.size)
+        let mut at = 0
+        for c in b.chunks {
+          for i in 0..<c.length() {
+            body[at + i] = c[i]
+          }
+          at += c.length()
+        }
+        (b.done)(Ok((b.status, b.headers, body.to_string())))
+      }
+      effect::Exit::Failed(e) => {
+        sh.stream_close(b.id)
+        (b.done)(Err(sn_failed(e)))
+      }
+      effect::Exit::Interrupted => {
+        sh.stream_close(b.id)
+        (b.done)(Err("request stopped"))
+      }
+    }
+  }, stall_ms=Some(voice_net_timeout_ms))
+}
+
+fn voice_resolve_k(sh : shell::Shell, url : String, k : (Result[(String, Int), String]) -> Unit) -> Unit {
+  let u = match proto::parse_url(url) {
+    Ok(u) => u
+    Err(e) => return k(Err(e))
+  }
+  voice_task(sh, fn(end) {
+    sh.dns_resolve_k(u.host, fn(ex : effect::Exit[Array[String]]) -> Unit {
+      end()
+      match ex {
+        effect::Exit::Succeeded(ips) => {
+          if ips.length() == 0 {
+            k(Err("dns returned no addresses"))
+            return
+          }
+          k(Ok((ips[0], u.port)))
+        }
+        effect::Exit::Failed(e) => k(Err(sn_failed(e)))
+        effect::Exit::Interrupted => k(Err("dns lookup stopped"))
+      }
+    }, timeout_ms=Some(3000L))
+  })
+}
+
+/// Builds a `VoiceNet` backed by `Shell` (`dns.resolve` + pinned `entry` on `stream.open` / `ws.open`).
+fn voice_net_of_shell(sh : shell::Shell, frame : (Int64, String, Bool) -> Unit, dropped : (Int64) -> Unit) -> VoiceNet {
+  VoiceNet::{
+    http: fn(req, done) {
+      voice_resolve_k(sh, req.url, fn(r) {
+        match r {
+          Err(e) => done(Err(e))
+          Ok((ip, port)) =>
+          voice_task(sh, fn(end) {
+            sh.stream_open_k(
+              req.method,
+              req.url,
+              req.headers,
+              if req.body.length() > 0 { Some(req.body.to_bytes()) } else { None },
+              fn(ex : effect::Exit[shell::StreamHead]) -> Unit {
+                end()
+                match ex {
+                  effect::Exit::Succeeded(head) => voice_http_body_read(sh, VoiceHttpBody::{ id: head.id, status: head.status, headers: head.headers, chunks: [], size: 0, done })
+                  effect::Exit::Failed(e) => done(Err(sn_failed(e)))
+                  effect::Exit::Interrupted => done(Err("request stopped"))
+                }
+              },
+              timeout_ms=Some(voice_net_timeout_ms),
+              redirect=Some("manual"),
+              entry=Some((ip, port)),
+            )
+          })
+        }
+      })
+    },
+    ws_open: fn(url, hs, done) {
+      voice_resolve_k(sh, url, fn(r) {
+        match r {
+          Err(e) => done(Err(e))
+          Ok((ip, port)) =>
+          voice_task(sh, fn(end) {
+            sh.ws_open_k(
+              url,
+              hs,
+              [],
+              fn(ex : effect::Exit[Int64]) -> Unit {
+                end()
+                match ex {
+                  effect::Exit::Succeeded(id) => {
+                    done(Ok(id))
+                    voice_ws_read(sh, id, frame, dropped)
+                  }
+                  effect::Exit::Failed(e) => done(Err(sn_failed(e)))
+                  effect::Exit::Interrupted => done(Err("socket stopped"))
+                }
+              },
+              binary=true,
+              timeout_ms=Some(voice_net_timeout_ms),
+              entry=Some((ip, port)),
+            )
+          })
+        }
+      })
+    },
+    ws_send_text: fn(id, text) {
+      voice_task(sh, fn(end) { sh.ws_send_text_k(id, text, fn(_ex : effect::Exit[Unit]) -> Unit { end() }) })
+      Ok(())
+    },
+    ws_close: fn(id) {
+      voice_task(sh, fn(end) {
+        sh.ws_close(id)
+        end()
+      })
+    },
+  }
+}

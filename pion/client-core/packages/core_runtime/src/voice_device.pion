@@ -1,0 +1,247 @@
+// Native device runner for full-duplex voice calls (`sync::VoiceHost`).
+//
+// Manages at most one active call at a time (starting a new call cleanly stops any previous one), reads Gemini API keys
+// from the device's secure store with automatic fallback to the already-configured `monoid.stt.gemini` key (scope
+// `"builtin"`, key `"api_key"`), and accepts a pluggable `VoiceWebrtcPort` for Codex Realtime (returning
+// `webrtc_unsupported` when no WebRTC host is attached).
+
+import "base_codec"
+import "shell"
+import "sync"
+
+struct VoiceDeviceRun {
+  session_id : String
+  engine : VoiceEngine
+}
+
+struct VoiceDevice {
+  sh : shell::Shell
+  store : SttSecretStore
+  mut webrtc : Option[sync::VoiceWebrtcPort]
+  mut audio_out : Option[sync::VoiceAudioOut]
+  mut active : Option[VoiceDeviceRun]
+}
+
+fn voice_secret_name(account : String, provider : String, key : String) -> String {
+  stt_device_secret_name(account, sync::stt_builtin_station, "monoid.voice." + provider, key)
+}
+
+fn voice_gemini_stt_fallback_name(account : String) -> String {
+  stt_device_secret_name(account, sync::stt_builtin_station, "monoid.stt.gemini", "api_key")
+}
+
+fn voice_device_id(sh : shell::Shell) -> String {
+  "voice-" + base_codec::hex_encode(sh.random(12))
+}
+
+fn voice_device_stop_active(d : VoiceDevice) -> Unit {
+  match d.active {
+    Some(r) => {
+      d.active = None
+      (r.engine.stop)()
+    }
+    None => ()
+  }
+}
+
+fn voice_wrap_events(d : VoiceDevice, session_id : String, ev : sync::VoiceHostEvents) -> sync::VoiceHostEvents {
+  let is_current = fn() -> Bool {
+    match d.active {
+      Some(r) => r.session_id == session_id
+      None => false
+    }
+  }
+  sync::VoiceHostEvents::{
+    on_phase: fn(p) { if is_current() { (ev.on_phase)(p) } },
+    on_user_transcript: fn(t, fin) { if is_current() { (ev.on_user_transcript)(t, fin) } },
+    on_assistant_transcript: fn(t, fin) { if is_current() { (ev.on_assistant_transcript)(t, fin) } },
+    on_audio_out: fn(pcm) {
+      if is_current() {
+        (ev.on_audio_out)(pcm)
+        match d.audio_out {
+          Some(sink) => (sink.on_pcm)(session_id, pcm)
+          None => ()
+        }
+      }
+    },
+    on_barge_in: fn() {
+      if is_current() {
+        (ev.on_barge_in)()
+        match d.audio_out {
+          Some(sink) => (sink.on_barge_in)(session_id)
+          None => ()
+        }
+      }
+    },
+    on_delegation: fn(did, prompt) { if is_current() { (ev.on_delegation)(did, prompt) } },
+    on_stop_agent: fn() { if is_current() { (ev.on_stop_agent)() } },
+    on_error: fn(code, msg) {
+      if is_current() {
+        d.active = None
+        (ev.on_error)(code, msg)
+      }
+    },
+    on_ended: fn(reason) {
+      if is_current() {
+        d.active = None
+        (ev.on_ended)(reason)
+      }
+    },
+  }
+}
+
+fn voice_device_open_with(
+  d : VoiceDevice,
+  net : VoiceNet,
+  ask : sync::VoiceStartAsk,
+  ev : sync::VoiceHostEvents,
+  k : (Result[String, (String, String)]) -> Unit,
+) -> Unit {
+  if ask.provider == "codex" {
+    let webrtc = match d.webrtc {
+      Some(w) => w
+      None => return k(Err(("webrtc_unsupported", "WebRTC transport is not available on this host")))
+    }
+    voice_device_stop_active(d)
+    let session_id = voice_device_id(d.sh)
+    let wrapped = voice_wrap_events(d, session_id, ev)
+    let engine = voice_codex_start(session_id, ask, net, webrtc, wrapped)
+    d.active = Some(VoiceDeviceRun::{ session_id, engine })
+    return k(Ok(session_id))
+  }
+  if ask.provider != "gemini" {
+    return k(Err(("unsupported_provider", "unsupported voice provider: " + ask.provider)))
+  }
+  let own_name = voice_secret_name(ask.account, "gemini", "api_key")
+  let fallback_name = voice_gemini_stt_fallback_name(ask.account)
+  (d.store.get_many)([own_name, fallback_name], fn(r) {
+    let vals = match r {
+      Ok(vs) => vs
+      Err(why) => return k(Err(("secret_unavailable", why)))
+    }
+    let key_bytes = match if vals.length() > 0 { vals[0] } else { None } {
+      Some(b) if b.length() > 0 => Some(b)
+      _ => if vals.length() > 1 { vals[1] } else { None }
+    }
+    let api_key = match key_bytes {
+      Some(b) if b.length() > 0 => b.to_string()
+      _ => return k(Err(("secret_unset", "Gemini API key is not configured")))
+    }
+    voice_device_stop_active(d)
+    let session_id = voice_device_id(d.sh)
+    let wrapped = voice_wrap_events(d, session_id, ev)
+    let engine = voice_gemini_start(ask, api_key, net, wrapped)
+    d.active = Some(VoiceDeviceRun::{ session_id, engine })
+    k(Ok(session_id))
+  })
+}
+
+fn voice_device_host_with(
+  sh : shell::Shell,
+  store : SttSecretStore,
+  webrtc : Option[sync::VoiceWebrtcPort],
+  make_net : Option[((Int64, String, Bool) -> Unit, (Int64) -> Unit) -> VoiceNet],
+) -> sync::VoiceHost {
+  let d = VoiceDevice::{ sh, store, webrtc, audio_out: None, active: None }
+  let build_net = fn(frame : (Int64, String, Bool) -> Unit, dropped : (Int64) -> Unit) -> VoiceNet {
+    match make_net {
+      Some(f) => f(frame, dropped)
+      None => voice_net_of_shell(sh, frame, dropped)
+    }
+  }
+  sync::VoiceHost::{
+    open_k: fn(ask, ev, k) {
+      let sid_box : Array[String] = [""]
+      let net = build_net(fn(cid, frame, binary) {
+        match d.active {
+          Some(r) if r.session_id == sid_box[0] => (r.engine.on_ws_frame)(cid, frame, binary)
+          _ => ()
+        }
+      }, fn(cid) {
+        match d.active {
+          Some(r) if r.session_id == sid_box[0] => (r.engine.on_ws_dropped)(cid)
+          _ => ()
+        }
+      })
+      voice_device_open_with(d, net, ask, ev, fn(res) {
+        match res {
+          Ok(sid) => sid_box[0] = sid
+          Err(_) => ()
+        }
+        k(res)
+      })
+    },
+    audio: fn(session_id, bytes, ms) {
+      match d.active {
+        Some(r) if r.session_id == session_id => (r.engine.send_audio)(bytes, ms)
+        _ => false
+      }
+    },
+    text: fn(session_id, text) {
+      match d.active {
+        Some(r) if r.session_id == session_id => (r.engine.send_text)(text)
+        _ => false
+      }
+    },
+    delegation_result: fn(session_id, did, output) {
+      match d.active {
+        Some(r) if r.session_id == session_id => (r.engine.send_delegation_result)(did, output)
+        _ => false
+      }
+    },
+    mute: fn(session_id, muted) {
+      match d.active {
+        Some(r) if r.session_id == session_id => {
+          (r.engine.mute)(muted)
+          true
+        }
+        _ => false
+      }
+    },
+    stop: fn(session_id) {
+      match d.active {
+        Some(r) if r.session_id == session_id => {
+          d.active = None
+          (r.engine.stop)()
+          true
+        }
+        _ => false
+      }
+    },
+    secret_status: fn(account, provider, k) {
+      let names = if provider == "gemini" {
+        [voice_secret_name(account, provider, "api_key"), voice_gemini_stt_fallback_name(account)]
+      } else {
+        [voice_secret_name(account, provider, "api_key")]
+      }
+      (d.store.get_many)(names, fn(r) {
+        match r {
+          Ok(vals) => {
+            let mut found = false
+            for v in vals {
+              if v is Some(_) {
+                found = true
+              }
+            }
+            k(Ok(found))
+          }
+          Err(e) => k(Err(e))
+        }
+      })
+    },
+    set_secret: fn(account, provider, value, k) {
+      (d.store.set)(voice_secret_name(account, provider, "api_key"), value, k)
+    },
+    clear_secret: fn(account, provider, k) {
+      // Only clears the voice-specific secret; never deletes the user's shared `monoid.stt.gemini` key.
+      (d.store.delete)(voice_secret_name(account, provider, "api_key"), k)
+    },
+    set_audio_out: fn(sink) {
+      d.audio_out = Some(sink)
+    },
+  }
+}
+
+fn voice_device_host_of(sh : shell::Shell, webrtc~ : Option[sync::VoiceWebrtcPort] = None) -> sync::VoiceHost {
+  voice_device_host_with(sh, stt_secret_store_secure(), webrtc, None)
+}

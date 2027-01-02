@@ -1,0 +1,220 @@
+// Tests for `voice.*` calls and the sensitive, memory-only `voiceSession` topic in `sync`: unsupported without host,
+// full lifecycle with events/barge-in/delegation/mute idempotency, credential isolation, and single-active-session
+// mutual exclusion.
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "protocol"
+import "sql"
+
+fn vc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("voice_call_test: " + msg)
+  }
+}
+
+fn vc_wire(core : ClientCore, msg : String) -> String {
+  let mut out = match core.handle_wire(msg) {
+    Some((txt, _)) => txt
+    None => ""
+  }
+  for ev in core.drain_pending_wire_events() {
+    out = out + "\n" + ev.0
+  }
+  out
+}
+
+struct MockVoiceState {
+  mut next_id : Int
+  opened : Array[VoiceStartAsk]
+  events : Map[String, VoiceHostEvents]
+  stopped : Array[String]
+  audio_sent : Array[(String, Int)]
+  texts : Array[(String, String)]
+  delegation_results : Array[(String, String, String)]
+  mutes : Array[(String, Bool)]
+  secrets : Map[String, Bytes]
+}
+
+fn mock_voice_host(st : MockVoiceState) -> VoiceHost {
+  VoiceHost::{
+    open_k: fn(ask, ev, k) {
+      st.next_id += 1
+      let sid = "voice-test-" + st.next_id.to_string()
+      st.opened.push(ask)
+      st.events.set(sid, ev)
+      k(Ok(sid))
+    },
+    audio: fn(sid, bytes, _ms) {
+      st.audio_sent.push((sid, bytes.length()))
+      true
+    },
+    text: fn(sid, text) {
+      st.texts.push((sid, text))
+      true
+    },
+    delegation_result: fn(sid, did, output) {
+      st.delegation_results.push((sid, did, output))
+      true
+    },
+    mute: fn(sid, muted) {
+      st.mutes.push((sid, muted))
+      true
+    },
+    stop: fn(sid) {
+      st.stopped.push(sid)
+      true
+    },
+    secret_status: fn(account, provider, k) {
+      k(Ok(st.secrets.contains(account + ":" + provider)))
+    },
+    set_secret: fn(account, provider, value, k) {
+      st.secrets.set(account + ":" + provider, value)
+      k(Ok(()))
+    },
+    clear_secret: fn(account, provider, k) {
+      st.secrets.remove(account + ":" + provider)
+      k(Ok(()))
+    },
+    set_audio_out: fn(_sink) { () },
+  }
+}
+
+fn vc_core(name : String) -> ClientCore {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, name) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let station = SimStation::new(rt)
+  let core = ClientCore::new("ws-vc", "ws-vc/st1", rt, db, station.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+  core.membership.set_role("ws-vc", "owner")
+  core
+}
+
+test "voiceSession policy is sensitive and typed view round-trips cleanly" {
+  let topic = protocol::Topic::{ name: "voiceSession", params: [("workspace", base_codec::json_str("ws-vc")), ("id", base_codec::json_str(""))] }
+  let policy = protocol::evaluate_topic_policy(topic)
+  vc_must(policy.sensitive && policy.retention == "sensitive", "voiceSession must be sensitive")
+  vc_must(protocol::is_sensitive_topic(topic), "protocol::is_sensitive_topic must be true")
+
+  let raw = "{\"sessionId\":\"voice-test-1\",\"provider\":\"gemini\",\"chatKey\":\"c1\",\"phase\":\"delegating\",\"muted\":false,\"userTranscript\":\"hi\",\"assistantTranscript\":\"checking\",\"pendingDelegation\":{\"id\":\"d1\",\"prompt\":\"fix bug\"},\"stopAgentSeq\":2,\"bargeInSeq\":3,\"errorCode\":\"\",\"errorMessage\":\"\"}"
+  guard core_bus::view_read("voiceSession", raw) is Some(core_bus::TypedView::VoiceSession(v)) else {
+    panic("voiceSession view_read failed")
+  }
+  vc_must(core_bus::view_is_sensitive(core_bus::TypedView::VoiceSession(v)), "TypedView::VoiceSession must be sensitive")
+  let (tname, round) = core_bus::view_text(core_bus::TypedView::VoiceSession(v))
+  vc_must(tname == "voiceSession" && round == raw, "round-trip mismatch: " + round)
+
+  let no_del = core_bus::TypedVoiceSessionView::{ ..v, phase: "listening", pending_delegation: None }
+  let (_, no_del_json) = core_bus::view_text(core_bus::TypedView::VoiceSession(no_del))
+  vc_must(!no_del_json.contains("pendingDelegation"), "None pendingDelegation omitted: " + no_del_json)
+  vc_must(core_bus::view_read("voiceSession", no_del_json) is Some(_), "omitted pendingDelegation parses back")
+}
+
+test "voice ops return unsupported when no VoiceHost is attached" {
+  let core = vc_core("acct-voice-nohost")
+  let calls = [
+    ("voice.start", "\"provider\":\"gemini\""),
+    ("voice.audio", "\"sessionId\":\"voice-test-1\",\"seq\":0,\"audioBase64\":\"AAAA\",\"durationMs\":20"),
+    ("voice.text", "\"sessionId\":\"voice-test-1\",\"text\":\"hi\""),
+    ("voice.delegationResult", "\"sessionId\":\"voice-test-1\",\"delegationId\":\"d1\",\"output\":\"done\""),
+    ("voice.mute", "\"sessionId\":\"voice-test-1\",\"muted\":true"),
+    ("voice.stop", "\"sessionId\":\"voice-test-1\""),
+    ("voice.secretStatus", "\"provider\":\"gemini\""),
+    ("voice.setSecret", "\"provider\":\"gemini\",\"value\":\"sk-test-123456\""),
+    ("voice.clearSecret", "\"provider\":\"gemini\""),
+  ]
+  for i, item in calls {
+    let out = vc_wire(core, "{\"id\":" + (i + 1).to_string() + ",\"call\":\"" + item.0 + "\",\"params\":{\"workspace\":\"ws-vc\"," + item.1 + "}}")
+    vc_must(out.contains("\"code\":\"unsupported\""), item.0 + " should be unsupported: " + out)
+  }
+}
+
+test "voice lifecycle, barge-in, delegation, idempotent mute, and secret safety" {
+  let core = vc_core("acct-voice-life")
+  let st = MockVoiceState::{ next_id: 0, opened: [], events: Map::new(), stopped: [], audio_sent: [], texts: [], delegation_results: [], mutes: [], secrets: Map::new() }
+  core.set_voice_host(mock_voice_host(st))
+  let pcm_events : Array[(String, Int)] = []
+  let barge_events : Array[String] = []
+  core.set_voice_audio_out(VoiceAudioOut::{
+    on_pcm: fn(sid, pcm) { pcm_events.push((sid, pcm.length())) },
+    on_barge_in: fn(sid) { barge_events.push(sid) },
+  })
+
+  // Missing Codex access token refused
+  let bad_codex = vc_wire(core, "{\"id\":1,\"call\":\"voice.start\",\"params\":{\"workspace\":\"ws-vc\",\"provider\":\"codex\"}}")
+  vc_must(bad_codex.contains("\"code\":\"invalid_params\""), "missing codex creds refused: " + bad_codex)
+
+  // Secret validation & non-echo
+  let short_sec = vc_wire(core, "{\"id\":2,\"call\":\"voice.setSecret\",\"params\":{\"workspace\":\"ws-vc\",\"provider\":\"gemini\",\"value\":\"ab\"}}")
+  vc_must(short_sec.contains("\"code\":\"invalid_params\""), "short secret refused")
+  let set_ok = vc_wire(core, "{\"id\":3,\"call\":\"voice.setSecret\",\"params\":{\"workspace\":\"ws-vc\",\"provider\":\"gemini\",\"value\":\"sk-demo-secret-1234\"}}")
+  vc_must(set_ok.contains("\"ok\"") && !set_ok.contains("sk-demo-secret-1234"), "setSecret ok without echo")
+  let status_ok = vc_wire(core, "{\"id\":4,\"call\":\"voice.secretStatus\",\"params\":{\"workspace\":\"ws-vc\",\"provider\":\"gemini\"}}")
+  vc_must(status_ok.contains("\"configured\":true"), "secretStatus true: " + status_ok)
+
+  let _ = vc_wire(core, "{\"id\":5,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-vc\",\"id\":\"\"}}")
+  let started = vc_wire(core, "{\"id\":6,\"call\":\"voice.start\",\"params\":{\"workspace\":\"ws-vc\",\"provider\":\"codex\",\"chatKey\":\"ws-vc/chat1\",\"accessToken\":\"tok-mem-only-xyz\",\"accountId\":\"acct-1\",\"threadId\":\"th-1\"}}")
+  vc_must(started.contains("\"sessionId\":\"voice-test-1\"") && !started.contains("tok-mem-only-xyz"), "started without token echo: " + started)
+  vc_must(st.opened.length() == 1 && st.opened[0].access_token == "tok-mem-only-xyz", "token delivered in memory")
+
+  let ev = match st.events.get("voice-test-1") {
+    Some(e) => e
+    None => panic("missing events")
+  }
+  (ev.on_phase)("listening")
+  (ev.on_audio_out)(Bytes::new(480))
+  (ev.on_phase)("speaking")
+  (ev.on_barge_in)()
+  (ev.on_delegation)("del-1", "run tests")
+  (ev.on_stop_agent)()
+  let drained = core.drain_pending_wire_events()
+  let mut last = ""
+  for e in drained {
+    last = e.0
+  }
+  vc_must(pcm_events.length() == 1 && pcm_events[0].1 == 480, "audio_out forwarded")
+  vc_must(barge_events == ["voice-test-1"], "barge_in forwarded")
+  vc_must(last.contains("\"phase\":\"delegating\"") && last.contains("\"bargeInSeq\":1") && last.contains("\"stopAgentSeq\":1") && !last.contains("tok-mem-only-xyz"), "topic state ok without token: " + last)
+
+  let del_ok = vc_wire(core, "{\"id\":7,\"call\":\"voice.delegationResult\",\"params\":{\"workspace\":\"ws-vc\",\"sessionId\":\"voice-test-1\",\"delegationId\":\"del-1\",\"output\":\"all green\"}}")
+  vc_must(del_ok.contains("\"ok\"") && st.delegation_results.length() == 1, "delegationResult delivered")
+
+  // Idempotent mute / unmute & audio suppression while muted
+  vc_must(vc_wire(core, "{\"id\":8,\"call\":\"voice.mute\",\"params\":{\"workspace\":\"ws-vc\",\"sessionId\":\"voice-test-1\",\"muted\":true}}").contains("\"muted\":true"), "mute 1")
+  vc_must(vc_wire(core, "{\"id\":9,\"call\":\"voice.mute\",\"params\":{\"workspace\":\"ws-vc\",\"sessionId\":\"voice-test-1\",\"muted\":true}}").contains("\"muted\":true"), "mute 2 idempotent")
+  vc_must(vc_wire(core, "{\"id\":10,\"call\":\"voice.audio\",\"params\":{\"workspace\":\"ws-vc\",\"sessionId\":\"voice-test-1\",\"seq\":0,\"audioBase64\":\"AAAA\",\"durationMs\":20}}").contains("\"muted\":true"), "audio accepted while muted")
+  vc_must(st.audio_sent.length() == 0, "muted audio not forwarded")
+  vc_must(vc_wire(core, "{\"id\":11,\"call\":\"voice.mute\",\"params\":{\"workspace\":\"ws-vc\",\"sessionId\":\"voice-test-1\",\"muted\":false}}").contains("\"muted\":false"), "unmute 1")
+  vc_must(vc_wire(core, "{\"id\":12,\"call\":\"voice.audio\",\"params\":{\"workspace\":\"ws-vc\",\"sessionId\":\"voice-test-1\",\"seq\":1,\"audioBase64\":\"AAAA\",\"durationMs\":20}}").contains("\"ok\""), "audio forwarded after unmute")
+  vc_must(st.audio_sent.length() == 1, "unmuted audio forwarded")
+
+  // Stop & idempotent second stop
+  vc_must(vc_wire(core, "{\"id\":13,\"call\":\"voice.stop\",\"params\":{\"workspace\":\"ws-vc\",\"sessionId\":\"voice-test-1\"}}").contains("\"phase\":\"ended\""), "stop ended")
+  vc_must(vc_wire(core, "{\"id\":14,\"call\":\"voice.stop\",\"params\":{\"workspace\":\"ws-vc\",\"sessionId\":\"voice-test-1\"}}").contains("\"phase\":\"ended\""), "stop idempotent")
+}
+
+test "voice concurrency: starting a new call stops the previous one and ignores stale callbacks" {
+  let core = vc_core("acct-voice-mutex")
+  let st = MockVoiceState::{ next_id: 0, opened: [], events: Map::new(), stopped: [], audio_sent: [], texts: [], delegation_results: [], mutes: [], secrets: Map::new() }
+  core.set_voice_host(mock_voice_host(st))
+
+  let s1 = vc_wire(core, "{\"id\":1,\"call\":\"voice.start\",\"params\":{\"workspace\":\"ws-vc\",\"provider\":\"gemini\"}}")
+  vc_must(s1.contains("voice-test-1"), "first started")
+  let ev1 = match st.events.get("voice-test-1") { Some(e) => e; None => panic("missing ev1") }
+
+  let s2 = vc_wire(core, "{\"id\":2,\"call\":\"voice.start\",\"params\":{\"workspace\":\"ws-vc\",\"provider\":\"gemini\"}}")
+  vc_must(s2.contains("voice-test-2"), "second started")
+  vc_must(st.stopped == ["voice-test-1"], "first call cleanly stopped before second")
+
+  // Stale callback from first call must not affect second call
+  (ev1.on_assistant_transcript)("stale words", true)
+  (ev1.on_error)("old_err", "should be ignored")
+  let sub = vc_wire(core, "{\"id\":3,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-vc\",\"id\":\"\"}}")
+  vc_must(sub.contains("\"sessionId\":\"voice-test-2\"") && !sub.contains("stale words") && !sub.contains("old_err"), "stale callback ignored: " + sub)
+}

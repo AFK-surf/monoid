@@ -1,0 +1,478 @@
+// Deterministic end-to-end protocol tests for Gemini Live (`voice_gemini.pion`), Codex Realtime (`voice_codex.pion`),
+// and `voice_device.pion` (including Gemini STT key fallback, WebRTC port missing, UTF-8 500B chunking, redaction,
+// and single-active-session concurrency).
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sync"
+
+fn ve_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("voice_engine_test: " + msg)
+  }
+}
+
+struct MockVoiceNetState {
+  http_reqs : Array[VoiceHttpReq]
+  http_cbs : Array[(Result[(Int, Array[(String, String)], String), String]) -> Unit]
+  ws_opened : Array[(String, Array[(String, String)])]
+  ws_cbs : Array[(Result[Int64, String]) -> Unit]
+  ws_sent : Array[(Int64, String)]
+  ws_closed : Array[Int64]
+  mut on_frame : (Int64, String, Bool) -> Unit
+  mut on_dropped : (Int64) -> Unit
+}
+
+fn MockVoiceNetState::new() -> MockVoiceNetState {
+  MockVoiceNetState::{
+    http_reqs: [],
+    http_cbs: [],
+    ws_opened: [],
+    ws_cbs: [],
+    ws_sent: [],
+    ws_closed: [],
+    on_frame: fn(_c, _f, _b) { () },
+    on_dropped: fn(_c) { () },
+  }
+}
+
+fn MockVoiceNetState::net(self : MockVoiceNetState) -> VoiceNet {
+  VoiceNet::{
+    http: fn(req, cb) {
+      self.http_reqs.push(req)
+      self.http_cbs.push(cb)
+    },
+    ws_open: fn(url, hs, cb) {
+      self.ws_opened.push((url, hs))
+      self.ws_cbs.push(cb)
+    },
+    ws_send_text: fn(id, text) {
+      self.ws_sent.push((id, text))
+      Ok(())
+    },
+    ws_close: fn(id) { self.ws_closed.push(id) },
+  }
+}
+
+struct RecordedVoiceEvents {
+  phases : Array[String]
+  user_tx : Array[(String, Bool)]
+  asst_tx : Array[(String, Bool)]
+  audio : Array[Bytes]
+  mut barge_ins : Int
+  delegations : Array[(String, String)]
+  mut stop_agents : Int
+  errors : Array[(String, String)]
+  ended : Array[String]
+}
+
+fn RecordedVoiceEvents::new() -> RecordedVoiceEvents {
+  RecordedVoiceEvents::{
+    phases: [],
+    user_tx: [],
+    asst_tx: [],
+    audio: [],
+    barge_ins: 0,
+    delegations: [],
+    stop_agents: 0,
+    errors: [],
+    ended: [],
+  }
+}
+
+fn RecordedVoiceEvents::events(self : RecordedVoiceEvents) -> sync::VoiceHostEvents {
+  sync::VoiceHostEvents::{
+    on_phase: fn(p) { self.phases.push(p) },
+    on_user_transcript: fn(t, f) { self.user_tx.push((t, f)) },
+    on_assistant_transcript: fn(t, f) { self.asst_tx.push((t, f)) },
+    on_audio_out: fn(b) { self.audio.push(b) },
+    on_barge_in: fn() { self.barge_ins += 1 },
+    on_delegation: fn(id, p) { self.delegations.push((id, p)) },
+    on_stop_agent: fn() { self.stop_agents += 1 },
+    on_error: fn(c, m) { self.errors.push((c, m)) },
+    on_ended: fn(r) { self.ended.push(r) },
+  }
+}
+
+struct MockWebrtcState {
+  offers : Array[String]
+  offer_cbs : Array[(Result[String, (String, String)]) -> Unit]
+  answers : Array[(String, String)]
+  answer_cbs : Array[(Result[Unit, (String, String)]) -> Unit]
+  sent_audio : Array[(String, Bytes)]
+  closed : Array[String]
+  mut audio_cb : (Bytes) -> Unit
+}
+
+fn MockWebrtcState::new() -> MockWebrtcState {
+  MockWebrtcState::{
+    offers: [],
+    offer_cbs: [],
+    answers: [],
+    answer_cbs: [],
+    sent_audio: [],
+    closed: [],
+    audio_cb: fn(_b) { () },
+  }
+}
+
+fn MockWebrtcState::port(self : MockWebrtcState) -> sync::VoiceWebrtcPort {
+  sync::VoiceWebrtcPort::{
+    create_offer_k: fn(sid, cb) {
+      self.offers.push(sid)
+      self.offer_cbs.push(cb)
+    },
+    set_answer_k: fn(sid, sdp, cb) {
+      self.answers.push((sid, sdp))
+      self.answer_cbs.push(cb)
+    },
+    send_audio: fn(sid, b) {
+      self.sent_audio.push((sid, b))
+      true
+    },
+    close: fn(sid) { self.closed.push(sid) },
+    on_audio_out: fn(_sid, cb) { self.audio_cb = cb },
+  }
+}
+
+fn ve_mem_store(initial : Array[(String, String)]) -> (SttSecretStore, Map[String, Bytes]) {
+  let map : Map[String, Bytes] = Map::new()
+  for pair in initial {
+    map.set(pair.0, pair.1.to_bytes())
+  }
+  let store = SttSecretStore::{
+    get_many: fn(names, k) {
+      let out : Array[Option[Bytes]] = []
+      for n in names {
+        out.push(map.get(n))
+      }
+      k(Ok(out))
+    },
+    set: fn(name, value, k) {
+      map.set(name, value)
+      k(Ok(()))
+    },
+    delete: fn(name, k) {
+      map.remove(name)
+      k(Ok(()))
+    },
+  }
+  (store, map)
+}
+
+fn ve_pcm(len : Int, seed : Int) -> Bytes {
+  let b = Bytes::new(len)
+  for i in 0..<len {
+    b[i] = ((seed + i) & 0xFF).to_byte()
+  }
+  b
+}
+
+test "voice_utf8_chunks splits multibyte CJK cleanly at <= 500 bytes" {
+  let mut text = ""
+  for _ in 0..<250 {
+    text = text + "中文"
+  }
+  // 250 * 6 = 1500 UTF-8 bytes
+  let chunks = voice_utf8_chunks(text, 500)
+  ve_must(chunks.length() >= 3, "expected at least 3 chunks, got " + chunks.length().to_string())
+  let joined = StringBuilder::new()
+  for c in chunks {
+    let blen = c.to_bytes().length()
+    ve_must(blen > 0 && blen <= 500, "chunk byte len out of range: " + blen.to_string())
+    // Every chunk of "中文" must be divisible by 3 (no split UTF-8 codepoint)
+    ve_must(blen % 3 == 0, "split UTF-8 codepoint at len " + blen.to_string())
+    joined.write_string(c)
+  }
+  ve_must(joined.to_string() == text, "reassembled Chinese text must match original")
+}
+
+test "voice gemini live: setup, early audio buffer cap, binary frames, audioOut, bargeIn, tools, redaction, and stt key fallback" {
+  let rt = effect::Runtime::new()
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let stt_key_name = voice_gemini_stt_fallback_name("u-lin")
+  let (store, store_map) = ve_mem_store([(stt_key_name, "sk-gemini-stt-fallback-999")])
+  let net_st = MockVoiceNetState::new()
+  let host = voice_device_host_with(sh, store, None, Some(fn(f, d) {
+    net_st.on_frame = f
+    net_st.on_dropped = d
+    net_st.net()
+  }))
+
+  // Fallback secretStatus sees existing monoid.stt.gemini key
+  let mut configured = false
+  (host.secret_status)("u-lin", "gemini", fn(r) {
+    match r {
+      Ok(b) => configured = b
+      Err(e) => panic("secret_status err: " + e)
+    }
+  })
+  ve_must(configured, "gemini secretStatus should fall back to monoid.stt.gemini")
+
+  // clear_secret on voice must NOT delete monoid.stt.gemini
+  (host.clear_secret)("u-lin", "gemini", fn(_r) { () })
+  ve_must(store_map.contains(stt_key_name), "clear_secret must keep monoid.stt.gemini intact")
+
+  let rec = RecordedVoiceEvents::new()
+  let ask = sync::VoiceStartAsk::{
+    account: "u-lin",
+    ws: "ws-1",
+    provider: "gemini",
+    chat_key: "ws-1/c1",
+    config: base_codec::json_obj([("voice", base_codec::json_str("Aoede")), ("model", base_codec::json_str("gemini-2.5-flash-native-audio-preview-12-2025"))]),
+    history: [sync::VoiceHistoryItem::{ role: "user", text: "previous question" }],
+    access_token: "",
+    account_id: "",
+    thread_id: "",
+    sample_rate: 16000L,
+    channels: 1L,
+  }
+  let mut sid = ""
+  (host.open_k)(ask, rec.events(), fn(r) {
+    match r {
+      Ok(s) => sid = s
+      Err((c, m)) => panic("gemini open failed: " + c + " " + m)
+    }
+  })
+  ve_must(sid.starts_with("voice-"), "session id generated")
+  ve_must(net_st.ws_opened.length() == 1, "one ws opened")
+  let (url, hs) = net_st.ws_opened[0]
+  ve_must(url == voice_gemini_ws_url, "exact Gemini Live URL: " + url)
+  ve_must(hs.length() == 1 && hs[0].0 == "x-goog-api-key" && hs[0].1 == "sk-gemini-stt-fallback-999", "fallback API key header used")
+
+  // Buffer 18 early audio frames before setupComplete; only newest 16 are kept
+  for i in 0..<18 {
+    ve_must((host.audio)(sid, ve_pcm(32, i), 20L), "early audio accepted")
+  }
+  ve_must(net_st.ws_sent.length() == 0, "no audio sent before ws open/setupComplete")
+
+  // WS opens -> setup frame sent immediately
+  (net_st.ws_cbs[0])(Ok(7L))
+  ve_must(net_st.ws_sent.length() == 1, "setup frame sent")
+  let setup_msg = net_st.ws_sent[0].1
+  ve_must(setup_msg.contains("\"model\":\"models/gemini-2.5-flash-native-audio-preview-12-2025\""), "setup model")
+  ve_must(setup_msg.contains("\"voiceName\":\"Aoede\""), "setup voice")
+  ve_must(setup_msg.contains("\"delegate_to_agent\"") && setup_msg.contains("\"stop_agent\""), "setup tools")
+
+  // setupComplete as Binary UTF-8 JSON -> flushes history first, then 16 buffered audio frames
+  (net_st.on_frame)(7L, "{\"setupComplete\":{}}", true)
+  ve_must(rec.phases.length() == 1 && rec.phases[0] == "listening", "phase listening after setupComplete")
+  ve_must(net_st.ws_sent.length() == 1 + 1 + 16, "setup + history + 16 early audio frames: " + net_st.ws_sent.length().to_string())
+  ve_must(net_st.ws_sent[1].1.contains("\"previous question\""), "history sent before early audio")
+  ve_must(net_st.ws_sent[2].1.contains("\"realtimeInput\""), "early audio flushed")
+
+  // Inbound binary audio + transcriptions + bargeIn + turnComplete
+  let out_pcm = ve_pcm(64, 99)
+  let b64_pcm = base_codec::base64_encode(out_pcm)
+  (net_st.on_frame)(7L, "{\"serverContent\":{\"inputTranscription\":{\"text\":\"hello\"},\"outputTranscription\":{\"text\":\"hi there\"},\"modelTurn\":{\"parts\":[{\"inlineData\":{\"mimeType\":\"audio/pcm;rate=24000\",\"data\":\"" + b64_pcm + "\"}}]}}}", true)
+  ve_must(rec.audio.length() == 1 && rec.audio[0].length() == 64, "binary PCM decoded to audioOut")
+  ve_must(rec.user_tx.length() == 1 && rec.user_tx[0].0 == "hello", "inputTranscription emitted")
+  ve_must(rec.asst_tx.length() == 1 && rec.asst_tx[0].0 == "hi there", "outputTranscription emitted")
+  ve_must(rec.phases[rec.phases.length() - 1] == "speaking", "phase speaking")
+
+  (net_st.on_frame)(7L, "{\"serverContent\":{\"interrupted\":true}}", false)
+  ve_must(rec.barge_ins == 1 && rec.phases[rec.phases.length() - 1] == "listening", "barge-in flushed & listening")
+
+  // Tool calls: delegate_to_agent & stop_agent
+  (net_st.on_frame)(7L, "{\"toolCall\":{\"functionCalls\":[{\"id\":\"fc-1\",\"name\":\"delegate_to_agent\",\"args\":{\"prompt\":\"check ci\"}},{\"id\":\"fc-2\",\"name\":\"stop_agent\",\"args\":{}}]}}", false)
+  ve_must(rec.delegations.length() == 1 && rec.delegations[0].0 == "fc-1" && rec.delegations[0].1 == "check ci", "delegate_to_agent emitted")
+  ve_must(rec.stop_agents == 1, "stop_agent emitted")
+  ve_must(net_st.ws_sent[net_st.ws_sent.length() - 1].1.contains("\"name\":\"stop_agent\""), "stop_agent auto toolResponse sent")
+
+  ve_must((host.delegation_result)(sid, "fc-1", "CI is green"), "delegation_result sent")
+  ve_must(net_st.ws_sent[net_st.ws_sent.length() - 1].1.contains("\"id\":\"fc-1\"") && net_st.ws_sent[net_st.ws_sent.length() - 1].1.contains("CI is green"), "delegate toolResponse sent")
+
+  // Error echoing key -> redacted & ws closed
+  (net_st.on_frame)(7L, "{\"error\":{\"message\":\"bad key sk-gemini-stt-fallback-999\"}}", false)
+  ve_must(rec.errors.length() == 1 && rec.errors[0].0 == "gemini_error", "error emitted")
+  ve_must(!rec.errors[0].1.contains("sk-gemini-stt-fallback-999") && rec.errors[0].1.contains("[redacted]"), "api key redacted in error")
+  ve_must(net_st.ws_closed == [7L], "ws closed on error")
+}
+
+test "voice codex realtime: webrtc_unsupported, 401 auth_expired, invalid call_id, full flow with UTF-8 500B chunking and cleanup" {
+  let rt = effect::Runtime::new()
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let (store, _) = ve_mem_store([])
+  let net_no_rtc = MockVoiceNetState::new()
+
+  // Without WebRTC port -> webrtc_unsupported
+  let host_no_rtc = voice_device_host_with(sh, store, None, Some(fn(f, d) {
+    net_no_rtc.on_frame = f
+    net_no_rtc.on_dropped = d
+    net_no_rtc.net()
+  }))
+  let ask = sync::VoiceStartAsk::{
+    account: "u-lin",
+    ws: "ws-1",
+    provider: "codex",
+    chat_key: "ws-1/c1",
+    config: base_codec::json_obj([]),
+    history: [],
+    access_token: "tok-secret-codex-777",
+    account_id: "acct-codex-1",
+    thread_id: "thr-codex-1",
+    sample_rate: 16000L,
+    channels: 1L,
+  }
+  let mut err_code = ""
+  (host_no_rtc.open_k)(ask, RecordedVoiceEvents::new().events(), fn(r) {
+    match r {
+      Ok(_) => panic("expected webrtc_unsupported")
+      Err((c, _)) => err_code = c
+    }
+  })
+  ve_must(err_code == "webrtc_unsupported", "expected webrtc_unsupported, got " + err_code)
+
+  // HTTP 401 -> auth_expired + WebRTC closed
+  let net_401 = MockVoiceNetState::new()
+  let rtc_401 = MockWebrtcState::new()
+  let host_401 = voice_device_host_with(sh, store, Some(rtc_401.port()), Some(fn(f, d) {
+    net_401.on_frame = f
+    net_401.on_dropped = d
+    net_401.net()
+  }))
+  let rec_401 = RecordedVoiceEvents::new()
+  let mut sid_401 = ""
+  (host_401.open_k)(ask, rec_401.events(), fn(r) {
+    match r {
+      Ok(s) => sid_401 = s
+      Err((c, m)) => panic("unexpected open fail: " + c + " " + m)
+    }
+  })
+  (rtc_401.offer_cbs[0])(Ok("v=0\r\noffer"))
+  (net_401.http_cbs[0])(Ok((401, [], "{\"error\":\"expired\"}")))
+  ve_must(rec_401.errors.length() == 1 && rec_401.errors[0].0 == "auth_expired", "401 must map to auth_expired")
+  ve_must(rtc_401.closed == [sid_401], "webrtc closed on 401")
+
+  // Invalid call_id -> codex_bad_response + WebRTC closed
+  let net_bad = MockVoiceNetState::new()
+  let rtc_bad = MockWebrtcState::new()
+  let host_bad = voice_device_host_with(sh, store, Some(rtc_bad.port()), Some(fn(f, d) {
+    net_bad.on_frame = f
+    net_bad.on_dropped = d
+    net_bad.net()
+  }))
+  let rec_bad = RecordedVoiceEvents::new()
+  let mut sid_bad = ""
+  (host_bad.open_k)(ask, rec_bad.events(), fn(r) {
+    match r {
+      Ok(s) => sid_bad = s
+      Err(_) => panic("open fail")
+    }
+  })
+  (rtc_bad.offer_cbs[0])(Ok("v=0\r\noffer"))
+  (net_bad.http_cbs[0])(Ok((200, [], "{\"call_id\":\"bad_id\",\"transport\":{\"type\":\"webrtc\",\"sdp\":\"v=0\\r\\nanswer\"}}")))
+  ve_must(rec_bad.errors.length() == 1 && rec_bad.errors[0].0 == "codex_bad_response", "invalid call_id rejected")
+  ve_must(rtc_bad.closed == [sid_bad], "webrtc closed on bad call_id")
+
+  // Full happy path
+  let net_ok = MockVoiceNetState::new()
+  let rtc_ok = MockWebrtcState::new()
+  let host_ok = voice_device_host_with(sh, store, Some(rtc_ok.port()), Some(fn(f, d) {
+    net_ok.on_frame = f
+    net_ok.on_dropped = d
+    net_ok.net()
+  }))
+  let rec = RecordedVoiceEvents::new()
+  let mut sid = ""
+  (host_ok.open_k)(ask, rec.events(), fn(r) {
+    match r {
+      Ok(s) => sid = s
+      Err((c, m)) => panic("open fail: " + c + " " + m)
+    }
+  })
+  (rtc_ok.offer_cbs[0])(Ok("v=0\r\nlocal-offer"))
+  ve_must(net_ok.http_reqs.length() == 1, "one HTTP POST sent")
+  let req = net_ok.http_reqs[0]
+  ve_must(req.url == "https://chatgpt.com/realtime/v1/voice/connections" && req.method == "POST", "connections URL")
+  ve_must(req.body.contains("\"product\":\"codex\"") && req.body.contains("\"execution_variant\":\"local\"") && req.body.contains("\"model\":\"gpt-live-1.1-codex\""), "request body: " + req.body)
+
+  (net_ok.http_cbs[0])(Ok((200, [], "{\"call_id\":\"live_abc-123_XYZ\",\"transport\":{\"type\":\"webrtc\",\"sdp\":\"v=0\\r\\nremote-answer\"}}")))
+  ve_must(rtc_ok.answers.length() == 1 && rtc_ok.answers[0].1 == "v=0\r\nremote-answer", "set_answer_k called")
+  (rtc_ok.answer_cbs[0])(Ok(()))
+
+  ve_must(net_ok.ws_opened.length() == 1, "sideband ws opened")
+  let (ws_url, ws_hs) = net_ok.ws_opened[0]
+  ve_must(ws_url == "wss://chatgpt.com/backend-api/codex-voice/live/live_abc-123_XYZ", "sideband URL: " + ws_url)
+  let mut has_alpha = false
+  for h in ws_hs {
+    if h.0 == "openai-alpha" && h.1 == "quicksilver=v2" {
+      has_alpha = true
+    }
+  }
+  ve_must(has_alpha, "openai-alpha quicksilver=v2 header required")
+
+  (net_ok.ws_cbs[0])(Ok(12L))
+  ve_must(net_ok.ws_sent.length() == 1 && net_ok.ws_sent[0].1 == "{\"type\":\"session.history\",\"items\":[]}", "first frame must be session.history even if empty")
+
+  (net_ok.on_frame)(12L, "{\"type\":\"session.started\"}", false)
+  ve_must(rec.phases[rec.phases.length() - 1] == "listening", "listening after session.started")
+
+  // Multibyte Chinese text > 1000 bytes -> chunked <= 500 UTF-8 bytes
+  let mut long_zh = ""
+  for _ in 0..<220 {
+    long_zh = long_zh + "你好"
+  }
+  let before = net_ok.ws_sent.length()
+  ve_must((host_ok.text)(sid, long_zh), "text sent")
+  let sent_chunks = net_ok.ws_sent.length() - before
+  ve_must(sent_chunks >= 3, "long Chinese text chunked into >= 3 frames, got " + sent_chunks.to_string())
+  let rebuilt = StringBuilder::new()
+  for i in before..<net_ok.ws_sent.length() {
+    let raw_f = net_ok.ws_sent[i].1
+    ve_must(raw_f.contains("\"type\":\"session.context.append\""), "session.context.append frame")
+    match base_codec::json_parse(raw_f) {
+      base_codec::JsonParseResult::Ok(j) =>
+      match base_codec::json_get(j, "content") {
+        Some(base_codec::Json::Arr(parts)) => {
+          let t = voice_json_str_or(parts[0], "text", "")
+          ve_must(t.to_bytes().length() <= 500, "chunk <= 500 bytes")
+          ve_must(t.to_bytes().length() % 3 == 0, "no split Chinese char")
+          rebuilt.write_string(t)
+        }
+        _ => panic("missing content array")
+      }
+      _ => panic("bad frame json")
+    }
+  }
+  ve_must(rebuilt.to_string() == long_zh, "reassembled text matches exact input")
+
+  // Inbound output_audio.delta, transcript deltas, delegation.created, delegation.context.append, turn.done
+  let delta_pcm = ve_pcm(40, 17)
+  (net_ok.on_frame)(12L, "{\"type\":\"output_audio.delta\",\"audio\":\"" + base_codec::base64_encode(delta_pcm) + "\"}", false)
+  ve_must(rec.audio.length() == 1 && rec.audio[0].length() == 40, "output_audio.delta decoded")
+  (net_ok.on_frame)(12L, "{\"type\":\"input_transcript.added\",\"item\":{\"text\":\"hello \"}}", false)
+  (net_ok.on_frame)(12L, "{\"type\":\"input_transcript.added\",\"item\":{\"text\":\"world\"}}", false)
+  ve_must(rec.user_tx[rec.user_tx.length() - 1].0 == "hello world", "incremental user transcript")
+
+  (net_ok.on_frame)(12L, "{\"type\":\"delegation.created\",\"item\":{\"type\":\"delegation\",\"target\":\"client\",\"id\":\"del_99\",\"content\":[{\"text\":\"run build\"}]}}", false)
+  ve_must(rec.delegations.length() == 1 && rec.delegations[0].0 == "del_99" && rec.delegations[0].1 == "run build", "delegation.created parsed")
+
+  let before_del = net_ok.ws_sent.length()
+  ve_must((host_ok.delegation_result)(sid, "del_99", long_zh), "delegation result sent")
+  ve_must(net_ok.ws_sent.length() - before_del >= 3, "delegation result chunked")
+  ve_must(net_ok.ws_sent[before_del].1.contains("\"type\":\"delegation.context.append\"") && net_ok.ws_sent[before_del].1.contains("\"delegation_item_id\":\"del_99\""), "delegation.context.append fields")
+
+  (net_ok.on_frame)(12L, "{\"type\":\"turn.done\",\"turn\":{\"role\":\"assistant\",\"transcript\":\"Done!\"}}", false)
+  ve_must(rec.asst_tx[rec.asst_tx.length() - 1] == ("Done!", true) && rec.phases[rec.phases.length() - 1] == "listening", "turn.done settled")
+
+  // Error echoing access token -> redacted & both WS and WebRTC closed
+  (net_ok.on_frame)(12L, "{\"type\":\"error\",\"error\":{\"message\":\"rejected tok-secret-codex-777\"}}", false)
+  ve_must(rec.errors.length() == 1 && !rec.errors[0].1.contains("tok-secret-codex-777") && rec.errors[0].1.contains("[redacted]"), "token redacted")
+  ve_must(net_ok.ws_closed == [12L] && rtc_ok.closed == [sid], "both WS and WebRTC closed on error")
+}

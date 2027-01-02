@@ -23,7 +23,7 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "notices" || name == "archive" ||
   name == "changelog" || name == "linkRooms" || name == "pluginChats" || name == "chatListPluginData" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants" ||
   name == "drive" || name == "handover" || name == "memberships" || name == "chatThings" || name == "chatOutline" || name == "jobLog" || name == "stationPart" ||
-  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "stations" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "chatSubchats" || name == "terminalCard" || name == "adbCard" || name == "adbShare" || name == "status" || name == "imageNear" || name == "screenCard" || name == "connection" || name == "boardDrafts" || name == "messagePeek" || name == "filePeek" || name == "workspaceWays" || name == "folders" || name == "folder" || name == "chatRow" || name == "chatPeek" || name == "terminals" || name == "projects" || name == "project" || name == "live" || name == "filesTabs" || name == "drivePlace" || name == "fonts" || name == "settings" || name == "driveBrowse" || name == "lockDraft" || name == "lockLive" || name == "shareIn" || name == "notify" || name == "lockPrompts" || name == "stationRates" || name == "slackApp" || name == "agentCard" || name == "accounts" || name == "job" || name == "chatJobs" || name == "longJobs" || name == "workspaceMarks" || name == "rigs" || name == "devices" || name == "passwords" || name == "composer" || name == "vaults" || name == "lock" || name == "plugins" || name == "plugin"
+  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "stations" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "voiceSession" || name == "chatSubchats" || name == "terminalCard" || name == "adbCard" || name == "adbShare" || name == "status" || name == "imageNear" || name == "screenCard" || name == "connection" || name == "boardDrafts" || name == "messagePeek" || name == "filePeek" || name == "workspaceWays" || name == "folders" || name == "folder" || name == "chatRow" || name == "chatPeek" || name == "terminals" || name == "projects" || name == "project" || name == "live" || name == "filesTabs" || name == "drivePlace" || name == "fonts" || name == "settings" || name == "driveBrowse" || name == "lockDraft" || name == "lockLive" || name == "shareIn" || name == "notify" || name == "lockPrompts" || name == "stationRates" || name == "slackApp" || name == "agentCard" || name == "accounts" || name == "job" || name == "chatJobs" || name == "longJobs" || name == "workspaceMarks" || name == "rigs" || name == "devices" || name == "passwords" || name == "composer" || name == "vaults" || name == "lock" || name == "plugins" || name == "plugin"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -104,6 +104,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::AgentRates(v) => ("agentRates", json::to_string(v))
     TypedView::Releases(v) => ("releases", json::to_string(v))
     TypedView::SttSession(v) => ("sttSession", strip_null_fields(json::to_string(v)))
+    TypedView::VoiceSession(v) => ("voiceSession", strip_null_fields(json::to_string(v)))
     TypedView::ChatSubchats(v) => ("chatSubchats", strip_null_fields(json::to_string(v)))
     TypedView::TerminalCard(v) => ("terminalCard", json::to_string(v))
     TypedView::AdbCard(v) => ("adbCard", json::to_string(v))
@@ -275,6 +276,15 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
         Some(TypedView::SttSession(v))
       } else {
         unread("sttSession: invalid segment")
+        None
+      }
+      _ => None
+    }
+    "voiceSession" => match read_as_norm(text, fn(v : TypedVoiceSessionView) -> TypedView { TypedView::VoiceSession(v) }, unread) {
+      Some(TypedView::VoiceSession(v)) => if typed_voice_session_valid(v) {
+        Some(TypedView::VoiceSession(v))
+      } else {
+        unread("voiceSession: invalid field")
         None
       }
       _ => None
