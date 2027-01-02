@@ -2440,7 +2440,7 @@ test "lockDraft and lockLive as sent match LockDraftView and bool shapes" {
   }
 }
 
-test "shareIn as sent is ShareInView: conforms_shape, parity with present::share_in_view, and real evaluator" {
+test "shareIn as sent is ShareInView: conforms_shape, share_in_view_typed wire JSON, and real evaluator" {
   let raw_cases = [
     ("loading", "{\"items\":[],\"stations\":[{\"station\":\"ws1/st1\",\"name\":\"Maple\"}],\"newOn\":\"ws1/st1\",\"loading\":true}"),
     ("empty", "{\"site\":\"youtube.com\",\"items\":[],\"stations\":[],\"loading\":false,\"note\":\"No chats\"}"),
@@ -2463,23 +2463,30 @@ test "shareIn as sent is ShareInView: conforms_shape, parity with present::share
     }
     ans_is("ShareInView", "shareIn", core_bus::TypedView::ShareIn(sv), what, full=true)
   }
-  // Parity between present::share_in_view and present::share_in_view_typed.
+  // Exact wire JSON check for present::share_in_view_typed.
   let st_rows = [cst_parse("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Maple\",\"online\":true}")]
   let kept = cst_parse("{\"station\":\"ws1/st1\",\"id\":\"c1\"}")
-  let row_j = cst_parse("{\"id\":\"c1\",\"session\":\"s1\",\"thread\":7,\"title\":\"Video\",\"agents\":[{\"runtime\":\"codex\",\"agentText\":\"o3\",\"maker\":{\"id\":\"openai\"}}],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Maple\"}")
   let row_t = present::ShareInRowInput::{
     item: core_bus::TypedChatItem::{
       ..core_bus::TypedChatItem::empty("c1", "s1", "ws1/st1", "Maple", "Video", false),
       thread: Some(7L),
-      agents: core_bus::Rows::of([core_bus::TypedRowAgent::{ runtime: "codex", agent_text: "o3", maker: Some(core_bus::TypedMaker::{ id: "openai" }) }]),
+      agents: core_bus::Rows::of([
+        core_bus::TypedRowAgent::{ runtime: "codex", agent_text: "o3", maker: Some(core_bus::TypedMaker::{ id: "openai" }) },
+      ]),
     },
     open: true,
     client_key: None,
   }
-  let json_shaped = base_codec::json_stringify(present::as_shaped("ShareInView", present::share_in_view("en", "ws1", "https://youtu.be/x", Some([row_j]), None, st_rows, "st1", kept)))
-  let typed_wire = core_bus::view_text(core_bus::TypedView::ShareIn(present::share_in_view_typed("en", "ws1", "https://youtu.be/x", Some([row_t]), None, st_rows, "st1", kept))).1
-  if typed_wire != json_shaped {
-    panic("share_in_view parity mismatch:\n  typed: " + typed_wire + "\n  json : " + json_shaped)
+  let typed_view = present::share_in_view_typed("en", "ws1", "https://youtu.be/x", Some([row_t]), None, st_rows, "st1", kept)
+  let typed_wire = core_bus::view_text(core_bus::TypedView::ShareIn(typed_view)).1
+  let want_wire =
+  "{\"site\":\"youtube.com\",\"items\":[{\"id\":\"c1\",\"session\":\"s1\",\"thread\":7,\"title\":\"Video\"," +
+  "\"agents\":[{\"runtime\":\"codex\",\"agentText\":\"o3\",\"maker\":{\"id\":\"openai\"}}]," +
+  "\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Maple\"}]," +
+  "\"kept\":{\"station\":\"ws1/st1\",\"id\":\"c1\",\"text\":\"Links from youtube.com went here last time\"}," +
+  "\"stations\":[{\"station\":\"ws1/st1\",\"name\":\"Maple\"}],\"newOn\":\"ws1/st1\",\"loading\":false}"
+  if !present::conforms_shape("ShareInView", cst_parse(typed_wire)) || typed_wire != want_wire {
+    panic("share_in_view_typed wire mismatch:\n  got : " + typed_wire + "\n  want: " + want_wire)
   }
   // Real evaluator: empty note on confirmed empty workspace, loading on unconfirmed scope, then typed View with unknown runtime dropped.
   let rt = effect::Runtime::new()
