@@ -704,7 +704,7 @@ pub fn MdStores::flush_stations_with_budget(
       return sql::SqlResult::Ok(false)
     }
   }
-  let gen_before = self.db.table_generation("md_kept")
+  let gen_before = md_kept_gen(self.db)
   if pending_stores.length() == 1 {
     let res = pending_stores[0].flush_turn_with_budget(page_limit, byte_limit, allow_evict=allow_evict, in_soon~)
     match res {
@@ -1107,42 +1107,37 @@ pub fn MdStore::has_many(self : MdStore, keys : Array[String]) -> Map[String, Bo
 /// of `md_kept`'s key (`sql_md_reading_prefixes`, two seeks where none is kept) and the keys put and not written yet,
 /// read again only as `md_kept` is written by another than this store's own puts (its table generation). Known only of
 /// a real `md_kept` whose key is `(station, key)` (`verified_tables`); a failed or cut-short scan says `None`.
+fn md_kept_gen(db : sql::Sql) -> Int64 {
+  let g = DbGuard::new(["md_kept"], require_trusted=false, allow_read_only=true)
+  if g.settle(db) is DbSettle::Unusable { return -1L }
+  g.gens[0]
+}
+
 pub fn MdStore::older_readings_present(self : MdStore) -> Option[Array[Int]] {
   self.drain_evicted()
-  let verified = match self.db.verified_tables.get("md_kept") {
-    Some(v) => v
-    None => false
-  }
-  if !verified || !self.kept_there || self.db.is_closed() {
-    return None
-  }
-  let gen = self.db.table_generation("md_kept")
-  match self.older_readings {
-    Some(rs) => if self.older_readings_gen == gen { return Some(rs) }
-    None => ()
-  }
+  let db = self.db
+  let st = self.station
+  if db.verified_tables.get("md_kept") != Some(true) || !self.kept_there { return None }
+  let g = DbGuard::new(["md_kept"], require_trusted=false, allow_read_only=true)
+  if !(g.settle(db) is DbSettle::Reset) { return None }
+  let gen = g.gens[0]
+  if self.older_readings is Some(rs) && self.older_readings_gen == gen && self.losses == g.losses { return Some(rs) }
   let out : Array[Int] = []
   let mut walked = 0
-  match self.db.query_each(sql_md_reading_prefixes(), [sql::SqlParam::Text(self.station)], fn(r : sql::SqlRow) -> Bool {
+  match db.query_each(sql_md_reading_prefixes(), [sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
     walked += 1
-    match parse_md_reading_prefix(r.col_text(0)) {
-      Some(v) => md_reading_noted(out, v)
-      None => ()
-    }
+    if parse_md_reading_prefix(r.col_text(0)) is Some(v) { md_reading_noted(out, v) }
     true
   }) {
     sql::SqlResult::Err(_) => return None
     sql::SqlResult::Ok(_) => ()
   }
-  if walked >= MD_READINGS_MOST {
+  if walked >= MD_READINGS_MOST || !physical_equal(self.db, db) || self.station != st || !g.is_current(db) {
     return None
   }
   for k in self.put_order {
     if self.puts.get(k).is_some() && !k.starts_with(MD_READING_DOT) {
-      match parse_md_reading_prefix(k) {
-        Some(v) => md_reading_noted(out, v)
-        None => ()
-      }
+      if parse_md_reading_prefix(k) is Some(v) { md_reading_noted(out, v) }
     }
   }
   self.older_readings = Some(out)
@@ -1153,7 +1148,9 @@ pub fn MdStore::older_readings_present(self : MdStore) -> Option[Array[Int]] {
 /// What this store's own flush wrote leaves the older readings known (`older_readings_present`): its puts were noted
 /// as they were put, and what it let go of leaves none unknown.
 fn MdStore::own_flush_known(self : MdStore, gen_before : Int64) -> Unit {
-  let gen_after = self.db.table_generation("md_kept")
+  if gen_before < 0L { return }
+  let gen_after = md_kept_gen(self.db)
+  if gen_after < 0L { return }
   if self.older_readings.is_some() && self.older_readings_gen == gen_before {
     self.older_readings_gen = gen_after
   }
@@ -1462,7 +1459,7 @@ fn MdStore::flush_turn_with_budget(
     return sql::SqlResult::Ok(false)
   }
   let kept_before = self.kept_there
-  let gen_before = self.db.table_generation("md_kept")
+  let gen_before = md_kept_gen(self.db)
   let b_inst = match burst {
     Some(b) => b
     None => sql::Burst::new(self.db)

@@ -1448,6 +1448,21 @@ fn StationEvents::patch_chats_for_thread_bool_in_burst(
 pub fn StationEvents::switch_db(self : StationEvents, new_db : sql::Sql) -> Unit {
   self.stop()
   self.reset_state()
+  self.rd.let_go_kept()
+  self.rd.kept_json = None
+  self.rd.baselines_of = None
+  self.rd.cold_pair = false
+  self.rd.profiles_split_proven = false
+  self.rd.before = None
+  self.rd.before_reachable_dirty = None
+  self.rd.told = 0
+  self.rd.told_counts = 0
+  self.rd.told_connects = false
+  self.rd.told_updates = false
+  self.rd.told_profiles = false
+  self.rd.told_other = false
+  self.rd.held.drop_stations(fn(st : String) -> Bool { st == self.station })
+  self.rd.held.listed.remove(self.station)
   self.db = new_db
   self.heard_reset_soon(new_db)
   self.mirror.soon_commits = new_db.soon_commit_count()

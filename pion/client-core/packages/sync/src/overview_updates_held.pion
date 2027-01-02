@@ -130,7 +130,7 @@ fn StationEvents::write_overview(
 ) -> sql::SqlResult[Int] {
   let wrote = self.write_overview_settled(b, value, events, edited~, prev_fields~, overview_tag~, raw~, hold_readings~)
   match (wrote, overview_tag) {
-    (sql::SqlResult::Ok(_), Some(tag)) => self.hold_overview_tag(b.db, tag)
+    (sql::SqlResult::Ok(_), Some(tag)) if physical_equal(self.db, b.db) => self.hold_overview_tag(b.db, tag)
     _ => ()
   }
   wrote
@@ -161,7 +161,7 @@ fn StationEvents::write_overview_settled(
         }
         // (its text as told says what passes: made of the fields instead)
         let wrote = self.write_overview_as(b, base_codec::Json::Obj(overview_fields_settled(fs)), events, edited=edits, prev_fields~)
-        if wrote is sql::SqlResult::Ok(_) && self.rd.held.hold_updates(b.db.id, self.station, Some(updates)) { self.rd.told = 2 }
+        if wrote is sql::SqlResult::Ok(_) && physical_equal(self.db, b.db) && self.rd.held.hold_updates(b.db.id, self.station, Some(updates)) { self.rd.told = 2 }
         return wrote
       }
       None => ()
@@ -176,11 +176,11 @@ fn StationEvents::write_overview_settled(
 fn StationEvents::overview_updates_kept(self : StationEvents) -> Array[base_codec::Json] {
   let gen = store::station_overview_row_gen_sync(self.db, self.station)
   match self.rd.kept {
-    Some((id, at, fs)) if id == self.db.id && at == gen => return overview_updates_told(fs)
+    Some((id, at, fs)) if id == self.db.id && at == gen && self.rd.kept_matches(self.db) => return overview_updates_told(fs)
     _ => ()
   }
   let base = match self.rd.kept_base {
-    Some((id, at, base)) if id == self.db.id && at == gen => Some(base)
+    Some((id, at, base)) if id == self.db.id && at == gen && self.rd.kept_base_matches(self.db) => Some(base)
     _ => match store::get_station_overview_base(self.db, self.station) {
       sql::SqlResult::Ok(read) => read
       sql::SqlResult::Err(_) => None

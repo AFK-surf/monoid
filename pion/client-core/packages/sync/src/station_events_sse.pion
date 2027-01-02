@@ -836,12 +836,14 @@ fn StationEvents::write_overview_as(
   raw : Option[String] = None,
   hold_readings : Bool = false,
 ) -> sql::SqlResult[Int] {
+  if !physical_equal(self.db, b.db) { return sql::SqlResult::Ok(0) }
   // (its text as told says another reset: not read where one is settled)
   let (value, raw) = match (if edited.is_none() && prev_fields.is_none() { self.overview_resets_settled(b, value) } else { None }) { Some(v) => (v, None); None => (value, raw) }
   // (told whole as kept, or moving its readings alone: nothing written, `overview_write_fast.pion`; else written with
   // what it says as kept taken as the very values kept, so what is made of them is found where it is)
   let (shortcut, whole_diff, whole_ordered, value) = if edited.is_none() && prev_fields.is_none() { self.overview_whole_shortcut(b, value, overview_tag, raw, events) } else { (None, None, false, value) }
   match shortcut { Some(r) => return r; None => () }
+  if !physical_equal(self.db, b.db) { return sql::SqlResult::Ok(0) }
   // (accounts whose readings alone moved stay as the row says them, whatever else is written: `row_profiles_split`)
   let split_of = if hold_readings { None } else { self.row_profiles_split(b, value) }
   let (value, edited, whole_diff, raw, prev_fields, row_tag) = match split_of {
@@ -874,11 +876,12 @@ fn StationEvents::write_overview_as(
       _ => false
     }
   } else { false }
-  let st_gen_before = b.db.table_generation("station")
+  let row_gens_before = store::DbGuard::new(["station", "station_profile"], require_trusted=false, allow_read_only=true)
+  let st_gen_before = if row_gens_before.settle(b.db) is store::DbSettle::Reset { row_gens_before.gens[0] } else { -1L }
   let rows_before = rows_tables_of(b.db)
   // A full event has no patch base. Reuse a warm one only while this station's generation still matches.
   let prior_fields = match (prev_fields, self.rd.kept) {
-    (None, Some((id, gen, fs))) if id == b.db.id && gen == store::station_overview_row_gen_sync(b.db, self.station) => Some(fs)
+    (None, Some((id, gen, fs))) if id == b.db.id && gen == store::station_overview_row_gen_sync(b.db, self.station) && self.rd.kept_matches(b.db) => Some(fs)
     _ => prev_fields
   }
   // (written directly, the projections' triggers stand aside: where neither projection was written, they are as before)
@@ -886,7 +889,7 @@ fn StationEvents::write_overview_as(
   let sp_gen_before = store::station_part_row_gen_sync(b.db, self.station, false)
   let split = overview_split_count(b.db, value)
   let previous = self.overview_json_kept(b.db)
-  let profiles_gen = b.db.table_generation("station_profile")
+  let profiles_gen = row_gens_before.gen_at(1)
   let fields_gen = store::overview_fields_gen(b.db)
   let skip_primary = hold_readings && self.station_row_holds(b.db, split)
   let (json_text, json_fields, json_index, json_profiles) = match value {
@@ -900,8 +903,9 @@ fn StationEvents::write_overview_as(
       base_codec::Json::Obj(_) => Some(store::OverviewTexts::{ fields: json_fields, profiles: json_profiles })
       _ => None
   }) {
-    sql::SqlResult::Err(e) => { self.rd.kept_json = None; self.rd.kept_profiles_part = None; sql::SqlResult::Err(e) }
+    sql::SqlResult::Err(e) => { if physical_equal(self.db, b.db) { self.rd.kept_json = None; self.rd.kept_profiles_part = None }; sql::SqlResult::Err(e) }
     sql::SqlResult::Ok(n) => {
+      if !physical_equal(self.db, b.db) { return sql::SqlResult::Ok(n) }
       match (match row_tag { Some(_) => write_sync_tag_in_burst(b, self.station, "overview", row_tag); None => self.overview_tag_let_go(b) }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
@@ -1177,7 +1181,7 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
     None => ()
   }
   // A durable edit needs the whole document. Promote the same primary before projecting or writing it.
-  if defer_profiles && self.rd.kept.is_none() {
+  if defer_profiles && !self.rd.kept_matches(b.db) {
     kept = match self.overview_kept_fields(b) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(Some(fs)) => fs
@@ -1386,6 +1390,7 @@ fn StationEvents::overview_read_failed(self : StationEvents, read : OverviewRead
 /// Only a committed overview confirms a read. A merged answer confirms a move, but an optimistic write
 /// still needs the station's own answer without concurrent edits (cc_puts.pion).
 fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String, base_codec::Json)], overview_tag : Option[(String, String)] = None, applied : Option[Int] = None, clean : Bool = false) -> Unit {
+  let db = self.db
   let events : Array[CoreEvent] = []
   self.burst_overview_delta = None
   self.burst_rows_writes.clear()
@@ -1394,6 +1399,7 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
     self.write_overview(b, base_codec::Json::Obj(fs), events, overview_tag=overview_tag)
   }) {
     sql::SqlResult::Ok(n) => {
+      if !physical_equal(self.db, db) { return }
       self.woke.overview_commit_gen += 1
       self.rd.held.heard_whole(self.db.id, self.station, self.answered_as())
       match applied {
@@ -1440,6 +1446,7 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
       }
     }
     sql::SqlResult::Err(_) => {
+      if !physical_equal(self.db, db) { return }
       self.readings_batch_ended(false)
       self.tell_readings(false)
       self.clear_overview_baselines()
