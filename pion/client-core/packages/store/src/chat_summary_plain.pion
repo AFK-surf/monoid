@@ -121,6 +121,12 @@ fn listed_summary_hydrate_query(db : sql::Sql, pairs : Array[(String, String)]) 
   (stmt, [sql::SqlParam::Text(grouped_station_keys_json(pairs))])
 }
 
+/// Direct 2-parameter primary-key hydrate for a single `(station, id)` larger than `LISTED_HYDRATE_MAX_BYTES`.
+fn listed_summary_hydrate_one_query(db : sql::Sql, st : String, id : String) -> (String, Array[sql::SqlParam]) {
+  let stmt = "SELECT c.station, c.id, " + summary_record_sql(db) + " FROM chat AS c WHERE c.station = ?1 AND c.archived = 0 AND c.id = ?2"
+  (stmt, [sql::SqlParam::Text(st), sql::SqlParam::Text(id)])
+}
+
 struct PendingSummaryWin {
   st : String
   req : String
@@ -192,15 +198,15 @@ fn listed_should_snapshot(db : sql::Sql, unique_len : Int, ready_cover : Bool, i
 }
 
 /// Ensure multi-statement listed lookups share one WAL read snapshot from probe through the final read.
-/// Reuses any active outer or soon transaction; otherwise opens a standalone read `SAVEPOINT` (which never bumps
-/// `soon_rollback_count` or clears `full_error` on `RELEASE`). Returns `Fallback` when the handle cannot open a
-/// snapshot (closed, read-only, `in_transaction()` error, or `SAVEPOINT` error).
+/// Reuses any active outer or soon transaction; otherwise opens a standalone read `SAVEPOINT` via `db.all`
+/// (which never bumps `write_generation()`, `soon_rollback_count`, or clears `occupied`/`full_error`).
+/// Returns `Fallback` when the handle cannot open a snapshot (closed, read-only, `in_transaction()` error, or `SAVEPOINT` error).
 fn listed_snap_open(db : sql::Sql) -> ListedSnap {
   if db.is_closed() || db.is_read_only() { return ListedSnap::Fallback }
   if db.has_soon_open() { return ListedSnap::Outer }
   match db.in_transaction() {
     sql::SqlResult::Ok(true) => ListedSnap::Outer
-    sql::SqlResult::Ok(false) => match db.exec("SAVEPOINT " + LISTED_SNAP_NAME) {
+    sql::SqlResult::Ok(false) => match db.all("SAVEPOINT " + LISTED_SNAP_NAME, params=[]) {
       sql::SqlResult::Ok(_) => ListedSnap::Opened
       sql::SqlResult::Err(_) => ListedSnap::Fallback
     }
@@ -210,13 +216,53 @@ fn listed_snap_open(db : sql::Sql) -> ListedSnap {
 
 fn listed_snap_close(db : sql::Sql, snap : ListedSnap) -> sql::SqlResult[Unit] {
   match snap {
-    ListedSnap::Opened => db.exec("RELEASE SAVEPOINT " + LISTED_SNAP_NAME)
+    ListedSnap::Opened => {
+      let first_err = match db.all("RELEASE SAVEPOINT " + LISTED_SNAP_NAME, params=[]) {
+        sql::SqlResult::Ok(_) => return sql::SqlResult::Ok(())
+        sql::SqlResult::Err(e) => e
+      }
+      match db.in_transaction() {
+        sql::SqlResult::Ok(false) => sql::SqlResult::Err(first_err)
+        sql::SqlResult::Ok(true) => {
+          let _ = db.all("ROLLBACK TO SAVEPOINT " + LISTED_SNAP_NAME, params=[])
+          let _ = db.all("RELEASE SAVEPOINT " + LISTED_SNAP_NAME, params=[])
+          match db.in_transaction() {
+            sql::SqlResult::Ok(false) => ()
+            _ => db.close()
+          }
+          sql::SqlResult::Err(first_err)
+        }
+        sql::SqlResult::Err(_) => {
+          db.close()
+          sql::SqlResult::Err(first_err)
+        }
+      }
+    }
     _ => sql::SqlResult::Ok(())
   }
 }
 
-fn listed_missing_object(msg : String, kind : String, name : String) -> Bool {
-  let prefix = "no such " + kind + ": "
+/// Run a listed lookup inside one read snapshot when eligible, closing only a savepoint opened here.
+fn with_listed_snap[T](
+  db : sql::Sql,
+  unique_len : Int,
+  ready_cover : Bool,
+  body : (ListedSnap) -> sql::SqlResult[T],
+) -> sql::SqlResult[T] {
+  let snap = if listed_should_snapshot(db, unique_len, ready_cover, listed_scan_index(db)) {
+    listed_snap_open(db)
+  } else {
+    ListedSnap::Outer
+  }
+  let res = body(snap)
+  let close_res = listed_snap_close(db, snap)
+  match res {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(v) => if close_res is sql::SqlResult::Err(ce) { sql::SqlResult::Err(ce) } else { sql::SqlResult::Ok(v) }
+  }
+}
+
+fn listed_extract_match(msg : String, prefix : String, name : String) -> Bool {
   let at = msg.index_of(prefix)
   if at < 0 { return false }
   let tail = msg.slice(at + prefix.length(), msg.length())
@@ -230,6 +276,10 @@ fn listed_missing_object(msg : String, kind : String, name : String) -> Bool {
   obj == name || obj == "main." + name || obj == "temp." + name
 }
 
+fn listed_missing_object(msg : String, kind : String, name : String) -> Bool {
+  listed_extract_match(msg, "no such " + kind + ": ", name)
+}
+
 fn listed_missing_chat_counts(msg : String) -> Bool {
   listed_missing_object(msg, "table", "chat_counts")
 }
@@ -237,8 +287,7 @@ fn listed_missing_chat_counts(msg : String) -> Bool {
 fn listed_missing_index(msg : String, index : String) -> Bool {
   if index == "" { return false }
   listed_missing_object(msg, "index", index) ||
-  msg.contains("cannot use index: " + index) ||
-  msg.contains("cannot use index: main." + index)
+  listed_extract_match(msg, "cannot use index: ", index)
 }
 
 fn listed_mark_missing_index(db : sql::Sql, index : String) -> Unit {
@@ -277,6 +326,10 @@ fn listed_json_bytes(s : String) -> Int {
   n
 }
 
+fn listed_hydrate_single_bytes(st : String, id : String) -> Int {
+  2 + listed_json_bytes(st) + 4 + listed_json_bytes(id) + 1
+}
+
 fn listed_hydrate_chunks(pairs : Array[(String, String)], max_bytes : Int) -> Array[Array[(String, String)]] {
   let chunks : Array[Array[(String, String)]] = []
   if pairs.length() == 0 { return chunks }
@@ -304,7 +357,8 @@ fn listed_hydrate_chunks(pairs : Array[(String, String)], max_bytes : Int) -> Ar
   chunks
 }
 
-/// Hydrate winning active `(station, id)` rows in byte-bounded primary-key batches.
+/// Hydrate winning active `(station, id)` rows in byte-bounded primary-key batches,
+/// falling back to a direct 2-param PK lookup when a single pair exceeds `LISTED_HYDRATE_MAX_BYTES`.
 fn listed_hydrate_winners(
   db : sql::Sql,
   pending : Map[String, PendingSummaryWin],
@@ -313,15 +367,28 @@ fn listed_hydrate_winners(
 ) -> sql::SqlResult[Unit] {
   if pending.length() == 0 { return sql::SqlResult::Ok(()) }
   let hydrate_pairs : Array[(String, String)] = []
+  let oversized_pairs : Array[(String, String)] = []
   let seen_hyd : Map[String, Bool] = Map::new()
   for k in pending.keys() {
     guard pending.get(k) is Some(w) else { continue }
     let pk = listed_target_key(w.st, w.id)
     if seen_hyd.contains(pk) { continue }
     seen_hyd.set(pk, true)
-    hydrate_pairs.push((w.st, w.id))
+    if listed_hydrate_single_bytes(w.st, w.id) > LISTED_HYDRATE_MAX_BYTES {
+      oversized_pairs.push((w.st, w.id))
+    } else {
+      hydrate_pairs.push((w.st, w.id))
+    }
   }
   let records : Map[String, Option[String]] = Map::new()
+  for pair in oversized_pairs {
+    let (o_stmt, o_params) = listed_summary_hydrate_one_query(db, pair.0, pair.1)
+    if stats is Some(st) { st.point_sql += 1 }
+    if db.query_each(o_stmt, o_params, fn(r : sql::SqlRow) -> Bool {
+      records.set(listed_target_key(r.col_text(0), r.col_text(1)), r.col_opt_text(2))
+      true
+    }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
   for chunk in listed_hydrate_chunks(hydrate_pairs, LISTED_HYDRATE_MAX_BYTES) {
     let (h_stmt, h_params) = listed_summary_hydrate_query(db, chunk)
     if stats is Some(st) { st.point_sql += 1 }
@@ -432,14 +499,18 @@ fn listed_run_point(
   stats : Option[SummaryQueryStats],
   on_row : (sql::SqlRow) -> Bool,
 ) -> sql::SqlResult[Unit] {
+  let mut last_err : Option[sql::SqlResult[Unit]] = None
   for _ in 0..<3 {
     if stats is Some(st) { st.point_sql += 1 }
     let (stmt, params) = listed_point_stmt(db, targets, with_summary)
     match db.query_each(stmt, params, on_row) {
       sql::SqlResult::Ok(_) => return sql::SqlResult::Ok(())
-      sql::SqlResult::Err(e) if listed_handle_point_err(db, e.message) => continue
+      sql::SqlResult::Err(e) if listed_handle_point_err(db, e.message) => last_err = Some(sql::SqlResult::Err(e))
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
   }
-  sql::SqlResult::Ok(())
+  match last_err {
+    Some(err) => err
+    None => sql::SqlResult::Ok(())
+  }
 }

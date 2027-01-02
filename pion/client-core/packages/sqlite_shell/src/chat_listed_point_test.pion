@@ -390,8 +390,8 @@ test "listed cover scan snapshot consistency: dual WAL adversarial races and fal
   // Case 1 target: archived direct `arch-x` + active alias `live-for-arch` (session=`arch-x`).
   cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','arch-x','arch-x','OldX',1,1,1.0,0,'{\"id\":\"arch-x\",\"session\":\"arch-x\",\"archived\":{\"at\":1}}',NULL,1,8)"))
   cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','live-for-arch','arch-x','LiveX',2,0,2.0,0,'{\"id\":\"live-for-arch\",\"session\":\"arch-x\",\"opener\":{\"led\":true},\"state\":\"run\"}','run',1,8)"))
-  // Case 2 target: active `same-id` with session `sess-old` (will switch to `sess-new`).
-  cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','same-id','sess-old','Same',3,0,3.0,0,'{\"id\":\"same-id\",\"session\":\"sess-old\",\"opener\":{\"led\":true}}',NULL,1,8)"))
+  // Case 2 target: active `same-id` with session `sess-old` (state='run', will switch to `sess-new` state='fail').
+  cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/a','same-id','sess-old','Same',3,0,3.0,0,'{\"id\":\"same-id\",\"session\":\"sess-old\",\"opener\":{\"led\":true},\"state\":\"run\"}','run',1,8)"))
   // Case 3 target on small station ws/b.
   cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/b','b-old','b-old','BOld',4,0,1.0,0,'{\"id\":\"b-old\",\"session\":\"b-old\",\"opener\":{\"led\":true}}',NULL,1,8)"))
   cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/b','b-new','b-new','BNew',5,1,2.0,0,'{\"id\":\"b-new\",\"session\":\"b-new\",\"archived\":{\"at\":1}}',NULL,1,8)"))
@@ -404,8 +404,10 @@ test "listed cover scan snapshot consistency: dual WAL adversarial races and fal
   cor_must(!cor_ok(store::derive_chat_step_in(db, 500)), "derived")
   cor_ok(db.exec("COMMIT"))
 
-  // Verify read SAVEPOINT neither bumps soon_rollback_count nor clears full_error.
+  // Verify read SAVEPOINT preserves write_generation, occupied, soon_rollback_count, and full_error.
   let losses0 = db.soon_rollback_count()
+  let wg0 = db.write_generation()
+  db.occupied = Some(4096L)
   db.full_error = Some("disk full sentinel")
 
   let ask : Array[(String, String)] = [
@@ -426,7 +428,7 @@ test "listed cover scan snapshot consistency: dual WAL adversarial races and fal
         "BEGIN IMMEDIATE; " +
         "UPDATE chat SET archived=1 WHERE station='ws/a' AND id='live-for-arch'; " +
         "UPDATE chat SET archived=0, state='fail', json='{\"id\":\"arch-x\",\"session\":\"arch-x\",\"opener\":{\"led\":true},\"state\":\"fail\"}' WHERE station='ws/a' AND id='arch-x'; " +
-        "UPDATE chat SET session='sess-new', json='{\"id\":\"same-id\",\"session\":\"sess-new\",\"opener\":{\"led\":true}}' WHERE station='ws/a' AND id='same-id'; " +
+        "UPDATE chat SET session='sess-new', state='fail', json='{\"id\":\"same-id\",\"session\":\"sess-new\",\"opener\":{\"led\":true},\"state\":\"fail\"}' WHERE station='ws/a' AND id='same-id'; " +
         "UPDATE chat SET archived=1 WHERE station='ws/b' AND id='b-old'; " +
         "UPDATE chat SET archived=0 WHERE station='ws/b' AND id='b-new'; " +
         "COMMIT"
@@ -436,25 +438,62 @@ test "listed cover scan snapshot consistency: dual WAL adversarial races and fal
     cor_ok(store::chat_opened_summary_active(db, ask))
   })
   cor_must(raced[0] == 1, "dual-WAL writer hook fired before hydrate")
-  cor_must(got_race.get(store::listed_target_key("ws/a", "arch-x")) is Some(rx) && rx.id == "live-for-arch", "race 1: complete old snapshot, never missing arch-x")
-  cor_must(got_race.get(store::listed_target_key("ws/a", "sess-old")) is Some(ro) && ro.id == "same-id" && !got_race.contains(store::listed_target_key("ws/a", "sess-new")), "race 2: consistent old session binding")
+  cor_must(got_race.get(store::listed_target_key("ws/a", "arch-x")) is Some(rx) && rx.id == "live-for-arch" && rx.record is Some(rxj) && rxj.contains("\"state\":\"run\""), "race 1: complete old snapshot with run record, never missing arch-x")
+  cor_must(got_race.get(store::listed_target_key("ws/a", "sess-old")) is Some(ro) && ro.id == "same-id" && ro.record is Some(roj) && roj.contains("\"state\":\"run\"") && !got_race.contains(store::listed_target_key("ws/a", "sess-new")), "race 2: consistent old session binding and hydrated run state")
   cor_must(got_race.contains(store::listed_target_key("ws/b", "b-old")) && !got_race.contains(store::listed_target_key("ws/b", "b-new")), "race 3: mixed station ws/b shares ws/a snapshot")
+  cor_must(db.write_generation() == wg0, "read SAVEPOINT must not bump write_generation")
+  cor_must(db.occupied == Some(4096L), "read SAVEPOINT must not clear occupied")
   cor_must(db.soon_rollback_count() == losses0, "read SAVEPOINT must not bump soon_rollback_count")
   cor_must(db.full_error == Some("disk full sentinel"), "read SAVEPOINT must not clear full_error")
   db.full_error = None
 
   // After snapshot closes, next read observes the committed new state cleanly.
+  let wg_after0 = db.write_generation()
   let got_after = cor_ok(store::chat_opened_summary_active(db, ask))
-  cor_must(got_after.get(store::listed_target_key("ws/a", "arch-x")) is Some(nx) && nx.id == "arch-x", "post-commit sees restored direct arch-x")
-  cor_must(got_after.get(store::listed_target_key("ws/a", "sess-new")) is Some(ns) && ns.id == "same-id" && !got_after.contains(store::listed_target_key("ws/a", "sess-old")), "post-commit sees sess-new only")
+  cor_must(db.write_generation() == wg_after0, "normal summary read keeps write_generation unchanged")
+  cor_must(got_after.get(store::listed_target_key("ws/a", "arch-x")) is Some(nx) && nx.id == "arch-x" && nx.record is Some(nxj) && nxj.contains("\"state\":\"fail\""), "post-commit sees restored direct arch-x with fail record")
+  cor_must(got_after.get(store::listed_target_key("ws/a", "sess-new")) is Some(ns) && ns.id == "same-id" && ns.record is Some(nsj) && nsj.contains("\"state\":\"fail\"") && !got_after.contains(store::listed_target_key("ws/a", "sess-old")), "post-commit sees sess-new with hydrated fail state")
   cor_must(got_after.contains(store::listed_target_key("ws/b", "b-new")) && !got_after.contains(store::listed_target_key("ws/b", "b-old")), "post-commit sees b-new only")
 
-  // (4) Post-probe station growth bounded by snapshot: writer inserts 200 active rows after probe before scan.
-  let ask_g : Array[(String, String)] = [("ws/a", "arch-x")]
-  for i in 1..=99 { ask_g.push(("ws/a", "miss-" + i.to_string())) }
+  // (3b) Mixed-station concurrency parity for `chat_listed_active_matches` (scan ws/a + point ws/b).
+  let wg_m0 = db.write_generation()
+  let raced_m = [0]
+  let got_m_race = db.with_read_trace(fn(sql_text : String) -> Unit {
+    if raced_m[0] == 0 && sql_text.starts_with("SELECT c.station, c.id, c.id") && sql_text.contains("UNION ALL") {
+      raced_m[0] = 1
+      cor_ok(writer.exec(
+        "BEGIN IMMEDIATE; " +
+        "UPDATE chat SET archived=1 WHERE station='ws/a' AND id='arch-x'; " +
+        "UPDATE chat SET archived=0 WHERE station='ws/a' AND id='live-for-arch'; " +
+        "UPDATE chat SET archived=1 WHERE station='ws/b' AND id='b-new'; " +
+        "UPDATE chat SET archived=0 WHERE station='ws/b' AND id='b-old'; " +
+        "COMMIT"
+      ))
+    }
+  }, fn() -> Array[(String, String)] {
+    cor_ok(store::chat_listed_active_matches(db, ask))
+  })
+  cor_must(raced_m[0] == 1, "matches dual-WAL writer hook fired before mixed point")
+  cor_must(got_m_race.contains(("ws/a", "arch-x")) && got_m_race.contains(("ws/b", "b-new")) && !got_m_race.contains(("ws/b", "b-old")), "matches mixed race shares one old snapshot")
+  cor_must(db.write_generation() == wg_m0, "chat_listed_active_matches read SAVEPOINT keeps write_generation unchanged")
+  let got_m_after = cor_ok(store::chat_listed_active_matches(db, ask))
+  cor_must(got_m_after.contains(("ws/a", "arch-x")) && got_m_after.contains(("ws/b", "b-old")) && !got_m_after.contains(("ws/b", "b-new")), "matches post-commit sees restored old-state toggle")
+  // Restore ws/a arch-x / ws/b b-new for following checks.
+  cor_ok(writer.exec(
+    "BEGIN IMMEDIATE; " +
+    "UPDATE chat SET archived=0 WHERE station='ws/a' AND id='arch-x'; " +
+    "UPDATE chat SET archived=1 WHERE station='ws/a' AND id='live-for-arch'; " +
+    "UPDATE chat SET archived=0 WHERE station='ws/b' AND id='b-new'; " +
+    "UPDATE chat SET archived=1 WHERE station='ws/b' AND id='b-old'; " +
+    "COMMIT"
+  ))
+
+  // (4) Post-probe station growth bounded by snapshot: writer inserts 200 active rows right before scan starts.
+  let ask_g : Array[(String, String)] = [("ws/a", "arch-x"), ("ws/a", "grown-1")]
+  for i in 1..=98 { ask_g.push(("ws/a", "miss-" + i.to_string())) }
   let grown = [0]
   let got_grow = db.with_read_trace(fn(sql_text : String) -> Unit {
-    if grown[0] == 0 && sql_text.starts_with("SELECT 0, ") {
+    if grown[0] == 0 && sql_text.starts_with("SELECT c.station, c.id, c.session") && sql_text.contains("INDEXED BY chat_listed_id") {
       grown[0] = 1
       cor_ok(writer.exec(
         "BEGIN IMMEDIATE; " +
@@ -467,7 +506,85 @@ test "listed cover scan snapshot consistency: dual WAL adversarial races and fal
   }, fn() -> Map[String, store::SummaryChild] {
     cor_ok(store::chat_opened_summary_active(db, ask_g))
   })
-  cor_must(grown[0] == 1 && got_grow.get(store::listed_target_key("ws/a", "arch-x")) is Some(gx) && gx.id == "arch-x", "race 4: post-probe growth stayed inside snapshot")
+  cor_must(grown[0] == 1 && got_grow.get(store::listed_target_key("ws/a", "arch-x")) is Some(gx) && gx.id == "arch-x" && !got_grow.contains(store::listed_target_key("ws/a", "grown-1")), "race 4: pre-scan growth unseen inside current snapshot")
+  let got_grow_next = cor_ok(store::chat_opened_summary_active(db, [("ws/a", "grown-1")]))
+  cor_must(got_grow_next.get(store::listed_target_key("ws/a", "grown-1")) is Some(gn) && gn.id == "grown-1", "race 4: next point read sees newly inserted grown-1")
+
+  // (5) RELEASE-only transient failure: ROLLBACK TO + RELEASE restores autocommit and keeps handle usable.
+  let rel_hit = [0]
+  let err_rel1 = db.with_read_trace(fn(sql_text : String) -> Unit {
+    if sql_text == "RELEASE SAVEPOINT listed_snap" && rel_hit[0] == 0 {
+      rel_hit[0] = 1
+      sh.refuse.set("sql.all", "transient release fail")
+    } else if sql_text == "ROLLBACK TO SAVEPOINT listed_snap" {
+      sh.refuse.clear()
+    }
+  }, fn() -> sql::SqlResult[Map[String, store::SummaryChild]] {
+    store::chat_opened_summary_active(db, ask)
+  })
+  sh.refuse.clear()
+  cor_must(rel_hit[0] == 1 && err_rel1 is sql::SqlResult::Err(er1) && er1.message.contains("transient release fail"), "transient release failure surfaced")
+  cor_must(!db.is_closed() && !cor_ok(db.in_transaction()), "transient release recovery exited transaction without closing handle")
+  cor_ok(writer.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/b','b-rel-ok','b-rel-ok','RelOk',9001,0,9001.0,0,'{\"id\":\"b-rel-ok\",\"session\":\"b-rel-ok\",\"opener\":{\"led\":true}}',NULL,1,8)"))
+  cor_must(cor_ok(store::chat_opened_summary_active(db, [("ws/b", "b-rel-ok")])).contains(store::listed_target_key("ws/b", "b-rel-ok")), "post-recovery read sees new row")
+  cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/b','b-rel-wr','b-rel-wr','RelWr',9002,0,9002.0,0,'{\"id\":\"b-rel-wr\",\"session\":\"b-rel-wr\",\"opener\":{\"led\":true}}',NULL,1,8)"))
+  cor_must(cor_ok(store::chat_opened_summary_active(writer, [("ws/b", "b-rel-wr")])).contains(store::listed_target_key("ws/b", "b-rel-wr")), "post-recovery write commits cleanly")
+
+  // (6) Simultaneous query + RELEASE failure: original query error preserved, autocommit restored, outer tx untouched.
+  let qr_hit = [0]
+  let err_qr = db.with_read_trace(fn(sql_text : String) -> Unit {
+    if qr_hit[0] == 0 && ((sql_text.starts_with("SELECT c.station, c.id, c.session") && sql_text.contains("INDEXED BY chat_listed_id")) || (sql_text.starts_with("SELECT c.station, c.id, c.id") && sql_text.contains("UNION ALL"))) {
+      qr_hit[0] = 1
+      sh.refuse.set("sql.all", "scan query boom")
+    } else if sql_text == "RELEASE SAVEPOINT listed_snap" && qr_hit[0] == 1 {
+      qr_hit[0] = 2
+      sh.refuse.set("sql.all", "release also boom")
+    } else if sql_text == "ROLLBACK TO SAVEPOINT listed_snap" {
+      sh.refuse.clear()
+    }
+  }, fn() -> sql::SqlResult[Map[String, store::SummaryChild]] {
+    store::chat_opened_summary_active(db, ask)
+  })
+  sh.refuse.clear()
+  cor_must(qr_hit[0] == 2 && err_qr is sql::SqlResult::Err(eqr) && eqr.message.contains("scan query boom"), "query error preserved when query and RELEASE both fail")
+  cor_must(!db.is_closed() && !cor_ok(db.in_transaction()), "autocommit restored after query+RELEASE failure")
+  cor_ok(writer.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/b','b-qr-ok','b-qr-ok','QrOk',9003,0,9003.0,0,'{\"id\":\"b-qr-ok\",\"session\":\"b-qr-ok\",\"opener\":{\"led\":true}}',NULL,1,8)"))
+  cor_must(cor_ok(store::chat_opened_summary_active(db, [("ws/b", "b-qr-ok")])).contains(store::listed_target_key("ws/b", "b-qr-ok")), "read after query+RELEASE failure sees new row")
+  cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/b','b-qr-wr','b-qr-wr','QrWr',9004,0,9004.0,0,'{\"id\":\"b-qr-wr\",\"session\":\"b-qr-wr\",\"opener\":{\"led\":true}}',NULL,1,8)"))
+  cor_must(cor_ok(store::chat_opened_summary_active(writer, [("ws/b", "b-qr-wr")])).contains(store::listed_target_key("ws/b", "b-qr-wr")), "write after query+RELEASE failure commits cleanly")
+  // Outer transaction remains isolated from listed lookups.
+  cor_ok(db.exec("BEGIN"))
+  cor_ok(db.exec("INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/b','b-outer-tx','b-outer-tx','Outer',9005,0,9005.0,0,'{\"id\":\"b-outer-tx\",\"session\":\"b-outer-tx\",\"opener\":{\"led\":true}}',NULL,1,8)"))
+  let got_outer = cor_ok(store::chat_opened_summary_active(db, [("ws/b", "b-outer-tx"), ("ws/a", "arch-x")]))
+  cor_must(got_outer.contains(store::listed_target_key("ws/b", "b-outer-tx")) && !cor_ok(store::chat_opened_summary_active(writer, [("ws/b", "b-outer-tx")])).contains(store::listed_target_key("ws/b", "b-outer-tx")), "outer tx uncommitted to writer during listed lookup")
+  cor_ok(db.exec("COMMIT"))
+  cor_must(cor_ok(store::chat_opened_summary_active(writer, [("ws/b", "b-outer-tx")])).contains(store::listed_target_key("ws/b", "b-outer-tx")), "outer tx commits cleanly after listed lookup")
+
+  // (7) Permanent RELEASE failure isolates handle by closing it so leaked snapshot cannot persist.
+  let (sh_iso, db_iso, dir_iso, path_iso) = clp_open("clp-rel-iso")
+  cor_ok(db_iso.exec("BEGIN IMMEDIATE"))
+  for i in 0..<80 {
+    clb_put(db_iso, "ws/a", "iso-" + i.to_string(), Some("isos-" + i.to_string()), if i == 0 { 0 } else { 1 }, i.to_double(), true, false, "iso", i)
+  }
+  cor_must(!cor_ok(store::derive_chat_step_in(db_iso, 100)), "iso rows derived")
+  cor_ok(db_iso.exec("COMMIT"))
+  let ask_iso : Array[(String, String)] = []
+  for i in 0..<80 { ask_iso.push(("ws/a", "isos-" + i.to_string())) }
+  let perm_rel = [0]
+  let err_perm = db_iso.with_read_trace(fn(sql_text : String) -> Unit {
+    if sql_text == "RELEASE SAVEPOINT listed_snap" {
+      perm_rel[0] += 1
+      sh_iso.refuse.set("sql.all", "permanent release fail")
+    }
+  }, fn() -> sql::SqlResult[Map[String, store::SummaryChild]] {
+    store::chat_opened_summary_active(db_iso, ask_iso)
+  })
+  sh_iso.refuse.clear()
+  cor_must(perm_rel[0] >= 1 && err_perm is sql::SqlResult::Err(ep) && ep.message.contains("permanent release fail"), "permanent release failure surfaced")
+  cor_must(db_iso.is_closed(), "handle closed when RELEASE recovery cannot confirm autocommit")
+  cor_must(store::chat_opened_summary_active(db_iso, ask_iso) is sql::SqlResult::Err(_), "isolated handle rejects subsequent reads")
+  sh_iso.dispose()
+  clp_cleanup(dir_iso, path_iso)
 
   // Read-only handle falls back to single-statement listed_point_stmt (no SAVEPOINT).
   db.set_read_only(true)
@@ -494,12 +611,42 @@ test "listed cover scan snapshot consistency: dual WAL adversarial races and fal
   let got_sm = cor_ok(store::chat_opened_summary_active(db, small_ask, stats=Some(st_sm)))
   cor_must(st_sm.probe_sql == 0 && st_sm.scan_sql == 0 && st_sm.point_sql == 1 && sh.ran.length() - s_sm == 1 && got_sm.length() == 2, "ready <64 runs 1 point SQL without snapshot")
 
-  // P2-1: Unrelated error propagates without mutating chat_counts / chat_listed_id flags.
+  // P2-1 / P2-3: Unrelated and same-prefix errors propagate without mutating chat_counts / chat_listed_id flags.
   sh.refuse.set("sql.all", "no such table: unrelated_tbl")
   let err_unrel = store::chat_opened_summary_active(db, ask)
   sh.refuse.clear()
   cor_must(err_unrel is sql::SqlResult::Err(e) && e.message.contains("unrelated_tbl"), "unrelated SQL error propagated")
   cor_must(db.verified_tables.contains("chat_counts") && !db.indexes_later.contains("chat_listed_id"), "unrelated error did not flip optional flags")
+
+  sh.refuse.set("sql.all", "cannot use index: chat_listed_id_backup")
+  let err_pref1 = store::chat_opened_summary_active(db, ask)
+  sh.refuse.clear()
+  cor_must(err_pref1 is sql::SqlResult::Err(e) && e.message.contains("chat_listed_id_backup"), "same-prefix cannot use index error propagated")
+  cor_must(!db.indexes_later.contains("chat_listed_id"), "chat_listed_id_backup must not match chat_listed_id")
+
+  sh.refuse.set("sql.all", "no such index: chat_listed_id_backup")
+  let err_pref2 = store::chat_opened_summary_active(db, ask)
+  sh.refuse.clear()
+  cor_must(err_pref2 is sql::SqlResult::Err(e) && e.message.contains("chat_listed_id_backup"), "same-prefix no such index error propagated")
+  cor_must(!db.indexes_later.contains("chat_listed_id"), "no such index chat_listed_id_backup must not match chat_listed_id")
+
+  // P2-3: Dual missing index (`chat_listed_id` + `chat_listed_session`) recovers cleanly via listed_run_point.
+  let (sh_d, db_d, dir_d, path_d) = clp_open("clp-drop-dual-idx")
+  cor_ok(db_d.exec("BEGIN IMMEDIATE"))
+  for i in 0..<10 {
+    clb_put(db_d, "ws/a", "d-" + i.to_string(), Some("ds-" + i.to_string()), 0, i.to_double(), true, false, "td", i)
+  }
+  cor_must(!cor_ok(store::derive_chat_step_in(db_d, 100)), "dual rows derived")
+  cor_ok(db_d.exec("COMMIT"))
+  cor_ok(db_d.exec("DROP INDEX chat_listed_id"))
+  cor_ok(db_d.exec("DROP INDEX chat_listed_session"))
+  cor_must(!db_d.indexes_later.contains("chat_listed_id") && db_d.verified_tables.contains("chat_listed_session"), "dual flags stale before call")
+  let got_dual = cor_ok(store::chat_opened_summary_active(db_d, [("ws/a", "ds-0"), ("ws/a", "d-1")]))
+  cor_must(db_d.indexes_later.contains("chat_listed_id") && !db_d.verified_tables.contains("chat_listed_session"), "dual missing indexes refreshed both flags")
+  cor_must(got_dual.length() == 2 && got_dual.get(store::listed_target_key("ws/a", "ds-0")) is Some(dg) && dg.id == "d-0", "dual missing indexes recovered parity")
+  db_d.close()
+  sh_d.dispose()
+  clp_cleanup(dir_d, path_d)
 
   // P2-1: Real DROP INDEX chat_listed_id with chat_counts present exercises probe/scan fallback.
   let (sh_p, db_p, dir_p, path_p) = clp_open("clp-drop-idx-probe")
@@ -555,12 +702,64 @@ test "listed cover scan hydrate byte-budget chunking handles long active IDs" {
   cor_must(!cor_ok(store::derive_chat_step_in(db, 500)), "derived")
   cor_ok(db.exec("COMMIT"))
 
+  let s_h0 = sh.ran.length()
   let st = store::SummaryQueryStats::new()
   let got = cor_ok(store::chat_opened_summary_active(db, ask, stats=Some(st)))
   cor_must(got.length() == 300, "all 300 long-ID winners hydrated, got " + got.length().to_string())
   cor_must(st.probe_sql == 1 && st.scan_sql == 1 && st.point_sql >= 2, "hydrate split across >=2 byte-budget chunks: probe=" + st.probe_sql.to_string() + " scan=" + st.scan_sql.to_string() + " point=" + st.point_sql.to_string())
+  let (h_sqls, h_ps) = clp_queries(sh, s_h0)
+  let mut checked_json = 0
+  for qi in 0..<h_sqls.length() {
+    if h_sqls[qi].contains("JOIN chat AS c ON c.station = s.key AND c.archived = 0 AND c.id = k.value") {
+      match h_ps[qi][0] {
+        base_codec::Json::Str(s) => {
+          cor_must(s.length() <= 262144, "hydrate JSON param exceeded byte budget: " + s.length().to_string())
+          checked_json += 1
+        }
+        _ => panic("hydrate JSON param must be string")
+      }
+    }
+  }
+  cor_must(checked_json >= 2, "verified >=2 JSON hydrate params within budget")
   let sample_id = "long-299-" + pad
   cor_must(got.get(store::listed_target_key("ws/a", sample_id)) is Some(r) && r.id == sample_id, "last long ID matched accurately")
+
+  // P2-5: Single `(station, id)` exceeding `LISTED_HYDRATE_MAX_BYTES` uses direct 2-param PK lookup.
+  let mut big_pad = ""
+  for _ in 0..<2700 { big_pad = big_pad + "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789" }
+  let huge_id = "huge-" + big_pad
+  cor_ok(db.all(
+    "INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/c',?1,?1,'Huge',1,0,1.0,0,'{\"id\":\"huge\",\"opener\":{\"led\":true},\"state\":\"run\"}','run',1,8)",
+    params=[base_codec::json_str(huge_id)],
+  ))
+  cor_ok(db.all(
+    "INSERT INTO chat(station,id,session,title,thread,archived,ord,mine,json,state,led,made) VALUES ('ws/c','small-c','small-c','Small',2,0,2.0,0,'{\"id\":\"small-c\",\"opener\":{\"led\":true}}',NULL,1,8)",
+    params=[],
+  ))
+  cor_must(!cor_ok(store::derive_chat_step_in(db, 100)), "huge row derived")
+  let ask_huge : Array[(String, String)] = [("ws/c", huge_id), ("ws/c", "small-c")]
+  for i in 0..<78 { ask_huge.push(("ws/c", "hm-" + i.to_string())) }
+  let s_hg = sh.ran.length()
+  let got_hg = cor_ok(store::chat_opened_summary_active(db, ask_huge))
+  cor_must(got_hg.length() == 2 && got_hg.get(store::listed_target_key("ws/c", huge_id)) is Some(hr) && hr.id == huge_id && hr.record is Some(hrj) && hrj.contains("\"state\":\"run\""), "huge single ID hydrated via direct PK query")
+  let (hg_sqls, hg_ps) = clp_queries(sh, s_hg)
+  let mut saw_direct_pk = false
+  let mut saw_small_json = false
+  for qi in 0..<hg_sqls.length() {
+    if hg_sqls[qi].contains("WHERE c.station = ?1 AND c.archived = 0 AND c.id = ?2") {
+      saw_direct_pk = true
+      cor_must(hg_ps[qi].length() == 2, "direct PK hydrate binds 2 params")
+    } else if hg_sqls[qi].contains("JOIN chat AS c ON c.station = s.key AND c.archived = 0 AND c.id = k.value") {
+      match hg_ps[qi][0] {
+        base_codec::Json::Str(s) => {
+          cor_must(s.length() <= 262144, "batched JSON param exceeded budget alongside huge ID: " + s.length().to_string())
+          saw_small_json = true
+        }
+        _ => panic("batched JSON param must be string")
+      }
+    }
+  }
+  cor_must(saw_direct_pk && saw_small_json, "huge ID used direct 2-param PK while normal ID stayed batched")
 
   db.close()
   sh.dispose()

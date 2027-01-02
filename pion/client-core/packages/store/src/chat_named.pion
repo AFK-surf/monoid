@@ -1288,13 +1288,9 @@ pub fn chat_listed_active_matches(db : sql::Sql, targets : Array[(String, String
   let out : Array[(String, String)] = []
   if unique.length() == 0 { return sql::SqlResult::Ok(out) }
   let ready_cover = chat_listed_session_ready(db) && !db.indexes_later.contains("chat_listed_id")
-  let snap = if listed_should_snapshot(db, unique.length(), ready_cover, listed_scan_index(db)) { listed_snap_open(db) } else { ListedSnap::Outer }
-  let res = chat_listed_active_matches_body(db, wanted, unique, out, snap)
-  let close_res = listed_snap_close(db, snap)
-  match res {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(v) => if close_res is sql::SqlResult::Err(ce) { sql::SqlResult::Err(ce) } else { sql::SqlResult::Ok(v) }
-  }
+  with_listed_snap(db, unique.length(), ready_cover, fn(snap : ListedSnap) -> sql::SqlResult[Array[(String, String)]] {
+    chat_listed_active_matches_body(db, wanted, unique, out, snap)
+  })
 }
 
 fn chat_listed_active_matches_body(db : sql::Sql, wanted : Map[String, Bool], unique : Array[(String, String)], out : Array[(String, String)], snap : ListedSnap) -> sql::SqlResult[Array[(String, String)]] {
@@ -1345,13 +1341,9 @@ pub fn chat_opened_summary_active(db : sql::Sql, targets : Array[(String, String
   let out : Map[String, SummaryChild] = Map::new()
   if unique.length() == 0 { return sql::SqlResult::Ok(out) }
   let ready_cover = chat_listed_session_ready(db) && !db.indexes_later.contains("chat_listed_id")
-  let snap = if listed_should_snapshot(db, unique.length(), ready_cover, listed_scan_index(db)) { listed_snap_open(db) } else { ListedSnap::Outer }
-  let res = chat_opened_summary_active_body(db, wanted, unique, out, stats, snap)
-  let close_res = listed_snap_close(db, snap)
-  match res {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(v) => if close_res is sql::SqlResult::Err(ce) { sql::SqlResult::Err(ce) } else { sql::SqlResult::Ok(v) }
-  }
+  with_listed_snap(db, unique.length(), ready_cover, fn(snap : ListedSnap) -> sql::SqlResult[Map[String, SummaryChild]] {
+    chat_opened_summary_active_body(db, wanted, unique, out, stats, snap)
+  })
 }
 
 fn chat_opened_summary_active_body(db : sql::Sql, wanted : Map[String, Bool], unique : Array[(String, String)], out : Map[String, SummaryChild], stats : Option[SummaryQueryStats], snap : ListedSnap) -> sql::SqlResult[Map[String, SummaryChild]] {
