@@ -1204,16 +1204,17 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     sfbase::voice_call_is_active(s) &&
     s.station != "" &&
     (s.session != "" || s.thread > 0.0)
-    let del_obs = if !want_chat {
-      ("", "", false, false, false, 0L, 0L, "", "", false, "", 0L, 0L, "", false, 0L)
+    let (del_obs, stop_obs) = if !want_chat {
+      (("", "", false, false, false, 0L, 0L, "", "", false, "", 0L, 0L, "", false, 0L), (false, false))
     } else {
       let r = sfbase::voice_call_chat_ref(s)
       let obs = sfbase::voice_chat_observe(src, r)
-      (s.chat_key, s.delegation_id, sfbase::voice_stop_pending(), obs.loaded, obs.running, obs.matched_user_seq, obs.reply_seq, obs.reply_text, obs.outbox_state, obs.outbox_unsure, obs.outbox_error, obs.last_entry_seq, obs.next_user_seq, obs.terminal_status, obs.turn_ended, obs.latest_agent_seq)
+      let so = if sfbase::voice_stop_pending() { (obs.head_loaded, obs.stop_actionable) } else { (false, false) }
+      ((s.chat_key, s.delegation_id, sfbase::voice_stop_pending(), obs.loaded, obs.running, obs.matched_user_seq, obs.reply_seq, obs.reply_text, obs.outbox_state, obs.outbox_unsure, obs.outbox_error, obs.last_entry_seq, obs.next_user_seq, obs.terminal_status, obs.turn_ended, obs.latest_agent_seq), so)
     }
-    (sk_holds, ws_now, obs_gen, raw, del_obs, wid)
+    (sk_holds, ws_now, obs_gen, raw, del_obs, stop_obs, wid)
   }, fn(st) {
-    let (sk_holds, ws_now, obs_gen, raw, del_obs, host_wid) = st
+    let (sk_holds, ws_now, obs_gen, raw, del_obs, _, host_wid) = st
     sfbase::voice_rebind_timers_host(src, host_wid)
     if vc_last_sk.v != Some(sk_holds) {
       vc_last_sk.v = Some(sk_holds)

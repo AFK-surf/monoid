@@ -2423,3 +2423,157 @@ test "voice_call minimal single-shot stop contract" {
   ui::set_window_tree(fn(_, _) { fn(_) { () } })
   t.dispose()
 }
+
+test "voice_call reactive stop host: seen_running idle grace, moving cancels stop, empty-to-keyed agent stops once" {
+  let t = ui::Tester::tree(fn(_) { () }, w=900.0, h=640.0, windows_beside=true, platform=3, loc="src/sfbase/voice_call_test.pion:stop-reactive@stillfail")
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  let r_st = ChatRef::{ station: "ws-1/st-1", session: "s-sr", title: "SR", station_name: "Mac", chat_id: "" }
+  let ck_st = voice_call_chat_key(r_st)
+  let chat_sig : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let mut send_cbs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let mut stop_calls : Array[(String, String)] = []
+  let base_src = made_source(
+    topic=fn(name, _) { if name == "chat" { chat_sig.get() } else { Option::None } },
+    call=fn(name, params, cb) {
+      if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-sr"))])))
+      } else if name == "chat.send" {
+        send_cbs.push(cb)
+      } else if name == "session.stop" {
+        stop_calls.push((settings::text(Some(params), "station"), settings::text(Some(params), "key")))
+        cb(Ok(settings::obj([])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  let src = Source::{ ..base_src, now: fn() -> Double { 1790000000000.0 } }
+  let mount_host = fn() -> () -> Unit {
+    let last_stop : signals::Ref[(Bool, Bool)] = signals::ref_new((false, false))
+    signals::effect(fn() {
+      let s = voice_call_state.get()
+      let want = (voice_delegation_awaiting() || voice_stop_pending()) &&
+      voice_call_is_active(s) &&
+      s.station != "" &&
+      (s.session != "" || s.thread > 0.0)
+      let (del_obs, stop_obs) = if !want {
+        (("", "", false, false, 0L, 0L, ""), (false, false))
+      } else {
+        let obs = voice_chat_observe(src, voice_call_chat_ref(s))
+        let so = if voice_stop_pending() { (obs.head_loaded, obs.stop_actionable) } else { (false, false) }
+        ((s.chat_key, s.delegation_id, obs.loaded, obs.running, obs.matched_user_seq, obs.reply_seq, obs.reply_text), so)
+      }
+      if voice_stop_pending() && last_stop.v != stop_obs {
+        last_stop.v = stop_obs
+        voice_try_flush_pending_stop(src)
+      } else if !voice_stop_pending() {
+        last_stop.v = (false, false)
+      }
+      if del_obs.0 != "" {
+        voice_on_agent_state(
+          src,
+          del_obs.0,
+          del_obs.3,
+          del_obs.5,
+          del_obs.6,
+          loaded=del_obs.2,
+          matched_user_seq=del_obs.4,
+          expected_gen=voice_rt.start_gen,
+          observed_del_id=del_obs.1,
+        )
+      }
+    })
+  }
+  let reset_sr = fn() -> Unit {
+    voice_call_reset()
+    kept_reset()
+    chat_sig.set(Option::None)
+    chat_inputs_left_from(src, r_st)
+    send_cbs = []
+    stop_calls = []
+    voice_begin_with_provider(src, "gemini", "ws-1", "ws-1/st-1", ck_st, "SR", 1.0, "s-sr", "", "")
+  }
+
+  // (a) Delegation already ran and entered idle grace (`delegation_seen_running == true`):
+  //     canceling with no running agent clears immediately and never stops a later normal user task.
+  reset_sr()
+  let dispose_a = mount_host()
+  chat_sig.set(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-a")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-a", "running")])),
+  ])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-sr", ck_st, "delegating", 0.0, "del-a", "go")))
+  send_cbs[0](Ok(settings::obj([("clientKey", settings::str("ck-a"))])))
+  t.run_for(32.0)
+  vc_app_must(voice_rt.delegation_seen_running, "(a) observed running state")
+  chat_sig.set(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-a")), ("text", settings::str("go"))]),
+    ])),
+    ("agents", codec::Json::Array([])),
+  ])))
+  t.run_for(32.0)
+  voice_sync_session(src, Some(vc_r6_snap("vs-sr", ck_st, "listening", 1.0, "", "")))
+  vc_app_must(!voice_stop_pending() && stop_calls.is_empty(), "(a) idle grace after running clears stop immediately")
+  // Later ordinary user message launches a new agent -> must NOT be stopped.
+  chat_sig.set(Some(settings::obj([
+    ("messages", codec::Json::Array([
+      settings::obj([("seq", codec::Json::Number(10.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("outgoing", settings::str("ck-a")), ("text", settings::str("go"))]),
+      settings::obj([("seq", codec::Json::Number(11.0, Option::None)), ("authorKind", settings::str("person")), ("mine", codec::Json::True), ("text", settings::str("later"))]),
+    ])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-later", "running")])),
+  ])))
+  t.run_for(64.0)
+  vc_app_must(stop_calls.is_empty(), "(a) later normal task is never stopped")
+  dispose_a()
+
+  // (b) While stop_pending waits for delegation start, switching ONLY cv.moving to Some(...)
+  //     reactively clears the pending stop so a post-move/rollback task is never stopped.
+  reset_sr()
+  let dispose_b = mount_host()
+  chat_sig.set(Some(vc_r6_agent_chat([])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-sr", ck_st, "delegating", 0.0, "del-b", "go")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-sr", ck_st, "listening", 1.0, "", "")))
+  t.run_for(32.0)
+  vc_app_must(voice_stop_pending(), "(b) waiting before moving")
+  chat_sig.set(Some(settings::obj([
+    ("messages", codec::Json::Array([])),
+    ("agents", codec::Json::Array([])),
+    ("moving", settings::obj([("to", settings::str("ws-1/st-2")), ("phase", settings::str("copying"))])),
+  ])))
+  t.run_for(32.0)
+  vc_app_must(!voice_stop_pending() && stop_calls.is_empty(), "(b) moving reactively clears pending stop")
+  // After move completes or rolls back, a new running task is never stopped.
+  chat_sig.set(Some(vc_r6_agent_chat(["ag-after-move"])))
+  t.run_for(64.0)
+  vc_app_must(stop_calls.is_empty(), "(b) post-move/rollback task is never stopped")
+  dispose_b()
+
+  // (c) While stop_pending waits, an empty-key running agent does not trigger stop;
+  //     once the agent fills in a non-empty key, reactive host automatically sends one session.stop.
+  reset_sr()
+  let dispose_c = mount_host()
+  chat_sig.set(Some(vc_r6_agent_chat([])))
+  voice_sync_session(src, Some(vc_r6_snap("vs-sr", ck_st, "delegating", 0.0, "del-c", "go")))
+  voice_sync_session(src, Some(vc_r6_snap("vs-sr", ck_st, "listening", 1.0, "", "")))
+  t.run_for(32.0)
+  chat_sig.set(Some(settings::obj([
+    ("messages", codec::Json::Array([])),
+    ("agents", codec::Json::Array([vc_r7_agent("", "running")])),
+  ])))
+  t.run_for(32.0)
+  vc_app_must(voice_stop_pending() && stop_calls.is_empty(), "(c) empty-key running agent waits")
+  chat_sig.set(Some(settings::obj([
+    ("messages", codec::Json::Array([])),
+    ("agents", codec::Json::Array([vc_r7_agent("ag-keyed", "running")])),
+  ])))
+  t.run_for(32.0)
+  vc_app_must(!voice_stop_pending() && stop_calls == [("ws-1/st-1", "ag-keyed")], "(c) keyed running agent stopped once reactively")
+  dispose_c()
+
+  voice_call_reset()
+  ui::set_window_tree(fn(_, _) { fn(_) { () } })
+  t.dispose()
+}

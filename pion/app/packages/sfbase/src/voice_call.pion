@@ -1644,6 +1644,8 @@ pub fn voice_latest_agent_reply(src : Source, r : ChatRef) -> (Int64, String) {
 #derive(Eq)
 pub struct VoiceChatObs {
   pub loaded : Bool
+  pub head_loaded : Bool
+  pub stop_actionable : Bool
   pub running : Bool
   pub matched_user_seq : Int64
   pub next_user_seq : Int64
@@ -1683,6 +1685,7 @@ fn voice_agent_terminal_rank(st : String) -> Int {
 pub fn voice_chat_observe(src : Source, r : ChatRef) -> VoiceChatObs {
   let (msgs_loaded, matched_user_seq, next_user_seq, reply_seq, reply_text, latest_agent_seq) = voice_latest_agent_reply_turn_ex(src, r, client_key=voice_rt.delegation_client_key)
   let mut head_loaded = false
+  let mut stop_actionable = false
   let mut running = false
   let mut outbox_state = ""
   let mut outbox_unsure = false
@@ -1698,9 +1701,15 @@ pub fn voice_chat_observe(src : Source, r : ChatRef) -> VoiceChatObs {
   match obs_cv {
     Some(cv) => {
       head_loaded = true
+      if cv.moving is Some(_) {
+        stop_actionable = true
+      }
       for a in cv.agents {
         if a.status == "running" || a.status == "queued" {
           running = true
+          if a.key != "" {
+            stop_actionable = true
+          }
         }
       }
       if !running {
@@ -1739,6 +1748,8 @@ pub fn voice_chat_observe(src : Source, r : ChatRef) -> VoiceChatObs {
   }
   VoiceChatObs::{
     loaded: head_loaded && msgs_loaded,
+    head_loaded: head_loaded,
+    stop_actionable: stop_actionable,
     running: running,
     matched_user_seq: matched_user_seq,
     next_user_seq: next_user_seq,
@@ -2501,7 +2512,7 @@ pub fn voice_sync_session(src : Source, raw : Option[codec::Json], expected_gen~
     voice_rt.stop_seen_seq = stop_seq
     let was_pending = voice_rt.stop_pending
     voice_rt.stop_pending = true
-    if voice_rt.delegation_dispatched != "" && voice_rt.delegation_awaiting_reply && !voice_rt.delegation_reported {
+    if voice_rt.delegation_dispatched != "" && voice_rt.delegation_awaiting_reply && !voice_rt.delegation_reported && !voice_rt.delegation_seen_running {
       voice_rt.stop_wait_for_start = true
       voice_rt.stop_wait_del_id = voice_rt.delegation_dispatched
       voice_rt.stop_client_key = voice_rt.delegation_client_key
