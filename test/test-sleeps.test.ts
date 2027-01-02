@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MAIN_SCOPE_SOURCE, META_TRIGGER_SOURCE, PION_UNIT, PION_UNIT_SOURCE, SCOPE, SOURCE, baseCounts, judge, matchesFilter, parseCliArgs, parseDiffBaseMap, sideFiles, waits } from "../scripts/test-sleeps.ts";
-import { LISTS, PICKS, TEST, collectReachable, createTrackedReader, extractSuiteArrayFiles, extractWindowsCheckCommands, formalCoverageIssues, orphans, parseSparseRules, stripJsComments } from "../scripts/orphan-tests.ts";
-import { checks as windowsChecks } from "../scripts/windows-checks.ts";
+import { LISTS, PICKS, TEST, collectReachable, createTrackedReader, extractSuiteArrayFiles, extractWindowsCheckSpecs, formalCoverageIssues, orphans, parseSparseRules, stripJsComments } from "../scripts/orphan-tests.ts";
+import { CHECK_SPECS, checks as windowsChecks } from "../scripts/windows-checks.ts";
 // @ts-expect-error untyped .mjs script without a .d.mts file
 import { QUARANTINED_SUITES, SUITES } from "../scripts/pion-station-e2e-gate.mjs";
 
@@ -664,14 +664,14 @@ test("formalCoverageIssues enforces all 5 invariants with 0 real-repo issues, an
   assert.equal(side.has("station/side/pion-station-cli-e2e.test.ts"), true);
   assert.equal(side.has("pion/station-host/tests/e2e/weixin-worker.test.ts"), true);
 
-  // Promoting side.sh's weixin-worker.test.ts via workflow / windows-checks.ts checks / package.json / printf|xargs triggers invariant #1.
+  // Promoting side.sh's weixin-worker.test.ts via workflow / windows-checks.ts CHECK_SPECS / package.json / printf|xargs triggers invariant #1.
   const target = "pion/station-host/tests/e2e/weixin-worker.test.ts";
-  const injectWindowsChecks = (entry: string) => (f: string, s: string) => f === "scripts/windows-checks.ts"
-    ? s.replace("export const checks: Check[] = [", `export const checks: Check[] = [\n  ${entry},`)
+  const injectWindowsSpecs = (entry: string) => (f: string, s: string) => f === "scripts/windows-checks.ts"
+    ? s.replace("export const CHECK_SPECS: readonly CheckSpec[] = [", `export const CHECK_SPECS: readonly CheckSpec[] = [\n  ${entry},`)
     : s;
   for (const [label, patch] of [
     ["pion-station-main.yml", (f: string, s: string) => f === ".github/workflows/pion-station-main.yml" ? `${s}\n  p:\n    steps:\n      - run: node --test ${target}\n` : s],
-    ["windows-checks.ts", injectWindowsChecks(`["Extra", String.raw\`node --test ${target}\`]`)],
+    ["windows-checks.ts", injectWindowsSpecs(`{ name: "Extra", files: ["${target}"], command: String.raw\`node --test $FILES\` }`)],
     ["package.json", (f: string, s: string) => f === "package.json" ? s.replace('"test": "node scripts/native.ts run cli -- node test/run-files.mjs \\"test/**/*.test.ts\\""', `"test": "node --test ${target}"`) : s],
     ["printf | xargs", (f: string, s: string) => f === ".github/workflows/pion-ui.yml" ? `${s}\n  p:\n    steps:\n      - run: printf '%s\\n' ${target} | xargs node --test\n` : s],
   ] as const) {
@@ -679,31 +679,68 @@ test("formalCoverageIssues enforces all 5 invariants with 0 real-repo issues, an
     assert.ok(issues.some((i) => i.startsWith(`${target}:`) && i.includes("scripts/side.sh")), `${label}: must flag side.sh overlap, got ${JSON.stringify(issues)}`);
   }
 
-  // windows-checks.ts checks parses double-quoted scripts and String.raw non-TEST paths, ignores outside constants, and flags unrecognized entries.
+  // windows-checks.ts CHECK_SPECS: quoted | in --test-name-pattern, glob files, $FILES bypass, --test-reporter option, test -f guard, and unrecognized entries.
   const sideExtraTest = "station/side/extra.test.ts";
-  const winDqIssues = formalCoverageIssues([...tracked, sideExtraTest], (f) => f === sideExtraTest ? "export {};\n" : injectWindowsChecks(`["Extra", "node --test ${sideExtraTest}"]`)(f, read(f)), { lists: LISTS, picks: PICKS });
+  const winDqIssues = formalCoverageIssues([...tracked, sideExtraTest], (f) => f === sideExtraTest ? "export {};\n" : injectWindowsSpecs(`{ name: "Extra", files: ["${sideExtraTest}"], command: "node --test $FILES" }`)(f, read(f)), { lists: LISTS, picks: PICKS });
   for (const needle of ["SCOPE", "sleeps_main"]) {
     assert.ok(winDqIssues.some((i) => i.startsWith(`${sideExtraTest}:`) && i.includes(needle)), `windows-checks double-quoted must flag ${needle}: ${JSON.stringify(winDqIssues)}`);
   }
   const winRawNonTest = "station/side/test-extra.ts";
-  const winRawIssues = formalCoverageIssues([...tracked, winRawNonTest], (f) => f === winRawNonTest ? "export {};\n" : injectWindowsChecks(`["Extra", String.raw\`node --test ${winRawNonTest}\`]`) (f, read(f)), { lists: LISTS, picks: PICKS });
+  const winPipePatch = (f: string) => f === winRawNonTest ? "export {};\n" : f === "scripts/windows-checks.ts"
+    ? read(f).replace('files: ["cloud/test/install-windows.test.ts"]', `files: ["cloud/test/install-windows.test.ts", "${winRawNonTest}"]`)
+    : read(f);
+  assert.equal(
+    collectReachable([...tracked, winRawNonTest], winPipePatch, { lists: LISTS, picks: PICKS }, { formalOnly: true, extraKnown: side }).run.has(winRawNonTest),
+    true,
+    "Installer diagnostics with quoted | must still capture non-TEST entry in files",
+  );
+  const winPipeIssues = formalCoverageIssues([...tracked, winRawNonTest], winPipePatch, { lists: LISTS, picks: PICKS });
   for (const needle of ["SCOPE", "sleeps_main"]) {
-    assert.ok(winRawIssues.some((i) => i.startsWith(`${winRawNonTest}:`) && i.includes(needle)), `windows-checks String.raw non-TEST must flag ${needle}: ${JSON.stringify(winRawIssues)}`);
+    assert.ok(winPipeIssues.some((i) => i.startsWith(`${winRawNonTest}:`) && i.includes(needle)), `windows-checks quoted | files must flag ${needle}: ${JSON.stringify(winPipeIssues)}`);
   }
+  const winGlobIssues = formalCoverageIssues([...tracked, winRawNonTest], (f) => f === winRawNonTest ? "export {};\n" : injectWindowsSpecs(`{ name: "Extra", files: ["station/side/test-*.ts"], command: String.raw\`node --test $FILES\` }`)(f, read(f)), { lists: LISTS, picks: PICKS });
+  for (const needle of ["SCOPE", "sleeps_main"]) {
+    assert.ok(winGlobIssues.some((i) => i.startsWith(`${winRawNonTest}:`) && i.includes(needle)), `windows-checks glob files must flag ${needle}: ${JSON.stringify(winGlobIssues)}`);
+  }
+  const winBypassIssues = formalCoverageIssues([...tracked, winRawNonTest], (f) => f === winRawNonTest ? "export {};\n" : f === "scripts/windows-checks.ts"
+    ? read(f).replace("TurnsRun|zero-Node' $FILES", `TurnsRun|zero-Node' $FILES ${winRawNonTest}`)
+    : read(f), { lists: LISTS, picks: PICKS });
+  assert.ok(winBypassIssues.some((i) => i.includes("scripts/windows-checks.ts") && i.includes("--test command must declare test paths in files and end with $FILES")), `bypassing $FILES must fail: ${JSON.stringify(winBypassIssues)}`);
+  const reporterPath = "scripts/reporter.mjs";
+  const winReporterPatch = (f: string) => f === reporterPath ? "export {};\n" : f === "scripts/windows-checks.ts"
+    ? read(f).replace(
+      'name: "Two installers at once",\n    files: ["cloud/test/install-windows-waiting.test.ts"],\n    command: String.raw`node --test $FILES`,',
+      'name: "Two installers at once",\n    files: ["cloud/test/install-windows-waiting.test.ts"],\n    command: String.raw`node --test --test-reporter ./scripts/reporter.mjs $FILES`,',
+    )
+    : read(f);
+  assert.equal(
+    collectReachable([...tracked, reporterPath], winReporterPatch, { lists: LISTS, picks: PICKS }, { formalOnly: true, extraKnown: side }).run.has(reporterPath),
+    false,
+    "--test-reporter option value must not be treated as a formal test file",
+  );
+  assert.deepEqual(formalCoverageIssues([...tracked, reporterPath], winReporterPatch, { lists: LISTS, picks: PICKS }), []);
   const winOutsideIssues = formalCoverageIssues(tracked, (f) => f === "scripts/windows-checks.ts" ? `${read(f)}\nconst _unused = String.raw\`node --test ${target}\`;\n` : read(f), { lists: LISTS, picks: PICKS });
-  assert.deepEqual(winOutsideIssues, [], "constant outside checks must not be treated as a checks entry");
-  const winBadIssues = formalCoverageIssues(tracked, (f) => injectWindowsChecks('["Bad", dynamicCmd]')(f, read(f)), { lists: LISTS, picks: PICKS });
-  assert.ok(winBadIssues.some((i) => i.includes("scripts/windows-checks.ts") && i.includes("unrecognized entry in checks")), `non-literal checks entry must fail: ${JSON.stringify(winBadIssues)}`);
+  assert.deepEqual(winOutsideIssues, [], "constant outside CHECK_SPECS must not be treated as a spec entry");
+  const winBadIssues = formalCoverageIssues(tracked, (f) => injectWindowsSpecs(`{ name: "Bad", files: ["cloud/test/install-windows.test.ts"], command: dynamicCmd }`)(f, read(f)), { lists: LISTS, picks: PICKS });
+  assert.ok(winBadIssues.some((i) => i.includes("scripts/windows-checks.ts") && i.includes("unrecognized entry in CHECK_SPECS")), `non-literal CHECK_SPECS entry must fail: ${JSON.stringify(winBadIssues)}`);
   const winGuardIssues = formalCoverageIssues(tracked, (f) => f === "scripts/windows-checks.ts"
-    ? read(f).replace("node --test cloud/test/install-windows-waiting.test.ts", "test -f cloud/src/install-windows.ts && node --test cloud/test/install-windows-waiting.test.ts")
+    ? read(f).replace("command: String.raw`node --test $FILES`,\n  },\n  {\n    name: \"Agent tree\"", "command: String.raw`test -f cloud/src/install-windows.ts && node --test $FILES`,\n  },\n  {\n    name: \"Agent tree\"")
     : read(f), { lists: LISTS, picks: PICKS });
   assert.deepEqual(winGuardIssues, [], "non-test file guard `test -f cloud/src/install-windows.ts &&` must not be flagged");
 
   // Runtime exports must stay 1:1 with static array extraction, and spread/duplicate `file` keys must fail.
   assert.deepEqual(
-    extractWindowsCheckCommands(stripJsComments(read("scripts/windows-checks.ts"))),
-    { commands: windowsChecks.map(([, cmd]) => cmd), unrecognized: 0 },
+    extractWindowsCheckSpecs(stripJsComments(read("scripts/windows-checks.ts"))),
+    { specs: CHECK_SPECS.map((s) => ({ files: [...s.files], command: s.command })), unrecognized: 0, issues: [] },
   );
+  assert.equal(windowsChecks.length, CHECK_SPECS.length);
+  for (let i = 0; i < CHECK_SPECS.length; i++) {
+    assert.equal(windowsChecks[i]![0], CHECK_SPECS[i]!.name);
+    for (const f of CHECK_SPECS[i]!.files) {
+      const shown = CHECK_SPECS[i]!.cwd ? f.slice(CHECK_SPECS[i]!.cwd!.length + 1) : f;
+      assert.ok(windowsChecks[i]![1].includes(shown), `derived checks[${i}] must include ${shown}`);
+    }
+  }
   assert.deepEqual(
     extractSuiteArrayFiles(stripJsComments(read("scripts/pion-station-e2e-gate.mjs")), "SUITES"),
     { files: (SUITES as readonly { file: string }[]).map((s) => s.file), unrecognized: 0 },

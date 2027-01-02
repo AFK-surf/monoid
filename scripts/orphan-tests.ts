@@ -617,26 +617,80 @@ export function extractSuiteArrayFiles(cleanJs: string, constName: string): { fi
   return { files, unrecognized };
 }
 
-/// Extracts static script strings from `export const checks = [ [name, script], ... ]` in `scripts/windows-checks.ts`.
-export function extractWindowsCheckCommands(cleanJs: string): { commands: string[]; unrecognized: number } {
-  const m = /\bexport\s+const\s+checks\s*(?::[^=]+)?=\s*\[/.exec(cleanJs);
-  if (!m) return { commands: [], unrecognized: 1 };
+/// Extracts declarative `{ files, command }` entries from `export const CHECK_SPECS = [ ... ]` in `scripts/windows-checks.ts`.
+export type WindowsCheckSpec = { files: string[]; command: string };
+export function extractWindowsCheckSpecs(cleanJs: string): { specs: WindowsCheckSpec[]; unrecognized: number; issues: string[] } {
+  const m = /\bexport\s+const\s+CHECK_SPECS\s*(?::[^=]+)?=\s*\[/.exec(cleanJs);
+  if (!m) return { specs: [], unrecognized: 1, issues: [] };
   const items = readTopLevelDelimited(cleanJs, m.index + m[0].length - 1, "[", "]");
-  if (!items) return { commands: [], unrecognized: 1 };
-  const commands: string[] = [];
+  if (!items) return { specs: [], unrecognized: 1, issues: [] };
+  const specs: WindowsCheckSpec[] = [];
+  const issues: string[] = [];
   let unrecognized = 0;
   for (const item of items) {
-    const tuple = readTopLevelDelimited(item, 0, "[", "]");
-    if (!tuple || tuple.length < 2) {
+    const props = readTopLevelDelimited(item, 0, "{", "}");
+    if (!props) {
       unrecognized++;
       continue;
     }
-    const expr = tuple[1]!.trim();
-    const lit = readJsStringLiteral(expr, 0);
-    if (lit && lit.isStatic && lit.end === expr.length) commands.push(lit.value);
-    else unrecognized++;
+    const seen = new Set<string>();
+    let command: string | null = null;
+    let files: string[] | null = null;
+    let invalid = false;
+    for (const prop of props) {
+      if (prop.startsWith("...")) {
+        invalid = true;
+        break;
+      }
+      const km = /^([A-Za-z_$][\w$]*|"[^"]+"|'[^']+')\s*:\s*/.exec(prop);
+      if (!km) {
+        invalid = true;
+        break;
+      }
+      const rawKey = km[1]!;
+      const key = (rawKey.startsWith('"') || rawKey.startsWith("'")) ? rawKey.slice(1, -1) : rawKey;
+      if (seen.has(key)) {
+        invalid = true;
+        break;
+      }
+      seen.add(key);
+      const val = prop.slice(km[0].length).trim();
+      if (key === "command") {
+        const lit = readJsStringLiteral(val, 0);
+        if (lit && lit.isStatic && lit.end === val.length) command = lit.value;
+        else {
+          invalid = true;
+          break;
+        }
+      } else if (key === "files") {
+        const arr = readTopLevelDelimited(val, 0, "[", "]");
+        if (!arr) {
+          invalid = true;
+          break;
+        }
+        const parsedFiles: string[] = [];
+        for (const fExpr of arr) {
+          const lit = readJsStringLiteral(fExpr, 0);
+          if (lit && lit.isStatic && lit.end === fExpr.length) parsedFiles.push(lit.value);
+          else {
+            invalid = true;
+            break;
+          }
+        }
+        if (invalid) break;
+        files = parsedFiles;
+      }
+    }
+    if (invalid || command === null || files === null) {
+      unrecognized++;
+      continue;
+    }
+    if (/(?:^|\s)--test(?:\s|$)/.test(command) && !/\$FILES\s*$/.test(command)) {
+      issues.push("--test command must declare test paths in files and end with $FILES");
+    }
+    specs.push({ files, command });
   }
-  return { commands, unrecognized };
+  return { specs, unrecognized, issues };
 }
 
 type WorkItem = { file: string; base: string; command: string; matrix: Readonly<Record<string, readonly string[]>> };
@@ -868,24 +922,12 @@ export function collectReachable(
         continue;
       }
       const cleanJs = stripJsComments(read(file));
-      const checks = extractWindowsCheckCommands(cleanJs);
-      if (checks.unrecognized > 0) issues.push(`${file}: ${checks.unrecognized} unrecognized entry in checks`);
-      for (const cmd of checks.commands) {
-        const cleanCmd = stripShellComments(cmd);
-        enqueue({ file, base: ".", command: cleanCmd, matrix: {} });
-        if (opts.formalOnly) {
-          const bases = new Set<string>(["."]);
-          for (const m of cleanCmd.matchAll(/(?:\bcd|--dir|\s-C)\s+["']?([\w./-]+)/g)) {
-            if (!m[1]!.includes("$")) bases.add(norm(m[1]!));
-          }
-          for (const seg of cleanCmd.split(/[\n;&|]+/)) {
-            const tm = /\bnode\b.*\s--test\b(.*)$/.exec(seg);
-            if (!tm) continue;
-            for (const fm of tm[1]!.matchAll(/(?:^|\s)["']?([\w./-]+\.(?:[cm]?[jt]s|tsx))["']?(?=$|\s)/g)) {
-              for (const b of bases) take(norm(posix.join(b, fm[1]!)), true);
-            }
-          }
-        }
+      const parsed = extractWindowsCheckSpecs(cleanJs);
+      if (parsed.unrecognized > 0) issues.push(`${file}: ${parsed.unrecognized} unrecognized entry in CHECK_SPECS`);
+      for (const msg of parsed.issues) issues.push(`${file}: ${msg}`);
+      for (const spec of parsed.specs) {
+        for (const f of spec.files) take(norm(f), Boolean(opts.formalOnly));
+        enqueue({ file, base: ".", command: stripShellComments(spec.command), matrix: {} });
       }
       while (queue.length > 0) processCommand(queue.shift()!);
     } else {

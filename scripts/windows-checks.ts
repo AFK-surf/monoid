@@ -2,15 +2,35 @@
 // slots as the other checks.
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, mkdtempSync, openSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 
 type Check = readonly [name: string, script: string];
-export const checks: Check[] = [
-  ["Admin wrappers", String.raw`node scripts/native.ts run cli -- node --test test/stillfail-admin-wrapper.test.ts`],
-  ["Installer diagnostics", String.raw`STILLFAIL_TEST_PION_BIN="$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" STILLFAIL_TEST_PION_ARCH=x64 node --test --test-name-pattern='the Windows installer reports the new process|Extract-ZipMember and Expand-ZipFast|searches no modules|a home with other than ASCII|TurnsRun|zero-Node' cloud/test/install-windows.test.ts`],
-  ["Windows station move", String.raw`node --test cloud/test/install-move-windows.test.ts`],
-  ["Two installers at once", String.raw`node --test cloud/test/install-windows-waiting.test.ts`],
-  ["Agent tree", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
+export type CheckSpec = { name: string; files: readonly string[]; cwd?: string; command: string };
+export const CHECK_SPECS: readonly CheckSpec[] = [
+  {
+    name: "Admin wrappers",
+    files: ["test/stillfail-admin-wrapper.test.ts"],
+    command: String.raw`node scripts/native.ts run cli -- node --test $FILES`,
+  },
+  {
+    name: "Installer diagnostics",
+    files: ["cloud/test/install-windows.test.ts"],
+    command: String.raw`STILLFAIL_TEST_PION_BIN="$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" STILLFAIL_TEST_PION_ARCH=x64 node --test --test-name-pattern='the Windows installer reports the new process|Extract-ZipMember and Expand-ZipFast|searches no modules|a home with other than ASCII|TurnsRun|zero-Node' $FILES`,
+  },
+  {
+    name: "Windows station move",
+    files: ["cloud/test/install-move-windows.test.ts"],
+    command: String.raw`node --test $FILES`,
+  },
+  {
+    name: "Two installers at once",
+    files: ["cloud/test/install-windows-waiting.test.ts"],
+    command: String.raw`node --test $FILES`,
+  },
+  {
+    name: "Agent tree",
+    files: ["pion/station-host/host_runtime/native/tree_win_test.c"],
+    command: String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
 # (with std/proc's own spawn, of the revision the workspace links)
 rev=$(sed -n 's/^[[:space:]]*\([0-9a-f]\{40\}\)[[:space:]]*$/\1/p' pion/station/TOOLCHAIN | head -n 1); test -n "$rev"
 mkdir -p "$RUNNER_TEMP/std-proc"
@@ -22,45 +42,117 @@ failed=0
 wait "$header" || failed=1
 wait "$source_pid" || failed=1
 test "$failed" = 0
-"$cc" -std=c11 -O1 -I"$RUNNER_TEMP/std-proc" -o "$RUNNER_TEMP/tree_win_test.exe" pion/station-host/host_runtime/native/tree_win_test.c -lws2_32 -ladvapi32
-"$RUNNER_TEMP/tree_win_test.exe"`],
-  ["Station lifecycle", String.raw`node pion/station-host/tests/windows_lifecycle.mjs "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")"`],
-  ["Background jobs", String.raw`node pion/station-host/tests/windows_jobs.mjs "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" "$(cygpath -w "$(node scripts/native.ts file runner win32-x64)")"`],
-  ["Turns as the station goes", String.raw`node pion/station-host/tests/windows_turns.mjs "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" "$(cygpath -w "$(node scripts/native.ts file runner win32-x64)")"`],
-  ["Terminals", String.raw`node pion/station-host/tests/windows_terminal.mjs "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" "$(cygpath -w "$(node scripts/native.ts file runner win32-x64)")" "$(cygpath -w "$(node scripts/native.ts file mesh win32-x64)")"`],
-  ["Model server", String.raw`node pion/station-host/tests/windows_model_server.mjs "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" "$(cygpath -w "$(node scripts/native.ts file runner win32-x64)")"`],
-  ["Runner", String.raw`cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts`],
-  ["Identity", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
-"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/identity_win_test.exe" pion/station-host/host_main/native/identity_win_test.c -lws2_32 -ladvapi32 -lbcrypt
-"$RUNNER_TEMP/identity_win_test.exe"`],
-  ["Job CLI", String.raw`cd station && node ../scripts/native.ts run cli -- node --import ./test/setup-env.mjs --test test/job-cli.test.ts`],
-  ["Command lookup", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
-"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/command_win_test.exe" pion/station-host/host_upkeep/native/command_win_test.c -lws2_32
-"$RUNNER_TEMP/command_win_test.exe"`],
-  ["Shared wake", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
-"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/net_wake_win_test.exe" pion/station-host/host_native/native/net_wake_win_test.c -lws2_32 -lbcrypt
-"$RUNNER_TEMP/net_wake_win_test.exe"`],
-  ["Runner connection", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
-"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/runner_socket_win_test.exe" pion/station-host/host_sessions/native/runner_socket_win_test.c -lws2_32 -ladvapi32
-"$RUNNER_TEMP/runner_socket_win_test.exe"`],
-  ["Memory watch", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
+"$cc" -std=c11 -O1 -I"$RUNNER_TEMP/std-proc" -o "$RUNNER_TEMP/tree_win_test.exe" $FILES -lws2_32 -ladvapi32
+"$RUNNER_TEMP/tree_win_test.exe"`,
+  },
+  {
+    name: "Station lifecycle",
+    files: ["pion/station-host/tests/windows_lifecycle.mjs"],
+    command: String.raw`node $FILES "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")"`,
+  },
+  {
+    name: "Background jobs",
+    files: ["pion/station-host/tests/windows_jobs.mjs"],
+    command: String.raw`node $FILES "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" "$(cygpath -w "$(node scripts/native.ts file runner win32-x64)")"`,
+  },
+  {
+    name: "Turns as the station goes",
+    files: ["pion/station-host/tests/windows_turns.mjs"],
+    command: String.raw`node $FILES "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" "$(cygpath -w "$(node scripts/native.ts file runner win32-x64)")"`,
+  },
+  {
+    name: "Terminals",
+    files: ["pion/station-host/tests/windows_terminal.mjs"],
+    command: String.raw`node $FILES "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" "$(cygpath -w "$(node scripts/native.ts file runner win32-x64)")" "$(cygpath -w "$(node scripts/native.ts file mesh win32-x64)")"`,
+  },
+  {
+    name: "Model server",
+    files: ["pion/station-host/tests/windows_model_server.mjs"],
+    command: String.raw`node $FILES "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" "$(cygpath -w "$(node scripts/native.ts file runner win32-x64)")"`,
+  },
+  {
+    name: "Runner",
+    cwd: "station",
+    files: ["station/test/runner-windows.test.ts"],
+    command: String.raw`cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test $FILES`,
+  },
+  {
+    name: "Identity",
+    files: ["pion/station-host/host_main/native/identity_win_test.c"],
+    command: String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
+"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/identity_win_test.exe" $FILES -lws2_32 -ladvapi32 -lbcrypt
+"$RUNNER_TEMP/identity_win_test.exe"`,
+  },
+  {
+    name: "Job CLI",
+    cwd: "station",
+    files: ["station/test/job-cli.test.ts"],
+    command: String.raw`cd station && node ../scripts/native.ts run cli -- node --import ./test/setup-env.mjs --test $FILES`,
+  },
+  {
+    name: "Command lookup",
+    files: ["pion/station-host/host_upkeep/native/command_win_test.c"],
+    command: String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
+"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/command_win_test.exe" $FILES -lws2_32
+"$RUNNER_TEMP/command_win_test.exe"`,
+  },
+  {
+    name: "Shared wake",
+    files: ["pion/station-host/host_native/native/net_wake_win_test.c"],
+    command: String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
+"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/net_wake_win_test.exe" $FILES -lws2_32 -lbcrypt
+"$RUNNER_TEMP/net_wake_win_test.exe"`,
+  },
+  {
+    name: "Runner connection",
+    files: ["pion/station-host/host_sessions/native/runner_socket_win_test.c"],
+    command: String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
+"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/runner_socket_win_test.exe" $FILES -lws2_32 -ladvapi32
+"$RUNNER_TEMP/runner_socket_win_test.exe"`,
+  },
+  {
+    name: "Memory watch",
+    files: ["pion/station-host/host_upkeep/native/memory_watch_win_test.c"],
+    command: String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
 # The shared memory's directories watched (ReadDirectoryChangesW told through a socket pair), under a Chinese name.
-"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/memory_watch_win_test.exe" pion/station-host/host_upkeep/native/memory_watch_win_test.c -lws2_32 -ladvapi32
-"$RUNNER_TEMP/memory_watch_win_test.exe"`],
-  ["Runner's pid", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
-"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/runner_proc_win_test.exe" pion/station-host/host_upkeep/native/runner_proc_win_test.c
-"$RUNNER_TEMP/runner_proc_win_test.exe"`],
-  ["Private writes", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
-"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/share_files_win_test.exe" pion/station-host/host_upkeep/native/share_files_win_test.c -lws2_32
-"$RUNNER_TEMP/share_files_win_test.exe"`],
-  ["Connects' own files", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
-"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/drive_write_win_test.exe" pion/station-host/host_connects/native/drive_write_win_test.c -ladvapi32 -lbcrypt -lntdll
-"$RUNNER_TEMP/drive_write_win_test.exe"`],
-  ["Reader", String.raw`out=$("$(node scripts/native.ts file pion-reader win32-x64)" --version)
+"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/memory_watch_win_test.exe" $FILES -lws2_32 -ladvapi32
+"$RUNNER_TEMP/memory_watch_win_test.exe"`,
+  },
+  {
+    name: "Runner's pid",
+    files: ["pion/station-host/host_upkeep/native/runner_proc_win_test.c"],
+    command: String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
+"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/runner_proc_win_test.exe" $FILES
+"$RUNNER_TEMP/runner_proc_win_test.exe"`,
+  },
+  {
+    name: "Private writes",
+    files: ["pion/station-host/host_upkeep/native/share_files_win_test.c"],
+    command: String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
+"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/share_files_win_test.exe" $FILES -lws2_32
+"$RUNNER_TEMP/share_files_win_test.exe"`,
+  },
+  {
+    name: "Connects' own files",
+    files: ["pion/station-host/host_connects/native/drive_write_win_test.c"],
+    command: String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
+"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/drive_write_win_test.exe" $FILES -ladvapi32 -lbcrypt -lntdll
+"$RUNNER_TEMP/drive_write_win_test.exe"`,
+  },
+  {
+    name: "Reader",
+    files: [],
+    command: String.raw`out=$("$(node scripts/native.ts file pion-reader win32-x64)" --version)
 echo "$out"
 echo "$out" | grep -q 'modes:'
-echo "$out" | grep -q 'target=win32-x64'`],
+echo "$out" | grep -q 'target=win32-x64'`,
+  },
 ];
+
+export const checks: Check[] = CHECK_SPECS.map((spec) => [
+  spec.name,
+  spec.command.replace("$FILES", () => spec.files.map((f) => (spec.cwd ? posix.relative(spec.cwd, f) : f)).join(" ")),
+]);
 
 // A file per process keeps stdout and stderr together and drains even a large failing test's log.
 export async function runChecks(bash: string, root: string, jobs: Check[], timeout = 180_000, log = console.log) {
