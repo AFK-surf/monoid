@@ -1,11 +1,12 @@
 // scripts/test-sleeps.ts: real waits in the tests are counted by file and held to a list that only falls.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MAIN_SCOPE_SOURCE, META_TRIGGER_SOURCE, PION_UNIT, PION_UNIT_SOURCE, SCOPE, baseCounts, formalCiFiles, isScopedFile, judge, matchesFilter, parseCliArgs, parseDiffBaseMap, sideFiles, waits } from "../scripts/test-sleeps.ts";
+import { MAIN_SCOPE_SOURCE, META_TRIGGER_SOURCE, PION_UNIT, PION_UNIT_SOURCE, SCOPE, baseCounts, createTrackedReader, formalCiFiles, isScopedFile, judge, matchesFilter, parseCliArgs, parseDiffBaseMap, sideFiles, waits } from "../scripts/test-sleeps.ts";
+import { parseSparseRules } from "../scripts/orphan-tests.ts";
 
 test("each way of waiting on the wall is counted, a comment's and a test clock's not", () => {
   assert.equal(waits("await new Promise((r) => setTimeout(r, 50));"), 1);
@@ -672,18 +673,28 @@ test("every formal blocking CI test source is covered by SCOPE, sleeps_main or P
     "package.json pnpm test reachable test must not be exempted by side.sh",
   );
 
-  // Also ensure every newly added formal CI test script/integration file is covered by SCOPE, sleeps_main, sparse checkout, and plan.sh.
+  // Also ensure every newly added formal CI test script/integration/harness file is returned directly by formalCiFiles(read, tracked)
+  // (never exempted by side.sh even if synthetically matched), covered by SCOPE, sleeps_main, sparse checkout, and plan.sh.
   const newlyAddedFormal = [
     "scripts/native-download-test.mjs",
     "pion/station-host/host_mesh/integration/src/main.pion",
     "pion/station-host/host_mesh/integration/src/member_duplex_e2e.pion",
     "pion/station-host/host_mesh/integration/src/presence_tools_it.pion",
+    "pion/station-test-harness/packages/station_readops_harness/src/main.pion",
+    "pion/station-test-harness/packages/station_test_harness/src/main.pion",
+    "pion/station-test-harness/packages/station_test_harness/native/harness_posix.c",
     "pion/app/scripts/cold-start-web.mjs",
     "pion/app/scripts/test-stillfail-web.mjs",
     "pion/app/scripts/test-pdf-web.mjs",
     "pion/app/scripts/trace_test.mjs",
+    "pion/station/scripts/smoke-stdio-test.mjs",
+    "pion/station/scripts/smoke-stdio.mjs",
   ];
-  const reachableFormal = new Set<string>([...formal, ...newlyAddedFormal]);
+  for (const f of newlyAddedFormal) {
+    assert.ok(formal.has(f), `formalCiFiles() itself must include ${f}`);
+    assert.equal(isScopedFile(f, new Set([f]), formal), true, `${f} must never be exempted by side.sh`);
+  }
+  const reachableFormal = new Set<string>(formal);
 
   const checkSh = read("scripts/check.sh");
   const sleepsMainMatch = checkSh.match(/^sleeps_main='([^']+)'$/m);
@@ -722,6 +733,12 @@ test("every formal blocking CI test source is covered by SCOPE, sleeps_main or P
     rmSync(dir, { recursive: true, force: true });
   }
 
+  // Cross-check pure-JS parseSparseRules against git sparse-checkout check-rules across every tracked file.
+  const jsSparse = parseSparseRules(yml);
+  for (const f of tracked) {
+    assert.equal(jsSparse(f), selected.has(f), `parseSparseRules mismatch vs git sparse-checkout for ${f}`);
+  }
+
   for (const f of [...reachableFormal].sort()) {
     if (!sourceExt.test(f)) continue;
     assert.ok(SCOPE.test(f), `SCOPE must cover formal CI test ${f}`);
@@ -730,20 +747,22 @@ test("every formal blocking CI test source is covered by SCOPE, sleeps_main or P
     assert.ok(PION_UNIT.test(f) || selected.has(f), `&check-base-sparse must include formal CI test ${f}`);
   }
 
-  // Replay scripts/plan.sh (PR event) per newly added formal CI file to ensure check_linux or check_base runs test-sleeps.
+  // Replay scripts/plan.sh (PR and merge_group events) per newly added formal CI file to ensure check_linux or check_base runs test-sleeps.
   const fullRange = `${"a".repeat(40)}..${"b".repeat(40)}`;
-  for (const f of [...requiredFormal, ...newlyAddedFormal]) {
-    const out = execFileSync("bash", ["scripts/plan.sh"], {
-      cwd: root,
-      input: `${f}\n`,
-      encoding: "utf8",
-      env: { ...process.env, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/heads/feat/x", range: fullRange },
-    });
-    const kv = Object.fromEntries(out.trim().split("\n").map((l) => {
-      const i = l.indexOf("=");
-      return [l.slice(0, i), l.slice(i + 1)];
-    }));
-    assert.ok(kv.check_linux === "true" || kv.check_base === "true", `plan.sh must run check_linux or check_base for ${f}, got ${JSON.stringify(kv)}`);
+  for (const ev of ["pull_request", "merge_group"]) {
+    for (const f of [...requiredFormal, ...newlyAddedFormal]) {
+      const out = execFileSync("bash", ["scripts/plan.sh"], {
+        cwd: root,
+        input: `${f}\n`,
+        encoding: "utf8",
+        env: { ...process.env, GITHUB_EVENT_NAME: ev, GITHUB_REF: "refs/heads/feat/x", range: fullRange },
+      });
+      const kv = Object.fromEntries(out.trim().split("\n").map((l) => {
+        const i = l.indexOf("=");
+        return [l.slice(0, i), l.slice(i + 1)];
+      }));
+      assert.ok(kv.check_linux === "true" || kv.check_base === "true", `plan.sh (${ev}) must run check_linux or check_base for ${f}, got ${JSON.stringify(kv)}`);
+    }
   }
 
   // Pure scripts/side.sh tests stay exempted; e2e/rigs.ts is invoked via e2e-local.sh (comment-only in side.sh) so it stays tracked in allow.json.
@@ -852,6 +871,11 @@ test("mode=all with STILLFAIL_SLEEPS_BASE still rejects workflow edit + added wa
   const yml = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
   assert.ok(yml.includes("STILLFAIL_SLEEPS_BASE: ${{ steps.base-inputs.outputs.sleeps_base }}"), "check-base must pass STILLFAIL_SLEEPS_BASE");
   assert.ok(yml.includes('export STILLFAIL_SLEEPS_BASE="$sleeps_base"'), "check-linux must pass STILLFAIL_SLEEPS_BASE");
+  assert.equal(
+    (yml.match(/git fetch --no-tags --depth=1 origin "\$sleeps_base"/g) ?? []).length,
+    2,
+    "both check-base and check-linux must fetch missing sleeps_base commit",
+  );
   const caseMatch = checkSh.match(/(sleeps_base=""\ncase "\$mode" in[\s\S]*?\nesac)/);
   assert.ok(caseMatch, "sleeps_base case block present in scripts/check.sh");
 
@@ -880,12 +904,41 @@ test("mode=all with STILLFAIL_SLEEPS_BASE still rejects workflow edit + added wa
     git("add", ".");
     git("commit", "-m", "sneak wait");
 
+    // 1. Empty STILLFAIL_SLEEPS_BASE keeps full scan allowed.
+    const emptyResolved = execFileSync("sh", ["-c", `mode=all\n${caseMatch[1]}\nprintf '%s' "$sleeps_base"`], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...process.env, STILLFAIL_SLEEPS_BASE: "" },
+    });
+    assert.equal(emptyResolved, "", "empty STILLFAIL_SLEEPS_BASE allows full scan");
+
+    // 2. Valid SHA resolves to --base <sha> and rejects sneak wait.
     const resolved = execFileSync("sh", ["-c", `mode=all\n${caseMatch[1]}\nprintf '%s' "$sleeps_base"`], {
       cwd: dir,
       encoding: "utf8",
       env: { ...process.env, STILLFAIL_SLEEPS_BASE: baseSha },
     });
     assert.equal(resolved, `--base ${baseSha}`, "check.sh mode=all must preserve --base from STILLFAIL_SLEEPS_BASE");
+
+    // 3. Invalid or missing explicit STILLFAIL_SLEEPS_BASE fails loudly instead of degrading to empty --base.
+    for (const bad of ["not-a-sha", "0".repeat(40)]) {
+      let badFailed = false;
+      let badErr = "";
+      try {
+        execFileSync("sh", ["-c", `mode=all\n${caseMatch[1]}\nprintf '%s' "$sleeps_base"`], {
+          cwd: dir,
+          encoding: "utf8",
+          stdio: "pipe",
+          env: { ...process.env, STILLFAIL_SLEEPS_BASE: bad },
+        });
+      } catch (err) {
+        badFailed = true;
+        badErr = `${(err as { stderr?: string }).stderr ?? ""}`;
+      }
+      assert.equal(badFailed, true, `invalid/missing STILLFAIL_SLEEPS_BASE=${bad} must fail loudly`);
+      assert.match(badErr, /invalid or missing STILLFAIL_SLEEPS_BASE=/);
+    }
+
     let failed = false;
     let output = "";
     try {
@@ -896,6 +949,63 @@ test("mode=all with STILLFAIL_SLEEPS_BASE still rejects workflow edit + added wa
     }
     assert.equal(failed, true, "test-sleeps.ts --base must reject sneak wait in mode=all");
     assert.match(output, /station\/test\/a\.test\.ts: 2 real waits, 1 at /);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("createTrackedReader falls back to git index on sparse ENOENT so formalCiFiles matches full checkout", () => {
+  const root = join(import.meta.dirname, "..");
+  const fullTracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter(Boolean);
+  const fullRead = (f: string) => readFileSync(join(root, f), "utf8");
+  const yml = fullRead(".github/workflows/pipeline.yml");
+  const sparseIncludes = parseSparseRules(yml);
+  const fullFormal = formalCiFiles(fullRead, fullTracked);
+
+  // Simulate sparse checkout by throwing ENOENT on every sparse-excluded file while serving it from index via git show.
+  const indexCache = new Map<string, string>();
+  let fallbackReads = 0;
+  const sparseRead = (f: string): string => {
+    if (!sparseIncludes(f)) {
+      const cached = indexCache.get(f);
+      if (cached !== undefined) return cached;
+      fallbackReads++;
+      const text = execFileSync("git", ["show", `:${f}`], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 });
+      indexCache.set(f, text);
+      return text;
+    }
+    return fullRead(f);
+  };
+  const sparseFormal = formalCiFiles(sparseRead, fullTracked);
+  assert.ok(fallbackReads >= 49, `expected >= 49 sparse-excluded index reads, got ${fallbackReads}`);
+  assert.deepEqual([...sparseFormal].sort(), [...fullFormal].sort(), "sparse checkout formalCiFiles must equal full checkout");
+
+  // Real temp git repo: worktree deletes pion/app/scripts/web-app.sh, which calls steady/load.test.ts in the index.
+  const dir = mkdtempSync(join(tmpdir(), "test-sleeps-sparse-index-"));
+  try {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+    git("init", "-b", "main");
+    git("config", "user.email", "test@example.com");
+    git("config", "user.name", "Test");
+    execFileSync("mkdir", ["-p", join(dir, ".github/workflows"), join(dir, "pion/app/scripts"), join(dir, "pion/station-host/tests/steady"), join(dir, "scripts"), join(dir, "pion/station-host/tests")]);
+    writeFileSync(join(dir, ".github/workflows/pion-ui.yml"), "jobs:\n  web:\n    steps:\n      - run: bash pion/app/scripts/web-app.sh\n");
+    writeFileSync(join(dir, "pion/app/scripts/web-app.sh"), "node --test pion/station-host/tests/steady/load.test.ts\n");
+    writeFileSync(join(dir, "pion/station-host/tests/steady/load.test.ts"), "export {};\n");
+    writeFileSync(join(dir, "scripts/side.sh"), "node --test pion/station-host/tests/steady/*.test.ts\n");
+    writeFileSync(join(dir, "scripts/check.sh"), "");
+    writeFileSync(join(dir, "scripts/pion-station-e2e-gate.mjs"), "export const SUITES = [];\n");
+    writeFileSync(join(dir, "pion/station-host/tests/ci-tap-suites.json"), "{}");
+    git("add", ".");
+    git("commit", "-m", "init");
+
+    // Remove web-app.sh from worktree to simulate sparse checkout.
+    unlinkSync(join(dir, "pion/app/scripts/web-app.sh"));
+    const tracked = git("ls-files", "-z").split("\0").filter(Boolean);
+    const reader = createTrackedReader(dir);
+    const formal = formalCiFiles(reader, tracked);
+    const side = sideFiles(reader("scripts/side.sh"), tracked);
+    assert.ok(formal.has("pion/station-host/tests/steady/load.test.ts"), "sparse-excluded script in index must keep load.test.ts in formalCiFiles");
+    assert.equal(isScopedFile("pion/station-host/tests/steady/load.test.ts", side, formal), true, "load.test.ts must not be exempted when reached via sparse-excluded index script");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

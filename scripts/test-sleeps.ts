@@ -23,18 +23,36 @@ import { createRequire } from "node:module";
 import { join, posix } from "node:path";
 import type { Node } from "typescript";
 import { type Lang, lex } from "./lex.ts";
-import { LISTS, PICKS, collectReachableTests, extractSuiteArrayFiles, stripJsComments } from "./orphan-tests.ts";
+import {
+  EXTRA_FORMAL_CI_RE,
+  EXTRA_FORMAL_CI_SOURCES,
+  MAIN_SCOPE_SOURCE,
+  META_TRIGGER_SOURCE,
+  PION_UNIT,
+  PION_UNIT_SOURCE,
+  SCOPE,
+  TEST_SLEEPS_SOURCE as SOURCE,
+  collectFormalCiFiles,
+  createTrackedReader,
+  shellCommands,
+  sideFiles,
+} from "./orphan-tests.ts";
 
-export const MAIN_SCOPE_SOURCE =
-  "^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^pion/station-host/host_mesh/integration/.+\\.pion$|^pion/app/scripts/(test-stillfail-web|cold-start-web|test-pdf-web|trace_test)\\.mjs$|^client/(shell|iroh-wasm)/src/.+\\.rs$|^client/shell/tests/.+\\.rs$|^libs/mesh-transport/(src|tests)/.+\\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\\.rs$|^station/native/rescue/tests/.+\\.rs$|^station/side/(claude-token-e2e\\.ts|login-peer-e2e\\.ts|pion-station-sessions-host-e2e\\.test\\.ts)$|^pion/station-main/scripts/verify-native-diff\\.test\\.ts$|^scripts/native-download-test\\.mjs$|^scripts/[^/]+\\.test\\.[cm]?[jt]s$|^web/test/prefs\\.test\\.mjs$";
-export const PION_UNIT_SOURCE = "^pion/.+_test\\.(pion|c)$";
-export const META_TRIGGER_SOURCE =
-  "^scripts/(test-sleeps\\.(ts|allow\\.json)|side\\.sh|lex\\.ts|orphan-tests\\.ts|pion-station-e2e-gate\\.mjs|check\\.sh)$|^pion/station-host/tests/ci-tap-suites\\.json$";
-export const SCOPE = new RegExp(`(?:${MAIN_SCOPE_SOURCE})|(?:${PION_UNIT_SOURCE})`);
-export const PION_UNIT = new RegExp(PION_UNIT_SOURCE);
+export {
+  EXTRA_FORMAL_CI_RE,
+  EXTRA_FORMAL_CI_SOURCES,
+  MAIN_SCOPE_SOURCE,
+  META_TRIGGER_SOURCE,
+  PION_UNIT,
+  PION_UNIT_SOURCE,
+  SCOPE,
+  collectFormalCiFiles as formalCiFiles,
+  createTrackedReader,
+  shellCommands,
+  sideFiles,
+};
 const RUST_EMBEDDED_SRC =
   /^(?:client\/(?:shell|iroh-wasm)|libs\/mesh-transport|station\/native\/(?:mesh|rescue|screen|screen-linux))\/src\/(?!tests(?:\.rs$|\/)).+\.rs$/;
-const SOURCE = /\.(ts|mts|cts|js|mjs|cjs|rs|pion|c)$/;
 const WAITS = new Set(["setTimeout", "setInterval", "usleep", "nanosleep", "waitFor", "until"]);
 const SLEEPS = new Set(["sleep", "sleep_ms", "sleep_us", "Sleep", "SleepEx"]);
 const TIMER_MODULES = new Set(["node:timers/promises", "timers/promises", "node:timers", "timers"]);
@@ -550,85 +568,6 @@ function rustCfgTestRanges(toks: readonly Token[]): Array<readonly [number, numb
   return ranges;
 }
 
-/// A shell script's commands: each line up to a `#` that begins a word outside quotes (a comment), the rest gone.
-export function shellCommands(sh: string): string {
-  return sh.split("\n").map((line) => {
-    let quote = "";
-    for (let i = 0; i < line.length; i++) {
-      const c = line[i]!;
-      if (quote) { if (c === "\\" && quote === '"') i++; else if (c === quote) quote = ""; continue; }
-      if (c === "\\") { i++; continue; }
-      if (c === '"' || c === "'") quote = c;
-      else if (c === "#" && (i === 0 || /\s/.test(line[i - 1]!))) return line.slice(0, i);
-    }
-    return line;
-  }).join("\n");
-}
-
-/// The files `scripts/side.sh` runs: the path globs its commands name (`e2e/rigs.ts`,
-/// `pion/station-host/tests/steady/*.test.ts`), never one a comment names.
-export function sideFiles(sideSh: string, tracked: readonly string[]): Set<string> {
-  const out = new Set<string>();
-  for (const m of shellCommands(sideSh).matchAll(/(?:^|[\s"'=]|["']#)(?:\.\.\/)*((?:e2e|pion|station|test)\/[\w./*-]+\.(?:ts|mjs|rs|c))(?=$|[\s"';)|&>])/g)) {
-    const re = new RegExp(`^${m[1]!.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")}$`);
-    for (const f of tracked) if (re.test(f)) out.add(f);
-  }
-  return out;
-}
-
-/// Formal blocking CI test files declared in manifests outside the default directory scopes
-/// (`ci-tap-suites.json`, `pion-station-e2e-gate.mjs` `SUITES`, `scripts/check.sh` G3), plus every test
-/// reachable from non-`side.yml` workflows through `scripts/orphan-tests.ts` (including `pnpm`/`npm`
-/// `package.json` scripts and `scripts/check.sh`). These files are never exempted by `scripts/side.sh`.
-export function formalCiFiles(
-  read: (file: string) => string | undefined,
-  tracked: readonly string[] = [],
-  opts: { skipMissing?: boolean } = {},
-): Set<string> {
-  const norm = (p: string) => posix.normalize(p.replace(/\\/g, "/"));
-  const readText = (file: string): string | undefined => {
-    try {
-      return read(file);
-    } catch (err) {
-      if (opts.skipMissing && (err as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
-      throw err;
-    }
-  };
-  const out = new Set<string>();
-  const tapText = readText("pion/station-host/tests/ci-tap-suites.json");
-  if (tapText !== undefined && tapText !== "") {
-    const tap = JSON.parse(tapText) as Record<string, { files?: string[] }>;
-    for (const def of Object.values(tap)) {
-      for (const f of def.files ?? []) out.add(norm(f));
-    }
-  }
-  const gateText = readText("scripts/pion-station-e2e-gate.mjs");
-  if (gateText !== undefined && gateText !== "") {
-    const gate = stripJsComments(gateText);
-    for (const f of extractSuiteArrayFiles(gate, "SUITES")) out.add(norm(f));
-  }
-  const checkSh = readText("scripts/check.sh");
-  if (checkSh !== undefined && checkSh !== "") {
-    const g3Line = checkSh.split("\n").find((l) => l.includes('remembered "tests: Pion station sessions host (G3)"'));
-    if (g3Line) {
-      const base = /\bcd station\b/.test(g3Line) ? "station" : ".";
-      for (const m of g3Line.matchAll(/(?:^|[\s"'=])((?:station\/)?side\/[\w./-]+\.(?:[cm]?[jt]s))(?=$|[\s"';)|&>])/g)) {
-        const rel = m[1]!;
-        out.add(norm(rel.startsWith("station/") ? rel : posix.join(base, rel)));
-      }
-    }
-  }
-  if (tracked.length > 0) {
-    const { run } = collectReachableTests(tracked, readText, { lists: LISTS, picks: PICKS }, {
-      excludeWorkflows: new Set([".github/workflows/side.yml"]),
-      excludeScripts: new Set(["scripts/side.sh", "scripts/host-sessions-made-with.sh"]),
-      skipMissing: opts.skipMissing,
-    });
-    for (const f of run) out.add(norm(f));
-  }
-  return out;
-}
-
 /// Whether `file` is scanned by `test-sleeps.ts`: formal CI files are never exempted by `scripts/side.sh`.
 export function isScopedFile(file: string, side: ReadonlySet<string>, formal: ReadonlySet<string>): boolean {
   if (!SOURCE.test(file)) return false;
@@ -777,9 +716,9 @@ if (import.meta.main) {
   }
   const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
   const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" }).split("\0").filter((f) => f !== "");
-  const read = (f: string) => readFileSync(join(root, f), "utf8");
+  const read = createTrackedReader(root);
   const side = sideFiles(read("scripts/side.sh"), tracked);
-  const formal = formalCiFiles(read, tracked, { skipMissing: true });
+  const formal = collectFormalCiFiles(read, tracked);
   const counts = new Map<string, number>();
   for (const f of tracked) {
     if (!isScopedFile(f, side, formal) || !matchesFilter(f, opts)) continue;
@@ -827,7 +766,7 @@ if (import.meta.main) {
       }).split("\0").filter(Boolean);
       const baseSideSh = readAtBase("scripts/side.sh");
       const baseSide = baseSideSh === undefined ? new Set<string>() : sideFiles(baseSideSh, baseTracked);
-      const baseFormal = formalCiFiles(readAtBase, baseTracked, { skipMissing: true });
+      const baseFormal = collectFormalCiFiles(readAtBase, baseTracked, { skipMissing: true });
       isBaseScoped = (oldPath) => isScopedFile(oldPath, baseSide, baseFormal);
     }
     const diffMap = parseDiffBaseMap(diffOut, isBaseScoped);

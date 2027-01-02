@@ -2090,6 +2090,13 @@ jobs:
           elif [[ ${EVENT_BASE_SHA:-} =~ ^[0-9a-f]{40}$ ]]; then
             sleeps_base="$EVENT_BASE_SHA"
           fi
+          if [ -n "$sleeps_base" ] && ! git cat-file -e "${sleeps_base}^{commit}" 2>/dev/null; then
+            auth_b64="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n\r')"
+            GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
+            GIT_CONFIG_VALUE_0="Authorization: Basic $auth_b64" \
+              git fetch --no-tags --depth=1 origin "$sleeps_base"
+          fi
           echo "sleeps_base=$sleeps_base" >> "$GITHUB_OUTPUT"
           # What this change touches is plan's range (all, or base..head: in the queue its own PR alone), not a diff
           # from merge-base origin/main, which there also holds the PRs queued ahead. Both ends are fetched, so two
@@ -2530,6 +2537,13 @@ jobs:
             sleeps_base="${orig_range%%..*}"
           elif [[ ${EVENT_BASE_SHA:-} =~ ^[0-9a-f]{40}$ ]]; then
             sleeps_base="$EVENT_BASE_SHA"
+          fi
+          if [ -n "$sleeps_base" ] && ! git cat-file -e "${sleeps_base}^{commit}" 2>/dev/null; then
+            auth_b64="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n\r')"
+            GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
+            GIT_CONFIG_VALUE_0="Authorization: Basic $auth_b64" \
+              git fetch --no-tags --depth=1 origin "$sleeps_base"
           fi
           export STILLFAIL_SLEEPS_BASE="$sleeps_base"
           # What this change touches is plan's range (all, or base..head: in the queue its own PR alone), not a diff

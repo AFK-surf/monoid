@@ -601,14 +601,17 @@ case "$mode" in
   commit) sleeps_base="--base $against" ;;
   push|full) sleeps_base="--base ${range%%..*}" ;;
   all)
-    if [ -n "${STILLFAIL_SLEEPS_BASE:-}" ] &&
-       printf '%s' "$STILLFAIL_SLEEPS_BASE" | grep -Eq '^[0-9a-f]{7,40}$' &&
-       git cat-file -e "${STILLFAIL_SLEEPS_BASE}^{commit}" 2>/dev/null; then
+    if [ -n "${STILLFAIL_SLEEPS_BASE:-}" ]; then
+      if ! printf '%s' "$STILLFAIL_SLEEPS_BASE" | grep -Eq '^[0-9a-f]{7,40}$' ||
+         ! git cat-file -e "${STILLFAIL_SLEEPS_BASE}^{commit}" 2>/dev/null; then
+        echo "scripts/check.sh: invalid or missing STILLFAIL_SLEEPS_BASE=$STILLFAIL_SLEEPS_BASE" >&2
+        exit 1
+      fi
       sleeps_base="--base $STILLFAIL_SLEEPS_BASE"
     fi
     ;;
 esac
-sleeps_main='^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^pion/station-host/host_mesh/integration/.+\.pion$|^pion/app/scripts/(test-stillfail-web|cold-start-web|test-pdf-web|trace_test)\.mjs$|^client/(shell|iroh-wasm)/src/.+\.rs$|^client/shell/tests/.+\.rs$|^libs/mesh-transport/(src|tests)/.+\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\.rs$|^station/native/rescue/tests/.+\.rs$|^station/side/(claude-token-e2e\.ts|login-peer-e2e\.ts|pion-station-sessions-host-e2e\.test\.ts)$|^pion/station-main/scripts/verify-native-diff\.test\.ts$|^scripts/native-download-test\.mjs$|^scripts/[^/]+\.test\.[cm]?[jt]s$|^web/test/prefs\.test\.mjs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts|orphan-tests\.ts|pion-station-e2e-gate\.mjs|check\.sh)$|^pion/station-host/tests/ci-tap-suites\.json$'
+sleeps_main='^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^client/(shell|iroh-wasm)/src/.+\.rs$|^client/shell/tests/.+\.rs$|^libs/mesh-transport/(src|tests)/.+\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\.rs$|^station/native/rescue/tests/.+\.rs$|^pion/station-host/host_mesh/integration/.+\.pion$|^pion/station-test-harness/packages/.+\.(pion|c)$|^pion/app/scripts/(test-stillfail-web|cold-start-web|test-pdf-web|trace_test)\.mjs$|^pion/station/scripts/smoke-stdio(-test)?\.mjs$|^station/side/(claude-token-e2e\.ts|login-peer-e2e\.ts|pion-station-sessions-host-e2e\.test\.ts)$|^pion/station-main/scripts/verify-native-diff\.test\.ts$|^scripts/native-download-test\.mjs$|^scripts/[^/]+\.test\.[cm]?[jt]s$|^web/test/prefs\.test\.mjs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts|orphan-tests\.ts|pion-station-e2e-gate\.mjs|check\.sh)$|^pion/station-host/tests/ci-tap-suites\.json$'
 parser_gates() {
   if [ "$delegate" = true ]; then return 0; fi
   # The tests wait on nothing real (AGENTS.md): what waits on the wall in them only falls (scripts/test-sleeps.ts).

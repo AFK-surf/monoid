@@ -15,6 +15,28 @@ import { basename, dirname, join, posix } from "node:path";
 export const TEST = /\.(?:test|spec)\.(?:[cm]?[jt]s|tsx|py)$|(?:^|\/)test_[^/]+\.py$|[-_]e2e\.(?:[cm]?[jt]s|py)$|(?:^|\/)contract\.py$/;
 const WORKFLOWS = /^\.github\/.+\.ya?ml$/;
 
+/// Source extensions scanned by scripts/test-sleeps.ts.
+export const TEST_SLEEPS_SOURCE = /\.(ts|mts|cts|js|mjs|cjs|rs|pion|c)$/;
+export const PION_UNIT_SOURCE = "^pion/.+_test\\.(pion|c)$";
+export const PION_UNIT = new RegExp(PION_UNIT_SOURCE);
+/// Formal blocking CI test files outside the default directory scopes or TEST filename pattern.
+/// Single SSOT shared by scripts/test-sleeps.ts (MAIN_SCOPE_SOURCE + formalCiFiles) and scripts/orphan-tests.ts.
+export const EXTRA_FORMAL_CI_SOURCES: readonly string[] = [
+  "^pion/station-host/host_mesh/integration/.+\\.pion$",
+  "^pion/station-test-harness/packages/.+\\.(pion|c)$",
+  "^pion/app/scripts/(test-stillfail-web|cold-start-web|test-pdf-web|trace_test)\\.mjs$",
+  "^pion/station/scripts/smoke-stdio(-test)?\\.mjs$",
+  "^station/side/(claude-token-e2e\\.ts|login-peer-e2e\\.ts|pion-station-sessions-host-e2e\\.test\\.ts)$",
+  "^pion/station-main/scripts/verify-native-diff\\.test\\.ts$",
+  "^scripts/native-download-test\\.mjs$",
+];
+export const EXTRA_FORMAL_CI_RE = new RegExp(EXTRA_FORMAL_CI_SOURCES.join("|"));
+export const MAIN_SCOPE_SOURCE =
+  `^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^client/(shell|iroh-wasm)/src/.+\\.rs$|^client/shell/tests/.+\\.rs$|^libs/mesh-transport/(src|tests)/.+\\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\\.rs$|^station/native/rescue/tests/.+\\.rs$|${EXTRA_FORMAL_CI_SOURCES.join("|")}|^scripts/[^/]+\\.test\\.[cm]?[jt]s$|^web/test/prefs\\.test\\.mjs$`;
+export const META_TRIGGER_SOURCE =
+  "^scripts/(test-sleeps\\.(ts|allow\\.json)|side\\.sh|lex\\.ts|orphan-tests\\.ts|pion-station-e2e-gate\\.mjs|check\\.sh)$|^pion/station-host/tests/ci-tap-suites\\.json$";
+export const SCOPE = new RegExp(`(?:${MAIN_SCOPE_SOURCE})|(?:${PION_UNIT_SOURCE})`);
+
 /// Files a runner reads its tests' paths from.
 export const LISTS = ["pion/station-host/tests/ci-tap-suites.json", "scripts/pion-station-e2e-gate.mjs", "scripts/windows-checks.ts"];
 /// Programs that take every file of a pattern (`says`: what of the pattern the program's own source must still have).
@@ -709,10 +731,231 @@ export function collectReachableTests(
   return { run, issues };
 }
 
+/// A shell script's commands: each line up to a `#` that begins a word outside quotes (a comment), the rest gone.
+export const shellCommands = stripShellComments;
+
+/// The files `scripts/side.sh` runs: the path globs its commands name (`e2e/rigs.ts`,
+/// `pion/station-host/tests/steady/*.test.ts`), never one a comment names.
+export function sideFiles(sideSh: string, tracked: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  for (const m of shellCommands(sideSh).matchAll(/(?:^|[\s"'=]|["']#)(?:\.\.\/)*((?:e2e|pion|station|test)\/[\w./*-]+\.(?:ts|mjs|rs|c))(?=$|[\s"';)|&>])/g)) {
+    const re = new RegExp(`^${m[1]!.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")}$`);
+    for (const f of tracked) if (re.test(f)) out.add(f);
+  }
+  return out;
+}
+
+/// Reads a tracked file from the worktree, falling back to the git index (`git show :<path>`)
+/// with an in-memory cache when sparse checkout has not materialized it on disk.
+export function createTrackedReader(root: string): (file: string) => string {
+  const indexCache = new Map<string, string>();
+  return (file: string): string => {
+    const key = posix.normalize(file.replace(/\\/g, "/"));
+    try {
+      return readFileSync(join(root, key), "utf8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+      const cached = indexCache.get(key);
+      if (cached !== undefined) return cached;
+      const text = execFileSync("git", ["show", `:${key}`], {
+        cwd: root,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        maxBuffer: 1 << 28,
+      });
+      indexCache.set(key, text);
+      return text;
+    }
+  };
+}
+
+/// Formal blocking CI test files declared in manifests outside default directory scopes or TEST pattern,
+/// combined with all tests reachable from non-`side.yml` workflows (excluding `side.sh` and `host-sessions-made-with.sh`)
+/// plus every tracked file matching EXTRA_FORMAL_CI_RE.
+export function collectFormalCiFiles(
+  read: (file: string) => string | undefined,
+  tracked: readonly string[] = [],
+  opts: { skipMissing?: boolean | undefined; rules?: { lists: readonly string[]; picks: readonly Pick[] } } = {},
+): Set<string> {
+  const norm = (p: string) => posix.normalize(p.replace(/\\/g, "/"));
+  const readText = (file: string): string | undefined => {
+    try {
+      return read(file);
+    } catch (err) {
+      if (opts.skipMissing && (err as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+      throw err;
+    }
+  };
+  const out = new Set<string>();
+  const tapText = readText("pion/station-host/tests/ci-tap-suites.json");
+  if (tapText !== undefined && tapText !== "") {
+    const tap = JSON.parse(tapText) as Record<string, { files?: string[] }>;
+    for (const def of Object.values(tap)) {
+      for (const f of def.files ?? []) out.add(norm(f));
+    }
+  }
+  const gateText = readText("scripts/pion-station-e2e-gate.mjs");
+  if (gateText !== undefined && gateText !== "") {
+    const gate = stripJsComments(gateText);
+    for (const f of extractSuiteArrayFiles(gate, "SUITES")) out.add(norm(f));
+  }
+  const checkSh = readText("scripts/check.sh");
+  if (checkSh !== undefined && checkSh !== "") {
+    const g3Line = checkSh.split("\n").find((l) => l.includes('remembered "tests: Pion station sessions host (G3)"'));
+    if (g3Line) {
+      const base = /\bcd station\b/.test(g3Line) ? "station" : ".";
+      for (const m of g3Line.matchAll(/(?:^|[\s"'=])((?:station\/)?side\/[\w./-]+\.(?:[cm]?[jt]s))(?=$|[\s"';)|&>])/g)) {
+        const rel = m[1]!;
+        out.add(norm(rel.startsWith("station/") ? rel : posix.join(base, rel)));
+      }
+    }
+  }
+  if (tracked.length > 0) {
+    const rules = opts.rules ?? { lists: LISTS, picks: PICKS };
+    const { run } = collectReachableTests(tracked, readText, rules, {
+      excludeWorkflows: new Set([".github/workflows/side.yml"]),
+      excludeScripts: new Set(["scripts/side.sh", "scripts/host-sessions-made-with.sh"]),
+      skipMissing: opts.skipMissing,
+    });
+    for (const f of run) out.add(norm(f));
+    for (const f of tracked) {
+      const fn = norm(f);
+      if (TEST_SLEEPS_SOURCE.test(fn) && EXTRA_FORMAL_CI_RE.test(fn)) out.add(fn);
+    }
+  }
+  return out;
+}
+
+/// Parses `pure_safe`, `pure_excl`, `base_safe`, `linux_safe`, and `linux_excl` from `scripts/plan.sh`.
+export function parsePlanRules(planSh: string): {
+  pureSafe: RegExp;
+  pureExcl: RegExp;
+  baseSafe: RegExp;
+  linuxSafe: RegExp;
+  linuxExcl: RegExp;
+} {
+  const get = (name: string, quote: "'" | '"'): string => {
+    const re = new RegExp(`^\\s*local\\s+${name}=${quote}([^${quote}]+)${quote}$`, "m");
+    const m = re.exec(planSh);
+    if (!m) throw new Error(`scripts/plan.sh: missing local ${name}`);
+    return m[1]!;
+  };
+  const pureSafeSrc = get("pure_safe", "'");
+  const pureExclSrc = get("pure_excl", "'");
+  const expand = (s: string) => s.replace(/\$\{pure_safe\}/g, pureSafeSrc).replace(/\$\{pure_excl\}/g, pureExclSrc);
+  const baseSafeSrc = expand(get("base_safe", '"'));
+  const linuxSafeSrc = expand(get("linux_safe", '"'));
+  const linuxExclSrc = expand(get("linux_excl", '"'));
+  return {
+    pureSafe: new RegExp(pureSafeSrc),
+    pureExcl: new RegExp(pureExclSrc),
+    baseSafe: new RegExp(baseSafeSrc),
+    linuxSafe: new RegExp(linuxSafeSrc),
+    linuxExcl: new RegExp(linuxExclSrc),
+  };
+}
+
+/// Compiles a no-cone sparse-checkout rule matcher for `&check-base-sparse` in `.github/workflows/pipeline.yml`.
+export function parseSparseRules(pipelineYml: string): (path: string) => boolean {
+  const m = pipelineYml.match(/INPUT_SPARSE_CHECKOUT: &check-base-sparse \|\n((?:            .*\n)+)/);
+  if (!m) throw new Error(".github/workflows/pipeline.yml: missing &check-base-sparse");
+  const rules: Array<{ negate: boolean; re: RegExp }> = [];
+  for (const raw of m[1]!.split("\n")) {
+    const line = raw.replace(/^            /, "").trim();
+    if (!line || line.startsWith("#")) continue;
+    const negate = line.startsWith("!");
+    const body = (negate ? line.slice(1) : line).replace(/^\/+/, "");
+    let re = "";
+    for (let i = 0; i < body.length; i++) {
+      if (body.startsWith("/**/", i)) {
+        re += "/(?:.*/)?";
+        i += 3;
+      } else if (body.startsWith("**/", i)) {
+        re += "(?:.*/)?";
+        i += 2;
+      } else if (body.startsWith("/**", i) && i + 3 === body.length) {
+        re += "/.+";
+        i += 2;
+      } else if (body.startsWith("**", i)) {
+        re += ".*";
+        i += 1;
+      } else if (body[i] === "*") {
+        re += "[^/]*";
+      } else if (body[i] === "?") {
+        re += "[^/]";
+      } else {
+        re += body[i]!.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+      }
+    }
+    rules.push({ negate, re: new RegExp(`^${re}$`) });
+  }
+  return (path: string) => {
+    const p = posix.normalize(path.replace(/\\/g, "/")).replace(/^\/+/, "");
+    let included = false;
+    for (const r of rules) {
+      if (r.re.test(p)) included = !r.negate;
+    }
+    return included;
+  };
+}
+
+/// Deterministic zero-dependency guard ensuring every formal blocking CI test source is covered by
+/// test-sleeps SCOPE (never exempted by side.sh), sleeps_main (or PION_UNIT), plan.sh, and &check-base-sparse.
+export function formalCoverageIssues(
+  tracked: readonly string[],
+  read: (file: string) => string | undefined,
+  rules: { lists: readonly string[]; picks: readonly Pick[] },
+  opts: { skipMissing?: boolean | undefined } = {},
+): string[] {
+  const issues: string[] = [];
+  const checkSh = read("scripts/check.sh");
+  const planSh = read("scripts/plan.sh");
+  const pipelineYml = read(".github/workflows/pipeline.yml");
+  if (!checkSh || !planSh || !pipelineYml) return issues;
+
+  const sleepsMainMatch = checkSh.match(/^sleeps_main='([^']+)'$/m);
+  if (!sleepsMainMatch) return ["scripts/check.sh: missing sleeps_main"];
+  const sleepsMain = new RegExp(sleepsMainMatch[1]!);
+
+  let planRules: ReturnType<typeof parsePlanRules>;
+  let sparseIncludes: (path: string) => boolean;
+  try {
+    planRules = parsePlanRules(planSh);
+    sparseIncludes = parseSparseRules(pipelineYml);
+  } catch (err) {
+    return [err instanceof Error ? err.message : String(err)];
+  }
+
+  const sideSh = read("scripts/side.sh") ?? "";
+  const side = sideFiles(sideSh, tracked);
+  const formal = collectFormalCiFiles(read, tracked, { skipMissing: opts.skipMissing, rules });
+
+  for (const f of [...formal].sort()) {
+    if (!TEST_SLEEPS_SOURCE.test(f)) continue;
+    const exempt = side.has(f) && !formal.has(f);
+    if (!SCOPE.test(f) || exempt) {
+      issues.push(`${f}: formal CI test is not covered by test-sleeps SCOPE (or is wrongly exempted by scripts/side.sh)`);
+    }
+    if (!PION_UNIT.test(f) && !sleepsMain.test(f)) {
+      issues.push(`${f}: formal CI test is not matched by scripts/check.sh sleeps_main`);
+    }
+    const baseSkipped = planRules.baseSafe.test(f) && !planRules.pureExcl.test(f);
+    const linuxSkipped = planRules.linuxSafe.test(f) && !planRules.linuxExcl.test(f);
+    if (baseSkipped && linuxSkipped) {
+      issues.push(`${f}: formal CI test is skipped by both check_base and check_linux in scripts/plan.sh`);
+    }
+    if (linuxSkipped && !PION_UNIT.test(f) && !sparseIncludes(f)) {
+      issues.push(`${f}: formal CI test skips check_linux and is excluded from &check-base-sparse`);
+    }
+  }
+  return issues;
+}
+
 /// What is wrong, a line each: tests nothing runs in CI, and rules gone stale.
 export function orphans(tracked: readonly string[], read: (file: string) => string, rules: Rules): string[] {
   const tests = tracked.filter((f) => TEST.test(f) && !f.startsWith("vendor/"));
   const known = new Set(tests);
+  const has = new Set(tracked);
   const { run, issues } = collectReachableTests(tracked, read, rules);
 
   for (const [file, why] of Object.entries(rules.without)) {
@@ -725,6 +968,9 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
       issues.push(`${t}: no workflow or script runs this test: have one run it, or delete it (scripts/orphan-tests.ts says what counts)`);
     }
   }
+  if (has.has("scripts/check.sh") && has.has("scripts/plan.sh") && has.has(".github/workflows/pipeline.yml")) {
+    issues.push(...formalCoverageIssues(tracked, read, rules));
+  }
   return issues;
 }
 
@@ -733,7 +979,7 @@ if (import.meta.main) main();
 function main() {
   const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
   const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter((f) => f !== "");
-  const issues = orphans(tracked, (f) => readFileSync(join(root, f), "utf8"), { lists: LISTS, picks: PICKS, without: WITHOUT });
+  const issues = orphans(tracked, createTrackedReader(root), { lists: LISTS, picks: PICKS, without: WITHOUT });
   for (const i of issues) console.error(i);
   if (issues.length > 0) process.exit(1);
 }

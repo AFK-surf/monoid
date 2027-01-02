@@ -1,8 +1,11 @@
 // scripts/orphan-tests.ts: a test file no active CI workflow reaches is found, and what only names, comments,
 // excludes, or quarantines one is no runner.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
-import { orphans, patternOf, runsOf, stepsOf, type Rules } from "../scripts/orphan-tests.ts";
+import { LISTS, PICKS, createTrackedReader, formalCoverageIssues, orphans, patternOf, runsOf, stepsOf, type Rules } from "../scripts/orphan-tests.ts";
 
 const none: Rules = { lists: [], picks: [], without: {} };
 const of = (files: Record<string, string>, rules: Partial<Rules> = {}) => orphans(Object.keys(files), (f) => files[f]!, { ...none, ...rules });
@@ -215,4 +218,30 @@ done
   // Dynamic matrix without a literal JSON fallback stays empty (fail-closed).
   const dyn = `jobs:\n  s:\n    strategy:\n      matrix:\n        part: \${{ fromJSON(needs.plan.outputs.parts) }}\n    steps:\n      - run: sh scripts/side.sh \${{ matrix.part }}\n`;
   assert.equal(stepsOf(dyn)[0]!.matrix.part, undefined);
+});
+
+test("formalCoverageIssues catches a newly added formal CI test bypassed by SCOPE, sleeps_main, plan.sh, and check-base-sparse", () => {
+  const root = join(import.meta.dirname, "..");
+  const orphanSrc = readFileSync(join(root, "scripts/orphan-tests.ts"), "utf8");
+  const imports = [...orphanSrc.matchAll(/^import\s.+?\sfrom\s+["']([^"']+)["'];?$/gm)].map((m) => m[1]!);
+  for (const mod of imports) {
+    assert.ok(mod.startsWith("node:"), `scripts/orphan-tests.ts must stay zero-dependency for plan (got ${mod})`);
+  }
+
+  const baseTracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter(Boolean);
+  const tracked = [...baseTracked, "pion/app/scripts/added.test.mjs"];
+  const realRead = createTrackedReader(root);
+  const patchedRead = (f: string): string => {
+    if (f === "pion/app/scripts/added.test.mjs") return "import test from 'node:test';\n";
+    if (f === ".github/workflows/pion-ui.yml") {
+      return `${realRead(f)}\n  extra-test:\n    steps:\n      - run: node --test pion/app/scripts/added.test.mjs\n`;
+    }
+    return realRead(f);
+  };
+  const issues = formalCoverageIssues(tracked, patchedRead, { lists: LISTS, picks: PICKS });
+  const addedIssues = issues.filter((i) => i.startsWith("pion/app/scripts/added.test.mjs:"));
+  assert.ok(addedIssues.some((i) => i.includes("SCOPE")), `expected SCOPE failure, got ${JSON.stringify(addedIssues)}`);
+  assert.ok(addedIssues.some((i) => i.includes("sleeps_main")), `expected sleeps_main failure, got ${JSON.stringify(addedIssues)}`);
+  assert.ok(addedIssues.some((i) => i.includes("skipped by both check_base and check_linux")), `expected plan.sh skip failure, got ${JSON.stringify(addedIssues)}`);
+  assert.ok(addedIssues.some((i) => i.includes("&check-base-sparse")), `expected sparse failure, got ${JSON.stringify(addedIssues)}`);
 });
