@@ -17,7 +17,8 @@ pub fn notices_keep() -> Int { 50 }
 pub fn notice_body_chars() -> Int { 140 }
 
 /// How a row stood when last looked at (`Seen`). `told`: the message its agent's need without a card asks with (its
-/// `need`) that was last told, or there when its station was first looked at: one that still waits is not told again.
+/// `need`) that was last told, or there when its station was first looked at: one that still waits is not told again, and
+/// none is told once nothing of the chat asks, runs or failed.
 /// `let_go`: the one the viewer let go of last: asked again (`undismiss`), it is no news. `asked`: the latest message they
 /// know of: told of it by its card or by their name in it, or let go of what it asks.
 pub struct NoticeSeen {
@@ -302,7 +303,8 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
     }
     match old {
       Some(o) => {
-        next.told = o.told
+        // (told again where it is asked again after its agent said that all was done: that ask was over)
+        if next.state is Some(_) { next.told = o.told }
         if next.let_go.is_none() { next.let_go = o.let_go }
         next.mentioned_seq = o.mentioned_seq
         if o.asked > next.asked { next.asked = o.asked }
@@ -689,6 +691,11 @@ fn nh_last_by(row : base_codec::Json, me : base_codec::Json, slack_users : Array
     }
   }
   Some(("person", name, mine))
+}
+
+/// Whether the viewer wrote the row's last message.
+pub fn notice_own_last(row : base_codec::Json, look : NoticesLook) -> Bool {
+  nh_last_by(row, look.me, look.slack_users, look.members, look.lang) is Some((_, _, true))
 }
 
 /// The displayed author of a search hit, as the last message of its chat would name them.

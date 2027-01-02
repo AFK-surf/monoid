@@ -63,8 +63,9 @@ pub fn failure_key_of(station : String, row : base_codec::Json) -> String {
 /// fail at one time, which is all that a key says of whose failure it names.
 pub fn failure_key_told(station : String, row : base_codec::Json, seq : Int) -> String {
   let agents = session_state::raw_sessions_of_row(row)
-  let told = agents.length() == 1 && lr_state_about(agents[0], lr_u64(base_codec::json_get(row, "thread"))) == Some(seq)
-  if told { failure_key_of(station, row) } else { "" }
+  let at = failure_at_of(agents)
+  let told = at > 0L && agents.length() == 1 && lr_state_about(agents[0], lr_u64(base_codec::json_get(row, "thread"))) == Some(seq)
+  if told { failure_key_at(station, row, at) } else { "" }
 }
 
 /// `failure_key_of` with its agents' failure time (`failure_at_of`) in hand.

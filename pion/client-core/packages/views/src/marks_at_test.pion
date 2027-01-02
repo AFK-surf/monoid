@@ -138,6 +138,9 @@ test "marks_at: a card's post said or edited, a turn ended asking and a failure 
   let of = fn(agents : String) -> base_codec::Json { mat_json("{\"id\":\"c\",\"thread\":7,\"agents\":[" + agents + "]}") }
   assert_eq(failure_key_told("ws/st-1", of(told("a", 5000, "4")), 4), "ws/st-1/c@5000")
   assert_eq(failure_key_told("ws/st-1", of(told("a", 5000, "4")), 5), "")
+  // (of one that failed at no time known, or is at work again, none)
+  assert_eq(failure_key_told("ws/st-1", of(told("a", 0, "4")), 4), "")
+  assert_eq(failure_key_told("ws/st-1", of(told("a", 5000, "4").replace("\"lastTurn\"", "\"process\":\"running\",\"lastTurn\"").replace("\"failed\"", "\"running\"")), 4), "")
   let two = of(told("a", 5000, "4") + "," + told("b", 4321, "5"))
   assert_eq(failure_key_told("ws/st-1", two, 4) + failure_key_told("ws/st-1", two, 5), "")
   assert_eq(outbox_item_at(500L, mat_json("{\"createdAt\":800}")), 800L)

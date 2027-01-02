@@ -400,7 +400,7 @@ fn ClientCore::wire_station_hooks(
     self.mark_thread_rows_dirty_i64(station, th)
     let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
     self.push_read_affected_subs_i64(station, ws, thread=th)
-    self.notify_read_off(station)
+    self.notify_read_off(station, thread=Some(th))
   }
   // (read to its middle on another device: its summary read again, as a read here to its middle is: `putRead`)
   events.set_read_partial_hook(fn(th : Int) -> Unit {

@@ -23,14 +23,13 @@ let notice_show_for_ms : Int64 = 30000L
 /// (aligned with `PACE_KEEP_MS` = 60s; flushed immediately on app hide and `ClientCore::stop()`).
 pub let NOTICES_SAVE_COALESCE_MS : Int = 60000
 
-/// A notice `noticed` chose to show (`attend.ts` `#show`): it, and when; and what says if it is over by now: the message its
-/// chat is read as far as once it was seen, the message it asks with, and the key of the failure it tells (0, "" for none).
+/// A notice `noticed` chose to show (`attend.ts` `#show`): it, and when; and what says that it is over once a page took it:
+/// the message its chat stands stopped by (`notify_about`), or how far that is read (`notify_took`), 0 for none.
 pub struct NotifyShown {
   pub notice : views::NoticeItemInput
   pub at : Int64
+  about : Int64
   until : Int64
-  asks : Int64
-  failure : String
 }
 
 /// What the core holds of notices: what each workspace heard (`notices.ts`), what is shown now (`#show`), and where
@@ -402,7 +401,16 @@ pub fn ClientCore::notices_drop_workspace(self : ClientCore, ws : String) -> Uni
   for tag in self.notices.given.keys() {
     if tag.starts_with(prefix) { self.notices.given.remove(tag) }
   }
-  let _ = self.notify_unshow(fn(s : NotifyShown) -> Bool { s.notice.workspace == ws })
+  let kept : Array[NotifyShown] = []
+  for s in self.notices.show {
+    if s.notice.workspace != ws {
+      kept.push(s)
+    }
+  }
+  self.notices.show.clear()
+  for s in kept {
+    self.notices.show.push(s)
+  }
 }
 
 /// The account let go of: everything heard and shown of it.
@@ -468,8 +476,6 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
         }
         None => ()
       }
-    } else if !first {
-      self.notify_row_settled(station, r.before, r.after)
     }
   }
   let slack_users : Array[String] = []
@@ -486,6 +492,9 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
     now: self.choose_now(),
     lang: self.lang,
     new_id: fn() -> String { self.notice_id_made() },
+  }
+  if self.notices.given.length() > 0 {
+    for r in rows { self.notify_row_settled(station, r.after, look) }
   }
   let (normal, mention_only) = self.notices.heard.changed_split(station, changes, first, look)
   if normal.length() == 0 && mention_only.length() == 0 {
@@ -566,8 +575,7 @@ fn ClientCore::notice_noticed(self : ClientCore, added : Array[views::NoticeItem
   let before = fresh.length()
   let shown = present::attend_noticed_in(added, true, true, self.notify_muted, self.notify_kinds, self.focus_in_front(), self.focus_front_chats())
   for n in shown {
-    let s = self.notify_noticed(n, now)
-    if !self.notify_failure_gone(s) { fresh.push(s) }
+    if !self.notify_failure_gone(n) { fresh.push(NotifyShown::{ notice: n, at: now, about: self.notify_about(n), until: 0L }) }
   }
   self.notices.show.clear()
   for s in fresh {
@@ -579,32 +587,43 @@ fn ClientCore::notice_noticed(self : ClientCore, added : Array[views::NoticeItem
 /// `attend.ts` `set`'s `#show`: notifications turned off, nothing shown; else what is shown of a workspace not heard
 /// of any more let go of.
 pub fn ClientCore::notify_set_shown(self : ClientCore) -> Unit {
-  let _ = self.notify_unshow(fn(s : NotifyShown) -> Bool { !self.notify_on || self.notify_muted.contains(s.notice.workspace) })
+  let kept : Array[NotifyShown] = []
+  if self.notify_on {
+    for s in self.notices.show {
+      if !self.notify_muted.contains(s.notice.workspace) {
+        kept.push(s)
+      }
+    }
+  }
+  self.notices.show.clear()
+  for s in kept {
+    self.notices.show.push(s)
+  }
 }
 
 /// `attend.ts` `claim`: a page takes a notice to show, the first to ask; whether it took it.
 pub fn ClientCore::notice_claim(self : ClientCore, id : String) -> Bool {
-  for s in self.notices.show {
-    if s.notice.id == id && self.device_app == "desktop" { self.notices.given.set(s.notice.tag, s) }
-  }
-  self.notify_unshow(fn(s : NotifyShown) -> Bool { s.notice.id == id })
-}
-
-/// What waits to be shown and `gone` says is not to be let go of; whether any was.
-fn ClientCore::notify_unshow(self : ClientCore, gone : (NotifyShown) -> Bool) -> Bool {
   let kept : Array[NotifyShown] = []
   for s in self.notices.show {
-    if !gone(s) { kept.push(s) }
+    if s.notice.id != id {
+      kept.push(s)
+    } else {
+      self.notify_took(s)
+    }
   }
-  if kept.length() == self.notices.show.length() { return false }
+  if kept.length() == self.notices.show.length() {
+    return false
+  }
   self.notices.show.clear()
-  for s in kept { self.notices.show.push(s) }
+  for s in kept {
+    self.notices.show.push(s)
+  }
   true
 }
 
 /// A notice shown now as a page would have it from `noticed` (tests, and a notice made elsewhere: `billed-fallback`).
 pub fn ClientCore::notify_show_now(self : ClientCore, n : views::NoticeItemInput) -> Unit {
-  self.notices.show.push(NotifyShown::{ notice: n, at: self.choose_now(), until: 0L, asks: 0L, failure: "" })
+  self.notices.show.push(NotifyShown::{ notice: n, at: self.choose_now(), about: 0L, until: 0L })
 }
 
 /// The `notify` topic's `show` (`attend.ts` `value`): what was shown within `SHOW_FOR_MS`, each titled as a page
