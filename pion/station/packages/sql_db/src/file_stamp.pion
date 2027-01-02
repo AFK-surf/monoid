@@ -611,12 +611,100 @@ fn file_stamp_key_for_path(path : String) -> Option[String] {
   }
 }
 
+// Readers parked while an in-process file commit or tracked WAL truncate is in flight for a file key.
+// The end of the last commit closes the gate for that key. A reader counts itself first and rechecks
+// `in_flight` after obtaining the gate, so no completion can be missed. Never nest `FILE_STAMPS` and `FILE_STAMP_GATE`.
+let FILE_STAMP_PARKED : AtomicInt = AtomicInt::new(0)
+
+let FILE_STAMP_GATE : Mutex[Map[String, Channel[Bool]]] = Mutex::new(Map::new())
+
+fn file_stamp_key_in_flight(key : String) -> Bool {
+  if FILE_STAMPS_ACTIVE.load() == 0 {
+    return false
+  }
+  let mut busy = false
+  FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
+    match m.get(key) {
+      Some(st) if st.in_flight > 0 => busy = true
+      _ => ()
+    }
+  })
+  busy
+}
+
+fn wake_file_stamp_waiters(key : String) -> Unit {
+  if FILE_STAMP_PARKED.load() == 0 {
+    return
+  }
+  let mut gate : Option[Channel[Bool]] = None
+  FILE_STAMP_GATE.with_lock(fn(m : Map[String, Channel[Bool]]) -> Unit {
+    gate = m.get(key)
+    let _ = m.remove(key)
+  })
+  if let Some(g) = gate { g.close() }
+}
+
+fn wake_all_file_stamp_waiters() -> Unit {
+  if FILE_STAMP_PARKED.load() == 0 {
+    return
+  }
+  let gates : Array[Channel[Bool]] = []
+  FILE_STAMP_GATE.with_lock(fn(m : Map[String, Channel[Bool]]) -> Unit {
+    for k in m.keys() {
+      if let Some(g) = m.get(k) { gates.push(g) }
+    }
+    m.clear()
+  })
+  for g in gates { g.close() }
+}
+
+/// Whether an in-process file commit or tracked WAL truncate is currently in flight for `self`'s file.
+pub fn Db::file_commit_in_flight(self : Db) -> Bool {
+  match self.opened_file_key {
+    Some(key) => file_stamp_key_in_flight(key)
+    None => false
+  }
+}
+
+/// Waits at most `ms` for in-process file commits on `self`'s file to end: returns whether none is in flight.
+/// Does not wait inside a transaction, on a closed/stopped connection, or on non-file DBs. Never call under a lock.
+pub fn Db::wait_file_commits(self : Db, ms : Int64) -> Bool {
+  let key = match self.opened_file_key {
+    Some(k) => k
+    None => return true
+  }
+  if !file_stamp_key_in_flight(key) { return true }
+  if ms <= 0L || self.closed || self.stop_said() || !self.raw.autocommit() { return false }
+  let end = host_shim::now_ms() + ms
+  let _ = FILE_STAMP_PARKED.fetch_add(1)
+  let mut settled = false
+  while true {
+    let mut gate : Channel[Bool] = Channel::new(1)
+    FILE_STAMP_GATE.with_lock(fn(m : Map[String, Channel[Bool]]) -> Unit {
+      match m.get(key) {
+        Some(g) => gate = g
+        None => m.set(schema_own_str(key), gate)
+      }
+    })
+    if !file_stamp_key_in_flight(key) {
+      settled = true
+      break
+    }
+    let left = end - host_shim::now_ms()
+    if left <= 0L { break }
+    let _ = gate.recv_timeout(left)
+  }
+  let _ = FILE_STAMP_PARKED.fetch_add(-1)
+  settled
+}
+
 /// Clears all process-level file stamp tracking state (for tests).
 pub fn clear_file_stamp_cache() -> Unit {
   FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
     m.clear()
     FILE_STAMPS_ACTIVE.store(0)
   })
+  wake_all_file_stamp_waiters()
 }
 
 /// Invalidates any tracked file stamp entries for `path` (`Db::create`, `Db::backup_from_raw`,
@@ -1343,6 +1431,7 @@ fn Db::end_file_commit(self : Db, succeeded : Bool, err_code~ : Int = 0) -> Unit
   let path = self.path
   let norm = self.norm_path
   let observed = file_stamp_read(path)
+  let mut wake = false
   FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
     let st = match m.get(key) {
       Some(s) if s.in_flight > 0 => s
@@ -1398,7 +1487,11 @@ fn Db::end_file_commit(self : Db, succeeded : Bool, err_code~ : Int = 0) -> Unit
     let next_verify = st.closing_conns > 0 || (keep && steps == 0 && st.verify_pre_on_next_wave)
     let next_lost = st.closing_conns > 0 || (keep && steps == 0 && st.wal_dms_lost)
     m.set(schema_own_str(key), stamp_finished(st, final_stamp, keep, post_truncate_salt_fresh=next_fresh, verify_pre_on_next_wave=next_verify, wal_dms_lost=next_lost))
+    wake = true
   })
+  if wake {
+    wake_file_stamp_waiters(key)
+  }
 }
 
 /// Verifies inside an active write transaction (`BEGIN IMMEDIATE`) that the database file's
@@ -1527,6 +1620,7 @@ fn with_tracked_wal_truncate_with_reader[T](
   }
   let res = body()
   let observed = read_at(path)
+  let mut wake = false
   FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
     let st = match m.get(key) {
       Some(s) if s.in_flight > 0 => s
@@ -1577,7 +1671,11 @@ fn with_tracked_wal_truncate_with_reader[T](
         wal_dms_lost=st.closing_conns > 0,
       ),
     )
+    wake = true
   })
+  if wake {
+    wake_file_stamp_waiters(key)
+  }
   res
 }
 
