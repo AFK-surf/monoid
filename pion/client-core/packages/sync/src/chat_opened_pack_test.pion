@@ -27,13 +27,13 @@ fn pack_show(core : ClientCore, raw : Array[base_codec::Json], lang : String = "
 
 fn pack_typed_array(xs : Array[core_bus::TypedOpenedChat]) -> String {
   let out : Array[base_codec::Json] = []
-  for x in xs { out.push(present::typed_to_json(x)) }
+  for x in xs { out.push(st_json(x)) }
   pack_array(out)
 }
 
 fn pack_typed_json(xs : core_bus::Rows[core_bus::TypedOpenedChat]) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
-  for x in xs.items { out.push(present::typed_to_json(x)) }
+  for x in xs.items { out.push(st_json(x)) }
   base_codec::json_arr(out)
 }
 
@@ -593,7 +593,7 @@ fn pack_write_v1(db : sql::Sql, entry : OpenedKeptEntry) -> Unit {
   for r in entry.ranks_by_idx { ranks.push(base_codec::json_int(r)) }
   let args : Array[base_codec::Json] = []
   let items_json : Array[base_codec::Json] = []
-  for x in entry.items_by_idx { items_json.push(present::typed_to_json(x)) }
+  for x in entry.items_by_idx { items_json.push(st_json(x)) }
   for a in [prefix, asked, targets, items_json, ranks] { args.push(base_codec::json_str(pack_array(a))) }
   let _ = dns_ok(db.run("UPDATE chat_opened_pack SET raw_prefix_json=?,asked_json=?,targets_json=?,items_json=?,ranks_json=?", params=args))
 }

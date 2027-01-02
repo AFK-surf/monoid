@@ -69,6 +69,12 @@ pub fn StringList::of(items : Array[String]) -> StringList {
   StringList::{ items: items.take_imm() }
 }
 
+pub fn StringList::to_tree[B : json::TreeBuild](self : StringList) -> B {
+  let out : Array[B] = Array::with_capacity(self.items.length())
+  for s in self.items { out.push(B::tree_string(s)) }
+  B::tree_array(out)
+}
+
 pub impl json::WriteJson for StringList {
   fn write_json(self : StringList, sb : StringBuilder) -> Unit {
     sb.write_char('[')

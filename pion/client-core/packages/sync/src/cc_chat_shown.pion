@@ -12,10 +12,7 @@ import "sql"
 
 /// Who decides what the chat of `v` asks, as the viewer's page names them.
 fn ClientCore::chat_deciders(self : ClientCore, v : core_bus::TypedChatView, viewer_email : String, members : views::Members) -> present::PagePeople {
-  let creator = match v.thread {
-    Some(th) if th.creator is Some(c) => present::typed_to_json(c)
-    _ => base_codec::Json::Null
-  }
+  let creator = if v.thread is Some(th) && th.creator is Some(c) { present::tmj_j(c.to_tree()) } else { base_codec::Json::Null }
   let led = v.opener is Some(o) && o.led == Some(true)
   present::PagePeople::{ viewer: views::marks_viewer(viewer_email, self.viewer_sub), slack_users: [], members, bots: [], creator, led }
 }

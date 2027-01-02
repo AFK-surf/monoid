@@ -29,7 +29,7 @@ pub impl json::FromJson for TypedMd {
 }
 
 /// `shared/shapes/common.ts` `Place`.
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedPlace {
   pub name : String
   pub surface : String

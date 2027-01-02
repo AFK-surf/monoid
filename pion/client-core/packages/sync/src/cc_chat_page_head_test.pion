@@ -147,9 +147,134 @@ test "chat page head: moved and archived targets, pending image uses full delive
   let item = "[{\"id\":\"photo\",\"clientKey\":\"photo\",\"text\":\"upload\",\"state\":\"sending\",\"createdAt\":1790001002000,\"attachments\":" + EM_PIC + "}]"
   mt_run(c.db, "INSERT INTO outbox(station,thread,json) VALUES (?,7,?)", params=[base_codec::json_str(CO_ST), base_codec::json_str(item)])
   let head = match c.page_chat_head(40L, CO_ST, 7, true) { Some(v) => v; None => panic("delivery") }
-  em_must(present::cj_arr(head, "outbox").length() == 1, "pending file")
+  let head_out = present::cj_arr(head, "outbox")
+  em_must(head_out.length() == 1, "pending file")
   let full = match c.page_chat_view(41L, CO_ST, 7) { Some(v) => st_view_json(v); None => panic("full") }
-  head_same(head, full, "delivery")
+  head_same(present::cj_at(head, "title"), present::cj_at(full, "title"), "delivery title")
+  let full_out = present::cj_arr(full, "outbox")
+  em_must(head_out.length() == full_out.length(), "delivery outbox len")
+  for k in ["id", "attachments", "quotes"] {
+    head_same(present::cj_at(head_out[0], k), present::cj_at(full_out[0], k), "delivery outbox." + k)
+  }
+  let head_msgs = present::cj_arr(head, "messages")
+  let full_out_msgs : Array[base_codec::Json] = []
+  for m in present::cj_arr(full, "messages") {
+    if present::cj_string(m, "outgoing").is_some() {
+      full_out_msgs.push(base_codec::json_obj([("seq", present::cj_at(m, "seq")), ("outgoing", present::cj_at(m, "outgoing"))]))
+    }
+  }
+  head_same(base_codec::json_arr(head_msgs), base_codec::json_arr(full_out_msgs), "delivery messages")
+  let ha = present::cj_arr(head, "agents")
+  let fa = present::cj_arr(full, "agents")
+  em_must(ha.length() == fa.length(), "delivery agents len")
+  for i in 0..<ha.length() {
+    for k in ["key", "workspace", "runtime", "agentText", "maker", "connect"] {
+      let got = present::cj_at(present::cj_at(ha[i], "session"), k)
+      let want = present::cj_at(present::cj_at(fa[i], "session"), k)
+      head_same(got, want, "delivery agent." + k)
+    }
+  }
+  c.stop()
+  s.dispose()
+}
+
+fn head_bytes(xs : Array[Int]) -> String {
+  let sb = StringBuilder::new()
+  for b in xs { sb.write_byte(b as Byte) }
+  sb.to_string()
+}
+
+test "chat page head fallback: outgoing missing/empty/nonempty and invalid UTF-8 title repaired" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = head_fixture(rt, s, "page-head-utf8")
+  let bad = head_bytes([0x61, 0xFF, 0xF0, 0x9F])
+  let fixed = "a\u{FFFD}\u{FFFD}\u{FFFD}"
+  let item = "[{\"id\":\"out-1\",\"clientKey\":\"out-1\",\"text\":\"u\",\"state\":\"sending\",\"createdAt\":1790001002000}]"
+  mt_run(
+    c.db,
+    "INSERT INTO outbox(station,thread,json) VALUES (?,7,?)",
+    params=[base_codec::json_str(CO_ST), base_codec::json_str(item)],
+  )
+  mt_run(
+    c.db,
+    "INSERT INTO changing(station,id,json) VALUES (?,1,json_object('kind','rename','thread',7,'title',?))",
+    params=[base_codec::json_str(CO_ST), base_codec::json_str(bad)],
+  )
+  let row = "{\"thread\":7,\"n\":11,\"kind\":\"message\",\"authorKind\":\"person\","
+  + "\"author\":\"lin@example.com\",\"ts\":\"t11\",\"text\":\"x\","
+  + "\"at\":1790001003000,\"clientKey\":\"out-1\"}"
+  mt_run(
+    c.db,
+    "INSERT INTO entry(station,thread,n,json) VALUES (?,7,11,?)",
+    params=[base_codec::json_str(CO_ST), base_codec::json_str(row)],
+  )
+  em_run(c.db, "UPDATE thread SET last=11, json=json_set(json,'$.last',11) WHERE id=7")
+  let head = match c.page_chat_head(42L, CO_ST, 7, true) {
+    Some(v) => v
+    None => panic("fallback")
+  }
+  let title = present::cj_string(head, "title").unwrap_or("")
+  em_must(title == fixed, "title repaired: " + title)
+  let msgs = present::cj_arr(head, "messages")
+  em_must(msgs.length() == 1, "missing omitted, nonempty kept: " + base_codec::json_stringify(head))
+  em_must(present::cj_string(msgs[0], "outgoing") == Some("out-1"), "nonempty outgoing kept")
+  let empty_j = match base_codec::json_parse("{}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("j")
+  }
+  let base_v = st_view_of(empty_j)
+  let mk_msg = fn(seq : Int64, outgoing : Option[String]) -> core_bus::TypedChatMessage {
+    core_bus::TypedChatMessage::{
+      outgoing,
+      seq,
+      thread: 7L,
+      ts: "t",
+      author_kind: "person",
+      author: "lin@example.com",
+      text: "x",
+      md: None,
+      words: None,
+      attachments: core_bus::Rows::of([]),
+      quotes: core_bus::Rows::of([]),
+      ending: None,
+      created_at: 0L,
+      mine: true,
+      system: false,
+      profile: None,
+      runtime: None,
+      install: None,
+      chats: None,
+      notice: None,
+      reportable: None,
+      blocked: None,
+      by: core_bus::TypedMessageBy::{ name: "Lin", agent: None, maker: None, runtime: None, picture: None, from: None },
+      waiting: false,
+      followed: None,
+      joined: None,
+      said: None,
+      time: None,
+      options: None,
+      card: None,
+      decision: None,
+      asked: None,
+      elsewhere: None,
+      placed: None,
+      way: None,
+      proposal: None,
+    }
+  }
+  let direct_v = core_bus::TypedChatView::{
+    ..base_v,
+    title: bad,
+    messages: core_bus::Rows::of([mk_msg(1L, None), mk_msg(2L, Some("")), mk_msg(3L, Some("out-1"))]),
+  }
+  let direct = page_chat_head_json(direct_v)
+  em_must(present::cj_string(direct, "title") == Some(fixed), "direct title repaired")
+  let dmsgs = present::cj_arr(direct, "messages")
+  em_must(dmsgs.length() == 2, "direct keeps Some(\"\") and Some(\"out-1\"), drops None")
+  em_must(present::cj_string(dmsgs[0], "outgoing") == Some(""), "direct keeps empty outgoing")
+  em_must(present::cj_string(dmsgs[1], "outgoing") == Some("out-1"), "direct keeps nonempty outgoing")
   c.stop()
   s.dispose()
 }

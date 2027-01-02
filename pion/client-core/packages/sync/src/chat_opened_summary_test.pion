@@ -190,13 +190,16 @@ test "opened summary: column decisions agree with full records" {
     let tone = opened_item_tone(item)
     let malformed = row.1 == "{'process':'running'}" || row.1.starts_with("{'lastTurn'") || row.1.contains("'future'") ||
     row.2.starts_with(",'last'") || doc.contains("startedAt")
-    om_must(present::opened_row_summary_tone(b6a_q(doc)) == (if malformed { None } else { Some(tone) }), "row tone " + doc + " item=" + base_codec::json_stringify(present::typed_to_json(item)))
+    let item_s = base_codec::json_stringify(st_json(item))
+    let want_tone = if malformed { None } else { Some(tone) }
+    om_must(present::opened_row_summary_tone(b6a_q(doc)) == want_tone, "row tone " + doc + " item=" + item_s)
     if row.3 || row.1 == done { om_must(tone == "", "empty tone " + doc) }
     if row.1 == queued { om_must(tone == "run", "queued " + doc) }
     if row.1.starts_with(aborted) && !row.1.starts_with(aborted + "}") && row.1.contains("'need'") { om_must(tone == "need", "aborted lead " + doc) }
     if row.1.starts_with(aborted + "}," + aborted) { om_must(tone == "", "first plain aborted tone " + doc) }
     let view = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None))
-    om_must(j_str(base_codec::json_get(view, "openedSummary").unwrap_or(base_codec::Json::Null), "tone") == opened_item_tone(item), "full tone " + doc + " view=" + b6a_json(view) + " item=" + base_codec::json_stringify(present::typed_to_json(item)))
+    let got_tone = j_str(base_codec::json_get(view, "openedSummary").unwrap_or(base_codec::Json::Null), "tone")
+    om_must(got_tone == opened_item_tone(item), "full tone " + doc + " view=" + b6a_json(view) + " item=" + item_s)
   }
   sh.dispose()
 }

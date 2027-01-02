@@ -4,6 +4,14 @@
 
 import "base_codec"
 import "core_bus"
+import "json"
+
+fn tmj_oracle_json[T : json::WriteJson](v : T) -> base_codec::Json {
+  match base_codec::json_parse(core_bus::strip_null_fields(json::to_string(v), keep_md_in_content=true)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => base_codec::Json::Null
+  }
+}
 
 fn tmj_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -60,7 +68,7 @@ fn tmj_min_msg() -> core_bus::TypedChatMessage {
 }
 
 fn tmj_check_eq(label : String, msg : core_bus::TypedChatMessage) -> Unit {
-  let want = base_codec::json_stringify(typed_to_json(msg))
+  let want = base_codec::json_stringify(tmj_oracle_json(msg))
   let got_uncached = base_codec::json_stringify(typed_chat_message_to_json(msg))
   tmj_must(got_uncached == want, label + " (no cache):\nwant=" + want + "\ngot=" + got_uncached)
   let cache : Map[String, base_codec::Json] = Map::new()
@@ -433,6 +441,315 @@ test "typed_msg_json: int64 boundaries and md_cache sharing" {
   let md1 = base_codec::json_get(j1, "md").unwrap_or(base_codec::Json::Null)
   let md2 = base_codec::json_get(j2, "md").unwrap_or(base_codec::Json::Null)
   tmj_must(physical_equal(md1, md2), "expected cached md AST to be shared by reference")
-  tmj_must(base_codec::json_stringify(j1) == base_codec::json_stringify(typed_to_json(m1)), "j1 matches oracle")
-  tmj_must(base_codec::json_stringify(j2) == base_codec::json_stringify(typed_to_json(m2)), "j2 matches oracle")
+  tmj_must(base_codec::json_stringify(j1) == base_codec::json_stringify(tmj_oracle_json(m1)), "j1 matches oracle")
+  tmj_must(base_codec::json_stringify(j2) == base_codec::json_stringify(tmj_oracle_json(m2)), "j2 matches oracle")
+}
+
+test "typed_msg_json: card contextMd, questions, decision chosenAnswers, and all asks match oracle" {
+  let base = tmj_min_msg()
+  let opt = core_bus::TypedDecisionOption::{ label: "Yes", detail: Some("do it"), recommended: Some(true), closes: Some(false) }
+  let q = core_bus::TypedDecisionQuestion::{
+    question: "Pick?",
+    context: Some("ctx"),
+    context_md: Some(core_bus::TypedMd::{ raw: "{\"a\":null,\"b\":1}" }),
+    quote: Some(core_bus::TypedQuote::{ author: "Lin", text: "hi", comment: "c", ts: Some("1"), role: None, file: None }),
+    multiple: Some(true),
+    optional: Some(false),
+    allow_text: Some(true),
+    placeholder: Some("note"),
+    options: core_bus::Rows::of([opt]),
+  }
+  let base_card = core_bus::TypedMessageCard::{
+    assignee: Some("lin@example.com"),
+    assignee_text: None,
+    assignee_other: None,
+    card_type: "questions",
+    options: Some(core_bus::Rows::of([opt])),
+    multiple: Some(false),
+    questions: Some(core_bus::Rows::of([q])),
+    placeholder: Some("ph"),
+    vault: Some("v"),
+    phone_ask: Some(core_bus::TypedPhoneAsk::{
+      request: "r", reason: "why", status: None, grant_scope: Some("s"), why: None, link: None, lasts: None,
+    }),
+    plugin_ask: Some(core_bus::TypedPluginAsk::{
+      request: "r", ws: "w", kind: "k", plugin_id: "p", version: "1", name: "n",
+      wasm_size: 9007199254740993L, status: None,
+    }),
+    rig_ask: Some(core_bus::TypedRigAsk::{
+      request: "r", rig: "g", name: "n", owner: "o", reason: "y", timeout_kind: "t", timeout_seconds: 60L,
+      session: "s", chat: "c", title: "t", by: "b", status: None, why: None, delivered: Some(true),
+      until: Some(9223372036854775807L), granted_kind: None, granted_seconds: None, device: None, device_name: None, station: None,
+    }),
+    enroll_ask: Some(core_bus::TypedEnrollAsk::{
+      request: "r", ws: "w", name: "n", mode: "m", reason: "y", person: None, status: None, by: None,
+    }),
+    folder_organize_ask: Some(core_bus::TypedFolderOrganizeAsk::{
+      request: "r", ws: "w", reason: "y", person: None, create_count: 1L, update_count: 2L, delete_count: 3L, move_count: 4L,
+      creates: core_bus::Rows::of(["a"]), updates: core_bus::Rows::of([]), deletes: core_bus::Rows::of([]), moves: core_bus::Rows::of([]),
+      status: None, by: None, created: Some(-9007199254740993L), updated: None, deleted: None, applied: None, skipped: None, failed: None,
+    }),
+    vault_ask: Some(core_bus::TypedVaultAsk::{
+      name: "K", reason: "y", timeout_kind: None, timeout_seconds: None, approved_timeout_kind: None, approved_timeout_seconds: None,
+      command: None, mode: "use", hosts: core_bus::Rows::of(["example.com"]), how_text: None, status: None, grant_scope: Some("once"),
+      save: Some(core_bus::TypedVaultSave::{
+        kind: "k", username: Some("u"), filename: None, typed: Some(true),
+        oauth: None, vault_name: None, shared: Some(false),
+      }),
+      describe: Some(core_bus::TypedVaultDescribe::{ name: "K", about: "a", was_about: "b" }),
+      remove: Some(false),
+      browse: Some(core_bus::TypedVaultBrowse::{ workspace: Some("w"), workspaces: Some(2L), items: Some(3L) }),
+      cross: Some(core_bus::TypedVaultCross::{ workspace: "w", workspace_name: "W", vault_name: "V" }),
+      browse_workspaces: Some(2L), browse_items: Some(3L), station: Some("s"), answer: None, lasts: None, mine: Some(true), mine_ask: None,
+      save_targets: Some(core_bus::Rows::of([core_bus::TypedVaultTarget::{ id: "t1", name: "T1", workspace: Some(true) }])),
+      save_plain: Some(false),
+    }),
+    password_ask: Some(core_bus::TypedPasswordAsk::{
+      request: "r", query: Some("q"), uri: None, kind: None, reason: "y", mode: "use", hosts: core_bus::Rows::of(["example.com"]),
+      how_text: None, command: None, timeout_kind: None, timeout_seconds: None, status: None, grant_scope: Some("s"),
+      approved_timeout_kind: None, approved_timeout_seconds: None, provider: Some("1p"), matched_name: Some("m"), answer: None,
+      matched_item: Some(core_bus::TypedPasswordMatch::{
+        id: "id", name: "n", kind: "k", notice_fields: Some(core_bus::Rows::of(["f1"])), env_fields: None,
+      }),
+    }),
+    signin_ask: Some(core_bus::TypedSignInAsk::{
+      id: "s", site: "example.com", origin: None, farview: Some(false), reason: "y",
+      screen: "sc", status: None, why: None, said: None, keep: Some(true), save: None, kept: None,
+    }),
+    login: Some("lg"), station: Some("st"), title: Some("T"), context: Some("ctx"),
+    context_md: Some(core_bus::TypedMd::{ raw: "{\"kind\":\"thought\",\"content\":{\"md\":null,\"x\":null}}" }),
+    quote: None,
+  }
+  let decision = core_bus::TypedMessageDecision::{
+    resolved: true, dismissed: Some(false), chosen: Some("Yes"),
+    chosen_options: Some(core_bus::Rows::of(["Yes"])),
+    chosen_answers: Some(core_bus::Rows::of([core_bus::StringList::of(["a", "b"]), core_bus::StringList::of([])])),
+    chosen_notes: Some(core_bus::Rows::of(["n1"])),
+    text: Some("ok"),
+  }
+  tmj_check_eq("full-card+decision", core_bus::TypedChatMessage::{ ..base, card: Some(base_card), decision: Some(decision) })
+  for r in ["", "null", "{\"a\":null,\"b\":2}", "{\"kind\":\"thought\",\"content\":{\"md\":null,\"x\":null}}"] {
+    let md = Some(core_bus::TypedMd::{ raw: r })
+    tmj_check_eq(
+      "card.context_md=" + r,
+      core_bus::TypedChatMessage::{
+        ..base, card: Some(core_bus::TypedMessageCard::{ ..base_card, questions: None, context_md: md }),
+      },
+    )
+    tmj_check_eq(
+      "question.context_md=" + r,
+      core_bus::TypedChatMessage::{
+        ..base,
+        card: Some(core_bus::TypedMessageCard::{
+          ..base_card,
+          context_md: None,
+          questions: Some(core_bus::Rows::of([core_bus::TypedDecisionQuestion::{ ..q, context_md: md }])),
+        }),
+      },
+    )
+  }
+  let bad_md = Some(core_bus::TypedMd::{ raw: "{bad" })
+  let bad_q = core_bus::TypedMessageCard::{
+    ..base_card,
+    context_md: None,
+    questions: Some(core_bus::Rows::of([core_bus::TypedDecisionQuestion::{ ..q, context_md: bad_md }])),
+  }
+  let jq = typed_chat_message_to_json(core_bus::TypedChatMessage::{ ..base, card: Some(bad_q) })
+  tmj_must(base_codec::json_get(jq, "card") is Some(base_codec::Json::Null), "question.context_md={bad yields null card")
+}
+
+fn tmj_of_bytes(xs : Array[Int]) -> String {
+  let sb = StringBuilder::new()
+  for b in xs { sb.write_byte(b as Byte) }
+  sb.to_string()
+}
+
+fn tmj_bytes_eq(a : String, b : String) -> Bool {
+  let x = a.to_bytes()
+  let y = b.to_bytes()
+  if x.length() != y.length() { return false }
+  for i in 0..<x.length() {
+    if x[i] != y[i] { return false }
+  }
+  true
+}
+
+test "typed_msg_json: invalid card context_md yields null card without failing message" {
+  let base = tmj_min_msg()
+  let bad_card = core_bus::TypedMessageCard::{
+    assignee: None, assignee_text: None, assignee_other: None, card_type: "options",
+    options: None, multiple: None, questions: None, placeholder: None, vault: None,
+    phone_ask: None, plugin_ask: None, rig_ask: None, enroll_ask: None, folder_organize_ask: None,
+    vault_ask: None, password_ask: None, signin_ask: None, login: None, station: None,
+    title: Some("T"), context: None, context_md: Some(core_bus::TypedMd::{ raw: "{bad" }), quote: None,
+  }
+  let msg = core_bus::TypedChatMessage::{ ..base, card: Some(bad_card) }
+  let j = typed_chat_message_to_json(msg)
+  tmj_must(j is base_codec::Json::Obj(_), "message stays an object")
+  tmj_must(base_codec::json_get(j, "card") is Some(base_codec::Json::Null), "card becomes null")
+  tmj_must(cj_string(j, "text") == Some("hello"), "other fields kept")
+}
+
+test "typed_msg_json: invalid UTF-8 repaired on ToTree/card fields while raw msg.text untouched" {
+  let bad = tmj_of_bytes([0x61, 0xFF, 0xF0, 0x9F])
+  let fixed = "a\u{FFFD}\u{FFFD}\u{FFFD}"
+  let base = tmj_min_msg()
+  let opt = core_bus::TypedDecisionOption::{ label: bad, detail: None, recommended: None, closes: None }
+  let q = core_bus::TypedDecisionQuestion::{
+    question: bad, context: Some(bad), context_md: None, quote: None,
+    multiple: None, optional: None, allow_text: None, placeholder: Some(bad),
+    options: core_bus::Rows::of([opt]),
+  }
+  let card = core_bus::TypedMessageCard::{
+    assignee: Some(bad), assignee_text: None, assignee_other: None, card_type: bad,
+    options: Some(core_bus::Rows::of([opt])), multiple: None, questions: Some(core_bus::Rows::of([q])),
+    placeholder: Some(bad), vault: None, phone_ask: None, plugin_ask: None, rig_ask: None,
+    enroll_ask: None, folder_organize_ask: None, vault_ask: None, password_ask: None, signin_ask: None,
+    login: None, station: None, title: Some(bad), context: Some(bad), context_md: None, quote: None,
+  }
+  let msg = core_bus::TypedChatMessage::{
+    ..base,
+    text: bad,
+    options: Some(core_bus::Rows::of([opt])),
+    card: Some(card),
+  }
+  let j = typed_chat_message_to_json(msg)
+  match base_codec::json_get(j, "text") {
+    Some(base_codec::Json::Str(s)) => tmj_must(tmj_bytes_eq(s, bad), "msg.text raw bytes preserved")
+    _ => tmj_must(false, "msg.text missing")
+  }
+  let opts = cj_arr(j, "options")
+  tmj_must(opts.length() == 1 && cj_string(opts[0], "label") == Some(fixed), "options[0].label repaired")
+  let cj = cj_at(j, "card")
+  for k in ["assignee", "type", "placeholder", "title", "context"] {
+    tmj_must(cj_string(cj, k) == Some(fixed), "card." + k + " repaired")
+  }
+  let qs = cj_arr(cj, "questions")
+  for k in ["question", "context", "placeholder"] {
+    tmj_must(cj_string(qs[0], k) == Some(fixed), "question." + k + " repaired")
+  }
+}
+
+test "typed_msg_json: duplicate createdAt key in time preserves raw entries in order" {
+  let base = tmj_min_msg()
+  let msg = core_bus::TypedChatMessage::{
+    ..base,
+    time: Some(core_bus::Fields::of([
+      core_bus::TypedSaidAtEntry::{
+        key: "createdAt",
+        at: core_bus::TypedSaidAt::{ ago: "first", full: "2026-12-27 00:00" },
+      },
+      core_bus::TypedSaidAtEntry::{
+        key: "createdAt",
+        at: core_bus::TypedSaidAt::{ ago: "last", full: "2026-12-27 00:01" },
+      },
+    ])),
+  }
+  let j = typed_chat_message_to_json(msg)
+  match cj_at(j, "time") {
+    base_codec::Json::Obj(fs) => {
+      tmj_must(fs.length() == 2, "duplicate createdAt keys preserved without dedup")
+      tmj_must(cj_string(fs[0].1, "ago") == Some("first"), "first entry kept first")
+      tmj_must(cj_string(fs[1].1, "ago") == Some("last"), "second entry kept second")
+    }
+    _ => tmj_must(false, "time missing")
+  }
+}
+
+test "typed_msg_json: raw paths keep invalid bytes while typed_to_json paths repair to U+FFFD" {
+  let bad = tmj_of_bytes([0x61, 0xFF, 0xF0, 0x9F])
+  let k_ff = tmj_of_bytes([0xFF])
+  let k_fe = tmj_of_bytes([0xFE])
+  let fixed = "a\u{FFFD}\u{FFFD}\u{FFFD}"
+  let base = tmj_min_msg()
+  let att = core_bus::TypedChatAttachment::{
+    name: "f",
+    path: bad,
+    size: 1L,
+    width: None,
+    height: None,
+    thumbhash: None,
+    duration: None,
+    frames: None,
+    owner: None,
+    upload: None,
+    sub: None,
+    unsigned: None,
+    join: None,
+    old_station: None,
+    held: None,
+    pv: None,
+  }
+  let q = core_bus::TypedQuote::{ author: "Lin", text: bad, comment: "", ts: None, role: None, file: None }
+  let opt = core_bus::TypedDecisionOption::{ label: bad, detail: None, recommended: None, closes: None }
+  let card = core_bus::TypedMessageCard::{
+    assignee: None,
+    assignee_text: None,
+    assignee_other: None,
+    card_type: "options",
+    options: Some(core_bus::Rows::of([opt])),
+    multiple: None,
+    questions: None,
+    placeholder: None,
+    vault: None,
+    phone_ask: None,
+    plugin_ask: None,
+    rig_ask: None,
+    enroll_ask: None,
+    folder_organize_ask: None,
+    vault_ask: None,
+    password_ask: None,
+    signin_ask: None,
+    login: None,
+    station: None,
+    title: Some(bad),
+    context: None,
+    context_md: None,
+    quote: Some(q),
+  }
+  let msg = core_bus::TypedChatMessage::{
+    ..base,
+    attachments: core_bus::Rows::of([att]),
+    quotes: core_bus::Rows::of([q]),
+    by: core_bus::TypedMessageBy::{ name: bad, agent: None, maker: None, runtime: None, picture: None, from: Some(bad) },
+    time: Some(core_bus::Fields::of([
+      core_bus::TypedSaidAtEntry::{ key: k_ff, at: core_bus::TypedSaidAt::{ ago: "a", full: "f1" } },
+      core_bus::TypedSaidAtEntry::{ key: k_fe, at: core_bus::TypedSaidAt::{ ago: "b", full: "f2" } },
+    ])),
+    options: Some(core_bus::Rows::of([opt])),
+    card: Some(card),
+  }
+  let j = typed_chat_message_to_json(msg)
+  let raw_check = fn(v : base_codec::Json, key : String, label : String) -> Unit {
+    match base_codec::json_get(v, key) {
+      Some(base_codec::Json::Str(s)) => tmj_must(tmj_bytes_eq(s, bad), label)
+      _ => tmj_must(false, label + " missing")
+    }
+  }
+  raw_check(cj_arr(j, "attachments")[0], "path", "attachments[0].path keeps raw bytes")
+  raw_check(cj_arr(j, "quotes")[0], "text", "quotes[0].text keeps raw bytes")
+  raw_check(cj_at(j, "by"), "name", "by.name keeps raw bytes")
+  raw_check(cj_at(j, "by"), "from", "by.from keeps raw bytes")
+  match cj_at(j, "time") {
+    base_codec::Json::Obj(fs) => {
+      tmj_must(fs.length() == 2, "distinct invalid UTF-8 time keys kept separate")
+      tmj_must(tmj_bytes_eq(fs[0].0, k_ff) && tmj_bytes_eq(fs[1].0, k_fe), "raw time keys preserved")
+    }
+    _ => tmj_must(false, "time missing")
+  }
+  let cj = cj_at(j, "card")
+  tmj_must(cj_string(cj, "title") == Some(fixed), "card.title repaired")
+  tmj_must(cj_string(cj_at(cj, "quote"), "text") == Some(fixed), "card.quote.text repaired")
+  tmj_must(cj_string(cj_arr(j, "options")[0], "label") == Some(fixed), "options[0].label repaired")
+}
+
+test "typed_msg_json: nesting depth 125 matches oracle byte-for-byte" {
+  let sb = StringBuilder::new()
+  for _ in 0..<125 { sb.write_string("{\"a\":") }
+  sb.write_string("{\"drop\":null,\"keep\":1}")
+  for _ in 0..<125 { sb.write_char('}') }
+  let raw = sb.to_string()
+  let base = tmj_min_msg()
+  tmj_check_eq("depth-125-words", core_bus::TypedChatMessage::{ ..base, words: Some(core_bus::TypedMd::{ raw }) })
+  tmj_check_eq("depth-125-md", core_bus::TypedChatMessage::{ ..base, md: Some(core_bus::TypedMd::{ raw }) })
 }
