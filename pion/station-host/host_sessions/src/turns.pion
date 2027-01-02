@@ -694,6 +694,7 @@ fn start_runner_from_login_inner(w : World, s : Scope, e : SessionEngine, db : s
   let steer : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   circuit_turn_started(Some(w),db,owner,key,profile_id,text_column(row,"runtime"),owner.wall_ms(w))
   team_try_begun(Some(w),db,owner,key,profile_id,text_column(row,"runtime"),text_column(row,"model"),owner.wall_ms(w))
+  model_begun(w,db,owner,key,row)
   prior.push(profile_id)
   let base_steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact) && (!(spec.runtime is Vibe) || has_in_proc || spec.bridge_script.is_some())
   let plugin_steerable = if spec.runtime is Acp && !compact {

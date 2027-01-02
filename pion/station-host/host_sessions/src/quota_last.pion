@@ -1,8 +1,10 @@
 import "base_codec"
 import "sql_db"
 
-// The allowance an account last had, kept beside a reading that failed (`last` of `quota_json`): shown greyed with its
-// age, never read by the account pick, the limits or the scheduling world, which read `state` and `windows` alone.
+// What was last read of an account's allowance, kept with the reading after it. Beside one that failed it is the whole
+// (`last` of `quota_json`): shown greyed with its age, never read by the account pick, the limits or the scheduling
+// world, which read `state` and `windows` alone. Among the `windows` of one that worked it is what was used up of a model
+// group which that one says nothing of, and counts as read there (`with_groups_left_out`).
 
 fn quota_num(q : base_codec::Json, key : String) -> Option[Int64] {
   match prop(q, key) { Num(n, _) if n == n && n > 0.0 && n < 9.0e15 => Some(n.to_int64()); _ => None }
@@ -27,17 +29,42 @@ fn quota_windows_standing(q : base_codec::Json, key : String, checked_at : Int64
   out
 }
 
-/// `clean`, a reading to keep in the place of `stored`, with what was last read of the allowance where it failed or
-/// hit its limit (`unavailable` or `limited`, but for a login that is over): `stored`'s own windows, or the `last` it
-/// carried on.
+/// `clean`, a reading that worked, with the used-up windows last read (in `from`) of a model group that it says nothing of:
+/// Antigravity at times tells one of its two alone, and what is used up is so until it refills. Nothing else of that
+/// group goes on: others may have used it since, and it would say that the group was read, or that its limit is over.
+fn with_groups_left_out(from : base_codec::Json, clean : base_codec::Json, now : Int64) -> base_codec::Json {
+  let read = arr_of(clean, "windows")
+  let told : Array[String] = []
+  for w in read { told.push(field(w, "scope")) }
+  // (beside a group's own, a window of one model says nothing of what that model shares with others)
+  let by_group = told.contains("gemini") || told.contains("3p")
+  let gemini : Array[base_codec::Json] = []
+  let third : Array[base_codec::Json] = []
+  for w in arr_of(from, "windows") {
+    let group = field(w, "scope")
+    if group != "gemini" && group != "3p" { continue }
+    if if by_group { told.contains(group) || told.contains("") } else { reading_tells_of(clean, group) } { continue }
+    if window_exhausted_active(w, now) && quota_num(w, "resetsAt") is Some(_) { (if group == "gemini" { gemini } else { third }).push(w) }
+  }
+  if gemini.length() + third.length() == 0 { return clean }
+  // (Gemini's first, as where both are told)
+  gemini.extend(read)
+  gemini.extend(third)
+  with_key(clean, "windows", base_codec::json_arr(gemini))
+}
+
+/// `clean`, a reading to keep in the place of `stored`, with what was last read of the allowance (`stored`'s own windows,
+/// or the `last` it carried on) where it failed or hit its limit (`unavailable` or `limited`, but for a login that is
+/// over), or leaves some of it out (`with_groups_left_out`).
 fn with_last_reading(stored : Option[base_codec::Json], clean : base_codec::Json, signed_out : Bool, now : Int64) -> base_codec::Json {
   let clean_state = field(clean, "state")
-  if signed_out || (clean_state != "unavailable" && clean_state != "limited") { return clean }
+  if signed_out || (clean_state != "ok" && clean_state != "unavailable" && clean_state != "limited") { return clean }
   let from = match stored {
     Some(q) if field(q, "state") == "ok" => q
     Some(q) if field(q, "state") == "unavailable" || field(q, "state") == "limited" => prop(q, "last")
     _ => return clean
   }
+  if clean_state == "ok" { return with_groups_left_out(from, clean, now) }
   let checked_at = match quota_num(from, "checkedAt") { Some(at) => at; None => return clean }
   let windows = quota_windows_standing(from, "windows", checked_at, now)
   let scoped = quota_windows_standing(from, "scoped", checked_at, now)

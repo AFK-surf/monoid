@@ -592,7 +592,7 @@ fn cap_decide(
     let ws = optional(text_column(row, "ws")).unwrap_or(home.unwrap_or(""))
     let model = optional(text_column(row, "model"))
     let entry = profile_entry_of(cfg, prof_id).unwrap_or(base_codec::json_null())
-    let eff_model = if model.is_some() { model } else { effective_profile_default_model(entry) }
+    let eff_model = if model.is_some() { model } else { unnamed_model(db, owner.data, entry, rt) }
     let group = spent_scope(rt == "agy" || entry_runs_agy(entry), snap.status(prof_id).quota, eff_model, grok=grok_subscription(entry))
     let health = snap.health_at(prof_id, Some(owner), now_ms, account_key=account, group~, model=eff_model)
     let quota = station_drivers::quota_for_model(health.quota, eff_model)

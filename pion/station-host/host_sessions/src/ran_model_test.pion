@@ -1,0 +1,142 @@
+import "base_codec"
+import "station_drivers"
+import "station_jobs"
+import "station_sys"
+
+// An Antigravity turn counts for the model that its process says it runs on (acp_warm.pion `tells_model`, run_changed.pion
+// `model_told`). A chat that names no model asks for the default of its account, and where the account's last check leaves
+// that out for nothing: a process used again goes on with what it had, a new one begins on one of its own. And a process can
+// refuse what it is asked for.
+
+// A CLI whose session opens on the model `on`. It goes over to another that it is asked for where `takes` does, and ends a
+// prompt as `ends` says: "" as it should, "-" never, else refused with these words.
+struct RmtCli {
+  mut on : String
+  mut takes : Bool
+  mut ends : String
+}
+
+fn RmtCli::io(self : RmtCli) -> AgentIo {
+  ScriptedIo::new([], fn(line : String) -> Option[String] {
+    let asked = pjson(line)
+    let answer = match field(asked, "method") {
+      "session/new" | "session/load" => "\"result\":{\"sessionId\":\"s-1\",\"models\":{\"currentModelId\":\"" + self.on + "\",\"availableModels\":[{\"modelId\":\"gemini-2.5-pro\"},{\"modelId\":\"claude-opus-4-5\"}]}}"
+      "session/set_model" if !self.takes => "\"error\":{\"code\":-32603,\"message\":\"busy\"}"
+      "session/set_model" => { self.on = field(prop(asked, "params"), "modelId"); "\"result\":{}" }
+      "session/prompt" if self.ends == "-" => return None
+      "session/prompt" if self.ends != "" => "\"error\":{\"code\":429,\"message\":\"" + self.ends + "\"}"
+      "session/prompt" => "\"result\":{\"stopReason\":\"end_turn\"}"
+      _ => "\"result\":{}"
+    }
+    Some("{\"jsonrpc\":\"2.0\",\"id\":\"" + field(asked, "id") + "\"," + answer + "}")
+  }).io()
+}
+
+test "an Antigravity turn counts for the model that its process is on, whatever its chat would start with by then" (w : World) {
+  station_sys::set_world(w)
+  let both = ["gemini-2.5-pro", "claude-opus-4-5"]
+  let listed = both.join("\",\"")
+  // The account is set to one of them, and by the chat's second turn lists the other alone. That turn asks for nothing, of
+  // the process of the first ("goes on") or of a new one ("begins"), or for the other, which its process takes or refuses.
+  for how in ["goes on", "begins", "takes", "refuses"] {
+    for set_to in both {
+      let other = if set_to == both[0] { both[1] } else { both[0] }
+      let asks = how == "takes" || how == "refuses"
+      let ran = if how == "goes on" || how == "refuses" { set_to } else { other }
+      let (group, other_group) = if ran == both[0] { ("gemini", "3p") } else { ("3p", "gemini") }
+      let what = "set to " + set_to + ", " + how + ": "
+      let rules = if asks { ",\"modelPolicy\":\"allowlist\",\"allowedModels\":[\"" + listed + "\"]" } else { "" }
+      let (dir, engine, db) = rpf_station("ran-model", "{\"profiles\":[{\"id\":\"ag\",\"name\":\"ag\",\"runtime\":\"agy\",\"home\":\"homes/ag\",\"access\":{\"kind\":\"subscription\"},\"model\":\"" + set_to + "\",\"models\":[\"" + listed + "\"]" + rules + "}]}")
+      debug_assert(station_sys::mkdir_p(dir + "/homes/ag"), "its home")
+      rpf_insert_session(db, dir, "s-own", 1L, "ag", 1)
+      debug_assert(db.exec("UPDATE sessions SET runtime='agy',model=NULL").is_ok() && db.exec("UPDATE threads SET title='Named'").is_ok(), "it names none")
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let clock = ActorClock::new(MW_NOW, 5000L)
+      let (runs, spec) = (warm_input(""), warm_spec(station_drivers::RuntimeKind::Agy))
+      let owner = TurnOwner::{ ..wt_test_owner(dir), box: runs.sessions, port: 39999, hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: Some(launches), suppress_host_daemons: true }) }
+      let row = fn() -> Map[String, base_codec::Json] { ma_row(db, "SELECT * FROM sessions WHERE key='s-own'") }
+      let limits = fn() -> String { let out : Array[String] = []; for g in ["", "gemini", "3p"] { if fo_spent_row(db, "ag@example.com", g) is Some(_) { out.push(g) } }; out.join(",") }
+      let cli = RmtCli::{ on: set_to, takes: how == "takes", ends: "" }
+      let mut process = AcpProcess::new(cli.io(), spec, runs, AgyState::unwatched())
+      let turn = fn(s : Scope, id : String) -> Unit {
+        clock.advance(1000L)
+        r2_seed_turn(db, "s-own", id, "ag", "message", clock.now_wall())
+        debug_assert(start_runner(w, s, engine, db, owner, row(), "s-own", id, "hi", false).is_ok(), what + id + " begins")
+        let input = RunnerInput::{ ..runs, key: "s-own", turn: id, model: asked_model(w, db, dir, row()) }
+        let failed = [TurnFailKind::Other]
+        let error = match acp_exchange(None, process, spec, rdl_prompt_json("hi"), input, input.stop, fail_kind=failed) { Ok(_) => None; Err(e) => Some(e) }
+        for r in rdl_drain_requests(owner.box) { match r { RanModel(key, of, model) => model_told(owner, key, of, model); _ => () } }
+        clock.advance(5000L)
+        if error is None { debug_assert(db.run("UPDATE turns SET declared='all_done' WHERE id=?1", [base_codec::json_str(id)]).is_ok(), "its end") }
+        let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "s-own", id, error, dir, clock.now_wall(), clock.now_mono(), fail_kind=failed[0])
+      }
+      scope(w, fn(s : Scope) -> Unit {
+        bpr_launcher(s, launches, Channel::new(8))
+        fo_set_status(db, "ag", grl_check("ag", both), "")
+        turn(s, "t-1")
+        fo_set_status(db, "ag", grl_check("ag", [other]), "")
+        debug_assert(cli.on == set_to && asked_model(w, db, dir, row()) == (if asks { other } else { "" }), what + "on " + cli.on + ", then asks for \"" + asked_model(w, db, dir, row()) + "\"")
+        if how == "begins" {
+          cli.on = other
+          process = AcpProcess::new(cli.io(), spec, runs, AgyState::unwatched())
+        }
+        // (one that comes through ends the limit of its own group alone)
+        for g in [group, other_group] { owner.failover.mark_spent_for_limit(db, "ag@example.com", false, false, "rate limit exceeded", clock.now_wall(), group=g) }
+        turn(s, "t-2")
+        debug_assert(cli.on == ran && limits() == other_group, what + "on " + cli.on + ", left are limits of: " + limits())
+        // (one that meets a limit: it is that group's, and the chat is told when that one is back)
+        owner.failover.reset_allowance(db, "ag", account_key="ag@example.com")
+        fo_set_status(db, "ag", grl_check("ag", [other]), mw_read(clock.now_wall(), [mw_window(group, 100, back_at=MW_NOW + MW_BACK), mw_window(other_group, 100, back_at=MW_NOW + MW_BACK * 2L)]))
+        cli.ends = "rate limit exceeded"
+        turn(s, "t-3")
+        let told = match detail_sf_meta_json(text_column(ma_row(db, "SELECT detail FROM turns WHERE id='t-3'"), "detail")) { Some(meta) => handoff_json_i64(meta, "resetAt", MW_NOW); None => panic(what + "nothing told") }
+        debug_assert(cli.on == ran && limits() == group && told == MW_NOW + MW_BACK, what + "on " + cli.on + ", at a limit of: " + limits() + ", back after " + (told - MW_NOW).to_string())
+        launches.close()
+      })
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    }
+  }
+}
+
+test "an Antigravity process says its model as its prompt goes, and again to the station that takes its turn over" (w : World) {
+  station_sys::set_world(w)
+  let input = warm_input("")
+  let told = fn() -> String {
+    let out : Array[String] = []
+    for r in rdl_drain_requests(input.sessions) { match r { RanModel(key, turn, model) => out.push(key + " " + turn + " " + model); _ => () } }
+    out.join(",")
+  }
+  // Each: the runtime, what its session says it is on, what is told. (A level is no part of a model. Of no other runtime is
+  // one told: a chat on Grok counts for what it names.)
+  for k in [
+    (station_drivers::RuntimeKind::Agy, "claude-opus-4-5", "chat:k t-1 claude-opus-4-5"), (station_drivers::RuntimeKind::Agy, "gemini-3-pro-high", "chat:k t-1 gemini-3-pro"),
+    (station_drivers::RuntimeKind::Agy, "", ""), (station_drivers::RuntimeKind::Grok, "grok-5", ""),
+  ] {
+    let (runtime, on, says) = k
+    let (what, spec) = (station_drivers::runtime_kind_to_str(runtime) + " on \"" + on + "\": ", warm_spec(runtime))
+    let first = AcpProcess::new(RmtCli::{ on: on, takes: true, ends: "-" }.io(), spec, input, AgyState::unwatched())
+    debug_assert(acp_exchange(None, first, spec, rdl_prompt_json("hi"), input, input.stop).is_err() && first.owner != "", what + "its turn is still under way")
+    let said = told()
+    debug_assert(said == says, what + "told \"" + said + "\"")
+    // (by the record that the station before left; after a crash there is none, and nobody knows)
+    for left in [pjson(first.snapshot("r-1")), base_codec::json_null()] {
+      let ends = ScriptedIo::new(["{\"jsonrpc\":\"2.0\",\"id\":\"" + first.owner + "\",\"result\":{\"stopReason\":\"end_turn\"}}"], fn(_ : String) -> Option[String] { None })
+      let next = AcpProcess::new(ends.io(), spec, input, AgyState::unwatched())
+      next.take(left, "s-1", input.mcp_url, true)
+      debug_assert(acp_exchange(None, next, spec, "", input, input.stop).is_ok(), what + "its turn ends")
+      let again = told()
+      debug_assert(again == (if left is Null { "" } else { says }), what + "the next station is told \"" + again + "\"")
+    }
+  }
+}
+
+test "a model that a process says of a turn no longer under way changes nothing" {
+  let owner = wt_test_owner("/tmp/none")
+  owner.active.set("s-own", r2_make_run("ag", "t-2", ["ag"]))
+  owner.failover.turn_ends.ran.set("s-own", ("ag", "gemini-2.5-pro"))
+  for late in [("s-own", "t-1"), ("s-other", "t-2")] { model_told(owner, late.0, late.1, "claude-opus-4-5") }
+  debug_assert(owner.failover.turn_ends.ran["s-own"] == ("ag", "gemini-2.5-pro") && owner.failover.turn_ends.ran.length() == 1, "as it was")
+  model_told(owner, "s-own", "t-2", "claude-opus-4-5")
+  debug_assert(owner.failover.turn_ends.ran["s-own"] == ("ag", "claude-opus-4-5"), "its own")
+}

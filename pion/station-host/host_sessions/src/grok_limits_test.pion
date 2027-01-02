@@ -1,0 +1,153 @@
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_sys"
+
+// What a limit on a Grok account counts for. A Grok process is asked for a model only where its chat names one
+// (acp_warm.pion `acp_retune`): one used again for a chat that names none goes on with what it had, which nothing here
+// knows. Such a turn counts for what its chat names by its end, else for the default that its account is set to, listed by
+// then or not (launch.pion `unnamed_on`, run_changed.pion `model_begun`).
+
+// Grok accounts, each: its id, the models it may run, the one it is set to.
+fn grl_config(accounts : Array[(String, Array[String], String)]) -> String {
+  let rows : Array[String] = []
+  for a in accounts {
+    let (id, models, set_to) = a
+    let may = "[\"" + models.join("\",\"") + "\"]"
+    rows.push("{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"grok\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"thirdPartyModels\":true,\"model\":\"" + set_to + "\",\"models\":" + may + ",\"modelPolicy\":\"allowlist\",\"allowedModels\":" + may + "}")
+  }
+  "{\"profiles\":[" + rows.join(",") + "]}"
+}
+
+fn grl_check(id : String, listed : Array[String]) -> String { "{\"state\":\"ok\",\"account\":\"" + id + "@example.com\",\"models\":[\"" + listed.join("\",\"") + "\"]}" }
+
+// The groups of `ac`'s models that are at their limits.
+fn grl_limits(db : sql_db::Db) -> String {
+  let out : Array[String] = []
+  for group in ["", "grok", "grok-3p"] { if fo_spent_row(db, "ac@example.com", group) is Some(_) { out.push(group) } }
+  out.join(",")
+}
+
+test "on Grok a chat that names no model counts for the default its account is set to, listed by then or not" (w : World) {
+  station_sys::set_world(w)
+  // Each: what the account is set to and that one's group, what alone is listed by then and that one's group.
+  for k in [("grok-5", "grok", "vendor/1", "grok-3p"), ("vendor/1", "grok-3p", "grok-5", "grok")] {
+    let (set_to, group, listed, other) = k
+    let what = "set to " + set_to + ", " + listed + " listed: "
+    // (beside it an account for each of the two models)
+    let text = grl_config([("ac", ["grok-5", "vendor/1"], set_to), ("has", [set_to], set_to), ("lacks", [listed], listed)])
+    let cfg = sched_j(text)
+    let (dir, engine, db) = rpf_station("grok-default", text)
+    let owner = wt_test_owner(dir)
+    rpf_insert_session(db, dir, "s-own", 1L, "ac", 1)
+    debug_assert(db.exec("UPDATE sessions SET runtime='grok',model=NULL").is_ok(), "it names none")
+    for of in [("ac", listed), ("has", set_to), ("lacks", listed)] { fo_set_status(db, of.0, grl_check(of.0, [of.1]), "") }
+    let row = fn() -> Map[String, base_codec::Json] { ma_row(db, "SELECT * FROM sessions WHERE key='s-own'") }
+    let leaves = fn(at : Int64) -> Bool { profile_needs_preturn_failover_with_config(db, owner, cfg, at, "grok", "ac", None) }
+    let goes_on = fn(at : Int64) -> Int64 { session_refills_at(w, db, owner, row(), at) - at }
+    // (a chat that waits on `lacks`, and may go on on `ac` too)
+    owner.failover.mark_spent_for_limit(db, "lacks@example.com", false, false, "rate limit exceeded", MW_NOW, group=other)
+    let moves = fn(at : Int64) -> Bool {
+      let r = row()
+      r.set("profile", base_codec::json_str("lacks"))
+      r.set("profiles", base_codec::json_str("[\"lacks\",\"ac\"]"))
+      r.set("profile_pinned", base_codec::json_int(0))
+      session_refills_at(w, db, owner, r, at) == at
+    }
+    let ends = fn(turn : String, at : Int64, error : Option[String]) -> Unit {
+      r2_seed_turn(db, "s-own", turn, "ac", "message", at - 1000L)
+      if error is None { debug_assert(db.run("UPDATE turns SET declared='all_done' WHERE id=?1", [base_codec::json_str(turn)]).is_ok(), "its end") }
+      owner.active.set("s-own", r2_make_run("ac", turn, ["ac"]))
+      let _ = actor_handle_ended_with(None, None, engine, db, owner, "s-own", turn, error, dir, at, at - MW_NOW, fail_kind=if error is None { TurnFailKind::Other } else { TurnFailKind::RateLimit })
+    }
+    // (at its limit)
+    ends("t-limit", MW_NOW + 5000L, Some("rate limit exceeded"))
+    debug_assert(grl_limits(db) == group && leaves(MW_NOW + 6000L), what + "a limit of " + grl_limits(db))
+    debug_assert(goes_on(MW_NOW + 6000L) > station_drivers::SPENT_FOR_MS, what + "it waits " + goes_on(MW_NOW + 6000L).to_string())
+    debug_assert(!moves(MW_NOW + 6000L), what + "nor does one go on there from `lacks`")
+    // (a turn that comes through ends that limit alone)
+    owner.failover.mark_spent_for_limit(db, "ac@example.com", false, false, "rate limit exceeded", MW_NOW + 6000L, group=other)
+    ends("t-through", MW_NOW + 20_000L, None)
+    debug_assert(grl_limits(db) == other && !leaves(MW_NOW + 21_000L), what + "left is a limit of " + grl_limits(db))
+    debug_assert(goes_on(MW_NOW + 21_000L) <= station_drivers::SPENT_FOR_MS, what + "it waits " + goes_on(MW_NOW + 21_000L).to_string() + " for the other")
+    debug_assert(moves(MW_NOW + 21_000L), what + "one goes on there from `lacks`")
+    // (and where the account takes no more chats, it may go on where that model runs)
+    let next = match cap_alternative(Some(w), db, owner, cfg, Some("W1"), row(), "grok", "ac", MW_NOW + 21_000L) { Some(p) => p.id; None => "none" }
+    debug_assert(next == "has", what + "it may go on " + next)
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}
+
+test "a Grok turn counts for the model that its chat named as it began, one that named none for what its chat names by the end" (w : World) {
+  station_sys::set_world(w)
+  // Each: the default of the account and that one's group, the other model and that one's group.
+  for k in [("grok-5", "grok", "vendor/1", "grok-3p"), ("vendor/1", "grok-3p", "grok-5", "grok")] {
+    let (set_to, group, other, other_group) = k
+    // (how it ends: at a limit, or as it should)
+    for words in ["rate limit exceeded", ""] {
+      let (dir, engine, db) = rpf_station("grok-named", grl_config([("ac", ["grok-5", "vendor/1"], set_to)]))
+      debug_assert(station_sys::mkdir_p(dir + "/homes/ac"), "its home")
+      rpf_insert_session(db, dir, "s-own", 1L, "ac", 1)
+      debug_assert(db.exec("UPDATE sessions SET runtime='grok'").is_ok() && db.exec("UPDATE threads SET title='Named'").is_ok(), "on Grok")
+      fo_set_status(db, "ac", grl_check("ac", ["grok-5", "vendor/1"]), "")
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let clock = ActorClock::new(MW_NOW, 5000L)
+      let owner = TurnOwner::{ ..wt_test_owner(dir), port: 39999, hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: Some(launches), suppress_host_daemons: true }) }
+      let names = fn(model : String) -> Unit { debug_assert(db.exec("UPDATE sessions SET model=" + (if model == "" { "NULL" } else { "'" + model + "'" })).is_ok(), "named") }
+      scope(w, fn(s : Scope) -> Unit {
+        bpr_launcher(s, launches, Channel::new(8))
+        // Each turn of the chat, one after the other: what it names as it begins and by its end, whether that counts for
+        // the other model. (The one that names none after a turn on the other may still be on that.)
+        for i, t in [(other, set_to, true), ("", other, true), ("", "", false), (set_to, other, false)] {
+          let what = set_to + ", named \"" + t.0 + "\", then \"" + t.1 + "\", ends \"" + words + "\": "
+          let id = "t-" + i.to_string()
+          owner.failover.reset_allowance(db, "ac", account_key="ac@example.com")
+          if words == "" { for g in ["grok", "grok-3p"] { owner.failover.mark_spent_for_limit(db, "ac@example.com", false, false, "rate limit exceeded", clock.now_wall(), group=g) } }
+          clock.advance(5000L)
+          names(t.0)
+          r2_seed_turn(db, "s-own", id, "ac", "message", clock.now_wall())
+          debug_assert(start_runner(w, s, engine, db, owner, ma_row(db, "SELECT * FROM sessions WHERE key='s-own'"), "s-own", id, "hi", false).is_ok(), what + "it begins")
+          names(t.1)
+          clock.advance(5000L)
+          if words == "" { debug_assert(db.run("UPDATE turns SET declared='all_done' WHERE id=?1", [base_codec::json_str(id)]).is_ok(), "its end") }
+          let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "s-own", id, if words == "" { None } else { Some(words) }, dir, clock.now_wall(), clock.now_mono(), fail_kind=if words == "" { TurnFailKind::Other } else { TurnFailKind::RateLimit })
+          debug_assert(grl_limits(db) == (if (words == "") == t.2 { group } else { other_group }), what + "the limits are of: " + grl_limits(db))
+        }
+        launches.close()
+      })
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    }
+  }
+}
+
+test "at a limit of another provider's model on Grok its chat is told when it is back by upstream's words alone" (w : World) {
+  station_sys::set_world(w)
+  let week = grok_usage_quota_of(pjson("{\"status\":\"ok\",\"period\":\"weekly\",\"usedPercent\":100,\"resetsAt\":" + (MW_NOW + MW_BACK).to_string() + "}"), host_upkeep::words_for("en"), MW_NOW)
+  // (beside it the credits its account was given for such models, used up: they run out, and never refill)
+  let credits = grok_with_credit_grants(week, pjson("{\"grants\":[{\"displayName\":\"Third-Party Model Credits\",\"percentUsed\":100,\"expiresAtMs\":" + (MW_NOW + MW_BACK * 2L).to_string() + "}]}"), MW_NOW)
+  debug_assert(values(prop(credits, "windows")).length() == 2, "both are read")
+  // ("": nobody knows which model it runs. That is one of Grok's own)
+  for model in ["grok-5", "vendor/1", ""] {
+    let known = model != ""
+    let (dir, engine, db) = rpf_station("ran-model-time", if known { grl_config([("ac", ["grok-5", "vendor/1"], model)]) } else { "{\"profiles\":[{\"id\":\"ac\",\"name\":\"ac\",\"runtime\":\"grok\",\"home\":\"homes/ac\",\"access\":{\"kind\":\"subscription\"}}]}" })
+    let owner = wt_test_owner(dir)
+    rpf_insert_session(db, dir, "s-own", 1L, "ac", 1)
+    for read in [week, credits] {
+      fo_set_status(db, "ac", if known { grl_check("ac", ["grok-5", "vendor/1"]) } else { MW_CHECK }, base_codec::json_stringify(read))
+      for named in (if known { ["NULL", "'" + model + "'"] } else { ["NULL"] }) {
+        debug_assert(db.exec("UPDATE sessions SET runtime='grok',model=" + named).is_ok(), "the chat")
+        for said in ["", ", resetsAt: " + (MW_NOW + 60_000L).to_string()] {
+          let told = build_rate_limit_failure_meta(db, owner, "s-own", "t-own", "ac", "rate limit exceeded" + said, TurnFailKind::RateLimit, MW_NOW, None, None, false, w_opt=Some(w)).reset_at
+          let back = if said != "" { Some(MW_NOW + 60_000L) } else if model == "vendor/1" { None } else { Some(MW_NOW + MW_BACK) }
+          debug_assert(told == back, "\"" + model + "\", the chat names " + named + ", " + values(prop(read, "windows")).length().to_string() + " windows, upstream says \"" + said + "\": " + (told.unwrap_or(MW_NOW) - MW_NOW).to_string())
+        }
+      }
+    }
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}

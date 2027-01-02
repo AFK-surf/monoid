@@ -1,11 +1,12 @@
 // Cross-side parity tests comparing `account_rules` (Client Core entry points)
 // against `station_drivers` (`parse_profile_quota_json` -> `quota_for_model` ->
 // `quota_within_windows` / `quota_overage_credits` / `profile_usable`) on the
-// exact same structured JSON fixtures across all four categories:
+// exact same structured JSON fixtures across all five categories:
 // 1. Exhausted windows (unreset / reset / exact boundary / missing resetsAt)
 // 2. Model-scoped windows vs global windows (gemini/3p group & scoped Fable)
 // 3. Overage credit balance edge cases (string, numeric extremes, flags, states)
 // 4. Restricted / pinned accounts (spent, login, failed, blocked, usable)
+// 5. Windows of other models, as the only ones read too
 
 import "account_rules"
 import "base_codec"
@@ -264,4 +265,51 @@ test "parity(account_rules): 4. restricted and pinned accounts (spent, login, fa
   arp_must(!profile_usable(arp_station_health(full_q, Some("claude-sonnet-4-6"), "ok", false), now), "pinned own full rejected on station")
   let u_pinned = account_rules::local_usable_accounts([p_own_full, p_peer_ok], "own", true, [], "claude", "claude-sonnet-4-6", "", "rate_limit", 5000.0, now_d, arp_raw_quota, arp_no_refuse)
   arp_must(u_pinned == account_rules::LocalUsable::{ own_ok: false, other_ok: false }, "pinned own ignores healthy peer on client core")
+}
+
+test "parity(account_rules): 5. another model's window never weighs on a model, not even as the only one read" {
+  let now : Int64 = 1_700_000_000_000L
+  let now_d = now.to_double()
+  let future = (now + 300_000L).to_string()
+  let window = fn(whose : String, used : Int) -> String {
+    "{\"label\":\"5h\",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":" + future + ",\"scope\":\"" + whose + "\"}"
+  }
+  let quota = fn(windows : Array[String], scoped : Array[String]) -> base_codec::Json {
+    arp_parse("{\"state\":\"ok\",\"windows\":[" + windows.join(",") + "],\"scoped\":[" + scoped.join(",") + "]}")
+  }
+  // Each: what was read of an account; what each model has used of its own there (-1: nothing known of it); and what was
+  // used of the allowances it tells of (a model group's; "": the whole account's).
+  let cases : Array[(String, base_codec::Json, Array[(String, Int)], Array[(String, Int)])] = [
+    ("named for models alone", quota([window("Opus", 100), window("Pro", 78)], []), [("claude-opus-4-5", 100), ("gemini-2.5-pro", 78), ("claude-sonnet-4-5", -1), ("gemini-2.5-flash", -1)], []),
+    ("one group alone", quota([window("gemini", 100)], []), [("gemini-2.5-pro", 100), ("gemini-2.5-flash", 100), ("claude-opus-4-5", -1)], [("", 100), ("gemini", 100)]),
+    ("one group, and a model of the other", quota([window("gemini", 78)], [window("Opus", 100)]), [("claude-opus-4-5", 100), ("gemini-2.5-pro", 78), ("claude-sonnet-4-5", -1)], [("", 78), ("gemini", 78)]),
+    ("both groups, and a model of one", quota([window("gemini", 78), window("3p", 10)], [window("Opus", 100)]), [("claude-opus-4-5", 100), ("gemini-2.5-pro", 78), ("claude-sonnet-4-5", 10)], [("", 78), ("gemini", 78), ("3p", 10)]),
+    ("every model's, and one model's own", quota([window("", 30)], [window("Opus", 100)]), [("claude-opus-4-5", 100), ("claude-sonnet-4-5", 30)], [("", 30), ("gemini", 30), ("3p", 30), ("grok", 30)]),
+    ("one model's own alone", quota([], [window("Opus", 10)]), [("claude-opus-4-5", 10), ("claude-sonnet-4-5", -1)], []),
+    ("Grok's own with room, its credits for others' models used up", quota([window("", 30), window("grok-3p", 100)], []), [("grok-5", 30), ("", 30), ("claude-opus-4-5", 100)], [("", 30), ("gemini", 30), ("3p", 30), ("grok", 30)]),
+    ("Grok's own used up, credits for others' models left", quota([window("", 100), window("grok-3p", 30)], []), [("grok-5", 100), ("", 100)], [("", 100), ("gemini", 100), ("3p", 100), ("grok", 100)]),
+    ("those credits alone", quota([window("grok-3p", 30)], []), [("grok-5", -1), ("", -1), ("claude-opus-4-5", 30)], []),
+    ("no window", quota([], []), [("gemini-2.5-pro", -1)], [("", 50), ("gemini", 50), ("3p", 50), ("grok", 50)]),
+  ]
+  for c in cases {
+    let (name, j, models, allowances) = c
+    for group in ["", "gemini", "3p", "grok"] {
+      let told = quota_read_of_group(parse_profile_quota_json(j), group)
+      let mut want = -1
+      for a in allowances { if a.0 == group { want = a.1 } }
+      arp_must((if told is None { -1 } else { quota_used_max(told, now) }) == want, name + ": what it tells of the allowance \"" + group + "\"")
+    }
+    for m in models {
+      let (model, used) = m
+      let what = name + ", " + model
+      let own = arp_station_health(j, Some(model), "ok", false)
+      let windows = match own.quota { Some(q) => q.windows.length(); None => -1 }
+      arp_must(windows == account_rules::quota_windows_for_model(j, model).length() && (windows == 0) == (used < 0), what + ": its own windows alone, got " + windows.to_string())
+      arp_must(quota_used_max(own.quota, now) == (if used < 0 { 50 } else { used }), what + ": what is used of them")
+      arp_must(profile_usable(own, now) == (used < 100), what + ": station")
+      arp_must(account_rules::quota_exhausted(j, model, now_d) == (used >= 100), what + ": account_rules")
+      // (a reading whose windows are all another model's proves nothing of this one; one with no window is believed)
+      arp_must(quota_read_of_model(parse_profile_quota_json(j), Some(model)) is Some(_) == (used >= 0 || name == "no window"), what + ": whether it tells of the model")
+    }
+  }
 }

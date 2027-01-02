@@ -49,6 +49,9 @@ fn wol_taken_up(w : World, sc : Scope, s : Stuck, db : sql_db::Db, owner : TurnO
   adopt_left_turns(w, sc, engine, db, owner, handed, auto_resume_cut_off=true, stop_requested=if stops { handed } else { Map::new() }, has_snapshot=said)
   engine.close()
   debug_assert(owner.active.contains(WS_KEY) && owner.active[WS_KEY].queue.asked >= 8L, "taken up, and counts on")
+  // (its end is put down to the model that its chat runs now)
+  let model = text_column(ma_row(db, "SELECT model FROM sessions WHERE key='" + WS_KEY + "'"), "model")
+  debug_assert(model != "" && owner.failover.turn_ends.ran.get(WS_KEY) is Some((on, runs)) && on == "cc1" && runs == model, "and runs " + model)
 }
 
 // The chat is a Codex's, its turn left on its account's app-server (`said`: as `wol_taken_up`'s).

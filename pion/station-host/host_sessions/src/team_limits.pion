@@ -60,16 +60,16 @@ fn FailoverState::team_succeeded(self : FailoverState, key : String, now_ms : In
   self.team_well(key)
 }
 
-// The model group whose limit a turn of `model` meets on profile `entry` ("": none of its own).
-fn team_group(entry : base_codec::Json, runtime : String, model : String) -> String {
-  spent_scope(runtime == "agy" || entry_runs_agy(entry), None, if model != "" { Some(model) } else { optional(field(entry, "model")) })
+// The model group whose limit a turn of `model` ("": of none named) meets on profile `entry` ("": none of its own).
+fn team_group(db : sql_db::Db, data : String, entry : base_codec::Json, runtime : String, model : String) -> String {
+  spent_scope(runtime == "agy" || entry_runs_agy(entry), None, if model != "" { Some(model) } else { unnamed_model(db, data, entry, runtime) })
 }
 
 // The Team mark a turn of `model` on `profile_id` meets, standing or over: its key.
 fn team_mark_of(w : Option[World], db : sql_db::Db, owner : TurnOwner, profile_id : String, runtime : String, model : String) -> Option[String] {
   if owner.failover.spent_admin.length() == 0 { return None }
   let entry = match profile_from_config(w, owner.data, profile_id) { Some(e) => e; None => return None }
-  let group = team_group(entry, runtime, model)
+  let group = team_group(db, owner.data, entry, runtime, model)
   if group == "" { return None }
   for k in circuit_keys(profile_id, circuit_account(w, db, owner, profile_id, runtime)) {
     let key = spent_key(k, group)

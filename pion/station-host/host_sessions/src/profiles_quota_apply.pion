@@ -91,7 +91,7 @@ fn session_goes_on_with(
       }
     }
     if kept_rts.length() == 0 { continue }
-    let (own_ok, across_rts) = refill_candidate_runtimes(entry, prof_raw, own_runtime, speed, kept_rts, non_agy_ok, disabled, listed, model, takes_level(own_runtime, match model { Some(_) => model; None => prof_raw.model }, live, snap.check_json(cid), effort))
+    let (own_ok, across_rts) = refill_candidate_runtimes(entry, prof_raw, own_runtime, speed, kept_rts, non_agy_ok, disabled, listed, model, takes_level(own_runtime, match model { Some(_) => model; None => live.model }, live, snap.check_json(cid), effort))
     if own_ok || across_rts.length() > 0 { return true }
   }
   false
@@ -155,12 +155,16 @@ fn quota_checked_at(quota : Option[base_codec::Json]) -> Int64 {
 }
 
 // An answer about profile `id`'s allowance came, on its own or with a check of its login, whatever way: only where it
-// left a newer reading than `before` (what was kept until then), one that worked, are the waiting looked at
-// (`quota_read_wake_waiting`). One that failed or was dropped leaves the reading before it and asks nothing of them.
+// left a newer reading than `before` (what was kept until then), one that worked, does it end the limits it says are over
+// (`end_limits_read`) and are the waiting looked at (`quota_read_wake_waiting`). One that failed or was dropped leaves the
+// reading before it and asks nothing of them.
 fn ProfileDoor::wake_for_reading(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, id : String, before : Option[base_codec::Json]) -> Unit {
-  if owner.waiting.length() == 0 { return }
+  let limited = owner.failover.spent_strikes.length() > 0
+  if !limited && owner.waiting.length() == 0 { return }
   match self.status_of_with_pending(db, id).1 {
     Some(q) if field(q, "state") == "ok" && quota_checked_at(Some(q)) > quota_checked_at(before) => {
+      if limited { owner.failover.end_limits_read(id, station_drivers::parse_profile_quota_json(q), owner.wall_ms(w), account_key=circuit_account(Some(w), db, owner, id, "")) }
+      if owner.waiting.length() == 0 { return }
       let _ = quota_read_wake_waiting(Some(w), db, owner, id, owner.wall_ms(w), owner.mono_ms(), flush=fn() { let _ = self.flush_status_writes(db, owner.mono_ms()) })
     }
     _ => ()
@@ -189,7 +193,7 @@ fn quota_read_wake_waiting(w_opt : Option[World], db : sql_db::Db, owner : TurnO
   let quota = snap.health_at(id, Some(owner), now_ms, account_key=account).quota
   let read_at = match quota { Some(q) if q.state == "ok" => q.checked_at; _ => return 0 }
   // (the model a session that names none runs on it)
-  let default_model = match cfg_opt { Some(cfg) => match profile_entry_of(cfg, id) { Some(p) => effective_profile_default_model(p); None => None }; None => None }
+  let default_model = fn(runtime : String) -> Option[String] { match cfg_opt { Some(cfg) => match profile_entry_of(cfg, id) { Some(p) => unnamed_model(db, owner.data, p, runtime); None => None }; None => None } }
   let mut woken = 0
   for item in waits {
     let (key, ended_at) = item
@@ -198,7 +202,7 @@ fn quota_read_wake_waiting(w_opt : Option[World], db : sql_db::Db, owner : TurnO
       Ok(Some(r)) => r
       _ => continue
     }
-    let model = match optional(text_column(srow, "model")) { Some(m) => Some(m); None => default_model }
+    let model = match optional(text_column(srow, "model")) { Some(m) => Some(m); None => default_model(text_column(srow, "runtime")) }
     if text_column(srow, "runtime") == "grok" && station_drivers::grok_scope_for_model(model) == "grok-3p" { continue }
     if !station_drivers::quota_within_windows(station_drivers::quota_for_model(quota, model), now_ms) { continue }
     if !session_goes_on_with(db, owner, snap, cfg_opt, home, id, account, srow, now_ms) { continue }
@@ -240,7 +244,8 @@ fn allowance_reset_wake_waiting(
     let snap = ProfileStatusSnapshot::load(db)
     let now_ms = match w_opt { Some(w) => owner.wall_ms(w); None => 0L }
     let reset_acc = reading_account_key(snap, cfg_opt, owner.data, id, account_key)
-    let default_model = match cfg_opt { Some(cfg) => match profile_entry_of(cfg, id) { Some(p) => effective_profile_default_model(p); None => None }; None => None }
+    // (read of Grok's alone)
+    let default_model = match cfg_opt { Some(cfg) => match profile_entry_of(cfg, id) { Some(p) => unnamed_model(db, owner.data, p, "grok"); None => None }; None => None }
     let now_mono = owner.mono_ms()
     for key in owner.waiting.keys() {
       let k = base_codec::json_str(key)

@@ -265,6 +265,13 @@ fn acp_retune(run : AcpRun, p : AcpProcess) -> Result[Array[AcpAsk],String] {
   Ok([])
 }
 
+// (an Antigravity turn runs the model that its session is on, whatever was asked of it: said as its prompt goes, and by
+// the next station as it follows the turn)
+fn AcpProcess::tells_model(self : AcpProcess, input : RunnerInput) -> Unit {
+  let (model, _) = station_drivers::agy_base_model(field(self.models,"currentModelId"))
+  if model != "" { let _ = input.report(Request::RanModel(input.key,input.turn,model)) }
+}
+
 // Node's snapshot of the process, runner `runner` (acp.ts `snapshot`, agy.ts/devin.ts `kept`): its session, the turn
 // under way by the request that owns it, the station's tools, its models/families, and Devin's live usage state.
 fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {

@@ -696,6 +696,14 @@ fn quota_reading_for(reading : base_codec::Json, m : Option[String]) -> base_cod
   cj_with(cj_without(reading, "scoped"), "windows", base_codec::json_arr(own))
 }
 
+/// `reading` as a model is told it whom the limit it says does not stop (`limitScope` is another group's): without that
+/// limit. An account said to be at one whole (`limited`) has nothing read of now to show, which is all it is to this model.
+fn quota_unlimited(reading : base_codec::Json) -> base_codec::Json {
+  let out = cj_without(cj_without(cj_without(reading, "limitHitAt"), "limitRefreshState"), "limitScope")
+  if cj_string(out, "state") != Some("limited") { return out }
+  cj_with(cj_without(out, "detail"), "state", base_codec::json_str("unavailable"))
+}
+
 /// `quotaFor`: an allowance as it holds for model `m`: what is left now and what was last read (`last`), each with only
 /// the windows the model spends from, and a limit that was hit only where it stops the model (`limitScope`).
 pub fn quota_for(quota : base_codec::Json, m : Option[String]) -> base_codec::Json {
@@ -705,7 +713,7 @@ pub fn quota_for(quota : base_codec::Json, m : Option[String]) -> base_codec::Js
   let m = match m { Some(x) if x.trim() != "" => m; _ => None }
   let now = quota_reading_for(quota, m)
   let out = match m {
-    Some(x) if !account_rules::window_applies_to_model(cj_string(quota, "limitScope"), x, true) => cj_without(cj_without(cj_without(now, "limitHitAt"), "limitRefreshState"), "limitScope")
+    Some(x) if !account_rules::window_applies_to_model(cj_string(quota, "limitScope"), x, true) => quota_unlimited(now)
     _ => now
   }
   match cj_get(quota, "last") {

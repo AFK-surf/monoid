@@ -113,6 +113,7 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
     p.warm.generic_instructions_hash = run.fx_hash
   }
   p.opening = false
+  if spec.runtime is Agy { p.tells_model(input) }
   if self.publish_id && !input.report(Request::RuntimeId(input.key,input.turn,if spec.runtime is Acp { p.generic_id } else { self.session })) { return Err("station stopped") }
   if !self.written && !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
   self.written = true

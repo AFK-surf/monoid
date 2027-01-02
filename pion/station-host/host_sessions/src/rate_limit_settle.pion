@@ -379,11 +379,18 @@ fn build_rate_limit_failure_meta(
   will_arm_wait : Bool,
   w_opt~ : Option[World] = None,
 ) -> RateLimitFailureMeta {
-  let model = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
-    Ok(Some(r)) => text_column(r, "model")
-    _ => ""
+  let (runtime, ran) = match db.first("SELECT runtime, model FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => {
+      let on = text_column(r, "runtime")
+      (on, model_ran(db, owner, key, profile, profile_from_config(w_opt, owner.data, profile), on, optional(text_column(r, "model"))))
+    }
+    _ => ("", None)
   }
-  let (reset_at, reset_at_source) = resolve_rate_limit_reset_at(db, profile, model, error_msg, now_ms)
+  // (no reading of a Grok subscription says when another provider's model is back: upstream's words alone do. A model not
+  // known is counted as `quota_for_model` counts it: on Grok one of its own, on Antigravity a Gemini one)
+  let read_on = if runtime == "grok" && station_drivers::grok_scope_for_model(ran) == "grok-3p" { "" } else { profile }
+  let of_model = ran.unwrap_or(if runtime == "grok" { "grok" } else { "gemini" })
+  let (reset_at, reset_at_source) = resolve_rate_limit_reset_at(db, read_on, of_model, error_msg, now_ms)
   let detail_arms_refill = failure_detail(fail_kind, error_msg, ran=true).starts_with("rate_limit:")
   let retry_at = if will_arm_wait && detail_arms_refill { plan_rate_limit_wait(db, owner, key, turn, now_ms, w_opt=w_opt) } else { None }
   RateLimitFailureMeta::{

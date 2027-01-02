@@ -16,6 +16,10 @@ let QG_GEMINI_HIT : String = "{\"state\":\"ok\",\"checkedAt\":1700000000000,\"wi
 // The same account where it cannot be read now: both groups' windows as they were last read.
 let QG_UNREAD : String = "{\"state\":\"unavailable\",\"checkedAt\":1700000720000,\"windows\":[],\"last\":{\"checkedAt\":1700000000000,\"windows\":[{\"label\":\"5h\",\"scope\":\"3p\",\"usedPercent\":10,\"resetsAt\":1700010000000},{\"label\":\"5h\",\"scope\":\"gemini\",\"usedPercent\":78,\"resetsAt\":1700010000000}]}}"
 
+// The same account where Gemini's share hit its limit and it cannot be read since: its station says it is at a limit, and
+// whose that is.
+let QG_GEMINI_HIT_UNREAD : String = "{\"state\":\"limited\",\"detail\":\"At its limit\",\"checkedAt\":1700000000000,\"windows\":[],\"last\":{\"checkedAt\":1700000000000,\"windows\":[{\"label\":\"5h\",\"scope\":\"3p\",\"usedPercent\":10,\"resetsAt\":1700010000000},{\"label\":\"5h\",\"scope\":\"gemini\",\"usedPercent\":78,\"resetsAt\":1700010000000}]},\"limitHitAt\":1700000720000,\"limitRefreshState\":\"failed\",\"limitScope\":\"gemini\"}"
+
 fn qg_overview(quota : String) -> base_codec::Json {
   qg_parse("{\"profiles\":[{\"id\":\"g1\",\"name\":\"Team\",\"runtime\":\"agy\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\",\"claude-opus-5-6\"],\"access\":{\"kind\":\"subscription\"},\"quota\":" + quota + "}]}")
 }
@@ -36,6 +40,18 @@ test "quota group limit: a model is told nothing of a limit the other group hit"
   let gemini = quota_for(quota, Some("gemini-4-neon"))
   qg_must(cj_arr(gemini, "windows").length() == 0 && qg_last_scopes(gemini) == ["gemini"], "the group that hit it, as last read: " + base_codec::json_stringify(gemini))
   qg_must(cj_string(gemini, "limitScope") == Some("gemini") && cj_string(gemini, "limitRefreshState") == Some("stale") && cj_num(gemini, "limitHitAt") is Some(_), "and told so")
+  qg_must(base_codec::json_stringify(quota_for(quota, None)) == base_codec::json_stringify(quota), "the account itself: all of it")
+}
+
+test "quota group limit: an account at one group's limit and not read since is, to a model of the other, one that cannot be read" {
+  let quota = qg_parse(QG_GEMINI_HIT_UNREAD)
+  let claude = quota_for(quota, Some("claude-opus-5-6"))
+  qg_must(cj_string(claude, "state") == Some("unavailable") && qg_last_scopes(claude) == ["3p"], "its own group, as last read: " + base_codec::json_stringify(claude))
+  for key in ["detail", "limitHitAt", "limitRefreshState", "limitScope"] {
+    qg_must(cj_none(cj_at(claude, key)), key + " is the other group's")
+  }
+  let gemini = quota_for(quota, Some("gemini-4-neon"))
+  qg_must(cj_string(gemini, "state") == Some("limited") && cj_string(gemini, "detail") == Some("At its limit") && qg_last_scopes(gemini) == ["gemini"], "the group that hit it: " + base_codec::json_stringify(gemini))
   qg_must(base_codec::json_stringify(quota_for(quota, None)) == base_codec::json_stringify(quota), "the account itself: all of it")
 }
 
@@ -65,12 +81,13 @@ fn qg_reading(windows : Array[(String, Int)], scoped : Array[(String, Int)]) -> 
 }
 
 /// What an account says to an agent, in a line: of each window its scope and what is left, `last` before those read
-/// before, then a limit it hit (and whose), then that it is used up.
-fn qg_said(windows : Array[(Option[String], Int)], last : Array[(Option[String], Int)], limit : Bool, whose : Option[String], spent : Bool) -> String {
+/// before, then a limit it hit (and whose), what it says of how it is, then that it is used up.
+fn qg_said(windows : Array[(Option[String], Int)], last : Array[(Option[String], Int)], limit : Bool, whose : Option[String], words : Option[String], spent : Bool) -> String {
   let out : Array[String] = []
   for w in windows { out.push(w.0.unwrap_or("own") + " " + w.1.to_string()) }
   for w in last { out.push("last " + w.0.unwrap_or("own") + " " + w.1.to_string()) }
   if limit { out.push("limit" + (match whose { Some(s) => " " + s; None => "" })) }
+  match words { Some(w) => out.push("'" + w + "'"); None => () }
   if spent { out.push("spent") }
   mn_join(out, ", ")
 }
@@ -83,7 +100,7 @@ fn qg_line_said(line : base_codec::Json) -> String {
     out
   }
   let q = cj_at(line, "quota")
-  qg_said(left(q), left(cj_at(q, "last")), !cj_none(cj_at(q, "limitHitAt")), cj_string(q, "limitScope"), !cj_none(cj_at(line, "spent")))
+  qg_said(left(q), left(cj_at(q, "last")), !cj_none(cj_at(q, "limitHitAt")), cj_string(q, "limitScope"), cj_string(q, "detail"), !cj_none(cj_at(line, "spent")))
 }
 
 /// The same of the account of an agent on `model` ("" for none named), as its page is told it.
@@ -100,13 +117,14 @@ fn qg_agent_said(overview : base_codec::Json, runtime : String, model : String, 
     }
     None => ()
   }
-  qg_said(windows, last, q.limit_hit_at.is_some(), q.limit_scope, account.spent.is_some())
+  qg_said(windows, last, q.limit_hit_at.is_some(), q.limit_scope, q.detail, account.spent.is_some())
 }
 
 test "quota group limit: an agent, the accounts it may take and the model choices say of an account the same, what holds for the model" {
   let c = PresentClock::{ now: 1700000900000L, offset_min: 0, lang: "en", origin: "" }
   let ok = "{\"state\":\"ok\","
   let unread = "{\"state\":\"unavailable\"," + qg_reading([], []) + ",\"last\":{"
+  let limited = "{\"state\":\"limited\",\"detail\":\"At its limit\"," + qg_reading([], [])
   let gemini_hit = ",\"limitHitAt\":1700000720000,\"limitRefreshState\":\"stale\",\"limitScope\":\"gemini\"}"
   let opus = [("Opus", 15), ("Opus", 32)]
   let (pro, flash, claude, sonnet) = ("gemini-2.5-pro", "gemini-2.5-flash", "claude-opus-4-5", "claude-sonnet-4-5")
@@ -117,8 +135,14 @@ test "quota group limit: an agent, the accounts it may take and the model choice
     ("at its limit, and nothing of it read before", "agy", ok + qg_reading([("3p", 10)], []) + gemini_hit, [
       (pro, "limit gemini"), (claude, "3p 90"), (flash, "limit gemini"), (sonnet, "3p 90"),
     ]),
-    ("the account whole at its limit", "agy", "{\"state\":\"limited\"," + qg_reading([], []) + ",\"last\":{" + qg_reading([("gemini", 78), ("3p", 10)], []) + "},\"limitHitAt\":1700000720000,\"limitRefreshState\":\"failed\"}", [
-      (pro, "last gemini 22, limit"), (claude, "last 3p 90, limit"), (flash, "last gemini 22, limit"), (sonnet, "last 3p 90, limit"),
+    ("the account whole at its limit", "agy", limited + ",\"last\":{" + qg_reading([("gemini", 78), ("3p", 10)], []) + "},\"limitHitAt\":1700000720000,\"limitRefreshState\":\"failed\"}", [
+      (pro, "last gemini 22, limit, 'At its limit'"), (claude, "last 3p 90, limit, 'At its limit'"), (flash, "last gemini 22, limit, 'At its limit'"), (sonnet, "last 3p 90, limit, 'At its limit'"),
+    ]),
+    ("Gemini's group at its limit, not read since", "agy", limited + ",\"last\":{" + qg_reading([("gemini", 78), ("3p", 10)], []) + "}" + gemini_hit, [
+      (pro, "last gemini 22, limit gemini, 'At its limit'"), (claude, "last 3p 90"), (flash, "last gemini 22, limit gemini, 'At its limit'"), (sonnet, "last 3p 90"),
+    ]),
+    ("at its limit, and nothing of the account ever read", "agy", limited + gemini_hit, [
+      (pro, "limit gemini, 'At its limit'"), (claude, ""), (flash, "limit gemini, 'At its limit'"), (sonnet, ""),
     ]),
     ("not read now", "agy", unread + qg_reading([("gemini", 78), ("3p", 10)], []) + "}}", [
       (pro, "last gemini 22"), (claude, "last 3p 90"), (flash, "last gemini 22"), (sonnet, "last 3p 90"),

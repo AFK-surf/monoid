@@ -256,15 +256,13 @@ struct UsableAccount {
   spent_models : Array[String]
 }
 
-// Whether an account's quota is told apart by model: Antigravity's model groups (`gemini`, `3p`) or windows scoped to
-// one model, so one model's may be spent while another's is not (`station_drivers::quota_for_model`).
+// Whether an account's quota is told apart by model in `quota`: Antigravity's model groups (`gemini`, `3p`) or windows
+// named for one model, so one model's may be spent while another's is not (`station_drivers::quota_for_model`).
 fn quota_split_by_model(quota : Option[station_drivers::ProfileQuota]) -> Bool {
   match quota {
     Some(q) => {
       if q.scoped.length() > 0 { return true }
-      for w in q.windows {
-        if w.model_scope == Some("gemini") || w.model_scope == Some("3p") { return true }
-      }
+      for w in q.windows { if w.model_scope is Some(_) { return true } }
       false
     }
     None => false
@@ -475,9 +473,10 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
       let listed_any = prof.models.length() > 0 || station_sessions::check_listed_models(snap.check_json(id)).length() > 0
       let models = if eff_prof.allowed_models is Some(_) { Some(eff_prof.models) } else if listed_any && eff_prof.models.length() == 0 { Some([]) } else { profile_models_kept(eff_prof) }
       match models { Some(ms) if ms.length() == 0 => continue; _ => () }
-      // (an account that lists its models and whose quota is told apart by model runs those with quota left: one
-      // whose own model is spent still runs another group's, and says no model whose quota is spent; any other is
-      // judged by its own model's quota alone)
+      // (an account that lists its models and whose quota is told apart by model, as Antigravity's always is, runs those
+      // with quota left: one whose own model is spent still runs another group's, and says no model whose quota is spent.
+      // With a limit on the group of each model left it is out for a while, as with one on the whole account. Any other
+      // is judged by its own model's quota alone)
       let spent_models : Array[String] = []
       let models = if grok {
         // Keep an open account visible for circuit_open routing. Only split a catalog when one pool can still run.
@@ -500,13 +499,20 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
         } else if left.length() == 0 { continue }
         else if models.is_some() { Some(left) } else { None }
       } else {
+        let agy = entry_runs_agy(entry)
         match models {
-          Some(ms) if quota_split_by_model(health.quota) => {
+          Some(ms) if agy || quota_split_by_model(health.quota) => {
             let left : Array[String] = []
+            let mut held = true
+            // (a login not confirmed yet is an account of its own: what was read of it ends no limit of the one before)
+            let marked = circuit_account(None,db,owner,id,runtime,snapshot=Some(snap))
             for m in ms {
-              if model_quota_out(health.quota,Some(m),circuit.open(),now_ms) { spent_models.push(m) } else { left.push(m) }
+              if model_quota_out(health.quota,Some(m),circuit.open(),now_ms) { spent_models.push(m); continue }
+              left.push(m)
+              if !owner.failover.is_spent(id,health.quota,now_ms,account_key=marked,group=spent_scope(agy,health.quota,Some(m)),model=Some(m)) { held = false }
             }
             if left.length() == 0 { continue }
+            if held { circuit = AccountCircuit::{ word: "open", spent: true } }
             Some(left)
           }
           _ => {

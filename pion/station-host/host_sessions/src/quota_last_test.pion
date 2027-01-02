@@ -60,6 +60,45 @@ test "no account is picked, and no other station told, by what was last read" {
   ql_must(!quota_moved(Some(q), q) && base_codec::json_stringify(prop(q, "windows")) == "[]", "nothing moved")
 }
 
+test "a reading that says nothing of a model group keeps what was used up of it, till that refills" {
+  let (now, back) = (QL_T + 60000L, QL_T + 7200000L)
+  let read = fn(windows : Array[String], at : Int64) -> base_codec::Json { ql_json(mw_read(at, windows)) }
+  let said = fn(q : base_codec::Json) -> String {
+    let out : Array[String] = []
+    for w in values(prop(q, "windows")) { out.push(field(w, "scope") + " " + quota_num(w, "usedPercent").unwrap_or(0L).to_string()) }
+    out.join(", ")
+  }
+  for k in [("gemini", "Pro", "3p", "gemini 100, 3p 20"), ("3p", "Opus", "gemini", "gemini 20, 3p 100")] {
+    let (group, own_model, other, both) = k
+    let full = read([mw_window(group, 100, back_at=back), mw_window(group, 40, back_at=back), mw_window(other, 100, back_at=back)], QL_T)
+    let silent = read([mw_window(other, 20, back_at=back)], now)
+    let kept = with_last_reading(Some(full), silent, false, now)
+    ql_must(said(kept) == both && quota_checked_at(Some(kept)) == now, group + ": " + base_codec::json_stringify(kept))
+    // (left out again, after a reading that failed too, or with a window of one of its models alone beside the other group's)
+    for before in [kept, with_last_reading(Some(full), ql_failed(now), false, now)] {
+      for next in [silent, ql_json(mw_read(now, [mw_window(other, 20, back_at=back)], scoped=[mw_window(own_model, 30)]))] {
+        ql_must(said(with_last_reading(Some(before), next, false, now)) == both, group + ": it goes on")
+      }
+    }
+    let alone = read([mw_window(group, 100, back_at=back)], QL_T)
+    for k in [
+      ("refilled", full, silent, back),
+      ("the group is read", alone, read([mw_window(group, 30, back_at=back)], now), now),
+      ("a model of it is", alone, read([mw_window(own_model, 30)], now), now),
+      ("what every model has is", full, read([mw_window("", 30)], now), now),
+      ("no window is", full, read([], now), now),
+      ("it had room", read([mw_window(group, 99, back_at=back)], QL_T), silent, now),
+      ("no time was said", read([mw_window(group, 100)], QL_T), silent, now),
+      ("one model's own", read([mw_window(own_model, 100, back_at=back)], QL_T), silent, now),
+      ("nothing was read", ql_failed(QL_T), silent, now),
+    ] {
+      let (why, before, next, at) = k
+      ql_must(said(with_last_reading(Some(before), next, false, at)) == said(next), group + ", " + why)
+    }
+    ql_must(said(with_last_reading(Some(full), silent, true, now)) == said(silent) && said(with_last_reading(None, silent, false, now)) == said(silent), group + ": signed out, never read")
+  }
+}
+
 test "Kimi not reached is unanswered: what was read stands for a while" {
   let words = aqt_words(station_ops::Lang::En)
   let q = check_kimi_quota_core(QL_T, "k", "http://127.0.0.1:1", words, fn(_m : String, _u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] { Err("connect: refused") })
