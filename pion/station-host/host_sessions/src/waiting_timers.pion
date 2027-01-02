@@ -738,44 +738,6 @@ fn has_pending_delivery(db : sql_db::Db, key : String, notices : Option[InboxNot
   match has_pending_delivery_checked(db, key, notices, resting~) { Ok(b) => b; Err(_) => false }
 }
 
-// When `key`, which met a limit at `since_ms`, can go on by all that is kept now (`now_ms`: at once), and the accounts it
-// could go on with at once but for a place there.
-fn refill_judged(
-  db : sql_db::Db,
-  cfg : base_codec::Json,
-  owner : TurnOwner,
-  key : String,
-  srow : Map[String, base_codec::Json],
-  since_ms : Int64,
-  now_ms : Int64,
-  home~ : Option[String] = None,
-  w_opt~ : Option[World] = None,
-) -> (Int64, Array[String]) {
-  let full : Array[String] = []
-  let at = session_refills_at_with_config(
-    db,
-    cfg,
-    collect_active_profile_counts(owner, exclude_key=key),
-    text_column(srow, "profile"),
-    text_column(srow, "runtime"),
-    optional(text_column(srow, "model")),
-    now_ms,
-    since_ms,
-    fn(id : String, runtime : String) -> Bool { owner.failover.tools.is_tools_out(id, runtime, now_ms) },
-    on_capped=Some(fn(id : String) -> Unit { full.push(id) }),
-    owner=Some(owner),
-    listed=parse_session_profiles(srow),
-    pinned=match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false },
-    ws=optional(text_column(srow, "ws")),
-    home=home,
-    w_opt=w_opt,
-    speed=kept_speed(srow),
-    effort=text_column(srow, "effort"),
-    chat=key,
-  )
-  (at, full)
-}
-
 // Evaluates a due `rate_limit:*` refill wait anchored on `last.ended_at` (falling back to `now_ms` only when missing).
 // Re-arms `owner.waiting[key]` to `now_mono_ms + (refill_at - now_ms)` and returns `None` while `refill_at > now_ms`;
 // otherwise returns `Some(("resume", after_allowance_words))` so `fire_due_waiting` resumes the session.
@@ -795,12 +757,36 @@ fn resolve_due_refill(
     Num(e, _) if e > 0.0 => e.to_int64()
     _ => now_ms
   }
-  let (refill_at, full) = refill_judged(db, cfg, owner, key, srow, since_ms, now_ms, home~, w_opt~)
+  let active = collect_active_profile_counts(owner, exclude_key=key)
+  let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
+  let listed = parse_session_profiles(srow)
+  let capped : Array[String] = []
+  let refill_at = session_refills_at_with_config(
+    db,
+    cfg,
+    active,
+    text_column(srow, "profile"),
+    text_column(srow, "runtime"),
+    optional(text_column(srow, "model")),
+    now_ms,
+    since_ms,
+    fn(id : String, runtime : String) -> Bool { owner.failover.tools.is_tools_out(id, runtime, now_ms) },
+    on_capped=Some(fn(id : String) -> Unit { capped.push(id) }),
+    owner=Some(owner),
+    listed=listed,
+    pinned=pinned,
+    ws=optional(text_column(srow, "ws")),
+    home=home,
+    w_opt=w_opt,
+    speed=kept_speed(srow),
+    effort=text_column(srow, "effort"),
+    chat=key,
+  )
   if refill_at > now_ms {
     // Keep the exhausted profile until a slot actually opens. The notice
     // describes the eligible account, not the one whose quota ran out.
-    if full.length() > 0 {
-      pause_for_alternative(w_opt, db, owner, cfg, srow, key, full[0], now_ms, WaitingWake(last, 1L))
+    if capped.length() > 0 {
+      pause_for_alternative(w_opt, db, owner, cfg, srow, key, capped[0], now_ms, WaitingWake(last, 1L))
     }
     let wait_ms = refill_at - now_ms
     let rsecs = (wait_ms + 999L) / 1000L

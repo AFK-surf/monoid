@@ -124,7 +124,7 @@ test "a chat that waits for its model's allowance is woken by a reading that tel
   let dir = scratch("model-wake")
   debug_assert(station_sys::mkdir_p(dir), "folder")
   let now = 1_800_000_000_000L
-  let back_in = 7_200_000L
+  let (back_in, hour) = (7_200_000L, 3_600_000L)
   for k in [("gemini", "gemini-2.5-pro", ["3p", "Opus"]), ("3p", "claude-opus-4-5", ["gemini", "Pro"])] {
     let (group, model, others) = k
     let profile = fn(id : String) -> String { "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"agy\",\"home\":\"homes/" + id + "\",\"model\":\"" + model + "\",\"access\":{\"kind\":\"subscription\"}}" }
@@ -147,34 +147,39 @@ test "a chat that waits for its model's allowance is woken by a reading that tel
         let due = fn() -> Int64 { owner.waiting["s-wait"].due_mono_ms - 5000L }
         debug_assert(due() == back_in, what + "waits until its model's allowance is back")
         let mut at = after
-        let read = fn(id : String, whose : String, used : Int) -> Int {
-          at += 1000L
-          fo_set_status(db, id, "", mw_read(now + at, [mw_window(whose, used, back_at=now + back_in)]))
-          quota_read_wake_waiting(None, db, owner, id, now + at, 5000L + at, flush=fn() { () })
-        }
         let cfg = match failover_disk_json(None, dir + "/config.json") { Ok(c) => c; Err(e) => panic(e) }
-        let goes_on = fn() -> Bool { resolve_due_refill(db, cfg, owner, "s-wait", ma_row(db, "SELECT * FROM sessions WHERE key='s-wait'"), ma_row(db, "SELECT * FROM turns WHERE id='t-wait'"), now + at, 5000L + at) is Some(_) }
+        // Account `id` is read while it waits as at first: when it goes on by that, or is looked at next.
+        let read = fn(id : String, whose : String, used : Int) -> Int64 {
+          at += 1000L
+          owner.waiting.set("s-wait", WaitingTimer::{ due_mono_ms: 5000L + back_in, seconds: back_in / 1000L })
+          fo_set_status(db, id, "", mw_read(now + at, [mw_window(whose, used, back_at=now + back_in)]))
+          let woken = quota_read_wake_waiting(None, db, owner, id, now + at, 5000L + at, flush=fn() { () })
+          debug_assert(due() == (if woken == 1 { at } else { back_in }), what + id + ", " + whose + " " + used.to_string() + "%: woken " + woken.to_string() + ", due " + due().to_string())
+          if woken == 0 || resolve_due_refill(db, cfg, owner, "s-wait", ma_row(db, "SELECT * FROM sessions WHERE key='s-wait'"), ma_row(db, "SELECT * FROM turns WHERE id='t-wait'"), now + at, 5000L + at) is None { due() } else { at }
+        }
         for id in ["ag", "ag2"] {
           for whose in others {
-            for used in [20, 100] { debug_assert(read(id, whose, used) == 0 && due() == back_in, what + id + ", " + whose + " used " + used.to_string() + "%, nothing said of its model") }
+            for used in [20, 100] { debug_assert(read(id, whose, used) == back_in, what + id + ", " + whose + " used " + used.to_string() + "%: nothing said of its model") }
           }
-          debug_assert(read(id, group, 100) == 0 && due() == back_in, what + id + " is still used up")
-          // (little is left: its own account's limit is waited for, no longer, and it moves to no other for so little)
-          let moved = read(id, group, 97)
-          debug_assert(if id == "ag2" { moved == 0 && due() == back_in } else if after < 3_600_000L { moved == 1 && due() == 3_600_000L } else { moved == 1 && due() == at && goes_on() }, what + id + " has 3% left: due " + due().to_string())
-          owner.waiting.set("s-wait", WaitingTimer::{ due_mono_ms: 5000L + back_in, seconds: back_in / 1000L })
-          // (read again with room, either: it goes on, and waits as before once that is used up)
-          debug_assert(read(id, group, 20) == 1 && due() == at && goes_on(), what + id + " has room")
-          // (read again before it was judged: that reading is kept for it too)
-          let mut kept = false
-          debug_assert(quota_read_wake_waiting(None, db, owner, id, now + at, 5000L + at, flush=fn() { kept = true }) == 0 && kept, what + id + " is read while it is due")
-          debug_assert(read(id, group, 100) == 0, what + id + " is used up again")
-          owner.waiting.set("s-wait", WaitingTimer::{ due_mono_ms: 5000L + back_in, seconds: back_in / 1000L })
         }
-        // (no limit holds the other back any more, but it has too little left to move there: the wait keeps its time)
-        debug_assert(read("ag2", group, 97) == 0 && due() == back_in, what + "ag2 has 3% left")
-        // (one it may choose, though nothing was read of its model there)
-        debug_assert(read("ag2", others[0], 100) == 1 && due() == at && goes_on(), what + "goes on with the other account")
+        debug_assert(read("ag", group, 100) == back_in, what + "its own account is still used up")
+        debug_assert(read("ag", group, 97) == (if after < hour { hour } else { at }), what + "its own account has 3% left: it waits no longer than its limit stands")
+        debug_assert(read("ag", group, 20) == at, what + "its own account has room")
+        // (read again before it was judged: that reading is kept for it too)
+        let mut kept = false
+        owner.waiting.set("s-wait", WaitingTimer::{ due_mono_ms: 5000L + at, seconds: 1L })
+        debug_assert(quota_read_wake_waiting(None, db, owner, "ag", now + at, 5000L + at, flush=fn() { kept = true }) == 0 && kept, what + "read while it is due")
+        debug_assert(read("ag", group, 100) == back_in, what + "its own account is used up again")
+        // (the limit met on the other account stands until that one is read with room)
+        let stands = if after + hour < back_in { after + hour } else { back_in }
+        debug_assert(read("ag2", group, 100) == back_in && read("ag2", group, 97) == stands, what + "the other account has nothing left, then 3%")
+        debug_assert(read("ag2", group, 20) == at, what + "the other account has room")
+        // (no limit holds it back any more: with too little left to move there, or its tools out, it is looked at again soon)
+        debug_assert(read("ag2", group, 97) == at + station_drivers::SPENT_FOR_MS, what + "the other account has 3% left again")
+        owner.failover.tools.mark_tools_out("ag2", "agy", now + at)
+        debug_assert(read("ag2", group, 20) == at + station_drivers::SPENT_FOR_MS, what + "the other account has room, its tools are out")
+        owner.failover.tools.tools_reached("ag2", "agy")
+        debug_assert(read("ag2", others[0], 100) == at, what + "the other account is held back by nothing that is known")
         store.close()
       }
     }
@@ -200,7 +205,9 @@ test "a chat that names no model is woken for the one it would run, on its own p
       let what = group + ", pinned " + pinned.to_string() + ", accounts " + listed + ", " + after.to_string() + " ms after: "
       let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
       let db = store.db
-      let owner = wt_test_owner(dir)
+      let clock = ActorClock::new(now + after, 5000L + after)
+      let owner = TurnOwner::{ ..wt_test_owner(dir), hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None, suppress_host_daemons: true }) }
+      let door = ProfileDoor::{ ..pcg_door(dir), tokens: TokenQuotas::new(suppress_bg_io=true) }
       fo_seed_session(db, "s-wait", "agy", "ag", pinned, listed, "")
       b5_insert_turn(db, "t-wait", "s-wait", "failed", "rate_limit: 5h", None, None, ended_at=now)
       for id in ["ag", "ag2"] { fo_set_status(db, id, MW_CHECK, mw_read(now - 1000L, [mw_window(group, 100, back_at=now + back_in), mw_window(other, 100, back_at=now + back_in)])) }
@@ -209,25 +216,31 @@ test "a chat that names no model is woken for the one it would run, on its own p
       let due = fn() -> Int64 { owner.waiting["s-wait"].due_mono_ms - 5000L }
       debug_assert(due() == back_in, what + "waits until its model's allowance is back")
       let mut at = after
-      let read = fn(id : String, whose : String) -> Int {
+      let read = fn(id : String, whose : String, used : Int) -> Int {
         at += 1000L
-        fo_set_status(db, id, MW_CHECK, mw_read(now + at, [mw_window(whose, 20, back_at=now + back_in)]))
+        clock.advance(1000L)
+        let before = door.status_of_with_pending(db, id).1
+        fo_set_status(db, id, MW_CHECK, mw_read(now + at, [mw_window(whose, used, back_at=now + back_in)]))
         owner.waiting.set("s-wait", WaitingTimer::{ due_mono_ms: 5000L + back_in, seconds: back_in / 1000L })
-        quota_read_wake_waiting(None, db, owner, id, now + at, 5000L + at, flush=fn() { () })
+        door.wake_for_reading(w, db, owner, id, before)
+        if due() < back_in { 1 } else { 0 }
       }
       let cfg = match failover_disk_json(None, dir + "/config.json") { Ok(c) => c; Err(e) => panic(e) }
       let goes_on = fn() -> Bool { resolve_due_refill(db, cfg, owner, "s-wait", ma_row(db, "SELECT * FROM sessions WHERE key='s-wait'"), ma_row(db, "SELECT * FROM turns WHERE id='t-wait'"), now + at, 5000L + at) is Some(_) }
       for id in ["ag", "ag2"] {
-        let woken = read(id, other)
+        let woken = read(id, other, 20)
         debug_assert(if free && id == "ag2" { woken == 1 && due() == at && goes_on() } else { woken == 0 && due() == back_in }, what + id + " has room for " + other_model + ", which `ag2` alone runs: woken " + woken.to_string())
       }
-      for id in ["ag", "ag2"] { debug_assert(read(id, group) == 1 && due() == at && goes_on(), what + id + " has room for what `ag` runs") }
-      // (read of `ag` alone that the other's allowance is back: it goes on there, where `ag2` itself was not read used up)
-      for had in [100, 5] {
+      for id in ["ag", "ag2"] { debug_assert(read(id, group, 20) == 1 && due() == at && goes_on(), what + id + " has room for what `ag` runs") }
+      // (read of `ag` alone that the other model has room: it goes on with that, where `ag2` itself was not read without)
+      for of in [(100, 20), (-1, 20), (5, 100), (5, 20)] {
+        let (had, used) = of
         for spent in [group, other] { owner.failover.mark_spent_for_limit(db, MW_ACCOUNT, false, true, "Individual quota reached", now + at, group=spent) }
-        fo_set_status(db, "ag2", MW_CHECK, mw_read(now - 1000L, [mw_window(group, 100, back_at=now + back_in), mw_window(other, had, back_at=now + back_in)]))
-        let woken = read("ag", other)
-        debug_assert(if free && had == 5 { woken == 1 && due() == at && goes_on() } else { woken == 0 && due() == back_in }, what + "`ag` has room for " + other_model + ", of which `ag2` had used " + had.to_string() + "%: woken " + woken.to_string())
+        let kept = [mw_window(group, 100, back_at=now + back_in)]
+        if had >= 0 { kept.push(mw_window(other, had, back_at=now + back_in)) }
+        fo_set_status(db, "ag2", MW_CHECK, mw_read(now - 1000L, kept))
+        let woken = read("ag", other, used)
+        debug_assert(if free && had < 100 && used == 20 { woken == 1 && due() == at && goes_on() } else { woken == 0 && due() == back_in }, what + "`ag` has used " + used.to_string() + "% of " + other_model + ", of which `ag2` " + (if had < 0 { "was last read without a word" } else { "had used " + had.to_string() + "%" }) + ": woken " + woken.to_string())
       }
       store.close()
     }
@@ -235,26 +248,50 @@ test "a chat that names no model is woken for the one it would run, on its own p
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "Grok's weekly allowance given back wakes a chat that names no model only where its own profile runs Grok's models" (w : World) {
+test "a reading of a login not confirmed yet says nothing of the account before it" (w : World) {
   station_sys::set_world(w)
-  let dir = scratch("own-model-reset")
+  let dir = scratch("new-login")
   debug_assert(station_sys::mkdir_p(dir), "folder")
-  let profile = fn(id : String, runs : String) -> String { "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"grok\",\"home\":\"homes/" + id + "\",\"model\":\"" + runs + "\",\"thirdPartyModels\":true,\"access\":{\"kind\":\"subscription\"}}" }
-  debug_assert(station_sys::write_file_atomic(dir + "/config.json", ("{\"profiles\":[" + profile("g", "grok-5") + "," + profile("g2", "vendor/1") + "]}").to_bytes()), "config")
-  for k in [("g", 1), ("g2", 0)] {
-    let (on, want) = k
-    let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
-    let db = store.db
-    let owner = wt_test_owner(dir)
-    fo_seed_session(db, "s-wait", "grok", on, 1, "NULL", "")
-    b5_insert_turn(db, "t-wait", "s-wait", "failed", "rate_limit: weekly", None, None)
-    for id in ["g", "g2"] { fo_set_status(db, id, MW_CHECK, "") }
-    for given in ["g", "g2"] {
-      owner.waiting.set("s-wait", WaitingTimer::{ due_mono_ms: owner.mono_ms() + 7_200_000L, seconds: 7200L })
-      let woken = allowance_reset_wake_waiting(Some(w), db, owner, given, on_wake=fn() { () })
-      debug_assert(woken == want, "on " + on + ", given back to " + given + ": woken " + woken.to_string())
+  let now = 1_800_000_000_000L
+  let back_in = 7_200_000L
+  for k in [("gemini", "gemini-2.5-pro"), ("3p", "claude-opus-4-5")] {
+    let (group, model) = k
+    let profile = fn(id : String) -> String { "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"agy\",\"home\":\"homes/" + id + "\",\"model\":\"" + model + "\",\"access\":{\"kind\":\"subscription\"}}" }
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json", ("{\"profiles\":[" + profile("ag") + "," + profile("ag2") + "]}").to_bytes()), "config")
+    // (two profiles of one account, whose limit a chat kept to `ag` waits for. `ag2` signs in anew, and is read with room
+    // before its check says to what account, or after that said another, or the same)
+    for signed_in in ["", "other@example.com", MW_ACCOUNT] {
+      let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+      let db = store.db
+      let clock = ActorClock::new(now, 5000L)
+      let owner = TurnOwner::{ ..wt_test_owner(dir), hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None, suppress_host_daemons: true }) }
+      let door = ProfileDoor::{ ..pcg_door(dir), tokens: TokenQuotas::new(suppress_bg_io=true) }
+      wire_failover_profile_hooks(db, owner, door, w_opt=Some(w))
+      fo_seed_session(db, "s-wait", "agy", "ag", 1, "NULL", model)
+      b5_insert_turn(db, "t-wait", "s-wait", "failed", "rate_limit: 5h", None, None, ended_at=now)
+      for id in ["ag", "ag2"] {
+        fo_set_status(db, id, MW_CHECK, mw_read(now - 1000L, [mw_window(group, 100, back_at=now + back_in)]))
+        door.tokens.sync_profile_account_key(id, MW_ACCOUNT)
+      }
+      owner.failover.mark_spent_for_limit(db, MW_ACCOUNT, false, true, "Individual quota reached", now, group~)
+      arm_waiting_after_turn(db, owner, "s-wait", "t-wait", 5000L, now_wall_ms=now)
+      let gen = door.tokens.bump_login_generation("ag2")
+      if signed_in != "" {
+        fo_set_status(db, "ag2", "{\"state\":\"ok\",\"account\":\"" + signed_in + "\"}", "")
+        door.tokens.sync_profile_account_key("ag2", signed_in)
+      }
+      clock.advance(90_000L)
+      let (ticket, _) = door.tokens.begin_quota("ag2")
+      let read = mw_read(clock.now_wall(), [mw_window(group, 20, back_at=now + back_in)])
+      let _ = door.done(w, db, owner, QuotaChecked(0L, "ag2", read, ticket, gen), clq_overview)
+      debug_assert(quota_checked_at(door.status_of_with_pending(db, "ag2").1) == clock.now_wall(), "the reading is taken in")
+      let due = owner.waiting["s-wait"].due_mono_ms - 5000L
+      let stands = fo_spent_row(db, MW_ACCOUNT, group).is_some()
+      let same = signed_in == MW_ACCOUNT
+      debug_assert(stands != same && due == (if same { 90_000L } else { back_in }), group + ", signed in to \"" + signed_in + "\": its limit stands " + stands.to_string() + ", due " + due.to_string())
+      unwire_failover_profile_hooks(owner, door)
+      store.close()
     }
-    store.close()
   }
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

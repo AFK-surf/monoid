@@ -24,18 +24,10 @@ fn session_is_on(db : sql_db::Db, owner : TurnOwner, snap : ProfileStatusSnapsho
   is_account_of(db, snap, id, acc, own, prof)
 }
 
-// The model session `srow` runs on the profile config.json has as `entry`: the one it names, else that profile's own default.
-fn session_runs_on(srow : Map[String, base_codec::Json], entry : Option[base_codec::Json]) -> Option[String] {
-  match (optional(text_column(srow, "model")), entry) { (None, Some(p)) => effective_profile_default_model(p); (model, _) => model }
-}
-
 // Whether a rate-limit waiting session `srow` can go on once profile `id`'s allowance is reset
 // (mirroring Node `sessions/accounts.ts:719-725, 1532-1545, 1602-1604` `goesOnWith`, reusing
 // `failover.pion:1198-1271` workspace/model/cross-runtime candidate rules and `ProfileStatusSnapshot`
 // account-key normalization). When `cfg_opt` is `None`, fails closed to same profile / same account key only.
-// `on_it`: it is on that account itself (`session_is_on`). `back`: whether the account's allowance is back for a model,
-// asked of what the session would run on each of its profiles (`session_runs_on`). One that is neither its own nor `id` is
-// asked by what was read of itself too, as the judge does (`refill_judged`).
 fn session_goes_on_with(
   db : sql_db::Db,
   owner : TurnOwner,
@@ -46,8 +38,6 @@ fn session_goes_on_with(
   reset_acc : String,
   srow : Map[String, base_codec::Json],
   now_ms : Int64,
-  on_it~ : Bool,
-  back~ : (Option[String]) -> Bool,
 ) -> Bool {
   let s_prof = text_column(srow, "profile")
   let own_runtime = text_column(srow, "runtime")
@@ -56,11 +46,11 @@ fn session_goes_on_with(
     Some(cfg) => match prop(cfg, "profiles") { Arr(ps) => ps; _ => [] }
     None => []
   }
-  let model = optional(text_column(srow, "model"))
-  if on_it && back(session_runs_on(srow, match cfg_opt { Some(cfg) => profile_entry_of(cfg, s_prof); None => None })) { return true }
+  if session_is_on(db, owner, snap, cfg_opt, id, reset_acc, srow) { return true }
   let pinned = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
   if pinned { return false }
   let cfg = match cfg_opt { Some(c) => c; None => return false }
+  let model = optional(text_column(srow, "model"))
   let ws = optional(text_column(srow, "ws"))
   let speed = kept_speed(srow)
   let need_uf = speed == "ultrafast"
@@ -72,8 +62,6 @@ fn session_goes_on_with(
     let cid = field(entry, "id")
     if cid == "" || cid == s_prof { continue }
     if listed.length() > 0 && !has_name(listed, cid) { continue }
-    let runs = session_runs_on(srow, Some(entry))
-    if !back(runs) || (cid != id && !station_drivers::quota_within_windows(station_drivers::quota_for_model(snap.status(cid).quota, runs), now_ms)) { continue }
     let prof_raw = match config_profile_for_refill(cfg, entry, owner.data, own_runtime) {
       Some(p) => p
       None => continue
@@ -107,6 +95,24 @@ fn session_goes_on_with(
     if own_ok || across_rts.length() > 0 { return true }
   }
   false
+}
+
+// What the pick that moves session `key` (its row `srow`) off its profile has for it now (`level_moves`); `uncapped`: were
+// there a place on every account. One pinned to its profile stays.
+fn session_moves(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  cfg_opt : Option[base_codec::Json],
+  home : Option[String],
+  snap : ProfileStatusSnapshot,
+  key : String,
+  srow : Map[String, base_codec::Json],
+  now_ms : Int64,
+  uncapped~ : Bool,
+) -> Option[station_drivers::Profile] {
+  if sql_db::row_val(srow, "profile_pinned") is Num(n, _) && n != 0.0 { return None }
+  match level_moves(w_opt, db, owner, cfg_opt.unwrap_or(base_codec::json_null()), home, now_ms, text_column(srow, "runtime"), text_column(srow, "profile"), optional(text_column(srow, "model")), optional(text_column(srow, "ws")), parse_session_profiles(srow), text_column(srow, "effort"), snap, chat=key, speed=kept_speed(srow), uncapped~) { Ok((_, p)) => Some(p); Err(_) => None }
 }
 
 // Resolves the canonical account key for `id` using the same path as `failover.pion:832,857`
@@ -184,10 +190,10 @@ fn ProfileDoor::wake_for_reading(self : ProfileDoor, w : World, db : sql_db::Db,
 }
 
 // Profile `id`'s allowance was read (hub.ts `quotaRead`): a session waiting for a refill that could go on with it,
-// where a reading made after its limit has room for its model, goes on now where it can (`refill_judged`), never sooner
-// after its failure than the backoff its failures ask for, which stands. One that cannot keeps its time; on the very
-// profile that was read, with little left there but not nothing, it waits no longer than the limit met there stands.
-// `flush` keeps the reading first, only where a session waits.
+// where a reading made after its limit has room for its model, is judged again now (`resolve_due_refill`), never sooner
+// after its failure than the backoff its failures ask for, which stands. A reading that says nothing of its model is no
+// news to it: it keeps its time, unless it would move to another profile now. `flush` keeps the reading first, only where a
+// session waits.
 fn quota_read_wake_waiting(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, id : String, now_ms : Int64, now_mono_ms : Int64, flush~ : () -> Unit) -> Int {
   let waits : Array[(String, Int64)] = []
   for key in owner.waiting.keys() {
@@ -203,10 +209,21 @@ fn quota_read_wake_waiting(w_opt : Option[World], db : sql_db::Db, owner : TurnO
   let cfg_opt = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => Some(c); Err(_) => None }
   let home = failover_home_ws(w_opt, owner.data)
   let snap = ProfileStatusSnapshot::load(db)
-  let account = reading_account_key(snap, cfg_opt, owner.data, id, "")
+  // (the account its limits are marked by: a login not confirmed yet is one of its own)
+  let account = circuit_account(w_opt, db, owner, id, "", snapshot=Some(snap))
   let quota = snap.health_at(id, Some(owner), now_ms, account_key=account).quota
   let read_at = match quota { Some(q) if q.state == "ok" => q.checked_at; _ => return 0 }
-  let (agy, grok) = match cfg_opt { Some(cfg) => match profile_entry_of(cfg, id) { Some(p) => (entry_runs_agy(p), grok_subscription(p)); None => (false, false) }; None => (false, false) }
+  // (a session that names no model runs its profile's own)
+  let runs_on = fn(srow : Map[String, base_codec::Json], profile : String) -> Option[String] {
+    match (optional(text_column(srow, "model")), cfg_opt) {
+      (None, Some(cfg)) => match profile_entry_of(cfg, profile) { Some(p) => effective_profile_default_model(p); None => None }
+      (named, _) => named
+    }
+  }
+  // Whether `read` says that `model` has something left.
+  let has_room = fn(read : Option[station_drivers::ProfileQuota], model : Option[String]) -> Bool {
+    match station_drivers::quota_read_of_model(read, model) { None => false; of => station_drivers::quota_within_windows(of, now_ms) }
+  }
   let mut woken = 0
   for item in waits {
     let (key, ended_at) = item
@@ -215,37 +232,32 @@ fn quota_read_wake_waiting(w_opt : Option[World], db : sql_db::Db, owner : TurnO
       Ok(Some(r)) => r
       _ => continue
     }
-    let on_it = session_is_on(db, owner, snap, cfg_opt, id, account, srow)
-    // Read as not used up for `model`. Where the limit was of this very account, a reading of other models alone is no word
-    // that it is over; another account it may still choose.
-    let left = fn(model : Option[String]) -> Bool {
-      if text_column(srow, "runtime") == "grok" && station_drivers::grok_scope_for_model(model) == "grok-3p" { return false }
-      if !station_drivers::quota_within_windows(station_drivers::quota_for_model(quota, model), now_ms) { return false }
-      !on_it || station_drivers::quota_read_of_model(quota, model) is Some(_)
+    let model = runs_on(srow, id)
+    if text_column(srow, "runtime") == "grok" && station_drivers::grok_scope_for_model(model) == "grok-3p" { continue }
+    if !station_drivers::quota_within_windows(station_drivers::quota_for_model(quota, model), now_ms) { continue }
+    if !session_goes_on_with(db, owner, snap, cfg_opt, home, id, account, srow, now_ms) { continue }
+    // (judged by one that says nothing of the model it runs there, it would forget when its limit is over)
+    let own = session_is_on(db, owner, snap, cfg_opt, id, account, srow)
+    if !has_room(quota, if own { runs_on(srow, text_column(srow, "profile")) } else { model }) {
+      let to = match session_moves(w_opt, db, owner, cfg_opt, home, snap, key, srow, now_ms, uncapped=true) { Some(p) => p; None => continue }
+      // (one more profile of its own account is no other allowance: only where the last reading to tell of it found room)
+      if session_is_on(db, owner, snap, cfg_opt, to.id, snap.resolve_account_key(to), srow) {
+        let there = runs_on(srow, to.id)
+        let told = own && station_drivers::quota_read_of_model(quota, there) is Some(_)
+        if !has_room(if told { quota } else { snap.status(to.id).quota }, there) { continue }
+      }
     }
-    let group_of = fn(model : Option[String]) -> String { spent_scope(agy, quota, model, grok~) }
-    // (and back: no limit there holds it back)
-    let back = fn(model : Option[String]) -> Bool { left(model) && !owner.failover.is_spent(id, quota, now_ms, account_key=account, group=group_of(model), model~) }
-    let goes = session_goes_on_with(db, owner, snap, cfg_opt, home, id, account, srow, now_ms, on_it~, back~) && {
-      let (at, full) = refill_judged(db, cfg_opt.unwrap_or(base_codec::json_obj([])), owner, key, srow, ended_at, now_ms, home~, w_opt~)
-      at <= now_ms || full.length() > 0
-    }
-    // (one that cannot go on, nor be queued for a place, is not judged as if it were due: it would be given a time by what is
-    // kept now, which may not say any more when its allowance is back)
-    let runs = session_runs_on(srow, match cfg_opt { Some(cfg) => profile_entry_of(cfg, id); None => None })
-    let at = if goes { Some(now_ms) } else if text_column(srow, "profile") == id && left(runs) { owner.failover.spent_until_for(id, now_ms, account_key=account, group=group_of(runs)) } else { None }
-    match at { Some(at) => if refill_wait_sooner(owner, key, ended_at, now_ms, now_mono_ms, at~) { woken += 1 }; None => () }
+    if refill_wait_sooner(owner, key, ended_at, now_ms, now_mono_ms) { woken += 1 }
   }
   woken
 }
 
-// `key`, waiting for a refill since `ended_at`, is judged again as soon as the backoff its failures ask for lets it, not
-// before `at` (0: at once). Whether that is sooner than it was.
-fn refill_wait_sooner(owner : TurnOwner, key : String, ended_at : Int64, now_ms : Int64, now_mono_ms : Int64, at~ : Int64 = 0L) -> Bool {
+// `key`, waiting for a refill since `ended_at`, is judged again as soon as the backoff its failures ask for lets it.
+// Whether that is sooner than it was.
+fn refill_wait_sooner(owner : TurnOwner, key : String, ended_at : Int64, now_ms : Int64, now_mono_ms : Int64) -> Bool {
   // (the count was moved on as this wait was armed)
   let failures = owner.failover.refill_failures.get(key).unwrap_or(0)
-  let backoff = ended_at + refill_failure_backoff_ms(if failures > 0 && failures < 6 { failures - 1 } else { failures })
-  let floor = if at > backoff { at } else { backoff }
+  let floor = ended_at + refill_failure_backoff_ms(if failures > 0 && failures < 6 { failures - 1 } else { failures })
   let wait_ms = if floor > now_ms { floor - now_ms } else { 0L }
   let timer = owner.waiting[key]
   if now_mono_ms + wait_ms >= timer.due_mono_ms { return false }
@@ -273,6 +285,7 @@ fn allowance_reset_wake_waiting(
     let snap = ProfileStatusSnapshot::load(db)
     let now_ms = match w_opt { Some(w) => owner.wall_ms(w); None => 0L }
     let reset_acc = reading_account_key(snap, cfg_opt, owner.data, id, account_key)
+    let default_model = match cfg_opt { Some(cfg) => match profile_entry_of(cfg, id) { Some(p) => effective_profile_default_model(p); None => None }; None => None }
     let now_mono = owner.mono_ms()
     for key in owner.waiting.keys() {
       let k = base_codec::json_str(key)
@@ -281,17 +294,16 @@ fn allowance_reset_wake_waiting(
         _ => continue
       }
       let last = match refill_waited(db, owner, key) { Some(r) => r; None => continue }
-      let on_it = session_is_on(db, owner, snap, cfg_opt, id, reset_acc, srow)
-      let back = fn(model : Option[String]) -> Bool { text_column(srow, "runtime") != "grok" || station_drivers::grok_scope_for_model(model) != "grok-3p" }
-      if session_goes_on_with(db, owner, snap, cfg_opt, home, id, reset_acc, srow, now_ms, on_it~, back~) {
+      let model = match optional(text_column(srow, "model")) { Some(m) => Some(m); None => default_model }
+      if text_column(srow, "runtime") == "grok" && station_drivers::grok_scope_for_model(model) == "grok-3p" { continue }
+      if session_goes_on_with(db, owner, snap, cfg_opt, home, id, reset_acc, srow, now_ms) {
         // (its own allowance is back: it goes on whatever was read before. One with a level goes on for another account's
         // only where it can go there now: else it would only meet its limit again, and waits as it did, or where only a place
         // there is missing until its backoff is over, to be queued for it)
-        let (rt, effort) = (text_column(srow, "runtime"), text_column(srow, "effort"))
-        if !holds_level(rt, effort) || on_it {
+        if !holds_level(text_column(srow, "runtime"), text_column(srow, "effort")) || session_is_on(db, owner, snap, cfg_opt, id, reset_acc, srow) {
           owner.failover.allowance_reset_turns.set(key, text_column(last, "id"))
         } else {
-          let moves = fn(uncapped : Bool) -> Bool { level_moves(w_opt, db, owner, cfg_opt.unwrap_or(base_codec::json_null()), home, now_ms, rt, text_column(srow, "profile"), optional(text_column(srow, "model")), optional(text_column(srow, "ws")), parse_session_profiles(srow), effort, snap, chat=key, speed=kept_speed(srow), uncapped~).is_ok() }
+          let moves = fn(uncapped : Bool) -> Bool { session_moves(w_opt, db, owner, cfg_opt, home, snap, key, srow, now_ms, uncapped~) is Some(_) }
           if !moves(false) {
             if moves(true) && refill_wait_sooner(owner, key, int_column(last, "ended_at"), now_ms, now_mono) { woken += 1 }
             continue
