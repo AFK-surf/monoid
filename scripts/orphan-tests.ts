@@ -489,14 +489,14 @@ const SIDE_WORKFLOW = ".github/workflows/side.yml";
 const NON_BLOCKING_JOBS = new Map<string, ReadonlySet<string>>([
   [".github/workflows/pipeline.yml", new Set(["check-side-core"])],
 ]);
-const SIDE_SCRIPTS = new Set(["scripts/side.sh", "scripts/host-sessions-made-with.sh"]);
+const CACHE_HELPER_SCRIPTS = new Set(["scripts/host-sessions-made-with.sh"]);
 
-/// Collects test files reachable from `.github/` workflows (skipping `side.yml`, non-blocking jobs, and side scripts when `formalOnly`).
+/// Collects test files reachable from `.github/` workflows (skipping `side.yml`, non-blocking jobs, and cache helper scripts when `formalOnly`).
 export function collectReachable(
   tracked: readonly string[],
   read: (file: string) => string,
   rules: { lists: readonly string[]; picks: readonly Pick[] },
-  opts: { formalOnly?: boolean } = {},
+  opts: { formalOnly?: boolean; extraKnown?: ReadonlySet<string> } = {},
 ): { run: Set<string>; issues: string[] } {
   const norm = (p: string) => posix.normalize(p.replace(/\\/g, "/"));
   const tests = tracked.filter((f) => TEST.test(f) && !f.startsWith("vendor/"));
@@ -505,15 +505,21 @@ export function collectReachable(
   const run = new Set<string>();
   const issues: string[] = [];
 
-  const take = (pattern: string) => {
+  const take = (pattern: string, allowAnySource = false) => {
     if (!pattern || pattern.includes("$")) return;
     if (!/[*{]/.test(pattern)) {
       const p = norm(pattern);
-      if (known.has(p)) run.add(p);
+      if (known.has(p) || (opts.extraKnown?.has(p) ?? false) || (allowAnySource && has.has(p) && SOURCE.test(p))) run.add(p);
       return;
     }
     const re = patternOf(pattern);
     for (const t of tests) if (re.test(t)) run.add(t);
+    if (opts.extraKnown) {
+      for (const f of opts.extraKnown) if (re.test(f)) run.add(f);
+    }
+    if (allowAnySource) {
+      for (const f of tracked) if (SOURCE.test(f) && re.test(f)) run.add(f);
+    }
   };
 
   // Seed worklist strictly from `.github/**/*.yml` executable `run:` steps.
@@ -577,7 +583,10 @@ export function collectReachable(
     // 1. Follow `.sh` script invocations.
     for (const m of cleaned.matchAll(/(?:^|[;&|(\s])(?:(?:sh|bash)\s+(?:-[a-zA-Z]+\s+)*)?["']?([\w./-]+\.sh)["']?([^\n;&|]*)/g)) {
       const shPath = resolveIn(bases, m[1]!);
-      if (!shPath || (opts.formalOnly && SIDE_SCRIPTS.has(shPath))) continue;
+      if (!shPath || (opts.formalOnly && CACHE_HELPER_SCRIPTS.has(shPath))) continue;
+      if (opts.formalOnly && shPath === "scripts/side.sh") {
+        issues.push(`${item.file}: formal CI invokes side-only scripts/side.sh`);
+      }
       const shText = read(shPath);
       const argsRaw = (m[2] ?? "").trim();
       const dispatch = parseShellCaseDispatch(shText);
@@ -613,7 +622,7 @@ export function collectReachable(
 
     // 3. Extract test file paths and globs directly executed by this command (ignoring paths with unknown `$VAR`).
     const paths: string[] = [];
-    for (const m of t.matchAll(/(?:^|[\s"'=,(])((?:[\w@.*/-]|\{[\w,.*-]+\})+\.(?:[cm]?[jt]s|tsx|py))\b/g)) {
+    for (const m of t.matchAll(/(?:^|[\s"'=,(])((?:[\w@.*/-]|\{[\w,.*-]+\})+\.(?:[cm]?[jt]s|tsx|py|c|rs))\b/g)) {
       paths.push(m[1]!);
     }
     for (const m of t.matchAll(/unittest discover -s (\S+) -p ['"]([^'"]+)['"]/g)) {
@@ -637,7 +646,7 @@ export function collectReachable(
   // Process LISTS structurally.
   for (const file of rules.lists) {
     if (!has.has(file)) {
-      issues.push(`${file}: a LISTS entry with no such file: take it out`);
+      if (!opts.formalOnly) issues.push(`${file}: a LISTS entry with no such file: take it out`);
       continue;
     }
     if (file.endsWith(".json")) {
@@ -645,7 +654,7 @@ export function collectReachable(
       // Check if helper is invoked directly or via `load_suite` (when workflow defines helper in TAP_SUITES).
       const helperReached = isReached(helper) || reachedCommands.some((c) => /\bload_suite\b/.test(c.command));
       if (!helperReached) {
-        issues.push(`${file}: a LISTS entry no command reads: take it out, or run it`);
+        if (!opts.formalOnly) issues.push(`${file}: a LISTS entry no command reads: take it out, or run it`);
         continue;
       }
       const suites = JSON.parse(read(file)) as Record<string, { files?: string[] }>;
@@ -680,22 +689,22 @@ export function collectReachable(
       for (const [suiteKey, def] of Object.entries(suites)) {
         const active = invokedExact.has(suiteKey) || [...invokedPrefixes].some((p) => suiteKey.startsWith(p));
         if (!active) continue;
-        for (const f of def.files ?? []) take(norm(f));
+        for (const f of def.files ?? []) take(norm(f), Boolean(opts.formalOnly));
       }
     } else if (file.endsWith("pion-station-e2e-gate.mjs")) {
       if (!isReached(file)) {
-        issues.push(`${file}: a LISTS entry no command reads: take it out, or run it`);
+        if (!opts.formalOnly) issues.push(`${file}: a LISTS entry no command reads: take it out, or run it`);
         continue;
       }
       const cleanJs = stripJsComments(read(file));
-      for (const f of extractSuiteArrayFiles(cleanJs, "SUITES")) take(norm(f));
+      for (const f of extractSuiteArrayFiles(cleanJs, "SUITES")) take(norm(f), Boolean(opts.formalOnly));
       const includesQuarantined = reachedCommands.some((c) => c.command.includes("pion-station-e2e-gate.mjs") && c.command.includes("--include-quarantined"));
       if (includesQuarantined) {
-        for (const f of extractSuiteArrayFiles(cleanJs, "QUARANTINED_SUITES")) take(norm(f));
+        for (const f of extractSuiteArrayFiles(cleanJs, "QUARANTINED_SUITES")) take(norm(f), Boolean(opts.formalOnly));
       }
     } else if (file.endsWith("windows-checks.ts")) {
       if (!isReached(file)) {
-        issues.push(`${file}: a LISTS entry no command reads: take it out, or run it`);
+        if (!opts.formalOnly) issues.push(`${file}: a LISTS entry no command reads: take it out, or run it`);
         continue;
       }
       const cleanJs = stripJsComments(read(file));
@@ -705,7 +714,7 @@ export function collectReachable(
       while (queue.length > 0) processCommand(queue.shift()!);
     } else {
       if (!isReached(file)) {
-        issues.push(`${file}: a LISTS entry no command reads: take it out, or run it`);
+        if (!opts.formalOnly) issues.push(`${file}: a LISTS entry no command reads: take it out, or run it`);
         continue;
       }
       const cleanJs = stripJsComments(read(file));
@@ -716,10 +725,15 @@ export function collectReachable(
 
   // Process PICKS strictly against reached commands.
   for (const { by, takes, says } of rules.picks) {
-    if (!has.has(by)) issues.push(`${by}: a PICKS entry with no such file: take it out`);
-    else if (!isReached(by)) issues.push(`${by}: a PICKS entry no command runs: take it out, or run it`);
-    else if (!stripJsComments(read(by)).includes(says)) issues.push(`${by}: no longer says ${JSON.stringify(says)}: correct what PICKS has it take`);
-    else take(takes);
+    if (!has.has(by)) {
+      if (!opts.formalOnly) issues.push(`${by}: a PICKS entry with no such file: take it out`);
+    } else if (!isReached(by)) {
+      if (!opts.formalOnly) issues.push(`${by}: a PICKS entry no command runs: take it out, or run it`);
+    } else if (!stripJsComments(read(by)).includes(says)) {
+      if (!opts.formalOnly) issues.push(`${by}: no longer says ${JSON.stringify(says)}: correct what PICKS has it take`);
+    } else {
+      take(takes);
+    }
   }
 
   return { run, issues };
@@ -800,7 +814,9 @@ export function formalCoverageIssues(
     return [err instanceof Error ? err.message : String(err)];
   }
   const side = sideFiles(sideSh, tracked);
-  const formal = collectReachable(tracked, read, rules, { formalOnly: true }).run;
+  const formalRes = collectReachable(tracked, read, rules, { formalOnly: true, extraKnown: side });
+  const formal = formalRes.run;
+  issues.push(...formalRes.issues);
   const g3Line = checkSh.split("\n").find((l) => l.includes('remembered "tests: Pion station sessions host (G3)"'));
   if (g3Line) {
     const base = /\bcd station\b/.test(g3Line) ? "station" : ".";
@@ -859,11 +875,10 @@ export function orphans(tracked: readonly string[], read: (file: string) => stri
 
 if (import.meta.main) main();
 
-function main() {
-  const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
-  const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter((f) => f !== "");
+/// Reads a tracked file from the worktree, falling back to the git index with an in-memory cache on sparse ENOENT.
+export function createTrackedReader(root: string): (file: string) => string {
   const indexCache = new Map<string, string>();
-  const read = (f: string): string => {
+  return (f: string): string => {
     try {
       return readFileSync(join(root, f), "utf8");
     } catch (err) {
@@ -875,7 +890,12 @@ function main() {
       return text;
     }
   };
-  const issues = orphans(tracked, read, { lists: LISTS, picks: PICKS, without: WITHOUT });
+}
+
+function main() {
+  const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
+  const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter((f) => f !== "");
+  const issues = orphans(tracked, createTrackedReader(root), { lists: LISTS, picks: PICKS, without: WITHOUT });
   for (const i of issues) console.error(i);
   if (issues.length > 0) process.exit(1);
 }
