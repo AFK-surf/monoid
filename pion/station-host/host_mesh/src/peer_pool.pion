@@ -649,7 +649,7 @@ fn Plane::pool_completed(self : Plane, d : host_shim::ShellDone, now : Int64, se
         if reset {
           if token != 0L {
             match self.net.waiting.get(token) {
-              Some(q) if q.stage is Handle => {
+              Some(q) if q.stage is Handle && q.frame.spool.is_none() => {
                 let _ = self.net.waiting.remove(token)
                 match q.req_cancelled {
                   Some(f) => f.store(1)
