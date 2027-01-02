@@ -3248,6 +3248,79 @@ jobs:
               return "$rc"
             fi
           }
+          pid_alive() {
+            local pid=$1 s
+            kill -0 "$pid" 2>/dev/null || return 1
+            if [ -r "/proc/$pid/stat" ]; then
+              s="$(cat "/proc/$pid/stat" 2>/dev/null)" || return 1
+              s="${s##*) }"
+              [ "${s%% *}" != Z ] || return 1
+            fi
+            return 0
+          }
+          dump_hung_tree() {
+            local root_pid=$1 label=$2
+            local hung_dir="$RUNNER_TEMP/hung-token"
+            local pids=() sig_pids=() queue=("$root_pid") cur cmdline info p c matches d_end all_ok
+            local -A seen=([$root_pid]=1)
+            [ -d "$hung_dir" ] || return 0
+            while [ ${#queue[@]} -gt 0 ]; do
+              cur="${queue[0]}"
+              queue=("${queue[@]:1}")
+              pids+=("$cur")
+              for c in $(cat /proc/"$cur"/task/*/children 2>/dev/null || true); do
+                if [[ "$c" =~ ^[0-9]+$ ]] && [ "$c" -gt 1 ] && [ -z "${seen[$c]+x}" ]; then
+                  seen[$c]=1
+                  queue+=("$c")
+                fi
+              done
+            done
+            echo "=== process tree for $label (root pid=$root_pid) ==="
+            for p in "${pids[@]}"; do
+              info="$(ps -o pid=,ppid=,stat=,pcpu=,etime=,args= -p "$p" 2>/dev/null || true)"
+              [ -n "$info" ] && echo "  $info"
+              cmdline="$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null || true)"
+              if [ "$p" != "$root_pid" ] && [[ "$cmdline" != *"scripts/native.ts"* ]] && [[ "$cmdline" != *" --test "* ]] && [[ "$cmdline" != *" --test-reporter="* ]]; then
+                matches="$(printf '%s' "$cmdline" | { grep -oE '\.test\.(ts|mts|mjs|js)\b' || true; } | wc -l | tr -d ' ')"
+                if [ "$matches" -eq 1 ] && kill -USR2 "$p" 2>/dev/null; then
+                  sig_pids+=("$p")
+                fi
+              fi
+            done
+            if [ ${#sig_pids[@]} -gt 0 ]; then
+              d_end=$(( $(date +%s) + 2 ))
+              while [ "$(date +%s)" -lt "$d_end" ]; do
+                all_ok=1
+                for p in "${sig_pids[@]}"; do
+                  [ -s "$hung_dir/$p" ] || all_ok=0
+                done
+                [ "$all_ok" -eq 1 ] && break
+                sleep 0.1
+              done
+              for p in "${sig_pids[@]}"; do
+                if [ -s "$hung_dir/$p" ]; then
+                  echo "=== SIGUSR2 dump ($label, pid=$p) ==="
+                  cat "$hung_dir/$p"
+                  touch "$hung_dir/.printed-$p"
+                else
+                  echo "=== pid=$p did not answer SIGUSR2 ($label) ==="
+                fi
+              done
+            fi
+          }
+          wait_suite() {
+            local pid=$1 label=$2 limit=$3 rc=0
+            while pid_alive "$pid"; do
+              if [ "$(date +%s)" -ge "$limit" ]; then
+                echo "::error::$label did not finish before wait deadline ($(( limit - JOB_START_EPOCH ))s)"
+                dump_hung_tree "$pid" "$label"
+                return 124
+              fi
+              sleep 0.2
+            done
+            wait "$pid" || rc=$?
+            return "$rc"
+          }
           p_relay="" p_rows="" p_workspaces="" p_members="" p_core="" p_fb241="" unit_tmp=""
           core_objs="$RUNNER_TEMP/core-e2e-objs"
           # (the stdio driver's objects, removed once the processes that may write them are stopped)
@@ -3305,6 +3378,9 @@ jobs:
           at "station's packages installed"
           unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
           export NODE_COMPILE_CACHE="${unit_tmp:-$RUNNER_TEMP}/node-compile-cache"
+          rm -rf "$RUNNER_TEMP/hung-token" "$RUNNER_TEMP/.dumped-"*
+          mkdir -p "$RUNNER_TEMP/hung-token"
+          export STILLFAIL_TEST_HUNG="$RUNNER_TEMP/hung-token"
           unit_env=()
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
           # (rows_parity's comparer held to what it must find, no station started: its tests/e2e/AGENTS.md says whose
@@ -3399,29 +3475,49 @@ jobs:
           wait_bg pnpm-cloud-bg "cloud pnpm install" "$((JOB_END - 25))" "$RUNNER_TEMP/pnpm-cloud.log" || exit $?
           load_suite token:claude-token
           ct_work="${unit_tmp:-/tmp}/ct"
-          env ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MB_STATION_BIN="$host_bin" STILLFAIL_MB_READER="$reader_bin" WORK="$ct_work" node "${suite_args[@]}" > "$RUNNER_TEMP/token.log" 2>&1 || { cat "$RUNNER_TEMP/token.log"; tail -n 40 "$ct_work/token-a/station.log" "$ct_work/token-b/station.log" || true; exit 1; }
+          env ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MB_STATION_BIN="$host_bin" STILLFAIL_MB_READER="$reader_bin" WORK="$ct_work" node "${suite_args[@]}" > "$RUNNER_TEMP/token.log" 2>&1 || { touch "$RUNNER_TEMP/.dumped-token.log"; cat "$RUNNER_TEMP/token.log"; tail -n 40 "$ct_work/token-a/station.log" "$ct_work/token-b/station.log" || true; exit 1; }
           at "checks ended"
           verify_suite token:claude-token "$RUNNER_TEMP/token.log"
-          wait "$p_rows" || { p_rows=""; cat "$RUNNER_TEMP/rows-compare.tap"; echo "rows_parity's comparer failed: the PR that turned it red mends it (pion/station-host/tests/e2e/AGENTS.md)"; exit 1; }
+          wait_suite "$p_rows" "rows_parity's comparer" "$((JOB_END - 15))" || {
+            wrc=$?
+            [ "$wrc" -eq 124 ] || { p_rows=""; touch "$RUNNER_TEMP/.dumped-rows-compare.tap"; cat "$RUNNER_TEMP/rows-compare.tap"; echo "rows_parity's comparer failed: the PR that turned it red mends it (pion/station-host/tests/e2e/AGENTS.md)"; }
+            exit "$wrc"
+          }
           p_rows=""
           verify_suite token:rows-compare "$RUNNER_TEMP/rows-compare.tap"
           at "rows_parity's comparer ended"
-          wait "$p_workspaces" || { p_workspaces=""; cat "$RUNNER_TEMP/workspaces.tap"; exit 1; }
+          wait_suite "$p_workspaces" "workspaces" "$((JOB_END - 15))" || {
+            wrc=$?
+            [ "$wrc" -eq 124 ] || { p_workspaces=""; touch "$RUNNER_TEMP/.dumped-workspaces.tap"; cat "$RUNNER_TEMP/workspaces.tap"; }
+            exit "$wrc"
+          }
           p_workspaces=""
           at "workspaces ended"
           verify_suite token:workspaces "$RUNNER_TEMP/workspaces.tap"
           if [ -n "$p_members" ]; then
-            wait "$p_members" || { p_members=""; cat "$RUNNER_TEMP/member-routes.tap"; exit 1; }
+            wait_suite "$p_members" "member routes" "$((JOB_END - 15))" || {
+              wrc=$?
+              [ "$wrc" -eq 124 ] || { p_members=""; touch "$RUNNER_TEMP/.dumped-member-routes.tap"; cat "$RUNNER_TEMP/member-routes.tap"; }
+              exit "$wrc"
+            }
             p_members=""
             at "member routes ended"
             verify_suite token:member-routes "$RUNNER_TEMP/member-routes.tap"
           fi
-          wait "$p_core" || { p_core=""; cat "$RUNNER_TEMP/core-station.tap"; exit 1; }
+          wait_suite "$p_core" "core and station" "$((JOB_END - 15))" || {
+            wrc=$?
+            [ "$wrc" -eq 124 ] || { p_core=""; touch "$RUNNER_TEMP/.dumped-core-station.tap"; cat "$RUNNER_TEMP/core-station.tap"; }
+            exit "$wrc"
+          }
           p_core=""
           at "core and station ended"
           # (each case ran: a core it could not build, a relay or a host not found skips them, never a green)
           verify_suite token:core-station "$RUNNER_TEMP/core-station.tap"
-          wait "$p_fb241" || { p_fb241=""; cat "$RUNNER_TEMP/fb241-e2e.tap"; exit 1; }
+          wait_suite "$p_fb241" "fb241 core-station e2e" "$((JOB_END - 15))" || {
+            wrc=$?
+            [ "$wrc" -eq 124 ] || { p_fb241=""; touch "$RUNNER_TEMP/.dumped-fb241-e2e.tap"; cat "$RUNNER_TEMP/fb241-e2e.tap"; }
+            exit "$wrc"
+          }
           p_fb241=""
           at "fb241 core-station e2e ended"
           verify_suite token:fb241-e2e "$RUNNER_TEMP/fb241-e2e.tap"
@@ -3435,6 +3531,31 @@ jobs:
             fi
           done
           rm -rf "$RUNNER_TEMP/core-e2e-objs"
+      - name: Dump unprinted station-host-token suite logs on failure or cancellation
+        if: always() && (steps.token.outcome == 'failure' || steps.token.outcome == 'cancelled')
+        timeout-minutes: 1
+        run: |
+          for name in token.log rows-compare.tap workspaces.tap member-routes.tap core-station.tap fb241-e2e.tap relay.log; do
+            [ -e "$RUNNER_TEMP/.dumped-$name" ] && continue
+            path="$RUNNER_TEMP/$name"
+            if [ -s "$path" ]; then
+              echo "=== tail -n 120 $name ==="
+              tail -n 120 "$path"
+            elif [ -f "$path" ]; then
+              echo "=== $name (empty) ==="
+            else
+              echo "=== $name (missing) ==="
+            fi
+          done
+          if [ -d "$RUNNER_TEMP/hung-token" ]; then
+            for f in "$RUNNER_TEMP/hung-token"/*; do
+              [ -f "$f" ] && [ -s "$f" ] || continue
+              base="$(basename "$f")"
+              [ -e "$RUNNER_TEMP/hung-token/.printed-$base" ] && continue
+              echo "=== hung dump $base ==="
+              cat "$f"
+            done
+          fi
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
