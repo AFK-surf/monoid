@@ -898,13 +898,14 @@ fn StationEvents::profiles_patch_held(
   let wrote = self.write_overview(b, value, events, edited=Some(only), prev_fields=Some(kept), overview_tag=row_tag, hold_readings=true)
   self.rd.whole_from = ""
   match wrote {
-    sql::SqlResult::Ok(_) => {
+    sql::SqlResult::Ok(_) if physical_equal(self.db, b.db) => {
       if !readings_text_same(readings, next) {
         self.rd.held.put(self.db.id, self.station, next)
         self.rd.told = 2
       }
     }
-    sql::SqlResult::Err(_) => self.rd.let_go_kept()
+    sql::SqlResult::Err(_) if physical_equal(self.db, b.db) => self.rd.let_go_kept()
+    _ => ()
   }
   Some(wrote)
 }

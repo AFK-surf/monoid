@@ -2618,6 +2618,7 @@ test "W44C P1-1: StationEvents::switch_db drops rd.kept and split proofs across 
     "equal db.id and overview row gen precondition for finish_overview_read",
   )
   coreA3.events.rd.let_go_kept()
+  let scope_a3 = coreA3.events.overview_sync_scope()
   let switched3 = [false]
   coreA3.db.with_read_trace(fn(_q : String) -> Unit {
     if !switched3[0] {
@@ -2625,13 +2626,14 @@ test "W44C P1-1: StationEvents::switch_db drops rd.kept and split proofs across 
       coreA3.events.switch_db(coreB3.db)
     }
   }, fn() -> Unit {
-    coreA3.events.finish_overview_read(ouh_fields(ouh_updates("0.1.0", "0.2.0", "updating")))
+    coreA3.events.finish_overview_read(ouh_fields(ouh_updates("0.1.0", "0.2.0", "updating")), overview_tag=Some(("etag-A", scope_a3)))
   })
   omr_must(
     switched3[0] &&
+    coreA3.events.overview_tag_now() != Some("etag-A") &&
     coreA3.events.rd.held.updates_of(coreB3.db.id, OR_ST).is_none() &&
     !coreA3.events.rd.held.whole_heard.contains(OR_ST),
-    "mid-read switch_db during finish_overview_read did not publish A updates or whole_heard onto B",
+    "mid-read switch_db during finish_overview_read did not publish A tag, updates, or whole_heard onto B",
   )
   or_patch(coreA3, [("tag", base_codec::json_str("after-for-switch"))])
   let kept_b3_raw = match store::get_station_doc(coreA3.events.db, OR_ST, kind="overview") {
