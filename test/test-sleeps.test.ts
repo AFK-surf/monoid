@@ -6,7 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MAIN_SCOPE_SOURCE, META_TRIGGER_SOURCE, PION_UNIT, PION_UNIT_SOURCE, SCOPE, SOURCE, baseCounts, judge, matchesFilter, parseCliArgs, parseDiffBaseMap, sideFiles, waits } from "../scripts/test-sleeps.ts";
-import { LISTS, PICKS, TEST, collectReachable, createTrackedReader, formalCoverageIssues, orphans, parseSparseRules } from "../scripts/orphan-tests.ts";
+import { LISTS, PICKS, TEST, collectReachable, createTrackedReader, extractSuiteArrayFiles, extractWindowsCheckCommands, formalCoverageIssues, orphans, parseSparseRules, stripJsComments } from "../scripts/orphan-tests.ts";
+import { checks as windowsChecks } from "../scripts/windows-checks.ts";
+// @ts-expect-error untyped .mjs script without a .d.mts file
+import { QUARANTINED_SUITES, SUITES } from "../scripts/pion-station-e2e-gate.mjs";
 
 test("each way of waiting on the wall is counted, a comment's and a test clock's not", () => {
   assert.equal(waits("await new Promise((r) => setTimeout(r, 50));"), 1);
@@ -691,6 +694,26 @@ test("formalCoverageIssues enforces all 5 invariants with 0 real-repo issues, an
   assert.deepEqual(winOutsideIssues, [], "constant outside checks must not be treated as a checks entry");
   const winBadIssues = formalCoverageIssues(tracked, (f) => injectWindowsChecks('["Bad", dynamicCmd]')(f, read(f)), { lists: LISTS, picks: PICKS });
   assert.ok(winBadIssues.some((i) => i.includes("scripts/windows-checks.ts") && i.includes("unrecognized entry in checks")), `non-literal checks entry must fail: ${JSON.stringify(winBadIssues)}`);
+  const winGuardIssues = formalCoverageIssues(tracked, (f) => f === "scripts/windows-checks.ts"
+    ? read(f).replace("node --test cloud/test/install-windows-waiting.test.ts", "test -f cloud/src/install-windows.ts && node --test cloud/test/install-windows-waiting.test.ts")
+    : read(f), { lists: LISTS, picks: PICKS });
+  assert.deepEqual(winGuardIssues, [], "non-test file guard `test -f cloud/src/install-windows.ts &&` must not be flagged");
+
+  // Runtime exports must stay 1:1 with static array extraction, and spread/duplicate `file` keys must fail.
+  assert.deepEqual(
+    extractWindowsCheckCommands(stripJsComments(read("scripts/windows-checks.ts"))),
+    { commands: windowsChecks.map(([, cmd]) => cmd), unrecognized: 0 },
+  );
+  assert.deepEqual(
+    extractSuiteArrayFiles(stripJsComments(read("scripts/pion-station-e2e-gate.mjs")), "SUITES"),
+    { files: (SUITES as readonly { file: string }[]).map((s) => s.file), unrecognized: 0 },
+  );
+  assert.deepEqual(
+    extractSuiteArrayFiles(stripJsComments(read("scripts/pion-station-e2e-gate.mjs")), "QUARANTINED_SUITES"),
+    { files: (QUARANTINED_SUITES as readonly { file: string }[]).map((s) => s.file), unrecognized: 0 },
+  );
+  assert.ok(extractSuiteArrayFiles('export const SUITES = [{ file: "a.test.ts", ...{ file: "station/side/extra.test.ts" } }];', "SUITES").unrecognized >= 1);
+  assert.ok(extractSuiteArrayFiles('export const SUITES = [{ file: "a.test.ts", "file": "station/side/extra.test.ts" }];', "SUITES").unrecognized >= 1);
 
   // P1-1: explicit LISTS entries (non-TEST name and JSON quoted key) and known side files (including .c) are caught in formalOnly.
   const gateExtra = "station/side/test-extra.ts";
