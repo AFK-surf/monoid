@@ -1,5 +1,21 @@
 import "base_codec"
+import "core_bus"
 import "views"
+
+fn sp_screens_json(env : views::ScreensEnv, held : views::ScreensHeld, online : Bool) -> base_codec::Json {
+  guard views::project_screens_typed(env, Some(held), online, true, false) is Some(v) else {
+    panic("project_screens_typed returned None")
+  }
+  let wire = core_bus::view_text(core_bus::TypedView::Screens(v)).1
+  let j = match base_codec::json_parse(wire) {
+    base_codec::JsonParseResult::Ok(x) => x
+    base_codec::JsonParseResult::Err(_) => panic("not JSON: " + wire)
+  }
+  if !conforms_shape("ScreensView", j) {
+    panic("ScreensView shape mismatch: " + wire)
+  }
+  j
+}
 
 test "screens preserve the viewer's local and remote presence through the topic shape" {
   let env = views::ScreensEnv::{
@@ -29,7 +45,7 @@ test "screens preserve the viewer's local and remote presence through the topic 
     ])),
   ])
   let held = views::ScreensHeld::{ screens: [screen], outdated: false, browser: false, phones: [] }
-  let value = as_shaped("ScreensView", views::project_screens(env, Some(held), true, true, false))
+  let value = sp_screens_json(env, held, true)
   let items = cj_arr(value, "screens")
   if items.length() != 1 { panic("missing simulator") }
   let watchers = cj_arr(items[0], "views")
@@ -52,7 +68,7 @@ test "screens: a phone that waits is said beside them with what to do, never one
     base_codec::json_obj(fields)
   }
   let shown = fn(phones : Array[base_codec::Json], online : Bool) {
-    as_shaped("ScreensView", views::project_screens(env, Some(views::ScreensHeld::{ screens: [], outdated: false, browser: false, phones }), online, true, false))
+    sp_screens_json(env, views::ScreensHeld::{ screens: [], outdated: false, browser: false, phones }, online)
   }
   let v = shown([phone("unauthorized", ""), phone("offline", "Pixel 8"), phone("a state of a newer station", "")], true)
   let said : Array[String] = []

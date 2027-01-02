@@ -34,58 +34,77 @@ fn scv_must_match_projected(env : ScreensEnv, held : ScreensHeld, id : String, w
   guard screen_card(env, Some(held), true, id) is Some(card) else {
     panic("screen_card: expected Some for " + what)
   }
-  let projected = project_screens(env, Some(held), true, true, false)
-  match base_codec::json_get(projected, "screens") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for s in xs {
-        if sv_str(s, "id") == Some(id) {
-          guard sv_size_u32_checked(s, "width") is Some(pw) && sv_size_u32_checked(s, "height") is Some(ph) else {
-            panic("screen_card: invalid projected dims for " + what)
-          }
-          let want = core_bus::TypedScreenCardView::{
-            kind: sv_str(s, "kind").unwrap_or("desktop"),
-            title: sv_str(s, "title").unwrap_or(""),
-            line: sv_str(s, "line").unwrap_or(""),
-            link: sv_str(s, "link").unwrap_or(""),
-            gone: false,
-            peek: sv_true(s, "peek"),
-            width: pw,
-            height: ph,
-          }
-          scv_must(card == want, what + " mismatch vs project_screens")
-          return
-        }
-      }
-      panic("screen_card: projected screen missing for " + what)
-    }
-    _ => panic("screen_card: projected screens not array for " + what)
+  guard project_screens_typed(env, Some(held), true, true, false) is Some(projected) else {
+    panic("screen_card: project_screens_typed returned None for " + what)
   }
+  for s in projected.screens.items {
+    if s.id == id {
+      let want = core_bus::TypedScreenCardView::{
+        kind: s.kind,
+        title: s.title,
+        line: s.line,
+        link: s.link,
+        gone: false,
+        peek: s.peek,
+        width: s.width,
+        height: s.height,
+      }
+      scv_must(card == want, what + " mismatch vs project_screens_typed")
+      return
+    }
+  }
+  panic("screen_card: projected screen missing for " + what)
 }
 
-test "screen_card matches project_screens across kinds, lines, access, rounding, u32 rejection, and fallbacks" {
+test "screen_card matches project_screens_typed across kinds, lines, access, rounding, u32 rejection, and fallbacks" {
   let env = scv_env("en")
-  let held = ScreensHeld::{
-    screens: [
-      scv_json("{\"id\":\"desktop\",\"kind\":\"desktop\",\"width\":1920,\"height\":1080,\"peek\":false,\"viewers\":[\"Lin\",\"Ana\",\"Bo\"],\"openedBy\":\"s1\"}"),
-      scv_json("{\"id\":\"browser:T1\",\"kind\":\"browser\",\"title\":\"Docs\",\"width\":1279.6,\"height\":799.5,\"peek\":true,\"site\":\"docs.example.com\",\"model\":\"Chrome\",\"viewers\":[\"Lin\"]}"),
-      scv_json("{\"id\":\"browser:u1\",\"kind\":\"browser\",\"title\":\"Mail\",\"userTab\":true,\"site\":\"mail.example.com\",\"viewers\":[\"Ana\"]}"),
-      scv_json("{\"id\":\"browser:u2\",\"kind\":\"browser\",\"userTab\":true}"),
-      scv_json("{\"id\":\"android:emu-neg\",\"kind\":\"simulator\",\"title\":\"Pixel 9\",\"model\":\"Pixel 9\",\"width\":-5,\"height\":800}"),
-      scv_json("{\"id\":\"android:emu1\",\"kind\":\"simulator\",\"title\":\"Pixel 9\",\"model\":\"Pixel 9\",\"width\":-5,\"height\":4294967296}"),
-      scv_json("{\"id\":\"sim:no-cap\",\"kind\":\"simulator\",\"title\":\"iPhone\",\"access\":{\"capture\":false,\"control\":true}}"),
-      scv_json("{\"id\":\"sim:no-both\",\"kind\":\"simulator\",\"title\":\"iPad\",\"access\":{\"capture\":false,\"control\":false}}"),
-    ],
-    outdated: false,
-    browser: true,
-    phones: [],
+  let overflow_screen = scv_json(
+    "{\"id\":\"android:emu1\",\"kind\":\"simulator\",\"title\":\"Pixel 9\",\"model\":\"Pixel 9\",\"width\":-5,\"height\":4294967296}",
+  )
+  let valid_screens = [
+    scv_json(
+      "{\"id\":\"desktop\",\"kind\":\"desktop\",\"width\":1920,\"height\":1080," +
+      "\"peek\":false,\"viewers\":[\"Lin\",\"Ana\",\"Bo\"],\"openedBy\":\"s1\"}",
+    ),
+    scv_json(
+      "{\"id\":\"browser:T1\",\"kind\":\"browser\",\"title\":\"Docs\",\"width\":1279.6,\"height\":799.5," +
+      "\"peek\":true,\"site\":\"docs.example.com\",\"model\":\"Chrome\",\"viewers\":[\"Lin\"]}",
+    ),
+    scv_json(
+      "{\"id\":\"browser:u1\",\"kind\":\"browser\",\"title\":\"Mail\"," +
+      "\"userTab\":true,\"site\":\"mail.example.com\",\"viewers\":[\"Ana\"]}",
+    ),
+    scv_json("{\"id\":\"browser:u2\",\"kind\":\"browser\",\"userTab\":true}"),
+    scv_json(
+      "{\"id\":\"android:emu-neg\",\"kind\":\"simulator\",\"title\":\"Pixel 9\",\"model\":\"Pixel 9\",\"width\":-5,\"height\":800}",
+    ),
+    scv_json("{\"id\":\"sim:no-cap\",\"kind\":\"simulator\",\"title\":\"iPhone\",\"access\":{\"capture\":false,\"control\":true}}"),
+    scv_json("{\"id\":\"sim:no-both\",\"kind\":\"simulator\",\"title\":\"iPad\",\"access\":{\"capture\":false,\"control\":false}}"),
+  ]
+  let valid_held = ScreensHeld::{ screens: valid_screens, outdated: false, browser: true, phones: [] }
+  let all_screens : Array[base_codec::Json] = []
+  for i in 0..<valid_screens.length() {
+    if i == 5 { all_screens.push(overflow_screen) }
+    all_screens.push(valid_screens[i])
   }
-  scv_must_match_projected(env, held, "desktop", "desktop with viewers and chat")
-  scv_must_match_projected(env, held, "browser:T1", "browser with peek, rounding, model, site")
-  scv_must_match_projected(env, held, "browser:u1", "userTab with site and viewer")
-  scv_must_match_projected(env, held, "browser:u2", "bare userTab")
-  scv_must_match_projected(env, held, "android:emu-neg", "android simulator with negative width and valid height")
-  scv_must_match_projected(env, held, "sim:no-cap", "access missing capture")
-  scv_must_match_projected(env, held, "sim:no-both", "access missing capture and control")
+  let held = ScreensHeld::{ screens: all_screens, outdated: false, browser: true, phones: [] }
+  scv_must_match_projected(env, valid_held, "desktop", "desktop with viewers and chat")
+  scv_must_match_projected(env, valid_held, "browser:T1", "browser with peek, rounding, model, site")
+  scv_must_match_projected(env, valid_held, "browser:u1", "userTab with site and viewer")
+  scv_must_match_projected(env, valid_held, "browser:u2", "bare userTab")
+  scv_must_match_projected(env, valid_held, "android:emu-neg", "android simulator with negative width and valid height")
+  scv_must_match_projected(env, valid_held, "sim:no-cap", "access missing capture")
+  scv_must_match_projected(env, valid_held, "sim:no-both", "access missing capture and control")
+  let valid_ids = ["desktop", "browser:T1", "browser:u1", "browser:u2", "android:emu-neg", "sim:no-cap", "sim:no-both"]
+  for id in valid_ids {
+    let from_valid = screen_card(env, Some(valid_held), true, id)
+    scv_must(from_valid.is_some() && screen_card(env, Some(held), true, id) == from_valid, "mixed list lookup for " + id)
+  }
+  for id in ["browser:u1", "browser:u2", "sim:no-cap", "sim:no-both"] {
+    guard screen_card(env, Some(held), true, id) is Some(c) else { panic("screen_card: missing dims card " + id) }
+    scv_must(c.width == 0L && c.height == 0L, "missing dims default to 0x0 for " + id)
+  }
+  scv_must(project_screens_typed(env, Some(held), true, true, false).is_none(), "oversized height on android:emu1 yields None")
 
   guard screen_card(env, Some(held), true, "browser:T1") is Some(b) else { panic("screen_card: browser:T1 missing") }
   scv_must(b.peek && b.width == 1280L && b.height == 800L && b.link == "/w/ws1/s/st1/screen/browser:T1", "browser peek and rounded u32 dims")
