@@ -1,0 +1,134 @@
+import "base_codec"
+import "host_mesh"
+import "station_sys"
+
+fn write_overview_registrations(data : String) -> Unit {
+  let feishu : Array[String] = []
+  let weixin : Array[String] = []
+  let telegram : Array[String] = []
+  for row in [
+    ("local", "local", "w1"),
+    ("home", "lin@example.com", "w1"),
+    ("expired", "lin@example.com", "w1"),
+    ("legacy", "lin@example.com", ""),
+    ("other", "lee@example.com", "w1"),
+    ("joined", "lin@example.com", "w2"),
+  ] {
+    let (id, by, ws) = row
+    let identity = ",\"by\":\"" + by + "\",\"workspace\":" + (if ws == "" { "null" } else { "\"" + ws + "\"" })
+    let kept = identity + ",\"expiresAt\":" + (if id == "expired" { "1" } else { "4102444800000" })
+    feishu.push("{\"id\":\"" + id + "\",\"deviceCode\":\"private-value\",\"appId\":\"app\"" + kept + "}")
+    weixin.push("{\"id\":\"" + id + "\",\"qrcode\":\"private-value\",\"botId\":\"bot\"" + kept + "}")
+    telegram.push("{\"code\":\"" + id + "\",\"connect\":\"tg\",\"byName\":\"private-value\"" + kept + "}")
+  }
+  ob_write(data + "/feishu-registrations.json", "[" + feishu.join(",") + "]")
+  ob_write(data + "/weixin-registrations.json", "[" + weixin.join(",") + "]")
+  ob_write(data + "/telegram-state.json", "{\"v\":1,\"pairings\":[" + telegram.join(",") + "]}")
+}
+
+fn check_overview_registrations(ov : base_codec::Json, ids : String, codes : String, manages : Bool) -> Unit {
+  let can_edit = match prop(prop(ov, "autoChats"), "canEdit") { Bool(b) => b; _ => panic("missing canEdit") }
+  debug_assert(can_edit == manages, "viewer permissions")
+  debug_assert(!base_codec::json_stringify(ov).contains("private-value"), "private registration fields")
+  for key in ["feishuRegistrations", "weixinRegistrations", "telegramPairings"] {
+    let rows = match prop(ov, key) { Arr(xs) => xs; _ => panic(key) }
+    let found : Array[String] = []
+    for r in rows {
+      if key == "feishuRegistrations" { debug_assert(field(r, "appId") == "app", "Feishu app") }
+      if key == "weixinRegistrations" { debug_assert(field(r, "botId") == "bot", "Weixin bot") }
+      if key == "telegramPairings" {
+        debug_assert(field(r, "connect") == "tg" && field(r, "link") == "https://t.me/test_bot?start=" + field(r, "code"), "Telegram link")
+      }
+      found.push(field(r, if key == "telegramPairings" { "code" } else { "id" }))
+    }
+    let want = if key == "telegramPairings" { codes } else { ids }
+    debug_assert(found.join(",") == want, key + " expected " + want + ", got " + found.join(","))
+  }
+}
+
+test "overview batch: registrations belong to one publication and each viewer sees their own" (w : World) {
+  let data = lw_temp_dir(w, "overview-registrations")
+  let db = b2_setup_db(data)
+  let moves = MoveHandle::new_inert(data)
+  let owner = TurnOwner::{ ..wt_test_owner(data), moves: Some(moves) }
+  debug_assert(station_sys::mkdir_p(data + "/mesh"), "mesh")
+  ob_write(data + "/mesh/cloud.json", "{\"workspace\":\"w1\"}")
+  ob_write(data + "/config.json", "{\"connects\":[{\"id\":\"tg\",\"kind\":\"telegram\",\"enabled\":false,\"telegram\":{\"username\":\"test_bot\"}}]}")
+  let viewers = [
+    b2_viewer("owner", "w1", true),
+    b2_viewer("viewer", "w2", false),
+    ob_viewer("u-2", "lee@example.com", "Lee", "member", "w1", true, "dev-2"),
+  ]
+  let ev = open_member_events(data, db, None)
+  ev.shared.told = Some(Map::new())
+  let inbox = host_mesh::PlaneInbox::new()
+  for i in 0..<viewers.length() {
+    ev.open(host_mesh::MemberAsk::new(viewers[i], "GET", "/events?noping=1", "{}", "", i.to_int64(), inbox), fn(_ : host_mesh::Viewer) -> Option[String] { None })
+  }
+  let told = fn(i : Int) -> base_codec::Json {
+    jp(ev.told_overviews[overview_key(viewers[i], ev.clients[i.to_int64()].lang)].text())
+  }
+  write_overview_registrations(data)
+  // Change all three files after the local view and before the first member view.
+  publish_overview(w, db, data, None, owner, owner.events, owner.events, member_events=Some(ev), phase=fn(p : Int) -> Unit {
+    if p == PHASE_PUBLISH_MEMBERS {
+      ob_write(data + "/feishu-registrations.json", "[")
+      ob_write(data + "/weixin-registrations.json", "{}")
+      ob_write(data + "/telegram-state.json", lw_read(data + "/telegram-state.json").replace("\"v\":1", "\"v\":2"))
+    }
+  })
+  check_overview_registrations(jp(ev.last_overview.unwrap_or("")), "local", "local", true)
+  check_overview_registrations(told(0), "home,legacy", "home", true)
+  check_overview_registrations(told(1), "legacy,joined", "joined", false)
+  check_overview_registrations(told(2), "other", "other", false)
+
+  // A reconnect can reuse this batch. It must read the files again, as a separate GET does.
+  let batch = match ev.overviews.resume_cache.entry { Some(e) => e.batch; None => panic("missing resume batch") }
+  let resume = fn() -> base_codec::Json {
+    match build_overview_json(w, db, data, Some("w1"), None, owner, viewer=Some(viewers[0]), batch=Some(batch)) {
+      Ready(ov) => ov
+      _ => panic("resume overview")
+    }
+  }
+  check_overview_registrations(resume(), "", "", true)
+  check_overview_registrations(b2_build_overview(w, db, data, owner), "", "", true)
+
+  // A move replays the missed view, then publishes again. The second pass reads the restored files.
+  moves.shown.unshown("h", "w1", "d", "Office", ["k"])
+  moves.shown.end("h")
+  let mut pass = 0
+  publish_overview(w, db, data, None, owner, owner.events, owner.events, member_events=Some(ev), phase=fn(p : Int) -> Unit {
+    if p == PHASE_PUBLISH_MEMBERS {
+      pass += 1
+      if pass == 1 { write_overview_registrations(data) }
+      else { ob_write(data + "/config.json", "{}") }
+    }
+    if p == 0 && pass == 1 {
+      check_overview_registrations(told(0), "", "", true)
+      check_overview_registrations(resume(), "home,legacy", "home", true)
+    }
+  })
+  debug_assert(pass == 2, "two publications")
+  check_overview_registrations(jp(ev.last_overview.unwrap_or("")), "local", "local", true)
+  check_overview_registrations(told(0), "home,legacy", "", true)
+  db.close()
+  lw_rm(data)
+}
+
+test "overview batch: the same registrations can expire between views" (w : World) {
+  let data = lw_temp_dir(w, "overview-expiry")
+  ob_write(data + "/config.json", "{\"connects\":[{\"id\":\"tg\",\"kind\":\"telegram\",\"enabled\":false}]}")
+  write_overview_registrations(data)
+  let regs = OverviewRegistrations::read(w, data)
+  let count = fn(j : base_codec::Json) -> Int { match j { Arr(xs) => xs.length(); _ => panic("expected an array") } }
+  let expires = 4102444800000L
+  let end = expires.to_double() + 86400000.0
+  for before in [true, false] {
+    let want = if before { 1 } else { 0 }
+    let now = if before { end - 1.0 } else { end }
+    debug_assert(count(feishu_registrations_shown(regs.feishu, "local", "w1", now)) == want, "Feishu retention")
+    debug_assert(count(weixin_registrations_shown(regs.weixin, "local", "w1", now)) == want, "Weixin retention")
+    debug_assert(count(telegram_pairings_shown(data, regs.telegram, "local", "w1", if before { expires - 1L } else { expires })) == want, "Telegram expiry")
+  }
+  lw_rm(data)
+}

@@ -126,8 +126,9 @@ fn build_overview_json(
   viewer : Option[host_mesh::Viewer] = None,
   elevation : Option[host_upkeep::ElevationDoor] = None,
   batch~ : Option[OverviewBatch] = None,
+  registrations~ : Option[OverviewRegistrations] = None,
 ) -> OverviewBuild {
-  let made = match build_overview_fields(w, db, data, ws, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=viewer, elevation=elevation, batch=batch) {
+  let made = match build_overview_fields(w, db, data, ws, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=viewer, elevation=elevation, batch~, registrations~) {
     Ready(j) => j
     other => return other
   }
@@ -204,6 +205,7 @@ fn build_overview_fields(
   viewer : Option[host_mesh::Viewer] = None,
   elevation : Option[host_upkeep::ElevationDoor] = None,
   batch~ : Option[OverviewBatch] = None,
+  registrations~ : Option[OverviewRegistrations] = None,
 ) -> OverviewBuild {
   let _ = ws
   let cfg = match batch { Some(b) => b.cfg; None => base_codec::json_obj(read_config_obj(w, data)) }
@@ -224,10 +226,7 @@ fn build_overview_fields(
   }
   let cloud = match batch { Some(b) => b.cloud; None => read_cloud_doc(w, data) }
   let home_ws = match batch { Some(b) => b.home_ws; None => home_workspace_of_cloud(cloud) }
-  let mut loaded_statuses : Option[Map[String, (base_codec::Json, base_codec::Json)]] = match batch {
-    Some(b) => Some(b.statuses)
-    None => None
-  }
+  let mut loaded_statuses = match batch { Some(b) => Some(b.statuses); None => None }
   let connects_arr : Array[base_codec::Json] = match connects {
     None => []
     Some(h) => match match batch { Some(b) => b.connects_by_scope.get(scope_key); None => None } {
@@ -289,8 +288,7 @@ fn build_overview_fields(
   let app_dir = if owner.assets == "" { "" } else { nodepath::dirname("/", owner.assets) }
   let (updates_arr, mar) = batch_updates(w, data, batch)
   let mar_fast = match mar { Some(line) => prop(line, "installed") is Bool(true) && mar_runs_fast(field(line, "version")); None => false }
-  let by = match viewer { Some(v) => v.email; None => "local" }
-  let viewer_ws_id = match viewer { Some(v) => v.workspace; None => home_ws.unwrap_or("") }
+  let (by, viewer_ws_id) = match viewer { Some(v) => (v.email, v.workspace); None => ("local", home_ws.unwrap_or("")) }
   let (slack_apps, slack_teams) = slack_overview(cfg, by)
   let logins_arr = match profile_logins { Some(pl) => pl.overview_json(viewer=viewer); None => [] }
   let console_only = is_console_only_mode(owner.borrow.share)
@@ -319,6 +317,7 @@ fn build_overview_fields(
   }
   let slack_users = batch_slack_users(db, slack_by, batch)
   let disk = batch_disk(data, batch)
+  let regs = match registrations { Some(r) => r; None => OverviewRegistrations::read(w, data) }
   let overview = [
     ("connects", base_codec::json_arr(connects_arr)),
     // (every connect of the workspace wherever it runs, up or not, none of its secrets: connects/directory.ts)
@@ -353,11 +352,11 @@ fn build_overview_fields(
     ("slackUsers", base_codec::json_arr(slack_users)),
     ("slackTeams", slack_teams),
     ("slackApps", slack_apps),
-    ("feishuRegistrations", registrations_shown(w, data, by, viewer_ws_id)),
+    ("feishuRegistrations", feishu_registrations_shown(regs.feishu, by, viewer_ws_id, clock_now_ms(w).to_double())),
     ("weixin", base_codec::json_bool(true)),
-    ("weixinRegistrations", weixin_registrations_shown(w, data, by, viewer_ws_id)),
+    ("weixinRegistrations", weixin_registrations_shown(regs.weixin, by, viewer_ws_id, clock_now_ms(w).to_double())),
     ("telegram", base_codec::json_bool(true)),
-    ("telegramPairings", telegram_pairings_shown(w, data, by, viewer_ws_id)),
+    ("telegramPairings", telegram_pairings_shown(data, regs.telegram, by, viewer_ws_id, clock_now_ms(w))),
     ("comma", base_codec::json_bool(true)),
     ("group", base_codec::json_bool(true)),
     ("disk", disk),
@@ -557,7 +556,8 @@ fn publish_overview(
     let batch = overview_batch(w, db, data, cfg, machine_logins, Map::new(), emails=Some(emails), phase~)
     spent.mark("shared")
     phase(PHASE_PUBLISH_BUILD)
-    let ov = match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation, batch=Some(batch)) {
+    let registrations = Some(OverviewRegistrations::read(w, data))
+    let ov = match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation, batch=Some(batch), registrations~) {
       Ready(j) => j
       NotReady | Err(_) => return false
     }
@@ -579,7 +579,7 @@ fn publish_overview(
         me.tell_member_overviews(fn(v : host_mesh::Viewer) -> Option[OverviewDoc] {
           let from = clock_monotonic_us()
           spent.mark("told")
-          let view = match build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v), elevation=elevation, batch=Some(batch)) {
+          let view = match build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v), elevation=elevation, batch=Some(batch), registrations~) {
             Ready(mov) => { spent.mark("views"); Some(overview_doc(mov, batch.written)) }
             NotReady | Err(_) => None
           }

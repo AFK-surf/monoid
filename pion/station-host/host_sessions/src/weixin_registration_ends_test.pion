@@ -73,7 +73,7 @@ test "parity(weixin): a day on, a bot confirmed but not saved yet is kept to be 
   let now = 25L * 3600000L + 1000L
   debug_assert(prune_expired_weixin_registrations_disk(regs, now), "one went")
   debug_assert(wx_reg_find(regs, "wxreg_saved_old") is None && field(wre_now(regs, "wxreg_unsaved"), "state") == "done", "the one not saved is kept")
-  match weixin_registrations_shown_disk(regs.data, "alice@test", "ws1", now.to_double()) {
+  match weixin_registrations_shown(read_weixin_registrations(regs.data), "alice@test", "ws1", now.to_double()) {
     Arr(xs) => debug_assert(xs.length() == 1 && !base_codec::json_stringify(xs[0]).contains("tok-keep"), "and shown, without its token")
     _ => panic("a list")
   }

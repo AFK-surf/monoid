@@ -143,7 +143,7 @@ test "weixin registration flow: QR, redirect pinning, in-memory-only PIN, refres
   )
 
   // Overview exposes public fields only (no qrcode/token)
-  let shown1 = weixin_registrations_shown_disk(dir, "alice@test", "ws1", 1500.0)
+  let shown1 = weixin_registrations_shown(read_weixin_registrations(dir), "alice@test", "ws1", 1500.0)
   let shown1_s = base_codec::json_stringify(shown1)
   debug_assert(shown1_s.contains(reg_id) && shown1_s.contains("waiting") && !shown1_s.contains("\"qrcode\""), "public view omits qrcode")
 
@@ -247,7 +247,7 @@ test "weixin registration flow: QR, redirect pinning, in-memory-only PIN, refres
 
   // 8. Expired registrations (> 24h past expiresAt) hidden from overview AND pruned from disk
   let future_ms = 6000L + 300000L + 25L * 3600L * 1000L
-  let shown_expired = weixin_registrations_shown_disk(dir, "alice@test", "ws1", future_ms.to_double())
+  let shown_expired = weixin_registrations_shown(read_weixin_registrations(dir), "alice@test", "ws1", future_ms.to_double())
   debug_assert(base_codec::json_stringify(shown_expired) == "[]", "expired registrations hidden after 24h")
   let pruned = prune_expired_weixin_registrations_disk(regs, future_ms)
   debug_assert(pruned, "expired registration pruned from disk")
