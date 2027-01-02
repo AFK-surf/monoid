@@ -94,13 +94,13 @@ fn wssd_cleanup_dir(dir : String) -> Unit {
   let _ = unsafe { wssd_rmdir(str_data_ptr(d)) }
 }
 
-fn wssd_open_wal(name : String, bystanders : Int, pad : String, with_slashless : Bool) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql, String) {
+fn wssd_open_wal(world : World, name : String, bystanders : Int, pad : String, with_slashless : Bool) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql, String) {
   let dir = wssd_temp_dir()
   let path = dir + "/account.db"
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file(name, path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file(name, path, world=Some(world))
   let db = wssd_ok(store::open_account_db(sh.sh, name)).db
   let _ = wssd_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
   let _ = wssd_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -166,7 +166,7 @@ fn wssd_measure_cold(
   for i in from..<sh.ran_steps.length() {
     steps += sh.ran_steps[i]
   }
-  reader.close()
+  let _ = reader.close()
   (steps, misses)
 }
 
@@ -395,8 +395,8 @@ fn wssd_old_project_profiles(
 
 test "list_workspace_station_documents: range SEARCH EQP, O(1) 5->200 scale, boundaries, exact output" (world : World) {
   let pad = wssd_pad_kb(32)
-  let (_rt5, sh5, db5, dir5) = wssd_open_wal("wssd-docs-5", 5, pad, true)
-  let (_rt200, sh200, db200, dir200) = wssd_open_wal("wssd-docs-200", 200, pad, true)
+  let (_rt5, sh5, db5, dir5) = wssd_open_wal(world, "wssd-docs-5", 5, pad, true)
+  let (_rt200, sh200, db200, dir200) = wssd_open_wal(world, "wssd-docs-200", 200, pad, true)
 
   let eqp = wssd_eqp(db200, store::sql_station_doc_by_ws_kind(), [
     sql::SqlParam::Text("ws-00/"),
@@ -464,18 +464,18 @@ test "list_workspace_station_documents: range SEARCH EQP, O(1) 5->200 scale, bou
   let _ = wssd_ok(db5.run_typed("INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES ('ws-1/a', 'overview', '{\"id\":\"a\"}', 5)", params=[]))
   wssd_must(wssd_row_addrs(wssd_ok(store::list_workspace_station_documents(db5, "ws-1"))) == "ws-1/a", "ws-1 returns only ws-1/a")
 
-  db5.close()
+  let _ = db5.close()
   sh5.dispose()
   wssd_cleanup_dir(dir5)
-  db200.close()
+  let _ = db200.close()
   sh200.dispose()
   wssd_cleanup_dir(dir200)
 }
 
 test "station_page_documents fallback: range SEARCH EQP, O(1) 5->200 scale, slashless kept, ws-000 excluded" (world : World) {
   let pad = wssd_pad_kb(32)
-  let (_rt5, sh5, db5, dir5) = wssd_open_wal("wssd-fb-5", 5, pad, true)
-  let (_rt200, sh200, db200, dir200) = wssd_open_wal("wssd-fb-200", 200, pad, true)
+  let (_rt5, sh5, db5, dir5) = wssd_open_wal(world, "wssd-fb-5", 5, pad, true)
+  let (_rt200, sh200, db200, dir200) = wssd_open_wal(world, "wssd-fb-200", 200, pad, true)
 
   let fb_stmt = "SELECT s.address, s.kind, s.json, s.confirmed FROM (SELECT s.address, s.kind, s.json, s.confirmed FROM station s WHERE s.kind='overview' AND s.address>=?1 AND s.address<=?1 UNION ALL SELECT s.address, s.kind, s.json, s.confirmed FROM station s WHERE s.kind='overview' AND s.address>=?2 AND s.address<?3) AS s ORDER BY s.address"
   let fb_eqp = wssd_eqp(db200, fb_stmt, [sql::SqlParam::Text("ws-00"), sql::SqlParam::Text("ws-00/"), sql::SqlParam::Text("ws-000")])
@@ -523,7 +523,7 @@ test "station_page_documents fallback: range SEARCH EQP, O(1) 5->200 scale, slas
     }
     wssd_must(saw_split, "fallback must include ws-00/st-split")
     io_println(world, "WS_SCOPE_FB_SPLIT|verified=true|reconstructed=true")
-    split_r.close()
+    let _ = split_r.close()
     let _ = wssd_ok(db5.run_typed("DELETE FROM station WHERE address = 'ws-00/st-split'", params=[]))
   } else {
     io_println(world, "WS_SCOPE_FB_SPLIT|verified=false")
@@ -579,23 +579,23 @@ test "station_page_documents fallback: range SEARCH EQP, O(1) 5->200 scale, slas
   wssd_must(bp_s200 <= bp_s5 + 20L, "missing-station_part fallback steps grew: 5=" + bp_s5.to_string() + " 200=" + bp_s200.to_string())
   wssd_must(bp_m200 <= bp_m5 + 4L, "missing-station_part fallback misses grew: 5=" + bp_m5.to_string() + " 200=" + bp_m200.to_string())
 
-  r5.close()
-  r200.close()
-  beside5.close()
-  beside200.close()
-  db5.close()
+  let _ = r5.close()
+  let _ = r200.close()
+  let _ = beside5.close()
+  let _ = beside200.close()
+  let _ = db5.close()
   sh5.dispose()
   wssd_cleanup_dir(dir5)
-  db200.close()
+  let _ = db200.close()
   sh200.dispose()
   wssd_cleanup_dir(dir200)
 }
 
-test "project_profiles: single allow_station call and byte-exact output on 20x32KiB JSON" {
+test "project_profiles: single allow_station call and byte-exact output on 20x32KiB JSON" (world : World) {
   let pad = wssd_pad_kb(32)
   let meta_32k = wssd_structured_meta_32k()
   wssd_must(meta_32k.length() >= 32768, "structured meta must be >= 32 KiB, got " + meta_32k.length().to_string())
-  let (_rt, sh, db, dir) = wssd_open_wal("wssd-prof", 0, "x", false)
+  let (_rt, sh, db, dir) = wssd_open_wal(world, "wssd-prof", 0, "x", false)
   let _ = wssd_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     let stmt = "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, ?)"
     let _ = wssd_ok(b.run_typed("DELETE FROM station", params=[]))
@@ -646,15 +646,15 @@ test "project_profiles: single allow_station call and byte-exact output on 20x32
   let old_true = wssd_old_project_profiles(db, "ws-00", served, Some(allow_ref), "en", true)
   wssd_must(base_codec::json_stringify(new_true) == base_codec::json_stringify(old_true), "project_profiles whole=true must match old baseline byte-for-byte")
 
-  db.close()
+  let _ = db.close()
   sh.dispose()
   wssd_cleanup_dir(dir)
 }
 
-test "project_profiles: deferred rep_host_id matches double-loop for later host and duplicate st_id" {
+test "project_profiles: deferred rep_host_id matches double-loop for later host and duplicate st_id" (world : World) {
   // 1) Host station ordered AFTER owned representative station (both online=true and online=false).
   for host_up in [true, false] {
-    let (_rt, sh, db, dir) = wssd_open_wal("wssd-host", 0, "x", false)
+    let (_rt, sh, db, dir) = wssd_open_wal(world, "wssd-host", 0, "x", false)
     let rep_online = if host_up { "false" } else { "true" }
     let host_online = if host_up { "true" } else { "false" }
     let _ = wssd_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -679,14 +679,14 @@ test "project_profiles: deferred rep_host_id matches double-loop for later host 
     let new_t = wssd_ok(project_profiles(db, "ws-00", served, lang="en", whole=true))
     let old_t = wssd_old_project_profiles(db, "ws-00", served, None, "en", true)
     wssd_must(base_codec::json_stringify(new_t) == base_codec::json_stringify(old_t), "later host whole=true mismatch host_up=" + host_online)
-    db.close()
+    let _ = db.close()
     sh.dispose()
     wssd_cleanup_dir(dir)
   }
 
   // 2) Duplicate st_id appearing twice (online -> offline, and offline -> online): last write wins.
   for first_up in [true, false] {
-    let (_rt, sh, db, dir) = wssd_open_wal("wssd-dup", 0, "x", false)
+    let (_rt, sh, db, dir) = wssd_open_wal(world, "wssd-dup", 0, "x", false)
     let s1 = if first_up { "true" } else { "false" }
     let s2 = if first_up { "false" } else { "true" }
     let expect_share = !first_up
@@ -712,7 +712,7 @@ test "project_profiles: deferred rep_host_id matches double-loop for later host 
     let new_t = wssd_ok(project_profiles(db, "ws-00", served, lang="en", whole=true))
     let old_t = wssd_old_project_profiles(db, "ws-00", served, None, "en", true)
     wssd_must(base_codec::json_stringify(new_t) == base_codec::json_stringify(old_t), "dup st_id whole=true mismatch first_up=" + s1)
-    db.close()
+    let _ = db.close()
     sh.dispose()
     wssd_cleanup_dir(dir)
   }

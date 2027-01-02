@@ -1,7 +1,7 @@
 import "effect"
 import "store"
 
-test "opened summary: active names on a cold and warm WAL connection, aliases and dense stations" {
+test "opened summary: active names on a cold and warm WAL connection, aliases and dense stations" (world : World) {
   let tmp = unsafe { po_getenv("TMPDIR".as_cstr()) }
   let mut root = if ptr_is_null(tmp) || (unsafe { cstr_to_str(tmp) }) == "" { "/tmp" } else { unsafe { cstr_to_str(tmp) } }
   while root.ends_with("/") {
@@ -12,8 +12,8 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   let dir = unsafe { bytes_from_ptr(bytes_data_ptr(template), template.length() - 1) }.to_string()
   let path = dir + "/account"
   let sh = SqliteShell::new(effect::Runtime::new())
-  seed_empty_account_file(path)
-  sh.keep_wal_file("summary", path)
+  seed_empty_account_file(world, path)
+  sh.keep_wal_file("summary", path, world=Some(world))
   let db = cor_ok(store::open_account_db(sh.sh, "summary")).db
   let targets : Array[(String, String)] = []
   cor_ok(db.exec("BEGIN IMMEDIATE"))
@@ -252,7 +252,7 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   cor_must(unsafe { po_rmdir(dir.as_cstr()) } == 0, "removed WAL directory")
 }
 
-test "chat_opened_summary avoids cold archive pages after listing active chats" {
+test "chat_opened_summary avoids cold archive pages after listing active chats" (world : World) {
   let tmp = unsafe { po_getenv("TMPDIR".as_cstr()) }
   let mut root = if ptr_is_null(tmp) || (unsafe { cstr_to_str(tmp) }) == "" { "/tmp" } else { unsafe { cstr_to_str(tmp) } }
   while root.ends_with("/") {
@@ -263,8 +263,8 @@ test "chat_opened_summary avoids cold archive pages after listing active chats" 
   let dir = unsafe { bytes_from_ptr(bytes_data_ptr(template), template.length() - 1) }.to_string()
   let path = dir + "/account"
   let sh = SqliteShell::new(effect::Runtime::new())
-  seed_empty_account_file(path)
-  sh.keep_wal_file("summary", path)
+  seed_empty_account_file(world, path)
+  sh.keep_wal_file("summary", path, world=Some(world))
   let db = cor_ok(store::open_account_db(sh.sh, "summary")).db
   let targets : Array[(String, String)] = []
   cor_ok(db.exec("BEGIN IMMEDIATE"))
@@ -313,7 +313,7 @@ test "chat_opened_summary avoids cold archive pages after listing active chats" 
   cor_must(unsafe { po_rmdir(dir.as_cstr()) } == 0, "removed WAL directory")
 }
 
-test "chat_opened_summary keeps scanning 2049 active rows with 549 led and 12000 archived at K=600" {
+test "chat_opened_summary keeps scanning 2049 active rows with 549 led and 12000 archived at K=600" (world : World) {
   let tmp = unsafe { po_getenv("TMPDIR".as_cstr()) }
   let mut root = if ptr_is_null(tmp) || (unsafe { cstr_to_str(tmp) }) == "" { "/tmp" } else { unsafe { cstr_to_str(tmp) } }
   while root.ends_with("/") {
@@ -324,8 +324,8 @@ test "chat_opened_summary keeps scanning 2049 active rows with 549 led and 12000
   let dir = unsafe { bytes_from_ptr(bytes_data_ptr(template), template.length() - 1) }.to_string()
   let path = dir + "/account"
   let sh = SqliteShell::new(effect::Runtime::new())
-  seed_empty_account_file(path)
-  sh.keep_wal_file("summary-led", path)
+  seed_empty_account_file(world, path)
+  sh.keep_wal_file("summary-led", path, world=Some(world))
   let db = cor_ok(store::open_account_db(sh.sh, "summary-led")).db
   let targets : Array[(String, String)] = []
   cor_ok(db.exec("BEGIN IMMEDIATE"))

@@ -5,7 +5,7 @@ import "base_codec"
 import "effect"
 import "shell"
 import "sql"
-import "sqlite_ffi"
+import "sqlite"
 import "sqlite_shell"
 import "store"
 
@@ -17,11 +17,11 @@ fn wbp_must(cond : Bool, what : String) -> Unit {
 
 fn wbp_drv_install(d : W198Drv, owed : Array[Int], kicks : Array[Int], fg_seen : Array[Bool], on_kick : () -> Unit) -> Unit {
   let cols = sql::SqlCols::{
-    count: fn(_h : Int64) -> Int { d.active_stmt[0].column_count() },
-    kind: fn(_h : Int64, i : Int) -> Int { d.active_stmt[0].column_type(i) },
-    int64: fn(_h : Int64, i : Int) -> Int64 { d.active_stmt[0].column_int64(i) },
-    double: fn(_h : Int64, i : Int) -> Double { d.active_stmt[0].column_double(i) },
-    text: fn(_h : Int64, i : Int) -> String { unsafe { d.active_stmt[0].column_text_with(i, d.col_len) } },
+    count: fn(_h : Int64) -> Int { d.active_stmt[0].column_count().unwrap_or(0) },
+    kind: fn(_h : Int64, i : Int) -> Int { w198_col_kind(d.active_stmt[0], i) },
+    int64: fn(_h : Int64, i : Int) -> Int64 { d.active_stmt[0].column_int64(i).unwrap_or(0L) },
+    double: fn(_h : Int64, i : Int) -> Double { d.active_stmt[0].column_double(i).unwrap_or(0.0) },
+    text: fn(_h : Int64, i : Int) -> String { d.active_stmt[0].column_text(i).unwrap_or("") },
   }
   let drv = sql::SqlDriver::{
     open: fn(_dir : String, _name : String) -> Result[Int, shell::ShellError] { Ok(1) },
@@ -34,75 +34,78 @@ fn wbp_drv_install(d : W198Drv, owed : Array[Int], kicks : Array[Int], fg_seen :
     },
     run: fn(_id : Int, q : String, ps : Array[sql::SqlParam], _b : Option[sql::Budget]) -> Result[Int, shell::ShellError] {
       d.calls += 1L
-      let (st, pr) = match w198_drv_take(d, q) { Ok(v) => v; Err(e) => return Err(e) }
+      let st = match w198_drv_take(d, q) { Ok(v) => v; Err(e) => return Err(e) }
       for i in 0..<ps.length() {
-        let rc = w198_drv_bind(st, i + 1, ps[i])
-        if rc != sqlite_ffi::SQLITE_OK { let _ = st.finalize(); return Err(shell::ShellError::{ message: d.db.errmsg() }) }
+        if w198_drv_bind(st, i + 1, ps[i]) is Err(e) { let _ = st.finalize(); return Err(shell::ShellError::{ message: e.message }) }
       }
-      let rc = st.step()
-      let ch = d.db.changes()
-      if rc == sqlite_ffi::SQLITE_DONE {
-        w198_drv_keep(d, q, st, pr)
-        Ok(ch)
-      } else {
-        let msg = d.db.errmsg()
-        let _ = st.finalize()
-        Err(shell::ShellError::{ message: msg })
+      let res = st.step()
+      let ch = d.db.changes().unwrap_or(0L).to_int()
+      match res {
+        Ok(sqlite::StepResult::Done) => {
+          w198_drv_keep(d, q, st)
+          Ok(ch)
+        }
+        Ok(sqlite::StepResult::Row) => {
+          let _ = st.finalize()
+          Err(shell::ShellError::{ message: "unexpected row" })
+        }
+        Err(e) => {
+          let _ = st.finalize()
+          Err(shell::ShellError::{ message: e.message })
+        }
       }
     },
     all: fn(_id : Int, q : String, ps : Array[sql::SqlParam], _b : Option[sql::Budget]) -> Result[Array[Array[base_codec::Json]], shell::ShellError] {
       d.calls += 1L
-      let (st, pr) = match w198_drv_take(d, q) { Ok(v) => v; Err(e) => return Err(e) }
+      let st = match w198_drv_take(d, q) { Ok(v) => v; Err(e) => return Err(e) }
       for i in 0..<ps.length() {
-        let rc = w198_drv_bind(st, i + 1, ps[i])
-        if rc != sqlite_ffi::SQLITE_OK { let _ = st.finalize(); return Err(shell::ShellError::{ message: d.db.errmsg() }) }
+        if w198_drv_bind(st, i + 1, ps[i]) is Err(e) { let _ = st.finalize(); return Err(shell::ShellError::{ message: e.message }) }
       }
-      let n = st.column_count()
+      let n = st.column_count().unwrap_or(0)
       let out : Array[Array[base_codec::Json]] = []
       while true {
-        let rc = st.step()
-        if rc == sqlite_ffi::SQLITE_ROW {
-          let row : Array[base_codec::Json] = []
-          for i in 0..<n { row.push(unsafe { w198_drv_col_json(st, i, d.col_len) }) }
-          out.push(row)
-        } else if rc == sqlite_ffi::SQLITE_DONE {
-          break
-        } else {
-          let msg = d.db.errmsg()
-          let _ = st.finalize()
-          return Err(shell::ShellError::{ message: msg })
+        match st.step() {
+          Ok(sqlite::StepResult::Row) => {
+            let row : Array[base_codec::Json] = []
+            for i in 0..<n { row.push(w198_drv_col_json(st, i)) }
+            out.push(row)
+          }
+          Ok(sqlite::StepResult::Done) => break
+          Err(e) => {
+            let _ = st.finalize()
+            return Err(shell::ShellError::{ message: e.message })
+          }
         }
       }
-      w198_drv_keep(d, q, st, pr)
+      w198_drv_keep(d, q, st)
       Ok(out)
     },
     query_each: fn(_id : Int, q : String, ps : Array[sql::SqlParam], on_row : (sql::SqlRow) -> Bool, _b : Option[sql::Budget]) -> Result[Unit, shell::ShellError] {
       d.calls += 1L
-      let (st, pr) = match w198_drv_take(d, q) { Ok(v) => v; Err(e) => return Err(e) }
+      let st = match w198_drv_take(d, q) { Ok(v) => v; Err(e) => return Err(e) }
       for i in 0..<ps.length() {
-        let rc = w198_drv_bind(st, i + 1, ps[i])
-        if rc != sqlite_ffi::SQLITE_OK { let _ = st.finalize(); return Err(shell::ShellError::{ message: d.db.errmsg() }) }
+        if w198_drv_bind(st, i + 1, ps[i]) is Err(e) { let _ = st.finalize(); return Err(shell::ShellError::{ message: e.message }) }
       }
       d.active_stmt = [st]
-      let row = sql::SqlRow::standing(st.handle, cols)
+      let row = sql::SqlRow::standing(1L, cols)
       while true {
-        let rc = st.step()
-        if rc == sqlite_ffi::SQLITE_ROW {
-          if !on_row(row) { break }
-        } else if rc == sqlite_ffi::SQLITE_DONE {
-          break
-        } else {
-          let msg = d.db.errmsg()
-          d.active_stmt = []
-          let _ = st.finalize()
-          return Err(shell::ShellError::{ message: msg })
+        match st.step() {
+          Ok(sqlite::StepResult::Row) => {
+            if !on_row(row) { break }
+          }
+          Ok(sqlite::StepResult::Done) => break
+          Err(e) => {
+            d.active_stmt = []
+            let _ = st.finalize()
+            return Err(shell::ShellError::{ message: e.message })
+          }
         }
       }
       d.active_stmt = []
-      w198_drv_keep(d, q, st, pr)
+      w198_drv_keep(d, q, st)
       Ok(())
     },
-    in_transaction: fn(_id : Int) -> Result[Bool, shell::ShellError] { Ok(!d.db.autocommit()) },
+    in_transaction: fn(_id : Int) -> Result[Bool, shell::ShellError] { Ok(!d.db.autocommit().unwrap_or(true)) },
     begin: fn(_id : Int, _b : sql::Budget) -> Result[Unit, shell::ShellError] {
       match d.db.exec("BEGIN IMMEDIATE") { Ok(_) => Ok(()); Err(e) => Err(shell::ShellError::{ message: e.message }) }
     },
@@ -127,9 +130,9 @@ fn wbp_drv_install(d : W198Drv, owed : Array[Int], kicks : Array[Int], fg_seen :
   sql::register_native_driver(Some(drv))
 }
 
-fn wbp_core(rt : effect::Runtime, path : String, owed : Array[Int], kicks : Array[Int], fg_seen : Array[Bool], on_kick : () -> Unit) -> (ClientCore, W198Drv) {
-  sqlite_shell::seed_empty_account_file(path)
-  let drv = w198_drv_new(path)
+fn wbp_core(world : World, rt : effect::Runtime, path : String, owed : Array[Int], kicks : Array[Int], fg_seen : Array[Bool], on_kick : () -> Unit) -> (ClientCore, W198Drv) {
+  sqlite_shell::seed_empty_account_file(world, path)
+  let drv = w198_drv_new(world, path)
   wbp_drv_install(drv, owed, kicks, fg_seen, on_kick)
   let sh = shell::Shell::with_hooks(
     rt,
@@ -151,13 +154,13 @@ fn wbp_core(rt : effect::Runtime, path : String, owed : Array[Int], kicks : Arra
   (core, drv)
 }
 
-test "WAL backpressure defers bulk write maintenance 200ms, kicks worker, and resumes once drained" {
+test "WAL backpressure defers bulk write maintenance 200ms, kicks worker, and resumes once drained" (world : World) {
   let rt = effect::Runtime::new()
   let path = w198_tmpdir() + "/wbp-" + unsafe { w198_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   let owed : Array[Int] = [2500]
   let kicks : Array[Int] = [0]
   let fg_seen : Array[Bool] = []
-  let (core, drv) = wbp_core(rt, path, owed, kicks, fg_seen, fn() -> Unit {})
+  let (core, drv) = wbp_core(world, rt, path, owed, kicks, fg_seen, fn() -> Unit {})
   core.maint.pending = []
   core.maint.begun = true
   core.maint_add(maint_task("room.trim", MaintJob::Trim))
@@ -192,7 +195,7 @@ test "WAL backpressure defers bulk write maintenance 200ms, kicks worker, and re
   for end in ["", "-wal", "-shm"] { let _ = unsafe { w198_unlink((path + end).as_cstr()) } }
 }
 
-test "WAL backpressure keeps letter.layout interleaved with foreground writes under 64 MiB" {
+test "WAL backpressure keeps letter.layout interleaved with foreground writes under 64 MiB" (world : World) {
   let rt = effect::Runtime::new()
   let path = w198_tmpdir() + "/wbp-ll-" + unsafe { w198_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   let owed : Array[Int] = [0]
@@ -205,7 +208,7 @@ test "WAL backpressure keeps letter.layout interleaved with foreground writes un
     }
     owed[0] = 0
   }
-  let (core, drv) = wbp_core(rt, path, owed, kicks, fg_seen, on_kick)
+  let (core, drv) = wbp_core(world, rt, path, owed, kicks, fg_seen, on_kick)
   drv_ref.push(drv)
   match drv.db.exec("CREATE TABLE IF NOT EXISTS wbp_fg (k INTEGER PRIMARY KEY, v BLOB)") {
     Ok(_) => ()

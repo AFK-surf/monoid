@@ -146,7 +146,7 @@ fn irt_replay(cmds : Array[IrtCmd]) -> Option[prop::PropFailure] {
   bad
 }
 
-test "inbox rows: any order of writes, commits and commits lost reads as the document did, state and digest byte for byte" {
+test "inbox rows: any order of writes, commits and commits lost reads as the document did, state and digest byte for byte" (world : World) {
   prop::check_commands("inbox rows", prop::config(12, max_shrink_steps=80), fn(rng : prop::Rng) -> Array[IrtCmd] {
     let out : Array[IrtCmd] = []
     for _ in 0..<40 { out.push(IrtCmd::{ op: rng.below(11), key: rng.below(IRT_KEYS.length()), n: rng.below(1000) }) }
@@ -154,7 +154,7 @@ test "inbox rows: any order of writes, commits and commits lost reads as the doc
   }, irt_replay, fn(c : IrtCmd) -> String { "{\"op\":" + c.op.to_string() + ",\"key\":" + c.key.to_string() + ",\"n\":" + c.n.to_string() + "}" })
 }
 
-test "inbox rows: the former document is read as it is, moved in whole by the first write, and left whole where that write is lost" {
+test "inbox rows: the former document is read as it is, moved in whole by the first write, and left whole where that write is lost" (world : World) {
   let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
   let former = irk_doc_of("u-alice", InboxHeld::{ ..irt_full(20, 3), owed: ["st3"] })
   irt_put_former(core, former)
@@ -189,7 +189,7 @@ test "inbox rows: the former document is read as it is, moved in whole by the fi
   s.dispose()
 }
 
-test "inbox rows: a former document that cannot be read refuses every write and is left byte for byte" {
+test "inbox rows: a former document that cannot be read refuses every write and is left byte for byte" (world : World) {
   let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
   for raw in ["{not json", "{\"sub\":\"u-alice\",\"state\":{\"v\":2},\"owed\":[],\"met\":[]}", "{\"sub\":\"u-alice\",\"state\":{\"v\":1,\"dismissed\":{\"k\":{\"at\":\"x\"}},\"snoozed\":{}},\"owed\":[],\"met\":[]}"] {
     irt_put_former(core, raw)
@@ -201,7 +201,7 @@ test "inbox rows: a former document that cannot be read refuses every write and 
   s.dispose()
 }
 
-test "inbox rows: what an older app kept meanwhile is merged with the rows, what either owes kept and carried" {
+test "inbox rows: what an older app kept meanwhile is merged with the rows, what either owes kept and carried" (world : World) {
   let (core, s, _) = kio_open(effect::Runtime::new(), 3, 1)
   let mine = inbox_empty()
   mine.dismissed.set("rows", InboxDismissed::{ at: 10L, deleted: false })
@@ -226,7 +226,7 @@ test "inbox rows: what an older app kept meanwhile is merged with the rows, what
   s.dispose()
 }
 
-test "inbox rows: a handle that writes nothing reads what is there, the table made or not" {
+test "inbox rows: a handle that writes nothing reads what is there, the table made or not" (world : World) {
   for former in [None, Some(irk_doc_of("u-alice", irt_full(2, 2)))] {
     let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
     if former is Some(raw) { irt_put_former(core, raw) }
@@ -249,7 +249,7 @@ test "inbox rows: a handle that writes nothing reads what is there, the table ma
   }
 }
 
-test "inbox rows: another person's record on the device is never shown and gives way to the next write, as the document did" {
+test "inbox rows: another person's record on the device is never shown and gives way to the next write, as the document did" (world : World) {
   let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
   irk_put(core.db, OPS_WS, irk_doc_of("u-bob", irt_full(3, 1)))
   irt_must(irt_held(core).state is None, "not shown")
@@ -259,9 +259,9 @@ test "inbox rows: another person's record on the device is never shown and gives
   s.dispose()
 }
 
-test "inbox rows: 19 stations back one after another each write their own row alone" {
+test "inbox rows: 19 stations back one after another each write their own row alone" (world : World) {
   let rt = effect::Runtime::new()
-  let (core, s, st, path) = irt_wal_open(rt, 19, 19)
+  let (core, s, st, path) = irt_wal_open(world, rt, 19, 19)
   let _ = rt.run_ready()
   let _ = kio_answer_all(s, st, rt, 404)
   let ids : Array[String] = []
@@ -295,11 +295,11 @@ test "inbox rows: 19 stations back one after another each write their own row al
 }
 
 /// `n` stations' core as `kio_open`'s, its account in a file with a log of its own.
-fn irt_wal_open(rt : effect::Runtime, n : Int, reached : Int) -> (ClientCore, sqlite_shell::SqliteShell, FileStation, String) {
+fn irt_wal_open(world : World, rt : effect::Runtime, n : Int, reached : Int) -> (ClientCore, sqlite_shell::SqliteShell, FileStation, String) {
   let s = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/inbox-rows-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  s.keep_wal_file(DK_ACCT, path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  s.keep_wal_file(DK_ACCT, path, world=Some(world))
   let (core, st) = kio_open_on(rt, s, n, reached)
   dns_ok(core.db.flush_soon())
   mt_exec(core.db, "PRAGMA wal_autocheckpoint=0")
@@ -326,8 +326,8 @@ fn irt_frames(db : sql::Sql) -> Int {
   frames.to_int()
 }
 
-test "inbox rows: a change to a record of 46 KB over 19 stations writes a few pages of the log, never the record" {
-  let (core, s, _, path) = irt_wal_open(effect::Runtime::new(), 19, 1)
+test "inbox rows: a change to a record of 46 KB over 19 stations writes a few pages of the log, never the record" (world : World) {
+  let (core, s, _, path) = irt_wal_open(world, effect::Runtime::new(), 19, 1)
   let full = irt_full(256, 19)
   irt_wrote(core, full)
   dns_ok(core.db.flush_soon())
@@ -388,7 +388,7 @@ fn irt_every(db : sql::Sql) -> String {
   rows.join("\n") + "\nformer " + irt_former(db).unwrap_or("none")
 }
 
-test "inbox rows: a write refused half-way in a transaction the host opened leaves none of itself in what the host commits" {
+test "inbox rows: a write refused half-way in a transaction the host opened leaves none of itself in what the host commits" (world : World) {
   // (moved in whole: refused past the rows let go of; a change: refused by what is written beside it; and one refusal that
   // takes the host's transaction with it)
   for how in ["whole", "beside", "all"] {
@@ -430,7 +430,7 @@ test "inbox rows: a write refused half-way in a transaction the host opened leav
   }
 }
 
-test "inbox rows: once the table's making is committed no write or read asks for it again, and one rolled back is never taken as made" {
+test "inbox rows: once the table's making is committed no write or read asks for it again, and one rolled back is never taken as made" (world : World) {
   let (core, s, _) = kio_open(effect::Runtime::new(), 1, 1)
   let asked = fn(from : Int) -> Int {
     let mut n = 0

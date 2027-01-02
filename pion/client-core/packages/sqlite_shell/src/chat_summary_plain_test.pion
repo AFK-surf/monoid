@@ -133,7 +133,7 @@ fn csp_bare(db : sql::Sql) -> Unit {
   }
 }
 
-test "an opened list's summary is the same with chat_summary_plain, whatever the record and after each write" {
+test "an opened list's summary is the same with chat_summary_plain, whatever the record and after each write" (world : World) {
   let s = SqliteShell::new(effect::Runtime::new())
   s.seed_empty_account("summary-plain")
   let db = csp_open(s, "summary-plain")
@@ -189,7 +189,7 @@ test "an opened list's summary is the same with chat_summary_plain, whatever the
   s.dispose()
 }
 
-test "a database without chat_summary_plain, or with another of that name, reads as before until it is made" {
+test "a database without chat_summary_plain, or with another of that name, reads as before until it is made" (world : World) {
   let s = SqliteShell::new(effect::Runtime::new())
   s.seed_empty_account("summary-later")
   let first = csp_open(s, "summary-later")
@@ -301,7 +301,7 @@ fn csp_seed_mixed_wal(db : sql::Sql, bystanders : Int) -> (Array[(String, String
   (targets, expected)
 }
 
-test "chat_summary_plain: 512B/24KB mix, cold reopen, wrong key, read-only, and 1x vs 3x scale" {
+test "chat_summary_plain: 512B/24KB mix, cold reopen, wrong key, read-only, and 1x vs 3x scale" (world : World) {
   let tmp = unsafe { po_getenv("TMPDIR".as_cstr()) }
   let mut root = if ptr_is_null(tmp) || (unsafe { cstr_to_str(tmp) }) == "" { "/tmp" } else { unsafe { cstr_to_str(tmp) } }
   while root.ends_with("/") { root = root.slice(0, root.length() - 1) }
@@ -313,8 +313,8 @@ test "chat_summary_plain: 512B/24KB mix, cold reopen, wrong key, read-only, and 
   for bystanders in [60, 180] {
     let path = dir + "/acct-" + bystanders.to_string()
     let sh = SqliteShell::new(effect::Runtime::new())
-    seed_empty_account_file(path)
-    sh.keep_wal_file("mix", path)
+    seed_empty_account_file(world, path)
+    sh.keep_wal_file("mix", path, world=Some(world))
     let writer = csp_open(sh, "mix")
     let (targets, want) = csp_seed_mixed_wal(writer, bystanders)
     writer.close()

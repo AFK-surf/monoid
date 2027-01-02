@@ -53,7 +53,7 @@ fn cmc_ok[T](r : sql::SqlResult[T], msg : String) -> T {
   }
 }
 
-fn cmc_wal_open(tag : String) -> (sqlite_shell::SqliteShell, sql::Sql, String, String) {
+fn cmc_wal_open(world : World, tag : String) -> (sqlite_shell::SqliteShell, sql::Sql, String, String) {
   let mut root = cmc_env("TMPDIR")
   if root == "" { root = "/tmp" }
   while root.ends_with("/") { root = root.slice(0, root.length() - 1) }
@@ -62,8 +62,8 @@ fn cmc_wal_open(tag : String) -> (sqlite_shell::SqliteShell, sql::Sql, String, S
   let dir = unsafe { bytes_from_ptr(bytes_data_ptr(tmpl), tmpl.length() - 1) }.to_string()
   let path = dir + "/account.db"
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
-  sqlite_shell::seed_empty_account_file(path)
-  s.keep_wal_file(tag, path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  s.keep_wal_file(tag, path, world=Some(world))
   let db = cmc_ok(store::open_account_db(s.sh, tag), "open").db
   let _ = cmc_ok(store::ensure_md_kept_counted(db), "ensure md_kept")
   let _ = cmc_ok(db.exec("PRAGMA mmap_size = 0"), "mmap_size=0")
@@ -933,13 +933,13 @@ fn cmc_bench_one_cold(
   cmc_say("BENCH scene=" + label + " iters=" + iters.to_string() + " total_us=" + us.to_string() + " us_per_op=" + cmc_fmt_us(us, iters) + " sink=" + sink.to_string())
 }
 
-test "chat:make cpu profile and bench (CHAT_MAKE_CPU_PROFILE=1 / BENCH=1 / DUMP)" {
+test "chat:make cpu profile and bench (CHAT_MAKE_CPU_PROFILE=1 / BENCH=1 / DUMP)" (world : World) {
   let do_prof = cmc_env("CHAT_MAKE_CPU_PROFILE") == "1"
   let do_bench = cmc_env("CHAT_MAKE_CPU_BENCH") == "1"
   let dump = cmc_env("CHAT_MAKE_CPU_DUMP")
   let only = cmc_env("CHAT_MAKE_CPU_ONLY")
   if !do_prof && !do_bench && dump == "" && only == "" { return }
-  let (s, db, dir, path) = cmc_wal_open("cmc-prof")
+  let (s, db, dir, path) = cmc_wal_open(world, "cmc-prof")
   let st = "ws/a"
   let base_ms = 1767605450000L
   let (e30, s30) = cmc_build_corpus(30, base_ms, true)
@@ -1065,7 +1065,7 @@ test "chat:make cpu profile and bench (CHAT_MAKE_CPU_PROFILE=1 / BENCH=1 / DUMP)
   cmc_wal_close(s, db, dir, path)
 }
 
-test "chat:make cpu optimizations preserve exact semantics across paths, json, md_key, origin, attachments, and changing rows" {
+test "chat:make cpu optimizations preserve exact semantics across paths, json, md_key, origin, attachments, and changing rows" (world : World) {
   // 1. Exhaustive regex parity for `mp_has_code_ext` and `mp_has_path_root`
   let orig_ext_re = fv_compile_re("(?i)\\.(?:[cm]?[jt]sx?|json[c5l]?|ndjson|md|mdx|markdown|rs|gsa|py|ipynb|go|kt|kts|swift|java|dart|rb|php|c|cc|cpp|cxx|h|hh|hpp|m|mm|cs|mbt|mbti|mbui|css|scss|less|html?|vue|svelte|astro|ya?ml|toml|ini|cfg|conf|sh|zsh|fish|ps1|psm1|psd1|bat|cmd|cmake|sql|prisma|graphql|proto|lua|groovy|scala|ex|exs|erl|hs|clj|zig|nim|tex|vim|nix|tf|hcl|asm|wasm|sol|patch|diff|txt|log|csv|tsv|xml|svg|png|jpe?g|gif|webp|avif|bmp|ico|mp4|m4v|webm|mov|mp3|m4a|aac|wav|ogg|flac|pdf|xlsx|xls|docx|pptx|bin|hex|tar|gz|tgz|xz|zst|7z|parquet|sqlite3?|lock|gradle|plist|env)$")
   let orig_root_re = fv_compile_re("^/(?:Users|Volumes|home|tmp|private|opt|var|etc|srv|mnt|workspace|root)/")
@@ -1224,7 +1224,7 @@ test "chat:make cpu optimizations preserve exact semantics across paths, json, m
     }
   }
   // 5. Fresh `raw=true` writes prepared JSON once (flush matches `raw=false` byte-for-byte, `tree_max` exact, `md_store.get` hits immediately)
-  let (s, db, dir, path) = cmc_wal_open("cmc-unit")
+  let (s, db, dir, path) = cmc_wal_open(world, "cmc-unit")
   let st = "ws/a"
   let sample_md = "## Title\n\nCheck `pion/client-core/packages/views/src/chat_view.pion:10` and https://example.org/x 中文 😀"
   let md_raw = store::MdStore::new(db, st)

@@ -153,12 +153,17 @@ fn pf_send(json : String) -> Unit {
 }
 
 /// A signed-in session on real SQLite over a workspace of `n` stations up, each its whole overview told by its stream.
-fn pf_open(n : Int, many : Int = 0, wal_path : Option[String] = None) -> PfFix {
+fn pf_open(n : Int, many : Int = 0, wal_path : Option[String] = None, world : Option[World] = None) -> PfFix {
   let base = Harness::new()
   let s = sqlite_shell::SqliteShell::new(base.rt)
   if wal_path is Some(path) {
-    sqlite_shell::seed_empty_account_file(path)
-    s.keep_wal_file("account-u-a", path)
+    match world {
+      Some(w) => {
+        sqlite_shell::seed_empty_account_file(w, path)
+        s.keep_wal_file("account-u-a", path, world=Some(w))
+      }
+      None => panic("pf_open with wal_path requires world")
+    }
   } else {
     s.seed_empty_account("account-u-a")
   }
@@ -582,22 +587,22 @@ fn pf_foreground(n : Int, mode : String) -> Unit {
   pf_close(f, what)
 }
 
-test "profile foreground: a new database's first list, at 2 and 20 stations" {
+test "profile foreground: a new database's first list, at 2 and 20 stations" (world : World) {
   pf_foreground(2, "new")
   pf_foreground(20, "new")
 }
 
-test "profile foreground: a list a run before left marked, at 2 and 20 stations" {
+test "profile foreground: a list a run before left marked, at 2 and 20 stations" (world : World) {
   pf_foreground(2, "mark")
   pf_foreground(20, "mark")
 }
 
-test "profile foreground: a list whose stations all changed before it is asked, at 2 and 20 stations" {
+test "profile foreground: a list whose stations all changed before it is asked, at 2 and 20 stations" (world : World) {
   pf_foreground(2, "all")
   pf_foreground(20, "all")
 }
 
-test "profile foreground: a list whose one station changed before it is asked, at 2 and 20 stations" {
+test "profile foreground: a list whose one station changed before it is asked, at 2 and 20 stations" (world : World) {
   pf_foreground(2, "one")
   pf_foreground(20, "one")
 }
@@ -619,15 +624,15 @@ fn pf_held_change(patch : Bool) -> Unit {
   pf_close(f, what)
 }
 
-test "profile foreground: a change told whole while the list is held shows as a new subscription reads it" {
+test "profile foreground: a change told whole while the list is held shows as a new subscription reads it" (world : World) {
   pf_held_change(false)
 }
 
-test "profile foreground: a change told as a patch while the list is held shows as a new subscription reads it" {
+test "profile foreground: a change told as a patch while the list is held shows as a new subscription reads it" (world : World) {
   pf_held_change(true)
 }
 
-test "profile foreground: a change and a station down while the list is being made show as a new subscription reads it" {
+test "profile foreground: a change and a station down while the list is being made show as a new subscription reads it" (world : World) {
   let f = pf_open(20)
   let sess = f.sess
   unsafe { pion_rt_test_emitted_clear() }
@@ -678,7 +683,7 @@ test "profile foreground: a change and a station down while the list is being ma
   pf_close(f, "changed while made")
 }
 
-test "profile foreground: a making whose deferred commit is lost is made again, and the list says what is kept" {
+test "profile foreground: a making whose deferred commit is lost is made again, and the list says what is kept" (world : World) {
   let f = pf_open(2)
   unsafe { pion_rt_test_emitted_clear() }
   pf_send("{\"id\":71,\"subscribe\":{\"topic\":\"profiles\",\"scope\":\"" + IT_WS1 + "\"}}")
@@ -699,7 +704,7 @@ test "profile foreground: a making whose deferred commit is lost is made again, 
   pf_close(f, "rolled back")
 }
 
-test "profile foreground: a window of the list is told as before and reads as a new window" {
+test "profile foreground: a window of the list is told as before and reads as a new window" (world : World) {
   let f = pf_open(20)
   unsafe { pion_rt_test_emitted_clear() }
   let win = "{\"topic\":\"profiles\",\"scope\":\"" + IT_WS1 + "\",\"rows\":8}"
@@ -765,7 +770,7 @@ fn pf_keyed(f : PfFix, id : Int) -> Unit {
   pf_send("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"profiles\",\"scope\":\"" + IT_WS1 + "\"},\"keyed\":true}")
 }
 
-test "profile foreground: a Portato account whose serving failed is said failed as first told, as made and anew" {
+test "profile foreground: a Portato account whose serving failed is said failed as first told, as made and anew" (world : World) {
   let f = pf_open(2)
   let ps = pf_profiles(1, 0, 0)
   ps.push(pf_portato("pp-1", "boom"))
@@ -828,7 +833,7 @@ fn pf_second(n : Int) -> Unit {
   pf_close(f, what)
 }
 
-test "profile foreground: a keyed subscription once the list is made reads no account one at a time, at 1 and 20 stations" {
+test "profile foreground: a keyed subscription once the list is made reads no account one at a time, at 1 and 20 stations" (world : World) {
   pf_second(1)
   pf_second(20)
 }
@@ -882,7 +887,7 @@ fn pf_older_making(f : PfFix) -> Unit {
   }
 }
 
-test "profile foreground: a database of the making before is made again once, its failed server said, and a failed making is left as it was" {
+test "profile foreground: a database of the making before is made again once, its failed server said, and a failed making is left as it was" (world : World) {
   let f = pf_open(2)
   let ps = pf_profiles(1, 0, 0)
   ps.push(pf_portato("pp-1", "boom"))
@@ -1000,7 +1005,7 @@ fn pf_again_with_token(f : PfFix, held : Int, again_id : Int, fresh : Int, keyed
   pf_shows(f, fresh.to_int64(), "asked again")
 }
 
-test "profile foreground: a keyed list let go of and asked again with its token, and every subscription let go of and asked again" {
+test "profile foreground: a keyed list let go of and asked again with its token, and every subscription let go of and asked again" (world : World) {
   let f = pf_open(20, many=20)
   unsafe { pion_rt_test_emitted_clear() }
   pf_keyed(f, 71)
@@ -1017,7 +1022,7 @@ test "profile foreground: a keyed list let go of and asked again with its token,
   pf_close(f, "keyed token")
 }
 
-test "profile foreground: a held list follows a server failing, starting again and failing again" {
+test "profile foreground: a held list follows a server failing, starting again and failing again" (world : World) {
   let f = pf_open(2)
   let ps = pf_profiles(1, 0, 0)
   ps.push(pf_portato("pp-1", "boom"))
@@ -1079,7 +1084,7 @@ fn pf_last_kind(id : Int) -> String {
   kind
 }
 
-test "profile foreground: a keyed list and window held through a member gone, the workspace's access lost and given back changed" {
+test "profile foreground: a keyed list and window held through a member gone, the workspace's access lost and given back changed" (world : World) {
   let f = pf_open(3)
   unsafe { pion_rt_test_emitted_clear() }
   let win = "{\"topic\":\"profiles\",\"scope\":\"" + IT_WS1 + "\",\"rows\":2}"

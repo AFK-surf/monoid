@@ -69,7 +69,7 @@ fn ofo_check(core : ClientCore, i : Int) -> Unit {
   ocs_must(expected.is_some() && core.keep_missing_overview_fits("ws") && read_overview_fit_db(db, OR_ST) == expected, "fit rebuilt from merged overview")
 }
 
-test "overview fields overlay: add replace delete cold start and projection fallback" {
+test "overview fields overlay: add replace delete cold start and projection fallback" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "ofo")
@@ -102,7 +102,7 @@ test "overview fields overlay: add replace delete cold start and projection fall
   sh.dispose()
 }
 
-test "overview fields overlay: malformed override blocks cold proof and arrays remain intact" {
+test "overview fields overlay: malformed override blocks cold proof and arrays remain intact" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "ofo-invalid")
@@ -123,7 +123,7 @@ test "overview fields overlay: malformed override blocks cold proof and arrays r
   sh.dispose()
 }
 
-test "overview fields overlay: whole tagged and mixed profiles, guarded primary reverting to its original bytes" {
+test "overview fields overlay: whole tagged and mixed profiles, guarded primary reverting to its original bytes" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "ofo-whole")
@@ -163,7 +163,7 @@ test "overview fields overlay: whole tagged and mixed profiles, guarded primary 
   sh.dispose()
 }
 
-test "overview fields overlay: empty profiles read latest account fields, rollback and external write" {
+test "overview fields overlay: empty profiles read latest account fields, rollback and external write" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "ofo-empty")
@@ -204,7 +204,7 @@ fn ofo_read_only(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : St
   pcb_ok(store::open_account_db(ro, name)).db
 }
 
-test "overview fields overlay: read-only requires all four definitions and incompatible tables stay untouched" {
+test "overview fields overlay: read-only requires all four definitions and incompatible tables stay untouched" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   for n in ["station_ins_overview_fields", "station_drop_overview_fields", "station_upd_overview_fields", "station_overview_field"] {
@@ -258,12 +258,12 @@ fn ofo_trace(ps : Array[base_codec::Json], initial : Array[(String, base_codec::
   trace
 }
 
-fn ofo_measure(round : Int, order : Int, overlay : Bool) -> Unit {
+fn ofo_measure(world : World, round : Int, order : Int, overlay : Bool) -> Unit {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/ofo-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("ofo", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("ofo", path, world=Some(world))
   let bound = [0L]
   let counted = shell::Shell::stood_in(
     rt,
@@ -325,12 +325,12 @@ fn ofo_measure(round : Int, order : Int, overlay : Bool) -> Unit {
   }
 }
 
-test "overview fields overlay: alternating file WAL benchmark" {
+test "overview fields overlay: alternating file WAL benchmark" (world : World) {
   let p = unsafe { smf_getenv(str_data_ptr("OVERVIEW_FIELD_BENCH\u{0}")) }
   if !ptr_is_null(p) && (unsafe { cstr_to_str(p) }) == "1" {
     for round in 1..<6 {
-      ofo_measure(round, 1, round % 2 == 0)
-      ofo_measure(round, 2, round % 2 != 0)
+      ofo_measure(world, round, 1, round % 2 == 0)
+      ofo_measure(world, round, 2, round % 2 != 0)
     }
   }
 }

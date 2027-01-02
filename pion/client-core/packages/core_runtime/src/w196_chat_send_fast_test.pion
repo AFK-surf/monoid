@@ -193,13 +193,19 @@ fn w196_scene(
   fast_send : Bool = true,
   narrow_outbox : Bool = true,
   wal_path : Option[String] = None,
+  world : Option[World] = None,
   requests : Array[(String, String, String)] = [],
 ) -> (RuntimeSession, sqlite_shell::SqliteShell, RlhStation) {
   let base = Harness::new()
   let sqlite = sqlite_shell::SqliteShell::new(base.rt)
   if wal_path is Some(path) {
-    sqlite_shell::seed_empty_account_file(path)
-    sqlite.keep_wal_file("account-u-a", path)
+    match world {
+      Some(w) => {
+        sqlite_shell::seed_empty_account_file(w, path)
+        sqlite.keep_wal_file("account-u-a", path, world=Some(w))
+      }
+      None => panic("w196_scene with wal_path requires world")
+    }
   } else {
     sqlite.seed_empty_account("account-u-a")
   }
@@ -301,7 +307,7 @@ fn w196_send_call(id : Int, ck : String, text : String, extra : String = "") -> 
   "{\"id\":" + id.to_string() + ",\"call\":\"chat.send\",\"params\":{\"station\":\"" + W196_ST + "\",\"thread\":43,\"text\":\"" + text + "\",\"clientKey\":\"" + ck + "\"" + extra + "}}"
 }
 
-test "w196 parity: standard send, stateLead done, and consecutive 1->2->3 sends without rebuild" {
+test "w196 parity: standard send, stateLead done, and consecutive 1->2->3 sends without rebuild" (world : World) {
   // 1. Standard send (`stateLead="done"` cleared) vs independent control session
   let (sess, sqlite, _) = w196_scene(entry_mine=false)
   w196_open_standard_subs(sess)
@@ -421,7 +427,7 @@ test "w196 parity: standard send, stateLead done, and consecutive 1->2->3 sends 
   w196_assert_eq_str(ws3, cs3, "sliding send 3 vs control")
 }
 
-test "w196 parity: same-minute +10s/+50s (with/without thread.time) and typed bus" {
+test "w196 parity: same-minute +10s/+50s (with/without thread.time) and typed bus" (world : World) {
   // (a) Thread WITH `createdAt`/`thread.time`: `put_chat_shaped` preserves pre-shape `createdAt`
   //     and `lastMessage.createdAt` (0 extra SQL), so wall-clock advance hits the fast path AND refreshes `thread.time`.
   let (st, sqt, _) = w196_scene(entry_mine=false, entry_at=W196_BASE_NOW - 10000L, with_thread_created_at=true)
@@ -524,7 +530,7 @@ test "w196 parity: same-minute +10s/+50s (with/without thread.time) and typed bu
   w196_cleanup(sess_t)
 }
 
-test "w196 P1-3: 0 extra SQL on open/refresh and fixed SQL across M=50 vs M=200" {
+test "w196 P1-3: 0 extra SQL on open/refresh and fixed SQL across M=50 vs M=200" (world : World) {
   // 1. Open and full refresh SQL counts with `fast_send=true` vs `fast_send=false`
   //    Measure `refresh_open(62)` + `fsl_wakes` identically on both arms before any stamp settling.
   let (sa, sqa, _) = w196_scene(msg_count=50, chat_count=20)
@@ -618,7 +624,7 @@ test "w196 P1-3: 0 extra SQL on open/refresh and fixed SQL across M=50 vs M=200"
   must_hold(f0_sql_50 == f0_sql_200, "Frame 0 SQL invariant across M=50/200: " + f0_sql_50.to_string() + " vs " + f0_sql_200.to_string())
 }
 
-test "w196 fallback matrix: cold confirmed clientKey and all edge conditions fail open" {
+test "w196 fallback matrix: cold confirmed clientKey and all edge conditions fail open" (world : World) {
   // 0. P1-1: cold-open chat with confirmed own message `clientKey` (no local outbox / delivered memo)
   let (s_ck, sq_ck, _) = w196_scene(entry_mine=true, entry_extra=",\"clientKey\":\"ck-confirmed\"")
   w196_open_standard_subs(s_ck)
@@ -760,7 +766,7 @@ test "w196 fallback matrix: cold confirmed clientKey and all edge conditions fai
   w196_cleanup(s_fs)
 }
 
-test "w196 Frame 0 deferral, narrowed OutboxQueued fan-out, and P2-1 mixed frames" {
+test "w196 Frame 0 deferral, narrowed OutboxQueued fan-out, and P2-1 mixed frames" (world : World) {
   let requests : Array[(String, String, String)] = []
   let (sess, sqlite, station) = w196_scene(requests=requests)
   pf_send("{\"id\":65,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
@@ -912,7 +918,7 @@ test "w196 Frame 0 deferral, narrowed OutboxQueued fan-out, and P2-1 mixed frame
   w196_assert_eq_str(m2_w_pw, c2_w_pw, "mix passwords wake passwords")
 }
 
-test "w196 R16 (a): 10000 overlapping flood bound, sub churn, and <=32 chat_stamps cap" {
+test "w196 R16 (a): 10000 overlapping flood bound, sub churn, and <=32 chat_stamps cap" (world : World) {
   let (sess, _, station) = w196_scene(chat_count=41)
   w196_open_standard_subs(sess)
   // Seed threads 101..140 for concurrent chat subscription cap test.
@@ -1009,7 +1015,7 @@ test "w196 R16 (a): 10000 overlapping flood bound, sub churn, and <=32 chat_stam
   w196_cleanup(sess)
 }
 
-test "w196 R16 (b): outer SQLite savepoint rollback / external write invalidates chat_stamp" {
+test "w196 R16 (b): outer SQLite savepoint rollback / external write invalidates chat_stamp" (world : World) {
   let (sess, sqlite, _) = w196_scene()
   w196_open_standard_subs(sess)
   let w0 = sess.db.write_generation()
@@ -1101,7 +1107,7 @@ test "w196 R16 (b): outer SQLite savepoint rollback / external write invalidates
   w196_assert_eq_str(after_504_w, after_504_c, "R16(b) 504 after sp_ob rollback vs control")
 }
 
-test "w196 R16 (c): new: session, same-frame ChatsChanged, focus->send, missing/empty text" {
+test "w196 R16 (c): new: session, same-frame ChatsChanged, focus->send, missing/empty text" (world : World) {
   let (sess, sqlite, station) = w196_scene()
   w196_open_standard_subs(sess)
 
@@ -1221,7 +1227,7 @@ fn w196_bench_eval_counts(scenario : String, arm : String, dt_ms : Int64) -> Uni
   w196_cleanup(sess)
 }
 
-fn w196_bench_one(arm : String, round : Int, dt_ms : Int64) -> W196Sample {
+fn w196_bench_one(world : World, arm : String, round : Int, dt_ms : Int64) -> W196Sample {
   let is_w196 = arm == "w196"
   let tmp = unsafe { w196_getenv("TMPDIR".as_cstr()) }
   let root = if ptr_is_null(tmp) || (unsafe { wc_strlen(tmp) }) == 0L { "/tmp" } else { unsafe { bytes_from_ptr(tmp, wc_strlen(tmp).to_int()) }.to_string() }
@@ -1236,7 +1242,7 @@ fn w196_bench_one(arm : String, round : Int, dt_ms : Int64) -> W196Sample {
     with_thread_created_at=true,
     fast_send=is_w196,
     narrow_outbox=is_w196,
-    wal_path=Some(path),
+    wal_path=Some(path), world=Some(world),
   )
   pf_send("{\"id\":65,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}")
   pf_send("{\"id\":63,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
@@ -1308,17 +1314,17 @@ fn w196_bench_one(arm : String, round : Int, dt_ms : Int64) -> W196Sample {
   }
 }
 
-fn w196_run_bench_scenario(scenario : String, dt_ms : Int64) -> Unit {
+fn w196_run_bench_scenario(world : World, scenario : String, dt_ms : Int64) -> Unit {
   w196_bench_eval_counts(scenario, "base", dt_ms)
   w196_bench_eval_counts(scenario, "w196", dt_ms)
   let base_samples : Array[W196Sample] = []
   let w196_samples : Array[W196Sample] = []
   for r in 0..<5 {
     let (a, b) = if r % 2 == 0 {
-      (w196_bench_one("base", r, dt_ms), w196_bench_one("w196", r, dt_ms))
+      (w196_bench_one(world, "base", r, dt_ms), w196_bench_one(world, "w196", r, dt_ms))
     } else {
-      let wb = w196_bench_one("w196", r, dt_ms)
-      let ba = w196_bench_one("base", r, dt_ms)
+      let wb = w196_bench_one(world, "w196", r, dt_ms)
+      let ba = w196_bench_one(world, "base", r, dt_ms)
       (ba, wb)
     }
     base_samples.push(a)
@@ -1381,11 +1387,11 @@ fn w196_run_bench_scenario(scenario : String, dt_ms : Int64) -> Unit {
   )
 }
 
-test "w196 bench: 5-round AB/BA real 4KiB WAL SQLite (W196_BENCH=1)" {
+test "w196 bench: 5-round AB/BA real 4KiB WAL SQLite (W196_BENCH=1)" (world : World) {
   let flag = unsafe { w196_getenv("W196_BENCH".as_cstr()) }
   if ptr_is_null(flag) || (unsafe { cstr_to_str(flag) }) != "1" {
     return
   }
-  w196_run_bench_scenario("A_dt10s", 10000L)
-  w196_run_bench_scenario("B_dt0ms", 0L)
+  w196_run_bench_scenario(world, "A_dt10s", 10000L)
+  w196_run_bench_scenario(world, "B_dt0ms", 0L)
 }

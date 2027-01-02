@@ -1,6 +1,5 @@
 import "base_codec"
 import "sql"
-import "sqlite_ffi"
 
 fn stt_str(j : base_codec::Json, k : String) -> String {
   match base_codec::json_get(j, k) {
@@ -18,14 +17,12 @@ fn stt_i64(j : base_codec::Json, k : String) -> Int64 {
 
 fn stt_note(c : Conn, query : String, steps : Int64, us : Int64, ended : Int64) -> String {
   let p = c.print_of(query)
-  let entry = c.db.meter_entry(p.print)
-  let noted = c.db.meter_note_exec(entry, steps, us, ended, false)
-  must(noted != sqlite_ffi::METER_STALE, "meter_note_exec stale for " + query)
-  p.print.fp
+  c.ring.push(TurnEvent::{ fp: p.fp, text: p.text, steps, us, ended_us: ended })
+  p.fp
 }
 
-test "sql::turn_top ranks low-step slow statements above high-step fast statements and merges connections by duration" {
-  let r = rig()
+test "sql::turn_top ranks low-step slow statements above high-step fast statements and merges connections by duration" (world : World) {
+  let r = rig(world=Some(world))
   let db1 = ok(sql::Sql::open(r.sh, "acct1"))
   let db2 = ok(sql::Sql::open(r.sh, "acct2"))
   let c1 = match conn_of(db1.id) { Ok(c) => c; Err(_) => panic("sql_turn_top: conn1") }
@@ -69,8 +66,8 @@ test "sql::turn_top ranks low-step slow statements above high-step fast statemen
   r.done()
 }
 
-test "sql::turn_top keeps zero-step slow statement at rank 0 across 1024 distinct fingerprints on one connection" {
-  let r = rig()
+test "sql::turn_top keeps zero-step slow statement at rank 0 across 1024 distinct fingerprints on one connection" (world : World) {
+  let r = rig(world=Some(world))
   let db = ok(sql::Sql::open(r.sh, "acct_many"))
   let c = match conn_of(db.id) { Ok(c) => c; Err(_) => panic("sql_turn_top: conn_many") }
   let now = clock_monotonic_us()

@@ -199,13 +199,13 @@ fn pst_wal_cleanup(dir : String) -> Unit {
   let _ = unsafe { wc_rmdir(dir.as_cstr()) }
 }
 
-fn pst_wal_session(name : String, dir : String, n_threads : Int) -> (Harness, sqlite_shell::SqliteShell, RuntimeSession) {
+fn pst_wal_session(world : World, name : String, dir : String, n_threads : Int) -> (Harness, sqlite_shell::SqliteShell, RuntimeSession) {
   let path = dir + "/account.db"
   let base = Harness::new()
   let sqlite = sqlite_shell::SqliteShell::new(base.rt)
   let db_name = "account-" + name
-  sqlite_shell::seed_empty_account_file(path)
-  sqlite.keep_wal_file(db_name, path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sqlite.keep_wal_file(db_name, path, world=Some(world))
   let h = Harness::{ ..base, sh: sqlite.sh }
   let db = match open_checked_account_db(h.sh, db_name) {
     Ok((d, false)) => d
@@ -326,9 +326,9 @@ fn pst_send_sync(sess : RuntimeSession, json : String, t0 : Int64) -> Unit {
   unsafe { pion_rt_test_set_mono_us(0L) }
 }
 
-test "prefs steps: real 4KiB WAL hide commits 0 clean / <=1 dirty with 0 loss and shown=true focus scales 300->900 <=10%" {
+test "prefs steps: real 4KiB WAL hide commits 0 clean / <=1 dirty with 0 loss and shown=true focus scales 300->900 <=10%" (world : World) {
   let dir1 = pst_wal_dir()
-  let (h1, sq1, s1) = pst_wal_session("pst-f300", dir1, 300)
+  let (h1, sq1, s1) = pst_wal_session(world, "pst-f300", dir1, 300)
   let st1 = IT_WS1 + "/" + IT_ST1
   // Establish shown=true in WS1 via direct synchronous ABI send (no hidden run_ready).
   pst_send_sync(s1, "{\"id\":701,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 100_000L)
@@ -396,7 +396,7 @@ test "prefs steps: real 4KiB WAL hide commits 0 clean / <=1 dirty with 0 loss an
   // Reopen the real WAL DB file and verify zero data loss.
   let rt_re = effect::Runtime::new()
   let sq_re = sqlite_shell::SqliteShell::new(rt_re)
-  sq_re.keep_wal_file("pst-reopen", dir1 + "/account.db")
+  sq_re.keep_wal_file("pst-reopen", dir1 + "/account.db", world=Some(world))
   let db_re = match store::open_account_db(sq_re.sh, "pst-reopen") {
     sql::SqlResult::Ok(o) => o.db
     sql::SqlResult::Err(e) => panic("reopen failed: " + e.to_string())
@@ -411,7 +411,7 @@ test "prefs steps: real 4KiB WAL hide commits 0 clean / <=1 dirty with 0 loss an
 
   // Scale check: 900 real threads with identical warmup and direct synchronous ABI measurement.
   let dir3 = pst_wal_dir()
-  let (h3, sq3, s3) = pst_wal_session("pst-f900", dir3, 900)
+  let (h3, sq3, s3) = pst_wal_session(world, "pst-f900", dir3, 900)
   pst_send_sync(s3, "{\"id\":801,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\",\"chat\":{\"station\":\"" + st1 + "\",\"thread\":1}}}", 200_000L)
   pst_assert_ok(801, "focus 801")
   let _ = s3.db.flush_soon()

@@ -47,7 +47,7 @@ fn dsws_overview_json(id : String, pad : String) -> String {
   "{\"id\":\"" + id + "\",\"name\":\"Station " + id + "\",\"online\":true,\"pad\":\"" + pad + "\"}"
 }
 
-fn dsws_open_wal(name : String, bystanders : Int, pad : String) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql, String) {
+fn dsws_open_wal(world : World, name : String, bystanders : Int, pad : String) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql, String) {
   let tmp = unsafe { wc_getenv("TMPDIR".as_cstr()) }
   let root = if ptr_is_null(tmp) || (unsafe { wc_strlen(tmp) }) == 0L { "/tmp" } else { unsafe { bytes_from_ptr(tmp, wc_strlen(tmp).to_int()) }.to_string() }
   let template = (root + "/core-dsws-XXXXXX\u{0}").to_bytes()
@@ -58,8 +58,8 @@ fn dsws_open_wal(name : String, bystanders : Int, pad : String) -> (effect::Runt
   let path = dir + "/account.db"
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file(name, path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file(name, path, world=Some(world))
   let db = dsws_ok(store::open_account_db(sh.sh, name)).db
   let _ = dsws_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
   let _ = dsws_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -102,8 +102,8 @@ fn dsws_measure_cold(
 
 test "resolve_default_station_for_ws: precedence, prefix boundaries, fallback, and 5 -> 200 O(1) scale" (world : World) {
   let pad = dsws_pad_kb(32)
-  let (_rt5, sh5, db5, dir5) = dsws_open_wal("dsws-5", 5, pad)
-  let (_rt200, sh200, db200, dir200) = dsws_open_wal("dsws-200", 200, pad)
+  let (_rt5, sh5, db5, dir5) = dsws_open_wal(world, "dsws-5", 5, pad)
+  let (_rt200, sh200, db200, dir200) = dsws_open_wal(world, "dsws-200", 200, pad)
 
   // Measure identical fixtures (only bystander count differs: 5 vs 200) and identical call boundary
   // (`sync::list_workspace_stations` followed by station lookup) before mutating `db5` with boundary checks.

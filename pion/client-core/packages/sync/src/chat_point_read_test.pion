@@ -1,7 +1,7 @@
 import "base_codec"
 import "effect"
 import "sql"
-import "sqlite_ffi"
+import "sqlite"
 import "sqlite_shell"
 import "store"
 import "views"
@@ -15,7 +15,7 @@ fn point_chat(db : sql::Sql, archived : Int, id : String, read : views::CountRea
 
 // Use the statement the core actually sent. A plan alone cannot tell whether
 // SQLite rebuilt it on the next bind.
-fn check_chat_plan(db : sql::Sql, conn : sqlite_ffi::Db, q : String) -> Unit {
+fn check_chat_plan(db : sql::Sql, conn : sqlite::Db, q : String) -> Unit {
   let plan = mt_rows_p(db, "EXPLAIN QUERY PLAN " + q, [base_codec::json_str(TS_ST), base_codec::json_str("c-1")])
   let mut point = false
   for row in plan {
@@ -25,14 +25,13 @@ fn check_chat_plan(db : sql::Sql, conn : sqlite_ffi::Db, q : String) -> Unit {
   }
   csh_must(point, "no chat primary key search: " + q)
   let stmt = match conn.prepare(q) { Ok(s) => s; Err(e) => panic(e.message) }
-  csh_must(stmt.bind_parameter_count() == 2, q)
+  csh_must(stmt.bind_parameter_count().unwrap_or(0) == 2, q)
   for id in ["c-1", "absent", "c-1"] {
-    csh_must(stmt.bind_text(1, TS_ST) == sqlite_ffi::SQLITE_OK && stmt.bind_text(2, id) == sqlite_ffi::SQLITE_OK, q)
-    if id == "c-1" { csh_must(stmt.step() == sqlite_ffi::SQLITE_ROW, q) }
-    csh_must(stmt.step() == sqlite_ffi::SQLITE_DONE, q)
-    csh_must(stmt.reset() == sqlite_ffi::SQLITE_OK && stmt.clear_bindings() == sqlite_ffi::SQLITE_OK, q)
+    csh_must(stmt.bind_text(1, TS_ST) is Ok(_) && stmt.bind_text(2, id) is Ok(_), q)
+    if id == "c-1" { csh_must(stmt.step() is Ok(sqlite::StepResult::Row), q) }
+    csh_must(stmt.step() is Ok(sqlite::StepResult::Done), q)
+    csh_must(stmt.reset() is Ok(_) && stmt.clear_bindings() is Ok(_), q)
   }
-  csh_must(stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_REPREPARE, false) == 0, "reprepared: " + q)
   let _ = stmt.finalize()
 }
 

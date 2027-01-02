@@ -189,7 +189,7 @@ fn em_reads(s : sqlite_shell::SqliteShell, from : Int) -> (Int, Int, Int, Int) {
   (media, things, at, letters)
 }
 
-test "entry_media triggers keep a chat's messages with attachments and its edits through every write of entry" {
+test "entry_media triggers keep a chat's messages with attachments and its edits through every write of entry" (world : World) {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   s.seed_empty_account("em-triggers")
   let db = em_open(s, "em-triggers")
@@ -231,7 +231,7 @@ test "entry_media triggers keep a chat's messages with attachments and its edits
   s.dispose()
 }
 
-test "entry_media checks the first file and later files, ignoring malformed attachments" {
+test "entry_media checks the first file and later files, ignoring malformed attachments" (world : World) {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   s.seed_empty_account("em-files")
   let db = em_open(s, "em-files")
@@ -262,7 +262,7 @@ test "entry_media checks the first file and later files, ignoring malformed atta
   s.dispose()
 }
 
-test "imageNear cold: 2,000 entries read only the pictures and edits of entry_media, none of the links or letters, the same as all merged, kept after" {
+test "imageNear cold: 2,000 entries read only the pictures and edits of entry_media, none of the links or letters, the same as all merged, kept after" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = em_core(rt, s, "em-cold")
@@ -317,7 +317,7 @@ test "imageNear cold: 2,000 entries read only the pictures and edits of entry_me
   s.dispose()
 }
 
-test "imageNear topic: of entry_media the same as of entry_thing field for field, and chatThings' read whole taken without a statement" {
+test "imageNear topic: of entry_media the same as of entry_thing field for field, and chatThings' read whole taken without a statement" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = em_core(rt, s, "em-topic")
@@ -379,7 +379,7 @@ fn em_cursor(db : sql::Sql) -> String {
   if rows.length() == 0 { "" } else { sql::col_text(rows[0], 0) }
 }
 
-test "entry_media on an older database: read through entry_thing till entry.media fills it 16 rows a step under writes, a failed commit, a budget and an open again" {
+test "entry_media on an older database: read through entry_thing till entry.media fills it 16 rows a step under writes, a failed commit, a budget and an open again" (world : World) {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   let old = em_older(s, "em-upgrade")
   em_must(store::maint_entry_media_pending(old) && !old.verified_tables.contains(store::ENTRY_MEDIA_READY), "fill left to the register")
@@ -468,7 +468,7 @@ test "entry_media on an older database: read through entry_thing till entry.medi
   s.dispose()
 }
 
-test "cache.clearAll lets go of entry_media whole or filling and leaves it whole; a step queued before runs no statement" {
+test "cache.clearAll lets go of entry_media whole or filling and leaves it whole; a step queued before runs no statement" (world : World) {
   for filling in [false, true] {
     let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
     let db = em_older(s, "em-clear")
@@ -499,7 +499,7 @@ test "cache.clearAll lets go of entry_media whole or filling and leaves it whole
   }
 }
 
-test "entry_media made again where a trigger is missing: its stale rows let go of whole, the fill only adding, 1 row a step within its budget" {
+test "entry_media made again where a trigger is missing: its stale rows let go of whole, the fill only adding, 1 row a step within its budget" (world : World) {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   let first = em_open(s, "em-orphans")
   em_seed(first, 1, 2000)
@@ -547,7 +547,7 @@ test "entry_media made again where a trigger is missing: its stale rows let go o
   s2.dispose()
 }
 
-test "cache.clearAll with a trigger neither core makes, mid-fill: the next entry.media step finds nothing left and is whole" {
+test "cache.clearAll with a trigger neither core makes, mid-fill: the next entry.media step finds nothing left and is whole" (world : World) {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   let db = em_older(s, "em-clear-apart")
   let _ = store::maint_entry_media(db, None, 64)
@@ -570,7 +570,7 @@ test "cache.clearAll with a trigger neither core makes, mid-fill: the next entry
   s.dispose()
 }
 
-test "entry_media on a database that may not be written: nothing made, read through entry_thing; one whole read of" {
+test "entry_media on a database that may not be written: nothing made, read through entry_thing; one whole read of" (world : World) {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   let first = em_open(s, "em-newer")
   for t in ["entry_media_put", "entry_media_set", "entry_media_drop"] { em_run(first, "DROP TRIGGER " + t) }
@@ -601,7 +601,7 @@ test "entry_media on a database that may not be written: nothing made, read thro
   s2.dispose()
 }
 
-test "entry_media plan: a single key range; no scan, no temp b-tree" {
+test "entry_media plan: a single key range; no scan, no temp b-tree" (world : World) {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
   s.seed_empty_account("em-plan")
   let db = em_open(s, "em-plan")
@@ -624,7 +624,7 @@ fn em_bench_on() -> Bool {
   !ptr_is_null(p) && unsafe { cstr_to_str(p) } == "1"
 }
 
-test "entry_media bench: a cold imageNear of entry_thing against entry_media, and what a write of entry costs with its triggers (ENTRY_MEDIA_BENCH=1)" {
+test "entry_media bench: a cold imageNear of entry_thing against entry_media, and what a write of entry costs with its triggers (ENTRY_MEDIA_BENCH=1)" (world : World) {
   if !em_bench_on() { return }
   let rounds = 15
   let rt = effect::Runtime::new()
@@ -742,7 +742,7 @@ test "entry_media bench: a cold imageNear of entry_thing against entry_media, an
   s.dispose()
 }
 
-test "imageNear matches every location through compact reads, chained card edits and deferred placement" {
+test "imageNear matches every location through compact reads, chained card edits and deferred placement" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = ms_core(rt, s, "em-edge")
@@ -816,7 +816,7 @@ test "imageNear matches every location through compact reads, chained card edits
   s.dispose()
 }
 
-test "imageNear fills 300 pictures together and reads no originals on the next cold open" {
+test "imageNear fills 300 pictures together and reads no originals on the next cold open" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = ms_core(rt, s, "em-many")
@@ -838,7 +838,7 @@ test "imageNear fills 300 pictures together and reads no originals on the next c
   s.dispose()
 }
 
-test "entry_media refreshes legacy projection lacking v=2 so card image order applies" {
+test "entry_media refreshes legacy projection lacking v=2 so card image order applies" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = ms_core(rt, s, "em-card-v2")
@@ -860,7 +860,7 @@ test "entry_media refreshes legacy projection lacking v=2 so card image order ap
   s.dispose()
 }
 
-test "entry_media preserves card image order across text-only edit without card (cold, warm v2, warm v2 no hasCard, legacy v1)" {
+test "entry_media preserves card image order across text-only edit without card (cold, warm v2, warm v2 no hasCard, legacy v1)" (world : World) {
   for mode in ["cold", "warm_v2", "warm_v2_no_hascard", "legacy_v1"] {
     let rt = effect::Runtime::new()
     let s = sqlite_shell::SqliteShell::new(rt)
@@ -907,7 +907,7 @@ test "entry_media preserves card image order across text-only edit without card 
   }
 }
 
-test "entry_media persists hasCard backfill for unedited v2 row and avoids re-reading entry" {
+test "entry_media persists hasCard backfill for unedited v2 row and avoids re-reading entry" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = ms_core(rt, s, "em-backfill-hascard")
@@ -945,7 +945,7 @@ fn em_unlink_db(path : String) -> Unit {
   }
 }
 
-test "entry_media pre-projects text-only edits, caches >512 pictures, narrows <@ skip, caches sent_head v=3, and handles late card targets" {
+test "entry_media pre-projects text-only edits, caches >512 pictures, narrows <@ skip, caches sent_head v=3, and handles late card targets" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = ms_core(rt, s, "em-w30b")
@@ -1143,13 +1143,13 @@ fn em_meter_detail(s : sqlite_shell::SqliteShell) -> (Int64, Int64, Int64, Int64
   (total_calls, total_steps, total_us, em_steps, em_us, at_steps, at_us)
 }
 
-test "entry_media real 4KiB WAL cold benchmark (2000 msgs: 200 pics + 500 text edits + 50 <@/sent_head pics)" {
+test "entry_media real 4KiB WAL cold benchmark (2000 msgs: 200 pics + 500 text edits + 50 <@/sent_head pics)" (world : World) {
   let path = em_env("EM_WAL_BENCH_DB")
   if path == "" { return }
   em_unlink_db(path)
   let rt = effect::Runtime::new()
   let s0 = sqlite_shell::SqliteShell::new(rt)
-  s0.keep_wal_file("em-wal", path)
+  s0.keep_wal_file("em-wal", path, world=Some(world))
   let core0 = ms_core(rt, s0, "em-wal")
   let db0 = core0.db
   let ps = sql::col_int(em_rows(db0, "PRAGMA page_size")[0], 0)
@@ -1196,7 +1196,7 @@ test "entry_media real 4KiB WAL cold benchmark (2000 msgs: 200 pics + 500 text e
   s0.dispose()
   let measure = fn(label : String, do_flush : Bool) -> (Int, Int, Int, Int) {
     let sx = sqlite_shell::SqliteShell::new(rt)
-    sx.keep_wal_file("em-wal", path)
+    sx.keep_wal_file("em-wal", path, world=Some(world))
     let cx = ms_core(rt, sx, "em-wal")
     let (sumx, latx) = em_summary(cx)
     let fromx = sx.ran.length()

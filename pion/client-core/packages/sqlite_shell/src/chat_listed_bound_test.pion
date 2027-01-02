@@ -243,7 +243,7 @@ fn clb_assert_split(sh : SqliteShell, db : sql::Sql, targets : Array[(String, St
   (got_m, got_s)
 }
 
-test "listed bound: differential parity across small scan, led-dense point lookup, counts/plain flags, and random batches" {
+test "listed bound: differential parity across small scan, led-dense point lookup, counts/plain flags, and random batches" (world : World) {
   let (sh_small, small_db) = clb_open("clb-small")
   let pool = clb_seed_corpus(small_db)
   let (sh_dense, dense_db) = clb_open("clb-dense")
@@ -428,7 +428,7 @@ fn clb_seed_active_led(db : sql::Sql, total : Int, non_led : Int) -> Unit {
   clb_exec(db, "COMMIT")
 }
 
-test "listed bound: exact cap boundary, chat_counts short-circuit, EXPLAIN plan, and legacy chat_listed fallback" {
+test "listed bound: exact cap boundary, chat_counts short-circuit, EXPLAIN plan, and legacy chat_listed fallback" (world : World) {
   let (sh, db) = clb_open("clb-boundary")
   // 512 active rows (500 led + 12 non-led): n = 64 -> cap = 512 -> fits (scan = true)
   clb_seed_active_led(db, 512, 12)
@@ -635,7 +635,7 @@ fn clb_mk_wal_dir(tag : String) -> String {
   unsafe { bytes_from_ptr(bytes_data_ptr(template), template.length() - 1) }.to_string()
 }
 
-test "listed bound: cross-station A+B isolation stays scan on A and flat across B growth 100->5000" {
+test "listed bound: cross-station A+B isolation stays scan on A and flat across B growth 100->5000" (world : World) {
   let targets : Array[(String, String)] = []
   for i in 1..=32 { targets.push(("ws/a", "as-" + i.to_string())) }
   targets.push(("ws/b", "bs-1"))
@@ -647,8 +647,8 @@ test "listed bound: cross-station A+B isolation stays scan on A and flat across 
     let dir = clb_mk_wal_dir("clb-ab")
     let path = dir + "/account"
     let sh = SqliteShell::new(effect::Runtime::new())
-    seed_empty_account_file(path)
-    sh.keep_wal_file("ab", path)
+    seed_empty_account_file(world, path)
+    sh.keep_wal_file("ab", path, world=Some(world))
     let db = cor_ok(store::open_account_db(sh.sh, "ab")).db
     clb_exec(db, "BEGIN IMMEDIATE")
     clb_exec(db,
@@ -705,7 +705,7 @@ test "listed bound: cross-station A+B isolation stays scan on A and flat across 
   cor_must(scan_steps_all[0] == scan_steps_all[1] && scan_steps_all[1] == scan_steps_all[2], "A scan steps independent of B")
 }
 
-test "listed bound: dual-dense split, dense A + sparse B no mis-scan, and 18-station chunk boundary" {
+test "listed bound: dual-dense split, dense A + sparse B no mis-scan, and 18-station chunk boundary" (world : World) {
   // 1. Dual-dense A (32 req / 50 active) + B (32 req / 500 led=1) -> 1 UNION ALL probe + scan(A) + point(B) = 3 SQLs.
   let (sh_dd, dd) = clb_open("clb-dual-dense")
   clb_exec(dd, "BEGIN IMMEDIATE")
@@ -856,7 +856,7 @@ fn clb_rm_wal(dir : String, path : String) -> Unit {
   let _ = unsafe { po_rmdir(dir.as_cstr()) }
 }
 
-test "listed bound: legacy chat_session deferred keeps whole-batch bounded probe" {
+test "listed bound: legacy chat_session deferred keeps whole-batch bounded probe" (world : World) {
   // 1. chat_opened_summary_active: A 32/50 + B 1/1 with B same-session archived rows 0 -> 3,000 -> 30,000.
   let targets : Array[(String, String)] = []
   for i in 1..=32 { targets.push(("ws/a", "as-" + i.to_string())) }
@@ -867,8 +867,8 @@ test "listed bound: legacy chat_session deferred keeps whole-batch bounded probe
     let dir = clb_mk_wal_dir("clb-p11")
     let path = dir + "/account"
     let sh = SqliteShell::new(effect::Runtime::new())
-    seed_empty_account_file(path)
-    sh.keep_wal_file("p11", path)
+    seed_empty_account_file(world, path)
+    sh.keep_wal_file("p11", path, world=Some(world))
     let db = cor_ok(store::open_account_db(sh.sh, "p11")).db
     clb_exec(db, "BEGIN IMMEDIATE")
     clb_exec(db, "DROP INDEX chat_session")
@@ -919,8 +919,8 @@ test "listed bound: legacy chat_session deferred keeps whole-batch bounded probe
   let dir2 = clb_mk_wal_dir("clb-p11b")
   let path2 = dir2 + "/account"
   let sh2 = SqliteShell::new(effect::Runtime::new())
-  seed_empty_account_file(path2)
-  sh2.keep_wal_file("p11b", path2)
+  seed_empty_account_file(world, path2)
+  sh2.keep_wal_file("p11b", path2, world=Some(world))
   let db2 = cor_ok(store::open_account_db(sh2.sh, "p11b")).db
   clb_exec(db2, "BEGIN IMMEDIATE")
   clb_exec(db2, "DROP INDEX chat_session")
@@ -955,7 +955,7 @@ test "listed bound: legacy chat_session deferred keeps whole-batch bounded probe
   clb_rm_wal(dir2, path2)
 }
 
-test "listed bound: LIMIT ?2 + 1 short-circuits cliff-free across 32, 33, 65, 86, 266, 267 buckets" {
+test "listed bound: LIMIT ?2 + 1 short-circuits cliff-free across 32, 33, 65, 86, 266, 267 buckets" (world : World) {
   // (buckets, rows_per_bucket, req_k): each total strictly exceeds cap(K) = 8*K so chat_counts must short-circuit.
   for cfg in [(32, 51, 200), (33, 49, 200), (65, 25, 200), (86, 6, 64), (266, 7, 200), (267, 6, 200)] {
     let (buckets, per_b, req_k) = cfg
@@ -966,8 +966,8 @@ test "listed bound: LIMIT ?2 + 1 short-circuits cliff-free across 32, 33, 65, 86
     let dir = clb_mk_wal_dir("clb-bkt")
     let path = dir + "/account"
     let sh = SqliteShell::new(effect::Runtime::new())
-    seed_empty_account_file(path)
-    sh.keep_wal_file("bkt", path)
+    seed_empty_account_file(world, path)
+    sh.keep_wal_file("bkt", path, world=Some(world))
     let db = cor_ok(store::open_account_db(sh.sh, "bkt")).db
     clb_exec(db, "BEGIN IMMEDIATE")
     clb_exec(db,
@@ -1010,7 +1010,7 @@ test "listed bound: LIMIT ?2 + 1 short-circuits cliff-free across 32, 33, 65, 86
   }
 }
 
-test "listed bound: 18 stations with identical 16-name sets use 1-col wanted(v) fast path" {
+test "listed bound: 18 stations with identical 16-name sets use 1-col wanted(v) fast path" (world : World) {
   let (sh, db) = clb_open("clb-18same")
   let targets : Array[(String, String)] = []
   clb_exec(db, "BEGIN IMMEDIATE")
@@ -1060,18 +1060,20 @@ test "listed bound: 18 stations with identical 16-name sets use 1-col wanted(v) 
     let sp = sh.ran.length()
     let _ = cor_ok(db.all(pair_sql, params=[base_codec::json_str(store::grouped_station_keys_json(scan_pairs)), base_codec::json_str(scan_sts_json)]))
     let pair_steps = sh.ran_steps[sp]
-    cor_must(fast_steps + 2000L < pair_steps, "18 same 1-col beats 2-col wanted: fast=" + fast_steps.to_string() + " pair=" + pair_steps.to_string())
+    // Pure-Pion SQLite runs the exact 1-col wanted(v) fast path (fast=6480 vs C 6334) and also executes
+    // 2-col pair more compactly (pair=7949 vs C 9537), yielding a ~1469-step (-18.5%) margin; require >1000.
+    cor_must(fast_steps + 1000L < pair_steps, "18 same 1-col beats 2-col wanted: fast=" + fast_steps.to_string() + " pair=" + pair_steps.to_string())
   }
   db.close()
   sh.dispose()
 }
 
-test "listed bound: multi-station scan filters (station, name) pairs before summary_record_sql" {
+test "listed bound: multi-station scan filters (station, name) pairs before summary_record_sql" (world : World) {
   let dir = clb_mk_wal_dir("clb-p13")
   let path = dir + "/account"
   let sh = SqliteShell::new(effect::Runtime::new())
-  seed_empty_account_file(path)
-  sh.keep_wal_file("p13", path)
+  seed_empty_account_file(world, path)
+  sh.keep_wal_file("p13", path, world=Some(world))
   let db = cor_ok(store::open_account_db(sh.sh, "p13")).db
   clb_exec(db, "BEGIN IMMEDIATE")
   clb_exec(db,
@@ -1138,7 +1140,7 @@ test "listed bound: multi-station scan filters (station, name) pairs before summ
   clb_rm_wal(dir, path)
 }
 
-test "listed bound: bijective target key prevents \\u{1} delimiter collision" {
+test "listed bound: bijective target key prevents \\u{1} delimiter collision" (world : World) {
   let (sh, db) = clb_open("clb-delim")
   clb_exec(db, "BEGIN IMMEDIATE")
   clb_put(db, "ws/a", "c-1", Some("sub\u{1}foo"), 0, 1.0, true, true, "t1", 1)

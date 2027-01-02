@@ -90,11 +90,11 @@ fn heard_group(stations : Int, each : Int) -> Unit {
   sh.dispose()
 }
 
-test "heard: 20 memory events commit once after five seconds" {
+test "heard: 20 memory events commit once after five seconds" (world : World) {
   heard_group(1, 20)
 }
 
-test "heard: three stations share one commit for 30 events" {
+test "heard: three stations share one commit for 30 events" (world : World) {
   heard_group(3, 10)
 }
 
@@ -108,7 +108,7 @@ fn heard_reopen(sh : sqlite_shell::SqliteShell, name : String) -> Option[String]
   id
 }
 
-test "heard: thread data and position commit or roll back together" {
+test "heard: thread data and position commit or roll back together" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "heard-thread")
@@ -130,7 +130,7 @@ test "heard: thread data and position commit or roll back together" {
   sh.dispose()
 }
 
-test "heard: a delayed commit failure offers the same position again" {
+test "heard: a delayed commit failure offers the same position again" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "heard-loss")
@@ -147,7 +147,7 @@ test "heard: a delayed commit failure offers the same position again" {
   sh.dispose()
 }
 
-test "heard: a refused cursor write restores the prior readings and stream position" {
+test "heard: a refused cursor write restores the prior readings and stream position" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "heard-refused")
@@ -173,7 +173,7 @@ test "heard: a refused cursor write restores the prior readings and stream posit
   sh.dispose()
 }
 
-test "heard: a fresh reading forgets a pending position until the last list is paid" {
+test "heard: a fresh reading forgets a pending position until the last list is paid" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "heard-reading")
@@ -194,7 +194,7 @@ test "heard: a fresh reading forgets a pending position until the last list is p
   sh.dispose()
 }
 
-test "heard: core stop commits early and cancels the old deadline" {
+test "heard: core stop commits early and cancels the old deadline" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "heard-stop")
@@ -208,7 +208,7 @@ test "heard: core stop commits early and cancels the old deadline" {
   sh.dispose()
 }
 
-test "heard: a workspace memory purge runs no SQL with a pending position" {
+test "heard: a workspace memory purge runs no SQL with a pending position" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "heard-purge")
@@ -331,7 +331,7 @@ fn HeardCtrlTransport::replay(self : HeardCtrlTransport, since : Bool = true) ->
   self.finish()
 }
 
-test "heard: a shared rollback stops the next event or a marks reply before it can skip a thread" {
+test "heard: a shared rollback stops the next event or a marks reply before it can skip a thread" (world : World) {
   for mode in ["event", "marks"] {
     let t = HeardCtrlTransport::new("heard-loss-" + mode)
     let ev = t.core.events
@@ -351,7 +351,7 @@ test "heard: a shared rollback stops the next event or a marks reply before it c
   }
 }
 
-test "heard: stop and reattach recover even after another station committed a later batch" {
+test "heard: stop and reattach recover even after another station committed a later batch" (world : World) {
   for mode in ["stop", "reattach", "fail"] {
     let t = HeardCtrlTransport::new("heard-restart-" + mode)
     let core = t.core
@@ -380,7 +380,7 @@ test "heard: stop and reattach recover even after another station committed a la
   }
 }
 
-test "heard: rollback before probing, before adoption and after adoption drops the old skip bound" {
+test "heard: rollback before probing, before adoption and after adoption drops the old skip bound" (world : World) {
   for mode in ["wants", "opened", "adopted"] {
     let t = HeardCtrlTransport::new("heard-probe-" + mode)
     let ev = t.core.events
@@ -420,7 +420,7 @@ test "heard: rollback before probing, before adoption and after adoption drops t
   }
 }
 
-test "heard: list completion and direct cursor writes cannot revive a lost position" {
+test "heard: list completion and direct cursor writes cannot revive a lost position" (world : World) {
   for mode in ["last", "owed", "write"] {
     let t = HeardCtrlTransport::new("heard-reply-" + mode)
     let ev = t.core.events
@@ -444,7 +444,7 @@ test "heard: list completion and direct cursor writes cannot revive a lost posit
   }
 }
 
-test "heard: two mirrors of the same address survive an unrelated rollback" {
+test "heard: two mirrors of the same address survive an unrelated rollback" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   sh.seed_empty_account("heard-same-address")
@@ -476,7 +476,7 @@ test "heard: two mirrors of the same address survive an unrelated rollback" {
   sh.dispose()
 }
 
-test "heard: SQL failure stays on the old stream when wants change" {
+test "heard: SQL failure stays on the old stream when wants change" (world : World) {
   let t = HeardCtrlTransport::new("heard-wants-end")
   let ev = t.core.events
   let rt = t.core.rt
@@ -508,7 +508,7 @@ test "heard: SQL failure stays on the old stream when wants change" {
   t.finish()
 }
 
-test "heard: SQL failure stays on the old stream during reconnect backoff" {
+test "heard: SQL failure stays on the old stream during reconnect backoff" (world : World) {
   let t = HeardCtrlTransport::new("heard-backoff")
   let ev = t.core.events
   let rt = t.core.rt
@@ -526,7 +526,7 @@ test "heard: SQL failure stays on the old stream during reconnect backoff" {
   t.finish()
 }
 
-test "heard: immediate commit failure during thread catch-up stops the old stream" {
+test "heard: immediate commit failure during thread catch-up stops the old stream" (world : World) {
   let t = HeardCtrlTransport::new("heard-immediate")
   let core = t.core
   let _ = batch_ok(core.local_outbox.send_message(core.rt, 88, "ck-out", "lin@example.com", "out", 2000L))
@@ -567,15 +567,15 @@ fn heard_sessions_loss(last : Bool) -> Unit {
   t.finish()
 }
 
-test "heard: the last session list rolls back with the cursor" {
+test "heard: the last session list rolls back with the cursor" (world : World) {
   heard_sessions_loss(true)
 }
 
-test "heard: a session list rolls back before other lists finish" {
+test "heard: a session list rolls back before other lists finish" (world : World) {
   heard_sessions_loss(false)
 }
 
-test "heard: cadence saves the first empty burst and the next one at sixty seconds" {
+test "heard: cadence saves the first empty burst and the next one at sixty seconds" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "heard-minute")
@@ -595,12 +595,12 @@ test "heard: cadence saves the first empty burst and the next one at sixty secon
   sh.dispose()
 }
 
-fn heard_measure_stream(dense : Bool) -> Unit {
+fn heard_measure_stream(world : World, dense : Bool) -> Unit {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/heard-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("heard-mixed", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("heard-mixed", path, world=Some(world))
   let core = or_core(rt, sh, "heard-mixed", fresh_schema=true)
   let db = core.db
   or_overview(core, 1)
@@ -656,7 +656,7 @@ fn heard_measure_stream(dense : Bool) -> Unit {
   }
 }
 
-test "heard: cadence a restart replays the skipped position before the next durable entry" {
+test "heard: cadence a restart replays the skipped position before the next durable entry" (world : World) {
   for restart in [false, true] {
     let rt = effect::Runtime::new()
     let sh = sqlite_shell::SqliteShell::new(rt)
@@ -686,7 +686,7 @@ test "heard: cadence a restart replays the skipped position before the next dura
   }
 }
 
-test "heard: cadence rides another station's write and forgets a lost position" {
+test "heard: cadence rides another station's write and forgets a lost position" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "heard-ride")
@@ -708,7 +708,7 @@ test "heard: cadence rides another station's write and forgets a lost position" 
   sh.dispose()
 }
 
-test "heard: cadence whole marks cannot overwrite a newer position or undo a fresh reading" {
+test "heard: cadence whole marks cannot overwrite a newer position or undo a fresh reading" (world : World) {
   for forget in [false, true] {
     let rt = effect::Runtime::new()
     let sh = sqlite_shell::SqliteShell::new(rt)
@@ -738,12 +738,12 @@ test "heard: cadence whole marks cannot overwrite a newer position or undo a fre
   }
 }
 
-test "heard: cadence mixed stream WAL and commits" {
-  heard_measure_stream(false)
-  heard_measure_stream(true)
+test "heard: cadence mixed stream WAL and commits" (world : World) {
+  heard_measure_stream(world, false)
+  heard_measure_stream(world, true)
 }
 
-test "heard: cadence a burst write stays throttled below 50s, piggybacks at 50s+, and switching accounts resets it" {
+test "heard: cadence a burst write stays throttled below 50s, piggybacks at 50s+, and switching accounts resets it" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "heard-before")
@@ -770,7 +770,7 @@ test "heard: cadence a burst write stays throttled below 50s, piggybacks at 50s+
   sh.dispose()
 }
 
-test "heard: cadence burst throttle flushes on stop, outbox reconcile, clears on rollback, and guards second mirror" {
+test "heard: cadence burst throttle flushes on stop, outbox reconcile, clears on rollback, and guards second mirror" (world : World) {
   // 1) Idle stop flushes throttled burst cursor (0s replay on reopen).
   let rt1 = effect::Runtime::new()
   let sh1 = sqlite_shell::SqliteShell::new(rt1)

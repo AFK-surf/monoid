@@ -166,11 +166,11 @@ fn stws_has_usage_station_read(sh : sqlite_shell::SqliteShell, from : Int) -> Op
   None
 }
 
-fn stws_build_overview_db(path : String, name : String, bystanders : Int, pad : String) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql) {
+fn stws_build_overview_db(world : World, path : String, name : String, bystanders : Int, pad : String) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file(name, path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file(name, path, world=Some(world))
   let db = stws_ok(store::open_account_db(sh.sh, name)).db
   let _ = stws_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
   let _ = stws_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -189,11 +189,11 @@ fn stws_build_overview_db(path : String, name : String, bystanders : Int, pad : 
   (rt, sh, db)
 }
 
-fn stws_build_usage_db(path : String, name : String, bystanders : Int, pad : String, with_target : Bool) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql) {
+fn stws_build_usage_db(world : World, path : String, name : String, bystanders : Int, pad : String, with_target : Bool) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file(name, path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file(name, path, world=Some(world))
   let db = stws_ok(store::open_account_db(sh.sh, name)).db
   let _ = stws_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
   let _ = stws_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -219,12 +219,12 @@ fn stws_build_usage_db(path : String, name : String, bystanders : Int, pad : Str
   (rt, sh, db)
 }
 
-test "first_workspace_station_address: EQP covering index, fallback without index, and boundaries" {
+test "first_workspace_station_address: EQP covering index, fallback without index, and boundaries" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/stws-first-eqp-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("stws-first-eqp", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("stws-first-eqp", path, world=Some(world))
   let db = stws_ok(store::open_account_db(sh.sh, "stws-first-eqp")).db
 
   stws_seed_kind(db, "ws-1", "overview", stws_overview_json("slashless", ""), 1L)
@@ -286,12 +286,12 @@ test "first_workspace_station_address: EQP covering index, fallback without inde
   sto_cleanup_disk_db(path)
 }
 
-test "first_workspace_station_address: 5 vs 200 bystanders (32 KiB JSON) is O(1) vs linear list_stations" {
+test "first_workspace_station_address: 5 vs 200 bystanders (32 KiB JSON) is O(1) vs linear list_stations" (world : World) {
   let pad = spd_pad_kb(32)
   let p5 = wci_tmpdir() + "/stws-f5-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   let p200 = wci_tmpdir() + "/stws-f200-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (_rt5, sh5, db5) = stws_build_overview_db(p5, "stws-f5", 5, pad)
-  let (_rt200, sh200, db200) = stws_build_overview_db(p200, "stws-f200", 200, pad)
+  let (_rt5, sh5, db5) = stws_build_overview_db(world, p5, "stws-f5", 5, pad)
+  let (_rt200, sh200, db200) = stws_build_overview_db(world, p200, "stws-f200", 200, pad)
 
   let (old_s5, old_m5) = stws_measure_cold(sh5, "stws-f5", fn(d : sql::Sql) -> Unit {
     let rows = stws_ok(store::list_stations(d, kind="overview"))
@@ -379,14 +379,14 @@ fn stws_live_usage_core(
   core
 }
 
-test "list_workspace_station_docs + ClientCore::usage_topic_value: scoped EQP, traps, auth filters, and 5 vs 200 bystanders O(1) vs linear" {
+test "list_workspace_station_docs + ClientCore::usage_topic_value: scoped EQP, traps, auth filters, and 5 vs 200 bystanders O(1) vs linear" (world : World) {
   let pad = spd_pad_kb(32)
   let p5 = wci_tmpdir() + "/stws-u5-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   let p200 = wci_tmpdir() + "/stws-u200-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   let p_only = wci_tmpdir() + "/stws-uo-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (rt5, sh5, db5) = stws_build_usage_db(p5, "stws-u5", 5, pad, true)
-  let (rt200, sh200, db200) = stws_build_usage_db(p200, "stws-u200", 200, pad, true)
-  let (rto, sho, dbo) = stws_build_usage_db(p_only, "stws-uo", 0, pad, true)
+  let (rt5, sh5, db5) = stws_build_usage_db(world, p5, "stws-u5", 5, pad, true)
+  let (rt200, sh200, db200) = stws_build_usage_db(world, p200, "stws-u200", 200, pad, true)
+  let (rto, sho, dbo) = stws_build_usage_db(world, p_only, "stws-uo", 0, pad, true)
   let _ = stws_ok(dbo.exec("DELETE FROM station WHERE address NOT LIKE 'ws-00/%'"))
 
   // Scoped SQL helper excludes slashless "ws-00", prefix-trap "ws-000/st-trap", and bystanders.
@@ -541,7 +541,7 @@ test "list_workspace_station_docs + ClientCore::usage_topic_value: scoped EQP, t
   sto_cleanup_disk_db(p_only)
 }
 
-test "maint_chat_index: cross-table same-name indexes on non-target tables are never dropped" {
+test "maint_chat_index: cross-table same-name indexes on non-target tables are never dropped" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   sh.seed_empty_account("stws-maint-guard")
@@ -605,7 +605,7 @@ test "maint_chat_index: cross-table same-name indexes on non-target tables are n
   sh2.dispose()
 }
 
-test "replace_chat_index_with: primary name conflict (exact + case-insensitive) protects both tables across all 3 paths and unregistered ON table" {
+test "replace_chat_index_with: primary name conflict (exact + case-insensitive) protects both tables across all 3 paths and unregistered ON table" (world : World) {
   let cases = ["chat_session", "ChAt_Session"]
   for conflict_name in cases {
     let rt = effect::Runtime::new()
@@ -709,7 +709,7 @@ test "replace_chat_index_with: primary name conflict (exact + case-insensitive) 
   sh_a.dispose()
 }
 
-test "usage_topic_value: empty scope aggregates confirmed workspaces and excludes workspace account_doc" {
+test "usage_topic_value: empty scope aggregates confirmed workspaces and excludes workspace account_doc" (world : World) {
   let now_ms = 1798400000000L // 2026-12-27T19:33:20Z
   let rt = effect::Runtime::new_at(None, now_ms)
   let sh = sqlite_shell::SqliteShell::new(rt)

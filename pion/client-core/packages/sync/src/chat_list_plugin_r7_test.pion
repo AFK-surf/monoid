@@ -492,10 +492,10 @@ test "chat_list_plugin: R7 open_account_db does 0 clp install/backfill and chat.
   sh.dispose()
 }
 
-test "chat_list_plugin: R7 burst shared rows digest parity with chat_clp v3 installed" {
+test "chat_list_plugin: R7 burst shared rows digest parity with chat_clp v3 installed" (world : World) {
   let check_pair = fn(events : Array[wire::Event], initial : Option[wire::Event], preflush : Bool) -> Unit {
-    let (a, sa) = burst_fixture()
-    let (b, sb) = burst_fixture()
+    let (a, sa) = burst_fixture(world)
+    let (b, sb) = burst_fixture(world)
     for core in [a, b] {
       ch_must(ensure_chat_clp_ddl_only(core.db) is sql::SqlResult::Ok(_), "ddl")
       store::sessions_put(core.db, DL_ST, [rank_summary("seed")])

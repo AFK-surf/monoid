@@ -79,9 +79,9 @@ test "workspaceMarks: full reads preserve pending keys for both summary caches a
   assert_eq(read(true), 3)
 }
 
-test "R23 marks DbGuard caches invalidate on savepoint rollback, table write, and db switch" {
-  let (db, sh, dir, path) = w200_wal_open("r23-views-guards")
-  let (db2, sh2, dir2, path2) = w200_wal_open("r23-views-guards-2")
+test "R23 marks DbGuard caches invalidate on savepoint rollback, table write, and db switch" (world : World) {
+  let (db, sh, dir, path) = w200_wal_open(world, "r23-views-guards")
+  let (db2, sh2, dir2, path2) = w200_wal_open(world, "r23-views-guards-2")
   w200_roster(db, 1)
   w200_roster(db2, 1)
   let st = w200_st(1)
@@ -158,9 +158,9 @@ test "R23 marks DbGuard caches invalidate on savepoint rollback, table write, an
   w200_wal_cleanup(dir2, path2)
 }
 
-test "R23 P1-1: equal db.id and equal table generations across two WAL shells never cross-read or falsely clear memo" {
-  let (dbA, shA, dirA, pathA) = w200_wal_open("r23-p11-a")
-  let (dbB, shB, dirB, pathB) = w200_wal_open("r23-p11-b")
+test "R23 P1-1: equal db.id and equal table generations across two WAL shells never cross-read or falsely clear memo" (world : World) {
+  let (dbA, shA, dirA, pathA) = w200_wal_open(world, "r23-p11-a")
+  let (dbB, shB, dirB, pathB) = w200_wal_open(world, "r23-p11-b")
   w200_must(dbA.id == dbB.id, "independent shells collide on db.id")
   w200_roster(dbA, 1)
   w200_roster(dbB, 1)
@@ -233,8 +233,8 @@ test "R23 P1-1: equal db.id and equal table generations across two WAL shells ne
   w200_wal_cleanup(dirB, pathB)
 }
 
-test "R23 P1-2 & P1-3: concurrent outbox write during incremental read is never swallowed and unnotified chat write refreshes failed outbox chat" {
-  let (db, sh, dir, path) = w200_wal_open("r23-p12-p13")
+test "R23 P1-2 & P1-3: concurrent outbox write during incremental read is never swallowed and unnotified chat write refreshes failed outbox chat" (world : World) {
+  let (db, sh, dir, path) = w200_wal_open(world, "r23-p12-p13")
   w200_roster(db, 2)
   let st1 = w200_st(1)
   let st2 = w200_st(2)

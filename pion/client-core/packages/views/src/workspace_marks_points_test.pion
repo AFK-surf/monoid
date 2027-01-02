@@ -48,8 +48,8 @@ fn wmp_want_sig(w : Option[MarksSumWant]) -> String {
   }
 }
 
-fn wmp_build_matrix_db(tag : String) -> (sql::Sql, sqlite_shell::SqliteShell, String, String) {
-  let (db, sh, dir, path) = w200_wal_open(tag)
+fn wmp_build_matrix_db(world : World, tag : String) -> (sql::Sql, sqlite_shell::SqliteShell, String, String) {
+  let (db, sh, dir, path) = w200_wal_open(world, tag)
   w200_roster(db, 4)
   let big = w200_opened_blob(512)
   // st1: active (alert + wait + done + muted alert)
@@ -76,8 +76,8 @@ fn wmp_build_matrix_db(tag : String) -> (sql::Sql, sqlite_shell::SqliteShell, St
   (db, sh, dir, path)
 }
 
-test "wmp split routing: waits use MARKS_POINTS_ROW/MISS while non-wait keys use MARKS_POINTS with backfill and missing-index fallback" {
-  let (db, sh, dir, path) = wmp_build_matrix_db("wmp-two-stage")
+test "wmp split routing: waits use MARKS_POINTS_ROW/MISS while non-wait keys use MARKS_POINTS with backfill and missing-index fallback" (world : World) {
+  let (db, sh, dir, path) = wmp_build_matrix_db(world, "wmp-two-stage")
   let st1 = w200_st(1)
   let keys = ["chat:" + st1 + "/a1", "chat:" + st1 + "/d1", "chat:" + st1 + "/w1", "chat:" + st1 + "/m1"]
   let oracle_memo = MarksMemo::new()
@@ -155,8 +155,8 @@ test "wmp split routing: waits use MARKS_POINTS_ROW/MISS while non-wait keys use
   w200_wal_cleanup(dir, path)
 }
 
-test "wmp concurrent chat write during read_sums fails open without holding stale backfill" {
-  let (db, sh, dir, path) = wmp_build_matrix_db("wmp-concurrent-gen")
+test "wmp concurrent chat write during read_sums fails open without holding stale backfill" (world : World) {
+  let (db, sh, dir, path) = wmp_build_matrix_db(world, "wmp-concurrent-gen")
   let st1 = w200_st(1)
   let keys = ["chat:" + st1 + "/a1", "chat:" + st1 + "/d1", "chat:" + st1 + "/w1"]
   // Delete `d1` (non-wait) and `w1` (wait) so both channels would hold backfill rows if trailing gen check failed.
@@ -166,7 +166,7 @@ test "wmp concurrent chat write during read_sums fails open without holding stal
   let db_slot : Array[Option[sql::Sql]] = [None]
   let rt = effect::Runtime::new()
   let sh2 = sqlite_shell::SqliteShell::new(rt)
-  sh2.keep_wal_file("wmp-concurrent-gen-2", path)
+  sh2.keep_wal_file("wmp-concurrent-gen-2", path, world=Some(world))
   let wrapped_sh = shell::Shell::stood_in(
     rt,
     fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
@@ -207,8 +207,8 @@ test "wmp concurrent chat write during read_sums fails open without holding stal
   w200_wal_cleanup(dir, path)
 }
 
-test "wmp silent stations skip want.ids, reuse snapshot, invalidate on alert or outbox" {
-  let (db, sh, dir, path) = wmp_build_matrix_db("wmp-silent")
+test "wmp silent stations skip want.ids, reuse snapshot, invalidate on alert or outbox" (world : World) {
+  let (db, sh, dir, path) = wmp_build_matrix_db(world, "wmp-silent")
   let st2 = w200_st(2)
   let st3 = w200_st(3)
   let st4 = w200_st(4)
@@ -278,7 +278,7 @@ test "wmp silent stations skip want.ids, reuse snapshot, invalidate on alert or 
   w200_wal_cleanup(dir, path)
 }
 
-test "wmp sum_wants_for_workspace matches sum_want across slashless, single-slash, mixed-slash, prefix and blocked cases" {
+test "wmp sum_wants_for_workspace matches sum_want across slashless, single-slash, mixed-slash, prefix and blocked cases" (world : World) {
   let check_case = fn(label : String, addrs : Array[String], keys : Array[String], blocked : Array[String]) -> Unit {
     let memo = MarksMemo::new()
     for st in blocked {
@@ -313,8 +313,8 @@ test "wmp sum_wants_for_workspace matches sum_want across slashless, single-slas
     [])
 }
 
-test "wmp read-only handle matches writable output without crashing" {
-  let (db, sh, dir, path) = wmp_build_matrix_db("wmp-ro")
+test "wmp read-only handle matches writable output without crashing" (world : World) {
+  let (db, sh, dir, path) = wmp_build_matrix_db(world, "wmp-ro")
   let keys = ["chat:" + w200_st(1) + "/a1", "chat:" + w200_st(2) + "/sm1", "chat:" + w200_st(3) + "/sw1"]
   let rw_out = w200_project(db, MarksMemo::new(), true, keys~)
   let _ = w200_ok(db.exec("PRAGMA query_only=ON"))

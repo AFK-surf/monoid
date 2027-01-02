@@ -65,7 +65,7 @@ fn w162_equal(a : Array[String], b : Array[String], label : String) -> Unit {
   for i in 0..<a.length() { ocs_must(a[i] == b[i], label + " view " + i.to_string()) }
 }
 
-test "overview_fields_connects_mcp_move patches, cold proof, fallback and deletion" {
+test "overview_fields_connects_mcp_move patches, cold proof, fallback and deletion" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let a = or_core(rt, sh, "w162-a")
@@ -117,7 +117,7 @@ test "overview_fields_connects_mcp_move patches, cold proof, fallback and deleti
   sh.dispose()
 }
 
-test "overview_fields_connects_mcp_move held readings and tagged snapshots" {
+test "overview_fields_connects_mcp_move held readings and tagged snapshots" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let b = or_core(rt, sh, "w162-tags")
@@ -170,12 +170,12 @@ test "overview_fields_connects_mcp_move held readings and tagged snapshots" {
   sh.dispose()
 }
 
-fn w162_measure(arm : String, overlay : Bool) -> (Int64, Array[String]) {
+fn w162_measure(world : World, arm : String, overlay : Bool) -> (Int64, Array[String]) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/w162-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("w162", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("w162", path, world=Some(world))
   let bound = [0L]
   let counted = shell::Shell::stood_in(
     rt,
@@ -242,12 +242,12 @@ fn w162_measure(arm : String, overlay : Bool) -> (Int64, Array[String]) {
   (frames, views)
 }
 
-test "overview_fields_connects_mcp_move physical WAL ABBA" {
+test "overview_fields_connects_mcp_move physical WAL ABBA" (world : World) {
   cw_say("w162-csv,arm,mode,row_bytes,page_bytes,frames,wal_bytes,dirty_bytes,bound_bytes,station_writes,wall_us")
-  let a1 = w162_measure("A1", false)
-  let b1 = w162_measure("B1", true)
-  let b2 = w162_measure("B2", true)
-  let a2 = w162_measure("A2", false)
+  let a1 = w162_measure(world, "A1", false)
+  let b1 = w162_measure(world, "B1", true)
+  let b2 = w162_measure(world, "B2", true)
+  let a2 = w162_measure(world, "A2", false)
   for other in [b1, b2, a2] { w162_equal(a1.1, other.1, "final ABBA") }
   ocs_must(b1.0 * 5L <= a1.0 && b2.0 * 5L <= a2.0, "both frame reductions at least 80%")
 }

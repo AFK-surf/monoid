@@ -28,12 +28,12 @@ struct LswWorld {
   path : String
 }
 
-fn lsw_open(held : Bool) -> LswWorld {
+fn lsw_open(world : World, held : Bool) -> LswWorld {
   let rt = effect::Runtime::new_at(None, LSW_AT.to_int64() * 1000L)
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/lock-seen-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("acct", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("acct", path, world=Some(world))
   let db = batch_ok(store::open_account_db(sh.sh, "acct")).db
   let _ = db.run(sql_workspace_put(), params=[
     base_codec::json_str(LW_WS),
@@ -110,9 +110,9 @@ fn LswWorld::seen_at(self : LswWorld, at : Int) -> (Bool, Bool) {
   (self.held().contains(s), self.disk().contains(s))
 }
 
-test "lock seen writes: an hour's new stamps are held, not written; they are written a day after the disk's, held or none held" {
+test "lock seen writes: an hour's new stamps are held, not written; they are written a day after the disk's, held or none held" (world : World) {
   for held in [true, false] {
-    let w = lsw_open(held)
+    let w = lsw_open(world, held)
     lsw_must(w.says([lsw_row("b1", "e1", LSW_AT, "Mac")]), "the first told")
     lsw_must(w.seen_at(LSW_AT) == (true, true), "the first written")
     // (an hour after another, over midnight too: each held, none a day from what the disk says)
@@ -129,8 +129,8 @@ test "lock seen writes: an hour's new stamps are held, not written; they are wri
   }
 }
 
-test "lock seen writes: a device come, gone or named anew is written at once; an endpoint or the order alone is not" {
-  let w = lsw_open(true)
+test "lock seen writes: a device come, gone or named anew is written at once; an endpoint or the order alone is not" (world : World) {
+  let w = lsw_open(world, true)
   let (a, b) = (lsw_row("b1", "e1", LSW_AT, "Mac"), lsw_row("b2", "e2", LSW_AT - 60, "Phone"))
   let _ = w.says([a])
   lsw_must(w.says([a, b]) && w.disk().contains("\"b2\""), "one come")
@@ -147,8 +147,8 @@ test "lock seen writes: a device come, gone or named anew is written at once; an
   w.end()
 }
 
-test "lock seen writes: how many days ago a device came is told as it moves, whether written or not" {
-  let w = lsw_open(true)
+test "lock seen writes: how many days ago a device came is told as it moves, whether written or not" (world : World) {
+  let w = lsw_open(world, true)
   let _ = w.says([lsw_row("b1", "e1", LSW_AT - 100000, "Mac")])
   // (a day ago till now, today after: less than a day from what the disk says)
   lsw_must(w.says([lsw_row("b1", "e1", LSW_AT - 80000, "Mac")]), "told")
@@ -156,9 +156,9 @@ test "lock seen writes: how many days ago a device came is told as it moves, whe
   w.end()
 }
 
-test "lock seen writes: the first word that no device came is told and written, the same said again is neither" {
+test "lock seen writes: the first word that no device came is told and written, the same said again is neither" (world : World) {
   for held in [true, false] {
-    let w = lsw_open(held)
+    let w = lsw_open(world, held)
     lsw_must(w.held() == "" && w.disk() == "", "nothing known yet")
     lsw_must(w.says([]) && w.held() == "[]" && w.disk() == "[]", "none came: news, though it lists nobody")
     lsw_must(!w.says([]), "said again")
@@ -166,9 +166,9 @@ test "lock seen writes: the first word that no device came is told and written, 
   }
 }
 
-test "lock seen writes: a device never used is not one used long ago, nor sorted as one" {
+test "lock seen writes: a device never used is not one used long ago, nor sorted as one" (world : World) {
   for used in [0, 1000] {
-    let w = lsw_open(true)
+    let w = lsw_open(world, true)
     let at = lsw_row("b1", "e1", used, "Mac")
     let said = ",\"last_seen\":" + used.to_string()
     let never = at.replace(said, "")
@@ -185,15 +185,15 @@ test "lock seen writes: a device never used is not one used long ago, nor sorted
   }
 }
 
-test "lock seen writes: two rows of one device are never two devices, whichever side says them" {
+test "lock seen writes: two rows of one device are never two devices, whichever side says them" (world : World) {
   let (r1, r2) = (lsw_parse(lsw_row("b1", "e1", LSW_AT, "Mac")), lsw_parse(lsw_row("b2", "e2", LSW_AT, "Mac")))
   let same = fn(x : Double, y : Double) -> Bool { x == y }
   lsw_must(!seen_rows_alike([r1, r2], [r1, r1], same) && !seen_rows_alike([r1, r1], [r1, r2], same), "one said twice")
   lsw_must(seen_rows_alike([r1, r2], [r2, r1], same), "both, in either order")
 }
 
-test "lock seen writes: a record whose lock does not hold leaves nothing known of what the disk says" {
-  let w = lsw_open(true)
+test "lock seen writes: a record whose lock does not hold leaves nothing known of what the disk says" (world : World) {
+  let w = lsw_open(world, true)
   let _ = w.says([lsw_row("b1", "e1", LSW_AT, "Mac")])
   let c = w.core
   lsw_must(c.persist_lock_state_for_workspace(LW_WS, c.lock_state, c.lock_root, c.lock_kept_entries, c.lock_kept_aside, c.lock_seen).is_ok(), "the record written")
@@ -209,8 +209,8 @@ test "lock seen writes: a record whose lock does not hold leaves nothing known o
   w.end()
 }
 
-test "lock seen writes: the record written for the lock takes what is held with it, and counts from it" {
-  let w = lsw_open(true)
+test "lock seen writes: the record written for the lock takes what is held with it, and counts from it" (world : World) {
+  let w = lsw_open(world, true)
   let _ = w.says([lsw_row("b1", "e1", LSW_AT, "Mac")])
   let _ = w.says([lsw_row("b1", "e1", LSW_AT + 7200, "Mac")])
   lsw_must(w.seen_at(LSW_AT + 7200) == (true, false), "held alone")
@@ -224,8 +224,8 @@ test "lock seen writes: the record written for the lock takes what is held with 
   w.end()
 }
 
-test "lock seen writes: started again, the disk's is held and counted from; a lock ended or let go of counts from nothing" {
-  let w = lsw_open(true)
+test "lock seen writes: started again, the disk's is held and counted from; a lock ended or let go of counts from nothing" (world : World) {
+  let w = lsw_open(world, true)
   let _ = w.says([lsw_row("b1", "e1", LSW_AT, "Mac")])
   let _ = w.says([lsw_row("b1", "e1", LSW_AT + 3600, "Mac")])
   let again = LswWorld::{ ..w, core: mh_core(w.rt, w.db, lw_keys(), w.st, LW_WS, []) }
@@ -242,8 +242,8 @@ test "lock seen writes: started again, the disk's is held and counted from; a lo
   w.end()
 }
 
-test "lock seen writes: a database that takes no writes is never taken as written" {
-  let w = lsw_open(true)
+test "lock seen writes: a database that takes no writes is never taken as written" (world : World) {
+  let w = lsw_open(world, true)
   let _ = w.says([lsw_row("b1", "e1", LSW_AT, "Mac")])
   w.db.set_read_only(true)
   let _ = w.says([lsw_row("b1", "e1", LSW_AT + 3600, "Mac")])
@@ -256,7 +256,7 @@ test "lock seen writes: a database that takes no writes is never taken as writte
   w.end()
 }
 
-test "lock seen writes: one row a device by its base key, the latest endpoint's; an older client's stay a row an endpoint" {
+test "lock seen writes: one row a device by its base key, the latest endpoint's; an older client's stay a row an endpoint" (world : World) {
   let parse = lsw_parse
   let early = parse("{\"sub\":\"u\",\"device\":\"e1\",\"base\":\"b\",\"kind\":\"app\",\"label\":\"Mac\",\"first_seen\":5,\"last_seen\":10}")
   let late = parse("{\"sub\":\"u\",\"device\":\"e2\",\"base\":\"b\",\"kind\":null,\"label\":\"\",\"first_seen\":7,\"last_seen\":20}")
@@ -273,7 +273,7 @@ test "lock seen writes: one row a device by its base key, the latest endpoint's;
     lsw_must(j_str(out[1], "device") == "e3" && j_str(out[2], "device") == "e4" && j_str(out[3], "sub") == "v", "the others apart")
   }
   // (a record from before, a row an endpoint: made one, written once)
-  let w = lsw_open(true)
+  let w = lsw_open(world, true)
   w.core.lock_seen = Some(base_codec::json_arr([early, late]))
   w.core.lock_writes.note_seen_put(LW_WS, w.core.lock_seen)
   let _ = w.says([base_codec::json_stringify(late)])
@@ -281,8 +281,8 @@ test "lock seen writes: one row a device by its base key, the latest endpoint's;
   w.end()
 }
 
-test "lock seen writes: 74 reads in a day over a record of 45 KB write nothing to the log" {
-  let w = lsw_open(true)
+test "lock seen writes: 74 reads in a day over a record of 45 KB write nothing to the log" (world : World) {
+  let w = lsw_open(world, true)
   let rows = fn(i : Int) -> Array[String] {
     let out : Array[String] = []
     for d in 0..<130 {

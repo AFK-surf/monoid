@@ -20,7 +20,7 @@ void pion_rc_inc(void *obj) { (void)obj; }
 void pion_rc_dec(void *obj) { (void)obj; }
 uint64_t pion_cur_tid(void) { return 0; }
 void pion_pkg_0L21_core_uruntime_udirect_init_consts(void) {}
-void pion_sql_native_install(void) {}
+void pion_sql_native_install(void *world) { (void)world; }
 int mb_core_started_for_push(void) { return 0; }
 int32_t pion_core_runtime_start(
     const char *data_dir, int64_t data_dir_len, const char *cloud_origin, int64_t cloud_origin_len, int32_t beta) {

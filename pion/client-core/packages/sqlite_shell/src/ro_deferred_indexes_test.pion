@@ -427,11 +427,11 @@ fn rdi_plan_of(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> S
   parts.join(" | ")
 }
 
-test "fresh open_account_db on 4 KiB WAL disk creates 12-col covering chat_recent directly" {
+test "fresh open_account_db on 4 KiB WAL disk creates 12-col covering chat_recent directly" (world : World) {
   let dir = clb_mk_wal_dir("rdi-fresh-recent")
   let path = dir + "/account.db"
   let sh = SqliteShell::new(effect::Runtime::new())
-  sh.keep_wal_file("fresh", path)
+  sh.keep_wal_file("fresh", path, world=Some(world))
   let h = rdi_ok(store::open_account_db(sh.sh, "fresh"), "fresh open_account_db")
   let db = h.db
   rdi_must(h.created && !h.read_only, "fresh db created writable")
@@ -479,11 +479,11 @@ test "fresh open_account_db on 4 KiB WAL disk creates 12-col covering chat_recen
   clb_rm_wal(dir, path)
 }
 
-test "populated legacy 3-col chat_recent WAL DB upgrades non-blockingly via indexes_later and maint_chat_index" {
+test "populated legacy 3-col chat_recent WAL DB upgrades non-blockingly via indexes_later and maint_chat_index" (world : World) {
   let dir = clb_mk_wal_dir("rdi-legacy-recent")
   let path = dir + "/account.db"
   let sh = SqliteShell::new(effect::Runtime::new())
-  sh.keep_wal_file("legacy", path)
+  sh.keep_wal_file("legacy", path, world=Some(world))
   let db0 = rdi_ok(store::open_account_db(sh.sh, "legacy"), "init legacy db").db
   rdi_check_wal_4k(db0, "legacy init")
   rdi_seed_window_rows(db0, 500, 2000)
@@ -555,7 +555,7 @@ test "populated legacy 3-col chat_recent WAL DB upgrades non-blockingly via inde
   clb_rm_wal(dir, path)
 }
 
-test "read-only open handles legacy 3-col and canonical 12-col chat_recent, and foreign-table chat_recent is never dropped" {
+test "read-only open handles legacy 3-col and canonical 12-col chat_recent, and foreign-table chat_recent is never dropped" (world : World) {
   // Read-only legacy 3-col vs canonical 12-col (both query_only=ON and user_version=9999).
   for mode in ["query_only", "future_ver"] {
     for is_legacy in [true, false] {
@@ -563,7 +563,7 @@ test "read-only open handles legacy 3-col and canonical 12-col chat_recent, and 
       let dir = clb_mk_wal_dir("rdi-ro-" + tag)
       let path = dir + "/account.db"
       let sh = SqliteShell::new(effect::Runtime::new())
-      sh.keep_wal_file(tag, path)
+      sh.keep_wal_file(tag, path, world=Some(world))
       let db0 = rdi_ok(store::open_account_db(sh.sh, tag), "init " + tag).db
       rdi_check_wal_4k(db0, tag + " init")
       rdi_seed_window_rows(db0, 30, 50)
@@ -594,7 +594,7 @@ test "read-only open handles legacy 3-col and canonical 12-col chat_recent, and 
     let dir = clb_mk_wal_dir("rdi-" + tag)
     let path = dir + "/account.db"
     let sh = SqliteShell::new(effect::Runtime::new())
-    sh.keep_wal_file(tag, path)
+    sh.keep_wal_file(tag, path, world=Some(world))
     let db0 = rdi_ok(store::open_account_db(sh.sh, tag), "init " + tag).db
     rdi_check_wal_4k(db0, tag + " init")
     if populated { rdi_seed_window_rows(db0, 20, 20) }
@@ -662,11 +662,11 @@ fn rdi_id_sig(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> St
   out.join(",")
 }
 
-test "fresh open_account_db builds 7-col chat_archived_at and 9-col chat_archive_top with covering plan and raw hidden order" {
+test "fresh open_account_db builds 7-col chat_archived_at and 9-col chat_archive_top with covering plan and raw hidden order" (world : World) {
   let dir = clb_mk_wal_dir("rdi-fresh-arch")
   let path = dir + "/account.db"
   let sh = SqliteShell::new(effect::Runtime::new())
-  sh.keep_wal_file("fresh-arch", path)
+  sh.keep_wal_file("fresh-arch", path, world=Some(world))
   let db = rdi_ok(store::open_account_db(sh.sh, "fresh-arch"), "fresh open").db
   rdi_check_wal_4k(db, "fresh arch")
 
@@ -696,11 +696,11 @@ test "fresh open_account_db builds 7-col chat_archived_at and 9-col chat_archive
   clb_rm_wal(dir, path)
 }
 
-test "populated legacy 6-col chat_archived_at and 8-col chat_archive_top upgrade non-blockingly via maint_chat_index" {
+test "populated legacy 6-col chat_archived_at and 8-col chat_archive_top upgrade non-blockingly via maint_chat_index" (world : World) {
   let dir = clb_mk_wal_dir("rdi-legacy-arch")
   let path = dir + "/account.db"
   let sh = SqliteShell::new(effect::Runtime::new())
-  sh.keep_wal_file("legacy-arch", path)
+  sh.keep_wal_file("legacy-arch", path, world=Some(world))
   let db0 = rdi_ok(store::open_account_db(sh.sh, "legacy-arch"), "init legacy arch").db
   rdi_check_wal_4k(db0, "legacy arch init")
   rdi_seed_archived_rows(db0, 600)
@@ -755,7 +755,7 @@ test "populated legacy 6-col chat_archived_at and 8-col chat_archive_top upgrade
   clb_rm_wal(dir, path)
 }
 
-test "read-only legacy archive indexes degrade cleanly and foreign-table names are preserved" {
+test "read-only legacy archive indexes degrade cleanly and foreign-table names are preserved" (world : World) {
   let range_p = [base_codec::json_str("ws/a"), base_codec::json_int(5000), base_codec::json_int(6000)]
   let in_st = [base_codec::json_str("\u{1}ws/a\u{1}ws/b\u{1}")]
   for mode in ["query_only", "future_ver"] {
@@ -764,7 +764,7 @@ test "read-only legacy archive indexes degrade cleanly and foreign-table names a
       let dir = clb_mk_wal_dir("rdi-ro-" + tag)
       let path = dir + "/account.db"
       let sh = SqliteShell::new(effect::Runtime::new())
-      sh.keep_wal_file(tag, path)
+      sh.keep_wal_file(tag, path, world=Some(world))
       let db0 = rdi_ok(store::open_account_db(sh.sh, tag), "init " + tag).db
       rdi_check_wal_4k(db0, tag + " init")
       rdi_seed_archived_rows(db0, 120)
@@ -792,7 +792,7 @@ test "read-only legacy archive indexes degrade cleanly and foreign-table names a
     let dir = clb_mk_wal_dir("rdi-" + tag)
     let path = dir + "/account.db"
     let sh = SqliteShell::new(effect::Runtime::new())
-    sh.keep_wal_file(tag, path)
+    sh.keep_wal_file(tag, path, world=Some(world))
     let db0 = rdi_ok(store::open_account_db(sh.sh, tag), "init " + tag).db
     if populated { rdi_seed_archived_rows(db0, 20) }
     rdi_ok(db0.exec("CREATE TABLE other_arch (x TEXT); DROP INDEX chat_archived_at; CREATE INDEX chat_archived_at ON other_arch (x); DROP INDEX chat_archive_top; CREATE INDEX chat_archive_top ON other_arch (x);"), "plant foreign " + tag)

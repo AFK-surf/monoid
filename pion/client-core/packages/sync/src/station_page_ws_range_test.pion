@@ -136,11 +136,11 @@ fn spwr_ws_station_reads(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
   sto_count_sql(sh, from, fn(q : String) -> Bool { q.contains("FROM station s") })
 }
 
-test "station_page_ws_range: EQP hard assertions for all pages and flags (scoped and unscoped)" {
+test "station_page_ws_range: EQP hard assertions for all pages and flags (scoped and unscoped)" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/wpr-eqp-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db, cold) = sto_open_disk_wal(rt, sh, "wpr-eqp", path)
+  let (db, cold) = sto_open_disk_wal(world, rt, sh, "wpr-eqp", path)
   spwr_seed_one(db, "ws-00", spwr_overview_json("leg-ws00", "Legacy WS00", true, true, spd_pad_kb(64)), 104L)
   spwr_seed_ws(db, "ws-00", 3, "x", true)
   spwr_seed_ws(db, "ws-01", 3, "x", true)
@@ -229,11 +229,11 @@ test "station_page_ws_range: EQP hard assertions for all pages and flags (scoped
   sto_cleanup_disk_db(path)
 }
 
-test "station_page_ws_range: prefix matrix, empty ws, cross-ws committed isolation, upgrade to all, DROP INDEX, read-only, rollbacks, and 256-ws cap" {
+test "station_page_ws_range: prefix matrix, empty ws, cross-ws committed isolation, upgrade to all, DROP INDEX, read-only, rollbacks, and 256-ws cap" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/wpr-mat-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db, cold) = sto_open_disk_wal(rt, sh, "wpr-mat", path)
+  let (db, cold) = sto_open_disk_wal(world, rt, sh, "wpr-mat", path)
 
   // Close prefixes ("ws", "ws-2", "ws0", "ws/") plus legacy slashless addresses.
   let seeds : Array[(String, String, Bool, Bool, Int64)] = [
@@ -401,11 +401,11 @@ test "station_page_ws_range: prefix matrix, empty ws, cross-ws committed isolati
   sto_cleanup_disk_db(path)
 }
 
-test "station_page_ws_range: multi-slash ws/ and exact ws/st cache coverage without invalidate_caches, plus NULL part with non-NULL rev" {
+test "station_page_ws_range: multi-slash ws/ and exact ws/st cache coverage without invalidate_caches, plus NULL part with non-NULL rev" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/wpr-ms-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (db, cold) = sto_open_disk_wal(rt, sh, "wpr-ms", path)
+  let (db, cold) = sto_open_disk_wal(world, rt, sh, "wpr-ms", path)
 
   // Warm empty ws/ scope first, then insert ws//deep via upsert_overview_with_parts + station_brief_committed.
   for page in ["brief", "software", "formerly"] {
@@ -532,11 +532,11 @@ test "station_page_ws_range: multi-slash ws/ and exact ws/st cache coverage with
   sto_cleanup_disk_db(path)
 }
 
-fn spwr_build_legacy_db(path : String, name : String, pad : String) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql) {
+fn spwr_build_legacy_db(world : World, path : String, name : String, pad : String) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file(name, path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file(name, path, world=Some(world))
   let db = sto_ok(store::open_account_db(sh.sh, name)).db
   sto_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
   spwr_seed_one(db, "ws-00", spwr_overview_json("leg-ws00", "Legacy WS00", true, true, pad), 104L)
@@ -557,8 +557,8 @@ fn spwr_params_text(params : Array[base_codec::Json]) -> Array[String] {
   out
 }
 
-fn spwr_disk_misses(path : String, stmt : String, params : Array[String]) -> (Int64, Int) {
-  let conn = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_NO_MUTEX, busy_timeout_ms=0) {
+fn spwr_disk_misses(world : World, path : String, stmt : String, params : Array[String]) -> (Int64, Int) {
+  let conn = match sqlite::Db::open_with_flags(world, path, sqlite::OPEN_READWRITE, busy_timeout_ms=0) {
     Ok(d) => d
     Err(e) => panic("station_page_ws_range_test: open: " + e.message)
   }
@@ -567,18 +567,18 @@ fn spwr_disk_misses(path : String, stmt : String, params : Array[String]) -> (In
   for i in 0..<params.length() { let _ = st.bind_text(i + 1, params[i]) }
   let before = conn.cache_misses()
   let mut rows = 0
-  while st.step() == sqlite_ffi::SQLITE_ROW { rows += 1 }
+  while st.step() is Ok(sqlite::StepResult::Row) { rows += 1 }
   let misses = conn.cache_misses() - before
   let _ = st.finalize()
   let _ = conn.close()
   (misses, rows)
 }
 
-test "station_page_ws_range: slashless legacy ws-00 with 64 KiB JSON adds 0 cold page reads" {
+test "station_page_ws_range: slashless legacy ws-00 with 64 KiB JSON adds 0 cold page reads" (world : World) {
   let p0 = wci_tmpdir() + "/wpr-leg0-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   let p64 = wci_tmpdir() + "/wpr-leg64-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (_rt0, sh0, db0) = spwr_build_legacy_db(p0, "wpr-leg0", "")
-  let (_rt64, sh64, db64) = spwr_build_legacy_db(p64, "wpr-leg64", spd_pad_kb(64))
+  let (_rt0, sh0, db0) = spwr_build_legacy_db(world, p0, "wpr-leg0", "")
+  let (_rt64, sh64, db64) = spwr_build_legacy_db(world, p64, "wpr-leg64", spd_pad_kb(64))
 
   let ops : Array[(String, (sql::Sql) -> Unit)] = [
     ("brief", fn(d : sql::Sql) -> Unit { spwr_must(sto_ok(store::station_page_documents(d, "ws-00", "brief")).length() == 6, "leg brief 6") }),
@@ -593,8 +593,8 @@ test "station_page_ws_range: slashless legacy ws-00 with 64 KiB JSON adds 0 cold
     (item.1)(db0)
     let (stmt, raw_params) = spwr_find_sql(sh0, from0, "FROM station s")
     let text_params = spwr_params_text(raw_params)
-    let (m0, r0) = spwr_disk_misses(p0, stmt, text_params)
-    let (m64, r64) = spwr_disk_misses(p64, stmt, text_params)
+    let (m0, r0) = spwr_disk_misses(world, p0, stmt, text_params)
+    let (m64, r64) = spwr_disk_misses(world, p64, stmt, text_params)
     cw_say("WPR_LEGACY_PAGES|op=" + item.0 + "|p0=" + m0.to_string() + "|p64=" + m64.to_string() + "|rows0=" + r0.to_string() + "|rows64=" + r64.to_string())
     spwr_must(m0 >= 1L && r0 == 6 && r64 == 6 && m64 == m0, "legacy ws-00 " + item.0 + " cold page reads: 0B=" + m0.to_string() + " 64KiB=" + m64.to_string() + " rows=" + r0.to_string() + "/" + r64.to_string())
   }
@@ -609,8 +609,8 @@ test "station_page_ws_range: slashless legacy ws-00 with 64 KiB JSON adds 0 cold
   spwr_must(sto_ok(store::station_page_documents(db0, "ws-00", "brief")).length() == 6, "drop idx brief 6")
   let (drop_stmt, drop_params) = spwr_find_sql(sh0, from_drop, "FROM station s")
   let drop_text = spwr_params_text(drop_params)
-  let (dm0, dr0) = spwr_disk_misses(p0, drop_stmt, drop_text)
-  let (dm64, dr64) = spwr_disk_misses(p64, drop_stmt, drop_text)
+  let (dm0, dr0) = spwr_disk_misses(world, p0, drop_stmt, drop_text)
+  let (dm64, dr64) = spwr_disk_misses(world, p64, drop_stmt, drop_text)
   cw_say("WPR_LEGACY_PAGES|op=brief_no_index|p0=" + dm0.to_string() + "|p64=" + dm64.to_string() + "|rows0=" + dr0.to_string() + "|rows64=" + dr64.to_string())
   spwr_must(dr0 == 6 && dr64 == 6 && dm64 > dm0 + 10L, "expected no-index overflow spike: 0B=" + dm0.to_string() + " 64KiB=" + dm64.to_string())
 
@@ -622,11 +622,11 @@ test "station_page_ws_range: slashless legacy ws-00 with 64 KiB JSON adds 0 cold
   sto_cleanup_disk_db(p64)
 }
 
-fn spwr_build_scale_db(path : String, name : String, bystanders : Int, seed_clean : Bool) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql) {
+fn spwr_build_scale_db(world : World, path : String, name : String, bystanders : Int, seed_clean : Bool) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file(name, path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file(name, path, world=Some(world))
   let db = sto_ok(store::open_account_db(sh.sh, name)).db
   sto_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
   let pad = spd_pad_kb(64)
@@ -656,11 +656,11 @@ fn spwr_measure_cold(
   (steps, misses)
 }
 
-test "station_page_ws_range: 5 vs 200 stations (40 workspaces) stays O(1) in VM steps, page reads, and software fit backfill" {
+test "station_page_ws_range: 5 vs 200 stations (40 workspaces) stays O(1) in VM steps, page reads, and software fit backfill" (world : World) {
   let p5 = wci_tmpdir() + "/wpr-s5-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   let p200 = wci_tmpdir() + "/wpr-s200-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (_rt5, sh5, db5) = spwr_build_scale_db(p5, "wpr-s5", 0, true)
-  let (_rt200, sh200, db200) = spwr_build_scale_db(p200, "wpr-s200", 39, true)
+  let (_rt5, sh5, db5) = spwr_build_scale_db(world, p5, "wpr-s5", 0, true)
+  let (_rt200, sh200, db200) = spwr_build_scale_db(world, p200, "wpr-s200", 39, true)
 
   let ops : Array[(String, Bool, (sql::Sql) -> Unit)] = [
     ("brief", false, fn(d : sql::Sql) -> Unit { spwr_must(sto_ok(store::station_page_documents(d, "ws-00", "brief")).length() == 5, "brief 5") }),
@@ -690,8 +690,8 @@ test "station_page_ws_range: 5 vs 200 stations (40 workspaces) stays O(1) in VM 
   // Software cold backfill on unclassified 200-station DB must only write ws-00's 5 station_fit rows.
   let pb5 = wci_tmpdir() + "/wpr-bf5-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   let pb200 = wci_tmpdir() + "/wpr-bf200-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  let (_rtb5, shb5, dbb5) = spwr_build_scale_db(pb5, "wpr-bf5", 0, false)
-  let (_rtb200, shb200, dbb200) = spwr_build_scale_db(pb200, "wpr-bf200", 39, false)
+  let (_rtb5, shb5, dbb5) = spwr_build_scale_db(world, pb5, "wpr-bf5", 0, false)
+  let (_rtb200, shb200, dbb200) = spwr_build_scale_db(world, pb200, "wpr-bf200", 39, false)
   let (bs5, bm5) = spwr_measure_cold(shb5, "wpr-bf5", false, fn(d : sql::Sql) -> Unit {
     spwr_must(sto_ok(store::station_page_documents(d, "ws-00", "software")).length() == 5, "bf sw 5")
   })

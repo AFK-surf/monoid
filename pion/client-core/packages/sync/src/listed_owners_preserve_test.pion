@@ -77,7 +77,7 @@ fn lop_check_matches_cold(s : sqlite_shell::SqliteShell, c : ClientCore, cold : 
   (got, q)
 }
 
-test "listed_owners: sessions_put_in_burst steady, mutate, reorder, clear, dup keys, multi-batch" {
+test "listed_owners: sessions_put_in_burst steady, mutate, reorder, clear, dup keys, multi-batch" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let c = ems_core(rt, s, "lop-put")
@@ -160,7 +160,7 @@ test "listed_owners: sessions_put_in_burst steady, mutate, reorder, clear, dup k
   s.dispose()
 }
 
-test "listed_owners: put_summary_in_burst branches, invalid JSON fail-open, key mismatch, prepend_strict" {
+test "listed_owners: put_summary_in_burst branches, invalid JSON fail-open, key mismatch, prepend_strict" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let c = ems_core(rt, s, "lop-summary")
@@ -277,7 +277,7 @@ test "listed_owners: put_summary_in_burst branches, invalid JSON fail-open, key 
   s.dispose()
 }
 
-test "listed_owners: rollbacks, savepoint, soon_tx error, read-only, raw SQL, duplicate/NUL JSON fail-open" {
+test "listed_owners: rollbacks, savepoint, soon_tx error, read-only, raw SQL, duplicate/NUL JSON fail-open" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let c = ems_core(rt, s, "lop-edge")
@@ -451,13 +451,13 @@ test "listed_owners: rollbacks, savepoint, soon_tx error, read-only, raw SQL, du
   s.dispose()
 }
 
-fn lop_wal_bench(n : Int, round : Int) -> Unit {
+fn lop_wal_bench(world : World, n : Int, round : Int) -> Unit {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let name = "lop-wal-" + n.to_string() + "-" + round.to_string()
   let path = wci_tmpdir() + "/" + name + "-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  s.keep_wal_file(name, path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  s.keep_wal_file(name, path, world=Some(world))
   let db = ems_ok(store::open_account_db(s.sh, name)).db
   let _ = ems_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
   let cold = ems_ok(store::open_account_db(s.sh, name)).db
@@ -541,13 +541,13 @@ fn lop_wal_bench(n : Int, round : Int) -> Unit {
   }
 }
 
-test "listed_owners: real disk WAL mixed-write benchmark (200 and 500 sessions)" {
+test "listed_owners: real disk WAL mixed-write benchmark (200 and 500 sessions)" (world : World) {
   for n in [200, 500] {
-    lop_wal_bench(n, 0)
+    lop_wal_bench(world, n, 0)
   }
 }
 
-test "listed_owners: uncached write-only station skips row_cache publish without disturbing cached station" {
+test "listed_owners: uncached write-only station skips row_cache publish without disturbing cached station" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let c = ems_core(rt, s, "lop-uncached")
@@ -617,7 +617,7 @@ test "listed_owners: uncached write-only station skips row_cache publish without
   s.dispose()
 }
 
-test "listed_owners: hot=true and known=Some production burst paths stay 0 SQL" {
+test "listed_owners: hot=true and known=Some production burst paths stay 0 SQL" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let c = ems_core(rt, s, "lop-hot-known")
@@ -695,7 +695,7 @@ test "listed_owners: hot=true and known=Some production burst paths stay 0 SQL" 
   s.dispose()
 }
 
-test "listed_owners: true multi-batch combinations (steady+mutate and mutate+steady)" {
+test "listed_owners: true multi-batch combinations (steady+mutate and mutate+steady)" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let c = ems_core(rt, s, "lop-multibatch")
@@ -752,7 +752,7 @@ test "listed_owners: true multi-batch combinations (steady+mutate and mutate+ste
   s.dispose()
 }
 
-test "listed_owners: publish_after_write wraps safely at ROW_CACHE_MAX" {
+test "listed_owners: publish_after_write wraps safely at ROW_CACHE_MAX" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let c = ems_core(rt, s, "lop-cap")
@@ -828,7 +828,7 @@ fn lop_set_remove(db : sql::Sql, st : String) -> Unit {
   }
 }
 
-test "listed_owners: structured order, tombstone compaction, dup/absent fail-closed, note overwrite" {
+test "listed_owners: structured order, tombstone compaction, dup/absent fail-closed, note overwrite" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let c = ems_core(rt, s, "lop-compact")
@@ -973,7 +973,7 @@ test "listed_owners: structured order, tombstone compaction, dup/absent fail-clo
   s.dispose()
 }
 
-test "listed_owners: manual row_caches.clear, missing FlatRowSet, and invalid markers fail closed" {
+test "listed_owners: manual row_caches.clear, missing FlatRowSet, and invalid markers fail closed" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let c = ems_core(rt, s, "lop-manual-clear")
@@ -1041,7 +1041,7 @@ test "listed_owners: manual row_caches.clear, missing FlatRowSet, and invalid ma
   s.dispose()
 }
 
-test "listed_owners: same-generation ROW_CACHE_MAX wrap clears both maps for store, note, and publish_after_write" {
+test "listed_owners: same-generation ROW_CACHE_MAX wrap clears both maps for store, note, and publish_after_write" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let c = ems_core(rt, s, "lop-wrap-all")

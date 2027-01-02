@@ -2,6 +2,7 @@
 // with INVAR_WINDOW: linux_life.h, mac_app.m, win_life.h), and Windows' exclusive `<path>-lock` cross-process lock.
 // Run by pion-ui.yml on Linux (beside core_secure_posix_test.c) and on Windows (pion-app-host-windows-arm64):
 //   cc -Wall -Wextra -Werror pion/client-core/packages/sql_native/native/sql_native_os_test.c -o t && ./t
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 
 #include "sql_native_os.c"

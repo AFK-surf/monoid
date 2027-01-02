@@ -48,8 +48,8 @@ fn gw_each(db : sql::Sql, on_row : (Int) -> Unit) -> (Int, Bool) {
   (n, whole)
 }
 
-test "a read given up for what waits leaves its statement kept and reset, the connection in no transaction and no failure said" {
-  let r = rig()
+test "a read given up for what waits leaves its statement kept and reset, the connection in no transaction and no failure said" (world : World) {
+  let r = rig(world=Some(world))
   let db = gw_open(r)
   let failures : Array[String] = []
   db.on_failure = Some(fn(m : String) -> Unit { failures.push(m) })
@@ -88,8 +88,8 @@ test "a read given up for what waits leaves its statement kept and reset, the co
   gw_done(r, db)
 }
 
-test "no read gives way inside a transaction, a pending commit's or a savepoint's, and no write ever does" {
-  let r = rig()
+test "no read gives way inside a transaction, a pending commit's or a savepoint's, and no write ever does" (world : World) {
+  let r = rig(world=Some(world))
   let db = gw_open(r)
   unsafe { gw_waits(0, 1L) }
   let whole = fn(what : String) -> Unit {
@@ -134,8 +134,8 @@ test "no read gives way inside a transaction, a pending commit's or a savepoint'
   gw_done(r, db)
 }
 
-test "statements give way to the word named while it is, and to the host's own again after" {
-  let r = rig()
+test "statements give way to the word named while it is, and to the host's own again after" (world : World) {
+  let r = rig(world=Some(world))
   let db = gw_open(r)
   unsafe { shell_native::set_waiting(gw_word(0)) }
   let read = fn() -> Bool { db.giving_way(fn() -> String { gw_read(db) }).1 }

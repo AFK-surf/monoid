@@ -256,7 +256,7 @@ fn w186_plain_map_json(profiles_count : Int, models_count : Int, with_machines :
   sb.to_string()
 }
 
-test "w186 chat_gpus fast: whole and slim semantic equivalence across edge cases" {
+test "w186 chat_gpus fast: whole and slim semantic equivalence across edge cases" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "w186-equiv")
@@ -381,7 +381,7 @@ test "w186 chat_gpus fast: whole and slim semantic equivalence across edge cases
   sh.dispose()
 }
 
-test "w186 chat_gpus fast: concurrency fail-closed when write_generation moves between batch queries" {
+test "w186 chat_gpus fast: concurrency fail-closed when write_generation moves between batch queries" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "w186-race")
@@ -475,7 +475,7 @@ test "w186 chat_gpus fast: concurrency fail-closed when write_generation moves b
   sh.dispose()
 }
 
-test "w186 chat_gpus fast: 520-deep JSON preserves visible machines and 100 duplicate machine pids stay linear" {
+test "w186 chat_gpus fast: 520-deep JSON preserves visible machines and 100 duplicate machine pids stay linear" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "w186-deep-dup")
@@ -529,7 +529,7 @@ test "w186 chat_gpus fast: 520-deep JSON preserves visible machines and 100 dupl
   sh.dispose()
 }
 
-test "w186 chat_gpus fast: SQL bans, N+1 elimination, and zero TEMP B-TREE / CORRELATED LIST SUBQUERY plans" {
+test "w186 chat_gpus fast: SQL bans, N+1 elimination, and zero TEMP B-TREE / CORRELATED LIST SUBQUERY plans" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "w186-plan")
@@ -605,7 +605,7 @@ fn w186_check_coroutine_plan(db : sql::Sql, q : String, ps : Array[base_codec::J
   }
 }
 
-test "w186 chat_gpus fast: coroutine single parse, bounds-only isolation, and raw mutations" {
+test "w186 chat_gpus fast: coroutine single parse, bounds-only isolation, and raw mutations" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "w186-coro")
@@ -699,7 +699,7 @@ test "w186 chat_gpus fast: coroutine single parse, bounds-only isolation, and ra
   sh.dispose()
 }
 
-test "w186 chat_gpus fast: whole large docs, mixed slim+whole, and small docs" {
+test "w186 chat_gpus fast: whole large docs, mixed slim+whole, and small docs" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "w186-whole-mix")
@@ -937,14 +937,14 @@ fn w186_run_bench_one(
   cw_say("w186-csv," + round.to_string() + "," + order.to_string() + ",single_whole_20p_2m," + side + "," + us4.to_string() + "," + steps4.to_string() + "," + stmts4.to_string() + "," + sb_sw.to_string() + "," + ob4.to_string() + ",1")
 }
 
-test "w186 AB/BA real SQLite 4KiB WAL benchmark" {
+test "w186 AB/BA real SQLite 4KiB WAL benchmark" (world : World) {
   let p = unsafe { smf_getenv(str_data_ptr("W186_BENCH\u{0}")) }
   if ptr_is_null(p) || (unsafe { cstr_to_str(p) }) != "1" { return }
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/w186-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("w186", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("w186", path, world=Some(world))
   let db = pcb_ok(store::open_account_db(sh.sh, "w186")).db
   mt_exec(db, "PRAGMA page_size=4096; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0")
   let core = ClientCore::new("ws", OR_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})

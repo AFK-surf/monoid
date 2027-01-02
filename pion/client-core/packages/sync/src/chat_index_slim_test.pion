@@ -170,7 +170,7 @@ fn cis_wide_of(name : String) -> String {
   ""
 }
 
-test "an older core's chat indexes are read till chat_counts is whole, replaced after it, and again after a downgrade" {
+test "an older core's chat indexes are read till chat_counts is whole, replaced after it, and again after a downgrade" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let made = mt_core(rt, s)
@@ -213,7 +213,7 @@ test "an older core's chat indexes are read till chat_counts is whole, replaced 
   s.dispose()
 }
 
-test "a database put right at once replaces the older chat indexes in that one transaction" {
+test "a database put right at once replaces the older chat indexes in that one transaction" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = mt_core(rt, s)
@@ -224,7 +224,7 @@ test "a database put right at once replaces the older chat indexes in that one t
   s.dispose()
 }
 
-test "a database only read goes without the indexes an older core did not make" {
+test "a database only read goes without the indexes an older core did not make" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = mt_core(rt, s)
@@ -239,7 +239,7 @@ test "a database only read goes without the indexes an older core did not make" 
   s.dispose()
 }
 
-test "chats at work, a leader's children and the count stay on their index" {
+test "chats at work, a leader's children and the count stay on their index" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let db = mt_core(rt, s).db
@@ -310,7 +310,7 @@ fn cis_children(core : ClientCore, s : sqlite_shell::SqliteShell, names : Array[
   (q, out)
 }
 
-test "opened children are read of the older chat_listed till chat_listed_id is made, and alike without either" {
+test "opened children are read of the older chat_listed till chat_listed_id is made, and alike without either" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let made = mt_core(rt, s)
@@ -420,12 +420,12 @@ test "opened children are read of the older chat_listed till chat_listed_id is m
 
 /// The WAL frames twenty commits of `q` leave (`$` the chat's number, `%` the commit's), each alone, on a database
 /// file with the older core's indexes or this core's.
-fn cis_frames(older : Bool, qs : Array[String]) -> Array[Int64] {
+fn cis_frames(world : World, older : Bool, qs : Array[String]) -> Array[Int64] {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/chat-index-slim-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  s.keep_wal_file(MT_ACCT, path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  s.keep_wal_file(MT_ACCT, path, world=Some(world))
   let db = cis_open(rt, s).db
   mt_exec(db, "PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0")
   mt_run(db, "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<1499) INSERT INTO chat (station, id, session, title, thread, archived, ord, last_active, mine, unread, json) " +
@@ -454,7 +454,7 @@ fn cis_frames(older : Bool, qs : Array[String]) -> Array[Int64] {
   out
 }
 
-test "a chat's commits write fewer WAL frames than on the older core's indexes" {
+test "a chat's commits write fewer WAL frames than on the older core's indexes" (world : World) {
   let one = " WHERE station = 'ws/s'||($%6) AND archived = 0 AND id = 'chat-0123456789abcdef-$'"
   let at = one.replace("$%6", "$ - ($ / 6) * 6")
   let qs = [
@@ -463,8 +463,8 @@ test "a chat's commits write fewer WAL frames than on the older core's indexes" 
     "UPDATE chat SET state = NULL, unread = 1, last_active = 1790003000000 + %" + at,
     "UPDATE chat SET unread = 0" + at,
   ]
-  let was = cis_frames(true, qs)
-  let now = cis_frames(false, qs)
+  let was = cis_frames(world, true, qs)
+  let now = cis_frames(world, false, qs)
   let mut told = "a turn begins, waits, ends, is read:"
   for i in 0..<4 { told = told + " " + was[i].to_string() + " -> " + now[i].to_string() + (if i < 3 { "," } else { "" }) }
   // (of 20 commits each: at least one frame a commit)

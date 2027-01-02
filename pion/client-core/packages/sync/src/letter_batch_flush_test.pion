@@ -319,9 +319,9 @@ fn lbf_old_flush(b : sql::Burst, staged : Array[(String, Int, Array[(Int, String
   sql::SqlResult::Ok(())
 }
 
-fn lbf_bench_arm(scenario : Int, new_arm : Bool, round : Int) -> (Int64, Int64, Int64, Int64, Int64, Int, String) {
+fn lbf_bench_arm(world : World, scenario : Int, new_arm : Bool, round : Int) -> (Int64, Int64, Int64, Int64, Int64, Int, String) {
   let tag = "lbf-s" + scenario.to_string() + (if new_arm { "n-" } else { "o-" }) + round.to_string()
-  let (_, sh, c, ins_sql, sel_sql, _, _, path) = w193_open_wal(tag)
+  let (_, sh, c, ins_sql, sel_sql, _, _, path) = w193_open_wal(world, tag)
   let db = c.db
   // Seed pre-existing rows so ~25% of staged rows hit skip-unchanged.
   wpk_ok(c.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -394,7 +394,7 @@ fn lbf_bench_arm(scenario : Int, new_arm : Bool, round : Int) -> (Int64, Int64, 
   (tot_us, ins_sql[0], sel_sql[0], wal_b, frames, rn, h)
 }
 
-test "letter_batch AB/BA 3-round real SQLite WAL benchmark" {
+test "letter_batch AB/BA 3-round real SQLite WAL benchmark" (world : World) {
   let enabled = unsafe { cw_getenv(str_data_ptr("LETTER_BATCH_BENCH\u{0}")) }
   if ptr_is_null(enabled) || (unsafe { cstr_to_str(enabled) }) != "1" { return }
   cw_say("LETTER_BATCH_BENCH_NOTE same-binary old per-group [64,16,8,4,2,1] vs new cross-thread [64,32,16,8,4,2,1]")
@@ -405,7 +405,7 @@ test "letter_batch AB/BA 3-round real SQLite WAL benchmark" {
     for r in 0..<3 {
       let order = if r % 2 == 0 { [false, true] } else { [true, false] }
       for is_new in order {
-        let (tot, ins_n, sel_n, wal_b, frames, rn, h) = lbf_bench_arm(scenario, is_new, r)
+        let (tot, ins_n, sel_n, wal_b, frames, rn, h) = lbf_bench_arm(world, scenario, is_new, r)
         if ref_n < 0 { ref_n = rn; ref_h = h }
         wpk_must(rn == ref_n && h == ref_h, label + " FNV mismatch")
         let arm = if is_new { "NEW" } else { "OLD" }

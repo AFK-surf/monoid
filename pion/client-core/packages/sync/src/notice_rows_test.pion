@@ -284,8 +284,8 @@ test "notice rows: a read-only database is read, rows and document, and never wr
   r.done()
 }
 
-test "notice rows: one notice of 50 is a page or two of the WAL, not the whole list" {
-  let (_, sh, c, _, _, path) = w194_open_wal("rows")
+test "notice rows: one notice of 50 is a page or two of the WAL, not the whole list" (world : World) {
+  let (_, sh, c, _, _, path) = w194_open_wal(world, "rows")
   let db = c.db
   w194_seed_ring(c, CH_WS, 50, 680)
   nrt_save(c)

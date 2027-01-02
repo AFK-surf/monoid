@@ -10,7 +10,7 @@ import "protocol"
 import "store"
 import "wire"
 
-test "session volatile summaries advance running heads and persist the reconnect snapshot" {
+test "session volatile summaries advance running heads and persist the reconnect snapshot" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let c = csh_core(rt, sh, "volatile-summary", [])
@@ -52,7 +52,7 @@ test "session volatile summaries advance running heads and persist the reconnect
   sh.dispose()
 }
 
-test "session volatile comparison fails open on ambiguous rows and durable changes" {
+test "session volatile comparison fails open on ambiguous rows and durable changes" (world : World) {
   let live = cue_json("{\"key\":\"k\",\"usage\":2}")
   for old in ["[]", "null", "{}", "{\"key\":\"k\",\"key\":\"k\"}", "{\"key\":\"k\",\"title\":null}"] {
     ssp_must(summary_volatile_diff(old, live) is VolatileDiff::Durable(_), old)
@@ -63,7 +63,7 @@ test "session volatile comparison fails open on ambiguous rows and durable chang
   }
 }
 
-test "session volatile head wakes a watched reader and ignores a repeated length" {
+test "session volatile head wakes a watched reader and ignores a repeated length" (world : World) {
   let rt = effect::Runtime::new()
   let station = TrStation::new()
   let (c, _) = tr_core(rt, station)
@@ -81,7 +81,7 @@ test "session volatile head wakes a watched reader and ignores a repeated length
   c.stop()
 }
 
-test "session volatile head of an app just started: the first longer length its stream's summary says is read" {
+test "session volatile head of an app just started: the first longer length its stream's summary says is read" (world : World) {
   let r = tan_shown()
   r.starts_again()
   r.shows(1)
@@ -97,7 +97,7 @@ test "session volatile head of an app just started: the first longer length its 
   r.over()
 }
 
-test "session volatile summary falls back to durable puts for changes, invalid stored JSON and pending" {
+test "session volatile summary falls back to durable puts for changes, invalid stored JSON and pending" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let c = csh_core(rt, sh, "volatile-durable", [])
@@ -143,7 +143,7 @@ fn vs_apply(c : ClientCore, sh : sqlite_shell::SqliteShell, event : wire::Event,
   vs_tally(c)
 }
 
-test "session volatile usage follows running SSE on card and history until snapshot or idle" {
+test "session volatile usage follows running SSE on card and history until snapshot or idle" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let c = csh_core(rt, sh, "volatile-card", [])
@@ -203,7 +203,7 @@ test "session volatile usage follows running SSE on card and history until snaps
   sh.dispose()
 }
 
-test "session volatile cold head seeds from the stored length without waking a reader" {
+test "session volatile cold head seeds from the stored length without waking a reader" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let c = csh_core(rt, sh, "volatile-cold-head", [])
@@ -243,7 +243,7 @@ fn vs_detail(c : ClientCore) -> Unit {
   let _ = store::session_detail_put(c.db, TS_ST, "k", cue_json("{\"session\":{\"key\":\"k\"},\"turns\":[],\"threads\":[]}"))
 }
 
-test "session volatile pure Pion status, live usage, idle and reconnect" {
+test "session volatile pure Pion status, live usage, idle and reconnect" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let c = csh_core(rt, sh, "cold-status", [])
@@ -292,7 +292,7 @@ test "session volatile pure Pion status, live usage, idle and reconnect" {
   sh.dispose()
 }
 
-test "session volatile pure Pion durable fields clear live usage" {
+test "session volatile pure Pion durable fields clear live usage" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let c = csh_core(rt, sh, "cold-fields", [])
@@ -309,7 +309,7 @@ test "session volatile pure Pion durable fields clear live usage" {
   sh.dispose()
 }
 
-test "session volatile pure Pion ambiguous rows and pending converge before skipping" {
+test "session volatile pure Pion ambiguous rows and pending converge before skipping" (world : World) {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let c = csh_core(rt, sh, "cold-ambiguous", [])
@@ -341,7 +341,7 @@ test "session volatile pure Pion ambiguous rows and pending converge before skip
   sh.dispose()
 }
 
-test "session volatile: a core started again goes on after the last event with what it said is left to take" {
+test "session volatile: a core started again goes on after the last event with what it said is left to take" (world : World) {
   let running = fn(left : String) -> String {
     "{\"key\":\"b\",\"process\":\"running\",\"running\":true," + left + ",\"lastTurn\":{\"startedAt\":3000,\"endedAt\":null}}"
   }
@@ -388,12 +388,12 @@ fn vs_payload(i : Int, node : Bool, active : Bool, revision : Int) -> String {
   base_codec::json_stringify(j_set_field(full, "lastActiveAt", base_codec::json_int64(1797200000000L + revision.to_int64())))
 }
 
-fn vs_measure(label : String, n : Int, node : Bool, active : Bool, mixed : Bool) -> Unit {
+fn vs_measure(world : World, label : String, n : Int, node : Bool, active : Bool, mixed : Bool) -> Unit {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/session-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  sh.keep_wal_file("vs", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  sh.keep_wal_file("vs", path, world=Some(world))
   let bound = [0L]
   let counted = shell::Shell::stood_in(
     rt,
@@ -470,13 +470,13 @@ fn vs_measure(label : String, n : Int, node : Bool, active : Bool, mixed : Bool)
   }
 }
 
-test "session volatile file WAL benchmark" {
+test "session volatile file WAL benchmark" (world : World) {
   let p = unsafe { smf_getenv(str_data_ptr("SESSION_VOLATILE_BENCH\u{0}")) }
   if ptr_is_null(p) || (unsafe { cstr_to_str(p) }) != "1" { return }
-  for n in [100, 200, 400] { vs_measure("pure_pion_100pct_volatile", n, false, true, false) }
-  vs_measure("pure_pion_80pct_volatile_mixed", 200, false, true, true)
-  for n in [100, 400] { vs_measure("node_station_control", n, true, true, false) }
-  vs_measure("pure_pion_idle_control", 100, false, false, false)
+  for n in [100, 200, 400] { vs_measure(world, "pure_pion_100pct_volatile", n, false, true, false) }
+  vs_measure(world, "pure_pion_80pct_volatile_mixed", 200, false, true, true)
+  for n in [100, 400] { vs_measure(world, "node_station_control", n, true, true, false) }
+  vs_measure(world, "pure_pion_idle_control", 100, false, false, false)
 }
 
 fn vs_durable_reason(d : VolatileDiff) -> String {
@@ -490,7 +490,7 @@ fn vs_row(summary : String, listed : Int = 1, process : Option[String] = Some("r
   HotSessionRow::written(0.0, summary, listed, None, process, None, None, None)
 }
 
-test "session summary_diff classifies durable reasons, folds unknown keys to other, and omits non-d0742af4 writes" {
+test "session summary_diff classifies durable reasons, folds unknown keys to other, and omits non-d0742af4 writes" (world : World) {
   let base_run = "{\"key\":\"k\",\"process\":\"running\",\"transcriptLength\":1,\"usage\":1}"
   let base_idle = "{\"key\":\"k\",\"process\":\"idle\",\"transcriptLength\":1,\"usage\":1}"
   let old_run = vs_row(base_run)

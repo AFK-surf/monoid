@@ -8,8 +8,8 @@ fn txon_sched() -> (() -> Unit) -> (() -> Unit) {
 }
 
 // P0-1 on real SQLite: in_fresh_tx + b.all("INSERT ... RETURNING *") + b.rollback() must NOT persist on disk.
-test "tx_owner_native P0-1: in_fresh_tx rollback discards INSERT RETURNING across close and reopen" {
-  let r = rig("-txo-p0-1")
+test "tx_owner_native P0-1: in_fresh_tx rollback discards INSERT RETURNING across close and reopen" (world : World) {
+  let r = rig(world=Some(world), "-txo-p0-1")
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, v TEXT)"))
   let res = db.in_fresh_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
@@ -32,8 +32,8 @@ test "tx_owner_native P0-1: in_fresh_tx rollback discards INSERT RETURNING acros
 
 // P0-2 on real SQLite: ROLLBACK/COMMIT observer re-entrancy (`COMMIT`, `ROLLBACK; BEGIN; INSERT`) and
 // callback `db.close()` during `flush_soon()` must never corrupt or persist rolled-back rows on disk.
-test "tx_owner_native P0-2: observer re-entrancy and close during flush_soon leave disk clean" {
-  let r = rig("-txo-p0-2")
+test "tx_owner_native P0-2: observer re-entrancy and close during flush_soon leave disk clean" (world : World) {
+  let r = rig(world=Some(world), "-txo-p0-2")
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, v TEXT)"))
   let _ = ok(db.run_soon("INSERT INTO t (k, v) VALUES (1, 'rb')", [], txon_sched()))
@@ -75,8 +75,8 @@ test "tx_owner_native P0-2: observer re-entrancy and close during flush_soon lea
 
 // P1 on real SQLite: tainted Bare/Plain/Soon COMMIT rolls back physically; quoted PRAGMA blocked;
 // trigger body with nested CASE + dotted NEW.end + RAISE(ROLLBACK, ...) allowed inside managed tx.
-test "tx_owner_native P1: ro_epoch taint, quoted PRAGMA, and trigger body on real SQLite" {
-  let r = rig("-txo-p1")
+test "tx_owner_native P1: ro_epoch taint, quoted PRAGMA, and trigger body on real SQLite" (world : World) {
+  let r = rig(world=Some(world), "-txo-p1")
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, \"end\" INTEGER)"))
 
@@ -170,8 +170,8 @@ test "tx_owner_native P1: ro_epoch taint, quoted PRAGMA, and trigger body on rea
 }
 
 // P1/P2 on real SQLite: fatal SQLITE_FULL in savepoint poisons only current tx_gen, never subsequent healthy batch.
-test "tx_owner_native P1/P2: fatal gen isolation across savepoint rollback and healthy batch" {
-  let r = rig("-txo-p1-p2")
+test "tx_owner_native P1/P2: fatal gen isolation across savepoint rollback and healthy batch" (world : World) {
+  let r = rig(world=Some(world), "-txo-p1-p2")
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, v BLOB)"))
   let _ = ok(db.run("INSERT INTO t (k, v) VALUES (0, X'01')"))
@@ -209,8 +209,8 @@ test "tx_owner_native P1/P2: fatal gen isolation across savepoint rollback and h
 
 // R4 on real SQLite: P0 bare MultiStmt settling, P1-1 lazy Burst all/query_each DML, P1-2 bare sp MultiStmt,
 // P1-3 failed MultiStmt gen bump, P1-4 host_tx guards, P1-5 savepoint observer rollback, P1-6 ro observer rollback, P1-7 bare fatal.
-test "tx_owner_native R4: all Astra blind-review cases on real SQLite disk" {
-  let r = rig("-txo-r4")
+test "tx_owner_native R4: all Astra blind-review cases on real SQLite disk" (world : World) {
+  let r = rig(world=Some(world), "-txo-r4")
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, v TEXT)"))
   let _ = ok(db.run("INSERT INTO t (k, v) VALUES (0, 'base')"))

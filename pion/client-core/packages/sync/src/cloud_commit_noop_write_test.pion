@@ -267,12 +267,12 @@ test "cloud commit noop write: what moved is written, a station gone let go of, 
   }
 }
 
-test "cloud commit noop write: memberships_workspace_committed on 4KiB WAL opens no soon_tx when absent and deletes legacy row" {
+test "cloud commit noop write: memberships_workspace_committed on 4KiB WAL opens no soon_tx when absent and deletes legacy row" (world : World) {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let path = wci_tmpdir() + "/cnw-mb-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
-  sqlite_shell::seed_empty_account_file(path)
-  s.keep_wal_file("acct-noop-mb", path)
+  sqlite_shell::seed_empty_account_file(world, path)
+  s.keep_wal_file("acct-noop-mb", path, world=Some(world))
   let core = cnw_core(rt, s, "acct-noop-mb")
   cnw_must(sql::col_int(match core.db.all("PRAGMA page_size") { sql::SqlResult::Ok(r) => r[0]; sql::SqlResult::Err(e) => panic(e.message) }, 0) == 4096, "4KiB page_size")
   cnw_must(sql::col_text(match core.db.all("PRAGMA journal_mode") { sql::SqlResult::Ok(r) => r[0]; sql::SqlResult::Err(e) => panic(e.message) }, 0) == "wal", "WAL mode")

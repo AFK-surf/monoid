@@ -4,12 +4,45 @@ import "sql"
 import "store"
 
 // Real file-backed WAL SQLite tests proving `CREATE INDEX` maintenance tasks (`store::maint_chat_index`,
-// `store::maint_log_index`) are preempted mid-flight via `sqlite3_progress_handler` when foreground work arrives,
+// `store::maint_log_index`) are preempted mid-flight via `Db::set_progress_handler` when foreground work arrives,
 // roll back cleanly without locking or corrupting the DB, and complete on the next quiet run.
 
-extern "C" fn mip_arm_waiting_on_progress(slot : Int, trigger_call : Int64, only_create_index : Int) -> Unit = "sql_native_test_arm_waiting_on_progress"
-extern "C" fn mip_progress_calls() -> Int64 = "sql_native_test_progress_calls"
-extern "C" fn mip_disarm_progress() -> Unit = "sql_native_test_disarm_progress"
+let MIP_CALLS : Array[Int64] = [0L]
+
+fn mip_is_create_index(sql : String) -> Bool {
+  let b = sql.to_bytes()
+  let n = b.length()
+  let mut i = 0
+  while i < n && ascii_space(b[i].to_int()) { i += 1 }
+  word_at(b, i, "create") && {
+    i += 6
+    while i < n && ascii_space(b[i].to_int()) { i += 1 }
+    word_at(b, i, "index")
+  }
+}
+
+fn mip_arm_waiting_on_progress(slot : Int, trigger_call : Int64, only_create_index : Int) -> Unit {
+  MIP_CALLS[0] = 0L
+  TEST_PROGRESS_HOOK.clear()
+  let only_ci = only_create_index != 0
+  TEST_PROGRESS_HOOK.push(fn(sql : String) -> Unit {
+    if !only_ci || mip_is_create_index(sql) {
+      MIP_CALLS[0] += 1L
+      if MIP_CALLS[0] == trigger_call {
+        unsafe { gw_waits(slot, 1L) }
+      }
+    }
+  })
+}
+
+fn mip_progress_calls() -> Int64 {
+  MIP_CALLS[0]
+}
+
+fn mip_disarm_progress() -> Unit {
+  TEST_PROGRESS_HOOK.clear()
+  MIP_CALLS[0] = 0L
+}
 
 fn mip_open(r : Rig) -> sql::Sql {
   unsafe {
@@ -50,8 +83,8 @@ fn mip_integrity_ok(db : sql::Sql) -> Bool {
   rows.length() == 1 && sql::col_text(rows[0], 0) == "ok"
 }
 
-test "maint_chat_index chat_project_folder is preempted mid-flight during CREATE INDEX on real WAL DB and finishes on retry" {
-  let r = rig()
+test "maint_chat_index chat_project_folder is preempted mid-flight during CREATE INDEX on real WAL DB and finishes on retry" (world : World) {
+  let r = rig(world=Some(world))
   let db = mip_open(r)
   let _ = ok(
     db.run(
@@ -118,8 +151,8 @@ test "maint_chat_index chat_project_folder is preempted mid-flight during CREATE
   mip_done(r, db)
 }
 
-test "maint_chat_index chat_listed_session is preempted mid-flight during CREATE INDEX on real WAL DB and finishes on retry" {
-  let r = rig()
+test "maint_chat_index chat_listed_session is preempted mid-flight during CREATE INDEX on real WAL DB and finishes on retry" (world : World) {
+  let r = rig(world=Some(world))
   let db = mip_open(r)
   let _ = ok(
     db.run(
@@ -162,8 +195,8 @@ test "maint_chat_index chat_listed_session is preempted mid-flight during CREATE
   mip_done(r, db)
 }
 
-test "maint_log_index entry_n is preempted mid-flight during CREATE INDEX on real WAL DB and finishes on retry" {
-  let r = rig()
+test "maint_log_index entry_n is preempted mid-flight during CREATE INDEX on real WAL DB and finishes on retry" (world : World) {
+  let r = rig(world=Some(world))
   let db = mip_open(r)
   let _ = ok(
     db.run(
@@ -220,8 +253,8 @@ test "maint_log_index entry_n is preempted mid-flight during CREATE INDEX on rea
   mip_done(r, db)
 }
 
-test "maint_chat_index: preempted during sqlite_master pre-check SELECT rolls back cleanly" {
-  let r = rig()
+test "maint_chat_index: preempted during sqlite_master pre-check SELECT rolls back cleanly" (world : World) {
+  let r = rig(world=Some(world))
   let db = mip_open(r)
   let _ = ok(
     db.run(
