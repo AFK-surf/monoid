@@ -504,10 +504,12 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
           Some(ms) if agy || quota_split_by_model(health.quota) => {
             let left : Array[String] = []
             let mut held = true
+            // (a login not confirmed yet is an account of its own: what was read of it ends no limit of the one before)
+            let marked = circuit_account(None,db,owner,id,runtime,snapshot=Some(snap))
             for m in ms {
               if model_quota_out(health.quota,Some(m),circuit.open(),now_ms) { spent_models.push(m); continue }
               left.push(m)
-              if !owner.failover.is_spent(id,health.quota,now_ms,account_key=account,group=spent_scope(agy,health.quota,Some(m)),model=Some(m)) { held = false }
+              if !owner.failover.is_spent(id,health.quota,now_ms,account_key=marked,group=spent_scope(agy,health.quota,Some(m)),model=Some(m)) { held = false }
             }
             if left.length() == 0 { continue }
             if held { circuit = AccountCircuit::{ word: "open", spent: true } }
