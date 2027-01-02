@@ -1,0 +1,869 @@
+// Comprehensive deterministic tests for DropPass Profile 4 bridge:
+// - Q3: dual-end mutual approval CAS (200 win / 409 already_decided loss / 64 KiB & 768 KiB
+//       encrypted Blob overflow + SHA-256 tamper rejection / 24h TTL cap & expiry /
+//       offline Mesh fallback & req_id idempotency replay guard / req_eph_pk != disk_pk)
+// - Q2: independent long-term plugin standing grants (safe & non-safe workspaces, scope checks,
+//       immediate revoke invalidation, irreversible grant_id revocation, blocking approvals)
+// - Q1: organization shared-vault auto-join (epoch + historical key wrapping, pin preservation,
+//       hard PinnedKeyMismatch guard on enc_pk/sign_pk/recovery_sign_pk)
+// - 7-step deterministic shadow migration (reuses legacy 24-word recovery pubkey, exact legacy
+//       ID formula & typed 3-class ID, interrupt/resume idempotency, tombstone dominance,
+//       >32 KiB Blob overflow with key sealed in record ciphertext, parity mismatch blocking
+//       cutover, atomic cutover + rollback, read-only archive window never deleting source)
+// - Wire format alignment with `droppass/server/src/droppass/v4_approvals.gleam`
+
+import "base_codec"
+import "crypto"
+import "droppass_profile4" as p4
+import "mlkem768"
+import "sync"
+import "vault_core"
+
+fn json_is_str(j : Option[base_codec::Json], expected : String) -> Bool {
+  match j {
+    Some(base_codec::Json::Str(s)) => s == expected
+    _ => false
+  }
+}
+
+fn bytes_copy(b : Bytes) -> Bytes {
+  b.slice(0, b.length())
+}
+
+fn must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("droppass_bridge_test: " + msg)
+  }
+}
+
+fn fill_bytes(len : Int, seed : Int) -> Bytes {
+  let out = Bytes::new(len)
+  for i in 0..<len {
+    out[i] = ((seed * 31 + i * 17 + 7) & 255) as Byte
+  }
+  out
+}
+
+fn make_rng(seed : Int) -> BridgeRng {
+  let ctr = [seed]
+  BridgeRng::{
+    fill: fn(len : Int) -> Result[Bytes, BridgeError] {
+      let s = ctr[0]
+      ctr[0] = s + 13
+      Ok(fill_bytes(len, s))
+    },
+  }
+}
+
+fn make_clock(initial : UInt64) -> (BridgeClock, Array[UInt64]) {
+  let now = [initial]
+  (BridgeClock::{ now_secs: fn() -> UInt64 { now[0] } }, now)
+}
+
+fn make_hybrid_key(seed : Int) -> mlkem768::X25519MlKem768ClientKey {
+  match mlkem768::x25519_mlkem768_client_keygen(fill_bytes(64, seed), fill_bytes(32, seed + 1)) {
+    Ok(k) => k
+    Err(_) => panic("hybrid keygen failed")
+  }
+}
+
+fn make_sign_pair(seed : Int) -> (Bytes, Bytes) {
+  match p4::p4_mldsa87_keygen(fill_bytes(p4::P4_MLDSA87_SEED_BYTES, seed)) {
+    Ok(pair) => pair
+    Err(_) => panic("mldsa87 keygen failed")
+  }
+}
+
+fn make_gen_hex(seed : Int) -> String {
+  crypto::bytes_to_hex(fill_bytes(16, seed))
+}
+
+struct VaultFixture {
+  manifest : p4::VaultManifest
+  head : p4::VaultHeadP4
+  pins : Array[p4::PinnedMemberKey]
+  epoch_key : Bytes
+  owner_sub : String
+  owner_enc : mlkem768::X25519MlKem768ClientKey
+  owner_sign_pk : Bytes
+  owner_sign_sk : Bytes
+  owner_rec_pk : Bytes
+  caller_id : String
+  caller_disk_pk : Bytes
+  caller_sign_pk : Bytes
+  caller_sign_sk : Bytes
+  caller_cred : p4::CallerCredentialP4
+}
+
+fn build_fixture(org_id : Option[String]) -> VaultFixture {
+  let owner_sub = "alice"
+  let owner_enc = make_hybrid_key(101)
+  let (owner_sign_pk, owner_sign_sk) = make_sign_pair(103)
+  let (owner_rec_pk, _) = make_sign_pair(105)
+  let epoch_key = fill_bytes(32, 107)
+  let gen = make_gen_hex(109)
+  let (manifest, head) = match p4::p4_create_vault(
+    org_id,
+    owner_sub,
+    owner_enc.share,
+    owner_sign_pk,
+    owner_rec_pk,
+    gen,
+    epoch_key,
+    fill_bytes(32, 111),
+    fill_bytes(32, 112),
+    fill_bytes(12, 113),
+  ) {
+    Ok(pair) => pair
+    Err(_) => panic("create vault failed")
+  }
+  let pins = p4::pin_member([], manifest.members[0])
+  let caller_id = "monoid_chat_01"
+  let caller_disk = make_hybrid_key(121)
+  let caller_disk_pk = caller_disk.share
+  caller_disk.zeroize()
+  let (caller_sign_pk, caller_sign_sk) = make_sign_pair(125)
+  let caller_cred = match p4::p4_sign_caller_registration(
+    head.vault_id,
+    caller_id,
+    p4::p4_pk_hash(caller_disk_pk),
+    caller_sign_pk,
+    owner_sub,
+    owner_sign_sk,
+  ) {
+    Ok(c) => c
+    Err(_) => panic("register caller failed")
+  }
+  VaultFixture::{
+    manifest,
+    head,
+    pins,
+    epoch_key,
+    owner_sub,
+    owner_enc,
+    owner_sign_pk,
+    owner_sign_sk,
+    owner_rec_pk,
+    caller_id,
+    caller_disk_pk,
+    caller_sign_pk,
+    caller_sign_sk,
+    caller_cred,
+  }
+}
+
+fn make_pending_dto_from_submit(
+  req_id : String,
+  fx : VaultFixture,
+  body : Bytes,
+) -> ApprovalRecordDto {
+  let j = match json_parse_bytes(body) {
+    Ok(v) => v
+    Err(_) => panic("submit json parse failed")
+  }
+  let vault_id = match base_codec::json_get(j, "vault_id") { Some(base_codec::Json::Str(s)) => s; _ => panic("vault_id") }
+  let caller_id = match base_codec::json_get(j, "caller_id") { Some(base_codec::Json::Str(s)) => s; _ => panic("caller_id") }
+  let source = match base_codec::json_get(j, "source") { Some(base_codec::Json::Str(s)) => s; _ => panic("source") }
+  let grant_kind = match base_codec::json_get(j, "grant_kind") { Some(base_codec::Json::Str(s)) => s; _ => panic("grant_kind") }
+  let req_env_b64 = match base_codec::json_get(j, "request_envelope") { Some(base_codec::Json::Str(s)) => s; _ => panic("request_envelope") }
+  let created_at = match base_codec::json_get(j, "created_at") { Some(base_codec::Json::Num(n, _)) => n.to_int64() as UInt64; _ => panic("created_at") }
+  let ttl_secs = match base_codec::json_get(j, "ttl_secs") { Some(base_codec::Json::Num(n, _)) => n.to_int64() as UInt64; _ => panic("ttl_secs") }
+  let eph_b64 = match base_codec::json_get(j, "req_eph_pk") { Some(base_codec::Json::Str(s)) => s; _ => panic("req_eph_pk") }
+  let sig_b64 = match base_codec::json_get(j, "caller_signature") { Some(base_codec::Json::Str(s)) => s; _ => panic("caller_signature") }
+  let eph_bytes = match b64url_decode(eph_b64) { Ok(b) => b; Err(_) => panic("eph decode") }
+  let req_env = match b64url_decode(req_env_b64) { Ok(b) => b; Err(_) => panic("env decode") }
+  let caller_sig = match b64url_decode(sig_b64) { Ok(b) => b; Err(_) => panic("sig decode") }
+  must(source == "monoid_chat", "source must be monoid_chat")
+  ApprovalRecordDto::{
+    req_id,
+    vault_id,
+    caller_id,
+    source,
+    grant_kind,
+    request_envelope: req_env,
+    created_at,
+    ttl_secs,
+    req_eph_pk_hash: p4::p4_pk_hash(eph_bytes),
+    req_eph_pk: eph_bytes,
+    eph_is_memory_only: true,
+    caller_signature: caller_sig,
+    caller_sign_pk: fx.caller_sign_pk,
+    registered_by: fx.owner_sub,
+    registration_sig: fx.caller_cred.registration_sig,
+    status: "pending",
+    decision: None,
+    decided_by: None,
+    decided_at: None,
+    response_envelope: None,
+    approver_signature: None,
+    blob_ref: None,
+  }
+}
+
+fn make_resolved_dto(
+  base : ApprovalRecordDto,
+  decided_by : String,
+  decided_at : UInt64,
+  body : Bytes,
+) -> ApprovalRecordDto {
+  let j = match json_parse_bytes(body) {
+    Ok(v) => v
+    Err(_) => panic("decision json parse failed")
+  }
+  let decision = match base_codec::json_get(j, "decision") { Some(base_codec::Json::Str(s)) => s; _ => panic("decision") }
+  let env_b64 = match base_codec::json_get(j, "response_envelope") { Some(base_codec::Json::Str(s)) => s; _ => panic("response_envelope") }
+  let sig_b64 = match base_codec::json_get(j, "approver_signature") { Some(base_codec::Json::Str(s)) => s; _ => panic("approver_signature") }
+  let blob_ref = match base_codec::json_get(j, "blob_ref") { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
+  let resp_env = match b64url_decode(env_b64) { Ok(b) => b; Err(_) => panic("resp_env decode") }
+  let approver_sig = match b64url_decode(sig_b64) { Ok(b) => b; Err(_) => panic("approver_sig decode") }
+  ApprovalRecordDto::{
+    ..base,
+    status: "resolved",
+    decision: Some(decision),
+    decided_by: Some(decided_by),
+    decided_at: Some(decided_at),
+    response_envelope: Some(resp_env),
+    approver_signature: Some(approver_sig),
+    blob_ref,
+  }
+}
+
+test "wire origin policy rejects plain http on non-loopback and accepts https and loopback" {
+  must(normalize_origin("https://relay.example.com/") is Ok("https://relay.example.com"), "https normalized")
+  must(normalize_origin("http://127.0.0.1:8080/") is Ok("http://127.0.0.1:8080"), "loopback http ok")
+  must(normalize_origin("http://localhost:4000") is Ok("http://localhost:4000"), "localhost http ok")
+  must(normalize_origin("http://relay.example.com") is Err(.InvalidUrl(_)), "remote http rejected")
+  must(normalize_origin("https://relay.example.com?foo=bar") is Err(.InvalidUrl(_)), "query rejected")
+  must(normalize_origin("https://user@relay.example.com") is Err(.InvalidUrl(_)), "userinfo rejected")
+}
+
+test "Q3 CAS win 200, end-to-end open, ephemeral != disk key, and replay rejection" {
+  let fx = build_fixture(Some("org_acme"))
+  let (clock, now) = make_clock(1700000000UL)
+  let stored_rec : Array[Option[ApprovalRecordDto]] = [None]
+  let saw_source_monoid = [false]
+  let transport = BridgeTransport::{
+    send: fn(req : BridgeHttpRequest) -> Result[BridgeHttpResponse, BridgeError] {
+      if req.method == "PUT" && req.url.ends_with("/v4/approvals/req_win_01") {
+        let dto = make_pending_dto_from_submit("req_win_01", fx, req.body)
+        saw_source_monoid[0] = dto.source == "monoid_chat"
+        stored_rec[0] = Some(dto)
+        return Ok(BridgeHttpResponse::{
+          status: 201,
+          headers: [],
+          body: base_codec::json_stringify(encode_approval_record_json(dto)).to_bytes(),
+        })
+      }
+      if req.method == "PUT" && req.url.ends_with("/v4/approvals/req_win_01/decision") {
+        let base = match stored_rec[0] { Some(d) => d; None => panic("missing base") }
+        let resolved = make_resolved_dto(base, fx.owner_sub, now[0], req.body)
+        stored_rec[0] = Some(resolved)
+        return Ok(BridgeHttpResponse::{
+          status: 200,
+          headers: [],
+          body: base_codec::json_stringify(encode_approval_record_json(resolved)).to_bytes(),
+        })
+      }
+      Err(.TransportError("unexpected_url: " + req.url))
+    },
+  }
+  guard new_approval_bridge("https://relay.example.com", Some("sess_tok"), transport, make_rng(201), clock) is Ok(bridge) else {
+    panic("bridge init")
+  }
+  // TTL > 24h rejected immediately.
+  must(
+    register_chat_request(
+      bridge, "caller_tok", "req_bad_ttl", fx.head.vault_id, fx.caller_id,
+      fx.caller_disk_pk, fx.caller_sign_sk, fx.owner_enc.share, .Once, "secret?".to_bytes(), 86401UL,
+    ) is Err(.InvalidFormat(_)),
+    "ttl > 86400s rejected",
+  )
+  guard register_chat_request(
+    bridge, "caller_tok", "req_win_01", fx.head.vault_id, fx.caller_id,
+    fx.caller_disk_pk, fx.caller_sign_sk, fx.owner_enc.share, .Once, "allow gh token".to_bytes(), 3600UL,
+  ) is Ok(pending) else { panic("register chat request") }
+  must(saw_source_monoid[0], "registered with source=monoid_chat")
+  must(!p4::p4_ct_eq(pending.request.req_eph_pk, fx.caller_disk_pk), "req_eph_pk != disk key")
+  must(pending.request.eph_is_memory_only, "eph key is memory-only")
+
+  let payload = "ghp_synthetic_token_0001".to_bytes()
+  guard decide_approval_cas(
+    bridge, pending.record, fx.caller_cred, fx.head, fx.manifest, fx.pins,
+    .Approved, fx.owner_sub, fx.owner_sign_sk, [], [], None, payload,
+  ) is Ok(.Won(resolved)) else { panic("expected 200 Won") }
+  must(resolved.status == "resolved" && resolved.decision == Some("approved"), "resolved approved")
+
+  // Replaying the same req_id locally is rejected deterministically.
+  must(
+    decide_approval_cas(
+      bridge, pending.record, fx.caller_cred, fx.head, fx.manifest, fx.pins,
+      .Approved, fx.owner_sub, fx.owner_sign_sk, [], [], None, payload,
+    ) is Err(.AlreadyDecided(_)),
+    "replay rejected with AlreadyDecided",
+  )
+
+  guard open_resolved_response(bridge, pending, fx.owner_sign_pk, resolved, Some("caller_tok")) is Ok((dec, by, plain)) else {
+    panic("open resolved response")
+  }
+  must(dec == .Approved && by == fx.owner_sub && plain == payload, "payload matches end-to-end")
+  zero_pending_chat_approval(pending)
+}
+
+test "Q3 CAS loss 409 already_decided closes card via hook without double-grant" {
+  let fx = build_fixture(Some("org_acme"))
+  let (clock, now) = make_clock(1700001000UL)
+  let stored_rec : Array[Option[ApprovalRecordDto]] = [None]
+  let transport = BridgeTransport::{
+    send: fn(req : BridgeHttpRequest) -> Result[BridgeHttpResponse, BridgeError] {
+      if req.method == "PUT" && req.url.ends_with("/v4/approvals/req_race_01") {
+        let dto = make_pending_dto_from_submit("req_race_01", fx, req.body)
+        stored_rec[0] = Some(dto)
+        return Ok(BridgeHttpResponse::{
+          status: 201,
+          headers: [],
+          body: base_codec::json_stringify(encode_approval_record_json(dto)).to_bytes(),
+        })
+      }
+      if req.method == "PUT" && req.url.ends_with("/v4/approvals/req_race_01/decision") {
+        // Simulate independent DropPass app winning the CAS race with a genuinely signed denial.
+        let base = match stored_rec[0] { Some(d) => d; None => panic("missing base") }
+        let req_p4 = match approval_dto_to_request(base) { Ok(r) => r; Err(_) => panic("req_p4") }
+        guard p4::p4_seal_approval_response(
+          req_p4, fx.caller_cred, fx.head, fx.manifest, fx.pins,
+          .Denied, fx.owner_sub, fx.owner_sign_sk, now[0],
+          [], [], None, Bytes::new(0), None, None, None,
+          fill_bytes(32, 311), fill_bytes(32, 312), fill_bytes(12, 313),
+        ) is Ok((env, _)) else { panic("seal winner denial") }
+        let env_bytes = match p4::p4_cbor_encode(p4::hybrid_box_value(env.boxed)) { Ok(b) => b; Err(_) => panic("env cbor") }
+        let winner = ApprovalRecordDto::{
+          ..base,
+          status: "resolved",
+          decision: Some("denied"),
+          decided_by: Some(fx.owner_sub),
+          decided_at: Some(now[0]),
+          response_envelope: Some(env_bytes),
+          approver_signature: Some(env.approver_signature),
+          blob_ref: None,
+        }
+        let body = base_codec::json_obj([
+          ("error", base_codec::json_str("already_decided")),
+          ("terminal", encode_approval_record_json(winner)),
+        ])
+        return Ok(BridgeHttpResponse::{
+          status: 409,
+          headers: [],
+          body: base_codec::json_stringify(body).to_bytes(),
+        })
+      }
+      Err(.TransportError("unexpected"))
+    },
+  }
+  guard new_approval_bridge("https://relay.example.com", Some("sess_tok"), transport, make_rng(301), clock) is Ok(bridge) else {
+    panic("bridge init")
+  }
+  guard register_chat_request(
+    bridge, "caller_tok", "req_race_01", fx.head.vault_id, fx.caller_id,
+    fx.caller_disk_pk, fx.caller_sign_sk, fx.owner_enc.share, .Once, "prod secret".to_bytes(), 600UL,
+  ) is Ok(pending) else { panic("register") }
+
+  set_hook_context(bridge, "req_race_01", HookApprovalContext::{
+    approval: pending.record,
+    caller_cred: fx.caller_cred,
+    head: fx.head,
+    manifest: fx.manifest,
+    pins: fx.pins,
+    decided_by: fx.owner_sub,
+    approver_sign_sk: fx.owner_sign_sk,
+    revoked_callers: [],
+    revoked_grants: [],
+    plugin_grant: None,
+  })
+  let hook = bridge_as_sync_hook(bridge)
+  let got_already = [false]
+  let got_denied_status = [false]
+  (hook.decide)("ws_1", "req_race_01", sync::DroppassDecisionKind::Approve, Some("once"), None, "secret".to_bytes(), fn(v : sync::DroppassDecisionVerdict) -> Unit {
+    match v {
+      sync::DroppassDecisionVerdict::AlreadyDecided(outcome) => {
+        got_already[0] = true
+        got_denied_status[0] = json_is_str(base_codec::json_get(outcome, "status"), "denied")
+      }
+      _ => ()
+    }
+  })
+  must(got_already[0], "409 must yield AlreadyDecided verdict (no duplicate grant)")
+  must(got_denied_status[0], "terminal outcome preserves denied status from DropPass winner")
+  must(bridge.active_requests.get("req_race_01").is_none(), "active request evicted on terminal")
+  must(bridge.hook_contexts.get("req_race_01").is_none(), "hook context evicted on terminal")
+  zero_pending_chat_approval(pending)
+}
+
+test "Q3 blob overflow for 64 KiB and 768 KiB payloads and SHA-256 tamper rejection" {
+  let fx = build_fixture(Some("org_acme"))
+  let sizes = [65536, 786432]
+  for idx in 0..<sizes.length() {
+    let sz = sizes[idx]
+    let req_id = "req_blob_" + idx.to_string()
+    let (clock, now) = make_clock(1700002000UL)
+    let stored_rec : Array[Option[ApprovalRecordDto]] = [None]
+    let blobs : Map[String, Bytes] = Map::new()
+    let uploaded_sha : Array[String] = [""]
+    let saw_blob_ref = [false]
+    let transport = BridgeTransport::{
+      send: fn(req : BridgeHttpRequest) -> Result[BridgeHttpResponse, BridgeError] {
+        if req.method == "PUT" && req.url.ends_with("/v4/approvals/" + req_id) {
+          let dto = make_pending_dto_from_submit(req_id, fx, req.body)
+          stored_rec[0] = Some(dto)
+          return Ok(BridgeHttpResponse::{
+            status: 201,
+            headers: [],
+            body: base_codec::json_stringify(encode_approval_record_json(dto)).to_bytes(),
+          })
+        }
+        if req.method == "PUT" && req.url.contains("/v4/approvals/" + req_id + "/blob/") {
+          let marker = "/blob/"
+          let pos = req.url.length() - 32
+          let bref = req.url.slice(pos, req.url.length())
+          let _ = marker
+          let sha = p4::p4_sha256_hex(req.body)
+          uploaded_sha[0] = sha
+          blobs.set(bref, req.body)
+          saw_blob_ref[0] = true
+          let body = base_codec::json_obj([
+            ("blob_ref", base_codec::json_str(bref)),
+            ("sha256", base_codec::json_str(sha)),
+            ("size", base_codec::json_int(req.body.length())),
+          ])
+          return Ok(BridgeHttpResponse::{ status: 201, headers: [], body: base_codec::json_stringify(body).to_bytes() })
+        }
+        if req.method == "PUT" && req.url.ends_with("/v4/approvals/" + req_id + "/decision") {
+          let base = match stored_rec[0] { Some(d) => d; None => panic("missing base") }
+          let j = match json_parse_bytes(req.body) { Ok(v) => v; Err(_) => panic("decision json") }
+          must(base_codec::json_get(j, "blob_ref").is_some(), "blob_ref required on decision")
+          must(json_is_str(base_codec::json_get(j, "blob_sha256"), uploaded_sha[0]), "blob_sha256 matches upload")
+          let resolved = make_resolved_dto(base, fx.owner_sub, now[0], req.body)
+          stored_rec[0] = Some(resolved)
+          return Ok(BridgeHttpResponse::{
+            status: 200,
+            headers: [],
+            body: base_codec::json_stringify(encode_approval_record_json(resolved)).to_bytes(),
+          })
+        }
+        if req.method == "GET" && req.url.contains("/v4/approvals/" + req_id + "/blob/") {
+          let bref = req.url.slice(req.url.length() - 32, req.url.length())
+          match blobs.get(bref) {
+            Some(b) => return Ok(BridgeHttpResponse::{ status: 200, headers: [], body: b })
+            None => return Ok(BridgeHttpResponse::{ status: 404, headers: [], body: Bytes::new(0) })
+          }
+        }
+        Err(.TransportError("unexpected_url: " + req.url))
+      },
+    }
+    guard new_approval_bridge("https://relay.example.com", Some("sess_tok"), transport, make_rng(400 + idx * 50), clock) is Ok(bridge) else {
+      panic("bridge init")
+    }
+    guard register_chat_request(
+      bridge, "caller_tok", req_id, fx.head.vault_id, fx.caller_id,
+      fx.caller_disk_pk, fx.caller_sign_sk, fx.owner_enc.share, .Once, "large payload".to_bytes(), 3600UL,
+    ) is Ok(pending) else { panic("register blob req") }
+    let payload = fill_bytes(sz, 50 + idx)
+    guard decide_approval_cas(
+      bridge, pending.record, fx.caller_cred, fx.head, fx.manifest, fx.pins,
+      .Approved, fx.owner_sub, fx.owner_sign_sk, [], [], None, payload,
+    ) is Ok(.Won(resolved)) else { panic("blob decide won") }
+    must(saw_blob_ref[0] && resolved.blob_ref.is_some(), "blob overflow engaged")
+    // Flip 1 byte in stored blob first: SHA-256 tamper check MUST reject!
+    let bref = match resolved.blob_ref { Some(b) => b; None => panic("blob_ref") }
+    let raw = match blobs.get(bref) { Some(b) => b; None => panic("blob bytes") }
+    let clean = bytes_copy(raw)
+    let tampered = bytes_copy(raw)
+    tampered[0] = ((tampered[0].to_int() ^ 0xFF) & 255) as Byte
+    blobs.set(bref, tampered)
+    must(
+      open_resolved_response(bridge, pending, fx.owner_sign_pk, resolved, Some("caller_tok")) is Err(.InvalidSignature),
+      "tampered blob must be rejected by SHA-256",
+    )
+    // Restore clean blob -> round-trip succeeds and auto-zeroizes pending.eph_key.
+    blobs.set(bref, clean)
+    guard open_resolved_response(bridge, pending, fx.owner_sign_pk, resolved, Some("caller_tok")) is Ok((_, _, plain)) else {
+      panic("open blob response")
+    }
+    must(plain.length() == sz && p4::p4_sha256_hex(plain) == p4::p4_sha256_hex(payload), "blob round-trip exact")
+    must(
+      open_resolved_response(bridge, pending, fx.owner_sign_pk, resolved, Some("caller_tok")) is Err(_),
+      "reusing auto-zeroized eph_key must fail",
+    )
+  }
+}
+
+test "Q3 TTL expiry and offline Mesh fallback with req_id idempotency" {
+  let fx = build_fixture(Some("org_acme"))
+  let (clock, now) = make_clock(1700003000UL)
+  let stored_rec : Array[Option[ApprovalRecordDto]] = [None]
+  let offline = [false]
+  let transport = BridgeTransport::{
+    send: fn(req : BridgeHttpRequest) -> Result[BridgeHttpResponse, BridgeError] {
+      if req.method == "PUT" && req.url.ends_with("/decision") && offline[0] {
+        return Err(.TransportError("network_unreachable"))
+      }
+      if req.method == "PUT" && req.url.contains("/v4/approvals/req_") {
+        let req_id = if req.url.ends_with("req_exp_01") { "req_exp_01" } else { "req_off_01" }
+        let dto = make_pending_dto_from_submit(req_id, fx, req.body)
+        stored_rec[0] = Some(dto)
+        return Ok(BridgeHttpResponse::{
+          status: 201,
+          headers: [],
+          body: base_codec::json_stringify(encode_approval_record_json(dto)).to_bytes(),
+        })
+      }
+      Err(.TransportError("offline"))
+    },
+  }
+  guard new_approval_bridge("https://relay.example.com", Some("sess_tok"), transport, make_rng(501), clock) is Ok(bridge) else {
+    panic("bridge init")
+  }
+  // 1) TTL expiry
+  guard register_chat_request(
+    bridge, "caller_tok", "req_exp_01", fx.head.vault_id, fx.caller_id,
+    fx.caller_disk_pk, fx.caller_sign_sk, fx.owner_enc.share, .Once, "ttl test".to_bytes(), 60UL,
+  ) is Ok(exp_pending) else { panic("reg exp") }
+  now[0] = now[0] + 60UL
+  must(
+    decide_approval_cas(
+      bridge, exp_pending.record, fx.caller_cred, fx.head, fx.manifest, fx.pins,
+      .Approved, fx.owner_sub, fx.owner_sign_sk, [], [], None, "pw".to_bytes(),
+    ) is Err(.RequestExpired),
+    "expired request must be refused",
+  )
+  zero_pending_chat_approval(exp_pending)
+
+  // 2) Offline Mesh fallback + idempotency replay guard
+  guard register_chat_request(
+    bridge, "caller_tok", "req_off_01", fx.head.vault_id, fx.caller_id,
+    fx.caller_disk_pk, fx.caller_sign_sk, fx.owner_enc.share, .Once, "offline test".to_bytes(), 600UL,
+  ) is Ok(off_pending) else { panic("reg off") }
+  offline[0] = true
+  must(
+    decide_approval_cas(
+      bridge, off_pending.record, fx.caller_cred, fx.head, fx.manifest, fx.pins,
+      .Approved, fx.owner_sub, fx.owner_sign_sk, [], [], None, "pw".to_bytes(),
+    ) is Ok(.OfflineFallback("req_off_01", _)),
+    "offline error yields OfflineFallback",
+  )
+  // Second attempt with same req_id must NOT re-sign / double-decide.
+  must(
+    decide_approval_cas(
+      bridge, off_pending.record, fx.caller_cred, fx.head, fx.manifest, fx.pins,
+      .Denied, fx.owner_sub, fx.owner_sign_sk, [], [], None, Bytes::new(0),
+    ) is Err(.AlreadyDecided(_)),
+    "same req_id replay blocked after offline fallback",
+  )
+  zero_pending_chat_approval(off_pending)
+}
+
+test "Q2 plugin standing grants work in safe & non-safe workspaces and revoke immediately" {
+  let fx = build_fixture(Some("org_acme"))
+  let store = new_plugin_grant_store()
+  // Both safe_mode=true and safe_mode=false behave identically.
+  guard issue_plugin_standing_grant(
+    store, "pg_safe_1", fx.head.vault_id, "plugin_ci", "github:token", fx.owner_sub, fx.owner_sign_sk, 1700000000UL, true,
+  ) is Ok(_) else { panic("issue safe grant") }
+  guard issue_plugin_standing_grant(
+    store, "pg_norm_1", fx.head.vault_id, "plugin_ci", "deploy:staging", fx.owner_sub, fx.owner_sign_sk, 1700000000UL, false,
+  ) is Ok(_) else { panic("issue norm grant") }
+  guard issue_plugin_standing_grant(
+    store, "pg_wild_1", fx.head.vault_id, "plugin_ci", "github:*", fx.owner_sub, fx.owner_sign_sk, 1700000000UL, true,
+  ) is Ok(_) else { panic("issue wildcard grant") }
+
+  must(authorize_plugin_standing(store, fx.head.vault_id, "pg_safe_1", "plugin_ci", "github:token", fx.owner_sign_pk, true) is Ok(_), "in-scope exact safe")
+  must(authorize_plugin_standing(store, fx.head.vault_id, "pg_norm_1", "plugin_ci", "deploy:staging", fx.owner_sign_pk, false) is Ok(_), "in-scope exact norm")
+  must(authorize_plugin_standing(store, fx.head.vault_id, "pg_wild_1", "plugin_ci", "github:token", fx.owner_sign_pk, true) is Err(.Unauthorized("grant_scope_exceeded")), "wildcard must not expand")
+  must(authorize_plugin_standing(store, fx.head.vault_id, "pg_safe_1", "plugin_ci", "aws:root", fx.owner_sign_pk, true) is Err(.Unauthorized(_)), "out-of-scope blocked")
+  must(authorize_plugin_standing(store, fx.head.vault_id, "pg_safe_1", "other_plugin", "github:token", fx.owner_sign_pk, true) is Err(.Unauthorized(_)), "wrong plugin blocked")
+  must(authorize_plugin_standing(store, fx.head.vault_id, "pg_safe_1", "plugin_ci", "github:token", fx.caller_sign_pk, true) is Err(.Unauthorized(_)), "wrong author pk blocked")
+
+  // Revoke immediately invalidates access and blocks re-issuing same grant_id.
+  must(revoke_plugin_standing_grant(store, fx.head.vault_id, "pg_safe_1") is Ok(()), "revoke succeeds")
+  must(authorize_plugin_standing(store, fx.head.vault_id, "pg_safe_1", "plugin_ci", "github:token", fx.owner_sign_pk, true) is Err(.Unauthorized("grant_revoked")), "revoked grant immediately unauthorized")
+  must(
+    issue_plugin_standing_grant(
+      store, "pg_safe_1", fx.head.vault_id, "plugin_ci", "github:token", fx.owner_sub, fx.owner_sign_sk, 1700000001UL, true,
+    ) is Err(.Unauthorized("grant_revoked")),
+    "revoked grant_id cannot be re-issued",
+  )
+}
+
+test "Q1 org auto-join wraps epoch keys and hard-blocks PinnedKeyMismatch" {
+  let fx = build_fixture(Some("org_acme"))
+  let bob_enc = make_hybrid_key(601)
+  let (bob_sign_pk, _) = make_sign_pair(603)
+  let (bob_rec_pk, _) = make_sign_pair(605)
+  let bob = OrgDirectoryMember::{
+    sub: "bob",
+    role: .Member,
+    user_enc_pk: bob_enc.share,
+    user_sign_pk: bob_sign_pk,
+    recovery_sign_pk: bob_rec_pk,
+    key_version: 1UL,
+    rejoin_proof: None,
+  }
+  guard sync_org_directory(
+    fx.manifest, fx.head, fx.pins, fx.owner_sub, fx.epoch_key, [], [bob], make_rng(610),
+  ) is Ok(synced) else { panic("auto-join bob") }
+  must(synced.added_subs.length() == 1 && synced.added_subs[0] == "bob", "bob auto-joined")
+  must(synced.manifest.members.length() == 2, "two members")
+  // Bob unseals his wrapped epoch key without any invite link.
+  let mut bob_key_opt : Option[Bytes] = None
+  for wk in synced.manifest.epoch_keys {
+    if wk.sub == "bob" && wk.epoch == synced.manifest.key_epoch {
+      let aad = match p4::p4_epoch_key_aad(synced.head.vault_id, wk.epoch, "bob") { Ok(a) => a; Err(_) => panic("aad") }
+      match p4::p4_open_hybrid(bob_enc, aad, wk.boxed) {
+        Ok(k) => bob_key_opt = Some(k)
+        Err(_) => panic("bob unwrap failed")
+      }
+    }
+  }
+  must(bob_key_opt == Some(fx.epoch_key), "bob recovered exact epoch key")
+
+  // Repeated sync preserves pins.
+  guard sync_org_directory(
+    synced.manifest, synced.head, synced.pins, fx.owner_sub, fx.epoch_key, [], [bob], make_rng(620),
+  ) is Ok(again) else { panic("idempotent org sync") }
+  must(again.added_subs.length() == 0, "no duplicate join")
+
+  // Unendorsed key swap for bob -> hard PinnedKeyMismatch("bob")!
+  let evil_enc = make_hybrid_key(699)
+  let evil_bob = OrgDirectoryMember::{ ..bob, user_enc_pk: evil_enc.share }
+  must(
+    sync_org_directory(
+      again.manifest, again.head, again.pins, fx.owner_sub, fx.epoch_key, [], [evil_bob], make_rng(630),
+    ) is Err(.PinnedKeyMismatch("bob")),
+    "unendorsed enc_pk change must trigger PinnedKeyMismatch",
+  )
+  let (evil_sign, _) = make_sign_pair(698)
+  let evil_bob2 = OrgDirectoryMember::{ ..bob, user_sign_pk: evil_sign }
+  must(
+    sync_org_directory(
+      again.manifest, again.head, again.pins, fx.owner_sub, fx.epoch_key, [], [evil_bob2], make_rng(640),
+    ) is Err(.PinnedKeyMismatch("bob")),
+    "unendorsed sign_pk change must trigger PinnedKeyMismatch",
+  )
+  let (evil_rec, _) = make_sign_pair(697)
+  let evil_bob3 = OrgDirectoryMember::{ ..bob, recovery_sign_pk: evil_rec }
+  must(
+    sync_org_directory(
+      again.manifest, again.head, again.pins, fx.owner_sub, fx.epoch_key, [], [evil_bob3], make_rng(650),
+    ) is Err(.PinnedKeyMismatch("bob")),
+    "unendorsed recovery_sign_pk change must trigger PinnedKeyMismatch",
+  )
+  bob_enc.zeroize()
+  evil_enc.zeroize()
+}
+
+test "7-step shadow migration: recovery reuse, idempotent resume, blob overflow, parity gate, rollback, archive" {
+  let fx = build_fixture(Some("org_acme"))
+  // Reuse existing Monoid 24-word encryption recovery public key derived from 32-byte entropy.
+  let entropy = fill_bytes(32, 701)
+  guard vault_core::recovery_pair(entropy) is Ok((legacy_rec_pub, legacy_rec_sk)) else {
+    panic("legacy recovery_pair")
+  }
+  guard p4::p4_seal_monoid_recovery(legacy_rec_pub, "recover_check".to_bytes(), "ctx".to_bytes(), fill_bytes(32, 702), fill_bytes(32, 703)) is Ok(sealed_rec) else {
+    panic("p4_seal_monoid_recovery must accept vault_core::recovery_pair pubkey")
+  }
+  guard p4::p4_open_monoid_recovery(legacy_rec_sk, sealed_rec, "ctx".to_bytes()) is Ok(opened_rec) else {
+    panic("p4_open_monoid_recovery must open with Monoid recovery key")
+  }
+  must(opened_rec == "recover_check".to_bytes(), "recovery envelope round-trip exact")
+  vault_core::zero_bytes(legacy_rec_sk)
+
+  // Verify exact prompt deterministic ID formula.
+  let expected_id = crypto::sha256_hex("droppass/migrate/v1/item:ws_alpha:item_small".to_bytes()).slice(0, 32)
+  must(legacy_migrate_item_id("ws_alpha", "item_small") == expected_id, "exact legacy item ID formula")
+  must(
+    typed_migrate_item_id(.Personal, "ws_alpha", fx.head.vault_id, "item_small") !=
+    typed_migrate_item_id(.Shared, "ws_alpha", fx.head.vault_id, "item_small"),
+    "typed 3-class ID separates Personal vs Shared",
+  )
+
+  let big_secret = fill_bytes(65536, 711)
+  let grant_store = new_plugin_grant_store()
+  guard issue_plugin_standing_grant(
+    grant_store, "pg_mig_1", fx.head.vault_id, "plugin_ci", "ci:read", fx.owner_sub, fx.owner_sign_sk, 1700000000UL, false,
+  ) is Ok(active_g) else { panic("issue active") }
+  guard issue_plugin_standing_grant(
+    grant_store, "pg_mig_rev", fx.head.vault_id, "plugin_old", "old:read", fx.owner_sub, fx.owner_sign_sk, 1700000000UL, false,
+  ) is Ok(rev_g) else { panic("issue rev") }
+  let rev_g = PluginStandingGrant::{ ..rev_g, revoked: true }
+
+  let bob_enc = make_hybrid_key(721)
+  let (bob_sign_pk, _) = make_sign_pair(723)
+  let (bob_rec_pk, _) = make_sign_pair(725)
+  let source = LegacyVaultSnapshot::{
+    ws: "ws_alpha",
+    vault_id: fx.head.vault_id,
+    vault_kind: .Shared,
+    recovery_pub: legacy_rec_pub,
+    items: [
+      LegacyVaultItem::{ old_item_id: "item_small", ver: 1UL, is_tombstone: false, plaintext: "super_secret_plaintext_123".to_bytes() },
+      LegacyVaultItem::{ old_item_id: "item_big", ver: 1UL, is_tombstone: false, plaintext: big_secret },
+      // Duplicate older live version followed by tombstone: tombstone MUST win!
+      LegacyVaultItem::{ old_item_id: "item_del", ver: 1UL, is_tombstone: false, plaintext: "deleted_data".to_bytes() },
+      LegacyVaultItem::{ old_item_id: "item_del", ver: 2UL, is_tombstone: true, plaintext: Bytes::new(0) },
+    ],
+    members: [
+      OrgDirectoryMember::{
+        sub: "bob",
+        role: .Member,
+        user_enc_pk: bob_enc.share,
+        user_sign_pk: bob_sign_pk,
+        recovery_sign_pk: bob_rec_pk,
+        key_version: 1UL,
+        rejoin_proof: None,
+      },
+    ],
+    plugin_grants: [active_g, rev_g],
+    read_only: false,
+    archive_until_unix: None,
+  }
+  let ctx = new_migration_context("ws_alpha", fx.head.vault_id)
+  let shadow = new_shadow_vault_store(fx.head.vault_id)
+  let rng = make_rng(750)
+
+  // Step 1: Lock source & reuse legacy recovery_pub (also persisted onto shadow).
+  guard migrate_step1_lock_source(ctx, source, shadow=Some(shadow)) is Ok(locked_src) else { panic("step1") }
+  must(locked_src.read_only && ctx.reused_recovery_pub == legacy_rec_pub && shadow.reused_recovery_pub == legacy_rec_pub, "reused legacy 24-word recovery pubkey bound to shadow")
+
+  // Step 2: Deterministic ID map (deduplicates item_del to 3 unique items, preserves 1 tombstone).
+  guard migrate_step2_map_ids(ctx, locked_src) is Ok(mapped_n) else { panic("step2") }
+  must(mapped_n == 3 && ctx.p4_state.tombstones_preserved == 1, "dedup + tombstone preserved")
+
+  // Step 3: Interrupt after 1 item, then resume to complete remaining 2, then rerun idempotently.
+  guard migrate_step3_write_shadow(ctx, locked_src, shadow, fx.epoch_key, rng, 1) is Ok(b1) else { panic("step3 batch 1") }
+  must(b1 == 1 && ctx.phase == .IdsMapped, "partial batch stays resumable")
+  guard migrate_step3_write_shadow(ctx, locked_src, shadow, fx.epoch_key, rng, 0) is Ok(b2) else { panic("step3 batch 2") }
+  must(b2 == 2 && shadow.records.length() == 3 && ctx.phase == .ShadowWritten, "resumed batch completes")
+  guard migrate_step3_write_shadow(ctx, locked_src, shadow, fx.epoch_key, rng, 0) is Ok(b3) else { panic("step3 rerun") }
+  must(b3 == 0 && shadow.records.length() == 3, "idempotent rerun writes 0 duplicates")
+
+  // Zero plaintext stored in shadow record ciphertext!
+  let small_pid = legacy_migrate_item_id("ws_alpha", "item_small")
+  let small_rec = match shadow.records.get(small_pid) { Some(r) => r; None => panic("missing small rec") }
+  must(!small_rec.ciphertext.to_string().contains("super_secret_plaintext_123"), "zero plaintext in shadow ciphertext")
+  let big_pid = legacy_migrate_item_id("ws_alpha", "item_big")
+  let big_rec = match shadow.records.get(big_pid) { Some(r) => r; None => panic("missing big rec") }
+  must(big_rec.blob_ref.is_some() && shadow.blobs.length() == 1, "large attachment overflowed to encrypted blob")
+
+  // Step 4: Migrate org members & plugin grants (preserves revoked state).
+  guard migrate_step4_members_and_grants(
+    ctx, locked_src, shadow, fx.manifest, fx.head, fx.pins, fx.owner_sub, fx.epoch_key, rng,
+  ) is Ok(synced) else { panic("step4") }
+  must(synced.manifest.members.length() == 2, "member migrated")
+  must(authorize_plugin_standing(shadow.migrated_grants, fx.head.vault_id, "pg_mig_1", "plugin_ci", "ci:read", fx.owner_sign_pk, false) is Ok(_), "active grant migrated")
+  must(authorize_plugin_standing(shadow.migrated_grants, fx.head.vault_id, "pg_mig_rev", "plugin_old", "old:read", fx.owner_sign_pk, false) is Err(.Unauthorized("grant_revoked")), "revoked grant stays revoked")
+
+  // Step 5a: Tamper 1 byte in shadow ciphertext -> parity fails and BLOCKS Step 6 cutover!
+  let bad_ct = bytes_copy(small_rec.ciphertext)
+  bad_ct[0] = ((bad_ct[0].to_int() ^ 0x55) & 255) as Byte
+  shadow.records.set(small_pid, ShadowEncryptedRecord::{ ..small_rec, ciphertext: bad_ct })
+  guard migrate_step5_verify_parity(ctx, locked_src, shadow, fx.epoch_key) is Ok(false) else { panic("tampered parity must fail") }
+  must(ctx.mismatch_count == 1 && migrate_step6_atomic_cutover(ctx) is Err(.InvalidTransition), "parity mismatch blocks cutover")
+
+  // Restore clean ciphertext -> parity passes.
+  shadow.records.set(small_pid, small_rec)
+  guard migrate_step5_verify_parity(ctx, locked_src, shadow, fx.epoch_key) is Ok(true) else { panic("clean parity passes") }
+  must(ctx.mismatch_count == 0 && ctx.verified_count == 3 && ctx.phase == .ParityVerified, "100% parity verified")
+
+  // Step 6: Atomic cutover + safe rollback + re-cutover.
+  must(migrate_step6_atomic_cutover(ctx) is Ok(.Profile4Shadow), "cutover active")
+  must(migrate_rollback_cutover(ctx) is Ok(.LegacySource), "rollback reverts safely")
+  must(migrate_step6_atomic_cutover(ctx) is Ok(.Profile4Shadow), "re-cutover succeeds")
+
+  // Step 7: Archive source read-only with retention window; source never deleted.
+  guard migrate_step7_archive_source(ctx, locked_src, 1700004000UL, 0UL) is Ok(archived) else { panic("step7") }
+  must(archived.read_only && !ctx.source_deleted, "source archived read-only and never deleted")
+  must(archived.archive_until_unix == Some(1700004000UL + DEFAULT_ARCHIVE_RETENTION_SECS), "30-day archive window set")
+  must(archived.items.length() == 4, "all source items retained")
+  bob_enc.zeroize()
+}
+
+test "Q3 rejects disk key reuse as req_eph_pk and Q2 revoked grant blocks approval CAS" {
+  let fx = build_fixture(Some("org_acme"))
+  let (clock, now) = make_clock(1700005000UL)
+  // 1) Reusing caller_disk_pk as req_eph_pk MUST be rejected with InvalidKey.
+  let bad_req = p4::ApprovalRequestP4::{
+    req_id: "req_disk_reuse",
+    vault_id: fx.head.vault_id,
+    caller_id: fx.caller_id,
+    source: .MonoidChat,
+    grant_kind: .Once,
+    request_envelope: "opaque".to_bytes(),
+    created_at: now[0],
+    ttl_secs: 600UL,
+    req_eph_pk: fx.caller_disk_pk,
+    eph_is_memory_only: true,
+    caller_signature: Bytes::new(0),
+  }
+  guard p4::p4_sign_approval_request(bad_req, fx.caller_sign_sk) is Ok(signed_bad) else {
+    panic("sign bad req")
+  }
+  must(
+    p4::p4_validate_ephemeral_not_disk_key(signed_bad, fx.caller_disk_pk) is Err(.InvalidKey),
+    "req_eph_pk == caller_disk_pk MUST be rejected",
+  )
+
+  // 2) Revoked standing plugin grant MUST block decide_approval_cas.
+  let store = new_plugin_grant_store()
+  guard issue_plugin_standing_grant(
+    store, "pg_gate_1", fx.head.vault_id, "plugin_ci", "ci:deploy", fx.owner_sub, fx.owner_sign_sk, now[0], true,
+  ) is Ok(pg_entry) else { panic("issue grant") }
+  must(revoke_plugin_standing_grant(store, fx.head.vault_id, "pg_gate_1") is Ok(()), "revoke")
+  let bridge = new_unconfigured_bridge(clock, make_rng(810))
+  let eph = make_hybrid_key(812)
+  let req_ok = p4::ApprovalRequestP4::{
+    req_id: "req_rev_grant",
+    vault_id: fx.head.vault_id,
+    caller_id: fx.caller_id,
+    source: .MonoidChat,
+    grant_kind: .PluginStanding("plugin_ci", "ci:deploy"),
+    request_envelope: "opaque".to_bytes(),
+    created_at: now[0],
+    ttl_secs: 600UL,
+    req_eph_pk: eph.share,
+    eph_is_memory_only: true,
+    caller_signature: Bytes::new(0),
+  }
+  guard p4::p4_sign_approval_request(req_ok, fx.caller_sign_sk) is Ok(signed_ok) else {
+    panic("sign req_ok")
+  }
+  let dto = ApprovalRecordDto::{
+    req_id: signed_ok.req_id,
+    vault_id: signed_ok.vault_id,
+    caller_id: signed_ok.caller_id,
+    source: "monoid_chat",
+    grant_kind: format_grant_kind_text(signed_ok.grant_kind),
+    request_envelope: signed_ok.request_envelope,
+    created_at: signed_ok.created_at,
+    ttl_secs: signed_ok.ttl_secs,
+    req_eph_pk_hash: p4::p4_pk_hash(signed_ok.req_eph_pk),
+    req_eph_pk: signed_ok.req_eph_pk,
+    eph_is_memory_only: true,
+    caller_signature: signed_ok.caller_signature,
+    caller_sign_pk: fx.caller_sign_pk,
+    registered_by: fx.owner_sub,
+    registration_sig: fx.caller_cred.registration_sig,
+    status: "pending",
+    decision: None,
+    decided_by: None,
+    decided_at: None,
+    response_envelope: None,
+    approver_signature: None,
+    blob_ref: None,
+  }
+  must(
+    decide_approval_cas(
+      bridge, dto, fx.caller_cred, fx.head, fx.manifest, fx.pins,
+      .Approved, fx.owner_sub, fx.owner_sign_sk, [], revoked_grant_ids_for_vault(store, fx.head.vault_id), Some(pg_entry.grant), "tok".to_bytes(),
+    ) is Err(.Unauthorized(_)),
+    "revoked standing grant must fail closed in decide_approval_cas",
+  )
+  eph.zeroize()
+}

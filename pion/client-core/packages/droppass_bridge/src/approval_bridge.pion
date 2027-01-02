@@ -1,0 +1,903 @@
+// Q3: Dual-end mutual approval single-commit-point CAS bridge + offline Mesh fallback.
+// Wraps `AFK-surf/droppass@5f469f948ff2ae40f1509dcc89156e52f0fd88ac` Profile 4 (`droppass_profile4`):
+// - Memory-only one-time `req_eph_pk` (strictly != disk identity key, zeroized after use)
+// - Configurable TTL capped at 86400s (24h)
+// - Automatic encrypted Blob overflow above 32 KiB (`{blob_ref, sha256, size}` + SHA-256 check)
+// - `200 OK` wins CAS -> local/station grant proceeds and card settles
+// - `409 already_decided` loses CAS -> NEVER double-grant; returns terminal state to `vault_settled`
+// - Offline/timeout -> explicit Mesh fallback while preserving `req_id` idempotency against replay
+
+import "base_codec"
+import "droppass_profile4" as p4
+import "mlkem768"
+import "protocol"
+import "sync"
+
+pub struct PendingChatApproval {
+  pub request : p4::ApprovalRequestP4
+  pub eph_key : mlkem768::X25519MlKem768ClientKey
+  pub record : ApprovalRecordDto
+}
+
+pub fn zero_pending_chat_approval(pending : PendingChatApproval) -> Unit {
+  pending.eph_key.zeroize()
+}
+
+pub enum BridgeDecisionOutcome {
+  /// Monoid won the single-commit-point CAS (`200 OK`).
+  Won(ApprovalRecordDto)
+  /// DropPass app decided first (`409 already_decided`); caller must settle card with terminal state
+  /// and MUST NOT post a duplicate station grant.
+  LostAlreadyDecided(ApprovalRecordDto)
+  /// Remote relay unreachable/timed out; caller falls back to existing Monoid Mesh path.
+  OfflineFallback(String, String)
+}
+
+pub struct LocalDecisionRecord {
+  pub req_id : String
+  pub decision : p4::ApprovalDecisionP4
+  pub decided_by : String
+  pub decided_at : UInt64
+  pub via_offline : Bool
+  pub blob_ref : Option[String]
+}
+
+pub struct DroppassBridgeConfig {
+  pub base_url : String
+  pub bearer_token : Option[String]
+  pub timeout_ms : Int
+}
+
+pub struct DroppassApprovalBridge {
+  pub config : Option[DroppassBridgeConfig]
+  pub transport : BridgeTransport
+  pub rng : BridgeRng
+  pub clock : BridgeClock
+  /// In-memory idempotency ledger keyed by `req_id` (prevents double-decision/replay).
+  pub local_decisions : Map[String, LocalDecisionRecord]
+  /// Uncommitted local fallback decisions staged by `bridge_as_sync_hook` until
+  /// `commit_hook_decision(bridge, req_id, true)` confirms station delivery succeeded.
+  pub pending_local_decisions : Map[String, LocalDecisionRecord]
+  /// Active bridged Monoid chat requests keyed by `req_id`.
+  pub active_requests : Map[String, ApprovalRecordDto]
+  /// Optional per-request signing context for `sync::DroppassApprovalHook` integration.
+  pub hook_contexts : Map[String, HookApprovalContext]
+}
+
+pub struct HookApprovalContext {
+  pub approval : ApprovalRecordDto
+  pub caller_cred : p4::CallerCredentialP4
+  pub head : p4::VaultHeadP4
+  pub manifest : p4::VaultManifest
+  pub pins : Array[p4::PinnedMemberKey]
+  pub decided_by : String
+  pub approver_sign_sk : Bytes
+  pub revoked_callers : Array[String]
+  pub revoked_grants : Array[String]
+  pub plugin_grant : Option[p4::PluginGrantP4]
+}
+
+pub fn zero_hook_approval_context(ctx : HookApprovalContext) -> Unit {
+  p4::p4_zero_bytes(ctx.approver_sign_sk)
+}
+
+/// Registers a per-request hook context using a defensive copy of `approver_sign_sk`
+/// so terminal eviction can safely zeroize the stored secret without wiping caller buffers.
+pub fn set_hook_context(bridge : DroppassApprovalBridge, req_id : String, ctx : HookApprovalContext) -> Unit {
+  let sk_copy = ctx.approver_sign_sk.slice(0, ctx.approver_sign_sk.length())
+  bridge.hook_contexts.set(req_id, HookApprovalContext::{ ..ctx, approver_sign_sk: sk_copy })
+}
+
+fn evict_terminal_state(bridge : DroppassApprovalBridge, req_id : String) -> Unit {
+  bridge.active_requests.remove(req_id)
+  if let Some(ctx) = bridge.hook_contexts.get(req_id) {
+    zero_hook_approval_context(ctx)
+    bridge.hook_contexts.remove(req_id)
+  }
+  bridge.pending_local_decisions.remove(req_id)
+}
+
+pub fn new_unconfigured_bridge(clock : BridgeClock, rng : BridgeRng) -> DroppassApprovalBridge {
+  let noop_transport = BridgeTransport::{
+    send: fn(_req : BridgeHttpRequest) -> Result[BridgeHttpResponse, BridgeError] {
+      Err(.TransportError("bridge_unconfigured"))
+    },
+  }
+  DroppassApprovalBridge::{
+    config: None,
+    transport: noop_transport,
+    rng,
+    clock,
+    local_decisions: Map::new(),
+    pending_local_decisions: Map::new(),
+    active_requests: Map::new(),
+    hook_contexts: Map::new(),
+  }
+}
+
+pub fn new_approval_bridge(
+  base_url : String,
+  bearer_token : Option[String],
+  transport : BridgeTransport,
+  rng : BridgeRng,
+  clock : BridgeClock,
+) -> Result[DroppassApprovalBridge, BridgeError] {
+  let origin = normalize_origin(base_url)?
+  Ok(DroppassApprovalBridge::{
+    config: Some(DroppassBridgeConfig::{
+      base_url: origin,
+      bearer_token,
+      timeout_ms: BRIDGE_HTTP_TIMEOUT_MS,
+    }),
+    transport,
+    rng,
+    clock,
+    local_decisions: Map::new(),
+    pending_local_decisions: Map::new(),
+    active_requests: Map::new(),
+    hook_contexts: Map::new(),
+  })
+}
+
+fn send_raw(
+  bridge : DroppassApprovalBridge,
+  method : String,
+  path : String,
+  extra_headers : Array[BridgeHeader],
+  body : Bytes,
+  include_bearer : Bool,
+) -> Result[BridgeHttpResponse, BridgeError] {
+  let cfg = match bridge.config {
+    Some(c) => c
+    None => return Err(.TransportError("bridge_unconfigured"))
+  }
+  let headers : Array[BridgeHeader] = []
+  if include_bearer {
+    if cfg.bearer_token is Some(tok) && tok != "" {
+      headers.push(BridgeHeader::{ name: "Authorization", value: "Bearer " + tok })
+    }
+  }
+  for h in extra_headers {
+    headers.push(h)
+  }
+  (bridge.transport.send)(BridgeHttpRequest::{
+    method,
+    url: cfg.base_url + path,
+    headers,
+    body,
+    timeout_ms: cfg.timeout_ms,
+  })
+}
+
+fn send_json(
+  bridge : DroppassApprovalBridge,
+  method : String,
+  path : String,
+  extra_headers : Array[BridgeHeader],
+  body_opt : Option[base_codec::Json],
+  include_bearer : Bool,
+) -> Result[BridgeHttpResponse, BridgeError] {
+  let headers : Array[BridgeHeader] = []
+  for h in extra_headers {
+    headers.push(h)
+  }
+  let body = match body_opt {
+    Some(j) => {
+      headers.push(BridgeHeader::{ name: "Content-Type", value: "application/json" })
+      base_codec::json_stringify(j).to_bytes()
+    }
+    None => Bytes::new(0)
+  }
+  send_raw(bridge, method, path, headers, body, include_bearer)
+}
+
+/// Registers a Monoid chat approval request on DropPass (`PUT /v4/approvals/:req_id`,
+/// `source = "monoid_chat"`). Always generates a fresh memory-only ephemeral X25519MLKEM768
+/// key pair and rejects reuse of `caller_disk_pk` or `ttl_secs > 86400`.
+pub fn register_chat_request(
+  bridge : DroppassApprovalBridge,
+  caller_token : String,
+  req_id : String,
+  vault_id : String,
+  caller_id : String,
+  caller_disk_pk : Bytes,
+  caller_sign_sk : Bytes,
+  approver_enc_pk : Bytes,
+  grant_kind : p4::GrantKindP4,
+  prompt_plaintext : Bytes,
+  ttl_secs : UInt64,
+) -> Result[PendingChatApproval, BridgeError] {
+  if caller_token == "" {
+    return Err(.InvalidInput("empty_caller_token"))
+  }
+  if !p4::p4_is_safe_ident(req_id) {
+    return Err(.InvalidInput("invalid_req_id"))
+  }
+  if ttl_secs == 0UL || ttl_secs > BRIDGE_MAX_TTL_SECS {
+    return Err(.InvalidFormat("ttl_exceeds_24h"))
+  }
+  let eph_mlkem_seed = next_random_bytes(bridge.rng, 64)?
+  let eph_x_seed = match next_random_bytes(bridge.rng, p4::P4_KEY_BYTES) {
+    Ok(b) => b
+    Err(e) => {
+      p4::p4_zero_bytes(eph_mlkem_seed)
+      return Err(e)
+    }
+  }
+  let eph_res = mlkem768::x25519_mlkem768_client_keygen(eph_mlkem_seed, eph_x_seed)
+  p4::p4_zero_bytes(eph_mlkem_seed)
+  p4::p4_zero_bytes(eph_x_seed)
+  let eph_key = match eph_res {
+    Ok(k) => k
+    Err(_) => return Err(.CryptoFailed)
+  }
+  let env_entropy = match next_seal_entropy(bridge.rng) {
+    Ok(e) => e
+    Err(e) => {
+      eph_key.zeroize()
+      return Err(e)
+    }
+  }
+  let env_res = p4::p4_seal_approval_request_envelope(
+    req_id,
+    vault_id,
+    caller_id,
+    approver_enc_pk,
+    prompt_plaintext,
+    env_entropy.mlkem_rand,
+    env_entropy.x25519_secret,
+    env_entropy.nonce,
+  )
+  zero_seal_entropy(env_entropy)
+  let req_env = match env_res {
+    Ok(b) => b
+    Err(e) => {
+      eph_key.zeroize()
+      return Err(map_p4_error(e))
+    }
+  }
+  let now = (bridge.clock.now_secs)()
+  let unsigned = p4::ApprovalRequestP4::{
+    req_id,
+    vault_id,
+    caller_id,
+    source: .MonoidChat,
+    grant_kind,
+    request_envelope: req_env,
+    created_at: now,
+    ttl_secs,
+    req_eph_pk: eph_key.share,
+    eph_is_memory_only: true,
+    caller_signature: Bytes::new(0),
+  }
+  let signed = match p4::p4_sign_approval_request(unsigned, caller_sign_sk) {
+    Ok(r) => r
+    Err(e) => {
+      eph_key.zeroize()
+      return Err(map_p4_error(e))
+    }
+  }
+  match p4::p4_validate_ephemeral_not_disk_key(signed, caller_disk_pk) {
+    Ok(()) => ()
+    Err(e) => {
+      eph_key.zeroize()
+      return Err(map_p4_error(e))
+    }
+  }
+  let headers = [BridgeHeader::{ name: "X-Caller-Token", value: caller_token }]
+  let resp = match send_json(bridge, "PUT", "/v4/approvals/" + req_id, headers, Some(encode_submit_approval_json(signed)), false) {
+    Ok(r) => r
+    Err(e) => {
+      eph_key.zeroize()
+      return Err(e)
+    }
+  }
+  if resp.status != 200 && resp.status != 201 {
+    eph_key.zeroize()
+    return Err(status_to_error(resp))
+  }
+  let parsed = match json_parse_bytes(resp.body) {
+    Ok(j) => match decode_approval_record_dto(j) {
+      Ok(dto) => dto
+      Err(e) => {
+        eph_key.zeroize()
+        return Err(e)
+      }
+    }
+    Err(e) => {
+      eph_key.zeroize()
+      return Err(e)
+    }
+  }
+  if parsed.req_id != req_id ||
+  parsed.vault_id != vault_id ||
+  parsed.caller_id != caller_id ||
+  parsed.source != "monoid_chat" ||
+  parsed.status != "pending" ||
+  !parsed.eph_is_memory_only ||
+  parsed.ttl_secs != ttl_secs ||
+  parsed.created_at != now ||
+  parsed.req_eph_pk_hash != p4::p4_pk_hash(eph_key.share) ||
+  !p4::p4_ct_eq(parsed.req_eph_pk, eph_key.share) ||
+  !p4::p4_ct_eq(parsed.caller_signature, signed.caller_signature) {
+    eph_key.zeroize()
+    return Err(.InvalidSignature)
+  }
+  bridge.active_requests.set(req_id, parsed)
+  Ok(PendingChatApproval::{ request: signed, eph_key, record: parsed })
+}
+
+pub fn fetch_approval(
+  bridge : DroppassApprovalBridge,
+  req_id : String,
+  caller_token : Option[String],
+) -> Result[ApprovalRecordDto, BridgeError] {
+  if !p4::p4_is_safe_ident(req_id) {
+    return Err(.InvalidInput("invalid_req_id"))
+  }
+  let headers : Array[BridgeHeader] = []
+  let include_bearer = match caller_token {
+    Some(tok) if tok != "" => {
+      headers.push(BridgeHeader::{ name: "X-Caller-Token", value: tok })
+      false
+    }
+    _ => true
+  }
+  let resp = send_json(bridge, "GET", "/v4/approvals/" + req_id, headers, None, include_bearer)?
+  if resp.status != 200 {
+    return Err(status_to_error(resp))
+  }
+  decode_approval_record_dto(json_parse_bytes(resp.body)?)
+}
+
+fn upload_blob(
+  bridge : DroppassApprovalBridge,
+  req_id : String,
+  blob_ref : String,
+  stored_blob : Bytes,
+) -> Result[String, BridgeError] {
+  let sha = p4::p4_sha256_hex(stored_blob)
+  let headers = [
+    BridgeHeader::{ name: "Content-Type", value: "application/octet-stream" },
+    BridgeHeader::{ name: "X-Blob-Sha256", value: sha },
+  ]
+  let resp = send_raw(bridge, "PUT", "/v4/approvals/" + req_id + "/blob/" + blob_ref, headers, stored_blob, true)?
+  if resp.status != 200 && resp.status != 201 {
+    return Err(status_to_error(resp))
+  }
+  Ok(sha)
+}
+
+fn download_blob(
+  bridge : DroppassApprovalBridge,
+  req_id : String,
+  blob_ref : String,
+  caller_token : Option[String],
+) -> Result[Bytes, BridgeError] {
+  if !p4::p4_is_safe_ident(req_id) || !p4::p4_is_safe_ident(blob_ref) {
+    return Err(.InvalidInput("invalid_blob_path"))
+  }
+  let headers : Array[BridgeHeader] = []
+  let include_bearer = match caller_token {
+    Some(tok) if tok != "" => {
+      headers.push(BridgeHeader::{ name: "X-Caller-Token", value: tok })
+      false
+    }
+    _ => true
+  }
+  let resp = send_raw(bridge, "GET", "/v4/approvals/" + req_id + "/blob/" + blob_ref, headers, Bytes::new(0), include_bearer)?
+  if resp.status != 200 {
+    return Err(status_to_error(resp))
+  }
+  Ok(resp.body)
+}
+
+fn find_manifest_member_for_verify(manifest : p4::VaultManifest, sub : String) -> Option[p4::VaultMember] {
+  for m in manifest.members {
+    if m.sub == sub {
+      return Some(m)
+    }
+  }
+  None
+}
+
+fn approval_resp_sign_body(
+  req : p4::ApprovalRequestP4,
+  decision : p4::ApprovalDecisionP4,
+  decided_by : String,
+  boxed : p4::HybridBox,
+) -> Result[Bytes, BridgeError] {
+  let boxed_cbor = match p4::p4_cbor_encode(p4::hybrid_box_value(boxed)) {
+    Ok(b) => b
+    Err(e) => return Err(map_p4_error(e))
+  }
+  match p4::p4_cbor_encode(.Array([
+    .Unsigned(p4::PROFILE4_VERSION),
+    .Text(p4::P4_APPROVAL_RESP_SIGN_CTX),
+    .Text(req.req_id),
+    .Text(req.vault_id),
+    .Text(p4::approval_decision_text(decision)),
+    .Text(decided_by),
+    .Text(p4::p4_sha256_hex(boxed_cbor)),
+  ])) {
+    Ok(b) => Ok(b)
+    Err(e) => Err(map_p4_error(e))
+  }
+}
+
+/// Verifies an untrusted terminal approval record returned by a DropPass relay (`200 OK`,
+/// `409 already_decided`, or `GET /v4/approvals/:req_id` reconciliation).
+/// - Requires `req_id`, `vault_id`, and `status == "resolved"`.
+/// - For `expired`: requires `now_unix >= created_at + ttl_secs` (overflow-safe).
+/// - For non-`expired`: decodes the response envelope, confirms the signer is an already-pinned
+///   member in `manifest` + `pins` (or the registered caller for `cancelled`), and verifies the
+///   ML-DSA-87 `approver_signature` over the canonical Profile 4 response body.
+/// Returns `Err(.InvalidSignature)` on any mismatch so callers NEVER settle cards or lock
+/// `local_decisions` on forged relay payloads.
+pub fn verify_terminal_approval_record(
+  approval : ApprovalRecordDto,
+  terminal : ApprovalRecordDto,
+  manifest : p4::VaultManifest,
+  pins : Array[p4::PinnedMemberKey],
+  caller_cred : p4::CallerCredentialP4,
+  now_unix : UInt64,
+) -> Result[(p4::ApprovalDecisionP4, String), BridgeError] {
+  if terminal.req_id != approval.req_id ||
+  terminal.vault_id != approval.vault_id ||
+  terminal.status != "resolved" {
+    return Err(.InvalidSignature)
+  }
+  let decision_str = match terminal.decision {
+    Some(s) => s
+    None => return Err(.InvalidSignature)
+  }
+  let decision = match parse_approval_decision_text(decision_str) {
+    Ok(d) => d
+    Err(_) => return Err(.InvalidSignature)
+  }
+  if decision == .Expired {
+    if !p4::p4k_approval_is_expired(approval.created_at, approval.ttl_secs, now_unix) {
+      return Err(.InvalidSignature)
+    }
+    let by = match terminal.decided_by { Some(u) => u; None => "" }
+    return Ok((.Expired, by))
+  }
+  let env = match approval_dto_to_response_envelope(terminal) {
+    Ok(e) => e
+    Err(_) => return Err(.InvalidSignature)
+  }
+  if env.req_id != approval.req_id ||
+  env.decision != decision ||
+  env.decided_by == "" ||
+  env.approver_signature.length() != p4::P4_MLDSA87_SIG_BYTES {
+    return Err(.InvalidSignature)
+  }
+  let req_p4 = match approval_dto_to_request(approval) {
+    Ok(r) => r
+    Err(_) => return Err(.InvalidSignature)
+  }
+  let sig_body = match approval_resp_sign_body(req_p4, env.decision, env.decided_by, env.boxed) {
+    Ok(b) => b
+    Err(_) => return Err(.InvalidSignature)
+  }
+  let caller_sig_ok = if env.decision == .Cancelled && env.decided_by == req_p4.caller_id {
+    match find_manifest_member_for_verify(manifest, caller_cred.registered_by) {
+      Some(reg) => {
+        match p4::p4_verify_member_pin(pins, reg.sub, reg.user_enc_pk, reg.user_sign_pk, reg.pinned_recovery_hash, reg.key_version) {
+          Ok(false) =>
+          p4::p4_verify_caller_credential(caller_cred, reg.user_sign_pk, req_p4.vault_id, req_p4.caller_id) &&
+          p4::p4_mldsa87_verify(sig_body, env.approver_signature, caller_cred.caller_sign_pk, p4::P4_APPROVAL_RESP_SIGN_CTX)
+          _ => false
+        }
+      }
+      None => false
+    }
+  } else {
+    false
+  }
+  if caller_sig_ok {
+    return Ok((env.decision, env.decided_by))
+  }
+  match find_manifest_member_for_verify(manifest, env.decided_by) {
+    Some(approver) => {
+      match p4::p4_verify_member_pin(pins, approver.sub, approver.user_enc_pk, approver.user_sign_pk, approver.pinned_recovery_hash, approver.key_version) {
+        Ok(false) => {
+          if p4::p4_mldsa87_verify(sig_body, env.approver_signature, approver.user_sign_pk, p4::P4_APPROVAL_RESP_SIGN_CTX) {
+            Ok((env.decision, env.decided_by))
+          } else {
+            Err(.InvalidSignature)
+          }
+        }
+        _ => Err(.InvalidSignature)
+      }
+    }
+    None => Err(.InvalidSignature)
+  }
+}
+
+fn verify_won_approval_record(
+  approval : ApprovalRecordDto,
+  terminal : ApprovalRecordDto,
+  manifest : p4::VaultManifest,
+  pins : Array[p4::PinnedMemberKey],
+  caller_cred : p4::CallerCredentialP4,
+  now_unix : UInt64,
+  expected_decision : p4::ApprovalDecisionP4,
+  expected_decided_by : String,
+  expected_sig : Bytes,
+) -> Result[Unit, BridgeError] {
+  let (term_dec, term_by) = verify_terminal_approval_record(approval, terminal, manifest, pins, caller_cred, now_unix)?
+  if term_dec != expected_decision || term_by != expected_decided_by {
+    return Err(.InvalidSignature)
+  }
+  match terminal.approver_signature {
+    Some(sig) if p4::p4_ct_eq(sig, expected_sig) => Ok(())
+    _ => Err(.InvalidSignature)
+  }
+}
+
+fn record_local_terminal(
+  bridge : DroppassApprovalBridge,
+  req_id : String,
+  decision : p4::ApprovalDecisionP4,
+  decided_by : String,
+  decided_at : UInt64,
+  via_offline : Bool,
+  blob_ref : Option[String],
+) -> Unit {
+  if bridge.local_decisions.get(req_id).is_some() {
+    return
+  }
+  bridge.local_decisions.set(req_id, LocalDecisionRecord::{
+    req_id,
+    decision,
+    decided_by,
+    decided_at,
+    via_offline,
+    blob_ref,
+  })
+}
+
+fn stage_or_record_offline(
+  bridge : DroppassApprovalBridge,
+  req_id : String,
+  decision : p4::ApprovalDecisionP4,
+  decided_by : String,
+  decided_at : UInt64,
+  blob_ref : Option[String],
+  defer_local_record : Bool,
+) -> Unit {
+  if defer_local_record {
+    bridge.pending_local_decisions.set(req_id, LocalDecisionRecord::{
+      req_id,
+      decision,
+      decided_by,
+      decided_at,
+      via_offline: true,
+      blob_ref,
+    })
+    return
+  }
+  record_local_terminal(bridge, req_id, decision, decided_by, decided_at, true, blob_ref)
+  bridge.active_requests.remove(req_id)
+}
+
+/// Commits or discards a deferred `OfflineFallback` decision after the local/station write finishes.
+/// When `succeeded == true`, locks `local_decisions` and evicts/zeroizes request context.
+/// When `succeeded == false`, discards the staged entry so transient station errors never lock `req_id`.
+pub fn commit_hook_decision(bridge : DroppassApprovalBridge, req_id : String, succeeded : Bool) -> Unit {
+  if !succeeded {
+    bridge.pending_local_decisions.remove(req_id)
+    return
+  }
+  if let Some(pending) = bridge.pending_local_decisions.get(req_id) {
+    record_local_terminal(bridge, pending.req_id, pending.decision, pending.decided_by, pending.decided_at, pending.via_offline, pending.blob_ref)
+  }
+  evict_terminal_state(bridge, req_id)
+}
+
+fn reconcile_ambiguous_decision(
+  bridge : DroppassApprovalBridge,
+  approval : ApprovalRecordDto,
+  manifest : p4::VaultManifest,
+  pins : Array[p4::PinnedMemberKey],
+  caller_cred : p4::CallerCredentialP4,
+  now : UInt64,
+  local_decision : p4::ApprovalDecisionP4,
+  local_decided_by : String,
+  local_sig : Bytes,
+  cause : BridgeError,
+) -> Result[BridgeDecisionOutcome, BridgeError] {
+  let latest = match fetch_approval(bridge, approval.req_id, None) {
+    Ok(dto) => dto
+    Err(fe) => return Err(.OutcomeUnknown(bridge_error_message(cause) + "; reconcile_failed: " + bridge_error_message(fe)))
+  }
+  if latest.status != "resolved" {
+    return Err(.OutcomeUnknown("ambiguous_write_still_pending"))
+  }
+  let (term_dec, term_by) = verify_terminal_approval_record(approval, latest, manifest, pins, caller_cred, now)?
+  let is_our_commit = term_dec == local_decision &&
+  term_by == local_decided_by &&
+  match latest.approver_signature { Some(s) => p4::p4_ct_eq(s, local_sig); None => false }
+  record_local_terminal(bridge, approval.req_id, term_dec, term_by, now, false, latest.blob_ref)
+  evict_terminal_state(bridge, approval.req_id)
+  if is_our_commit {
+    Ok(.Won(latest))
+  } else {
+    Ok(.LostAlreadyDecided(latest))
+  }
+}
+
+/// Submits a single-commit-point CAS decision to DropPass (`/v4/approvals/:req_id/decision`).
+/// - Rejects replay of any `req_id` already decided locally with `Err(.AlreadyDecided(...))`.
+/// - Enforces TTL against `bridge.clock.now_secs()`.
+/// - Automatically encrypts & uploads >32 KiB payloads via `/v4/approvals/:req_id/blob/:blob_ref`.
+/// - On HTTP 200: verifies the returned terminal signature matches our decision before returning `.Won`.
+/// - On HTTP 409 `already_decided`: cryptographically verifies the winner terminal before returning
+///   `.LostAlreadyDecided(terminal)` (invalid signature fails closed without settling or locking).
+/// - On HTTP 504 / 5xx ambiguous write: reconciles via `GET /v4/approvals/:req_id` instead of blindly
+///   falling back to Mesh and double-granting.
+/// - On definite offline/unreachable (`TransportError` or unconfigured): returns `.OfflineFallback`.
+pub fn decide_approval_cas(
+  bridge : DroppassApprovalBridge,
+  approval : ApprovalRecordDto,
+  caller_cred : p4::CallerCredentialP4,
+  head : p4::VaultHeadP4,
+  manifest : p4::VaultManifest,
+  pins : Array[p4::PinnedMemberKey],
+  decision : p4::ApprovalDecisionP4,
+  decided_by : String,
+  approver_sign_sk : Bytes,
+  revoked_callers : Array[String],
+  revoked_grants : Array[String],
+  plugin_grant_opt : Option[p4::PluginGrantP4],
+  payload_plain : Bytes,
+  defer_local_record~ : Bool = false,
+) -> Result[BridgeDecisionOutcome, BridgeError] {
+  if let Some(prev) = bridge.local_decisions.get(approval.req_id) {
+    return Err(.AlreadyDecided(p4::approval_decision_text(prev.decision)))
+  }
+  let now = (bridge.clock.now_secs)()
+  let req_p4 = approval_dto_to_request(approval)?
+  if p4::p4k_approval_is_expired(req_p4.created_at, req_p4.ttl_secs, now) {
+    return Err(.RequestExpired)
+  }
+  let needs_blob = decision == .Approved && payload_plain.length() > BRIDGE_INLINE_MAX_BYTES
+  let (blob_ref_opt, blob_key_opt, blob_nonce_opt) = if needs_blob {
+    let bref = next_random_hex(bridge.rng, BRIDGE_BLOB_REF_RANDOM_BYTES)?
+    let bkey = next_random_bytes(bridge.rng, p4::P4_KEY_BYTES)?
+    let bnonce = match next_random_bytes(bridge.rng, p4::P4_NONCE_BYTES) {
+      Ok(n) => n
+      Err(e) => {
+        p4::p4_zero_bytes(bkey)
+        return Err(e)
+      }
+    }
+    (Some(bref), Some(bkey), Some(bnonce))
+  } else {
+    (None, None, None)
+  }
+  let resp_entropy = match next_seal_entropy(bridge.rng) {
+    Ok(e) => e
+    Err(e) => {
+      if blob_key_opt is Some(k) { p4::p4_zero_bytes(k) }
+      if blob_nonce_opt is Some(n) { p4::p4_zero_bytes(n) }
+      return Err(e)
+    }
+  }
+  let seal_res = p4::p4_seal_approval_response(
+    req_p4,
+    caller_cred,
+    head,
+    manifest,
+    pins,
+    decision,
+    decided_by,
+    approver_sign_sk,
+    now,
+    revoked_callers,
+    revoked_grants,
+    plugin_grant_opt,
+    payload_plain,
+    blob_ref_opt,
+    blob_key_opt,
+    blob_nonce_opt,
+    resp_entropy.mlkem_rand,
+    resp_entropy.x25519_secret,
+    resp_entropy.nonce,
+  )
+  zero_seal_entropy(resp_entropy)
+  if blob_key_opt is Some(k) { p4::p4_zero_bytes(k) }
+  if blob_nonce_opt is Some(n) { p4::p4_zero_bytes(n) }
+  let (resp_env, maybe_blob) = match seal_res {
+    Ok(pair) => pair
+    Err(e) => return Err(map_p4_error(e))
+  }
+  if bridge.config.is_none() {
+    stage_or_record_offline(bridge, approval.req_id, decision, decided_by, now, blob_ref_opt, defer_local_record)
+    return Ok(.OfflineFallback(approval.req_id, "bridge_unconfigured"))
+  }
+  let mut uploaded_sha : Option[String] = None
+  if maybe_blob is Some(stored_blob) {
+    match blob_ref_opt {
+      Some(bref) => match upload_blob(bridge, approval.req_id, bref, stored_blob) {
+        Ok(sha) => uploaded_sha = Some(sha)
+        Err(.VersionConflict("request_not_pending")) => {
+          match fetch_approval(bridge, approval.req_id, None) {
+            Ok(latest) if latest.status == "resolved" => {
+              let (term_dec, term_by) = verify_terminal_approval_record(approval, latest, manifest, pins, caller_cred, now)?
+              record_local_terminal(bridge, approval.req_id, term_dec, term_by, now, false, latest.blob_ref)
+              evict_terminal_state(bridge, approval.req_id)
+              return Ok(.LostAlreadyDecided(latest))
+            }
+            Ok(_) => return Err(.VersionConflict("request_not_pending"))
+            Err(fe) => return Err(.OutcomeUnknown("request_not_pending_reconcile_failed: " + bridge_error_message(fe)))
+          }
+        }
+        Err(e) if is_ambiguous_write_error(e) =>
+        return reconcile_ambiguous_decision(
+          bridge, approval, manifest, pins, caller_cred, now, decision, decided_by, resp_env.approver_signature, e,
+        )
+        Err(e) if is_definite_offline_error(e) => {
+          stage_or_record_offline(bridge, approval.req_id, decision, decided_by, now, blob_ref_opt, defer_local_record)
+          return Ok(.OfflineFallback(approval.req_id, bridge_error_message(e)))
+        }
+        Err(e) => return Err(e)
+      }
+      None => return Err(.CryptoFailed)
+    }
+  }
+  let resp_env_bytes = match p4::p4_cbor_encode(p4::hybrid_box_value(resp_env.boxed)) {
+    Ok(b) => b
+    Err(e) => return Err(map_p4_error(e))
+  }
+  let body = encode_decision_json(resp_env.decision, resp_env_bytes, resp_env.approver_signature, blob_ref_opt, uploaded_sha)
+  let resp = match send_json(bridge, "PUT", "/v4/approvals/" + approval.req_id + "/decision", [], Some(body), true) {
+    Ok(r) => r
+    Err(e) if is_ambiguous_write_error(e) =>
+    return reconcile_ambiguous_decision(
+      bridge, approval, manifest, pins, caller_cred, now, decision, decided_by, resp_env.approver_signature, e,
+    )
+    Err(e) if is_definite_offline_error(e) => {
+      stage_or_record_offline(bridge, approval.req_id, decision, decided_by, now, blob_ref_opt, defer_local_record)
+      return Ok(.OfflineFallback(approval.req_id, bridge_error_message(e)))
+    }
+    Err(e) => return Err(e)
+  }
+  if resp.status == 200 {
+    let dto = decode_approval_record_dto(json_parse_bytes(resp.body)?)?
+    verify_won_approval_record(
+      approval, dto, manifest, pins, caller_cred, now, decision, decided_by, resp_env.approver_signature,
+    )?
+    record_local_terminal(bridge, approval.req_id, decision, decided_by, now, false, dto.blob_ref)
+    evict_terminal_state(bridge, approval.req_id)
+    return Ok(.Won(dto))
+  }
+  if resp.status == 409 && parse_error_code(resp.body) == "already_decided" {
+    let terminal = parse_already_decided_terminal(resp.body)?
+    let (term_dec, term_by) = verify_terminal_approval_record(approval, terminal, manifest, pins, caller_cred, now)?
+    record_local_terminal(bridge, approval.req_id, term_dec, term_by, now, false, terminal.blob_ref)
+    evict_terminal_state(bridge, approval.req_id)
+    return Ok(.LostAlreadyDecided(terminal))
+  }
+  let err = status_to_error(resp)
+  if is_ambiguous_write_error(err) {
+    return reconcile_ambiguous_decision(
+      bridge, approval, manifest, pins, caller_cred, now, decision, decided_by, resp_env.approver_signature, err,
+    )
+  }
+  if is_definite_offline_error(err) {
+    stage_or_record_offline(bridge, approval.req_id, decision, decided_by, now, blob_ref_opt, defer_local_record)
+    return Ok(.OfflineFallback(approval.req_id, bridge_error_message(err)))
+  }
+  Err(err)
+}
+
+/// Opens a resolved approval response (and downloads + SHA-256 checks + decrypts any staged Blob).
+/// Automatically zeroizes `pending.eph_key` once the response is opened successfully.
+pub fn open_resolved_response(
+  bridge : DroppassApprovalBridge,
+  pending : PendingChatApproval,
+  approver_sign_pk : Bytes,
+  resolved : ApprovalRecordDto,
+  caller_token : Option[String],
+) -> Result[(p4::ApprovalDecisionP4, String, Bytes), BridgeError] {
+  if resolved.status != "resolved" {
+    return Err(.InvalidInput("approval_not_resolved"))
+  }
+  if resolved.req_id != pending.request.req_id || resolved.vault_id != pending.request.vault_id {
+    return Err(.InvalidFormat("approval_response_mismatch"))
+  }
+  let env = approval_dto_to_response_envelope(resolved)?
+  let staged_blob = match resolved.blob_ref {
+    Some(bref) if bref != "" => Some(download_blob(bridge, resolved.req_id, bref, caller_token)?)
+    _ => None
+  }
+  match p4::p4_open_approval_response(pending.request, approver_sign_pk, pending.eph_key, env, staged_blob) {
+    Ok(v) => {
+      pending.eph_key.zeroize()
+      Ok(v)
+    }
+    Err(e) => Err(map_p4_error(e))
+  }
+}
+
+/// Converts a resolved DropPass terminal record into the JSON outcome shape expected by `ClientCore::vault_settled`.
+pub fn terminal_record_to_monoid_outcome(terminal : ApprovalRecordDto) -> base_codec::Json {
+  let status = match terminal.decision {
+    Some("approved") => "granted"
+    Some("denied") => "denied"
+    Some("cancelled") => "cancelled"
+    Some("expired") => "expired"
+    _ => "denied"
+  }
+  let fs : Array[(String, base_codec::Json)] = [
+    ("status", base_codec::json_str(status)),
+    ("source", base_codec::json_str("droppass")),
+  ]
+  if terminal.decided_by is Some(u) && u != "" {
+    fs.push(("decidedBy", base_codec::json_str(u)))
+  }
+  if terminal.blob_ref is Some(b) && b != "" {
+    fs.push(("blobRef", base_codec::json_str(b)))
+  }
+  base_codec::json_obj(fs)
+}
+
+/// Builds a `sync::DroppassApprovalHook` so `ClientCore::set_droppass_hook` delegates bridged
+/// chat approvals to this Profile 4 CAS bridge while leaving unbridged requests 100% untouched.
+pub fn bridge_as_sync_hook(bridge : DroppassApprovalBridge) -> sync::DroppassApprovalHook {
+  sync::DroppassApprovalHook::{
+    decide: fn(
+      _ws : String,
+      req_id : String,
+      kind : sync::DroppassDecisionKind,
+      _grant_scope : Option[String],
+      _timeout : Option[base_codec::Json],
+      payload : Bytes,
+      k : (sync::DroppassDecisionVerdict) -> Unit,
+    ) -> Unit {
+      let ctx = match bridge.hook_contexts.get(req_id) {
+        Some(c) => c
+        None => {
+          k(sync::DroppassDecisionVerdict::Proceed)
+          return
+        }
+      }
+      let decision : p4::ApprovalDecisionP4 = match kind {
+        sync::DroppassDecisionKind::Approve => .Approved
+        sync::DroppassDecisionKind::Deny => .Denied
+      }
+      let effective_payload = if decision == .Approved { payload } else { Bytes::new(0) }
+      match decide_approval_cas(
+        bridge,
+        ctx.approval,
+        ctx.caller_cred,
+        ctx.head,
+        ctx.manifest,
+        ctx.pins,
+        decision,
+        ctx.decided_by,
+        ctx.approver_sign_sk,
+        ctx.revoked_callers,
+        ctx.revoked_grants,
+        ctx.plugin_grant,
+        effective_payload,
+        defer_local_record=true,
+      ) {
+        Ok(.Won(_)) => k(sync::DroppassDecisionVerdict::Proceed)
+        Ok(.OfflineFallback(_, _)) => k(sync::DroppassDecisionVerdict::OfflineFallback)
+        Ok(.LostAlreadyDecided(terminal)) =>
+        k(sync::DroppassDecisionVerdict::AlreadyDecided(terminal_record_to_monoid_outcome(terminal)))
+        Err(e) =>
+        k(sync::DroppassDecisionVerdict::Rejected(protocol::CoreError::{
+          code: bridge_error_code(e),
+          message: bridge_error_message(e),
+        }))
+      }
+    },
+    commit: fn(_ws : String, req_id : String, succeeded : Bool) -> Unit {
+      commit_hook_decision(bridge, req_id, succeeded)
+    },
+  }
+}

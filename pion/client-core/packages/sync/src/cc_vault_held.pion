@@ -1,9 +1,5 @@
-// What this device holds of a workspace's vaults, 1:1 with `client/core-ts/src/views/vault.ts` `held`, `change`,
-// `items`, `changeItems`, `mem` and `BOX_KEY`/`BOX_PUB`/`ensureBoxKey`: the `vault` record of the workspace and its
-// vaults' `vaultItems:<id>` records (`workspace_pref`, as the TypeScript core keeps them), read only through
-// `vault_core::held_of` / `items_of`, so one that is there and cannot be read is never taken for none and nothing is
-// written over it; the vaults' keys unsealed here a while (`UNLOCK_MS`), wiped as they are let go of; this device's box
-// key's public half.
+// What this device holds of a workspace's vaults (`vault` and `vaultItems:<id>` `workspace_pref` records), read only
+// through `vault_core::held_of` / `items_of`, plus unsealed keys (`UNLOCK_MS`) wiped on release and the box key public half.
 
 import "base_codec"
 import "i18n"
@@ -220,6 +216,7 @@ struct VaultMem {
   station_save_failed : Map[String, Bool]
   /// Number of active `vault.recover` calls per workspace so background convergence defers until recovery exits.
   recovering_ws : Map[String, Int]
+  mut droppass_hook : Option[DroppassApprovalHook]
 }
 
 /// A station's vault read running and what was asked of it meanwhile (`readStation` queued behind the running one).
@@ -235,7 +232,7 @@ struct VaultUsesRead {
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), pending_same_key: Map::new(), rekey_prompting: Map::new(), rekey_prompt_seq: 0L, box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: TurnQueue::new(), dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), save_read: Map::new(), came_read: Map::new(), host: None, refusals: [], warn_refusal: fn(_line : String) -> Unit { () }, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), personal_lock_cache: Map::new(), personal_lock_order: [], personal_lock_db: None, personal_lock_guard: store::DbGuard::new(["workspace"], require_trusted=false), held_kept: Map::new(), held_order: [], held_raw_bytes: 0, roster_keys: Map::new(), removal_keys: Map::new(), handoff_ws: None, oauth_busy: false, oauth_waiting: TurnQueue::new(), ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new(), cache_gen: 0, ask_memo: Map::new(), ask_memo_order: [], station_reads: Map::new(), uses_reads: Map::new(), grants: Map::new(), vault_read_seq: Map::new(), grant_signed_at: 0L, peek_pub_key: None, field_writes: Map::new(), copied: Map::new(), station_priors: Map::new(), station_prior_rejected: Map::new(), converging: Map::new(), converging_active: Map::new(), converging_dirty: Map::new(), prior_full_converge: Map::new(), station_read_gen: Map::new(), station_read_fresh: Map::new(), station_save_failed: Map::new(), recovering_ws: Map::new() }
+  VaultMem::{ keys: Map::new(), pending_same_key: Map::new(), rekey_prompting: Map::new(), rekey_prompt_seq: 0L, box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: TurnQueue::new(), dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), save_read: Map::new(), came_read: Map::new(), host: None, refusals: [], warn_refusal: fn(_line : String) -> Unit { () }, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), personal_lock_cache: Map::new(), personal_lock_order: [], personal_lock_db: None, personal_lock_guard: store::DbGuard::new(["workspace"], require_trusted=false), held_kept: Map::new(), held_order: [], held_raw_bytes: 0, roster_keys: Map::new(), removal_keys: Map::new(), handoff_ws: None, oauth_busy: false, oauth_waiting: TurnQueue::new(), ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new(), cache_gen: 0, ask_memo: Map::new(), ask_memo_order: [], station_reads: Map::new(), uses_reads: Map::new(), grants: Map::new(), vault_read_seq: Map::new(), grant_signed_at: 0L, peek_pub_key: None, field_writes: Map::new(), copied: Map::new(), station_priors: Map::new(), station_prior_rejected: Map::new(), converging: Map::new(), converging_active: Map::new(), converging_dirty: Map::new(), prior_full_converge: Map::new(), station_read_gen: Map::new(), station_read_fresh: Map::new(), station_save_failed: Map::new(), recovering_ws: Map::new(), droppass_hook: None }
 }
 
 pub fn ClientCore::set_vault_peek_pub_key(

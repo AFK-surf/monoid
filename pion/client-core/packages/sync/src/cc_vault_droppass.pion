@@ -1,0 +1,151 @@
+// Optional bridge hook for DropPass Profile 4 dual-end mutual approval CAS.
+// Zero extra dependencies and zero behavior change when `droppass_hook` is `None`:
+// all existing Monoid chat cards and Mesh approval flows continue identically.
+
+import "base_codec"
+import "protocol"
+import "vault_core"
+
+pub enum DroppassDecisionKind {
+  Approve
+  Deny
+}
+
+pub enum DroppassDecisionVerdict {
+  /// Proceed with normal station grant/denial (CAS won `200`, or request is not bridged).
+  Proceed
+  /// Remote relay unreachable/timed out: fall back to Mesh path with `req_id` idempotency guard.
+  OfflineFallback
+  /// Lost CAS race (`409 already_decided`): never post a duplicate grant; settle card with `outcome`.
+  AlreadyDecided(base_codec::Json)
+  /// Rejected locally or remotely (e.g., TTL expired, invalid key/signature, replay).
+  Rejected(protocol::CoreError)
+}
+
+/// Callback interface injected by `droppass_bridge` (keeps `sync` free of Profile 4 / PQ deps).
+pub struct DroppassApprovalHook {
+  pub decide : (
+    String,
+    String,
+    DroppassDecisionKind,
+    Option[String],
+    Option[base_codec::Json],
+    Bytes,
+    (DroppassDecisionVerdict) -> Unit,
+  ) -> Unit
+  /// Notifies the bridge whether the subsequent local/station send succeeded (`true`) or failed
+  /// (`false`), so `OfflineFallback` only commits `local_decisions` after durable local delivery.
+  pub commit : (String, String, Bool) -> Unit
+}
+
+/// Install or clear the optional DropPass dual-end approval hook for this core.
+pub fn ClientCore::set_droppass_hook(self : ClientCore, hook : Option[DroppassApprovalHook]) -> Unit {
+  self.vault.droppass_hook = hook
+}
+
+fn ClientCore::vault_droppass_commit(self : ClientCore, ws : String, req_id : String, succeeded : Bool) -> Unit {
+  if let Some(hook) = self.vault.droppass_hook {
+    (hook.commit)(ws, req_id, succeeded)
+  }
+}
+
+fn ClientCore::vault_droppass_decide_k(
+  self : ClientCore,
+  ws : String,
+  req_id : String,
+  kind : DroppassDecisionKind,
+  grant_scope : Option[String],
+  timeout : Option[base_codec::Json],
+  payload : Bytes,
+  k : (DroppassDecisionVerdict) -> Unit,
+) -> Unit {
+  match self.vault.droppass_hook {
+    None => k(DroppassDecisionVerdict::Proceed)
+    Some(hook) => (hook.decide)(ws, req_id, kind, grant_scope, timeout, payload, k)
+  }
+}
+
+fn ClientCore::vault_droppass_send_grant_k(
+  self : ClientCore,
+  ws : String,
+  r : base_codec::Json,
+  station : String,
+  grant_scope : String,
+  timeout : Option[base_codec::Json],
+  bytes : Bytes,
+  make : (String) -> Result[base_codec::Json, protocol::CoreError],
+  ok : () -> Bool,
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
+  let rid = vj_text(r, "id")
+  if !ok() {
+    vault_core::zero_bytes(bytes)
+    self.vault_droppass_commit(ws, rid, false)
+    k(Err(self.vault_stale()))
+    return
+  }
+  self.vault_send_grant_k(ws, r, station, make, ok, fn(g : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    vault_core::zero_bytes(bytes)
+    match g {
+      Err(e) => {
+        self.vault_droppass_commit(ws, rid, false)
+        k(Err(e))
+      }
+      Ok(grant) => {
+        self.vault_droppass_commit(ws, rid, true)
+        if ok() {
+          self.vault_settled(ws, rid, vault_outcome_of("granted", Some(grant_scope), timeout))
+        }
+        k(Ok(base_codec::json_obj([
+          ("request", base_codec::json_str(rid)),
+          ("scope", base_codec::json_str(grant_scope)),
+          ("exp", base_codec::json_int64(vj_num(grant, "exp"))),
+        ])))
+      }
+    }
+  })
+}
+
+fn ClientCore::vault_droppass_grant_k(
+  self : ClientCore,
+  ws : String,
+  r : base_codec::Json,
+  station : String,
+  grant_scope : String,
+  timeout : Option[base_codec::Json],
+  bytes : Bytes,
+  make : (String) -> Result[base_codec::Json, protocol::CoreError],
+  ok : () -> Bool,
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
+  let rid = vj_text(r, "id")
+  self.vault_droppass_decide_k(
+    ws,
+    rid,
+    DroppassDecisionKind::Approve,
+    Some(grant_scope),
+    timeout,
+    bytes,
+    fn(verdict : DroppassDecisionVerdict) -> Unit {
+      match verdict {
+        DroppassDecisionVerdict::AlreadyDecided(outcome) => {
+          vault_core::zero_bytes(bytes)
+          if ok() {
+            self.vault_settled(ws, rid, outcome)
+          }
+          k(Ok(base_codec::json_obj([
+            ("request", base_codec::json_str(rid)),
+            ("alreadyDecided", base_codec::json_bool(true)),
+            ("outcome", outcome),
+          ])))
+        }
+        DroppassDecisionVerdict::Rejected(err) => {
+          vault_core::zero_bytes(bytes)
+          k(Err(err))
+        }
+        DroppassDecisionVerdict::Proceed | DroppassDecisionVerdict::OfflineFallback =>
+        self.vault_droppass_send_grant_k(ws, r, station, grant_scope, timeout, bytes, make, ok, k)
+      }
+    },
+  )
+}

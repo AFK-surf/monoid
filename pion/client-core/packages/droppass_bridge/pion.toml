@@ -1,0 +1,20 @@
+[package]
+name = "droppass_bridge"
+version = "0.1.0"
+
+[dependencies]
+droppass_profile4 = { git = "https://github.com/AFK-surf/droppass.git", rev = "5f469f948ff2ae40f1509dcc89156e52f0fd88ac", subdir = "packages/profile4" }
+base64 = { workspace = true }
+base_codec = { workspace = true }
+crypto = { workspace = true }
+cbor = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "5f6137f580d12e805b79a7e98afa1b0dbc975adb", subdir = "packages/cbor" }
+mlkem768 = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "5f6137f580d12e805b79a7e98afa1b0dbc975adb", subdir = "packages/mlkem768" }
+mldsa87 = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "5f6137f580d12e805b79a7e98afa1b0dbc975adb", subdir = "packages/mldsa87" }
+vault_core = { workspace = true }
+sync = { workspace = true }
+protocol = { workspace = true }
+
+[dev-dependencies]
+effect = { workspace = true }
+sqlite_ffi = { workspace = true }
+sqlite_shell = { workspace = true }
