@@ -122,3 +122,57 @@ pub fn mark_unrunnable_in(uninstalled : UninstalledRuntimes, views : Array[base_
 pub fn mark_unrunnable(overview : base_codec::Json, views : Array[base_codec::Json]) -> Array[base_codec::Json] {
   mark_unrunnable_in(uninstalled_runtimes(overview), views)
 }
+
+/// The runtimes every one of `overviews` reports as not installed: what no station of a pool or a route runs.
+pub fn uninstalled_in_all(overviews : Array[base_codec::Json]) -> UninstalledRuntimes {
+  let mut common : Option[Map[String, Bool]] = None
+  for overview in overviews {
+    guard uninstalled_runtimes(overview).missing is Some(missing) else { return UninstalledRuntimes::{ missing: None } }
+    common = match common {
+      None => Some(missing)
+      Some(before) => {
+        let both : Map[String, Bool] = Map::new()
+        for id in before.keys() { if missing.contains(id) { both.set(id, true) } }
+        if both.length() == 0 { return UninstalledRuntimes::{ missing: None } }
+        Some(both)
+      }
+    }
+  }
+  UninstalledRuntimes::{ missing: common }
+}
+
+/// The option of `options` a chat that names no model starts on: the first that runs on a runtime installed on the
+/// station with an account that has allowance left, else the first that runs on one installed, else the first listed.
+/// `accounts_of`: an option's accounts on a runtime, for one listed without them (the automatic pool's).
+pub fn default_option(options : Array[base_codec::Json], uninstalled : UninstalledRuntimes, accounts_of : Option[(base_codec::Json, String) -> Array[base_codec::Json]] = None) -> Option[base_codec::Json] {
+  let mut runs : Option[base_codec::Json] = None
+  for o in options {
+    if option_unrunnable_in(uninstalled, o) { continue }
+    let spent = match default_runtime(o, uninstalled) { Some(rt) => option_spent_on(o, rt, accounts_of); None => cj_is_obj(cj_at(o, "spent")) }
+    if !spent { return Some(o) }
+    if runs.is_none() { runs = Some(o) }
+  }
+  if runs.is_some() || options.length() == 0 { runs } else { Some(options[0]) }
+}
+
+/// The runtime `o` runs on where none is asked for: its first installed, else its first.
+fn default_runtime(o : base_codec::Json, uninstalled : UninstalledRuntimes) -> Option[String] {
+  let rts = ch_strings(cj_arr(o, "runtimes"))
+  for rt in rts { if !uninstalled.has(rt) { return Some(rt) } }
+  if rts.length() > 0 { Some(rts[0]) } else { None }
+}
+
+/// Whether every account `o` runs on with `runtime` has used up its allowance. `spent` alone says it of all its
+/// runtimes together, so one left on another runtime, installed or not, says nothing of this one.
+pub fn option_spent_on(o : base_codec::Json, runtime : String, accounts_of : Option[(base_codec::Json, String) -> Array[base_codec::Json]]) -> Bool {
+  if cj_is_obj(cj_at(o, "spent")) { return true }
+  if cj_arr(o, "runtimes").length() <= 1 { return false }
+  let mut accounts = cj_arr(cj_at(o, "accounts"), runtime)
+  if accounts.length() == 0 {
+    match accounts_of { Some(f) => accounts = f(o, runtime); None => () }
+  }
+  for a in accounts {
+    if !cj_is_obj(cj_at(a, "spent")) { return false }
+  }
+  accounts.length() > 0
+}

@@ -551,7 +551,7 @@ fn ClientCore::hub_model_candidates(self : ClientCore, ws : String, id : String,
     }
     if !present::cj_is_obj(row) { return empty }
   }
-  let (offered, targets) = match self.hub_offered(ws, id, row, infos, route) {
+  let (offered, targets, _) = match self.hub_offered(ws, id, row, infos, route) {
     Some(x) => x
     None => return empty
   }
@@ -750,14 +750,16 @@ fn ClientCore::hub_decision_models(self : ClientCore, ws : String, id : String, 
 /// The model options of each online full station a Hub connect routes to (`#hubOffered`; `route`: "auto" the
 /// workspace's allowlist, else bare station ids comma-separated; None: the connect's own, a new one's the allowlist),
 /// none where its accounts are not read, and how many stations it routes to; None where the workspace is not read.
-fn ClientCore::hub_offered(self : ClientCore, ws : String, id : String, row : base_codec::Json, infos : Array[present::StationInfo], route : Option[String]) -> Option[(Array[Array[base_codec::Json]], Int)] {
+fn ClientCore::hub_offered(self : ClientCore, ws : String, id : String, row : base_codec::Json, infos : Array[present::StationInfo], route : Option[String]) -> Option[(Array[Array[base_codec::Json]], Int, Array[String])] {
   guard self.hub_routed_profiled(ws, id, row, infos, route) is Some((routed, targets)) else { return None }
   let offered : Array[Array[base_codec::Json]] = []
+  let addrs : Array[String] = []
   for pair in routed {
     let (s, raw) = pair
     offered.push(self.choose_models_of(s.address, raw, ws, Some(s.joined)))
+    addrs.push(s.address)
   }
-  Some((offered, targets))
+  Some((offered, targets, addrs))
 }
 
 /// A Hub connect's model control's options, binding and revision (`views.ts` `hubPickPool`).
@@ -765,6 +767,8 @@ struct HubPickPool {
   options : Array[base_codec::Json]
   bind : base_codec::Json
   revision : Int64
+  /// The runtimes no routed station has installed, for a new one's default (a connect made says what it runs).
+  uninstalled : present::UninstalledRuntimes
 }
 
 /// `hubPickPool`: a Hub connect's model control's options (choose `pick` of `<ws>/hub`): its route's models, a new
@@ -783,7 +787,7 @@ fn ClientCore::hub_pick_pool(self : ClientCore, ws : String, id : String, route 
     }
     if !present::cj_is_obj(row) || j_int64(row, "revision") <= 0L { return Some(None) }
   }
-  let (offered, targets) = match self.hub_offered(ws, id, row, infos, route) {
+  let (offered, targets, addrs) = match self.hub_offered(ws, id, row, infos, route) {
     Some(x) => x
     None => return None
   }
@@ -830,6 +834,10 @@ fn ClientCore::hub_pick_pool(self : ClientCore, ws : String, id : String, route 
           efforts_of.set(key, Map::new())
           on_of.set(key, Map::new())
         }
+        // (used up only where no station of it has any left, as the automatic pool says it)
+        if present::cj_none(hub_field(option, "spent")) && entries.get(key) is Some(e) && !present::cj_none(hub_field(e, "spent")) {
+          entries.set(key, j_set_field(e, "spent", base_codec::Json::Null))
+        }
         guard efforts_of.get(key) is Some(es) else { continue }
         match es.get(rt) {
           Some(before) => {
@@ -873,7 +881,16 @@ fn ClientCore::hub_pick_pool(self : ClientCore, ws : String, id : String, route 
     entry = j_set_field(entry, "targets", base_codec::json_int(targets))
     options.push(entry)
   }
-  Some(Some(HubPickPool::{ options, bind, revision: if id != "" { j_int64(row, "revision") } else { 0L } }))
+  Some(Some(HubPickPool::{ options, bind, uninstalled: self.hub_uninstalled(if id == "" { addrs } else { [] }), revision: if id != "" { j_int64(row, "revision") } else { 0L } }))
+}
+
+/// The runtimes none of stations `addrs` has installed: `updates` is of the overview the model controls read, not of
+/// the one a route reads.
+fn ClientCore::hub_uninstalled(self : ClientCore, addrs : Array[String]) -> present::UninstalledRuntimes {
+  self.prewarm_model_overviews("", addrs, check_ws=false)
+  let raws : Array[base_codec::Json] = []
+  for st in addrs { raws.push(self.choose_model_overview_or_null(st)) }
+  present::uninstalled_in_all(raws)
 }
 
 /// The models `runtime` runs among the routed stations' options (`offered`, of `targets` stations), `#hubModels`: each

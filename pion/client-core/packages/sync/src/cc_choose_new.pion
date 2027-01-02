@@ -386,7 +386,7 @@ fn ClientCore::choose_pick_auto(self : ClientCore, allowlisted : Array[base_code
   }
   if updates.length() == 0 || !any_missing || self.choose_readable_profiles(addr).is_none() { return Some(station) }
   let options = self.choose_models_of(addr, raw, scope_ws, Some(present::cj_true(station, "joined")))
-  let r = present::resolve_choice(options, self.choose_choice(scope_ws, id), self.lang, subsets=true)
+  let r = present::resolve_choice(options, self.choose_choice(scope_ws, id), self.lang, subsets=true, uninstalled=present::uninstalled_runtimes(raw))
   let wanted = r.runtime.unwrap_or("")
   if wanted.length() == 0 || present::runtime_installed(raw, Some(wanted)) { return Some(station) }
   Some(self.choose_pick_best(self.choose_runtime_pool(allowlisted, addr, wanted), scope_ws, pm).unwrap_or(station))
@@ -413,8 +413,10 @@ fn ClientCore::choose_is_auto_mode(
 /// `#onStation`: station `addr`'s models as a new chat there runs them (of profiles enabled and open to its
 /// workspace), and its choice resolved of them.
 fn ClientCore::choose_on_station(self : ClientCore, addr : String) -> (Array[base_codec::Json], present::Resolved) {
-  let options = self.choose_station_options(addr, self.choose_model_overview(addr).unwrap_or(base_codec::Json::Null))
-  (options, present::resolve_choice(options, self.choose_choice(choose_scope_of(addr), present::choose_station_id(addr)), self.lang, subsets=true))
+  let raw = self.choose_model_overview_or_null(addr)
+  let options = self.choose_station_options(addr, raw)
+  let choice = self.choose_choice(choose_scope_of(addr), present::choose_station_id(addr))
+  (options, present::resolve_choice(options, choice, self.lang, subsets=true, uninstalled=present::uninstalled_runtimes(raw)))
 }
 
 /// `#stationOptions`: the models station `addr` runs for its workspace's chats (`#onStation`'s, without what is picked
@@ -454,9 +456,10 @@ fn all_profiles_unavailable(profiles : Array[base_codec::Json]) -> Bool {
 /// `#onStationFor`: `#onStation` of control `of_name` (a board draft's of its station's models whole).
 fn ClientCore::choose_on_station_for(self : ClientCore, addr : String, of_name : String) -> Result[(Array[base_codec::Json], present::Resolved), String] {
   if of_name == "new" { return Ok(self.choose_on_station(addr)) }
-  let options = self.choose_models_of(addr, self.choose_model_overview(addr).unwrap_or(base_codec::Json::Null), choose_scope_of(addr), None)
+  let raw = self.choose_model_overview_or_null(addr)
+  let options = self.choose_models_of(addr, raw, choose_scope_of(addr), None)
   match self.choose_choice_of(addr, of_name) {
-    Ok(c) => Ok((options, present::resolve_choice(options, c, self.lang, subsets=true)))
+    Ok(c) => Ok((options, present::resolve_choice(options, c, self.lang, subsets=true, uninstalled=present::uninstalled_runtimes(raw))))
     Err(e) => Err(e)
   }
 }
@@ -470,7 +473,7 @@ fn ClientCore::choose_face(self : ClientCore, station : String, options : Array[
   }
   let r = match resolved {
     Some(x) => x
-    None => present::resolve_choice(options, self.choose_choice(choose_scope_of(station), present::choose_station_id(station)), self.lang, subsets=true)
+    None => present::resolve_choice(options, self.choose_choice(choose_scope_of(station), present::choose_station_id(station)), self.lang, subsets=true, uninstalled=present::uninstalled_runtimes(overview))
   }
   let value = present::picked_value(r)
   let all_rts : Array[String] = []
@@ -554,6 +557,15 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   let page = self.choose_new_chat_made(scope_ws)
   self.choose.runs_bound = before
   page
+}
+
+/// The runtime the page's model `r` runs on, where station `addr` has it not installed: what is sent would fail there.
+/// None while a model is on its way there, or where the preset's own is not the station's (it says so itself).
+fn ClientCore::choose_runtime_missing(self : ClientCore, addr : String, raw : base_codec::Json, r : present::Resolved, binds_model : Option[base_codec::Json]) -> Option[String] {
+  guard r.entry.is_some() && !present::runtime_installed(raw, r.runtime) else { return None }
+  if self.choose_lent_for(addr, "new").is_some() { return None }
+  if binds_model is Some(pm) && !self.choose_runs_bound(addr, pm) { return None }
+  r.runtime
 }
 
 fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> base_codec::Json {
@@ -766,7 +778,7 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
         options = a.options
         a.resolve_choice(lang)
       }
-      _ => present::resolve_choice(options, self.choose_choice(scope_ws, id), lang, subsets=true)
+      _ => present::resolve_choice(options, self.choose_choice(scope_ws, id), lang, subsets=true, uninstalled=present::uninstalled_runtimes(raw))
     }
     if pass > 0 || !auto_mode || agg.is_some() { break }
     guard r.runtime is Some(wanted) && wanted.length() > 0 && !present::runtime_installed(raw, Some(wanted)) else { break }
@@ -859,6 +871,8 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
     }
   } else if profiles.length() > 0 && options.length() == 0 {
     Some(i18n::tr(lang, "core-logic.choose.problem.no_models"))
+  } else if self.choose_runtime_missing(addr, raw, r, binds_model) is Some(missing) {
+    Some(i18n::tr(lang, "core-logic.choose.problem.runtime_missing", args=[("name", name), ("runtime", present::runtime_label(missing))]))
   } else {
     None
   }

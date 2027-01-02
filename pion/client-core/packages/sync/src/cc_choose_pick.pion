@@ -232,7 +232,7 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
       }
       let options = self.choose_models_of(station, ov, choose_scope_of(station), None)
       let asked = saved.unwrap_or(base_codec::json_obj([]))
-      let r = present::resolve_choice(options, asked, lang, subsets=true)
+      let r = present::resolve_choice(options, asked, lang, subsets=true, uninstalled=present::uninstalled_runtimes(ov))
       Ok(Some(ChooseNow::{ options, value: present::picked_value(r), current: base_codec::Json::Null, fixed: false, quiet: false, runnable: 0 }))
     }
     present::ChooseOf::Connect(_, _) | present::ChooseOf::ConnectTier(_, _, _) => {
@@ -1172,7 +1172,7 @@ fn ClientCore::choose_hub_now(self : ClientCore, station : String, ws : String, 
         Some(x) => x
         None => base_codec::json_obj([])
       }
-      let r = present::resolve_choice(pool.options, asked, lang, subsets=false)
+      let r = present::resolve_choice(pool.options, asked, lang, subsets=false, uninstalled=pool.uninstalled)
       let v = present::cj_with(present::picked_value(r), "profile", base_codec::Json::Null)
       Ok(Some(ChooseNow::{ options: pool.options, value: v, current: base_codec::Json::Null, fixed: false, quiet: false, runnable: 0 }))
     }

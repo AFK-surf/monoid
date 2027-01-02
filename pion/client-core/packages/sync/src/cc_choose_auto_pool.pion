@@ -55,7 +55,8 @@ fn AutoSource::accounts_of(self : AutoSource, o : base_codec::Json, rt : String)
 }
 
 fn AutoSource::resolve_choice(self : AutoSource, choice : base_codec::Json, lang : String) -> present::Resolved {
-  let r0 = present::resolve_choice(self.options, choice, lang)
+  let uninstalled = present::uninstalled_runtimes(self.raw)
+  let r0 = present::resolve_choice(self.options, choice, lang, uninstalled=uninstalled, accounts_of=Some(fn(o, rt) { self.accounts_of(o, rt) }))
   let needs_accounts = present::choice_accounts(choice).0.length() > 0 || r0.runtime == Some("acp")
   if !needs_accounts { return r0 }
   match (r0.entry, r0.runtime) {
@@ -63,7 +64,7 @@ fn AutoSource::resolve_choice(self : AutoSource, choice : base_codec::Json, lang
       if present::cj_arr(present::cj_at(o, "accounts"), rt).length() > 0 { return r0 }
       let accts = self.accounts_of(o, rt)
       let patched = present::cj_with(o, "accounts", base_codec::json_obj([(rt, base_codec::json_arr(accts))]))
-      present::resolve_choice([patched], choice, lang)
+      present::resolve_choice([patched], choice, lang, uninstalled=uninstalled)
     }
     _ => r0
   }
@@ -896,7 +897,9 @@ fn auto_prefer_context(draft : base_codec::Json, prev : base_codec::Json) -> Boo
 }
 
 fn AutoOptions::resolve_choice(self : AutoOptions, lang : String) -> present::Resolved {
-  let r = present::resolve_choice(self.options, self.choice, lang)
+  let raws : Array[base_codec::Json] = []
+  for src in self.sources { raws.push(src.raw) }
+  let r = present::resolve_choice(self.options, self.choice, lang, uninstalled=present::uninstalled_in_all(raws))
   if r.effort.is_some() && r.context.is_some() {
     let mid = match r.entry { Some(e) => cj_string(e, "model"); None => None }
     if !self.offers(mid, r.runtime.unwrap_or(""), "combo", lang, effort=r.effort, context=r.context) {
@@ -970,7 +973,8 @@ fn ClientCore::choose_auto_effective_choice(self : ClientCore, ws : String, pool
 }
 
 // Walk the same load order on the closed page and the open panel. Only
-// the panel has already projected every source.
+// the panel has already projected every source. A station whose accounts for
+// it are used up is kept for when no other has any left.
 fn ClientCore::choose_auto_default_target(
   self : ClientCore,
   ws : String,
@@ -980,6 +984,7 @@ fn ClientCore::choose_auto_default_target(
   built : Option[Array[AutoSource]] = None,
 ) -> Option[(AutoSource, present::Resolved)] {
   let mut remaining = pool
+  let mut installed : Option[(AutoSource, present::Resolved)] = None
   let mut usable : Option[(AutoSource, present::Resolved)] = None
   let mut readable : Option[(AutoSource, present::Resolved)] = None
   let mut warmed = false
@@ -1003,8 +1008,11 @@ fn ClientCore::choose_auto_default_target(
     if source is Some(src) {
       let r = src.resolve_choice(choice, self.lang)
       if readable.is_none() { readable = Some((src, r)) }
-      if r.entry.is_some() && r.runtime.is_some() {
-        if present::runtime_installed(src.raw, r.runtime) { return Some((src, r)) }
+      if r.entry is Some(o) && r.runtime is Some(rt) {
+        if present::runtime_installed(src.raw, r.runtime) {
+          if !present::option_spent_on(o, rt, Some(fn(o, rt) { src.accounts_of(o, rt) })) { return Some((src, r)) }
+          if installed.is_none() { installed = Some((src, r)) }
+        }
         if usable.is_none() { usable = Some((src, r)) }
       }
     }
@@ -1012,7 +1020,8 @@ fn ClientCore::choose_auto_default_target(
     for other in remaining { if row_text(other, "station") != addr { rest.push(other) } }
     remaining = rest
   }
-  if usable.is_some() { usable } else { readable }
+  for tier in [installed, usable] { if tier.is_some() { return tier } }
+  readable
 }
 
 fn ClientCore::choose_auto_single(self : ClientCore, ws : String, pool : Array[base_codec::Json], src : AutoSource, r : present::Resolved, remember : Bool = true) -> (Option[base_codec::Json], AutoOptions) {

@@ -1,0 +1,161 @@
+// The model a new chat starts on where nobody picked one: one the station can run now (its runtime installed, an
+// account with allowance left first). A model somebody picked stays, and the page says so where it cannot run.
+
+import "base_codec"
+import "effect"
+import "present"
+
+/// A station with Claude Code and Codex installed, Antigravity as `agy` says, and `accounts`.
+fn pd_overview(accounts : Array[String], agy : Bool = false, codex : Bool = true, auto : Bool = false) -> String {
+  "{\"autoChats\":{\"enabled\":" + auto.to_string() + "},\"accountSubsets\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"updates\":[" +
+  "{\"id\":\"claude\",\"installed\":true},{\"id\":\"codex\",\"installed\":" + codex.to_string() + "},{\"id\":\"agy\",\"installed\":" + agy.to_string() + "}],\"profiles\":[" +
+  present::mn_join(accounts, ",") + "]}"
+}
+
+fn pd_agy() -> String {
+  bs_account("ag", BS_OK, runtime="agy", model="claude-opus-5-5")
+}
+
+fn pd_codex(more : String = BS_OK) -> String {
+  bs_account("cx", more, runtime="codex", model="gpt-6-astra")
+}
+
+/// What the page starts a chat on: model, runtime, and what it says keeps it from running.
+fn pd_page(core : ClientCore, id : Int) -> (String, String, String) {
+  let v = ch_new_chat(core, id)
+  ch_must(ch_text(v, ["pick", "value", "model"]) == ch_text(v, ["model", "model"]), "its control shows the same model: " + base_codec::json_stringify(ch_at(v, ["pick"])))
+  (ch_text(v, ["model", "model"]), ch_s(v, "runtime"), present::cj_text(v, "problem").unwrap_or(""))
+}
+
+test "new chat default: a model whose runtime the station lacks gives way to one it runs, on the page, its panel and what is sent" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", pd_overview([pd_agy(), pd_codex()]))
+  let page = ch_new_chat(core, 1)
+  let (model, runtime, problem) = pd_page(core, 2)
+  ch_must(model == "gpt-6-astra" && runtime == "codex" && problem == "", "the Codex model: " + model + " " + runtime + " " + problem)
+  let pick = ch_pick(core, 3, ch_st("st1"), "new")
+  ch_must(ch_text(pick, ["value", "model"]) == "gpt-6-astra", "its panel too: " + base_codec::json_stringify(ch_at(pick, ["value"])))
+  let made = ch_ok(core, 4, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"" + ch_s(page, "next") + "\"}")
+  ch_must(ch_s(made, "model") == "gpt-6-astra" && ch_s(made, "runtime") == "codex", "made on it: " + base_codec::json_stringify(made))
+  let _ = rt.run_ready()
+  ch_must(st1.body_of("POST", "/sessions").contains("\"model\":\"gpt-6-astra\""), "asked of the station")
+}
+
+test "new chat default: automatic assignment starts on a model its stations run" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  for st in ["st1", "st2"] { ch_overview(core, st, pd_overview([pd_agy(), pd_codex()], auto=true)) }
+  ch_overview(core, "st3", "{\"profiles\":[]}")
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
+  let (model, runtime, problem) = pd_page(core, 2)
+  ch_must(model == "gpt-6-astra" && runtime == "codex" && problem == "", "the Codex model: " + model + " " + runtime + " " + problem)
+}
+
+test "new chat default: an account with allowance left first, one used up before a runtime not installed" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let opus = fn(more : String) -> String { bs_account("cc", more, model="claude-opus-5-5") }
+  ch_overview(core, "st1", pd_overview([opus(BS_OK), pd_codex()]))
+  ch_must(pd_page(core, 1).0 == "claude-opus-5-5", "the first listed, as before")
+  ch_overview(core, "st1", pd_overview([opus(bs_spent(5)), pd_codex()]))
+  ch_must(pd_page(core, 2).0 == "gpt-6-astra", "Opus used up: the Codex model")
+  // (Antigravity's allowance is of no use here: the account that would run it is the one used up)
+  ch_overview(core, "st1", pd_overview([opus(bs_spent(5)), pd_agy(), pd_codex()]))
+  ch_must(pd_page(core, 3).0 == "gpt-6-astra", "the runtime it would run on decides")
+  ch_overview(core, "st1", pd_overview([pd_agy(), pd_codex(more=bs_spent(5))]))
+  let (model, runtime, _) = pd_page(core, 4)
+  ch_must(model == "gpt-6-astra" && runtime == "codex", "used up, but it comes back: " + model)
+}
+
+test "new chat: a model picked stays where its runtime is not installed, and the page says so till it is" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  ch_overview(core, "st1", pd_overview([pd_agy(), pd_codex()]))
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\",\"model\":\"claude-opus-5-5\"}")
+  let (model, runtime, problem) = pd_page(core, 2)
+  ch_must(model == "claude-opus-5-5" && runtime == "agy", "kept: " + model + " " + runtime)
+  ch_must(problem.contains("Maple") && problem.contains("Antigravity"), "said before it is sent: " + problem)
+  ch_overview(core, "st1", pd_overview([pd_agy(), pd_codex()], agy=true))
+  let (still, _, none) = pd_page(core, 3)
+  ch_must(still == "claude-opus-5-5" && none == "", "installed, nothing to say: " + still + " " + none)
+}
+
+test "new chat default: nothing the station runs, the first listed stays and the page says what to install" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  ch_overview(core, "st1", pd_overview([pd_agy(), pd_codex()], codex=false))
+  let (model, _, problem) = pd_page(core, 1)
+  ch_must(model == "claude-opus-5-5" && problem.contains("Antigravity"), "unchanged and said: " + model + " " + problem)
+}
+
+test "new chat default: automatic assignment goes by the allowance of the runtime it would run on, its accounts read or not" {
+  for warm in [false, true] {
+    let rt = effect::Runtime::new()
+    let core = ch_core(rt, ChStation::new())
+    // (Opus used up on Claude Code, with allowance left on Antigravity, which neither station has)
+    let ov = pd_overview([bs_account("cc", bs_spent(5), model="claude-opus-5-5"), pd_agy(), pd_codex()], auto=true)
+    for st in ["st1", "st2"] { ch_overview(core, st, ov) }
+    ch_overview(core, "st3", "{\"profiles\":[]}")
+    if warm { for st in ["st1", "st2"] { let _ = core.choose_models_of(ch_st(st), core.choose_model_overview_or_null(ch_st(st)), CH_WS, None) } }
+    let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
+    let (model, runtime, _) = pd_page(core, 2)
+    ch_must(model == "gpt-6-astra" && runtime == "codex", "the Codex model (accounts read: " + warm.to_string() + "): " + model + " " + runtime)
+  }
+}
+
+test "new chat default: automatic assignment passes a station with its allowance used up for one with some left, if any" {
+  let rt = effect::Runtime::new()
+  let (core, elm, _) = cp_core(rt, ChStation::new())
+  let busy = fn(ov : String) -> String { ov.replace("\"running\":0", "\"running\":6") }
+  ch_overview(core, "st1", pd_overview([pd_agy(), pd_codex(more=bs_spent(5))], auto=true))
+  ch_overview(core, "st2", busy(pd_overview([pd_agy()], agy=true, auto=true)))
+  ch_overview(core, "st3", "{\"profiles\":[]}")
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
+  let page = ch_new_chat(core, 2)
+  let (model, runtime, problem) = pd_page(core, 3)
+  ch_must(ch_text(page, ["station", "station"]) == ch_st("st2") && model == "claude-opus-5-5" && runtime == "agy" && problem == "", "Elm's Opus: " + ch_text(page, ["station", "station"]) + " " + model + " " + runtime + " " + problem)
+  // (the scheduling policy off: placed as the page has it, then made)
+  let placed = cp_place(rt, core, elm, 4, "st2", "new:k1", 200, CP_OFF)
+  ch_must(cp_at(placed) == ch_st("st2"), "placed: " + base_codec::json_stringify(placed))
+  let made = ch_ok(core, 5, "newChat.create", "{\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:k1\"}")
+  ch_must(ch_s(made, "station") == ch_st("st2") && ch_s(made, "model") == "claude-opus-5-5" && ch_s(made, "runtime") == "agy", "made there: " + base_codec::json_stringify(made))
+  // (used up there too: the idle one, as it comes back)
+  ch_overview(core, "st2", busy(pd_overview([bs_account("ag", bs_spent(5), runtime="agy", model="claude-opus-5-5")], agy=true, auto=true)))
+  let last = ch_new_chat(core, 6)
+  ch_must(ch_text(last, ["station", "station"]) == ch_st("st1") && ch_text(last, ["model", "model"]) == "gpt-6-astra", "Maple's Codex: " + ch_text(last, ["station", "station"]))
+}
+
+test "new chat default: in the place of a model gone, the runtime kept with it is not one the station lacks" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let opus = bs_account("cc", BS_OK, model="claude-opus-5-5")
+  ch_overview(core, "st1", pd_overview([opus, pd_agy(), bs_account("ag2", BS_OK, runtime="agy", model="gemini-3-pro")]))
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\",\"model\":\"gemini-3-pro\",\"runtime\":\"agy\"}")
+  ch_must(pd_page(core, 2).1 == "agy", "the one picked")
+  ch_overview(core, "st1", pd_overview([opus, pd_agy()]))
+  let (model, runtime, problem) = pd_page(core, 3)
+  ch_must(model == "claude-opus-5-5" && runtime == "claude" && problem == "", "Opus on Claude Code: " + model + " " + runtime + " " + problem)
+}
+
+test "new connect default: a model no station of its route runs gives way to one they run, on the Hub and in a preset" {
+  let ov = pd_overview([pd_agy(), pd_codex()], auto=true)
+  let (h, core) = hub_pick_rig(ov, ov, hub_pick_row(1, ""), [0])
+  let hub = ch_pick(core, 1, CH_WS + "/hub", "connect-new:auto")
+  ch_must(ch_text(hub, ["value", "model"]) == "gpt-6-astra" && ch_text(hub, ["value", "runtime"]) == "codex", "the Hub's: " + base_codec::json_stringify(ch_at(hub, ["value"])))
+  guard core.choose_auto_of(ch_st("st1"), present::ChooseOf::ConnectNew("preset-auto")) is Some(a) else { panic("no pool") }
+  let r = AutoOptions::{ ..a, choice: base_codec::json_obj([]) }.resolve_choice("en")
+  ch_must(r.runtime == Some("codex"), "the preset's: " + r.runtime.unwrap_or(""))
+  h.stop()
+}
+
+test "new connect default: a model used up on one station of the Hub's route, not on another, is still the first" {
+  let ov = fn(more : String) -> String { pd_overview([bs_account("cc", more, model="claude-opus-5-5"), pd_codex()], auto=true) }
+  for used in [(bs_spent(5), BS_OK), (BS_OK, bs_spent(5))] {
+    let (h, core) = hub_pick_rig(ov(used.0), ov(used.1), hub_pick_row(1, ""), [0])
+    let hub = ch_pick(core, 1, CH_WS + "/hub", "connect-new:auto")
+    ch_must(ch_text(hub, ["value", "model"]) == "claude-opus-5-5", "Opus: " + base_codec::json_stringify(ch_at(hub, ["value"])))
+    h.stop()
+  }
+}

@@ -862,9 +862,10 @@ pub fn resolve_choice_entry(
   }
 }
 
-/// `resolve`: a choice as the station's options have it now: its model (the first where it names none they run),
-/// runtime, levels, accounts, how fast, how much context.
-pub fn resolve_choice(options : Array[base_codec::Json], choice : base_codec::Json, lang : String, subsets : Bool = true) -> Resolved {
+/// `resolve`: a choice as the station's options have it now: its model (`default_option` where it names none they run;
+/// `uninstalled`: the runtimes the station lacks; `accounts_of`: the accounts of options listed without them), runtime,
+/// levels, accounts, how fast, how much context.
+pub fn resolve_choice(options : Array[base_codec::Json], choice : base_codec::Json, lang : String, subsets : Bool = true, uninstalled : UninstalledRuntimes = UninstalledRuntimes::{ missing: None }, accounts_of : Option[(base_codec::Json, String) -> Array[base_codec::Json]] = None) -> Resolved {
   let raw_model = cj_string(choice, "model")
   let raw_rt = cj_get(choice, "runtime")
   let rt_unsaid = match raw_rt {
@@ -882,14 +883,19 @@ pub fn resolve_choice(options : Array[base_codec::Json], choice : base_codec::Js
     Some((_, _, trt)) => raw_rt_s == Some(trt) || rt_unsaid
     None => false
   }
-  let entry = match (use_tiered, tiered) {
+  let named = match (use_tiered, tiered) {
     (true, Some((e, _, _))) => Some(e)
-    _ =>
-    match option_of(options, raw_model, lang, runtime=raw_rt_s, profile=raw_profile) {
-      Some(e) => Some(e)
-      None => if options.length() > 0 { Some(options[0]) } else { None }
-    }
+    _ => option_of(options, raw_model, lang, runtime=raw_rt_s, profile=raw_profile)
   }
+  if named.is_none() {
+    let entry = default_option(options, uninstalled, accounts_of=accounts_of)
+    // (a runtime asked for by itself stays; one kept with a model gone goes with it where the station lacks it)
+    let kept = match raw_rt_s { Some(r) => !uninstalled.has(r) || raw_model.unwrap_or("").length() == 0; None => false }
+    let rt = match entry { Some(e) => default_runtime(e, uninstalled); None => None }
+    let asked = if kept || uninstalled.is_empty() || rt.is_none() { choice } else { cj_with(choice, "runtime", cj_opt_str(rt)) }
+    return resolve_choice_entry(entry, asked, subsets=subsets)
+  }
+  let entry = named
   let runtimes = match entry {
     Some(e) => ch_strings(cj_arr(e, "runtimes"))
     None => []
