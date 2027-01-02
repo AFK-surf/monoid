@@ -712,7 +712,7 @@ test "desk_alert pagination cursor reaches tail past 81 positive escalated_ms ro
   debug_assert(s82_r1.oldest_escalation_ms == Some(wall0 + 1000L) && cur82_r1 == Some("off.81") && !s82_r1.escalations_complete, "81->82 round 1 keeps cursor despite positive oldest")
   d1.observe(s82_r1, 31000L, wall0 + 91000L)
   let ev82_r1 = d1.due_pending(31000L)
-  debug_assert(ev82_r1.length() == 1 && ev82_r1[0].kind == "escalation_new", "81->82 round 1 triggers fallback escalation_new on count increase")
+  debug_assert(ev82_r1.length() == 1 && ev82_r1[0].kind == "escalation_new" && ev82_r1[0].session_id == "", "81->82 round 1 triggers fallback escalation_new with empty session_id (not s001)")
   d1.mark_sent("escalation_new", ev82_r1[0].event_id, 31000L)
 
   let (s82_r2, cur82_r2) = sample_from_scan(cur82_r1, rows_82)
@@ -772,4 +772,21 @@ test "desk_alert pagination cursor reaches tail past 81 positive escalated_ms ro
   d2.observe(sbm_r2, 121000L, wall0 + 98000L)
   let ev_bm = d2.due_pending(121000L)
   debug_assert(ev_bm.length() == 1 && ev_bm[0].kind == "escalation_new" && ev_bm[0].session_id == "s082", "version bump alerts s082")
+
+  // 6. Partial delivery on tail s082 keeps pending escalation_new and its original event_id across prefix-only scans.
+  let d3 = DeskAlertDetector::new()
+  d3.observe(s_init, 1000L, wall0 + 90000L)
+  d3.mark_sent("escalation_new", d3.due_pending(1000L)[0].event_id, 1000L)
+  d3.observe(s82_r1, 31000L, wall0 + 91000L)
+  let d3_ev_r1 = d3.due_pending(31000L)
+  debug_assert(d3_ev_r1.length() == 1 && d3_ev_r1[0].session_id == "", "prefix count fallback leaves session_id empty")
+  d3.mark_sent("escalation_new", d3_ev_r1[0].event_id, 31000L)
+  d3.observe(s82_r2, 61000L, wall0 + 92000L)
+  let d3_ev_r2 = d3.due_pending(61000L)
+  debug_assert(d3_ev_r2.length() == 1 && d3_ev_r2[0].session_id == "s082", "tail scan alerts s082")
+  let d3_retry_ms = d3.mark_partial("escalation_new", d3_ev_r2[0].event_id, 61000L)
+  // Next round only scans prefix s001..s081 (!sigs_complete, cnt == prev == 82); pending retry must survive with same event_id.
+  d3.observe(s82_r3, 61000L + d3_retry_ms, wall0 + 93000L)
+  let d3_kept = d3.due_pending(61000L + d3_retry_ms)
+  debug_assert(d3_kept.length() == 1 && d3_kept[0].kind == "escalation_new" && d3_kept[0].session_id == "s082" && d3_kept[0].event_id == d3_ev_r2[0].event_id, "prefix-only incomplete scan preserves partially delivered pending event_id")
 }

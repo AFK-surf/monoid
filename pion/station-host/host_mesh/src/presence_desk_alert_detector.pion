@@ -397,7 +397,7 @@ pub fn DeskAlertDetector::observe(self : DeskAlertDetector, sample : DeskAlertSa
             severity: "warning",
             summary: summary,
             counts_json: base_codec::json_stringify(base_codec::json_obj([("previous_count", base_codec::json_int(prev)), ("count", base_codec::json_int(cnt))])),
-            session_id: sample.oldest_escalation_session_id,
+            session_id: "",
             target_healthy: None,
             target_escalations: Some(cnt),
             target_escalation_sigs: None,
@@ -408,7 +408,11 @@ pub fn DeskAlertDetector::observe(self : DeskAlertDetector, sample : DeskAlertSa
           }, wall_ms)
         } else {
           // No new or version-incremented escalations relative to confirmed signatures.
-          let _ = self.pending.remove("escalation_new")
+          // Only drop a pending alert on a complete scan (or cnt == 0); incomplete prefix scans must
+          // preserve partially delivered retries and their original event_id across pages.
+          if sigs_complete || cnt == 0 {
+            let _ = self.pending.remove("escalation_new")
+          }
           if cnt < prev {
             self.confirmed_escalations = Some(cnt)
           }
