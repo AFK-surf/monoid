@@ -1,7 +1,9 @@
 // Zero-sleep deterministic regression tests for `Plane::mark_serving_now` signaling
 // `on_serving` once/idempotently and `run_presence_in` closing `on_serving` on early exits.
+import "base_codec"
 import "host_runtime"
 import "station_cloud"
+import "station_mesh"
 import "station_sys"
 
 test "pr28e: mark_serving_now signals on_serving once and run_presence closes it when stopping before serving" (w : World) {
@@ -73,4 +75,31 @@ test "pr28e: mark_serving_now signals on_serving once and run_presence closes it
     debug_assert(match on_serving3.recv_timeout(5000L) { Ok(None) => true; _ => false }, "stop before MarkServing closes on_serving without true")
   })
   let _ = key
+}
+
+test "pr30a: station.serving allowlist/tail_only and sink=None direct refusal (503 / HUB_STATION_OFFLINE)" (w : World) {
+  station_sys::set_world(w)
+  let p = wr_plane(wr_cloud("")); p.hub.handle = Some(1); p.hub.sending = 1L
+  p.members.startup_start_mono_ms = 100L; p.members.startup_handover = true
+  let seen : Array[String] = []
+  p.members.serving_on_trace = Some(fn(payload : String) -> Bool { seen.push(payload); true })
+  p.mark_serving_now(1300L, 1700000001300L)
+  debug_assert(seen.length() == 1 && !seen[0].contains("held_asks"), "station.serving emitted once without held_asks")
+  let j = match base_codec::json_parse(seen[0]) { Ok(v) => v; Err(_) => panic("serving json") }
+  let tr = Traces::new(true, tail_only=true, slow_ms=1000); record_trace_payload(Some(tr), j)
+  debug_assert(tr.spans.length() == 1 && base_codec::json_get(tr.spans[0], "name") is Some(Str("station.serving")), "tail_only keeps >=1000ms"); tr.close()
+  let tr_fast = Traces::new(true, tail_only=true, slow_ms=1000)
+  record_trace_payload(Some(tr_fast), match base_codec::json_parse(build_serving_trace_payload(1700000001000L, 500L, true)) { Ok(v) => v; Err(_) => panic("fast json") })
+  debug_assert(tr_fast.spans.length() == 0, "tail_only drops <1000ms"); tr_fast.close()
+  let filtered = serving_trace_attrs(base_codec::json_obj([("stillfail.handover", base_codec::json_bool(true)), ("stillfail.serving_ms", base_codec::json_int64(1200L)), ("stillfail.held_asks", base_codec::json_int(3)), ("email", base_codec::json_str("user@example.com"))]))
+  debug_assert(filtered.length() == 2, "only handover and serving_ms pass allowlist")
+  let hub_st = HubMember::{ id: 1L, token: -10L, viewer: Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "h", email: "h@example.com", name: "h", role: "owner", workspace: "ws", device: "dev", home: true, lock_base: None, lock_proof: None }, expires: 9999999999L, issued: 1L, sid: "sid", priority: 0, meta: station_mesh::HubOpenMeta::{ method: "GET", path: "/events", credential: None, headers: [], sse: false, duplex: false, raw: base_codec::json_obj([]) }, credit: station_mesh::HubCredit::new(), chunks: [], size: 0, unpack_call: 0L, fin_seen: true, arrived: false, inbound_size: 0, inbound: station_common::FifoQueue::new(), continuous: false, encoder: -1L, res: false, ending: false, sent_fin: false, want: false, parts: station_common::FifoQueue::new(), part_at: 0, pending_bytes: 0, pump_queued: false, cancel: host_runtime::CancelToken::new(), gone: AtomicInt::new(0), duplex: None }
+  p.hub.streams.set(1L, hub_st); p.hub.members.set(-10L, 1L); p.hub_use_body(hub_st, Bytes::new(0), true, 1000L, 100L)
+  let mut hub_offline = false
+  for i in p.hub.out_at..<p.hub.outbox.length() { match p.hub.outbox[i] { HubBinary(raw) => match station_mesh::hub_frame_decode(raw) { Ok(f) if f.id == 1L => match f.payload { Reset(c, _) if c == station_mesh::HUB_STATION_OFFLINE => { hub_offline = true }; _ => () }; _ => () }; _ => () } }
+  debug_assert(hub_offline && !p.hub.streams.contains(1L), "hub reset HUB_STATION_OFFLINE and removed")
+  let lr = LocalReply::new()
+  p.local_asked("POST", "/threads/t1/messages", "{\"traceparent\":\"00-0123456789abcdef0123456789abcdef-0123456789abcdef-01\"}", "{}", lr, 1000L, 100L)
+  debug_assert(match lr.notes.try_recv() { Ok(Some(LocalNote::Head(503, _, true))) => true; _ => false }, "local immediately 503")
+  debug_assert(p.members.refused.length() == 1 && p.members.refused[0].why == "starting", "refusal reason is starting")
 }

@@ -1257,13 +1257,13 @@ fn run_plane_round_ticks(
   (hub_stat, hub_t1 - t0, mesh_t1 - hub_t1, mesh_t1)
 }
 
-pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost] = None,app : String = "",mesh_gen : () -> Int = host_native::mesh_generation,clock_ms : () -> Int64 = default_monotonic_ms,inbox_required : Bool = true,on_trace : Option[(String) -> Bool] = None,handover : Option[(Int64) -> Bool] = None,async_disk : Bool = false,startup : Option[StartupTimings] = None,on_ready : Option[Channel[Bool]] = None,sessions_ready_gate : Option[Channel[Option[StartupTimings]]] = None,member_startup_hold_ms : Int64 = 0L,on_serving : Option[host_runtime::WaitChan[Bool]] = None) -> Unit {
+pub fn run_presence(w : World,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost] = None,app : String = "",mesh_gen : () -> Int = host_native::mesh_generation,clock_ms : () -> Int64 = default_monotonic_ms,inbox_required : Bool = true,on_trace : Option[(String) -> Bool] = None,handover : Option[(Int64) -> Bool] = None,async_disk : Bool = false,startup : Option[StartupTimings] = None,on_ready : Option[Channel[Bool]] = None,sessions_ready_gate : Option[Channel[Option[StartupTimings]]] = None,on_serving : Option[host_runtime::WaitChan[Bool]] = None) -> Unit {
   scope(w, fn(proc_scope : Scope) -> Unit {
-    run_presence_in(w,proc_scope,data,version,fs,move key,inbox,sleep_host,app,mesh_gen,clock_ms,inbox_required,on_trace,handover,async_disk,startup=startup,on_ready=on_ready,sessions_ready_gate=sessions_ready_gate,member_startup_hold_ms=member_startup_hold_ms,on_serving=on_serving)
+    run_presence_in(w,proc_scope,data,version,fs,move key,inbox,sleep_host,app,mesh_gen,clock_ms,inbox_required,on_trace,handover,async_disk,startup=startup,on_ready=on_ready,sessions_ready_gate=sessions_ready_gate,on_serving=on_serving)
   })
 }
 
-fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost],app : String,mesh_gen : () -> Int,clock_ms : () -> Int64,inbox_required : Bool = true,on_trace : Option[(String) -> Bool] = None,handover : Option[(Int64) -> Bool] = None,async_disk : Bool = false,disk_gate : Option[PlaneDiskGate] = None,cfg_path_override : String = "",startup : Option[StartupTimings] = None,on_ready : Option[Channel[Bool]] = None,sessions_ready_gate : Option[Channel[Option[StartupTimings]]] = None,member_startup_hold_ms : Int64 = 0L,on_pre_gate : Option[Channel[Bool]] = None,on_serving : Option[host_runtime::WaitChan[Bool]] = None) -> Unit {
+fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox,sleep_host : Option[HubSleepHost],app : String,mesh_gen : () -> Int,clock_ms : () -> Int64,inbox_required : Bool = true,on_trace : Option[(String) -> Bool] = None,handover : Option[(Int64) -> Bool] = None,async_disk : Bool = false,disk_gate : Option[PlaneDiskGate] = None,cfg_path_override : String = "",startup : Option[StartupTimings] = None,on_ready : Option[Channel[Bool]] = None,sessions_ready_gate : Option[Channel[Option[StartupTimings]]] = None,on_pre_gate : Option[Channel[Bool]] = None,on_serving : Option[host_runtime::WaitChan[Bool]] = None) -> Unit {
   let t_p0=clock_ms()
   let store=station_cloud::CloudStore::open(data,fs)
   let t_store=clock_ms()
@@ -1295,7 +1295,6 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   match store.cloud_raw_text() { Some(s) => update_rig_ips_from_json(p.net.rig_ips, decoded(s)); None => () }
   p.net.data=spool_root(data)
   p.ways_sync.relay.load(data,clock_now_ms(w))
-  p.members.startup_hold_ms = if member_startup_hold_ms > 0L { member_startup_hold_ms } else { 0L }
   p.members.serving_on_trace = on_trace
   p.members.on_serving = on_serving
   let t_pre_gate=clock_ms()
@@ -1361,12 +1360,28 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     _ => ()
   }
   let slow_limiter = SlowRoundLimiter::new()
+  let pre_tick_deferred : station_common::FifoQueue[PlaneMessage] = station_common::FifoQueue::new()
   while true {
     live.tell(p)
     match inbox.stop_ch.try_recv() { Ok(Some(done)) => { stopping = Some(done); break }; _ => () }
     let round_t0=clock_ms()
     p.dispatch_drop_streams(inbox)
     p.dispatch_probe_ask(w, inbox)
+    // Apply already-arrived local control messages before `disk_poll`/`hub_tick`/`mesh_tick`
+    // during startup (until `MarkServing`), keeping steady-state `actor_answers > input` priority
+    // and accounting drain time in `dispatch_ms` rather than `disk_poll_ms`.
+    if !p.members.serving_reported && pre_tick_deferred.length() == 0 {
+      let pre_now = clock_ms()
+      let pre_secs = clock_now_ms(w) / 1000L
+      match drain_pre_tick_ctrl(fn() { inbox.input.try_recv() }, pre_tick_deferred, fn(sc : Option[Scope], msg : PlaneMessage) -> Unit {
+        let _ = p.take_message(w, store, msg, pre_now, pre_secs, proc_scope=sc)
+      }, proc_scope=Some(proc_scope)) {
+        BurstEnd::InboxClosed => break
+        BurstEnd::BurstStopped(done) => { stopping = Some(done); break }
+        BurstEnd::ProbeWoke => { last_disk_poll_ms = -1L; match inbox.stop_ch.try_recv() { Ok(Some(done)) => { stopping = Some(done); break }; _ => () } }
+        BurstEnd::Drained => ()
+      }
+    }
     let now=clock_ms()
     let secs=clock_now_ms(w)/1000L
     let cur_mesh_gen = mesh_gen()
@@ -1391,12 +1406,14 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.sync_ways_tick(now,secs)
     let sync_t1=clock_ms()
     // Run Hub tick before mesh tick so Round #0 issues token fetch and `ws.open` immediately in parallel with `iroh.bind`.
+    let mesh_stat_box : Array[SlowItemStat] = [SlowItemStat::new()]
     let (hub_stat, hub_pre_ms, mesh_tick_ms, mesh_t1) = run_plane_round_ticks(
       sync_t1,
       fn() -> SlowItemStat { p.hub_tick_timed(sync_t1, secs, clock_ms) },
-      fn() -> Unit { p.mesh_tick(w, now) },
+      fn() -> Unit { mesh_stat_box[0] = p.mesh_tick_timed(w, now, clock_ms) },
       clock_ms,
     )
+    let mesh_stat = mesh_stat_box[0]
     p.enroll_tick(now)
     p.tools_alpn_tick(now)
     p.relay_look(now); p.storms_tick(now)
@@ -1419,13 +1436,16 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     trim_pace.waited(host_runtime::trim_clock_ms()); p.hub.inbox_store.rest_if_idle(host_runtime::trim_clock_ms())
     let pre_wait_t1=clock_ms()
     let delay=if p.opening!=0L { station_cloud::CONNECT_TIMEOUT_MS.to_int64() } else { p.next-now }
-    let first=inbox.recv_next(if delay<=0L { 1L } else if delay>200L { 200L } else { delay })
+    let first=match pre_tick_deferred.pop() {
+      Some(m) => Ok(Some(m))
+      None => inbox.recv_next(if delay<=0L { 1L } else if delay>200L { 200L } else { delay })
+    }
     let has_burst=first is Ok(Some(_))
     let burst_t0=if has_burst { clock_ms() } else { 0L }
     let burst_stat = SlowItemStat::new()
     let mut burst_count=0
     p.in_burst = true
-    let (ended, looked)=take_burst(first, fn() { inbox.burst_next() }, fn(procs : Option[Scope], msg : PlaneMessage) -> Bool {
+    let (ended, looked)=take_burst(first, fn() { match pre_tick_deferred.pop() { Some(m) => Ok(Some(m)); None => inbox.burst_next() } }, fn(procs : Option[Scope], msg : PlaneMessage) -> Bool {
       burst_count += 1
       let msg_t0 = clock_ms()
       let (looked_msg, msg_kind) = p.take_message_kind(w,store,msg,msg_t0,clock_now_ms(w)/1000L,proc_scope=procs)
@@ -1462,7 +1482,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
         p.drain_mesh_logs(w)
         let uptime_ms = clamp_nonneg_ms(round_t0 - started_ms)
         let is_handover = match handover { Some(f) => f(uptime_ms); None => false }
-        let _ = emit_slow_plane_round(slow_limiter, on_trace, clock_ms(), clock_now_ms(w), total_ms, dispatch_ms, disk_poll_ms, sync_ticks_ms, mesh_tick_ms, tick_ms, front_drain_ms, front_stat, hub_tick_ms, hub_stat, publish_ms, maintenance_ms, burst_ms, burst_stat, uptime_ms, is_handover)
+        let _ = emit_slow_plane_round(slow_limiter, on_trace, clock_ms(), clock_now_ms(w), total_ms, dispatch_ms, disk_poll_ms, sync_ticks_ms, mesh_tick_ms, tick_ms, front_drain_ms, front_stat, hub_tick_ms, hub_stat, publish_ms, maintenance_ms, burst_ms, burst_stat, uptime_ms, is_handover, mesh_stat=Some(mesh_stat))
       }
       None => ()
     }
@@ -1479,6 +1499,12 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     }
   }
   live.forget()
+  while true {
+    match pre_tick_deferred.pop() {
+      Some(m) => refuse_left(m)
+      None => break
+    }
+  }
   p.hub_disconnect(clock_ms(),clock_now_ms(w)/1000L,"station stopping")
   p.members.builds.flush_on_stop(store,clock_now_ms(w)/1000L)
   for id in p.net.active.keys() {

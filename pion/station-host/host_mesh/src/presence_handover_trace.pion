@@ -17,28 +17,18 @@ pub struct StartupTimings {
 
 /// Optional zero-PII integer startup step timings from `StartSteps` attached to `actor_serving`.
 pub struct HandoverStartSteps {
-  pub start_pre_ms : Int64
-  pub start_open_ms : Int64
-  pub start_recover_ms : Int64
-  pub start_runners_ms : Int64
-  pub start_transcripts_ms : Int64
-  pub start_accounts_ms : Int64
-  pub start_turns_ms : Int64
-  pub start_waits_ms : Int64
-  pub start_workers_ms : Int64
+  pub start_pre_ms : Int64; pub pre_attach_ms : Int64; pub pre_notices_ms : Int64; pub pre_jobs_ms : Int64; pub pre_remoting_ms : Int64; pub pre_schemas_ms : Int64
+  pub start_open_ms : Int64; pub start_recover_ms : Int64; pub start_runners_ms : Int64; pub start_transcripts_ms : Int64
+  pub start_accounts_ms : Int64; pub start_turns_ms : Int64; pub start_waits_ms : Int64; pub start_workers_ms : Int64
+  pub wrk_perms_ms : Int64; pub wrk_read_lane_ms : Int64; pub wrk_handoff_ms : Int64; pub wrk_connects_ms : Int64
 }
 
 pub fn HandoverStartSteps::none() -> HandoverStartSteps {
   HandoverStartSteps::{
-    start_pre_ms: -1L,
-    start_open_ms: -1L,
-    start_recover_ms: -1L,
-    start_runners_ms: -1L,
-    start_transcripts_ms: -1L,
-    start_accounts_ms: -1L,
-    start_turns_ms: -1L,
-    start_waits_ms: -1L,
-    start_workers_ms: -1L,
+    start_pre_ms: -1L, pre_attach_ms: -1L, pre_notices_ms: -1L, pre_jobs_ms: -1L, pre_remoting_ms: -1L, pre_schemas_ms: -1L,
+    start_open_ms: -1L, start_recover_ms: -1L, start_runners_ms: -1L, start_transcripts_ms: -1L,
+    start_accounts_ms: -1L, start_turns_ms: -1L, start_waits_ms: -1L, start_workers_ms: -1L,
+    wrk_perms_ms: -1L, wrk_read_lane_ms: -1L, wrk_handoff_ms: -1L, wrk_connects_ms: -1L,
   }
 }
 
@@ -120,15 +110,17 @@ pub fn build_handover_availability_payload(
     attrs.push(("stillfail.actor_serving_ms", base_codec::json_int64(clamp_nonneg_ms(actor_serving_ms))))
   }
   if let Some(ss) = start_steps {
-    push_nonneg_step_attr(attrs, "stillfail.start_pre_ms", ss.start_pre_ms)
-    push_nonneg_step_attr(attrs, "stillfail.start_open_ms", ss.start_open_ms)
-    push_nonneg_step_attr(attrs, "stillfail.start_recover_ms", ss.start_recover_ms)
-    push_nonneg_step_attr(attrs, "stillfail.start_runners_ms", ss.start_runners_ms)
-    push_nonneg_step_attr(attrs, "stillfail.start_transcripts_ms", ss.start_transcripts_ms)
-    push_nonneg_step_attr(attrs, "stillfail.start_accounts_ms", ss.start_accounts_ms)
-    push_nonneg_step_attr(attrs, "stillfail.start_turns_ms", ss.start_turns_ms)
-    push_nonneg_step_attr(attrs, "stillfail.start_waits_ms", ss.start_waits_ms)
-    push_nonneg_step_attr(attrs, "stillfail.start_workers_ms", ss.start_workers_ms)
+    for item in [
+      ("stillfail.start_pre_ms", ss.start_pre_ms), ("stillfail.pre_attach_ms", ss.pre_attach_ms),
+      ("stillfail.pre_notices_ms", ss.pre_notices_ms), ("stillfail.pre_jobs_ms", ss.pre_jobs_ms),
+      ("stillfail.pre_remoting_ms", ss.pre_remoting_ms), ("stillfail.pre_schemas_ms", ss.pre_schemas_ms),
+      ("stillfail.start_open_ms", ss.start_open_ms), ("stillfail.start_recover_ms", ss.start_recover_ms),
+      ("stillfail.start_runners_ms", ss.start_runners_ms), ("stillfail.start_transcripts_ms", ss.start_transcripts_ms),
+      ("stillfail.start_accounts_ms", ss.start_accounts_ms), ("stillfail.start_turns_ms", ss.start_turns_ms),
+      ("stillfail.start_waits_ms", ss.start_waits_ms), ("stillfail.start_workers_ms", ss.start_workers_ms),
+      ("stillfail.wrk_perms_ms", ss.wrk_perms_ms), ("stillfail.wrk_read_lane_ms", ss.wrk_read_lane_ms),
+      ("stillfail.wrk_handoff_ms", ss.wrk_handoff_ms), ("stillfail.wrk_connects_ms", ss.wrk_connects_ms),
+    ] { let (k, ms) = item; push_nonneg_step_attr(attrs, k, ms) }
   }
   base_codec::json_stringify(base_codec::json_obj([
     ("name", base_codec::json_str("station.handover")),

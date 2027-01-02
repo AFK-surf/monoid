@@ -85,28 +85,26 @@ test "actor_slow_round: silent below 1000ms, emits with top_sub and cooldown sup
   tr.close()
 }
 
-test "start_steps: to_handover_steps exports start_pre_ms and recorded steps" {
-  let watch = ActorWatch::new()
-  let ss = StartSteps::new(watch, start_pre_ms=15L)
-  ss.next(SUB_START_OPEN, 100L)
-  ss.next(SUB_START_RECOVER, 120L)
-  ss.next(SUB_START_RUNNERS, 150L)
-  ss.next(SUB_START_TRANSCRIPTS, 190L)
-  ss.next(SUB_START_ACCOUNTS, 200L)
-  ss.next(SUB_START_TURNS, 260L)
-  ss.next(SUB_START_WAITS, 310L)
-  ss.next(SUB_START_WORKERS, 330L)
+test "start_steps: to_handover_steps exports start_pre_ms, recorded steps, and sub-step breakdowns" (w : World) {
+  station_sys::set_world(w)
+  let ss = StartSteps::new(ActorWatch::new(), start_pre_ms=15L)
+  ss.part("pre_attach", 0L, 3L); ss.part("pre_notices", 3L, 7L); ss.part("pre_jobs", 7L, 9L); ss.part("pre_remoting", 9L, 10L); ss.part("pre_schemas", 10L, 15L)
+  ss.next(SUB_START_OPEN, 100L); ss.next(SUB_START_RECOVER, 120L); ss.next(SUB_START_RUNNERS, 150L)
+  ss.next(SUB_START_TRANSCRIPTS, 190L); ss.next(SUB_START_ACCOUNTS, 200L); ss.next(SUB_START_TURNS, 260L)
+  ss.next(SUB_START_WAITS, 310L); ss.next(SUB_START_WORKERS, 330L)
+  ss.part("wrk_perms", 330L, 341L); ss.part("wrk_read_lane", 341L, 353L); ss.part("wrk_handoff", 353L, 370L); ss.part("wrk_connects", 370L, 400L)
   ss.next(0, 400L)
   let hs = ss.to_handover_steps()
-  debug_assert(hs.start_pre_ms == 15L, "start_pre_ms")
-  debug_assert(hs.start_open_ms == 20L, "start_open_ms")
-  debug_assert(hs.start_recover_ms == 30L, "start_recover_ms")
-  debug_assert(hs.start_runners_ms == 40L, "start_runners_ms")
-  debug_assert(hs.start_transcripts_ms == 10L, "start_transcripts_ms")
-  debug_assert(hs.start_accounts_ms == 60L, "start_accounts_ms")
-  debug_assert(hs.start_turns_ms == 50L, "start_turns_ms")
-  debug_assert(hs.start_waits_ms == 20L, "start_waits_ms")
-  debug_assert(hs.start_workers_ms == 70L, "start_workers_ms")
+  debug_assert(hs.start_pre_ms == 15L && hs.start_open_ms == 20L && hs.start_recover_ms == 30L && hs.start_runners_ms == 40L && hs.start_transcripts_ms == 10L && hs.start_accounts_ms == 60L && hs.start_turns_ms == 50L && hs.start_waits_ms == 20L && hs.start_workers_ms == 70L, "steps")
+  let tr = host_mesh::Traces::new(true, tail_only=true, slow_ms=1000)
+  let raw = host_mesh::build_handover_availability_payload(1700000000000L, true, false, false, "actor_serving", 1200L, actor_serving_ms=1200L, start_steps=Some(hs))
+  host_mesh::record_trace_payload(Some(tr), match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => panic("json") })
+  let sp = tr.spans[0]
+  for item in [("stillfail.pre_attach_ms", 3L), ("stillfail.pre_notices_ms", 4L), ("stillfail.pre_jobs_ms", 2L), ("stillfail.pre_remoting_ms", 1L), ("stillfail.pre_schemas_ms", 5L), ("stillfail.wrk_perms_ms", 11L), ("stillfail.wrk_read_lane_ms", 12L), ("stillfail.wrk_handoff_ms", 17L), ("stillfail.wrk_connects_ms", 30L)] {
+    let (k, want) = item
+    debug_assert(asr_attr_int(sp, k) == Some(want), k)
+  }
+  tr.close()
 }
 
 test "usage_cache_gate: wait_usage_cache_start_ready respects None, ready, abort, and cancel" (w : World) {

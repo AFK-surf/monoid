@@ -757,21 +757,33 @@ fn Plane::mesh_bind_eligible(self : Plane) -> Bool {
 }
 
 fn Plane::mesh_tick_bind(self : Plane, env : BindEnv, now : Int64, secs : Int64) -> Unit {
+  self.mesh_tick_bind_timed(env, now, secs, default_monotonic_ms, SlowItemStat::new())
+}
+
+fn Plane::mesh_tick_bind_timed(self : Plane, env : BindEnv, now : Int64, secs : Int64, clock_ms : () -> Int64, stat : SlowItemStat) -> Unit {
   if self.inbox.stopping.load() != 0 { return }
   let net=self.net
   if net.endpoint<0L && net.binding==0L && now>=net.retry {
     net.retry=now+30000L
     if self.mesh_bind_eligible() {
       if env.dscp_refused!="" { self.bind_failed(env.dscp_refused,now) } else {
-        match self.members.builds.ensure_loaded_checked(self.client.store,secs) {
+        let t_builds=clock_ms()
+        let builds_res=self.members.builds.ensure_loaded_checked(self.client.store,secs)
+        stat.record("builds",clock_ms()-t_builds)
+        match builds_res {
           Err(why) => self.bind_failed(why,now)
           Ok(_) => {
+            let t_relays=clock_ms()
             self.bind_anew(secs)
-            let call=station_bind(self.client.key.seed,self.ways_sync.bound,env,self.congestion(),self.ways_sync.relay.binding,backup_slow=self.backup_slow_timing(),dht=self.effective_dht(env.dht))
+            stat.record("bind_relays",clock_ms()-t_relays)
+            let t_issue=clock_ms()
+            let cfg=self.read_config_text()
+            let call=station_bind(self.client.key.seed,self.ways_sync.bound,env,congestion_of(cfg),self.ways_sync.relay.binding,backup_slow=self.backup_slow_timing_of_cfg(cfg),dht=effective_dht(cfg,env.dht))
             let diag_asked=self.hub.now_ms(now)
             net.binding=self.issue(call)
             net.bind_asked=now
             net.bind_diag_asked=diag_asked
+            stat.record("bind_issue",clock_ms()-t_issue)
           }
         }
       }
@@ -788,20 +800,32 @@ fn Plane::mesh_tick_bind(self : Plane, env : BindEnv, now : Int64, secs : Int64)
   }
 }
 
-fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
+fn Plane::mesh_tick_timed(self : Plane,w : World,now : Int64,clock_ms : () -> Int64) -> SlowItemStat {
+  let stat = SlowItemStat::new()
+  let secs = clock_now_ms(w)/1000L
   let env=BindEnv::of(env_get(w,"STILLFAIL_NO_DISCOVERY"),env_get(w,"STILLFAIL_NO_DHT"),env_get(w,"STILLFAIL_MESH_BIND_ADDR"),env_get(w,"STILLFAIL_MESH_DSCP"),no_backup_slow=env_get(w,"STILLFAIL_NO_BACKUP_SLOW_TIMING"))
-  self.mesh_tick_bind(env,now,clock_now_ms(w)/1000L)
+  self.mesh_tick_bind_timed(env,now,secs,clock_ms,stat)
+  let t_r0=clock_ms()
   self.relay_sample_tick(now, Some(w))
-  self.relay_watch_tick(now, clock_now_ms(w)/1000L, Some(w))
-  self.active_tick(now, secs=clock_now_ms(w)/1000L)
-  self.pool_tick(now, secs=clock_now_ms(w)/1000L)
+  self.relay_watch_tick(now, secs, Some(w))
+  let t_r1=clock_ms()
+  self.active_tick(now, secs=secs)
+  self.pool_tick(now, secs=secs)
   self.forwards_tick(now)
-  self.peer_relays_tick(now, secs=clock_now_ms(w)/1000L)
-  self.members_tick(now,clock_now_ms(w)/1000L)
+  let t_r2=clock_ms()
+  self.peer_relays_tick(now, secs=secs)
+  let t_r3=clock_ms()
+  stat.record("relay_ticks",(t_r1-t_r0)+(t_r3-t_r2))
+  self.members_tick(now,secs)
+  let t_mem=clock_ms()
+  stat.record("members_tick",t_mem-t_r3)
   self.front_tick(now)
   self.waiting_tick(now)
-  self.slot_waits_tick(now,clock_now_ms(w)/1000L)
-  self.rig_held_tick(now,clock_now_ms(w)/1000L)
+  self.slot_waits_tick(now,secs)
+  self.rig_held_tick(now,secs)
+  let t_end=clock_ms()
+  stat.record("other",(t_r2-t_r1)+(t_end-t_mem))
+  stat
 }
 
 fn Plane::waiting_tick(self : Plane, now : Int64) -> Unit {

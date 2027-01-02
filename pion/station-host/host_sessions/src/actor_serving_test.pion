@@ -48,3 +48,16 @@ test "host_sessions: Request::Serving emits MarkServing to Plane" (w : World) {
     wake()
   })
 }
+
+test "host_sessions: run_serving_transition marks serving strictly before publish_overview even with clients" {
+  for item in [
+    (false, true, ["mark", "publish"]),
+    (true, true, ["mark", "release", "publish"]),
+    (false, false, ["mark", "defer"]),
+  ] {
+    let (bg_ready, has_clients, want) = item
+    let order : Array[String] = []
+    run_serving_transition(bg_ready, has_clients, fn() { order.push("mark") }, fn() { order.push("release") }, fn() { order.push("publish") }, fn() { order.push("defer") })
+    debug_assert(order == want, "unexpected serving transition order")
+  }
+}

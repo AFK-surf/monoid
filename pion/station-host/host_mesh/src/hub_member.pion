@@ -78,7 +78,6 @@ fn Plane::hub_bad_frame(self : Plane, id : Int64, flags : Int) -> Unit {
 
 fn Plane::hub_remove_member(self : Plane, id : Int64, why~ : String = "closed") -> Unit {
   let stream = match self.hub.streams.get(id) { Some(st) => st; None => return }
-  self.drop_held_for_hub(id)
   host_runtime::cancel(stream.cancel)
   if stream.encoder >= 0L { self.hub_encoder_close(stream.encoder) }
   let _ = self.hub.streams.remove(id)
@@ -358,7 +357,7 @@ fn Plane::hub_use_body(self : Plane, stream : HubMember, body : Bytes, fin : Boo
   let came = MemberCame::now("hub", parent=hub_raw_header(stream.meta.headers, "traceparent"))
   let (queue, wake) = match self.members.sink {
     Some(s) => s
-    None => { if self.try_hold_hub_ask(stream, path, headers, request, came, now) { return }; self.message_refused(stream.meta.method, path, "{}", came, "starting"); self.hub_reset(stream.id, stream.priority, station_mesh::HUB_STATION_OFFLINE, "station is starting"); return }
+    None => { self.message_refused(stream.meta.method, path, "{}", came, "starting"); self.hub_reset(stream.id, stream.priority, station_mesh::HUB_STATION_OFFLINE, "station is starting"); return }
   }
   let ask = MemberAsk::{
     viewer: stream.viewer, method: stream.meta.method, path, body: request, inbox: self.inbox,

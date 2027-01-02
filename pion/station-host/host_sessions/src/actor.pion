@@ -219,6 +219,11 @@ fn report_starting_phase(w : World, control_fd : Int, phase : String) -> Unit {
   let _ = tcp_write(w, control_fd, "{\"starting\":\"" + phase + "\"}\n")
 }
 
+fn run_serving_transition(bg_ready : Bool, has_clients_or_missed : Bool, mark_serving : () -> Unit, release_bg : () -> Unit, publish_now : () -> Unit, defer_overview : () -> Unit) -> Unit {
+  mark_serving()
+  if bg_ready { release_bg(); publish_now() } else if has_clients_or_missed { publish_now() } else { defer_overview() }
+}
+
 pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None, ops : MemberOps = MemberOps::none(), control_fd : Int = -1, status_events : Option[host_runtime::Mailbox[host_http::Publication]] = None, status_procs : Option[StatusProcesses] = None, hooks : Option[ActorHooks] = None, plugins : Option[host_plugins::PluginTools] = None, launcher_handed_over : Option[AtomicInt] = None, on_empty_done : Option[host_runtime::BoundedChan[String]] = None, version : String = "", store_changes : Option[PendingStoreChanges] = None, handover_flag : Option[AtomicInt] = None, shutdown_began : Option[Int64] = None, mcp_lane : Option[McpLane] = None, garden_chat : Option[host_upkeep::GardenChatSync] = None, cmft_carry : Option[CmftCarry] = None, ready_tok : Option[host_runtime::CancelToken] = None, startup_db_stop : Option[Int64] = None, availability~ : Option[HandoverAvailability] = None, serving_bg_gate~ : Option[(AtomicInt, host_runtime::CancelToken)] = None) -> Result[Unit,String] {
   let t_run_start = clock_monotonic_us() / 1000L
   let serving_since_mono : Array[Int64] = [0L]
@@ -246,6 +251,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     Err(e) => { signal_ready(false); return Err(e) }
   }
   let db = match engine.app.gen().resources.db { Some(db) => db; None => { engine.close(); signal_ready(false); return Err("sessions database closed") } }
+  let t_pre_attach = clock_monotonic_us() / 1000L
   // (from when the station is told to stop, not from when this actor begins to: a store another process holds may stay
   // locked throughout, and each write met on the way there would wait its whole time, until the watch ends this process
   // before what it could not write is handed to the next, stop_budget.pion)
@@ -280,12 +286,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   match notices.keep_in(db, stops=handed.chat_stops, let_go=handed.notices_gone) { Ok(_) => (); Err(e) => io_eprintln(w, "station notices are kept in memory alone until the next start: " + e.message) }
   engine.owed.notices = Some(notices)
   schedule.notices = Some(notices)
+  let t_pre_notices = clock_monotonic_us() / 1000L
   let fence_probe = JobFenceProbeTask::new()
   let jobs = open_jobs(w,data,port,db,schedule,notices,resolve_fence=Some(fn() -> Option[station_jobs::JobFence] { fence_probe.resolve(w,stop) }))
+  let t_pre_jobs = clock_monotonic_us() / 1000L
   let comma_bridge = host_connects::CommaBridge::new(data=data)
   let remoting = open_remoting(w,engine,data,assets,port,db,jobs,notices,plane,box,admin,copies,devices=match devices { Some(d) => Some(d.clone()); None => None },feedback=feedback_offered(w,data,app),connects=connects)
   // (the wakes of schedules the process before opened and never told: told now, each once)
   schedule_wakes_retold(db, jobs, notices, log_err=fn(msg : String) -> Unit { io_eprintln(w, msg) })
+  let t_pre_remoting = clock_monotonic_us() / 1000L
   jobs.fence_pending = !jobs.fence_resolved
   remoting.xshare = xshare
   remoting.plugins = plugins
@@ -325,6 +334,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let watch = ActorWatch::new()
   let t_start_steps = clock_monotonic_us() / 1000L
   let starting = StartSteps::new(watch, start_pre_ms=if t_start_steps >= t_run_start { t_start_steps - t_run_start } else { 0L })
+  starting.part("pre_attach", t_run_start, t_pre_attach); starting.part("pre_notices", t_pre_attach, t_pre_notices); starting.part("pre_jobs", t_pre_notices, t_pre_jobs); starting.part("pre_remoting", t_pre_jobs, t_pre_remoting); starting.part("pre_schemas", t_pre_remoting, t_start_steps)
   remoting.events.overviews.cost = watch.made
   remoting.events.overviews.source = fn() -> String { watch.source() }
   let mut startup_err : Option[String] = None
@@ -716,6 +726,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       if owner.failover.cap_queue.len() > 0 { remoting.notified = true }
       replay_pending_hub_inbox_actions(w, s, engine, db, jobs, owner)
       starting.to(SUB_START_WORKERS)
+      let t_wrk_perms_0 = starting.since
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty,overview_person) }
       let _ = start_runner_copies(w,s,data,assets,station_sys::os_name() == "win32")
       // (first: it runs the `PeerForwards` both share, and does what there is more to do with their answers)
@@ -732,7 +743,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         Err(e) => { io_eprintln(w, "Cannot receive backup deletions: " + e); fn() -> Unit {} }
       }
       remoting.trees.pool.start(w, s, None, spawner=Some((sessions_spawner, slot_trees)))
+      let t_wrk_read_0 = clock_monotonic_us() / 1000L
+      starting.part("wrk_perms", t_wrk_perms_0, t_wrk_read_0)
       match start_member_read_lane(w,s,data,station_sys::available_parallelism()) { Ok(_) => (); Err(e) => io_eprintln(w,"the members' read lane did not start: " + e) }
+      let t_wrk_handoff_0 = clock_monotonic_us() / 1000L
+      starting.part("wrk_read_lane", t_wrk_read_0, t_wrk_handoff_0)
       remoting.place_waits = Some(waits)
       suggests.start(w,s,None,spawner=Some((sessions_spawner,slot_suggests)))
       remoting.suggests = Some(suggests)
@@ -741,6 +756,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       decisions.start(w,s,runs,spawner=Some((sessions_spawner,slot_decisions)))
       handoff_load_prepared_on_start(db, data, owner)
       maybe_submit_handoff_recover(db, owner, field(remoting.cloud_state(), "station"), owner.mono_ms(), remoting=Some(remoting), home_ws=field(remoting.cloud_state(), "workspace"))
+      let t_wrk_conn_0 = clock_monotonic_us() / 1000L
+      starting.part("wrk_handoff", t_wrk_handoff_0, t_wrk_conn_0)
       comma_rpc_pool.start(w,s,None,spawner=Some((sessions_spawner,slot_comma_rpc)))
       // (the machine's logins read again: told the actor through a thread of its own, MachineLogins never waiting on it)
       match machine_logins {
@@ -1087,6 +1104,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         watch.at_sub(sub)
         actor_slow.mark_sub(sub, clock_monotonic_us() / 1000L)
       }
+      starting.part("wrk_connects", t_wrk_conn_0, clock_monotonic_us() / 1000L)
       starting.say(w)
       while !host_runtime::cancelled(stop) && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
@@ -2015,23 +2033,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 // with the rest below)
                 let _ = arrived_awaited(db, data, awaited_here(db, data), take_inbound)
                 let moves_has_missed = match owner.moves { Some(m) => m.shown.has_missed(); None => false }
-                if serving_bg_ready() {
-                  release_handover_bg()
+                let has_clients_or_missed = remoting.events.clients.length() > 0 || remoting.events.local_clients.length() > 0 || moves_has_missed
+                run_serving_transition(serving_bg_ready(), has_clients_or_missed, fn() {
+                  catch_up.begin(owner.mono_ms())
+                  if let Some(avail) = availability { if let Some(payload) = avail.mark_serving(clock_monotonic_us() / 1000L, start_steps=Some(starting.to_handover_steps())) { avail.emit_payload(payload) }; flush_avail() }
+                  if let Some(p) = plane { let _ = p.mark_serving() }
+                }, release_handover_bg, fn() {
                   publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~, has_pending_status=fn() -> Bool { profiles.has_pending_status_writes() }, now_mono=Some(fn() -> Int64 { owner.mono_ms() }))
-                } else if remoting.events.clients.length() == 0 && remoting.events.local_clients.length() == 0 && !moves_has_missed {
-                  deferred_serving_overview[0] = true
-                } else {
-                  publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~, has_pending_status=fn() -> Bool { profiles.has_pending_status_writes() }, now_mono=Some(fn() -> Int64 { owner.mono_ms() }))
-                }
-                // (what waits in the store, then the waits that are over, a step a round from here on)
-                catch_up.begin(owner.mono_ms())
-                if let Some(avail) = availability {
-                  if let Some(payload) = avail.mark_serving(clock_monotonic_us() / 1000L, start_steps=Some(starting.to_handover_steps())) {
-                    avail.emit_payload(payload)
-                  }
-                  flush_avail()
-                }
-                if let Some(p) = plane { let _ = p.mark_serving() }
+                }, fn() { deferred_serving_overview[0] = true })
               }
               // (a pause's end: what the paused connects took before it is in the store now)
               Some(ConnectInbound(ev)) if ev.kind == "drained" || ev.kind == "undrained" => finish_pause_marker(pausing, ev.connect_id, ev.kind == "drained")
