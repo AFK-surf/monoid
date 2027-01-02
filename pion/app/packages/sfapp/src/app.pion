@@ -1190,7 +1190,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     } else {
       let asked = collections::ordered_map_from_array([
         ("workspace", settings::str(s.ws)),
-        ("sessionId", settings::str(s.session_id)),
+        ("id", settings::str(s.session_id)),
       ])
       src.topic("voiceSession", asked).get().value
     }
@@ -1199,43 +1199,30 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       sfbase::voice_sync_session(src, raw)
     }
   })
-  // Observe the active voice call chat's agent running state & latest assistant reply to complete delegations.
+  // Observe the active voice call chat's agent running state & latest agent reply via typed chat helpers.
   host_reacts(root, wid, fn() {
     let s = sfbase::voice_call_state.get()
-    if !sfbase::voice_call_is_active(s) || s.station == "" || s.thread <= 0.0 {
-      ("", false, "")
+    if !sfbase::voice_call_is_active(s) || s.station == "" || (s.session == "" && s.thread <= 0.0) {
+      ("", false, 0L, "")
     } else {
-      let asked = collections::ordered_map_from_array([
-        ("station", settings::str(s.station)),
-        ("thread", codec::Json::Number(s.thread, Option::None)),
-      ])
-      match src.topic("chat", asked).get().value {
-        Some(raw) => {
-          let cv = sfbase::chat_view_made(raw)
-          let mut running = false
+      let r = sfbase::voice_call_chat_ref(s)
+      let mut running = false
+      match sfbase::chat_view_now(src, r) {
+        Some(cv) => {
           for a in cv.agents {
             if a.status == "running" || a.status == "queued" {
               running = true
             }
           }
-          let items = settings::items(Some(raw), "messages")
-          let mut last_reply = ""
-          for let mut i = items.length() - 1; i >= 0; i -= 1 {
-            let m = Some(items[i])
-            let role = settings::text(m, "role")
-            if role == "assistant" || role == "bot" {
-              last_reply = settings::text(m, "text")
-              break
-            }
-          }
-          (s.chat_key, running, last_reply)
         }
-        Option::None => (s.chat_key, false, "")
+        Option::None => ()
       }
+      let (reply_seq, reply_text) = sfbase::voice_latest_agent_reply(src, r)
+      (s.chat_key, running, reply_seq, reply_text)
     }
   }, fn(obs) {
     if obs.0 != "" {
-      sfbase::voice_on_agent_state(src, obs.0, obs.1, obs.2)
+      sfbase::voice_on_agent_state(src, obs.0, obs.1, obs.2, obs.3)
     }
   })
   // QCC's token asked again as its account's station comes up, whichever workspace is in view.

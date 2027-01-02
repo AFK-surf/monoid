@@ -71,7 +71,8 @@ fn mock_voice_host(st : MockVoiceState) -> VoiceHost {
       true
     },
     secret_status: fn(account, provider, k) {
-      k(Ok(st.secrets.contains(account + ":" + provider)))
+      let ok = st.secrets.contains(account + ":" + provider)
+      k(Ok((ok, if ok { "voice" } else { "" })))
     },
     set_secret: fn(account, provider, value, k) {
       st.secrets.set(account + ":" + provider, value)
@@ -165,7 +166,7 @@ test "voice lifecycle, barge-in, delegation, idempotent mute, and secret safety"
   let set_ok = vc_wire(core, "{\"id\":3,\"call\":\"voice.setSecret\",\"params\":{\"workspace\":\"ws-vc\",\"provider\":\"gemini\",\"value\":\"sk-demo-secret-1234\"}}")
   vc_must(set_ok.contains("\"ok\"") && !set_ok.contains("sk-demo-secret-1234"), "setSecret ok without echo")
   let status_ok = vc_wire(core, "{\"id\":4,\"call\":\"voice.secretStatus\",\"params\":{\"workspace\":\"ws-vc\",\"provider\":\"gemini\"}}")
-  vc_must(status_ok.contains("\"configured\":true"), "secretStatus true: " + status_ok)
+  vc_must(status_ok.contains("\"configured\":true") && status_ok.contains("\"source\":\"voice\""), "secretStatus true with source=voice: " + status_ok)
 
   let _ = vc_wire(core, "{\"id\":5,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-vc\",\"id\":\"\"}}")
   let started = vc_wire(core, "{\"id\":6,\"call\":\"voice.start\",\"params\":{\"workspace\":\"ws-vc\",\"provider\":\"codex\",\"chatKey\":\"ws-vc/chat1\",\"accessToken\":\"tok-mem-only-xyz\",\"accountId\":\"acct-1\",\"threadId\":\"th-1\"}}")

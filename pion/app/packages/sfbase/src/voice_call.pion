@@ -101,10 +101,11 @@ let voice_capture_on : signals::Ref[Bool] = signals::ref_new(false)
 // monoid-process-global: monotonic audio chunk sequence for `voice.audio`.
 let voice_audio_seq : signals::Ref[Int64] = signals::ref_new(0L)
 
-// monoid-process-global: last observed `stopAgentSeq` and `pendingDelegation.id` to deduplicate bridge actions.
+// monoid-process-global: last observed `stopAgentSeq`, `pendingDelegation.id`, and pre-delegation reply seq to deduplicate bridge actions.
 let voice_stop_seq_seen : signals::Ref[Int64] = signals::ref_new(0L)
 let voice_delegation_seen : signals::Ref[String] = signals::ref_new("")
 let voice_delegation_dispatched : signals::Ref[String] = signals::ref_new("")
+let voice_delegation_baseline_seq : signals::Ref[Int64] = signals::ref_new(0L)
 let voice_delegation_awaiting_reply : signals::Ref[Bool] = signals::ref_new(false)
 let voice_delegation_was_running : signals::Ref[Bool] = signals::ref_new(false)
 
@@ -156,6 +157,7 @@ pub fn voice_call_reset() -> Unit {
   voice_stop_seq_seen.v = 0L
   voice_delegation_seen.v = ""
   voice_delegation_dispatched.v = ""
+  voice_delegation_baseline_seq.v = 0L
   voice_delegation_awaiting_reply.v = false
   voice_delegation_was_running.v = false
   voice_mic_state.v = mic_arbiter_initial()
@@ -184,12 +186,37 @@ pub fn voice_model_of(prefs : Option[codec::Json]) -> String {
   settings::text(cfg, "model")
 }
 
-/// Pick the Codex subscription account shared with Skydive:
+/// Supported voices for `provider` (single source of truth for UI and `voice.start`).
+pub fn voice_choices_for(provider : String) -> Array[String] {
+  if provider == "codex" {
+    ["alloy", "marin", "cedar"]
+  } else if provider == "gemini" {
+    ["Kore", "Puck", "Aoede", "Charon"]
+  } else {
+    []
+  }
+}
+
+/// Default voice name for `provider`.
+pub fn voice_default_for(provider : String) -> String {
+  let vs = voice_choices_for(provider)
+  if !vs.is_empty() { vs[0] } else { "" }
+}
+
+/// Return `name` only if valid for `provider`; otherwise return `""` so provider uses its default.
+pub fn voice_valid_for(provider : String, name : String) -> String {
+  for v in voice_choices_for(provider) {
+    if v == name {
+      return name
+    }
+  }
+  ""
+}
+
+/// Pick the workspace Codex subscription Profile shared with Skydive:
 /// 1. Explicitly selected Skydive workspace Profile
-/// 2. Explicitly selected Skydive desktop standalone account (signed in)
-/// 3. First online Codex Profile in the workspace
-/// 4. Signed-in desktop standalone fallback
-/// 5. `NoAccount`
+/// 2. First online Codex Profile in the workspace
+/// 3. `NoAccount` (never reports desktop-only standalone as ready when it cannot be leased in app)
 pub fn voice_pick_codex_account(
   sk : settings::SkydiveUiState,
   choices : Array[settings::SkydiveProfileChoice],
@@ -198,15 +225,9 @@ pub fn voice_pick_codex_account(
     let label = if sk.auth_profile_label != "" { sk.auth_profile_label } else { sk.auth_profile_id }
     return VoiceCodexSource::Profile(sk.auth_profile_station, sk.auth_profile_id, label)
   }
-  if sk.auth_source == "standalone" && sk.standalone_status == "signed_in" {
-    return VoiceCodexSource::Standalone(sk.standalone_email)
-  }
   if !choices.is_empty() {
     let c = choices[0]
     return VoiceCodexSource::Profile(c.station, c.id, if c.email != "" { c.email } else { c.label })
-  }
-  if sk.standalone_status == "signed_in" {
-    return VoiceCodexSource::Standalone(sk.standalone_email)
   }
   VoiceCodexSource::NoAccount
 }
@@ -313,7 +334,7 @@ pub fn voice_speech_intercept(v : Option[codec::Json], bytes : Option[Bytes]) ->
           let seq = voice_audio_seq.v + 1L
           voice_audio_seq.v = seq
           let ms = settings::number(v, "ms")
-          let dur = if ms > 0.0 { ms } else { 20.0 }
+          let dur = if ms > 0.0 { ms.round() } else { 20.0 }
           let params = settings::obj([
             ("workspace", settings::str(cur.ws)),
             ("sessionId", settings::str(cur.session_id)),
@@ -343,7 +364,32 @@ pub fn voice_speech_intercept(v : Option[codec::Json], bytes : Option[Bytes]) ->
       let cur = voice_call_state.untracked()
       let code = settings::text(v, "code")
       let msg = settings::text(v, "message")
-      voice_call_state.set(VoiceCallState::{ ..cur, error_code: code, error_message: msg })
+      let (next_m, acts) = mic_on_voice_stop(voice_mic_state.v)
+      voice_mic_state.v = next_m
+      voice_audio_reset()
+      match voice_bound_src.v {
+        Some(src) => {
+          voice_apply_arbiter_actions(src, acts)
+          if cur.session_id != "" && cur.ws != "" {
+            let params = settings::obj([
+              ("workspace", settings::str(cur.ws)),
+              ("sessionId", settings::str(cur.session_id)),
+            ])
+            (src.call)("voice.stop", params, fn(_) { })
+          }
+        }
+        Option::None => ()
+      }
+      voice_call_state.set(VoiceCallState::{
+        ..cur,
+        session_id: "",
+        phase: "error",
+        user_muted: false,
+        paused_by_skydive: false,
+        level: 0.0,
+        error_code: code,
+        error_message: msg,
+      })
       true
     }
     _ => false
@@ -390,7 +436,7 @@ fn voice_issue_start(
   }
   let prefs = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value })
   let cfg_pairs : Array[(String, codec::Json)] = []
-  let v_name = voice_name_of(prefs)
+  let v_name = voice_valid_for(provider, voice_name_of(prefs))
   if v_name != "" {
     cfg_pairs.push(("voice", settings::str(v_name)))
   }
@@ -575,6 +621,13 @@ pub fn voice_call_start(src : Source, ws : String, station : String, chat_key : 
       return
     }
   }
+  // Release any previous mic capture / playback stream before starting a fresh call.
+  if voice_capture_on.v || voice_call_active_untracked() {
+    let (next_m, acts) = mic_on_voice_stop(voice_mic_state.v)
+    voice_mic_state.v = next_m
+    voice_apply_arbiter_actions(src, acts)
+    voice_audio_reset()
+  }
   voice_start_gen.v += 1L
   let gen = voice_start_gen.v
   voice_bound_src.v = Some(src)
@@ -582,6 +635,7 @@ pub fn voice_call_start(src : Source, ws : String, station : String, chat_key : 
   voice_stop_seq_seen.v = 0L
   voice_delegation_seen.v = ""
   voice_delegation_dispatched.v = ""
+  voice_delegation_baseline_seq.v = 0L
   voice_delegation_awaiting_reply.v = false
   voice_delegation_was_running.v = false
   if provider == "codex" {
@@ -664,26 +718,76 @@ pub fn voice_send_backend_progress(src : Source, text : String) -> Unit {
   (src.call)("voice.text", params, fn(_) { })
 }
 
+/// Read the latest agent reply `(seq_i64, text)` in chat `r` using typed/keyed messages first, then whole view fallback.
+pub fn voice_latest_agent_reply(src : Source, r : ChatRef) -> (Int64, String) {
+  let mut best_seq = 0L
+  let mut best_text = ""
+  match chat_messages(src, r) {
+    Some(ms) => {
+      for k in ms.keys() {
+        match ms.get(k) {
+          Some(m) if m.author_kind == "agent" && !m.mine && !m.system && m.seq_i64 >= best_seq => {
+            best_seq = m.seq_i64
+            best_text = m.text
+          }
+          _ => ()
+        }
+      }
+      if best_seq > 0L || best_text != "" {
+        return (best_seq, best_text)
+      }
+    }
+    Option::None => ()
+  }
+  match chat_view_now(src, r) {
+    Some(cv) => {
+      for m in cv.messages {
+        if m.author_kind == "agent" && !m.mine && !m.system && m.seq_i64 >= best_seq {
+          best_seq = m.seq_i64
+          best_text = m.text
+        }
+      }
+    }
+    Option::None => ()
+  }
+  (best_seq, best_text)
+}
+
 /// Stop all running agents on the call's chat (runtime-agnostic via `session.stop`).
-fn voice_stop_chat_agents(src : Source, station : String, thread : Double) -> Unit {
-  let asked = collections::ordered_map_from_array([
-    ("station", settings::str(station)),
-    ("thread", codec::Json::Number(thread, Option::None)),
-  ])
-  match signals::untracked(fn() { src.topic("chat", asked).get().value }) {
-    Some(raw) => {
-      let cv = chat_view_made(raw)
+fn voice_stop_chat_agents(src : Source, r : ChatRef) -> Unit {
+  let live_st = chat_live_station(src, r)
+  let target_st = if live_st != "" { live_st } else { r.station }
+  let cv_opt = signals::untracked(fn() { chat_view_now(src, r) })
+  match cv_opt {
+    Some(cv) => {
       for a in cv.agents {
         if a.key != "" && (a.status == "running" || a.status == "queued") {
           let params = settings::obj([
-            ("station", settings::str(station)),
+            ("station", settings::str(target_st)),
             ("key", settings::str(a.key)),
           ])
           (src.call)("session.stop", params, fn(_) { })
         }
       }
     }
-    Option::None => ()
+    Option::None => {
+      let asked = chat_params(r)
+      match signals::untracked(fn() { src.topic("chat", asked).get().value }) {
+        Some(raw) => {
+          let cv = chat_view_made(raw)
+          for a in cv.agents {
+            if a.key != "" && (a.status == "running" || a.status == "queued") {
+              let params = settings::obj([
+                ("station", settings::str(target_st)),
+                ("key", settings::str(a.key)),
+              ])
+              (src.call)("session.stop", params, fn(_) { })
+            }
+          }
+        }
+        Option::None => ()
+      }
+    }
   }
 }
 
@@ -692,11 +796,15 @@ fn voice_dispatch_delegation(src : Source, cur : VoiceCallState, del_id : String
   if del_id == "" || prompt == "" || del_id == voice_delegation_dispatched.v {
     return
   }
+  let r = voice_call_chat_ref(cur)
+  let live_st = signals::untracked(fn() { chat_live_station(src, r) })
+  let target_st = if live_st != "" { live_st } else { cur.station }
   voice_delegation_dispatched.v = del_id
+  voice_delegation_baseline_seq.v = signals::untracked(fn() { voice_latest_agent_reply(src, r).0 })
   voice_delegation_awaiting_reply.v = true
   voice_delegation_was_running.v = false
   let base_pairs : Array[(String, codec::Json)] = [
-    ("station", settings::str(cur.station)),
+    ("station", settings::str(target_st)),
     ("text", settings::str(prompt)),
     ("serialized", codec::Json::True),
     ("attachments", codec::Json::Array([])),
@@ -736,8 +844,9 @@ pub fn voice_complete_delegation(src : Source, del_id : String, output : String)
   (src.call)("voice.delegationResult", params, fn(_) { })
 }
 
-/// Observe chat agent running state and reply text; automatically sends `voice.delegationResult` when the turn finishes.
-pub fn voice_on_agent_state(src : Source, chat_key : String, running : Bool, reply_text : String) -> Unit {
+/// Observe chat agent running state and latest agent reply `(seq_i64, text)`.
+/// Only forwards a new reply whose `seq_i64` exceeds `voice_delegation_baseline_seq`; never re-sends a stale reply.
+pub fn voice_on_agent_state(src : Source, chat_key : String, running : Bool, reply_seq : Int64, reply_text : String) -> Unit {
   let cur = voice_call_state.untracked()
   if !voice_delegation_awaiting_reply.v || cur.delegation_id == "" || cur.chat_key != chat_key {
     return
@@ -746,24 +855,30 @@ pub fn voice_on_agent_state(src : Source, chat_key : String, running : Bool, rep
     voice_delegation_was_running.v = true
     return
   }
-  if voice_delegation_was_running.v && reply_text.trim() != "" {
+  if !voice_delegation_was_running.v {
+    return
+  }
+  if reply_seq > voice_delegation_baseline_seq.v && reply_text.trim() != "" {
     voice_complete_delegation(src, cur.delegation_id, reply_text)
+  } else {
+    voice_complete_delegation(src, cur.delegation_id, "Agent finished with no new message.")
   }
 }
 
-/// Reconcile a `voiceSession` topic snapshot from core.
+/// Reconcile a `voiceSession` topic snapshot from core (reads native mark or wire JSON via `voice_session_of`).
 pub fn voice_sync_session(src : Source, raw : Option[codec::Json]) -> Unit {
-  guard raw is Some(_) else { return }
-  let sid = settings::text(raw, "sessionId")
-  let phase = settings::text(raw, "phase")
-  let error_code = settings::text(raw, "errorCode")
-  let error_message = settings::text(raw, "errorMessage")
-  let user_t = settings::text(raw, "userTranscript")
-  let assistant_t = settings::text(raw, "assistantTranscript")
-  let stop_seq = settings::number(raw, "stopAgentSeq").to_int64()
-  let pending = settings::field(raw, "pendingDelegation")
-  let del_id = settings::text(pending, "id")
-  let del_prompt = settings::text(pending, "prompt")
+  guard voice_session_of(raw) is Some(v) else { return }
+  let sid = v.session_id
+  let phase = v.phase
+  let error_code = v.error_code
+  let error_message = v.error_message
+  let user_t = v.user_transcript
+  let assistant_t = v.assistant_transcript
+  let stop_seq = v.stop_agent_seq
+  let (del_id, del_prompt) = match v.pending_delegation {
+    Some(pd) => (pd.id, pd.prompt)
+    Option::None => ("", "")
+  }
   let cur = voice_call_state.untracked()
   // Ignore snapshots belonging to an older/unrelated session when we already have an active one.
   if sid != "" && cur.session_id != "" && sid != cur.session_id {
@@ -805,8 +920,8 @@ pub fn voice_sync_session(src : Source, raw : Option[codec::Json]) -> Unit {
   }
   if stop_seq > voice_stop_seq_seen.v {
     voice_stop_seq_seen.v = stop_seq
-    if next.station != "" && next.thread > 0.0 {
-      voice_stop_chat_agents(src, next.station, next.thread)
+    if next.station != "" && (next.session != "" || next.thread > 0.0) {
+      voice_stop_chat_agents(src, voice_call_chat_ref(next))
     }
   }
   if del_id != "" && del_id != voice_delegation_seen.v {
@@ -815,7 +930,7 @@ pub fn voice_sync_session(src : Source, raw : Option[codec::Json]) -> Unit {
   }
 }
 
-/// Query Gemini voice secret status (including whether it auto-reuses `monoid.stt.gemini`).
+/// Query Gemini voice secret status via `voice.secretStatus` (`{ configured, source: "voice" | "stt_fallback" | "" }`).
 pub fn voice_refresh_gemini_secret_status(src : Source, ws : String) -> Unit {
   if ws == "" {
     return
@@ -829,27 +944,10 @@ pub fn voice_refresh_gemini_secret_status(src : Source, ws : String) -> Unit {
       Ok(j) => {
         let configured = settings::flag(Some(j), "configured")
         let source = settings::text(Some(j), "source")
-        let reused = source == "stt_fallback" || settings::flag(Some(j), "fallback")
-        if configured {
-          voice_gemini_secret_info.set((true, reused))
-          let cur = voice_call_state.untracked()
-          voice_call_state.set(VoiceCallState::{ ..cur, gemini_configured: true, gemini_reused_stt: reused })
-        } else {
-          // Check whether voice input already has a Gemini key stored that voice calls can reuse.
-          let stt_params = settings::obj([
-            ("workspace", settings::str(ws)),
-            ("keys", codec::Json::Array([settings::str("monoid.stt.gemini")])),
-          ])
-          (src.call)("plugin.stt.device.secretStatus", stt_params, fn(sres) {
-            let has_stt = match sres {
-              Ok(sj) => settings::flag(settings::field(Some(sj), "configured"), "monoid.stt.gemini")
-              Err(_) => false
-            }
-            voice_gemini_secret_info.set((has_stt, has_stt))
-            let cur = voice_call_state.untracked()
-            voice_call_state.set(VoiceCallState::{ ..cur, gemini_configured: has_stt, gemini_reused_stt: has_stt })
-          })
-        }
+        let reused = configured && source == "stt_fallback"
+        voice_gemini_secret_info.set((configured, reused))
+        let cur = voice_call_state.untracked()
+        voice_call_state.set(VoiceCallState::{ ..cur, gemini_configured: configured, gemini_reused_stt: reused })
       }
       Err(_) => ()
     }

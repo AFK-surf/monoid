@@ -357,14 +357,31 @@ fn voice_device_host_with(
       (d.store.get_many)(names, fn(r) {
         match r {
           Ok(vals) => {
-            let mut found = false
-            for v in vals {
-              match v {
-                Some(b) if b.length() > 0 => found = true
-                _ => ()
+            let has_voice = if vals.length() > 0 {
+              match vals[0] {
+                Some(b) if b.length() > 0 => true
+                _ => false
+              }
+            } else {
+              false
+            }
+            if has_voice {
+              k(Ok((true, "voice")))
+            } else {
+              let has_stt = if vals.length() > 1 {
+                match vals[1] {
+                  Some(b) if b.length() > 0 => true
+                  _ => false
+                }
+              } else {
+                false
+              }
+              if has_stt {
+                k(Ok((true, "stt_fallback")))
+              } else {
+                k(Ok((false, "")))
               }
             }
-            k(Ok(found))
           }
           Err(_) => k(Err("secret_unavailable"))
         }

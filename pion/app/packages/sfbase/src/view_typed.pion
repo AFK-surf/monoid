@@ -358,6 +358,11 @@ pub fn stt_session_of(v : Option[codec::Json]) -> Option[core_bus::TypedSttSessi
   match view_said("sttSession", v) { Some(core_bus::TypedView::SttSession(x)) => Some(x); _ => Option::None }
 }
 
+/// A full-duplex voice call session (`voiceSession`, sensitive, non-lasting: never enters `last_said`) as its struct, from the native bus or JSON wire/fixture.
+pub fn voice_session_of(v : Option[codec::Json]) -> Option[core_bus::TypedVoiceSessionView] {
+  match view_said("voiceSession", v) { Some(core_bus::TypedView::VoiceSession(x)) => Some(x); _ => Option::None }
+}
+
 /// A terminal link card (`terminalCard`, live, non-lasting: never enters `last_said`) as its struct, from the native bus or JSON wire/fixture.
 pub fn terminal_card_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedTerminalCardView] {
   match view_said("terminalCard", v) { Some(core_bus::TypedView::TerminalCard(x)) => Some(x); _ => Option::None }

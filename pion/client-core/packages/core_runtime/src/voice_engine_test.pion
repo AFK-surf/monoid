@@ -213,15 +213,19 @@ test "voice gemini live: setup, early audio buffer cap, binary frames, audioOut,
     net_st.net()
   }))
 
-  // Fallback secretStatus sees existing monoid.stt.gemini key
+  // Fallback secretStatus sees existing monoid.stt.gemini key and reports source="stt_fallback"
   let mut configured = false
+  let mut source = ""
   (host.secret_status)("u-lin", "gemini", fn(r) {
     match r {
-      Ok(b) => configured = b
+      Ok((b, s)) => {
+        configured = b
+        source = s
+      }
       Err(e) => panic("secret_status err: " + e)
     }
   })
-  ve_must(configured, "gemini secretStatus should fall back to monoid.stt.gemini")
+  ve_must(configured && source == "stt_fallback", "gemini secretStatus should fall back to monoid.stt.gemini with source=stt_fallback: " + source)
 
   // clear_secret on voice must NOT delete monoid.stt.gemini
   (host.clear_secret)("u-lin", "gemini", fn(_r) { () })
@@ -319,13 +323,17 @@ test "voice gemini live: incremental and cumulative transcriptions across turns 
   let (empty_store, _) = ve_mem_store([(own_name, "")])
   let empty_host = voice_device_host_with(sh, empty_store, None, None)
   let mut empty_configured = true
+  let mut empty_source = "voice"
   (empty_host.secret_status)("u-lin", "gemini", fn(r) {
     match r {
-      Ok(b) => empty_configured = b
+      Ok((b, s)) => {
+        empty_configured = b
+        empty_source = s
+      }
       Err(e) => panic("empty secret_status err: " + e)
     }
   })
-  ve_must(!empty_configured, "empty byte secret must report secret_status false")
+  ve_must(!empty_configured && empty_source == "", "empty byte secret must report secret_status (false, \"\")")
 
   let (store, _) = ve_mem_store([(own_name, "sk-gemini-tx-12345")])
   let net_st = MockVoiceNetState::new()
@@ -334,6 +342,18 @@ test "voice gemini live: incremental and cumulative transcriptions across turns 
     net_st.on_dropped = d
     net_st.net()
   }))
+  let mut own_configured = false
+  let mut own_source = ""
+  (host.secret_status)("u-lin", "gemini", fn(r) {
+    match r {
+      Ok((b, s)) => {
+        own_configured = b
+        own_source = s
+      }
+      Err(e) => panic("own secret_status err: " + e)
+    }
+  })
+  ve_must(own_configured && own_source == "voice", "dedicated voice key must report source=voice")
   let rec = RecordedVoiceEvents::new()
   let ask = sync::VoiceStartAsk::{
     account: "u-lin",

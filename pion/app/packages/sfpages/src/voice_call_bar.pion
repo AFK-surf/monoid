@@ -46,10 +46,8 @@ fn vc_status_dot_color(s : sfbase::VoiceCallState) -> Int64 {
     k.text_error_primary
   } else if s.paused_by_skydive || s.user_muted {
     k.text_warning_primary
-  } else if s.phase == "speaking" {
-    k.fg_brand_primary
-  } else if s.phase == "delegating" {
-    k.fg_brand_primary
+  } else if s.phase == "speaking" || s.phase == "delegating" {
+    if comma_ui::is_dark() { k.text_brand_primary } else { k.fg_brand_primary }
   } else {
     k.text_success_primary
   }
@@ -76,10 +74,24 @@ fn vc_two(n : Int) -> String {
 }
 
 fn vc_duration_text(started_ms : Double, now_ms : Double) -> String {
-  let elapsed_s = if started_ms > 0.0 && now_ms > started_ms { ((now_ms - started_ms) / 1000.0).floor().to_int() } else { 0 }
+  let elapsed_s = if now_ms > started_ms && started_ms >= 0.0 { ((now_ms - started_ms) / 1000.0).floor().to_int() } else { 0 }
   let mins = elapsed_s / 60
   let secs = elapsed_s % 60
   vc_two(mins) + ":" + vc_two(secs)
+}
+
+fn vc_start_timer(host : view::View, src : sfbase::Source, tick : signals::Signal[Double]) -> Unit {
+  let alive = signals::ref_new(true)
+  host.owns(fn() { alive.v = false }) |> ignore
+  let step : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  step.v = fn() {
+    if !alive.v {
+      return
+    }
+    tick.set(signals::untracked(src.now))
+    ui::after(host, 1000.0, fn() { (step.v)() }, later=true) |> ignore
+  }
+  ui::after(host, 1000.0, fn() { (step.v)() }, later=true) |> ignore
 }
 
 fn vc_wave_bar_height(level : Double, idx : Int, active : Bool) -> Double {
@@ -220,10 +232,13 @@ pub fn voice_call_bar_node(
   }
   parent.show(shown, fn(slot) {
     let s = fn() { sfbase::voice_call_state.get() }
+    let tick = signals::signal(signals::untracked(src.now))
+    vc_start_timer(slot, src, tick)
     slot.box(fn(card) {
       card
       .row(.Is(true), loc="src/sfpages/voice_call_bar.pion@stillfail")
       .min_width(.Is(Some(0.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+      .min_height(.Is(Some(56.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_bar.pion@stillfail")
       .gap(.Is(comma_tokens::space_md), loc="src/sfpages/voice_call_bar.pion@stillfail")
       .padding(.Is((comma_tokens::space_xl, comma_tokens::space_md, comma_tokens::space_md, comma_tokens::space_md)), loc="src/sfpages/voice_call_bar.pion@stillfail")
@@ -249,7 +264,7 @@ pub fn voice_call_bar_node(
         copy.box(fn(top_row) {
           top_row
           .row(.Is(true), loc="src/sfpages/voice_call_bar.pion@stillfail")
-          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+          .lines_up(.Is(Some(.End)), loc="src/sfpages/voice_call_bar.pion@stillfail")
           .gap(.Is(comma_tokens::space_sm), loc="src/sfpages/voice_call_bar.pion@stillfail")
           .min_width(.Is(Some(0.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
           |> ignore
@@ -274,7 +289,11 @@ pub fn voice_call_bar_node(
             tm.box(fn(d) {
               d
               .shrink(.Is(0.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
-              .words(.By(fn() { vc_duration_text(s().started_ms, (src.now)()) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+              .padding(.Is((0.0, 0.0, 0.0, 1.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
+              .words(.By(fn() {
+                let _ = tick.get()
+                vc_duration_text(s().started_ms, (src.now)())
+              }), loc="src/sfpages/voice_call_bar.pion@stillfail")
               .words_look(.Is(comma_ui::words_in(comma_tokens::type_mini, weight=comma_tokens::weight_regular, wrap=false, max_lines=1)), loc="src/sfpages/voice_call_bar.pion@stillfail")
               .ink(.By(fn() { comma_ui::colors().text_quaternary }), loc="src/sfpages/voice_call_bar.pion@stillfail")
               |> ignore
@@ -328,7 +347,7 @@ pub fn voice_call_bar_node(
 
 /// Cross-page floating mini capsule shown when a voice call is active while viewing another chat or page.
 /// Desktop: bottom-right (clear of bottom-center Skydive QCC capsule).
-/// Mobile: top-right below the header bar (clear of bottom composer and top navigation controls).
+/// Mobile: bottom-right (no Skydive QCC capsule on mobile; clears top header/cards and raises above composer on other chats).
 pub fn voice_call_mini_capsule_node(root : view::View, src : sfbase::Source) -> Unit {
   let shown = fn() -> Bool {
     let s = sfbase::voice_call_state.get()
@@ -340,18 +359,27 @@ pub fn voice_call_mini_capsule_node(root : view::View, src : sfbase::Source) -> 
       _ => true
     }
   }
+  let on_other_chat = fn() -> Bool {
+    match sfbase::app.nav.top() {
+      sfbase::Page::Chat(_) => true
+      _ => false
+    }
+  }
   root.show(shown, fn(layer) {
     let s = fn() { sfbase::voice_call_state.get() }
+    let tick = signals::signal(signals::untracked(src.now))
+    vc_start_timer(layer, src, tick)
     let narrow = fn() { root.window_w() < 640.0 }
     layer
     .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .points(.Is(false))
     .lines_up(.Is(Some(view::Along::End)), loc="src/sfpages/voice_call_bar.pion@stillfail")
-    .lies_along(.By(fn() { if narrow() { view::Lies::Start } else { view::Lies::End } }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+    .lies_along(.Is(view::Lies::End), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .padding(.By(fn() {
-      let (top_safe, right_safe, foot_safe, _) = root.clear()
+      let (_, right_safe, foot_safe, _) = root.clear()
       if narrow() {
-        (0.0, 64.0 + top_safe, 12.0 + right_safe, 0.0)
+        let bottom = if on_other_chat() { 84.0 } else { 20.0 }
+        (0.0, 0.0, 16.0 + right_safe, bottom + foot_safe)
       } else {
         (0.0, 0.0, 20.0 + right_safe, 20.0 + foot_safe)
       }
@@ -395,7 +423,10 @@ pub fn voice_call_mini_capsule_node(root : view::View, src : sfbase::Source) -> 
         jump.box(fn(dur) {
           dur
           .shrink(.Is(0.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
-          .words(.By(fn() { vc_duration_text(s().started_ms, (src.now)()) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
+          .words(.By(fn() {
+            let _ = tick.get()
+            vc_duration_text(s().started_ms, (src.now)())
+          }), loc="src/sfpages/voice_call_bar.pion@stillfail")
           .words_look(.Is(comma_ui::words_in(comma_tokens::type_small, weight=comma_tokens::weight_medium, wrap=false, max_lines=1)), loc="src/sfpages/voice_call_bar.pion@stillfail")
           .ink(.By(fn() { comma_ui::colors().text_primary }), loc="src/sfpages/voice_call_bar.pion@stillfail")
           |> ignore

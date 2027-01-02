@@ -129,7 +129,10 @@ fn vcs_select_row(
       .lies_along(.Is(.Middle), loc="src/sfpages/voice_call_settings.pion@stillfail")
       |> ignore
       mark.show(selected, fn(ck) {
-        sf::invar_glyph_node(ck, invar_icons::check(), 16.0, fn() { comma_ui::colors().fg_brand_primary }, loc="src/sfpages/voice_call_settings.pion@stillfail") |> ignore
+        sf::invar_glyph_node(ck, invar_icons::check(), 16.0, fn() {
+          let k = comma_ui::colors()
+          if comma_ui::is_dark() { k.text_brand_primary } else { k.fg_brand_primary }
+        }, loc="src/sfpages/voice_call_settings.pion@stillfail") |> ignore
       }, at_once=true, loc="src/sfpages/voice_call_settings.pion@stillfail")
     }, loc="src/sfpages/voice_call_settings.pion@stillfail") |> ignore
     if !last {
@@ -232,25 +235,21 @@ fn vcs_refresh_gemini(core : settings::Core, ws : String) -> Unit {
     match res {
       Ok(j) => {
         let configured = settings::flag(Some(j), "configured")
-        if configured {
-          sfbase::voice_gemini_secret_info.set((true, false))
-        } else {
-          let stt_params = settings::obj([
-            ("workspace", settings::str(ws)),
-            ("keys", codec::Json::Array([settings::str("monoid.stt.gemini")])),
-          ])
-          (core.call)("plugin.stt.device.secretStatus", stt_params, fn(sres) {
-            let has_stt = match sres {
-              Ok(sj) => settings::flag(settings::field(Some(sj), "configured"), "monoid.stt.gemini")
-              Err(_) => false
-            }
-            sfbase::voice_gemini_secret_info.set((has_stt, has_stt))
-          })
-        }
+        let source = settings::text(Some(j), "source")
+        let reused = configured && source == "stt_fallback"
+        sfbase::voice_gemini_secret_info.set((configured, reused))
       }
       Err(_) => ()
     }
   })
+}
+
+fn vcs_switch_provider(core : settings::Core, prefs : Option[codec::Json], next_provider : String) -> Unit {
+  vcs_set_pref(core, "voiceProvider", settings::str(next_provider))
+  let cur_voice = sfbase::voice_name_of(prefs)
+  if cur_voice != "" && sfbase::voice_valid_for(next_provider, cur_voice) == "" {
+    vcs_set_voice_cfg(core, prefs, "", sfbase::voice_model_of(prefs))
+  }
 }
 
 pub fn voice_call_settings_node(
@@ -327,40 +326,75 @@ pub fn voice_call_settings_node(
             fn() { sf::t("web-pages.voiceCall.provider.codex") },
             fn() { sf::t("web-pages.voiceCall.provider.codexNote") },
             fn() { provider() == "codex" },
-            fn() { vcs_set_pref(core, "voiceProvider", settings::str("codex")) },
+            fn() { vcs_switch_provider(core, signals::untracked(prefs), "codex") },
           )
           vcs_select_row(
             card,
             fn() { sf::t("web-pages.voiceCall.provider.gemini") },
             fn() { sf::t("web-pages.voiceCall.provider.geminiNote") },
             fn() { provider() == "gemini" },
-            fn() { vcs_set_pref(core, "voiceProvider", settings::str("gemini")) },
+            fn() { vcs_switch_provider(core, signals::untracked(prefs), "gemini") },
           )
           vcs_select_row(
             card,
             fn() { sf::t("web-pages.voiceCall.provider.off") },
             fn() { "" },
             fn() { provider() == "" },
-            fn() { vcs_set_pref(core, "voiceProvider", settings::str("")) },
+            fn() { vcs_switch_provider(core, signals::untracked(prefs), "") },
             last=true,
           )
         }, first=true)
         "account:codex" | "account:gemini" =>
         vcs_section(b, fn() { sf::t("web-pages.voiceCall.section.account") }, fn(card) {
           if key == "account:codex" {
-            vcs_info_row(
-              card,
-              fn() { sf::t("web-pages.voiceCall.codex.sharedLabel") },
-              codex_desc,
-              fn(ctrl) {
-                if settings::skydive_desktop_here() {
-                  vcs_action_button(ctrl, fn() { sf::t("web-pages.voiceCall.codex.openSkydive") }, fn() {
-                    sfbase::open_page(.Setting(.Skydive))
-                  })
+            let show_picker = fn() {
+              let cs = codex_choices()
+              !cs.is_empty() && (!settings::skydive_desktop_here() || cs.length() > 1)
+            }
+            card.show(show_picker, fn(pick) {
+              pick.min_width(.Is(Some(0.0)), loc="src/sfpages/voice_call_settings.pion@stillfail") |> ignore
+              pick.each(codex_choices, fn(c) { c.station + ":" + c.id }, fn(slot, item) {
+                let c = signals::untracked(fn() { item.get() })
+                let label = if c.email != "" { c.email } else { c.label }
+                let is_last = fn() {
+                  let cs = codex_choices()
+                  !cs.is_empty() && cs[cs.length() - 1].station == c.station && cs[cs.length() - 1].id == c.id
                 }
-              },
-              last=true,
-            )
+                let selected = fn() {
+                  match sfbase::voice_pick_codex_account(settings::skydive_state(), codex_choices()) {
+                    sfbase::VoiceCodexSource::Profile(ps, pid, _) => ps == c.station && pid == c.id
+                    _ => false
+                  }
+                }
+                vcs_select_row(
+                  slot,
+                  fn() { c.label },
+                  fn() { c.station_name },
+                  selected,
+                  fn() { settings::skydive_select_profile(c.station, c.id, label) },
+                  last=signals::untracked(is_last),
+                )
+              }, loc="src/sfpages/voice_call_settings.pion@stillfail")
+            }, at_once=true, loc="src/sfpages/voice_call_settings.pion@stillfail")
+            card.show(fn() { !show_picker() }, fn(info) {
+              vcs_info_row(
+                info,
+                fn() { sf::t("web-pages.voiceCall.codex.sharedLabel") },
+                codex_desc,
+                fn(ctrl) {
+                  if settings::skydive_desktop_here() {
+                    vcs_action_button(ctrl, fn() { sf::t("web-pages.voiceCall.codex.openSkydive") }, fn() {
+                      sfbase::open_page(.Setting(.Skydive))
+                    })
+                  } else {
+                    vcs_action_button(ctrl, fn() { sf::t("android-misc.bar.place.profiles") }, fn() {
+                      sfbase::open_page(.Setting(.Profiles("")))
+                    })
+                  }
+                },
+                last=true,
+              )
+            }, at_once=true, loc="src/sfpages/voice_call_settings.pion@stillfail")
           } else {
             let status_desc = fn() -> String {
               let (c, r) = sfbase::voice_gemini_secret_info.get()
@@ -428,18 +462,18 @@ pub fn voice_call_settings_node(
         _ =>
         vcs_section(b, fn() { sf::t("web-pages.voiceCall.gemini.voiceTitle") }, fn(card) {
           let voices_now = fn() -> Array[String] {
-            if provider() == "codex" {
-              ["alloy", "marin", "cedar"]
-            } else {
-              ["Kore", "Puck", "Aoede", "Charon"]
-            }
+            sfbase::voice_choices_for(provider())
           }
           card.each(voices_now, fn(opt) { provider() + ":" + opt }, fn(slot, item) {
             let opt = signals::untracked(fn() { item.get() })
             let active_voice = fn() {
-              let cur = voice_name()
-              let vs = voices_now()
-              if cur != "" { cur } else if !vs.is_empty() { vs[0] } else { "" }
+              let p = provider()
+              let valid = sfbase::voice_valid_for(p, voice_name())
+              if valid != "" { valid } else { sfbase::voice_default_for(p) }
+            }
+            let is_last = {
+              let vs = signals::untracked(voices_now)
+              !vs.is_empty() && vs[vs.length() - 1] == opt
             }
             vcs_select_row(
               slot,
@@ -447,19 +481,9 @@ pub fn voice_call_settings_node(
               fn() { "" },
               fn() { active_voice() == opt },
               fn() { vcs_set_voice_cfg(core, signals::untracked(prefs), opt, signals::untracked(model_name)) },
-              last=false,
+              last=is_last,
             )
           }, loc="src/sfpages/voice_call_settings.pion@stillfail")
-          vcs_info_row(
-            card,
-            fn() { sf::t("web-pages.voiceCall.gemini.modelTitle") },
-            fn() {
-              let m = model_name()
-              if m != "" { m } else { sf::t("web-pages.voiceCall.gemini.modelAuto") }
-            },
-            fn(_) { },
-            last=true,
-          )
         })
       }
     },

@@ -213,12 +213,12 @@ test "voice call mini capsule hides on call chat and shows on other pages withou
     match t.find("00:00") {
       Some(b) => {
         if sz.0 >= 1000.0 {
-          if b.0 < sz.0 * 0.6 {
-            panic("desktop mini capsule should stay bottom-right clear of center Skydive capsule, got x=" + b.0.to_string())
+          if b.0 < sz.0 * 0.6 || b.1 < sz.1 * 0.8 {
+            panic("desktop mini capsule should stay bottom-right clear of center Skydive capsule, got x=" + b.0.to_string() + " y=" + b.1.to_string())
           }
         } else {
-          if b.1 > sz.1 * 0.3 {
-            panic("mobile mini capsule should stay top-right below bar, got y=" + b.1.to_string())
+          if b.0 < sz.0 * 0.4 || b.1 < sz.1 * 0.8 {
+            panic("mobile mini capsule should stay bottom-right clear of header/cards, got x=" + b.0.to_string() + " y=" + b.1.to_string())
           }
         }
       }
@@ -263,8 +263,18 @@ test "voice call settings page renders codex shared account and gemini fallback 
       root.grow(.Is(1.0)) |> ignore
       voice_call_settings_node(root, core, here, on_back=fn() { }, frame=fn() { sf::no_frame })
     }, w=sz.0, h=sz.1, dark=false, platform=if sz.0 < 600.0 { 1 } else { 0 })
+    let asked = collections::ordered_map_from_array([("scope", codec::Json::String(rig_workspace.id))])
+    let expected_choices = settings::skydive_codex_profile_choices(
+      (core.topic)("profiles", asked).get().value,
+      stations_json=(core.topic)("stations", asked).get().value,
+      unlinked=false,
+    )
     t.draw()
-    if t.find("lin@example.com (Pro)") is None {
+    if !expected_choices.is_empty() && (!settings::skydive_desktop_here() || expected_choices.length() > 1) {
+      if t.find(expected_choices[0].label) is None {
+        panic("expected selectable Codex profile row: " + expected_choices[0].label)
+      }
+    } else if t.find("lin@example.com") is None {
       panic("expected shared Skydive Codex account label on settings page")
     }
     if !t.corner_faults().is_empty() {

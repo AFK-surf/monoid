@@ -291,10 +291,78 @@ fn main(world : World) -> Unit {
       let r = sfbase::chat_ref("ws1/dev-station", "sess-voice-demo")
       let ws = sfbase::Workspace::{ id: "ws1", name: "Studio", emoji: "", icon: "", email: "" }
       let core = sfbase::settings_core(src, ws)
-      let here = fn() { settings::here_of(core, ws.id, ws.name) }
+      let make_vc_core = fn(base_src : sfbase::Source) {
+        let vc_stations = settings::obj([
+          ("items", codec::Json::Array([
+            settings::obj([
+              ("station", settings::str("ws1/dev-station")),
+              ("name", settings::str("dev-station")),
+              ("online", codec::Json::True),
+            ]),
+          ])),
+        ])
+        let vc_profiles = settings::obj([
+          ("items", codec::Json::Array([
+            settings::obj([
+              ("key", settings::str("sub:codex:lin@example.com")),
+              ("station", settings::str("ws1/dev-station")),
+              ("usable", codec::Json::True),
+              ("profile", settings::obj([
+                ("id", settings::str("cx-demo")),
+                ("name", settings::str("Codex Pro")),
+                ("email", settings::str("lin@example.com")),
+                ("runtime", settings::str("codex")),
+                ("planText", settings::str("Pro")),
+                ("access", settings::obj([("kind", settings::str("subscription"))])),
+              ])),
+              ("members", codec::Json::Array([
+                settings::obj([("station", settings::str("ws1/dev-station")), ("stationName", settings::str("dev-station")), ("profileId", settings::str("cx-demo")), ("role", settings::str("host")), ("usable", codec::Json::True), ("online", codec::Json::True)]),
+              ])),
+              ("places", codec::Json::Array([
+                settings::obj([("station", settings::str("ws1/dev-station")), ("stationName", settings::str("dev-station")), ("profileId", settings::str("cx-demo")), ("usable", codec::Json::True), ("online", codec::Json::True)]),
+              ])),
+            ]),
+            settings::obj([
+              ("key", settings::str("sub:codex:kai@example.com")),
+              ("station", settings::str("ws1/dev-station")),
+              ("usable", codec::Json::True),
+              ("profile", settings::obj([
+                ("id", settings::str("cx-demo-2")),
+                ("name", settings::str("Codex Plus")),
+                ("email", settings::str("kai@example.com")),
+                ("runtime", settings::str("codex")),
+                ("planText", settings::str("Plus")),
+                ("access", settings::obj([("kind", settings::str("subscription"))])),
+              ])),
+              ("members", codec::Json::Array([
+                settings::obj([("station", settings::str("ws1/dev-station")), ("stationName", settings::str("dev-station")), ("profileId", settings::str("cx-demo-2")), ("role", settings::str("host")), ("usable", codec::Json::True), ("online", codec::Json::True)]),
+              ])),
+              ("places", codec::Json::Array([
+                settings::obj([("station", settings::str("ws1/dev-station")), ("stationName", settings::str("dev-station")), ("profileId", settings::str("cx-demo-2")), ("usable", codec::Json::True), ("online", codec::Json::True)]),
+              ])),
+            ]),
+          ])),
+        ])
+        let vc_src = sfbase::Source::{
+          ..base_src,
+          topic_read: fn(name, params) {
+            let got = base_src.topic(name, params).get().snapshot()
+            if name == "profiles" {
+              sfbase::Topic::{ ..got, value: Some(vc_profiles), error: Option::None }
+            } else if name == "stations" {
+              sfbase::Topic::{ ..got, value: Some(vc_stations), error: Option::None }
+            } else {
+              got
+            }
+          },
+        }
+        sfbase::settings_core(vc_src, ws)
+      }
       if fix == "voice-call-settings-codex" || fix == "voice-call-settings-gemini" {
         let is_gemini = fix == "voice-call-settings-gemini"
         (src.call)("prefs.set", settings::obj([("voiceProvider", settings::str(if is_gemini { "gemini" } else { "codex" }))]), fn(_) { })
+        let vc_core = make_vc_core(src)
+        let vc_here = fn() { settings::here_of(vc_core, ws.id, ws.name) }
         settings::skydive_set_state(settings::SkydiveUiState::{
           ..settings::skydive_default_state(),
           supported: true,
@@ -307,9 +375,11 @@ fn main(world : World) -> Unit {
         sfbase::voice_gemini_secret_info.set((is_gemini, is_gemini))
         root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
         root.ground(.By(fn() { sf::theme().p.bg }), loc="src/sffilm/main.pion@stillfail") |> ignore
-        sfpages::voice_call_settings_node(root, core, here, on_back=fn() { }, frame=fn() { sf::no_frame })
+        sfpages::voice_call_settings_node(root, vc_core, vc_here, on_back=fn() { }, frame=fn() { sf::no_frame })
       } else if fix == "voice-call-mini-capsule" {
         (src.call)("prefs.set", settings::obj([("voiceProvider", settings::str("codex"))]), fn(_) { })
+        let vc_core = make_vc_core(src)
+        let vc_here = fn() { settings::here_of(vc_core, ws.id, ws.name) }
         settings::skydive_set_state(settings::SkydiveUiState::{
           ..settings::skydive_default_state(),
           supported: true,
@@ -342,72 +412,63 @@ fn main(world : World) -> Unit {
           started_ms: 0.0,
         })
         sfbase::app.nav.push(.Settings)
+        let film_src = sfbase::Source::{ ..src, now: fn() { 42000.0 } }
         root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
         root.ground(.By(fn() { sf::theme().p.bg }), loc="src/sffilm/main.pion@stillfail") |> ignore
-        sfpages::voice_call_settings_node(root, core, here, on_back=fn() { }, frame=fn() { sf::no_frame })
-        sfpages::voice_call_mini_capsule_node(root, src)
+        sfpages::voice_call_settings_node(root, vc_core, vc_here, on_back=fn() { }, frame=fn() { sf::no_frame })
+        sfpages::voice_call_mini_capsule_node(root, film_src)
       } else if fix == "voice-call-flow" {
-        // Real-speed interactive timeline driven by clock (`src.now`).
+        // Real-speed interactive timeline driven by `ui::after` (not non-reactive `src.now`).
+        let flow_ms = signals::signal(0.0)
+        let film_src = sfbase::Source::{ ..src, now: fn() { flow_ms.get() } }
         root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
         root.ground(.By(fn() { sf::theme().p.bg }), loc="src/sffilm/main.pion@stillfail") |> ignore
         root.lies_along(.Is(.End), loc="src/sffilm/main.pion@stillfail") |> ignore
-        root.reacts(fn() { (src.now)() }, fn(ms) {
-          let phase_ms = ms
-          let base = sfbase::voice_call_default_state()
-          if phase_ms < 700.0 {
-            sfbase::voice_call_state.set(base)
-          } else if phase_ms < 1400.0 {
-            sfbase::voice_call_state.set(sfbase::VoiceCallState::{
-              ..base, session_id: "vs-flow", provider: "codex", ws: "ws1",
-              station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
-              phase: "connecting", level: 0.15, started_ms: 700.0,
-            })
-          } else if phase_ms < 2800.0 {
-            let w = ((phase_ms - 1400.0) / 140.0).to_int() % 4
-            let lv = match w { 0 => 0.35, 1 => 0.85, 2 => 0.58, _ => 0.92 }
-            sfbase::voice_call_state.set(sfbase::VoiceCallState::{
-              ..base, session_id: "vs-flow", provider: "codex", ws: "ws1",
-              station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
-              phase: "listening", level: lv, started_ms: 700.0,
-              user_transcript: "帮我检查最近的构建状态并汇报",
-            })
-          } else if phase_ms < 3900.0 {
-            let w = ((phase_ms - 2800.0) / 120.0).to_int() % 4
-            let lv = match w { 0 => 0.65, 1 => 0.95, 2 => 0.42, _ => 0.78 }
-            sfbase::voice_call_state.set(sfbase::VoiceCallState::{
-              ..base, session_id: "vs-flow", provider: "codex", ws: "ws1",
-              station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
-              phase: "speaking", level: lv, started_ms: 700.0,
-              assistant_transcript: "好的，正在查看 CI 检查项和最近的提交结果",
-            })
-          } else if phase_ms < 4900.0 {
-            sfbase::voice_call_state.set(sfbase::VoiceCallState::{
-              ..base, session_id: "vs-flow", provider: "codex", ws: "ws1",
-              station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
-              phase: "listening", user_muted: true, level: 0.0, started_ms: 700.0,
-            })
-          } else if phase_ms < 6200.0 {
-            sfbase::voice_call_state.set(sfbase::VoiceCallState::{
-              ..base, session_id: "vs-flow", provider: "codex", ws: "ws1",
-              station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
-              phase: "listening", paused_by_skydive: true, level: 0.0, started_ms: 700.0,
-            })
-          } else if phase_ms < 7200.0 {
-            let w = ((phase_ms - 6200.0) / 130.0).to_int() % 4
-            let lv = match w { 0 => 0.45, 1 => 0.88, 2 => 0.62, _ => 0.74 }
-            sfbase::voice_call_state.set(sfbase::VoiceCallState::{
-              ..base, session_id: "vs-flow", provider: "codex", ws: "ws1",
-              station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
-              phase: "delegating", level: lv, started_ms: 700.0,
-              assistant_transcript: "已委派给当前对话助手运行回归测试",
-            })
-          } else {
-            sfbase::voice_call_state.set(base)
-          }
-        })
-        sfpages::chat_composer_node(root, src, r, shows=fn() { true }, tips=sf::window_tips())
+        let base = sfbase::voice_call_default_state()
+        let active = fn(phase : String, lv : Double, user_t : String, asst_t : String, muted : Bool, sk_paused : Bool) {
+          sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+            ..base, session_id: "vs-flow", provider: "codex", ws: "ws1",
+            station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
+            phase: phase, level: lv, started_ms: 700.0,
+            user_transcript: user_t, assistant_transcript: asst_t,
+            user_muted: muted, paused_by_skydive: sk_paused,
+          })
+        }
+        sfbase::voice_call_state.set(base)
+        let at_flow = fn(delay : Double, f : () -> Unit) {
+          ui::after(root, delay, f, later=true) |> ignore
+        }
+        // 0.7s - 1.4s: connecting
+        at_flow(700.0, fn() { flow_ms.set(700.0); active("connecting", 0.15, "", "", false, false) })
+        // 1.4s - 2.8s: listening + animated waveform + live user transcript
+        at_flow(1400.0, fn() { flow_ms.set(1400.0); active("listening", 0.42, "帮我检查最近的构建状态并汇报", "", false, false) })
+        // 2.8s - 4.0s: speaking + animated waveform + assistant transcript
+        at_flow(2800.0, fn() { flow_ms.set(2800.0); active("speaking", 0.78, "", "好的，正在查看 CI 检查项和最近的提交结果", false, false) })
+        // 4.0s - 5.0s: manual mute (warning tint + mic_off)
+        at_flow(4000.0, fn() { flow_ms.set(4000.0); active("listening", 0.0, "", "", true, false) })
+        // 5.0s - 6.2s: paused by Skydive (call stays connected)
+        at_flow(5000.0, fn() { flow_ms.set(5000.0); active("listening", 0.0, "", "", false, true) })
+        // 6.2s - 7.2s: auto-resumed after Skydive and delegating to chat agent
+        at_flow(6200.0, fn() { flow_ms.set(6200.0); active("delegating", 0.66, "", "已委派给当前对话助手运行回归测试", false, false) })
+        // 7.2s - 7.8s: hangup back to idle composer
+        at_flow(7200.0, fn() { flow_ms.set(7200.0); sfbase::voice_call_state.set(base) })
+        // Pulse waveform levels and advance clock smoothly every 120ms for live video playback.
+        for let mut t = 1520.0; t < 7180.0; t += 120.0 {
+          let cur_t = t
+          let idx = (cur_t / 120.0).to_int() % 4
+          let lv = match idx { 0 => 0.35, 1 => 0.88, 2 => 0.56, _ => 0.94 }
+          at_flow(cur_t, fn() {
+            flow_ms.set(cur_t)
+            let s = sfbase::voice_call_state.untracked()
+            if !s.user_muted && !s.paused_by_skydive && (s.phase == "listening" || s.phase == "speaking" || s.phase == "delegating") {
+              sfbase::voice_call_state.set(sfbase::VoiceCallState::{ ..s, level: lv })
+            }
+          })
+        }
+        sfpages::chat_composer_node(root, film_src, r, shows=fn() { true }, tips=sf::window_tips())
       } else {
         // voice-call-composer, voice-call-bar-listening, voice-call-bar-delegating, voice-call-bar-skydive-paused
+        let film_src = sfbase::Source::{ ..src, now: fn() { 42000.0 } }
         root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
         root.ground(.By(fn() { sf::theme().p.bg }), loc="src/sffilm/main.pion@stillfail") |> ignore
         root.lies_along(.Is(.End), loc="src/sffilm/main.pion@stillfail") |> ignore
@@ -435,7 +496,7 @@ fn main(world : World) -> Unit {
           })
           _ => sfbase::voice_call_state.set(base)
         }
-        sfpages::chat_composer_node(root, src, r, shows=fn() { true }, tips=sf::window_tips())
+        sfpages::chat_composer_node(root, film_src, r, shows=fn() { true }, tips=sf::window_tips())
       }
     } else if native_env("STILLFAIL_FIXTURE").starts_with("team-onboarding-") {
       team_onboarding_film(root, src, native_env("STILLFAIL_FIXTURE"))

@@ -890,6 +890,28 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
         vc_slot
         .width(view::Live::By(fn() { Some(stand.at(stand.composer_w)) }), loc="src/sfpages/composer_node.pion@stillfail")
         |> ignore
+        // Smooth composer column height when the call bar mounts or unmounts.
+        let vc_on = fn() {
+          let s = sfbase::voice_call_state.get()
+          let key = sfbase::voice_call_chat_key(r)
+          (sfbase::voice_call_is_active(s) || s.phase == "error") && s.chat_key == key
+        }
+        let vc_was = signals::ref_new(signals::untracked(vc_on))
+        vc_slot.reacts(vc_on, fn(now) {
+          if now != vc_was.v {
+            vc_was.v = now
+            if vc_slot.alive() && foot.was_placed() {
+              let change = fn() {
+                foot.resizes(foot=true, spec=(ui::move_ms(200.0), fn(p) { ui::Ease::Move.at(p) }), uncut=true, loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+              }
+              if foot.allows_transition() {
+                change()
+              } else {
+                view::transition(within=foot.transitions_root(), change)
+              }
+            }
+          }
+        })
         voice_call_bar_node(vc_slot, src, r, tips)
       }, loc="src/sfpages/composer_node.pion@stillfail")
       |> ignore
