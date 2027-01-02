@@ -25,14 +25,15 @@ import type { Node } from "typescript";
 import { type Lang, lex } from "./lex.ts";
 
 export const MAIN_SCOPE_SOURCE =
-  "^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^client/(shell|iroh-wasm)/src/.+\\.rs$|^client/shell/tests/.+\\.rs$|^libs/mesh-transport/(src|tests)/.+\\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\\.rs$|^station/native/rescue/tests/.+\\.rs$";
+  "^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^pion/station-host/host_mesh/integration/.+\\.pion$|^pion/station-test-harness/packages/.+\\.(pion|c)$|^pion/app/scripts/(test-|cold-start-|trace_).+\\.mjs$|^pion/station/scripts/smoke-.+\\.mjs$|^pion/station-main/scripts/verify-native-diff\\.test\\.ts$|^station/side/(claude-token-e2e\\.ts|login-peer-e2e\\.ts|pion-station-sessions-host-e2e\\.test\\.ts)$|^client/(shell|iroh-wasm)/src/.+\\.rs$|^client/shell/tests/.+\\.rs$|^libs/mesh-transport/(src|tests)/.+\\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\\.rs$|^station/native/rescue/tests/.+\\.rs$|^scripts/(native-download-test\\.mjs|[^/]+\\.test\\.[cm]?[jt]s)$|^web/test/prefs\\.test\\.mjs$";
 export const PION_UNIT_SOURCE = "^pion/.+_test\\.(pion|c)$";
-export const META_TRIGGER_SOURCE = "^scripts/(test-sleeps\\.(ts|allow\\.json)|side\\.sh|lex\\.ts)$";
+export const META_TRIGGER_SOURCE =
+  "^scripts/(test-sleeps\\.(ts|allow\\.json)|side\\.sh|lex\\.ts|orphan-tests\\.ts|pion-station-e2e-gate\\.mjs|windows-checks\\.ts|check\\.sh)$|^pion/station-host/tests/ci-tap-suites\\.json$";
 export const SCOPE = new RegExp(`(?:${MAIN_SCOPE_SOURCE})|(?:${PION_UNIT_SOURCE})`);
 export const PION_UNIT = new RegExp(PION_UNIT_SOURCE);
 const RUST_EMBEDDED_SRC =
   /^(?:client\/(?:shell|iroh-wasm)|libs\/mesh-transport|station\/native\/(?:mesh|rescue|screen|screen-linux))\/src\/(?!tests(?:\.rs$|\/)).+\.rs$/;
-const SOURCE = /\.(ts|mts|cts|js|mjs|cjs|rs|pion|c)$/;
+export const SOURCE = /\.(ts|mts|cts|js|mjs|cjs|rs|pion|c)$/;
 const WAITS = new Set(["setTimeout", "setInterval", "usleep", "nanosleep", "waitFor", "until"]);
 const SLEEPS = new Set(["sleep", "sleep_ms", "sleep_us", "Sleep", "SleepEx"]);
 const TIMER_MODULES = new Set(["node:timers/promises", "timers/promises", "node:timers", "timers"]);
@@ -563,13 +564,80 @@ export function shellCommands(sh: string): string {
   }).join("\n");
 }
 
+function globToRe(glob: string): RegExp {
+  return new RegExp(`^${glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")}$`);
+}
+
+function splitSideArms(clean: string): string[] {
+  const m = /\bcase\s+\$part\s+in\b([\s\S]*)\besac\b/.exec(clean);
+  if (!m) return [clean];
+  const arms: string[] = [];
+  let depth = 0;
+  let buf: string[] = [];
+  let inArm = false;
+  for (const line of m[1]!.split("\n")) {
+    const t = line.trim();
+    if (!inArm) {
+      const am = /^[a-zA-Z0-9_.*|-]+\)\s*(.*)$/.exec(t);
+      if (!am) continue;
+      inArm = true;
+      buf = [];
+      const rest = am[1]!;
+      if (/\bcase\b/.test(rest) && !/\besac\b/.test(rest)) depth++;
+      if (depth === 0 && /;;\s*$/.test(rest)) {
+        buf.push(rest.replace(/;;\s*$/, ""));
+        arms.push(buf.join("\n"));
+        inArm = false;
+      } else if (rest) {
+        buf.push(rest);
+      }
+      continue;
+    }
+    if (/\bcase\b/.test(t) && !/\besac\b/.test(t)) depth++;
+    if (depth > 0 && /\besac\b/.test(t)) depth = Math.max(0, depth - 1);
+    else if (depth === 0 && /;;\s*$/.test(t)) {
+      buf.push(line.replace(/;;\s*$/, ""));
+      arms.push(buf.join("\n"));
+      inArm = false;
+      continue;
+    }
+    buf.push(line);
+  }
+  return arms.length > 0 ? arms : [clean];
+}
+
 /// The files `scripts/side.sh` runs: the path globs its commands name (`e2e/rigs.ts`,
-/// `pion/station-host/tests/steady/*.test.ts`), never one a comment names.
+/// `pion/station-host/tests/steady/*.test.ts`, and `side/...` inside `cd station`), minus each arm's
+/// empty-body `case ... in <pat>) ;;` exclusions, never anything a comment names.
 export function sideFiles(sideSh: string, tracked: readonly string[]): Set<string> {
   const out = new Set<string>();
-  for (const m of shellCommands(sideSh).matchAll(/(?:^|[\s"'=]|["']#)(?:\.\.\/)*((?:e2e|pion|station|test)\/[\w./*-]+\.(?:ts|mjs|rs|c))(?=$|[\s"';)|&>])/g)) {
-    const re = new RegExp(`^${m[1]!.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")}$`);
-    for (const f of tracked) if (re.test(f)) out.add(f);
+  const clean = shellCommands(sideSh);
+  for (const arm of splitSideArms(clean)) {
+    const inStation = /\bcd\s+station\b/.test(arm);
+    const mapPath = (p: string) => (inStation && p.startsWith("side/") ? `station/${p}` : p);
+    const excluded: RegExp[] = [];
+    const stripped = arm.replace(/\bcase\b[\s\S]*?\besac\b/g, (block) =>
+      block.replace(/(^|[;\n]|\bin\s+)([^;\n()]+?\))\s*;;/g, (_all, lead: string, pats: string) => {
+        const cleanedPats = pats.slice(0, -1).replace(/^case\s+\S+\s+in\s+/, "");
+        for (const raw of cleanedPats.split("|")) {
+          const p = raw.trim();
+          if (p) excluded.push(globToRe(mapPath(p)));
+        }
+        return `${lead} ;;`;
+      }),
+    );
+    const globs = new Set<string>();
+    for (const m of stripped.matchAll(/(?:^|[\s"'=]|["']#)(?:\.\.\/)*((?:e2e|pion|station|test|side)\/[\w./*-]+\.(?:ts|mjs|rs|c))(?=$|[\s"';)|&>])/g)) {
+      const p = m[1]!;
+      if (p.startsWith("side/") && !inStation) continue;
+      globs.add(mapPath(p));
+    }
+    for (const g of globs) {
+      const re = globToRe(g);
+      for (const f of tracked) {
+        if (re.test(f) && !excluded.some((ex) => ex.test(f))) out.add(f);
+      }
+    }
   }
   return out;
 }
@@ -577,9 +645,9 @@ export function sideFiles(sideSh: string, tracked: readonly string[]): Set<strin
 export type Off = { file: string; now: number; allowed: number | undefined };
 export type Raised = { file: string; now: number; was: number };
 
-/// Maps each changed path (`newPath`) to the path to read at `--base` (`oldPath` for renames `R...`,
-/// `newPath` otherwise — copies `C...` stay mapped to `newPath` so copied waits still count as new).
-export function parseDiffBaseMap(nulOutput: string): Map<string, string> {
+/// Maps each changed path (`newPath`) to the path to read at `--base` (`oldPath` for same-extension renames `R...`
+/// that were already in scope at the base, `newPath` otherwise — copies `C...` and cross-scope renames stay on `newPath`).
+export function parseDiffBaseMap(nulOutput: string, isBaseScoped?: (oldPath: string) => boolean): Map<string, string> {
   const out = new Map<string, string>();
   const toks = nulOutput.split("\0");
   let i = 0;
@@ -590,7 +658,8 @@ export function parseDiffBaseMap(nulOutput: string): Map<string, string> {
       const oldPath = toks[i++];
       const newPath = toks[i++];
       if (oldPath && newPath) {
-        out.set(newPath, SOURCE.test(oldPath) && extname(oldPath) === extname(newPath) ? oldPath : newPath);
+        const inherit = SOURCE.test(oldPath) && extname(oldPath) === extname(newPath) && (!isBaseScoped || isBaseScoped(oldPath));
+        out.set(newPath, inherit ? oldPath : newPath);
       }
     } else if (status.startsWith("C")) {
       i++;
@@ -715,9 +784,23 @@ if (import.meta.main) {
   let base: Map<string, number> | undefined;
   if (baseRef) {
     // The files in scope the change touched, each counted again as the base had it, by this counter.
-    // Follow high-similarity renames (-M90%) to their pre-rename path; never map copies (C), which add waits.
+    // Follow high-similarity renames (-M90%) to their pre-rename path only if already in scope at the base.
     const diffOut = execFileSync("git", ["diff", "--name-status", "-M90%", "-z", baseRef, "--"], { cwd: root, encoding: "utf8" });
-    const diffMap = parseDiffBaseMap(diffOut);
+    let baseSideCache: Set<string> | undefined;
+    const isBaseScoped = (oldPath: string): boolean => {
+      if (!SCOPE.test(oldPath) || !SOURCE.test(oldPath)) return false;
+      if (!baseSideCache) {
+        try {
+          const baseSideSh = execFileSync("git", ["show", `${baseRef}:scripts/side.sh`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+          const baseTracked = execFileSync("git", ["ls-tree", "-r", "--name-only", "-z", baseRef], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 28 }).split("\0").filter(Boolean);
+          baseSideCache = sideFiles(baseSideSh, baseTracked);
+        } catch {
+          return false;
+        }
+      }
+      return !baseSideCache.has(oldPath);
+    };
+    const diffMap = parseDiffBaseMap(diffOut, isBaseScoped);
     const touched = [...diffMap.keys()].filter((f) => f !== "" && SCOPE.test(f) && SOURCE.test(f) && !side.has(f) && matchesFilter(f, opts));
     base = baseCounts(
       touched,
