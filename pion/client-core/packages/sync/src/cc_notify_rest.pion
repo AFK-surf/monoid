@@ -292,6 +292,7 @@ fn ClientCore::notify_failure_gone(self : ClientCore, n : views::NoticeItemInput
 
 /// What a workspace's inbox says of its failures changed (`moved`): one let go of there is over.
 fn ClientCore::notify_failures_off(self : ClientCore, moved : InboxMoved) -> Unit {
+  if self.notices.given.length() == 0 { return }
   let gone : Array[String] = []
   for chat in moved.failures_gone().keys() {
     let tag = present::notice_chat_tag(chat, "failed")

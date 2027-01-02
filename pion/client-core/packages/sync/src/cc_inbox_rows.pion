@@ -212,7 +212,7 @@ fn InboxMoved::failures_gone(self : InboxMoved) -> Map[String, Bool] {
     let key = inbox_fail_root(row.key)
     let mut at = key.length() - 1
     while at > 0 && key.code_unit_at(at) != 64 { at -= 1 }
-    out.set(key.slice(0, at), true)
+    if at > 0 { out.set(key.slice(0, at), true) }
   }
   out
 }

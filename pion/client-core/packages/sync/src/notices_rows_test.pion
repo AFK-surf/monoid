@@ -724,6 +724,7 @@ test "notices: what shows of a chat is taken off as what it says is read, or wha
     ("the same, and the last let go of", [[("run", 3)], [("failed", 4), ("run warned", 4)], [("failed again", 4)], [("gone", 6)]], "+failed:4 -asks "),
     ("both its agents' failures, and all done since", [[("run", 3)], [("failed both", 5)], [("run", 5)], [("", 6)]], "+failed:5 -asks +done:6 "),
     ("its failure let go of", [[("failed", 4)], [("gone", 4)]], "+failed:4 -asks "),
+    ("its failure, and some let go of whose keys name no chat", [[("failed", 4)], [("gone nowhere", 4)]], "+failed:4 "),
     ("its failure let go of, and what it said before read", [[("run", 2)], [("", 2)], [("failed", 4)], [("read", 4)], [("gone", 4)]], "+done:2 +failed:4 -says -asks "),
     ("another failure of it let go of", [[("failed", 4)], [("gone", 3)]], "+failed:4 "),
     ("its failure let go of before this device hears of it", [[("run", 3)], [("gone", 4)], [("failed", 4)]], ""),
@@ -757,6 +758,9 @@ test "notices: what shows of a chat is taken off as what it says is read, or wha
         match e.0 {
           "back" => back(th, e.1)
           "gone" => imt_ok(core, 100 + th, "inbox.dismiss", "{\"workspace\":\"" + CH_WS + "\",\"key\":\"fail:" + ch_st("st1") + "/" + id + "@" + (e.1 * 1000).to_string() + "\"}")
+          "gone nowhere" => {
+            for key in ["fail:", "fail:x", "fail:@1"] { imt_ok(core, 100 + th, "inbox.dismiss", "{\"workspace\":\"" + CH_WS + "\",\"key\":\"" + key + "\"}") }
+          }
           "unheard" => heard = false
           "unshown" => shown = false
           "phone" => core.device_app = "android"
