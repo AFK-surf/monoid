@@ -59,6 +59,17 @@ pub fn failure_key_of(station : String, row : base_codec::Json) -> String {
   failure_key_at(station, row, failure_at_of(session_state::raw_sessions_of_row(row)))
 }
 
+/// The key of the failure message `seq` tells: of the agent whose last turn failed with it. "" where none did.
+pub fn failure_key_told(station : String, row : base_codec::Json, seq : Int) -> String {
+  let thread = lr_u64(base_codec::json_get(row, "thread"))
+  for a in session_state::raw_sessions_of_row(row) {
+    if marks_is_failure(session_state::shown_status(a)) && lr_state_about(a, thread) == Some(seq) {
+      return failure_key_at(station, row, marks_turn_at(a.as_json()))
+    }
+  }
+  ""
+}
+
 /// `failure_key_of` with its agents' failure time (`failure_at_of`) in hand.
 fn failure_key_at(station : String, row : base_codec::Json, at : Int64) -> String {
   let id_part = match j_opt_str(row, "id") {

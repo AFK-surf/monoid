@@ -24,11 +24,12 @@ let notice_show_for_ms : Int64 = 30000L
 pub let NOTICES_SAVE_COALESCE_MS : Int = 60000
 
 /// A notice `noticed` chose to show (`attend.ts` `#show`): it, and when; and what it was noticed under, which says if it is
-/// over by now: how far its chat was read, and the key of the failure it tells.
+/// over by now: how far its chat was read, which message of it asks, and the key of the failure it tells (0, "" for none).
 pub struct NotifyShown {
   pub notice : views::NoticeItemInput
   pub at : Int64
   read : Int64
+  asks : Int64
   failure : String
 }
 
@@ -37,7 +38,8 @@ pub struct NotifyShown {
 pub struct NoticesRun {
   heard : present::NoticesHeard
   pub show : Array[NotifyShown]
-  /// What this device shows under each tag, as far as it knows: taken by a page or pushed, till it is taken off.
+  /// What a page of this device took to show under each tag, till it is taken off or something else may show there
+  /// (`focus_windows_summed`).
   given : Map[String, NotifyShown]
   windows : Map[Int64, FocusWindow]
   hydrated : Map[String, Bool]
@@ -544,12 +546,14 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
 /// `attend.ts` `noticed`: notices new since the last look; whether any is to be shown now (`listened`: a page takes
 /// what is shown); none while the push registration was given and no page is in view (`#pushing`: the push says it).
 fn ClientCore::notice_noticed(self : ClientCore, added : Array[views::NoticeItemInput], listened : Bool) -> Bool {
-  // (临时免打扰: nothing pops up; the notices and 待处理 keep it)
-  if !self.notify_on || self.notify_resting() {
+  if !self.notify_on || !listened {
     return false
   }
-  let pushed = self.push_pushing && !self.attend_visible
-  if !pushed && !listened {
+  if self.push_pushing && !self.attend_visible {
+    return false
+  }
+  // (临时免打扰: nothing pops up; the notices and 待处理 keep it)
+  if self.notify_resting() {
     return false
   }
   let now = self.choose_now()
@@ -562,9 +566,8 @@ fn ClientCore::notice_noticed(self : ClientCore, added : Array[views::NoticeItem
   let before = fresh.length()
   let shown = present::attend_noticed_in(added, true, true, self.notify_muted, self.notify_kinds, self.focus_in_front(), self.focus_front_chats())
   for n in shown {
-    let s = NotifyShown::{ notice: n, at: now, read: self.notify_read_to(n), failure: self.notify_failure_of(n) }
-    // (the push takes the place of what shows under its tag)
-    if pushed { self.notices.given.set(n.tag, s) } else if !self.notify_failure_gone(s) { fresh.push(s) }
+    let s = self.notify_noticed(n, now)
+    if !self.notify_failure_gone(s) { fresh.push(s) }
   }
   self.notices.show.clear()
   for s in fresh {
@@ -601,7 +604,7 @@ fn ClientCore::notify_unshow(self : ClientCore, gone : (NotifyShown) -> Bool) ->
 
 /// A notice shown now as a page would have it from `noticed` (tests, and a notice made elsewhere: `billed-fallback`).
 pub fn ClientCore::notify_show_now(self : ClientCore, n : views::NoticeItemInput) -> Unit {
-  self.notices.show.push(NotifyShown::{ notice: n, at: self.choose_now(), read: 0L, failure: "" })
+  self.notices.show.push(NotifyShown::{ notice: n, at: self.choose_now(), read: 0L, asks: 0L, failure: "" })
 }
 
 /// The `notify` topic's `show` (`attend.ts` `value`): what was shown within `SHOW_FOR_MS`, each titled as a page

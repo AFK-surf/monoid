@@ -531,6 +531,8 @@ fn ClientCore::focus_windows_summed(self : ClientCore) -> Unit {
     visible = visible || f.visible
   }
   self.attend_visible = visible
+  // (behind, a phone's app or a browser's page shows nothing, and a push may: what shows is not known here from then on)
+  if !visible && self.device_app != "desktop" { self.notices.given.clear() }
   self.attend_focus_seen = self.notices.windows.length() > 0
   self.presence_moved()
 }

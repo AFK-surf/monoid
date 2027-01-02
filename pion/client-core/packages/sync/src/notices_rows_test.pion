@@ -546,24 +546,27 @@ test "notices: the mark of a name may come before its message: what was told bef
 
 /// What Maple tells of a chat (`/events`): a mark of the viewer's own at message `n` (`read`, `mentioned`, `mute`, `unmute`,
 /// `dismiss`, `undismiss`), or the chat's row as everyone is told it, its last message `n` by Bo (`bo`) or by its agent, at
-/// work (`run`), asking in words (`asks`), or Lin with a card (`card`), or beside a card in the message before (`more`).
+/// work (`run`), asking in words (`asks`; `asks2`, in message 2), or Lin with a card (`card`) or Bo (` bo`), or beside a card in
+/// the message before (`more`).
 /// `failed`, Maple says its agent failed, at `n` seconds (`failed more`, beside such a card); `failed too`, another agent of it
-/// has since, 2 s after. `mine`: Lin takes part, else Bo alone.
+/// has since, 2 s after; `failed both`, the first has again after that one, in the words it failed with before; `failed again`,
+/// it alone has so. `mine`: Lin takes part, else Bo alone.
 fn nr_event(id : String, thread : Int, mine : Bool, name : String, n : Int) -> (String, String) {
   let (th, seq) = (thread.to_string(), n.to_string())
   if name.ends_with("mute") { return ("muted", "{\"thread\":" + th + ",\"muted\":" + (name == "mute").to_string() + "}") }
   if name == "read" || name == "mentioned" || name.ends_with("dismiss") { return (name, "{\"thread\":" + th + ",\"n\":" + seq + "}") }
   let failed = name.starts_with("failed")
   let (kind, by) = if name == "bo" { ("person", "bo@example.com") } else if failed { ("station", "station") } else { ("agent", "agent") }
-  let state = if name.starts_with("run") { "run" } else if name == "asks" { "block" } else if failed { "failed" } else { "" }
-  let mut row = nr_row(id, thread, state, n, false, by, (if failed { "⚠️ " } else { "" }) + "Words of " + seq, need_seq=if name.ends_with("asks") { n } else { 0 })
+  let state = if name.starts_with("run") { "run" } else if name.starts_with("asks") { "block" } else if failed { "failed" } else { "" }
+  let mut row = nr_row(id, thread, state, n, false, by, (if failed { "⚠️ " } else { "" }) + "Words of " + seq, need_seq=if name.contains("asks2") { 2 } else if name.ends_with("asks") { n } else { 0 })
   if failed {
-    let at = fn(s : Int) -> String { "\"outcome\":\"failed\",\"endedAt\":" + (s * 1000).to_string() + "}}" }
-    let too = ",{\"key\":\"" + id + "-too\",\"runtime\":\"codex\",\"process\":\"warm\",\"pending\":0,\"lastTurn\":{\"declared\":null,"
-    row = row.replace("\"outcome\":\"failed\"}}", if name.ends_with("too") { at(n - 2) + too + at(n) } else { at(n) })
+    // (a turn that failed at `s` seconds, as message `m` says)
+    let at = fn(s : Int, m : Int) -> String { "\"outcome\":\"failed\",\"endedAt\":" + (s * 1000).to_string() + ",\"about\":{\"thread\":" + th + ",\"seq\":" + m.to_string() + ",\"ts\":\"" + m.to_string() + ".0\"}}}" }
+    let too = ",{\"key\":\"" + id + "-too\",\"runtime\":\"codex\",\"process\":\"warm\",\"pending\":0,\"lastTurn\":{\"declared\":null," + at(n, n)
+    row = row.replace("\"outcome\":\"failed\"}}", match name { "failed too" => at(n - 2, n - 2) + too; "failed both" => at(n + 1, n - 1) + too; "failed again" => at(n + 2, n); _ => at(n, n) })
   }
   let asks = (if name.ends_with("more") { n - 1 } else { n }).to_string()
-  let card = if name == "card" || name.ends_with("more") { ",\"card\":{\"seq\":" + asks + ",\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"A\"}]},\"message\":{\"seq\":" + asks + ",\"text\":\"Words of " + asks + "\"}}" } else { "" }
+  let card = if name == "card" || name.ends_with("more") || name.ends_with(" bo") { ",\"card\":{\"seq\":" + asks + ",\"card\":{\"type\":\"options\",\"assignee\":\"" + (if name.ends_with(" bo") { "bo" } else { "lin" }) + "@example.com\",\"options\":[{\"label\":\"A\"}]},\"message\":{\"seq\":" + asks + ",\"text\":\"Words of " + asks + "\"}}" } else { "" }
   let whose = ",\"named\":{},\"mineOf\":[{\"email\":\"" + (if mine { "lin@example.com" } else { "bo@example.com" }) + "\"}]"
   let said = ",\"said\":{\"n\":" + seq + ",\"other\":" + seq + ",\"authorKind\":\"" + kind + "\",\"author\":\"" + by + "\"}}"
   ("chat-shared", row.slice(0, row.length() - 1).replace("\"mine\":true", "\"mine\":false") + card + whose + said)
@@ -645,7 +648,8 @@ test "notices: what shows of a chat is taken off as it is read as far, or as wha
   // (each: what comes a batch after another, and what this device shows and takes off of it, in order: `-chat`, all that shows
   // of the chat; `-asks`, what it asks or how it failed alone. `gone`, its failure at `n` seconds let go of in the inbox;
   // `beside`, another chat of Maple's; `unheard`, no page takes what comes with it; `unshown`, this device shows no ask and no
-  // failure meanwhile; `pushed`, no page is in view, and its push shows them)
+  // failure meanwhile; `behind`, no page is in view from then on, and its pushes show what comes; `hidden`, the same of a
+  // desktop, whose app goes on)
   let ways : Array[(String, Array[Array[(String, Int)]], String)] = [
     ("read as far as its turn's end", [[("run", 2)], [("", 2)], [("read", 2)]], "+done:2 -chat "),
     ("read as this device was away", [[("run", 2)], [("", 2)], [("back", 2)]], "+done:2 -chat "),
@@ -659,6 +663,7 @@ test "notices: what shows of a chat is taken off as it is read as far, or as wha
     ("its card let go of", [[("card", 3)], [("dismiss", 3)]], "+wait:3 -asks "),
     ("its card answered", [[("card", 3)], [("run", 4)]], "+wait:3 -asks "),
     ("its card answered, and what it asked in words before asked still", [[("run asks", 2)], [("card", 3)], [("run asks", 2)]], "+wait:3 -asks "),
+    ("what it asks in words asked still, as Bo answers a card since", [[("run asks2", 3)], [("asks2", 3)], [("asks2 bo", 4)], [("asks2", 4)]], "+block:3 +done:4 "),
     ("the card before the one it asks with let go of", [[("card", 3)], [("card", 4)], [("dismiss", 3)]], "+wait:3 +wait:4 "),
     ("a card let go of before a page takes it, over its failure", [[("failed", 4)], [("card", 5), ("unheard", 0)], [("dismiss", 5)]], "+failed:4 "),
     ("its failure let go of, a card of it not taken by a page yet", [[("failed", 4)], [("card", 5), ("unheard", 0)], [("gone", 4)]], "+failed:4 -asks +wait:5 "),
@@ -675,9 +680,12 @@ test "notices: what shows of a chat is taken off as it is read as far, or as wha
     ("another agent's failure, which does not show here, let go of", [[("failed", 4)], [("failed too", 6), ("unshown", 0)], [("gone", 6)]], "+failed:4 "),
     ("the first agent's let go of, the other's not shown", [[("failed", 4)], [("failed too", 6), ("unshown", 0)], [("gone", 4)]], "+failed:4 -asks "),
     ("its failure let go of as it works again", [[("failed", 4)], [("run", 5)], [("gone", 4)]], "+failed:4 -asks "),
-    ("more said and pushed, read only as far as what a page showed", [[("run", 2)], [("", 2)], [("", 5), ("pushed", 0)], [("read", 2)]], "+done:2 "),
-    ("a card pushed since, read only as far as what a page showed", [[("run", 2)], [("", 2)], [("card", 5), ("pushed", 0)], [("read", 2)]], "+done:2 "),
-    ("what was pushed read", [[("run", 2)], [("", 2), ("pushed", 0)], [("read", 2)]], "-chat "),
+    ("its failure let go of as it came again in the same words", [[("failed", 4)], [("failed again", 4)], [("gone", 6)]], "+failed:4 -asks "),
+    ("the later failure let go of, whose words are not the last", [[("run", 3)], [("failed both", 5)], [("gone", 6)]], "+failed:5 "),
+    ("the earlier let go of, whose words are", [[("run", 3)], [("failed both", 5)], [("gone", 5)]], "+failed:5 -asks "),
+    ("read behind, as far as what a page showed, more said and pushed since", [[("run", 2)], [("", 2)], [("behind", 0)], [("", 5)], [("read", 2)]], "+done:2 "),
+    ("a card taken back behind, over its failure", [[("failed", 4)], [("behind", 0)], [("card", 5)], [("dismiss", 5)]], "+failed:4 "),
+    ("read as its window is hidden", [[("run", 2)], [("", 2)], [("hidden", 0)], [("read", 2)], [("", 5)], [("read", 5)]], "+done:2 -chat +done:5 -chat "),
   ]
   let mut th = 20
   let mut wrong = ""
@@ -689,7 +697,6 @@ test "notices: what shows of a chat is taken off as it is read as far, or as wha
     for batch in w.1 {
       let mut heard = true
       let mut shown = true
-      let mut pushed = false
       let from = core.notify_rest.withdraw_seq
       let events : Array[(String, String)] = []
       for e in batch {
@@ -698,16 +705,17 @@ test "notices: what shows of a chat is taken off as it is read as far, or as wha
           "gone" => imt_ok(core, 100 + th, "inbox.dismiss", "{\"workspace\":\"" + CH_WS + "\",\"key\":\"fail:" + ch_st("st1") + "/" + id + "@" + (e.1 * 1000).to_string() + "\"}")
           "unheard" => heard = false
           "unshown" => shown = false
-          "pushed" => pushed = true
+          "behind" | "hidden" => {
+            core.device_app = if e.0 == "behind" { "android" } else { "desktop" }
+            core.push_pushing = e.0 == "behind"
+            let _ = core.focus_window_said(nr_json("{\"visible\":false}"))
+          }
           "beside read" => events.push(nr_event("b" + id, 100 + th, true, "read", e.1))
           _ => events.push(nr_event(id, th, true, e.0, e.1))
         }
       }
       core.notify_kinds = views::NotifyKindsInput::{ ..kinds, wait: shown, failed: shown }
-      let (visible, pushing) = (core.attend_visible, core.push_pushing)
-      if pushed { core.attend_visible = false; core.push_pushing = true }
       nr_told(core, events)
-      if pushed { core.attend_visible = visible; core.push_pushing = pushing }
       // (as the app does: what is said since to be taken off, then what it takes to show)
       let off = core.notify_rest.withdrawn
       for i in (off.length() - (core.notify_rest.withdraw_seq - from).to_int())..<off.length() {
@@ -721,6 +729,9 @@ test "notices: what shows of a chat is taken off as it is read as far, or as wha
       }
     }
     if log != w.2 { wrong += w.0 + ": " + log + "\n" }
+    core.device_app = "desktop"
+    core.push_pushing = false
+    let _ = core.focus_window_said(nr_json("{\"closed\":true}"))
   }
   ch_must(wrong == "", wrong)
   db.close()
