@@ -1493,7 +1493,7 @@ test "profile: w44a newChat 4 KiB WAL scale ladder (S=2/10/40)" (world : World) 
     let nc_sts = get_arr(nc_v, "stations").length()
     let nc_info = "auto=" + nc_auto.to_string() + ",pool=" + nc_pool.to_string() + ",sts=" + nc_sts.to_string() + ",wait=" + nc_waiting.to_string() + ",model=" + nc_model + ",sel=" + nc_sel_st
     let (_, ncb, ncs, ncsql) = w44_report_one("nc_auto_cold", s_n, tp3, nc_us, nc_b, nc_info)
-    rt_must(nc_auto && !nc_waiting && nc_model.length() > 0 && nc_sel_st == "ws/s0" && nc_order == expected_order && nc_pool == s_n && nc_sts == s_n, "nc_auto_cold semantic gate S=" + s_n.to_string() + ": " + nc_info + " order=" + nc_order)
+    rt_must(nc_auto && !nc_waiting && nc_model == "claude-opus-5-5" && nc_sel_st == "ws/s0" && nc_order == expected_order && nc_pool == s_n && nc_sts == s_n, "nc_auto_cold semantic gate S=" + s_n.to_string() + ": " + nc_info + " order=" + nc_order)
     rt_must(w44_count_tag(tp3.logs, "st_auto_wl") == 0, "nc_auto_cold must not run redundant st_auto_wl S=" + s_n.to_string())
     rt_must(w44_count_tag(tp3.logs, "MODEL_HEAD_BATCH") == 1 && w44_count_tag(tp3.logs, "MODEL_OV_BATCH") == 0, "nc_auto_cold must use MODEL_HEAD_BATCH S=" + s_n.to_string())
     rt_must(w44_count_tag(tp3.logs, "HEAD_PROFILES_N") == 1 && w44_count_tag(tp3.logs, "SLIM_PRESENCE") == 0, "nc_auto_cold must use HEAD_PROFILES_N without SLIM_PRESENCE S=" + s_n.to_string())
@@ -1584,7 +1584,7 @@ test "profile: w44a newChat 4 KiB WAL scale ladder (S=2/10/40)" (world : World) 
     let nf_sel_st = j_s(j_get(nf_v, "station"), "station")
     let nf_info = "auto=" + nf_auto.to_string() + ",kept=" + nf_kept + ",wait=" + nf_waiting.to_string() + ",model=" + nf_model + ",sel=" + nf_sel_st
     let (_, nfb, nfs, nfsql) = w44_report_one("nc_fixed_cold", s_n, tp6, nf_us, nf_b, nf_info)
-    rt_must(!nf_auto && nf_kept == "s0" && !nf_waiting && nf_model.length() > 0 && nf_sel_st == "ws/s0", "nc_fixed_cold semantic gate S=" + s_n.to_string() + ": " + nf_info)
+    rt_must(!nf_auto && nf_kept == "s0" && !nf_waiting && nf_model == "claude-opus-5-5" && nf_sel_st == "ws/s0", "nc_fixed_cold semantic gate S=" + s_n.to_string() + ": " + nf_info)
     rt_must(w44_count_tag(tp6.logs, "MODEL_HEAD_BATCH") == 1 && w44_count_tag(tp6.logs, "MODEL_OV_BATCH") == 0, "nc_fixed_cold must use MODEL_HEAD_BATCH S=" + s_n.to_string())
     rt_must(w44_count_tag(tp6.logs, "HEAD_PROFILES_N") == 1 && w44_count_tag(tp6.logs, "SLIM_PRESENCE") == 0, "nc_fixed_cold must use HEAD_PROFILES_N without SLIM_PRESENCE S=" + s_n.to_string())
     let nf_st_cap = if s_n == 2 { 1500L } else if s_n == 10 { 3500L } else { 10000L }

@@ -118,16 +118,18 @@ fn ClientCore::preload_profiled_overviews(self : ClientCore, stations : Array[St
         // Strictly align slot validation with `store::cold_slim_presence_sql` (and catch missing middle slots):
         // `UPDATE station SET json = json` (same `made`) deletes `station_profile` rows while
         // `station_model_head` keeps the stale `profiles_n`; direct slot deletes do the same.
-        // Single-pass `min/max/count` + integer `ord` check verifies bounds with ~46% fewer bytes than
-        // 3 correlated EXISTS seeks; any mismatch or missing row falls back per station to `cold_slim_presence_sql`.
-        "SELECT h.address, h.profiles_n FROM json_each(?1) AS a CROSS JOIN station_model_head h ON h.address = a.value" +
-        " WHERE h.profiles_n >= -1 AND CASE WHEN h.profiles_n <= 0 THEN NOT EXISTS (SELECT 1 FROM station_profile spb WHERE spb.address = h.address)" +
-        " ELSE coalesce((SELECT min(spb.ord) = 0 AND max(spb.ord) = h.profiles_n - 1 AND count(*) = h.profiles_n AND sum(typeof(spb.ord) = 'integer') = h.profiles_n FROM station_profile spb WHERE spb.address = h.address), 0) END",
+        // Keep `valid_flag` in SELECT (not WHERE) so a present head row whose slots fail validation
+        // marks `answered` (skipping the weaker `cold_slim_presence_sql` fallback) without caching
+        // into `pool_profiles`. Only missing head rows (`profiles_n == -2` or absent) fall back.
+        "SELECT h.address, h.profiles_n, CASE WHEN h.profiles_n <= 0 THEN NOT EXISTS (SELECT 1 FROM station_profile spb WHERE spb.address = h.address)" +
+        " ELSE coalesce((SELECT min(spb.ord) = 0 AND max(spb.ord) = h.profiles_n - 1 AND count(*) = h.profiles_n AND sum(typeof(spb.ord) = 'integer') = h.profiles_n FROM station_profile spb WHERE spb.address = h.address), 0) END" +
+        " FROM json_each(?1) AS a CROSS JOIN station_model_head h ON h.address = a.value WHERE h.profiles_n >= -1",
         [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(h_addrs)))],
-        fn(r : sql::SqlRow) -> (String, Int) { (r.col_text(0), r.col_int(1)) }) {
+        fn(r : sql::SqlRow) -> (String, Int, Int) { (r.col_text(0), r.col_int(1), r.col_int(2)) }) {
         sql::SqlResult::Ok(rs) => {
           for r in rs {
             answered.set(r.0, true)
+            if r.2 != 1 { continue }
             if self.overview_cache.pool_profiles.length() >= 512 { self.overview_cache.pool_profiles.clear() }
             self.overview_cache.pool_profiles.set(r.0, r.1 > 0)
           }

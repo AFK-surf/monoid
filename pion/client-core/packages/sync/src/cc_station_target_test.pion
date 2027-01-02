@@ -1003,35 +1003,44 @@ test "station target: tasks-only station listed first with empty profiles never 
   let sel2 = ch_s(present::cj_at(v2, "station"), "station")
   ch_must(!present::cj_true(v2, "autoStation") && !present::cj_true(v2, "waiting") && sel2 == st_normal && base_codec::json_stringify(v1) == base_codec::json_stringify(v2), "reopen must also pick normal station A and match initial value")
   let _ = ch_wire(core, "{\"id\":212,\"unsubscribe\":true}")
+  // Omitting `station` in newChat.pick must target normal station st2 via choose_shown, never tasks-only st1.
+  let _ = ch_ok(core, 213, "newChat.pick", "{\"scope\":\"" + OPS_WS + "\",\"model\":\"claude-opus-5-5\"}")
+  ch_must(core.choose_record("ws:" + OPS_WS + ":station:st1").is_none(), "newChat.pick without station must not write tasks-only st1")
+  ch_must(core.choose_record("ws:" + OPS_WS + ":station:st2").is_some(), "newChat.pick without station must write normal station st2")
   _dbs.dispose()
 }
 
 test "station target: pool presence validates station_profile bounds under trigger asymmetry and missing slots" {
-  // Case 1: UPDATE station SET json = json (same made) drops station_profile while station_model_head keeps profiles_n=1.
-  // Case 2: Direct DELETE FROM station_profile WHERE ord = 0 while station_model_head keeps profiles_n=1.
-  for case_id in [0, 1] {
+  // Case 0: UPDATE station SET json = json (same made) drops station_profile while station_model_head keeps profiles_n=1.
+  // Case 1: Direct DELETE FROM station_profile WHERE ord = 0 while station_model_head keeps profiles_n=1.
+  // Case 2: N=3 direct DELETE FROM station_profile WHERE ord = 1 (middle slot missing; ends 0 and 2 remain).
+  for case_id in [0, 1, 2] {
     let (core, _dbs) = pool_open(2)
     let st_a = pcs_address(1)
     let st_b = pcs_address(2)
-    let ov = st_valid_overview_json(true, true, 1)
+    let n = if case_id == 2 { 3 } else { 1 }
+    let ov = st_valid_overview_json(true, true, n)
     ce_send(core, st_a, "overview", ov)
     ce_send(core, st_b, "overview", ov)
     core.flush_all_md_stores()
     let _ = core.db.flush_soon()
     ch_must(pcs_int(core, "SELECT count(*) FROM station_fit WHERE readable = 1") == 2, "both stations readable")
-    ch_must(pcs_int(core, "SELECT count(*) FROM station_model_head WHERE profiles_n = 1") == 2, "both stations settled in station_model_head")
+    ch_must(pcs_int(core, "SELECT count(*) FROM station_model_head WHERE profiles_n = " + n.to_string()) == 2, "both stations settled in station_model_head")
     if case_id == 0 {
       mt_run(core.db, "UPDATE station SET json = json WHERE kind = 'overview' AND address = ?", params=[base_codec::json_str(st_a)])
-    } else {
+    } else if case_id == 1 {
       mt_run(core.db, "DELETE FROM station_profile WHERE address = ? AND ord = 0", params=[base_codec::json_str(st_a)])
+    } else {
+      mt_run(core.db, "DELETE FROM station_profile WHERE address = ? AND ord = 1", params=[base_codec::json_str(st_a)])
     }
-    ch_must(pcs_int(core, "SELECT count(*) FROM station_profile WHERE address = '" + st_a + "'") == 0, "station A slots gone")
-    ch_must(pcs_int(core, "SELECT profiles_n FROM station_model_head WHERE address = '" + st_a + "'") == 1, "station A head still says profiles_n=1")
+    let want_left = if case_id == 2 { 2 } else { 0 }
+    ch_must(pcs_int(core, "SELECT count(*) FROM station_profile WHERE address = '" + st_a + "'") == want_left, "station A slots updated (case " + case_id.to_string() + ")")
+    ch_must(pcs_int(core, "SELECT profiles_n FROM station_model_head WHERE address = '" + st_a + "'") == n, "station A head still says profiles_n=" + n.to_string())
     core.db.invalidate_caches()
     core.overview_cache.reset_borrow("")
     let up = match core.choose_online(OPS_WS) { Ok((rows, _)) => rows; Err(_) => panic("choose_online") }
     let pool = core.choose_auto_pool(up, [])
-    ch_must(!core.overview_cache.pool_profiles.contains(st_a), "corrupt/missing-slot station A must NOT be cached by HEAD_PROFILES_N (case " + case_id.to_string() + ")")
+    ch_must(!core.overview_cache.pool_profiles.contains(st_a), "corrupt/missing-slot station A must NOT be cached by HEAD_PROFILES_N or weak fallback (case " + case_id.to_string() + ")")
     ch_must(core.overview_cache.pool_profiles.get(st_b) == Some(true), "consistent station B must stay cached as true (case " + case_id.to_string() + ")")
     ch_must(pool.length() == 1 && ch_s(pool[0], "station") == st_b, "auto pool must contain only station B (case " + case_id.to_string() + "), got " + pool.length().to_string())
     _dbs.dispose()

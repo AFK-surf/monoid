@@ -1028,14 +1028,15 @@ fn ClientCore::choose_shown(self : ClientCore, scope_ws : String) -> Result[Stri
     Ok((up, _)) => up
     Err(_) => return Err(i18n::tr(self.lang, "core-logic.choose.error.no_stations_yet"))
   }
+  let chat_online = self.choose_chat_online(scope_ws, online)
   let picked = self.choose_picked_one(scope_ws)
   let target = self.choose_effective_target(scope_ws, picked)
-  let (pool, auto) = self.choose_target_pool(scope_ws, target, online)
+  let (pool, auto) = self.choose_target_pool(scope_ws, target, chat_online)
   let current = if auto {
     self.choose_pick_auto(pool, scope_ws, match picked { Some((p, _)) => present::preset_binds(p).0; None => None })
   } else {
     let held_id = present::station_target_single(target).unwrap_or(self.choose_kept(scope_ws))
-    match self.choose_held(scope_ws, kept=held_id) { Some(h) => Some(h); None => if online.length() > 0 { Some(online[0]) } else { None } }
+    match self.choose_held(scope_ws, kept=held_id) { Some(h) => Some(h); None => if chat_online.length() > 0 { Some(chat_online[0]) } else { None } }
   }
   match current {
     Some(c) => Ok(row_text(c, "id"))

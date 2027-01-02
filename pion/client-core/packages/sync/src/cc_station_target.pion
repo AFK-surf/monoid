@@ -661,7 +661,7 @@ fn ClientCore::choose_target_preset_pool(self : ClientCore, ws : String, form : 
   if form == "preset-all" {
     guard self.choose_online(ws) is Ok((up, _)) else { return None }
     let pool : Array[base_codec::Json] = []
-    for row in up {
+    for row in self.choose_chat_online(ws, up) {
       if choose_chat_station(row) { pool.push(row) }
     }
     return Some(pool)
@@ -670,7 +670,7 @@ fn ClientCore::choose_target_preset_pool(self : ClientCore, ws : String, form : 
     guard present::preset_labels_form_parse(form) is Some(ls) else { return Some([]) }
     guard self.choose_online(ws) is Ok((up, _)) else { return None }
     let pool : Array[base_codec::Json] = []
-    for row in up {
+    for row in self.choose_chat_online(ws, up) {
       if choose_chat_station(row) && present::station_labels_match_row(ls, row) {
         pool.push(row)
       }
