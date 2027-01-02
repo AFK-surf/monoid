@@ -1,4 +1,4 @@
-// An agent's simulator picture (`codec: "jpeg"`, SimulatorView.swift): each ask (message 1) is answered with the
+// An agent's simulator picture (`codec: "jpeg"` with `fences: true`, SimulatorView.swift): each ask (message 1) is answered with the
 // device's framebuffer as it is once the ask is taken, sampled then (FrameCapture `sampleNow`), one picture an ask, in
 // the order asked. Never what was kept from before the ask (`latest`, still new to ScreenView's pump while nobody asked)
 // nor a picture still on its way from the capture's queue: those reach `took`, which sends nothing while no ask is
@@ -6,7 +6,7 @@
 // turn that does not settle, an encoder that fails) is never answered with an older one: the view says why (message 4
 // `{error, code: "picture"}`) and ends, and its client opens another. A key frame asked (message 2) changes nothing
 // here: every JPEG is whole. The info says `freshKeyframe: true`, which a client reads before it keeps a view for
-// pictures asked later. Video views (a person's, H.264/H.265) are as ScreenView's.
+// pictures asked later. Video views and a person's JPEG preview (no fences) are as ScreenView's.
 import CoreVideo
 import Foundation
 import SimNative

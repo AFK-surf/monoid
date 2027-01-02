@@ -67,7 +67,7 @@ private func isColour(_ got: (Int, Int, Int)?, _ want: (Int, Int, Int)) -> Bool 
 @Test
 func anAgentsPictureIsTheScreenWhenAskedNotOneKeptOrOnItsWay() {
   let (mine, theirs) = freshPair()
-  let view = SimulatorView(channel: Channel(fd: mine), options: ["codec": "jpeg"], udid: "fresh-test-1")
+  let view = SimulatorView(channel: Channel(fd: mine), options: ["codec": "jpeg", "fences": true], udid: "fresh-test-1")
   let reader = Channel(fd: theirs)
   defer { reader.close(); view.channel.close() }
   let red = solid(255, 0, 0), green = solid(0, 255, 0), blue = solid(0, 0, 255), white = solid(255, 255, 255)
@@ -95,7 +95,7 @@ func anAgentsPictureIsTheScreenWhenAskedNotOneKeptOrOnItsWay() {
 @Test
 func asksTakenTogetherAreEachAnsweredWithTheirOwnSampleInOrder() {
   let (mine, theirs) = freshPair()
-  let view = SimulatorView(channel: Channel(fd: mine), options: ["codec": "jpeg"], udid: "fresh-test-2")
+  let view = SimulatorView(channel: Channel(fd: mine), options: ["codec": "jpeg", "fences": true], udid: "fresh-test-2")
   let reader = Channel(fd: theirs)
   defer { reader.close(); view.channel.close() }
   var samples = [solid(0, 0, 255), solid(255, 255, 255), solid(255, 0, 0)]
@@ -113,7 +113,7 @@ func asksTakenTogetherAreEachAnsweredWithTheirOwnSampleInOrder() {
 @Test
 func aPictureThatCannotBeHadIsNeverAnsweredWithAnOlderOne() {
   let (mine, theirs) = freshPair()
-  let view = SimulatorView(channel: Channel(fd: mine), options: ["codec": "jpeg"], udid: "fresh-test-3")
+  let view = SimulatorView(channel: Channel(fd: mine), options: ["codec": "jpeg", "fences": true], udid: "fresh-test-3")
   let reader = Channel(fd: theirs)
   defer { reader.close(); view.channel.close() }
   view.freshSample = { nil }
@@ -134,7 +134,7 @@ func aPictureThatCannotBeHadIsNeverAnsweredWithAnOlderOne() {
 @Test
 func aViewStoppedWhileItSamplesSendsNothing() {
   let (mine, theirs) = freshPair()
-  let view = SimulatorView(channel: Channel(fd: mine), options: ["codec": "jpeg"], udid: "fresh-test-4")
+  let view = SimulatorView(channel: Channel(fd: mine), options: ["codec": "jpeg", "fences": true], udid: "fresh-test-4")
   let reader = Channel(fd: theirs)
   defer { reader.close(); view.channel.close() }
   let answered = DispatchSemaphore(value: 0)
@@ -160,4 +160,22 @@ func aVideoViewIsNotSampledAndDoesNotSayItIs() {
   defer { Darwin.close(theirs); view.channel.close() }
   #expect(view.info(64, 96)["freshKeyframe"] == nil)
   #expect(view.info(64, 96)["fence"] as? Bool == true)
+}
+
+@Test
+func aPersonsJPEGPreviewIsNotSampledAndDoesNotSayItIs() {
+  let (mine, theirs) = freshPair()
+  let view = SimulatorView(channel: Channel(fd: mine), options: ["codec": "jpeg"], udid: "fresh-test-6")
+  defer { Darwin.close(theirs); view.channel.close() }
+  var sampled = false
+  view.freshSample = {
+    sampled = true
+    return nil
+  }
+  #expect(view.info(64, 96)["freshKeyframe"] == nil)
+  view.next()
+  view.keyframe()
+  // (a fresh ask is taken on the view's queue: once it has run, none was)
+  #expect(view.queue.sync { view.freshAsks == 0 })
+  #expect(!sampled)
 }
