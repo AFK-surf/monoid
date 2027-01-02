@@ -248,10 +248,6 @@ let drag_flush_cleared : signals::Ref[Bool] = signals::ref_new(false)
 /// drags (a test's, a replay's), every message taken as it comes.
 let drag_flush_scheduler : signals::Ref[Option[(Int, () -> Unit) -> Unit]] = signals::ref_new(Option::None)
 
-// drag_defer.pion: scroll_gliding_reader
-/// Optional reader returning whether a touch-driven scroll container is gliding (fling coasting).
-let scroll_gliding_reader : signals::Ref[Option[() -> Bool]] = signals::ref_new(Option::None)
-
 // drag_defer.pion: drag_flush_kind
 let drag_flush_kind : signals::Ref[DragFlushKind] = signals::ref_new(DragFlushKind::Manual)
 

@@ -1071,8 +1071,6 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   let foot_clear_extra = match foot_clear_extra { Some(v2) => v2, None => fn() { 0.0 } }
   let lead = match lead { Some(v2) => v2, None => unread_lead }
   let scroll = match scroll { Some(v2) => v2, None => view::Scroll::list() }
-  let glide_tok = sfbase::track_scroll_glide(scroll)
-  v.owns(fn() { sfbase::untrack_scroll_glide(glide_tok) }) |> ignore
   let place = match place { Some(v2) => v2, None => view::ListPlace::new() }
   let keeps = match keeps { Some(v2) => v2, None => ChatBodyKeeps::{ opened: notices_open, copied: sf::LiveMap::new(), steadies: ActivitySteadies::new(), faces: collections::ordered_map_new(), tables: collections::ordered_map_new() } }
   let made = match made { Some(v2) => v2, None => fn(_, _) { } }
