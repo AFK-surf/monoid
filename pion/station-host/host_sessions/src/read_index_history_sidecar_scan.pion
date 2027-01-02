@@ -352,6 +352,7 @@ struct HistorySidecarWorkerState {
   mut logged_empty_fid : Option[String]
   mut empty_main_dv : Int64
   mut empty_main_tc : Int64
+  mut empty_main_conn : Int64; mut empty_main_missing : Bool
   mut logged_backoff_until : Int64
   mut backoff_retry_scan : Bool
   mut consecutive_rebuilds : Int
@@ -443,6 +444,7 @@ fn HistorySidecarWorkerState::new() -> HistorySidecarWorkerState {
     logged_empty_fid: None,
     empty_main_dv: -1L,
     empty_main_tc: -1L,
+    empty_main_conn: 0L, empty_main_missing: false,
     logged_backoff_until: 0L,
     backoff_retry_scan: false,
     consecutive_rebuilds: 0,
@@ -508,13 +510,12 @@ fn HistorySidecarWorkerState::reset_counters(self : HistorySidecarWorkerState) -
 
 fn HistorySidecarWorkerState::reset_scan(self : HistorySidecarWorkerState) -> Unit {
   self.reset_scan_keep_seal()
-  self.startup_seal_checked = false
+  self.startup_seal_checked = false; self.empty_main_missing = false
 }
 
 fn HistorySidecarWorkerState::needs_main_db(self : HistorySidecarWorkerState) -> Bool {
-  if self.scan_done && builders_search::history_sidecar_urgent_pending() > 0 {
-    return false
-  }
+  if builders_search::history_sidecar_urgent_pending() > 0 { return false }
+  if self.scan_done && self.empty_main_missing { return true }
   if builders_search::has_history_sidecar_urgent_overflow() || (self.scan_done && self.racy_evict_rescan_due_ms > 0L) {
     return true
   }

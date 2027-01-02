@@ -666,13 +666,13 @@ fn finish_exporter_shutdown(
   stop_res
 }
 
-fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, exporter : ExporterHandle, copies : host_upkeep::CopiesHandle, shutdown_started : Option[host_runtime::CancelToken] = None, plane : Option[host_mesh::PlaneInbox] = None, stop_began : Array[Int64] = [], power : AtomicInt = AtomicInt::new(-1), monitor : Option[HealthMonitor] = None, shutdown_began : Option[Int64] = None, exporter_async_dl : Option[Array[Int64]] = None, s3_async_dl : Option[Array[Int64]] = None) -> Result[Unit,String] {
+fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : AtomicInt, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, exporter : ExporterHandle, copies : host_upkeep::CopiesHandle, shutdown_started : Option[host_runtime::CancelToken] = None, plane : Option[host_mesh::PlaneInbox] = None, stop_began : Array[Int64] = [], power : AtomicInt = AtomicInt::new(-1), monitor : Option[HealthMonitor] = None, shutdown_began : Option[Int64] = None, exporter_async_dl : Option[Array[Int64]] = None, s3_async_dl : Option[Array[Int64]] = None, on_shutdown : Option[() -> Unit] = None) -> Result[Unit,String] {
   let mark_began = fn() -> Int64 {
     // Anchor the shared stop origin once (first writer wins) when stop arrives, before supervise tears down
     // health_writes or requests, so STOP_MOST_MS cannot slip past the launcher's 30 s kill deadline.
     let began = ensure_stop_began(shutdown_began.unwrap_or(0L), stop_began)
     host_sessions::renewals_leave(began)
-    match shutdown_started { Some(t) => host_runtime::cancel(t); None => () }
+    match shutdown_started { Some(t) => host_runtime::cancel(t); None => () }; match on_shutdown { Some(f) => f(); None => () }
     began
   }
   let begin_stop = fn() -> (Int64, Int64, Bool, Int64) {

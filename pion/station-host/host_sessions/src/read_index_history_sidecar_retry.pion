@@ -11,7 +11,7 @@ import "sql_db"
 import "station_sys"
 
 fn ReadIndexBuilder::history_fg_read_cancel_now(self : ReadIndexBuilder, state : HistorySidecarWorkerState, now_ms_fn : () -> Int64) -> Bool {
-  if state.fg_yield_streak >= 3 || !self.should_yield_for_fg_reads() || host_upkeep::active_fg_reads() <= 0 {
+  if state.fg_yield_streak >= 3 || (self.started.load() == 0 && !self.should_yield_for_fg_reads()) || host_upkeep::active_fg_reads() <= 0 {
     return false
   }
   let g = state.fg_yield_grace_until_ms
