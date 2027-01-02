@@ -209,6 +209,17 @@ fn live_ports_for(
   }
 }
 
+// `#live` names the model that answers the turn under way, as its posts do. The hook holds the owner, whose own hooks
+// hold this: `Remoting::close` lets it go.
+fn Remoting::wire_live_identity(self : Remoting, db : sql_db::Db, owner : TurnOwner) -> Unit {
+  self.live_identity_of = Some(fn(key : String) -> Option[base_codec::Json] {
+    match posts_as_for(db, owner, key) {
+      Some(raw) => match base_codec::json_parse(raw) { Ok(v) => Some(v); Err(_) => live_session_identity(db, key) }
+      None => live_session_identity(db, key)
+    }
+  })
+}
+
 fn Remoting::live_ports(self : Remoting) -> station_sessions_host::LiveHostPorts {
   live_ports_for(
     self.db,

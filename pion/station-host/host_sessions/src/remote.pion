@@ -1678,6 +1678,7 @@ fn Remoting::close(self : Remoting, watch~ : Option[ActorWatch] = None) -> Unit 
   // (after the hand-over, which may still tell rows)
   self.events.on_rows = None
   self.on_usage_count = fn(_ : String) -> Unit {}
+  self.live_identity_of = None
 }
 
 fn Remoting::install_waits(self : Remoting, waits : WaitPool) -> Unit {

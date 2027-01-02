@@ -501,12 +501,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     remoting.vault = match runs { Some(r) => Some((r,grants)); None => None }
     remoting.passwords = passwords; remoting.decisions = Some(decisions)
     remoting.install_waits(waits); remoting.on_usage_count = fn(k : String) -> Unit { counter.changed(k) }
-    remoting.live_identity_of = Some(fn(k : String) -> Option[base_codec::Json] {
-      match posts_as_for(db, owner, k) {
-        Some(raw) => match base_codec::json_parse(raw) { Ok(v) => Some(v); Err(_) => live_session_identity(db, k) }
-        None => live_session_identity(db, k)
-      }
-    })
+    remoting.wire_live_identity(db, owner)
     let awake = AwakeHolder::new()
     let profile_logins = open_profile_logins(data, share=share, connects=connects, pool=Some(waits), box=Some(box), stop=Some(stop), assets=assets)
     let machine_logins : Option[host_upkeep::MachineLogins] = match moves { Some(m) => Some(m.logins); None => None }
@@ -3024,7 +3019,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       finish_remaining_active_stopping(w,engine,db,owner,left_turns)
       let _ = host_upkeep::stop_step(w, "sessions hand over and close", settled)
       // (every turn is settled and told: the hooks tying the owner, the profiles door and remoting together go;
-      // remoting's own, its events' rows and usage counts, went as it closed)
+      // remoting's own, its events' rows, usage counts and `#live` identities, went as it closed)
       if handed_leases { owner.failover.account_leases.clear_for_handover() } else { owner.failover.account_leases.release_all(owner.borrow.share) }
       unwire_failover_profile_hooks(owner, profiles)
       owner.clear_hooks()

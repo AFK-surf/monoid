@@ -276,6 +276,16 @@ test "ModelDowngradeTracker handles SDK snake_case fallback fields, scope:local,
   debug_assert(md_is_downgraded(t6.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"c2\",\"model\":\"claude-opus-4-7\",\"stop_reason\":\"end_turn\"}}")), "claude-opus-5-6", "claude-opus-4-7"))
   debug_assert(md_is_downgraded(t6.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"c3\",\"model\":\"claude-opus-4-8\",\"stop_reason\":\"end_turn\"}}")), "claude-opus-5-6", "claude-opus-4-8"), "returning 4.7 -> 4.8 does not recover")
   debug_assert(md_is_recovered(t6.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"c4\",\"model\":\"claude-opus-5-6\",\"stop_reason\":\"end_turn\"}}")), "claude-opus-5-6", "claude-opus-5-6"))
+
+  // 7. An alias with no init and no original model: down two levels, then up one, each told.
+  let t7 = ModelDowngradeTracker::new("opus")
+  debug_assert(md_is_recovered(t7.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"a1\",\"model\":\"claude-opus-4-8\",\"stop_reason\":\"end_turn\"}}")), "opus", "claude-opus-4-8"), "the alias's own model")
+  debug_assert(t7.observe_claude_frame(md_parse("{\"type\":\"system\",\"subtype\":\"model_refusal_fallback\",\"fallback_model\":\"claude-opus-4-7\"}")).is_none())
+  debug_assert(md_is_downgraded(t7.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"a2\",\"model\":\"claude-opus-4-7\",\"stop_reason\":\"end_turn\"}}")), "opus", "claude-opus-4-7"), "down to 4.7")
+  debug_assert(md_is_downgraded(t7.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"a3\",\"model\":\"claude-opus-4-6\",\"stop_reason\":\"end_turn\"}}")), "opus", "claude-opus-4-6"), "down to 4.6")
+  debug_assert(md_is_downgraded(t7.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"a4\",\"model\":\"claude-opus-4-7\",\"stop_reason\":\"end_turn\"}}")), "opus", "claude-opus-4-7"), "back up to 4.7 is told")
+  debug_assert(t7.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"a5\",\"model\":\"claude-opus-4-7\",\"stop_reason\":\"end_turn\"}}")).is_none(), "4.7 again is not told twice")
+  debug_assert(md_is_recovered(t7.observe_claude_frame(md_parse("{\"type\":\"assistant\",\"message\":{\"id\":\"a6\",\"model\":\"claude-opus-4-8\",\"stop_reason\":\"end_turn\"}}")), "opus", "claude-opus-4-8"), "back at 4.8")
 }
 
 test "ModelDowngradeTracker ignores bare message_stop drops, truncated attempts, cross-message leaks, and targetless failed fallbacks" {

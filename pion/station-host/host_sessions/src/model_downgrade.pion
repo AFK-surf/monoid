@@ -293,8 +293,8 @@ struct ModelDowngradeTracker {
   mut pending_msg_id : String
   mut pending_msg_model : String
   mut evaluated_msg_id : String
-  mut lowest_warned : String
-  // The lower model last told of: a climb part of the way back is told too, though it is no new low.
+  // The lower model last told of: any other model below the one asked for is told too, a climb part of the way back
+  // as well as a new low.
   mut last_told : String
   mut highest_warned : String
   mut highest_recovered : String
@@ -313,7 +313,6 @@ fn ModelDowngradeTracker::new(requested : String, warm_init~ : String = "") -> M
     pending_msg_id: "",
     pending_msg_model: "",
     evaluated_msg_id: "",
-    lowest_warned: "",
     last_told: "",
     highest_warned: "",
     highest_recovered: "",
@@ -387,7 +386,6 @@ fn ModelDowngradeTracker::observe_authoritative_reply(self : ModelDowngradeTrack
   }
 
   if at_or_above {
-    self.lowest_warned = ""
     self.last_told = ""
     self.highest_warned = ""
     if self.highest_recovered == "" || is_lower_tier_model(act, self.highest_recovered) {
@@ -397,12 +395,11 @@ fn ModelDowngradeTracker::observe_authoritative_reply(self : ModelDowngradeTrack
     return None
   }
 
-  let triggered = forced || is_lower_tier_model(req, act) || (self.lowest_warned != "" && is_lower_tier_model(self.lowest_warned, act))
+  let triggered = forced || is_lower_tier_model(req, act) || self.last_told != ""
   if !triggered { return None }
   if self.highest_warned == "" || is_lower_tier_model(act, self.highest_warned) {
     self.highest_warned = act
   }
-  if self.lowest_warned == "" || is_lower_tier_model(self.lowest_warned, act) { self.lowest_warned = act }
   if same_model_tier(self.last_told, act) { return None }
   self.last_told = act
   self.highest_recovered = ""
@@ -614,8 +611,9 @@ fn model_recovered_mid_turn(
   actual : String,
   draining_handover~ : Bool = false,
 ) -> Unit {
-  if !turn_live_for_downgrade(db, owner, key, turn, draining_handover=draining_handover) { return }
+  // (every turn's first reply comes here: one with no downgrade noted reads no row)
   let noted = match actual_turn_model(owner, key) { Some(m) => m; None => return }
+  if !turn_live_for_downgrade(db, owner, key, turn, draining_handover=draining_handover) { return }
   if versionless_claude_family(base_model_key(requested)).is_some() && !is_lower_tier_model(actual, noted) { return }
   clear_actual_turn_model(owner, key, turn)
 }

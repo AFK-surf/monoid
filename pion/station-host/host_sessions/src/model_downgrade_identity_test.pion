@@ -106,3 +106,25 @@ test "downgraded agent_identity composes with mid-turn reconfiguration and prese
 
   f.end()
 }
+
+test "#live names the model that answers, and remoting lets go of the owner as it closes" (w : World) {
+  let f = rch_fixture(w, "md-id-live")
+  debug_assert(
+    f.db.run("UPDATE sessions SET model='claude-opus-5-5', effort='high', runtime='claude' WHERE key=?1", [base_codec::json_str(f.key)]).is_ok(),
+    "seed opus 5.5",
+  )
+  let (engine, plane, remoting, _) = hma_open_remoting(w, f.dir, f.db, f.owner, "st-a", "ws-1")
+  remoting.wire_live_identity(f.db, f.owner)
+  let identity_of = remoting.live_ports().identity_of
+  let model = fn() -> String { match identity_of(f.key) { Some(v) => field(v, "model"); None => "" } }
+  debug_assert(model() == "claude-opus-5-5", "the session's model, got " + model())
+  model_downgraded_mid_turn(f.db, f.owner, f.key, "turn-1", "claude-opus-5-5", "claude-opus-4-8")
+  debug_assert(model() == "claude-opus-4-8", "the model that answers, got " + model())
+
+  // (the owner's hooks hold remoting: one of remoting's left holding the owner is a cycle that is never freed)
+  remoting.close()
+  debug_assert(remoting.live_identity_of is None, "the hook holding the owner goes as remoting closes")
+  plane.stop(0L)
+  engine.close()
+  f.end()
+}
