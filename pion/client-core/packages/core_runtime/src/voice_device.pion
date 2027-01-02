@@ -23,10 +23,14 @@ struct VoiceDevicePending {
   cancel : () -> Unit
 }
 
+enum VoiceEarlyEvent {
+  Frame(Int64, String, Bool)
+  Dropped(Int64)
+}
+
 struct VoiceDeviceEarly {
   ready : Array[Bool]
-  frames : Array[(Int64, String, Bool)]
-  drops : Array[Int64]
+  events : Array[VoiceEarlyEvent]
 }
 
 struct VoiceDevice {
@@ -177,21 +181,18 @@ fn voice_device_launch(
   let engine = start(session_id, wrapped)
   d.active = Some(VoiceDeviceRun::{ session_id, engine, cancel, on_ended: ev.on_ended })
   early.ready[0] = true
-  // Replay any synchronous WS frames/drops emitted before `start(...)` returned.
-  for f in early.frames {
+  // Replay any synchronous WS frames/drops emitted before `start(...)` returned in exact arrival order.
+  for item in early.events {
     match d.active {
-      Some(r) if r.session_id == session_id => (r.engine.on_ws_frame)(f.0, f.1, f.2)
+      Some(r) if r.session_id == session_id =>
+      match item {
+        VoiceEarlyEvent::Frame(cid, frame, binary) => (r.engine.on_ws_frame)(cid, frame, binary)
+        VoiceEarlyEvent::Dropped(cid) => (r.engine.on_ws_dropped)(cid)
+      }
       _ => ()
     }
   }
-  early.frames.clear()
-  for cid in early.drops {
-    match d.active {
-      Some(r) if r.session_id == session_id => (r.engine.on_ws_dropped)(cid)
-      _ => ()
-    }
-  }
-  early.drops.clear()
+  early.events.clear()
   k(Ok(session_id))
   voice_drain_startup(startup_ready, startup_buf)
 }
@@ -284,12 +285,12 @@ fn voice_device_host_with(
       let sid_box : Array[String] = [""]
       let cancelled : Array[Bool] = [false]
       let cancel = fn() { cancelled[0] = true }
-      let early = VoiceDeviceEarly::{ ready: [false], frames: [], drops: [] }
+      let early = VoiceDeviceEarly::{ ready: [false], events: [] }
       d.pending.set(my_seq, VoiceDevicePending::{ seq: my_seq, account: ask.account, ws: ask.ws, cancel })
       let net = build_net(fn(cid, frame, binary) {
         if cancelled[0] { return }
         if !early.ready[0] {
-          early.frames.push((cid, frame, binary))
+          early.events.push(VoiceEarlyEvent::Frame(cid, frame, binary))
           return
         }
         match d.active {
@@ -299,7 +300,7 @@ fn voice_device_host_with(
       }, fn(cid) {
         if cancelled[0] { return }
         if !early.ready[0] {
-          early.drops.push(cid)
+          early.events.push(VoiceEarlyEvent::Dropped(cid))
           return
         }
         match d.active {

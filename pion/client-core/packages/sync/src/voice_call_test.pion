@@ -252,7 +252,7 @@ test "voice concurrency: starting a new call stops the previous one and ignores 
   let after_inv = vc_wire(core, "{\"id\":5,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-vc\",\"id\":\"\"}}")
   vc_must(after_inv.contains("\"phase\":\"ended\"") && !after_inv.contains("after invalidate"), "ended & ignores post-invalidate callbacks: " + after_inv)
 
-  // Invalidating a workspace with an already-terminal call must not bump turn for an unrelated pending call
+  // Bumping auth on a workspace with an already-terminal call (and keeping its old sub) must not clear pending ws-other
   let pending_cb : Array[(Result[String, (String, String)]) -> Unit] = []
   let defer_host = VoiceHost::{
     ..mock_voice_host(st),
@@ -267,19 +267,48 @@ test "voice concurrency: starting a new call stops the previous one and ignores 
   core.membership.set_role("ws-other", "owner")
   let _ = vc_wire(core, "{\"id\":6,\"call\":\"voice.start\",\"params\":{\"workspace\":\"ws-other\",\"provider\":\"gemini\"}}")
   let turn_before = core.plugins.voice.turn
-  core.voice_invalidate_workspace("ws-vc")
-  vc_must(core.plugins.voice.turn == turn_before, "invalidating terminal ws-vc must not bump turn for pending ws-other")
+  core.auth.bump_workspace("ws-vc")
+  let stale_sub = vc_wire(core, "{\"id\":61,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-vc\",\"id\":\"\"}}")
+  vc_must(!stale_sub.contains("voice-test-2"), "stale ws-vc sub cleared after auth bump: " + stale_sub)
+  vc_must(core.plugins.voice.turn == turn_before && core.plugins.voice.pending_ws == "ws-other", "stale ws-vc refresh must not clear pending ws-other or bump turn")
+  // Calling core.start() while pending (first station connect) must NOT abort the pending call
+  core.start()
   (pending_cb[0])(Ok("voice-test-3"))
   let ok_other = vc_wire(core, "{\"id\":7,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-other\",\"id\":\"\"}}")
-  vc_must(ok_other.contains("\"sessionId\":\"voice-test-3\"") && ok_other.contains("\"phase\":\"connecting\""), "pending ws-other started cleanly: " + ok_other)
+  vc_must(ok_other.contains("\"sessionId\":\"voice-test-3\"") && ok_other.contains("\"phase\":\"connecting\""), "pending ws-other started cleanly across auth bump and core.start: " + ok_other)
+
+  // Calling core.start() again while active must keep the call alive
+  core.start()
+  let ev3 = match st.events.get("voice-test-3") { Some(e) => e; None => panic("missing ev3") }
+  (ev3.on_assistant_transcript)("still live after start", true)
+  let live_after_start = vc_wire(core, "{\"id\":71,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-other\",\"id\":\"\"}}")
+  vc_must(live_after_start.contains("still live after start"), "active call survives core.start(): " + live_after_start)
 
   // Account shutdown cancels pending open, stops active call, and ignores post-stop callbacks
   core.stop()
   vc_must(st.stopped.contains("voice-test-3"), "core.stop stops active call")
   vc_must(st.cancelled_pending.length() >= 1, "core.stop calls cancel_pending")
-  let ev3 = match st.events.get("voice-test-3") { Some(e) => e; None => panic("missing ev3") }
   (ev3.on_assistant_transcript)("post-stop", true)
   vc_must(core.plugins.voice.active is None && core.plugins.voice.audio_out is None, "core.stop cleared active and audio_out")
+
+  // Last-account sign-out path (`clear_account_scoped_runtime_state`) cancels pending opens before clearing sub
+  let core_so = vc_core("acct-signout")
+  let st_so = MockVoiceState::{ next_id: 0, opened: [], events: Map::new(), stopped: [], cancelled_pending: [], audio_sent: [], texts: [], delegation_results: [], mutes: [], secrets: Map::new() }
+  let so_cbs : Array[(Result[String, (String, String)]) -> Unit] = []
+  core_so.set_voice_host(VoiceHost::{
+    ..mock_voice_host(st_so),
+    open_k: fn(ask, ev, k) {
+      st_so.next_id += 1
+      st_so.opened.push(ask)
+      st_so.events.set("voice-so-" + st_so.next_id.to_string(), ev)
+      so_cbs.push(k)
+    },
+  })
+  let _ = vc_wire(core_so, "{\"id\":1,\"call\":\"voice.start\",\"params\":{\"workspace\":\"ws-vc\",\"provider\":\"gemini\"}}")
+  core_so.clear_account_scoped_runtime_state()
+  vc_must(st_so.cancelled_pending.length() == 1 && st_so.cancelled_pending[0] == ("u-lin", ""), "sign-out cancels pending opens using outgoing account")
+  (so_cbs[0])(Ok("voice-so-1"))
+  vc_must(st_so.stopped.contains("voice-so-1") && core_so.plugins.voice.active is None, "late open after sign-out stopped and not installed")
 }
 
 test "voice delegationResult: safe rollback, terminal non-rollback, cancel clears pending, and unknown error allow-list" {
@@ -301,7 +330,40 @@ test "voice delegationResult: safe rollback, terminal non-rollback, cancel clear
   let snap = vc_wire(core, "{\"id\":4,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-vc\",\"id\":\"\"}}")
   vc_must(snap.contains("\"id\":\"del-keep\"") && snap.contains("\"phase\":\"delegating\""), "pendingDelegation preserved when host returns false: " + snap)
 
-  // Cancelling the sole delegation clears pendingDelegation and rejects subsequent delegationResult
+  // If phase was "speaking" before delegationResult and host returns false with no newer event, restore "speaking"
+  (ev.on_phase)("speaking")
+  let refused_spk = vc_wire(core, "{\"id\":31,\"call\":\"voice.delegationResult\",\"params\":{\"workspace\":\"ws-vc\",\"sessionId\":\"voice-test-1\",\"delegationId\":\"del-keep\",\"output\":\"ok\"}}")
+  vc_must(refused_spk.contains("\"code\":\"voice_session_not_found\""), "speaking host false surfaces error")
+  let snap_spk = vc_wire(core, "{\"id\":32,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-vc\",\"id\":\"\"}}")
+  vc_must(snap_spk.contains("\"id\":\"del-keep\"") && snap_spk.contains("\"phase\":\"speaking\""), "original speaking phase restored on rollback: " + snap_spk)
+
+  // If a newer event bumps event_seq during host.delegation_result returning false, do NOT roll back
+  let ev_bump_host = VoiceHost::{
+    ..mock_voice_host(st),
+    delegation_result: fn(_sid, _did, _out) {
+      (ev.on_user_transcript)("new turn", false)
+      false
+    },
+  }
+  core.set_voice_host(ev_bump_host)
+  (ev.on_phase)("delegating")
+  let _ = vc_wire(core, "{\"id\":33,\"call\":\"voice.delegationResult\",\"params\":{\"workspace\":\"ws-vc\",\"sessionId\":\"voice-test-1\",\"delegationId\":\"del-keep\",\"output\":\"ok\"}}")
+  let snap_no_rb = vc_wire(core, "{\"id\":34,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-vc\",\"id\":\"\"}}")
+  vc_must(!snap_no_rb.contains("del-keep") && snap_no_rb.contains("new turn"), "newer event_seq blocks stale rollback: " + snap_no_rb)
+
+  // Restore fail_host and verify voice.audio full buffer returns voice_buffer_full without consuming seq
+  let full_audio_host = VoiceHost::{
+    ..mock_voice_host(st),
+    audio: fn(_sid, _b, _ms) { false },
+  }
+  core.set_voice_host(full_audio_host)
+  let buf_full = vc_wire(core, "{\"id\":35,\"call\":\"voice.audio\",\"params\":{\"workspace\":\"ws-vc\",\"sessionId\":\"voice-test-1\",\"seq\":5,\"durationMs\":20,\"audioBase64\":\"AAAAAA==\"}}")
+  vc_must(buf_full.contains("\"code\":\"voice_buffer_full\"") && core.plugins.voice.last_seq < 5L, "full audio buffer returns voice_buffer_full without consuming seq: " + buf_full)
+
+  // Re-attach delegation and verify cancelling the sole delegation clears pendingDelegation and rejects subsequent delegationResult
+  core.set_voice_host(fail_host)
+  (ev.on_delegation)("del-keep", "fix lint")
+  let _ = core.drain_pending_wire_events()
   (ev.on_delegation_cancelled)("del-keep")
   let _ = core.drain_pending_wire_events()
   let after_cancel = vc_wire(core, "{\"id\":41,\"subscribe\":{\"topic\":\"voiceSession\",\"workspace\":\"ws-vc\",\"id\":\"\"}}")

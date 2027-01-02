@@ -519,6 +519,24 @@ test "voice device: async open_k race supersedes old request and notifies cross-
   (host_sync_ws.open_k)(sync::VoiceStartAsk::{ ..ask_a, account: "u-sync" }, rec_sync_ws.events(), fn(_r) { () })
   ve_must(rec_sync_ws.phases == ["listening"], "synchronous setupComplete delivered during start: " + rec_sync_ws.phases.length().to_string())
 
+  // Arrival-order early events: Dropped before Frame ends the session without processing the late Frame
+  let (ord_store, _) = ve_mem_store([(voice_secret_name("u-ord", "gemini", "api_key"), "sk-ord-ws-999")])
+  let host_ord = voice_device_host_with(sh, ord_store, None, Some(fn(f, d) {
+    VoiceNet::{
+      http: fn(_req, cb) { cb(Err("unused")) },
+      ws_open: fn(_url, _hs, cb) {
+        cb(Ok(10L))
+        d(10L)
+        f(10L, "{\"setupComplete\":{}}", false)
+      },
+      ws_send_text: fn(_id, _t) { Ok(()) },
+      ws_close: fn(_id) { () },
+    }
+  }))
+  let rec_ord = RecordedVoiceEvents::new()
+  (host_ord.open_k)(sync::VoiceStartAsk::{ ..ask_a, account: "u-ord" }, rec_ord.events(), fn(_r) { () })
+  ve_must(rec_ord.ended == ["disconnected"] && rec_ord.phases.length() == 0, "early Dropped before Frame stays dropped in arrival order")
+
   // Sync create_offer_k Err must settle to error instead of staying connecting
   let sync_err_rtc = sync::VoiceWebrtcPort::{
     create_offer_k: fn(_sid, cb) { cb(Err(("webrtc_offer_failed", "boom"))) },
@@ -934,4 +952,48 @@ test "voice net: alive cancelled after DNS blocks forked open/send; queue overfl
   sh3.refuse(send3[0], "broken pipe")
   let _ = rt3.run_ready()
   ve_must(drops3 == [88L] && close3.length() == 1, "async write failure drops and closes exactly once")
+
+  // 4. Real voice_net_of_shell in-flight ws.next failure goes through fail_queue for single dropped & close
+  let rt4 = effect::Runtime::new()
+  let dns4 : Array[Int64] = []
+  let open4 : Array[Int64] = []
+  let next4 : Array[Int64] = []
+  let close4 : Array[Int64] = []
+  let drops4 : Array[Int64] = []
+  let sh4 = shell::Shell::stood_in(
+    rt4,
+    fn(id : Int64, op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      match op {
+        "dns.resolve" => dns4.push(id)
+        "ws.open" => open4.push(id)
+        "ws.next" => next4.push(id)
+        "ws.close" => close4.push(id)
+        _ => ()
+      }
+    },
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let net4_box : Array[VoiceNet] = []
+  let n4 = voice_net_of_shell(sh4, fn(_c, _f, _b) { () }, fn(cid) {
+    drops4.push(cid)
+    (net4_box[0].ws_close)(cid)
+  })
+  net4_box.push(n4)
+  let mut opened4 = -1L
+  (n4.ws_open)("wss://example.com/live", [], fn(r) { match r { Ok(cid) => opened4 = cid; Err(e) => panic("ws_open4 err: " + e) } })
+  let _ = rt4.run_ready()
+  sh4.answer(dns4[0], base_codec::json_obj([("addrs", base_codec::json_arr([base_codec::json_str("93.184.216.34")]))]))
+  let _ = rt4.run_ready()
+  sh4.answer(open4[0], base_codec::json_obj([("id", base_codec::json_int(99))]))
+  let _ = rt4.run_ready()
+  ve_must(opened4 == 99L && next4.length() == 1, "ws 99 opened with in-flight ws.next")
+  sh4.refuse(next4[0], "eof")
+  let _ = rt4.run_ready()
+  ve_must(drops4 == [99L] && close4.length() == 1, "ws.next read failure drops and closes exactly once")
+  let _ = (n4.ws_send_text)(99L, "{}")
+  let _ = rt4.run_ready()
+  ve_must(drops4 == [99L] && close4.length() == 1, "send after ws.next drop does not double-drop or double-close")
 }

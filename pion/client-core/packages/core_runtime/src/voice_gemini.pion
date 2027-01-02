@@ -4,7 +4,7 @@
 //   WS URL: wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent
 //   Header: x-goog-api-key: <key>
 //   First frame: {"setup":{"model":"models/<slug>","generationConfig":{"responseModalities":["AUDIO"],"speechConfig":{"voiceConfig":{"prebuiltVoiceConfig":{"voiceName":"<voice>"}}}},"inputAudioTranscription":{},"outputAudioTranscription":{},"systemInstruction":{...},"tools":[...]}}
-//   Early audio before `setupComplete` is buffered in memory (bounded to 16 frames / 40 KB, oldest dropped).
+//   Early audio before `setupComplete` is buffered in memory (bounded to 16 frames / 40 KB; new frames rejected when full).
 //   `send_text` and `send_delegation_result` before `setupComplete` are queued in a bounded FIFO (max 32 frames).
 //   After `setupComplete`, optional `clientContent` history is sent first, then buffered audio, then queued frames.
 //   Inbound frames may arrive as either Text or Binary UTF-8 JSON.

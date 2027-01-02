@@ -406,7 +406,12 @@ fn voice_net_of_shell(
                     }
                     queues.set(id, VoiceWsQueue::{ pending: [], sending: false, closed: false, dropped_fired: false })
                     done(Ok(id))
-                    voice_ws_read(sh, id, frame, dropped)
+                    voice_ws_read(sh, id, frame, fn(cid) {
+                      match queues.get(cid) {
+                        Some(q) => fail_queue(cid, q)
+                        None => ()
+                      }
+                    })
                   }
                   effect::Exit::Failed(e) => done(Err(sn_failed(e)))
                   effect::Exit::Interrupted => done(Err("socket stopped"))
