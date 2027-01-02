@@ -363,7 +363,7 @@ fn builtin_tg_card_ended(
   if builtin_tg_cancelled(stop, req_cancelled) { return Err("Telegram connect stopped; cannot send") }
   let wait_ms = builtin_tg_rem_ms(deadline_ms, host_plugins::CONNECT_OP_MS + 5000L)?
   let chat_s = if channel.starts_with("tg_") { channel.slice(3, channel.length()) } else { channel }
-  if !host_connects::telegram_claim_answered(run.connect_id, chat_s, ts) { return Ok(()) }
+  if host_connects::telegram_was_answered(run.connect_id, chat_s, ts) { return Ok(()) }
   let (body_text, body_v2) = if orig_text != "" {
     let kind = sfield(card, "type")
     let how = if data != "" { host_connects::telegram_tail_how(data, run.connect_id, chat_s + ":" + ts) } else { "" }
@@ -376,7 +376,7 @@ fn builtin_tg_card_ended(
   } else {
     ("", false)
   }
-  host_plugins::card_v2_owned(
+  match host_plugins::card_v2_owned(
     inbox,
     host_plugins::ConnectCardReq::{ channel, thread_id: if thread_ts != channel { thread_ts } else { "" }, message_id: ts, action: "ended", card: base_codec::json_stringify(card), choice: "", reason: ended_words, by_name, body_text, body_v2 },
     wait_ms,
@@ -385,5 +385,12 @@ fn builtin_tg_card_ended(
     deadline_ms=deadline_ms,
     stopped_msg="Telegram connect stopped; cannot send",
     timeout_msg="Telegram connect did not answer in time",
-  )
+  ) {
+    Ok(()) => {
+      // Claim answered (and drop cached picks) only after the card edit succeeds so queued expiry/cancel keeps picks intact for retry.
+      let _ = host_connects::telegram_claim_answered(run.connect_id, chat_s, ts)
+      Ok(())
+    }
+    Err(e) => Err(e)
+  }
 }

@@ -98,7 +98,16 @@ fn telegram_peer_post_typed(w : World, data : String, connect_id : String, stop0
       if !builtin_tg_in_inbound_wait(run.connect_id, run.gen) {
         match builtin_tg_post(run, inbox, stop, channel, thread_ts, reply_to, text, card, files, token=cfg.telegram_bot_token, words=Some(words), deadline_ms=deadline_ms, req_cancelled=req_cancelled) {
           Ok(id) => return Ok(id)
-          Err(e) => if !e.text.starts_with("stopped_conflict:") { return Err(e) }
+          Err(e) => {
+            if !e.text.starts_with("stopped_conflict:") { return Err(e) }
+            if plugin_req_is_cancelled(req_cancelled) {
+              return Err(host_connects::TgPostError::{ text: "Telegram connect stopped; cannot send", never: false })
+            }
+            match builtin_tg_rem_ms(deadline_ms, 125000L) {
+              Ok(_) => ()
+              Err(te) => return Err(host_connects::TgPostError::{ text: te, never: false })
+            }
+          }
         }
       }
     }
