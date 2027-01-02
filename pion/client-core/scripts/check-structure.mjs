@@ -6084,8 +6084,7 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     for (const [p, fromStr, toStr, want] of [
       ["packages/core_runtime/src/former_records.pion", "FROM owned CROSS JOIN rec ON", "FROM rec JOIN owned ON", 2],
       ["packages/store/src/chat_apart_filter.pion", "CROSS JOIN chat AS c INDEXED BY", "JOIN chat AS c INDEXED BY", 2],
-      ["packages/views/src/marks_row_eq.pion", "CROSS JOIN chat c", "JOIN chat c", 1],
-      ["packages/views/src/marks_warm_sum.pion", "CROSS JOIN chat c", "JOIN chat c", 1],
+      ["packages/views/src/marks_cold.pion", "json_each(?) j CROSS JOIN ", "json_each(?) j JOIN ", 1],
     ]) {
       const broken = read(p).replaceAll(fromStr, toStr);
       assert(broken !== read(p), `rule 29 probe target missing in ${p}`);

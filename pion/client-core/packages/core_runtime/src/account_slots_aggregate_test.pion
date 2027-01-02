@@ -291,7 +291,7 @@ test "multi-account B8b: workspaceMarks summary keeps peer shadow in summary mod
       }
       return Some(out)
     }
-    if stmt.starts_with("SELECT c.id, c.last_active, c.json, c.unread FROM json_each(?) j CROSS JOIN chat c ON c.id = j.value") {
+    if stmt == views::MARKS_DIRTY || stmt.starts_with("SELECT c.id, c.last_active, c.json, c.unread FROM json_each(?) j CROSS JOIN chat c ON c.id = j.value") {
       if param_text(args, 1) == company_station {
         let out : Array[base_codec::Json] = []
         match base_codec::json_parse(param_text(args, 0)) {
