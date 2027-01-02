@@ -112,11 +112,44 @@ struct HubDraft {
 // monoid-process-global: a counter alone, each wizard's draft id unique across windows
 let hub_draft_seq : signals::Ref[Int] = signals::ref_new(0)
 
+fn hub_draft_mark_owner(draft_id : String) -> String {
+  "hub-pick:" + draft_id
+}
+
+fn hub_pick_mark_key(station : String, of : String, summary : Bool) -> String {
+  station + "\u{0}" + of + "\u{0}" + (if summary { "1" } else { "0" })
+}
+
+fn hub_pick_view_runs(view : Option[codec::Json]) -> Bool {
+  if sfbase::pick_view_of(view) is Some(tv) {
+    tv.options.items.length() > 0
+  } else {
+    settings::items(view, "options").length() > 0
+  }
+}
+
+fn hub_pick_view_partial(view : Option[codec::Json]) -> Bool {
+  if sfbase::pick_view_of(view) is Some(tv) {
+    tv.partial == Some(true)
+  } else {
+    settings::flag(view, "partial")
+  }
+}
+
+fn hub_pick_view_value_runtimes_len(view : Option[codec::Json]) -> Int {
+  if sfbase::pick_view_of(view) is Some(tv) {
+    match tv.value_option { Some(vo) => vo.runtimes.items.length(); None => 0 }
+  } else {
+    settings::strings(settings::field(view, "valueOption"), "runtimes").length()
+  }
+}
+
 fn hub_draft_new(src : sfbase::Source, core : settings::Core, here : settings::Here, platform : String, colleague : Bool = false, on_added? : (String) -> Unit) -> HubDraft {
   hub_draft_seq.v = hub_draft_seq.v + 1
+  let draft_id = "h" + hub_draft_seq.v.to_string()
   HubDraft::{
-    src: if colleague { hub_source_but_claude(src) } else { src }, core, here, platform: if platform == "feishu" { "feishu" } else { "slack" },
-    colleague, on_added, draft_id: "h" + hub_draft_seq.v.to_string(),
+    src: if colleague { hub_source_but_claude(src, owner=hub_draft_mark_owner(draft_id)) } else { src }, core, here, platform: if platform == "feishu" { "feishu" } else { "slack" },
+    colleague, on_added, draft_id,
     auto: signals::signal(true), route: signals::signal([]), runtime: signals::signal(""), picked_bind: signals::signal(None),
     asked_route: signals::ref_new(None),
     mode: signals::signal(("multi-session", true, false)), busy: signals::signal(false),
@@ -153,6 +186,7 @@ fn hub_draft_of(d : HubDraft, route : String) -> String {
 /// Its model control's draft of the route it was last asked of let go of (`pick.set` `clear`), as the route moves or the
 /// wizard ends.
 fn hub_draft_forget(d : HubDraft) -> Unit {
+  sfbase::local_typed_forget_owner(hub_draft_mark_owner(d.draft_id))
   guard d.asked_route.v is Some(route) else { return }
   d.asked_route.v = None
   (d.core.call)("pick.set", settings::obj([
@@ -173,8 +207,24 @@ fn hub_option_maker(option : Option[codec::Json]) -> String {
   settings::text(settings::field(option, "maker"), "id")
 }
 
+fn hub_typed_maker_id(m : Option[core_bus::TypedMaker]) -> String {
+  match m { Some(x) => x.id; None => "" }
+}
+
+fn hub_typed_maker_of(pick : core_bus::TypedPickView, model : String) -> String {
+  for o in pick.options.items {
+    if o.model == model || o.ids.items.contains(model) { return hub_typed_maker_id(o.maker) }
+  }
+  if pick.value.model.unwrap_or("") == model {
+    match pick.value_option { Some(vo) => hub_typed_maker_id(vo.maker); None => "" }
+  } else {
+    ""
+  }
+}
+
 /// The maker's id of `model`, of those a model control says (`pick`) or the one it stands on; "" where it says none.
 fn hub_maker_of(pick : Option[codec::Json], model : String) -> String {
+  if sfbase::pick_view_of(pick) is Some(tv) { return hub_typed_maker_of(tv, model) }
   for row in settings::items(pick, "options") {
     let option = Some(row)
     if settings::text(option, "model") == model || settings::strings(option, "ids").contains(model) { return hub_option_maker(option) }
@@ -182,60 +232,128 @@ fn hub_maker_of(pick : Option[codec::Json], model : String) -> String {
   if settings::text(settings::field(pick, "value"), "model") == model { hub_option_maker(settings::field(pick, "valueOption")) } else { "" }
 }
 
+fn hub_other_runtimes(rs : core_bus::Rows[String]) -> core_bus::Rows[String] {
+  let out : Array[String] = []
+  for r in rs.items {
+    if r != "claude" { out.push(r) }
+  }
+  core_bus::Rows::of(out)
+}
+
+/// Typed equivalent of `hub_pick_but_claude`: strips Claude/DeepSeek options, runtimes, combos, pins, and empty makers.
+fn hub_pick_but_claude_typed(tv : core_bus::TypedPickView) -> core_bus::TypedPickView {
+  let options : Array[core_bus::TypedModelOption] = []
+  for o in tv.options.items {
+    if hub_runs_claude("", o.model, hub_typed_maker_id(o.maker)) { continue }
+    let left = hub_other_runtimes(o.runtimes)
+    if left.items.length() > 0 {
+      options.push(core_bus::TypedModelOption::{ ..o, runtimes: left })
+    }
+  }
+  let keep_combo = fn(c : core_bus::TypedPickCombo) -> Bool {
+    !hub_runs_claude(c.runtime, c.model, hub_typed_maker_of(tv, c.model))
+  }
+  let combos : Array[core_bus::TypedPickCombo] = []
+  for c in tv.combos.items { if keep_combo(c) { combos.push(c) } }
+  let pins : Option[core_bus::Rows[core_bus::TypedPickCombo]] = match tv.pins {
+    Some(ps) => {
+      let out : Array[core_bus::TypedPickCombo] = []
+      for c in ps.items { if keep_combo(c) { out.push(c) } }
+      Some(core_bus::Rows::of(out))
+    }
+    None => Option::None
+  }
+  let makers : Array[core_bus::TypedModelMaker] = []
+  for mk in tv.makers.items {
+    let mut n = 0L
+    for o in options {
+      if hub_typed_maker_id(o.maker) == mk.id { n = n + 1L }
+    }
+    if n > 0L {
+      makers.push(core_bus::TypedModelMaker::{ ..mk, count: n })
+    }
+  }
+  core_bus::TypedPickView::{
+    ..tv,
+    options: core_bus::Rows::of(options),
+    runtimes: hub_other_runtimes(tv.runtimes),
+    combos: core_bus::Rows::of(combos),
+    pins: pins,
+    makers: core_bus::Rows::of(makers),
+  }
+}
+
 /// What a model control says (`pick`) with nothing of Claude's to choose (hub_runs_claude): its models, whatever runs them,
 /// the way its runtime runs the others, what was started or starred of either. What is picked stays as it is said.
-fn hub_pick_but_claude(v : codec::Json) -> codec::Json {
-  guard v is codec::Json::Object(o) else { return v }
-  let out = o.copy()
-  let others = fn(row : Option[codec::Json]) -> Array[codec::Json] {
-    collections::arr_filter_map(settings::strings(row, "runtimes"), fn(r) { if r == "claude" { None } else { Some(settings::str(r)) } })
-  }
-  let options : Array[codec::Json] = []
-  for row in settings::items(Some(v), "options") {
-    if hub_runs_claude("", settings::text(Some(row), "model"), hub_option_maker(Some(row))) { continue }
-    let left = others(Some(row))
-    match row {
-      codec::Json::Object(fields) if left.length() > 0 => {
-        let kept = fields.copy()
-        kept.set("runtimes", codec::Json::Array(left))
-        options.push(codec::Json::Object(kept))
+fn hub_pick_but_claude_at(v : codec::Json, key : String, owner~ : String = "hub-pick", station~ : String = "") -> codec::Json {
+  match v {
+    codec::Json::Object(o) => {
+      let out = o.copy()
+      let others = fn(row : Option[codec::Json]) -> Array[codec::Json] {
+        collections::arr_filter_map(settings::strings(row, "runtimes"), fn(r) { if r == "claude" { None } else { Some(settings::str(r)) } })
       }
-      _ => ()
-    }
-  }
-  out.set("options", codec::Json::Array(options))
-  if settings::has(Some(v), "runtimes") { out.set("runtimes", codec::Json::Array(others(Some(v)))) }
-  for key in ["combos", "pins"] {
-    if settings::has(Some(v), key) {
-      out.set(key, codec::Json::Array(collections::arr_filter(settings::items(Some(v), key), fn(row) {
-        let model = settings::text(Some(row), "model")
-        !hub_runs_claude(settings::text(Some(row), "runtime"), model, hub_maker_of(Some(v), model))
-      })))
-    }
-  }
-  if settings::has(Some(v), "makers") {
-    out.set("makers", codec::Json::Array(collections::arr_filter_map(settings::items(Some(v), "makers"), fn(row) {
-      let id = settings::text(Some(row), "id")
-      let n = collections::arr_filter(options, fn(option) { hub_option_maker(Some(option)) == id }).length()
-      match row {
-        codec::Json::Object(fields) if n > 0 => {
-          let kept = fields.copy()
-          kept.set("count", codec::Json::Number(n.to_double(), Option::None))
-          Some(codec::Json::Object(kept))
+      let options : Array[codec::Json] = []
+      for row in settings::items(Some(v), "options") {
+        if hub_runs_claude("", settings::text(Some(row), "model"), hub_option_maker(Some(row))) { continue }
+        let left = others(Some(row))
+        match row {
+          codec::Json::Object(fields) if left.length() > 0 => {
+            let kept = fields.copy()
+            kept.set("runtimes", codec::Json::Array(left))
+            options.push(codec::Json::Object(kept))
+          }
+          _ => ()
         }
-        _ => None
       }
-    })))
+      out.set("options", codec::Json::Array(options))
+      if settings::has(Some(v), "runtimes") { out.set("runtimes", codec::Json::Array(others(Some(v)))) }
+      for k in ["combos", "pins"] {
+        if settings::has(Some(v), k) {
+          out.set(k, codec::Json::Array(collections::arr_filter(settings::items(Some(v), k), fn(row) {
+            let model = settings::text(Some(row), "model")
+            !hub_runs_claude(settings::text(Some(row), "runtime"), model, hub_maker_of(Some(v), model))
+          })))
+        }
+      }
+      if settings::has(Some(v), "makers") {
+        out.set("makers", codec::Json::Array(collections::arr_filter_map(settings::items(Some(v), "makers"), fn(row) {
+          let id = settings::text(Some(row), "id")
+          let n = collections::arr_filter(options, fn(option) { hub_option_maker(Some(option)) == id }).length()
+          match row {
+            codec::Json::Object(fields) if n > 0 => {
+              let kept = fields.copy()
+              kept.set("count", codec::Json::Number(n.to_double(), Option::None))
+              Some(codec::Json::Object(kept))
+            }
+            _ => None
+          }
+        })))
+      }
+      codec::Json::Object(out)
+    }
+    _ =>
+    match sfbase::pick_view_of(Some(v)) {
+      Some(tv) => sfbase::local_typed_mark(owner, key, core_bus::TypedView::Pick(hub_pick_but_claude_typed(tv)), station=station)
+      None => v
+    }
   }
-  codec::Json::Object(out)
+}
+
+fn hub_pick_but_claude(v : codec::Json) -> codec::Json {
+  hub_pick_but_claude_at(v, "")
 }
 
 /// `src`, its model controls with nothing of Claude's to choose (hub_pick_but_claude).
-fn hub_source_but_claude(src : sfbase::Source) -> sfbase::Source {
+fn hub_source_but_claude(src : sfbase::Source, owner~ : String = "hub-pick") -> sfbase::Source {
   sfbase::Source::{ ..src, topic_read: fn(name, params) {
     let got = (src.topic_read)(name, params)
     match got.value {
-      Some(v) if name == "pick" => sfbase::Topic::{ ..got, value: Some(hub_pick_but_claude(v)) }
+      Some(v) if name == "pick" => {
+        let p = Some(codec::Json::Object(params))
+        let st = settings::text(p, "station")
+        let key = hub_pick_mark_key(st, settings::text(p, "of"), settings::flag(p, "summary"))
+        sfbase::Topic::{ ..got, value: Some(hub_pick_but_claude_at(v, key, owner=owner, station=st)) }
+      }
       _ => got
     }
   } }
@@ -250,6 +368,23 @@ let hub_colleague_model : String = "gemini-helium"
 fn hub_first_but_claude(pick : Option[codec::Json]) -> Option[(String, String)] {
   let mut first : Option[(String, String)] = None
   let mut rank = 6
+  if sfbase::pick_view_of(pick) is Some(tv) {
+    for option in tv.options.items {
+      if option.unrunnable == Some(true) || option.availability.unwrap_or("") == "borrowable" { continue }
+      let (model, maker) = (option.model, hub_typed_maker_id(option.maker))
+      let gemini = maker == "gemini" || utf16::to_lower(model).contains("gemini")
+      let used_up = if option.spent is Some(_) { 3 } else { 0 }
+      for runtime in option.runtimes.items {
+        if runtime == "" || runtime == "acp" || hub_runs_claude(runtime, model, maker) { continue }
+        let at = used_up + (if runtime == "agy" && utf16::to_lower(model) == hub_colleague_model { 0 } else if runtime == "agy" && gemini { 1 } else { 2 })
+        if at < rank {
+          rank = at
+          first = Some((runtime, model))
+        }
+      }
+    }
+    return first
+  }
   for row in settings::items(pick, "options") {
     let option = Some(row)
     if settings::flag(option, "unrunnable") || settings::text(option, "availability") == "borrowable" { continue }
@@ -291,10 +426,15 @@ fn hub_draft_kinds(d : HubDraft) -> Array[String] {
 /// What its model control says for its route now (`pick` of `connect-new:<route>`): Ok its view, Err why it could not,
 /// none while not said.
 fn hub_draft_said(d : HubDraft) -> Option[Result[codec::Json, String]] {
-  let read = (d.core.topic)("pick", pick_params(hub_pick_station(d.here), hub_draft_of(d, hub_draft_route(d)))).get()
+  let st = hub_pick_station(d.here)
+  let of = hub_draft_of(d, hub_draft_route(d))
+  let read = (d.core.topic)("pick", pick_params(st, of)).get()
   match (read.error, read.value) {
     (Some(e), _) => Some(Err(settings::error_text(e)))
-    (_, Some(codec::Json::Object(o))) => Some(Ok(if d.colleague { hub_pick_but_claude(codec::Json::Object(o)) } else { codec::Json::Object(o) }))
+    (_, Some(v)) if v is codec::Json::Object(_) || sfbase::pick_view_of(Some(v)) is Some(_) => {
+      let key = hub_pick_mark_key(st, of, false)
+      Some(Ok(if d.colleague { hub_pick_but_claude_at(v, key, owner=hub_draft_mark_owner(d.draft_id), station=st) } else { v }))
+    }
     _ => None
   }
 }
@@ -302,9 +442,13 @@ fn hub_draft_said(d : HubDraft) -> Option[Result[codec::Json, String]] {
 /// What its model control stands on (runtime, model, effort); none where that is nothing it may run.
 fn hub_draft_stands(d : HubDraft) -> Option[(String, String, String)] {
   let said = hub_draft_candidates(d)
-  let on = settings::field(said, "value")
-  let (runtime, model) = (settings::text(on, "runtime"), settings::text(on, "model"))
-  if hub_draft_takes(d, runtime, model=model, maker=hub_maker_of(said, model)) { Some((runtime, model, settings::text(on, "effort"))) } else { None }
+  let (runtime, model, effort) = if sfbase::pick_view_of(said) is Some(tv) {
+    (tv.value.runtime, tv.value.model.unwrap_or(""), tv.value.effort.unwrap_or(""))
+  } else {
+    let on = settings::field(said, "value")
+    (settings::text(on, "runtime"), settings::text(on, "model"), settings::text(on, "effort"))
+  }
+  if hub_draft_takes(d, runtime, model=model, maker=hub_maker_of(said, model)) { Some((runtime, model, effort)) } else { None }
 }
 
 /// What it is put on where its model control stands on one it may not run (Claude's, the first of a route's as it is
@@ -331,7 +475,7 @@ fn hub_draft_fault(d : HubDraft) -> String {
 
 /// Whether its route runs any model now (none online there: a runtime chosen alone, `runtime`).
 fn hub_draft_runs(d : HubDraft) -> Bool {
-  settings::items(hub_draft_candidates(d), "options").length() > 0
+  hub_pick_view_runs(hub_draft_candidates(d))
 }
 
 /// What it runs as its first step's 下一步 takes it: its model control's pick where its route runs any, else the runtime
@@ -625,11 +769,11 @@ fn hub_run_model_node(v : view::View, d : HubDraft) -> Unit {
         Some(Err(e)) => e
         None => sf::t("common.reading")
         Some(Ok(view)) =>
-        if settings::items(Some(view), "options").length() == 0 {
+        if !hub_pick_view_runs(Some(view)) {
           sf::t("web-pages.connect.hub.runtimesNone")
-        } else if settings::flag(Some(view), "partial") {
+        } else if hub_pick_view_partial(Some(view)) {
           sf::t("web-pages.connect.hub.modelPartial")
-        } else if settings::strings(settings::field(Some(view), "valueOption"), "runtimes").length() > 1 {
+        } else if hub_pick_view_value_runtimes_len(Some(view)) > 1 {
           sf::t("web-pages.connect.bothRuntimes")
         } else {
           ""
@@ -638,7 +782,7 @@ fn hub_run_model_node(v : view::View, d : HubDraft) -> Unit {
     }, fn(m) {
       m.pick(fn() {
         match hub_draft_said(d) {
-          Some(Ok(view)) => if settings::items(Some(view), "options").length() > 0 { 1 } else { 2 }
+          Some(Ok(view)) => if hub_pick_view_runs(Some(view)) { 1 } else { 2 }
           _ => 0
         }
       }, fn(q, state) {

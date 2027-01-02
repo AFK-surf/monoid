@@ -1,0 +1,544 @@
+// Typed views for `newChat` (`NewChatView`) and `pick` (`PickView`).
+// Reuses existing `TypedCounts`, `TypedSafeModeBlock`, `TypedHostRow`, `TypedMeter`, `TypedMaker`,
+// `TypedSpent`, `TypedQuotaLine`, `TypedPickQuotaWindow`, and `TypedStrEntry` structs with 1:1
+// `shared/shapes/` camelCase keys. Zero `BusJson` and zero `base_codec::Json` references.
+
+import "json"
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedModelUsual {
+  pub runtime : Option[String]
+  pub effort : Option[String]
+  pub fast : Option[Bool]
+  pub tui : Option[Bool]
+  pub agy_file_input : Option[Bool]
+  pub speed : Option[String]
+  pub context : Option[Int64]
+}
+
+#derive(Eq, Json)
+pub struct TypedModelStation {
+  pub name : String
+  pub emoji : Option[String]
+  pub icon : Option[String]
+  pub station : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedModelOption {
+  pub model : String
+  pub acp_default : Option[Bool]
+  pub acp_profile : Option[String]
+  pub name : String
+  pub short_name : Option[String]
+  pub family : Option[String]
+  pub ids : Rows[String]
+  pub maker : Option[TypedMaker]
+  pub runtimes : Rows[String]
+  pub spent : Option[TypedSpent]
+  pub availability : Option[String]
+  pub from_text : Option[String]
+  pub from_station : Option[TypedModelStation]
+  pub usual : Option[TypedModelUsual]
+  pub usual_text : Option[String]
+  pub usual_most : Option[String]
+  #json(default = false)
+  pub liked : Bool
+  pub profiles : Option[Rows[String]]
+  pub unrunnable : Option[Bool]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedPicked {
+  pub model : Option[String]
+  pub runtime : String
+  pub effort : Option[String]
+  pub fast : Option[Bool]
+  pub tui : Option[Bool]
+  pub agy_file_input : Option[Bool]
+  pub speed : Option[String]
+  pub context : Option[Int64]
+  pub profile : Option[String]
+  pub profiles : Option[Rows[String]]
+}
+
+#derive(Eq, Json)
+pub struct TypedNewChatDrive {
+  pub anywhere : Option[Bool]
+}
+
+#derive(Eq, Json)
+pub struct TypedNewChatOverview {
+  pub counts : Option[TypedCounts]
+  pub drive : Option[TypedNewChatDrive]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedNewChatStation {
+  pub station : String
+  pub id : String
+  pub name : String
+  pub emoji : Option[String]
+  pub icon : Option[String]
+  pub summary : String
+  pub online : Bool
+  #json(default = false)
+  pub accept_auto_chats : Bool
+  pub labels : Option[Fields[TypedStrEntry]]
+  pub console_managed : Option[Bool]
+  pub profile_mode : Option[String]
+  pub host : Option[TypedHostRow]
+  pub overview : Option[TypedNewChatOverview]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedNewChatPickModel {
+  pub name : String
+  pub short_name : Option[String]
+  pub maker : Option[TypedMaker]
+  pub runtimes : Rows[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedNewChatPickAccount {
+  pub text : String
+  pub level : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedNewChatPick {
+  pub value : TypedPicked
+  pub value_option : Option[TypedNewChatPickModel]
+  pub efforts : Rows[String]
+  pub fast_text : Option[String]
+  pub account : Option[TypedNewChatPickAccount]
+  pub show_runtime : Option[Bool]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedNewChatPreset {
+  pub id : String
+  pub name : String
+  pub station : String
+  pub station_name : String
+  pub summary : Option[String]
+  pub maker : Option[TypedMaker]
+  pub runtime : Option[String]
+  pub dir_name : Option[String]
+  pub dir_repo : Option[String]
+  pub project : Option[String]
+  pub used : Option[Bool]
+}
+
+#derive(Eq, Json)
+pub struct TypedPresetMark {
+  pub name : String
+  pub repo : String
+  pub icon : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedNewChatView {
+  pub kept : String
+  pub next : String
+  pub stations : Option[Rows[TypedNewChatStation]]
+  pub error : Option[String]
+  pub any : Bool
+  pub station : Option[TypedNewChatStation]
+  pub down : Option[Bool]
+  pub model : Option[TypedModelOption]
+  pub runtime : Option[String]
+  pub waiting : Bool
+  pub blocked : Option[String]
+  pub problem : Option[String]
+  pub spent : Option[String]
+  pub pick : Option[TypedNewChatPick]
+  #json(default = "")
+  pub preset : String
+  #json(default = "")
+  pub preset_station : String
+  #json(default = "")
+  pub preset_name : String
+  #json(default = Rows::of([]))
+  pub presets : Rows[TypedNewChatPreset]
+  #json(default = Rows::of([]))
+  pub preset_marks : Rows[TypedPresetMark]
+  #json(default = false)
+  pub preset_model : Bool
+  #json(default = false)
+  pub preset_stations : Bool
+  pub preset_own : Option[Bool]
+  pub preset_narrowed : Option[Bool]
+  #json(default = false)
+  pub auto_station : Bool
+  #json(default = 0L)
+  pub auto_pool_count : Int64
+  pub station_mode : Option[String]
+  pub station_labels : Option[Fields[TypedStrEntry]]
+  pub selected_stations : Option[Rows[String]]
+  pub safe_mode_block : Option[TypedSafeModeBlock]
+}
+
+#derive(Eq, Json)
+pub struct TypedContextLevel {
+  pub id : String
+  pub text : String
+}
+
+#derive(Eq, Json)
+pub struct TypedPickSidekick {
+  pub id : String
+  pub model : String
+  pub text : String
+  pub maker : Option[TypedMaker]
+}
+
+#derive(Eq, Json)
+pub struct TypedPickQuota {
+  pub state : String
+  pub windows : Rows[TypedPickQuotaWindow]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedPickProfile {
+  pub id : String
+  pub name : String
+  pub plan_text : Option[String]
+  pub kind : Option[String]
+  pub mark : Option[String]
+  pub runtime : Option[String]
+  pub current : Option[Bool]
+  pub quota : Option[TypedPickQuota]
+  pub quota_line : Option[TypedQuotaLine]
+}
+
+#derive(Eq, Json)
+pub struct TypedPickAccount {
+  pub text : String
+  pub level : Option[String]
+  pub profile : Option[TypedPickProfile]
+}
+
+#derive(Eq, Json)
+pub struct TypedPickEffortDetail {
+  pub label : String
+  pub value : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedPickBorrow {
+  pub note : String
+  pub title : String
+  pub lines : Rows[String]
+  pub action : String
+  pub confirm_action : Option[String]
+  pub allowed : Bool
+  pub why : Option[String]
+  pub route : Option[String]
+  pub station : Option[TypedModelStation]
+  pub there : Option[String]
+  pub at : Option[Rows[TypedModelStation]]
+  pub way : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedPickStay {
+  pub station : TypedModelStation
+  pub at : Rows[TypedModelStation]
+  pub there : String
+  pub asks : Option[Bool]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedPickCombo {
+  pub model : String
+  pub runtime : String
+  pub effort : Option[String]
+  pub fast : Option[Bool]
+  pub tui : Option[Bool]
+  pub agy_file_input : Option[Bool]
+  pub speed : Option[String]
+  pub context : Option[Int64]
+  pub name : String
+  pub text : String
+  pub selected : Bool
+}
+
+#derive(Eq, Json)
+pub struct TypedModelMaker {
+  pub id : String
+  pub title : String
+  pub count : Int64
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedStationScopeView {
+  pub auto : Bool
+  pub stations : Rows[String]
+  pub station_labels : Option[Fields[TypedStrEntry]]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedPickView {
+  pub fast_available : Option[Bool]
+  pub fast_unavailable : Option[Bool]
+  pub default_tui : Option[Bool]
+  pub claude_mode_available : Option[Bool]
+  pub default_agy_file_input : Option[Bool]
+  pub agy_file_input_available : Option[Bool]
+  pub agy_file_input_changed : Option[Bool]
+  pub clears_effort : Option[Bool]
+  pub ultrafast_available : Option[Bool]
+  pub effort_default : Option[String]
+  pub fast_plan : Option[Bool]
+  pub fast_text : Option[String]
+  pub options : Rows[TypedModelOption]
+  pub pending_stations : Option[Int64]
+  pub other_stations : Option[Bool]
+  pub offers : Option[Bool]
+  pub runtime_fixed : Bool
+  pub show_runtime : Option[Bool]
+  pub value : TypedPicked
+  pub value_option : Option[TypedModelOption]
+  pub account : Option[TypedPickAccount]
+  pub draft : TypedPicked
+  pub option : Option[String]
+  pub runtimes : Rows[String]
+  pub efforts : Rows[String]
+  #json(default = Rows::of([]))
+  pub contexts : Rows[TypedContextLevel]
+  #json(default = "")
+  pub context_now : String
+  #json(default = Rows::of([]))
+  pub sidekicks : Rows[TypedPickSidekick]
+  #json(default = "")
+  pub sidekick_now : String
+  pub accounts : Rows[TypedPickProfile]
+  pub dropped : Option[String]
+  pub who : String
+  pub who_level : Option[String]
+  pub auto_note : String
+  pub repick : Option[String]
+  pub changed : Bool
+  pub was : Rows[String]
+  pub becomes : Rows[String]
+  pub force : Option[String]
+  pub model_text : String
+  pub model_short : Option[String]
+  pub maker : Option[TypedMaker]
+  pub account_text : String
+  pub account_note : String
+  pub effort_note : Option[String]
+  pub effort_details : Option[Rows[TypedPickEffortDetail]]
+  pub account_warn : Bool
+  pub save_text : String
+  pub borrow : Option[TypedPickBorrow]
+  pub stay : Option[TypedPickStay]
+  #json(default = Rows::of([]))
+  pub combos : Rows[TypedPickCombo]
+  pub pins : Option[Rows[TypedPickCombo]]
+  #json(default = Rows::of([]))
+  pub liked : Rows[String]
+  #json(default = Rows::of([]))
+  pub makers : Rows[TypedModelMaker]
+  pub safe_mode_block : Option[TypedSafeModeBlock]
+  pub partial : Option[Bool]
+  pub runtimes_missing : Option[Rows[String]]
+  pub unrunnable : Option[Int64]
+  pub show_unrunnable : Option[Bool]
+  pub station_scope : Option[TypedStationScopeView]
+  pub station_scope_writable : Option[Bool]
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Shared validators for `NewChatView` and `PickView`.
+
+/// Closed `Level` (`W0 3`) validator shared with `present`.
+pub fn cb_is_ncp_level(s : String) -> Bool {
+  s == "ok" || s == "amber" || s == "red"
+}
+
+/// Closed `AccessKind` (`W0 6`) validator shared with `present`.
+pub fn cb_is_ncp_access_kind(s : String) -> Bool {
+  s == "subscription" || s == "opencode-go" || s == "anthropic-api" ||
+  s == "env" || s == "api-provider" || s == "service"
+}
+
+fn ncp_opt_level(s : Option[String]) -> Bool {
+  match s { Some(x) => cb_is_ncp_level(x); None => true }
+}
+
+fn ncp_opt_access_kind(s : Option[String]) -> Bool {
+  match s { Some(x) => cb_is_ncp_access_kind(x); None => true }
+}
+
+fn ncp_opt_runtime(s : Option[String]) -> Bool {
+  match s { Some(x) => x.length() > 0; None => true }
+}
+
+fn ncp_runtimes_valid(rs : Rows[String]) -> Bool {
+  for r in rs.items {
+    if r.length() == 0 { return false }
+  }
+  true
+}
+
+fn ncp_is_u32(n : Int64) -> Bool {
+  n >= 0L && n <= 4294967295L
+}
+
+fn ncp_opt_u32(n : Option[Int64]) -> Bool {
+  match n { Some(x) => ncp_is_u32(x); None => true }
+}
+
+fn ncp_spent_valid(s : Option[TypedSpent]) -> Bool {
+  match s {
+    Some(x) => match x.until { Some(u) => u.is_finite(); None => true }
+    None => true
+  }
+}
+
+fn ncp_model_usual_valid(u : Option[TypedModelUsual]) -> Bool {
+  match u {
+    Some(x) => ncp_opt_runtime(x.runtime) && ncp_opt_u32(x.context)
+    None => true
+  }
+}
+
+fn ncp_model_option_valid(m : TypedModelOption) -> Bool {
+  ncp_runtimes_valid(m.runtimes) && ncp_spent_valid(m.spent) && ncp_model_usual_valid(m.usual)
+}
+
+fn ncp_opt_model_option_valid(m : Option[TypedModelOption]) -> Bool {
+  match m { Some(x) => ncp_model_option_valid(x); None => true }
+}
+
+fn ncp_picked_valid(p : TypedPicked) -> Bool {
+  p.runtime.length() > 0 && ncp_opt_u32(p.context)
+}
+
+fn ncp_meter_valid(m : TypedMeter) -> Bool {
+  cb_is_i54(m.percent) && cb_is_i54(m.left) && cb_is_ncp_level(m.level)
+}
+
+fn ncp_station_valid(s : TypedNewChatStation) -> Bool {
+  if s.host is Some(h) {
+    for m in h.meters.items {
+      if !ncp_meter_valid(m) { return false }
+    }
+  }
+  if s.overview is Some(ov) && ov.counts is Some(c) {
+    if !cb_is_i54(c.sessions) || !cb_is_i54(c.running) || !cb_is_i54(c.warm) {
+      return false
+    }
+  }
+  true
+}
+
+fn ncp_pick_profile_valid(p : TypedPickProfile) -> Bool {
+  if !ncp_opt_access_kind(p.kind) || !ncp_opt_runtime(p.runtime) {
+    return false
+  }
+  if p.quota is Some(q) {
+    for w in q.windows.items {
+      if !cb_is_i54(w.left) || !cb_is_ncp_level(w.level) {
+        return false
+      }
+    }
+  }
+  if p.quota_line is Some(ql) && !ncp_opt_level(ql.level) {
+    return false
+  }
+  true
+}
+
+fn ncp_combo_valid(c : TypedPickCombo) -> Bool {
+  c.runtime.length() > 0 && ncp_opt_u32(c.context)
+}
+
+/// Validate `TypedNewChatView` numeric bounds, closed `Level` enum, and non-empty open `RuntimeKind`.
+pub fn typed_new_chat_valid(v : TypedNewChatView) -> Bool {
+  if !cb_is_i54(v.auto_pool_count) ||
+  !ncp_opt_runtime(v.runtime) ||
+  !ncp_opt_model_option_valid(v.model) {
+    return false
+  }
+  if v.stations is Some(ss) {
+    for s in ss.items {
+      if !ncp_station_valid(s) { return false }
+    }
+  }
+  if v.station is Some(s) && !ncp_station_valid(s) {
+    return false
+  }
+  if v.pick is Some(pk) {
+    if !ncp_picked_valid(pk.value) { return false }
+    if pk.value_option is Some(vo) && !ncp_runtimes_valid(vo.runtimes) { return false }
+    if pk.account is Some(ac) && !ncp_opt_level(ac.level) { return false }
+  }
+  for pr in v.presets.items {
+    if !ncp_opt_runtime(pr.runtime) { return false }
+  }
+  true
+}
+
+/// Validate `TypedPickView` numeric bounds, closed `Level`/`AccessKind` enums, and non-empty open `RuntimeKind`.
+pub fn typed_pick_valid(v : TypedPickView) -> Bool {
+  if !ncp_opt_u32(v.pending_stations) ||
+  !ncp_opt_u32(v.unrunnable) ||
+  !ncp_picked_valid(v.value) ||
+  !ncp_picked_valid(v.draft) ||
+  !ncp_opt_model_option_valid(v.value_option) ||
+  !ncp_runtimes_valid(v.runtimes) ||
+  !ncp_opt_level(v.who_level) {
+    return false
+  }
+  for o in v.options.items {
+    if !ncp_model_option_valid(o) { return false }
+  }
+  if v.account is Some(ac) {
+    if !ncp_opt_level(ac.level) { return false }
+    if ac.profile is Some(p) && !ncp_pick_profile_valid(p) { return false }
+  }
+  for p in v.accounts.items {
+    if !ncp_pick_profile_valid(p) { return false }
+  }
+  for c in v.combos.items {
+    if !ncp_combo_valid(c) { return false }
+  }
+  if v.pins is Some(ps) {
+    for c in ps.items {
+      if !ncp_combo_valid(c) { return false }
+    }
+  }
+  for m in v.makers.items {
+    if !ncp_is_u32(m.count) { return false }
+  }
+  if v.runtimes_missing is Some(rm) && !ncp_runtimes_valid(rm) {
+    return false
+  }
+  true
+}
+
+/// Wire JSON for `TypedNewChatView`, omitting all `None` optional fields.
+pub fn new_chat_view_to_json(v : TypedNewChatView) -> String {
+  strip_null_fields(json::to_string(v))
+}
+
+/// Wire JSON for `TypedPickView`, omitting all `None` optional fields.
+pub fn pick_view_to_json(v : TypedPickView) -> String {
+  strip_null_fields(json::to_string(v))
+}

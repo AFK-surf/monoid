@@ -27,23 +27,37 @@ fn triple_station_scope_eq(a : TripleStationScope, b : TripleStationScope) -> Bo
 }
 
 fn triple_station_scope_of(v : Option[codec::Json]) -> TripleStationScope {
-  let sc = settings::field(v, "stationScope")
-  let auto_on = settings::flag(sc, "auto")
-  let labels = sp_labels_from_json(settings::field(sc, "stationLabels"))
-  let ids : Array[String] = []
-  match settings::field(sc, "stations") {
-    Some(codec::Json::Array(xs)) => {
-      for x in xs {
-        match x {
-          codec::Json::String(s) => {
-            let bare = sfbase::remote_bare_station(s)
-            if bare != "" && !ids.contains(bare) { ids.push(bare) }
+  let (auto_on, labels, raw_ids) = if sfbase::pick_view_of(v) is Some(tv) {
+    match tv.station_scope {
+      Some(sc) => {
+        let ls : Array[(String, String)] = []
+        if sc.station_labels is Some(fs) {
+          for e in fs.items {
+            let k = e.key.trim()
+            if k != "" { ls.push((k, e.value)) }
           }
-          _ => ()
+        }
+        (sc.auto, sp_sort_labels(ls), sc.stations.items.to_array())
+      }
+      None => (false, [], [])
+    }
+  } else {
+    let sc = settings::field(v, "stationScope")
+    let raw : Array[String] = []
+    match settings::field(sc, "stations") {
+      Some(codec::Json::Array(xs)) => {
+        for x in xs {
+          if x is codec::Json::String(s) { raw.push(s) }
         }
       }
+      _ => ()
     }
-    _ => ()
+    (settings::flag(sc, "auto"), sp_labels_from_json(settings::field(sc, "stationLabels")), raw)
+  }
+  let ids : Array[String] = []
+  for s in raw_ids {
+    let bare = sfbase::remote_bare_station(s)
+    if bare != "" && !ids.contains(bare) { ids.push(bare) }
   }
   if auto_on {
     TripleStationScope::{ auto: true, stations: [], labels: [] }
@@ -61,6 +75,9 @@ fn triple_station_scope_is_locked(sc : TripleStationScope) -> Bool {
 }
 
 fn triple_station_scope_writable(v : Option[codec::Json]) -> Bool {
+  if sfbase::pick_view_of(v) is Some(tv) {
+    return tv.station_scope_writable != Some(false)
+  }
   match settings::field(v, "stationScopeWritable") {
     Some(codec::Json::False) => false
     _ => true
@@ -106,7 +123,11 @@ fn triple_station_name_of(stations : Array[core_bus::TypedStationRow], id : Stri
 /// Only shown for existing native chats with `stationScope` and either >=2 online chat stations or a non-locked scope.
 fn triple_show_station_chip(src : sfbase::Source, station : String, of : String, v : Option[codec::Json]) -> Bool {
   if !of.starts_with("session:") || station.ends_with("/hub") { return false }
-  if settings::field(v, "stationScope").is_none() { return false }
+  let has_scope = match sfbase::pick_view_of(v) {
+    Some(tv) => tv.station_scope is Some(_)
+    None => settings::field(v, "stationScope") is Some(_)
+  }
+  if !has_scope { return false }
   let sc = triple_station_scope_of(v)
   if !triple_station_scope_is_locked(sc) { return true }
   let stations = triple_chat_stations_of(src, station)

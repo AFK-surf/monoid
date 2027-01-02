@@ -1,0 +1,722 @@
+// Direct JSON-to-TypedView builders for `newChat` (`NewChatView`) and `pick` (`PickView`).
+// Zero `stringify` -> `parse` roundtrips; returns `None` on non-contract shapes or unsafe numbers
+// so callers retain legacy `CoreEvent::Value` fallback verbatim.
+
+import "base_codec"
+import "core_bus"
+
+fn ncp_u32_of(v : base_codec::Json) -> Option[Int64] {
+  match v {
+    base_codec::Json::Num(n, raw) =>
+    if core_bus::cb_is_u32_json_num(n, raw) {
+      if raw.length() > 0 { core_bus::parse_exact_json_i64(raw) } else { Some(n.to_int64()) }
+    } else {
+      None
+    }
+    _ => None
+  }
+}
+
+fn ncp_req_u32(j : base_codec::Json, k : String) -> Option[Int64] {
+  match base_codec::json_get(j, k) {
+    Some(v) => ncp_u32_of(v)
+    None => None
+  }
+}
+
+fn ncp_opt_u32(j : base_codec::Json, k : String) -> Result[Option[Int64], Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(v) => match ncp_u32_of(v) { Some(n) => Ok(Some(n)); None => Err(()) }
+  }
+}
+
+fn ncp_dflt_str(j : base_codec::Json, k : String) -> Result[String, Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok("")
+    Some(base_codec::Json::Str(s)) => Ok(s)
+    _ => Err(())
+  }
+}
+
+fn ncp_dflt_bool(j : base_codec::Json, k : String) -> Result[Bool, Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(false)
+    Some(base_codec::Json::Bool(b)) => Ok(b)
+    _ => Err(())
+  }
+}
+
+fn ncp_dflt_i54(j : base_codec::Json, k : String) -> Result[Int64, Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(0L)
+    Some(v) => match st_i54_of(v) { Some(n) => Ok(n); None => Err(()) }
+  }
+}
+
+fn ncp_req_runtime(j : base_codec::Json, k : String) -> Option[String] {
+  match st_req_str(j, k) {
+    Some(s) if st_is_runtime(s) => Some(s)
+    _ => None
+  }
+}
+
+fn ncp_opt_runtime(j : base_codec::Json, k : String) -> Result[Option[String], Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(base_codec::Json::Str(s)) if st_is_runtime(s) => Ok(Some(s))
+    _ => Err(())
+  }
+}
+
+fn ncp_req_level(j : base_codec::Json, k : String) -> Option[String] {
+  match st_req_str(j, k) {
+    Some(s) if core_bus::cb_is_ncp_level(s) => Some(s)
+    _ => None
+  }
+}
+
+fn ncp_opt_level(j : base_codec::Json, k : String) -> Result[Option[String], Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(base_codec::Json::Str(s)) if core_bus::cb_is_ncp_level(s) => Ok(Some(s))
+    _ => Err(())
+  }
+}
+
+fn ncp_opt_access_kind(j : base_codec::Json, k : String) -> Result[Option[String], Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(base_codec::Json::Str(s)) if core_bus::cb_is_ncp_access_kind(s) => Ok(Some(s))
+    _ => Err(())
+  }
+}
+
+fn ncp_is_ascii_digit(u : Int) -> Bool {
+  u >= 48 && u <= 57
+}
+
+fn ncp_raw_num_exact(n : Double, raw : String) -> Bool {
+  if !n.is_finite() { return false }
+  if raw == "" { return true }
+  let len = raw.length()
+  let mut i = 0
+  let mut neg = false
+  if i < len && raw.code_unit_at(i) == 45 {
+    neg = true
+    i += 1
+  }
+  if i >= len { return false }
+  for j in i..<len {
+    if !ncp_is_ascii_digit(raw.code_unit_at(j)) {
+      return true
+    }
+  }
+  while i + 1 < len && raw.code_unit_at(i) == 48 { i += 1 }
+  let digits = raw.slice(i, len)
+  if n < -9223372036854775808.0 || n >= 9223372036854775808.0 {
+    return false
+  }
+  let canon = if digits == "0" { "0" } else if neg { "-" + digits } else { digits }
+  n.to_int64().to_string() == canon
+}
+
+fn ncp_opt_finite(j : base_codec::Json, k : String) -> Result[Option[Double], Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(base_codec::Json::Num(n, raw)) if ncp_raw_num_exact(n, raw) => Ok(Some(n))
+    _ => Err(())
+  }
+}
+
+fn ncp_str_arr_of(v : base_codec::Json) -> Option[core_bus::Rows[String]] {
+  guard v is base_codec::Json::Arr(xs) else { return None }
+  let out : Array[String] = Array::with_capacity(xs.length())
+  for x in xs {
+    guard x is base_codec::Json::Str(s) else { return None }
+    out.push(s)
+  }
+  Some(core_bus::Rows::of(out))
+}
+
+fn ncp_req_str_arr(j : base_codec::Json, k : String) -> Option[core_bus::Rows[String]] {
+  match base_codec::json_get(j, k) {
+    Some(v) => ncp_str_arr_of(v)
+    None => None
+  }
+}
+
+fn ncp_opt_str_arr(j : base_codec::Json, k : String) -> Result[Option[core_bus::Rows[String]], Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(v) => match ncp_str_arr_of(v) { Some(rs) => Ok(Some(rs)); None => Err(()) }
+  }
+}
+
+fn ncp_runtime_arr_of(v : base_codec::Json) -> Option[core_bus::Rows[String]] {
+  guard v is base_codec::Json::Arr(xs) else { return None }
+  let out : Array[String] = Array::with_capacity(xs.length())
+  for x in xs {
+    guard x is base_codec::Json::Str(s) && st_is_runtime(s) else { return None }
+    out.push(s)
+  }
+  Some(core_bus::Rows::of(out))
+}
+
+fn ncp_req_runtime_arr(j : base_codec::Json, k : String) -> Option[core_bus::Rows[String]] {
+  match base_codec::json_get(j, k) {
+    Some(v) => ncp_runtime_arr_of(v)
+    None => None
+  }
+}
+
+fn ncp_opt_runtime_arr(j : base_codec::Json, k : String) -> Result[Option[core_bus::Rows[String]], Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(v) => match ncp_runtime_arr_of(v) { Some(rs) => Ok(Some(rs)); None => Err(()) }
+  }
+}
+
+fn ncp_opt_str_map(j : base_codec::Json, k : String) -> Result[Option[core_bus::Fields[core_bus::TypedStrEntry]], Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(base_codec::Json::Obj(fs)) => {
+      let out : Array[core_bus::TypedStrEntry] = Array::with_capacity(fs.length())
+      for i in 0..<fs.length() {
+        guard fs[i].1 is base_codec::Json::Str(v) else { return Err(()) }
+        out.push(core_bus::TypedStrEntry::{ key: fs[i].0, value: v })
+      }
+      Ok(Some(core_bus::Fields::of(out)))
+    }
+    _ => Err(())
+  }
+}
+
+fn ncp_req_rows[T](j : base_codec::Json, k : String, f : (base_codec::Json) -> Option[T]) -> Option[core_bus::Rows[T]] {
+  guard base_codec::json_get(j, k) is Some(base_codec::Json::Arr(xs)) else { return None }
+  let out : Array[T] = Array::with_capacity(xs.length())
+  for x in xs {
+    guard f(x) is Some(it) else { return None }
+    out.push(it)
+  }
+  Some(core_bus::Rows::of(out))
+}
+
+fn ncp_dflt_rows[T](j : base_codec::Json, k : String, f : (base_codec::Json) -> Option[T]) -> Result[core_bus::Rows[T], Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(core_bus::Rows::of([]))
+    Some(base_codec::Json::Arr(xs)) => {
+      let out : Array[T] = Array::with_capacity(xs.length())
+      for x in xs {
+        guard f(x) is Some(it) else { return Err(()) }
+        out.push(it)
+      }
+      Ok(core_bus::Rows::of(out))
+    }
+    _ => Err(())
+  }
+}
+
+fn ncp_opt_rows[T](j : base_codec::Json, k : String, f : (base_codec::Json) -> Option[T]) -> Result[Option[core_bus::Rows[T]], Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(base_codec::Json::Arr(xs)) => {
+      let out : Array[T] = Array::with_capacity(xs.length())
+      for x in xs {
+        guard f(x) is Some(it) else { return Err(()) }
+        out.push(it)
+      }
+      Ok(Some(core_bus::Rows::of(out)))
+    }
+    _ => Err(())
+  }
+}
+
+fn ncp_opt_obj[T](j : base_codec::Json, k : String, f : (base_codec::Json) -> Option[T]) -> Result[Option[T], Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(v) => match f(v) { Some(x) => Ok(Some(x)); None => Err(()) }
+  }
+}
+
+fn ncp_maker(j : base_codec::Json) -> Option[core_bus::TypedMaker] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "id") is Some(id) else { return None }
+  Some(core_bus::TypedMaker::{ id })
+}
+
+fn ncp_safe_mode_block(j : base_codec::Json) -> Option[core_bus::TypedSafeModeBlock] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "reason") is Some(reason) else { return None }
+  guard st_req_bool(j, "canManage") is Some(can_manage) else { return None }
+  guard st_opt_bool(j, "canProtect") is Ok(can_protect) else { return None }
+  guard st_opt_bool(j, "canUpdate") is Ok(can_update) else { return None }
+  Some(core_bus::TypedSafeModeBlock::{ reason, can_manage, can_protect, can_update })
+}
+
+fn ncp_counts(j : base_codec::Json) -> Option[core_bus::TypedCounts] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_i54(j, "sessions") is Some(sessions) else { return None }
+  guard st_req_i54(j, "running") is Some(running) else { return None }
+  guard st_req_i54(j, "warm") is Some(warm) else { return None }
+  Some(core_bus::TypedCounts::{ sessions, running, warm })
+}
+
+fn ncp_meter(j : base_codec::Json) -> Option[core_bus::TypedMeter] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "label") is Some(label) else { return None }
+  guard st_req_str(j, "short") is Some(short) else { return None }
+  guard st_req_i54(j, "percent") is Some(percent) else { return None }
+  guard st_req_i54(j, "left") is Some(left) else { return None }
+  guard ncp_req_level(j, "level") is Some(level) else { return None }
+  guard st_req_str(j, "value") is Some(value) else { return None }
+  guard st_req_str(j, "remaining") is Some(remaining) else { return None }
+  guard st_req_str(j, "big") is Some(big) else { return None }
+  guard st_req_str(j, "unit") is Some(unit) else { return None }
+  guard st_req_str(j, "title") is Some(title) else { return None }
+  guard st_opt_str(j, "titleShort") is Ok(title_short) else { return None }
+  guard st_req_str(j, "total") is Some(total) else { return None }
+  guard st_opt_str(j, "totalShort") is Ok(total_short) else { return None }
+  guard st_opt_str(j, "note") is Ok(note) else { return None }
+  Some(core_bus::TypedMeter::{
+    label, short, percent, left, level, value, remaining,
+    big, unit, title, title_short, total, total_short, note,
+  })
+}
+
+fn ncp_host_row(j : base_codec::Json) -> Option[core_bus::TypedHostRow] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "identity") is Some(identity) else { return None }
+  guard st_req_str(j, "os") is Some(os) else { return None }
+  guard ncp_req_rows(j, "meters", ncp_meter) is Some(meters) else { return None }
+  guard ncp_dflt_str(j, "egressText") is Ok(egress_text) else { return None }
+  Some(core_bus::TypedHostRow::{ identity, os, meters, egress_text })
+}
+
+fn ncp_spent(j : base_codec::Json) -> Option[core_bus::TypedSpent] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard ncp_opt_finite(j, "until") is Ok(until) else { return None }
+  guard st_req_str(j, "text") is Some(text) else { return None }
+  guard st_opt_str(j, "back") is Ok(back) else { return None }
+  Some(core_bus::TypedSpent::{ until, text, back })
+}
+
+fn ncp_quota_line(j : base_codec::Json) -> Option[core_bus::TypedQuotaLine] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "text") is Some(text) else { return None }
+  guard ncp_opt_level(j, "level") is Ok(level) else { return None }
+  Some(core_bus::TypedQuotaLine::{ text, level })
+}
+
+fn ncp_quota_window(j : base_codec::Json) -> Option[core_bus::TypedPickQuotaWindow] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "label") is Some(label) else { return None }
+  guard st_opt_str(j, "scope") is Ok(window_scope) else { return None }
+  guard st_req_str(j, "mark") is Some(mark) else { return None }
+  guard st_req_i54(j, "left") is Some(left) else { return None }
+  guard ncp_req_level(j, "level") is Some(level) else { return None }
+  guard st_opt_str(j, "refills") is Ok(refills) else { return None }
+  guard st_opt_str(j, "refillShort") is Ok(refill_short) else { return None }
+  Some(core_bus::TypedPickQuotaWindow::{ label, window_scope, mark, left, level, refills, refill_short })
+}
+
+fn ncp_model_usual(j : base_codec::Json) -> Option[core_bus::TypedModelUsual] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard ncp_opt_runtime(j, "runtime") is Ok(runtime) else { return None }
+  guard st_opt_str(j, "effort") is Ok(effort) else { return None }
+  guard st_opt_bool(j, "fast") is Ok(fast) else { return None }
+  guard st_opt_bool(j, "tui") is Ok(tui) else { return None }
+  guard st_opt_bool(j, "agyFileInput") is Ok(agy_file_input) else { return None }
+  guard st_opt_str(j, "speed") is Ok(speed) else { return None }
+  guard ncp_opt_u32(j, "context") is Ok(context) else { return None }
+  Some(core_bus::TypedModelUsual::{ runtime, effort, fast, tui, agy_file_input, speed, context })
+}
+
+fn ncp_model_station(j : base_codec::Json) -> Option[core_bus::TypedModelStation] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "name") is Some(name) else { return None }
+  guard st_opt_str(j, "emoji") is Ok(emoji) else { return None }
+  guard st_opt_str(j, "icon") is Ok(icon) else { return None }
+  guard st_opt_str(j, "station") is Ok(station) else { return None }
+  Some(core_bus::TypedModelStation::{ name, emoji, icon, station })
+}
+
+fn ncp_model_option(j : base_codec::Json) -> Option[core_bus::TypedModelOption] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "model") is Some(model) else { return None }
+  guard st_opt_bool(j, "acpDefault") is Ok(acp_default) else { return None }
+  guard st_opt_str(j, "acpProfile") is Ok(acp_profile) else { return None }
+  guard st_req_str(j, "name") is Some(name) else { return None }
+  guard st_opt_str(j, "shortName") is Ok(short_name) else { return None }
+  guard st_opt_str(j, "family") is Ok(family) else { return None }
+  guard ncp_req_str_arr(j, "ids") is Some(ids) else { return None }
+  guard ncp_opt_obj(j, "maker", ncp_maker) is Ok(maker) else { return None }
+  guard ncp_req_runtime_arr(j, "runtimes") is Some(runtimes) else { return None }
+  guard ncp_opt_obj(j, "spent", ncp_spent) is Ok(spent) else { return None }
+  guard st_opt_str(j, "availability") is Ok(availability) else { return None }
+  guard st_opt_str(j, "fromText") is Ok(from_text) else { return None }
+  guard ncp_opt_obj(j, "fromStation", ncp_model_station) is Ok(from_station) else { return None }
+  guard ncp_opt_obj(j, "usual", ncp_model_usual) is Ok(usual) else { return None }
+  guard st_opt_str(j, "usualText") is Ok(usual_text) else { return None }
+  guard st_opt_str(j, "usualMost") is Ok(usual_most) else { return None }
+  guard ncp_dflt_bool(j, "liked") is Ok(liked) else { return None }
+  guard ncp_opt_str_arr(j, "profiles") is Ok(profiles) else { return None }
+  guard st_opt_bool(j, "unrunnable") is Ok(unrunnable) else { return None }
+  Some(core_bus::TypedModelOption::{
+    model, acp_default, acp_profile, name, short_name, family, ids, maker,
+    runtimes, spent, availability, from_text, from_station, usual, usual_text,
+    usual_most, liked, profiles, unrunnable,
+  })
+}
+
+fn ncp_picked(j : base_codec::Json) -> Option[core_bus::TypedPicked] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_opt_str(j, "model") is Ok(model) else { return None }
+  guard ncp_req_runtime(j, "runtime") is Some(runtime) else { return None }
+  guard st_opt_str(j, "effort") is Ok(effort) else { return None }
+  guard st_opt_bool(j, "fast") is Ok(fast) else { return None }
+  guard st_opt_bool(j, "tui") is Ok(tui) else { return None }
+  guard st_opt_bool(j, "agyFileInput") is Ok(agy_file_input) else { return None }
+  guard st_opt_str(j, "speed") is Ok(speed) else { return None }
+  guard ncp_opt_u32(j, "context") is Ok(context) else { return None }
+  guard st_opt_str(j, "profile") is Ok(profile) else { return None }
+  guard ncp_opt_str_arr(j, "profiles") is Ok(profiles) else { return None }
+  Some(core_bus::TypedPicked::{ model, runtime, effort, fast, tui, agy_file_input, speed, context, profile, profiles })
+}
+
+fn ncp_new_chat_drive(j : base_codec::Json) -> Option[core_bus::TypedNewChatDrive] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_opt_bool(j, "anywhere") is Ok(anywhere) else { return None }
+  Some(core_bus::TypedNewChatDrive::{ anywhere })
+}
+
+fn ncp_new_chat_overview(j : base_codec::Json) -> Option[core_bus::TypedNewChatOverview] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard ncp_opt_obj(j, "counts", ncp_counts) is Ok(counts) else { return None }
+  guard ncp_opt_obj(j, "drive", ncp_new_chat_drive) is Ok(drive) else { return None }
+  Some(core_bus::TypedNewChatOverview::{ counts, drive })
+}
+
+fn ncp_new_chat_station(j : base_codec::Json) -> Option[core_bus::TypedNewChatStation] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "station") is Some(station) else { return None }
+  guard st_req_str(j, "id") is Some(id) else { return None }
+  guard st_req_str(j, "name") is Some(name) else { return None }
+  guard st_opt_str(j, "emoji") is Ok(emoji) else { return None }
+  guard st_opt_str(j, "icon") is Ok(icon) else { return None }
+  guard st_req_str(j, "summary") is Some(summary) else { return None }
+  guard st_req_bool(j, "online") is Some(online) else { return None }
+  guard ncp_dflt_bool(j, "acceptAutoChats") is Ok(accept_auto_chats) else { return None }
+  guard ncp_opt_str_map(j, "labels") is Ok(labels) else { return None }
+  guard st_opt_bool(j, "consoleManaged") is Ok(console_managed) else { return None }
+  guard st_opt_str(j, "profileMode") is Ok(profile_mode) else { return None }
+  guard ncp_opt_obj(j, "host", ncp_host_row) is Ok(host) else { return None }
+  guard ncp_opt_obj(j, "overview", ncp_new_chat_overview) is Ok(overview) else { return None }
+  Some(core_bus::TypedNewChatStation::{
+    station, id, name, emoji, icon, summary, online, accept_auto_chats,
+    labels, console_managed, profile_mode, host, overview,
+  })
+}
+
+fn ncp_new_chat_pick_model(j : base_codec::Json) -> Option[core_bus::TypedNewChatPickModel] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "name") is Some(name) else { return None }
+  guard st_opt_str(j, "shortName") is Ok(short_name) else { return None }
+  guard ncp_opt_obj(j, "maker", ncp_maker) is Ok(maker) else { return None }
+  guard ncp_req_runtime_arr(j, "runtimes") is Some(runtimes) else { return None }
+  Some(core_bus::TypedNewChatPickModel::{ name, short_name, maker, runtimes })
+}
+
+fn ncp_new_chat_pick_account(j : base_codec::Json) -> Option[core_bus::TypedNewChatPickAccount] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "text") is Some(text) else { return None }
+  guard ncp_opt_level(j, "level") is Ok(level) else { return None }
+  Some(core_bus::TypedNewChatPickAccount::{ text, level })
+}
+
+fn ncp_new_chat_pick(j : base_codec::Json) -> Option[core_bus::TypedNewChatPick] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard base_codec::json_get(j, "value") is Some(vv) else { return None }
+  guard ncp_picked(vv) is Some(value) else { return None }
+  guard ncp_opt_obj(j, "valueOption", ncp_new_chat_pick_model) is Ok(value_option) else { return None }
+  guard ncp_req_str_arr(j, "efforts") is Some(efforts) else { return None }
+  guard st_opt_str(j, "fastText") is Ok(fast_text) else { return None }
+  guard ncp_opt_obj(j, "account", ncp_new_chat_pick_account) is Ok(account) else { return None }
+  guard st_opt_bool(j, "showRuntime") is Ok(show_runtime) else { return None }
+  Some(core_bus::TypedNewChatPick::{ value, value_option, efforts, fast_text, account, show_runtime })
+}
+
+fn ncp_new_chat_preset(j : base_codec::Json) -> Option[core_bus::TypedNewChatPreset] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "id") is Some(id) else { return None }
+  guard st_req_str(j, "name") is Some(name) else { return None }
+  guard st_req_str(j, "station") is Some(station) else { return None }
+  guard st_req_str(j, "stationName") is Some(station_name) else { return None }
+  guard st_opt_str(j, "summary") is Ok(summary) else { return None }
+  guard ncp_opt_obj(j, "maker", ncp_maker) is Ok(maker) else { return None }
+  guard ncp_opt_runtime(j, "runtime") is Ok(runtime) else { return None }
+  guard st_opt_str(j, "dirName") is Ok(dir_name) else { return None }
+  guard st_opt_str(j, "dirRepo") is Ok(dir_repo) else { return None }
+  guard st_opt_str(j, "project") is Ok(project) else { return None }
+  guard st_opt_bool(j, "used") is Ok(used) else { return None }
+  Some(core_bus::TypedNewChatPreset::{
+    id, name, station, station_name, summary, maker, runtime,
+    dir_name, dir_repo, project, used,
+  })
+}
+
+fn ncp_preset_mark(j : base_codec::Json) -> Option[core_bus::TypedPresetMark] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "name") is Some(name) else { return None }
+  guard st_req_str(j, "repo") is Some(repo) else { return None }
+  guard st_opt_str(j, "icon") is Ok(icon) else { return None }
+  Some(core_bus::TypedPresetMark::{ name, repo, icon })
+}
+
+/// Build `core_bus::TypedNewChatView` directly from a shaped `NewChatView` JSON tree.
+pub fn new_chat_typed_of(j : base_codec::Json) -> Option[core_bus::TypedNewChatView] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "kept") is Some(kept) else { return None }
+  guard st_req_str(j, "next") is Some(next) else { return None }
+  guard ncp_opt_rows(j, "stations", ncp_new_chat_station) is Ok(stations) else { return None }
+  guard st_opt_str(j, "error") is Ok(error) else { return None }
+  guard st_req_bool(j, "any") is Some(any) else { return None }
+  guard ncp_opt_obj(j, "station", ncp_new_chat_station) is Ok(station) else { return None }
+  guard st_opt_bool(j, "down") is Ok(down) else { return None }
+  guard ncp_opt_obj(j, "model", ncp_model_option) is Ok(model) else { return None }
+  guard ncp_opt_runtime(j, "runtime") is Ok(runtime) else { return None }
+  guard st_req_bool(j, "waiting") is Some(waiting) else { return None }
+  guard st_opt_str(j, "blocked") is Ok(blocked) else { return None }
+  guard st_opt_str(j, "problem") is Ok(problem) else { return None }
+  guard st_opt_str(j, "spent") is Ok(spent) else { return None }
+  guard ncp_opt_obj(j, "pick", ncp_new_chat_pick) is Ok(pick) else { return None }
+  guard ncp_dflt_str(j, "preset") is Ok(preset) else { return None }
+  guard ncp_dflt_str(j, "presetStation") is Ok(preset_station) else { return None }
+  guard ncp_dflt_str(j, "presetName") is Ok(preset_name) else { return None }
+  guard ncp_dflt_rows(j, "presets", ncp_new_chat_preset) is Ok(presets) else { return None }
+  guard ncp_dflt_rows(j, "presetMarks", ncp_preset_mark) is Ok(preset_marks) else { return None }
+  guard ncp_dflt_bool(j, "presetModel") is Ok(preset_model) else { return None }
+  guard ncp_dflt_bool(j, "presetStations") is Ok(preset_stations) else { return None }
+  guard st_opt_bool(j, "presetOwn") is Ok(preset_own) else { return None }
+  guard st_opt_bool(j, "presetNarrowed") is Ok(preset_narrowed) else { return None }
+  guard ncp_dflt_bool(j, "autoStation") is Ok(auto_station) else { return None }
+  guard ncp_dflt_i54(j, "autoPoolCount") is Ok(auto_pool_count) else { return None }
+  guard st_opt_str(j, "stationMode") is Ok(station_mode) else { return None }
+  guard ncp_opt_str_map(j, "stationLabels") is Ok(station_labels) else { return None }
+  guard ncp_opt_str_arr(j, "selectedStations") is Ok(selected_stations) else { return None }
+  guard ncp_opt_obj(j, "safeModeBlock", ncp_safe_mode_block) is Ok(safe_mode_block) else { return None }
+  let view = core_bus::TypedNewChatView::{
+    kept, next, stations, error, any, station, down, model, runtime, waiting,
+    blocked, problem, spent, pick, preset, preset_station, preset_name, presets,
+    preset_marks, preset_model, preset_stations, preset_own, preset_narrowed,
+    auto_station, auto_pool_count, station_mode, station_labels, selected_stations,
+    safe_mode_block,
+  }
+  if core_bus::typed_new_chat_valid(view) { Some(view) } else { None }
+}
+
+fn ncp_context_level(j : base_codec::Json) -> Option[core_bus::TypedContextLevel] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "id") is Some(id) else { return None }
+  guard st_req_str(j, "text") is Some(text) else { return None }
+  Some(core_bus::TypedContextLevel::{ id, text })
+}
+
+fn ncp_pick_sidekick(j : base_codec::Json) -> Option[core_bus::TypedPickSidekick] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "id") is Some(id) else { return None }
+  guard st_req_str(j, "model") is Some(model) else { return None }
+  guard st_req_str(j, "text") is Some(text) else { return None }
+  guard ncp_opt_obj(j, "maker", ncp_maker) is Ok(maker) else { return None }
+  Some(core_bus::TypedPickSidekick::{ id, model, text, maker })
+}
+
+fn ncp_pick_quota(j : base_codec::Json) -> Option[core_bus::TypedPickQuota] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "state") is Some(state) else { return None }
+  guard ncp_req_rows(j, "windows", ncp_quota_window) is Some(windows) else { return None }
+  Some(core_bus::TypedPickQuota::{ state, windows })
+}
+
+fn ncp_pick_profile(j : base_codec::Json) -> Option[core_bus::TypedPickProfile] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "id") is Some(id) else { return None }
+  guard st_req_str(j, "name") is Some(name) else { return None }
+  guard st_opt_str(j, "planText") is Ok(plan_text) else { return None }
+  guard ncp_opt_access_kind(j, "kind") is Ok(kind) else { return None }
+  guard st_opt_str(j, "mark") is Ok(mark) else { return None }
+  guard ncp_opt_runtime(j, "runtime") is Ok(runtime) else { return None }
+  guard st_opt_bool(j, "current") is Ok(current) else { return None }
+  guard ncp_opt_obj(j, "quota", ncp_pick_quota) is Ok(quota) else { return None }
+  guard ncp_opt_obj(j, "quotaLine", ncp_quota_line) is Ok(quota_line) else { return None }
+  Some(core_bus::TypedPickProfile::{ id, name, plan_text, kind, mark, runtime, current, quota, quota_line })
+}
+
+fn ncp_pick_account(j : base_codec::Json) -> Option[core_bus::TypedPickAccount] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "text") is Some(text) else { return None }
+  guard ncp_opt_level(j, "level") is Ok(level) else { return None }
+  guard ncp_opt_obj(j, "profile", ncp_pick_profile) is Ok(profile) else { return None }
+  Some(core_bus::TypedPickAccount::{ text, level, profile })
+}
+
+fn ncp_pick_effort_detail(j : base_codec::Json) -> Option[core_bus::TypedPickEffortDetail] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "label") is Some(label) else { return None }
+  guard st_req_str(j, "value") is Some(value) else { return None }
+  Some(core_bus::TypedPickEffortDetail::{ label, value })
+}
+
+fn ncp_pick_borrow(j : base_codec::Json) -> Option[core_bus::TypedPickBorrow] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "note") is Some(note) else { return None }
+  guard st_req_str(j, "title") is Some(title) else { return None }
+  guard ncp_req_str_arr(j, "lines") is Some(lines) else { return None }
+  guard st_req_str(j, "action") is Some(action) else { return None }
+  guard st_opt_str(j, "confirmAction") is Ok(confirm_action) else { return None }
+  guard st_req_bool(j, "allowed") is Some(allowed) else { return None }
+  guard st_opt_str(j, "why") is Ok(why) else { return None }
+  guard st_opt_str(j, "route") is Ok(route) else { return None }
+  guard ncp_opt_obj(j, "station", ncp_model_station) is Ok(station) else { return None }
+  guard st_opt_str(j, "there") is Ok(there) else { return None }
+  guard ncp_opt_rows(j, "at", ncp_model_station) is Ok(at) else { return None }
+  guard st_opt_str(j, "way") is Ok(way) else { return None }
+  Some(core_bus::TypedPickBorrow::{
+    note, title, lines, action, confirm_action, allowed, why, route,
+    station, there, at, way,
+  })
+}
+
+fn ncp_pick_stay(j : base_codec::Json) -> Option[core_bus::TypedPickStay] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard base_codec::json_get(j, "station") is Some(sv) else { return None }
+  guard ncp_model_station(sv) is Some(station) else { return None }
+  guard ncp_req_rows(j, "at", ncp_model_station) is Some(at) else { return None }
+  guard st_req_str(j, "there") is Some(there) else { return None }
+  guard st_opt_bool(j, "asks") is Ok(asks) else { return None }
+  Some(core_bus::TypedPickStay::{ station, at, there, asks })
+}
+
+fn ncp_pick_combo(j : base_codec::Json) -> Option[core_bus::TypedPickCombo] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "model") is Some(model) else { return None }
+  guard ncp_req_runtime(j, "runtime") is Some(runtime) else { return None }
+  guard st_opt_str(j, "effort") is Ok(effort) else { return None }
+  guard st_opt_bool(j, "fast") is Ok(fast) else { return None }
+  guard st_opt_bool(j, "tui") is Ok(tui) else { return None }
+  guard st_opt_bool(j, "agyFileInput") is Ok(agy_file_input) else { return None }
+  guard st_opt_str(j, "speed") is Ok(speed) else { return None }
+  guard ncp_opt_u32(j, "context") is Ok(context) else { return None }
+  guard st_req_str(j, "name") is Some(name) else { return None }
+  guard st_req_str(j, "text") is Some(text) else { return None }
+  guard st_req_bool(j, "selected") is Some(selected) else { return None }
+  Some(core_bus::TypedPickCombo::{
+    model, runtime, effort, fast, tui, agy_file_input, speed, context,
+    name, text, selected,
+  })
+}
+
+fn ncp_model_maker(j : base_codec::Json) -> Option[core_bus::TypedModelMaker] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_str(j, "id") is Some(id) else { return None }
+  guard st_req_str(j, "title") is Some(title) else { return None }
+  guard ncp_req_u32(j, "count") is Some(count) else { return None }
+  Some(core_bus::TypedModelMaker::{ id, title, count })
+}
+
+fn ncp_station_scope_view(j : base_codec::Json) -> Option[core_bus::TypedStationScopeView] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_req_bool(j, "auto") is Some(auto) else { return None }
+  guard ncp_req_str_arr(j, "stations") is Some(stations) else { return None }
+  guard ncp_opt_str_map(j, "stationLabels") is Ok(station_labels) else { return None }
+  Some(core_bus::TypedStationScopeView::{ auto, stations, station_labels })
+}
+
+/// Build `core_bus::TypedPickView` directly from a shaped `PickView` JSON tree.
+pub fn pick_typed_of(j : base_codec::Json) -> Option[core_bus::TypedPickView] {
+  guard j is base_codec::Json::Obj(_) else { return None }
+  guard st_opt_bool(j, "fastAvailable") is Ok(fast_available) else { return None }
+  guard st_opt_bool(j, "fastUnavailable") is Ok(fast_unavailable) else { return None }
+  guard st_opt_bool(j, "defaultTui") is Ok(default_tui) else { return None }
+  guard st_opt_bool(j, "claudeModeAvailable") is Ok(claude_mode_available) else { return None }
+  guard st_opt_bool(j, "defaultAgyFileInput") is Ok(default_agy_file_input) else { return None }
+  guard st_opt_bool(j, "agyFileInputAvailable") is Ok(agy_file_input_available) else { return None }
+  guard st_opt_bool(j, "agyFileInputChanged") is Ok(agy_file_input_changed) else { return None }
+  guard st_opt_bool(j, "clearsEffort") is Ok(clears_effort) else { return None }
+  guard st_opt_bool(j, "ultrafastAvailable") is Ok(ultrafast_available) else { return None }
+  guard st_opt_str(j, "effortDefault") is Ok(effort_default) else { return None }
+  guard st_opt_bool(j, "fastPlan") is Ok(fast_plan) else { return None }
+  guard st_opt_str(j, "fastText") is Ok(fast_text) else { return None }
+  guard ncp_req_rows(j, "options", ncp_model_option) is Some(options) else { return None }
+  guard ncp_opt_u32(j, "pendingStations") is Ok(pending_stations) else { return None }
+  guard st_opt_bool(j, "otherStations") is Ok(other_stations) else { return None }
+  guard st_opt_bool(j, "offers") is Ok(offers) else { return None }
+  guard st_req_bool(j, "runtimeFixed") is Some(runtime_fixed) else { return None }
+  guard st_opt_bool(j, "showRuntime") is Ok(show_runtime) else { return None }
+  guard base_codec::json_get(j, "value") is Some(vv) else { return None }
+  guard ncp_picked(vv) is Some(value) else { return None }
+  guard ncp_opt_obj(j, "valueOption", ncp_model_option) is Ok(value_option) else { return None }
+  guard ncp_opt_obj(j, "account", ncp_pick_account) is Ok(account) else { return None }
+  guard base_codec::json_get(j, "draft") is Some(dv) else { return None }
+  guard ncp_picked(dv) is Some(draft) else { return None }
+  guard st_opt_str(j, "option") is Ok(option) else { return None }
+  guard ncp_req_runtime_arr(j, "runtimes") is Some(runtimes) else { return None }
+  guard ncp_req_str_arr(j, "efforts") is Some(efforts) else { return None }
+  guard ncp_dflt_rows(j, "contexts", ncp_context_level) is Ok(contexts) else { return None }
+  guard ncp_dflt_str(j, "contextNow") is Ok(context_now) else { return None }
+  guard ncp_dflt_rows(j, "sidekicks", ncp_pick_sidekick) is Ok(sidekicks) else { return None }
+  guard ncp_dflt_str(j, "sidekickNow") is Ok(sidekick_now) else { return None }
+  guard ncp_req_rows(j, "accounts", ncp_pick_profile) is Some(accounts) else { return None }
+  guard st_opt_str(j, "dropped") is Ok(dropped) else { return None }
+  guard st_req_str(j, "who") is Some(who) else { return None }
+  guard ncp_opt_level(j, "whoLevel") is Ok(who_level) else { return None }
+  guard st_req_str(j, "autoNote") is Some(auto_note) else { return None }
+  guard st_opt_str(j, "repick") is Ok(repick) else { return None }
+  guard st_req_bool(j, "changed") is Some(changed) else { return None }
+  guard ncp_req_str_arr(j, "was") is Some(was) else { return None }
+  guard ncp_req_str_arr(j, "becomes") is Some(becomes) else { return None }
+  guard st_opt_str(j, "force") is Ok(force) else { return None }
+  guard st_req_str(j, "modelText") is Some(model_text) else { return None }
+  guard st_opt_str(j, "modelShort") is Ok(model_short) else { return None }
+  guard ncp_opt_obj(j, "maker", ncp_maker) is Ok(maker) else { return None }
+  guard st_req_str(j, "accountText") is Some(account_text) else { return None }
+  guard st_req_str(j, "accountNote") is Some(account_note) else { return None }
+  guard st_opt_str(j, "effortNote") is Ok(effort_note) else { return None }
+  guard ncp_opt_rows(j, "effortDetails", ncp_pick_effort_detail) is Ok(effort_details) else { return None }
+  guard st_req_bool(j, "accountWarn") is Some(account_warn) else { return None }
+  guard st_req_str(j, "saveText") is Some(save_text) else { return None }
+  guard ncp_opt_obj(j, "borrow", ncp_pick_borrow) is Ok(borrow) else { return None }
+  guard ncp_opt_obj(j, "stay", ncp_pick_stay) is Ok(stay) else { return None }
+  guard ncp_dflt_rows(j, "combos", ncp_pick_combo) is Ok(combos) else { return None }
+  guard ncp_opt_rows(j, "pins", ncp_pick_combo) is Ok(pins) else { return None }
+  guard ncp_dflt_str_arr(j, "liked") is Ok(liked) else { return None }
+  guard ncp_dflt_rows(j, "makers", ncp_model_maker) is Ok(makers) else { return None }
+  guard ncp_opt_obj(j, "safeModeBlock", ncp_safe_mode_block) is Ok(safe_mode_block) else { return None }
+  guard st_opt_bool(j, "partial") is Ok(partial) else { return None }
+  guard ncp_opt_runtime_arr(j, "runtimesMissing") is Ok(runtimes_missing) else { return None }
+  guard ncp_opt_u32(j, "unrunnable") is Ok(unrunnable) else { return None }
+  guard st_opt_bool(j, "showUnrunnable") is Ok(show_unrunnable) else { return None }
+  guard ncp_opt_obj(j, "stationScope", ncp_station_scope_view) is Ok(station_scope) else { return None }
+  guard st_opt_bool(j, "stationScopeWritable") is Ok(station_scope_writable) else { return None }
+  let view = core_bus::TypedPickView::{
+    fast_available, fast_unavailable, default_tui, claude_mode_available,
+    default_agy_file_input, agy_file_input_available, agy_file_input_changed,
+    clears_effort, ultrafast_available, effort_default, fast_plan, fast_text,
+    options, pending_stations, other_stations, offers, runtime_fixed, show_runtime,
+    value, value_option, account, draft, option, runtimes, efforts, contexts,
+    context_now, sidekicks, sidekick_now, accounts, dropped, who, who_level,
+    auto_note, repick, changed, was, becomes, force, model_text, model_short,
+    maker, account_text, account_note, effort_note, effort_details, account_warn,
+    save_text, borrow, stay, combos, pins, liked, makers, safe_mode_block,
+    partial, runtimes_missing, unrunnable, show_unrunnable, station_scope,
+    station_scope_writable,
+  }
+  if core_bus::typed_pick_valid(view) { Some(view) } else { None }
+}
+
+fn ncp_dflt_str_arr(j : base_codec::Json, k : String) -> Result[core_bus::Rows[String], Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(core_bus::Rows::of([]))
+    Some(v) => match ncp_str_arr_of(v) { Some(rs) => Ok(rs); None => Err(()) }
+  }
+}

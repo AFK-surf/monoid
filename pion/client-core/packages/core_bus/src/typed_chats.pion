@@ -142,6 +142,8 @@ pub enum TypedView {
   Memory(TypedStationMemory)
   StationResources(TypedStationResourcesView)
   Workspace(TypedWorkspaceView)
+  NewChat(TypedNewChatView)
+  Pick(TypedPickView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -750,6 +752,8 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Memory(x), TypedView::Memory(y)) => x == y
     (TypedView::StationResources(x), TypedView::StationResources(y)) => x == y
     (TypedView::Workspace(x), TypedView::Workspace(y)) => x == y
+    (TypedView::NewChat(x), TypedView::NewChat(y)) => x == y
+    (TypedView::Pick(x), TypedView::Pick(y)) => x == y
     _ => false
   }
 }

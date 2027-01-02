@@ -4,6 +4,7 @@
 // 2. write invalidation, read-only external-handle fallback (fresh reads, deduplicated parses), and closed-db safety;
 // 3. invalid JSON and missing-row boundary equivalence (preserving `true` for row-presence checks on non-JSON text).
 
+import "core_bus"
 import "base_codec"
 import "effect"
 import "present"
@@ -178,7 +179,7 @@ fn wdr_assert_all(
   wdr_must(core.cloud_workspace_patch(WDR_SUB, WDR_WS, wdr_rev_event(rev, rev), 100L) == Some(false), label + ": cloud_workspace_patch current rev")
   wdr_must(core.cloud_workspace_patch(WDR_SUB, WDR_WS, wdr_rev_event(rev + 1, rev + 1), 100L).is_none(), label + ": cloud_workspace_patch higher rev")
   wdr_must(core.roster_change_refused(WDR_SUB, WDR_WS) == locked, label + ": roster_change_refused")
-  wdr_must(core.evaluate_new_chat_topic(901L, wdr_new_chat_topic(WDR_WS)) is Some(protocol::CoreEvent::Value(901L, _, _)), label + ": evaluate_new_chat_topic Value")
+  wdr_must(core.evaluate_new_chat_topic(901L, wdr_new_chat_topic(WDR_WS)) is Some(protocol::CoreEvent::View(901L, core_bus::TypedView::NewChat(_))), label + ": evaluate_new_chat_topic View")
   match core.rename_station_mark(902L, wdr_rename_station_params(WDR_WS, station_id)) {
     Some(protocol::CoreEvent::Err(902L, e)) =>
     wdr_must(e.code == "station_offline" && e.message.contains(station_name), label + ": rename_station_mark offline name: " + e.code + " " + e.message)

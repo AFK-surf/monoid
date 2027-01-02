@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "motion"
 import "paint"
@@ -110,6 +111,7 @@ struct TriplePanel {
   all : signals::Signal[Bool]
   sidekick : signals::Signal[Bool]
   mut pick : Option[codec::Json]
+  mut pick_typed : Option[core_bus::TypedPickView]
   shown : collections::OrderedMap[String, String]
   // the configuration being put back among those used most, by its key: its row brought in sight as it comes
   mut put_back : String
@@ -152,11 +154,23 @@ fn TriplePanel::pick_now(self : TriplePanel, src : sfbase::Source, station : Str
   if self.serial == 0 || sf::presented_open_of(self.serial) {
     // (its last as it leaves: what it shows stays while it goes)
     { let subject = self.pick_live(src, station, of); match subject {
-      Option::Some(_) => { let v = subject; self.pick = v }
+      Option::Some(_) => {
+        self.pick = subject
+        self.pick_typed = sfbase::pick_view_of(subject)
+      }
       Option::None => ()
     } }
   }
   self.pick
+}
+
+///|
+fn TriplePanel::pick_now_mt(self : TriplePanel, src : sfbase::Source, station : String, of : String) -> Option[MtVal] {
+  let _ = self.pick_now(src, station, of)
+  match self.pick_typed {
+    Some(tv) => Some(MtVal::Pick(tv))
+    Option::None => mt_pick_of(self.pick)
+  }
 }
 
 ///|
@@ -497,9 +511,9 @@ fn open_triple_whole(src : sfbase::Source, station : String, of : String, from :
 ///|
 /// The saved effort `pick` still has though it is none of its levels ("": none), as a MAR or Pi chat keeps one its
 /// accounts no longer take (the core's): said beside the levels, with a way to let go of it, never one of them.
-fn triple_effort_kept(pick : Option[codec::Json]) -> String {
-  let saved = settings::text(settings::field(pick, "value"), "effort")
-  let kept = settings::text(settings::field(pick, "draft"), "effort") == saved && !settings::items(pick, "efforts").contains(codec::Json::String(saved))
+fn triple_effort_kept(pick : Option[MtVal]) -> String {
+  let saved = mt_text(mt_field(pick, "value"), "effort")
+  let kept = mt_text(mt_field(pick, "draft"), "effort") == saved && !mt_strings(pick, "efforts").contains(saved)
   if kept { saved } else { "" }
 }
 
@@ -588,32 +602,52 @@ fn pick_summary_params(station : String, of : String) -> collections::OrderedMap
 
 ///|
 /// Whether a pick `v` (the `pick` topic's) offers a model to run on: models to pick, or another station's.
-fn pick_offers(v : Option[codec::Json]) -> Bool {
-  match settings::field(v, "offers") {
-    Some(codec::Json::True) => true
-    Some(codec::Json::False) => false
-    _ => settings::items(v, "options").length() > 0 || triple_other_stations(v)
+fn pick_offers_mt(v : Option[MtVal]) -> Bool {
+  match v {
+    Some(MtVal::Pick(tv)) =>
+    match tv.offers {
+      Some(b) => b
+      None => tv.options.items.length() > 0 || triple_other_stations_mt(v)
+    }
+    _ =>
+    match mt_field(v, "offers") {
+      Some(MtVal::Bool(true)) | Some(MtVal::Json(codec::Json::True)) => true
+      Some(MtVal::Bool(false)) | Some(MtVal::Json(codec::Json::False)) => false
+      _ => mt_has_items(v, "options") || triple_other_stations_mt(v)
+    }
   }
+}
+
+fn pick_offers(v : Option[codec::Json]) -> Bool {
+  pick_offers_mt(mt_pick_of(v))
 }
 
 ///|
 /// The `pick` topic of `of` on `station` as model_triple_node reads it (what it last was while it is asked again):
-/// what is beside the control handed it (model_triple_node's `held`) reads the same pick, nothing asked twice.
-pub fn triple_pick_held(src : sfbase::Source, station : String, of : String) -> signals::Computed[Option[codec::Json]] {
-  sfbase::topic_value_held(src, "pick", pick_params(station, of))
+/// decoded as `HeldPick` so native `"view N"` marks never dangle across re-asks.
+pub fn triple_pick_held(src : sfbase::Source, station : String, of : String) -> signals::Computed[Option[HeldPick]] {
+  sfbase::topic_typed_held(src, "pick", pick_params(station, of), held_pick_of)
 }
 
 ///|
-/// The closed-control `pick` summary topic (`summary: true`) of `of` on `station`.
-pub fn triple_pick_summary_held(src : sfbase::Source, station : String, of : String) -> signals::Computed[Option[codec::Json]] {
-  sfbase::topic_value_held(src, "pick", pick_summary_params(station, of))
+/// The closed-control `pick` summary topic (`summary: true`) of `of` on `station`, decoded as `HeldPick`.
+pub fn triple_pick_summary_held(src : sfbase::Source, station : String, of : String) -> signals::Computed[Option[HeldPick]] {
+  sfbase::topic_typed_held(src, "pick", pick_summary_params(station, of), held_pick_of)
+}
+
+///|
+/// Whether model_triple_node shows held pick `v`'s allowance itself.
+pub fn pick_shows_quota_held(v : Option[HeldPick]) -> Bool {
+  let mv = mt_held_pick_of(v)
+  pick_offers_mt(mv) && sfbase::has_quota(mt_profile_quota(mt_field(mt_field(mt_field(mv, "account"), "profile"), "quota")))
 }
 
 ///|
 /// Whether model_triple_node shows pick `v`'s allowance itself (its account's profile's chips, beside the model it
 /// runs): what says the same allowance beside it leaves it out (sfdesk's history head).
 pub fn pick_shows_quota(v : Option[codec::Json]) -> Bool {
-  pick_offers(v) && sfbase::has_quota(sfbase::profile_quota_of(settings::field(settings::field(settings::field(v, "account"), "profile"), "quota")))
+  let mv = mt_pick_of(v)
+  pick_offers_mt(mv) && sfbase::has_quota(mt_profile_quota(mt_field(mt_field(mt_field(mv, "account"), "profile"), "quota")))
 }
 
 ///|
@@ -627,11 +661,11 @@ fn window_low(w : Option[core_bus::TypedPickQuotaWindow]) -> Bool {
 /// What the window's picked model row says after its name (`pick` the panel's view): where runtimes are shown and the
 /// foot has no runtime chip (one runtime, or fixed), the runtime it runs on, short as every other row says it; nothing
 /// where the foot's chip says it.
-fn triple_picked_runtime_note(pick : Option[codec::Json]) -> String {
-  if !settings::flag(pick, "showRuntime") || (!settings::flag(pick, "runtimeFixed") && settings::items(pick, "runtimes").length() > 1) {
+fn triple_picked_runtime_note(pick : Option[MtVal]) -> String {
+  if !mt_flag(pick, "showRuntime") || (!mt_flag(pick, "runtimeFixed") && mt_items(pick, "runtimes").length() > 1) {
     return ""
   }
-  match settings::text(settings::field(pick, "draft"), "runtime") {
+  match mt_text(mt_field(pick, "draft"), "runtime") {
     "" => ""
     rt => settings::runtime_short(rt)
   }
@@ -640,8 +674,13 @@ fn triple_picked_runtime_note(pick : Option[codec::Json]) -> String {
 ///|
 /// The core offers models another station could lend, with a filter off each time the panel opens. A station with
 /// no models of its own still opens the panel so those models can be shown and borrowed.
+fn triple_other_stations_mt(v : Option[MtVal]) -> Bool {
+  let f = mt_field(v, "otherStations")
+  mt_is_true(f) || mt_is_false(f)
+}
+
 fn triple_other_stations(v : Option[codec::Json]) -> Bool {
-  settings::field(v, "otherStations") is Some(codec::Json::True) || settings::field(v, "otherStations") is Some(codec::Json::False)
+  triple_other_stations_mt(mt_pick_of(v))
 }
 
 ///|
@@ -780,42 +819,46 @@ fn pick_draft(src : sfbase::Source, station : String, of : String, contents : Tr
 }
 
 ///|
-fn can_confirm(v : Option[codec::Json], allow_unchanged : Bool = false) -> Bool {
-  guard !(settings::field(v, "borrow") is Some(codec::Json::Object(_))) else { return false }
-  let value = settings::field(v, "value")
-  match triple_selected_accounts(settings::field(v, "draft")) {
+fn can_confirm_mt(v : Option[MtVal], allow_unchanged : Bool = false) -> Bool {
+  guard !mt_is_obj(mt_field(v, "borrow")) else { return false }
+  let value = mt_field(v, "value")
+  match triple_selected_accounts_mt(mt_field(v, "draft")) {
     Some(xs) => if xs.is_empty() {
-      let kept_dropped = settings::text(v, "dropped") != "" && (settings::text(value, "profile") != "" || !settings::items(value, "profiles").is_empty())
+      let kept_dropped = mt_text(v, "dropped") != "" && (mt_text(value, "profile") != "" || !mt_items(value, "profiles").is_empty())
       if !kept_dropped { return false }
     }
     None => ()
   }
-  let draft = settings::field(v, "draft")
-  let acp = settings::text(draft, "runtime") == "acp" && settings::text(draft, "profile") != ""
-  let mode_only = settings::flag(v, "claudeModeAvailable") && settings::flag(draft, "tui") != settings::flag(value, "tui")
-  let agy_file_only = settings::flag(v, "agyFileInputAvailable") && settings::flag(v, "agyFileInputChanged")
-  let clear_mar_fast = settings::text(value, "runtime") == "mar" &&
-  settings::text(draft, "runtime") == "mar" &&
-  settings::text(draft, "model") != "" &&
-  settings::text(draft, "model") == settings::text(value, "model") &&
-  settings::text(draft, "effort") == settings::text(value, "effort") &&
-  settings::field(draft, "context") == settings::field(value, "context") &&
-  (settings::text(value, "speed") == "fast" || (settings::text(value, "speed") == "" && settings::flag(value, "fast"))) &&
-  !settings::flag(draft, "fast") &&
-  settings::flag(v, "fastUnavailable")
-  (allow_unchanged || settings::flag(v, "changed")) && (settings::text(v, "option") != "" || acp || mode_only || agy_file_only || clear_mar_fast || settings::flag(v, "clearsEffort"))
+  let draft = mt_field(v, "draft")
+  let acp = mt_text(draft, "runtime") == "acp" && mt_text(draft, "profile") != ""
+  let mode_only = mt_flag(v, "claudeModeAvailable") && mt_flag(draft, "tui") != mt_flag(value, "tui")
+  let agy_file_only = mt_flag(v, "agyFileInputAvailable") && mt_flag(v, "agyFileInputChanged")
+  let clear_mar_fast = mt_text(value, "runtime") == "mar" &&
+  mt_text(draft, "runtime") == "mar" &&
+  mt_text(draft, "model") != "" &&
+  mt_text(draft, "model") == mt_text(value, "model") &&
+  mt_text(draft, "effort") == mt_text(value, "effort") &&
+  mt_opt_same(mt_field(draft, "context"), mt_field(value, "context")) &&
+  (mt_text(value, "speed") == "fast" || (mt_text(value, "speed") == "" && mt_flag(value, "fast"))) &&
+  !mt_flag(draft, "fast") &&
+  mt_flag(v, "fastUnavailable")
+  (allow_unchanged || mt_flag(v, "changed")) && (mt_text(v, "option") != "" || acp || mode_only || agy_file_only || clear_mar_fast || mt_flag(v, "clearsEffort"))
+}
+
+fn can_confirm(v : Option[codec::Json], allow_unchanged : Bool = false) -> Bool {
+  can_confirm_mt(mt_pick_of(v), allow_unchanged=allow_unchanged)
 }
 
 /// Whether what is picked is used up or out of reach here while another station has it: which to run on is confirmed even
 /// where each pick is saved as it is made (`modelInstant`; the core's `canSave` is false for it).
-fn pick_stay_asks(v : Option[codec::Json]) -> Bool {
-  !(settings::field(v, "borrow") is Some(codec::Json::Object(_))) && settings::flag(settings::field(v, "stay"), "asks")
+fn pick_stay_asks(v : Option[MtVal]) -> Bool {
+  !mt_is_obj(mt_field(v, "borrow")) && mt_flag(mt_field(v, "stay"), "asks")
 }
 
 fn confirm_pick(src : sfbase::Source, station : String, of : String, contents : TriplePanel, saved : String, close : () -> Unit, allow_unchanged : Bool = false) -> Unit {
-  if ((contents.instant_now)() && !pick_stay_asks(contents.pick_now(src, station, of))) || !pick_can_ask(src, station, of, contents) { return }
+  if ((contents.instant_now)() && !pick_stay_asks(contents.pick_now_mt(src, station, of))) || !pick_can_ask(src, station, of, contents) { return }
   // (back to what runs now, it is asked all the same where another is on its way)
-  if !can_confirm(contents.pick_now(src, station, of), allow_unchanged=allow_unchanged || sfbase::doing(pick_save_key(station, of))) { return }
+  if !can_confirm_mt(contents.pick_now_mt(src, station, of), allow_unchanged=allow_unchanged || sfbase::doing(pick_save_key(station, of))) { return }
   pick_ask(src, station, of, contents, sf::t("web-main.model.change"), "pick.save", pick_params(station, of), fn(result) {
     let notice = settings::text(Some(result), "notice")
     if notice != "" {
@@ -874,11 +917,11 @@ fn pick_committed(station : String, of : String, contents : TriplePanel, close :
 
 /// The model of another station had by going there: a new chat begins there, a chat goes on there light, as its menu's
 /// 迁移 takes it (chat_move.pion). The panel said what stays, so nothing is asked first; the core says where it runs now.
-fn go_there(src : sfbase::Source, station : String, of : String, contents : TriplePanel, borrow : Option[codec::Json], close : () -> Unit) -> Unit {
+fn go_there(src : sfbase::Source, station : String, of : String, contents : TriplePanel, borrow : Option[MtVal], close : () -> Unit) -> Unit {
   if !pick_can_ask(src, station, of, contents) { return }
-  pick_ask(src, station, of, contents, sf::t("web-main.model.change"), "pick.borrow", pick_way(station, of, borrow), fn(result) {
+  pick_ask(src, station, of, contents, sf::t("web-main.model.change"), "pick.borrow", pick_way(station, of, mt_borrow_json(borrow)), fn(result) {
     pick_gone_said(Some(result)) |> ignore
-  }, goes=settings::text(borrow, "route") == "move")
+  }, goes=mt_text(borrow, "route") == "move")
   pick_committed(station, of, contents, close)
 }
 
@@ -900,38 +943,36 @@ fn pick_gone_said(result : Option[codec::Json]) -> Bool {
   true
 }
 
-fn pick_model(src : sfbase::Source, station : String, of : String, contents : TriplePanel, option : Option[codec::Json], close : () -> Unit) -> Unit {
-  if settings::flag(option, "unrunnable") {
+fn pick_model(src : sfbase::Source, station : String, of : String, contents : TriplePanel, option : Option[MtVal], close : () -> Unit) -> Unit {
+  if mt_flag(option, "unrunnable") {
     close()
     triple_close_left(station, of, contents)
     sfbase::open_page(.Setting(settings::Route::Station(station)))
     return
   }
-  let p = collections::ordered_map_from_array([("model", codec::Json::String(settings::text(option, "model")))])
-  if settings::flag(option, "acpDefault") {
+  let p = collections::ordered_map_from_array([("model", codec::Json::String(mt_text(option, "model")))])
+  if mt_flag(option, "acpDefault") {
     p.set("model", codec::Json::Null)
     p.set("runtime", codec::Json::String("acp"))
-    p.set("profile", codec::Json::String(settings::text(option, "acpProfile")))
-  } else if settings::text(option, "availability") == "borrowable" {
+    p.set("profile", codec::Json::String(mt_text(option, "acpProfile")))
+  } else if mt_text(option, "availability") == "borrowable" {
     // (told apart from another runtime's model of the same name, this station's among them: on what it runs on now
     // where it can, else its first)
-    let runs = settings::items(option, "runtimes")
-    let pick = contents.pick_now(src, station, of)
-    let now = settings::text(settings::field(pick, "draft"), "runtime")
-    if runs.length() > 0 { p.set("runtime", if runs.contains(codec::Json::String(now)) { codec::Json::String(now) } else { runs[0] }) }
+    let runs = mt_strings(option, "runtimes")
+    let pick = contents.pick_now_mt(src, station, of)
+    let now = mt_text(mt_field(pick, "draft"), "runtime")
+    if runs.length() > 0 { p.set("runtime", codec::Json::String(if runs.contains(now) { now } else { runs[0] })) }
   } else {
-    match settings::field(option, "usual") {
-      Some(codec::Json::Object(u)) => {
-        for k in ["runtime", "effort", "fast", "speed", "tui", "agyFileInput", "context"] {
-          if of != "new" || (k != "tui" && k != "agyFileInput") {
-            p.set(k, collections::ordered_map_get_mapkey(u, k).unwrap_or(codec::Json::Null))
-          }
+    let usual = mt_field(option, "usual")
+    if mt_is_obj(usual) {
+      for k in ["runtime", "effort", "fast", "speed", "tui", "agyFileInput", "context"] {
+        if of != "new" || (k != "tui" && k != "agyFileInput") {
+          p.set(k, mt_leaf_json(mt_field(usual, k)))
         }
       }
-      _ => {
-        for k in ["runtime", "effort", "fast", "speed", "context"] {
-          p.set(k, codec::Json::Null)
-        }
+    } else {
+      for k in ["runtime", "effort", "fast", "speed", "context"] {
+        p.set(k, codec::Json::Null)
       }
     }
     if triple_is_acp_only(option) && settings::text(Some(codec::Json::Object(p)), "runtime") == "" {
@@ -944,11 +985,11 @@ fn pick_model(src : sfbase::Source, station : String, of : String, contents : Tr
 /// Whether what is lit is only offered: a preset with no model lights the one it would take, which `value` does not name
 /// until it is saved. With no 确认 to save it (`modelInstant`), a press of the lit row must. Nothing is asked again while
 /// an edit or its save is on its way, whose answer the topic has yet to say, nor of a model to borrow first.
-fn pick_offered(contents : TriplePanel, v : () -> Option[codec::Json]) -> Bool {
+fn pick_offered(contents : TriplePanel, v : () -> Option[MtVal]) -> Bool {
   guard (contents.instant_now)() && contents.edits.inflight == 0 && !contents.edits.saving && !contents.edits.pending else { return false }
   let pick = signals::untracked(v)
-  guard !(settings::field(pick, "borrow") is Some(codec::Json::Object(_))) else { return false }
-  settings::flag(pick, "changed") && settings::text(settings::field(pick, "value"), "model") == "" && settings::text(settings::field(pick, "draft"), "model") != ""
+  guard !mt_is_obj(mt_field(pick, "borrow")) else { return false }
+  mt_flag(pick, "changed") && mt_text(mt_field(pick, "value"), "model") == "" && mt_text(mt_field(pick, "draft"), "model") != ""
 }
 
 fn pick_double(r : view::View, contents : TriplePanel, key : String) -> Bool {
@@ -1036,6 +1077,7 @@ fn open_triple_panel_inner(src : sfbase::Source, station : String, of : String, 
     all: signals::signal(false),
     sidekick: signals::signal(false),
     pick: Option::None,
+    pick_typed: Option::None,
     shown: collections::ordered_map_new(),
     put_back: "",
     asks: asks,
@@ -1112,7 +1154,7 @@ fn choice_side(from : sf::Beside) -> view::Side {
 /// row's; a capsule of the composer's glass over the page; what it runs another's to say, a press `on_bound`'s.
 /// `ask_open`: asked from elsewhere as it is made (a new chat's `model` asked of its page), its panel opened as it is
 /// first placed, as the old one's is as it is seen.
-pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : String, of : String, saved? : String, face? : () -> Option[codec::Json], held? : signals::Computed[Option[codec::Json]], small? : Bool, floating? : Bool, bound? : () -> Bool, on_bound? : (sf::Beside) -> Unit, ask_open? : Bool, instead? : () -> String, chat? : sfbase::ChatRef, on_commit? : (view::View, Bool) -> Unit, made? : (view::View) -> Unit, tips? : sf::TipLayer) -> Unit {
+pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : String, of : String, saved? : String, face? : () -> Option[codec::Json], face_held? : () -> Option[HeldPick], face_typed? : () -> Option[core_bus::TypedNewChatPick], held? : signals::Computed[Option[codec::Json]], held_pick? : signals::Computed[Option[HeldPick]], small? : Bool, floating? : Bool, bound? : () -> Bool, on_bound? : (sf::Beside) -> Unit, ask_open? : Bool, instead? : () -> String, chat? : sfbase::ChatRef, on_commit? : (view::View, Bool) -> Unit, made? : (view::View) -> Unit, tips? : sf::TipLayer) -> Unit {
   let saved = match saved { Some(v2) => v2, None => "" }
   let small = match small { Some(v2) => v2, None => false }
   let floating = match floating { Some(v2) => v2, None => false }
@@ -1122,26 +1164,48 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
 
   let me = triple_pick_key(station, of)
   let dkey = pick_save_key(station, of)
-  let v = match face {
-    Some(f) => f
-    Option::None => {
-      // (what is beside it may read the same pick it shows: `held`, triple_pick_held's, one read for both)
-      let v_held = match held {
-        Some(h) => h
-        Option::None => triple_pick_held(src, station, of)
+  let is_face = face is Some(_) || face_held is Some(_) || face_typed is Some(_)
+  let v : () -> Option[MtVal] = match (face_typed, face_held, face) {
+    (Some(ft), _, Some(f)) => fn() {
+      match ft() {
+        Some(p) => Some(MtVal::NewChatPick(p))
+        None => mt_pick_of(f())
       }
-      fn() { v_held.get() }
+    }
+    (Some(ft), Some(fh), Option::None) => fn() {
+      match ft() {
+        Some(p) => Some(MtVal::NewChatPick(p))
+        None => mt_held_pick_of(fh())
+      }
+    }
+    (Some(ft), Option::None, Option::None) => fn() { mt_nc_pick_of(ft()) }
+    (Option::None, Some(fh), _) => fn() { mt_held_pick_of(fh()) }
+    (Option::None, Option::None, Some(f)) => fn() { mt_pick_of(f()) }
+    (Option::None, Option::None, Option::None) =>
+    match (held_pick, held) {
+      (Some(hp), _) => fn() { mt_held_pick_of(hp.get()) }
+      (Option::None, Some(h)) => fn() { mt_pick_of(h.get()) }
+      (Option::None, Option::None) => {
+        let v_held = triple_pick_held(src, station, of)
+        fn() { mt_held_pick_of(v_held.get()) }
+      }
     }
   }
   // (a face is drawn only of a control that runs on a model: there are models to pick; a summary face names `offers`,
   // while an older core ignoring `summary` returns a full PickView carrying `options` without `offers`)
   let offers = fn() {
-    match settings::field(v(), "offers") {
-      Some(codec::Json::True) => true
-      Some(codec::Json::False) => false
-      _ => match settings::field(v(), "options") {
-        Some(codec::Json::Array(_)) => pick_offers(v())
-        _ => face is Some(_) || pick_offers(v())
+    let cur = v()
+    match cur {
+      Some(MtVal::Pick(tv)) =>
+      match tv.offers {
+        Some(b) => b
+        None => tv.options.items.length() > 0 || triple_other_stations_mt(cur)
+      }
+      _ =>
+      match mt_field(cur, "offers") {
+        Some(MtVal::Bool(true)) | Some(MtVal::Json(codec::Json::True)) => true
+        Some(MtVal::Bool(false)) | Some(MtVal::Json(codec::Json::False)) => false
+        _ => if mt_is_arr_field(cur, "options") { pick_offers_mt(cur) } else { is_face || pick_offers_mt(cur) }
       }
     }
   }
@@ -1152,18 +1216,18 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
   } else {
     (triple_name, triple_words, triple_muted)
   }
-  let value = fn() { settings::field(v(), "value") }
-  let vo = fn() { settings::field(v(), "valueOption") }
+  let value = fn() { mt_field(v(), "value") }
+  let vo = fn() { mt_field(v(), "valueOption") }
   // (in this device's own space the machine's one login: said only once something is wrong with it)
   let own = sfbase::local_space_is(settings::workspace_of(station))
   let account = fn() {
-    let a = settings::field(v(), "account")
-    if own && settings::text(a, "level") == "ok" { Option::None } else { a }
+    let a = mt_field(v(), "account")
+    if own && mt_text(a, "level") == "ok" { Option::None } else { a }
   }
-  let runtime = fn() { settings::text(value(), "runtime") }
+  let runtime = fn() { mt_text(value(), "runtime") }
   let opened = signals::signal(false, same=fn(a, b) { a == b })
   parent.show(fn() {
-    v() is Some(codec::Json::Object(_)) && (match chat {
+    mt_is_obj(v()) && (match chat {
       Some(r) => !sfbase::chat_moving(src, r)
       Option::None => true
     })
@@ -1204,7 +1268,7 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
     let open_gen = [0]
     // (drawn of its face: its panel's pick asked as the hand comes to it, ahead of the press it opens at: a pointer come
     // to rest over it, a finger or a pointer gone down on it; let go as it leaves, where nothing else holds it)
-    if face is Some(_) && !src.read_only && !b.in_bones() {
+    if is_face && !src.read_only && !b.in_bones() {
       b.reacts(fn() { can() && (sf::hovered_node(b) || b.pressed()) }, fn(hand) {
         if hand {
           triple_ask(src, station, of)
@@ -1248,9 +1312,9 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
       let by_key = b.focus_shown()
       let commit = collections::opt_map(on_commit, fn(f) { fn() { f(b, by_key) } })
       let opener = if by_key || ui::screen_reader_on() { Some(sf::Anchor::Node(b)) } else { Option::None }
-      match face {
-        Some(_) => open_triple_whole(src, station, of, sf::Anchor::At(x, y, w, h), saved, gone=done_opened, up=up, chat?=chat, opener?=opener, on_commit?=commit, still_shown=still, wait_token=my_wait)
-        Option::None => open_triple_panel(src, station, of, sf::Anchor::At(x, y, w, h), saved=saved, gone=done_opened, up=up, chat?=chat, opener?=opener, on_commit?=commit)
+      match is_face {
+        true => open_triple_whole(src, station, of, sf::Anchor::At(x, y, w, h), saved, gone=done_opened, up=up, chat?=chat, opener?=opener, on_commit?=commit, still_shown=still, wait_token=my_wait)
+        false => open_triple_panel(src, station, of, sf::Anchor::At(x, y, w, h), saved=saved, gone=done_opened, up=up, chat?=chat, opener?=opener, on_commit?=commit)
       }
     }
     // (said to a screen reader as the button it is, by what it shows: its model, then each part shown after it, a dot
@@ -1258,31 +1322,31 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
     let said_label = fn() {
       guard offers() else { return sf::t("web-main.model.none") }
       guard instead() == "" else { return instead() }
-      let model = settings::text(value(), "model")
-      let name = if model == "" && !settings::flag(vo(), "acpDefault") && runtime() != "acp" {
+      let model = mt_text(value(), "model")
+      let name = if model == "" && !mt_flag(vo(), "acpDefault") && runtime() != "acp" {
         sf::t("web-main.model.pick")
       } else {
-        match (settings::text(vo(), "name"), settings::text(v(), "modelText")) {
+        match (mt_text(vo(), "name"), mt_text(v(), "modelText")) {
           ("", "") => if model != "" { model } else { settings::runtime_label("acp") }
           ("", n) => n
           (n, _) => n
         }
       }
       let parts = [name]
-      if !settings::flag(v(), "runtimeFixed") && (settings::flag(v(), "showRuntime") || settings::items(vo(), "runtimes").length() > 1) {
+      if !mt_flag(v(), "runtimeFixed") && (mt_flag(v(), "showRuntime") || mt_items(vo(), "runtimes").length() > 1) {
         parts.push(settings::runtime_short(runtime()))
       }
-      let effort = settings::text(value(), "effort")
-      if effort != "" || settings::items(v(), "efforts").length() > 0 {
+      let effort = mt_text(value(), "effort")
+      if effort != "" || mt_items(v(), "efforts").length() > 0 {
         parts.push(if effort == "" { sf::t("web-main.model.defaultEffort") } else { effort_text(effort) })
       }
       for k in ["fastText", "subagentText"] {
-        if settings::text(v(), k) != "" {
-          parts.push(settings::text(v(), k))
+        if mt_text(v(), k) != "" {
+          parts.push(mt_text(v(), k))
         }
       }
-      if account() is Some(codec::Json::Object(_)) && settings::text(account(), "text") != "" {
-        parts.push(settings::text(account(), "text"))
+      if mt_is_obj(account()) && mt_text(account(), "text") != "" {
+        parts.push(mt_text(account(), "text"))
       }
       parts.join(" · ")
     }
@@ -1311,7 +1375,7 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
     r.show(fn() { !offers() }, fn(n) { sf::words_node(n, fn() { sf::t("web-main.model.none") }, fn() { muted_look }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
     r.show(fn() { offers() && instead() != "" }, fn(n) { sf::words_node(n, instead, fn() { muted_look }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
     r.show(full, fn(m) {
-      m.pick(fn() { (settings::text(settings::field(vo(), "maker"), "id"), runtime()) }, fn(k, x) { sf::maker_mark_node(k, x.0, x.1, 14.0, lend=false, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
+      m.pick(fn() { (mt_text(mt_field(vo(), "maker"), "id"), runtime()) }, fn(k, x) { sf::maker_mark_node(k, x.0, x.1, 14.0, lend=false, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
     }, loc="src/sfpages/model_triple.pion@stillfail")
     // (within the room it has, the most it can say: model_triple's; the model never, its name stepping to short before effort drops and cut short last)
     r.show(full, fn(nm) {
@@ -1319,37 +1383,37 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
       // words')
       nm.row(.Is(true), loc="src/sfpages/model_triple.pion@stillfail").fits(.Is(true), loc="src/sfpages/model_triple.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail").fit_whole(.Is(true), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       model_name_segments_node(nm, fn() {
-        let model = settings::text(value(), "model")
-        if model == "" && !settings::flag(vo(), "acpDefault") && runtime() != "acp" {
+        let model = mt_text(value(), "model")
+        if model == "" && !mt_flag(vo(), "acpDefault") && runtime() != "acp" {
           sf::t("web-main.model.pick")
         } else {
           // (a model not among those listed here, none of this station's: the name the core knows it by, never its id)
-          match (settings::text(vo(), "name"), settings::text(v(), "modelText")) {
+          match (mt_text(vo(), "name"), mt_text(v(), "modelText")) {
             ("", "") => if model != "" { model } else { settings::runtime_label("acp") }
             ("", n) => n
             (n, _) => n
           }
         }
       }, fn() {
-        let model = settings::text(value(), "model")
+        let model = mt_text(value(), "model")
         if model == "" {
           ""
         } else {
-          match (settings::text(vo(), "shortName"), settings::text(v(), "modelShort")) {
+          match (mt_text(vo(), "shortName"), mt_text(v(), "modelShort")) {
             ("", s) => s
             (s, _) => s
           }
         }
       }, fn() { name_look }, drop_short=triple_drop_model_short, drop_hide=0, cuts_last=true, fit_whole=true)
     }, loc="src/sfpages/model_triple.pion@stillfail")
-    part(r, triple_drop_runtime, fn() { full() && !settings::flag(v(), "runtimeFixed") && (settings::flag(v(), "showRuntime") || settings::items(vo(), "runtimes").length() > 1) }, fn(x) {
+    part(r, triple_drop_runtime, fn() { full() && !mt_flag(v(), "runtimeFixed") && (mt_flag(v(), "showRuntime") || mt_items(vo(), "runtimes").length() > 1) }, fn(x) {
       dot(x)
       sf::words_node(x, fn() { settings::runtime_short(runtime()) }, fn() { words_look }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
     })
-    part(r, triple_drop_effort, fn() { full() && (settings::text(value(), "effort") != "" || settings::items(v(), "efforts").length() > 0) }, fn(x) {
+    part(r, triple_drop_effort, fn() { full() && (mt_text(value(), "effort") != "" || mt_items(v(), "efforts").length() > 0) }, fn(x) {
       dot(x)
       sf::words_node(x, fn() {
-        let effort = settings::text(value(), "effort")
+        let effort = mt_text(value(), "effort")
         if effort == "" {
           sf::t("web-main.model.defaultEffort")
         } else {
@@ -1358,10 +1422,10 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
       }, fn() { words_look }, loc="src/sfpages/model_triple.pion@stillfail")
       |> ignore
     })
-    part(r, triple_drop_speed, fn() { full() && settings::text(v(), "fastText") != "" }, fn(x) {
+    part(r, triple_drop_speed, fn() { full() && mt_text(v(), "fastText") != "" }, fn(x) {
       // (set off by a dot as the other parts are, the icon as the speed's words were)
       dot(x)
-      x.pick(fn() { settings::text(v(), "fastText") }, fn(mark, speed) {
+      x.pick(fn() { mt_text(v(), "fastText") }, fn(mark, speed) {
         let icon = model_speed_icon(speed)
         if icon != "" {
           sf::icon_node(mark, icon, 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
@@ -1371,18 +1435,18 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
       }, loc="src/sfpages/model_triple.pion@stillfail")
     })
     // (who runs it: its mark where it has one, then its name, then its allowance's chips: model_triple's)
-    let profile = fn() { settings::field(account(), "profile") }
-    let marked = fn() { profile() is Some(codec::Json::Object(_)) }
-    part(r, triple_drop_account, fn() { full() && account() is Some(codec::Json::Object(_)) && marked() }, fn(x) {
+    let profile = fn() { mt_field(account(), "profile") }
+    let marked = fn() { mt_is_obj(profile()) }
+    part(r, triple_drop_account, fn() { full() && mt_is_obj(account()) && marked() }, fn(x) {
       dot(x)
-      x.pick(fn() { (settings::text(profile(), "mark"), runtime()) }, fn(m, k) { sf::maker_mark_node(m, k.0, k.1, 14.0, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
+      x.pick(fn() { (mt_text(profile(), "mark"), runtime()) }, fn(m, k) { sf::maker_mark_node(m, k.0, k.1, 14.0, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
     })
-    r.show(fn() { full() && account() is Some(codec::Json::Object(_)) && settings::text(account(), "text") != "" }, fn(x) {
+    r.show(fn() { full() && mt_is_obj(account()) && mt_text(account(), "text") != "" }, fn(x) {
       sf::style_node(x, fn() { if marked() { triple_alone() } else { triple_part() } }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
       x.drops(.Is(triple_drop_name), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       x.show(fn() { !marked() }, dot, loc="src/sfpages/model_triple.pion@stillfail")
-      sf::words_node(x, fn() { settings::text(account(), "text") }, fn() {
-        match settings::text(account(), "level") {
+      sf::words_node(x, fn() { mt_text(account(), "text") }, fn() {
+        match mt_text(account(), "level") {
           "amber" => triple_amber
           "red" => triple_red
           _ => words_look
@@ -1394,7 +1458,7 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
     // pointed at: a window running low (amber, red) kept past every other part, left out whole only before the model's
     // name is cut; the others as the account's. What needs seeing to beside the control says it here alone,
     // pick_shows_quota)
-    let quota = signals::computed(fn(_) { sfbase::profile_quota_of(settings::field(profile(), "quota")) }, loc="src/sfpages/model_triple.pion@stillfail")
+    let quota = signals::computed(fn(_) { mt_profile_quota(mt_field(profile(), "quota")) }, loc="src/sfpages/model_triple.pion@stillfail")
     let windows = fn() { if full() && sfbase::has_quota(quota.get()) { sfbase::quota_windows(quota.get()) } else { [] } }
     r.each(fn() { collections::arr_makei(windows().length(), fn(i) { i }) }, fn(i) { i }, fn(x, i) {
       let k = i.untracked()
@@ -1416,18 +1480,18 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
 
 ///|
 /// The model of `options` whose id is `id` (one of Devin's Fusion pairs, its lead's), None where none is.
-fn triple_is_acp_only(o : Option[codec::Json]) -> Bool {
-  let rts = settings::strings(o, "runtimes")
+fn triple_is_acp_only(o : Option[MtVal]) -> Bool {
+  let rts = mt_strings(o, "runtimes")
   rts.length() == 1 && rts[0] == "acp"
 }
 
 struct TripleModelIndex {
-  exact : collections::OrderedMap[String, codec::Json]
-  by_model : collections::OrderedMap[String, codec::Json]
+  exact : collections::OrderedMap[String, MtVal]
+  by_model : collections::OrderedMap[String, MtVal]
 }
 
 struct TripleSearchEntry {
-  option : codec::Json
+  option : MtVal
   name : String
   model : String
   family : String
@@ -1438,16 +1502,16 @@ struct TripleSearchEntry {
   profiles : Array[String]
 }
 
-fn triple_build_model_index(options : Array[codec::Json]) -> TripleModelIndex {
-  let exact : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  let by_model : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+fn triple_build_model_index(options : Array[MtVal]) -> TripleModelIndex {
+  let exact : collections::OrderedMap[String, MtVal] = collections::ordered_map_new()
+  let by_model : collections::OrderedMap[String, MtVal] = collections::ordered_map_new()
   for o in options {
     let ov = Some(o)
     let key = triple_option_id(ov)
     if !collections::ordered_map_contains_mapkey(exact, key) {
       exact.set(key, o)
     }
-    let m = settings::text(ov, "model")
+    let m = mt_text(ov, "model")
     if !collections::ordered_map_contains_mapkey(by_model, m) {
       by_model.set(m, o)
     }
@@ -1455,7 +1519,7 @@ fn triple_build_model_index(options : Array[codec::Json]) -> TripleModelIndex {
   TripleModelIndex::{ exact: exact, by_model: by_model }
 }
 
-fn triple_index_model_of(idx : TripleModelIndex, id : String) -> Option[codec::Json] {
+fn triple_index_model_of(idx : TripleModelIndex, id : String) -> Option[MtVal] {
   match collections::ordered_map_get_mapkey(idx.exact, id) {
     Some(o) => Some(o)
     Option::None =>
@@ -1474,7 +1538,7 @@ fn triple_index_model_of(idx : TripleModelIndex, id : String) -> Option[codec::J
 }
 
 struct TripleSearchIndex {
-  makers : Array[codec::Json]
+  makers : Array[MtVal]
   entries : Array[TripleSearchEntry]
 }
 
@@ -1517,7 +1581,7 @@ fn triple_search_matches(entry : TripleSearchEntry, tokens : Array[String]) -> B
   true
 }
 
-fn triple_build_search_index(options : Array[codec::Json], kinds : Array[codec::Json], previous : Option[TripleSearchIndex]) -> TripleSearchIndex {
+fn triple_build_search_index(options : Array[MtVal], kinds : Array[MtVal], previous : Option[TripleSearchIndex]) -> TripleSearchIndex {
   // A delta usually replaces one option. Each entry keeps its option, so only reuse it for that exact object.
   let old = match previous {
     Some(index) if physical_equal(kinds, index.makers) => index.entries
@@ -1525,7 +1589,7 @@ fn triple_build_search_index(options : Array[codec::Json], kinds : Array[codec::
   }
   let maker_titles : collections::OrderedMap[String, String] = collections::ordered_map_new()
   for k in kinds {
-    maker_titles.set(settings::text(Some(k), "id"), utf16::to_lower(settings::text(Some(k), "title")))
+    maker_titles.set(mt_text(Some(k), "id"), utf16::to_lower(mt_text(Some(k), "title")))
   }
   let out : Array[TripleSearchEntry] = []
   for i, o in options {
@@ -1534,32 +1598,26 @@ fn triple_build_search_index(options : Array[codec::Json], kinds : Array[codec::
       continue
     }
     let ov = Some(o)
-    let raw_maker = settings::text(settings::field(ov, "maker"), "id")
+    let raw_maker = mt_text(mt_field(ov, "maker"), "id")
     let ids_lower : Array[String] = []
-    for item in settings::items(ov, "ids") {
-      if item is codec::Json::String(s) {
-        ids_lower.push(utf16::to_lower(s))
-      }
+    for s in mt_strings(ov, "ids") {
+      ids_lower.push(utf16::to_lower(s))
     }
     let runtimes_lower : Array[String] = []
-    for item in settings::items(ov, "runtimes") {
-      if item is codec::Json::String(s) {
-        runtimes_lower.push(utf16::to_lower(s))
-        runtimes_lower.push(utf16::to_lower(settings::runtime_short(s)))
-        runtimes_lower.push(utf16::to_lower(settings::runtime_label(s)))
-      }
+    for s in mt_strings(ov, "runtimes") {
+      runtimes_lower.push(utf16::to_lower(s))
+      runtimes_lower.push(utf16::to_lower(settings::runtime_short(s)))
+      runtimes_lower.push(utf16::to_lower(settings::runtime_label(s)))
     }
     let profiles_lower : Array[String] = []
-    for item in settings::items(ov, "profiles") {
-      if item is codec::Json::String(s) {
-        profiles_lower.push(utf16::to_lower(s))
-      }
+    for s in mt_strings(ov, "profiles") {
+      profiles_lower.push(utf16::to_lower(s))
     }
     out.push(TripleSearchEntry::{
       option: o,
-      name: utf16::to_lower(settings::text(ov, "name")),
-      model: utf16::to_lower(settings::text(ov, "model")),
-      family: utf16::to_lower(settings::text(ov, "family")),
+      name: utf16::to_lower(mt_text(ov, "name")),
+      model: utf16::to_lower(mt_text(ov, "model")),
+      family: utf16::to_lower(mt_text(ov, "family")),
       maker_id: utf16::to_lower(raw_maker),
       maker_title: collections::ordered_map_get_mapkey(maker_titles, raw_maker).unwrap_or(""),
       ids: ids_lower,
@@ -1570,21 +1628,21 @@ fn triple_build_search_index(options : Array[codec::Json], kinds : Array[codec::
   TripleSearchIndex::{ makers: kinds, entries: out }
 }
 
-fn triple_option_id(o : Option[codec::Json]) -> String {
-  if settings::flag(o, "acpDefault") {
-    "\u{0000}acp-default:" + settings::text(o, "acpProfile")
+fn triple_option_id(o : Option[MtVal]) -> String {
+  if mt_flag(o, "acpDefault") {
+    "\u{0000}acp-default:" + mt_text(o, "acpProfile")
   } else if triple_is_acp_only(o) {
-    "\u{0000}acp-model:" + settings::text(o, "model")
+    "\u{0000}acp-model:" + mt_text(o, "model")
   } else {
-    settings::text(o, "model")
+    mt_text(o, "model")
   }
 }
 
-fn triple_model_of(options : Array[codec::Json], id : String) -> Option[codec::Json] {
+fn triple_model_of(options : Array[MtVal], id : String) -> Option[MtVal] {
   if id.starts_with("\u{0000}acp-default:") {
     let pid = utf16::exact_view(id, start=13)
     for let mut i = 0; i < options.length(); i = i + 1 {
-      if settings::flag(Some(options[i]), "acpDefault") && settings::text(Some(options[i]), "acpProfile") == pid {
+      if mt_flag(Some(options[i]), "acpDefault") && mt_text(Some(options[i]), "acpProfile") == pid {
         return Some(options[i])
       }
     }
@@ -1594,7 +1652,7 @@ fn triple_model_of(options : Array[codec::Json], id : String) -> Option[codec::J
     let mid = utf16::exact_view(id, start=11)
     for let mut i = 0; i < options.length(); i = i + 1 {
       let item = Some(options[i])
-      if !settings::flag(item, "acpDefault") && triple_is_acp_only(item) && settings::text(item, "model") == mid {
+      if !mt_flag(item, "acpDefault") && triple_is_acp_only(item) && mt_text(item, "model") == mid {
         return item
       }
     }
@@ -1602,7 +1660,7 @@ fn triple_model_of(options : Array[codec::Json], id : String) -> Option[codec::J
   }
   for let mut i = 0; i < options.length(); i = i + 1 {
     let item = Some(options[i])
-    if !settings::flag(item, "acpDefault") && !triple_is_acp_only(item) && settings::text(item, "model") == id {
+    if !mt_flag(item, "acpDefault") && !triple_is_acp_only(item) && mt_text(item, "model") == id {
       return item
     }
   }
@@ -1611,7 +1669,7 @@ fn triple_model_of(options : Array[codec::Json], id : String) -> Option[codec::J
       Some(at) if at > 7 => {
         let lead = utf16::exact_view(id, start=7, end=at)
         for let mut i = 0; i < options.length(); i = i + 1 {
-          if settings::text(Some(options[i]), "model") == lead {
+          if mt_text(Some(options[i]), "model") == lead {
             return Some(options[i])
           }
         }
@@ -1630,7 +1688,7 @@ fn triple_model_of(options : Array[codec::Json], id : String) -> Option[codec::J
 fn triple_panel_node(b : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, saved : String, close : () -> Unit, at? : String) -> Unit {
   let at = match at { Some(v2) => v2, None => "" }
 
-  let v = fn() { contents.pick_now(src, station, of) }
+  let v = fn() { contents.pick_now_mt(src, station, of) }
   // (made once it is read: what it reads waited for by the panel before it comes in, @sf.OpenGate, so it opens whole,
   // never in its bones; in its bones, its rows changed under the hand as the sheet rose, the sheet another height on its
   // way up)
@@ -1647,7 +1705,7 @@ fn triple_panel_node(b : view::View, src : sfbase::Source, station : String, of 
 /// in it (contents' `all`, `kind`, `sidekick`); in a sheet or a dialog in the middle of the window, its steps (`at`:
 /// "" its first, "all" all of them by their makers, "kind:" and a maker's id its models, "sidekick" the sidekicks),
 /// capped in units of the theme's standard picker row and shortened to fit the sheet.
-fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, v : () -> Option[codec::Json], saved : String, close : () -> Unit, at : String) -> Unit {
+fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, v : () -> Option[MtVal], saved : String, close : () -> Unit, at : String) -> Unit {
   // (a sheet or a dialog in the middle: the makers, a maker's models a step further, each a step of the panel's;
   // beside what opened it all in the one panel, the makers and a maker's models side by side)
   let sheet = !sf::in_small_panel_node(b)
@@ -1658,7 +1716,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   let tips = sf::panel_tips_of(b)
   // Read the arrays separately so a new draft or quota keeps each unchanged list and its projections.
   let items = fn(key : String) {
-    signals::computed(fn(was) { triple_keep_items(was, settings::items(v(), key)) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/model_triple.pion@stillfail")
+    signals::computed(fn(was) { triple_keep_mt(was, mt_items(v(), key)) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/model_triple.pion@stillfail")
   }
   let options_c = items("options")
   let options = fn() { options_c.get() }
@@ -1687,7 +1745,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         tokens.push(part)
       }
     }
-    let out : Array[codec::Json] = []
+    let out : Array[MtVal] = []
     for entry in search_index_c.get().entries {
       if triple_search_matches(entry, tokens) {
         out.push(entry.option)
@@ -1708,22 +1766,22 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   let combos_src = items("combos")
   // (then those starred, the core's `pins`: one kind of row, kept one list, those used most nearest what opened it)
   let pins_src = items("pins")
-  let pinned_c = signals::computed(fn(_) -> Array[String] { collections::arr_map(pins_src.get(), fn(x) { triple_combo_key(Some(x)) }) }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
-  let combos_c = signals::computed(fn(_) -> Array[codec::Json] {
-    collections::arr_filter(collections::arr_concat(combos_src.get(), pins_src.get()), fn(x) { x is codec::Json::Object(_) && model_of(settings::text(Some(x), "model")) is Some(_) })
+  let pinned_c = signals::computed(fn(_) -> Array[String] { collections::arr_map(pins_src.get(), fn(x) { triple_combo_key_mt(Some(x)) }) }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
+  let combos_c = signals::computed(fn(_) -> Array[MtVal] {
+    collections::arr_filter(collections::arr_concat(combos_src.get(), pins_src.get()), fn(x) { mt_is_obj(Some(x)) && model_of(mt_text(Some(x), "model")) is Some(_) })
   }, same=fn(a, b) { physical_equal(a, b) || (a.is_empty() && b.is_empty()) }, loc="src/sfpages/model_triple.pion@stillfail")
   let combos = fn() { combos_c.get() }
   let liked_src = items("liked")
-  let liked_c = signals::computed(fn(_) -> Array[codec::Json] {
+  let liked_c = signals::computed(fn(_) -> Array[MtVal] {
     collections::arr_filter_map(liked_src.get(), fn(j) {
       match j {
-        codec::Json::String(s) => model_of(s)
+        MtVal::Str(s) | MtVal::Json(codec::Json::String(s)) => model_of(s)
         _ => Option::None
       }
     })
   }, same=fn(a, b) { physical_equal(a, b) || (a.is_empty() && b.is_empty()) }, loc="src/sfpages/model_triple.pion@stillfail")
   let liked = fn() { liked_c.get() }
-  let kind_of = fn(o : codec::Json) -> String { settings::text(settings::field(Some(o), "maker"), "id") }
+  let kind_of = fn(o : MtVal) -> String { mt_text(mt_field(Some(o), "maker"), "id") }
   // all of them in one list while they are few, no level past it (2026-11-10: a station of six models went through
   // 全部模型 and its makers to reach one); more, those used most and starred first and the rest a level further, by
   // their makers, a maker's models a step past them (2026-11-02 用户「我 20 个 provider 你怎么排」)
@@ -1747,27 +1805,27 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   let kind = fn() {
     let ks = kinds()
     let asked = kind_asked()
-    if collections::arr_iter(ks).any(fn(k) { settings::text(Some(k), "id") == asked }) {
+    if collections::arr_iter(ks).any(fn(k) { mt_text(Some(k), "id") == asked }) {
       asked
     } else {
-      match model_of(settings::text(v(), "option")) {
-        Some(o) if collections::arr_iter(ks).any(fn(k) { settings::text(Some(k), "id") == kind_of(o) }) => kind_of(o)
-        _ => collections::opt_map(collections::arr_get(ks, 0), fn(k) { settings::text(Some(k), "id") }).unwrap_or("")
+      match model_of(mt_text(v(), "option")) {
+        Some(o) if collections::arr_iter(ks).any(fn(k) { mt_text(Some(k), "id") == kind_of(o) }) => kind_of(o)
+        _ => collections::opt_map(collections::arr_get(ks, 0), fn(k) { mt_text(Some(k), "id") }).unwrap_or("")
       }
     }
   }
   let kind_open = fn() { !sheet || kind_asked() != triple_no_kind }
   // a maker's models by their series (2026-11-02 用户「要保留模型分组，opus 系列之类的」) where a series has more than
   // one: a name over each of two series of one model each said every name twice (2026-11-10)
-  let series_c = signals::computed(fn(_) -> Array[(String, Array[codec::Json])] {
+  let series_c = signals::computed(fn(_) -> Array[(String, Array[MtVal])] {
     let s = searching()
     let k = if s { "" } else { kind() }
-    let out : Array[(String, Array[codec::Json])] = []
+    let out : Array[(String, Array[MtVal])] = []
     for o in listed() {
       if !s && kind_of(o) != k {
         continue
       }
-      let who = match settings::text(Some(o), "family") {
+      let who = match mt_text(Some(o), "family") {
         "" => sf::t("web-main.model.otherSeries")
         f => f
       }
@@ -1794,7 +1852,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // (no level for the model's own: 2026-11-02 用户「思考深度不再提供默认」)
   let efforts_src = items("efforts")
   let all_efforts_c = signals::computed(fn(_) -> Array[(String, String)] {
-    collections::arr_filter_map(efforts_src.get(), fn(e) { if e is codec::Json::String(e) { Some((e, effort_text(e))) } else { Option::None } })
+    collections::arr_filter_map(efforts_src.get(), fn(e) { match e { MtVal::Str(s) | MtVal::Json(codec::Json::String(s)) => Some((s, effort_text(s))); _ => Option::None } })
   }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
   let all_efforts = fn() { all_efforts_c.get() }
   let kept_effort_c = signals::computed(fn(_) { triple_effort_kept(v()) }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -1803,8 +1861,8 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   let effort_rows = fn() { all_efforts().length() + (if kept_effort() == "" { 0 } else { 1 }) }
   // (none picked, the model's own where its runtime says it: 2026-11-02 用户「能拿到默认档就勾上它」)
   let effort_now = fn() {
-    match settings::text(settings::field(v(), "draft"), "effort") {
-      "" => settings::text(v(), "effortDefault")
+    match mt_text(mt_field(v(), "draft"), "effort") {
+      "" => mt_text(v(), "effortDefault")
       e => e
     }
   }
@@ -1821,13 +1879,13 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("effort", if e == "" { codec::Json::Null } else { codec::Json::String(e) })]; collections::ordered_map_from_array(pairs) }), on_err=back)
   }
   let picked_id_c = signals::computed(fn(_) {
-    let d = settings::field(v(), "draft")
-    let option = settings::text(v(), "option")
+    let d = mt_field(v(), "draft")
+    let option = mt_text(v(), "option")
     // (an ACP agent's rows by their own ids, triple_option_id's: its default model's and one of a name another runtime has)
-    if settings::text(d, "runtime") != "acp" {
+    if mt_text(d, "runtime") != "acp" {
       option
-    } else if settings::text(d, "model") == "" && settings::text(d, "profile") != "" {
-      "\u{0000}acp-default:" + settings::text(d, "profile")
+    } else if mt_text(d, "model") == "" && mt_text(d, "profile") != "" {
+      "\u{0000}acp-default:" + mt_text(d, "profile")
     } else if option != "" && model_of("\u{0000}acp-model:" + option) is Some(_) {
       "\u{0000}acp-model:" + option
     } else {
@@ -1844,7 +1902,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // Width uses the raw option even when an ACP profile supplies the selected row's id.
   let width_choice = signals::computed(fn(_) {
     let pick = v()
-    (settings::text(pick, "option"), triple_other_stations(pick), triple_picked_runtime_note(pick))
+    (mt_text(pick, "option"), triple_other_stations_mt(pick), triple_picked_runtime_note(pick))
   }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
   let names_w_c = signals::computed(fn(_) {
     if sheet {
@@ -1864,28 +1922,28 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   let combo_selected = fn() -> Bool {
     let cs = combos()
     for let mut i = 0; i < cs.length(); i = i + 1 {
-      if settings::flag(Some(cs[i]), "selected") {
+      if mt_flag(Some(cs[i]), "selected") {
         return true
       }
     }
     false
   }
-  let has_speed = fn() { settings::flag(v(), "fastAvailable") || settings::flag(v(), "fastUnavailable") }
+  let has_speed = fn() { mt_flag(v(), "fastAvailable") || mt_flag(v(), "fastUnavailable") }
   let all_speeds = fn() -> Array[(String, String)] {
     let cs = [("standard", sf::t("web-main.model.standard")), ("fast", "Fast")]
-    if settings::flag(v(), "ultrafastAvailable") {
+    if mt_flag(v(), "ultrafastAvailable") {
       cs.push(("ultrafast", "Ultrafast"))
     }
     cs
   }
   let all_contexts = fn() -> Array[(String, String)] {
-    collections::arr_map(settings::items(v(), "contexts"), fn(o) { (settings::text(Some(o), "id"), settings::text(Some(o), "text")) })
+    collections::arr_map(mt_items(v(), "contexts"), fn(o) { (mt_text(Some(o), "id"), mt_text(Some(o), "text")) })
   }
   // (what else it runs with, a line each under how hard it thinks beside what opened it: how fast, how much context, which
   // sidekick, how it is shown; triple_run_chips's "column". What it runs on stays at the foot beside who runs it)
   let run_lines = fn() {
     let p = v()
-    (if has_speed() { 1 } else { 0 }) + (if all_contexts().is_empty() { 0 } else { 1 }) + (if settings::items(p, "sidekicks").is_empty() { 0 } else { 1 }) + (if settings::flag(p, "claudeModeAvailable") { 1 } else { 0 }) + (if settings::flag(p, "agyFileInputAvailable") { 1 } else { 0 })
+    (if has_speed() { 1 } else { 0 }) + (if all_contexts().is_empty() { 0 } else { 1 }) + (if mt_items(p, "sidekicks").is_empty() { 0 } else { 1 }) + (if mt_flag(p, "claudeModeAvailable") { 1 } else { 0 }) + (if mt_flag(p, "agyFileInputAvailable") { 1 } else { 0 })
   }
   let has_params = fn() { effort_rows() > 0 || has_speed() || (!sheet && run_lines() > 0) || (sheet && !all_contexts().is_empty()) }
   let search_step = fn(delta : Int) {
@@ -1917,7 +1975,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       Some(o) if !f && !lk.contains(o) && !combo_selected() => now_used.push(picked())
       _ => ()
     }
-    let now_liked = collections::arr_map(lk, fn(o) { settings::text(Some(o), "model") })
+    let now_liked = collections::arr_map(lk, fn(o) { mt_text(Some(o), "model") })
     match contents.first {
       Some(was) => {
         // (one starred a level further is with them once come back; in the one list of a few it stays where it is)
@@ -1948,10 +2006,10 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     }
   }
   // (the rest of a few, past them in the same list, in the core's order)
-  let others = fn() -> Array[codec::Json] {
+  let others = fn() -> Array[MtVal] {
     if flat() {
       let (used, lk) = first_ids()
-      collections::arr_filter(options(), fn(o) { !used.contains(settings::text(Some(o), "model")) && !lk.contains(settings::text(Some(o), "model")) })
+      collections::arr_filter(options(), fn(o) { !used.contains(mt_text(Some(o), "model")) && !lk.contains(mt_text(Some(o), "model")) })
     } else {
       []
     }
@@ -1960,7 +2018,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // whatever goes with it is changed to under it, else its model's own row, else a configuration of its model)
   let same_model = fn() -> Option[String] {
     for x in combos() {
-      if settings::text(Some(x), "model") == picked() { return Some(triple_combo_key(Some(x))) }
+      if mt_text(Some(x), "model") == picked() { return Some(triple_combo_key_mt(Some(x))) }
     }
     None
   }
@@ -1979,15 +2037,15 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         let (used, starred) = first_ids()
         let pinned = pinned_c.get()
         collections::arr_filter_map(combos(), fn(x) {
-          let (k, id) = (triple_combo_key(Some(x)), settings::text(Some(x), "model"))
+          let (k, id) = (triple_combo_key_mt(Some(x)), mt_text(Some(x), "model"))
           if ks.contains(k) && !pinned.contains(k) && (used.contains(id) || starred.contains(id)) { Some(k) } else { None }
         })
       }
       Option::None => {
         let ks = collections::arr_filter_map(combos(), fn(x) {
-          if pinned_c.get().contains(triple_combo_key(Some(x))) { return None }
-          match model_of(settings::text(Some(x), "model")) {
-            Some(o) if settings::flag(Some(o), "liked") && triple_combo_is_usual(Some(x), settings::field(Some(o), "usual")) => Some(triple_combo_key(Some(x)))
+          if pinned_c.get().contains(triple_combo_key_mt(Some(x))) { return None }
+          match model_of(mt_text(Some(x), "model")) {
+            Some(o) if mt_flag(Some(o), "liked") && triple_combo_is_usual(Some(x), mt_field(Some(o), "usual")) => Some(triple_combo_key_mt(Some(x)))
             _ => Option::None
           }
         })
@@ -1998,14 +2056,14 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   }
   let lit_key = fn() -> String {
     for x in combos() {
-      if settings::flag(Some(x), "selected") {
-        let k = triple_combo_key(Some(x))
+      if mt_flag(Some(x), "selected") {
+        let k = triple_combo_key_mt(Some(x))
         return if said_twice().contains(k) { "model/" + picked() } else { k }
       }
     }
     // (one with no row here, taken out since it was pressed or pressed a level further, is told by its model's)
     let (key, model) = contents.pressed.get()
-    let there = if key.starts_with("model/") { own_row() } else { collections::arr_iter(combos()).any(fn(x) { triple_combo_key(Some(x)) == key }) }
+    let there = if key.starts_with("model/") { own_row() } else { collections::arr_iter(combos()).any(fn(x) { triple_combo_key_mt(Some(x)) == key }) }
     if key != "" && model == picked() && there { return key }
     if own_row() { return "model/" + picked() }
     same_model().unwrap_or("model/" + picked())
@@ -2051,7 +2109,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       if collections::arr_last(used) is Some(id) { return "model/" + id }
       if picked() != "" && !own_row() && same_model() is None { return "model/" + picked() }
       match (collections::arr_get(combos(), 0), collections::arr_last(collections::arr_filter_map(starred, model_of)), collections::arr_last(others())) {
-        (Some(x), _, _) => return triple_combo_key(Some(x))
+        (Some(x), _, _) => return triple_combo_key_mt(Some(x))
         (None, Some(o), _) | (None, None, Some(o)) => return "model/" + triple_option_id(Some(o))
         _ => ()
       }
@@ -2059,8 +2117,8 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     // (at the first level the configuration it runs on exactly, where one is, else its model)
     if !all() {
       for x in combos() {
-        if settings::flag(Some(x), "selected") {
-          return triple_combo_key(Some(x))
+        if mt_flag(Some(x), "selected") {
+          return triple_combo_key_mt(Some(x))
         }
       }
     }
@@ -2141,7 +2199,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     let est_of = fn(k : String) -> Option[Double] {
       guard k.starts_with("model/") else { return Some(row_h()) }
       let id = utf16::exact_view(k, start=6)
-      if settings::text(settings::field(model_of(id), "spent"), "text") != "" { Some(model_h(true)) } else { Option::None }
+      if mt_text(mt_field(model_of(id), "spent"), "text") != "" { Some(model_h(true)) } else { Option::None }
     }
     let room = sf::panel_list_node(parent, fn() { keys_c.get() }, shape=fn(k) {
       if k.starts_with("series/") {
@@ -2223,9 +2281,9 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // the makers, a row each: its mark, its name, how many of the models it makes; the one browsed lit
   let kind_rows = fn(parent : view::View, most : () -> Double) {
     scroll(parent, most, false, fn(col) {
-      col.each(kinds, fn(k) { settings::text(Some(k), "id") }, at_once=true, fn(r, k) {
-        let id = settings::text(Some(k.untracked()), "id")
-        let title = fn() { settings::text(Some(k.get()), "title") }
+      col.each(kinds, fn(k) { mt_text(Some(k), "id") }, at_once=true, fn(r, k) {
+        let id = mt_text(Some(k.untracked()), "id")
+        let title = fn() { mt_text(Some(k.get()), "title") }
         let on = fn() { kind_open() && id == kind() }
         triple_option_node(r, title, on, fn(row) {
           row.box(fn(m) {
@@ -2236,8 +2294,9 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
           sf::words_node(row, title, fn() { if on() { triple_picked } else { triple_words } }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
         }, trail=fn(e) {
           sf::words_node(e, fn() {
-            match settings::field(Some(k.get()), "count") {
-              Some(codec::Json::Number(n, _)) => n.to_int().to_string()
+            match mt_field(Some(k.get()), "count") {
+              Some(MtVal::Int(n)) => n.to_int().to_string()
+              Some(MtVal::Num(n)) | Some(MtVal::Json(codec::Json::Number(n, _))) => n.to_int().to_string()
               _ => ""
             }
           }, fn() { triple_usual }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -2278,7 +2337,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // back till it has gone (`held_back`), coming in then as the rest move to their places: never shown over the one
   // leaving, the user, 2026-11-13: 「去掉后要有补位（如果有的话），还要有动效」; said as the first level is made,
   // first_level's)
-  let leaving : signals::Signal[collections::OrderedMap[String, codec::Json]] = signals::signal(collections::ordered_map_new())
+  let leaving : signals::Signal[collections::OrderedMap[String, MtVal]] = signals::signal(collections::ordered_map_new())
   let held_back : signals::Signal[Array[String]] = signals::signal([])
   let shown_order : signals::Ref[Array[String]] = signals::ref_new([])
   let combos_shown = fn(keys : Array[String]) -> Array[String] {
@@ -2339,7 +2398,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     let ot = others()
     // (the models no runtime installed here runs, left out: a way to list them, dimmed, after the rest of the models;
     // 2026-12-18 用户「因为运行时不支持而不能用的模型也应该默认隐藏或者灰掉，可以给一个选项显示出来」)
-    let unrunnable = settings::number(v(), "unrunnable") > 0.0
+    let unrunnable = mt_number(v(), "unrunnable") > 0.0
     if !ot.is_empty() || unrunnable {
       let ks = collections::arr_map(ot, fn(o) { "model/" + triple_option_id(Some(o)) })
       if unrunnable {
@@ -2359,7 +2418,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
 
     }
     // (none of this station's, its other stations' not asked: said so, and where they are, never a blank column)
-    if out.is_empty() && triple_other_stations(v()) && !settings::flag(v(), "otherStations") {
+    if out.is_empty() && triple_other_stations_mt(v()) && !mt_flag(v(), "otherStations") {
       out.push("none/here")
     }
     out
@@ -2369,7 +2428,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       sf::style_node(room, fn() { triple_room() }, loc="src/sfpages/model_triple.pion@stillfail")
       // (one taken out: leaving where it was till leave_ms past the change that took it out, the next come at that
       // change held back as long)
-      let (keyed, previous, latest) = triple_combo_changes(combos)
+      let (keyed, previous, latest) = triple_combo_changes_mt(combos)
       // The list can react to a draft before this observer runs. Publish the new keys together with the
       // departing and incoming keys so a removal cannot discard a row before its fade begins.
       let shown = signals::signal(signals::untracked(keyed), same=fn(a, b) { a == b })
@@ -2379,7 +2438,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         let was = previous.v
         let now = latest.v
         previous.v = now
-        let gone : Array[(String, codec::Json)] = []
+        let gone : Array[(String, MtVal)] = []
         { let it = collections::ordered_map_iter_lazy(was); while true { match (it.next)() { Some((k, x)) => {
           if !collections::ordered_map_contains_mapkey(now, k) {
             gone.push((k, x))
@@ -2430,14 +2489,14 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         // maker's models are (model_rows, kind_rows): rows making their way in and out there were held still part of the
         // way by the column of how hard it thinks beside them, then pushed the panel on, a second change of one press
         // (switches_still's newchat-station-models); in a sheet, nothing beside them, its rows make their way as ever)
-        scrolled.pick(at_once=true, fn() { !sheet && settings::flag(v(), "otherStations") }, fn(scrolled, _) {
+        scrolled.pick(at_once=true, fn() { !sheet && mt_flag(v(), "otherStations") }, fn(scrolled, _) {
           let back = sf::lit_apart
           let col = scrolled.box(fn(c) {
             sf::style_node(c, fn() { triple_first_rows() }, loc="src/sfpages/model_triple.pion@stillfail")
             c.margin(.Is(if up { (0.0, -back, 0.0, 0.0) } else { (0.0, 0.0, 0.0, -back) }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
           }, loc="src/sfpages/model_triple.pion@stillfail")
           // (its combos by key once: each row reads its own, told only as that one changes)
-          let combos_by = col.keyed_by(combos, fn(x) { triple_combo_key(Some(x)) })
+          let combos_by = col.keyed_by(combos, fn(x) { triple_combo_key_mt(Some(x)) })
           col.each(first_keys, fn(k) { k }, fn(r, k) {
             let k = k.untracked()
             // (each with the room between it and the next in its own, on its side towards the panel's far end from what
@@ -2468,19 +2527,19 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
               }, loc="src/sfpages/model_triple.pion@stillfail")
               |> ignore
             } else if k.starts_with("unrunnable/") {
-              let shows = fn() { settings::flag(v(), "showUnrunnable") }
+              let shows = fn() { mt_flag(v(), "showUnrunnable") }
               let words = fn() {
                 if shows() {
                   sf::t("web-main.model.hideUnrunnable")
                 } else {
-                  sf::t("web-main.model.showUnrunnable", args=[("count", settings::number(v(), "unrunnable").to_int().to_string())])
+                  sf::t("web-main.model.showUnrunnable", args=[("count", mt_number(v(), "unrunnable").to_int().to_string())])
                 }
               }
               triple_option_node(r, words, fn() { false }, fn(row) {
                 sf::icon_node(row, if shows() { "eye-off" } else { "eye" }, 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
                 sf::words_node(row, words, fn() { triple_muted_lines }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
               }, checks=false, press=fn() {
-                let on = !settings::flag(signals::untracked(v), "showUnrunnable")
+                let on = !mt_flag(signals::untracked(v), "showUnrunnable")
                 pick_view(src, station, of, contents, "showUnrunnable", on)
               })
               |> ignore
@@ -2493,7 +2552,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
                   Option::None => collections::ordered_map_get_mapkey(leaving.get(), k)
                 }
               }
-              let last : signals::Ref[codec::Json] = signals::ref_new(signals::untracked(combo).unwrap_or(codec::Json::Null))
+              let last : signals::Ref[MtVal] = signals::ref_new(signals::untracked(combo).unwrap_or(MtVal::Json(codec::Json::Null)))
               let x = fn() {
                 match combo() {
                   Some(c) => {
@@ -2514,7 +2573,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
               // (the row lit says how it runs as it is changed under it: the one place that is said)
               let held = fn() { lit(k) }
               let pinned = fn() { pinned_c.get().contains(k) }
-              triple_combo_row_node(held=held, pinned=pinned, r, src, station, of, contents, v, x, fn() { model_of(settings::text(x(), "model")) }, names_w, saved, close, able=fn() { !gone() })
+              triple_combo_row_node(held=held, pinned=pinned, r, src, station, of, contents, v, x, fn() { model_of(mt_text(x(), "model")) }, names_w, saved, close, able=fn() { !gone() })
               brought(r, k)
             }
             if !up {
@@ -2647,7 +2706,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     let pending : signals::Signal[Option[Int]] = signals::signal(Option::None)
     let req_seq : signals::Ref[Int] = signals::ref_new(0)
     let settled_seq : signals::Ref[Int] = signals::ref_new(0)
-    let server_idx = fn() { if settings::flag(v(), "otherStations") { 1 } else { 0 } }
+    let server_idx = fn() { if mt_flag(v(), "otherStations") { 1 } else { 0 } }
     parent.reacts(at_start=false, server_idx, fn(srv) {
       if settled_seq.v == req_seq.v && signals::untracked(fn() { pending.get() }) == Some(srv) {
         pending.set(Option::None)
@@ -2677,7 +2736,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // beside what opened it, its title (and its search) over the models (heads_itself); the choice of whose models in
   // the title's place where another station could lend some
   let models_head = fn(parent : view::View) {
-    parent.pick(fn() { triple_other_stations(v()) }, fn(y, scoped) {
+    parent.pick(fn() { triple_other_stations_mt(v()) }, fn(y, scoped) {
       if scoped {
         // (the choice and the search on one wrapping row: search sits immediately to the right of the scope choice
         // and fills remaining width when there is room, wrapping cleanly below only on narrow widths / large English text)
@@ -2765,13 +2824,13 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       if !all_contexts().is_empty() {
         w = sf::dmax(w, line(h_context, collections::arr_map(all_contexts(), fn(c) { c.1 })))
       }
-      if !settings::items(p, "sidekicks").is_empty() {
-        w = sf::dmax(w, line(sf::t("web-main.model.sidekick"), collections::arr_map(settings::items(p, "sidekicks"), fn(k) { settings::text(Some(k), "text") })))
+      if !mt_items(p, "sidekicks").is_empty() {
+        w = sf::dmax(w, line(sf::t("web-main.model.sidekick"), collections::arr_map(mt_items(p, "sidekicks"), fn(k) { mt_text(Some(k), "text") })))
       }
-      if settings::flag(p, "claudeModeAvailable") {
+      if mt_flag(p, "claudeModeAvailable") {
         w = sf::dmax(w, line(sf::t("web-main.model.claudeMode"), ["Print", "TUI"]))
       }
-      if settings::flag(p, "agyFileInputAvailable") {
+      if mt_flag(p, "agyFileInputAvailable") {
         w = sf::dmax(w, line(sf::t("web-main.model.agyFileInput"), [sf::t("web-main.model.agyFileInputDirect"), sf::t("web-main.model.agyFileInputFile")]))
       }
     }
@@ -2845,7 +2904,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         }
         // On the first level the station choice takes the place of the Frequent heading. Keep the same choice
         // when a change of scope takes us from a short list to one with an All models step or back.
-        let scoped = fn() { triple_other_stations(v()) }
+        let scoped = fn() { triple_other_stations_mt(v()) }
         let offers_all = fn() { at == "" && !flat() && !all() }
         let has_head = fn() { scoped() || (at == "" && !flat()) }
         if at == "" {
@@ -2890,7 +2949,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
           d.box(fn(l) { sf::style_node(l, fn() { triple_panel_rule_h() }, loc="src/sfpages/model_triple.pion@stillfail") }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
         }, loc="src/sfpages/model_triple.pion@stillfail")
         |> ignore
-        body.show(fn() { all_efforts().is_empty() && settings::text(v(), "effortNote") != "" }, fn(x) { triple_effort_note_node(x, v, true) }, loc="src/sfpages/model_triple.pion@stillfail")
+        body.show(fn() { all_efforts().is_empty() && mt_text(v(), "effortNote") != "" }, fn(x) { triple_effort_note_node(x, v, true) }, loc="src/sfpages/model_triple.pion@stillfail")
         body.show(at_once=true, fn() { kept_effort() != "" }, kept_effort_node, loc="src/sfpages/model_triple.pion@stillfail")
         // its name and a stop for each level on one row across the sheet, the one it is at said in the thumb (stops):
         // as many levels as a model has on one line in any language, nothing opened over the sheet to pick one
@@ -3049,13 +3108,13 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         |> ignore
       }
     }, loc="src/sfpages/model_triple.pion@stillfail")
-    let has_borrow = fn() { settings::field(v(), "borrow") is Some(codec::Json::Object(_)) }
-    let has_force = fn() { !has_borrow() && settings::text(v(), "force") != "" }
-    let has_safe_block = fn() { of != "new" && settings::field(v(), "safeModeBlock") is Some(codec::Json::Object(_)) }
-    let pending = fn() { settings::number(v(), "pendingStations").to_int() }
+    let has_borrow = fn() { mt_is_obj(mt_field(v(), "borrow")) }
+    let has_force = fn() { !has_borrow() && mt_text(v(), "force") != "" }
+    let has_safe_block = fn() { of != "new" && mt_is_obj(mt_field(v(), "safeModeBlock")) }
+    let pending = fn() { mt_number(v(), "pendingStations").to_int() }
     // (the model's allowance used up here, other stations with some left: which to run on, this one until chosen)
-    let has_stay = fn() { !has_borrow() && settings::field(v(), "stay") is Some(codec::Json::Object(_)) }
-    let where_at = fn() { settings::field(v(), if has_borrow() { "borrow" } else { "stay" }) }
+    let has_stay = fn() { !has_borrow() && mt_is_obj(mt_field(v(), "stay")) }
+    let where_at = fn() { mt_field(v(), if has_borrow() { "borrow" } else { "stay" }) }
     let has_under = fn() { pending() > 0 || has_borrow() || has_stay() || has_force() || has_safe_block() }
     if !sheet {
       all_of.show(has_under, fn(d) {
@@ -3077,12 +3136,12 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     // confirming
     all_of.show(fn() { has_borrow() || has_stay() }, fn(n) {
       sf::style_node(n, fn() { triple_borrow() }, loc="src/sfpages/model_triple.pion@stillfail")
-      let there = fn() { settings::field(where_at(), "station") }
-      let named = fn() { settings::text(there(), "name") != "" }
+      let there = fn() { mt_field(where_at(), "station") }
+      let named = fn() { mt_text(there(), "name") != "" }
       let ways = fn() -> Array[sfbase::StationChoice] {
-        collections::arr_map(settings::items(where_at(), "at"), fn(s) {
+        collections::arr_map(mt_items(where_at(), "at"), fn(s) {
           let s = Some(s)
-          sfbase::StationChoice::{ station: settings::text(s, "station"), name: settings::text(s, "name"), emoji: settings::text(s, "emoji"), icon: settings::text(s, "icon") }
+          sfbase::StationChoice::{ station: mt_text(s, "station"), name: mt_text(s, "name"), emoji: mt_text(s, "emoji"), icon: mt_text(s, "icon") }
         })
       }
       n.show(named, fn(s) {
@@ -3095,19 +3154,19 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
           // (several stations have it: the one to go to chosen here, its mark where the words under it start: the
           // chooser's own room out to the left)
           line.margin(.Is((-8.0, 0.0, 0.0, 0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-          sfbase::station_choice_node(line, ways, fn() { settings::text(there(), "station") }, fn(at) {
+          sfbase::station_choice_node(line, ways, fn() { mt_text(there(), "station") }, fn(at) {
             pick_draft(src, station, of, contents, collections::ordered_map_from_array([("elsewhere", codec::Json::String(at))]))
           }, title=sf::t("web-pages.stations.move.choose"), label=fn(name) { sf::t("web-pages.stations.move.choose") + ": " + name }, chooser=true, loc="src/sfpages/model_triple.pion@stillfail")
         }, loc="src/sfpages/model_triple.pion@stillfail")
       }, loc="src/sfpages/model_triple.pion@stillfail")
       sf::words_node(n, fn() {
         let borrow = where_at()
-        if has_borrow() && !settings::flag(borrow, "allowed") {
-          settings::text(borrow, "why")
+        if has_borrow() && !mt_flag(borrow, "allowed") {
+          mt_text(borrow, "why")
         } else if named() {
-          settings::text(borrow, "there")
+          mt_text(borrow, "there")
         } else {
-          settings::text(borrow, "note")
+          mt_text(borrow, "note")
         }
       }, fn() { triple_borrow_note }, loc="src/sfpages/model_triple.pion@stillfail")
       |> ignore
@@ -3122,7 +3181,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       }
       sf::style_node(n, fn() { triple_force_warn() }, loc="src/sfpages/model_triple.pion@stillfail")
       sf::icon_node(n, "exclamation-triangle", 16.0, .By(fn() { sf::theme().p.warn_ink }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-      sf::words_node(n, fn() { settings::text(v(), "force") }, fn() { ui::text_style(size=.Meta, color=.WarnInk, wrap=true) }, loc="src/sfpages/model_triple.pion@stillfail")
+      sf::words_node(n, fn() { mt_text(v(), "force") }, fn() { ui::text_style(size=.Meta, color=.WarnInk, wrap=true) }, loc="src/sfpages/model_triple.pion@stillfail")
       .grow(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail")
       .shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail")
       .basis(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail")
@@ -3145,7 +3204,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
           }), loc="src/sfpages/model_triple.pion@stillfail")
           |> ignore
         }
-        safe_mode_inline_hint_node(n, src, fn() { station }, fn() { "" }, fn() { settings::field(v(), "safeModeBlock") }, fn(route) {
+        safe_mode_inline_hint_node(n, src, fn() { station }, fn() { "" }, fn() { mt_safe_mode_json(mt_field(v(), "safeModeBlock")) }, fn(route) {
           close()
           triple_close_left(station, of, contents)
           sfbase::open_page(.Setting(route))
@@ -3163,7 +3222,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
 /// under it, and each frequent combination's name with how it runs, so the panel stays one width whichever option or
 /// setting is toggled in it (triple_body_node's). `cur_note`: what the picked row says after its name
 /// (triple_picked_runtime_note).
-fn triple_names_w(v : view::View, opts : Array[codec::Json], cur_id : String, has_borrow : Bool, combos : Array[codec::Json], efforts : Array[(String, String)], cur_note? : String) -> Double {
+fn triple_names_w(v : view::View, opts : Array[MtVal], cur_id : String, has_borrow : Bool, combos : Array[MtVal], efforts : Array[(String, String)], cur_note? : String) -> Double {
   let cur_note = match cur_note { Some(s) => s, None => "" }
   v.words_redone() |> ignore
   let ui = sf::node_sp(v, sf::theme().t.ui)
@@ -3177,11 +3236,11 @@ fn triple_names_w(v : view::View, opts : Array[codec::Json], cur_id : String, ha
   let level_w = collections::arr_fold(efforts, 0.0, fn(m, e) { sf::dmax(m, note_w(e.1)) })
   // New cores omit null `usualMost` on wire; detect them once across options so missing fields on a new core mean
   // "nothing to show" rather than falling back to the older-core `level_w` reservation.
-  let has_usual_most = collections::arr_iter(opts).any(fn(o) { settings::field(Some(o), "usualMost") is Some(_) })
+  let has_usual_most = collections::arr_iter(opts).any(fn(o) { mt_field(Some(o), "usualMost") is Some(_) })
   let names = collections::arr_fold(opts, 0.0, fn(m, o) {
     let ov = Some(o)
-    let is_cur = cur_id != "" && settings::text(ov, "model") == cur_id
-    let name_str = settings::text(ov, "name")
+    let is_cur = cur_id != "" && mt_text(ov, "model") == cur_id
+    let name_str = mt_text(ov, "name")
     let name_picked_w = sf::node_words_w(name_str, ui, weight=500) + (if is_cur && cur_note != "" { ui::Space::px(.S1_5) + note_w(cur_note) } else { 0.0 })
     let row_w = if is_cur && !has_borrow {
       // Current row hides `usualText` but its runtime note (triple_model_row_node) and cannot become non-current
@@ -3189,18 +3248,18 @@ fn triple_names_w(v : view::View, opts : Array[codec::Json], cur_id : String, ha
       name_picked_w + check_reserve
     } else {
       // Current row hides its live drafted `usualText`; when borrowable models exist, reserve only its non-current `usualMost`.
-      let said = if is_cur { "" } else { settings::text(ov, "usualText") }
-      let opt_usual_w = match settings::field(ov, "usualMost") {
-        Some(codec::Json::String(most)) if most != "" =>
+      let said = if is_cur { "" } else { mt_text(ov, "usualText") }
+      let opt_usual_w = match mt_field(ov, "usualMost") {
+        Some(MtVal::Str(most)) | Some(MtVal::Json(codec::Json::String(most))) if most != "" =>
         if said == "" || most == said { note_w(most) } else { sf::dmax(note_w(most), note_w(said)) }
-        Some(codec::Json::String(_)) | Some(codec::Json::Null) => if said == "" { 0.0 } else { note_w(said) }
+        Some(MtVal::Str(_)) | Some(MtVal::Json(codec::Json::String(_))) | Some(MtVal::Json(codec::Json::Null)) => if said == "" { 0.0 } else { note_w(said) }
         _ =>
         if has_usual_most {
           if said == "" { 0.0 } else { note_w(said) }
         } else if said == "" {
           level_w
         } else {
-          let own = match settings::text(settings::field(ov, "usual"), "effort") {
+          let own = match mt_text(mt_field(ov, "usual"), "effort") {
             "" => 0.0
             e => note_w(effort_text(e))
           }
@@ -3210,14 +3269,14 @@ fn triple_names_w(v : view::View, opts : Array[codec::Json], cur_id : String, ha
       let name_w = sf::node_words_w(name_str, ui)
       sf::dmax(name_picked_w + check_reserve, if opt_usual_w > 0.0 { name_w + ui::Space::px(.S1_5) + opt_usual_w } else { name_w })
     }
-    sf::dmax(sf::dmax(m, row_w), spent_w(settings::text(settings::field(ov, "spent"), "text")))
+    sf::dmax(sf::dmax(m, row_w), spent_w(mt_text(mt_field(ov, "spent"), "text")))
   })
   // (and the configurations used most: a picked name with how it runs after it)
 
   collections::arr_fold(combos, names, fn(m, x) {
     let x = Some(x)
-    let how = settings::text(x, "text")
-    let name_w = sf::node_words_w(settings::text(x, "name"), ui, weight=500)
+    let how = mt_text(x, "text")
+    let name_w = sf::node_words_w(mt_text(x, "name"), ui, weight=500)
     sf::dmax(m, if how == "" { name_w } else { name_w + ui::Space::px(.S1_5) + note_w(how) })
   })
   .ceil()
@@ -3318,9 +3377,9 @@ fn triple_diag_words(text : String, limit : Int) -> String {
 }
 
 /// Read the live picker while the panel is open. A check can finish while the user reads it.
-fn triple_effort_details(body : view::View, v : () -> Option[codec::Json]) -> Unit {
-  let note = fn() { settings::text(v(), "effortNote") }
-  let details = fn() { settings::items(v(), "effortDetails") }
+fn triple_effort_details(body : view::View, v : () -> Option[MtVal]) -> Unit {
+  let note = fn() { mt_text(v(), "effortNote") }
+  let details = fn() { mt_items(v(), "effortDetails") }
   body.show(at_once=true, fn() { note() != "" }, fn(col) {
     sf::style_node(col, fn() { ui::css("w=Full pt=S0_5 pb=S3 gap=S2").then(sf::panel_words_in_node(col)) }, loc="src/sfpages/model_triple.pion@stillfail")
     sf::words_node(col, note, fn() { ui::text_style(size=.Ui, color=.Fg, w=.Full, wrap=true) }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -3333,7 +3392,7 @@ fn triple_effort_details(body : view::View, v : () -> Option[codec::Json]) -> Un
         let size = sf::node_sp(lines, sf::theme().t.meta)
         let mut width = 0.0
         for item in details() {
-          width = sf::dmax(width, sf::node_words_w(settings::text(Some(item), "label"), size, weight=400))
+          width = sf::dmax(width, sf::node_words_w(mt_text(Some(item), "label"), size, weight=400))
         }
         sf::dmin(104.0, width.ceil() + 1.0)
       })
@@ -3344,10 +3403,10 @@ fn triple_effort_details(body : view::View, v : () -> Option[codec::Json]) -> Un
         row.box(fn(key) {
           sf::style_node(key, fn() { ui::css("align=AStart") }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
           key.width(.By(fn() { Some(label_w.get()) }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-          sf::words_node(key, fn() { triple_diag_words(settings::text(item(), "label"), 14) }, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=true) }, loc="src/sfpages/model_triple.pion@stillfail")
+          sf::words_node(key, fn() { triple_diag_words(mt_text(item(), "label"), 14) }, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=true) }, loc="src/sfpages/model_triple.pion@stillfail")
           .max_width(.By(fn() { Some(label_w.get()) }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
         }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-        sf::words_node(row, fn() { triple_diag_words(settings::text(item(), "value"), 14) }, fn() { ui::text_style(size=.Meta, color=.Fg, wrap=true) }, loc="src/sfpages/model_triple.pion@stillfail")
+        sf::words_node(row, fn() { triple_diag_words(mt_text(item(), "value"), 14) }, fn() { ui::text_style(size=.Meta, color=.Fg, wrap=true) }, loc="src/sfpages/model_triple.pion@stillfail")
         .grow(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       }, loc="src/sfpages/model_triple.pion@stillfail")
     }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -3361,7 +3420,8 @@ fn triple_effort_details(body : view::View, v : () -> Option[codec::Json]) -> Un
 /// rest a line each under how hard it thinks, so the foot never holds the panel wider than its columns.
 fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, close : () -> Unit, saved : String, at : String, part? : String) -> Unit {
   let part = match part { Some(v) => v, None => "" }
-  let v = fn() { contents.pick_now(src, station, of) }
+  let v = fn() { contents.pick_now_mt(src, station, of) }
+  let v_raw = fn() { contents.pick_now(src, station, of) }
   let sheet = !contents.small
   let column = !sheet && part == "column"
   let line = sheet || column
@@ -3377,12 +3437,12 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
         row
       }
       let who = triple_chip_node(line=sheet, column=column, host, sf::t("web-main.model.account"), fn() {
-        match settings::text(v(), "who") {
+        match mt_text(v(), "who") {
           w if w != "" && w != every => if sheet { triple_diag_words(w, 8) } else { w }
           _ => if sheet { triple_every_account(v()) } else { every }
         }
       }, fn(c) { accounts(.Node(c)) }, look=fn() {
-        match settings::text(v(), "whoLevel") {
+        match mt_text(v(), "whoLevel") {
           "amber" => if sheet { triple_cell_amber } else { triple_who_amber }
           "red" => if sheet { triple_cell_red } else { triple_who_red }
           _ => if sheet { triple_cell_name } else { triple_who_name }
@@ -3400,15 +3460,15 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
   let side_part = fn() {
     // which sidekick runs with the model on Devin Fusion: its name and the one picked; pressed, a level of
     // `副模型 × 思考深度` (triple_sidekick_node)
-    row.show(fn() { !settings::items(v(), "sidekicks").is_empty() }, fn(x) {
+    row.show(fn() { !mt_items(v(), "sidekicks").is_empty() }, fn(x) {
       if line { sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail") }
       let head = sf::t("web-main.model.sidekick")
-      let now = fn() { settings::text(v(), "sidekickNow") }
+      let now = fn() { mt_text(v(), "sidekickNow") }
       let picked = fn() {
-        let sks = settings::items(v(), "sidekicks")
+        let sks = mt_items(v(), "sidekicks")
         let cur = now()
         for let mut i = 0; i < sks.length(); i = i + 1 {
-          if settings::text(Some(sks[i]), "id") == cur {
+          if mt_text(Some(sks[i]), "id") == cur {
             return Some(sks[i])
           }
         }
@@ -3416,12 +3476,12 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
       }
       triple_chip_node(line=sheet, column=column, x, head, fn() {
         match picked() {
-          Some(sk) => settings::text(Some(sk), "text")
+          Some(sk) => mt_text(Some(sk), "text")
           None => sf::t("web-main.model.sidekickNone")
         }
       }, maker=fn() {
         match picked() {
-          Some(sk) => settings::text(settings::field(Some(sk), "maker"), "id")
+          Some(sk) => mt_text(mt_field(Some(sk), "maker"), "id")
           None => ""
         }
       }, mark=fn() { if now() != "" { "devin" } else { "" } }, fn(_) {
@@ -3439,10 +3499,10 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
     }, loc="src/sfpages/model_triple.pion@stillfail")
   }
   let mode_part = fn() {
-    row.show(fn() { settings::flag(v(), "claudeModeAvailable") }, fn(x) {
+    row.show(fn() { mt_flag(v(), "claudeModeAvailable") }, fn(x) {
       if line { sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail") }
       let head = sf::t("web-main.model.claudeMode")
-      let now = fn() { if settings::flag(settings::field(v(), "draft"), "tui") { "TUI" } else { "Print" } }
+      let now = fn() { if mt_flag(mt_field(v(), "draft"), "tui") { "TUI" } else { "Print" } }
       triple_chip_node(line=sheet, column=column, x, head, now, option_count=fn() { 3 }, words_min_w=fn(b) {
         if line {
           0.0
@@ -3453,7 +3513,7 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
         }
       }, fn(c) {
         let active = signals::untracked(now)
-        let default_tui = settings::flag(signals::untracked(v), "defaultTui")
+        let default_tui = mt_flag(signals::untracked(v), "defaultTui")
         sf::menu([Some(sf::menu_item_of("Print", fn() { pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("tui", codec::Json::False)]; collections::ordered_map_from_array(pairs) })) }, chosen=active == "Print")), Some(sf::menu_item_of("TUI", fn() { pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("tui", codec::Json::True)]; collections::ordered_map_from_array(pairs) })) }, chosen=active == "TUI")), Option::None, Some(sf::menu_item_of(sf::t("web-main.model.defaultTui"), fn() {
           (src.call)("pick.defaultTui", codec::Json::Object(collections::ordered_map_from_array([("tui", (if (!default_tui) { codec::Json::True } else { codec::Json::False }))])), fn(res) {
             if res is Err(e) { sfbase::toast_later(sf::t("web-main.pick.failed", args=[("error", sfbase::error_words(e))])) }
@@ -3464,12 +3524,12 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
     }, loc="src/sfpages/model_triple.pion@stillfail")
   }
   let agy_file_part = fn() {
-    row.show(fn() { settings::flag(v(), "agyFileInputAvailable") }, fn(x) {
+    row.show(fn() { mt_flag(v(), "agyFileInputAvailable") }, fn(x) {
       if line { sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail") }
       let head = sf::t("web-main.model.agyFileInput")
       let direct = sf::t("web-main.model.agyFileInputDirect")
       let as_file = sf::t("web-main.model.agyFileInputFile")
-      let now = fn() { if settings::flag(settings::field(v(), "draft"), "agyFileInput") { as_file } else { direct } }
+      let now = fn() { if mt_flag(mt_field(v(), "draft"), "agyFileInput") { as_file } else { direct } }
       triple_chip_node(line=sheet, column=column, x, head, now, option_count=fn() { 3 }, words_min_w=fn(b) {
         if line {
           0.0
@@ -3479,7 +3539,7 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
           sf::dmax(sf::node_words_w(direct, meta, weight=500), sf::node_words_w(as_file, meta, weight=500)).ceil()
         }
       }, fn(c) {
-        let chosen = if settings::flag(settings::field(signals::untracked(v), "draft"), "agyFileInput") { "on" } else { "off" }
+        let chosen = if mt_flag(mt_field(signals::untracked(v), "draft"), "agyFileInput") { "on" } else { "off" }
         let choices = [
           sf::choice("off", direct),
           sf::choice("on", as_file, note=sf::t("web-main.model.agyFileInputNote")),
@@ -3488,7 +3548,7 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
           pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("agyFileInput", if k == "on" { codec::Json::True } else { codec::Json::False })]; collections::ordered_map_from_array(pairs) }))
         }, from=.Node(c), search=false, tick=sf::pick_tick(
           sf::t("web-main.model.defaultAgyFileInput"),
-          fn() { settings::flag(v(), "defaultAgyFileInput") },
+          fn() { mt_flag(v(), "defaultAgyFileInput") },
           fn(next) {
             (src.call)("pick.defaultAgyFileInput", codec::Json::Object(collections::ordered_map_from_array([("agyFileInput", if next { codec::Json::True } else { codec::Json::False })])), fn(res) {
               if res is Err(e) { sfbase::toast_later(sf::t("web-main.pick.failed", args=[("error", sfbase::error_words(e))])) }
@@ -3502,32 +3562,32 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
   }
   if !sheet && !column { who_part() }
   let station_part = fn() {
-    row.show(fn() { triple_show_station_chip(src, station, of, v()) }, fn(x) {
+    row.show(fn() { triple_show_station_chip(src, station, of, v_raw()) }, fn(x) {
       if sheet { sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail") }
       let chip = triple_chip_node(line=sheet, column=false, x, sf::t("web-main.model.station"), fn() {
-        triple_station_scope_text(src, station, v())
+        triple_station_scope_text(src, station, v_raw())
       }, fn(c) { triple_stations_open(src, station, of, contents, .Node(c)) })
       if !sheet { chip.max_width(.Is(Some(sf::dmin(168.0, triple_who_most))), loc="src/sfpages/model_triple.pion@stillfail") |> ignore }
     }, loc="src/sfpages/model_triple.pion@stillfail")
   }
   if !sheet && !column { station_part() }
-  row.show(fn() { !sheet && !column && settings::items(v(), "efforts").is_empty() && settings::text(v(), "effortNote") != "" }, fn(x) { triple_effort_note_node(x, v, false) }, loc="src/sfpages/model_triple.pion@stillfail")
+  row.show(fn() { !sheet && !column && mt_items(v(), "efforts").is_empty() && mt_text(v(), "effortNote") != "" }, fn(x) { triple_effort_note_node(x, v, false) }, loc="src/sfpages/model_triple.pion@stillfail")
   // what it runs on where its model runs on more than one, beside who runs it (2026-11-02 用户「运行时不应该放那个
   // 位置吧」): its name and the one picked; pressed, the runtimes in a pick
-  row.show(fn() { sheet || (!column && !settings::flag(v(), "runtimeFixed") && settings::items(v(), "runtimes").length() > 1) }, fn(x) {
+  row.show(fn() { sheet || (!column && !mt_flag(v(), "runtimeFixed") && mt_items(v(), "runtimes").length() > 1) }, fn(x) {
     if line { sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail") }
     let head = sf::t("web-main.model.runtime")
-    let now = fn() { settings::text(settings::field(v(), "draft"), "runtime") }
-    triple_chip_node(line=sheet, column=column, only=fn() { settings::flag(v(), "runtimeFixed") || settings::items(v(), "runtimes").length() < 2 }, x, head, fn() { settings::runtime_label(now()) }, option_count=fn() { settings::items(v(), "runtimes").length() }, mark=fn() { if sheet { "" } else { now() } }, fn(c) {
+    let now = fn() { mt_text(mt_field(v(), "draft"), "runtime") }
+    triple_chip_node(line=sheet, column=column, only=fn() { mt_flag(v(), "runtimeFixed") || mt_items(v(), "runtimes").length() < 2 }, x, head, fn() { settings::runtime_label(now()) }, option_count=fn() { mt_items(v(), "runtimes").length() }, mark=fn() { if sheet { "" } else { now() } }, fn(c) {
       // (one the station has not installed greyed, not to be picked, and under them the way to its settings to
       // install it: 2026-12-18 用户「如果运行时没装，应该灰掉……然后整一个跳转可以去到设置里装」)
-      let missing = settings::strings(signals::untracked(v), "runtimesMissing")
-      let choices = collections::arr_filter_map(settings::items(signals::untracked(v), "runtimes"), fn(r) {
-        if r is codec::Json::String(r) {
+      let missing = mt_strings(signals::untracked(v), "runtimesMissing")
+      let choices = collections::arr_filter_map(mt_items(signals::untracked(v), "runtimes"), fn(r) {
+        match r { MtVal::Str(r) | MtVal::Json(codec::Json::String(r)) => {
           let absent = missing.contains(r)
           Some(sf::choice(r, settings::runtime_label(r), note=if absent { sf::t("web-main.model.runtimeNotInstalled") } else { "" }, icon="runtime:" + r, disabled=absent))
-        } else {
-          None
+        }
+        _ => None
         }
       })
       if !missing.is_empty() {
@@ -3547,38 +3607,38 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
   }, loc="src/sfpages/model_triple.pion@stillfail")
   if column { side_part() }
   // how fast it runs: a line in a sheet's 运行设置, and in the column beside the models where it can run faster (or switch off lost Fast)
-  row.show(fn() { sheet || (column && (settings::flag(v(), "fastAvailable") || settings::flag(v(), "fastUnavailable"))) }, fn(x) {
+  row.show(fn() { sheet || (column && (mt_flag(v(), "fastAvailable") || mt_flag(v(), "fastUnavailable"))) }, fn(x) {
     sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail")
     let head = sf::t("web-main.model.speed")
     let choices = fn() {
       let cs = [
         sf::choice("standard", sf::t("web-main.model.standard")),
         // (Fast its bolt; disabled when an open chat lost Fast support so only Standard can be picked)
-        sf::choice("fast", "Fast", note=sf::t("web-main.model.fastNote"), icon="zap", disabled=settings::flag(v(), "fastUnavailable")),
+        sf::choice("fast", "Fast", note=sf::t("web-main.model.fastNote"), icon="zap", disabled=mt_flag(v(), "fastUnavailable")),
       ]
-      if settings::flag(v(), "ultrafastAvailable") {
+      if mt_flag(v(), "ultrafastAvailable") {
         cs.push(sf::choice("ultrafast", "Ultrafast", note=sf::t("web-main.model.ultrafastNote"), icon="zap"))
       }
       cs
     }
     let now = fn() {
-      let speed = settings::text(settings::field(v(), "draft"), "speed")
+      let speed = mt_text(mt_field(v(), "draft"), "speed")
       if speed != "" {
         speed
       } else {
-        match settings::field(settings::field(v(), "draft"), "fast") {
-          Some(codec::Json::True) => "fast"
-          Some(codec::Json::False) => "standard"
-          _ => match settings::field(v(), "fastPlan") {
-            Some(codec::Json::True) => "fast"
-            Some(codec::Json::False) => "standard"
-            _ => ""
-          }
+        let df = mt_field(mt_field(v(), "draft"), "fast")
+        if mt_is_true(df) {
+          "fast"
+        } else if mt_is_false(df) {
+          "standard"
+        } else {
+          let fp = mt_field(v(), "fastPlan")
+          if mt_is_true(fp) { "fast" } else if mt_is_false(fp) { "standard" } else { "" }
         }
       }
     }
-    triple_chip_node(line=sheet, column=column, only=fn() { !settings::flag(v(), "fastAvailable") && !settings::flag(v(), "fastUnavailable") }, x, head, option_count=fn() { choices().length() }, fn() {
-      if !settings::flag(v(), "fastAvailable") && !settings::flag(v(), "fastUnavailable") { return sf::t("web-main.model.standard") }
+    triple_chip_node(line=sheet, column=column, only=fn() { !mt_flag(v(), "fastAvailable") && !mt_flag(v(), "fastUnavailable") }, x, head, option_count=fn() { choices().length() }, fn() {
+      if !mt_flag(v(), "fastAvailable") && !mt_flag(v(), "fastUnavailable") { return sf::t("web-main.model.standard") }
       let cs = choices()
       let cur = now()
       if cur == "" { return sf::t("web-main.model.auto") }
@@ -3604,11 +3664,11 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
     agy_file_part()
   }
   // how much context it is kept to: on 小屏 a footer capsule; on 中屏/大屏 shown directly in the right parameter column
-  row.show(fn() { sheet || (column && !settings::items(v(), "contexts").is_empty()) }, fn(x) {
+  row.show(fn() { sheet || (column && !mt_items(v(), "contexts").is_empty()) }, fn(x) {
     sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail")
     let head = sf::t("web-main.model.context")
-    let choices = fn() { collections::arr_map(settings::items(v(), "contexts"), fn(o) { sf::choice(settings::text(Some(o), "id"), settings::text(Some(o), "text")) }) }
-    let now = fn() { settings::text(v(), "contextNow") }
+    let choices = fn() { collections::arr_map(mt_items(v(), "contexts"), fn(o) { sf::choice(mt_text(Some(o), "id"), mt_text(Some(o), "text")) }) }
+    let now = fn() { mt_text(v(), "contextNow") }
     triple_chip_node(line=sheet, column=column, only=fn() { choices().length() < 2 }, x, head, option_count=fn() { choices().length() }, fn() {
       let cs = choices()
       let cur = now()
@@ -3637,11 +3697,11 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
 
 ///|
 /// Every account, said as what they are: the one there is by its name, else how many.
-fn triple_every_account(v : Option[codec::Json]) -> String {
-  let xs = settings::items(v, "accounts")
+fn triple_every_account(v : Option[MtVal]) -> String {
+  let xs = mt_items(v, "accounts")
   match xs.length() {
     0 => sf::t("web-main.model.selectAll")
-    1 => settings::text(Some(xs[0]), "name")
+    1 => mt_text(Some(xs[0]), "name")
     n => sf::t("web-main.model.everyAccount", args=[("count", n.to_string())])
   }
 }
@@ -3656,7 +3716,7 @@ fn triple_accounts_open(src : sfbase::Source, station : String, of : String, con
 
 ///|
 /// Why how hard it thinks is not to be chosen: its name, its details in a panel as it is pressed.
-fn triple_effort_note_node(x : view::View, v : () -> Option[codec::Json], line : Bool) -> Unit {
+fn triple_effort_note_node(x : view::View, v : () -> Option[MtVal], line : Bool) -> Unit {
   let title = sf::t("web-main.model.effort")
   let chip = sf::action_box_node(x, fn() { title }, fn(c) {
     sf::panel_nodes(title, fn(body, _) {
@@ -3674,31 +3734,31 @@ fn triple_effort_note_node(x : view::View, v : () -> Option[codec::Json], line :
 ///|
 /// How a sheet's pick runs, each setting by its name and what it is now, changed or not and whether or not there is
 /// another: words to read, one thing to press (`go`, the settings a line each).
-fn triple_run_said_node(parent : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, v : () -> Option[codec::Json], go : () -> Unit) -> Unit {
+fn triple_run_said_node(parent : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, v : () -> Option[MtVal], go : () -> Unit) -> Unit {
   let hub = station.ends_with("/hub")
   let named = fn(key : String, id : String) -> String {
-    for x in settings::items(v(), key) {
-      if settings::text(Some(x), "id") == id { return settings::text(Some(x), "text") }
+    for x in mt_items(v(), key) {
+      if mt_text(Some(x), "id") == id { return mt_text(Some(x), "text") }
     }
     ""
   }
   // (each by its key: its name, what it is)
   let said = fn() -> Array[(String, String, String)] {
-    let draft = settings::field(v(), "draft")
-    let out = [("runtime", sf::t("web-main.model.runtime"), settings::runtime_label(settings::text(draft, "runtime"))), ("speed", sf::t("web-main.model.speed"), triple_speed_said(v()))]
-    let whole = named("contexts", settings::text(v(), "contextNow"))
+    let draft = mt_field(v(), "draft")
+    let out = [("runtime", sf::t("web-main.model.runtime"), settings::runtime_label(mt_text(draft, "runtime"))), ("speed", sf::t("web-main.model.speed"), triple_speed_said(v()))]
+    let whole = named("contexts", mt_text(v(), "contextNow"))
     if !hub { out.push(("who", sf::t("web-main.model.account"), triple_who_said(v()))) }
-    if triple_show_station_chip(src, station, of, v()) { out.push(("station", sf::t("web-main.model.station"), triple_station_scope_text(src, station, v()))) }
+    if triple_show_station_chip(src, station, of, contents.pick_now(src, station, of)) { out.push(("station", sf::t("web-main.model.station"), triple_station_scope_text(src, station, contents.pick_now(src, station, of)))) }
     out.push(("context", sf::t("web-main.model.context"), if whole == "" { sf::t("core-logic.choose.context.whole") } else { triple_spaced(whole) }))
-    if !settings::items(v(), "sidekicks").is_empty() {
-      let side = named("sidekicks", settings::text(v(), "sidekickNow"))
+    if !mt_items(v(), "sidekicks").is_empty() {
+      let side = named("sidekicks", mt_text(v(), "sidekickNow"))
       out.push(("sidekick", sf::t("web-main.model.sidekick"), if side == "" { sf::t("web-main.model.sidekickNone") } else { side }))
     }
-    if settings::flag(v(), "claudeModeAvailable") {
-      out.push(("mode", sf::t("web-main.model.claudeMode"), if settings::flag(draft, "tui") { "TUI" } else { "Print" }))
+    if mt_flag(v(), "claudeModeAvailable") {
+      out.push(("mode", sf::t("web-main.model.claudeMode"), if mt_flag(draft, "tui") { "TUI" } else { "Print" }))
     }
-    if settings::flag(v(), "agyFileInputAvailable") {
-      out.push(("agyFileInput", sf::t("web-main.model.agyFileInput"), sf::t(if settings::flag(draft, "agyFileInput") { "web-main.model.agyFileInputFile" } else { "web-main.model.agyFileInputDirect" })))
+    if mt_flag(v(), "agyFileInputAvailable") {
+      out.push(("agyFileInput", sf::t("web-main.model.agyFileInput"), sf::t(if mt_flag(draft, "agyFileInput") { "web-main.model.agyFileInputFile" } else { "web-main.model.agyFileInputDirect" })))
     }
     out
   }
@@ -3726,7 +3786,7 @@ fn triple_run_said_node(parent : view::View, src : sfbase::Source, station : Str
     if xs.length() >= 4 {
       let available = room - between - sf::dmax(widths[1], widths[3])
       if widths[0] > available && widths[2] <= available {
-        let short = settings::runtime_short(settings::text(settings::field(v(), "draft"), "runtime"))
+        let short = settings::runtime_short(mt_text(mt_field(v(), "draft"), "runtime"))
         let width = field_w(0, short)
         if short != "" && width <= available {
           xs[0] = (xs[0].0, xs[0].1, short)
@@ -3774,7 +3834,7 @@ fn triple_run_said_node(parent : view::View, src : sfbase::Source, station : Str
         sf::words_node(w, fn() { item.get().1 }, fn() { triple_muted })
         .min_width(.By(fn() { Some(item.get().4) })).shrink(.Is(0.0)) |> ignore
         sf::words_node(w, fn() { item.get().2 }, fn() {
-          match (k, settings::text(v(), "whoLevel")) {
+          match (k, mt_text(v(), "whoLevel")) {
             ("who", "amber") => triple_who_amber
             ("who", "red") => triple_who_red
             _ => triple_who_name
@@ -3794,25 +3854,26 @@ fn triple_run_said_node(parent : view::View, src : sfbase::Source, station : Str
 
 ///|
 /// How fast the pick `v` runs, in words.
-fn triple_speed_said(v : Option[codec::Json]) -> String {
-  let draft = settings::field(v, "draft")
-  if !settings::flag(v, "fastAvailable") && !settings::flag(v, "fastUnavailable") { return sf::t("web-main.model.standard") }
-  match (settings::text(draft, "speed"), settings::field(draft, "fast")) {
+fn triple_speed_said(v : Option[MtVal]) -> String {
+  let draft = mt_field(v, "draft")
+  if !mt_flag(v, "fastAvailable") && !mt_flag(v, "fastUnavailable") { return sf::t("web-main.model.standard") }
+  match (mt_text(draft, "speed"), mt_field(draft, "fast")) {
     ("ultrafast", _) => "Ultrafast"
-    ("fast", _) | ("", Some(codec::Json::True)) => "Fast"
-    ("standard", _) | ("", Some(codec::Json::False)) => sf::t("web-main.model.standard")
-    _ => match settings::field(v, "fastPlan") {
-      Some(codec::Json::True) => "Fast"
-      Some(codec::Json::False) => sf::t("web-main.model.standard")
-      _ => sf::t("web-main.model.auto")
+    ("fast", _) => "Fast"
+    ("", _) if mt_is_true(mt_field(draft, "fast")) => "Fast"
+    ("standard", _) => sf::t("web-main.model.standard")
+    ("", _) if mt_is_false(mt_field(draft, "fast")) => sf::t("web-main.model.standard")
+    _ => {
+      let fp = mt_field(v, "fastPlan")
+      if mt_is_true(fp) { "Fast" } else if mt_is_false(fp) { sf::t("web-main.model.standard") } else { sf::t("web-main.model.auto") }
     }
   }
 }
 
 ///|
 /// Who runs the pick `v`, in a sheet's words: every account said as what they are.
-fn triple_who_said(v : Option[codec::Json]) -> String {
-  match settings::text(v, "who") {
+fn triple_who_said(v : Option[MtVal]) -> String {
+  match mt_text(v, "who") {
     w if w != "" && w != sf::t("web-main.model.selectAll") => w
     _ => triple_every_account(v)
   }
@@ -3866,8 +3927,8 @@ fn triple_star_item(src : sfbase::Source, station : String, of : String, params 
 
 ///|
 /// What names the star of the model `option`.
-fn triple_star_params(option : Option[codec::Json]) -> collections::OrderedMap[String, codec::Json] {
-  collections::ordered_map_from_array([("model", codec::Json::String(settings::text(option, "model")))])
+fn triple_star_params(option : Option[MtVal]) -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array([("model", codec::Json::String(mt_text(option, "model")))])
 }
 
 ///|
@@ -3893,12 +3954,12 @@ fn triple_like(src : sfbase::Source, station : String, of : String, params : col
 
 ///|
 /// Whether the configuration `x` is how its model runs picked (`usual`).
-fn triple_combo_is_usual(x : Option[codec::Json], usual : Option[codec::Json]) -> Bool {
-  if !(usual is Some(codec::Json::Object(_))) { return false }
+fn triple_combo_is_usual(x : Option[MtVal], usual : Option[MtVal]) -> Bool {
+  if !mt_is_obj(usual) { return false }
   for k in ["runtime", "effort", "speed"] {
-    if settings::text(x, k) != settings::text(usual, k) { return false }
+    if mt_text(x, k) != mt_text(usual, k) { return false }
   }
-  settings::flag(x, "fast") == settings::flag(usual, "fast") && settings::flag(x, "tui") == settings::flag(usual, "tui") && settings::flag(x, "agyFileInput") == settings::flag(usual, "agyFileInput") && settings::number(x, "context") == settings::number(usual, "context")
+  mt_flag(x, "fast") == mt_flag(usual, "fast") && mt_flag(x, "tui") == mt_flag(usual, "tui") && mt_flag(x, "agyFileInput") == mt_flag(usual, "agyFileInput") && mt_number(x, "context") == mt_number(usual, "context")
 }
 
 ///|
@@ -3912,25 +3973,25 @@ fn triple_run_line() -> ui::Style {
 /// (who runs it: the accounts in a panel of their own, from it, on 中屏/大屏 flush with the model's panel; what on where
 /// its model runs on more than one; which sidekick on Devin Fusion; how fast; how much context: on a second line where
 /// one is short), and where the model picked is another station's, borrowing it (asked first) or going there. Confirm saves the draft.
-fn triple_hub_chips(pick : Option[codec::Json], sheet : Bool) -> Bool {
-  let effort_info = settings::items(pick, "efforts").is_empty() && settings::text(pick, "effortNote") != ""
-  let runtimes = !settings::flag(pick, "runtimeFixed") && settings::items(pick, "runtimes").length() > 1
-  effort_info || runtimes || !settings::items(pick, "sidekicks").is_empty() || settings::flag(pick, "claudeModeAvailable") || settings::flag(pick, "agyFileInputAvailable") || (sheet && (settings::flag(pick, "fastAvailable") || settings::flag(pick, "fastUnavailable") || !settings::items(pick, "contexts").is_empty()))
+fn triple_hub_chips(pick : Option[MtVal], sheet : Bool) -> Bool {
+  let effort_info = mt_items(pick, "efforts").is_empty() && mt_text(pick, "effortNote") != ""
+  let runtimes = !mt_flag(pick, "runtimeFixed") && mt_items(pick, "runtimes").length() > 1
+  effort_info || runtimes || !mt_items(pick, "sidekicks").is_empty() || mt_flag(pick, "claudeModeAvailable") || mt_flag(pick, "agyFileInputAvailable") || (sheet && (mt_flag(pick, "fastAvailable") || mt_flag(pick, "fastUnavailable") || !mt_items(pick, "contexts").is_empty()))
 }
 
 fn triple_foot_visible(src : sfbase::Source, station : String, of : String, contents : TriplePanel) -> Bool {
   if !station.ends_with("/hub") || !(contents.instant)() { return true }
   // (a sheet's always holds its key: 完成 where nothing waits to be confirmed)
   if contents.sheet.get() == Some(true) { return true }
-  let pick = contents.pick_now(src, station, of)
-  settings::field(pick, "borrow") is Some(codec::Json::Object(_)) || triple_hub_chips(pick, false)
+  let pick = contents.pick_now_mt(src, station, of)
+  mt_is_obj(mt_field(pick, "borrow")) || triple_hub_chips(pick, false)
 }
 
 fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, close : () -> Unit, saved? : String, at? : String) -> Unit {
   let saved = match saved { Some(v2) => v2, None => "" }
   let at = match at { Some(v2) => v2, None => "" }
 
-  let v = fn() { contents.pick_now(src, station, of) }
+  let v = fn() { contents.pick_now_mt(src, station, of) }
   // (as its body found it is shown: a foot is lent nothing of where it is)
   let sheet = !contents.small
   // (what the pick says as it is now)
@@ -3952,22 +4013,22 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
     let over = fn() { contents.edits.edited.get() && sfbase::doing(dkey) }
     let action = signals::computed(fn(_) {
       let pick = v()
-      let borrow = settings::field(pick, "borrow")
-      if borrow is Some(codec::Json::Object(_)) {
-        (true, settings::text(borrow, "action"), settings::flag(borrow, "allowed"))
+      let borrow = mt_field(pick, "borrow")
+      if mt_is_obj(borrow) {
+        (true, mt_text(borrow, "action"), mt_flag(borrow, "allowed"))
       } else {
-        (false, sf::t("web-main.model.confirm"), can_confirm(pick, allow_unchanged=over()))
+        (false, sf::t("web-main.model.confirm"), can_confirm_mt(pick, allow_unchanged=over()))
       }
     }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
     let is_borrow = fn() { action.get().0 }
     let asks = fn() { (contents.instant)() && pick_stay_asks(v()) }
-    let unchanged = fn() { !is_borrow() && !asks() && ((contents.instant)() || (!settings::flag(v(), "changed") && !can_confirm(v()) && !sfbase::doing(dkey))) }
+    let unchanged = fn() { !is_borrow() && !asks() && ((contents.instant)() || (!mt_flag(v(), "changed") && !can_confirm_mt(v()) && !sfbase::doing(dkey))) }
     o.show(at_once=true, contents=true, fn() { sheet || is_borrow() || asks() || !(contents.instant)() }, fn(slot) {
       let main = fn(slot : view::View) { let button = sf::button_node(slot, fn() { action.get().1 }, fn() {
         if !is_borrow() { confirm_pick(src, station, of, contents, saved, close); return }
         if pick_move_refused(src, station, of, contents.chat) { return }
-        let borrow = settings::field(signals::untracked(v), "borrow")
-        if settings::text(borrow, "route") != "" {
+        let borrow = mt_field(signals::untracked(v), "borrow")
+        if mt_text(borrow, "route") != "" {
           go_there(src, station, of, contents, borrow, close)
           return
         }
@@ -3991,8 +4052,8 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
         close()
         triple_close_left(station, of, contents)
         match contents.asks {
-          Some(ask) => ask(borrow)
-          Option::None => borrow_ask(src, station, of, borrow, chat?=contents.chat, gone=fn() {
+          Some(ask) => ask(mt_borrow_json(borrow))
+          Option::None => borrow_ask(src, station, of, mt_borrow_json(borrow), chat?=contents.chat, gone=fn() {
             match borrow_lease {
               Some(l) => l.cancel()
               Option::None => ()
@@ -4036,9 +4097,9 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
 /// Which sidekick and how hard it thinks on Devin Fusion, a level of the panel's of its own in node `parent` (from the
 /// foot's 副模型: beside what opened it in the panel's place, a row back over it; in a sheet a step): the sidekicks
 /// beside how hard the one picked thinks, both held in the draft until confirmed.
-fn triple_sidekick_node(parent : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, v : () -> Option[codec::Json], sheet : Bool, beside_w : () -> Double, level_h : () -> Bool) -> Unit {
+fn triple_sidekick_node(parent : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, v : () -> Option[MtVal], sheet : Bool, beside_w : () -> Double, level_h : () -> Bool) -> Unit {
   let groups = fn() { triple_sidekick_groups(v()) }
-  let now = fn() { settings::text(v(), "sidekickNow") }
+  let now = fn() { mt_text(v(), "sidekickNow") }
   let active_group = fn() -> SidekickGroup {
     let gs = groups()
     let n = now()
@@ -4223,16 +4284,16 @@ struct SidekickGroup {
 }
 
 ///|
-fn triple_sidekick_groups(v : Option[codec::Json]) -> Array[SidekickGroup] {
-  let sidekicks = settings::items(v, "sidekicks")
+fn triple_sidekick_groups(v : Option[MtVal]) -> Array[SidekickGroup] {
+  let sidekicks = mt_items(v, "sidekicks")
   let default_eff = sf::t("web-main.model.defaultEffort")
   let groups : Array[SidekickGroup] = []
   for sk in sidekicks {
     let sv = Some(sk)
-    let sid = settings::text(sv, "id")
-    let label = settings::text(sv, "text")
-    let target = settings::text(sv, "model")
-    let maker = settings::text(settings::field(sv, "maker"), "id")
+    let sid = mt_text(sv, "id")
+    let label = mt_text(sv, "text")
+    let target = mt_text(sv, "model")
+    let maker = mt_text(mt_field(sv, "maker"), "id")
     let (name_part, eff_part) = if sid == "" {
       (label, "")
     } else {
@@ -4357,7 +4418,7 @@ fn triple_sheet_name() -> ui::Style {
 /// column in a popover. The star is a separate action (`pick.like`).
 /// Pressed, picked as the core says it runs picked (its `usual`): as it last ran here; one that never ran here, with
 /// what was set by hand in the panel since it opened, where it takes it.
-fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, v : () -> Option[codec::Json], o : () -> Option[codec::Json], id_fn : () -> String, current : (String) -> Bool, names_w : () -> Double, saved : String, close : () -> Unit, tips : Option[sf::TipLayer], show_picked? : () -> Bool, active? : () -> Bool, first? : Bool) -> Unit {
+fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, v : () -> Option[MtVal], o : () -> Option[MtVal], id_fn : () -> String, current : (String) -> Bool, names_w : () -> Double, saved : String, close : () -> Unit, tips : Option[sf::TipLayer], show_picked? : () -> Bool, active? : () -> Bool, first? : Bool) -> Unit {
   // (`first`: in the first list, where a star not lit is offered on the row picked and under the hand alone)
   let first = match first { Some(x) => x, None => false }
   // (`plain`: a sheet's first list, to pick in alone: starred, a mark after its name; starred or not from its menu, held)
@@ -4367,20 +4428,20 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
 
   let is_current = fn() { current(id_fn()) }
   let picked = fn() { is_current() && show_picked() }
-  let name = fn() { settings::text(o(), "name") }
+  let name = fn() { mt_text(o(), "name") }
   let runs = fn() {
-    match collections::arr_get(settings::items(o(), "runtimes"), 0) {
-      Some(codec::Json::String(r)) => r
-      _ => settings::text(settings::field(v(), "value"), "runtime")
+    match collections::arr_get(mt_items(o(), "runtimes"), 0) {
+      Some(MtVal::Str(r)) | Some(MtVal::Json(codec::Json::String(r))) => r
+      _ => mt_text(mt_field(v(), "value"), "runtime")
     }
   }
   // how it would run picked, after its name (the core's: as it last ran here; one never run here, how it was set by
   // hand in the panel since it opened; the user, 2026-11-10: 「常用模型按理说是包括思考深度的」). A popover
   // shows the current configuration beside the models, a sheet under the name too.
   // (none of its runtimes installed on the station: dimmed, said so, pressed the station's settings to install one)
-  let unrunnable = fn() { settings::flag(o(), "unrunnable") }
+  let unrunnable = fn() { mt_flag(o(), "unrunnable") }
   let usual = fn() {
-    if settings::flag(o(), "acpDefault") {
+    if mt_flag(o(), "acpDefault") {
       sf::t("core-views.choose.acp_default")
     } else if unrunnable() {
       sf::t("web-main.model.runtimeMissing")
@@ -4388,21 +4449,21 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
       // (what the foot and the right column say is not said twice; the runtime is, where no chip at the foot says it)
       triple_picked_runtime_note(v())
     } else {
-      let text = settings::text(o(), "usualText")
+      let text = mt_text(o(), "usualText")
       if contents.small { return text }
       if text != "" { return triple_spaced(text) }
       // The core omits the runtime when it is common to all options. A model may not have effort levels.
       sf::t("android-chat.pick.default")
     }
   }
-  let liked = fn() { settings::flag(o(), "liked") }
+  let liked = fn() { mt_flag(o(), "liked") }
   // pressed: picked
   let go = fn() {
     let id = signals::untracked(id_fn)
     let option = signals::untracked(o)
-    if !settings::flag(option, "unrunnable") && settings::text(option, "availability") != "borrowable" && pick_double(r, contents, "model:" + id) {
+    if !mt_flag(option, "unrunnable") && mt_text(option, "availability") != "borrowable" && pick_double(r, contents, "model:" + id) {
       confirm_pick(src, station, of, contents, saved, close, allow_unchanged=true)
-    } else if !signals::untracked(picked) || settings::flag(option, "unrunnable") || pick_offered(contents, v) {
+    } else if !signals::untracked(picked) || mt_flag(option, "unrunnable") || pick_offered(contents, v) {
       contents.pressed.set(("model/" + id, id))
       pick_model(src, station, of, contents, option, close)
     }
@@ -4415,7 +4476,7 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
     }) |> ignore
   }
   let sheet = !contents.small
-  let sourced = fn() { settings::field(o(), "fromStation") is Some(codec::Json::Object(_)) }
+  let sourced = fn() { mt_is_obj(mt_field(o(), "fromStation")) }
   let source = fn(e : view::View) {
     e.show(sourced, fn(fs) {
       if sheet { fs.shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore }
@@ -4427,9 +4488,9 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
           m.max_width(.By(fn() { Some(triple_from_most * ui::font_scale()) }), loc="src/sfpages/model_triple.pion@stillfail")
           .margin(.Is((ui::Space::px(.S2), 0.0, 0.0, 0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
         }
-        triple_station_node(m, fn() { settings::field(o(), "fromStation") }, if sheet { triple_usual } else { triple_from_name })
+        triple_station_node(m, fn() { mt_field(o(), "fromStation") }, if sheet { triple_usual } else { triple_from_name })
         match tips {
-          Some(layer) => sf::tip_node(layer, m, fn() { settings::text(o(), "fromText") }) |> ignore
+          Some(layer) => sf::tip_node(layer, m, fn() { mt_text(o(), "fromText") }) |> ignore
           Option::None => ()
         }
       }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -4466,7 +4527,7 @@ fn triple_model_row_node(r : view::View, src : sfbase::Source, station : String,
             }
           }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
           nc.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-          triple_caption(nc, sheet, fn() { (settings::text(settings::field(o(), "maker"), "id"), runs()) }, name, picked, usual, source=source, spent=fn() { settings::text(settings::field(o(), "spent"), "text") })
+          triple_caption(nc, sheet, fn() { (mt_text(mt_field(o(), "maker"), "id"), runs()) }, name, picked, usual, source=source, spent=fn() { mt_text(mt_field(o(), "spent"), "text") })
         }, loc="src/sfpages/model_triple.pion@stillfail")
         |> ignore
       }, trail=fn(e) {
@@ -4526,38 +4587,38 @@ fn triple_beside_slot(line : view::View, body : (view::View) -> Unit) -> Unit {
 /// it out of those used most (`pick.forget`, the user, 2026-11-10: 「常用模型应该是一种特定配置，并且可以删掉，跟模型没
 /// 有关系」), a press of its own beside the row, the panel open; taken out, the row leaves the panel (the user,
 /// 2026-11-13). A click drafts the combination. Confirm or a desktop double-click applies it.
-fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, v : () -> Option[codec::Json], x : () -> Option[codec::Json], o : () -> Option[codec::Json], names_w : () -> Double, saved : String, close : () -> Unit, held~ : () -> Bool, pinned~ : () -> Bool, able? : () -> Bool) -> Unit {
+fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, v : () -> Option[MtVal], x : () -> Option[MtVal], o : () -> Option[MtVal], names_w : () -> Double, saved : String, close : () -> Unit, held~ : () -> Bool, pinned~ : () -> Bool, able? : () -> Bool) -> Unit {
   let able = match able { Some(v2) => v2, None => fn() { true } }
-  let selected = fn() { settings::flag(x(), "selected") }
+  let selected = fn() { mt_flag(x(), "selected") }
   let on = held
-  let key = triple_combo_key(signals::untracked(x))
+  let key = triple_combo_key_mt(signals::untracked(x))
 
-  let name = fn() { settings::text(x(), "name") }
+  let name = fn() { mt_text(x(), "name") }
   let how = fn() {
-    let said = if on() && !selected() { settings::text(o(), "usualText") } else { settings::text(x(), "text") }
+    let said = if on() && !selected() { mt_text(o(), "usualText") } else { mt_text(x(), "text") }
     if contents.small { said } else { triple_spaced(said) }
   }
   let label = fn() { if how() == "" { name() } else { name() + " · " + how() } }
   let note = fn() {
     let text = how()
     if contents.small || text != "" { return text }
-    let config = if on() && !selected() { settings::field(o(), "usual") } else { x() }
-    let runtime = settings::runtime_short(settings::text(config, "runtime"))
+    let config = if on() && !selected() { mt_field(o(), "usual") } else { x() }
+    let runtime = settings::runtime_short(mt_text(config, "runtime"))
     if runtime != "" { runtime } else { sf::t("android-chat.pick.default") }
   }
   let params = fn() {
     let xx = signals::untracked(x)
-    let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("model", codec::Json::String(settings::text(xx, "model")))])
+    let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("model", codec::Json::String(mt_text(xx, "model")))])
     for k in ["runtime", "effort", "fast", "speed", "tui", "agyFileInput", "context"] {
-      p.set(k, settings::field(xx, k).unwrap_or(codec::Json::Null))
+      p.set(k, mt_leaf_json(mt_field(xx, k)))
     }
     p
   }
   let go = fn() {
-    if pick_double(r, contents, "combo:" + triple_combo_key(x())) {
+    if pick_double(r, contents, "combo:" + triple_combo_key_mt(x())) {
       confirm_pick(src, station, of, contents, saved, close, allow_unchanged=true)
     } else if !signals::untracked(on) || pick_offered(contents, v) {
-      contents.pressed.set((key, settings::text(signals::untracked(x), "model")))
+      contents.pressed.set((key, mt_text(signals::untracked(x), "model")))
       pick_draft(src, station, of, contents, params())
     }
   }
@@ -4570,9 +4631,9 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
   let star = fn() {
     let p = params()
     if !signals::untracked(own) {
-      let now = settings::field(signals::untracked(o), "usual")
+      let now = mt_field(signals::untracked(o), "usual")
       for k in ["runtime", "effort", "fast", "speed", "tui", "agyFileInput", "context"] {
-        p.set(k, settings::field(now, k).unwrap_or(codec::Json::Null))
+        p.set(k, mt_leaf_json(mt_field(now, k)))
       }
     }
     p.set("combo", codec::Json::True)
@@ -4627,7 +4688,7 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
             }
           }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
           nc.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-          triple_caption(nc, !contents.small, fn() { (settings::text(settings::field(o(), "maker"), "id"), settings::text(x(), "runtime")) }, name, on, note)
+          triple_caption(nc, !contents.small, fn() { (mt_text(mt_field(o(), "maker"), "id"), mt_text(x(), "runtime")) }, name, on, note)
         }, loc="src/sfpages/model_triple.pion@stillfail")
         |> ignore
       }, trail=fn(e) {
@@ -4654,23 +4715,26 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
 ///|
 /// A configuration's row's key: its model, runtime, how hard it thinks, how fast, how much context and its run mode, so
 /// two of one model are two.
-fn triple_combo_key(x : Option[codec::Json]) -> String {
-  let speed = settings::text(x, "speed")
+fn triple_combo_key_mt(x : Option[MtVal]) -> String {
+  let speed = mt_text(x, "speed")
   let fast = if speed != "" {
     speed
   } else {
-    match settings::field(x, "fast") {
-      Some(codec::Json::True) => "fast"
-      Some(codec::Json::False) => "standard"
-      _ => ""
-    }
+    let ff = mt_field(x, "fast")
+    if mt_is_true(ff) { "fast" } else if mt_is_false(ff) { "standard" } else { "" }
   }
-  let context = match settings::field(x, "context") {
-    Some(codec::Json::Number(n, _)) => n.to_int64().to_string()
+  let context = match mt_field(x, "context") {
+    Some(MtVal::Int(n)) => n.to_string()
+    Some(MtVal::Num(n)) | Some(MtVal::Json(codec::Json::Number(n, _))) => n.to_int64().to_string()
     _ => ""
   }
-  let agy_key = match settings::field(x, "agyFileInput") { Some(codec::Json::True) => "/agy1"; Some(codec::Json::False) => "/agy0"; _ => "" }
-  "combo/" + settings::text(x, "model") + "/" + settings::text(x, "runtime") + "/" + settings::text(x, "effort") + "/" + fast + "/" + context + (if settings::flag(x, "tui") { "/tui" } else { "" }) + agy_key
+  let af = mt_field(x, "agyFileInput")
+  let agy_key = if mt_is_true(af) { "/agy1" } else if mt_is_false(af) { "/agy0" } else { "" }
+  "combo/" + mt_text(x, "model") + "/" + mt_text(x, "runtime") + "/" + mt_text(x, "effort") + "/" + fast + "/" + context + (if mt_flag(x, "tui") { "/tui" } else { "" }) + agy_key
+}
+
+fn triple_combo_key(x : Option[codec::Json]) -> String {
+  triple_combo_key_mt(mt_pick_of(x))
 }
 
 ///|
@@ -4817,20 +4881,17 @@ fn triple_option_look() -> ui::Style {
 ///|
 /// The explicit subset of accounts drafted (`None`: 全选, every eligible account; `Some([])`: 全不选, waiting for one
 /// account to be tapped; `Some(ids)`: only those accounts).
-fn triple_selected_accounts(draft : Option[codec::Json]) -> Option[Array[String]] {
-  match settings::field(draft, "profiles") {
-    Some(codec::Json::Array(xs)) => {
-      let out : Array[String] = []
-      for x in xs {
-        if x is codec::Json::String(s) && s != "" && !out.contains(s) {
-          out.push(s)
-        }
+fn triple_selected_accounts_mt(draft : Option[MtVal]) -> Option[Array[String]] {
+  if mt_is_arr(mt_field(draft, "profiles")) {
+    let out : Array[String] = []
+    for s in mt_strings(draft, "profiles") {
+      if s != "" && !out.contains(s) {
+        out.push(s)
       }
-      return Some(out)
     }
-    _ => ()
+    return Some(out)
   }
-  match settings::text(draft, "profile") {
+  match mt_text(draft, "profile") {
     "" => Option::None
     id => Some([id])
   }
@@ -4841,12 +4902,12 @@ fn triple_selected_accounts(draft : Option[codec::Json]) -> Option[Array[String]
 /// clears to 全不选 so tapping one account pins it directly; closing on 全不选 reverts to the saved selection), a quiet
 /// rule, then each account on two crisp non-wrapping lines with 当前 at the active row's end.
 fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, of : String, contents : TriplePanel, _close : () -> Unit) -> Unit {
-  let v = fn() { contents.pick_now(src, station, of) }
-  let draft = fn() { settings::field(v(), "draft") }
-  let accounts = fn() { settings::items(v(), "accounts") }
-  let is_acp = fn() { settings::text(draft(), "runtime") == "acp" }
+  let v = fn() { contents.pick_now_mt(src, station, of) }
+  let draft = fn() { mt_field(v(), "draft") }
+  let accounts = fn() { mt_items(v(), "accounts") }
+  let is_acp = fn() { mt_text(draft(), "runtime") == "acp" }
   let selected_accounts_c = signals::computed_by(fn(_) -> Option[collections::OrderedSet[String]] {
-    match triple_selected_accounts(draft()) {
+    match triple_selected_accounts_mt(draft()) {
       Option::None => Option::None
       Some(xs) => Some(collections::ordered_set_from_array(xs))
     }
@@ -4854,25 +4915,25 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
   let all_on = fn() { selected_accounts_c.get() is Option::None }
   let single_only = fn() {
     accounts().length() <= 1 &&
-    settings::text(v(), "dropped") == "" &&
+    mt_text(v(), "dropped") == "" &&
     all_on() &&
-    triple_selected_accounts(settings::field(v(), "value")).is_none()
+    triple_selected_accounts_mt(mt_field(v(), "value")).is_none()
   }
   let none_on = fn() { (match selected_accounts_c.get() { Some(s) => s.is_empty(), _ => false }) }
   let repicking = "pick.repick/" + station + "/" + of
-  n.show(fn() { settings::text(v(), "dropped") != "" }, fn(w) {
+  n.show(fn() { mt_text(v(), "dropped") != "" }, fn(w) {
     sf::style_node(w, fn() { sf::panel_words_in_node(w).then(triple_dropped_box()) }, loc="src/sfpages/model_triple.pion@stillfail")
-    sf::words_node(w, fn() { settings::text(v(), "dropped") }, fn() { triple_amber_sm }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+    sf::words_node(w, fn() { mt_text(v(), "dropped") }, fn() { triple_amber_sm }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
   }, loc="src/sfpages/model_triple.pion@stillfail")
   n.show(fn() { !is_acp() }, fn(sa) {
     sf::choice_row_node(sa, fn() { sf::t("web-main.model.selectAll") }, fn() { false }, compact=true, disabled=single_only, lead=fn(l) {
       sf::check_mark_node(l, all_on, mixed=fn() { !all_on() && !none_on() }, dimmed=single_only, loc="src/sfpages/model_triple.pion@stillfail")
-    }, note=fn() { settings::text(v(), "autoNote") }, note_ink=fn() { if none_on() { sf::theme().p.warn_ink } else { sf::theme().p.muted } }, trail?=if of.starts_with("session:") {
+    }, note=fn() { mt_text(v(), "autoNote") }, note_ink=fn() { if none_on() { sf::theme().p.warn_ink } else { sf::theme().p.muted } }, trail?=if of.starts_with("session:") {
       Some(fn(e) {
-        e.show(fn() { settings::text(v(), "repick") != "" }, fn(r) {
-          sf::panel_button_node(r, fn() { settings::text(v(), "repick") }, fn() {
+        e.show(fn() { mt_text(v(), "repick") != "" }, fn(r) {
+          sf::panel_button_node(r, fn() { mt_text(v(), "repick") }, fn() {
             if !sfbase::doing(repicking) && !pick_move_refused(src, station, of, contents.chat) {
-              let label = settings::text(signals::untracked(v), "repick")
+              let label = mt_text(signals::untracked(v), "repick")
               sfbase::act(src, label, repicking, "pick.repick", codec::Json::Object(pick_params(station, of)), ok=fn(res) {
                 match settings::text(Some(res), "said") {
                   "" => ()
@@ -4900,8 +4961,8 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
       d.box(fn(l) { sf::style_node(l, fn() { triple_panel_rule_h() }, loc="src/sfpages/model_triple.pion@stillfail") }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
     }, loc="src/sfpages/model_triple.pion@stillfail")
   }, loc="src/sfpages/model_triple.pion@stillfail")
-  n.each(accounts, fn(a) { settings::text(Some(a), "id") }, fn(row, a) {
-    let id = settings::text(Some(a.untracked()), "id")
+  n.each(accounts, fn(a) { mt_text(Some(a), "id") }, fn(row, a) {
+    let id = mt_text(Some(a.untracked()), "id")
     let av = fn() { Some(a.get()) }
     let checked = fn() {
       match selected_accounts_c.get() {
@@ -4909,16 +4970,16 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
         Some(sel) => sel.contains(id)
       }
     }
-    sf::choice_row_node(row, fn() { settings::text(av(), "name") }, fn() { false }, compact=true, disabled=single_only, lead=fn(l) { sf::check_mark_node(l, checked, dimmed=single_only, loc="src/sfpages/model_triple.pion@stillfail") }, tag=fn(t) {
-      t.show(fn() { settings::text(av(), "planText") != "" }, fn(a) { sf::row_tag_node(a, fn() { settings::text(av(), "planText") }, loc="src/sfpages/model_triple.pion@stillfail") }, loc="src/sfpages/model_triple.pion@stillfail")
-    }, note=fn() { settings::text(settings::field(av(), "quotaLine"), "text") }, note_ink=fn() {
-      match settings::text(settings::field(av(), "quotaLine"), "level") {
+    sf::choice_row_node(row, fn() { mt_text(av(), "name") }, fn() { false }, compact=true, disabled=single_only, lead=fn(l) { sf::check_mark_node(l, checked, dimmed=single_only, loc="src/sfpages/model_triple.pion@stillfail") }, tag=fn(t) {
+      t.show(fn() { mt_text(av(), "planText") != "" }, fn(a) { sf::row_tag_node(a, fn() { mt_text(av(), "planText") }, loc="src/sfpages/model_triple.pion@stillfail") }, loc="src/sfpages/model_triple.pion@stillfail")
+    }, note=fn() { mt_text(mt_field(av(), "quotaLine"), "text") }, note_ink=fn() {
+      match mt_text(mt_field(av(), "quotaLine"), "level") {
         "amber" => sf::theme().p.warn_ink
         "red" => sf::theme().p.red
         _ => sf::theme().p.muted
       }
     }, trail=fn(e) {
-      e.show(fn() { settings::flag(av(), "current") && accounts().length() > 1 }, fn(t) {
+      e.show(fn() { mt_flag(av(), "current") && accounts().length() > 1 }, fn(t) {
         sf::words_node(t, fn() { sf::t("web-main.model.current") }, fn() { triple_muted }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       }, loc="src/sfpages/model_triple.pion@stillfail")
     }, press=fn() {
@@ -4929,8 +4990,8 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
         pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("profile", codec::Json::String(id)), ("profiles", codec::Json::Null)]; collections::ordered_map_from_array(pairs) }))
         return
       }
-      let all_ids = collections::arr_filter(collections::arr_map(signals::untracked(accounts), fn(x) { settings::text(Some(x), "id") }), fn(x) { x != "" })
-      let cur_ids = match triple_selected_accounts(signals::untracked(draft)) {
+      let all_ids = collections::arr_filter(collections::arr_map(signals::untracked(accounts), fn(x) { mt_text(Some(x), "id") }), fn(x) { x != "" })
+      let cur_ids = match triple_selected_accounts_mt(signals::untracked(draft)) {
         Option::None => all_ids
         Some(xs) => xs
       }
@@ -4957,8 +5018,8 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
 
 ///|
 /// How wide the station named at the end of model `o`'s row is, the room before it with it; none for one of this station.
-fn triple_from_w(v : view::View, o : Option[codec::Json]) -> Double {
-  let name = settings::text(settings::field(o, "fromStation"), "name")
+fn triple_from_w(v : view::View, o : Option[MtVal]) -> Double {
+  let name = mt_text(mt_field(o, "fromStation"), "name")
   if name == "" { return 0.0 }
   v.words_redone() |> ignore
   let w = 14.0 + ui::Space::px(.S1_5) + sf::node_words_w(name, sf::node_sp(v, sf::theme().t.meta))
@@ -4967,15 +5028,15 @@ fn triple_from_w(v : view::View, o : Option[codec::Json]) -> Double {
 
 ///|
 /// Station `st` (a ModelStation) in `line`: its mark, then its name in `look`, cut short where the line has no room.
-fn triple_station_node(line : view::View, st : () -> Option[codec::Json], look : ui::TextStyle) -> Unit {
+fn triple_station_node(line : view::View, st : () -> Option[MtVal], look : ui::TextStyle) -> Unit {
   sf::style_node(line, fn() { triple_station_line() }, loc="src/sfpages/model_triple.pion@stillfail")
   line.box(fn(k) {
     k.shrink(.Is(0.0), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-    sfbase::station_mark_at_node(k, fn() { settings::text(st(), "station") }, fn() { settings::text(st(), "emoji") }, fn() { settings::text(st(), "icon") }, .Chip, loc="src/sfpages/model_triple.pion@stillfail")
+    sfbase::station_mark_at_node(k, fn() { mt_text(st(), "station") }, fn() { mt_text(st(), "emoji") }, fn() { mt_text(st(), "icon") }, .Chip, loc="src/sfpages/model_triple.pion@stillfail")
   }, loc="src/sfpages/model_triple.pion@stillfail")
   |> ignore
   // A station's distinguishing number often comes last.
-  sf::words_node(line, fn() { settings::text(st(), "name") }, fn() { look }, loc="src/sfpages/model_triple.pion@stillfail")
+  sf::words_node(line, fn() { mt_text(st(), "name") }, fn() { look }, loc="src/sfpages/model_triple.pion@stillfail")
   .cut_middle(.Is(true))
   .shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail")
   .min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail")

@@ -677,6 +677,7 @@ pub fn invalidate_auth_scope(src : Source, matches : (String, collections::Order
   last_said_set(collections::arr_filter(last_said.v, fn(l) {
     !(physical_equal(l.source, src) && matches(l.name, l.params))
   }))
+  local_typed_forget_matching(matches)
   // (the workspace's size said by its list last read may be another account's now: stillfail's reports)
   chats_scale_seen.v = (0, 0)
   // (what the bar's places were told ahead may be what was just forgotten: asked ahead again, bars.pion's
@@ -1228,6 +1229,7 @@ pub fn on_workspace_owner_change(f : (String, String, String) -> Unit) -> Unit {
 ///|
 fn last_reset() -> Unit {
   last_said_set([])
+  local_typed_clear()
   // (a run begun anew: what any page kept is from before it)
   flush_epoch_bumps(collections::ordered_map_values_iter(auth_epochs).to_array())
   last_accounts.v = Option::None

@@ -44,12 +44,13 @@ fn local_logins(on : NewOn) -> Option[ImmArray[core_bus::TypedMachineLogin]] {
 
 fn local_first(on : NewOn) -> LocalFirst {
   let v = (on.view)()
-  if (on.held)() || on.address() == "" || settings::flag(v, "waiting") || settings::flag(v, "down") {
+  let rt = nc_runtime(v)
+  if (on.held)() || on.address() == "" || nc_flag(v, "waiting") || nc_flag(v, "down") {
     let why = sfbase::local_space_failed()
-    return if why != "" { LocalFirst::Failed(why) } else if on.address() != "" && !(on.held)() && settings::text(v, "runtime") != "" { LocalFirst::Ready } else { LocalFirst::Starting }
+    return if why != "" { LocalFirst::Failed(why) } else if on.address() != "" && !(on.held)() && rt != "" { LocalFirst::Ready } else { LocalFirst::Starting }
   }
-  if settings::text(v, "blocked") != "profile" {
-    return if settings::text(v, "runtime") == "" { LocalFirst::Starting } else { LocalFirst::Ready }
+  if nc_blocked(v) != "profile" {
+    return if rt == "" { LocalFirst::Starting } else { LocalFirst::Ready }
   }
   local_first_of(local_logins(on))
 }
@@ -81,7 +82,7 @@ fn local_first_sub(on : NewOn) -> String {
     LocalFirst::NoAgent | LocalFirst::SignedOut(_) => sf::t("web-main.local.sub.none", args=[machine])
     LocalFirst::Offered(rt) => sf::t("web-main.local.sub.offered", args=[machine, ("agent", settings::runtime_label(rt))])
     LocalFirst::Ready => {
-      let rt = settings::text((on.view)(), "runtime")
+      let rt = nc_runtime((on.view)())
       let logins = match local_logins(on) { Some(xs) => xs; Option::None => ImmArray::new() }
       let own : Array[core_bus::TypedMachineLogin] = []
       for l in logins {

@@ -291,8 +291,11 @@ test "auto-pool lazy accounts: pick(new), preset-auto, preset-stations parity, 5
     let _ = core.choose_models_of_keyed(addr2, raw2, OPS_WS, Some(false))
     let ev_full = core.evaluate_pick_topic(2L, topic)
     match (ev_thin, ev_full) {
-      (Some(protocol::CoreEvent::Value(_, tv, _)), Some(protocol::CoreEvent::Value(_, fv, _))) =>
-      ch_must(lap_sha(tv) == lap_sha(fv), "pick(" + of_name + ") thin vs full mismatch:\nthin=" + base_codec::json_stringify(tv) + "\nfull=" + base_codec::json_stringify(fv))
+      (Some(tv_ev), Some(fv_ev)) if (tv_ev is protocol::CoreEvent::View(_, _) || tv_ev is protocol::CoreEvent::Value(_, _, _)) && (fv_ev is protocol::CoreEvent::View(_, _) || fv_ev is protocol::CoreEvent::Value(_, _, _)) => {
+        let tv = match tv_ev { protocol::CoreEvent::View(_, v) => protocol::view_as_json(v); protocol::CoreEvent::Value(_, v, _) => v; _ => base_codec::Json::Null }
+        let fv = match fv_ev { protocol::CoreEvent::View(_, v) => protocol::view_as_json(v); protocol::CoreEvent::Value(_, v, _) => v; _ => base_codec::Json::Null }
+        ch_must(lap_sha(tv) == lap_sha(fv), "pick(" + of_name + ") thin vs full mismatch:\nthin=" + base_codec::json_stringify(tv) + "\nfull=" + base_codec::json_stringify(fv))
+      }
       (Some(protocol::CoreEvent::Waiting(_)), _) => panic("pick(" + of_name + ") thin Waiting" +
         " chats=" + core.can_read_station_key(addr1, "chats:" + addr1).to_string() +
         " kept=" + core.choose_kept_workspace(OPS_WS).is_some().to_string() +
@@ -368,6 +371,7 @@ test "auto-pool lazy accounts: pick(new), preset-auto, preset-stations parity, 5
   let pk_s1 = protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(addr1)), ("of", base_codec::json_str("session:s1"))] }
   let ev_s1 = core.evaluate_pick_topic(3L, pk_s1)
   match ev_s1 {
+    Some(protocol::CoreEvent::View(_, v)) => ch_must(present::cj_arr(protocol::view_as_json(v), "accounts").length() > 0, "single-station pick still has full accounts")
     Some(protocol::CoreEvent::Value(_, v, _)) => ch_must(present::cj_arr(v, "accounts").length() > 0, "single-station pick still has full accounts")
     _ => panic("session:s1 pick failed")
   }

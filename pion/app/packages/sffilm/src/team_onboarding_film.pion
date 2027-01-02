@@ -1,4 +1,5 @@
 import "codec"
+import "core_bus"
 import "settings"
 import "sfapp"
 import "sfbase"
@@ -142,25 +143,80 @@ fn team_onboarding_film_connect(stage : String) -> codec::Json {
 }
 
 /// Its model as its control shows it, over what a made-up core says of one: `kept`.
-fn team_onboarding_film_pick(kept : Option[codec::Json]) -> Option[codec::Json] {
-  guard kept is Some(codec::Json::Object(o)) else { return kept }
-  let id = settings::str("gemini-helium")
-  let runs = codec::Json::Array([settings::str("agy")])
-  let model = settings::obj([
-    ("model", id),
-    ("name", settings::str("Gemini Helium")),
-    ("shortName", settings::str("Helium")),
-    ("family", settings::str("Gemini")),
-    ("maker", settings::obj([("id", settings::str("gemini"))])),
-    ("runtimes", runs),
-    ("ids", codec::Json::Array([id])),
-  ])
-  let now = settings::obj([("model", id), ("runtime", settings::str("agy"))])
-  let out = o.copy()
-  for field in [("options", codec::Json::Array([model])), ("value", now), ("valueOption", model), ("draft", now), ("option", id), ("runtimes", runs), ("efforts", codec::Json::Array([]))] {
-    out.set(field.0, field.1)
+fn team_onboarding_film_pick(kept : Option[codec::Json], key~ : String = "pick") -> Option[codec::Json] {
+  match kept {
+    Some(codec::Json::Object(o)) => {
+      let id = settings::str("gemini-helium")
+      let runs = codec::Json::Array([settings::str("agy")])
+      let model = settings::obj([
+        ("model", id),
+        ("name", settings::str("Gemini Helium")),
+        ("shortName", settings::str("Helium")),
+        ("family", settings::str("Gemini")),
+        ("maker", settings::obj([("id", settings::str("gemini"))])),
+        ("runtimes", runs),
+        ("ids", codec::Json::Array([id])),
+      ])
+      let now = settings::obj([("model", id), ("runtime", settings::str("agy"))])
+      let out = o.copy()
+      for field in [("options", codec::Json::Array([model])), ("value", now), ("valueOption", model), ("draft", now), ("option", id), ("runtimes", runs), ("efforts", codec::Json::Array([]))] {
+        out.set(field.0, field.1)
+      }
+      Some(codec::Json::Object(out))
+    }
+    _ =>
+    match sfbase::pick_view_of(kept) {
+      Some(tv) => {
+        let id = "gemini-helium"
+        let runs = core_bus::Rows::of(["agy"])
+        let model = core_bus::TypedModelOption::{
+          model: id,
+          acp_default: Option::None,
+          acp_profile: Option::None,
+          name: "Gemini Helium",
+          short_name: Some("Helium"),
+          family: Some("Gemini"),
+          ids: core_bus::Rows::of([id]),
+          maker: Some(core_bus::TypedMaker::{ id: "gemini" }),
+          runtimes: runs,
+          spent: Option::None,
+          availability: Option::None,
+          from_text: Option::None,
+          from_station: Option::None,
+          usual: Option::None,
+          usual_text: Option::None,
+          usual_most: Option::None,
+          liked: false,
+          profiles: Option::None,
+          unrunnable: Option::None,
+        }
+        let now = core_bus::TypedPicked::{
+          model: Some(id),
+          runtime: "agy",
+          effort: Option::None,
+          fast: Option::None,
+          tui: Option::None,
+          agy_file_input: Option::None,
+          speed: Option::None,
+          context: Option::None,
+          profile: Option::None,
+          profiles: Option::None,
+        }
+        let next = core_bus::TypedPickView::{
+          ..tv,
+          options: core_bus::Rows::of([model]),
+          value: now,
+          value_option: Some(model),
+          draft: now,
+          option: Some(id),
+          runtimes: runs,
+          efforts: core_bus::Rows::of([]),
+        }
+        Some(sfbase::local_typed_mark("tob-film", key, core_bus::TypedView::Pick(next)))
+      }
+      None => kept
+    }
   }
-  Some(codec::Json::Object(out))
 }
 
 /// The app of `src` in `root` as `fix` says.
@@ -210,7 +266,7 @@ fn team_onboarding_film(root : view::View, src : sfbase::Source, fix : String) -
         return sfbase::Topic::{ ..got, value: Some(codec::Json::Object(prefs)) }
       }
       if name == "connect" && work.get() != "" { return sfbase::Topic::{ ..got, value: Some(team_onboarding_film_connect(work.get())), error: None } }
-      if page && name == "pick" { return sfbase::Topic::{ ..got, value: team_onboarding_film_pick(got.value) } }
+      if page && name == "pick" { return sfbase::Topic::{ ..got, value: team_onboarding_film_pick(got.value, key=fix) } }
       if name != "connects" { return got }
       sfbase::Topic::{
         ..got,

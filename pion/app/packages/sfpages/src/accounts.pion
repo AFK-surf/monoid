@@ -3852,7 +3852,14 @@ fn profile_models_node(v : view::View, core : settings::Core, here : settings::H
   }
   // what is starred, as the new chat's model control of this station has it (used when syncing Devin Fusion pairs)
   let liked = fn(m : String) {
-    let options = settings::items((core.topic)("pick", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address)), ("of", codec::Json::String("new"))]; collections::ordered_map_from_array(pairs) })).get().value, "options")
+    let pv = (core.topic)("pick", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address)), ("of", codec::Json::String("new"))]; collections::ordered_map_from_array(pairs) })).get().value
+    if sfbase::pick_view_of(pv) is Some(pick) {
+      for o in pick.options.items {
+        if o.liked && (o.model == m || o.ids.items.contains(m)) { return true }
+      }
+      return false
+    }
+    let options = settings::items(pv, "options")
     collections::arr_iter(options).any(fn(o) { settings::flag(Some(o), "liked") && (settings::text(Some(o), "model") == m || settings::strings(Some(o), "ids").contains(m)) })
   }
   // (each series with its models, the Fusion pairs listed in their own section left out of them)

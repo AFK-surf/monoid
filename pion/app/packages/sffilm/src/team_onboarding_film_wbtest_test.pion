@@ -1,0 +1,56 @@
+// Wave 48 Lane A native `"view N"` mark test for `team_onboarding_film_pick`.
+
+import "codec"
+import "core_bus"
+import "settings"
+import "sfbase"
+
+test "w48a team_onboarding_film_pick overrides native view N mark and Json::Object alike" {
+  let raw = "{\"runtimeFixed\":false,\"value\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\"},\"draft\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\"},\"options\":[{\"model\":\"claude-opus-5-5\",\"name\":\"Opus\",\"ids\":[\"claude-opus-5-5\"],\"maker\":{\"id\":\"anthropic\"},\"runtimes\":[\"claude\"]}],\"runtimes\":[\"claude\"],\"efforts\":[\"high\"],\"accounts\":[],\"who\":\"\",\"autoNote\":\"\",\"changed\":false,\"was\":[],\"becomes\":[],\"modelText\":\"Opus\",\"accountText\":\"\",\"accountNote\":\"\",\"accountWarn\":false,\"saveText\":\"\"}"
+  guard core_bus::view_read("pick", raw) is Some(tv) else { panic("pick view_read failed") }
+
+  // Native mark path
+  let mark = codec::Json::String("view 99491")
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, mark) { Some(tv) } else { was(v) }
+  }
+  let out_mark = team_onboarding_film_pick(Some(mark))
+  match sfbase::pick_view_of(out_mark) {
+    Some(pv) => {
+      if pv.options.items.length() != 1 || pv.options.items[0].model != "gemini-helium" || pv.value.runtime != "agy" || pv.option != Some("gemini-helium") || pv.efforts.items.length() != 0 {
+        panic("team_onboarding_film_pick failed on native mark")
+      }
+    }
+    None => panic("team_onboarding_film_pick dropped native mark")
+  }
+
+  // Distinct film stage keys must not overwrite each other's local_typed_mark slots.
+  let a = team_onboarding_film_pick(Some(mark), key="stage-a")
+  let b = team_onboarding_film_pick(Some(mark), key="stage-b")
+  sfbase::chats_typed_lookup.v = was
+  match (a, b) {
+    (Some(ma), Some(mb)) if !physical_equal(ma, mb) => ()
+    _ => panic("distinct film stage keys must keep distinct marks")
+  }
+  sfbase::local_typed_clear()
+  if sfbase::pick_view_of(a) is Some(_) {
+    panic("local_typed_clear must drop tob-film slots")
+  }
+
+  // Json::Object fixture path
+  match codec::parse_json(raw) {
+    Ok(j) => {
+      let out_json = team_onboarding_film_pick(Some(j))
+      if settings::text(settings::field(out_json, "value"), "model") != "gemini-helium" || settings::text(settings::field(out_json, "value"), "runtime") != "agy" || settings::items(out_json, "options").length() != 1 {
+        panic("team_onboarding_film_pick failed on Json::Object")
+      }
+    }
+    Err(e) => panic("bad json: " + e)
+  }
+
+  // None stays None
+  if team_onboarding_film_pick(Option::None) is Some(_) {
+    panic("team_onboarding_film_pick turned None into Some")
+  }
+}

@@ -71,8 +71,8 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         // (the pick the control shows read once for both: what it shows of its account's allowance not said again
         // beside it, sfpages' pick_shows_quota)
         let pick = sfpages::triple_pick_summary_held(src, station, "session:" + key)
-        let skip_quota = fn() { sfpages::pick_shows_quota(pick.get()) }
-        sfpages::model_triple_node(id, src, station, "session:" + key, saved=sf::t("web-pages.chat.pickSaved"), face=fn() { pick.get() }, chat=r, tips=tips)
+        let skip_quota = fn() { sfpages::pick_shows_quota_held(pick.get()) }
+        sfpages::model_triple_node(id, src, station, "session:" + key, saved=sf::t("web-pages.chat.pickSaved"), face_held=fn() { pick.get() }, chat=r, tips=tips)
         id.show(at_once=true, fn() { sfpages::history_attention_notes(a, skip_quota=skip_quota).length() > 0 }, fn(s) { wh_summary_node(s, a, tips, skip_quota) }, loc="src/sfdesk/history.mbt:59:9-59:116@stillfail")
       }, loc="src/sfdesk/history.mbt:55:7-60:9@stillfail")
       |> ignore

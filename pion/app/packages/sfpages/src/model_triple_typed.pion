@@ -1,0 +1,726 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "sfbase"
+import "signals"
+
+// Typed-or-JSON reader facade for `model_triple.pion`.
+// Avoids `PickView` JSON materialization / `R28` round-trips for native `"view N"` marks and `TypedNewChatPick`
+// while preserving compatibility with `codec::Json::Object` fixtures and partial `NewChatPick` JSON (`new_sample_view()`).
+
+enum MtVal {
+  Json(codec::Json)
+  Bool(Bool)
+  Int(Int64)
+  Num(Double)
+  Str(String)
+  Arr(Array[MtVal])
+  Pick(core_bus::TypedPickView)
+  NewChatPick(core_bus::TypedNewChatPick)
+  NewChatPickModel(core_bus::TypedNewChatPickModel)
+  NewChatPickAccount(core_bus::TypedNewChatPickAccount)
+  Opt(core_bus::TypedModelOption)
+  Usual(core_bus::TypedModelUsual)
+  Station(core_bus::TypedModelStation)
+  Picked(core_bus::TypedPicked)
+  Maker(core_bus::TypedMaker)
+  Spent(core_bus::TypedSpent)
+  QuotaWindow(core_bus::TypedPickQuotaWindow)
+  QuotaLine(core_bus::TypedQuotaLine)
+  PickQuota(core_bus::TypedPickQuota)
+  PickProfile(core_bus::TypedPickProfile)
+  PickAccount(core_bus::TypedPickAccount)
+  PickBorrow(core_bus::TypedPickBorrow)
+  PickStay(core_bus::TypedPickStay)
+  PickCombo(core_bus::TypedPickCombo)
+  Context(core_bus::TypedContextLevel)
+  Sidekick(core_bus::TypedPickSidekick)
+  ModelMaker(core_bus::TypedModelMaker)
+  EffortDetail(core_bus::TypedPickEffortDetail)
+  SafeMode(core_bus::TypedSafeModeBlock)
+  Scope(core_bus::TypedStationScopeView)
+}
+
+/// Held `pick` value for `sfbase::topic_typed_held`: stores the decoded `TypedPickView` so native `"view N"`
+/// marks never dangle across `(None, None)` re-asks, while keeping raw `Json::Object` compatibility for partial fixtures.
+pub enum HeldPick {
+  Typed(core_bus::TypedPickView)
+  Json(codec::Json)
+}
+
+pub impl Eq for HeldPick {
+  fn equal(a : HeldPick, b : HeldPick) -> Bool {
+    match (a, b) {
+      (HeldPick::Typed(x), HeldPick::Typed(y)) => physical_equal(x, y) || x == y
+      (HeldPick::Json(x), HeldPick::Json(y)) => physical_equal(x, y) || settings::json_same(x, y)
+      _ => false
+    }
+  }
+}
+
+fn held_pick_of(v : Option[codec::Json]) -> Option[HeldPick] {
+  guard v is Some(j) else { return Option::None }
+  if sfbase::pick_view_of(v) is Some(tv) {
+    return Some(HeldPick::Typed(tv))
+  }
+  match j {
+    codec::Json::Object(_) => Some(HeldPick::Json(j))
+    _ => Option::None
+  }
+}
+
+fn mt_held_pick_of(v : Option[HeldPick]) -> Option[MtVal] {
+  match v {
+    Some(HeldPick::Typed(tv)) => Some(MtVal::Pick(tv))
+    Some(HeldPick::Json(j)) => Some(MtVal::Json(j))
+    Option::None => Option::None
+  }
+}
+
+fn mt_is_arr_field(v : Option[MtVal], key : String) -> Bool {
+  match (v, key) {
+    (Some(MtVal::Pick(_)), "options") => true
+    (Some(MtVal::Json(j)), k) => settings::field(Some(j), k) is Some(codec::Json::Array(_))
+    _ => mt_is_arr(mt_field(v, key))
+  }
+}
+
+fn mt_has_items(v : Option[MtVal], key : String) -> Bool {
+  match (v, key) {
+    (Some(MtVal::Pick(p)), "options") => p.options.items.length() > 0
+    (Some(MtVal::Pick(p)), "runtimes") => p.runtimes.items.length() > 0
+    (Some(MtVal::Pick(p)), "efforts") => p.efforts.items.length() > 0
+    (Some(MtVal::Json(j)), k) => settings::items(Some(j), k).length() > 0
+    _ => mt_items(v, key).length() > 0
+  }
+}
+
+fn mt_pick_of(v : Option[codec::Json]) -> Option[MtVal] {
+  guard v is Some(j) else { return Option::None }
+  if sfbase::pick_view_of(v) is Some(tv) {
+    return Some(MtVal::Pick(tv))
+  }
+  Some(MtVal::Json(j))
+}
+
+fn mt_nc_pick_of(v : Option[core_bus::TypedNewChatPick]) -> Option[MtVal] {
+  match v {
+    Some(p) => Some(MtVal::NewChatPick(p))
+    None => Option::None
+  }
+}
+
+fn mt_opt_str(s : Option[String]) -> Option[MtVal] {
+  match s { Some(x) => Some(MtVal::Str(x)); None => Option::None }
+}
+
+fn mt_opt_bool(b : Option[Bool]) -> Option[MtVal] {
+  match b { Some(x) => Some(MtVal::Bool(x)); None => Option::None }
+}
+
+fn mt_opt_i64(n : Option[Int64]) -> Option[MtVal] {
+  match n { Some(x) => Some(MtVal::Int(x)); None => Option::None }
+}
+
+fn mt_strs_arr(xs : core_bus::Rows[String]) -> Array[MtVal] {
+  let out : Array[MtVal] = Array::with_capacity(xs.items.length())
+  for x in xs.items { out.push(MtVal::Str(x)) }
+  out
+}
+
+fn mt_opt_strs(xs : Option[core_bus::Rows[String]]) -> Option[MtVal] {
+  match xs { Some(r) => Some(MtVal::Arr(mt_strs_arr(r))); None => Option::None }
+}
+
+fn mt_is_obj(v : Option[MtVal]) -> Bool {
+  match v {
+    Option::None => false
+    Some(MtVal::Json(codec::Json::Object(_))) => true
+    Some(MtVal::Json(_)) => false
+    Some(MtVal::Bool(_)) | Some(MtVal::Int(_)) | Some(MtVal::Num(_)) | Some(MtVal::Str(_)) | Some(MtVal::Arr(_)) => false
+    Some(_) => true
+  }
+}
+
+fn mt_is_arr(v : Option[MtVal]) -> Bool {
+  match v {
+    Some(MtVal::Arr(_)) | Some(MtVal::Json(codec::Json::Array(_))) => true
+    _ => false
+  }
+}
+
+fn mt_is_true(v : Option[MtVal]) -> Bool {
+  match v {
+    Some(MtVal::Bool(true)) | Some(MtVal::Json(codec::Json::True)) => true
+    _ => false
+  }
+}
+
+fn mt_is_false(v : Option[MtVal]) -> Bool {
+  match v {
+    Some(MtVal::Bool(false)) | Some(MtVal::Json(codec::Json::False)) => true
+    _ => false
+  }
+}
+
+fn mt_str_val(v : Option[MtVal]) -> String {
+  match v {
+    Some(MtVal::Str(s)) | Some(MtVal::Json(codec::Json::String(s))) => s
+    _ => ""
+  }
+}
+
+fn mt_field(v : Option[MtVal], key : String) -> Option[MtVal] {
+  match v {
+    Option::None => Option::None
+    Some(MtVal::Json(j)) =>
+    match settings::field(Some(j), key) {
+      Some(x) => Some(MtVal::Json(x))
+      None => Option::None
+    }
+    Some(MtVal::Pick(p)) =>
+    match key {
+      "fastAvailable" => mt_opt_bool(p.fast_available)
+      "fastUnavailable" => mt_opt_bool(p.fast_unavailable)
+      "defaultTui" => mt_opt_bool(p.default_tui)
+      "claudeModeAvailable" => mt_opt_bool(p.claude_mode_available)
+      "defaultAgyFileInput" => mt_opt_bool(p.default_agy_file_input)
+      "agyFileInputAvailable" => mt_opt_bool(p.agy_file_input_available)
+      "agyFileInputChanged" => mt_opt_bool(p.agy_file_input_changed)
+      "clearsEffort" => mt_opt_bool(p.clears_effort)
+      "ultrafastAvailable" => mt_opt_bool(p.ultrafast_available)
+      "effortDefault" => mt_opt_str(p.effort_default)
+      "fastPlan" => mt_opt_bool(p.fast_plan)
+      "fastText" => mt_opt_str(p.fast_text)
+      "options" => {
+        let out : Array[MtVal] = Array::with_capacity(p.options.items.length())
+        for x in p.options.items { out.push(MtVal::Opt(x)) }
+        Some(MtVal::Arr(out))
+      }
+      "pendingStations" => mt_opt_i64(p.pending_stations)
+      "otherStations" => mt_opt_bool(p.other_stations)
+      "offers" => mt_opt_bool(p.offers)
+      "runtimeFixed" => Some(MtVal::Bool(p.runtime_fixed))
+      "showRuntime" => mt_opt_bool(p.show_runtime)
+      "value" => Some(MtVal::Picked(p.value))
+      "valueOption" => match p.value_option { Some(x) => Some(MtVal::Opt(x)); None => Option::None }
+      "account" => match p.account { Some(x) => Some(MtVal::PickAccount(x)); None => Option::None }
+      "draft" => Some(MtVal::Picked(p.draft))
+      "option" => mt_opt_str(p.option)
+      "runtimes" => Some(MtVal::Arr(mt_strs_arr(p.runtimes)))
+      "efforts" => Some(MtVal::Arr(mt_strs_arr(p.efforts)))
+      "contexts" => {
+        let out : Array[MtVal] = Array::with_capacity(p.contexts.items.length())
+        for x in p.contexts.items { out.push(MtVal::Context(x)) }
+        Some(MtVal::Arr(out))
+      }
+      "contextNow" => Some(MtVal::Str(p.context_now))
+      "sidekicks" => {
+        let out : Array[MtVal] = Array::with_capacity(p.sidekicks.items.length())
+        for x in p.sidekicks.items { out.push(MtVal::Sidekick(x)) }
+        Some(MtVal::Arr(out))
+      }
+      "sidekickNow" => Some(MtVal::Str(p.sidekick_now))
+      "accounts" => {
+        let out : Array[MtVal] = Array::with_capacity(p.accounts.items.length())
+        for x in p.accounts.items { out.push(MtVal::PickProfile(x)) }
+        Some(MtVal::Arr(out))
+      }
+      "dropped" => mt_opt_str(p.dropped)
+      "who" => Some(MtVal::Str(p.who))
+      "whoLevel" => mt_opt_str(p.who_level)
+      "autoNote" => Some(MtVal::Str(p.auto_note))
+      "repick" => mt_opt_str(p.repick)
+      "changed" => Some(MtVal::Bool(p.changed))
+      "was" => Some(MtVal::Arr(mt_strs_arr(p.was)))
+      "becomes" => Some(MtVal::Arr(mt_strs_arr(p.becomes)))
+      "force" => mt_opt_str(p.force)
+      "modelText" => Some(MtVal::Str(p.model_text))
+      "modelShort" => mt_opt_str(p.model_short)
+      "maker" => match p.maker { Some(x) => Some(MtVal::Maker(x)); None => Option::None }
+      "accountText" => Some(MtVal::Str(p.account_text))
+      "accountNote" => Some(MtVal::Str(p.account_note))
+      "effortNote" => mt_opt_str(p.effort_note)
+      "effortDetails" =>
+      match p.effort_details {
+        Some(xs) => {
+          let out : Array[MtVal] = Array::with_capacity(xs.items.length())
+          for x in xs.items { out.push(MtVal::EffortDetail(x)) }
+          Some(MtVal::Arr(out))
+        }
+        None => Option::None
+      }
+      "accountWarn" => Some(MtVal::Bool(p.account_warn))
+      "saveText" => Some(MtVal::Str(p.save_text))
+      "borrow" => match p.borrow { Some(x) => Some(MtVal::PickBorrow(x)); None => Option::None }
+      "stay" => match p.stay { Some(x) => Some(MtVal::PickStay(x)); None => Option::None }
+      "combos" => {
+        let out : Array[MtVal] = Array::with_capacity(p.combos.items.length())
+        for x in p.combos.items { out.push(MtVal::PickCombo(x)) }
+        Some(MtVal::Arr(out))
+      }
+      "pins" =>
+      match p.pins {
+        Some(xs) => {
+          let out : Array[MtVal] = Array::with_capacity(xs.items.length())
+          for x in xs.items { out.push(MtVal::PickCombo(x)) }
+          Some(MtVal::Arr(out))
+        }
+        None => Option::None
+      }
+      "liked" => Some(MtVal::Arr(mt_strs_arr(p.liked)))
+      "makers" => {
+        let out : Array[MtVal] = Array::with_capacity(p.makers.items.length())
+        for x in p.makers.items { out.push(MtVal::ModelMaker(x)) }
+        Some(MtVal::Arr(out))
+      }
+      "safeModeBlock" => match p.safe_mode_block { Some(x) => Some(MtVal::SafeMode(x)); None => Option::None }
+      "partial" => mt_opt_bool(p.partial)
+      "runtimesMissing" => mt_opt_strs(p.runtimes_missing)
+      "unrunnable" => mt_opt_i64(p.unrunnable)
+      "showUnrunnable" => mt_opt_bool(p.show_unrunnable)
+      "stationScope" => match p.station_scope { Some(x) => Some(MtVal::Scope(x)); None => Option::None }
+      "stationScopeWritable" => mt_opt_bool(p.station_scope_writable)
+      _ => Option::None
+    }
+    Some(MtVal::NewChatPick(p)) =>
+    match key {
+      "value" => Some(MtVal::Picked(p.value))
+      "valueOption" => match p.value_option { Some(x) => Some(MtVal::NewChatPickModel(x)); None => Option::None }
+      "efforts" => Some(MtVal::Arr(mt_strs_arr(p.efforts)))
+      "fastText" => mt_opt_str(p.fast_text)
+      "account" => match p.account { Some(x) => Some(MtVal::NewChatPickAccount(x)); None => Option::None }
+      "showRuntime" => mt_opt_bool(p.show_runtime)
+      _ => Option::None
+    }
+    Some(MtVal::NewChatPickModel(m)) =>
+    match key {
+      "name" => Some(MtVal::Str(m.name))
+      "shortName" => mt_opt_str(m.short_name)
+      "maker" => match m.maker { Some(x) => Some(MtVal::Maker(x)); None => Option::None }
+      "runtimes" => Some(MtVal::Arr(mt_strs_arr(m.runtimes)))
+      _ => Option::None
+    }
+    Some(MtVal::NewChatPickAccount(a)) =>
+    match key {
+      "text" => Some(MtVal::Str(a.text))
+      "level" => mt_opt_str(a.level)
+      _ => Option::None
+    }
+    Some(MtVal::Opt(o)) =>
+    match key {
+      "model" => Some(MtVal::Str(o.model))
+      "acpDefault" => mt_opt_bool(o.acp_default)
+      "acpProfile" => mt_opt_str(o.acp_profile)
+      "name" => Some(MtVal::Str(o.name))
+      "shortName" => mt_opt_str(o.short_name)
+      "family" => mt_opt_str(o.family)
+      "ids" => Some(MtVal::Arr(mt_strs_arr(o.ids)))
+      "maker" => match o.maker { Some(x) => Some(MtVal::Maker(x)); None => Option::None }
+      "runtimes" => Some(MtVal::Arr(mt_strs_arr(o.runtimes)))
+      "spent" => match o.spent { Some(x) => Some(MtVal::Spent(x)); None => Option::None }
+      "availability" => mt_opt_str(o.availability)
+      "fromText" => mt_opt_str(o.from_text)
+      "fromStation" => match o.from_station { Some(x) => Some(MtVal::Station(x)); None => Option::None }
+      "usual" => match o.usual { Some(x) => Some(MtVal::Usual(x)); None => Option::None }
+      "usualText" => mt_opt_str(o.usual_text)
+      "usualMost" => mt_opt_str(o.usual_most)
+      "liked" => Some(MtVal::Bool(o.liked))
+      "profiles" => mt_opt_strs(o.profiles)
+      "unrunnable" => mt_opt_bool(o.unrunnable)
+      _ => Option::None
+    }
+    Some(MtVal::Usual(u)) =>
+    match key {
+      "runtime" => mt_opt_str(u.runtime)
+      "effort" => mt_opt_str(u.effort)
+      "fast" => mt_opt_bool(u.fast)
+      "tui" => mt_opt_bool(u.tui)
+      "agyFileInput" => mt_opt_bool(u.agy_file_input)
+      "speed" => mt_opt_str(u.speed)
+      "context" => mt_opt_i64(u.context)
+      _ => Option::None
+    }
+    Some(MtVal::Station(s)) =>
+    match key {
+      "name" => Some(MtVal::Str(s.name))
+      "emoji" => mt_opt_str(s.emoji)
+      "icon" => mt_opt_str(s.icon)
+      "station" => mt_opt_str(s.station)
+      _ => Option::None
+    }
+    Some(MtVal::Picked(p)) =>
+    match key {
+      "model" => mt_opt_str(p.model)
+      "runtime" => Some(MtVal::Str(p.runtime))
+      "effort" => mt_opt_str(p.effort)
+      "fast" => mt_opt_bool(p.fast)
+      "tui" => mt_opt_bool(p.tui)
+      "agyFileInput" => mt_opt_bool(p.agy_file_input)
+      "speed" => mt_opt_str(p.speed)
+      "context" => mt_opt_i64(p.context)
+      "profile" => mt_opt_str(p.profile)
+      "profiles" => mt_opt_strs(p.profiles)
+      _ => Option::None
+    }
+    Some(MtVal::Maker(m)) => if key == "id" { Some(MtVal::Str(m.id)) } else { Option::None }
+    Some(MtVal::Spent(s)) =>
+    match key {
+      "until" => match s.until { Some(u) => Some(MtVal::Num(u)); None => Option::None }
+      "text" => Some(MtVal::Str(s.text))
+      "back" => mt_opt_str(s.back)
+      _ => Option::None
+    }
+    Some(MtVal::QuotaWindow(w)) =>
+    match key {
+      "label" => Some(MtVal::Str(w.label))
+      "scope" => mt_opt_str(w.window_scope)
+      "mark" => Some(MtVal::Str(w.mark))
+      "left" => Some(MtVal::Int(w.left))
+      "level" => Some(MtVal::Str(w.level))
+      "refills" => mt_opt_str(w.refills)
+      "refillShort" => mt_opt_str(w.refill_short)
+      _ => Option::None
+    }
+    Some(MtVal::QuotaLine(l)) =>
+    match key {
+      "text" => Some(MtVal::Str(l.text))
+      "level" => mt_opt_str(l.level)
+      _ => Option::None
+    }
+    Some(MtVal::PickQuota(q)) =>
+    match key {
+      "state" => Some(MtVal::Str(q.state))
+      "windows" => {
+        let out : Array[MtVal] = Array::with_capacity(q.windows.items.length())
+        for x in q.windows.items { out.push(MtVal::QuotaWindow(x)) }
+        Some(MtVal::Arr(out))
+      }
+      _ => Option::None
+    }
+    Some(MtVal::PickProfile(p)) =>
+    match key {
+      "id" => Some(MtVal::Str(p.id))
+      "name" => Some(MtVal::Str(p.name))
+      "planText" => mt_opt_str(p.plan_text)
+      "kind" => mt_opt_str(p.kind)
+      "mark" => mt_opt_str(p.mark)
+      "runtime" => mt_opt_str(p.runtime)
+      "current" => mt_opt_bool(p.current)
+      "quota" => match p.quota { Some(x) => Some(MtVal::PickQuota(x)); None => Option::None }
+      "quotaLine" => match p.quota_line { Some(x) => Some(MtVal::QuotaLine(x)); None => Option::None }
+      _ => Option::None
+    }
+    Some(MtVal::PickAccount(a)) =>
+    match key {
+      "text" => Some(MtVal::Str(a.text))
+      "level" => mt_opt_str(a.level)
+      "profile" => match a.profile { Some(x) => Some(MtVal::PickProfile(x)); None => Option::None }
+      _ => Option::None
+    }
+    Some(MtVal::PickBorrow(b)) =>
+    match key {
+      "note" => Some(MtVal::Str(b.note))
+      "title" => Some(MtVal::Str(b.title))
+      "lines" => Some(MtVal::Arr(mt_strs_arr(b.lines)))
+      "action" => Some(MtVal::Str(b.action))
+      "confirmAction" => mt_opt_str(b.confirm_action)
+      "allowed" => Some(MtVal::Bool(b.allowed))
+      "why" => mt_opt_str(b.why)
+      "route" => mt_opt_str(b.route)
+      "station" => match b.station { Some(x) => Some(MtVal::Station(x)); None => Option::None }
+      "there" => mt_opt_str(b.there)
+      "at" =>
+      match b.at {
+        Some(xs) => {
+          let out : Array[MtVal] = Array::with_capacity(xs.items.length())
+          for x in xs.items { out.push(MtVal::Station(x)) }
+          Some(MtVal::Arr(out))
+        }
+        None => Option::None
+      }
+      "way" => mt_opt_str(b.way)
+      _ => Option::None
+    }
+    Some(MtVal::PickStay(s)) =>
+    match key {
+      "station" => Some(MtVal::Station(s.station))
+      "at" => {
+        let out : Array[MtVal] = Array::with_capacity(s.at.items.length())
+        for x in s.at.items { out.push(MtVal::Station(x)) }
+        Some(MtVal::Arr(out))
+      }
+      "there" => Some(MtVal::Str(s.there))
+      "asks" => mt_opt_bool(s.asks)
+      _ => Option::None
+    }
+    Some(MtVal::PickCombo(c)) =>
+    match key {
+      "model" => Some(MtVal::Str(c.model))
+      "runtime" => Some(MtVal::Str(c.runtime))
+      "effort" => mt_opt_str(c.effort)
+      "fast" => mt_opt_bool(c.fast)
+      "tui" => mt_opt_bool(c.tui)
+      "agyFileInput" => mt_opt_bool(c.agy_file_input)
+      "speed" => mt_opt_str(c.speed)
+      "context" => mt_opt_i64(c.context)
+      "name" => Some(MtVal::Str(c.name))
+      "text" => Some(MtVal::Str(c.text))
+      "selected" => Some(MtVal::Bool(c.selected))
+      _ => Option::None
+    }
+    Some(MtVal::Context(c)) =>
+    match key {
+      "id" => Some(MtVal::Str(c.id))
+      "text" => Some(MtVal::Str(c.text))
+      _ => Option::None
+    }
+    Some(MtVal::Sidekick(s)) =>
+    match key {
+      "id" => Some(MtVal::Str(s.id))
+      "model" => Some(MtVal::Str(s.model))
+      "text" => Some(MtVal::Str(s.text))
+      "maker" => match s.maker { Some(x) => Some(MtVal::Maker(x)); None => Option::None }
+      _ => Option::None
+    }
+    Some(MtVal::ModelMaker(m)) =>
+    match key {
+      "id" => Some(MtVal::Str(m.id))
+      "title" => Some(MtVal::Str(m.title))
+      "count" => Some(MtVal::Int(m.count))
+      _ => Option::None
+    }
+    Some(MtVal::EffortDetail(d)) =>
+    match key {
+      "label" => Some(MtVal::Str(d.label))
+      "value" => Some(MtVal::Str(d.value))
+      _ => Option::None
+    }
+    Some(MtVal::SafeMode(s)) =>
+    match key {
+      "reason" => Some(MtVal::Str(s.reason))
+      "canManage" => Some(MtVal::Bool(s.can_manage))
+      "canProtect" => mt_opt_bool(s.can_protect)
+      "canUpdate" => mt_opt_bool(s.can_update)
+      _ => Option::None
+    }
+    Some(MtVal::Scope(s)) =>
+    match key {
+      "auto" => Some(MtVal::Bool(s.auto))
+      "stations" => Some(MtVal::Arr(mt_strs_arr(s.stations)))
+      _ => Option::None
+    }
+    _ => Option::None
+  }
+}
+
+fn mt_text(v : Option[MtVal], key : String) -> String {
+  match mt_field(v, key) {
+    Some(MtVal::Str(s)) | Some(MtVal::Json(codec::Json::String(s))) => s
+    _ => ""
+  }
+}
+
+fn mt_flag(v : Option[MtVal], key : String) -> Bool {
+  match mt_field(v, key) {
+    Some(MtVal::Bool(b)) => b
+    Some(MtVal::Json(codec::Json::True)) => true
+    _ => false
+  }
+}
+
+fn mt_number(v : Option[MtVal], key : String) -> Double {
+  match mt_field(v, key) {
+    Some(MtVal::Int(n)) => n.to_double()
+    Some(MtVal::Num(n)) => n
+    Some(MtVal::Json(codec::Json::Number(n, _))) => n
+    _ => 0.0
+  }
+}
+
+fn mt_items(v : Option[MtVal], key : String) -> Array[MtVal] {
+  match mt_field(v, key) {
+    Some(MtVal::Arr(xs)) => xs
+    Some(MtVal::Json(codec::Json::Array(xs))) => collections::arr_map(xs, fn(x) { MtVal::Json(x) })
+    _ => []
+  }
+}
+
+fn mt_strings(v : Option[MtVal], key : String) -> Array[String] {
+  let out : Array[String] = []
+  for x in mt_items(v, key) {
+    match x {
+      MtVal::Str(s) | MtVal::Json(codec::Json::String(s)) => out.push(s)
+      _ => ()
+    }
+  }
+  out
+}
+
+fn mt_same(a : MtVal, b : MtVal) -> Bool {
+  if physical_equal(a, b) { return true }
+  match (a, b) {
+    (MtVal::Json(x), MtVal::Json(y)) => settings::json_same(x, y)
+    (MtVal::Bool(x), MtVal::Bool(y)) => x == y
+    (MtVal::Int(x), MtVal::Int(y)) => x == y
+    (MtVal::Num(x), MtVal::Num(y)) => x == y
+    (MtVal::Str(x), MtVal::Str(y)) => x == y
+    (MtVal::Arr(x), MtVal::Arr(y)) => {
+      if x.length() != y.length() { return false }
+      for i in 0..<x.length() {
+        if !mt_same(x[i], y[i]) { return false }
+      }
+      true
+    }
+    (MtVal::Pick(x), MtVal::Pick(y)) => x == y
+    (MtVal::NewChatPick(x), MtVal::NewChatPick(y)) => x == y
+    (MtVal::NewChatPickModel(x), MtVal::NewChatPickModel(y)) => x == y
+    (MtVal::NewChatPickAccount(x), MtVal::NewChatPickAccount(y)) => x == y
+    (MtVal::Opt(x), MtVal::Opt(y)) => x == y
+    (MtVal::Usual(x), MtVal::Usual(y)) => x == y
+    (MtVal::Station(x), MtVal::Station(y)) => x == y
+    (MtVal::Picked(x), MtVal::Picked(y)) => x == y
+    (MtVal::Maker(x), MtVal::Maker(y)) => x == y
+    (MtVal::Spent(x), MtVal::Spent(y)) => x == y
+    (MtVal::QuotaWindow(x), MtVal::QuotaWindow(y)) => x == y
+    (MtVal::QuotaLine(x), MtVal::QuotaLine(y)) => x == y
+    (MtVal::PickQuota(x), MtVal::PickQuota(y)) => x == y
+    (MtVal::PickProfile(x), MtVal::PickProfile(y)) => x == y
+    (MtVal::PickAccount(x), MtVal::PickAccount(y)) => x == y
+    (MtVal::PickBorrow(x), MtVal::PickBorrow(y)) => x == y
+    (MtVal::PickStay(x), MtVal::PickStay(y)) => x == y
+    (MtVal::PickCombo(x), MtVal::PickCombo(y)) => x == y
+    (MtVal::Context(x), MtVal::Context(y)) => x == y
+    (MtVal::Sidekick(x), MtVal::Sidekick(y)) => x == y
+    (MtVal::ModelMaker(x), MtVal::ModelMaker(y)) => x == y
+    (MtVal::EffortDetail(x), MtVal::EffortDetail(y)) => x == y
+    (MtVal::SafeMode(x), MtVal::SafeMode(y)) => x == y
+    (MtVal::Scope(x), MtVal::Scope(y)) => x == y
+    _ => false
+  }
+}
+
+impl Eq for MtVal {
+  fn equal(a : MtVal, b : MtVal) -> Bool {
+    mt_same(a, b)
+  }
+}
+
+fn mt_opt_same(a : Option[MtVal], b : Option[MtVal]) -> Bool {
+  match (a, b) {
+    (Option::None, Option::None) => true
+    (Some(x), Some(y)) => mt_same(x, y)
+    _ => false
+  }
+}
+
+fn mt_leaf_json(v : Option[MtVal]) -> codec::Json {
+  match v {
+    Option::None => codec::Json::Null
+    Some(MtVal::Json(j)) => j
+    Some(MtVal::Bool(true)) => codec::Json::True
+    Some(MtVal::Bool(false)) => codec::Json::False
+    Some(MtVal::Int(n)) => codec::Json::Number(n.to_double(), Option::None)
+    Some(MtVal::Num(n)) => codec::Json::Number(n, Option::None)
+    Some(MtVal::Str(s)) => codec::Json::String(s)
+    Some(MtVal::Arr(xs)) => codec::Json::Array(collections::arr_map(xs, fn(x) { mt_leaf_json(Some(x)) }))
+    _ => codec::Json::Null
+  }
+}
+
+fn mt_profile_quota(v : Option[MtVal]) -> Option[core_bus::TypedProfileQuota] {
+  match v {
+    Some(MtVal::PickQuota(q)) => Some(core_bus::TypedProfileQuota::{
+      state: q.state,
+      windows: q.windows,
+      detail: Option::None,
+      credits_text: Option::None,
+      reset_count: Option::None,
+      resets: Option::None,
+      machines: Option::None,
+      time: Option::None,
+      last: Option::None,
+      limit_hit_at: Option::None,
+      limit_scope: Option::None,
+      limit_refresh_state: Option::None,
+    })
+    Some(MtVal::Json(j)) => sfbase::profile_quota_of(Some(j))
+    _ => Option::None
+  }
+}
+
+fn mt_safe_mode_json(v : Option[MtVal]) -> Option[codec::Json] {
+  match v {
+    Some(MtVal::SafeMode(b)) => Some(safe_mode_block_json(b))
+    Some(MtVal::Json(j)) => Some(j)
+    _ => Option::None
+  }
+}
+
+fn mt_station_json(s : core_bus::TypedModelStation) -> codec::Json {
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  out.set("name", codec::Json::String(s.name))
+  if s.emoji is Some(x) { out.set("emoji", codec::Json::String(x)) }
+  if s.icon is Some(x) { out.set("icon", codec::Json::String(x)) }
+  if s.station is Some(x) { out.set("station", codec::Json::String(x)) }
+  codec::Json::Object(out)
+}
+
+fn mt_borrow_json(v : Option[MtVal]) -> Option[codec::Json] {
+  match v {
+    Some(MtVal::PickBorrow(b)) => {
+      let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      out.set("note", codec::Json::String(b.note))
+      out.set("title", codec::Json::String(b.title))
+      out.set("lines", codec::Json::Array(collections::arr_map(b.lines.items.to_array(), fn(s) { codec::Json::String(s) })))
+      out.set("action", codec::Json::String(b.action))
+      if b.confirm_action is Some(x) { out.set("confirmAction", codec::Json::String(x)) }
+      out.set("allowed", if b.allowed { codec::Json::True } else { codec::Json::False })
+      if b.why is Some(x) { out.set("why", codec::Json::String(x)) }
+      if b.route is Some(x) { out.set("route", codec::Json::String(x)) }
+      if b.station is Some(x) { out.set("station", mt_station_json(x)) }
+      if b.there is Some(x) { out.set("there", codec::Json::String(x)) }
+      if b.at is Some(xs) { out.set("at", codec::Json::Array(collections::arr_map(xs.items.to_array(), mt_station_json))) }
+      if b.way is Some(x) { out.set("way", codec::Json::String(x)) }
+      Some(codec::Json::Object(out))
+    }
+    Some(MtVal::Json(j)) => Some(j)
+    _ => Option::None
+  }
+}
+
+fn triple_keep_mt(was : Option[Array[MtVal]], next : Array[MtVal]) -> Array[MtVal] {
+  guard was is Some(old) && !old.is_empty() && !next.is_empty() && !physical_equal(old, next) else {
+    return match was { Some(a) if a.is_empty() && next.is_empty() => a; _ => next }
+  }
+  let mut i = 0
+  while i < old.length() && i < next.length() && mt_same(old[i], next[i]) {
+    i += 1
+  }
+  if i == old.length() && i == next.length() { return old }
+  let out = next.copy()
+  for j in 0..<i { out[j] = old[j] }
+  for j in (i + 1)..<next.length() {
+    if j < old.length() && mt_same(old[j], next[j]) { out[j] = old[j] }
+  }
+  out
+}
+
+fn triple_combo_changes_mt(combos : () -> Array[MtVal]) -> (() -> Array[String], signals::Ref[collections::OrderedMap[String, MtVal]], signals::Ref[collections::OrderedMap[String, MtVal]]) {
+  let previous : signals::Ref[collections::OrderedMap[String, MtVal]] = signals::ref_new(collections::ordered_map_new())
+  let latest = signals::ref_new(previous.v)
+  let read = fn() {
+    let m : collections::OrderedMap[String, MtVal] = collections::ordered_map_new()
+    let keys : Array[String] = []
+    for x in combos() {
+      let k = triple_combo_key_mt(Some(x))
+      if !collections::ordered_map_contains_mapkey(m, k) { keys.push(k) }
+      m.set(k, x)
+    }
+    previous.v = latest.v
+    latest.v = m
+    keys
+  }
+  (read, previous, latest)
+}

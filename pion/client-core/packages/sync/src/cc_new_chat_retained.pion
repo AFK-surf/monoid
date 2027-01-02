@@ -29,6 +29,7 @@
 // read of which station) is in, this reads by it, so one fact says what a page was made of.
 
 import "base_codec"
+import "core_bus"
 import "protocol"
 import "present"
 
@@ -45,6 +46,12 @@ fn ClientCore::install_new_chat_retained(self : ClientCore) -> Unit {
       self.new_chat_read_once(read)
       self.overview_cache.page_pool = outer
     },
+    stamp_view=Some(fn(topic : protocol::Topic, view : core_bus::TypedView) -> Option[String] {
+      self.new_chat_stamp_view(topic, view)
+    }),
+    answer_view=Some(fn(topic : protocol::Topic, view : core_bus::TypedView, stamp : String) -> Option[core_bus::TypedView] {
+      self.new_chat_read_once(fn() -> Option[core_bus::TypedView] { self.new_chat_retained_answer_view(topic, view, stamp) })
+    }),
   ))
 }
 
@@ -314,4 +321,31 @@ fn ClientCore::new_chat_retained_answer(self : ClientCore, topic : protocol::Top
     _ => return None
   }
   Some(present::cj_with(value, "next", base_codec::json_str(self.choose_pending(scope_ws).key)))
+}
+
+fn ClientCore::new_chat_stamp_view(self : ClientCore, topic : protocol::Topic, view : core_bus::TypedView) -> Option[String] {
+  guard view is core_bus::TypedView::NewChat(nc) else { return None }
+  if nc.error.is_some() || nc.stations.is_none() {
+    return None
+  }
+  let station = match nc.station {
+    Some(s) if s.station.length() > 0 => s
+    _ => return None
+  }
+  let id = if station.id.length() > 0 { station.id } else { present::choose_station_id(station.station) }
+  let scope_ws = self.new_chat_scope(topic)
+  self.new_chat_read_once(fn() -> Option[String] { self.new_chat_stamp_of(scope_ws, station.station, id) })
+}
+
+fn ClientCore::new_chat_retained_answer_view(self : ClientCore, topic : protocol::Topic, view : core_bus::TypedView, stamp : String) -> Option[core_bus::TypedView] {
+  guard view is core_bus::TypedView::NewChat(nc) else { return None }
+  let scope_ws = self.new_chat_scope(topic)
+  if !self.new_chat_retained_gates(scope_ws) {
+    return None
+  }
+  match self.new_chat_stamp_view(topic, view) {
+    Some(now) if now == stamp => ()
+    _ => return None
+  }
+  Some(core_bus::TypedView::NewChat(core_bus::TypedNewChatView::{ ..nc, next: self.choose_pending(scope_ws).key }))
 }

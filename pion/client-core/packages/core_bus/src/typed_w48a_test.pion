@@ -1,0 +1,123 @@
+// Wave 48 Lane A (`R22 7->5`) unit tests for `newChat` (`NewChatView`) and `pick` (`PickView`):
+// `is_view_topic`, `view_is_sensitive == false`, full + summary `pick` roundtrip, `3:?` keepNone keys
+// (`repick`, `borrow` on `PickView`; `usual`, `usualText`, `usualMost` on `ModelOption`), `2:?` omitted
+// keys (`force`, etc.), empty arrays, `same_view`, and closed enum / `u32` / `i54` / non-finite rejections.
+
+fn w48a_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w48a test failed: " + msg)
+  }
+}
+
+fn w48a_read_ok(topic : String, s : String) -> TypedView {
+  match view_read(topic, s) {
+    Some(v) => v
+    None => panic(topic + " rejected valid JSON: " + s)
+  }
+}
+
+fn w48a_read_err(topic : String, s : String) -> Unit {
+  if view_read(topic, s).is_some() {
+    panic(topic + " accepted invalid JSON: " + s)
+  }
+}
+
+fn w48a_sample_model_opt(usual_null : Bool) -> String {
+  let u = if usual_null {
+    "\"usual\":null,\"usualText\":null,\"usualMost\":null"
+  } else {
+    "\"usual\":{\"runtime\":\"claude\",\"effort\":\"high\",\"fast\":false,\"context\":200000},\"usualText\":\"Claude · high\",\"usualMost\":\"Claude · high\""
+  }
+  "{\"model\":\"claude-opus-5\",\"name\":\"Opus 5\",\"ids\":[\"claude-opus-5\"],\"maker\":{\"id\":\"anthropic\"},\"runtimes\":[\"claude\"]," + u + ",\"liked\":false}"
+}
+
+fn w48a_sample_new_chat(with_model : Bool, usual_null : Bool) -> String {
+  let m = if with_model { ",\"model\":" + w48a_sample_model_opt(usual_null) } else { "" }
+  "{\"kept\":\"st1\",\"next\":\"ws1/st1\",\"stations\":[{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Maple\",\"summary\":\"ok\",\"online\":true,\"acceptAutoChats\":true,\"labels\":{\"env\":\"prod\"}}],\"any\":true,\"station\":{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Maple\",\"summary\":\"ok\",\"online\":true,\"acceptAutoChats\":true},\"waiting\":false,\"presets\":[],\"presetMarks\":[],\"autoPoolCount\":1" + m + "}"
+}
+
+fn w48a_sample_pick_full(with_null_keep : Bool, force : Bool) -> String {
+  let keep = if with_null_keep { ",\"repick\":null,\"borrow\":null" } else { "" }
+  let fc = if force { ",\"force\":\"forced note\"" } else { "" }
+  "{\"options\":[" + w48a_sample_model_opt(true) + "],\"pendingStations\":0,\"runtimeFixed\":false,\"value\":{\"model\":\"claude-opus-5\",\"runtime\":\"claude\",\"effort\":\"high\"},\"valueOption\":" + w48a_sample_model_opt(false) + ",\"account\":{\"text\":\"dev\",\"level\":\"ok\",\"profile\":{\"id\":\"p1\",\"name\":\"dev@example.com\",\"kind\":\"subscription\",\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"mark\":\"5h\",\"left\":42,\"level\":\"ok\"}]}}},\"draft\":{\"model\":\"claude-opus-5\",\"runtime\":\"claude\",\"effort\":\"high\"},\"option\":\"claude-opus-5\",\"runtimes\":[\"claude\"],\"efforts\":[\"low\",\"high\"],\"contexts\":[],\"contextNow\":\"\",\"sidekicks\":[],\"sidekickNow\":\"\",\"accounts\":[],\"who\":\"dev\",\"whoLevel\":\"amber\",\"autoNote\":\"\",\"changed\":false,\"was\":[],\"becomes\":[],\"modelText\":\"Opus 5\",\"accountText\":\"dev\",\"accountNote\":\"\",\"accountWarn\":false,\"saveText\":\"Save\",\"combos\":[],\"liked\":[],\"makers\":[{\"id\":\"anthropic\",\"title\":\"Anthropic\",\"count\":1}]" + keep + fc + "}"
+}
+
+fn w48a_sample_pick_summary(offers : Bool) -> String {
+  "{\"options\":[],\"offers\":" + (if offers { "true" } else { "false" }) + ",\"runtimeFixed\":false,\"value\":{\"model\":\"claude-opus-5\",\"runtime\":\"claude\"},\"draft\":{\"model\":\"claude-opus-5\",\"runtime\":\"claude\"},\"runtimes\":[\"claude\"],\"efforts\":[\"high\"],\"contexts\":[],\"contextNow\":\"\",\"sidekicks\":[],\"sidekickNow\":\"\",\"accounts\":[],\"who\":\"\",\"autoNote\":\"\",\"repick\":null,\"changed\":false,\"was\":[],\"becomes\":[],\"modelText\":\"Opus 5\",\"accountText\":\"\",\"accountNote\":\"\",\"accountWarn\":false,\"saveText\":\"\",\"combos\":[],\"liked\":[],\"makers\":[],\"borrow\":null}"
+}
+
+test "w48a: is_view_topic and view_is_sensitive for newChat and pick" {
+  w48a_must(is_view_topic("newChat"), "newChat must be a view topic")
+  w48a_must(is_view_topic("pick"), "pick must be a view topic")
+  let nc = w48a_read_ok("newChat", w48a_sample_new_chat(true, true))
+  let pk = w48a_read_ok("pick", w48a_sample_pick_full(true, false))
+  w48a_must(!view_is_sensitive(nc), "newChat must not be sensitive")
+  w48a_must(!view_is_sensitive(pk), "pick must not be sensitive")
+}
+
+test "w48a newChat: roundtrip, omit None optionals, empty arrays, same_view, and rejections" {
+  let v1 = w48a_read_ok("newChat", w48a_sample_new_chat(true, true))
+  let (name, text) = view_text(v1)
+  w48a_must(name == "newChat", "topic name must be newChat")
+  w48a_must(!text.contains("\"usual\":"), "model.usual None must be omitted")
+  w48a_must(!text.contains("\"usualText\":"), "model.usualText None must be omitted")
+  w48a_must(!text.contains("\"usualMost\":"), "model.usualMost None must be omitted")
+  w48a_must(!text.contains("\"blocked\":"), "blocked None must be omitted")
+  w48a_must(text.contains("\"presets\":[]") && text.contains("\"presetMarks\":[]"), "empty arrays must stay []")
+  let v_rt = w48a_read_ok("newChat", text)
+  w48a_must(same_view(Some(v1), Some(v_rt)), "newChat roundtrip must match")
+
+  let v_no_model = w48a_read_ok("newChat", w48a_sample_new_chat(false, false))
+  w48a_must(!same_view(Some(v1), Some(v_no_model)), "newChat with vs without model must differ")
+
+  // Reject bad root, non-I54 / fractional autoPoolCount, invalid root runtime.
+  for bad in [
+    "[]",
+    "{}",
+    w48a_sample_new_chat(false, false).replace("\"autoPoolCount\":1", "\"autoPoolCount\":1.5"),
+    w48a_sample_new_chat(false, false).replace("\"autoPoolCount\":1", "\"autoPoolCount\":9007199254740992"),
+    w48a_sample_new_chat(false, false).replace("\"autoPoolCount\":1", "\"autoPoolCount\":-9007199254740992"),
+    w48a_sample_new_chat(false, false).replace("\"kept\":\"st1\"", "\"kept\":\"st1\",\"runtime\":\"\""),
+    w48a_sample_new_chat(true, false).replace("\"runtimes\":[\"claude\"]", "\"runtimes\":[\"\"]"),
+  ] {
+    w48a_read_err("newChat", bad)
+  }
+}
+
+test "w48a pick: full + summary roundtrip, omit None optionals, same_view, and rejections" {
+  let vf = w48a_read_ok("pick", w48a_sample_pick_full(true, false))
+  let (name, text) = view_text(vf)
+  w48a_must(name == "pick", "topic name must be pick")
+  w48a_must(!text.contains("\"repick\":") && !text.contains("\"borrow\":"), "PickView None repick/borrow must be omitted")
+  w48a_must(!text.contains("\"force\":"), "PickView None force must be omitted")
+  w48a_must(!text.contains("\"usual\":null") && !text.contains("\"usualText\":null") && !text.contains("\"usualMost\":null"), "options[].usual* None must be omitted: " + text)
+  w48a_must(text.contains("\"contexts\":[]") && text.contains("\"liked\":[]"), "empty arrays must stay []")
+  let vf_rt = w48a_read_ok("pick", text)
+  w48a_must(same_view(Some(vf), Some(vf_rt)), "pick full roundtrip must match")
+
+  let vf_force = w48a_read_ok("pick", w48a_sample_pick_full(false, true))
+  let text_force = view_text(vf_force).1
+  w48a_must(text_force.contains("\"force\":\"forced note\""), "non-null force must stay")
+  w48a_must(!same_view(Some(vf), Some(vf_force)), "force vs no-force must differ")
+
+  let vs = w48a_read_ok("pick", w48a_sample_pick_summary(true))
+  let ts = view_text(vs).1
+  w48a_must(ts.contains("\"offers\":true") && ts.contains("\"options\":[]"), "summary fields must stay")
+  w48a_must(same_view(Some(vs), Some(w48a_read_ok("pick", ts))), "pick summary roundtrip must match")
+  let vs_off = w48a_read_ok("pick", w48a_sample_pick_summary(false))
+  w48a_must(!same_view(Some(vs), Some(vs_off)), "summary offers true vs false must differ")
+
+  // Reject bad root, invalid level, invalid access kind, out-of-range u32 count/pendingStations.
+  for bad in [
+    "[]",
+    "{}",
+    w48a_sample_pick_full(false, false).replace("\"whoLevel\":\"amber\"", "\"whoLevel\":\"purple\""),
+    w48a_sample_pick_full(false, false).replace("\"kind\":\"subscription\"", "\"kind\":\"mystery\""),
+    w48a_sample_pick_full(false, false).replace("\"pendingStations\":0", "\"pendingStations\":4294967296"),
+    w48a_sample_pick_full(false, false).replace("\"count\":1", "\"count\":-1"),
+    w48a_sample_pick_full(false, false).replace("\"left\":42", "\"left\":9007199254740992"),
+    w48a_sample_pick_full(false, false).replace("\"runtime\":\"claude\"", "\"runtime\":\"\""),
+  ] {
+    w48a_read_err("pick", bad)
+  }
+}

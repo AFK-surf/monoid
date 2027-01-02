@@ -51,6 +51,22 @@ fn new_frame_node(src : sfbase::Source, w : sfbase::Workspace, width : () -> Dou
 /// has its stations): its 文件 tab is had; None where it is not (blocked, no station, none with a drive).
 fn new_drive_station(src : sfbase::Source, w : sfbase::Workspace) -> Option[String] {
   let v = src.topic("newChat", sfpages::new_chat_asked(w.id)).get().value
+  if sfbase::new_chat_view_of(v) is Some(nv) {
+    let address = match nv.station { Some(st) => st.station; None => "" }
+    let on = nv.station is Some(_) && nv.blocked.unwrap_or("") == "" && address != "" && sfbase::workspace_feature_allowed(w.id, "files")
+    let drive = on &&
+    (match nv.stations {
+      Some(xs) => {
+        let mut any = false
+        for s in xs.items {
+          if s.overview is Some(ov) && ov.drive is Some(_) { any = true; break }
+        }
+        any
+      }
+      None => false
+    })
+    return if drive { Some(address) } else { Option::None }
+  }
   let station = settings::field(v, "station")
   let address = settings::text(station, "station")
   // (none where the workspace's org hid its files from the person)

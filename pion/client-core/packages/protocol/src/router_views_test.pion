@@ -4245,3 +4245,149 @@ test "w47a router views: session, sessions, jobs, link, thread off-bus (unkeyed+
     }
   }
 }
+
+test "router views: w48a newChat and pick (full + summary) via parse_client_message, keyed Delta off-bus, View on-bus" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let whole_flag = [false]
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool {
+    whole_flag[0] && (t.name == "newChat" || t.name == "pick")
+  }, fn(_) { () })
+
+  let nc_st0 = "{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Maple\",\"summary\":\"ok\",\"online\":true,\"acceptAutoChats\":true}"
+  let nc_st1 = "{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Maple 2\",\"summary\":\"busy\",\"online\":true,\"acceptAutoChats\":true}"
+  let nc_st2 = "{\"station\":\"ws1/st2\",\"id\":\"st2\",\"name\":\"Elm\",\"summary\":\"ok\",\"online\":true,\"acceptAutoChats\":true}"
+  let nc0 = "{\"kept\":\"st1\",\"next\":\"ws1/st1\",\"stations\":[" + nc_st0 + "," + nc_st2 + "],\"any\":true,\"station\":" + nc_st0 + ",\"waiting\":false,\"presets\":[],\"presetMarks\":[],\"autoPoolCount\":2,\"autoMode\":false,\"autoBlocked\":false}"
+  let nc1 = "{\"kept\":\"st1\",\"next\":\"ws1/st1\",\"stations\":[" + nc_st2 + "," + nc_st1 + "],\"any\":true,\"station\":" + nc_st1 + ",\"waiting\":false,\"presets\":[],\"presetMarks\":[],\"autoPoolCount\":2,\"autoMode\":false,\"autoBlocked\":false}"
+
+  let pk_o1 = "{\"model\":\"m1\",\"name\":\"Model One\",\"ids\":[\"m1\"],\"runtimes\":[\"claude\"],\"usual\":null,\"usualText\":null,\"usualMost\":null,\"liked\":false}"
+  let pk_o2 = "{\"model\":\"m2\",\"name\":\"Model Two\",\"ids\":[\"m2\"],\"runtimes\":[\"codex\"],\"usual\":null,\"usualText\":null,\"usualMost\":null,\"liked\":false}"
+  let pk_o1b = "{\"model\":\"m1\",\"name\":\"Model One v2\",\"ids\":[\"m1\"],\"runtimes\":[\"claude\"],\"usual\":null,\"usualText\":null,\"usualMost\":null,\"liked\":true}"
+  let pk_base = ",\"runtimeFixed\":false,\"value\":{\"model\":\"m1\",\"runtime\":\"claude\"},\"draft\":{\"model\":\"m1\",\"runtime\":\"claude\"},\"runtimes\":[\"claude\"],\"efforts\":[\"high\"],\"contexts\":[],\"contextNow\":\"\",\"sidekicks\":[],\"sidekickNow\":\"\",\"accounts\":[],\"who\":\"\",\"autoNote\":\"\",\"repick\":null,\"changed\":false,\"was\":[],\"becomes\":[],\"modelText\":\"Model One\",\"accountText\":\"\",\"accountNote\":\"\",\"accountWarn\":false,\"saveText\":\"\",\"combos\":[],\"liked\":[],\"makers\":[],\"borrow\":null}"
+  let pk0 = "{\"options\":[" + pk_o1 + "," + pk_o2 + "]" + pk_base
+  let pk1 = "{\"options\":[" + pk_o2 + "," + pk_o1b + "]" + pk_base
+  let pks0 = "{\"options\":[],\"offers\":false" + pk_base
+  let pks1 = "{\"options\":[],\"offers\":true" + pk_base
+
+  let cases : Array[(String, Topic, String, String, Bool)] = [
+    ("newChat", Topic::{ name: "newChat", params: [("scope", base_codec::json_str("ws1"))] }, nc0, nc1, true),
+    ("pick", Topic::{ name: "pick", params: [("station", base_codec::json_str("ws1/st1")), ("of", base_codec::json_str("new"))] }, pk0, pk1, true),
+    ("pick", Topic::{ name: "pick", params: [("station", base_codec::json_str("ws1/st1")), ("of", base_codec::json_str("new")), ("summary", base_codec::json_bool(true))] }, pks0, pks1, false),
+  ]
+
+  for i in 0..<cases.length() {
+    let (label, topic, raw0, raw1, expect_keyed_op) = cases[i]
+    let sub_fields : Array[(String, base_codec::Json)] = [("topic", base_codec::json_str(topic.name))]
+    for p in topic.params { sub_fields.push(p) }
+    let sub_req = base_codec::json_obj([("id", base_codec::json_int(800 + i)), ("subscribe", base_codec::json_obj(sub_fields))])
+    match parse_client_message(sub_req) {
+      ParseRequestResult::Ok(CoreRequest::Subscribe(_, parsed_t, _, _, _, _)) =>
+      rv_must(parsed_t.name == label && parsed_t.params.length() == topic.params.length(), label + " parse_client_message mismatch")
+      _ => rv_must(false, label + " failed parse_client_message")
+    }
+    rv_must(wire_delta_view(label, false), label + " wire_delta_view(unkeyed) must be true")
+    rv_must(wire_delta_view(label, true), label + " wire_delta_view(keyed) must be true")
+    guard core_bus::view_read(label, raw0) is Some(v0) else { panic("bad v0 for " + label) }
+    guard core_bus::view_read(label, raw1) is Some(v1) else { panic("bad v1 for " + label) }
+    let want0 = rv_parse_json(core_bus::view_text(v0).1)
+    let want1 = rv_parse_json(core_bus::view_text(v1).1)
+    let cur : Array[core_bus::TypedView] = [v0]
+    r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+
+    // Off-bus keyed: Value -> Delta (keyed ops for NEW_CHAT_SPEC.stations / PICK_SPEC.options)
+    whole_flag[0] = false
+    let sub_k = (i * 2 + 810).to_int64()
+    match r.handle(CoreRequest::Subscribe(sub_k, topic, true, None, None, SubGen::none())) {
+      Some(CoreEvent::Value(id, v, None)) => rv_must(id == sub_k && json_equal(v, want0), label + " keyed frame 1 != want0")
+      _ => rv_must(false, "expected " + label + " keyed frame 1 Value")
+    }
+    cur[0] = v1
+    match r.refresh_sub(sub_k) {
+      Some(CoreEvent::Delta(id, ops, None, false)) => {
+        if expect_keyed_op {
+          let mut saw_key_op = false
+          for op in ops {
+            if base_codec::json_get(op, "key").is_some() { saw_key_op = true }
+          }
+          rv_must(saw_key_op, label + " keyed Delta must contain key ops: " + base_codec::json_stringify(base_codec::json_arr(ops)))
+        }
+        rv_must(id == sub_k && json_equal(apply_keyed(want0, ops), want1), label + " keyed Delta != want1")
+      }
+      _ => rv_must(false, "expected " + label + " keyed Delta")
+    }
+
+    // On-bus native typed while off-bus `sub_k` is still active: `shared_first_read` reuses `wire_from` (`v1`).
+    whole_flag[0] = true
+    let sub_t = (i * 2 + 811).to_int64()
+    cur[0] = v0
+    match r.handle(CoreRequest::Subscribe(sub_t, topic, true, None, None, SubGen::none())) {
+      Some(CoreEvent::View(id, tv)) => rv_must(id == sub_t && core_bus::same_view(Some(tv), Some(v1)), label + " shared cross-mode typed frame mismatch")
+      _ => rv_must(false, "expected " + label + " shared cross-mode typed frame View")
+    }
+    let _ = r.handle(CoreRequest::Unsubscribe(sub_k, false, false))
+    let _ = r.handle(CoreRequest::Unsubscribe(sub_t, false, false))
+    // Fresh on-bus native typed subscription: `v0 -> v1` both emit CoreEvent::View.
+    let sub_t2 = (i * 2 + 821).to_int64()
+    cur[0] = v0
+    match r.handle(CoreRequest::Subscribe(sub_t2, topic, true, None, None, SubGen::none())) {
+      Some(CoreEvent::View(id, tv)) => rv_must(id == sub_t2 && core_bus::same_view(Some(tv), Some(v0)), label + " typed frame 1 mismatch")
+      _ => rv_must(false, "expected " + label + " typed frame 1 View")
+    }
+    cur[0] = v1
+    match r.refresh_sub(sub_t2) {
+      Some(CoreEvent::View(id, tv)) => rv_must(id == sub_t2 && core_bus::same_view(Some(tv), Some(v1)), label + " typed frame 2 mismatch")
+      _ => rv_must(false, "expected " + label + " typed frame 2 View")
+    }
+    let _ = r.handle(CoreRequest::Unsubscribe(sub_t2, false, false))
+  }
+}
+
+test "router views: retained View preserves projected_at=-1 and off-bus wire_from retention stays typed on resubscribe" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let whole_flag : Array[Bool] = [false]
+  r.set_typed_whole(
+    fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && core_bus::is_view_topic(t.name) },
+    fn(_ : Option[Int64]) -> Unit { () },
+  )
+  let nc0 = "{\"kept\":\"st1\",\"next\":\"ws1/st1\",\"any\":true,\"waiting\":false,\"presets\":[],\"presetMarks\":[],\"autoPoolCount\":0}"
+  guard core_bus::view_read("newChat", nc0) is Some(v0) else { panic("bad nc0") }
+  let want0 = rv_parse_json(core_bus::view_text(v0).1)
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, v0)) })
+  r.set_retained_hooks(RetainedHooks::new(
+    fn(_t : Topic, _v : base_codec::Json) -> Option[String] { Some("st-1") },
+    fn(_t : Topic, v : base_codec::Json, _s : String) -> Option[base_codec::Json] { Some(v) },
+    fn(f : () -> Unit) -> Unit { f() },
+    stamp_view=Some(fn(_t : Topic, _tv : core_bus::TypedView) -> Option[String] { Some("st-1") }),
+    answer_view=Some(fn(_t : Topic, tv : core_bus::TypedView, _s : String) -> Option[core_bus::TypedView] { Some(tv) }),
+  ))
+  let topic = Topic::{ name: "newChat", params: [("scope", base_codec::json_str("ws1"))] }
+
+  // 1. Off-bus subscriber gets Value backed by wire_from, then unsubscribes -> Retained keeps both value and view.
+  whole_flag[0] = false
+  rv_must(r.handle(CoreRequest::Subscribe(910L, topic, true, None, None, SubGen::none())) is Some(CoreEvent::Value(910L, _, None)), "off-bus initial Value")
+  let _ = r.handle(CoreRequest::Unsubscribe(910L, false, false))
+
+  // 2. Typed subscriber re-opens -> gets retained CoreEvent::View AND keeps projected_at == -1L + retained.answered == Some(911L).
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(911L, topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::View(911L, tv)) => rv_must(core_bus::same_view(Some(tv), Some(v0)), "retained View mismatch")
+    _ => rv_must(false, "expected retained CoreEvent::View after off-bus wire_from unsubscribe")
+  }
+  match r.subs.get(911L) {
+    Some(sub) => rv_must(sub.projected_at == -1L, "retained View projected_at must stay -1L after first_view, got " + sub.projected_at.to_string())
+    None => rv_must(false, "missing sub 911")
+  }
+  rv_must(r.retained.answered == Some(911L), "retained.answered must be Some(911L)")
+
+  // 3. Unsubscribe typed -> resubscribe off-bus -> returns retained CoreEvent::Value matching want0.
+  let _ = r.handle(CoreRequest::Unsubscribe(911L, false, false))
+  whole_flag[0] = false
+  match r.handle(CoreRequest::Subscribe(912L, topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(912L, v, None)) => rv_must(json_equal(v, want0), "retained off-bus Value mismatch")
+    _ => rv_must(false, "expected retained CoreEvent::Value for off-bus resubscribe")
+  }
+  let _ = r.handle(CoreRequest::Unsubscribe(912L, false, false))
+}

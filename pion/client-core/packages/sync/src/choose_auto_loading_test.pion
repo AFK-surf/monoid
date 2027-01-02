@@ -1,3 +1,4 @@
+import "core_bus"
 import "base_codec"
 import "present"
 import "protocol"
@@ -14,6 +15,7 @@ fn loading_topic(of_name : String) -> protocol::Topic {
 
 fn loading_panel(core : ClientCore, topic : protocol::Topic) -> base_codec::Json {
   match core.evaluate_pick_topic(1L, topic) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Pick(tv))) => protocol::view_as_json(core_bus::TypedView::Pick(tv))
     Some(protocol::CoreEvent::Value(_, v, _)) => v
     _ => panic("missing pick")
   }

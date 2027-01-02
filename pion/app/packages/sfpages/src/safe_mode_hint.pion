@@ -14,6 +14,15 @@ import "view"
 // (`{ reason: "unprotected" | "tooOld", canManage: Bool, canProtect?: Bool, canUpdate?: Bool }`).
 
 ///|
+fn safe_mode_block_json(b : core_bus::TypedSafeModeBlock) -> codec::Json {
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  out.set("reason", codec::Json::String(b.reason))
+  out.set("canManage", if b.can_manage { codec::Json::True } else { codec::Json::False })
+  if b.can_protect is Some(v) { out.set("canProtect", if v { codec::Json::True } else { codec::Json::False }) }
+  if b.can_update is Some(v) { out.set("canUpdate", if v { codec::Json::True } else { codec::Json::False }) }
+  codec::Json::Object(out)
+}
+
 fn safe_mode_block_is_old(block : Option[codec::Json]) -> Bool {
   settings::text(block, "reason") == "tooOld"
 }

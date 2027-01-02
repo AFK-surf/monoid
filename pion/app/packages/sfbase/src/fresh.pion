@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "motion"
 import "settings"
 import "sf"
@@ -117,6 +118,7 @@ pub fn fresh_active(n : view::View) -> Bool {
 /// A new chat begun: nothing made for it yet (useEnsureChat's, made once a page).
 pub fn fresh_reset() -> Unit {
   fresh_chat_reset(fresh)
+  local_typed_forget_owner("newchat-scene")
   fresh_composer_at.set(Option::None)
   fresh_composer_over.set(0.0)
   fresh_over_held.set(0.0)
@@ -173,9 +175,25 @@ pub fn fresh_chat_reset(f : FreshChat) -> Unit {
 ///|
 // moved to 00_init_order.pion: new_fade_ms
 
+/// Keeps a leaving new-chat view safe if `v` is an evictable native `"view N"` mark (JSON fixtures stay as-is).
+pub fn fresh_scene_hold(v : Option[codec::Json], key : String, station~ : String = "") -> Option[codec::Json] {
+  match v {
+    Some(codec::Json::String(_)) =>
+    match new_chat_view_of(v) {
+      Some(nv) => Some(local_typed_mark("newchat-scene", key, core_bus::TypedView::NewChat(nv), station=station))
+      None => v
+    }
+    _ => v
+  }
+}
+
 ///|
 /// What was picked, as one string: a pick changed makes the chat anew (until a message went to it).
 pub fn picked_sig(v : Option[codec::Json]) -> String {
+  if new_chat_view_of(v) is Some(nv) {
+    let model = match nv.model { Some(m) => m.model; None => "" }
+    return model + "|" + nv.runtime.unwrap_or("") + "|||"
+  }
   settings::text(settings::field(v, "model"), "model") +
   "|" +
   settings::text(v, "runtime") +

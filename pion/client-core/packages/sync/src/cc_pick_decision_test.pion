@@ -124,10 +124,10 @@ test "stable pick identity matches serialized comparisons including order and nu
   let core = cf_small(true)
   let one = pk_json(#|{"model":"x","n":1}
   )
-  core.pick_keep("test", one, one)
+  core.pick_keep("test", one, one, Option::None)
   for other in [one, pk_json("{\"n\":1,\"model\":\"x\"}"), pk_json("{\"model\":\"x\",\"n\":1.0}"), pk_json("{\"model\":\"x\",\"n\":1}")] {
     let expected = base_codec::json_stringify(one) == base_codec::json_stringify(other)
-    cfa_must(core.pick_kept("test", other).is_some() == expected, "ordered text comparison")
+    cfa_must(core.pick_kept(0L, "test", other).is_some() == expected, "ordered text comparison")
   }
 }
 

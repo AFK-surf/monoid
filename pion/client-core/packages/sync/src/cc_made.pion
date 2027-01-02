@@ -14,6 +14,7 @@ enum MadeOf {
   View(core_bus::TypedView)
   ChatPage(core_bus::TypedChatView)
   Pick(String, base_codec::Json)
+  PickTyped(base_codec::Json, core_bus::TypedPickView)
   LongJobs(LongJobsInput, core_bus::TypedLongJobsView)
 }
 
@@ -24,6 +25,7 @@ fn made_of_equal(a : MadeOf, b : MadeOf) -> Bool {
     (MadeOf::View(x), MadeOf::View(y)) => core_bus::typed_view_same(x, y)
     (MadeOf::ChatPage(x), MadeOf::ChatPage(y)) => chat_page_equal_ignoring_attention(x, y)
     (MadeOf::Pick(sx, vx), MadeOf::Pick(sy, vy)) => sx == sy && protocol::json_equal(vx, vy)
+    (MadeOf::PickTyped(sx, vx), MadeOf::PickTyped(sy, vy)) => protocol::json_equal(sx, sy) && vx == vy
     _ => false
   }
 }

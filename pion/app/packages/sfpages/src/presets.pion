@@ -80,7 +80,45 @@ fn dirs_hold(dirs : Array[PresetFolder], k : String) -> Bool {
 ///|
 /// Whether the preset picked (`v`'s `preset`) is the person's own: none picked, or among their own (`presets`). One
 /// that is not is someone else's, picked from 其他成员的预设.
+fn nc_preset_id(v : Option[codec::Json]) -> String {
+  if sfbase::new_chat_view_of(v) is Some(nv) { nv.preset } else { settings::text(v, "preset") }
+}
+
+fn nc_preset_station(v : Option[codec::Json]) -> String {
+  if sfbase::new_chat_view_of(v) is Some(nv) { nv.preset_station } else { settings::text(v, "presetStation") }
+}
+
+fn nc_preset_name(v : Option[codec::Json]) -> String {
+  if sfbase::new_chat_view_of(v) is Some(nv) { nv.preset_name } else { settings::text(v, "presetName") }
+}
+
+fn nc_station_addr(v : Option[codec::Json]) -> String {
+  if sfbase::new_chat_view_of(v) is Some(nv) {
+    match nv.station { Some(st) => st.station; None => "" }
+  } else {
+    settings::text(settings::field(v, "station"), "station")
+  }
+}
+
+fn nc_station_addrs(v : Option[codec::Json]) -> Array[String] {
+  if sfbase::new_chat_view_of(v) is Some(nv) {
+    let out : Array[String] = []
+    if nv.stations is Some(xs) {
+      for s in xs.items { out.push(s.station) }
+    }
+    return out
+  }
+  collections::arr_map(settings::items(v, "stations"), fn(s) { settings::text(Some(s), "station") })
+}
+
 fn preset_picked_own(v : Option[codec::Json]) -> Bool {
+  if sfbase::new_chat_view_of(v) is Some(nv) {
+    if nv.preset == "" { return true }
+    for p in nv.presets.items {
+      if p.id == nv.preset { return true }
+    }
+    return false
+  }
   let picked = settings::text(v, "preset")
   picked == "" || collections::arr_iter(settings::items(v, "presets")).any(fn(p) { settings::text(Some(p), "id") == picked })
 }
@@ -103,7 +141,7 @@ fn preset_menu_open(src : sfbase::Source, w : sfbase::Workspace, address : Strin
     preset_panel(src, w, address, v, "", "", Option::None, from, on_commit)
     return
   }
-  let opened_picked = settings::text(cur, "preset")
+  let opened_picked = nc_preset_id(cur)
   let (answered, leases) = sfbase::asked_now(src, [("preset", preset_asked(w.id, opened_picked))])
   let let_go = fn() { collections::arr_each(leases, fn(l) { l.cancel() }) }
   sfbase::press_wait(answered, fn() {
@@ -119,11 +157,58 @@ fn preset_menu_open(src : sfbase::Source, w : sfbase::Workspace, address : Strin
 
 ///|
 /// Whether `fields` match space-separated case-insensitive tokens of `query`.
+#derive(Eq)
+struct PresetSummaryRow {
+  id : String
+  name : String
+  station : String
+  station_name : String
+  summary : String
+  maker_id : String
+  runtime : String
+  dir_name : String
+  dir_repo : String
+}
+
+fn preset_summaries_of(v : Option[codec::Json]) -> Array[PresetSummaryRow] {
+  if sfbase::new_chat_view_of(v) is Some(nv) {
+    let out : Array[PresetSummaryRow] = []
+    for p in nv.presets.items {
+      out.push(PresetSummaryRow::{
+        id: p.id,
+        name: p.name,
+        station: p.station,
+        station_name: p.station_name,
+        summary: p.summary.unwrap_or(""),
+        maker_id: maker_id_of(p.maker),
+        runtime: p.runtime.unwrap_or(""),
+        dir_name: p.dir_name.unwrap_or(""),
+        dir_repo: p.dir_repo.unwrap_or(""),
+      })
+    }
+    return out
+  }
+  collections::arr_map(settings::items(v, "presets"), fn(p) {
+    let po = Some(p)
+    PresetSummaryRow::{
+      id: settings::text(po, "id"),
+      name: settings::text(po, "name"),
+      station: settings::text(po, "station"),
+      station_name: settings::text(po, "stationName"),
+      summary: settings::text(po, "summary"),
+      maker_id: settings::text(settings::field(po, "maker"), "id"),
+      runtime: settings::text(po, "runtime"),
+      dir_name: settings::text(po, "dirName"),
+      dir_repo: settings::text(po, "dirRepo"),
+    }
+  })
+}
+
 struct PresetOwnEntry {
   key : String
   label : String
   hay : String
-  preset : codec::Json
+  preset : PresetSummaryRow
 }
 
 struct PresetOtherEntry {
@@ -138,13 +223,12 @@ fn other_preset_key(p : core_bus::TypedOtherPreset) -> String {
   p.station + "\n" + p.id
 }
 
-fn preset_twin_names(all : Array[codec::Json]) -> collections::OrderedSet[String] {
+fn preset_twin_names(all : Array[PresetSummaryRow]) -> collections::OrderedSet[String] {
   let first_st : collections::OrderedMap[String, String] = collections::ordered_map_new()
   let twins : collections::OrderedSet[String] = collections::ordered_set_new()
   for p in all {
-    let po = Some(p)
-    let name = settings::text(po, "name")
-    let st = settings::text(po, "station")
+    let name = p.name
+    let st = p.station
     match collections::ordered_map_get_mapkey(first_st, name) {
       Some(prev) =>
       if prev != st {
@@ -232,6 +316,32 @@ fn preset_mark_kind(has_dir : Bool, maker_id : String, runtime : String) -> Pres
 /// own presets carry `maker` and `runtime` on `presets[]`; another member's preset that binds
 /// a model falls back to `pick` (`valueOption.maker.id`, `value.runtime`).
 fn preset_picked_maker(v : Option[codec::Json]) -> (String, String) {
+  if sfbase::new_chat_view_of(v) is Some(nv) {
+    let pid = nv.preset
+    if pid == "" { return ("", "") }
+    let pst = nv.preset_station
+    let mut by_id : Option[core_bus::TypedNewChatPreset] = Option::None
+    for p in nv.presets.items {
+      if p.id == pid {
+        if pst == "" || p.station == pst {
+          return (maker_id_of(p.maker), p.runtime.unwrap_or(""))
+        }
+        if by_id is Option::None { by_id = Some(p) }
+      }
+    }
+    return match by_id {
+      Some(p) => (maker_id_of(p.maker), p.runtime.unwrap_or(""))
+      Option::None =>
+      if nv.preset_model {
+        match nv.pick {
+          Some(pk) => (match pk.value_option { Some(vo) => maker_id_of(vo.maker); None => "" }, pk.value.runtime)
+          None => ("", "")
+        }
+      } else {
+        ("", "")
+      }
+    }
+  }
   let pid = settings::text(v, "preset")
   if pid == "" {
     return ("", "")
@@ -385,7 +495,7 @@ fn preset_picker_row_node(parent : view::View, name : () -> String, summary : ()
 #derive(Eq)
 enum PresetPickRow {
   TheirRow
-  OwnRow(String, String, codec::Json)
+  OwnRow(String, String, PresetSummaryRow)
 }
 
 ///|
@@ -404,16 +514,16 @@ fn PresetPickRow::key(self : PresetPickRow) -> String {
 /// row toggles it off), and a footer with "+ New preset" and "Other members' presets ›" stepping in-panel.
 fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v : () -> Option[codec::Json], opened_picked : String, whose : String, one : Option[core_bus::TypedPresetOne], from : sf::Beside, on_commit : () -> Unit) -> Unit {
   let init_v = signals::untracked(v)
-  let picked_sig : signals::Signal[String] = signals::signal(settings::text(init_v, "preset"))
-  let picked_station_sig : signals::Signal[String] = signals::signal(settings::text(init_v, "presetStation"))
-  let picked_name_sig : signals::Signal[String] = signals::signal(settings::text(init_v, "presetName"))
+  let picked_sig : signals::Signal[String] = signals::signal(nc_preset_id(init_v))
+  let picked_station_sig : signals::Signal[String] = signals::signal(nc_preset_station(init_v))
+  let picked_name_sig : signals::Signal[String] = signals::signal(nc_preset_name(init_v))
   let own_sig : signals::Signal[Bool] = signals::signal(preset_picked_own(init_v))
-  let presets_sig : signals::Signal[Array[codec::Json]] = signals::signal_ref(settings::items(init_v, "presets"))
+  let presets_sig : signals::Signal[Array[PresetSummaryRow]] = signals::signal_ref(preset_summaries_of(init_v))
   let picked = fn() { picked_sig.get() }
   let picked_station = fn() { picked_station_sig.get() }
   let picked_name = fn() { picked_name_sig.get() }
   let all = fn() { presets_sig.get() }
-  let stations = fn() { settings::items(signals::untracked(v), "stations") }
+  let station_addrs = fn() { nc_station_addrs(signals::untracked(v)) }
   let own = fn() { own_sig.get() }
   let query_field = ui::Field::new()
   let search_at : signals::Signal[Int] = signals::signal(0)
@@ -444,15 +554,15 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
     // Slice `newChat` projection into per-field signals so unrelated `newChat` updates (`host`, `down`, `carried`)
     // run only this single observer with zero row/layout/measure fan-out.
     body.reacts(v, at_start=false, fn(cur) {
-      let next_picked = settings::text(cur, "preset")
+      let next_picked = nc_preset_id(cur)
       if next_picked != picked_sig.untracked() {
         picked_sig.set(next_picked)
       }
-      let next_station = settings::text(cur, "presetStation")
+      let next_station = nc_preset_station(cur)
       if next_station != picked_station_sig.untracked() {
         picked_station_sig.set(next_station)
       }
-      let next_name = settings::text(cur, "presetName")
+      let next_name = nc_preset_name(cur)
       if next_name != picked_name_sig.untracked() {
         picked_name_sig.set(next_name)
       }
@@ -460,7 +570,7 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
       if next_own != own_sig.untracked() {
         own_sig.set(next_own)
       }
-      let next_presets = settings::items(cur, "presets")
+      let next_presets = preset_summaries_of(cur)
       if next_presets != presets_sig.untracked() {
         presets_sig.set(next_presets)
       }
@@ -475,14 +585,13 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
       let twins = preset_twin_names(cur_all)
       let out : Array[PresetOwnEntry] = []
       for p in cur_all {
-        let po = Some(p)
-        let name = settings::text(po, "name")
-        let st = settings::text(po, "station")
-        let st_name = settings::text(po, "stationName")
-        let summary = settings::text(po, "summary")
+        let name = p.name
+        let st = p.station
+        let st_name = p.station_name
+        let summary = p.summary
         let label = if twins.contains(name) { name + " · " + st_name } else { name }
         out.push(PresetOwnEntry::{
-          key: st + "\n" + settings::text(po, "id"),
+          key: st + "\n" + p.id,
           label: label,
           hay: utf16::to_lower(name + " " + summary + " " + st_name),
           preset: p,
@@ -533,9 +642,8 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
             on_commit()
           }
           .OwnRow(_, _, p) => {
-            let po = Some(p)
-            let id = settings::text(po, "id")
-            let at = settings::text(po, "station")
+            let id = p.id
+            let at = p.station
             let cur_picked = signals::untracked(picked)
             let cur_station = signals::untracked(picked_station)
             if id == cur_picked && at == cur_station {
@@ -733,10 +841,10 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
           on_commit()
         }, action=("copy", fn() { sf::t("web-main.preset.copyItem", args=[("name", picked_name())]) }, fn(_) {
           let cur_v = signals::untracked(v)
-          preset_copy_run(src, w, address, settings::text(cur_v, "preset"), settings::items(cur_v, "stations"), close)
+          preset_copy_run(src, w, address, nc_preset_id(cur_v), [], close)
         }), on_btn=fn(b) { cur_btn.v = Some(b); row_btns.set("__theirs__", b) })
       } else {
-        let row_json = fn() -> Option[codec::Json] {
+        let row_summary = fn() -> Option[PresetSummaryRow] {
           match row_by_key.get(my_key_fn()) {
             Some(.OwnRow(_, _, p)) => Some(p)
             _ => Option::None
@@ -748,41 +856,42 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
             _ => ""
           }
         }
-        let sum = fn() { settings::text(row_json(), "summary") }
-        let dir_name = fn() { settings::text(row_json(), "dirName") }
-        let dir_repo = fn() { settings::text(row_json(), "dirRepo") }
-        let maker_id = fn() { settings::text(settings::field(row_json(), "maker"), "id") }
-        let rt = fn() { settings::text(row_json(), "runtime") }
+        let sum = fn() { match row_summary() { Some(p) => p.summary; None => "" } }
+        let dir_name = fn() { match row_summary() { Some(p) => p.dir_name; None => "" } }
+        let dir_repo = fn() { match row_summary() { Some(p) => p.dir_repo; None => "" } }
+        let maker_id = fn() { match row_summary() { Some(p) => p.maker_id; None => "" } }
+        let rt = fn() { match row_summary() { Some(p) => p.runtime; None => "" } }
         let chosen = fn() {
-          let po = row_json()
-          let id = settings::text(po, "id")
-          let at = settings::text(po, "station")
-          id != "" && id == picked() && at == picked_station()
+          match row_summary() {
+            Some(p) => p.id != "" && p.id == picked() && p.station == picked_station()
+            None => false
+          }
         }
         preset_picker_row_node(row_box, display_name, sum, dir_name, dir_repo, maker_id, rt, chosen, fn() { lit(my_key_fn()) }, fn() {
-          let po = signals::untracked(row_json)
-          let id = settings::text(po, "id")
-          let at = settings::text(po, "station")
-          if signals::untracked(chosen) {
-            preset_pick(src, w, "", "")()
-          } else {
-            preset_pick(src, w, id, at)()
+          match signals::untracked(row_summary) {
+            Some(p) => {
+              if signals::untracked(chosen) {
+                preset_pick(src, w, "", "")()
+              } else {
+                preset_pick(src, w, p.id, p.station)()
+              }
+            }
+            None => ()
           }
           close()
           on_commit()
         }, action=("more", fn() { sf::t("web-main.preset.moreItem", args=[("name", display_name())]) }, fn(slot) {
           let my_key = signals::untracked(my_key_fn)
-          let po = signals::untracked(row_json)
-          let id = settings::text(po, "id")
-          let at = settings::text(po, "station")
-          let cur_stations = signals::untracked(stations)
-          let up = collections::arr_iter(cur_stations).any(fn(s) { settings::text(Some(s), "station") == at })
+          guard signals::untracked(row_summary) is Some(p) else { return }
+          let id = p.id
+          let at = p.station
+          let up = signals::untracked(station_addrs).contains(at)
           let on = if up { at } else { address }
           sf::menu([Some(sf::menu_item_of(sf::t("common.edit"), fn() {
             close()
-            preset_dialog(src, w, on, id, signals::untracked(stations), browse_station=address)
+            preset_dialog(src, w, on, id, [], browse_station=address)
           }, icon="edit")), Some(sf::menu_item_of(sf::t("common.delete"), fn() {
-            preset_delete_ask(src, on, id, settings::text(signals::untracked(row_json), "name"), then=fn() {
+            preset_delete_ask(src, on, id, p.name, then=fn() {
               deleting_key.v = my_key
 
               deleting_idx.v = collections::arr_search_by(signals::untracked(rows), fn(r) { r.key() == my_key })
@@ -827,7 +936,7 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
       }
       let new_btn = sf::action_box_node(row, fn() { sf::t("web-main.preset.newRow") }, fn(_) {
         close()
-        preset_dialog(src, w, address, "", signals::untracked(stations))
+        preset_dialog(src, w, address, "", [])
       }, fn(btn) {
         sf::style_node(btn, fn() { preset_foot_btn().then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/presets.pion@stillfail")
         // (at its panel's foot corner: concentric with it in Comma's look)
@@ -1129,9 +1238,8 @@ fn preset_others_open(src : sfbase::Source, w : sfbase::Workspace, v : Option[co
       Option::None => true
     }
   }
-  let address = settings::text(settings::field(v, "station"), "station")
-  let stations = settings::items(v, "stations")
-  let picked = settings::text(v, "preset")
+  let address = nc_station_addr(v)
+  let picked = nc_preset_id(v)
   sfbase::press_wait(ready, fn() {
     let said = signals::untracked(fn() { lease.follow() })
     let stepped = close_first is Some(_)
@@ -1140,7 +1248,7 @@ fn preset_others_open(src : sfbase::Source, w : sfbase::Workspace, v : Option[co
       Option::None => ()
     }
     let body = fn(b : view::View, close : () -> Unit) {
-      preset_others_content(b, src, w, address, stations, picked, said, fn() { lease.follow() }, let_go, close, sf::in_small_panel_node(b), !in_panel && !stepped, on_commit)
+      preset_others_content(b, src, w, address, [], picked, said, fn() { lease.follow() }, let_go, close, sf::in_small_panel_node(b), !in_panel && !stepped, on_commit)
     }
     if in_panel {
       sf::panel_go_nodes(sf::t("web-main.preset.others"), body, left=let_go)
@@ -1155,13 +1263,13 @@ fn preset_others_open(src : sfbase::Source, w : sfbase::Workspace, v : Option[co
 /// 复制「X」为我的预设, in place of 编辑 for someone else's preset picked in `preset_fixed_menu`.
 fn preset_copy_item(src : sfbase::Source, w : sfbase::Workspace, address : String, v : () -> Option[codec::Json]) -> sf::MenuItem {
   let snap = signals::untracked(v)
-  let opened_id = settings::text(snap, "preset")
+  let opened_id = nc_preset_id(snap)
   let opened_own = preset_picked_own(snap)
-  sf::menu_item_of(sf::t("web-main.preset.copyNamed", args=[("name", settings::text(snap, "presetName"))]), fn() {
+  sf::menu_item_of(sf::t("web-main.preset.copyNamed", args=[("name", nc_preset_name(snap))]), fn() {
     let cur = signals::untracked(v)
-    let picked = settings::text(cur, "preset")
+    let picked = nc_preset_id(cur)
     guard picked != "" && picked == opened_id && preset_picked_own(cur) == opened_own else { return }
-    preset_copy_run(src, w, address, picked, settings::items(cur, "stations"), fn() { })
+    preset_copy_run(src, w, address, picked, [], fn() { })
   }, icon="copy")
 }
 
@@ -1192,16 +1300,15 @@ fn preset_menu_label(all : Array[codec::Json], p : codec::Json) -> String {
 /// off): its model is picked of a station's own models, and one not up has none to offer, the panel empty.
 fn preset_edit_item(src : sfbase::Source, w : sfbase::Workspace, address : String, v : () -> Option[codec::Json]) -> sf::MenuItem {
   let snap = signals::untracked(v)
-  let opened_id = settings::text(snap, "preset")
+  let opened_id = nc_preset_id(snap)
   let opened_own = preset_picked_own(snap)
-  sf::menu_item_of(sf::t("web-main.preset.editNamed", args=[("name", settings::text(snap, "presetName"))]), fn() {
+  sf::menu_item_of(sf::t("web-main.preset.editNamed", args=[("name", nc_preset_name(snap))]), fn() {
     let cur = signals::untracked(v)
-    let picked = settings::text(cur, "preset")
+    let picked = nc_preset_id(cur)
     guard picked != "" && picked == opened_id && preset_picked_own(cur) == opened_own else { return }
-    let at = settings::text(cur, "presetStation")
-    let stations = settings::items(cur, "stations")
-    let up = collections::arr_iter(stations).any(fn(s) { settings::text(Some(s), "station") == at })
-    preset_dialog(src, w, if up { at } else { address }, picked, stations, browse_station=address)
+    let at = nc_preset_station(cur)
+    let up = nc_station_addrs(cur).contains(at)
+    preset_dialog(src, w, if up { at } else { address }, picked, [], browse_station=address)
   }, icon="edit")
 }
 
@@ -2655,6 +2762,27 @@ fn preset_pick_view(src : sfbase::Source, address : String, e : PresetEditing) -
 /// its save) counts though the panel has closed. A model borrowed is the preset's, as it was drafted, once the station
 /// that has it agrees: its account can take long to come, and a preset names a model, not where it runs. What a panel
 /// opened before the model was cleared still asks or is told changes nothing, nor does a borrowing cancelled.
+fn preset_draft_model_of(v : Option[codec::Json]) -> Option[core_bus::TypedPresetModel] {
+  if sfbase::pick_view_of(v) is Some(tv) {
+    let d = tv.draft
+    let m = d.model.unwrap_or("")
+    if m == "" { return Option::None }
+    return Some(core_bus::TypedPresetModel::{
+      model: m,
+      runtime: Some(d.runtime),
+      effort: d.effort,
+      fast: d.fast,
+      tui: d.tui,
+      agy_file_input: d.agy_file_input,
+      speed: d.speed,
+      context: Some(match d.context { Some(n) if n > 0L => n.to_int(); _ => 0 }),
+      profile: d.profile,
+      profiles: d.profiles,
+    })
+  }
+  preset_model_of(settings::field(v, "draft"))
+}
+
 fn preset_pick_source(src : sfbase::Source, address : String, e : PresetEditing) -> sfbase::Source {
   let gen = e.pick_gen.v
   let borrowing = signals::ref_new(false)
@@ -2694,7 +2822,7 @@ fn preset_pick_source(src : sfbase::Source, address : String, e : PresetEditing)
       borrowing.v = true
       borrow_gen.v += 1
       let mine = borrow_gen.v
-      let drafted = settings::field(signals::untracked(fn() { preset_pick_view(src, address, e) }), "draft")
+      let drafted = signals::untracked(fn() { preset_draft_model_of(preset_pick_view(src, address, e)) })
       (src.call)(name, params, fn(res) {
         if e.pick_gen.v != gen || borrow_gen.v != mine {
           refused("borrowed")
@@ -2702,9 +2830,9 @@ fn preset_pick_source(src : sfbase::Source, address : String, e : PresetEditing)
         }
         borrowing.v = false
         match (res, drafted) {
-          (Ok(said), Some(codec::Json::Object(_))) if settings::flag(Some(said), "borrowed") => {
+          (Ok(said), Some(m)) if settings::flag(Some(said), "borrowed") => {
             // (its account is the copy's, not here yet)
-            e.model.set(match preset_model_of(drafted) { Some(m) => Some(core_bus::TypedPresetModel::{ ..m, profile: Option::None, profiles: Option::None }); None => Option::None })
+            e.model.set(Some(core_bus::TypedPresetModel::{ ..m, profile: Option::None, profiles: Option::None }))
             e.picked_here.set(false)
           }
           _ => ()
@@ -2754,28 +2882,56 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
   let pick_v = fn() { preset_pick_view(src, address, e) }
   // (the control holds the preset's model: its words for it are the preset's too)
   let same = fn(m : core_bus::TypedPresetModel) {
-    let value = settings::field(pick_v(), "value")
+    let pv = pick_v()
+    if sfbase::pick_view_of(pv) is Some(tv) {
+      return tv.value.model.unwrap_or("") == m.model && tv.value.runtime == m.runtime.unwrap_or("") && tv.value.profile.unwrap_or("") == m.profile.unwrap_or("")
+    }
+    let value = settings::field(pv, "value")
     settings::text(value, "model") == m.model && settings::text(value, "runtime") == m.runtime.unwrap_or("") && settings::text(value, "profile") == m.profile.unwrap_or("")
   }
   let model = fn() -> Option[core_bus::TypedPresetModel] {
     match e.model.get() { Some(m) if m.model != "" => Some(m); _ => Option::None }
   }
-  let pick_vo = fn() {
-    guard model() is Some(m) else { return Option::None }
-    if same(m) && settings::field(pick_v(), "valueOption") is Some(codec::Json::Object(o)) {
+  let pick_vo_info = fn() -> (String, Int, String) {
+    guard model() is Some(m) else { return ("", 0, "") }
+    let pv = pick_v()
+    if sfbase::pick_view_of(pv) is Some(tv) {
+      let vo = if same(m) && tv.value_option is Some(x) {
+        Some(x)
+      } else {
+        let mut found : Option[core_bus::TypedModelOption] = Option::None
+        for o in tv.options.items {
+          if o.model == m.model { found = Some(o); break }
+        }
+        found
+      }
+      return match vo {
+        Some(o) => (o.name, o.runtimes.items.length(), maker_id_of(o.maker))
+        None => ("", 0, "")
+      }
+    }
+    let vo = if same(m) && settings::field(pv, "valueOption") is Some(codec::Json::Object(o)) {
       Some(codec::Json::Object(o))
     } else {
-      collections::arr_iter(settings::items(pick_v(), "options")).find_first(fn(o) { settings::text(Some(o), "model") == m.model })
+      collections::arr_iter(settings::items(pv, "options")).find_first(fn(o) { settings::text(Some(o), "model") == m.model })
     }
+    (settings::text(vo, "name"), settings::items(vo, "runtimes").length(), settings::text(settings::field(vo, "maker"), "id"))
   }
   let has_model = fn() { model() is Some(_) }
   let model_words = fn() {
     guard model() is Some(m) else { return sf::t("web-main.preset.anyModel") }
     {
-      let mname = if settings::text(pick_vo(), "name") != "" { settings::text(pick_vo(), "name") } else { m.model }
+      let pv = pick_v()
+      let (vo_name, vo_rt_len, _) = pick_vo_info()
+      let mname = if vo_name != "" { vo_name } else { m.model }
       let parts = [mname]
       let rt = m.runtime.unwrap_or("")
-      if !settings::flag(pick_v(), "runtimeFixed") && (settings::flag(pick_v(), "showRuntime") || settings::items(pick_vo(), "runtimes").length() > 1) && rt != "" {
+      let (rt_fixed, show_rt) = if sfbase::pick_view_of(pv) is Some(tv) {
+        (tv.runtime_fixed, tv.show_runtime == Some(true))
+      } else {
+        (settings::flag(pv, "runtimeFixed"), settings::flag(pv, "showRuntime"))
+      }
+      if !rt_fixed && (show_rt || vo_rt_len > 1) && rt != "" {
         parts.push(settings::runtime_short(rt))
       }
       for said in [effort_text(m.effort.unwrap_or("")), preset_speed_text(m), preset_context_text(m.context.unwrap_or(0))] {
@@ -2783,7 +2939,15 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
       }
       // Dynamic pools (All / Labels) carry no fixed station account; explicit single or multi-station presets keep accounts.
       let keep_accounts = e.station_labels.get().is_empty() && (e.station.get() != "" || !e.stations.get().is_empty())
-      let account = if e.picked_here.get() && same(m) { settings::text(settings::field(pick_v(), "account"), "text") } else { "" }
+      let account = if e.picked_here.get() && same(m) {
+        if sfbase::pick_view_of(pv) is Some(tv) {
+          match tv.account { Some(a) => a.text; None => "" }
+        } else {
+          settings::text(settings::field(pv, "account"), "text")
+        }
+      } else {
+        ""
+      }
       if !keep_accounts {
         ()
       } else if account != "" {
@@ -2792,12 +2956,22 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
         let p_list = match m.profiles { Some(ps) => ps.items; None => ImmArray::new() }
         let pid = if p_list.length() == 1 { p_list[0] } else if p_list.length() == 0 { m.profile.unwrap_or("") } else { "" }
         if pid != "" {
-          let acc = collections::arr_iter(settings::items(pick_v(), "accounts")).find_first(fn(a) { settings::text(Some(a), "id") == pid })
-          let name = settings::text(acc, "name")
-          parts.push(if name != "" { name } else { pid })
-          let plan = settings::text(acc, "planText")
-          if plan != "" {
-            parts.push(plan)
+          if sfbase::pick_view_of(pv) is Some(tv) {
+            let mut name = ""
+            let mut plan = ""
+            for a in tv.accounts.items {
+              if a.id == pid { name = a.name; plan = a.plan_text.unwrap_or(""); break }
+            }
+            parts.push(if name != "" { name } else { pid })
+            if plan != "" { parts.push(plan) }
+          } else {
+            let acc = collections::arr_iter(settings::items(pv, "accounts")).find_first(fn(a) { settings::text(Some(a), "id") == pid })
+            let name = settings::text(acc, "name")
+            parts.push(if name != "" { name } else { pid })
+            let plan = settings::text(acc, "planText")
+            if plan != "" {
+              parts.push(plan)
+            }
           }
         }
       }
@@ -2838,7 +3012,7 @@ fn preset_capsules_node(col : view::View, src : sfbase::Source, address : String
       preset_capsule_pill(bar, fn(l) {
         l.pick(fn() {
           match model() {
-            Some(m) => Some((settings::text(settings::field(pick_vo(), "maker"), "id"), m.runtime.unwrap_or("")))
+            Some(m) => Some((pick_vo_info().2, m.runtime.unwrap_or("")))
             None => None
           }
         }, fn(m, picked_maker) {

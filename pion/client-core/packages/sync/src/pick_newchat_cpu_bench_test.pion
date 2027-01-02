@@ -23,6 +23,14 @@ fn pnb_us(xs : Array[Int64], q : Int) -> Int64 {
   s[(s.length() - 1) * q / 100]
 }
 
+fn pnb_ev_json(ev : Option[protocol::CoreEvent]) -> Option[base_codec::Json] {
+  match ev {
+    Some(protocol::CoreEvent::View(_, v)) => Some(protocol::view_as_json(v))
+    Some(protocol::CoreEvent::Value(_, v, _)) => Some(v)
+    _ => None
+  }
+}
+
 fn pnb_say(name : String, times : Array[Int64], extra : String = "") -> Unit {
   let med = pnb_us(times, 50)
   let p95 = pnb_us(times, 95)
@@ -347,8 +355,8 @@ test "pick/newChat CPU bench: 15 stations x 80 accounts (agy+codex+claude) x 40 
     let ev_pk = core.evaluate_pick_topic(11L, pick_new_topic)
     let dt_pk = clock_monotonic_us() - t1
     let r2 = core.choose.models_runs
-    match (ev_nc, ev_pk) {
-      (Some(protocol::CoreEvent::Value(_, nv, _)), Some(protocol::CoreEvent::Value(_, pv, _))) => if nc_diag == "" {
+    match (pnb_ev_json(ev_nc), pnb_ev_json(ev_pk)) {
+      (Some(nv), Some(pv)) => if nc_diag == "" {
         let p_s = base_codec::json_stringify(pv)
         let n_s = base_codec::json_stringify(nv)
         pk_diag = "bytes=" + p_s.to_bytes().length().to_string() + " hash=" + crypto::sha256_hex(p_s.to_bytes())
@@ -395,8 +403,8 @@ test "pick/newChat CPU bench: 15 stations x 80 accounts (agy+codex+claude) x 40 
     let ev = core.evaluate_pick_topic(12L, pick_new_topic)
     pick_new_warm.push(clock_monotonic_us() - t)
     runs_2c = core.choose.models_runs - r0
-    match ev {
-      Some(protocol::CoreEvent::Value(_, v, _)) => {
+    match pnb_ev_json(ev) {
+      Some(v) => {
         let s = base_codec::json_stringify(v)
         ch_must("bytes=" + s.to_bytes().length().to_string() + " hash=" + crypto::sha256_hex(s.to_bytes()) == pk_diag, "2c warm parity")
       }
@@ -423,8 +431,8 @@ test "pick/newChat CPU bench: 15 stations x 80 accounts (agy+codex+claude) x 40 
     let runs_r = core.choose.models_runs - r0
     ch_must(runs_r == 1, "2d partial hit round " + r.to_string() + " expected models_runs=1, got " + runs_r.to_string())
     runs_2d = runs_r
-    match ev {
-      Some(protocol::CoreEvent::Value(_, v, _)) => {
+    match pnb_ev_json(ev) {
+      Some(v) => {
         let s = base_codec::json_stringify(v)
         let b = s.to_bytes().length()
         let h = crypto::sha256_hex(s.to_bytes())
@@ -437,8 +445,8 @@ test "pick/newChat CPU bench: 15 stations x 80 accounts (agy+codex+claude) x 40 
   let ov2_vis = ov2_base.replace("gpt-6-sol", "gpt-6-sol-w201-probe")
   ce_send(core, addr2, "overview", ov2_vis)
   core.pick_forget(pick_new_key)
-  match core.evaluate_pick_topic(13L, pick_new_topic) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => {
+  match pnb_ev_json(core.evaluate_pick_topic(13L, pick_new_topic)) {
+    Some(v) => {
       let s = base_codec::json_stringify(v)
       let probe_diag = "bytes=" + s.to_bytes().length().to_string() + " hash=" + crypto::sha256_hex(s.to_bytes())
       ch_must(probe_diag != pk_diag, "2d visible model update must produce a new hash")
@@ -458,8 +466,8 @@ test "pick/newChat CPU bench: 15 stations x 80 accounts (agy+codex+claude) x 40 
     let t = clock_monotonic_us()
     let ev = core.evaluate_pick_topic(20L, pick_s1_topic)
     pick_s1_cold.push(clock_monotonic_us() - t)
-    match ev {
-      Some(protocol::CoreEvent::Value(_, v, _)) => if pick_s1_hash == "" {
+    match pnb_ev_json(ev) {
+      Some(v) => if pick_s1_hash == "" {
         let s = base_codec::json_stringify(v)
         pick_s1_bytes = s.to_bytes().length()
         pick_s1_hash = crypto::sha256_hex(s.to_bytes())
@@ -476,8 +484,8 @@ test "pick/newChat CPU bench: 15 stations x 80 accounts (agy+codex+claude) x 40 
     let t = clock_monotonic_us()
     let ev = core.evaluate_pick_topic(21L, pick_s1_topic)
     pick_s1_warm.push(clock_monotonic_us() - t)
-    match ev {
-      Some(protocol::CoreEvent::Value(_, warm, _)) => ch_must(crypto::sha256_hex(base_codec::json_stringify(warm).to_bytes()) == pick_s1_hash, "warm pick parity")
+    match pnb_ev_json(ev) {
+      Some(warm) => ch_must(crypto::sha256_hex(base_codec::json_stringify(warm).to_bytes()) == pick_s1_hash, "warm pick parity")
       _ => panic("pick cpu bench: session:s1 warm failed")
     }
   }
@@ -498,8 +506,8 @@ test "pick/newChat CPU bench: 15 stations x 80 accounts (agy+codex+claude) x 40 
     let t = clock_monotonic_us()
     let ev = core.evaluate_pick_topic(22L, pick_s1_sum_topic)
     pick_s1_sum_cold.push(clock_monotonic_us() - t)
-    match ev {
-      Some(protocol::CoreEvent::Value(_, v, _)) => {
+    match pnb_ev_json(ev) {
+      Some(v) => {
         let s = base_codec::json_stringify(v)
         pick_s1_sum_bytes = s.to_bytes().length()
         pick_s1_sum_hash = crypto::sha256_hex(s.to_bytes())
@@ -515,8 +523,8 @@ test "pick/newChat CPU bench: 15 stations x 80 accounts (agy+codex+claude) x 40 
     let t = clock_monotonic_us()
     let ev = core.evaluate_pick_topic(23L, pick_s1_sum_topic)
     pick_s1_sum_warm.push(clock_monotonic_us() - t)
-    match ev {
-      Some(protocol::CoreEvent::Value(_, warm, _)) => ch_must(crypto::sha256_hex(base_codec::json_stringify(warm).to_bytes()) == pick_s1_sum_hash, "warm summary pick parity")
+    match pnb_ev_json(ev) {
+      Some(warm) => ch_must(crypto::sha256_hex(base_codec::json_stringify(warm).to_bytes()) == pick_s1_sum_hash, "warm summary pick parity")
       _ => panic("pick cpu bench: session:s1 summary warm failed")
     }
   }
@@ -598,8 +606,8 @@ test "pick/newChat CPU bench: 15 stations x 80 accounts (agy+codex+claude) x 40 
     let t = clock_monotonic_us()
     let ev = core.evaluate_new_chat_topic(30L, nc_topic)
     nc_warm.push(clock_monotonic_us() - t)
-    match ev {
-      Some(protocol::CoreEvent::Value(_, v, _)) => if nc_hash == "" {
+    match pnb_ev_json(ev) {
+      Some(v) => if nc_hash == "" {
         let s = base_codec::json_stringify(v)
         nc_bytes = s.to_bytes().length()
         nc_hash = crypto::sha256_hex(s.to_bytes())
@@ -673,14 +681,14 @@ test "pick/newChat 1:1 parity matrix: memo, cold/warm, workspace rename/add/drop
   }
   let pick_eval = fn(st : String, of_name : String) -> String {
     let t = protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(st)), ("of", base_codec::json_str(of_name))] }
-    match core.evaluate_pick_topic(1L, t) {
-      Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    match pnb_ev_json(core.evaluate_pick_topic(1L, t)) {
+      Some(v) => base_codec::json_stringify(v)
       _ => panic("pick_eval failed: " + st + " " + of_name)
     }
   }
   let nc_eval = fn() -> String {
-    match core.evaluate_new_chat_topic(1L, nc_topic) {
-      Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    match pnb_ev_json(core.evaluate_new_chat_topic(1L, nc_topic)) {
+      Some(v) => base_codec::json_stringify(v)
       _ => panic("nc_eval failed")
     }
   }
@@ -1006,8 +1014,8 @@ test "pick/newChat cache key unification: all-serving shares models_made, unserv
   let r0 = core.choose.models_runs
   let ev_nc = core.evaluate_new_chat_topic(1L, nc_topic)
   let ev_pk = core.evaluate_pick_topic(2L, pk_topic)
-  ch_must(ev_nc is Some(protocol::CoreEvent::Value(_, _, _)), "newChat value")
-  ch_must(ev_pk is Some(protocol::CoreEvent::Value(_, _, _)), "pick value")
+  ch_must(pnb_ev_json(ev_nc) is Some(_), "newChat value")
+  ch_must(pnb_ev_json(ev_pk) is Some(_), "pick value")
   ch_must(core.choose.models_runs == r0 + 1, "newChat -> pick(new) must share models_made (runs=" + (core.choose.models_runs - r0).to_string() + ")")
 
   // 2) Add an unserved profile -> must filter it out for workspace chats and keep separate from None key
@@ -1060,7 +1068,7 @@ fn pnb_cold_pick(core : ClientCore, dbs : sqlite_shell::SqliteShell, topic : pro
     let ev = core.evaluate_pick_topic(30L, topic)
     times.push(clock_monotonic_us() - t)
     let to = dbs.ran.length()
-    guard ev is Some(protocol::CoreEvent::Value(_, v, _)) else { panic(name) }
+    guard pnb_ev_json(ev) is Some(v) else { panic(name) }
     let raw_s = base_codec::json_stringify(v)
     let hash = crypto::sha256_hex(raw_s.to_bytes())
     extra = "bytes=" + raw_s.to_bytes().length().to_string() + " hash=" + hash + " sql=" + (to - from).to_string() + " 038e=" + pcs_asked(dbs, from, to, MBB_PROFILED).to_string() +
