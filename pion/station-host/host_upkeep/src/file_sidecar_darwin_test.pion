@@ -402,8 +402,8 @@ test "file_sidecar_darwin VerifiedFileHit, TCC readable zero-access, P1-3/P1-4/P
     protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
   )
   debug_assert(!need_full && expanded.contains(home) && expanded.contains(home + "/work") && expanded.contains(home + "/dir1") && expanded.contains(home + "/dir2"), "expand_dirty walks up to nearest indexed parent")
-  let (_, _, need_full_root) = file_sidecar_darwin_expand_dirty(db_path, [(home, "")])
-  debug_assert(need_full_root, "empty relative path requests full reconcile")
+  let (root_exp, _, need_full_root) = file_sidecar_darwin_expand_dirty(db_path, [(home, "")])
+  debug_assert(!need_full_root && root_exp == [home], "indexed root empty rel refreshes root only")
   let tmap : Map[String, Bool] = Map::new(); for tp in targets { tmap.set(tp, true) }
   let _ = file_sidecar_refresh_dirs(w, db_path, [home], [data], stop, fn() { false }, only_paths=Some(expanded), darwin_ctx=Some(dctx), force_reread=true, force_paths=Some(tmap))
   let check_q = fn(word : String) -> Array[String] {

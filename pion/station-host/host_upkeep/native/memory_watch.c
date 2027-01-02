@@ -437,8 +437,8 @@ typedef struct {
   _Atomic int closing; char *dir; size_t dir_len; FSEventStreamRef stream; dispatch_queue_t q;
 } hu_mac_stream;
 typedef struct hu_mac_hub {
-  int rd, wr, closing, overflow, next_wd; size_t q_head, q_count, q_bytes, data_dir_len;
-  char *data_dir; pthread_mutex_t mu; hu_mac_stream *streams[HU_MAC_MAX_STREAMS]; hu_mac_ev q[HU_MAC_Q_CAP];
+  int rd, wr, closing, overflow, next_wd, data_wd; size_t q_head, q_count, q_bytes, data_dir_len;
+  char *data_dir, *data_dir_real; pthread_mutex_t mu; hu_mac_stream *streams[HU_MAC_MAX_STREAMS]; hu_mac_ev q[HU_MAC_Q_CAP];
 } hu_mac_hub;
 static pthread_mutex_t hu_mac_mu = PTHREAD_MUTEX_INITIALIZER;
 static hu_mac_hub *hu_mac_g_hub;
@@ -476,7 +476,13 @@ static int hu_mac_ends_ci(const char *s, size_t n, const char *sfx) {
   size_t l = strlen(sfx); if (n < l) return 0;
   return hu_mac_eq_ci(s + n - l, l, sfx);
 }
-static int hu_mac_skip_rel(const char *rel, size_t rlen, int is_home) {
+static int hu_mac_is_go_cache(const char *p) {
+  static const char *const ks[] = { "/go/pkg/mod", "/go/pkg/sumdb" };
+  for (size_t i = 0; i < 2; i++) for (const char *m = strstr(p, ks[i]); m; m = strstr(m + 1, ks[i]))
+    if (!m[strlen(ks[i])] || m[strlen(ks[i])] == '/') return 1;
+  return 0;
+}
+static int hu_mac_skip_rel(const char *rel, size_t rlen, int is_home, int must_scan) {
   static const char *const noise[] = { "node_modules", "venv", "site-packages", "dist-packages", "__pycache__", "target", "Pods", "DerivedData", "dist", "build", "Library", "AppData" };
   static const char *const tcc[] = { "documents", "desktop", "downloads", "movies", "library" };
   static const char *const bundles[] = { ".photoslibrary", ".photolibrary", ".migratedphotolibrary", ".musiclibrary", ".tvlibrary", ".aplibrary" };
@@ -486,10 +492,9 @@ static int hu_mac_skip_rel(const char *rel, size_t rlen, int is_home) {
     if (!slen || seg[0] == '.') return 1;
     if (is_home && !off) for (size_t i = 0; i < sizeof(tcc) / sizeof(tcc[0]); i++) if (hu_mac_eq_ci(seg, slen, tcc[i])) return 1;
     for (size_t i = 0; i < sizeof(bundles) / sizeof(bundles[0]); i++) if (hu_mac_ends_ci(seg, slen, bundles[i])) return 1;
-    if (end < rlen) {
-      if (slen >= 4 && !memcmp(seg + slen - 4, ".app", 4)) return 1;
+    if (end < rlen && slen >= 4 && !memcmp(seg + slen - 4, ".app", 4)) return 1;
+    if (end < rlen || must_scan)
       for (size_t i = 0; i < sizeof(noise) / sizeof(noise[0]); i++) { size_t nl = strlen(noise[i]); if (slen == nl && !memcmp(seg, noise[i], nl)) return 1; }
-    }
   }
   return 0;
 }
@@ -514,16 +519,28 @@ static void hu_mac_cb(ConstFSEventStreamRef ref, void *info, size_t num, void *e
   pthread_mutex_lock(&h->mu);
   for (size_t i = 0; i < num && !h->closing; i++) {
     FSEventStreamEventFlags f = fl[i];
-    if (f & (kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagMustScanSubDirs)) { h->overflow = 1; sig = 1; continue; }
+    if (f & (kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped)) {
+      if (s->is_data) sig |= hu_mac_push_ev(h, s->wd, 1, "config.json", 11);
+      else { h->overflow = 1; sig = 1; }
+      continue;
+    }
     if (f & kFSEventStreamEventFlagRootChanged) { sig |= hu_mac_push_ev(h, s->wd, 4, "", 0); continue; }
+    int must_scan = (f & kFSEventStreamEventFlagMustScanSubDirs) != 0;
+    if (must_scan && s->is_data) { sig |= hu_mac_push_ev(h, s->wd, 1, "config.json", 11); continue; }
     const char *p = paths[i]; if (!p) continue;
+    const char *pn = (!strncmp(p, "/System/Volumes/Data/", 21) && hu_mac_is_firmlink(p + 20)) ? p + 20 : p;
     if (!strncmp(p, "/System/Volumes/Data/", 21) && strncmp(s->dir, "/System/Volumes/Data/", 21) && hu_mac_is_firmlink(p + 20)) p += 20;
-    if (!s->is_data && h->data_dir_len > 0 && !strncmp(p, h->data_dir, h->data_dir_len) && (!p[h->data_dir_len] || p[h->data_dir_len] == '/')) continue;
+    if (!s->is_data && h->data_dir_len > 0 && !strncmp(pn, h->data_dir, h->data_dir_len) && (!pn[h->data_dir_len] || pn[h->data_dir_len] == '/')) continue;
     const char *rel = (s->dir_len == 1 && s->dir[0] == '/') ? (p[0] == '/' ? p + 1 : NULL)
                     : !strncmp(p, s->dir, s->dir_len) ? (p[s->dir_len] == '/' ? p + s->dir_len + 1 : (!p[s->dir_len] ? "" : NULL)) : NULL;
     if (!rel) continue;
     size_t rlen = strlen(rel); while (rlen > 0 && rel[rlen - 1] == '/') rlen--;
-    if (s->is_data ? !(rlen == 11 && !memcmp(rel, "config.json", 11)) : (rlen > 0 && (strstr(p, "/go/pkg/mod/") || strstr(p, "/go/pkg/sumdb/") || hu_mac_skip_rel(rel, rlen, s->is_home)))) continue;
+    if (s->is_data) {
+      if (rlen == 11 && !memcmp(rel, "config.json", 11)) sig |= hu_mac_push_ev(h, s->wd, 1, rel, rlen);
+      continue;
+    }
+    if (rlen > 0 && (hu_mac_is_go_cache(pn) || hu_mac_skip_rel(rel, rlen, s->is_home, must_scan))) continue;
+    if (must_scan) { h->overflow = 1; sig = 1; continue; }
     sig |= hu_mac_push_ev(h, s->wd, 1, rel, rlen);
   }
   if (sig && !h->closing && h->wr >= 0) hu_mac_send(h->wr);
@@ -552,16 +569,24 @@ int hu_file_watch_add_root(int fd, const char *path, int is_data) {
   hu_mac_stream *s = (hu_mac_stream *)calloc(1, sizeof(*s));
   if (!s || !(s->dir = (char *)malloc(len + 1))) { free(s); return -ENOMEM; }
   s->is_data = (is_data == 1); s->is_home = (is_data == 2); s->dir_len = len; memcpy(s->dir, resolved, len); s->dir[len] = '\0';
-  char *dd = NULL; size_t ddl = 0;
+  char *dd = NULL, *ddr = NULL, *excl_dd = NULL; size_t ddl = 0;
   if (s->is_data) {
     const char *dp = (!strncmp(resolved, "/System/Volumes/Data/", 21) && hu_mac_is_firmlink(resolved + 20)) ? resolved + 20 : resolved;
     ddl = strlen(dp); while (ddl > 1 && dp[ddl - 1] == '/') ddl--;
     if ((dd = (char *)malloc(ddl + 1))) { memcpy(dd, dp, ddl); dd[ddl] = '\0'; }
+    ddr = strdup(s->dir);
   }
-  hu_mac_hub *h = hu_mac_lock_hub(fd); if (!h) { free(dd); free(s->dir); free(s); return -EBADF; }
+  hu_mac_hub *h = hu_mac_lock_hub(fd); if (!h) { free(dd); free(ddr); free(s->dir); free(s); return -EBADF; }
   int slot = -1; if (!h->closing) for (int i = 0; i < HU_MAC_MAX_STREAMS; i++) if (!h->streams[i]) { slot = i; break; }
-  if (slot >= 0) { s->hub = h; s->wd = h->next_wd++; h->streams[slot] = s; if (dd) { free(h->data_dir); h->data_dir = dd; h->data_dir_len = ddl; dd = NULL; } }
-  pthread_mutex_unlock(&h->mu); free(dd); if (slot < 0) { free(s->dir); free(s); return -ENOSPC; }
+  if (slot >= 0) {
+    s->hub = h; s->wd = h->next_wd++; h->streams[slot] = s;
+    if (s->is_home && s->dir_len > 1) {
+      const char *src = (h->data_dir_real && !strncmp(h->data_dir_real, s->dir, s->dir_len) && h->data_dir_real[s->dir_len] == '/') ? h->data_dir_real
+                      : (h->data_dir && !strncmp(h->data_dir, s->dir, s->dir_len) && h->data_dir[s->dir_len] == '/') ? h->data_dir : NULL;
+      if (src) excl_dd = strdup(src);
+    }
+  }
+  pthread_mutex_unlock(&h->mu); if (slot < 0) { free(dd); free(ddr); free(excl_dd); free(s->dir); free(s); return -ENOSPC; }
   CFStringRef cf = CFStringCreateWithCString(NULL, s->dir, kCFStringEncodingUTF8);
   CFArrayRef arr = cf ? CFArrayCreate(NULL, (const void **)&cf, 1, &kCFTypeArrayCallBacks) : NULL;
   if (cf) CFRelease(cf);
@@ -571,21 +596,42 @@ int hu_file_watch_add_root(int fd, const char *path, int is_data) {
                                     kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagWatchRoot);
     CFRelease(arr);
   }
+  if (s->stream && s->is_home) {
+    CFStringRef ex[2]; CFIndex exn = 0;
+    if (s->dir_len > 1 && s->dir_len + 9 <= PATH_MAX) {
+      char lib[PATH_MAX]; memcpy(lib, s->dir, s->dir_len); memcpy(lib + s->dir_len, "/Library", 9);
+      CFStringRef l = CFStringCreateWithCString(NULL, lib, kCFStringEncodingUTF8);
+      if (l) ex[exn++] = l;
+    }
+    if (excl_dd) { CFStringRef d = CFStringCreateWithCString(NULL, excl_dd, kCFStringEncodingUTF8); if (d) ex[exn++] = d; }
+    if (exn > 0) {
+      CFArrayRef ea = CFArrayCreate(NULL, (const void **)ex, exn, &kCFTypeArrayCallBacks);
+      if (ea) { (void)FSEventStreamSetExclusionPaths(s->stream, ea); CFRelease(ea); }
+      for (CFIndex i = 0; i < exn; i++) CFRelease(ex[i]);
+    }
+  }
+  free(excl_dd);
   s->q = s->stream ? dispatch_queue_create("fail.still.sidecar.fsevents", DISPATCH_QUEUE_SERIAL) : NULL;
   if (!s->stream || !s->q) goto fail;
   FSEventStreamSetDispatchQueue(s->stream, s->q); s->state = 1;
   if (!FSEventStreamStart(s->stream)) goto fail;
   s->state = 2;
+  if (dd && (h = hu_mac_lock_hub(fd))) {
+    if (h->streams[slot] == s) { free(h->data_dir); h->data_dir = dd; h->data_dir_len = ddl; free(h->data_dir_real); h->data_dir_real = ddr; h->data_wd = s->wd; dd = ddr = NULL; }
+    pthread_mutex_unlock(&h->mu);
+  }
+  free(dd); free(ddr);
   return s->wd;
 fail:
   if ((h = hu_mac_lock_hub(fd))) { if (h->streams[slot] == s) h->streams[slot] = NULL; pthread_mutex_unlock(&h->mu); }
-  hu_mac_stream_free(s); return -EIO;
+  free(dd); free(ddr); hu_mac_stream_free(s); return -EIO;
 }
 int hu_file_watch_add(int fd, const char *path) { return hu_file_watch_add_root(fd, path, 0); }
 void hu_file_watch_rm(int fd, int wd) {
   hu_mac_hub *h = hu_mac_lock_hub(fd); if (!h) return;
   hu_mac_stream *drop = NULL;
   for (int i = 0; i < HU_MAC_MAX_STREAMS; i++) if (h->streams[i] && h->streams[i]->wd == wd) { drop = h->streams[i]; h->streams[i] = NULL; break; }
+  if (drop && h->data_wd == wd) { free(h->data_dir); free(h->data_dir_real); h->data_dir = h->data_dir_real = NULL; h->data_dir_len = 0; h->data_wd = 0; }
   pthread_mutex_unlock(&h->mu); hu_mac_stream_free(drop);
 }
 int hu_file_watch_drain_paths(int fd, int *out_wds, int *out_flags, int max_wds, char *out_paths, int paths_cap, int *out_overflow) {
@@ -628,7 +674,7 @@ void hu_file_watch_close(int fd) {
   pthread_mutex_unlock(&h->mu);
   for (int i = 0; i < HU_MAC_MAX_STREAMS; i++) hu_mac_stream_free(drop[i]);
   for (size_t i = 0; i < h->q_count; i++) free(h->q[(h->q_head + i) % HU_MAC_Q_CAP].rel);
-  free(h->data_dir); pthread_mutex_destroy(&h->mu); close(fd); if (wr >= 0) close(wr); free(h);
+  free(h->data_dir); free(h->data_dir_real); pthread_mutex_destroy(&h->mu); close(fd); if (wr >= 0) close(wr); free(h);
 }
 int hu_file_watch_wake_open(void) {
   int rd = -1, wr = -1, slot = -1;
