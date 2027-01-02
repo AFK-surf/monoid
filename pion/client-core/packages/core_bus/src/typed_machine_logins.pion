@@ -277,6 +277,11 @@ fn ml_login_valid(l : TypedMachineLoginShown) -> Bool {
   }
 }
 
+/// Validate `I54` timestamps and `u32` port for a single `TypedMachineLoginShown` (`machineLogin`).
+pub fn typed_machine_login_valid(l : TypedMachineLoginShown) -> Bool {
+  ml_login_valid(l)
+}
+
 pub fn typed_machine_logins_valid(v : TypedMachineLoginsView) -> Bool {
   for l in v.logins.items {
     if !ml_login_valid(l) {

@@ -1061,3 +1061,65 @@ pub fn machine_logins_typed_value(
     tools: core_bus::Rows::of(tools_shown_typed(lang, ended)),
   })
 }
+
+/// Direct typed equivalent of `machine_login_value`: builds `core_bus::TypedMachineLoginShown` for one login id
+/// without constructing an intermediate `base_codec::Json` tree.
+pub fn machine_login_typed_value(
+  lang : String,
+  held : LoginsHeld,
+  id : String,
+  station : String,
+  station_name : String,
+  now : Int64,
+  offset_min : Int,
+  relay : (String) -> (Bool, Option[String]),
+) -> Option[core_bus::TypedMachineLoginShown] {
+  for i in 0..<held.logins.length() {
+    if ml_str(ml_get(held.logins[i], "id")) == Some(id) {
+      let (listening, refused) = relay(id)
+      return login_shown_typed(lang, held.logins[i], station, station_name, now, offset_min, listening=listening, refused=refused)
+    }
+  }
+  None
+}
+
+/// Build `core_bus::TypedMachineLoginScreenView` directly from the held screen JSON object, rejecting invalid `u32`
+/// cursor coordinates or non-string rows.
+pub fn machine_login_screen_typed(screen : base_codec::Json) -> Option[core_bus::TypedMachineLoginScreenView] {
+  let rows : Array[String] = match ml_get(screen, "rows") {
+    Some(base_codec::Json::Arr(xs)) => {
+      let out : Array[String] = Array::with_capacity(xs.length())
+      for x in xs {
+        match x {
+          base_codec::Json::Str(s) => out.push(s)
+          _ => return None
+        }
+      }
+      out
+    }
+    _ => return None
+  }
+  let cursor_x = match ml_get(screen, "cursorX") {
+    Some(base_codec::Json::Num(n, raw)) if core_bus::cb_is_u32_json_num(n, raw) => n.to_int64()
+    _ => return None
+  }
+  let cursor_y = match ml_get(screen, "cursorY") {
+    Some(base_codec::Json::Num(n, raw)) if core_bus::cb_is_u32_json_num(n, raw) => n.to_int64()
+    _ => return None
+  }
+  let echo = match ml_get(screen, "echo") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => return None
+  }
+  let live = match ml_get(screen, "live") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => return None
+  }
+  Some(core_bus::TypedMachineLoginScreenView::{
+    rows: core_bus::Rows::of(rows),
+    cursor_x,
+    cursor_y,
+    echo,
+    live,
+  })
+}

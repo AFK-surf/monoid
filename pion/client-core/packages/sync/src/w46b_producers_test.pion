@@ -1,0 +1,70 @@
+// Wave 46 Lane B native producer tests for `machineLogin`, `machineLoginScreen`, and `stationSearch`.
+
+import "base_codec"
+import "core_bus"
+import "present"
+
+fn w46b_sync_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("invalid json: " + e)
+  }
+}
+
+fn w46b_sync_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w46b sync test failed: " + msg)
+  }
+}
+
+test "w46b machine_login_screen_typed: roundtrip and invalid field rejection" {
+  let raw = w46b_sync_parse("{\"rows\":[\"hello\",\"world\"],\"cursorX\":5,\"cursorY\":1,\"echo\":false,\"live\":true}")
+  guard present::machine_login_screen_typed(raw) is Some(v) else { panic("valid screen rejected") }
+  let (_, wire) = core_bus::view_text(core_bus::TypedView::MachineLoginScreen(v))
+  w46b_sync_must(wire == "{\"rows\":[\"hello\",\"world\"],\"cursorX\":5,\"cursorY\":1,\"echo\":false,\"live\":true}", "screen wire: " + wire)
+  for bad in [
+    "{\"rows\":[],\"cursorX\":-1,\"cursorY\":0,\"echo\":true,\"live\":true}",
+    "{\"rows\":[],\"cursorX\":4294967296,\"cursorY\":0,\"echo\":true,\"live\":true}",
+    "{\"rows\":[],\"cursorX\":1.5,\"cursorY\":0,\"echo\":true,\"live\":true}",
+    "{\"rows\":[1],\"cursorX\":0,\"cursorY\":0,\"echo\":true,\"live\":true}",
+    "{\"rows\":[],\"cursorX\":0,\"cursorY\":0,\"echo\":true}",
+  ] {
+    if present::machine_login_screen_typed(w46b_sync_parse(bad)).is_some() {
+      panic("machine_login_screen_typed accepted invalid: " + bad)
+    }
+  }
+}
+
+test "w46b machine_login_typed_value: matches valid login and rejects invalid startedAt" {
+  let login = w46b_sync_parse("{\"id\":\"l1\",\"name\":\"gh\",\"title\":\"Sign in gh\",\"command\":\"gh auth login\",\"state\":\"browser\",\"step\":\"open\",\"url\":\"https://github.com/login\",\"startedAt\":1700000000000,\"expiresAt\":1700000900000}")
+  let held = present::LoginsHeld::{ supported: Some(true), logins: [login] }
+  guard present::machine_login_typed_value("en", held, "l1", "ws1/st1", "Willow", 1700000001000L, 0, fn(_ : String) -> (Bool, Option[String]) { (false, None) }) is Some(v) else {
+    panic("expected typed login")
+  }
+  w46b_sync_must(v.id == "l1" && v.station == "ws1/st1" && v.started_at == 1700000000000L, "login fields")
+  w46b_sync_must(core_bus::typed_machine_login_valid(v), "valid login")
+
+  let bad_login = w46b_sync_parse("{\"id\":\"l2\",\"name\":\"gh\",\"command\":\"gh auth login\",\"state\":\"browser\",\"startedAt\":1.5,\"expiresAt\":1700000900000}")
+  let bad_held = present::LoginsHeld::{ supported: Some(true), logins: [bad_login] }
+  w46b_sync_must(present::machine_login_typed_value("en", bad_held, "l2", "ws1/st1", "Willow", 1700000001000L, 0, fn(_ : String) -> (Bool, Option[String]) { (false, None) }).is_none(), "fractional startedAt must be rejected")
+}
+
+test "w46b station_search_typed_view: roundtrip, null/omit/empty, reordered nulls, dup key, exact numbers" {
+  let rich_s = "{\"groups\":[{\"kind\":\"chat\",\"hits\":[{\"thread\":9007199254740993,\"score\":-0,\"eps\":1e-5}]}],\"meta\":\"ok\"}"
+  guard station_search_typed_view(w46b_sync_parse(rich_s)) is Some(vr) else { panic("rich rejected") }
+  w46b_sync_must(core_bus::view_text(core_bus::TypedView::StationSearch(vr)).1 == rich_s, "rich wire")
+
+  guard station_search_typed_view(w46b_sync_parse("{}")) is Some(vo) else { panic("omit rejected") }
+  guard station_search_typed_view(w46b_sync_parse("{\"groups\":null}")) is Some(vn) else { panic("null rejected") }
+  guard station_search_typed_view(w46b_sync_parse("{\"groups\":[]}")) is Some(ve) else { panic("empty rejected") }
+  w46b_sync_must(!core_bus::same_view(Some(core_bus::TypedView::StationSearch(vo)), Some(core_bus::TypedView::StationSearch(vn))), "omit vs null")
+  w46b_sync_must(!core_bus::same_view(Some(core_bus::TypedView::StationSearch(vo)), Some(core_bus::TypedView::StationSearch(ve))), "omit vs empty")
+  w46b_sync_must(!core_bus::same_view(Some(core_bus::TypedView::StationSearch(vn)), Some(core_bus::TypedView::StationSearch(ve))), "null vs empty")
+
+  guard station_search_typed_view(w46b_sync_parse("{\"groups\":null,\"groups\":[],\"b\":null,\"a\":null}")) is Some(vdup) else { panic("dup rejected") }
+  guard station_search_typed_view(w46b_sync_parse("{\"groups\":[],\"a\":null,\"b\":null}")) is Some(vnorm) else { panic("norm rejected") }
+  w46b_sync_must(core_bus::same_view(Some(core_bus::TypedView::StationSearch(vdup)), Some(core_bus::TypedView::StationSearch(vnorm))), "dup/reordered nulls")
+
+  w46b_sync_must(station_search_typed_view(w46b_sync_parse("[]")).is_none(), "non-object rejected")
+  w46b_sync_must(station_search_typed_view(w46b_sync_parse("{\"groups\":123}")).is_none(), "non-array groups rejected")
+}

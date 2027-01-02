@@ -10,6 +10,7 @@
 // `cc_login_relay.pion`'s. The list is kept on disk separately from its freshness (memory.ts).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -431,7 +432,10 @@ fn ClientCore::evaluate_machine_logins_topic(self : ClientCore, id : Int64, topi
   let held = self.machine_logins_held(st)
   if topic.name == "machineLoginScreen" {
     match self.machine_login_screen(st, topic_text(topic, "id")) {
-      Some(screen) => return Some(protocol::CoreEvent::Value(id, present::as_shaped("MachineLoginScreen", screen), None))
+      Some(screen) => return Some(match present::machine_login_screen_typed(screen) {
+        Some(v) => protocol::CoreEvent::View(id, core_bus::TypedView::MachineLoginScreen(v))
+        None => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_shape", message: "invalid machineLoginScreen shape" })
+      })
       None => ()
     }
     return if held.supported.is_none() {
@@ -449,8 +453,8 @@ fn ClientCore::evaluate_machine_logins_topic(self : ClientCore, id : Int64, topi
   let name = self.station_display_name(st)
   let now = self.rt.now()
   if topic.name == "machineLogin" {
-    return match present::machine_login_value(self.lang, held, topic_text(topic, "id"), st, name, now, self.utc_offset_min, fn(i : String) -> (Bool, Option[String]) { self.relay_said(st, i) }) {
-      Some(v) => Some(protocol::CoreEvent::Value(id, v, None))
+    return match present::machine_login_typed_value(self.lang, held, topic_text(topic, "id"), st, name, now, self.utc_offset_min, fn(i : String) -> (Bool, Option[String]) { self.relay_said(st, i) }) {
+      Some(v) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::MachineLogin(v)))
       None =>
       if held.supported.is_none() {
         Some(protocol::CoreEvent::Waiting(id))

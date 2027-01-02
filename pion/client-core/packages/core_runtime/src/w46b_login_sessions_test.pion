@@ -1,0 +1,47 @@
+// Wave 46 Lane B native producer tests for `login_sessions_typed_view`.
+
+import "base_codec"
+import "core_bus"
+
+fn w46b_rt_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("invalid json: " + e)
+  }
+}
+
+fn w46b_rt_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w46b core_runtime test failed: " + msg)
+  }
+}
+
+test "w46b login_sessions_typed_view: roundtrip, null/omit, reordered nulls, dup key, exact nums, invalid i54" {
+  let full = "[{\"id\":\"s1\",\"name\":\"Mac\",\"created_at\":1797740800,\"expires_at\":1800332800,\"refresh_expires_at\":1800339999,\"current\":true,\"time\":{\"created_at\":{\"at\":1797740800000,\"neg\":-0}},\"big\":9007199254740993}]"
+  guard login_sessions_typed_view(w46b_rt_parse(full)) is Some(vf) else { panic("full rejected") }
+  w46b_rt_must(core_bus::view_text(core_bus::TypedView::LoginSessions(vf)).1 == full, "full wire")
+
+  guard login_sessions_typed_view(w46b_rt_parse("[{\"id\":\"s1\"}]")) is Some(vo) else { panic("omit rejected") }
+  guard login_sessions_typed_view(w46b_rt_parse("[{\"id\":\"s1\",\"name\":null,\"time\":null}]")) is Some(vn) else { panic("null rejected") }
+  w46b_rt_must(!core_bus::same_view(Some(core_bus::TypedView::LoginSessions(vo)), Some(core_bus::TypedView::LoginSessions(vn))), "omit vs null")
+
+  guard login_sessions_typed_view(w46b_rt_parse("[{\"name\":null,\"created_at\":null,\"z\":null,\"a\":null}]")) is Some(nab) else { panic("nab rejected") }
+  guard login_sessions_typed_view(w46b_rt_parse("[{\"a\":null,\"created_at\":null,\"z\":null,\"name\":null}]")) is Some(nba) else { panic("nba rejected") }
+  w46b_rt_must(core_bus::same_view(Some(core_bus::TypedView::LoginSessions(nab)), Some(core_bus::TypedView::LoginSessions(nba))), "reordered nulls")
+
+  guard login_sessions_typed_view(w46b_rt_parse("[{\"name\":null,\"name\":\"Mac\"}]")) is Some(vdup) else { panic("dup rejected") }
+  guard login_sessions_typed_view(w46b_rt_parse("[{\"name\":\"Mac\"}]")) is Some(vcln) else { panic("clean rejected") }
+  w46b_rt_must(core_bus::same_view(Some(core_bus::TypedView::LoginSessions(vdup)), Some(core_bus::TypedView::LoginSessions(vcln))), "dup clears null")
+
+  for bad in [
+    "[{\"created_at\":1.5}]",
+    "[{\"created_at\":1.0000000000000001}]",
+    "[{\"created_at\":9007199254740992}]",
+    "[{\"expires_at\":\"100\"}]",
+    "{}",
+  ] {
+    if login_sessions_typed_view(w46b_rt_parse(bad)).is_some() {
+      panic("login_sessions_typed_view accepted invalid: " + bad)
+    }
+  }
+}

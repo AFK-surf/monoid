@@ -26,7 +26,7 @@ fn login_core(calls : Array[Made], login : codec::Json, read? : sfbase::Topic, a
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     match name {
       "machineLogin" => read.unwrap_or(sfbase::Topic::{ value: Some(login), error: Option::None, version: 1 })
-      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("canLogin", (if can_login { codec::Json::True } else { codec::Json::False })), ("canRelay", (if relay { codec::Json::True } else { codec::Json::False }))]))), error: Option::None, version: 1 }
+      "machineLogins" => sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("supported", codec::Json::True), ("loaded", codec::Json::True), ("canLogin", (if can_login { codec::Json::True } else { codec::Json::False })), ("canRelay", (if relay { codec::Json::True } else { codec::Json::False })), ("logins", codec::Json::Array([])), ("tools", codec::Json::Array([]))]))), error: Option::None, version: 1 }
       _ => base.topic(name, params).get().snapshot()
     }
   }, call: fn(name, params, done) {
@@ -41,7 +41,7 @@ fn login_core(calls : Array[Made], login : codec::Json, read? : sfbase::Topic, a
 
 ///|
 fn login_of(more : Array[(String, codec::Json)]) -> codec::Json {
-  with_fields(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("login-1")), ("title", codec::Json::String("在 Willow 上登录 gh")), ("state", codec::Json::String("browser")), ("active", codec::Json::True), ("statusText", codec::Json::String("等你在浏览器里登录")), ("domain", codec::Json::String("github.com"))])), more)
+  with_fields(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("login-1")), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")), ("name", codec::Json::String("gh")), ("title", codec::Json::String("在 Willow 上登录 gh")), ("command", codec::Json::String("gh auth login")), ("state", codec::Json::String("browser")), ("active", codec::Json::True), ("waiting", codec::Json::False), ("listening", codec::Json::False), ("statusText", codec::Json::String("等你在浏览器里登录")), ("domain", codec::Json::String("github.com")), ("whenText", codec::Json::String("刚刚")), ("startedAt", codec::Json::Number(0.0, Option::None)), ("expiresAt", codec::Json::Number(0.0, Option::None))])), more)
 }
 
 ///|
@@ -337,7 +337,7 @@ test "a code-pasting login's card in its chat and in its login sheet at once: a 
       "machineLogin" => sfbase::Topic::{ value: Some(pasting), error: Option::None, version: 1 }
       "machineLogins" =>
       sfbase::Topic::{
-        value: Some(codec::Json::Object(collections::ordered_map_from_array([("canLogin", codec::Json::True), ("canRelay", codec::Json::True), ("supported", codec::Json::True), ("loaded", codec::Json::True), ("logins", codec::Json::Array([pasting]))]))),
+        value: Some(codec::Json::Object(collections::ordered_map_from_array([("canLogin", codec::Json::True), ("canRelay", codec::Json::True), ("supported", codec::Json::True), ("loaded", codec::Json::True), ("logins", codec::Json::Array([pasting])), ("tools", codec::Json::Array([]))]))),
         error: Option::None,
         version: 1,
       }
@@ -508,6 +508,8 @@ fn login_live_core(
             ("canRelay", codec::Json::True),
             ("supported", codec::Json::True),
             ("loaded", codec::Json::True),
+            ("logins", codec::Json::Array([])),
+            ("tools", codec::Json::Array([])),
           ]))),
           error: Option::None,
           version: 1,
@@ -936,6 +938,8 @@ fn login_posted_setup(
             ("canRelay", codec::Json::True),
             ("supported", codec::Json::True),
             ("loaded", codec::Json::True),
+            ("logins", codec::Json::Array([])),
+            ("tools", codec::Json::Array([])),
           ]))),
           error: Option::None,
           version: 1,
