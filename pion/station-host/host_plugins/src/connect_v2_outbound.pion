@@ -269,8 +269,15 @@ fn complete_outbound_reply(media_dir : String, staged_handles : Array[String], r
 }
 
 fn ConnectDriver::is_run_stopped(self : ConnectDriver) -> Bool {
-  match self.run_stop {
+  let stopped = match self.run_stop {
     Some(tok) => host_runtime::cancelled(tok)
+    None => false
+  }
+  if stopped {
+    return true
+  }
+  match self.async_inbox {
+    Some(ib) => ib.is_closed()
     None => false
   }
 }

@@ -230,6 +230,10 @@ pub fn PeerRequest::is_cancelled(self : PeerRequest) -> Bool {
   self.cancelled.load() != 0
 }
 
+pub fn PeerRequest::cancel_flag(self : PeerRequest) -> AtomicInt {
+  self.cancelled
+}
+
 pub fn PeerRequest::cancel(self : PeerRequest) -> Unit {
   self.cancelled.store(1)
 }
