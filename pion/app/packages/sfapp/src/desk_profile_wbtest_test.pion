@@ -61,6 +61,22 @@ test "wide: a long account name truncates in the sidebar so its plan stays visib
   if !(plan.top < name.bottom && plan.bottom > name.top) { panic("assertion failed at desk_profile_wbtest.mbt:47: on the name's line: \{invar_dbg_text_run(name)}, \{invar_dbg_text_run(plan)}") }
   let faults = collections::arr_filter(t.audit(), fn(f) { f.contains("Ultra") || f.contains("someone.with") })
   if !(faults.is_empty()) { panic("assertion failed at desk_profile_wbtest.mbt:48: \{repr_array(collections::arr_map(faults, fn(x) { utf16::debug_quote(x) }))}") }
+  // Hovering the unclipped plan tag shows no tooltip; hovering the truncated name reveals the full email.
+  t.move_to((plan.x0 + plan.x1) / 2.0, (plan.top + plan.bottom) / 2.0)
+  t.run_for(sf::tip_delay_ms + 100.0)
+  let tips_plan = collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Tooltip })
+  if !tips_plan.is_empty() {
+    panic("unclipped Ultra tag must not open a tooltip")
+  }
+  t.move_to((name.x0 + name.x1) / 2.0, (name.top + name.bottom) / 2.0)
+  t.run_for(sf::tip_delay_ms + 100.0)
+  let tips_name = collections::arr_map(
+    collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Tooltip }),
+    fn(s) { s.label },
+  )
+  if !(tips_name.length() == 1 && tips_name[0].starts_with("someone.with") && !tips_name[0].ends_with("…")) {
+    panic("hovering truncated long account name opens tooltip with full name, got: \{tips_name.join(", ")}")
+  }
 }
 
 ///|

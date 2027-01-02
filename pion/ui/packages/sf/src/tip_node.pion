@@ -95,6 +95,8 @@ pub fn tip_node(tips : TipLayer, anchor : view::View, label : () -> String, side
   let in_place = match in_place { Some(x) => x, None => false }
   let optical_ink = match optical_ink { Some(x) => x, None => false }
 
+  let anchor_id = anchor.id()
+  tip_anchors.set(anchor_id.at, anchor_id.gen)
   if within {
     anchor.points(.Is(true)) |> ignore
   }
@@ -568,6 +570,12 @@ fn TipFade::shown(self : TipFade, t : view::View) -> Double {
 /// With keys it stands `tip_key_in` over, under and after them, as tall as one without (its words' line, tip_cap_over
 /// over and under it), as a single-line capsule (`tip_r`) with each cap `side / 2` round and concentric at `tip_key_in`
 /// inset, its words as far from its start as a tip of words alone has them.
+
+fn tip_mount_bubble(t : view::View, anchor : view::View, side : view::Side, label : () -> String, fade : TipFade, glide : motion::HandPart, gap : Double, owner : headless::TipOwner) -> Unit {
+  headless::tooltip_bubble(t, label, fn(b) {
+    tip_look_node(b, anchor, side, label, "", fade, glide, gap, false, owner, false, fn() { true }, Option::None, false, Option::None, Option::None, Option::None, Option::None, loc="src/controls/tip_node.mbt:185:9-185:96@ui")
+  }, loc="src/controls/tip_node.mbt:184:7-186:9@ui") |> ignore
+}
 
 fn tip_look_node(t : view::View, anchor : view::View, side : view::Side, label : () -> String, shortcut : String, fade : TipFade, glide : motion::HandPart, gap : Double, at_pointer : Bool, owner : headless::TipOwner, in_place : Bool, in_place_fits : () -> Bool, text_style : Option[() -> ui::TextStyle], optical_ink : Bool, in_place_ground : Option[() -> Int64], in_place_radius : Option[() -> Double], in_place_cover_to : Option[view::View], on_open : Option[(Bool) -> Unit], loc~ : String = "") -> Unit {
   let theme = fn() { ui::tree_theme() }
