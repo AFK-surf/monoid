@@ -1,0 +1,216 @@
+// Regression tests for macOS FSEvents storm suppression and root empty-rel expansion.
+
+import "builders_search"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+test "file_sidecar_darwin expand_dirty handles root empty relative path" (w : World) {
+  if station_sys::os_name() != "darwin" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "macexp")
+  let home = root + "/home"
+  let data = home + "/.stillfail"
+  let other = root + "/other"
+  let _ = station_sys::mkdir_p(home + "/proj")
+  let _ = station_sys::mkdir_p(home + "/oldsub")
+  let _ = station_sys::mkdir_p(data)
+  let _ = station_sys::mkdir_p(other)
+  let _ = station_sys::write_file_atomic(home + "/proj/a.txt", "keepprojneedle\n".to_bytes())
+  let _ = station_sys::write_file_atomic(home + "/root_mod.txt", "modoldneedle\n".to_bytes())
+  let _ = station_sys::write_file_atomic(home + "/root_del.txt", "deloldneedle\n".to_bytes())
+  let _ = station_sys::write_file_atomic(home + "/oldsub/old.txt", "oldsubneedle\n".to_bytes())
+  let db_path = builders_search::file_sidecar_gen_path(data, 1L)
+  let stop = host_runtime::CancelToken::new()
+  let dctx = match file_sidecar_darwin_ctx_build(w, home, [home], [], [data], file_sidecar_path_is_remote, fn() { false }) {
+    Some(c) => c
+    None => panic("darwin ctx build failed")
+  }
+  let bs = file_sidecar_build_once(w, db_path, [home], [data], stop, fn() { false }, yield_on_slice=false, check_disk=false, darwin_ctx=Some(dctx))
+  debug_assert(match bs { Ok(s) => !s.aborted; Err(_) => false }, "sidecar build completes")
+
+  let (out_hit, tgt_hit, nf_hit) = file_sidecar_darwin_expand_dirty(
+    db_path, [(home, "")], protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
+  )
+  debug_assert(!nf_hit && out_hit == [home] && tgt_hit == [home], "indexed root empty rel refreshes root only")
+
+  let (out_miss, _, nf_miss) = file_sidecar_darwin_expand_dirty(
+    db_path, [(other, "")], protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
+  )
+  debug_assert(nf_miss && out_miss.length() == 0, "unindexed root empty rel requests full reconcile")
+
+  let (out_prot, tgt_prot, nf_prot) = file_sidecar_darwin_expand_dirty(
+    db_path, [(data, "")], protect=[data], priv_home=home, resolved_home=dctx.resolved_home,
+  )
+  debug_assert(!nf_prot && out_prot.length() == 0 && tgt_prot.length() == 0, "protected root empty rel skipped")
+
+  // Drive file_sidecar_refresh_dirs directly from expand_dirty([(home, "")]) and verify exact updates.
+  let _ = station_sys::write_file_atomic(home + "/root_add.txt", "addnewneedle\n".to_bytes())
+  let _ = station_sys::write_file_atomic(home + "/root_mod.txt", "modnewneedle\n".to_bytes())
+  let _ = station_sys::unlink(home + "/root_del.txt")
+  let _ = station_sys::mkdir_p(home + "/newsub")
+  let _ = station_sys::write_file_atomic(home + "/newsub/in.txt", "newsubneedle\n".to_bytes())
+  fst_rm_tree(w, home + "/oldsub")
+  let tmap : Map[String, Bool] = Map::new()
+  for tp in tgt_hit { tmap.set(tp, true) }
+  let rf = file_sidecar_refresh_dirs(
+    w, db_path, [home], [data], stop, fn() { false },
+    only_paths=Some(out_hit), darwin_ctx=Some(dctx), force_reread=true, force_paths=Some(tmap),
+  )
+  match rf {
+    Ok((st, _, _, _)) => debug_assert(!st.aborted && !st.needs_rebuild && !st.has_pending && st.dirs_rescanned == 2, "refresh rescans only home and newsub (got " + st.dirs_rescanned.to_string() + ")")
+    Err(e) => panic("refresh failed: " + e)
+  }
+  let q_hits = fn(word : String) -> Array[String] {
+    match builders_search::query_file_sidecar(db_path, [word], [home], true, fn() { false }, file_sidecar_verify_content, limit=10) {
+      builders_search::FileSidecarLookup::Hits(ps, _, _, _) => ps
+      _ => []
+    }
+  }
+  debug_assert(q_hits("addnewneedle").contains(home + "/root_add.txt"), "root direct add indexed")
+  debug_assert(q_hits("modnewneedle").contains(home + "/root_mod.txt") && q_hits("modoldneedle").length() == 0, "root direct modify updated")
+  debug_assert(q_hits("deloldneedle").length() == 0, "root direct delete removed")
+  debug_assert(q_hits("newsubneedle").contains(home + "/newsub/in.txt"), "new subdir indexed")
+  debug_assert(q_hits("oldsubneedle").length() == 0, "deleted subdir removed")
+  debug_assert(q_hits("keepprojneedle").contains(home + "/proj/a.txt"), "untouched sibling subdir kept")
+
+  let rdb = match builders_search::open_file_sidecar_reader(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let mut cnt = 0L
+  let mut old_f = 0L
+  let mut old_d = 0L
+  let _ = rdb.each_row_args("SELECT COUNT(*) FROM dirs WHERE path = ?", [sql_db::SqlArg::Str(home)], fn(cur : sql_db::RowCursor) { cnt = cur.raw_i64(0) })
+  let _ = rdb.each_row_args("SELECT COUNT(*) FROM files WHERE path LIKE ?", [sql_db::SqlArg::Str(home + "/oldsub%")], fn(cur : sql_db::RowCursor) { old_f = cur.raw_i64(0) })
+  let _ = rdb.each_row_args("SELECT COUNT(*) FROM dirs WHERE path LIKE ?", [sql_db::SqlArg::Str(home + "/oldsub%")], fn(cur : sql_db::RowCursor) { old_d = cur.raw_i64(0) })
+  rdb.close()
+  debug_assert(cnt == 1L && old_f == 0L && old_d == 0L, "home root present and oldsub rows deleted from DB")
+  fst_rm_tree(w, root)
+}
+
+test "file_sidecar_darwin fsevents bursts in data_dir and noise dirs avoid overflow and keep plain build file" (w : World) {
+  if station_sys::os_name() != "darwin" { return }
+  station_sys::set_world(w)
+  let root = fst_mkdir_root(w, "macstorm")
+  let home = root + "/home"
+  let data = home + "/.stillfail"
+  let proj = home + "/proj"
+  let _ = station_sys::mkdir_p(data + "/sessions")
+  let _ = station_sys::mkdir_p(home + "/Library/Caches")
+  let _ = station_sys::mkdir_p(home + "/target/debug")
+  let _ = station_sys::mkdir_p(home + "/node_modules/pkg")
+  let _ = station_sys::mkdir_p(home + "/.git/objects")
+  let _ = station_sys::mkdir_p(home + "/go/pkg/mod/example.com/v1")
+  let _ = station_sys::mkdir_p(home + "/go/pkg/sumdb/sum.golang.org")
+  let _ = station_sys::mkdir_p(proj + "/build")
+  let _ = station_sys::write_file_atomic(proj + "/tracked.txt", "v1\n".to_bytes())
+
+  let stop = host_runtime::CancelToken::new()
+  let ws = FileSidecarWatchSet::open(root_mode=true)
+  debug_assert(ws.fd >= 0, "watch set opens")
+  let r = match host_runtime::Reactor::open(w, stop) {
+    Ok(rx) => rx
+    Err(e) => panic("reactor open failed: " + e)
+  }
+  debug_assert(r.add(w, ws.fd, 1, FILE_SIDECAR_EV_READ), "reactor accepts watch fd")
+  // Register data_dir before home to match worker order (enables FSEventStreamSetExclusionPaths for data_dir).
+  debug_assert(ws.ensure(data, is_data=true) is EnsureWatch::WatchedNew, "data_dir watched")
+  debug_assert(ws.ensure(home, is_home=true) is EnsureWatch::WatchedNew, "home watched")
+  let _ = ws.drain_paths()
+
+  // High-frequency writes inside data_dir (not config.json) must not overflow or mark cfg_dirty.
+  for i in 0..<80 {
+    let sub = data + "/sessions/s" + i.to_string()
+    let _ = station_sys::mkdir_p(sub)
+    let _ = station_sys::write_file_atomic(sub + "/ev.log", ("entry-" + i.to_string()).to_bytes())
+  }
+  // High-frequency writes inside ignored dirs (incl. go caches and proj/build/*) must not overflow or enqueue child dirty paths.
+  for i in 0..<40 {
+    let s = i.to_string()
+    let _ = station_sys::write_file_atomic(home + "/Library/Caches/c" + s + ".bin", s.to_bytes())
+    let _ = station_sys::write_file_atomic(home + "/target/debug/t" + s + ".o", s.to_bytes())
+    let _ = station_sys::write_file_atomic(home + "/node_modules/pkg/n" + s + ".js", s.to_bytes())
+    let _ = station_sys::write_file_atomic(home + "/.git/objects/g" + s, s.to_bytes())
+    let _ = station_sys::write_file_atomic(home + "/go/pkg/mod/example.com/v1/m" + s + ".go", s.to_bytes())
+    let _ = station_sys::write_file_atomic(home + "/go/pkg/sumdb/sum.golang.org/s" + s, s.to_bytes())
+    let _ = station_sys::mkdir_p(proj + "/build/sub" + s)
+    let _ = station_sys::write_file_atomic(proj + "/build/sub" + s + "/child.txt", s.to_bytes())
+  }
+  let _ = station_sys::write_file_atomic(proj + "/build/child.txt", "ignored\n".to_bytes())
+  // Positive controls: plain file named `build` in home root, tracked subdir file, and sentinel.
+  let _ = station_sys::write_file_atomic(home + "/build", "plain-build-file\n".to_bytes())
+  let _ = station_sys::write_file_atomic(proj + "/tracked.txt", "v2\n".to_bytes())
+  let _ = station_sys::write_file_atomic(proj + "/sentinel.txt", "done\n".to_bytes())
+
+  let mut saw_ov = false
+  let mut saw_cfg_noise = false
+  let mut bad_rel = ""
+  let mut saw_build_file = false
+  let mut saw_tracked = false
+  let mut saw_sentinel = false
+  for _ in 0..<24 {
+    match r.wait(w, 500) {
+      Ok(_) => {
+        let (dirty, _, cd, ov, ft) = ws.drain_paths()
+        debug_assert(!ft, "drain not fatal")
+        if ov { saw_ov = true }
+        if cd { saw_cfg_noise = true }
+        for pair in dirty {
+          let rel = pair.1
+          if rel.contains(".stillfail") || rel.contains("Library") || rel.contains("target") || rel.contains("node_modules") || rel.contains(".git") || rel.contains("go/pkg/mod") || rel.contains("go/pkg/sumdb") || rel.starts_with("proj/build/") {
+            if bad_rel == "" { bad_rel = rel }
+          }
+          if pair.0 == home && rel == "build" { saw_build_file = true }
+          if pair.0 == home && rel == "proj/tracked.txt" { saw_tracked = true }
+          if pair.0 == home && rel == "proj/sentinel.txt" { saw_sentinel = true }
+        }
+        if saw_build_file && saw_tracked && saw_sentinel { break }
+      }
+      Err(e) => panic("fsevents burst wait failed: " + e)
+    }
+  }
+  debug_assert(!saw_ov, "bursts in data_dir and noise dirs never set overflow=true")
+  debug_assert(!saw_cfg_noise, "data_dir writes excluding config.json never set cfg_dirty=true")
+  debug_assert(bad_rel == "", "noise dirs emit no dirty paths (got: " + bad_rel + ")")
+  debug_assert(saw_build_file, "plain file named build in home root still delivered")
+  debug_assert(saw_tracked && saw_sentinel, "tracked subdir file and sentinel delivered")
+
+  // Flush a barrier event before mutating config.json so stale burst events cannot mask cfg_dirty checks.
+  let _ = station_sys::write_file_atomic(proj + "/cfg_barrier.txt", "b\n".to_bytes())
+  let mut saw_barrier = false
+  let mut barrier_cfg = false
+  for _ in 0..<12 {
+    match r.wait(w, 500) {
+      Ok(_) => {
+        let (dirty, _, cd, ov, ft) = ws.drain_paths()
+        debug_assert(!ft && !ov, "barrier drain not fatal/overflow")
+        if cd { barrier_cfg = true }
+        for pair in dirty {
+          if pair.0 == home && pair.1 == "proj/cfg_barrier.txt" { saw_barrier = true }
+        }
+        if saw_barrier { break }
+      }
+      Err(e) => panic("barrier wait failed: " + e)
+    }
+  }
+  debug_assert(saw_barrier && !barrier_cfg, "barrier flushed with no stale cfg_dirty")
+
+  // Modifying config.json must still report cfg_dirty=true and overflow=false.
+  fst_write_cfg(data, [home])
+  let mut got_cfg = false
+  let mut cfg_ov = false
+  for _ in 0..<12 {
+    match r.wait(w, 500) {
+      Ok(_) => {
+        let (_, _, cd, ov, ft) = ws.drain_paths()
+        debug_assert(!ft, "config drain not fatal")
+        if ov { cfg_ov = true }
+        if cd { got_cfg = true; break }
+      }
+      Err(e) => panic("config wait failed: " + e)
+    }
+  }
+  debug_assert(got_cfg && !cfg_ov, "config.json update reports cfg_dirty=true without overflow")
+
+  r.close(w)
+  ws.close()
+  fst_rm_tree(w, root)
+}

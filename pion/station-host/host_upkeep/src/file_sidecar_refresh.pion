@@ -172,15 +172,14 @@ fn file_sidecar_darwin_expand_dirty(
 ) -> (Array[String], Array[String], Bool) {
   let out : Array[String] = []; let out_seen : Map[String, Bool] = Map::new(); let cands : Array[String] = []; let cand_seen : Map[String, Bool] = Map::new(); let targets : Array[String] = []; let tgt_seen : Map[String, Bool] = Map::new(); let mut need_full = false
   let walk_up = fn(root : String, rel : String, on_step : (String) -> Bool) -> Bool {
-    if rel == "" { return false }
+    if rel == "" { return on_step(root) }
     let mut cur = if root == "/" { "/" + rel } else { root + "/" + rel }
     while cur.length() >= root.length() { if on_step(cur) { return true }; let next = file_search_dirname(cur); if cur == root || next == cur { break }; cur = next }
     false
   }
   let kept : Array[(String, String)] = []
   for pair in rel_pairs {
-    if pair.1 == "" { need_full = true; continue }
-    let full = if pair.0 == "/" { "/" + pair.1 } else { pair.0 + "/" + pair.1 }
+    let full = if pair.1 == "" { pair.0 } else if pair.0 == "/" { "/" + pair.1 } else { pair.0 + "/" + pair.1 }
     if file_sidecar_darwin_skip_event(full, pair.1, priv_home, resolved_home, protect, priv_home != "" && (pair.0 == priv_home || pair.0 == resolved_home)) { continue }
     kept.push(pair); if !tgt_seen.contains(full) { tgt_seen.set(full, true); targets.push(full) }
     let _ = walk_up(pair.0, pair.1, fn(c) { if !cand_seen.contains(c) { cand_seen.set(c, true); cands.push(c) }; false })
