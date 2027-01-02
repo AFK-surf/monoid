@@ -62,10 +62,13 @@ class RelayContainer(unittest.TestCase):
         self.assertEqual(monoid['durable_objects'], stillfail['durable_objects'])
 
     def test_non_api_workers_never_receive_api_routes_or_vars(self):
+        # The cloud as it is: no route of the API's own, and only these vars.
+        self.assertEqual(deploy.CLOUDS['monoid'].get('api_routes', []), [])
+        self.assertEqual(set(deploy.CLOUDS['monoid']['api_vars']), {'RELEASES_UPSTREAM', 'SHORT_ORIGINS'})
+        # A route given it for this test alone, to see it goes to the API and nowhere else.
         route = {'pattern': 'api.example.test/v1/*', 'zone_name': 'example.test'}
         cloud = {**deploy.CLOUDS['monoid'], 'api_routes': [route]}
         api_vars = cloud['api_vars']
-        self.assertLessEqual({'RELEASES_UPSTREAM', 'SHORT_ORIGINS'}, set(api_vars))
         with mock.patch.dict(deploy.CLOUDS, {'monoid': cloud}):
             for part in ('web', 'web-beta', 'relay'):
                 template = deploy.read_template(deploy.PARTS[part])

@@ -8,6 +8,7 @@
 import { clock, readJson, readText, reply } from "./auth";
 import { header, onceMore, publicOrigins, signedMessages } from "./compat";
 import type { PushDevice, PushRegistration } from "./directory";
+import type { PushTargets } from "./directory/stations";
 import { sockets } from "./directory/types";
 import type { DirectoryCalls, EnvBase } from "./env";
 import { validKeyHex, verifyAnySignature } from "./grants";
@@ -24,8 +25,12 @@ import { errorText, validAuthSecret, validPoint, webPush, type Outcome, type Pus
 
 const hexBytes = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 
-/** What pushing needs of the Env: its Directory's calls it makes alone, so another Directory class with them passes. */
-export type PushEnv = EnvBase & { DIRECTORY: DirectoryCalls<PushCalls> };
+/** What pushing needs of the Env: its Directory's calls it makes alone, so another Directory class with them passes;
+ * `D` the device its `pushTargets` gives (`PushHooks`). */
+export type PushEnv<D extends PushRegistration = PushRegistration> = EnvBase & { DIRECTORY: { getByName(name: string): PushStub<D> } };
+type PushStub<D extends PushRegistration> = ReturnType<DirectoryCalls<Exclude<PushCalls, "pushTargets">>["getByName"]> & {
+  pushTargets(station: string, emails: string[], wanted?: string | null, includeManagers?: boolean, dueGen?: number): Promise<PushTargets<D> | null>;
+};
 /** The Directory calls a delivery makes: dropping the devices found gone, keeping the credentials that took an app's token. */
 export type DeliverCalls = "dropPush" | "pushApps";
 export type PushCalls = "advanceActivities" | "dropActivity" | "dropPush" | "isStation" | "pushApps" | "pushLanguage" | "pushTargets" | "registerActivity" | "registerPush" | "unregisterPush";
@@ -58,10 +63,9 @@ export type PushHooks<D extends PushRegistration = PushRegistration> = {
   redactDevice?(device: D): { title: string; body: string } | null;
 };
 
-/** What `device` is shown instead of a notice (PushHooks `redactDevice`), or null. The caller's Directory gave it, so
- * it is that Directory's `D`. */
-function redacted<D extends PushRegistration>(hooks: PushHooks<D>, device: PushRegistration): { title: string; body: string } | null {
-  return hooks.redactDevice?.(device as D) ?? null;
+/** What `device` is shown instead of a notice (PushHooks `redactDevice`), or null. */
+function redacted<D extends PushRegistration>(hooks: PushHooks<D>, device: D): { title: string; body: string } | null {
+  return hooks.redactDevice?.(device) ?? null;
 }
 
 /** The station that signed `body` (over `tag`, or one of the `former` ones), if it is enrolled now; else null. */
@@ -337,7 +341,7 @@ async function presenceOf(env: EnvBase, subs: Iterable<string>): Promise<{ map: 
 }
 
 /** POST /v1/stations/notify `{ notices, workspace?, dismiss? }`: a station's notices, pushed to the members they name → `{ sent }`. */
-export async function stationNotify<D extends PushRegistration = PushRegistration>(request: Request, env: PushEnv, ctx?: Pick<ExecutionContext, "waitUntil">, hooks: PushHooks<D> = {}): Promise<Response> {
+export async function stationNotify<D extends PushRegistration = PushRegistration>(request: Request, env: PushEnv<D>, ctx?: Pick<ExecutionContext, "waitUntil">, hooks: PushHooks<D> = {}): Promise<Response> {
   const notifyStarted = clock.now();
   if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return reply({ error: "invalid_request" }, 400);
   let body: string;
@@ -470,8 +474,8 @@ export async function stationNotify<D extends PushRegistration = PushRegistratio
       }
       return null;
     };
-    const devices = new Map<string, { device: PushRegistration; skip: Skip | null }>();
-    const addDevice = (device: PushRegistration) => {
+    const devices = new Map<string, { device: D; skip: Skip | null }>();
+    const addDevice = (device: D) => {
       const key = device.kind === "web" ? `web ${device.endpoint}` : `${device.kind} ${device.token}`;
       const skip = skipOf(device);
       const prev = devices.get(key);
@@ -535,7 +539,7 @@ export async function stationNotify<D extends PushRegistration = PushRegistratio
     // A resumed turn updates the Live Activity only. A separate read clears alerts.
     if (d.resumed) continue;
     const groupTag = `${targets.workspace}/${station}/${d.session}`;
-    const clearDevices = new Map<string, PushRegistration>();
+    const clearDevices = new Map<string, D>();
     for (const email of d.to) {
       const key = email.toLowerCase();
       for (const device of [...(targets.devices[key] ?? []), ...(targets.normalDevices?.[key] ?? [])]) {
@@ -740,7 +744,7 @@ export async function lockRequestPush<D extends PushRegistration = PushRegistrat
 }
 
 /** The earliest schedule on a station went past its deadline. Use the station's registered workspace managers. */
-export async function pushStationMissedSchedule<D extends PushRegistration = PushRegistration>(env: PushEnv, station: string, dueGen: number, stillCurrent: () => boolean, hooks: PushHooks<D> = {}): Promise<"sent" | "stale" | "skipped"> {
+export async function pushStationMissedSchedule<D extends PushRegistration = PushRegistration>(env: PushEnv<D>, station: string, dueGen: number, stillCurrent: () => boolean, hooks: PushHooks<D> = {}): Promise<"sent" | "stale" | "skipped"> {
   const dir = env.DIRECTORY.getByName("primary");
   const targets = await dir.pushTargets(station, [], null, true, dueGen);
   if (!targets) return "stale";
