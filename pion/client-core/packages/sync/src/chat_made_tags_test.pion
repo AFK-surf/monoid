@@ -42,7 +42,7 @@ fn cmt_text(db : sql::Sql, q : String) -> Option[String] {
 /// `tags_json` and `agents_json` as SQLite makes them of its JSON.
 fn cmt_check(db : sql::Sql, what : String, made_cols : Bool = true) -> Unit {
   cmt_exec(db, "DROP TABLE IF EXISTS temp.cmt_tag; CREATE TEMP TABLE cmt_tag AS SELECT * FROM chat_tag WHERE 0; DROP TABLE IF EXISTS temp.cmt_agent; CREATE TEMP TABLE cmt_agent AS SELECT * FROM chat_agent WHERE 0")
-  cmt_exec(db, store::sql_chat_tag_refill().replace("INSERT OR REPLACE INTO chat_tag", "INSERT INTO temp.cmt_tag"))
+  cmt_exec(db, store::sql_chat_tag_refill().split("ON CONFLICT")[0].replace("INSERT INTO chat_tag", "INSERT INTO temp.cmt_tag"))
   cmt_exec(db, store::sql_chat_agent_refill().replace("INSERT OR IGNORE INTO chat_agent", "INSERT INTO temp.cmt_agent"))
   let tag_off = cmt_count(db, "SELECT count(*) FROM (SELECT * FROM temp.cmt_tag EXCEPT SELECT * FROM chat_tag UNION ALL SELECT * FROM chat_tag EXCEPT SELECT * FROM temp.cmt_tag)")
   cmt_must(tag_off == 0, what + ": chat_tag as the JSON says, " + tag_off.to_string() + " rows off")

@@ -139,14 +139,14 @@ test "w193 letters_told: staged soon_tx coalescing, page notification, chunked f
     core.letters_told(OR_ST, cws_letters_payload(11, n, n))
   }
   wpk_must(w193_count_substr(sh, start, "SAVEPOINT") == 0, "0 SAVEPOINTs")
-  wpk_must(w193_count_substr(sh, start, "INSERT OR REPLACE INTO letter") == 0, "0 eager letter INSERTs")
+  wpk_must(w193_count_substr(sh, start, "INSERT INTO letter ") == 0, "0 eager letter INSERTs")
   wpk_must(deps.dirty.contains(77L), "page_thread_changed notified subscriber")
   wpk_must(store::letter_pending_count(db) == 200, "200 staged letters")
   wpk_must(wpk_ok(store::log_span(db, "letter", OR_ST, 11), "span") == (200, 200), "span overlay")
   wpk_must(wpk_ok(store::log_max_n(db, "letter", OR_ST, 11), "max_n") == 200, "max_n overlay")
   wpk_ok(db.flush_soon(), "flush 200 letters")
   wpk_must(store::letter_pending_count(db) == 0, "pending drained")
-  wpk_must(w193_count_substr(sh, start, "INSERT OR REPLACE INTO letter") == 4, "64+64+64+8 = 4 chunks")
+  wpk_must(w193_count_substr(sh, start, "INSERT INTO letter ") == 4, "64+64+64+8 = 4 chunks")
   wpk_must(sbs_count(sh, start, "COMMIT") == 1, "1 COMMIT")
   let other = prb_open(sh, "w193-lt")
   wpk_must(prb_count(other, "SELECT count(*) FROM letter WHERE station = 'ws/a' AND thread = 11") == 200, "200 durable")
@@ -265,7 +265,7 @@ test "w193 R16-3: cross-frame/cross-thread flush, replay 0-write, log_held overl
     sql::SqlResult::Ok(())
   }), "replay")
   wpk_ok(db.flush_soon(), "flush replay")
-  wpk_must(w193_count_substr(sh, s_rep, "INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES") == 0, "0 batch inserts on identical replay")
+  wpk_must(w193_count_substr(sh, s_rep, "INSERT INTO letter (station, thread, n, json) VALUES") == 0, "0 batch inserts on identical replay")
 
   // Direct flush_letter_pending_in_burst and idempotent empty call.
   let s_single = sh.ran.length()
@@ -276,7 +276,7 @@ test "w193 R16-3: cross-frame/cross-thread flush, replay 0-write, log_held overl
   wpk_must(store::letter_pending_count(db) == 1, "1 pending")
   wpk_ok(store::flush_letter_pending_in_burst(sql::Burst::in_step(db)), "flush in burst")
   wpk_ok(store::flush_letter_pending_in_burst(sql::Burst::in_step(db)), "idempotent empty flush")
-  wpk_must(w193_count_substr(sh, s_single, "INSERT OR REPLACE INTO letter") == 1, "single chunk for 1 row")
+  wpk_must(w193_count_substr(sh, s_single, "INSERT INTO letter ") == 1, "single chunk for 1 row")
   wpk_ok(db.flush_soon(), "commit")
   sh.dispose()
 
@@ -487,7 +487,7 @@ test "w193 option 3: history_raise_last and notice.bring coalesce into soon_tx w
   wpk_must(core.db.has_soon_open() && core.db.soon_commit_count() == commits0, "history_raise_last kept soon_tx open")
   wpk_must(store::letter_pending_count(core.db) == 1 && store::thread_json_is_pending(core.db, st, 7), "pending buckets untouched")
   wpk_must(w193_count_substr(sh, ran0, "UPDATE thread SET json") == 0, "no UPDATE thread SET json")
-  wpk_must(w193_count_substr(sh, ran0, "INSERT OR REPLACE INTO letter") == 0, "no letter flush")
+  wpk_must(w193_count_substr(sh, ran0, "INSERT INTO letter ") == 0, "no letter flush")
   wpk_must(core.thread_last_cached(st, 7) == Some(25) && core.thread_last_read(st, 7) == Some(25), "raised last readable immediately (cached)")
   wpk_must(store::history_thread_position_read(core.db, st, 7) == Some((25, false)), "raised last readable immediately (same conn)")
 
@@ -496,7 +496,7 @@ test "w193 option 3: history_raise_last and notice.bring coalesce into soon_tx w
   wpk_must(core.db.has_soon_open() && core.db.soon_commit_count() == commits0, "notice_bring kept soon_tx open")
   wpk_must(store::letter_pending_count(core.db) == 1 && store::thread_json_is_pending(core.db, st, 7), "notice_bring left pending buckets untouched")
   wpk_must(w193_count_substr(sh, ran0, "UPDATE thread SET json") == 0, "notice_bring emitted no UPDATE thread SET json")
-  wpk_must(w193_count_substr(sh, ran0, "INSERT OR REPLACE INTO letter") == 0, "notice_bring emitted no letter flush")
+  wpk_must(w193_count_substr(sh, ran0, "INSERT INTO letter ") == 0, "notice_bring emitted no letter flush")
   wpk_must(core.thread_last_cached(st, 7) == Some(40) && store::history_thread_position_read(core.db, st, 7) == Some((40, false)), "notice_bring raise readable on same conn")
 
   // Under 512 KiB and before deadline, flush_due_soon must not commit.

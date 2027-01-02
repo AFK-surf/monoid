@@ -264,36 +264,21 @@ fn ClientCore::lookup_thread_for_session(self : ClientCore, station : String, sk
   views::bound_thread_for_session(self.db, station, sk)
 }
 
-let FOCUS_MOVED_CACHE_MAX : Int = 256
-
-fn ClientCore::focus_moved_cache_get(self : ClientCore, key : String) -> Option[Option[store::ChatLocationI64]] {
+fn ClientCore::resolve_moved_cached(self : ClientCore, key : String, load : () -> sql::SqlResult[Option[store::ChatLocationI64]]) -> Option[store::ChatLocationI64] {
   if self.db.is_closed() || self.db.in_savepoint() || self.in_outer_tx() {
-    return None
+    return match load() { sql::SqlResult::Ok(v) => v; sql::SqlResult::Err(_) => None }
   }
-  match self.read_recovery.focus_moved_cache {
-    Some((g, m)) if g.is_current(self.db) => m.get(key)
-    _ => None
-  }
-}
-
-fn ClientCore::focus_moved_cache_put(self : ClientCore, key : String, loc : Option[store::ChatLocationI64]) -> Unit {
-  if self.db.is_closed() || self.db.in_savepoint() || self.in_outer_tx() {
-    return
-  }
-  let m = match self.read_recovery.focus_moved_cache {
-    Some((g, existing)) if g.is_current(self.db) => {
-      if existing.length() >= FOCUS_MOVED_CACHE_MAX { existing.clear() }
-      existing
-    }
+  match self.read_recovery.focus_moved_db {
+    Some(prev) if physical_equal(prev, self.db) => ()
     _ => {
-      let g = store::DbGuard::new(["moved"], require_trusted=false)
-      if g.settle(self.db) == store::DbSettle::Unusable || !g.is_current(self.db) { return }
-      let fresh : Map[String, Option[store::ChatLocationI64]] = Map::new()
-      self.read_recovery.focus_moved_cache = Some((g, fresh))
-      fresh
+      self.read_recovery.focus_moved_cache.clear()
+      self.read_recovery.focus_moved_db = Some(self.db)
     }
   }
-  m.set(key, loc)
+  match self.read_recovery.focus_moved_cache.get_or_try(self.db, key, load) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => None
+  }
 }
 
 /// Resolve moved chat destination losslessly as `Int64`.
@@ -310,13 +295,7 @@ pub fn ClientCore::resolve_moved_chat_target_i64(
   match session {
     Some(sk) if sk.length() > 0 => {
       let ck = "s\u{01}" + cur_st + "\u{01}" + sk
-      let loc_opt = match self.focus_moved_cache_get(ck) {
-        Some(hit) => hit
-        None => match store::resolve_chat_now_i64(self.db, cur_st, sk) {
-          sql::SqlResult::Ok(v) => { self.focus_moved_cache_put(ck, v); v }
-          sql::SqlResult::Err(_) => None
-        }
-      }
+      let loc_opt = self.resolve_moved_cached(ck, fn() { store::resolve_chat_now_i64(self.db, cur_st, sk) })
       match loc_opt {
         Some(loc) => {
           cur_st = loc.station
@@ -337,13 +316,7 @@ pub fn ClientCore::resolve_moved_chat_target_i64(
     _ => match thread {
       Some(th) if th > 0L => {
         let ck = "t\u{01}" + cur_st + "\u{01}" + th.to_string()
-        let loc_opt = match self.focus_moved_cache_get(ck) {
-          Some(hit) => hit
-          None => match store::resolve_chat_now_by_thread_i64(self.db, cur_st, th) {
-            sql::SqlResult::Ok(v) => { self.focus_moved_cache_put(ck, v); v }
-            sql::SqlResult::Err(_) => None
-          }
-        }
+        let loc_opt = self.resolve_moved_cached(ck, fn() { store::resolve_chat_now_by_thread_i64(self.db, cur_st, th) })
         match loc_opt {
           Some(loc) => {
             cur_st = loc.station

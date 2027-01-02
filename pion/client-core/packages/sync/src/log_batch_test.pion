@@ -11,7 +11,7 @@ test "letter batches write changed keys only and read sparse keys by number" {
     let start = sh.ran.length()
     let gen = db.table_generation("letter")
     if store::log_put(db, "letter", core.station, 7, items) is sql::SqlResult::Err(e) { panic(e.message) }
-    ch_must(co_ran(sh, start, "INSERT OR REPLACE INTO letter ") == expected && db.table_generation("letter") == gen + expected.to_int64(), "letter statement count")
+    ch_must(co_ran(sh, start, "INSERT INTO letter ") == expected && db.table_generation("letter") == gen + expected.to_int64(), "letter statement count")
   }
   let items : Array[(Int, String)] = []
   let mut bytes = 0L

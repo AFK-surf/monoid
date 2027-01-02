@@ -922,13 +922,20 @@ pub fn sql_chat_columns_derive() -> String {
 
 /// `chat_tag` made again whole of `chat` (schema.ts `ensureChatColumns`, where a trigger was made again).
 pub fn sql_chat_tag_refill() -> String {
-  "INSERT OR REPLACE INTO chat_tag (" + chat_tag_columns() + ")\n" +
+  let sets : Array[String] = []
+  let diff : Array[String] = []
+  for c in chat_tag_copied() {
+    sets.push(c.0 + " = excluded." + c.0)
+    diff.push("chat_tag." + c.0 + " IS NOT excluded." + c.0)
+  }
+  "INSERT INTO chat_tag (" + chat_tag_columns() + ")\n" +
   "        SELECT DISTINCT t.value, c.pinned_at, c.last_active, c.station, c.ord, c.id, c.archived, c.mine,\n" +
   "          coalesce(c.hidden, 0), coalesce(c.led, 0), coalesce(c.watched, 0),\n" +
   "          c.thread, c.session, c.project, c.state, c.tone, coalesce(c.asks, 0), c.unread,\n" +
   "          c.archived_at, coalesce(c.archived_mark, 0)\n" +
   "        FROM chat AS c, " + tags_of("c") + "\n" +
-  "        WHERE t.type = 'text' AND t.value <> ''"
+  "        WHERE t.type = 'text' AND t.value <> ''\n" +
+  "        ON CONFLICT (tag, archived, station, id) DO UPDATE SET " + sets.join(", ") + " WHERE " + diff.join(" OR ")
 }
 
 /// `chat_agent` made again whole of `chat` (schema.ts `ensureChatColumns`, where a trigger was made again).

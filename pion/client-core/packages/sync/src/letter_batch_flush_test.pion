@@ -78,7 +78,7 @@ test "letter_batch: cross-thread flush, 32-row chunk, skip-unchanged, duplicate 
 
   // Verify the 32-row chunk tier is registered and 40 rows on one thread take 32+8 = 2 INSERTs.
   let c32 = store::sql_log_put_chunk("letter", 32)
-  wpk_must(c32.starts_with("INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES "), "chunk 32 SQL")
+  wpk_must(c32.starts_with("INSERT INTO letter (station, thread, n, json) VALUES "), "chunk 32 SQL")
   let s40 = sh.ran.length()
   wpk_ok(core.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     let batch : Array[(Int, String)] = []
@@ -87,7 +87,7 @@ test "letter_batch: cross-thread flush, 32-row chunk, skip-unchanged, duplicate 
     sql::SqlResult::Ok(())
   }), "tx 40")
   wpk_ok(db.flush_soon(), "flush 40")
-  wpk_must(lbf_count(sh, s40, "INSERT OR REPLACE INTO letter") == 2, "40 rows must use 32+8 = 2 INSERTs")
+  wpk_must(lbf_count(sh, s40, "INSERT INTO letter ") == 2, "40 rows must use 32+8 = 2 INSERTs")
 
   // Seed some existing rows across multiple stations/threads, including one NUL station row.
   wpk_ok(store::log_put(db, "letter", "ws/a", 1, [(1, "{\"v\":\"keep-a1-1\"}")]), "seed a1-1")
@@ -162,7 +162,7 @@ test "letter_batch: cross-thread flush, 32-row chunk, skip-unchanged, duplicate 
 
   let held_sel_needle = "SELECT station, thread, n, json FROM letter WHERE (station, thread, n) IN (VALUES "
   let sel_n = lbf_count(sh, s_mix, held_sel_needle)
-  let ins_n = lbf_count(sh, s_mix, "INSERT OR REPLACE INTO letter")
+  let ins_n = lbf_count(sh, s_mix, "INSERT INTO letter ")
   // 64 rows -> 1 batched SELECT. 62 changed rows (64 - 2 unchanged) -> 32+16+8+4+2 = 5 chunked INSERTs (vs 12+8+8=28+ old).
   wpk_must(sel_n == 1, "expected 1 batched SELECT for 64 keys, got " + sel_n.to_string())
   wpk_must(ins_n == 5, "expected 5 chunked INSERTs for 62 changed rows (32+16+8+4+2), got " + ins_n.to_string())
@@ -184,7 +184,7 @@ test "letter_batch: cross-thread flush, 32-row chunk, skip-unchanged, duplicate 
   }), "replay tx")
   wpk_ok(db.flush_soon(), "replay flush")
   wpk_must(lbf_count(sh, s_rep, held_sel_needle) == 1, "replay must emit 1 SELECT")
-  wpk_must(lbf_count(sh, s_rep, "INSERT OR REPLACE INTO letter") == 0, "replay must emit 0 INSERTs")
+  wpk_must(lbf_count(sh, s_rep, "INSERT INTO letter ") == 0, "replay must emit 0 INSERTs")
 
   // Verify every row value (including duplicate last-write-wins and NUL station).
   let got_rows = mt_rows(db, "SELECT station, thread, n, json FROM letter WHERE NOT (station = 'ws/c' AND thread = 900)")
@@ -208,7 +208,7 @@ test "letter_batch: cross-thread flush, 32-row chunk, skip-unchanged, duplicate 
   }), "tx 1+30")
   wpk_ok(db.flush_soon(), "flush 1+30")
   wpk_must(lbf_count(sh, s_31, held_sel_needle) == 1, "1+30 must emit 1 SELECT")
-  wpk_must(lbf_count(sh, s_31, "INSERT OR REPLACE INTO letter") == 4, "30 changed rows must use 16+8+4+2 = 4 INSERTs")
+  wpk_must(lbf_count(sh, s_31, "INSERT INTO letter ") == 4, "30 changed rows must use 16+8+4+2 = 4 INSERTs")
   let mut sel31 = ""
   for i in s_31..<sh.ran.length() {
     if sh.ran[i].starts_with(held_sel_needle) { sel31 = sh.ran[i]; break }

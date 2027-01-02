@@ -544,13 +544,11 @@ pub fn log_max_n(db : sql::Sql, table : String, station : String, thread : Int) 
   sql::SqlResult::Ok(best)
 }
 
-/// One item of a log (`entry` or `letter`) put: written anew (`INSERT OR REPLACE`, every trigger as ever) only where the
-/// row held under its number differs, so one said again as it is held changes nothing, writes no page and runs no
-/// trigger. Never `ON CONFLICT DO UPDATE`: `log_bytes_entry_was` is `BEFORE INSERT` and would take the kept row off the
-/// count with nothing put back.
+/// One item of a log (`entry` or `letter`) put: `letter` uses guarded upsert so identical replays write 0 pages;
+/// `entry` keeps `INSERT OR REPLACE` because `log_bytes_entry_was` is `BEFORE INSERT` and would double-count updates.
 pub fn sql_log_put(table : String) -> String {
   if table == "letter" {
-    "INSERT OR REPLACE INTO letter (station, thread, n, json) SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM letter WHERE station = ?1 AND thread = ?2 AND n = ?3 AND json IS ?4)"
+    sql_log_put_chunk("letter", 1)
   } else {
     "INSERT OR REPLACE INTO entry (station, thread, n, json) SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM entry WHERE station = ?1 AND thread = ?2 AND n = ?3 AND json IS ?4)"
   }
@@ -578,8 +576,14 @@ fn letter_held_chunks(sizes : Array[Int]) -> Array[(Int, String)] {
   out
 }
 
+fn letter_chunks(sizes : Array[Int]) -> Array[(Int, String)] {
+  let out : Array[(Int, String)] = []
+  for size in sizes { out.push((size, sql_guarded_upsert("letter", ["station", "thread", "n"], ["json"], rows=size))) }
+  out
+}
+
 let ENTRY_CHUNKS : Array[(Int, String)] = log_chunks("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", [64, 16, 8, 4, 2, 1])
-let LETTER_CHUNKS : Array[(Int, String)] = log_chunks("INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES (?, ?, ?, ?)", LETTER_CHUNK_SIZES)
+let LETTER_CHUNKS : Array[(Int, String)] = letter_chunks(LETTER_CHUNK_SIZES)
 let LETTER_HELD_CHUNKS : Array[(Int, String)] = letter_held_chunks(LETTER_CHUNK_SIZES)
 
 pub fn sql_log_put_chunk(table : String, size : Int) -> String {

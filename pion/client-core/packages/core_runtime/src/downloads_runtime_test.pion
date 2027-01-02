@@ -41,10 +41,10 @@ test "runtime: a download asked through pion_core_runtime_send is written down i
   let st = IT_WS1 + "/" + IT_ST1
   // a workspace the account does not hold: refused, nothing written down
   send(h, sess, "{\"id\":8,\"call\":\"download.start\",\"params\":{\"station\":\"" + IT_WS2 + "/" + IT_ST2 + "\",\"root\":\"/d\",\"path\":\"a\",\"name\":\"a\",\"size\":3,\"mtime\":1}}")
-  drt_must(emitted("\"id\":8,\"error\"") == 1 && drt_ran(h, "INSERT OR REPLACE INTO download (id, json) VALUES (?, ?)") == 0, "another's workspace refused: " + emitted_text())
+  drt_must(emitted("\"id\":8,\"error\"") == 1 && drt_ran(h, "INSERT INTO download (id, json) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json WHERE download.json IS NOT excluded.json") == 0, "another's workspace refused: " + emitted_text())
   send(h, sess, "{\"id\":9,\"call\":\"download.start\",\"params\":{\"station\":\"" + st + "\",\"root\":\"/d\",\"path\":\"a.bin\",\"name\":\"a.bin\",\"size\":3,\"mtime\":1}}")
   drt_must(emitted("\"id\":9,\"ok\":{\"download\":{") == 1, "started: " + emitted_text())
-  drt_must(drt_ran(h, "INSERT OR REPLACE INTO download (id, json) VALUES (?, ?)") == 1, "written down")
+  drt_must(drt_ran(h, "INSERT INTO download (id, json) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json WHERE download.json IS NOT excluded.json") == 1, "written down")
   send(h, sess, "{\"id\":10,\"subscribe\":{\"topic\":\"downloads\"}}")
   drt_must(emitted("\"id\":10,\"value\":{\"downloads\":[{\"id\":") == 1 && emitted("a.bin") >= 2, "listed: " + emitted_text())
   // a part kept, asked outside any task: its bytes go to the host's storage in a task of their own
