@@ -258,6 +258,13 @@ fn rt_build_ambig_scale_db(path : String, bystanders : Int) -> Result[Unit, Stri
         ("runtime", base_codec::json_str("claude")), ("process", base_codec::json_str("warm")),
       ])])),
     ]),
+    base_codec::json_obj([
+      ("id", base_codec::json_str("no-thread-chat")), ("ord", base_codec::json_int(2)),
+      ("session", base_codec::json_str("no-thread-alias")),
+      ("title", base_codec::json_str("No Thread Alias Chat")),
+      ("lastActiveAt", base_codec::json_int64(base_ts + 800_000L)),
+      ("mine", base_codec::json_bool(true)), ("unread", base_codec::json_bool(false)),
+    ]),
   ]
   let note = perf_repeat_char("b", 1024)
   for ci in 1..=bystanders {
@@ -334,6 +341,12 @@ test "gate: chat_view_params:509 ambig_cnt 300->900 scale, negative control, and
   let sub_ops : Array[Int64] = []
   let sub_bytes : Array[Int64] = []
   let sub_steps : Array[Int64] = []
+  let sub_nt_ops : Array[Int64] = []
+  let sub_nt_bytes : Array[Int64] = []
+  let sub_nt_steps : Array[Int64] = []
+  let sub_cid_ops : Array[Int64] = []
+  let sub_cid_bytes : Array[Int64] = []
+  let sub_cid_steps : Array[Int64] = []
 
   for n in [300, 900] {
     let path = if n == 300 { p300 } else { p900 }
@@ -394,11 +407,52 @@ test "gate: chat_view_params:509 ambig_cnt 300->900 scale, negative control, and
     rt_must(resp.contains("\"chatId\":\"target-chat\""), "subscribe:chat {station,session} must emit chatId=target-chat")
     sub_ops.push(so); sub_bytes.push(sb); sub_steps.push(ss)
     rt_say("AMBIG_SUB|N=" + n.to_string() + "|ops=" + so.to_string() + "|bytes=" + sb.to_string() + "|miss=" + sm.to_string() + "|steps=" + ss.to_string() + "|outB=" + out_b.to_string())
+
+    // Cold real-App wire `subscribe:chat` with no known `thread` (hits `eff_thread.is_none()` -> `UNION ALL`).
+    let (tpn, corent) = match cp_open_traced(path, "ws", st, [("ws", ["s0"])]) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic("open sub_nt: " + e) } }
+    tpn.logs.clear(); tpn.enabled = true; tpn.phase = "sub_nt"
+    tpn.ps.reset_meter()
+    let (nt_resp, nt_out_b) = match rt_wire_must(corent, "{\"id\":11,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"session\":\"no-thread-alias\",\"compact\":true,\"openedSummary\":true},\"keyed\":true}", "ambig_sub_nt_" + n.to_string()) {
+      Ok(v) => v
+      Err(e) => { corent.stop(); tpn.ps.close(); phys_test_gone(dir); panic(e) }
+    }
+    tpn.enabled = false
+    let nto = tpn.ps.read_ops()
+    let ntb = tpn.ps.read_bytes()
+    let nts = tpn.ps.take_vm_steps()
+    let mut hit_union = false
+    for e in tpn.logs {
+      if e.sql.contains("UNION ALL") && (e.sql.contains("chat_listed_id") || e.sql.contains("chat_listed_session") || e.sql.contains("session IS NOT NULL")) {
+        hit_union = true
+      }
+    }
+    corent.stop(); tpn.ps.close()
+    rt_must(hit_union, "subscribe:chat without thread must hit new UNION ALL ambiguity query (N=" + n.to_string() + ")")
+    rt_must(nt_resp.contains("\"title\":\"No Thread Alias Chat\""), "subscribe:chat no-thread-alias must project No Thread Alias Chat, got: " + nt_resp)
+    sub_nt_ops.push(nto); sub_nt_bytes.push(ntb); sub_nt_steps.push(nts)
+    rt_say("AMBIG_SUB_NT|N=" + n.to_string() + "|ops=" + nto.to_string() + "|bytes=" + ntb.to_string() + "|steps=" + nts.to_string() + "|hit_union=" + hit_union.to_string() + "|outB=" + nt_out_b.to_string())
+
+    // Cold real-App wire `subscribe:chat` with explicit `chatId` (`sfbase/src/chat_model.pion:932-937`).
+    let (psc, corec) = match rt_open_core(path, "ws", st, [("ws", ["s0"])]) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic("open sub_cid: " + e) } }
+    psc.reset_meter()
+    let (cid_resp, cid_out_b) = match rt_wire_must(corec, "{\"id\":12,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"session\":\"target-alias\",\"chatId\":\"target-chat\",\"compact\":true,\"openedSummary\":true},\"keyed\":true}", "ambig_sub_cid_" + n.to_string()) {
+      Ok(v) => v
+      Err(e) => { corec.stop(); psc.close(); phys_test_gone(dir); panic(e) }
+    }
+    let co = psc.read_ops()
+    let cb = psc.read_bytes()
+    let cs = psc.take_vm_steps()
+    corec.stop(); psc.close()
+    rt_must(cid_resp.contains("\"chatId\":\"target-chat\""), "subscribe:chat explicit chatId must emit chatId=target-chat")
+    sub_cid_ops.push(co); sub_cid_bytes.push(cb); sub_cid_steps.push(cs)
+    rt_say("AMBIG_SUB_CID|N=" + n.to_string() + "|ops=" + co.to_string() + "|bytes=" + cb.to_string() + "|steps=" + cs.to_string() + "|outB=" + cid_out_b.to_string())
   }
 
   rt_say("AMBIG_GROW|neg_old|bytes=" + rt_growth_str(neg_bytes[0], neg_bytes[1]) + "|steps=" + rt_growth_str(neg_steps[0], neg_steps[1]))
   rt_say("AMBIG_GROW|proj|ops=" + rt_growth_str(proj_ops[0], proj_ops[1]) + "|bytes=" + rt_growth_str(proj_bytes[0], proj_bytes[1]) + "|steps=" + rt_growth_str(proj_steps[0], proj_steps[1]))
   rt_say("AMBIG_GROW|sub|ops=" + rt_growth_str(sub_ops[0], sub_ops[1]) + "|bytes=" + rt_growth_str(sub_bytes[0], sub_bytes[1]) + "|steps=" + rt_growth_str(sub_steps[0], sub_steps[1]))
+  rt_say("AMBIG_GROW|sub_nt|ops=" + rt_growth_str(sub_nt_ops[0], sub_nt_ops[1]) + "|bytes=" + rt_growth_str(sub_nt_bytes[0], sub_nt_bytes[1]) + "|steps=" + rt_growth_str(sub_nt_steps[0], sub_nt_steps[1]))
+  rt_say("AMBIG_GROW|sub_cid|ops=" + rt_growth_str(sub_cid_ops[0], sub_cid_ops[1]) + "|bytes=" + rt_growth_str(sub_cid_bytes[0], sub_cid_bytes[1]) + "|steps=" + rt_growth_str(sub_cid_steps[0], sub_cid_steps[1]))
 
   // Negative control must prove the old json_extract SQL really blows up >= 2x across 300->900.
   rt_must(neg_steps[1] * 100L >= neg_steps[0] * 200L && neg_bytes[1] * 100L >= neg_bytes[0] * 200L, "negative control old json_extract SQL must scale linearly (>=2x): steps=" + neg_steps[0].to_string() + "->" + neg_steps[1].to_string() + " bytes=" + neg_bytes[0].to_string() + "->" + neg_bytes[1].to_string())
@@ -436,10 +490,26 @@ test "gate: chat_view_params:509 ambig_cnt 300->900 scale, negative control, and
   seed_chat("X4", 0, 10, "B4", 106)
   // 7. session IS NULL matched by Arm 0 id == ?2
   seed_chat("N1", 0, 11, "NULL", 107)
+  let seed_chat_drift = fn(id : String, arch : Int, ord : Int, col_sess_sql : String, json_sess : String, th : Int) -> Unit {
+    let sess_j = if json_sess == "" { "" } else { ",\"session\":\"" + json_sess + "\"" }
+    let sess_v = if col_sess_sql == "NULL" { "NULL" } else { "'" + col_sess_sql + "'" }
+    let j = "{\"id\":\"" + id + "\"" + sess_j + ",\"thread\":" + th.to_string() + ",\"mine\":true}"
+    match dbx.run("INSERT OR REPLACE INTO chat (station, archived, id, ord, session, thread, unread, mine, json) VALUES (?1, ?2, ?3, ?4, " + sess_v + ", ?5, 0, 1, ?6)", params=[
+      base_codec::json_str(st), base_codec::json_int(arch), base_codec::json_str(id), base_codec::json_int(ord), base_codec::json_int(th), base_codec::json_str(j),
+    ]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => { corex.stop(); psx.close(); phys_test_gone(dir); panic("seed drift chat: " + e.to_string()) }
+    }
+  }
   // 8. Three alias rows (LIMIT 2 caps at 2, still suppresses)
   seed_chat("T1", 0, 12, "B5", 108)
   seed_chat("T2", 0, 13, "B5", 108)
   seed_chat("T3", 0, 14, "B5", 108)
+  // 9. P1-1: drifted/legacy rows on the same thread (`session IS NULL` or `'old'` while `$.session == 'BL*'`).
+  seed_chat("BL1", 0, 15, "BL1", 109)
+  seed_chat_drift("XL1", 0, 16, "NULL", "BL1", 109)
+  seed_chat("BL2", 0, 17, "BL2", 110)
+  seed_chat_drift("XL2", 0, 18, "old", "BL2", 110)
   let _ = rt_flush_all(dbx)
 
   let check_sem = fn(label : String, sess : String, want : Option[String]) -> Unit {
@@ -461,6 +531,34 @@ test "gate: chat_view_params:509 ambig_cnt 300->900 scale, negative control, and
   check_sem("archived_self_excluded", "B4", Some("X4"))
   check_sem("null_session_id_hit", "N1", Some("N1"))
   check_sem("three_aliases_limit2", "B5", None)
+  check_sem("drift_null_session_same_thread", "BL1", None)
+  check_sem("drift_old_session_same_thread", "BL2", None)
+
+  // P1-3: explicit `chatId` disambiguates ambiguous `(B, X)` rows on `session="B"`.
+  match views::project_chat_by_params(dbx, st, None, Some("B"), true, "lin@example.com", 1_790_000_000_000L, chat_id=Some("X")) {
+    sql::SqlResult::Ok(cv) => rt_must(cv.chat_id == Some("X"), "direct project_chat_by_params chat_id=X on ambiguous B: got " + cv.chat_id.unwrap_or("None"))
+    sql::SqlResult::Err(e) => { corex.stop(); psx.close(); phys_test_gone(dir); panic("direct chatId=X err: " + e.to_string()) }
+  }
+  let _ = corex.events.put_threads_listed([base_codec::json_obj([("id", base_codec::json_int(101)), ("last", base_codec::json_int(0)), ("read", base_codec::json_int(0)), ("unread", base_codec::json_int(0))])])
+  match rt_wire_must(corex, "{\"id\":15,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"session\":\"B\",\"chatId\":\"X\",\"compact\":true,\"openedSummary\":true},\"keyed\":true}", "ambig_explicit_chatid") {
+    Ok((xresp, _)) => rt_must(xresp.contains("\"chatId\":\"X\""), "explicit chatId=X on ambiguous session=B must emit chatId=X, got: " + xresp)
+    Err(e) => { corex.stop(); psx.close(); phys_test_gone(dir); panic(e) }
+  }
+
+  // P1-2: drop `chat_listed_session` (and then `chat_listed_id`) on disk WITHOUT clearing ready flags,
+  // proving `no such index` triggers unhinted retry and still blocks ambiguous `(B, X)` rows.
+  match dbx.exec("DROP INDEX IF EXISTS chat_listed_session") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { corex.stop(); psx.close(); phys_test_gone(dir); panic("drop chat_listed_session: " + e.to_string()) }
+  }
+  check_sem("stale_ready_dropped_sess_ambig_B", "B", None)
+  check_sem("stale_ready_dropped_sess_single_alias", "S_ALIAS", Some("A1"))
+  match dbx.exec("DROP INDEX IF EXISTS chat_listed_id") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => { corex.stop(); psx.close(); phys_test_gone(dir); panic("drop chat_listed_id: " + e.to_string()) }
+  }
+  check_sem("stale_ready_dropped_both_ambig_B", "B", None)
+  check_sem("stale_ready_dropped_both_drift_null", "BL1", None)
 
   // Deferred/legacy fallback path (without `chat_listed_session` / `chat_listed_id` ready).
   dbx.indexes_later.set("chat_listed_session", true)
@@ -474,25 +572,29 @@ test "gate: chat_view_params:509 ambig_cnt 300->900 scale, negative control, and
   check_sem("legacy_archived_self_excluded", "B4", Some("X4"))
   check_sem("legacy_null_session_id_hit", "N1", Some("N1"))
   check_sem("legacy_three_aliases_limit2", "B5", None)
+  check_sem("legacy_drift_null_session_same_thread", "BL1", None)
+  check_sem("legacy_drift_old_session_same_thread", "BL2", None)
   corex.stop(); psx.close()
 
-  // Also test legacy fallback on real 300->900 DB with `chat_listed_session` dropped on disk (no `no such index`).
+  // Also test stale-ready retry on real 300->900 DB with `chat_listed_session` dropped on disk
+  // WITHOUT modifying `indexes_later` / `verified_tables` (proves real `no such index` retry stays O(1)).
   let leg_steps : Array[Int64] = []
   let leg_bytes : Array[Int64] = []
   for n in [300, 900] {
     let path = if n == 300 { p300 } else { p900 }
     let (psl, corel) = match rt_open_core(path, "ws", st, [("ws", ["s0"])]) { Ok(v) => v; Err(e) => { phys_test_gone(dir); panic("open leg: " + e) } }
-    let _ = corel.db.exec("DROP INDEX IF EXISTS chat_listed_session")
-    corel.db.indexes_later.set("chat_listed_session", true)
-    corel.db.verified_tables.remove("chat_listed_session")
+    match corel.db.exec("DROP INDEX IF EXISTS chat_listed_session") {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => { corel.stop(); psl.close(); phys_test_gone(dir); panic("drop chat_listed_session " + n.to_string() + ": " + e.to_string()) }
+    }
     psl.reset_meter()
     let lr = views::project_chat_by_params(corel.db, st, None, Some("target-alias"), true, "lin@example.com", 1_790_000_000_000L)
     let lb = psl.read_bytes()
     let ls = psl.take_vm_steps()
     corel.stop(); psl.close()
     match lr {
-      sql::SqlResult::Ok(cv) => rt_must(cv.chat_id == Some("target-chat"), "legacy dropped-index target-alias hit")
-      sql::SqlResult::Err(e) => { phys_test_gone(dir); panic("legacy err: " + e.to_string()) }
+      sql::SqlResult::Ok(cv) => rt_must(cv.chat_id == Some("target-chat"), "stale-ready dropped-index target-alias hit")
+      sql::SqlResult::Err(e) => { phys_test_gone(dir); panic("stale-ready dropped-index err: " + e.to_string()) }
     }
     leg_steps.push(ls); leg_bytes.push(lb)
   }
@@ -505,6 +607,15 @@ test "gate: chat_view_params:509 ambig_cnt 300->900 scale, negative control, and
   }
   if !rt_growth_ok(sub_ops[0], sub_ops[1], 10L) || !rt_growth_ok(sub_bytes[0], sub_bytes[1], 10L) || !rt_growth_ok(sub_steps[0], sub_steps[1], 10L) {
     errs.push("subscribe:chat {station,session,compact,openedSummary} exceeded +10% across 300->900: ops=" + rt_growth_str(sub_ops[0], sub_ops[1]) + " bytes=" + rt_growth_str(sub_bytes[0], sub_bytes[1]) + " steps=" + rt_growth_str(sub_steps[0], sub_steps[1]))
+  }
+  if !rt_growth_ok(sub_nt_ops[0], sub_nt_ops[1], 10L) || !rt_growth_ok(sub_nt_bytes[0], sub_nt_bytes[1], 10L) || !rt_growth_ok(sub_nt_steps[0], sub_nt_steps[1], 10L) {
+    errs.push("subscribe:chat {station,session(no-thread)} exceeded +10% across 300->900: ops=" + rt_growth_str(sub_nt_ops[0], sub_nt_ops[1]) + " bytes=" + rt_growth_str(sub_nt_bytes[0], sub_nt_bytes[1]) + " steps=" + rt_growth_str(sub_nt_steps[0], sub_nt_steps[1]))
+  }
+  if !rt_growth_ok(sub_cid_ops[0], sub_cid_ops[1], 10L) || !rt_growth_ok(sub_cid_bytes[0], sub_cid_bytes[1], 10L) || !rt_growth_ok(sub_cid_steps[0], sub_cid_steps[1], 10L) {
+    errs.push("subscribe:chat {station,session,chatId} exceeded +10% across 300->900: ops=" + rt_growth_str(sub_cid_ops[0], sub_cid_ops[1]) + " bytes=" + rt_growth_str(sub_cid_bytes[0], sub_cid_bytes[1]) + " steps=" + rt_growth_str(sub_cid_steps[0], sub_cid_steps[1]))
+  }
+  if !rt_growth_ok(leg_bytes[0], leg_bytes[1], 10L) || !rt_growth_ok(leg_steps[0], leg_steps[1], 10L) {
+    errs.push("stale-ready dropped chat_listed_session exceeded +10% across 300->900: bytes=" + rt_growth_str(leg_bytes[0], leg_bytes[1]) + " steps=" + rt_growth_str(leg_steps[0], leg_steps[1]))
   }
   phys_test_gone(dir)
   if errs.length() > 0 {
@@ -561,7 +672,7 @@ fn rt_build_child_ladder_db(path : String, total_children : Int) -> Result[Unit,
     "INSERT INTO chat (station, archived, id, ord, thread, session, title, led, archived_mark, archived_at, last_active, mine, json) " +
     "SELECT ?2, CASE WHEN i < ?3 THEN 0 ELSE 1 END, 'child-' || i, 100 + i, 5000 + i, 'child-' || i, 'Child ' || i, 1, " +
     "CASE WHEN i < ?3 THEN 0 ELSE 1 END, CASE WHEN i < ?3 THEN NULL ELSE ?4 - i * 1000 END, ?4 - i * 1000, 1, " +
-    "'{\"id\":\"child-' || i || '\",\"session\":\"child-' || i || '\",\"thread\":' || (5000 + i) || ',\"title\":\"Child ' || i || '\",\"led\":true,\"mine\":true,\"opener\":{\"station\":\"s0\",\"session\":\"parent-alias\"}}' " +
+    "'{\"id\":\"child-' || i || '\",\"session\":\"child-' || i || '\",\"thread\":' || (5000 + i) || ',\"title\":\"Child ' || i || '\",\"mine\":true,\"opener\":{\"station\":\"s0\",\"session\":\"parent-alias\",\"led\":true}}' " +
     "FROM cnt",
     params=[
       base_codec::json_int(total_children - 1),
@@ -652,8 +763,13 @@ test "profile: child-chat scale ladder 30/300/3000 (99% archived, real App param
       Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) }
     }
     let sum_cnt = j_i(j_get(j_get(j, "value"), "openedSummary"), "count")
+    let led_active_cnt = match core.db.all("SELECT COUNT(*) FROM chat WHERE station = ?1 AND archived = 0 AND led = 1", params=[base_codec::json_str(st)]) {
+      sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_int(rs[0], 0)
+      _ => -1
+    }
     core.stop(); tp.ps.close()
     rt_must(sum_cnt == total, "child ladder " + total.to_string() + ": expected openedSummary.count=" + total.to_string() + ", got " + sum_cnt.to_string())
+    rt_must(led_active_cnt == active, "child ladder " + total.to_string() + ": expected active led=1 count=" + active.to_string() + ", got " + led_active_cnt.to_string())
     rt_say(
       "CHILD_LADDER|N=" + total.to_string()
       + "|active=" + active.to_string()

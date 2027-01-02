@@ -374,6 +374,23 @@ pub fn thread_chat_holds(db : sql::Sql, read : ThreadChatRead, station : String,
   read.station == station && read.thread == thread && physical_equal(read.db, db) && read.guard_.is_current(db)
 }
 
+let THREAD_ACTIVE_SESSION_CHAT_SQL : String = "SELECT archived, json FROM chat WHERE station = ?1 AND thread = ?2 AND archived = 0 AND (id = ?3 OR session = ?3 OR (json_valid(json) AND json_extract(json, '$.session') = ?3)) LIMIT 2"
+
+fn is_ambig_index_err(msg : String) -> Bool {
+  msg.contains("no such index") || msg.contains("cannot use index") || msg.contains("no query solution")
+}
+
+fn ambig_active_chat_count_sql_with(id_idx : String, sess_idx : String) -> String {
+  "SELECT id FROM chat" + id_idx + " WHERE station = ?1 AND archived = 0 AND id = ?2" +
+  " UNION ALL " +
+  "SELECT id FROM chat" + sess_idx + " WHERE station = ?1 AND archived = 0 AND session IS NOT NULL AND session = ?2 AND id <> session" +
+  " LIMIT 2"
+}
+
+fn ambig_active_chat_count_sql_unhinted() -> String {
+  ambig_active_chat_count_sql_with("", "")
+}
+
 /// SQL checking whether `(station, sess)` resolves to >1 active chat row (`id = ?2` vs alias `session = ?2`,
 /// `archived = 0`). Disjoint `UNION ALL` arms hit covering partial indexes `chat_listed_id` / `chat_listed_session`
 /// when ready (else PK `(station, archived, id)` and `chat_session` without `INDEXED BY`), stopping at `LIMIT 2`
@@ -390,10 +407,7 @@ pub fn ambig_active_chat_count_sql(db : sql::Sql) -> String {
   } else {
     ""
   }
-  "SELECT id FROM chat" + id_idx + " WHERE station = ?1 AND archived = 0 AND id = ?2" +
-  " UNION ALL " +
-  "SELECT id FROM chat" + sess_idx + " WHERE station = ?1 AND archived = 0 AND session IS NOT NULL AND session = ?2 AND id <> session" +
-  " LIMIT 2"
+  ambig_active_chat_count_sql_with(id_idx, sess_idx)
 }
 
 /// Project `chat` topic from `{ station, thread?, session?, compact? }` params with
@@ -526,16 +540,28 @@ pub fn project_chat_by_params(
       match resolved_session {
         Some(sess) => {
           if sess.length() > 0 {
-            let ambig_cnt = match store::rows_typed(
+            let ambig_sql = ambig_active_chat_count_sql(db)
+            let ambig_fallback = ambig_active_chat_count_sql_unhinted()
+            let ambig_params = [sql::SqlParam::Text(eff_station), sql::SqlParam::Text(sess)]
+            let ambig_res = match store::rows_typed(
               db,
-              ambig_active_chat_count_sql(db),
-              [sql::SqlParam::Text(eff_station), sql::SqlParam::Text(sess)],
+              ambig_sql,
+              ambig_params,
               fn(r : sql::SqlRow) -> String { r.col_text(0) },
             ) {
-              sql::SqlResult::Ok(xs) => xs.length()
-              _ => 0
+              sql::SqlResult::Err(e) if ambig_sql != ambig_fallback && is_ambig_index_err(e.to_string()) => store::rows_typed(
+                db,
+                ambig_fallback,
+                ambig_params,
+                fn(r : sql::SqlRow) -> String { r.col_text(0) },
+              )
+              other => other
             }
-            if ambig_cnt > 1 { suppress_chat_id = true }
+            match ambig_res {
+              sql::SqlResult::Ok(xs) => if xs.length() > 1 { suppress_chat_id = true }
+              // Fail closed if the ambiguity lookup errors (including after unhinted retry).
+              sql::SqlResult::Err(_) => suppress_chat_id = true
+            }
             match chat_record_for_session_any(db, eff_station, sess) {
               Some(rec) => {
                 let rec_j = parse_json_or_null(rec.json)
@@ -549,6 +575,21 @@ pub fn project_chat_by_params(
             }
             if eff_thread.is_none() {
               eff_thread = bound_thread_for_session(db, eff_station, sess)
+            }
+            // Re-check ambiguity inside the resolved thread using `chat_thread` so drifted/legacy
+            // rows where `session IS NULL` or differs from `$.session` still suppress `chatId`.
+            if !suppress_chat_id && !eff_archived {
+              if let Some(th) = eff_thread {
+                match store::rows_typed(
+                  db,
+                  THREAD_ACTIVE_SESSION_CHAT_SQL,
+                  [sql::SqlParam::Text(eff_station), sql::SqlParam::Int(th), sql::SqlParam::Text(sess)],
+                  fn(r : sql::SqlRow) -> Int { r.col_int(0) },
+                ) {
+                  sql::SqlResult::Ok(rs) if rs.length() == 1 => ()
+                  _ => suppress_chat_id = true
+                }
+              }
             }
           }
         }
@@ -595,7 +636,7 @@ pub fn project_chat_by_params(
             if sess.length() > 0 {
               match store::rows_typed(
                 db,
-                "SELECT archived, json FROM chat WHERE station = ?1 AND thread = ?2 AND archived = 0 AND (id = ?3 OR session = ?3 OR (json_valid(json) AND json_extract(json, '$.session') = ?3)) LIMIT 2",
+                THREAD_ACTIVE_SESSION_CHAT_SQL,
                 [sql::SqlParam::Text(eff_station), sql::SqlParam::Int(th), sql::SqlParam::Text(sess)],
                 fn(r : sql::SqlRow) -> (Int, String) { (r.col_int(0), r.col_text(1)) },
               ) {

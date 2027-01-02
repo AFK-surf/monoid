@@ -1440,9 +1440,10 @@ test "profile+gate: real App wire params ({station, session}, compact, openedSum
     Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) }
   }
   let hot_val = j_get(hot_j, "value")
-  if j_i(j_get(hot_val, "openedSummary"), "count") != 1 || j_i(hot_val, "lastEntry") != 500 {
+  let hot_first = j_i(hot_val, "firstEntry")
+  if j_i(j_get(hot_val, "openedSummary"), "count") != 1 || j_i(hot_val, "lastEntry") != 500 || hot_first <= 0 {
     core.stop(); tp.ps.close(); phys_test_gone(dir)
-    panic("real_app_wire hot unexpected")
+    panic("real_app_wire hot unexpected: first=" + hot_first.to_string() + " last=" + j_i(hot_val, "lastEntry").to_string())
   }
   rt_say(
     "REAL_APP|hot|q=" + hot_q.to_string()
@@ -1454,16 +1455,17 @@ test "profile+gate: real App wire params ({station, session}, compact, openedSum
     + "|us=" + hot_us.to_string()
     + "|project_us=" + hot_proj_us.to_string()
     + "|opened_us=" + hot_open_us.to_string()
+    + "|bounds=" + hot_first.to_string() + ".." + j_i(hot_val, "lastEntry").to_string()
   )
 
-  // 3. `chat.older` with real App `rows` and conditional `before` (`chat_body_node.pion:2944-2947`).
+  // 3. `chat.older` with real App `rows=20` and dynamic `before` read from step 2's hot view (`chat_body_node.pion:2944-2947`).
   let _ = core.outbox.take()
   tp.logs.clear(); tp.enabled = true; tp.phase = "older_rpc"
   tp.ps.reset_meter()
   let t2 = store::md_now_us()
   let (older_rpc, rpc_b) = match rt_wire_must(
     core,
-    "{\"id\":20,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50,\"before\":" + cold_first.to_string() + "}}",
+    "{\"id\":20,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":20,\"before\":" + hot_first.to_string() + "}}",
     "real_app_older_rpc",
   ) {
     Ok(v) => v
@@ -1500,9 +1502,9 @@ test "profile+gate: real App wire params ({station, session}, compact, openedSum
   let upd_first = j_i(upd, "firstEntry")
   let upd_last = j_i(upd, "lastEntry")
   let older_more = j_b(j_get(match rt_parse_json(older_rpc, "real_app_older_ok") { Ok(v) => v; Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) } }, "ok"), "more")
-  if !older_more || upd_first >= cold_first || upd_last != 500 {
+  if !older_more || upd_first <= 0 || upd_first >= hot_first || upd_last != 500 {
     core.stop(); tp.ps.close(); phys_test_gone(dir)
-    panic("real_app_wire older bounds unexpected: more=" + older_more.to_string() + " " + cold_first.to_string() + " -> " + upd_first.to_string() + ".." + upd_last.to_string())
+    panic("real_app_wire older bounds unexpected: more=" + older_more.to_string() + " " + hot_first.to_string() + " -> " + upd_first.to_string() + ".." + upd_last.to_string())
   }
   rt_say(
     "REAL_APP|older|rpc_q=" + older_rpc_q.to_string()
@@ -1518,12 +1520,42 @@ test "profile+gate: real App wire params ({station, session}, compact, openedSum
     + "|bounds=" + upd_first.to_string() + ".." + upd_last.to_string()
     + "|more=" + older_more.to_string()
   )
-  // Stale `before` guard: asking with `before > current first` returns ok without crashing.
-  let _ = rt_wire_must(
+  // Stale `before` guard: asking with `before > current first` returns ok and must not advance the window earlier.
+  let (stale_rpc, _) = match rt_wire_must(
     core,
-    "{\"id\":21,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":50,\"before\":" + cold_first.to_string() + "}}",
+    "{\"id\":21,\"call\":\"chat.older\",\"params\":{\"station\":\"" + primary + "\",\"thread\":1001,\"rows\":20,\"before\":" + hot_first.to_string() + "}}",
     "real_app_older_stale_before",
-  )
+  ) {
+    Ok(v) => v
+    Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) }
+  }
+  let stale_j = match rt_parse_json(stale_rpc, "real_app_older_stale_ok") {
+    Ok(v) => v
+    Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) }
+  }
+  match base_codec::json_get(stale_j, "ok") {
+    Some(_) => ()
+    None => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic("real_app_older_stale_before expected ok, got: " + stale_rpc) }
+  }
+  let stale_changes = core.refresh_topic_wire("chat")
+  let stale_val = if stale_changes.length() == 0 {
+    upd
+  } else {
+    let sf_j = match rt_parse_json(stale_changes[stale_changes.length() - 1].0, "real_app_older_stale_frame") {
+      Ok(v) => v
+      Err(e) => { core.stop(); tp.ps.close(); phys_test_gone(dir); panic(e) }
+    }
+    match base_codec::json_get(sf_j, "delta") {
+      Some(base_codec::Json::Arr(ops)) => protocol::apply_keyed(upd, ops)
+      _ => j_get(sf_j, "value")
+    }
+  }
+  let stale_first = j_i(stale_val, "firstEntry")
+  let stale_last = j_i(stale_val, "lastEntry")
+  if stale_first != upd_first || stale_last != 500 {
+    core.stop(); tp.ps.close(); phys_test_gone(dir)
+    panic("real_app_older_stale_before moved window: want " + upd_first.to_string() + "..500, got " + stale_first.to_string() + ".." + stale_last.to_string())
+  }
   core.stop(); tp.ps.close()
   phys_test_gone(dir)
 }
