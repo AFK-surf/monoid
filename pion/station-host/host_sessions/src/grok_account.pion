@@ -166,9 +166,9 @@ pub fn grok_credit_grant_windows(body : base_codec::Json, now : Int64) -> Array[
     let name = if raw_name != "" { raw_name } else { field(g, "display_name").trim() }
     let lower = station_common::ascii_lower(name)
     if lower.contains("third-party") || lower.contains("third party") || lower.contains("3p") {
-      out.push(make_window("赠送 · 第三方", "bonus", "", used, expires_at, None, "grok-3p")) // non-ui: wire quota window label
+      out.push(make_window("Third-Party Bonus", "bonus", "", used, expires_at, None, "grok-3p"))
     } else {
-      let label = if name != "" { "赠送 · " + name } else { "赠送" } // non-ui: wire quota window label
+      let label = if name != "" { "Bonus: " + name } else { "Bonus" }
       out.push(make_window(label, "bonus", name, used, expires_at, None, ""))
     }
   }
