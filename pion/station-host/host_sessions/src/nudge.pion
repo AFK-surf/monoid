@@ -26,23 +26,19 @@ fn Nudging::new() -> Nudging {
   Nudging::{count:0,answer:"",since:base_codec::json_null(),posted:false,lost:false,lost_heard:-1,choice:None}
 }
 
-// As the turn `turn` begins that asks what `last` ended without, its state asked later (`ask_later`): how often its chat was asked
-// in a row by then, as its turns tell, and the card that it is told of. The turn that an agent's own wait brings is of the kind of
-// one that asks.
-fn Nudging::asked_later(w : World, db : sql_db::Db, key : String, turn : String, last : Map[String,base_codec::Json]) -> Nudging {
+// As the turn begins that asks what `last` ended without, its state asked later (`ask_later`): how often its chat was asked
+// in a row by then, as its turns tell. The turn that an agent's own wait brings is of the kind of one that asks.
+fn Nudging::asked_later(db : sql_db::Db, key : String, last : Map[String,base_codec::Json]) -> Nudging {
   let before = match db.all("SELECT kind,outcome,started_at,declared,wait_seconds,wait_for,wait_watch FROM turns WHERE session_key=?1 AND (started_at,rowid)<(SELECT started_at,rowid FROM turns WHERE id=?2) AND ended_at IS NOT NULL AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC,rowid DESC LIMIT ?3",[base_codec::json_str(key),sql_db::row_val(last,"id"),base_codec::json_int(NUDGES_MOST)]) { Ok(rows) => rows; Err(_) => [] }
   let mut first = last
   let mut count = 1
-  for earlier in before {
+  for turn in before {
     // (after one that failed or was cut off the count begins anew)
-    if text_column(first,"kind") != "nudge" || text_column(earlier,"outcome") != "completed" || waited_itself(earlier) { break }
-    first = earlier
+    if text_column(first,"kind") != "nudge" || text_column(turn,"outcome") != "completed" || waited_itself(turn) { break }
+    first = turn
     count = count + 1
   }
-  let since = sql_db::row_val(first,"started_at")
-  let n = Nudging::{..Nudging::new(),count,since,posted:text_column(first,"kind") == "title",choice:choice_owed(db,key,turn,ends_with(db,key,turn))}
-  n.tells_choice(w,db,turn)
-  n
+  Nudging::{..Nudging::new(),count,since:sql_db::row_val(first,"started_at"),posted:text_column(first,"kind") == "title"}
 }
 
 // A turn's result, said by its runner before its end (runner.pion).
@@ -89,6 +85,7 @@ fn owes_state(row : Map[String,base_codec::Json], progress : Bool) -> Bool {
 // room is held or the station stops (`now` false: it settles what is left) it is asked later (`ask_later`).
 // With a card of its own up, or a state that the station put off, how often it was asked only tells whether it is asked once
 // more: what it ends by is one rule's, in the first of them and in any that asks (open_choice.pion `ends_with`, `ends_by`).
+// It ends by that at once where it cannot be asked now: none of it is left to a turn that begins who knows when.
 fn state_owed(w : World, db : sql_db::Db, owner : TurnOwner, key : String, run : Running, now~ : Bool = true) -> Option[(Map[String,base_codec::Json],Nudging,Map[String,base_codec::Json])] {
   let id = base_codec::json_str(run.turn)
   let k = base_codec::json_str(key)
@@ -135,11 +132,12 @@ fn state_owed(w : World, db : sql_db::Db, owner : TurnOwner, key : String, run :
     return None
   }
   // (one its monoid.link room alone woke says nothing of its chat, but with a state or a card: link_rooms.pion)
-  if !unposted_all_done && it.said is None && it.since.length() == 0 && !link_turn_owes(db, owner, key, run.turn, owner.wall_ms(w)) { settled(); return None }
+  if !unposted_all_done && it.silent(int_column(row,"started_at")) && !link_turn_owes(db, owner, key, run.turn, owner.wall_ms(w)) { settled(); return None }
   // A turn that ends on a card it posted (or the turns it is asked after did), still waiting, needs help on that card without
   // being nudged (mb-actor.ts `cardAsks`, hub-tools.test.ts:289), but for one that stops nothing, of which its agent is told first.
-  let again = stood && it.since.length() == 0 && asked < once
-  if choice is None && !again && ends_by(db,key,it) is Some(state) { ends(state); settled(); return None }
+  let again = stood && !early && it.since.length() == 0 && asked < once
+  let can_ask = now && !begins_held(owner, key) && !owner.leaving()
+  if (choice is None || !can_ask) && !again && ends_by(db,key,it) is Some(state) { ends(state); settled(); return None }
   let n = match owner.nudging.get(key) {
     Some(n) => n
     None => { let fresh = Nudging::new(); owner.nudging.set(key,fresh); fresh }
@@ -161,7 +159,7 @@ fn state_owed(w : World, db : sql_db::Db, owner : TurnOwner, key : String, run :
   let srow = session_going_on(db,key)
   // (the turn that asks has what stood, put off as this one ends: `carries_put_off`)
   let asks = !asked_out && srow.is_some() && (!stood || puts_off(db,key,run.turn).is_ok())
-  if asks && now && !begins_held(owner, key) && !owner.leaving() && srow is Some(r) { return Some((row,n,r)) }
+  if asks && can_ask && srow is Some(r) { return Some((row,n,r)) }
   if asked_out {
     turn_gave_up(Some(w),db,owner,key,run.turn,n.answer,owner.wall_ms(w))
   } else if !(asks && ask_later(w,db,key,run.turn)) && ends_by(db,key,it) is Some(state) {
@@ -171,8 +169,9 @@ fn state_owed(w : World, db : sql_db::Db, owner : TurnOwner, key : String, run :
   None
 }
 
-// Turn `turn` of `key`, which owes its state and has no other after it that asks, ends by what is known of it.
+// Turn `turn` of `key`, which owes its state and has no other after it that asks, ends by what is known of it. The next one that owes it is the first asked.
 fn ends_unasked(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms : Int64) -> Unit {
+  let _ = owner.nudging.remove(key)
   if ends_by(db,key,ends_with(db,key,turn)) is Some(state) { let _ = ends_as(db,owner,key,turn,state,now_ms) }
 }
 

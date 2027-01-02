@@ -26,12 +26,15 @@ let PO_WAYS : ImmArray[String] = ["numbered", "taken up", "written first", "read
 /// "reads": its agent reads all that waits for it, in a turn that this begins where none is under way. "reads=late": the store takes that only as it is tried
 /// again. "opens": it reads that as its turn begins, and the station hears of it at "heard", after what the agent does in between.
 /// "ends": its turn ends with nothing more said, and what it is told in the one that follows, by the mark of its card, "asked" for its state alone or
-/// of its "tools", or "over": none follows. "later": that is asked by the next process, for the station stops as its turn ends. "lost": it lost its tools.
+/// of its "tools", or "over": none follows. "later": so it ends as its station stops, and what it is asked for then the next process asks. "lost": it lost its tools.
 /// "locked": so it ends, and the store takes nothing of that, nor of what would be asked next, till five seconds later, or "locked=next" till the next
-/// process has it. "locked=stop": a person stops what it waits for meanwhile. "locked=first": only as it is looked at what that turn ends by.
+/// process has it. "locked=stop": a person stops what it waits for meanwhile, "locked=pick": closes the last card A as "pick" does, "over, told" where its agent is told so at
+/// once, "locked=stop,pick", "locked=next,pick": the one and then the other. "locked=first": only as it is looked at what that turn ends by.
 /// "toolless": so it ends, in a process that reached the station's tools no more than the two before it, and no other is tried.
-/// "cut": a restart cuts its turn off, and it goes on in another. "cut=account": so it is tried again with its account put right. "itself": a person stops its turn, and its runtime begins another by itself.
-/// "updates": the next process takes its turn up as that goes on, and knows nothing of what this one had in mind. "room": its monoid.link room alone began its turn.
+/// "cut": a restart cuts its turn off, and it goes on in another. "cut=account", "cut=codex": so it is tried again with its account put right, or its Codex updated.
+/// "cut=failed": its model is not reached, and the station tries it again. "cut=unread": so it fails as it begins, and what it was given waits. "cut=stopped": a person
+/// stops the station from trying that again, and has its chat go on after all. "cut=limit": its account has nothing left, and nothing tries it again. "itself": a person stops its turn, and its runtime begins another by itself.
+/// "updates": the next process takes its turn up as that goes on, and knows nothing of what this one had in mind. "room": its monoid.link room has news.
 /// "restarts": the next process takes up what its chat waits for. "crashes": so it does with nothing handed to it. "returns": its chat alone is taken up
 /// again. "stops": a person stops what it waits for. "wakes": its wait is over, which begins a turn. "old": its store is one from before. "led": another
 /// chat's agent leads it.
@@ -41,6 +44,8 @@ fn po_plays(w : World, base : AgentPostFixture, way : String, most : Int, story 
   let clock = ActorClock::new(100000L, 100000L)
   let f = AgentPostFixture::{ ..base, owner: br_clock_owner(base.owner, clock) }
   let (db, owner, key) = (f.db, f.owner, f.key)
+  // (nobody listens to what it publishes, nor does it wait for one to)
+  owner.events.stop()
   // (the second thread of the fixture is one of still.fail too, and it has a third)
   for sql in [
     "UPDATE threads SET surface='chat',channel='CHAT' WHERE id=2",
@@ -60,6 +65,13 @@ fn po_plays(w : World, base : AgentPostFixture, way : String, most : Int, story 
     r
   }
   let _ = begun(r2_make_run("cc", "turn-1", ["cc"]))
+  // (its turn is over, and none goes on with it: `actor_handle_ended_with`)
+  let mut engine = owe_no_wait(r2_test_engine(f.dir, owner.events))
+  owner.failover.owed = engine.owed
+  let finishes = fn(r : Running, now : Int64) -> Unit {
+    let _ = owner.active.remove(key)
+    debug_assert(!complete_turn_after_settle(None, None, engine, db, owner, key, r, None, TurnFailKind::Other, false, "", None, f.dir, now, now), "it goes on")
+  }
   let begins_by = fn(kind : String, by : base_codec::Json, pending : Option[PendingInput]) -> Running {
     turns += 1
     let id = "turn-" + turns.to_string()
@@ -71,6 +83,11 @@ fn po_plays(w : World, base : AgentPostFixture, way : String, most : Int, story 
   // (the last entry of thread `id` by its agent, a card or none)
   let last = fn(id : String, card : Bool, what : String) -> String {
     chr_text(db, "SELECT CAST(" + what + " AS TEXT) AS v FROM entries WHERE thread=" + id + " AND author_kind='agent' AND (card IS NOT NULL)=" + (if card { "1" } else { "0" }) + " ORDER BY n DESC LIMIT 1", [])
+  }
+  // (a person closes the last card of thread `id` with an answer that sends no message)
+  let picks = fn(id : String) -> Unit {
+    let rep = close_card(w, db, id, "{\"n\":" + last(id, true, "n") + ",\"option\":\"stop \\\"here\\\"\"}", "ada@example.com", owner=Some(owner))
+    debug_assert(rep.status == 200, rep.body)
   }
   // (its process is gone, with all that it knew: what it hands to the next)
   let forgets = fn(hands : Bool, now : Int64) -> Map[String, (Int64, Int64)] {
@@ -145,11 +162,7 @@ fn po_plays(w : World, base : AgentPostFixture, way : String, most : Int, story 
         note_live_said(owner, key, live_text_start(key, "said-" + now.to_string()))
         note_live_said(owner, key, live_text_delta(key, "said-" + now.to_string(), "It is merged."))
       }
-      "pick" | "pick=D" => {
-        let thread = if word == "pick" { "1" } else { "3" }
-        let rep = close_card(w, db, thread, "{\"n\":" + last(thread, true, "n") + ",\"option\":\"stop \\\"here\\\"\"}", "ada@example.com", owner=Some(owner))
-        debug_assert(rep.status == 200, rep.body)
-      }
+      "pick" | "pick=D" => picks(if word == "pick" { "1" } else { "3" })
       "message" => {
         jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT 1,COALESCE(MAX(n),0)+1,'message','m-'||?1,'person','ada@example.com','and this?',?1 FROM entries WHERE thread=1", [sql_db::int64_to_json(now)])
         jno_must_run(db, "INSERT INTO deliveries(thread,n,session) SELECT 1,MAX(n),?1 FROM entries WHERE thread=1", [base_codec::json_str(key)])
@@ -165,7 +178,7 @@ fn po_plays(w : World, base : AgentPostFixture, way : String, most : Int, story 
         for id in [1L, 2L, 3L] { let _ = ws_test_step_all(db, id) }
         jno_must_run(db, "INSERT INTO widget_states(session,path,state,model,updated_at) VALUES(?1,'/w/pick.html','{}','blue',?2)", [base_codec::json_str(key), sql_db::int64_to_json(now)])
       }
-      "paused" => jno_must_run(db, "INSERT INTO turns(id,session_key,thread,kind,outcome,detail,started_at,ended_at,profile) VALUES('cap:'||?1,?2,1,'job','failed','other: session_cap',?1,?1,'cc')", [sql_db::int64_to_json(now), base_codec::json_str(key)])
+      "paused" => jno_must_run(db, "INSERT INTO turns(id,session_key,thread,kind,outcome,detail,started_at,ended_at,profile) VALUES('cap:'||?1,?2,1,'message','failed','other: session_cap',?1,?1,'cc')", [sql_db::int64_to_json(now), base_codec::json_str(key)])
       "heard" => {
         let r = match run { Some(r) if r.opening => r; _ => panic("heard of already") }
         debug_assert(handle_turn_written(db, owner, key, r.turn, now).is_ok() && r.pending.is_none(), "heard")
@@ -178,7 +191,7 @@ fn po_plays(w : World, base : AgentPostFixture, way : String, most : Int, story 
             let (kind, by) = batch.begins(owner, key, row, pending)
             let r = begins_by(kind, by, Some(pending))
             // (one that anything else begins has nothing from before, as of its very start)
-            debug_assert(only_picks(pending, owner.notices.snapshot_through(key, pending.notices_upto)) == Some(true) || !has_put_off(db, r.turn), "it stands by nothing")
+            debug_assert(only_picks(pending, owner.notices.snapshot_through(key, pending.notices_upto), link_wakes(owner, key)) != Some(false) || !has_put_off(db, r.turn), "it stands by nothing")
             started[0] = true
             Ok(true)
           },
@@ -208,20 +221,30 @@ fn po_plays(w : World, base : AgentPostFixture, way : String, most : Int, story 
         debug_assert(r.pending.is_none() && !r.unread && !has_pending_delivery(db, key, notices=Some(owner.notices)), "all of it")
       }
       "lost" => match run { Some(r) => heard_tools_lost(owner, key, r.turn, "unreachable"); None => panic("no turn") }
-      "cut" | "cut=account" => {
+      "cut" | "cut=account" | "cut=codex" | "cut=failed" | "cut=unread" | "cut=stopped" => {
         let turn = match run { Some(r) => r.turn; None => panic("no turn") }
-        debug_assert(end_cut_off_in_db(db, key, turn, now, bind_notice=false, goes_on=Some(false)) is Ok(true), "cut off")
+        if word == "cut" || word == "cut=account" || word == "cut=codex" {
+          debug_assert(end_cut_off_in_db(db, key, turn, now, bind_notice=false, goes_on=Some(false)) is Ok(true), "cut off")
+        } else {
+          // (as `net_retry_wait` ends it)
+          waits_to_retry(db, key, turn, "no network")
+          let (waits, none) = (base_codec::json_str("waiting"), base_codec::json_null())
+          debug_assert(keep_turn_end(db, [base_codec::json_str(turn), base_codec::json_str("failed"), base_codec::json_str("network: down"), waits, base_codec::json_int(60), base_codec::json_str(key), base_codec::json_bool(true), none], sql_db::int64_to_json(now)).is_ok(), "failed")
+          let _ = owner.active.remove(key)
+          if word == "cut=stopped" { debug_assert(stop_waits(db, owner, key, held=true) is Ok(true), "stopped") }
+        }
         let _ = owner.nudging.remove(key)
-        let _ = begins(if word == "cut" { "resume" } else { "auth_retry" })
+        if word != "cut=unread" { let _ = begins(match word { "cut=account" => "auth_retry"; "cut=codex" => CODEX_RETRY; _ => "resume" }) }
       }
+      "cut=limit" => match run { Some(r) => over(r.turn, "failed"); None => panic("no turn") }
       "updates" => {
         let turn = match run { Some(r) => r.turn; None => panic("no turn") }
         let _ = forgets(false, now)
         let _ = begun(r2_make_run("cc", turn, ["cc"]))
       }
       "room" => {
-        let wake_turn = match run { Some(r) => r.turn; None => panic("no turn") }
-        owner.link.rooms.set(key, LinkRoom::{ session: key, request: "r", person: "ada@example.com", workspace: "", lang: "en", task: "", title: "", inviter: false, queued: false, stands: host_link::Standing::Connected, channel: "", status: None, at: 0L, line: None, wake_turn })
+        if !owner.link.rooms.contains(key) { owner.link.rooms.set(key, LinkRoom::{ session: key, request: "r", person: "ada@example.com", workspace: "", lang: "en", task: "", title: "", inviter: false, queued: false, stands: host_link::Standing::Connected, channel: "", status: None, at: 0L, line: None, wake_turn: "" }) }
+        debug_assert(tell_agent(db, owner, key, host_link::news_words("en")), "told")
       }
       "restarts" | "crashes" | "returns" => {
         let handed = forgets(word == "restarts", now)
@@ -247,12 +270,7 @@ fn po_plays(w : World, base : AgentPostFixture, way : String, most : Int, story 
             debug_assert(words == says, what + ": " + words)
             out.push(what)
           }
-          None => {
-            let kept = keep_ask(db, owner, key, r, now)
-            over(r.turn, "completed")
-            if let Some(left) = kept { arm_kept_wait(owner, key, left, now) }
-            out.push("over")
-          }
+          None => { finishes(r, now); out.push("over") }
         }
       }
       "toolless" => {
@@ -261,15 +279,11 @@ fn po_plays(w : World, base : AgentPostFixture, way : String, most : Int, story 
         owner.failover.tools.restarts.set(key, 2)
         // (there is no other account for it)
         jno_must_run(db, "UPDATE sessions SET profile_pinned=1", [])
-        let engine = r2_test_engine(f.dir, owner.events)
         debug_assert(!actor_handle_ended_with(None, None, engine, db, owner, key, r.turn, None, f.dir, now, now) && !owner.active.contains(key), "another is tried")
-        engine.close()
         out.push("over")
       }
-      "locked" | "locked=next" | "locked=stop" | "locked=first" => {
+      "locked" | "locked=next" | "locked=stop" | "locked=pick" | "locked=stop,pick" | "locked=next,pick" | "locked=first" => {
         let r = match run { Some(r) => r; None => panic("no turn") }
-        let mut engine = owe_no_wait(r2_test_engine(f.dir, owner.events))
-        owner.failover.owed = engine.owed
         if word == "locked=first" {
           owe_locked(db, fn() -> Unit { debug_assert(state_owed(w, db, owner, key, r) is None, "asked") })
           let _ = actor_handle_ended_with(None, None, engine, db, owner, key, r.turn, None, f.dir, now, now)
@@ -279,7 +293,7 @@ fn po_plays(w : World, base : AgentPostFixture, way : String, most : Int, story 
           })
         }
         debug_assert(engine.owed.by.contains(key) == (word != "locked=first") && !owner.active.contains(key) && owner.failover.turn_ends.refused.length() == 0, "its end is owed")
-        if word == "locked=next" {
+        if word.starts_with("locked=next") {
           let next = owe_no_wait(r2_test_engine(f.dir, owner.events))
           next.owed.take_up(engine.owed.hand_on())
           engine.close()
@@ -287,24 +301,26 @@ fn po_plays(w : World, base : AgentPostFixture, way : String, most : Int, story 
           owner.failover.owed = engine.owed
           restore_waiting_timers(db, owner, forgets(true, now), now, now, owed=Some(engine.owed))
         }
-        if word == "locked=stop" { debug_assert(stop_waits(db, owner, key).is_ok(), "stopped") }
+        if word.starts_with("locked=stop") { debug_assert(stop_waits(db, owner, key).is_ok(), "stopped") }
+        if word.ends_with("pick") { picks("1") }
         clock.advance(5000L)
         settle_owed_ends(Some(w), engine, db, owner, clock.now_mono())
         debug_assert(engine.owed.by.length() == 0, "it is written")
-        engine.close()
-        out.push("over")
+        out.push(if owner.notices.rouses(key) { "over, told" } else { "over" })
       }
       "later" => {
         let r = match run { Some(r) => r; None => panic("no turn") }
         debug_assert(state_owed(w, db, owner, key, r, now=false) is None, "asked as it stops")
-        over(r.turn, "completed")
+        finishes(r, now)
         let last = match standing_turn(db, key) { Ok(Some(last)) => last; _ => panic("no turn") }
-        let asks = match woken_with(owner, key, Map::new(), last, 1L) { Some((kind, _)) => kind; None => panic("nothing asked") }
-        let next = begins(asks)
-        let n = Nudging::asked_later(w, db, key, next.turn, last)
-        owner.nudging.set(key, n)
-        debug_assert(n.asks() == (match n.choice { Some(open) => "Your turn ended without a state: " + open.words; None => station_drivers::NUDGE }), "its words")
-        out.push(match n.choice { Some(open) => open.mark; None => "asked" })
+        match owner.waiting.get(key) {
+          Some(t) if woken_with(owner, key, Map::new(), last, t.seconds) is Some((kind, _)) => {
+            let _ = begins(kind)
+            owner.nudging.set(key, Nudging::asked_later(db, key, last))
+            out.push("asked")
+          }
+          _ => out.push("over")
+        }
       }
       _ => panic(word)
     }
@@ -319,6 +335,7 @@ fn po_plays(w : World, base : AgentPostFixture, way : String, most : Int, story 
     debug_assert(chr_text(db, "SELECT wait_for AS v FROM turns ORDER BY started_at DESC,rowid DESC LIMIT 1", []) == "the build", "what it waits for")
     out.push("beside " + ((owner.waiting[key].due_mono_ms - clock.now_mono()) / 1000L).to_string())
   }
+  engine.close()
   out.join(" ")
 }
 
@@ -439,6 +456,10 @@ test "put off: told to go on, an agent that says nothing more in its turn and in
     ("A ends ends job reads needs lost ends ends ends", "choice1_1 over told tools choice1_1 over need_help 1_1 needs"),
     ("A waits cut ends ends", "told choice_wait1_1 over waiting 580 the build"),
     ("A waits cut=account ends ends", "told choice_wait1_1 over waiting 580 the build"),
+    ("A waits cut=failed ends ends", "told choice_wait1_1 over waiting 580 the build"),
+    // (a wait that a person stopped is none any more, and what it asks a person is asked still)
+    ("A waits cut=stopped ends ends", "told choice1_1 over need_help 1_1"),
+    ("A B needs=B cut=stopped ends ends", "told choice1_1 over need_help 2_1 needs=B"),
     ("A B needs=B ends cut ends ends", "told choice1_1 choice1_1 over need_help 2_1 needs=B"),
     ("A B needs=B needs=B pick reads cut ends", "told stands over need_help 2_1 needs=B"),
     // (not one that a message begins: that is asked for its state alone where it puts up no card and says nothing)
@@ -447,10 +468,13 @@ test "put off: told to go on, an agent that says nothing more in its turn and in
     // (a wait that is over brings it back once)
     ("A waits ends ends wakes ends", "told choice_wait1_1 over asked none"),
     ("A ends ends job reads needs ends ends", "choice1_1 over told choice1_1 over need_help 1_1 needs"),
-    // (asked by the next process, it is told of its card all the same)
-    ("A later ends", "choice1_1 over need_help 1_1"),
-    ("A needs later ends", "told choice1_1 over need_help 1_1 needs"),
-    ("A waits later ends", "told choice_wait1_1 over waiting 590 the build"),
+    // (where it cannot be asked now it ends by that at once: none of it is left for the next process to know. But what it posted after is asked then)
+    ("A later", "over need_help 1_1"),
+    ("A needs later", "told over need_help 1_1 needs"),
+    ("A waits later", "told over waiting 600 the build"),
+    ("waits A later", "stands over waiting 600 the build"),
+    ("D A waits waits takes=A later", "told stands over waiting 600 the build"),
+    ("B needs=B ends job reads C needs=C text later ends", "stands over stands asked over need_help 1_1 needs=C"),
     // (what it says in the turn that it is asked in is its last word, and a card that it puts up after that is put up since, as ever)
     ("A ends needs=A B ends pick", "choice1_1 stands over need_help 2_1"),
     ("D ends needs=D C ends pick=D", "choice3_1 stands over need_help 1_1"),
@@ -465,21 +489,24 @@ test "put off: told to go on, an agent that says nothing more in its turn and in
     ("B A ends cut ends ends pick", "choice1_1 choice1_1 over need_help 2_1"),
     ("A ends cut ends ends", "choice1_1 choice1_1 over need_help 1_1"),
     ("A ends cut=account ends ends", "choice1_1 choice1_1 over need_help 1_1"),
+    ("B A ends cut=codex ends ends", "choice1_1 choice1_1 over need_help 2_1"),
+    ("B A ends cut=failed ends ends", "choice1_1 choice1_1 over need_help 2_1"),
+    ("B waits cut=failed ends", "stands over need_help 2_1"),
     // (whatever waited at its account's cap between the two)
     ("A paused ends ends", "choice1_1 over need_help 1_1"),
     ("A ends B cut ends ends", "choice1_1 choice1_1 over need_help 2_1"),
     ("A ends cut B ends ends", "choice1_1 choice1_1 over need_help 2_1"),
     ("A B cut ends cut ends ends", "choice1_1 choice1_1 over need_help 2_1"),
-    ("A B ends cut later ends", "choice1_1 choice1_1 over need_help 2_1"),
+    ("A B ends cut later", "choice1_1 over need_help 2_1"),
     // (but not about a card from before what it was given last)
     ("B ends job reads cut ends ends ends", "over asked asked over none"),
     // (so it is where the next process took its turn up and does not know that it put up a card since it said that)
     ("A done B updates ends", "over need_help 2_1"),
     ("A needs=A needs=A B updates ends ends", "told stands choice1_1 over need_help 2_1"),
     // (and in a turn that its room alone began, which leaves its chat as it was where it says nothing and puts up no card)
-    ("B needs=B ends job reads room ends", "stands over over need_help 2_1 needs=B"),
-    ("B needs=B ends job reads room A needs=A ends ends", "stands over told choice1_1 over need_help 1_1 needs=A"),
-    ("done ends job reads room B ends", "over over need_help 2_1"),
+    ("B needs=B ends room reads ends", "stands over over need_help 2_1 needs=B"),
+    ("B needs=B ends room reads A needs=A ends ends", "stands over told choice1_1 over need_help 1_1 needs=A"),
+    ("done ends room reads B ends", "over over need_help 2_1"),
     // (so it is where the turn that asks cannot say any, for it reaches no tools)
     ("A ends toolless", "choice1_1 over need_help 1_1"),
     ("A B ends toolless", "choice1_1 over need_help 2_1"),
@@ -493,6 +520,7 @@ test "put off: told to go on, an agent that says nothing more in its turn and in
     ("A needs ends", "told over need_help 1_1 needs"),
     ("A B needs=B ends", "told over need_help 2_1 needs=B"),
     ("waits A ends", "stands over waiting 600 the build"),
+    ("B needs=B ends job reads ends job reads waits ends", "stands over over stands over waiting 600 the build"),
   ])
 }
 
@@ -514,6 +542,8 @@ test "put off: with a value to type asked for too, a chat stands by the card tha
     ("led A needs=A B ends pick", "stands over need_help 2_1"),
     ("led B needs=B A ends pick", "stands over need_help 2_1 needs=B"),
     ("led B A needs=A ends pick", "stands over final 1_1"),
+    ("led B A ends pick", "over need_help 2_1"),
+    ("led A needs=A B D updates ends pick=D", "stands over need_help 2_1"),
   ])
 }
 
@@ -541,8 +571,9 @@ test "put off: a turn that word of a pick began stands by what its chat stood by
     ("A done pick ends opens A heard ends ends", "over choice1_2 over need_help 1_2"),
     ("A done pick ends opens A needs heard ends ends", "over told choice1_2 over need_help 1_2 needs"),
     ("A D waits waits ends pick opens needs heard ends ends", "told stands over told choice3_1 over need_help 3_1 needs"),
-    // (that it waits at its account's cap before that, and that its chat moved, change nothing)
+    // (that it waits at its account's cap before that, that its chat moved, and that it has to begin once more, change nothing)
     ("A waits waits ends pick paused reads ends", "told stands over over waiting 560 the build"),
+    ("A waits waits ends pick opens cut=unread reads ends", "told stands over over waiting 550 the build"),
     ("A waits waits ends pick moved reads ends", "told stands over over waiting 560 the build"),
     // (nor does a store from before)
     ("A waits waits ends old pick reads ends", "told stands over over waiting 560 the build"),
@@ -561,7 +592,15 @@ test "put off: a wait beside what a chat asks runs on as another card is picked,
   po_stories(w, 2, [
     (waits + "pick reads ends", kept + "over need_help 2_1 needs=B beside 570"),
     (waits + "pick reads A ends ends pick reads ends", kept + "choice1_2 over over need_help 2_1 needs=B beside 520"),
+    (waits + "pick reads A later", kept + "over need_help 2_1 needs=B beside 560"),
     (waits + "pick paused reads ends", kept + "over need_help 2_1 needs=B beside 560"),
+    // (nor does a turn that its room alone began change anything of that)
+    (waits + "room reads ends", kept + "over need_help 2_1 needs=B beside 570"),
+    (waits + "pick reads ends room reads ends room reads ends", kept + "over over over need_help 2_1 needs=B beside 510"),
+    (waits + "room paused reads ends", kept + "over need_help 2_1 needs=B beside 560"),
+    (waits + "stops room reads ends", kept + "over need_help 2_1 needs=B"),
+    (waits + "pick reads cut=failed ends", kept + "over need_help 2_1 needs=B beside 560"),
+    (waits + "pick opens cut=unread reads ends", kept + "over need_help 2_1 needs=B beside 550"),
     // (what it asked with the card that was picked is answered, and the wait goes on)
     ("A needs=A needs=A ends job reads waits waits ends pick reads ends", kept + "over final 1_1 beside 570"),
     // (it asks with another since)
@@ -569,6 +608,11 @@ test "put off: a wait beside what a chat asks runs on as another card is picked,
     // (it says anew that it waits: what it asked stands, where that is not answered)
     (waits + "pick reads waits ends", kept + "stands over need_help 2_1 needs=B beside 600"),
     (waits + "pick paused reads waits ends", kept + "stands over need_help 2_1 needs=B beside 600"),
+    (waits + "pick opens cut=unread reads waits ends", kept + "stands over need_help 2_1 needs=B beside 600"),
+    (asks + "cut=unread job opens cut=unread reads waits waits ends", kept + "need_help 2_1 needs=B beside 600"),
+    ("A B needs=B needs=B ends job paused reads waits waits ends", kept + "need_help 2_1 needs=B beside 600"),
+    (asks + "cut=limit job reads waits waits ends", kept + "need_help 2_1 needs=B beside 600"),
+    ("D B needs=B needs=B ends job reads needs=D needs=D cut=limit job reads waits waits ends", "told stands over told stands told stands over need_help 3_1 needs=D beside 600"),
     ("A needs=A needs=A ends job reads waits waits ends pick reads waits ends", kept + "stands over waiting 600 the build"),
     // (or that it needs something: that is what it said last. Or somebody says something: then it is asked)
     (waits + "pick reads needs=B ends", kept + "stands over need_help 2_1 needs=B"),
@@ -576,7 +620,9 @@ test "put off: a wait beside what a chat asks runs on as another card is picked,
     // (said but once, it says no more in the turn that tells it to go on, or says it again there)
     (asks + "waits ends ends", "told stands over told choice_wait1_1 over need_help 2_1 needs=B beside 590"),
     (asks + "waits ends waits ends", "told stands over told choice_wait1_1 stands over need_help 2_1 needs=B beside 600"),
-    (asks + "waits later ends", "told stands over told choice_wait1_1 over need_help 2_1 needs=B beside 590"),
+    (asks + "waits later", "told stands over told over need_help 2_1 needs=B beside 600"),
+    (asks + "B A later", "told stands over over need_help 2_2"),
+    (asks + "waits cut=failed ends ends", "told stands over told choice_wait1_1 over need_help 2_1 needs=B beside 580"),
     (asks + "waits ends ends pick reads ends", "told stands over told choice_wait1_1 over over need_help 2_1 needs=B beside 560"),
     // (stopped, it is over, however its chat is taken up)
     (waits + "stops", kept + "need_help 2_1 needs=B"),
@@ -584,9 +630,11 @@ test "put off: a wait beside what a chat asks runs on as another card is picked,
     (waits + "stops restarts", kept + "need_help 2_1 needs=B"),
     (waits + "stops crashes", kept + "need_help 2_1 needs=B"),
     (waits + "stops returns", kept + "need_help 2_1 needs=B"),
+    ("A needs=A needs=A ends job reads waits D ends ends pick stops reads ends ends", "told stands over told choice_wait3_1 over choice3_1 over need_help 3_1"),
     // (not where somebody was heard meanwhile)
     ("D B needs=B needs=B ends job reads message reads waits ends ends", "told stands over told choice_wait3_1 over waiting 590 the build"),
     ("D B needs=B needs=B ends job reads letter reads waits ends ends", "told stands over told choice_wait3_1 over waiting 590 the build"),
+    ("D B needs=B needs=B ends job reads message reads cut=unread job reads waits waits ends", kept + "waiting 600 the build"),
   ])
 }
 
@@ -599,6 +647,7 @@ test "put off: a wait beside what a chat asks is taken up by the next process to
       (waits + how, kept + "need_help 2_1 needs=B beside 590"),
       (waits + "pick reads ends " + how, kept + "over need_help 2_1 needs=B beside 560"),
       (waits + how + " pick reads ends", kept + "over need_help 2_1 needs=B beside 560"),
+      (waits + how + " room reads ends " + how, kept + "over need_help 2_1 needs=B beside 550"),
       (waits + how + " " + how + " pick reads ends " + how, kept + "over need_help 2_1 needs=B beside 540"),
       (asks + "waits ends ends " + how, "told stands over told choice_wait1_1 over need_help 2_1 needs=B beside 580"),
       // (the choice put up in that very turn, and picked before its end)
@@ -637,6 +686,8 @@ test "put off: where the store does not take the end of a turn till later, its c
       (asks + "waits ends " + how, "told stands over told choice_wait1_1 over need_help 2_1 needs=B beside 585"),
       (asks + "waits waits " + how, "told stands over told stands over need_help 2_1 needs=B beside 595"),
       (asks + "waits waits ends pick reads " + how, "told stands over told stands over over need_help 2_1 needs=B beside 565"),
+      (asks + "waits waits ends room reads " + how, "told stands over told stands over over need_help 2_1 needs=B beside 565"),
+      ("waits ends room reads " + how, "stands over over waiting 570 the build"),
     ])
     // (one that was to be asked ends by what it said too)
     if how != "locked=first" { po_stories(w, 2, [
@@ -647,11 +698,20 @@ test "put off: where the store does not take the end of a turn till later, its c
       (asks + "waits " + how, "told stands over told over need_help 2_1 needs=B beside 595"),
     ]) }
   }
-  // (stopped before that is written, it waits no more, and asks still)
+  // (stopped before that is written, it waits no more, and asks still. And the next turn that says nothing is the first one asked)
   po_stories(w, 2, [
+    ("A locked message reads ends ends ends", "over asked asked over none"),
     ("A waits ends locked=stop", "told choice_wait1_1 over none"),
     (asks + "waits ends locked=stop", "told stands over told choice_wait1_1 over need_help 2_1 needs=B"),
     (asks + "waits waits locked=stop", "told stands over told stands over need_help 2_1 needs=B"),
+  ])
+  // (picked before that is written, what it needed is the choice, and a card that stops is asked with as before)
+  po_stories(w, 2, [
+    ("A needs=A ends locked=pick", "told choice1_1 over final 1_1"),
+    ("A needs=A needs=A locked=pick", "told stands over final 1_1"),
+    ("A ends locked=pick", "choice1_1 over final 1_1"),
+    ("A needs=A needs=A ends job reads waits waits locked=pick", "told stands over told stands over, told final 1_1 beside 595"),
+    ("A B needs=B ends locked=pick", "told choice1_1 over need_help 2_1 needs=B"),
   ])
 }
 

@@ -266,6 +266,65 @@ test "open choice: an answer that sends no message is told at once to an agent t
   f.end()
 }
 
+test "open choice: an answer that comes before the store has the end of its agent's turn is told at once where that waits for its own work, and begins nothing else" (w : World) {
+  let beside = "A needs=A needs=A ends job reads waits waits "
+  po_stories(w, 2, [
+    ("A waits waits locked=pick", "told stands over, told waiting 600 the build"),
+    ("A waits waits locked=next,pick", "told stands over, told waiting 600 the build"),
+    (beside + "locked=next,pick", "told stands over told stands over, told final 1_1 beside 595"),
+    // (not where it asks a person alone, or one stopped what it waited for)
+    ("A needs=A needs=A locked=next,pick", "told stands over final 1_1"),
+    ("A waits waits locked=stop,pick", "told stands over none the build"),
+    ("A waits ends locked=stop,pick", "told choice_wait1_1 over none"),
+    (beside + "locked=stop,pick", "told stands over told stands over final 1_1"),
+  ])
+}
+
+test "open choice: of more answers than are told at once its agent is told the last ones, the newest as the last and how to follow them once, and the others with what it is next given" (w : World) {
+  // (whether the store lacks their index, and what lies between two of them: where nothing does they stand as they were kept)
+  for row in [(false, 1000), (true, 1000), (false, 0), (true, 0)] {
+    let f = app_fixture(w, "choices-many")
+    if row.0 { jno_must_run(f.db, "DROP INDEX card_choices_untold", []) }
+    for n in 1..<22 { jno_must_run(f.db, "INSERT INTO card_choices(thread,n,session,ts,viewer,option,at) SELECT 1,?1,key,'c-'||?1,'ada@example.com','answer '||?1,1000+?1*?2 FROM sessions", [base_codec::json_int(n), base_codec::json_int(row.1)]) }
+    let told = fn() -> Array[String] {
+      let (text, rows) = match choices(f.db, base_codec::json_str(f.key), 30000L) { Ok(v) => v; Err(e) => panic(e) }
+      for row in rows { jno_must_run(f.db, "UPDATE card_choices SET told_at=30000 WHERE n=?1", [sql_db::row_val(row, "n")]) }
+      let said = text.split("\nChosen: answer ")
+      let out : Array[String] = []
+      for i in 1..<said.length() { out.push(said[i].split("\n")[0]) }
+      out
+    }
+    let (first, next) = (told(), told())
+    debug_assert(first.length() == 20 && first[0] == "2" && first[19] == "21", "first " + first.join(" "))
+    debug_assert(next == ["1"], "then " + next.join(" "))
+    for text in [PICKED, "the build ended", PICKED, PICKED] { debug_assert(tell_agent(f.db, f.owner, f.key, text), "told") }
+    let (said, upto) = match pending_batches(f.db, f.owner.notices) { Ok(bs) if bs.length() == 1 => (bs[0].messages.join(""), bs[0].notices_upto); _ => panic("no batch") }
+    debug_assert(said.split(PICKED).length() == 2 && said.contains("the build ended"), "said " + said)
+    debug_assert(f.owner.notices.snapshot_through(f.key, upto).length() == 4, "all of them")
+    f.end()
+  }
+}
+
+test "open choice: an answer whose input was not read is told again after a later one that was, and by its time the later one holds" (w : World) {
+  let f = app_fixture(w, "choice-unread")
+  let run = Running::{ ..r2_make_run("cc", "turn-1", ["cc"]), steerable: true, queue: steer_queue("claude") }
+  f.owner.active.set(f.key, run)
+  let begun : Array[String] = []
+  for n in [1, 2] {
+    jno_must_run(f.db, "INSERT INTO card_choices(thread,n,session,ts,viewer,option,at) SELECT 1,?1,key,'c-'||?1,'ada@example.com','answer '||?1,?1*1000 FROM sessions", [base_codec::json_int(n)])
+    debug_assert(tell_agent(f.db, f.owner, f.key, PICKED) && pt_deliver(w, f.db, f.owner, f.key, [], begun, 3000L).is_ok() && run.input.try_recv() is Ok(Some(_)), "given")
+    debug_assert(batch_receipt(f.db, f.owner, f.key, "turn-1", n, BatchReceipt::Wrote, 3000L).is_ok(), "written")
+  }
+  debug_assert(batch_receipt(f.db, f.owner, f.key, "turn-1", 2, BatchReceipt::Echo, 3000L).is_ok() && begun.length() == 0, "the later one is read, and not the other")
+  let _ = f.owner.active.remove(f.key)
+  debug_assert(pt_deliver(w, f.db, f.owner, f.key, [], begun, 4000L).is_ok() && begun.length() == 1, "told again")
+  let said = begun[0]
+  debug_assert(said.contains("1.000000") && said.contains("Chosen: answer 1") && !said.contains("answer 2") && said.contains(PICKED), "said " + said)
+  // (so what it is told of picks is true of them in any order)
+  debug_assert(PICKED.contains(" the one made later (see at) holds") && !PICKED.contains("last"), PICKED)
+  f.end()
+}
+
 test "open choice: an answer that another station passes on, of a Comma connect or of the plugin a chat is in, is told its agent at work, and once" (w : World) {
   host_shim::set_world(w)
   let h = DsHarness::open("choice-passed-on")

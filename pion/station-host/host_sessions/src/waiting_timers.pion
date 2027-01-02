@@ -1147,9 +1147,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     _ => ()
   }
   let _ = owner.failover.allowance_reset_turns.remove(key)
-  // (what the turn before it would have been asked at once)
-  let asked_now = match own { Some(("nudge", _)) => Some(Nudging::asked_later(w, db, key, turn, last)); _ => None }
-  let body = if asked_now is Some(n) { n.asks() } else if own is Some((_, words)) { words } else if refill { after_allowance_words(last, srow) } else if retrying && text_column(last, "detail").starts_with("exited_retry:") { station_drivers::GO_ON_AFTER_EXITED } else if borrowing || (retrying && text_column(last, "detail").starts_with("network:")) { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
+  let body = if own is Some((_, words)) { words } else if refill { after_allowance_words(last, srow) } else if retrying && text_column(last, "detail").starts_with("exited_retry:") { station_drivers::GO_ON_AFTER_EXITED } else if borrowing || (retrying && text_column(last, "detail").starts_with("network:")) { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
     // (how it goes asked of one that keeps waiting without posting: silent_progress.pion)
     let now_wall = owner.wall_ms(w)
     match silent_progress(db, key, home_workspace(w, owner.data).unwrap_or(""), now_wall, owner.progress_reminded.get(key).unwrap_or(0L)) {
@@ -1185,7 +1183,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     Ok(_) => {
       owner.active[key].thread_id = tid_live
       clear_silent_wait(owner, key)
-      if let Some(n) = asked_now { owner.nudging.set(key, n) }
+      if own is Some(("nudge", _)) { owner.nudging.set(key, Nudging::asked_later(db, key, last)) }
     }
   }
   false

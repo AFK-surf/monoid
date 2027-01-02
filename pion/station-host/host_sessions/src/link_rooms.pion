@@ -365,15 +365,22 @@ fn link_untouched(db : sql_db::Db, owner : TurnOwner, room : LinkRoom) -> Bool {
   match autoarchive_has_pending_delivery(db, k) { Ok(pending) => !pending; Err(_) => false }
 }
 
-/// What a turn of a session took in, before it is let go of: one that took nothing but its room's own wakes, or the
-/// fixed sentences of the plugins bound to it (plugin_chats.pion), owes no state.
+/// Whether a notice of session `key` is one of its room's own wakes, or a fixed sentence of the plugins bound to it
+/// (plugin_chats.pion): that there is news, which says nothing of its chat.
+fn link_wakes(owner : TurnOwner, key : String) -> (String) -> Bool {
+  let room = owner.link.rooms.get(key)
+  let tools = match plugin_tools_of(owner) { Some(t) if t.bound.wakes(key) => Some(t); _ => None }
+  fn(text : String) -> Bool {
+    (match room { Some(r) => r.is_wake(text); None => false }) || (match tools { Some(t) => t.bound.is_wake(key, text); None => false })
+  }
+}
+
+/// What a turn of a session took in, before it is let go of: one that took nothing but such news owes no state.
 fn link_took(owner : TurnOwner, key : String, turn : String, pending : PendingInput, first : Bool) -> Unit {
   let room = owner.link.rooms.get(key)
   let tools = match plugin_tools_of(owner) { Some(t) if t.bound.wakes(key) => Some(t); _ => None }
   if room.is_none() && tools.is_none() { return }
-  let is_wake = fn(text : String) -> Bool {
-    (match room { Some(r) => r.is_wake(text); None => false }) || (match tools { Some(t) => t.bound.is_wake(key, text); None => false })
-  }
+  let is_wake = link_wakes(owner, key)
   let mut only = pending.deliveries.length() == 0 && pending.choices.length() == 0 && pending.widgets.length() == 0 && !pending.moved && pending.notices_upto > 0L
   if only {
     for note in owner.notices.pending.get(key).unwrap_or([]) {
@@ -396,24 +403,18 @@ fn link_turn_owes(db : sql_db::Db, owner : TurnOwner, key : String, turn : Strin
   let k = base_codec::json_str(key)
   let id = base_codec::json_str(turn)
   match db.first("SELECT rowid AS r FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NULL", [id, k]) { Ok(Some(_)) => (); _ => return true }
-  let before = match db.first("SELECT declared,need,about_thread,about_n,about_ts,wait_seconds,wait_for,wait_watch,ended_at,outcome FROM turns WHERE session_key=?1 AND id!=?2 AND kind!='title' AND ended_at IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1", [k, id]) {
-    Ok(Some(r)) => r
-    Ok(None) => return link_turn_done(db, key, turn)
+  // (a wait at its account's cap is no turn)
+  let before = match db.first("SELECT * FROM turns WHERE session_key=?1 AND id!=?2 AND kind!='title' AND ended_at IS NOT NULL AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC, rowid DESC LIMIT 1", [k, id]) {
+    Ok(before) => before
     Err(_) => return true
   }
-  if text_column(before, "declared") == "" {
-    return if text_column(before, "outcome") == "completed" { false } else { link_turn_done(db, key, turn) }
+  let state = match before {
+    Some(r) if text_column(r, "declared") != "" => with_wait_beside(r)
+    Some(r) if text_column(r, "outcome") == "completed" => return false
+    _ => state_row(base_codec::json_obj([("declared", base_codec::json_str("all_done"))]))
   }
-  stands_as(db, key, turn, before, now_ms) is Err(_)
-}
-
-/// Ends the turn as done. Whether it could not, and so still owes its state.
-fn link_turn_done(db : sql_db::Db, key : String, turn : String) -> Bool {
-  db.run_outflow_session(
-    "UPDATE turns SET declared='all_done' WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NULL",
-    [base_codec::json_str(turn), base_codec::json_str(key)],
-    key,
-  ) is Err(_)
+  let _ = ends_as(db, owner, key, turn, state, now_ms)
+  false
 }
 
 /// The agent's turn is over: what it read of its room is its own from now on.

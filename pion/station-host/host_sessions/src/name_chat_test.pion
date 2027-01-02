@@ -83,6 +83,28 @@ test "an untitled chat is one nobody named that a person spoke in, none of its o
   db.close()
 }
 
+test "a chat that waits is not asked for its name, beside what it asks a person too: the turn that asks would end that wait" (w : World) {
+  for waits in [false, true] {
+    let f = app_fixture(w, "names")
+    let (db, owner, key) = (f.db, f.owner, f.key)
+    for sql in [
+      "DELETE FROM thread_sessions WHERE thread=2",
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1.2','person','lin@example.com','build it',1000)",
+      "UPDATE turns SET thread=1,outcome='completed',ended_at=2000,declared='need_help',need='which key'",
+    ] { jno_must_run(db, sql, []) }
+    if waits { owner.failover.turn_ends.kept_waits.set(key, "turn-1"); arm_kept_wait(owner, key, 600L, 2000L) }
+    // (whether it is to be asked is all that is looked at: the store takes no turn)
+    rn_store_full(db)
+    scope(w, fn(s : Scope) -> Unit {
+      let engine = r2_test_engine(f.dir, owner.events)
+      debug_assert(!name_untitled_after(w, s, engine, db, owner, key, "turn-1", 1L, "1.2"), "none begins")
+      engine.close()
+    })
+    debug_assert(owner.asked_to_name.contains(key) != waits && owner.waiting.contains(key) == waits, "waits: " + waits.to_string())
+    f.end()
+  }
+}
+
 test "askToName is on unless config.json says false" {
   debug_assert(ask_to_name(base_codec::json_obj([])), "on by default")
   debug_assert(!ask_to_name(base_codec::json_obj([("askToName", base_codec::json_bool(false))])), "off")

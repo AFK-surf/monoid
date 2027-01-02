@@ -116,11 +116,11 @@ fn NudgeLaterRig::newest(self : NudgeLaterRig) -> String { text_column(ma_row(se
 
 fn nl_must(got : String, want : String, why : String) -> Unit { debug_assert(got == want, why + ": " + got) }
 
-// `owner`'s process has begun the one turn that asks, the `count`th in a row, in the words `asks`. The turn's id.
-fn NudgeLaterRig::asked(self : NudgeLaterRig, owner : TurnOwner, count : Int, why : String, asks~ : String = station_drivers::NUDGE) -> String {
+// `owner`'s process has begun the one turn that asks, the `count`th in a row. The turn's id.
+fn NudgeLaterRig::asked(self : NudgeLaterRig, owner : TurnOwner, count : Int, why : String) -> String {
   let launched = bpr_launched(self.launched)
   // (they stand in the line its agent is given, after the time they were given at)
-  let words = base_codec::json_stringify(base_codec::json_str("\n" + asks))
+  let words = base_codec::json_stringify(base_codec::json_str("\n" + station_drivers::NUDGE))
   debug_assert(launched.length() == 1 && launched[0].starts_with("s1:claude:false:") && launched[0].contains(words.slice(1, words.length() - 1)), why + ", it is asked for its state: " + launched.join("|"))
   let turn = self.newest()
   nl_must(self.turn(turn), "nudge under way", why)
@@ -251,18 +251,6 @@ test "asked later: a job's turn too, which keeps the question a person has yet t
       rig.over(s, how)
       nl_must(rig.turn("t1"), "job completed need_help", how + ", it asks as before")
       let _ = rig.asked(rig.goes_on(s, how), 1, how)
-    })
-  }
-}
-
-test "asked later: a turn that put up a card that has people choose, told of that, and so told once it says that it needs them" (w : World) {
-  for how in NL_WAYS {
-    nl_run(w, "choice-" + how, "message", fn(s, rig) {
-      rig.put("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,2,'message','2.1','agent','s1','Which way?','" + OC_ASKS + "',1500)")
-      rig.over(s, how)
-      nl_must(rig.turn("t1"), "message" + NL_LATER, how)
-      let turn = rig.asked(rig.goes_on(s, how), 1, how, asks="Your turn ended without a state: " + open_choice_words(app_json(OC_ASKS)))
-      debug_assert(says_state_in_tx(rig.db, "s1", turn, said_state("need_help"), 0L) is Ok(Stands(_, _)), how + ": told again")
     })
   }
 }

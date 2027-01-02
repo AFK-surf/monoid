@@ -58,7 +58,7 @@ fn keep_runtime_session(db : sql_db::Db, key : String, id : base_codec::Json) ->
 }
 
 // `startTurnFor`: turn `args[0]` of session `args[1]` begins, of kind `args[2]`, for whom `args[3]` says (`profile`,
-// `person`, `thread`). With it are kept the end the turn before it is owed (`args[5]`, `OwedEnds::said`), first, and,
+// `person`, `thread`), and whether its chat stands as it `stood` (open_choice.pion). With it are kept the end the turn before it is owed (`args[5]`, `OwedEnds::said`), first, and,
 // where `args[6]` asks, that its session is at work: a turn that is here and that nothing ran, its process gone by
 // then, is one cut off as the next sees it. Quiet (`args[4]`), its session is told of only for an end that was owed.
 fn keep_turn_start(
@@ -78,7 +78,7 @@ fn keep_turn_start(
       key,
     )?
     turn_marked_in_tx(t, turn, false)?
-    carries_put_off(t, key, turn, kind, prop(by, "picks") is Bool(true))?
+    carries_put_off(t, key, turn, kind, prop(by, "stood") is Bool(true))?
     // (the job runs a turn before it took and left unsettled, saying no state: this one goes on with them)
     let _ = job_runs::job_runs_inherit(job_runs::RunsDb::of(t), key, turn, kind)?
     if arg(args, 6) is Bool(true) {

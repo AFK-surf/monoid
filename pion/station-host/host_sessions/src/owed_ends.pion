@@ -137,6 +137,14 @@ fn OwedEnds::wait_stopped(self : OwedEnds, key : String, way~ : Bool = false) ->
   true
 }
 
+// The card `picked` (thread, number), which the agent of `key` put up, is closed with a choice, in the words `chosen`: those are what a turn that ends asking with
+// it needed, as where the store has that end.
+fn OwedEnds::chosen(self : OwedEnds, key : String, picked : (Int64, Int64), chosen : String) -> Unit {
+  let o = match self.by.get(key) { Some(o) if o.state is Obj(_) => o; _ => return }
+  let about = base_codec::json_stringify(prop(o.state, "about_thread")) + "_" + base_codec::json_stringify(prop(o.state, "about_n"))
+  if about == picked.0.to_string() + "_" + picked.1.to_string() { o.state = with_key(o.state, "need", base_codec::json_str(chosen)) }
+}
+
 // Ends `turn` of `key`, its session idle; owed where the store does not take it.
 fn SessionEngine::end_or_owe(
   self : SessionEngine, key : String, turn : String, status : String, detail : base_codec::Json, at : Int64,

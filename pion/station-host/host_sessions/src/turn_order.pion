@@ -57,7 +57,7 @@ fn SteerQueue::read_at(self : SteerQueue, seq : Int) -> Int64 { self.echoes.get(
 
 /// That the agent of `turn` read something, the number `at`, in the write `t` that notes what it was: what the turn declared before is let
 /// go of, for a turn under way. (One that is over ended by what it had said.) `picks`: whether that was word of its cards' picks alone, which
-/// only puts a state off (open_choice.pion). None: not known.
+/// only puts a state off (open_choice.pion). None: no more than what goes along with that, or not known. What was put off stays so then.
 fn read_in_tx(t : sql_db::Db, key : String, turn : String, at : Int64, picks~ : Option[Bool] = None) -> Result[Unit, sql_db::SqlError] {
   if turn == "" || at <= 0L { return Ok(()) }
   can_put_off(t)?

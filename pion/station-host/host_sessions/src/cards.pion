@@ -273,11 +273,12 @@ pub let CLOSED_CARD_AFTER_SQL : String =
 " OR EXISTS(SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND card IS NOT NULL)" +
 " OR EXISTS(SELECT 1 FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND options IS NOT NULL) AS ended"
 
+// (the last ones, where there are more: of two that go against each other the later one holds, open_choice.pion `PICKED`. Two of one time stand as they were kept)
 pub let UNTOLD_CARD_CHOICES_SQL : String =
-"SELECT thread, n, ts, viewer, option, at FROM card_choices INDEXED BY card_choices_untold WHERE session = ?1 AND told_at IS NULL ORDER BY at LIMIT 20"
+"SELECT thread, n, ts, viewer, option, at FROM card_choices INDEXED BY card_choices_untold WHERE session = ?1 AND told_at IS NULL ORDER BY at DESC, rowid DESC LIMIT 20"
 
 let UNTOLD_CARD_CHOICES_FALLBACK_SQL : String =
-"SELECT thread, n, ts, viewer, option, at FROM card_choices WHERE session = ?1 AND told_at IS NULL ORDER BY at LIMIT 20"
+"SELECT thread, n, ts, viewer, option, at FROM card_choices WHERE session = ?1 AND told_at IS NULL ORDER BY at DESC, rowid DESC LIMIT 20"
 
 fn card_posts_ready_in_tx(t : sql_db::Db, thread_j : base_codec::Json) -> Result[Bool, sql_db::SqlError] {
   if !t.has_schema("table", "card_post_meta")? || !t.has_schema("table", "card_post_scopes")? {
@@ -569,7 +570,8 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
     (_, _, Some(_), None) => Some(fn(_ : sql_db::Db, _ : Option[String]) -> Result[Unit, sql_db::SqlError] { Ok(()) })
     _ => None
   }
-  let r = close_card_in_tx_db_matched(db, tid_i64, n_i64, label, viewer, now_ms, option_id, hooks=hooks, chosen_words=fn(label : String) -> String { words.tr("station.card.chosen", [("option", label)]) }, told=read, within=within)
+  let chosen_words = fn(label : String) -> String { words.tr("station.card.chosen", [("option", label)]) }
+  let r = close_card_in_tx_db_matched(db, tid_i64, n_i64, label, viewer, now_ms, option_id, hooks=hooks, chosen_words~, told=read, within=within)
   match r {
     Ok((card_ts, kept_label, matched_id)) => {
       match (mcp_card, owner) {
@@ -610,7 +612,7 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
       match label_row { Some((p, _)) if card_ts != "" => label_share_done(w, db, owner, p, matched_id == Some("confirm"), viewer); _ => () }
       if card_ts != "" {
         // (in a connect plugin's thread its plugin is told the choice: plugin_connect_peer.pion)
-        match owner { Some(o) => { plugin_card_answered(db, home_workspace(w, o.data).unwrap_or(""), tid_i64, n_i64, kept_label); picks_told(db, o, [(tid_i64, n_i64)]) }; None => () }
+        match owner { Some(o) => { plugin_card_answered(db, home_workspace(w, o.data).unwrap_or(""), tid_i64, n_i64, kept_label); picks_told(db, o, [(tid_i64, n_i64)], chosen=chosen_words) }; None => () }
         match owner {
           Some(o) => group_notify_card_ended(o.group_bridge, db, home_workspace(w, o.data).unwrap_or(""), tid_i64, card_ts)
           None => ()
@@ -672,7 +674,9 @@ fn choices(
   let all_rows = match db.all(sql, [key]) { Ok(xs) => xs; Err(e) => return Err(e.message) }
   let rows : Array[Map[String, base_codec::Json]] = []
   let with_process = match written_steers_with(db, held, only=Some(key)) { Ok(m) => m; Err(e) => return Err(e.message) }
-  for row in all_rows {
+  // (told in the order they were made)
+  for i in 0..<all_rows.length() {
+    let row = all_rows[all_rows.length() - 1 - i]
     if !in_flight_row(running, row, false, choice=true) && !with_process.contains(written_ref_key(key, 2, row)) { rows.push(row) }
   }
   if rows.length() == 0 {

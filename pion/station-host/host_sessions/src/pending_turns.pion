@@ -478,8 +478,11 @@ fn InputBatch::words_of(self : InputBatch, db : sql_db::Db, row : Map[String,bas
 }
 
 fn InputBatch::add_notices(self : InputBatch, notes : Array[InboxNotice]) -> Unit {
+  let mut picked = false
   for note in notes {
-    self.messages.push(station_notice_message(note))
+    // (of several picks once: it says how all of them are to be followed)
+    if !(picked && note.text == PICKED) { self.messages.push(station_notice_message(note)) }
+    if note.text == PICKED { picked = true }
     self.notices_upto = note.id
   }
 }
@@ -512,7 +515,7 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
       let snap_notices = owner.notices.snapshot_through(key, pending.notices_upto)
       let bound_runs = owner.notices.runs_through(key, pending.notices_upto)
       link_took(owner, key, run.turn, pending, first)
-      let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn,name=run.queue.id,read_at=run.queue.given_at())?
+      let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn,name=run.queue.id,read_at=run.queue.given_at(),is_wake=link_wakes(owner, key))?
       owner.failover.spans.sends.written(key, pending.deliveries)
       run.pending = None
       let cmft_frames : Array[CmftFrameToken] = []
@@ -623,8 +626,8 @@ fn handle_turn_steer_rejected(db : sql_db::Db, owner : TurnOwner, key : String, 
 // one were not handed in with it. `read` false: its process has yet to read them, so what is owed of them stays owed
 // (opener_owed.pion). `name`: what it was written under, "" not known. `read_at`: the number it was read with (turn_order.pion), 0 not known.
 // `in_tx`: where it is notices alone too, those kept in the store, which are else taken in memory whatever it says: refused, or
-// yet to be put there, it is to be handed in again.
-fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false, after~ : Int64 = 0L, read~ : Bool = true, name~ : String = "", read_at~ : Int64 = 0L, in_tx~ : Bool = false) -> Result[Option[LeftToTake],sql_db::SqlError] {
+// yet to be put there, it is to be handed in again. `is_wake`: which notices are news of its room or a plugin alone (link_rooms.pion `link_wakes`).
+fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false, after~ : Int64 = 0L, read~ : Bool = true, name~ : String = "", read_at~ : Int64 = 0L, in_tx~ : Bool = false, is_wake~ : (String) -> Bool = fn(_ : String) -> Bool { false }) -> Result[Option[LeftToTake],sql_db::SqlError] {
   let (now, k) = (sql_db::int64_to_json(at), base_codec::json_str(key))
   let held = notices.snapshot_through(key,pending.notices_upto,after~)
   let notes = if read { held } else { [] }
@@ -643,7 +646,7 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     let clear_l = delivery_clear_held_sql(t, "letter_deliveries")?
     // (kept with it: its turn, and the number it was read with there. A move to another station goes by both, handoff_owed.pion)
     for its in ["deliveries", "letter_deliveries"] { if !t.has_column(its, "turn_seq")? { station_store::ensure_turn_seq_columns(t)? } }
-    read_in_tx(t, key, turn, read_at, picks=if read { only_picks(pending, notes) } else { None })?
+    read_in_tx(t, key, turn, read_at, picks=if read { only_picks(pending, notes, is_wake) } else { None })?
     for item in pending.deliveries {
       let args = [now,k,item.thread,item.n,base_codec::json_str(turn),sql_db::int64_to_json(read_at)]
       if item.letter {

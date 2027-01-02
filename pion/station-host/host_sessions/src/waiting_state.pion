@@ -104,7 +104,13 @@ fn stands_as(db : sql_db::Db, key : String, turn : String, before : Map[String, 
   // (a new conversation it asked for is that turn's own to ask)
   let need = if text_column(before, "declared") == "waiting" && needs_afresh(before) { base_codec::json_null() } else { col("need") }
   let row = [base_codec::json_str(turn), base_codec::json_str(key), col("declared"), need, col("about_thread"), col("about_n"), col("about_ts"), stands_for(before, now_ms), col("wait_for"), col("wait_watch")]
-  let beside = if has_wait_beside(before) { row.push(col("wait_seconds")); ",put_off=json_insert(COALESCE(put_off,'{}'),'$.wait_seconds',?11)" } else { "" }
+  let beside = if has_wait_beside(before) {
+    for name in ["wait_seconds", "ended_at"] { row.push(col(name)) }
+    ",put_off=json_insert(COALESCE(put_off,'{}'),'$.wait_seconds',?11,'$.ended_at',?12)"
+  } else if text_column(before, "declared") == "waiting" && failed_or_as_one(before) {
+    // (to try that one again, which is no word of its agent: open_choice.pion `SAID_NONE`)
+    ",put_off=json_set(COALESCE(put_off,'{}'),'$.again',1)"
+  } else { "" }
   db.run_outflow_session("UPDATE turns SET declared=?3,need=?4,about_thread=?5,about_n=?6,about_ts=?7,wait_seconds=?8,wait_for=?9,wait_watch=?10" + beside + " WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", row, key)
 }
 
