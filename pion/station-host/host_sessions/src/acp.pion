@@ -165,8 +165,16 @@ fn acp_refusal(run : AcpRun, method : String, error : base_codec::Json) -> Strin
 // A turn on `p`: its session opened first where none is open on it, then the prompt given (`prompt` "" for a turn already
 // under way on a process taken up, adopt_turn.pion: nothing written, its answer read as whatever prompt's it is).
 // `stop` cancels the process (second stop / shutdown / eviction); `input.stop` cancels the running turn via
-// `session/cancel`, giving the process `stop_grace_ms` (default `STOP_GRACE_MS`) to answer before ending it.
+// `session/cancel`, giving the process `stop_grace_ms` (default `STOP_GRACE_MS`) to answer before ending it. A turn whose
+// prompt was given says, before its end is told, what model the process is on by then.
 fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken, retry_open~ : Bool = false, force_fold~ : Bool = false, skills_dir~ : Option[String] = None, stop_grace_ms~ : Int64 = STOP_GRACE_MS, grok_setup~ : Option[String] = None, fail_kind~ : Array[TurnFailKind] = []) -> Result[Unit,String] {
+  let result = acp_exchanged(w,p,spec,prompt,input,stop,retry_open,force_fold,skills_dir,stop_grace_ms,grok_setup,fail_kind)
+  let model = p.runs()
+  if !p.opening && model != "" { let _ = input.report(Request::RanModel(input.key,input.turn,model)) }
+  result
+}
+
+fn acp_exchanged(w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken, retry_open : Bool, force_fold : Bool, skills_dir : Option[String], stop_grace_ms : Int64, grok_setup : Option[String], fail_kind : Array[TurnFailKind]) -> Result[Unit,String] {
   if prompt != "" {
     p.last_said = ""
     p.said_in_msg = ""

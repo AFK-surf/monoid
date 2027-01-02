@@ -291,6 +291,8 @@ pub enum Request {
   // Just before the end of a turn that failed: the run its runner said it is, "" for one that marks no stop
   // (stop_ended.pion).
   FailedOn(String,String,String)
+  // Just before the end of a turn: the model it ran on, as its process says it (run_changed.pion `model_told`).
+  RanModel(String,String,String)
   // Unified turn-end settlement: (key, turn, error, fail_kind).
   Ended(String,String,Option[String],TurnFailKind)
   // A Codex login of this station's renewed by the Codex running on it ("": done; else why not).

@@ -125,6 +125,7 @@ fn request_name(req : Request) -> String {
     Request::Read(_, _) => "Read"
     Request::SteerRejected(_, _) => "SteerRejected"
     Request::FailedOn(_, _, _) => "FailedOn"
+    Request::RanModel(_, _, _) => "RanModel"
     Request::Ended(_, _, _, _) => "Ended"
     Request::Renewed(_, _) => "Renewed"
     Request::Hold(_, _) => "Hold"

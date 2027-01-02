@@ -1,0 +1,243 @@
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_sys"
+
+// How a turn ended is put down to the model that its process says it was on (acp.pion `acp_exchange`, run_changed.pion
+// `model_told`): a process used again for a chat that names no model may still be on the one it had, whatever that chat
+// would start with by then.
+
+// A Grok or an Antigravity CLI that offers `models`, on the first of them. It opens a session where `opens` says so, goes
+// over to another model that it is asked for where `takes` does, and by itself with a prompt where `turns_to` names one.
+// It ends a prompt as `ends` says ("" as it should, else refused with these words), never where that is "-".
+struct RmtCli {
+  io : ScriptedIo
+  on : Array[String]
+  opens : Array[Bool]
+  takes : Array[Bool]
+  turns_to : Array[String]
+  ends : Array[String]
+}
+
+fn rmt_cli(runtime : String, models : Array[String]) -> RmtCli {
+  let on = [models[0]]
+  let opens = [true]
+  let takes = [true]
+  let turns_to = [""]
+  let ends = [""]
+  let says = fn() -> String {
+    if runtime == "grok" {
+      "\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"" + on[0] + "\",\"options\":[{\"value\":\"" + models.join("\"},{\"value\":\"") + "\"}]}]"
+    } else {
+      "\"models\":{\"currentModelId\":\"" + on[0] + "\",\"availableModels\":[{\"modelId\":\"" + models.join("\"},{\"modelId\":\"") + "\"}]}"
+    }
+  }
+  let io = ScriptedIo::new([], fn(line : String) -> Option[String] {
+    let asked = pjson(line)
+    let params = prop(asked, "params")
+    let answer = match field(asked, "method") {
+      "session/new" | "session/load" => if opens[0] { "\"result\":{\"sessionId\":\"s-1\"," + says() + "}" } else { "\"error\":{\"code\":-32603,\"message\":\"no session\"}" }
+      "session/set_model" | "session/set_config_option" => if takes[0] {
+        on[0] = field(params, if runtime == "grok" { "value" } else { "modelId" })
+        "\"result\":{" + says() + "}"
+      } else {
+        "\"error\":{\"code\":-32603,\"message\":\"busy\"}"
+      }
+      "session/prompt" if ends[0] == "-" => return None
+      "session/prompt" if ends[0] != "" => "\"error\":{\"code\":429,\"message\":\"" + ends[0] + "\"}"
+      "session/prompt" => "\"result\":{\"stopReason\":\"end_turn\"}"
+      _ => "\"result\":{}"
+    }
+    let update = if field(asked, "method") == "session/prompt" && turns_to[0] != "" {
+      on[0] = turns_to[0]
+      "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s-1\",\"update\":{\"sessionUpdate\":\"config_option_update\"," + says() + "}}}\n"
+    } else {
+      ""
+    }
+    Some(update + "{\"jsonrpc\":\"2.0\",\"id\":\"" + field(asked, "id") + "\"," + answer + "}")
+  })
+  RmtCli::{ io, on, opens, takes, turns_to, ends }
+}
+
+fn rmt_kind(runtime : String) -> station_drivers::RuntimeKind {
+  if runtime == "grok" { station_drivers::RuntimeKind::Grok } else { station_drivers::RuntimeKind::Agy }
+}
+
+// What was told of the turns' models since it was last asked.
+fn rmt_told(input : RunnerInput) -> Array[(String, String, String)] {
+  let told : Array[(String, String, String)] = []
+  for r in rdl_drain_requests(input.sessions) { match r { RanModel(key, turn, model) => told.push((key, turn, model)); _ => () } }
+  told
+}
+
+// An account `ac` of `runtime` that may run `models`, set to `set_to`.
+fn rmt_config(runtime : String, models : Array[String], set_to : String) -> String {
+  let listed = "[\"" + models.join("\",\"") + "\"]"
+  "{\"profiles\":[{\"id\":\"ac\",\"name\":\"ac\",\"runtime\":\"" + runtime + "\",\"home\":\"homes/ac\",\"access\":{\"kind\":\"subscription\"},\"thirdPartyModels\":true,\"model\":\"" + set_to + "\",\"models\":" + listed + ",\"modelPolicy\":\"allowlist\",\"allowedModels\":" + listed + "}]}"
+}
+
+fn rmt_check(models : Array[String]) -> String { "{\"state\":\"ok\",\"account\":\"ac@example.com\",\"models\":[\"" + models.join("\",\"") + "\"]}" }
+
+test "a turn's end is put down to the model that its process was on, whatever its chat would start with by then" (w : World) {
+  station_sys::set_world(w)
+  // Each: the runtime, the model that its process is on and the group it counts for, the model that the chat would start
+  // with by its next turn and that one's group.
+  for k in [
+    ("grok", "grok-5", "grok", "vendor/1", "grok-3p"), ("grok", "vendor/1", "grok-3p", "grok-5", "grok"),
+    ("agy", "gemini-2.5-pro", "gemini", "claude-opus-4-5", "3p"), ("agy", "claude-opus-4-5", "3p", "gemini-2.5-pro", "gemini"),
+  ] {
+    let (runtime, had, had_group, next, next_group) = k
+    // (the process goes over to that one: Grok where the chat names it by then, else nobody asks it to; an Antigravity CLI
+    // is asked to with each turn, and may refuse)
+    for goes_over in [false, true] {
+      // (how that turn ends: at a limit, or as it should)
+      for words in ["rate limit exceeded", ""] {
+        let what = runtime + " on " + had + (if goes_over { ", then " } else { ", not " }) + next + ", ends \"" + words + "\": "
+        let (dir, engine, db) = rpf_station("ran-model", rmt_config(runtime, [had, next], next))
+        debug_assert(station_sys::mkdir_p(dir + "/homes/ac"), "its home")
+        rpf_insert_session(db, dir, "s-own", 1L, "ac", 1)
+        debug_assert(db.exec("UPDATE sessions SET runtime='" + runtime + "',model=NULL").is_ok() && db.exec("UPDATE threads SET title='Named'").is_ok(), "it names none")
+        let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+        let clock = ActorClock::new(MW_NOW, 5000L)
+        let runs = warm_input("")
+        let owner = TurnOwner::{ ..wt_test_owner(dir), box: runs.sessions, port: 39999, hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: Some(launches), suppress_host_daemons: true }) }
+        let limits = fn() -> String { let out : Array[String] = []; for g in ["", had_group, next_group] { if fo_spent_row(db, "ac@example.com", g) is Some(_) { out.push(g) } }; out.join(",") }
+        let row = fn() -> Map[String, base_codec::Json] { ma_row(db, "SELECT * FROM sessions WHERE key='s-own'") }
+        let cli = rmt_cli(runtime, [had, next])
+        let spec = warm_spec(rmt_kind(runtime))
+        let p = AcpProcess::new(cli.io.io(), spec, runs, AgyState::unwatched())
+        // (a turn of the chat on that process; what it would start with)
+        let turn = fn(s : Scope, id : String) -> String {
+          r2_seed_turn(db, "s-own", id, "ac", "message", clock.now_wall())
+          debug_assert(start_runner(w, s, engine, db, owner, row(), "s-own", id, "hi", false).is_ok(), what + id + " begins")
+          let begun = owner.failover.turn_ends.ran["s-own"].1
+          let input = RunnerInput::{ ..runs, key: "s-own", turn: id, model: asked_model(w, db, dir, row()) }
+          let failed = [TurnFailKind::Other]
+          let ended = acp_exchange(None, p, spec, rdl_prompt_json("hi"), input, input.stop, fail_kind=failed)
+          for r in rmt_told(input) { model_told(owner, r.0, r.1, r.2) }
+          clock.advance(5000L)
+          if ended.is_ok() { debug_assert(db.exec("UPDATE turns SET declared='all_done' WHERE id='" + id + "'").is_ok(), "its end") }
+          let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "s-own", id, match ended { Err(e) => Some(e); Ok(_) => None }, dir, clock.now_wall(), clock.now_mono(), fail_kind=failed[0])
+          debug_assert(!owner.active.contains("s-own"), what + id + " is over")
+          begun
+        }
+        scope(w, fn(s : Scope) -> Unit {
+          bpr_launcher(s, launches, Channel::new(8))
+          // (only the one it is on is listed as its process starts)
+          fo_set_status(db, "ac", rmt_check([had]), "")
+          let before = row()
+          debug_assert(turn(s, "t-1") == had && cli.on[0] == had && limits() == "", what + "it starts with the one it has")
+          fo_set_status(db, "ac", rmt_check([had, next]), "")
+          if goes_over && runtime == "grok" { debug_assert(db.exec("UPDATE sessions SET model='" + next + "'").is_ok(), "chosen") }
+          debug_assert(warm_signature(spec.runtime, before) == warm_signature(spec.runtime, row()), what + "the same process goes on")
+          if words == "" { for g in [had_group, next_group] { owner.failover.mark_spent_for_limit(db, "ac@example.com", false, false, "rate limit exceeded", clock.now_wall(), group=g) } }
+          clock.advance(5000L)
+          cli.takes[0] = goes_over
+          cli.ends[0] = words
+          debug_assert(turn(s, "t-2") == next, what + "what its chat would start with by then")
+          let (ran, ran_group, other_group) = if goes_over { (next, next_group, had_group) } else { (had, had_group, next_group) }
+          debug_assert(cli.on[0] == ran, what + "its process is on " + cli.on[0])
+          debug_assert(limits() == (if words == "" { other_group } else { ran_group }), what + "the limits are of: " + limits())
+          launches.close()
+        })
+        engine.close()
+        let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+      }
+    }
+  }
+}
+
+test "a process tells the model of each turn that it was prompted for, as it is on by the end, taken up by the next station too" (w : World) {
+  station_sys::set_world(w)
+  for k in [("grok", "vendor/1", "grok-5"), ("agy", "claude-opus-4-5", "gemini-2.5-pro")] {
+    let (runtime, had, next) = k
+    let spec = warm_spec(rmt_kind(runtime))
+    let input = warm_input("")
+    // (a turn that asks for `asked`, on a process that starts on `had` and ends it as `ends` says)
+    let turn = fn(ends : String, asked : String) -> (AcpProcess, Bool, Array[(String, String, String)]) {
+      let cli = rmt_cli(runtime, [had, next])
+      cli.ends[0] = ends
+      let p = AcpProcess::new(cli.io.io(), spec, input, AgyState::unwatched())
+      let ended = acp_exchange(None, p, spec, rdl_prompt_json("hi"), RunnerInput::{ ..input, model: asked }, input.stop)
+      (p, ended.is_ok(), rmt_told(input))
+    }
+    for ends in ["", "rate limit exceeded"] {
+      for asked in ["", next] {
+        let (_, ok, told) = turn(ends, asked)
+        debug_assert(ok == (ends == "") && told == [("chat:k", "t-1", if asked == "" { had } else { next })], runtime + " asked for \"" + asked + "\", ends \"" + ends + "\": " + told.length().to_string() + " told")
+      }
+    }
+    // (none where it was not prompted: the station's tools are elsewhere by then, and its session does not open again)
+    let cli = rmt_cli(runtime, [had, next])
+    let p = AcpProcess::new(cli.io.io(), spec, input, AgyState::unwatched())
+    debug_assert(acp_exchange(None, p, spec, rdl_prompt_json("hi"), input, input.stop).is_ok() && rmt_told(input).length() == 1, runtime + ": its first turn")
+    cli.opens[0] = false
+    let moved = RunnerInput::{ ..input, mcp_url: "http://127.0.0.1:2/mcp" }
+    debug_assert(acp_exchange(None, p, spec, rdl_prompt_json("hi"), moved, input.stop).is_err() && rmt_told(input).length() == 0, runtime + ": none where it was not prompted")
+    // (its turn still under way as the station stops, followed to its end by the next one: as its snapshot says; of one left
+    // by a crash, with none, nobody knows)
+    let (left, _, _) = turn("-", "")
+    for snap in [pjson(left.snapshot("r-1")), base_codec::json_null()] {
+      let ends = ScriptedIo::new(["{\"jsonrpc\":\"2.0\",\"id\":\"" + left.owner + "\",\"result\":{\"stopReason\":\"end_turn\"}}"], fn(_ : String) -> Option[String] { None })
+      let p = AcpProcess::new(ends.io(), spec, input, AgyState::unwatched())
+      p.take(snap, "s-1", input.mcp_url, true)
+      let ended = acp_exchange(None, p, spec, "", input, input.stop)
+      let told = rmt_told(input)
+      debug_assert(ended.is_ok() && ends.given.length() == 0, runtime + ": followed to its end")
+      debug_assert(told == (if snap is Null { [] } else { [("chat:k", "t-1", had)] }), runtime + ": the next station is told " + told.length().to_string())
+    }
+  }
+  // (Grok goes over to another by itself while its turn runs: what it is on by the end)
+  let cli = rmt_cli("grok", ["vendor/1", "grok-5"])
+  cli.turns_to[0] = "grok-5"
+  let (spec, input) = (warm_spec(station_drivers::RuntimeKind::Grok), warm_input(""))
+  let p = AcpProcess::new(cli.io.io(), spec, input, AgyState::unwatched())
+  debug_assert(acp_exchange(None, p, spec, rdl_prompt_json("hi"), input, input.stop).is_ok() && rmt_told(input) == [("chat:k", "t-1", "grok-5")], "the one it went over to")
+}
+
+test "a model told of a turn that is not the one under way changes nothing" {
+  let owner = wt_test_owner("/tmp/none")
+  owner.active.set("s-own", r2_make_run("ac", "t-2", ["ac"]))
+  owner.failover.turn_ends.ran.set("s-own", ("ac", "grok-5"))
+  for late in [("s-own", "t-1"), ("s-other", "t-2")] { model_told(owner, late.0, late.1, "vendor/1") }
+  debug_assert(owner.failover.turn_ends.ran["s-own"] == ("ac", "grok-5") && owner.failover.turn_ends.ran.length() == 1, "as it was")
+  model_told(owner, "s-own", "t-2", "vendor/1")
+  debug_assert(owner.failover.turn_ends.ran["s-own"] == ("ac", "vendor/1"), "its own")
+}
+
+test "at a limit of another provider's model on Grok its chat is told when it is back by upstream's words alone" (w : World) {
+  station_sys::set_world(w)
+  let week = base_codec::json_stringify(grok_usage_quota_of(pjson("{\"status\":\"ok\",\"period\":\"weekly\",\"usedPercent\":100,\"resetsAt\":" + (MW_NOW + MW_BACK).to_string() + "}"), host_upkeep::words_for("en"), MW_NOW))
+  for model in ["grok-5", "vendor/1"] {
+    let (dir, engine, db) = rpf_station("ran-model-time", rmt_config("grok", ["grok-5", "vendor/1"], model))
+    let owner = wt_test_owner(dir)
+    rpf_insert_session(db, dir, "s-own", 1L, "ac", 1)
+    fo_set_status(db, "ac", rmt_check(["grok-5", "vendor/1"]), week)
+    for named in ["NULL", "'" + model + "'"] {
+      debug_assert(db.exec("UPDATE sessions SET runtime='grok',model=" + named).is_ok(), "the chat")
+      for said in ["", ", resetsAt: " + (MW_NOW + 60_000L).to_string()] {
+        let told = build_rate_limit_failure_meta(db, owner, "s-own", "t-own", "ac", "rate limit exceeded" + said, TurnFailKind::RateLimit, MW_NOW, None, None, false, w_opt=Some(w)).reset_at
+        let back = if said != "" { Some(MW_NOW + 60_000L) } else if model == "grok-5" { Some(MW_NOW + MW_BACK) } else { None }
+        debug_assert(told == back, model + ", the chat names " + named + ", upstream says \"" + said + "\": " + (told.unwrap_or(MW_NOW) - MW_NOW).to_string())
+      }
+    }
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}
+
+test "the model kept of a chat's last turn goes with the chat as it is deleted, and no other's" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = rpf_station("ran-model-deleted", "{\"profiles\":[]}")
+  let owner = wt_test_owner(dir)
+  for i, key in ["s-one", "s-two"] {
+    rpf_insert_session(db, dir, key, (i + 1).to_int64(), "cc", 0)
+    owner.failover.turn_ends.ran.set(key, ("cc", "claude-opus-5-5"))
+  }
+  debug_assert(start_delete_local_session_at(None, MW_NOW, db, waiting_jobs(dir), owner, "s-one", None, None, None).is_ok(), "deleted")
+  debug_assert(owner.failover.turn_ends.ran.keys() == ["s-two"], "kept: " + owner.failover.turn_ends.ran.keys().join(","))
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

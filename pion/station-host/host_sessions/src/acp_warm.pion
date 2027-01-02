@@ -265,6 +265,18 @@ fn acp_retune(run : AcpRun, p : AcpProcess) -> Result[Array[AcpAsk],String] {
   Ok([])
 }
 
+// The model it runs, without its thinking level or options ("": not known).
+fn AcpProcess::runs(self : AcpProcess) -> String {
+  match self.kept.runtime {
+    "" | "agy" => {
+      let (m, _) = station_drivers::agy_base_model(field(self.models,"currentModelId"))
+      m
+    }
+    "grok" => grok_base_model(self.warm.current_model)
+    _ => self.warm.current_model
+  }
+}
+
 // Node's snapshot of the process, runner `runner` (acp.ts `snapshot`, agy.ts/devin.ts `kept`): its session, the turn
 // under way by the request that owns it, the station's tools, its models/families, and Devin's live usage state.
 fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
@@ -272,14 +284,6 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
   let offered : Array[base_codec::Json] = []
   for m in agy_offered(self.models) { offered.push(base_codec::json_str(m)) }
   let opt = fn(s : String) -> base_codec::Json { if s == "" { base_codec::json_null() } else { base_codec::json_str(s) } }
-  let model = if rt == "agy" {
-    let (m, _) = station_drivers::agy_base_model(field(self.models,"currentModelId"))
-    m
-  } else if rt == "grok" {
-    grok_base_model(self.warm.current_model)
-  } else {
-    self.warm.current_model
-  }
   let st = match base_codec::json_parse(js_json::stringify(self.kept.session.state())) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
   let tr = match base_codec::json_parse(js_json::stringify(self.kept.session.turn.json())) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
   let aborting = self.warm.aborting || self.kept.session.turn.aborting
@@ -305,7 +309,7 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
     ("turn",base_codec::json_obj([("busy",base_codec::json_bool(busy)),("aborting",base_codec::json_bool(aborting))])),
     ("tools",opt(self.tools)),
     ("live",live_json),
-    ("model",opt(model)),
+    ("model",opt(self.runs())),
     ("owner",opt(self.owner)),
     ("steering",steering_json),
     ("said",prop(st, "said")),
