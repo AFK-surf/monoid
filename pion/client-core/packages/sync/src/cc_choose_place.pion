@@ -142,7 +142,7 @@ fn ClientCore::pool_presence(self : ClientCore, st : String) -> Option[Bool] {
 fn ClientCore::choose_up_in(self : ClientCore, scope_ws : String, id : Option[String], enforcing? : Bool) -> Option[base_codec::Json] {
   let enforcing = enforcing.unwrap_or(false)
   let online = match self.choose_online(scope_ws) {
-    Ok((up, _)) => up
+    Ok((up, _)) => self.choose_chat_online(scope_ws, up)
     Err(_) => return None
   }
   for i in 0..<online.length() {
