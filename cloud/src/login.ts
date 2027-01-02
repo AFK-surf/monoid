@@ -5,7 +5,7 @@ import { asOrigin } from "./guests.ts";
 import { asProductOf } from "./here.ts";
 import { appleAccount, appleAuthorizeUrl, appleConfigured, appleIdentity, appleName, sealAppleToken } from "./apple";
 import { mailConfigured, sendCode } from "./mail";
-import { API_KEY_RATE } from "./limits";
+import { consumeLoginRate } from "./login-limiter";
 import { passwordAccounts, passwordIdentity } from "./password";
 export { devicePage } from "./page";
 
@@ -24,6 +24,9 @@ import type { Confirmed } from "./account";
 import type { Env } from "./env";
 import { CODE_TTL_SEC, HANDOVER_TTL_SEC, LOGIN_TTL_SEC, REFRESH_RETRY_SEC, digest, googleIdentity, mailDomain, provider, providerConfigured, limited, nowSeconds, randomSecret, readText, reply, sealValue, unseal, unsealValue, validRedirect, validSecret, type EmailProof, type Identity } from "./auth";
 import { IDENTITY_TOKEN_TYPE, lookupIdentityClient, signIdentityToken, validIdentityRedirect, type IdentityClient } from "./grants";
+
+/** The limiter (login-limiter.ts), where this module's callers have always found it. */
+export { LoginLimiter, checkApiKeyRate, consumeLoginRate, recordApiKeyFailure } from "./login-limiter";
 
 type Attempt = {
   redirect: string;
@@ -1320,130 +1323,6 @@ export class LoginAttempt extends DurableObject<Env> {
   }
 }
 
-/** Only login creation reaches this object, keyed by a salted address hash. */
-export class LoginLimiter extends DurableObject<Env> {
-  async consume(): Promise<boolean> {
-    const now = nowSeconds();
-    const minute = Math.floor(now / 60);
-    const day = Math.floor(now / 86400);
-    const old = this.ctx.storage.kv.get<{
-      minute: number;
-      short: number;
-      day: number;
-      daily: number;
-    }>("limits");
-    const next = {
-      minute,
-      day,
-      short: old?.minute === minute ? old.short : 0,
-      daily: old?.day === day ? old.daily : 0,
-    };
-    const times = Math.max(1, Math.floor(Number(this.env.LOGIN_LIMIT_TIMES ?? 1)) || 1);
-    if (next.short >= 10 * times || next.daily >= 100 * times) return false;
-    next.short++;
-    next.daily++;
-    this.ctx.storage.kv.put("limits", next);
-    await this.ctx.storage.setAlarm((day + 1) * 86400 * 1000);
-    return true;
-  }
-  async #consumeScaledBucket(key: string, shortMax: number, dailyMax: number): Promise<boolean> {
-    const now = nowSeconds();
-    const minute = Math.floor(now / 60);
-    const day = Math.floor(now / 86400);
-    const old = this.ctx.storage.kv.get<{
-      minute: number;
-      short: number;
-      day: number;
-      daily: number;
-    }>(key);
-    const next = {
-      minute,
-      day,
-      short: old?.minute === minute ? old.short : 0,
-      daily: old?.day === day ? old.daily : 0,
-    };
-    const times = Math.max(1, Math.floor(Number(this.env.LOGIN_LIMIT_TIMES ?? 1)) || 1);
-    if (next.short >= shortMax * times || next.daily >= dailyMax * times) return false;
-    next.short++;
-    next.daily++;
-    this.ctx.storage.kv.put(key, next);
-    await this.ctx.storage.setAlarm((day + 1) * 86400 * 1000); // timer: daily cleanup deadline for org SSO login rate-limit bucket
-    return true;
-  }
-  /** One code sent to an email, this object keyed by its salted hash: 5 an hour, 10 a day. */
-  async consumeMail(): Promise<boolean> {
-    const now = nowSeconds();
-    const hour = Math.floor(now / 3600);
-    const day = Math.floor(now / 86400);
-    const old = this.ctx.storage.kv.get<{ hour: number; hourly: number; day: number; daily: number }>("mail");
-    const next = { hour, day, hourly: old?.hour === hour ? old.hourly : 0, daily: old?.day === day ? old.daily : 0 };
-    if (next.hourly >= 5 || next.daily >= 10) return false;
-    next.hourly++;
-    next.daily++;
-    this.ctx.storage.kv.put("mail", next);
-    await this.ctx.storage.setAlarm((day + 1) * 86400 * 1000);
-    return true;
-  }
-  /**
-   * Checks auth-failure and burst quotas for API keys (`sfa_` / `sfpk_`) in one RPC before hitting the singleton
-   * Directory DO, reusing LOGIN_LIMITS with zero new bindings.
-   */
-  async checkAndConsumeApi(
-    windowSec: number,
-    maxReq: number,
-    failWindowSec: number,
-    maxFail: number,
-  ): Promise<{ ok: boolean; retryAfter: number }> {
-    const now = nowSeconds();
-    const failWin = Math.floor(now / failWindowSec);
-    const failOld = this.ctx.storage.kv.get<{ window: number; count: number }>("api_fail");
-    const failCount = failOld?.window === failWin ? failOld.count : 0;
-    if (failCount >= maxFail) {
-      return { ok: false, retryAfter: Math.max(1, (failWin + 1) * failWindowSec - now) };
-    }
-    const reqWin = Math.floor(now / windowSec);
-    const reqOld = this.ctx.storage.kv.get<{ window: number; count: number }>("api_req");
-    const reqCount = reqOld?.window === reqWin ? reqOld.count : 0;
-    if (reqCount >= maxReq) {
-      return { ok: false, retryAfter: Math.max(1, (reqWin + 1) * windowSec - now) };
-    }
-    this.ctx.storage.kv.put("api_req", { window: reqWin, count: reqCount + 1 });
-    const expireMs = Math.max((reqWin + 2) * windowSec, (failWin + 2) * failWindowSec) * 1000;
-    await this.ctx.storage.setAlarm(expireMs);
-    return { ok: true, retryAfter: 0 };
-  }
-  /** Records a failed API-key authentication (`sfa_` / `sfpk_` 401) in the same per-address limiter bucket. */
-  async recordApiFailure(failWindowSec: number): Promise<void> {
-    const now = nowSeconds();
-    const failWin = Math.floor(now / failWindowSec);
-    const failOld = this.ctx.storage.kv.get<{ window: number; count: number }>("api_fail");
-    const failCount = failOld?.window === failWin ? failOld.count : 0;
-    this.ctx.storage.kv.put("api_fail", { window: failWin, count: failCount + 1 });
-    await this.ctx.storage.setAlarm((failWin + 2) * failWindowSec * 1000);
-  }
-  async alarm() {
-    await this.ctx.storage.deleteAll();
-  }
-}
-
-async function apiKeyLimiter(env: Env, request: Request, kind: "sfa" | "sfpk" | "sfsc") {
-  const ip = request.headers.get("cf-connecting-ip") ?? "local";
-  return env.LOGIN_LIMITS.getByName(await digest(`${env.AUTH_SIGNING_KEY}:apikey:${kind}:${ip}`));
-}
-
-export async function checkApiKeyRate(env: Env, request: Request, kind: "sfa" | "sfpk" | "sfsc"): Promise<{ ok: boolean; retryAfter: number }> {
-  return (await apiKeyLimiter(env, request, kind)).checkAndConsumeApi(
-    API_KEY_RATE.windowSec,
-    API_KEY_RATE.maxReq,
-    API_KEY_RATE.failWindowSec,
-    API_KEY_RATE.maxFail,
-  );
-}
-
-export async function recordApiKeyFailure(env: Env, request: Request, kind: "sfa" | "sfpk" | "sfsc"): Promise<void> {
-  await (await apiKeyLimiter(env, request, kind)).recordApiFailure(API_KEY_RATE.failWindowSec);
-}
-
 export async function googleStart(env: Env, request: Request, provider?: "apple" | "afk"): Promise<Response> {
   const url = new URL(request.url);
   const state = url.searchParams.get("state") ?? "";
@@ -1471,9 +1350,3 @@ export async function googleStart(env: Env, request: Request, provider?: "apple"
     identity,
   );
 }
-
-export async function consumeLoginRate(env: Env, request: Request): Promise<boolean> {
-  const ip = request.headers.get("cf-connecting-ip") ?? "local";
-  return env.LOGIN_LIMITS.getByName(await digest(`${env.AUTH_SIGNING_KEY}:${ip}`)).consume();
-}
-

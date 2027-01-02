@@ -43,6 +43,8 @@ type Quota = "quota" | "quota-lock" | "quota-credential";
 type Retry = { hash: string; request: string; until: number; response: string };
 /** Why a session ended, kept a while (the last 32) for the span of a refresh that finds it gone. */
 type Ended = { id: string; at: number; why: "reused" | "logout" | "logout_all" | "removed" | "blocked" };
+/** Every `Ended["why"]` this cloud writes (`refreshGone` passes over a kept ending saying anything else). */
+const ENDED_WHYS: ReadonlySet<unknown> = new Set<Ended["why"]>(["reused", "logout", "logout_all", "removed", "blocked"]);
 const ENDED_KEPT = 32;
 /** How long an account holding an events socket is taken as seen (`events`): another socket opening meanwhile tells the Directory nothing. */
 const SEEN_WINDOW_SEC = 3600;
@@ -851,7 +853,7 @@ export class Account extends DurableObject<AccountEnv> {
     if (data.blocked) return { why: "blocked" };
     const now = nowSeconds();
     // (kept endings read with care: a store moved in from elsewhere may hold anything there)
-    const endings = Array.isArray(data.ended) ? data.ended.filter((e): e is Ended => typeof e === "object" && e !== null && typeof e.id === "string" && typeof e.at === "number") : [];
+    const endings = Array.isArray(data.ended) ? data.ended.filter((e): e is Ended => typeof e === "object" && e !== null && typeof e.id === "string" && typeof e.at === "number" && ENDED_WHYS.has(e.why)) : [];
     const ended = endings.reverse().find((e) => e.id === claims.sid);
     if (ended) return { why: ended.why, endedAgo: now - ended.at };
     const session = data.sessions.find((s) => s.id === claims.sid);
@@ -996,7 +998,7 @@ export class Account extends DurableObject<AccountEnv> {
   }
 
   /** Whether an access token's session is still live, not charged to the account's requests a minute: for what has
-   * a budget of its own (telemetry, tracing.ts's by sender), so that it uses up none of the account system's. */
+   * a budget of its own, so that it uses up none of the account system's. */
   signedIn(claims: Pick<Claims, "sub" | "sid">): boolean {
     return this.session(this.data(), claims) !== undefined;
   }

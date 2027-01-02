@@ -31,7 +31,7 @@ export async function passwordIdentity(account: PasswordAccount): Promise<Identi
 
 /**
  * POST /v1/auth/password {email, password, name}: the same tokens a Google sign-in's /v1/auth/token answers.
- * `consumeRate` takes one try of the caller's sign-in budget (login.ts `consumeLoginRate`): false, refused as too many.
+ * `consumeRate` takes one try of the caller's sign-in budget (login-limiter.ts `consumeLoginRate`): false, refused as too many.
  */
 export async function passwordSignIn(env: Pick<EnvBase, "REVIEW_ACCOUNTS" | "ACCOUNTS">, request: Request, consumeRate: (request: Request) => Promise<boolean>): Promise<Response> {
   let body: Record<string, unknown>;

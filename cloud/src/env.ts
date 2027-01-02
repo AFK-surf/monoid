@@ -1,6 +1,7 @@
 import type { Account } from "./account";
 import type { Directory } from "./directory";
-import type { LoginAttempt, LoginLimiter } from "./login";
+import type { LoginAttempt } from "./login";
+import type { LoginLimiter } from "./login-limiter";
 import type { Mailer } from "./mail";
 import type { Pairing } from "./pairing";
 import type { ServiceStatus } from "./status";
@@ -32,7 +33,7 @@ export interface Env {
   CHANGELOG_CACHE_SECONDS?: string;
   LOGINS: DurableObjectNamespace<LoginAttempt>;
   LOGIN_LIMITS: DurableObjectNamespace<LoginLimiter>;
-  /** How many times the sign-ins an address may start (login.ts `LoginLimiter`: 10 a minute, 100 a day) the cloud allows:
+  /** How many times the sign-ins an address may start (login-limiter.ts `LoginLimiter`: 10 a minute, 100 a day) the cloud allows:
    * set only by a local cloud for tests (test/dev.ts `LOGIN_LIMIT_TIMES`, the end to end's devices all signing in from
    * 127.0.0.1); unset, 1. */
   LOGIN_LIMIT_TIMES?: string;

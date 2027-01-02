@@ -345,7 +345,8 @@ copy_entry() {
   fi
 }
 
-# The API serves the public installers and reads the relay limits and counters.
+# The API runs the public cloud modules and reads the relay limits and counters; its self-hosted runtime, migrations
+# and side tests are the public ones as well. Only the directories present at checkout are copied.
 copy_cloud_sources() (
   strip_deploy_secrets
   python3 - "$core_root/cloud" "$ent/monoid/cloud" <<'PY'
@@ -353,7 +354,7 @@ import shutil, sys
 from pathlib import Path
 
 source, target = map(Path, sys.argv[1:])
-for name in ("src", "relay"):
+for name in ("src", "relay", "selfhost", "migrations", "side"):
     directory = source / name
     if directory.is_dir() and not directory.is_symlink():
         shutil.copytree(directory, target / name, symlinks=True, ignore=shutil.ignore_patterns("node_modules"))
