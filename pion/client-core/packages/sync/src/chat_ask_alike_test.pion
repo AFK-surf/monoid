@@ -144,7 +144,7 @@ test "what is asked in words of somebody else is told to none of the rest, what 
     told("let go of before it is heard of, and once more is said", [cal_heard(true, gone, 3), cal_heard(false, gone, 3), cal_heard(false, gone, 4)], "done:4;", "done:4;")
     told("let go of so, and asked again before the turn ends", [cal_heard(true, gone, 3), cal_heard(true, needs, 3), cal_heard(false, needs, 3)], "", "")
     // (of two that ask, the station says whom the first asks alone: what the other asks may well be for the viewer)
-    let two = cal_heard(false, needs, 4).replace("\"agents\":[", "\"agents\":[" + cal_agent("b", "Pick a colour", 4) + ",")
+    let two = cal_heard(false, needs, 4).replace("],\"need\"", "," + cal_agent("b", "Pick a colour", 4) + "],\"need\"").replace("\"author\":\"a\",\"text\":\"Message 4\"", "\"author\":\"b\",\"text\":\"Message 4\"")
     told("with another stopped on a question of its own", [cal_heard(true, needs, 3), two], "block:4;", "done:4;")
   }
 }

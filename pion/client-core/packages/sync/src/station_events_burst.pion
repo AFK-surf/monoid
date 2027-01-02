@@ -254,6 +254,16 @@ fn StationEvents::tell_row(self : StationEvents, id : String, before : Option[ba
   }
 }
 
+/// What this burst told already of a row, told with its `field` as an event of its own put it since (none told: nothing):
+/// what the viewer did of a chat elsewhere holds for what is heard of it at once (`NoticesHeard`).
+fn StationEvents::tell_row_since(self : StationEvents, id : String, field : String, flag : Bool) -> Unit {
+  let told = match self.rows_told_at.get(id) { Some(i) => self.rows_told[i]; None => return }
+  match told.after {
+    Some(a) if j_opt_bool(a, field) != Some(flag) => self.tell_row(id, told.before, Some(j_set_field(a, field, base_codec::json_bool(flag))), None)
+    _ => ()
+  }
+}
+
 fn StationEvents::clear_row_callbacks(self : StationEvents) -> Unit {
   self.woke.archive_outbox = None
   self.on_rows_changed = fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit { }
@@ -1421,6 +1431,7 @@ fn StationEvents::patch_chats_for_thread_bool_in_burst(
               sql::SqlResult::Ok((_, dropped)) => {
                 let th_i32 : Option[Int] = if thread >= -2147483648L && thread <= 2147483647L { Some(thread.to_int()) } else { None }
                 self.note_untracked_chat_row(1L, cid, arch~, session=j_str(cj, "session"), thread=th_i32, named_dropped=dropped)
+                if arch == 0 { self.tell_row_since(cid, field, flag_val) }
                 changed.push(cid)
               }
             }

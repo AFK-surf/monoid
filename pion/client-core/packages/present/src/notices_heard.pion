@@ -335,9 +335,7 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
         }
         if !muted {
           fired_normal = true
-          if mseq > next.mentioned_seq {
-            next.mentioned_seq = mseq
-          }
+          // (a mark may come before its message does: that one is no part of what is told here)
           if next.seq > next.mentioned_seq {
             next.mentioned_seq = next.seq
           }
@@ -347,8 +345,8 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
             Some(next.seq)
           }
           if kind == "wait" && next.decision is Some(d) && d > next.asked { next.asked = d }
-          // (what they know of is not told as a message too, as the turn ends on it: unlike notices.ts)
-          if next.seq != next.asked || (kind != "done" && kind != "message") {
+          // (what they know of, or what came before it, is not told as a message too as the turn ends: unlike notices.ts)
+          if next.seq > next.asked || (kind != "done" && kind != "message") {
             normal.push(nh_add(heard, station, row, kind, body, seq, env))
           }
         }

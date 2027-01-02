@@ -83,6 +83,15 @@ fn nr_news(core : ClientCore) -> String {
   s
 }
 
+/// The same of one chat alone.
+fn nr_news_of(core : ClientCore, session : String) -> String {
+  let mut s = ""
+  for n in core.notices_items(None) {
+    if n.session == session { s = s + n.kind + ":" + n.seq.unwrap_or(0L).to_string() + ";" }
+  }
+  s
+}
+
 fn nr_shown(core : ClientCore) -> String {
   let mut s = ""
   for n in core.notify_shown() {
@@ -505,6 +514,71 @@ test "notices: what names the viewer in a chat they muted is told once: not agai
     now("more is said", "", 4, "agent", false, 3, "message:3;done:4;", false)
     now("muted again, asked by name, let go of on another device", "block", 5, "agent", true, 5, "message:3;done:4;", true)
     now("named once more", "", 6, "bo@example.com", true, 6, "message:3;done:4;message:6;", false)
+  }
+}
+
+test "notices: the mark of a name may come before its message: what was told before it is not told again, and it is told itself, once, whatever else is told meanwhile" {
+  for asked in [false, true] {
+    let core = nr_core(effect::Runtime::new())
+    let now = fn(what : String, state : String, seq : Int, by : String, muted : Bool, mentioned : Int, told : String) {
+      let row = nr_mention_row("m1", 16, state, seq, true, by, "Lin, look", true, muted, mentioned)
+      // (`asked`: its agent asks them with a card)
+      let row = if asked { row.slice(0, row.length() - 1) + ",\"card\":{\"seq\":3,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"A\"}]},\"message\":{\"seq\":3,\"text\":\"Ship it?\"}}}" } else { row }
+      nr_listed(core, [nr_row("c1", 7, "", 3, true, "agent", "fixed"), nr_row("c2", 8, "run", 3, true, "agent", "on it"), row])
+      ch_must(nr_news(core) == told, what + ": " + nr_news(core))
+    }
+    if asked {
+      now("asked with a card", "run", 3, "agent", false, 0, "wait:3;")
+      now("muted, and the next one's mark comes", "run", 3, "agent", true, 4, "wait:3;message:4;")
+      now("unmuted, and the turn ends on the card", "", 3, "agent", false, 4, "wait:3;message:4;")
+      now("the next one comes, after the card", "", 4, "bo@example.com", false, 4, "wait:3;message:4;")
+      now("more is said, after the card", "", 5, "agent", false, 4, "wait:3;message:4;done:5;")
+    } else {
+      now("at work", "run", 2, "agent", false, 0, "")
+      now("its turn ends, and the next one's mark comes", "", 3, "agent", false, 4, "done:3;")
+      now("muted, and the next one comes", "", 4, "bo@example.com", true, 4, "done:3;message:4;")
+      now("unmuted", "", 4, "bo@example.com", false, 4, "done:3;message:4;")
+      now("more is said", "", 5, "agent", false, 4, "done:3;message:4;done:5;")
+    }
+  }
+}
+
+test "notices: what was read, muted or let go of elsewhere before this device hears of it is no news, as they come together or apart; what is said after it is" {
+  let rt = effect::Runtime::new()
+  // (what a mark changes of a row is written by SQLite's own reading of it)
+  let core = nr_begun(ch_core_db(rt, ChStation::new(), sd_db(sqlite_shell::SqliteShell::new(rt), DK_ACCT)))
+  let card = ",\"card\":{\"seq\":2,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"A\"}]},\"message\":{\"seq\":2,\"text\":\"Ship it?\"}}}"
+  // (each: what comes, a batch after another: the row of its agent at message `n`, or a mark of theirs)
+  let cases : Array[(String, Array[Array[(String, Int)]], String)] = [
+    ("read as its turn ends", [[("run", 2)], [("", 2), ("read", 2)]], ""),
+    ("read before more is said", [[("run", 2)], [("", 2), ("read", 2), ("", 3)]], "done:3;"),
+    ("muted as its turn ends, and not after", [[("run", 2)], [("", 2), ("mute", 2)], [("unmute", 2)]], ""),
+    ("what it asks in words let go of as its turn ends", [[("run asks", 2)], [("asks", 2), ("dismiss", 2)]], ""),
+    ("what it asks in words let go of at work, and asked for again", [[("run asks", 2)], [("dismiss", 2)], [("undismiss", 2)], [("asks", 2)]], ""),
+    ("a card let go of as it comes", [[("run", 1)], [("card", 2), ("dismiss", 2)]], ""),
+  ]
+  for known in [false, true] {
+    for i in 0..<cases.length() {
+      let (what, batches, told) = cases[i]
+      let th = (if known { 30 } else { 20 }) + i
+      let id = "r" + th.to_string()
+      let of = fn(name : String, n : Int) -> (String, String) {
+        if name.ends_with("mute") { return ("muted", "{\"thread\":" + th.to_string() + ",\"muted\":" + (name == "mute").to_string() + "}") }
+        if name == "read" || name.ends_with("dismiss") { return (name, "{\"thread\":" + th.to_string() + ",\"n\":" + n.to_string() + "}") }
+        let row = nr_row(id, th, if name.starts_with("run") { "run" } else if name == "asks" { "block" } else { "" }, n, true, "agent", "half way", need_seq=if name.contains("asks") { 2 } else { 0 })
+        ("chat-shared", if name == "card" { row.slice(0, row.length() - 1) + card } else { row })
+      }
+      if known { nr_told(core, [("chat-shared", nr_row(id, th, "", 1, false, "agent", "before"))]) }
+      for batch in batches {
+        let events : Array[(String, String)] = []
+        for e in batch { events.push(of(e.0, e.1)) }
+        nr_told(core, events)
+      }
+      let who = what + (if known { ", a chat known before: " } else { ", a new chat: " })
+      ch_must(nr_news_of(core, id) == told, who + nr_news_of(core, id))
+      nr_told(core, [of("", 5)])
+      ch_must(nr_news_of(core, id) == told + "done:5;", who + "more is said: " + nr_news_of(core, id))
+    }
   }
 }
 

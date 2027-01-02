@@ -637,11 +637,7 @@ fn StationEvents::patch_chats_for_thread_mention_in_burst(
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
               sql::SqlResult::Ok((_, dropped)) => {
                 self.note_untracked_chat_row(1L, cid, arch~, session=j_str(cj, "session"), thread=match j_opt_int64(cj, "thread") { Some(tv) if tv >= -2147483648L && tv <= 2147483647L => Some(tv.to_int()); _ => None }, named_dropped=dropped)
-                if (tell_observer || self.rows_told_at.contains(cid)) && arch == 0 {
-                  let before_held = match unread { Some(u) => j_set_field(cj, "unread", base_codec::json_bool(u == 1L)); None => cj }
-                  let after_held = match unread { Some(u) => j_set_field(updated, "unread", base_codec::json_bool(u == 1L)); None => updated }
-                  self.tell_row(cid, Some(before_held), Some(after_held), None)
-                }
+                if (tell_observer || self.rows_told_at.contains(cid)) && arch == 0 { self.tell_row_marked(cid, cj, updated, unread) }
                 changed.push(cid)
               }
             }
@@ -652,4 +648,33 @@ fn StationEvents::patch_chats_for_thread_mention_in_burst(
     }
   }
   sql::SqlResult::Ok(changed)
+}
+
+/// A row whose mark of the viewer's own an event of its own moved (they are named in it, let go of what it asks, or ask for
+/// it again), told as any row that changed, with `unread` of its column.
+fn StationEvents::tell_row_marked(self : StationEvents, id : String, was : base_codec::Json, now : base_codec::Json, unread : Option[Int64]) -> Unit {
+  let held = fn(row : base_codec::Json) -> Option[base_codec::Json] {
+    Some(match unread { Some(u) => j_set_field(row, "unread", base_codec::json_bool(u == 1L)); None => row })
+  }
+  self.tell_row(id, held(was), held(now), None)
+}
+
+/// The rows of a thread this burst told already, told as the read that came after them leaves them: a read tells no row of
+/// its own (`note_unread_cleared`).
+fn StationEvents::tell_rows_read(self : StationEvents, b : sql::Burst, thread : Int64) -> sql::SqlResult[Unit] {
+  if self.rows_told.length() == 0 {
+    return sql::SqlResult::Ok(())
+  }
+  match store::rows_typed(b.db, "SELECT archived, id, json, unread FROM chat WHERE station = ? AND thread = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Int64(thread)], fn(r : sql::SqlRow) -> (Int, String, Option[Int64]) {
+    (r.col_int(0), r.col_text(1), r.col_opt_int64(3))
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for row in rows {
+        let (arch, cid, unread) = row
+        if arch == 0 && unread == Some(0L) { self.tell_row_since(cid, "unread", false) }
+      }
+      sql::SqlResult::Ok(())
+    }
+  }
 }

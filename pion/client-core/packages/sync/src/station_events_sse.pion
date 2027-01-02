@@ -580,6 +580,7 @@ fn StationEvents::apply_one_sse_event_untimed(
             }
           }
         }
+        if self.tell_rows_read(b, th) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
         return sql::SqlResult::Ok(1)
       }
     }
@@ -630,15 +631,16 @@ fn StationEvents::apply_one_sse_event_untimed(
     // and recompute `chat.asks` in the same transaction (1:1 `decisions.ts:339-345` `withLetGo`).
     let chat_rows = match store::rows_typed(
       b.db,
-      "SELECT id, json FROM chat WHERE station = ? AND archived = 0 AND thread = ?",
+      "SELECT archived, id, json, unread FROM chat WHERE station = ? AND thread = ?",
       [sql::SqlParam::Text(self.station), sql::SqlParam::Int64(th)],
-      fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) },
+      fn(r : sql::SqlRow) -> (Int, String, String, Option[Int64]) { (r.col_int(0), r.col_text(1), r.col_text(2), r.col_opt_int64(3)) },
     ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rs) => rs
     }
     for ci in 0..<chat_rows.length() {
-      let (cid, chat_json) = chat_rows[ci]
+      let (arch, cid, chat_json, unread) = chat_rows[ci]
+      if arch != 0 { continue }
       match base_codec::json_parse(chat_json) {
         base_codec::JsonParseResult::Ok(cj) => {
           let mut updated = cj
@@ -669,6 +671,8 @@ fn StationEvents::apply_one_sse_event_untimed(
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(n) => {
               self.note_untracked_chat_row(1L, cid, arch=0, session=j_str(cj, "session"), thread=if th >= -2147483648L && th <= 2147483647L { Some(th.to_int()) } else { None }, named_dropped=n > 0)
+              // (told though no more is said of the chat: what they let go of is no news once asked for again, `NoticesHeard`)
+              if !physical_equal(updated, cj) { self.tell_row_marked(cid, cj, updated, unread) }
               changed_chats.push(cid)
             }
           }
