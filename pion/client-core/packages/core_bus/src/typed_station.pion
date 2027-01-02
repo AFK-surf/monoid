@@ -101,6 +101,7 @@ pub struct TypedDriveRoot {
 
 #derive(Eq, Json)
 pub struct TypedDriveRoots {
+  #json(default = Rows::of([]))
   pub roots : Rows[TypedDriveRoot]
   pub anywhere : Option[Bool]
   pub home : Option[String]

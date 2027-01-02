@@ -266,22 +266,76 @@ test "a station saying its accounts' states empty is not one that says none of t
   guard of("{\"profileStates\":{}}") is Some(xs) && xs.items.length() == 0 else { panic("said empty") }
 }
 
-test "software_version_read decodes via derive(Json) and keeps required-field strictness" {
-  let ok = "{\"id\":\"claude\",\"name\":\"Claude Code\",\"installed\":true,\"newer\":false,\"updatable\":true,\"state\":\"idle\",\"percent\":42,\"checkedAt\":1795189320000}"
-  match software_version_read(ok) {
+test "stationPart updates decodes via derive(Json) and keeps required-field strictness" {
+  let read_one = fn(raw : String) -> Option[TypedSoftwareVersion] {
+    match view_read("stationPart updates", "[" + raw + "]") {
+      Some(TypedView::StationPart(TypedStationPart::Updates(us))) if us.items.length() == 1 => Some(us.items[0])
+      _ => None
+    }
+  }
+  let ok = "{\"id\":\"claude\",\"name\":\"Claude Code\",\"installed\":true,\"newer\":false,\"updatable\":true," +
+  "\"state\":\"idle\",\"percent\":42,\"checkedAt\":1795189320000}"
+  match read_one(ok) {
     Some(sv) => {
-      if sv.id != "claude" || sv.name != "Claude Code" || !sv.installed || sv.newer || !sv.updatable || sv.state != "idle" { panic("required fields mismatch") }
-      if sv.downgrade || sv.uninstallable || sv.repairable || sv.earlier.items.length() != 0 || sv.auto_when.items.length() != 0 { panic("default bool/list mismatch") }
-      if sv.shown_text != "" || sv.tip_text != "" || sv.updating_text != "" || sv.failed_text != "" { panic("default text mismatch") }
-      if sv.percent != Some(42L) || sv.checked_at != Some(1795189320000L) { panic("optional i64 mismatch") }
+      if sv.id != "claude" || sv.name != "Claude Code" || !sv.installed || sv.newer || !sv.updatable || sv.state != "idle" {
+        panic("required fields mismatch")
+      }
+      if sv.downgrade || sv.uninstallable || sv.repairable || sv.earlier.items.length() != 0 || sv.auto_when.items.length() != 0 {
+        panic("default bool/list mismatch")
+      }
+      if sv.shown_text != "" || sv.tip_text != "" || sv.updating_text != "" || sv.failed_text != "" {
+        panic("default text mismatch")
+      }
+      if sv.percent != Some(42L) || sv.checked_at != Some(1795189320000L) {
+        panic("optional i64 mismatch")
+      }
     }
     None => panic("valid software version rejected")
   }
   let missing_newer = "{\"id\":\"claude\",\"name\":\"Claude Code\",\"installed\":true,\"updatable\":true,\"state\":\"idle\"}"
-  if software_version_read(missing_newer) is Some(_) { panic("missing required newer must fail") }
-  if software_version_read("{not json") is Some(_) { panic("invalid json must fail") }
-  let bad_percent = "{\"id\":\"claude\",\"name\":\"Claude Code\",\"installed\":true,\"newer\":false,\"updatable\":true,\"state\":\"idle\",\"percent\":\"42\"}"
-  if software_version_read(bad_percent) is Some(_) { panic("wrong optional field type must fail") }
+  if read_one(missing_newer) is Some(_) { panic("missing required newer must fail") }
+  if read_one("{not json") is Some(_) { panic("invalid json must fail") }
+  let bad_percent = "{\"id\":\"claude\",\"name\":\"Claude Code\",\"installed\":true,\"newer\":false,\"updatable\":true," +
+  "\"state\":\"idle\",\"percent\":\"42\"}"
+  if read_one(bad_percent) is Some(_) { panic("wrong optional field type must fail") }
+}
+
+test "TypedDriveRoots.roots defaults missing roots to empty while rejecting null, wrong type, and bad elements" {
+  let row_with_drive = fn(drive : String) -> String {
+    "{\"station\":\"ws1/s\",\"id\":\"s\",\"name\":\"S\",\"summary\":\"\",\"online\":true,\"stateText\":\"\"," +
+    "\"overview\":{\"drive\":" + drive + "}}"
+  }
+  let check_drive = fn(drive : String, expect_ok : Bool, label : String) {
+    let raw = row_with_drive(drive)
+    let st_ok = match view_read("station", raw) {
+      Some(TypedView::Station(sv)) => match sv.overview {
+        Some(ov) => match ov.drive {
+          Some(dr) => dr.roots.items.length() == 0
+          None => false
+        }
+        None => false
+      }
+      _ => false
+    }
+    let rows_ok = match view_read("stations", "[" + raw + "]") {
+      Some(TypedView::Stations(rs)) if rs.items.length() == 1 => match rs.items[0].overview {
+        Some(ov) => match ov.drive {
+          Some(dr) => dr.roots.items.length() == 0
+          None => false
+        }
+        None => false
+      }
+      _ => false
+    }
+    if st_ok != expect_ok || rows_ok != expect_ok {
+      panic(label + ": station=" + st_ok.to_string() + " stations=" + rows_ok.to_string())
+    }
+  }
+  check_drive("{\"anywhere\":true}", true, "missing roots defaults to empty")
+  check_drive("{\"anywhere\":true,\"roots\":[]}", true, "explicit empty roots accepted")
+  check_drive("{\"anywhere\":true,\"roots\":null}", false, "null roots rejected")
+  check_drive("{\"anywhere\":true,\"roots\":\"bad\"}", false, "wrong roots type rejected")
+  check_drive("{\"anywhere\":true,\"roots\":[{}]}", false, "invalid root element rejected")
 }
 
 test "TypedStationRow roundtrip, omitted fields, empty list and float-int decode" {

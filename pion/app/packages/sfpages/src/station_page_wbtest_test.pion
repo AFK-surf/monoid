@@ -4577,15 +4577,9 @@ test "uninstalled runtime rows hide 未安装 and place 安装 inline at the tra
           sf::group_node(p, fn(g) {
             software_list_node(g, core, "ws1/st1", fn() {
               match rows {
-                codec::Json::Array(xs) => {
-                  let out : Array[core_bus::TypedSoftwareVersion] = []
-                  for x in xs {
-                    match sfbase::software_version_from_json(x) {
-                      Some(v) => out.push(v)
-                      Option::None => panic("invalid software update fixture")
-                    }
-                  }
-                  out
+                codec::Json::Array(_) => match core_bus::view_read("stationPart updates", rows.stringify()) {
+                  Some(core_bus::TypedView::StationPart(core_bus::TypedStationPart::Updates(us))) => us.items.to_array()
+                  _ => panic("invalid software update fixture")
                 }
                 _ => []
               }

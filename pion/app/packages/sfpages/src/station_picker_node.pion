@@ -73,29 +73,12 @@ struct StationPickEntry {
   running : Double
   console_only : Bool
   console_managed : Bool
-  station : codec::Json
-  typed : Option[core_bus::TypedStationRow]
+  row : core_bus::TypedStationRow
   net : SpNetRead
 }
 
 fn sp_e_meters(e : StationPickEntry, busy : Bool) -> Array[core_bus::TypedMeter] {
-  match e.typed {
-    Some(r) => if r.host is Some(h) { settings::typed_meters_said(h.meters.items, busy) } else { [] }
-    None => {
-      let ms = settings::meters_said(settings::items(settings::field(Some(e.station), "host"), "meters"), busy)
-      collections::arr_map(ms, fn(m) {
-        let mv = Some(m)
-        core_bus::TypedMeter::{
-          label: settings::text(mv, "label"), short: settings::text(mv, "short"),
-          percent: settings::number(mv, "percent").to_int64(), left: settings::number(mv, "left").to_int64(),
-          level: settings::text(mv, "level"), value: settings::text(mv, "value"), remaining: settings::text(mv, "remaining"),
-          big: settings::text(mv, "big"), unit: settings::text(mv, "unit"),
-          title: settings::text(mv, "title"), title_short: None,
-          total: settings::text(mv, "total"), total_short: None, note: None,
-        }
-      })
-    }
-  }
+  if e.row.host is Some(h) { settings::typed_meters_said(h.meters.items, busy) } else { [] }
 }
 
 ///|
@@ -139,40 +122,20 @@ struct StationPickList {
 }
 
 ///|
-fn station_pick_entries(src : sfbase::Source, stations : Array[codec::Json], net_cache : Map[String, SpNetRead]) -> Array[StationPickEntry] {
-  let entries : Array[StationPickEntry] = []
-  for i, s in stations {
-    let st = Some(s)
-    let addr = settings::text(st, "station")
-    let id = settings::text(st, "id")
-    let name = settings::text(st, "name")
-    let summary = settings::text(st, "summary")
-    let online = settings::flag(st, "online")
-    let net = match net_cache.get(addr) {
+fn station_pick_entries_rows(
+  src : sfbase::Source,
+  rows : Array[core_bus::TypedStationRow],
+  net_cache : Map[String, SpNetRead],
+) -> Array[StationPickEntry] {
+  collections::arr_mapi(rows, fn(i, r) {
+    let net = match net_cache.get(r.station) {
       Some(cached) => cached
       None => {
-        let made = sp_net_from(src, addr)
-        net_cache.set(addr, made)
+        let made = sp_net_from(src, r.station)
+        net_cache.set(r.station, made)
         made
       }
     }
-    let key = if addr != "" { addr } else { id + "#" + i.to_string() }
-    let disp = if name != "" { name } else { addr }
-    entries.push(StationPickEntry::{
-      index: i, key, row_key: if online { key } else { key + "\naway" }, id, addr,
-      emoji: settings::text(st, "emoji"), icon: settings::text(st, "icon"),
-      name: disp, name_lower: utf16::to_lower(disp), summary, summary_lower: utf16::to_lower(summary), online,
-      running: settings::number(settings::field(settings::field(st, "overview"), "counts"), "running"),
-      console_only: settings::station_console_only(st), console_managed: settings::station_console_managed(st),
-      station: s, typed: None, net,
-    })
-  }
-  entries
-}
-
-fn station_pick_entries_rows(src : sfbase::Source, rows : Array[core_bus::TypedStationRow]) -> Array[StationPickEntry] {
-  let empty = codec::Json::Null
-  collections::arr_mapi(rows, fn(i, r) {
     let key = if r.station != "" { r.station } else { r.id + "#" + i.to_string() }
     let disp = if r.name != "" { r.name } else { r.station }
     StationPickEntry::{
@@ -181,20 +144,21 @@ fn station_pick_entries_rows(src : sfbase::Source, rows : Array[core_bus::TypedS
       name: disp, name_lower: utf16::to_lower(disp), summary: r.summary, summary_lower: utf16::to_lower(r.summary), online: r.online,
       running: settings::station_row_running(r).to_double(),
       console_only: settings::station_row_console_only(r), console_managed: settings::station_row_console_managed(r),
-      station: empty, typed: Some(r), net: sp_net_from(src, r.station),
+      row: r, net,
     }
   })
 }
 
 ///|
-/// The picker's list over `stations`, followed as they change.
-fn station_pick_list(src : sfbase::Source, stations : () -> Array[codec::Json], workspace? : String) -> StationPickList {
-  let net_cache : Map[String, SpNetRead] = Map::new()
-  station_pick_list_of(src, fn() { station_pick_entries(src, stations(), net_cache) }, fn() { signals::untracked(stations).length() }, workspace?=workspace)
-}
-
+/// The picker's list over `rows`, followed as they change.
 fn station_pick_list_rows(src : sfbase::Source, rows : () -> Array[core_bus::TypedStationRow], workspace? : String) -> StationPickList {
-  station_pick_list_of(src, fn() { station_pick_entries_rows(src, rows()) }, fn() { signals::untracked(rows).length() }, workspace?=workspace)
+  let net_cache : Map[String, SpNetRead] = Map::new()
+  station_pick_list_of(
+    src,
+    fn() { station_pick_entries_rows(src, rows(), net_cache) },
+    fn() { signals::untracked(rows).length() },
+    workspace?=workspace,
+  )
 }
 
 fn station_pick_list_of(src : sfbase::Source, make : () -> Array[StationPickEntry], count : () -> Int, workspace? : String) -> StationPickList {
@@ -376,12 +340,17 @@ fn StationPickList::searching(self : StationPickList) -> Bool {
 /// back to what opened it where the keys or a screen reader pressed it (`opener`).
 /// Resolve the live workspace `stations` topic rows (falling back to `v.stations` only before the topic arrives).
 /// Never backfills deleted labels from a stale `newChat` snapshot onto live topic rows.
-fn sp_picker_stations_of(src : sfbase::Source, w : sfbase::Workspace, v : Option[codec::Json]) -> Array[codec::Json] {
-  let base = settings::items(v, "stations")
-  if w.id == "" { return base }
-  match sfbase::stations_view_of(src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value) {
-    Some(xs) => collections::arr_map(xs.to_array(), sp_typed_station_to_json)
-    None => base
+fn sp_picker_stations_of(src : sfbase::Source, w : sfbase::Workspace, v : Option[codec::Json]) -> Array[core_bus::TypedStationRow] {
+  if w.id != "" {
+    let params = collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])
+    match sfbase::stations_view_of(src.topic("stations", params).get().value) {
+      Some(xs) => return xs.to_array()
+      None => ()
+    }
+  }
+  match sfbase::stations_view_of(settings::field(v, "stations")) {
+    Some(xs) => xs.to_array()
+    None => []
   }
 }
 
@@ -404,19 +373,6 @@ fn sp_preset_scan_rows(rows : Array[core_bus::TypedStationRow], at : String) -> 
   (has_at, first_online, first_any)
 }
 
-fn sp_preset_scan_json(rows : Array[codec::Json], at : String) -> (Bool, String, String) {
-  let mut has_at = false
-  let mut first_online = ""
-  let mut first_any = ""
-  for s in rows {
-    let st = settings::text(Some(s), "station")
-    if first_any == "" && st != "" { first_any = st }
-    if first_online == "" && settings::flag(Some(s), "online") && st != "" { first_online = st }
-    if !has_at && at != "" && st == at { has_at = true }
-  }
-  (has_at, first_online, first_any)
-}
-
 /// Lightweight check (0 JSON round-trips) for whether `sp_preset_constraint_bar` has a valid station address
 /// to offer the Edit / Copy preset button.
 fn sp_preset_has_action_address(
@@ -424,22 +380,10 @@ fn sp_preset_has_action_address(
   w : sfbase::Workspace,
   v : Option[codec::Json],
 ) -> Bool {
-  let at = settings::text(v, "presetStation")
-  let cur_at = settings::text(settings::field(v, "station"), "station")
-  if cur_at != "" {
+  if settings::text(settings::field(v, "station"), "station") != "" {
     return true
   }
-  if w.id != "" {
-    match sfbase::stations_view_of(src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value) {
-      Some(xs) => {
-        let (has_at, first_online, first_any) = sp_preset_scan_rows(xs.to_array(), at)
-        return sp_preset_pick_addr(at, cur_at, has_at, first_online, first_any).0 != ""
-      }
-      None => ()
-    }
-  }
-  let (has_at, first_online, first_any) = sp_preset_scan_json(settings::items(v, "stations"), at)
-  sp_preset_pick_addr(at, cur_at, has_at, first_online, first_any).0 != ""
+  sp_preset_action_address(src, w, v).0 != ""
 }
 
 /// Optional banner shown at the top of the station picker when a restricted preset governs New Chat,
@@ -448,13 +392,11 @@ fn sp_preset_action_address(
   src : sfbase::Source,
   w : sfbase::Workspace,
   v : Option[codec::Json],
-) -> (String, String, Array[codec::Json]) {
+) -> (String, String) {
   let at = settings::text(v, "presetStation")
-  let live_stations = sp_picker_stations_of(src, w, v)
   let cur_at = settings::text(settings::field(v, "station"), "station")
-  let (has_at, first_online, first_any) = sp_preset_scan_json(live_stations, at)
-  let (use_at, fallback_at) = sp_preset_pick_addr(at, cur_at, has_at, first_online, first_any)
-  (use_at, fallback_at, live_stations)
+  let (has_at, first_online, first_any) = sp_preset_scan_rows(sp_picker_stations_of(src, w, v), at)
+  sp_preset_pick_addr(at, cur_at, has_at, first_online, first_any)
 }
 
 fn sp_preset_constraint_bar(
@@ -496,13 +438,13 @@ fn sp_preset_constraint_bar(
       }, fn() {
         let cur = signals::untracked(live_now)
         let picked_id = settings::text(cur, "preset")
-        let (addr, fallback_at, stations) = sp_preset_action_address(src, w, cur)
+        let (addr, fallback_at) = sp_preset_action_address(src, w, cur)
         if addr == "" { return }
         if is_own {
           close()
-          preset_dialog(src, w, addr, picked_id, stations, browse_station=fallback_at)
+          preset_dialog(src, w, addr, picked_id, [], browse_station=fallback_at)
         } else {
-          preset_copy_run(src, w, addr, picked_id, stations, close)
+          preset_copy_run(src, w, addr, picked_id, [], close)
         }
       }, tone=.Plain, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/station_picker_node.pion@stillfail")
@@ -563,18 +505,21 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
   let init_stations = signals::untracked(fn() {
     let cur = live_view()
     if sp_picker_uses_core_list(cur, restricted) {
-      settings::items(cur, "stations")
+      match sfbase::stations_view_of(settings::field(cur, "stations")) {
+        Some(xs) => xs.to_array()
+        None => []
+      }
     } else {
       sp_picker_stations_of(src, w, cur)
     }
   })
   // Build reactive station list memos inside the opened panel body (never in the click handler)
   // so `Source::topic("stations")` keeps its normal untracked frame-read hold lifecycle.
-  let make_list_fn = fn() -> () -> Array[codec::Json] {
-    let topic_stations_c = signals::computed_by(fn(_) -> Option[Array[codec::Json]] {
+  let make_list_fn = fn() -> () -> Array[core_bus::TypedStationRow] {
+    let topic_stations_c = signals::computed_by(fn(_) -> Option[Array[core_bus::TypedStationRow]] {
       if w.id == "" { return None }
       match sfbase::stations_view_of(src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value) {
-        Some(xs) => Some(collections::arr_map(xs.to_array(), sp_typed_station_to_json))
+        Some(xs) => Some(xs.to_array())
         None => None
       }
     }, same=fn(a, b) {
@@ -584,14 +529,32 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
         _ => false
       }
     }, loc="src/sfpages/station_picker_node.pion@stillfail")
-    let list_c = signals::computed_by(fn(_) -> Array[codec::Json] {
+    let last_raw : signals::Ref[Option[codec::Json]] = signals::ref_new(None)
+    let last_rows : signals::Ref[Array[core_bus::TypedStationRow]] = signals::ref_new([])
+    let cur_stations = fn(cur : Option[codec::Json]) -> Array[core_bus::TypedStationRow] {
+      let raw = settings::field(cur, "stations")
+      let same = match (raw, last_raw.v) {
+        (None, None) => true
+        (Some(x), Some(y)) => physical_equal(x, y)
+        _ => false
+      }
+      if same { return last_rows.v }
+      let rows = match sfbase::stations_view_of(raw) {
+        Some(xs) => xs.to_array()
+        None => []
+      }
+      last_raw.v = raw
+      last_rows.v = rows
+      rows
+    }
+    let list_c = signals::computed_by(fn(_) -> Array[core_bus::TypedStationRow] {
       let cur = live_view()
       if sp_picker_uses_core_list(cur, restricted) {
-        settings::items(cur, "stations")
+        cur_stations(cur)
       } else {
         match topic_stations_c.get() {
           Some(xs) => xs
-          None => settings::items(cur, "stations")
+          None => cur_stations(cur)
         }
       }
     }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/station_picker_node.pion@stillfail")
@@ -710,7 +673,7 @@ pub fn open_station_picker(src : sfbase::Source, w : sfbase::Workspace, v : Opti
           let ts = src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get()
           if ts.is_confirmed() {
             match sfbase::stations_view_of(ts.value) {
-              Some(xs) => Some(collections::arr_map(xs.to_array(), sp_typed_station_to_json))
+              Some(xs) => Some(xs.to_array())
               None => None
             }
           } else {
@@ -827,32 +790,18 @@ fn sp_typed_meter_wide(m : Option[core_bus::TypedMeter]) -> String {
   }
 }
 
-///|
-/// Pick the meter for a kind: 0 = CPU, 1 = Memory, 2 = Disk.
-fn sp_meter_of(meters : Array[codec::Json], kind : Int) -> Option[codec::Json] {
-  for let mut i = 0; i < meters.length(); i = i + 1 {
-    if sp_meter_is_kind(settings::text(Some(meters[i]), "short"), kind) { return Some(meters[i]) }
-  }
-  collections::arr_get(meters, kind)
-}
-
-///|
 /// Compact meter string for two-line rows: e.g. "CPU 72%", "内存 5.8G", "磁盘 380G".
-fn sp_meter_compact(m : Option[codec::Json]) -> String {
-  let short = settings::text(m, "short")
-  let big = settings::text(m, "big")
-  let unit = settings::text(m, "unit")
-  let fig = if big != "" {
-    big + (if unit == "%" || unit == "" { unit } else { utf16::clamped_view(unit, end=1) })
-  } else {
-    settings::text(m, "remaining")
-  }
-  if short != "" && fig != "" {
-    short + " " + fig
-  } else if fig != "" {
-    fig
-  } else {
-    short
+fn sp_typed_meter_compact(m : Option[core_bus::TypedMeter]) -> String {
+  match m {
+    Some(x) => {
+      let fig = if x.big != "" {
+        x.big + (if x.unit == "%" || x.unit == "" { x.unit } else { utf16::clamped_view(x.unit, end=1) })
+      } else {
+        x.remaining
+      }
+      if x.short != "" && fig != "" { x.short + " " + fig } else if fig != "" { fig } else { x.short }
+    }
+    None => ""
   }
 }
 
@@ -1006,23 +955,37 @@ fn sp_station_mark_box_of(parent : view::View, addr : () -> String, emoji : () -
 /// lightweight neutral checkbox appears only when `show_checks()` is true (`多选` mode).
 /// Every data field is read reactively through `entry_now` so recycled row blocks never show stale names, icons,
 /// console badges, meters, or network latency.
-fn sp_compact_station_row_node(parent : view::View, st_now : () -> Option[codec::Json], name_now : () -> String, net_fn : () -> SpNetRead, busy : signals::Computed[Bool], chosen : () -> Bool, highlighted : () -> Bool, press : () -> Unit, show_checks? : () -> Bool, checked? : () -> Bool) -> Unit {
+fn sp_compact_station_row_node(
+  parent : view::View,
+  row_now : () -> core_bus::TypedStationRow,
+  name_now : () -> String,
+  net_fn : () -> SpNetRead,
+  busy : signals::Computed[Bool],
+  chosen : () -> Bool,
+  highlighted : () -> Bool,
+  press : () -> Unit,
+  show_checks? : () -> Bool,
+  checked? : () -> Bool,
+) -> Unit {
+  let loc = "src/sfpages/station_picker_node.pion@stillfail"
   let tips = parent.lent(sf::panel_tips_lent)
-  let online = settings::flag(signals::untracked(st_now), "online")
-  let name_c = signals::computed(fn(_) { name_now() }, loc="src/sfpages/station_picker_node.pion@stillfail")
-  let addr_c = signals::computed(fn(_) { settings::text(st_now(), "station") }, loc="src/sfpages/station_picker_node.pion@stillfail")
-  let emoji_c = signals::computed(fn(_) { settings::text(st_now(), "emoji") }, loc="src/sfpages/station_picker_node.pion@stillfail")
-  let icon_c = signals::computed(fn(_) { settings::text(st_now(), "icon") }, loc="src/sfpages/station_picker_node.pion@stillfail")
-  let is_co_c = signals::computed(fn(_) { settings::station_console_only(st_now()) }, loc="src/sfpages/station_picker_node.pion@stillfail")
-  let is_cm_c = signals::computed(fn(_) { settings::station_console_managed(st_now()) }, loc="src/sfpages/station_picker_node.pion@stillfail")
-  let online_c = signals::computed(fn(_) { settings::flag(st_now(), "online") }, loc="src/sfpages/station_picker_node.pion@stillfail")
-  let running_c = signals::computed(fn(_) { settings::number(settings::field(settings::field(st_now(), "overview"), "counts"), "running").to_int() }, loc="src/sfpages/station_picker_node.pion@stillfail")
-  let summary_c = signals::computed(fn(_) { settings::text(st_now(), "summary") }, loc="src/sfpages/station_picker_node.pion@stillfail")
-  let updating_c = signals::computed(fn(_) { settings::station_updating(st_now()) }, loc="src/sfpages/station_picker_node.pion@stillfail")
+  let online = signals::untracked(row_now).online
+  let name_c = signals::computed(fn(_) { name_now() }, loc=loc)
+  let addr_c = signals::computed(fn(_) { row_now().station }, loc=loc)
+  let emoji_c = signals::computed(fn(_) { row_now().emoji.unwrap_or("") }, loc=loc)
+  let icon_c = signals::computed(fn(_) { row_now().icon.unwrap_or("") }, loc=loc)
+  let is_co_c = signals::computed(fn(_) { settings::station_row_console_only(row_now()) }, loc=loc)
+  let is_cm_c = signals::computed(fn(_) { settings::station_row_console_managed(row_now()) }, loc=loc)
+  let online_c = signals::computed(fn(_) { row_now().online }, loc=loc)
+  let running_c = signals::computed(fn(_) { settings::station_row_running(row_now()).to_int() }, loc=loc)
+  let summary_c = signals::computed(fn(_) { row_now().summary }, loc=loc)
+  let updating_c = signals::computed(fn(_) { settings::station_row_updating(row_now()) }, loc=loc)
   let is_co = fn() { is_co_c.get() }
   let has_console_now = fn() { is_co_c.get() || is_cm_c.get() }
   let name_get = fn() { name_c.get() }
-  let meters = signals::computed(fn(_) { settings::meters_said(settings::items(settings::field(st_now(), "host"), "meters"), busy.get()) }, loc="src/sfpages/station_picker_node.pion@stillfail")
+  let meters = signals::computed(fn(_) {
+    if row_now().host is Some(h) { settings::typed_meters_said(h.meters.items, busy.get()) } else { [] }
+  }, loc="src/sfpages/station_picker_node.pion@stillfail")
   let checks_on = match show_checks { Some(f) => f; None => fn() { false } }
   let is_checked = match checked { Some(f) => f; None => chosen }
   let is_lit_sel = fn() { if checks_on() { is_checked() } else { chosen() } }
@@ -1091,10 +1054,10 @@ fn sp_compact_station_row_node(parent : view::View, st_now : () -> Option[codec:
           sub.fits(.Is(true), loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
           for kind in [0, 1, 2] {
             let m_c = signals::computed(fn(_) {
-              let m = sp_meter_of(meters.get(), kind)
+              let m = sp_typed_meter_of(meters.get(), kind)
               let present = m is Some(_)
-              let text = sp_meter_compact(m)
-              let lvl = settings::text(m, "level")
+              let text = sp_typed_meter_compact(m)
+              let lvl = if m is Some(x) { x.level } else { "" }
               let is_low = lvl == "amber" || lvl == "red"
               let rank = match kind {
                 2 => if is_low { 4 } else { 1 }
@@ -1134,7 +1097,7 @@ fn station_few_picker_node(
   n : view::View,
   src : sfbase::Source,
   _ws_id : String,
-  stations_fn : () -> Array[codec::Json],
+  stations_fn : () -> Array[core_bus::TypedStationRow],
   mode_sig : signals::Signal[String],
   labels_sig : signals::Signal[Array[(String, String)]],
   ids_sig : signals::Signal[Array[String]],
@@ -1183,26 +1146,23 @@ fn station_few_picker_node(
     box.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(list_box) {
       sf::style_node(list_box, fn() { ui::css("w=Full") }, loc="src/sfpages/station_picker_node.pion@stillfail")
       list_box.gap(.Is(sf::lit_apart)).padding(.Is((sides, 0.0, sides, 0.0))) |> ignore
-      list_box.each(stations_fn, fn(s) {
-        let addr = settings::text(Some(s), "station")
-        if addr != "" { addr } else { settings::text(Some(s), "id") }
+      list_box.each(stations_fn, fn(r) {
+        if r.station != "" { r.station } else { r.id }
       }, fn(row_host, item) {
         let row_h = signals::ref_new(0.0)
-        row_host.reacts(fn() { settings::flag(Some(item.get()), "online") }, fn(on) {
+        row_host.reacts(fn() { item.get().online }, fn(on) {
           if on { row_h.v = 58.0 }
         })
         row_host.min_height(.By(fn() { if row_h.v > 0.0 { Some(row_h.v) } else { Option::None } })) |> ignore
-        row_host.switch_by(fn() { item.get().stringify() }, contents=true, fn(slot, _) {
-          let st = signals::untracked(fn() { Some(item.get()) })
-          let id = settings::text(st, "id")
-          let addr = settings::text(st, "station")
-          let net = sp_net_from(src, addr)
+        let net = sp_net_from(src, item.untracked().station)
+        row_host.switch_by(fn() { item.get().online }, contents=true, fn(slot, _) {
           let is_checked = fn() {
             let m = mode_sig.get()
-            (m == "stations" || m == "station") && ids_sig.get().contains(id)
+            (m == "stations" || m == "station") && ids_sig.get().contains(item.get().id)
           }
-          let here = fn() { mode_sig.get() == "station" && ids_sig.get().contains(id) }
-          sp_compact_station_row_node(slot, fn() { st }, fn() { settings::text(st, "name") }, fn() { net }, busy, here, fn() { false }, fn() {
+          let here = fn() { mode_sig.get() == "station" && ids_sig.get().contains(item.get().id) }
+          sp_compact_station_row_node(slot, fn() { item.get() }, fn() { item.get().name }, fn() { net }, busy, here, fn() { false }, fn() {
+            let id = item.untracked().id
             if multi_on.untracked() { on_toggle_id(id) } else { on_single(id) }
           }, show_checks=fn() { multi_on.get() }, checked=is_checked)
         })
@@ -1321,7 +1281,7 @@ fn station_many_picker_node(
   n : view::View,
   src : sfbase::Source,
   ws_id : String,
-  stations_fn : () -> Array[codec::Json],
+  stations_fn : () -> Array[core_bus::TypedStationRow],
   mode_sig : signals::Signal[String],
   labels_sig : signals::Signal[Array[(String, String)]],
   ids_sig : signals::Signal[Array[String]],
@@ -1336,7 +1296,7 @@ fn station_many_picker_node(
 ) -> Unit {
   let restricted = restricted.unwrap_or(false)
   let toggle_multi = match on_toggle_multi { Some(f) => f, None => fn() { multi_on.set(!multi_on.untracked()) } }
-  let list = station_pick_list(src, stations_fn, workspace=ws_id)
+  let list = station_pick_list_rows(src, stations_fn, workspace=ws_id)
   let is_all = fn() { mode_sig.get() == "all" }
   let all_count = fn() { sp_online_chat_count(stations_fn()) }
   let role : StationPickRole = StationPickRole::{
@@ -1732,9 +1692,10 @@ fn sp_narrow_drawer_node(body : view::View, list : StationPickList, role : Stati
       list.pointed_at(i)
       (role.press)(e)
     }
-    sp_compact_station_row_node(row_host, fn() { Some(entry_now().station) }, fn() { entry_now().name }, fn() { entry_now().net }, busy, chosen, fn() {
-      is_highlighted(idx_c.get())
-    }, press, show_checks=role.show_checks, checked=checked)
+    sp_compact_station_row_node(
+      row_host, fn() { entry_now().row }, fn() { entry_now().name }, fn() { entry_now().net },
+      busy, chosen, fn() { is_highlighted(idx_c.get()) }, press, show_checks=role.show_checks, checked=checked,
+    )
   }, est=narrow_row_est, most=fn() { most.get().unwrap_or(sp_table_body_max_h) }, place=narrow_place, at_once=true, bleed=true, loc="src/sfpages/station_picker_node.pion@stillfail"))
 }
 

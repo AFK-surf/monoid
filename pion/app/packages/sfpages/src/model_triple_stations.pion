@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "motion"
 import "settings"
 import "sf"
@@ -71,8 +72,7 @@ fn triple_station_current_id(station : String) -> String {
 }
 
 /// Workspace chat stations (non-`tasks`), ordered with current station first, then online, then offline.
-/// Attaches `canSwitch` once per topic update from typed `TypedStationRow` capabilities (`scheduling`).
-fn triple_chat_stations_of(src : sfbase::Source, station : String) -> Array[codec::Json] {
+fn triple_chat_stations_of(src : sfbase::Source, station : String) -> Array[core_bus::TypedStationRow] {
   let ws = settings::workspace_of(station)
   if ws == "" { return [] }
   let raw_rows = match sfbase::stations_view_of(src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(ws))])).get().value) {
@@ -80,37 +80,25 @@ fn triple_chat_stations_of(src : sfbase::Source, station : String) -> Array[code
     None => []
   }
   let cur_id = triple_station_current_id(station)
-  let cur : Array[codec::Json] = []
-  let on : Array[codec::Json] = []
-  let off : Array[codec::Json] = []
+  let cur : Array[core_bus::TypedStationRow] = []
+  let on : Array[core_bus::TypedStationRow] = []
+  let off : Array[core_bus::TypedStationRow] = []
   for r in raw_rows {
     if !settings::station_row_is_work(r) { continue }
-    let j = match sp_typed_station_to_json(r) {
-      codec::Json::Object(m) => {
-        let next = m.copy()
-        let can_switch = r.online && settings::station_row_has(r, "scheduling")
-        next.set("canSwitch", if can_switch { codec::Json::True } else { codec::Json::False })
-        codec::Json::Object(next)
-      }
-      other => other
-    }
     if r.id != "" && r.id == cur_id {
-      cur.push(j)
+      cur.push(r)
     } else if r.online {
-      on.push(j)
+      on.push(r)
     } else {
-      off.push(j)
+      off.push(r)
     }
   }
   collections::arr_concat(cur, collections::arr_concat(on, off))
 }
 
-fn triple_station_name_of(stations : Array[codec::Json], id : String) -> String {
-  for s in stations {
-    if settings::text(Some(s), "id") == id {
-      let name = settings::text(Some(s), "name")
-      if name != "" { return name }
-    }
+fn triple_station_name_of(stations : Array[core_bus::TypedStationRow], id : String) -> String {
+  for r in stations {
+    if r.id == id && r.name != "" { return r.name }
   }
   id
 }
@@ -150,21 +138,21 @@ fn triple_station_session_key(of : String) -> String {
 
 /// Exact member station IDs represented by `sc` over `rows` — single source of truth shared between
 /// checkbox display (`members_c`) and toggle edits (`on_toggle_station`).
-fn triple_station_scope_members(sc : TripleStationScope, cur_id : String, rows : Array[codec::Json]) -> Array[String] {
+fn triple_station_scope_members(sc : TripleStationScope, cur_id : String, rows : Array[core_bus::TypedStationRow]) -> Array[String] {
   let out : Array[String] = []
   let push_id = fn(id : String) {
     let bare = sfbase::remote_bare_station(id)
     if bare != "" && !out.contains(bare) { out.push(bare) }
   }
   if sc.auto {
-    for row in rows {
-      push_id(settings::text(Some(row), "id"))
+    for r in rows {
+      push_id(r.id)
     }
     push_id(cur_id)
   } else if !sc.labels.is_empty() {
-    for row in rows {
-      if sp_labels_match_station(sc.labels, Some(row)) {
-        push_id(settings::text(Some(row), "id"))
+    for r in rows {
+      if sp_labels_match_station(sc.labels, r) {
+        push_id(r.id)
       }
     }
     push_id(cur_id)
@@ -344,12 +332,12 @@ fn triple_stations_node(
       apply_scope(TripleStationScope::{ auto: false, stations: [], labels: next_labels })
     }
   }
-  let on_toggle_station = fn(st : codec::Json) {
+  let on_toggle_station = fn(r : core_bus::TypedStationRow) {
     if !signals::untracked(writable) {
       sfbase::toast_later(sf::t("web-main.model.stationReadOnlyHint"))
       return
     }
-    let sid = settings::text(Some(st), "id")
+    let sid = r.id
     if sid == "" { return }
     if sid == cur_id {
       sfbase::toast_later(sf::t("web-main.model.stationCurrentPinned"))
@@ -358,8 +346,7 @@ fn triple_stations_node(
     let all_rows = stations_c.untracked()
     let all_ids : Array[String] = []
     for row in all_rows {
-      let rid = settings::text(Some(row), "id")
-      if rid != "" && !all_ids.contains(rid) { all_ids.push(rid) }
+      if row.id != "" && !all_ids.contains(row.id) { all_ids.push(row.id) }
     }
     let cur_ids = triple_station_scope_members(scope_now_untracked(), cur_id, all_rows)
     let next_ids = if cur_ids.contains(sid) {
@@ -427,9 +414,7 @@ fn triple_stations_node(
     let q = utf16::to_lower(query_field.text().trim())
     if q == "" { return rows }
     collections::arr_filter(rows, fn(r) {
-      let name = utf16::to_lower(settings::text(Some(r), "name"))
-      let id = utf16::to_lower(settings::text(Some(r), "id"))
-      name.contains(q) || id.contains(q)
+      utf16::to_lower(r.name).contains(q) || utf16::to_lower(r.id).contains(q)
     })
   }, loc=loc)
 
@@ -487,21 +472,24 @@ fn triple_stations_node(
       sf::style_node(list_box, fn() { ui::css("w=Full") }, loc=loc)
       list_box.padding(.Is((sides, 0.0, sides, 0.0)), loc=loc) |> ignore
       let marks = fn() { sfbase::station_marks(src, ws) }
-      list_box.each(fn() { filtered_c.get() }, fn(r) { settings::text(Some(r), "id") }, fn(row_wrap, item) {
-        let sid = settings::text(Some(item.untracked()), "id")
-        let addr = settings::text(Some(item.untracked()), "station")
+      list_box.each(fn() { filtered_c.get() }, fn(r) { r.id }, fn(row_wrap, item) {
+        let sid = item.untracked().id
+        let addr = item.untracked().station
         let row_st = fn() { item.get() }
         let sname = fn() {
-          let nm = settings::text(Some(row_st()), "name")
+          let nm = row_st().name
           if nm != "" { nm } else { sid }
         }
-        let online = fn() { settings::flag(Some(row_st()), "online") }
-        let can_switch = fn() { settings::flag(Some(row_st()), "canSwitch") }
+        let online = fn() { row_st().online }
+        let can_switch = fn() {
+          let r = row_st()
+          r.online && settings::station_row_has(r, "scheduling")
+        }
         let is_cur = sid != "" && sid == cur_id
         let checked = fn() { sid != "" && members_c.get().contains(sid) }
         let is_first = fn() {
           let list = filtered_c.get()
-          !list.is_empty() && settings::text(Some(list[0]), "id") == sid
+          !list.is_empty() && list[0].id == sid
         }
         let row_min_h = fn() { sf::theme().items.least }
         // Hairline divider between rows (zero double divider, zero leading/trailing dangling rule).

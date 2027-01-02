@@ -224,15 +224,6 @@ pub enum TypedStationPart {
   Copies(TypedStationCopies)
 }
 
-/// A piece of software decoded from its JSON object, or `None` when invalid or missing required fields.
-pub fn software_version_read(text : String) -> Option[TypedSoftwareVersion] {
-  let got : Result[TypedSoftwareVersion, json::DecodeError] = json::from_str(text)
-  match got {
-    Ok(v) => Some(v)
-    Err(_) => None
-  }
-}
-
 /// The view of part `part` as JSON text, its name the part's: one empty list may be two parts' value.
 fn station_part_text(part : TypedStationPart) -> (String, String) {
   let sb = StringBuilder::new()

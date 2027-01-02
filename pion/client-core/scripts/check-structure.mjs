@@ -380,9 +380,7 @@ const R22_UNTYPED_TOPICS = new Set([
 // `app` production `.pion` files (drop-only ratchet; awaits upstream Pion std/json tree Read/Write derive).
 const R28_JSON_ROUNDTRIP_MOST = {
   "pion/app/packages/core/src/bus_wire.pion": 1,
-  "pion/app/packages/sfbase/src/station_part_typed.pion": 1,
   "pion/app/packages/sfbase/src/view_typed.pion": 1,
-  "pion/app/packages/sfpages/src/station_target_tags.pion": 1,
   "pion/client-core/packages/present/src/chat_pages.pion": 1,
   "pion/client-core/packages/protocol/src/router_views.pion": 5,
   "pion/client-core/packages/sync/src/cc_drive_transfers.pion": 1,
