@@ -1,6 +1,6 @@
 // Customer-service desk anomaly alert reporting (desk station) and receiving inbox (monitor station).
 // Desk station samples local loopback `monoid-desk` `/healthz`, `/metrics`, and
-// `/v1/sessions?status=escalated&limit=1` (persisting scan cursor across rounds for >81 legacy rows),
+// `/v1/sessions?status=escalated&limit=1` (persisting scan cursor across rounds for >81 rows),
 // reporting transitions/spikes via Ed25519-signed POST (scope `"stillfail-station-desk-alert-v1"`)
 // to `<cloud_origin>/v1/stations/desk/alert`.
 // Monitor station wakes `target_chat`/`alert_chat` (or local binding in `desk-alert-chats.json` /
@@ -339,66 +339,63 @@ pub fn desk_alerts_list(data : String, ws_filter~ : String = "", limit~ : Int = 
   out
 }
 
-// ── Escalation scan (cross-round cursor persistence for >81 legacy zero rows) & local sampler ──
+// ── Escalation scan (cross-round cursor persistence for >81 rows) & local sampler ──
 
 /// Scans `/v1/sessions?status=escalated&limit=1` (always reading top-level `escalated`),
 /// then continues from `start_cursor` (when saved from the previous round) or page 0's `next_cursor`
 /// for up to `DESK_ALERT_ESCALATION_MAX_PAGES - 1` pages so both `oldest_escalation_ms` and the active
 /// `(session_id, escalation_version/reason)` list are collected.
-/// Returns `(count, oldest_ms, oldest_sid, entries, next_saved_cursor)`.
+/// Returns `(count, oldest_ms, oldest_sid, entries, next_saved_cursor, escalations_complete)`.
+/// `escalations_complete` is `true` only when the scan started from the head and reached an empty
+/// `next_cursor` without HTTP errors.
 fn desk_sample_escalations_full_with(
   start_cursor : Option[String],
   fetch_fn : (String) -> (Int, String),
-) -> (Option[Int], Option[Int64], String, Array[DeskEscalationEntry], Option[String]) {
+) -> (Option[Int], Option[Int64], String, Array[DeskEscalationEntry], Option[String], Bool) {
+  let started_from_head = match start_cursor {
+    Some(c) if c != "" => false
+    _ => true
+  }
   let (st0, body0) = fetch_fn("/v1/sessions?status=escalated&limit=1")
   if st0 < 200 || st0 >= 300 {
-    return (None, None, "", [], start_cursor)
+    return (None, None, "", [], start_cursor, false)
   }
   let (top_count, pg0_oldest, pg0_next, pg0_entries) = desk_escalated_parse(body0)
   let entries : Array[DeskEscalationEntry] = []
   for e in pg0_entries { entries.push(e) }
   let mut best_oldest = pg0_oldest
-  let mut cursor : Option[String] = match start_cursor {
-    Some(c) if c != "" => Some(c)
-    _ => pg0_next
-  }
-  let mut need_more = match (best_oldest, top_count) {
-    (Some(_), Some(cnt)) => entries.length() < cnt
-    _ => true
-  }
-  if need_more {
-    for _ in 1..<DESK_ALERT_ESCALATION_MAX_PAGES {
-      let cur = match cursor {
-        Some(c) if c != "" => c
-        _ => break
-      }
-      let target = "/v1/sessions?status=escalated&limit=20&cursor=" + pt_url_encode_segment(cur)
-      let (st, body) = fetch_fn(target)
-      if st < 200 || st >= 300 {
-        // Preserve cursor across transient HTTP errors when no oldest timestamp was found yet.
-        match best_oldest {
-          None => return (top_count, None, "", entries, Some(cur))
-          Some((ems, sid)) => return (top_count, Some(ems), sid, entries, None)
-        }
-      }
-      let (_, pg_oldest, pg_next, pg_entries) = desk_escalated_parse(body)
-      for e in pg_entries { entries.push(e) }
-      match (best_oldest, pg_oldest) {
-        (None, Some(o)) => best_oldest = Some(o)
-        (Some((cur_ms, _)), Some((ems, sid))) if ems < cur_ms => best_oldest = Some((ems, sid))
-        _ => ()
-      }
-      cursor = pg_next
-      need_more = match (best_oldest, top_count) {
-        (Some(_), Some(cnt)) => entries.length() < cnt
-        _ => true
-      }
-      if !need_more { break }
+  let mut cursor : Option[String] = if started_from_head { pg0_next } else { start_cursor }
+  for _ in 1..<DESK_ALERT_ESCALATION_MAX_PAGES {
+    let cur = match cursor {
+      Some(c) if c != "" => c
+      _ => break
     }
+    let target = "/v1/sessions?status=escalated&limit=20&cursor=" + pt_url_encode_segment(cur)
+    let (st, body) = fetch_fn(target)
+    if st < 200 || st >= 300 {
+      // Preserve the unfinished cursor across transient HTTP errors regardless of `best_oldest`.
+      match best_oldest {
+        Some((ems, sid)) => return (top_count, Some(ems), sid, entries, Some(cur), false)
+        None => return (top_count, None, "", entries, Some(cur), false)
+      }
+    }
+    let (_, pg_oldest, pg_next, pg_entries) = desk_escalated_parse(body)
+    for e in pg_entries { entries.push(e) }
+    match (best_oldest, pg_oldest) {
+      (None, Some(o)) => best_oldest = Some(o)
+      (Some((cur_ms, _)), Some((ems, sid))) if ems < cur_ms => best_oldest = Some((ems, sid))
+      _ => ()
+    }
+    cursor = pg_next
   }
+  let next_saved_cursor : Option[String] = match cursor {
+    Some(c) if c != "" => Some(c)
+    _ => None
+  }
+  let escalations_complete = started_from_head && top_count.is_some() && next_saved_cursor.is_none()
   match best_oldest {
-    Some((ems, sid)) => (top_count, Some(ems), sid, entries, None)
-    None => (top_count, None, "", entries, cursor)
+    Some((ems, sid)) => (top_count, Some(ems), sid, entries, next_saved_cursor, escalations_complete)
+    None => (top_count, None, "", entries, next_saved_cursor, escalations_complete)
   }
 }
 
@@ -443,8 +440,8 @@ fn desk_sample_local(
       }
     }
   }
-  let (esc_count, oldest_ms, oldest_sid, esc_entries, next_cursor) = if host_runtime::cancelled(stop) {
-    (None, None, "", [], start_esc_cursor)
+  let (esc_count, oldest_ms, oldest_sid, esc_entries, next_cursor, esc_complete) = if host_runtime::cancelled(stop) {
+    (None, None, "", [], start_esc_cursor, false)
   } else {
     desk_sample_escalations_full_with(start_esc_cursor, fn(target : String) -> (Int, String) {
       desk_forward_http(ep, bearer, "GET", target, "", timeout_ms=DESK_ALERT_PROBE_TIMEOUT_MS, stop=stop)
@@ -458,6 +455,7 @@ fn desk_sample_local(
       oldest_escalation_ms: oldest_ms,
       oldest_escalation_session_id: oldest_sid,
       escalations: esc_entries.to_imm(),
+      escalations_complete: esc_complete,
       turn_errors: turn_errors,
       webhook_failures: webhook_failures,
     },
