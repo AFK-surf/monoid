@@ -1010,3 +1010,161 @@ test("logs all 3 attempts when every retry hangs before headers and exits 1 quic
   assert.match(got.stderr, /attempt=2\/3 phase=headers .*retry_in=20ms/);
   assert.match(got.stderr, /attempt=3\/3 phase=headers/);
 });
+
+test("aborts low-throughput body early, switches to a fresh TCP socket on retry, and succeeds", async (t) => {
+  const rel = buildSignedWinArm64Release(507);
+  const archivePath = `/station/archive/beta/507-${rel.zipSha}-win32-arm64.zip`;
+  const archiveRequests: Array<{ port: number | undefined; connection: string | undefined }> = [];
+  const srvBase = await startTempServer(t, (req, res) => {
+    if (req.url === "/station-beta.json") {
+      res.writeHead(200, { "content-type": "application/json" }).end(rel.feed);
+      return;
+    }
+    if (req.url === archivePath) {
+      archiveRequests.push({ port: req.socket.remotePort, connection: req.headers.connection });
+      if (archiveRequests.length === 1) {
+        req.on("close", () => res.destroy());
+        res.writeHead(200, { "content-type": "application/zip", "content-length": String(rel.zip.length) });
+        res.write(rel.zip.subarray(0, 16));
+        return; // hold open after tiny chunk so rate guard fires well before idle timeout
+      }
+      res.writeHead(200, { "content-type": "application/zip" }).end(rel.zip);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const out = join(dir, "retry-low-rate-fresh-socket");
+  const got = await runAppStation(out, ["win32-arm64", "beta"], srvBase, {
+    STILLFAIL_APP_STATION_STALL_TIMEOUT_MS: "1500",
+    STILLFAIL_APP_STATION_ATTEMPT_TIMEOUT_MS: "2500",
+    STILLFAIL_APP_STATION_RATE_WINDOW_MS: "120",
+    STILLFAIL_APP_STATION_MIN_BYTES_PER_SEC: "500000",
+  });
+  assert.equal(got.code, 0, `stdout=${got.stdout}\nstderr=${got.stderr}`);
+  assert.equal(archiveRequests.length, 2);
+  assert.ok(archiveRequests[0]!.port && archiveRequests[1]!.port, "expected client remotePort on both attempts");
+  assert.notEqual(archiveRequests[1]!.port, archiveRequests[0]!.port, "retry must open a fresh TCP socket");
+  assert.equal(archiveRequests[1]!.connection, "close");
+  assert.equal(readFileSync(join(out, "station.build"), "utf8"), "507\n");
+  assert.deepEqual(readFileSync(join(out, "station.zip")), repackStationZip(rel.zip, "win32-arm64"));
+  assert.match(got.stderr, /fetch beta-archive attempt=1\/3 phase=body bytes=16 .*rate=\S+ transport=fetch error=low throughput .*retry_in=10ms/);
+  assert.match(got.stderr, /fetch beta-archive attempt=2\/3 status=200 bytes=\d+ headers=\d+ms total=\d+ms rate=\S+ transport=fresh/);
+  assert.ok(got.elapsedMs < 1500, `expected early abort well before 1500ms stall timeout, got ${got.elapsedMs}ms`);
+});
+
+test("healthy chunked transfer completes without false low-throughput abort", async (t) => {
+  const rel = buildSignedWinArm64Release(508);
+  const archivePath = `/station/archive/beta/508-${rel.zipSha}-win32-arm64.zip`;
+  let archiveHits = 0;
+  const srvBase = await startTempServer(t, (req, res) => {
+    if (req.url === "/station-beta.json") {
+      res.writeHead(200, { "content-type": "application/json" }).end(rel.feed);
+      return;
+    }
+    if (req.url === archivePath) {
+      archiveHits++;
+      res.writeHead(200, { "content-type": "application/zip" });
+      const chunkSize = Math.max(1, Math.ceil(rel.zip.length / 4));
+      for (let off = 0; off < rel.zip.length; off += chunkSize) {
+        res.write(rel.zip.subarray(off, off + chunkSize));
+      }
+      res.end();
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const out = join(dir, "healthy-chunked");
+  const got = await runAppStation(out, ["win32-arm64", "beta"], srvBase, {
+    STILLFAIL_APP_STATION_RATE_WINDOW_MS: "500",
+    STILLFAIL_APP_STATION_MIN_BYTES_PER_SEC: "1000",
+  });
+  assert.equal(got.code, 0, `stdout=${got.stdout}\nstderr=${got.stderr}`);
+  assert.equal(archiveHits, 1);
+  assert.deepEqual(readFileSync(join(out, "station.zip")), repackStationZip(rel.zip, "win32-arm64"));
+  assert.doesNotMatch(got.stderr, /low throughput/);
+  assert.match(got.stderr, /fetch beta-archive attempt=1\/3 status=200 bytes=\d+ headers=\d+ms total=\d+ms rate=\S+ transport=fetch/);
+});
+
+test("exits 1 within rate windows across 3 low-throughput attempts with distinct sockets and rate logs", async (t) => {
+  const rel = buildSignedWinArm64Release(509);
+  const archivePath = `/station/archive/beta/509-${rel.zipSha}-win32-arm64.zip`;
+  const archivePorts: Array<number | undefined> = [];
+  const srvBase = await startTempServer(t, (req, res) => {
+    if (req.url === "/station-beta.json") {
+      res.writeHead(200, { "content-type": "application/json" }).end(rel.feed);
+      return;
+    }
+    if (req.url === archivePath) {
+      archivePorts.push(req.socket.remotePort);
+      req.on("close", () => res.destroy());
+      res.writeHead(200, { "content-type": "application/zip", "content-length": String(rel.zip.length) });
+      res.write(rel.zip.subarray(0, 16));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const out = join(dir, "low-rate-exhausted");
+  const got = await runAppStation(
+    out,
+    ["win32-arm64", "beta"],
+    srvBase,
+    {
+      STILLFAIL_APP_STATION_STALL_TIMEOUT_MS: "1500",
+      STILLFAIL_APP_STATION_ATTEMPT_TIMEOUT_MS: "2500",
+      STILLFAIL_APP_STATION_RATE_WINDOW_MS: "100",
+      STILLFAIL_APP_STATION_MIN_BYTES_PER_SEC: "500000",
+    },
+    3_000,
+  );
+  assert.equal(got.code, 1, `stdout=${got.stdout}\nstderr=${got.stderr}`);
+  assert.equal(archivePorts.length, 3);
+  assert.equal(new Set(archivePorts).size, 3, `expected 3 distinct sockets, got ${archivePorts.join(",")}`);
+  assert.equal(existsSync(out), false);
+  assert.ok(got.elapsedMs < 1500, `expected 3 early aborts well before 1500ms, got ${got.elapsedMs}ms`);
+  assert.match(got.stderr, /attempt=1\/3 phase=body bytes=16 .*rate=\S+ transport=fetch error=low throughput .*retry_in=10ms/);
+  assert.match(got.stderr, /attempt=2\/3 phase=body bytes=16 .*rate=\S+ transport=fresh error=low throughput .*retry_in=20ms/);
+  assert.match(got.stderr, /attempt=3\/3 phase=body bytes=16 .*rate=\S+ transport=fresh error=low throughput/);
+});
+
+test("fresh retry socket follows 302 redirect and returns verified bytes", async (t) => {
+  const rel = buildSignedWinArm64Release(510);
+  const archivePath = `/station/archive/beta/510-${rel.zipSha}-win32-arm64.zip`;
+  const targetPath = "/redirected/station.zip";
+  let archiveHits = 0;
+  let redirectHits = 0;
+  const archivePorts: Array<number | undefined> = [];
+  let redirectPort: number | undefined;
+  const srvBase = await startTempServer(t, (req, res) => {
+    if (req.url === "/station-beta.json") {
+      res.writeHead(200, { "content-type": "application/json" }).end(rel.feed);
+      return;
+    }
+    if (req.url === archivePath) {
+      archiveHits++;
+      archivePorts.push(req.socket.remotePort);
+      if (archiveHits === 1) {
+        res.writeHead(503).end("retry on fresh socket");
+        return;
+      }
+      res.writeHead(302, { location: targetPath }).end();
+      return;
+    }
+    if (req.url === targetPath) {
+      redirectHits++;
+      redirectPort = req.socket.remotePort;
+      res.writeHead(200, { "content-type": "application/zip" }).end(rel.zip);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const out = join(dir, "fresh-redirect-302");
+  const got = await runAppStation(out, ["win32-arm64", "beta"], srvBase);
+  assert.equal(got.code, 0, `stdout=${got.stdout}\nstderr=${got.stderr}`);
+  assert.equal(archiveHits, 2);
+  assert.equal(redirectHits, 1);
+  assert.notEqual(archivePorts[1], archivePorts[0], "retry must use a fresh socket before redirect");
+  assert.ok(redirectPort && redirectPort !== archivePorts[1], "redirect hop must use a fresh socket");
+  assert.equal(readFileSync(join(out, "station.build"), "utf8"), "510\n");
+  assert.deepEqual(readFileSync(join(out, "station.zip")), repackStationZip(rel.zip, "win32-arm64"));
+  assert.match(got.stderr, /fetch beta-archive attempt=2\/3 status=200 bytes=\d+ headers=\d+ms total=\d+ms rate=\S+ transport=fresh/);
+});
