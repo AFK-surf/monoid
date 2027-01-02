@@ -474,6 +474,9 @@ fn StationEvents::overview_whole_shortcut(
     base_codec::Json::Obj(fs) => fs
     _ => return (None, None, false, value)
   }
+  if !physical_equal(self.db, b.db) {
+    return (Some(sql::SqlResult::Ok(0)), None, false, value)
+  }
   if !store::row_cache_trusted(b.db) {
     return (None, None, false, value)
   }
@@ -483,7 +486,7 @@ fn StationEvents::overview_whole_shortcut(
     match self.overview_kept_fields(b) {
       sql::SqlResult::Err(e) => return (Some(sql::SqlResult::Err(e)), None, false, value)
       sql::SqlResult::Ok(Some(fs)) => fs
-      sql::SqlResult::Ok(None) => return (None, None, false, value)
+      sql::SqlResult::Ok(None) => return (if !physical_equal(self.db, b.db) { Some(sql::SqlResult::Ok(0)) } else { None }, None, false, value)
     }
   }
   // (each field and profile told in the text kept of it taken as the one kept, no tree walked: `overview_text_slices.pion`)

@@ -161,7 +161,7 @@ fn StationEvents::write_overview_settled(
         }
         // (its text as told says what passes: made of the fields instead)
         let wrote = self.write_overview_as(b, base_codec::Json::Obj(overview_fields_settled(fs)), events, edited=edits, prev_fields~)
-        if wrote is sql::SqlResult::Ok(_) && self.rd.held.hold_updates(b.db.id, self.station, Some(updates)) { self.rd.told = 2 }
+        if wrote is sql::SqlResult::Ok(_) && physical_equal(self.db, b.db) && self.rd.held.hold_updates(b.db.id, self.station, Some(updates)) { self.rd.told = 2 }
         return wrote
       }
       None => ()

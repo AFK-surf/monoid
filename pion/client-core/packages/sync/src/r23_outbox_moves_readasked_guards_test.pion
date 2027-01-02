@@ -2464,6 +2464,16 @@ test "W44C P1-1: StationEvents::switch_db drops rd.kept and split proofs across 
     let _ = gB.settle(coreB.db)
   }
   omr_must(coreA.db.id == coreB.db.id && gA.is_current(coreB.db), "equal db.id and station gen precondition")
+  // P2: capture pre-batch snapshot (readings + reachable_dirty) before switch_db.
+  let rd_dirty : Map[String, Bool] = Map::new()
+  rd_dirty.set("p1", true)
+  coreA.events.rd.held.sync_db(coreA.db.id)
+  coreA.events.rd.held.reachable_dirty.set(OR_ST, rd_dirty)
+  coreA.events.readings_batch_begun()
+  omr_must(
+    coreA.events.rd.before.is_some() && coreA.events.rd.before_reachable_dirty.is_some(),
+    "readings_batch_begun captured before and before_reachable_dirty",
+  )
   coreA.events.switch_db(coreB.db)
   omr_must(
     coreA.events.rd.kept.is_none() &&
@@ -2475,9 +2485,16 @@ test "W44C P1-1: StationEvents::switch_db drops rd.kept and split proofs across 
     coreA.events.rd.before.is_none() &&
     coreA.events.rd.before_reachable_dirty.is_none() &&
     coreA.events.rd.held.of(coreB.db.id, OR_ST).length() == 0 &&
+    !coreA.events.rd.held.has_reachable_dirty(coreB.db.id, OR_ST) &&
     !coreA.events.rd.cold_pair &&
     !coreA.events.rd.profiles_split_proven,
     "switch_db cleared rd.kept, kept_base, rd.held, and split proofs",
+  )
+  coreA.events.readings_batch_ended(false)
+  omr_must(
+    coreA.events.rd.held.of(coreB.db.id, OR_ST).length() == 0 &&
+    !coreA.events.rd.held.has_reachable_dirty(coreB.db.id, OR_ST),
+    "readings_batch_ended(false) after switch_db does not restore dbA readings",
   )
   or_patch(coreA, [("tag", base_codec::json_str("after-switch"))])
   let kept_b = match store::get_station_doc(coreA.events.db, OR_ST, kind="overview") {
@@ -2571,6 +2588,82 @@ test "W44C P1-1: StationEvents::switch_db drops rd.kept and split proofs across 
     b_name == "Station B" && coreA2.events.rd.kept_matches(coreB2.db),
     "subsequent overview_kept_fields on dbB returned real Station B fields",
   )
+  // Subcase 3: mid-read switch_db during finish_overview_read must not publish A's updates/whole_heard onto B.
+  let shA3 = sqlite_shell::SqliteShell::new(rt)
+  let shB3 = sqlite_shell::SqliteShell::new(rt)
+  let coreA3 = or_core(rt, shA3, "w44c-for-a")
+  let coreB3 = or_core(rt, shB3, "w44c-for-b")
+  or_overview(coreA3, 2)
+  or_overview(coreB3, 2)
+  or_patch(coreA3, [("name", base_codec::json_str("Station A3"))])
+  or_patch(coreB3, [("name", base_codec::json_str("Station B"))])
+  for tbl in align_tables {
+    let ga = store::DbGuard::new([tbl])
+    let _ = ga.settle(coreA3.db)
+    let gb = store::DbGuard::new([tbl])
+    let _ = gb.settle(coreB3.db)
+    let sql_bump = "UPDATE " + tbl + " SET address = address WHERE 0"
+    while ga.gens[0] < gb.gens[0] {
+      let _ = omr_ok(coreA3.db.run(sql_bump, []), "align A3 " + tbl)
+      let _ = ga.settle(coreA3.db)
+    }
+    while gb.gens[0] < ga.gens[0] {
+      let _ = omr_ok(coreB3.db.run(sql_bump, []), "align B3 " + tbl)
+      let _ = gb.settle(coreB3.db)
+    }
+  }
+  omr_must(
+    coreA3.db.id == coreB3.db.id &&
+    store::station_overview_row_gen_sync(coreA3.db, OR_ST) == store::station_overview_row_gen_sync(coreB3.db, OR_ST),
+    "equal db.id and overview row gen precondition for finish_overview_read",
+  )
+  coreA3.events.rd.let_go_kept()
+  let switched3 = [false]
+  coreA3.db.with_read_trace(fn(_q : String) -> Unit {
+    if !switched3[0] {
+      switched3[0] = true
+      coreA3.events.switch_db(coreB3.db)
+    }
+  }, fn() -> Unit {
+    coreA3.events.finish_overview_read(ouh_fields(ouh_updates("0.1.0", "0.2.0", "updating")))
+  })
+  omr_must(
+    switched3[0] &&
+    coreA3.events.rd.held.updates_of(coreB3.db.id, OR_ST).is_none() &&
+    !coreA3.events.rd.held.whole_heard.contains(OR_ST),
+    "mid-read switch_db during finish_overview_read did not publish A updates or whole_heard onto B",
+  )
+  or_patch(coreA3, [("tag", base_codec::json_str("after-for-switch"))])
+  let kept_b3_raw = match store::get_station_doc(coreA3.events.db, OR_ST, kind="overview") {
+    sql::SqlResult::Ok(Some(row)) => row.json
+    _ => panic("missing overview on coreB3 after switch_db patch")
+  }
+  let kept_b3 = match base_codec::json_parse(kept_b3_raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("parse kept_b3: " + e)
+  }
+  let b3_name = match base_codec::json_get(kept_b3, "name") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let b3_tag = match base_codec::json_get(kept_b3, "tag") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  omr_must(
+    b3_name == "Station B" &&
+    b3_tag == "after-for-switch" &&
+    !kept_b3_raw.contains("0.1.0") &&
+    !kept_b3_raw.contains("0.2.0") &&
+    coreA3.events.rd.held.updates_of(coreB3.db.id, OR_ST).is_none(),
+    "subsequent patch on B kept B overview and contained no A updates versions",
+  )
+  coreA3.stop()
+  coreB3.stop()
+  coreA3.db.close()
+  coreB3.db.close()
+  shA3.dispose()
+  shB3.dispose()
   coreA2.stop()
   coreB2.stop()
   coreA2.db.close()
