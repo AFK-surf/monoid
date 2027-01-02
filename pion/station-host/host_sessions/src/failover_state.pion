@@ -831,6 +831,14 @@ fn FailoverState::is_spent_key(self : FailoverState, key : String, read : Option
   false
 }
 
+// A reading `quota` of profile `profile_id` (of `account_key`) came: each limit of its account that it says is over ends
+// now, whoever asks next. The reading after it may say nothing of that allowance, and the limit would stand on.
+fn FailoverState::end_limits_read(self : FailoverState, profile_id : String, quota : Option[station_drivers::ProfileQuota], now_ms : Int64, account_key~ : String = "") -> Unit {
+  for k in circuit_keys(profile_id, account_key) {
+    for group in ["", "gemini", "3p", "grok"] { let _ = self.is_spent_key(spent_key(k, group), quota, now_ms) }
+  }
+}
+
 // Whether profile `profile_id` (of `account_key`) is spent at `now_ms`: its account's whole, or, for `model`, the model
 // group it runs in (`spent_scope`; "": none).
 fn FailoverState::is_spent(self : FailoverState, profile_id : String, quota : Option[station_drivers::ProfileQuota], now_ms : Int64, account_key~ : String = "", group~ : String = "", model~ : Option[String] = None) -> Bool {

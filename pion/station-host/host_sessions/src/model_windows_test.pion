@@ -53,6 +53,44 @@ test "a reading of other models alone ends no mark of a model group, one of the 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
+test "a limit is over as its allowance is read with room, though the next reading says nothing of it" (w : World) {
+  station_sys::set_world(w)
+  let now = 1800000000000L
+  for k in [("gemini", "gemini-2.5-pro", "3p", "claude-opus-4-5"), ("3p", "claude-opus-4-5", "gemini", "gemini-2.5-pro")] {
+    let (group, model, other, other_model) = k
+    for listed in [[model, other_model], [other_model, model]] {
+      let cfg = sched_j("{\"profiles\":[{\"id\":\"agy-1\",\"name\":\"agy-1\",\"runtime\":\"agy\",\"home\":\"homes/agy-1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"" + listed.join("\",\"") + "\"]}]}")
+      // (asked for by nobody between the readings, or told to other stations after each)
+      for told in [false, true] {
+        let (db, station) = summary_station("limit-over", cfg)
+        let clock = ActorClock::new(now, 5000L)
+        let owner = TurnOwner::{ ..station, hooks: Some(ActorHooks::{ clock: Some(clock), runner_launches: None, suppress_host_daemons: true }) }
+        let door = ProfileDoor::{ ..pcg_door(owner.data), tokens: TokenQuotas::new(suppress_bg_io=true) }
+        fo_set_status(db, "agy-1", MW_CHECK, "")
+        owner.failover.mark_spent_for_limit(db, MW_ACCOUNT, false, true, "Individual quota reached", now, group~)
+        let read = fn(whose : String, used : Int) -> Unit {
+          clock.advance(1000L)
+          let (ticket, _) = door.tokens.begin_quota("agy-1")
+          let _ = door.done(w, db, owner, QuotaChecked(0L, "agy-1", mw_read(clock.now_wall(), [mw_window(whose, used)]), ticket, door.tokens.login_generation_of("agy-1")), clq_overview)
+          if told { let _ = usable_accounts(db, owner, cfg, Some("w1"), "w1", Map::new(), clock.now_wall()) }
+        }
+        let what = group + "'s limit, lists " + listed.join(",") + ", told " + told.to_string() + ": "
+        for one in [(group, 100), (other, 20), (group, 99), (other, 20)] {
+          read(one.0, one.1)
+          debug_assert(fo_spent_row(db, MW_ACCOUNT, group).is_some(), what + "stands after " + one.0 + " " + one.1.to_string() + "%")
+        }
+        read(group, 30)
+        debug_assert(fo_spent_row(db, MW_ACCOUNT, group).is_none(), what + "is over as it has room")
+        read(other, 20)
+        let _ = door.flush_status_writes(db, owner.mono_ms())
+        debug_assert(select_profile_at(Some(w), db, owner, "agy", Some(model), Some("w1"), [], [], true, clock.now_wall(), new_chat=true) is Ok(_), what + "and is not hit again")
+        let _ = db.close()
+        let _ = (station_jobs::sys_fs().remove_dir_all)(owner.data)
+      }
+    }
+  }
+}
+
 test "a whole account's limit stands, and stays on its card, through a reading of its models' own windows alone" (w : World) {
   station_sys::set_world(w)
   let dir = fo_temp("account-unread")
@@ -121,6 +159,10 @@ test "a chat that waits for its model's allowance is woken by a reading that tel
             for used in [20, 100] { debug_assert(read(id, whose, used) == 0 && due() == back_in, what + id + ", " + whose + " used " + used.to_string() + "%, nothing said of its model") }
           }
           debug_assert(read(id, group, 100) == 0 && due() == back_in, what + id + " is still used up")
+          // (little is left: its own account's limit is waited for, no longer, and it moves to no other for so little)
+          let moved = read(id, group, 97)
+          debug_assert(if id == "ag2" { moved == 0 && due() == back_in } else if after < 3_600_000L { moved == 1 && due() == 3_600_000L } else { moved == 1 && due() == at && goes_on() }, what + id + " has 3% left: due " + due().to_string())
+          owner.waiting.set("s-wait", WaitingTimer::{ due_mono_ms: 5000L + back_in, seconds: back_in / 1000L })
           // (read again with room, either: it goes on, and waits as before once that is used up)
           debug_assert(read(id, group, 20) == 1 && due() == at && goes_on(), what + id + " has room")
           // (read again before it was judged: that reading is kept for it too)
@@ -129,7 +171,9 @@ test "a chat that waits for its model's allowance is woken by a reading that tel
           debug_assert(read(id, group, 100) == 0, what + id + " is used up again")
           owner.waiting.set("s-wait", WaitingTimer::{ due_mono_ms: 5000L + back_in, seconds: back_in / 1000L })
         }
-        // (no limit holds the other back any more: one it may choose, though nothing was read of its model there)
+        // (no limit holds the other back any more, but it has too little left to move there: the wait keeps its time)
+        debug_assert(read("ag2", group, 97) == 0 && due() == back_in, what + "ag2 has 3% left")
+        // (one it may choose, though nothing was read of its model there)
         debug_assert(read("ag2", others[0], 100) == 1 && due() == at && goes_on(), what + "goes on with the other account")
         store.close()
       }
@@ -178,6 +222,13 @@ test "a chat that names no model is woken for the one it would run, on its own p
         debug_assert(if free && id == "ag2" { woken == 1 && due() == at && goes_on() } else { woken == 0 && due() == back_in }, what + id + " has room for " + other_model + ", which `ag2` alone runs: woken " + woken.to_string())
       }
       for id in ["ag", "ag2"] { debug_assert(read(id, group) == 1 && due() == at && goes_on(), what + id + " has room for what `ag` runs") }
+      // (read of `ag` alone that the other's allowance is back: it goes on there, where `ag2` itself was not read used up)
+      for had in [100, 5] {
+        for spent in [group, other] { owner.failover.mark_spent_for_limit(db, MW_ACCOUNT, false, true, "Individual quota reached", now + at, group=spent) }
+        fo_set_status(db, "ag2", MW_CHECK, mw_read(now - 1000L, [mw_window(group, 100, back_at=now + back_in), mw_window(other, had, back_at=now + back_in)]))
+        let woken = read("ag", other)
+        debug_assert(if free && had == 5 { woken == 1 && due() == at && goes_on() } else { woken == 0 && due() == back_in }, what + "`ag` has room for " + other_model + ", of which `ag2` had used " + had.to_string() + "%: woken " + woken.to_string())
+      }
       store.close()
     }
   }
@@ -245,6 +296,11 @@ test "an account is said to be out for a while where a limit holds back every mo
     (both, ["3p"], mw_read(after, [mw_window("Pro", 100)]), [opus], true),
     (both, ["gemini"], mw_read(after, [mw_window("gemini", 100), mw_window("3p", 100)]), [], false),
     (both, ["gemini", "3p"], unread, both, true),
+    // (never read, or read with no window: its limits are a model group's all the same)
+    (one_group, ["gemini"], "", one_group, true),
+    (one_group, ["gemini"], mw_read(now - 9000L, []), one_group, true),
+    (both, ["gemini"], "", both, false),
+    (both, ["gemini", "3p"], "", both, true),
     // (one of the group's models read by itself since, with room: it runs on)
     (one_group, ["gemini"], mw_read(after, [mw_window("Flash", 25)]), one_group, false),
     (one_group, ["gemini"], mw_read(after, [mw_window("3p", 15)]), one_group, true),

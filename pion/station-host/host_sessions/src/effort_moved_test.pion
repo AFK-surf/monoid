@@ -418,11 +418,11 @@ test "a level as a chat moves by itself: another account's allowance read or giv
         let read = quota_read_wake_waiting(Some(w), db, owner, id, MFC_NOW, mono, flush=fn() { () })
         owner.waiting.set("chat", timer)
         let reset = allowance_reset_wake_waiting(Some(w), db, owner, id, on_wake=fn() { () })
-        // (a read only has it judge for itself, for any that takes its level or is of another runtime)
-        let want = if id == "bad" && effort != "" { 0 } else { 1 }
+        // (a read wakes it as a reset does, only where it can go on)
+        let want = if on { 1 } else { 0 }
         let goes = resolve_due_refill(db, cfg, owner, "chat", cap_row(db), htsc_first(db, "SELECT * FROM turns WHERE id='t-wait'", []), MFC_NOW, mono, home=Some("w1"), w_opt=Some(w)).is_some()
         let what = (if auto { "auto " } else { "" }) + runtime + " " + kinds + " at \"" + effort + "\", bad takes " + levels + ", used " + bad_used.to_string() + ", back: " + id + ", used " + used.to_string()
-        sched_must(read == want && reset == (if on { 1 } else { 0 }) && owner.failover.allowance_reset_turns.contains("chat") == (id == "own" || effort == "") && goes == on, what + ": read " + read.to_string() + ", reset " + reset.to_string() + ", goes on " + goes.to_string())
+        sched_must(read == want && reset == want && owner.failover.allowance_reset_turns.contains("chat") == (id == "own" || effort == "") && goes == on, what + ": read " + read.to_string() + ", reset " + reset.to_string() + ", goes on " + goes.to_string())
         db.close()
       }
     }
