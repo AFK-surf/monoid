@@ -306,6 +306,107 @@ test "a limit that a chat naming no model met is that of the model it ran, not o
   }
 }
 
+test "a turn's end is put down to the model that it began with, whatever its chat would run by then" (w : World) {
+  station_sys::set_world(w)
+  let (pro, opus) = ("gemini-2.5-pro", "claude-opus-4-5")
+  // Each: the model that runs and its group, the other model and its group.
+  for k in [(pro, "gemini", opus, "3p"), (opus, "3p", pro, "gemini")] {
+    let (runs, group, other, other_group) = k
+    // What comes while it runs: its account's check lists the other model alone, or again the one that the account is set
+    // to, or a person chooses the other model for the chat.
+    for meanwhile in ["leaves it out", "is back", "is chosen"] {
+      // (a chat on `ag` that may go on `ag2`, another account, which is set to the other model)
+      let one = fn(id : String, set_to : String) -> String { "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"agy\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"model\":\"" + set_to + "\",\"models\":[\"" + pro + "\",\"" + opus + "\"],\"modelPolicy\":\"allowlist\",\"allowedModels\":[\"" + pro + "\",\"" + opus + "\"]}" }
+      let text = "{\"profiles\":[" + one("ag", if meanwhile == "is back" { other } else { runs }) + "," + one("ag2", other) + "]}"
+      // (how it ends: at a limit, at its Team account's, or as it should)
+      for words in ["Individual quota reached", HR_TEAM, ""] {
+        let what = runs + ", " + other + " " + meanwhile + ", ends \"" + words + "\": "
+        let (dir, engine, db) = rpf_station("model-began", text)
+        for id in ["ag", "ag2"] { debug_assert(station_sys::mkdir_p(dir + "/homes/" + id), "its home") }
+        rpf_insert_session(db, dir, "s-own", 1L, "ag", 0)
+        debug_assert(db.exec("UPDATE sessions SET runtime='agy',model=NULL").is_ok(), "it names none")
+        r2_seed_turn(db, "s-own", "t-own", "ag", "message", MW_NOW)
+        let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+        let owner = TurnOwner::{ ..wt_test_owner(dir), port: 39999, hooks: Some(ActorHooks::{ clock: Some(ActorClock::new(MW_NOW, 5000L)), runner_launches: Some(launches), suppress_host_daemons: true }) }
+        let lists = fn(id : String, models : Array[String]) -> Unit { fo_set_status(db, id, "{\"state\":\"ok\",\"account\":\"" + id + "@example.com\",\"models\":[\"" + models.join("\",\"") + "\"]}", "") }
+        let limits = fn(id : String) -> String { let out : Array[String] = []; for g in ["", "gemini", "3p"] { if fo_spent_row(db, id + "@example.com", g) is Some(_) { out.push(g) } }; out.join(",") }
+        let row = fn() -> Map[String, base_codec::Json] { ma_row(db, "SELECT * FROM sessions WHERE key='s-own'") }
+        let ends = fn(s : Scope) -> Unit {
+          let _ = if words == "" {
+            debug_assert(db.exec("UPDATE turns SET declared='all_done' WHERE id='t-own'").is_ok(), "its end")
+            actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "s-own", "t-own", None, dir, MW_NOW + 9000L, 14_000L)
+          } else {
+            actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "s-own", "t-own", Some(words), dir, MW_NOW + 9000L, 14_000L, fail_kind=TurnFailKind::RateLimit)
+          }
+        }
+        // (both groups are at their limits where it comes through, which ends its own)
+        if words == "" { for g in [group, other_group] { owner.failover.mark_spent_for_limit(db, "ag@example.com", false, true, "Individual quota reached", MW_NOW - 9000L, group=g) } }
+        lists("ag", if meanwhile == "is back" { [runs] } else { [runs, other] })
+        lists("ag2", [runs, other])
+        scope(w, fn(s : Scope) -> Unit {
+          bpr_launcher(s, launches, Channel::new(8))
+          debug_assert(asked_model(w, db, dir, row()) == runs, what + "what it runs")
+          debug_assert(start_runner(w, s, engine, db, owner, row(), "s-own", "t-own", "hi", false).is_ok(), what + "it begins")
+          match meanwhile {
+            "is chosen" => debug_assert(db.exec("UPDATE sessions SET model='" + other + "'").is_ok(), "chosen")
+            "is back" => lists("ag", [runs, other])
+            _ => lists("ag", [other])
+          }
+          debug_assert(asked_model(w, db, dir, row()) == other, what + "what it would run by then")
+          ends(s)
+          debug_assert(limits("ag") == (if words == "" { other_group } else { group }), what + "the limits of `ag` are of: " + limits("ag"))
+          if words != "" {
+            // (it goes on by itself on `ag2`, where it runs the other model and meets that one's limit)
+            debug_assert(owner.active.contains("s-own") && owner.active["s-own"].profile == "ag2", what + "it goes on")
+            lists("ag2", [runs])
+            if meanwhile == "is chosen" { debug_assert(db.exec("UPDATE sessions SET model='" + runs + "'").is_ok(), "chosen") }
+            ends(s)
+            debug_assert(limits("ag2") == other_group && limits("ag") == group, what + "the limits of `ag2` are of: " + limits("ag2") + ", of `ag`: " + limits("ag"))
+          }
+          launches.close()
+        })
+        engine.close()
+        let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+      }
+    }
+  }
+}
+
+test "an account that may run one model alone is judged by it for a chat that names none" (w : World) {
+  station_sys::set_world(w)
+  let (opus, fable) = ("claude-opus-5-5", "claude-fable-5-2")
+  // (set to no model, or to one that it may not run)
+  for set_to in ["", opus] {
+    let one = fn(id : String) -> String { "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"claude\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"model\":\"" + set_to + "\",\"models\":[\"" + opus + "\",\"" + fable + "\"],\"modelPolicy\":\"allowlist\",\"allowedModels\":[\"" + fable + "\"]}" }
+    let text = "{\"profiles\":[" + one("cc") + "," + one("cc2") + "]}"
+    let (dir, engine, db) = rpf_station("one-model", text)
+    rpf_insert_session(db, dir, "s-own", 1L, "cc", 1)
+    debug_assert(db.exec("UPDATE sessions SET model=NULL").is_ok(), "it names none")
+    let owner = wt_test_owner(dir)
+    let row = fn() -> Map[String, base_codec::Json] { ma_row(db, "SELECT * FROM sessions WHERE key='s-own'") }
+    let launched = match plan(w, db, dir, "", 39999, "", row(), Some("token"), true) { Ok((spec, _, _)) => launch_arg(spec, "--model"); Err(e) => panic(e) }
+    debug_assert(launched == Some(fable), "set to \"" + set_to + "\": what it runs")
+    for k in [("Fable", "Opus"), ("Opus", "Fable")] {
+      let (full, room) = k
+      let stops = full == "Fable"
+      let what = "set to \"" + set_to + "\", " + full + " used up: "
+      let back_at = MW_NOW + MW_BACK
+      let read = mw_read(MW_NOW, [mw_window("", 15, back_at~)], scoped=[mw_window(full, 100, back_at~), mw_window(room, 20, back_at~)])
+      for id in ["cc", "cc2"] { fo_set_status(db, id, "{\"state\":\"ok\"}", read) }
+      debug_assert(limit_shown_on(Some(w), db, owner, "s-own", "cc", MW_NOW) == (if stops { Some("Fable") } else { None }), what + "what stopped a turn")
+      debug_assert(profile_needs_preturn_failover_with_config(db, owner, sched_j(text), MW_NOW, "claude", "cc", None) == stops, what + "a turn that begins there leaves it")
+      // (kept to `cc`, or free to go on `cc2`, judged the same way)
+      for pinned in ["1", "0"] {
+        debug_assert(db.exec("UPDATE sessions SET profile_pinned=" + pinned).is_ok(), "pinned")
+        let at = session_refills_at(w, db, owner, row(), MW_NOW)
+        debug_assert(if stops { at == back_at } else { at <= MW_NOW + station_drivers::SPENT_FOR_MS }, what + "pinned " + pinned + ", looked at again " + (at - MW_NOW).to_string() + " ms from now")
+      }
+    }
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}
+
 test "a reading of a login not confirmed yet says nothing of the account before it" (w : World) {
   station_sys::set_world(w)
   let dir = scratch("new-login")

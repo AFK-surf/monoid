@@ -89,6 +89,27 @@ fn handed_changed_runs(sessions : Array[base_codec::Json]) -> Map[String, RunCha
   out
 }
 
+// A turn of session `key` (its `row`) begins: the model it runs is kept for its end.
+fn model_begun(w : World, db : sql_db::Db, owner : TurnOwner, key : String, row : Map[String, base_codec::Json]) -> Unit {
+  let id = text_column(row, "profile")
+  let runs = match optional(text_column(row, "model")) {
+    Some(m) => Some(m)
+    None => match profile_from_config(Some(w), owner.data, id) { Some(e) => unnamed_model(db, owner.data, e, text_column(row, "runtime")); None => None }
+  }
+  owner.failover.turn_ends.ran.set(key, (id, runs.unwrap_or("")))
+}
+
+// The model that the last turn of `key` ran on profile `id` (its `entry`): a limit it met, or its coming through, is of
+// that one, whatever its chat names (`named`) or the profile lists since. Not known: the one a turn now would run.
+fn model_ran(db : sql_db::Db, owner : TurnOwner, key : String, id : String, entry : Option[base_codec::Json], runtime : String, named : Option[String]) -> Option[String] {
+  match (owner.failover.turn_ends.ran.get(key), named, entry) {
+    (Some((on, m)), _, _) if on == id => optional(m)
+    (_, Some(m), _) if m != "" => Some(m)
+    (_, _, Some(e)) => unnamed_model(db, owner.data, e, runtime)
+    _ => None
+  }
+}
+
 fn take_up_changed_runs(owner : TurnOwner, handed : Map[String, RunChanged]) -> Unit {
   for key in handed.keys() {
     let c = handed[key]

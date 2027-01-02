@@ -710,8 +710,7 @@ fn profile_needs_preturn_failover_with_config(db : sql_db::Db, owner : TurnOwner
   let is_agy = rt == "agy" || (match profile_entry_of(cfg, prof_id) { Some(e) => entry_runs_agy(e); None => false })
   let snap = match snap { Some(s) => s; None => ProfileStatusSnapshot::load_one(db, prof_id) }
   let prof = snap.live_catalog(prof_raw)
-  // (as `unnamed_model`)
-  let eff_model = match model { Some(m) if m != "" => Some(m); _ => if rt == "agy" { prof.model } else { prof_raw.model } }
+  let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof.model }
   let group = if rt == "grok" && (prof_raw.access_kind is station_drivers::AccessKind::Subscription) { station_drivers::grok_scope_for_model(eff_model) } else { "" }
   if station_drivers::profile_blocks_grok_model(prof_raw, rt, model.unwrap_or("")) { return true }
   let health = snap.health_at(prof_id, Some(owner), now_ms, account_key=snap.resolve_account_key(prof_raw), group~, agy=is_agy, model=eff_model)
@@ -722,7 +721,6 @@ fn profile_needs_preturn_failover_with_config(db : sql_db::Db, owner : TurnOwner
   }
   if agy_all_live_models_disabled(prof, rt, health.check) || live_check_omits_model(prof, rt, health.check, model) { return true }
   if among.length() > 0 && !fits_model(among, prof, rt, model) { return true }
-  let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof.model }
   let eff_quota = station_drivers::quota_for_model(health.quota, eff_model)
   match eff_quota { Some(q) if q.state == "blocked" => return true; _ => () }
   station_drivers::quota_used_max(eff_quota, now_ms) >= 100 && !station_drivers::quota_overage_credits(eff_quota)
@@ -1009,10 +1007,7 @@ fn spend_profile_commit_with_ctx(
     // (an Antigravity limit names no model: the group the turn's model is of is spent, the other runs on; an API key's
     // limit that is not of its credits backs off as a subscription's does: `accounts.ts` `spend`)
     let failed_entry = profile_entry_of(cfg, failed_profile)
-    let ran = match model {
-      Some(m) if m != "" => Some(m)
-      _ => match failed_entry { Some(e) => unnamed_model(db, owner.data, e, runtime); None => None }
-    }
+    let ran = model_ran(db, owner, key, failed_profile, failed_entry, runtime, model)
     let group = spent_scope(runtime == "agy" || (match failed_entry { Some(e) => entry_runs_agy(e); None => false }), failed_quota, ran, grok=match failed_entry { Some(e) => grok_subscription(e); None => false })
     owner.failover.mark_spent_for_limit(db, failed_acc, false, has_ok_quota && group != "grok-3p", error_msg, now_ms, group~)
     match failed_entry {
@@ -1588,7 +1583,7 @@ fn session_refills_at_with_config(
       let mut prof = live
       let has_agy = has_name(rts, "agy")
       let mut agy_ok = false
-      let eff_model = match model { Some(m) if m != "" => Some(m); _ => if has_agy { live.model } else { prof_raw.model } }
+      let eff_model = match model { Some(m) if m != "" => Some(m); _ => live.model }
       if has_agy {
         let health = snap.health_at(id, owner, now_ms, host_unreachable=false, account_key=account)
         let group = spent_scope(true, health.quota, eff_model)

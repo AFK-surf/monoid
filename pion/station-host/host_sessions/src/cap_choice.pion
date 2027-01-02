@@ -66,7 +66,7 @@ fn cap_alternative(
   if target != "" && listed.length() > 0 && !listed.contains(target) { return None }
   let model = match optional(text_column(row, "model")) {
     Some(m) => Some(m)
-    None => match parse_profile_config(cfg, owner.data, profile, rt) { Ok(p) => p.model; Err(_) => return None }
+    None => match parse_profile_config(cfg, owner.data, profile, rt) { Ok(p) => live_catalog(db, p).model; Err(_) => return None }
   }
   let account = resolve_account_key_by_id(w, db, cfg, owner.data, profile, rt)
   match select_profile_with_config(

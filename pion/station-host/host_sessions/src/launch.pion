@@ -215,13 +215,13 @@ fn asked_model_with_config(cfg : base_codec::Json, db : sql_db::Db, data : Strin
   match profile_entry_of(cfg,text_column(row,"profile")) { Some(e) => unnamed_model(db,data,e,"agy").unwrap_or(""); None => "" }
 }
 
-// The model that a turn which names none runs on profile `entry`: its saved default, for Antigravity CLI what its last
-// check leaves of it (`live_catalog`).
+// The model that a turn which names none runs on profile `entry`, as `plan` launches it: of its saved default and the
+// models it may run, what its last check leaves (`live_catalog`).
 fn unnamed_model(db : sql_db::Db, data : String, entry : base_codec::Json, runtime : String) -> Option[String] {
-  if runtime == "agy" {
-    if let Ok(p) = parse_profile_entry(entry,data,field(entry,"id"),runtime) { return live_catalog(db, p).model }
+  match parse_profile_entry(entry,data,field(entry,"id"),runtime,allow_disabled=true) {
+    Ok(p) => live_catalog(db, p).model
+    Err(_) => effective_profile_default_model(entry)
   }
-  effective_profile_default_model(entry)
 }
 
 fn asked_model(w : World, db : sql_db::Db, data : String, row : Map[String,base_codec::Json]) -> String {

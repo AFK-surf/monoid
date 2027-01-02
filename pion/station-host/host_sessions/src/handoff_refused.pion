@@ -54,8 +54,7 @@ fn refused_has(refused : Array[RefusedAccount], ids : Array[String], group : Str
 /// Whether `prof`, profile `entry` run as `runtime`, is of an account in `refused` for `model` (its own where none).
 fn refused_here(refused : Array[RefusedAccount], snap : ProfileStatusSnapshot, ws : String, here : String, entry : base_codec::Json, prof : station_drivers::Profile, runtime : String, model : Option[String]) -> Bool {
   if refused.length() == 0 { return false }
-  // (as `unnamed_model`)
-  let ran = match model { Some(m) if m != "" => Some(m); _ => if runtime == "agy" { snap.live_catalog(prof).model } else { effective_profile_default_model(entry) } }
+  let ran = match model { Some(m) if m != "" => Some(m); _ => snap.live_catalog(prof).model }
   let group = spent_scope(entry_runs_agy(entry), snap.status(prof.id).quota, ran, grok=grok_subscription(entry))
   refused_has(refused, refused_ids(ws, here, entry, runtime, snap.resolve_account_key(prof)), group)
 }

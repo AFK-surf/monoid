@@ -34,6 +34,8 @@ struct TurnEnds {
   starts : Map[String, KeptStart]
   // (run_changed.pion, held_kept.pion)
   changed_runs : Map[String, RunChanged]
+  // The profile and the model that the last turn of each session runs on ("": none known; run_changed.pion `model_ran`).
+  ran : Map[String, (String, String)]
   held_posts : Map[String, HeldKept]
   // Non-MCP runtime turns (`session_key -> turn_id`) settled without `tools_unreachable` or `nudge`.
   no_mcp_turns : Map[String, String]
@@ -65,7 +67,7 @@ struct PendingConnectSettle {
 }
 
 fn TurnEnds::new() -> TurnEnds {
-  TurnEnds::{ gave_up: Map::new(), overload_said: Map::new(), kept_waits: Map::new(), profiles: ProfilesSeen::new(), limit_checks: Map::new(), calls: 0L, stop_kept: Map::new(), stops_told: Map::new(), failed_on: Map::new(), opens: Map::new(), starts: Map::new(), changed_runs: Map::new(), held_posts: Map::new(), no_mcp_turns: Map::new(), no_mcp_answers: Map::new(), pending_connect_settle: Map::new(), stop_gen: Map::new(), stop_tasks: fn(_ : String) -> Unit {} }
+  TurnEnds::{ gave_up: Map::new(), overload_said: Map::new(), kept_waits: Map::new(), profiles: ProfilesSeen::new(), limit_checks: Map::new(), calls: 0L, stop_kept: Map::new(), stops_told: Map::new(), failed_on: Map::new(), opens: Map::new(), starts: Map::new(), changed_runs: Map::new(), ran: Map::new(), held_posts: Map::new(), no_mcp_turns: Map::new(), no_mcp_answers: Map::new(), pending_connect_settle: Map::new(), stop_gen: Map::new(), stop_tasks: fn(_ : String) -> Unit {} }
 }
 
 fn TurnEnds::current_stop_gen(self : TurnEnds, key : String) -> Int64 {

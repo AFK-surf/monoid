@@ -524,6 +524,30 @@ test "account_lease: agy gemini vs 3p quota filtering, claude scoped folding, an
     let _ = run_req(db, owner, "release", field(j_c_ok, "lease_id"), "{\"outcome\":\"ok\"}")
   })
 
+  // Scenario D: a lease that names no model ends at the limit of the one that it was told to use, whatever its account is
+  // set to by then
+  let (gem, opus) = ("gemini-2.5-pro", "claude-opus-4-5")
+  let set_to = fn(model : String) -> Unit {
+    let cfg = "{\"profiles\":[{\"id\":\"agy-1\",\"runtime\":\"agy\",\"home\":\"homes/agy-1\",\"access\":{\"kind\":\"subscription\"},\"model\":\"" + model + "\",\"models\":[\"" + gem + "\",\"" + opus + "\"]}]}"
+    debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes(), mode=384), "D set to " + model)
+  }
+  fo_set_status(db, "agy-1", "{\"state\":\"ok\",\"account\":\"alice@example.com\",\"models\":[\"" + gem + "\",\"" + opus + "\"]}", "")
+  scope(w, fn(_s : Scope) -> Unit {
+    for k in [(opus, gem, "3p"), (gem, opus, "gemini,3p")] {
+      let (told, later, limits) = k
+      set_to(told)
+      let r_told = run_req(db, owner, "acquire", "", "{\"runtime\":\"agy\"}")
+      let j_told = match base_codec::json_parse(r_told.body) { Ok(j) => j; Err(_) => panic("D json") }
+      debug_assert(r_told.status == 201 && field(j_told, "resolved_model") == told, "D1 told " + told + ": " + r_told.body)
+      set_to(later)
+      let r_end = run_req(db, owner, "release", field(j_told, "lease_id"), "{\"outcome\":\"rate_limited\"}")
+      debug_assert(r_end.body.contains("\"cooldown_applied\":true"), "D2 its limit: " + r_end.body)
+      let at : Array[String] = []
+      for g in ["", "gemini", "3p"] { if fo_spent_row(db, "alice@example.com", g) is Some(_) { at.push(g) } }
+      debug_assert(at.join(",") == limits, "D3 told " + told + ", at the limits of: " + at.join(","))
+    }
+  })
+
   let _ = db.close()
   remove_tree_if_exists(root)
 }
