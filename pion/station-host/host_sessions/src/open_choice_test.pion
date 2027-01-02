@@ -272,12 +272,69 @@ test "open choice: an answer that comes before the store has the end of its agen
     ("A waits waits locked=pick", "told stands over, told waiting 600 the build"),
     ("A waits waits locked=next,pick", "told stands over, told waiting 600 the build"),
     (beside + "locked=next,pick", "told stands over told stands over, told final 1_1 beside 595"),
+    // (also where the turn that ends only carried that wait on, and the process that had it is gone)
+    ("A B needs=B needs=B ends job reads waits waits ends room reads B locked=pick", "told stands over told stands over over, told need_help 2_2 beside 555"),
+    ("A B needs=B needs=B ends job reads waits waits ends room reads B locked=next,pick", "told stands over told stands over over, told need_help 2_2 beside 555"),
     // (not where it asks a person alone, or one stopped what it waited for)
     ("A needs=A needs=A locked=next,pick", "told stands over final 1_1"),
     ("A waits waits locked=stop,pick", "told stands over none the build"),
     ("A waits ends locked=stop,pick", "told choice_wait1_1 over none"),
     (beside + "locked=stop,pick", "told stands over told stands over final 1_1"),
+    (beside + "locked=stop,next,pick", "told stands over told stands over final 1_1"),
+    (beside + "locked=next,stop,pick", "told stands over told stands over final 1_1"),
   ])
+}
+
+test "open choice: no turn begins with an answer that its agent was not told of, whatever begins that" (w : World) {
+  // (what begins it, and how often its agent is told of that answer as it does)
+  for row in [
+    ("its wait is over", 1),
+    ("it is tried again", 1),
+    ("its agent", 1),
+    // (told of it in a turn that never took that)
+    ("it is tried again, told", 1),
+    // (not where that is given with what begins it, was read, or is to a card of the station's own, nor as its context is compacted)
+    ("its work ended", 0),
+    ("its wait is over, read", 0),
+    ("its wait is over, the station's", 0),
+    ("compacts", 0),
+  ] {
+    let (how, told) = row
+    nl_run(w, "caught-up-" + how.replace(" ", "-").replace("'", "").replace(",", ""), "message", fn(s, rig) {
+      let (db, owner) = (rig.db, rig.owner)
+      let _ = owner.active.remove("s1")
+      rig.put("UPDATE turns SET ended_at=2000,outcome='completed',declared='waiting',wait_for='the build',wait_seconds=600 WHERE id='t1'")
+      rig.put("UPDATE sessions SET running=0,runtime_session_id='r1' WHERE key='s1'")
+      // (its card was closed since, with an answer that sends no message, and this station did not know that it waits)
+      let card = if how.ends_with("station's") { "{\"type\":\"options\",\"device\":{\"id\":\"d1\"},\"options\":[{\"label\":\"Allow\"}]}" } else { OC_ASKS }
+      jno_must_run(db, "INSERT INTO entries(thread,n,kind,author_kind,author,text,at,ts,card) VALUES(1,50,'message','agent','s1','How do we go on?',1500,'1.5',?1)", [base_codec::json_str(card)])
+      rig.put("INSERT INTO card_choices(thread,n,session,ts,viewer,option,at,told_at) VALUES(1,50,'s1','1.5','ada@example.com','stop here',2100," + (if how.ends_with(", read") { "2200" } else { "NULL" }) + ")")
+      if how.ends_with(", told") { debug_assert(tell_agent(db, owner, "s1", PICKED), "told") }
+      if how == "its agent" { owner.warm.set("s1", osr_make_warm("s1", "stamp")) }
+      if how == "its work ended" { debug_assert(tell_agent(db, owner, "s1", "the build ended"), "told") }
+      let begins = match how.split(",")[0] {
+        "its agent" => self_started(w, rig.engine, db, owner, "s1", "stamp").is_some()
+        "it is tried again" => resume_turn(w, s, rig.engine, db, owner, ma_row(db, "SELECT * FROM sessions WHERE key='s1'"), "s1", 1L, "go on").is_ok()
+        "its work ended" => deliver_pending(w, s, rig.engine, db, owner).is_ok()
+        "compacts" => compact_chat(w, s, rig.engine, db, owner, "s1").is_ok()
+        _ => { owner.waiting.set("s1", WaitingTimer::{ due_mono_ms: 600000L, seconds: 600L }); rig.looks(s, owner, 600000L); true }
+      }
+      let run = match owner.active.get("s1") { Some(r) if begins => r; _ => panic(how + ": no turn") }
+      let launched = bpr_launched(rig.launched)
+      debug_assert(launched.length() == (if how == "its agent" { 0 } else { 1 }) && launched.join("").contains("Chosen: stop here") == (how == "its work ended"), how + ", it begins with " + launched.join("|"))
+      let mut notes = 0
+      for note in owner.notices.pending.get("s1").unwrap_or([]) { if note.text == PICKED { notes += 1 } }
+      debug_assert(notes == told, how + ", told " + notes.to_string())
+      // (and is given it as it took that, in the same turn)
+      if run.opening { debug_assert(handle_turn_written(db, owner, "s1", run.turn, NL_NOW).is_ok(), "written") }
+      let begun : Array[String] = []
+      debug_assert(pt_deliver(w, db, owner, "s1", [], begun, NL_NOW).is_ok() && begun.length() == 0, how + ", in no other turn")
+      let given = match run.input.try_recv() { Ok(Some(text)) => text; _ => "" }
+      debug_assert(given.contains("Chosen: stop here") == (told > 0) && given.contains(PICKED) == (told > 0), how + ", given " + given)
+      if owner.warm.get("s1") is Some(slot) { slot.box.release(w) }
+      run.input.release(w)
+    })
+  }
 }
 
 test "open choice: of more answers than are told at once its agent is told the last ones, the newest as the last and how to follow them once, and the others with what it is next given" (w : World) {

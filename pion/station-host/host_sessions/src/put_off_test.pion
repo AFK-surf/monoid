@@ -29,7 +29,7 @@ let PO_WAYS : ImmArray[String] = ["numbered", "taken up", "written first", "read
 /// of its "tools", or "over": none follows. "later": so it ends as its station stops, and what it is asked for then the next process asks. "lost": it lost its tools.
 /// "locked": so it ends, and the store takes nothing of that, nor of what would be asked next, till five seconds later, or "locked=next" till the next
 /// process has it. "locked=stop": a person stops what it waits for meanwhile, "locked=pick": closes the last card A as "pick" does, "over, told" where its agent is told so at
-/// once, "locked=stop,pick", "locked=next,pick": the one and then the other. "locked=first": only as it is looked at what that turn ends by.
+/// once, "locked=stop,pick", "locked=next,pick" and so on: one after the other. "locked=first": only as it is looked at what that turn ends by.
 /// "toolless": so it ends, in a process that reached the station's tools no more than the two before it, and no other is tried.
 /// "cut": a restart cuts its turn off, and it goes on in another. "cut=account", "cut=codex": so it is tried again with its account put right, or its Codex updated.
 /// "cut=failed": its model is not reached, and the station tries it again. "cut=unread": so it fails as it begins, and what it was given waits. "cut=stopped": a person
@@ -282,7 +282,7 @@ fn po_plays(w : World, base : AgentPostFixture, way : String, most : Int, story 
         debug_assert(!actor_handle_ended_with(None, None, engine, db, owner, key, r.turn, None, f.dir, now, now) && !owner.active.contains(key), "another is tried")
         out.push("over")
       }
-      "locked" | "locked=next" | "locked=stop" | "locked=pick" | "locked=stop,pick" | "locked=next,pick" | "locked=first" => {
+      "locked" | "locked=next" | "locked=stop" | "locked=pick" | "locked=stop,pick" | "locked=next,pick" | "locked=next,stop,pick" | "locked=stop,next,pick" | "locked=first" => {
         let r = match run { Some(r) => r; None => panic("no turn") }
         if word == "locked=first" {
           owe_locked(db, fn() -> Unit { debug_assert(state_owed(w, db, owner, key, r) is None, "asked") })
@@ -293,7 +293,9 @@ fn po_plays(w : World, base : AgentPostFixture, way : String, most : Int, story 
           })
         }
         debug_assert(engine.owed.by.contains(key) == (word != "locked=first") && !owner.active.contains(key) && owner.failover.turn_ends.refused.length() == 0, "its end is owed")
-        if word.starts_with("locked=next") {
+        for what in word.replace("=", ",").split(",") {
+          if what == "stop" { debug_assert(stop_waits(db, owner, key).is_ok(), "stopped") } else if what == "pick" { picks("1") }
+          if what != "next" { continue }
           let next = owe_no_wait(r2_test_engine(f.dir, owner.events))
           next.owed.take_up(engine.owed.hand_on())
           engine.close()
@@ -301,8 +303,6 @@ fn po_plays(w : World, base : AgentPostFixture, way : String, most : Int, story 
           owner.failover.owed = engine.owed
           restore_waiting_timers(db, owner, forgets(true, now), now, now, owed=Some(engine.owed))
         }
-        if word.starts_with("locked=stop") { debug_assert(stop_waits(db, owner, key).is_ok(), "stopped") }
-        if word.ends_with("pick") { picks("1") }
         clock.advance(5000L)
         settle_owed_ends(Some(w), engine, db, owner, clock.now_mono())
         debug_assert(engine.owed.by.length() == 0, "it is written")

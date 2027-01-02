@@ -415,8 +415,10 @@ setTimeout(main, 120);
     assert.ok(instr.includes("read-only in a Comma Task"), "read-only Comma rule present");
     assert.ok(!instr.includes("Route memory into four layers"), "four-layer write rules omitted");
 
+    // (the turn of the seq 50 message is over too: a card that is closed while its agent works begins another, which takes the files back out of the archive below)
+    const turnsOver = db.prepare("SELECT (SELECT COUNT(*) FROM turns WHERE session_key=?1 AND ended_at IS NULL)+(SELECT COUNT(*) FROM deliveries WHERE session=?1 AND delivered_at IS NULL) AS left");
     await waitFor("declared all_done from real turn end", () =>
-      fake.posts().some((p) => p.task === "cnv_1" && p.declared === "all_done"),
+      fake.posts().some((p) => p.task === "cnv_1" && p.declared === "all_done") && (turnsOver.get(key1) as any).left === 0,
       4000,
     ).catch((e) => {
       const dbgDb = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
@@ -473,7 +475,7 @@ setTimeout(main, 120);
     //    card CAS & silent close on real closed_cards (P1-1), and multi-member cross-ws rejection (P0-3)
     const secretCard = JSON.stringify({ type: "login", login: "lg_secret_999", assignee: "ada@example.test" });
     const secretAtt = JSON.stringify([{ id: "a1", name: "doc.pdf", size: 42, path: "/secret/local/doc.pdf", url: "file:///secret" }]);
-    // (a turn of the seq 50 message may still end here: each `n` is taken and used in one transaction, or the station takes it between)
+    // (each `n` is taken and used in one transaction, or the station takes it between)
     db.exec("BEGIN IMMEDIATE");
     const secretN = (db.prepare("SELECT COALESCE(MAX(n),0)+1 AS n FROM entries WHERE thread=?").get(thRow.id) as any).n;
     db.prepare(

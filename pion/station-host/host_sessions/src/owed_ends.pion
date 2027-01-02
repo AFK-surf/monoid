@@ -18,6 +18,8 @@ struct OwedEnd {
   mut wait_seconds : base_codec::Json
   // All of that state, where its turn's row has none of it yet (`TurnEnd::state`).
   mut state : base_codec::Json
+  // Whether a wait of its agent's own runs on beside what it asks (`TurnEnds::kept_waits`), which the next process knows by this alone.
+  mut beside : Bool
   // When it ended (wall ms), and why it failed.
   at : Int64
   error : Option[String]
@@ -106,7 +108,7 @@ fn OwedEnds::owe_quiet(
   declared~ : base_codec::Json = base_codec::json_null(), wait_seconds~ : base_codec::Json = base_codec::json_null(),
   notice~ : Option[OwedNotice] = None,
 ) -> Unit {
-  self.owe(OwedEnd::{ key, turn, status, detail, declared, wait_seconds, state: base_codec::json_null(), at, error: None, notice, quiet: true, opener: None, due_mono_ms: 0L, tries: 0 })
+  self.owe(OwedEnd::{ key, turn, status, detail, declared, wait_seconds, state: base_codec::json_null(), beside: false, at, error: None, notice, quiet: true, opener: None, due_mono_ms: 0L, tries: 0 })
 }
 
 // Whether the end owed of `key`'s turn is one it waits by, as its agent said or (`failed`: that alone) for the station's own
@@ -124,7 +126,10 @@ fn OwedEnds::ends_waiting(self : OwedEnds, key : String, failed~ : Bool = false,
 // beside what it asks is let go of alone.
 fn OwedEnds::wait_stopped(self : OwedEnds, key : String, way~ : Bool = false) -> Bool {
   if !self.ends_waiting(key, way~) {
-    if self.by.get(key) is Some(o) && o.state is Obj(_) { o.state = with_key(o.state, "wait_seconds", base_codec::json_null()) }
+    if self.by.get(key) is Some(o) {
+      o.beside = false
+      if o.state is Obj(_) { o.state = with_key(o.state, "wait_seconds", base_codec::json_null()) }
+    }
     return false
   }
   let o = self.by[key]
@@ -169,6 +174,7 @@ fn OwedEnd::to_json(self : OwedEnd) -> base_codec::Json {
     ("declared", self.declared),
     ("waitSeconds", self.wait_seconds),
     ("state", self.state),
+    ("beside", base_codec::json_bool(self.beside)),
     ("at", sql_db::int64_to_json(self.at)),
     ("error", match self.error { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
     ("quiet", base_codec::json_bool(self.quiet)),
@@ -188,7 +194,7 @@ fn OwedEnds::take_up(self : OwedEnds, handed : Array[base_codec::Json]) -> Unit 
     if prop(j, "opener") is Obj(_) { self.telling.set(turn, (key, prop(j, "opener"))) }
     self.by.set(key, OwedEnd::{
       key, turn, status, at,
-      detail: prop(j, "detail"), declared: prop(j, "declared"), wait_seconds: prop(j, "waitSeconds"), state: prop(j, "state"),
+      detail: prop(j, "detail"), declared: prop(j, "declared"), wait_seconds: prop(j, "waitSeconds"), state: prop(j, "state"), beside: prop(j, "beside") is Bool(true),
       error: match prop(j, "error") { Str(e) => Some(e); _ => None },
       notice: match prop(j, "stopped") { Str(said) => Some(OwedNotice::Stopped(said)); _ => if prop(j, "cutOff") is Bool(true) { Some(OwedNotice::CutOff) } else { None } },
       quiet: prop(j, "quiet") is Bool(true), opener: None, due_mono_ms: 0L, tries: 0,

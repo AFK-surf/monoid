@@ -656,15 +656,21 @@ test "what an agent had said, and the station put off, goes along as the turn af
 
 test "put off: however often its model is not reached, a chat stands by what it asked for before that" (w : World) {
   let mut fails = ""
+  let mut asked = ""
   for _ in 0..<NET_RETRY_MOST { fails = fails + " cut=failed" }
+  for _ in 0..<NUDGES_MOST { asked = asked + " A ends" }
   for row in [
-    ("A B needs=B needs=B ends job reads waits" + fails + " ends ends", "told stands over told choice_wait1_1 over need_help 2_1 needs=B beside 585"),
-    ("B waits" + fails + " ends", "stands over need_help 2_1"),
+    (2, "A B needs=B needs=B ends job reads waits" + fails + " ends ends", "told stands over told choice_wait1_1 over need_help 2_1 needs=B beside 585"),
+    (2, "B waits" + fails + " ends", "stands over need_help 2_1"),
+    // (and then is asked as often as a station may be told to, of another card each time)
+    (NUDGES_MOST, "A B needs=B needs=B ends job reads waits" + fails + asked + " ends", "told stands over told over need_help 2_1 needs=B beside 565"),
   ] {
     let f = app_fixture(w, "put-off-fails")
-    let came = po_plays(w, f, "numbered", 2, row.0, step=100L)
+    let came = po_plays(w, f, "numbered", row.0, row.1, step=100L)
     f.end()
-    debug_assert(came == row.1, came)
+    let said : Array[String] = []
+    for word in came.split(" ") { if row.0 == 2 || !word.starts_with("choice") { said.push(word) } }
+    debug_assert(said.join(" ") == row.2 && (row.0 == 2 || came.split(" ").length() - said.length() == NUDGES_MOST), came)
   }
 }
 

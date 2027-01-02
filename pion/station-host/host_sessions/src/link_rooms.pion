@@ -409,7 +409,8 @@ fn link_turn_owes(db : sql_db::Db, owner : TurnOwner, key : String, turn : Strin
     Err(_) => return true
   }
   let state = match before {
-    Some(r) if text_column(r, "declared") != "" => with_wait_beside(r)
+    // (and by the wait beside what that asks, which this turn has since it began: open_choice.pion `carries_put_off`)
+    Some(r) if text_column(r, "declared") != "" => r
     Some(r) if text_column(r, "outcome") == "completed" => return false
     _ => state_row(base_codec::json_obj([("declared", base_codec::json_str("all_done"))]))
   }

@@ -5,8 +5,9 @@ import "sql_db"
 // How many of a session's threads are looked at (store.ts `RECENT_THREADS`).
 let KEPT_ASK_THREADS : Int = 20
 
-// How many of its last turns are, for the one that the last of them goes on from: past as many as are tried again or asked in a row.
-let TURNS_BACK : Int = NET_RETRY_MOST + NUDGES_MOST
+// How many of its last turns are, for the one that the last of them goes on from: as many as are tried again and then asked in a row, the one that
+// those go on with, and the one before.
+let TURNS_BACK : Int = NET_RETRY_MOST + NUDGES_MOST + 2
 
 // A turn its background work woke that ends waiting again, with nobody heard in it, while what the turn before asked of
 // a person still stands (sessions_actors `asked_now_k`, mb-actor.ts `keepAsk`): it ends needing that person as before,
@@ -116,15 +117,6 @@ fn heard_somebody(db : sql_db::Db, key : String, turn : Map[String, base_codec::
 // Whether the state `said`, as `turns.put_off` keeps it, has a wait beside it.
 fn has_wait_beside(said : Map[String, base_codec::Json]) -> Bool {
   text_column(said, "declared") != "waiting" && !matches_null(sql_db::row_val(said, "wait_seconds"))
-}
-
-// The turn `before`, which is over, with the wait beside what it asks, from where that goes on: for one that leaves its chat as that did (`link_turn_owes`).
-fn with_wait_beside(before : Map[String, base_codec::Json]) -> Map[String, base_codec::Json] {
-  let said = put_off_of(before)
-  if text_column(before, "declared") != "waiting" {
-    for name in ["wait_seconds", "ended_at"] { if !matches_null(sql_db::row_val(said, name)) { before.set(name, sql_db::row_val(said, name)) } }
-  }
-  before
 }
 
 // What is left of the wait beside what turn `turn` stands by, where that is what its chat stood by before it.

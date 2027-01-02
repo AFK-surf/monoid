@@ -131,7 +131,8 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
     Ok(_) => ()
     Err(why) => {
       if owe {
-        e.owed.owe(OwedEnd::{ key, turn, status, detail, declared: sql_db::row_val(row,"declared"), wait_seconds: sql_db::row_val(row,"wait_seconds"), state, at: now_ms, error, notice: match unsaid { Some((text, coded)) => Some(OwedNotice::Failed(text, coded)); None => None }, quiet: false, opener: None, due_mono_ms: 0L, tries: 0 })
+        let beside = owner is Some(o) && o.failover.turn_ends.kept_waits.get(key) == Some(turn)
+        e.owed.owe(OwedEnd::{ key, turn, status, detail, declared: sql_db::row_val(row,"declared"), wait_seconds: sql_db::row_val(row,"wait_seconds"), state, beside, at: now_ms, error, notice: match unsaid { Some((text, coded)) => Some(OwedNotice::Failed(text, coded)); None => None }, quiet: false, opener: None, due_mono_ms: 0L, tries: 0 })
       } else {
         let _ = e.owed.telling.remove(turn)
       }

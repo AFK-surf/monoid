@@ -6,7 +6,8 @@
 // nothing new, or be of work that ended since. An agent that has such work says again that it waits.
 // A wait said before the card was up is judged with it as the turn ends.
 // An answer that closes its card with no message (an option's `action: close`) reaches an agent at work too, as it is picked,
-// whatever it said by then: what it is at may be what that answer is against.
+// whatever it said by then: what it is at may be what that answer is against. So none begins a turn that it was not told of one
+// before, whatever begins that (`picks_caught_up`).
 // Neither of the two takes anything from what its agent said: the state is put off (`turns.put_off`) till that says another, or is
 // given anything else, which may answer it. (That its room or a plugin has news is none: `link_wakes`.)
 // Every turn is judged as it ends, the one that the station asks too, by what its agent
@@ -325,7 +326,7 @@ fn open_choice_words(card : base_codec::Json, waits~ : Bool = false) -> String {
 let PICKED : String = "Each choice above was made on your card while you went on without it. Follow it from here: stop what goes against it, and tell those you handed such work to. Where two choices go against each other, the one made later (see at) holds, whichever you are told first."
 
 /// The cards `picked` (thread, number) closed with an answer that sends no message. Its agent is told where it is at work, or waits
-/// for its own. Any other hears it with what it is next handed. `chosen`: the words of a choice, as the store has them (cards.pion `close_card_in_tx_db_matched`).
+/// for its own. Any other hears it as its next turn begins. `chosen`: the words of a choice, as the store has them (cards.pion `close_card_in_tx_db_matched`).
 fn picks_told(db : sql_db::Db, owner : TurnOwner, picked : Array[(Int64, Int64)], chosen~ : (String) -> String = fn(label : String) -> String { label }) -> Unit {
   for p in picked {
     let row = match db.first("SELECT c.session,c.option,e.card FROM card_choices c JOIN entries e ON e.thread=c.thread AND e.n=c.n WHERE c.thread=?1 AND c.n=?2", [sql_db::int64_to_json(p.0), sql_db::int64_to_json(p.1)]) { Ok(Some(r)) => r; _ => continue }
@@ -336,6 +337,24 @@ fn picks_told(db : sql_db::Db, owner : TurnOwner, picked : Array[(Int64, Int64)]
   }
 }
 
+/// A turn of `key` begins, with what `given` has: its agent is told of any other choice that it was not told of as that was made, for it
+/// neither worked nor waited then, or this station did not know that it did. The station begins turns too, as a wait or a limit is over, after
+/// a restart or for a person's 重试, and so may its agent: with no input that the choice would go along with.
+fn picks_caught_up(db : sql_db::Db, owner : TurnOwner, key : String, given : Option[PendingInput]) -> Unit {
+  let left = choices_untold(db, base_codec::json_str(key)).unwrap_or([])
+  if left.length() == 0 || cmft_host_isolated(db, key) { return }
+  // (told already, in a turn that never took it: it is given still)
+  for note in owner.notices.pending.get(key).unwrap_or([]) { if note.text == PICKED { return } }
+  for row in left {
+    let at = [sql_db::row_val(row, "thread"), sql_db::row_val(row, "n")]
+    let mut had = false
+    if given is Some(input) { for choice in input.choices { if same_input_row(choice, at[0], at[1]) { had = true } } }
+    if had { continue }
+    let card = db.first("SELECT card FROM entries WHERE thread=?1 AND n=?2", at).unwrap_or(None).unwrap_or(Map::new())
+    if readops_core::is_choice_card(asked_by(card)) { let _ = tell_agent(db, owner, key, PICKED); return }
+  }
+}
+
 /// Whether the agent of `key` is at work, or waits for work of its own. (Whatever it said that it needs, till its turn is over it may
 /// be at what an answer is against.)
 fn goes_on(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
@@ -343,7 +362,7 @@ fn goes_on(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   match owner.failover.owed.by.get(key) {
     // (one whose end the store has yet to take is over: by that it waits, or no more, where a person stopped it since)
     Some(end) if end.turn == text_column(last, "id") => {
-      if has_wait_beside(state_row(end.state)) { return true }
+      if end.beside { return true }
       last.set("declared", end.declared)
     }
     _ => if matches_null(sql_db::row_val(last, "ended_at")) { return true }

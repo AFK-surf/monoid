@@ -595,7 +595,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   // (a terminal is typed its prompt: it has no name there)
   let uuid = match begins { Some(p) if text_column(row, "runtime") == "claude" && !claude_tui_row(row) => written_id_for(db, key, turn, p, owner.wall_ms(w)); _ => "" }
   let started = start_runner_from_login(w, s, e, db, owner, LoginStart::{ row, key, turn, given, compact, prior, cmft_prepared, afresh_note, resume_id, plan_row, prompt, pending_long, mark: written_mark(turn, begins, first=true, uuid~) }, preplanned, None, login=login, failure~, already_gated=already_gated)
-  if started.is_err() { owner.release_slot(key) }
+  if started.is_err() { owner.release_slot(key) } else if !compact { picks_caught_up(db, owner, key, begins) }
   started
 }
 
