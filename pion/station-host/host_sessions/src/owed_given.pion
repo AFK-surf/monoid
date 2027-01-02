@@ -144,7 +144,7 @@ fn settle_owed_given(db : sql_db::Db, owner : TurnOwner, owed : OwedEnds, now_mo
       // (of a turn over by now, its end written or owed, it is given again: kept then, nothing would let go of it)
       let over = match owed.by.get(g.key) { Some(o) => o.turn == turn; None => false }
       if !over && db.first("SELECT 1 FROM turns WHERE id=?1 AND ended_at IS NULL", [base_codec::json_str(turn)])?.is_some() { written_steers_keep(db, g.key, turn, g.unread)? }
-      commit_pending_input(db, owner.notices, g.key, g.given, g.at, turn~, written=true, read_at=g.read_seq, is_wake=link_wakes(owner, g.key))
+      commit_pending_input(db, owner.notices, g.key, g.given, g.at, turn~, written=true, read_at=g.read_seq)
     })
     match noted {
       Ok(left) => match left { Some(n) => told_session_pending(owner, g.key, n, running=owner.active.contains(g.key)); None => () }
