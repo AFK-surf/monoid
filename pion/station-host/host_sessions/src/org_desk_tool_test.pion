@@ -338,6 +338,7 @@ test "org_desk: scoped filtering, union across desks, new handoff/kb_create acti
       debug_assert(acts.length() == 28, "sessions+kb exposes 28 actions, got " + acts.length().to_string())
       debug_assert(acts.contains("sessions_handoff") && acts.contains("sessions_pause") && acts.contains("sessions_ack_escalation") && acts.contains("kb_create"), "new write actions present")
       debug_assert(!acts.contains("settings_put"), "settings_put hidden when only sessions+kb granted")
+      debug_assert(d.description.contains("sessions_resume only restarts AI") && d.description.contains("sessions_ack_escalation"), "desc notes resume vs ack semantics: " + d.description)
       debug_assert(d.description.contains("sessions_resume with learn requires sessions+kb"), "desc notes learn scope rule: " + d.description)
       debug_assert(d.description.contains("settings_put disabled"), "desc notes settings_put disabled: " + d.description)
       match base_codec::json_get(d.input_schema, "properties") {
@@ -355,6 +356,7 @@ test "org_desk: scoped filtering, union across desks, new handoff/kb_create acti
       debug_assert(acts.length() == 16, "memory-only exposes 16 actions, got " + acts.length().to_string())
       debug_assert(acts.contains("settings_put"), "settings_put exposed for memory scope")
       debug_assert(!acts.contains("sessions_handoff") && !acts.contains("sessions_pause") && !acts.contains("sessions_ack_escalation") && !acts.contains("sessions_create") && !acts.contains("kb_create") && !acts.contains("kb_patch"), "sessions/kb writes hidden for memory-only")
+      debug_assert(d.description.contains("sessions_resume only restarts AI") && d.description.contains("sessions_ack_escalation"), "desc notes resume vs ack semantics: " + d.description)
       debug_assert(d.description.contains("sessions_resume with learn requires sessions+kb"), "desc notes learn scope rule: " + d.description)
       debug_assert(d.description.contains("tone/handoff_rules/notes/preset_memory"), "desc names memory sections: " + d.description)
       debug_assert(!d.description.contains("prefilter") && !d.description.contains("mcp/apis"), "desc omits ungranted settings sections: " + d.description)
@@ -541,13 +543,45 @@ test "org_desk: scoped filtering, union across desks, new handoff/kb_create acti
   }
   debug_assert(learn_calls == 0, "all denied learn resumes made zero POSTs")
 
-  // Plain sessions_resume (or empty/false learn keys) still allowed on sessions-only workspace.
+  // Plain sessions_resume (or empty/false learn keys) still allowed on sessions-only workspace and defaults keep_escalation=true.
   let r_plain_resume = org_desk_tool_with_post(
     root,
     base_codec::json_obj([("action", base_codec::json_str("sessions_resume")), ("workspace", base_codec::json_str("ws_s")), ("session_id", base_codec::json_str("s_1")), ("body", base_codec::json_obj([("reason", base_codec::json_str("done")), ("learn", base_codec::json_bool(false)), ("learn_question", base_codec::json_str("   "))]))]),
-    fn(_, _, m, _) { learn_calls = learn_calls + 1; last_method = m; Ok((200, "{\"ok\":true}")) },
+    fn(_, _, m, params) {
+      learn_calls = learn_calls + 1
+      last_method = m
+      last_body = base_codec::json_get(params, "body").unwrap_or(base_codec::json_null())
+      Ok((200, "{\"ok\":true}"))
+    },
   )
   debug_assert(r_plain_resume.is_ok() && learn_calls == 1 && last_method == "desk.sessions.resume", "sessions_resume without active learn allowed on sessions-only")
+  debug_assert(station_common::json_bool_field(last_body, "keep_escalation") == Some(true) && station_common::json_str_field(last_body, "reason") == Some("done"), "sessions_resume defaults keep_escalation=true while keeping body fields")
+
+  // sessions_resume with no body at all creates body with keep_escalation=true.
+  let r_empty_resume = org_desk_tool_with_post(
+    root,
+    base_codec::json_obj([("action", base_codec::json_str("sessions_resume")), ("workspace", base_codec::json_str("ws_s")), ("session_id", base_codec::json_str("s_1"))]),
+    fn(_, _, m, params) {
+      learn_calls = learn_calls + 1
+      last_method = m
+      last_body = base_codec::json_get(params, "body").unwrap_or(base_codec::json_null())
+      Ok((200, "{\"ok\":true}"))
+    },
+  )
+  debug_assert(r_empty_resume.is_ok() && learn_calls == 2 && last_method == "desk.sessions.resume" && station_common::json_bool_field(last_body, "keep_escalation") == Some(true), "sessions_resume without body injects keep_escalation=true")
+
+  // Explicit keep_escalation=false is preserved verbatim for backward compatibility.
+  let r_clear_esc = org_desk_tool_with_post(
+    root,
+    base_codec::json_obj([("action", base_codec::json_str("sessions_resume")), ("workspace", base_codec::json_str("ws_s")), ("session_id", base_codec::json_str("s_1")), ("body", base_codec::json_obj([("keep_escalation", base_codec::json_bool(false))]))]),
+    fn(_, _, m, params) {
+      learn_calls = learn_calls + 1
+      last_method = m
+      last_body = base_codec::json_get(params, "body").unwrap_or(base_codec::json_null())
+      Ok((200, "{\"ok\":true}"))
+    },
+  )
+  debug_assert(r_clear_esc.is_ok() && learn_calls == 3 && last_method == "desk.sessions.resume" && station_common::json_bool_field(last_body, "keep_escalation") == Some(false), "sessions_resume preserves explicit keep_escalation=false")
 
   // sessions_resume with learn allowed when BOTH sessions and kb are granted.
   let r_learn_ok = org_desk_tool_with_post(
@@ -560,5 +594,5 @@ test "org_desk: scoped filtering, union across desks, new handoff/kb_create acti
       Ok((200, "{\"ok\":true}"))
     },
   )
-  debug_assert(r_learn_ok.is_ok() && learn_calls == 2 && last_method == "desk.sessions.resume" && station_common::json_bool_field(last_body, "learn") == Some(true), "sessions_resume with learn allowed on sessions+kb")
+  debug_assert(r_learn_ok.is_ok() && learn_calls == 4 && last_method == "desk.sessions.resume" && station_common::json_bool_field(last_body, "learn") == Some(true) && station_common::json_bool_field(last_body, "keep_escalation") == Some(true), "sessions_resume with learn allowed on sessions+kb and defaults keep_escalation=true")
 }

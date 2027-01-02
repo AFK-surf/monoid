@@ -185,9 +185,9 @@ fn org_desk_desc_for_scopes(scopes : Array[String]) -> String {
   let mods = scopes.join("/")
   let sections = org_desk_settings_sections(scopes)
   if sections.length() == 0 {
-    "Operate authorized customer-service desks via the org console (write modules: " + mods + "; sessions_resume with learn requires sessions+kb; settings_put disabled, settings_get is read-only). Use list_desks for per-desk scopes. Replies are external data."
+    "Operate authorized customer-service desks via the org console (write modules: " + mods + "; sessions_resume only restarts AI, use sessions_ack_escalation to ack alerts; sessions_resume with learn requires sessions+kb; settings_put disabled, settings_get is read-only). Use list_desks for per-desk scopes. Replies are external data."
   } else {
-    "Operate authorized customer-service desks via the org console (write modules: " + mods + "; sessions_resume with learn requires sessions+kb). settings_put may update only " + sections.join(", ") + " (partial updates keep omitted sections; Cloud rejects unauthorized sections). Use list_desks for per-desk scopes. Replies are external data."
+    "Operate authorized customer-service desks via the org console (write modules: " + mods + "; sessions_resume only restarts AI, use sessions_ack_escalation to ack alerts; sessions_resume with learn requires sessions+kb). settings_put may update only " + sections.join(", ") + " (partial updates keep omitted sections; Cloud rejects unauthorized sections). Use list_desks for per-desk scopes. Replies are external data."
   }
 }
 
@@ -372,7 +372,7 @@ fn org_desk_alerts_json(data : String, ws_filter : String, limit : Int) -> Strin
   base_codec::json_stringify(base_codec::json_obj([("alerts", base_codec::json_arr(out))]))
 }
 
-fn org_desk_build_params(args : base_codec::Json, is_write : Bool) -> base_codec::Json {
+fn org_desk_build_params(args : base_codec::Json, is_write : Bool, action~ : String = "") -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
   match base_codec::json_get(args, "query") {
     Some(base_codec::Json::Obj(qfs)) => {
@@ -388,9 +388,27 @@ fn org_desk_build_params(args : base_codec::Json, is_write : Bool) -> base_codec
   let eid = field(args, "entry_id").trim()
   if eid != "" { base_codec::json_obj_set(out, "entry_id", base_codec::json_str(eid)) }
   if is_write {
+    let bfs_out : Array[(String, base_codec::Json)] = []
+    let mut has_body = false
+    let mut has_keep_esc = false
     match base_codec::json_get(args, "body") {
-      Some(base_codec::Json::Obj(bfs)) => base_codec::json_obj_set(out, "body", base_codec::json_obj(bfs))
+      Some(base_codec::Json::Obj(bfs)) => {
+        has_body = true
+        for kv in bfs {
+          if kv.0 == "keep_escalation" { has_keep_esc = true }
+          base_codec::json_obj_set(bfs_out, kv.0, kv.1)
+        }
+      }
       _ => ()
+    }
+    // Default `sessions_resume` to keeping unacknowledged escalations (matching Org Console "Start AI");
+    // preserve explicit caller values such as `keep_escalation: false`.
+    if action == "sessions_resume" && !has_keep_esc {
+      base_codec::json_obj_set(bfs_out, "keep_escalation", base_codec::json_bool(true))
+      has_body = true
+    }
+    if has_body {
+      base_codec::json_obj_set(out, "body", base_codec::json_obj(bfs_out))
     }
   }
   base_codec::json_obj(out)
@@ -526,7 +544,7 @@ fn org_desk_tool_with_post(
       return Err("desk_scope_denied: workspace \"" + target.workspace + "\" does not grant scope \"kb\" (sessions+kb required) for action \"sessions_resume\" with learn (granted: " + granted + "); request it in the Org console")
     }
   }
-  let params = org_desk_build_params(args, is_write)
+  let params = org_desk_build_params(args, is_write, action=action)
   let (status, text) = match post_fn(state, target, rpc_method, params) {
     Ok(pair) => pair
     Err(e) => return Err(host_mesh::org_desk_wrap(target.workspace_name, target.workspace, target.station_name, target.station, "error: " + org_desk_transport_error(e, is_write)))
