@@ -332,12 +332,18 @@ pub fn cannot_decide(who : Option[String], members : Members) -> Bool {
   match who { Some(w) => is_plain_member(w, w, members); None => false }
 }
 
-/// Whether what the row asks waits on owners and admins, whoever they are: they alone decide it (`managers_decide`), and it
-/// names nobody, while who began the chat is known here to be neither (told of it still, to be let go of: `asks_viewer`).
+/// Whether what the row asks is for owners and admins alone to decide (`managers_decide`), while whom it waits on, named or
+/// who began the chat, is known here to be neither: told of it still, to be let go of (`asks_viewer`).
 pub fn waits_on_managers(row : base_codec::Json, members : () -> Members) -> Bool {
   let (card, _) = asked_card_of_row(row)
-  if !managers_decide(card) || j_trimmed(base_codec::json_get(card, "assignee")) is Some(_) { return false }
-  cannot_decide(decider_of(card, base_codec::json_get(row, "creator").unwrap_or(base_codec::json_null())), members())
+  managers_decide(card) && cannot_decide(decider_of(card, base_codec::json_get(row, "creator").unwrap_or(base_codec::json_null())), members())
+}
+
+/// That in words, of what it asks (`asked`): it waits on them, whoever they are; one that names somebody who may not is
+/// nobody's to answer, and its agent's to ask anew.
+pub fn waits_on_managers_text(row : base_codec::Json, asked : String, lang : String) -> String {
+  if j_trimmed(base_codec::json_get(asked_card_of_row(row).0, "assignee")) is Some(_) { return i18n::tr(lang, "core-logic.decisions.assignee.unable") }
+  i18n::tr(lang, "core-views.waits_on_admins", args=[("text", asked)])
 }
 
 /// Whether what the chat `row` asks is the viewer's to decide, asked still or let go of: what its page offers 忽略 and 撤销

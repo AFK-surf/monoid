@@ -254,6 +254,13 @@ test "system ask identity and pending sign-in steps" {
     for name in [spec.0, spec.1] {
       cd_must(card_ask_key(base_codec::json_obj([(name, ask)])) == Some(spec.3 + "r1"), name)
     }
+    // (a card as its page shows it names its ask as the row's does)
+    let mut whole = ask
+    for more in [("rig", "r"), ("site", "https://example.com"), ("screen", "tab-1"), ("name", "demo"), ("pluginId", "com.example.demo"), ("version", "1.0.0"), ("kind", "install"), ("mode", "proxy"), ("ws", "ws1")] {
+      whole = cl_with(whole, more.0, base_codec::json_str(more.1))
+    }
+    let raw = base_codec::json_obj([(spec.0, whole)])
+    cd_must(live_ask(project_card(raw, lang="en").0) == card_ask_key(raw), spec.0 + " as shown")
     for status in ["", "pending"] {
       let card_j = base_codec::json_obj([(spec.1, cl_with(ask, "status", base_codec::json_str(status)))])
       let (card_t, _) = project_card(card_j, lang="en")

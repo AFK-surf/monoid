@@ -89,6 +89,31 @@ test "a request admins alone answer waits on them to any other member, and asks 
       ch_must(said[0] == line + "Try the new list" && said[3] == told, whose + " " + role + " " + wu + " " + card + ": " + said[0] + " | " + said[3])
     }
   }
+  // (whom a station's names, where known: one who may not answer it is told so, as is anybody else who reads it)
+  let unable = "指定的人不能批准，让 agent 改找管理员"
+  for c in [
+    ("lin", "member", "admin", unable, unable),
+    ("lin", "viewer", "", unable, unable),
+    ("lin", "admin", "member", mine + "Try the new list", "待你决定 · Is the new list right?"),
+    ("lin", "", "", mine + "Try the new list", "待你决定 · Is the new list right?"),
+    ("wu", "admin", "member", unable, "-"),
+    ("wu", "member", "viewer", unable, "-"),
+    ("wu", "member", "admin", "等 Wu 处理：Try the new list", "-"),
+  ] {
+    let (who, role, wu, line, notice) = c
+    for whose in [CD_LIN, CD_WU, ""] {
+      let said = cal_said(cal_row([cal_agent("a", "Try the new list", 3)], card=cd_request(who + "@example.com", mode="full"), whose~), role~, wu~).split(" | ")
+      ch_must(said[0] == line && said[3] == notice, who + " named, " + whose + " " + role + " " + wu + ": " + said[0] + " | " + said[3])
+    }
+  }
+}
+
+test "a notice of what waits on the admins is one line, cut short, as any other is" {
+  let mut many = ""
+  for _ in 0..<40 { many = many + "demo " }
+  let long = CD_PLUGIN.replace("{\"type\":\"plugin\",", "{\"type\":\"plugin\",\"title\":\"Install\\n\\n  the " + many + "\",")
+  let told = cal_said(cal_row([cal_agent("a", "Try the new list", 3)], card=long), role="member").split(" | ")[3]
+  ch_must(told.starts_with("等管理员处理：Install the demo demo ") && told.ends_with("…") && !told.contains("\n") && present::cp_len(told) == present::notice_body_chars(), told)
 }
 
 /// What a record of chat 7 says it asks at its message `at`, with `card`; `gone`: let go of.
@@ -105,14 +130,24 @@ fn cal_heard(at_work : Bool, asks : String, last : Int) -> String {
   "\"last\":{\"seq\":" + last.to_string() + ",\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"Message " + last.to_string() + "\"}}"
 }
 
-/// What Lin, whose part in the workspace is `role` and whose address there is `email`, is told as the records `rows` of
-/// chat 7 come one after another: each notice and the message it is about. Nobody is known to have begun the chat.
-fn cal_told(role : String, email : String, rows : Array[String]) -> String {
-  let core = ch_core(effect::Runtime::new(), ChStation::new())
+/// Lin is `role` in the workspace from now on, their address there `email`.
+fn cal_part(core : ClientCore, role : String, email : String) -> Unit {
   let ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"" + role + "\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}],\"members\":" + cd_members(role).replace("lin@example.com", email) + "}"
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(ws), base_codec::json_int64(1000L)])
-  nr_listed(core, [nr_row("c", 7, "run", 2, false, "agent", "on it")])
-  for row in rows { nr_listed(core, [row]) }
+}
+
+/// What Lin, whose part in the workspace is `role` and whose address there is `email`, is told as the records `rows` of
+/// chat 7 come one after another: each notice and the message it is about. Nobody is known to have begun the chat. `first`:
+/// how it stands as it is first looked at, at work and asking nothing where it does not say. `then`: Lin's part as the last
+/// of them come, from that one on.
+fn cal_told(role : String, email : String, rows : Array[String], first~ : String = "", then~ : (String, Int) = ("", 0)) -> String {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  cal_part(core, role, email)
+  nr_listed(core, [if first == "" { nr_row("c", 7, "run", 2, false, "agent", "on it") } else { first }])
+  for i, row in rows {
+    if then.0 != "" && i == then.1 { cal_part(core, then.0, email) }
+    nr_listed(core, [row])
+  }
   nr_news(core)
 }
 
@@ -148,6 +183,34 @@ test "whom a card asks is told of it once, not of its message too as the turn en
     told("under two more, over one after the other before the turn ends", [cal_heard(true, asks, 3), cal_heard(true, next, 4), cal_heard(true, third, 5), cal_heard(true, next, 5), cal_heard(true, asks, 5), cal_heard(false, asks, 5)], "wait:3;wait:4;wait:5;", "done:5;")
     told("after another, its message told while that waited", [cal_heard(true, asks, 3), cal_heard(false, asks, 4), cal_heard(false, next, 4)], "wait:3;done:4;wait:4;", "done:4;")
   }
+}
+
+test "a request asked with again, a newer one over, is told of where they never were: it was not theirs to answer as it came, or the chat was muted; not where they know of it by its card, by their name in it, by letting go of it, or as it waited before" {
+  let mail = "lin@example.com"
+  let (plugin, named, gone) = (cal_asks(CD_PLUGIN), cal_asks(cd_request(mail), at=4), cal_asks(CD_PLUGIN, gone=true))
+  let (first, over, still) = (cal_heard(true, plugin, 3), cal_heard(true, plugin, 4), cal_heard(false, plugin, 4))
+  let newer = cal_heard(true, named, 4)
+  let quiet = fn(row : String) -> String { row.replace("\"mine\":true,", "\"mine\":true,\"muted\":true,") }
+  let cases : Array[(String, String, String)] = [
+    ("theirs to answer since", cal_told("member", mail, [first, newer, over, still], then=("admin", 2)), "wait:4;wait:3;"),
+    ("theirs as it came", cal_told("admin", mail, [first, newer, over, still]), "wait:3;wait:4;"),
+    ("muted as it came", cal_told("admin", mail, [quiet(first), newer, over, still]), "wait:4;wait:3;"),
+    ("muted, and they are named in it", cal_told("admin", mail, [quiet(first).replace("\"unread\":true,", "\"unread\":true,\"mentionedSeq\":3,"), newer, over, still]), "message:3;wait:4;"),
+    ("let go of as it came, and asked again", cal_told("admin", mail, [cal_heard(true, gone, 3), newer, over, still]), "wait:4;"),
+    ("there as the chat was first looked at", cal_told("admin", mail, [newer, over, still], first~), "wait:4;"),
+  ]
+  let wrong : Array[String] = []
+  for c in cases { if c.1 != c.2 { wrong.push(c.0 + ": " + c.1) } }
+  ch_must(wrong.length() == 0, wrong.join("\n"))
+}
+
+test "of many requests that wait in one chat, the latest eight they were told of are known as the newer ones end" {
+  let row = fn(at : Int, last : Int) -> String { cal_heard(true, cal_asks(CD_PLUGIN, at~), last) }
+  let rows : Array[String] = []
+  for at in 3..=12 { rows.push(row(at, at)) }
+  for down in 1..=9 { rows.push(row(12 - down, 12)) }
+  let got = cal_told("admin", "lin@example.com", rows)
+  ch_must(got == "wait:3;wait:4;wait:5;wait:6;wait:7;wait:8;wait:9;wait:10;wait:11;wait:12;wait:4;wait:3;", got)
 }
 
 test "what is asked in words of somebody else is told to none of the rest, what is said after it is, as any message: till it is answered too" {

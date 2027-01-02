@@ -6,17 +6,18 @@ import "base_codec"
 import "core_bus"
 import "i18n"
 
-/// The ask living beyond its post a shown card is (`liveAsk`), if any: the same one twice is one ask.
+/// The ask living beyond its post a shown card is (`liveAsk`), if any, a request named as `card_ask_key` names it: the same
+/// one twice is one ask.
 fn live_ask(s : core_bus::TypedMessageCard) -> Option[String] {
   if let Some(login) = s.login { return Some("login " + s.station.unwrap_or("") + " " + login) }
-  if let Some(v) = s.vault { return Some("vault " + v) }
-  if let Some(a) = s.password_ask { return Some("password " + a.request) }
-  if let Some(a) = s.signin_ask { return Some("signin " + a.id) }
-  if let Some(a) = s.phone_ask { return Some("phone " + a.request) }
-  if let Some(a) = s.rig_ask { return Some("rig " + a.request) }
-  if let Some(a) = s.plugin_ask { return Some("plugin " + a.request) }
-  if let Some(a) = s.enroll_ask { return Some("enroll " + a.request) }
-  if let Some(a) = s.folder_organize_ask { return Some("folderOrganize " + a.request) }
+  if let Some(v) = s.vault { return Some("vault:" + v) }
+  if let Some(a) = s.password_ask { return Some("password:" + a.request) }
+  if let Some(a) = s.signin_ask { return Some("signin:" + a.id) }
+  if let Some(a) = s.phone_ask { return Some("phone:" + a.request) }
+  if let Some(a) = s.rig_ask { return Some("rig:" + a.request) }
+  if let Some(a) = s.plugin_ask { return Some("plugin:" + a.request) }
+  if let Some(a) = s.enroll_ask { return Some("enroll:" + a.request) }
+  if let Some(a) = s.folder_organize_ask { return Some("folderOrganize:" + a.request) }
   None
 }
 
@@ -724,8 +725,9 @@ pub fn resolve_card_decision_from_answer(
 /// row waits on and whether it was let go, `None` where the row is not known, `Some(None)` where none waits. `sending`:
 /// what the viewer sent that has not come back as its entries yet (not failed): it answers the last conversational card
 /// at once, never a system card; `sending_raw`, each as its outbox keeps it where known, only a card it was sent after
-/// (`outbox_answers`), never one its station put after it. The row says the newest system card alone: a request before it
-/// waits till it is over itself, `beside` saying whether the viewer let go of it, `None` where it asks another.
+/// (`outbox_answers`), never one its station put after it. The row says the newest system card alone, `row_ask` what that
+/// asks (`card_ask_key`): another request before it waits till it is over itself, `beside` saying whether the viewer let go
+/// of it, `None` where it asks another person.
 fn cards_in_messages(
   messages : Array[core_bus::TypedChatMessage],
   pending : Option[Option[(Int, Bool)]],
@@ -733,6 +735,7 @@ fn cards_in_messages(
   lang : String,
   pending_system : Bool = false,
   sending_raw : Array[base_codec::Json] = [],
+  row_ask : Option[String] = None,
   beside : (core_bus::TypedMessageCard, Int64) -> Option[Bool] = fn(_, _) { None },
 ) -> Unit {
   let cards : Array[Int] = []
@@ -803,7 +806,7 @@ fn cards_in_messages(
       _ if shown_card_settled(s) => (false, false)
       None => (!has_answer && !replaced, false)
       Some(None) => (false, false)
-      Some(Some((p, _))) if pending_system && seq < p && has_approval_ask(s) => {
+      Some(Some((p, _))) if pending_system && seq < p && has_approval_ask(s) && live_ask(s) != row_ask => {
         let let_go = beside(s, m.seq)
         if let_go == Some(false) { asked = Some(true) }
         (true, let_go == Some(true))

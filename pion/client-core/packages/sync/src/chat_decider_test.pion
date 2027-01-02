@@ -318,7 +318,8 @@ test "chat decider: what owners and admins alone decide is said to wait on them 
   let (named_lin, named_wu) = (cd_request("lin@example.com", mode="full"), cd_request("wu@example.com", mode="full"))
   let others = "wait | 等管理员处理：Try the new list | end - | back - | bell - | mine false | post - | 待管理员决策, another"
   let (admins, mine) = ("need | 需要你处理：Try the new list | end - | back 3 | bell - | mine true | post asked | ", "wait | 等管理员处理：Try the new list | end - | back 3 | bell - | mine true | post asked | 待管理员决策, another")
-  let unable = "指定的人不能批准，让 agent 改找管理员, another"
+  let unable = "指定的人不能批准，让 agent 改找管理员"
+  let nobody = "wait | " + unable + " | end - | back - | bell - | mine false | post - | " + unable + ", another"
   let cases : Array[(String, base_codec::Json, String)] = [
     ("a station's, to the member who began the chat", cd_page(CD_LIN, card=full, role="member"), mine),
     ("a plugin's, to them", cd_page(CD_LIN, card=CD_PLUGIN, role="member"), mine),
@@ -333,8 +334,10 @@ test "chat decider: what owners and admins alone decide is said to wait on them 
     ("a station's in a member's chat, to an admin", cd_page(CD_WU, card=full, role="admin", wu="member"), admins + "待管理员决策"),
     ("a plugin's in one, to an owner", cd_page(CD_WU, card=CD_PLUGIN, role="owner", wu="member"), admins + "待管理员决策"),
     ("one for tasks alone in a member's chat, to another", cd_page(CD_WU, card=cd_request(""), role="member", wu="member"), admins + "待 Wu 决策"),
-    ("a station's that names a member, to them", cd_page(CD_WU, card=named_lin, role="member"), admins + unable),
-    ("a station's that names a member, to an admin", cd_page(CD_LIN, card=named_wu, role="admin", wu="member"), "wait | 等 Wu 处理：Try the new list | end - | back - | bell - | mine false | post - | " + unable),
+    ("a station's that names a member, to them", cd_page(CD_WU, card=named_lin, role="member"), "wait | " + unable + " | end - | back 3 | bell - | mine true | post asked | " + unable + ", another"),
+    ("the same, let go of", cd_page(CD_WU, card=named_lin, role="member", let_go=true), "- | - | end - | back 3 | bell - | mine - | post let go | " + unable + ", another"),
+    ("a station's that names a member, to an admin", cd_page(CD_LIN, card=named_wu, role="admin", wu="member"), nobody),
+    ("a station's that names a member, to another who began the chat", cd_page(CD_LIN, card=named_wu, role="member", wu="viewer"), nobody),
     ("a station's that names an admin, to a member", cd_page(CD_LIN, card=named_wu, role="member", wu="admin"), "wait | 等 Wu 处理：Try the new list | end - | back - | bell - | mine false | post - | 待 Wu 决策, another"),
     ("a station's that names an admin, to them", cd_page(CD_WU, card=named_lin, role="admin", wu="member"), admins + "待你决策"),
   ]
