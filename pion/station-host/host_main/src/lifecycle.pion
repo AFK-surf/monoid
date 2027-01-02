@@ -276,7 +276,7 @@ fn supervise_loop_with(
   }
   let tick_sql = fn() -> Unit {
     let sql_win = sql_db::take_query_window()
-    if sql_win.slow_count > 0 || sql_win.by.length() > 0 {
+    if sql_win.slow_count > 0 || sql_win.by.length() > 0 || sql_win.lock_count > 0 {
       (ops.log_slow_sql)(sql_win)
     }
     on_sql_meter_tick((ops.now_us)())
@@ -445,6 +445,7 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
         match ev.failed { Some(err) => fields.push(("error", base_codec::json_str(err))); None => () }
         host_upkeep::station_log_warn(w, "store", "slow query", fields)
       }
+      emit_sql_lock_events(w, win)
       // (the statements of the most steps and latency since the last flush, by fingerprint: sqlite_ffi's meter)
       let _ = flush_sql_meter_with(
         meter_state,

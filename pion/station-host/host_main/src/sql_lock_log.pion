@@ -1,0 +1,43 @@
+// Structured warning emission for SQLite write-lock contention events captured by `sql_db`.
+
+import "base_codec"
+import "host_upkeep"
+import "sql_db"
+
+fn sql_lock_event_fields(ev : sql_db::SqlLockEvent, dropped~ : Int = 0) -> Array[(String, base_codec::Json)] {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("sql", base_codec::json_str(ev.sql)),
+    ("ms", base_codec::json_int64(ev.ms)),
+    ("busyTimeoutMs", base_codec::json_int(ev.busy_timeout_ms)),
+    ("extCode", base_codec::json_int(ev.ext_code)),
+    ("by", base_codec::json_str(ev.by)),
+  ]
+  match ev.holder_by { Some(v) => fields.push(("holderBy", base_codec::json_str(v))); None => () }
+  match ev.holder_ms { Some(v) => fields.push(("holderMs", base_codec::json_int64(v))); None => () }
+  match ev.holder_sql { Some(v) => fields.push(("holderSql", base_codec::json_str(v))); None => () }
+  if dropped > 0 {
+    fields.push(("droppedLockEvents", base_codec::json_int(dropped)))
+  }
+  fields
+}
+
+fn emit_sql_lock_events_with(
+  win : sql_db::SqlQueryWindow,
+  emit : (Array[(String, base_codec::Json)]) -> Unit,
+) -> Unit {
+  let n = win.lock_events.length()
+  let dropped = if win.lock_count > n { win.lock_count - n } else { 0 }
+  for i in 0..<n {
+    let extra_dropped = if i == n - 1 { dropped } else { 0 }
+    emit(sql_lock_event_fields(win.lock_events[i], dropped=extra_dropped))
+  }
+  if n == 0 && dropped > 0 {
+    emit([("droppedLockEvents", base_codec::json_int(dropped))])
+  }
+}
+
+fn emit_sql_lock_events(w : World, win : sql_db::SqlQueryWindow) -> Unit {
+  emit_sql_lock_events_with(win, fn(fields : Array[(String, base_codec::Json)]) -> Unit {
+    host_upkeep::station_log_warn(w, "store", "sql lock", fields)
+  })
+}

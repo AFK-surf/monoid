@@ -31,6 +31,10 @@
   reads the schema again (tens of ms).
 - Every statement is measured into `sqlite_ffi`'s meter by its fingerprint (literals and parameters made `?`): never
   put a value it was given in what the meter says.
+- Write-lock diagnostics (`timing.pion`): any new statement path must call `snapshot_lock_failure` immediately on failure
+  (before observer, meter abort/done, reset, or schema updates), call `note_holding_write_sql` before stepping a
+  non-read statement, and call `sync_write_lock` afterward (reusing `kept.print.text` / `print_for`; never re-run
+  `print_of` per statement on success paths).
 - Ask what `sqlite_master` holds through `Db::has_schema`/`sqlite_master_sql` (`schema.pion`): kept by the connection
   across reads while `PRAGMA schema_version` stays, no other station package scanning it itself (the reads there were
   only fall: `station/test/pion-static-guards.test.ts`), columns through `Db::has_column`, several at once through
