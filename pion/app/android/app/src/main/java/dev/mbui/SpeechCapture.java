@@ -42,6 +42,8 @@ final class SpeechCapture {
     private static boolean waitingAsk;
     private static String askedMode = "";
     private static String askedLocale = "";
+    private static boolean askedVoiceCall;
+    private static int askedPiece = PIECE;
     private static AudioRecord recorder;
     private static SpeechRecognizer recognizer;
     private static boolean committing;
@@ -107,6 +109,10 @@ final class SpeechCapture {
     }
 
     static synchronized void start(String mode, String locale) {
+        start(mode, locale, false, 100);
+    }
+
+    static synchronized void start(String mode, String locale, boolean voiceCall, int pieceMs) {
         stopLocked(false);
         final int gen = ++generation;
         Activity a = Host.activity();
@@ -116,6 +122,14 @@ final class SpeechCapture {
         }
         askedMode = mode;
         askedLocale = locale;
+        askedVoiceCall = voiceCall && !"native".equals(mode);
+        int wantPiece = PIECE;
+        if (pieceMs >= 10 && pieceMs <= 100) {
+            wantPiece = Math.max(160, Math.min(PIECE, (RATE * pieceMs) / 1000));
+        } else if (askedVoiceCall) {
+            wantPiece = 320;
+        }
+        askedPiece = askedVoiceCall ? wantPiece : PIECE;
         if (a.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             begin(a, gen);
             return;
@@ -188,11 +202,13 @@ final class SpeechCapture {
     }
 
     private static void beginPcm(final int gen) {
+        final int pieceLen = askedPiece;
+        final int source = askedVoiceCall ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.VOICE_RECOGNITION;
         int least = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         AudioRecord created = null;
         try {
-            created = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT, Math.max(least, PIECE * 2 * 4));
+            created = new AudioRecord(source, RATE, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT, Math.max(least, pieceLen * 2 * 4));
             if (created.getState() != AudioRecord.STATE_INITIALIZED) throw new IllegalStateException("not initialized");
             created.startRecording();
             if (created.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
@@ -211,9 +227,10 @@ final class SpeechCapture {
         sayEvent("started");
         // (the reader alone releases the recorder, as it ends: a stop only stops it, waking a read under way, so it is
         // never released while read)
+        final int pieceLenFinal = pieceLen;
         Thread reader = new Thread(() -> {
             try {
-                readPieces(r, gen);
+                readPieces(r, gen, pieceLenFinal);
             } catch (Throwable t) {
                 failActiveRecorder(r, gen, "failed");
             } finally {
@@ -247,39 +264,40 @@ final class SpeechCapture {
     }
 
     // (on the reader's thread) start `gen`'s pieces read and said till it is stopped or the recorder fails
-    private static void readPieces(final AudioRecord r, final int gen) {
-        short[] piece = new short[PIECE];
-        byte[] bytes = new byte[PIECE * 2];
+    private static void readPieces(final AudioRecord r, final int gen, final int pieceLen) {
+        short[] piece = new short[pieceLen];
+        byte[] bytes = new byte[pieceLen * 2];
+        int ms = Math.max(1, (pieceLen * 1000) / RATE);
         while (true) {
             synchronized (SpeechCapture.class) {
                 if (gen != generation || recorder != r) break;
             }
             int got = 0;
             int readResult = 0;
-            while (got < PIECE) {
-                int n = r.read(piece, got, PIECE - got);
+            while (got < pieceLen) {
+                int n = r.read(piece, got, pieceLen - got);
                 if (n <= 0) {
                     readResult = n;
                     break;
                 }
                 got += n;
             }
-            if (got < PIECE) {
+            if (got < pieceLen) {
                 failActiveRecorder(r, gen, readResult == AudioRecord.ERROR_DEAD_OBJECT ? "unavailable" : "failed");
                 break;
             }
             double sum = 0.0;
-            for (int i = 0; i < PIECE; i++) {
+            for (int i = 0; i < pieceLen; i++) {
                 short s = piece[i];
                 sum += (s / 32768.0) * (s / 32768.0);
                 bytes[2 * i] = (byte) (s & 0xff);
                 bytes[2 * i + 1] = (byte) ((s >> 8) & 0xff);
             }
-            double level = levelOf(Math.sqrt(sum / PIECE));
+            double level = levelOf(Math.sqrt(sum / pieceLen));
             synchronized (SpeechCapture.class) {
                 if (gen != generation || recorder != r) break;
             }
-            said(("{\"event\":\"pcm\",\"rms\":" + String.format(java.util.Locale.ROOT, "%.3f", level) + ",\"ms\":100}").getBytes(StandardCharsets.UTF_8), bytes);
+            said(("{\"event\":\"pcm\",\"rms\":" + String.format(java.util.Locale.ROOT, "%.3f", level) + ",\"ms\":" + ms + "}").getBytes(StandardCharsets.UTF_8), bytes);
         }
     }
 

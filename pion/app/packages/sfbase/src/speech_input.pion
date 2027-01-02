@@ -671,6 +671,9 @@ pub fn speech_heard(json : String, bytes : Option[Bytes]) -> Unit {
     Ok(v) => Some(v)
     Err(_) => return
   }
+  if voice_speech_intercept(v, bytes) {
+    return
+  }
   let phase = speech_phase.untracked()
   let live = phase == SpeechPhase::Starting || phase == SpeechPhase::Listening || phase == SpeechPhase::Committing
   guard live else { return }

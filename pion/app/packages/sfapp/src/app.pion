@@ -1103,6 +1103,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     // (what its viewers ask of the page, said before any page of nodes is made: a text a reader of nodes reads as it is
     // made read by the core, viewer_host.mbt)
     sf::set_viewer_host(viewer_host_of(src))
+    // Wire full-duplex voice audio output (24 kHz mono -> 48 kHz stereo ui::Stream + instant barge-in flush).
+    core::set_voice_audio_handler(Some(sfbase::voice_audio_receive))
     // Wire QCC Profile subscription leasing and clock here so background refresh works even when Settings is closed.
     settings::skydive_set_now_ms(fn() { signals::untracked(src.now).to_int64() })
     settings::skydive_set_profile_lease_requester(fn(station : String, id : String, _label : String, force_refresh : Bool) {
@@ -1175,6 +1177,67 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     })
   }
   sfbase::menu_bar_follow(root, src, wid)
+  // Reconcile Skydive mic ownership with an active full-duplex voice call (pauses call mic without disconnecting).
+  host_reacts(root, wid, fn() {
+    let s = settings::skydive_state()
+    sfbase::mic_skydive_holds(s.capsule_open, s.mic_on, s.paused)
+  }, fn(_) { sfbase::voice_reconcile_skydive(src, settings::skydive_state_untracked()) })
+  // Subscribe to `voiceSession` for the active call and reconcile phase/transcripts/delegations.
+  host_reacts(root, wid, fn() {
+    let s = sfbase::voice_call_state.get()
+    if s.session_id == "" || s.ws == "" {
+      Option::None
+    } else {
+      let asked = collections::ordered_map_from_array([
+        ("workspace", settings::str(s.ws)),
+        ("sessionId", settings::str(s.session_id)),
+      ])
+      src.topic("voiceSession", asked).get().value
+    }
+  }, fn(raw) {
+    if raw is Some(_) {
+      sfbase::voice_sync_session(src, raw)
+    }
+  })
+  // Observe the active voice call chat's agent running state & latest assistant reply to complete delegations.
+  host_reacts(root, wid, fn() {
+    let s = sfbase::voice_call_state.get()
+    if !sfbase::voice_call_is_active(s) || s.station == "" || s.thread <= 0.0 {
+      ("", false, "")
+    } else {
+      let asked = collections::ordered_map_from_array([
+        ("station", settings::str(s.station)),
+        ("thread", codec::Json::Number(s.thread, Option::None)),
+      ])
+      match src.topic("chat", asked).get().value {
+        Some(raw) => {
+          let cv = sfbase::chat_view_made(raw)
+          let mut running = false
+          for a in cv.agents {
+            if a.status == "running" || a.status == "queued" {
+              running = true
+            }
+          }
+          let items = settings::items(Some(raw), "messages")
+          let mut last_reply = ""
+          for let mut i = items.length() - 1; i >= 0; i -= 1 {
+            let m = Some(items[i])
+            let role = settings::text(m, "role")
+            if role == "assistant" || role == "bot" {
+              last_reply = settings::text(m, "text")
+              break
+            }
+          }
+          (s.chat_key, running, last_reply)
+        }
+        Option::None => (s.chat_key, false, "")
+      }
+    }
+  }, fn(obs) {
+    if obs.0 != "" {
+      sfbase::voice_on_agent_state(src, obs.0, obs.1, obs.2)
+    }
+  })
   // QCC's token asked again as its account's station comes up, whichever workspace is in view.
   host_reacts(root, wid, fn() {
     let s = settings::skydive_state()
@@ -1570,6 +1633,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       }
     })
   }
+  // Cross-page floating voice call mini capsule (avoids bottom-center Skydive QCC capsule).
+  sfpages::voice_call_mini_capsule_node(root, src)
   // the library's confirms in the middle of the window, each at its place in the window's stack of layers among what
   // else is presented (src/sf presented_node.mbt)
   sf::presented_nodes(root, loc="src/sfapp/app.pion@stillfail")

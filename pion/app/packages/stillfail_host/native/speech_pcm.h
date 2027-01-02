@@ -12,8 +12,9 @@
 #include <string.h>
 
 #define SF_SPEECH_RATE 16000
-// (a piece: 100 ms)
+// (default piece: 100 ms; voice call piece: 20 ms)
 #define SF_SPEECH_PIECE 1600
+#define SF_SPEECH_VOICE_PIECE 320
 
 typedef void (*sf_speech_piece_fn)(void *ctx, const int16_t *s16, int n, double level);
 
@@ -23,6 +24,7 @@ typedef struct {
   double at;
   float last;
   int has_last;
+  int piece_len;
   int16_t piece[SF_SPEECH_PIECE];
   int n;
   double sumsq;
@@ -31,6 +33,25 @@ typedef struct {
 static inline void sf_speech_framer_reset(sf_speech_framer *f, double in_rate) {
   memset(f, 0, sizeof(*f));
   f->in_rate = in_rate > 0.0 ? in_rate : SF_SPEECH_RATE;
+  f->piece_len = SF_SPEECH_PIECE;
+}
+
+static inline void sf_speech_framer_set_piece_len(sf_speech_framer *f, int piece_len) {
+  if (piece_len <= 0 || piece_len > SF_SPEECH_PIECE) {
+    f->piece_len = SF_SPEECH_PIECE;
+  } else if (piece_len < 160) {
+    f->piece_len = 160;
+  } else {
+    f->piece_len = piece_len;
+  }
+}
+
+static inline int sf_speech_piece_len_for(int voice_call, int piece_ms) {
+  if (piece_ms >= 10 && piece_ms <= 100) {
+    int n = (SF_SPEECH_RATE * piece_ms) / 1000;
+    return n > SF_SPEECH_PIECE ? SF_SPEECH_PIECE : (n < 160 ? 160 : n);
+  }
+  return voice_call ? SF_SPEECH_VOICE_PIECE : SF_SPEECH_PIECE;
 }
 
 // Update the input sample rate across a route change without discarding the partial 100 ms piece in flight.
@@ -53,10 +74,11 @@ static inline double sf_speech_level_of(double rms) {
 static inline void sf_speech_framer_out(sf_speech_framer *f, float x, sf_speech_piece_fn emit, void *ctx) {
   if (x > 1.0f) x = 1.0f;
   if (x < -1.0f) x = -1.0f;
+  int target = (f->piece_len > 0 && f->piece_len <= SF_SPEECH_PIECE) ? f->piece_len : SF_SPEECH_PIECE;
   f->piece[f->n++] = (int16_t)lrintf(x * 32767.0f);
   f->sumsq += (double)x * (double)x;
-  if (f->n == SF_SPEECH_PIECE) {
-    double rms = sqrt(f->sumsq / SF_SPEECH_PIECE);
+  if (f->n >= target) {
+    double rms = sqrt(f->sumsq / (double)f->n);
     emit(ctx, f->piece, f->n, sf_speech_level_of(rms));
     f->n = 0;
     f->sumsq = 0.0;
@@ -178,6 +200,42 @@ static inline void sf_speech_arg_text(const char *arg, size_t len, const char *k
       return;
     }
   }
+}
+
+static inline int sf_speech_arg_bool(const char *arg, size_t len, const char *key) {
+  char pat[32];
+  int pl = snprintf(pat, sizeof pat, "\"%s\":", key);
+  if (pl <= 0 || (size_t)pl >= sizeof pat) return 0;
+  for (size_t i = 0; i + (size_t)pl <= len; i++) {
+    if (memcmp(arg + i, pat, (size_t)pl) == 0) {
+      size_t j = i + (size_t)pl;
+      while (j < len && (arg[j] == ' ' || arg[j] == '\t')) j++;
+      if (j + 4 <= len && memcmp(arg + j, "true", 4) == 0) return 1;
+      return 0;
+    }
+  }
+  return 0;
+}
+
+static inline int sf_speech_arg_int(const char *arg, size_t len, const char *key, int fallback) {
+  char pat[32];
+  int pl = snprintf(pat, sizeof pat, "\"%s\":", key);
+  if (pl <= 0 || (size_t)pl >= sizeof pat) return fallback;
+  for (size_t i = 0; i + (size_t)pl <= len; i++) {
+    if (memcmp(arg + i, pat, (size_t)pl) == 0) {
+      size_t j = i + (size_t)pl;
+      while (j < len && (arg[j] == ' ' || arg[j] == '\t')) j++;
+      if (j >= len || arg[j] < '0' || arg[j] > '9') return fallback;
+      int v = 0;
+      while (j < len && arg[j] >= '0' && arg[j] <= '9') {
+        if (v > 100000) return fallback;
+        v = v * 10 + (arg[j] - '0');
+        j++;
+      }
+      return v;
+    }
+  }
+  return fallback;
 }
 
 // ---- one voice input at a time (the platforms' own threads and callbacks around it)

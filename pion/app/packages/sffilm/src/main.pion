@@ -283,6 +283,160 @@ fn main(world : World) -> Unit {
       })
       root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
       sfpages::skydive_capsule_node(root)
+    } else if native_env("STILLFAIL_FIXTURE").starts_with("voice-call-") {
+      let fix = native_env("STILLFAIL_FIXTURE")
+      sfapp::app_looks_told(root, src)
+      sf::set_words(sfbase::fill)
+      ui::set_tree_theme(sf::ui_theme_now)
+      let r = sfbase::chat_ref("ws1/dev-station", "sess-voice-demo")
+      let ws = sfbase::Workspace::{ id: "ws1", name: "Studio", emoji: "", icon: "", email: "" }
+      let core = sfbase::settings_core(src, ws)
+      let here = fn() { settings::here_of(core, ws.id, ws.name) }
+      if fix == "voice-call-settings-codex" || fix == "voice-call-settings-gemini" {
+        let is_gemini = fix == "voice-call-settings-gemini"
+        (src.call)("prefs.set", settings::obj([("voiceProvider", settings::str(if is_gemini { "gemini" } else { "codex" }))]), fn(_) { })
+        settings::skydive_set_state(settings::SkydiveUiState::{
+          ..settings::skydive_default_state(),
+          supported: true,
+          available: true,
+          auth_source: "profile",
+          auth_profile_station: "ws1/dev-station",
+          auth_profile_id: "cx-demo",
+          auth_profile_label: "lin@example.com (Pro)",
+        })
+        sfbase::voice_gemini_secret_info.set((is_gemini, is_gemini))
+        root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
+        root.ground(.By(fn() { sf::theme().p.bg }), loc="src/sffilm/main.pion@stillfail") |> ignore
+        sfpages::voice_call_settings_node(root, core, here, on_back=fn() { }, frame=fn() { sf::no_frame })
+      } else if fix == "voice-call-mini-capsule" {
+        (src.call)("prefs.set", settings::obj([("voiceProvider", settings::str("codex"))]), fn(_) { })
+        settings::skydive_set_state(settings::SkydiveUiState::{
+          ..settings::skydive_default_state(),
+          supported: true,
+          available: true,
+          running: true,
+          auth_status: "signed_in",
+          auth_email: "lin@example.com",
+          auth_source: "profile",
+          auth_profile_station: "ws1/dev-station",
+          auth_profile_id: "cx-demo",
+          auth_profile_label: "lin@example.com (Pro)",
+          capsule_open: true,
+          phase: "listening",
+          mic_on: true,
+          level: 0.32,
+          online: true,
+        })
+        sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+          ..sfbase::voice_call_default_state(),
+          session_id: "vs-demo",
+          provider: "codex",
+          ws: "ws1",
+          station: r.station,
+          session: r.session,
+          chat_key: sfbase::voice_call_chat_key(r),
+          chat_title: "Release check",
+          phase: "listening",
+          paused_by_skydive: true,
+          level: 0.55,
+          started_ms: 0.0,
+        })
+        sfbase::app.nav.push(.Settings)
+        root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
+        root.ground(.By(fn() { sf::theme().p.bg }), loc="src/sffilm/main.pion@stillfail") |> ignore
+        sfpages::voice_call_settings_node(root, core, here, on_back=fn() { }, frame=fn() { sf::no_frame })
+        sfpages::voice_call_mini_capsule_node(root, src)
+      } else if fix == "voice-call-flow" {
+        // Real-speed interactive timeline driven by clock (`src.now`).
+        root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
+        root.ground(.By(fn() { sf::theme().p.bg }), loc="src/sffilm/main.pion@stillfail") |> ignore
+        root.lies_along(.Is(.End), loc="src/sffilm/main.pion@stillfail") |> ignore
+        root.reacts(fn() { (src.now)() }, fn(ms) {
+          let phase_ms = ms
+          let base = sfbase::voice_call_default_state()
+          if phase_ms < 700.0 {
+            sfbase::voice_call_state.set(base)
+          } else if phase_ms < 1400.0 {
+            sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+              ..base, session_id: "vs-flow", provider: "codex", ws: "ws1",
+              station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
+              phase: "connecting", level: 0.15, started_ms: 700.0,
+            })
+          } else if phase_ms < 2800.0 {
+            let w = ((phase_ms - 1400.0) / 140.0).to_int() % 4
+            let lv = match w { 0 => 0.35, 1 => 0.85, 2 => 0.58, _ => 0.92 }
+            sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+              ..base, session_id: "vs-flow", provider: "codex", ws: "ws1",
+              station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
+              phase: "listening", level: lv, started_ms: 700.0,
+              user_transcript: "帮我检查最近的构建状态并汇报",
+            })
+          } else if phase_ms < 3900.0 {
+            let w = ((phase_ms - 2800.0) / 120.0).to_int() % 4
+            let lv = match w { 0 => 0.65, 1 => 0.95, 2 => 0.42, _ => 0.78 }
+            sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+              ..base, session_id: "vs-flow", provider: "codex", ws: "ws1",
+              station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
+              phase: "speaking", level: lv, started_ms: 700.0,
+              assistant_transcript: "好的，正在查看 CI 检查项和最近的提交结果",
+            })
+          } else if phase_ms < 4900.0 {
+            sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+              ..base, session_id: "vs-flow", provider: "codex", ws: "ws1",
+              station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
+              phase: "listening", user_muted: true, level: 0.0, started_ms: 700.0,
+            })
+          } else if phase_ms < 6200.0 {
+            sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+              ..base, session_id: "vs-flow", provider: "codex", ws: "ws1",
+              station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
+              phase: "listening", paused_by_skydive: true, level: 0.0, started_ms: 700.0,
+            })
+          } else if phase_ms < 7200.0 {
+            let w = ((phase_ms - 6200.0) / 130.0).to_int() % 4
+            let lv = match w { 0 => 0.45, 1 => 0.88, 2 => 0.62, _ => 0.74 }
+            sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+              ..base, session_id: "vs-flow", provider: "codex", ws: "ws1",
+              station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
+              phase: "delegating", level: lv, started_ms: 700.0,
+              assistant_transcript: "已委派给当前对话助手运行回归测试",
+            })
+          } else {
+            sfbase::voice_call_state.set(base)
+          }
+        })
+        sfpages::chat_composer_node(root, src, r, shows=fn() { true }, tips=sf::window_tips())
+      } else {
+        // voice-call-composer, voice-call-bar-listening, voice-call-bar-delegating, voice-call-bar-skydive-paused
+        root.grow(.Is(1.0), loc="src/sffilm/main.pion@stillfail") |> ignore
+        root.ground(.By(fn() { sf::theme().p.bg }), loc="src/sffilm/main.pion@stillfail") |> ignore
+        root.lies_along(.Is(.End), loc="src/sffilm/main.pion@stillfail") |> ignore
+        let base = sfbase::voice_call_default_state()
+        match fix {
+          "voice-call-bar-listening" =>
+          sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+            ..base, session_id: "vs-demo", provider: "codex", ws: "ws1",
+            station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
+            phase: "listening", level: 0.72, started_ms: 0.0,
+            user_transcript: "帮我检查最近的构建日志和失败原因",
+          })
+          "voice-call-bar-delegating" =>
+          sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+            ..base, session_id: "vs-demo", provider: "codex", ws: "ws1",
+            station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
+            phase: "delegating", level: 0.58, started_ms: 0.0,
+            assistant_transcript: "已委派给当前对话助手处理 PR 检查",
+          })
+          "voice-call-bar-skydive-paused" =>
+          sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+            ..base, session_id: "vs-demo", provider: "codex", ws: "ws1",
+            station: r.station, session: r.session, chat_key: sfbase::voice_call_chat_key(r),
+            phase: "listening", paused_by_skydive: true, level: 0.0, started_ms: 0.0,
+          })
+          _ => sfbase::voice_call_state.set(base)
+        }
+        sfpages::chat_composer_node(root, src, r, shows=fn() { true }, tips=sf::window_tips())
+      }
     } else if native_env("STILLFAIL_FIXTURE").starts_with("team-onboarding-") {
       team_onboarding_film(root, src, native_env("STILLFAIL_FIXTURE"))
     } else if at > 0 {

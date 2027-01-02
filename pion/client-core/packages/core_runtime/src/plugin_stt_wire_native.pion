@@ -1,8 +1,33 @@
+import "base_codec"
 import "shell"
 import "sync"
+
+fn emit_voice_audio_wire(session_id : String, pcm : Bytes) -> Unit {
+  let msg = base_codec::json_stringify(base_codec::json_obj([
+    ("voiceAudio", base_codec::json_obj([
+      ("id", base_codec::json_str(session_id)),
+      ("kind", base_codec::json_str("pcm")),
+    ])),
+  ]))
+  emit_wire(msg, payload=Some(pcm))
+}
+
+fn emit_voice_barge_in_wire(session_id : String) -> Unit {
+  let msg = base_codec::json_stringify(base_codec::json_obj([
+    ("voiceAudio", base_codec::json_obj([
+      ("id", base_codec::json_str(session_id)),
+      ("kind", base_codec::json_str("barge_in")),
+    ])),
+  ]))
+  emit_wire(msg)
+}
 
 /// Hands the core its device runners (startup.pion).
 fn wire_stt_device(core : sync::ClientCore, sh : shell::Shell) -> Unit {
   core.set_stt_device_host(stt_device_host_of(sh))
-  core.set_voice_host(voice_device_host_of(sh))
+  core.set_voice_host(voice_device_host_of(sh, webrtc=Some(voice_webrtc_shell_of(sh))))
+  core.set_voice_audio_out(sync::VoiceAudioOut::{
+    on_pcm: emit_voice_audio_wire,
+    on_barge_in: emit_voice_barge_in_wire,
+  })
 }

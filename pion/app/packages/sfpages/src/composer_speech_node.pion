@@ -103,8 +103,8 @@ fn composer_speech_node(tail : view::View, box : view::View, src : sfbase::Sourc
       Option::None => Option::None
     }
   }
-  // (a way of hearing turned on that this device takes; a workspace's plugin not turned off there)
-  let offered = fn() { sfbase::speech_offered(choice(), sfbase::speech_can(), enabled=speech_plugin_usable(plugin())) }
+  // (a way of hearing turned on that this device takes; a workspace's plugin not turned off there; hidden during an active voice call)
+  let offered = fn() { sfbase::voice_call_dictation_allowed() && sfbase::speech_offered(choice(), sfbase::speech_can(), enabled=speech_plugin_usable(plugin())) }
   let begin = fn() {
     // (the field let go of: what is typed now goes nowhere, the recording standing in its place)
     if w.field.focused() {

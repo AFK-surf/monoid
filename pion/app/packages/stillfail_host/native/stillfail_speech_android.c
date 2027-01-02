@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "handover_calls_utf8.h"
+#include "speech_pcm.h"
 
 extern JavaVM *mb_android_vm(void);
 extern void mb_post(const char *channel, const char *json, size_t len, const uint8_t *bytes, size_t blen);
@@ -21,6 +22,7 @@ static pthread_mutex_t g_speech_lock = PTHREAD_MUTEX_INITIALIZER;
 static jclass g_speech_cls;
 static jmethodID g_speech_caps;
 static jmethodID g_speech_start;
+static jmethodID g_speech_start_ex;
 static jmethodID g_speech_stop;
 
 static JNIEnv *sf_speech_env(void) {
@@ -50,6 +52,8 @@ static jclass sf_speech_bind(JNIEnv *env) {
   if (sf_speech_cleared(env) || !local) return NULL;
   jmethodID caps = (*env)->GetStaticMethodID(env, local, "capabilities", "()Ljava/lang/String;");
   jmethodID start = caps ? (*env)->GetStaticMethodID(env, local, "start", "(Ljava/lang/String;Ljava/lang/String;)V") : NULL;
+  jmethodID start_ex = start ? (*env)->GetStaticMethodID(env, local, "start", "(Ljava/lang/String;Ljava/lang/String;ZI)V") : NULL;
+  if (!start_ex) sf_speech_cleared(env);
   jmethodID stop = start ? (*env)->GetStaticMethodID(env, local, "stop", "(Z)V") : NULL;
   if (sf_speech_cleared(env) || !stop) {
     (*env)->DeleteLocalRef(env, local);
@@ -67,6 +71,7 @@ static jclass sf_speech_bind(JNIEnv *env) {
   g_speech_cls = global;
   g_speech_caps = caps;
   g_speech_start = start;
+  g_speech_start_ex = start_ex;
   g_speech_stop = stop;
   pthread_mutex_unlock(&g_speech_lock);
   return global;
@@ -129,7 +134,13 @@ int sf_speech_tell_utf8(const char *name, size_t name_len, const char *arg, size
     jstring jm = sf_speech_jstring(env, mode, strlen(mode));
     jstring jl = sf_speech_jstring(env, locale, strlen(locale));
     if (jm && jl) {
-      (*env)->CallStaticVoidMethod(env, cls, g_speech_start, jm, jl);
+      if (g_speech_start_ex) {
+        int voice_call = sf_speech_arg_bool(arg, arg_len, "voiceCall");
+        int piece_ms = sf_speech_arg_int(arg, arg_len, "pieceMs", voice_call ? 20 : 100);
+        (*env)->CallStaticVoidMethod(env, cls, g_speech_start_ex, jm, jl, voice_call ? JNI_TRUE : JNI_FALSE, (jint)piece_ms);
+      } else {
+        (*env)->CallStaticVoidMethod(env, cls, g_speech_start, jm, jl);
+      }
       sf_speech_cleared(env);
     }
     if (jm) (*env)->DeleteLocalRef(env, jm);

@@ -54,6 +54,8 @@ static SFSpeechRecognizer *g_recognizer;
 static SFSpeechAudioBufferRecognitionRequest *g_request;
 static SFSpeechRecognitionTask *g_task;
 static int g_native;
+static int g_voice_call;
+static int g_piece_len = SF_SPEECH_PIECE;
 
 // The unfinished 100 ms piece belongs to the recording, across engine replacements. Retire the old tap under
 // the same lock as its writes: a late buffer from it has the same speech generation as the new tap.
@@ -104,6 +106,7 @@ static void sf_speech_stop_engine(BOOL restarting) {
   os_unfair_lock_lock(&g_framer_lock);
   g_tap++;
   if (!restarting) sf_speech_framer_reset(&g_framer, 0);
+  sf_speech_framer_set_piece_len(&g_framer, g_piece_len);
   os_unfair_lock_unlock(&g_framer_lock);
 }
 
@@ -159,10 +162,18 @@ static BOOL sf_speech_format_valid(AVAudioFormat *fmt) {
 
 // (on sf_speech_q) create a fresh audio engine, tap its input node with the current hardware format, and start it;
 // re-entered on AVAudioEngineConfigurationChangeNotification when the route switches (built-in mic <-> Bluetooth HFP)
-static int sf_speech_start_engine(uint64_t gen, int native) {
+static int sf_speech_start_engine(uint64_t gen, int native, int voice_call) {
   sf_speech_stop_engine(YES);
   AVAudioEngine *engine = [[AVAudioEngine alloc] init];
   AVAudioInputNode *input = engine.inputNode;
+  if (voice_call) {
+    if (@available(macOS 10.15, iOS 13.0, *)) {
+      if ([input respondsToSelector:@selector(setVoiceProcessingEnabled:error:)]) {
+        NSError *vpErr = nil;
+        (void)[input setVoiceProcessingEnabled:YES error:&vpErr];
+      }
+    }
+  }
   AVAudioFormat *hwFmt = [input inputFormatForBus:0];
   AVAudioFormat *outFmt = [input outputFormatForBus:0];
   if (!sf_speech_format_valid(hwFmt) || !sf_speech_format_valid(outFmt)) {
@@ -296,7 +307,7 @@ static int sf_speech_start_engine(uint64_t gen, int native) {
                 dispatch_async(sf_speech_q(), ^{
                   AVAudioEngine *cur = weakEngine;
                   if (!cur || gen != g_gate.gen || g_gate.ended || g_gate.committing || g_engine != cur) return;
-                  sf_speech_start_engine(gen, g_native);
+                  sf_speech_start_engine(gen, g_native, g_voice_call);
                 });
               }];
   NSError *startErr = nil;
@@ -316,7 +327,7 @@ static int sf_speech_start_engine(uint64_t gen, int native) {
 
 // (on sf_speech_q) the microphone opened and tapped, its pieces framed; for `native`, each buffer also handed to the
 // recognizer as it came
-static int sf_speech_open_mic(uint64_t gen, int native) {
+static int sf_speech_open_mic(uint64_t gen, int native, int voice_call) {
 #if TARGET_OS_IPHONE
   AVAudioSession *session = [AVAudioSession sharedInstance];
   NSError *err = nil;
@@ -324,10 +335,10 @@ static int sf_speech_open_mic(uint64_t gen, int native) {
       AVAudioSessionCategoryOptionDuckOthers |
       AVAudioSessionCategoryOptionDefaultToSpeaker |
       SF_AUDIO_ALLOW_BLUETOOTH;
-  // Use AVAudioSessionModeDefault with AllowBluetoothHFP so iOS routes to connected Bluetooth HFP
-  // headsets (such as AirPods) and keeps standard voice gain processing instead of Measurement mode.
+  // Use AVAudioSessionModeVoiceChat only for full-duplex voice calls; keep Default for dictation.
+  AVAudioSessionMode mode = voice_call ? AVAudioSessionModeVoiceChat : AVAudioSessionModeDefault;
   if (![session setCategory:AVAudioSessionCategoryPlayAndRecord
-                       mode:AVAudioSessionModeDefault
+                       mode:mode
                     options:opts
                       error:&err] ||
       ![session setActive:YES withOptions:0 error:&err]) {
@@ -335,7 +346,7 @@ static int sf_speech_open_mic(uint64_t gen, int native) {
     return 0;
   }
 #endif
-  return sf_speech_start_engine(gen, native);
+  return sf_speech_start_engine(gen, native, voice_call);
 }
 
 // (on sf_speech_q) the recognizer begun over what the microphone hears, its guesses and last words said
@@ -369,31 +380,31 @@ static int sf_speech_open_native(uint64_t gen, NSString *locale) {
   return 1;
 }
 
-static void sf_speech_begin(uint64_t gen, int native, NSString *locale) {
+static void sf_speech_begin(uint64_t gen, int native, int voice_call, NSString *locale) {
   dispatch_async(sf_speech_q(), ^{
     // (its permission answered after it was stopped, or another begun since: the microphone stays shut)
     if (!sf_speech_gate_may_run(&g_gate, gen)) return;
     sf_speech_teardown();
     if (native && !sf_speech_open_native(gen, locale)) return;
-    if (!sf_speech_open_mic(gen, native)) return;
+    if (!sf_speech_open_mic(gen, native, voice_call)) return;
     sf_speech_gate_ran(&g_gate, gen);
     sf_speech_post_simple("started");
   });
 }
 
 // The microphone asked of the person (and for `native`, the recognizer), then begun.
-static void sf_speech_start(int native, NSString *locale) {
+static void sf_speech_start(int native, int voice_call, int piece_len, NSString *locale) {
   uint64_t gen = atomic_fetch_add(&g_speech_gen, 1) + 1;
   void (^mic)(void) = ^{
 #if TARGET_OS_IPHONE
     [AVAudioApplication requestRecordPermissionWithCompletionHandler:^(BOOL granted) {
-      if (granted) sf_speech_begin(gen, native, locale);
+      if (granted) sf_speech_begin(gen, native, voice_call, locale);
       else dispatch_async(sf_speech_q(), ^{ sf_speech_fail(gen, "denied", nil); });
     }];
 #else
     [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio
                              completionHandler:^(BOOL granted) {
-                               if (granted) sf_speech_begin(gen, native, locale);
+                               if (granted) sf_speech_begin(gen, native, voice_call, locale);
                                else dispatch_async(sf_speech_q(), ^{ sf_speech_fail(gen, "denied", nil); });
                              }];
 #endif
@@ -404,6 +415,11 @@ static void sf_speech_start(int native, NSString *locale) {
     if (gen == atomic_load(&g_speech_gen)) {
       sf_speech_gate_start_at(&g_gate, gen);
       g_native = native;
+      g_voice_call = voice_call;
+      g_piece_len = piece_len;
+      os_unfair_lock_lock(&g_framer_lock);
+      sf_speech_framer_set_piece_len(&g_framer, piece_len);
+      os_unfair_lock_unlock(&g_framer_lock);
     }
   });
   if (!native) {
@@ -456,7 +472,11 @@ int sf_speech_tell_utf8(const char *name, size_t name_len, const char *arg, size
     char mode[16], locale[40];
     sf_speech_arg_text(arg, arg_len, "mode", mode, sizeof mode);
     sf_speech_arg_text(arg, arg_len, "locale", locale, sizeof locale);
-    sf_speech_start(strcmp(mode, "native") == 0, [NSString stringWithUTF8String:locale] ?: @"");
+    int voice_call = sf_speech_arg_bool(arg, arg_len, "voiceCall");
+    int piece_ms = sf_speech_arg_int(arg, arg_len, "pieceMs", 0);
+    int is_native = strcmp(mode, "native") == 0;
+    int piece_len = is_native ? SF_SPEECH_PIECE : sf_speech_piece_len_for(voice_call, piece_ms);
+    sf_speech_start(is_native, voice_call && !is_native, piece_len, [NSString stringWithUTF8String:locale] ?: @"");
     return 1;
   }
   if (sf_speech_name_is(name, name_len, "speech.stop")) {

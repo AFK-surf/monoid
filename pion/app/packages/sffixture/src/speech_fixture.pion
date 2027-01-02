@@ -124,11 +124,18 @@ fn fix_speech_seed() -> Unit {
 /// The voice input's prefs into the prefs topic's `o`.
 pub fn fix_speech_prefs_into(o : collections::OrderedMap[String, codec::Json]) -> Unit {
   fix_speech_seed()
-  for k in ["speechMode", "speechPlugin", "speechStation", "speechPorts"] {
+  for k in ["speechMode", "speechPlugin", "speechStation", "speechPorts", "voiceProvider"] {
     match fix_speech_prefs.get(k) {
       Some(v) if v != "" => o.set(k, codec::Json::String(v))
       _ => ()
     }
+  }
+  match fix_speech_prefs.get("voiceConfig") {
+    Some(raw) if raw != "" => match codec::parse_json(raw) {
+      Ok(j) => o.set("voiceConfig", j)
+      Err(_) => ()
+    }
+    _ => ()
   }
 }
 
@@ -136,12 +143,17 @@ pub fn fix_speech_prefs_into(o : collections::OrderedMap[String, codec::Json]) -
 /// A `prefs.set`'s voice input kept (a null or none let go of).
 pub fn fix_speech_prefs_set(params : codec::Json) -> Unit {
   fix_speech_seed()
-  for k in ["speechMode", "speechPlugin", "speechStation", "speechPorts"] {
+  for k in ["speechMode", "speechPlugin", "speechStation", "speechPorts", "voiceProvider"] {
     match settings::field(Some(params), k) {
       Some(codec::Json::String(v)) => fix_speech_prefs.set(k, v)
       Some(codec::Json::Null) => fix_speech_prefs.remove(k)
       _ => ()
     }
+  }
+  match settings::field(Some(params), "voiceConfig") {
+    Some(codec::Json::Object(m)) => fix_speech_prefs.set("voiceConfig", codec::Json::Object(m).stringify())
+    Some(codec::Json::Null) => fix_speech_prefs.remove("voiceConfig")
+    _ => ()
   }
 }
 

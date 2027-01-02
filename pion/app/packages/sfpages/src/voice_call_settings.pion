@@ -1,0 +1,467 @@
+// Unified Settings › Voice Call page (`settings::Route::VoiceCall`), visible on both desktop and mobile.
+// Comma grouped card aesthetic matching `skydive.pion`:
+// - All new icons use `invar_icons::*` via `sf::invar_glyph_node` (`IconStyle::Invar`).
+// - Selectable rows keep transparent ground + 0.5px hairline dividers + trailing check icon (hover/press only gets tint).
+// - Codex Realtime directly reuses Skydive's Codex account selector (no duplicate login flow).
+// - Gemini Live shows device key status (including automatic reuse of `monoid.stt.gemini`) with set/update/clear.
+
+import "codec"
+import "collections"
+import "comma_tokens"
+import "comma_ui"
+import "invar_icons"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "view"
+
+fn vcs_words(
+  parent : view::View,
+  text : () -> String,
+  role : comma_tokens::TypeRole,
+  ink : () -> Int64,
+  weight~ : Int = comma_tokens::weight_regular,
+  wrap~ : Bool = false,
+  max_lines~ : Int = 0,
+) -> view::View {
+  parent.box(fn(w : view::View) -> Unit {
+    w
+    .words(.By(text), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .words_look(.Is(comma_ui::words_in(role, weight=weight, wrap=wrap, max_lines=max_lines)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .ink(.By(ink), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/voice_call_settings.pion@stillfail")
+}
+
+fn vcs_section(parent : view::View, label : () -> String, rows : (view::View) -> Unit, first~ : Bool = false) -> Unit {
+  parent.box(fn(s : view::View) -> Unit {
+    s
+    .padding(.Is((0.0, if first { 0.0 } else { comma_tokens::space_3xl }, 0.0, 0.0)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .gap(.Is(comma_tokens::space_md), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    |> ignore
+    s.box(fn(l : view::View) -> Unit {
+      l
+      .min_height(.Is(Some(comma_tokens::space_3xl)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      .padding(.Is((comma_tokens::space_xl, 0.0, comma_tokens::space_xl, 0.0)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      |> ignore
+      vcs_words(l, label, comma_tokens::type_small, fn() { comma_ui::colors().text_quaternary }, weight=comma_tokens::weight_medium) |> ignore
+    }, loc="src/sfpages/voice_call_settings.pion@stillfail") |> ignore
+    s.box(fn(card : view::View) -> Unit {
+      card
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      .clips(.Is(true), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      .padding(.Is((comma_tokens::border_width_0_5, comma_tokens::border_width_0_5, comma_tokens::border_width_0_5, comma_tokens::border_width_0_5)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      |> ignore
+      comma_ui::face(
+        card,
+        fn() { comma_tokens::radius_2xl },
+        fn() { comma_ui::colors().main_panel_item_bg },
+        edge=fn() { (comma_tokens::border_width_0_5, comma_ui::colors().border_primary) },
+      )
+      rows(card)
+    }, loc="src/sfpages/voice_call_settings.pion@stillfail") |> ignore
+  }, loc="src/sfpages/voice_call_settings.pion@stillfail")
+  |> ignore
+}
+
+fn vcs_rule(parent : view::View) -> Unit {
+  parent.box(fn(rule : view::View) -> Unit {
+    rule
+    .over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .height(.Is(Some(comma_tokens::border_width_0_5)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .points(.Is(false))
+    .ground(.By(fn() { comma_ui::colors().border_primary }), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/voice_call_settings.pion@stillfail") |> ignore
+}
+
+fn vcs_select_row(
+  card : view::View,
+  title : () -> String,
+  description : () -> String,
+  selected : () -> Bool,
+  on_pick : () -> Unit,
+  last~ : Bool = false,
+) -> Unit {
+  card.box(fn(r : view::View) -> Unit {
+    r
+    .row(.Is(true), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .gap(.Is(comma_tokens::space_xl), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .min_height(.Is(Some(52.0)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .padding(.Is((comma_tokens::space_xl, comma_tokens::space_md, comma_tokens::space_xl, comma_tokens::space_md + (if last { 0.0 } else { comma_tokens::border_width_0_5 }))), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    // Transparent at rest; subtle tint only on hover/press (no stacked gray boxes).
+    .ground(.By(fn() {
+      if r.pressed() {
+        sf::theme().p.selected
+      } else if sf::lit_node(r) {
+        sf::theme().p.hover
+      } else {
+        0L
+      }
+    }), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .focusable(.Is(true))
+    .says(.By(fn() { Some(view::said(view::Role::Button, label=title())) }), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .on_press(on_pick)
+    |> ignore
+    r.box(fn(copy : view::View) -> Unit {
+      copy
+      .grow(.Is(1.0), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      .gap(.Is(comma_tokens::space_xxs), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      |> ignore
+      vcs_words(copy, title, comma_tokens::type_small, fn() { comma_ui::colors().text_primary }, weight=comma_tokens::weight_medium, max_lines=1) |> ignore
+      copy.show(fn() { description() != "" }, fn(w : view::View) -> Unit {
+        vcs_words(w, description, comma_tokens::type_mini, fn() { comma_ui::colors().text_quaternary }, wrap=true, max_lines=2) |> ignore
+      }, at_once=true, loc="src/sfpages/voice_call_settings.pion@stillfail")
+    }, loc="src/sfpages/voice_call_settings.pion@stillfail") |> ignore
+    r.box(fn(mark : view::View) -> Unit {
+      mark
+      .width(.Is(Some(20.0)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      .height(.Is(Some(20.0)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      |> ignore
+      mark.show(selected, fn(ck) {
+        sf::invar_glyph_node(ck, invar_icons::check(), 16.0, fn() { comma_ui::colors().fg_brand_primary }, loc="src/sfpages/voice_call_settings.pion@stillfail") |> ignore
+      }, at_once=true, loc="src/sfpages/voice_call_settings.pion@stillfail")
+    }, loc="src/sfpages/voice_call_settings.pion@stillfail") |> ignore
+    if !last {
+      vcs_rule(r)
+    }
+  }, loc="src/sfpages/voice_call_settings.pion@stillfail")
+  |> ignore
+}
+
+fn vcs_info_row(
+  card : view::View,
+  title : () -> String,
+  description : () -> String,
+  control : (view::View) -> Unit,
+  last~ : Bool = false,
+) -> Unit {
+  card.box(fn(r : view::View) -> Unit {
+    r
+    .row(.Is(true), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .gap(.Is(comma_tokens::space_xl), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .min_height(.Is(Some(56.0)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .padding(.Is((comma_tokens::space_xl, comma_tokens::space_md, comma_tokens::space_xl, comma_tokens::space_md + (if last { 0.0 } else { comma_tokens::border_width_0_5 }))), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    |> ignore
+    r.box(fn(copy : view::View) -> Unit {
+      copy
+      .grow(.Is(1.0), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      .gap(.Is(comma_tokens::space_xxs), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      |> ignore
+      vcs_words(copy, title, comma_tokens::type_small, fn() { comma_ui::colors().text_primary }, weight=comma_tokens::weight_medium, max_lines=1) |> ignore
+      copy.show(fn() { description() != "" }, fn(w : view::View) -> Unit {
+        vcs_words(w, description, comma_tokens::type_mini, fn() { comma_ui::colors().text_quaternary }, wrap=true, max_lines=2) |> ignore
+      }, at_once=true, loc="src/sfpages/voice_call_settings.pion@stillfail")
+    }, loc="src/sfpages/voice_call_settings.pion@stillfail") |> ignore
+    r.box(fn(c : view::View) -> Unit {
+      c
+      .row(.Is(true), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      .gap(.Is(comma_tokens::space_sm), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/voice_call_settings.pion@stillfail")
+      |> ignore
+      control(c)
+    }, loc="src/sfpages/voice_call_settings.pion@stillfail") |> ignore
+    if !last {
+      vcs_rule(r)
+    }
+  }, loc="src/sfpages/voice_call_settings.pion@stillfail")
+  |> ignore
+}
+
+fn vcs_action_button(parent : view::View, label : () -> String, on_press : () -> Unit, danger~ : Bool = false) -> Unit {
+  parent.box(fn(btn : view::View) -> Unit {
+    btn
+    .height(.Is(Some(30.0)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .padding(.Is((comma_tokens::space_md, 0.0, comma_tokens::space_md, 0.0)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .lies_along(.Is(.Middle), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .radius(.Is(comma_tokens::radius_md), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .ground(.By(fn() {
+      let k = comma_ui::colors()
+      if btn.pressed() { sf::theme().p.selected } else if sf::lit_node(btn) { sf::theme().p.hover } else { k.bg_popup_secondary }
+    }), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .edge(.By(fn() { (comma_tokens::border_width_0_5, comma_ui::colors().border_primary) }), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .focusable(.Is(true))
+    .says(.By(fn() { Some(view::said(view::Role::Button, label=label())) }), loc="src/sfpages/voice_call_settings.pion@stillfail")
+    .on_press(on_press)
+    |> ignore
+    vcs_words(btn, label, comma_tokens::type_mini, fn() {
+      let k = comma_ui::colors()
+      if danger { k.text_error_primary } else { k.text_primary }
+    }, weight=comma_tokens::weight_medium, max_lines=1) |> ignore
+  }, loc="src/sfpages/voice_call_settings.pion@stillfail") |> ignore
+}
+
+fn vcs_set_pref(core : settings::Core, key : String, value : codec::Json) -> Unit {
+  (core.call)("prefs.set", settings::obj([(key, value)]), fn(_) { })
+}
+
+fn vcs_set_voice_cfg(core : settings::Core, prefs : Option[codec::Json], voice : String, model : String) -> Unit {
+  let _ = prefs
+  let pairs : Array[(String, codec::Json)] = []
+  if voice != "" {
+    pairs.push(("voice", settings::str(voice)))
+  }
+  if model != "" {
+    pairs.push(("model", settings::str(model)))
+  }
+  vcs_set_pref(core, "voiceConfig", settings::obj(pairs))
+}
+
+fn vcs_refresh_gemini(core : settings::Core, ws : String) -> Unit {
+  if ws == "" {
+    return
+  }
+  let params = settings::obj([("workspace", settings::str(ws)), ("provider", settings::str("gemini"))])
+  (core.call)("voice.secretStatus", params, fn(res) {
+    match res {
+      Ok(j) => {
+        let configured = settings::flag(Some(j), "configured")
+        if configured {
+          sfbase::voice_gemini_secret_info.set((true, false))
+        } else {
+          let stt_params = settings::obj([
+            ("workspace", settings::str(ws)),
+            ("keys", codec::Json::Array([settings::str("monoid.stt.gemini")])),
+          ])
+          (core.call)("plugin.stt.device.secretStatus", stt_params, fn(sres) {
+            let has_stt = match sres {
+              Ok(sj) => settings::flag(settings::field(Some(sj), "configured"), "monoid.stt.gemini")
+              Err(_) => false
+            }
+            sfbase::voice_gemini_secret_info.set((has_stt, has_stt))
+          })
+        }
+      }
+      Err(_) => ()
+    }
+  })
+}
+
+pub fn voice_call_settings_node(
+  v : view::View,
+  core : settings::Core,
+  here : () -> settings::Here,
+  on_back~ : () -> Unit,
+  frame~ : () -> sf::PageFrame,
+  said? : (sf::PageSaid) -> Unit,
+  width? : () -> Double,
+) -> Unit {
+  let prefs = fn() { (core.topic)("prefs", collections::ordered_map_new()).get().value }
+  let provider = fn() { sfbase::voice_provider_of(prefs()) }
+  let voice_name = fn() { sfbase::voice_name_of(prefs()) }
+  let model_name = fn() { sfbase::voice_model_of(prefs()) }
+
+  v.reacts(fn() { here().workspace }, fn(ws) {
+    vcs_refresh_gemini(core, ws)
+  })
+
+  let codex_choices = fn() -> Array[settings::SkydiveProfileChoice] {
+    let ws = here().workspace
+    let asked = collections::ordered_map_from_array([("scope", codec::Json::String(ws))])
+    let profiles = (core.topic)("profiles", asked).get().value
+    let stations = (core.topic)("stations", asked).get().value
+    let out : Array[settings::SkydiveProfileChoice] = []
+    for c in settings::skydive_codex_profile_choices(profiles, stations_json=stations, unlinked=false) {
+      if settings::workspace_of(c.station) == ws {
+        out.push(c)
+      }
+    }
+    out
+  }
+
+  let codex_desc = fn() -> String {
+    let sk = settings::skydive_state()
+    match sfbase::voice_pick_codex_account(sk, codex_choices()) {
+      sfbase::VoiceCodexSource::Profile(_, _, label) =>
+      if sk.auth_source == "profile" && sk.auth_profile_id != "" {
+        label
+      } else {
+        label + " (" + sf::t("web-pages.voiceCall.codex.autoSelected") + ")"
+      }
+      sfbase::VoiceCodexSource::Standalone(email) =>
+      if email != "" { email } else { sf::t("web-pages.voiceCall.codex.sharedLabel") }
+      sfbase::VoiceCodexSource::NoAccount =>
+      sf::t("web-pages.voiceCall.codex.noAccount")
+    }
+  }
+
+  let blocks = fn() -> Array[String] {
+    let p = provider()
+    if p == "codex" || p == "gemini" {
+      ["provider", "account:" + p, "options:" + p]
+    } else {
+      ["provider"]
+    }
+  }
+
+  sf::page_node(
+    v,
+    fn() { sf::t("web-pages.voiceCall.title") },
+    on_back=on_back,
+    frame=frame,
+    said?=said,
+    width?=width,
+    blocks,
+    fn(b, key) {
+      match key {
+        "provider" =>
+        vcs_section(b, fn() { sf::t("web-pages.voiceCall.section.provider") }, fn(card) {
+          vcs_select_row(
+            card,
+            fn() { sf::t("web-pages.voiceCall.provider.codex") },
+            fn() { sf::t("web-pages.voiceCall.provider.codexNote") },
+            fn() { provider() == "codex" },
+            fn() { vcs_set_pref(core, "voiceProvider", settings::str("codex")) },
+          )
+          vcs_select_row(
+            card,
+            fn() { sf::t("web-pages.voiceCall.provider.gemini") },
+            fn() { sf::t("web-pages.voiceCall.provider.geminiNote") },
+            fn() { provider() == "gemini" },
+            fn() { vcs_set_pref(core, "voiceProvider", settings::str("gemini")) },
+          )
+          vcs_select_row(
+            card,
+            fn() { sf::t("web-pages.voiceCall.provider.off") },
+            fn() { "" },
+            fn() { provider() == "" },
+            fn() { vcs_set_pref(core, "voiceProvider", settings::str("")) },
+            last=true,
+          )
+        }, first=true)
+        "account:codex" | "account:gemini" =>
+        vcs_section(b, fn() { sf::t("web-pages.voiceCall.section.account") }, fn(card) {
+          if key == "account:codex" {
+            vcs_info_row(
+              card,
+              fn() { sf::t("web-pages.voiceCall.codex.sharedLabel") },
+              codex_desc,
+              fn(ctrl) {
+                if settings::skydive_desktop_here() {
+                  vcs_action_button(ctrl, fn() { sf::t("web-pages.voiceCall.codex.openSkydive") }, fn() {
+                    sfbase::open_page(.Setting(.Skydive))
+                  })
+                }
+              },
+              last=true,
+            )
+          } else {
+            let status_desc = fn() -> String {
+              let (c, r) = sfbase::voice_gemini_secret_info.get()
+              if c && r {
+                sf::t("web-pages.voiceCall.gemini.keyReusedStt")
+              } else if c {
+                sf::t("web-pages.voiceCall.gemini.keyConfigured")
+              } else {
+                sf::t("web-pages.voiceCall.gemini.keyMissing")
+              }
+            }
+            vcs_info_row(
+              card,
+              fn() { sf::t("web-pages.voiceCall.gemini.keyTitle") },
+              status_desc,
+              fn(ctrl) {
+                let btn_label = fn() {
+                  let (c, r) = sfbase::voice_gemini_secret_info.get()
+                  if c && !r { sf::t("web-pages.voiceCall.gemini.keyUpdate") } else { sf::t("web-pages.voiceCall.gemini.keySet") }
+                }
+                vcs_action_button(ctrl, btn_label, fn() {
+                  let ws = signals::untracked(fn() { here().workspace })
+                  sf::ask(
+                    sf::t("web-pages.voiceCall.gemini.keyTitle"),
+                    sf::t("web-pages.voiceCall.gemini.keySet"),
+                    fn(secret_text) {
+                      let params = settings::obj([
+                        ("workspace", settings::str(ws)),
+                        ("provider", settings::str("gemini")),
+                        ("value", settings::str(secret_text.trim())),
+                      ])
+                      (core.call)("voice.setSecret", params, fn(res) {
+                        if res is Ok(_) {
+                          vcs_refresh_gemini(core, ws)
+                        }
+                      })
+                    },
+                    placeholder=sf::t("web-pages.voiceCall.gemini.keyPlaceholder"),
+                    hint=sf::t("web-pages.voiceCall.gemini.keyHint"),
+                    secret=true,
+                  )
+                })
+                ctrl.show(fn() {
+                  let (c, r) = sfbase::voice_gemini_secret_info.get()
+                  c && !r
+                }, fn(cl) {
+                  vcs_action_button(cl, fn() { sf::t("web-pages.voiceCall.gemini.keyClear") }, fn() {
+                    let ws = signals::untracked(fn() { here().workspace })
+                    let params = settings::obj([
+                      ("workspace", settings::str(ws)),
+                      ("provider", settings::str("gemini")),
+                    ])
+                    (core.call)("voice.clearSecret", params, fn(res) {
+                      if res is Ok(_) {
+                        vcs_refresh_gemini(core, ws)
+                      }
+                    })
+                  }, danger=true)
+                }, at_once=true, loc="src/sfpages/voice_call_settings.pion@stillfail")
+              },
+              last=true,
+            )
+          }
+        })
+        _ =>
+        vcs_section(b, fn() { sf::t("web-pages.voiceCall.gemini.voiceTitle") }, fn(card) {
+          let voices_now = fn() -> Array[String] {
+            if provider() == "codex" {
+              ["alloy", "marin", "cedar"]
+            } else {
+              ["Kore", "Puck", "Aoede", "Charon"]
+            }
+          }
+          card.each(voices_now, fn(opt) { provider() + ":" + opt }, fn(slot, item) {
+            let opt = signals::untracked(fn() { item.get() })
+            let active_voice = fn() {
+              let cur = voice_name()
+              let vs = voices_now()
+              if cur != "" { cur } else if !vs.is_empty() { vs[0] } else { "" }
+            }
+            vcs_select_row(
+              slot,
+              fn() { opt },
+              fn() { "" },
+              fn() { active_voice() == opt },
+              fn() { vcs_set_voice_cfg(core, signals::untracked(prefs), opt, signals::untracked(model_name)) },
+              last=false,
+            )
+          }, loc="src/sfpages/voice_call_settings.pion@stillfail")
+          vcs_info_row(
+            card,
+            fn() { sf::t("web-pages.voiceCall.gemini.modelTitle") },
+            fn() {
+              let m = model_name()
+              if m != "" { m } else { sf::t("web-pages.voiceCall.gemini.modelAuto") }
+            },
+            fn(_) { },
+            last=true,
+          )
+        })
+      }
+    },
+  )
+}

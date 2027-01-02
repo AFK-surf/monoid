@@ -617,6 +617,11 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       context_node(p)
       sfpages::skydive_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
+    .Setting(.VoiceCall) =>
+    made("voice-call", fn(p, core, here, _stint, told, _acts) {
+      context_node(p)
+      sfpages::voice_call_settings_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
+    })
     // (by its station: another station's another page, not this one become it)
     // (by its station: another station's another page, not this one become it)
     .Setting(.Station(address)) =>

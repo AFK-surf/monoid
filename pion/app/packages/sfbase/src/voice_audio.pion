@@ -1,0 +1,130 @@
+// Full-duplex voice call playback: receives 24 kHz mono s16le PCM from `core::set_voice_audio_handler`,
+// upsamples smoothly to 48 kHz stereo s16le for `ui::Stream`, and flushes queued audio immediately on `barge_in`.
+
+import "signals"
+import "ui"
+
+struct VoiceAudioOutState {
+  mut session_id : String
+  mut stream : Option[ui::Stream]
+  mut last_sample : Int
+  mut has_last : Bool
+}
+
+// monoid-process-global: one voice call audio output stream per app process, reset by `voice_audio_reset()`.
+let voice_audio_state : VoiceAudioOutState = VoiceAudioOutState::{
+  session_id: "",
+  stream: Option::None,
+  last_sample: 0,
+  has_last: false,
+}
+
+fn s16_read_le(b : Bytes, at : Int) -> Int {
+  let lo = b[at].to_int() & 0xFF
+  let hi = b[at + 1].to_int() & 0xFF
+  let v = lo | (hi << 8)
+  if v >= 32768 { v - 65536 } else { v }
+}
+
+fn s16_clamp(v : Int) -> Int {
+  if v > 32767 {
+    32767
+  } else if v < -32768 {
+    -32768
+  } else {
+    v
+  }
+}
+
+fn s16_write_stereo_le(out : Bytes, at : Int, sample : Int) -> Unit {
+  let s = s16_clamp(sample) & 0xFFFF
+  let lo = (s & 0xFF).to_byte()
+  let hi = ((s >> 8) & 0xFF).to_byte()
+  out[at] = lo
+  out[at + 1] = hi
+  out[at + 2] = lo
+  out[at + 3] = hi
+}
+
+/// Linearly upsamples 24 kHz mono s16le PCM to 48 kHz stereo s16le PCM (exact 4x byte expansion).
+pub fn voice_upsample_24k_mono_to_48k_stereo(pcm : Bytes, prev_sample : Int, has_prev : Bool) -> (Bytes, Int) {
+  let n = pcm.length() / 2
+  if n <= 0 {
+    return (Bytes::new(0), prev_sample)
+  }
+  let out = Bytes::new(n * 8)
+  let mut last = prev_sample
+  let mut primed = has_prev
+  for i in 0..<n {
+    let cur = s16_read_le(pcm, i * 2)
+    let mid = if primed { (last + cur) / 2 } else { cur }
+    let off = i * 8
+    s16_write_stereo_le(out, off, mid)
+    s16_write_stereo_le(out, off + 4, cur)
+    last = cur
+    primed = true
+  }
+  (out, last)
+}
+
+/// Bind playback to the active voice call session ID; resets sample history when the session changes.
+pub fn voice_audio_bind_session(session_id : String) -> Unit {
+  if voice_audio_state.session_id == session_id {
+    return
+  }
+  voice_audio_flush()
+  voice_audio_state.session_id = session_id
+  voice_audio_state.last_sample = 0
+  voice_audio_state.has_last = false
+}
+
+/// Immediately flush any queued playback audio (`Bytes::new(0)`) for instant full-duplex barge-in.
+pub fn voice_audio_flush() -> Unit {
+  voice_audio_state.last_sample = 0
+  voice_audio_state.has_last = false
+  match voice_audio_state.stream {
+    Some(st) => st.audio(Bytes::new(0))
+    Option::None => ()
+  }
+}
+
+/// Stop and release the playback stream cleanly.
+pub fn voice_audio_reset() -> Unit {
+  voice_audio_flush()
+  voice_audio_state.session_id = ""
+  voice_audio_state.stream = Option::None
+}
+
+/// Handle an out-of-band `voiceAudio` frame delivered by `core::set_voice_audio_handler`.
+pub fn voice_audio_receive(session_id : String, kind : String, bytes : Option[Bytes]) -> Unit {
+  let active = voice_audio_state.session_id
+  if active == "" || (session_id != "" && session_id != active) {
+    return
+  }
+  if kind == "barge_in" {
+    voice_audio_flush()
+    return
+  }
+  if kind != "pcm" || !ui::stream_audio_here() {
+    return
+  }
+  match bytes {
+    Some(pcm) if pcm.length() >= 2 => {
+      let st = match voice_audio_state.stream {
+        Some(s) => s
+        Option::None => {
+          let s = ui::Stream::new(shown=fn(_) { }, broken=fn() { })
+          voice_audio_state.stream = Some(s)
+          s
+        }
+      }
+      let (out, last) = voice_upsample_24k_mono_to_48k_stereo(pcm, voice_audio_state.last_sample, voice_audio_state.has_last)
+      voice_audio_state.last_sample = last
+      voice_audio_state.has_last = true
+      if out.length() > 0 {
+        st.audio(out)
+      }
+    }
+    _ => ()
+  }
+}

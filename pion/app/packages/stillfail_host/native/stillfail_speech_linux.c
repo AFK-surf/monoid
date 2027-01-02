@@ -70,6 +70,7 @@ static void sf_speech_post_error(const char *code) {
 
 typedef struct {
   uint64_t gen;
+  int piece_len;
 } sf_speech_run;
 
 static void sf_speech_piece(void *ctx, const int16_t *s16, int n, double level) {
@@ -108,13 +109,17 @@ static void *sf_speech_reader(void *arg) {
   if (run->gen == atomic_load(&g_speech_gen)) sf_speech_post_simple("started");
   sf_speech_framer framer;
   sf_speech_framer_reset(&framer, SF_SPEECH_RATE);
+  int piece_len = (run->piece_len > 0 && run->piece_len <= SF_SPEECH_PIECE) ? run->piece_len : SF_SPEECH_PIECE;
+  sf_speech_framer_set_piece_len(&framer, piece_len);
+  int chunk_samples = piece_len / 2;
+  if (chunk_samples < 160) chunk_samples = 160;
   int16_t buf[SF_SPEECH_PIECE / 2];
   while (run->gen == atomic_load(&g_speech_gen)) {
-    if (g_pa.read(pa, buf, sizeof buf, &err) < 0) {
+    if (g_pa.read(pa, buf, (size_t)chunk_samples * sizeof(int16_t), &err) < 0) {
       sf_speech_reader_failed(run, "failed");
       break;
     }
-    sf_speech_framer_push_s16(&framer, buf, (int)(sizeof buf / 2), sf_speech_piece, run);
+    sf_speech_framer_push_s16(&framer, buf, chunk_samples, sf_speech_piece, run);
   }
   g_pa.free(pa);
   free(run);
@@ -148,7 +153,12 @@ int sf_speech_tell_utf8(const char *name, size_t name_len, const char *arg, size
       return 1;
     }
     sf_speech_run *run = calloc(1, sizeof *run);
-    if (run) run->gen = atomic_fetch_add(&g_speech_gen, 1) + 1;
+    if (run) {
+      int voice_call = sf_speech_arg_bool(arg, arg_len, "voiceCall");
+      int piece_ms = sf_speech_arg_int(arg, arg_len, "pieceMs", 0);
+      run->piece_len = sf_speech_piece_len_for(voice_call, piece_ms);
+      run->gen = atomic_fetch_add(&g_speech_gen, 1) + 1;
+    }
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);

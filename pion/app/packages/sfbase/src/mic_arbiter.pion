@@ -1,0 +1,161 @@
+// Deterministic fail-open single-microphone arbiter mediating:
+//   Voice Call  <->  Skydive (QCC)  <->  Composer Dictation (STT)
+//
+// Pure state machine with zero side effects or globals so every transition combination is unit-testable:
+// - Starting a voice call cancels active dictation and pauses Skydive's mic first.
+// - Opening/activating Skydive's mic during an active voice call keeps the call CONNECTED, pauses call mic capture
+//   (`SetVoiceMuted(true)` + `SetVoiceCapture(false)`), and records `voice_paused_by_skydive = true`.
+// - When Skydive releases the mic (`!capsule_open || !mic_on || paused`), the call mic automatically resumes UNLESS
+//   the user explicitly muted the call (`voice_user_muted == true`).
+// - During an active voice call, composer dictation is disallowed (fail-open: starting dictation while a call is active
+//   cancels dictation rather than deadlocking or stealing the call mic); text composer + send + attachments stay usable.
+
+#derive(Eq)
+pub struct MicArbiterState {
+  pub voice_active : Bool
+  pub voice_user_muted : Bool
+  pub voice_paused_by_skydive : Bool
+  pub skydive_holding_mic : Bool
+  pub dictation_active : Bool
+}
+
+#derive(Eq)
+pub enum MicArbiterAction {
+  SetVoiceMuted(Bool)
+  SetVoiceCapture(Bool)
+  PauseSkydiveMic
+  CancelDictation
+}
+
+pub fn mic_arbiter_initial() -> MicArbiterState {
+  MicArbiterState::{
+    voice_active: false,
+    voice_user_muted: false,
+    voice_paused_by_skydive: false,
+    skydive_holding_mic: false,
+    dictation_active: false,
+  }
+}
+
+/// Whether Skydive currently holds the microphone according to its UI snapshot.
+pub fn mic_skydive_holds(capsule_open : Bool, mic_on : Bool, paused : Bool) -> Bool {
+  capsule_open && mic_on && !paused
+}
+
+/// Whether the voice call microphone is effectively muted (manual mute or Skydive preemption).
+pub fn mic_voice_effectively_muted(s : MicArbiterState) -> Bool {
+  s.voice_user_muted || s.voice_paused_by_skydive
+}
+
+/// Whether composer dictation entry should be offered and allowed to run.
+pub fn mic_dictation_allowed(s : MicArbiterState) -> Bool {
+  !s.voice_active
+}
+
+/// Whether text submitted in `chat_key` should also be forwarded as `[USER]` `voice.text`.
+pub fn mic_forward_text_to_voice(s : MicArbiterState, voice_chat_key : String, chat_key : String) -> Bool {
+  s.voice_active && voice_chat_key != "" && voice_chat_key == chat_key
+}
+
+/// Start a full-duplex voice call: cancel dictation first, pause Skydive's mic if held, then open call mic.
+pub fn mic_on_voice_start(s : MicArbiterState) -> (MicArbiterState, Array[MicArbiterAction]) {
+  let acts : Array[MicArbiterAction] = []
+  if s.dictation_active {
+    acts.push(MicArbiterAction::CancelDictation)
+  }
+  if s.skydive_holding_mic {
+    acts.push(MicArbiterAction::PauseSkydiveMic)
+  }
+  acts.push(MicArbiterAction::SetVoiceMuted(false))
+  acts.push(MicArbiterAction::SetVoiceCapture(true))
+  (
+    MicArbiterState::{
+      voice_active: true,
+      voice_user_muted: false,
+      voice_paused_by_skydive: false,
+      skydive_holding_mic: false,
+      dictation_active: false,
+    },
+    acts,
+  )
+}
+
+/// User toggles manual mute on the active voice call.
+pub fn mic_on_voice_user_mute(s : MicArbiterState, muted : Bool) -> (MicArbiterState, Array[MicArbiterAction]) {
+  if !s.voice_active {
+    return (s, [])
+  }
+  let next = MicArbiterState::{ ..s, voice_user_muted: muted }
+  if s.voice_paused_by_skydive {
+    // Wait until Skydive releases the mic before unmuting; manual mute is remembered and honored on resume.
+    return (next, [])
+  }
+  (next, [MicArbiterAction::SetVoiceMuted(muted), MicArbiterAction::SetVoiceCapture(!muted)])
+}
+
+/// End the active voice call cleanly.
+pub fn mic_on_voice_stop(s : MicArbiterState) -> (MicArbiterState, Array[MicArbiterAction]) {
+  let acts : Array[MicArbiterAction] = []
+  if s.voice_active {
+    acts.push(MicArbiterAction::SetVoiceCapture(false))
+  }
+  (
+    MicArbiterState::{
+      ..s,
+      voice_active: false,
+      voice_user_muted: false,
+      voice_paused_by_skydive: false,
+    },
+    acts,
+  )
+}
+
+/// Reconcile Skydive mic ownership (`holding = capsule_open && mic_on && !paused`).
+pub fn mic_on_skydive_holding(s : MicArbiterState, holding : Bool) -> (MicArbiterState, Array[MicArbiterAction]) {
+  if holding == s.skydive_holding_mic {
+    if holding && s.voice_active && !s.voice_paused_by_skydive {
+      let acts : Array[MicArbiterAction] = []
+      if !s.voice_user_muted {
+        acts.push(MicArbiterAction::SetVoiceMuted(true))
+        acts.push(MicArbiterAction::SetVoiceCapture(false))
+      }
+      return (
+        MicArbiterState::{ ..s, voice_paused_by_skydive: true },
+        acts,
+      )
+    }
+    return (s, [])
+  }
+  if holding {
+    let acts : Array[MicArbiterAction] = []
+    let mut paused = s.voice_paused_by_skydive
+    if s.voice_active && !paused {
+      paused = true
+      if !s.voice_user_muted {
+        acts.push(MicArbiterAction::SetVoiceMuted(true))
+        acts.push(MicArbiterAction::SetVoiceCapture(false))
+      }
+    }
+    return (MicArbiterState::{ ..s, skydive_holding_mic: true, voice_paused_by_skydive: paused }, acts)
+  }
+  // Skydive released the mic: auto-resume voice call unless the user manually muted it.
+  let acts : Array[MicArbiterAction] = []
+  if s.voice_active && s.voice_paused_by_skydive && !s.voice_user_muted {
+    acts.push(MicArbiterAction::SetVoiceMuted(false))
+    acts.push(MicArbiterAction::SetVoiceCapture(true))
+  }
+  (MicArbiterState::{ ..s, skydive_holding_mic: false, voice_paused_by_skydive: false }, acts)
+}
+
+/// Dictation start request (fail-open guard if a voice call is active).
+pub fn mic_on_dictation_start(s : MicArbiterState) -> (MicArbiterState, Array[MicArbiterAction]) {
+  if s.voice_active {
+    return (MicArbiterState::{ ..s, dictation_active: false }, [MicArbiterAction::CancelDictation])
+  }
+  (MicArbiterState::{ ..s, dictation_active: true }, [])
+}
+
+/// Dictation ended or cancelled.
+pub fn mic_on_dictation_end(s : MicArbiterState) -> (MicArbiterState, Array[MicArbiterAction]) {
+  (MicArbiterState::{ ..s, dictation_active: false }, [])
+}

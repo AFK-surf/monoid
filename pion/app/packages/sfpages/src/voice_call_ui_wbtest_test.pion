@@ -1,0 +1,287 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+fn vc_has_row(rows : Array[SettingsRow], key : String) -> Bool {
+  collections::arr_iter(rows).any(fn(r) { r.key == key })
+}
+
+test "voice-call settings row is visible on ALL platforms (desktop and mobile)" {
+  let platforms = [0, 1, 2, 3, 4, 5]
+  for platform in platforms {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::set_words(sfbase::fill)
+    let _ = ui::Tester::new(fn(_) { }, w=390.0, h=844.0, platform=platform)
+    let src = sffixture::fixture("settings")
+    let core = sfbase::settings_core(src, rig_workspace)
+    let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+    let rows = settings_rows_of(core, here, bars=false, kept="")
+    if !vc_has_row(rows, "voice-call") {
+      panic("platform " + platform.to_string() + ": expected voice-call row visible")
+    }
+  }
+  settings::reset()
+  sfbase::reset()
+}
+
+test "all web-pages.voiceCall.* i18n keys resolve via sf::t" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  let _ = ui::Tester::new(fn(_) { }, w=1280.0, h=800.0, platform=0)
+  let keys : Array[String] = [
+    "web-pages.voiceCall.codex.autoSelected",
+    "web-pages.voiceCall.codex.noAccount",
+    "web-pages.voiceCall.codex.openSkydive",
+    "web-pages.voiceCall.codex.sharedLabel",
+    "web-pages.voiceCall.error.authExpired",
+    "web-pages.voiceCall.error.noAccount",
+    "web-pages.voiceCall.error.openSettings",
+    "web-pages.voiceCall.gemini.keyClear",
+    "web-pages.voiceCall.gemini.keyConfigured",
+    "web-pages.voiceCall.gemini.keyHint",
+    "web-pages.voiceCall.gemini.keyMissing",
+    "web-pages.voiceCall.gemini.keyPlaceholder",
+    "web-pages.voiceCall.gemini.keyReusedStt",
+    "web-pages.voiceCall.gemini.keySet",
+    "web-pages.voiceCall.gemini.keyTitle",
+    "web-pages.voiceCall.gemini.keyUpdate",
+    "web-pages.voiceCall.gemini.modelAuto",
+    "web-pages.voiceCall.gemini.modelTitle",
+    "web-pages.voiceCall.gemini.voiceTitle",
+    "web-pages.voiceCall.hangup",
+    "web-pages.voiceCall.mute",
+    "web-pages.voiceCall.provider.codex",
+    "web-pages.voiceCall.provider.codexNote",
+    "web-pages.voiceCall.provider.gemini",
+    "web-pages.voiceCall.provider.geminiNote",
+    "web-pages.voiceCall.provider.off",
+    "web-pages.voiceCall.returnToChat",
+    "web-pages.voiceCall.row.codex",
+    "web-pages.voiceCall.row.gemini",
+    "web-pages.voiceCall.section.account",
+    "web-pages.voiceCall.section.options",
+    "web-pages.voiceCall.section.provider",
+    "web-pages.voiceCall.start",
+    "web-pages.voiceCall.status.connecting",
+    "web-pages.voiceCall.status.delegating",
+    "web-pages.voiceCall.status.ended",
+    "web-pages.voiceCall.status.error",
+    "web-pages.voiceCall.status.listening",
+    "web-pages.voiceCall.status.muted",
+    "web-pages.voiceCall.status.off",
+    "web-pages.voiceCall.status.pausedSkydive",
+    "web-pages.voiceCall.status.speaking",
+    "web-pages.voiceCall.title",
+    "web-pages.voiceCall.unmute",
+  ]
+  for k in keys {
+    let v = sf::t(k)
+    if v == "" || v == k {
+      panic("voiceCall i18n key unresolved: " + k)
+    }
+  }
+}
+
+test "voice call bar and composer entry render cleanly across desktop/mobile and states" {
+  let sizes = [(1280.0, 800.0), (390.0, 844.0)]
+  let darks = [false, true]
+  for sz in sizes {
+    for dark in darks {
+      sfbase::reset()
+      reset()
+      settings::reset()
+      sffixture::fixture_reset()
+      sf::set_words(sfbase::fill)
+      sf::set_comma_look(true)
+      let src = sffixture::fixture("chat")
+      let r = sfbase::chat_ref("ws1/dev-station", "sess-voice-1")
+      let t = ui::Tester::new(fn(c) {
+        sf::begin(c) |> ignore
+        c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+      }, tree=fn(root) {
+        ui::set_tree_theme(sf::ui_theme_now)
+        root.grow(.Is(1.0)) |> ignore
+        chat_composer_node(root, src, r, shows=fn() { true }, tips=sf::window_tips())
+      }, w=sz.0, h=sz.1, dark=dark, platform=if sz.0 < 600.0 { 1 } else { 0 })
+      t.draw()
+      if !(sfbase::voice_call_dictation_allowed()) {
+        panic("dictation should be allowed when no voice call active")
+      }
+      if !t.corner_faults().is_empty() {
+        panic("composer idle corner faults")
+      }
+      // Active listening state: dictation disallowed, call bar visible.
+      sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+        ..sfbase::voice_call_default_state(),
+        session_id: "vs-1",
+        provider: "codex",
+        ws: "ws1",
+        station: r.station,
+        session: r.session,
+        chat_key: sfbase::voice_call_chat_key(r),
+        phase: "listening",
+        level: 0.65,
+        user_transcript: "帮我检查最近的构建日志",
+      })
+      t.draw()
+      if sfbase::voice_call_dictation_allowed() {
+        panic("dictation must be hidden/disallowed during active voice call")
+      }
+      if t.find(sf::t("web-pages.voiceCall.status.listening")) is None {
+        panic("expected listening status text in call bar")
+      }
+      if !t.corner_faults().is_empty() {
+        panic("voice call bar listening corner faults")
+      }
+      // Skydive preemption state: still active, paused_by_skydive=true.
+      sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+        ..sfbase::voice_call_state.untracked(),
+        paused_by_skydive: true,
+      })
+      t.draw()
+      if t.find(sf::t("web-pages.voiceCall.status.pausedSkydive")) is None {
+        panic("expected Skydive paused status text in call bar")
+      }
+      // Delegating state.
+      sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+        ..sfbase::voice_call_state.untracked(),
+        paused_by_skydive: false,
+        phase: "delegating",
+        assistant_transcript: "已委派给当前对话助手处理",
+      })
+      t.draw()
+      if t.find(sf::t("web-pages.voiceCall.status.delegating")) is None {
+        panic("expected delegating status text in call bar")
+      }
+      sfbase::voice_call_reset()
+      t.draw()
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+test "voice call mini capsule hides on call chat and shows on other pages without center collision" {
+  let sizes = [(1280.0, 800.0), (390.0, 844.0)]
+  for sz in sizes {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::set_words(sfbase::fill)
+    sf::set_comma_look(true)
+    let src = sffixture::fixture("chat")
+    let r = sfbase::chat_ref("ws1/dev-station", "sess-voice-2")
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.grow(.Is(1.0)) |> ignore
+      voice_call_mini_capsule_node(root, src)
+    }, w=sz.0, h=sz.1, dark=false, platform=if sz.0 < 600.0 { 1 } else { 0 })
+    sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+      ..sfbase::voice_call_default_state(),
+      session_id: "vs-2",
+      provider: "codex",
+      ws: "ws1",
+      station: r.station,
+      session: r.session,
+      chat_key: sfbase::voice_call_chat_key(r),
+      phase: "listening",
+      level: 0.48,
+      started_ms: 1000.0,
+    })
+    // Same chat: mini capsule hidden.
+    sfbase::app.nav.push(.Chat(r))
+    t.draw()
+    if t.find(sf::t("web-pages.voiceCall.hangup")) is Some(_) {
+      panic("mini capsule must be hidden when viewing the call's own chat")
+    }
+    // Navigate away to Settings: mini capsule shown.
+    sfbase::app.nav.push(.Settings)
+    t.draw()
+    match t.find("00:00") {
+      Some(b) => {
+        if sz.0 >= 1000.0 {
+          if b.0 < sz.0 * 0.6 {
+            panic("desktop mini capsule should stay bottom-right clear of center Skydive capsule, got x=" + b.0.to_string())
+          }
+        } else {
+          if b.1 > sz.1 * 0.3 {
+            panic("mobile mini capsule should stay top-right below bar, got y=" + b.1.to_string())
+          }
+        }
+      }
+      Option::None => panic("expected mini capsule duration text on other page")
+    }
+    if !t.corner_faults().is_empty() {
+      panic("mini capsule corner faults")
+    }
+    sfbase::voice_call_reset()
+  }
+  sf::set_comma_look(false)
+}
+
+test "voice call settings page renders codex shared account and gemini fallback states" {
+  let sizes = [(1280.0, 800.0), (390.0, 844.0)]
+  for sz in sizes {
+    sfbase::reset()
+    reset()
+    settings::reset()
+    sffixture::fixture_reset()
+    sf::set_words(sfbase::fill)
+    sf::set_comma_look(true)
+    let src = sffixture::fixture("settings")
+    let core = sfbase::settings_core(src, rig_workspace)
+    let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
+    // 1. Codex selected with shared Skydive account
+    (src.call)("prefs.set", settings::obj([("voiceProvider", settings::str("codex"))]), fn(_) { })
+    settings::skydive_set_state(settings::SkydiveUiState::{
+      ..settings::skydive_default_state(),
+      supported: true,
+      available: true,
+      auth_source: "profile",
+      auth_profile_station: "ws1/dev-station",
+      auth_profile_id: "cx-1",
+      auth_profile_label: "lin@example.com (Pro)",
+    })
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.grow(.Is(1.0)) |> ignore
+      voice_call_settings_node(root, core, here, on_back=fn() { }, frame=fn() { sf::no_frame })
+    }, w=sz.0, h=sz.1, dark=false, platform=if sz.0 < 600.0 { 1 } else { 0 })
+    t.draw()
+    if t.find("lin@example.com (Pro)") is None {
+      panic("expected shared Skydive Codex account label on settings page")
+    }
+    if !t.corner_faults().is_empty() {
+      panic("voice call settings codex corner faults")
+    }
+    // 2. Gemini selected with auto-reused STT key
+    sfbase::voice_gemini_secret_info.set((true, true))
+    (src.call)("prefs.set", settings::obj([("voiceProvider", settings::str("gemini"))]), fn(_) { })
+    t.draw()
+    if t.find(sf::t("web-pages.voiceCall.gemini.keyReusedStt")) is None {
+      panic("expected auto-reused STT Gemini key note on settings page")
+    }
+    // 3. Off
+    (src.call)("prefs.set", settings::obj([("voiceProvider", settings::str(""))]), fn(_) { })
+    t.draw()
+  }
+  sf::set_comma_look(false)
+  settings::reset()
+  sfbase::reset()
+}

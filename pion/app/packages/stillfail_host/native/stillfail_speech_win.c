@@ -39,6 +39,7 @@ static void sf_speech_post_error(const char *code) {
 typedef struct {
   LONG gen;
   HANDLE filled;
+  int piece_len;
   // (each reader's own buffers: one let go of may still be ending as the next begins)
   int16_t data[SF_WIN_BUFS][SF_SPEECH_PIECE];
 } sf_speech_run;
@@ -77,16 +78,18 @@ static DWORD WINAPI sf_speech_reader(LPVOID arg) {
     sf_speech_reader_done(run, "unavailable");
     return 0;
   }
+  int piece_len = (run->piece_len > 0 && run->piece_len <= SF_SPEECH_PIECE) ? run->piece_len : SF_SPEECH_PIECE;
   WAVEHDR hdr[SF_WIN_BUFS];
   for (int i = 0; i < SF_WIN_BUFS; i++) {
     memset(&hdr[i], 0, sizeof hdr[i]);
     hdr[i].lpData = (LPSTR)run->data[i];
-    hdr[i].dwBufferLength = sizeof run->data[i];
+    hdr[i].dwBufferLength = (DWORD)(piece_len * (int)sizeof(int16_t));
     waveInPrepareHeader(in, &hdr[i], sizeof hdr[i]);
     waveInAddBuffer(in, &hdr[i], sizeof hdr[i]);
   }
   sf_speech_framer framer;
   sf_speech_framer_reset(&framer, SF_SPEECH_RATE);
+  sf_speech_framer_set_piece_len(&framer, piece_len);
   const char *failed = NULL;
   if (waveInStart(in) != MMSYSERR_NOERROR) {
     failed = "unavailable";
@@ -141,7 +144,12 @@ int sf_speech_tell_utf8(const char *name, size_t name_len, const char *arg, size
       return 1;
     }
     sf_speech_run *run = (sf_speech_run *)calloc(1, sizeof *run);
-    if (run) run->filled = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (run) {
+      int voice_call = sf_speech_arg_bool(arg, arg_len, "voiceCall");
+      int piece_ms = sf_speech_arg_int(arg, arg_len, "pieceMs", 0);
+      run->piece_len = sf_speech_piece_len_for(voice_call, piece_ms);
+      run->filled = CreateEventW(NULL, FALSE, FALSE, NULL);
+    }
     if (run && run->filled) run->gen = InterlockedIncrement(&g_speech_gen);
     HANDLE thread = run && run->filled ? CreateThread(NULL, 0, sf_speech_reader, run, 0, NULL) : NULL;
     if (thread) {

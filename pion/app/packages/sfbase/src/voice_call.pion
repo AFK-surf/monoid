@@ -1,0 +1,857 @@
+// Full-duplex voice call controller in `sfbase`:
+// - Shares Skydive's Codex subscription account/lease (workspace Profile or desktop standalone, fallback to first
+//   online Codex Profile; silent single `forceRefresh: true` retry on `auth_expired`; never writes tokens to prefs/logs).
+// - Coordinates single-mic ownership via `mic_arbiter.pion` across Voice Call, Skydive (QCC), and dictation (STT).
+// - Captures 20 ms 16 kHz mono PCM via `speech.start { mode: "pcm", voiceCall: true, pieceMs: 20 }`.
+// - Bridges delegations (`pendingDelegation` -> `chat.send`, `stopAgentSeq` -> `session.stop`, agent reply completion
+//   -> `voice.delegationResult`) for ANY chat runtime (Claude / Codex / agy / etc.).
+
+import "codec"
+import "collections"
+import "settings"
+import "signals"
+
+#derive(Eq)
+pub enum VoiceCodexSource {
+  NoAccount
+  Standalone(String)
+  Profile(String, String, String)
+}
+
+#derive(Eq)
+pub struct VoiceCallState {
+  pub session_id : String
+  pub provider : String
+  pub ws : String
+  pub station : String
+  pub station_name : String
+  pub session : String
+  pub chat_id : String
+  pub chat_key : String
+  pub chat_title : String
+  pub thread : Double
+  pub phase : String
+  pub user_muted : Bool
+  pub paused_by_skydive : Bool
+  pub user_transcript : String
+  pub assistant_transcript : String
+  pub delegation_id : String
+  pub delegation_prompt : String
+  pub level : Double
+  pub started_ms : Double
+  pub error_code : String
+  pub error_message : String
+  pub auth_retried : Bool
+  pub gemini_configured : Bool
+  pub gemini_reused_stt : Bool
+}
+
+pub fn voice_call_default_state() -> VoiceCallState {
+  VoiceCallState::{
+    session_id: "",
+    provider: "",
+    ws: "",
+    station: "",
+    station_name: "",
+    session: "",
+    chat_id: "",
+    chat_key: "",
+    chat_title: "",
+    thread: 0.0,
+    phase: "idle",
+    user_muted: false,
+    paused_by_skydive: false,
+    user_transcript: "",
+    assistant_transcript: "",
+    delegation_id: "",
+    delegation_prompt: "",
+    level: 0.0,
+    started_ms: 0.0,
+    error_code: "",
+    error_message: "",
+    auth_retried: false,
+    gemini_configured: false,
+    gemini_reused_stt: false,
+  }
+}
+
+pub fn voice_call_chat_key(r : ChatRef) -> String {
+  r.station + ":" + r.session
+}
+
+pub fn voice_call_chat_ref(s : VoiceCallState) -> ChatRef {
+  ChatRef::{
+    station: s.station,
+    session: s.session,
+    title: s.chat_title,
+    station_name: s.station_name,
+    chat_id: s.chat_id,
+  }
+}
+
+// monoid-process-global: single active voice call state signal per app process, reset in `sfbase::reset()`.
+pub let voice_call_state : signals::Signal[VoiceCallState] = signals::signal(voice_call_default_state())
+
+// monoid-process-global: single mic arbiter snapshot per app process, reset in `sfbase::reset()`.
+let voice_mic_state : signals::Ref[MicArbiterState] = signals::ref_new(mic_arbiter_initial())
+
+// monoid-process-global: whether 20 ms voice-call PCM capture is currently active on the `speech` channel.
+let voice_capture_on : signals::Ref[Bool] = signals::ref_new(false)
+
+// monoid-process-global: monotonic audio chunk sequence for `voice.audio`.
+let voice_audio_seq : signals::Ref[Int64] = signals::ref_new(0L)
+
+// monoid-process-global: last observed `stopAgentSeq` and `pendingDelegation.id` to deduplicate bridge actions.
+let voice_stop_seq_seen : signals::Ref[Int64] = signals::ref_new(0L)
+let voice_delegation_seen : signals::Ref[String] = signals::ref_new("")
+let voice_delegation_dispatched : signals::Ref[String] = signals::ref_new("")
+let voice_delegation_awaiting_reply : signals::Ref[Bool] = signals::ref_new(false)
+let voice_delegation_was_running : signals::Ref[Bool] = signals::ref_new(false)
+
+// monoid-process-global: generation counter invalidating stale `profile.codexToken` callbacks.
+let voice_start_gen : signals::Ref[Int64] = signals::ref_new(0L)
+
+// monoid-process-global: optional active Source bound when a voice call starts, used by reactive hooks.
+let voice_bound_src : signals::Ref[Option[Source]] = signals::ref_new(Option::None)
+
+// monoid-process-global: optional test seam for Skydive actions / voice RPCs.
+let voice_skydive_paused_calls : signals::Ref[Int] = signals::ref_new(0)
+
+// monoid-process-global: cached Gemini voice secret status `(configured, reused_stt)` for Settings UI.
+pub let voice_gemini_secret_info : signals::Signal[(Bool, Bool)] = signals::signal((false, false))
+
+pub fn voice_call_is_active(s : VoiceCallState) -> Bool {
+  match s.phase {
+    "connecting" | "listening" | "speaking" | "delegating" => true
+    _ => false
+  }
+}
+
+pub fn voice_call_active() -> Bool {
+  voice_call_is_active(voice_call_state.get())
+}
+
+pub fn voice_call_active_untracked() -> Bool {
+  voice_call_is_active(voice_call_state.untracked())
+}
+
+pub fn voice_call_active_chat_key() -> String {
+  let s = voice_call_state.get()
+  if voice_call_is_active(s) { s.chat_key } else { "" }
+}
+
+pub fn voice_call_dictation_allowed() -> Bool {
+  !voice_call_active()
+}
+
+pub fn voice_call_effective_muted(s : VoiceCallState) -> Bool {
+  s.user_muted || s.paused_by_skydive
+}
+
+/// Reset all voice call state, mic arbiter, and playback stream (called from `sfbase::reset()`).
+pub fn voice_call_reset() -> Unit {
+  voice_start_gen.v += 1L
+  voice_capture_on.v = false
+  voice_audio_seq.v = 0L
+  voice_stop_seq_seen.v = 0L
+  voice_delegation_seen.v = ""
+  voice_delegation_dispatched.v = ""
+  voice_delegation_awaiting_reply.v = false
+  voice_delegation_was_running.v = false
+  voice_mic_state.v = mic_arbiter_initial()
+  voice_bound_src.v = Option::None
+  voice_skydive_paused_calls.v = 0
+  voice_call_state.set(voice_call_default_state())
+  voice_gemini_secret_info.set((false, false))
+  voice_audio_reset()
+}
+
+/// Read the preferred voice provider from `prefs` (`"codex"`, `"gemini"`, or `""`).
+pub fn voice_provider_of(prefs : Option[codec::Json]) -> String {
+  let p = settings::text(prefs, "voiceProvider")
+  if p == "codex" || p == "gemini" { p } else { "" }
+}
+
+/// Read the configured voice name from `prefs.voiceConfig.voice`.
+pub fn voice_name_of(prefs : Option[codec::Json]) -> String {
+  let cfg = settings::field(prefs, "voiceConfig")
+  settings::text(cfg, "voice")
+}
+
+/// Read the configured model name from `prefs.voiceConfig.model`.
+pub fn voice_model_of(prefs : Option[codec::Json]) -> String {
+  let cfg = settings::field(prefs, "voiceConfig")
+  settings::text(cfg, "model")
+}
+
+/// Pick the Codex subscription account shared with Skydive:
+/// 1. Explicitly selected Skydive workspace Profile
+/// 2. Explicitly selected Skydive desktop standalone account (signed in)
+/// 3. First online Codex Profile in the workspace
+/// 4. Signed-in desktop standalone fallback
+/// 5. `NoAccount`
+pub fn voice_pick_codex_account(
+  sk : settings::SkydiveUiState,
+  choices : Array[settings::SkydiveProfileChoice],
+) -> VoiceCodexSource {
+  if sk.auth_source == "profile" && sk.auth_profile_station != "" && sk.auth_profile_id != "" {
+    let label = if sk.auth_profile_label != "" { sk.auth_profile_label } else { sk.auth_profile_id }
+    return VoiceCodexSource::Profile(sk.auth_profile_station, sk.auth_profile_id, label)
+  }
+  if sk.auth_source == "standalone" && sk.standalone_status == "signed_in" {
+    return VoiceCodexSource::Standalone(sk.standalone_email)
+  }
+  if !choices.is_empty() {
+    let c = choices[0]
+    return VoiceCodexSource::Profile(c.station, c.id, if c.email != "" { c.email } else { c.label })
+  }
+  if sk.standalone_status == "signed_in" {
+    return VoiceCodexSource::Standalone(sk.standalone_email)
+  }
+  VoiceCodexSource::NoAccount
+}
+
+/// List workspace Codex Profile choices (reusing Skydive's helper verbatim).
+pub fn voice_workspace_codex_choices(src : Source, ws : String) -> Array[settings::SkydiveProfileChoice] {
+  let asked = collections::ordered_map_from_array([("scope", codec::Json::String(ws))])
+  let profiles = src.topic("profiles", asked).get().value
+  let stations = src.topic("stations", asked).get().value
+  let out : Array[settings::SkydiveProfileChoice] = []
+  for c in settings::skydive_codex_profile_choices(profiles, stations_json=stations, unlinked=false) {
+    if settings::workspace_of(c.station) == ws {
+      out.push(c)
+    }
+  }
+  out
+}
+
+/// Resolve whether `provider` is ready to start right now.
+pub fn voice_provider_ready(provider : String, sk : settings::SkydiveUiState, choices : Array[settings::SkydiveProfileChoice], gemini_ok : Bool) -> Bool {
+  match provider {
+    "codex" => !(voice_pick_codex_account(sk, choices) is VoiceCodexSource::NoAccount)
+    "gemini" => gemini_ok
+    _ => false
+  }
+}
+
+fn voice_apply_arbiter_actions(src : Source, acts : Array[MicArbiterAction]) -> Unit {
+  for a in acts {
+    match a {
+      MicArbiterAction::CancelDictation =>
+      speech_finish(src, false)
+      MicArbiterAction::PauseSkydiveMic => {
+        voice_skydive_paused_calls.v += 1
+        let _ = (settings::skydive_actions().set_mic)(false)
+      }
+      MicArbiterAction::SetVoiceMuted(muted) => {
+        let cur = voice_call_state.untracked()
+        if cur.session_id != "" && cur.ws != "" && voice_call_is_active(cur) {
+          let params = settings::obj([
+            ("workspace", settings::str(cur.ws)),
+            ("sessionId", settings::str(cur.session_id)),
+            ("muted", if muted { codec::Json::True } else { codec::Json::False }),
+          ])
+          (src.call)("voice.mute", params, fn(_) { })
+        }
+      }
+      MicArbiterAction::SetVoiceCapture(on) =>
+      if on {
+        if !voice_capture_on.v {
+          voice_capture_on.v = true
+          let start_arg = settings::obj([
+            ("mode", settings::str("pcm")),
+            ("locale", settings::str("")),
+            ("voiceCall", codec::Json::True),
+            ("pieceMs", codec::Json::Number(20.0, Option::None)),
+          ])
+          speech_tell("speech.start", start_arg)
+        }
+      } else {
+        if voice_capture_on.v {
+          voice_capture_on.v = false
+          speech_tell("speech.stop", settings::obj([("reason", settings::str("cancel"))]))
+        }
+      }
+    }
+  }
+}
+
+fn voice_sync_muted_flags(next_m : MicArbiterState) -> Unit {
+  let cur = voice_call_state.untracked()
+  if cur.user_muted != next_m.voice_user_muted || cur.paused_by_skydive != next_m.voice_paused_by_skydive {
+    voice_call_state.set(VoiceCallState::{
+      ..cur,
+      user_muted: next_m.voice_user_muted,
+      paused_by_skydive: next_m.voice_paused_by_skydive,
+    })
+  }
+}
+
+/// Reconcile Skydive mic ownership changes (`capsule_open && mic_on && !paused`).
+pub fn voice_reconcile_skydive(src : Source, sk : settings::SkydiveUiState) -> Unit {
+  let holding = mic_skydive_holds(sk.capsule_open, sk.mic_on, sk.paused)
+  let (next_m, acts) = mic_on_skydive_holding(voice_mic_state.v, holding)
+  voice_mic_state.v = next_m
+  voice_sync_muted_flags(next_m)
+  voice_apply_arbiter_actions(src, acts)
+}
+
+/// Route `speech` channel events into the active voice call when `voice_capture_on` is true.
+/// Returns `true` if consumed (caller must not feed dictation).
+pub fn voice_speech_intercept(v : Option[codec::Json], bytes : Option[Bytes]) -> Bool {
+  if !voice_capture_on.v {
+    return false
+  }
+  let ev = settings::text(v, "event")
+  match ev {
+    "pcm" => {
+      let cur = voice_call_state.untracked()
+      let level = speech_clamp(settings::number(v, "rms"))
+      voice_call_state.set(VoiceCallState::{ ..cur, level: level })
+      match (voice_bound_src.v, bytes) {
+        (Some(src), Some(pcm)) if cur.session_id != "" && cur.ws != "" && voice_call_is_active(cur) && !voice_call_effective_muted(cur) => {
+          let seq = voice_audio_seq.v + 1L
+          voice_audio_seq.v = seq
+          let ms = settings::number(v, "ms")
+          let dur = if ms > 0.0 { ms } else { 20.0 }
+          let params = settings::obj([
+            ("workspace", settings::str(cur.ws)),
+            ("sessionId", settings::str(cur.session_id)),
+            ("seq", codec::Json::Number(seq.to_double(), Option::None)),
+            ("audioBase64", settings::str(viz_base64_encode(pcm))),
+            ("durationMs", codec::Json::Number(dur, Option::None)),
+          ])
+          (src.call)("voice.audio", params, fn(_) { })
+        }
+        _ => ()
+      }
+      true
+    }
+    "level" => {
+      let cur = voice_call_state.untracked()
+      let level = speech_clamp(settings::number(v, "level"))
+      voice_call_state.set(VoiceCallState::{ ..cur, level: level })
+      true
+    }
+    "started" => true
+    "ended" => {
+      voice_capture_on.v = false
+      true
+    }
+    "error" => {
+      voice_capture_on.v = false
+      let cur = voice_call_state.untracked()
+      let code = settings::text(v, "code")
+      let msg = settings::text(v, "message")
+      voice_call_state.set(VoiceCallState::{ ..cur, error_code: code, error_message: msg })
+      true
+    }
+    _ => false
+  }
+}
+
+fn voice_issue_start(
+  src : Source,
+  gen : Int64,
+  ws : String,
+  station : String,
+  chat_key : String,
+  chat_title : String,
+  thread : Double,
+  provider : String,
+  access_token : String,
+  account_id : String,
+  auth_retried : Bool,
+  session~ : String = "",
+  chat_id~ : String = "",
+  station_name~ : String = "",
+) -> Unit {
+  if gen != voice_start_gen.v {
+    return
+  }
+  let pairs : Array[(String, codec::Json)] = [
+    ("workspace", settings::str(ws)),
+    ("provider", settings::str(provider)),
+    ("chatKey", settings::str(chat_key)),
+    ("sampleRate", codec::Json::Number(16000.0, Option::None)),
+    ("channels", codec::Json::Number(1.0, Option::None)),
+  ]
+  if access_token != "" {
+    pairs.push(("accessToken", settings::str(access_token)))
+  }
+  if account_id != "" {
+    pairs.push(("accountId", settings::str(account_id)))
+  }
+  if provider == "codex" {
+    let tid = if session != "" { session } else { chat_key }
+    if tid != "" {
+      pairs.push(("threadId", settings::str(tid)))
+    }
+  }
+  let prefs = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value })
+  let cfg_pairs : Array[(String, codec::Json)] = []
+  let v_name = voice_name_of(prefs)
+  if v_name != "" {
+    cfg_pairs.push(("voice", settings::str(v_name)))
+  }
+  let v_model = voice_model_of(prefs)
+  if v_model != "" {
+    cfg_pairs.push(("model", settings::str(v_model)))
+  }
+  if !cfg_pairs.is_empty() {
+    pairs.push(("config", settings::obj(cfg_pairs)))
+  }
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    provider: provider,
+    ws: ws,
+    station: station,
+    station_name: station_name,
+    session: session,
+    chat_id: chat_id,
+    chat_key: chat_key,
+    chat_title: chat_title,
+    thread: thread,
+    phase: "connecting",
+    started_ms: signals::untracked(src.now),
+    auth_retried: auth_retried,
+  })
+  (src.call)("voice.start", settings::obj(pairs), fn(res) {
+    if gen != voice_start_gen.v {
+      return
+    }
+    match res {
+      Ok(j) => {
+        let sid = settings::text(Some(j), "sessionId")
+        let cur = voice_call_state.untracked()
+        voice_call_state.set(VoiceCallState::{ ..cur, session_id: sid })
+        voice_audio_bind_session(sid)
+        // Reconcile current Skydive state before opening mic capture.
+        let sk = settings::skydive_state_untracked()
+        let cur_m = MicArbiterState::{
+          ..voice_mic_state.v,
+          dictation_active: speech_phase.untracked() != SpeechPhase::Idle,
+          skydive_holding_mic: mic_skydive_holds(sk.capsule_open, sk.mic_on, sk.paused),
+        }
+        let (next_m, acts) = mic_on_voice_start(cur_m)
+        voice_mic_state.v = next_m
+        voice_sync_muted_flags(next_m)
+        voice_apply_arbiter_actions(src, acts)
+      }
+      Err(e) => {
+        let code = settings::text(Some(e), "code")
+        let msg = settings::text(Some(e), "message")
+        let (next_m, acts) = mic_on_voice_stop(voice_mic_state.v)
+        voice_mic_state.v = next_m
+        voice_apply_arbiter_actions(src, acts)
+        voice_call_state.set(VoiceCallState::{
+          ..voice_call_state.untracked(),
+          phase: "error",
+          error_code: code,
+          error_message: msg,
+        })
+      }
+    }
+  })
+}
+
+fn voice_start_codex_with_lease(
+  src : Source,
+  gen : Int64,
+  ws : String,
+  station : String,
+  chat_key : String,
+  chat_title : String,
+  thread : Double,
+  choice : VoiceCodexSource,
+  force_refresh : Bool,
+  auth_retried : Bool,
+  session~ : String = "",
+  chat_id~ : String = "",
+  station_name~ : String = "",
+) -> Unit {
+  match choice {
+    VoiceCodexSource::Profile(p_station, p_id, _label) => {
+      let params = settings::obj([
+        ("station", settings::str(p_station)),
+        ("id", settings::str(p_id)),
+        ("forceRefresh", if force_refresh { codec::Json::True } else { codec::Json::False }),
+      ])
+      voice_call_state.set(VoiceCallState::{
+        ..voice_call_default_state(),
+        provider: "codex",
+        ws: ws,
+        station: station,
+        station_name: station_name,
+        session: session,
+        chat_id: chat_id,
+        chat_key: chat_key,
+        chat_title: chat_title,
+        thread: thread,
+        phase: "connecting",
+        started_ms: signals::untracked(src.now),
+        auth_retried: auth_retried,
+      })
+      (src.call)("profile.codexToken", params, fn(res) {
+        if gen != voice_start_gen.v {
+          return
+        }
+        match res {
+          Ok(j) => {
+            let token = settings::text(Some(j), "access_token")
+            let account_id = settings::text(Some(j), "account_id")
+            if token == "" {
+              voice_call_state.set(VoiceCallState::{
+                ..voice_call_state.untracked(),
+                phase: "error",
+                error_code: "auth_expired",
+                error_message: "",
+              })
+              return
+            }
+            voice_issue_start(src, gen, ws, station, chat_key, chat_title, thread, "codex", token, account_id, auth_retried, session=session, chat_id=chat_id, station_name=station_name)
+          }
+          Err(e) => {
+            voice_call_state.set(VoiceCallState::{
+              ..voice_call_state.untracked(),
+              phase: "error",
+              error_code: "auth_expired",
+              error_message: settings::text(Some(e), "message"),
+            })
+          }
+        }
+      })
+    }
+    VoiceCodexSource::Standalone(_) =>
+    // Desktop standalone credentials are injected via `voice_issue_start` when leased by host, or surface no-account guidance.
+    voice_call_state.set(VoiceCallState::{
+      ..voice_call_default_state(),
+      provider: "codex",
+      ws: ws,
+      station: station,
+      station_name: station_name,
+      session: session,
+      chat_id: chat_id,
+      chat_key: chat_key,
+      chat_title: chat_title,
+      thread: thread,
+      phase: "error",
+      error_code: "no_codex_account",
+      error_message: "",
+    })
+    VoiceCodexSource::NoAccount =>
+    voice_call_state.set(VoiceCallState::{
+      ..voice_call_default_state(),
+      provider: "codex",
+      ws: ws,
+      station: station,
+      station_name: station_name,
+      session: session,
+      chat_id: chat_id,
+      chat_key: chat_key,
+      chat_title: chat_title,
+      thread: thread,
+      phase: "error",
+      error_code: "no_codex_account",
+      error_message: "",
+    })
+  }
+}
+
+/// Start a full-duplex voice call bound to the given chat.
+pub fn voice_call_start(src : Source, ws : String, station : String, chat_key : String, chat_title : String, thread : Double, session~ : String = "", chat_id~ : String = "", station_name~ : String = "") -> Unit {
+  let prefs = signals::untracked(fn() { src.topic("prefs", collections::ordered_map_new()).get().value })
+  let mut provider = voice_provider_of(prefs)
+  if provider == "" {
+    // Auto-select Codex if Skydive has an account ready; else Gemini if configured; otherwise open Settings › VoiceCall.
+    let sk = settings::skydive_state_untracked()
+    let choices = voice_workspace_codex_choices(src, ws)
+    if !(voice_pick_codex_account(sk, choices) is VoiceCodexSource::NoAccount) {
+      provider = "codex"
+    } else if voice_gemini_secret_info.untracked().0 {
+      provider = "gemini"
+    } else {
+      open_page(.Setting(.VoiceCall))
+      return
+    }
+  }
+  voice_start_gen.v += 1L
+  let gen = voice_start_gen.v
+  voice_bound_src.v = Some(src)
+  voice_audio_seq.v = 0L
+  voice_stop_seq_seen.v = 0L
+  voice_delegation_seen.v = ""
+  voice_delegation_dispatched.v = ""
+  voice_delegation_awaiting_reply.v = false
+  voice_delegation_was_running.v = false
+  if provider == "codex" {
+    let sk = settings::skydive_state_untracked()
+    let choices = voice_workspace_codex_choices(src, ws)
+    let acct = voice_pick_codex_account(sk, choices)
+    voice_start_codex_with_lease(src, gen, ws, station, chat_key, chat_title, thread, acct, false, false, session=session, chat_id=chat_id, station_name=station_name)
+  } else {
+    voice_issue_start(src, gen, ws, station, chat_key, chat_title, thread, "gemini", "", "", false, session=session, chat_id=chat_id, station_name=station_name)
+  }
+}
+
+/// Toggle manual mute on the active voice call.
+pub fn voice_call_toggle_mute(src : Source) -> Unit {
+  let cur = voice_call_state.untracked()
+  if !voice_call_is_active(cur) {
+    return
+  }
+  let want = !cur.user_muted
+  let (next_m, acts) = mic_on_voice_user_mute(voice_mic_state.v, want)
+  voice_mic_state.v = next_m
+  voice_sync_muted_flags(next_m)
+  voice_apply_arbiter_actions(src, acts)
+}
+
+/// Hang up the active voice call and release mic & audio output cleanly.
+pub fn voice_call_stop(src : Source) -> Unit {
+  voice_start_gen.v += 1L
+  let cur = voice_call_state.untracked()
+  let (next_m, acts) = mic_on_voice_stop(voice_mic_state.v)
+  voice_mic_state.v = next_m
+  voice_apply_arbiter_actions(src, acts)
+  voice_audio_reset()
+  if cur.session_id != "" && cur.ws != "" {
+    let params = settings::obj([
+      ("workspace", settings::str(cur.ws)),
+      ("sessionId", settings::str(cur.session_id)),
+    ])
+    (src.call)("voice.stop", params, fn(_) { })
+  }
+  voice_call_state.set(VoiceCallState::{
+    ..cur,
+    session_id: "",
+    phase: "ended",
+    user_muted: false,
+    paused_by_skydive: false,
+    delegation_id: "",
+    delegation_prompt: "",
+    level: 0.0,
+  })
+}
+
+/// Forward a user text message sent in the call's chat as `[USER] <text>`.
+pub fn voice_on_chat_text_sent(src : Source, chat_key : String, text : String) -> Unit {
+  let cur = voice_call_state.untracked()
+  let trimmed = text.trim()
+  if trimmed == "" || !mic_forward_text_to_voice(voice_mic_state.v, cur.chat_key, chat_key) || cur.session_id == "" || cur.ws == "" {
+    return
+  }
+  let params = settings::obj([
+    ("workspace", settings::str(cur.ws)),
+    ("sessionId", settings::str(cur.session_id)),
+    ("text", settings::str("[USER] " + trimmed)),
+  ])
+  (src.call)("voice.text", params, fn(_) { })
+}
+
+/// Emit concise backend progress context into the active voice session as `[BACKEND] <text>`.
+pub fn voice_send_backend_progress(src : Source, text : String) -> Unit {
+  let cur = voice_call_state.untracked()
+  let trimmed = text.trim()
+  if trimmed == "" || !voice_call_is_active(cur) || cur.session_id == "" || cur.ws == "" {
+    return
+  }
+  let params = settings::obj([
+    ("workspace", settings::str(cur.ws)),
+    ("sessionId", settings::str(cur.session_id)),
+    ("text", settings::str("[BACKEND] " + trimmed)),
+  ])
+  (src.call)("voice.text", params, fn(_) { })
+}
+
+/// Stop all running agents on the call's chat (runtime-agnostic via `session.stop`).
+fn voice_stop_chat_agents(src : Source, station : String, thread : Double) -> Unit {
+  let asked = collections::ordered_map_from_array([
+    ("station", settings::str(station)),
+    ("thread", codec::Json::Number(thread, Option::None)),
+  ])
+  match signals::untracked(fn() { src.topic("chat", asked).get().value }) {
+    Some(raw) => {
+      let cv = chat_view_made(raw)
+      for a in cv.agents {
+        if a.key != "" && (a.status == "running" || a.status == "queued") {
+          let params = settings::obj([
+            ("station", settings::str(station)),
+            ("key", settings::str(a.key)),
+          ])
+          (src.call)("session.stop", params, fn(_) { })
+        }
+      }
+    }
+    Option::None => ()
+  }
+}
+
+/// Dispatch a delegated prompt to the call's chat (works for Claude / Codex / agy / any runtime).
+fn voice_dispatch_delegation(src : Source, cur : VoiceCallState, del_id : String, prompt : String) -> Unit {
+  if del_id == "" || prompt == "" || del_id == voice_delegation_dispatched.v {
+    return
+  }
+  voice_delegation_dispatched.v = del_id
+  voice_delegation_awaiting_reply.v = true
+  voice_delegation_was_running.v = false
+  let base_pairs : Array[(String, codec::Json)] = [
+    ("station", settings::str(cur.station)),
+    ("text", settings::str(prompt)),
+    ("serialized", codec::Json::True),
+    ("attachments", codec::Json::Array([])),
+    ("quotes", codec::Json::Array([])),
+  ]
+  if cur.thread > 0.0 {
+    base_pairs.push(("thread", codec::Json::Number(cur.thread, Option::None)))
+  } else if cur.session != "" {
+    base_pairs.push(("session", settings::str(cur.session)))
+  }
+  let params = settings::obj(base_pairs)
+  (src.call)("chat.send", params, fn(res) {
+    match res {
+      Ok(_) => ()
+      Err(e) => {
+        let msg = settings::text(Some(e), "message")
+        voice_complete_delegation(src, del_id, if msg != "" { msg } else { "failed to dispatch task" })
+      }
+    }
+  })
+}
+
+/// Report a completed agent delegation back to the voice model via `voice.delegationResult`.
+pub fn voice_complete_delegation(src : Source, del_id : String, output : String) -> Unit {
+  let cur = voice_call_state.untracked()
+  if del_id == "" || cur.session_id == "" || cur.ws == "" || !voice_call_is_active(cur) {
+    return
+  }
+  voice_delegation_awaiting_reply.v = false
+  voice_delegation_was_running.v = false
+  let params = settings::obj([
+    ("workspace", settings::str(cur.ws)),
+    ("sessionId", settings::str(cur.session_id)),
+    ("delegationId", settings::str(del_id)),
+    ("output", settings::str(output)),
+  ])
+  (src.call)("voice.delegationResult", params, fn(_) { })
+}
+
+/// Observe chat agent running state and reply text; automatically sends `voice.delegationResult` when the turn finishes.
+pub fn voice_on_agent_state(src : Source, chat_key : String, running : Bool, reply_text : String) -> Unit {
+  let cur = voice_call_state.untracked()
+  if !voice_delegation_awaiting_reply.v || cur.delegation_id == "" || cur.chat_key != chat_key {
+    return
+  }
+  if running {
+    voice_delegation_was_running.v = true
+    return
+  }
+  if voice_delegation_was_running.v && reply_text.trim() != "" {
+    voice_complete_delegation(src, cur.delegation_id, reply_text)
+  }
+}
+
+/// Reconcile a `voiceSession` topic snapshot from core.
+pub fn voice_sync_session(src : Source, raw : Option[codec::Json]) -> Unit {
+  guard raw is Some(_) else { return }
+  let sid = settings::text(raw, "sessionId")
+  let phase = settings::text(raw, "phase")
+  let error_code = settings::text(raw, "errorCode")
+  let error_message = settings::text(raw, "errorMessage")
+  let user_t = settings::text(raw, "userTranscript")
+  let assistant_t = settings::text(raw, "assistantTranscript")
+  let stop_seq = settings::number(raw, "stopAgentSeq").to_int64()
+  let pending = settings::field(raw, "pendingDelegation")
+  let del_id = settings::text(pending, "id")
+  let del_prompt = settings::text(pending, "prompt")
+  let cur = voice_call_state.untracked()
+  // Ignore snapshots belonging to an older/unrelated session when we already have an active one.
+  if sid != "" && cur.session_id != "" && sid != cur.session_id {
+    return
+  }
+  // Silent single token refresh & retry on Codex 401 (`auth_expired`).
+  if phase == "error" && error_code == "auth_expired" && cur.provider == "codex" && !cur.auth_retried {
+    let sk = settings::skydive_state_untracked()
+    let choices = voice_workspace_codex_choices(src, cur.ws)
+    let acct = voice_pick_codex_account(sk, choices)
+    if acct is VoiceCodexSource::Profile(_, _, _) {
+      voice_start_gen.v += 1L
+      let gen = voice_start_gen.v
+      voice_start_codex_with_lease(src, gen, cur.ws, cur.station, cur.chat_key, cur.chat_title, cur.thread, acct, true, true, session=cur.session, chat_id=cur.chat_id, station_name=cur.station_name)
+      return
+    }
+  }
+  let next = VoiceCallState::{
+    ..cur,
+    session_id: if sid != "" { sid } else { cur.session_id },
+    phase: if phase != "" { phase } else { cur.phase },
+    user_transcript: user_t,
+    assistant_transcript: assistant_t,
+    delegation_id: del_id,
+    delegation_prompt: del_prompt,
+    error_code: error_code,
+    error_message: error_message,
+  }
+  voice_call_state.set(next)
+  if phase == "ended" || phase == "error" {
+    let (next_m, acts) = mic_on_voice_stop(voice_mic_state.v)
+    voice_mic_state.v = next_m
+    voice_apply_arbiter_actions(src, acts)
+    voice_audio_reset()
+    return
+  }
+  if sid != "" {
+    voice_audio_bind_session(sid)
+  }
+  if stop_seq > voice_stop_seq_seen.v {
+    voice_stop_seq_seen.v = stop_seq
+    if next.station != "" && next.thread > 0.0 {
+      voice_stop_chat_agents(src, next.station, next.thread)
+    }
+  }
+  if del_id != "" && del_id != voice_delegation_seen.v {
+    voice_delegation_seen.v = del_id
+    voice_dispatch_delegation(src, next, del_id, del_prompt)
+  }
+}
+
+/// Query Gemini voice secret status (including whether it auto-reuses `monoid.stt.gemini`).
+pub fn voice_refresh_gemini_secret_status(src : Source, ws : String) -> Unit {
+  if ws == "" {
+    return
+  }
+  let params = settings::obj([
+    ("workspace", settings::str(ws)),
+    ("provider", settings::str("gemini")),
+  ])
+  (src.call)("voice.secretStatus", params, fn(res) {
+    match res {
+      Ok(j) => {
+        let configured = settings::flag(Some(j), "configured")
+        let source = settings::text(Some(j), "source")
+        let reused = source == "stt_fallback" || settings::flag(Some(j), "fallback")
+        if configured {
+          voice_gemini_secret_info.set((true, reused))
+          let cur = voice_call_state.untracked()
+          voice_call_state.set(VoiceCallState::{ ..cur, gemini_configured: true, gemini_reused_stt: reused })
+        } else {
+          // Check whether voice input already has a Gemini key stored that voice calls can reuse.
+          let stt_params = settings::obj([
+            ("workspace", settings::str(ws)),
+            ("keys", codec::Json::Array([settings::str("monoid.stt.gemini")])),
+          ])
+          (src.call)("plugin.stt.device.secretStatus", stt_params, fn(sres) {
+            let has_stt = match sres {
+              Ok(sj) => settings::flag(settings::field(Some(sj), "configured"), "monoid.stt.gemini")
+              Err(_) => false
+            }
+            voice_gemini_secret_info.set((has_stt, has_stt))
+            let cur = voice_call_state.untracked()
+            voice_call_state.set(VoiceCallState::{ ..cur, gemini_configured: has_stt, gemini_reused_stt: has_stt })
+          })
+        }
+      }
+      Err(_) => ()
+    }
+  })
+}

@@ -553,7 +553,11 @@ fn sent_into_chat(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVie
       match said {
         // (gone for good: what it took of the draft, its files' bytes, let go of)
         // (gone for good: what it took of the draft, its files' bytes, let go of)
-        .SentTaken => sfbase::writing_committed(w)
+        .SentTaken => {
+          let sent_text = settings::text(taken, "text")
+          sfbase::voice_on_chat_text_sent(src, r.station + ":" + r.session, sent_text)
+          sfbase::writing_committed(w)
+        }
         .SentRefused(e) | .SentKept(e) => {
           // (refused: no row of it comes, its words back in the composer; kept: the outbox's row draws it, by its own
           // key, still looked for in the list)

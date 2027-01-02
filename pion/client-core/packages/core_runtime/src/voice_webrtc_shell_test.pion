@@ -1,0 +1,169 @@
+// Unit tests for `voice_webrtc_shell_of` (`sync::VoiceWebrtcPort` over `shell::Shell`):
+// verifies no implicit STUN servers are sent, sequential `webrtc.next_event` pumping after `webrtc.answer`,
+// `AudioOut` forwarding, `send_audio` sampleRate forwarding + pre-answer guard, cancel-in-flight close cleanup,
+// remote `Closed` single-notification, and idempotent close.
+
+import "base_codec"
+import "effect"
+import "shell"
+
+test "voice_webrtc_shell full lifecycle, no STUN, audio pump, and idempotent close" {
+  let rt = effect::Runtime::new()
+  let ops : Array[(Int64, String, base_codec::Json, Option[Bytes])] = []
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, args : base_codec::Json, bytes : Option[Bytes]) -> Unit {
+      ops.push((id, op, args, bytes))
+    },
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let find_op = fn(name : String, skip : Int) -> (Int64, base_codec::Json, Option[Bytes]) {
+    let mut seen = 0
+    for item in ops {
+      if item.1 == name {
+        if seen == skip {
+          return (item.0, item.2, item.3)
+        }
+        seen += 1
+      }
+    }
+    panic("missing op " + name + " #" + skip.to_string())
+  }
+  let count_op = fn(name : String) -> Int {
+    let mut n = 0
+    for item in ops {
+      if item.1 == name {
+        n += 1
+      }
+    }
+    n
+  }
+
+  let port = voice_webrtc_shell_of(sh)
+  let audio_got : Array[Bytes] = []
+  let closed_got : Array[String] = []
+  (port.on_audio_out)("s1", fn(pcm) { audio_got.push(pcm) })
+  (port.on_closed)("s1", fn(r) { closed_got.push(r) })
+
+  // Pre-answer send_audio must fail closed.
+  let pcm_in = Bytes::new(4)
+  pcm_in[0] = 1.to_byte()
+  pcm_in[2] = 2.to_byte()
+  ve_must(!(port.send_audio)("s1", pcm_in, 16000), "send_audio rejected before answer")
+
+  // create_offer_k must omit stunServers (no implicit third-party STUN).
+  let mut offer_sdp = ""
+  (port.create_offer_k)("s1", fn(r) {
+    match r {
+      Ok(s) => offer_sdp = s
+      Err((c, m)) => panic("offer failed: " + c + " " + m)
+    }
+  })
+  let _ = rt.run_ready()
+  let (offer_id, offer_args, _) = find_op("webrtc.offer", 0)
+  ve_must(base_codec::json_get(offer_args, "stunServers").is_none(), "no implicit STUN servers")
+  sh.answer(offer_id, base_codec::json_obj([("id", base_codec::json_int(42)), ("sdp", base_codec::json_str("v=0\r\n"))]))
+  let _ = rt.run_ready()
+  ve_must(offer_sdp == "v=0\r\n", "offer SDP returned")
+
+  // set_answer_k succeeds and starts webrtc.next_event pump.
+  let mut answered = false
+  (port.set_answer_k)("s1", "v=0\r\na=answer\r\n", fn(r) {
+    match r {
+      Ok(_) => answered = true
+      Err((c, m)) => panic("answer failed: " + c + " " + m)
+    }
+  })
+  let _ = rt.run_ready()
+  let (ans_id, _, _) = find_op("webrtc.answer", 0)
+  sh.answer(ans_id, base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  ve_must(answered, "answer succeeded")
+  ve_must(count_op("webrtc.next_event") == 1, "event pump started")
+
+  // Connected -> AudioOut -> Closed
+  let (ev0_id, _, _) = find_op("webrtc.next_event", 0)
+  sh.answer(ev0_id, base_codec::json_obj([("type", base_codec::json_str("connected"))]))
+  let _ = rt.run_ready()
+  ve_must(count_op("webrtc.next_event") == 2, "pump continued after Connected")
+
+  // send_audio forwards sampleRate and raw PCM bytes.
+  ve_must((port.send_audio)("s1", pcm_in, 16000), "send_audio accepted after answer")
+  let _ = rt.run_ready()
+  let (ain_id, ain_args, ain_bytes) = find_op("webrtc.audio_in", 0)
+  ve_must(match base_codec::json_get(ain_args, "sampleRate") { Some(base_codec::Json::Num(n, _)) => n == 16000.0; _ => false }, "sampleRate forwarded")
+  ve_must(match ain_bytes { Some(b) => b.length() == 4; None => false }, "PCM bytes forwarded")
+  sh.answer(ain_id, base_codec::json_obj([]))
+  let _ = rt.run_ready()
+
+  // AudioOut delivers PCM bytes to callback and continues pump.
+  let pcm_out = Bytes::new(4)
+  pcm_out[0] = 3.to_byte()
+  pcm_out[2] = 4.to_byte()
+  let (ev1_id, _, _) = find_op("webrtc.next_event", 1)
+  sh.answer(ev1_id, base_codec::json_obj([("type", base_codec::json_str("audio")), ("sampleRate", base_codec::json_int(24000))]), bytes=Some(pcm_out))
+  let _ = rt.run_ready()
+  ve_must(audio_got.length() == 1 && audio_got[0].length() == 4, "AudioOut delivered")
+  ve_must(count_op("webrtc.next_event") == 3, "pump continued after AudioOut")
+
+  // Remote Closed triggers single on_closed and single webrtc.close.
+  let (ev2_id, _, _) = find_op("webrtc.next_event", 2)
+  sh.answer(ev2_id, base_codec::json_obj([("type", base_codec::json_str("closed")), ("reason", base_codec::json_str("ice_failed"))]))
+  let _ = rt.run_ready()
+  ve_must(closed_got == ["ice_failed"], "on_closed called once with reason")
+  ve_must(count_op("webrtc.close") == 1, "webrtc.close called once on remote close")
+
+  // Repeated explicit close is idempotent.
+  (port.close)("s1")
+  (port.close)("s1")
+  let _ = rt.run_ready()
+  ve_must(count_op("webrtc.close") == 1, "close is idempotent")
+}
+
+test "voice_webrtc_shell cancel while offer is in flight closes late handle" {
+  let rt = effect::Runtime::new()
+  let ops : Array[(Int64, String, base_codec::Json)] = []
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      ops.push((id, op, args))
+    },
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let port = voice_webrtc_shell_of(sh)
+  let mut offer_err = ""
+  let closed_got : Array[String] = []
+  (port.on_closed)("s-cancel", fn(r) { closed_got.push(r) })
+  (port.create_offer_k)("s-cancel", fn(r) {
+    match r {
+      Err((c, _)) => offer_err = c
+      Ok(_) => panic("cancelled offer must fail")
+    }
+  })
+  let _ = rt.run_ready()
+  let mut offer_id = -1L
+  for item in ops {
+    if item.1 == "webrtc.offer" {
+      offer_id = item.0
+    }
+  }
+  ve_must(offer_id >= 0L, "offer issued")
+  (port.close)("s-cancel")
+  sh.answer(offer_id, base_codec::json_obj([("id", base_codec::json_int(77)), ("sdp", base_codec::json_str("v=0\r\n"))]))
+  let _ = rt.run_ready()
+  let mut close_count = 0
+  for item in ops {
+    if item.1 == "webrtc.close" {
+      close_count += 1
+    }
+  }
+  ve_must(offer_err == "webrtc_closed", "late offer rejected: " + offer_err)
+  ve_must(close_count == 1, "late handle closed immediately")
+  ve_must(closed_got.length() == 0, "explicit close suppresses on_closed")
+}
