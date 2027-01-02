@@ -1154,6 +1154,10 @@ fn answer_json(ask : Option[host_mesh::MemberAsk], v : base_codec::Json) -> Unit
 // and Codex app-servers on it drain so the next turn spawns fresh on the updated credentials.
 fn profile_login_changed(db : sql_db::Db, owner : TurnOwner, id : String) -> Unit {
   if id == "" { return }
+  match db.all("SELECT key FROM sessions WHERE profile=?1 AND archived_at IS NULL", [base_codec::json_str(id)]) {
+    Ok(rows) => { for r in rows { clear_model_downgraded_notified(owner, text_column(r, "key")) } }
+    Err(_) => ()
+  }
   for key in owner.warm.keys() {
     match db.first("SELECT profile FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [base_codec::json_str(key)]) {
       Ok(Some(row)) if text_column(row, "profile") == id => {

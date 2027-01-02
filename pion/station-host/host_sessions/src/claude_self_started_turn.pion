@@ -287,6 +287,7 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
       None => ()
     }
   }
+  record_turn_account_key(Some(w), db, owner, key, turn, profile, "claude")
   sync_owner_read_procs(owner)
   cmft_turn_started(w,db,owner,key,row,cmft_prepared,turn_id=turn)
   owner.borrow.sync_local_active(owner)

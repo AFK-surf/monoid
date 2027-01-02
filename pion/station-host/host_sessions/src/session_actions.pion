@@ -267,6 +267,7 @@ fn stop_session_at(
     (owner.failover.turn_ends.stop_tasks)(key)
   }
   owner.notices.forget_calls(key)
+  clear_model_downgraded_notified(owner, key)
   owner.failover.turn_ends.bump_stop_gen(key)
   // (a turn under way stops whatever the store takes of what waited beside it. A compaction keeps none, and a start kept for
   // its login or its folder has none yet: their chat stands by its wait still)
@@ -579,6 +580,7 @@ fn stop_remote_connect_sessions(
       let (key, stopped_wait, dropped, stopped_tools_retry, left, suspended_turn, keep_failed_retry, active_intent) = eff
       (owner.failover.turn_ends.stop_tasks)(key)
       owner.notices.forget_calls(key)
+      clear_model_downgraded_notified(owner, key)
       owner.failover.turn_ends.bump_stop_gen(key)
       owner.notices.rest(key, now_ms, turn=turn_to_stop(owner, key))
       let _ = stop_put_off_resume(owner, key)

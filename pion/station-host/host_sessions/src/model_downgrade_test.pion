@@ -49,6 +49,8 @@ test "is_lower_tier_model handles non-Claude tiers, parameter sizes, equivalent 
   // Dotted vs hyphenated equivalence.
   debug_assert(same_model_tier("gpt-5.2", "gpt-5-2"), "dotted/hyphenated same tier")
   debug_assert(!is_lower_tier_model("gpt-5.2", "gpt-5-2"), "dotted/hyphenated not downgrade")
+  debug_assert(canonical_model_dedup_key("gpt-5.2") == canonical_model_dedup_key("gpt-5-2"), "canonical dedup matches")
+  debug_assert(canonical_model_dedup_key("opus-5.5") == canonical_model_dedup_key("opus-5-5"), "dotted opus dedup matches")
   // Version downgrade within same series.
   debug_assert(is_lower_tier_model("gpt-5.2", "gpt-5.1"), "version 5.2 -> 5.1")
   // Unrelated model series MUST NOT false-positive.
@@ -616,14 +618,40 @@ test "pi_exchange uses responseModel, launch --model, get_state, and snapshot in
   debug_assert(warm_d.length() == 1 && warm_d[0] == ("claude-opus-5-6", "claude-opus-4-8"), "warm Pi restored initModel caught downgrade")
 }
 
+fn md_notices(db : sql_db::Db, key : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for e in fo_notices(db, key) {
+    if e.1.contains("station.notice.modelDowngraded") {
+      out.push(e)
+    }
+  }
+  out
+}
+
+fn md_set_profile_account(db : sql_db::Db, profile : String, account : String) -> Unit {
+  let check = base_codec::json_stringify(base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("account", base_codec::json_str(account)),
+  ]))
+  match db.run(
+    "INSERT INTO profile_status (profile, check_json, checked_at, quota_json, quota_at) VALUES (?1, ?2, 1, '{}', 1) ON CONFLICT(profile) DO UPDATE SET check_json = excluded.check_json, checked_at = checked_at + 1",
+    [base_codec::json_str(profile), base_codec::json_str(check)],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("md_set_profile_account failed: " + e.message)
+  }
+}
+
 test "warm Claude SQLite replay covers init overwrite, idle drain invalidation, profile default, snapshot initModel, and mid-turn alias recovery" (w : World) {
   station_sys::set_world(w)
   let (dir, engine, db) = ovn_station("model-downgrade-warm-claude", ["a"])
   let owner = wt_test_owner(dir)
+  md_set_profile_account(db, "a", "acct-warm@example.com")
 
   let run_turn = fn(key : String, model : String, turn_id : String, warm_init : Array[String], frames : Array[String]) -> Unit {
     let run = Running::{ ..nac_fake_running("a", key, 1L), turn: turn_id }
     owner.active.set(key, run)
+    record_turn_account_key(Some(w), db, owner, key, turn_id, "a", "claude")
     let mut idx = 0
     let read = fn() -> Result[AgentOutput, String] {
       if idx < frames.length() {
@@ -650,8 +678,10 @@ test "warm Claude SQLite replay covers init overwrite, idle drain invalidation, 
     debug_assert(res.is_ok(), "warm stream_turn_with succeeded: " + turn_id)
     while true {
       match input.sessions.receive() {
-        Some(Request::ModelDowngraded(k, t, req, act)) => model_downgraded_mid_turn(db, owner, k, t, req, act)
-        Some(Request::ModelRecovered(k, t, req, act)) => model_recovered_mid_turn(db, owner, k, t, req, act)
+        Some(Request::ModelDowngraded(k, t, req, act)) => {
+          let _ = model_downgraded_mid_turn_with(Some(w), db, owner, k, t, req, act, OVN_NOW)
+        }
+        Some(Request::ModelRecovered(k, t, req, act)) => model_recovered_mid_turn(db, owner, k, t, req, act, w=Some(w))
         Some(_) => ()
         None => break
       }
@@ -696,6 +726,7 @@ test "warm Claude SQLite replay covers init overwrite, idle drain invalidation, 
     "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"down\"}\n",
   ])
   debug_assert(actual_turn_model(owner, "chat:w1") == Some("claude-opus-4-8"), "fresh init=5.6 overwrites prior init=4.8")
+  debug_assert(md_notices(db, "chat:w1").length() == 1, "fresh init=5.6 overwrites prior init=4.8 and warns once")
 
   // Case 4: Idle drain consuming a conflicting `system/init(4.8)` invalidates stale `warm_init=5.6` so the next
   //         user prompt replying with 4.8 is no downgrade.
@@ -730,6 +761,7 @@ test "warm Claude SQLite replay covers init overwrite, idle drain invalidation, 
     "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}\n",
   ])
   debug_assert(actual_turn_model(owner, "chat:w_drain") is None, "no false downgrade after drained conflicting init")
+  debug_assert(md_notices(db, "chat:w_drain").length() == 0, "no false notice after drained conflicting init")
 
   // Case 5: Self-started turn starting with `scope: "local"` fallback does NOT admit, while `scope: "session"` DOES.
   debug_assert(!claude_starts(md_parse("{\"type\":\"system\",\"subtype\":\"model_refusal_fallback\",\"scope\":\"local\",\"fallback_model\":\"claude-opus-4-8\"}"), true), "scope:local does not self-start")
@@ -756,6 +788,7 @@ test "warm Claude SQLite replay covers init overwrite, idle drain invalidation, 
     "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"down again\"}\n",
   ])
   debug_assert(actual_turn_model(owner, "chat:w_midrec") == Some("claude-opus-4-8"), "the third turn is downgraded again")
+  debug_assert(md_notices(db, "chat:w_midrec").length() == 2, "mid-turn 4.8->5.6 recovery on opus lets turn 3 warn again")
   engine.close()
 }
 
@@ -882,5 +915,154 @@ test "only the turn under way is noted as downgraded, a handed-over one too, nev
   debug_assert(down("turn-2", "claude-opus-4-8") is None, "a chat moved away is not noted")
   let _ = db.run("UPDATE sessions SET ws=NULL, archived_at=?1 WHERE key='chat'", [sql_db::int64_to_json(OVN_NOW)])
   debug_assert(down("turn-2", "claude-opus-4-8") is None, "an archived chat is not noted")
+  engine.close()
+}
+
+test "model_downgraded_mid_turn posts non-failure notice, scopes dedup strictly, resets on A->B->A and speed change, and guards stop/archive/move/config" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = ovn_station("model-downgrade-notice-actor", ["a", "b"])
+  let owner = wt_test_owner(dir)
+  rpf_insert_session(db, dir, "chat", 1L, "a", 0)
+  md_set_profile_account(db, "a", "acct-1@example.com")
+  md_set_profile_account(db, "b", "acct-1@example.com")
+  let run1 = nac_fake_running("a", "chat", 1L)
+  owner.active.set("chat", run1)
+  record_turn_account_key(Some(w), db, owner, "chat", run1.turn, "a", "claude")
+
+  // Stale turn ID is ignored.
+  debug_assert(!model_downgraded_mid_turn_with(Some(w), db, owner, "chat", "stale-turn", "claude-opus-5-6", "claude-opus-4-8", OVN_NOW), "stale turn ignored")
+  debug_assert(md_notices(db, "chat").length() == 0, "no notice for stale turn")
+
+  // First downgrade posts non-failure coded warning with model names only (no ⚠️ prefix, no account email/profile ID).
+  debug_assert(model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run1.turn, "claude-opus-5-6", "claude-opus-5-5", OVN_NOW), "first downgrade posted")
+  debug_assert(actual_turn_model(owner, "chat") == Some("claude-opus-5-5"), "actual model tracks 5.5")
+  debug_assert(!model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run1.turn, "claude-opus-5-6", "claude-opus-5-5", OVN_NOW + 1000L), "repeat deduped")
+  debug_assert(model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run1.turn, "claude-opus-5-6", "claude-opus-4-8", OVN_NOW + 2000L), "cascade to 4.8 posted")
+  debug_assert(actual_turn_model(owner, "chat") == Some("claude-opus-4-8"), "actual model tracks 4.8")
+  // Partial recovery 4.8 -> 5.5 updates actual_turn_model for message identity while suppressing duplicate warning notice.
+  debug_assert(!model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run1.turn, "claude-opus-5-6", "claude-opus-5-5", OVN_NOW + 2500L), "oscillation to 5.5 deduped")
+  debug_assert(actual_turn_model(owner, "chat") == Some("claude-opus-5-5"), "partial recovery updates actual_turn_model to 5.5")
+
+  let notices = md_notices(db, "chat")
+  debug_assert(notices.length() == 2, "expected 2 notices")
+  debug_assert(!notices[0].0.starts_with("⚠️") && notices[0].0.contains("Opus 5.6") && notices[0].0.contains("Opus 5.5") && !notices[0].0.contains("acct-1@example.com"), "first notice text: " + notices[0].0)
+  debug_assert(notices[1].1.contains("\"key\":\"station.notice.modelDowngraded\"") && !notices[1].1.contains("\"failed\":true") && !notices[1].1.contains("acct-1@example.com"), "coded notice JSON: " + notices[1].1)
+
+  // Two profiles resolving to the SAME account share dedup.
+  let run_same_acct = Running::{ ..nac_fake_running("b", "chat", 1L), turn: "turn-same-acct" }
+  owner.active.set("chat", run_same_acct)
+  record_turn_account_key(Some(w), db, owner, "chat", run_same_acct.turn, "b", "claude")
+  debug_assert(!model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run_same_acct.turn, "claude-opus-5-6", "claude-opus-4-8", OVN_NOW + 3200L), "second profile on same account does not warn twice")
+
+  // Same-profile account switch A -> B -> A MUST warn fresh on return to A (3 distinct account transitions).
+  md_set_profile_account(db, "a", "acct-2@example.com")
+  let run_b = Running::{ ..nac_fake_running("a", "chat", 1L), turn: "turn-acct-b" }
+  owner.active.set("chat", run_b)
+  record_turn_account_key(Some(w), db, owner, "chat", run_b.turn, "a", "claude")
+  debug_assert(model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run_b.turn, "claude-opus-5-6", "claude-opus-4-8", OVN_NOW + 3400L), "account B warns")
+  md_set_profile_account(db, "a", "acct-1@example.com")
+  let run_a_again = Running::{ ..nac_fake_running("a", "chat", 1L), turn: "turn-acct-a2" }
+  owner.active.set("chat", run_a_again)
+  record_turn_account_key(Some(w), db, owner, "chat", run_a_again.turn, "a", "claude")
+  debug_assert(model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run_a_again.turn, "claude-opus-5-6", "claude-opus-4-8", OVN_NOW + 3420L), "returning to account A after B warns fresh")
+
+  // Recovery is strictly exact: recovering `claude-opus-5-5` keeps `claude-opus-5-6` and unrelated `opus`.
+  debug_assert(model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run_a_again.turn, "claude-opus-5-5", "claude-opus-4-8", OVN_NOW + 3450L), "separate 5.5 entry")
+  debug_assert(model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run_a_again.turn, "opus", "claude-opus-4-8", OVN_NOW + 3460L), "separate opus entry")
+  model_recovered_mid_turn(db, owner, "chat", run_a_again.turn, "claude-opus-5-5", "claude-opus-5-5", w=Some(w))
+  debug_assert(owner.failover.model_downgraded_notified.contains("chat\u{0000}acct-1@example.com\u{0000}claude-opus-5-6"), "recovering 5.5 keeps 5.6")
+  debug_assert(owner.failover.model_downgraded_notified.contains("chat\u{0000}acct-1@example.com\u{0000}opus"), "recovering 5.5 keeps unrelated opus")
+  debug_assert(!owner.failover.model_downgraded_notified.contains("chat\u{0000}acct-1@example.com\u{0000}claude-opus-5-5"), "recovering 5.5 removed 5.5")
+
+  // Changing `speed` (standard -> fast) clears downgrade dedup; switching profiles on the same account preserves it.
+  md_set_profile_account(db, "a", "acct-1@example.com")
+  md_set_profile_account(db, "b", "acct-1@example.com")
+  let eff_same_acct = ConfigureEffect::{
+    updated: true,
+    afresh_only: false,
+    by: "test",
+    afresh: None,
+    before: RunShown::{ profile: "a", account: None, pinned: false, runtime: "claude", model: Some("claude-opus-5-6"), effort: None, fast: None, speed: None, tui: false, context: None },
+    after: RunShown::{ profile: "b", account: None, pinned: false, runtime: "claude", model: Some("claude-opus-5-6"), effort: None, fast: None, speed: None, tui: false, context: None },
+  }
+  after_session_configured_with(Some(w), db, owner, "chat", eff_same_acct, OVN_NOW + 4050L)
+  debug_assert(owner.failover.model_downgraded_notified.contains("chat\u{0000}acct-1@example.com\u{0000}claude-opus-5-6"), "same-account configure preserved dedup")
+  let _ = owner.failover.turn_ends.changed_runs.remove("chat")
+  let eff_speed = ConfigureEffect::{
+    updated: true,
+    afresh_only: false,
+    by: "test",
+    afresh: None,
+    before: RunShown::{ profile: "a", account: None, pinned: false, runtime: "claude", model: Some("claude-opus-5-6"), effort: None, fast: None, speed: None, tui: false, context: None },
+    after: RunShown::{ profile: "a", account: None, pinned: false, runtime: "claude", model: Some("claude-opus-5-6"), effort: None, fast: None, speed: Some("fast"), tui: false, context: None },
+  }
+  after_session_configured_with(Some(w), db, owner, "chat", eff_speed, OVN_NOW + 4100L)
+  debug_assert(!owner.failover.model_downgraded_notified.contains("chat\u{0000}acct-1@example.com\u{0000}claude-opus-5-6"), "speed change cleared dedup")
+  let _ = owner.failover.turn_ends.changed_runs.remove("chat")
+
+  // Handover shutdown drain persists already-queued ModelDowngraded for active turns (including Pi warm slots
+  // whose shared `warm.stop` and `warm.leave` are both cancelled during handover) while rejecting user-stopped turns.
+  let run_ho = Running::{ ..nac_fake_running("a", "chat", 1L), turn: "turn-handover" }
+  owner.active.set("chat", run_ho)
+  record_turn_account_key(Some(w), db, owner, "chat", run_ho.turn, "a", "claude")
+  let before_ho = md_notices(db, "chat").length()
+  drain_stopping_request(Some(w), db, owner, Request::ModelDowngraded("chat", run_ho.turn, "claude-opus-5-6", "claude-opus-4-8"))
+  drain_stopping_request(Some(w), db, owner, Request::ModelDowngraded("chat", run_ho.turn, "claude-opus-5-6", "claude-opus-4-8"))
+  debug_assert(md_notices(db, "chat").length() == before_ho + 1, "shutdown drain persists queued ModelDowngraded once for active handover turn")
+  drain_stopping_request(Some(w), db, owner, Request::ModelRecovered("chat", run_ho.turn, "claude-opus-5-6", "claude-opus-5-6"))
+  debug_assert(!owner.failover.model_downgraded_notified.contains("chat\u{0000}acct-1@example.com\u{0000}claude-opus-5-6"), "shutdown drain applies queued ModelRecovered")
+  // Pi handover: warm.leave and warm.stop (shared with run.stop) are both cancelled while owner.stopping is unset.
+  let pi_box : host_runtime::Mailbox[WarmTurn] = match host_runtime::Mailbox::new(4) { Ok(b) => b; Err(e) => panic(e) }
+  let pi_warm = WarmRunner::{
+    id: "pi-chat",
+    stamp: run_ho.turn,
+    signature: "",
+    box: pi_box,
+    stop: run_ho.stop,
+    leave: host_runtime::CancelToken::new(),
+    joined: Channel::new(1),
+    told: Channel::new(1),
+    idle_at: -1L,
+    holding_background: false,
+    no_local_tools: false,
+    lease: None,
+    claude_artifacts: true,
+    recycle_on_end: false,
+    is_takeover: false,
+    claude_disable_subagents: false,
+  }
+  owner.warm.set("chat", pi_warm)
+  host_runtime::cancel(pi_warm.leave)
+  host_runtime::cancel(pi_warm.stop)
+  drain_stopping_request(Some(w), db, owner, Request::ModelDowngraded("chat", run_ho.turn, "claude-opus-5-6", "claude-opus-4-8"))
+  debug_assert(md_notices(db, "chat").length() == before_ho + 2, "shutdown drain persists queued Pi ModelDowngraded after handover leave+stop")
+  drain_stopping_request(Some(w), db, owner, Request::ModelRecovered("chat", run_ho.turn, "claude-opus-5-6", "claude-opus-5-6"))
+  let _ = owner.warm.remove("chat")
+  pi_warm.box.release(w)
+  drain_stopping_request(Some(w), db, owner, Request::ModelDowngraded("chat", run_ho.turn, "claude-opus-5-6", "claude-opus-4-8"))
+  debug_assert(md_notices(db, "chat").length() == before_ho + 2, "shutdown drain rejects ModelDowngraded for cancelled non-handover turn")
+
+  // User stop clears dedup and rejects late events; superseded/moved/archived turns rejected.
+  let run_pre_stop = Running::{ ..nac_fake_running("a", "chat", 1L), turn: run_a_again.turn }
+  owner.active.set("chat", run_pre_stop)
+  record_turn_account_key(Some(w), db, owner, "chat", run_pre_stop.turn, "a", "claude")
+  debug_assert(model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run_pre_stop.turn, "claude-opus-5-6", "claude-opus-4-8", OVN_NOW + 4150L), "re-populated before stop")
+  let jobs = abp_jobs(dir)
+  match stop_session_at(db, owner, "chat", jobs, OVN_NOW + 4200L, fn() -> Result[Unit, (Int, String)] { Ok(()) }) {
+    Ok(_) => ()
+    Err((_, e)) => panic("stop_session_at failed: " + e)
+  }
+  debug_assert(owner.failover.model_downgraded_notified.length() == 0, "user stop cleared dedup")
+  debug_assert(!model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run_a_again.turn, "claude-opus-5-6", "claude-opus-4-8", OVN_NOW + 4300L), "cancelled turn rejected")
+  let _ = owner.stopping.remove("chat")
+  let run_after_stop = Running::{ ..nac_fake_running("a", "chat", 1L), turn: "turn-after-stop" }
+  owner.active.set("chat", run_after_stop)
+  record_turn_account_key(Some(w), db, owner, "chat", run_after_stop.turn, "a", "claude")
+  let count_before_gone = md_notices(db, "chat").length()
+  let _ = db.run("UPDATE sessions SET ws='handed:st2' WHERE key='chat'", [])
+  debug_assert(!model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run_after_stop.turn, "claude-opus-5-6", "claude-opus-4-8", OVN_NOW + 4700L), "moved-away session rejected")
+  let _ = db.run("UPDATE sessions SET ws=NULL, archived_at=?1 WHERE key='chat'", [sql_db::int64_to_json(OVN_NOW + 4750L)])
+  debug_assert(!model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run_after_stop.turn, "claude-opus-5-6", "claude-opus-4-8", OVN_NOW + 4800L), "archived session rejected")
+  debug_assert(md_notices(db, "chat").length() == count_before_gone, "no notices written for moved/archived session")
   engine.close()
 }

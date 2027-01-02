@@ -408,6 +408,13 @@ fn after_session_configured_with(
   let runtime_changed = was.runtime != now.runtime
   let mode_changed = was.tui != now.tui
   let agent_changed = runtime_changed || mode_changed || was.model != now.model || was.effort != now.effort
+  let speed_changed = was.chosen_speed() != now.chosen_speed()
+  let account_changed = profile_changed &&
+  resolve_downgrade_account_key(w_opt, db, owner, was.profile, was.runtime) !=
+  resolve_downgrade_account_key(w_opt, db, owner, now.profile, now.runtime)
+  if agent_changed || speed_changed || context_changed || account_changed {
+    clear_model_downgraded_notified(owner, key)
+  }
   let announce = agent_changed || was.chosen_speed() != now.chosen_speed()
   let switching = now_switch && (announce || acp_switch) && can_switch_now_run(db, owner, key)
   if !switching {
