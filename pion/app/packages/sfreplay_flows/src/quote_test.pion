@@ -21,7 +21,6 @@ test "11-quote" {
     f.tap("icon:arrow-up", loc="src/sfreplay/flows/quote_test.mbt:14:5-14:27@stillfail")
     f.run_for(sfbase::flight_ms)
     f.see_n(2, "这句话会被引用 085022", loc="src/sfreplay/flows/quote_test.mbt:16:5-16:33@stillfail")
-    f.see("icon:archive", loc="src/sfreplay/flows/quote_test.mbt:17:5-17:26@stillfail")
     // (the list come to rest on its way to its end first: held while it still moves, the words go from under the finger)
     f.run_for(ui::row_size_ms)
     f.hold("这句话会被引用 085022", ui::long_press_ms, loc="src/sfreplay/flows/quote_test.mbt:20:5-20:48@stillfail")

@@ -23,7 +23,6 @@ test "73-pick-words" {
     f.run_for(sfbase::flight_ms)
     // the agent's post under the person's words (the same words in both)
     f.see_n(2, "选词测试 201409", loc="src/sfreplay/flows/pick_words_test.mbt:19:5-19:30@stillfail")
-    f.see("icon:archive", loc="src/sfreplay/flows/pick_words_test.mbt:20:5-20:26@stillfail")
     // (the list come to rest on its way to its end first: held while it still moves, the words go from under the finger)
     f.run_for(sfbase::flight_ms)
     f.hold("可以单独选中的词语", ui::long_press_ms, loc="src/sfreplay/flows/pick_words_test.mbt:23:5-23:43@stillfail")

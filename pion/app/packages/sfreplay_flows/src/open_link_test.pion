@@ -28,12 +28,6 @@ test "75-open-link" {
     // (what the link opens asked of the core first, as Android's AppState.openLink: not one of still.fail's, the system's)
     f.answered("link.parse", 1, loc="src/sfreplay/flows/open_link_test.mbt:20:5-20:32@stillfail")
     f.check(collections::arr_iter(f.t.opened()).any(fn(u) { u.starts_with("https://example.com/e2e/") }), "the link not opened: \{repr_array(collections::arr_map(f.t.opened(), fn(x) { utf16::debug_quote(x) }))}")
-    // the agent's turn over: the bar offering to archive the chat comes in, to the end it sets out
-    f.see("icon:archive", loc="src/sfreplay/flows/open_link_test.mbt:23:5-23:26@stillfail")
-    let rest = f.t.rest_of("bar-archive/")
-    if rest > f.t.time() {
-      f.run_to(fn() { rest }, loc="src/sfreplay/flows/open_link_test.mbt:26:7-26:30@stillfail")
-    }
     f.end()
   })
 }

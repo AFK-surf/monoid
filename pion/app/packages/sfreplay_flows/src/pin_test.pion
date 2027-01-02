@@ -31,11 +31,6 @@ test "27-pin" {
     f.run_to(sf::presented_rest, loc="src/sfreplay/flows/pin_test.mbt:28:5-28:33@stillfail")
     // the bottom bar at its end
     f.run_to(sfapp::bar_rest, loc="src/sfreplay/flows/pin_test.mbt:30:5-30:30@stillfail")
-    // the test chat ended all done: the bar's 归档 comes in meanwhile, to the end it sets out
-    let rest = f.t.rest_of("bar-archive/")
-    if rest > f.t.time() {
-      f.run_to(fn() { rest }, loc="src/sfreplay/flows/pin_test.mbt:34:7-34:30@stillfail")
-    }
     f.end()
   })
 }
