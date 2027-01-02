@@ -1297,6 +1297,9 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   p.ways_sync.relay.load(data,clock_now_ms(w))
   p.members.serving_on_trace = on_trace
   p.members.on_serving = on_serving
+  if sessions_ready_gate.is_some() && p.hub.inbox_store.is_active() && p.hub.inbox_store.db_path != "" && station_sys::stat_raw(p.hub.inbox_store.db_path).is_some() {
+    p.hub_preload_before_gate(clock_ms(), clock_now_ms(w) / 1000L)
+  }
   let t_pre_gate=clock_ms()
   match on_pre_gate { Some(ch) => { let _ = ch.try_send(true) }; None => () }
   let mut eff_startup : Option[StartupTimings] = startup
@@ -1325,6 +1328,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     None => ()
   }
   p.hub.inbox_db_ms=0L
+  let hub_preload_ms=clamp_nonneg_ms(p.hub.hub_preload_ms)
   let t_hub_change_0=clock_ms()
   p.hub_on_change(t_hub_change_0,clock_now_ms(w)/1000L)
   let hub_change_ms=clamp_nonneg_ms(clock_ms()-t_hub_change_0)
@@ -1355,7 +1359,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       let hub_init_ms = clamp_nonneg_ms(t_pre_gate - t_store) + clamp_nonneg_ms(started_ms - t_post_gate)
       let presence_init_ms = clamp_nonneg_ms(t_pre_gate - t_p0) + clamp_nonneg_ms(started_ms - t_post_gate)
       let total_ms = clamp_nonneg_ms(started_ms - st.start_mono_ms)
-      let _ = send(build_handover_trace_payload(st, cloud_store_ms, hub_init_ms, presence_init_ms, total_ms, ways_ms=ways_ms, hub_change_ms=hub_change_ms, inbox_db_ms=inbox_db_ms))
+      let _ = send(build_handover_trace_payload(st, cloud_store_ms, hub_init_ms, presence_init_ms, total_ms, ways_ms=ways_ms, hub_change_ms=hub_change_ms, inbox_db_ms=inbox_db_ms, hub_preload_ms=hub_preload_ms))
     }
     _ => ()
   }

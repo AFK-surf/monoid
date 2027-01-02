@@ -768,7 +768,8 @@ fn Plane::mesh_tick_bind_timed(self : Plane, env : BindEnv, now : Int64, secs : 
     if self.mesh_bind_eligible() {
       if env.dscp_refused!="" { self.bind_failed(env.dscp_refused,now) } else {
         let t_builds=clock_ms()
-        let builds_res=self.members.builds.ensure_loaded_checked(self.client.store,secs)
+        let shared_db=self.hub.inbox_store.borrowed_db_for(db_path_of(self.client.store))
+        let builds_res=self.members.builds.ensure_loaded_checked(self.client.store,secs,shared_db=shared_db)
         stat.record("builds",clock_ms()-t_builds)
         match builds_res {
           Err(why) => self.bind_failed(why,now)
