@@ -66,6 +66,25 @@ test "winter_snow_ball_held_still_never_grows" {
   ws_check(b.r == 4.0 && b.x == 400.0, "as it was: r=\{b.r} x=\{b.x}")
 }
 
+test "winter_snow_ball_drawn_smaller_than_it_is_its_face_turns_as_far_as_it_goes" {
+  let on = ws_test_track()
+  let wide = WsTrack::{ ..on, x: -100000.0, w: 200000.0, snow_from: 200000.0 }
+  let h = FixedArray::make(ws_cells, on.rest)
+  let b = WsBall::new("k", 0.0)
+  b.r = 500.0
+  b.most = 180.0
+  let rng = WsRng::{ s: 7 }
+  let x0 = b.x
+  let turn0 = b.turn
+  for _k in 0..<2400 {
+    b.step(wide, b.x + 200.0, h, rng, 0.0, fn(_, _, _) { }) |> ignore
+  }
+  let went = b.x - x0
+  ws_check(b.shown() == 180.0 && went > 100.0, "drawn as big as its room, and rolled: shown=\{b.shown()} went=\{went}")
+  // (no slipping: the arc its drawn face turns through is the way it went)
+  ws_check(((b.turn - turn0) * b.shown() - went).abs() < went * 1.0e-6, "its face turned \{(b.turn - turn0) * b.shown()} for \{went}")
+}
+
 test "winter_snow_ball_the_bigger_the_longer_it_takes_to_go_and_to_stop" {
   let on = ws_test_track()
   let wide = WsTrack::{ ..on, x: -100000.0, w: 200000.0, snow_from: 200000.0 }
@@ -409,8 +428,12 @@ test "winter_snow_ball_bigger_than_its_window_it_still_grows_and_says_how_it_got
   let rig = ws_ball_rig("ball-over", top=80.0, h=150.0)
   let said = fn(key : String) { collections::arr_iter(rig.t.words()).any(fn(w) { w.5 > 0.05 && w.0 == sf::t(key) }) }
   rig.roll_to(400L)
+  // (drawn whole and round: the room over the control, (80 - 8) / 2, is under the least it is given, so as big as that, worked out up to twice as big)
   let u = rig.spy.ball_u
-  ws_check(u[4] * 2.0 > 399.0 && u[1] <= 224.0, "of one bigger than the window what it shows is drawn: r=\{u[4]} high=\{u[1]}")
+  let s = u[4] / ws_ball_room_least
+  ws_check((u[0] - u[1]).abs() < 1.0e-6, "all of its box drawn, never cut: \{u[0]} x \{u[1]}")
+  ws_check((s - 2.0).abs() < 1.0e-6, "as big as its room, twice as fine: look=\{u[4]}")
+  ws_check((u[2] - u[3]).abs() < 1.0e-6 && (u[2] * 2.0 - u[0]).abs() < 1.0e-6, "its middle the middle of its box: \{u[2]} \{u[3]}")
   ws_check(rig.spy.ball_px <= 1280 * 1280 + 4000, "in no more pixels: \{rig.spy.ball_px}")
   ws_check(!said("web-main.snowball.slipped") && !said("web-main.snowball.rolledOff"), "nothing of its getting away yet")
   rig.on(400.0, 720.0, 60.0)
@@ -524,6 +547,49 @@ test "winter_snow_ball_its_picture_is_copied_or_downloaded" {
   ws_spy_cleanup()
 }
 
+test "winter_snow_ball_its_picture_is_as_big_as_it_got" {
+  // (each ten times bigger as much bigger again: 700 and 5000, 5000 and 50000 told apart alike)
+  let r = fn(size : Int64) { ws_share_ball_shown(size) }
+  ws_check(r(100L) == ws_share_ball_least && r(50L) == ws_share_ball_least, "the least that counts: \{r(100L)}")
+  ws_check(r(700L) < r(5000L) && r(5000L) < r(50000L) && r(50000L) < r(1000000L), "bigger the bigger it got")
+  ws_check((r(1000L) - r(100L) - (r(10000L) - r(1000L))).abs() < 1.0e-9, "by as much each ten times")
+  ws_check(r(50000L) > r(700L) * 2.0, "tens of thousands more than twice 700: \{r(50000L)} \{r(700L)}")
+  // (700: all of it, lying on the snow under the words; tens of thousands: wider than the picture)
+  let mid = ws_share_ball_mid(r(700L))
+  ws_check(mid + r(700L) == ws_share_snow_y + ws_share_ball_sinks && mid - r(700L) >= ws_share_ball_top, "700 lies on the snow")
+  ws_check(r(50000L) * 2.0 > ws_share_w, "tens of thousands fill it across: \{r(50000L)}")
+  for size in [100L, 700L, 5000L, 50000L, 9007199254740991L] {
+    ws_check(ws_share_ball_mid(r(size)) - r(size) >= ws_share_ball_top - 1.0e-9, "under the words at \{size}")
+    ws_check(r(size) <= ws_share_ball_most, "no bigger than the most at \{size}")
+  }
+  // (the pines beside it all there by 700; by 5000 they would show only round its edge, so none of them, star nor light)
+  ws_check(ws_share_pines_seen(r(700L)) == 1.0 && ws_share_pines_seen(r(5000L)) == 0.0 && ws_share_pines_seen(r(50000L)) == 0.0, "pines beside it: \{ws_share_pines_seen(r(700L))} \{ws_share_pines_seen(r(5000L))}")
+  // (drawn so: the ball's own texture bigger for the bigger one)
+  sf::set_words(sfbase::fill)
+  let spy = WsGpuSpy::new()
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      spy.install()
+      sf::presented_nodes(root)
+    },
+    w=800.0,
+    h=700.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_ball_wbtest_test.pion@stillfail",
+  )
+  let px : Array[Int] = []
+  for size in [700L, 5000L, 50000L] {
+    ws_share_open(WsShare::{ key: "k", size, best: size, r: size.to_double() * 0.5, turn: 2.0 })
+    t.run_for(600.0)
+    px.push(spy.ball_px)
+    sf::close_presented_of(sf::last_presented())
+    t.run_for(600.0)
+  }
+  ws_check(px[0] > 0 && px[0] < px[1] && px[2] > px[0], "its pixels: \{px[0]} \{px[1]} \{px[2]}")
+  ws_spy_cleanup()
+}
+
 test "winter_snow_ball_its_picture_in_a_browser" {
   sf::set_words(sfbase::fill)
   let spy = WsGpuSpy::new()
@@ -576,5 +642,361 @@ test "winter_snow_ball_its_picture_in_a_browser" {
   host.drawn_pixels_of = was
   ext.layer_render = was_render
   hostapi::set_layer_read_hook(fn(_, _, _) { 0 })
+  ws_spy_cleanup()
+}
+
+test "winter_snow_earth_mask_decodes_natural_earth_coastlines" {
+  let rgba = ws_earth_rgba()
+  let total = ws_earth_w * ws_earth_h
+  ws_check(rgba.length() == total * 4, "512x256 RGBA size: \{rgba.length()}")
+  let mut land = 0
+  for i in 0..<total {
+    if rgba[i * 4 + 2].to_int() > 127 {
+      land += 1
+    }
+    ws_check(rgba[i * 4 + 3].to_int() == 255, "opaque alpha")
+  }
+  let frac = land.to_double() / total.to_double()
+  ws_check(frac > 0.25 && frac < 0.40, "earth land fraction ~33%: \{frac}")
+  let bj_x = ((116.0 + 180.0) / 360.0 * ws_earth_w.to_double()).to_int()
+  let bj_y = ((90.0 - 40.0) / 180.0 * ws_earth_h.to_double()).to_int()
+  ws_check(rgba[(bj_y * ws_earth_w + bj_x) * 4 + 2].to_int() == 255, "East Asia land")
+  let pac_x = ((-160.0 + 180.0) / 360.0 * ws_earth_w.to_double()).to_int()
+  let pac_y = ((90.0 - 0.0) / 180.0 * ws_earth_h.to_double()).to_int()
+  ws_check(rgba[(pac_y * ws_earth_w + pac_x) * 4 + 2].to_int() == 0, "central Pacific ocean")
+}
+
+test "winter_snow_world_camera_lifecycle_resize_and_no_repaint_on_new_message" {
+  ws_check(ws_world_stage(1000.0) == 0.0 && ws_world_stage(10000.0) > 0.99 && ws_world_stage(10000.0) < 1.01 && ws_world_stage(100000.0) == 2.0, "stage log10")
+  ws_check(ws_cam_far(1000.0) == 0.0 && ws_cam_far(10000.0) > 0.0 && ws_cam_far(10000.0) < 1.0 && ws_cam_far(50000.0) == 1.0, "cam_far monotonic")
+  sf::set_words(sfbase::fill)
+  sfbase::christmas_recap_feature.set(true)
+  let spy = WsGpuSpy::new()
+  let msg = signals::signal("hello")
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      spy.install()
+      snowball_world_node(root)
+      root.box(
+        fn(app) {
+          snowball_camera_node(app)
+          app.words(msg, loc=ws_loc) |> ignore
+        },
+        loc=ws_loc,
+      ).fill() |> ignore
+    },
+    w=800.0,
+    h=600.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_ball_wbtest_test.pion@stillfail",
+  )
+  let world = ws_world.untracked()
+  world.cam.set(ws_cam_whole)
+  t.run_for(100.0)
+  let base_sh = ui::shader_live_count()
+  let base_tgt = ui::shader_target_live_count()
+  ws_check(spy.compiles == 0 && spy.runs == 0, "idle s=1 mounts no world shader: c=\{spy.compiles} r=\{spy.runs}")
+  world.cam.set(WsCam::{ s: 0.25, px: 400.0, py: 520.0, sx: 400.0, sy: 480.0, size: 5000.0, travel: 120.0 })
+  t.run_for(100.0)
+  ws_check(spy.compiles == 1 && spy.runs >= 1, "world mounts when s<1: c=\{spy.compiles} r=\{spy.runs}")
+  ws_check(ui::shader_live_count() > base_sh && ui::shader_target_live_count() > base_tgt, "world shader and earth+out targets alive")
+  spy.reset_counts()
+  msg.set("new message arrived while rolling")
+  t.run_for(100.0)
+  ws_check(spy.runs == 0, "new message while rolling must not repaint world: runs=\{spy.runs}")
+  t.resize(960.0, 720.0)
+  t.run_for(100.0)
+  ws_check(spy.runs >= 1 && spy.last_u.length() >= 2 && spy.last_u[0] == 960.0 && spy.last_u[1] == 720.0, "resize while rolling updates world")
+  match ws_app_box(world, world.cam.untracked()) {
+    Some((_, _, aw, ah)) => ws_check((aw - 960.0).abs() < 1.0 && (ah - 720.0).abs() < 1.0, "app box tracks resize: \{aw}x\{ah}")
+    None => ws_check(false, "expected app box while s<1")
+  }
+  world.cam.set(ws_cam_whole)
+  t.run_for(100.0)
+  ws_assert_gpu_baseline(base_sh, base_tgt, "world-release")
+  world.cam.set(WsCam::{ s: 0.1, px: 400.0, py: 520.0, sx: 400.0, sy: 450.0, size: 20000.0, travel: 200.0 })
+  t.run_for(50.0)
+  let balls = WsBalls::new(0)
+  balls.clear(world)
+  t.run_for(100.0)
+  ws_check(world.cam.untracked() == ws_cam_whole, "clear resets cam to whole")
+  ws_assert_gpu_baseline(base_sh, base_tgt, "world-reduced-clear")
+  sfbase::christmas_recap_feature.set(false)
+  ws_spy_cleanup()
+}
+
+test "winter_snow_world_camera_tracks_app_across_frames_without_feedback_drift" {
+  sf::set_words(sfbase::fill)
+  sfbase::christmas_recap_feature.set(true)
+  let spy = WsGpuSpy::new()
+  let mut app_ref : Option[view::View] = None
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      spy.install()
+      snowball_world_node(root)
+      root.box(
+        fn(app) {
+          app_ref = Some(app)
+          snowball_camera_node(app)
+        },
+        loc=ws_loc,
+      ).fill() |> ignore
+    },
+    w=390.0,
+    h=844.0,
+    platform=2,
+    loc="src/sfnoel/winter_snow_ball_wbtest_test.pion@stillfail",
+  )
+  let app = match app_ref {
+    Some(v) => v
+    None => panic("no app")
+  }
+  let world = ws_world.untracked()
+  world.cam.set(ws_cam_whole)
+  t.frame()
+  // Step continuously across 40 frames from s=0.95 down to s=0.02 (simulating real rolling).
+  for k in 0..<40 {
+    let frac = k.to_double() / 39.0
+    let s = 0.95 * (0.02 / 0.95).pow(frac)
+    let px = 200.0
+    let py = 782.0
+    let sx = 195.0
+    let sy = 782.0 - 150.0 * frac
+    let size = 400.0 * (50000.0 / 400.0).pow(frac)
+    world.cam.set(WsCam::{ s, px, py, sx, sy, size, travel: k.to_double() * 8.0 })
+    t.frame()
+    let exp_x = sx - px * s
+    let exp_y = sy - py * s
+    let (dx, dy, _, _) = app.placed_window_now()
+    ws_check((dx - exp_x).abs() < 0.5 && (dy - exp_y).abs() < 0.5, "frame \{k} s=\{s}: app drawn=(\{dx},\{dy}) expected=(\{exp_x},\{exp_y})")
+    ws_check(spy.last_u.length() >= 8, "world uniforms present")
+    ws_check(
+      (spy.last_u[4] - exp_x).abs() < 0.5 &&
+      (spy.last_u[5] - exp_y).abs() < 0.5 &&
+      (spy.last_u[6] - (exp_x + 390.0 * s)).abs() < 0.5 &&
+      (spy.last_u[7] - (exp_y + 844.0 * s)).abs() < 0.5,
+      "frame \{k} s=\{s}: world box=(\{spy.last_u[4]},\{spy.last_u[5]},\{spy.last_u[6]},\{spy.last_u[7]}) expected=(\{exp_x},\{exp_y})",
+    )
+  }
+  // Mid-roll resize must still track without drift.
+  t.resize(500.0, 900.0)
+  let s2 = 0.12
+  world.cam.set(WsCam::{ s: s2, px: 250.0, py: 820.0, sx: 250.0, sy: 650.0, size: 12000.0, travel: 400.0 })
+  t.frame()
+  let ex2 = 250.0 - 250.0 * s2
+  let ey2 = 650.0 - 820.0 * s2
+  let (dx2, dy2, _, _) = app.placed_window_now()
+  ws_check((dx2 - ex2).abs() < 0.5 && (dy2 - ey2).abs() < 0.5, "post-resize drawn=(\{dx2},\{dy2}) expected=(\{ex2},\{ey2})")
+  ws_check(
+    (spy.last_u[6] - (ex2 + 500.0 * s2)).abs() < 0.5 && (spy.last_u[7] - (ey2 + 900.0 * s2)).abs() < 0.5,
+    "post-resize world box=(\{spy.last_u[4]},\{spy.last_u[5]},\{spy.last_u[6]},\{spy.last_u[7]})",
+  )
+  world.cam.set(ws_cam_whole)
+  t.frame()
+  sfbase::christmas_recap_feature.set(false)
+  ws_spy_cleanup()
+}
+
+test "winter_snow_drop_large_ball_falls_visibly_not_in_one_frame" {
+  let d = WsDrop::{ x: 200.0, y: 500.0, vx: 30.0, vy: 0.0, r: 140.0, look: 45000.0, turn: 0.0 }
+  let mut frames = 0
+  while d.y - d.r <= 864.0 && frames < 180 {
+    d.fall(1.0 / 60.0)
+    frames += 1
+  }
+  ws_check(frames >= 25 && frames <= 120, "90k ball visibly falls across frames: \{frames}")
+}
+
+test "winter_snow_share_six_and_seven_digit_scores_clear_moon" {
+  // Moon on 360x440 share card sits at x = 288 +/- 23.4 (left edge 264.6).
+  for score in [100000L, 999999L, 1234567L] {
+    let big = ws_share_score_font(score)
+    let right = 28.0 + 0.64 * score.to_string().length().to_double() * big
+    ws_check(big >= 32.0 && right <= 245.0, "score \{score} font=\{big} right=\{right} must clear moon at 264.6")
+  }
+}
+
+test "winter_snow_world_mounts_when_prefs_arrive_after_tree" {
+  sf::set_words(sfbase::fill)
+  sfbase::christmas_recap_feature.set(false)
+  let spy = WsGpuSpy::new()
+  let app_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      spy.install()
+      snowball_world_node(root)
+      root.box(
+        fn(app) {
+          app_ref.v = Some(app)
+          snowball_camera_node(app)
+        },
+        loc=ws_loc,
+      ).fill() |> ignore
+    },
+    w=800.0,
+    h=400.0,
+    platform=2,
+    loc="src/sfnoel/winter_snow_ball_wbtest_test.pion@stillfail",
+  )
+  let world = ws_world.untracked()
+  world.cam.set(ws_cam_whole)
+  t.run_for(100.0)
+  ws_check(spy.compiles == 0, "off before prefs")
+  sfbase::christmas_recap_feature.set(true)
+  t.run_for(100.0)
+  world.cam.set(WsCam::{ s: 0.25, px: 400.0, py: 360.0, sx: 400.0, sy: 360.0, size: 5000.0, travel: 0.0 })
+  t.run_for(100.0)
+  let r = match app_ref.v {
+    Some(v) => v.rect()
+    None => (0.0, 0.0, 0.0, 0.0)
+  }
+  ws_check(spy.compiles == 1 && (r.0 - 300.0).abs() < 0.5 && (r.2 - 200.0).abs() < 0.5, "late prefs: compiles=\{spy.compiles} app=\{r.0},\{r.1},\{r.2},\{r.3}")
+  world.cam.set(ws_cam_whole)
+  t.run_for(50.0)
+  sfbase::christmas_recap_feature.set(false)
+  ws_spy_cleanup()
+}
+
+test "winter_snow_world_camera_respects_root_side_insets" {
+  sf::set_words(sfbase::fill)
+  sfbase::christmas_recap_feature.set(true)
+  let spy = WsGpuSpy::new()
+  let app_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      spy.install()
+      root.sides(.Is((59.0, 59.0)), loc=ws_loc) |> ignore
+      snowball_world_node(root)
+      root.box(
+        fn(app) {
+          app_ref.v = Some(app)
+          snowball_camera_node(app)
+        },
+        loc=ws_loc,
+      ).fill() |> ignore
+    },
+    w=800.0,
+    h=400.0,
+    platform=2,
+    loc="src/sfnoel/winter_snow_ball_wbtest_test.pion@stillfail",
+  )
+  let world = ws_world.untracked()
+  world.cam.set(ws_cam_whole)
+  t.run_for(100.0)
+  world.cam.set(WsCam::{ s: 0.25, px: 400.0, py: 360.0, sx: 400.0, sy: 360.0, size: 5000.0, travel: 0.0 })
+  t.run_for(100.0)
+  let r = match app_ref.v {
+    Some(v) => v.rect()
+    None => (0.0, 0.0, 0.0, 0.0)
+  }
+  // laid out at 59..741; about px=400: left = 400 - (400 - 59) * 0.25 = 314.75, width = 682 * 0.25 = 170.5
+  ws_check((r.0 - 314.75).abs() < 0.5 && (r.2 - 170.5).abs() < 0.5, "side insets: app=\{r.0},\{r.1},\{r.2},\{r.3}")
+  ws_check(spy.last_u.length() >= 8 && (spy.last_u[4] - 314.75).abs() < 0.5 && (spy.last_u[6] - (314.75 + 170.5)).abs() < 0.5, "world box matches inset app: \{spy.last_u[4]}..\{spy.last_u[6]}")
+  world.cam.set(ws_cam_whole)
+  t.run_for(50.0)
+  sfbase::christmas_recap_feature.set(false)
+  ws_spy_cleanup()
+}
+
+test "winter_snow_ball_tracks_control_move_and_hide_while_camera_back" {
+  for with_cam in [false, true] {
+    sfbase::christmas_recap_feature.set(true)
+    recap_reset()
+    let spy = WsGpuSpy::new()
+    let top = signals::signal(400.0)
+    let t = ui::Tester::new(
+      fn(_) { },
+      tree=fn(root) {
+        spy.install()
+        if with_cam {
+          snowball_world_node(root)
+        }
+        root.box(
+          fn(app) {
+            if with_cam {
+              snowball_camera_node(app)
+            }
+            app.box(
+              fn(b) {
+                b.width(.Is(Some(600.0)), loc=ws_loc).height(.Is(Some(64.0)), loc=ws_loc).margin(.By(fn() { (100.0, top.get(), 0.0, 0.0) }), loc=ws_loc) |> ignore
+                snow_ledge(b, "track-move-\{with_cam}", radius=32.0, tapped=fn() { }, under=fn() { false })
+              },
+              loc=ws_loc,
+            ) |> ignore
+          },
+          loc=ws_loc,
+        ).fill() |> ignore
+        winter_snow_overlay_node(root)
+      },
+      w=800.0,
+      h=500.0,
+      platform=0,
+      loc="src/sfnoel/winter_snow_ball_wbtest_test.pion@stillfail",
+    )
+    t.set_frame_period(16.666666666666668)
+    t.run_for(200.0)
+    let world = ws_world.untracked()
+    world.best.set(0L)
+    let rig = WsBallRig::{ t, spy, world, tapped: signals::ref_new(0), y: 402.0 }
+    rig.roll_to(600L)
+    ws_check(world.cam.untracked().s < 1.0, "with_cam=\{with_cam}: camera pulled back")
+    top.set(340.0)
+    t.run_for(100.0)
+    let py = world.cam.untracked().py
+    ws_check((py - 340.0).abs() < 2.0, "with_cam=\{with_cam}: control moved to 340 -> py=\{py}")
+    top.set(2000.0)
+    t.run_for(100.0)
+    let in_hand = world.score.untracked().shown && world.score.untracked().let_go is None
+    ws_check(!in_hand, "with_cam=\{with_cam}: control hidden offscreen releases ball")
+    t.release(400.0, 402.0)
+    t.run_for(5000.0)
+    if sf::presenting() {
+      rig.put_away()
+    }
+    sfbase::christmas_recap_feature.set(false)
+    t.draw()
+    ws_spy_cleanup()
+  }
+}
+
+test "winter_snow_world_quality_scales_with_budget_tier" {
+  let q0 = ws_world_quality(390.0, 844.0, 0)
+  let q1 = ws_world_quality(390.0, 844.0, 1)
+  let q2 = ws_world_quality(390.0, 844.0, 2)
+  ws_check(q0 == 2.0 && q1 == 1.5 && q2 == 1.0, "quality tiers: \{q0}, \{q1}, \{q2}")
+  sf::set_words(sfbase::fill)
+  sfbase::christmas_recap_feature.set(true)
+  let spy = WsGpuSpy::new()
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      spy.install()
+      snowball_world_node(root)
+      root.box(fn(app) { snowball_camera_node(app) }, loc=ws_loc).fill() |> ignore
+    },
+    w=390.0,
+    h=844.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_ball_wbtest_test.pion@stillfail",
+  )
+  let world = ws_world.untracked()
+  world.budget_tier.set(0)
+  world.cam.set(WsCam::{ s: 0.25, px: 195.0, py: 780.0, sx: 195.0, sy: 650.0, size: 5000.0, travel: 0.0 })
+  t.run_for(100.0)
+  ws_check(spy.last_u.length() >= 3 && (spy.last_u[2] - 2.0).abs() < 0.01, "tier 0 q=\{spy.last_u[2]}")
+  world.budget_tier.set(1)
+  t.run_for(100.0)
+  ws_check((spy.last_u[2] - 1.5).abs() < 0.01, "tier 1 q=\{spy.last_u[2]}")
+  world.budget_tier.set(2)
+  t.run_for(100.0)
+  ws_check((spy.last_u[2] - 1.0).abs() < 0.01, "tier 2 q=\{spy.last_u[2]}")
+  world.cam.set(ws_cam_whole)
+  world.budget_tier.set(0)
+  t.run_for(50.0)
+  sfbase::christmas_recap_feature.set(false)
   ws_spy_cleanup()
 }
