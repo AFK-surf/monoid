@@ -14,7 +14,7 @@ pub let stt_dashscope_manifest : String =
 #|  "summary": "Turns speech into text as it is spoken with Alibaba Cloud Model Studio's real-time Fun-ASR and Paraformer models.",
 #|  "abi": "monoid-plugin-v1",
 #|  "apiVersions": { "provider.stt": "v1alpha1" },
-#|  "wasm": { "file": "plugin.wasm", "sha256": "443cc2e59c2c9ad9d1b6543f368392bb3bc266de53e06a5e59b7f6ccfd813285", "profile": "core1+bulk+signext" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "9b1e88051991e8816fd1a058a12a315bbd8483a6ccd9e990b1e6935d33c3dc6b", "profile": "core1+bulk+signext" },
 #|  "contributes": { "provider": { "kind": "stt", "mode": "stream", "formats": ["pcm_s16le"], "maxDurationSec": 300 } },
 #|  "capabilities": {
 #|    "ws": { "outbound": ["wss://dashscope.aliyuncs.com/api-ws/v1/inference", "wss://dashscope-intl.aliyuncs.com/api-ws/v1/inference"], "allowPrivateIp": false },
