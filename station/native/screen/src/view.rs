@@ -832,14 +832,10 @@ impl View {
                 }
                 Some(Msg::Keyframe) => {
                     self.force_key = true;
-                    // FallbackCapture is pull-based and honors `force = true` even on a static screen, so always
-                    // wake it (regardless of `fallback_req_inflight`) to deliver a fresh keyframe immediately.
-                    if let Some(fb) = self.fallback.as_ref() {
-                        fb.request(true);
-                        self.fallback_req_inflight = true;
-                    } else if self.service_secure {
+                    if self.service_secure {
                         // ServiceCapture skips unchanged Winlogon frames, so replay `latest` immediately if we have
-                        // one while also requesting a frame when idle.
+                        // one while also requesting a frame when idle. Check before `fallback` so non-SYSTEM stations
+                        // that fell back from WGC still route secure-desktop keyframes to the service capture.
                         if self.latest.is_some() {
                             self.still = !self.fresh;
                             self.fresh = true;
@@ -851,6 +847,11 @@ impl View {
                                 }
                             }
                         }
+                    } else if let Some(fb) = self.fallback.as_ref() {
+                        // FallbackCapture is pull-based and honors `force = true` even on a static screen, so always
+                        // wake it (regardless of `fallback_req_inflight`) to deliver a fresh keyframe immediately.
+                        fb.request(true);
+                        self.fallback_req_inflight = true;
                     } else if self.latest.is_some() {
                         // The same picture again, as a key frame, when the screen does not change.
                         self.still = !self.fresh;
