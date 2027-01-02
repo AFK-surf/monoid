@@ -17,7 +17,11 @@ async function loadStationBundle(): Promise<{
     alarm: () => Promise<void>;
     stationScheduleDue: (next: number | null, gen: number, epoch?: number) => Promise<void>;
     pushMissedSchedule: (station: string, gen: number, current: () => boolean) => Promise<"sent" | "stale" | "skipped">;
-    deliver: (station: string, body: { clearScheduleDueThrough?: number }) => Promise<{ live: boolean }>;
+    deliver: (station: string, body: { clearScheduleDueThrough?: number; frames?: string[]; liveOnly?: boolean }) => Promise<{ live: boolean }>;
+    fetch: (request: Request) => Promise<Response>;
+    connected: (station: string, version: string | null, caps?: string) => Promise<{ frame: string | null; gen: number }>;
+    relayToken: (station: string) => Promise<string>;
+    signMembership?: (...args: unknown[]) => Promise<unknown>;
   };
 }> {
   if (!(globalThis as Record<string, unknown>).WebSocketRequestResponsePair) {
@@ -95,7 +99,7 @@ class FakeSocket {
   sent: string[] = [];
   attachment: Record<string, unknown>;
   closed: { code?: number; reason?: string } | null = null;
-  constructor(attachment: Record<string, unknown>) {
+  constructor(attachment: Record<string, unknown> = {}) {
     this.attachment = attachment;
   }
   deserializeAttachment() {
@@ -304,6 +308,119 @@ test("Station.rpc round-trips, enforces caps/offline/concurrency/size/timeout, a
   await obj.webSocketClose(ws as unknown as WebSocket, 1000);
   const results = await Promise.all(batch);
   for (const r of results) assert.deepEqual(r, { ok: false, status: 503, error: "station_disconnected" });
+});
+
+test("Station.rpc returns 503 station_offline and liveOnly deliver handles open, failed, and opening sockets", async () => {
+  // Open socket: liveOnly delivers and reports live: true.
+  const openWs = new FakeSocket({ station: STATION_ID, caps: "org-rpc", at: Date.now(), gen: 1 });
+  const openObj = await makeStationObject([openWs]);
+  const liveFrame = JSON.stringify({ type: "alert", id: "live-1" });
+  assert.deepEqual(await openObj.deliver(STATION_ID, { frames: [liveFrame], liveOnly: true }), { live: true });
+  assert.deepEqual(openWs.sent, [liveFrame]);
+
+  // Send failure: rpc returns station_offline (not station_disconnected); liveOnly returns live: false; default keeps live: true.
+  const throwingWs = new FakeSocket({ station: STATION_ID, caps: "org-rpc", at: Date.now(), gen: 1 });
+  throwingWs.send = () => {
+    throw new Error("socket send failed");
+  };
+  const throwingObj = await makeStationObject([throwingWs]);
+  assert.deepEqual(
+    await throwingObj.rpc(STATION_ID, { method: "accounts.list", params: { lang: "en" } }, 1_000),
+    { ok: false, status: 503, error: "station_offline" },
+  );
+  assert.deepEqual(await throwingObj.deliver(STATION_ID, { frames: [liveFrame], liveOnly: true }), { live: false });
+  assert.deepEqual(await throwingObj.deliver(STATION_ID, { frames: [liveFrame] }), { live: true });
+
+  // Handshake in flight (#opening > 0, no open socket yet): liveOnly neither queues nor claims live; non-liveOnly still does.
+  const { Station } = await loadStationBundle();
+  const sockets: FakeSocket[] = [];
+  const kv = new Map<string, unknown>();
+  let enterOpening!: () => void;
+  const openingEntered = new Promise<void>((resolve) => {
+    enterOpening = resolve;
+  });
+  let finishOpening!: (val: { frame: string | null; gen: number }) => void;
+  const openingGate = new Promise<{ frame: string | null; gen: number }>((resolve) => {
+    finishOpening = resolve;
+  });
+  const serverWs = new FakeSocket();
+  const clientWs = new FakeSocket();
+  const obj = new Station(
+    {
+      setWebSocketAutoResponse() {},
+      getWebSockets: () => sockets,
+      acceptWebSocket: (ws: FakeSocket) => {
+        sockets.push(ws);
+      },
+      storage: {
+        kv: {
+          get: (k: string) => kv.get(k),
+          put: (k: string, v: unknown) => kv.set(k, v),
+          delete: (k: string) => kv.delete(k),
+        },
+        getAlarm: async () => null,
+        setAlarm: async () => {},
+      },
+    },
+    {
+      DIRECTORY: {
+        getByName: () => ({
+          stationLeft: async () => {},
+          stationState: async () => JSON.stringify({ type: "state", workspaces: [] }),
+        }),
+      },
+    },
+  );
+  obj.connected = async () => {
+    enterOpening();
+    return openingGate;
+  };
+  obj.relayToken = async () => JSON.stringify({ type: "relay_token" });
+  obj.signMembership = async () => null;
+
+  const g = globalThis as Record<string, unknown>;
+  const prevPair = g.WebSocketPair;
+  const prevResponse = g.Response;
+  const RealResponse = globalThis.Response;
+  g.WebSocketPair = class {
+    0 = clientWs;
+    1 = serverWs;
+  };
+  g.Response = class extends RealResponse {
+    override readonly webSocket: WebSocket | null = null;
+    constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: WebSocket }) {
+      if (init?.status === 101) {
+        super(null, { status: 200, headers: init.headers });
+        Object.defineProperty(this, "status", { value: 101 });
+        this.webSocket = init.webSocket ?? null;
+      } else {
+        super(body, init);
+      }
+    }
+    static override json = RealResponse.json;
+  };
+  try {
+    const openingFetch = obj.fetch(
+      new Request("https://station/connect", {
+        headers: { "x-stillfail-station": STATION_ID, "x-stillfail-version": "v1", "x-stillfail-caps": "org-rpc" },
+      }),
+    );
+    await openingEntered;
+    const droppedLiveOnly = JSON.stringify({ type: "alert", id: "live-during-open" });
+    const queuedDefault = JSON.stringify({ type: "alert", id: "queued-during-open" });
+    assert.deepEqual(await obj.deliver(STATION_ID, { frames: [droppedLiveOnly], liveOnly: true }), { live: false });
+    assert.deepEqual(await obj.deliver(STATION_ID, { liveOnly: true }), { live: false });
+    assert.deepEqual(await obj.deliver(STATION_ID, { frames: [queuedDefault] }), { live: true });
+
+    finishOpening({ frame: JSON.stringify({ type: "state", workspaces: [] }), gen: 1 });
+    assert.equal((await openingFetch).status, 101);
+    assert.ok(serverWs.sent.includes(queuedDefault), "default delivery during handshake is replayed");
+    assert.ok(!serverWs.sent.includes(droppedLiveOnly), "liveOnly delivery during handshake is not queued");
+  } finally {
+    if (prevPair === undefined) delete g.WebSocketPair;
+    else g.WebSocketPair = prevPair;
+    g.Response = prevResponse;
+  }
 });
 
 test("Station.rpc times out with 504 outcome_unknown", async () => {
