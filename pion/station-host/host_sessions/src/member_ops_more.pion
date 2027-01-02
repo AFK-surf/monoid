@@ -413,7 +413,7 @@ fn run_get_resources(w : World, stop : host_runtime::CancelToken, data : String,
     return
   }
   let shot = match watch {
-    Some(h) if station_sys::os_name() != "win32" => {
+    Some(h) => {
       let ch : host_runtime::WaitChan[host_http::Reply] = host_runtime::WaitChan::new(1)
       h.want(host_http::Pending::waiting_cancel(ch))
       match ch.recv_until(stop, 30000L) {
@@ -437,7 +437,7 @@ fn start_resources_sse(w : World, s : Scope, stop : host_runtime::CancelToken, d
   }
   let names_json = base_codec::json_stringify(base_codec::json_obj(pairs))
   match watch {
-    Some(h) if station_sys::os_name() != "win32" => {
+    Some(h) => {
       let tok = ask.token()
       let ch = match h.follow(tok) {
         Some(c) => c
