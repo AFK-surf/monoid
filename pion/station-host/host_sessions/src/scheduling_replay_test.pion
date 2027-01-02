@@ -93,7 +93,7 @@ test "replay samples: the world as decided with plugins' signals, none where a c
   let again = prop(sched_decide_with_plugins(None, false, given(prop(line, "world"), prop(line, "policy")), prop(line, "request")), "decision")
   sched_must(base_codec::json_stringify(again) == base_codec::json_stringify(live).replace("pool-claude-lin", book.pseudo("pool-claude-lin")), "replayed as decided live: " + base_codec::json_stringify(again))
   // (a constraint reading an account's id or who asked would say it in its literal: nothing is said)
-  for c in ["account.id != \"pool-claude-lin\"", "req.requester == \"kai@example.com\"", "account[\"profileId\"] != \"x\""] {
+  for c in ["account.id != \"pool-claude-lin\"", "req.requester == \"kai@example.com\"", "account[\"profileId\"] != \"x\"", "req.prefer.affinityKey == \"team-a\""] {
     let named = REPLAY_T_POLICY.replace("{\"name\":\"all\",\"pool\":\"all\"}", "{\"name\":\"all\",\"pool\":\"all\",\"constraints\":[" + base_codec::json_stringify(base_codec::json_str(c)) + "]}")
     sched_must(named != REPLAY_T_POLICY && book.replay_lines("w1", kept.mark(), sched_kept(named).policy()) == "", "fail closed: " + c)
   }

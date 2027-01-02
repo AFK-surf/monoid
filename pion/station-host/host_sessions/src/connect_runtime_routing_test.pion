@@ -40,7 +40,7 @@ fn crr_job(
     raw_allow: raw_allow.to_imm(), route_key: rkey, routed_ts: ev.thread_ts,
     request: "{\"method\":\"connect.event\"}",
     local_item: PendingInboundItem::Direct(ev, None, QuotedSnap::none()),
-    ev, on_done: None, groups: None, plugins: None, shadow: SchedShadow::new(),
+    ev, on_done: None, groups: None, plugins: None, shadow: None,
     policy: SchedPolicy::none(), runtime, model: "", here_refused: "",
     unconfirmed, hand_to, attempt, next, dropping: false, been: [],
   }
@@ -376,7 +376,7 @@ test "connect shadow mode keeps legacy routing and records shadowStats and repla
     author: " lin@example.com ",
   }
   let base = crr_job(plane, box, dir, ev, "", ["edge-east-1", "edge-west-1"], "claude")
-  let job = PeerConnectRouteJob::{ ..base, here: "edge-east-1", policy, shadow }
+  let job = PeerConnectRouteJob::{ ..base, here: "edge-east-1", policy, shadow: Some(shadow) }
   let req = connect_placement_request("gpt", "gpt/oc_1/700.1", "oc_1", "claude", "", requester=ev.author.trim())
   debug_assert(field(req, "requester") == "lin@example.com", "connect_placement_request carries trimmed requester")
   let described : Map[Int, base_codec::Json] = Map::new()

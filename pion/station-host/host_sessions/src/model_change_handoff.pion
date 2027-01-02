@@ -531,7 +531,7 @@ fn settings_submit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
   if base_codec::json_get(args,"runtime").is_none() && base_codec::json_get(args,"model").is_none() { return local(s) }
   let c = match parse_peer_change(args) { Ok(Some(v)) => v; Ok(None) => return local(s); Err(e) => return Some(settings_refused(e.message,args)) }
   if field(c,"runtime") == "acp" || field(c,"profile") != "" || values(prop(c,"profiles")).length() > 0 { return local(s) }
-  let row = match db.first("SELECT ws,connect,runtime,model,profile,profiles,profile_pinned,speed,fast,tui,agy_file_input,context FROM sessions WHERE key=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return local(s) }
+  let row = match db.first("SELECT ws,connect,runtime,model,profile,profiles,profile_pinned,speed,fast,tui,agy_file_input,context,created_by FROM sessions WHERE key=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return local(s) }
   if text_column(row,"runtime") == "acp" || int_column(row,"profile_pinned") != 0L || parse_session_profiles(row).length() > 0 { return local(s) }
   let home = failover_home_ws(Some(w),owner.data).unwrap_or("")
   let ws = optional(text_column(row,"ws")).unwrap_or(home)

@@ -497,7 +497,7 @@ fn SchedShadow::replay_lines(self : SchedShadow, ws : String, mark : String, pol
 
 // What a constraint may not read for its policy's samples to be said: a person, an account's or profile's id, the
 // request's key or the repository it would find cached (or `req`/`account` by index, which could be any of them).
-let SAMPLE_UNSAID : ImmArray[String] = ["requester","profileId","currentAccountId","cacheRepo","req.key","req[","account.id","account["]
+let SAMPLE_UNSAID : ImmArray[String] = ["requester","profileId","currentAccountId","cacheRepo","affinityKey","req.key","req[","account.id","account["]
 
 // Whether a constraint of `policy` reads what a sample says by pseudonym alone (`SAMPLE_UNSAID`).
 fn sched_names_people(policy : base_codec::Json) -> Bool {
@@ -541,8 +541,9 @@ fn SchedShadow::sample_request(self : SchedShadow, request : base_codec::Json) -
 // request as `sample_request` says it, every account but a station's summary bucket (whose id is made up of its
 // station's) and the repositories a station has cached by pseudonym, fair share's count by the requester's; "" where
 // it is larger than `SHADOW_SAMPLE_BYTES_MOST` or there is no salt. A weighted split hashes the key a request names
-// (`sched_core::request_split_key`), here a pseudonym: a sample replays a rule with no split as it was decided, and
-// one with a split by the same shares, not the bucket a name fell in.
+// (`sched_core::request_split_key`), here a pseudonym, and `affinity_hrw` likewise hashes the pseudonymized
+// `prefer.affinityKey`: a sample replays a rule with no split or affinity_hrw as it was decided, and one with a split
+// or affinity_hrw by the same distribution, not the exact bucket a name fell in.
 fn SchedShadow::sample(self : SchedShadow, world : base_codec::Json, request : base_codec::Json, at_ms : Int64, actual : String) -> String {
   if self.salt == "" { return "" }
   let fields : Array[(String,base_codec::Json)] = match world { Obj(f) => f.copy(); _ => return "" }

@@ -1216,8 +1216,10 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       self.new_chat_read_once_k(fn(deliver : (ChooseCreatePlan) -> Unit) -> Unit {
         // (automatic assignment: made where `newChat.place` put it, else asked now and made only here: cc_choose_place.pion)
         let placed = if of_name == "new" && key.length() > 0 {
-          match self.choose_placed_taken(key, station, self.auth.workspace_auth_gen(choose_scope_of(station))) {
-            Some(p) => Some(self.refresh_placement_target(choose_scope_of(station), p))
+          let scope_ws = choose_scope_of(station)
+          let eff_project = choose_place_effective_project(project, folder, base_codec::Json::Null, self.choose_picked_json(scope_ws))
+          match self.choose_placed_taken(key, station, self.auth.workspace_auth_gen(scope_ws), project=eff_project) {
+            Some(p) => Some(self.refresh_placement_target(scope_ws, p))
             None => None
           }
         } else { None }
@@ -1244,7 +1246,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
             }
             Err(e) => ChooseCreatePlan::Fail(e)
           })
-        })
+        }, project=project, folder=folder)
       }, emit)
       later[0] = true
       if now.length() > 0 { Some(now[0]) } else { None }
@@ -1262,7 +1264,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
           Err(e) => protocol::CoreEvent::Err(id, e)
         }
         if later[0] { self.reply_later(ev) } else { now.push(ev) }
-      }, ahead=present::cj_true(params, "ahead"), project=present::cj_text(params, "project"))
+      }, ahead=present::cj_true(params, "ahead"), project=present::cj_text(params, "project"), folder=present::cj_text(params, "folder"))
       later[0] = true
       if now.length() > 0 { Some(now[0]) } else { None }
     }

@@ -199,3 +199,17 @@ test "affinity_hrw is deterministic, neutral when empty, works in strictScorerOr
   let bad = validate_policy_json(parse("{\"version\":1,\"rules\":[{\"id\":\"r\",\"match\":{\"affinityKey\":[\"x\"]}}]}"))
   sched_must(jbool(bad, "ok", true) == false, "affinityKey must not be accepted in rule.match: " + form::json_stringify(bad))
 }
+
+test "prefer.affinityKey is invisible to CEL hard constraints while still driving affinity_hrw" {
+  let world = "{\"targets\":[{\"id\":\"edge-a\",\"cpus\":4},{\"id\":\"edge-b\",\"cpus\":4}],\"accounts\":[]}"
+  let policy = "{\"version\":1,\"rules\":[{\"id\":\"r\",\"stationOnly\":true,\"tiers\":[{\"name\":\"t0\",\"constraints\":[\"req.prefer.affinityKey == 'team-a'\"]}],\"scorers\":[{\"name\":\"affinity_hrw\",\"weight\":100}]}]}"
+  let with_key = decide_json(parse("{\"policy\":" + policy + ",\"world\":" + world + ",\"request\":{\"kind\":\"chat_placement\",\"prefer\":{\"affinityKey\":\"team-a\"}}}"))
+  let without_key = decide_json(parse("{\"policy\":" + policy + ",\"world\":" + world + ",\"request\":{\"kind\":\"chat_placement\"}}"))
+  sched_must(path_str(with_key, "decision.action") == "reject", "affinityKey must not satisfy CEL constraint: " + form::json_stringify(with_key))
+  sched_must(path_str(with_key, "decision.action") == path_str(without_key, "decision.action"), "hard admission identical with or without affinityKey")
+  // Stripping affinityKey removes empty prefer, while preserving sibling prefer fields and keeping affinity_hrw active.
+  let only_aff = request_of(parse("{\"kind\":\"chat_placement\",\"prefer\":{\"affinityKey\":\"team-a\"}}"))
+  sched_must(only_aff.affinity_key == "team-a" && jget(only_aff.raw, "prefer") is None, "empty prefer removed from raw")
+  let with_sibling = request_of(parse("{\"kind\":\"chat_placement\",\"prefer\":{\"affinityKey\":\"team-a\",\"stickyStation\":\"edge-b\"}}"))
+  sched_must(with_sibling.affinity_key == "team-a" && jstr(jfield(with_sibling.raw, "prefer"), "stickyStation", "") == "edge-b" && jget(jfield(with_sibling.raw, "prefer"), "affinityKey") is None, "sibling prefer fields kept")
+}

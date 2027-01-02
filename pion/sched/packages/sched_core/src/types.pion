@@ -723,6 +723,56 @@ pub struct Request {
   affinity_key : String
 }
 
+fn request_raw_without_affinity_key(v : form::Json) -> form::Json {
+  match v {
+    form::Json::Obj(fields) => {
+      let mut has_affinity = false
+      for kv in fields {
+        if kv.0 == "prefer" {
+          match kv.1 {
+            form::Json::Obj(pfields) => {
+              for pkv in pfields {
+                if pkv.0 == "affinityKey" {
+                  has_affinity = true
+                  break
+                }
+              }
+            }
+            _ => ()
+          }
+          break
+        }
+      }
+      if !has_affinity {
+        return v
+      }
+      let out : Array[(String, form::Json)] = []
+      for kv in fields {
+        if kv.0 == "prefer" {
+          match kv.1 {
+            form::Json::Obj(pfields) => {
+              let kept : Array[(String, form::Json)] = []
+              for pkv in pfields {
+                if pkv.0 != "affinityKey" {
+                  kept.push(pkv)
+                }
+              }
+              if kept.length() > 0 {
+                out.push(("prefer", form::Json::Obj(kept)))
+              }
+            }
+            _ => out.push(kv)
+          }
+        } else {
+          out.push(kv)
+        }
+      }
+      form::Json::Obj(out)
+    }
+    _ => v
+  }
+}
+
 pub fn request_of(v : form::Json) -> Request {
   let require = jfield(v, "require")
   let prefer = jfield(v, "prefer")
@@ -735,7 +785,7 @@ pub fn request_of(v : form::Json) -> Request {
       _ => form::Json::Null
     },
     excluded_targets: jstrs(v, "excludedTargets"),
-    raw: v,
+    raw: request_raw_without_affinity_key(v),
     kind: jstr(v, "kind", "chat_placement"),
     key: jstr(v, "key", ""),
     source: jstr(v, "source", ""),

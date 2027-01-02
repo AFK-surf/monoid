@@ -36,6 +36,37 @@ struct ChoosePlacement {
   has_snapshot : Bool
   target : Option[present::StationTarget]
   picked : Option[base_codec::Json]
+  project : Option[String]
+}
+
+/// Effective normalized project for `/scheduling/place` and placement cache matching:
+/// explicit non-empty `project` wins; an explicit `folder` without `project` yields `None` (matching server
+/// `admin.pion` `initial_project`); otherwise falls back to `preview.project` or `picked.p.project`.
+fn choose_place_effective_project(
+  project : Option[String],
+  folder : Option[String],
+  preview : base_codec::Json,
+  picked : base_codec::Json,
+) -> Option[String] {
+  match project {
+    Some(p) if p.trim() != "" => return Some(p.trim())
+    _ => ()
+  }
+  match folder {
+    Some(f) if f.trim() != "" => return None
+    _ => ()
+  }
+  match present::cj_text(preview, "project") {
+    Some(p) if p.trim() != "" => return Some(p.trim())
+    _ => ()
+  }
+  match choose_picked_of(picked) {
+    Some((p, _)) => match present::cj_text(p, "project") {
+      Some(v) if v.trim() != "" => Some(v.trim())
+      _ => None
+    }
+    None => None
+  }
 }
 
 /// What a station said of `/scheduling/place` on its stream now (`PlaceRoute`): its stream's count (`link`, one more
@@ -175,13 +206,17 @@ fn ClientCore::choose_has_profile(self : ClientCore, station : String, id : Stri
 
 /// `placedTaken`: where `newChat.place` put the new chat of key `key`, taken, where that is `station` under the
 /// workspace's permissions it was placed under (`gen`).
-fn ClientCore::choose_placed_taken(self : ClientCore, key : String, station : String, gen : Int) -> Option[ChoosePlacement] {
+fn ClientCore::choose_placed_taken(self : ClientCore, key : String, station : String, gen : Int, project~ : Option[String] = None) -> Option[ChoosePlacement] {
   let p = match self.choose.placements.get(key) {
     Some(x) => x
     None => return None
   }
   self.choose.placements.remove(key)
-  if p.station == station && p.gen == gen { Some(p) } else { None }
+  let want_project = match project {
+    Some(s) if s.trim() != "" => Some(s.trim())
+    _ => None
+  }
+  if p.station == station && p.gen == gen && p.project == want_project { Some(p) } else { None }
 }
 
 fn ClientCore::choose_place_name(self : ClientCore, scope_ws : String, station : String) -> Option[String] {
@@ -238,7 +273,7 @@ fn ClientCore::choose_create_async_commit(self : ClientCore, id : Int64, station
 /// `k` told the station it is to be made on and its name. Not automatic assignment: `station` as it is, nothing asked.
 /// `ahead`: asked as the page's first words or files are put in, before they are sent, to learn the route alone (None
 /// told).
-fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[Option[(String, Option[String])], protocol::CoreError]) -> Unit, ahead? : Bool, project~ : Option[String] = None) -> Unit {
+fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[Option[(String, Option[String])], protocol::CoreError]) -> Unit, ahead? : Bool, project~ : Option[String] = None, folder~ : Option[String] = None) -> Unit {
   let ahead = ahead.unwrap_or(false)
   self.new_chat_read_once_k(fn(deliver : (Result[Option[(String, Option[String])], protocol::CoreError]) -> Unit) -> Unit {
     if of_name != "new" {
@@ -315,7 +350,7 @@ fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : 
       return
     }
     if ahead {
-      self.choose_place_decide(scope_ws, station, key, of_name, fn(_) -> Unit { deliver(Ok(None)) }, ahead=true, project=project)
+      self.choose_place_decide(scope_ws, station, key, of_name, fn(_) -> Unit { deliver(Ok(None)) }, ahead=true, project=project, folder=folder)
       return
     }
     self.choose_place_decide(scope_ws, station, key, of_name, fn(got : Result[ChoosePlacement, protocol::CoreError]) -> Unit {
@@ -326,7 +361,7 @@ fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : 
         }
         Err(e) => deliver(Err(e))
       }
-    }, project=project)
+    }, project=project, folder=folder)
   }, k)
 }
 
@@ -342,7 +377,7 @@ fn ClientCore::choose_route_of(self : ClientCore, at : String) -> ChooseRoute {
 
 /// `placeHere`: `newChat.create` of a key `newChat.place` did not place: asked once, made only where it was to be made,
 /// as placed there (None: not automatic assignment, nothing asked).
-fn ClientCore::choose_place_here(self : ClientCore, station : String, key : String, of_name : String, k : (Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::choose_place_here(self : ClientCore, station : String, key : String, of_name : String, k : (Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit, project~ : Option[String] = None, folder~ : Option[String] = None) -> Unit {
   let scope_ws = choose_scope_of(station)
   self.new_chat_read_once_k(fn(deliver : (Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit) -> Unit {
     if of_name != "new" {
@@ -370,7 +405,7 @@ fn ClientCore::choose_place_here(self : ClientCore, station : String, key : Stri
         }
         Err(e) => deliver(Err(e))
       }
-    })
+    }, project=project, folder=folder)
   }, k)
 }
 
@@ -409,7 +444,7 @@ fn ClientCore::choose_bound_carry(
 /// left to say so where the chat is created. It carries what it runs on there, resolved by the preset itself: the pool's
 /// merged options name no account, so `preview` has lost those it allows. `pm`, `preview` and `picked` are all of when
 /// the scheduler was asked: the preset picked meanwhile is never read.
-fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station : String, pm : base_codec::Json, preview : base_codec::Json, picked : base_codec::Json, gen : Int, target_override? : Option[present::StationTarget] = None, effective_auto : Bool = true) -> Option[ChoosePlacement] {
+fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station : String, pm : base_codec::Json, preview : base_codec::Json, picked : base_codec::Json, gen : Int, target_override? : Option[present::StationTarget] = None, effective_auto : Bool = true, project~ : Option[String] = None) -> Option[ChoosePlacement] {
   guard self.choose_auto_pool_active(scope_ws, station, allow_any=true, allow_bound=true, target_override?=target_override, picked_override=Some(picked), has_picked_override=true) is Some(pool) else { return None }
   let pm_eff = if present::cj_text(pm, "runtime").is_none() && present::cj_text(preview, "runtime") == Some("mar") &&
   (present::chosen_speed(pm) == Some("fast") || present::chosen_speed(pm) == Some("standard") || present::context_of(present::cj_get(pm, "context")).is_some() || present::choice_accounts(pm).0.length() > 0) {
@@ -429,7 +464,7 @@ fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station 
   if there == station || !ready(there) { return None }
   guard self.choose_bound_carry(there, pm_eff, preview, picked) is Some(carry) else { return None }
   let frozen_opt = match target_override { Some(Some(t)) => Some(t); _ => None }
-  Some(ChoosePlacement::{ station: there, policy: false, auto_mode: effective_auto, gen, carry: Some(carry), has_snapshot: true, target: frozen_opt, picked: Some(picked) })
+  Some(ChoosePlacement::{ station: there, policy: false, auto_mode: effective_auto, gen, carry: Some(carry), has_snapshot: true, target: frozen_opt, picked: Some(picked), project })
 }
 
 fn push_place_prefs(fields : Array[(String, base_codec::Json)], sticky : Option[String], avoid : Option[String], station_order : Array[String]) -> Unit {
@@ -446,7 +481,7 @@ fn push_place_prefs(fields : Array[(String, base_codec::Json)], sticky : Option[
 
 /// `decide`: `POST /scheduling/place` asked of the station shown, else of any of the workspace's up (an empty
 /// allowlist leaves the policy its say), and its answer read strictly.
-fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[ChoosePlacement, protocol::CoreError]) -> Unit, ahead? : Bool, project~ : Option[String] = None) -> Unit {
+fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[ChoosePlacement, protocol::CoreError]) -> Unit, ahead? : Bool, project~ : Option[String] = None, folder~ : Option[String] = None) -> Unit {
   let ahead = ahead.unwrap_or(false)
   let shown = if station.length() == 0 { None } else { self.choose_up_in(scope_ws, Some(present::choose_station_id(station))) }
   let asked = self.choose_place_candidate(scope_ws, shown)
@@ -484,7 +519,7 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
       Ok(p) => k(Ok(p))
       Err((e, _, _)) => k(Err(e))
     }
-  }, ahead=ahead, frozen_target=Some(effective_target), effective_auto=effective_auto, explicit_target=Some(explicit_target), project=project)
+  }, ahead=ahead, frozen_target=Some(effective_target), effective_auto=effective_auto, explicit_target=Some(explicit_target), project=project, folder=folder)
 }
 
 fn ClientCore::choose_place_candidate(self : ClientCore, scope_ws : String, shown : Option[base_codec::Json]) -> Option[base_codec::Json] {
@@ -609,6 +644,7 @@ fn ClientCore::choose_place_decide_with_snapshot(
   effective_auto : Bool = true,
   explicit_target? : Option[Bool] = None,
   project~ : Option[String] = None,
+  folder~ : Option[String] = None,
 ) -> Unit {
   let ahead = ahead.unwrap_or(false)
   let lang = self.lang
@@ -689,16 +725,7 @@ fn ClientCore::choose_place_decide_with_snapshot(
     None => present::cj_text(present::cj_at(preview, "presetCopy"), "id")
   }
   match preset { Some(p) => fields.push(("presetId", base_codec::json_str(p))); None => () }
-  let place_project = match project {
-    Some(p) if p.trim() != "" => Some(p.trim())
-    _ => match present::cj_text(picked, "project") {
-      Some(p) if p.trim() != "" => Some(p.trim())
-      _ => match present::cj_text(preview, "project") {
-        Some(p) if p.trim() != "" => Some(p.trim())
-        _ => None
-      }
-    }
-  }
+  let place_project = choose_place_effective_project(project, folder, preview, picked)
   match place_project {
     Some(p) => fields.push(("project", base_codec::json_str(p)))
     None => ()
@@ -723,7 +750,7 @@ fn ClientCore::choose_place_decide_with_snapshot(
     }
     if of_name == "new" && present::cj_text(preview, "model").is_some() {
       if bound_model is Some(pm) {
-        if self.choose_place_bound(scope_ws, station, pm, preview, picked, gen, target_override=Some(effective_target), effective_auto=effective_auto) is Some(moved) { return Ok(moved) }
+        if self.choose_place_bound(scope_ws, station, pm, preview, picked, gen, target_override=Some(effective_target), effective_auto=effective_auto, project=place_project) is Some(moved) { return Ok(moved) }
       } else if self.choose_auto_pool_active(scope_ws, station, allow_any=true, target_override=Some(effective_target), picked_override=Some(picked), has_picked_override=true) is Some(pool) {
         if !auto_pool_has(pool, station) || !self.choose_auto_station_ready(scope_ws, pool, station, preview) {
           let hits = self.choose_auto_matches(pool, preview)
@@ -733,7 +760,7 @@ fn ClientCore::choose_place_decide_with_snapshot(
               let there = row_text(target, "station")
               if there != station {
                 let carry = choose_carry_from_preview(preview, picked)
-                return Ok(ChoosePlacement::{ station: there, policy: false, auto_mode: effective_auto, gen, carry: Some(carry), has_snapshot: true, target: Some(effective_target), picked: Some(picked) })
+                return Ok(ChoosePlacement::{ station: there, policy: false, auto_mode: effective_auto, gen, carry: Some(carry), has_snapshot: true, target: Some(effective_target), picked: Some(picked), project: place_project })
               }
             }
           }
@@ -793,7 +820,7 @@ fn ClientCore::choose_place_decide_with_snapshot(
           None
         }
       }
-      Ok(ChoosePlacement::{ station: fallback_station, policy: false, auto_mode: effective_auto, gen: gen, carry, has_snapshot: true, target: Some(effective_target), picked: Some(picked) })
+      Ok(ChoosePlacement::{ station: fallback_station, policy: false, auto_mode: effective_auto, gen: gen, carry, has_snapshot: true, target: Some(effective_target), picked: Some(picked), project: place_project })
     } else {
       let msg = match self.choose_online(scope_ws) {
         Ok((up, _)) => self.choose_mar_fast_preset_problem(self.choose_auto_pool(up, choose_allowlisted(up)), bound_model)
@@ -841,7 +868,7 @@ fn ClientCore::choose_place_decide_with_snapshot(
           None => match present::cj_text(said, "error") { Some(e) => away_said(e, lang, status).unwrap_or(e); None => status.to_string() }
         }), false, raw_code)))
       } else {
-        k(lift(self.choose_placed(scope_ws, station, said, preview, before, unread, gen, picked, frozen_target=Some(effective_target), effective_auto=effective_auto, explicit_target=Some(explicit_now))))
+        k(lift(self.choose_placed(scope_ws, station, said, preview, before, unread, gen, picked, frozen_target=Some(effective_target), effective_auto=effective_auto, explicit_target=Some(explicit_now), project=place_project)))
       }
     }
   }, on_drop=fn() -> Unit {
@@ -866,6 +893,7 @@ fn ClientCore::choose_placed(
   frozen_target? : Option[present::StationTarget] = None,
   effective_auto : Bool = true,
   explicit_target? : Option[Bool] = None,
+  project~ : Option[String] = None,
 ) -> Result[ChoosePlacement, protocol::CoreError] {
   let mode = match present::cj_get(answer, "mode") { Some(base_codec::Json::Str(m)) => m; _ => "" }
   if !present::cj_is_obj(answer) || !present::cj_true(answer, "ok") || (mode != "off" && mode != "shadow" && mode != "enforce") {
@@ -983,7 +1011,7 @@ fn ClientCore::choose_placed(
   } else {
     effective_target
   }
-  Ok(ChoosePlacement::{ station: there, policy: true, auto_mode: effective_auto, gen: gen, carry: Some(base_codec::json_obj(carry)), has_snapshot: true, target: Some(placed_target), picked: Some(picked) })
+  Ok(ChoosePlacement::{ station: there, policy: true, auto_mode: effective_auto, gen: gen, carry: Some(base_codec::json_obj(carry)), has_snapshot: true, target: Some(placed_target), picked: Some(picked), project })
 }
 
 /// Effective station for a `new:` key: follows `moved` hops only when both origin and destination are readable.
@@ -1289,7 +1317,7 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
   })
   let explicit_target : Option[Bool] = present::cj_bool(pa, "explicitTarget")
   self.new_chat_read_once_k(fn(deliver : (Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])]) -> Unit) -> Unit {
-    self.choose_place_decide_with_snapshot(scope_ws, shown_st, op.client_key, of_name, preview, picked, bound_model, sticky, avoid, station_order, deliver, frozen_target=frozen_target, effective_auto=auto_mode, explicit_target=explicit_target, project=project)
+    self.choose_place_decide_with_snapshot(scope_ws, shown_st, op.client_key, of_name, preview, picked, bound_model, sticky, avoid, station_order, deliver, frozen_target=frozen_target, effective_auto=auto_mode, explicit_target=explicit_target, project=project, folder=folder)
   }, fn(got : Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])]) -> Unit {
     if settled[0] { return }
     settled[0] = true

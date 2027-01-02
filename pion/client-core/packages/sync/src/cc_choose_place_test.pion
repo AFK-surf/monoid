@@ -1120,18 +1120,49 @@ test "async place: stickyStation, avoidStation, and stationOrder use send-time s
 test "newChat.place and async newChat.create send selected project in /scheduling/place request" {
   let rt = effect::Runtime::new()
   let (core, _, oak) = cp_core(rt, ChStation::new())
+  let last_place_body = fn() -> String {
+    let mut found = ""
+    for req in oak.asked {
+      if req.0 == "POST" && req.1 == "/scheduling/place" { found = req.2 }
+    }
+    found
+  }
   let page = ch_new_chat(core, 1)
   let k1 = ch_s(page, "next")
   // 1) Explicit newChat.place with project forwards trimmed project.
   ch_must(ch_call(core, 2, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:proj1\",\"project\":\"  formal-proofs  \"}").is_none(), "asked with project")
   let _ = rt.run_ready()
   ch_must(oak.count("POST", "/scheduling/place") == 1, "one place call")
-  ch_must(oak.asked[0].2.contains("\"project\":\"formal-proofs\""), "newChat.place sends project: " + oak.asked[0].2)
+  ch_must(last_place_body().contains("\"project\":\"formal-proofs\""), "newChat.place sends project: " + last_place_body())
   oak.answer("POST", "/scheduling/place", 200, CP_OFF)
   let _ = rt.run_ready()
   // 2) Async newChat.create with project forwards project from snapshot.
   let _ = ch_ok_whole(core, 3, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"" + k1 + "\",\"place\":true,\"project\":\"pool-fe\"}")
   let _ = rt.run_ready()
   ch_must(oak.count("POST", "/scheduling/place") == 2, "second place call from async create")
-  ch_must(oak.asked[1].2.contains("\"project\":\"pool-fe\""), "async newChat.create sends project: " + oak.asked[1].2)
+  ch_must(last_place_body().contains("\"project\":\"pool-fe\""), "async newChat.create sends project: " + last_place_body())
+  oak.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  // 3) Sync newChat.create (choose_place_here) without prior newChat.place forwards project.
+  ch_must(ch_call(core, 4, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:here1\",\"project\":\"pool-here\"}").is_none(), "choose_place_here asked")
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/scheduling/place") == 3, "third place call from choose_place_here")
+  ch_must(last_place_body().contains("\"project\":\"pool-here\""), "choose_place_here sends project: " + last_place_body())
+  oak.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt.run_ready()
+  // 4) Cached placement for same key is invalidated when project changes A -> B.
+  ch_must(ch_call(core, 5, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:swap\",\"project\":\"proj-a\"}").is_none(), "place for proj-a")
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/scheduling/place") == 4, "fourth place call for proj-a")
+  oak.answer("POST", "/scheduling/place", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st3\"}}"))
+  let _ = rt.run_ready()
+  ch_must(core.choose_placed_taken("new:swap", ch_st("st3"), cp_gen(core), project=Some("proj-b")).is_none(), "project change A -> B invalidates cached placement")
+  // 5) Explicit folder without project does not send preset's project.
+  let picked_with_proj = base_codec::json_obj([("p", base_codec::json_obj([("project", base_codec::json_str("preset-proj"))])), ("station", base_codec::json_str(ch_st("st3")))])
+  ch_must(choose_place_effective_project(None, None, base_codec::Json::Null, picked_with_proj) == Some("preset-proj"), "preset p.project used when no folder")
+  ch_must(choose_place_effective_project(None, Some("folder-1"), base_codec::Json::Null, picked_with_proj) is None, "explicit folder without project suppresses preset project")
+  ch_must(ch_call(core, 6, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:folder1\",\"folder\":\"folder-1\"}").is_none(), "place with folder")
+  let _ = rt.run_ready()
+  ch_must(oak.count("POST", "/scheduling/place") == 5, "fifth place call with folder")
+  ch_must(!last_place_body().contains("\"project\""), "explicit folder without project omits project: " + last_place_body())
 }

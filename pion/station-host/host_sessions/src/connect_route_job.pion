@@ -53,7 +53,7 @@ struct PeerConnectRouteJob {
   // The station's plugins, whose schedule plugins and signals a placement by the policy reads (none: none here).
   plugins : Option[host_plugins::PluginTools]
   // Shared shadow observer (same instance as `scheduling_place.pion`), recorded when `policy` is in `shadow` mode.
-  shadow : SchedShadow
+  shadow : Option[SchedShadow]
   // Whether `existing_target`'s pin is one not yet taken by that station (connect_route_intents.pion): one that says
   // no lets it go, and the message is placed afresh, no notice told.
   unconfirmed : Bool

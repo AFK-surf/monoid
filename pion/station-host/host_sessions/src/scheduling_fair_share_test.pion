@@ -115,9 +115,9 @@ test "fair share: describe says the asking workspace's turns alone, beside its a
   let inbox = host_mesh::PlaneInbox::new()
   let _ = inbox.set_host_account_summary("{\"summaries\":{\"w1\":[],\"w2\":[]},\"fairShare\":{\"w1\":{\"activeInWorkspace\":2,\"activeByRequesterHash\":{\"0123456789abcdef\":2}}}}")
   let w1 = base_codec::json_stringify(inbox.host_scheduling_in("w1"))
-  sched_must(w1 == "{\"accountSummary\":[],\"activeInWorkspace\":2,\"activeByRequesterHash\":{\"0123456789abcdef\":2}}", w1)
+  sched_must(w1 == "{\"accountSummary\":[],\"activeInWorkspace\":2,\"activeByRequesterHash\":{\"0123456789abcdef\":2},\"capabilities\":[\"affinity_hrw\"]}", w1)
   let w2 = base_codec::json_stringify(inbox.host_scheduling_in("w2"))
-  sched_must(w2 == "{\"accountSummary\":[]}", "never another workspace's: " + w2)
+  sched_must(w2 == "{\"accountSummary\":[],\"capabilities\":[\"affinity_hrw\"]}", "never another workspace's: " + w2)
 }
 
 test "fair share: what the plane is told counts the turns of a workspace held to a fair share alone" (w : World) {

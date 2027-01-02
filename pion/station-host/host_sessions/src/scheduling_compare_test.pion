@@ -301,6 +301,12 @@ test "scheduling policy compare: a chat that could go to another station as its 
   for pair in [(SchedPolicy::none(), sct_policy("enforce", any)), (sct_stood(shut), more)] {
     match sct_made(w, pair.0, pair.1) { Ok(card) => sched_must(!card.contains("move to another station"), "nothing lost: " + card); Err(e) => panic(e) }
   }
+  // A requester-scoped session_handoff rule that closes handoff for one requester is caught by compare.
+  let by_req = sct_rule("stay-lin", "session_handoff", "nowhere", more=",\"requester\":\"lin@example.com\"") + "," + any
+  match sct_made(w, SchedPolicy::none(), sct_policy("enforce", by_req)) {
+    Ok(card) => sched_must(card.contains("move to another station") && card.contains("lin@example.com"), "requester handoff loss caught: " + card)
+    Err(e) => panic(e)
+  }
 }
 
 test "scheduling policy tool: where an organization alone manages the station no card is proposed, by the rule a press is judged by" (w : World) {

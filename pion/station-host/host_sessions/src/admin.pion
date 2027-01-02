@@ -574,7 +574,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     None => ()
   }
   // (one account asked for is run on as asked; any other pick is this station's, which the policy's placement narrows)
-  let admit = if wanted.length() == 1 { None } else { match session_admit(w,db,owner,plane,ws,creator,mode,req.model,asked,speed=Some(opts.speed)) { Ok(a) => a; Err(e) => return said(500,e) } }
+  let admit = if wanted.length() == 1 { None } else { match session_admit(w,db,owner,plane,ws,creator,mode,req.model,asked,speed=Some(opts.speed),project=initial_project.unwrap_or("")) { Ok(a) => a; Err(e) => return said(500,e) } }
   let now_ms = owner.wall_ms(w)
   owner.borrow.drain_placed_statuses(w, db, owner=Some(owner))
   let want_uf = opts.speed == "ultrafast"

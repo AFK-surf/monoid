@@ -547,7 +547,7 @@ fn maybe_forward_connect_inbound(
         model: if ev.explicit_model != "" { ev.explicit_model } else { field(entry.bind_json, "model") },
         here_refused: "",
         plugins: remoting.plugins,
-        shadow: remoting.sched.shadow,
+        shadow: Some(remoting.sched.shadow),
         // (a pin not yet taken by its station, read where the thread has one: connect_route_intents.pion)
         unconfirmed: needs_existing_route && route_intent_of(db, route_id, ev.channel, ev.thread_ts) == Some(target),
         hand_to: "",
