@@ -13,11 +13,28 @@ import "sync"
 struct SqlLogEntry {
   phase : String
   op : String
+  sql_kind : String
   sql : String
   steps : Int64
   read_ops : Int64
   read_bytes : Int64
   us : Int64
+}
+
+fn cp_classify_sql(sql : String) -> String {
+  if sql.starts_with("SELECT c.station, c.id, c.id") || (sql.contains("UNION ALL") && (sql.contains("chat_listed_id") || sql.contains("chat_listed_session"))) {
+    "lp_4348e3c7"
+  } else if sql.starts_with("SELECT 0, ") && (sql.contains("chat_counts") || sql.contains("INDEXED BY chat_listed_id") || sql.contains("INDEXED BY chat_listed")) {
+    "listed_probe"
+  } else if sql.starts_with("SELECT c.station, c.id, c.session") && sql.contains("INDEXED BY chat_listed_id") {
+    "listed_scan"
+  } else if sql.starts_with("SELECT c.station, c.id, ") && sql.contains("JOIN chat AS c ON c.station = s.key AND c.archived = 0 AND c.id = k.value") {
+    "listed_hydrate"
+  } else if sql.contains("thread_member") || sql.contains("chat_agent") {
+    "elsewhere"
+  } else {
+    ""
+  }
 }
 
 struct TracePhys {
@@ -38,10 +55,12 @@ fn TracePhys::answer(self : TracePhys, op : String, args : base_codec::Json) -> 
   let res = self.ps.answer(op, args)
   let dt = store::md_now_us() - t0
   let sql = j_s(args, "sql")
+  let sql_kind = cp_classify_sql(sql)
   let short_sql = if sql.length() > 140 { sql.slice(0, 140) + "..." } else { sql }
   self.logs.push(SqlLogEntry::{
     phase: self.phase,
     op,
+    sql_kind,
     sql: short_sql,
     steps: self.ps.vm_steps - s0,
     read_ops: self.ps.read_ops() - o0,

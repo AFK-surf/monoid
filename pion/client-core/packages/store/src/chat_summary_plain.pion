@@ -158,3 +158,288 @@ fn listed_scan_probe_sql(index : String, count : Int, with_counts : Bool) -> Str
   }
   out
 }
+
+/// The index a scan of the listed chats goes by: `chat_listed_id`, or while that one is still to be made the older
+/// core's `chat_listed`, if the open found it on disk (it goes with `chat_at_work`'s step). "" for neither.
+fn listed_scan_index(db : sql::Sql) -> String {
+  if !db.indexes_later.contains("chat_listed_id") { return "chat_listed_id" }
+  if db.verified_tables.contains("chat_listed") { "chat_listed" } else { "" }
+}
+
+/// A scanned child's `ord`, which `chat_listed` lacks: taken of an index, so that no row is read for it alone. Without
+/// `chat_summary_plain` each row is read for its record anyway.
+fn scan_ord_sql(db : sql::Sql, index : String) -> String {
+  if index == "chat_listed" && chat_summary_plain_ready(db) && !db.indexes_later.contains("chat_named_id") {
+    "(SELECT o.ord FROM chat AS o INDEXED BY chat_named_id WHERE o.station = c.station AND o.archived = 0 AND o.id = c.id)"
+  } else { "c.ord" }
+}
+
+let LISTED_SNAP_NAME : String = "listed_snap"
+
+enum ListedSnap {
+  Outer
+  Opened
+  Fallback
+}
+
+/// Whether `listed_query_spec` can issue more than one statement (probe + scan/hydrate/point).
+/// Small ready batches (`< 64`) and calls without probe eligibility stay single-statement and skip snapshots.
+fn listed_should_snapshot(db : sql::Sql, unique_len : Int, ready_cover : Bool, index : String) -> Bool {
+  let min_total = if ready_cover { LISTED_READY_STATION_MIN } else { 32 }
+  unique_len >= min_total && index != "" &&
+  (ready_cover || db.verified_tables.contains("chat_creator")) &&
+  (db.verified_tables.contains("chat_counts") || unique_len >= 128)
+}
+
+/// Ensure multi-statement listed lookups share one WAL read snapshot from probe through the final read.
+/// Reuses any active outer or soon transaction; otherwise opens a standalone read `SAVEPOINT` (which never bumps
+/// `soon_rollback_count` or clears `full_error` on `RELEASE`). Returns `Fallback` when the handle cannot open a
+/// snapshot (closed, read-only, `in_transaction()` error, or `SAVEPOINT` error).
+fn listed_snap_open(db : sql::Sql) -> ListedSnap {
+  if db.is_closed() || db.is_read_only() { return ListedSnap::Fallback }
+  if db.has_soon_open() { return ListedSnap::Outer }
+  match db.in_transaction() {
+    sql::SqlResult::Ok(true) => ListedSnap::Outer
+    sql::SqlResult::Ok(false) => match db.exec("SAVEPOINT " + LISTED_SNAP_NAME) {
+      sql::SqlResult::Ok(_) => ListedSnap::Opened
+      sql::SqlResult::Err(_) => ListedSnap::Fallback
+    }
+    sql::SqlResult::Err(_) => ListedSnap::Fallback
+  }
+}
+
+fn listed_snap_close(db : sql::Sql, snap : ListedSnap) -> sql::SqlResult[Unit] {
+  match snap {
+    ListedSnap::Opened => db.exec("RELEASE SAVEPOINT " + LISTED_SNAP_NAME)
+    _ => sql::SqlResult::Ok(())
+  }
+}
+
+fn listed_missing_object(msg : String, kind : String, name : String) -> Bool {
+  let prefix = "no such " + kind + ": "
+  let at = msg.index_of(prefix)
+  if at < 0 { return false }
+  let tail = msg.slice(at + prefix.length(), msg.length())
+  let mut end = 0
+  while end < tail.length() {
+    let c = tail.code_unit_at(end)
+    let is_name = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 46
+    if is_name { end += 1 } else { break }
+  }
+  let obj = tail.slice(0, end)
+  obj == name || obj == "main." + name || obj == "temp." + name
+}
+
+fn listed_missing_chat_counts(msg : String) -> Bool {
+  listed_missing_object(msg, "table", "chat_counts")
+}
+
+fn listed_missing_index(msg : String, index : String) -> Bool {
+  if index == "" { return false }
+  listed_missing_object(msg, "index", index) ||
+  msg.contains("cannot use index: " + index) ||
+  msg.contains("cannot use index: main." + index)
+}
+
+fn listed_mark_missing_index(db : sql::Sql, index : String) -> Unit {
+  if index == "chat_listed_id" {
+    db.indexes_later.set("chat_listed_id", true)
+  } else if index == "chat_listed" {
+    db.verified_tables.remove("chat_listed")
+  }
+}
+
+/// If a probe error specifically indicates the optional `chat_counts` table or scan index was dropped after open,
+/// update handle state and return `true` so the caller falls back to `listed_point_stmt`. Other errors return `false`.
+fn listed_handle_probe_err(db : sql::Sql, msg : String, index : String, has_counts : Bool) -> Bool {
+  if has_counts && listed_missing_chat_counts(msg) {
+    db.verified_tables.remove("chat_counts")
+    return true
+  }
+  if listed_missing_index(msg, index) {
+    listed_mark_missing_index(db, index)
+    return true
+  }
+  false
+}
+
+/// Byte budget per hydrate JSON parameter batch so long actual IDs never approach SQLite's text parameter limit.
+let LISTED_HYDRATE_MAX_BYTES : Int = 262144
+
+fn listed_json_bytes(s : String) -> Int {
+  let mut n = 2
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c == 34 || c == 92 { n += 2 }
+    else if c < 32 { n += 6 }
+    else { n += 1 }
+  }
+  n
+}
+
+fn listed_hydrate_chunks(pairs : Array[(String, String)], max_bytes : Int) -> Array[Array[(String, String)]] {
+  let chunks : Array[Array[(String, String)]] = []
+  if pairs.length() == 0 { return chunks }
+  let mut cur : Array[(String, String)] = []
+  let mut cur_bytes = 2
+  let mut cur_stations : Map[String, Bool] = Map::new()
+  for pair in pairs {
+    let id_b = listed_json_bytes(pair.1) + 1
+    let mut pair_bytes = id_b
+    if !cur_stations.contains(pair.0) {
+      pair_bytes += listed_json_bytes(pair.0) + 4
+    }
+    if cur.length() > 0 && cur_bytes + pair_bytes > max_bytes {
+      chunks.push(cur)
+      cur = []
+      cur_bytes = 2
+      cur_stations = Map::new()
+      pair_bytes = listed_json_bytes(pair.0) + 4 + id_b
+    }
+    cur_stations.set(pair.0, true)
+    cur.push(pair)
+    cur_bytes += pair_bytes
+  }
+  if cur.length() > 0 { chunks.push(cur) }
+  chunks
+}
+
+/// Hydrate winning active `(station, id)` rows in byte-bounded primary-key batches.
+fn listed_hydrate_winners(
+  db : sql::Sql,
+  pending : Map[String, PendingSummaryWin],
+  out : Map[String, SummaryChild],
+  stats : Option[SummaryQueryStats],
+) -> sql::SqlResult[Unit] {
+  if pending.length() == 0 { return sql::SqlResult::Ok(()) }
+  let hydrate_pairs : Array[(String, String)] = []
+  let seen_hyd : Map[String, Bool] = Map::new()
+  for k in pending.keys() {
+    guard pending.get(k) is Some(w) else { continue }
+    let pk = listed_target_key(w.st, w.id)
+    if seen_hyd.contains(pk) { continue }
+    seen_hyd.set(pk, true)
+    hydrate_pairs.push((w.st, w.id))
+  }
+  let records : Map[String, Option[String]] = Map::new()
+  for chunk in listed_hydrate_chunks(hydrate_pairs, LISTED_HYDRATE_MAX_BYTES) {
+    let (h_stmt, h_params) = listed_summary_hydrate_query(db, chunk)
+    if stats is Some(st) { st.point_sql += 1 }
+    if db.query_each(h_stmt, h_params, fn(r : sql::SqlRow) -> Bool {
+      records.set(listed_target_key(r.col_text(0), r.col_text(1)), r.col_opt_text(2))
+      true
+    }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
+  for key in pending.keys() {
+    if pending.get(key) is Some(w) && records.get(listed_target_key(w.st, w.id)) is Some(rec) {
+      out.set(key, SummaryChild::{ id: w.id, record: rec })
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+struct ListedQuerySpec {
+  scan : Option[(String, Array[sql::SqlParam])]
+  scan_cover : Bool
+  point : Option[Array[(String, String)]]
+}
+
+fn listed_scan_query(db : sql::Sql, index : String, scan_stations : Array[String], scan_targets : Array[(String, String)], with_summary : Bool) -> (String, Array[sql::SqlParam]) {
+  let cols = if with_summary { "c.station, c.id, c.session, " + scan_ord_sql(db, index) + ", " + summary_record_sql(db) } else { "c.station, c.id, c.session" }
+  if scan_stations.length() == 1 {
+    let names : Array[base_codec::Json] = []
+    let distinct : Map[String, Bool] = Map::new()
+    for t in scan_targets {
+      if distinct.contains(t.1) { continue }
+      distinct.set(t.1, true)
+      names.push(base_codec::json_str(t.1))
+    }
+    let stmt = "WITH wanted(v) AS MATERIALIZED (SELECT value FROM json_each(?2)) SELECT " + cols + " FROM chat AS c INDEXED BY " + index + " WHERE c.station = ?1 AND c.archived = 0 AND (c.id IN (SELECT v FROM wanted) OR (c.session <> c.id AND c.session IN (SELECT v FROM wanted)))"
+    return (stmt, [sql::SqlParam::Text(scan_stations[0]), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(names)))])
+  }
+  let stations : Array[base_codec::Json] = []
+  for st in scan_stations { stations.push(base_codec::json_str(st)) }
+  let stations_json = base_codec::json_stringify(base_codec::json_arr(stations))
+  // If every scanned station asks for the exact same deduplicated name set, a 1-column `wanted(v)` CTE is
+  // mathematically equivalent to `wanted(st, v)` (0 foreign-station leaks) and avoids materializing `S * |names|` pairs.
+  let first_st = scan_stations[0]
+  let first_names : Array[base_codec::Json] = []
+  let first_set : Map[String, Bool] = Map::new()
+  for t in scan_targets {
+    if t.0 == first_st {
+      first_set.set(t.1, true)
+      first_names.push(base_codec::json_str(t.1))
+    }
+  }
+  let first_len = first_set.length()
+  let seen_counts : Map[String, Int] = Map::new()
+  let mut same_names = true
+  for t in scan_targets {
+    if t.0 == first_st { continue }
+    if !first_set.contains(t.1) { same_names = false; break }
+    seen_counts.set(t.0, seen_counts.get(t.0).unwrap_or(0) + 1)
+  }
+  if same_names {
+    for i in 1..<scan_stations.length() {
+      if seen_counts.get(scan_stations[i]).unwrap_or(0) != first_len {
+        same_names = false
+        break
+      }
+    }
+  }
+  if same_names {
+    let stmt = "WITH wanted(v) AS MATERIALIZED (SELECT value FROM json_each(?2)) SELECT " + cols + " FROM json_each(?1) AS s CROSS JOIN chat AS c INDEXED BY " + index + " WHERE c.station = s.value AND c.archived = 0 AND (c.id IN (SELECT v FROM wanted) OR (c.session <> c.id AND c.session IN (SELECT v FROM wanted)))"
+    return (stmt, [sql::SqlParam::Text(stations_json), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(first_names)))])
+  }
+  let stmt = "WITH wanted(st, v) AS MATERIALIZED (SELECT s.key, k.value FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k) SELECT " + cols + " FROM json_each(?2) AS s CROSS JOIN chat AS c INDEXED BY " + index + " WHERE c.station = s.value AND c.archived = 0 AND ((c.station, c.id) IN (SELECT st, v FROM wanted) OR (c.session <> c.id AND (c.station, c.session) IN (SELECT st, v FROM wanted)))"
+  (stmt, [sql::SqlParam::Text(grouped_station_keys_json(scan_targets)), sql::SqlParam::Text(stations_json)])
+}
+
+fn listed_handle_point_err(db : sql::Sql, msg : String) -> Bool {
+  if !db.indexes_later.contains("chat_listed_id") && listed_missing_index(msg, "chat_listed_id") {
+    db.indexes_later.set("chat_listed_id", true)
+    return true
+  }
+  if chat_listed_session_ready(db) && listed_missing_index(msg, "chat_listed_session") {
+    db.verified_tables.remove("chat_listed_session")
+    return true
+  }
+  false
+}
+
+/// Atomic single-statement `UNION ALL` lookup of listed chats across both arms:
+/// arm 0 matches `id` via `chat_listed_id` (`chat_named_id` while deferred);
+/// arm 1 matches `session` aliases via `chat_listed_session` (`chat_session` while deferred).
+fn listed_point_stmt(db : sql::Sql, targets : Array[(String, String)], with_summary : Bool) -> (String, Array[sql::SqlParam]) {
+  let tail = if with_summary { ", c.ord, " + summary_record_sql(db) } else { "" }
+  let id_idx = if !db.indexes_later.contains("chat_listed_id") { "chat_listed_id" } else { "chat_named_id" }
+  let (sess_idx, sess_null) = if chat_listed_session_ready(db) {
+    ("chat_listed_session", " AND c.session IS NOT NULL")
+  } else {
+    ("chat_session", "")
+  }
+  let arm0 = "SELECT c.station, c.id, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY " + id_idx + " WHERE c.station = s.key AND c.archived = 0 AND c.id = k.value"
+  let skip_direct = " AND NOT EXISTS (SELECT 1 FROM chat AS d INDEXED BY " + id_idx + " WHERE d.station = s.key AND d.archived = 0 AND d.id = k.value)"
+  let arm1 = "SELECT c.station, c.session, c.id" + tail + " FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY " + sess_idx + " WHERE c.station = s.key AND c.session = k.value AND c.archived = 0" + sess_null + " AND c.id <> c.session" + skip_direct
+  (job_creator_sql(db, arm0 + " UNION ALL " + arm1, false), [sql::SqlParam::Text(grouped_station_keys_json(targets))])
+}
+
+/// Run `listed_point_stmt`, retrying if optional `chat_listed_id` or `chat_listed_session` was dropped after open.
+fn listed_run_point(
+  db : sql::Sql,
+  targets : Array[(String, String)],
+  with_summary : Bool,
+  stats : Option[SummaryQueryStats],
+  on_row : (sql::SqlRow) -> Bool,
+) -> sql::SqlResult[Unit] {
+  for _ in 0..<3 {
+    if stats is Some(st) { st.point_sql += 1 }
+    let (stmt, params) = listed_point_stmt(db, targets, with_summary)
+    match db.query_each(stmt, params, on_row) {
+      sql::SqlResult::Ok(_) => return sql::SqlResult::Ok(())
+      sql::SqlResult::Err(e) if listed_handle_point_err(db, e.message) => continue
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  sql::SqlResult::Ok(())
+}

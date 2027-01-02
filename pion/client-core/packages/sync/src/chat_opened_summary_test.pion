@@ -875,6 +875,9 @@ test "opened summary: cover-scan cold build preserves warm hit, incremental patc
   let parent = co_parent("cov-parent", 7, refs)
   carry_sse(c, summary_child("cov-0", "cov-0", "run", false))
   carry_sse(c, summary_child("cov-1", "cov-1", "", false))
+  for i in 2..<80 {
+    carry_sse(c, summary_child("cov-" + i.to_string(), "cov-" + i.to_string(), "", true))
+  }
   let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr([parent])))
   let _ = pcb_ok(c.db.flush_soon())
   let s0 = sh.ran.length()
@@ -892,12 +895,20 @@ test "opened summary: cover-scan cold build preserves warm hit, incremental patc
   let patched = summary_read(c, parent)
   om_must(j_str(b6a_q(patched), "tone") == "fail", "patch updated tone to fail: " + patched)
   om_must(co_ran(sh, s_pat, "WHERE c.station = ?1 AND c.archived = 0") == 0, "patch skipped cover scan")
-  // Moving cov-0 to ws/b invalidates cached summary (`moved.length() > 0` path) and incrementally reflects ws/b's absent child.
-  om_run(c.db, "INSERT OR REPLACE INTO moved(station, session, there_station, at) VALUES ('ws/a', 'cov-0', 'ws/b', 100)")
-  c.station_searches.moved_table_gen.gen = c.station_searches.moved_table_gen.gen + 1L
+  // Moving cov-0 to ws/b through the real write path invalidates cached summary (`moved.length() > 0`) and reflects ws/b's absent child.
+  let mv_to = store::MovedTo::{ station: "ws/b", thread: Some(1000), there: Some(2000), at: Some(100L), came: false }
+  om_must(c.keep_chat_move(CO_ST, "cov-0", Some(mv_to)), "keep_chat_move succeeded")
   let s_mv = sh.ran.length()
   let after_move = summary_read(c, parent)
   om_must(j_str(b6a_q(after_move), "tone") == "", "moved child clears fail tone: " + after_move)
-  om_must(co_ran(sh, s_mv, "WITH RECURSIVE opened_path") == 1 && co_ran(sh, s_mv, "SELECT c.station, c.id, c.session, c.ord FROM chat AS c INDEXED BY chat_listed_id WHERE c.station = ?1") == 0, "moved invalidation resolved moved path and patched without cover rescan")
+  om_must(co_ran(sh, s_mv, "WITH RECURSIVE opened_path") == 1 && co_ran(sh, s_mv, "SELECT c.station, c.id, c.session, c.ord FROM chat AS c INDEXED BY chat_listed_id WHERE c.station = ?1") == 1, "moved invalidation resolved moved path and rebuilt via cover scan")
+  // Reverting the move clears the moved route; re-delivering cov-0 (which the move removed from CO_ST) refreshes incrementally without a cover rescan.
+  om_must(c.keep_chat_move(CO_ST, "cov-0", None), "keep_chat_move revert succeeded")
+  carry_sse(c, summary_child("cov-0", "cov-0", "fail", false))
+  let _ = pcb_ok(c.db.flush_soon())
+  let s_rev = sh.ran.length()
+  let after_revert = summary_read(c, parent)
+  om_must(j_str(b6a_q(after_revert), "tone") == "fail", "reverted move restores fail tone: " + after_revert)
+  om_must(co_ran(sh, s_rev, "SELECT c.station, c.id, c.session, c.ord FROM chat AS c INDEXED BY chat_listed_id WHERE c.station = ?1") == 0, "revert refreshed incrementally without cover rescan")
   sh.dispose()
 }
