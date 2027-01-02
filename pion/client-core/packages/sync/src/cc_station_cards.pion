@@ -39,7 +39,7 @@ pub struct StationCardsState {
   log_read : Map[String, Bool]
   log_order : Map[String, Array[String]]
   // each station's figures as last sampled (`link.memory.get("net")`), and whether it was sampled (`#sampled`)
-  nets : Map[String, base_codec::Json]
+  nets : Map[String, Option[core_bus::TypedNetView]]
   // the read of each's current link's figures (`wire.net`), given by the host as its transport is attached
   diag_readers : Map[String, () -> Option[mesh::PeerDiag]]
   net_readers : Map[String, () -> Option[base_codec::Json]]
@@ -52,7 +52,7 @@ pub struct StationCardsState {
   p2p_held : Map[String, () -> Unit]
   // each's last reading and when (`last`), and its samples (`samples`), while sampled
   net_last : Map[String, (Int64, base_codec::Json)]
-  net_samples : Map[String, Array[base_codec::Json]]
+  net_samples : Map[String, core_bus::Rows[core_bus::TypedNetSample]]
   // the stations whose figures are shown now, as the samplers last looked (`#sampling`'s `by` holding `net`)
   net_shown : Map[String, Bool]
   // each preview's page by `station \u{1} port`, in the order begun (`#pages`), and the last resource's number
@@ -553,6 +553,165 @@ fn sc_num(v : base_codec::Json, k : String) -> Double {
   match present::cj_num(v, k) { Some(n) => n; None => 0.0 }
 }
 
+fn sc_opt_str(v : base_codec::Json, k : String) -> Option[String] {
+  match present::cj_at(v, k) {
+    base_codec::Json::Str(s) => Some(s)
+    _ => None
+  }
+}
+
+fn sc_opt_num(v : base_codec::Json, k : String) -> Option[Double] {
+  match present::cj_at(v, k) {
+    base_codec::Json::Num(n, _) => if n.is_finite() { Some(n) } else { None }
+    _ => None
+  }
+}
+
+fn sc_opt_num_json(v : Option[Double]) -> base_codec::Json {
+  match v { Some(d) => base_codec::json_num(d); None => base_codec::json_null() }
+}
+
+fn sc_opt_str_json(v : Option[String]) -> base_codec::Json {
+  match v { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+}
+
+fn sc_bus_to_base(j : core_bus::BusJson) -> base_codec::Json {
+  match j {
+    core_bus::BusJson::Null => base_codec::json_null()
+    core_bus::BusJson::Bool(b) => base_codec::Json::Bool(b)
+    core_bus::BusJson::Num(d, r) => base_codec::Json::Num(d, r)
+    core_bus::BusJson::Str(s) => base_codec::Json::Str(s)
+    core_bus::BusJson::RawJson(s, _) => base_codec::Json::Str(s)
+    core_bus::BusJson::Arr(xs) => {
+      let out : Array[base_codec::Json] = []
+      for x in xs { out.push(sc_bus_to_base(x)) }
+      base_codec::Json::Arr(out)
+    }
+    core_bus::BusJson::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fs { out.push((f.0, sc_bus_to_base(f.1))) }
+      base_codec::Json::Obj(out)
+    }
+  }
+}
+
+fn sc_net_view_to_json(v : core_bus::TypedNetView) -> base_codec::Json {
+  let samples : Array[base_codec::Json] = []
+  for s in v.samples.items {
+    let entry : Array[(String, base_codec::Json)] = [
+      ("at", base_codec::json_int64(s.at)),
+      ("rttMs", sc_opt_num_json(s.rtt_ms)),
+      ("rxBps", base_codec::json_num(s.rx_bps)),
+      ("txBps", base_codec::json_num(s.tx_bps)),
+      ("sent", base_codec::json_num(s.sent)),
+      ("lost", base_codec::json_num(s.lost)),
+    ]
+    if s.p2p_sent is Some(ps) { entry.push(("p2pSent", base_codec::json_num(ps))) }
+    if s.p2p_lost is Some(pl) { entry.push(("p2pLost", base_codec::json_num(pl))) }
+    samples.push(base_codec::json_obj(entry))
+  }
+  let measured = match v.measured {
+    Some(m) => {
+      let relays : Array[base_codec::Json] = []
+      for rel in m.relays.items {
+        relays.push(base_codec::json_obj([("relay", sc_opt_str_json(rel.relay)), ("rttMs", sc_opt_num_json(rel.rtt_ms))]))
+      }
+      base_codec::json_obj([
+        ("measuring", sc_bus_to_base(m.measuring)),
+        ("relays", base_codec::json_arr(relays)),
+        ("moved", sc_bus_to_base(m.moved)),
+      ])
+    }
+    None => base_codec::json_null()
+  }
+  let lan : Array[base_codec::Json] = []
+  for a in v.lan.items { lan.push(base_codec::json_str(a)) }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("path", sc_opt_str_json(v.path)),
+    ("relay", sc_opt_str_json(v.relay)),
+    ("rttMs", sc_opt_num_json(v.rtt_ms)),
+    ("rxBytes", base_codec::json_num(v.rx_bytes)),
+    ("txBytes", base_codec::json_num(v.tx_bytes)),
+    ("samples", base_codec::json_arr(samples)),
+    ("measured", measured),
+    ("todayRxBytes", sc_opt_num_json(v.today_rx_bytes)),
+    ("todayTxBytes", sc_opt_num_json(v.today_tx_bytes)),
+    ("lan", base_codec::json_arr(lan)),
+  ]
+  if v.p2p is Some(p) {
+    fields.push(("p2p", base_codec::json_obj([
+      ("path", sc_opt_str_json(p.path)),
+      ("relay", sc_opt_str_json(p.relay)),
+      ("rttMs", sc_opt_num_json(p.rtt_ms)),
+      ("sent", base_codec::json_num(p.sent)),
+      ("lost", base_codec::json_num(p.lost)),
+    ])))
+  }
+  base_codec::json_obj(fields)
+}
+
+fn sc_net_view_from_obs(j : base_codec::Json) -> Option[core_bus::TypedNetView] {
+  if !present::cj_is_obj(j) { return None }
+  let samples : Array[core_bus::TypedNetSample] = []
+  for s in present::cj_arr(j, "samples") {
+    let at = match present::cj_at(s, "at") {
+      base_codec::Json::Num(n, _) if n.is_finite() => n.to_int64()
+      _ => continue
+    }
+    samples.push(core_bus::TypedNetSample::{
+      at,
+      rtt_ms: sc_opt_num(s, "rttMs"),
+      rx_bps: sc_num(s, "rxBps"),
+      tx_bps: sc_num(s, "txBps"),
+      sent: sc_num(s, "sent"),
+      lost: sc_num(s, "lost"),
+      p2p_sent: sc_opt_num(s, "p2pSent"),
+      p2p_lost: sc_opt_num(s, "p2pLost"),
+    })
+  }
+  let measured = match present::cj_at(j, "measured") {
+    m if present::cj_is_obj(m) => {
+      let relays : Array[core_bus::TypedNetMeasuredRelay] = []
+      for rel in present::cj_arr(m, "relays") {
+        relays.push(core_bus::TypedNetMeasuredRelay::{ relay: sc_opt_str(rel, "relay"), rtt_ms: sc_opt_num(rel, "rttMs") })
+      }
+      Some(core_bus::TypedNetMeasured::{
+        measuring: core_bus::from_base(present::cj_at(m, "measuring")),
+        relays: core_bus::Rows::of(relays),
+        moved: core_bus::from_base(present::cj_at(m, "moved")),
+      })
+    }
+    _ => None
+  }
+  let lan : Array[String] = []
+  for item in present::cj_arr(j, "lan") {
+    if item is base_codec::Json::Str(s) { lan.push(s) }
+  }
+  let p2p = match present::cj_at(j, "p2p") {
+    p if present::cj_is_obj(p) => Some(core_bus::TypedNetSampleP2p::{
+      path: sc_opt_str(p, "path"),
+      relay: sc_opt_str(p, "relay"),
+      rtt_ms: sc_opt_num(p, "rttMs"),
+      sent: sc_num(p, "sent"),
+      lost: sc_num(p, "lost"),
+    })
+    _ => None
+  }
+  Some(core_bus::TypedNetView::{
+    path: sc_opt_str(j, "path"),
+    relay: sc_opt_str(j, "relay"),
+    rtt_ms: sc_opt_num(j, "rttMs"),
+    rx_bytes: sc_num(j, "rxBytes"),
+    tx_bytes: sc_num(j, "txBytes"),
+    samples: core_bus::Rows::of(samples),
+    measured,
+    today_rx_bytes: sc_opt_num(j, "todayRxBytes"),
+    today_tx_bytes: sc_opt_num(j, "todayTxBytes"),
+    lan: core_bus::Rows::of(lan),
+    p2p,
+  })
+}
+
 /// One sample of `st`'s figures (`#sampleNet`'s `sampleOnce` with `net` shown): a reading's rates since the last one,
 /// the samples kept, what it is kept as; none now keeps how it went last. Said again only where it changed. Its way
 /// is the `way` sampler's.
@@ -563,19 +722,19 @@ fn ClientCore::net_sample(self : ClientCore, st : String) -> Unit {
   }
   let now = self.rt.now()
   let was = self.net_last_value(st)
-  let value = match reading {
+  let value : Option[core_bus::TypedNetView] = match reading {
     None => {
       self.station_cards.net_last.remove(st)
       self.station_cards.net_samples.remove(st)
-      match was { Some(w) => w; None => base_codec::json_null() }
+      was
     }
     Some(r) => {
-      let samples = match self.station_cards.net_samples.get(st) { Some(s) => s; None => [] }
+      let samples = match self.station_cards.net_samples.get(st) { Some(s) => s.items; None => core_bus::Rows::of([]).items }
       let since = match self.station_cards.net_last.get(st) {
         Some((at, last)) => if sc_num(r, "rxBytes") >= sc_num(last, "rxBytes") && sc_num(r, "txBytes") >= sc_num(last, "txBytes") { Some((at, last)) } else { None }
         None => None
       }
-      let next : Array[base_codec::Json] = []
+      let next : Array[core_bus::TypedNetSample] = []
       match since {
         Some((at, last)) => {
           for s in samples {
@@ -584,82 +743,103 @@ fn ClientCore::net_sample(self : ClientCore, st : String) -> Unit {
           let secs0 = (now - at).to_double() / 1000.0
           let secs = if secs0 > 0.001 { secs0 } else { 0.001 }
           let (sent, lost) = sc_packets_since(present::cj_at(last, "packets"), present::cj_at(r, "packets"))
-          let entry : Array[(String, base_codec::Json)] = [
-            ("at", base_codec::json_int64(now)),
-            ("rttMs", present::cj_at(r, "rttMs")),
-            ("rxBps", base_codec::json_num(present::js_round((sc_num(r, "rxBytes") - sc_num(last, "rxBytes")) / secs))),
-            ("txBps", base_codec::json_num(present::js_round((sc_num(r, "txBytes") - sc_num(last, "txBytes")) / secs))),
-            ("sent", base_codec::json_num(sent)),
-            ("lost", base_codec::json_num(lost)),
-          ]
           let p2p_now = present::cj_at(r, "p2p")
-          if present::cj_is_obj(p2p_now) {
+          let (p2p_sent, p2p_lost) = if present::cj_is_obj(p2p_now) {
             let p2p_was = present::cj_at(last, "p2p")
-            let (p2p_sent, p2p_lost) = sc_packets_since(
+            let (ps, pl) = sc_packets_since(
               if present::cj_is_obj(p2p_was) { present::cj_at(p2p_was, "packets") } else { base_codec::json_null() },
               present::cj_at(p2p_now, "packets"),
             )
-            entry.push(("p2pSent", base_codec::json_num(p2p_sent)))
-            entry.push(("p2pLost", base_codec::json_num(p2p_lost)))
+            (Some(ps), Some(pl))
+          } else {
+            (None, None)
           }
-          next.push(base_codec::json_obj(entry))
+          next.push(core_bus::TypedNetSample::{
+            at: now,
+            rtt_ms: sc_opt_num(r, "rttMs"),
+            rx_bps: present::js_round((sc_num(r, "rxBytes") - sc_num(last, "rxBytes")) / secs),
+            tx_bps: present::js_round((sc_num(r, "txBytes") - sc_num(last, "txBytes")) / secs),
+            sent,
+            lost,
+            p2p_sent,
+            p2p_lost,
+          })
         }
         None => ()
       }
-      let kept : Array[base_codec::Json] = []
+      let kept : Array[core_bus::TypedNetSample] = []
       let from = if next.length() > NET_KEPT { next.length() - NET_KEPT } else { 0 }
       for i in from..<next.length() {
         kept.push(next[i])
       }
-      self.station_cards.net_samples.set(st, kept)
+      let kept_rows = core_bus::Rows::of(kept)
+      self.station_cards.net_samples.set(st, kept_rows)
       self.station_cards.net_last.set(st, (now, r))
       let today = present::cj_arr(r, "today")
-      let fields : Array[(String, base_codec::Json)] = [
-        ("path", present::cj_at(r, "path")),
-        ("relay", present::cj_at(r, "relay")),
-        ("rttMs", present::cj_at(r, "rttMs")),
-        ("rxBytes", present::cj_at(r, "rxBytes")),
-        ("txBytes", present::cj_at(r, "txBytes")),
-        ("samples", base_codec::json_arr(kept)),
-        ("measured", sc_measured_of(present::cj_at(r, "measured"))),
-        ("todayRxBytes", if today.length() == 2 { today[0] } else { base_codec::json_null() }),
-        ("todayTxBytes", if today.length() == 2 { today[1] } else { base_codec::json_null() }),
-        // (`reading.lan ?? []`)
-        ("lan", match present::cj_at(r, "lan") { base_codec::Json::Null => base_codec::json_arr([]); l => l }),
-      ]
+      let today_rx_bytes = if today.length() == 2 {
+        match today[0] { base_codec::Json::Num(n, _) if n.is_finite() => Some(n); _ => None }
+      } else {
+        None
+      }
+      let today_tx_bytes = if today.length() == 2 {
+        match today[1] { base_codec::Json::Num(n, _) if n.is_finite() => Some(n); _ => None }
+      } else {
+        None
+      }
+      let lan : Array[String] = []
+      match present::cj_at(r, "lan") {
+        base_codec::Json::Arr(xs) => {
+          for item in xs { if item is base_codec::Json::Str(s) { lan.push(s) } }
+        }
+        _ => ()
+      }
       let p2p_r = present::cj_at(r, "p2p")
-      if present::cj_is_obj(p2p_r) {
+      let p2p = if present::cj_is_obj(p2p_r) {
         let mut p2p_sent = 0.0
         let mut p2p_lost = 0.0
-        for s in kept {
-          p2p_sent += sc_num(s, "p2pSent")
-          p2p_lost += sc_num(s, "p2pLost")
+        for s in kept_rows.items {
+          p2p_sent += s.p2p_sent.unwrap_or(0.0)
+          p2p_lost += s.p2p_lost.unwrap_or(0.0)
         }
-        fields.push(("p2p", base_codec::json_obj([
-          ("path", present::cj_at(p2p_r, "path")),
-          ("relay", present::cj_at(p2p_r, "relay")),
-          ("rttMs", present::cj_at(p2p_r, "rttMs")),
-          ("sent", base_codec::json_num(p2p_sent)),
-          ("lost", base_codec::json_num(p2p_lost)),
-        ])))
+        Some(core_bus::TypedNetSampleP2p::{
+          path: sc_opt_str(p2p_r, "path"),
+          relay: sc_opt_str(p2p_r, "relay"),
+          rtt_ms: sc_opt_num(p2p_r, "rttMs"),
+          sent: p2p_sent,
+          lost: p2p_lost,
+        })
+      } else {
+        None
       }
-      base_codec::json_obj(fields)
+      Some(core_bus::TypedNetView::{
+        path: sc_opt_str(r, "path"),
+        relay: sc_opt_str(r, "relay"),
+        rtt_ms: sc_opt_num(r, "rttMs"),
+        rx_bytes: sc_num(r, "rxBytes"),
+        tx_bytes: sc_num(r, "txBytes"),
+        samples: kept_rows,
+        measured: sc_measured_typed(present::cj_at(r, "measured")),
+        today_rx_bytes,
+        today_tx_bytes,
+        lan: core_bus::Rows::of(lan),
+        p2p,
+      })
     }
   }
-  let same = match was {
-    Some(w) => present::cj_eq(w, value)
-    None => false
+  let same = match (was, value) {
+    (Some(w), Some(v)) => w == v
+    _ => false
   }
   if same {
     return
   }
   match value {
-    base_codec::Json::Null => if was.is_none() {
-      self.station_cards.nets.set(st, value)
+    None => if was.is_none() {
+      self.station_cards.nets.set(st, None)
     }
-    _ => {
-      self.station_cards.nets.set(st, value)
-      self.keep_observation(st, "net", value)
+    Some(v) => {
+      self.station_cards.nets.set(st, Some(v))
+      self.keep_observation(st, "net", sc_net_view_to_json(v))
     }
   }
   self.station_cards.touch("stationNet")
@@ -678,24 +858,23 @@ fn ClientCore::net_sample(self : ClientCore, st : String) -> Unit {
 }
 
 /// What the mesh measured of the station's other ways as a reading says it (`{measuring, relays: [[relay, ms]], moved}`),
-/// as `#sampleNet` keeps it (`{measuring, relays: [{relay, rttMs}], moved}`); null where the reading has none.
-fn sc_measured_of(m : base_codec::Json) -> base_codec::Json {
+/// as `#sampleNet` keeps it (`{measuring, relays: [{relay, rttMs}], moved}`); none where the reading has none.
+fn sc_measured_typed(m : base_codec::Json) -> Option[core_bus::TypedNetMeasured] {
   if !present::cj_is_obj(m) {
-    return base_codec::json_null()
+    return None
   }
-  let relays : Array[base_codec::Json] = []
+  let relays : Array[core_bus::TypedNetMeasuredRelay] = []
   for pair in present::cj_arr(m, "relays") {
     let two = present::cj_arr_of(pair)
-    relays.push(base_codec::json_obj([
-      ("relay", if two.length() > 0 { two[0] } else { base_codec::json_null() }),
-      ("rttMs", if two.length() > 1 { two[1] } else { base_codec::json_null() }),
-    ]))
+    let relay = if two.length() > 0 { match two[0] { base_codec::Json::Str(s) => Some(s); _ => None } } else { None }
+    let rtt_ms = if two.length() > 1 { match two[1] { base_codec::Json::Num(n, _) if n.is_finite() => Some(n); _ => None } } else { None }
+    relays.push(core_bus::TypedNetMeasuredRelay::{ relay, rtt_ms })
   }
-  base_codec::json_obj([
-    ("measuring", present::cj_at(m, "measuring")),
-    ("relays", base_codec::json_arr(relays)),
-    ("moved", present::cj_at(m, "moved")),
-  ])
+  Some(core_bus::TypedNetMeasured::{
+    measuring: core_bus::from_base(present::cj_at(m, "measuring")),
+    relays: core_bus::Rows::of(relays),
+    moved: core_bus::from_base(present::cj_at(m, "moved")),
+  })
 }
 
 /// `packetsSince`: the packets sent and lost on the same path since the last reading.
@@ -708,13 +887,10 @@ fn sc_packets_since(was : base_codec::Json, now : base_codec::Json) -> (Double, 
 }
 
 /// The `stationNet` topic (`views.ts` `stationNet`): the station's connection with every figure as last sampled
-fn ClientCore::net_last_value(self : ClientCore, st : String) -> Option[base_codec::Json] {
+fn ClientCore::net_last_value(self : ClientCore, st : String) -> Option[core_bus::TypedNetView] {
   match self.station_cards.nets.get(st) {
-    Some(v) => Some(v)
-    None => {
-      let kept = self.kept_observation(st, "net")
-      if present::cj_is_obj(kept) { Some(kept) } else { None }
-    }
+    Some(v) => v
+    None => sc_net_view_from_obs(self.kept_observation(st, "net"))
   }
 }
 
@@ -730,13 +906,8 @@ fn ClientCore::evaluate_station_net_topic(self : ClientCore, id : Int64, topic :
     return Some(if topic.name == "stationNet" { protocol::CoreEvent::Value(id, base_codec::Json::Null, None) } else { protocol::CoreEvent::Waiting(id) })
   }
   match self.net_last_value(st) {
-    Some(v) if topic.name == "net" => Some(protocol::CoreEvent::Value(id, v, None))
-    Some(v) => {
-      Some(match present::present_net(v, fn(h : String) -> Option[String] { self.relay_name(h) }, self.lang) {
-        Some(net) => protocol::CoreEvent::View(id, core_bus::TypedView::StationNet(net))
-        None => protocol::CoreEvent::Value(id, base_codec::Json::Null, None)
-      })
-    }
+    Some(v) if topic.name == "net" => Some(protocol::CoreEvent::View(id, core_bus::TypedView::Net(v)))
+    Some(v) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::StationNet(present::present_net_typed(v, fn(h : String) -> Option[String] { self.relay_name(h) }, self.lang))))
     None => Some(if topic.name == "stationNet" { protocol::CoreEvent::Value(id, base_codec::Json::Null, None) } else { protocol::CoreEvent::Waiting(id) })
   }
 }

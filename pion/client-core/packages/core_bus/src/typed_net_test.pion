@@ -1,0 +1,25 @@
+test "net typed view: roundtrip, explicit nulls vs omitted p2p fields, and same_view" {
+  let full = "{\"path\":\"relay\",\"relay\":\"r1\",\"rttMs\":23.5,\"rxBytes\":100,\"txBytes\":200,\"samples\":[{\"at\":1700000000,\"rttMs\":23.5,\"rxBps\":10,\"txBps\":20,\"sent\":5,\"lost\":0,\"p2pSent\":2,\"p2pLost\":0},{\"at\":1700000005,\"rttMs\":null,\"rxBps\":0,\"txBps\":0,\"sent\":0,\"lost\":0}],\"measured\":{\"measuring\":false,\"relays\":[{\"relay\":\"r1\",\"rttMs\":23.5},{\"relay\":null,\"rttMs\":null}],\"moved\":null},\"todayRxBytes\":500,\"todayTxBytes\":600,\"lan\":[\"192.168.1.2\"],\"p2p\":{\"path\":\"direct\",\"relay\":null,\"rttMs\":5.5,\"sent\":2,\"lost\":0}}"
+  guard view_read("net", full) is Some(TypedView::Net(v)) else { panic("full net rejected") }
+  if !is_view_topic("net") || view_is_sensitive(TypedView::Net(v)) { panic("net topic/sensitivity") }
+  let (name, wire) = view_text(TypedView::Net(v))
+  if name != "net" || wire != full { panic("net wire mismatch: " + wire) }
+  guard view_read("net", wire) is Some(v2) && same_view(Some(TypedView::Net(v)), Some(v2)) else { panic("net roundtrip mismatch") }
+  if same_view(Some(TypedView::Net(v)), Some(TypedView::Net(TypedNetView::{ ..v, relay: Some("r2") }))) { panic("net relay diff failed") }
+  if same_view(Some(TypedView::Net(v)), Some(TypedView::Net(TypedNetView::{ ..v, p2p: None }))) { panic("net p2p diff failed") }
+
+  // Explicit nulls preserved for root fields; p2p omitted when None.
+  let nulls = "{\"path\":null,\"relay\":null,\"rttMs\":null,\"rxBytes\":0,\"txBytes\":0,\"samples\":[],\"measured\":null,\"todayRxBytes\":null,\"todayTxBytes\":null,\"lan\":[]}"
+  guard view_read("net", nulls) is Some(TypedView::Net(nv)) else { panic("nulls net rejected") }
+  if view_text(TypedView::Net(nv)).1 != nulls { panic("net nulls mismatch: " + view_text(TypedView::Net(nv)).1) }
+
+  // Invalid shapes and out-of-range I54 rejected.
+  let bads = [
+    ("missing rxBytes", "{\"txBytes\":0,\"samples\":[],\"lan\":[]}"),
+    ("missing samples", "{\"rxBytes\":0,\"txBytes\":0,\"lan\":[]}"),
+    ("sample at > I54", "{\"rxBytes\":0,\"txBytes\":0,\"samples\":[{\"at\":9007199254740992,\"rttMs\":null,\"rxBps\":0,\"txBps\":0,\"sent\":0,\"lost\":0}],\"lan\":[]}"),
+  ]
+  for pair in bads {
+    if view_read("net", pair.1).is_some() { panic("net accepted invalid case: " + pair.0) }
+  }
+}

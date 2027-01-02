@@ -1,0 +1,30 @@
+test "draft typed view: roundtrip, null stripping, I54 validation, and same_view" {
+  let full = "{\"text\":\"hello\",\"quotes\":[{\"author\":\"lin\",\"text\":\"quoted\",\"comment\":\"\"}],\"files\":[{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":1024,\"width\":800,\"height\":600}],\"links\":[{\"url\":\"https://example.com\",\"title\":\"Example\"}],\"id\":\"d1\",\"encoding\":2}"
+  guard view_read("draft", full) is Some(TypedView::Draft(v)) else { panic("full draft rejected") }
+  if !is_view_topic("draft") || view_is_sensitive(TypedView::Draft(v)) { panic("draft topic/sensitivity") }
+  let (name, wire) = view_text(TypedView::Draft(v))
+  if name != "draft" || wire != full { panic("draft wire mismatch: " + wire) }
+  guard view_read("draft", wire) is Some(v2) && same_view(Some(TypedView::Draft(v)), Some(v2)) else { panic("draft roundtrip mismatch") }
+  if same_view(Some(TypedView::Draft(v)), Some(TypedView::Draft(TypedDraftView::{ ..v, text: "world" }))) { panic("draft text diff failed") }
+  if same_view(Some(TypedView::Draft(v)), Some(TypedView::Draft(TypedDraftView::{ ..v, id: None }))) { panic("draft id diff failed") }
+  if same_view(Some(TypedView::Draft(v)), Some(TypedView::Draft(TypedDraftView::{ ..v, encoding: Some(3L) }))) { panic("draft encoding diff failed") }
+
+  // None fields omitted via strip_null_fields; explicit nulls accepted on decode.
+  let min = "{\"text\":\"\",\"quotes\":[],\"files\":[]}"
+  let with_nulls = "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":null,\"id\":null,\"encoding\":null}"
+  guard view_read("draft", with_nulls) is Some(TypedView::Draft(mv)) else { panic("nulls draft rejected") }
+  if view_text(TypedView::Draft(mv)).1 != min { panic("draft strip_null_fields mismatch: " + view_text(TypedView::Draft(mv)).1) }
+
+  // Invalid shapes and out-of-range I54 rejected.
+  let bads = [
+    ("missing text", "{\"quotes\":[],\"files\":[]}"),
+    ("missing quotes", "{\"text\":\"\",\"files\":[]}"),
+    ("missing files", "{\"text\":\"\",\"quotes\":[]}"),
+    ("encoding > I54", "{\"text\":\"\",\"quotes\":[],\"files\":[],\"encoding\":9007199254740992}"),
+    ("file size > I54", "{\"text\":\"\",\"quotes\":[],\"files\":[{\"id\":\"f1\",\"name\":\"a\",\"kind\":\"file\",\"size\":9007199254740992}]}"),
+    ("file width < -I54", "{\"text\":\"\",\"quotes\":[],\"files\":[{\"id\":\"f1\",\"name\":\"a\",\"kind\":\"image\",\"size\":1,\"width\":-9007199254740992}]}"),
+  ]
+  for pair in bads {
+    if view_read("draft", pair.1).is_some() { panic("draft accepted invalid case: " + pair.0) }
+  }
+}

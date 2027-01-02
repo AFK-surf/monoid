@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -148,29 +149,41 @@ fn link_card_node(parent : view::View, src : sfbase::Source, station : String, r
       _ => Option::None
     }
   }
+  let typed_value = fn() -> Option[core_bus::TypedLinkPreviewView] {
+    sfbase::link_preview_view_of(value())
+  }
   // (a picture of it, as its image's key: "" none)
   let picture = fn(which : String) {
     sfbase::picture_drawn(sfbase::link_picture_told(src, station, href(), value(), which))
   }
   let shows = fn() {
-    let v = value()
-    match settings::text(v, "kind") {
-      "github_pull_request" => Change(true)
-      "github_issue" => Change(false)
-      "github_actions_run" => Run
-      _ if v is Option::None && read.get().error is Option::None && peek() == "run" => RunSample
-      _ => if v is Option::None && read.get().error is Option::None && peek() != "" { PeekShows::Sample(peek() == "pull") } else { Page }
+    let v = typed_value()
+    match v {
+      Some(lp) =>
+      match lp.kind {
+        "github_pull_request" => Change(true)
+        "github_issue" => Change(false)
+        "github_actions_run" => Run
+        _ => Page
+      }
+      None =>
+      if value() is Option::None && read.get().error is Option::None && peek() == "run" {
+        RunSample
+      } else if value() is Option::None && read.get().error is Option::None && peek() != "" {
+        PeekShows::Sample(peek() == "pull")
+      } else {
+        Page
+      }
     }
   }
   parent.pick(shows, fn(b, s) {
     sf::style_node(b, fn() { sfbase::peek_card_part }, loc="src/sfpages/peeks_node.pion@stillfail")
     match s {
-      .Run => run_card_node(b, value, href, copy)
-      .RunSample => sf::waiting_node(b, fn(bones) { run_card_node(bones, peek_sample, href, fn(_) { }) }, loc="src/sfpages/peeks_node.pion@stillfail")
-      .Change(pr) => change_card_node(b, value, pr, copy, fn() { picture("avatar") })
+      .Run => run_card_node(b, typed_value, href, copy)
+      .RunSample => sf::waiting_node(b, fn(bones) { run_card_node(bones, peek_sample_typed, href, fn(_) { }) }, loc="src/sfpages/peeks_node.pion@stillfail")
+      .Change(pr) => change_card_node(b, typed_value, pr, copy, fn() { picture("avatar") })
       // (while it is read: a made-up one's, in its bones)
-      // (while it is read: a made-up one's, in its bones)
-      PeekShows::Sample(pr) => sf::waiting_node(b, fn(bones) { change_card_node(bones, peek_sample, pr, fn(_) { }, fn() { "" }) }, loc="src/sfpages/peeks_node.pion@stillfail")
+      PeekShows::Sample(pr) => sf::waiting_node(b, fn(bones) { change_card_node(bones, peek_sample_typed, pr, fn(_) { }, fn() { "" }) }, loc="src/sfpages/peeks_node.pion@stillfail")
       PeekShows::Page => {
         // A content-sized hover cannot measure an aspect-ratio picture before it has a width. Give pictured pages
         // the normal card width, limited to the room available, so the scroll viewport includes the picture and tile.
@@ -184,20 +197,18 @@ fn link_card_node(parent : view::View, src : sfbase::Source, station : String, r
         b.width(.By(pictured_width), loc="src/sfpages/peeks_node.pion@stillfail").max_width(.By(pictured_width), within=true, loc="src/sfpages/peeks_node.pion@stillfail") |> ignore
         // (what the core read of the page, where it says it is one)
         let page = fn() {
-          let v = value()
-          if settings::text(v, "kind") == "page" {
-            v
-          } else {
-            None
+          match typed_value() {
+            Some(lp) if lp.kind == "page" => Some(lp)
+            _ => None
           }
         }
         sfbase::peek_page_tile_node(b, fn() {
-          match settings::text(page(), "title") {
-            "" => if words() != "" { words() } else { href() }
-            x => x
+          match page() {
+            Some(lp) => match lp.title.unwrap_or("") { "" => if words() != "" { words() } else { href() }; x => x }
+            None => if words() != "" { words() } else { href() }
           }
         }, fn() {
-          let site = settings::text(page(), "site")
+          let site = match page() { Some(lp) => lp.site.unwrap_or(""); None => "" }
           if site != "" {
             site + " · " + destination(href())
           } else {
@@ -214,55 +225,97 @@ fn link_card_node(parent : view::View, src : sfbase::Source, station : String, r
 
 ///|
 /// The made-up pull request or issue a card's bones are made of while it is read (link_card's).
-fn peek_sample() -> Option[codec::Json] {
-  Some(codec::Json::Object(collections::ordered_map_from_array([("repository", codec::Json::String(sf::sample_words(8))), ("number", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("title", codec::Json::String(sf::sample_words(18))), ("time", codec::Json::Object(collections::ordered_map_from_array([("updatedAt", codec::Json::Object(collections::ordered_map_from_array([("ago", codec::Json::String(sf::sample_words(3)))])))])))])))
+fn peek_sample_typed() -> Option[core_bus::TypedLinkPreviewView] {
+  Some(core_bus::TypedLinkPreviewView::{
+    kind: "github_pull_request",
+    url: None,
+    title: Some(sf::sample_words(18)),
+    description: None,
+    site: None,
+    icon: None,
+    image: None,
+    repository: Some(sf::sample_words(8)),
+    number: Some(1L),
+    state: None,
+    author: None,
+    additions: None,
+    deletions: None,
+    changed_files: None,
+    comments: None,
+    labels: None,
+    checks: None,
+    workflow: None,
+    branch: None,
+    commit: None,
+    started_at: None,
+    finished_at: None,
+    elapsed: None,
+    counts: None,
+    jobs: None,
+    updated_at: None,
+    time: Some(core_bus::Fields::of([core_bus::TypedStampEntry::{
+      key: "updatedAt",
+      stamp: core_bus::TypedStamp::{ at: 0.0, ago: sf::sample_words(3), full: "", until: "", past: false },
+    }])),
+  })
 }
 
 ///|
 /// A pull request's (`pr`) or an issue's card (change_card's, @sfbase.peek_change_node) in `parent`, of `v` as it is read:
 /// its state, where it is and when it last changed; its title; who opened it (`avatar`: their picture's image's key, ""
 /// none) and its facts, `copy` at their line's end.
-fn change_card_node(parent : view::View, v : () -> Option[codec::Json], pr : Bool, copy : (view::View) -> Unit, avatar : () -> String) -> Unit {
-  let state = fn() { settings::text(v(), "state") }
-  sfbase::peek_change_node(parent, pr, state, fn() { sf::t(if pr { pr_state_key(state()) } else { issue_state_key(state()) }) }, fn() { settings::text(v(), "repository") + " #" + sfbase::count(v(), "number").to_string() }, fn() { settings::text(settings::field(settings::field(v(), "time"), "updatedAt"), "ago") }, fn() { settings::text(v(), "title") }, fn() { peek_facts_of(v(), pr, avatar) }, copy, loc="src/sfpages/peeks_node.pion@stillfail")
+fn change_card_node(parent : view::View, v : () -> Option[core_bus::TypedLinkPreviewView], pr : Bool, copy : (view::View) -> Unit, avatar : () -> String) -> Unit {
+  let state = fn() { match v() { Some(lp) => lp.state.unwrap_or(""); None => "" } }
+  let updated_ago = fn() {
+    match v() {
+      Some(lp) =>
+      match lp.time {
+        Some(t) => {
+          for entry in t.items {
+            if entry.key == "updatedAt" { return entry.stamp.ago }
+          }
+          ""
+        }
+        None => ""
+      }
+      None => ""
+    }
+  }
+  sfbase::peek_change_node(parent, pr, state, fn() { sf::t(if pr { pr_state_key(state()) } else { issue_state_key(state()) }) }, fn() { match v() { Some(lp) => lp.repository.unwrap_or("") + " #" + lp.number.unwrap_or(0L).to_string(); None => " #0" } }, updated_ago, fn() { match v() { Some(lp) => lp.title.unwrap_or(""); None => "" } }, fn() { peek_facts_of(v(), pr, avatar) }, copy, loc="src/sfpages/peeks_node.pion@stillfail")
 }
 
 ///|
 /// What facts `v` has (change_card's, in its order): who opened it; a pull request's (`pr`) size where it says one,
 /// its files and how its checks stand; an issue's labels and how many comments it has. `avatar`: who opened it's
 /// picture's image's key ("" none).
-fn peek_facts_of(v : Option[codec::Json], pr : Bool, avatar : () -> String) -> Array[sfbase::PeekFact] {
+fn peek_facts_of(v : Option[core_bus::TypedLinkPreviewView], pr : Bool, avatar : () -> String) -> Array[sfbase::PeekFact] {
   let out : Array[sfbase::PeekFact] = []
-  match settings::field(v, "author") {
-    a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => out.push(sfbase::PeekFact::Person(settings::text(a, "login"), avatar()))
-    _ => ()
+  guard v is Some(lp) else { return out }
+  if lp.author is Some(a) {
+    out.push(sfbase::PeekFact::Person(a.login, avatar()))
   }
   if pr {
-    if settings::field(v, "additions") is Some(codec::Json::Number(_, _)) || settings::field(v, "deletions") is Some(codec::Json::Number(_, _)) {
-      out.push(.Size(sfbase::count(v, "additions"), sfbase::count(v, "deletions")))
+    if lp.additions is Some(_) || lp.deletions is Some(_) {
+      out.push(.Size(lp.additions.unwrap_or(0L).to_int(), lp.deletions.unwrap_or(0L).to_int()))
     }
-    if settings::field(v, "changedFiles") is Some(codec::Json::Number(_, _)) {
-      out.push(.Chip(sf::t("web-main.preview.files", args=[("count", sfbase::count(v, "changedFiles").to_string())])))
+    if lp.changed_files is Some(cf) {
+      out.push(.Chip(sf::t("web-main.preview.files", args=[("count", cf.to_string())])))
     }
-    match settings::field(v, "checks") {
-      ch if (match ch { Some(codec::Json::Object(_)) => true, _ => false }) => out.push(if sfbase::count(ch, "failed") > 0 {
-        sfbase::PeekFact::Checks("failed", sf::t("web-main.preview.checks.failed", args=[("count", sfbase::count(ch, "failed").to_string())]))
-      } else if sfbase::count(ch, "pending") > 0 {
-        sfbase::PeekFact::Checks("pending", sf::t("web-main.preview.checks.pending", args=[("count", sfbase::count(ch, "pending").to_string())]))
+    if lp.checks is Some(ch) {
+      out.push(if ch.failed > 0L {
+        sfbase::PeekFact::Checks("failed", sf::t("web-main.preview.checks.failed", args=[("count", ch.failed.to_string())]))
+      } else if ch.pending > 0L {
+        sfbase::PeekFact::Checks("pending", sf::t("web-main.preview.checks.pending", args=[("count", ch.pending.to_string())]))
       } else {
-        sfbase::PeekFact::Checks("passed", sf::t("web-main.preview.checks.passed", args=[("count", sfbase::count(ch, "passed").to_string())]))
+        sfbase::PeekFact::Checks("passed", sf::t("web-main.preview.checks.passed", args=[("count", ch.passed.to_string())]))
       })
-      _ => ()
     }
   } else {
-    for l in settings::items(v, "labels") {
-      match l {
-        codec::Json::String(s) => out.push(sfbase::PeekFact::Chip(s))
-        _ => ()
-      }
+    if lp.labels is Some(ls) {
+      for s in ls.items { out.push(sfbase::PeekFact::Chip(s)) }
     }
-    if sfbase::count(v, "comments") > 0 {
-      out.push(.Chip(sf::t("web-main.preview.comments", args=[("count", sfbase::count(v, "comments").to_string())])))
+    if lp.comments.unwrap_or(0L) > 0L {
+      out.push(.Chip(sf::t("web-main.preview.comments", args=[("count", lp.comments.unwrap_or(0L).to_string())])))
     }
   }
   out

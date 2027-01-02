@@ -1,0 +1,27 @@
+// A chat's persisted draft (`draft`, `shared/shapes/composer.ts` `DraftView`), reusing `TypedQuote`,
+// `TypedChatAttachment`, and `TypedComposerLink`.
+
+import "json"
+
+#derive(Eq, Json)
+pub struct TypedDraftView {
+  pub text : String
+  pub quotes : Rows[TypedQuote]
+  pub files : Rows[TypedChatAttachment]
+  pub links : Option[Rows[TypedComposerLink]]
+  pub id : Option[String]
+  pub encoding : Option[Int64]
+}
+
+/// Check `I54` range on optional `encoding` and `TypedChatAttachment` integer fields.
+pub fn typed_draft_valid(v : TypedDraftView) -> Bool {
+  if !cb_opt_i54(v.encoding) {
+    return false
+  }
+  for f in v.files.items {
+    if !cb_is_i54(f.size) || !cb_opt_i54(f.width) || !cb_opt_i54(f.height) || !cb_opt_i54(f.duration) || !cb_opt_i54(f.frames) {
+      return false
+    }
+  }
+  true
+}

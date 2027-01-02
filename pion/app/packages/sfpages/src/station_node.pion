@@ -1269,7 +1269,12 @@ fn station_resources_node(b : view::View, core : settings::Core, src : sfbase::S
         k.box(fn(r) {
           sf::style_node(r, fn() { st_resources_in() }, loc="src/sfpages/station_node.pion@stillfail")
           let net = fn() { sfbase::station_net_of(station_part_read(core, address, station_net_ask(address)).value) }
-          let uses = fn() { collections::arr_get(settings::items(station_part_read(core, address, resources_ask(here(), address)).value, "stations"), 0) }
+          let uses = fn() {
+            match sfbase::resources_view_of(station_part_read(core, address, resources_ask(here(), address)).value) {
+              Some(rv) => if rv.stations.items.length() > 0 { Some(rv.stations.items[0]) } else { None }
+              None => None
+            }
+          }
           // what the machine is, over its figures (the core's `madeOf`: its chip and cores, architecture, system and
           // hostname, none of which its dials say)
           let made_of = signals::computed(fn(_) { match host() { Some(h) => h.made_of; Option::None => "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
@@ -1771,8 +1776,10 @@ fn station_processes_node(b : view::View, core : settings::Core, here : () -> se
     match table {
       Some(t) => (t.state)() == 0
       Option::None => {
-        let v = station_part_read(core, address, resources_ask(here(), address)).value
-        v is Some(codec::Json::Object(_)) && !settings::flag(v, "empty")
+        match sfbase::resources_view_of(station_part_read(core, address, resources_ask(here(), address)).value) {
+          Some(rv) => !rv.empty
+          None => false
+        }
       }
     }
   }
@@ -1784,7 +1791,7 @@ fn station_processes_node(b : view::View, core : settings::Core, here : () -> se
       p.box(fn(k) {
         sf::style_node(k, fn() { rs_processes() }, loc="src/sfpages/station_node.pion@stillfail")
         sf::words_node(k, fn() { sf::t("web-pages.stations.processesSnapshot") }, fn() { st_memory }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
-        let v = fn() { station_part_read(core, address, resources_ask(here(), address)).value }
+        let v = fn() { sfbase::resources_view_of(station_part_read(core, address, resources_ask(here(), address)).value) }
         resources_body_node(k, core, address, v, table?=table)
       }, loc="src/sfpages/station_node.pion@stillfail")
       |> ignore

@@ -640,3 +640,13 @@ pub fn plugin_detail_of(v : Option[codec::Json]) -> Option[core_bus::TypedPlugin
 pub fn adb_share_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedAdbShareView] {
   if view_said("adbShare", v) is Some(core_bus::TypedView::AdbShare(x)) { Some(x) } else { None }
 }
+
+/// A web link's preview card (`linkPreview`) from the native bus or JSON wire/fixture.
+pub fn link_preview_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedLinkPreviewView] {
+  if view_said("linkPreview", v) is Some(core_bus::TypedView::LinkPreview(x)) { Some(x) } else { None }
+}
+
+/// A workspace's or station's machine resource usage (`resources`) from the native bus or JSON wire/fixture.
+pub fn resources_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedResourcesView] {
+  if view_said("resources", v) is Some(core_bus::TypedView::Resources(x)) { Some(x) } else { None }
+}

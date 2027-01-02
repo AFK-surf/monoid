@@ -667,8 +667,11 @@ fn ClientCore::evaluate_station_diag_topic(self : ClientCore, id : Int64, topic 
     Some(ev) if !cloud_is_down && seen.told && seen.state != "online" => ev.link.events_head_detail(self.lang, self.cloud_origin)
     _ => None
   }
-  let net = match present::present_net(self.net_last_value(st).unwrap_or(base_codec::Json::Null), relay_name, self.lang) {
-    Some(n) => Some((n.path, match n.rtt { Some(f) => Some(f.text); None => None }))
+  let net = match self.net_last_value(st) {
+    Some(raw) => {
+      let n = present::present_net_typed(raw, relay_name, self.lang)
+      Some((n.path, match n.rtt { Some(f) => Some(f.text); None => None }))
+    }
     None => None
   }
   let input = views::StationDiagInput::{

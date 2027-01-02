@@ -1,0 +1,96 @@
+// A web link's preview card (`linkPreview`, `shared/shapes/common.ts` `LinkPreview`, `LinkPerson`, `LinkChecks`,
+// `RunJobPreview`). Reuses `TypedStampEntry`. Optional fields omit `None` on write via `strip_null_fields` and accept
+// omitted keys or explicit `null` on decode.
+
+import "json"
+
+#derive(Eq, Json)
+pub struct TypedLinkPerson {
+  pub login : String
+  pub avatar : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedLinkChecks {
+  pub passed : Int64
+  pub failed : Int64
+  pub pending : Int64
+}
+
+#derive(Eq, Json)
+pub struct TypedRunJobPreview {
+  pub name : String
+  pub step : String
+  pub url : String
+}
+
+#derive(Eq)
+pub struct TypedCountEntry {
+  pub key : String
+  pub value : Int64
+}
+
+pub impl Field for TypedCountEntry {
+  fn name(self : TypedCountEntry) -> String { self.key }
+  fn write_value(self : TypedCountEntry, sb : StringBuilder) -> Unit { self.value.write_json(sb) }
+  fn read_value(name : String, r : json::Reader) -> Result[TypedCountEntry, json::DecodeError] {
+    let d = r.read_double()?
+    if !d.is_finite() || d != d.floor() || d < -9007199254740991.0 || d > 9007199254740991.0 {
+      return Err(r.type_error("I54 integer"))
+    }
+    Ok(TypedCountEntry::{ key: name, value: d.to_int64() })
+  }
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedLinkPreviewView {
+  pub kind : String
+  pub url : Option[String]
+  pub title : Option[String]
+  pub description : Option[String]
+  pub site : Option[String]
+  pub icon : Option[String]
+  pub image : Option[String]
+  pub repository : Option[String]
+  pub number : Option[Int64]
+  pub state : Option[String]
+  pub author : Option[TypedLinkPerson]
+  pub additions : Option[Int64]
+  pub deletions : Option[Int64]
+  pub changed_files : Option[Int64]
+  pub comments : Option[Int64]
+  pub labels : Option[Rows[String]]
+  pub checks : Option[TypedLinkChecks]
+  pub workflow : Option[String]
+  pub branch : Option[String]
+  pub commit : Option[String]
+  pub started_at : Option[Int64]
+  pub finished_at : Option[Int64]
+  pub elapsed : Option[String]
+  pub counts : Option[Fields[TypedCountEntry]]
+  pub jobs : Option[Rows[TypedRunJobPreview]]
+  pub updated_at : Option[Int64]
+  pub time : Option[Fields[TypedStampEntry]]
+}
+
+/// Check `I54` ranges declared by `LinkPreview` for integer fields.
+pub fn typed_link_preview_valid(v : TypedLinkPreviewView) -> Bool {
+  if !cb_opt_i54(v.number) || !cb_opt_i54(v.additions) || !cb_opt_i54(v.deletions) || !cb_opt_i54(v.changed_files) ||
+  !cb_opt_i54(v.comments) || !cb_opt_i54(v.started_at) || !cb_opt_i54(v.finished_at) || !cb_opt_i54(v.updated_at) {
+    return false
+  }
+  if v.checks is Some(c) {
+    if !cb_is_i54(c.passed) || !cb_is_i54(c.failed) || !cb_is_i54(c.pending) {
+      return false
+    }
+  }
+  if v.counts is Some(cs) {
+    for entry in cs.items {
+      if !cb_is_i54(entry.value) {
+        return false
+      }
+    }
+  }
+  true
+}

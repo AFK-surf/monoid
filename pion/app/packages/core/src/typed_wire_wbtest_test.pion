@@ -155,6 +155,11 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Stations(_)) => "stations;" + head.stringify()
     Some(core_bus::TypedView::Rigs(_)) => "rigs;" + head.stringify()
     Some(core_bus::TypedView::Devices(_)) => "devices;" + head.stringify()
+    Some(core_bus::TypedView::Way(_)) => "way;" + head.stringify()
+    Some(core_bus::TypedView::Draft(_)) => "draft;" + head.stringify()
+    Some(core_bus::TypedView::LinkPreview(_)) => "linkPreview;" + head.stringify()
+    Some(core_bus::TypedView::Resources(_)) => "resources;" + head.stringify()
+    Some(core_bus::TypedView::Net(_)) => "net;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }

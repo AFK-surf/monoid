@@ -66,13 +66,26 @@ test "process.end: a process is matched on doing by its number said as words, ne
       (base.topic)(name, params)
     }
   } }
-  let gv = Some(r18_obj([("station", r18_str("ws1/st1")), ("session", r18_str("s1"))]))
+  let mk_group = fn(station : String, session : String) -> core_bus::TypedResourceGroup {
+    core_bus::TypedResourceGroup::{
+      key: station + "\n" + session,
+      kind: "chats",
+      title: "",
+      kind_text: "",
+      chat: None,
+      station,
+      session: Some(session),
+      use_: core_bus::TypedResourceUse::{ cpu: 0.0, memory: 0.0, net_in: 0.0, net_out: 0.0, disk_read: 0.0, disk_write: 0.0, net: 0.0, disk: 0.0, cpu_text: "", memory_text: "", net_text: "", disk_text: "" },
+      processes: core_bus::Rows::of([]),
+    }
+  }
+  let gv = Some(mk_group("ws1/st1", "s1"))
   if rs_end_doing(core, gv, 4242.0) { panic("nothing on doing: not ending") }
   let row = r18_obj([("call", r18_str("process.end")), ("stage", r18_str("running")), ("params", r18_obj([("station", r18_str("ws1/st1")), ("session", r18_str("s1")), ("pid", r18_str("4242"))]))])
   doing.set(settings::Read::{ value: Some(r18_obj([("doing", codec::Json::Array([row]))])), error: Option::None, version: 1 })
   if !rs_end_doing(core, gv, 4242.0) { panic("its own number matches") }
   if rs_end_doing(core, gv, 4243.0) { panic("another process of the chat is not ending") }
-  let other = Some(r18_obj([("station", r18_str("ws1/st1")), ("session", r18_str("s2"))]))
+  let other = Some(mk_group("ws1/st1", "s2"))
   if rs_end_doing(core, other, 4242.0) { panic("the same number in another chat is not ending") }
 }
 

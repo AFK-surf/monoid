@@ -160,10 +160,10 @@ test "previewLoad: each resource counted as it begins, heads and ends; a page's 
 fn scd_rtts(core : ClientCore, station : String) -> String {
   let out : Array[String] = []
   match core.station_cards.nets.get(station) {
-    Some(v) => {
-      for s in present::cj_arr(v, "samples") { out.push(present::ch_num_text(present::cj_num(s, "rttMs").unwrap_or(0.0))) }
+    Some(Some(v)) => {
+      for s in v.samples.items { out.push(present::ch_num_text(s.rtt_ms.unwrap_or(0.0))) }
     }
-    None => ()
+    _ => ()
   }
   out.join(",")
 }
@@ -407,14 +407,14 @@ test "stationNet: what the mesh measured of the other ways and the station's LAN
   let reading = scd_json("{\"path\":\"direct\",\"relay\":null,\"rttMs\":23.4,\"rxBytes\":100,\"txBytes\":1,\"packets\":null,\"today\":[2000000000,90000000],\"measured\":{\"measuring\":false,\"relays\":[[\"direct\",23],[\"relay.example.com\",61],[\"relay-2.example.com\",null]],\"moved\":null},\"lan\":[\"192.168.1.20:52001\",\"10.8.0.3:52001\"]}")
   core.set_station_net_reader(station, fn() -> Option[base_codec::Json] { Some(reading) })
   let _ = scd_sub(core, 1, "stationNet", "")
-  let kept = match core.station_cards.nets.get(station) { Some(v) => base_codec::json_stringify(v); None => "none" }
+  let kept = match core.station_cards.nets.get(station) { Some(Some(v)) => core_bus::view_text(core_bus::TypedView::Net(v)).1; _ => "none" }
   scd_must(kept.contains("\"measured\":{\"measuring\":false,\"relays\":[{\"relay\":\"direct\",\"rttMs\":23},{\"relay\":\"relay.example.com\",\"rttMs\":61},{\"relay\":\"relay-2.example.com\",\"rttMs\":null}],\"moved\":null}"), "measured as `#sampleNet` keeps it: " + kept)
   scd_must(kept.contains("\"lan\":[\"192.168.1.20:52001\",\"10.8.0.3:52001\"]"), "its LAN addresses: " + kept)
   // a reading with neither: none measured, no addresses
   let bare = scd_json("{\"path\":\"direct\",\"rttMs\":20.0,\"rxBytes\":200,\"txBytes\":2,\"packets\":null,\"today\":null}")
   core.set_station_net_reader(station, fn() -> Option[base_codec::Json] { Some(bare) })
   rt.advance(2000)
-  let again = match core.station_cards.nets.get(station) { Some(v) => base_codec::json_stringify(v); None => "none" }
+  let again = match core.station_cards.nets.get(station) { Some(Some(v)) => core_bus::view_text(core_bus::TypedView::Net(v)).1; _ => "none" }
   scd_must(again.contains("\"measured\":null") && again.contains("\"lan\":[]"), "neither: " + again)
 }
 
