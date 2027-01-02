@@ -423,7 +423,7 @@ function expandMatrixExpr(token: string, matrix: Readonly<Record<string, readonl
 }
 
 /// Extracts `file: "..."` entries from an array declaration `export const <name> = [ ... ]` in JS/TS source.
-function extractSuiteArrayFiles(cleanJs: string, constName: string): string[] {
+export function extractSuiteArrayFiles(cleanJs: string, constName: string): string[] {
   const startRe = new RegExp(`\\bexport\\s+const\\s+${constName}\\s*=\\s*\\[`);
   const m = startRe.exec(cleanJs);
   if (!m) return [];

@@ -13,21 +13,23 @@
 // Win32's Sleep/SleepEx among them; Effect's sleep is its clock's). The code is read as code: TypeScript and JavaScript
 // by TypeScript's parser, Rust, Pion and C by their tokens (scripts/lex.ts), so a call in a string or a comment is none
 // and `f (x)` is a call (a C function definition whose `)` is followed by `{` is none). A line that only
-// advances a test clock (a sleep on a paused tokio runtime) says so with `test-clock:`. The tests `scripts/side.sh`
-// runs (not the same every run, by design) are not counted.
+// advances a test clock (a sleep on a paused tokio runtime) says so with `test-clock:`. Only pure `scripts/side.sh`
+// tests (not the same every run, by design, and not in formal blocking CI manifests) are not counted.
 //   node scripts/test-sleeps.ts [--base <ref>]   (prints each file off its count, and fails then)
 //   node scripts/test-sleeps.ts --write          (lowers the list to what the files hold; never raises or adds)
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { extname, join } from "node:path";
+import { extname, join, normalize } from "node:path";
 import type { Node } from "typescript";
 import { type Lang, lex } from "./lex.ts";
+import { extractSuiteArrayFiles, stripJsComments } from "./orphan-tests.ts";
 
 export const MAIN_SCOPE_SOURCE =
-  "^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^client/(shell|iroh-wasm)/src/.+\\.rs$|^client/shell/tests/.+\\.rs$|^libs/mesh-transport/(src|tests)/.+\\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\\.rs$|^station/native/rescue/tests/.+\\.rs$";
+  "^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^client/(shell|iroh-wasm)/src/.+\\.rs$|^client/shell/tests/.+\\.rs$|^libs/mesh-transport/(src|tests)/.+\\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\\.rs$|^station/native/rescue/tests/.+\\.rs$|^station/side/(claude-token-e2e\\.ts|login-peer-e2e\\.ts|pion-station-sessions-host-e2e\\.test\\.ts)$|^pion/station-main/scripts/verify-native-diff\\.test\\.ts$|^scripts/[^/]+\\.test\\.[cm]?[jt]s$|^web/test/prefs\\.test\\.mjs$";
 export const PION_UNIT_SOURCE = "^pion/.+_test\\.(pion|c)$";
-export const META_TRIGGER_SOURCE = "^scripts/(test-sleeps\\.(ts|allow\\.json)|side\\.sh|lex\\.ts)$";
+export const META_TRIGGER_SOURCE =
+  "^scripts/(test-sleeps\\.(ts|allow\\.json)|side\\.sh|lex\\.ts|orphan-tests\\.ts|pion-station-e2e-gate\\.mjs)$|^pion/station-host/tests/ci-tap-suites\\.json$";
 export const SCOPE = new RegExp(`(?:${MAIN_SCOPE_SOURCE})|(?:${PION_UNIT_SOURCE})`);
 export const PION_UNIT = new RegExp(PION_UNIT_SOURCE);
 const RUST_EMBEDDED_SRC =
@@ -574,6 +576,36 @@ export function sideFiles(sideSh: string, tracked: readonly string[]): Set<strin
   return out;
 }
 
+/// Formal blocking CI test files declared in manifests outside the default directory scopes
+/// (`ci-tap-suites.json`, `pion-station-e2e-gate.mjs` `SUITES`, and `scripts/check.sh` G3).
+/// These files are always scanned even if `scripts/side.sh` also matches them.
+export function formalCiFiles(read: (file: string) => string): Set<string> {
+  const out = new Set<string>();
+  const tap = JSON.parse(read("pion/station-host/tests/ci-tap-suites.json")) as Record<string, { files?: string[] }>;
+  for (const def of Object.values(tap)) {
+    for (const f of def.files ?? []) out.add(normalize(f));
+  }
+  const gate = stripJsComments(read("scripts/pion-station-e2e-gate.mjs"));
+  for (const f of extractSuiteArrayFiles(gate, "SUITES")) out.add(normalize(f));
+  const checkSh = read("scripts/check.sh");
+  const g3Line = checkSh.split("\n").find((l) => l.includes('remembered "tests: Pion station sessions host (G3)"'));
+  if (g3Line) {
+    const base = /\bcd station\b/.test(g3Line) ? "station" : ".";
+    for (const m of g3Line.matchAll(/(?:^|[\s"'=])((?:station\/)?side\/[\w./-]+\.(?:[cm]?[jt]s))(?=$|[\s"';)|&>])/g)) {
+      const rel = m[1]!;
+      out.add(normalize(rel.startsWith("station/") ? rel : join(base, rel)));
+    }
+  }
+  return out;
+}
+
+/// Whether `file` is scanned by `test-sleeps.ts`: formal CI files are never exempted by `scripts/side.sh`.
+export function isScopedFile(file: string, side: ReadonlySet<string>, formal: ReadonlySet<string>): boolean {
+  if (!SOURCE.test(file)) return false;
+  if (formal.has(file)) return true;
+  return SCOPE.test(file) && !side.has(file);
+}
+
 export type Off = { file: string; now: number; allowed: number | undefined };
 export type Raised = { file: string; now: number; was: number };
 
@@ -698,11 +730,13 @@ if (import.meta.main) {
   }
   const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
   const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" }).split("\0").filter((f) => f !== "");
-  const side = sideFiles(readFileSync(join(root, "scripts/side.sh"), "utf8"), tracked);
+  const read = (f: string) => readFileSync(join(root, f), "utf8");
+  const side = sideFiles(read("scripts/side.sh"), tracked);
+  const formal = formalCiFiles(read);
   const counts = new Map<string, number>();
   for (const f of tracked) {
-    if (!SCOPE.test(f) || !SOURCE.test(f) || side.has(f) || !matchesFilter(f, opts)) continue;
-    const n = waits(readFileSync(join(root, f), "utf8"), f);
+    if (!isScopedFile(f, side, formal) || !matchesFilter(f, opts)) continue;
+    const n = waits(read(f), f);
     if (n > 0) counts.set(f, n);
   }
   const listFile = join(root, "scripts/test-sleeps.allow.json");
@@ -718,7 +752,7 @@ if (import.meta.main) {
     // Follow high-similarity renames (-M90%) to their pre-rename path; never map copies (C), which add waits.
     const diffOut = execFileSync("git", ["diff", "--name-status", "-M90%", "-z", baseRef, "--"], { cwd: root, encoding: "utf8" });
     const diffMap = parseDiffBaseMap(diffOut);
-    const touched = [...diffMap.keys()].filter((f) => f !== "" && SCOPE.test(f) && SOURCE.test(f) && !side.has(f) && matchesFilter(f, opts));
+    const touched = [...diffMap.keys()].filter((f) => f !== "" && isScopedFile(f, side, formal) && matchesFilter(f, opts));
     base = baseCounts(
       touched,
       (f) => {

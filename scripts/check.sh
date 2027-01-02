@@ -601,7 +601,7 @@ case "$mode" in
   commit) sleeps_base="--base $against" ;;
   push|full) sleeps_base="--base ${range%%..*}" ;;
 esac
-sleeps_main='^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^client/(shell|iroh-wasm)/src/.+\.rs$|^client/shell/tests/.+\.rs$|^libs/mesh-transport/(src|tests)/.+\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\.rs$|^station/native/rescue/tests/.+\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$'
+sleeps_main='^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests?/|^client/(shell|iroh-wasm)/src/.+\.rs$|^client/shell/tests/.+\.rs$|^libs/mesh-transport/(src|tests)/.+\.rs$|^station/native/(mesh|rescue|screen|screen-linux)/src/.+\.rs$|^station/native/rescue/tests/.+\.rs$|^station/side/(claude-token-e2e\.ts|login-peer-e2e\.ts|pion-station-sessions-host-e2e\.test\.ts)$|^pion/station-main/scripts/verify-native-diff\.test\.ts$|^scripts/[^/]+\.test\.[cm]?[jt]s$|^web/test/prefs\.test\.mjs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts|orphan-tests\.ts|pion-station-e2e-gate\.mjs)$|^pion/station-host/tests/ci-tap-suites\.json$'
 parser_gates() {
   if [ "$delegate" = true ]; then return 0; fi
   # The tests wait on nothing real (AGENTS.md): what waits on the wall in them only falls (scripts/test-sleeps.ts).
@@ -686,7 +686,7 @@ if part ts; then
   # Pion unit tests (*_test.pion, *_test.c) need only scripts/lex.ts (no TypeScript parser or root deps), so run them inline
   # whenever the full test-sleeps.ts gate above did not already cover them (plan, or check-base's sparse checkout).
   if [ "${STILLFAIL_TEST_SLEEPS_WITHOUT_PION_UNIT:-}" != 1 ] &&
-    touches '^pion/.+_test\.(pion|c)$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$' &&
+    touches '^pion/.+_test\.(pion|c)$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts|orphan-tests\.ts|pion-station-e2e-gate\.mjs)$|^pion/station-host/tests/ci-tap-suites\.json$' &&
     { [ "$delegate" = true ] || ! touches "$sleeps_main"; }; then
     step --inline "the tests' real waits only fall (pion unit tests)" index node scripts/test-sleeps.ts --only-pion-unit $sleeps_base
   fi
@@ -739,7 +739,7 @@ if part ts; then
   if touches '^pion/app/scripts/(film-pairs|test_film_pairs)\.py$'; then
     step --inline "film-pairs script's own test" python3 pion/app/scripts/test_film_pairs.py
   fi
-  if [ $tests_ran = 0 ] && touches '^scripts/test-sleeps\.ts$|^test/test-sleeps\.test\.ts$|^scripts/check\.sh$'; then
+  if [ $tests_ran = 0 ] && touches '^scripts/test-sleeps\.ts$|^test/test-sleeps\.test\.ts$|^scripts/check\.sh$|^scripts/pion-station-e2e-gate\.mjs$|^pion/station-host/tests/ci-tap-suites\.json$'; then
     parsed "the tests' real waits check's own test" node --test test/test-sleeps.test.ts
   fi
   # Every production native Rust TLS/QUIC endpoint uses official rustls aws-lc-rs with prefer-post-quantum (X25519MLKEM768).
