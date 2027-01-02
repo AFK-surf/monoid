@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "core_bus"
+import "json"
 import "session_state"
 import "views"
 
@@ -174,27 +175,9 @@ fn st_opt_i54(j : base_codec::Json, k : String) -> Result[Option[Int64], Unit] {
   }
 }
 
-fn st_person_shown(j : base_codec::Json) -> Option[core_bus::TypedChatPersonShown] {
-  guard j is base_codec::Json::Obj(_) else { return None }
-  guard st_req_str(j, "name") is Some(name) else { return None }
-  guard st_req_str(j, "display") is Some(display) else { return None }
-  guard st_opt_str(j, "picture") is Ok(picture) else { return None }
-  guard st_req_bool(j, "mine") is Some(mine) else { return None }
-  Some(core_bus::TypedChatPersonShown::{ name, display, picture, mine })
-}
-
 fn st_creator(j : base_codec::Json) -> Option[core_bus::TypedChatCreator] {
-  guard j is base_codec::Json::Obj(_) else { return None }
-  guard st_req_str(j, "id") is Some(id) else { return None }
-  guard st_req_str(j, "name") is Some(name) else { return None }
-  guard st_opt_str(j, "email") is Ok(email) else { return None }
-  guard st_req_str(j, "via") is Some(via) else { return None }
-  guard st_opt_str(j, "picture") is Ok(picture) else { return None }
-  let shown = match base_codec::json_get(j, "shown") {
-    None | Some(base_codec::Json::Null) => None
-    Some(sv) => match st_person_shown(sv) { Some(ps) => Some(ps); None => return None }
-  }
-  Some(core_bus::TypedChatCreator::{ id, name, email, via, picture, shown })
+  guard core_bus::TypedChatCreator::read_json(json::reader_from_tree(j)) is Ok(c) else { return None }
+  Some(c)
 }
 
 fn st_opt_creator(j : base_codec::Json, k : String) -> Result[Option[core_bus::TypedChatCreator], Unit] {
@@ -228,14 +211,8 @@ fn st_attachment(j : base_codec::Json) -> Option[core_bus::TypedChatAttachment] 
 }
 
 fn st_quote(j : base_codec::Json) -> Option[core_bus::TypedQuote] {
-  guard j is base_codec::Json::Obj(_) else { return None }
-  guard st_req_str(j, "author") is Some(author) else { return None }
-  guard st_req_str(j, "text") is Some(text) else { return None }
-  guard st_req_str(j, "comment") is Some(comment) else { return None }
-  guard st_opt_str(j, "ts") is Ok(ts) else { return None }
-  guard st_opt_str(j, "role") is Ok(role) else { return None }
-  guard st_opt_str(j, "file") is Ok(file) else { return None }
-  Some(core_bus::TypedQuote::{ author, text, comment, ts, role, file })
+  guard core_bus::TypedQuote::read_json(json::reader_from_tree(j)) is Ok(q) else { return None }
+  Some(q)
 }
 
 fn st_membership(j : base_codec::Json) -> Option[core_bus::TypedThreadMembership] {

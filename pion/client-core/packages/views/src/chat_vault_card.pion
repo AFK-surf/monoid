@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "core_bus"
+import "json"
 import "vault_core"
 
 /// `trimmed`: a string with more than blanks in it, trimmed; none otherwise.
@@ -170,17 +171,13 @@ pub fn vault_ask_of(lang : String, raw : base_codec::Json) -> Option[core_bus::T
 }
 
 fn vault_ask_from_shown(j : base_codec::Json) -> Option[core_bus::TypedVaultAsk] {
-  let dec : Option[core_bus::TypedVaultAsk] = tv_decode(j)
-  match dec {
-    Some(a) => {
-      let save = match a.save {
-        Some(s) => Some(core_bus::TypedVaultSave::{ ..s, vault_name: None, shared: None })
-        None => None
-      }
-      Some(core_bus::TypedVaultAsk::{ ..a, save, answer: None, lasts: None, save_targets: None, save_plain: None })
-    }
+  let r : Result[core_bus::TypedVaultAsk, json::DecodeError] = json::from_tree(j)
+  guard r is Ok(a) else { return None }
+  let save = match a.save {
+    Some(s) => Some(core_bus::TypedVaultSave::{ ..s, vault_name: None, shared: None })
     None => None
   }
+  Some(core_bus::TypedVaultAsk::{ ..a, save, answer: None, lasts: None, save_targets: None, save_plain: None })
 }
 
 /// Marks only need the request ID. Leave the localized ask to the chat.
