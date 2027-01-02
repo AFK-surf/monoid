@@ -309,6 +309,7 @@ class PlanPionUiTest(unittest.TestCase):
             "cloud/src/auth.ts",
             "cloud/src/login.ts",
             "cloud/src/index.ts",
+            "cloud/src/auth-routes.ts",
             "cloud/src/api.ts",
             "cloud/src/account.ts",
             "cloud/src/password.ts",
@@ -930,6 +931,7 @@ class PlanPionUiTest(unittest.TestCase):
             self.assertTrue(any(res.values()), msg=f"uncovered workflow trigger path: {pat} (sample={sample})")
         for required in (
             "cloud/src/account.ts",
+            "cloud/src/auth-routes.ts",
             "cloud/src/password.ts",
             "cloud/src/push.ts",
             "client/i18n/**",
