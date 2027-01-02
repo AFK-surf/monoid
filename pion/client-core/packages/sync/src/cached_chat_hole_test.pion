@@ -1008,7 +1008,7 @@ test "cached chat hole: trimmed window with page.last set keeps anchor at seq 37
 
 fn cch_r2_view_json(ev : Option[protocol::CoreEvent]) -> String {
   match ev {
-    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => base_codec::json_stringify(present::typed_to_json(v))
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => core_bus::view_text(core_bus::TypedView::Chat(v)).1
     Some(protocol::CoreEvent::Err(_, e)) => "ERR:" + e.code + ":" + e.message
     Some(protocol::CoreEvent::Waiting(_)) => "WAITING"
     Some(_) => "OTHER_EVENT"

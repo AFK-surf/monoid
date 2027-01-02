@@ -66,7 +66,6 @@ test "chat station: a wait of an account changed meanwhile tells nothing, though
 }
 
 test "chat station: station_update reads whether an entry reached the station of what is kept beside it" {
-  let link = base_codec::json_obj([("state", base_codec::json_str("online"))])
   let outbox = [core_bus::TypedOutgoing::{
     uploads: None, id: "a", text: "", words: None,
     attachments: core_bus::Rows::of([]), quotes: core_bus::Rows::of([]),
@@ -78,10 +77,10 @@ test "chat station: station_update reads whether an entry reached the station of
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(e) => panic(e)
   }
-  let unsent = views::station_update(overview, link, outbox, None, false, true, "S", "en", kept=outbox_kept_of([]))
+  let unsent = views::station_update(overview, false, outbox, None, false, true, "S", "en", kept=outbox_kept_of([]))
   // (its POST answered with its number, as kept; `outgoing_shown` leaves `seq` out)
   let numbered = outbox_kept_of([base_codec::json_obj([("id", base_codec::json_str("a")), ("seq", base_codec::json_int(7))])])
-  let sent = views::station_update(overview, link, outbox, None, false, true, "S", "en", kept=numbered)
+  let sent = views::station_update(overview, false, outbox, None, false, true, "S", "en", kept=numbered)
   let detail = fn(u : Option[core_bus::TypedStationUpdateNotice]) -> String {
     match u {
       Some(n) => n.detail.unwrap_or("")
@@ -90,4 +89,61 @@ test "chat station: station_update reads whether an entry reached the station of
   }
   ccs_must(detail(unsent) != "40%" && detail(unsent).contains("40%"), "one not yet at the station said under it: " + detail(unsent))
   ccs_must(detail(sent) == "40%", "one the station numbered is not: " + detail(sent))
+}
+
+fn ccs_of_bytes(xs : Array[Int]) -> String {
+  let sb = StringBuilder::new()
+  for b in xs { sb.write_byte(b as Byte) }
+  sb.to_string()
+}
+
+fn ccs_bytes_eq(a : String, b : String) -> Bool {
+  let x = a.to_bytes()
+  let y = b.to_bytes()
+  if x.length() != y.length() { return false }
+  for i in 0..<x.length() {
+    if x[i] != y[i] { return false }
+  }
+  true
+}
+
+test "chat shown & station: invalid UTF-8 repaired on creator.name and v.link.message, not StationLinkSeen" {
+  let bad = ccs_of_bytes([0x61, 0xFF, 0xF0, 0x9F])
+  let fixed = "a\u{FFFD}\u{FFFD}\u{FFFD}"
+  let rt = effect::Runtime::new()
+  let core = ccs_core(rt)
+  let empty_j = match base_codec::json_parse("{}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("j")
+  }
+  let empty = st_view_of(empty_j)
+  let cr = core_bus::TypedChatCreator::{ id: "u1", name: bad, email: None, via: "web", picture: None, shown: None }
+  let th = core_bus::TypedThreadShown::{
+    id: 1L, surface: "web", creator: Some(cr), unread: 0L, last_message: None, time: None,
+  }
+  let v_cr = core_bus::TypedChatView::{ ..empty, thread: Some(th) }
+  let people = core.chat_deciders(v_cr, "alice@example.com", views::Members::none())
+  ccs_must(present::cj_string(people.creator, "name") == Some(fixed), "creator.name repaired")
+  let bad_link = core_bus::TypedLink::{ state: "offline", message: Some(bad), retrying: None, old: None, cause: Some("lock") }
+  let v_link = core_bus::TypedChatView::{ ..empty, link: bad_link }
+  let host = core.own_topic_host()
+  let ov = base_codec::json_obj([])
+  let out_fb = core.with_chat_station(v_link, "ws-c/st1", Some("s"), outbox_kept_of([]), [], host, ov)
+  let d_fb = match out_fb.connection {
+    Some(c) => c.detail.unwrap_or("")
+    None => ""
+  }
+  ccs_must(ccs_bytes_eq(d_fb, fixed), "v.link.message repaired when seen is None")
+  let seen = StationLinkSeen::{
+    ..link_seen("offline", None, Some("lock"), 0, None, None),
+    message: Some(bad),
+    told: true,
+  }
+  core.station_links.set("ws-c/st1", seen)
+  let out_seen = core.with_chat_station(v_link, "ws-c/st1", Some("s"), outbox_kept_of([]), [], host, ov)
+  let d_seen = match out_seen.connection {
+    Some(c) => c.detail.unwrap_or("")
+    None => ""
+  }
+  ccs_must(ccs_bytes_eq(d_seen, bad), "StationLinkSeen.message left raw when seen is Some")
 }

@@ -44,6 +44,11 @@ pub struct StationLinkSeen {
   late : Int
 }
 
+fn StationLinkSeen::to_typed_link(self : StationLinkSeen, retrying : Bool) -> core_bus::TypedLink {
+  let retrying = if retrying { Some(true) } else { None }
+  core_bus::TypedLink::{ state: self.state, message: self.message, retrying, old: self.old, cause: self.cause }
+}
+
 /// A link of `state` with nothing more said of it.
 fn link_seen(state : String, last : Option[String], cause : Option[String], misses : Int, retry_at : Option[Int64], down_at : Option[Int64]) -> StationLinkSeen {
   StationLinkSeen::{ state, last, cause, message: None, old: None, retrying: false, told: false, misses, retry_at, down_at, let_go: false, net_only: false, opening: false, late: 0 }

@@ -266,7 +266,7 @@ fn cf_done_name(f : ComposerFile) -> String {
 
 fn up_push_once(out : Array[base_codec::Json], seen : Map[String, Bool], f : ComposerFile) -> Unit {
   let (p, j) = match f.done {
-    Some(d) => (if d.path.length() > 0 { d.path } else { f.id }, present::tmj_attachment(d))
+    Some(d) => (if d.path.length() > 0 { d.path } else { f.id }, present::tmj_raw(d.to_tree()))
     None => match f.done_raw {
       Some(raw) => (cm_nonempty_str(raw, "path").unwrap_or(f.id), raw)
       None => return

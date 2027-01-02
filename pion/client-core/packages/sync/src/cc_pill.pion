@@ -37,42 +37,16 @@ fn PillStore::drop_stations(self : PillStore, stations : Array[String], ws : Str
 }
 
 fn ClientCore::pill_link_shown_of(self : ClientCore, st : String) -> Option[core_bus::TypedLinkShown] {
-  let link_j = match self.station_link_json(st) {
-    Some(j) => j
-    None => match self.station_links.get(st) {
-      Some(seen) => {
-        let opt = fn(v : Option[String]) -> base_codec::Json {
-          match v {
-            Some(s) => base_codec::json_str(s)
-            None => base_codec::Json::Null
-          }
-        }
-        let retrying = seen.retrying || (seen.state == "connecting" && seen.last == Some("offline"))
-        let fs : Array[(String, base_codec::Json)] = [
-          ("state", base_codec::json_str(seen.state)),
-          ("message", opt(seen.message)),
-          ("last", opt(seen.last)),
-        ]
-        if retrying {
-          fs.push(("retrying", base_codec::json_bool(true)))
-        }
-        match seen.cause {
-          Some(c) => {
-            fs.push(("cause", base_codec::json_str(c)))
-            fs.push(("late", base_codec::json_int(seen.late)))
-          }
-          None => ()
-        }
-        match seen.old {
-          Some(o) => fs.push(("old", base_codec::json_str(o)))
-          None => ()
-        }
-        base_codec::json_obj(fs)
-      }
-      None => return None
-    }
+  guard self.station_links.get(st) is Some(seen) else { return None }
+  let retrying = seen.retrying || (!seen.told && seen.state == "connecting" && seen.last == Some("offline"))
+  let late = if seen.told {
+    if seen.late > 0 { Some(seen.late) } else { None }
+  } else if seen.cause.is_some() {
+    Some(seen.late)
+  } else {
+    None
   }
-  views::link_shown(link_j, self.station_display_name(st), self.lang)
+  views::link_shown(seen.to_typed_link(retrying), self.station_display_name(st), self.lang, late=late, last=seen.last)
 }
 
 fn ClientCore::pill_arm_wake(self : ClientCore, key : String, target_at : Int64, now : Int64) -> Unit {

@@ -279,7 +279,9 @@ test "chat_opened_slim_json: what a chat's opened list shows of it is the same o
     for lang in ["zh", "en"] {
       for archived in [false, true] {
         let item = fn(r : base_codec::Json) -> String {
-          base_codec::json_stringify(present::typed_to_json(present::opened_item(o, "ws/a", "r", Some(present::OpenedFound::{ row: Some(r), title: Some("column title"), thread: Some(100), archived }), Some(present::OpenedPlace::{ name: "A", emoji: Some("🚀"), icon: None, several: true }), lang)))
+          let found = Some(present::OpenedFound::{ row: Some(r), title: Some("column title"), thread: Some(100), archived })
+          let place = Some(present::OpenedPlace::{ name: "A", emoji: Some("🚀"), icon: None, several: true })
+          base_codec::json_stringify(st_json(present::opened_item(o, "ws/a", "r", found, place, lang)))
         }
         om_must(item(whole_row) == item(slim_row), "opened_item: " + item(whole_row) + " vs " + item(slim_row))
       }

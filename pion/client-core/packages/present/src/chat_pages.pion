@@ -9,7 +9,6 @@
 import "base_codec"
 import "core_bus"
 import "i18n"
-import "json"
 import "views"
 
 /// Who a chat's page shows its messages for and by (`views.ts` `#peopleOf`): the viewer, the Slack people who are the
@@ -334,14 +333,6 @@ fn cp_trimmed(v : base_codec::Json, k : String) -> Option[String] {
       if t.length() > 0 { Some(t) } else { None }
     }
     None => None
-  }
-}
-
-/// Convert a `#derive(Json)` `core_bus` struct to `base_codec::Json` (only for rare legacy sub-object bridges).
-pub fn typed_to_json[T : json::WriteJson](v : T) -> base_codec::Json {
-  match base_codec::json_parse(core_bus::strip_null_fields(json::to_string(v), keep_md_in_content=true)) {
-    base_codec::JsonParseResult::Ok(j) => j
-    _ => base_codec::Json::Null
   }
 }
 
