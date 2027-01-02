@@ -409,10 +409,20 @@ test("stationNotify without hooks logs each service's failures; with them, onDel
   assert.deepEqual(failures, [[{ provider: "apns", status: 500, error: "InternalServerError", count: 1 }]]);
   assert.equal(outcomes.length, 1);
   const [outcome] = outcomes;
-  assert.deepEqual({ ...outcome!, startedAt: 0, endedAt: 0, counts: {} }, { startedAt: 0, endedAt: 0, notices: 1, dismiss: 0, sent: 1, failed: 1, presenceTimedOut: false, counts: {} });
+  const { timings, skipped, delivery, counts, ...told } = outcome!;
+  assert.deepEqual({ ...told, startedAt: 0, endedAt: 0 }, { startedAt: 0, endedAt: 0, notices: 1, dismiss: 0, sent: 1, failed: 1, presenceTimedOut: false });
   assert.ok(outcome!.endedAt >= outcome!.startedAt);
-  assert.equal(outcome!.counts["stillfail.push.apns_failed"], 1);
-  assert.equal(outcome!.counts["stillfail.push.sent"], 1);
+  // Each step timed, and the station's one notice made some time before.
+  assert.deepEqual(Object.keys(timings).sort(), ["deliverMs", "presenceMs", "stationLagMs", "targetsMs"]);
+  assert.ok(Object.values(timings).every((ms) => Number.isFinite(ms) && ms >= 0));
+  assert.deepEqual(skipped, { superseded: 0, muted: 0, resting: 0, quieted: 0 });
+  assert.deepEqual(delivery, { sent: 1, failed: 1, gone: 0, apnsSent: 1, apnsFailed: 1, fcmSent: 0, fcmFailed: 0, webSent: 0, webFailed: 0 });
+  // The flat numbers are the same numbers.
+  assert.equal(counts["stillfail.push.apns_failed"], delivery.apnsFailed);
+  assert.equal(counts["stillfail.push.sent"], delivery.sent);
+  assert.equal(counts["stillfail.push.deliver_ms"], timings.deliverMs);
+  assert.equal(counts["stillfail.push.station_lag_ms"], timings.stationLagMs);
+  assert.equal(Object.keys(counts).length, 19);
 });
 
 test("stationNotify shows a device the words redactDevice gives instead of the notice, and without the hook the notice to every device", async (t) => {

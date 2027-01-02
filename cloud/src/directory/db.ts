@@ -30,6 +30,59 @@ export const rowsRead = { n: 0, queries: 0 };
  */
 export type DirectorySql = Pick<DirectoryDb, "ctx" | "rows" | "one" | "run">;
 
+/** Other workspaces that share at least one station (full or rig) with `workspace`. */
+export function queryPeerWorkspaces(rows: DirectorySql["rows"], workspace: string): string[] {
+  return rows(
+    `SELECT DISTINCT m2.workspace FROM station_members m1
+     JOIN station_members m2 ON m2.station = m1.station
+     WHERE m1.workspace = ? AND m2.workspace != ?`,
+    workspace,
+    workspace,
+  ).map((r) => r.workspace as string);
+}
+
+/** The mesh relays not revoked, by node: one whose address is no JSON, or no address `meshAddress` takes, passed over
+ * with a warning. */
+export function readMeshRelays(rows: DirectorySql["rows"], env: { PUBLIC_ORIGIN?: string }): MeshRelay[] {
+  const insecure = env.PUBLIC_ORIGIN?.startsWith("http:") ?? false;
+  const relays: MeshRelay[] = [];
+  for (const row of rows("SELECT node, name, generation, revision, address FROM mesh_relays WHERE revoked = 0 ORDER BY node")) {
+    const node = row.node as string;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.address as string);
+    } catch (error) {
+      console.warn(`directory: skipping mesh relay ${String(node)} with invalid address JSON: ${String(error)}`);
+      continue;
+    }
+    const address = meshAddress(parsed, node, insecure);
+    if (!address) {
+      console.warn(`directory: skipping mesh relay ${String(node)} with invalid address`);
+      continue;
+    }
+    relays.push({
+      node,
+      name: row.name as string,
+      generation: row.generation as number,
+      revision: row.revision as number,
+      address,
+    });
+  }
+  return relays;
+}
+
+/** The relays as a cloud has them: its own, its list in the order its relays were put on it, and `mesh`.
+ * `quarantined_at` is kept for rows an upgraded or other cloud wrote: this one quarantines none of its own. */
+export function readRelays(rows: DirectorySql["rows"], env: Parameters<typeof ownRelay>[0], mesh: MeshRelay[]): Relays {
+  const listed = rows("SELECT url, name, target, quarantined_at FROM relays ORDER BY added_at, rowid").map((r) => ({
+    url: r.url as string,
+    name: r.name as string,
+    target: (r.target as string | null) ?? null,
+    ...(r.quarantined_at !== null ? { quarantined: true } : {}),
+  }));
+  return { own: ownRelay(env), listed, mesh };
+}
+
 /**
  * For every station (full or rig) in `workspace` that is shared with at least one other workspace, every workspace it
  * belongs to (home first) with its name and owners.
@@ -152,13 +205,7 @@ export class DirectoryDb {
 
   /** Other workspaces that share at least one station (full or rig) with `workspace`. */
   peerWorkspaces(workspace: string): string[] {
-    return this.rows(
-      `SELECT DISTINCT m2.workspace FROM station_members m1
-       JOIN station_members m2 ON m2.station = m1.station
-       WHERE m1.workspace = ? AND m2.workspace != ?`,
-      workspace,
-      workspace,
-    ).map((r) => r.workspace as string);
+    return queryPeerWorkspaces(this.rows.bind(this), workspace);
   }
 
   /** `queryStationMemberships` of this Directory. */
@@ -252,44 +299,14 @@ export class DirectoryDb {
     return (typeof workspace !== "string" ? rows : rows.map(({ workspace: _, ...rig }) => rig)) as unknown as RigView[];
   }
 
+  /** `readMeshRelays` of this Directory. */
   meshRelays(): MeshRelay[] {
-    const insecure = this.env.PUBLIC_ORIGIN?.startsWith("http:") ?? false;
-    const relays: MeshRelay[] = [];
-    for (const row of this.rows("SELECT node, name, generation, revision, address FROM mesh_relays WHERE revoked = 0 ORDER BY node")) {
-      const node = row.node as string;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(row.address as string);
-      } catch (error) {
-        console.warn(`directory: skipping mesh relay ${String(node)} with invalid address JSON: ${String(error)}`);
-        continue;
-      }
-      const address = meshAddress(parsed, node, insecure);
-      if (!address) {
-        console.warn(`directory: skipping mesh relay ${String(node)} with invalid address`);
-        continue;
-      }
-      relays.push({
-        node,
-        name: row.name as string,
-        generation: row.generation as number,
-        revision: row.revision as number,
-        address,
-      });
-    }
-    return relays;
+    return readMeshRelays(this.rows.bind(this), this.env);
   }
 
-  /** The relays as this cloud has them: its own, and its list in the order its relays were put on it.
-   * `quarantined_at` is retained for compatibility with in-place upgrades and enterprise rows; the public Worker runs no load-report auto-quarantine loop. */
+  /** `readRelays` of this Directory. */
   relays(mesh: MeshRelay[] = this.meshRelays()): Relays {
-    const listed = this.rows("SELECT url, name, target, quarantined_at FROM relays ORDER BY added_at, rowid").map((r) => ({
-      url: r.url as string,
-      name: r.name as string,
-      target: (r.target as string | null) ?? null,
-      ...(r.quarantined_at !== null ? { quarantined: true } : {}),
-    }));
-    return { own: ownRelay(this.env), listed, mesh };
+    return readRelays(this.rows.bind(this), this.env, mesh);
   }
 }
 
