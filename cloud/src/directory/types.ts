@@ -335,12 +335,14 @@ function cleanPolicy(kept: Record<string, unknown>, strict: boolean): WorkspaceU
 /** Who reads a workspace's policy: whether they are its owner or admin, their account, the paths of the org's
  * departments they are in, and each department's path by id (`org_teams.path`). `defaults`, when given, is what the
  * workspace has where its policy keeps nothing: `chatsMineOnly` for `chats_mine_only`, `featureRule` for a feature's
- * rule; left out, every chat and feature is shown. */
+ * rule; left out, every chat and feature is shown. `inGroup`, when given, says whether the reader is in the group a
+ * rule names by id (and is asked instead of the two paths). */
 export interface UiReader {
   manager: boolean;
   sub: string;
   teamPaths: readonly string[];
   teamPathById: ReadonlyMap<string, string>;
+  inGroup?: (id: string) => boolean;
   defaults?: UiDefaults;
 }
 
@@ -380,6 +382,7 @@ export function resolveUiConfig(policy: WorkspaceUiPolicy | null | undefined, ct
       shown = (rule.managers === true && ctx.manager)
         || (rule.users?.includes(ctx.sub) ?? false)
         || (rule.teams ?? []).some((tid) => {
+          if (ctx.inGroup) return ctx.inGroup(tid);
           const rp = ctx.teamPathById.get(tid);
           return rp !== undefined && rp !== "" && ctx.teamPaths.some((p) => p === rp || p.startsWith(rp));
         });

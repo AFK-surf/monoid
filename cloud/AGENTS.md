@@ -6,7 +6,7 @@
   - **Kept in `cloud/`**:
     - Accounts & auth: email OTP, Google, Apple, AFK OIDC, sessions/tokens/logout/delete (`auth.ts`, `login.ts`,
       `login-limiter.ts`, `google.ts`, `apple.ts`, `afk.ts`, `password.ts`, `grants.ts`, `mail.ts`, `account.ts`,
-      `pictures.ts`, `page.ts`, `hsts.ts`, `privacy.ts`).
+      `pictures.ts`, `page.ts`, `hsts.ts`, `privacy.ts`, `auth-routes.ts`).
     - Workspaces, members & invitations: `src/directory/{workspaces,members,types,db,schema,indexes,sockets,outbox,caps}.ts`
       (caps trimmed to open-source self-hosted bounds: `free`/`standard`/`beta`/`admin` with `{workspaces,members,stations,rigs}`).
     - Station enrollment, online presence, member credentials & account move: `src/directory/stations.ts`, `src/station.ts`,

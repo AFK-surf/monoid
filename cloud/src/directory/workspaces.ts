@@ -5,7 +5,7 @@ import { allRelayUrls, MAX_RELAYS, parseRelays, relays, sameUrl, WAY_KINDS, ways
 import type { AccountEvent, AddedView, InvitationView, MeView, MemberView, Role, ViewTold, WorkspaceSummary, WorkspaceUiConfig, WorkspaceUiPolicy, WorkspaceView } from "../types";
 import { deletingInvariantOk, workspaceMembersWithDeleting } from "./members";
 import { activeProvisionKeys } from "./stations";
-import type { DirectoryDb, DirectoryHost } from "./db";
+import type { DirectoryDb, DirectoryHost, DirectorySql } from "./db";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
 import { LIST, MANAGERS, PLANS, ROLES, SHOWN_PICTURE, cleanEmoji, cleanIcon, cleanName, cleanPicture, fail, marks, offOf, viewTold, type AccountCaps, type AlikeView, type ChangedView, type Row, type UiReader, type WorkspaceCaps, parseUiPolicy, policyOfView, resolveUiConfig } from "./types";
 
@@ -20,6 +20,91 @@ function normalizeCode(value: unknown): string | null {
 
 function isAdminEmail(env: { ADMIN_EMAIL?: string }, email: string, sub?: string): boolean {
   return Boolean(env.ADMIN_EMAIL && !(sub?.startsWith("apple_") || sub?.startsWith("pw-")) && email.toLowerCase() === env.ADMIN_EMAIL.toLowerCase());
+}
+
+// ── account reads and Apple links, for any db giving SQL ───────────────
+
+/** What scoped identity assertions read of an account: never its email. */
+export type IdentityProfile = { blocked: boolean; name: string; picture: string; instanceId?: string };
+
+/** Read-only profile and blocked state for scoped identity assertions (never includes email or mutates rows). */
+export function queryIdentityProfile(db: Pick<DirectorySql, "one">, sub: string): IdentityProfile | null {
+  const row = db.one(`SELECT blocked, name, ${SHOWN_PICTURE} AS picture, instance_id FROM users WHERE sub = ?`, sub);
+  if (!row) return null;
+  const instanceId = typeof row.instance_id === "string" && row.instance_id.length > 0 ? row.instance_id : undefined;
+  return {
+    blocked: Boolean(row.blocked),
+    name: String(row.name ?? ""),
+    picture: String(row.picture ?? ""),
+    ...(instanceId ? { instanceId } : {}),
+  };
+}
+
+/** Returns `users.instance_id` for `sub`, lazily backfilling a new UUID if the legacy row has none; returns `null` when absent. */
+export function ensureUserInstanceId(db: Pick<DirectorySql, "ctx" | "one" | "run">, sub: string): string | null {
+  return db.ctx.storage.transactionSync(() => {
+    const row = db.one("SELECT instance_id FROM users WHERE sub = ?", sub);
+    if (!row) return null;
+    if (typeof row.instance_id === "string" && row.instance_id.length > 0) return row.instance_id;
+    const id = crypto.randomUUID();
+    db.run("UPDATE users SET instance_id = ? WHERE sub = ?", id, sub);
+    return id;
+  });
+}
+
+/** The account a verified Sign in with Apple identity is (`lookupAppleAccount`). */
+export type AppleAccount = { status: "linked" | "conflict"; account: { sub: string; email: string; name: string; picture: string } } | { status: "new" };
+
+/**
+ * Resolves a verified Sign in with Apple identity:
+ * - `linked`: `appleSub` is already linked to a live user row in `apple_identities`.
+ * - `conflict`: `appleSub` is new, but an existing non-`pw-` user already holds `email` (caller must require email OTP before linking).
+ * - `new`: no existing link or matching email; safe to create a new `apple_` account.
+ */
+export function lookupAppleAccount(db: Pick<DirectorySql, "one" | "run"> & Pick<DirectoryDb, "lowerEmails">, appleSub: string, email: string): AppleAccount {
+  const linked = db.one("SELECT user_sub FROM apple_identities WHERE apple_sub = ?", appleSub);
+  if (linked) {
+    const user = db.one("SELECT sub, email, name, picture FROM users WHERE sub = ?", linked.user_sub as string);
+    if (user) {
+      return {
+        status: "linked",
+        account: { sub: user.sub as string, email: user.email as string, name: user.name as string, picture: user.picture as string },
+      };
+    }
+    // Stale link after user deletion: clean up and fall through.
+    db.run("DELETE FROM apple_identities WHERE apple_sub = ?", appleSub);
+  }
+  db.lowerEmails();
+  const existing = db.one(
+    "SELECT sub, email, name, picture FROM users WHERE email_lower = ? AND sub NOT LIKE 'pw-%' ORDER BY created_at, rowid LIMIT 1",
+    email.toLowerCase(),
+  );
+  if (existing) {
+    return {
+      status: "conflict",
+      account: { sub: existing.sub as string, email: existing.email as string, name: existing.name as string, picture: existing.picture as string },
+    };
+  }
+  return { status: "new" };
+}
+
+/** Records or updates the link from an Apple `sub` to an account `sub`, keeping any previously stored refresh token when a new one is absent. */
+export function upsertAppleLink(db: Pick<DirectorySql, "run">, appleSub: string, userSub: string, email: string, refreshToken: string | null): void {
+  const now = nowSeconds();
+  db.run(
+    `INSERT INTO apple_identities (apple_sub, user_sub, email, refresh_token, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (apple_sub) DO UPDATE SET
+       user_sub = excluded.user_sub,
+       email = excluded.email,
+       refresh_token = COALESCE(excluded.refresh_token, apple_identities.refresh_token),
+       updated_at = excluded.updated_at`,
+    appleSub,
+    userSub,
+    email.toLowerCase(),
+    refreshToken,
+    now,
+    now,
+  );
 }
 
 // ── workspaces, accounts, sign-in, and view diffs ───────────────────────
@@ -184,29 +269,14 @@ export class DirectoryWorkspaces {
     return row ? { sub: row.sub as string, name: row.name as string, picture: row.picture as string } : null;
   }
 
-  /** Read-only profile and blocked state for scoped identity assertions (never includes email or mutates rows). */
-  identityProfile(sub: string): { blocked: boolean; name: string; picture: string; instanceId?: string } | null {
-    const row = this.#db.one(`SELECT blocked, name, ${SHOWN_PICTURE} AS picture, instance_id FROM users WHERE sub = ?`, sub);
-    if (!row) return null;
-    const instanceId = typeof row.instance_id === "string" && row.instance_id.length > 0 ? row.instance_id : undefined;
-    return {
-      blocked: Boolean(row.blocked),
-      name: String(row.name ?? ""),
-      picture: String(row.picture ?? ""),
-      ...(instanceId ? { instanceId } : {}),
-    };
+  /** Read-only profile and blocked state for scoped identity assertions (`queryIdentityProfile`). */
+  identityProfile(sub: string): IdentityProfile | null {
+    return queryIdentityProfile(this.#db, sub);
   }
 
-  /** Returns `users.instance_id` for `sub`, lazily backfilling a new UUID if the legacy row has none; returns `null` when absent. */
+  /** `users.instance_id` for `sub`, backfilled when missing (`ensureUserInstanceId`). */
   userInstanceId(sub: string): string | null {
-    return this.#db.ctx.storage.transactionSync(() => {
-      const row = this.#db.one("SELECT instance_id FROM users WHERE sub = ?", sub);
-      if (!row) return null;
-      if (typeof row.instance_id === "string" && row.instance_id.length > 0) return row.instance_id;
-      const id = crypto.randomUUID();
-      this.#db.run("UPDATE users SET instance_id = ? WHERE sub = ?", id, sub);
-      return id;
-    });
+    return ensureUserInstanceId(this.#db, sub);
   }
 
   /**
@@ -287,59 +357,14 @@ export class DirectoryWorkspaces {
     });
   }
 
-  /**
-   * Resolves a verified Sign in with Apple identity:
-   * - `linked`: `appleSub` is already linked to a live user row in `apple_identities`.
-   * - `conflict`: `appleSub` is new, but an existing non-`pw-` user already holds `email` (caller must require email OTP before linking).
-   * - `new`: no existing link or matching email; safe to create a new `apple_` account.
-   */
-  appleAccount(
-    appleSub: string,
-    email: string,
-  ): { status: "linked" | "conflict"; account: { sub: string; email: string; name: string; picture: string } } | { status: "new" } {
-    const linked = this.#db.one("SELECT user_sub FROM apple_identities WHERE apple_sub = ?", appleSub);
-    if (linked) {
-      const user = this.#db.one("SELECT sub, email, name, picture FROM users WHERE sub = ?", linked.user_sub as string);
-      if (user) {
-        return {
-          status: "linked",
-          account: { sub: user.sub as string, email: user.email as string, name: user.name as string, picture: user.picture as string },
-        };
-      }
-      // Stale link after user deletion: clean up and fall through.
-      this.#db.run("DELETE FROM apple_identities WHERE apple_sub = ?", appleSub);
-    }
-    this.#db.lowerEmails();
-    const existing = this.#db.one(
-      "SELECT sub, email, name, picture FROM users WHERE email_lower = ? AND sub NOT LIKE 'pw-%' ORDER BY created_at, rowid LIMIT 1",
-      email.toLowerCase(),
-    );
-    if (existing) {
-      return {
-        status: "conflict",
-        account: { sub: existing.sub as string, email: existing.email as string, name: existing.name as string, picture: existing.picture as string },
-      };
-    }
-    return { status: "new" };
+  /** A verified Sign in with Apple identity's account (`lookupAppleAccount`). */
+  appleAccount(appleSub: string, email: string): AppleAccount {
+    return lookupAppleAccount(this.#db, appleSub, email);
   }
 
-  /** Records or updates the link from an Apple `sub` to an account `sub`, keeping any previously stored refresh token when a new one is absent. */
+  /** Links an Apple `sub` to an account (`upsertAppleLink`). */
   linkApple(appleSub: string, userSub: string, email: string, refreshToken: string | null): void {
-    const now = nowSeconds();
-    this.#db.run(
-      `INSERT INTO apple_identities (apple_sub, user_sub, email, refresh_token, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (apple_sub) DO UPDATE SET
-         user_sub = excluded.user_sub,
-         email = excluded.email,
-         refresh_token = COALESCE(excluded.refresh_token, apple_identities.refresh_token),
-         updated_at = excluded.updated_at`,
-      appleSub,
-      userSub,
-      email.toLowerCase(),
-      refreshToken,
-      now,
-      now,
-    );
+    upsertAppleLink(this.#db, appleSub, userSub, email, refreshToken);
   }
 
   upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string, onlyOrg?: string): { created: boolean; instanceId: string } {

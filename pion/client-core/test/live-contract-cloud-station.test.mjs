@@ -2,8 +2,8 @@
 // `libstillfail_shell`, driven over `core_runtime_stdio`) against a loopback still.fail cloud and station that refuse
 // exactly what the real ones refuse. What they check is read from the real sources, never written out here a second
 // time: `cloud/src/auth.ts` (`validSecret`, `validId`, `APP_REDIRECTS`, `bearerToken`, `readJson`), `cloud/src/login.ts`
-// (`googleStart`'s parameters, `exchange`), `cloud/src/index.ts` (`/v1/auth/token`, `/v1/auth/refresh`,
-// `/v1/auth/logout`, `/v1/auth/password`), `cloud/src/account.ts` (`refresh`: the retry of the last rotation alone),
+// (`googleStart`'s parameters, `exchange`), `cloud/src/auth-routes.ts` (`/v1/auth/token`, `/v1/auth/password`, the
+// device sign-in), `cloud/src/index.ts` (`/v1/auth/refresh`, `/v1/auth/logout`, the routes' rate), `cloud/src/account.ts` (`refresh`: the retry of the last rotation alone),
 // `cloud/src/password.ts` (`passwordAccounts`, `passwordIdentity`, `passwordSignIn`), `cloud/src/api.ts`
 // (`socketToken`), `cloud/src/directory/types.ts` (`EVENTS_PROTOCOLS`),
 // `pion/station-host/host_mesh/src/member_builds.pion` (`OLDEST_CORE`, `parse_build_number`, `BUILD_COUNTED_FROM`) and the core's own
@@ -84,6 +84,7 @@ function stringOf(source, file, name) {
 const authTs = read("cloud/src/auth.ts");
 const loginTs = read("cloud/src/login.ts");
 const indexTs = read("cloud/src/index.ts");
+const authRoutesTs = read("cloud/src/auth-routes.ts");
 const apiTs = read("cloud/src/api.ts");
 const accountTs = read("cloud/src/account.ts");
 const passwordTs = read("cloud/src/password.ts");
@@ -331,11 +332,12 @@ const SAID = [
   ]],
 
   ["cloud/src/login.ts", loginTs, ['url.searchParams.get("state")', 'url.searchParams.get("code_challenge")', 'url.searchParams.get("redirect_uri")', 'url.searchParams.get("code_challenge_method") !== "S256"', '(url.searchParams.get("name") ?? cloudProduct().name).slice(0, 80)', "(await digest(verifier)) !== attempt.challenge", "redirectUri !== attempt.redirect", 'finish.searchParams.set("code", `${id}.${secret}`)']],
-  ["cloud/src/index.ts", indexTs, ['const [id, secret, extra] = body.code.split(".")', "!validSecret(body.code_verifier)", 'typeof body.redirect_uri !== "string"', "const requestId = body.request_id", "if (!validId(requestId))", 'typeof body.all !== "boolean"', 'verifyToken(env, token, "refresh")']],
-  ["cloud/src/index.ts", indexTs, ['if (typeof body.all !== "boolean") return reply({ error: "invalid_request" }, 400);', 'if (path === "/v1/auth/password" && request.method === "POST") return passwordSignIn(env, request, (asked) => consumeLoginRate(env, asked));']],
+  ["cloud/src/auth-routes.ts", authRoutesTs, ['const [id, secret, extra] = body.code.split(".")', "!validSecret(body.code_verifier)", 'typeof body.redirect_uri !== "string"', 'if (path === "/v1/auth/password" && request.method === "POST") return passwordSignIn(env, request, consumeLoginRate);']],
+  ["cloud/src/index.ts", indexTs, ["const requestId = body.request_id", "if (!validId(requestId))", 'typeof body.all !== "boolean"', 'verifyToken(env, token, "refresh")']],
+  ["cloud/src/index.ts", indexTs, ['if (typeof body.all !== "boolean") return reply({ error: "invalid_request" }, 400);', "const consumeRate = (asked: Request) => consumeLoginRate(env, asked);", "handleDeviceLoginRoutes(request, env, path, consumeRate)", "handlePublicAuthRoutes(request, env, url, path, consumeRate)"]],
   // A sign-in another app of the person's approves: what the cloud reads and answers, and what the core sends and goes
   // by. (Held by both sources alone: the core does it on still.fail's and monoid's own clouds only, never a loopback.)
-  ["cloud/src/index.ts", indexTs, ['body.handover === true', '(path === "/v1/auth/device/approve" || path === "/v1/auth/device/approve/revoke") && request.method === "POST"', "if (!validSecret(body.id) || !validSecret(body.code_challenge))", 'const claims = token ? await verifyToken(env, token, "refresh") : null;']],
+  ["cloud/src/auth-routes.ts", authRoutesTs, ['body.handover === true', '(path === "/v1/auth/device/approve" || path === "/v1/auth/device/approve/revoke") && request.method === "POST"', "if (!validSecret(body.id) || !validSecret(body.code_challenge))", 'const claims = token ? await verifyToken(env, token, "refresh") : null;']],
   ["cloud/src/login.ts", loginTs, ["...(handover ? { handover } : {}),", 'reply({ error: "login_gone" }, 410)', 'reply({ error: "not_approver" }, 403)', 'reply({ error: "already_used" }, 409)', 'reply({ error: "login_cancelled" }, 409)', "reply({ approved: true, expires_at: attempt.expires })", "reply({ revoked: true })", "reply({ pending: true }, 202)"]],
   ["pion/client-core/packages/sync/src/cloud_handover.pion", read("pion/client-core/packages/sync/src/cloud_handover.pion"), [
     '"/v1/auth/device", None, [\n    ("id", base_codec::json_str(id)),\n    ("code_challenge", base_codec::json_str(challenge)),\n    ("name", base_codec::json_str(name)),\n    ("handover", base_codec::json_bool(true)),',

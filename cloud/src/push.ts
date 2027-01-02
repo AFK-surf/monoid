@@ -59,8 +59,9 @@ export type PushHooks<D extends PushRegistration = PushRegistration> = {
   onDeliveryFailed?(failures: readonly DeliveryFailure[]): Promise<void> | void;
   onNotifyDone?(outcome: PushNotifyOutcome, response: Response): Response | Promise<Response>;
   /** Words a device is shown instead of a notice's own, or null for the notice: with them it carries none of the
-   * chat's words and opens the workspace. */
-  redactDevice?(device: D): { title: string; body: string } | null;
+   * chat's words and opens the workspace. A property, not a method, so that hooks for a wider device never pass for
+   * a narrower one. */
+  redactDevice?: (device: D) => { title: string; body: string } | null;
 };
 
 /** What `device` is shown instead of a notice (PushHooks `redactDevice`), or null. */
@@ -636,7 +637,7 @@ interface DeliverStats {
  * failures logged once each, a device its service says is gone dropped, the credentials that took an app's token kept
  * to be tried first. Returns per-provider outcome counts.
  */
-async function deliver(env: EnvBase, dir: ReturnType<DirectoryCalls<DeliverCalls>["getByName"]>, sends: Send[], hooks: PushHooks = {}): Promise<DeliverStats> {
+async function deliver(env: EnvBase, dir: ReturnType<DirectoryCalls<DeliverCalls>["getByName"]>, sends: Send[], hooks: Pick<PushHooks, "onDeliveryFailed"> = {}): Promise<DeliverStats> {
   const keys = vapid(env);
   const fcm = serviceAccounts(env.FCM_SERVICE_ACCOUNT, env.FCM_SERVICE_ACCOUNT_MORE);
   const apns = apnsKeys(env.APNS_KEY, env.APNS_KEY_MORE);

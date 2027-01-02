@@ -535,3 +535,11 @@ test("a missed schedule's push shows a device the words redactDevice gives inste
   assert.doesNotMatch(redacted, /Build box/);
   assert.match(redacted, new RegExp(`/w/${workspace}`));
 });
+
+test("hooks whose redactDevice needs more than a device gives are refused for it", () => {
+  type Marked = PushRegistration & { marked: boolean };
+  const wide: PushHooks<Marked> = { redactDevice: (device) => (device.marked ? { title: "Sign in to Acme", body: "Acme asks you to sign in again" } : null) };
+  // @ts-expect-error a redactDevice reading `marked` cannot be handed a device without it
+  const base: PushHooks = wide;
+  assert.equal(typeof base.redactDevice, "function");
+});

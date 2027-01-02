@@ -153,7 +153,7 @@ export class Account extends DurableObject<AccountEnv> {
     }
   }
 
-  private data(): AccountData | undefined {
+  protected data(): AccountData | undefined {
     return this.ctx.storage.kv.get<AccountData>("account");
   }
   private save(data: AccountData) {
