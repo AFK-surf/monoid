@@ -237,7 +237,13 @@ fn is_valid_speech_config(v : base_codec::Json) -> Bool {
 
 /// `voiceConfig`: flat object of choices for the selected voice call provider, up to 32 keys matching
 /// `[a-z0-9._-]{1,80}`, each a string (<= 128 UTF-8 bytes), boolean, or safe integer.
-fn is_valid_voice_config(v : base_codec::Json) -> Bool {
+fn is_credential_like_voice_key(k : String) -> Bool {
+  k.contains("key") || k.contains("token") || k.contains("secret") || k.contains("password") || k.contains("auth")
+}
+
+/// Validates a `voiceConfig` object: flat string/bool/safe-int map, max 32 entries, max 2048 serialized bytes,
+/// lowercase safe keys, and refuses credential-like key names so secrets never land in plain prefs.
+pub fn is_valid_voice_config(v : base_codec::Json) -> Bool {
   let fs = match v {
     base_codec::Json::Obj(fs) => fs
     _ => return false
@@ -256,6 +262,9 @@ fn is_valid_voice_config(v : base_codec::Json) -> Bool {
         return false
       }
     }
+    if is_credential_like_voice_key(k) {
+      return false
+    }
     match x {
       base_codec::Json::Str(t) => if t.to_bytes().length() > 128 { return false }
       base_codec::Json::Bool(_) => ()
@@ -263,7 +272,7 @@ fn is_valid_voice_config(v : base_codec::Json) -> Bool {
       _ => return false
     }
   }
-  true
+  base_codec::json_stringify(v).to_bytes().length() <= 2048
 }
 
 /// `speechPorts` (`prefs.ts` `speechPortsOk`): up to eight local ports, comma-separated, each 1 to 65535 with no

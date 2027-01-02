@@ -293,11 +293,11 @@ test "voice gemini live: setup, early audio buffer cap, binary frames, audioOut,
   ve_must((host.delegation_result)(sid, "fc-1", "CI is green"), "delegation_result sent")
   ve_must(net_st.ws_sent[net_st.ws_sent.length() - 1].1.contains("\"id\":\"fc-1\"") && net_st.ws_sent[net_st.ws_sent.length() - 1].1.contains("CI is green"), "delegate toolResponse sent")
 
-  // Error echoing key -> redacted & ws closed
+  // Error echoing key -> safe static message (no raw key or upstream text) & ws closed exactly once
   (net_st.on_frame)(7L, "{\"error\":{\"message\":\"bad key sk-gemini-stt-fallback-999\"}}", false)
   ve_must(rec.errors.length() == 1 && rec.errors[0].0 == "gemini_error", "error emitted")
-  ve_must(!rec.errors[0].1.contains("sk-gemini-stt-fallback-999") && rec.errors[0].1.contains("[redacted]"), "api key redacted in error")
-  ve_must(net_st.ws_closed == [7L], "ws closed on error")
+  ve_must(!rec.errors[0].1.contains("sk-gemini-stt-fallback-999") && !rec.errors[0].1.contains("bad key") && rec.errors[0].1 == "Gemini Live provider reported an error", "safe static error hides key & upstream text: " + rec.errors[0].1)
+  ve_must(net_st.ws_closed == [7L], "ws closed once on error")
 }
 
 test "voice gemini live: incremental and cumulative transcriptions across turns and empty secret_status" {
@@ -369,9 +369,127 @@ test "voice gemini live: incremental and cumulative transcriptions across turns 
   (net_st.on_frame)(3L, "{\"serverContent\":{\"outputTranscription\":{\"text\":\"Sure thing\"}}}", false)
   ve_must(rec.asst_tx[rec.asst_tx.length() - 1].0 == "Sure thing", "cumulative assistant transcript replaced without pollution")
 
-  // Next user turn starting while assistant spoke without an explicit turnComplete
-  (net_st.on_frame)(3L, "{\"serverContent\":{\"inputTranscription\":{\"text\":\"Wait\"}}}", false)
-  ve_must(rec.user_tx[rec.user_tx.length() - 1].0 == "Wait", "user turn isolated after assistant started speaking")
+  // Lagging inputTranscription after modelTurn audio stays merged with same user utterance
+  (net_st.on_frame)(3L, "{\"serverContent\":{\"turnComplete\":true}}", false)
+  (net_st.on_frame)(3L, "{\"serverContent\":{\"inputTranscription\":{\"text\":\"Check\"}}}", false)
+  let p_pcm = base_codec::base64_encode(ve_pcm(16, 3))
+  (net_st.on_frame)(3L, "{\"serverContent\":{\"modelTurn\":{\"parts\":[{\"inlineData\":{\"mimeType\":\"audio/pcm;rate=24000\",\"data\":\"" + p_pcm + "\"}}]}}}", false)
+  (net_st.on_frame)(3L, "{\"serverContent\":{\"inputTranscription\":{\"text\":\" the build\"}}}", false)
+  ve_must(rec.user_tx[rec.user_tx.length() - 1].0 == "Check the build", "lagging inputTranscription not clobbered by model audio")
+
+  // Same-frame interrupted + modelTurn audio must skip playback
+  let audio_before_int = rec.audio.length()
+  (net_st.on_frame)(3L, "{\"serverContent\":{\"interrupted\":true,\"modelTurn\":{\"parts\":[{\"inlineData\":{\"mimeType\":\"audio/pcm;rate=24000\",\"data\":\"" + p_pcm + "\"}}]}}}", false)
+  ve_must(rec.audio.length() == audio_before_int, "same-frame interrupted audio skipped")
+}
+
+test "voice gemini live: setupComplete gating, mute clears held buffer, toolCallCancellation, delegation queue, and ws_close once" {
+  let rt = effect::Runtime::new()
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let own_name = voice_secret_name("u-lin", "gemini", "api_key")
+  let (store, _) = ve_mem_store([(own_name, "sk-gemini-gate-999")])
+  let net_st = MockVoiceNetState::new()
+  let host = voice_device_host_with(sh, store, None, Some(fn(f, d) {
+    net_st.on_frame = f
+    net_st.on_dropped = d
+    net_st.net()
+  }))
+  let rec = RecordedVoiceEvents::new()
+  let ask = sync::VoiceStartAsk::{
+    account: "u-lin", ws: "ws-1", provider: "gemini", chat_key: "ws-1/c1",
+    config: base_codec::json_obj([]), history: [], access_token: "", account_id: "", thread_id: "", sample_rate: 16000L, channels: 1L,
+  }
+  let mut sid = ""
+  (host.open_k)(ask, rec.events(), fn(r) { match r { Ok(s) => sid = s; Err((c, m)) => panic(c + " " + m) } })
+  // Queue early audio, then mute(true) clears held buffer; queue send_text before setupComplete
+  ve_must((host.audio)(sid, ve_pcm(32, 1), 20L), "held audio queued")
+  ve_must((host.mute)(sid, true), "mute clears held buffer")
+  ve_must((host.text)(sid, "queued before setup"), "send_text queued before setupComplete")
+  (net_st.ws_cbs[0])(Ok(5L))
+  ve_must(net_st.ws_sent.length() == 1, "only setup frame sent before setupComplete")
+  (net_st.on_frame)(5L, "{\"setupComplete\":{}}", false)
+  ve_must(net_st.ws_sent.length() == 2 && net_st.ws_sent[1].1.contains("queued before setup"), "queued text flushed after setupComplete, muted held audio dropped")
+
+  // Two delegate_to_agent calls in same frame are queued sequentially
+  (net_st.on_frame)(5L, "{\"toolCall\":{\"functionCalls\":[{\"id\":\"d1\",\"name\":\"delegate_to_agent\",\"args\":{\"prompt\":\"first\"}},{\"id\":\"d2\",\"name\":\"delegate_to_agent\",\"args\":{\"prompt\":\"second\"}}]}}", false)
+  ve_must(rec.delegations.length() == 1 && rec.delegations[0].0 == "d1", "first delegation active")
+  (net_st.on_frame)(5L, "{\"toolCallCancellation\":{\"ids\":[\"d1\"]}}", false)
+  ve_must(rec.stop_agents == 1, "cancelling active delegation emits stop_agent")
+  ve_must(rec.delegations.length() == 2 && rec.delegations[1].0 == "d2", "second delegation promoted after cancel")
+
+  // Remote drop calls ws_close(5L) exactly once
+  (net_st.on_dropped)(5L)
+  ve_must(net_st.ws_closed == [5L] && rec.ended == ["disconnected"], "remote drop closes ws once")
+}
+
+test "voice device: async open_k race supersedes old request and notifies cross-account owner; sync offer error settles" {
+  let rt = effect::Runtime::new()
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let pending_gets : Array[(Result[Array[Option[Bytes]], String]) -> Unit] = []
+  let defer_store = SttSecretStore::{
+    get_many: fn(_names, k) { pending_gets.push(k) },
+    set: fn(_n, _v, k) { k(Ok(())) },
+    delete: fn(_n, k) { k(Ok(())) },
+  }
+  let net_st = MockVoiceNetState::new()
+  let host = voice_device_host_with(sh, defer_store, None, Some(fn(f, d) {
+    net_st.on_frame = f
+    net_st.on_dropped = d
+    net_st.net()
+  }))
+  let rec_a = RecordedVoiceEvents::new()
+  let rec_b = RecordedVoiceEvents::new()
+  let ask_a = sync::VoiceStartAsk::{ account: "u-a", ws: "ws-1", provider: "gemini", chat_key: "c1", config: base_codec::json_obj([]), history: [], access_token: "", account_id: "", thread_id: "", sample_rate: 16000L, channels: 1L }
+  let ask_b = sync::VoiceStartAsk::{ ..ask_a, account: "u-b" }
+  let mut err_a = ""
+  let mut sid_b = ""
+  (host.open_k)(ask_a, rec_a.events(), fn(r) { match r { Err((c, _)) => err_a = c; Ok(_) => panic("A should be superseded") } })
+  (host.open_k)(ask_b, rec_b.events(), fn(r) { match r { Ok(s) => sid_b = s; Err((c, m)) => panic("B failed: " + c + " " + m) } })
+  // B resolves first, then A resolves stale
+  (pending_gets[1])(Ok([Some("sk-b-12345".to_bytes()), None]))
+  (pending_gets[0])(Ok([Some("sk-a-12345".to_bytes()), None]))
+  ve_must(sid_b.starts_with("voice-") && err_a == "voice_superseded", "stale A refused with voice_superseded: " + err_a)
+  ve_must(net_st.ws_opened.length() == 1, "only B opened a socket")
+
+  // Cross-account C supersedes B -> B gets on_ended("superseded")
+  let rec_c = RecordedVoiceEvents::new()
+  (host.open_k)(sync::VoiceStartAsk::{ ..ask_a, account: "u-c" }, rec_c.events(), fn(_r) { () })
+  (pending_gets[2])(Ok([Some("sk-c-12345".to_bytes()), None]))
+  ve_must(rec_b.ended == ["superseded"], "B notified superseded on cross-account replacement")
+
+  // Sync create_offer_k Err must settle to error instead of staying connecting
+  let sync_err_rtc = sync::VoiceWebrtcPort::{
+    create_offer_k: fn(_sid, cb) { cb(Err(("webrtc_offer_failed", "boom"))) },
+    set_answer_k: fn(_sid, _sdp, cb) { cb(Ok(())) },
+    send_audio: fn(_sid, _b, _r) { true },
+    close: fn(_sid) { () },
+    on_audio_out: fn(_sid, _cb) { () },
+    on_closed: fn(_sid, _cb) { () },
+  }
+  let (empty_store, _) = ve_mem_store([])
+  let host_sync = voice_device_host_with(sh, empty_store, Some(sync_err_rtc), Some(fn(f, d) {
+    net_st.on_frame = f
+    net_st.on_dropped = d
+    net_st.net()
+  }))
+  let rec_sync = RecordedVoiceEvents::new()
+  let ask_codex = sync::VoiceStartAsk::{ ..ask_a, provider: "codex", access_token: "tok", account_id: "acct", thread_id: "thr" }
+  (host_sync.open_k)(ask_codex, rec_sync.events(), fn(_r) { () })
+  ve_must(rec_sync.errors.length() == 1 && rec_sync.errors[0].0 == "webrtc_offer_failed", "sync create_offer_k Err delivered cleanly")
 }
 
 test "voice codex realtime: webrtc_unsupported, 401 auth_expired, invalid call_id, full flow with UTF-8 500B chunking and cleanup" {
@@ -496,6 +614,11 @@ test "voice codex realtime: webrtc_unsupported, 401 auth_expired, invalid call_i
 
   (net_ok.ws_cbs[0])(Ok(12L))
   ve_must(net_ok.ws_sent.length() == 1 && net_ok.ws_sent[0].1 == "{\"type\":\"session.history\",\"items\":[]}", "first frame must be session.history even if empty")
+  let hist_json = codex_history_frame([
+    sync::VoiceHistoryItem::{ role: "user", text: "hi" },
+    sync::VoiceHistoryItem::{ role: "model", text: "hello" },
+  ])
+  ve_must(hist_json == "{\"type\":\"session.history\",\"items\":[{\"role\":\"user\",\"text\":\"hi\"},{\"role\":\"assistant\",\"text\":\"hello\"}]}", "session.history uses top-level text and maps model->assistant: " + hist_json)
 
   (net_ok.on_frame)(12L, "{\"type\":\"session.started\"}", false)
   ve_must(rec.phases[rec.phases.length() - 1] == "listening", "listening after session.started")
@@ -537,8 +660,15 @@ test "voice codex realtime: webrtc_unsupported, 401 auth_expired, invalid call_i
   (net_ok.on_frame)(12L, "{\"type\":\"input_transcript.added\",\"item\":{\"text\":\"world\"}}", false)
   ve_must(rec.user_tx[rec.user_tx.length() - 1].0 == "hello world", "incremental user transcript")
 
-  (net_ok.on_frame)(12L, "{\"type\":\"delegation.created\",\"item\":{\"type\":\"delegation\",\"target\":\"client\",\"id\":\"del_99\",\"content\":[{\"text\":\"run build\"}]}}", false)
-  ve_must(rec.delegations.length() == 1 && rec.delegations[0].0 == "del_99" && rec.delegations[0].1 == "run build", "delegation.created parsed")
+  (net_ok.on_frame)(12L, "{\"type\":\"delegation.created\",\"item\":{\"type\":\"delegation\",\"target\":\"client\",\"id\":\"del_99\",\"content\":[{\"type\":\"input_text\",\"text\":\"run build\"},{\"type\":\"image_url\",\"text\":\"ignored\"}]}}", false)
+  ve_must(rec.delegations.length() == 1 && rec.delegations[0].0 == "del_99" && rec.delegations[0].1 == "run build", "delegation.created parses only input_text")
+  (net_ok.on_frame)(12L, "{\"type\":\"delegation.created\",\"item\":{\"type\":\"delegation\",\"target\":\"client\",\"id\":\"\",\"content\":[{\"type\":\"input_text\",\"text\":\"no id\"}]}}", false)
+  ve_must(rec.delegations.length() == 1, "empty delegation id ignored")
+
+  // Empty delegation result still sends 1 empty input_text frame
+  let before_empty = net_ok.ws_sent.length()
+  ve_must((host_ok.delegation_result)(sid, "del_99", ""), "empty delegation result sent")
+  ve_must(net_ok.ws_sent.length() - before_empty == 1 && net_ok.ws_sent[before_empty].1.contains("\"text\":\"\""), "empty delegation emits 1 empty input_text frame")
 
   let before_del = net_ok.ws_sent.length()
   ve_must((host_ok.delegation_result)(sid, "del_99", long_zh), "delegation result sent")
@@ -561,10 +691,10 @@ test "voice codex realtime: webrtc_unsupported, 401 auth_expired, invalid call_i
   (net_ok.on_frame)(12L, "{\"type\":\"output_transcript.added\",\"item\":{\"text\":\"reply two\"}}", false)
   ve_must(rec.asst_tx[rec.asst_tx.length() - 1].0 == "reply two", "turn 2 assistant transcript must not include turn 1")
 
-  // Error echoing access token -> redacted & both WS and WebRTC closed
+  // Error echoing access token -> safe static message & both WS and WebRTC closed once
   (net_ok.on_frame)(12L, "{\"type\":\"error\",\"error\":{\"message\":\"rejected tok-secret-codex-777\"}}", false)
-  ve_must(rec.errors.length() == 1 && !rec.errors[0].1.contains("tok-secret-codex-777") && rec.errors[0].1.contains("[redacted]"), "token redacted")
-  ve_must(net_ok.ws_closed == [12L] && rtc_ok.closed == [sid], "both WS and WebRTC closed on error")
+  ve_must(rec.errors.length() == 1 && !rec.errors[0].1.contains("tok-secret-codex-777") && !rec.errors[0].1.contains("rejected") && rec.errors[0].1 == "Codex voice provider reported an error", "safe static error hides token & upstream text")
+  ve_must(net_ok.ws_closed == [12L] && rtc_ok.closed == [sid], "both WS and WebRTC closed once on error")
 
   // WebRTC media close closes sideband WS and converges session (both graceful "closed" and error reason)
   let net_cls = MockVoiceNetState::new()
@@ -608,4 +738,27 @@ test "voice codex realtime: webrtc_unsupported, 401 auth_expired, invalid call_i
   (net_grace.ws_cbs[0])(Ok(22L))
   (rtc_grace.closed_cb)("closed")
   ve_must(net_grace.ws_closed == [22L] && rec_grace.ended == ["closed"] && rec_grace.errors.length() == 0, "graceful WebRTC close ends session cleanly")
+
+  // Remote WS drop closes ws once; blank/oversized SDPs rejected; call_id up to 256 chars allowed
+  ve_must(!codex_sdp_ok("   \r\n ") && codex_sdp_ok("v=0\r\noffer"), "SDP blank check")
+  let mut long_cid = "live_"
+  for _ in 0..<251 {
+    long_cid = long_cid + "a"
+  }
+  ve_must(long_cid.length() == 256 && codex_call_id_ok(long_cid) && !codex_call_id_ok(long_cid + "a"), "call_id max length 256")
+  let net_drp = MockVoiceNetState::new()
+  let rtc_drp = MockWebrtcState::new()
+  let host_drp = voice_device_host_with(sh, store, Some(rtc_drp.port()), Some(fn(f, d) {
+    net_drp.on_frame = f
+    net_drp.on_dropped = d
+    net_drp.net()
+  }))
+  let rec_drp = RecordedVoiceEvents::new()
+  (host_drp.open_k)(ask, rec_drp.events(), fn(_r) { () })
+  (rtc_drp.offer_cbs[0])(Ok("v=0\r\noffer"))
+  (net_drp.http_cbs[0])(Ok((200, [], "{\"call_id\":\"" + long_cid + "\",\"transport\":{\"type\":\"webrtc\",\"sdp\":\"v=0\\r\\nanswer\"}}")))
+  (rtc_drp.answer_cbs[0])(Ok(()))
+  (net_drp.ws_cbs[0])(Ok(33L))
+  (net_drp.on_dropped)(33L)
+  ve_must(net_drp.ws_closed == [33L] && rec_drp.ended == ["disconnected"], "codex remote WS drop closes ws once")
 }

@@ -84,6 +84,14 @@ test "voiceConfig accepts flat string/bool/int entries, merges, clears, and reje
   for i in 0..<33 {
     full = full + (if i == 0 { "" } else { "," }) + "\"k" + i.to_string() + "\":\"v\""
   }
+  let mut pad120 = ""
+  for _ in 0..<120 {
+    pad120 = pad120 + "x"
+  }
+  let mut over_2048 = ""
+  for i in 0..<18 {
+    over_2048 = over_2048 + (if i == 0 { "" } else { "," }) + "\"p" + i.to_string() + "\":\"" + pad120 + "\""
+  }
   let bad = [
     "{\"Voice\":\"Puck\"}",
     "{\"a b\":\"v\"}",
@@ -93,6 +101,12 @@ test "voiceConfig accepts flat string/bool/int entries, merges, clears, and reje
     "{\"arr\":[\"a\"]}",
     "{\"text\":\"" + han43 + "\"}",
     "{" + full + "}",
+    "{\"api_key\":\"sk-123\"}",
+    "{\"access.token\":\"tok-123\"}",
+    "{\"client_secret\":\"sec-123\"}",
+    "{\"password\":\"pw-123\"}",
+    "{\"auth_header\":\"bearer\"}",
+    "{" + over_2048 + "}",
     "\"Puck\"",
   ]
   let mut id = 10

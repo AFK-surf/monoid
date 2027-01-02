@@ -11,6 +11,7 @@ import "base_codec"
 import "core_bus"
 import "i18n"
 import "protocol"
+import "store"
 
 /// Outbound decoded 24 kHz mono s16le PCM audio and barge-in flush callback sink.
 pub struct VoiceAudioOut {
@@ -77,10 +78,10 @@ pub struct VoiceHost {
 
 let voice_text_bytes_most : Int = 32768
 let voice_transcript_bytes_most : Int = 16384
+let voice_audio_b64_bytes_most : Int = 262144
+let voice_audio_pcm_bytes_most : Int = 196608
 let voice_history_items_most : Int = 64
 let voice_history_text_bytes_most : Int = 4096
-let voice_config_keys_most : Int = 32
-let voice_config_bytes_most : Int = 2048
 let voice_secret_bytes_least : Int = 4
 let voice_secret_bytes_most : Int = 8192
 
@@ -167,35 +168,7 @@ fn voice_config_of(params : base_codec::Json) -> Option[base_codec::Json] {
     None | Some(base_codec::Json::Null) => return Some(base_codec::json_obj([]))
     Some(v) => v
   }
-  let fs = match c {
-    base_codec::Json::Obj(fs) => fs
-    _ => return None
-  }
-  if fs.length() > voice_config_keys_most {
-    return None
-  }
-  for f in fs {
-    let (k, v) = f
-    if k.length() == 0 || k.length() > 80 {
-      return None
-    }
-    for i in 0..<k.length() {
-      let ch = k.code_unit_at(i)
-      if !((ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 46 || ch == 95 || ch == 45) {
-        return None
-      }
-    }
-    match v {
-      base_codec::Json::Str(t) => if t.to_bytes().length() > 128 { return None }
-      base_codec::Json::Bool(_) => ()
-      base_codec::Json::Num(n, _) if n == n && n.floor() == n && n >= -9007199254740991.0 && n <= 9007199254740991.0 => ()
-      _ => return None
-    }
-  }
-  if base_codec::json_stringify(c).to_bytes().length() > voice_config_bytes_most {
-    return None
-  }
-  Some(c)
+  if store::is_valid_voice_config(c) { Some(c) } else { None }
 }
 
 fn voice_history_of(params : base_codec::Json) -> Option[Array[VoiceHistoryItem]] {
@@ -228,10 +201,32 @@ fn voice_str_or(params : base_codec::Json, key : String) -> String {
   }
 }
 
-fn voice_append_transcript(prev : String, text : String, is_final : Bool) -> String {
-  let _ = prev
-  let _ = is_final
+fn voice_append_transcript(text : String) -> String {
   plugins_cut(text, voice_transcript_bytes_most)
+}
+
+/// Static controlled error messages so raw upstream/keychain strings never reach RPC, `doing`, or `voiceSession`.
+fn voice_safe_error_message(code : String) -> String {
+  match code {
+    "auth_expired" => "voice provider authentication expired"
+    "webrtc_unsupported" => "WebRTC transport is not available on this host"
+    "webrtc_offer_failed" => "failed to create WebRTC offer"
+    "webrtc_closed" => "WebRTC media connection closed"
+    "codex_http_error" => "Codex voice signaling request failed"
+    "codex_bad_response" => "invalid response from Codex voice endpoint"
+    "codex_ws_failed" => "Codex voice sideband connection failed"
+    "codex_error" => "Codex voice provider reported an error"
+    "gemini_connect_failed" => "Gemini Live connection failed"
+    "gemini_error" => "Gemini Live provider reported an error"
+    "secret_unset" => "Gemini API key is not configured"
+    "secret_unavailable" => "device secure storage is unavailable"
+    "unsupported_provider" => "unsupported voice provider"
+    "voice_superseded" => "superseded by a newer voice call"
+    "voice_session_ended" => "voice session has ended"
+    "voice_session_not_found" => "voice session not found"
+    "voice_delegation_not_found" => "delegation does not match active request"
+    _ => "voice call error"
+  }
 }
 
 fn voice_view_of(k : VoiceKept) -> core_bus::TypedVoiceSessionView {
@@ -336,18 +331,43 @@ fn voice_events_early(now : VoiceHostEvents, e : VoiceEarly) -> VoiceHostEvents 
 }
 
 fn VoiceEarly::go_live(self : VoiceEarly) -> Unit {
-  self.live = true
-  for go in self.said {
-    go()
+  while self.said.length() > 0 {
+    let batch : Array[() -> Unit] = []
+    for go in self.said {
+      batch.push(go)
+    }
+    self.said.clear()
+    for go in batch {
+      go()
+    }
   }
-  self.said.clear()
+  self.live = true
 }
 
 fn ClientCore::voice_active_for(self : ClientCore, ws : String, session_id : String, turn : Int64) -> Option[VoiceKept] {
   match self.plugins.voice.active {
-    Some(kept) if kept.ws == ws && kept.session_id == session_id && kept.turn == turn => Some(kept)
+    Some(kept) if kept.ws == ws && kept.session_id == session_id && kept.turn == turn => {
+      if kept.gen != self.auth.workspace_auth_gen(ws) || self.db_account_sub != Some(kept.sub) {
+        self.voice_invalidate_workspace(ws)
+        return None
+      }
+      Some(kept)
+    }
     _ => None
   }
+}
+
+/// Stops and ends any active voice call belonging to `ws` (called on workspace auth boundary changes).
+pub fn ClientCore::voice_invalidate_workspace(self : ClientCore, ws : String) -> Unit {
+  match self.plugins.voice.active {
+    Some(kept) if kept.ws == ws => self.voice_stop_active()
+    _ => ()
+  }
+}
+
+/// Stops and ends any active voice call regardless of workspace (called on global auth boundary changes).
+pub fn ClientCore::voice_invalidate_all(self : ClientCore) -> Unit {
+  self.voice_stop_active()
 }
 
 fn ClientCore::voice_stop_active(self : ClientCore) -> Unit {
@@ -448,9 +468,14 @@ fn ClientCore::call_voice(self : ClientCore, id : Int64, name : String, params :
         _ => return refused(self.rig_missing("durationMs"))
       }
       let audio = match text("audioBase64") {
-        Some(a) => match base_codec::base64_decode_strict(a) {
-          Some(b) => b
-          None => return refused(self.rig_missing("audioBase64"))
+        Some(a) => {
+          if a.to_bytes().length() > voice_audio_b64_bytes_most {
+            return refused(self.rig_missing("audioBase64"))
+          }
+          match base_codec::base64_decode_strict(a) {
+            Some(b) if b.length() <= voice_audio_pcm_bytes_most && b.length() % 2 == 0 => b
+            _ => return refused(self.rig_missing("audioBase64"))
+          }
         }
         None => return refused(self.rig_missing("audioBase64"))
       }
@@ -499,19 +524,23 @@ fn ClientCore::call_voice(self : ClientCore, id : Int64, name : String, params :
         return refused(plugins_err("voice_session_ended", "voice session has ended"))
       }
       match kept.pending_delegation {
-        Some((pid, _)) if pid == did => {
-          kept.pending_delegation = None
-          if kept.phase == "delegating" {
-            kept.phase = "listening"
-          }
-          self.push_voice(ws, session_id)
-        }
-        _ => ()
+        Some((pid, _)) if pid == did => ()
+        _ => return refused(plugins_err("voice_delegation_not_found", voice_safe_error_message("voice_delegation_not_found")))
+      }
+      let prev_del = kept.pending_delegation
+      let prev_phase = kept.phase
+      // Clear before invoking the host so a synchronously promoted next delegation is never overwritten.
+      kept.pending_delegation = None
+      if kept.phase == "delegating" {
+        kept.phase = "listening"
       }
       if (host.delegation_result)(session_id, did, output) {
+        self.push_voice(ws, session_id)
         Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
       } else {
-        refused(plugins_err("voice_session_not_found", "voice session not found"))
+        kept.pending_delegation = prev_del
+        kept.phase = prev_phase
+        refused(plugins_err("voice_session_not_found", voice_safe_error_message("voice_session_not_found")))
       }
     }
     _ => refused(protocol::CoreError::{ code: "unknown_call", message: name })
@@ -521,7 +550,7 @@ fn ClientCore::call_voice(self : ClientCore, id : Int64, name : String, params :
 fn ClientCore::call_voice_start(self : ClientCore, id : Int64, ws : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let refused = fn(e : protocol::CoreError) -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Err(id, e)) }
   let provider = match base_codec::json_get(params, "provider") {
-    Some(base_codec::Json::Str(p)) if voice_provider_ok(p) => p
+    Some(base_codec::Json::Str(p)) if p == "codex" || p == "gemini" => p
     _ => return refused(self.rig_missing("provider"))
   }
   let config = match voice_config_of(params) {
@@ -536,7 +565,7 @@ fn ClientCore::call_voice_start(self : ClientCore, id : Int64, ws : String, para
     Some(r) => r
     None => return refused(self.rig_missing("sampleRate"))
   }
-  let channels = match stt_int(params, "channels", 1L, 1.0, 2.0) {
+  let channels = match stt_int(params, "channels", 1L, 1.0, 1.0) {
     Some(c) => c
     None => return refused(self.rig_missing("channels"))
   }
@@ -578,19 +607,19 @@ fn ClientCore::call_voice_start(self : ClientCore, id : Int64, ws : String, para
         _ => ()
       }
     },
-    on_user_transcript: fn(t, fin) {
+    on_user_transcript: fn(t, _fin) {
       match self.voice_active_for(ws, session_of[0], my_turn) {
         Some(k) if !voice_is_terminal(k.phase) => {
-          k.user_transcript = voice_append_transcript(k.user_transcript, t, fin)
+          k.user_transcript = voice_append_transcript(t)
           self.push_voice(ws, k.session_id)
         }
         _ => ()
       }
     },
-    on_assistant_transcript: fn(t, fin) {
+    on_assistant_transcript: fn(t, _fin) {
       match self.voice_active_for(ws, session_of[0], my_turn) {
         Some(k) if !voice_is_terminal(k.phase) => {
-          k.assistant_transcript = voice_append_transcript(k.assistant_transcript, t, fin)
+          k.assistant_transcript = voice_append_transcript(t)
           self.push_voice(ws, k.session_id)
         }
         _ => ()
@@ -640,13 +669,14 @@ fn ClientCore::call_voice_start(self : ClientCore, id : Int64, ws : String, para
         _ => ()
       }
     },
-    on_error: fn(code, msg) {
+    on_error: fn(code, _msg) {
       match self.voice_active_for(ws, session_of[0], my_turn) {
         Some(k) if !voice_is_terminal(k.phase) => {
+          let safe_code = plugins_cut(code, 64)
           k.phase = "error"
           k.pending_delegation = None
-          k.error_code = plugins_cut(code, 64)
-          k.error_message = plugins_cut(msg, 512)
+          k.error_code = safe_code
+          k.error_message = voice_safe_error_message(safe_code)
           self.plugins.voice.last_seq = -1L
           self.push_voice(ws, k.session_id)
         }
@@ -687,7 +717,7 @@ fn ClientCore::call_voice_start(self : ClientCore, id : Int64, ws : String, para
         }
         if self.plugins.voice.turn != my_turn {
           let _ = (host.stop)(session_id)
-          return self.reply_later(protocol::CoreEvent::Err(id, plugins_err("voice_superseded", "superseded by a newer voice call")))
+          return self.reply_later(protocol::CoreEvent::Err(id, plugins_err("voice_superseded", voice_safe_error_message("voice_superseded"))))
         }
         session_of[0] = session_id
         self.plugins.voice.last_seq = -1L
@@ -717,7 +747,7 @@ fn ClientCore::call_voice_start(self : ClientCore, id : Int64, ws : String, para
         ]), None))
         early.go_live()
       }
-      Err((code, message)) => self.reply_later(protocol::CoreEvent::Err(id, plugins_err(code, message)))
+      Err((code, _message)) => self.reply_later(protocol::CoreEvent::Err(id, plugins_err(code, voice_safe_error_message(code))))
     }
   })
   None
@@ -726,7 +756,8 @@ fn ClientCore::call_voice_start(self : ClientCore, id : Int64, ws : String, para
 fn ClientCore::call_voice_secret(self : ClientCore, id : Int64, name : String, ws : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let refused = fn(e : protocol::CoreError) -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Err(id, e)) }
   let provider = match base_codec::json_get(params, "provider") {
-    Some(base_codec::Json::Str(p)) if voice_provider_ok(p) => p
+    Some(base_codec::Json::Str(p)) if p == "gemini" => p
+    Some(base_codec::Json::Str(p)) if p == "codex" => return refused(plugins_err("unsupported", "codex voice does not use device keychain secrets"))
     _ => return refused(self.rig_missing("provider"))
   }
   let value = if name == "voice.setSecret" {
@@ -758,7 +789,7 @@ fn ClientCore::call_voice_secret(self : ClientCore, id : Int64, name : String, w
   }
   let stale = fn() -> Bool { self.plugin_fence_err(f).is_some() || self.db_account_sub != Some(sub) }
   let stale_err = fn() { self.reply_later(protocol::CoreEvent::Err(id, plugins_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale")))) }
-  let failed = fn(why : String) { self.reply_later(protocol::CoreEvent::Err(id, plugins_err("secret_unavailable", why))) }
+  let failed = fn(_why : String) { self.reply_later(protocol::CoreEvent::Err(id, plugins_err("secret_unavailable", voice_safe_error_message("secret_unavailable")))) }
   let done = fn(r : Result[Unit, String]) {
     if stale() { return stale_err() }
     match r {
