@@ -27,6 +27,16 @@ pub fn stat(client : builders_core::ShellClient, path : String) -> Option[String
   }
 }
 
+pub fn lstat_kind(client : builders_core::ShellClient, path : String) -> Option[String] {
+  match client.shell_sync_json("fs.lstat", base_codec::json_obj([("path", base_codec::json_str(path))])) {
+    Ok(v) => match builders_core::json_get_last(v, "kind") {
+      Some(base_codec::Json::Str(kind)) => Some(kind)
+      _ => None
+    }
+    _ => None
+  }
+}
+
 pub fn is_file(client : builders_core::ShellClient, path : String) -> Bool {
   host_shim::opt_str_eq(stat(client, path), Some("file"))
 }

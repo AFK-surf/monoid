@@ -153,6 +153,69 @@ fn Counter::read_file_once(
   self.read_file(path, runtime, subagent, s, was, since)
 }
 
+fn safe_grok_sid(id : String) -> Bool {
+  id != "" && id != "." && id != ".." && !id.contains("/") && !id.contains("\\") && !id.contains("\u{0000}")
+}
+
+fn grok_usage_files_with(
+  sep : String,
+  homes : Array[String],
+  sid : String,
+  legacy_transcript : Option[String],
+  exists_fn : (String) -> Bool,
+  lstat_kind_fn : (String) -> Option[String],
+) -> Array[String] {
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let push_unique = fn(path : String) -> Unit {
+    if !seen.contains(path) {
+      seen.set(path, true)
+      out.push(path)
+    }
+  }
+  match legacy_transcript {
+    Some(t) => {
+      let legacy = nodepath::join(sep, [nodepath::dirname(sep, t), "stillfail-usage.jsonl"])
+      if exists_fn(legacy) {
+        push_unique(legacy)
+      }
+    }
+    None => ()
+  }
+  if safe_grok_sid(sid) {
+    for home in homes {
+      if home == "" {
+        continue
+      }
+      let grok = nodepath::join(sep, [home, "grok"])
+      let v2_host = nodepath::join(sep, [grok, "agent-host"])
+      let v2_root = nodepath::join(sep, [v2_host, "sessions"])
+      let v2_dir = nodepath::join(sep, [v2_root, sid])
+      let v2_usage = nodepath::join(sep, [v2_dir, "stillfail-usage.jsonl"])
+      // (each step a directory of its own and the usage log a regular file, none a symlink)
+      if host_shim::opt_str_eq(lstat_kind_fn(grok), Some("dir"))
+      && host_shim::opt_str_eq(lstat_kind_fn(v2_host), Some("dir"))
+      && host_shim::opt_str_eq(lstat_kind_fn(v2_root), Some("dir"))
+      && host_shim::opt_str_eq(lstat_kind_fn(v2_dir), Some("dir"))
+      && host_shim::opt_str_eq(lstat_kind_fn(v2_usage), Some("file")) {
+        push_unique(v2_usage)
+      }
+    }
+  }
+  out
+}
+
+fn Counter::grok_usage_files(self : Counter, data : String, homes : Array[String], sid : String) -> Array[String] {
+  grok_usage_files_with(
+    self.sep,
+    homes,
+    sid,
+    self.finder.transcript_path("grok", data, homes, sid, [], true),
+    fn(p : String) -> Bool { exists(self.client, p) },
+    fn(p : String) -> Option[String] { lstat_kind(self.client, p) },
+  )
+}
+
 fn Counter::read_switched_sessions(
   self : Counter,
   sessions : Array[Session],
@@ -183,22 +246,26 @@ fn Counter::read_switched_sessions(
       if !locate::runtime_kind(runtime) || runtime == s.runtime {
         continue
       }
+      if runtime == "grok" {
+        for path in self.grok_usage_files(data, homes, source.id) {
+          match self.read_file_once(known, seen_files, data, homes, path, runtime, false, s, since) {
+            Ok(n) => added = added + n
+            Err(e) => return Err(e)
+          }
+        }
+        continue
+      }
       let transcript = match self.finder.transcript_path(runtime, data, homes, source.id, [], true) {
         Some(t) => t
         None => continue
       }
       let files : Array[(String, Bool)] = if runtime == "claude" {
         claude_files(client, self.sep, nodepath::dirname(self.sep, transcript), Some(source.id))
-      } else if runtime == "grok" {
-        [(self.join([nodepath::dirname(self.sep, transcript), "stillfail-usage.jsonl"]), false)]
       } else {
         [(transcript, false)]
       }
       for fi in 0..<files.length() {
         let (path, subagent) = files[fi]
-        if runtime == "grok" && !exists(client, path) {
-          continue
-        }
         match self.read_file_once(known, seen_files, data, homes, path, runtime, subagent, s, since) {
           Ok(n) => added = added + n
           Err(e) => return Err(e)
@@ -372,7 +439,6 @@ fn Counter::read_single_file_sessions(
   since : Double,
 ) -> Result[Int, String] {
   let mut added = 0
-  let client = self.client
   for si in 0..<sessions.length() {
     let s = sessions[si]
     let runtime = s.runtime
@@ -388,23 +454,18 @@ fn Counter::read_single_file_sessions(
       if source.runtime != runtime {
         continue
       }
-      let transcript = self.finder.transcript_path(runtime, data, homes, source.id, [], true)
-      let path_opt = match transcript {
-        Some(t) => {
-          if runtime == "grok" {
-            Some(self.join([nodepath::dirname(self.sep, t), "stillfail-usage.jsonl"]))
-          } else {
-            Some(t)
+      if runtime == "grok" {
+        for path in self.grok_usage_files(data, homes, source.id) {
+          match self.read_file_once(known, seen_files, data, homes, path, runtime, false, s, since) {
+            Ok(n) => added = added + n
+            Err(e) => return Err(e)
           }
         }
-        None => None
-      }
-      let path = match path_opt {
-        Some(p) => p
-        None => continue
-      }
-      if runtime == "grok" && !exists(client, path) {
         continue
+      }
+      let path = match self.finder.transcript_path(runtime, data, homes, source.id, [], true) {
+        Some(t) => t
+        None => continue
       }
       match self.read_file_once(known, seen_files, data, homes, path, runtime, false, s, since) {
         Ok(n) => added = added + n
