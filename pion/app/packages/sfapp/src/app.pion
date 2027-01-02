@@ -1200,15 +1200,6 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       ])
       src.topic("voiceSession", asked).get().value
     }
-    let want_stop_fp = sfbase::voice_has_active_stop_waves() &&
-    sfbase::voice_call_is_active(s) &&
-    s.station != "" &&
-    (s.session != "" || s.thread > 0.0)
-    let stop_fp = if !want_stop_fp {
-      ""
-    } else {
-      sfbase::voice_stop_waves_fingerprint(src, sfbase::voice_call_chat_ref(s))
-    }
     let want_chat = (sfbase::voice_delegation_awaiting() || sfbase::voice_stop_pending()) &&
     sfbase::voice_call_is_active(s) &&
     s.station != "" &&
@@ -1220,11 +1211,10 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       let obs = sfbase::voice_chat_observe(src, r)
       (s.chat_key, s.delegation_id, sfbase::voice_stop_pending(), obs.loaded, obs.running, obs.matched_user_seq, obs.reply_seq, obs.reply_text, obs.outbox_state, obs.outbox_unsure, obs.outbox_error, obs.last_entry_seq, obs.next_user_seq, obs.terminal_status, obs.turn_ended, obs.latest_agent_seq)
     }
-    (sk_holds, ws_now, obs_gen, raw, del_obs, stop_fp, wid)
+    (sk_holds, ws_now, obs_gen, raw, del_obs, wid)
   }, fn(st) {
-    let (sk_holds, ws_now, obs_gen, raw, del_obs, _, host_wid) = st
+    let (sk_holds, ws_now, obs_gen, raw, del_obs, host_wid) = st
     sfbase::voice_rebind_timers_host(src, host_wid)
-    sfbase::voice_reconcile_stop_waves(src)
     if vc_last_sk.v != Some(sk_holds) {
       vc_last_sk.v = Some(sk_holds)
       sfbase::voice_reconcile_skydive(src, settings::skydive_state_untracked())
@@ -1239,7 +1229,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     if raw is Some(_) {
       sfbase::voice_sync_session(src, raw, expected_gen=obs_gen)
     }
-    if sfbase::voice_stop_pending() && del_obs.3 {
+    if sfbase::voice_stop_pending() {
       sfbase::voice_try_flush_pending_stop(src)
     }
     let cur_del = (del_obs.0, del_obs.1, del_obs.3, del_obs.4, del_obs.5, del_obs.6, del_obs.7, del_obs.8, del_obs.9, del_obs.10, del_obs.11, del_obs.12, del_obs.13, del_obs.14, del_obs.15)
