@@ -724,7 +724,7 @@ fn is_history_interrupt_msg(err : String) -> Bool {
 }
 
 fn ReadIndexBuilder::is_history_cancelled(self : ReadIndexBuilder) -> Bool {
-  host_runtime::cancelled(self.stop) ||
+  host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.sidecar_stop) ||
   host_runtime::cancelled(self.parent_stop) ||
   unsafe { sql_db::stop_word_said(sql_db::stop_word_from_id(self.stop_word)) }
 }

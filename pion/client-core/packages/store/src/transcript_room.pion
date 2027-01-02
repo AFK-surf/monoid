@@ -308,7 +308,7 @@ pub fn log_count_cursor_triggers(table : String) -> Array[(String, String)] {
   let add = fn(row : String, sign : String, from : String) -> String {
     "INSERT INTO log_bytes (tbl, station, id, bytes) SELECT '" + table + "', " + row + ".station, " + row + "." + key + ", " + sign + "length(" +
     (if from == "" { row + ".json" } else { "w.json" }) + ") " + (if from == "" { "WHERE" } else { from + " AND" }) + " " + within(row) +
-    " ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;"
+    " ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes WHERE excluded.bytes <> 0;"
   }
   let gone = fn(row : String) -> String {
     "DELETE FROM log_bytes WHERE tbl = '" + table + "' AND station = " + row + ".station AND id = " + row + "." + key + " AND bytes = 0;"

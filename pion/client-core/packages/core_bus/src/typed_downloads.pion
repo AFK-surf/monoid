@@ -94,7 +94,7 @@ pub struct TypedDownloadsView {
 // ---------------------------------------------------------------------------------------------------------------------
 // Copies and moves between a workspace's stations (`driveTransfers`), matching `shared/shapes/drive.ts` 1:1.
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 #json(rename_all = "camelCase")
 pub struct TypedDriveTransferShown {
   pub id : String

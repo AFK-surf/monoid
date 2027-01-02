@@ -34,6 +34,7 @@ pub struct DeskAlertSample {
   pub oldest_escalation_ms : Option[Int64]
   pub oldest_escalation_session_id : String
   pub escalations : ImmArray[DeskEscalationEntry]
+  pub escalations_complete : Bool
   pub turn_errors : Option[Int64]
   pub webhook_failures : Option[Int64]
 }
@@ -334,7 +335,7 @@ pub fn DeskAlertDetector::observe(self : DeskAlertDetector, sample : DeskAlertSa
   match sample.escalation_count {
     Some(cnt) if cnt >= 0 => {
       let has_entries = sample.escalations.length() > 0
-      let sigs_complete = cnt == 0 || (has_entries && sample.escalations.length() >= cnt)
+      let sigs_complete = cnt == 0 || (has_entries && sample.escalations_complete)
       let prev = match self.confirmed_escalations {
         None => {
           self.confirmed_escalations = Some(0)
@@ -383,9 +384,42 @@ pub fn DeskAlertDetector::observe(self : DeskAlertDetector, sample : DeskAlertSa
             target_webhook_failures: None,
             sig: sig,
           }, wall_ms)
+        } else if !sigs_complete && cnt > prev {
+          // Incomplete prefix scan saw no new entries, yet total count increased; alert without wiping confirmed sigs
+          // or overwriting a pending specific session retry with a generic count fallback.
+          let keep_specific = match self.pending.get("escalation_new") {
+            Some(p) => p.ev.session_id != ""
+            None => false
+          }
+          if !keep_specific {
+            let summary = if prev == 0 {
+              "escalations active: " + cnt.to_string()
+            } else {
+              "escalations increased from " + prev.to_string() + " to " + cnt.to_string()
+            }
+            self.enqueue(DeskAlertEvent::{
+              event_id: "",
+              kind: "escalation_new",
+              severity: "warning",
+              summary: summary,
+              counts_json: base_codec::json_stringify(base_codec::json_obj([("previous_count", base_codec::json_int(prev)), ("count", base_codec::json_int(cnt))])),
+              session_id: "",
+              target_healthy: None,
+              target_escalations: Some(cnt),
+              target_escalation_sigs: None,
+              target_escalation_sigs_complete: false,
+              target_turn_errors: None,
+              target_webhook_failures: None,
+              sig: "esc:" + cnt.to_string(),
+            }, wall_ms)
+          }
         } else {
           // No new or version-incremented escalations relative to confirmed signatures.
-          let _ = self.pending.remove("escalation_new")
+          // Only drop a pending alert on a complete scan (or cnt == 0); incomplete prefix scans must
+          // preserve partially delivered retries and their original event_id across pages.
+          if sigs_complete || cnt == 0 {
+            let _ = self.pending.remove("escalation_new")
+          }
           if cnt < prev {
             self.confirmed_escalations = Some(cnt)
           }

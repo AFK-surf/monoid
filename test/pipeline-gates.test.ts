@@ -5297,18 +5297,28 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
   try {
     writeFileSync(join(dir, "curl"), '#!/bin/sh\nfor to in "$@"; do [ "$last" != -o ] || out="$to"; last="$to"; done\necho "ASKED $to"\necho x > "$out"\n', { mode: 0o755 });
     writeFileSync(join(dir, "sha256sum"), '#!/bin/sh\necho "0000  $1"\n', { mode: 0o755 });
+    writeFileSync(join(dir, "cc"), '#!/bin/sh\nout=""\nfor a in "$@"; do [ "$prev" != -o ] || out="$a"; prev="$a"; done\n[ -z "$out" ] || : > "$out"\nexit 0\n', { mode: 0o755 });
     for (const [machine, sum] of [
       ["x86_64", "6ff270c9bf07d2bec5c98aa324eb7c4daf6a1a4d815c05ff1708049616047855"],
       ["aarch64", "16b025652d3d7456689e6025a77e1903bb2a15e7630877c26cc133f5df95b9c6"],
       ["riscv64", ""],
     ] as const) {
+      const envFile = join(dir, `github-env-${machine}`);
+      writeFileSync(envFile, "");
       const r = spawnSync("bash", [".github/actions/linux-linker/setup-linux-linker.sh"], { encoding: "utf8",
-        env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir, RUNNER_TEMP: dir, RUNNER_OS: "Linux", LINK_ARCH: machine } });
+        env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir, RUNNER_TEMP: dir, RUNNER_OS: "Linux", LINK_ARCH: machine, GITHUB_ENV: envFile } });
       assert.equal(r.status, 0, r.stderr);
       assert.deepEqual([...r.stdout.matchAll(/^ASKED (.+)$/gm)].map((m) => m[1]),
         sum ? [`https://github.com/rui314/mold/releases/download/v2.42.1/mold-2.42.1-${machine}-linux.tar.gz`] : [], machine);
       assert.equal(r.stdout.includes(`SHA-256 mismatch (got 0000, expected ${sum})`), sum !== "", r.stdout);
       assert.ok(!existsSync(join(dir, ".cache/pion-linux-linker/mold-v2.42.1/bin")), machine);
+      const envOut = readFileSync(envFile, "utf8");
+      if (machine === "x86_64") {
+        assert.equal(envOut, "", "x86_64 must not export CC so Pion v0.4.8 built-in elf_link_x64 stays active");
+        assert.match(r.stdout, /Skipping CC export on x86_64/);
+      } else {
+        assert.equal(envOut, `CC=${dir}/cc-fast\n`, `${machine} must keep exporting CC=cc-fast`);
+      }
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

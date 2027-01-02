@@ -69,7 +69,7 @@ const text = (value: string) => JSON.stringify(value);
 const fromEnv = (names: string[]) => names.map((name) => `(name = ${text(name)}, fromEnvironment = ${text(name)})`);
 const json = (name: string, value: unknown) => `(name = ${text(name)}, json = ${text(JSON.stringify(value))})`;
 const flags = (config: Wrangler) => `compatibilityDate = ${text(config.compatibility_date)}, compatibilityFlags = [${(config.compatibility_flags ?? []).map(text).join(", ")}]`;
-const module = (file: string) => {
+export const workerdModule = (file: string) => {
   const modules = [`(name = ${text(file)}, esModule = embed ${text(`workers/${file}`)})`];
   if (file === "api.js") modules.push('(name = "rules.wasm", wasm = embed "workers/rules.wasm")');
   return `modules = [${modules.join(", ")}]`;
@@ -84,8 +84,8 @@ export function workerdConfig(): string {
   const sqlite = new Set((api.migrations ?? []).flatMap((m) => m.new_sqlite_classes ?? []));
   const origins = ["PUBLIC_ORIGIN", "PUBLIC_ORIGIN_ALIASES", "BETA_ORIGIN", "PREVIEW_ORIGIN"];
   const services = [
-    `(name = "router", worker = (${module("router.js")}, ${flags(api)}, bindings = [${[...fromEnv(["PUBLIC_ORIGIN", "PUBLIC_ORIGIN_ALIASES", "PREVIEW_ORIGIN"]), json("ROUTES", routes()), `(name = "API", service = "api")`, ...(Object.keys(SITES).map((s) => `(name = ${text(s.toUpperCase())}, service = ${text(s)})`))].join(", ")}]))`,
-    `(name = "api", worker = (${module("api.js")}, ${flags(api)}, bindings = [${[
+    `(name = "router", worker = (${workerdModule("router.js")}, ${flags(api)}, bindings = [${[...fromEnv(["PUBLIC_ORIGIN", "PUBLIC_ORIGIN_ALIASES", "PREVIEW_ORIGIN"]), json("ROUTES", routes()), `(name = "API", service = "api")`, ...(Object.keys(SITES).map((s) => `(name = ${text(s.toUpperCase())}, service = ${text(s)})`))].join(", ")}]))`,
+    `(name = "api", worker = (${workerdModule("api.js")}, ${flags(api)}, bindings = [${[
       ...fromEnv(fromEnvironment(api, true)),
       ...local.map((b) => `(name = ${text(b.name)}, durableObjectNamespace = ${text(b.class_name)})`),
       ...(api.r2_buckets ?? []).map((b) => `(name = ${text(b.binding)}, service = (name = "releases", entrypoint = "Releases"))`),
@@ -94,13 +94,13 @@ export function workerdConfig(): string {
     ...(Object.keys(SITES) as Site[]).map((site) => {
       const config = wrangler(SITES[site]);
       const assets = config.assets!;
-      return `(name = ${text(site)}, worker = (${module("static.js")}, ${flags(config)}, bindings = [${[...fromEnv(origins), json("SITE", site), json("HANDLING", { html: assets.html_handling ?? "auto-trailing-slash", notFound: assets.not_found_handling ?? "none" }), `(name = "FILES", service = ${text(`${site}-files`)})`].join(", ")}], globalOutbound = "none"))`;
+      return `(name = ${text(site)}, worker = (${workerdModule("static.js")}, ${flags(config)}, bindings = [${[...fromEnv(origins), json("SITE", site), json("HANDLING", { html: assets.html_handling ?? "auto-trailing-slash", notFound: assets.not_found_handling ?? "none" }), `(name = "FILES", service = ${text(`${site}-files`)})`].join(", ")}], globalOutbound = "none"))`;
     }),
-    `(name = "releases", worker = (${module("releases.js")}, ${flags(api)}, bindings = [(name = "FILES", service = "releases-files")], globalOutbound = "none"))`,
+    `(name = "releases", worker = (${workerdModule("releases.js")}, ${flags(api)}, bindings = [(name = "FILES", service = "releases-files")], globalOutbound = "none"))`,
     // (the mail's own way out, to the SMTP relay the operator names, which may be on their own network; the API's
     // reaches only public addresses, so nothing it is asked to fetch reaches the machine's own)
-    `(name = "mail", worker = (${module("mail.js")}, ${flags(api)}, bindings = [${fromEnv(["SMTP_URL", "SMTP_HELO"]).join(", ")}], globalOutbound = "smtp"))`,
-    `(name = "setup", worker = (${module("setup.js")}, ${flags(api)}, bindings = [${[...fromEnv(["PUBLIC_ORIGIN", "ADMIN_TOKEN"]), `(name = "API", service = "api")`, `(name = "ACCOUNTS", durableObjectNamespace = (className = "Account", serviceName = "api"))`, `(name = "DIRECTORY", durableObjectNamespace = (className = "Directory", serviceName = "api"))`].join(", ")}], globalOutbound = "none"))`,
+    `(name = "mail", worker = (${workerdModule("mail.js")}, ${flags(api)}, bindings = [${fromEnv(["SMTP_URL", "SMTP_HELO"]).join(", ")}], globalOutbound = "smtp"))`,
+    `(name = "setup", worker = (${workerdModule("setup.js")}, ${flags(api)}, bindings = [${[...fromEnv(["PUBLIC_ORIGIN", "ADMIN_TOKEN"]), `(name = "API", service = "api")`, `(name = "ACCOUNTS", durableObjectNamespace = (className = "Account", serviceName = "api"))`, `(name = "DIRECTORY", durableObjectNamespace = (className = "Directory", serviceName = "api"))`].join(", ")}], globalOutbound = "none"))`,
     ...(Object.keys(SITES) as Site[]).map((site) => `(name = ${text(`${site}-files`)}, disk = (path = ${text(`sites/${site}`)}))`),
     `(name = "releases-files", disk = (path = "data/releases", writable = true))`,
     `(name = "objects", disk = (path = "data/objects", writable = true))`,

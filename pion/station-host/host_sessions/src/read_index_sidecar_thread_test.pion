@@ -1,0 +1,612 @@
+// Zero-sleep deterministic acceptance tests for splitting SearchSidecar, JobsSearchSidecar, and
+// HistorySidecar onto the dedicated low-priority `sidecar_index_builder` thread.
+import "builders_search"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+fn rits_seed_search_and_jobs(db_path : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.set_journal_wal().is_ok(), "wal")
+  debug_assert(db.set_synchronous_normal().is_ok(), "sync")
+  rss_seed_db(db, 12)
+  rij_insert_job(db, "j1", "sidecar-job-one", "echo hello-sidecar")
+  db
+}
+
+test "sidecar_thread: real dual-worker HOL, bg_busy 1->2->1->0, and mid-flight stop" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("thread-hol")
+  let db_path = dir + "/stillfail.db"
+  let db = rits_seed_search_and_jobs(db_path)
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(db).is_ok(), "pre-install search epoch")
+  db.close()
+
+  let stop = host_runtime::CancelToken::new()
+  let cancel = host_runtime::CancelToken::new()
+  let entered : Channel[Bool] = Channel::new(1)
+  let release : Channel[Bool] = Channel::new(1)
+  let sidecar_done : Channel[Bool] = Channel::new(1)
+  let main_entered : Channel[Bool] = Channel::new(1)
+  let main_release : Channel[Bool] = Channel::new(1)
+  let main_done : Channel[Bool] = Channel::new(1)
+  let tripped = AtomicInt::new(0)
+  let main_tripped = AtomicInt::new(0)
+  let blocking_now_us = fn() -> Int64 {
+    if tripped.fetch_add(1) == 0 {
+      let _ = entered.send(true)
+      let _ = release.recv_timeout(5000L)
+    }
+    clock_monotonic_us()
+  }
+
+  scope(w, fn(s : Scope) -> Unit {
+    let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+    b.started.store(1)
+    // Drain default startup KEY_JOB_ENDS before testing parallel bg_busy pairing.
+    b.pending.with_lock(fn(p) { p.clear() })
+    b.bg_keys.with_lock(fn(bg) { bg.clear() })
+    b.enqueue_keys([KEY_SEARCH_SIDECAR])
+    spawn(s, fn() -> Unit {
+      let ro_opt : Array[Option[sql_db::Db]] = [None]
+      let sc = SearchSidecarWorkerState::new()
+      let jsc = JobsSidecarWorkerState::new()
+      let hsc = HistorySidecarWorkerState::new()
+      let _ = b.step_sidecar_worker_session(Some(w), ro_opt, sc, jsc, hsc, now_us=Some(blocking_now_us))
+      match ro_opt[0] { Some(d) => { d.close(); ro_opt[0] = None }; None => () }
+      sc.close_db_discard(); jsc.close_db_discard(); hsc.close_writer_discard()
+      let _ = sidecar_done.send(true)
+    })
+
+    let main_next : Channel[Bool] = Channel::new(1)
+    let release_all = fn() -> Unit { main_release.close(); main_next.close(); release.close(); main_done.close(); b.stop() }
+    let sidecar_ok = match entered.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }
+    if !sidecar_ok { release_all(); debug_assert(false, "sidecar entered") }
+    let busy1 = b.bg_busy.load()
+    if busy1 != 1 { release_all(); debug_assert(false, "bg_busy must be 1 while real sidecar step blocked") }
+
+    let w_fg = b.register_waiter(KEY_SESSION_LIST, cancel)
+    b.enqueue_keys([KEY_SESSION_LIST])
+    spawn(s, fn() -> Unit {
+      let main_db = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+      main_db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
+        if main_tripped.load() == 0 && (sql.contains("sessions") || sql.contains("SELECT")) {
+          if main_tripped.fetch_add(1) == 0 {
+            let _ = main_entered.send(true)
+            let _ = main_release.recv_timeout(5000L)
+          }
+        }
+      }))
+      let main_db_opt : Array[Option[sql_db::Db]] = [Some(main_db)]
+      let cc = builders_requested::Cc::new()
+      let said : Map[Int64, builders_requested::SaidScan] = Map::new()
+      let turns : Map[String, builders_requested::TurnScan] = Map::new()
+      let _ = b.step_worker_session(Some(w), main_db_opt, cc, said, turns, None)
+      let _ = main_done.send(true)
+      if match main_next.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false } {
+        main_tripped.store(0)
+        for _ in 0..<20 {
+          if !b.pending.with_lock(fn(p) { p.contains(KEY_SEARCH_SCOPE) }) { break }
+          let _ = b.step_worker_session(Some(w), main_db_opt, cc, said, turns, None)
+        }
+      }
+      main_db.set_query_observer(None)
+      main_db.close()
+      let _ = main_done.send(true)
+    })
+    let fg_hit = match main_entered.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }
+    if !fg_hit { release_all(); debug_assert(false, "fg entered") }
+    let fg_busy = b.bg_busy.load()
+    if fg_busy != 1 { release_all(); debug_assert(false, "fg work must leave sidecar bg_busy==1") }
+    let _ = main_release.send(true)
+    let fg_res = w_fg.recv_timeout(5000L)
+    if !(match fg_res { Ok(Some(Ok(()))) => true; _ => false }) { release_all(); debug_assert(false, "fg KEY_SESSION_LIST must finish while sidecar blocked") }
+    let fg_done = match main_done.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }
+    if !fg_done { release_all(); debug_assert(false, "main worker fg step finished") }
+
+    // Parallel bg-lane KEY_SEARCH_SCOPE on main thread: pause mid-query and observe bg_busy == 2!
+    let w_bg = b.register_waiter(KEY_SEARCH_SCOPE, cancel)
+    b.enqueue_keys([KEY_SEARCH_SCOPE])
+    let _ = main_next.send(true)
+    let bg_hit = match main_entered.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }
+    let obs_bg_busy = b.bg_busy.load()
+    let _ = main_release.send(true)
+    if !bg_hit { release_all(); debug_assert(false, "main bg KEY_SEARCH_SCOPE entered") }
+    if obs_bg_busy != 2 { release_all(); debug_assert(false, "must observe bg_busy == 2 during concurrent main bg + sidecar step") }
+    let bg_res = w_bg.recv_timeout(5000L)
+    if !(match bg_res { Ok(Some(Ok(()))) => true; _ => false }) { release_all(); debug_assert(false, "main bg KEY_SEARCH_SCOPE must finish") }
+    let bg_done = match main_done.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }
+    if !bg_done { release_all(); debug_assert(false, "main worker bg step finished") }
+    if b.bg_busy.load() != 1 { release_all(); debug_assert(false, "main bg work must not clobber sidecar bg_busy back to 0") }
+
+    // Mid-flight stop while sidecar is still blocked must cleanly unblock & return bg_busy to 0.
+    b.stop()
+    let _ = release.send(true)
+    debug_assert(match sidecar_done.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }, "sidecar exited")
+    debug_assert(b.bg_busy.load() == 0, "bg_busy must return to 0 after mid-flight stop")
+  })
+  rss_cleanup(dir)
+}
+
+test "sidecar_thread: full 16-slot search_asks wake and urgent skips main db while scan incomplete" (w : World) {
+  station_sys::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let dir = rss_tmp("thread-asks")
+  let db_path = dir + "/stillfail.db"
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  b.started.store(1)
+
+  for _ in 0..<16 {
+    debug_assert(b.search_asks.try_send((true, false, false, false, false)), "fill search_asks")
+  }
+  debug_assert(!b.search_asks.try_send((false, false, false, false, true)), "search_asks must be full")
+
+  let fpath = dir + "/archived.jsonl"
+  rhs_write(fpath, rhs_make_line("2026-10-18T08:00:00Z", "urgent full queue token"))
+  builders_search::enqueue_history_sidecar_path(fpath, runtime="claude")
+
+  // P2-2: even when scan_done == false, urgent_pending() > 0 skips opening main DB.
+  let st = HistorySidecarWorkerState::new()
+  debug_assert(!st.scan_done && !st.needs_main_db(), "urgent must skip main db even when scan_done==false")
+
+  b.take_search_asks()
+  debug_assert(match b.sidecar_wake.recv_until(stop, 500L) { Got(true) => true; _ => false }, "sidecar_wake must fire even when 16-slot queue held no history ask")
+  debug_assert(b.next_sidecar_work() is ReadIndexWork::HistorySidecar, "next_sidecar_work must pick HistorySidecar")
+
+  builders_search::clear_history_sidecar_urgent_queue()
+  b.stop()
+  rss_cleanup(dir)
+}
+
+test "sidecar_thread: empty history closes ro conn and rescans across fresh readonly connection" (w : World) {
+  station_sys::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let dir = rhs_tmp("thread-empty-ro")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let (db_path, db) = rhs_open_db(dir)
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  b.started.store(1)
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  let mut wall = rhs_stable_wall(w, [db_path])
+
+  let ro1_box : Array[Option[sql_db::Db]] = [Some(match sql_db::Db::attach_readonly(db_path) { Ok(d) => d; Err(e) => panic(e.message) })]
+  let tok1 = match ro1_box[0] { Some(d) => d.conn_token(); None => 0L }
+  let released : Array[Bool] = [false]
+  let rel = fn() -> Unit { match ro1_box[0] { Some(d) => { d.close(); ro1_box[0] = None; released[0] = true }; None => () } }
+  let _ = b.step_history_sidecar(ro1_box[0], st, wall_override=Some(fn() { wall }), log_fn=Some(fn(l) { logs.push(l) }), release_main_db=Some(rel))
+  debug_assert(released[0] && ro1_box[0].is_none(), "empty scan must release ro conn immediately")
+  debug_assert(st.scan_done && st.empty_main_missing, "empty scan marks empty_main_missing")
+  debug_assert(!builders_search::has_history_v3_manifest(dir), "no manifest while empty")
+  debug_assert(st.needs_main_db(), "needs_main_db must be true when scan_done and empty_main_missing")
+
+  let f_first = prof + "/projects/-w-s/first.jsonl"
+  rhs_write(f_first, rhs_make_line("2026-10-18T08:00:00Z", "first session after empty ro"))
+  wall = rhs_stable_wall(w, [f_first], prior=wall)
+  builders_search::enqueue_history_sidecar_path(f_first, runtime="claude")
+  debug_assert(!st.needs_main_db(), "urgent path must still skip opening main db")
+  builders_search::clear_history_sidecar_urgent_queue()
+  debug_assert(st.needs_main_db(), "ordinary path reopens main db when empty_main_missing")
+
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+      "VALUES('s_ro','ember','t','claude','cc','/w/s','tok_ro',1,10,'first','W_RO');",
+    ).is_ok(),
+    "insert first session",
+  )
+  let ro2 = match sql_db::Db::attach_readonly(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(ro2.conn_token() != tok1, "fresh readonly connection has new conn_token")
+  rhs_run_builder_to_idle(b, ro2, st, w, wall, logs)
+  ro2.close()
+  st.close_writer_discard()
+  debug_assert(builders_search::has_history_v3_manifest(dir), "new readonly connection must rescan and publish v3 manifest")
+  b.stop()
+  db.close()
+  host_native::release_shell()
+  rss_cleanup(dir)
+}
+
+test "sidecar_thread: single missing trigger and epoch=0 repaired by main thread without ping-pong" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("thread-epoch")
+  let db_path = dir + "/stillfail.db"
+  let db = rits_seed_search_and_jobs(db_path)
+  // Pre-install both epochs, then drop ONE real trigger on search and corrupt jobs epoch to 0.
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(db).is_ok(), "install search epoch")
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(db).is_ok(), "install jobs epoch")
+  debug_assert(db.exec("DROP TRIGGER search_sidecar_epoch_entries_update_at;").is_ok(), "drop search update_at trigger")
+  debug_assert(db.exec("UPDATE search_jobs_sidecar_epoch SET epoch = 0 WHERE id = 1;").is_ok(), "corrupt jobs epoch to 0")
+  debug_assert(builders_search::is_sidecar_epoch_installed_ro(db) == Ok(false), "search single missing trigger detected")
+  debug_assert(builders_search::is_jobs_sidecar_epoch_installed_ro(db) == Ok(false), "jobs epoch=0 detected")
+  db.close()
+
+  let stop = host_runtime::CancelToken::new()
+  let cancel = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let b = ReadIndexBuilder::start_with_gate(w, s, db_path, stop, true)
+    let ws = b.register_waiter(KEY_SEARCH_SIDECAR, cancel)
+    b.enqueue_keys([KEY_SEARCH_SIDECAR])
+    let ws_ok = match ws.recv_timeout(5000L) { Ok(Some(Ok(()))) => true; _ => false }
+    if !ws_ok { b.stop(); debug_assert(false, "search sidecar completes after single-trigger repair") }
+    let wj = b.register_waiter(KEY_JOBS_SEARCH_SIDECAR, cancel)
+    b.enqueue_keys([KEY_JOBS_SEARCH_SIDECAR])
+    let wj_ok = match wj.recv_timeout(5000L) { Ok(Some(Ok(()))) => true; _ => false }
+    if !wj_ok { b.stop(); debug_assert(false, "jobs sidecar completes after epoch=0 repair") }
+    debug_assert(b.search_epoch_repair_failed.load() == 0 && b.jobs_epoch_repair_failed.load() == 0, "repair failure flags cleared")
+    debug_assert(b.pending.with_lock(fn(p) { !p.contains(KEY_SEARCH_SIDECAR_EPOCH) && !p.contains(KEY_JOBS_SEARCH_SIDECAR_EPOCH) }), "no lingering epoch repair keys")
+    b.stop()
+    b.stop()
+  })
+  let ro = match sql_db::Db::attach_readonly(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(builders_search::is_sidecar_epoch_installed_ro(ro) == Ok(true), "search trigger repaired")
+  debug_assert(builders_search::is_jobs_sidecar_epoch_installed_ro(ro) == Ok(true), "jobs epoch repaired")
+  let mut jobs_ep = 0L
+  debug_assert(ro.each_row_args("SELECT epoch FROM search_jobs_sidecar_epoch WHERE id = 1", [], fn(cur : sql_db::RowCursor) -> Unit { jobs_ep = cur.i64(0, 0L) }).is_ok(), "read repaired jobs epoch")
+  debug_assert(jobs_ep >= 2L, "jobs epoch=0 repaired to >= 2")
+  ro.close()
+  debug_assert(rss_read_current(dir).is_some(), "search sidecar current published")
+  debug_assert(read_jobs_sidecar_current_gen(builders_search::sidecar_dir_for_db(db_path)).is_some(), "jobs sidecar current published")
+  rss_cleanup(dir)
+}
+
+test "sidecar_thread: attach error isolated, start_not_ready fails waiters, cancel verify safe" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("thread-cancel-verify")
+
+  // P1-1: non-BUSY attach_readonly failure on sidecar MUST NOT fail foreground waiters or close wake.
+  let b_miss = ReadIndexBuilder::new(dir + "/missing.db", host_runtime::CancelToken::new(), handover_open=true)
+  b_miss.started.store(1)
+  b_miss.enqueue_keys([KEY_SEARCH_SIDECAR])
+  let ro_miss : Array[Option[sql_db::Db]] = [None]
+  let out_miss = b_miss.step_sidecar_worker_session(Some(w), ro_miss, SearchSidecarWorkerState::new(), JobsSidecarWorkerState::new(), HistorySidecarWorkerState::new())
+  debug_assert(out_miss is WorkerStepOutcome::RecoverableDrop, "attach_readonly error returns RecoverableDrop")
+  debug_assert(b_miss.fatal_error.with_lock(fn(f) { f.is_none() }), "sidecar attach error must not set global fatal_error")
+  debug_assert(b_miss.try_register_waiter(KEY_SESSION_LIST, host_runtime::CancelToken::new()).is_some(), "foreground waiter registration unaffected")
+  b_miss.stop()
+
+  // P2-3: wait_start_ready() abort fails registered waiters immediately instead of hanging.
+  let r_abort = AtomicInt::new(2)
+  let d_abort = host_runtime::CancelToken::new()
+  host_runtime::cancel(d_abort)
+  let b_abort = ReadIndexBuilder::new(dir + "/never.db", host_runtime::CancelToken::new(), handover_open=true, start_ready=Some((r_abort, d_abort)))
+  let w_abort = b_abort.register_waiter(KEY_SESSION_LIST, host_runtime::CancelToken::new())
+  b_abort.run_worker_loop(Some(w), None)
+  debug_assert(match w_abort.recv_timeout(500L) { Ok(Some(Err(m))) => m == "start_not_ready"; _ => false }, "wait_start_ready failure fails waiter")
+  b_abort.stop()
+
+  // P1-3/P1-4: repeated stop and cancel interrupt verify/seal/step without reporting corruption.
+  let db_path = dir + "/stillfail.db"
+  let db = rits_seed_search_and_jobs(db_path)
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let sc = SearchSidecarWorkerState::new()
+  rss_drain_sidecar(b, db, sc)
+  let jsc = JobsSidecarWorkerState::new()
+  rij_run_to_done(b, db, jsc)
+
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  let sc_gen = read_sidecar_current_gen(sc_dir).unwrap_or(0L)
+  let jsc_gen = read_jobs_sidecar_current_gen(sc_dir).unwrap_or(0L)
+  let sc_path = builders_search::sidecar_gen_path(sc_dir, sc_gen)
+  let jsc_path = builders_search::jobs_sidecar_gen_path(sc_dir, jsc_gen)
+  let _ = station_sys::unlink(builders_search::sidecar_seal_path_for_db(sc_path))
+  let _ = station_sys::unlink(builders_search::sidecar_seal_path_for_db(jsc_path))
+  b.stop()
+  b.stop()
+
+  let sc_db = match builders_search::open_sidecar_reader(sc_path, verify=false) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(builders_search::verify_sidecar_integrity(sc_db, stop_word=Some(b.stop_word)) == Err("cancelled"), "search verify returns cancelled")
+  sc_db.close()
+  debug_assert(builders_search::ensure_sidecar_seal_readonly(sc_path, stop_word=Some(b.stop_word)) == Err("cancelled"), "search seal_readonly returns cancelled")
+  debug_assert(station_sys::lstat_raw(builders_search::sidecar_seal_path_for_db(sc_path)).is_none(), "cancelled search seal_readonly must not write seal")
+
+  let jsc_db = match builders_search::open_jobs_sidecar_reader(jsc_path, verify=false) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(builders_search::verify_jobs_sidecar_integrity_dv(jsc_db, stop_word=Some(b.stop_word)) == Err("cancelled"), "jobs verify returns cancelled")
+  jsc_db.close()
+  debug_assert(builders_search::ensure_jobs_sidecar_seal_readonly(jsc_path, stop_word=Some(b.stop_word)) == Err("cancelled"), "jobs seal_readonly returns cancelled")
+  debug_assert(station_sys::lstat_raw(builders_search::sidecar_seal_path_for_db(jsc_path)).is_none(), "cancelled jobs seal_readonly must not write seal")
+
+  debug_assert(match b.step_search_sidecar(db, sc) { Ok(false) => true; _ => false }, "stopped search sidecar returns Ok(false)")
+  debug_assert(match b.step_jobs_search_sidecar(db, jsc) { Ok(false) => true; _ => false }, "stopped jobs sidecar returns Ok(false)")
+  debug_assert(read_sidecar_current_gen(sc_dir) == Some(sc_gen), "search gen preserved on cancel")
+  debug_assert(read_jobs_sidecar_current_gen(sc_dir) == Some(jsc_gen), "jobs gen preserved on cancel")
+  sc.close_db_discard(); jsc.close_db_discard(); db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar_thread: mid-step stop in search staged update and jobs seal publish" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("thread-mid-stop")
+  let db_path = dir + "/stillfail.db"
+  let db = rits_seed_search_and_jobs(db_path)
+  let b0 = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let sc0 = SearchSidecarWorkerState::new()
+  rss_drain_sidecar(b0, db, sc0)
+  let jsc0 = JobsSidecarWorkerState::new()
+  rij_run_to_done(b0, db, jsc0)
+  sc0.close_db_discard(); jsc0.close_db_discard(); b0.stop()
+
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  let sc_gen = read_sidecar_current_gen(sc_dir).unwrap_or(0L)
+  let jsc_gen = read_jobs_sidecar_current_gen(sc_dir).unwrap_or(0L)
+  let sc_path = builders_search::sidecar_gen_path(sc_dir, sc_gen)
+  let jsc_path = builders_search::jobs_sidecar_gen_path(sc_dir, jsc_gen)
+  let sc_fid = sql_db::file_id_of(sc_path).unwrap_or("")
+
+  // Counterexample A: trigger b.stop() during incremental staged block lookup -> 0 BEGIN IMMEDIATE after, no suspect.
+  let mut big = "staged-cancel-"
+  for _ in 0..<14 { big = big + big }
+  debug_assert(
+    db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,999,'message','person','lin@example.com','" + big + "','[]',99999)").is_ok(),
+    "insert >128KiB staged entry",
+  )
+  let b_a = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let sc_db = match builders_search::open_sidecar_writer(sc_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(unsafe { sc_db.stop_on(sql_db::stop_word_from_id(b_a.stop_word)) }, "bind stop_on on sc_db")
+  let mut saw_blocks_q = false
+  let mut begin_imm_after = 0
+  sc_db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
+    if !saw_blocks_q && sql.contains("SELECT bid, unindexed, gram_count, max_at FROM blocks") {
+      saw_blocks_q = true
+      b_a.stop()
+      return
+    }
+    if saw_blocks_q && sql.contains("BEGIN IMMEDIATE") {
+      begin_imm_after = begin_imm_after + 1
+    }
+  }))
+  let sc_a = SearchSidecarWorkerState::new()
+  sc_a.active_gen = sc_gen; sc_a.active_gen_path = sc_path; sc_a.active_is_new = false; sc_a.db = Some(sc_db)
+  let res_a = b_a.step_search_sidecar(db, sc_a)
+  sc_db.set_query_observer(None)
+  sc_a.close_db_discard()
+  debug_assert(match res_a { Ok(false) => true; _ => false }, "mid-step cancelled search returns Ok(false)")
+  debug_assert(saw_blocks_q, "must trigger on blocks lookup SQL")
+  debug_assert(begin_imm_after == 0, "0 BEGIN IMMEDIATE allowed after mid-step stop")
+  debug_assert(read_sidecar_current_gen(sc_dir) == Some(sc_gen), "search gen preserved on mid-step stop")
+  debug_assert(!builders_search::is_sidecar_suspect(sc_path, sc_fid), "search sidecar must not be marked suspect on stop")
+
+  // Counterexample A2a: production step_search_sidecar opening its own writer auto-binds stop_on.
+  let dir2 = rss_tmp("thread-autobind")
+  let db2_path = dir2 + "/stillfail.db"
+  let db2 = rits_seed_search_and_jobs(db2_path)
+  debug_assert(
+    db2.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 100..<400 {
+        let _ = tx.run(
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(1,?1,'message','person','lin@example.com','autobind row','[]',?2)",
+          [sql_db::int64_to_json(i.to_int64()), sql_db::int64_to_json((2000 + i).to_int64())],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "seed >256 rows for auto-bind test",
+  )
+  let b_auto = ReadIndexBuilder::new(db2_path, host_runtime::CancelToken::new(), handover_open=true)
+  let sc_auto = SearchSidecarWorkerState::new()
+  debug_assert(match b_auto.step_search_sidecar(db2, sc_auto) { Ok(false) => true; _ => false }, "first batch returns Progress")
+  debug_assert(match sc_auto.db { Some(d) => d.has_stop_on(); None => false }, "production step_search_sidecar auto-binds stop_on")
+  sc_auto.close_db_discard(); b_auto.stop(); db2.close(); rss_cleanup(dir2)
+
+  // Counterexample A2b: trigger b.stop() during meta_crc write inside tx -> ROLLBACK, 0 COMMIT, Ok(false), not suspect.
+  let b_a2 = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let sc_db2 = match builders_search::open_sidecar_writer(sc_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(unsafe { sc_db2.stop_on(sql_db::stop_word_from_id(b_a2.stop_word)) }, "bind stop_on on sc_db2")
+  let mut saw_meta_crc = false
+  let mut saw_rollback = false
+  let mut commits_after = 0
+  sc_db2.set_query_observer(Some(fn(sql : String, p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
+    if !saw_meta_crc && sql.contains("INSERT OR REPLACE INTO meta") && p.length() >= 1 {
+      match p[0] { base_codec::Json::Str(k) if k == "meta_crc" => { saw_meta_crc = true; b_a2.stop(); return }; _ => () }
+    }
+    if saw_meta_crc {
+      if sql == "ROLLBACK" { saw_rollback = true }
+      if sql == "COMMIT" { commits_after = commits_after + 1 }
+    }
+  }))
+  let sc_a2 = SearchSidecarWorkerState::new()
+  sc_a2.active_gen = sc_gen; sc_a2.active_gen_path = sc_path; sc_a2.active_is_new = false; sc_a2.db = Some(sc_db2)
+  let res_a2 = b_a2.step_search_sidecar(db, sc_a2)
+  sc_db2.set_query_observer(None)
+  sc_a2.close_db_discard()
+  debug_assert(match res_a2 { Ok(false) => true; _ => false }, "meta_crc stop returns Ok(false)")
+  debug_assert(saw_meta_crc && saw_rollback && commits_after == 0, "meta_crc stop triggers ROLLBACK with 0 COMMIT")
+  debug_assert(!builders_search::is_sidecar_suspect(sc_path, sc_fid), "meta_crc stop must not mark suspect")
+
+  // Counterexample A2c: fresh empty DB first-init meta_crc write triggers stop() -> ROLLBACK, 0 COMMIT, no current published.
+  let dir3 = rss_tmp("thread-init-stop")
+  let db3_path = dir3 + "/stillfail.db"
+  let db3 = rits_seed_search_and_jobs(db3_path)
+  let sc3_dir = builders_search::sidecar_dir_for_db(db3_path)
+  debug_assert(station_sys::mkdir_p(sc3_dir), "mkdir sc3_dir")
+  let sc3_path = builders_search::sidecar_gen_path(sc3_dir, 1L)
+  let b_a3 = ReadIndexBuilder::new(db3_path, host_runtime::CancelToken::new(), handover_open=true)
+  let sc_db3 = match builders_search::open_sidecar_writer(sc3_path, db3_path) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(unsafe { sc_db3.stop_on(sql_db::stop_word_from_id(b_a3.stop_word)) }, "bind stop_on on sc_db3")
+  let mut saw_init_crc = false
+  let mut saw_init_rb = false
+  let mut init_commits_after = 0
+  sc_db3.set_query_observer(Some(fn(sql : String, p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
+    if !saw_init_crc && sql.contains("INSERT OR REPLACE INTO meta") && p.length() >= 1 {
+      match p[0] { base_codec::Json::Str(k) if k == "meta_crc" => { saw_init_crc = true; b_a3.stop_sidecars(); return }; _ => () }
+    }
+    if saw_init_crc {
+      if sql == "ROLLBACK" { saw_init_rb = true }
+      if sql == "COMMIT" { init_commits_after = init_commits_after + 1 }
+    }
+  }))
+  let sc_a3 = SearchSidecarWorkerState::new()
+  sc_a3.active_gen = 1L; sc_a3.active_gen_path = sc3_path; sc_a3.active_is_new = true; sc_a3.db = Some(sc_db3)
+  let res_a3 = b_a3.step_search_sidecar(db3, sc_a3)
+  sc_db3.set_query_observer(None)
+  sc_a3.close_db_discard()
+  debug_assert(match res_a3 { Ok(false) => true; _ => false }, "first-init meta_crc stop returns Ok(false)")
+  debug_assert(saw_init_crc && saw_init_rb && init_commits_after == 0, "first-init meta_crc stop triggers ROLLBACK with 0 COMMIT")
+  debug_assert(read_sidecar_current_gen(sc3_dir).is_none(), "no current published on first-init cancel")
+  debug_assert(!host_runtime::cancelled(b_a3.stop), "stop_sidecars must not cancel main stop token")
+  b_a3.stop(); db3.close(); rss_cleanup(dir3)
+
+  // Counterexample B1: host publish-phase read_jobs_sidecar_meta_snapshot (first `SELECT key, value FROM meta` after no-op batch COMMIT) triggers b.stop() -> Ok(false), not suspect, no .seal.
+  let b_b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let (jsc_db, vdv_opt) = match builders_search::open_jobs_sidecar_writer_verified(jsc_path, db_path) { Ok(t) => t; Err(e) => panic(e) }
+  debug_assert(vdv_opt.is_some(), "expected verified dv from open_jobs_sidecar_writer_verified")
+  let jsc_fid = sql_db::file_id_of(jsc_path).unwrap_or("")
+  debug_assert(unsafe { jsc_db.stop_on(sql_db::stop_word_from_id(b_b.stop_word)) }, "bind stop_on on jsc_db")
+  let mut saw_commit = false
+  let mut saw_meta_q = false
+  jsc_db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
+    if sql == "COMMIT" { saw_commit = true }
+    if saw_commit && !saw_meta_q && sql.contains("SELECT key, value FROM meta") {
+      saw_meta_q = true
+      b_b.stop_sidecars()
+    }
+  }))
+  let jsc_b = JobsSidecarWorkerState::new()
+  jsc_b.active_gen = jsc_gen; jsc_b.active_gen_path = jsc_path; jsc_b.active_is_new = false; jsc_b.db = Some(jsc_db)
+  jsc_b.builder.bind_verified(jsc_db, vdv_opt)
+  let res_b = b_b.step_jobs_search_sidecar(db, jsc_b)
+  jsc_db.set_query_observer(None)
+  jsc_b.close_db_discard()
+  debug_assert(match res_b { Ok(false) => true; _ => false }, "jobs publish_seal returns Ok(false) on mid-stop")
+  debug_assert(saw_commit && saw_meta_q, "must trigger on publish-phase meta snapshot read after COMMIT")
+  debug_assert(!builders_search::is_sidecar_suspect(jsc_path, jsc_fid), "jobs publish stop must not mark suspect")
+  debug_assert(station_sys::lstat_raw(builders_search::sidecar_seal_path_for_db(jsc_path)).is_none(), "no .seal written after mid-stop")
+  debug_assert(!host_runtime::cancelled(b_b.stop), "stop_sidecars must not cancel main stop token")
+  b_b.stop()
+
+  // Counterexample B2: direct publish_jobs_sidecar_seal_checked with non-empty WAL + unbound stop_on + cancelled explicit stop_word.
+  let b_b2 = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let (jsc_db2, _) = match builders_search::open_jobs_sidecar_writer_verified(jsc_path, db_path) { Ok(t) => t; Err(e) => panic(e) }
+  let vdv2 = match builders_search::verify_jobs_sidecar_integrity_dv(jsc_db2) { Ok(Some(v)) => v; _ => panic("expected verified dv") }
+  debug_assert(!jsc_db2.has_stop_on(), "jsc_db2 must have unbound stop_on")
+  let snap2 = match builders_search::read_jobs_sidecar_meta_snapshot(jsc_db2) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(jsc_db2.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] { tx.exec("INSERT OR REPLACE INTO meta(key, value) VALUES('wal_probe', '1')") }).is_ok(), "dirty jobs WAL")
+  let wal_before = match sql_db::file_stat_of(jsc_path + "-wal") { Some((_, sz, _)) => sz; None => 0L }
+  debug_assert(wal_before > 0L, "WAL must be non-empty before publish_jobs_sidecar_seal_checked")
+  b_b2.stop()
+  let pub2 = builders_search::publish_jobs_sidecar_seal_checked(jsc_db2, jsc_path, vdv2, snap2.meta_crc, stop_word=Some(b_b2.stop_word))
+  let wal_after = match sql_db::file_stat_of(jsc_path + "-wal") { Some((_, sz, _)) => sz; None => 0L }
+  let _ = jsc_db2.set_no_ckpt_on_close(true)
+  jsc_db2.close()
+  debug_assert(pub2 == Err("cancelled"), "direct publish with cancelled stop_word returns Err(cancelled)")
+  debug_assert(wal_after == wal_before && wal_after > 0L, "non-empty WAL must remain uncheckpointed on cancel")
+  debug_assert(station_sys::lstat_raw(builders_search::sidecar_seal_path_for_db(jsc_path)).is_none(), "no .seal written after direct cancelled publish")
+
+  db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar_thread: table_use conn count 0 idle, <=+1 main ro busy, derived uncharged" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("thread-ro-conn")
+  let db_path = dir + "/stillfail.db"
+  let db = rits_seed_search_and_jobs(db_path)
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(db).is_ok(), "pre-install search epoch")
+  db.close()
+
+  let (c0, _, _, _) = sql_db::table_use()
+  let d0 = sql_db::derived_db_count()
+  let base_nd = c0 - d0
+  let ro = match sql_db::Db::attach_readonly(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(sql_db::table_use().0 == c0 + 1L, "attach_readonly opens exactly 1 conn")
+  debug_assert(sql_db::derived_db_count() == d0, "attach_readonly must not charge derived pool")
+  let mut qo = 0L
+  debug_assert(ro.each_row_args("PRAGMA query_only", [], fn(cur : sql_db::RowCursor) -> Unit { qo = cur.i64(0, 0L) }).is_ok(), "read pragma query_only")
+  debug_assert(qo == 1L, "attach_readonly must set query_only = ON")
+  debug_assert(ro.exec("CREATE TABLE ro_deny(x INT)").is_err(), "attach_readonly must reject writes")
+  ro.close()
+  debug_assert(sql_db::table_use().0 == c0, "table_use returns to baseline after close")
+
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  b.started.store(1)
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  debug_assert(station_sys::mkdir_p(sc_dir), "mkdir sidecar dir")
+  let sc_path = builders_search::sidecar_gen_path(sc_dir, 1L)
+  let ro_live = match sql_db::Db::attach_readonly(db_path, wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(unsafe { ro_live.stop_on(sql_db::stop_word_from_id(b.stop_word)) }, "stop_on ro_live")
+  let mut ro_read_nd : Option[Int64] = None
+  ro_live.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
+    if ro_read_nd.is_none() && sql.contains("FROM entries") {
+      ro_read_nd = Some(sql_db::table_use().0 - sql_db::derived_db_count())
+    }
+  }))
+  let sc_db = match builders_search::open_sidecar_writer(sc_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(unsafe { sc_db.stop_on(sql_db::stop_word_from_id(b.stop_word)) }, "stop_on sc_db")
+  let mut sc_write_nd : Option[Int64] = None
+  sc_db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _st : Int) -> Unit {
+    if ro_read_nd.is_some() && sc_write_nd.is_none() && sql.contains("BEGIN IMMEDIATE") {
+      sc_write_nd = Some(sql_db::table_use().0 - sql_db::derived_db_count())
+    }
+  }))
+
+  let ro_opt : Array[Option[sql_db::Db]] = [Some(ro_live)]
+  let sc = SearchSidecarWorkerState::new()
+  sc.active_gen = 1L; sc.active_gen_path = sc_path; sc.active_is_new = true; sc.db = Some(sc_db)
+  let jsc = JobsSidecarWorkerState::new()
+  let hsc = HistorySidecarWorkerState::new()
+
+  b.enqueue_keys([KEY_SEARCH_SIDECAR])
+  let mut saw_idle = false
+  for _ in 0..<200 {
+    let out = b.step_sidecar_worker_session(Some(w), ro_opt, sc, jsc, hsc)
+    if out is WorkerStepOutcome::Idle { saw_idle = true; break }
+  }
+  ro_live.set_query_observer(None)
+  sc_db.set_query_observer(None)
+  debug_assert(saw_idle, "sidecar session must reach real Idle")
+  debug_assert(ro_read_nd == Some(base_nd + 1L), "point 1: main RO read holds exactly +1 non-derived conn")
+  debug_assert(sc_write_nd == Some(base_nd), "point 2: main RO already released before sidecar BEGIN IMMEDIATE")
+  debug_assert(ro_opt[0].is_none() && sql_db::table_use().0 == c0, "point 3: all conns released on idle before flush_sidecars")
+  debug_assert(sql_db::derived_db_count() == d0, "derived pool unchanged on idle before flush_sidecars")
+  b.flush_sidecars(sc, jsc, hsc, Some(w), "idle", true)
+
+  sc.close_db_discard(); jsc.close_db_discard(); hsc.close_writer_discard(); b.stop()
+  rss_cleanup(dir)
+}
+
+test "sidecar_thread: stop_sidecars exits real thread, cancels waiters, and keeps main builder serving" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("thread-sidecar-stop")
+  let db_path = dir + "/stillfail.db"
+  let db = rits_seed_search_and_jobs(db_path)
+  db.close()
+
+  let stop = host_runtime::CancelToken::new()
+  let cancel = host_runtime::CancelToken::new()
+  let ready = AtomicInt::new(0)
+  let done = host_runtime::CancelToken::new()
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+
+  scope(w, fn(s : Scope) -> Unit {
+    let b = ReadIndexBuilder::start_with_gate(w, s, db_path, stop, false, start_ready=Some((ready, done)))
+    let w_sc_pre = b.register_waiter(KEY_SEARCH_SIDECAR, cancel)
+    b.stop_sidecars()
+    debug_assert(!host_runtime::cancelled(stop) && !host_runtime::cancelled(b.stop), "main stop tokens must stay active")
+    debug_assert(b.is_history_cancelled() && !b.history_urgent_due(false), "stop_sidecars must mark cancelled and suppress urgent")
+    let exited_ok = match b.sidecar_exited.recv_timeout(5000L) { Ok(Some(true)) => true; _ => false }
+    if !exited_ok { b.stop(); debug_assert(false, "real sidecar_index_builder thread must exit before gate opens") }
+    debug_assert(match w_sc_pre.recv_timeout(5000L) { Ok(Some(Err("cancelled"))) => true; _ => false }, "pre-registered sidecar waiter gets cancelled")
+    let w_sc_post = b.register_waiter(KEY_SEARCH_SIDECAR, cancel)
+    debug_assert(match w_sc_post.recv_timeout(5000L) { Ok(Some(Err("cancelled"))) => true; _ => false }, "post-stop register_waiter gets cancelled")
+    let w_jobs_post = match b.try_register_waiter(KEY_JOBS_SEARCH_SIDECAR, cancel) { Some(c) => c; None => panic("expected cancelled channel") }
+    debug_assert(match w_jobs_post.recv_timeout(5000L) { Ok(Some(Err("cancelled"))) => true; _ => false }, "post-stop try_register_waiter gets cancelled")
+    b.enqueue_keys([KEY_HISTORY_SIDECAR])
+    debug_assert(b.pending.with_lock(fn(p) { !p.contains(KEY_HISTORY_SIDECAR) }), "post-stop enqueue_keys ignores sidecar key")
+    ready.store(1)
+    host_runtime::cancel(done)
+    b.release_handover()
+    let w_fg = b.register_waiter(KEY_SESSION_LIST, cancel)
+    let fg_ok = match w_fg.recv_timeout(5000L) { Ok(Some(Ok(()))) => true; _ => false }
+    if !fg_ok { b.stop(); debug_assert(false, "main read_index_builder must keep serving after stop_sidecars") }
+    debug_assert(read_sidecar_current_gen(sc_dir).is_none(), "sidecar builder must not publish after stop_sidecars")
+    b.stop()
+  })
+  rss_cleanup(dir)
+}

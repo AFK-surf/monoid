@@ -34,7 +34,7 @@ test "chat_tag derived, tag names, agent keys, agents insert, and refill SQL sta
   csd_eq(
     "chat_tags_derived",
     chat_tags_derived("new"),
-    "INSERT OR REPLACE INTO chat_tag (tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark)\n" +
+    "INSERT INTO chat_tag (tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark)\n" +
     "        SELECT DISTINCT t.value, new.pinned_at, new.last_active, new.station, new.ord, new.id, new.archived, new.mine,\n" +
     "          (json_type(new.json, '$.hidden') IS 'true'), (json_type(new.json, '$.opener.led') IS 'true'), coalesce(new.watched, 0),\n" +
     "          new.thread, new.session, (CASE json_type(new.json, '$.project') WHEN 'text' THEN json_extract(new.json, '$.project') END), new.state, new.tone, coalesce(new.asks, 0), new.unread,\n" +

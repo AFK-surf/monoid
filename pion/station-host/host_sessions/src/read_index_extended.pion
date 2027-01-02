@@ -303,6 +303,8 @@ fn work_key(work : ReadIndexWork) -> String {
     LegacyEdits => KEY_LEGACY_EDITS
     SearchScope => KEY_SEARCH_SCOPE
     SessionListAudit => KEY_SESSION_LIST_AUDIT
+    SearchSidecarEpoch => KEY_SEARCH_SIDECAR_EPOCH
+    JobsSearchSidecarEpoch => KEY_JOBS_SEARCH_SIDECAR_EPOCH
     SearchSidecar => KEY_SEARCH_SIDECAR
     JobsSearchSidecar => KEY_JOBS_SEARCH_SIDECAR
     HistorySidecar => KEY_HISTORY_SIDECAR
@@ -463,6 +465,7 @@ fn ReadIndexBuilder::fail_all_waiters(self : ReadIndexBuilder, err_msg : String)
     })
   })
   self.wake.close()
+  self.sidecar_wake.close()
   for waiter in all_waiters {
     let _ = waiter.done.send(Err(err_msg))
   }
@@ -510,32 +513,16 @@ fn ReadIndexBuilder::step_worker_session(
       }
       if db_opt[0].is_none() && !st.needs_main_db() {
         self.last_work_was_bg.store(1)
-        self.bg_busy.store(1)
+        let _ = self.bg_busy.fetch_add(1)
         if self.fg_writes.load() > 0 {
-          self.bg_busy.store(0)
+          let _ = self.bg_busy.fetch_add(-1)
           self.last_work_was_bg.store(0)
           return WorkerStepOutcome::Progressed
         }
         self.begin_work_key(KEY_HISTORY_SIDECAR)
         let stepped = self.step_history_sidecar(None, st, w_opt=w_opt)
-        self.bg_busy.store(0)
-        match stepped {
-          Ok(true) => self.finish_work_with(work, Ok(()))
-          Ok(false) => ()
-          Err(e) => {
-            if is_step_busy(e) {
-              let _ = self.busy_retry_count.fetch_add(1)
-              return WorkerStepOutcome::RecoverableDrop
-            }
-            let msg = step_error_text(e)
-            match w_opt {
-              Some(w) => io_eprintln(w, "read_index_builder: " + KEY_HISTORY_SIDECAR + " failed: " + msg)
-              None => ()
-            }
-            self.finish_work_with(work, Err(msg))
-          }
-        }
-        return WorkerStepOutcome::Progressed
+        let _ = self.bg_busy.fetch_add(-1)
+        return if self.finish_sidecar_step(work, KEY_HISTORY_SIDECAR, stepped, w_opt) { WorkerStepOutcome::RecoverableDrop } else { WorkerStepOutcome::Progressed }
       }
     }
     _ => ()
@@ -612,6 +599,7 @@ fn ReadIndexBuilder::run_worker_loop(
   let history_sidecar_state = HistorySidecarWorkerState::new()
   let stop_tok = host_runtime::CancelToken::any(self.stop, self.parent_stop)
   if !self.wait_start_ready() {
+    self.fail_all_waiters("start_not_ready")
     self.clear_active_if_self()
     return
   }
@@ -622,27 +610,11 @@ fn ReadIndexBuilder::run_worker_loop(
       WorkerStepOutcome::Progressed => {
         trimmed_idle = false
         host_runtime::trim_thread_if_due()
-        // Never yield while a foreground reader is waiting on this builder or after a foreground-urgent index step.
-        if self.should_yield_for_fg_reads() {
-          let waited = host_upkeep::yield_for_fg_reads(
-            fn() -> Bool { host_runtime::cancelled(stop_tok) || self.has_fg_waiters() },
-            // timer: cooperative short slice yield while foreground member HTTP reads are active (immediately cancelled by stop_tok)
-            fn(ms : Int64) -> Unit { let _ = stop_tok.wait_ms(ms) },
-          )
-          if waited >= host_upkeep::BG_READ_YIELD_MAX_MS && host_upkeep::active_fg_reads() > 0 {
-            history_sidecar_state.fg_yield_grace_until_ms = host_shim::now_ms() + host_upkeep::BG_READ_YIELD_MAX_MS
-          } else {
-            history_sidecar_state.fg_yield_grace_until_ms = 0L
-          }
-        } else if host_upkeep::active_fg_reads() == 0 {
-          history_sidecar_state.fg_yield_grace_until_ms = 0L
-        }
+        self.yield_sidecar_fg_reads(stop_tok, history_sidecar_state, self.should_yield_for_fg_reads(), true)
         continue
       }
       WorkerStepOutcome::RecoverableDrop => {
-        sidecar_state.flush_and_close_db()
-        jobs_sidecar_state.flush_and_close_db()
-        history_sidecar_state.flush_and_close(self.db_path, w_opt=w_opt, reason="recoverable_drop")
+        self.flush_sidecars(sidecar_state, jobs_sidecar_state, history_sidecar_state, w_opt, "recoverable_drop", true)
         trimmed_idle = false
         host_runtime::trim_thread_if_due()
         match on_busy_retry {
@@ -657,17 +629,7 @@ fn ReadIndexBuilder::run_worker_loop(
         continue
       }
       WorkerStepOutcome::FatalAttach(_) => break
-      WorkerStepOutcome::Idle => {
-        if !self.sidecar_keep_open_on_idle() {
-          sidecar_state.flush_and_close_db()
-        }
-        if !self.jobs_sidecar_keep_open_on_idle() {
-          jobs_sidecar_state.flush_and_close_db()
-        }
-        if !self.history_sidecar_keep_open_on_idle() {
-          history_sidecar_state.flush_and_close(self.db_path, w_opt=w_opt, reason="idle")
-        }
-      }
+      WorkerStepOutcome::Idle => self.flush_sidecars(sidecar_state, jobs_sidecar_state, history_sidecar_state, w_opt, "idle", false)
     }
     if should_retry_workspace_activity_ready(self.db_path) {
       match w_opt {
@@ -678,55 +640,20 @@ fn ReadIndexBuilder::run_worker_loop(
       continue
     }
     if self.handover_open.load() != 0 && self.fg_writes.load() == 0 {
-      match history_sidecar_state.next_racy_retry_wait_ms(host_shim::now_ms()) {
-        Some(0L) => {
-          self.enqueue_keys([KEY_HISTORY_SIDECAR])
-          continue
-        }
-        Some(wait_ms) => {
-          if !trimmed_idle && wait_ms >= 5000L {
-            match db_opt[0] { Some(d) => d.rest(); None => () }
-          }
-          // timer: wake once when the next skipped racy history_sidecar file exits its cooldown window
-          match self.wake.recv_timeout(wait_ms) {
-            Ok(Some(_)) => {
-              self.woken.store(0)
-              trimmed_idle = false
-              continue
-            }
-            Ok(None) => break
-            Err(_) => {
-              trimmed_idle = false
-              if !host_runtime::cancelled(self.stop) && !host_runtime::cancelled(self.parent_stop) && self.handover_open.load() != 0 && self.fg_writes.load() == 0 {
-                self.enqueue_keys([KEY_HISTORY_SIDECAR])
-              }
-              continue
-            }
-          }
-        }
-        None => ()
-      }
+      let r = self.wait_history_racy_retry(history_sidecar_state, stop_tok, false, on_long=fn() -> Unit { if !trimmed_idle { match db_opt[0] { Some(d) => d.rest(); None => () } } })
+      if r == 2 { break }
+      if r == 1 { trimmed_idle = false; continue }
     }
     let (got, next_idle) = host_runtime::recv_trim_idle(
       trimmed_idle,
       fn() -> Option[Bool] { self.wake.recv() },
       fn(ms : Int64) -> Result[Option[Bool], Unit] { self.wake.recv_timeout(ms) },
-      // (its connection let rest on this thread, once a burst: the builder holds it while idle)
       on_idle=fn() -> Unit { match db_opt[0] { Some(d) => d.rest(); None => () } },
     )
-    // (a wake before the hand-back was due may have come before the trim: wait once more with the deadline)
     trimmed_idle = next_idle
-    match got {
-      Some(_) => {
-        self.woken.store(0)
-        continue
-      }
-      None => break
-    }
+    match got { Some(_) => { self.woken.store(0); continue }; None => break }
   }
-  sidecar_state.close_db_discard()
-  jobs_sidecar_state.close_db_discard()
-  history_sidecar_state.flush_and_close(self.db_path, w_opt=w_opt, reason="stop")
+  self.close_sidecars_on_stop(sidecar_state, jobs_sidecar_state, history_sidecar_state, w_opt)
   match db_opt[0] {
     Some(d) => { d.close(); db_opt[0] = None }
     None => ()
@@ -737,7 +664,7 @@ fn ReadIndexBuilder::run_worker_loop(
 pub fn ReadIndexBuilder::stop(self : ReadIndexBuilder) -> Unit {
   self.clear_active_if_self()
   unregister_search_index_enqueuer_for(self.db_path)
-  host_runtime::cancel(self.stop)
+  host_runtime::cancel(self.stop); host_runtime::cancel(self.sidecar_stop)
   unsafe { sql_db::stop_word_say(sql_db::stop_word_from_id(self.stop_word)) }
   self.pending.with_lock(fn(p) {
     self.bg_keys.with_lock(fn(bg) {
@@ -768,5 +695,6 @@ pub fn ReadIndexBuilder::stop(self : ReadIndexBuilder) -> Unit {
     })
   })
   self.wake.close()
+  self.sidecar_wake.close()
   flush_archived_job_stops_on_stop(self.db_path)
 }

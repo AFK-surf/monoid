@@ -122,7 +122,9 @@ test "chat_opened_incremental: moved read once and held, a second list reads non
   let first = core.chat_opened(CO_ST, oi_parent(items), "zh")
   oi_must(first.length() == OI_N, "all shown")
   // (its station held whole in one statement of at most 65 rows, none of its chats walked by key)
-  oi_must(co_ran(s, from, store::sql_moved_station_snapshots()) == 1 && co_ran(s, from, "WITH RECURSIVE opened_path(") == 0, "moved read once, by station")
+  let f1_flat = co_ran(s, from, "EXISTS(SELECT 1 FROM moved n")
+  let f1_rec = co_ran(s, from, "WITH RECURSIVE opened_path(")
+  oi_must(co_ran(s, from, store::sql_moved_station_snapshots()) == 1 && f1_flat == 0 && f1_rec == 0, "moved once")
   oi_must(co_ran(s, from, store::sql_moved_all_bounded()) == 0, "moved never read whole")
   // (another list, of the same `moved`: none of it read)
   let half : Array[base_codec::Json] = []
@@ -138,7 +140,10 @@ test "chat_opened_incremental: moved read once and held, a second list reads non
   let from3 = s.ran.length()
   let moved = core.chat_opened(CO_ST, oi_parent(items), "zh")
   // (its station read whole again; the one moved, whose walk reaches a station not held, walked by key)
-  oi_must(co_ran(s, from3, store::sql_moved_station_snapshots()) == 1 && co_ran(s, from3, "WITH RECURSIVE opened_path(") == 1 && co_ran(s, from3, store::sql_moved_all_bounded()) == 0, "a move reads moved again once")
+  let f3_flat = co_ran(s, from3, "EXISTS(SELECT 1 FROM moved n")
+  let f3_rec = co_ran(s, from3, "WITH RECURSIVE opened_path(")
+  oi_must(co_ran(s, from3, store::sql_moved_station_snapshots()) == 1 && f3_flat == 1 && f3_rec == 0, "move flat")
+  oi_must(co_ran(s, from3, store::sql_moved_all_bounded()) == 0, "move never read whole")
   let mut seen = false
   for item in moved.items {
     if item.session == "sub-3" {

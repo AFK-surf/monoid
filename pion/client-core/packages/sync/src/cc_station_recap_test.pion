@@ -478,3 +478,138 @@ test "cc_station_recap: revalidation keeps ready cached snapshot visible instead
   csr_must(!present::cj_true(v_updated, "reading"), "updated snapshot must stay reading:false")
   csr_must(present::cj_string(v_updated, "costText") == Some("$99.00"), "updated snapshot must show $99.00")
 }
+
+fn csr_make_unlinked_recap_core(name : String, now : Int64) -> (effect::Runtime, ClientCore, String, Array[String]) {
+  let rt = effect::Runtime::new_at(None, now)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, name)
+  let h = match store::open_account_db(sh.sh, name) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
+  }
+  let tr_paths : Array[String] = []
+  let unused_tr = csr_make_transport([], fn(path, _) {
+    tr_paths.push(path)
+    panic("unlinked recap account must use recap_read, got " + path)
+  })
+  let owner_tr = csr_make_transport([], fn(path, _) { panic("owner_tr called, got " + path) })
+  let sid = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let st = CH_WS + "/" + sid
+  let core = ClientCore::new(CH_WS, "", rt, h.db, unused_tr, fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-kai")
+  core.live = true
+  core.set_choose_host(fn(a : String) -> Bool { a == st }, fn() -> Int64 { rt.now() })
+  let _ = core.membership.bind_station(CH_WS, st)
+  core.membership.set_role(CH_WS, "owner")
+  let _ = store::upsert_workspace(core.db, CH_WS, "{\"id\":\"" + CH_WS + "\",\"name\":\"RecapWS\",\"stations\":[{\"id\":\"" + sid + "\",\"name\":\"A\",\"online\":true}],\"members\":[]}")
+  // Pretend another account owns CH_WS so `recap_target` allows one-off personal reads.
+  let owner_core = ClientCore::new(CH_WS, st, rt, h.db, owner_tr, fn() -> Unit { })
+  core.set_slot_peers(Some(SlotPeers::{
+    cores: fn() { [owner_core, core] },
+    owner: fn(_ws) { Some(owner_core) },
+    answers_all: fn() { false },
+  }))
+  (rt, core, st, tr_paths)
+}
+
+test "cc_station_recap: unlinked account retries transient transport failure with bounded backoff" {
+  let now = 1797940800000L
+  let (rt, core, st, tr_paths) = csr_make_unlinked_recap_core("csr-retry-ok", now)
+  let attempts = [0]
+  core.set_recap_read(RecapRead::{ get: fn(_t, _req_id, _path, _headers, done) {
+    attempts[0] += 1
+    if attempts[0] == 1 {
+      done(effect::Exit::Failed(effect::EffectError::Custom("transient dial error")))
+    } else {
+      done(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "\"r-1\"")], body: csr_recap_body(8.0, 7.0).to_bytes() }))
+    }
+  } })
+  let _ = core.handle_wire("{\"id\":50,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + CH_WS + "\",\"year\":2026}}")
+  let _ = rt.run_ready()
+  let k = recap_cache_key_cc(st, 2026, core.utc_offset_min)
+  csr_must(attempts[0] == 1, "first attempt ran")
+  csr_must(tr_paths.length() == 0, "unused_tr must not be called")
+  csr_must(core.station_recaps_refused.get(k) == Some(503), "first failure records 503 immediately")
+  let v_fail = csr_eval_recap(core, CH_WS)
+  csr_must(!present::cj_true(v_fail, "reading") && present::cj_true(v_fail, "partial"), "partial shown while awaiting retry")
+  rt.advance(250)
+  let _ = rt.run_ready()
+  csr_must(attempts[0] == 2, "retry fired after 250ms backoff, got " + attempts[0].to_string())
+  csr_must(core.station_recaps_refused.get(k).is_none(), "refusal cleared on retry success")
+  let v_ok = csr_eval_recap(core, CH_WS)
+  csr_must(!present::cj_true(v_ok, "reading") && !present::cj_true(v_ok, "partial"), "recovered cleanly without unsubscribe")
+  csr_must(present::cj_string(v_ok, "costText") == Some("$8.00"), "recovered costText")
+  rt.advance(10000)
+  let _ = rt.run_ready()
+  csr_must(attempts[0] == 2, "no further retries after success")
+  core.set_slot_peers(None)
+}
+
+test "cc_station_recap: unlinked account stops retrying transient transport failure after backoff cap" {
+  let now = 1797940800000L
+  let (rt, core, st, _) = csr_make_unlinked_recap_core("csr-retry-cap", now)
+  let attempts = [0]
+  core.set_recap_read(RecapRead::{ get: fn(_t, _req_id, _path, _headers, done) {
+    attempts[0] += 1
+    done(effect::Exit::Interrupted)
+  } })
+  let _ = core.handle_wire("{\"id\":51,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + CH_WS + "\",\"year\":2026}}")
+  let _ = rt.run_ready()
+  csr_must(attempts[0] == 1, "initial attempt")
+  for delay in [250, 1000, 2000] {
+    rt.advance(delay)
+    let _ = rt.run_ready()
+  }
+  csr_must(attempts[0] == 4, "1 initial + 3 bounded retries, got " + attempts[0].to_string())
+  rt.advance(60000)
+  let _ = rt.run_ready()
+  csr_must(attempts[0] == 4, "no retry past cap")
+  let k = recap_cache_key_cc(st, 2026, core.utc_offset_min)
+  csr_must(core.station_recaps_refused.get(k) == Some(503), "exhausted retries keep 503")
+  let v = csr_eval_recap(core, CH_WS)
+  csr_must(!present::cj_true(v, "reading") && present::cj_true(v, "partial"), "exhausted retries stay partial, not reading")
+  core.set_slot_peers(None)
+}
+
+test "cc_station_recap: pre-dispatch auth_gen bump retries cleanly without recording bogus 503" {
+  let now = 1797940800000L
+  let (rt, core, st, _) = csr_make_unlinked_recap_core("csr-predispatch", now)
+  let attempts = [0]
+  core.set_recap_read(RecapRead::{ get: fn(_t, _req_id, _path, _headers, done) {
+    attempts[0] += 1
+    done(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "\"pd-1\"")], body: csr_recap_body(12.0, 4.0).to_bytes() }))
+  } })
+  let _ = core.handle_wire("{\"id\":52,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + CH_WS + "\",\"year\":2026}}")
+  // Bump auth_gen before the forked recap fiber executes its pre-dispatch check.
+  let _ = core.auth.bump_workspace(CH_WS)
+  let _ = rt.run_ready()
+  let k = recap_cache_key_cc(st, 2026, core.utc_offset_min)
+  csr_must(attempts[0] == 1, "re-dispatched under fresh auth_gen, got " + attempts[0].to_string())
+  csr_must(core.station_recaps_refused.get(k).is_none(), "pre-dispatch abort must not record bogus 503")
+  let v = csr_eval_recap(core, CH_WS)
+  csr_must(!present::cj_true(v, "reading") && !present::cj_true(v, "partial"), "settled cleanly after auth_gen bump")
+  csr_must(present::cj_string(v, "costText") == Some("$12.00"), "loaded fresh costText")
+  core.set_slot_peers(None)
+}
+
+test "cc_station_recap: in-flight auth_gen bump refetches instead of stranding reading:true" {
+  let now = 1797940800000L
+  let (rt, core, _st, _) = csr_make_unlinked_recap_core("csr-inflight-bump", now)
+  let deferred : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  core.set_recap_read(RecapRead::{ get: fn(_t, _req_id, _path, _headers, done) {
+    deferred.push(done)
+  } })
+  let _ = core.handle_wire("{\"id\":53,\"subscribe\":{\"topic\":\"usageRecap\",\"scope\":\"" + CH_WS + "\",\"year\":2026}}")
+  let _ = rt.run_ready()
+  csr_must(deferred.length() == 1, "first request in flight")
+  let _ = core.auth.bump_workspace(CH_WS)
+  (deferred[0])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "\"old\"")], body: csr_recap_body(1.0, 1.0).to_bytes() }))
+  let _ = rt.run_ready()
+  csr_must(deferred.length() == 2, "stale in-flight reply must refetch under fresh auth_gen, got " + deferred.length().to_string())
+  (deferred[1])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("etag", "\"new\"")], body: csr_recap_body(25.0, 9.0).to_bytes() }))
+  let _ = rt.run_ready()
+  let v = csr_eval_recap(core, CH_WS)
+  csr_must(!present::cj_true(v, "reading") && !present::cj_true(v, "partial"), "refetched reply cleared reading and partial")
+  csr_must(present::cj_string(v, "costText") == Some("$25.00"), "refetched costText displayed")
+  core.set_slot_peers(None)
+}

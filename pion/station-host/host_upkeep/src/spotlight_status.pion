@@ -305,76 +305,66 @@ fn has_mount_ambiguity(path : String, p_path : String, projected : Array[Spotlig
 /// APFS Data namespace whenever any volume or query root lives under `/System/Volumes/Data`,
 /// merging duplicate mounts with precedence `Enabled > Unknown > Disabled`. Fails open on abort,
 /// empty/non-absolute roots, mount aliasing ambiguity, or unknown mounts.
-fn spotlight_indexed_for_roots_checked(
+fn spotlight_roots_state(
   volumes : Array[SpotlightVolume],
   roots : Array[String],
   is_aborted : () -> Bool,
-) -> Bool {
-  if volumes.length() == 0 || roots.length() == 0 || is_aborted() { return true }
+) -> SpotlightVolState {
+  if volumes.length() == 0 || roots.length() == 0 || is_aborted() { return SpotlightVolState::Unknown }
   let mut use_data_ns = false
-  for v in volumes {
-    if is_aborted() { return true }
-    if is_apfs_data_path(v.mount) {
-      use_data_ns = true
-      break
-    }
-  }
-  if !use_data_ns {
-    for r in roots {
-      if is_aborted() { return true }
-      if is_apfs_data_path(r) {
-        use_data_ns = true
-        break
-      }
-    }
-  }
+  for v in volumes { if is_aborted() { return SpotlightVolState::Unknown }; if is_apfs_data_path(v.mount) { use_data_ns = true; break } }
+  if !use_data_ns { for r in roots { if is_aborted() { return SpotlightVolState::Unknown }; if is_apfs_data_path(r) { use_data_ns = true; break } } }
   let projected : Array[SpotlightVolume] = []
   let idx_map : Map[String, Int] = Map::new()
   for entry in volumes {
-    if is_aborted() { return true }
+    if is_aborted() { return SpotlightVolState::Unknown }
     let m = normalize_mount_path(entry.mount)
     if m == "" { continue }
     let pm = project_apfs_mount(m, use_data_ns)
     match idx_map.get(pm) {
-      Some(i) => {
-        projected[i] = SpotlightVolume::{
-          mount: pm,
-          state: merge_spotlight_state(projected[i].state, entry.state),
-        }
-      }
-      None => {
-        idx_map.set(pm, projected.length())
-        projected.push(SpotlightVolume::{ mount: pm, state: entry.state })
-      }
+      Some(i) => projected[i] = SpotlightVolume::{ mount: pm, state: merge_spotlight_state(projected[i].state, entry.state) }
+      None => { idx_map.set(pm, projected.length()); projected.push(SpotlightVolume::{ mount: pm, state: entry.state }) }
     }
   }
+  let mut acc = SpotlightVolState::Disabled
   for raw_root in roots {
-    if is_aborted() { return true }
+    if is_aborted() { return SpotlightVolState::Unknown }
     let path = normalize_mount_path(raw_root)
-    if path == "" { return true }
+    if path == "" { return SpotlightVolState::Unknown }
     let p_path = project_apfs_mount(path, use_data_ns)
-    if has_mount_ambiguity(path, p_path, projected) { return true }
+    if has_mount_ambiguity(path, p_path, projected) { acc = merge_spotlight_state(acc, SpotlightVolState::Unknown); continue }
     let is_data_path = file_search_under(p_path, "/System/Volumes/Data")
     let mut best : Option[SpotlightVolume] = None
     let mut best_len = -1
     for entry in projected {
       let m = entry.mount
       if is_data_path && (m == "/System" || m == "/System/Volumes") { continue }
-      let matches = p_path == m || (m == "/" && p_path.starts_with("/")) || file_search_under(p_path, m)
-      if matches && m.length() > best_len {
-        best = Some(entry)
-        best_len = m.length()
-      }
+      if (p_path == m || (m == "/" && p_path.starts_with("/")) || file_search_under(p_path, m)) && m.length() > best_len { best = Some(entry); best_len = m.length() }
     }
-    match best {
-      None => return true
-      Some(b) => {
-        if file_search_under(path, "/Volumes") && (b.mount == "/" || b.mount == "/Volumes") { return true }
-        if !(b.state is SpotlightVolState::Disabled) { return true }
-      }
-    }
+    acc = merge_spotlight_state(acc, match best {
+      Some(b) if !(file_search_under(path, "/Volumes") && (b.mount == "/" || b.mount == "/Volumes")) => b.state
+      _ => SpotlightVolState::Unknown
+    })
   }
-  false
+  acc
+}
+
+fn spotlight_indexed_for_roots_checked(volumes : Array[SpotlightVolume], roots : Array[String], is_aborted : () -> Bool) -> Bool {
+  !(spotlight_roots_state(volumes, roots, is_aborted) is SpotlightVolState::Disabled)
+}
+
+/// Isolated uncached three-state Spotlight probe for the Darwin sidecar worker.
+fn spotlight_probe_roots_tri(w : World, tok : host_runtime::CancelToken, roots : Array[String], run_probe~ : Option[(Int) -> Result[String, String]] = None) -> SpotlightVolState {
+  if roots.length() == 0 || host_runtime::cancelled(tok) { return SpotlightVolState::Unknown }
+  let res = match run_probe { Some(f) => f(SPOTLIGHT_PROBE_MAX_MS.to_int()); None => command(w, tok, ["/usr/bin/mdutil", "-as"], SPOTLIGHT_PROBE_MAX_MS.to_int()) }
+  if host_runtime::cancelled(tok) { return SpotlightVolState::Unknown }
+  match res {
+    Ok(out) => match parse_mdutil_as_bounded(out, SPOTLIGHT_PROBE_MAX_VOLUMES, SPOTLIGHT_PROBE_MAX_BYTES) {
+      Some(p) if has_known_spotlight_volume(p) => spotlight_roots_state(p, roots, fn() { host_runtime::cancelled(tok) })
+      _ => SpotlightVolState::Unknown
+    }
+    Err(_) => SpotlightVolState::Unknown
+  }
 }
 
 fn spotlight_indexed_for_roots(volumes : Array[SpotlightVolume], roots : Array[String]) -> Bool {

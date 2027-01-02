@@ -3360,6 +3360,33 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       _ => ()
     }
+  } else if stmt.contains("EXISTS(SELECT 1 FROM moved n") {
+    let single = stmt.contains("m.station = ?1")
+    let parsed = base_codec::json_parse(p_str(p, if single { 1 } else { 0 }))
+    if parsed is base_codec::JsonParseResult::Ok(base_codec::Json::Arr(pairs)) {
+      for key in pairs {
+        let pair = if single { base_codec::json_arr([base_codec::json_str(p_str(p, 0)), key]) } else { key }
+        if pair is base_codec::Json::Arr(el) && el.length() >= 2 {
+          let origin = match el[0] {
+            base_codec::Json::Str(s) => s
+            _ => ""
+          }
+          let sess = match el[1] {
+            base_codec::Json::Str(s) => s
+            _ => ""
+          }
+          if self.moved_rows.get(origin + ":" + sess) is Some((_, _, dest, _, _, _, _)) {
+            let more = if self.moved_rows.contains(dest + ":" + sess) { 1 } else { 0 }
+            rows.push(base_codec::json_arr([
+              base_codec::json_str(origin),
+              base_codec::json_str(sess),
+              base_codec::json_str(dest),
+              base_codec::json_int(more),
+            ]))
+          }
+        }
+      }
+    }
   } else if stmt_id == queries.q_select_archived_id_thread_session_from_chat_where {
     let st = p_str(p, 0)
     for i in 0..<self.chat_order.length() {

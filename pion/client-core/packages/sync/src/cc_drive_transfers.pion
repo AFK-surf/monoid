@@ -7,7 +7,6 @@ import "base_codec"
 import "core_bus"
 import "effect"
 import "i18n"
-import "json"
 import "protocol"
 import "views"
 
@@ -438,11 +437,8 @@ fn ClientCore::drive_transfer_answered(self : ClientCore, id : Int64, station : 
       match transfer {
         base_codec::Json::Obj(_) => {
           let shown = views::drive_transfer_shown(transfer, station, names, lang=self.lang)
-          let shown_json = match base_codec::json_parse(core_bus::strip_null_fields(json::to_string(shown))) {
-            base_codec::JsonParseResult::Ok(j) => j
-            base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-          }
-          self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("transfer", shown_json)]), None))
+          let shown_tree : base_codec::CompactJson = shown.to_tree()
+          self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("transfer", shown_tree.j)]), None))
         }
         _ => self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "io", message: i18n::tr(self.lang, "station.core.requestFailed", [("status", status.to_string())]) }))
       }

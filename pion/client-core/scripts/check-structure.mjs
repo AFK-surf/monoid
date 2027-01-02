@@ -347,7 +347,6 @@ const MEMORY_GATE = { file: "packages/sync/src/station_events.pion", fn: "is_mem
 // names), which only fall.
 const R20_REPLACE_MOST = {
   "packages/store/src/chat_held.pion#entry": 2,
-  "packages/store/src/chat_tag.pion#chat_tag": 2,
   "packages/store/src/connect_active.pion#session_connect_active_row": 1,
   "packages/store/src/job_open_text.pion#job": 1,
   "packages/store/src/jobs_kept.pion#job": 2,
@@ -379,12 +378,9 @@ const R22_UNTYPED_TOPICS = new Set([
 // `app` production `.pion` files (drop-only ratchet; awaits upstream Pion std/json tree Read/Write derive).
 const R28_JSON_ROUNDTRIP_MOST = {
   "pion/app/packages/core/src/bus_wire.pion": 1,
-  "pion/app/packages/sfbase/src/station_part_typed.pion": 1,
   "pion/app/packages/sfbase/src/view_typed.pion": 1,
-  "pion/app/packages/sfpages/src/station_target_tags.pion": 1,
   "pion/client-core/packages/present/src/chat_pages.pion": 1,
-  "pion/client-core/packages/protocol/src/router_views.pion": 5,
-  "pion/client-core/packages/sync/src/cc_drive_transfers.pion": 1,
+  "pion/client-core/packages/protocol/src/router_views.pion": 2,
   "pion/client-core/packages/views/src/chat_typed_io.pion": 1,
 };
 const R28_SER = /(?:\.stringify\(|\bjson_stringify\(|\bjson::to_string\(|(?<!\bfn\s+)[A-Za-z0-9_]*_to_json\()/;
@@ -408,28 +404,17 @@ const VIEW_PIPE_SRC = "packages/core_bus/src/view_pipe.pion";
 const R23_TABLE_GEN_MOST = {
   "packages/store/src/chat_list.pion": 13,
   "packages/store/src/chat_named.pion": 5,
-  "packages/store/src/detail_jobs.pion": 4,
-  "packages/store/src/event_cursor.pion": 1,
-  "packages/store/src/history_reads.pion": 5,
-  "packages/store/src/md.pion": 4,
   "packages/store/src/open_reads.pion": 21,
   "packages/store/src/ops.pion": 13,
-  "packages/store/src/prefs.pion": 5,
   "packages/store/src/row_cache.pion": 15,
   "packages/store/src/station_doc_vals.pion": 3,
   "packages/store/src/station_parts.pion": 15,
   "packages/store/src/station_parts_project.pion": 4,
   "packages/store/src/station_parts_slim.pion": 3,
-  "packages/store/src/thread_writes.pion": 1,
   "packages/store/src/transcript.pion": 8,
   "packages/sync/src/cc_chat_opened.pion": 9,
   "packages/sync/src/cc_chat_opened_pack.pion": 2,
-  "packages/sync/src/cc_station_hooks.pion": 1,
-  "packages/sync/src/station_chat_slice.pion": 2,
   "packages/sync/src/station_events_burst.pion": 7,
-  "packages/sync/src/station_events_sse.pion": 2,
-  "packages/views/src/chats_view.pion": 3,
-  "packages/views/src/group_focus.pion": 3,
 };
 // Rule 24: the most unguarded `ON CONFLICT … DO UPDATE SET` writes of each table each file may hold (`<file>#<table>`,
 // `*` where a value names the table or the statement begins elsewhere), which only fall.
@@ -442,11 +427,9 @@ const R24_UNGUARDED_UPSERT_MOST = {
   "packages/store/src/count_fill.pion#chat_tag_counts": 1,
   "packages/store/src/entry_span.pion#entry_span": 5,
   "packages/store/src/maint_gen.pion#chat_counts": 4,
-  "packages/store/src/maint_gen.pion#md_kept_v2": 2,
-  "packages/store/src/md_kept_bytes.pion#log_bytes": 4,
+  "packages/store/src/md_kept_bytes.pion#log_bytes": 2,
   "packages/store/src/schema.pion#*": 1,
-  "packages/store/src/transcript.pion#session": 1,
-  "packages/store/src/transcript_room.pion#log_bytes": 3,
+  "packages/store/src/transcript_room.pion#log_bytes": 2,
   "packages/sync/src/cc_jobs_kept.pion#list": 1,
   "packages/sync/src/drive_kept_counts.pion#part_bytes": 5,
 };

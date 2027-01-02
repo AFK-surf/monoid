@@ -2217,3 +2217,461 @@ test "read-only open handle SSE replay: reconciles persisted outbox and empty-qu
   db.close()
   sh.dispose()
 }
+
+test "W44C: real SQLite regression for prefs, md older_readings, history_reads, and sync gen helpers" {
+  let rt = effect::Runtime::new()
+  let shA = sqlite_shell::SqliteShell::new(rt)
+  let shB = sqlite_shell::SqliteShell::new(rt)
+  let coreA = co_open(rt, shA, "w44c-sync-a", 0)
+  let coreB = co_open(rt, shB, "w44c-sync-b", 0)
+  let dbA = coreA.db
+  let dbB = coreB.db
+  let _ = omr_ok(store::ensure_md_kept(dbA), "ensure_md_kept A")
+  let _ = omr_ok(store::ensure_md_kept(dbB), "ensure_md_kept B")
+  let _ = omr_ok(dbA.run("INSERT OR REPLACE INTO account_doc (name, json) VALUES ('prefs', '{\"appearance\":\"light\"}')", []), "prefs A")
+  let _ = omr_ok(dbB.run("INSERT OR REPLACE INTO account_doc (name, json) VALUES ('prefs', '{\"appearance\":\"dark\"}')", []), "prefs B")
+  dbA.invalidate_caches()
+  dbB.invalidate_caches()
+  let st = "ws/st-w44c"
+  let msA = coreA.md_stores.for_station(st)
+  let msB = coreB.md_stores.for_station(st)
+  msA.put_prepared("15.k1", "{\"t\":\"p\"}", "chat", 1000L)
+  msB.put_prepared("14.k1", "{\"t\":\"p\"}", "chat", 1000L)
+  let _ = omr_ok(coreA.md_stores.flush_stations([st], allow_evict=false), "flush md A")
+  let _ = omr_ok(coreB.md_stores.flush_stations([st], allow_evict=false), "flush md B")
+  // Precondition: independent shells share db.id and equal table generations while holding different rows.
+  let gA = store::DbGuard::new(["account_doc", "md_kept", "chat", "chat_agent", "chat_opened", "chat_opened_delta"])
+  let _ = gA.settle(dbA)
+  omr_must(dbA.id == dbB.id && gA.is_current(dbB), "equal db.id and equal generations across independent shells")
+  // 1. prefs: cold >0 SQL, warm 0 SQL, dual-shell isolation, direct write invalidation.
+  let prefs_trace = fn(db : sql::Sql) -> (String, Int) {
+    let n = [0]
+    let res = db.with_read_trace(fn(_q : String) -> Unit { n[0] += 1 }, fn() -> sql::SqlResult[base_codec::Json] {
+      store::get_device_prefs(db)
+    })
+    (base_codec::json_stringify(omr_ok(res, "get_device_prefs")), n[0])
+  }
+  let (pa0, pa0_n) = prefs_trace(dbA)
+  let (pb0, pb0_n) = prefs_trace(dbB)
+  omr_must(pa0.contains("light") && pa0_n > 0 && pb0.contains("dark") && pb0_n > 0, "prefs isolated cold reads")
+  let (pa1, pa1_n) = prefs_trace(dbA)
+  let (pb1, pb1_n) = prefs_trace(dbB)
+  omr_must(pa1.contains("light") && pa1_n == 0 && pb1.contains("dark") && pb1_n == 0, "prefs warm hits use 0 SQL")
+  let _ = omr_ok(dbA.run("UPDATE account_doc SET json = '{\"appearance\":\"solar\"}' WHERE name = 'prefs'", []), "update prefs A")
+  let (pa2, pa2_n) = prefs_trace(dbA)
+  omr_must(pa2.contains("solar") && pa2_n > 0, "account_doc write invalidates prefs cache")
+  // 2. md older_readings_present: cold >0 SQL, warm 0 SQL, dual-shell isolation, direct write invalidation.
+  let md_trace = fn(ms : store::MdStore) -> (Option[Array[Int]], Int) {
+    let from = if physical_equal(ms.db, dbA) { shA.ran.length() } else { shB.ran.length() }
+    let r = ms.older_readings_present()
+    let end = if physical_equal(ms.db, dbA) { shA.ran.length() } else { shB.ran.length() }
+    (r, end - from)
+  }
+  let (ma0, ma0_n) = md_trace(msA)
+  let (mb0, mb0_n) = md_trace(msB)
+  omr_must(ma0 == Some([15]) && ma0_n > 0 && mb0 == Some([14]) && mb0_n > 0, "older_readings isolated cold reads")
+  let (ma1, ma1_n) = md_trace(msA)
+  omr_must(ma1 == Some([15]) && ma1_n == 0, "older_readings warm hit uses 0 SQL")
+  let _ = omr_ok(dbA.run("INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES ('ws/st-w44c', '16.k2', 'chat', 9, 1001, '{\"t\":\"p\"}')", []), "insert md_kept 16")
+  let (ma2, ma2_n) = md_trace(msA)
+  omr_must(ma2 == Some([16, 15]) && ma2_n > 0, "md_kept write invalidates older_readings cache")
+  // 3. Nested Burst::in_tx savepoint rollback (asserting db.in_savepoint(), in-savepoint reads, post-rollback 0-SQL hit) + rollback_soon.
+  let sched = fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let outer = dbA.in_soon_tx(sched, fn(_ : sql::Burst) -> sql::SqlResult[Unit] {
+    let inner = sql::Burst::new(dbA).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      let _ = omr_ok(b.begin(), "begin nested savepoint")
+      omr_must(dbA.in_savepoint(), "dbA must be inside real nested savepoint")
+      let _ = omr_ok(b.run("UPDATE account_doc SET json = '{\"appearance\":\"aborted\"}' WHERE name = 'prefs'", []), "sp update prefs")
+      let _ = omr_ok(b.run("INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES ('ws/st-w44c', '13.k3', 'chat', 9, 1002, '{\"t\":\"p\"}')", []), "sp insert 13")
+      let (pa_in_sp, _) = prefs_trace(dbA)
+      let (ma_in_sp, _) = md_trace(msA)
+      omr_must(pa_in_sp.contains("aborted"), "in-savepoint prefs read sees uncommitted aborted write")
+      omr_must(ma_in_sp == Some([16, 15, 13]), "in-savepoint older_readings sees uncommitted 13.k3")
+      match b.run("INSERT INTO no_such_table_w44c_sync VALUES (1)", []) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => panic("expected savepoint abort")
+      }
+    })
+    omr_must(inner is sql::SqlResult::Err(_), "nested savepoint rolled back")
+    omr_must(dbA.has_soon_open() && !dbA.in_savepoint(), "outer soon_tx open after savepoint rollback")
+    sql::SqlResult::Ok(())
+  })
+  omr_must(outer is sql::SqlResult::Ok(()), "outer soon_tx completed")
+  let _ = omr_ok(dbA.flush_soon(), "flush soon A")
+  let (pa_after_sp, pa_after_sp_n) = prefs_trace(dbA)
+  let (ma_after_sp, ma_after_sp_n) = md_trace(msA)
+  omr_must(pa_after_sp.contains("solar") && !pa_after_sp.contains("aborted") && pa_after_sp_n > 0, "aborted savepoint did not pollute prefs")
+  omr_must(ma_after_sp == Some([16, 15]) && ma_after_sp_n > 0, "aborted savepoint did not pollute older_readings")
+  // Warm hits (0 SQL) BEFORE rollback_soon, then write an UNRELATED table so only losses bump invalidates.
+  let (pa_warm_rb, pa_warm_rb_n) = prefs_trace(dbA)
+  let (ma_warm_rb, ma_warm_rb_n) = md_trace(msA)
+  omr_must(pa_warm_rb.contains("solar") && pa_warm_rb_n == 0, "prefs warm before rollback_soon")
+  omr_must(ma_warm_rb == Some([16, 15]) && ma_warm_rb_n == 0, "older_readings warm before rollback_soon")
+  let g_before_rb = store::DbGuard::new(["account_doc", "md_kept"])
+  let _ = g_before_rb.settle(dbA)
+  let rb_open = dbA.in_soon_tx(sched, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM station WHERE 0", [])
+  })
+  omr_must(rb_open is sql::SqlResult::Ok(_) && dbA.has_soon_open(), "in_soon_tx open before rollback_soon")
+  omr_must(g_before_rb.is_current(dbA), "unrelated write left account_doc and md_kept gens untouched")
+  dbA.rollback_soon()
+  let (pa_rb, pa_rb_n) = prefs_trace(dbA)
+  let (ma_rb, ma_rb_n) = md_trace(msA)
+  omr_must(pa_rb.contains("solar") && pa_rb_n > 0 && ma_rb == Some([16, 15]) && ma_rb_n > 0, "rollback_soon alone invalidates warm prefs and older_readings caches")
+  // 4. sync gen helpers: exact single-table increment checks, read-only exact comparison, and closed fail-closed.
+  let g_sync = store::DbGuard::new(["chat_agent", "chat_opened", "chat_opened_delta", "chat"])
+  let _ = g_sync.settle(dbA)
+  let ca0 = chat_agent_gen(dbA)
+  let ot0 = opened_table_gen(dbA)
+  let oc0 = opened_chat_gen(dbA)
+  omr_must(ca0 == g_sync.gens[0] && ot0 == g_sync.gens[1] + g_sync.gens[2] && oc0 == g_sync.gens[3], "sync gen helpers match independent DbGuard")
+  let _ = omr_ok(dbA.run("UPDATE chat_agent SET id = id WHERE 0", []), "bump chat_agent")
+  omr_must(chat_agent_gen(dbA) == ca0 + 1L && opened_table_gen(dbA) == ot0 && opened_chat_gen(dbA) == oc0, "chat_agent write bumps only chat_agent_gen")
+  let _ = omr_ok(dbA.run("UPDATE chat_opened SET id = id WHERE 0", []), "bump chat_opened")
+  omr_must(opened_table_gen(dbA) == ot0 + 1L && opened_chat_gen(dbA) == oc0, "chat_opened write bumps opened_table_gen by 1")
+  let _ = omr_ok(dbA.run("UPDATE chat_opened_delta SET id = id WHERE 0", []), "bump chat_opened_delta")
+  omr_must(opened_table_gen(dbA) == ot0 + 2L && opened_chat_gen(dbA) == oc0, "chat_opened_delta write bumps opened_table_gen by 1")
+  let _ = omr_ok(dbA.run("UPDATE chat SET id = id WHERE 0", []), "bump chat")
+  omr_must(opened_chat_gen(dbA) == oc0 + 1L && opened_table_gen(dbA) == ot0 + 2L, "chat write bumps opened_chat_gen by 1")
+  dbA.set_read_only(true)
+  let g_sync_ro = store::DbGuard::new(["chat_agent", "chat_opened", "chat_opened_delta", "chat"], require_trusted=false, allow_read_only=true)
+  omr_must(g_sync_ro.settle(dbA) is store::DbSettle::Reset, "independent ro sync guard usable")
+  omr_must(
+    chat_agent_gen(dbA) == g_sync_ro.gens[0] &&
+    opened_table_gen(dbA) == g_sync_ro.gens[1] + g_sync_ro.gens[2] &&
+    opened_chat_gen(dbA) == g_sync_ro.gens[3],
+    "sync gen helpers on read-only match independent allow_read_only DbGuard",
+  )
+  dbA.set_read_only(false)
+  // 5. P1-2 regression: on_soon_before_commit mutating account_doc('prefs') prevents stale light cache write.
+  let cb_ran = [false]
+  let soon_cb_open = dbA.in_soon_tx(sched, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM station WHERE 0", [])
+  })
+  omr_must(soon_cb_open is sql::SqlResult::Ok(_) && dbA.has_soon_open(), "soon tx open for P1-2")
+  dbA.on_soon_before_commit("w44c-p1-2-prefs", fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
+    cb_ran[0] = true
+    match tx.run("UPDATE account_doc SET json = '{\"appearance\":\"dark\"}' WHERE name = 'prefs'", []) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+  })
+  let light_doc = match base_codec::json_parse("{\"appearance\":\"light\"}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("parse light: " + e)
+  }
+  let _ = omr_ok(store::put_device_prefs_doc(dbA, light_doc), "put_device_prefs_doc during soon callback")
+  // Trace get_device_prefs FIRST so get_account_doc doesn't pre-warm CACHE_ACCOUNT_DOC before the cold check.
+  let (read_after_cb, read_after_cb_n) = prefs_trace(dbA)
+  let disk_after_cb = omr_ok(store::get_account_doc(dbA, "prefs"), "read prefs disk after cb").unwrap_or("")
+  omr_must(cb_ran[0], "P1-2: on_soon_before_commit must have fired")
+  omr_must(disk_after_cb.contains("dark"), "P1-2: disk must reflect callback dark write")
+  omr_must(!read_after_cb.contains("light") && read_after_cb.contains("dark") && read_after_cb_n > 0, "P1-2: stale light must not be cached when disk is dark")
+  // 6. P1-3 regression: mid-read switch_db(dbB) in older_readings_present returns None and never poisons dbB.
+  let sw_a = store::MdStore::new(dbA, st, budget=Some(store::MdBudget::new()))
+  let shB2 = sqlite_shell::SqliteShell::new(rt)
+  let sw_b_db = co_open(rt, shB2, "w44c-sync-b2", 0).db
+  let _ = omr_ok(store::ensure_md_kept(sw_b_db), "ensure_md_kept B2")
+  let sw_b_ms = store::MdStore::new(sw_b_db, st, budget=Some(store::MdBudget::new()))
+  sw_b_ms.put_prepared("14.k1", "{\"t\":\"p\"}", "chat", 1000L)
+  let _ = omr_ok(sw_b_ms.flush_turn(), "flush sw_b")
+  let _ = omr_ok(dbA.run("DELETE FROM md_kept WHERE station = 'ws/st-w44c'", []), "clear md_kept A")
+  let _ = omr_ok(dbA.run("INSERT INTO md_kept (station, key, of, size, used, json) VALUES ('ws/st-w44c', '15.k1', 'chat', 9, 1000, '{\"t\":\"p\"}')", []), "seed 15 on A")
+  // Align dbB2 md_kept gen and rollback count with dbA using independent DbGuard.
+  while sw_b_db.soon_rollback_count() < dbA.soon_rollback_count() {
+    let _ = sw_b_db.in_soon_tx(sched, fn(tx : sql::Burst) -> sql::SqlResult[Int] { tx.run("DELETE FROM station WHERE 0", []) })
+    sw_b_db.rollback_soon()
+  }
+  while dbA.soon_rollback_count() < sw_b_db.soon_rollback_count() {
+    let _ = dbA.in_soon_tx(sched, fn(tx : sql::Burst) -> sql::SqlResult[Int] { tx.run("DELETE FROM station WHERE 0", []) })
+    dbA.rollback_soon()
+  }
+  let g_sw_a = store::DbGuard::new(["md_kept"], require_trusted=false, allow_read_only=true)
+  let _ = g_sw_a.settle(dbA)
+  let g_sw_b = store::DbGuard::new(["md_kept"], require_trusted=false, allow_read_only=true)
+  let _ = g_sw_b.settle(sw_b_db)
+  while g_sw_b.gens[0] < g_sw_a.gens[0] {
+    let _ = omr_ok(sw_b_db.run("UPDATE md_kept SET key = key WHERE 0", []), "align md_kept gen B")
+    let _ = g_sw_b.settle(sw_b_db)
+  }
+  while g_sw_a.gens[0] < g_sw_b.gens[0] {
+    let _ = omr_ok(dbA.run("UPDATE md_kept SET key = key WHERE 0", []), "align md_kept gen A")
+    let _ = g_sw_a.settle(dbA)
+  }
+  omr_must(dbA.id == sw_b_db.id && g_sw_a.is_current(sw_b_db) && dbA.soon_rollback_count() == sw_b_db.soon_rollback_count(), "P1-3 equal id/gen/rollback precondition")
+  let switched = [false]
+  let mid_res = dbA.with_read_trace(fn(_q : String) -> Unit {
+    if !switched[0] {
+      switched[0] = true
+      sw_a.switch_db(sw_b_db)
+    }
+  }, fn() -> Option[Array[Int]] {
+    sw_a.older_readings_present()
+  })
+  omr_must(switched[0] && mid_res.is_none(), "P1-3: mid-read switch_db returns None")
+  let sw_before = shB2.ran.length()
+  let after_sw = sw_a.older_readings_present()
+  let after_sw_n = shB2.ran.length() - sw_before
+  omr_must(after_sw == Some([14]) && after_sw_n > 0, "P1-3: dbB not poisoned with dbA [15]")
+  // 7. P2-8 regression: history_sessions_to_read skips query 2 when session changes mid-read.
+  let _ = omr_ok(dbA.run("INSERT OR REPLACE INTO session (station, key, summary, detail, ord, listed) VALUES ('ws/st-w44c', 'hk1', '{\"turns\":1}', '{\"turns\":[{\"id\":\"t1\"}]}', 1.0, 1)", []), "seed session hk1")
+  let hr_bumped = [false]
+  let hr_sql_n = [0]
+  let hr_res = dbA.with_read_trace(fn(_q : String) -> Unit {
+    hr_sql_n[0] += 1
+    if !hr_bumped[0] {
+      hr_bumped[0] = true
+      let _ = omr_ok(dbA.run("UPDATE session SET ord = 1.0 WHERE station = 'ws/st-w44c' AND key = 'hk1'", []), "mid-read bump session")
+    }
+  }, fn() -> Array[(String, Bool)] {
+    store::history_sessions_to_read(dbA, st, ["hk1"])
+  })
+  omr_must(hr_bumped[0] && hr_sql_n[0] == 1 && hr_res.length() == 1 && hr_res[0].0 == "hk1" && hr_res[0].1, "history_sessions_to_read skipped query 2 on mid-read session write")
+  coreA.stop()
+  coreB.stop()
+  sw_b_db.close()
+  dbA.close()
+  dbB.close()
+  omr_must(chat_agent_gen(dbA) == -1L && opened_table_gen(dbA) == -1L && opened_chat_gen(dbA) == -1L, "sync gen helpers fail closed on closed db")
+  shB2.dispose()
+  shA.dispose()
+  shB.dispose()
+}
+
+test "W44C P1-1: StationEvents::switch_db drops rd.kept and split proofs across equal-db.id shells" {
+  let rt = effect::Runtime::new()
+  let shA = sqlite_shell::SqliteShell::new(rt)
+  let shB = sqlite_shell::SqliteShell::new(rt)
+  let coreA = or_core(rt, shA, "w44c-sw-a")
+  let coreB = or_core(rt, shB, "w44c-sw-b")
+  or_overview(coreA, 2)
+  or_overview(coreB, 2)
+  or_patch(coreA, [("name", base_codec::json_str("Station A2"))])
+  or_patch(coreB, [("name", base_codec::json_str("Station B"))])
+  // Hold higher readings in coreA.events.rd.held (disk tier unchanged so it stays in memory).
+  or_patch(coreA, or_readings(9, 501, 9, []))
+  // Precondition: equal db.id and equal station generation across independent shells.
+  let gA = store::DbGuard::new(["station"])
+  let _ = gA.settle(coreA.db)
+  let gB = store::DbGuard::new(["station"])
+  let _ = gB.settle(coreB.db)
+  while gA.gens[0] < gB.gens[0] {
+    let _ = omr_ok(coreA.db.run("UPDATE station SET address = address WHERE 0", []), "align A station gen")
+    let _ = gA.settle(coreA.db)
+  }
+  while gB.gens[0] < gA.gens[0] {
+    let _ = omr_ok(coreB.db.run("UPDATE station SET address = address WHERE 0", []), "align B station gen")
+    let _ = gB.settle(coreB.db)
+  }
+  omr_must(coreA.db.id == coreB.db.id && gA.is_current(coreB.db), "equal db.id and station gen precondition")
+  // P2: capture pre-batch snapshot (readings + reachable_dirty) before switch_db.
+  let rd_dirty : Map[String, Bool] = Map::new()
+  rd_dirty.set("p1", true)
+  coreA.events.rd.held.sync_db(coreA.db.id)
+  coreA.events.rd.held.reachable_dirty.set(OR_ST, rd_dirty)
+  coreA.events.readings_batch_begun()
+  omr_must(
+    coreA.events.rd.before.is_some() && coreA.events.rd.before_reachable_dirty.is_some(),
+    "readings_batch_begun captured before and before_reachable_dirty",
+  )
+  coreA.events.switch_db(coreB.db)
+  omr_must(
+    coreA.events.rd.kept.is_none() &&
+    coreA.events.rd.kept_db.is_none() &&
+    coreA.events.rd.kept_base.is_none() &&
+    coreA.events.rd.kept_base_db.is_none() &&
+    coreA.events.rd.kept_json.is_none() &&
+    coreA.events.rd.kept_profiles_part.is_none() &&
+    coreA.events.rd.before.is_none() &&
+    coreA.events.rd.before_reachable_dirty.is_none() &&
+    coreA.events.rd.held.of(coreB.db.id, OR_ST).length() == 0 &&
+    !coreA.events.rd.held.has_reachable_dirty(coreB.db.id, OR_ST) &&
+    !coreA.events.rd.cold_pair &&
+    !coreA.events.rd.profiles_split_proven,
+    "switch_db cleared rd.kept, kept_base, rd.held, and split proofs",
+  )
+  coreA.events.readings_batch_ended(false)
+  omr_must(
+    coreA.events.rd.held.of(coreB.db.id, OR_ST).length() == 0 &&
+    !coreA.events.rd.held.has_reachable_dirty(coreB.db.id, OR_ST),
+    "readings_batch_ended(false) after switch_db does not restore dbA readings",
+  )
+  or_patch(coreA, [("tag", base_codec::json_str("after-switch"))])
+  let kept_b = match store::get_station_doc(coreA.events.db, OR_ST, kind="overview") {
+    sql::SqlResult::Ok(Some(row)) =>
+    match base_codec::json_parse(row.json) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic("parse kept_b: " + e)
+    }
+    _ => panic("missing overview on coreB after switch_db patch")
+  }
+  let after_name = match base_codec::json_get(kept_b, "name") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let after_tag = match base_codec::json_get(kept_b, "tag") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let after_cpu = match base_codec::json_get(kept_b, "machine") {
+    Some(m) =>
+    match base_codec::json_get(m, "cpu") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => -1
+    }
+    _ => -1
+  }
+  omr_must(
+    after_name == "Station B" && after_tag == "after-switch" && after_cpu == 1,
+    "first overview-patch after switch_db used dbB overview/readings, not dbA",
+  )
+  coreA.stop()
+  coreB.stop()
+  coreA.db.close()
+  coreB.db.close()
+  // Subcase 2: mid-read switch_db during cold overview_kept_fields across equal overview row gens.
+  let shA2 = sqlite_shell::SqliteShell::new(rt)
+  let shB2 = sqlite_shell::SqliteShell::new(rt)
+  let coreA2 = or_core(rt, shA2, "w44c-okf-a")
+  let coreB2 = or_core(rt, shB2, "w44c-okf-b")
+  or_overview(coreA2, 2)
+  or_overview(coreB2, 2)
+  or_patch(coreA2, [("name", base_codec::json_str("Station A2"))])
+  or_patch(coreB2, [("name", base_codec::json_str("Station B"))])
+  let align_tables = ["station", "station_profile", "station_overview_field"]
+  for tbl in align_tables {
+    let ga = store::DbGuard::new([tbl])
+    let _ = ga.settle(coreA2.db)
+    let gb = store::DbGuard::new([tbl])
+    let _ = gb.settle(coreB2.db)
+    let sql_bump = "UPDATE " + tbl + " SET address = address WHERE 0"
+    while ga.gens[0] < gb.gens[0] {
+      let _ = omr_ok(coreA2.db.run(sql_bump, []), "align A2 " + tbl)
+      let _ = ga.settle(coreA2.db)
+    }
+    while gb.gens[0] < ga.gens[0] {
+      let _ = omr_ok(coreB2.db.run(sql_bump, []), "align B2 " + tbl)
+      let _ = gb.settle(coreB2.db)
+    }
+  }
+  let genA2 = store::station_overview_row_gen_sync(coreA2.db, OR_ST)
+  let genB2 = store::station_overview_row_gen_sync(coreB2.db, OR_ST)
+  omr_must(coreA2.db.id == coreB2.db.id && genA2 == genB2, "equal db.id and overview row gen precondition")
+  coreA2.events.rd.let_go_kept()
+  let switched = [false]
+  let mid = coreA2.db.with_read_trace(fn(_q : String) -> Unit {
+    if !switched[0] {
+      switched[0] = true
+      coreA2.events.switch_db(coreB2.db)
+    }
+  }, fn() -> sql::SqlResult[Option[Array[(String, base_codec::Json)]]] {
+    coreA2.events.overview_kept_fields(sql::Burst::new(coreA2.db))
+  })
+  omr_must(
+    switched[0] &&
+    mid is sql::SqlResult::Ok(None) &&
+    coreA2.events.rd.kept.is_none() &&
+    coreA2.events.rd.kept_db.is_none() &&
+    coreA2.events.rd.kept_base.is_none() &&
+    coreA2.events.rd.kept_base_db.is_none(),
+    "mid-read switch_db during overview_kept_fields returned None without poisoning rd.kept",
+  )
+  let after_b_fields = match coreA2.events.overview_kept_fields(sql::Burst::new(coreB2.db)) {
+    sql::SqlResult::Ok(Some(fs)) => fs
+    _ => panic("expected Station B fields after switch_db")
+  }
+  let b_name = match base_codec::json_obj_get(after_b_fields, "name") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  omr_must(
+    b_name == "Station B" && coreA2.events.rd.kept_matches(coreB2.db),
+    "subsequent overview_kept_fields on dbB returned real Station B fields",
+  )
+  // Subcase 3: mid-read switch_db during finish_overview_read must not publish A's updates/whole_heard onto B.
+  let shA3 = sqlite_shell::SqliteShell::new(rt)
+  let shB3 = sqlite_shell::SqliteShell::new(rt)
+  let coreA3 = or_core(rt, shA3, "w44c-for-a")
+  let coreB3 = or_core(rt, shB3, "w44c-for-b")
+  or_overview(coreA3, 2)
+  or_overview(coreB3, 2)
+  or_patch(coreA3, [("name", base_codec::json_str("Station A3"))])
+  or_patch(coreB3, [("name", base_codec::json_str("Station B"))])
+  for tbl in align_tables {
+    let ga = store::DbGuard::new([tbl])
+    let _ = ga.settle(coreA3.db)
+    let gb = store::DbGuard::new([tbl])
+    let _ = gb.settle(coreB3.db)
+    let sql_bump = "UPDATE " + tbl + " SET address = address WHERE 0"
+    while ga.gens[0] < gb.gens[0] {
+      let _ = omr_ok(coreA3.db.run(sql_bump, []), "align A3 " + tbl)
+      let _ = ga.settle(coreA3.db)
+    }
+    while gb.gens[0] < ga.gens[0] {
+      let _ = omr_ok(coreB3.db.run(sql_bump, []), "align B3 " + tbl)
+      let _ = gb.settle(coreB3.db)
+    }
+  }
+  omr_must(
+    coreA3.db.id == coreB3.db.id &&
+    store::station_overview_row_gen_sync(coreA3.db, OR_ST) == store::station_overview_row_gen_sync(coreB3.db, OR_ST),
+    "equal db.id and overview row gen precondition for finish_overview_read",
+  )
+  coreA3.events.rd.let_go_kept()
+  let scope_a3 = coreA3.events.overview_sync_scope()
+  let switched3 = [false]
+  coreA3.db.with_read_trace(fn(_q : String) -> Unit {
+    if !switched3[0] {
+      switched3[0] = true
+      coreA3.events.switch_db(coreB3.db)
+    }
+  }, fn() -> Unit {
+    coreA3.events.finish_overview_read(ouh_fields(ouh_updates("0.1.0", "0.2.0", "updating")), overview_tag=Some(("etag-A", scope_a3)))
+  })
+  omr_must(
+    switched3[0] &&
+    coreA3.events.overview_tag_now() != Some("etag-A") &&
+    coreA3.events.rd.held.updates_of(coreB3.db.id, OR_ST).is_none() &&
+    !coreA3.events.rd.held.whole_heard.contains(OR_ST),
+    "mid-read switch_db during finish_overview_read did not publish A tag, updates, or whole_heard onto B",
+  )
+  or_patch(coreA3, [("tag", base_codec::json_str("after-for-switch"))])
+  let kept_b3_raw = match store::get_station_doc(coreA3.events.db, OR_ST, kind="overview") {
+    sql::SqlResult::Ok(Some(row)) => row.json
+    _ => panic("missing overview on coreB3 after switch_db patch")
+  }
+  let kept_b3 = match base_codec::json_parse(kept_b3_raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("parse kept_b3: " + e)
+  }
+  let b3_name = match base_codec::json_get(kept_b3, "name") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let b3_tag = match base_codec::json_get(kept_b3, "tag") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  omr_must(
+    b3_name == "Station B" &&
+    b3_tag == "after-for-switch" &&
+    !kept_b3_raw.contains("0.1.0") &&
+    !kept_b3_raw.contains("0.2.0") &&
+    coreA3.events.rd.held.updates_of(coreB3.db.id, OR_ST).is_none(),
+    "subsequent patch on B kept B overview and contained no A updates versions",
+  )
+  coreA3.stop()
+  coreB3.stop()
+  coreA3.db.close()
+  coreB3.db.close()
+  shA3.dispose()
+  shB3.dispose()
+  coreA2.stop()
+  coreB2.stop()
+  coreA2.db.close()
+  coreB2.db.close()
+  shA2.dispose()
+  shB2.dispose()
+  shA.dispose()
+  shB.dispose()
+}

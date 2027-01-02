@@ -3,7 +3,7 @@
 
 import "json"
 
-#derive(Eq, Json)
+#derive(Eq, Json, ToTree)
 pub struct TypedInboxTarget {
   pub route : String
   pub station : Option[String]

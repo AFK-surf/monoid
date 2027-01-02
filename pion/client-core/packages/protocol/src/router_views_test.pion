@@ -2782,14 +2782,14 @@ test "rv_share_by_key skips key_of and Map on 400-row single edit, insert, and d
   for i in 0..<400 {
     let it = rv_mark_item(i, "orig")
     old_a.push(it)
-    pj.push(parse_json_or_str(core_bus::mark_item_to_json(it)))
+    pj.push(rv_to_json(it.to_tree()))
   }
   let old = old_a.copy().take_imm()
   let key_calls = [0]
   let key_fn = fn(it : core_bus::TypedMarkItem) -> String { key_calls[0] += 1; rv_mark_key(it) }
   let eq_fn = fn(o : core_bus::TypedMarkItem, n : core_bus::TypedMarkItem) -> Bool { physical_equal(o, n) }
   let patch_fn = fn(_o : core_bus::TypedMarkItem, _j : base_codec::Json, _n : core_bus::TypedMarkItem) -> Option[base_codec::Json] { None }
-  let fresh_fn = fn(n : core_bus::TypedMarkItem) -> base_codec::Json { parse_json_or_str(core_bus::mark_item_to_json(n)) }
+  let fresh_fn = fn(n : core_bus::TypedMarkItem) -> base_codec::Json { rv_to_json(n.to_tree()) }
   // Single in-place edit: 0 key_of calls, 399 reused pointers.
   let ed_a = old_a.copy()
   ed_a[17] = rv_mark_item(17, "edited")
@@ -3072,7 +3072,7 @@ test "contract: 32-row keyed reuse across Stations, Rigs, and Devices (0 unchang
   let dv_e = core_bus::Rows::of(dv_edge)
   rv_check_keyed_32_contract(
     "devices", dv0.items, dv_r.items, dv_n.items, dv_e.items,
-    dv_k, rv_eq, fn(n) { parse_json_or_str(core_bus::device_row_to_json(n)) },
+    dv_k, rv_eq, fn(n) { rv_to_json(n.to_tree()) },
   )
   let dvv0 = core_bus::TypedView::Devices(core_bus::TypedDevicesView::{ app: true, devices: dv0 })
   let dvj0 = view_as_json(dvv0)
@@ -3109,7 +3109,7 @@ test "contract: 32-row keyed reuse across Stations, Rigs, and Devices (0 unchang
   let rg_e = core_bus::Rows::of(rg_edge)
   rv_check_keyed_32_contract(
     "rigs", rg0.items, rg_r.items, rg_n.items, rg_e.items,
-    fn(r) { r.id }, rv_eq, fn(n) { parse_json_or_str(core_bus::rig_row_to_json(n)) },
+    fn(r) { r.id }, rv_eq, fn(n) { rv_to_json(n.to_tree()) },
   )
   let rgv0 = core_bus::TypedView::Rigs(core_bus::TypedRigsView::{ own_device_count: None, locked: false, app: true, personal: "member", rigs: rg0 })
   let rgj0 = view_as_json(rgv0)
@@ -3855,4 +3855,57 @@ test "router views: machineLogins, screens, memory, stationResources, and worksp
       _ => rv_must(false, "expected " + label + " keyed frame 2 Delta")
     }
   }
+}
+
+test "CompactJson ToTree matches view_text byte-for-byte and strips composer pv" {
+  let dt = core_bus::TypedDriveTransferShown::{
+    id: "t1", station: "ws/s1", station_name: "S1", from_station: "ws/s1", from_station_name: "S1",
+    from_root: "r", from_path: "/a", names: core_bus::Rows::of(["a"]), to_root: "r", to_path: "/b",
+    to_text: "b", title: "T", is_move: true, state: "done", active: false, progress: 0.25,
+    total: 10L, copied: 10L, count: 1L, files: 1L, current: None,
+    status_text: "ok", error: None, created_at: 1L, ended_at: None,
+  }
+  let dv = core_bus::TypedView::DriveTransfers(core_bus::TypedDriveTransfersView::{
+    supported: true, loaded: true, transfers: core_bus::Rows::of([dt]),
+  })
+  let dt_s = base_codec::json_stringify(rv_to_json(dt.to_tree()))
+  rv_must(core_bus::view_text(dv).1 == "{\"supported\":true,\"loaded\":true,\"transfers\":[" + dt_s + "]}", "driveTransfer")
+  let mk = core_bus::TypedWorkspaceMark::{
+    alert: 0L, unread: 0L, wait: None, tone: None, label: None, chat: None, badge: 0L,
+    workspace_name: None, workspace_emoji: None, workspace_icon: None, items: ImmArray::new(),
+    item_count: None, item_tone: None, action_count: None, elsewhere: None, mine_tone: None,
+    watching_tone: None, others: None, others_label: None, muted: None, snoozed_count: None, snoozed_items: None,
+  }
+  let ws = core_bus::TypedWorkspaceMarksView::{
+    workspaces: core_bus::TypedWorkspaceMarksMap::{ items: [("w", mk)].take_imm() },
+    badge: None, badge_kinds: core_bus::TypedBadgeKinds::none(),
+  }
+  rv_must(base_codec::json_stringify(rv_to_json(ws.to_tree())) == core_bus::view_text(core_bus::TypedView::WorkspaceMarks(ws)).1, "marks")
+  let lock_s = core_bus::TypedLockStation::{
+    id: "s1", name: "S1", version: None, online: true, protected: false, too_old: None, emoji: None, icon: None,
+  }
+  let ls = base_codec::json_stringify(rv_to_json(lock_s.to_tree()))
+  rv_must(ls == "{\"id\":\"s1\",\"name\":\"S1\",\"online\":true,\"protected\":false}", "lockStation")
+  let vm = core_bus::TypedVaultMember::{
+    sub: "u1", name: "Lin", email: None, keyed: Some(true), approves: None, is_self: Some(false), pending_devices: None,
+  }
+  let vs = base_codec::json_stringify(rv_to_json(vm.to_tree()))
+  rv_must(vs == "{\"sub\":\"u1\",\"name\":\"Lin\",\"keyed\":true,\"self\":false}", "vaultMember")
+  let att = core_bus::TypedChatAttachment::{
+    name: "a", path: "p", size: 1L, width: None, height: None, thumbhash: None, duration: None,
+    frames: None, owner: None, upload: None, sub: None, unsigned: None, join: None,
+    old_station: None, held: None, pv: Some("secret"),
+  }
+  let cf = core_bus::TypedComposerFile::{
+    id: "f1", name: "a.txt", size: 3L, sent: None, width: None, height: None, done: Some(att),
+    error: None, retryable: None, waits: None, pasted: None, file_ref: None, link: None,
+  }
+  let c0 = core_bus::TypedComposerView::{
+    text: "", rev: 0L, quotes: core_bus::Rows::of([]), focus: None, files: core_bus::Rows::of([]),
+    uploading: false, ready: false, starting: false, error: None, version: 0L,
+    draft_id: None, content_rev: None, encoding: None,
+  }
+  let c1 = core_bus::TypedComposerView::{ ..c0, files: core_bus::Rows::of([cf]) }
+  let cj = view_as_json_from(Some((core_bus::TypedView::Composer(c0), view_as_json(core_bus::TypedView::Composer(c0)))), core_bus::TypedView::Composer(c1))
+  rv_must(!base_codec::json_stringify(cj).contains("\"pv\""), "composer pv stripped")
 }

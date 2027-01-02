@@ -527,12 +527,16 @@ fn opened_summary(xs : Array[base_codec::Json]) -> base_codec::Json {
 }
 
 fn opened_table_gen(db : sql::Sql) -> Int64 {
-  db.table_generation("chat_opened") + store::chat_opened_delta_gen(db)
+  let g = store::DbGuard::new(["chat_opened", "chat_opened_delta"], require_trusted=false, allow_read_only=true)
+  if g.settle(db) is store::DbSettle::Unusable { return -1L }
+  g.gens[0] + g.gens[1]
 }
 
 // (`chat_drop_opened` deletes `chat_opened` rows as their `chat` rows go, moving `chat`'s generation alone)
 fn opened_chat_gen(db : sql::Sql) -> Int64 {
-  db.table_generation("chat")
+  let g = store::DbGuard::new(["chat"], require_trusted=false, allow_read_only=true)
+  if g.settle(db) is store::DbSettle::Unusable { return -1L }
+  g.gens[0]
 }
 
 fn opened_version(db : sql::Sql, arch : Int) -> (Int, Int, Int64, Int64, Int64) {

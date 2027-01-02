@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { before, test } from "node:test";
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { closeSync, constants, openSync, writeSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
@@ -84,24 +84,46 @@ test("an account refusal stops new chats and explains why an existing chat canno
 // A chat open on the device while its turn runs, the turn then ending: the device is told it ended (the host's `session`
 // event, events.ts `flush`). The turn is held until the chat shows it running, so the order is the same each time:
 // a host that tells no `session` left the agent "running" for good on the device.
+/// Hold the FIFO with O_RDWR|O_NONBLOCK so releasing never blocks the event loop if the reader exits early.
+function createReleaseGate(fifoPath: string) {
+  execFileSync("mkfifo", [fifoPath]);
+  const fd = openSync(fifoPath, constants.O_RDWR | constants.O_NONBLOCK);
+  let closed = false;
+  return {
+    release() {
+      if (closed) throw new Error("release gate already closed");
+      writeSync(fd, "go\n");
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      closeSync(fd);
+    },
+  };
+}
+
 test("a chat open while its turn runs is told as the turn ends", { skip: off, timeout: 120_000 }, async () => {
-  const gate = join(fresh("gate"), "go");
-  execFileSync("mkfifo", [gate]);
-  const held = REFUSING.replace(`*) continue ;; esac\n`, `*) continue ;; esac\n  read -r _ < '${gate}'\n`);
-  const w = await coreAndStation(coreBin, held);
-  w.core.send({ id: 11, subscribe: { topic: "chats", scope: WS } });
-  await w.core.until(11, (v) => v?.glyph?.online === 1, "the station linked");
-  const picked = await w.core.call(20, "newChat.create", { station: w.st, scope: WS, key: "" });
-  assert.ok(picked.ok?.key, JSON.stringify(picked));
-  const sent = await w.core.call(21, "chat.send", { station: w.st, session: picked.ok.key, text: "the first words" });
-  assert.ok(!sent.error, JSON.stringify(sent));
-  await w.core.until(11, (v) => JSON.stringify(v ?? "").includes("chat:c-"), "the new chat listed");
-  const row = JSON.stringify(w.core.view(11)).match(/"session":"(chat:c-[0-9a-f]+)"/);
-  w.core.send({ id: 12, subscribe: { topic: "chat", station: w.st, session: row![1] } });
-  await w.core.until(12, (v) => v?.agents?.[0]?.status === "running", "the chat shows its turn running");
-  // (the turn let go: Claude Code answers, refusing the account's key)
-  writeFileSync(gate, "go\n");
-  await w.core.until(12, (v) => v?.agents?.[0]?.status === "failed" && v.agents[0].session?.running !== true, "the chat told its turn ended");
+  const gatePath = join(fresh("gate"), "go");
+  const gate = createReleaseGate(gatePath);
+  try {
+    const held = REFUSING.replace(`*) continue ;; esac\n`, `*) continue ;; esac\n  read -r _ < '${gatePath}'\n`);
+    const w = await coreAndStation(coreBin, held);
+    w.core.send({ id: 11, subscribe: { topic: "chats", scope: WS } });
+    await w.core.until(11, (v) => v?.glyph?.online === 1, "the station linked");
+    const picked = await w.core.call(20, "newChat.create", { station: w.st, scope: WS, key: "" });
+    assert.ok(picked.ok?.key, JSON.stringify(picked));
+    const sent = await w.core.call(21, "chat.send", { station: w.st, session: picked.ok.key, text: "the first words" });
+    assert.ok(!sent.error, JSON.stringify(sent));
+    await w.core.until(11, (v) => JSON.stringify(v ?? "").includes("chat:c-"), "the new chat listed");
+    const row = JSON.stringify(w.core.view(11)).match(/"session":"(chat:c-[0-9a-f]+)"/);
+    w.core.send({ id: 12, subscribe: { topic: "chat", station: w.st, session: row![1] } });
+    await w.core.until(12, (v) => v?.agents?.[0]?.status === "running", "the chat shows its turn running");
+    // (the turn let go: Claude Code answers, refusing the account's key)
+    gate.release();
+    await w.core.until(12, (v) => v?.agents?.[0]?.status === "failed" && v.agents[0].session?.running !== true, "the chat told its turn ended");
+  } finally {
+    gate.close();
+  }
 });
 
 // A Hub socket whose upstream died while its downstream still drips (asymmetric half-dead): what the core asks meanwhile

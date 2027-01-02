@@ -1392,5 +1392,7 @@ fn ClientCore::marks_priority(self : ClientCore, station : String) -> Int {
 }
 
 fn chat_agent_gen(db : sql::Sql) -> Int64 {
-  db.table_generation("chat_agent")
+  let g = store::DbGuard::new(["chat_agent"], require_trusted=false, allow_read_only=true)
+  if g.settle(db) is store::DbSettle::Unusable { return -1L }
+  g.gens[0]
 }

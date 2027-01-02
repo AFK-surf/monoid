@@ -901,7 +901,14 @@ test "opened summary: cover-scan cold build preserves warm hit, incremental patc
   let s_mv = sh.ran.length()
   let after_move = summary_read(c, parent)
   om_must(j_str(b6a_q(after_move), "tone") == "", "moved child clears fail tone: " + after_move)
-  om_must(co_ran(sh, s_mv, "WITH RECURSIVE opened_path") == 1 && co_ran(sh, s_mv, "SELECT c.station, c.id, c.session, c.ord FROM chat AS c INDEXED BY chat_listed_id WHERE c.station = ?1") == 1, "moved invalidation resolved moved path and rebuilt via cover scan")
+  let mv_flat = co_ran(sh, s_mv, "EXISTS(SELECT 1 FROM moved n")
+  let mv_rec = co_ran(sh, s_mv, "WITH RECURSIVE opened_path")
+  let mv_cov = co_ran(
+    sh,
+    s_mv,
+    "SELECT c.station, c.id, c.session, c.ord FROM chat AS c INDEXED BY chat_listed_id WHERE c.station = ?1",
+  )
+  om_must(mv_flat == 1 && mv_rec == 0 && mv_cov == 1, "moved invalidation resolved flat and rebuilt via cover scan")
   // Reverting the move clears the moved route; re-delivering cov-0 (which the move removed from CO_ST) refreshes incrementally without a cover rescan.
   om_must(c.keep_chat_move(CO_ST, "cov-0", None), "keep_chat_move revert succeeded")
   carry_sse(c, summary_child("cov-0", "cov-0", "fail", false))
