@@ -107,6 +107,98 @@ export function upsertAppleLink(db: Pick<DirectorySql, "run">, appleSub: string,
   );
 }
 
+/** What an account's SQL reads and writes of it take: a transaction, its rows, and its emails lowered. */
+type AccountSql = Pick<DirectorySql, "ctx" | "one" | "run"> & Pick<DirectoryDb, "lowerEmails">;
+
+/**
+ * The first account signed in with `email` (lowered), never App Store review's (`pw-`) and, for an administrator's
+ * email (`isAdmin`), never an unlinked Apple account (`apple_`) shadowing it; undefined for none.
+ */
+export function accountByEmail(db: Pick<DirectorySql, "one"> & Pick<DirectoryDb, "lowerEmails">, email: string, isAdmin: (email: string) => boolean) {
+  db.lowerEmails();
+  return db.one(
+    `SELECT sub, name, picture FROM users WHERE email_lower = ? AND sub NOT LIKE 'pw-%'${isAdmin(email) ? " AND sub NOT LIKE 'apple_%'" : ""} ORDER BY created_at, rowid LIMIT 1`,
+    email.toLowerCase(),
+  );
+}
+
+/**
+ * Atomically looks up or inserts a minimal `users` row for a scoped identity sign-in (e.g. monoid.link) without
+ * calling `upsertUser`, running sign-in hooks, joining added workspaces, or claiming pending rights: matched by email
+ * (`accountByEmail`) where `opts.matchEmail`.
+ */
+export function ensureIdentityAccount(db: AccountSql, identity: Identity, opts: { matchEmail: boolean }, isAdmin: (email: string) => boolean): { sub: string; name: string; picture: string; blocked: boolean } {
+  return db.ctx.storage.transactionSync(() => {
+    const bySub = db.one(`SELECT sub, name, ${SHOWN_PICTURE} AS picture, blocked FROM users WHERE sub = ?`, identity.sub);
+    if (bySub) {
+      return {
+        sub: String(bySub.sub),
+        name: String(bySub.name ?? ""),
+        picture: String(bySub.picture ?? ""),
+        blocked: Boolean(bySub.blocked),
+      };
+    }
+    if (opts.matchEmail) {
+      const matched = accountByEmail(db, identity.email, isAdmin);
+      if (matched) {
+        const row = db.one(`SELECT sub, name, ${SHOWN_PICTURE} AS picture, blocked FROM users WHERE sub = ?`, String(matched.sub));
+        if (row) {
+          return {
+            sub: String(row.sub),
+            name: String(row.name ?? ""),
+            picture: String(row.picture ?? ""),
+            blocked: Boolean(row.blocked),
+          };
+        }
+      }
+    }
+    const now = nowSeconds();
+    db.run(
+      "INSERT INTO users (sub, email, email_lower, name, picture, created_at, last_seen, instance_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      identity.sub,
+      identity.email,
+      identity.email.toLowerCase(),
+      identity.name,
+      identity.picture,
+      now,
+      now,
+      crypto.randomUUID(),
+    );
+    return { sub: identity.sub, name: identity.name, picture: identity.picture, blocked: false };
+  });
+}
+
+/**
+ * The account a federated sign-in (`issuer`, `externalSub`) is, in one transaction: the one linked to it, else the
+ * first with its `email` (`accountByEmail`) linked now, else a new one (`externalSub` itself where it is a free
+ * `usr_` subject, else `fallback`) linked now. Throws `afk_email_already_linked` where that account is linked to
+ * another subject of the issuer, `afk_subject_in_use` where `fallback` is taken.
+ */
+export function linkFederatedAccount(db: AccountSql, issuer: string, externalSub: string, email: string, fallback: string, isAdmin: (email: string) => boolean) {
+  return db.ctx.storage.transactionSync(() => {
+    const link = db.one("SELECT u.sub, u.name, u.picture FROM federated_identities f LEFT JOIN users u ON u.sub = f.user_sub WHERE issuer = ? AND external_sub = ?", issuer, externalSub);
+    const now = nowSeconds();
+    if (link?.sub) {
+      db.run("UPDATE federated_identities SET email = ?, updated_at = ? WHERE issuer = ? AND external_sub = ?", email, now, issuer, externalSub);
+      return { status: "linked" as const, sub: String(link.sub), name: String(link.name), picture: String(link.picture) };
+    }
+    if (link) db.run("DELETE FROM federated_identities WHERE issuer = ? AND external_sub = ?", issuer, externalSub);
+    const existing = accountByEmail(db, email, isAdmin);
+    let sub: string;
+    if (existing) {
+      sub = String(existing.sub);
+      if (db.one("SELECT 1 FROM federated_identities WHERE issuer = ? AND user_sub = ? LIMIT 1", issuer, sub)) throw new Error("afk_email_already_linked");
+    } else {
+      const occupied = (candidate: string) => db.one("SELECT sub FROM users WHERE sub = ? UNION ALL SELECT user_sub FROM federated_identities WHERE user_sub = ? LIMIT 1", candidate, candidate);
+      const direct = /^usr_[A-Za-z0-9_-]{1,120}$/.test(externalSub) && !occupied(externalSub);
+      sub = direct ? externalSub : fallback;
+      if (!direct && occupied(sub)) throw new Error("afk_subject_in_use");
+    }
+    db.run("INSERT INTO federated_identities (issuer, external_sub, user_sub, email, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)", issuer, externalSub, sub, email, now, now);
+    return existing ? { status: "linked" as const, sub, name: String(existing.name), picture: String(existing.picture) } : { status: "new" as const, sub };
+  });
+}
+
 // ── workspaces, accounts, sign-in, and view diffs ───────────────────────
 
 export class DirectoryWorkspaces {
@@ -278,82 +370,18 @@ export class DirectoryWorkspaces {
     return ensureUserInstanceId(this.#db, sub);
   }
 
-  /**
-   * Atomically looks up or inserts a minimal `users` row for a scoped identity sign-in (e.g. monoid.link) without
-   * calling `upsertUser`, running enterprise sign-in hooks, joining added workspaces, or claiming pending rights.
-   */
+  /** `ensureIdentityAccount` of this Directory. */
   ensureIdentityUser(identity: Identity, opts: { matchEmail: boolean }): { sub: string; name: string; picture: string; blocked: boolean } {
-    return this.#db.ctx.storage.transactionSync(() => {
-      const bySub = this.#db.one(`SELECT sub, name, ${SHOWN_PICTURE} AS picture, blocked FROM users WHERE sub = ?`, identity.sub);
-      if (bySub) {
-        return {
-          sub: String(bySub.sub),
-          name: String(bySub.name ?? ""),
-          picture: String(bySub.picture ?? ""),
-          blocked: Boolean(bySub.blocked),
-        };
-      }
-      if (opts.matchEmail) {
-        const matched = this.#accountByEmail(identity.email);
-        if (matched) {
-          const row = this.#db.one(`SELECT sub, name, ${SHOWN_PICTURE} AS picture, blocked FROM users WHERE sub = ?`, String(matched.sub));
-          if (row) {
-            return {
-              sub: String(row.sub),
-              name: String(row.name ?? ""),
-              picture: String(row.picture ?? ""),
-              blocked: Boolean(row.blocked),
-            };
-          }
-        }
-      }
-      const now = nowSeconds();
-      this.#db.run(
-        "INSERT INTO users (sub, email, email_lower, name, picture, created_at, last_seen, instance_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        identity.sub,
-        identity.email,
-        identity.email.toLowerCase(),
-        identity.name,
-        identity.picture,
-        now,
-        now,
-        crypto.randomUUID(),
-      );
-      return { sub: identity.sub, name: identity.name, picture: identity.picture, blocked: false };
-    });
+    return ensureIdentityAccount(this.#db, identity, opts, (email) => isAdminEmail(this.#db.env, email));
   }
 
   #accountByEmail(email: string) {
-    this.#db.lowerEmails();
-    return this.#db.one(
-      `SELECT sub, name, picture FROM users WHERE email_lower = ? AND sub NOT LIKE 'pw-%'${isAdminEmail(this.#db.env, email) ? " AND sub NOT LIKE 'apple_%'" : ""} ORDER BY created_at, rowid LIMIT 1`,
-      email.toLowerCase(),
-    );
+    return accountByEmail(this.#db, email, (e) => isAdminEmail(this.#db.env, e));
   }
 
+  /** `linkFederatedAccount` of this Directory. */
   federatedAccount(issuer: string, externalSub: string, email: string, fallback: string) {
-    return this.#db.ctx.storage.transactionSync(() => {
-      const link = this.#db.one("SELECT u.sub, u.name, u.picture FROM federated_identities f LEFT JOIN users u ON u.sub = f.user_sub WHERE issuer = ? AND external_sub = ?", issuer, externalSub);
-      const now = nowSeconds();
-      if (link?.sub) {
-        this.#db.run("UPDATE federated_identities SET email = ?, updated_at = ? WHERE issuer = ? AND external_sub = ?", email, now, issuer, externalSub);
-        return { status: "linked" as const, sub: String(link.sub), name: String(link.name), picture: String(link.picture) };
-      }
-      if (link) this.#db.run("DELETE FROM federated_identities WHERE issuer = ? AND external_sub = ?", issuer, externalSub);
-      const existing = this.#accountByEmail(email);
-      let sub: string;
-      if (existing) {
-        sub = String(existing.sub);
-        if (this.#db.one("SELECT 1 FROM federated_identities WHERE issuer = ? AND user_sub = ? LIMIT 1", issuer, sub)) throw new Error("afk_email_already_linked");
-      } else {
-        const occupied = (candidate: string) => this.#db.one("SELECT sub FROM users WHERE sub = ? UNION ALL SELECT user_sub FROM federated_identities WHERE user_sub = ? LIMIT 1", candidate, candidate);
-        const direct = /^usr_[A-Za-z0-9_-]{1,120}$/.test(externalSub) && !occupied(externalSub);
-        sub = direct ? externalSub : fallback;
-        if (!direct && occupied(sub)) throw new Error("afk_subject_in_use");
-      }
-      this.#db.run("INSERT INTO federated_identities (issuer, external_sub, user_sub, email, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)", issuer, externalSub, sub, email, now, now);
-      return existing ? { status: "linked" as const, sub, name: String(existing.name), picture: String(existing.picture) } : { status: "new" as const, sub };
-    });
+    return linkFederatedAccount(this.#db, issuer, externalSub, email, fallback, (e) => isAdminEmail(this.#db.env, e));
   }
 
   /** A verified Sign in with Apple identity's account (`lookupAppleAccount`). */

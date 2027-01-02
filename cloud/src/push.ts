@@ -38,7 +38,8 @@ export type PushCalls = "advanceActivities" | "dropActivity" | "dropPush" | "isS
 /** A push service's failures of one delivery, one entry each by service and answer, with how many sends it refused. */
 export type DeliveryFailure = { provider: string; status?: number; error?: string; count: number };
 
-/** What a station's notices came to (`onNotifyDone`): when, how many, and the counts of each step and service. */
+/** What a station's notices came to (`onNotifyDone`): when, how many, how long each step took, the devices passed
+ * over and why, and what each service delivered. */
 export type PushNotifyOutcome = {
   startedAt: number;
   endedAt: number;
@@ -47,6 +48,14 @@ export type PushNotifyOutcome = {
   sent: number;
   failed: number;
   presenceTimedOut: boolean;
+  /** Milliseconds reading the targets, asking who is present, and delivering; and how long before the station's
+   * oldest notice was made, where it sent any. */
+  timings: { targetsMs: number; presenceMs: number; deliverMs: number; stationLagMs?: number };
+  /** The devices passed over, by why. */
+  skipped: { superseded: number; muted: number; resting: number; quieted: number };
+  /** What the deliveries came to, in all and by service. */
+  delivery: DeliverStats;
+  /** The same numbers flat, each under the name it had before `timings`, `skipped` and `delivery` were given. */
   counts: Readonly<Record<string, number>>;
 };
 
@@ -560,20 +569,28 @@ export async function stationNotify<D extends PushRegistration = PushRegistratio
   }
   const deliverStarted = clock.now();
   const [stats] = await Promise.all([deliver(env, dir, sends, hooks), activities]);
-  const deliverMs = Math.max(0, clock.now() - deliverStarted);
   const notifyEnded = clock.now();
-  const stationLagMs = notices.length > 0 ? Math.max(0, now - Math.min(...notices.map((n) => n.at))) : undefined;
-  const noteAttrs: Record<string, number> = {
+  const response = reply({ sent: stats.sent });
+  // (what the notices came to is made only for a cloud told it)
+  if (!hooks.onNotifyDone) return response;
+  const timings = {
+    targetsMs,
+    presenceMs,
+    deliverMs: Math.max(0, notifyEnded - deliverStarted),
+    ...(notices.length > 0 ? { stationLagMs: Math.max(0, now - Math.min(...notices.map((n) => n.at))) } : {}),
+  };
+  const skipped = { superseded: skippedSuperseded, muted: skippedMuted, resting: skippedResting, quieted: skippedQuieted };
+  const counts: Record<string, number> = {
     "stillfail.push.notices": notices.length,
     "stillfail.push.dismiss": dismiss.length,
-    "stillfail.push.targets_ms": targetsMs,
-    "stillfail.push.presence_ms": presenceMs,
-    "stillfail.push.deliver_ms": deliverMs,
-    ...(stationLagMs !== undefined ? { "stillfail.push.station_lag_ms": stationLagMs } : {}),
-    "stillfail.push.skipped_superseded": skippedSuperseded,
-    "stillfail.push.skipped_muted": skippedMuted,
-    "stillfail.push.skipped_resting": skippedResting,
-    "stillfail.push.skipped_quieted": skippedQuieted,
+    "stillfail.push.targets_ms": timings.targetsMs,
+    "stillfail.push.presence_ms": timings.presenceMs,
+    "stillfail.push.deliver_ms": timings.deliverMs,
+    ...(timings.stationLagMs !== undefined ? { "stillfail.push.station_lag_ms": timings.stationLagMs } : {}),
+    "stillfail.push.skipped_superseded": skipped.superseded,
+    "stillfail.push.skipped_muted": skipped.muted,
+    "stillfail.push.skipped_resting": skipped.resting,
+    "stillfail.push.skipped_quieted": skipped.quieted,
     "stillfail.push.sent": stats.sent,
     "stillfail.push.failed": stats.failed,
     "stillfail.push.gone": stats.gone,
@@ -584,9 +601,7 @@ export async function stationNotify<D extends PushRegistration = PushRegistratio
     "stillfail.push.web_sent": stats.webSent,
     "stillfail.push.web_failed": stats.webFailed,
   };
-  const response = reply({ sent: stats.sent });
-  if (!hooks.onNotifyDone) return response;
-  const outcome = { startedAt: notifyStarted, endedAt: notifyEnded, notices: notices.length, dismiss: dismiss.length, sent: stats.sent, failed: stats.failed, presenceTimedOut, counts: noteAttrs };
+  const outcome: PushNotifyOutcome = { startedAt: notifyStarted, endedAt: notifyEnded, notices: notices.length, dismiss: dismiss.length, sent: stats.sent, failed: stats.failed, presenceTimedOut, timings, skipped, delivery: stats, counts };
   return hooks.onNotifyDone(outcome, response);
 }
 
@@ -620,7 +635,8 @@ async function updateActivities(env: PushEnv, station: string, workspace: string
 /** A device to push to and what it is told, made as it is pushed (in its language); `silent` a dismissal no one sees. */
 type Send = { device: PushRegistration; said: () => Record<string, string>; silent?: boolean };
 
-interface DeliverStats {
+/** What a delivery came to, in all and by service. */
+export interface DeliverStats {
   sent: number;
   failed: number;
   gone: number;
