@@ -2801,6 +2801,9 @@ test "connect v2 (17): #19336 abandon-before-start, wait-after-start, and stop f
       spawn(sc, fn() -> Unit {
         let _ = queued_res.send(queued_slot.recv_timeout(5000L))
       })
+      // Barrier: wait for driver to process queued_slot into its internal outbound_queue before triggering close/stop.
+      let (barrier_ok, _) = run_inbox.async_preflight(0L, "", deadline_ms=clock_monotonic_us() / 1000L + 2000L, stop=Some(run_stop))
+      ck(barrier_ok, label + " driver barrier confirms queued_slot entered outbound_queue")
       if use_close {
         run_inbox.close()
       } else {

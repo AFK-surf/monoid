@@ -648,6 +648,45 @@ test "connect.call pre-expired deadline_ms and req_cancelled never begin or send
   pcv2_ck(plugin_connect_call(data, here, ws, pid, call_req("download", [("id", base_codec::json_str("f1"))], []), req_cancelled=Some(req_flag)) is Err(e8) && e8.contains("stopped"), "req_cancelled download rejected immediately")
   let elapsed = clock_monotonic_us() / 1000L - t0
   pcv2_ck(elapsed < 1000L, "expired/cancelled checks returned without falling back to 35s wait: " + elapsed.to_string() + "ms")
+  // Also cover PeerConnectCall::run with expired received_ms and with cancel_flag set to 1.
+  let call_body = base_codec::json_stringify(base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str(pid)), ("origin", base_codec::json_str(PLUGIN_ORIGIN))])),
+    ("op", base_codec::json_str("post")),
+    ("args", base_codec::json_arr([base_codec::json_obj([("channel", base_codec::json_str("c1"))]), base_codec::json_str("via-pool")])),
+  ]))
+  let plane_inbox = host_mesh::PlaneInbox::new()
+  let stale_ask = host_mesh::PeerRequest::{ ..host_mesh::PeerRequest::local(ws, "st_b", call_body, plane_inbox), received_ms: clock_monotonic_us() / 1000L - PEER_CONNECT_CALL_WAIT_MS - 10L }
+  let stale_base = if stale_ask.received_ms > 0L { stale_ask.received_ms } else { clock_monotonic_us() / 1000L }
+  let stale_job = PeerConnectCall::{
+    feishu_ticket: None,
+    ask: stale_ask,
+    data,
+    here,
+    home: Some(ws),
+    stop: host_runtime::CancelToken::new(),
+    deadline_ms: stale_base + PEER_CONNECT_CALL_WAIT_MS,
+    uploads: Mutex::new(Map::new()),
+    stands: Mutex::new(Map::new()),
+    slack_answered: SlackAnswered::new(),
+    groups: host_connects::GroupBridge::new(),
+  }
+  stale_job.run(w)
+  let canc_ask = host_mesh::PeerRequest::local(ws, "st_b", call_body, plane_inbox)
+  canc_ask.cancel_flag().store(1)
+  let canc_job = PeerConnectCall::{
+    feishu_ticket: None,
+    ask: canc_ask,
+    data,
+    here,
+    home: Some(ws),
+    stop: host_runtime::CancelToken::new(),
+    deadline_ms: clock_monotonic_us() / 1000L + PEER_CONNECT_CALL_WAIT_MS,
+    uploads: Mutex::new(Map::new()),
+    stands: Mutex::new(Map::new()),
+    slack_answered: SlackAnswered::new(),
+    groups: host_connects::GroupBridge::new(),
+  }
+  canc_job.run(w)
   // Confirm zero items were even enqueued (nothing could call begin() or send).
   let queued = inbox.waiting()
   pcv2_ck(queued.length() == 0, "expected zero enqueued items, got " + queued.length().to_string())

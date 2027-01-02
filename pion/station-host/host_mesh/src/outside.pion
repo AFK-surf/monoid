@@ -423,6 +423,7 @@ fn Plane::outside_request(self : Plane, q : Exchange, env : station_mesh::PeerRe
   let asked = PeerRequest::{
     workspace: env.workspace, peer: q.peer, request: base_codec::json_stringify(eff_req), raw: raw, spool: spool,
     allow_rig: false, bootstrap_peer: false, outside: true, inbound_controller: false, hub_inbox_scope: None, hub_inbox_required: false, token: token, inbox: self.inbox, cancelled: req_cancelled,
+    received_ms: 0L,
   }
   match queue.try_put(move asked) {
     Some(true) => {

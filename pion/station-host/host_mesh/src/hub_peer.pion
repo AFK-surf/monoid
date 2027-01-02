@@ -1073,6 +1073,7 @@ fn Plane::hub_peer_dispatch(self : Plane, work : HubPeerWork, method : String, r
     allow_rig: false, bootstrap_peer: false, outside: false, inbound_controller: false,
     hub_inbox_scope, hub_inbox_required,
     token, inbox: self.inbox, cancelled: AtomicInt::new(0),
+    received_ms: 0L,
   }
   match dispatch_peer_request(self.net.sinks, method, move ask) {
     Queued => self.hub.inbound.set(token, work)

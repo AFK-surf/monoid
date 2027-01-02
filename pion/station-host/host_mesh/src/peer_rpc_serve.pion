@@ -661,7 +661,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
   q.detach_gate()
   let req_cancelled = AtomicInt::new(0)
   let eff_req = if is_v1_peer_alpn(self.conn_value(q.connection, "alpn")) { strip_v2_only_fields(env.request) } else { env.request }
-  let asked = PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(eff_req),raw:raw,spool:spool,allow_rig:req_is_rig,bootstrap_peer:req_bootstrap,outside:false,inbound_controller:req_inbound_ctrl,hub_inbox_scope:None,hub_inbox_required:false,token:token,inbox:self.inbox,cancelled:req_cancelled}
+  let asked = PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(eff_req),raw:raw,spool:spool,allow_rig:req_is_rig,bootstrap_peer:req_bootstrap,outside:false,inbound_controller:req_inbound_ctrl,hub_inbox_scope:None,hub_inbox_required:false,token:token,inbox:self.inbox,cancelled:req_cancelled, received_ms: clock_monotonic_us() / 1000L}
   match dispatch_peer_request(self.net.sinks, method, move asked) {
     Queued => {
       self.serial = token
@@ -669,7 +669,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
       q.deadline = now + HANDLE_MS
       q.req_cancelled = Some(req_cancelled)
       self.net.waiting.set(token, q)
-      self.pool_watch_stream_stopped(q.stream)
+      self.pool_watch_stream_stopped(q.stream, req_cancelled=Some(req_cancelled))
       return
     }
     Busy => {

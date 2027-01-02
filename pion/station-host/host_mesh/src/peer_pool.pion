@@ -90,7 +90,7 @@ struct PeerPool {
   dialing : Map[String, DialState]
   dials_by_call : Map[Int64, DialState]
   inbound : Map[Int64, InboundConn]
-  stop_watches : Map[Int64, Int64]
+  stop_watches : Map[Int64, (Int64, Option[AtomicInt])]
   busy_replies : Map[Int64, Int64]
   busy_finishes : Map[Int64, Int64]
   draining_reads : Map[Int64, DrainRead]
@@ -638,7 +638,7 @@ fn Plane::pool_completed(self : Plane, d : host_shim::ShellDone, now : Int64, se
     None => ()
   }
   match self.net.pool.stop_watches.get(d.id) {
-    Some(sid) => {
+    Some((sid, req_cancelled)) => {
       let _ = self.net.pool.stop_watches.remove(d.id)
       if d.error == "" {
         let reset = match value {
@@ -646,7 +646,13 @@ fn Plane::pool_completed(self : Plane, d : host_shim::ShellDone, now : Int64, se
           Obj(_) => base_codec::json_get(value, "code") is Some(Num(_, _)) || base_codec::json_get(value, "value") is Some(Num(_, _))
           _ => false
         }
-        if reset { let _ = self.issue(mesh_door::direct_istream_reset(sid, STREAM_STOPPED)) }
+        if reset {
+          match req_cancelled {
+            Some(f) => f.store(1)
+            None => ()
+          }
+          let _ = self.issue(mesh_door::direct_istream_reset(sid, STREAM_STOPPED))
+        }
       }
       return true
     }

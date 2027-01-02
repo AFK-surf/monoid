@@ -320,6 +320,7 @@ fn plugin_connect_post_v2(
     send_wait_ms,
     stop=Some(eff_stop),
     req_cancelled=req_cancelled,
+    deadline_ms=deadline_ms,
     stopped_msg="the plugin " + pid + "'s connect stopped",
     timeout_msg="the plugin " + pid + "'s connect did not answer in time",
   ) {
@@ -362,6 +363,7 @@ fn plugin_connect_edit(ws : String, connect_id : String, channel : String, messa
     thread_id=send_thread,
     stop=Some(eff_stop),
     req_cancelled=req_cancelled,
+    deadline_ms=deadline_ms,
     stopped_msg="the plugin " + pid + "'s connect stopped",
     timeout_msg="the plugin " + pid + "'s connect did not answer in time",
   )
@@ -400,6 +402,7 @@ fn plugin_connect_delete(ws : String, connect_id : String, channel : String, mes
     thread_id=send_thread,
     stop=Some(eff_stop),
     req_cancelled=req_cancelled,
+    deadline_ms=deadline_ms,
     stopped_msg="the plugin " + pid + "'s connect stopped",
     timeout_msg="the plugin " + pid + "'s connect did not answer in time",
   )
@@ -445,7 +448,7 @@ fn plugin_connect_typing(ws : String, connect_id : String, channel : String, thr
   let req = host_plugins::ConnectTypingReq::{ channel, thread_id: send_thread, message_id: eff_message_id, status }
   let timeout_msg = "the plugin " + pid + "'s typing timed out"
   let stopped_msg = "the plugin " + pid + "'s connect stopped"
-  match host_plugins::typing_owned(run.inbox, req, send_wait_ms, stop=Some(eff_stop), req_cancelled=req_cancelled, stopped_msg~, timeout_msg~) {
+  match host_plugins::typing_owned(run.inbox, req, send_wait_ms, stop=Some(eff_stop), req_cancelled=req_cancelled, deadline_ms=deadline_ms, stopped_msg~, timeout_msg~) {
     Ok(()) => Ok(())
     Err(e) => if e == timeout_msg || e == stopped_msg { Ok(()) } else { Err(e) }
   }
@@ -509,6 +512,7 @@ fn plugin_connect_card_v2(
     send_wait_ms,
     stop=Some(eff_stop),
     req_cancelled=req_cancelled,
+    deadline_ms=deadline_ms,
     stopped_msg="the plugin " + pid + "'s connect stopped",
     timeout_msg="the plugin " + pid + "'s connect did not answer in time",
   )

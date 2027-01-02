@@ -494,14 +494,31 @@ test "peer-streams parity: Open starvation evicts connection pre-write and istre
     Ok(Some(r)) => debug_assert(r.unreached && !r.stopped, "pre-write openBi timeout is unreached with stopped=false")
     _ => panic("expected openBi timeout reply")
   }
-  // Server-side istream.stopped completion with numeric code immediately resets stream to free MAX_STREAMS slot.
-  p.pool_watch_stream_stopped(777L)
+  // Server-side istream.stopped completion with numeric code immediately resets stream and flips req_cancelled.
+  let req_c1 = AtomicInt::new(0)
+  p.pool_watch_stream_stopped(777L, req_cancelled=Some(req_c1))
   let mut stop_cid = 0L
   for k in p.net.pool.stop_watches.keys() { stop_cid = k }
   debug_assert(stop_cid != 0L, "stop watch registered")
   let before_reset = pp_count_op(h.front, "reset")
   debug_assert(p.dispatch_endpoint_done(zz_done(stop_cid, "", "1"), 2000L, PP_SECS), "stop watch dispatched")
+  debug_assert(req_c1.load() == 1, "numeric reset flips req_cancelled")
   debug_assert(pp_count_op(h.front, "reset") == before_reset + 1, "server resets abandoned stream immediately")
+  // Object form {"code":...} also resets and flips req_cancelled; non-reset JSON leaves req_cancelled at 0.
+  let req_c2 = AtomicInt::new(0)
+  p.pool_watch_stream_stopped(778L, req_cancelled=Some(req_c2))
+  let mut stop_cid2 = 0L
+  for k in p.net.pool.stop_watches.keys() { stop_cid2 = k }
+  debug_assert(p.dispatch_endpoint_done(zz_done(stop_cid2, "", "{\"code\":2}"), 2001L, PP_SECS), "object stop watch dispatched")
+  debug_assert(req_c2.load() == 1, "object reset flips req_cancelled")
+  debug_assert(pp_count_op(h.front, "reset") == before_reset + 2, "object reset issues stream reset")
+  let req_c3 = AtomicInt::new(0)
+  p.pool_watch_stream_stopped(779L, req_cancelled=Some(req_c3))
+  let mut stop_cid3 = 0L
+  for k in p.net.pool.stop_watches.keys() { stop_cid3 = k }
+  debug_assert(p.dispatch_endpoint_done(zz_done(stop_cid3, "", "{}"), 2002L, PP_SECS), "non-reset stop watch dispatched")
+  debug_assert(req_c3.load() == 0, "non-reset JSON leaves req_cancelled at 0")
+  debug_assert(pp_count_op(h.front, "reset") == before_reset + 2, "non-reset JSON does not reset stream")
 }
 
 test "P1-1: legacy single-stream server without peerPool uses separate connections and never HOL-blocks" (w : World) {

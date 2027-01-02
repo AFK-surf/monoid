@@ -1128,7 +1128,8 @@ fn Remoting::connect_call(self : Remoting, w : World, owner : TurnOwner, connect
   }
   let here = field(self.cloud_state(), "station")
   let ticket = peer_work_ticket(here, request)
-  let deadline_ms = clock_monotonic_us() / 1000L + PEER_CONNECT_CALL_WAIT_MS
+  let base_ms = if req.received_ms > 0L { req.received_ms } else { clock_monotonic_us() / 1000L }
+  let deadline_ms = base_ms + PEER_CONNECT_CALL_WAIT_MS
   let job = PeerConnectCall(PeerConnectCall::{ feishu_ticket: ticket, ask: req, data: self.data, here: here, home: home_workspace(w, self.data), stop: owner.stop, deadline_ms, uploads: self.connect_uploads, stands: self.connect_stands, slack_answered: self.slack_answered, groups: owner.group_bridge })
   if !connect_pool.submit(job) {
     cancel_feishu_work(ticket)

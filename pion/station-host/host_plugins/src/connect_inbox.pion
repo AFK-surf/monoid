@@ -657,10 +657,12 @@ pub fn post_v2_owned(
   markdown_filtered~ : Bool = false,
   stop~ : Option[host_runtime::CancelToken] = None,
   req_cancelled~ : Option[AtomicInt] = None,
+  deadline_ms~ : Int64 = 0L,
   stopped_msg~ : String = "the plugin's connect stopped",
   timeout_msg~ : String = "the plugin's connect did not answer in time",
 ) -> Result[ConnectPostResult, String] {
-  let until_ms = clock_monotonic_us() / 1000L + timeout_ms
+  let local_until = clock_monotonic_us() / 1000L + timeout_ms
+  let until_ms = if deadline_ms > 0L && deadline_ms < local_until { deadline_ms } else { local_until }
   let slot = PostSlot::new(deadline_ms=until_ms, stop=stop, req_cancelled=req_cancelled)
   if !inbox.put(InboxItem::PostV2Owned(req, media_dir, handles, resume, markdown_filtered, slot)) {
     release_staged_media(media_dir, handles)
@@ -702,10 +704,12 @@ pub fn edit_owned(
   thread_id~ : String = "",
   stop~ : Option[host_runtime::CancelToken] = None,
   req_cancelled~ : Option[AtomicInt] = None,
+  deadline_ms~ : Int64 = 0L,
   stopped_msg~ : String = "the plugin's connect stopped",
   timeout_msg~ : String = "the plugin's connect did not answer in time",
 ) -> Result[Unit, String] {
-  let until_ms = clock_monotonic_us() / 1000L + timeout_ms
+  let local_until = clock_monotonic_us() / 1000L + timeout_ms
+  let until_ms = if deadline_ms > 0L && deadline_ms < local_until { deadline_ms } else { local_until }
   let slot : OutboundSlot[Unit] = OutboundSlot::new(deadline_ms=until_ms, stop=stop, req_cancelled=req_cancelled)
   if !inbox.put(InboxItem::EditOwned(channel, message_id, text, thread_id, slot)) {
     return Err("the plugin's connect is not running here")
@@ -721,10 +725,12 @@ pub fn delete_owned(
   thread_id~ : String = "",
   stop~ : Option[host_runtime::CancelToken] = None,
   req_cancelled~ : Option[AtomicInt] = None,
+  deadline_ms~ : Int64 = 0L,
   stopped_msg~ : String = "the plugin's connect stopped",
   timeout_msg~ : String = "the plugin's connect did not answer in time",
 ) -> Result[Unit, String] {
-  let until_ms = clock_monotonic_us() / 1000L + timeout_ms
+  let local_until = clock_monotonic_us() / 1000L + timeout_ms
+  let until_ms = if deadline_ms > 0L && deadline_ms < local_until { deadline_ms } else { local_until }
   let slot : OutboundSlot[Unit] = OutboundSlot::new(deadline_ms=until_ms, stop=stop, req_cancelled=req_cancelled)
   if !inbox.put(InboxItem::DeleteOwned(channel, message_id, thread_id, slot)) {
     return Err("the plugin's connect is not running here")
@@ -738,10 +744,12 @@ pub fn typing_owned(
   timeout_ms : Int64,
   stop~ : Option[host_runtime::CancelToken] = None,
   req_cancelled~ : Option[AtomicInt] = None,
+  deadline_ms~ : Int64 = 0L,
   stopped_msg~ : String = "the plugin's connect stopped",
   timeout_msg~ : String = "the plugin's connect did not answer in time",
 ) -> Result[Unit, String] {
-  let until_ms = clock_monotonic_us() / 1000L + timeout_ms
+  let local_until = clock_monotonic_us() / 1000L + timeout_ms
+  let until_ms = if deadline_ms > 0L && deadline_ms < local_until { deadline_ms } else { local_until }
   let slot : OutboundSlot[Unit] = OutboundSlot::new(deadline_ms=until_ms, stop=stop, req_cancelled=req_cancelled)
   if !inbox.put(InboxItem::TypingOwned(req, slot)) {
     return Err("the plugin's connect is not running here")
@@ -755,10 +763,12 @@ pub fn card_v2_owned(
   timeout_ms : Int64,
   stop~ : Option[host_runtime::CancelToken] = None,
   req_cancelled~ : Option[AtomicInt] = None,
+  deadline_ms~ : Int64 = 0L,
   stopped_msg~ : String = "the plugin's connect stopped",
   timeout_msg~ : String = "the plugin's connect did not answer in time",
 ) -> Result[Unit, String] {
-  let until_ms = clock_monotonic_us() / 1000L + timeout_ms
+  let local_until = clock_monotonic_us() / 1000L + timeout_ms
+  let until_ms = if deadline_ms > 0L && deadline_ms < local_until { deadline_ms } else { local_until }
   let slot : OutboundSlot[Unit] = OutboundSlot::new(deadline_ms=until_ms, stop=stop, req_cancelled=req_cancelled)
   if !inbox.put(InboxItem::CardV2Owned(req, slot)) {
     return Err("the plugin's connect is not running here")
@@ -784,10 +794,12 @@ pub fn media_download_owned(
   timeout_ms : Int64,
   stop~ : Option[host_runtime::CancelToken] = None,
   req_cancelled~ : Option[AtomicInt] = None,
+  deadline_ms~ : Int64 = 0L,
   stopped_msg~ : String = "plugin media download stopped",
   timeout_msg~ : String = "plugin media download failed or timed out",
 ) -> Result[ConnectMediaResult, String] {
-  let until_ms = clock_monotonic_us() / 1000L + timeout_ms
+  let local_until = clock_monotonic_us() / 1000L + timeout_ms
+  let until_ms = if deadline_ms > 0L && deadline_ms < local_until { deadline_ms } else { local_until }
   let slot = MediaDownloadSlot::new(media_dir, deadline_ms=until_ms, stop=stop, req_cancelled=req_cancelled)
   if !inbox.put(InboxItem::MediaDownloadOwned(file_json, max_bytes, slot)) {
     return Err("the plugin's connect is not running here")
