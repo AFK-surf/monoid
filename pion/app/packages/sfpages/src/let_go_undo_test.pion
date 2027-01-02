@@ -235,7 +235,7 @@ test "a card of questions let go of and asked again: what was picked in it still
 }
 
 ///|
-test "a card let go of whose station cannot take it back, or that can be asked again no more: 已忽略 alone; the chat not reached, 撤销 goes and comes back with it" {
+test "a card let go of whose station cannot take it back, or that can be asked again no more: 已忽略 alone; the chat not reached, 撤销 goes and comes back with it; another asked since, it stays" {
   for comma in [true, false] {
     let at = if comma { "Comma's look" } else { "the old look" }
     rows_reset()
@@ -262,10 +262,66 @@ test "a card let go of whose station cannot take it back, or that can be asked a
     // another asked since
     view.set(dec_view(back=9.0))
     settle()
-    if t.find("已忽略") is Option::None || lgu_offers(t, "撤销") { panic(at + ": 撤销 once another was asked") }
+    if t.find("已忽略") is Option::None || !lgu_offers(t, "撤销") { panic(at + ": no 撤销 once another was asked") }
   }
   sf::set_comma_look(false)
   rows_reset()
+}
+
+///|
+test "two requests of a chat wait at once, each saying its own: 撤销 under the one let go of though the next is the one its chat is told of, which is asked as it was; asked again, the first is let go of beside it once more" {
+  for comma in [true, false] { for undo in [true, false] {
+    let at = (if comma { "Comma's look" } else { "the old look" }) + (if undo { "" } else { ", an older station" })
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let src = dec_src(signals::signal(Option::None), calls, held=held)
+    let requests = lgu_requests()
+    let of = fn(i : Int, gone : Bool) -> sfbase::Message {
+      let seq = [8L, 12L][i]
+      sfbase::Message::{ ..(requests[i].1)(gone), seq: seq.to_double(), seq_i64: seq, ts: seq.to_string() }
+    }
+    let first = signals::signal(of(0, true))
+    let next = signals::signal(of(1, false))
+    let t = dec_new(390.0, if undo { dec_still(back=12.0) } else { dec_still() }, h=900.0, fn(f, here) {
+      sf::set_comma_look(comma)
+      for m in [first, next] {
+        agent_said_node(f, src, here, fn() { "m:ts" + m.get().ts }, fn() { row_side(390.0) }, fn() { 0.0 }, fn() { m.get() }) |> ignore
+      }
+    })
+    // what may be pressed of the two, from the top down
+    let offers = fn(said : String, when : String) {
+      t.run_for(msg_part_leave_ms + ui::move_most_ms)
+      let keys = collections::arr_filter(t.all(.Button), fn(b) { b.label == "忽略" || b.label == "撤销" })
+      collections::arr_sort_by(keys, fn(a, b) { a.rect.1.compare(b.rect.1) })
+      let now = collections::arr_map(keys, fn(b) { b.label }).join(", ")
+      if now != said { panic(at + ": " + now + " " + when) }
+    }
+    if !undo {
+      offers("忽略", "where no ignore can be taken back")
+      if t.find("已忽略") is Some(_) { panic(at + ": said under what cannot be asked again") }
+      continue
+    }
+    offers("撤销, 忽略", "as the first was let go of")
+    t.click(.Button, label="撤销")
+    offers("忽略, 忽略", "as it is asked again")
+    (held[0])(lgu_done())
+    first.set(of(0, false))
+    offers("忽略, 忽略", "once the core says so")
+    let up = t.all(.Button, label="忽略")[0].rect
+    t.tap(up.0 + up.2 / 2.0, up.1 + up.3 / 2.0)
+    offers("撤销, 忽略", "as it is let go of beside the next")
+    (held[1])(lgu_done())
+    first.set(of(0, true))
+    offers("撤销, 忽略", "once the core says that")
+    let told = collections::arr_map(lgu_calls(calls), fn(c) { (if settings::flag(Some(c), "undo") { "asked" } else { "let go of" }) + (if settings::number(Some(c), "seq") == 8.0 { "" } else { ", not the first" }) }).join(", ")
+    if told != "asked, let go of" || let_go_said.length() != 0 { panic(at + ": " + told + "; or held after the core's word") }
+  } }
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
 }
 
 ///|
@@ -627,6 +683,45 @@ test "Comma's look: whom a request waits for on its card's last line, 忽略 at 
     m.set(sfbase::Message::{ ..said(false), asked: false })
     if lgu_room(t) >= below || lgu_says(t) { panic(name + ": a colleague's, and said the viewer's, or its room left") }
   }
+  sfbase::plugins_feature.set(feature)
+  sf::set_comma_look(false)
+  rows_reset()
+  decision_reply_reset()
+}
+
+///|
+test "Comma's look: what admins alone may answer says whom it waits on, to the member told of it as they began the chat or are named: 忽略 at that line's end, 已忽略 and 撤销 there once let go of; and the card, why it has nothing to press; to a member not asked, as before" {
+  let feature = sfbase::plugins_feature.get()
+  sfbase::plugins_feature.set(true)
+  for card in lgu_requests() { for words in ["待管理员决策", "指定的人不能批准，让 agent 改找管理员"] {
+    let (name, said) = card
+    if name != "plugin" && name != "station" { continue }
+    let of = fn(gone : Bool) -> sfbase::Message {
+      let m = said(gone)
+      sfbase::Message::{ ..m, card: collections::opt_map(m.card, fn(c) { sfbase::Card::{ ..c, assignee: "zhou@example.com", assignee_text: Some(words), assignee_other: true } }) }
+    }
+    let at = name + ", " + words
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let m = signals::signal(of(false))
+    let t = lgu_post(dec_src(signals::signal(Option::None), [], held=held), fn() { m.get() }, true, dec_still(back=of(false).seq), answered=true)
+    lgu_room(t) |> ignore
+    let wrong = lgu_last_line(t, words, "忽略")
+    if wrong != "" || t.find("待你决策") is Some(_) { panic(at + ": " + wrong + "; or said to be the viewer's") }
+    t.click(.Button, label="忽略")
+    (held[0])(lgu_done())
+    m.set(of(true))
+    lgu_room(t) |> ignore
+    let wrong = lgu_last_line(t, "已忽略", "撤销")
+    if wrong != "" || t.find(words) is Some(_) { panic(at + ", let go of: " + wrong) }
+    // (a station's card says by itself whom it waits on, to who has nothing to press there)
+    m.set(sfbase::Message::{ ..of(false), asked: false })
+    lgu_room(t) |> ignore
+    let times = collections::arr_filter(t.words(), fn(x) { x.0 == words }).length()
+    if lgu_says(t) || times != (if name == "station" { 1 } else { 0 }) { panic(at + ": a member not asked is told \{times} times, or may let go of it") }
+  } }
   sfbase::plugins_feature.set(feature)
   sf::set_comma_look(false)
   rows_reset()

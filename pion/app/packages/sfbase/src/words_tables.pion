@@ -1502,6 +1502,9 @@ let words_keys : String =
 "web-main.logins.pasteCode\u{1e}" +
 "web-main.logins.pasteLead\u{1e}" +
 "web-main.logins.signIn\u{1e}" +
+"web-main.logins.stopGo\u{1e}" +
+"web-main.logins.stopText\u{1e}" +
+"web-main.logins.stopTitle\u{1e}" +
 "web-main.logins.unread\u{1e}" +
 "web-main.logins.waitingBrowser\u{1e}" +
 "web-main.machine.this\u{1e}" +
@@ -7645,6 +7648,9 @@ let zh_packed : String =
 "粘贴登录码\u{1e}" +
 "在 {domain} 登录，把页面给的码贴到下面\u{1e}" +
 "在浏览器里登录\u{1e}" +
+"停止登录\u{1e}" +
+"{who}。停止后要再登录，得让 agent 重新发起。\u{1e}" +
+"停止这次登录？\u{1e}" +
 "读不到这次登录，稍后再打开这个对话看看\u{1e}" +
 "正在等待浏览器\u{1e}" +
 "本机\u{1e}" +
@@ -13788,6 +13794,9 @@ let zh_tw_packed : String =
 "貼上登入碼\u{1e}" +
 "在 {domain} 登入，把頁面給的碼貼到下面\u{1e}" +
 "在瀏覽器裡登入\u{1e}" +
+"停止登入\u{1e}" +
+"{who}。停止後要再登入，得讓 agent 重新發起。\u{1e}" +
+"停止這次登入？\u{1e}" +
 "讀不到這次登入，稍後再開啟這個對話看看\u{1e}" +
 "正在等待瀏覽器\u{1e}" +
 "本機\u{1e}" +
@@ -19931,6 +19940,9 @@ let en_packed : String =
 "Paste the code\u{1e}" +
 "Sign in at {domain}, then paste the code it gives below\u{1e}" +
 "Sign in in the browser\u{1e}" +
+"Stop the login\u{1e}" +
+"{who}. To log in after that, ask the agent to start it again.\u{1e}" +
+"Stop this login?\u{1e}" +
 "Could not read this login. Open this chat again later.\u{1e}" +
 "Waiting for the browser\u{1e}" +
 "this machine\u{1e}" +
@@ -26074,6 +26086,9 @@ let ja_packed : String =
 "コードを貼り付け\u{1e}" +
 "{domain} でサインインし、表示されたコードを下に入力してください\u{1e}" +
 "ブラウザでサインイン\u{1e}" +
+"ログインを中止\u{1e}" +
+"{who}。中止後にログインするには、agent に再度開始するよう依頼してください。\u{1e}" +
+"このログインを中止しますか？\u{1e}" +
 "このログインを読み込めませんでした。しばらくしてからこのチャットを開き直してください。\u{1e}" +
 "ブラウザの操作を待機中\u{1e}" +
 "このマシン\u{1e}" +
@@ -32217,6 +32232,9 @@ let ko_packed : String =
 "로그인 코드 붙여넣기\u{1e}" +
 "{domain}에서 로그인한 뒤 페이지에 표시된 코드를 아래에 붙여넣으세요\u{1e}" +
 "브라우저에서 로그인\u{1e}" +
+"로그인 중지\u{1e}" +
+"{who}. 중지한 뒤 로그인하려면 agent에게 다시 시작해 달라고 요청하세요.\u{1e}" +
+"이 로그인을 중지할까요?\u{1e}" +
 "이 로그인 정보를 읽을 수 없습니다. 잠시 후 이 대화를 다시 열어 보세요.\u{1e}" +
 "브라우저 대기 중\u{1e}" +
 "이 기기\u{1e}" +

@@ -981,6 +981,12 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
   }
 }
 
+/// Whether the viewer let go of what the post `seq` asks, as its station last told their marks (`station_mark_change`).
+fn PublishProjectStepper::let_go_kept(self : PublishProjectStepper, seq : Int64) -> Bool {
+  let mark = [sql::SqlParam::Text(self.station), sql::SqlParam::Text("dismissed"), sql::SqlParam::Text(self.thread_i64.to_string() + ":" + seq.to_string())]
+  store::row_typed(self.db, "SELECT v FROM shared_mark WHERE station = ? AND kind = ? AND k = ?", mark, fn(r) { r.col_text(0) }) is sql::SqlResult::Ok(Some(_))
+}
+
 fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult[core_bus::TypedChatView] {
   match self.message_memo { Some(m) => { m.items = self.kept; m.edits = self.merged; m.times = self.times_kept; m.names = self.names }; None => () }
   let messages = self.messages
@@ -1080,7 +1086,17 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
     (Some(_), None) => Some(None)
     _ => None
   }
-  if self.has_any_card { cards_in_messages(messages, pending, sending, self.lang, pending_system=row_system, sending_raw~) }
+  // (the viewer's requests the row does not say, a newer one waiting: each let go of and asked again as the row's is)
+  let earlier : Array[Int64] = []
+  let beside = fn(card : core_bus::TypedMessageCard, seq : Int64) -> Option[Bool] {
+    if !(row_now is Some(row) && request_asks_viewer(card, row, me, self.reads.members)) { return None }
+    let ov = self.chat_row_ov
+    let let_go = ov.dismissed.contains(seq) || (!ov.asked_again.contains(seq) && self.let_go_kept(seq))
+    if !let_go && self.eff_archived_bool { return None }
+    earlier.push(seq)
+    Some(let_go)
+  }
+  if self.has_any_card { cards_in_messages(messages, pending, sending, self.lang, pending_system=row_system, sending_raw~, beside~) }
   let under = if self.has_any_install { blocked_under(messages) } else { messages }
   let held = mark_stopped_chat(under, self.chat_agents_raw, self.stops, self.notice_ctx, self.lang, agents_out=self.chat_agents_out)
   let failure = if self.has_any_notice && !self.eff_archived_bool && self.reads.failure_dismissed.is_some() {
@@ -1154,7 +1170,11 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
   }
   let need = chat_need_state(row_now.unwrap_or(self.chat_doc), me, self.reads.members, self.chat_agents_raw, self.chat_agents_out, shown_messages, outbox_out, answered, self.lang, self.eff_archived_bool, outbox_raw~)
   let ask_back = if store::station_has_capability(self.notice_ctx.overview, "undismiss") {
-    match decision { Some(d) => if asks_me { Some(d.seq) } else { None }; None => need.asked }
+    match decision {
+      Some(d) if asks_me => Some(d.seq)
+      Some(_) => if earlier.length() > 0 { Some(earlier[0]) } else { None }
+      None => need.asked
+    }
   } else { None }
   let ask_clear = finish_chat_asks(need, asks, ask_back, shown_messages, outbox_out.length() > 0, self.newer, self.lang)
   let classified = match self.chat_doc { base_codec::Json::Obj(_) => self.chat_doc; _ => self.thread_json }

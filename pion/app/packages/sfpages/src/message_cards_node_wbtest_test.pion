@@ -524,6 +524,48 @@ test "a login's card under its post, in Comma's look: 取消登录 alone puts aw
 }
 
 ///|
+test "a login's card called off: a colleague's asks first, saying whom it waits for, and goes once at 停止登录; the viewer's own at once; ended as it is asked, nothing is left to call off" {
+  let whose = card_login_post(who="待 周明 决策")
+  let theirs = sfbase::Message::{ ..whose, card: collections::opt_map(whose.card, fn(c) { sfbase::Card::{ ..c, assignee_other: true } }) }
+  for comma in [true, false] {
+    // (its post; what is pressed as it is asked, "" where it is not; whether it ends meanwhile; how often it is called off)
+    for c in [
+      ("the viewer's own", card_login_post(who="待你决策", asked=true), "", false, 1),
+      ("a colleague's", theirs, "停止登录", false, 1),
+      ("a colleague's, left as it is", theirs, "取消", false, 0),
+      ("a colleague's, over by then", theirs, "停止登录", true, 0),
+    ] {
+      let (name, m, press, ends, times) = c
+      let at = (if comma { "Comma's look, " } else { "the old look, " }) + name
+      sf::presenters_reset()
+      rows_reset()
+      let calls : Array[(String, codec::Json)] = []
+      let login = signals::signal(card_login(true, "browser"))
+      let base = card_login_src(Option::None, calls=calls)
+      let src = sfbase::Source::{ ..base, topic_read: fn(topic, params) {
+        if topic == "machineLogin" { sfbase::Topic::{ value: Some(login.get()), error: Option::None, version: 1 } } else { (base.topic_read)(topic, params) }
+      } }
+      let t = card_new(390.0, src, fn() { m }, body=Some(fn(b, here, core) { message_decision_node(b, src, here, fn() { m }, core=core) }), begun=fn() { sf::set_comma_look(comma) })
+      let made = fn() { collections::arr_filter(calls, fn(c) { c.0 == "machineLogin.cancel" }).length() }
+      t.run_for(ui::move_most_ms)
+      t.click(.Button, label="取消登录")
+      t.run_for(ui::move_most_ms)
+      if press != "" {
+        if made() != 0 { panic(at + ": called off before it is asked") }
+        if t.find("停止这次登录？") is Option::None || t.find("待 周明 决策。停止后要再登录，得让 agent 重新发起。") is Option::None { panic(at + ": not asked, or not whom it waits for") }
+        if ends { login.set(card_login(false, "done")) }
+        t.click(.Button, label=press)
+        t.run_for(ui::move_most_ms)
+      }
+      if made() != times { panic(at + ": called off " + made().to_string() + " times") }
+    }
+  }
+  sf::set_comma_look(false)
+  sf::presenters_reset()
+  rows_reset()
+}
+
+///|
 /// chat-phone's post asking for the viewer's phone, decided as `state` says ("": waiting; granted, denied, ended), its
 /// station holding it as `link` says once granted; `lasts`: the longest its owner lets it be granted for; `theirs`:
 /// another's to answer (陈's).

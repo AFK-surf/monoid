@@ -559,10 +559,11 @@ fn login_field(key : String) -> ui::Field {
 ///|
 /// Login `id` of `station` as its card (login_card's, as nodes of a page made once), all of it as the core says it now:
 /// nothing for one it does not know; ended, one quiet line; else its title, its × where it may be finished here, what
-/// to do now and its step (a code to paste back, its field). `marked`, `place`: login_card's. The chat's card is the
-/// old view's till its page is made once.
-pub fn login_card_node(p : view::View, core : settings::Core, station : String, id : String, marked? : Bool, place? : String, read_only? : Bool) -> Unit {
+/// to do now and its step (a code to paste back, its field). `marked`, `place`: login_card's; `before_cancel`: its × goes
+/// through it, which may ask first. The chat's card is the old view's till its page is made once.
+pub fn login_card_node(p : view::View, core : settings::Core, station : String, id : String, marked? : Bool, place? : String, read_only? : Bool, before_cancel? : (() -> Unit) -> Unit) -> Unit {
   let read_only = read_only.unwrap_or(false)
+  let before_cancel = before_cancel.unwrap_or(fn(go) { go() })
   let marked = match marked { Some(v2) => v2, None => false }
   let place = match place { Some(v2) => v2, None => "chat" }
 
@@ -601,7 +602,10 @@ pub fn login_card_node(p : view::View, core : settings::Core, station : String, 
         login_active_node(card, core, station, l, fn() { settings::flag(all(), "canRelay") }, place, now)
       }, loc="src/sfpages/login_card.pion@stillfail")
       2 =>
-      sfbase::login_step_card_node(x, title, in_sheet=in_sheet, glass=glass, marked=marked, cancel=(fn() { login_cancelling(core, station, shown_id()) }, fn() { login_cancel_now(core, station, signals::untracked(shown_id)) }), fn(card) { login_active_node(card, core, station, l, fn() { settings::flag(all(), "canRelay") }, place, now) }, loc="src/sfpages/login_card.pion@stillfail")
+      sfbase::login_step_card_node(x, title, in_sheet=in_sheet, glass=glass, marked=marked, cancel=(fn() { login_cancelling(core, station, shown_id()) }, fn() {
+        // (ended meanwhile, as it was asked: nothing is left to call off)
+        before_cancel(fn() { if signals::untracked(fn() { settings::flag(l(), "active") }) { login_cancel_now(core, station, signals::untracked(shown_id)) } })
+      }), fn(card) { login_active_node(card, core, station, l, fn() { settings::flag(all(), "canRelay") }, place, now) }, loc="src/sfpages/login_card.pion@stillfail")
       4 =>
       sfbase::login_step_card_node(x, title, in_sheet=in_sheet, glass=glass, marked=marked, fn(card) {
         // (by the one it made: its step's press is a function made with it, no value to compare)

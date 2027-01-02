@@ -174,9 +174,9 @@ fn decision_asked(here : MessageNodeHere, m : sfbase::Message) -> Bool {
 }
 
 ///|
-/// Whether what post `seq` asks can be asked again once let go of (撤销).
-fn asks_again(here : MessageNodeHere, seq : Double) -> Bool {
-  (here.view)().ask_back == Some(seq)
+/// Whether what a post of the chat asks the viewer can be asked again once let go of (撤销).
+fn asks_again(here : MessageNodeHere) -> Bool {
+  (here.view)().ask_back is Some(_)
 }
 
 ///|
@@ -189,7 +189,7 @@ fn asks_here(here : MessageNodeHere, m : sfbase::Message) -> Asks {
   let gone = decision_let_go(here, m)
   match decision_asks(m) {
     Asks::Alone if !decision_asked(here, m) && !(gone && here.picture is Option::None) => Asks::Nothing
-    Asks::Nothing if m.card is Some(_) && (if gone { asks_again(here, m.seq) } else { decision_asked(here, m) }) =>
+    Asks::Nothing if m.card is Some(_) && (if gone { asks_again(here) } else { decision_asked(here, m) }) =>
     if plugin_waits(m) { .PluginOff } else { Asks::Alone }
     asks => asks
   }
@@ -366,13 +366,25 @@ fn decision_shut(here : MessageNodeHere) -> String {
 }
 
 ///|
-/// A card another member is to decide answered by the viewer (`go`): asked first, lightly, so one press does not answer
-/// in their place by mistake; any other goes at once.
-fn decision_for_other(m : sfbase::Message, go : () -> Unit) -> Unit {
+/// What the viewer does (`go`) with a card another member is to decide: asked first, lightly (`title`, `words` of whom it
+/// waits for, `act`), so one press does not act in their place by mistake; any other goes at once.
+fn other_asked_first(m : sfbase::Message, title : String, words : (String) -> String, act : String, go : () -> Unit) -> Unit {
   match m.card {
-    Some(c) if c.assignee_other => sf::confirm(sf::t("web-main.decisions.otherTitle"), sf::t("web-main.decisions.otherText", args=[("who", c.assignee_text.unwrap_or(c.assignee))]), sf::t("web-main.decisions.otherGo"), go)
+    Some(c) if c.assignee_other => sf::confirm(title, words(c.assignee_text.unwrap_or(c.assignee)), act, go)
     _ => go()
   }
+}
+
+///|
+/// A card answered by the viewer (`go`), another member's to decide or not (other_asked_first).
+fn decision_for_other(m : sfbase::Message, go : () -> Unit) -> Unit {
+  other_asked_first(m, sf::t("web-main.decisions.otherTitle"), fn(who) { sf::t("web-main.decisions.otherText", args=[("who", who)]) }, sf::t("web-main.decisions.otherGo"), go)
+}
+
+///|
+/// A login called off by the viewer (`go`), another member's to finish or not (other_asked_first).
+fn login_stop_for_other(m : sfbase::Message, go : () -> Unit) -> Unit {
+  other_asked_first(m, sf::t("web-main.logins.stopTitle"), fn(who) { sf::t("web-main.logins.stopText", args=[("who", who)]) }, sf::t("web-main.logins.stopGo"), go)
 }
 
 ///|
@@ -479,7 +491,7 @@ fn decision_login_node(v : view::View, src : sfbase::Source, here : MessageNodeH
           })
           |> ignore
         }
-        login_card_node(c, core, at.0, at.1, read_only=locked)
+        login_card_node(c, core, at.0, at.1, read_only=locked, before_cancel=fn(go) { login_stop_for_other(m(), go) })
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
     ask_line_node(b, src, here, m, who, shown=fn() { !(comma && stands() > 1) })
@@ -526,7 +538,7 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
     }
     // (what was picked and written in it goes with it; let go of, not before the core took it, as it is back where that
     // fails, nor while it can be asked again)
-    let let_go_held = fn() { let_go_of() && (asks_again(here, m().seq) || (let_go_last(here, m().seq) is Some(s) && !s.answered)) }
+    let let_go_held = fn() { let_go_of() && (asks_again(here) || (let_go_last(here, m().seq) is Some(s) && !s.answered)) }
     rooms.reacts(fn() { settled() && !let_go_held() }, at_start=true, fn(over) { if over { clear_card_drafts() } })
     cut_as_it_opens(rooms, settled)
     rooms.pick(settled, leave=msg_part_leave_ms, fn(side, is_settled) {
@@ -626,7 +638,7 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
       } else {
         // (in their place: let go of, that and 撤销 while it can be asked again; else how it went, where the core says it.
         // Asked again, it leaves as it was)
-        let can_undo = said_while(settled, fn() { let_go_of() && asks_again(here, m().seq) })
+        let can_undo = said_while(settled, fn() { let_go_of() && asks_again(here) })
         let outcome = said_while(settled, outcome)
         side.show(can_undo, fn(s) {
           sf::style_node(s, fn() { decision_box() }, loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -3258,7 +3270,7 @@ fn ask_line_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m
     if !shown() {
       ""
     } else if gone() {
-      if asks_again(here, m().seq) { sf::t("web-main.decisions.dismissed") } else { "" }
+      if asks_again(here) { sf::t("web-main.decisions.dismissed") } else { "" }
     } else if !comma {
       ""
     } else if asked() && who() == "" {

@@ -19,7 +19,8 @@ pub fn notice_body_chars() -> Int { 140 }
 /// How a row stood when last looked at (`Seen`). `told`: the message its agent's need without a card asks with (its
 /// `need`) that was last told, or there when its station was first looked at: one that still waits is not told again.
 /// `let_go`: the one the viewer let go of last: asked again (`undismiss`), it is no news. `asked`: the latest message they
-/// know of: told of it by its card or by their name in it, or let go of what it asks.
+/// know of: told of it by its card or by their name in it, or let go of what it asks. `cards`: those it asked with before
+/// the one it asks with now: asked with again, the newer one over first, such a card is no news.
 pub struct NoticeSeen {
   state : Option[String]
   seq : Int64
@@ -29,6 +30,7 @@ pub struct NoticeSeen {
   mut let_go : Option[Double]
   mut mentioned_seq : Int64
   mut asked : Int64
+  cards : Array[Int64]
 }
 
 /// A row that changed (`Changed`): as it was and as it is (none: not there).
@@ -306,6 +308,10 @@ pub fn NoticesHeard::changed_split(self : NoticesHeard, station : String, rows :
         if next.let_go.is_none() { next.let_go = o.let_go }
         next.mentioned_seq = o.mentioned_seq
         if o.asked > next.asked { next.asked = o.asked }
+        if next.decision is Some(now) {
+          for card in o.cards { if card < now { next.cards.push(card) } }
+          if o.decision is Some(card) && card < now { next.cards.push(card) }
+        }
       }
       None => next.mentioned_seq = 0L
     }
@@ -459,12 +465,12 @@ pub fn notice_seen_of(row : base_codec::Json) -> NoticeSeen {
   }
   let (in_card, in_words) = (nh_let_go_seq(card), nh_let_go_seq(base_codec::json_get(row, "need")))
   let seq = nh_last_seq(row)
-  NoticeSeen::{ state: session_state::row_state(session_state::raw_sessions_of_row(row)), seq: seq, decision: decision, pending: false, told: nh_need_seq(row), let_go: nh_need_seq(row, let_go=true), mentioned_seq: nh_named_seq(row, seq), asked: if in_card > in_words { in_card } else { in_words } }
+  NoticeSeen::{ state: session_state::row_state(session_state::raw_sessions_of_row(row)), seq: seq, decision: decision, pending: false, told: nh_need_seq(row), let_go: nh_need_seq(row, let_go=true), mentioned_seq: nh_named_seq(row, seq), asked: if in_card > in_words { in_card } else { in_words }, cards: [] }
 }
 
 /// Nothing of a chat seen.
 fn notice_seen_nothing() -> NoticeSeen {
-  NoticeSeen::{ state: None, seq: 0L, decision: None, pending: false, told: None, let_go: None, mentioned_seq: 0L, asked: 0L }
+  NoticeSeen::{ state: None, seq: 0L, decision: None, pending: false, told: None, let_go: None, mentioned_seq: 0L, asked: 0L, cards: [] }
 }
 
 fn nh_opt_seq(v : Option[base_codec::Json]) -> Int64 {
@@ -764,7 +770,7 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
   match card {
     // (one of somebody else is a message as any other to the rest, whether or not it comes as the turn ends: unlike
     // notices.ts, which tells them nothing then)
-    Some(c) => if asks_me && now.decision.is_some() && now.decision != then.decision && !nh_let_go(card) {
+    Some(c) => if asks_me && now.decision is Some(at) && now.decision != then.decision && !then.cards.contains(at) && !nh_let_go(card) {
       let text = match base_codec::json_get(c, "message") {
         Some(m) => match nh_str(base_codec::json_get(m, "text")) { Some(t) => t; None => "" }
         None => ""
@@ -777,7 +783,9 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
       } else {
         line
       }
-      return Some(("wait", notice_body("wait", "", shown, lang)))
+      // (whoever began the chat is told of what admins alone may answer, as what waits on those)
+      let body = if views::waits_on_managers(row, fn() { members }) { i18n::tr(lang, "core-views.waits_on_admins", args=[("text", shown)]) } else { notice_body("wait", "", shown, lang) }
+      return Some(("wait", body))
     }
     None => ()
   }

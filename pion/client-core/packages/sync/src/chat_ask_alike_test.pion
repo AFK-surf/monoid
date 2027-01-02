@@ -65,11 +65,24 @@ test "a chat's ask is said in the words of the agent that asks it wherever its r
   ch_must(wrong.length() == 0, wrong.join("\n"))
 }
 
-test "a request admins alone answer, in a chat nobody is known to have begun, waits on an admin to any other member, and asks nothing of them" {
-  let row = cal_row([cal_agent("a", "Try the new list", 3)], card=CD_PLUGIN, whose="")
-  for c in [("member", "等管理员处理：", "-"), ("viewer", "等管理员处理：", "-"), ("admin", "需要你处理：", "待你决定 · Is the new list right?"), ("owner", "需要你处理：", "待你决定 · Is the new list right?")] {
-    let said = cal_said(row, role=c.0).split(" | ")
-    ch_must(said[0] == c.1 + "Try the new list" && said[3] == c.2, c.0 + ": " + said[0] + " | " + said[3])
+test "a request admins alone answer waits on them to any other member, and asks nothing of them: but of who began the chat, told of it in the same words" {
+  let (admins, mine) = ("等管理员处理：", "需要你处理：")
+  // (who began the chat, where known, and Lin's part in the workspace: the line in the list, and the notice)
+  for c in [
+    ("", "member", admins, "-"),
+    ("", "viewer", admins, "-"),
+    ("", "admin", mine, "待你决定 · "),
+    ("", "owner", mine, "待你决定 · "),
+    (CD_LIN, "member", admins, admins),
+    (CD_LIN, "viewer", admins, admins),
+    (CD_LIN, "admin", mine, "待你决定 · "),
+  ] {
+    let (whose, role, line, notice) = c
+    for card in [CD_PLUGIN, cd_request("", mode="full")] {
+      let said = cal_said(cal_row([cal_agent("a", "Try the new list", 3)], card~, whose~), role~).split(" | ")
+      let told = if notice == "-" { notice } else { notice + "Is the new list right?" }
+      ch_must(said[0] == line + "Try the new list" && said[3] == told, whose + " " + role + " " + card + ": " + said[0] + " | " + said[3])
+    }
   }
 }
 
@@ -124,7 +137,10 @@ test "whom a card asks is told of it once, not of its message too as the turn en
     told("let go of before the turn ends", [cal_heard(true, asks, 3), cal_heard(true, gone, 3), cal_heard(false, gone, 3)], "wait:3;", "")
     told("let go of before it is heard of, and once more is said", [cal_heard(true, gone, 3), cal_heard(false, gone, 3), cal_heard(false, gone, 4)], "done:4;", "done:4;")
     told("let go of so, and over before the turn ends", [cal_heard(true, gone, 3), cal_heard(true, "", 3), cal_heard(false, "", 3)], "", "")
-    told("under the next, which is over before the turn ends", [cal_heard(true, asks, 3), cal_heard(true, next, 4), cal_heard(true, asks, 4), cal_heard(false, asks, 4)], "wait:3;wait:4;wait:3;", "done:4;")
+    told("under the next, which is over before the turn ends", [cal_heard(true, asks, 3), cal_heard(true, next, 4), cal_heard(true, asks, 4), cal_heard(false, asks, 4)], "wait:3;wait:4;", "done:4;")
+    told("under the next, which is heard of first and is over before the turn ends", [cal_heard(true, next, 4), cal_heard(true, asks, 4), cal_heard(false, asks, 4)], "wait:4;wait:3;", "done:4;")
+    let third = cal_asks(card, at=5)
+    told("under two more, over one after the other before the turn ends", [cal_heard(true, asks, 3), cal_heard(true, next, 4), cal_heard(true, third, 5), cal_heard(true, next, 5), cal_heard(true, asks, 5), cal_heard(false, asks, 5)], "wait:3;wait:4;wait:5;", "done:5;")
     told("after another, its message told while that waited", [cal_heard(true, asks, 3), cal_heard(false, asks, 4), cal_heard(false, next, 4)], "wait:3;done:4;wait:4;", "done:4;")
   }
 }

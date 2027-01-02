@@ -33,9 +33,10 @@ fn cd_request(who : String, mode~ : String = "tasks", over~ : Bool = false) -> S
 let CD_PLUGIN : String = "{\"type\":\"plugin\",\"plugin\":{\"request\":\"pa_1\",\"ws\":\"" + CH_WS + "\",\"kind\":\"install\",\"pluginId\":\"dev.example.ask\",\"version\":\"1.2.0\",\"name\":\"Ask demo\",\"wasmSize\":524288,\"status\":\"pending\"}}"
 let CD_VAULT : String = "{\"type\":\"options\",\"options\":[],\"vault\":{\"request\":\"r1\",\"name\":\"gh\",\"reason\":\"deploy\",\"mode\":\"proxy\",\"hosts\":[\"api.github.com\"]}}"
 
-/// The workspace's members: the viewer, in `role` where its record says one, and Wu.
-fn cd_members(role : String) -> String {
-  "[{\"sub\":\"u-alice\",\"email\":\"lin@example.com\",\"name\":\"Lin\"" + (if role == "" { "" } else { ",\"role\":\"" + role + "\"" }) + "},{\"sub\":\"u-wu\",\"email\":\"wu@example.com\",\"name\":\"Wu\"}]"
+/// The workspace's members: the viewer and Wu, in `role` and `wu` where its record says these.
+fn cd_members(role : String, wu~ : String = "") -> String {
+  let of = fn(role : String) -> String { if role == "" { "" } else { ",\"role\":\"" + role + "\"" } }
+  "[{\"sub\":\"u-alice\",\"email\":\"lin@example.com\",\"name\":\"Lin\"" + of(role) + "},{\"sub\":\"u-wu\",\"email\":\"wu@example.com\",\"name\":\"Wu\"" + of(wu) + "}]"
 }
 
 /// The page of a chat whose agent asks at its message 3, in words or with `card`, and has needed help since. `whose`: who
@@ -46,7 +47,7 @@ fn cd_members(role : String) -> String {
 /// (`reading`), which does not reach the chat's end; `over`: its card is over, so it asks in words;
 /// `finished`: an agent before it finished, and said what; `beside`: what one before it needs too, "" where it does not say;
 /// `author`: whose the post is; `about`: the thread and the post the one asking says it stopped for, where it says; `role`:
-/// the viewer's in the workspace. Its row with what only its menu reads, where `row`.
+/// the viewer's in the workspace, `wu` Wu's. Its row with what only its menu reads, where `row`.
 fn cd_page(
   whose : String,
   card : String = "",
@@ -63,13 +64,14 @@ fn cd_page(
   author : String = "k1",
   about : Option[(Int, Int)] = None,
   role : String = "",
+  wu : String = "",
   row : Bool = false,
   viewer : (String, String) = ("lin@example.com", "u-alice"),
 ) -> base_codec::Json {
   let rt = effect::Runtime::new()
   let db = SimAccountDb::new(rt)
   let core = ch_core(rt, ChStation::new(), backing=Some(db))
-  let ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"" + (if role == "" { "owner" } else { role }) + "\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}],\"members\":" + cd_members(role) + "}"
+  let ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"" + (if role == "" { "owner" } else { role }) + "\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}],\"members\":" + cd_members(role, wu~) + "}"
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(ws), base_codec::json_int64(1000L)])
   // (the account's own, but in this device's own space: no address, `local` its id)
   core.viewer_sub = viewer.1
@@ -292,8 +294,7 @@ test "chat decider: a request owners and admins alone decide is theirs and who b
     ("a station's, to an admin", cd_page(CD_WU, card=full, role="admin"), card + "待 Wu 决策"),
     ("a station's, to an owner", cd_page(CD_WU, card=full, role="owner"), card + "待 Wu 决策"),
     ("a station's, the viewer's part not known", cd_page(CD_WU, card=full), card + "待 Wu 决策"),
-    ("a station's, to a member who began the chat", cd_page(CD_LIN, card=full, role="member"), card + "待你决策"),
-    ("a station's that names a member", cd_page(CD_WU, card=cd_request("lin@example.com", mode="full"), role="member"), card + "待你决策"),
+    ("a station's, to an admin who began the chat", cd_page(CD_LIN, card=full, role="admin"), card + "待你决策"),
     ("a plugin's, to a member", cd_page(CD_WU, card=CD_PLUGIN, role="member"), wait),
     ("a plugin's, to an admin", cd_page(CD_WU, card=CD_PLUGIN, role="admin"), card + "待 Wu 决策"),
     ("one for tasks alone, to a member", cd_page(CD_WU, card=cd_request(""), role="member"), card + "待 Wu 决策"),
@@ -302,6 +303,40 @@ test "chat decider: a request owners and admins alone decide is theirs and who b
     ("a station's in a chat nobody is known to have begun, to a member", cd_page("", card=full, role="member"), admins),
     ("a plugin's in one, to a member", cd_page("", card=CD_PLUGIN, role="member"), admins),
     ("a plugin's in one, to an admin", cd_page("", card=CD_PLUGIN, role="admin"), card + "尚未指定决策人"),
+    ("a station's in an admin's chat, to a member", cd_page(CD_WU, card=full, role="member", wu="admin"), wait),
+  ]
+  let wrong : Array[String] = []
+  for c in cases {
+    let got = cd_said(c.1)
+    if got != c.2 { wrong.push(c.0 + ": " + got) }
+  }
+  ch_must(wrong.length() == 0, wrong.join("\n"))
+}
+
+test "chat decider: what owners and admins alone decide is said to wait on them where it would on a member who may not, who began the chat asked still, and to lead nowhere where it names one" {
+  let full = cd_request("", mode="full")
+  let (named_lin, named_wu) = (cd_request("lin@example.com", mode="full"), cd_request("wu@example.com", mode="full"))
+  let others = "wait | 等管理员处理：Try the new list | end - | back - | bell - | mine false | post - | 待管理员决策, another"
+  let (admins, mine) = ("need | 需要你处理：Try the new list | end - | back 3 | bell - | mine true | post asked | ", "wait | 等管理员处理：Try the new list | end - | back 3 | bell - | mine true | post asked | 待管理员决策, another")
+  let unable = "指定的人不能批准，让 agent 改找管理员, another"
+  let cases : Array[(String, base_codec::Json, String)] = [
+    ("a station's, to the member who began the chat", cd_page(CD_LIN, card=full, role="member"), mine),
+    ("a plugin's, to them", cd_page(CD_LIN, card=CD_PLUGIN, role="member"), mine),
+    ("a station's, to one who only looks who began it", cd_page(CD_LIN, card=full, role="viewer"), mine),
+    ("a station's, to them, written since", cd_page(CD_LIN, card=full, role="member", after=true), mine.replace("bell -", "bell true")),
+    ("a station's, to them, another at work", cd_page(CD_LIN, card=full, role="member", working=true), "- | - | end - | back 3 | bell - | mine true | post asked | 待管理员决策, another"),
+    ("a station's they let go of", cd_page(CD_LIN, card=full, role="member", let_go=true), "- | - | end - | back 3 | bell - | mine - | post let go | 待管理员决策, another"),
+    ("one for tasks alone, to them", cd_page(CD_LIN, card=cd_request(""), role="member"), admins + "待你决策"),
+    ("a vault's, to them", cd_page(CD_LIN, card=CD_VAULT, role="member"), admins + "待你决策"),
+    ("a station's in a member's chat, to another", cd_page(CD_WU, card=full, role="member", wu="member"), others),
+    ("a plugin's in one, to another", cd_page(CD_WU, card=CD_PLUGIN, role="member", wu="member"), others),
+    ("a station's in a member's chat, to an admin", cd_page(CD_WU, card=full, role="admin", wu="member"), admins + "待管理员决策"),
+    ("a plugin's in one, to an owner", cd_page(CD_WU, card=CD_PLUGIN, role="owner", wu="member"), admins + "待管理员决策"),
+    ("one for tasks alone in a member's chat, to another", cd_page(CD_WU, card=cd_request(""), role="member", wu="member"), admins + "待 Wu 决策"),
+    ("a station's that names a member, to them", cd_page(CD_WU, card=named_lin, role="member"), admins + unable),
+    ("a station's that names a member, to an admin", cd_page(CD_LIN, card=named_wu, role="admin", wu="member"), "wait | 等 Wu 处理：Try the new list | end - | back - | bell - | mine false | post - | " + unable),
+    ("a station's that names an admin, to a member", cd_page(CD_LIN, card=named_wu, role="member", wu="admin"), "wait | 等 Wu 处理：Try the new list | end - | back - | bell - | mine false | post - | 待 Wu 决策, another"),
+    ("a station's that names an admin, to them", cd_page(CD_WU, card=named_lin, role="admin", wu="member"), admins + "待你决策"),
   ]
   let wrong : Array[String] = []
   for c in cases {
