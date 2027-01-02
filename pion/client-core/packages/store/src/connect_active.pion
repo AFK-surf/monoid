@@ -35,7 +35,7 @@ fn connect_active_defs(filling : Bool, prior~ : Bool = false) -> Array[(String, 
   let was = included("old")
   let now = included("new")
   let drop = "DELETE FROM session_connect_active_row WHERE " + was + " AND (station, connect_id, active_at, ord, key) = (" + active_values("old") + ");"
-  let add = "INSERT OR IGNORE INTO session_connect_active_row SELECT " + active_values("new") + " WHERE " + now + ";"
+  let add = "INSERT OR REPLACE INTO session_connect_active_row SELECT " + active_values("new") + " WHERE " + now + ";"
   let table = if filling {
     (name, "CREATE TABLE IF NOT EXISTS session_connect_active_fill (k INTEGER PRIMARY KEY CHECK(k=1), station TEXT, key TEXT) WITHOUT ROWID")
   } else {
@@ -50,10 +50,7 @@ fn connect_active_defs(filling : Bool, prior~ : Bool = false) -> Array[(String, 
   ]
 }
 
-fn connect_active_prior_set_ddl() -> String {
-  let rep = "REPLACE"
-  connect_active_defs(false, prior=true)[3].1.replace(" IF NOT EXISTS", "").replace("INSERT OR IGNORE INTO session_connect_active_row", "INSERT OR " + rep + " INTO session_connect_active_row")
-}
+fn connect_active_prior_set_ddl() -> String { connect_active_defs(false, prior=true)[3].1.replace(" IF NOT EXISTS", "") }
 
 fn connect_active_page(page : String) -> String {
   "INSERT INTO session_connect_active_row SELECT " + active_values("s") + " FROM (SELECT station, key, listed, ord, summary" + page + ") AS s WHERE " + active_listed("s")

@@ -16,7 +16,7 @@ fn count_prior(db : sql::Sql) -> String {
   let current = count_ddl(db, "set")
   let was = count_ddl(db, "drop").split(" BEGIN ")[0].split(" ON session WHEN ")[1]
   let now = count_ddl(db, "put").split(" BEGIN ")[0].split(" ON session WHEN ")[1]
-  let prior = current.split(" WHEN ")[0] + " WHEN (" + was + ") OR (" + now + ") BEGIN " + current.split(" BEGIN ")[1].replace("DO UPDATE SET n = n + excluded.n WHERE excluded.n <> 0;", "DO UPDATE SET n = n + 1;")
+  let prior = current.split(" WHEN ")[0] + " WHEN (" + was + ") OR (" + now + ") BEGIN " + current.split(" BEGIN ")[1]
   mt_exec(db, "DROP TRIGGER session_connect_set; " + prior)
   prior
 }

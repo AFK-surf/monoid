@@ -9306,7 +9306,7 @@ fn sim_answer_queries() -> SimAnswerQueries {
       q_select_1_from_list_where_station_and_list_3: add("SELECT 1 FROM list WHERE station = ? AND list = 'threads'"),
       q_insert_or_ignore_into_list_station_list_values: add("INSERT OR IGNORE INTO list(station, list) VALUES (?1, 'threads'), (?1, 'attachmentRevisions')"),
       q_select_1_from_list_where_station_and_list_4: add("SELECT 1 FROM list WHERE station = ? AND list = 'jobs'"),
-      q_insert_into_list_station_list_confirmed_rev_values_3: add("INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'jobs', NULL, 1) ON CONFLICT (station, list) DO UPDATE SET rev = rev + 1 WHERE list.rev IS NOT list.rev + 1"),
+      q_insert_into_list_station_list_confirmed_rev_values_3: add("INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'jobs', NULL, 1) ON CONFLICT (station, list) DO UPDATE SET rev = rev + 1"),
       q_delete_from_list_where_station_and_list_jobs: add("DELETE FROM list WHERE station = ? AND list = 'jobs'"),
       q_select_thread_json_from_outbox_where_station: add("SELECT thread, json FROM outbox WHERE station = ?"),
       q_sql_outbox_probe: add(store::sql_outbox_probe()),

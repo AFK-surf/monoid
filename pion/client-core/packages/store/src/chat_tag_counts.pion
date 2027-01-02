@@ -18,7 +18,7 @@ fn tag_count_defs(filling : Bool) -> Array[(String, String)] {
   let new_row = tag_counted("new", filling)
   let key = "station = old.station AND tag = old.tag"
   let take = "UPDATE chat_tag_counts SET n = n - 1 WHERE " + key + " AND " + old + "; DELETE FROM chat_tag_counts WHERE " + key + " AND n <= 0;"
-  let add = "INSERT INTO chat_tag_counts (station, tag, n) SELECT new.station, new.tag, 1 WHERE " + new_row + " ON CONFLICT(station, tag) DO UPDATE SET n = n + excluded.n WHERE excluded.n <> 0;"
+  let add = "INSERT INTO chat_tag_counts (station, tag, n) SELECT new.station, new.tag, 1 WHERE " + new_row + " ON CONFLICT(station, tag) DO UPDATE SET n = n + 1;"
   let cols = if filling { ", id" } else { "" }
   let moved = if filling { " OR old.id IS NOT new.id" } else { "" }
   [

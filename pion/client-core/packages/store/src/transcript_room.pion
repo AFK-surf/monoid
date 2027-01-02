@@ -490,7 +490,7 @@ pub fn count_logs_part(db : sql::Sql, rows : Int = COUNT_ROWS_STEP) -> sql::SqlR
       }
       if bytes != 0L {
         match db.run(
-          "INSERT INTO log_bytes (tbl, station, id, bytes) VALUES (?, ?, ?, ?) ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes WHERE excluded.bytes <> 0",
+          "INSERT INTO log_bytes (tbl, station, id, bytes) VALUES (?, ?, ?, ?) ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes",
           params=[tbl, s, id, base_codec::json_int64(bytes)],
         ) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

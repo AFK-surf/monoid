@@ -17,14 +17,14 @@ fn kept_part_triggers() -> Array[(String, String)] {
       #|CREATE TRIGGER part_bytes_was BEFORE INSERT ON part
       #|BEGIN
       #|  INSERT INTO part_bytes (id, bytes) SELECT new.id, -w.length FROM part AS w WHERE w.id = new.id AND w.at = new.at AND w.length = new.length
-      #|      ON CONFLICT (id) DO UPDATE SET bytes = bytes + excluded.bytes WHERE excluded.bytes <> 0;
+      #|      ON CONFLICT (id) DO UPDATE SET bytes = bytes + excluded.bytes;
       #|END
     ),
     ("part_bytes_put",
       #|CREATE TRIGGER part_bytes_put AFTER INSERT ON part
       #|BEGIN
       #|  INSERT INTO part_bytes (id, bytes) SELECT new.id, new.length WHERE true
-      #|      ON CONFLICT (id) DO UPDATE SET bytes = bytes + excluded.bytes WHERE excluded.bytes <> 0;
+      #|      ON CONFLICT (id) DO UPDATE SET bytes = bytes + excluded.bytes;
       #|  DELETE FROM part_bytes WHERE id = new.id AND bytes = 0;
       #|END
     ),
@@ -32,10 +32,10 @@ fn kept_part_triggers() -> Array[(String, String)] {
       #|CREATE TRIGGER part_bytes_set AFTER UPDATE ON part
       #|BEGIN
       #|  INSERT INTO part_bytes (id, bytes) SELECT old.id, -old.length WHERE true
-      #|      ON CONFLICT (id) DO UPDATE SET bytes = bytes + excluded.bytes WHERE excluded.bytes <> 0;
+      #|      ON CONFLICT (id) DO UPDATE SET bytes = bytes + excluded.bytes;
       #|  DELETE FROM part_bytes WHERE id = old.id AND bytes = 0;
       #|  INSERT INTO part_bytes (id, bytes) SELECT new.id, new.length WHERE true
-      #|      ON CONFLICT (id) DO UPDATE SET bytes = bytes + excluded.bytes WHERE excluded.bytes <> 0;
+      #|      ON CONFLICT (id) DO UPDATE SET bytes = bytes + excluded.bytes;
       #|  DELETE FROM part_bytes WHERE id = new.id AND bytes = 0;
       #|END
     ),
@@ -43,7 +43,7 @@ fn kept_part_triggers() -> Array[(String, String)] {
       #|CREATE TRIGGER part_bytes_drop AFTER DELETE ON part
       #|BEGIN
       #|  INSERT INTO part_bytes (id, bytes) SELECT old.id, -old.length WHERE true
-      #|      ON CONFLICT (id) DO UPDATE SET bytes = bytes + excluded.bytes WHERE excluded.bytes <> 0;
+      #|      ON CONFLICT (id) DO UPDATE SET bytes = bytes + excluded.bytes;
       #|  DELETE FROM part_bytes WHERE id = old.id AND bytes = 0;
       #|END
     ),

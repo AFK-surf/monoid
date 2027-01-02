@@ -94,7 +94,8 @@ test "sessions_put_in_burst: unchanged rows skip writes across escapes, repr, an
   spc_put(db, "st1", [s3, s2_mod, s1])
   let w2 = spc_session_writes_since(sh, mark2)
   spc_must(w2.length() == 1, "reorder must issue 1 write, got " + w2.length().to_string())
-  spc_must(w2[0].contains("DO UPDATE SET ord = excluded.ord WHERE "), "moved set must be ord only, got " + w2[0])
+  let session_guard = " WHERE session.listed IS NOT 1 OR session.ord IS NOT excluded.ord OR typeof(session.ord) IS NOT typeof(excluded.ord) OR session.last_active IS NOT excluded.last_active OR typeof(session.last_active) IS NOT typeof(excluded.last_active) OR session.process IS NOT excluded.process OR session.connect IS NOT excluded.connect OR session.archived_at IS NOT excluded.archived_at OR typeof(session.archived_at) IS NOT typeof(excluded.archived_at) OR session.turns IS NOT excluded.turns OR typeof(session.turns) IS NOT typeof(excluded.turns) OR session.summary IS NOT excluded.summary"
+  spc_must(w2[0].ends_with("DO UPDATE SET ord = excluded.ord" + session_guard), "moved set must be ord only, got " + w2[0])
   spc_must(sql::col_double(spc_row(db, "st1", "s3"), 1) < sql::col_double(spc_row(db, "st1", "s2"), 1), "s3 before s2")
   spc_must(sql::col_double(spc_row(db, "st1", "s2"), 1) < sql::col_double(spc_row(db, "st1", "s1"), 1), "s2 before s1")
   sh.dispose()
@@ -184,7 +185,8 @@ test "sessions_put_in_burst: rewrites non-Str, non-canonical, U+FFFD, and wrong-
   let mark1 = sh.ran.length()
   spc_put(db, "st1", [s_plain, s_fffd])
   let w1 = spc_session_writes_since(sh, mark1)
-  spc_must(w1.length() == 1 && w1[0].contains("DO UPDATE SET summary = excluded.summary WHERE "), "mismatched text summary + FFFD must rewrite summary only, got " + w1.length().to_string())
+  let session_guard = " WHERE session.listed IS NOT 1 OR session.ord IS NOT excluded.ord OR typeof(session.ord) IS NOT typeof(excluded.ord) OR session.last_active IS NOT excluded.last_active OR typeof(session.last_active) IS NOT typeof(excluded.last_active) OR session.process IS NOT excluded.process OR session.connect IS NOT excluded.connect OR session.archived_at IS NOT excluded.archived_at OR typeof(session.archived_at) IS NOT typeof(excluded.archived_at) OR session.turns IS NOT excluded.turns OR typeof(session.turns) IS NOT typeof(excluded.turns) OR session.summary IS NOT excluded.summary"
+  spc_must(w1.length() == 1 && w1[0].ends_with("DO UPDATE SET summary = excluded.summary" + session_guard), "mismatched text summary + FFFD must rewrite summary only, got " + w1.length().to_string())
   spc_must(sql::col_text(spc_row(db, "st1", "p"), 11) == "text", "p summary rewritten to text")
   spc_must(sql::col_text(spc_row(db, "st1", "p"), 7) == base_codec::json_stringify(s_plain), "p summary canonical")
 

@@ -47,7 +47,7 @@ fn connect_running_defs(filling : Bool, prior~ : Bool = false) -> Array[(String,
   let ids = "j.type = 'text' AND j.value <> ''"
   let remove = " WHERE " + was + " AND station = old.station AND connect_id IN (SELECT j.value FROM " + connect_ids("old") + " WHERE " + ids + ")"
   let drop = "UPDATE session_connect_running SET n = n - 1" + remove + "; DELETE FROM session_connect_running" + remove + " AND n <= 0;"
-  let add = "INSERT INTO session_connect_running SELECT DISTINCT new.station, j.value, 1 FROM " + connect_ids("new") + " WHERE " + now + " AND " + ids + " ON CONFLICT(station, connect_id) DO UPDATE SET n = n + excluded.n WHERE excluded.n <> 0;"
+  let add = "INSERT INTO session_connect_running SELECT DISTINCT new.station, j.value, 1 FROM " + connect_ids("new") + " WHERE " + now + " AND " + ids + " ON CONFLICT(station, connect_id) DO UPDATE SET n = n + 1;"
   // The fill also depends on the key and the cursor. Keep its triggers unchanged.
   let active = "(" + was + ") OR (" + now + ")"
   let changed = if filling || prior { active } else {
@@ -69,12 +69,12 @@ fn connect_running_defs(filling : Bool, prior~ : Bool = false) -> Array[(String,
 }
 
 fn connect_running_prior_set_ddl() -> String {
-  connect_running_defs(false, prior=true)[3].1.replace(" IF NOT EXISTS", "").replace("DO UPDATE SET n = n + excluded.n WHERE excluded.n <> 0;", "DO UPDATE SET n = n + 1;")
+  connect_running_defs(false, prior=true)[3].1.replace(" IF NOT EXISTS", "")
 }
 
 fn connect_count_page(page : String) -> String {
   "INSERT INTO session_connect_running SELECT station, cid, count(*) FROM (SELECT DISTINCT s.station, s.key, j.value AS cid FROM (SELECT station, key, listed, process, summary" + page +
-  ") AS s CROSS JOIN " + connect_ids("s") + " WHERE " + connect_running("s") + " AND j.type = 'text' AND j.value <> '') GROUP BY station, cid ON CONFLICT(station, connect_id) DO UPDATE SET n = n + excluded.n WHERE excluded.n <> 0"
+  ") AS s CROSS JOIN " + connect_ids("s") + " WHERE " + connect_running("s") + " AND j.type = 'text' AND j.value <> '') GROUP BY station, cid ON CONFLICT(station, connect_id) DO UPDATE SET n = n + excluded.n"
 }
 
 pub fn maint_connect_running(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {

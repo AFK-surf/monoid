@@ -49,7 +49,7 @@ const increment = `ON CONFLICT (${keys.join(", ")}) DO UPDATE SET ${metrics.map(
 export const refillCounts = `${insert}
 SELECT ${[...bucket("c"), ...values("c")].join(", ")}
 FROM chat AS c WHERE ${listed("c")}
-${increment} WHERE ${metrics.map((m) => `excluded.${m} <> 0`).join(" OR ")}`;
+${increment}`;
 
 const oldKey = keys.map((k, i) => `${k} = ${bucket("old")[i]}`).join(" AND ");
 const remove = (guard) => `UPDATE chat_counts SET ${metrics.map((m, i) => `${m} = ${m} - ${values("old")[i]}`).join(", ")}

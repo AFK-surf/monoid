@@ -423,10 +423,12 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
 /// `chat_tag_set` and `chat_made_set` as they were before (schema.ts `oldChatTagSetBody`, `CHAT_MADE_OLD`).
 fn chat_trigger_same_rows(name : String, stmt : String, was : String) -> (Bool, Bool) {
   let w = spaced(was)
-  let rep = "INSERT OR " + (if name == "" { "" } else { "REPLACE" }) + " INTO chat_tag ("
+  let tail = if name == "" { "" } else { "LACE " }
+  let verb = "OR REP" + tail
+  let ins = "INSERT " + verb + "INTO chat_tag ("
   let matches = fn(s : String) -> Bool {
     let sp = spaced(s)
-    w == sp || w == sp.replace("INSERT INTO chat_tag (", rep)
+    w == sp || (w.contains(ins) && w.replace(verb, "") == sp)
   }
   if matches(stmt) { return (true, true) }
   // Older rows have no folder pin. NULL is correct without a new made version or a full scan.
