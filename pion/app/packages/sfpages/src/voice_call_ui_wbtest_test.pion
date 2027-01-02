@@ -739,3 +739,283 @@ test "voice call expanded card dragged to bottom-left stays inside viewport and 
   settings::reset()
   sfbase::reset()
 }
+
+test "voice call minimize resets drag offset and returns pill to default corner" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  sf::set_comma_look(true)
+  let src = sffixture::fixture("chat")
+  let r = sfbase::chat_ref("ws1/dev-station", "sess-voice-min-reset")
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    voice_call_card_node(root, src)
+  }, w=1280.0, h=800.0, dark=false, platform=0)
+  sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+    ..sfbase::voice_call_default_state(),
+    session_id: "vs-min-reset",
+    provider: "codex",
+    ws: "ws1",
+    station: r.station,
+    session: r.session,
+    chat_key: sfbase::voice_call_chat_key(r),
+    chat_title: "Release check",
+    phase: "listening",
+    started_ms: 1000.0,
+  })
+  sfbase::app.nav.push(.Chat(r))
+  voice_call_card_set_minimized(true)
+  t.draw()
+  let default_pr = match vc_sem_rect(t, view::Role::Button, sf::t("web-pages.voiceCall.expand")) {
+    Some(b) => b
+    Option::None => panic("missing default minimized pill")
+  }
+  voice_call_card_set_minimized(false)
+  t.draw()
+  let start_r = match vc_sem_rect(t, view::Role::Region, sf::t("web-pages.voiceCall.title")) {
+    Some(b) => b
+    Option::None => panic("missing expanded card")
+  }
+  // Drag expanded card to bottom-left, then click minimize button.
+  t.drag(start_r.0 + 40.0, start_r.1 + start_r.3 - 10.0, 20.0, 760.0, steps=10)
+  t.draw()
+  let min_btn = match vc_sem_rect(t, view::Role::Button, sf::t("web-pages.voiceCall.minimize")) {
+    Some(b) => b
+    Option::None => panic("missing minimize button")
+  }
+  t.tap(min_btn.0 + min_btn.2 / 2.0, min_btn.1 + min_btn.3 / 2.0)
+  t.draw()
+  if !voice_call_card_minimized() {
+    panic("expected minimize button to collapse card")
+  }
+  let after_pr = match vc_sem_rect(t, view::Role::Button, sf::t("web-pages.voiceCall.expand")) {
+    Some(b) => b
+    Option::None => panic("missing minimized pill after minimize")
+  }
+  if (after_pr.0 - default_pr.0).abs() > 2.0 || (after_pr.1 - default_pr.1).abs() > 2.0 {
+    panic("expected minimized pill to return to default top-right corner: default=(" + default_pr.0.to_string() + "," + default_pr.1.to_string() + ") got=(" + after_pr.0.to_string() + "," + after_pr.1.to_string() + ")")
+  }
+  voice_call_card_set_minimized(false)
+  sfbase::voice_call_reset()
+  sf::set_comma_look(false)
+  settings::reset()
+  sfbase::reset()
+}
+
+test "voice call mobile pill swipe suppresses expand while tap expands" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  sf::set_comma_look(true)
+  let src = sffixture::fixture("chat")
+  let r = sfbase::chat_ref("ws1/dev-station", "sess-voice-mob-swipe")
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    voice_call_card_node(root, src)
+  }, w=390.0, h=844.0, dark=false, platform=1)
+  sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+    ..sfbase::voice_call_default_state(),
+    session_id: "vs-mob-swipe",
+    provider: "codex",
+    ws: "ws1",
+    station: r.station,
+    session: r.session,
+    chat_key: sfbase::voice_call_chat_key(r),
+    chat_title: "Release check",
+    phase: "listening",
+    started_ms: 1000.0,
+  })
+  sfbase::app.nav.push(.Chat(r))
+  voice_call_card_set_minimized(true)
+  t.draw()
+  let pr = match vc_sem_rect(t, view::Role::Button, sf::t("web-pages.voiceCall.expand")) {
+    Some(b) => b
+    Option::None => panic("missing mobile minimized pill")
+  }
+  // Swipe > 6pt must move pill and NOT expand.
+  t.drag(pr.0 + pr.2 / 2.0, pr.1 + pr.3 / 2.0, pr.0 - 80.0, pr.1 + 120.0, steps=10)
+  t.draw()
+  if !voice_call_card_minimized() {
+    panic("swiping mobile minimized pill > 6pt must not expand it")
+  }
+  let moved_pr = match vc_sem_rect(t, view::Role::Button, sf::t("web-pages.voiceCall.expand")) {
+    Some(b) => b
+    Option::None => panic("missing mobile pill after swipe")
+  }
+  if moved_pr.1 <= pr.1 + 20.0 {
+    panic("expected mobile minimized pill to move on swipe")
+  }
+  // Plain tap expands.
+  t.tap(moved_pr.0 + moved_pr.2 / 2.0, moved_pr.1 + moved_pr.3 / 2.0)
+  t.draw()
+  if voice_call_card_minimized() {
+    panic("tapping mobile minimized pill must expand it")
+  }
+  voice_call_card_set_minimized(false)
+  sfbase::voice_call_reset()
+  sf::set_comma_look(false)
+  settings::reset()
+  sfbase::reset()
+}
+
+test "voice call mobile two-row bar pushes floating card below row two" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  sf::set_comma_look(true)
+  let src = sffixture::fixture("chat")
+  let r = sfbase::chat_ref("ws1/dev-station", "sess-voice-mob-bar")
+  let root_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    voice_call_card_node(root, src)
+    root_ref.v = Some(root)
+  }, w=390.0, h=844.0, dark=false, platform=1)
+  sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+    ..sfbase::voice_call_default_state(),
+    session_id: "vs-mob-bar",
+    provider: "codex",
+    ws: "ws1",
+    station: r.station,
+    session: r.session,
+    chat_key: sfbase::voice_call_chat_key(r),
+    chat_title: "Release check",
+    phase: "listening",
+    started_ms: 1000.0,
+  })
+  sfbase::app.nav.push(.Chat(r))
+  voice_call_card_set_minimized(false)
+  t.draw()
+  let base_card = match vc_sem_rect(t, view::Role::Region, sf::t("web-pages.voiceCall.title")) {
+    Some(b) => b
+    Option::None => panic("missing mobile expanded card")
+  }
+  match root_ref.v {
+    Some(v) => voice_call_set_mobile_bar_h(v, 96.0)
+    Option::None => panic("missing root ref")
+  }
+  t.draw()
+  let pushed_card = match vc_sem_rect(t, view::Role::Region, sf::t("web-pages.voiceCall.title")) {
+    Some(b) => b
+    Option::None => panic("missing pushed mobile expanded card")
+  }
+  if pushed_card.1 < 96.0 + 7.5 || pushed_card.1 <= base_card.1 {
+    panic("expected mobile card to sit below 96pt two-row bar: base_y=" + base_card.1.to_string() + " pushed_y=" + pushed_card.1.to_string())
+  }
+  sfbase::voice_call_reset()
+  sf::set_comma_look(false)
+  settings::reset()
+  sfbase::reset()
+}
+
+test "voice call error state stops src.now ticking" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  sf::set_comma_look(true)
+  let base = sffixture::fixture("chat")
+  let now_reads = signals::ref_new(0)
+  let src = sfbase::Source::{ ..base, now: fn() { now_reads.v = now_reads.v + 1; 5000.0 } }
+  let r = sfbase::chat_ref("ws1/dev-station", "sess-voice-err-tick")
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    voice_call_card_node(root, src)
+  }, w=1280.0, h=800.0, dark=false, platform=0)
+  sfbase::voice_call_state.set(sfbase::VoiceCallState::{
+    ..sfbase::voice_call_default_state(),
+    session_id: "",
+    provider: "codex",
+    ws: "ws1",
+    station: r.station,
+    session: r.session,
+    chat_key: sfbase::voice_call_chat_key(r),
+    phase: "error",
+    error_code: "no_codex_account",
+  })
+  sfbase::app.nav.push(.Chat(r))
+  t.draw()
+  let before = now_reads.v
+  t.run_for(3200.0)
+  let after = now_reads.v
+  if after != before {
+    panic("error state must not read src.now on timer ticks: before=" + before.to_string() + " after=" + after.to_string())
+  }
+  sfbase::voice_call_reset()
+  sf::set_comma_look(false)
+  settings::reset()
+  sfbase::reset()
+}
+
+test "voice call native bar icon paths return non-empty distinct phone strokes" {
+  let idle = voice_call_bar_icon_path(false)
+  let active = voice_call_bar_icon_path(true)
+  if idle == "" || active == "" {
+    panic("expected non-empty native bar icon stroke data")
+  }
+  if idle == active {
+    panic("expected distinct native bar icon paths for idle vs active")
+  }
+}
+
+test "voice call multi-workspace isolation hides card from non-owner window" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::set_words(sfbase::fill)
+  sf::set_comma_look(true)
+  let src = sffixture::fixture("chat")
+  let r = sfbase::chat_ref("ws1/dev-station", "sess-voice-ws-iso")
+  let s = sfbase::VoiceCallState::{
+    ..sfbase::voice_call_default_state(),
+    session_id: "vs-ws-iso",
+    provider: "codex",
+    ws: "ws1",
+    station: r.station,
+    session: r.session,
+    chat_key: sfbase::voice_call_chat_key(r),
+    phase: "listening",
+    started_ms: 1000.0,
+  }
+  let _ = ui::Tester::new(fn(_) { }, w=1280.0, h=800.0, platform=0)
+  sfbase::app.picked.set("ws1")
+  if !vc_window_owns_card(src, s, 0, false) {
+    panic("owner workspace ws1 should own its call card")
+  }
+  sfbase::app.picked.set("ws2")
+  if vc_window_owns_card(src, s, 0, false) {
+    panic("non-owner workspace ws2 must not own ws1 call card")
+  }
+  if vc_window_owns_card(src, s, 99, true) {
+    panic("detached lone window not showing the call chat must not own its call card")
+  }
+  sfbase::app.picked.set("ws1")
+  sfbase::voice_call_reset()
+  sf::set_comma_look(false)
+  settings::reset()
+  sfbase::reset()
+}

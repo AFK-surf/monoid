@@ -1,0 +1,182 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "settings"
+import "signals"
+
+struct SwitchRpc {
+  method : String
+  params : codec::Json
+  done : (Result[codec::Json, codec::Json]) -> Unit
+}
+
+fn switch_src(calls : Array[SwitchRpc], prefs_sig : signals::Signal[Option[codec::Json]], profiles_sig : signals::Signal[Option[codec::Json]]) -> Source {
+  let base = made_source(
+    topic=fn(name, _) {
+      if name == "prefs" {
+        prefs_sig.untracked()
+      } else if name == "profiles" {
+        profiles_sig.untracked()
+      } else {
+        Option::None
+      }
+    },
+    call=fn(method, params, done) {
+      calls.push(SwitchRpc::{ method, params, done })
+    },
+  )
+  Source::{ ..base, now: fn() { 1000.0 } }
+}
+
+fn switch_setup_host() -> (String) -> String {
+  let base_said = hostapi::host().app_said
+  hostapi::host().app_said = fn(name) {
+    if name == "speech.capabilities" {
+      "{\"native\":true,\"pcm\":true,\"device\":true}"
+    } else {
+      base_said(name)
+    }
+  }
+  base_said
+}
+
+fn switch_start_active_a(src : Source, calls : Array[SwitchRpc]) -> Unit {
+  voice_call_start(src, "ws1", "ws1/st1", "ck-a", "Chat A", 1.0, session="sess-a", chat_id="cid-a")
+  if calls.length() != 1 || calls[0].method != "voice.start" {
+    panic("expected initial voice.start for A")
+  }
+  (calls[0].done)(Ok(settings::obj([("sessionId", settings::str("vs-a"))])))
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_state.untracked(),
+    phase: "listening",
+  })
+}
+
+fn switch_stop_sids(calls : Array[SwitchRpc]) -> Array[String] {
+  let out : Array[String] = []
+  for c in calls {
+    if c.method == "voice.stop" {
+      out.push(settings::text(Some(c.params), "sessionId"))
+    }
+  }
+  out
+}
+
+fn switch_voice_rpcs(calls : Array[SwitchRpc]) -> Array[SwitchRpc] {
+  collections::arr_filter(calls, fn(c) { c.method == "voice.start" || c.method == "voice.stop" })
+}
+
+fn switch_last_start(calls : Array[SwitchRpc]) -> SwitchRpc {
+  let starts = collections::arr_filter(calls, fn(c) { c.method == "voice.start" })
+  starts[starts.length() - 1]
+}
+
+test "voice switch_missing preserves active call A and remains hangable" {
+  reset()
+  settings::reset()
+  let base_said = switch_setup_host()
+  let calls : Array[SwitchRpc] = []
+  let prefs = signals::signal(Some(settings::obj([("voiceProvider", settings::str("gemini"))])))
+  let profiles : signals::Signal[Option[codec::Json]] = signals::signal(Some(settings::obj([("accounts", codec::Json::Array([]))])))
+  let src = switch_src(calls, prefs, profiles)
+
+  switch_start_active_a(src, calls)
+  let before = switch_voice_rpcs(calls).length()
+  // Switch preference to Codex with zero available accounts, then dial B.
+  prefs.set(Some(settings::obj([("voiceProvider", settings::str("codex"))])))
+  voice_call_start(src, "ws1", "ws1/st1", "ck-b", "Chat B", 2.0, session="sess-b", chat_id="cid-b")
+
+  let s = voice_call_state.untracked()
+  if s.session_id != "vs-a" || s.chat_key != "ck-a" || s.phase != "listening" {
+    panic("switch_missing must preserve active call A, got sid=" + s.session_id + " chat=" + s.chat_key + " phase=" + s.phase)
+  }
+  if switch_voice_rpcs(calls).length() != before {
+    panic("switch_missing must not issue start/B or stop/vs-a prematurely")
+  }
+  voice_call_stop(src)
+  let stops = switch_stop_sids(calls)
+  if stops.length() != 1 || stops[0] != "vs-a" {
+    panic("hanging up preserved call A must send voice.stop for vs-a, got " + stops.join(","))
+  }
+
+  voice_call_reset()
+  hostapi::host().app_said = base_said
+  settings::reset()
+  reset()
+}
+
+test "voice switch auth_stale stops A before starting B" {
+  reset()
+  settings::reset()
+  let base_said = switch_setup_host()
+  let calls : Array[SwitchRpc] = []
+  let prefs = signals::signal(Some(settings::obj([("voiceProvider", settings::str("gemini"))])))
+  let profiles : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let src = switch_src(calls, prefs, profiles)
+
+  switch_start_active_a(src, calls)
+  voice_call_start(src, "ws1", "ws1/st1", "ck-b", "Chat B", 2.0, session="sess-b", chat_id="cid-b")
+  let vr = switch_voice_rpcs(calls)
+  if vr.length() != 3 || vr[1].method != "voice.stop" || settings::text(Some(vr[1].params), "sessionId") != "vs-a" || vr[2].method != "voice.start" {
+    panic("expected voice.stop(vs-a) before voice.start(B), got " + collections::arr_map(vr, fn(c) { c.method }).join(","))
+  }
+  (vr[2].done)(Err(settings::obj([("code", settings::str("auth_stale")), ("message", settings::str("stale"))])))
+  let stops = switch_stop_sids(calls)
+  if stops.length() != 1 || stops[0] != "vs-a" {
+    panic("expected vs-a stopped on auth_stale switch, got " + stops.join(","))
+  }
+
+  voice_call_reset()
+  hostapi::host().app_said = base_said
+  settings::reset()
+  reset()
+}
+
+test "voice switch cancelled while waiting for B already stopped A" {
+  reset()
+  settings::reset()
+  let base_said = switch_setup_host()
+  let calls : Array[SwitchRpc] = []
+  let prefs = signals::signal(Some(settings::obj([("voiceProvider", settings::str("gemini"))])))
+  let profiles : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let src = switch_src(calls, prefs, profiles)
+
+  switch_start_active_a(src, calls)
+  voice_call_start(src, "ws1", "ws1/st1", "ck-b", "Chat B", 2.0, session="sess-b", chat_id="cid-b")
+  voice_call_stop(src)
+  let stops = switch_stop_sids(calls)
+  if stops.length() != 1 || stops[0] != "vs-a" {
+    panic("expected vs-a stopped when cancelling pending switch B, got " + stops.join(","))
+  }
+
+  voice_call_reset()
+  hostapi::host().app_said = base_said
+  settings::reset()
+  reset()
+}
+
+test "voice switch late reply for B stops both vs-a and stale vs-b" {
+  reset()
+  settings::reset()
+  let base_said = switch_setup_host()
+  let calls : Array[SwitchRpc] = []
+  let prefs = signals::signal(Some(settings::obj([("voiceProvider", settings::str("gemini"))])))
+  let profiles : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let src = switch_src(calls, prefs, profiles)
+
+  switch_start_active_a(src, calls)
+  voice_call_start(src, "ws1", "ws1/st1", "ck-b", "Chat B", 2.0, session="sess-b", chat_id="cid-b")
+  let b_start = switch_last_start(calls)
+  // Cancel B before its reply lands, then deliver B's late success.
+  voice_call_stop(src)
+  (b_start.done)(Ok(settings::obj([("sessionId", settings::str("vs-b"))])))
+  let stops = switch_stop_sids(calls)
+  if stops.length() != 2 || stops[0] != "vs-a" || stops[1] != "vs-b" {
+    panic("expected stops [vs-a, vs-b] on late B reply, got " + stops.join(","))
+  }
+
+  voice_call_reset()
+  hostapi::host().app_said = base_said
+  settings::reset()
+  reset()
+}

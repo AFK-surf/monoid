@@ -244,6 +244,10 @@ fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint 
       state.manual_expanded.set(false)
     }
   })
+  g.reacts(fn() { (bar_foot_at(g.window_w()), state.extra_target.get(), state.crumb_h.get()) }, fn(b) {
+    sfpages::voice_call_set_mobile_bar_h(g, b.0 + b.1 + b.2)
+  })
+  g.owns(fn() { sfpages::voice_call_set_mobile_bar_h(g, 0.0) }) |> ignore
   g.box(fn(row) {
     row
     .row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail")

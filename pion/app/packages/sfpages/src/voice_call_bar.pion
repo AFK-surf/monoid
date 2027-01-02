@@ -27,42 +27,117 @@ import "view"
 // - Zero `·` separators, zero double borders, tabular timer digits, elevated dark surface, no forbidden cursor.
 
 struct VoiceCardUi {
+  id : Int
   reset_gen : signals::Signal[Int]
   minimized : signals::Signal[Bool]
   dragged : signals::Signal[(Double, Double)]
   mobile_pill_off : signals::Signal[(Double, Double)]
+  mobile_bar_h : signals::Signal[Double]
 }
 
-// monoid-process-global: shared floating call card UI state (reset counter, minimize toggle, drag offsets)
-let voice_card_ui : VoiceCardUi = VoiceCardUi::{
-  reset_gen: signals::signal(0),
-  minimized: signals::signal(false),
-  dragged: signals::signal((0.0, 0.0)),
-  mobile_pill_off: signals::signal((0.0, 0.0)),
+// monoid-process-global: monotonic ID generator for per-window VoiceCardUi ownership comparison
+let voice_card_ui_next_id : signals::Ref[Int] = signals::ref_new(1)
+
+fn voice_card_ui_new() -> VoiceCardUi {
+  let id = voice_card_ui_next_id.v
+  voice_card_ui_next_id.v = id + 1
+  VoiceCardUi::{
+    id,
+    reset_gen: signals::signal(0),
+    minimized: signals::signal(false),
+    dragged: signals::signal((0.0, 0.0)),
+    mobile_pill_off: signals::signal((0.0, 0.0)),
+    mobile_bar_h: signals::signal(0.0),
+  }
+}
+
+/// Per-window call card UI context lent from each window root (`voice_call_card_node`).
+pub let voice_card_ui_lent : view::Lent[VoiceCardUi] = view::Lent::new()
+
+// monoid-process-global: fallback UI state solely for standalone unit tests/demos without a mounted window root
+let voice_card_ui : VoiceCardUi = voice_card_ui_new()
+// monoid-process-global: active primary window handle for sffilm/single-window test helpers
+let voice_card_ui_main : signals::Ref[Option[VoiceCardUi]] = signals::ref_new(Option::None)
+
+fn voice_card_ui_current() -> VoiceCardUi {
+  voice_card_ui_main.v.unwrap_or(voice_card_ui)
+}
+
+fn voice_card_ui_of(v : view::View) -> VoiceCardUi {
+  v.lent(voice_card_ui_lent).unwrap_or(voice_card_ui_current())
+}
+
+pub fn voice_call_set_mobile_bar_h(v : view::View, h : Double) -> Unit {
+  match v.lent(voice_card_ui_lent) {
+    Some(ui) =>
+    if (signals::untracked(fn() { ui.mobile_bar_h.get() }) - h).abs() > 0.5 {
+      ui.mobile_bar_h.set(h)
+    }
+    Option::None => ()
+  }
 }
 
 pub fn voice_call_card_reset_offset() -> Unit {
-  voice_card_ui.reset_gen.set(signals::untracked(fn() { voice_card_ui.reset_gen.get() }) + 1)
+  let ui = voice_card_ui_current()
+  ui.reset_gen.set(signals::untracked(fn() { ui.reset_gen.get() }) + 1)
 }
 
 pub fn voice_call_card_set_minimized(min : Bool) -> Unit {
-  voice_card_ui.minimized.set(min)
+  let ui = voice_card_ui_current()
+  if min {
+    ui.dragged.set((0.0, 0.0))
+    ui.mobile_pill_off.set((0.0, 0.0))
+  }
+  ui.minimized.set(min)
 }
 
 pub fn voice_call_card_minimized() -> Bool {
-  voice_card_ui.minimized.get()
+  voice_card_ui_current().minimized.get()
 }
 
-fn voice_call_bar_toggle_card() -> Unit {
-  let is_min = signals::untracked(fn() { voice_card_ui.minimized.get() })
-  let (dx, dy) = signals::untracked(fn() { voice_card_ui.dragged.get() })
+fn voice_call_bar_toggle_card(ui : VoiceCardUi) -> Unit {
+  let is_min = signals::untracked(fn() { ui.minimized.get() })
+  let (dx, dy) = signals::untracked(fn() { ui.dragged.get() })
   if is_min {
-    voice_card_ui.minimized.set(false)
-    voice_call_card_reset_offset()
+    ui.minimized.set(false)
+    ui.reset_gen.set(signals::untracked(fn() { ui.reset_gen.get() }) + 1)
   } else if dx != 0.0 || dy != 0.0 {
-    voice_call_card_reset_offset()
+    ui.reset_gen.set(signals::untracked(fn() { ui.reset_gen.get() }) + 1)
   } else {
-    voice_card_ui.minimized.set(true)
+    ui.dragged.set((0.0, 0.0))
+    ui.mobile_pill_off.set((0.0, 0.0))
+    ui.minimized.set(true)
+  }
+}
+
+pub fn voice_call_bar_active(r : sfbase::ChatRef) -> Bool {
+  vc_is_here(r)
+}
+
+pub fn voice_call_bar_icon_path(active : Bool) -> String {
+  if active { sf::invar_icon_path(invar_icons::phone_call()) } else { sf::invar_icon_path(invar_icons::phone()) }
+}
+
+pub fn voice_call_bar_press(
+  src : sfbase::Source,
+  r : sfbase::ChatRef,
+  view : () -> Option[sfbase::ChatView],
+  holder? : view::View,
+) -> Unit {
+  let ui = match holder {
+    Some(v) => voice_card_ui_of(v)
+    Option::None => voice_card_ui_current()
+  }
+  if signals::untracked(fn() { vc_is_here(r) }) {
+    voice_call_bar_toggle_card(ui)
+  } else {
+    let ws = signals::untracked(fn() { sfbase::chat_workspace(src, r).id })
+    let thread = match signals::untracked(view) {
+      Some(h) => match h.thread { Some(th) => th, Option::None => 0.0 }
+      Option::None => 0.0
+    }
+    let chat_key = sfbase::voice_call_chat_key(r)
+    sfbase::voice_call_start(src, ws, r.station, chat_key, r.title, thread, session=r.session, chat_id=r.chat_id, station_name=r.station_name)
   }
 }
 
@@ -71,9 +146,36 @@ fn vc_is_here(r : sfbase::ChatRef) -> Bool {
   (sfbase::voice_call_is_active(s) || s.phase == "error") && s.chat_key == sfbase::voice_call_chat_key(r)
 }
 
-fn vc_is_on_call_chat(s : sfbase::VoiceCallState) -> Bool {
+fn vc_window_owns_card(src : sfbase::Source, s : sfbase::VoiceCallState, wid : Int, lone : Bool) -> Bool {
+  if !vc_card_visible(s) {
+    return false
+  }
+  if lone {
+    return match sfbase::window_here_page(wid) {
+      Some(.Chat(r)) => sfbase::voice_call_chat_key(r) == s.chat_key
+      _ => false
+    }
+  }
+  // When the call chat is detached into a lone window, that window owns the card exclusively.
+  if s.station != "" && s.session != "" && sfbase::window_has_chat(s.station, s.session) {
+    return false
+  }
+  match sfbase::workspace_in_view(src).0 {
+    Some(w) => s.ws == "" || w.id == s.ws
+    Option::None => false
+  }
+}
+
+fn vc_is_on_call_chat(s : sfbase::VoiceCallState, wid : Int, lone : Bool) -> Bool {
+  if lone {
+    return match sfbase::window_here_page(wid) {
+      Some(.Chat(r)) => sfbase::voice_call_chat_key(r) == s.chat_key
+      _ => false
+    }
+  }
   match sfbase::app.nav.top() {
-    sfbase::Page::Chat(r) => sfbase::voice_call_chat_key(r) == s.chat_key
+    sfbase::Page::Chat(r) =>
+    sfbase::voice_call_chat_key(r) == s.chat_key && !sfbase::window_has_chat(r.station, r.session)
     _ => false
   }
 }
@@ -205,7 +307,7 @@ fn vc_duration_text(started_ms : Double, now_ms : Double) -> String {
   vc_two(mins) + ":" + vc_two(secs)
 }
 
-fn vc_start_timer(host : view::View, src : sfbase::Source, tick : signals::Signal[Double]) -> Unit {
+fn vc_start_timer(host : view::View, src : sfbase::Source, tick : signals::Signal[Double], is_error : () -> Bool) -> Unit {
   let alive = signals::ref_new(true)
   host.owns(fn() { alive.v = false }) |> ignore
   let step : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
@@ -213,7 +315,9 @@ fn vc_start_timer(host : view::View, src : sfbase::Source, tick : signals::Signa
     if !alive.v {
       return
     }
-    tick.set(signals::untracked(src.now))
+    if !signals::untracked(is_error) {
+      tick.set(signals::untracked(src.now))
+    }
     ui::after(host, 1000.0, fn() { (step.v)() }, later=true) |> ignore
   }
   ui::after(host, 1000.0, fn() { (step.v)() }, later=true) |> ignore
@@ -261,7 +365,7 @@ fn vc_wave_bars_node(parent : view::View, state : () -> sfbase::VoiceCallState) 
   }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
 }
 
-fn vc_minimize_button(parent : view::View, visual : Double, hit_w : () -> Double, hit_h : () -> Double, tips? : sf::TipLayer) -> Unit {
+fn vc_minimize_button(parent : view::View, ui : VoiceCardUi, visual : Double, hit_w : () -> Double, hit_h : () -> Double, tips? : sf::TipLayer) -> Unit {
   // Ghost chrome button: recedes visually while keeping >= 44pt touch target on mobile.
   parent.box(fn(hit) {
     hit
@@ -272,7 +376,11 @@ fn vc_minimize_button(parent : view::View, visual : Double, hit_w : () -> Double
     .lies_along(.Is(.Middle), loc="src/sfpages/voice_call_bar.pion@stillfail")
     .focusable(.Is(true))
     .says(.By(fn() { Some(view::said(view::Role::Button, label=sf::t("web-pages.voiceCall.minimize"))) }), loc="src/sfpages/voice_call_bar.pion@stillfail")
-    .on_press(fn() { voice_card_ui.minimized.set(true) })
+    .on_press(fn() {
+      ui.dragged.set((0.0, 0.0))
+      ui.mobile_pill_off.set((0.0, 0.0))
+      ui.minimized.set(true)
+    })
     |> ignore
     hit.box(fn(btn) {
       btn
@@ -419,20 +527,7 @@ pub fn voice_call_bar_button_node(
     if here_active() { sf::t("web-pages.voiceCall.title") } else { sf::t("web-pages.voiceCall.start") }
   }
   let button = sf::action_box_node(parent, label, fn(_) {
-    if signals::untracked(here_active) {
-      voice_call_bar_toggle_card()
-    } else {
-      let ws = match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
-        Some(w) => w.id
-        Option::None => ""
-      }
-      let thread = match signals::untracked(view) {
-        Some(h) => match h.thread { Some(th) => th, Option::None => 0.0 }
-        Option::None => 0.0
-      }
-      let chat_key = sfbase::voice_call_chat_key(r)
-      sfbase::voice_call_start(src, ws, r.station, chat_key, r.title, thread, session=r.session, chat_id=r.chat_id, station_name=r.station_name)
-    }
+    voice_call_bar_press(src, r, view, holder=parent)
   }, fn(b) {
     let corner_fn = fn() {
       if sf::comma_look_now() { sf::comma_control_corner } else { side / 2.0 }
@@ -483,32 +578,47 @@ pub fn voice_call_bar_button_node(
   button
 }
 
-/// Unified floating Comma-style voice call card mounted once on the root (`sfapp/src/app.pion`).
-/// Lazily mounted on first active/error voice call so idle screens build zero nodes.
-pub fn voice_call_card_node(root : view::View, src : sfbase::Source) -> Unit {
+/// Unified floating Comma-style voice call card mounted once per window root (`sfapp/src/app.pion`).
+/// Lazily mounted on first active/error voice call owned by this window so idle screens build zero nodes.
+pub fn voice_call_card_node(root : view::View, src : sfbase::Source, wid? : Int, lone? : Bool) -> Unit {
+  let wid = match wid { Some(w) => w, None => 0 }
+  let lone = match lone { Some(l) => l, None => false }
+  let ui = voice_card_ui_new()
+  root.lends(voice_card_ui_lent, ui) |> ignore
+  if !lone && wid == 0 {
+    voice_card_ui_main.v = Some(ui)
+  }
+  root.owns(fn() {
+    if !lone && wid == 0 {
+      match voice_card_ui_main.v {
+        Some(cur) if cur.id == ui.id => voice_card_ui_main.v = Option::None
+        _ => ()
+      }
+    }
+  }) |> ignore
   let mounted = signals::ref_new(false)
   let mount = fn() {
     if !mounted.v {
       mounted.v = true
-      voice_call_card_slot(root, src)
+      voice_call_card_slot(root, src, ui, wid, lone)
     }
   }
-  if vc_card_visible(sfbase::voice_call_state.untracked()) {
+  if vc_window_owns_card(src, sfbase::voice_call_state.untracked(), wid, lone) {
     mount()
     return
   }
-  root.reacts(fn() { vc_card_visible(sfbase::voice_call_state.get()) }, fn(on) {
+  root.reacts(fn() { vc_window_owns_card(src, sfbase::voice_call_state.get(), wid, lone) }, fn(on) {
     if on {
       mount()
     }
   })
 }
 
-fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
-  let shown = fn() -> Bool { vc_card_visible(sfbase::voice_call_state.get()) }
-  let minimized = fn() -> Bool { voice_card_ui.minimized.get() }
-  let dragged = voice_card_ui.dragged
-  let mobile_pill_off = voice_card_ui.mobile_pill_off
+fn voice_call_card_slot(root : view::View, src : sfbase::Source, ui : VoiceCardUi, wid : Int, lone : Bool) -> Unit {
+  let shown = fn() -> Bool { vc_window_owns_card(src, sfbase::voice_call_state.get(), wid, lone) }
+  let minimized = fn() -> Bool { ui.minimized.get() }
+  let dragged = ui.dragged
+  let mobile_pill_off = ui.mobile_pill_off
   let drag_from : signals::Ref[Option[(Double, Double, Double, Double, (Double, Double, Double, Double))]] = signals::ref_new(Option::None)
   let last_sid : signals::Ref[String] = signals::ref_new(sfbase::voice_call_state.untracked().session_id)
   let last_phase : signals::Ref[String] = signals::ref_new(sfbase::voice_call_state.untracked().phase)
@@ -518,7 +628,7 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
       dragged.set((0.0, 0.0))
       mobile_pill_off.set((0.0, 0.0))
       drag_from.v = Option::None
-      voice_card_ui.minimized.set(false)
+      ui.minimized.set(false)
     }
   })
   root.reacts(fn() {
@@ -528,18 +638,18 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
     let (sid, phase) = cur
     if sid != "" && sid != last_sid.v {
       last_sid.v = sid
-      voice_card_ui.minimized.set(false)
+      ui.minimized.set(false)
       dragged.set((0.0, 0.0))
       mobile_pill_off.set((0.0, 0.0))
     } else if sid == "" {
       last_sid.v = ""
     }
     if phase == "error" && last_phase.v != "error" {
-      voice_card_ui.minimized.set(false)
+      ui.minimized.set(false)
     }
     last_phase.v = phase
   })
-  root.reacts(fn() { voice_card_ui.reset_gen.get() }, at_start=false, fn(_) {
+  root.reacts(fn() { ui.reset_gen.get() }, at_start=false, fn(_) {
     dragged.set((0.0, 0.0))
     mobile_pill_off.set((0.0, 0.0))
     drag_from.v = Option::None
@@ -548,10 +658,10 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
   root.show(shown, fn(layer) {
     let s = fn() { sfbase::voice_call_state.get() }
     let narrow = fn() { root.window_w() < 640.0 }
-    let on_call_chat = fn() { vc_is_on_call_chat(s()) }
+    let on_call_chat = fn() { vc_is_on_call_chat(s(), wid, lone) }
     let off_chat_mobile_min = fn() { narrow() && minimized() && !on_call_chat() }
-    let tick = signals::signal(signals::untracked(src.now))
-    vc_start_timer(layer, src, tick)
+    let tick = signals::signal(if signals::untracked(fn() { s().phase == "error" }) { 0.0 } else { signals::untracked(src.now) })
+    vc_start_timer(layer, src, tick, fn() { s().phase == "error" })
 
     let pad_for = fn() -> (Double, Double, Double, Double) {
       let (top_safe, right_safe, foot_safe, left_safe) = root.clear()
@@ -560,8 +670,9 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
           // Non-chat mobile pages (e.g. Settings): dock bottom-right clear of top search bar and account card.
           (comma_tokens::space_xl + left_safe, 0.0, comma_tokens::space_xl + right_safe, comma_tokens::space_2xl + foot_safe)
         } else {
-          let top_bar_h = if sf::touch_input() { 50.0 } else { sf::wide_bar_h() }
-          (comma_tokens::space_lg + left_safe, top_bar_h + comma_tokens::space_md + top_safe, comma_tokens::space_lg + right_safe, 0.0)
+          let base_top = (if sf::touch_input() { 50.0 } else { sf::wide_bar_h() }) + top_safe
+          let bar_h = if on_call_chat() { sf::dmax(base_top, ui.mobile_bar_h.get()) } else { base_top }
+          (comma_tokens::space_lg + left_safe, bar_h + comma_tokens::space_md, comma_tokens::space_lg + right_safe, 0.0)
         }
       } else {
         let top_bar_h = sf::wide_bar_h() + sf::window_keys_bar_over_now()
@@ -613,7 +724,7 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
       let h = if obs > 0.0 {
         obs
       } else if vc_transcript_preview(s()) != "" {
-        108.0
+        124.0
       } else {
         60.0
       }
@@ -725,7 +836,7 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
             view::DragIs::Moved => {
               match drag_from.v {
                 Some((sx, sy, _, _, _)) => {
-                  if (d.wx - sx).abs() >= 5.0 || (d.wy - sy).abs() >= 5.0 {
+                  if (d.wx - sx).abs() > 6.0 || (d.wy - sy).abs() > 6.0 {
                     pill_dragged.v = true
                   }
                 }
@@ -735,20 +846,18 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
             }
             view::DragIs::Up => {
               if !pill_dragged.v {
-                voice_card_ui.minimized.set(false)
+                ui.minimized.set(false)
               }
-              pill_dragged.v = false
               handle_drag(d)
             }
             view::DragIs::Off => {
-              pill_dragged.v = false
               handle_drag(d)
             }
           }
         })
         .on_press(fn() {
           if !pill_dragged.v {
-            voice_card_ui.minimized.set(false)
+            ui.minimized.set(false)
           }
           pill_dragged.v = false
         })
@@ -887,7 +996,7 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
                 view::DragIs::Moved => {
                   match drag_from.v {
                     Some((sx, sy, _, _, _)) => {
-                      if (d.wx - sx).abs() >= 5.0 || (d.wy - sy).abs() >= 5.0 {
+                      if (d.wx - sx).abs() > 6.0 || (d.wy - sy).abs() > 6.0 {
                         copy_dragged.v = true
                       }
                     }
@@ -902,11 +1011,9 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
                       sfbase::open_page(.Chat(sfbase::voice_call_chat_ref(cur)))
                     }
                   }
-                  copy_dragged.v = false
                   drag_card(d)
                 }
                 view::DragIs::Off => {
-                  copy_dragged.v = false
                   drag_card(d)
                 }
               }
@@ -914,7 +1021,7 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
             .on_press(fn() {
               if !copy_dragged.v {
                 let cur = signals::untracked(s)
-                if !vc_is_on_call_chat(cur) && cur.station != "" {
+                if !vc_is_on_call_chat(cur, wid, lone) && cur.station != "" {
                   sfbase::open_page(.Chat(sfbase::voice_call_chat_ref(cur)))
                 }
               }
@@ -994,7 +1101,7 @@ fn voice_call_card_slot(root : view::View, src : sfbase::Source) -> Unit {
             .gap(.By(fn() { if narrow() { 0.0 } else { comma_tokens::space_xs } }), loc="src/sfpages/voice_call_bar.pion@stillfail")
             .shrink(.Is(0.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
             |> ignore
-            vc_minimize_button(acts, 28.0, min_hit_w, min_hit_h, tips=sf::window_tips())
+            vc_minimize_button(acts, ui, 28.0, min_hit_w, min_hit_h, tips=sf::window_tips())
             acts.show(fn() { s().phase == "error" }, fn(err_act) {
               err_act.box(fn(btn) {
                 btn

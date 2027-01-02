@@ -1280,6 +1280,10 @@ fn voice_init_call_slot(
   chat_id : String,
   station_name : String,
 ) -> Int64 {
+  let prev = voice_call_state.untracked()
+  if prev.session_id != "" && prev.ws != "" {
+    voice_stop_remote(src, prev.ws, prev.session_id)
+  }
   if voice_rt.capture_on || voice_call_active_untracked() {
     let (next_m, acts) = mic_on_voice_stop(voice_rt.mic)
     voice_rt.mic = next_m
@@ -1328,13 +1332,22 @@ fn voice_begin_with_provider(
   chat_id : String,
   station_name : String,
 ) -> Unit {
-  let gen = voice_init_call_slot(src, provider, ws, station, chat_key, chat_title, thread, session, chat_id, station_name)
   if provider == "codex" {
     let sk = settings::skydive_state_untracked()
     let choices = voice_workspace_codex_choices(src, ws)
     let acct = voice_pick_codex_account(sk, choices)
+    match acct {
+      VoiceCodexSource::Standalone(_) | VoiceCodexSource::NoAccount if voice_call_active_untracked() => {
+        // Keep the existing active call intact and hangable when switching fails local preflight.
+        open_page(.Setting(.VoiceCall))
+        return
+      }
+      _ => ()
+    }
+    let gen = voice_init_call_slot(src, provider, ws, station, chat_key, chat_title, thread, session, chat_id, station_name)
     voice_start_codex_with_lease(src, gen, ws, station, chat_key, chat_title, thread, acct, false, false, preserve_muted=true, session=session, chat_id=chat_id, station_name=station_name)
   } else {
+    let gen = voice_init_call_slot(src, provider, ws, station, chat_key, chat_title, thread, session, chat_id, station_name)
     voice_issue_start(src, gen, ws, station, chat_key, chat_title, thread, "gemini", "", "", false, preserve_muted=true, session=session, chat_id=chat_id, station_name=station_name)
   }
 }

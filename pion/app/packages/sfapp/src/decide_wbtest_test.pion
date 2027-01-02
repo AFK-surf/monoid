@@ -921,7 +921,9 @@ test "narrow archive_chat omits thread on a moved chat and keeps thread on an un
       }
       sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(chat)) }
     })
-    t.click(.Button, label=sfbase::tr("android-chat.archive"))
+    t.click(.Button, label=sfbase::tr("common.more"))
+    t.run_for(ui::move_most_ms)
+    t.click(.MenuItem, label=sfbase::tr("web-main.chat.archive"))
     t.run_for(ui::move_most_ms)
     let archived = named(calls, "chat.archive")
     if archived.length() != 1 {

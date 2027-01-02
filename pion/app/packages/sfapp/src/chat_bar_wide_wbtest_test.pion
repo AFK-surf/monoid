@@ -23,7 +23,7 @@ import "view"
 /// its calls kept in `calls` and answered with nothing, those named `unanswered` not at all; each topic as `over` makes
 /// it; `inset`: a Windows 11 window's (its corners 8, its own buttons the app's, in its top row); `nodes`: the chat's
 /// page made with its inside nodes.
-fn wide_bar_at(calls : Array[Made], mode? : String, over? : (String, sfbase::Topic) -> sfbase::Topic, w? : Double, h? : Double, platform? : Int, able? : Bool, room? : String, inset? : Bool, unanswered? : String) -> ui::Tester {
+fn wide_bar_at(calls : Array[Made], mode? : String, over? : (String, sfbase::Topic) -> sfbase::Topic, w? : Double, h? : Double, platform? : Int, able? : Bool, room? : String, inset? : Bool, unanswered? : String, speech? : Bool) -> ui::Tester {
   let mode = match mode { Some(v) => v, None => "chat" }
   let over = match over { Some(v) => v, None => fn(_, t) { t } }
   let w = match w { Some(v) => v, None => 1280.0 }
@@ -32,6 +32,7 @@ fn wide_bar_at(calls : Array[Made], mode? : String, over? : (String, sfbase::Top
   let able = match able { Some(v) => v, None => false }
   let room = match room { Some(v) => v, None => "" }
   let inset = match inset { Some(v) => v, None => false }
+  let speech = match speech { Some(v) => v, None => false }
 
   new_run()
   let base = sffixture::fixture(mode)
@@ -40,10 +41,28 @@ fn wide_bar_at(calls : Array[Made], mode? : String, over? : (String, sfbase::Top
     if name != unanswered.unwrap_or("") { done(Ok(codec::Json::Object(collections::ordered_map_new()))) }
   }, topic_read: fn(name, params) { over(name, base.topic(name, params).get().snapshot()) } }
   open_fixture_over(mode, src)
+  let enable_speech = fn() {
+    if speech {
+      let h = hostapi::host()
+      let cur = h.app_said
+      h.app_said = fn(name) {
+        if name == "speech.capabilities" {
+          "{\"native\":true,\"pcm\":true,\"device\":true}"
+        } else {
+          cur(name)
+        }
+      }
+    }
+  }
+  let base_tree = app_tree(src)
+  let tree = fn(root : view::View) {
+    enable_speech()
+    base_tree(root)
+  }
   let t = if inset {
-    ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, nav_able=able, window_corner=8.0, window_inset=true, loc="src/sfapp/chat_bar_wide_wbtest.mbt:32:5-32:136@stillfail")
+    ui::Tester::new(fn(c) { view(c, src) }, tree=tree, w=w, h=h, platform=platform, nav_able=able, window_corner=8.0, window_inset=true, loc="src/sfapp/chat_bar_wide_wbtest.mbt:32:5-32:136@stillfail")
   } else {
-    ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, nav_able=able, loc="src/sfapp/chat_bar_wide_wbtest.mbt:34:5-34:98@stillfail")
+    ui::Tester::new(fn(c) { view(c, src) }, tree=tree, w=w, h=h, platform=platform, nav_able=able, loc="src/sfapp/chat_bar_wide_wbtest.mbt:34:5-34:98@stillfail")
   }
   if able {
     t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
@@ -253,9 +272,12 @@ fn wide_bar_large(calls : Array[Made]) -> Array[(String, () -> ui::Tester)] {
     wide_bar_point(t, label=sf::t("web-pages.chat.info"))
     t
   }), // (each button's tip shown: its words, then its keys where it has any)
-  ("TIP-ARCHIVE", fn() {
-    let t = wide_bar_at(calls, over=wide_bar_chat_field("archivable", fn(_) { codec::Json::True }))
-    wide_bar_tip(t, sf::t("web-pages.chat.archive"))
+  ("TIP-VOICE", fn() {
+    let t = wide_bar_at(calls, over=wide_bar_chat_field("archivable", fn(_) { codec::Json::True }), speech=true)
+    if wide_bar_button(t, sf::t("web-pages.chat.archive")) is Some(_) {
+      panic("standalone archive button must be removed from wide chat bar")
+    }
+    wide_bar_tip(t, sf::t("web-pages.voiceCall.start"))
     t
   }), ("TIP-JOBS", fn() {
     let t = wide_bar_at(calls, over=wide_bar_jobs("fail"))
@@ -293,9 +315,12 @@ fn wide_bar_medium(calls : Array[Made]) -> Array[(String, () -> ui::Tester)] {
     let t = wide_bar_at(calls, w=720.0)
     wide_bar_point(t, agent=true)
     t
-  }), ("M-TIP-ARCHIVE", fn() {
-    let t = wide_bar_at(calls, w=720.0, over=wide_bar_chat_field("archivable", fn(_) { codec::Json::True }))
-    wide_bar_tip(t, sf::t("web-pages.chat.archive"))
+  }), ("M-TIP-VOICE", fn() {
+    let t = wide_bar_at(calls, w=720.0, over=wide_bar_chat_field("archivable", fn(_) { codec::Json::True }), speech=true)
+    if wide_bar_button(t, sf::t("web-pages.chat.archive")) is Some(_) {
+      panic("standalone archive button must be removed from medium chat bar")
+    }
+    wide_bar_tip(t, sf::t("web-pages.voiceCall.start"))
     t
   }), ("M-TIP-PANEL", fn() {
     let t = wide_bar_at(calls, w=720.0)
@@ -326,7 +351,7 @@ fn wide_bar_held(states : Array[(String, () -> ui::Tester)]) -> Array[String] {
     // (the bar's own: its agents' marks and its buttons, by what they are called, none as tall as a panel (中屏's side
     // panel off the tape, said 打开侧栏))
     let own = [
-      sf::t("web-pages.chat.archive"),
+      sf::t("web-pages.voiceCall.start"),
       sf::t("web-main.jobs.services"),
       sf::t("web-pages.chat.screen"),
       sf::t("web-pages.chat.info"),

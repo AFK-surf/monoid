@@ -717,7 +717,18 @@ fn rename_box(at : sf::ListAt) -> ui::Style {
 /// once): said where its row was, by what its swipe uncovers there, with its 撤销 (archived_here: the core's list has it
 /// gone), felt as something done; else said at once in a toast with its 撤销. Why not, when not (`failed` told then).
 fn archive_row(src : sfbase::Source, item : sfbase::ChatItem, ask? : Option[String], here? : Bool, then? : () -> Unit, failed? : () -> Unit) -> Unit {
-  let ask = match ask { Some(x) => x, None => item.watch_ask }
+  let ask = match ask {
+    Some(x) => x
+    None =>
+    match item.watch_ask {
+      Some(a) => Some(a)
+      Option::None =>
+      match signals::untracked(fn() { sfbase::chat_head_raw(src, row_ref(item)) }) {
+        Some(c) => match c.watch { Some(wa) => Some(wa.ask), Option::None => Option::None }
+        Option::None => Option::None
+      }
+    }
+  }
   let here = match here { Some(x) => x, None => false }
   let then = match then { Some(x) => x, None => fn() { } }
   let failed = match failed { Some(x) => x, None => fn() { } }
@@ -732,10 +743,18 @@ fn archive_row(src : sfbase::Source, item : sfbase::ChatItem, ask? : Option[Stri
     return
   }
 
+  let moved = match signals::untracked(fn() { sfbase::chat_view_now(src, row_ref(item)) }) {
+    Some(v) => v.thread_moved
+    Option::None =>
+    match signals::untracked(fn() { sfbase::chat_head_raw(src, row_ref(item)) }) {
+      Some(c) => c.thread_moved.unwrap_or(false)
+      Option::None => false
+    }
+  }
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("session", codec::Json::String(item.session)), ("archived", codec::Json::True)])
   match item.thread {
-    Some(th) => params.set("thread", codec::Json::Number(th, Option::None))
-    Option::None => ()
+    Some(th) if !moved => params.set("thread", codec::Json::Number(th, Option::None))
+    _ => ()
   }
   let run = fn() {
     if sfbase::chat_moving_refused(src, row_ref(item)) { failed(); return }

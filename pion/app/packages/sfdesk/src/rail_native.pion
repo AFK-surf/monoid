@@ -254,7 +254,7 @@ fn bar_action(id : String, title : String, icon : String, act : () -> Unit, raw?
   // Even the short system column needs its entries to the chat's info and menu, plus new-chat files (the sole action on
   // NewChat). (Read as the page is built: the column come to be short or no longer, what built it builds again and hands
   // as it is now, what it handed before not left in the bars.)
-  if !sf::native_on() || (column_short.get() && id != "chat/info" && id != "chat/more" && id != "new/files") {
+  if !sf::native_on() || (column_short.get() && id != "chat/info" && id != "chat/voice" && id != "chat/more" && id != "new/files") {
     return false
   }
   let data = match raw {
@@ -298,7 +298,7 @@ fn bar_action(id : String, title : String, icon : String, act : () -> Unit, raw?
 /// 共享屏幕没放到侧边栏). Archive lives in "…", list row actions, and ⌘K.
 /// In place of its buttons (who is in it and where it runs stay by its
 /// title, as the desktop's); false where there are no system's bars (the page draws its own).
-fn bar_chat(src : sfbase::Source, r : sfbase::ChatRef, agents : Array[sfbase::Agent], info : () -> Unit, rows : Array[Option[sf::MenuItem]], more : () -> Unit, jobs : Option[(() -> Unit, Bool)], screen : Option[(() -> Unit, Bool)]) -> Bool {
+fn bar_chat(src : sfbase::Source, r : sfbase::ChatRef, agents : Array[sfbase::Agent], info : () -> Unit, rows : Array[Option[sf::MenuItem]], more : () -> Unit, jobs : Option[(() -> Unit, Bool)], screen : Option[(() -> Unit, Bool)], voice? : Option[(() -> Unit, Bool)]) -> Bool {
   if !sf::native_on() {
     return false
   }
@@ -320,6 +320,13 @@ fn bar_chat(src : sfbase::Source, r : sfbase::ChatRef, agents : Array[sfbase::Ag
   }
   bar_action("chat/more", sf::t("common.more"), "more", more, rows?=if any_row { Some(rows) } else { Option::None }, dot=dot) |> ignore
   bar_action("chat/info", sf::t("web-pages.chat.info"), "info", info) |> ignore
+  match voice {
+    Some(Some((act, active))) => {
+      let title = sf::t(if active { "web-pages.voiceCall.title" } else { "web-pages.voiceCall.start" })
+      bar_action("chat/voice", title, "", act, raw=sfpages::voice_call_bar_icon_path(active), dot=active) |> ignore
+    }
+    _ => ()
+  }
   let (tabs, _) = side_now(src, r)
   // (the panel's switch, whatever is in it: a screen alone there has a × of its own in its bar, as any panel has; the
   // user, 2026-11-06: a × among the chat's actions here read as another thing's)
@@ -361,7 +368,7 @@ fn bar_chat_waiting() -> Bool {
   }
   for item in bar_chat_last {
     // (as bar_action hands them: the short column the info alone)
-    if column_short.get() && item.id != "page/chat/info" && item.id != "page/chat/more" {
+    if column_short.get() && item.id != "page/chat/info" && item.id != "page/chat/voice" && item.id != "page/chat/more" {
       continue
     }
     let mut carried = false

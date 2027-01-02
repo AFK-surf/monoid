@@ -1658,7 +1658,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     })
   }
   // Unified floating voice call card (desktop top-right below bar; mobile full-width below top bar).
-  sfpages::voice_call_card_node(root, src)
+  sfpages::voice_call_card_node(root, src, wid=wid)
   // the library's confirms in the middle of the window, each at its place in the window's stack of layers among what
   // else is presented (src/sf presented_node.mbt)
   sf::presented_nodes(root, loc="src/sfapp/app.pion@stillfail")
@@ -2217,6 +2217,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       Some(.SideTab(_)) => viewer_layer_node(root, src)
       _ => ()
     }
+    sfpages::voice_call_card_node(root, src, wid=wid, lone=true)
     sf::presented_nodes(root, loc="src/sfapp/app.pion@stillfail")
     sfdesk::context_menu_node(root)
     ui::field_menu_bar(root) |> ignore
