@@ -293,6 +293,9 @@ pub fn speech_begin(
     SpeechPhase::Starting | SpeechPhase::Listening | SpeechPhase::Committing => speech_finish(src, false)
     _ => ()
   }
+  if !voice_on_dictation_start() {
+    return
+  }
   let r = speech_run
   r.gen += 1
   r.draft = draft
@@ -573,6 +576,7 @@ fn speech_let_go() -> Unit {
   speech_native_partial.set("")
   speech_session.set(("", "", ""))
   speech_phase.set(SpeechPhase::Idle)
+  voice_on_dictation_end()
 }
 
 ///|
@@ -591,6 +595,7 @@ fn speech_fail(code : String, words : String) -> Unit {
   speech_session.set(("", "", ""))
   speech_failure.set((if code == "" { "failed" } else { code }, words))
   speech_phase.set(SpeechPhase::Failed)
+  voice_on_dictation_end()
 }
 
 ///|

@@ -20,7 +20,7 @@ pub fn composer_voice_node(
   tips : sf::TipLayer,
 ) -> Unit {
   let shown = fn() -> Bool {
-    !src.read_only && !locked() && !sfbase::voice_call_active()
+    !src.read_only && !locked() && sfbase::voice_host_available() && !sfbase::voice_call_active()
   }
   tail.show(shown, fn(slot) {
     sf::action_box_node(slot, fn() { sf::t("web-pages.voiceCall.start") }, fn(_) {

@@ -59,6 +59,26 @@ public final class SpeechCaptureTest {
         Host.drain();
         SpeechCapture.stop(true);
         expect("current failure clears the pending start", "error");
+
+        // voiceCall=true uses VOICE_COMMUNICATION (7) and 20 ms (320 sample) PCM frames.
+        AudioRecord.resetForVoiceCall();
+        SpeechCapture.start("pcm", "", true, 20);
+        try {
+            if (!AudioRecord.firstRead.await(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                throw new AssertionError("reader thread did not invoke read()");
+            }
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+        SpeechCapture.stop(false);
+        if (AudioRecord.lastSource != MediaRecorder.AudioSource.VOICE_COMMUNICATION) {
+            throw new AssertionError("expected VOICE_COMMUNICATION (7), got " + AudioRecord.lastSource);
+        }
+        if (AudioRecord.lastReadLen != 320) {
+            throw new AssertionError("expected 20ms frame (320 samples), got " + AudioRecord.lastReadLen);
+        }
+        expect("voiceCall pcm start and stop", "started", "ended");
+
         if (failed > 0) System.exit(1);
         System.out.println("SpeechCaptureTest: ok");
     }
@@ -148,15 +168,32 @@ class Intent {
     Intent addFlags(int flags) { return this; }
 }
 class AudioFormat { static final int CHANNEL_IN_MONO = 1, ENCODING_PCM_16BIT = 2; }
-class MediaRecorder { static class AudioSource { static final int VOICE_RECOGNITION = 0; } }
+class MediaRecorder { static class AudioSource { static final int VOICE_RECOGNITION = 0, VOICE_COMMUNICATION = 7; } }
 class AudioRecord {
     static final int STATE_INITIALIZED = 1, RECORDSTATE_RECORDING = 3, ERROR_DEAD_OBJECT = -6;
-    AudioRecord(int... args) { throw new AssertionError(); }
-    static int getMinBufferSize(int... args) { throw new AssertionError(); }
-    int getState() { return 0; }
-    int getRecordingState() { return 0; }
-    int read(short[] piece, int start, int len) { return 0; }
+    static volatile int lastSource = -1, lastReadLen = -1;
+    static volatile java.util.concurrent.CountDownLatch firstRead = new java.util.concurrent.CountDownLatch(1);
+    private volatile boolean stopped;
+    static void resetForVoiceCall() {
+        lastSource = -1;
+        lastReadLen = -1;
+        firstRead = new java.util.concurrent.CountDownLatch(1);
+    }
+    AudioRecord(int... args) {
+        if (args.length > 0) lastSource = args[0];
+    }
+    static int getMinBufferSize(int... args) { return 640; }
+    int getState() { return STATE_INITIALIZED; }
+    int getRecordingState() { return RECORDSTATE_RECORDING; }
+    int read(short[] piece, int start, int len) {
+        lastReadLen = piece.length;
+        firstRead.countDown();
+        while (!stopped) {
+            try { Thread.sleep(5); } catch (InterruptedException e) { break; }
+        }
+        return 0;
+    }
     void startRecording() {}
-    void stop() {}
+    void stop() { stopped = true; }
     void release() {}
 }

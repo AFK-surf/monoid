@@ -2359,6 +2359,7 @@ let words_keys : String =
 "web-pages.voiceCall.gemini.voiceTitle\u{1e}" +
 "web-pages.voiceCall.hangup\u{1e}" +
 "web-pages.voiceCall.mute\u{1e}" +
+"web-pages.voiceCall.provider.auto\u{1e}" +
 "web-pages.voiceCall.provider.codex\u{1e}" +
 "web-pages.voiceCall.provider.codexNote\u{1e}" +
 "web-pages.voiceCall.provider.gemini\u{1e}" +
@@ -2382,6 +2383,7 @@ let words_keys : String =
 "web-pages.voiceCall.status.speaking\u{1e}" +
 "web-pages.voiceCall.title\u{1e}" +
 "web-pages.voiceCall.unmute\u{1e}" +
+"web-pages.voiceCall.unsupported\u{1e}" +
 "web-pages.workspace.autoChats.lead\u{1e}" +
 "web-pages.workspace.autoChats.offline\u{1e}" +
 "web-pages.workspace.autoChats.readOnly\u{1e}" +
@@ -4747,6 +4749,7 @@ let zh_packed : String =
 "声音\u{1e}" +
 "挂断\u{1e}" +
 "静音\u{1e}" +
+"自动\u{1e}" +
 "Codex 订阅 Realtime\u{1e}" +
 "与 Skydive 共用同一账号\u{1e}" +
 "Google Gemini Live\u{1e}" +
@@ -4770,6 +4773,7 @@ let zh_packed : String =
 "说话中\u{1e}" +
 "语音通话\u{1e}" +
 "取消静音\u{1e}" +
+"语音通话需要支持麦克风的原生客户端。\u{1e}" +
 "用于新对话、预设和连接的「自动分配」，仅管理员可调整；手动选择 station 不受限制\u{1e}" +
 "离线，上线后可修改\u{1e}" +
 "仅管理员可修改\u{1e}" +
@@ -7135,6 +7139,7 @@ let zh_tw_packed : String =
 "聲音\u{1e}" +
 "掛斷\u{1e}" +
 "靜音\u{1e}" +
+"自動\u{1e}" +
 "Codex 訂閱 Realtime\u{1e}" +
 "與 Skydive 共用同一帳號\u{1e}" +
 "Google Gemini Live\u{1e}" +
@@ -7158,6 +7163,7 @@ let zh_tw_packed : String =
 "說話中\u{1e}" +
 "語音通話\u{1e}" +
 "取消靜音\u{1e}" +
+"語音通話需要支援麥克風的原生用戶端。\u{1e}" +
 "用於新對話、預設和連線的「自動分配」，僅管理員可調整；手動選擇 station 不受限制\u{1e}" +
 "離線，上線後可修改\u{1e}" +
 "僅管理員可修改\u{1e}" +
@@ -9523,6 +9529,7 @@ let en_packed : String =
 "Voice\u{1e}" +
 "End call\u{1e}" +
 "Mute\u{1e}" +
+"Auto\u{1e}" +
 "Codex Realtime\u{1e}" +
 "Shares account with Skydive\u{1e}" +
 "Google Gemini Live\u{1e}" +
@@ -9546,6 +9553,7 @@ let en_packed : String =
 "Speaking\u{1e}" +
 "Voice Call\u{1e}" +
 "Unmute\u{1e}" +
+"Voice calls require a native app with microphone support.\u{1e}" +
 "Used by Auto station in new chats, presets, and connects. Only workspace managers can change it; manual station selection is unaffected.\u{1e}" +
 "Offline; editable when online\u{1e}" +
 "Managers only\u{1e}" +
@@ -11911,6 +11919,7 @@ let ja_packed : String =
 "音声\u{1e}" +
 "通話を終了\u{1e}" +
 "ミュート\u{1e}" +
+"自動\u{1e}" +
 "Codex Realtime\u{1e}" +
 "Skydive と同じアカウントを共有\u{1e}" +
 "Google Gemini Live\u{1e}" +
@@ -11934,6 +11943,7 @@ let ja_packed : String =
 "話しています\u{1e}" +
 "音声通話\u{1e}" +
 "ミュート解除\u{1e}" +
+"音声通話にはマイク対応のネイティブアプリが必要です。\u{1e}" +
 "新規チャット、プリセット、連携の「自動割り当て」で使用されます。管理者のみ変更でき、手動での station 選択には影響しません。\u{1e}" +
 "オフライン（オンライン時に変更可能）\u{1e}" +
 "管理者のみ変更可能\u{1e}" +
@@ -14299,6 +14309,7 @@ let ko_packed : String =
 "음성\u{1e}" +
 "통화 종료\u{1e}" +
 "음소거\u{1e}" +
+"자동\u{1e}" +
 "Codex Realtime\u{1e}" +
 "Skydive와 같은 계정 공유\u{1e}" +
 "Google Gemini Live\u{1e}" +
@@ -14322,6 +14333,7 @@ let ko_packed : String =
 "말하는 중\u{1e}" +
 "음성 통화\u{1e}" +
 "음소거 해제\u{1e}" +
+"음성 통화는 마이크를 지원하는 네이티브 앱이 필요합니다.\u{1e}" +
 "새 대화, 프리셋 및 연결의 '자동 배정'에 사용되며 관리자만 변경할 수 있습니다. 수동 station 선택에는 영향을 주지 않습니다\u{1e}" +
 "오프라인 (온라인일 때 수정 가능)\u{1e}" +
 "관리자만 수정 가능\u{1e}" +

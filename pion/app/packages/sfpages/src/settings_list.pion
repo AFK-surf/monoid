@@ -179,7 +179,8 @@ fn settings_rows_of(core : settings::Core, here : settings::Here, bars~ : Bool, 
   let vc_value = match vp {
     "codex" => sf::t("web-pages.voiceCall.row.codex")
     "gemini" => sf::t("web-pages.voiceCall.row.gemini")
-    _ => sf::t("web-pages.voiceCall.status.off")
+    "off" => sf::t("web-pages.voiceCall.status.off")
+    _ => sf::t("web-pages.voiceCall.provider.auto")
   }
   device.push(SettingsRow::{
     route: .VoiceCall,

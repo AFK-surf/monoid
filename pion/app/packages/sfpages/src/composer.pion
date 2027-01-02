@@ -542,6 +542,7 @@ fn sent_into_chat(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVie
       return
     }
     let to = message_target(v, r.session)
+    let voice_sid_at_send = sfbase::voice_call_state.untracked().session_id
     send_taken(src, r.station, to, collections::opt_unwrap(taken), fn(said) {
       // (in the chat or its outbox: what was changed of its history this round let go of)
       if !(said is .SentRefused(_)) {
@@ -555,7 +556,7 @@ fn sent_into_chat(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVie
         // (gone for good: what it took of the draft, its files' bytes, let go of)
         .SentTaken => {
           let sent_text = settings::text(taken, "text")
-          sfbase::voice_on_chat_text_sent(src, r.station + ":" + r.session, sent_text)
+          sfbase::voice_on_chat_text_sent(src, sfbase::voice_call_chat_key(r), sent_text, expected_sid=voice_sid_at_send)
           sfbase::writing_committed(w)
         }
         .SentRefused(e) | .SentKept(e) => {

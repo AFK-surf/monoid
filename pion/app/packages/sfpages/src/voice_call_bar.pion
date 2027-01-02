@@ -132,7 +132,8 @@ fn vc_wave_bars_node(parent : view::View, state : () -> sfbase::VoiceCallState, 
         .height(.By(fn() {
           let s = state()
           let live = !s.paused_by_skydive && !s.user_muted && s.phase != "error" && s.phase != "ended"
-          let raw_h = vc_wave_bar_height(s.level, i, live)
+          let lv = if s.phase == "speaking" { sfbase::voice_out_level.get() } else { sfbase::voice_mic_level.get() }
+          let raw_h = vc_wave_bar_height(lv, i, live)
           Some(if compact { raw_h * 0.72 } else { raw_h })
         }), loc="src/sfpages/voice_call_bar.pion@stillfail")
         .radius(.Is(bar_w / 2.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
@@ -144,10 +145,8 @@ fn vc_wave_bars_node(parent : view::View, state : () -> sfbase::VoiceCallState, 
 }
 
 fn vc_mute_button(parent : view::View, side : Double, src : sfbase::Source, s : () -> sfbase::VoiceCallState, tips? : sf::TipLayer) -> Unit {
-  let muted = fn() {
-    let cur = s()
-    cur.user_muted || cur.paused_by_skydive
-  }
+  // Reflect only the user's explicit mute intent; Skydive preemption is shown separately by the status label.
+  let muted = fn() { s().user_muted }
   parent.box(fn(btn) {
     btn
     .width(.Is(Some(side)), loc="src/sfpages/voice_call_bar.pion@stillfail")
@@ -232,8 +231,6 @@ pub fn voice_call_bar_node(
   }
   parent.show(shown, fn(slot) {
     let s = fn() { sfbase::voice_call_state.get() }
-    let tick = signals::signal(signals::untracked(src.now))
-    vc_start_timer(slot, src, tick)
     slot.box(fn(card) {
       card
       .row(.Is(true), loc="src/sfpages/voice_call_bar.pion@stillfail")
@@ -286,6 +283,8 @@ pub fn voice_call_bar_node(
             |> ignore
           }, loc="src/sfpages/voice_call_bar.pion@stillfail") |> ignore
           top_row.show(fn() { s().phase != "error" }, fn(tm) {
+            let tick = signals::signal(signals::untracked(src.now))
+            vc_start_timer(tm, src, tick)
             tm.box(fn(d) {
               d
               .shrink(.Is(0.0), loc="src/sfpages/voice_call_bar.pion@stillfail")
@@ -348,7 +347,27 @@ pub fn voice_call_bar_node(
 /// Cross-page floating mini capsule shown when a voice call is active while viewing another chat or page.
 /// Desktop: bottom-right (clear of bottom-center Skydive QCC capsule).
 /// Mobile: bottom-right (no Skydive QCC capsule on mobile; clears top header/cards and raises above composer on other chats).
+/// Lazily mounted on first active voice call so idle screens build zero nodes (matches `context_menu_node`).
 pub fn voice_call_mini_capsule_node(root : view::View, src : sfbase::Source) -> Unit {
+  let mounted = signals::ref_new(false)
+  let mount = fn() {
+    if !mounted.v {
+      mounted.v = true
+      voice_call_mini_capsule_slot(root, src)
+    }
+  }
+  if sfbase::voice_call_is_active(sfbase::voice_call_state.untracked()) {
+    mount()
+    return
+  }
+  root.reacts(fn() { sfbase::voice_call_is_active(sfbase::voice_call_state.get()) }, fn(active) {
+    if active {
+      mount()
+    }
+  })
+}
+
+fn voice_call_mini_capsule_slot(root : view::View, src : sfbase::Source) -> Unit {
   let shown = fn() -> Bool {
     let s = sfbase::voice_call_state.get()
     if !sfbase::voice_call_is_active(s) {

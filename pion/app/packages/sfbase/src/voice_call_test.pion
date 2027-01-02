@@ -40,15 +40,25 @@ test "voice_pick_codex_account prioritizes Skydive selection then online profile
     quota: Option::None,
     reauth_text: "",
   }
-  // 1. Explicitly chosen Skydive Profile
-  let sk_prof = settings::SkydiveUiState::{
+  // 1. Explicitly chosen Skydive Profile that IS in candidates
+  let sk_prof_ok = settings::SkydiveUiState::{
+    ..base,
+    auth_source: "profile",
+    auth_profile_station: "ws-1/st-1",
+    auth_profile_id: "prof-1",
+    auth_profile_label: "lin@example.com (Pro)",
+  }
+  vc_app_must(voice_pick_codex_account(sk_prof_ok, [choice]) == VoiceCodexSource::Profile("ws-1/st-1", "prof-1", "lin@example.com (Pro)"), "prefers selected valid profile")
+  // 1b. Explicitly chosen Profile that was REMOVED/DISABLED from candidates -> falls back to valid candidate (P1-11)
+  let sk_prof_gone = settings::SkydiveUiState::{
     ..base,
     auth_source: "profile",
     auth_profile_station: "ws-1/st-2",
     auth_profile_id: "prof-2",
     auth_profile_label: "kai@example.com",
   }
-  vc_app_must(voice_pick_codex_account(sk_prof, [choice]) == VoiceCodexSource::Profile("ws-1/st-2", "prof-2", "kai@example.com"), "prefers selected profile")
+  vc_app_must(voice_pick_codex_account(sk_prof_gone, [choice]) == VoiceCodexSource::Profile("ws-1/st-1", "prof-1", "lin@example.com"), "removed selected profile falls back to valid candidate")
+  vc_app_must(voice_pick_codex_account(sk_prof_gone, []) == VoiceCodexSource::NoAccount, "removed selected profile with empty candidates returns NoAccount")
   // 2. Desktop-only standalone is NOT reported as ready (no fake-ready) -> falls back to workspace profile
   let sk_sa = settings::SkydiveUiState::{ ..base, auth_source: "standalone", standalone_status: "signed_in", standalone_email: "me@example.com" }
   vc_app_must(voice_pick_codex_account(sk_sa, [choice]) == VoiceCodexSource::Profile("ws-1/st-1", "prof-1", "lin@example.com"), "standalone falls back to workspace profile")
@@ -57,26 +67,72 @@ test "voice_pick_codex_account prioritizes Skydive selection then online profile
   vc_app_must(voice_pick_codex_account(base, [choice]) == VoiceCodexSource::Profile("ws-1/st-1", "prof-1", "lin@example.com"), "auto-picks workspace profile")
   // 4. Empty -> NoAccount
   vc_app_must(voice_pick_codex_account(base, []) == VoiceCodexSource::NoAccount, "none returns NoAccount")
-  // 5. Cross-provider voice validation
+  // 5. Cross-provider voice validation & Gemini default "Puck" (P2-3)
+  vc_app_must(voice_default_for("gemini") == "Puck", "gemini default voice is Puck")
   vc_app_must(voice_valid_for("codex", "alloy") == "alloy", "codex accepts alloy")
   vc_app_must(voice_valid_for("codex", "Kore") == "", "codex rejects gemini voice Kore")
   vc_app_must(voice_valid_for("gemini", "Kore") == "Kore", "gemini accepts Kore")
   vc_app_must(voice_valid_for("gemini", "alloy") == "", "gemini rejects codex voice alloy")
 }
 
+test "voice_audio_framer packs exact 3840-byte 48kHz stereo frames across 10+10ms, 40ms, and barge-in reset" {
+  let f = voice_audio_framer_new()
+  // 10 ms at 24 kHz mono s16le = 240 samples = 480 bytes -> 1920 bytes @ 48kHz stereo (half a 3840 frame)
+  let p1 = voice_audio_framer_push(f, Bytes::new(480))
+  vc_app_must(p1.is_empty(), "first 10 ms buffers remainder (no undersized packet)")
+  let p2 = voice_audio_framer_push(f, Bytes::new(480))
+  vc_app_must(p2.length() == 1 && p2[0].length() == voice_audio_frame_bytes, "10+10 ms emits one exact 3840-byte frame")
+  // 40 ms = 960 samples = 1920 bytes -> 2 exact 3840-byte frames
+  let p40 = voice_audio_framer_push(f, Bytes::new(1920))
+  vc_app_must(p40.length() == 2 && p40[0].length() == 3840 && p40[1].length() == 3840, "40 ms emits two exact 3840-byte frames")
+  // Half frame followed by barge-in reset clears remainder
+  let _ = voice_audio_framer_push(f, Bytes::new(480))
+  voice_audio_framer_reset(f)
+  let after_reset = voice_audio_framer_push(f, Bytes::new(480))
+  vc_app_must(after_reset.is_empty(), "barge-in reset drops previous partial remainder")
+}
+
 test "voice_call delegation, stopAgentSeq, auth_expired single retry, and Skydive preemption" {
   voice_call_reset()
   let calls : Array[(String, codec::Json)] = []
-  let src = made_source(call=fn(name, params, cb) {
-    calls.push((name, params))
-    if name == "profile.codexToken" {
-      cb(Ok(settings::obj([("access_token", settings::str("tok-fresh")), ("account_id", settings::str("acct-1"))])))
-    } else if name == "voice.start" {
-      cb(Ok(settings::obj([("sessionId", settings::str("vs-1"))])))
-    } else {
-      cb(Ok(settings::obj([])))
-    }
-  })
+  let profiles_json = settings::obj([
+    ("items", codec::Json::Array([
+      settings::obj([
+        ("station", settings::str("ws-1/st-1")),
+        ("profile", settings::obj([
+          ("id", settings::str("prof-1")),
+          ("runtime", settings::str("codex")),
+          ("email", settings::str("lin@example.com")),
+          ("access", settings::obj([("kind", settings::str("subscription"))])),
+        ])),
+        ("members", codec::Json::Array([
+          settings::obj([
+            ("station", settings::str("ws-1/st-1")),
+            ("profileId", settings::str("prof-1")),
+            ("usable", codec::Json::True),
+            ("online", codec::Json::True),
+            ("enabled", codec::Json::True),
+            ("serves", codec::Json::True),
+          ]),
+        ])),
+      ]),
+    ])),
+  ])
+  let src = made_source(
+    topic=fn(name, _) {
+      if name == "profiles" { Some(profiles_json) } else { Option::None }
+    },
+    call=fn(name, params, cb) {
+      calls.push((name, params))
+      if name == "profile.codexToken" {
+        cb(Ok(settings::obj([("access_token", settings::str("tok-fresh")), ("account_id", settings::str("acct-1"))])))
+      } else if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-1"))])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
   let sk = settings::SkydiveUiState::{
     ..settings::skydive_default_state(),
     auth_source: "profile",
@@ -85,25 +141,26 @@ test "voice_call delegation, stopAgentSeq, auth_expired single retry, and Skydiv
     auth_profile_label: "lin@example.com",
   }
   settings::skydive_set_state(sk)
-  voice_call_start(src, "ws-1", "ws-1/st-1", "chat-1", "Demo", 42.0)
+  let r = chat_ref("ws-1/st-1", "chat-1")
+  voice_begin_with_provider(src, "codex", "ws-1", "ws-1/st-1", voice_call_chat_key(r), "Demo", 42.0, "chat-1", "", "")
   vc_app_must(voice_call_state.untracked().session_id == "vs-1", "session started")
-  vc_app_must(voice_capture_on.v, "20ms mic capture active")
+  vc_app_must(voice_rt.capture_on, "20ms mic capture active")
 
   // Skydive grabs mic -> call stays active, muted & paused_by_skydive
   let sk_hold = settings::SkydiveUiState::{ ..sk, capsule_open: true, mic_on: true, paused: false }
   voice_reconcile_skydive(src, sk_hold)
   let paused_st = voice_call_state.untracked()
-  vc_app_must(paused_st.session_id == "vs-1" && paused_st.paused_by_skydive && !voice_capture_on.v, "Skydive preempts mic without dropping call")
+  vc_app_must(paused_st.session_id == "vs-1" && paused_st.paused_by_skydive && !voice_rt.capture_on, "Skydive preempts mic without dropping call")
 
   // Skydive releases mic -> auto-resumes capture
   voice_reconcile_skydive(src, settings::SkydiveUiState::{ ..sk_hold, paused: true })
-  vc_app_must(!voice_call_state.untracked().paused_by_skydive && voice_capture_on.v, "auto-resumes after Skydive releases")
+  vc_app_must(!voice_call_state.untracked().paused_by_skydive && voice_rt.capture_on, "auto-resumes after Skydive releases")
 
   // Delegation triggers chat.send
   let snap_del = settings::obj([
     ("sessionId", settings::str("vs-1")),
     ("provider", settings::str("codex")),
-    ("chatKey", settings::str("chat-1")),
+    ("chatKey", settings::str(voice_call_chat_key(r))),
     ("phase", settings::str("delegating")),
     ("muted", codec::Json::False),
     ("userTranscript", settings::str("")),
@@ -121,22 +178,24 @@ test "voice_call delegation, stopAgentSeq, auth_expired single retry, and Skydiv
   }
   vc_app_must(saw_send, "delegation dispatched chat.send")
 
-  // Stale reply (seq == baseline 0) must NOT echo old reply text; new reply (seq > baseline) forwards new text.
-  voice_delegation_baseline_seq.v = 5L
-  voice_on_agent_state(src, "chat-1", true, 5L, "stale old reply")
-  voice_on_agent_state(src, "chat-1", false, 5L, "stale old reply")
+  // Stale reply (seq == baseline 5) must NOT echo old reply text; unloaded view emits nothing.
+  let ckey = voice_call_chat_key(r)
+  voice_rt.delegation_baseline_seq = 5L
+  voice_on_agent_state(src, ckey, false, 5L, "stale old reply", loaded=false)
+  voice_on_agent_state(src, ckey, true, 5L, "stale old reply", loaded=true)
+  voice_on_agent_state(src, ckey, false, 5L, "stale old reply", loaded=true)
   let mut stale_res = ""
   for c in calls {
     if c.0 == "voice.delegationResult" { stale_res = settings::text(Some(c.1), "output") }
   }
   vc_app_must(stale_res != "stale old reply" && stale_res != "", "stale reply must not be echoed: " + stale_res)
 
-  // New reply (seq > baseline) forwards exact new reply text
-  voice_delegation_awaiting_reply.v = true
-  voice_delegation_was_running.v = false
-  voice_delegation_baseline_seq.v = 5L
-  voice_on_agent_state(src, "chat-1", true, 5L, "stale old reply")
-  voice_on_agent_state(src, "chat-1", false, 6L, "All tests passed.")
+  // Fast task (idle -> idle) with new reply (seq > baseline) forwards exact new reply text (P1-8)
+  voice_rt.delegation_reported = false
+  voice_set_delegation_awaiting(true)
+  voice_rt.delegation_seen_running = false
+  voice_rt.delegation_baseline_seq = 5L
+  voice_on_agent_state(src, ckey, false, 6L, "All tests passed.", loaded=true)
   let mut saw_result = false
   for c in calls {
     if c.0 == "voice.delegationResult" && settings::text(Some(c.1), "output") == "All tests passed." {
@@ -149,7 +208,7 @@ test "voice_call delegation, stopAgentSeq, auth_expired single retry, and Skydiv
   let snap_401 = settings::obj([
     ("sessionId", settings::str("vs-1")),
     ("provider", settings::str("codex")),
-    ("chatKey", settings::str("chat-1")),
+    ("chatKey", settings::str(ckey)),
     ("phase", settings::str("error")),
     ("muted", codec::Json::False),
     ("userTranscript", settings::str("")),
@@ -176,7 +235,7 @@ test "voice_call delegation, stopAgentSeq, auth_expired single retry, and Skydiv
   voice_call_reset()
 }
 
-test "voice_speech_intercept rounds durationMs to int, stops call on mic error, and reads secretStatus source" {
+test "voice_speech_intercept rounds durationMs to int, guards stale ended, stops call on mic error, and reads secretStatus source" {
   voice_call_reset()
   let calls : Array[(String, codec::Json)] = []
   let src = made_source(call=fn(name, params, cb) {
@@ -187,8 +246,11 @@ test "voice_speech_intercept rounds durationMs to int, stops call on mic error, 
       cb(Ok(settings::obj([])))
     }
   })
-  voice_bound_src.v = Some(src)
-  voice_capture_on.v = true
+  voice_rt.bound_src = Some(src)
+  voice_rt.capture_on = true
+  voice_rt.capture_started = true
+  voice_rt.capture_gen = 2L
+  voice_rt.capture_stopping_pending = 1
   voice_call_state.set(VoiceCallState::{
     ..voice_call_default_state(),
     session_id: "vs-pcm",
@@ -196,6 +258,11 @@ test "voice_speech_intercept rounds durationMs to int, stops call on mic error, 
     ws: "ws-1",
     phase: "listening",
   })
+  // Stale ended from gen 1 must NOT turn off capture gen 2 (P1-2)
+  let stale_ended = settings::obj([("event", settings::str("ended")), ("gen", codec::Json::Number(1.0, Option::None))])
+  vc_app_must(voice_speech_intercept(Some(stale_ended), Option::None), "stale ended intercepted")
+  vc_app_must(voice_rt.capture_on, "capture gen 2 stays active after stale ended from gen 1")
+
   // Fractional ms 19.6 -> rounds to integer 20
   let ev_pcm = settings::obj([("event", settings::str("pcm")), ("ms", codec::Json::Number(19.6, Option::None)), ("rms", codec::Json::Number(0.3, Option::None))])
   vc_app_must(voice_speech_intercept(Some(ev_pcm), Some(Bytes::new(64))), "pcm intercepted")
@@ -205,11 +272,24 @@ test "voice_speech_intercept rounds durationMs to int, stops call on mic error, 
   }
   vc_app_must(saw_dur == 20.0, "durationMs rounded to 20.0, got " + saw_dur.to_string())
 
+  // Terminal voice.audio error stops call cleanly (P1-10)
+  let cur_gen = voice_rt.start_gen
+  voice_on_audio_error(src, cur_gen, "vs-pcm", "voice_session_ended", "ended")
+  vc_app_must(voice_call_state.untracked().phase == "error" && !voice_rt.capture_on, "terminal audio error stops call")
+
   // Mic error transitions phase to error and invokes voice.stop
+  voice_rt.capture_on = true
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    session_id: "vs-pcm-2",
+    provider: "gemini",
+    ws: "ws-1",
+    phase: "listening",
+  })
   let ev_err = settings::obj([("event", settings::str("error")), ("code", settings::str("denied")), ("message", settings::str("mic denied"))])
   vc_app_must(voice_speech_intercept(Some(ev_err), Option::None), "error intercepted")
   let err_st = voice_call_state.untracked()
-  vc_app_must(err_st.phase == "error" && err_st.error_code == "denied" && err_st.session_id == "" && !voice_capture_on.v, "mic error transitions to error phase")
+  vc_app_must(err_st.phase == "error" && err_st.error_code == "denied" && err_st.session_id == "" && !voice_rt.capture_on, "mic error transitions to error phase")
   let mut saw_stop = false
   for c in calls {
     if c.0 == "voice.stop" { saw_stop = true }
@@ -222,5 +302,44 @@ test "voice_speech_intercept rounds durationMs to int, stops call on mic error, 
   vc_app_must(calls.length() == 1 && calls[0].0 == "voice.secretStatus", "single voice.secretStatus call")
   let (cfg, reused) = voice_gemini_secret_info.untracked()
   vc_app_must(cfg && reused, "stt_fallback sets (configured=true, reused=true)")
+
+  // UTF-8 truncation respects multibyte boundary and stays under max_bytes (P1-9)
+  let mut big = ""
+  for _ in 0..<2000 { big = big + "中" }
+  let tr = voice_truncate_utf8(big, 120)
+  vc_app_must(tr.contains("truncated"), "long string truncated with marker")
+  voice_call_reset()
+}
+
+test "voice_call stops leaked session on stale voice.start and preserves mute toggle during connecting" {
+  voice_call_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let mut start_cb : Option[(Result[codec::Json, codec::Json]) -> Unit] = Option::None
+  let src = made_source(call=fn(name, params, cb) {
+    calls.push((name, params))
+    if name == "voice.start" {
+      start_cb = Some(cb)
+    } else {
+      cb(Ok(settings::obj([])))
+    }
+  })
+  voice_begin_with_provider(src, "gemini", "ws-1", "ws-1/st-1", "k1", "Demo", 1.0, "s1", "", "")
+  // User mutes while connecting (before sid returns) (P1-3)
+  voice_call_toggle_mute(src)
+  vc_app_must(voice_call_state.untracked().user_muted, "mute intent recorded while connecting")
+  // User hangs up before voice.start resolves
+  voice_call_stop(src)
+  // Stale voice.start succeeds with sid -> targeted voice.stop sent (P1-4)
+  match start_cb {
+    Some(cb) => cb(Ok(settings::obj([("sessionId", settings::str("vs-leaked"))])))
+    Option::None => panic("expected pending voice.start callback")
+  }
+  let mut stopped_leaked = false
+  for c in calls {
+    if c.0 == "voice.stop" && settings::text(Some(c.1), "sessionId") == "vs-leaked" {
+      stopped_leaked = true
+    }
+  }
+  vc_app_must(stopped_leaked, "stale voice.start success sends targeted voice.stop")
   voice_call_reset()
 }

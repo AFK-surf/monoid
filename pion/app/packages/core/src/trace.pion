@@ -59,13 +59,80 @@ pub fn trace_note(m : collections::OrderedMap[String, codec::Json]) -> Unit {
 /// Nothing kept from now on.
 pub fn trace_stop() -> Unit {
   tracer.v = Option::None
+  trace_sensitive_ids.clear()
+}
+
+fn trace_is_sensitive_call(name : String) -> Bool {
+  match name {
+    "voice.start" | "voice.setSecret" | "voice.saveSecret" | "voice.clearSecret" | "profile.codexToken" => true
+    _ => false
+  }
+}
+
+fn trace_id_key(m : collections::OrderedMap[String, codec::Json]) -> String {
+  match m.get("id") {
+    Some(codec::Json::Number(n, _)) => n.to_int().to_string()
+    Some(codec::Json::String(s)) => s
+    _ => ""
+  }
+}
+
+fn trace_redact_out(msg : codec::Json) -> codec::Json {
+  match msg {
+    codec::Json::Object(m) => {
+      let name = match m.get("call") {
+        Some(codec::Json::String(s)) => s
+        _ => ""
+      }
+      if !trace_is_sensitive_call(name) {
+        return msg
+      }
+      let id_k = trace_id_key(m)
+      if id_k != "" {
+        trace_sensitive_ids.set(id_k, true)
+      }
+      let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      collections::ordered_map_each(m, fn(k, v) {
+        if k == "params" {
+          out.set(k, codec::Json::Object(collections::ordered_map_from_array([("_redacted", codec::Json::True)])))
+        } else {
+          out.set(k, v)
+        }
+      })
+      codec::Json::Object(out)
+    }
+    _ => msg
+  }
+}
+
+fn trace_redact_in(msg : codec::Json) -> codec::Json {
+  match msg {
+    codec::Json::Object(m) => {
+      let id_k = trace_id_key(m)
+      if id_k == "" || !(trace_sensitive_ids.get(id_k) is Some(true)) {
+        return msg
+      }
+      trace_sensitive_ids.remove(id_k) |> ignore
+      let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      collections::ordered_map_each(m, fn(k, v) {
+        if k == "result" || k == "value" || k == "data" || k == "error" {
+          out.set(k, codec::Json::Object(collections::ordered_map_from_array([("_redacted", codec::Json::True)])))
+        } else {
+          out.set(k, v)
+        }
+      })
+      codec::Json::Object(out)
+    }
+    _ => msg
+  }
 }
 
 ///|
 fn trace_out(text : String, wall : Double, bytes? : Bytes) -> Unit {
   match tracer.v {
     Some(f) => {
-      let msg = match codec::parse_json(text) { Ok(x) => x, Err(_) => codec::Json::String(text) }
+      let parsed = match codec::parse_json(text) { Ok(x) => x, Err(_) => codec::Json::String(text) }
+      let msg = trace_redact_out(parsed)
       let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("out", msg), ("w", codec::Json::Number(wall, Option::None))])
       match bytes {
         Some(b) => trace_bytes(m, b)
@@ -81,7 +148,8 @@ fn trace_out(text : String, wall : Double, bytes? : Bytes) -> Unit {
 fn trace_in(msg : codec::Json, bytes : Option[Bytes], wall : Double) -> Unit {
   match tracer.v {
     Some(f) => {
-      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("in", msg), ("w", codec::Json::Number(wall, Option::None))])
+      let safe = trace_redact_in(msg)
+      let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("in", safe), ("w", codec::Json::Number(wall, Option::None))])
       match bytes {
         Some(b) => trace_bytes(m, b)
         Option::None => ()

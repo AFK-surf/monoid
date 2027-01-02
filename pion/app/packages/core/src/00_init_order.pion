@@ -346,5 +346,8 @@ pub let client : Client = Client::new(fn(s) {
 // origin: trace.mbt:20:1:34:46
 let trace_bytes_max : signals::Ref[Int] = signals::ref_new(16384)
 
+// monoid-process-global: tracks in-flight sensitive RPC ids so `trace_in` redacts their response bodies.
+let trace_sensitive_ids : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+
 // origin: weights.mbt:9:1:26:26
 let weights_deep : Int = 4

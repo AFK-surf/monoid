@@ -127,6 +127,7 @@ pub fn entries() -> Array[Entry] {
     entry(Surface::Route, "Jobs", Coverage::Adapted, Some(Prototype::ListDetail), Status::Implemented),
     entry(Surface::Route, "Presets", Coverage::Adapted, Some(Prototype::ListDetail), Status::Implemented),
     entry(Surface::Route, "Skydive", Coverage::NotApplicable, None, Status::Planned),
+    entry(Surface::Route, "VoiceCall", Coverage::NotApplicable, None, Status::Planned),
   ]
 }
 
@@ -217,6 +218,7 @@ pub fn title_key(surface : Surface, name : String) -> String {
     (Surface::Route, "Jobs") => "tui.ui.route.jobs"
     (Surface::Route, "Presets") => "tui.ui.route.presets"
     (Surface::Route, "Skydive") => "tui.ui.route.skydive"
+    (Surface::Route, "VoiceCall") => "tui.ui.route.voiceCall"
     _ => ""
   }
 }

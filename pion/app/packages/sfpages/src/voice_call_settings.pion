@@ -246,9 +246,12 @@ fn vcs_refresh_gemini(core : settings::Core, ws : String) -> Unit {
 
 fn vcs_switch_provider(core : settings::Core, prefs : Option[codec::Json], next_provider : String) -> Unit {
   vcs_set_pref(core, "voiceProvider", settings::str(next_provider))
+  // Clear incompatible voice and model when switching providers (P2-3).
   let cur_voice = sfbase::voice_name_of(prefs)
-  if cur_voice != "" && sfbase::voice_valid_for(next_provider, cur_voice) == "" {
-    vcs_set_voice_cfg(core, prefs, "", sfbase::voice_model_of(prefs))
+  let cur_model = sfbase::voice_model_of(prefs)
+  let keep_voice = if cur_voice != "" && sfbase::voice_valid_for(next_provider, cur_voice) != "" { cur_voice } else { "" }
+  if cur_voice != keep_voice || cur_model != "" {
+    vcs_set_voice_cfg(core, prefs, keep_voice, "")
   }
 }
 
@@ -264,10 +267,15 @@ pub fn voice_call_settings_node(
   let prefs = fn() { (core.topic)("prefs", collections::ordered_map_new()).get().value }
   let provider = fn() { sfbase::voice_provider_of(prefs()) }
   let voice_name = fn() { sfbase::voice_name_of(prefs()) }
-  let model_name = fn() { sfbase::voice_model_of(prefs()) }
+  let secret_err = signals::signal("")
+  let supported = fn() { sfbase::voice_host_available() }
 
   v.reacts(fn() { here().workspace }, fn(ws) {
+    secret_err.set("")
     vcs_refresh_gemini(core, ws)
+  })
+  v.reacts(prefs, fn(p) {
+    sfbase::voice_restore_codex_selection(p)
   })
 
   let codex_choices = fn() -> Array[settings::SkydiveProfileChoice] {
@@ -302,11 +310,19 @@ pub fn voice_call_settings_node(
 
   let blocks = fn() -> Array[String] {
     let p = provider()
-    if p == "codex" || p == "gemini" {
-      ["provider", "account:" + p, "options:" + p]
-    } else {
-      ["provider"]
+    let out : Array[String] = []
+    if !supported() {
+      out.push("unsupported")
     }
+    out.push("provider")
+    if p == "codex" {
+      // CodexRealtime currently uses the server default voice without exposing a voice parameter (P2-3).
+      out.push("account:codex")
+    } else if p == "gemini" {
+      out.push("account:gemini")
+      out.push("options:gemini")
+    }
+    out
   }
 
   sf::page_node(
@@ -319,8 +335,23 @@ pub fn voice_call_settings_node(
     blocks,
     fn(b, key) {
       match key {
+        "unsupported" =>
+        b.box(fn(note) {
+          note
+          .padding(.Is((comma_tokens::space_xl, 0.0, comma_tokens::space_xl, comma_tokens::space_md)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfpages/voice_call_settings.pion@stillfail")
+          |> ignore
+          vcs_words(note, fn() { sf::t("web-pages.voiceCall.unsupported") }, comma_tokens::type_small, fn() { comma_ui::colors().text_warning_primary }, wrap=true, max_lines=3) |> ignore
+        }, loc="src/sfpages/voice_call_settings.pion@stillfail") |> ignore
         "provider" =>
         vcs_section(b, fn() { sf::t("web-pages.voiceCall.section.provider") }, fn(card) {
+          vcs_select_row(
+            card,
+            fn() { sf::t("web-pages.voiceCall.provider.auto") },
+            fn() { "" },
+            fn() { provider() == "" },
+            fn() { vcs_switch_provider(core, signals::untracked(prefs), "") },
+          )
           vcs_select_row(
             card,
             fn() { sf::t("web-pages.voiceCall.provider.codex") },
@@ -339,11 +370,11 @@ pub fn voice_call_settings_node(
             card,
             fn() { sf::t("web-pages.voiceCall.provider.off") },
             fn() { "" },
-            fn() { provider() == "" },
-            fn() { vcs_switch_provider(core, signals::untracked(prefs), "") },
+            fn() { provider() == "off" },
+            fn() { vcs_switch_provider(core, signals::untracked(prefs), "off") },
             last=true,
           )
-        }, first=true)
+        }, first=supported())
         "account:codex" | "account:gemini" =>
         vcs_section(b, fn() { sf::t("web-pages.voiceCall.section.account") }, fn(card) {
           if key == "account:codex" {
@@ -371,7 +402,7 @@ pub fn voice_call_settings_node(
                   fn() { c.label },
                   fn() { c.station_name },
                   selected,
-                  fn() { settings::skydive_select_profile(c.station, c.id, label) },
+                  fn() { sfbase::voice_persist_codex_profile(core.call, c.station, c.id, label) },
                   last=signals::untracked(is_last),
                 )
               }, loc="src/sfpages/voice_call_settings.pion@stillfail")
@@ -397,6 +428,10 @@ pub fn voice_call_settings_node(
             }, at_once=true, loc="src/sfpages/voice_call_settings.pion@stillfail")
           } else {
             let status_desc = fn() -> String {
+              let err = secret_err.get()
+              if err != "" {
+                return err
+              }
               let (c, r) = sfbase::voice_gemini_secret_info.get()
               if c && r {
                 sf::t("web-pages.voiceCall.gemini.keyReusedStt")
@@ -421,14 +456,19 @@ pub fn voice_call_settings_node(
                     sf::t("web-pages.voiceCall.gemini.keyTitle"),
                     sf::t("web-pages.voiceCall.gemini.keySet"),
                     fn(secret_text) {
+                      secret_err.set("")
                       let params = settings::obj([
                         ("workspace", settings::str(ws)),
                         ("provider", settings::str("gemini")),
                         ("value", settings::str(secret_text.trim())),
                       ])
                       (core.call)("voice.setSecret", params, fn(res) {
-                        if res is Ok(_) {
-                          vcs_refresh_gemini(core, ws)
+                        match res {
+                          Ok(_) => vcs_refresh_gemini(core, ws)
+                          Err(e) => {
+                            let msg = settings::error_text(e)
+                            secret_err.set(if msg != "" { msg } else { sf::t("web-pages.voiceCall.status.error") })
+                          }
                         }
                       })
                     },
@@ -443,13 +483,18 @@ pub fn voice_call_settings_node(
                 }, fn(cl) {
                   vcs_action_button(cl, fn() { sf::t("web-pages.voiceCall.gemini.keyClear") }, fn() {
                     let ws = signals::untracked(fn() { here().workspace })
+                    secret_err.set("")
                     let params = settings::obj([
                       ("workspace", settings::str(ws)),
                       ("provider", settings::str("gemini")),
                     ])
                     (core.call)("voice.clearSecret", params, fn(res) {
-                      if res is Ok(_) {
-                        vcs_refresh_gemini(core, ws)
+                      match res {
+                        Ok(_) => vcs_refresh_gemini(core, ws)
+                        Err(e) => {
+                          let msg = settings::error_text(e)
+                          secret_err.set(if msg != "" { msg } else { sf::t("web-pages.voiceCall.status.error") })
+                        }
                       }
                     })
                   }, danger=true)
@@ -480,7 +525,7 @@ pub fn voice_call_settings_node(
               fn() { opt },
               fn() { "" },
               fn() { active_voice() == opt },
-              fn() { vcs_set_voice_cfg(core, signals::untracked(prefs), opt, signals::untracked(model_name)) },
+              fn() { vcs_set_voice_cfg(core, signals::untracked(prefs), opt, "") },
               last=is_last,
             )
           }, loc="src/sfpages/voice_call_settings.pion@stillfail")

@@ -1,22 +1,45 @@
 // Full-duplex voice call playback: receives 24 kHz mono s16le PCM from `core::set_voice_audio_handler`,
-// upsamples smoothly to 48 kHz stereo s16le for `ui::Stream`, and flushes queued audio immediately on `barge_in`.
+// upsamples smoothly to 48 kHz stereo s16le, frames strictly into 3,840-byte (20 ms) packets for `ui::Stream`,
+// flushes queued audio and remainder bytes immediately on `barge_in`, and closes the stream on reset/hangup.
 
-import "signals"
 import "ui"
+
+/// Exact packet size accepted by Invar `ui::Stream` (20 ms at 48 kHz stereo s16le).
+pub let voice_audio_frame_bytes : Int = 3840
+
+pub struct VoiceAudioFramer {
+  stage : Bytes
+  mut stage_len : Int
+  mut last_sample : Int
+  mut has_last : Bool
+}
+
+pub fn voice_audio_framer_new() -> VoiceAudioFramer {
+  VoiceAudioFramer::{
+    stage: Bytes::new(voice_audio_frame_bytes),
+    stage_len: 0,
+    last_sample: 0,
+    has_last: false,
+  }
+}
+
+pub fn voice_audio_framer_reset(f : VoiceAudioFramer) -> Unit {
+  f.stage_len = 0
+  f.last_sample = 0
+  f.has_last = false
+}
 
 struct VoiceAudioOutState {
   mut session_id : String
   mut stream : Option[ui::Stream]
-  mut last_sample : Int
-  mut has_last : Bool
+  framer : VoiceAudioFramer
 }
 
 // monoid-process-global: one voice call audio output stream per app process, reset by `voice_audio_reset()`.
 let voice_audio_state : VoiceAudioOutState = VoiceAudioOutState::{
   session_id: "",
   stream: Option::None,
-  last_sample: 0,
-  has_last: false,
+  framer: voice_audio_framer_new(),
 }
 
 fn s16_read_le(b : Bytes, at : Int) -> Int {
@@ -67,32 +90,65 @@ pub fn voice_upsample_24k_mono_to_48k_stereo(pcm : Bytes, prev_sample : Int, has
   (out, last)
 }
 
-/// Bind playback to the active voice call session ID; resets sample history when the session changes.
+/// Upsample a 24 kHz mono s16le chunk and emit zero or more exact 3,840-byte 48 kHz stereo frames.
+/// Remainder bytes and the last sample are retained across calls until `voice_audio_framer_reset`.
+pub fn voice_audio_framer_push(f : VoiceAudioFramer, pcm : Bytes) -> Array[Bytes] {
+  let frames : Array[Bytes] = []
+  if pcm.length() < 2 {
+    return frames
+  }
+  let (out, last) = voice_upsample_24k_mono_to_48k_stereo(pcm, f.last_sample, f.has_last)
+  f.last_sample = last
+  f.has_last = true
+  let total = out.length()
+  let mut off = 0
+  while off < total {
+    let need = voice_audio_frame_bytes - f.stage_len
+    let avail = total - off
+    let take = if avail < need { avail } else { need }
+    out.blit_to(f.stage, off, f.stage_len, take)
+    f.stage_len += take
+    off += take
+    if f.stage_len == voice_audio_frame_bytes {
+      let pkt = Bytes::new(voice_audio_frame_bytes)
+      f.stage.blit_to(pkt, 0, 0, voice_audio_frame_bytes)
+      frames.push(pkt)
+      f.stage_len = 0
+    }
+  }
+  frames
+}
+
+/// Bind playback to the active voice call session ID; resets sample history and remainder when the session changes.
 pub fn voice_audio_bind_session(session_id : String) -> Unit {
   if voice_audio_state.session_id == session_id {
     return
   }
   voice_audio_flush()
   voice_audio_state.session_id = session_id
-  voice_audio_state.last_sample = 0
-  voice_audio_state.has_last = false
+  voice_audio_framer_reset(voice_audio_state.framer)
 }
 
-/// Immediately flush any queued playback audio (`Bytes::new(0)`) for instant full-duplex barge-in.
+/// Immediately flush any queued playback audio (`Bytes::new(0)`) and drop partial remainder for instant barge-in.
 pub fn voice_audio_flush() -> Unit {
-  voice_audio_state.last_sample = 0
-  voice_audio_state.has_last = false
+  voice_audio_framer_reset(voice_audio_state.framer)
   match voice_audio_state.stream {
     Some(st) => st.audio(Bytes::new(0))
     Option::None => ()
   }
 }
 
-/// Stop and release the playback stream cleanly.
+/// Stop, flush, and explicitly close the playback stream cleanly.
 pub fn voice_audio_reset() -> Unit {
   voice_audio_flush()
   voice_audio_state.session_id = ""
-  voice_audio_state.stream = Option::None
+  match voice_audio_state.stream {
+    Some(st) => {
+      st.close()
+      voice_audio_state.stream = Option::None
+    }
+    Option::None => ()
+  }
 }
 
 /// Handle an out-of-band `voiceAudio` frame delivered by `core::set_voice_audio_handler`.
@@ -118,11 +174,9 @@ pub fn voice_audio_receive(session_id : String, kind : String, bytes : Option[By
           s
         }
       }
-      let (out, last) = voice_upsample_24k_mono_to_48k_stereo(pcm, voice_audio_state.last_sample, voice_audio_state.has_last)
-      voice_audio_state.last_sample = last
-      voice_audio_state.has_last = true
-      if out.length() > 0 {
-        st.audio(out)
+      let frames = voice_audio_framer_push(voice_audio_state.framer, pcm)
+      for pkt in frames {
+        st.audio(pkt)
       }
     }
     _ => ()
