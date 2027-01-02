@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -115,5 +116,289 @@ test "a page before of no messages is not asked for: the core would bring one of
   |> ignore
   if asked != ["0: false", "chat.older", "20: true"] {
     panic(asked.join(", "))
+  }
+}
+
+///|
+test "chat.older reports Chat / older / first_frame_ms on new visible row (60Hz/120Hz) and drops superseded gen" {
+  for period in [1000.0 / 60.0, 1000.0 / 120.0] {
+    sfbase::reset()
+    reset()
+    let full = sfbase::chat_view_made(scale_chat(80))
+    let tail_msgs = collections::arr_filter(full.messages, fn(m) { m.seq >= 11.0 })
+    let init_cv = sfbase::ChatView::{ ..full, messages: tail_msgs, more: true, first_entry: Some(11.0), thread: Some(1.0) }
+    let cv_sig = signals::signal(init_cv)
+    let en_sig = signals::signal(sfbase::entries_of(init_cv))
+    let older_calls : Array[(() -> Unit)] = []
+    let src = sfbase::made_source(call=fn(name, _, done) {
+      if name == "chat.older" {
+        older_calls.push(fn() { done(Ok(codec::Json::Object(collections::ordered_map_from_array([("more", codec::Json::True)])))) })
+      }
+    })
+    let place : view::ListPlace[String] = view::ListPlace::new()
+    let t = body_new(src, 390.0, 600.0, 2, cv_sig, en_sig, place=place)
+    t.set_frame_period(period)
+    t.run_for(ui::move_most_ms)
+    let told : Array[sfbase::InteractionTiming] = []
+    sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+    let base_mono = t.time()
+    let mono : signals::Ref[Double] = signals::ref_new(base_mono)
+    sfbase::profiles_cache_timing.v = Some(sfbase::ProfilesCacheTiming::{
+      now_ms: fn() { mono.v },
+      tell: fn(_) { },
+      enabled: fn() { false },
+    })
+    let calls_before = older_calls.length()
+    place.bring("m:t11", glide=false)
+    t.advance(period)
+    t.draw()
+    if older_calls.length() != calls_before + 1 {
+      let n = older_calls.length()
+      sfbase::interaction_timing.v = Option::None
+      sfbase::profiles_cache_timing.v = Option::None
+      panic("period=\{period}: expected 1 new chat.older call, got before=\{calls_before} after=\{n}")
+    }
+    let start_mono = mono.v
+    // Simulate 200ms network/render delay before older rows (1..10) prepend and enter viewport
+    mono.v = start_mono + 200.0
+    let older_cv = sfbase::ChatView::{ ..full, more: true, first_entry: Some(1.0), thread: Some(1.0) }
+    cv_sig.set(older_cv)
+    en_sig.set(sfbase::entries_of(older_cv))
+    (older_calls[calls_before])()
+    place.bring("m:t1", glide=false)
+    t.advance(period)
+    mono.v = start_mono + 200.0 + period
+    t.draw()
+    t.run_for(period * 2.0)
+    sfbase::interaction_timing.v = Option::None
+    sfbase::profiles_cache_timing.v = Option::None
+    if told.length() != 1 || told[0].page != "Chat" || told[0].via != "older" || told[0].cancelled {
+      let n = older_calls.length()
+      panic("period=\{period}: expected 1 Chat/older interaction, got len=\{told.length()} calls=\{n} before=\{calls_before}")
+    }
+    let ff = match told[0].first_frame_ms {
+      Some(v) => v
+      Option::None => panic("period=\{period}: expected first_frame_ms on chat older")
+    }
+    if ff < 200.0 - 0.01 || ff > 200.0 + period + 0.01 {
+      panic("period=\{period}: chat older ff out of range: \{ff}")
+    }
+  }
+}
+
+///|
+test "chat.older drops stale older_pending when a second request bumps older_gen or frame is unpresented" {
+  sfbase::reset()
+  reset()
+  let older_pending : signals::Ref[Option[ChatOlderPending]] = signals::ref_new(Option::None)
+  let older_gen = signals::ref_new(0)
+  let older_fails = signals::ref_new(0)
+  let older_fails_for : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+  let older_wait : signals::Signal[Option[Double]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+  let from : signals::Signal[Option[Double]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+  let cv_sig = signals::signal(sfbase::ChatView::{ ..sfbase::chat_view_made(scale_chat(3)), more: true, first_entry: Some(20.0), thread: Some(1.0) })
+  let src = sfbase::made_source(call=fn(_, _, _) { })
+  let here = MessageNodeHere::{ station: "st", session: "s", view: fn() { cv_sig.get() }, width: fn() { 390.0 }, tips: sf::TipLayer::new(fn() { Option::None }), stint: fn() { 0 }, jump: Option::None, picture: Option::None }
+  let told : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+  ui::Tester::new(fn(_) { }, tree=fn(root) {
+    chat_body_node_ask_older(from, here, 20, older_fails, older_fails_for, src, Option::None, root, older_gen, older_wait, older_pending=older_pending)
+    let first_gen = older_gen.v
+    // Force a second ask_older (retry of same first_entry after reset) before the first completes
+    from.set(Option::None)
+    chat_body_node_ask_older(from, here, 20, older_fails, older_fails_for, src, Option::None, root, older_gen, older_wait, older_pending=older_pending)
+    let second_gen = older_gen.v
+    match older_pending.v {
+      Some(p) => if p.gen != second_gen || second_gen <= first_gen || p.prev_first != 20.0 {
+        panic("expected second ask_older to supersede pending gen: first=\{first_gen} second=\{second_gen} got=\{p.gen} prev=\{p.prev_first}")
+      }
+      Option::None => panic("expected second older_pending to be active")
+    }
+  }, w=390.0, h=600.0, platform=2, loc="src/sfpages/chat_page_rows_test.pion:180@stillfail")
+  |> ignore
+  // Unpresented frame must emit nothing, and positive control (presented) must emit exactly 1
+  for unpresented in [true, false] {
+    sfbase::reset()
+    reset()
+    let told_u : Array[sfbase::InteractionTiming] = []
+    sfbase::interaction_timing.v = Some(fn(i) { told_u.push(i) })
+    let full = sfbase::chat_view_made(scale_chat(80))
+    let tail_msgs = collections::arr_filter(full.messages, fn(m) { m.seq >= 11.0 })
+    let init_cv = sfbase::ChatView::{ ..full, messages: tail_msgs, more: true, first_entry: Some(11.0), thread: Some(1.0) }
+    let cv2 = signals::signal(init_cv)
+    let en2 = signals::signal(sfbase::entries_of(init_cv))
+    let calls2 : Array[(() -> Unit)] = []
+    let src2 = sfbase::made_source(call=fn(name, _, done) {
+      if name == "chat.older" {
+        calls2.push(fn() { done(Ok(codec::Json::Object(collections::ordered_map_from_array([("more", codec::Json::True)])))) })
+      }
+    })
+    let place2 : view::ListPlace[String] = view::ListPlace::new()
+    let t2 = body_new(src2, 390.0, 600.0, 2, cv2, en2, place=place2)
+    let period = 1000.0 / 60.0
+    t2.set_frame_period(period)
+    t2.run_for(ui::move_most_ms)
+    let h = hostapi::host()
+    h.frame_unpresented = Some(fn() { unpresented })
+    let before2 = calls2.length()
+    place2.bring("m:t11", glide=false)
+    t2.advance(period)
+    t2.draw()
+    if calls2.length() != before2 + 1 {
+      let n = calls2.length()
+      h.frame_unpresented = Option::None
+      sfbase::interaction_timing.v = Option::None
+      panic("unpresented=\{unpresented}: expected 1 chat.older call, got before=\{before2} after=\{n}")
+    }
+    let older_cv2 = sfbase::ChatView::{ ..full, more: true, first_entry: Some(1.0), thread: Some(1.0) }
+    cv2.set(older_cv2)
+    en2.set(sfbase::entries_of(older_cv2))
+    (calls2[before2])()
+    place2.bring("m:t1", glide=false)
+    t2.advance(period)
+    t2.draw()
+    t2.run_for(period * 2.0)
+    h.frame_unpresented = Option::None
+    sfbase::interaction_timing.v = Option::None
+    let want = if unpresented { 0 } else { 1 }
+    if told_u.length() != want {
+      panic("unpresented=\{unpresented}: expected \{want} Chat/older reports, got \{told_u.length()}")
+    }
+  }
+}
+
+///|
+test "chat.older ignores scrolling within old rows, expires after 30s, and survives RPC replying before view updates" {
+  let period = 1000.0 / 60.0
+  // 1) Scrolling only within already-loaded old rows (seq >= 11) must NOT emit Chat/older
+  sfbase::reset()
+  reset()
+  let full = sfbase::chat_view_made(scale_chat(80))
+  let tail_msgs = collections::arr_filter(full.messages, fn(m) { m.seq >= 11.0 })
+  let init_cv = sfbase::ChatView::{ ..full, messages: tail_msgs, more: true, first_entry: Some(11.0), thread: Some(1.0) }
+  let cv1 = signals::signal(init_cv)
+  let en1 = signals::signal(sfbase::entries_of(init_cv))
+  let calls1 : Array[(() -> Unit)] = []
+  let src1 = sfbase::made_source(call=fn(name, _, done) {
+    if name == "chat.older" {
+      calls1.push(fn() { done(Ok(codec::Json::Object(collections::ordered_map_from_array([("more", codec::Json::True)])))) })
+    }
+  })
+  let place1 : view::ListPlace[String] = view::ListPlace::new()
+  let t1 = body_new(src1, 390.0, 600.0, 2, cv1, en1, place=place1)
+  t1.set_frame_period(period)
+  t1.run_for(ui::move_most_ms)
+  let told1 : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told1.push(i) })
+  let before1 = calls1.length()
+  place1.bring("m:t11", glide=false)
+  t1.advance(period)
+  t1.draw()
+  if calls1.length() != before1 + 1 {
+    sfbase::interaction_timing.v = Option::None
+    panic("old-rows test: expected 1 chat.older call")
+  }
+  // New page (1..10) arrives, but user only scrolls among old rows (m:t15 -> m:t12 -> m:t11)
+  let older_cv1 = sfbase::ChatView::{ ..full, more: true, first_entry: Some(1.0), thread: Some(1.0) }
+  cv1.set(older_cv1)
+  en1.set(sfbase::entries_of(older_cv1))
+  (calls1[before1])()
+  for k in ["m:t15", "m:t12", "m:t11"] {
+    place1.bring(k, glide=false)
+    t1.advance(period)
+    t1.draw()
+  }
+  t1.run_for(period * 2.0)
+  sfbase::interaction_timing.v = Option::None
+  if !told1.is_empty() {
+    panic("scrolling only in old rows must emit 0 Chat/older reports, got \{told1.length()}")
+  }
+
+  // 2) Pending older request expired (> 30000ms) must NOT emit when scrolling to new row
+  sfbase::reset()
+  reset()
+  let cv2 = signals::signal(init_cv)
+  let en2 = signals::signal(sfbase::entries_of(init_cv))
+  let calls2 : Array[(() -> Unit)] = []
+  let src2 = sfbase::made_source(call=fn(name, _, done) {
+    if name == "chat.older" {
+      calls2.push(fn() { done(Ok(codec::Json::Object(collections::ordered_map_from_array([("more", codec::Json::True)])))) })
+    }
+  })
+  let place2 : view::ListPlace[String] = view::ListPlace::new()
+  let t2 = body_new(src2, 390.0, 600.0, 2, cv2, en2, place=place2)
+  t2.set_frame_period(period)
+  t2.run_for(ui::move_most_ms)
+  let mono2 : signals::Ref[Double] = signals::ref_new(t2.time())
+  let told2 : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told2.push(i) })
+  sfbase::profiles_cache_timing.v = Some(sfbase::ProfilesCacheTiming::{
+    now_ms: fn() { mono2.v },
+    tell: fn(_) { },
+    enabled: fn() { false },
+  })
+  let before2 = calls2.length()
+  place2.bring("m:t11", glide=false)
+  t2.advance(period)
+  t2.draw()
+  if calls2.length() != before2 + 1 {
+    sfbase::interaction_timing.v = Option::None
+    sfbase::profiles_cache_timing.v = Option::None
+    panic("expiry test: expected 1 chat.older call")
+  }
+  mono2.v = mono2.v + 35000.0
+  let older_cv2 = sfbase::ChatView::{ ..full, more: true, first_entry: Some(1.0), thread: Some(1.0) }
+  cv2.set(older_cv2)
+  en2.set(sfbase::entries_of(older_cv2))
+  (calls2[before2])()
+  place2.bring("m:t1", glide=false)
+  t2.advance(period)
+  t2.draw()
+  t2.run_for(period * 2.0)
+  sfbase::interaction_timing.v = Option::None
+  sfbase::profiles_cache_timing.v = Option::None
+  if !told2.is_empty() {
+    panic("expired older request (>30s) must emit 0 Chat/older reports, got \{told2.length()}")
+  }
+
+  // 3) RPC Ok({"more": true}) replying BEFORE view updates must NOT clear older_pending (P2-2)
+  sfbase::reset()
+  reset()
+  let cv3 = signals::signal(init_cv)
+  let en3 = signals::signal(sfbase::entries_of(init_cv))
+  let calls3 : Array[(() -> Unit)] = []
+  let src3 = sfbase::made_source(call=fn(name, _, done) {
+    if name == "chat.older" {
+      calls3.push(fn() { done(Ok(codec::Json::Object(collections::ordered_map_from_array([("more", codec::Json::True)])))) })
+    }
+  })
+  let place3 : view::ListPlace[String] = view::ListPlace::new()
+  let t3 = body_new(src3, 390.0, 600.0, 2, cv3, en3, place=place3)
+  t3.set_frame_period(period)
+  t3.run_for(ui::move_most_ms)
+  let told3 : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told3.push(i) })
+  let before3 = calls3.length()
+  place3.bring("m:t11", glide=false)
+  t3.advance(period)
+  t3.draw()
+  if calls3.length() != before3 + 1 {
+    sfbase::interaction_timing.v = Option::None
+    panic("rpc-first test: expected 1 chat.older call")
+  }
+  // Reply Ok(more:true) FIRST while cv3 still has first_entry=11.0
+  (calls3[before3])()
+  t3.advance(period)
+  // Now the view update arrives with rows 1..10
+  let older_cv3 = sfbase::ChatView::{ ..full, more: true, first_entry: Some(1.0), thread: Some(1.0) }
+  cv3.set(older_cv3)
+  en3.set(sfbase::entries_of(older_cv3))
+  place3.bring("m:t1", glide=false)
+  t3.advance(period)
+  t3.draw()
+  t3.run_for(period * 2.0)
+  sfbase::interaction_timing.v = Option::None
+  if told3.length() != 1 || told3[0].page != "Chat" || told3[0].via != "older" || told3[0].cancelled {
+    panic("rpc-first test: expected 1 Chat/older report after view caught up, got len=\{told3.length()}")
   }
 }

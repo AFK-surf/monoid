@@ -238,6 +238,8 @@ run_android_scenario() {
   elif [ "$kind" = "chat_scroll" ]; then
     adb_shell input -d "$DISPLAY_ID" tap 540 600 >/dev/null
     sleep "$SETTLE_SEC"
+    adb_shell dumpsys gfxinfo "$PACKAGE" > "$TMP_DIR/${sname}_enter.gfxinfo"
+    adb_shell logcat -d > "$TMP_DIR/${sname}_enter.logcat"
     adb_shell dumpsys gfxinfo "$PACKAGE" reset >/dev/null 2>&1 || true
     adb_shell logcat -c >/dev/null 2>&1 || true
     local i=1
@@ -347,6 +349,15 @@ for sname in ("S1_android_home_scroll", "S2_android_chat_scroll", "S3_android_im
     entry = {"name": sname}
     entry.update(gfx)
     entry.update(lc)
+    enter_gfx = os.path.join(tmp_dir, f"{sname}_enter.gfxinfo")
+    enter_lc = os.path.join(tmp_dir, f"{sname}_enter.logcat")
+    if os.path.exists(enter_gfx) or os.path.exists(enter_lc):
+        enter = {}
+        if os.path.exists(enter_gfx):
+            enter.update(parse_gfxinfo(enter_gfx))
+        if os.path.exists(enter_lc):
+            enter.update(parse_logcat(enter_lc))
+        entry["enter"] = enter
     scenarios.append(entry)
 
 payload = {

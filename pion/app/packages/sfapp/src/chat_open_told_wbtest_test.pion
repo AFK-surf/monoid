@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "settings"
 import "sf"
 import "sfbase"
@@ -461,5 +462,166 @@ test "the app put away under a finger lets go at once of what its press read ahe
     t.app_state(true, true)
     t.run_for(200.0)
     if ahead.v != read { panic("the press put away read a chat ahead: \{ahead.v}") }
+  }
+}
+
+///|
+test "chat_open first_frame_ms respects 60Hz/120Hz presented frame including mount_lag, keeps cancelled contract, and handles timeout/leave" {
+  for period in [1000.0 / 60.0, 1000.0 / 120.0] {
+    let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
+
+    // 1) Normal open with mount_lag > 0 (ready_at - from >= 30ms) + 200ms render delay between mark_ready and after_drawn_frame
+    new_run()
+    let told : Array[sfpages::ChatOpenTiming] = []
+    let slow_m = signals::ref_new(false)
+    let waiting_m = signals::ref_new(true)
+    let t = chat_open_tester(slow_m, waiting_m)
+    t.frames_unjudged(true)
+    t.set_frame_period(period)
+    let base_mono = t.time()
+    let clock_calls : signals::Ref[Int] = signals::ref_new(0)
+    sfpages::chat_open_timing.v = Some(fn(o) { told.push(o) })
+    sfbase::profiles_cache_timing.v = Some(sfbase::ProfilesCacheTiming::{
+      now_ms: fn() {
+        clock_calls.v += 1
+        // Call 1 = mark_ready; Call 2 = after_drawn_frame (+200ms + period/2)
+        if clock_calls.v == 1 {
+          base_mono + 30.0
+        } else {
+          base_mono + 230.0 + period * 0.5
+        }
+      },
+      tell: fn(_) { },
+      enabled: fn() { false },
+    })
+    let r_m = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c9", title: "还没来的", station_name: "Willow", chat_id: "" }
+    collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::open_chat(r_m) })
+    t.advance(30.0)
+    collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
+      slow_m.v = false
+      waiting_m.v = false
+      open_changes.set(open_changes.untracked() + 1)
+    })
+    t.draw()
+    t.run_for(period * 2.0)
+    sfpages::chat_open_timing.v = Option::None
+    sfbase::profiles_cache_timing.v = Option::None
+    if clock_calls.v < 2 {
+      panic("period=\{period}: expected mark_ready + after_drawn_frame clock reads (>=2), got \{clock_calls.v}")
+    }
+    if told.length() != 1 || told[0].cancelled {
+      panic("period=\{period}: expected 1 non-cancelled chat_open, got len=\{told.length()}")
+    }
+    let o = told[0]
+    let ff = match o.first_frame_ms {
+      Some(v) => v
+      Option::None => panic("period=\{period}: expected first_frame_ms")
+    }
+    if o.duration_ms < 30.0 - 0.01 || o.duration_ms >= 200.0 {
+      panic("period=\{period}: duration_ms must reflect ready_at - from without draw delay: \{o.duration_ms}")
+    }
+    if ff < o.duration_ms - 0.01 || ff < o.duration_ms + 200.0 - 0.01 || ff > o.duration_ms + 200.0 + period + 0.01 {
+      panic("period=\{period}: expected duration_ms+200 <= first_frame_ms <= duration_ms+200+period (dur=\{o.duration_ms}), got \{ff}")
+    }
+
+    // 2) frame_unpresented() == true: keeps cancelled=false, omits first_frame_ms, keeps duration_ms intact
+    new_run()
+    let told_unp : Array[sfpages::ChatOpenTiming] = []
+    let src_u = fixture_app("home")
+    let tu = ui::Tester::new(fn(c) { view(c, src_u) }, tree=app_tree(src_u), w=390.0, h=844.0, platform=2)
+    tu.frames_unjudged(true)
+    tu.set_frame_period(period)
+    tu.frame()
+    let h = hostapi::host()
+    let hidden = signals::ref_new(true)
+    h.frame_unpresented = Some(fn() { hidden.v })
+    sfpages::chat_open_timing.v = Some(fn(o) { told_unp.push(o) })
+    sfbase::open_chat(r)
+    tu.advance(period)
+    tu.draw()
+    hidden.v = false
+    tu.run_for(period * 3.0)
+    h.frame_unpresented = Option::None
+    sfpages::chat_open_timing.v = Option::None
+    if told_unp.length() != 1 || told_unp[0].cancelled || told_unp[0].first_frame_ms is Some(_) || told_unp[0].duration_ms < 0.0 {
+      panic("period=\{period}: unpresented chat_open must emit once cancelled=false without ff: len=\{told_unp.length()}")
+    }
+
+    // 3) Background suspend (> 30000ms between mark_ready and after_drawn_frame): keeps cancelled=false and omits first_frame_ms
+    new_run()
+    let told_bg : Array[sfpages::ChatOpenTiming] = []
+    let src_bg = fixture_app("home")
+    let tb = ui::Tester::new(fn(c) { view(c, src_bg) }, tree=app_tree(src_bg), w=390.0, h=844.0, platform=2)
+    tb.frames_unjudged(true)
+    tb.set_frame_period(period)
+    tb.frame()
+    let bg_base = tb.time()
+    let bg_calls : signals::Ref[Int] = signals::ref_new(0)
+    sfpages::chat_open_timing.v = Some(fn(o) { told_bg.push(o) })
+    sfbase::profiles_cache_timing.v = Some(sfbase::ProfilesCacheTiming::{
+      now_ms: fn() {
+        bg_calls.v += 1
+        if bg_calls.v == 1 { bg_base } else { bg_base + 35000.0 }
+      },
+      tell: fn(_) { },
+      enabled: fn() { false },
+    })
+    sfbase::open_chat(r)
+    tb.advance(period)
+    tb.draw()
+    tb.run_for(period * 2.0)
+    sfpages::chat_open_timing.v = Option::None
+    sfbase::profiles_cache_timing.v = Option::None
+    if bg_calls.v < 2 {
+      panic("period=\{period}: expected mark_ready + after_drawn_frame clock reads on >30s test, got \{bg_calls.v}")
+    }
+    if told_bg.length() != 1 || told_bg[0].cancelled || told_bg[0].first_frame_ms is Some(_) || told_bg[0].duration_ms < 0.0 {
+      panic("period=\{period}: >30s suspended chat_open must emit once cancelled=false without ff: len=\{told_bg.length()}")
+    }
+
+    // 4) Leaving AFTER mark_ready, BEFORE first presented frame: cancelled=true, duration_ms=ready_at-from, first_frame_ms=None
+    new_run()
+    let slow_l = signals::ref_new(false)
+    let waiting_l = signals::ref_new(true)
+    let tl = chat_open_tester(slow_l, waiting_l)
+    tl.frames_unjudged(true)
+    tl.set_frame_period(period)
+    let told_leave : Array[sfpages::ChatOpenTiming] = []
+    let ready_calls : signals::Ref[Int] = signals::ref_new(0)
+    sfpages::chat_open_timing.v = Some(fn(o) { told_leave.push(o) })
+    let r_l = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c9", title: "还没来的", station_name: "Willow", chat_id: "" }
+    let tree_l = collections::opt_unwrap(ui::view_tree())
+    sfbase::profiles_cache_timing.v = Some(sfbase::ProfilesCacheTiming::{
+      now_ms: fn() {
+        ready_calls.v += 1
+        if ready_calls.v == 1 {
+          // Leave 500ms later on event clock after mark_ready runs in draw(), BEFORE after_drawn_frame drains
+          ui::after_frame(fn() {
+            tree_l.event(tl.time() + 500.0, fn() { sfbase::nav_home() })
+          })
+        }
+        tl.time()
+      },
+      tell: fn(_) { },
+      enabled: fn() { false },
+    })
+    tree_l.event(tl.time(), fn() { sfbase::open_chat(r_l) })
+    tl.advance(40.0)
+    tree_l.event(tl.time(), fn() {
+      slow_l.v = false
+      waiting_l.v = false
+      open_changes.set(open_changes.untracked() + 1)
+    })
+    tl.draw()
+    tl.run_for(1000.0)
+    sfpages::chat_open_timing.v = Option::None
+    sfbase::profiles_cache_timing.v = Option::None
+    if ready_calls.v != 1 || told_leave.length() != 1 || !told_leave[0].cancelled || told_leave[0].first_frame_ms is Some(_) || told_leave[0].wait_core_ms < 0.0 || told_leave[0].duration_ms < 40.0 - 0.01 || told_leave[0].duration_ms >= 200.0 {
+      let info = if told_leave.length() > 0 {
+        let ff_s = match told_leave[0].first_frame_ms { Some(x) => x.to_string(), Option::None => "none" }
+        " cancelled=\{told_leave[0].cancelled} ff=\{ff_s} dur=\{told_leave[0].duration_ms} core=\{told_leave[0].wait_core_ms} calls=\{ready_calls.v}"
+      } else { " calls=\{ready_calls.v}" }
+      panic("period=\{period}: left-after-ready-before-draw chat_open must flush once cancelled=true with ready dur and no ff: len=\{told_leave.length()}\{info}")
+    }
   }
 }

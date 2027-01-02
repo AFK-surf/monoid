@@ -44,6 +44,7 @@ test "reports_start wires chat_open_sub_id to active chat subscription and omits
     open_id: 0,
     mount_lag_ms: -1.0,
     recv_lag_ms: -1.0,
+    first_frame_ms: Option::None,
     press: Option::None,
   })
   if sent.length() != 1 || !sent[0].contains("\"kind\":\"chat_open\"") || sent[0].contains("\"open_id\"") {
@@ -70,6 +71,7 @@ test "reports_start wires chat_open_sub_id to active chat subscription and omits
     open_id: got_id,
     mount_lag_ms: -1.0,
     recv_lag_ms: -1.0,
+    first_frame_ms: Option::None,
     press: Option::None,
   })
   let metric = if sent.length() > 0 { sent[0] } else { "" }
@@ -101,7 +103,7 @@ fn cor_must(ok : Bool, what : String) -> Unit {
 
 ///|
 /// The chat_open metric told of an opening of `open_id` with these lags, as sent.
-fn cor_tell(sent : Array[String], open_id : Int, mount_lag : Double, recv_lag : Double, press? : sfpages::ChatPress) -> String {
+fn cor_tell(sent : Array[String], open_id : Int, mount_lag : Double, recv_lag : Double, press? : sfpages::ChatPress, first_frame_ms? : Double, cancelled~ : Bool = false) -> String {
   let tell = match sfpages::chat_open_timing.v {
     Some(f) => f
     Option::None => panic("reports_start did not set chat_open_timing")
@@ -112,11 +114,12 @@ fn cor_tell(sent : Array[String], open_id : Int, mount_lag : Double, recv_lag : 
     wait_core_ms: 20.0,
     wait_ws_ms: 5.0,
     waiting_seen: false,
-    cancelled: false,
+    cancelled: cancelled,
     first: false,
     open_id: open_id,
     mount_lag_ms: mount_lag,
     recv_lag_ms: recv_lag,
+    first_frame_ms: first_frame_ms,
     press: press,
   })
   cor_must(sent.length() == 1 && sent[0].contains("\"kind\":\"chat_open\""), "one chat_open metric: \{sent.length()}")
@@ -313,4 +316,60 @@ test "reports_start forwards warm and first_frame_ms on ui.interaction and wires
   cor_must(cut_inter.contains("\"warm\":false") && cut_inter.contains("\"cut\":true") && cut_inter.contains("\"cancelled\":false") && !cut_inter.contains("first_frame_ms"), "cut interaction must omit first_frame_ms: " + cut_inter)
   cor_must(!cut_cache.contains("cache_ready_ms") && !cut_cache.contains("first_frame_ms") && cut_cache.contains("\"duration_ms\":3001"), "cut/non-finite cache mismatch: " + cut_cache)
   cor_must(bad_cache_page.contains("\"duration_ms\":0") && !bad_cache_page.contains("\"warm\"") && !bad_cache_page.contains("cache_ready_ms") && !bad_cache_page.contains("first_frame_ms"), "wrong-page/negative cache mismatch: " + bad_cache_page)
+}
+///|
+test "reports_start forwards first_frame_ms for chat_open, chat back list pages, and chat older with strict bounds" {
+  let sent : Array[String] = []
+  let _ = core::serve(fn(s) { sent.push(s) })
+  sfpages::reset()
+  sfbase::interaction_reset()
+  reports_start()
+  let tell_inter = match sfbase::interaction_timing.v {
+    Some(f) => f
+    Option::None => {
+      sfbase::interaction_reset()
+      core::serve_end()
+      panic("reports_start did not set interaction_timing")
+    }
+  }
+  let co_ok = cor_tell(sent, 7, -1.0, -1.0, first_frame_ms=204.6)
+  let co_cancel = cor_tell(sent, 7, -1.0, -1.0, first_frame_ms=204.6, cancelled=true)
+  let co_neg = cor_tell(sent, 7, -1.0, -1.0, first_frame_ms=-1.0)
+  let co_nan = cor_tell(sent, 7, -1.0, -1.0, first_frame_ms=0.0 / 0.0)
+  let co_inf = cor_tell(sent, 7, -1.0, -1.0, first_frame_ms=1.0 / 0.0)
+  let co_over = cor_tell(sent, 7, -1.0, -1.0, first_frame_ms=86400001.0)
+  let emit = fn(page : String, via : String, ready_ms : Double, warm : Option[Bool], ff : Option[Double]) -> String {
+    sent.clear()
+    tell_inter(sfbase::InteractionTiming::{
+      page,
+      via,
+      ready_ms,
+      cut: false,
+      cancelled: false,
+      untold: "",
+      warm,
+      first_frame_ms: ff,
+    })
+    if sent.length() > 0 { sent[0] } else { "" }
+  }
+  let att_ok = emit("Place attention", "back", 205.4, Some(true), Some(205.4))
+  let home_ok = emit("Home", "back", 180.4, Some(true), Some(180.4))
+  let chats_ok = emit("Place chats", "back", 190.6, Some(true), Some(190.6))
+  let home_stack = emit("Home", "stack", 20.0, Some(true), Some(20.0))
+  let older_ok = emit("Chat", "older", 209.2, Option::None, Some(209.2))
+  let chat_stack = emit("Chat", "stack", 20.0, Option::None, Some(20.0))
+  sfpages::reset()
+  sfbase::interaction_reset()
+  core::time_topics(Option::None)
+  core::serve_end()
+  sfbase::set_on_memory_warning(None)
+  cor_must(co_ok.contains("\"duration_ms\":60") && co_ok.contains("\"open_id\":7") && co_ok.contains("\"first_frame_ms\":205"), "chat_open ok mismatch: " + co_ok)
+  cor_must(co_cancel.contains("\"cancelled\":true") && !co_cancel.contains("first_frame_ms"), "chat_open cancelled must omit ff: " + co_cancel)
+  cor_must(!co_neg.contains("first_frame_ms") && !co_nan.contains("first_frame_ms") && !co_inf.contains("first_frame_ms") && !co_over.contains("first_frame_ms"), "chat_open out-of-range ff must be omitted")
+  cor_must(att_ok.contains("\"page\":\"Place attention\"") && att_ok.contains("\"via\":\"back\"") && att_ok.contains("\"warm\":true") && att_ok.contains("\"first_frame_ms\":205"), "attention back mismatch: " + att_ok)
+  cor_must(home_ok.contains("\"page\":\"Home\"") && home_ok.contains("\"via\":\"back\"") && home_ok.contains("\"warm\":true") && home_ok.contains("\"first_frame_ms\":180"), "home back mismatch: " + home_ok)
+  cor_must(chats_ok.contains("\"page\":\"Place chats\"") && chats_ok.contains("\"via\":\"back\"") && chats_ok.contains("\"warm\":true") && chats_ok.contains("\"first_frame_ms\":191"), "chats back mismatch: " + chats_ok)
+  cor_must(!home_stack.contains("first_frame_ms"), "home stack must omit ff: " + home_stack)
+  cor_must(older_ok.contains("\"page\":\"Chat\"") && older_ok.contains("\"via\":\"older\"") && !older_ok.contains("\"warm\"") && older_ok.contains("\"first_frame_ms\":209"), "chat older mismatch: " + older_ok)
+  cor_must(!chat_stack.contains("first_frame_ms"), "chat stack must keep omitting ff: " + chat_stack)
 }

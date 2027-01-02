@@ -798,6 +798,97 @@ test "冷打开 12ms 答复后 after_flush 推进单调时钟 215ms，同帧 dra
 }
 
 ///|
+test "从聊天返回列表页上报 back / first_frame_ms（Place attention、Home、Place chats，60Hz/120Hz），取消或未呈现不误报" {
+  for period in [1000.0 / 60.0, 1000.0 / 120.0] {
+    let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow", chat_id: "" }
+
+    // 1) Normal back recovery to Place attention, Home, and Place chats with 200ms injected delay
+    for item in [(sfbase::Page::Place("attention"), "Place attention"), (sfbase::Page::Home, "Home"), (sfbase::Page::Place("chats"), "Place chats")] {
+      let (start_page, want_kind) = item
+      new_run()
+      sfbase::app.nav.replace(start_page)
+      let src = sffixture::fixture("chat")
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+      t.set_frame_period(period)
+      t.draw()
+      t.run_for(ui::move_most_ms)
+      collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::app.nav.push(.Chat(r)) })
+      t.run_for(ui::move_most_ms)
+      let base_mono = t.time()
+      let mono : signals::Ref[Double] = signals::ref_new(base_mono)
+      let told : Array[sfbase::InteractionTiming] = []
+      sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+      sfbase::profiles_cache_timing.v = Some(sfbase::ProfilesCacheTiming::{
+        now_ms: fn() { mono.v },
+        tell: fn(_) { },
+        enabled: fn() { false },
+      })
+      collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::app.nav.pop() })
+      t.advance(200.0)
+      mono.v = base_mono + 200.0
+      t.draw()
+      sfbase::interaction_timing.v = Option::None
+      sfbase::profiles_cache_timing.v = Option::None
+      if told.length() != 1 || told[0].page != want_kind || told[0].via != "back" || told[0].warm != Some(true) || told[0].cancelled {
+        panic("period=\{period} want=\{want_kind}: back mismatch: \{it_told_diag(told)}")
+      }
+      let ff = match told[0].first_frame_ms {
+        Some(v) => v
+        Option::None => panic("period=\{period} want=\{want_kind}: expected first_frame_ms on back")
+      }
+      if ff < 200.0 - 0.01 || ff > 200.0 + period + 0.01 {
+        panic("period=\{period} want=\{want_kind}: back ff out of range: \{ff}")
+      }
+    }
+
+    // 2) Push another page before first frame cancels and omits first_frame_ms
+    new_run()
+    sfbase::app.nav.replace(.Place("attention"))
+    let src2 = sffixture::fixture("chat")
+    let t2 = ui::Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=390.0, h=844.0, platform=2)
+    t2.set_frame_period(period)
+    t2.draw()
+    t2.run_for(ui::move_most_ms)
+    collections::opt_unwrap(ui::view_tree()).event(t2.time(), fn() { sfbase::app.nav.push(.Chat(r)) })
+    t2.run_for(ui::move_most_ms)
+    let told_c : Array[sfbase::InteractionTiming] = []
+    sfbase::interaction_timing.v = Some(fn(i) { told_c.push(i) })
+    collections::opt_unwrap(ui::view_tree()).event(t2.time(), fn() { sfbase::app.nav.pop() })
+    t2.advance(4.0)
+    collections::opt_unwrap(ui::view_tree()).event(t2.time(), fn() { sfbase::app.nav.push(.Place("stations")) })
+    t2.advance(4.0)
+    t2.draw()
+    sfbase::interaction_timing.v = Option::None
+    if told_c.length() != 1 || told_c[0].page != "Place attention" || told_c[0].via != "back" || !told_c[0].cancelled || told_c[0].first_frame_ms is Some(_) {
+      panic("period=\{period}: cancelled attention back mismatch: \{it_told_diag(told_c)}")
+    }
+
+    // 3) frame_unpresented() == true on back to Home cancels and omits first_frame_ms
+    new_run()
+    sfbase::app.nav.replace(.Home)
+    let src3 = sffixture::fixture("chat")
+    let t3 = ui::Tester::new(fn(c) { view(c, src3) }, tree=app_tree(src3), w=390.0, h=844.0, platform=2)
+    t3.set_frame_period(period)
+    t3.draw()
+    t3.run_for(ui::move_most_ms)
+    collections::opt_unwrap(ui::view_tree()).event(t3.time(), fn() { sfbase::app.nav.push(.Chat(r)) })
+    t3.run_for(ui::move_most_ms)
+    let told_u : Array[sfbase::InteractionTiming] = []
+    sfbase::interaction_timing.v = Some(fn(i) { told_u.push(i) })
+    let h = hostapi::host()
+    h.frame_unpresented = Some(fn() { true })
+    collections::opt_unwrap(ui::view_tree()).event(t3.time(), fn() { sfbase::app.nav.pop() })
+    t3.advance(period)
+    t3.draw()
+    h.frame_unpresented = Option::None
+    sfbase::interaction_timing.v = Option::None
+    if told_u.length() != 1 || told_u[0].page != "Home" || told_u[0].via != "back" || !told_u[0].cancelled || told_u[0].first_frame_ms is Some(_) {
+      panic("period=\{period}: unpresented Home back mismatch: \{it_told_diag(told_u)}")
+    }
+  }
+}
+
+///|
 test "真实栈等待超时 cut=true 且 cancelled=false 时省略 first_frame_ms" {
   new_run()
   sfbase::app.nav.replace(.Place("stations"))

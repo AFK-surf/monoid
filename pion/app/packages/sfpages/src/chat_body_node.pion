@@ -1782,8 +1782,17 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   let older_fails = signals::ref_new(0)
   let older_fails_for : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
   let older_gen = signals::ref_new(0)
-  signals::on_cleanup(fn() { older_gen.v += 1 })
-  let ask_older = fn() -> Unit { chat_body_node_ask_older(jump.asked_from, here, signals::untracked(fn() { chat_page_rows(jump, msgs_now, (here.view)(), -1, place, list) }), older_fails, older_fails_for, src, to, v, older_gen, older_wait) }
+  let older_pending : signals::Ref[Option[ChatOlderPending]] = signals::ref_new(Option::None)
+  signals::on_cleanup(fn() {
+    older_gen.v += 1
+    older_pending.v = Option::None
+  })
+  v.reacts(fn() { jump.put.get() }, at_start=false, fn(put) {
+    if put != 0 {
+      older_pending.v = Option::None
+    }
+  })
+  let ask_older = fn() -> Unit { chat_body_node_ask_older(jump.asked_from, here, signals::untracked(fn() { chat_page_rows(jump, msgs_now, (here.view)(), -1, place, list) }), older_fails, older_fails_for, src, to, v, older_gen, older_wait, older_pending=older_pending) }
   // the page after asked as the list nears its foot while the window is short of the chat's end (list_after's: once
   // for each last entry it has; asked again where the read failed)
   // (an answer that moved nothing, or a failure, waits out a backoff for the last entry it asked after: wanted again
@@ -1819,6 +1828,62 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   place.on_sight(fn(s) {
     sight_ends.set(Some((s.first, s.slice, s.last, s.last_slice)))
     refresh_sight_snap(Option::None, s.first, s.last)
+    match older_pending.v {
+      Some(p) if !p.waiting_draw => {
+        let now_ms = sfbase::telemetry_now_ms()
+        if (!p.answered && p.gen != older_gen.v) || p.reset_gen != sfbase::interaction_reset_gen() || now_ms - p.started_ms > 30000.0 {
+          older_pending.v = Option::None
+        } else {
+          let cur_first = signals::untracked(fn() { chat_body_node_shown_first(here, (here.view)(), src, to) })
+          if p.prev_first >= 0.0 && cur_first >= 0.0 && cur_first > p.prev_first {
+            older_pending.v = Option::None
+          } else if p.prev_first >= 0.0 && cur_first >= 0.0 && (p.answered || cur_first < p.prev_first) {
+            let sight_seq = signals::untracked(fn() { chat_older_row_seq(list, s.first) })
+            match sight_seq {
+              Some(seq) if seq < p.prev_first => {
+                p.waiting_draw = true
+                let gen = p.gen
+                let reset_g = p.reset_gen
+                let started_ms = p.started_ms
+                ui::after_drawn_frame(fn() {
+                  if reset_g != sfbase::interaction_reset_gen() {
+                    match older_pending.v {
+                      Some(cur) if cur.gen == gen => older_pending.v = Option::None
+                      _ => ()
+                    }
+                    return
+                  }
+                  match older_pending.v {
+                    Some(cur) if cur.gen == gen => older_pending.v = Option::None
+                    _ => return
+                  }
+                  guard !hostapi::frame_unpresented() else { return }
+                  let drawn = sfbase::telemetry_now_ms()
+                  let ff = sf::dmax(0.0, drawn - started_ms)
+                  guard ff <= 30000.0 else { return }
+                  match sfbase::interaction_timing.v {
+                    Some(tell) =>
+                    tell(sfbase::InteractionTiming::{
+                      page: "Chat",
+                      via: "older",
+                      ready_ms: ff,
+                      cut: false,
+                      cancelled: false,
+                      untold: "",
+                      warm: Option::None,
+                      first_frame_ms: Some(ff),
+                    })
+                    Option::None => ()
+                  }
+                })
+              }
+              _ => ()
+            }
+          }
+        }
+      }
+      _ => ()
+    }
   })
   // (the rows over and under what it has in sight laid out ahead, off the frames' thread: chat_rich_prewarm.pion)
   let prewarm = ChatPrewarm::new(v, prewarmer)
@@ -1859,6 +1924,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     }
   }, loc="src/sfpages/chat_body_node.pion@stillfail")
   rest_sight.v = fn() {
+    older_pending.v = Option::None
     sight_rows_snap.v = Option::None
     if !sight_window.watched() {
       sight_window.dispose()
@@ -2908,7 +2974,28 @@ fn chat_body_node_shown_first(here : MessageNodeHere, now : sfbase::ChatView, sr
   }
 }
 
-fn chat_body_node_ask_older(asked_from : signals::Signal[Option[Double]], here : MessageNodeHere, rows : Int, older_fails : signals::Ref[Int], older_fails_for : signals::Ref[Option[Double]], src : sfbase::Source, to : Option[sfbase::ChatRef], v_ : view::View, older_gen : signals::Ref[Int], older_wait : signals::Signal[Option[Double]]) -> Unit {
+fn chat_older_row_seq(list : ChatBodyList, key : String) -> Option[Double] {
+  match (list.row)(key) {
+    Some(row) =>
+    match row.entry {
+      sfbase::Entry::Said(m) => Some(m.seq)
+      sfbase::Entry::NoticeGroup(g) => Some(g.first_seq)
+      _ => Option::None
+    }
+    Option::None => Option::None
+  }
+}
+
+struct ChatOlderPending {
+  gen : Int
+  reset_gen : Int
+  started_ms : Double
+  prev_first : Double
+  mut answered : Bool
+  mut waiting_draw : Bool
+}
+
+fn chat_body_node_ask_older(asked_from : signals::Signal[Option[Double]], here : MessageNodeHere, rows : Int, older_fails : signals::Ref[Int], older_fails_for : signals::Ref[Option[Double]], src : sfbase::Source, to : Option[sfbase::ChatRef], v_ : view::View, older_gen : signals::Ref[Int], older_wait : signals::Signal[Option[Double]], older_pending? : signals::Ref[Option[ChatOlderPending]]) -> Unit {
   let now = signals::untracked(here.view)
   // (0 rows: none may come; the core takes it as its own page's)
   guard rows > 0 && now.thread is Some(thread) else { return }
@@ -2927,8 +3014,56 @@ fn chat_body_node_ask_older(asked_from : signals::Signal[Option[Double]], here :
   // Ignore callbacks and timers after a later request or cleanup.
   older_gen.v += 1
   let gen = older_gen.v
+  let clear_pending = fn() {
+    match older_pending {
+      Some(pref) =>
+      match pref.v {
+        Some(cur) if cur.gen == gen => pref.v = Option::None
+        _ => ()
+      }
+      Option::None => ()
+    }
+  }
+  if sfbase::interaction_timing.v is Some(_) {
+    match older_pending {
+      Some(pref) => {
+        let now_ms = sfbase::telemetry_now_ms()
+        // When older rows arrive before the RPC callback runs, near_top prefetches the next page (first < prev_first);
+        // keep the in-flight entry so its first visible frame is still reported instead of overwritten.
+        let keep_inflight = match pref.v {
+          Some(cur) if cur.reset_gen == sfbase::interaction_reset_gen() && now_ms - cur.started_ms <= 30000.0 && (cur.prev_first < 0.0 || first < 0.0 || first <= cur.prev_first) => {
+            let arrived = cur.prev_first >= 0.0 && first >= 0.0 && first < cur.prev_first
+            if arrived {
+              cur.answered = true
+            }
+            cur.waiting_draw || arrived || cur.answered
+          }
+          _ => false
+        }
+        if !keep_inflight {
+          pref.v = Some(ChatOlderPending::{
+            gen,
+            reset_gen: sfbase::interaction_reset_gen(),
+            started_ms: now_ms,
+            prev_first: first,
+            answered: false,
+            waiting_draw: false,
+          })
+        }
+      }
+      Option::None => ()
+    }
+  } else {
+    match older_pending {
+      Some(pref) => pref.v = Option::None
+      Option::None => ()
+    }
+  }
   // (waited out and no longer on its way, the wait first: it would be asked for between the two)
-  let wait_out = fn() {
+  let wait_out = fn(clear_p : Bool) {
+    if clear_p {
+      clear_pending()
+    }
     older_wait.set(Some(first))
     asked_from.set(Option::None)
     v_.at_moment(v_.cause_at() + ask_again_ms(older_fails.v), fn() {
@@ -2948,20 +3083,41 @@ fn chat_body_node_ask_older(asked_from : signals::Signal[Option[Double]], here :
     }
     let after_now = signals::untracked(here.view)
     match res {
-      Err(_) => wait_out()
-      Ok(v) =>
-      if !after_now.more || chat_body_node_shown_first(here, after_now, src, to) != first {
-        asked_from.set(Option::None)
-        older_fails.v = 0
-        older_fails_for.v = Option::None
-      } else if settings::flag(Some(v), "more") {
-        wait_out()
-      } else {
-        // The station can run out of entries even when the view still reports more: not asked for this one again.
-        older_wait.set(Some(first))
-        asked_from.set(Option::None)
-        older_fails.v = 0
-        older_fails_for.v = Option::None
+      Err(_) => wait_out(true)
+      Ok(v) => {
+        let after_first = chat_body_node_shown_first(here, after_now, src, to)
+        if after_first != first {
+          if first >= 0.0 && after_first >= 0.0 && after_first > first {
+            clear_pending()
+          } else {
+            match older_pending {
+              Some(pref) =>
+              match pref.v {
+                Some(cur) if cur.gen == gen => cur.answered = true
+                _ => ()
+              }
+              Option::None => ()
+            }
+          }
+          asked_from.set(Option::None)
+          older_fails.v = 0
+          older_fails_for.v = Option::None
+        } else if !after_now.more {
+          clear_pending()
+          asked_from.set(Option::None)
+          older_fails.v = 0
+          older_fails_for.v = Option::None
+        } else if settings::flag(Some(v), "more") {
+          // Reply may arrive before the view updates; keep `older_pending` alive until view/sight updates or timeout.
+          wait_out(false)
+        } else {
+          // The station can run out of entries even when the view still reports more: not asked for this one again.
+          clear_pending()
+          older_wait.set(Some(first))
+          asked_from.set(Option::None)
+          older_fails.v = 0
+          older_fails_for.v = Option::None
+        }
       }
     }
   })
