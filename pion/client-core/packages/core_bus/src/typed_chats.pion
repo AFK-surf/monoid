@@ -175,7 +175,7 @@ pub impl json::WriteJson for BusJson {
 /// Fast path uses `read_int_in` (zero allocations for exact Int64); floats, exponents, and out-of-range
 /// integers extract the raw slice embedded in `DecodeError.reason` (`std/json/stream.pion:1086,1158`).
 fn read_exact_num_raw(r : json::Reader) -> Result[(Double, String), json::DecodeError] {
-  match r.read_int_in(-9223372036854775808L, 9223372036854775807L, "Int64") {
+  match r.read_int_in(1L, 9223372036854775807L, "Int64") {
     Ok(v) => Ok((v.to_double(), v.to_string()))
     Err(e) => {
       let fpfx = "expected integer (Int64), found number `"

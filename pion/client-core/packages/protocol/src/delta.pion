@@ -268,6 +268,14 @@ pub fn heavier(ops : Array[base_codec::Json], value : base_codec::Json) -> Bool 
 
 // ── Deep JSON equality & keyed helpers ──
 
+fn json_num_equal(x : Double, rx : String, y : Double, ry : String) -> Bool {
+  if x != y { return false }
+  if (x >= 9007199254740992.0 || x <= -9007199254740992.0) && rx.length() > 0 && ry.length() > 0 {
+    return rx == ry
+  }
+  true
+}
+
 // (each kind matched in turn, `a`'s then `b`'s: no pair of them made to match on)
 pub fn json_equal(a : base_codec::Json, b : base_codec::Json) -> Bool {
   if physical_equal(a, b) { return true }
@@ -277,8 +285,8 @@ pub fn json_equal(a : base_codec::Json, b : base_codec::Json) -> Bool {
       base_codec::Json::Bool(y) => x == y
       _ => false
     }
-    base_codec::Json::Num(x, _) => match b {
-      base_codec::Json::Num(y, _) => x == y
+    base_codec::Json::Num(x, rx) => match b {
+      base_codec::Json::Num(y, ry) => json_num_equal(x, rx, y, ry)
       _ => false
     }
     base_codec::Json::Str(x) => match b {

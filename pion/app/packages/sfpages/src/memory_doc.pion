@@ -414,6 +414,7 @@ fn doc_sample(skill : String) -> core_bus::TypedStationMemory {
       note: sf::sample_words(3),
       when_changed: Option::None,
       diff: Option::None,
+      null_keys: core_bus::Rows::of([]),
       extra: core_bus::Rows::of([]),
     }
   })
@@ -423,6 +424,7 @@ fn doc_sample(skill : String) -> core_bus::TypedStationMemory {
       label: sf::sample_words(n),
       size: Some(sf::sample_words(3)),
       text: words,
+      null_keys: core_bus::Rows::of([]),
       extra: core_bus::Rows::of([]),
     }
   })
@@ -478,6 +480,7 @@ fn doc_sample(skill : String) -> core_bus::TypedStationMemory {
         pages: core_bus::Rows::of(pgs),
         conflicts: Option::None,
         conflicts_null: false,
+        null_keys: core_bus::Rows::of([]),
         extra: core_bus::Rows::of([]),
       },
     ]),

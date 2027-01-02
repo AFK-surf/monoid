@@ -167,14 +167,6 @@ fn ClientCore::evaluate_memory_doc_topic(self : ClientCore, id : Int64, topic : 
   Some(protocol::CoreEvent::Waiting(id))
 }
 
-fn mem_read_opt_str(v : base_codec::Json) -> Result[Option[String], Unit] {
-  match v {
-    base_codec::Json::Str(s) => Ok(Some(s))
-    base_codec::Json::Null => Ok(None)
-    _ => Err(())
-  }
-}
-
 fn mem_read_opt_str_n(v : base_codec::Json) -> Result[(Option[String], Bool), Unit] {
   match v {
     base_codec::Json::Str(s) => Ok((Some(s), false))
@@ -250,12 +242,13 @@ fn mem_share_typed(j : base_codec::Json) -> Option[core_bus::TypedSkillShare] {
   let mut has_missing = false
   let mut unread : Option[String] = None
   let mut unread_text : Option[String] = None
+  let null_keys : Array[String] = []
   let extra : Array[core_bus::TypedBusField] = []
   for kv in fs {
     match kv.0 {
-      "id" => match mem_read_opt_str(kv.1) { Ok(v) => id = v; Err(_) => return None }
-      "role" => match mem_read_opt_str(kv.1) { Ok(v) => role = v; Err(_) => return None }
-      "host" => match mem_read_opt_str(kv.1) { Ok(v) => host = v; Err(_) => return None }
+      "id" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { id = v; if is_null { core_bus::mem_mark_null(null_keys, "id") } else { core_bus::mem_clear_null(null_keys, "id") } }; Err(_) => return None }
+      "role" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { role = v; if is_null { core_bus::mem_mark_null(null_keys, "role") } else { core_bus::mem_clear_null(null_keys, "role") } }; Err(_) => return None }
+      "host" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { host = v; if is_null { core_bus::mem_mark_null(null_keys, "host") } else { core_bus::mem_clear_null(null_keys, "host") } }; Err(_) => return None }
       "allow" => match kv.1 {
         base_codec::Json::Null => { allow = None; allow_null = true }
         other => match mem_read_str_rows(other) { Ok(v) => { allow = Some(v); allow_null = false }; Err(_) => return None }
@@ -272,10 +265,11 @@ fn mem_share_typed(j : base_codec::Json) -> Option[core_bus::TypedSkillShare] {
             let mut m_why : Option[String] = None
             let mut m_why_text = ""
             let mut m_has_why_text = false
+            let m_null_keys : Array[String] = []
             let m_extra : Array[core_bus::TypedBusField] = []
             for mkv in mfs {
               match mkv.0 {
-                "station" => match mem_read_opt_str(mkv.1) { Ok(v) => m_station = v; Err(_) => return None }
+                "station" => match mem_read_opt_str_n(mkv.1) { Ok((v, is_null)) => { m_station = v; if is_null { core_bus::mem_mark_null(m_null_keys, "station") } else { core_bus::mem_clear_null(m_null_keys, "station") } }; Err(_) => return None }
                 "why" => match mkv.1 { base_codec::Json::Str(s) => m_why = Some(s); _ => return None }
                 "whyText" => match mkv.1 { base_codec::Json::Str(s) => { m_why_text = s; m_has_why_text = true }; _ => return None }
                 _ => m_extra.push(core_bus::TypedBusField::{ key: mkv.0, value: core_bus::from_base(mkv.1) })
@@ -287,14 +281,15 @@ fn mem_share_typed(j : base_codec::Json) -> Option[core_bus::TypedSkillShare] {
               why,
               why_text: m_why_text,
               has_why_text: m_has_why_text,
+              null_keys: core_bus::Rows::of(m_null_keys),
               extra: core_bus::Rows::of(m_extra),
             })
           }
         }
         _ => return None
       }
-      "unread" => match mem_read_opt_str(kv.1) { Ok(v) => unread = v; Err(_) => return None }
-      "unreadText" => match mem_read_opt_str(kv.1) { Ok(v) => unread_text = v; Err(_) => return None }
+      "unread" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { unread = v; if is_null { core_bus::mem_mark_null(null_keys, "unread") } else { core_bus::mem_clear_null(null_keys, "unread") } }; Err(_) => return None }
+      "unreadText" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { unread_text = v; if is_null { core_bus::mem_mark_null(null_keys, "unreadText") } else { core_bus::mem_clear_null(null_keys, "unreadText") } }; Err(_) => return None }
       _ => extra.push(core_bus::TypedBusField::{ key: kv.0, value: core_bus::from_base(kv.1) })
     }
   }
@@ -312,6 +307,7 @@ fn mem_share_typed(j : base_codec::Json) -> Option[core_bus::TypedSkillShare] {
     has_missing,
     unread,
     unread_text,
+    null_keys: core_bus::Rows::of(null_keys),
     extra: core_bus::Rows::of(extra),
   })
 }
@@ -323,16 +319,17 @@ fn mem_section_typed(j : base_codec::Json) -> Option[core_bus::TypedMemorySectio
   let mut note : Option[String] = None
   let mut when_changed : Option[String] = None
   let mut diff : Option[core_bus::Rows[core_bus::StringList]] = None
+  let null_keys : Array[String] = []
   let extra : Array[core_bus::TypedBusField] = []
   for kv in fs {
     match kv.0 {
       "title" => match kv.1 { base_codec::Json::Str(s) => title = Some(s); _ => return None }
       "text" => match kv.1 { base_codec::Json::Str(s) => text = Some(s); _ => return None }
       "note" => match kv.1 { base_codec::Json::Str(s) => note = Some(s); _ => return None }
-      "whenChanged" => match mem_read_opt_str(kv.1) { Ok(v) => when_changed = v; Err(_) => return None }
+      "whenChanged" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { when_changed = v; if is_null { core_bus::mem_mark_null(null_keys, "whenChanged") } else { core_bus::mem_clear_null(null_keys, "whenChanged") } }; Err(_) => return None }
       "diff" => match kv.1 {
-        base_codec::Json::Null => diff = None
-        other => match mem_read_diff_rows(other) { Ok(v) => diff = Some(v); Err(_) => return None }
+        base_codec::Json::Null => { diff = None; core_bus::mem_mark_null(null_keys, "diff") }
+        other => match mem_read_diff_rows(other) { Ok(v) => { diff = Some(v); core_bus::mem_clear_null(null_keys, "diff") }; Err(_) => return None }
       }
       _ => extra.push(core_bus::TypedBusField::{ key: kv.0, value: core_bus::from_base(kv.1) })
     }
@@ -343,6 +340,7 @@ fn mem_section_typed(j : base_codec::Json) -> Option[core_bus::TypedMemorySectio
     note: match note { Some(v) => v; None => return None },
     when_changed,
     diff,
+    null_keys: core_bus::Rows::of(null_keys),
     extra: core_bus::Rows::of(extra),
   })
 }
@@ -448,6 +446,7 @@ fn mem_skill_typed(j : base_codec::Json) -> Option[core_bus::TypedSkillFile] {
   let pages : Array[core_bus::TypedMemoryPage] = []
   let mut conflicts : Option[core_bus::Rows[core_bus::TypedSkillConflict]] = None
   let mut conflicts_null = false
+  let null_keys : Array[String] = []
   let extra : Array[core_bus::TypedBusField] = []
   for kv in fs {
     match kv.0 {
@@ -456,19 +455,19 @@ fn mem_skill_typed(j : base_codec::Json) -> Option[core_bus::TypedSkillFile] {
       "project" => match kv.1 { base_codec::Json::Bool(b) => project = b; _ => return None }
       "builtin" => match kv.1 { base_codec::Json::Bool(b) => builtin = b; _ => return None }
       "text" => match kv.1 { base_codec::Json::Str(s) => text = s; _ => return None }
-      "hash" => match mem_read_opt_str(kv.1) { Ok(v) => hash = v; Err(_) => return None }
+      "hash" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { hash = v; if is_null { core_bus::mem_mark_null(null_keys, "hash") } else { core_bus::mem_clear_null(null_keys, "hash") } }; Err(_) => return None }
       "at" => match mem_read_opt_i54(kv.1) { Ok((v, is_null)) => { at = v; at_null = is_null }; Err(_) => return None }
-      "by" => match mem_read_opt_str(kv.1) { Ok(v) => by = v; Err(_) => return None }
-      "prev" => match mem_read_opt_str(kv.1) { Ok(v) => prev = v; Err(_) => return None }
-      "whenChanged" => match mem_read_opt_str(kv.1) { Ok(v) => when_changed = v; Err(_) => return None }
+      "by" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { by = v; if is_null { core_bus::mem_mark_null(null_keys, "by") } else { core_bus::mem_clear_null(null_keys, "by") } }; Err(_) => return None }
+      "prev" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { prev = v; if is_null { core_bus::mem_mark_null(null_keys, "prev") } else { core_bus::mem_clear_null(null_keys, "prev") } }; Err(_) => return None }
+      "whenChanged" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { when_changed = v; if is_null { core_bus::mem_mark_null(null_keys, "whenChanged") } else { core_bus::mem_clear_null(null_keys, "whenChanged") } }; Err(_) => return None }
       "diff" => match kv.1 {
-        base_codec::Json::Null => diff = None
-        other => match mem_read_diff_rows(other) { Ok(v) => diff = Some(v); Err(_) => return None }
+        base_codec::Json::Null => { diff = None; core_bus::mem_mark_null(null_keys, "diff") }
+        other => match mem_read_diff_rows(other) { Ok(v) => { diff = Some(v); core_bus::mem_clear_null(null_keys, "diff") }; Err(_) => return None }
       }
-      "body" => match mem_read_opt_str(kv.1) { Ok(v) => body = v; Err(_) => return None }
-      "about" => match mem_read_opt_str(kv.1) { Ok(v) => about = v; Err(_) => return None }
-      "brief" => match mem_read_opt_str(kv.1) { Ok(v) => brief = v; Err(_) => return None }
-      "size" => match mem_read_opt_str(kv.1) { Ok(v) => size = v; Err(_) => return None }
+      "body" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { body = v; if is_null { core_bus::mem_mark_null(null_keys, "body") } else { core_bus::mem_clear_null(null_keys, "body") } }; Err(_) => return None }
+      "about" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { about = v; if is_null { core_bus::mem_mark_null(null_keys, "about") } else { core_bus::mem_clear_null(null_keys, "about") } }; Err(_) => return None }
+      "brief" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { brief = v; if is_null { core_bus::mem_mark_null(null_keys, "brief") } else { core_bus::mem_clear_null(null_keys, "brief") } }; Err(_) => return None }
+      "size" => match mem_read_opt_str_n(kv.1) { Ok((v, is_null)) => { size = v; if is_null { core_bus::mem_mark_null(null_keys, "size") } else { core_bus::mem_clear_null(null_keys, "size") } }; Err(_) => return None }
       "files" => match kv.1 {
         base_codec::Json::Arr(xs) => {
           has_files = true
@@ -478,13 +477,14 @@ fn mem_skill_typed(j : base_codec::Json) -> Option[core_bus::TypedSkillFile] {
             let mut ftxt : Option[String] = None
             let mut flbl : Option[String] = None
             let mut fsz : Option[String] = None
+            let fnull_keys : Array[String] = []
             let fextra : Array[core_bus::TypedBusField] = []
             for fkv in ffs {
               match fkv.0 {
                 "name" => match fkv.1 { base_codec::Json::Str(s) => fnm = Some(s); _ => return None }
                 "text" => match fkv.1 { base_codec::Json::Str(s) => ftxt = Some(s); _ => return None }
-                "label" => match mem_read_opt_str(fkv.1) { Ok(v) => flbl = v; Err(_) => return None }
-                "size" => match mem_read_opt_str(fkv.1) { Ok(v) => fsz = v; Err(_) => return None }
+                "label" => match mem_read_opt_str_n(fkv.1) { Ok((v, is_null)) => { flbl = v; if is_null { core_bus::mem_mark_null(fnull_keys, "label") } else { core_bus::mem_clear_null(fnull_keys, "label") } }; Err(_) => return None }
+                "size" => match mem_read_opt_str_n(fkv.1) { Ok((v, is_null)) => { fsz = v; if is_null { core_bus::mem_mark_null(fnull_keys, "size") } else { core_bus::mem_clear_null(fnull_keys, "size") } }; Err(_) => return None }
                 _ => fextra.push(core_bus::TypedBusField::{ key: fkv.0, value: core_bus::from_base(fkv.1) })
               }
             }
@@ -493,6 +493,7 @@ fn mem_skill_typed(j : base_codec::Json) -> Option[core_bus::TypedSkillFile] {
               text: match ftxt { Some(v) => v; None => return None },
               label: flbl,
               size: fsz,
+              null_keys: core_bus::Rows::of(fnull_keys),
               extra: core_bus::Rows::of(fextra),
             })
           }
@@ -515,12 +516,13 @@ fn mem_skill_typed(j : base_codec::Json) -> Option[core_bus::TypedSkillFile] {
             let mut plbl : Option[String] = None
             let mut psz : Option[String] = None
             let mut ptxt : Option[String] = None
+            let pnull_keys : Array[String] = []
             let pextra : Array[core_bus::TypedBusField] = []
             for pkv in pfs {
               match pkv.0 {
                 "key" => match pkv.1 { base_codec::Json::Str(s) => pkey = Some(s); _ => return None }
                 "label" => match pkv.1 { base_codec::Json::Str(s) => plbl = Some(s); _ => return None }
-                "size" => match mem_read_opt_str(pkv.1) { Ok(v) => psz = v; Err(_) => return None }
+                "size" => match mem_read_opt_str_n(pkv.1) { Ok((v, is_null)) => { psz = v; if is_null { core_bus::mem_mark_null(pnull_keys, "size") } else { core_bus::mem_clear_null(pnull_keys, "size") } }; Err(_) => return None }
                 "text" => match pkv.1 { base_codec::Json::Str(s) => ptxt = Some(s); _ => return None }
                 _ => pextra.push(core_bus::TypedBusField::{ key: pkv.0, value: core_bus::from_base(pkv.1) })
               }
@@ -530,6 +532,7 @@ fn mem_skill_typed(j : base_codec::Json) -> Option[core_bus::TypedSkillFile] {
               label: match plbl { Some(v) => v; None => return None },
               size: psz,
               text: match ptxt { Some(v) => v; None => return None },
+              null_keys: core_bus::Rows::of(pnull_keys),
               extra: core_bus::Rows::of(pextra),
             })
           }
@@ -614,6 +617,7 @@ fn mem_skill_typed(j : base_codec::Json) -> Option[core_bus::TypedSkillFile] {
     pages: core_bus::Rows::of(pages),
     conflicts,
     conflicts_null,
+    null_keys: core_bus::Rows::of(null_keys),
     extra: core_bus::Rows::of(extra),
   })
 }

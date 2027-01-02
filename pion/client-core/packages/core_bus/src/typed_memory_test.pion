@@ -25,6 +25,22 @@ test "memory typed view: roundtrip, sections/diff/share, exact i54 at, and same_
     panic("lost exact open number precision in memory extra/files/pages: " + sw_out)
   }
 
+  // Round 4 P1 #2: all remaining optional fields preserve explicit null vs omitted across skill/doc/section/page/share/missing.
+  let mem_nulls = "{\"global\":{\"text\":\"hi\",\"sections\":[{\"title\":\"S\",\"text\":\"T\",\"note\":\"N\",\"whenChanged\":null,\"diff\":null}]},\"skills\":[{\"name\":\"sk\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"hash\":null,\"at\":null,\"by\":null,\"prev\":null,\"whenChanged\":null,\"diff\":null,\"body\":null,\"about\":null,\"brief\":null,\"size\":null,\"files\":[{\"name\":\"a.md\",\"text\":\"x\",\"label\":null,\"size\":null}],\"share\":{\"id\":null,\"role\":null,\"host\":null,\"allow\":null,\"missing\":[{\"station\":null,\"why\":\"off\"}],\"unread\":null,\"unreadText\":null},\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[{\"key\":\"p\",\"label\":\"P\",\"size\":null,\"text\":\"t\"}],\"conflicts\":null}]}"
+  let mem_omits = "{\"global\":{\"text\":\"hi\",\"sections\":[{\"title\":\"S\",\"text\":\"T\",\"note\":\"N\"}]},\"skills\":[{\"name\":\"sk\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"files\":[{\"name\":\"a.md\",\"text\":\"x\"}],\"share\":{\"missing\":[{\"why\":\"off\"}]},\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[{\"key\":\"p\",\"label\":\"P\",\"text\":\"t\"}]}]}"
+  guard view_read("memory", mem_nulls) is Some(tv_mn) else { panic("mem_nulls rejected") }
+  guard view_read("memory", mem_omits) is Some(tv_mo) else { panic("mem_omits rejected") }
+  let (_, mn_out) = view_text(tv_mn)
+  let (_, mo_out) = view_text(tv_mo)
+  if mn_out != mem_nulls { panic("mem_nulls roundtrip mismatch:\n got: " + mn_out + "\nwant: " + mem_nulls) }
+  if mo_out != mem_omits { panic("mem_omits roundtrip mismatch:\n got: " + mo_out + "\nwant: " + mem_omits) }
+  if same_view(Some(tv_mn), Some(tv_mo)) { panic("memory omitted vs explicit null must differ") }
+  // Duplicate non-null key clears prior null mark.
+  let mem_dup = "{\"skills\":[{\"name\":\"sk\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"by\":null,\"by\":\"ana\",\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[]}]}"
+  let mem_dup_want = "{\"skills\":[{\"name\":\"sk\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"by\":\"ana\",\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[]}]}"
+  guard view_read("memory", mem_dup) is Some(tv_md) && view_text(tv_md).1 == mem_dup_want else { panic("mem_dup mismatch") }
+  guard view_read("memory", mem_dup_want) is Some(tv_mdw) && same_view(Some(tv_md), Some(tv_mdw)) else { panic("mem_dup must equal non-null") }
+
   // Invalid Int64 timestamps rejected (out of I54, fractional, string).
   let bad_i54 = "{\"global\":{\"text\":\"hi\",\"at\":9007199254740992,\"sections\":[]},\"skills\":[]}"
   let bad_frac = "{\"global\":{\"text\":\"hi\",\"at\":100.5,\"sections\":[]},\"skills\":[]}"

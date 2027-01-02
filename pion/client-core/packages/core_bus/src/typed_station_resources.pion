@@ -118,8 +118,10 @@ pub impl json::FromJson for TypedStationResourceMachine {
 #derive(Eq)
 pub struct TypedStationResourceProcess {
   pub pid : Double
+  pub pid_raw : String
   pub name : String
   pub endable : Option[Bool]
+  pub endable_null : Bool
   pub cpu : SrOptNum
   pub memory : SrOptNum
   pub net_in : SrOptNum
@@ -132,11 +134,12 @@ pub struct TypedStationResourceProcess {
 pub impl json::WriteJson for TypedStationResourceProcess {
   fn write_json(self : TypedStationResourceProcess, sb : StringBuilder) -> Unit {
     sb.write_string("{\"pid\":")
-    tf_write_double(sb, self.pid)
+    if self.pid_raw.length() > 0 { sb.write_string(self.pid_raw) } else { tf_write_double(sb, self.pid) }
     sb.write_string(",\"name\":")
     json::write_json_string(sb, self.name)
-    if self.endable is Some(b) {
-      sb.write_string(if b { ",\"endable\":true" } else { ",\"endable\":false" })
+    match self.endable {
+      Some(b) => sb.write_string(if b { ",\"endable\":true" } else { ",\"endable\":false" })
+      None => if self.endable_null { sb.write_string(",\"endable\":null") }
     }
     let _ = sr_write_opt_num_field(sb, false, "cpu", self.cpu)
     let _ = sr_write_opt_num_field(sb, false, "memory", self.memory)
@@ -153,8 +156,10 @@ pub impl json::FromJson for TypedStationResourceProcess {
   fn read_json(r : json::Reader) -> Result[TypedStationResourceProcess, json::DecodeError] {
     r.begin_object()?
     let mut pid : Option[Double] = None
+    let mut pid_raw = ""
     let mut name : Option[String] = None
     let mut endable : Option[Bool] = None
+    let mut endable_null = false
     let mut cpu = SrOptNum::Absent
     let mut memory = SrOptNum::Absent
     let mut net_in = SrOptNum::Absent
@@ -165,9 +170,13 @@ pub impl json::FromJson for TypedStationResourceProcess {
     while r.next_key()? {
       let k = r.key()
       match k {
-        "pid" => pid = Some(json::at_key(r.read_double(), "pid")?)
+        "pid" => {
+          let (d, raw) = json::at_key(read_exact_num_raw(r), "pid")?
+          pid = Some(d)
+          pid_raw = sr_num_repr(d, raw)
+        }
         "name" => name = Some(json::at_key(r.read_string(), "name")?)
-        "endable" => endable = if r.take_null() { None } else { Some(json::at_key(r.read_bool(), "endable")?) }
+        "endable" => if r.take_null() { endable = None; endable_null = true } else { endable = Some(json::at_key(r.read_bool(), "endable")?); endable_null = false }
         "cpu" => cpu = sr_read_opt_num_field(r, "cpu")?
         "memory" => memory = sr_read_opt_num_field(r, "memory")?
         "netIn" => net_in = sr_read_opt_num_field(r, "netIn")?
@@ -179,8 +188,10 @@ pub impl json::FromJson for TypedStationResourceProcess {
     }
     Ok(TypedStationResourceProcess::{
       pid: match pid { Some(v) => v; None => return Err(r.missing_key("pid")) },
+      pid_raw,
       name: match name { Some(v) => v; None => return Err(r.missing_key("name")) },
       endable,
+      endable_null,
       cpu,
       memory,
       net_in,
@@ -197,6 +208,7 @@ pub struct TypedStationResourceGroup {
   pub key : String
   pub has_key : Bool
   pub kind : Option[String]
+  pub kind_null : Bool
   pub session : Option[String]
   pub session_null : Bool
   pub cpu : SrOptNum
@@ -219,11 +231,18 @@ pub impl json::WriteJson for TypedStationResourceGroup {
       json::write_json_string(sb, self.key)
       first = false
     }
-    if self.kind is Some(k) {
-      if !first { sb.write_char(',') }
-      first = false
-      sb.write_string("\"kind\":")
-      json::write_json_string(sb, k)
+    match self.kind {
+      Some(k) => {
+        if !first { sb.write_char(',') }
+        first = false
+        sb.write_string("\"kind\":")
+        json::write_json_string(sb, k)
+      }
+      None => if self.kind_null {
+        if !first { sb.write_char(',') }
+        first = false
+        sb.write_string("\"kind\":null")
+      }
     }
     match self.session {
       Some(s) => {
@@ -268,6 +287,7 @@ pub impl json::FromJson for TypedStationResourceGroup {
     let mut has_key = false
     let mut has_str_id = false
     let mut kind : Option[String] = None
+    let mut kind_null = false
     let mut session : Option[String] = None
     let mut session_null = false
     let mut cpu = SrOptNum::Absent
@@ -283,7 +303,7 @@ pub impl json::FromJson for TypedStationResourceGroup {
       let k = r.key()
       match k {
         "key" => { key = Some(json::at_key(r.read_string(), "key")?); has_key = true }
-        "kind" => kind = if r.take_null() { None } else { Some(json::at_key(r.read_string(), "kind")?) }
+        "kind" => if r.take_null() { kind = None; kind_null = true } else { kind = Some(json::at_key(r.read_string(), "kind")?); kind_null = false }
         "session" => if r.take_null() { session = None; session_null = true } else { session = Some(json::at_key(r.read_string(), "session")?); session_null = false }
         "cpu" => cpu = sr_read_opt_num_field(r, "cpu")?
         "memory" => memory = sr_read_opt_num_field(r, "memory")?
@@ -308,6 +328,7 @@ pub impl json::FromJson for TypedStationResourceGroup {
       key: match key { Some(v) => v; None => "" },
       has_key,
       kind,
+      kind_null,
       session,
       session_null,
       cpu,
@@ -385,10 +406,11 @@ pub impl json::FromJson for TypedStationResourceTotal {
 pub struct TypedStationResourcesView {
   pub at : Option[Int64]
   pub at_null : Bool
-  pub every_ms : Option[Double]
+  pub every_ms : SrOptNum
   pub counted : Option[Bool]
   pub net : Option[Bool]
   pub disk : Option[Bool]
+  pub null_keys : Rows[String]
   pub machine : Option[TypedStationResourceMachine]
   pub machine_null : Bool
   pub total : Option[TypedStationResourceTotal]
@@ -409,14 +431,20 @@ pub impl json::WriteJson for TypedStationResourcesView {
       if !first { sb.write_char(',') }
       first = false
     }
+    let write_opt_bool = fn(k : String, v : Option[Bool]) -> Unit {
+      match v {
+        Some(b) => { sep(); sb.write_char('"'); sb.write_string(k); sb.write_string(if b { "\":true" } else { "\":false" }) }
+        None => if mem_has_null(self.null_keys, k) { sep(); sb.write_char('"'); sb.write_string(k); sb.write_string("\":null") }
+      }
+    }
     match self.at {
       Some(a) => { sep(); sb.write_string("\"at\":"); sb.write_string(a.to_string()) }
       None => if self.at_null { sep(); sb.write_string("\"at\":null") }
     }
-    if self.every_ms is Some(d) { sep(); sb.write_string("\"everyMs\":"); tf_write_double(sb, d) }
-    if self.counted is Some(b) { sep(); sb.write_string(if b { "\"counted\":true" } else { "\"counted\":false" }) }
-    if self.net is Some(b) { sep(); sb.write_string(if b { "\"net\":true" } else { "\"net\":false" }) }
-    if self.disk is Some(b) { sep(); sb.write_string(if b { "\"disk\":true" } else { "\"disk\":false" }) }
+    first = sr_write_opt_num_field(sb, first, "everyMs", self.every_ms)
+    write_opt_bool("counted", self.counted)
+    write_opt_bool("net", self.net)
+    write_opt_bool("disk", self.disk)
     match self.machine {
       Some(m) => { sep(); sb.write_string("\"machine\":"); m.write_json(sb) }
       None => if self.machine_null { sep(); sb.write_string("\"machine\":null") }
@@ -452,10 +480,11 @@ pub impl json::FromJson for TypedStationResourcesView {
     r.begin_object()?
     let mut at : Option[Int64] = None
     let mut at_null = false
-    let mut every_ms : Option[Double] = None
+    let mut every_ms = SrOptNum::Absent
     let mut counted : Option[Bool] = None
     let mut net : Option[Bool] = None
     let mut disk : Option[Bool] = None
+    let null_keys : Array[String] = []
     let mut machine : Option[TypedStationResourceMachine] = None
     let mut machine_null = false
     let mut total : Option[TypedStationResourceTotal] = None
@@ -470,10 +499,10 @@ pub impl json::FromJson for TypedStationResourcesView {
       let k = r.key()
       match k {
         "at" => if r.take_null() { at = None; at_null = true } else { at = Some(read_exact_i64_key(r, "at")?); at_null = false }
-        "everyMs" => every_ms = if r.take_null() { None } else { Some(json::at_key(r.read_double(), "everyMs")?) }
-        "counted" => counted = if r.take_null() { None } else { Some(json::at_key(r.read_bool(), "counted")?) }
-        "net" => net = if r.take_null() { None } else { Some(json::at_key(r.read_bool(), "net")?) }
-        "disk" => disk = if r.take_null() { None } else { Some(json::at_key(r.read_bool(), "disk")?) }
+        "everyMs" => every_ms = sr_read_opt_num_field(r, "everyMs")?
+        "counted" => if r.take_null() { counted = None; mem_mark_null(null_keys, "counted") } else { counted = Some(json::at_key(r.read_bool(), "counted")?); mem_clear_null(null_keys, "counted") }
+        "net" => if r.take_null() { net = None; mem_mark_null(null_keys, "net") } else { net = Some(json::at_key(r.read_bool(), "net")?); mem_clear_null(null_keys, "net") }
+        "disk" => if r.take_null() { disk = None; mem_mark_null(null_keys, "disk") } else { disk = Some(json::at_key(r.read_bool(), "disk")?); mem_clear_null(null_keys, "disk") }
         "machine" => if r.take_null() { machine = None; machine_null = true } else { machine = Some(json::at_key(TypedStationResourceMachine::read_json(r), "machine")?); machine_null = false }
         "total" => if r.take_null() { total = None; total_null = true } else { total = Some(json::at_key(TypedStationResourceTotal::read_json(r), "total")?); total_null = false }
         "chats" => chats = Some(json::at_key(BusJson::read_json(r), "chats")?)
@@ -497,6 +526,7 @@ pub impl json::FromJson for TypedStationResourcesView {
       counted,
       net,
       disk,
+      null_keys: Rows::of(null_keys),
       machine,
       machine_null,
       total,
@@ -511,12 +541,8 @@ pub impl json::FromJson for TypedStationResourcesView {
   }
 }
 
-fn sr_opt_d_finite(v : Option[Double]) -> Bool {
-  match v { Some(d) => d.is_finite(); None => true }
-}
-
 pub fn typed_station_resources_valid(v : TypedStationResourcesView) -> Bool {
-  if !cb_opt_i54(v.at) || !sr_opt_d_finite(v.every_ms) {
+  if !cb_opt_i54(v.at) || !sr_opt_num_finite(v.every_ms) {
     return false
   }
   if v.machine is Some(m) && (!cb_is_i54(m.cores) || !cb_is_i54(m.memory)) {

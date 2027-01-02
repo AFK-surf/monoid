@@ -3786,8 +3786,8 @@ test "router views: machineLogins, screens, memory, stationResources, and worksp
     (
       "workspace",
       Topic::{ name: "workspace", params: [("workspace", base_codec::json_str("ws1"))] },
-      "{\"id\":\"ws1\",\"name\":\"One\",\"role\":\"owner\",\"relays\":[null,\"r\"],\"members\":[],\"garden\":null,\"future\":9007199254740993}",
-      "{\"id\":\"ws1\",\"name\":\"Two\",\"role\":\"owner\",\"relays\":[null,\"r\"],\"members\":[],\"future\":9007199254740993}",
+      "{\"id\":\"ws1\",\"name\":\"One\",\"role\":\"owner\",\"relays\":[null,\"r\"],\"members\":[],\"garden\":null,\"org\":{\"name\":\"Acme Corp\",\"allow_guests\":true},\"future\":9007199254740992}",
+      "{\"id\":\"ws1\",\"name\":\"Two\",\"role\":\"owner\",\"relays\":[null,\"r\"],\"members\":[],\"org\":{\"name\":\"Acme Corp\",\"allow_guests\":true},\"future\":9007199254740993}",
     ),
   ]
   for i in 0..<cases.length() {
@@ -3795,7 +3795,7 @@ test "router views: machineLogins, screens, memory, stationResources, and worksp
     let v0 = match core_bus::view_read(label, frozen0) { Some(v) => v; None => panic(label + " v0") }
     let v1 = match core_bus::view_read(label, frozen1) { Some(v) => v; None => panic(label + " v1") }
     if label == "workspace" {
-      rv_must(core_bus::view_text(v0).1.contains("9007199254740993"), "workspace v0 lost exact 9007199254740993 text")
+      rv_must(core_bus::view_text(v0).1.contains("9007199254740992"), "workspace v0 lost exact 9007199254740992 text")
       rv_must(core_bus::view_text(v1).1.contains("9007199254740993"), "workspace v1 lost exact 9007199254740993 text")
     }
     if label == "stationResources" {
@@ -3813,7 +3813,7 @@ test "router views: machineLogins, screens, memory, stationResources, and worksp
       Some(CoreEvent::Value(id, v, None)) => {
         rv_must(id == sub_unkeyed && json_equal(v, want0), label + " unkeyed frame 1 != frozen0")
         if label == "workspace" {
-          rv_must(base_codec::json_stringify(v).contains("9007199254740993"), "workspace unkeyed frame 1 rounded 9007199254740993")
+          rv_must(base_codec::json_stringify(v).contains("9007199254740992"), "workspace unkeyed frame 1 rounded 9007199254740992")
         }
       }
       _ => rv_must(false, "expected " + label + " unkeyed frame 1 Value")
@@ -3821,7 +3821,12 @@ test "router views: machineLogins, screens, memory, stationResources, and worksp
     cur[0] = v1
     match r.refresh_sub(sub_unkeyed) {
       Some(CoreEvent::Delta(id, ops, None, false)) => {
-        rv_must(id == sub_unkeyed && json_equal(apply_keyed(want0, ops), want1), label + " unkeyed frame 2 Delta != frozen1")
+        let got1 = apply_keyed(want0, ops)
+        rv_must(id == sub_unkeyed && json_equal(got1, want1), label + " unkeyed frame 2 Delta != frozen1")
+        if label == "workspace" {
+          let s1 = base_codec::json_stringify(got1)
+          rv_must(s1.contains("9007199254740993") && !s1.contains("9007199254740992"), "workspace unkeyed frame 2 delta lost exact 9007199254740993: " + s1)
+        }
       }
       _ => rv_must(false, "expected " + label + " unkeyed frame 2 Delta")
     }
@@ -3832,7 +3837,7 @@ test "router views: machineLogins, screens, memory, stationResources, and worksp
       Some(CoreEvent::Value(id, v, None)) => {
         rv_must(id == sub_keyed && json_equal(v, want0), label + " keyed frame 1 != frozen0")
         if label == "workspace" {
-          rv_must(base_codec::json_stringify(v).contains("9007199254740993"), "workspace keyed frame 1 rounded 9007199254740993")
+          rv_must(base_codec::json_stringify(v).contains("9007199254740992"), "workspace keyed frame 1 rounded 9007199254740992")
         }
       }
       _ => rv_must(false, "expected " + label + " keyed frame 1 Value")
@@ -3840,7 +3845,12 @@ test "router views: machineLogins, screens, memory, stationResources, and worksp
     cur[0] = v1
     match r.refresh_sub(sub_keyed) {
       Some(CoreEvent::Delta(id, ops, None, false)) => {
-        rv_must(id == sub_keyed && json_equal(apply_keyed(want0, ops), want1), label + " keyed frame 2 Delta != frozen1")
+        let got1 = apply_keyed(want0, ops)
+        rv_must(id == sub_keyed && json_equal(got1, want1), label + " keyed frame 2 Delta != frozen1")
+        if label == "workspace" {
+          let s1 = base_codec::json_stringify(got1)
+          rv_must(s1.contains("9007199254740993") && !s1.contains("9007199254740992"), "workspace keyed frame 2 delta lost exact 9007199254740993: " + s1)
+        }
       }
       _ => rv_must(false, "expected " + label + " keyed frame 2 Delta")
     }

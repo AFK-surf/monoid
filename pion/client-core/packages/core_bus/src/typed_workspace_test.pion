@@ -39,4 +39,14 @@ test "workspace typed view: roundtrip, strips member tokens, preserves extra, an
   if view_text(TypedView::Workspace(wn)).1 != ws_null { panic("ws_null mismatch: " + view_text(TypedView::Workspace(wn)).1) }
   if same_view(Some(TypedView::Workspace(wo)), Some(TypedView::Workspace(wn))) { panic("omit vs garden:null must differ") }
   if view_text(TypedView::Workspace(wr)).1 != ws_relays_want { panic("ws_relays/open num mismatch: " + view_text(TypedView::Workspace(wr)).1) }
+
+  // Round 4 P1 #1: preserve -0, 0, -0.0, -0e0, trailing cursor integer, and reject invalid JSON numbers.
+  let ws_negzero = "{\"id\":\"w\",\"name\":\"W\",\"x\":[-0,0,-0.0,-0e0,7]}"
+  guard view_read("workspace", ws_negzero) is Some(TypedView::Workspace(wz)) else { panic("ws_negzero rejected") }
+  let (_, wz_out) = view_text(TypedView::Workspace(wz))
+  if wz_out != ws_negzero { panic("ws_negzero mismatch: " + wz_out) }
+  for bad_num in ["-", "01", "1.", "1e+", "123abc", "1e400"] {
+    let bad = "{\"id\":\"w\",\"name\":\"W\",\"x\":" + bad_num + "}"
+    if view_read("workspace", bad).is_some() { panic("workspace accepted invalid number: " + bad_num) }
+  }
 }

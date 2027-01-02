@@ -25,6 +25,26 @@ test "memory_view_typed: preserves null/empty/extra and rejects invalid at" {
   if wire.contains("\"users\"") || wire.contains("\"missing\"") {
     panic("memory invented users/missing: " + wire)
   }
+  // Round 4 P1 #2: all remaining optional fields preserve explicit null vs omitted on native producer path.
+  let mem_nulls_s = "{\"global\":{\"text\":\"hi\",\"sections\":[{\"title\":\"S\",\"text\":\"T\",\"note\":\"N\",\"whenChanged\":null,\"diff\":null}]},\"skills\":[{\"name\":\"sk\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"hash\":null,\"at\":null,\"by\":null,\"prev\":null,\"whenChanged\":null,\"diff\":null,\"body\":null,\"about\":null,\"brief\":null,\"size\":null,\"files\":[{\"name\":\"a.md\",\"text\":\"x\",\"label\":null,\"size\":null}],\"share\":{\"id\":null,\"role\":null,\"host\":null,\"allow\":null,\"missing\":[{\"station\":null,\"why\":\"off\"}],\"unread\":null,\"unreadText\":null},\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[{\"key\":\"p\",\"label\":\"P\",\"size\":null,\"text\":\"t\"}],\"conflicts\":null}]}"
+  let mem_omits_s = "{\"global\":{\"text\":\"hi\",\"sections\":[{\"title\":\"S\",\"text\":\"T\",\"note\":\"N\"}]},\"skills\":[{\"name\":\"sk\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"files\":[{\"name\":\"a.md\",\"text\":\"x\"}],\"share\":{\"missing\":[{\"why\":\"off\"}]},\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[{\"key\":\"p\",\"label\":\"P\",\"text\":\"t\"}]}]}"
+  guard memory_view_typed(w45_parse(mem_nulls_s)) is Some(mnv) else { panic("mem_nulls_s rejected") }
+  guard memory_view_typed(w45_parse(mem_omits_s)) is Some(mov) else { panic("mem_omits_s rejected") }
+  let (_, mn_w) = core_bus::view_text(core_bus::TypedView::Memory(mnv))
+  let (_, mo_w) = core_bus::view_text(core_bus::TypedView::Memory(mov))
+  if mn_w != mem_nulls_s { panic("mem_nulls_s producer mismatch:\n got: " + mn_w + "\nwant: " + mem_nulls_s) }
+  if mo_w != mem_omits_s { panic("mem_omits_s producer mismatch:\n got: " + mo_w + "\nwant: " + mem_omits_s) }
+  if core_bus::same_view(Some(core_bus::TypedView::Memory(mnv)), Some(core_bus::TypedView::Memory(mov))) {
+    panic("memory producer omitted vs explicit null must differ")
+  }
+  let mem_dup_s = "{\"skills\":[{\"name\":\"sk\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"by\":null,\"by\":\"ana\",\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[]}]}"
+  let mem_dup_w = "{\"skills\":[{\"name\":\"sk\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"\",\"by\":\"ana\",\"kindText\":\"\",\"group\":\"skill\",\"whenText\":\"\",\"line\":\"\",\"pages\":[]}]}"
+  guard memory_view_typed(w45_parse(mem_dup_s)) is Some(mdup) && core_bus::view_text(core_bus::TypedView::Memory(mdup)).1 == mem_dup_w else {
+    panic("memory producer dup key did not clear null mark")
+  }
+  guard memory_view_typed(w45_parse(mem_dup_w)) is Some(mdw) && core_bus::same_view(Some(core_bus::TypedView::Memory(mdup)), Some(core_bus::TypedView::Memory(mdw))) else {
+    panic("memory producer dup key must equal non-null")
+  }
   for bad in [
     "{\"global\":{\"text\":\"hi\",\"at\":1.5,\"sections\":[]},\"skills\":[]}",
     "{\"global\":{\"text\":\"hi\",\"at\":1.0000000000000001,\"sections\":[]},\"skills\":[]}",
@@ -69,6 +89,34 @@ test "station_resources_typed: preserves machine/total extras, nulls, exact numb
   let (_, we) = core_bus::view_text(core_bus::TypedView::StationResources(ve))
   if !we.contains("9007199254740993") || !we.contains("0.10000000000000001") {
     panic("stationResources rounded exact numeric literals: " + we)
+  }
+  // Round 4 P1 #1/#3: -0, everyMs SrOptNum, pid_raw, and explicit null flags on producer path.
+  let sr_negzero = "{\"total\":{\"cpu\":-0},\"groups\":[]}"
+  let sr_null_flags = "{\"everyMs\":null,\"counted\":null,\"net\":null,\"disk\":null,\"groups\":[]}"
+  let sr_omit_flags = "{\"groups\":[]}"
+  let sr_sci = "{\"everyMs\":1e3,\"groups\":[{\"key\":\"g\",\"kind\":null,\"processes\":[{\"pid\":2e2,\"name\":\"p\",\"endable\":null}]}]}"
+  let sr_sci_omit = "{\"everyMs\":1e3,\"groups\":[{\"key\":\"g\",\"processes\":[{\"pid\":2e2,\"name\":\"p\"}]}]}"
+  let sr_big_every = "{\"everyMs\":9007199254740993,\"groups\":[]}"
+  for s in [sr_negzero, sr_null_flags, sr_omit_flags, sr_sci, sr_sci_omit, sr_big_every] {
+    guard station_resources_typed(w45_parse(s)) is Some(sv) else { panic("station_resources_typed rejected: " + s) }
+    let (_, sw) = core_bus::view_text(core_bus::TypedView::StationResources(sv))
+    if sw != s { panic("station_resources_typed exact roundtrip mismatch:\n got: " + sw + "\nwant: " + s) }
+  }
+  guard station_resources_typed(w45_parse(sr_null_flags)) is Some(snf) && station_resources_typed(w45_parse(sr_omit_flags)) is Some(sof) else { panic("sr prod flags") }
+  if core_bus::same_view(Some(core_bus::TypedView::StationResources(snf)), Some(core_bus::TypedView::StationResources(sof))) {
+    panic("station_resources_typed omitted vs explicit null flags must differ")
+  }
+  guard station_resources_typed(w45_parse(sr_sci)) is Some(ssn) && station_resources_typed(w45_parse(sr_sci_omit)) is Some(sso) else { panic("sr prod sci") }
+  if core_bus::same_view(Some(core_bus::TypedView::StationResources(ssn)), Some(core_bus::TypedView::StationResources(sso))) {
+    panic("station_resources_typed omitted vs explicit null kind/endable must differ")
+  }
+  let sr_dup_s = "{\"counted\":null,\"counted\":true,\"groups\":[{\"key\":\"g\",\"kind\":null,\"kind\":\"k\",\"processes\":[{\"pid\":1,\"name\":\"p\",\"endable\":null,\"endable\":false}]}]}"
+  let sr_dup_w = "{\"counted\":true,\"groups\":[{\"key\":\"g\",\"kind\":\"k\",\"processes\":[{\"pid\":1,\"name\":\"p\",\"endable\":false}]}]}"
+  guard station_resources_typed(w45_parse(sr_dup_s)) is Some(sdup) && core_bus::view_text(core_bus::TypedView::StationResources(sdup)).1 == sr_dup_w else {
+    panic("station_resources_typed dup key did not clear null mark")
+  }
+  guard station_resources_typed(w45_parse(sr_dup_w)) is Some(sdw) && core_bus::same_view(Some(core_bus::TypedView::StationResources(sdup)), Some(core_bus::TypedView::StationResources(sdw))) else {
+    panic("station_resources_typed dup key must equal non-null")
   }
   for bad in [
     "{\"at\":1.5,\"groups\":[]}",

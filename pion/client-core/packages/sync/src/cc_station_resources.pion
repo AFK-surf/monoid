@@ -358,14 +358,6 @@ fn ClientCore::evaluate_station_resources_topic(self : ClientCore, id : Int64, t
   }
 }
 
-fn sr_read_opt_num(v : base_codec::Json) -> Result[Option[Double], Unit] {
-  match v {
-    base_codec::Json::Num(n, _) => if n.is_finite() { Ok(Some(n)) } else { Err(()) }
-    base_codec::Json::Null => Ok(None)
-    _ => Err(())
-  }
-}
-
 fn sr_read_total_num(v : base_codec::Json) -> Result[core_bus::SrOptNum, Unit] {
   match v {
     base_codec::Json::Num(n, raw) => if n.is_finite() { Ok(core_bus::SrOptNum::Val(n, core_bus::sr_num_repr(n, raw))) } else { Err(()) }
@@ -377,8 +369,10 @@ fn sr_read_total_num(v : base_codec::Json) -> Result[core_bus::SrOptNum, Unit] {
 fn sr_proc_typed(j : base_codec::Json) -> Option[core_bus::TypedStationResourceProcess] {
   let fs = match j { base_codec::Json::Obj(fs) => fs; _ => return None }
   let mut pid : Option[Double] = None
+  let mut pid_raw = ""
   let mut name : Option[String] = None
   let mut endable : Option[Bool] = None
+  let mut endable_null = false
   let mut cpu = core_bus::SrOptNum::Absent
   let mut memory = core_bus::SrOptNum::Absent
   let mut net_in = core_bus::SrOptNum::Absent
@@ -388,9 +382,16 @@ fn sr_proc_typed(j : base_codec::Json) -> Option[core_bus::TypedStationResourceP
   let extra : Array[core_bus::TypedBusField] = []
   for kv in fs {
     match kv.0 {
-      "pid" => match kv.1 { base_codec::Json::Num(n, _) if n.is_finite() => pid = Some(n); _ => return None }
+      "pid" => match kv.1 {
+        base_codec::Json::Num(n, raw) if n.is_finite() => { pid = Some(n); pid_raw = core_bus::sr_num_repr(n, raw) }
+        _ => return None
+      }
       "name" => match kv.1 { base_codec::Json::Str(s) => name = Some(s); _ => return None }
-      "endable" => match kv.1 { base_codec::Json::Bool(b) => endable = Some(b); base_codec::Json::Null => endable = None; _ => return None }
+      "endable" => match kv.1 {
+        base_codec::Json::Bool(b) => { endable = Some(b); endable_null = false }
+        base_codec::Json::Null => { endable = None; endable_null = true }
+        _ => return None
+      }
       "cpu" => match sr_read_total_num(kv.1) { Ok(v) => cpu = v; Err(_) => return None }
       "memory" => match sr_read_total_num(kv.1) { Ok(v) => memory = v; Err(_) => return None }
       "netIn" => match sr_read_total_num(kv.1) { Ok(v) => net_in = v; Err(_) => return None }
@@ -402,8 +403,10 @@ fn sr_proc_typed(j : base_codec::Json) -> Option[core_bus::TypedStationResourceP
   }
   Some(core_bus::TypedStationResourceProcess::{
     pid: match pid { Some(v) => v; None => return None },
+    pid_raw,
     name: match name { Some(v) => v; None => return None },
     endable,
+    endable_null,
     cpu,
     memory,
     net_in,
@@ -420,6 +423,7 @@ fn sr_group_typed(j : base_codec::Json) -> Option[core_bus::TypedStationResource
   let mut has_key = false
   let mut has_str_id = false
   let mut kind : Option[String] = None
+  let mut kind_null = false
   let mut session : Option[String] = None
   let mut session_null = false
   let mut cpu = core_bus::SrOptNum::Absent
@@ -434,7 +438,11 @@ fn sr_group_typed(j : base_codec::Json) -> Option[core_bus::TypedStationResource
   for kv in fs {
     match kv.0 {
       "key" => match kv.1 { base_codec::Json::Str(s) => { key = Some(s); has_key = true }; _ => return None }
-      "kind" => match kv.1 { base_codec::Json::Str(s) => kind = Some(s); base_codec::Json::Null => kind = None; _ => return None }
+      "kind" => match kv.1 {
+        base_codec::Json::Str(s) => { kind = Some(s); kind_null = false }
+        base_codec::Json::Null => { kind = None; kind_null = true }
+        _ => return None
+      }
       "session" => match kv.1 {
         base_codec::Json::Str(s) => { session = Some(s); session_null = false }
         base_codec::Json::Null => { session = None; session_null = true }
@@ -470,6 +478,7 @@ fn sr_group_typed(j : base_codec::Json) -> Option[core_bus::TypedStationResource
     key: match key { Some(v) => v; None => "" },
     has_key,
     kind,
+    kind_null,
     session,
     session_null,
     cpu,
@@ -530,10 +539,11 @@ fn station_resources_typed(raw : base_codec::Json) -> Option[core_bus::TypedStat
   let fs = match raw { base_codec::Json::Obj(fs) => fs; _ => return None }
   let mut at : Option[Int64] = None
   let mut at_null = false
-  let mut every_ms : Option[Double] = None
+  let mut every_ms = core_bus::SrOptNum::Absent
   let mut counted : Option[Bool] = None
   let mut net : Option[Bool] = None
   let mut disk : Option[Bool] = None
+  let null_keys : Array[String] = []
   let mut machine : Option[core_bus::TypedStationResourceMachine] = None
   let mut machine_null = false
   let mut total : Option[core_bus::TypedStationResourceTotal] = None
@@ -552,10 +562,22 @@ fn station_resources_typed(raw : base_codec::Json) -> Option[core_bus::TypedStat
         base_codec::Json::Null => { at = None; at_null = true }
         _ => return None
       }
-      "everyMs" => match sr_read_opt_num(kv.1) { Ok(v) => every_ms = v; Err(_) => return None }
-      "counted" => match kv.1 { base_codec::Json::Bool(b) => counted = Some(b); base_codec::Json::Null => counted = None; _ => return None }
-      "net" => match kv.1 { base_codec::Json::Bool(b) => net = Some(b); base_codec::Json::Null => net = None; _ => return None }
-      "disk" => match kv.1 { base_codec::Json::Bool(b) => disk = Some(b); base_codec::Json::Null => disk = None; _ => return None }
+      "everyMs" => match sr_read_total_num(kv.1) { Ok(v) => every_ms = v; Err(_) => return None }
+      "counted" => match kv.1 {
+        base_codec::Json::Bool(b) => { counted = Some(b); core_bus::mem_clear_null(null_keys, "counted") }
+        base_codec::Json::Null => { counted = None; core_bus::mem_mark_null(null_keys, "counted") }
+        _ => return None
+      }
+      "net" => match kv.1 {
+        base_codec::Json::Bool(b) => { net = Some(b); core_bus::mem_clear_null(null_keys, "net") }
+        base_codec::Json::Null => { net = None; core_bus::mem_mark_null(null_keys, "net") }
+        _ => return None
+      }
+      "disk" => match kv.1 {
+        base_codec::Json::Bool(b) => { disk = Some(b); core_bus::mem_clear_null(null_keys, "disk") }
+        base_codec::Json::Null => { disk = None; core_bus::mem_mark_null(null_keys, "disk") }
+        _ => return None
+      }
       "machine" => match kv.1 {
         base_codec::Json::Null => { machine = None; machine_null = true }
         other => match sr_machine_typed(other) { Some(m) => { machine = Some(m); machine_null = false }; None => return None }
@@ -599,6 +621,7 @@ fn station_resources_typed(raw : base_codec::Json) -> Option[core_bus::TypedStat
     counted,
     net,
     disk,
+    null_keys: core_bus::Rows::of(null_keys),
     machine,
     machine_null,
     total,

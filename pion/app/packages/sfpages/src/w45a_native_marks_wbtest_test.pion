@@ -31,7 +31,7 @@ fn w45_mark_core(topic_name : String, mark : codec::Json) -> settings::Core {
 }
 
 test "native view N mark: machineLogins (P1 #1) keeps flags, logins, tools, and tries" {
-  let raw = "{\"supported\":true,\"loaded\":true,\"canLogin\":true,\"canRelay\":false,\"logins\":[{\"id\":\"ml1\",\"station\":\"ws1/st1\",\"stationName\":\"Box\",\"name\":\"gh\",\"title\":\"GitHub\",\"command\":\"gh auth login\",\"state\":\"waiting\",\"active\":true,\"waiting\":true,\"listening\":true,\"statusText\":\"Waiting\",\"whenText\":\"now\",\"startedAt\":1,\"expiresAt\":2}],\"tools\":[{\"name\":\"gh\",\"summaryText\":\"Pending\",\"failed\":false,\"countText\":\"1\",\"tries\":[]}]}"
+  let raw = "{\"supported\":true,\"loaded\":true,\"canLogin\":true,\"canRelay\":false,\"logins\":[{\"id\":\"ml1\",\"station\":\"ws1/st1\",\"stationName\":\"Box\",\"name\":\"gh\",\"title\":\"GitHub\",\"command\":\"gh auth login\",\"state\":\"waiting\",\"active\":true,\"waiting\":true,\"listening\":true,\"statusText\":\"Waiting\",\"whenText\":\"now\",\"startedAt\":1,\"expiresAt\":2}],\"tools\":[{\"name\":\"gh\",\"summaryText\":\"Pending\",\"failed\":false,\"countText\":\"1\",\"tries\":[{\"id\":\"tr1\",\"station\":\"ws1/st1\",\"stationName\":\"Box\",\"name\":\"gh\",\"title\":\"GitHub\",\"command\":\"gh auth login\",\"state\":\"waiting\",\"active\":true,\"waiting\":true,\"listening\":true,\"statusText\":\"Waiting\",\"whenText\":\"now\",\"startedAt\":1,\"expiresAt\":2}]}]}"
   guard core_bus::view_read("machineLogins", raw) is Some(tv) else { panic("machineLogins view_read failed") }
   with_native_mark(tv, fn(mark) {
     let core = w45_mark_core("machineLogins", mark)
@@ -41,6 +41,9 @@ test "native view N mark: machineLogins (P1 #1) keeps flags, logins, tools, and 
     }
     if v.logins.items[0].id != "ml1" || !v.logins.items[0].waiting || v.tools.items[0].name != "gh" || v.tools.items[0].summary_text != "Pending" {
       panic("logins_of corrupted login/tool fields on native mark")
+    }
+    if v.tools.items[0].tries.items.length() != 1 || v.tools.items[0].tries.items[0].id != "tr1" {
+      panic("logins_of dropped tool tries on native mark")
     }
   })
 }

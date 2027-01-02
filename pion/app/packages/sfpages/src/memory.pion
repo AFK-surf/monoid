@@ -879,6 +879,7 @@ fn memory_sample() -> core_bus::TypedStationMemory {
       pages: core_bus::Rows::of([]),
       conflicts: Option::None,
       conflicts_null: false,
+      null_keys: core_bus::Rows::of([]),
       extra: core_bus::Rows::of([]),
     }
   }
@@ -889,6 +890,7 @@ fn memory_sample() -> core_bus::TypedStationMemory {
       note: sf::sample_words(3),
       when_changed: Option::None,
       diff: Option::None,
+      null_keys: core_bus::Rows::of([]),
       extra: core_bus::Rows::of([]),
     }
   })
