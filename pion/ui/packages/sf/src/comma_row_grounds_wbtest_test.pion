@@ -470,3 +470,51 @@ test "navigation hover permission clears a lit row immediately" {
     if lit() { panic("hover returned while disabled") }
   }
 }
+
+test "question_options_rows_node separates recommended tag from chosen accent disc in deferred-pick cards" {
+  let faults : Array[String] = []
+  for multi in [false, true] {
+    set_comma_look(false)
+    set_dark(Some(false))
+    let tester = ui::Tester::new(fn(_c) { }, w=420.0, h=400.0, platform=2, loc="src/controls/comma_row_grounds_wbtest_test.pion:4@ui")
+    tester.check_looks(false)
+    ui::set_view_app(fn(root) {
+      set_comma_look(false)
+      root.box(fn(page) {
+        page.grow(.Is(1.0), loc="src/controls/comma_row_grounds_wbtest_test.pion@ui").padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/controls/comma_row_grounds_wbtest_test.pion@ui") |> ignore
+        let options = fn() { [("First", "", false), ("Second", "", false), ("Third", "", true)] }
+        question_options_rows_node(
+          page,
+          options,
+          fn() { true },
+          multi,
+          picked=fn() { [0] },
+          on_pick=fn(_) { },
+          on_toggle=fn(_) { },
+          loc="src/controls/comma_row_grounds_wbtest_test.pion@ui",
+        ) |> ignore
+      }, loc="src/controls/comma_row_grounds_wbtest_test.pion@ui")
+      |> ignore
+    }, theme=ui_theme_now)
+    tester.draw()
+    tester.run_for(ui::move_most_ms)
+    let accent = theme().p.accent
+    let ot = option_type()
+    let accent_discs = collections::arr_filter(tester.drawn_rects(), fn(r) {
+      (r.2 - ot.disc).abs() < 0.5 && (r.3 - ot.disc).abs() < 0.5 && r.4 == accent
+    })
+    if accent_discs.length() != 1 {
+      faults.push("multi=\{multi}: expected 1 solid accent disc (picked only), got \{accent_discs.length()}")
+    }
+    let rec_word = t("web-main.decisions.recommended")
+    if !collections::arr_any(tester.words(), fn(w) { w.0 == rec_word }) {
+      faults.push("multi=\{multi}: missing recommended tag '\{rec_word}'")
+    }
+    tester.dispose()
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+  if !faults.is_empty() {
+    panic(faults.join(", "))
+  }
+}
