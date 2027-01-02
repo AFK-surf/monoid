@@ -25,7 +25,7 @@ fn test_should_defer(
 
 test "wave10m1: archive gate defers before first live commit and wakes on first commit only" (_w : World) {
   cloud_archive_gate_reset_for_test()
-  let wake : Channel[Bool] = Channel::new(4)
+  let wake : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(4)
   CLOUD_BACK_WAKE.with_lock(fn(ws) { ws.clear(); ws.push(wake) })
   debug_assert(test_should_defer(1000L, 1000L, false, true), "defers at boot")
   debug_assert(test_should_defer(1000L, 1000L + CLOUD_ARCHIVE_WAIT_LIVE_CAP_MS - 1L, false, true), "still defers 1ms before cap")
@@ -207,9 +207,9 @@ test "wave10m1: can_pop_kick skips probes after commit/cap, bypasses throttle on
 
 test "wave10m1: full CLOUD_BACK_WAKE channel never blocks wake helpers" (_w : World) {
   cloud_archive_gate_reset_for_test()
-  let wake : Channel[Bool] = Channel::new(CLOUD_ASKS_MOST)
+  let wake : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(CLOUD_ASKS_MOST)
   for _ in 0..<CLOUD_ASKS_MOST {
-    debug_assert(wake.try_send(true) == Ok(true), "prefill wake channel")
+    debug_assert(wake.try_send(true), "prefill wake channel")
   }
   CLOUD_BACK_WAKE.with_lock(fn(ws) { ws.clear(); ws.push(wake) })
   MANUAL_WAKE.with_lock(fn(fs) { fs.clear() })

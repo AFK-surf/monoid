@@ -41,7 +41,7 @@ let CLOUD_BACK_ASKS : Mutex[Array[CloudBackAsk]] = Mutex::new([])
 let CLOUD_ATT_ASKS : Mutex[Array[CloudAttachmentAsk]] = Mutex::new([])
 let CLOUD_ARCHIVE_KICKS : Mutex[Array[Int64]] = Mutex::new([])
 let CLOUD_RESTORING : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
-let CLOUD_BACK_WAKE : Mutex[Array[Channel[Bool]]] = Mutex::new([])
+let CLOUD_BACK_WAKE : Mutex[Array[host_runtime::WaitChan[Bool]]] = Mutex::new([])
 
 fn cloud_is_restoring(key : String) -> Bool {
   let v = CLOUD_RESTORING.with_lock(fn(m) {
@@ -425,8 +425,9 @@ fn run_cloud_back_on(
   threads : Option[host_mesh::ShutdownTracker],
   overview_changed : () -> Unit,
   store : CloudStoreStop,
+  before_wait~ : (Bool) -> Unit = fn(_ : Bool) -> Unit {},
 ) -> Unit {
-  let wake : Channel[Bool] = Channel::new(CLOUD_ASKS_MOST)
+  let wake : host_runtime::WaitChan[Bool] = host_runtime::WaitChan::new(CLOUD_ASKS_MOST)
   CLOUD_BACK_WAKE.with_lock(fn(wakes) {
     wakes.clear()
     wakes.push(wake)
@@ -471,9 +472,12 @@ fn run_cloud_back_on(
       }
       None => ()
     }
-    // timer: short slice to observe the station stopping between asks
-    match wake.recv_timeout(250L) {
-      Ok(None) => break
+    let has_kick = CLOUD_ARCHIVE_KICKS.with_lock(fn(kicks) { kicks.length() > 0 })
+    before_wait(has_kick)
+    // timer: recheck gated cloud-archive kicks (disk low / 20m wait cap) while a kick is pending
+    let waited = if has_kick { wake.recv_until(stop, 5000L) } else { wake.recv_unless(stop) }
+    match waited {
+      Closed | Stopped => break
       _ => ()
     }
   }
