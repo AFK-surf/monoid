@@ -142,6 +142,44 @@ fn ClientCore::intersect_target_constraint(
 /// - Else => single-station mode (not a pool), `Stations([""])`.
 /// When `online_override` is absent, checks lightweight station flags without calling `choose_online`
 /// (avoiding eager `preload_station_rows` / `station_fit` batch reads for single-station pickers).
+/// IDs of workspace stations declared `mode == "tasks"` in the workspace roster
+/// (`present/station_page.pion` omits `mode` on `choose_online` rows).
+fn ClientCore::choose_tasks_station_ids(self : ClientCore, scope_ws : String) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for ws_row in self.choose_ws_stations(scope_ws) {
+    if cj_string(ws_row, "mode") == Some("tasks") {
+      match cj_string(ws_row, "id") {
+        Some(id) if id.length() > 0 => out.set(id, true)
+        _ => ()
+      }
+    }
+  }
+  out
+}
+
+fn choose_row_is_tasks(s : base_codec::Json, tasks_ids : Map[String, Bool]) -> Bool {
+  if cj_string(s, "mode") == Some("tasks") { return true }
+  let sid = match cj_string(s, "id") {
+    Some(id) if id.length() > 0 => id
+    _ => match cj_string(s, "station") {
+      Some(addr) => present::choose_station_id(addr)
+      None => ""
+    }
+  }
+  sid.length() > 0 && tasks_ids.contains(sid)
+}
+
+/// Filter `online` to non-task stations using the workspace roster (`mode == "tasks"`).
+/// Shared across default selection, automatic pool, and `new_chat_stamp_of`.
+fn ClientCore::choose_chat_online(self : ClientCore, scope_ws : String, online : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let tasks_ids = self.choose_tasks_station_ids(scope_ws)
+  let out : Array[base_codec::Json] = []
+  for s in online {
+    if !choose_row_is_tasks(s, tasks_ids) { out.push(s) }
+  }
+  out
+}
+
 fn ClientCore::choose_unset_default_target(
   self : ClientCore,
   scope_ws : String,
@@ -149,33 +187,14 @@ fn ClientCore::choose_unset_default_target(
 ) -> present::StationTarget {
   match online_override {
     Some(Some(online)) => {
-      let tasks_ids : Map[String, Bool] = Map::new()
-      for ws_row in self.choose_ws_stations(scope_ws) {
-        if cj_string(ws_row, "mode") == Some("tasks") {
-          match cj_string(ws_row, "id") {
-            Some(id) if id.length() > 0 => tasks_ids.set(id, true)
-            _ => ()
-          }
-        }
-      }
-      let is_tasks = fn(s : base_codec::Json) -> Bool {
-        if cj_string(s, "mode") == Some("tasks") { return true }
-        let sid = match cj_string(s, "id") {
-          Some(id) if id.length() > 0 => id
-          _ => match cj_string(s, "station") {
-            Some(addr) => present::choose_station_id(addr)
-            None => ""
-          }
-        }
-        sid.length() > 0 && tasks_ids.contains(sid)
-      }
-      for s in online {
-        if !is_tasks(s) && present::station_labels_match_row(present::whitelist_labels(), s) {
+      let chat_online = self.choose_chat_online(scope_ws, online)
+      for s in chat_online {
+        if present::station_labels_match_row(present::whitelist_labels(), s) {
           return present::StationTarget::Labels(present::whitelist_labels())
         }
       }
-      for s in online {
-        if !is_tasks(s) && choose_chat_station(s) && self.choose_enforcing(s) {
+      for s in chat_online {
+        if choose_chat_station(s) && self.choose_enforcing(s) {
           return present::StationTarget::All
         }
       }
@@ -392,21 +411,22 @@ fn ClientCore::choose_target_pool(
   page : Option[String] = None,
 ) -> (Array[base_codec::Json], Bool) {
   let _ = (scope_ws, page)
+  let chat_online = self.choose_chat_online(scope_ws, online)
   match target {
     present::StationTarget::All => {
-      let enforced = self.choose_auto_pool(online, [], page=page)
+      let enforced = self.choose_auto_pool(chat_online, [], page=page)
       if enforced.length() > 0 {
         return (enforced, true)
       }
       let pool : Array[base_codec::Json] = []
-      for s in online {
+      for s in chat_online {
         if choose_chat_station(s) { pool.push(s) }
       }
       (pool, true)
     }
     present::StationTarget::Labels(ls) => {
       let pool : Array[base_codec::Json] = []
-      for s in online {
+      for s in chat_online {
         if choose_chat_station(s) && present::station_labels_match_row(ls, s) {
           pool.push(s)
         }
@@ -416,7 +436,7 @@ fn ClientCore::choose_target_pool(
     present::StationTarget::Stations(ids) if ids.length() == 0 => ([], true)
     present::StationTarget::Stations(ids) if ids.length() >= 2 => {
       let pool : Array[base_codec::Json] = []
-      for s in online {
+      for s in chat_online {
         if !choose_chat_station(s) { continue }
         let sid = present::choose_station_id(row_text(s, "id"))
         let sst = present::choose_station_id(row_text(s, "station"))
