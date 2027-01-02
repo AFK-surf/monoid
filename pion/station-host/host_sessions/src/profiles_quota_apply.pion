@@ -188,8 +188,10 @@ fn quota_read_wake_waiting(w_opt : Option[World], db : sql_db::Db, owner : TurnO
   let account = reading_account_key(snap, cfg_opt, owner.data, id, "")
   let quota = snap.health_at(id, Some(owner), now_ms, account_key=account).quota
   let read_at = match quota { Some(q) if q.state == "ok" => q.checked_at; _ => return 0 }
+  let entry = match cfg_opt { Some(cfg) => profile_entry_of(cfg, id); None => None }
+  let (agy, grok) = match entry { Some(p) => (entry_runs_agy(p), grok_subscription(p)); None => (false, false) }
   // (the model a session that names none runs on it)
-  let default_model = match cfg_opt { Some(cfg) => match profile_entry_of(cfg, id) { Some(p) => effective_profile_default_model(p); None => None }; None => None }
+  let default_model = match entry { Some(p) => effective_profile_default_model(p); None => None }
   let mut woken = 0
   for item in waits {
     let (key, ended_at) = item
@@ -203,6 +205,8 @@ fn quota_read_wake_waiting(w_opt : Option[World], db : sql_db::Db, owner : TurnO
     if !station_drivers::quota_within_windows(station_drivers::quota_for_model(quota, model), now_ms) { continue }
     // (a reading of other models alone is no word that its own account's limit is over; another account it may still choose)
     if station_drivers::quota_read_of_model(quota, model) is None && session_is_on(db, owner, snap, cfg_opt, id, account, srow) { continue }
+    // (and no account takes it on while a limit there holds its model back)
+    if owner.failover.is_spent(id, quota, now_ms, account_key=account, group=spent_scope(agy, quota, model, grok~), model~) { continue }
     if !session_goes_on_with(db, owner, snap, cfg_opt, home, id, account, srow, now_ms) { continue }
     if refill_wait_sooner(owner, key, ended_at, now_ms, now_mono_ms) { woken += 1 }
   }

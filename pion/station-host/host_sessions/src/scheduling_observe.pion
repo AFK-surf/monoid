@@ -33,8 +33,10 @@ import "station_sys"
 //   (this station's, lent or its own, by id; another station's summary bucket by what tells it apart), told to
 //   pion/sched as the row's `inflightNewSessions` (on a station with a cap of sessions) and as sessions on that
 //   account up to its cap. What the word has grown by since a hold's own is taken off it and every hold as large
-//   (never counted twice, never one let through). A chat asked again by its key is held once and placed as if not held;
-//   one asked with no key each on its own. A placement reads the holds, is decided and holds its chat under its
+//   (never counted twice, never one let through). Where that station says that bucket no more (a limit began or ended
+//   there, and with it the models its accounts run), which of the buckets alike took the chat, and whether it counts it
+//   yet, cannot be told: it is held on each, whole. A chat asked again by its key is held once and placed as if not
+//   held; one asked with no key each on its own. A placement reads the holds, is decided and holds its chat under its
 //   workspace's lock, so chats asked together never all take the last session; a hold is read past its time by the
 //   decision's clock: no timer.
 
@@ -206,8 +208,10 @@ pub struct ChatHold {
   keyed : Bool
   station : String
   // The account it runs on with a cap (`acct:<id>`: one of the projection input's `accounts`; `sum:<station>:<what>`:
-  // a station's summary bucket by what tells it apart; "": none), and the sessions it and the station said then.
+  // a station's summary bucket by what tells it apart; "": none), what such a bucket says as those alike do
+  // (`chat_bucket`; "": it is none), and the sessions the account and the station said then.
   account : String
+  alike : String
   base_active : Int
   base_turns : Int
   base_account : Int
@@ -252,11 +256,17 @@ fn chat_capped(h : base_codec::Json, active : String, cap : String) -> Option[(I
   if most <= 0 || unusable || field(h,"circuit") == "open" || prop(h,"quotaExhausted") is Bool(true) { None } else { Some((chat_count(prop(h,active)),most)) }
 }
 
-// What tells a station's summary bucket apart: all it says but its counts.
-fn chat_bucket(station : String, b : base_codec::Json) -> String {
-  let kept : Array[(String,base_codec::Json)] = []
-  match b { Obj(f) => { for kv in f { if !["usableCount","maxConcurrent","activeSessions"].contains(kv.0) { kept.push(kv) } } }; _ => () }
-  "sum:" + station + ":" + base_codec::json_stringify(base_codec::json_obj(kept))
+// What tells a station's summary bucket apart: all it says but its sessions. And what of that stays as its accounts
+// come, go and reach their limits: the buckets alike say the same.
+fn chat_bucket(station : String, b : base_codec::Json) -> (String,String) {
+  let said : Array[(String,base_codec::Json)] = []
+  let lasts : Array[(String,base_codec::Json)] = []
+  match b { Obj(f) => { for kv in f { if kv.0 != "activeSessions" {
+    said.push(kv)
+    if !["usableCount","maxConcurrent","models","ultrafastModels","circuit","quotaExhausted"].contains(kv.0) { lasts.push(kv) }
+  } } }; _ => () }
+  let name = fn(fields : Array[(String,base_codec::Json)]) -> String { "sum:" + station + ":" + base_codec::json_stringify(base_codec::json_obj(fields)) }
+  (name(said),name(lasts))
 }
 
 // Of what was held while its station or account said `held[i].0` (`held[i].1` of it each: a chat one session, a task
@@ -277,13 +287,17 @@ fn sched_uncounted(held : Array[(Double,Double)], said : Double) -> Double {
 // Whether a hold is the chat of `key` asked again, placed as if it were not held.
 fn ChatHold::asked(self : ChatHold, key : String) -> Bool { self.keyed && key != "" && self.key == key }
 
-// `h` (an account's health or a bucket) with the chats held on account `name` it does not count yet said on it, up to
-// its cap; None: nothing to say.
-fn ChatHolds::on_account(self : ChatHolds, h : base_codec::Json, name : String, key : String, active : String, cap : String) -> Option[base_codec::Json] {
+// `h` (an account's health or a bucket) with the chats held on account `name.0` it does not count yet said on it, up to
+// its cap, and those held on a bucket alike (`name.1`) that no station says any more (`said`); None: nothing to say.
+fn ChatHolds::on_account(self : ChatHolds, h : base_codec::Json, name : (String,String), key : String, said : Map[String,Int], active : String, cap : String) -> Option[base_codec::Json] {
   let bases : Array[(Double,Double)] = []
-  for c in self.holds { if c.account == name && !c.asked(key) { bases.push((c.base_account.to_double(),1.0)) } }
-  let (now,most) = match chat_capped(h,active,cap) { Some(s) if bases.length() > 0 => s; _ => return None }
-  let more = sched_uncounted(bases,now.to_double()).to_int()
+  let mut moved = 0
+  for c in self.holds {
+    if c.asked(key) { continue }
+    if c.account == name.0 { bases.push((c.base_account.to_double(),1.0)) } else if c.alike != "" && c.alike == name.1 && !said.contains(c.account) { moved += 1 }
+  }
+  let (now,most) = match chat_capped(h,active,cap) { Some(s) if bases.length() + moved > 0 => s; _ => return None }
+  let more = sched_uncounted(bases,now.to_double()).to_int() + moved
   let add = if most - now < more { most - now } else { more }
   let told : Array[(String,base_codec::Json)] = match h { Obj(f) if add > 0 => f.copy(); _ => return None }
   base_codec::json_obj_set(told,active,base_codec::json_int(now + add))
@@ -307,7 +321,7 @@ fn ChatHolds::held_input(self : ChatHolds, key : String, input : base_codec::Jso
     let rid = field(row,"id")
     for b in values(prop(prop(row,"scheduling"),"accountSummary")) {
       match chat_capped(b,"activeSessions","maxConcurrent") {
-        Some((n,_)) => account_said.set(chat_bucket(rid,b),n)
+        Some((n,_)) => account_said.set(chat_bucket(rid,b).0,n)
         None => ()
       }
     }
@@ -358,7 +372,7 @@ fn ChatHolds::held_input(self : ChatHolds, key : String, input : base_codec::Jso
     match prop(row,"scheduling") {
       Obj(f) if prop(prop(row,"scheduling"),"accountSummary") is Arr(_) => {
         let buckets : Array[base_codec::Json] = []
-        for b in values(prop(prop(row,"scheduling"),"accountSummary")) { buckets.push(self.on_account(b,chat_bucket(id,b),key,"activeSessions","maxConcurrent").unwrap_or(b)) }
+        for b in values(prop(prop(row,"scheduling"),"accountSummary")) { buckets.push(self.on_account(b,chat_bucket(id,b),key,account_said,"activeSessions","maxConcurrent").unwrap_or(b)) }
         let sched = f.copy()
         base_codec::json_obj_set(sched,"accountSummary",base_codec::json_arr(buckets))
         base_codec::json_obj_set(said,"scheduling",base_codec::json_obj(sched))
@@ -372,7 +386,7 @@ fn ChatHolds::held_input(self : ChatHolds, key : String, input : base_codec::Jso
     Arr(given) => {
       let accounts : Array[base_codec::Json] = []
       for a in given {
-        let (health,told) = match (self.on_account(prop(a,"health"),"acct:" + field(a,"id"),key,"globalActiveSessions","maxConcurrentSessions"),a) {
+        let (health,told) = match (self.on_account(prop(a,"health"),("acct:" + field(a,"id"),""),key,account_said,"globalActiveSessions","maxConcurrentSessions"),a) {
           (Some(h),Obj(f)) => (h,f.copy())
           _ => { accounts.push(a); continue }
         }
@@ -395,10 +409,10 @@ fn ChatHolds::hold(self : ChatHolds, key : String, station : String, account : S
   if key == "" { self.next_seq += 1L }
   let mut base = 0
   let mut base_turns = 0
-  let mut held = ""
+  let mut held = ("","")
   let mut base_account = 0
   for a in values(prop(input,"accounts")) {
-    match chat_capped(prop(a,"health"),"globalActiveSessions","maxConcurrentSessions") { Some((n,_)) if account != "" && field(a,"id") == account => { held = "acct:" + account; base_account = n }; _ => () }
+    match chat_capped(prop(a,"health"),"globalActiveSessions","maxConcurrentSessions") { Some((n,_)) if account != "" && field(a,"id") == account => { held = ("acct:" + account,""); base_account = n }; _ => () }
   }
   for row in values(prop(input,"stations")) {
     if field(row,"id") != station { continue }
@@ -406,7 +420,7 @@ fn ChatHolds::hold(self : ChatHolds, key : String, station : String, account : S
     base_turns = chat_said_turns(row)
     let buckets = values(prop(prop(row,"scheduling"),"accountSummary"))
     for k in 0..<buckets.length() {
-      match chat_capped(buckets[k],"activeSessions","maxConcurrent") { Some((n,_)) if held == "" && account == "summary:" + station + ":" + k.to_string() => { held = chat_bucket(station,buckets[k]); base_account = n }; _ => () }
+      match chat_capped(buckets[k],"activeSessions","maxConcurrent") { Some((n,_)) if held.0 == "" && account == "summary:" + station + ":" + k.to_string() => { held = chat_bucket(station,buckets[k]); base_account = n }; _ => () }
     }
   }
   let name = if key == "" { self.next_seq.to_string() } else { key }
@@ -415,7 +429,7 @@ fn ChatHolds::hold(self : ChatHolds, key : String, station : String, account : S
   let kept : Array[ChatHold] = []
   let from = if live.length() >= CHAT_HOLDS_MOST { live.length() - CHAT_HOLDS_MOST + 1 } else { 0 }
   for i in from..<live.length() { kept.push(live[i]) }
-  kept.push(ChatHold::{key:name,keyed:key != "",station:station,account:held,base_active:base,base_turns:base_turns,base_account:base_account,until_ms:now_ms + CHAT_HOLD_MS})
+  kept.push(ChatHold::{key:name,keyed:key != "",station:station,account:held.0,alike:held.1,base_active:base,base_turns:base_turns,base_account:base_account,until_ms:now_ms + CHAT_HOLD_MS})
   self.holds = kept
 }
 

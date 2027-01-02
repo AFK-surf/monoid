@@ -769,13 +769,18 @@ fn FailoverState::reset_allowance(self : FailoverState, db : sql_db::Db, profile
   for k in drop { let _ = self.overage_notified.remove(k) }
 }
 
-// Whether the mark of `key` (an account's whole, or one model group's: `quota` then that group's) stands at `now_ms`
-// (`accounts.ts` `applyCooldowns` / `scopeSpentEntry` 1:1): a newer quota read with room clears it and its strikes; its
-// cooldown over, it no longer stands but its strikes are kept for the backoff until SPENT_STRIKE_DECAY_MS past it.
+// Whether the mark of `key` (an account's whole, or one model group's) stands at `now_ms` (`accounts.ts`
+// `applyCooldowns` / `scopeSpentEntry` 1:1): a newer reading of that allowance with room (`quota_read_of_group`) clears
+// it and its strikes, whichever model is asked for; its cooldown over, it no longer stands but its strikes are kept for
+// the backoff until SPENT_STRIKE_DECAY_MS past it. It does not hold back a `model` of the group read since with room by
+// a window of its own, which clears nothing: the group's others stay held.
 // An administrator-managed plan's (`spent_admin`) is weighed as if no quota was read.
-fn FailoverState::is_spent_key(self : FailoverState, key : String, read : Option[station_drivers::ProfileQuota], now_ms : Int64) -> Bool {
+fn FailoverState::is_spent_key(self : FailoverState, key : String, read : Option[station_drivers::ProfileQuota], now_ms : Int64, model~ : Option[String] = None) -> Bool {
+  if !self.spent_at.contains(key) && !self.spent_strikes.contains(key) { return false }
+  let (_, group) = spent_parts(key)
   // A fresh weekly reading says nothing about paid credits, including after a restart.
-  let quota = if self.spent_admin.contains(key) || key.ends_with(spent_key("", "grok-3p")) { None } else { read }
+  let read = if self.spent_admin.contains(key) || group == "grok-3p" { None } else { read }
+  let quota = station_drivers::quota_read_of_group(read, group)
   let at = match self.spent_at.get(key) {
     Some(v) => v
     None => {
@@ -805,15 +810,15 @@ fn FailoverState::is_spent_key(self : FailoverState, key : String, read : Option
   // Subscription: cleared early only by a newer ok quota with real headroom (100% window + positive overage credits
   // does NOT clear spent, preventing flapping).
   // (`spent_cleared_by_quota` with no cooldown of its own: whether the quota read since says it has room)
-  let room = station_drivers::spent_cleared_by_quota(at, quota, now_ms, 9000000000000000000L)
-  if room {
+  let room = fn(q : Option[station_drivers::ProfileQuota]) -> Bool { station_drivers::spent_cleared_by_quota(at, q, now_ms, 9000000000000000000L) }
+  if room(quota) {
     // (the provider says it has room: nothing to try)
     self.breaker.close(key)
     self.drop_spent(key)
     self.delete_spent_row(key)
     return false
   }
-  if now_ms <= until { return true }
+  if now_ms <= until { return group == "" || model is None || !room(station_drivers::quota_read_of_model(read, model)) }
   // (the cooldown over with no word of it: one turn tries it first; its strikes stand until they decay)
   let _ = self.spent_at.remove(key)
   let _ = self.spent_until.remove(key)
@@ -826,17 +831,11 @@ fn FailoverState::is_spent_key(self : FailoverState, key : String, read : Option
   false
 }
 
-// Whether profile `profile_id` (of `account_key`) is spent at `now_ms`: its account's whole, or the model group `scope`
-// that `model` runs in (`spent_scope`; "": none), its windows alone weighed.
+// Whether profile `profile_id` (of `account_key`) is spent at `now_ms`: its account's whole, or, for `model`, the model
+// group it runs in (`spent_scope`; "": none).
 fn FailoverState::is_spent(self : FailoverState, profile_id : String, quota : Option[station_drivers::ProfileQuota], now_ms : Int64, account_key~ : String = "", group~ : String = "", model~ : Option[String] = None) -> Bool {
-  for k in circuit_keys(profile_id, account_key) {
-    if self.is_spent_key(k, quota, now_ms) { return true }
-  }
-  if group != "" {
-    let scoped = station_drivers::quota_read_of_model(quota, model)
-    for k in circuit_keys(profile_id, account_key) {
-      if self.is_spent_key(spent_key(k, group), scoped, now_ms) { return true }
-    }
+  for g in (if group == "" { [""] } else { ["", group] }) {
+    for k in circuit_keys(profile_id, account_key) { if self.is_spent_key(spent_key(k, g), quota, now_ms, model~) { return true } }
   }
   false
 }

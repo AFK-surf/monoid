@@ -184,6 +184,31 @@ test "chat holds: on the account it was placed with alone, only while it has a c
   sched_must(many.holds.length() == CHAT_HOLDS_MOST && many.holds[0].key == "k8", "the last 256")
 }
 
+test "chat holds: a place on another station's account stays taken as a limit begins or ends there, whatever models it says since" (w : World) {
+  station_sys::set_world(w)
+  let kept = sched_kept(CH_POLICY)
+  let (both, left, out) = (",\"models\":[\"a\",\"b\"]", ",\"models\":[\"a\"]", ",\"models\":[\"b\"],\"circuit\":\"open\",\"quotaExhausted\":true")
+  let said = fn(buckets : Array[String]) -> base_codec::Json { ch_input("{\"labels\":{\"role\":\"main\"},\"accountSummary\":[" + buckets.join(",") + "]}") }
+  // An account with one session left, its models run whole or a limit holding back one of the two.
+  let (whole, split) = (said([ch_bucket(7, more=both)]), said([ch_bucket(7, more=left), ch_bucket(7, more=out)]))
+  for c in [("a limit began", whole, split), ("a limit ended", split, whole), ("none did", whole, whole), ("one stands", split, split)] {
+    let book = SchedShadow::new()
+    sched_must(ch_to(book, kept, c.1, key="new:k1") == "station-main", c.0 + ": the last session")
+    sched_must(ch_to(book, kept, c.2, key="new:k1") == "station-main", c.0 + ": the same chat again, as if not held")
+    sched_must(ch_to(book, kept, c.2, key="new:k2") == "station-standby", c.0 + ": taken for another")
+    sched_must(ch_to(book, kept, c.2, key="new:k3", now=CH_NOW + CHAT_HOLD_MS) == "station-main", c.0 + ": let go at its time")
+  }
+  // Two accounts alike with one session left each, both taken, then a limit on one: neither has one to give.
+  let two = ch_bucket(14, more=both).replace("\"usableCount\":1", "\"usableCount\":2").replace("\"maxConcurrent\":8", "\"maxConcurrent\":16")
+  let book = SchedShadow::new()
+  for _ in 0..<2 { sched_must(ch_to(book, kept, said([two])) == "station-main", "one on each") }
+  sched_must(ch_to(book, kept, said([ch_bucket(7, more=both), ch_bucket(7, more=left), ch_bucket(7, more=out)])) == "station-standby", "both taken still")
+  // Two that differ in their models alone, each said as it was: a chat is held on its own account, never on the other.
+  let apart = said([ch_bucket(7, more=both), ch_bucket(7, more=left)])
+  let each = SchedShadow::new()
+  sched_must(ch_to(each, kept, apart) == "station-main" && ch_to(each, kept, apart) == "station-main" && ch_to(each, kept, apart) == "station-standby", "one on each, then none")
+}
+
 test "chat holds: stations without maxSessions report uncounted inflight turns without double counting" {
   let make = fn(turns : Int, active : Int) -> base_codec::Json {
     sched_j("{\"stations\":[{\"id\":\"node-a\",\"load\":{\"cpus\":8,\"loadAvg\":[0,0,0],\"running\":{\"turns\":" + turns.to_string() + "}},\"scheduling\":{\"accountSummary\":[" + ch_bucket(active) + "]}}],\"accounts\":[],\"fullAccountStations\":[]}")

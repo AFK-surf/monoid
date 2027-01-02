@@ -105,13 +105,26 @@ pub fn quota_for_model(quota : Option[ProfileQuota], model : Option[String]) -> 
 }
 
 /// What the reading `quota` proves of `model`'s limit: `quota_for_model`, but nothing where every window it has is
-/// another model's, for it then says no more of this one than no reading does. Whoever ends a limit by a reading asks
-/// this; whoever weighs an account for a chat asks `quota_for_model`, where nothing known counts as half used.
+/// another model's, for it then says no more of this one than no reading does. Whoever ends a chat's wait by a reading
+/// asks this; whoever weighs an account for a chat asks `quota_for_model`, where nothing known counts as half used.
 pub fn quota_read_of_model(quota : Option[ProfileQuota], model : Option[String]) -> Option[ProfileQuota] {
   match (quota, quota_for_model(quota, model)) {
     (Some(all), Some(own)) if own.windows.length() == 0 && all.windows.length() + all.scoped.length() > 0 => None
     (_, own) => own
   }
+}
+
+/// What the reading `quota` proves of the allowance a limit was of, the whole account's (`group` "") or that of one of
+/// its model groups: its windows of every model and of that group, nothing where it has none. A window named for one
+/// model tells of that model alone, never of what it shares with others.
+pub fn quota_read_of_group(quota : Option[ProfileQuota], group : String) -> Option[ProfileQuota] {
+  let q = match quota { Some(q) if q.state == "ok" && q.windows.length() + q.scoped.length() > 0 => q; _ => return quota }
+  let windows : Array[QuotaWindow] = []
+  for w in q.windows {
+    let tells = match w.model_scope { Some(sc) if sc != "" => (sc == "gemini" || sc == "3p") && (group == "" || sc == group); _ => true }
+    if tells { windows.push(w) }
+  }
+  if windows.length() == 0 { None } else { Some(ProfileQuota::{ ..q, windows, scoped: [] }) }
 }
 
 fn health_for_model(h : ProfileHealth, p : Profile, model : Option[String]) -> ProfileHealth {
