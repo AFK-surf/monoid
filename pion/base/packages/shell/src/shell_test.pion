@@ -625,3 +625,486 @@ test "turn_taking with no yield_now runs every answer that came, as before" {
   let _ = rig.shell.turn_taking(fn() -> Bool { rig.shell.pump(0L) })
   shell_test_expect(rig.answered.length() == 3 && rig.frames.length() == 0, "all in one turn")
 }
+
+test "net_ops webrtc offer, answer, audio_in, next_event, and close envelopes" {
+  let rt = effect::Runtime::new()
+  let seen_ops : Array[String] = []
+  let seen_ids : Array[Int64] = []
+  let seen_args : Array[base_codec::Json] = []
+  let seen_bytes_len : Array[Int] = []
+  let sh = Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, args : base_codec::Json, bytes : Option[Bytes]) -> Unit {
+      seen_ids.push(id)
+      seen_ops.push(op)
+      seen_args.push(args)
+      seen_bytes_len.push(match bytes { Some(b) => b.length(); None => -1 })
+    },
+    fn(_ : String, _ : base_codec::Json) -> AskResult { AskResult::Ok(base_codec::json_null()) },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let mut offer_ok = false
+  let mut got_connected = false
+  let mut got_audio_sr = 0
+  let mut got_audio_len = 0
+  let mut got_closed = ""
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_offer_k(fn(oex : effect::Exit[(Int64, String)]) -> Unit {
+      match oex {
+        effect::Exit::Succeeded((wid, sdp)) => {
+          offer_ok = wid == 41L && sdp.length() > 0
+          sh.webrtc_answer_k(wid, "v=0\r\n", fn(_ : effect::Exit[Unit]) -> Unit {
+            sh.webrtc_audio_in_k(wid, Bytes::new(640), 16000, fn(_ : effect::Exit[Unit]) -> Unit {
+              sh.webrtc_next_event_k(wid, fn(e1 : effect::Exit[WebRtcEvent]) -> Unit {
+                match e1 {
+                  effect::Exit::Succeeded(WebRtcEvent::Connected) => got_connected = true
+                  _ => ()
+                }
+                sh.webrtc_next_event_k(wid, fn(e2 : effect::Exit[WebRtcEvent]) -> Unit {
+                  match e2 {
+                    effect::Exit::Succeeded(WebRtcEvent::AudioOut(b, sr)) => {
+                      got_audio_len = b.length()
+                      got_audio_sr = sr
+                    }
+                    _ => ()
+                  }
+                  sh.webrtc_next_event_k(wid, fn(e3 : effect::Exit[WebRtcEvent]) -> Unit {
+                    match e3 {
+                      effect::Exit::Succeeded(WebRtcEvent::Closed(r)) => got_closed = r
+                      _ => ()
+                    }
+                    sh.webrtc_close(wid)
+                    k(effect::Exit::Succeeded(()))
+                  })
+                })
+              })
+            })
+          })
+        }
+        _ => k(effect::Exit::Succeeded(()))
+      }
+    }, stun_servers=Some([]))
+  })
+  let _ = rt.run_ready()
+  shell_test_expect(seen_ops[0] == "webrtc.offer", "webrtc.offer")
+  shell_test_expect(match base_codec::json_get(seen_args[0], "stunServers") { Some(base_codec::Json::Arr(xs)) => xs.length() == 0; _ => false }, "webrtc.offer stunServers=[]")
+  sh.answer(seen_ids[0], base_codec::json_obj([("id", base_codec::json_int(41)), ("sdp", base_codec::json_str("v=0\r\n"))]))
+  let _ = rt.run_ready()
+  shell_test_expect(seen_ops[1] == "webrtc.answer", "webrtc.answer")
+  shell_test_expect(field_opt_int64(seen_args[1], "id") == Some(41L) && field_opt_str(seen_args[1], "sdp") == Some("v=0\r\n"), "webrtc.answer args")
+  sh.answer(seen_ids[1], base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  shell_test_expect(seen_ops[2] == "webrtc.audio_in", "webrtc.audio_in")
+  shell_test_expect(field_opt_int64(seen_args[2], "id") == Some(41L) && field_opt_int64(seen_args[2], "sampleRate") == Some(16000L) && seen_bytes_len[2] == 640, "webrtc.audio_in args and bytes")
+  sh.answer(seen_ids[2], base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  shell_test_expect(seen_ops[3] == "webrtc.next_event", "webrtc.next_event #1")
+  shell_test_expect(field_opt_int64(seen_args[3], "id") == Some(41L), "webrtc.next_event #1 id")
+  sh.answer(seen_ids[3], base_codec::json_obj([("type", base_codec::json_str("connected"))]))
+  let _ = rt.run_ready()
+  shell_test_expect(seen_ops[4] == "webrtc.next_event", "webrtc.next_event #2")
+  sh.answer(seen_ids[4], base_codec::json_obj([("type", base_codec::json_str("audio")), ("sampleRate", base_codec::json_int(24000))]), bytes=Some(Bytes::new(960)))
+  let _ = rt.run_ready()
+  shell_test_expect(seen_ops[5] == "webrtc.next_event", "webrtc.next_event #3")
+  sh.answer(seen_ids[5], base_codec::json_obj([("type", base_codec::json_str("closed")), ("reason", base_codec::json_str("done"))]))
+  let _ = rt.run_ready()
+  shell_test_expect(
+    offer_ok && got_connected && got_audio_sr == 24000 && got_audio_len == 960 && got_closed == "done" && seen_ops[6] == "webrtc.close" && field_opt_int64(seen_args[6], "id") == Some(41L),
+    "webrtc lifecycle",
+  )
+}
+
+test "net_ops webrtc interrupted offer closes late handle and interrupted next_event cancels cleanly" {
+  let rt = effect::Runtime::new()
+  let seen_ops : Array[String] = []
+  let seen_ids : Array[Int64] = []
+  let seen_args : Array[base_codec::Json] = []
+  let cancels : Array[Int64] = []
+  let sh = Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      seen_ids.push(id)
+      seen_ops.push(op)
+      seen_args.push(args)
+    },
+    fn(op : String, args : base_codec::Json) -> AskResult {
+      if op == "fetch.cancel" {
+        match field_opt_int64(args, "id") {
+          Some(cid) => cancels.push(cid)
+          None => ()
+        }
+        // Return false to simulate native having already dequeued the event before cancel landed.
+        return AskResult::Ok(base_codec::json_bool(false))
+      }
+      AskResult::Ok(base_codec::json_bool(true))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+
+  // 1. Interrupted webrtc.offer sends fetch.cancel and closes late-arriving handle id.
+  let offer_fiber = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_offer_k(fn(_ : effect::Exit[(Int64, String)]) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    }, stun_servers=Some([]))
+  })
+  let _ = rt.run_ready()
+  shell_test_expect(seen_ops[0] == "webrtc.offer", "offer dispatched")
+  let offer_cid = seen_ids[0]
+  offer_fiber.interrupt()
+  let _ = rt.run_ready()
+  shell_test_expect(cancels.length() == 1 && cancels[0] == offer_cid, "offer cancel sent")
+  sh.answer(offer_cid, base_codec::json_obj([("id", base_codec::json_int(99)), ("sdp", base_codec::json_str("v=0\r\n"))]))
+  let _ = rt.run_ready()
+  shell_test_expect(seen_ops.length() == 2 && seen_ops[1] == "webrtc.close" && field_opt_int64(seen_args[1], "id") == Some(99L), "late offer handle closed")
+
+  // 2. Interrupted webrtc.next_event (cancel returns false): native emits Connected ONLY ONCE;
+  //    late Connected arrives before reread -> second read still receives Connected without another native call.
+  let mut stale_delivered = false
+  let mut reread_connected = false
+  let ev_fiber_1 = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(99L, fn(ex : effect::Exit[WebRtcEvent]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => stale_delivered = true
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  let ev_cid_1 = seen_ids[2]
+  ev_fiber_1.interrupt()
+  let _ = rt.run_ready()
+  shell_test_expect(cancels.length() == 2 && cancels[1] == ev_cid_1, "next_event cancel sent")
+  // Native delivers the sole Connected event after cancel lost the race.
+  sh.answer(ev_cid_1, base_codec::json_obj([("type", base_codec::json_str("connected"))]))
+  let _ = rt.run_ready()
+  shell_test_expect(!stale_delivered, "canceled next_event did not deliver")
+
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(99L, fn(ex : effect::Exit[WebRtcEvent]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(WebRtcEvent::Connected) => reread_connected = true
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  shell_test_expect(reread_connected && seen_ops.length() == 3, "reread consumed buffered Connected without second native call")
+
+  // 3. Interrupted webrtc.next_event where reread starts BEFORE late Closed arrives:
+  //    reread waits on the inflight gate and receives the late Closed directly when it lands.
+  let mut waited_closed = ""
+  let ev_fiber_3 = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(99L, fn(_ : effect::Exit[WebRtcEvent]) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  let ev_cid_3 = seen_ids[3]
+  ev_fiber_3.interrupt()
+  let _ = rt.run_ready()
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(99L, fn(ex : effect::Exit[WebRtcEvent]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(WebRtcEvent::Closed(r)) => waited_closed = r
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  shell_test_expect(seen_ops.length() == 4, "reread parked behind orphaned next_event")
+  sh.answer(ev_cid_3, base_codec::json_obj([("type", base_codec::json_str("closed")), ("reason", base_codec::json_str("remote"))]))
+  let _ = rt.run_ready()
+  shell_test_expect(waited_closed == "remote", "parked reread received late Closed")
+}
+
+test "net_ops webrtc cancel-settle outside fiber, answered-before-interrupt, and late audio orphan" {
+  let rt = effect::Runtime::new()
+  let seen_ops : Array[String] = []
+  let seen_ids : Array[Int64] = []
+  let mut cancel_returns = true
+  let sh = Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      seen_ids.push(id)
+      seen_ops.push(op)
+    },
+    fn(op : String, _args : base_codec::Json) -> AskResult {
+      if op == "fetch.cancel" {
+        return AskResult::Ok(base_codec::json_bool(cancel_returns))
+      }
+      AskResult::Ok(base_codec::json_null())
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+
+  // Case 1a: A interrupted (fetch.cancel returns true), B rereads before A's error settles,
+  // then sh.settle(A, 2, "cancelled", ...) fires outside any fiber: B dispatches a fresh read
+  // inside its own fiber without panicking and receives Connected.
+  let mut b1_connected = false
+  let a1 = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(101L, fn(_ : effect::Exit[WebRtcEvent]) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = rt.run_ready()
+  let a1_cid = seen_ids[0]
+  a1.interrupt()
+  let _ = rt.run_ready()
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(101L, fn(ex : effect::Exit[WebRtcEvent]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(WebRtcEvent::Connected) => b1_connected = true
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  shell_test_expect(seen_ops.length() == 1, "B waited on inflight gate")
+  sh.settle(a1_cid, 2, "cancelled", Bytes::new(0))
+  let _ = rt.run_ready()
+  shell_test_expect(seen_ops.length() == 2 && seen_ops[1] == "webrtc.next_event", "B dispatched fresh read in own fiber")
+  sh.answer(seen_ids[1], base_codec::json_obj([("type", base_codec::json_str("connected"))]))
+  let _ = rt.run_ready()
+  shell_test_expect(b1_connected, "B received Connected after cancel settle")
+
+  // Case 1b: Interrupting B while parked on the inflight gate cancels B cleanly (no zombie delivery).
+  let mut b2_delivered = false
+  let mut c2_connected = false
+  let a2 = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(102L, fn(_ : effect::Exit[WebRtcEvent]) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = rt.run_ready()
+  let a2_cid = seen_ids[2]
+  a2.interrupt()
+  let _ = rt.run_ready()
+  let b2 = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(102L, fn(ex : effect::Exit[WebRtcEvent]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => b2_delivered = true
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  b2.interrupt()
+  let _ = rt.run_ready()
+  sh.answer(a2_cid, base_codec::json_obj([("type", base_codec::json_str("connected"))]))
+  let _ = rt.run_ready()
+  shell_test_expect(!b2_delivered, "interrupted B received nothing")
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(102L, fn(ex : effect::Exit[WebRtcEvent]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(WebRtcEvent::Connected) => c2_connected = true
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  shell_test_expect(c2_connected && seen_ops.length() == 3, "C consumed buffered Connected after B was interrupted")
+
+  // Case 2: Answer already arrived into `done` BEFORE A.interrupt() runs (`done.poll()` hit).
+  // Both Connected and Closed must be preserved without registering an orphan or hanging.
+  cancel_returns = false
+  let mut got_conn_after_poll = false
+  let a3 = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(103L, fn(_ : effect::Exit[WebRtcEvent]) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = rt.run_ready()
+  sh.answer(seen_ids[3], base_codec::json_obj([("type", base_codec::json_str("connected"))]))
+  a3.interrupt()
+  let _ = rt.run_ready()
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(103L, fn(ex : effect::Exit[WebRtcEvent]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(WebRtcEvent::Connected) => got_conn_after_poll = true
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  shell_test_expect(got_conn_after_poll && seen_ops.length() == 4, "done.poll() preserved Connected")
+
+  let mut got_closed_after_poll = ""
+  let a4 = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(104L, fn(_ : effect::Exit[WebRtcEvent]) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = rt.run_ready()
+  sh.answer(seen_ids[4], base_codec::json_obj([("type", base_codec::json_str("closed")), ("reason", base_codec::json_str("eof"))]))
+  a4.interrupt()
+  let _ = rt.run_ready()
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(104L, fn(ex : effect::Exit[WebRtcEvent]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(WebRtcEvent::Closed(r)) => got_closed_after_poll = r
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  shell_test_expect(got_closed_after_poll == "eof" && seen_ops.length() == 5, "done.poll() preserved Closed")
+
+  // Case 3: Late audio frame (non-connected/non-closed) landing on a cancelled orphan never panics;
+  // B cleanly dispatches a fresh native read and receives the next event.
+  let mut b5_connected = false
+  let a5 = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(105L, fn(_ : effect::Exit[WebRtcEvent]) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = rt.run_ready()
+  let a5_cid = seen_ids[5]
+  a5.interrupt()
+  let _ = rt.run_ready()
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(105L, fn(ex : effect::Exit[WebRtcEvent]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(WebRtcEvent::Connected) => b5_connected = true
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  sh.answer(a5_cid, base_codec::json_obj([("type", base_codec::json_str("audio")), ("sampleRate", base_codec::json_int(24000))]), bytes=Some(Bytes::new(960)))
+  let _ = rt.run_ready()
+  shell_test_expect(seen_ops.length() == 7, "late audio orphan released gate for B to read again")
+  sh.answer(seen_ids[6], base_codec::json_obj([("type", base_codec::json_str("connected"))]))
+  let _ = rt.run_ready()
+  shell_test_expect(b5_connected, "B received Connected after late audio orphan")
+}
+
+test "net_ops webrtc close stops queued waiter and ignores stale late events" {
+  let rt = effect::Runtime::new()
+  let seen_ops : Array[String] = []
+  let seen_ids : Array[Int64] = []
+  let sh = Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      seen_ops.push(op)
+      seen_ids.push(id)
+    },
+    fn(op : String, _args : base_codec::Json) -> AskResult {
+      if op == "fetch.cancel" {
+        return AskResult::Ok(base_codec::json_bool(false))
+      }
+      AskResult::Err(ShellError::{ message: "unexpected ask" })
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+
+  // Variant 1: A reading, B queued on gate -> webrtc_close_k -> interrupt A -> late Closed arrives.
+  // B must exit failed without issuing a second native read, and a subsequent read must NOT replay Closed.
+  let mut b_failed_closed = false
+  let a1 = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(201L, fn(_ : effect::Exit[WebRtcEvent]) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = rt.run_ready()
+  let a1_cid = seen_ids[0]
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(201L, fn(ex : effect::Exit[WebRtcEvent]) -> Unit {
+      match ex {
+        effect::Exit::Failed(_) => b_failed_closed = true
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  shell_test_expect(seen_ops.length() == 1, "only A issued native read before close")
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_close_k(201L, fn(_ : effect::Exit[Unit]) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = rt.run_ready()
+  let close1_cid = seen_ids[1]
+  shell_test_expect(seen_ops.length() == 2 && seen_ops[1] == "webrtc.close", "close did not trigger second next_event")
+  shell_test_expect(b_failed_closed, "queued B failed immediately on explicit close")
+  a1.interrupt()
+  let _ = rt.run_ready()
+  sh.answer(a1_cid, base_codec::json_obj([("type", base_codec::json_str("closed")), ("reason", base_codec::json_str("stale"))]))
+  sh.answer(close1_cid, base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  // A fresh call after close must hit the native shell (not replay the stale cached Closed).
+  let mut c1_replayed = false
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(201L, fn(ex : effect::Exit[WebRtcEvent]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => c1_replayed = true
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  shell_test_expect(!c1_replayed && seen_ops.length() == 3 && seen_ops[2] == "webrtc.next_event", "stale Closed must not be replayed after close")
+
+  // Variant 2: Same flow with late Connected answered before A.interrupt() (`done.poll()` path).
+  let mut b2_failed = false
+  let a2 = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(202L, fn(_ : effect::Exit[WebRtcEvent]) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = rt.run_ready()
+  let a2_cid = seen_ids[3]
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(202L, fn(ex : effect::Exit[WebRtcEvent]) -> Unit {
+      match ex {
+        effect::Exit::Failed(_) => b2_failed = true
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_close_k(202L, fn(_ : effect::Exit[Unit]) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = rt.run_ready()
+  shell_test_expect(b2_failed && seen_ops.length() == 5 && seen_ops[4] == "webrtc.close", "queued B2 failed without issuing second read")
+  sh.answer(a2_cid, base_codec::json_obj([("type", base_codec::json_str("connected"))]))
+  a2.interrupt()
+  let _ = rt.run_ready()
+  let mut c2_replayed = false
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(202L, fn(ex : effect::Exit[WebRtcEvent]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => c2_replayed = true
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  shell_test_expect(!c2_replayed && seen_ops.length() == 6 && seen_ops[5] == "webrtc.next_event", "stale Connected must not be replayed after close")
+
+  // Variant 3: New read C starts after close while old A is still interrupted -> late A Connected must NOT poison C's gate.
+  let mut c3_connected = false
+  let a3 = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(203L, fn(_ : effect::Exit[WebRtcEvent]) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = rt.run_ready()
+  let a3_cid = seen_ids[6]
+  sh.webrtc_close(203L)
+  let _ = rt.run_ready()
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.webrtc_next_event_k(203L, fn(ex : effect::Exit[WebRtcEvent]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(WebRtcEvent::Connected) => c3_connected = true
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  shell_test_expect(seen_ops[7] == "webrtc.close" && seen_ops[8] == "webrtc.next_event", "close then C dispatched")
+  let c3_cid = seen_ids[8]
+  sh.answer(a3_cid, base_codec::json_obj([("type", base_codec::json_str("closed")), ("reason", base_codec::json_str("stale"))]))
+  a3.interrupt()
+  let _ = rt.run_ready()
+  shell_test_expect(!c3_connected, "stale A from previous gen must not resolve or poison C")
+  sh.answer(c3_cid, base_codec::json_obj([("type", base_codec::json_str("connected"))]))
+  let _ = rt.run_ready()
+  shell_test_expect(c3_connected, "C still receives its own Connected")
+}

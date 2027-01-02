@@ -68,6 +68,10 @@ pub struct Shell {
   pub rt : effect::Runtime
   waiting : Map[Int64, effect::Deferred[Answer]]
   orphaned : Map[Int64, String]
+  webrtc_pending_events : Map[Int64, Array[Answer]]
+  webrtc_inflight : Map[Int64, (Int64, effect::Deferred[Bool])]
+  webrtc_orphaned_events : Map[Int64, (Int64, Int64, effect::Deferred[Bool])]
+  mut webrtc_gen : Int64
   relay_access_by_endpoint : Map[Int64, RelayAccessSnapshot]
   mut request_wakes : Option[RequestWakes]
   mut observer : Option[(Int64, String, base_codec::Json) -> Option[(effect::Exit[Answer]) -> Unit]]
@@ -129,6 +133,10 @@ pub fn Shell::stood_in(
     rt: rt,
     waiting: Map::new(),
     orphaned: Map::new(),
+    webrtc_pending_events: Map::new(),
+    webrtc_inflight: Map::new(),
+    webrtc_orphaned_events: Map::new(),
+    webrtc_gen: 0L,
     relay_access_by_endpoint: Map::new(),
     request_wakes: None,
     observer: None,
@@ -158,6 +166,10 @@ pub fn Shell::with_hooks(
     rt: rt,
     waiting: Map::new(),
     orphaned: Map::new(),
+    webrtc_pending_events: Map::new(),
+    webrtc_inflight: Map::new(),
+    webrtc_orphaned_events: Map::new(),
+    webrtc_gen: 0L,
     relay_access_by_endpoint: Map::new(),
     request_wakes: None,
     observer: None,
@@ -173,6 +185,14 @@ pub fn Shell::with_hooks(
 }
 
 pub fn Shell::answer(self : Shell, id : Int64, json : base_codec::Json, bytes : Option[Bytes] = None) -> Unit {
+  match self.webrtc_orphaned_events.get(id) {
+    Some((hid, gen, _gate)) => {
+      self.webrtc_orphaned_events.remove(id)
+      self.on_webrtc_orphan_answer(hid, gen, Some(Answer::{ json: json, bytes: bytes }))
+      return
+    }
+    None => ()
+  }
   match self.orphaned.get(id) {
     Some(op) => {
       self.orphaned.remove(id)
@@ -241,14 +261,26 @@ fn Shell::call_raw_k(
     strip_request_hedges(args, header)
   } else { args }
   let f = self.calls_fn
+  let webrtc_read_gen : Option[(Int64, Int64, effect::Deferred[Bool])] = if op == "webrtc.next_event" {
+    match field_opt_int64(args, "id") {
+      Some(hid) => match self.webrtc_inflight.get(hid) {
+        Some((g, gate)) => Some((hid, g, gate))
+        None => None
+      }
+      None => None
+    }
+  } else {
+    None
+  }
   let seen = match self.observer { Some(watch) => watch(id, op, sent); None => None }
   f(id, op, sent, bytes)
   let waking = self.request_wakes.is_some() && (op == "fetch" || op == "stream.open" || op == "stream.read" || op == "ws.open")
-  let releases_handle = (waking && (op == "stream.open" || op == "ws.open")) || op == "iroh.bind" || op == "conn.openBi" || op == "conn.openUni" || op == "conn.acceptBi"
+  let cancellable_webrtc = op == "webrtc.offer" || op == "webrtc.next_event"
+  let releases_handle = (waking && (op == "stream.open" || op == "ws.open")) || op == "iroh.bind" || op == "conn.openBi" || op == "conn.openUni" || op == "conn.acceptBi" || op == "webrtc.offer"
   let changes_relay_access = relay_access_changed(op)
   let reads_relay_access = op == "iroh.relayStatus"
   let sends_text = op == "ws.send" && bytes.is_none()
-  if !releases_handle && !changes_relay_access && !reads_relay_access && !waking && !sends_text && seen.is_none() {
+  if !releases_handle && !changes_relay_access && !reads_relay_access && !waking && !cancellable_webrtc && !sends_text && seen.is_none() {
     done.wait_k(k)
     return
   }
@@ -266,12 +298,38 @@ fn Shell::call_raw_k(
           None => {
             self.waiting.remove(id)
             self.orphaned.set(id, op)
-            if waking { self.give_up(id) }
+            if waking || cancellable_webrtc { self.give_up(id) }
           }
           _ => ()
         }
       }
-      effect::Exit::Interrupted if waking => {
+      effect::Exit::Interrupted if op == "webrtc.next_event" => {
+        match webrtc_read_gen {
+          Some((hid, my_gen, my_gate)) => {
+            match done.poll() {
+              Some(effect::Exit::Succeeded(ans)) => {
+                self.on_webrtc_done_gen(hid, my_gen, Some(ans), false)
+              }
+              Some(_) => self.on_webrtc_done_gen(hid, my_gen, None, false)
+              None => {
+                self.waiting.remove(id)
+                match self.webrtc_inflight.get(hid) {
+                  Some((g, _)) if g == my_gen => {
+                    self.webrtc_orphaned_events.set(id, (hid, my_gen, my_gate))
+                  }
+                  _ => ()
+                }
+                self.give_up(id)
+              }
+            }
+          }
+          None => {
+            self.waiting.remove(id)
+            self.give_up(id)
+          }
+        }
+      }
+      effect::Exit::Interrupted if waking || cancellable_webrtc => {
         self.waiting.remove(id)
         self.give_up(id)
       }
@@ -313,6 +371,12 @@ pub fn Shell::tell(self : Shell, op : String, args : base_codec::Json, bytes : O
     match (self.request_wakes, field_opt_int64(args, "id")) {
       (Some(wakes), Some(id)) => wakes.heard.remove(id)
       _ => ()
+    }
+  }
+  if op == "webrtc.close" {
+    match field_opt_int64(args, "id") {
+      Some(id) => self.clear_webrtc_state(id)
+      None => ()
     }
   }
   if relay_access_changed(op) { self.clear_relay_access(args) }
@@ -395,6 +459,133 @@ pub fn Shell::tally_asks(self : Shell, ops : Array[String], writes : Array[Strin
   t
 }
 
+fn Shell::clear_webrtc_state(self : Shell, hid : Int64) -> Unit {
+  self.webrtc_pending_events.remove(hid)
+  let drop_ids : Array[Int64] = []
+  for cid in self.webrtc_orphaned_events.keys() {
+    match self.webrtc_orphaned_events.get(cid) {
+      Some((ohid, _, _)) if ohid == hid => drop_ids.push(cid)
+      _ => ()
+    }
+  }
+  for cid in drop_ids {
+    self.webrtc_orphaned_events.remove(cid)
+  }
+  match self.webrtc_inflight.get(hid) {
+    Some((_, gate)) => {
+      self.webrtc_inflight.remove(hid)
+      // `true` signals explicit close so queued waiters stop without issuing another native read.
+      let _ = gate.succeed(true)
+    }
+    None => ()
+  }
+}
+
+fn Shell::on_webrtc_done_gen(self : Shell, hid : Int64, my_gen : Int64, ans : Option[Answer], closed : Bool) -> Unit {
+  match self.webrtc_inflight.get(hid) {
+    Some((g, gate)) if g == my_gen => {
+      match ans {
+        Some(a) => self.push_webrtc_pending_event(hid, a)
+        None => ()
+      }
+      self.webrtc_inflight.remove(hid)
+      let _ = gate.succeed(closed)
+    }
+    _ => ()
+  }
+}
+
+fn Shell::push_webrtc_pending_event(self : Shell, hid : Int64, ans : Answer) -> Unit {
+  let ev_type = match field_opt_str(ans.json, "type") {
+    Some(t) => t
+    None => ""
+  }
+  if ev_type != "connected" && ev_type != "closed" {
+    return
+  }
+  let q = match self.webrtc_pending_events.get(hid) {
+    Some(arr) => arr
+    None => {
+      let arr : Array[Answer] = []
+      self.webrtc_pending_events.set(hid, arr)
+      arr
+    }
+  }
+  // Bounded per-handle buffer for one-shot events (`connected` / `closed`).
+  if q.length() < 8 {
+    q.push(ans)
+  }
+}
+
+fn Shell::pop_webrtc_pending_event(self : Shell, hid : Int64) -> Option[Answer] {
+  match self.webrtc_pending_events.get(hid) {
+    Some(q) if q.length() > 0 => {
+      let first = q[0]
+      let rest : Array[Answer] = []
+      for i in 1..<q.length() {
+        rest.push(q[i])
+      }
+      if rest.length() == 0 {
+        self.webrtc_pending_events.remove(hid)
+      } else {
+        self.webrtc_pending_events.set(hid, rest)
+      }
+      Some(first)
+    }
+    _ => None
+  }
+}
+
+// Pure data transition called from `Shell::settle` / `Shell::answer` (outside any fiber):
+// caches one-shot `connected`/`closed` events and releases the inflight gate only if `my_gen` is still current.
+fn Shell::on_webrtc_orphan_answer(self : Shell, hid : Int64, my_gen : Int64, ans : Option[Answer]) -> Unit {
+  self.on_webrtc_done_gen(hid, my_gen, ans, false)
+}
+
+fn Shell::webrtc_next_event_answer_k(self : Shell, hid : Int64, k : (effect::Exit[Answer]) -> Unit) -> Unit {
+  match self.pop_webrtc_pending_event(hid) {
+    Some(ev) => {
+      k(effect::Exit::Succeeded(ev))
+      return
+    }
+    None => ()
+  }
+  match self.webrtc_inflight.get(hid) {
+    Some((_, gate)) => {
+      // Wait in the caller's own fiber so interruption cleanly cancels without leaving zombies.
+      gate.wait_k(fn(gex : effect::Exit[Bool]) -> Unit {
+        match gex {
+          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+          effect::Exit::Succeeded(true) => {
+            k(effect::Exit::Failed(effect::EffectError::Custom("no handle " + hid.to_string())))
+          }
+          effect::Exit::Succeeded(false) => self.webrtc_next_event_answer_k(hid, k)
+        }
+      })
+      return
+    }
+    None => ()
+  }
+  self.webrtc_gen += 1L
+  let my_gen = self.webrtc_gen
+  let gate : effect::Deferred[Bool] = effect::Deferred::new()
+  self.webrtc_inflight.set(hid, (my_gen, gate))
+  self.call_k(
+    "webrtc.next_event",
+    base_codec::json_obj([("id", base_codec::json_int64(hid))]),
+    fn(ex : effect::Exit[Answer]) -> Unit {
+      match ex {
+        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        _ => {
+          self.on_webrtc_done_gen(hid, my_gen, None, false)
+          k(ex)
+        }
+      }
+    },
+  )
+}
+
 pub fn Shell::give_up(self : Shell, id : Int64) -> Unit {
   let _ = self.ask("fetch.cancel", base_codec::json_obj([("id", base_codec::json_int64(id))]))
 }
@@ -407,6 +598,8 @@ fn Shell::discard_open(self : Shell, op : String, json : base_codec::Json) -> Un
     self.stream_close(id)
   } else if op == "ws.open" {
     self.ws_close(id)
+  } else if op == "webrtc.offer" {
+    self.webrtc_close(id)
   } else {
     self.tell("istream.reset", base_codec::json_obj([
       ("id", base_codec::json_int64(id)),
@@ -418,6 +611,14 @@ fn Shell::discard_open(self : Shell, op : String, json : base_codec::Json) -> Un
 pub fn Shell::settle(self : Shell, id : Int64, kind : Int, text : String, bytes : Bytes) -> Unit {
   if kind == 2 {
     self.orphaned.remove(id)
+    match self.webrtc_orphaned_events.get(id) {
+      Some((hid, gen, _gate)) => {
+        self.webrtc_orphaned_events.remove(id)
+        self.on_webrtc_orphan_answer(hid, gen, None)
+        return
+      }
+      None => ()
+    }
     match self.waiting.get(id) {
       Some(done) => {
         self.waiting.remove(id)
@@ -427,7 +628,7 @@ pub fn Shell::settle(self : Shell, id : Int64, kind : Int, text : String, bytes 
     }
     return
   }
-  if self.waiting.get(id).is_none() && self.orphaned.get(id).is_none() { return }
+  if self.waiting.get(id).is_none() && self.orphaned.get(id).is_none() && self.webrtc_orphaned_events.get(id).is_none() { return }
   let json = match base_codec::json_parse(text) {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => base_codec::json_null()
