@@ -873,7 +873,7 @@ fn ClientCore::inbox_write(
       for key in aside {
         self.notify_withdrew(key.slice(5, key.length()))
       }
-      if moved.failure_changed() { self.notify_failures_off(ws) }
+      if moved.failure_changed() { self.notify_failures_off(moved) }
       if notify {
         self.device_touch("workspaceMarks")
         // The runtime drains device touches. Standalone callers push here.

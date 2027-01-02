@@ -693,9 +693,9 @@ fn nh_last_by(row : base_codec::Json, me : base_codec::Json, slack_users : Array
   Some(("person", name, mine))
 }
 
-/// Whether the viewer wrote the row's last message.
-pub fn notice_own_last(row : base_codec::Json, look : NoticesLook) -> Bool {
-  nh_last_by(row, look.me, look.slack_users, look.members, look.lang) is Some((_, _, true))
+/// Whether the row's last message comes after its message `seq` and is the viewer's.
+pub fn notice_own_since(row : base_codec::Json, seq : Int64, look : NoticesLook) -> Bool {
+  nh_last_seq(row) > seq && nh_last_by(row, look.me, look.slack_users, look.members, look.lang) is Some((_, _, true))
 }
 
 /// The displayed author of a search hit, as the last message of its chat would name them.

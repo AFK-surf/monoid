@@ -198,9 +198,11 @@ fn inbox_moved(sub : String, was : InboxHeld, now : InboxHeld) -> InboxMoved {
   out
 }
 
-fn InboxMoved::failure_changed(self : InboxMoved) -> Bool {
-  for row in self.puts { if row.kind == "dismissed" && inbox_failure_key(row.key) { return true } }
-  for pair in self.drops { if pair.0 == "dismissed" && inbox_failure_key(pair.1) { return true } }
+/// Whether what it says of a failure moved: of any, or of chat `of` alone (`<station>/<id>`, which its key has before when).
+fn InboxMoved::failure_changed(self : InboxMoved, of : String = "") -> Bool {
+  let named = fn(kind : String, key : String) -> Bool { kind == "dismissed" && inbox_failure_key(key) && (of == "" || key.contains(of + "@")) }
+  for row in self.puts { if named(row.kind, row.key) { return true } }
+  for pair in self.drops { if named(pair.0, pair.1) { return true } }
   false
 }
 
