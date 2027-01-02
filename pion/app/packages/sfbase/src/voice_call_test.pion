@@ -343,3 +343,186 @@ test "voice_call stops leaked session on stale voice.start and preserves mute to
   vc_app_must(stopped_leaked, "stale voice.start success sends targeted voice.stop")
   voice_call_reset()
 }
+
+test "voice_call Round 4 regressions: revoke, preflight race, 401/audio race, sync text bind, delegation retry, terminal codes, turn finish" {
+  // 1. P1-A: workspace revoke stops once and does NOT replay delegation snapshot
+  voice_call_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let src = made_source(call=fn(name, params, cb) {
+    calls.push((name, params))
+    if name == "voice.start" {
+      cb(Ok(settings::obj([("sessionId", settings::str("vs-rev"))])))
+    } else {
+      cb(Ok(settings::obj([])))
+    }
+  })
+  voice_begin_with_provider(src, "gemini", "ws-1", "ws-1/st-1", "k1", "Demo", 1.0, "s1", "", "")
+  let revoked = voice_on_account_revoked(src, "ws-2")
+  vc_app_must(revoked && !voice_call_active_untracked(), "workspace revoke stops active call and returns true")
+  let snap_del = settings::obj([
+    ("sessionId", settings::str("vs-rev")),
+    ("provider", settings::str("gemini")),
+    ("chatKey", settings::str("k1")),
+    ("phase", settings::str("delegating")),
+    ("muted", codec::Json::False),
+    ("userTranscript", settings::str("")),
+    ("assistantTranscript", settings::str("")),
+    ("pendingDelegation", settings::obj([("id", settings::str("del-after-rev")), ("prompt", settings::str("do not run"))])),
+    ("stopAgentSeq", codec::Json::Number(0.0, Option::None)),
+    ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+    ("errorCode", settings::str("")),
+    ("errorMessage", settings::str("")),
+  ])
+  voice_sync_session(src, Some(snap_del))
+  let mut send_after_rev = 0
+  let mut stop_count = 0
+  for c in calls {
+    if c.0 == "chat.send" { send_after_rev += 1 }
+    if c.0 == "voice.stop" { stop_count += 1 }
+  }
+  vc_app_must(send_after_rev == 0 && stop_count == 1, "revoke must stop once and never replay delegation")
+
+  // 2. P1-B: auto-dial preflight race (A superseded by B -> stale A reply ignored)
+  voice_call_reset()
+  calls.clear()
+  let mut preflight_cb_a : Option[(Result[codec::Json, codec::Json]) -> Unit] = Option::None
+  let src_pf = made_source(
+    topic=fn(name, _) {
+      if name == "prefs" { Some(settings::obj([("voiceProvider", settings::str(""))])) } else { Option::None }
+    },
+    call=fn(name, params, cb) {
+      calls.push((name, params))
+      if name == "voice.secretStatus" {
+        preflight_cb_a = Some(cb)
+      } else if name == "voice.start" {
+        cb(Ok(settings::obj([("sessionId", settings::str("vs-b"))])))
+      } else {
+        cb(Ok(settings::obj([])))
+      }
+    },
+  )
+  speech_record.v = true
+  speech_told.clear()
+  // Force native capability true via direct preflight call simulation
+  voice_rt.start_gen += 1L
+  let gen_a = voice_rt.start_gen
+  voice_rt.bound_src = Some(src_pf)
+  voice_call_state.set(VoiceCallState::{ ..voice_call_default_state(), provider: "gemini", ws: "ws-1", phase: "connecting" })
+  (src_pf.call)("voice.secretStatus", settings::obj([("workspace", settings::str("ws-1"))]), fn(res) {
+    if gen_a != voice_rt.start_gen { return }
+    match res {
+      Ok(_) => voice_gemini_secret_info.set((true, false))
+      Err(_) => ()
+    }
+  })
+  // User starts call B while A's secretStatus is still in flight
+  voice_begin_with_provider(src_pf, "gemini", "ws-1", "ws-1/st-1", "k-b", "B", 2.0, "s-b", "", "")
+  match preflight_cb_a {
+    Some(cb) => cb(Ok(settings::obj([("configured", codec::Json::True), ("source", settings::str("voice"))])))
+    Option::None => panic("expected preflight callback")
+  }
+  vc_app_must(!voice_gemini_secret_info.untracked().0 && voice_call_state.untracked().chat_key == "k-b", "stale preflight A does not overwrite cache or dial over B")
+  speech_record.v = false
+
+  // 3. P1-3: Codex voice_session_ended stops capture without clearing sid/gen so auth_expired retries once
+  voice_call_reset()
+  calls.clear()
+  voice_rt.bound_src = Some(src)
+  voice_rt.capture_on = true
+  let gen_c = voice_rt.start_gen
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    session_id: "vs-codex",
+    provider: "codex",
+    ws: "ws-1",
+    phase: "listening",
+    auth_retried: false,
+    codex_station: "ws-1/st-1",
+    codex_profile_id: "prof-1",
+  })
+  voice_on_audio_error(src, gen_c, "vs-codex", "voice_session_ended", "ended")
+  let mid = voice_call_state.untracked()
+  vc_app_must(!voice_rt.capture_on && mid.session_id == "vs-codex" && voice_rt.start_gen == gen_c && mid.phase == "listening", "codex voice_session_ended holds sid/gen for upcoming 401 snapshot")
+
+  // 4. P1-6: text forwarding requires non-empty matching expected_sid and expected_gen
+  voice_call_state.set(VoiceCallState::{ ..mid, chat_key: "k-sync" })
+  voice_rt.mic = mic_on_voice_connect(voice_rt.mic)
+  calls.clear()
+  voice_on_chat_text_sent(src, "k-sync", "skip empty sid", expected_sid="", expected_gen=gen_c)
+  voice_on_chat_text_sent(src, "k-sync", "skip wrong gen", expected_sid="vs-codex", expected_gen=gen_c + 1L)
+  vc_app_must(calls.is_empty(), "empty sid or mismatched gen must not forward voice.text")
+  voice_on_chat_text_sent(src, "k-sync", "deliver match", expected_sid="vs-codex", expected_gen=gen_c)
+  vc_app_must(calls.length() == 1 && calls[0].0 == "voice.text", "matching sid and gen forwards voice.text")
+
+  // 5. P1-9: bounded retry (<=2) on voice.delegationResult failure and snapshot removal clears awaiting
+  voice_call_reset()
+  let mut del_attempts = 0
+  let src_retry = made_source(call=fn(name, _, cb) {
+    if name == "voice.delegationResult" {
+      del_attempts += 1
+      cb(Err(settings::obj([("code", settings::str("net"))])))
+    } else {
+      cb(Ok(settings::obj([])))
+    }
+  })
+  voice_call_state.set(VoiceCallState::{
+    ..voice_call_default_state(),
+    session_id: "vs-del",
+    provider: "gemini",
+    ws: "ws-1",
+    phase: "delegating",
+    delegation_id: "del-r",
+  })
+  voice_rt.delegation_dispatched = "del-r"
+  voice_set_delegation_awaiting(true)
+  voice_complete_delegation(src_retry, "del-r", "hello")
+  vc_app_must(del_attempts == 3 && !voice_rt.delegation_awaiting_reply && voice_rt.delegation_pending_id == "", "initial + 2 retries then clean closeout")
+
+  // Snapshot removing pending delegation clears awaiting
+  voice_set_delegation_awaiting(true)
+  voice_rt.delegation_pending_id = "del-gone"
+  let snap_cleared = settings::obj([
+    ("sessionId", settings::str("vs-del")),
+    ("provider", settings::str("gemini")),
+    ("chatKey", settings::str("k-del")),
+    ("phase", settings::str("listening")),
+    ("muted", codec::Json::False),
+    ("userTranscript", settings::str("")),
+    ("assistantTranscript", settings::str("")),
+    ("stopAgentSeq", codec::Json::Number(0.0, Option::None)),
+    ("bargeInSeq", codec::Json::Number(0.0, Option::None)),
+    ("errorCode", settings::str("")),
+    ("errorMessage", settings::str("")),
+  ])
+  voice_sync_session(src_retry, Some(snap_cleared))
+  vc_app_must(!voice_rt.delegation_awaiting_reply && voice_rt.delegation_pending_id == "", "snapshot removing delegation clears awaiting")
+
+  // 6. P1-10: auth_stale and voice_session_not_found are terminal error codes
+  vc_app_must(voice_is_terminal_audio_error("auth_stale") && voice_is_terminal_audio_error("voice_session_not_found"), "auth_stale and voice_session_not_found are terminal")
+
+  // 7. Downlink RMS + normal turn tail flush (zero-pads partial remainder and resets interpolation)
+  let silent = Bytes::new(480)
+  let loud = Bytes::new(480)
+  for i in 0..<240 {
+    loud[i * 2] = 0x00.to_byte()
+    loud[i * 2 + 1] = 0x40.to_byte() // +16384 (~ -6 dBFS)
+  }
+  vc_app_must(voice_pcm_level(silent) == 0.0 && voice_pcm_level(loud) > 0.8, "voice_pcm_level monotonic 0..1")
+  let fr = voice_audio_framer_new()
+  let _ = voice_audio_framer_push(fr, Bytes::new(480)) // 1920 bytes staged
+  match voice_audio_framer_finish(fr) {
+    Some(pkt) => vc_app_must(pkt.length() == voice_audio_frame_bytes && !fr.has_last && fr.stage_len == 0, "finish zero-pads partial tail to 3840 and resets history")
+    Option::None => panic("expected padded tail frame")
+  }
+  vc_app_must(voice_audio_framer_finish(fr) is Option::None, "second finish on empty framer emits None")
+
+  // 8. P1-5: capture never starts before session_id != ""
+  voice_call_reset()
+  speech_record.v = true
+  speech_told.clear()
+  voice_call_state.set(VoiceCallState::{ ..voice_call_default_state(), provider: "gemini", ws: "ws-1", phase: "connecting", session_id: "" })
+  voice_start_capture()
+  vc_app_must(!voice_rt.capture_on && speech_told.is_empty(), "capture must not start while session_id is empty")
+  speech_record.v = false
+  voice_call_reset()
+}

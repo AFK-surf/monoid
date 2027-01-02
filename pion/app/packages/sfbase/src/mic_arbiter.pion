@@ -68,17 +68,31 @@ pub fn mic_on_voice_connect(s : MicArbiterState, preserve_muted~ : Bool = false)
   }
 }
 
-/// Start a full-duplex voice call: cancel dictation first, pause Skydive's mic if held, then open call mic
-/// unless the user already muted the call while connecting.
-pub fn mic_on_voice_start(s : MicArbiterState, preserve_muted~ : Bool = false) -> (MicArbiterState, Array[MicArbiterAction]) {
+/// Start a full-duplex voice call: cancel dictation first, pause Skydive's mic if held (unless `is_retry` is true,
+/// in which case a 401 retry preserves Skydive's mic ownership and stays paused), then open call mic unless muted.
+pub fn mic_on_voice_start(s : MicArbiterState, preserve_muted~ : Bool = false, is_retry~ : Bool = false) -> (MicArbiterState, Array[MicArbiterAction]) {
   let acts : Array[MicArbiterAction] = []
   if s.dictation_active {
     acts.push(MicArbiterAction::CancelDictation)
   }
+  let muted = if preserve_muted { s.voice_user_muted } else { false }
+  if is_retry && s.skydive_holding_mic {
+    acts.push(MicArbiterAction::SetVoiceMuted(true))
+    acts.push(MicArbiterAction::SetVoiceCapture(false))
+    return (
+      MicArbiterState::{
+        voice_active: true,
+        voice_user_muted: muted,
+        voice_paused_by_skydive: true,
+        skydive_holding_mic: true,
+        dictation_active: false,
+      },
+      acts,
+    )
+  }
   if s.skydive_holding_mic {
     acts.push(MicArbiterAction::PauseSkydiveMic)
   }
-  let muted = if preserve_muted { s.voice_user_muted } else { false }
   acts.push(MicArbiterAction::SetVoiceMuted(muted))
   acts.push(MicArbiterAction::SetVoiceCapture(!muted))
   (
@@ -138,14 +152,17 @@ pub fn mic_on_voice_stop(s : MicArbiterState) -> (MicArbiterState, Array[MicArbi
 /// Reconcile Skydive mic ownership (`holding = capsule_open && mic_on && !paused`).
 pub fn mic_on_skydive_holding(s : MicArbiterState, holding : Bool) -> (MicArbiterState, Array[MicArbiterAction]) {
   if holding == s.skydive_holding_mic {
-    if holding && s.voice_active && !s.voice_paused_by_skydive {
+    if holding && (s.dictation_active || (s.voice_active && !s.voice_paused_by_skydive)) {
       let acts : Array[MicArbiterAction] = []
-      if !s.voice_user_muted {
+      if s.dictation_active {
+        acts.push(MicArbiterAction::CancelDictation)
+      }
+      if s.voice_active && !s.voice_paused_by_skydive && !s.voice_user_muted {
         acts.push(MicArbiterAction::SetVoiceMuted(true))
         acts.push(MicArbiterAction::SetVoiceCapture(false))
       }
       return (
-        MicArbiterState::{ ..s, voice_paused_by_skydive: true },
+        MicArbiterState::{ ..s, dictation_active: false, voice_paused_by_skydive: s.voice_active },
         acts,
       )
     }
@@ -153,6 +170,9 @@ pub fn mic_on_skydive_holding(s : MicArbiterState, holding : Bool) -> (MicArbite
   }
   if holding {
     let acts : Array[MicArbiterAction] = []
+    if s.dictation_active {
+      acts.push(MicArbiterAction::CancelDictation)
+    }
     let mut paused = s.voice_paused_by_skydive
     if s.voice_active && !paused {
       paused = true
@@ -161,7 +181,7 @@ pub fn mic_on_skydive_holding(s : MicArbiterState, holding : Bool) -> (MicArbite
         acts.push(MicArbiterAction::SetVoiceCapture(false))
       }
     }
-    return (MicArbiterState::{ ..s, skydive_holding_mic: true, voice_paused_by_skydive: paused }, acts)
+    return (MicArbiterState::{ ..s, dictation_active: false, skydive_holding_mic: true, voice_paused_by_skydive: paused }, acts)
   }
   // Skydive released the mic: auto-resume voice call unless the user manually muted it.
   let acts : Array[MicArbiterAction] = []

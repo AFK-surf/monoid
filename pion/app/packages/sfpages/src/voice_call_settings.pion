@@ -244,15 +244,33 @@ fn vcs_refresh_gemini(core : settings::Core, ws : String) -> Unit {
   })
 }
 
-fn vcs_switch_provider(core : settings::Core, prefs : Option[codec::Json], next_provider : String) -> Unit {
-  vcs_set_pref(core, "voiceProvider", settings::str(next_provider))
-  // Clear incompatible voice and model when switching providers (P2-3).
+fn vcs_switch_provider(
+  core : settings::Core,
+  prefs : Option[codec::Json],
+  next_provider : String,
+  on_error : (String) -> Unit,
+) -> Unit {
+  // Atomic `prefs.set` with `voiceProvider` and cleared incompatible `voiceConfig` in one call.
+  let pairs : Array[(String, codec::Json)] = [("voiceProvider", settings::str(next_provider))]
   let cur_voice = sfbase::voice_name_of(prefs)
   let cur_model = sfbase::voice_model_of(prefs)
   let keep_voice = if cur_voice != "" && sfbase::voice_valid_for(next_provider, cur_voice) != "" { cur_voice } else { "" }
   if cur_voice != keep_voice || cur_model != "" {
-    vcs_set_voice_cfg(core, prefs, keep_voice, "")
+    let cfg_pairs : Array[(String, codec::Json)] = []
+    if keep_voice != "" {
+      cfg_pairs.push(("voice", settings::str(keep_voice)))
+    }
+    pairs.push(("voiceConfig", settings::obj(cfg_pairs)))
   }
+  (core.call)("prefs.set", settings::obj(pairs), fn(res) {
+    match res {
+      Ok(_) => on_error("")
+      Err(e) => {
+        let msg = settings::error_text(e)
+        on_error(if msg != "" { msg } else { sf::t("web-pages.voiceCall.status.error") })
+      }
+    }
+  })
 }
 
 pub fn voice_call_settings_node(
@@ -345,33 +363,39 @@ pub fn voice_call_settings_node(
         }, loc="src/sfpages/voice_call_settings.pion@stillfail") |> ignore
         "provider" =>
         vcs_section(b, fn() { sf::t("web-pages.voiceCall.section.provider") }, fn(card) {
+          let show_save_err = fn(msg : String) {
+            secret_err.set(msg)
+            if msg != "" {
+              sfbase::toast_later(msg)
+            }
+          }
           vcs_select_row(
             card,
             fn() { sf::t("web-pages.voiceCall.provider.auto") },
             fn() { "" },
             fn() { provider() == "" },
-            fn() { vcs_switch_provider(core, signals::untracked(prefs), "") },
+            fn() { vcs_switch_provider(core, signals::untracked(prefs), "", show_save_err) },
           )
           vcs_select_row(
             card,
             fn() { sf::t("web-pages.voiceCall.provider.codex") },
             fn() { sf::t("web-pages.voiceCall.provider.codexNote") },
             fn() { provider() == "codex" },
-            fn() { vcs_switch_provider(core, signals::untracked(prefs), "codex") },
+            fn() { vcs_switch_provider(core, signals::untracked(prefs), "codex", show_save_err) },
           )
           vcs_select_row(
             card,
             fn() { sf::t("web-pages.voiceCall.provider.gemini") },
             fn() { sf::t("web-pages.voiceCall.provider.geminiNote") },
             fn() { provider() == "gemini" },
-            fn() { vcs_switch_provider(core, signals::untracked(prefs), "gemini") },
+            fn() { vcs_switch_provider(core, signals::untracked(prefs), "gemini", show_save_err) },
           )
           vcs_select_row(
             card,
             fn() { sf::t("web-pages.voiceCall.provider.off") },
             fn() { "" },
             fn() { provider() == "off" },
-            fn() { vcs_switch_provider(core, signals::untracked(prefs), "off") },
+            fn() { vcs_switch_provider(core, signals::untracked(prefs), "off", show_save_err) },
             last=true,
           )
         }, first=supported())
@@ -402,7 +426,14 @@ pub fn voice_call_settings_node(
                   fn() { c.label },
                   fn() { c.station_name },
                   selected,
-                  fn() { sfbase::voice_persist_codex_profile(core.call, c.station, c.id, label) },
+                  fn() {
+                    sfbase::voice_persist_codex_profile(core.call, c.station, c.id, label, on_error=fn(msg) {
+                      secret_err.set(msg)
+                      if msg != "" {
+                        sfbase::toast_later(msg)
+                      }
+                    })
+                  },
                   last=signals::untracked(is_last),
                 )
               }, loc="src/sfpages/voice_call_settings.pion@stillfail")

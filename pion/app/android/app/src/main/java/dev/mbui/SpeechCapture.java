@@ -39,6 +39,7 @@ final class SpeechCapture {
     private static final int PIECE = 1600;
 
     private static int generation;
+    private static long askedReqGen;
     private static boolean waitingAsk;
     private static String askedMode = "";
     private static String askedLocale = "";
@@ -55,30 +56,35 @@ final class SpeechCapture {
         said(o.toString().getBytes(StandardCharsets.UTF_8), null);
     }
 
-    private static void sayEvent(String event) {
+    private static JSONObject withGen(JSONObject o, long reqGen) throws Exception {
+        if (reqGen > 0L) o.put("gen", reqGen);
+        return o;
+    }
+
+    private static void sayEvent(String event, long reqGen) {
         try {
-            say(new JSONObject().put("event", event));
+            say(withGen(new JSONObject().put("event", event), reqGen));
         } catch (Exception ignored) {
         }
     }
 
-    private static void sayWords(String event, String text) {
+    private static void sayWords(String event, String text, long reqGen) {
         try {
-            say(new JSONObject().put("event", event).put("text", text == null ? "" : text));
+            say(withGen(new JSONObject().put("event", event).put("text", text == null ? "" : text), reqGen));
         } catch (Exception ignored) {
         }
     }
 
-    private static void sayError(String code) {
+    private static void sayError(String code, long reqGen) {
         try {
-            say(new JSONObject().put("event", "error").put("code", code).put("message", ""));
+            say(withGen(new JSONObject().put("event", "error").put("code", code).put("message", ""), reqGen));
         } catch (Exception ignored) {
         }
     }
 
-    private static void sayLevel(double level) {
+    private static void sayLevel(double level, long reqGen) {
         try {
-            say(new JSONObject().put("event", "level").put("level", level));
+            say(withGen(new JSONObject().put("event", "level").put("level", level), reqGen));
         } catch (Exception ignored) {
         }
     }
@@ -109,15 +115,20 @@ final class SpeechCapture {
     }
 
     static synchronized void start(String mode, String locale) {
-        start(mode, locale, false, 100);
+        start(mode, locale, false, 100, 0L);
     }
 
     static synchronized void start(String mode, String locale, boolean voiceCall, int pieceMs) {
+        start(mode, locale, voiceCall, pieceMs, 0L);
+    }
+
+    static synchronized void start(String mode, String locale, boolean voiceCall, int pieceMs, long reqGen) {
         stopLocked(false);
         final int gen = ++generation;
+        askedReqGen = reqGen;
         Activity a = Host.activity();
         if (a == null) {
-            sayError("unavailable");
+            sayError("unavailable", reqGen);
             return;
         }
         askedMode = mode;
@@ -131,14 +142,14 @@ final class SpeechCapture {
         }
         askedPiece = askedVoiceCall ? wantPiece : PIECE;
         if (a.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            begin(a, gen);
+            begin(a, gen, reqGen);
             return;
         }
         waitingAsk = true;
-        Host.mainHandler().post(() -> launchPermissionAsk(a, gen));
+        Host.mainHandler().post(() -> launchPermissionAsk(a, gen, reqGen));
     }
 
-    private static void launchPermissionAsk(Activity fallback, final int gen) {
+    private static void launchPermissionAsk(Activity fallback, final int gen, final long reqGen) {
         Activity target;
         synchronized (SpeechCapture.class) {
             if (gen != generation || !waitingAsk) return;
@@ -146,7 +157,7 @@ final class SpeechCapture {
             target = current != null ? current : fallback;
             if (target.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 waitingAsk = false;
-                begin(target, gen);
+                begin(target, gen, reqGen);
                 return;
             }
         }
@@ -160,7 +171,7 @@ final class SpeechCapture {
                 emitDenied = gen == generation && waitingAsk;
                 if (emitDenied) waitingAsk = false;
             }
-            if (emitDenied) sayError("denied");
+            if (emitDenied) sayError("denied", reqGen);
         }
     }
 
@@ -176,32 +187,34 @@ final class SpeechCapture {
 
     static void onPermissionResult(int gen, boolean granted, SpeechPermissionActivity act) {
         boolean emitDenied = false;
+        long reqGen;
         synchronized (SpeechCapture.class) {
             if (permissionActivity == act) permissionActivity = null;
             if (gen != generation || !waitingAsk) return;
             waitingAsk = false;
+            reqGen = askedReqGen;
             if (granted) {
                 Activity a = Host.activity();
-                begin(a != null ? a : act, gen);
+                begin(a != null ? a : act, gen, reqGen);
                 return;
             }
             emitDenied = true;
         }
-        if (emitDenied) sayError("denied");
+        if (emitDenied) sayError("denied", reqGen);
     }
 
     // (under the lock) the microphone, or the system's recognizer, begun for start `gen`
-    private static void begin(Activity a, int gen) {
+    private static void begin(Activity a, int gen, long reqGen) {
         if ("native".equals(askedMode)) {
             final String locale = askedLocale;
             pendingNative = true;
-            Host.mainHandler().post(() -> beginNative(a, gen, locale, true));
+            Host.mainHandler().post(() -> beginNative(a, gen, reqGen, locale, true));
         } else {
-            beginPcm(gen);
+            beginPcm(gen, reqGen);
         }
     }
 
-    private static void beginPcm(final int gen) {
+    private static void beginPcm(final int gen, final long reqGen) {
         final int pieceLen = askedPiece;
         final int source = askedVoiceCall ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.VOICE_RECOGNITION;
         int least = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
@@ -219,20 +232,20 @@ final class SpeechCapture {
                 try { created.stop(); } catch (Throwable ignored) {}
                 try { created.release(); } catch (Throwable ignored) {}
             }
-            sayError(t instanceof SecurityException ? "denied" : "unavailable");
+            sayError(t instanceof SecurityException ? "denied" : "unavailable", reqGen);
             return;
         }
         final AudioRecord r = created;
         recorder = r;
-        sayEvent("started");
+        sayEvent("started", reqGen);
         // (the reader alone releases the recorder, as it ends: a stop only stops it, waking a read under way, so it is
         // never released while read)
         final int pieceLenFinal = pieceLen;
         Thread reader = new Thread(() -> {
             try {
-                readPieces(r, gen, pieceLenFinal);
+                readPieces(r, gen, reqGen, pieceLenFinal);
             } catch (Throwable t) {
-                failActiveRecorder(r, gen, "failed");
+                failActiveRecorder(r, gen, reqGen, "failed");
             } finally {
                 try { r.stop(); } catch (Throwable ignored) {}
                 try { r.release(); } catch (Throwable ignored) {}
@@ -247,11 +260,11 @@ final class SpeechCapture {
             }
             try { r.stop(); } catch (Throwable ignored) {}
             try { r.release(); } catch (Throwable ignored) {}
-            sayError("unavailable");
+            sayError("unavailable", reqGen);
         }
     }
 
-    private static void failActiveRecorder(final AudioRecord r, final int gen, String code) {
+    private static void failActiveRecorder(final AudioRecord r, final int gen, final long reqGen, String code) {
         boolean unexpected;
         synchronized (SpeechCapture.class) {
             unexpected = gen == generation && recorder == r;
@@ -260,11 +273,11 @@ final class SpeechCapture {
                 generation++;
             }
         }
-        if (unexpected) sayError(code);
+        if (unexpected) sayError(code, reqGen);
     }
 
     // (on the reader's thread) start `gen`'s pieces read and said till it is stopped or the recorder fails
-    private static void readPieces(final AudioRecord r, final int gen, final int pieceLen) {
+    private static void readPieces(final AudioRecord r, final int gen, final long reqGen, final int pieceLen) {
         short[] piece = new short[pieceLen];
         byte[] bytes = new byte[pieceLen * 2];
         int ms = Math.max(1, (pieceLen * 1000) / RATE);
@@ -283,7 +296,7 @@ final class SpeechCapture {
                 got += n;
             }
             if (got < pieceLen) {
-                failActiveRecorder(r, gen, readResult == AudioRecord.ERROR_DEAD_OBJECT ? "unavailable" : "failed");
+                failActiveRecorder(r, gen, reqGen, readResult == AudioRecord.ERROR_DEAD_OBJECT ? "unavailable" : "failed");
                 break;
             }
             double sum = 0.0;
@@ -297,18 +310,19 @@ final class SpeechCapture {
             synchronized (SpeechCapture.class) {
                 if (gen != generation || recorder != r) break;
             }
-            said(("{\"event\":\"pcm\",\"rms\":" + String.format(java.util.Locale.ROOT, "%.3f", level) + ",\"ms\":" + ms + "}").getBytes(StandardCharsets.UTF_8), bytes);
+            String genPart = reqGen > 0L ? ",\"gen\":" + reqGen : "";
+            said(("{\"event\":\"pcm\"" + genPart + ",\"rms\":" + String.format(java.util.Locale.ROOT, "%.3f", level) + ",\"ms\":" + ms + "}").getBytes(StandardCharsets.UTF_8), bytes);
         }
     }
 
-    private static synchronized void failPendingNative(int gen, String code) {
+    private static synchronized void failPendingNative(int gen, long reqGen, String code) {
         if (gen != generation || !pendingNative) return;
         pendingNative = false;
-        sayError(code);
+        sayError(code, reqGen);
     }
 
     // (on the main thread, as the recognizer asks)
-    private static void beginNative(Activity a, final int gen, String locale, boolean allowOnDevice) {
+    private static void beginNative(Activity a, final int gen, final long reqGen, String locale, boolean allowOnDevice) {
         synchronized (SpeechCapture.class) {
             if (gen != generation) return;
         }
@@ -331,13 +345,13 @@ final class SpeechCapture {
                 }
             } else {
                 if (!hasDefault) {
-                    failPendingNative(gen, "unavailable");
+                    failPendingNative(gen, reqGen, "unavailable");
                     return;
                 }
                 created = SpeechRecognizer.createSpeechRecognizer(ctx);
             }
         } catch (Throwable t) {
-            failPendingNative(gen, t instanceof SecurityException ? "denied" : "unavailable");
+            failPendingNative(gen, reqGen, t instanceof SecurityException ? "denied" : "unavailable");
             return;
         }
         final SpeechRecognizer rec = created;
@@ -349,9 +363,9 @@ final class SpeechCapture {
                     return gen == generation && recognizer == rec;
                 }
             }
-            @Override public void onReadyForSpeech(Bundle b) { if (mine()) sayEvent("started"); }
+            @Override public void onReadyForSpeech(Bundle b) { if (mine()) sayEvent("started", reqGen); }
             @Override public void onBeginningOfSpeech() {}
-            @Override public void onRmsChanged(float db) { if (mine()) sayLevel(Math.max(0.0, Math.min(1.0, (db + 2.0) / 12.0))); }
+            @Override public void onRmsChanged(float db) { if (mine()) sayLevel(Math.max(0.0, Math.min(1.0, (db + 2.0) / 12.0)), reqGen); }
             @Override public void onBufferReceived(byte[] b) {}
             @Override public void onEndOfSpeech() {}
             @Override public void onError(int error) {
@@ -372,22 +386,22 @@ final class SpeechCapture {
                     try { rec.cancel(); } catch (Throwable ignored) {}
                     try { rec.destroy(); } catch (Throwable ignored) {}
                     Host.log("speech: on-device recognizer unavailable for locale (error=" + error + "), falling back to default recognizer");
-                    Host.mainHandler().post(() -> beginNative(a, gen, locale, false));
+                    Host.mainHandler().post(() -> beginNative(a, gen, reqGen, locale, false));
                     return;
                 }
-                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) sayError("denied");
-                else if (done || error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) sayEvent("ended");
-                else sayError("failed");
+                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) sayError("denied", reqGen);
+                else if (done || error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) sayEvent("ended", reqGen);
+                else sayError("failed", reqGen);
             }
             @Override public void onResults(Bundle b) {
                 if (!mine()) return;
-                sayWords("final", first(b));
+                sayWords("final", first(b), reqGen);
                 synchronized (SpeechCapture.class) {
                     stopLocked(false);
                 }
-                sayEvent("ended");
+                sayEvent("ended", reqGen);
             }
-            @Override public void onPartialResults(Bundle b) { if (mine()) sayWords("partial", first(b)); }
+            @Override public void onPartialResults(Bundle b) { if (mine()) sayWords("partial", first(b), reqGen); }
             @Override public void onEvent(int type, Bundle b) {}
         });
         Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
@@ -412,7 +426,7 @@ final class SpeechCapture {
                 active = gen == generation && recognizer == rec;
                 if (active) stopLocked(false);
             }
-            if (active) sayError(t instanceof SecurityException ? "denied" : "failed");
+            if (active) sayError(t instanceof SecurityException ? "denied" : "failed", reqGen);
         }
     }
 
@@ -430,8 +444,9 @@ final class SpeechCapture {
             return;
         }
         boolean was = recorder != null || recognizer != null || waitingAsk || pendingNative;
+        long reqGen = askedReqGen;
         stopLocked(true);
-        if (was) sayEvent("ended");
+        if (was) sayEvent("ended", reqGen);
     }
 
     // (under the lock) whatever runs let go of; `next`: a later start's callbacks only are heard

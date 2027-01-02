@@ -3,6 +3,16 @@ import "shell"
 import "sync"
 
 fn emit_voice_audio_wire(session_id : String, pcm : Bytes) -> Unit {
+  if pcm.length() == 0 {
+    let msg = base_codec::json_stringify(base_codec::json_obj([
+      ("voiceAudio", base_codec::json_obj([
+        ("id", base_codec::json_str(session_id)),
+        ("kind", base_codec::json_str("turn_end")),
+      ])),
+    ]))
+    emit_wire(msg)
+    return
+  }
   let msg = base_codec::json_stringify(base_codec::json_obj([
     ("voiceAudio", base_codec::json_obj([
       ("id", base_codec::json_str(session_id)),

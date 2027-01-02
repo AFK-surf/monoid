@@ -56,6 +56,7 @@ static SFSpeechRecognitionTask *g_task;
 static int g_native;
 static int g_voice_call;
 static int g_piece_len = SF_SPEECH_PIECE;
+static uint64_t g_req_gen;
 
 // The unfinished 100 ms piece belongs to the recording, across engine replacements. Retire the old tap under
 // the same lock as its writes: a late buffer from it has the same speech generation as the new tap.
@@ -67,27 +68,27 @@ static void sf_speech_post(const char *json, int len) {
   if (len > 0) mb_post("speech", json, (size_t)len, NULL, 0);
 }
 
-static void sf_speech_post_simple(const char *event) {
-  char buf[64];
-  int n = snprintf(buf, sizeof buf, "{\"event\":\"%s\"}", event);
+static void sf_speech_post_simple(const char *event, uint64_t req_gen) {
+  char buf[96];
+  int n = sf_speech_json_event_gen(buf, sizeof buf, event, req_gen);
   sf_speech_post(buf, n);
 }
 
-static void sf_speech_post_error(const char *code, NSString *message) {
+static void sf_speech_post_error(const char *code, NSString *message, uint64_t req_gen) {
   const char *m = message ? message.UTF8String : "";
   char buf[1024];
-  int n = sf_speech_json_error(buf, sizeof buf, code, m, strlen(m));
-  if (n < 0) n = sf_speech_json_error(buf, sizeof buf, code, "", 0);
+  int n = sf_speech_json_error_gen(buf, sizeof buf, code, m, strlen(m), req_gen);
+  if (n < 0) n = sf_speech_json_error_gen(buf, sizeof buf, code, "", 0, req_gen);
   sf_speech_post(buf, n);
 }
 
-static void sf_speech_post_words(const char *event, NSString *text) {
+static void sf_speech_post_words(const char *event, NSString *text, uint64_t req_gen) {
   const char *t = text ? text.UTF8String : "";
   size_t len = strlen(t);
-  size_t cap = len * 6 + 64;
+  size_t cap = len * 6 + 96;
   char *buf = malloc(cap);
   if (!buf) return;
-  int n = sf_speech_json_words(buf, cap, event, "text", t, len);
+  int n = sf_speech_json_words_gen(buf, cap, event, "text", t, len, req_gen);
   sf_speech_post(buf, n);
   free(buf);
 }
@@ -126,32 +127,33 @@ static void sf_speech_teardown(void) {
 }
 
 // (on sf_speech_q) once: what ended it said, all let go of
-static void sf_speech_end(uint64_t gen) {
+static void sf_speech_end(uint64_t gen, uint64_t req_gen) {
   if (!sf_speech_gate_end(&g_gate, gen)) return;
   sf_speech_teardown();
-  sf_speech_post_simple("ended");
+  sf_speech_post_simple("ended", req_gen);
 }
 
-static void sf_speech_fail(uint64_t gen, const char *code, NSString *message) {
+static void sf_speech_fail(uint64_t gen, uint64_t req_gen, const char *code, NSString *message) {
   if (!sf_speech_gate_end(&g_gate, gen)) return;
   sf_speech_teardown();
-  sf_speech_post_error(code, message);
+  sf_speech_post_error(code, message, req_gen);
 }
 
 typedef struct {
   uint64_t gen;
+  uint64_t req_gen;
   int native;
 } sf_speech_piece_ctx;
 
 static void sf_speech_piece(void *ctx, const int16_t *s16, int n, double level) {
   sf_speech_piece_ctx *c = (sf_speech_piece_ctx *)ctx;
   if (c->gen != atomic_load(&g_speech_gen)) return;
-  char head[96];
+  char head[128];
   if (c->native) {
-    int len = sf_speech_json_level(head, sizeof head, level);
+    int len = sf_speech_json_level_gen(head, sizeof head, level, c->req_gen);
     sf_speech_post(head, len);
   } else {
-    int len = sf_speech_json_pcm(head, sizeof head, level, n * 1000 / SF_SPEECH_RATE);
+    int len = sf_speech_json_pcm_gen(head, sizeof head, level, n * 1000 / SF_SPEECH_RATE, c->req_gen);
     if (len > 0) mb_post("speech", head, (size_t)len, (const uint8_t *)s16, (size_t)n * 2);
   }
 }
@@ -162,7 +164,7 @@ static BOOL sf_speech_format_valid(AVAudioFormat *fmt) {
 
 // (on sf_speech_q) create a fresh audio engine, tap its input node with the current hardware format, and start it;
 // re-entered on AVAudioEngineConfigurationChangeNotification when the route switches (built-in mic <-> Bluetooth HFP)
-static int sf_speech_start_engine(uint64_t gen, int native, int voice_call) {
+static int sf_speech_start_engine(uint64_t gen, uint64_t req_gen, int native, int voice_call) {
   sf_speech_stop_engine(YES);
   AVAudioEngine *engine = [[AVAudioEngine alloc] init];
   AVAudioInputNode *input = engine.inputNode;
@@ -177,7 +179,7 @@ static int sf_speech_start_engine(uint64_t gen, int native, int voice_call) {
   AVAudioFormat *hwFmt = [input inputFormatForBus:0];
   AVAudioFormat *outFmt = [input outputFormatForBus:0];
   if (!sf_speech_format_valid(hwFmt) || !sf_speech_format_valid(outFmt)) {
-    sf_speech_fail(gen, "unavailable", nil);
+    sf_speech_fail(gen, req_gen, "unavailable", nil);
     return 0;
   }
   uint64_t tap = g_tap;
@@ -240,7 +242,7 @@ static int sf_speech_start_engine(uint64_t gen, int native, int voice_call) {
                        }
                        const AVAudioChannelCount ch = bufFmt.channelCount;
                        const BOOL interleaved = bufFmt.isInterleaved;
-                       sf_speech_piece_ctx ctx = {gen, native};
+                       sf_speech_piece_ctx ctx = {gen, req_gen, native};
                        float *const *f = buffer.floatChannelData;
                        int16_t *const *s16 = buffer.int16ChannelData;
                        if (!f && !s16) return;
@@ -293,7 +295,7 @@ static int sf_speech_start_engine(uint64_t gen, int native, int voice_call) {
                        }
                      }];
   } @catch (NSException *ex) {
-    sf_speech_fail(gen, "unavailable", ex.reason);
+    sf_speech_fail(gen, req_gen, "unavailable", ex.reason);
     return 0;
   }
   // Dispatch asynchronously to sf_speech_q so the engine is never torn down on Apple's internal notification queue.
@@ -307,7 +309,7 @@ static int sf_speech_start_engine(uint64_t gen, int native, int voice_call) {
                 dispatch_async(sf_speech_q(), ^{
                   AVAudioEngine *cur = weakEngine;
                   if (!cur || gen != g_gate.gen || g_gate.ended || g_gate.committing || g_engine != cur) return;
-                  sf_speech_start_engine(gen, g_native, g_voice_call);
+                  sf_speech_start_engine(gen, req_gen, g_native, g_voice_call);
                 });
               }];
   NSError *startErr = nil;
@@ -318,7 +320,7 @@ static int sf_speech_start_engine(uint64_t gen, int native, int voice_call) {
       g_config_obs = nil;
     }
     [input removeTapOnBus:0];
-    sf_speech_fail(gen, "unavailable", startErr.localizedDescription);
+    sf_speech_fail(gen, req_gen, "unavailable", startErr.localizedDescription);
     return 0;
   }
   g_engine = engine;
@@ -327,7 +329,7 @@ static int sf_speech_start_engine(uint64_t gen, int native, int voice_call) {
 
 // (on sf_speech_q) the microphone opened and tapped, its pieces framed; for `native`, each buffer also handed to the
 // recognizer as it came
-static int sf_speech_open_mic(uint64_t gen, int native, int voice_call) {
+static int sf_speech_open_mic(uint64_t gen, uint64_t req_gen, int native, int voice_call) {
 #if TARGET_OS_IPHONE
   AVAudioSession *session = [AVAudioSession sharedInstance];
   NSError *err = nil;
@@ -342,18 +344,18 @@ static int sf_speech_open_mic(uint64_t gen, int native, int voice_call) {
                     options:opts
                       error:&err] ||
       ![session setActive:YES withOptions:0 error:&err]) {
-    sf_speech_fail(gen, "unavailable", err.localizedDescription);
+    sf_speech_fail(gen, req_gen, "unavailable", err.localizedDescription);
     return 0;
   }
 #endif
-  return sf_speech_start_engine(gen, native, voice_call);
+  return sf_speech_start_engine(gen, req_gen, native, voice_call);
 }
 
 // (on sf_speech_q) the recognizer begun over what the microphone hears, its guesses and last words said
-static int sf_speech_open_native(uint64_t gen, NSString *locale) {
+static int sf_speech_open_native(uint64_t gen, uint64_t req_gen, NSString *locale) {
   SFSpeechRecognizer *rec = locale.length > 0 ? [[SFSpeechRecognizer alloc] initWithLocale:[NSLocale localeWithLocaleIdentifier:locale]] : [[SFSpeechRecognizer alloc] init];
   if (!rec || !rec.isAvailable) {
-    sf_speech_fail(gen, "unavailable", nil);
+    sf_speech_fail(gen, req_gen, "unavailable", nil);
     return 0;
   }
   SFSpeechAudioBufferRecognitionRequest *request = [[SFSpeechAudioBufferRecognitionRequest alloc] init];
@@ -367,45 +369,45 @@ static int sf_speech_open_native(uint64_t gen, NSString *locale) {
                                BOOL fin = result.isFinal;
                                dispatch_async(sf_speech_q(), ^{
                                  if (gen != g_gate.gen || g_gate.ended) return;
-                                 if (said) sf_speech_post_words(fin ? "final" : "partial", said);
+                                 if (said) sf_speech_post_words(fin ? "final" : "partial", said, req_gen);
                                  if (fin) {
-                                   sf_speech_end(gen);
+                                   sf_speech_end(gen, req_gen);
                                  } else if (error) {
                                    // (stopped with nothing heard after its last guess: as a commit's end; else failed)
-                                   if (g_gate.committing) sf_speech_end(gen);
-                                   else sf_speech_fail(gen, "failed", error.localizedDescription);
+                                   if (g_gate.committing) sf_speech_end(gen, req_gen);
+                                   else sf_speech_fail(gen, req_gen, "failed", error.localizedDescription);
                                  }
                                });
                              }];
   return 1;
 }
 
-static void sf_speech_begin(uint64_t gen, int native, int voice_call, NSString *locale) {
+static void sf_speech_begin(uint64_t gen, uint64_t req_gen, int native, int voice_call, NSString *locale) {
   dispatch_async(sf_speech_q(), ^{
     // (its permission answered after it was stopped, or another begun since: the microphone stays shut)
     if (!sf_speech_gate_may_run(&g_gate, gen)) return;
     sf_speech_teardown();
-    if (native && !sf_speech_open_native(gen, locale)) return;
-    if (!sf_speech_open_mic(gen, native, voice_call)) return;
+    if (native && !sf_speech_open_native(gen, req_gen, locale)) return;
+    if (!sf_speech_open_mic(gen, req_gen, native, voice_call)) return;
     sf_speech_gate_ran(&g_gate, gen);
-    sf_speech_post_simple("started");
+    sf_speech_post_simple("started", req_gen);
   });
 }
 
 // The microphone asked of the person (and for `native`, the recognizer), then begun.
-static void sf_speech_start(int native, int voice_call, int piece_len, NSString *locale) {
+static void sf_speech_start(int native, int voice_call, int piece_len, uint64_t req_gen, NSString *locale) {
   uint64_t gen = atomic_fetch_add(&g_speech_gen, 1) + 1;
   void (^mic)(void) = ^{
 #if TARGET_OS_IPHONE
     [AVAudioApplication requestRecordPermissionWithCompletionHandler:^(BOOL granted) {
-      if (granted) sf_speech_begin(gen, native, voice_call, locale);
-      else dispatch_async(sf_speech_q(), ^{ sf_speech_fail(gen, "denied", nil); });
+      if (granted) sf_speech_begin(gen, req_gen, native, voice_call, locale);
+      else dispatch_async(sf_speech_q(), ^{ sf_speech_fail(gen, req_gen, "denied", nil); });
     }];
 #else
     [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio
                              completionHandler:^(BOOL granted) {
-                               if (granted) sf_speech_begin(gen, native, voice_call, locale);
-                               else dispatch_async(sf_speech_q(), ^{ sf_speech_fail(gen, "denied", nil); });
+                               if (granted) sf_speech_begin(gen, req_gen, native, voice_call, locale);
+                               else dispatch_async(sf_speech_q(), ^{ sf_speech_fail(gen, req_gen, "denied", nil); });
                              }];
 #endif
   };
@@ -417,6 +419,7 @@ static void sf_speech_start(int native, int voice_call, int piece_len, NSString 
       g_native = native;
       g_voice_call = voice_call;
       g_piece_len = piece_len;
+      g_req_gen = req_gen;
       os_unfair_lock_lock(&g_framer_lock);
       sf_speech_framer_set_piece_len(&g_framer, piece_len);
       os_unfair_lock_unlock(&g_framer_lock);
@@ -429,8 +432,8 @@ static void sf_speech_start(int native, int voice_call, int piece_len, NSString 
   [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus status) {
     if (status == SFSpeechRecognizerAuthorizationStatusAuthorized) mic();
     else if (status == SFSpeechRecognizerAuthorizationStatusDenied || status == SFSpeechRecognizerAuthorizationStatusRestricted)
-      dispatch_async(sf_speech_q(), ^{ sf_speech_fail(gen, "denied", nil); });
-    else dispatch_async(sf_speech_q(), ^{ sf_speech_fail(gen, "unavailable", nil); });
+      dispatch_async(sf_speech_q(), ^{ sf_speech_fail(gen, req_gen, "denied", nil); });
+    else dispatch_async(sf_speech_q(), ^{ sf_speech_fail(gen, req_gen, "unavailable", nil); });
   }];
 }
 
@@ -446,8 +449,11 @@ static void sf_speech_stop(int commit) {
         // (ended now, its permission's answer or its recognizer's words still to come another generation's)
         // (never back: a start asked meanwhile keeps its newer generation)
         if (atomic_load(&g_speech_gen) < g_gate.gen) atomic_store(&g_speech_gen, g_gate.gen);
-        sf_speech_teardown();
-        sf_speech_post_simple("ended");
+        {
+          uint64_t done_req_gen = g_req_gen;
+          sf_speech_teardown();
+          sf_speech_post_simple("ended", done_req_gen);
+        }
         return;
       default:
         return;
@@ -474,9 +480,10 @@ int sf_speech_tell_utf8(const char *name, size_t name_len, const char *arg, size
     sf_speech_arg_text(arg, arg_len, "locale", locale, sizeof locale);
     int voice_call = sf_speech_arg_bool(arg, arg_len, "voiceCall");
     int piece_ms = sf_speech_arg_int(arg, arg_len, "pieceMs", 0);
+    uint64_t req_gen = sf_speech_arg_u64(arg, arg_len, "gen");
     int is_native = strcmp(mode, "native") == 0;
     int piece_len = is_native ? SF_SPEECH_PIECE : sf_speech_piece_len_for(voice_call, piece_ms);
-    sf_speech_start(is_native, voice_call && !is_native, piece_len, [NSString stringWithUTF8String:locale] ?: @"");
+    sf_speech_start(is_native, voice_call && !is_native, piece_len, req_gen, [NSString stringWithUTF8String:locale] ?: @"");
     return 1;
   }
   if (sf_speech_name_is(name, name_len, "speech.stop")) {

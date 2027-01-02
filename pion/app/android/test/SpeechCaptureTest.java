@@ -60,9 +60,9 @@ public final class SpeechCaptureTest {
         SpeechCapture.stop(true);
         expect("current failure clears the pending start", "error");
 
-        // voiceCall=true uses VOICE_COMMUNICATION (7) and 20 ms (320 sample) PCM frames.
+        // voiceCall=true uses VOICE_COMMUNICATION (7), 20 ms (320 sample) PCM frames, and echoes reqGen.
         AudioRecord.resetForVoiceCall();
-        SpeechCapture.start("pcm", "", true, 20);
+        SpeechCapture.start("pcm", "", true, 20, 42L);
         try {
             if (!AudioRecord.firstRead.await(2, java.util.concurrent.TimeUnit.SECONDS)) {
                 throw new AssertionError("reader thread did not invoke read()");
@@ -77,7 +77,7 @@ public final class SpeechCaptureTest {
         if (AudioRecord.lastReadLen != 320) {
             throw new AssertionError("expected 20ms frame (320 samples), got " + AudioRecord.lastReadLen);
         }
-        expect("voiceCall pcm start and stop", "started", "ended");
+        expect("voiceCall pcm start and stop", "started#42", "ended#42");
 
         if (failed > 0) System.exit(1);
         System.out.println("SpeechCaptureTest: ok");
@@ -133,8 +133,13 @@ interface RecognitionListener {
 
 class JSONObject {
     private String event;
-    JSONObject put(String key, Object value) { if (key.equals("event")) event = (String) value; return this; }
-    public String toString() { return event; }
+    private long gen;
+    JSONObject put(String key, Object value) {
+        if (key.equals("event")) event = (String) value;
+        else if (key.equals("gen") && value instanceof Number) gen = ((Number) value).longValue();
+        return this;
+    }
+    public String toString() { return gen > 0L ? event + "#" + gen : event; }
 }
 class Context { PackageManager getPackageManager() { return new PackageManager(); } }
 class Activity extends Context {

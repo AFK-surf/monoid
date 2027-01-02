@@ -22,22 +22,24 @@ static volatile LONG g_speech_gen;
 // itself as it ends (taking the lock, so a stop never sets one closed). A stop moves the generation on and sets it,
 // never waiting for the reader: the UI's thread is never held by the device.
 static LONG g_live;
+static uint64_t g_live_req_gen;
 static HANDLE g_live_filled;
 
-static void sf_speech_post_simple(const char *event) {
-  char buf[64];
-  int n = snprintf(buf, sizeof buf, "{\"event\":\"%s\"}", event);
+static void sf_speech_post_simple(const char *event, uint64_t req_gen) {
+  char buf[96];
+  int n = sf_speech_json_event_gen(buf, sizeof buf, event, req_gen);
   mb_post("speech", buf, (size_t)n, NULL, 0);
 }
 
-static void sf_speech_post_error(const char *code) {
-  char buf[128];
-  int n = sf_speech_json_error(buf, sizeof buf, code, "", 0);
+static void sf_speech_post_error(const char *code, uint64_t req_gen) {
+  char buf[160];
+  int n = sf_speech_json_error_gen(buf, sizeof buf, code, "", 0, req_gen);
   if (n > 0) mb_post("speech", buf, (size_t)n, NULL, 0);
 }
 
 typedef struct {
   LONG gen;
+  uint64_t req_gen;
   HANDLE filled;
   int piece_len;
   // (each reader's own buffers: one let go of may still be ending as the next begins)
@@ -52,15 +54,15 @@ static void sf_speech_reader_done(sf_speech_run *run, const char *failed) {
   if (mine && failed) g_live = 0;
   CloseHandle(run->filled);
   ReleaseSRWLockExclusive(&g_speech_lock);
-  if (mine && failed) sf_speech_post_error(failed);
+  if (mine && failed) sf_speech_post_error(failed, run->req_gen);
   free(run);
 }
 
 static void sf_speech_piece(void *ctx, const int16_t *s16, int n, double level) {
   sf_speech_run *run = (sf_speech_run *)ctx;
   if (run->gen != g_speech_gen) return;
-  char head[96];
-  int len = sf_speech_json_pcm(head, sizeof head, level, n * 1000 / SF_SPEECH_RATE);
+  char head[128];
+  int len = sf_speech_json_pcm_gen(head, sizeof head, level, n * 1000 / SF_SPEECH_RATE, run->req_gen);
   if (len > 0) mb_post("speech", head, (size_t)len, (const uint8_t *)s16, (size_t)n * 2);
 }
 
@@ -94,7 +96,7 @@ static DWORD WINAPI sf_speech_reader(LPVOID arg) {
   if (waveInStart(in) != MMSYSERR_NOERROR) {
     failed = "unavailable";
   } else {
-    if (run->gen == g_speech_gen) sf_speech_post_simple("started");
+    if (run->gen == g_speech_gen) sf_speech_post_simple("started", run->req_gen);
     while (run->gen == g_speech_gen) {
       WaitForSingleObject(run->filled, 100);
       for (int i = 0; i < SF_WIN_BUFS && run->gen == g_speech_gen; i++) {
@@ -116,11 +118,13 @@ static DWORD WINAPI sf_speech_reader(LPVOID arg) {
 
 // (under g_speech_lock) the reader running now let go of: its generation moved on and its wait woken, never waited
 // for; whether one ran
-static int sf_speech_let_go(void) {
+static int sf_speech_let_go(uint64_t *out_req_gen) {
   if (!g_live) return 0;
+  if (out_req_gen) *out_req_gen = g_live_req_gen;
   InterlockedIncrement(&g_speech_gen);
   if (g_live_filled) SetEvent(g_live_filled);
   g_live = 0;
+  g_live_req_gen = 0;
   g_live_filled = NULL;
   return 1;
 }
@@ -136,11 +140,12 @@ int sf_speech_tell_utf8(const char *name, size_t name_len, const char *arg, size
   if (sf_speech_name_is(name, name_len, "speech.start")) {
     char mode[16];
     sf_speech_arg_text(arg, arg_len, "mode", mode, sizeof mode);
+    uint64_t req_gen = sf_speech_arg_u64(arg, arg_len, "gen");
     AcquireSRWLockExclusive(&g_speech_lock);
-    sf_speech_let_go();
+    sf_speech_let_go(NULL);
     if (strcmp(mode, "pcm") != 0 || waveInGetNumDevs() == 0) {
       ReleaseSRWLockExclusive(&g_speech_lock);
-      sf_speech_post_error("unavailable");
+      sf_speech_post_error("unavailable", req_gen);
       return 1;
     }
     sf_speech_run *run = (sf_speech_run *)calloc(1, sizeof *run);
@@ -148,6 +153,7 @@ int sf_speech_tell_utf8(const char *name, size_t name_len, const char *arg, size
       int voice_call = sf_speech_arg_bool(arg, arg_len, "voiceCall");
       int piece_ms = sf_speech_arg_int(arg, arg_len, "pieceMs", 0);
       run->piece_len = sf_speech_piece_len_for(voice_call, piece_ms);
+      run->req_gen = req_gen;
       run->filled = CreateEventW(NULL, FALSE, FALSE, NULL);
     }
     if (run && run->filled) run->gen = InterlockedIncrement(&g_speech_gen);
@@ -156,21 +162,23 @@ int sf_speech_tell_utf8(const char *name, size_t name_len, const char *arg, size
       // (detached: the reader ends itself)
       CloseHandle(thread);
       g_live = run->gen;
+      g_live_req_gen = run->req_gen;
       g_live_filled = run->filled;
       ReleaseSRWLockExclusive(&g_speech_lock);
     } else {
       ReleaseSRWLockExclusive(&g_speech_lock);
       if (run && run->filled) CloseHandle(run->filled);
       free(run);
-      sf_speech_post_error("failed");
+      sf_speech_post_error("failed", req_gen);
     }
     return 1;
   }
   if (sf_speech_name_is(name, name_len, "speech.stop")) {
+    uint64_t done_req_gen = 0;
     AcquireSRWLockExclusive(&g_speech_lock);
-    int was = sf_speech_let_go();
+    int was = sf_speech_let_go(&done_req_gen);
     ReleaseSRWLockExclusive(&g_speech_lock);
-    if (was) sf_speech_post_simple("ended");
+    if (was) sf_speech_post_simple("ended", done_req_gen);
     return 1;
   }
   return 0;

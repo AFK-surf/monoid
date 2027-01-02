@@ -32,7 +32,7 @@ pub fn is_allowed_pref_field(f : String) -> Bool {
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" || f == "typography" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
   f == "failsGone" || f == "fillOff" || f == "fillMax" || f == "shareLook" ||
-  f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "speechMode" || f == "speechPlugin" || f == "speechStation" || f == "speechPorts" || f == "speechConfig" || f == "voiceProvider" || f == "voiceConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "qcc" || f == "teamOnboarding" || f == "experimental" || f == "classic" ||
+  f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "speechMode" || f == "speechPlugin" || f == "speechStation" || f == "speechPorts" || f == "speechConfig" || f == "voiceProvider" || f == "voiceConfig" || f == "voiceCodexProfile" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "qcc" || f == "teamOnboarding" || f == "experimental" || f == "classic" ||
   f == "reports"
 }
 
@@ -273,6 +273,29 @@ pub fn is_valid_voice_config(v : base_codec::Json) -> Bool {
     }
   }
   base_codec::json_stringify(v).to_bytes().length() <= 2048
+}
+
+/// Validates a `voiceCodexProfile` object: `{ station, id, label? }`, bounded UTF-8 lengths, no extra keys.
+pub fn is_valid_voice_codex_profile(v : base_codec::Json) -> Bool {
+  let fs = match v {
+    base_codec::Json::Obj(fs) => fs
+    _ => return false
+  }
+  if fs.length() < 2 || fs.length() > 3 {
+    return false
+  }
+  let mut has_station = false
+  let mut has_id = false
+  for f in fs {
+    let (k, x) = f
+    match (k, x) {
+      ("station", base_codec::Json::Str(s)) if s.length() > 0 && s.to_bytes().length() <= 256 => has_station = true
+      ("id", base_codec::Json::Str(s)) if s.length() > 0 && s.to_bytes().length() <= 128 => has_id = true
+      ("label", base_codec::Json::Str(s)) if s.to_bytes().length() <= 256 => ()
+      _ => return false
+    }
+  }
+  has_station && has_id && base_codec::json_stringify(v).to_bytes().length() <= 1024
 }
 
 /// `speechPorts` (`prefs.ts` `speechPortsOk`): up to eight local ports, comma-separated, each 1 to 65535 with no
@@ -619,8 +642,9 @@ fn prefs_field_valid(field : String, v : base_codec::Json) -> Bool {
     "speechPlugin" | "speechStation" => match v { base_codec::Json::Str(s) => is_valid_speech_name(s); _ => false }
     "speechPorts" => match v { base_codec::Json::Str(s) => is_valid_speech_ports(s); _ => false }
     "speechConfig" => is_valid_speech_config(v)
-    "voiceProvider" => pref_str_in(v, ["codex", "gemini", ""])
+    "voiceProvider" => pref_str_in(v, ["codex", "gemini", "off", ""])
     "voiceConfig" => is_valid_voice_config(v)
+    "voiceCodexProfile" => is_valid_voice_codex_profile(v)
     "dropAs" => pref_str_in(v, ["file", "path"])
     "workspaceOrder" | "workspacePinned" | "workspaceWindows" => pref_str_arr(v)
     "cpuDial" => pref_str_in(v, ["busy"])
@@ -1132,7 +1156,7 @@ pub fn apply_prefs_patch_checked(
     "noticeWindowOnTop", "snoozeFor", "haptics", "swipeArchive", "dht",
     "meshDscp", "otherWorkspaces", "appUpdate", "windowZoom", "terminalZoom",
     "sendKey", "speechMode", "speechPlugin", "speechStation", "speechPorts",
-    "speechConfig", "voiceProvider", "voiceConfig", "reports", "dropAs", "profileProviderGroups",
+    "speechConfig", "voiceProvider", "voiceConfig", "voiceCodexProfile", "reports", "dropAs", "profileProviderGroups",
     "workspaceOrder", "workspacePinned", "workspaceWindows", "cpuDial",
     "shareLook", "archiveHint", "screenTouch", "screenQuality", "screenBitrate",
     "screenChroma444", "screenGamepadMouse", "screenHoldMenu", "screenAutoFit",

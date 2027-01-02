@@ -353,11 +353,14 @@ fn GeminiVoiceState::handle_frame(self : GeminiVoiceState, conn : Int64, frame :
       match base_codec::json_get(sc, "turnComplete") {
         Some(base_codec::Json::Bool(true)) => {
           self.assistant_turn_done = true
-          if self.awaiting_stale_turn_complete {
+          let was_stale = self.awaiting_stale_turn_complete
+          if was_stale {
             // A stale `turnComplete` following `interrupted` must not cut off a fresh user utterance already underway.
             self.awaiting_stale_turn_complete = false
           } else {
             self.user_turn_done = true
+            // Signal ordered normal turn-end so playback pads/flushes any trailing partial frame before the next turn.
+            (self.ev.on_audio_out)(Bytes::new(0))
           }
           (self.ev.on_phase)("listening")
         }

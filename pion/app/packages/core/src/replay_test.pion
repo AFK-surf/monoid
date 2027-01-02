@@ -239,6 +239,28 @@ test "the run's calls a test does not make again, skipped with their answers" {
 }
 
 ///|
+test "trace redacts sensitive voice and token RPCs in both params, ok payloads, and raw bytes" {
+  let lines : Array[String] = []
+  trace_to(fn(l) { lines.push(l) })
+  trace_out("{\"id\":91,\"call\":\"profile.codexToken\",\"params\":{\"station\":\"s\",\"id\":\"p\"}}", 1.0, bytes=Bytes::new(4))
+  let ok_msg = match codec::parse_json("{\"id\":91,\"ok\":{\"access_token\":\"sk-secret-tok\"}}") { Ok(j) => j, Err(_) => panic("bad json") }
+  trace_in(ok_msg, Some(Bytes::new(4)), 2.0)
+  trace_out("{\"id\":92,\"call\":\"voice.audio\",\"params\":{\"audioBase64\":\"AAAA\"}}", 3.0, bytes=Bytes::new(8))
+  let ok_aud = match codec::parse_json("{\"id\":92,\"ok\":{\"accepted\":true}}") { Ok(j) => j, Err(_) => panic("bad json") }
+  trace_in(ok_aud, Some(Bytes::new(8)), 4.0)
+  trace_stop()
+  if lines.length() != 4 { panic("expected 4 trace lines") }
+  for ln in lines {
+    if ln.contains("sk-secret-tok") || ln.contains("AAAA") || ln.contains("\"b\":") || ln.contains("\"bn\":") {
+      panic("trace leaked sensitive payload: " + ln)
+    }
+    if !ln.contains("\"_redacted\":true") {
+      panic("expected _redacted marker: " + ln)
+    }
+  }
+}
+
+///|
 test "the run's asks not made again are listed, the skipped ones aside" {
   let r = Replay::parse(run)
   if !(r.unmade().length() == 2) { panic("assert_eq failed at replay_test.mbt:245") }

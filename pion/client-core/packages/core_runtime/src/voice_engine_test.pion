@@ -770,7 +770,7 @@ test "voice codex realtime: webrtc_unsupported, 401 auth_expired, invalid call_i
   ve_must((host_ok.audio)(sid, ve_pcm(32, 5), 20L), "webrtc send_audio accepted")
   ve_must(rtc_ok.sent_audio.length() == 1 && rtc_ok.sent_audio[0].2 == 16000, "sampleRate passed to WebRTC send_audio")
   (rtc_ok.audio_cb)(ve_pcm(48, 9))
-  ve_must(rec.audio.length() == 2 && rec.phases[rec.phases.length() - 1] == "speaking", "WebRTC audio_out triggers speaking phase")
+  ve_must(rec.audio.length() == 3 && rec.audio[1].length() == 0 && rec.audio[2].length() == 48 && rec.phases[rec.phases.length() - 1] == "speaking", "WebRTC audio_out triggers speaking phase after turn.done flush")
 
   // Multi-turn transcript isolation after turn.done
   (net_ok.on_frame)(12L, "{\"type\":\"turn.done\",\"turn\":{\"role\":\"user\",\"transcript\":\"hello world\"}}", false)

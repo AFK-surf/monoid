@@ -3490,6 +3490,18 @@ let init_plugin_views : Unit = {
   on_workspace_owner_change(fn(ws, old, _) { plugin_views_owner_left(old, ws) })
 }
 
+let init_voice_call_revoke : Unit = {
+  // Stop any active voice call (even while muted with zero PCM traffic) on account revoke or workspace owner change.
+  on_account_revoked(fn(sub) {
+    if sub != "" {
+      voice_on_owner_revoked(sub, "")
+    }
+  })
+  on_workspace_owner_change(fn(ws, _, _) {
+    voice_on_owner_revoked("", ws)
+  })
+}
+
 // What is asked of an account's stations, and the watch of a chat's move, belong to that account.
 let init_asks : Unit = {
   on_account_revoked(fn(owner) { asks_revoke(fn(account, _) { account == owner }) })

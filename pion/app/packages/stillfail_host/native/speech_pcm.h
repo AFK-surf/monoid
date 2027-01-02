@@ -156,8 +156,10 @@ static inline int sf_speech_json_escape(char *out, size_t cap, const char *text,
 
 // `{"event":EVENT,"text":TEXT}` (partial, final) or `{"event":"error","code":CODE,"message":TEXT}` into `out`; its
 // length, or -1.
-static inline int sf_speech_json_words(char *out, size_t cap, const char *event, const char *key, const char *text, size_t len) {
-  int head = snprintf(out, cap, "{\"event\":\"%s\",\"%s\":\"", event, key);
+static inline int sf_speech_json_words_gen(char *out, size_t cap, const char *event, const char *key, const char *text, size_t len, uint64_t req_gen) {
+  int head = req_gen > 0
+      ? snprintf(out, cap, "{\"event\":\"%s\",\"gen\":%llu,\"%s\":\"", event, (unsigned long long)req_gen, key)
+      : snprintf(out, cap, "{\"event\":\"%s\",\"%s\":\"", event, key);
   if (head < 0 || (size_t)head >= cap) return -1;
   int body = sf_speech_json_escape(out + head, cap - (size_t)head, text, len);
   if (body < 0 || (size_t)(head + body + 3) > cap) return -1;
@@ -165,8 +167,20 @@ static inline int sf_speech_json_words(char *out, size_t cap, const char *event,
   return head + body + 2;
 }
 
-static inline int sf_speech_json_error(char *out, size_t cap, const char *code, const char *message, size_t len) {
-  int head = snprintf(out, cap, "{\"event\":\"error\",\"code\":\"%s\",\"message\":\"", code);
+static inline int sf_speech_json_words(char *out, size_t cap, const char *event, const char *key, const char *text, size_t len) {
+  return sf_speech_json_words_gen(out, cap, event, key, text, len, 0);
+}
+
+static inline int sf_speech_json_event_gen(char *out, size_t cap, const char *event, uint64_t req_gen) {
+  return req_gen > 0
+      ? snprintf(out, cap, "{\"event\":\"%s\",\"gen\":%llu}", event, (unsigned long long)req_gen)
+      : snprintf(out, cap, "{\"event\":\"%s\"}", event);
+}
+
+static inline int sf_speech_json_error_gen(char *out, size_t cap, const char *code, const char *message, size_t len, uint64_t req_gen) {
+  int head = req_gen > 0
+      ? snprintf(out, cap, "{\"event\":\"error\",\"gen\":%llu,\"code\":\"%s\",\"message\":\"", (unsigned long long)req_gen, code)
+      : snprintf(out, cap, "{\"event\":\"error\",\"code\":\"%s\",\"message\":\"", code);
   if (head < 0 || (size_t)head >= cap) return -1;
   int body = sf_speech_json_escape(out + head, cap - (size_t)head, message, len);
   if (body < 0 || (size_t)(head + body + 3) > cap) return -1;
@@ -174,12 +188,28 @@ static inline int sf_speech_json_error(char *out, size_t cap, const char *code, 
   return head + body + 2;
 }
 
+static inline int sf_speech_json_error(char *out, size_t cap, const char *code, const char *message, size_t len) {
+  return sf_speech_json_error_gen(out, cap, code, message, len, 0);
+}
+
+static inline int sf_speech_json_pcm_gen(char *out, size_t cap, double level, int ms, uint64_t req_gen) {
+  return req_gen > 0
+      ? snprintf(out, cap, "{\"event\":\"pcm\",\"gen\":%llu,\"rms\":%.3f,\"ms\":%d}", (unsigned long long)req_gen, level, ms)
+      : snprintf(out, cap, "{\"event\":\"pcm\",\"rms\":%.3f,\"ms\":%d}", level, ms);
+}
+
 static inline int sf_speech_json_pcm(char *out, size_t cap, double level, int ms) {
-  return snprintf(out, cap, "{\"event\":\"pcm\",\"rms\":%.3f,\"ms\":%d}", level, ms);
+  return sf_speech_json_pcm_gen(out, cap, level, ms, 0);
+}
+
+static inline int sf_speech_json_level_gen(char *out, size_t cap, double level, uint64_t req_gen) {
+  return req_gen > 0
+      ? snprintf(out, cap, "{\"event\":\"level\",\"gen\":%llu,\"level\":%.3f}", (unsigned long long)req_gen, level)
+      : snprintf(out, cap, "{\"event\":\"level\",\"level\":%.3f}", level);
 }
 
 static inline int sf_speech_json_level(char *out, size_t cap, double level) {
-  return snprintf(out, cap, "{\"event\":\"level\",\"level\":%.3f}", level);
+  return sf_speech_json_level_gen(out, cap, level, 0);
 }
 
 // What `speech.start`'s argument says: its mode (`native` or `pcm`) and locale, into `mode` and `locale` (NUL-ended,
@@ -236,6 +266,28 @@ static inline int sf_speech_arg_int(const char *arg, size_t len, const char *key
     }
   }
   return fallback;
+}
+
+static inline uint64_t sf_speech_arg_u64(const char *arg, size_t len, const char *key) {
+  char pat[32];
+  int pl = snprintf(pat, sizeof pat, "\"%s\":", key);
+  if (pl <= 0 || (size_t)pl >= sizeof pat) return 0;
+  for (size_t i = 0; i + (size_t)pl <= len; i++) {
+    if (memcmp(arg + i, pat, (size_t)pl) == 0) {
+      size_t j = i + (size_t)pl;
+      while (j < len && (arg[j] == ' ' || arg[j] == '\t')) j++;
+      if (j >= len || arg[j] < '0' || arg[j] > '9') return 0;
+      uint64_t v = 0;
+      while (j < len && arg[j] >= '0' && arg[j] <= '9') {
+        uint64_t d = (uint64_t)(arg[j] - '0');
+        if (v > (UINT64_MAX - d) / 10) return 0;
+        v = v * 10 + d;
+        j++;
+      }
+      return v;
+    }
+  }
+  return 0;
 }
 
 // ---- one voice input at a time (the platforms' own threads and callbacks around it)

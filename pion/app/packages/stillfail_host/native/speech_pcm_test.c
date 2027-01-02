@@ -110,10 +110,18 @@ int main(void) {
   CHECK(none_said[0] == 0, "nothing read past its length");
 
   // (20 ms voice-call framing and arg parsing; default stays 100 ms / 1600 samples)
-  const char varg[] = "{\"mode\":\"pcm\",\"voiceCall\":true,\"pieceMs\":20}XXXX";
+  const char varg[] = "{\"mode\":\"pcm\",\"voiceCall\":true,\"pieceMs\":20,\"gen\":42}XXXX";
   CHECK(sf_speech_arg_bool(varg, sizeof varg - 5, "voiceCall") == 1, "voiceCall bool parsed");
   CHECK(sf_speech_arg_bool(arg, sizeof arg - 5, "voiceCall") == 0, "missing voiceCall defaults to 0");
   CHECK(sf_speech_arg_int(varg, sizeof varg - 5, "pieceMs", 0) == 20, "pieceMs int parsed");
+  CHECK(sf_speech_arg_u64(varg, sizeof varg - 5, "gen") == 42ULL, "gen u64 parsed");
+  CHECK(sf_speech_arg_u64(arg, sizeof arg - 5, "gen") == 0ULL, "missing gen defaults to 0");
+  n = sf_speech_json_event_gen(buf, sizeof buf, "ended", 42ULL);
+  CHECK(n > 0 && strcmp(buf, "{\"event\":\"ended\",\"gen\":42}") == 0, "ended with gen");
+  n = sf_speech_json_pcm_gen(buf, sizeof buf, 0.25, 20, 42ULL);
+  CHECK(n > 0 && strcmp(buf, "{\"event\":\"pcm\",\"gen\":42,\"rms\":0.250,\"ms\":20}") == 0, "pcm with gen");
+  n = sf_speech_json_error_gen(buf, sizeof buf, "denied", "no", 2, 42ULL);
+  CHECK(n > 0 && strcmp(buf, "{\"event\":\"error\",\"gen\":42,\"code\":\"denied\",\"message\":\"no\"}") == 0, "error with gen");
   CHECK(sf_speech_piece_len_for(0, 0) == SF_SPEECH_PIECE, "dictation default stays 1600");
   CHECK(sf_speech_piece_len_for(1, 0) == SF_SPEECH_VOICE_PIECE, "voiceCall default is 320 (20 ms)");
   CHECK(sf_speech_piece_len_for(1, 20) == 320, "pieceMs 20 is 320 samples");

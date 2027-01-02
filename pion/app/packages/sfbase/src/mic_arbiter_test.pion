@@ -8,15 +8,21 @@ test "mic_arbiter: voice start cancels dictation and pauses Skydive" {
   let s0 = mic_arbiter_initial()
   let (s1, _) = mic_on_dictation_start(s0)
   ma_must(s1.dictation_active, "dictation active")
-  let (s2, _) = mic_on_skydive_holding(s1, true)
-  ma_must(s2.skydive_holding_mic, "skydive holding")
+  let (sd, ad) = mic_on_voice_start(s1)
+  ma_must(ad == [
+    MicArbiterAction::CancelDictation,
+    MicArbiterAction::SetVoiceMuted(false),
+    MicArbiterAction::SetVoiceCapture(true),
+  ], "start voice cancels active dictation before opening call mic")
+  ma_must(sd.voice_active && !sd.dictation_active && !mic_dictation_allowed(sd), "post-start dictation state")
+  let (s2, a2) = mic_on_skydive_holding(s1, true)
+  ma_must(a2 == [MicArbiterAction::CancelDictation] && !s2.dictation_active && s2.skydive_holding_mic, "Skydive preempts active dictation symmetrically")
   let (s3, acts) = mic_on_voice_start(s2)
   ma_must(acts == [
-    MicArbiterAction::CancelDictation,
     MicArbiterAction::PauseSkydiveMic,
     MicArbiterAction::SetVoiceMuted(false),
     MicArbiterAction::SetVoiceCapture(true),
-  ], "start voice cancels dictation and pauses Skydive before opening call mic")
+  ], "start voice pauses Skydive before opening call mic")
   ma_must(s3.voice_active && !s3.dictation_active && !s3.skydive_holding_mic && !mic_dictation_allowed(s3), "post-start state")
   ma_must(mic_forward_text_to_voice(s3, "chat-1", "chat-1"), "same chat forwards text")
   ma_must(!mic_forward_text_to_voice(s3, "chat-1", "chat-2"), "other chat does not forward text")
@@ -67,4 +73,16 @@ test "mic_arbiter: fail-open dictation guard and stop reset" {
   ma_must(a4.is_empty() && s4.skydive_holding_mic, "Skydive works freely when no call")
   let (s5, _) = mic_on_voice_stop(s4)
   ma_must(s5.skydive_holding_mic, "stopping idle voice does not disturb Skydive")
+
+  // Symmetric dictation <-> Skydive arbitration (P1-5)
+  let (d1, _) = mic_on_dictation_start(mic_arbiter_initial())
+  let (d2, da2) = mic_on_skydive_holding(d1, true)
+  ma_must(da2 == [MicArbiterAction::CancelDictation] && !d2.dictation_active && d2.skydive_holding_mic, "Skydive cancels active dictation")
+  let (d3, da3) = mic_on_dictation_start(d2)
+  ma_must(da3 == [MicArbiterAction::PauseSkydiveMic] && d3.dictation_active && !d3.skydive_holding_mic, "dictation pauses Skydive mic")
+
+  // 401 retry preserves Skydive mic ownership without issuing PauseSkydiveMic (P1-3)
+  let (r1, _) = mic_on_skydive_holding(mic_arbiter_initial(), true)
+  let (r2, ra2) = mic_on_voice_start(r1, preserve_muted=true, is_retry=true)
+  ma_must(ra2 == [MicArbiterAction::SetVoiceMuted(true), MicArbiterAction::SetVoiceCapture(false)] && r2.skydive_holding_mic && r2.voice_paused_by_skydive, "401 retry keeps Skydive mic ownership")
 }

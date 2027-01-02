@@ -182,6 +182,10 @@ struct SpeechRun {
   mut src : Option[Source]
   mut done : (String) -> Unit
   mut gen : Int
+  /// Shared monotonic capture generation passed to native `speech.start` across dictation and voice calls.
+  mut next_cap_gen : Int64
+  /// Active dictation capture generation (`0L` when no dictation capture is running).
+  mut capture_gen : Int64
   /// The plugin takes WAV, not raw PCM: the recording kept till its end (`speech_wav_most` at most).
   mut wav : Bool
   pcm : Array[Bytes]
@@ -217,9 +221,21 @@ let speech_run : SpeechRun = SpeechRun::{
   src: Option::None,
   done: fn(_) { },
   gen: 0,
+  next_cap_gen: 0L,
+  capture_gen: 0L,
   wav: false,
   pcm: [],
   pcm_bytes: 0,
+}
+
+/// Allocate a process-wide monotonic microphone capture generation shared between dictation and voice calls.
+pub fn speech_next_gen() -> Int64 {
+  speech_run.next_cap_gen += 1L
+  speech_run.next_cap_gen
+}
+
+fn speech_capture_gen_now() -> Int64 {
+  speech_run.capture_gen
 }
 
 ///|
@@ -331,7 +347,9 @@ pub fn speech_begin(
     if !can.native {
       return speech_fail(if can.pcm { "no_dictation" } else { "unavailable" }, "")
     }
-    speech_tell("speech.start", settings::obj([("mode", settings::str("native")), ("locale", settings::str(locale))]))
+    let cgen = speech_next_gen()
+    r.capture_gen = cgen
+    speech_tell("speech.start", settings::obj([("mode", settings::str("native")), ("locale", settings::str(locale)), ("gen", codec::Json::Number(cgen.to_double(), Option::None))]))
     return
   }
   if !can.pcm {
@@ -348,7 +366,9 @@ pub fn speech_begin(
     return speech_fail("unsupported_format", "")
   }
   r.wav = encoding == "wav"
-  speech_tell("speech.start", settings::obj([("mode", settings::str("pcm")), ("locale", settings::str(locale))]))
+  let cgen = speech_next_gen()
+  r.capture_gen = cgen
+  speech_tell("speech.start", settings::obj([("mode", settings::str("pcm")), ("locale", settings::str(locale)), ("gen", codec::Json::Number(cgen.to_double(), Option::None))]))
   let gen = r.gen
   let device = choice.mode == SpeechMode::Device
   let params : Array[(String, codec::Json)] = [
@@ -564,6 +584,7 @@ pub fn speech_holds(draft : String) -> Bool {
 /// Nothing running any more: what was heard and shown let go of.
 fn speech_let_go() -> Unit {
   speech_run.gen += 1
+  speech_run.capture_gen = 0L
   speech_run.session = ""
   speech_run.ending = ""
   speech_run.src = Option::None
@@ -582,6 +603,7 @@ fn speech_let_go() -> Unit {
 ///|
 fn speech_fail(code : String, words : String) -> Unit {
   speech_run.gen += 1
+  speech_run.capture_gen = 0L
   speech_run.session = ""
   speech_run.ending = ""
   speech_run.src = Option::None
@@ -677,6 +699,14 @@ pub fn speech_heard(json : String, bytes : Option[Bytes]) -> Unit {
     Err(_) => return
   }
   if voice_speech_intercept(v, bytes) {
+    return
+  }
+  let has_gen = match settings::field(v, "gen") {
+    Some(codec::Json::Number(_, _)) => true
+    _ => false
+  }
+  let ev_gen = if has_gen { settings::number(v, "gen").to_int64() } else { 0L }
+  if has_gen && ev_gen > 0L && ev_gen != speech_run.capture_gen {
     return
   }
   let phase = speech_phase.untracked()

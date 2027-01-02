@@ -21,7 +21,7 @@ fn vp_wire(core : ClientCore, msg : String) -> String {
   out
 }
 
-test "voiceProvider accepts codex, gemini, empty string, and null; refuses others" {
+test "voiceProvider accepts codex, gemini, off, empty string, and null; refuses others" {
   let rt = effect::Runtime::new()
   let sim = SimAccountDb::new(rt)
   let db = match sql::Sql::open(sim.sh, "acct-voice-provider") {
@@ -36,6 +36,8 @@ test "voiceProvider accepts codex, gemini, empty string, and null; refuses other
   vp_must(vp_wire(core, "{\"id\":2,\"call\":\"prefs.get\",\"params\":{}}").contains("\"voiceProvider\":\"codex\""), "codex kept")
   vp_must(vp_wire(core, "{\"id\":3,\"call\":\"prefs.set\",\"params\":{\"voiceProvider\":\"gemini\"}}").contains("\"ok\""), "gemini accepted")
   vp_must(vp_wire(core, "{\"id\":4,\"call\":\"prefs.get\",\"params\":{}}").contains("\"voiceProvider\":\"gemini\""), "gemini kept")
+  vp_must(vp_wire(core, "{\"id\":45,\"call\":\"prefs.set\",\"params\":{\"voiceProvider\":\"off\"}}").contains("\"ok\""), "off accepted")
+  vp_must(vp_wire(core, "{\"id\":46,\"call\":\"prefs.get\",\"params\":{}}").contains("\"voiceProvider\":\"off\""), "off kept")
   vp_must(vp_wire(core, "{\"id\":5,\"call\":\"prefs.set\",\"params\":{\"voiceProvider\":\"\"}}").contains("\"ok\""), "empty accepted")
   vp_must(vp_wire(core, "{\"id\":6,\"call\":\"prefs.get\",\"params\":{}}").contains("\"voiceProvider\":\"\""), "empty kept")
 
@@ -125,5 +127,37 @@ test "voiceConfig accepts flat string/bool/int entries, merges, clears, and reje
   vp_must(vp_wire(core, "{\"id\":31,\"call\":\"prefs.set\",\"params\":{\"voiceConfig\":{\"note\":\"" + han42 + "\"}}}").contains("\"ok\""), "126 UTF-8 bytes accepted")
   vp_must(vp_wire(core, "{\"id\":32,\"call\":\"prefs.set\",\"params\":{\"voiceConfig\":{\"voice\":null,\"note\":null,\"barge.in\":null,\"rate\":null}}}").contains("\"ok\""), "null deletes keys")
   let left = vp_wire(core, "{\"id\":33,\"call\":\"prefs.get\",\"params\":{}}")
-  vp_must(!left.contains("\"voice\":\"Puck\"") && left.contains("\"model\":\"gemini-2.5-flash-native-audio-preview-12-2025\""), "only cleared keys removed: " + left)
+  vp_must(!vp_wire(core, "{\"id\":33,\"call\":\"prefs.get\",\"params\":{}}").contains("\"voice\":\"Puck\"") && left.contains("\"model\":\"gemini-2.5-flash-native-audio-preview-12-2025\""), "only cleared keys removed: " + left)
+}
+
+test "voiceCodexProfile round-trips through prefs.set/get and rejects invalid shapes" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-voice-codex-prof") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let station = SimStation::new(rt)
+  let core = ClientCore::new("ws-vcp", "ws-vcp/st1", rt, db, station.transport(), fn() -> Unit {})
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner", device_id="dev-1")
+
+  vp_must(vp_wire(core, "{\"id\":1,\"call\":\"prefs.set\",\"params\":{\"voiceCodexProfile\":{\"station\":\"ws-1/st-1\",\"id\":\"prof-2\",\"label\":\"kai@example.com\"}}}").contains("\"ok\""), "valid profile accepted")
+  let got = vp_wire(core, "{\"id\":2,\"call\":\"prefs.get\",\"params\":{}}")
+  vp_must(got.contains("\"voiceCodexProfile\"") && got.contains("\"prof-2\"") && got.contains("\"ws-1/st-1\""), "profile round-tripped: " + got)
+
+  let bad = [
+    "{\"station\":\"\",\"id\":\"prof-2\"}",
+    "{\"station\":\"ws-1/st-1\"}",
+    "{\"station\":\"ws-1/st-1\",\"id\":\"prof-2\",\"token\":\"secret\"}",
+    "\"prof-2\"",
+  ]
+  let mut id = 10
+  for b in bad {
+    let err = vp_wire(core, "{\"id\":" + id.to_string() + ",\"call\":\"prefs.set\",\"params\":{\"voiceCodexProfile\":" + b + "}}")
+    vp_must(err.contains("\"code\":\"invalid_params\""), b + " refused: " + err)
+    id += 1
+  }
+  vp_must(vp_wire(core, "{\"id\":20,\"call\":\"prefs.get\",\"params\":{}}").contains("\"prof-2\""), "previous profile preserved after bad writes")
+  vp_must(vp_wire(core, "{\"id\":21,\"call\":\"prefs.set\",\"params\":{\"voiceCodexProfile\":null}}").contains("\"ok\""), "null clears profile")
+  vp_must(!vp_wire(core, "{\"id\":22,\"call\":\"prefs.get\",\"params\":{}}").contains("\"voiceCodexProfile\""), "cleared")
 }

@@ -239,6 +239,7 @@ fn CodexVoiceState::handle_ws_frame(self : CodexVoiceState, cid : Int64, frame :
           self.assistant_text = transcript
           self.assistant_turn_done = true
           (self.ev.on_assistant_transcript)(transcript, true)
+          (self.ev.on_audio_out)(Bytes::new(0))
           (self.ev.on_phase)("listening")
         }
       }

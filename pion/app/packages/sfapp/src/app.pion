@@ -1199,25 +1199,16 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       ])
       src.topic("voiceSession", asked).get().value
     }
-    let del_obs = if !sfbase::voice_delegation_awaiting() || !sfbase::voice_call_is_active(s) || s.station == "" || (s.session == "" && s.thread <= 0.0) {
-      ("", false, false, 0L, "")
+    let want_chat = (sfbase::voice_delegation_awaiting() || sfbase::voice_stop_pending()) &&
+    sfbase::voice_call_is_active(s) &&
+    s.station != "" &&
+    (s.session != "" || s.thread > 0.0)
+    let del_obs = if !want_chat {
+      ("", false, false, false, 0L, "")
     } else {
       let r = sfbase::voice_call_chat_ref(s)
-      let mut loaded = false
-      let mut running = false
-      match sfbase::chat_view_now(src, r) {
-        Some(cv) => {
-          loaded = true
-          for a in cv.agents {
-            if a.status == "running" || a.status == "queued" {
-              running = true
-            }
-          }
-        }
-        Option::None => ()
-      }
-      let (reply_seq, reply_text) = sfbase::voice_latest_agent_reply(src, r)
-      (s.chat_key, loaded, running, reply_seq, reply_text)
+      let (loaded, running, reply_seq, reply_text) = sfbase::voice_chat_observe(src, r)
+      (s.chat_key, sfbase::voice_stop_pending(), loaded, running, reply_seq, reply_text)
     }
     (sk_holds, ws_now, raw, del_obs)
   }, fn(st) {
@@ -1228,16 +1219,23 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     }
     if vc_last_ws.v != Some(ws_now) {
       vc_last_ws.v = Some(ws_now)
-      sfbase::voice_on_account_revoked(src, ws_now)
+      if sfbase::voice_on_account_revoked(src, ws_now) {
+        vc_last_del.v = ("", false, false, 0L, "")
+        return
+      }
     }
     if raw is Some(_) {
       sfbase::voice_sync_session(src, raw)
     }
-    if del_obs.0 != "" && vc_last_del.v != del_obs {
-      vc_last_del.v = del_obs
-      sfbase::voice_on_agent_state(src, del_obs.0, del_obs.2, del_obs.3, del_obs.4, loaded=del_obs.1)
-    } else if del_obs.0 == "" {
-      vc_last_del.v = del_obs
+    if del_obs.1 && del_obs.2 {
+      sfbase::voice_try_flush_pending_stop(src)
+    }
+    let cur_del = (del_obs.0, del_obs.2, del_obs.3, del_obs.4, del_obs.5)
+    if cur_del.0 != "" && vc_last_del.v != cur_del {
+      vc_last_del.v = cur_del
+      sfbase::voice_on_agent_state(src, cur_del.0, cur_del.2, cur_del.3, cur_del.4, loaded=cur_del.1)
+    } else if cur_del.0 == "" {
+      vc_last_del.v = cur_del
     }
   })
   // QCC's token asked again as its account's station comes up, whichever workspace is in view.
