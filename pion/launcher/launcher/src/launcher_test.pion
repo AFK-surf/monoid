@@ -1217,3 +1217,141 @@ test "watch_mesh without a front enforces guards, exponential backoff, cap, stab
   debug_assert(unsafe { rotation_rmdir(mesh_dir.as_cstr()) } == 0, "rmdir mesh")
   debug_assert(unsafe { rotation_rmdir(base.as_cstr()) } == 0, "rmdir base")
 }
+
+test "cold start uses ready_max while handover keeps ready and short ready_max falls back to ready" {
+  let tm = fixture().times
+  let started = 1000L
+  let cold_wait = initial_ready_ms(tm, false)
+  debug_assert(cold_wait == 180000L, "cold start uses ready_max")
+  let cold = child(22, -1, empty_engine(), started, started + cold_wait)
+  debug_assert(started + 150000L < cold.by, "still alive at 150s without phase progress")
+  debug_assert(started + 180000L >= cold.by, "due at 180s")
+  debug_assert(started + 181000L >= cold.by && abandon_reason(cold, "Pion not ready") == "ready_timeout", "timed out at 181s without ready")
+
+  let handover_wait = initial_ready_ms(tm, true)
+  debug_assert(handover_wait == 60000L, "handover keeps 60s ready")
+  let next = child(23, -1, empty_engine(), started, started + handover_wait)
+  debug_assert(started + 59999L < next.by && started + 60000L >= next.by, "handover times out at 60s")
+
+  let shorter = Times::{ ..tm, ready : 60000L, ready_max : 30000L }
+  debug_assert(initial_ready_ms(shorter, false) == 60000L, "cold start does not shrink below ready")
+  debug_assert(initial_ready_ms(shorter, true) == 60000L, "handover keeps ready when ready_max < ready")
+
+  let equal = Times::{ ..tm, ready : 60000L, ready_max : 60000L }
+  debug_assert(initial_ready_ms(equal, false) == 60000L, "equal ready_max returns ready")
+
+  let custom = Times::{ ..tm, ready : 45000L, ready_max : 120000L }
+  debug_assert(initial_ready_ms(custom, false) == 120000L, "custom cold start uses ready_max")
+  debug_assert(initial_ready_ms(custom, true) == 45000L, "custom handover keeps ready")
+}
+
+test "ready_pair keeps explicit ready as cold default and ignores invalid values" {
+  let (r1, rm1) = ready_pair("")
+  debug_assert(r1 == 60000L && rm1 == 180000L, "unset defaults keep 60s and 180s")
+
+  let (r2, rm2) = ready_pair("ready=1500,backoff=10,backoff_max=20")
+  debug_assert(r2 == 1500L && rm2 == 1500L, "explicit ready caps ready_max")
+  let t2 = Times::{ ..fixture().times, ready : r2, ready_max : rm2 }
+  debug_assert(initial_ready_ms(t2, false) == 1500L && initial_ready_ms(t2, true) == 1500L, "explicit ready applies to cold and handover")
+
+  let (r3, rm3) = ready_pair("ready=1500,ready_max=4500")
+  debug_assert(r3 == 1500L && rm3 == 4500L, "both set keep distinct ready and ready_max")
+  let t3 = Times::{ ..fixture().times, ready : r3, ready_max : rm3 }
+  debug_assert(initial_ready_ms(t3, false) == 4500L && initial_ready_ms(t3, true) == 1500L, "explicit ready_max overrides ready for cold start")
+
+  let (r4, rm4) = ready_pair("ready_max=240000")
+  debug_assert(r4 == 60000L && rm4 == 240000L, "only ready_max keeps 60s ready")
+  let t4 = Times::{ ..fixture().times, ready : r4, ready_max : rm4 }
+  debug_assert(initial_ready_ms(t4, false) == 240000L && initial_ready_ms(t4, true) == 60000L, "only ready_max raises cold start only")
+
+  let (r5, rm5) = ready_pair("ready=1500,ready_max=500")
+  debug_assert(r5 == 1500L && rm5 == 500L, "parsed shorter ready_max preserved before clamp")
+  let t5 = Times::{ ..fixture().times, ready : r5, ready_max : rm5 }
+  debug_assert(initial_ready_ms(t5, false) == 1500L && initial_ready_ms(t5, true) == 1500L, "shorter ready_max falls back to ready")
+
+  let (r6, rm6) = ready_pair("ready=-1")
+  debug_assert(r6 == 60000L && rm6 == 180000L, "negative ready is ignored")
+
+  let (r7, rm7) = ready_pair("ready=1500,ready=-1,ready_max=-1")
+  debug_assert(r7 == 1500L && rm7 == 1500L, "invalid overrides keep last valid ready")
+}
+
+test "cold start at ready_max keeps monotonic phase tracking without passing the cap" {
+  let s = fixture()
+  let started = 10L
+  let cap = started + s.times.ready_max
+  let a = child(22, -1, empty_engine(), started, started + initial_ready_ms(s.times, false))
+  debug_assert(a.by == cap, "cold start starts at ready_max cap")
+  s.current = a
+  debug_assert(advance_starting(s, a, started + 30000L, "lock"), "lock advances rank")
+  debug_assert(a.start_rank == 1 && a.start_phase == "lock" && a.by == cap, "lock keeps cap")
+  for phase in ["lock", "unknown"] {
+    debug_assert(!advance_starting(s, a, started + 40000L, phase), "reject " + phase)
+    debug_assert(a.start_rank == 1 && a.start_phase == "lock" && a.by == cap, "unchanged after " + phase)
+  }
+  debug_assert(advance_starting(s, a, started + 150000L, "sessions_recover"), "sessions_recover advances rank")
+  debug_assert(a.start_rank == 5 && a.start_phase == "sessions_recover" && a.by == cap, "sessions_recover keeps cap")
+  for phase in ["schema", "actors", "sessions_recover"] {
+    debug_assert(!advance_starting(s, a, started + 160000L, phase), "reject " + phase)
+    debug_assert(a.start_rank == 5 && a.start_phase == "sessions_recover" && a.by == cap, "unchanged after " + phase)
+  }
+  debug_assert(advance_starting(s, a, started + 175000L, "doors"), "doors advances rank")
+  debug_assert(a.start_rank == 7 && a.start_phase == "doors" && a.by == cap, "doors keeps cap")
+  debug_assert(abandon_reason(a, "Pion not ready") == "ready_timeout_doors", "phase preserved for timeout reason")
+
+  let shorter_tm = Times::{ ..s.times, ready : 60000L, ready_max : 30000L }
+  let s2 = initial(s.c, s.ports, shorter_tm, "", never)
+  let a2 = child(23, -1, empty_engine(), started, started + initial_ready_ms(shorter_tm, false))
+  s2.current = a2
+  debug_assert(advance_starting(s2, a2, started + 55000L, "doors"), "doors advances rank with shorter ready_max")
+  debug_assert(a2.start_rank == 7 && a2.start_phase == "doors" && a2.by == started + 60000L, "capped at ready when ready_max < ready")
+}
+
+test "five cold start ready_max deadlocks still trip the stall breaker within 30 minutes" (w : World) {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/stall-cold-ready-max-" + unsafe { pid() }.to_string()
+  let app = base + "/app"
+  let data = base + "/data"
+  let run = data + "/run/"
+  debug_assert(fs_mkdir_p(w, run) && fs_mkdir_p(w, app + "/station"), "mkdir")
+  let c = Config::{ app : app, data : data, run : run, raw : [], cache : [], latch : "", durable : false }
+  let tm = Times::{ ..fixture().times, backoff : 1000L, backoff_max : 60000L, ready : 60000L, ready_max : 180000L, kill_grace : 10000L }
+  let s = initial(c, fixture().ports, tm, "", never)
+  let e = Engine::{ program : "", kind : "pion", version : "0.1.9999", key : "k-deadlock" }
+  let mut t_start = 0L
+  let mut first_end = -1L
+  let mut last_end = -1L
+  let mut expected_wait = tm.backoff
+  for i in 0..<5 {
+    let deadline = t_start + initial_ready_ms(s.times, false)
+    // ready_timeout kills directly via abandon(), so it waits only kill_grace.
+    let t_end = deadline + s.times.kill_grace
+    if i == 0 { first_end = t_end }
+    last_end = t_end
+    let a = child(101 + i, -1, e, t_start, deadline)
+    a.killed = true
+    a.ending = true
+    a.ready = never
+    a.reason = abandon_reason(a, "Pion not ready")
+    s.current = a
+    ended(w, s, a, t_end, 265)
+    if i < 4 {
+      debug_assert(s.c.latch == "" && s.history.length() == 0 && !s.stopping, "no breaker before fifth deadlock")
+      debug_assert(s.stalls.length() == i + 1 && s.failures == 0 && s.restart == t_end + expected_wait, "stall counted with failure count reset and doubling backoff")
+      expected_wait = earlier(expected_wait * 2L, s.times.backoff_max)
+      // Assume worst-case saturated backoff_max gap between attempts.
+      t_start = t_end + s.times.backoff_max
+    }
+  }
+  let v = breaker(s.c.latch)
+  debug_assert(last_end == 1190000L && last_end < stall_window_ms, "worst-case five deadlocks finish at 1190s < 1800s")
+  debug_assert(last_end - first_end == 1000000L && last_end - first_end < stall_window_ms, "all five remain inside 30m window")
+  debug_assert(stall_record(v) && num(v, "stalls") == 5, "stall breaker tripped after five cold start deadlocks")
+  debug_assert(str(v, "reason") == "station kept stalling: 5 times within 30 minutes", "breaker reason")
+  debug_assert(s.history.length() == 0 && !s.stopping && s.restart == last_end, "no crash counted and restart scheduled immediately")
+  tidy(s)
+  debug_assert(unsafe { rotation_rmdir(run.as_cstr()) } == 0, "rmdir run")
+  debug_assert(unsafe { rotation_rmdir(data.as_cstr()) } == 0, "rmdir data")
+  debug_assert(unsafe { rotation_rmdir((app + "/station").as_cstr()) } == 0, "rmdir station")
+  debug_assert(unsafe { rotation_rmdir(app.as_cstr()) } == 0, "rmdir app")
+  debug_assert(unsafe { rotation_rmdir(base.as_cstr()) } == 0, "rmdir base")
+}
