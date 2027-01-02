@@ -974,6 +974,46 @@ test "hang summary reports only positive diff full redraw sub-reason counts unde
 }
 
 ///|
+test "hang summary reports only positive span fail sub-reason counts under their own names" {
+  let names = ["dmg_span_fail_impossible", "dmg_span_fail_lone_covers", "dmg_span_fail_in_place_parted", "dmg_span_fail_moved_none", "dmg_span_fail_no_cut_or_ground", "dmg_span_fail_verdict_or_low"]
+  let all : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_damage_span_fail_params(all, (1, 2, 3, 4, 5, 6))
+  if all.length() != names.length() {
+    panic("an all-nonzero span fail sub-reason summary must emit all 6 counts")
+  }
+  for i in 0..<names.length() {
+    attr_is(all, names[i], (i + 1).to_double())
+  }
+  let zero : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_damage_span_fail_params(zero, (0, 0, 0, 0, 0, 0))
+  if zero.length() != 0 {
+    panic("an all-zero span fail sub-reason summary must omit every count")
+  }
+  let initial = attrs_of(hang_summary_metric_params(sealed_summary(0, 0.0, []), 10.0))
+  for i in 0..<names.length() {
+    if collections::ordered_map_get_mapkey(initial, names[i]) is Some(_) {
+      panic(names[i] + " must be omitted when zero")
+    }
+  }
+  let singles : Array[(Int, Int, Int, Int, Int, Int)] = [
+    (7, 0, 0, 0, 0, 0),
+    (0, 8, 0, 0, 0, 0),
+    (0, 0, 9, 0, 0, 0),
+    (0, 0, 0, 10, 0, 0),
+    (0, 0, 0, 0, 11, 0),
+    (0, 0, 0, 0, 0, 12),
+  ]
+  for i in 0..<singles.length() {
+    let one : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    hang_summary_damage_span_fail_params(one, singles[i])
+    attr_is(one, names[i], (i + 7).to_double())
+    if one.length() != 1 {
+      panic("zero span fail sub-reason counts must be omitted for " + names[i])
+    }
+  }
+}
+
+///|
 test "hang_summary_present_digest_params reports each nonzero class and both late counts, and nothing else" {
   let names = ["pd_measured", "pd_estimated", "pd_replaced", "pd_busy", "pd_res_failed", "pd_dev_lost", "pd_late_legacy", "pd_late_classes", "pd_legacy_drop"]
   let digest = ui::PresentDigest::{

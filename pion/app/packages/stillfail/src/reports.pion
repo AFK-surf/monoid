@@ -338,6 +338,7 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, peak_cause 
   hang_summary_moved_cpu_params(attrs, s.moved_over_8_cpu())
   hang_summary_damage_whole_params(attrs, s.damage_whole_reasons())
   hang_summary_damage_whole_diff_params(attrs, s.damage_whole_diff_reasons())
+  hang_summary_damage_span_fail_params(attrs, s.damage_span_fail_reasons())
   if sampled {
     attrs.set("sampled", codec::Json::True)
   }
@@ -515,6 +516,29 @@ fn hang_summary_damage_whole_diff_params(attrs : collections::OrderedMap[String,
   }
   if other > 0 {
     attrs.set("dmg_whole_diff_other", codec::Json::Number(other.to_double(), Option::None))
+  }
+}
+
+///|
+fn hang_summary_damage_span_fail_params(attrs : collections::OrderedMap[String, codec::Json], counts : (Int, Int, Int, Int, Int, Int)) -> Unit {
+  let (impossible, lone_covers, in_place_parted, moved_none, no_cut_or_ground, verdict_or_low) = counts
+  if impossible > 0 {
+    attrs.set("dmg_span_fail_impossible", codec::Json::Number(impossible.to_double(), Option::None))
+  }
+  if lone_covers > 0 {
+    attrs.set("dmg_span_fail_lone_covers", codec::Json::Number(lone_covers.to_double(), Option::None))
+  }
+  if in_place_parted > 0 {
+    attrs.set("dmg_span_fail_in_place_parted", codec::Json::Number(in_place_parted.to_double(), Option::None))
+  }
+  if moved_none > 0 {
+    attrs.set("dmg_span_fail_moved_none", codec::Json::Number(moved_none.to_double(), Option::None))
+  }
+  if no_cut_or_ground > 0 {
+    attrs.set("dmg_span_fail_no_cut_or_ground", codec::Json::Number(no_cut_or_ground.to_double(), Option::None))
+  }
+  if verdict_or_low > 0 {
+    attrs.set("dmg_span_fail_verdict_or_low", codec::Json::Number(verdict_or_low.to_double(), Option::None))
   }
 }
 
