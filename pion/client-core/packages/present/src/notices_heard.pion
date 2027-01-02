@@ -216,6 +216,22 @@ pub fn NoticesHeard::knows(self : NoticesHeard, station : String, id : Option[St
   }
 }
 
+/// The last notice heard of a station's thread, the one a device may still show (`asks`: of what it asks or how it failed,
+/// which shows apart from what it says: `notice_chat_tag`).
+pub fn NoticesHeard::last_of(self : NoticesHeard, station : String, thread : Int64, asks~ : Bool = false) -> Option[views::NoticeItemInput] {
+  let items = match self.items.get(nh_of_address(station)) {
+    Some(xs) => xs
+    None => return None
+  }
+  let mut i = items.length() - 1
+  while i >= 0 {
+    let n = items[i]
+    if n.station == station && n.thread == Some(thread) && (!asks || n.tag.ends_with("#urgent")) { return Some(n) }
+    i -= 1
+  }
+  None
+}
+
 /// Whether a notice of id `id` is held in any workspace.
 pub fn NoticesHeard::holds(self : NoticesHeard, id : String) -> Bool {
   for w in self.items.keys() {

@@ -546,14 +546,17 @@ test "notices: the mark of a name may come before its message: what was told bef
 
 /// What Maple tells of a chat (`/events`): a mark of the viewer's own at message `n` (`read`, `mentioned`, `mute`, `unmute`,
 /// `dismiss`, `undismiss`), or the chat's row as everyone is told it, its last message `n` by Bo (`bo`) or by its agent, at
-/// work (`run`), asking in words (`asks`), or Lin with a card (`card`). `mine`: Lin takes part, else Bo alone.
+/// work (`run`), asking in words (`asks`), or Lin with a card (`card`), or by Maple where it failed beside a card in the
+/// message before (`failed`). `mine`: Lin takes part, else Bo alone.
 fn nr_event(id : String, thread : Int, mine : Bool, name : String, n : Int) -> (String, String) {
   let (th, seq) = (thread.to_string(), n.to_string())
   if name.ends_with("mute") { return ("muted", "{\"thread\":" + th + ",\"muted\":" + (name == "mute").to_string() + "}") }
   if name == "read" || name == "mentioned" || name.ends_with("dismiss") { return (name, "{\"thread\":" + th + ",\"n\":" + seq + "}") }
-  let (kind, by) = if name == "bo" { ("person", "bo@example.com") } else { ("agent", "agent") }
-  let row = nr_row(id, thread, if name.starts_with("run") { "run" } else if name == "asks" { "block" } else { "" }, n, false, by, "Words of " + seq, need_seq=if name.ends_with("asks") { n } else { 0 })
-  let card = if name == "card" { ",\"card\":{\"seq\":" + seq + ",\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"A\"}]},\"message\":{\"seq\":" + seq + ",\"text\":\"Words of " + seq + "\"}}" } else { "" }
+  let failed = name == "failed"
+  let (kind, by) = if name == "bo" { ("person", "bo@example.com") } else if failed { ("station", "station") } else { ("agent", "agent") }
+  let row = nr_row(id, thread, if name.starts_with("run") { "run" } else if name == "asks" { "block" } else { "" }, n, false, by, (if failed { "⚠️ " } else { "" }) + "Words of " + seq, need_seq=if name.ends_with("asks") { n } else { 0 })
+  let asks = (if failed { n - 1 } else { n }).to_string()
+  let card = if name == "card" || failed { ",\"card\":{\"seq\":" + asks + ",\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"A\"}]},\"message\":{\"seq\":" + asks + ",\"text\":\"Words of " + asks + "\"}}" } else { "" }
   let whose = ",\"named\":{},\"mineOf\":[{\"email\":\"" + (if mine { "lin@example.com" } else { "bo@example.com" }) + "\"}]"
   let said = ",\"said\":{\"n\":" + seq + ",\"other\":" + seq + ",\"authorKind\":\"" + kind + "\",\"author\":\"" + by + "\"}}"
   ("chat-shared", row.slice(0, row.length() - 1).replace("\"mine\":true", "\"mine\":false") + card + whose + said)
@@ -618,6 +621,49 @@ test "notices: what names the viewer is told once, with its words, as its messag
     ("read elsewhere before it came", false, [[("mentioned", 3)], [("read", 3)], [("bo", 3)]], ""),
     ("more said by the time it came", false, [[("mentioned", 3)], [("bo", 4)]], "message:3?;"),
   ])
+}
+
+test "notices: what shows of a chat is taken off as it is read as far, or as what it asks is answered or let go of, here or on another device" {
+  let rt = effect::Runtime::new()
+  // (what a mark changes of a row is written by SQLite's own reading of it)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = sd_db(sh, DK_ACCT)
+  let core = nr_begun(ch_core_db(rt, ChStation::new(), db))
+  let _ = core.events.apply_marks_to_db(nr_json("{\"reads\":{},\"kept\":[],\"hidden\":[],\"muted\":[],\"mentioned\":{},\"pins\":{},\"selves\":[\"lin@example.com\"],\"dismissed\":[]}"), true)
+  // (each: what comes a batch after another, and what is taken off after the last: the chat's words, or what it asks alone)
+  let ways : Array[(String, Array[Array[(String, Int)]], String)] = [
+    ("read as far as its turn's end", [[("run", 2)], [("", 2)], [("read", 2)]], "chat;"),
+    ("read short of it", [[("run", 2)], [("", 3)], [("read", 2)]], ""),
+    ("read, and more said then", [[("run", 2)], [("", 2)], [("read", 2)], [("", 3)]], "chat;"),
+    ("more said, and read only so far", [[("run", 2)], [("", 2)], [("", 3), ("read", 2)]], ""),
+    ("its card read", [[("card", 3)], [("read", 3)]], "chat;"),
+    ("its card let go of", [[("card", 3)], [("dismiss", 3)]], "asks;"),
+    ("its card answered", [[("card", 3)], [("run", 4)]], "asks;"),
+    ("the card before the one it asks with let go of", [[("card", 3)], [("card", 4)], [("dismiss", 3)]], ""),
+    ("its card answered, and its agent failed since", [[("card", 3)], [("failed", 4)], [("run", 4)]], ""),
+    ("what it asks in words let go of", [[("run asks", 3)], [("asks", 3)], [("dismiss", 3)]], "asks;"),
+    ("what it asks in words answered", [[("run asks", 3)], [("asks", 3)], [("run", 4)]], "asks;"),
+  ]
+  let mut th = 20
+  let mut wrong = ""
+  for w in ways {
+    th += 1
+    let id = "r" + th.to_string()
+    for batch in w.1 {
+      let events : Array[(String, String)] = []
+      for e in batch { events.push(nr_event(id, th, true, e.0, e.1)) }
+      nr_told(core, events)
+    }
+    let mut off = ""
+    for t in core.notify_rest.withdrawn {
+      let at = ch_st("st1") + "/" + id
+      off += if t == at { "chat;" } else if t == at + "#urgent" { "asks;" } else { "" }
+    }
+    if off != w.2 { wrong += w.0 + ": " + off + "\n" }
+  }
+  ch_must(wrong == "", wrong)
+  db.close()
+  sh.dispose()
 }
 
 test "sync: shared row mentionedSeq watermark projection on cold start, SSE-before-row, same-burst, and read clear" {

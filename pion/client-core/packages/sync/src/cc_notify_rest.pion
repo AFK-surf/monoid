@@ -196,6 +196,30 @@ pub fn ClientCore::notify_withdrew(self : ClientCore, tag : String) -> Unit {
   self.push_topic_changes("notify")
 }
 
+/// A thread was read as far as its message `read`, here or on another device: what shows of it is taken off, unless it is of
+/// a later one. (A read tells no row, so `notice_row_withdrawn` never hears of it: `note_unread_cleared`.)
+fn ClientCore::notify_thread_read(self : ClientCore, station : String, thread : Int64, read : Int64) -> Unit {
+  match self.notices.heard.last_of(station, thread) {
+    Some(n) if n.seq.unwrap_or(0L) <= read => self.notify_withdrew(station + "/" + n.session)
+    _ => ()
+  }
+}
+
+/// What a row asked waits no more, answered or let go of, here or on another device: the notification that asks it is taken
+/// off, and what shows of the chat's words stays.
+fn ClientCore::notify_row_settled(self : ClientCore, station : String, before : Option[base_codec::Json], after : Option[base_codec::Json]) -> Unit {
+  match (before, after) {
+    (Some(b), Some(a)) => {
+      if views::undecided_of_row(b).length() == 0 || views::undecided_of_row(a).length() > 0 { return }
+      match self.notices.heard.last_of(station, j_opt_int64(a, "thread").unwrap_or(0L), asks=true) {
+        Some(n) if n.kind == "wait" || n.kind == "block" => self.notify_withdrew(n.tag)
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+}
+
 /// `notices.ts` `withdrawn`: a row's change that takes its notifications off: read (no longer unread) or archived.
 pub fn notice_row_withdrawn(before : Option[base_codec::Json], after : Option[base_codec::Json]) -> Bool {
   match (before, after) {

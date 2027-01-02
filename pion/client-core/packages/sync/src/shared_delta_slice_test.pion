@@ -236,12 +236,18 @@ test "shared delta: session archive on duplicate thread protects first listed ro
   sh.dispose()
 }
 
-/// Row `i`, of the second slice where 20 to 22: 20 asks something of message 4, 22 has an agent of its own.
+/// Row `i`, of the second slice where 20 to 23: 20 asks something of message 4, 22 and 23 have an agent of their own, whose
+/// message 7 of 23 is unread.
 fn sds_own_row(i : Int, rev : Int) -> base_codec::Json {
   let row = ses_shared_row(i, rev~)
+  let agent = "s" + i.to_string()
+  let worked = fn(r : base_codec::Json) -> base_codec::Json {
+    j_set_field(j_set_field(r, "session", base_codec::json_str(agent)), "agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str(agent)), ("process", base_codec::json_str("running")), ("pending", base_codec::json_int(0))])]))
+  }
   match i {
     20 => j_set_field(row, "need", base_codec::json_obj([("seq", base_codec::json_int(4)), ("message", base_codec::json_obj([("seq", base_codec::json_int(4)), ("text", base_codec::json_str("Ship it?"))]))]))
-    22 => j_set_field(j_set_field(row, "session", base_codec::json_str("s22")), "agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("s22")), ("process", base_codec::json_str("running")), ("pending", base_codec::json_int(0))])]))
+    22 => worked(row)
+    23 => j_set_field(worked(row), "said", base_codec::json_obj([("n", base_codec::json_int(7)), ("other", base_codec::json_int(7)), ("authorKind", base_codec::json_str("agent")), ("author", base_codec::json_str(agent))]))
     _ => row
   }
 }
@@ -280,26 +286,29 @@ test "shared delta: what the viewer did of a chat, heard between two slices, lea
   let _ = rt.run_ready_while(fn() -> Bool {
     if !heard[0] && ev.woke.shared_delta_projected > 0 {
       heard[0] = true
-      ses_must(mt_rows(db, "SELECT 1 FROM shared_sidecar WHERE id IN ('sh-20','sh-21','sh-22') AND digest LIKE '%-1'").length() == 3, "the three still as they were")
-      // (let go of what 20 asks, named in 21, 22 muted as its agent is given more to do)
+      ses_must(mt_rows(db, "SELECT 1 FROM shared_sidecar s JOIN chat c ON c.station = s.station AND c.id = s.id WHERE s.id IN ('sh-20','sh-21','sh-22','sh-23') AND s.digest LIKE '%-1' AND c.unread = (s.id = 'sh-23')").length() == 4, "the four still as they were, 23 unread")
+      // (let go of what 20 asks, named in 21, 22 muted and 23 read as their agents are given more to do)
       let _ = pcb_ok(ev.apply_sse_batch([
         wire::Event::{ id: Some("own.1"), name: "dismiss", data: "{\"thread\":320,\"n\":4}" },
         wire::Event::{ id: Some("own.2"), name: "mentioned", data: "{\"thread\":321,\"n\":9}" },
         wire::Event::{ id: Some("own.3"), name: "session-pending", data: "{\"key\":\"s22\",\"pending\":1}" },
         wire::Event::{ id: Some("own.4"), name: "muted", data: "{\"thread\":322,\"muted\":true}" },
+        wire::Event::{ id: Some("own.5"), name: "session-pending", data: "{\"key\":\"s23\",\"pending\":1}" },
+        wire::Event::{ id: Some("own.6"), name: "read", data: "{\"thread\":323,\"n\":7}" },
       ]))
     }
     true
   })
   ses_must(heard[0] && answers.length() == 1 && answers[0] is effect::Exit::Succeeded(_), "the list told")
-  for i in 20..<23 {
-    let row = mt_rows(db, "SELECT c.json, s.digest FROM chat c JOIN shared_sidecar s ON s.station = c.station AND s.id = c.id WHERE c.id = 'sh-" + i.to_string() + "'")
+  for i in 20..<24 {
+    let row = mt_rows(db, "SELECT c.json, s.digest, c.unread FROM chat c JOIN shared_sidecar s ON s.station = c.station AND s.id = c.id WHERE c.id = 'sh-" + i.to_string() + "'")
     ses_must(row.length() == 1 && sql::col_text(row[0], 1) == "dig-" + i.to_string() + "-2", i.to_string() + " as the list has it: " + sql::col_text(row[0], 1))
     let text = sql::col_text(row[0], 0)
     ses_must(text.contains("\"lastActiveAt\":120" + i.to_string() + ","), i.to_string() + " its row: " + text)
     if i == 20 { ses_must(text.contains("\"dismissed\":true"), "still let go of: " + text) }
     if i == 21 { ses_must(text.contains("\"mentionedSeq\":9"), "still named: " + text) }
     if i == 22 { ses_must(text.contains("\"muted\":true"), "still muted: " + text) }
+    if i == 23 { ses_must(sql::col_opt_int64(row[0], 2) == Some(0L), "still read: " + text) }
   }
   ses_must(ev.read_sync_tag("shared") is Some(("fresh", _)), "the list whole: its validator stands")
   sh.dispose()

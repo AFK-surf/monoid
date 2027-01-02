@@ -465,6 +465,8 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
         }
         None => ()
       }
+    } else if !first {
+      self.notify_row_settled(station, r.before, r.after)
     }
   }
   let slack_users : Array[String] = []
